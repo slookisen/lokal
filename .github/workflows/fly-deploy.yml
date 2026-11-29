@@ -79,7 +79,7 @@ jobs:
     # the PR's merge ref was checked by this gate; main is not checked again
     # after the merge (push / workflow_dispatch), which saves three suite runs
     # per merge. Accepted risk: the gate samples a race, so main sometimes
-    # failed here after the PR had passed (2026-11-21 twice, 2026-11-24 once),
+    # failed here after the PR had passed (2026-11-21 twice, 2026-11-24 twice),
     # and a branch merged into a moved main is not re-sampled. build-check
     # still runs on main.
     if: github.event_name == 'pull_request'
