@@ -11870,7 +11870,9 @@ console.log("\n── vcard: CHARSET params + RFC 6266 Content-Disposition ─�
 // ─── PR-56: Smithery distribution channel wired into agent-card + server.json ──
 // PR-56 sequence:
 //   1. server.json (root) + mcp-server/server.json bumped to v0.4.0 with remotes[]
-//      now including Smithery gateway URL
+//      now including Smithery gateway URL — removed again 2026-11-29 (dev-request
+//      2026-11-29-gjennomgang-fem-kodefeil, K4): Smithery shut down that proxy on
+//      2026-10-31, so remotes[] must NOT list it
 //   2. getRegistryCard() emits a `x-distribution` field listing smithery + npm + a2a
 //      (x- prefix per code-reviewer note re strict A2A validators)
 //      so consumer agents that hit /.well-known/agent-card.json can discover us
@@ -11878,7 +11880,9 @@ console.log("\n── vcard: CHARSET params + RFC 6266 Content-Disposition ─�
 {
   console.log("\n── PR-56: Smithery distribution wiring ──");
 
-  // (1) server.json (root) — must contain Smithery URL in remotes[]
+  // (1) server.json (root) — remotes[] lists our own endpoint and no Smithery address
+  const isSmitheryRemote = (r: any) => typeof r?.url === "string" && /smithery\.ai/i.test(r.url);
+  const isOwnRemote = (r: any) => r?.type === "streamable-http" && r?.url === "https://rettfrabonden.com/mcp";
   const serverJsonRoot = require("fs").readFileSync("server.json", "utf-8");
   const serverParsed = JSON.parse(serverJsonRoot);
   assertTrue(
@@ -11886,24 +11890,24 @@ console.log("\n── vcard: CHARSET params + RFC 6266 Content-Disposition ─�
     "pr-56: server.json at v0.5.1 (SDK 1.32.1 security fix; stdio bridge since 0.5.0)"
   );
   assertTrue(
-    Array.isArray(serverParsed.remotes) &&
-      serverParsed.remotes.some((r: any) =>
-        typeof r.url === "string" && r.url.includes("server.smithery.ai")),
-    "pr-56: server.json remotes[] includes server.smithery.ai entry"
+    Array.isArray(serverParsed.remotes) && !serverParsed.remotes.some(isSmitheryRemote),
+    "pr-56: server.json remotes[] has no smithery.ai entry (dead server.smithery.ai proxy removed)"
+  );
+  assertTrue(
+    Array.isArray(serverParsed.remotes) && serverParsed.remotes.some(isOwnRemote),
+    "pr-56: server.json remotes[] still lists https://rettfrabonden.com/mcp"
   );
   assertTrue(
     !serverParsed.remotes.some((r: any) => "headers" in r),
     "pr-56: server.json remotes[] do NOT include headers[] (per code-reviewer — would be misused as real HTTP headers)"
   );
 
-  // (2) mcp-server/server.json — also has Smithery in remotes[]
+  // (2) mcp-server/server.json — same: own endpoint, no Smithery address
   const mcpServerJson = require("fs").readFileSync("mcp-server/server.json", "utf-8");
   const mcpParsed = JSON.parse(mcpServerJson);
   assertTrue(
-    Array.isArray(mcpParsed.remotes) &&
-      mcpParsed.remotes.some((r: any) =>
-        typeof r.url === "string" && r.url.includes("server.smithery.ai")),
-    "pr-56: mcp-server/server.json remotes[] includes Smithery"
+    Array.isArray(mcpParsed.remotes) && !mcpParsed.remotes.some(isSmitheryRemote) && mcpParsed.remotes.some(isOwnRemote),
+    "pr-56: mcp-server/server.json remotes[] has no smithery.ai entry and still lists https://rettfrabonden.com/mcp"
   );
 
   // (3) Behavioural test — actually invoke getRegistryCard() and assert on
@@ -11962,6 +11966,11 @@ console.log("\n── vcard: CHARSET params + RFC 6266 Content-Disposition ─�
     assertTrue(
       smitheryEntry && smitheryEntry.url === "https://smithery.ai/servers/@slookisen/rettfrabonden",
       "pr-56: x-distribution smithery.url points to public Smithery listing page"
+    );
+    assertTrue(
+      smitheryEntry && smitheryEntry.install === smitheryEntry.url &&
+        !(dist || []).some((d: any) => /server\.smithery\.ai/.test(`${d.url} ${d.install} ${d.probe?.url}`)),
+      "pr-56: x-distribution smithery.install is the listing page; no entry points at the dead server.smithery.ai proxy"
     );
 
     // Cleanup so subsequent tests can re-init their own db

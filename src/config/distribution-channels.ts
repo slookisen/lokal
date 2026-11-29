@@ -52,13 +52,16 @@ export const RFB_CHATGPT_APP_URL =
 export const RFB_CLAUDE_CONNECTOR_URL =
   "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Rett%20fra%20Bonden&connectorUrl=https%3A%2F%2Frettfrabonden.com%2Fmcp";
 const DENTAL_GPT = "https://chatgpt.com/g/g-6a21e79241cc8191a04642bda508e42b-finn-tannlege-i-norge";
+// Smithery's listing page, also used as `install` (as for the ChatGPT entries): the
+// hosted proxy address that used to stand there was shut down by Smithery on 2026-10-31.
+const RFB_SMITHERY_LISTING = "https://smithery.ai/servers/@slookisen/rettfrabonden";
 
 const CHANNELS: Record<DistributionVertical, Entry[]> = {
   rfb: [
     {
       channel: "smithery",
-      url: "https://smithery.ai/servers/@slookisen/rettfrabonden",
-      install: "https://server.smithery.ai/@slookisen/rettfrabonden",
+      url: RFB_SMITHERY_LISTING,
+      install: RFB_SMITHERY_LISTING,
       description: "Public Smithery listing of the lokal MCP server (rett-fra-bonden). Reads are open; writes require X-API-Key.",
     },
     {
