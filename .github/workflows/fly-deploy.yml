@@ -75,6 +75,11 @@ jobs:
   test-determinism:
     name: Test-suite determinism gate (3x same SHA)
     runs-on: ubuntu-latest
+    # Pull requests only (dev-request 2026-11-29-ci-determinismeport-bare-paa-pr):
+    # the same tree already passed this gate on its PR, so the push /
+    # workflow_dispatch run on main after the merge no longer repeats the
+    # three extra suite runs. build-check still runs on main.
+    if: github.event_name == 'pull_request'
     # Independent of build-check — runs in parallel, does NOT gate/replace it.
     # dev-request 2026-07-25-testsuite-ikke-deterministisk-delte-globaler,
     # kriterium 4: tests/test.ts runs ~90+ test blocks concurrently in one
