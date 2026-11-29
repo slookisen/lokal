@@ -39,7 +39,31 @@
 //
 // Postnummer -> kommune uses the bundled Kartverket file via
 // norway-postnummer.ts (no network). Postnummer is parsed with the
-// validator's own parseAddressCore().
+// validator's own parseAddressCore(). G1's groups (classifyAddressValues) keep
+// using parseAddressCore() on purpose, so the G1 numbers stay comparable; it
+// takes the first standalone 4-digit token, so a house or postboks number can
+// be read as a postcode (pre-existing, review r1 N6). The G2 rule and
+// g2_dry_run use the stricter extractPostcodeForSamePostcodeRule() instead.
+//
+// `g2_dry_run` (skive G2, same dev-request): READ-ONLY preview of the
+// same-postcode address rule in crossSourceAgreement(). For every cohort row
+// the stored field_provenance is re-run through
+// crossSourceAgreement(…, "address", { ownName, samePostcodeRule: true }) —
+// the rule forced on regardless of RFB_ADDRESS_SAME_POSTCODE_RULE_ENABLED —
+// and compared with the stored verdict:
+//   would_change                    — stored address verdict is
+//                                     review_required with a conflict, and the
+//                                     re-run is cleared by the G2 rule itself
+//                                     (same_postcode_rule === true; review r1 N4)
+//   same_postcode_group_unchanged   — rows in the same_postcode group that
+//                                     would NOT change (e.g. the conflict came
+//                                     from the Tier-C / <2 high-quality branch)
+//   flag_enabled                    — the current env flag
+//   examples                        — up to ADDRESS_BREAKDOWN_EXAMPLES_PER_GROUP
+//                                     would_change rows: id, name, addresses
+//                                     (source, address, postcode); no e-mail,
+//                                     no phone
+// Nothing is written; no stored verdict changes.
 //
 // Auth: X-Admin-Key via pool-blocker-explain's requireAdmin (same check as
 // every admin route). Mounted under adminLimiter in index.ts.
@@ -58,6 +82,9 @@ import {
   usableFieldRecords,
   coerceProvenanceToArrayShape,
   isInferenceSource,
+  crossSourceAgreement,
+  isSamePostcodeRuleEnabled,
+  extractPostcodeForSamePostcodeRule,
 } from "../services/cross-source-validator";
 import { resolveKommuneFromPostnummer } from "../services/norway-postnummer";
 
@@ -139,6 +166,17 @@ function provenanceAddressValues(raw: string | null): { source: string; value: s
   }
 }
 
+/** Parsed field_provenance as the verifier reads it ({} when absent/unparseable). */
+function parseFieldProvenance(raw: string | null): Record<string, unknown> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 function emptyCounts(): Record<AddressBreakdownGroup, number> {
   const out = {} as Record<AddressBreakdownGroup, number>;
   for (const g of ADDRESS_BREAKDOWN_GROUPS) out[g] = 0;
@@ -174,6 +212,7 @@ router.get("/", (req: Request, res: Response) => {
   const byReason = { address_conflict: 0, address_uncorroborated: 0 };
   const pair = { count: 0, by_group: emptyCounts(), examples: [] as unknown[] };
   let total = 0;
+  const g2 = { would_change: 0, same_postcode_group_unchanged: 0, examples: [] as unknown[] };
 
   for (const row of rows) {
     const verdict = parseReviewReason(row.verification_review_reason);
@@ -217,6 +256,32 @@ router.get("/", (req: Request, res: Response) => {
       pair.by_group[group]++;
       if (pair.examples.length < ADDRESS_BREAKDOWN_EXAMPLES_PER_GROUP) pair.examples.push(example);
     }
+
+    // G2 dry run: the rule forced on, compared with the stored verdict.
+    const storedConflict =
+      isConflict && verdict?.address?.verdict === "review_required" && !!verdict?.address?.conflict;
+    const underRule = crossSourceAgreement(parseFieldProvenance(row.field_provenance), "address", {
+      ownName: row.name,
+      samePostcodeRule: true,
+    });
+    // Review r1 N4: only a change MADE BY the G2 rule counts. A re-run that is
+    // pool_eligible without the rule (newer provenance the stored verdict has
+    // not judged yet) is not a G2 change.
+    const wouldChange = storedConflict && underRule.same_postcode_rule === true;
+    if (wouldChange) {
+      g2.would_change++;
+      if (g2.examples.length < ADDRESS_BREAKDOWN_EXAMPLES_PER_GROUP) {
+        g2.examples.push({
+          id: row.id,
+          name: row.name,
+          addresses: provenanceAddressValues(row.field_provenance)
+            .filter((v) => !isInferenceSource(v.source))
+            .map((v) => ({ source: v.source, address: v.value, postcode: extractPostcodeForSamePostcodeRule(v.value) })),
+        });
+      }
+    } else if (group === "same_postcode") {
+      g2.same_postcode_group_unchanged++;
+    }
   }
 
   const sumOfGroups = ADDRESS_BREAKDOWN_GROUPS.reduce((s, g) => s + counts[g], 0);
@@ -240,6 +305,20 @@ router.get("/", (req: Request, res: Response) => {
       },
     },
     examples_per_group: ADDRESS_BREAKDOWN_EXAMPLES_PER_GROUP,
+    g2_dry_run: {
+      note:
+        "same-postcode address rule forced on (samePostcodeRule) against stored field_provenance; " +
+        "read-only, no verdict changed. would_change counts rows whose stored address verdict has a " +
+        "conflict and whose re-run is cleared by the G2 rule itself (same_postcode_rule). Rows in the " +
+        "same_postcode group whose conflict comes from the Tier-C branch (fewer than two Tier-A/B " +
+        "sources) are NOT changed by G2; same_postcode_group_unchanged counts them (with any other " +
+        "same_postcode row G2 does not clear). Postcodes here use the G2 extractor (last 4-digit token " +
+        "followed by a place name), not the G1 groups' parser.",
+      flag_enabled: isSamePostcodeRuleEnabled(),
+      would_change: g2.would_change,
+      same_postcode_group_unchanged: g2.same_postcode_group_unchanged,
+      examples: g2.examples,
+    },
   });
 });
 
