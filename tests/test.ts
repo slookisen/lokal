@@ -11943,13 +11943,13 @@ console.log("\n── vcard: CHARSET params + RFC 6266 Content-Disposition ─�
     const card = regMod56.marketplaceRegistry.getRegistryCard("https://rettfrabonden.com") as any;
     const dist = card["x-distribution"];
     assertTrue(
-      Array.isArray(dist) && dist.length === 8,
-      `pr-56: getRegistryCard() emits x-distribution with 8 entries (acp-product-feed removed while the feed has 0 rows) (got ${Array.isArray(dist) ? dist.length : typeof dist})`
+      Array.isArray(dist) && dist.length === 7,
+      `pr-56: getRegistryCard() emits x-distribution with 7 entries (acp-product-feed removed while the feed has 0 rows; smithery removed 2026-11-29, listing answers 404) (got ${Array.isArray(dist) ? dist.length : typeof dist})`
     );
     const channels = (dist || []).map((d: any) => d.channel).sort();
     assertTrue(
-      JSON.stringify(channels) === JSON.stringify(["a2a-registry", "agenstry", "custom-gpt", "glama", "mcp-so", "npm", "official-mcp-registry", "smithery"]),
-      `pr-56: x-distribution channels are exactly [a2a-registry, agenstry, custom-gpt, glama, mcp-so, npm, official-mcp-registry, smithery] (got ${JSON.stringify(channels)})`
+      JSON.stringify(channels) === JSON.stringify(["a2a-registry", "agenstry", "custom-gpt", "glama", "mcp-so", "npm", "official-mcp-registry"]),
+      `pr-56: x-distribution channels are exactly [a2a-registry, agenstry, custom-gpt, glama, mcp-so, npm, official-mcp-registry] (got ${JSON.stringify(channels)})`
     );
     const urlOf = (c: string) => (dist || []).find((d: any) => d.channel === c)?.url;
     assertTrue(
@@ -11962,15 +11962,13 @@ console.log("\n── vcard: CHARSET params + RFC 6266 Content-Disposition ─�
         a2aEntry.install.startsWith("https://rettfrabonden.com/.well-known/"),
       "pr-56: x-distribution a2a-registry.install correctly interpolates baseUrl"
     );
-    const smitheryEntry = (dist || []).find((d: any) => d.channel === "smithery");
     assertTrue(
-      smitheryEntry && smitheryEntry.url === "https://smithery.ai/servers/@slookisen/rettfrabonden",
-      "pr-56: x-distribution smithery.url points to public Smithery listing page"
+      !(dist || []).some((d: any) => d.channel === "smithery"),
+      "pr-56: x-distribution has no smithery channel (proxy shut down 2026-10-31, listing page answers 404)"
     );
     assertTrue(
-      smitheryEntry && smitheryEntry.install === smitheryEntry.url &&
-        !(dist || []).some((d: any) => /server\.smithery\.ai/.test(`${d.url} ${d.install} ${d.probe?.url}`)),
-      "pr-56: x-distribution smithery.install is the listing page; no entry points at the dead server.smithery.ai proxy"
+      !(dist || []).some((d: any) => /smithery\.ai/i.test(`${d.url} ${d.install} ${d.probe?.url}`)),
+      "pr-56: no x-distribution entry points at smithery.ai"
     );
 
     // Cleanup so subsequent tests can re-init their own db
