@@ -16,6 +16,9 @@
  *   (f) brreg_vs_own_website dimension: count, by_group, examples.
  *   (g) examples capped at 10 per group, carry name + source + address.
  *   (h) pure classifyAddressValues / isBrregVsOwnWebsite.
+ *   (i) skive G2: g2_dry_run (same-postcode rule forced on against the stored
+ *       field_provenance): would_change, same_postcode_group_unchanged,
+ *       flag_enabled, examples without e-mail/phone, and still no writes.
  *
  * All names and addresses are fictitious. Postnumre are real Kartverket
  * numbers (0150/0151 Oslo, 5003 Bergen) so the bundled lookup resolves them;
@@ -70,6 +73,8 @@ export async function runAdminAddressConflictBreakdownTests(opts: { log?: boolea
   })();
   const prevAdminKey = process.env.ADMIN_KEY;
   const prevAnalyticsAdminKey = process.env.ANALYTICS_ADMIN_KEY;
+  const G2_ENV = "RFB_ADDRESS_SAME_POSTCODE_RULE_ENABLED";
+  const prevG2 = process.env[G2_ENV];
 
   const testDb = new Database(":memory:");
   testDb.pragma("journal_mode = DELETE");
@@ -81,6 +86,7 @@ export async function runAdminAddressConflictBreakdownTests(opts: { log?: boolea
     __initSchemaForTesting(testDb as any);
     process.env.ADMIN_KEY = ADMIN_KEY;
     delete process.env.ANALYTICS_ADMIN_KEY;
+    delete process.env[G2_ENV];
 
     const routePath = require.resolve("./admin-address-conflict-breakdown");
     delete require.cache[routePath];
@@ -145,15 +151,25 @@ export async function runAdminAddressConflictBreakdownTests(opts: { log?: boolea
     }
 
     // ── cohort fixtures ──
-    // 12 x same_postcode (cap test)
+    // 12 x same_postcode (cap test). G2: rows 01-03 carry the same Tier-A pair
+    // in field_provenance (the rule would clear them); row 04 carries a
+    // homepage + Tier-C (osm) pair (the <2 high-quality branch, unchanged);
+    // 05-12 have no stored provenance (unchanged).
+    const prov = (pairs: [string, string][]) =>
+      JSON.stringify({
+        address: pairs.map(([source_type, value]) => ({ value, source_type, fetched_at: "2026-11-01T00:00:00Z" })),
+        phone: [{ value: "+47 91234567", source_type: "homepage", fetched_at: "2026-11-01T00:00:00Z" }],
+      });
     for (let i = 1; i <= 12; i++) {
+      const pairs: [string, string][] = [
+        ["homepage", `Testveien ${i}, 0150 Oslo`],
+        [i === 4 ? "osm" : "google_places", `Annenveien ${i}, 0150 Oslo`],
+      ];
       insert({
         id: `acb-same-${String(i).padStart(2, "0")}`,
         name: `Testgard Lik ${String(i).padStart(2, "0")}`,
-        reviewReason: conflictVerdict([
-          ["homepage", `Testveien ${i}, 0150 Oslo`],
-          ["google_places", `Annenveien ${i}, 0150 Oslo`],
-        ]),
+        reviewReason: conflictVerdict(pairs),
+        fieldProvenance: i <= 4 ? prov(pairs) : undefined,
       });
     }
     // same kommune, different postnummer; brreg vs own website
@@ -172,6 +188,10 @@ export async function runAdminAddressConflictBreakdownTests(opts: { log?: boolea
       reviewReason: conflictVerdict([
         ["brreg", "Kontorgata 4, 5003 Bergen"],
         ["website_homepage", "Gardsgata 4, 0150 Oslo"],
+      ]),
+      fieldProvenance: prov([
+        ["brreg", "Kontorgata 4, 5003 Bergen"],
+        ["homepage", "Gardsgata 4, 0150 Oslo"],
       ]),
     });
     // postnummer missing on one side
@@ -336,6 +356,33 @@ export async function runAdminAddressConflictBreakdownTests(opts: { log?: boolea
     assertTrue(mod.isBrregVsOwnWebsite([v("brreg", null, null), v("website_homepage:x.no", null, null)]), "h10: prefixed");
     assertTrue(!mod.isBrregVsOwnWebsite([v("brreg", null, null), v("google_places", null, null)]), "h11: brreg+places no");
     assertTrue(!mod.isBrregVsOwnWebsite([v("homepage", null, null)]), "h12: homepage alone no");
+
+    // ── (i) G2 dry run ──
+    const d = b.g2_dry_run;
+    assertTrue(!!d, "i0: g2_dry_run present");
+    assertEq(d.flag_enabled, false, "i1: flag_enabled false with env unset");
+    assertEq(d.would_change, 3, "i2: would_change = acb-same-01..03 (Tier-A pair, one postnummer)");
+    assertEq(d.same_postcode_group_unchanged, 9, "i3: same_postcode rows unchanged = 04 (Tier-C) + 05-12 (no provenance)");
+    assertEq(d.examples.map((e: any) => e.id), ["acb-same-01", "acb-same-02", "acb-same-03"], "i4: example ids");
+    assertEq(d.examples[0], {
+      id: "acb-same-01",
+      name: "Testgard Lik 01",
+      addresses: [
+        { source: "homepage", address: "Testveien 1, 0150 Oslo", postcode: "0150" },
+        { source: "google_places", address: "Annenveien 1, 0150 Oslo", postcode: "0150" },
+      ],
+    }, "i5: example shape id/name/addresses(source, address, postcode)");
+    assertTrue(!/@|\+47/.test(JSON.stringify(d)), "i6: no e-mail or phone in g2_dry_run");
+    // The existing G1 fields are unchanged by the G2 additions.
+    assertEq(g("same_postcode").count, 12, "i7: G1 same_postcode count unchanged");
+    // flag_enabled follows the env; counts do not (the rule is forced on).
+    process.env[G2_ENV] = "1";
+    const before2 = snapshot();
+    const r2 = await call();
+    assertEq(snapshot(), before2, "i8: no writes with flag on either");
+    assertEq(r2.body.g2_dry_run.flag_enabled, true, "i9: flag_enabled true with env 1");
+    assertEq(r2.body.g2_dry_run.would_change, 3, "i10: would_change independent of env");
+    delete process.env[G2_ENV];
   } catch (err: any) {
     failed++;
     failures.push("admin-address-conflict-breakdown: unexpected error: " + String(err?.stack || err?.message || err));
@@ -344,6 +391,8 @@ export async function runAdminAddressConflictBreakdownTests(opts: { log?: boolea
     else process.env.ADMIN_KEY = prevAdminKey;
     if (prevAnalyticsAdminKey === undefined) delete process.env.ANALYTICS_ADMIN_KEY;
     else process.env.ANALYTICS_ADMIN_KEY = prevAnalyticsAdminKey;
+    if (prevG2 === undefined) delete process.env[G2_ENV];
+    else process.env[G2_ENV] = prevG2;
     try {
       if (prevDb) __setDbForTesting(prevDb);
     } catch {

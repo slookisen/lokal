@@ -49,7 +49,21 @@ export type CrossSourceResult = {
     values: { source: string; value: string }[];
     severity: "minor" | "major";
   };
+  // dev-request 2026-11-15-rfb-adressekonflikt-smal-regel-torrkjoring, G2:
+  // set (true) only when the same-postcode address rule turned a final
+  // high-quality disagreement into pool_eligible. Absent otherwise.
+  same_postcode_rule?: boolean;
 };
+
+/**
+ * dev-request 2026-11-15-rfb-adressekonflikt-smal-regel-torrkjoring, G2:
+ * the same-postcode address rule is on only when
+ * RFB_ADDRESS_SAME_POSTCODE_RULE_ENABLED is exactly "1". Read at call time
+ * (not cached at module load) so tests can toggle it. Default: off.
+ */
+export function isSamePostcodeRuleEnabled(): boolean {
+  return process.env.RFB_ADDRESS_SAME_POSTCODE_RULE_ENABLED === "1";
+}
 
 // ─── Tier classification ────────────────────────────────────────────────────
 
@@ -290,7 +304,11 @@ export function crossSourceAgreement(
   // dev-request 2026-10-01-rfb-adressenormalisering-c1: the row's own name, so a
   // leading own-name ("Solvang Gård Bergenvegen 18") can be ignored when
   // comparing addresses. Optional — callers without it keep the company-form rule.
-  opts: { ownName?: string | null } = {}
+  // G2 (dev-request 2026-11-15-rfb-adressekonflikt-smal-regel-torrkjoring):
+  // samePostcodeRule overrides RFB_ADDRESS_SAME_POSTCODE_RULE_ENABLED. Internal,
+  // for the read-only dry run in admin-address-conflict-breakdown; production
+  // callers do not pass it, so they follow the env flag.
+  opts: { ownName?: string | null; samePostcodeRule?: boolean } = {}
 ): CrossSourceResult {
   const raw = fieldProvenance[fieldName];
 
@@ -461,6 +479,29 @@ export function crossSourceAgreement(
         source_count: valid.length,
         sources_used,
         verdict: "pool_eligible",
+      };
+    }
+  }
+
+  // ── G2: same-postcode address rule (behind a flag, default off) ──────────
+  // dev-request 2026-11-15-rfb-adressekonflikt-smal-regel-torrkjoring, G2.
+  // Only reached for ≥2 Tier-A/B sources that neither the byCore grouping nor
+  // the orchestrator-pr-13 relaxation could reconcile. When EVERY high-quality
+  // record carries a postnummer (parseAddressCore) and they are all the same,
+  // the sources point at the same postal area and this is not counted as an
+  // address conflict. A missing postcode on any record, or two different
+  // postcodes, keeps the disagreement below. The Tier-C / single-source
+  // branch above (highQuality.length < 2) is deliberately not touched: that
+  // is a source-quality problem, not this rule. Flag off → unchanged result.
+  if (fieldName === "address" && (opts.samePostcodeRule ?? isSamePostcodeRuleEnabled())) {
+    const postcodes = highQuality.map((r) => parseAddressCore(r.value, opts.ownName).postcode);
+    if (postcodes.every((pc) => !!pc) && new Set(postcodes).size === 1) {
+      return {
+        agree: true,
+        source_count: valid.length,
+        sources_used,
+        verdict: "pool_eligible",
+        same_postcode_rule: true,
       };
     }
   }

@@ -55791,6 +55791,26 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-11-15-rfb-adressekonflikt-smal-regel-torrkjoring, G2:
+// same-postcode address rule in crossSourceAgreement(), behind
+// RFB_ADDRESS_SAME_POSTCODE_RULE_ENABLED (AK3 flag off = unchanged, AK4 flag
+// on). Toggles that env var (restored in finally), so runSerial.
+runSerial(async () => {
+  console.log("\n── G2: adresseregel samme postnummer (crossSourceAgreement, flagg av som standard) ──");
+  try {
+    const { runCrossSourceSamePostcodeG2Tests } = require("../src/services/cross-source-same-postcode-g2.test") as
+      typeof import("../src/services/cross-source-same-postcode-g2.test");
+    const r = await runCrossSourceSamePostcodeG2Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("cross-source-same-postcode-g2: " + f);
+    console.log(`  cross-source-same-postcode-g2: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("cross-source-same-postcode-g2: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-11-15-rfb-butikkregel-fisk-og-kjott, slice E2: READ-ONLY
 // classification dry-run suggests retail_focus (fisk/kjott/frukt_gront/annet),
 // reason, chain names, scope=all and counts. Own in-memory DB; swaps
