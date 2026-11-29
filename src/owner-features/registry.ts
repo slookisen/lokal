@@ -555,6 +555,8 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
   }),
 
   // ── Produkter og priser ─────────────────────────────────────────────────
+  // Varer klare ved første innlogging (dev-request 2026-11-29): the takeover fetch and the one-time admin batch only stage
+  // pending suggestions through this same import job (flag PRODUCT_PREFETCH_OWNER_ENABLED, default off); no new owner choice or text.
   entry({
     key: "products.import", group: "products", type: "action",
     faqAnchor: "oppdatering",

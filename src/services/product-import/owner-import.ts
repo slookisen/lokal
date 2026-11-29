@@ -59,6 +59,12 @@ export const OWNER_FETCH_MAX_CONCURRENT = 2;
 /** The whole fetch (≤ 8 pages + robots.txt + one LLM call) is given up after this. */
 export const OWNER_FETCH_TIMEOUT_MS = 120_000;
 export const OWNER_FETCH_HOST_INTERVAL_MS = 1000;
+/**
+ * product_import_runs.campaign of an owner_fetch the platform started for the owner at takeover or by the one-time
+ * admin batch (dev-request 2026-11-29-rfb-varer-klare-ved-forste-innlogging). Such a run is NOT counted against the
+ * owner's daily limit (ownerFetchesToday); it stages 'pending' suggestions exactly like the owner's own fetch.
+ */
+export const OWNER_PREFETCH_CAMPAIGN = "owner-prefetch";
 export const OWNER_IMPORT_MAX_PRICE_NOK = 100_000;
 
 export const OWNER_FETCH_DAILY_LIMIT_MESSAGE =
@@ -106,6 +112,10 @@ export function __awaitOwnerFetchForTesting(runId: string): Promise<void> {
 /** Whether this process is still running the owner fetch `runId` (else a 'running' row reads as interrupted). */
 export function isOwnerFetchJobRunning(runId: string): boolean {
   return jobs.has(runId);
+}
+/** The promises of the owner fetches running in this process (the takeover queue waits on them for a free slot). */
+export function runningOwnerFetchPromises(): Promise<void>[] {
+  return [...jobs.values()].map((j) => j.promise);
 }
 /** Test-only: forget in-process jobs (as after a restart). */
 export function __forgetOwnerFetchJobsForTesting(): void {
@@ -165,7 +175,8 @@ export function ownerFetchesToday(agentId: string, nowMs: number): number {
   const row = getDb()
     .prepare(
       `SELECT COUNT(*) AS n FROM product_import_runs
-        WHERE mode = 'owner_fetch' AND agent_id = ? AND created_at >= ? AND created_at < ?`,
+        WHERE mode = 'owner_fetch' AND agent_id = ? AND created_at >= ? AND created_at < ?
+          AND COALESCE(campaign, '') <> '${OWNER_PREFETCH_CAMPAIGN}'`,
     )
     .get(agentId, start, end) as { n: number };
   return row.n;
@@ -285,8 +296,12 @@ export type StartFetchResult =
  * `opts.llmCap` (default 1, the Skive 3 portal path): how many LLM calls the
  * fetch may make. The Skive 3b outreach re-fetch passes 0 unless the measured
  * LLM accuracy allows the LLM tier there (outreachLlmAllowed).
+ * `opts.prefetch` (takeover / admin batch): the platform starts the fetch, not
+ * the owner — it is marked (campaign OWNER_PREFETCH_CAMPAIGN), skips the
+ * owner's daily limit and does not count against it. Everything else (LLM
+ * layer, caps, concurrency, staging as 'pending') is the owner's own fetch.
  */
-export function startOwnerFetch(agentId: string, deps: OwnerImportDeps = testDeps ?? {}, opts: { llmCap?: 0 | 1 } = {}): StartFetchResult {
+export function startOwnerFetch(agentId: string, deps: OwnerImportDeps = testDeps ?? {}, opts: { llmCap?: 0 | 1; prefetch?: boolean } = {}): StartFetchResult {
   const llmCap = opts.llmCap ?? 1;
   const db = getDb();
   const now = deps.now ?? Date.now;
@@ -295,7 +310,7 @@ export function startOwnerFetch(agentId: string, deps: OwnerImportDeps = testDep
   for (const j of jobs.values()) {
     if (j.agentId === agentId) return { ok: false, status: 409, error: "fetch_running", message: OWNER_FETCH_RUNNING_MESSAGE };
   }
-  if (ownerFetchesToday(agentId, now()) >= OWNER_FETCH_DAILY_LIMIT) {
+  if (!opts.prefetch && ownerFetchesToday(agentId, now()) >= OWNER_FETCH_DAILY_LIMIT) {
     return { ok: false, status: 429, error: "daily_limit", message: OWNER_FETCH_DAILY_LIMIT_MESSAGE };
   }
   if (jobs.size >= OWNER_FETCH_MAX_CONCURRENT) {
@@ -306,9 +321,9 @@ export function startOwnerFetch(agentId: string, deps: OwnerImportDeps = testDep
   // Checks and INSERT run in one synchronous stretch: no other request can
   // slip between the count and the row that it counts.
   db.prepare(
-    `INSERT INTO product_import_runs (id, mode, status, params_json, profiles_total, llm_call_cap, agent_id, created_at)
-     VALUES (?, 'owner_fetch', 'running', ?, 1, ?, ?, ?)`,
-  ).run(runId, JSON.stringify({ website }), llmCap, agentId, sqlTs(startedMs));
+    `INSERT INTO product_import_runs (id, mode, status, params_json, profiles_total, llm_call_cap, agent_id, campaign, created_at)
+     VALUES (?, 'owner_fetch', 'running', ?, 1, ?, ?, ?, ?)`,
+  ).run(runId, JSON.stringify({ website }), llmCap, agentId, opts.prefetch ? OWNER_PREFETCH_CAMPAIGN : null, sqlTs(startedMs));
   const promise = runOwnerFetch(runId, agentId, website, deps, llmCap).finally(() => jobs.delete(runId));
   jobs.set(runId, { agentId, promise });
   return { ok: true, run_id: runId, status: "running" };

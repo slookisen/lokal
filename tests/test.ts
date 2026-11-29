@@ -54758,7 +54758,6 @@ runSerial(async () => {
 // staged only in product_import_candidates (not on profile / offers / feed),
 // read-only preview diff, merge-publish as owner_import with owner lock and
 // catalog sync (not orderable alone), 3 fetches per UTC day, concurrency cap.
-// Swaps the getDb() singleton and env (restored in finally) — runSerial, tail position.
 runSerial(async () => {
   console.log("\n── produktimport skive 3-1: eierhenting fra egen nettside ──");
   try {
@@ -54833,6 +54832,25 @@ runSerial(async () => {
 // controls (category label, alcohol, duplicate/unchanged, unanchored price,
 // LLM tier only at measured accuracy ≥ 0.95); nothing public, no e-mail,
 // not counted in the owner's daily fetch limit.
+// Swaps the getDb() singleton and env (restored in finally) — runSerial, tail position.
+// Varer klare ved første innlogging, slice 1: henting ved overtakelse + admin-pulje (flagg PRODUCT_PREFETCH_OWNER_ENABLED).
+// Swaps the getDb() singleton and env (restored in finally) — runSerial.
+runSerial(async () => {
+  console.log("\n── varer klare ved første innlogging: henting ved overtakelse ──");
+  try {
+    const { runTakeoverPrefetchTests } = require("../src/services/product-import/takeover-prefetch.test") as
+      typeof import("../src/services/product-import/takeover-prefetch.test");
+    const r = await runTakeoverPrefetchTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("takeover-prefetch: " + f);
+    console.log(`  takeover-prefetch: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("takeover-prefetch: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // Swaps the getDb() singleton and env (restored in finally) — runSerial, tail position.
 runSerial(async () => {
   console.log("\n── produktimport skive 3b-1: forhåndsuttrekk før utsendelse ──");
