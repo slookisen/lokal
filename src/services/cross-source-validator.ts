@@ -206,6 +206,26 @@ export function parseAddressCore(
   return { core, postcode: pcMatch ? pcMatch[1] : null };
 }
 
+/**
+ * dev-request 2026-11-15-rfb-adressekonflikt-smal-regel-torrkjoring, G2
+ * (review r1, B1): the postnummer as the G2 same-postcode rule reads it. The
+ * LAST 4-digit token (not part of a longer number) that is followed by
+ * whitespace and a place name of ≥2 letters ("0150 Oslo", "1500 Moss").
+ * No such token → null (postcode missing). Stricter than parseAddressCore(),
+ * which takes the first standalone 4-digit token anywhere and so reads a
+ * house number ("Storgata 1000") or a postboks number ("Postboks 1234") as
+ * a postcode. Used ONLY by the G2 rule in crossSourceAgreement() and by the
+ * g2_dry_run in admin-address-conflict-breakdown. parseAddressCore(), the
+ * PR-130 byCore grouping and G1's classifyAddressValues() keep using
+ * parseAddressCore() unchanged; the postboks-number misread there (N6:
+ * "Postboks 1234, 0150 Oslo" + "Postboks 1234, 5003 Bergen" agree via
+ * PR-130) is pre-existing and not changed by G2.
+ */
+export function extractPostcodeForSamePostcodeRule(raw: string): string | null {
+  const matches = [...String(raw ?? "").matchAll(/(?<!\d)(\d{4})\s+\p{L}{2,}/gu)];
+  return matches.length > 0 ? matches[matches.length - 1][1] : null;
+}
+
 function normalizePhone(raw: string): string {
   // Strip +47, 0047, leading +, then remove all non-digit characters
   return raw
@@ -487,14 +507,15 @@ export function crossSourceAgreement(
   // dev-request 2026-11-15-rfb-adressekonflikt-smal-regel-torrkjoring, G2.
   // Only reached for ≥2 Tier-A/B sources that neither the byCore grouping nor
   // the orchestrator-pr-13 relaxation could reconcile. When EVERY high-quality
-  // record carries a postnummer (parseAddressCore) and they are all the same,
+  // record carries a postnummer (extractPostcodeForSamePostcodeRule — not
+  // parseAddressCore, which misreads house numbers) and they are all the same,
   // the sources point at the same postal area and this is not counted as an
   // address conflict. A missing postcode on any record, or two different
   // postcodes, keeps the disagreement below. The Tier-C / single-source
   // branch above (highQuality.length < 2) is deliberately not touched: that
   // is a source-quality problem, not this rule. Flag off → unchanged result.
   if (fieldName === "address" && (opts.samePostcodeRule ?? isSamePostcodeRuleEnabled())) {
-    const postcodes = highQuality.map((r) => parseAddressCore(r.value, opts.ownName).postcode);
+    const postcodes = highQuality.map((r) => extractPostcodeForSamePostcodeRule(r.value));
     if (postcodes.every((pc) => !!pc) && new Set(postcodes).size === 1) {
       return {
         agree: true,

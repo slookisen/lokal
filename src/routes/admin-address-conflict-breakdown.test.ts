@@ -154,7 +154,11 @@ export async function runAdminAddressConflictBreakdownTests(opts: { log?: boolea
     // 12 x same_postcode (cap test). G2: rows 01-03 carry the same Tier-A pair
     // in field_provenance (the rule would clear them); row 04 carries a
     // homepage + Tier-C (osm) pair (the <2 high-quality branch, unchanged);
-    // 05-12 have no stored provenance (unchanged).
+    // 05: provenance that agrees WITHOUT the rule (newer than the stored
+    // conflict) — pool_eligible on re-run but not a G2 change (review r1 N4);
+    // 06: house number read as postcode by parseAddressCore, postcode missing
+    // for the G2 extractor (review r1 B1) — unchanged;
+    // 07-12 have no stored provenance (unchanged).
     const prov = (pairs: [string, string][]) =>
       JSON.stringify({
         address: pairs.map(([source_type, value]) => ({ value, source_type, fetched_at: "2026-11-01T00:00:00Z" })),
@@ -169,7 +173,11 @@ export async function runAdminAddressConflictBreakdownTests(opts: { log?: boolea
         id: `acb-same-${String(i).padStart(2, "0")}`,
         name: `Testgard Lik ${String(i).padStart(2, "0")}`,
         reviewReason: conflictVerdict(pairs),
-        fieldProvenance: i <= 4 ? prov(pairs) : undefined,
+        fieldProvenance:
+          i <= 4 ? prov(pairs)
+          : i === 5 ? prov([["homepage", "Testveien 5, 0150 Oslo"], ["google_places", "Testveien 5, 0150 Oslo"]])
+          : i === 6 ? prov([["homepage", "Gardsveien 1500"], ["google_places", "Annenveien 6, 1500 Moss"]])
+          : undefined,
       });
     }
     // same kommune, different postnummer; brreg vs own website
@@ -362,7 +370,12 @@ export async function runAdminAddressConflictBreakdownTests(opts: { log?: boolea
     assertTrue(!!d, "i0: g2_dry_run present");
     assertEq(d.flag_enabled, false, "i1: flag_enabled false with env unset");
     assertEq(d.would_change, 3, "i2: would_change = acb-same-01..03 (Tier-A pair, one postnummer)");
-    assertEq(d.same_postcode_group_unchanged, 9, "i3: same_postcode rows unchanged = 04 (Tier-C) + 05-12 (no provenance)");
+    assertEq(d.same_postcode_group_unchanged, 9,
+      "i3: same_postcode rows unchanged = 04 (Tier-C) + 05 (agrees without rule, N4) + 06 (house number, B1) + 07-12");
+    assertTrue(!d.examples.some((e: any) => e.id === "acb-same-05"), "i3b: N4 row agreeing without the rule is not a G2 change");
+    assertTrue(!d.examples.some((e: any) => e.id === "acb-same-06"), "i3c: B1 house-number row is not a G2 change");
+    assertTrue(/Tier-C/.test(d.note) && /same_postcode_group_unchanged/.test(d.note),
+      "i3d: note says Tier-C same_postcode rows are not changed and are counted as unchanged (N5)");
     assertEq(d.examples.map((e: any) => e.id), ["acb-same-01", "acb-same-02", "acb-same-03"], "i4: example ids");
     assertEq(d.examples[0], {
       id: "acb-same-01",

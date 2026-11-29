@@ -14,6 +14,10 @@
  *        postcodes / a missing postcode / a Tier-C pair → unchanged.
  *   ovr  opts.samePostcodeRule overrides the env both ways.
  *   iso  phone / business_status are never touched by the rule.
+ *   r1   review r1 fix-up: house numbers are not postcodes (B1), both
+ *        postcodes missing (N1), three sources with one odd postcode (N2),
+ *        phone with 4-digit groups (N3), the pre-existing PR-130 postboks
+ *        agreement (N6, unchanged) and the dedicated G2 extractor.
  *
  * All names and addresses are fictitious.
  *
@@ -22,7 +26,11 @@
  *   npx tsx src/services/cross-source-same-postcode-g2.test.ts
  */
 
-import { crossSourceAgreement, isSamePostcodeRuleEnabled } from "./cross-source-validator";
+import {
+  crossSourceAgreement,
+  isSamePostcodeRuleEnabled,
+  extractPostcodeForSamePostcodeRule,
+} from "./cross-source-validator";
 
 export interface TestSummary {
   passed: number;
@@ -192,6 +200,63 @@ export async function runCrossSourceSamePostcodeG2Tests(opts: { log?: boolean } 
       "pool_eligible",
       "ak4-8: Tier-C value with another postcode is outside the high-quality set",
     );
+
+    // ── r1: review r1 fix-up (B1 house numbers, N1/N2/N3, N6 pre-existing) ──
+    const pair = (a: string, b: string, sa = "homepage", sb = "google_places") =>
+      ({ address: [rec(sa, a), rec(sb, b)] });
+    const conflictOf = (fp: Record<string, unknown>) => {
+      const r = crossSourceAgreement(fp, "address", { samePostcodeRule: true });
+      return { verdict: r.verdict, conflict: !!r.conflict, marker: r.same_postcode_rule ?? null };
+    };
+    const STILL_CONFLICT = { verdict: "review_required", conflict: true, marker: null };
+    assertEq(conflictOf(pair("Storgata 1000, 0150 Oslo", "Fjordveien 1000, 5003 Bergen")), STILL_CONFLICT,
+      "r1-b1a: same 4-digit house number, different postcodes → still conflict");
+    assertEq(conflictOf(pair("Gardsveien 1500", "Annenveien 2, 1500 Moss")), STILL_CONFLICT,
+      "r1-b1b: house number equal to the other postcode, one postcode missing → still conflict");
+    assertEq(conflictOf(pair("Postboks 1234, 0150 Oslo", "Storgata 5, 0150 Oslo")),
+      { verdict: "pool_eligible", conflict: false, marker: true },
+      "r1-b1c: postboks + street, same postcode → pool_eligible under the rule");
+    assertEq(conflictOf(pair("Gardsveien 7", "Annenveien 8", "homepage", "brreg")), STILL_CONFLICT,
+      "r1-n1: two Tier-A/B sources both without a postcode → still conflict");
+    assertEq(
+      conflictOf({ address: [
+        rec("homepage", "Testveien 1, 0150 Oslo"),
+        rec("google_places", "Annenveien 2, 0150 Oslo"),
+        rec("brreg", "Kontorgata 4, 5003 Bergen"),
+      ] }),
+      STILL_CONFLICT,
+      "r1-n2: three Tier-A/B, two share a postcode, one differs → still conflict",
+    );
+    // N6 (pre-existing, NOT changed by G2): parseAddressCore reads the postboks
+    // number as the postcode, so the PR-130 byCore path already agrees these
+    // two — with or without the flag, and without the G2 marker.
+    const n6 = pair("Postboks 1234, 0150 Oslo", "Postboks 1234, 5003 Bergen");
+    setEnv(undefined);
+    const n6Off = crossSourceAgreement(n6, "address");
+    assertEq(n6Off.verdict, "pool_eligible", "r1-n6a: pre-existing PR-130 agreement (flag off)");
+    assertEq(crossSourceAgreement(n6, "address", { samePostcodeRule: true }), n6Off,
+      "r1-n6b: G2 rule does not change the PR-130 result (no marker)");
+    // N3: phone values with 4-digit groups are never touched by the rule. The
+    // second pair would share an extracted "postcode" (5678 + word), so it
+    // catches a removed fieldName === "address" guard.
+    for (const [a, b, label] of [
+      ["Tlf 1234 5678", "+47 1234 9999", "r1-n3a"],
+      ["Tlf 1234 5678 sentralbord", "Mobil 9999 5678 kontor", "r1-n3b"],
+    ]) {
+      const fp = { phone: [rec("homepage", a), rec("google_places", b)] };
+      setEnv(undefined);
+      const off = crossSourceAgreement(fp, "phone");
+      setEnv("1");
+      const onP = crossSourceAgreement(fp, "phone", { samePostcodeRule: true });
+      assertEq(onP, off, `${label}: phone with 4-digit groups unchanged with the rule on`);
+      assertEq(onP.verdict, "review_required", `${label}: phone stays review_required`);
+    }
+    // The dedicated extractor itself.
+    assertEq(extractPostcodeForSamePostcodeRule("Storgata 1000, 0150 Oslo"), "0150", "r1-x1: last postcode + place name");
+    assertEq(extractPostcodeForSamePostcodeRule("Gardsveien 1500"), null, "r1-x2: house number alone → missing");
+    assertEq(extractPostcodeForSamePostcodeRule("Postboks 1234, 0150 Oslo"), "0150", "r1-x3: postboks number skipped");
+    assertEq(extractPostcodeForSamePostcodeRule("Vegen 3, 12345 Sted"), null, "r1-x4: part of a longer number → missing");
+    assertEq(extractPostcodeForSamePostcodeRule("Fjellet 2, 9990 Båtsfjord"), "9990", "r1-x5: unicode place name");
 
     // ── ovr: samePostcodeRule overrides the env ──
     setEnv(undefined);
