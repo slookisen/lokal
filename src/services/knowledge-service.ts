@@ -1,4 +1,5 @@
 import { v4 as uuid } from "uuid";
+import { scheduleTakeoverPrefetch } from "./product-import/takeover-prefetch";
 import crypto from "crypto";
 import { getDb } from "../database/init";
 import { isDisplayablePhone, validatePhoneForWrite, stripTrailingContactLabel, stripLeadingContactLabel } from "./contact-normalizer";
@@ -2117,6 +2118,8 @@ class KnowledgeService {
     }
 
     const claimToken = db.transaction(() => this.grantClaimOwnership(claim, claim.code_sent_to, "claim"))();
+    // Varer klare ved første innlogging: fire-and-forget, flag off = nothing; never affects the approval.
+    scheduleTakeoverPrefetch(claim.agent_id);
     return { success: true, claimToken };
   }
 
@@ -2331,6 +2334,8 @@ class KnowledgeService {
       return null;
     })();
     if (refused) return { ok: false, error: refused };
+    // Varer klare ved første innlogging: fire-and-forget, flag off = nothing; never affects the approval.
+    scheduleTakeoverPrefetch(claim.agent_id);
     const agent = db.prepare("SELECT is_verified FROM agents WHERE id = ?").get(claim.agent_id) as { is_verified: number } | undefined;
     return { ok: true, agentId: claim.agent_id, email, isVerified: agent?.is_verified === 1 };
   }
