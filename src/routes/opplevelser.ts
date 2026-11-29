@@ -874,6 +874,7 @@ import {
 } from "../services/email-service";
 import { resolveOutreachSeedRecipients, sendOutreachSeedCopies, type OutreachSeedCopyResult } from "../services/outreach-seed-copies";
 import { crmService } from "../services/crm-service";
+import { replyOwnText } from "../services/cs-inbound";
 import { renderGardssalgClaimMagicLink } from "../services/email-service";
 import { archiveGardssalgClaimMail, isGardssalgClaimWelcomeEmailEnabled, GARDSSALG_CLAIM_CRM_LINK_PLACEHOLDER } from "../services/gardssalg-claim-crm-archive";
 import { crmSenderAddress } from "../services/crm-platform-identity";
@@ -22822,7 +22823,9 @@ interface GardssalgV4MeasurementRow {
 /**
  * Per lane send: replied, «fjern» reply, and unsubscribed («fjern» or an email_bounces
  * 'unsubscribe' row after the send). Shared by the v4 measurement (`by_round`) and the
- * A2 per-round stop rule, so both count the same thing.
+ * A2 per-round stop rule, so both count the same thing. «fjern» is read only in the
+ * text the sender wrote (replyOwnText): our own mail, quoted in the reply, tells the
+ * recipient to answer «fjern» and must not count.
  */
 export function makeGardssalgOutreachOptoutClassifier(rfbDb: ReturnType<typeof getRfbDb>) {
   // Two statements instead of one OR: thread_id is indexed (idx_crm_messages_thread);
@@ -22850,7 +22853,7 @@ export function makeGardssalgOutreachOptoutClassifier(rfbDb: ReturnType<typeof g
       ...(recipient ? (replyByAddressStmt.all(recipient, sentAt) as Array<{ id: string; body_text: string | null }>) : []),
     ];
     const replies = replyRows.filter((r, i) => replyRows.findIndex((x) => x.id === r.id) === i);
-    const fjern = replies.some((r) => /\bfjern\b/i.test(r.body_text ?? ""));
+    const fjern = replies.some((r) => /\bfjern\b/i.test(replyOwnText(r.body_text)));
     const unsubscribed = fjern || (recipient !== "" && (unsubStmt.get(recipient, sentAt) as { n: number }).n > 0);
     return { replied: replies.length > 0, fjern, unsubscribed };
   };

@@ -52,6 +52,10 @@
  *              other messages of the Gmail thread land on the server thread
  *              (and reopen it); a copy that is not first makes no alias; a
  *              CR/LF in the subject cannot move the marker.
+ *   ci118-ci132 replyOwnText: the part of a reply the sender wrote — «>»
+ *              lines out, the text ends at an Outlook header block, an
+ *              «Original Message» line or an attribution above an unprefixed
+ *              quote; a reply below or between «>» lines is kept.
  *
  * Every assertion reads the DATABASE where a write is claimed.
  *
@@ -134,6 +138,59 @@ export function runCsInboundTests(opts: { log?: boolean } = {}): Promise<TestSum
       eq(ci.classifyAutomated({ subject: "Hei", fromEmail: "x@y.no", headers: ci.readInboundHeaders({ headers: { "Auto-Submitted": "auto-replied" } }) }).kind, "auto_reply", "ci17: Auto-Submitted: auto-replied → auto_reply");
       eq(ci.classifyAutomated({ subject: "Hei", fromEmail: "x@y.no", headers: ci.readInboundHeaders({ headers: [{ name: "Auto-Submitted", value: "no" }] }) }).kind, null, "ci18: Auto-Submitted: no → not automated (array header shape)");
       eq([wh.forwardSucceeded({ success: true }), wh.forwardSucceeded({ success: false }), wh.forwardSucceeded(undefined), wh.forwardSucceeded(true)], [true, false, false, false], "ci19: only {success:true} counts as forwarded");
+
+      // ci118-ci132: replyOwnText — the part of a reply the sender wrote
+      // (dev-request 2026-11-29-gjennomgang-fem-kodefeil, K2).
+      {
+        const ours = "Hei,\n\nSolbakken gård står på Opplevagent.\n\nVil dere ikke stå der, svarer dere «fjern».\n\nVennlig hilsen\nDaniel Fredriksen";
+        const quoted = ours.split("\n").map((l) => (l ? `> ${l}` : ">")).join("\n");
+        const flat = (s: string) => s.replace(/\s+/g, " ");
+        const noAttr = "tor. 20. nov. 2026 kl. 10:15 skrev Daniel Fredriksen <kontakt@opplevagent.no>:";
+        eq([ci.replyOwnText(null), ci.replyOwnText(undefined), ci.replyOwnText("")], ["", "", ""], "ci118: no text → empty");
+        eq(ci.replyOwnText("Fjern meg fra lista.\r\n\r\nMvh Kari\r\n"), "Fjern meg fra lista.\n\nMvh Kari", "ci119: a reply without a quote is kept whole (CRLF → LF, trimmed)");
+        eq(ci.replyOwnText(`Adressen er feil. Riktig er Storgata 2.\n\n${noAttr}\n\n${quoted}\n`), "Adressen er feil. Riktig er Storgata 2.\n\ntor. 20. nov. 2026 kl.",
+          "ci120: Gmail reply — the «>» lines and the attribution are left out (the date in front of «skrev» may stay)");
+        eq(ci.replyOwnText(`Wrong address.\r\n\r\nOn Thu, Nov 20, 2026 at 10:15 AM Daniel Fredriksen <\r\nkontakt@opplevagent.no> wrote:\r\n\r\n${quoted.replace(/\n/g, "\r\n")}`).includes("fjern"), false,
+          "ci121: «>» lines are left out also under a wrapped attribution and with CRLF");
+        eq(ci.replyOwnText(`Adressen er feil.\n\nDen 20. nov. 2026 kl. 10:15 skrev Daniel Fredriksen <kontakt@opplevagent.no>:\n\n${ours}`), "Adressen er feil.\n\nDen 20. nov. 2026 kl.",
+          "ci122: an attribution above a mail quoted without «>» ends the text");
+        eq(ci.replyOwnText(`Riktig adresse er Storgata 2.\n\nMvh Kari\n\nFra: Daniel Fredriksen <kontakt@opplevagent.no>\nSendt: torsdag 20. november 2026 10:15\nTil: Kari <kari@gard.no>\nEmne: Har vi riktig info?\n\n${ours}`),
+          "Riktig adresse er Storgata 2.\n\nMvh Kari", "ci123: Outlook's «Fra: … Sendt: …» block ends the text");
+        eq(ci.replyOwnText(`Wrong address.\n\n-----Original Message-----\nFrom: Daniel Fredriksen <kontakt@opplevagent.no>\nSent: Thursday, November 20, 2026 10:15 AM\nTo: Kari\nSubject: x\n\n${ours}`),
+          "Wrong address.", "ci124: «-----Original Message-----» ends the text");
+        eq(ci.replyOwnText(`Wrong address.\n\n*From:* Daniel Fredriksen <kontakt@opplevagent.no>\n*Sent:* Thursday, November 20, 2026 10:15 AM\n\n${ours}`), "Wrong address.", "ci125: «*From:* … *Sent:* …» (bold markers) ends the text");
+        eq(ci.replyOwnText(flat(`Riktig adresse er Storgata 2. Mvh Kari Fra: Daniel Fredriksen <kontakt@opplevagent.no> Sendt: torsdag 20. november 2026 10:15 Til: Kari Emne: Har vi riktig info? ${ours}`)),
+          "Riktig adresse er Storgata 2. Mvh Kari", "ci126: the Outlook block on one line (HTML flattened to text) ends the text");
+        eq(ci.replyOwnText(flat(`Fra: Kari på Solbakken. Fjern oss. Fra: Daniel Fredriksen <kontakt@opplevagent.no> Sendt: torsdag 20. november 2026 10:15 Til: Kari Emne: Har vi riktig info? ${ours}`)),
+          "Fra: Kari på Solbakken. Fjern oss.", "ci126b: … from the «Fra:» nearest before «Sendt:», so an earlier «Fra:» in the sender's own text is kept");
+        eq(ci.replyOwnText(`Feil adresse.\n\n-------- Opprinnelig melding --------\nFra: Daniel Fredriksen <kontakt@opplevagent.no>\nDato: 20.11.2026 10:15 (GMT+01:00)\n\n${ours}`), "Feil adresse.", "ci127: «-------- Opprinnelig melding --------» ends the text");
+        eq(ci.replyOwnText(`Den 20.11.2026 10:15, skrev Daniel Fredriksen:\n${quoted}\n\nFjern oss, vi har lagt ned.\nMvh Kari`).endsWith("Fjern oss, vi har lagt ned.\nMvh Kari"), true,
+          "ci128: a reply written BELOW the «>» quote is kept");
+        eq(ci.replyOwnText(`> Kan dere se over siden?\nJa, den stemmer.\n> Vil dere ikke stå der, svarer dere «fjern».\nVi vil stå der.`), "Ja, den stemmer.\nVi vil stå der.", "ci129: answers between «>» lines are kept");
+        eq([
+          ci.replyOwnText(flat(`Fjern meg. tor. 20. nov. 2026 kl. 10:15 skrev Daniel Fredriksen &lt; kontakt@opplevagent.no &gt;: ${ours}`)),
+          ci.replyOwnText(flat(`On Monday we moved. On Thu, Nov 20, 2026 at 10:15 AM Daniel Fredriksen <kontakt@opplevagent.no> wrote: ${ours}`)),
+        ], ["Fjern meg. tor. 20. nov. 2026 kl.", "On Monday we moved."], "ci130: an attribution inside one flattened line ends the text there, not earlier");
+        eq(ci.replyOwnText(`Feil adresse.\n\nDen 20.11.2026 10:15, skrev Daniel Fredriksen:\n\n${ours}`), "Feil adresse.\n\nDen 20.11.2026", "ci130b: an attribution without an address counts when it ends its line");
+        eq(ci.replyOwnText(flat(`Den 12.11 skrev jeg: fjern oss. tor. 20. nov. 2026 kl. 10:15 skrev Daniel Fredriksen &lt; kontakt@opplevagent.no &gt;: ${ours}`)), "Den 12.11 skrev jeg: fjern oss. tor. 20. nov. 2026 kl.",
+          "ci130c: the sender's own «… skrev jeg:» before the attribution on a flattened line is kept");
+        eq([
+          ci.replyOwnText("I 2023 skrev jeg til dere at vi ikke vil stå der. Fjern oss."),
+          ci.replyOwnText("Du skrev at adressen var feil. Riktig adresse er:\nStorgata 2"),
+          ci.replyOwnText("Fra 1. desember har vi stengt.\nSendt fra min iPhone"),
+          ci.replyOwnText("Den 12.11 skrev jeg: FJERN OSS. Hvorfor får jeg fortsatt e-post?"),
+          ci.replyOwnText("On the 5th we wrote: please remove us"),
+        ], ["I 2023 skrev jeg til dere at vi ikke vil stå der. Fjern oss.", "Du skrev at adressen var feil. Riktig adresse er:\nStorgata 2", "Fra 1. desember har vi stengt.\nSendt fra min iPhone",
+          "Den 12.11 skrev jeg: FJERN OSS. Hvorfor får jeg fortsatt e-post?", "On the 5th we wrote: please remove us"],
+          "ci131: the sender's own «skrev», «wrote», «Fra …» and «Sendt fra …» do not end the text");
+        const fwd = `Videresent fra: Kari <kari@gard.no>\nTil: kontakt@opplevagent.no\nEmne: Re: Har vi riktig info?\nInbound-ID: inb-12345678\n\nFjern oss.`;
+        eq(ci.replyOwnText(fwd), fwd, "ci132a: the forward's own header block («Videresent fra: …») is not a reply header");
+        const tOwn = Date.now();
+        for (const hostile of ["1".repeat(200_000), "-".repeat(200_000), "On 1" + "x".repeat(200_000), "Fra: " + " ".repeat(200_000), ("Fra: a" + " ".repeat(9)).repeat(13_000), "1 skrev " + "a".repeat(200_000), "1 skrev a: ".repeat(18_000), ("1 skrev a:" + " ".repeat(990)).repeat(200)]) {
+          ci.replyOwnText(hostile);
+        }
+        ok(Date.now() - tOwn < 2000, "ci132b: hostile text is handled without quadratic regex work");
+      }
 
       // ── webhook harness ─────────────────────────────────────────────
       const sent: any[] = [];
