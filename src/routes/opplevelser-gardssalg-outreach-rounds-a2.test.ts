@@ -371,6 +371,87 @@ export function runOpplevelserGardssalgOutreachRoundsA2Tests(opts: { log?: boole
       assertEq(Object.keys(statsOf((db) => seedRound(db, 2, 20, 10, 10, "s6"))), [], "S6: rounds before 3 are not covered by the rule");
       assertEq(statsOf((db) => seedRound(db, 4, 40, 3, 10, "s7"))["4"], { sends: 40, optouts: 3, stopped: true }, "S7: the rule is per round (round 4)");
 
+      // ── K2 (dev-request 2026-11-29-gjennomgang-fem-kodefeil): «fjern» counts only in
+      // the text the sender wrote, not in our own mail quoted in the reply ──
+      {
+        const db = freshRfb();
+        const sentAt = daysAgoIso(10);
+        const ours = fill(APPROVED_ROUND3, {
+          navn: "Solbakken gård",
+          profileUrl: "https://opplevagent.no/kategori/gardssalg/produsent/solbakken",
+          eier_url: "https://opplevagent.no/kategori/gardssalg/eier/solbakken",
+        });
+        const quoted = ours.split("\n").map((l) => (l ? `> ${l}` : ">")).join("\n");
+        const attribution = "tor. 19. nov. 2026 kl. 10:15 skrev Daniel Fredriksen <kontakt@opplevagent.no>:";
+        const outlookHeader = "Fra: Daniel Fredriksen <kontakt@opplevagent.no>\nSendt: torsdag 19. november 2026 10:15\nTil: Kari <post@gard.no>\nEmne: Har vi riktig info om Solbakken gård?";
+        const classify = m.makeGardssalgOutreachOptoutClassifier(db);
+        const verdict = (pid: string, replyBody: string | null, unsubscribeRow = false) => {
+          const to = `post@${pid}.no`;
+          addCrm(db, `opplevagent-outreach-${pid}`, "out", "kontakt@opplevagent.no", to, sentAt, ours,
+            { template: "personal-v5-round3", provider_id: pid, touch_round: 3 });
+          if (replyBody !== null) addCrm(db, `opplevagent-outreach-${pid}`, "in", to, "kontakt@opplevagent.no", daysAgoIso(9), replyBody, {});
+          if (unsubscribeRow) db.prepare(`INSERT INTO email_bounces (email, bounced_at, bounce_type) VALUES (?, ?, 'unsubscribe')`).run(to, daysAgoIso(9));
+          return classify(pid, JSON.stringify([to]), sentAt);
+        };
+        assertEq(ours.includes("«fjern»"), true, "K2a: our own round-3 text tells the recipient to answer «fjern»");
+        assertEq(
+          verdict("k2-quoted", `Hei, adressen er feil. Riktig adresse er Storgata 2.\n\n${attribution}\n\n${quoted}\n`),
+          { replied: true, fjern: false, unsubscribed: false },
+          "K2b: «fjern» only in the «>»-quoted copy of our mail -> not an opt-out",
+        );
+        assertEq(
+          verdict("k2-own-above", `Fjern oss, takk.\n\n${attribution}\n\n${quoted}\n`),
+          { replied: true, fjern: true, unsubscribed: true },
+          "K2c: the sender writes «fjern» above the quote -> opt-out",
+        );
+        assertEq(verdict("k2-plain", "Fjern meg"), { replied: true, fjern: true, unsubscribed: true }, "K2d: «Fjern meg» without a quote -> opt-out");
+        assertEq(
+          verdict("k2-outlook", `Riktig adresse er Storgata 2.\n\nMvh Kari\n\n${outlookHeader}\n\n${ours}`),
+          { replied: true, fjern: false, unsubscribed: false },
+          "K2e: Outlook style (header block, quote without «>») -> not an opt-out",
+        );
+        assertEq(
+          verdict("k2-outlook-flat", `Riktig adresse er Storgata 2. Mvh Kari ${outlookHeader} ${ours}`.replace(/\s+/g, " ")),
+          { replied: true, fjern: false, unsubscribed: false },
+          "K2f: the same reply flattened to one line (HTML-only mail) -> not an opt-out",
+        );
+        assertEq(
+          verdict("k2-outlook-own", `Fjern oss fra siden.\n\n${outlookHeader}\n\n${ours}`),
+          { replied: true, fjern: true, unsubscribed: true },
+          "K2g: Outlook style with «fjern» in the sender's own text -> opt-out",
+        );
+        assertEq(
+          verdict("k2-original-message", `Wrong address.\n\n-----Original Message-----\nFrom: Daniel Fredriksen <kontakt@opplevagent.no>\nSent: Thursday, November 19, 2026 10:15 AM\n\n${ours}`),
+          { replied: true, fjern: false, unsubscribed: false },
+          "K2h: «-----Original Message-----» -> not an opt-out",
+        );
+        assertEq(
+          verdict("k2-below", `Den 19.11.2026 10:15, skrev Daniel Fredriksen:\n${quoted}\n\nFjern oss, vi har lagt ned.`),
+          { replied: true, fjern: true, unsubscribed: true },
+          "K2i: «fjern» written below the «>» quote -> opt-out",
+        );
+        assertEq(
+          verdict("k2-quoted-unsub", `Takk, ser bra ut.\n\n${attribution}\n\n${quoted}\n`, true),
+          { replied: true, fjern: false, unsubscribed: true },
+          "K2j: an email_bounces unsubscribe row still counts when «fjern» is only quoted",
+        );
+        assertEq(verdict("k2-no-reply", null), { replied: false, fjern: false, unsubscribed: false }, "K2k: no reply -> nothing");
+
+        // The stop rule and the per-round measurement share the classifier: 20 round-3
+        // sends, 2 replies that only quote our «fjern» -> 0 opt-outs, round not stopped.
+        const quotedOnly = (rdb: any): void => {
+          seedRound(rdb, 3, 20, 0, 10, "k2r");
+          for (let i = 0; i < 2; i++) {
+            addCrm(rdb, `opplevagent-outreach-k2r-${i}`, "in", `post@k2r-${i}.no`, "kontakt@opplevagent.no", daysAgoIso(9), `Adressen er feil.\n\n${attribution}\n\n${quoted}\n`, {});
+          }
+        };
+        assertEq(statsOf(quotedOnly)["3"], { sends: 20, optouts: 0, stopped: false }, "K2l: replies that only quote «fjern» do not stop the round");
+        const rdb = freshRfb();
+        quotedOnly(rdb);
+        const round3 = m.computeGardssalgV4Measurement(expDb, rdb, { days: 28 }).by_round["3"];
+        assertEq([round3?.sends, round3?.replied, round3?.fjern, round3?.unsubscribed], [20, 2, 0, 0], "K2m: by_round counts the replies but no «fjern»");
+      }
+
       // End to end on the lane's own CRM: round 3 stopped -> round_stopped_optout_rate in eligibility and daily-prep.
       const eStop = mk("a2-stop");
       addLog("a2-stop", eStop, 150, "personal-v4");

@@ -21,6 +21,8 @@ import {
   pickBatchBiased,
   isFullProfileForVerifierRanking,
   verifierSecondTouchCooldownDays,
+  verifiedRecheckNeededSql,
+  applyVerifierOutcome,
   buildRunEnvelope,
   resolveBrregLookup,
   type VerifierResult,
@@ -252,6 +254,100 @@ export async function runLokalAgentVerifierCapacityTests(opts: { log?: boolean }
       const r3 = pickBatchBiased(db, 30).filter((r: any) => r.verification_status === "verified").map((r: any) => r.id);
       assertTrue(r3.length === 9 && r3.every((id: string) => id.startsWith("pool-")),
         `B1: after 72 h the pool rows are re-check rows again (got ${JSON.stringify(r3)})`);
+      db.close();
+    }
+
+    // ── K1 (dev-request 2026-11-29-gjennomgang-fem-kodefeil): clause (a)
+    // only counts for a row with a website. A row without one is never
+    // probed, so its url_last_probed stays NULL and (a) would pick it in
+    // every run. ───────────────────────────────────────────────────────────
+    {
+      const db = freshDb();
+      const seed = seeder(db);
+      const recheckIds = (): Set<string> => new Set(
+        (db.prepare(
+          `SELECT a.id FROM agents a INNER JOIN agent_knowledge k ON k.agent_id = a.id
+            WHERE k.verification_status = 'verified' AND ${verifiedRecheckNeededSql(db)}`,
+        ).all() as Array<{ id: string }>).map((r) => r.id),
+      );
+      const NO_SITE = { url_last_probed: null, url_last_status: null, last_http_status: null };
+      // Quiet rows: contacted 5 days ago, so none of (b), (c), (d) applies.
+      const quiet = (id: string, o: Record<string, unknown>) => {
+        seed(id, "verified", { enrichment: "rich", about: ABOUT, ...o });
+        sendLog(db, id, `post@${id}.no`, 5 * DAY);
+      };
+      // No website (NULL and ''), never probed. agents.url is set for the
+      // NULL one: the probe reads agent_knowledge.website, not agents.url.
+      quiet("nosite-null", { ...NO_SITE, website: null });
+      quiet("nosite-empty", { ...NO_SITE, website: "" });
+      // Website, probe missing or 25 days old: (a) as before.
+      quiet("site-never-probed", { url_last_probed: null });
+      quiet("site-stale", { url_last_probed: iso(25 * DAY) });
+      // (a) has no round-robin guard for a row with a website (unchanged).
+      quiet("site-stale-just-swept", { url_last_probed: iso(25 * DAY), sweep_processed_at: iso(3600_000) });
+      quiet("site-fresh", {});
+      // No website, but another reason: (b) flagged, (c) entering the pool,
+      // (d) second contact due.
+      quiet("nosite-flagged", { ...NO_SITE, website: null });
+      db.prepare(`UPDATE agents SET brreg_flag = 'dissolved' WHERE id = 'nosite-flagged'`).run();
+      seed("nosite-pool", "verified", { ...NO_SITE, website: null, enrichment: "rich", about: ABOUT });
+      seed("nosite-second", "verified", { ...NO_SITE, website: null, enrichment: "rich", about: ABOUT });
+      sendLog(db, "nosite-second", "post@nosite-second.no", (verifierSecondTouchCooldownDays() - 10) * DAY);
+      for (let i = 0; i < 40; i++) seed(`pv-${i}`, "pending_verify");
+
+      const first = recheckIds();
+      assertTrue(!first.has("nosite-null"), "K1: no website (NULL) + url_last_probed NULL is not a clause (a) re-check");
+      assertTrue(!first.has("nosite-empty"), "K1: no website ('') + url_last_probed NULL is not a clause (a) re-check");
+      assertTrue(first.has("site-never-probed"), "K1: website + url_last_probed NULL is still a re-check");
+      assertTrue(first.has("site-stale"), "K1: website + 25-day-old probe is still a re-check");
+      assertTrue(first.has("site-stale-just-swept"), "K1: clause (a) is still unguarded for a row with a website");
+      assertTrue(!first.has("site-fresh"), "K1: website + fresh probe is not a re-check");
+      for (const id of ["nosite-flagged", "nosite-pool", "nosite-second"]) {
+        assertTrue(first.has(id), `K1: ${id} (no website) is a re-check through (b)/(c)/(d)`);
+      }
+
+      const picked = pickBatchBiased(db, 30).filter((r: any) => r.pick_slot === "verified_recheck").map((r: any) => r.id).sort();
+      assertTrue(
+        JSON.stringify(picked) === JSON.stringify(["nosite-flagged", "nosite-pool", "nosite-second", "site-never-probed", "site-stale", "site-stale-just-swept"]),
+        `K1: pickBatchBiased gives verified slots to exactly those rows (got ${JSON.stringify(picked)})`,
+      );
+
+      // One verifier pass over the website-less rows, as runVerifierBatch
+      // writes it: no probe ran, so url_last_probed is passed as null.
+      const now = new Date().toISOString();
+      for (const id of ["nosite-flagged", "nosite-pool", "nosite-second"]) {
+        applyVerifierOutcome(db, id, {
+          new_verification_status: "verified", new_enrichment_status: "rich", http_status: null,
+          runStartedAt: now, eligibleAt: null, url_last_probed: null, url_last_status: null,
+        });
+      }
+      const stillNull = db.prepare(
+        `SELECT COUNT(*) AS n FROM agent_knowledge WHERE agent_id LIKE 'nosite-%' AND url_last_probed IS NULL`,
+      ).get() as { n: number };
+      assertTrue(stillNull.n === 5, `K1: a pass over a website-less row leaves url_last_probed NULL (got ${stillNull.n} of 5)`);
+      const second = recheckIds();
+      for (const id of ["nosite-flagged", "nosite-pool", "nosite-second"]) {
+        assertTrue(!second.has(id), `K1: ${id} is not re-checked again in the next run (72 h guard)`);
+      }
+      const pickedAgain = pickBatchBiased(db, 30).filter((r: any) => r.verification_status === "verified").map((r: any) => r.id).sort();
+      assertTrue(pickedAgain.every((id: string) => !id.startsWith("nosite-")),
+        `K1: the next run picks no website-less verified row (got ${JSON.stringify(pickedAgain)})`);
+
+      // Once the 72 h guard has passed, (b)/(c)/(d) count again.
+      db.prepare(`UPDATE agent_knowledge SET sweep_processed_at = ? WHERE agent_id LIKE 'nosite-%'`).run(iso(4 * DAY));
+      const third = recheckIds();
+      for (const id of ["nosite-flagged", "nosite-pool", "nosite-second"]) {
+        assertTrue(third.has(id), `K1: after 72 h ${id} is a re-check again`);
+      }
+      assertTrue(!third.has("nosite-null") && !third.has("nosite-empty"),
+        "K1: a website-less row with no other reason stays out after 72 h too");
+
+      // Minimal schema without agent_knowledge.website: clause (a) is left out.
+      const mini = new Database(":memory:");
+      mini.exec(`CREATE TABLE agents (id TEXT PRIMARY KEY);
+                 CREATE TABLE agent_knowledge (agent_id TEXT PRIMARY KEY, url_last_probed TEXT);`);
+      assertTrue(verifiedRecheckNeededSql(mini) === "0", "K1: no website column → no clause (a)");
+      mini.close();
       db.close();
     }
 
