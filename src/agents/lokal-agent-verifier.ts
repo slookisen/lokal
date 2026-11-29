@@ -873,7 +873,9 @@ export const VERIFIED_RECHECK_SECOND_TOUCH_LEAD_DAYS = 14;
 // this old. Same value as FULL_PROFILE_RANKING_MIN_AGE_HOURS for growth rows:
 // with 9 runs a night a pool row is re-checked at most once per 3 nights,
 // well inside the pool's 30-day URL limit (which clause (a) covers on its own
-// — a re-check renews url_last_probed, so (a) needs no guard).
+// — for a row with a website a re-check renews url_last_probed, so (a) needs
+// no guard; a row without a website is never probed, keeps url_last_probed
+// NULL, and is therefore left out of clause (a)).
 export const VERIFIED_RECHECK_MIN_AGE_HOURS = 72;
 
 // Same value as resolveRfbMarketingGateCooldownDays() in
@@ -909,8 +911,10 @@ function sqliteColumnExists(db: any, table: string, column: string): boolean {
 /**
  * SQL predicate (aliases a = agents, k = agent_knowledge) for "this verified
  * row needs a re-check" — spec point 1. True when ANY of:
- *   (a) URL check about to go stale: url_last_probed is NULL or older than
- *       30 - 7 = 23 days (the pool drops a row at 30 days);
+ *   (a) URL check about to go stale: the row has a website (k.website set —
+ *       the only URL runVerifierBatch probes, `if (agent.website)`) and
+ *       url_last_probed is NULL or older than 30 - 7 = 23 days (the pool
+ *       drops a row at 30 days);
  *   (b) flagged: last HTTP check failed (>= 400), last URL probe not 2xx/3xx,
  *       homepage parked as unreachable, or a Brreg flag that disqualifies
  *       (dissolved / bankrupt / wrong_nace);
@@ -924,7 +928,11 @@ function sqliteColumnExists(db: any, table: string, column: string): boolean {
  *       now+14d. Long-overdue rows are not a re-check reason.
  * (b), (c) and (d) only count when the row's sweep_processed_at is NULL or
  * older than VERIFIED_RECHECK_MIN_AGE_HOURS (round-robin guard); (a) clears
- * itself because a re-check renews url_last_probed.
+ * itself because a re-check of a row with a website renews url_last_probed.
+ * A row without a website is never probed, so its url_last_probed stays NULL
+ * for good (applyVerifierOutcome's COALESCE keeps the old value): it is not a
+ * clause (a) row, or it would be re-checked in every run. It can still be
+ * picked through (b)-(d), behind the guard.
  * Clauses whose table/column is missing (minimal test schemas) are left out.
  */
 export function verifiedRecheckNeededSql(db: any): string {
@@ -932,9 +940,12 @@ export function verifiedRecheckNeededSql(db: any): string {
   const urlClauses: string[] = [];
   const hasK = (c: string) => sqliteColumnExists(db, "agent_knowledge", c);
 
-  if (hasK("url_last_probed")) {
+  if (hasK("url_last_probed") && hasK("website")) {
     const days = VERIFIED_RECHECK_URL_MAX_AGE_DAYS - VERIFIED_RECHECK_URL_LEAD_DAYS;
-    urlClauses.push(`(k.url_last_probed IS NULL OR datetime(k.url_last_probed) <= datetime('now', '-${days} days'))`);
+    urlClauses.push(
+      `(k.website IS NOT NULL AND k.website != ''` +
+      ` AND (k.url_last_probed IS NULL OR datetime(k.url_last_probed) <= datetime('now', '-${days} days')))`
+    );
   }
 
   if (hasK("last_http_status")) clauses.push(`(k.last_http_status IS NOT NULL AND k.last_http_status >= 400)`);
