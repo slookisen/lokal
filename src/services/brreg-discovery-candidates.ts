@@ -122,6 +122,10 @@ export function ensureBrregDiscoveryCandidatesTable(db: Db): void {
       first_seen_at TEXT NOT NULL,
       last_seen_at TEXT NOT NULL
     );
+    CREATE INDEX IF NOT EXISTS idx_brreg_discovery_candidates_pending
+      ON brreg_discovery_candidates (website_search_status, first_seen_at, orgnr);
+    CREATE INDEX IF NOT EXISTS idx_brreg_discovery_candidates_searched
+      ON brreg_discovery_candidates (website_search_status, searched_at);
   `);
 }
 
@@ -401,6 +405,111 @@ export async function harvestBrregDiscoveryCandidates(
 
 // ── website search ──────────────────────────────────────────────────────────
 
+/** Rows read per batch while filling the search cap (selection yields between batches). */
+export const BRREG_WS_SELECT_BATCH = 200;
+
+type SearchRow = { orgnr: string; name: string; poststed: string | null; kommune: string | null; first_seen_at: string; searched_at: string | null };
+
+/**
+ * The rows the search takes tonight, up to `cap`: never searched first
+ * (oldest first_seen), then not_found / error rows past their retry window
+ * (longest ago first). Read in keyset batches of BRREG_WS_SELECT_BATCH over
+ * indexed columns; a row whose org.nr is an active RFB profile (one Set,
+ * loaded once) or that the pre-screen stamped dublett (PK lookup) is left out.
+ * Stops as soon as the cap is filled and yields to the event loop between
+ * batches (review B1, lokal#1698: no per-row agents scan).
+ */
+export async function selectBrregWebsiteSearchRows(db: Db, now: Date, cap: number): Promise<SearchRow[]> {
+  const out: SearchRow[] = [];
+  if (cap <= 0) return out;
+  const orgNrs = new Set<string>();
+  for (const r of db
+    .prepare(
+      `SELECT a.org_nr AS org_nr FROM agents a
+        WHERE ${activeRfbProfileWhereSql("a")} AND a.org_nr IS NOT NULL AND TRIM(a.org_nr) != ''`,
+    )
+    .all() as Array<{ org_nr: string }>) {
+    const d = r.org_nr.replace(/\D/g, "");
+    if (/^\d{9}$/.test(d)) orgNrs.add(d);
+  }
+  let dublettStmt: { get: (k: string) => unknown } | null = null;
+  try {
+    dublettStmt = db.prepare(
+      `SELECT 1 FROM discovery_candidate_screen WHERE source = 'brreg' AND candidate_key = ? AND screen_status = 'dublett'`,
+    );
+  } catch {
+    dublettStmt = null; // no screen table yet: nothing stamped dublett
+  }
+  const take = (rows: SearchRow[]): void => {
+    for (const r of rows) {
+      if (out.length >= cap) return;
+      if (orgNrs.has(r.orgnr)) continue;
+      if (dublettStmt && dublettStmt.get(r.orgnr)) continue;
+      out.push(r);
+    }
+  };
+  const cols = `orgnr, name, poststed, kommune, first_seen_at, searched_at`;
+
+  // 1. never searched, oldest first_seen first (index _pending).
+  const pendingFirst = db.prepare(
+    `SELECT ${cols} FROM brreg_discovery_candidates
+      WHERE website_search_status = 'pending'
+      ORDER BY first_seen_at ASC, orgnr ASC LIMIT ?`,
+  );
+  const pendingNext = db.prepare(
+    `SELECT ${cols} FROM brreg_discovery_candidates
+      WHERE website_search_status = 'pending' AND (first_seen_at, orgnr) > (?, ?)
+      ORDER BY first_seen_at ASC, orgnr ASC LIMIT ?`,
+  );
+  let batch = pendingFirst.all(BRREG_WS_SELECT_BATCH) as SearchRow[];
+  while (batch.length > 0 && out.length < cap) {
+    take(batch);
+    if (batch.length < BRREG_WS_SELECT_BATCH) break;
+    const last = batch[batch.length - 1];
+    await yieldToEventLoop();
+    batch = pendingNext.all(last.first_seen_at, last.orgnr, BRREG_WS_SELECT_BATCH) as SearchRow[];
+  }
+
+  // 2. retries past their window, longest ago first (index _searched), one status at a time, merged by searched_at.
+  if (out.length < cap) {
+    const retry: SearchRow[] = [];
+    for (const [status, days] of [["not_found", BRREG_WS_RETRY_NOT_FOUND_DAYS], ["error", BRREG_WS_RETRY_ERROR_DAYS]] as const) {
+      const first = db.prepare(
+        `SELECT ${cols} FROM brreg_discovery_candidates
+          WHERE website_search_status = ? AND searched_at < ?
+          ORDER BY searched_at ASC, orgnr ASC LIMIT ?`,
+      );
+      const next = db.prepare(
+        `SELECT ${cols} FROM brreg_discovery_candidates
+          WHERE website_search_status = ? AND searched_at < ? AND (searched_at, orgnr) > (?, ?)
+          ORDER BY searched_at ASC, orgnr ASC LIMIT ?`,
+      );
+      const cutoff = daysBefore(now, days);
+      const need = cap - out.length;
+      const got: SearchRow[] = [];
+      let b = first.all(status, cutoff, BRREG_WS_SELECT_BATCH) as SearchRow[];
+      while (b.length > 0) {
+        for (const r of b) {
+          if (got.length >= need) break;
+          if (orgNrs.has(r.orgnr) || (dublettStmt && dublettStmt.get(r.orgnr))) continue;
+          got.push(r);
+        }
+        if (got.length >= need || b.length < BRREG_WS_SELECT_BATCH) break;
+        const last = b[b.length - 1];
+        await yieldToEventLoop();
+        b = next.all(status, cutoff, last.searched_at, last.orgnr, BRREG_WS_SELECT_BATCH) as SearchRow[];
+      }
+      retry.push(...got);
+    }
+    retry.sort((a, b) => (a.searched_at ?? "").localeCompare(b.searched_at ?? "") || a.orgnr.localeCompare(b.orgnr));
+    for (const r of retry) {
+      if (out.length >= cap) break;
+      out.push(r);
+    }
+  }
+  return out;
+}
+
 export type BrregWebsiteFinder = (
   target: { name: string; orgNr: string | null; kommune: string | null; poststed: string | null },
   ctx: {
@@ -449,26 +558,8 @@ export async function runBrregWebsiteSearch(
   const perRowMs = opts.perRowMs ?? BRREG_WS_PER_ROW_MS;
   try {
     ensureBrregDiscoveryCandidatesTable(db);
-    const rows = db
-      .prepare(
-        `SELECT b.orgnr, b.name, b.poststed, b.kommune, b.website_search_status
-           FROM brreg_discovery_candidates b
-          WHERE (b.website_search_status = 'pending'
-                 OR (b.website_search_status = 'not_found' AND b.searched_at < ?)
-                 OR (b.website_search_status = 'error' AND b.searched_at < ?))
-            AND NOT EXISTS (SELECT 1 FROM agents a
-                             WHERE ${activeRfbProfileWhereSql("a")}
-                               AND a.org_nr IS NOT NULL AND REPLACE(TRIM(a.org_nr), ' ', '') = b.orgnr)
-            AND NOT EXISTS (SELECT 1 FROM discovery_candidate_screen s
-                             WHERE s.source = 'brreg' AND s.candidate_key = b.orgnr AND s.screen_status = 'dublett')
-          ORDER BY (b.website_search_status = 'pending') DESC, b.searched_at ASC, b.first_seen_at ASC, b.orgnr ASC
-          LIMIT ?`,
-      )
-      .all(
-        daysBefore(opts.now, BRREG_WS_RETRY_NOT_FOUND_DAYS),
-        daysBefore(opts.now, BRREG_WS_RETRY_ERROR_DAYS),
-        Math.max(0, Math.floor(opts.cap)),
-      ) as Array<{ orgnr: string; name: string; poststed: string | null; kommune: string | null }>;
+    const rows = await selectBrregWebsiteSearchRows(db, opts.now, Math.max(0, Math.floor(opts.cap)));
+    await yieldToEventLoop();
     out.selected = rows.length;
 
     const existingHosts = rfbWdExistingWebsiteHosts(db);

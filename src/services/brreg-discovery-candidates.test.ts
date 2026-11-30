@@ -327,6 +327,48 @@ export async function runBrregDiscoveryCandidatesTests(opts: { log?: boolean } =
       assertEq([after.remaining_klar, after.candidates.map((c) => c.candidate_key)], [1, ["920000002"]], "b4 (AK2): an org registered since (org.nr on an active profile) disappears at once");
     });
 
+    // ── b4b (review N2/N6) unusable Brreg hjemmeside; served URL form ──
+    await scenario("b4b", async () => {
+      brregRow("921000001", "Face Gard", { poststed: "Vik", kommune: "Vik", hjemmeside: "https://www.facebook.com/facegard", status: "pending" });
+      brregRow("921000002", "Bar Domene", { poststed: "Vik", kommune: "Vik", hjemmeside: "www.bardomene.no" });
+      await screen.runDiscoveryPrescreen(db, { cap: 500, now: NOW });
+      const st = db.prepare(`SELECT screen_status FROM discovery_candidate_screen WHERE candidate_key = '921000001'`).get();
+      const l = await screen.listDiscoveryReadyCandidates(db, 50);
+      assertEq([st.screen_status, l.candidates.map((c) => [c.candidate_key, c.website])], ["uten_nettside", [["921000002", "https://www.bardomene.no"]]],
+        "b4b: a pending row whose Brreg hjemmeside is a social host is uten_nettside and not on the ready list; a bare Brreg hjemmeside is served as a full URL");
+    });
+
+    // ── b7 (review B1) performance: selection and screening against many rows ──
+    await scenario("b7", async () => {
+      const insA = db.prepare(
+        `INSERT INTO agents (id, name, description, provider, contact_email, url, role, api_key, city, vertical_id, is_active, org_nr)
+         VALUES (?, ?, 'test', 'test', 'kontakt@rettfrabonden.com', ?, 'producer', ?, ?, 'rfb', 1, ?)`,
+      );
+      const insB = db.prepare(
+        `INSERT INTO brreg_discovery_candidates (orgnr, name, brreg_navn, poststed, kommune, kommunenummer, website_search_status, first_seen_at, last_seen_at)
+         VALUES (?, ?, ?, ?, ?, '4621', 'pending', ?, ?)`,
+      );
+      db.transaction(() => {
+        for (let i = 0; i < 5000; i++) insA.run(`pf-${i}`, `Profil Gard ${i}`, `https://pf${i}.no`, `k-pf-${i}`, `Sted${i % 300}`, String(970000000 + i));
+        // The 50 oldest pending rows are registered orgs (skipped), then 9950 searchable ones.
+        for (let i = 0; i < 10000; i++) {
+          const orgnr = String(i < 50 ? 970000000 + i : 980000000 + i);
+          const fs = `2026-01-01T00:00:${String(Math.floor(i / 1000)).padStart(2, "0")}.${String(i % 1000).padStart(3, "0")}Z`;
+          insB.run(orgnr, `Kandidat ${i}`, `KANDIDAT ${i}`, `Sted${i % 300}`, `Sted${i % 300}`, fs, fs);
+        }
+      })();
+      const t0 = Date.now();
+      const rows = await bd.selectBrregWebsiteSearchRows(db, NOW, 40);
+      const ms = Date.now() - t0;
+      if (log) console.log(`  [b7] select 40 of 10000 pending × 5000 profiles: ${ms} ms`);
+      assertEq([rows.length, rows[0].orgnr, ms < 500], [40, String(980000050), true], `b7: selection skips registered orgs, fills the cap, stays fast (${ms} ms < 500 ms)`);
+      const t1 = Date.now();
+      const p = await screen.runDiscoveryPrescreen(db, { cap: 500, now: NOW });
+      const pms = Date.now() - t1;
+      if (log) console.log(`  [b7] prescreen 500 brreg rows × 5000 profiles: ${pms} ms`);
+      assertEq([p.screened, p.dublett >= 50, pms < 4000], [500, true, true], `b7: pre-screen of 500 Brreg rows (org.nr via one Map) stays bounded (${pms} ms < 4000 ms)`);
+    });
+
     // ── b5 the search function itself (route machinery, stubbed fetch + search) ──
     await scenario("b5", async () => {
       const page = (host: string, body: string) => ({

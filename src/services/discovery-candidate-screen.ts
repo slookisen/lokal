@@ -44,7 +44,7 @@ import { diceCoefficient } from "./debio-cross-check";
 import { BM_KNOWN_VARIANT_NAME_THRESHOLD, bmCompactName } from "./bm-unmatched-candidates";
 import { activeRfbProfileWhereSql, findRfbDomainEmailSiblings } from "./rfb-domain-siblings";
 import { yieldToEventLoop } from "./boot-job-gate";
-import { ensureBrregDiscoveryCandidatesTable } from "./brreg-discovery-candidates";
+import { ensureBrregDiscoveryCandidatesTable, usableBrregHjemmeside } from "./brreg-discovery-candidates";
 
 type Db = ReturnType<typeof getDb>;
 
@@ -142,6 +142,36 @@ interface ProfileNameEntry {
 export interface ProfileNameIndex {
   byPlaceToken: Map<string, ProfileNameEntry[]>;
   size: number;
+  /**
+   * Normalised org.nr (9 digits) → the lowest active RFB profile id carrying
+   * it, loaded once per run, so the Brreg org.nr check is a Map lookup per
+   * candidate instead of a non-indexed agents scan (review B1, lokal#1698).
+   */
+  orgNrs: Map<string, string>;
+}
+
+/** Digits of an org.nr when it is exactly 9 digits (spaces/dots dropped), else null. */
+export function discoveryOrgNrKey(v: unknown): string | null {
+  if (typeof v !== "string") return null;
+  const d = v.replace(/\D/g, "");
+  return /^\d{9}$/.test(d) ? d : null;
+}
+
+/** READ-ONLY. Active RFB profiles' org.nrs (normalised) → lowest profile id. One scan. */
+export function loadActiveRfbOrgNrs(db: Db): Map<string, string> {
+  const rows = db
+    .prepare(
+      `SELECT a.id AS id, a.org_nr AS org_nr FROM agents a
+        WHERE ${activeRfbProfileWhereSql("a")} AND a.org_nr IS NOT NULL AND TRIM(a.org_nr) != ''
+        ORDER BY a.id`,
+    )
+    .all() as Array<{ id: string; org_nr: string }>;
+  const out = new Map<string, string>();
+  for (const r of rows) {
+    const k = discoveryOrgNrKey(r.org_nr);
+    if (k && !out.has(k)) out.set(k, r.id);
+  }
+  return out;
 }
 
 function placeFirstToken(placeKey: string): string {
@@ -179,7 +209,7 @@ export function loadActiveProfileNameIndex(db: Db): ProfileNameIndex {
     else byPlaceToken.set(tok, [entry]);
     size++;
   }
-  return { byPlaceToken, size };
+  return { byPlaceToken, size, orgNrs: loadActiveRfbOrgNrs(db) };
 }
 
 /**
@@ -218,8 +248,10 @@ export function screenDiscoveryCandidate(
   index: ProfileNameIndex = loadActiveProfileNameIndex(db),
 ): DiscoveryScreenResult {
   const website = typeof c.website === "string" && c.website.trim() ? c.website.trim() : null;
-  const hits = findRfbDomainEmailSiblings(db, { url: website ?? undefined, email: c.email ?? undefined, org_nr: c.org_nr ?? undefined });
-  if (hits.org_nr[0]) return { status: "dublett", matchAgentId: hits.org_nr[0], matchKind: "org_nr" };
+  const orgKey = discoveryOrgNrKey(c.org_nr);
+  const orgHit = orgKey ? index.orgNrs.get(orgKey) : undefined;
+  if (orgHit) return { status: "dublett", matchAgentId: orgHit, matchKind: "org_nr" };
+  const hits = findRfbDomainEmailSiblings(db, { url: website ?? undefined, email: c.email ?? undefined });
   if (hits.website_domain[0]) return { status: "dublett", matchAgentId: hits.website_domain[0], matchKind: "website_domain" };
   if (hits.email[0]) return { status: "dublett", matchAgentId: hits.email[0], matchKind: "email" };
   const np = findNamePlaceMatch(index, c.name, c.place) ?? (c.place_alt ? findNamePlaceMatch(index, c.name, c.place_alt) : null);
@@ -404,6 +436,8 @@ export async function listDiscoveryReadyCandidates(
     }
     // The Brreg e-mail is used for the duplicate check only, never served.
     const { email: _email, place_alt: _placeAlt, ...served } = r;
+    // A Brreg hjemmeside is served as a full URL («www.x.no» → «https://www.x.no»).
+    if (served.website_source === "brreg") served.website = usableBrregHjemmeside(served.website) ?? served.website;
     candidates.push(served);
   }
   return { remaining_klar: Math.max(0, stored - stale), candidates };

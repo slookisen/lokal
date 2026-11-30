@@ -6983,6 +6983,10 @@ function initSchema(db: Database.Database): void {
         first_seen_at TEXT NOT NULL,
         last_seen_at TEXT NOT NULL
       );
+      CREATE INDEX IF NOT EXISTS idx_brreg_discovery_candidates_pending
+        ON brreg_discovery_candidates (website_search_status, first_seen_at, orgnr);
+      CREATE INDEX IF NOT EXISTS idx_brreg_discovery_candidates_searched
+        ON brreg_discovery_candidates (website_search_status, searched_at);
     `);
   } catch (err) {
     console.error("Migration brreg_discovery_candidates failed:", err);
