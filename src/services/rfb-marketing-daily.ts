@@ -141,6 +141,7 @@ import path from "path";
 import { getDb } from "../database/init";
 import {
   computeOutreachCandidates,
+  currentDataQualityHoldReasons,
   type OutreachCandidate,
   type OutreachCandidatesResult,
 } from "../routes/admin-outreach-candidates";
@@ -174,10 +175,15 @@ import { RFB_VERIFIER_SCOPE_SQL } from "../agents/lokal-agent-verifier";
 import { isColdRecipientAllowed, PERSONAL_ADDRESS_REASON } from "./recipient-policy";
 import { GARDSSALG_OUTREACH_FROM_NAME, gardssalgOutreachMonthPhrase } from "./email-service";
 import {
+  RFB_OUTREACH_FOLLOWUP_TEMPLATE_ID,
   RFB_OUTREACH_TEMPLATE_ID,
+  RFB_OUTREACH_THIN_FOLLOWUP_TEMPLATE_ID,
+  RFB_OUTREACH_THIN_TEMPLATE_ID,
   isValidRfbProfileUrl,
   renderRfbOutreachEmail,
   renderRfbOutreachFollowup,
+  renderRfbOutreachThinEmail,
+  renderRfbOutreachThinFollowup,
   rfbOutreachProducerCountLabel,
   roundProducerCountDown,
   type RfbOutreachRendered,
@@ -237,6 +243,24 @@ export const HEALTH_CRITICAL_DISK_USED_PCT = 95;
 
 export function isRfbMarketingPlatformEnabled(): boolean {
   return process.env.RFB_MARKETING_PLATFORM_ENABLED === "1";
+}
+
+/**
+ * dev-request 2026-11-29-rfb-tynn-profil-egen-tekst-i-stedet-for-hold (L4,
+ * Daniel 2026-11-29): with this flag on, a candidate the gate holds back ONLY
+ * for generic_products_only and/or categories_not_corroborated is sent text K
+ * (first contact) or L (second contact) instead of being held. Every other
+ * gate and check is unchanged (blocklist, replies, customer, quarantine, the
+ * promise rule, sibling profiles, address type, the about-text check), and so
+ * is the daily cap. The selection is per run: the reasons are re-read after
+ * the pre-send refresh, and a profile without them gets H/I as before.
+ * Default OFF; turning it on is Daniel's step. Read per run.
+ */
+export const RFB_THIN_PROFILE_TEXT_FLAG = "RFB_THIN_PROFILE_TEXT_ENABLED";
+
+export function isRfbThinProfileTextEnabled(): boolean {
+  const v = String(process.env[RFB_THIN_PROFILE_TEXT_FLAG] ?? "").trim().toLowerCase();
+  return v === "1" || v === "true" || v === "on";
 }
 
 /** RFB_MARKETING_DAILY_CAP → integer clamped to 1–30; unset/unparseable → 10. */
@@ -1441,8 +1465,17 @@ export interface RfbMarketingResultRow {
   reason?: string;
   subject_variant?: RfbOutreachSubjectVariant;
   subject?: string;
-  /** Template id of this send: rfb-outreach-v4 (first) / rfb-outreach-v4-followup (second). */
+  /**
+   * Template id of this send: rfb-outreach-v4 (first) / rfb-outreach-v4-followup
+   * (second), or for a thin profile rfb-outreach-v4-thin / rfb-outreach-v4-thin-followup.
+   */
   template?: string;
+  /**
+   * Thin-profile candidate (RFB_THIN_PROFILE_TEXT_ENABLED): the data-quality
+   * reasons the gate admitted it with, and — after the pre-send refresh — the
+   * ones still present (empty → it got the ordinary text).
+   */
+  data_quality_reasons?: string[];
   /** Follow-up only: true when sent as a reply in the first mail's thread. */
   threaded?: boolean;
   profile_url?: string;
@@ -1547,7 +1580,11 @@ export interface RfbMarketingDailyRunReport {
     held: number;
     /** Of `held`: candidates held because the homepage was hijacked (hijacked_homepage). */
     held_hijacked: number;
+    /** Sent (apply) or would_send (dry run) rows per template id. */
+    by_template: Record<string, number>;
   };
+  /** RFB_THIN_PROFILE_TEXT_ENABLED as read at the start of this run. */
+  thin_profile_text_enabled: boolean;
   envelope_recorded: boolean;
   errors: string[];
   /**
@@ -1682,9 +1719,13 @@ function summarizeResults(results: RfbMarketingResultRow[]): RfbMarketingDailyRu
     second_touch_sent: 0,
     held: 0,
     held_hijacked: 0,
+    by_template: {} as Record<string, number>,
   };
   for (const r of results) {
     s[r.status] += 1;
+    if ((r.status === "sent" || r.status === "would_send") && r.template) {
+      s.by_template[r.template] = (s.by_template[r.template] ?? 0) + 1;
+    }
     if (r.status === "sent") {
       if (r.touch === "second") s.second_touch_sent += 1;
       else s.first_touch_sent += 1;
@@ -1746,6 +1787,7 @@ async function runRfbMarketingDailyGuarded(opts: {
   const db = getDb();
   const deps = opts.deps ?? {};
   const enabled = isRfbMarketingPlatformEnabled();
+  const thinProfileText = isRfbThinProfileTextEnabled();
   const transportLive = emailService.isLiveTransport();
   const dailyCap = resolveRfbMarketingDailyCap();
   const outreachMaxPerDay = resolveDailyOutreachCap();
@@ -1810,6 +1852,7 @@ async function runRfbMarketingDailyGuarded(opts: {
       results,
       held_for_reenrichment: held,
       summary: summarizeResults(results),
+      thin_profile_text_enabled: thinProfileText,
       envelope_recorded: false,
       errors,
       ...(seedCopies ? { seed_copies_sent: seedCopies.sent, seed_copies_failed: seedCopies.failed } : {}),
@@ -1851,6 +1894,9 @@ async function runRfbMarketingDailyGuarded(opts: {
         (report.summary.held_hijacked > 0 ? ` (hijacked=${report.summary.held_hijacked})` : "") +
         ` budget=${report.budget} daily_cap=${report.daily_cap} ` +
         `sent_today_before=${report.sent_today_before} template=${RFB_OUTREACH_TEMPLATE_ID}` +
+        (thinProfileText
+          ? ` thin=${report.summary.by_template[RFB_OUTREACH_THIN_TEMPLATE_ID] ?? 0}/${report.summary.by_template[RFB_OUTREACH_THIN_FOLLOWUP_TEMPLATE_ID] ?? 0}`
+          : "") +
         (report.homepage_refresh?.mode === "applied"
           ? ` refresh=${report.homepage_refresh.refreshed}/${report.homepage_refresh.attempted}` +
             (report.homepage_refresh.failed + report.homepage_refresh.timeout > 0
@@ -1976,6 +2022,27 @@ async function runRfbMarketingDailyGuarded(opts: {
               meta: { kind: "rfb_marketing_gate_summary", gate: report.gate },
             },
             ...guardrailClaims,
+            // dev-request 2026-11-29-rfb-tynn-profil-egen-tekst-i-stedet-for-hold:
+            // sends per template (H, I, K, L). Only while RFB_THIN_PROFILE_TEXT_ENABLED
+            // is on — otherwise the claims are unchanged.
+            ...(thinProfileText
+              ? [
+                  {
+                    type: "custom" as const,
+                    value: report.summary.sent,
+                    meta: {
+                      kind: "rfb_marketing_sent_by_template",
+                      by_template: {
+                        [RFB_OUTREACH_TEMPLATE_ID]: report.summary.by_template[RFB_OUTREACH_TEMPLATE_ID] ?? 0,
+                        [RFB_OUTREACH_FOLLOWUP_TEMPLATE_ID]: report.summary.by_template[RFB_OUTREACH_FOLLOWUP_TEMPLATE_ID] ?? 0,
+                        [RFB_OUTREACH_THIN_TEMPLATE_ID]: report.summary.by_template[RFB_OUTREACH_THIN_TEMPLATE_ID] ?? 0,
+                        [RFB_OUTREACH_THIN_FOLLOWUP_TEMPLATE_ID]:
+                          report.summary.by_template[RFB_OUTREACH_THIN_FOLLOWUP_TEMPLATE_ID] ?? 0,
+                      },
+                    },
+                  },
+                ]
+              : []),
             // dev-request 2026-11-26-…-kontrollkopier: seed copies, counts only.
             // Only when OUTREACH_SEED_RECIPIENTS is set — otherwise the claims are unchanged.
             ...(seedCopies
@@ -2218,6 +2285,7 @@ async function runRfbMarketingDailyGuarded(opts: {
       cooldownDays,
       limit: RFB_MARKETING_CANDIDATE_FETCH_LIMIT,
       dataQualityHeldLimit: RFB_DATA_QUALITY_HELD_LIMIT,
+      ...(thinProfileText ? { admitDataQualityOnly: true } : {}),
     });
   } catch (err) {
     errors.push(`gate (mode=first) failed: ${errMessage(err)}`);
@@ -2285,6 +2353,15 @@ async function runRfbMarketingDailyGuarded(opts: {
         entry: { agent_id: cand.agent_id, name: cand.name, reason: content.reason, description_length: content.description_length },
       };
     }
+    // Thin profile (RFB_THIN_PROFILE_TEXT_ENABLED): admitted by the gate for
+    // data-quality reasons only. Re-read them now (after the pre-send
+    // refresh): a profile that got evidence gets the ordinary text H/I.
+    let thin = false;
+    if (cand.data_quality_reasons && cand.data_quality_reasons.length > 0) {
+      const current = currentDataQualityHoldReasons(db, cand.agent_id);
+      row.data_quality_reasons = current;
+      thin = current.length > 0;
+    }
     let rendered: RfbOutreachRendered;
     let inReplyTo: string | undefined;
     try {
@@ -2296,7 +2373,7 @@ async function runRfbMarketingDailyGuarded(opts: {
           return { kind: "render_failed", row: { ...row, status: "error", reason: "render_failed: followup_without_prior_send" } };
         }
         if (first.messageIdHeader && first.subject) inReplyTo = first.messageIdHeader;
-        rendered = renderRfbOutreachFollowup({
+        rendered = (thin ? renderRfbOutreachThinFollowup : renderRfbOutreachFollowup)({
           agentId: cand.agent_id,
           producerName: cand.name,
           profileUrl,
@@ -2306,7 +2383,7 @@ async function runRfbMarketingDailyGuarded(opts: {
         });
         row.threaded = inReplyTo !== undefined;
       } else {
-        rendered = renderRfbOutreachEmail({
+        rendered = (thin ? renderRfbOutreachThinEmail : renderRfbOutreachEmail)({
           agentId: cand.agent_id,
           producerName: cand.name,
           profileUrl,
@@ -2624,6 +2701,7 @@ async function runRfbMarketingDailyGuarded(opts: {
         cooldownDays,
         limit: RFB_MARKETING_CANDIDATE_FETCH_LIMIT,
         dataQualityHeldLimit: RFB_DATA_QUALITY_HELD_LIMIT,
+        ...(thinProfileText ? { admitDataQualityOnly: true } : {}),
       });
     } catch (err) {
       errors.push(`gate (mode=second) failed: ${errMessage(err)}`);

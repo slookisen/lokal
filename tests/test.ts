@@ -51557,6 +51557,26 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-11-29-rfb-tynn-profil-egen-tekst-i-stedet-for-hold: texts K
+// and L for thin profiles behind RFB_THIN_PROFILE_TEXT_ENABLED (default OFF).
+// Pins the DB singleton on fresh in-memory DBs (restored in finally) —
+// runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-29-rfb-tynn-profil-egen-tekst-i-stedet-for-hold: texts K/L ──");
+  try {
+    const { runRfbThinProfileTextTests } = require("../src/services/rfb-thin-profile-text.test") as
+      typeof import("../src/services/rfb-thin-profile-text.test");
+    const rtp = await runRfbThinProfileTextTests({ log: false });
+    passed += rtp.passed;
+    failed += rtp.failed;
+    for (const f of rtp.failures) failures.push("rfb-thin-profile-text: " + f);
+    console.log(`  rfb-thin-profile-text: ${rtp.passed} passed, ${rtp.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-thin-profile-text: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // Incident 2026-09-28: GET /admin/crm/sent-log filtered contact_email in
 // memory AFTER listSentMessages()'s platform-wide LIMIT (default 500), so
 // `?since_hours=all&contact_email=x` returned count 0 for producers whose
