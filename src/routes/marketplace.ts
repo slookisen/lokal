@@ -82,7 +82,7 @@ import { invalidateAgentGeocode } from "../services/agent-geocode-reset";
 import { scheduleRegistrationConfirmation } from "../services/registration-confirmation";
 // dev-request 2026-11-10-rfb-registreringer-og-eierkrav-folges-opp (S2).
 import { scheduleRegistrationPrecheck } from "../services/registration-precheck";
-import { wantsStoredTopUp, notInClause, mergeSample } from "./recently-enriched-sample";
+import { wantsStoredTopUp, notInClause, mergeSample, computeFieldFreshness, hasFreshField } from "./recently-enriched-sample";
 import { describeJudgeHttpError } from "../services/judge-error-body";
 import {
   publicFieldChoices, publicFieldChoicesForMany, withoutHiddenContact, withoutHiddenFields, publicAgentInfo,
@@ -6120,13 +6120,32 @@ router.get("/admin/agents/dump", (req: Request, res: Response) => {
 //   ?since=<ISO-8601>  — default: 7 days before now (also the fallback
 //                        for an unparseable value, so a bad query never
 //                        500s or silently returns everything)
-//   ?limit=<int>       — default 10, clamped to [1, 50]
+//   ?limit=<int>       — default 20 (was 10 until dev-request
+//                        2026-11-30-stikkproeve-leser-kildesiden-og-pause-paa-
+//                        ferske-skrivinger B2), clamped to [1, 50]
 //   ?with_fields=1     — only agents whose agent_knowledge row carries at
 //                        least one checkable value (phone, address or about
 //                        non-empty). Off by default (unchanged contract).
 //                        Dev-request 2026-10-06-kvalitetsmaling-stikkprove-og-wcr
 //                        slice 2: W41/W42 spot-checks sampled enriched-but-empty
 //                        rows and got checked=0.
+//                        Since dev-request 2026-11-30-stikkproeve-leser-
+//                        kildesiden-og-pause-paa-ferske-skrivinger B1 (this is
+//                        the spot-check's mode — the platform-verifier is the
+//                        caller that sends it): the window sample is further
+//                        drawn only among agents where at least one checkable
+//                        field is FRESH, i.e. the provenance record for its
+//                        stored value is dated (fetched_at) at or after `since`.
+//                        A recent last_enriched_at alone no longer qualifies.
+//                        The include_stored top-up is not filtered this way.
+//
+// Every returned agent (any mode) carries the additive `field_freshness`:
+//   { [phone|address|about]: { freshness: "fresh" | "stock",
+//                               source_date, source_url } }
+// for each checkable field with a non-blank stored value. "fresh" = the
+// provenance record for the stored value (same pick as the field spot-check's
+// source: latestFieldSourceRecord) is dated inside the window; "stock" =
+// older, undated, or no provenance. All other response fields are unchanged.
 //   ?include_stored=1  — top up the sample from content already stored when
 //                        the window yields fewer than `limit` rows (dev-request
 //                        slice c, 2026-11-20: a write pause empties the window
@@ -6145,7 +6164,7 @@ router.get("/admin/agents/dump", (req: Request, res: Response) => {
 //
 // Auth: X-Admin-Key (same pattern as /admin/agents/dump above).
 // Returns: 200 { success, count, agents: [{ id, name, website, location_city,
-//   last_enriched_at, field_provenance }] }
+//   last_enriched_at, field_provenance, field_freshness }] }
 router.get("/admin/agents/recently-enriched", (req: Request, res: Response) => {
   const adminKey = req.headers["x-admin-key"] as string;
   const expectedKey = getAdminKey();
@@ -6167,36 +6186,52 @@ router.get("/admin/agents/recently-enriched", (req: Request, res: Response) => {
       }
     }
 
-    let limit = parseInt((req.query.limit as string) || "10", 10);
-    if (!Number.isFinite(limit)) limit = 10;
+    const DEFAULT_SAMPLE_LIMIT = 20;
+    let limit = parseInt((req.query.limit as string) || String(DEFAULT_SAMPLE_LIMIT), 10);
+    if (!Number.isFinite(limit)) limit = DEFAULT_SAMPLE_LIMIT;
     limit = Math.min(50, Math.max(1, limit));
+    const sinceMs = Date.parse(since);
 
     const withFields = req.query.with_fields === "1";
     const checkableFieldsSql = `AND (COALESCE(TRIM(k.phone), '') <> '' OR COALESCE(TRIM(k.address), '') <> '' OR COALESCE(TRIM(k.about), '') <> '')`;
     const fieldsClause = withFields ? checkableFieldsSql : "";
     const includeStored = wantsStoredTopUp(req.query.include_stored);
 
-    const rows = db.prepare(`
+    // with_fields=1 (spot-check mode): the fresh-field filter runs in JS on
+    // the parsed provenance, so every window row is read (random order) and
+    // the first `limit` eligible ones kept. Without it: SQL LIMIT as before.
+    const windowRows = db.prepare(`
       SELECT a.id as id, a.name as name, a.url as website,
              a.city as location_city,
-             k.last_enriched_at as last_enriched_at, k.field_provenance as field_provenance
+             k.last_enriched_at as last_enriched_at, k.field_provenance as field_provenance,
+             k.phone as phone, k.address as address, k.about as about
       FROM agents a
       JOIN agent_knowledge k ON k.agent_id = a.id
       WHERE k.last_enriched_at >= ? AND a.is_active = 1 ${fieldsClause}
       ORDER BY RANDOM()
-      LIMIT ?
-    `).all(since, limit) as any[];
+      ${withFields ? "" : "LIMIT ?"}
+    `).all(...(withFields ? [since] : [since, limit])) as any[];
 
-    const toAgent = (r: any) => {
-      let fieldProvenance: Record<string, unknown> = {};
-      if (r.field_provenance) {
+    const parseProv = (raw: unknown): Record<string, unknown> => {
+      if (typeof raw === "string" && raw) {
         try {
-          const parsed = JSON.parse(r.field_provenance);
+          const parsed = JSON.parse(raw);
           if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-            fieldProvenance = parsed;
+            return parsed;
           }
         } catch { /* malformed → empty */ }
       }
+      return {};
+    };
+    const freshnessOf = (r: any) =>
+      computeFieldFreshness(parseProv(r.field_provenance), { phone: r.phone, address: r.address, about: r.about }, sinceMs);
+
+    const rows = withFields
+      ? windowRows.filter((r) => hasFreshField(freshnessOf(r))).slice(0, limit)
+      : windowRows;
+
+    const toAgent = (r: any) => {
+      const fieldProvenance = parseProv(r.field_provenance);
       return {
         id: r.id,
         name: r.name,
@@ -6212,6 +6247,9 @@ router.get("/admin/agents/recently-enriched", (req: Request, res: Response) => {
         location_city: r.location_city ?? null,
         last_enriched_at: r.last_enriched_at,
         field_provenance: fieldProvenance,
+        // Additive (dev-request 2026-11-30-stikkproeve-leser-kildesiden-og-
+        // pause-paa-ferske-skrivinger B1): fresh/stock per checkable field.
+        field_freshness: freshnessOf(r),
       };
     };
 
@@ -6233,7 +6271,8 @@ router.get("/admin/agents/recently-enriched", (req: Request, res: Response) => {
       const storedRows = db.prepare(`
         SELECT a.id as id, a.name as name, a.url as website,
                a.city as location_city,
-               k.last_enriched_at as last_enriched_at, k.field_provenance as field_provenance
+               k.last_enriched_at as last_enriched_at, k.field_provenance as field_provenance,
+               k.phone as phone, k.address as address, k.about as about
         FROM agents a
         JOIN agent_knowledge k ON k.agent_id = a.id
         WHERE k.last_enriched_at IS NOT NULL AND a.is_active = 1 ${checkableFieldsSql} ${exclude.sql}

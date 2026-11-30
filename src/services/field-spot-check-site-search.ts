@@ -114,19 +114,55 @@ export function latestFieldSourceUrl(
   keys: readonly string[],
   storedValue?: string | null,
 ): string | null {
+  return latestFieldSourceRecord(provenance, keys, storedValue)?.source_url ?? null;
+}
+
+/** The record latestFieldSourceRecord picks: its source URL (null only when
+ *  `requireSourceUrl` is false and the record has none), its fetched_at as
+ *  stored (null when missing/unparseable), and whether its value equals the
+ *  stored value. */
+export interface FieldSourceRecord {
+  source_url: string | null;
+  fetched_at: string | null;
+  value_match: boolean;
+}
+
+/**
+ * The record behind latestFieldSourceUrl, with its date. Same selection rule:
+ * records for the stored value win over records for other values; within a
+ * group the latest fetched_at wins (later array position breaks ties). With
+ * `requireSourceUrl` (default true, = latestFieldSourceUrl) only records with
+ * a non-blank source_url count; with false every record counts (used by the
+ * spot-check sample's fresh/stock marking, where a dated write without a URL
+ * is still a write). Returns null when no record counts. PURE.
+ */
+export function latestFieldSourceRecord(
+  provenance: Record<string, unknown> | null | undefined,
+  keys: readonly string[],
+  storedValue?: string | null,
+  options: { requireSourceUrl?: boolean } = {},
+): FieldSourceRecord | null {
   if (!provenance || typeof provenance !== "object") return null;
+  const requireSourceUrl = options.requireSourceUrl !== false;
   const target = (storedValue ?? "").trim().toLowerCase();
-  let best: { url: string; valueMatch: boolean; at: number; idx: number } | null = null;
+  let best: { url: string | null; fetchedAt: string | null; valueMatch: boolean; at: number; idx: number } | null = null;
   let idx = 0;
   for (const key of keys) {
     if (!Object.prototype.hasOwnProperty.call(provenance, key)) continue;
     for (const rec of recordsOf(provenance[key])) {
       idx++;
-      if (typeof rec.source_url !== "string" || !rec.source_url.trim()) continue;
+      const hasUrl = typeof rec.source_url === "string" && rec.source_url.trim() !== "";
+      if (requireSourceUrl && !hasUrl) continue;
       const valueMatch = !!target && typeof rec.value === "string" && rec.value.trim().toLowerCase() === target;
       const parsed = typeof rec.fetched_at === "string" ? Date.parse(rec.fetched_at) : NaN;
       const at = Number.isFinite(parsed) ? parsed : -Infinity;
-      const cand = { url: rec.source_url.trim(), valueMatch, at, idx };
+      const cand = {
+        url: hasUrl ? (rec.source_url as string).trim() : null,
+        fetchedAt: Number.isFinite(parsed) ? (rec.fetched_at as string) : null,
+        valueMatch,
+        at,
+        idx,
+      };
       if (
         !best ||
         (cand.valueMatch && !best.valueMatch) ||
@@ -136,7 +172,7 @@ export function latestFieldSourceUrl(
       }
     }
   }
-  return best?.url ?? null;
+  return best ? { source_url: best.url, fetched_at: best.fetchedAt, value_match: best.valueMatch } : null;
 }
 
 // ── same-site link discovery ─────────────────────────────────────────────────
