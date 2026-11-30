@@ -25640,6 +25640,18 @@ const _orchPr20260614Promise: Promise<void> = new Promise<void>(r => { _orchPr20
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    -- dev-request 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad point 8:
+    -- the candidates route reads the expired-address holds (mirrors init.ts).
+    CREATE TABLE email_expired_holds (
+      email TEXT PRIMARY KEY,
+      first_expired_at TEXT NOT NULL,
+      last_expired_at TEXT NOT NULL,
+      expired_count INTEGER NOT NULL DEFAULT 1,
+      last_svix_id TEXT,
+      last_detail TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
     -- dev-request 2026-10-01-rfb-eierkrav-utelates-fra-outreach: the shared
     -- customer rule (services/customer-rule.ts) reads verified agent_claims.
     CREATE TABLE agent_claims (
