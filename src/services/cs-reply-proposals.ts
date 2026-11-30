@@ -71,6 +71,7 @@ export const DEFAULT_AUTOSEND_KINDS: readonly ReplyKind[] = REPLY_KINDS.filter((
 export function autosendKinds(env: NodeJS.ProcessEnv = process.env): ReplyKind[] {
   const raw = (env.CS_AUTOSEND_KINDS ?? "").trim();
   if (!raw) return [...DEFAULT_AUTOSEND_KINDS];
+  // `annet` is never an auto-send kind, whatever the override lists.
   return raw
     .split(",")
     .map((s) => s.trim())
@@ -88,6 +89,30 @@ export function csKjoperSvarAutosendEnabled(env: NodeJS.ProcessEnv = process.env
   const v = env[CS_KJOPER_SVAR_AUTOSEND_FLAG];
   return v === "1" || v === "true";
 }
+/**
+ * «Good answer» declaration the CS routine writes in a kjoper_svar proposal's
+ * `evidence` (JSON): `{ "kjoper_svar": { "tema": "vare" | "side" | "bestilling", "alle_deler_besvart": true } }`.
+ * Missing, malformed or unparseable → the proposal is never sent automatically.
+ */
+export const KJOPER_SVAR_TEMAER = ["vare", "side", "bestilling"] as const;
+export type KjoperSvarTema = (typeof KJOPER_SVAR_TEMAER)[number];
+export interface KjoperSvarErklaering {
+  tema: KjoperSvarTema;
+  alle_deler_besvart: true;
+}
+export function parseKjoperSvarErklaering(evidence: string | null | undefined): KjoperSvarErklaering | null {
+  if (!evidence) return null;
+  try {
+    const e = (JSON.parse(evidence) as { kjoper_svar?: { tema?: unknown; alle_deler_besvart?: unknown } } | null)?.kjoper_svar;
+    if (!e || typeof e !== "object") return null;
+    if (e.alle_deler_besvart !== true) return null;
+    if (typeof e.tema !== "string" || !(KJOPER_SVAR_TEMAER as readonly string[]).includes(e.tema)) return null;
+    return { tema: e.tema as KjoperSvarTema, alle_deler_besvart: true };
+  } catch {
+    return null;
+  }
+}
+
 const KJOPER_SVAR_FLAG_OFF_DETAIL = `${CS_KJOPER_SVAR_AUTOSEND_FLAG} er av — kjøpersvaret venter på Daniel`;
 
 /** crm_threads.case_type for a thread that got a buyer answer (counted on its own). */
@@ -353,6 +378,55 @@ export function checkBuyerReplyLinks(bodyText: string | null | undefined, bodyHt
     if (isProfileOwnerHidden(getDb(), agent.id)) problems.push({ url, why: "profilen er satt på pause av eieren" });
   }
   return problems;
+}
+
+/** Names shorter than this are too generic to count as «the reply names the product». */
+const MIN_PRODUCT_NAME_LEN = 3;
+
+/**
+ * Profiles the reply links to (the front page and other non-profile links are
+ * skipped; checkBuyerReplyLinks has already vetted them). Unresolvable slugs
+ * come back with agentId null.
+ */
+function linkedProfiles(bodyText: string | null | undefined, bodyHtml?: string | null): Array<{ url: string; agentId: string | null }> {
+  const out: Array<{ url: string; agentId: string | null }> = [];
+  for (const url of extractLinks(bodyText, bodyHtml)) {
+    if (!isValidRfbProfileUrl(url)) continue;
+    const agent = marketplaceRegistry.getAgentBySlugIncludingUmbrellas(url.slice(RFB_PROFILE_PREFIX.length));
+    out.push({ url, agentId: agent?.id ?? null });
+  }
+  return out;
+}
+
+/** Does `textLower` name (case-insensitive) at least one product of the agent? */
+function textNamesProductOf(agentId: string, textLower: string): boolean {
+  const rows = getDb().prepare(`SELECT name FROM products WHERE agent_id = ?`).all(agentId) as Array<{ name: string }>;
+  return rows.some((r) => {
+    const n = String(r.name ?? "").trim().toLowerCase();
+    return n.length >= MIN_PRODUCT_NAME_LEN && textLower.includes(n);
+  });
+}
+
+/**
+ * «Good answer» gate for an automatic kjoper_svar (after the link check):
+ *  - the routine declared a theme and «all parts answered» in evidence;
+ *  - every linked producer profile has a product the reply names;
+ *  - theme «vare» needs at least one profile link. For «side» and «bestilling»
+ *    a reply that links no profile (front page only) skips the product check,
+ *    since how-the-site-works answers need no producer.
+ * Returns null when the answer is good, else a Norwegian reason.
+ */
+export function kjoperSvarNotGoodReason(p: Pick<ProposalRow, "body_text" | "body_html" | "evidence">): string | null {
+  const decl = parseKjoperSvarErklaering(p.evidence);
+  if (!decl) return "erklæring mangler i evidence (tema og at alle deler av spørsmålet er besvart)";
+  const profiles = linkedProfiles(p.body_text, p.body_html);
+  if (profiles.length === 0) {
+    return decl.tema === "vare" ? "temaet er «vare», men svaret lenker ikke til noen produsentprofil" : null;
+  }
+  const text = `${p.body_text ?? ""}\n${(p.body_html ?? "").replace(/<[^>]*>/g, " ")}`.toLowerCase();
+  const missing = profiles.filter((l) => !l.agentId || !textNamesProductOf(l.agentId, text)).map((l) => l.url);
+  if (missing.length > 0) return `svaret nevner ingen vare fra den lenkede profilen: ${missing.join(", ")}`;
+  return null;
 }
 
 // ─── Thread facts ─────────────────────────────────────────────────────
@@ -644,6 +718,8 @@ export function evaluateProposal(
     if (!csKjoperSvarAutosendEnabled(env)) return stop("kjoper_svar_autosending_av", KJOPER_SVAR_FLAG_OFF_DETAIL);
     const bad = checkBuyerReplyLinks(p.body_text, p.body_html);
     if (bad.length > 0) return stop("lenke_ugyldig", `ugyldig lenke i kjøpersvaret: ${bad.map((b) => `${b.url} (${b.why})`).join(", ")}`);
+    const notGood = kjoperSvarNotGoodReason(p);
+    if (notGood) return stop("kjoper_svar_ikke_godt_svar", `kjøpersvaret er ikke godt nok til å sendes automatisk: ${notGood}`);
   }
   if (mode === "auto" && !autosendKinds(env).includes(p.kind as ReplyKind)) {
     return stop("kind_krever_godkjenning", `type «${p.kind}» sendes ikke automatisk`);
