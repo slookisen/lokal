@@ -48712,6 +48712,24 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-11-29-rfb-smaafeil-fra-testen-av-eiersidene, punkt 6 (AK6):
+// one font in the «Ny henteordre» HTML mail; text part byte-for-byte unchanged.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-29-rfb-smaafeil (punkt 6): «Ny henteordre» one font ──");
+  try {
+    const { runOrderNotifyFontTests } = require("../src/services/order-notify-font.test") as
+      typeof import("../src/services/order-notify-font.test");
+    const nf = await runOrderNotifyFontTests({ log: false });
+    passed += nf.passed;
+    failed += nf.failed;
+    for (const f of nf.failures) failures.push("order-notify-font: " + f);
+    console.log(`  order-notify-font: ${nf.passed} passed, ${nf.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("order-notify-font: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-10-21-rfb-bestillinger-klar-for-forste-ekte-handel, skive 3 (AC9):
 // «Bestill for henting» on /produsent/:slug + /handleliste?produsent=<id> preselect.
 runSerial(async () => {
