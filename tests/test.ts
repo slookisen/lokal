@@ -25640,6 +25640,18 @@ const _orchPr20260614Promise: Promise<void> = new Promise<void>(r => { _orchPr20
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    -- dev-request 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad point 8:
+    -- the candidates route reads the expired-address holds (mirrors init.ts).
+    CREATE TABLE email_expired_holds (
+      email TEXT PRIMARY KEY,
+      first_expired_at TEXT NOT NULL,
+      last_expired_at TEXT NOT NULL,
+      expired_count INTEGER NOT NULL DEFAULT 1,
+      last_svix_id TEXT,
+      last_detail TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
     -- dev-request 2026-10-01-rfb-eierkrav-utelates-fra-outreach: the shared
     -- customer rule (services/customer-rule.ts) reads verified agent_claims.
     CREATE TABLE agent_claims (
@@ -45714,6 +45726,23 @@ runSerial(async () => {
     failed++;
     failures.push("resend-webhook-pulse: unexpected error: " + String(err?.message || err));
     console.log(`  ✗ resend-webhook-pulse: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-29-resend-hendelsespuls: point 8 («Message expired» holder adressen ute av neste runde, AK7) ──");
+  try {
+    const { runExpiredAddressHoldTests } = require("../src/services/expired-address-hold.test") as
+      typeof import("../src/services/expired-address-hold.test");
+    const xh = await runExpiredAddressHoldTests({ log: false });
+    passed += xh.passed;
+    failed += xh.failed;
+    for (const f of xh.failures) failures.push("expired-address-hold: " + f);
+    console.log(`  expired-address-hold: ${xh.passed} passed, ${xh.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("expired-address-hold: unexpected error: " + String(err?.message || err));
+    console.log(`  ✗ expired-address-hold: unexpected error: ${String(err?.message || err)}`);
   }
 });
 
