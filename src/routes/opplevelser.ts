@@ -22954,7 +22954,7 @@ export function computeGardssalgV4Measurement(
   const summarise = (t: string) => summariseRows(sends.filter((s) => s.template === t));
   // Per round: sends, replies, «fjern»/unsubscribes (`unsubscribed` as above, plus «fjern»
   // alone as `fjern`) and takeovers (`claimed`), with the template names seen in the round.
-  const byRound: Record<string, ReturnType<typeof summariseRows> & { fjern: number; delivered: number; templates: string[] }> = {};
+  const byRound: Record<string, ReturnType<typeof summariseRows> & { fjern: number; delivered: number; soft_bounced: number; templates: string[] }> = {};
   for (const r of Array.from(new Set(roundRows.map((x) => x.round))).sort((a, b) => a - b)) {
     const rows = roundRows.filter((x) => x.round === r);
     byRound[String(r)] = {
@@ -22963,6 +22963,9 @@ export function computeGardssalgV4Measurement(
       // Point 4 (dev-request 2026-11-26-innsyn-i-levering): Resend reported «delivered»
       // (a later bounce/complaint outranks it, so such a send is not counted here).
       delivered: rows.filter((x) => x.row.delivery === "delivered").length,
+      // dev-request 2026-11-29-resend-hendelsespuls, point 7: Resend reported only a
+      // transient bounce (a later delivered/bounce/complaint outranks it).
+      soft_bounced: rows.filter((x) => x.row.delivery === "soft_bounced").length,
       templates: Array.from(new Set(rows.map((x) => x.row.template))).sort(),
     };
   }
