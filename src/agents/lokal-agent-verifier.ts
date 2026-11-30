@@ -54,6 +54,14 @@ import { isPlatformOwnedEmailDomain, isSyntacticallyValidEmail } from "../routes
 // parts / icon-extension TLDs / basic structural parsing) — see the "Guard
 // #4" block in runVerifierBatch — rather than re-deriving that detection.
 import { classifyContactCandidateDefect } from "../services/contact-candidate-judge";
+// dev-request 2026-11-29-rfb-adresseregel-vid-adressen-stopper-ikke-profilen:
+// the wide address rule (flag RFB_ADDRESS_WIDE_RULE_ENABLED, default off).
+import {
+  evaluateWideAddressRule,
+  isWideAddressRuleEnabled,
+  wideRuleJudgeEvidence,
+  type WideAddressRuleDecision,
+} from "../services/address-wide-rule";
 import {
   judgeSecondLineProfile,
   sanitizedEvidenceItems,
@@ -1732,6 +1740,24 @@ export function isParaplyRoutedEmail(
  * DB without Phase 5.11's schema degrades to "no affiliation-based
  * domains" rather than failing the whole verifier run.
  */
+/**
+ * dev-request 2026-11-29-rfb-adresseregel-vid-adressen-stopper-ikke-profilen:
+ * true when the row's stored verdict says the wide address rule's judge call
+ * approved it (verification_review_reason.address_uncertain.judge.approved).
+ * Read only when the wide rule's judge had no verdict for a verified row.
+ */
+export function readStoredWideRuleJudgeApproved(db: any, agentId: string): boolean {
+  try {
+    const row = db
+      .prepare(`SELECT verification_review_reason FROM agent_knowledge WHERE agent_id = ?`)
+      .get(agentId) as { verification_review_reason: string | null } | undefined;
+    const parsed = row?.verification_review_reason ? JSON.parse(row.verification_review_reason) : null;
+    return parsed?.address_uncertain?.judge?.approved === true;
+  } catch {
+    return false;
+  }
+}
+
 export function getAffiliatedUmbrellaDomains(db: any, producerId: string): string[] {
   try {
     const rows = db
@@ -2981,6 +3007,36 @@ export async function runVerifierBatch(opts: {
     // PR-19: aggregate the per-field verdicts into a single agent-level verdict.
     const agentVerdict = aggregateVerdict(crossSourceResults);
 
+    // ── Wide address rule (dev-request 2026-11-29-rfb-adresseregel-vid-
+    //    adressen-stopper-ikke-profilen, spec 1–3, 6) ─────────────────────────
+    // Flag RFB_ADDRESS_WIDE_RULE_ENABLED (exactly "1"), default off. Off: not
+    // evaluated, no extra DB read, the status below is derived from
+    // agentVerdict exactly as before. On, for an rfb row whose first line
+    // passed and whose ONLY gating hold is the address (review_required:
+    // address_conflict / address_uncorroborated): the status is derived as if
+    // the address were pool_eligible, so every later guard (inference-only,
+    // website ownership, domain coherence, corroborated e-mail, paraply)
+    // still applies unchanged. The stored address verdict is NOT changed; the
+    // profile's address is never changed. decision "judge" (addresses in
+    // different kommuner by kommunenummer, or a kommune that cannot be
+    // resolved) is settled by the second-line judge below.
+    let wideAddress: WideAddressRuleDecision | null = null;
+    if (
+      gate.passes &&
+      agentVerdict === "review_required" &&
+      crossSourceResults.address?.verdict === "review_required" &&
+      isWideAddressRuleEnabled() &&
+      aggregateVerdict({ ...crossSourceResults, address: { ...crossSourceResults.address, verdict: "pool_eligible" } }) ===
+        "pool_eligible"
+    ) {
+      const verticalRow = db
+        .prepare(`SELECT COALESCE(vertical_id, 'rfb') AS vertical_id FROM agents WHERE id = ?`)
+        .get(agent.id) as { vertical_id: string } | undefined;
+      if (verticalRow?.vertical_id === "rfb") {
+        wideAddress = evaluateWideAddressRule(crossSourceResults.address, fieldProv);
+      }
+    }
+
     if (gate.passes && agentVerdict !== "pool_eligible") {
       console.log(
         `[verifier] ${agent.id} (${agent.name ?? "?"}) passed basic gate but cross-source verdict=${agentVerdict}: ` +
@@ -3057,7 +3113,7 @@ export async function runVerifierBatch(opts: {
       agent.email,
       { fieldProvenance: fieldProv, knowledgePhone: agent.phone, knowledgeAddress: agent.address },
     );
-    let newVerification = deriveVerificationStatus(gate.passes, gate.flags, agentVerdict);
+    let newVerification = deriveVerificationStatus(gate.passes, gate.flags, wideAddress ? "pool_eligible" : agentVerdict);
     if (newVerification === "terminal_unconfirmable") {
       // dev-request 2026-08-23-terminal-unconfirmable: stamp WHY into the
       // persisted cross_source_reason JSON (mirrors how other flag-based
@@ -3358,6 +3414,97 @@ export async function runVerifierBatch(opts: {
     // verdict (infra failure) or was given up on for this run.
     let judgeInfraFailure = false;
     let judgeUnavailable = false;
+
+    // ── Wide address rule: marking + guard against the wrong business
+    //    (dev-request 2026-11-29-rfb-adresseregel-vid-adressen-stopper-ikke-
+    //    profilen, spec 2 + 4) ─────────────────────────────────────────────
+    // Only when the rule applied above (flag on). The address is marked
+    // uncertain, with its reason, on the persisted verdict
+    // (verification_review_reason.address_uncertain) — additive JSON, no
+    // column, the profile's address untouched. decision "judge": when the row
+    // would now be 'verified' (every other guard is clear), the EXISTING
+    // second-line judge (computeSecondLineVerification — same deterministic
+    // checks, same judge, same outage tracking) decides with the addresses as
+    // evidence; no → review_required. A judge outage never approves: the row
+    // stays review_required, except a row that is verified now and whose
+    // stored marker already carries the judge's yes (same rule as
+    // dev-request 2026-11-25-dommerfeil-skal-ikke-nedgradere-verifiserte-
+    // profiler for the second line).
+    if (wideAddress) {
+      const marker: Record<string, unknown> = {
+        rule: "wide",
+        reason: wideAddress.reason,
+        kommune_check: wideAddress.kommune_check,
+        decision: wideAddress.decision,
+        values: wideAddress.values.map((v) => ({
+          source: v.source,
+          postcode: v.postcode,
+          kommunenummer: v.kommunenummer,
+          kommune: v.kommune,
+        })),
+      };
+      if (wideAddress.decision === "judge" && newVerification === "verified") {
+        const wideJudge = await computeSecondLineVerification({
+          producer_name: agent.name ?? null,
+          city: agent.location_city ?? null,
+          about: agent.about,
+          products,
+          email: agent.email,
+          field_provenance: fieldProv,
+          brreg,
+          gate_reasons: {
+            website_ok: gate.reasons.website_ok,
+            no_wrong_fit: gate.reasons.no_wrong_fit,
+            brreg_active: gate.reasons.brreg_active,
+          },
+          affiliated_umbrella_domains: getAffiliatedUmbrellaDomains(db, agent.id),
+          evidence: wideRuleJudgeEvidence(wideAddress.values),
+          judgeFn: opts.secondLineJudgeFn,
+          judgeUnavailable: judgeRun.gave_up,
+        });
+        judgeInfraFailure = wideJudge.judge_infra_failure === true;
+        judgeUnavailable = wideJudge.judge_unavailable === true;
+        if (judgeInfraFailure) {
+          judgeRun.infra_failures += 1;
+          judgeRun.consecutive_infra_failures += 1;
+          if (judgeRun.first_error === null) judgeRun.first_error = wideJudge.judge_reason ?? "(ingen feiltekst)";
+          if (!judgeRun.gave_up && judgeRun.consecutive_infra_failures >= SECOND_LINE_JUDGE_MAX_CONSECUTIVE_INFRA_FAILURES) {
+            judgeRun.gave_up = true;
+          }
+        } else if (judgeUnavailable) {
+          judgeRun.judge_unavailable += 1;
+        } else {
+          const wr = wideJudge.reasons;
+          if (wr.nace_brreg_ok && wr.email_present && wr.email_not_junk && wr.email_not_paraply && wr.has_accepted_source) {
+            judgeRun.consecutive_infra_failures = 0;
+          }
+        }
+        marker.judge = {
+          approved: wideJudge.passes,
+          reason: wideJudge.judge_reason ?? null,
+          reasons: wideJudge.reasons,
+          ...(judgeInfraFailure ? { infra_failure: true } : {}),
+          ...(judgeUnavailable ? { judge_unavailable: true } : {}),
+        };
+        if (!wideJudge.passes) {
+          const keepVerified =
+            (judgeInfraFailure || judgeUnavailable) &&
+            agent.verification_status === "verified" &&
+            readStoredWideRuleJudgeApproved(db, agent.id);
+          if (keepVerified) {
+            marker.judge = { ...(marker.judge as Record<string, unknown>), kept_verified_on_outage: true };
+          } else {
+            newVerification = "review_required";
+          }
+        }
+        console.log(
+          `[verifier] ${agent.id} (${agent.name ?? "?"}) wide address rule: kommune_check=${wideAddress.kommune_check} — ` +
+          `judge ${wideJudge.passes ? "approved" : judgeInfraFailure || judgeUnavailable ? "had no verdict" : "rejected"} → ${newVerification}`,
+        );
+      }
+      (crossSourceResults as Record<string, unknown>).address_uncertain = marker;
+    }
+
     if (secondLineEnabled) {
       const affiliatedUmbrellaDomains = getAffiliatedUmbrellaDomains(db, agent.id);
 
@@ -3378,6 +3525,9 @@ export async function runVerifierBatch(opts: {
       // verified_second_line = 1) — no new group is let in this way.
       const priorStatus = agent.verification_status as string | null | undefined;
       const demotedOnlyByCrossSource =
+        // Wide address rule: the row was already settled above (its own judge
+        // call); never a second judge call or a second-line override here.
+        !wideAddress &&
         gate.passes &&
         agentVerdict !== "pool_eligible" &&
         (newVerification === "review_required" || newVerification === "data_insufficient") &&
