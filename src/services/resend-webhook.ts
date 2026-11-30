@@ -141,6 +141,7 @@ export type ResendWebhookOutcome =
   | "delivery_recorded"
   | "ambiguous_recipient"
   | "ignored_event_type"
+  | "event_logged"
   | "duplicate";
 
 export interface ResendWebhookResult {
@@ -149,6 +150,18 @@ export interface ResendWebhookResult {
 }
 
 const ACTED_EVENT_TYPES = new Set(["email.bounced", "email.complained", "email.delivered"]);
+// dev-request 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad, point 11:
+// event types that are only RECORDED in the resend_webhook_events ledger (so
+// they show in the daily pulse and GET /admin/resend-webhook/summary) and
+// answered 200. Nothing else is written for them: no email_bounces row, no
+// CRM delivery verdict, no suppression. Whether they are switched on in
+// Resend is the owner's choice.
+export const LOGGED_ONLY_EVENT_TYPES = new Set(["email.delivery_delayed", "email.failed", "email.suppressed"]);
+
+/** 1 when the event carried a non-empty data.message_id, else 0 (point 4; a flag, never the id). */
+function hasMessageId(data: any): number {
+  return typeof data?.message_id === "string" && data.message_id.trim() !== "" ? 1 : 0;
+}
 // Mirrors the upper bound of a valid address (RFC 5321 path limit) plus a
 // minimal local@domain shape. Not a validator — just "is this plausibly the
 // one recipient address, and not junk we'd write into email_bounces".
@@ -181,6 +194,20 @@ function isoOrNow(v: unknown): string {
  */
 export function processResendWebhookEvent(svixId: string, event: any): ResendWebhookResult {
   const type = typeof event?.type === "string" ? event.type : "";
+  if (LOGGED_ONLY_EVENT_TYPES.has(type)) {
+    const data = event?.data ?? {};
+    const email = singleRecipient(data);
+    const changes = getDb()
+      .prepare(
+        `INSERT OR IGNORE INTO resend_webhook_events (svix_id, event_type, email, outcome, has_message_id) VALUES (?, ?, ?, ?, ?)`,
+      )
+      .run(svixId, type, email, "event_logged", hasMessageId(data)).changes;
+    if (changes === 0) {
+      return { httpStatus: 200, body: { received: true, outcome: "duplicate", event_type: type, duplicate: true } };
+    }
+    console.log(`[resend-webhook] ${type} event_logged` + (email ? ` ${email}` : ""));
+    return { httpStatus: 200, body: { received: true, outcome: "event_logged", event_type: type } };
+  }
   if (!ACTED_EVENT_TYPES.has(type)) {
     return { httpStatus: 200, body: { received: true, outcome: "ignored_event_type", event_type: type || undefined } };
   }
@@ -201,7 +228,7 @@ export function processResendWebhookEvent(svixId: string, event: any): ResendWeb
 
   const db = getDb();
   const ledger = db.prepare(
-    `INSERT OR IGNORE INTO resend_webhook_events (svix_id, event_type, email, outcome) VALUES (?, ?, ?, ?)`,
+    `INSERT OR IGNORE INTO resend_webhook_events (svix_id, event_type, email, outcome, has_message_id) VALUES (?, ?, ?, ?, ?)`,
   );
   // Read-only and best effort, so it runs before (outside) the transaction
   // and can never be the reason an event fails.
@@ -250,7 +277,7 @@ export function processResendWebhookEvent(svixId: string, event: any): ResendWeb
   }
   let duplicate = false;
   db.transaction(() => {
-    if (ledger.run(svixId, type, email, outcome).changes === 0) {
+    if (ledger.run(svixId, type, email, outcome, hasMessageId(data)).changes === 0) {
       duplicate = true;
       return;
     }

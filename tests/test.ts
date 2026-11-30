@@ -45687,6 +45687,23 @@ runSerial(async () => {
 });
 
 runSerial(async () => {
+  console.log("\n── dev-request 2026-11-29-resend-hendelsespuls: points 1-4, 7 (Resend-puls i oppsummeringen + admin-summary, AK1-AK3) ──");
+  try {
+    const { runResendWebhookPulseTests } = require("../src/services/resend-webhook-pulse.test") as
+      typeof import("../src/services/resend-webhook-pulse.test");
+    const rp = await runResendWebhookPulseTests({ log: false });
+    passed += rp.passed;
+    failed += rp.failed;
+    for (const f of rp.failures) failures.push("resend-webhook-pulse: " + f);
+    console.log(`  resend-webhook-pulse: ${rp.passed} passed, ${rp.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("resend-webhook-pulse: unexpected error: " + String(err?.message || err));
+    console.log(`  ✗ resend-webhook-pulse: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
+runSerial(async () => {
   console.log("\n── dev-request 2026-11-10-cs-paa-serveren: S5 (kontaktskjema: kvittering, avviste innsendinger) ──");
   try {
     const { runContactFormCsTests } = require("../src/services/contact-form-cs.test") as
@@ -48692,6 +48709,24 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("handleliste-page: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-29-rfb-smaafeil-fra-testen-av-eiersidene, punkt 6 (AK6):
+// one font in the «Ny henteordre» HTML mail; text part byte-for-byte unchanged.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-29-rfb-smaafeil (punkt 6): «Ny henteordre» one font ──");
+  try {
+    const { runOrderNotifyFontTests } = require("../src/services/order-notify-font.test") as
+      typeof import("../src/services/order-notify-font.test");
+    const nf = await runOrderNotifyFontTests({ log: false });
+    passed += nf.passed;
+    failed += nf.failed;
+    for (const f of nf.failures) failures.push("order-notify-font: " + f);
+    console.log(`  order-notify-font: ${nf.passed} passed, ${nf.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("order-notify-font: unexpected error: " + String(err?.message || err));
   }
 });
 
@@ -54875,6 +54910,25 @@ runSerial(async () => {
   }
 });
 
+// Vareforslag uten abonnement og gavekort (dev-request 2026-11-29-rfb-vareforslag-uten-
+// abonnement-og-gavekort-og-hel-liste-i-rapporten, AK1/AK2): Shopify product_type/tags,
+// WooCommerce subscription types, gift cards vs gift packs. PURE.
+runSerial(async () => {
+  console.log("\n── produktimport: abonnement og gavekort tas ut ──");
+  try {
+    const { runSubscriptionGiftCardTests } = require("../src/services/product-import/subscription-giftcard.test") as
+      typeof import("../src/services/product-import/subscription-giftcard.test");
+    const r = runSubscriptionGiftCardTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("subscription-giftcard: " + f);
+    console.log(`  subscription-giftcard: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("subscription-giftcard: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // Produktimport skive 3b-2: owner side of the outreach pre-extraction — signed
 // link per recipient (admin links endpoint omits 0-candidate recipients),
 // landing page /eier/:id/varer/forslag (token + owner session + verified
@@ -55836,6 +55890,27 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-11-29-rfb-adresseregel-vid-adressen-stopper-ikke-profilen:
+// the wide address rule in runVerifierBatch behind RFB_ADDRESS_WIDE_RULE_ENABLED
+// (AK1 same kommune passes / flag off unchanged, AK2 two kommuner -> judge,
+// AK3 kommune by number). Toggles env vars and swaps the DB (restored in
+// finally), so runSerial.
+runSerial(async () => {
+  console.log("\n── Adresseregel vid (runVerifierBatch, flagg av som standard) ──");
+  try {
+    const { runLokalAgentVerifierAddressWideRuleTests } = require("../src/agents/lokal-agent-verifier-address-wide-rule.test") as
+      typeof import("../src/agents/lokal-agent-verifier-address-wide-rule.test");
+    const r = await runLokalAgentVerifierAddressWideRuleTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("lokal-agent-verifier-address-wide-rule: " + f);
+    console.log(`  lokal-agent-verifier-address-wide-rule: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("lokal-agent-verifier-address-wide-rule: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-11-15-rfb-butikkregel-fisk-og-kjott, slice E2: READ-ONLY
 // classification dry-run suggests retail_focus (fisk/kjott/frukt_gront/annet),
 // reason, chain names, scope=all and counts. Own in-memory DB; swaps
@@ -56103,6 +56178,47 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("testmiljo-ci: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-29-discovery-oftere-og-kravgjennomgang (2a): the server-side
+// pre-screen of stored discovery candidates (klar / dublett / uten_nettside),
+// GET /admin/discovery/ready-candidates and nightly step 2d. Pinned in-memory DB
+// per scenario — runSerial.
+runSerial(async () => {
+  console.log("\n── 2026-11-29 discovery: forhåndssjekk av kandidater + ready-candidates ──");
+  try {
+    const { runDiscoveryCandidateScreenTests } = require("../src/services/discovery-candidate-screen.test") as
+      typeof import("../src/services/discovery-candidate-screen.test");
+    const r = await runDiscoveryCandidateScreenTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("discovery-candidate-screen: " + f);
+    console.log(`  discovery-candidate-screen: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("discovery-candidate-screen: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-29-discovery-oftere-og-kravgjennomgang (2b, K9): the nightly
+// Brreg harvest + website search for Brreg hits without hjemmeside, screened as
+// source "brreg" and served by GET /admin/discovery/ready-candidates. Stub
+// Brreg fetch / stub finder / route search seam — no external HTTP. Pinned
+// in-memory DB per scenario, swaps globalThis.fetch — runSerial.
+runSerial(async () => {
+  console.log("\n── 2026-11-29 discovery 2b: Brreg-høsting + nettsidesøk på serveren ──");
+  try {
+    const { runBrregDiscoveryCandidatesTests } = require("../src/services/brreg-discovery-candidates.test") as
+      typeof import("../src/services/brreg-discovery-candidates.test");
+    const r = await runBrregDiscoveryCandidatesTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("brreg-discovery-candidates: " + f);
+    console.log(`  brreg-discovery-candidates: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("brreg-discovery-candidates: unexpected error: " + String(err?.message || err));
   }
 });
 

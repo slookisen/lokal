@@ -33,6 +33,19 @@
 //   price_placeholder_dropped  «kommer høsten» / «coming soon» → no price.
 //   price_zero_dropped     a price of 0 is never a real price → no price.
 //
+// Subscriptions and gift cards (dev-request 2026-11-29-rfb-vareforslag-uten-
+// abonnement-og-gavekort-og-hel-liste-i-rapporten, points 1–3). Import only:
+// the order gate (cart-item-ban.ts) is not changed.
+//   excluded_subscription  «abonnement» / «subscription» in the name (also as
+//                          part of a word: «Kaffiabonnement»), or the shop's
+//                          own category / product_type / tag says so, or the
+//                          shop marks it as one (WooCommerce type
+//                          subscription / variable-subscription; Shopify
+//                          requires_selling_plan). Sent by post, never picked up.
+//   excluded_gift_card     «gavekort» / «gåvekort» / «gift card» in the name
+//                          or the shop's category, or Shopify's own gift card
+//                          flag. Gift PACKS («Gaveeske», «Julekoffert») stay.
+//
 // Round 2 (prod measurement 2026-10-30, A2A reports/2026-10-30-produktimport-
 // maaling-2.md), set where the price is read (./association.ts, the parsers):
 //   price_not_at_name      the LLM price is not at the name: not in its own
@@ -73,7 +86,9 @@ export type ExclusionReason =
   | "excluded_service"
   | "excluded_event_category"
   | "excluded_password_protected"
-  | "excluded_check_failed";
+  | "excluded_check_failed"
+  | "excluded_subscription"
+  | "excluded_gift_card";
 
 export interface ExcludedCandidate {
   name: string;
@@ -172,6 +187,54 @@ export function isEventShopCategory(category: string | null | undefined): boolea
     .some((t) => t === "arrangement" || t === "arrangementer");
 }
 
+/** Lower case, å/ø/æ folded, accents stripped: «Gåvekort» → «gavekort». PURE. */
+function foldText(s: string | null | undefined): string {
+  return String(s ?? "")
+    .toLowerCase()
+    .replace(/å/g, "a").replace(/ø/g, "o").replace(/æ/g, "ae")
+    .normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+}
+
+/**
+ * A subscription by its text: «abonnement» or «subscription» as a word or part
+ * of a word («Kaffiabonnement», «Abonnementskaffe», «Coffee subscription»). PURE.
+ */
+export function isSubscriptionText(text: string | null | undefined): boolean {
+  return /abonnement|subscription/.test(foldText(text));
+}
+
+/**
+ * A gift card by its text: «gavekort», «gåvekort», «gift card» («giftcard»,
+ * «gift-card»). A gift pack («Gaveeske», «Gavekoffert», «Julekoffert») is a
+ * product and is NOT a gift card. PURE.
+ */
+export function isGiftCardText(text: string | null | undefined): boolean {
+  return /gavekort|gift[\s_-]?cards?\b/.test(foldText(text));
+}
+
+/** What the shop says about one product, for subscriptionOrGiftCardReason. */
+export interface ShopProductKind {
+  name: string;
+  /** The shop's own category labels: WooCommerce categories, Shopify product_type and tags. */
+  labels?: readonly string[];
+  /** The shop marks it as a subscription (WooCommerce subscription types, Shopify selling plan only). */
+  shopSubscription?: boolean;
+  /** The shop marks it as a gift card (Shopify gift_card). */
+  shopGiftCard?: boolean;
+}
+
+/**
+ * Import-only (not the order gate): excluded_gift_card / excluded_subscription
+ * when the name, a category label or the shop's own mark says so, else null.
+ * A gift card wins when both match. PURE.
+ */
+export function subscriptionOrGiftCardReason(p: ShopProductKind): "excluded_subscription" | "excluded_gift_card" | null {
+  const labels = p.labels ?? [];
+  if (p.shopGiftCard === true || isGiftCardText(p.name) || labels.some(isGiftCardText)) return "excluded_gift_card";
+  if (p.shopSubscription === true || isSubscriptionText(p.name) || labels.some(isSubscriptionText)) return "excluded_subscription";
+  return null;
+}
+
 /** Apply the rules to one tier's candidates. Mutates the kept candidates' price fields. PURE otherwise. */
 export function applyCandidateRules(items: ProductCandidate[]): { kept: ProductCandidate[]; excluded: ExcludedCandidate[] } {
   const kept: ProductCandidate[] = [];
@@ -184,6 +247,12 @@ export function applyCandidateRules(items: ProductCandidate[]): { kept: ProductC
     }
     if (verdict === "check_failed") {
       excluded.push(excludedOf(c, "excluded_check_failed"));
+      continue;
+    }
+    // By the name, for every tier (the Shopify / WooCommerce parsers also read the shop's own category and marks).
+    const kind = subscriptionOrGiftCardReason({ name: c.name });
+    if (kind) {
+      excluded.push(excludedOf(c, kind));
       continue;
     }
     if (verdict === "alcohol" && !c.rules.includes("flag_alcohol")) c.rules.push("flag_alcohol");

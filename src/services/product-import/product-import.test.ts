@@ -266,10 +266,12 @@ export function runProductImportTests(opts: { log?: boolean } = {}): Promise<Tes
         [
           ["Lammelår", 289, "kg", false, "https://butikk.no/products/lammelar"],
           ["Honning & propolis", 120, "g", true, "https://butikk.no/products/honning"],
-          ["Gavekort", null, null, false, "https://butikk.no/products/gavekort"],
         ],
         "AC3 shopify: names, prices, units, from-price, source_url",
       );
+      // dev-request 2026-11-29-rfb-vareforslag-uten-abonnement-og-gavekort-…: a gift card is no proposal.
+      assertEq(r.excluded.map((x) => [x.name, x.reason, x.source_url]), [["Gavekort", "excluded_gift_card", "https://butikk.no/products/gavekort"]],
+        "AC3 shopify: «Gavekort» excluded as a gift card");
       assertEq(f.calls.length, 2, "AC3 shopify: stops at tier 1 (robots + products.json)");
     }
 
@@ -455,7 +457,9 @@ export function runProductImportTests(opts: { log?: boolean } = {}): Promise<Tes
         wooItem({ name: "Veterinærtreff (91) på Kringler Gjestegård 3.april 2027", type: "variable", is_password_protected: true, permalink: "https://gardwoo2.no/nettbutikk/veterinaertreff/", prices: { price: "285000", price_range: { min_amount: "285000", max_amount: "465000" } } }),
         wooItem({ name: "Operapub på gården fredag 18. desember", permalink: "https://gardwoo2.no/nettbutikk/operapub/", categories: [{ name: "Arrangement" }], prices: { price: "37500" } }),
         wooItem({ name: "Ostesmaking for grupper", permalink: "https://gardwoo2.no/nettbutikk/ostesmaking/", prices: { price: "45000" } }),
-        wooItem({ name: "Gavekort hos partner", type: "external", is_purchasable: false, permalink: "https://gardwoo2.no/produkt/gavekort/", prices: { price: "50000" } }),
+        // External/affiliate product: never purchasable here, keeps its real price. (Was «Gavekort hos partner»;
+        // gift cards are excluded since dev-request 2026-11-29-rfb-vareforslag-uten-abonnement-og-gavekort-….)
+        wooItem({ name: "Spekeskinke hos partner", type: "external", is_purchasable: false, permalink: "https://gardwoo2.no/produkt/spekeskinke/", prices: { price: "50000" } }),
       ];
       const f = makeFetch({
         "https://gardwoo2.no/robots.txt": ROBOTS_OPEN,
@@ -471,7 +475,7 @@ export function runProductImportTests(opts: { log?: boolean } = {}): Promise<Tes
           ["Julepølser 500 g", 115, false, []],
           ["Gammel stabbur-pris", null, false, ["price_not_purchasable"]],
           ["Kjøttpakke", 1200, true, []],
-          ["Gavekort hos partner", 500, false, []],
+          ["Spekeskinke hos partner", 500, false, []],
         ],
         "rules woo: not purchasable / price 0 → no price; normal item unchanged; variation range → lowest + from",
       );

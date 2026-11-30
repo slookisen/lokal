@@ -292,7 +292,8 @@ export function runOpplevelserExperiencesContentJudgeSweepTests(
           const promptText: string = body?.messages?.[0]?.content ?? "";
           if (promptText.includes("Kajakktur")) return mkAnthropicResponse("MISMATCH\nSiden handler om noe annet.");
           if (promptText.includes("Skitur")) {
-            return { ok: true, status: 200, json: async () => { throw new Error("bad json"); } } as unknown as Response;
+            // The model DID answer, but not with an exact token: ambiguous, NOT an infra failure.
+            return mkAnthropicResponse("KANSKJE\nUsikker.");
           }
           return mkAnthropicResponse("MATCH\nStemmer med kilden.");
         }
@@ -771,6 +772,42 @@ export function runOpplevelserExperiencesContentJudgeSweepTests(
           assertEq(snapshot("cjs-fetchfail")!.description, "En fisketur.", "cjs-l12: fetch-failure row's description untouched after apply");
         } finally {
           globalThis.fetch = prevFetchWs;
+        }
+      }
+
+      // ── (m) AK3: a sweep during a judge outage does not move the stamp ──
+      {
+        const OLD = "2026-01-01 00:00:00";
+        const OLD_VERDICT = "mismatch: eldre dom";
+        expDb.prepare(
+          `INSERT INTO experiences
+             (id, title, slug, description, category, price_band, price_from, evidence_url,
+              verification_status, confidence, canonical_id, content_source, enrichment_state,
+              admission_verdict, admission_checked_at)
+           VALUES ('cjs-infra', 'Infratur', 'cjs-infra', 'd', 'mat_drikke', 'standard', 500,
+              'https://good.no/infratur', 'needs_review', 'high', NULL, 'provider_site', 'enriched', ?, ?)`,
+        ).run(OLD_VERDICT, OLD);
+        const prevFetchInfra = globalThis.fetch;
+        globalThis.fetch = (async (url: any) => {
+          const urlStr = String(url);
+          if (urlStr === "https://api.anthropic.com/v1/messages") {
+            return { ok: false, status: 400, statusText: "Bad Request", text: async () => "credit balance too low", json: async () => ({}) } as unknown as Response;
+          }
+          if (urlStr === "https://good.no/infratur") return mkPageResponse("<html><body>Infratur med guide.</body></html>", urlStr);
+          throw new Error("infra test: unexpected fetch URL: " + urlStr);
+        }) as unknown as typeof fetch;
+        try {
+          const before = snapshot("cjs-infra");
+          const r = await callRoute(opplevelserRouter, { headers: adminHeaders, body: { apply: true, limit: 1 } });
+          assertEq(r.status, 200, "cjs-m1: apply during judge outage -> 200");
+          const row = (r.body.results as any[]).find((x) => x.id === "cjs-infra");
+          assertEq(row?.verdict, "unresolved", "cjs-m2: outage row reports unresolved");
+          assertEq(r.body.admission_gate?.infra_failure, 1, "cjs-m3: response carries admission_gate.infra_failure");
+          assertEq(r.body.counts.infra_failure, 1, "cjs-m3b: counts.infra_failure");
+          assertEq(snapshot("cjs-infra"), before, "cjs-m4 (AK3): the outage row's verdict and admission_checked_at are untouched");
+          assertEq(snapshot("cjs-infra")?.admission_checked_at, OLD, "cjs-m5: admission_checked_at not moved");
+        } finally {
+          globalThis.fetch = prevFetchInfra;
         }
       }
     } catch (err: any) {
