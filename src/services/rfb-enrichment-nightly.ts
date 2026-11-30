@@ -3219,7 +3219,7 @@ async function runSteps(rc: RunContext): Promise<void> {
     if (!skip) {
       await yieldToEventLoop();
       try {
-        res = runDiscoveryPrescreen(db, { cap, now: clock() });
+        res = await runDiscoveryPrescreen(db, { cap, now: clock() });
       } catch (err) {
         res = { ...empty, errors: 1, error: errMessage(err).slice(0, 200) };
       }

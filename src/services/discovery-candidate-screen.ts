@@ -34,6 +34,7 @@ import { normaliseName, normaliseNamePruned } from "./brreg-client";
 import { diceCoefficient } from "./debio-cross-check";
 import { BM_KNOWN_VARIANT_NAME_THRESHOLD, bmCompactName } from "./bm-unmatched-candidates";
 import { activeRfbProfileWhereSql, findRfbDomainEmailSiblings } from "./rfb-domain-siblings";
+import { yieldToEventLoop } from "./boot-job-gate";
 
 type Db = ReturnType<typeof getDb>;
 
@@ -46,6 +47,18 @@ export const DISCOVERY_PRESCREEN_NIGHTLY_CAP = 500;
 /** GET /admin/discovery/ready-candidates: default and hard cap for `limit`. */
 export const DISCOVERY_READY_DEFAULT_LIMIT = 50;
 export const DISCOVERY_READY_MAX_LIMIT = 500;
+/**
+ * GET /admin/discovery/ready-candidates re-screens at most `limit` + this many
+ * stored rows per call, so a long run of stale rows cannot make one request
+ * walk the whole klar list. Stale rows are re-stamped by the nightly run.
+ */
+export const DISCOVERY_READY_STALE_MARGIN = 200;
+/**
+ * Rows screened between two event-loop yields (nightly run and the list).
+ * Each row costs a few ms (mostly the domain LIKE lookup), so a batch stays
+ * well below the event-loop stall threshold.
+ */
+export const DISCOVERY_SCREEN_YIELD_EVERY = 25;
 
 /** Idempotent. Also created at boot in database/init.ts. */
 export function ensureDiscoveryCandidateScreenTable(db: Db): void {
@@ -88,10 +101,7 @@ export function discoveryPlaceKey(place: string | null | undefined): string {
 
 /** Same place: equal folded key, or one is the other followed by more words («Bø» vs «Bø i Telemark»). */
 export function discoverySamePlace(a: string | null | undefined, b: string | null | undefined): boolean {
-  const x = discoveryPlaceKey(a);
-  const y = discoveryPlaceKey(b);
-  if (!x || !y) return false;
-  return x === y || x.startsWith(`${y} `) || y.startsWith(`${x} `);
+  return samePlaceKey(discoveryPlaceKey(a), discoveryPlaceKey(b));
 }
 
 interface ProfileNameEntry {
@@ -99,10 +109,36 @@ interface ProfileNameEntry {
   compact: string;
   pruned: string;
   city: string | null;
+  /** discoveryPlaceKey(city), precomputed once per run. */
+  placeKey: string;
 }
 
-/** READ-ONLY. Active RFB profiles with a name, loaded once per screen run. */
-export function loadActiveProfileNameIndex(db: Db): ProfileNameEntry[] {
+/**
+ * Active profiles grouped by the FIRST token of their place key. Two places
+ * can only be the same (discoverySamePlace: equal key, or one key is the other
+ * followed by more words) when their first tokens are equal, so a candidate
+ * only needs to be compared with its own group — the full rule is then applied
+ * inside the group. Keeps the per-candidate cost proportional to the profiles
+ * in that place, not to all active profiles (reviewer B1, lokal#1694).
+ */
+export interface ProfileNameIndex {
+  byPlaceToken: Map<string, ProfileNameEntry[]>;
+  size: number;
+}
+
+function placeFirstToken(placeKey: string): string {
+  const sp = placeKey.indexOf(" ");
+  return sp < 0 ? placeKey : placeKey.slice(0, sp);
+}
+
+/** Same rule as discoverySamePlace, on already-folded keys. */
+function samePlaceKey(x: string, y: string): boolean {
+  if (!x || !y) return false;
+  return x === y || x.startsWith(`${y} `) || y.startsWith(`${x} `);
+}
+
+/** READ-ONLY. Active RFB profiles with a name and a place, loaded once per screen run. */
+export function loadActiveProfileNameIndex(db: Db): ProfileNameIndex {
   const rows = db
     .prepare(
       `SELECT a.id AS id, a.name AS name, a.city AS city FROM agents a
@@ -110,24 +146,48 @@ export function loadActiveProfileNameIndex(db: Db): ProfileNameEntry[] {
         ORDER BY a.id`,
     )
     .all() as Array<{ id: string; name: string; city: string | null }>;
-  return rows.map((r) => ({ id: r.id, compact: bmCompactName(r.name), pruned: normaliseNamePruned(r.name), city: r.city }));
+  const byPlaceToken = new Map<string, ProfileNameEntry[]>();
+  let size = 0;
+  for (const r of rows) {
+    const placeKey = discoveryPlaceKey(r.city);
+    // A profile without a place can never satisfy discoverySamePlace.
+    if (!placeKey) continue;
+    const compact = bmCompactName(r.name);
+    if (!compact) continue;
+    const entry: ProfileNameEntry = { id: r.id, compact, pruned: normaliseNamePruned(r.name), city: r.city, placeKey };
+    const tok = placeFirstToken(placeKey);
+    const group = byPlaceToken.get(tok);
+    if (group) group.push(entry);
+    else byPlaceToken.set(tok, [entry]);
+    size++;
+  }
+  return { byPlaceToken, size };
 }
 
 /**
  * The active profile with the same name (findKnownBmProducerVariant's rule:
  * equal compact name, or pruned Dice ≥ threshold) AND the same place. Best
- * name score wins, lowest id on a tie. Null without a place.
+ * name score wins, lowest id on a tie (groups keep the id order of the load).
+ * Null without a place. Place is checked before the name score, and only
+ * profiles in the candidate's place group are scored.
  */
-export function findNamePlaceMatch(index: ProfileNameEntry[], name: string, place: string | null): string | null {
+export function findNamePlaceMatch(index: ProfileNameIndex, name: string, place: string | null): string | null {
   const compact = bmCompactName(name);
-  if (!compact || !discoveryPlaceKey(place)) return null;
-  const pruned = normaliseNamePruned(name);
+  const placeKey = discoveryPlaceKey(place);
+  if (!compact || !placeKey) return null;
+  const group = index.byPlaceToken.get(placeFirstToken(placeKey));
+  if (!group) return null;
+  let pruned: string | null = null;
   let best: { id: string; score: number } | null = null;
-  for (const p of index) {
-    if (!p.compact) continue;
-    const score = p.compact === compact ? 1 : diceCoefficient(pruned, p.pruned);
+  for (const p of group) {
+    if (!samePlaceKey(placeKey, p.placeKey)) continue;
+    let score: number;
+    if (p.compact === compact) score = 1;
+    else {
+      if (pruned === null) pruned = normaliseNamePruned(name);
+      score = diceCoefficient(pruned, p.pruned);
+    }
     if (score < BM_KNOWN_VARIANT_NAME_THRESHOLD) continue;
-    if (!discoverySamePlace(place, p.city)) continue;
     if (!best || score > best.score) best = { id: p.id, score };
   }
   return best?.id ?? null;
@@ -137,7 +197,7 @@ export function findNamePlaceMatch(index: ProfileNameEntry[], name: string, plac
 export function screenDiscoveryCandidate(
   db: Db,
   c: Pick<DiscoveryCandidate, "name" | "place" | "website" | "email">,
-  index: ProfileNameEntry[] = loadActiveProfileNameIndex(db),
+  index: ProfileNameIndex = loadActiveProfileNameIndex(db),
 ): DiscoveryScreenResult {
   const website = typeof c.website === "string" && c.website.trim() ? c.website.trim() : null;
   const hits = findRfbDomainEmailSiblings(db, { url: website ?? undefined, email: c.email ?? undefined });
@@ -154,7 +214,12 @@ export function screenDiscoveryCandidate(
 const HANEN_FIRST_SEEN_SQL = `CASE WHEN h.first_seen_at LIKE '%T%' THEN h.first_seen_at
   ELSE REPLACE(COALESCE(h.first_seen_at, ''), ' ', 'T') || 'Z' END`;
 
-/** SELECT of every unmatched candidate of both sources, as DiscoveryCandidate columns. */
+/**
+ * SELECT of every unmatched candidate of both sources, as DiscoveryCandidate columns.
+ * Neither source table has an e-mail column, so `email` is never set here and
+ * the e-mail track of screenDiscoveryCandidate (findRfbDomainEmailSiblings'
+ * email hit) does not fire for stored candidates — only domain and name+place do.
+ */
 const UNMATCHED_CANDIDATES_SQL = `
   SELECT 'bondens_marked' AS source, b.slug AS candidate_key, b.name AS name, b.city AS place,
          b.website AS website, b.source_url AS source_url, b.first_seen AS first_seen
@@ -181,9 +246,10 @@ export interface DiscoveryPrescreenResult {
 /**
  * Stamps up to `cap` unmatched candidates: never screened first, then the
  * oldest screened_at (oldest first_seen within each). Writes only
- * discovery_candidate_screen. Never throws.
+ * discovery_candidate_screen. Yields to the event loop every
+ * DISCOVERY_SCREEN_YIELD_EVERY rows. Never throws (never rejects).
  */
-export function runDiscoveryPrescreen(db: Db, opts: { cap: number; now: Date }): DiscoveryPrescreenResult {
+export async function runDiscoveryPrescreen(db: Db, opts: { cap: number; now: Date }): Promise<DiscoveryPrescreenResult> {
   const out: DiscoveryPrescreenResult = { selected: 0, screened: 0, klar: 0, dublett: 0, uten_nettside: 0, errors: 0, unscreened_left: 0 };
   try {
     ensureDiscoveryCandidateScreenTable(db);
@@ -208,7 +274,9 @@ export function runDiscoveryPrescreen(db: Db, opts: { cap: number; now: Date }):
          screen_match_kind = excluded.screen_match_kind,
          screened_at = excluded.screened_at`,
     );
-    for (const r of rows) {
+    for (let i = 0; i < rows.length; i++) {
+      if (i > 0 && i % DISCOVERY_SCREEN_YIELD_EVERY === 0) await yieldToEventLoop();
+      const r = rows[i];
       try {
         const res = screenDiscoveryCandidate(db, r, index);
         upsert.run(r.source, r.candidate_key, res.status, res.matchAgentId, res.matchKind, nowIso);
@@ -248,34 +316,42 @@ export interface DiscoveryReadyCandidate {
 /**
  * READ-ONLY. Stored `klar` candidates still unmatched, oldest first_seen
  * first. Each is re-screened live: one that now hits a profile (or lost its
- * website) is left out and not counted. `remaining_klar` = stored klar
- * unmatched candidates minus those found stale while building this page.
+ * website) is left out and not counted. At most `limit` +
+ * DISCOVERY_READY_STALE_MARGIN stored rows are re-screened per call, so the
+ * page can come back shorter than `limit` when more stale rows than that lie
+ * ahead (the nightly run re-stamps them). `remaining_klar` = stored klar
+ * unmatched candidates minus the stale ones found while building this page
+ * (stale rows beyond the re-screened window are still counted in it).
+ * Yields to the event loop every DISCOVERY_SCREEN_YIELD_EVERY rows.
  */
-export function listDiscoveryReadyCandidates(db: Db, limit: number): { remaining_klar: number; candidates: DiscoveryReadyCandidate[] } {
+export async function listDiscoveryReadyCandidates(
+  db: Db,
+  limit: number,
+): Promise<{ remaining_klar: number; candidates: DiscoveryReadyCandidate[] }> {
   ensureDiscoveryCandidateScreenTable(db);
   const base = `FROM (${UNMATCHED_CANDIDATES_SQL}) c
     JOIN discovery_candidate_screen s ON s.source = c.source AND s.candidate_key = c.candidate_key
    WHERE s.screen_status = 'klar'`;
   const stored = (db.prepare(`SELECT COUNT(*) AS n ${base}`).get() as { n: number }).n;
-  const page = db.prepare(
-    `SELECT c.source, c.candidate_key, c.name, c.place, c.website, c.source_url, c.first_seen, s.screened_at ${base}
-      ORDER BY c.first_seen ASC, c.source ASC, c.candidate_key ASC
-      LIMIT ? OFFSET ?`,
-  );
+  const maxChecked = Math.max(0, Math.floor(limit)) + DISCOVERY_READY_STALE_MARGIN;
+  const rows = db
+    .prepare(
+      `SELECT c.source, c.candidate_key, c.name, c.place, c.website, c.source_url, c.first_seen, s.screened_at ${base}
+        ORDER BY c.first_seen ASC, c.source ASC, c.candidate_key ASC
+        LIMIT ?`,
+    )
+    .all(maxChecked) as DiscoveryReadyCandidate[];
   const index = loadActiveProfileNameIndex(db);
   const candidates: DiscoveryReadyCandidate[] = [];
   let stale = 0;
-  const chunk = 200;
-  for (let offset = 0; candidates.length < limit; offset += chunk) {
-    const rows = page.all(chunk, offset) as DiscoveryReadyCandidate[];
-    if (rows.length === 0) break;
-    for (const r of rows) {
-      if (screenDiscoveryCandidate(db, r, index).status !== "klar") {
-        stale++;
-        continue;
-      }
-      if (candidates.length < limit) candidates.push(r);
+  for (let i = 0; i < rows.length && candidates.length < limit; i++) {
+    if (i > 0 && i % DISCOVERY_SCREEN_YIELD_EVERY === 0) await yieldToEventLoop();
+    const r = rows[i];
+    if (screenDiscoveryCandidate(db, r, index).status !== "klar") {
+      stale++;
+      continue;
     }
+    candidates.push(r);
   }
   return { remaining_klar: Math.max(0, stored - stale), candidates };
 }

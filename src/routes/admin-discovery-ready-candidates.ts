@@ -6,7 +6,10 @@
 // rfb-enrichment-nightly.ts) marked `klar` — no duplicate of an active
 // profile, has a website — and that are still unmatched / not registered.
 // Oldest first_seen first. Each row is re-screened live, so a candidate
-// matched or registered since the last night never appears.
+// matched or registered since the last night never appears. At most limit +
+// DISCOVERY_READY_STALE_MARGIN stored rows are re-screened per call (yielding
+// to the event loop in batches), so a page can be shorter than `limit` when
+// many stale rows lie ahead.
 //
 //   ?limit=N  default 50, hard cap 500; anything not a positive integer → 50.
 //
@@ -52,7 +55,7 @@ export function parseDiscoveryReadyLimit(raw: unknown): number {
   return Math.min(n, DISCOVERY_READY_MAX_LIMIT);
 }
 
-router.get("/ready-candidates", (req: Request, res: Response) => {
+router.get("/ready-candidates", async (req: Request, res: Response) => {
   if (!requireAdmin(req, res)) return;
   const raw = (req.query as Record<string, unknown> | undefined)?.limit;
   if (raw !== undefined && typeof raw !== "string") {
@@ -61,7 +64,7 @@ router.get("/ready-candidates", (req: Request, res: Response) => {
   }
   const limit = parseDiscoveryReadyLimit(raw);
   try {
-    const { remaining_klar, candidates } = listDiscoveryReadyCandidates(getDb(), limit);
+    const { remaining_klar, candidates } = await listDiscoveryReadyCandidates(getDb(), limit);
     res.json({ success: true, limit, remaining_klar, candidates });
   } catch (err: any) {
     res.status(500).json({ error: "ready-candidates failed", detail: err?.message || String(err) });
