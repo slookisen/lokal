@@ -343,6 +343,37 @@ export async function runOutreachPrepareTests(opts: { log?: boolean } = {}): Pro
       assertEq(emailCalls, 0, "AC16: still no e-mail send method called");
     }
 
+    // ─── The shop's own category follows the candidate here too (dev-request
+    //     2026-11-29-rfb-alkoholregel-kjenner-ikke-igjen-olnavn, review N1):
+    //     a WooCommerce item in «Bryggeriet» with an unknown name is rejected
+    //     as alcohol by its stored rule; the same item marked alkoholfri is new.
+    {
+      addAgent("op-woo", {});
+      const wooRow = (name: string, slug: string, cats: string[]) => ({
+        name, permalink: `https://op-woo.no/vare/${slug}`, is_purchasable: true,
+        prices: { price: "4900", currency_code: "NOK", currency_minor_unit: 2 }, categories: cats.map((n) => ({ name: n })),
+      });
+      routes["https://op-woo.no/robots.txt"] = ROBOTS_OPEN;
+      routes["https://op-woo.no/wp-json/wc/store/v1/products?per_page=100"] = {
+        contentType: "application/json",
+        body: JSON.stringify([
+          wooRow("Fjellbekk 0,33 l", "fjellbekk", ["Bryggeriet"]),
+          wooRow("Fjellbekk alkoholfri 0,33 l", "fjellbekk-alkoholfri", ["Bryggeriet"]),
+        ]),
+      };
+      clock = T0 + 120_000;
+      const w = await post({ agentIds: ["op-woo"], campaign: "host-2026-bryggeri" });
+      assertEq([w.status, w.body.to_fetch], [202, 1], "N1: prepare for the WooCommerce shop started");
+      await op.__awaitOutreachPrepareForTesting(w.body.prepare_id);
+      const c = db.prepare(
+        "SELECT name, tier, status, reject_reason, diff_kind, rules_json FROM product_import_candidates WHERE agent_id = 'op-woo' ORDER BY position").all();
+      assertEq(c, [
+        { name: "Fjellbekk 0,33 l", tier: "woocommerce", status: "rejected", reject_reason: "alcohol", diff_kind: null, rules_json: '["flag_alcohol","flag_alcohol_category"]' },
+        { name: "Fjellbekk alkoholfri 0,33 l", tier: "woocommerce", status: "eligible", reject_reason: null, diff_kind: "new", rules_json: "[]" },
+      ], "N1: «Fjellbekk 0,33 l» in «Bryggeriet» is rejected as alcohol by its stored rule; marked alkoholfri it is a new product");
+      assertEq(oi.publishBlockReason("Fjellbekk 0,33 l", 49, ["meat"]), null, "N1: the name alone would pass (the candidate's rules are what stops it)");
+    }
+
     // ─── Subscriptions / gift cards out; the full list (AK1, AK3–AK5) ───────
     {
       delete process.env.PRODUCT_IMPORT_OUTREACH_LLM_ACCURACY;
@@ -379,8 +410,12 @@ export async function runOutreachPrepareTests(opts: { log?: boolean } = {}): Pro
         "AK1: the eight subscriptions are rejected as excluded_subscription");
       assertEq(rows.filter((r) => r.reject_reason === "excluded_gift_card").map((r) => r.name), ["Gavekort"], "AK1: the gift card is rejected as excluded_gift_card");
       assertTrue(rows.filter((r) => [...subNames, "Gavekort"].includes(r.name)).every((r) => r.status === "rejected"), "AK1: none of the nine is a proposal");
-      assertTrue(["Julekoffert", "Gavekoffert", "Saison 6 stk. i gaveeske"].every((n) => rows.some((r) => r.name === n && r.status === "eligible")),
+      assertTrue(["Julekoffert", "Gavekoffert"].every((n) => rows.some((r) => r.name === n && r.status === "eligible")),
         "AK2: the gift packs are proposals");
+      // «Saison 6 stk. i gaveeske» is a gift pack, not a gift card: the gift-card rule leaves it alone. It is beer, so the
+      // alcohol rule stops it (dev-request 2026-11-29-rfb-alkoholregel-kjenner-ikke-igjen-olnavn, AK1).
+      assertEq(rows.filter((r) => r.name === "Saison 6 stk. i gaveeske").map((r) => [r.status, r.reject_reason]), [["rejected", "alcohol"]],
+        "AK2 + beer rule: the beer gift pack is not excluded as a gift card, it is rejected as alcohol");
 
       // AK3: admin key.
       assertEq([(await listOf("pulje-3", undefined, null)).status, (await listOf("pulje-3", undefined, "wrong")).status], [403, 403],
@@ -397,7 +432,7 @@ export async function runOutreachPrepareTests(opts: { log?: boolean } = {}): Pro
       const kaffi = rep.body.recipients.find((x: any) => x.agent_id === "op-kaffi");
       const shop = rep.body.recipients.find((x: any) => x.agent_id === "op-shop");
       assertEq([kaffi.counts.sold_out, shop.counts.sold_out, rep.body.totals.sold_out], [1, 0, 1], "AK5 on: sold-out proposals per recipient and in total");
-      assertEq(kaffi.counts.rejected_by_reason, { excluded_subscription: 8, excluded_gift_card: 1 }, "AK1: the report counts the nine by reason");
+      assertEq(kaffi.counts.rejected_by_reason, { alcohol: 1, excluded_subscription: 8, excluded_gift_card: 1 }, "AK1: the report counts the nine by reason (and the beer gift pack as alcohol)");
       assertTrue(md.includes("- Utsolgte forslag: 1") && md.includes("abonnement 8") && md.includes("gavekort 1"),
         "AK5 on / point 7: md shows sold-out count and «abonnement» / «gavekort»");
 

@@ -14,6 +14,22 @@
 //   flag_alcohol           the gate's alcohol kind: kept (it is a real
 //                          product with a real price), only marked so a
 //                          re-measurement can see it.
+//   flag_alcohol_category  one of the shop's OWN labels (a WooCommerce
+//                          category, Shopify's product_type or a tag) is a
+//                          drink category that makes the gate's verdict
+//                          alcohol where the name alone does not
+//                          («Fjellbekk 0,33 l» in «Bryggeriet» or «Øl og
+//                          cider»). A label that only mentions a drink
+//                          («Passer til vin», «Til øl», «Akevittmat») does
+//                          not count, and no label marks a name that is food
+//                          («Sjokolade» tagged «Gin»); see
+//                          shopCategorySaysAlcohol. The candidate carries
+//                          the mark to the publish check (owner-import
+//                          publishBlockReason), which refuses it as alcohol:
+//                          the category is not stored on the candidate or
+//                          the product, so this mark is how it follows the
+//                          candidate (dev-request
+//                          2026-11-29-rfb-alkoholregel-kjenner-ikke-igjen-olnavn).
 //   price_placeholder_dropped  «kommer høsten» / «coming soon» → no price.
 //   price_zero_dropped     a price of 0 is never a real price → no price.
 //
@@ -48,7 +64,7 @@
 // excluded candidate in the result's `excluded`, so the dry run can be
 // audited candidate by candidate.
 
-import { classifyCartItemBan } from "../cart-item-ban";
+import { classifyCartItemBan, isDrinkCategoryLabel, isFoodName } from "../cart-item-ban";
 import { isComingSoonPlaceholder, statesExclVat } from "./normalize";
 import type { ProductCandidate, ProductImportTier } from "./structured";
 
@@ -60,6 +76,7 @@ export type CandidateRule =
   | "unit_pack_weight"
   | "unit_unstated_dropped"
   | "flag_alcohol"
+  | "flag_alcohol_category"
   | "price_not_at_name"
   | "price_reanchored"
   | "price_blog_source_dropped"
@@ -124,6 +141,36 @@ export function gateVerdict(name: string, category?: string | null): "service" |
   } catch {
     return "check_failed";
   }
+}
+
+/**
+ * True when one of the shop's own labels puts a product in a drink category
+ * that makes it alcohol, where the name alone does not say so. `labels` are
+ * read ONE AT A TIME (each WooCommerce category, Shopify's product_type and
+ * each tag), and a label counts only when
+ *   - it is a drink category and nothing else (cart-item-ban
+ *     isDrinkCategoryLabel: «Bryggeriet», «Fra bryggeriet», «Øl», «Øl og
+ *     cider»; not «Passer til vin», «Til øl», «Vin og ost», «Akevittmat»), and
+ *   - the gate's verdict for the name in that category is alcohol (so
+ *     «alkoholfri», juice and must in the name still clear it).
+ * A name that is food by the gate's own food rules (isFoodName: «Sjokolade»,
+ * «Lammepølse 500 g») is never marked by a label. PURE.
+ */
+export function shopCategorySaysAlcohol(name: string, labels: readonly string[]): boolean {
+  if (gateVerdict(name) === "alcohol" || isFoodName(name)) return false;
+  return labels.some((label) => isDrinkCategoryLabel(label) && gateVerdict(name, label) === "alcohol");
+}
+
+/**
+ * Mark a candidate that the shop's own labels put in a drink category
+ * (shopCategorySaysAlcohol): `flag_alcohol` and `flag_alcohol_category`. The
+ * second mark is what the publish check reads, see the header.
+ */
+export const ALCOHOL_SHOP_CATEGORY_RULE: CandidateRule = "flag_alcohol_category";
+export function markShopCategoryAlcohol(c: ProductCandidate, labels: readonly string[]): void {
+  if (!shopCategorySaysAlcohol(c.name, labels)) return;
+  if (!c.rules.includes("flag_alcohol")) c.rules.push("flag_alcohol");
+  if (!c.rules.includes(ALCOHOL_SHOP_CATEGORY_RULE)) c.rules.push(ALCOHOL_SHOP_CATEGORY_RULE);
 }
 
 /**

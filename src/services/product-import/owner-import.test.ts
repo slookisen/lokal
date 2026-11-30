@@ -635,6 +635,58 @@ export async function runOwnerImportTests(opts: { log?: boolean } = {}): Promise
         "stock on: sold out on the site → out_of_stock (new and updated); in stock / unknown as today");
       assertEq(auditCount("imp-stock"), 1, "stock on: one availability audit row");
     }
+
+    // ─── AK3 (dev-request 2026-11-29-rfb-alkoholregel-kjenner-ikke-igjen-olnavn):
+    //     a web-shop item in «Bryggeriet» with an unknown name cannot be
+    //     published; the same item marked alkoholfri can. ─────────────────
+    {
+      oi.__setOwnerImportDepsForTesting({ fetchImpl, llm, now: () => clock, sleep: async () => undefined, hostIntervalMs: 0 });
+      const B = "imp-bryggeri";
+      addAgent(B, { verified: 1 });
+      session(B);
+      routes[`https://${B}.no/robots.txt`] = ROBOTS_OPEN;
+      const wooRow = (name: string, slug: string, cats: string[]) => ({
+        name, permalink: `https://${B}.no/vare/${slug}`, is_purchasable: true,
+        prices: { price: "4900", currency_code: "NOK", currency_minor_unit: 2 }, categories: cats.map((n) => ({ name: n })),
+      });
+      routes[`https://${B}.no/wp-json/wc/store/v1/products?per_page=100`] = {
+        contentType: "application/json",
+        body: JSON.stringify([
+          wooRow("Fjellbekk 0,33 l", "fjellbekk", ["Bryggeriet"]),
+          wooRow("Fjellbekk alkoholfri 0,33 l", "fjellbekk-alkoholfri", ["Bryggeriet"]),
+          wooRow("Gårdspils", "gardspils", ["Bryggeriet"]),
+          wooRow("Arbeidspils (alkoholfri)", "arbeidspils", ["Bryggeriet"]),
+          wooRow("Ossobuco", "ossobuco", ["Kjøtt"]),
+          // Review B2 / B1: food with a pairing category, and honey from the shop's bees.
+          wooRow("Hvitmuggost 200 g", "hvitmuggost", ["Ost", "Passer til vin"]),
+          wooRow("Honning 500 g", "honning", ["Fra våre bier"]),
+        ]),
+      };
+      const f = await fetchFor(B);
+      assertEq(f.status, 202, "AK3: fetch started");
+      await oi.__awaitOwnerFetchForTesting(f.body.run_id);
+      const p = (await runFor(B, f.body.run_id)).body;
+      assertEq([p.tier, p.new.map((c: any) => [c.name, c.publish_blocked, c.publish_blocked_text])], ["woocommerce", [
+        ["Fjellbekk 0,33 l", "alcohol", "Alkohol kan ikke legges inn som vare her."],
+        ["Fjellbekk alkoholfri 0,33 l", null, null],
+        ["Gårdspils", "alcohol", "Alkohol kan ikke legges inn som vare her."],
+        ["Arbeidspils (alkoholfri)", null, null],
+        ["Ossobuco", null, null],
+        ["Hvitmuggost 200 g", null, null],
+        ["Honning 500 g", null, null],
+      ]], "AK3: the preview marks the «Bryggeriet» item and «Gårdspils» as alcohol with the existing text; alkoholfri and food (also with «Passer til vin» / «Fra våre bier») are publishable");
+      const r = await publishFor(B, f.body.run_id, { candidates: p.new.map((c: any) => ({ id: c.id })) });
+      assertEq(r.status, 200, "AK3: publish → 200");
+      assertEq(r.body.rejected.map((x: any) => [x.name, x.reason, x.message]), [
+        ["Fjellbekk 0,33 l", "alcohol", "Alkohol kan ikke legges inn som vare her."],
+        ["Gårdspils", "alcohol", "Alkohol kan ikke legges inn som vare her."],
+      ], "AK3: «Fjellbekk 0,33 l» (category «Bryggeriet») and «Gårdspils» are rejected as alcohol at publish");
+      assertEq(r.body.published.map((x: any) => x.name), ["Fjellbekk alkoholfri 0,33 l", "Arbeidspils (alkoholfri)", "Ossobuco", "Hvitmuggost 200 g", "Honning 500 g"],
+        "AK3: the same item marked alkoholfri is published (and the alkoholfri pils, and food; B1/B2: cheese in «Passer til vin» and honey in «Fra våre bier»)");
+      const names = (ks.knowledgeService.getKnowledge(B)!.products as any[]).map((x) => x.name);
+      assertTrue(!names.includes("Fjellbekk 0,33 l") && !names.includes("Gårdspils"), "AK3: no rejected item on the profile");
+      assertTrue(names.includes("Hvitmuggost 200 g") && names.includes("Honning 500 g"), "B1/B2: the cheese and the honey are on the profile");
+    }
   } catch (err) {
     failed++;
     failures.push(`unexpected error: ${err instanceof Error ? (err.stack || err.message) : String(err)}`);

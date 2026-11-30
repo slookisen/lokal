@@ -1189,6 +1189,145 @@ export function runProductImportTests(opts: { log?: boolean } = {}): Promise<Tes
         [false, false, true, true], "stock flag: default off; 1/true on");
     }
 
+    // ── The shop's own category follows the candidate (dev-request ────────
+    //    2026-11-29-rfb-alkoholregel-kjenner-ikke-igjen-olnavn, spec 3) ────
+    {
+      const st = require("./structured") as typeof import("./structured");
+      const oiMod = require("./owner-import") as typeof import("./owner-import");
+      const hosts = ex.allowedHostsFor("gard.no");
+      const wooRow = (name: string, cats: string[]) => ({
+        name, permalink: `https://gard.no/p/${encodeURIComponent(name)}`, is_purchasable: true,
+        prices: { price: "4900", currency_code: "NOK", currency_minor_unit: 2 }, categories: cats.map((n) => ({ name: n })),
+      });
+      const woo = st.parseWooStoreProducts(JSON.stringify([
+        wooRow("Fjellbekk 0,33 l", ["Bryggeriet"]),
+        wooRow("Fjellbekk alkoholfri 0,33 l", ["Bryggeriet"]),
+        wooRow("Arbeidspils (alkoholfri)", ["Bryggeriet"]),
+        wooRow("Gårdspils", ["Bryggeriet"]),
+        wooRow("Lys 0,5 l", ["Fra bryggeriet"]),
+        wooRow("Ossobuco", ["Kjøtt"]),
+        // Review B2: a pairing category on food is no drink category.
+        wooRow("Hvitmuggost 200 g", ["Ost", "Passer til vin"]),
+        wooRow("Spekepølse 300 g", ["Spekemat", "Til øl"]),
+        // Review B1: «bier» are bees.
+        wooRow("Honning 500 g", ["Fra våre bier"]),
+        wooRow("Honning 250 g", ["Bier"]),
+        // A drink category among other categories, and with a joiner.
+        wooRow("Fjellbekk 0,5 l", ["Nyheter", "Øl og cider"]),
+        wooRow("Fjellbekk 0,75 l", ["Bryggeri"]),
+        wooRow("Amber", ["Drikke"]),
+        // Food by its name is not marked by the brewery category; a soft drink without «alkoholfri» is.
+        wooRow("Lammepølse 500 g", ["Bryggeriet"]),
+        wooRow("Sitronbrus 0,33 l", ["Bryggeriet"]),
+      ]), "https://gard.no", hosts);
+      const rulesOf = (n: string) => woo.find((c) => c.name === n)?.rules ?? null;
+      assertEq(["Hvitmuggost 200 g", "Spekepølse 300 g", "Honning 500 g", "Honning 250 g", "Lammepølse 500 g"].map(rulesOf), [[], [], [], [], []],
+        "B1/B2 woo: food in «Ost» + «Passer til vin», «Spekemat» + «Til øl», «Fra våre bier», «Bier», and a sausage in «Bryggeriet», carry no alcohol mark");
+      assertEq(["Fjellbekk 0,5 l", "Fjellbekk 0,75 l", "Amber", "Sitronbrus 0,33 l"].map(rulesOf),
+        [["flag_alcohol", "flag_alcohol_category"], ["flag_alcohol", "flag_alcohol_category"], ["flag_alcohol", "flag_alcohol_category"], ["flag_alcohol", "flag_alcohol_category"]],
+        "B2 woo: «Øl og cider» (next to «Nyheter»), «Bryggeri», an ambiguous beer word in «Drikke», and a drink without «alkoholfri» in «Bryggeriet», are marked");
+      assertEq(["Hvitmuggost 200 g", "Spekepølse 300 g", "Honning 500 g", "Honning 250 g", "Lammepølse 500 g"].map((n) => oiMod.publishBlockReason(n, 49, [], rulesOf(n) ?? [])),
+        [null, null, null, null, null], "B1/B2 woo: publishBlockReason lets the food rows through");
+      assertEq(rulesOf("Fjellbekk 0,33 l"), ["flag_alcohol", "flag_alcohol_category"], "olnavn woo: «Bryggeriet» + unknown name → flag_alcohol + flag_alcohol_category");
+      assertEq(rulesOf("Lys 0,5 l"), ["flag_alcohol", "flag_alcohol_category"], "olnavn woo: «Fra bryggeriet» is a brewery category too");
+      assertEq(rulesOf("Gårdspils"), ["flag_alcohol"], "olnavn woo: «Gårdspils» is alcohol by its name (no category mark needed)");
+      assertEq([rulesOf("Fjellbekk alkoholfri 0,33 l"), rulesOf("Arbeidspils (alkoholfri)"), rulesOf("Ossobuco")], [[], [], []],
+        "olnavn woo: marked alkoholfri, and food in a food category, carry no alcohol mark");
+      const block = (n: string) => oiMod.publishBlockReason(n, 49, [], rulesOf(n) ?? []);
+      assertEq(["Fjellbekk 0,33 l", "Lys 0,5 l", "Gårdspils", "Fjellbekk alkoholfri 0,33 l", "Arbeidspils (alkoholfri)", "Ossobuco"].map(block),
+        ["alcohol", "alcohol", "alcohol", null, null, null], "olnavn: publishBlockReason refuses the category-marked and the beer names, not the alkoholfri ones or food");
+      assertEq(oiMod.publishBlockReason("Fjellbekk 0,33 l", 49, []), null, "olnavn: without the stored rules the name alone is unknown (the mark is what carries the category)");
+      assertEq(oiMod.publishBlockReason("Omvisning på gården", 200, [], ["flag_alcohol_category"]), "service", "olnavn: a service stays a service even with the mark");
+
+      // Shopify: product_type and tags (array or comma string), each label read on its own.
+      const shop = st.parseShopifyProductsJson(JSON.stringify({ products: [
+        { title: "Fjellbekk 0,33 l", handle: "a", product_type: "Øl", variants: [{ title: "Default Title", price: "49.00" }] },
+        { title: "Fjellbekk 0,5 l", handle: "b", product_type: "", tags: ["Kurs", "Bryggeriet"], variants: [{ title: "Default Title", price: "49.00" }] },
+        { title: "Fjellbekk 0,75 l", handle: "c", tags: "Jul, Bryggeri", variants: [{ title: "Default Title", price: "49.00" }] },
+        { title: "Fjellbekk alkoholfri 0,33 l", handle: "d", product_type: "Bryggeriet", variants: [{ title: "Default Title", price: "49.00" }] },
+        { title: "Kjevle m/belegg og lager", handle: "e", product_type: "Bakervarer", tags: ["Lefse"], variants: [{ title: "Default Title", price: "49.00" }] },
+        { title: "Honning", handle: "f", tags: ["Kurs"], variants: [{ title: "Default Title", price: "49.00" }] },
+      ] }), "https://gard.no", hosts);
+      assertEq(shop.map((c) => [c.name, c.rules]), [
+        ["Fjellbekk 0,33 l", ["flag_alcohol", "flag_alcohol_category"]],
+        ["Fjellbekk 0,5 l", ["flag_alcohol", "flag_alcohol_category"]],
+        ["Fjellbekk 0,75 l", ["flag_alcohol", "flag_alcohol_category"]],
+        ["Fjellbekk alkoholfri 0,33 l", []],
+        ["Kjevle m/belegg og lager", []],
+        ["Honning", []],
+      ], "olnavn shopify: product_type «Øl» and tags «Bryggeriet»/«Bryggeri» mark alcohol; a «Kurs» tag neither hides it nor excludes the row; alkoholfri and food unmarked");
+      assertEq(st.shopifyCategoryLabels({ product_type: " Øl ", tags: "Jul, ,Bryggeri" }), ["Øl", "Jul", "Bryggeri"], "olnavn shopify: labels from product_type and comma tags");
+
+      // Review B2 (Shopify): pairing tags on food do not mark it; review B1: a «bier» tag is bees.
+      const v49 = [{ title: "Default Title", price: "49.00" }];
+      const food = st.parseShopifyProductsJson(JSON.stringify({ products: [
+        { title: "Hvitmuggost 200 g", handle: "g", product_type: "Ost", tags: ["Ost", "Passer til vin"], variants: v49 },
+        { title: "Spekepølse 300 g", handle: "h", tags: "Spekemat, Til øl", variants: v49 },
+        { title: "Rakfisk", handle: "i", tags: ["Akevittmat"], variants: v49 },
+        { title: "Kjeks til ost", handle: "j", tags: ["Vin og ost"], variants: v49 },
+        { title: "Sjokolade", handle: "k", tags: ["Gin"], variants: v49 },
+        { title: "Honning 500 g", handle: "l", product_type: "Bier", tags: ["Fra våre bier"], variants: v49 },
+        { title: "Fjellbekk 0,33 l", handle: "m", product_type: "Drikke", tags: ["Passer til vin", "Øl og cider"], variants: v49 },
+      ] }), "https://gard.no", hosts);
+      assertEq(food.map((c) => [c.name, c.rules, oiMod.publishBlockReason(c.name, 49, [], c.rules)]), [
+        ["Hvitmuggost 200 g", [], null],
+        ["Spekepølse 300 g", [], null],
+        ["Rakfisk", [], null],
+        ["Kjeks til ost", [], null],
+        ["Sjokolade", [], null],
+        ["Honning 500 g", [], null],
+        ["Fjellbekk 0,33 l", ["flag_alcohol", "flag_alcohol_category"], "alcohol"],
+      ], "B1/B2 shopify: «Passer til vin», «Til øl», «Akevittmat», «Vin og ost», «Gin» on food and «Bier» on honey do not mark it; «Øl og cider» next to a pairing tag does");
+
+      // The label rule on its own: a drink category and nothing else.
+      const banMod = require("../cart-item-ban") as typeof import("../cart-item-ban");
+      const drinkLabels = ["Bryggeriet", "Bryggeri", "Fra bryggeriet", "Vårt bryggeri", "Mikrobryggeri", "Øl", "Øl og cider", "Øl & sider", "Vin",
+        "Likører", "Brennevin", "Juleøl", "Sideriet", "Gin", "Alkoholholdige drikker", "Drikke"];
+      const otherLabels = ["Passer til vin", "Til øl", "Akevittmat", "Vin og ost", "Fra våre bier", "Bier", "Ost", "Spekemat", "Kurs", "Julegaver",
+        "Ciderglass", "Kaffebryggeri", "Alkoholfri drikke", "Øl og brus", "Rogn og rom", ""];
+      assertEq(drinkLabels.filter((l) => !banMod.isDrinkCategoryLabel(l)), [], "B2 label: every drink category label counts");
+      assertEq(otherLabels.filter((l) => banMod.isDrinkCategoryLabel(l)), [], "B2 label: pairing, theme, food and bee labels do not count");
+      assertEq(["Sjokolade", "Lammepølse 500 g", "Kjeks til ost", "Spekepølse 300 g", "Røkt laks 200 g", "Fenalår av bokk"].filter((n) => !banMod.isFoodName(n)), [],
+        "B2 name: food by the food heads and the fish and meat nouns");
+      assertEq(["Fjellbekk 0,33 l", "Sitronbrus 0,33 l", "Sjokolade 0,33 l", "Gavepakke med sjokolade", "Varm sjokolade", "Solaris", "Chablis", "Lys 0,5 l", "Rakfisk"].filter((n) => banMod.isFoodName(n)), [],
+        "B2 name: an unknown name, a drink sign, a gift pack, a served drink and a grape or wine name are not food names");
+      type LabelRow = [name: string, labels: string[], want: boolean];
+      const labelRows: LabelRow[] = [
+        ["Fjellbekk 0,33 l", ["Bryggeriet"], true],
+        ["Fjellbekk 0,33 l", ["Bryggeri"], true],
+        ["Fjellbekk 0,33 l", ["Fra bryggeriet"], true],
+        ["Fjellbekk 0,33 l", ["Øl"], true],
+        ["Fjellbekk 0,33 l", ["Øl og cider"], true],
+        ["Fjellbekk 0,33 l", ["Passer til vin", "Øl"], true],
+        ["Solaris", ["Vin"], true],
+        ["Fjellbekk alkoholfri 0,33 l", ["Bryggeriet"], false],
+        ["Eplemost 1 l", ["Sideriet"], false],
+        ["Fjellbekk 0,33 l", ["Passer til vin"], false],
+        ["Fjellbekk 0,33 l", ["Til øl"], false],
+        ["Fjellbekk 0,33 l", ["Fra våre bier"], false],
+        ["Fjellbekk 0,33 l", ["Drikke"], false],
+        ["Fjellbekk 0,33 l", [], false],
+        ["Hvitmuggost 200 g", ["Ost", "Passer til vin"], false],
+        ["Spekepølse 300 g", ["Spekemat", "Til øl"], false],
+        ["Rakfisk", ["Akevittmat"], false],
+        ["Kjeks til ost", ["Vin og ost"], false],
+        ["Sjokolade", ["Gin"], false],
+        ["Honning 500 g", ["Fra våre bier"], false],
+        ["Honning 500 g", ["Bier"], false],
+        ["Lammepølse 500 g", ["Bryggeriet"], false],
+        ["Røkt laks 200 g", ["Fisk", "Akevitt"], false],
+        ["Fenalår av bokk", ["Bryggeriet"], false],
+        // Known limits (fail-closed): a bare drink label on a name the food words do not know, and a drink without «alkoholfri».
+        ["Rakfisk", ["Gin"], true],
+        ["Sitronbrus 0,33 l", ["Bryggeriet"], true],
+        // The name already says alcohol: no category mark is needed.
+        ["Gårdspils", ["Bryggeriet"], false],
+      ];
+      for (const [n, labels, want] of labelRows) {
+        assertEq(rulesMod.shopCategorySaysAlcohol(n, labels), want, `B2 rule: «${n}» with labels ${JSON.stringify(labels)} → ${want ? "alcohol by its category" : "no category mark"}`);
+      }
+    }
+
     // ── AC1 + flag: the dry-run endpoint ───────────────────────────────────
     const prevAdminKey = process.env.ADMIN_KEY;
     const prevAnalyticsKey = process.env.ANALYTICS_ADMIN_KEY;

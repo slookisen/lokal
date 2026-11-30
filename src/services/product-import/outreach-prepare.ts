@@ -232,7 +232,7 @@ function stageOutreach(r: Recipient, result: ProductImportResult, llmIncluded: b
   const rows: Row[] = result.products.map((p) => {
     let reason: string | null = null;
     if (p.tier === "llm" && !llmIncluded) reason = "llm_below_accuracy";
-    else reason = publishBlockReason(p.name, p.price_nok, types);
+    else reason = publishBlockReason(p.name, p.price_nok, types, p.rules);
     if (!reason && p.price_nok === null) {
       reason = p.raw_price_text || p.rules.some((x) => PRICE_DROP_RULES.has(x)) ? "price_not_anchored" : "no_price";
     }
