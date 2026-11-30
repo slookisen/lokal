@@ -215,8 +215,10 @@ export function parseShopifyProductsJson(
     };
     // The shop's own product_type and tags as category (alcohol only: services
     // stay with the name rule in applyCandidateRules, as before). Each label
-    // is read on its own, so a service word in one tag cannot hide «Øl» in another.
-    if (shopifyCategoryLabels(p).some((label) => gateVerdict(name, label) === "alcohol")) markShopCategoryAlcohol(c, "alcohol");
+    // is read on its own, so a service word in one tag cannot hide «Øl» in
+    // another, and only a drink category counts («Øl», «Bryggeriet»), not a
+    // pairing tag on food («Passer til vin», «Til øl»).
+    markShopCategoryAlcohol(c, shopifyCategoryLabels(p));
     out.push(c);
   }
   return out;
@@ -264,9 +266,10 @@ export function parseWooStoreProducts(
     }
     // Services / events by the cart gate's own classifier, with the shop's
     // own category names (e.g. «Arrangement») as the category.
-    const categories = Array.isArray(p.categories)
-      ? p.categories.map((c: any) => (typeof c?.name === "string" ? decodeHtmlEntities(c.name) : "")).filter(Boolean).join(" ")
-      : "";
+    const categoryNames: string[] = Array.isArray(p.categories)
+      ? p.categories.map((c: any) => (typeof c?.name === "string" ? decodeHtmlEntities(c.name) : "")).filter(Boolean)
+      : [];
+    const categories = categoryNames.join(" ");
     if (isEventShopCategory(categories)) {
       excluded?.push({ name, source_url, tier: "woocommerce", reason: "excluded_event_category", raw_price_text });
       continue;
@@ -307,8 +310,11 @@ export function parseWooStoreProducts(
       rules: [],
       stock_status: wooStockStatus(p),
     };
-    // The shop's category («Bryggeriet», «Øl») follows the candidate to the publish check.
-    markShopCategoryAlcohol(c, verdict);
+    // Alcohol by the name is marked here. The shop's categories are read one
+    // at a time: a drink category («Bryggeriet», «Øl») follows the candidate
+    // to the publish check, a pairing category on food («Passer til vin») does not.
+    if (gateVerdict(name) === "alcohol") c.rules.push("flag_alcohol");
+    markShopCategoryAlcohol(c, categoryNames);
     // Not purchasable («Les mer», «kontakt oss», no buy button): the Store
     // API reports price "0" or a stale price that is not on sale. An
     // external/affiliate product is never purchasable here but shows a real

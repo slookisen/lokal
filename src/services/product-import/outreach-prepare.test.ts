@@ -330,6 +330,37 @@ export async function runOutreachPrepareTests(opts: { log?: boolean } = {}): Pro
       assertEq(JSON.stringify(db.prepare("SELECT * FROM products ORDER BY id").all()), productsBefore, "AC16: products unchanged after every prepare");
       assertEq(emailCalls, 0, "AC16: still no e-mail send method called");
     }
+
+    // ─── The shop's own category follows the candidate here too (dev-request
+    //     2026-11-29-rfb-alkoholregel-kjenner-ikke-igjen-olnavn, review N1):
+    //     a WooCommerce item in «Bryggeriet» with an unknown name is rejected
+    //     as alcohol by its stored rule; the same item marked alkoholfri is new.
+    {
+      addAgent("op-woo", {});
+      const wooRow = (name: string, slug: string, cats: string[]) => ({
+        name, permalink: `https://op-woo.no/vare/${slug}`, is_purchasable: true,
+        prices: { price: "4900", currency_code: "NOK", currency_minor_unit: 2 }, categories: cats.map((n) => ({ name: n })),
+      });
+      routes["https://op-woo.no/robots.txt"] = ROBOTS_OPEN;
+      routes["https://op-woo.no/wp-json/wc/store/v1/products?per_page=100"] = {
+        contentType: "application/json",
+        body: JSON.stringify([
+          wooRow("Fjellbekk 0,33 l", "fjellbekk", ["Bryggeriet"]),
+          wooRow("Fjellbekk alkoholfri 0,33 l", "fjellbekk-alkoholfri", ["Bryggeriet"]),
+        ]),
+      };
+      clock = T0 + 120_000;
+      const w = await post({ agentIds: ["op-woo"], campaign: "host-2026-bryggeri" });
+      assertEq([w.status, w.body.to_fetch], [202, 1], "N1: prepare for the WooCommerce shop started");
+      await op.__awaitOutreachPrepareForTesting(w.body.prepare_id);
+      const c = db.prepare(
+        "SELECT name, tier, status, reject_reason, diff_kind, rules_json FROM product_import_candidates WHERE agent_id = 'op-woo' ORDER BY position").all();
+      assertEq(c, [
+        { name: "Fjellbekk 0,33 l", tier: "woocommerce", status: "rejected", reject_reason: "alcohol", diff_kind: null, rules_json: '["flag_alcohol","flag_alcohol_category"]' },
+        { name: "Fjellbekk alkoholfri 0,33 l", tier: "woocommerce", status: "eligible", reject_reason: null, diff_kind: "new", rules_json: "[]" },
+      ], "N1: «Fjellbekk 0,33 l» in «Bryggeriet» is rejected as alcohol by its stored rule; marked alkoholfri it is a new product");
+      assertEq(oi.publishBlockReason("Fjellbekk 0,33 l", 49, ["meat"]), null, "N1: the name alone would pass (the candidate's rules are what stops it)");
+    }
   } catch (err: any) {
     failed++;
     failures.push(`unexpected error: ${String(err?.stack || err?.message || err)}`);

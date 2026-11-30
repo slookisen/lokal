@@ -657,6 +657,9 @@ export async function runOwnerImportTests(opts: { log?: boolean } = {}): Promise
           wooRow("Gårdspils", "gardspils", ["Bryggeriet"]),
           wooRow("Arbeidspils (alkoholfri)", "arbeidspils", ["Bryggeriet"]),
           wooRow("Ossobuco", "ossobuco", ["Kjøtt"]),
+          // Review B2 / B1: food with a pairing category, and honey from the shop's bees.
+          wooRow("Hvitmuggost 200 g", "hvitmuggost", ["Ost", "Passer til vin"]),
+          wooRow("Honning 500 g", "honning", ["Fra våre bier"]),
         ]),
       };
       const f = await fetchFor(B);
@@ -669,17 +672,20 @@ export async function runOwnerImportTests(opts: { log?: boolean } = {}): Promise
         ["Gårdspils", "alcohol", "Alkohol kan ikke legges inn som vare her."],
         ["Arbeidspils (alkoholfri)", null, null],
         ["Ossobuco", null, null],
-      ]], "AK3: the preview marks the «Bryggeriet» item and «Gårdspils» as alcohol with the existing text; alkoholfri and food are publishable");
+        ["Hvitmuggost 200 g", null, null],
+        ["Honning 500 g", null, null],
+      ]], "AK3: the preview marks the «Bryggeriet» item and «Gårdspils» as alcohol with the existing text; alkoholfri and food (also with «Passer til vin» / «Fra våre bier») are publishable");
       const r = await publishFor(B, f.body.run_id, { candidates: p.new.map((c: any) => ({ id: c.id })) });
       assertEq(r.status, 200, "AK3: publish → 200");
       assertEq(r.body.rejected.map((x: any) => [x.name, x.reason, x.message]), [
         ["Fjellbekk 0,33 l", "alcohol", "Alkohol kan ikke legges inn som vare her."],
         ["Gårdspils", "alcohol", "Alkohol kan ikke legges inn som vare her."],
       ], "AK3: «Fjellbekk 0,33 l» (category «Bryggeriet») and «Gårdspils» are rejected as alcohol at publish");
-      assertEq(r.body.published.map((x: any) => x.name), ["Fjellbekk alkoholfri 0,33 l", "Arbeidspils (alkoholfri)", "Ossobuco"],
-        "AK3: the same item marked alkoholfri is published (and the alkoholfri pils, and food)");
+      assertEq(r.body.published.map((x: any) => x.name), ["Fjellbekk alkoholfri 0,33 l", "Arbeidspils (alkoholfri)", "Ossobuco", "Hvitmuggost 200 g", "Honning 500 g"],
+        "AK3: the same item marked alkoholfri is published (and the alkoholfri pils, and food; B1/B2: cheese in «Passer til vin» and honey in «Fra våre bier»)");
       const names = (ks.knowledgeService.getKnowledge(B)!.products as any[]).map((x) => x.name);
       assertTrue(!names.includes("Fjellbekk 0,33 l") && !names.includes("Gårdspils"), "AK3: no rejected item on the profile");
+      assertTrue(names.includes("Hvitmuggost 200 g") && names.includes("Honning 500 g"), "B1/B2: the cheese and the honey are on the profile");
     }
   } catch (err) {
     failed++;
