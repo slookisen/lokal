@@ -54892,6 +54892,25 @@ runSerial(async () => {
   }
 });
 
+// Vareforslag uten abonnement og gavekort (dev-request 2026-11-29-rfb-vareforslag-uten-
+// abonnement-og-gavekort-og-hel-liste-i-rapporten, AK1/AK2): Shopify product_type/tags,
+// WooCommerce subscription types, gift cards vs gift packs. PURE.
+runSerial(async () => {
+  console.log("\n── produktimport: abonnement og gavekort tas ut ──");
+  try {
+    const { runSubscriptionGiftCardTests } = require("../src/services/product-import/subscription-giftcard.test") as
+      typeof import("../src/services/product-import/subscription-giftcard.test");
+    const r = runSubscriptionGiftCardTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("subscription-giftcard: " + f);
+    console.log(`  subscription-giftcard: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("subscription-giftcard: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // Produktimport skive 3b-2: owner side of the outreach pre-extraction — signed
 // link per recipient (admin links endpoint omits 0-candidate recipients),
 // landing page /eier/:id/varer/forslag (token + owner session + verified

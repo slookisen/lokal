@@ -20,7 +20,7 @@ import {
   statesExclVat,
   type ProductUnit,
 } from "./normalize";
-import { dropPrice, gateVerdict, isEventShopCategory, markExclVat } from "./rules";
+import { dropPrice, gateVerdict, isEventShopCategory, markExclVat, subscriptionOrGiftCardReason, type ExcludedCandidate } from "./rules";
 
 export type ProductImportTier = "shopify" | "woocommerce" | "jsonld" | "llm";
 
@@ -69,7 +69,13 @@ export interface WooExcluded {
   name: string;
   source_url: string;
   tier: "woocommerce";
-  reason: "excluded_service" | "excluded_event_category" | "excluded_password_protected" | "excluded_check_failed";
+  reason:
+    | "excluded_service"
+    | "excluded_event_category"
+    | "excluded_password_protected"
+    | "excluded_check_failed"
+    | "excluded_subscription"
+    | "excluded_gift_card";
   raw_price_text: string | null;
 }
 
@@ -173,6 +179,8 @@ export function parseShopifyProductsJson(
   body: string,
   origin: string,
   allowedHosts: ReadonlySet<string>,
+  /** Receives the products dropped here (subscriptions, gift cards by the shop's own labels/marks). */
+  excluded?: ExcludedCandidate[],
 ): ProductCandidate[] {
   const parsed = safeJsonParse(body) as { products?: unknown } | undefined;
   if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.products)) return [];
@@ -200,7 +208,7 @@ export function parseShopifyProductsJson(
     const rawPrices = variants.map((v) => v?.price).filter((v) => v !== undefined && v !== null).map(String);
     const handle = typeof p.handle === "string" && /^[\w-]+$/.test(p.handle) ? p.handle : null;
     const source_url = handle ? `${origin}/products/${handle}` : `${origin}/products.json`;
-    out.push({
+    const c: ProductCandidate = {
       name,
       price_nok: price,
       price_text: formatPriceText(price, "NOK", isFrom),
@@ -212,9 +220,42 @@ export function parseShopifyProductsJson(
       pack_size: null,
       rules: [],
       stock_status: shopifyStockStatus(variants),
+    };
+    // Subscriptions and gift cards by the shop's own product_type / tags and
+    // marks (gift_card, sold only with a selling plan); the name alone is
+    // checked for every tier in applyCandidateRules.
+    const kind = subscriptionOrGiftCardReason({
+      name,
+      labels: shopifyCategoryLabels(p),
+      shopSubscription: shopifySellingPlanOnly(p, variants),
+      shopGiftCard: p.gift_card === true,
     });
+    if (kind) {
+      excluded?.push({ name, source_url: c.source_url, tier: "shopify", reason: kind, raw_price_text: c.raw_price_text });
+      continue;
+    }
+    out.push(c);
   }
   return out;
+}
+
+/** Shopify's own category labels: product_type and the tags (an array, or a comma-separated string). */
+export function shopifyCategoryLabels(p: any): string[] {
+  const out: string[] = [];
+  if (typeof p?.product_type === "string" && p.product_type.trim()) out.push(decodeHtmlEntities(p.product_type.trim()));
+  const tags: unknown[] = Array.isArray(p?.tags) ? p.tags : typeof p?.tags === "string" ? p.tags.split(",") : [];
+  for (const t of tags) if (typeof t === "string" && t.trim()) out.push(decodeHtmlEntities(t.trim()));
+  return out;
+}
+
+/**
+ * Shopify: the product can only be bought with a selling plan (a subscription):
+ * `requires_selling_plan: true` on the product, or on every variant (≥ 1).
+ * Selling plan groups alone only mean a plan is OFFERED, so they do not count.
+ */
+export function shopifySellingPlanOnly(p: any, variants: unknown[]): boolean {
+  if (p?.requires_selling_plan === true) return true;
+  return variants.length > 0 && variants.every((v) => !!v && typeof v === "object" && (v as any).requires_selling_plan === true);
 }
 
 // ── Tier 2: WooCommerce Store API ───────────────────────────────────────────
@@ -250,9 +291,10 @@ export function parseWooStoreProducts(
     }
     // Services / events by the cart gate's own classifier, with the shop's
     // own category names (e.g. «Arrangement») as the category.
-    const categories = Array.isArray(p.categories)
-      ? p.categories.map((c: any) => (typeof c?.name === "string" ? decodeHtmlEntities(c.name) : "")).filter(Boolean).join(" ")
-      : "";
+    const categoryNames: string[] = Array.isArray(p.categories)
+      ? p.categories.map((c: any) => (typeof c?.name === "string" ? decodeHtmlEntities(c.name) : "")).filter(Boolean)
+      : [];
+    const categories = categoryNames.join(" ");
     if (isEventShopCategory(categories)) {
       excluded?.push({ name, source_url, tier: "woocommerce", reason: "excluded_event_category", raw_price_text });
       continue;
@@ -266,6 +308,16 @@ export function parseWooStoreProducts(
         reason: verdict === "service" ? "excluded_service" : "excluded_check_failed",
         raw_price_text,
       });
+      continue;
+    }
+    // Subscriptions (the shop's own subscription types) and gift cards, by the name and the shop's categories.
+    const kind = subscriptionOrGiftCardReason({
+      name,
+      labels: categoryNames,
+      shopSubscription: p.type === "subscription" || p.type === "variable-subscription",
+    });
+    if (kind) {
+      excluded?.push({ name, source_url, tier: "woocommerce", reason: kind, raw_price_text });
       continue;
     }
     let price: number | null = null;

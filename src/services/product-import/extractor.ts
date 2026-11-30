@@ -528,8 +528,10 @@ export async function extractProductsFromWebsite(
   if (allowedByRobots(shopifyUrl)) {
     const r = await doFetch(shopifyUrl, "json", true);
     if (r.ok) {
-      const items = parseShopifyProductsJson(r.html, origin, allowed);
-      if (items.length > 0) return done("shopify", items);
+      const shopifyExcluded: ExcludedCandidate[] = [];
+      const items = parseShopifyProductsJson(r.html, origin, allowed, shopifyExcluded);
+      result.excluded.push(...shopifyExcluded);
+      if (items.length > 0 || shopifyExcluded.length > 0) return done("shopify", items);
     }
   }
 
