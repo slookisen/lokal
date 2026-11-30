@@ -6920,6 +6920,26 @@ function initSchema(db: Database.Database): void {
     console.error("Migration bm_unmatched_candidates failed:", err);
   }
 
+  // dev-request 2026-11-29-discovery-oftere-og-kravgjennomgang (slice 2a):
+  // the nightly pre-screen of the stored discovery candidate lists
+  // (bm_unmatched_candidates, hanen_unmatched_members), one row per candidate
+  // keyed by source + candidate key (services/discovery-candidate-screen.ts).
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS discovery_candidate_screen (
+        source TEXT NOT NULL,
+        candidate_key TEXT NOT NULL,
+        screen_status TEXT NOT NULL,
+        screen_match_agent_id TEXT,
+        screen_match_kind TEXT,
+        screened_at TEXT NOT NULL,
+        PRIMARY KEY (source, candidate_key)
+      );
+    `);
+  } catch (err) {
+    console.error("Migration discovery_candidate_screen failed:", err);
+  }
+
   // dev-request 2026-10-08-serverheng-hovedtraad-oppstart-statistikk-samtaler
   // (slice 1): persisted event-loop stalls / slow requests / slow jobs, so the
   // monitor's evidence survives a restart (services/event-loop-persist.ts).

@@ -36,6 +36,16 @@
 //                           e-mail/phone) and scope_agent_ids = tonight's
 //                           cohort (a matched producer outside it is left
 //                           alone) — see buildRfbEnrichmentBmHarvestRequest.
+//   2d discovery_prescreen  DB only, no HTTP, no producer write (dev-request
+//                           2026-11-29-discovery-oftere-og-kravgjennomgang,
+//                           2a): stamps up to RFB_ENRICHMENT_CAP_DISCOVERY_
+//                           PRESCREEN (default 500) stored discovery
+//                           candidates (Bondens Marked + Hanen without a
+//                           profile) klar / dublett / uten_nettside —
+//                           services/discovery-candidate-screen.ts. Not a
+//                           report.steps entry: its counts are in
+//                           report.discovery_prescreen, and an error there
+//                           never fails the run.
 //   3  contact_extraction   POST /admin/rfb-contact-extraction, in process,
 //                           one row per call, for rows whose site answers and
 //                           that have no e-mail. Also (B1 step 2, dev-request
@@ -241,6 +251,11 @@ import contactExtractionRouter, {
 } from "../routes/admin-rfb-contact-extraction";
 import bmProducerHarvestRouter from "../routes/admin-bm-producer-harvest";
 import {
+  DISCOVERY_PRESCREEN_NIGHTLY_CAP,
+  runDiscoveryPrescreen,
+  type DiscoveryPrescreenResult,
+} from "./discovery-candidate-screen";
+import {
   OWNER_REFRESH_PER_ROW_MS,
   OWNER_REFRESH_STEP,
   buildOwnerRefreshPreview,
@@ -411,6 +426,11 @@ function intEnv(name: string, def: number, min: number, max: number): number {
   const n = parseInt(raw, 10);
   if (!Number.isFinite(n)) return def;
   return Math.min(Math.max(n, min), max);
+}
+
+/** Step 2d's cap (discovery pre-screen, DB only): env RFB_ENRICHMENT_CAP_DISCOVERY_PRESCREEN, 0 turns it off. */
+export function resolveRfbEnrichmentDiscoveryPrescreenCap(): number {
+  return intEnv("RFB_ENRICHMENT_CAP_DISCOVERY_PRESCREEN", DISCOVERY_PRESCREEN_NIGHTLY_CAP, 0, 2000);
 }
 
 /** Per-step caps from env; unset/junk → start value; clamped to [0, the tool's own max]; 0 turns a step off. */
@@ -2476,6 +2496,12 @@ export interface RfbEnrichmentNightlyReport {
   /** Step 6 — only with OWNER_AUTO_UPDATES_ENABLED, in an apply run that reached the steps (absent otherwise). */
   owner_refresh?: OwnerRefreshStepReport;
   /**
+   * Step 2d — the discovery pre-screen (DB only). Only in an apply run that
+   * reached the steps. `skipped_reason` when it did not run; an error is
+   * counted in `errors` / `error` and never fails the run.
+   */
+  discovery_prescreen?: DiscoveryPrescreenResult & { cap: number; skipped_reason: string | null; duration_ms: number };
+  /**
    * B3: content_refresh's needs_owner markers (active after the step, by
    * field) and how many it newly set tonight (total = field markers). Only in
    * an apply run that reached the steps.
@@ -3177,6 +3203,28 @@ async function runSteps(rc: RunContext): Promise<void> {
       };
     }
     finishStep(sr, t0, llmBefore);
+  }
+
+  // 2d — discovery pre-screen: DB only, bounded, fail-soft (its own report key).
+  {
+    const t0 = Date.now();
+    const cap = resolveRfbEnrichmentDiscoveryPrescreenCap();
+    const t = clock();
+    const skip = globalStop
+      ?? (isRfbEnrichmentForbiddenHour(t) ? "forbidden_hour" : null)
+      ?? (t.getTime() >= rc.deadline.getTime() ? "time_budget" : null)
+      ?? (cap <= 0 ? "cap_zero" : null);
+    const empty: DiscoveryPrescreenResult = { selected: 0, screened: 0, klar: 0, dublett: 0, uten_nettside: 0, errors: 0, unscreened_left: 0 };
+    let res: DiscoveryPrescreenResult = empty;
+    if (!skip) {
+      await yieldToEventLoop();
+      try {
+        res = runDiscoveryPrescreen(db, { cap, now: clock() });
+      } catch (err) {
+        res = { ...empty, errors: 1, error: errMessage(err).slice(0, 200) };
+      }
+    }
+    report.discovery_prescreen = { ...res, cap, skipped_reason: skip, duration_ms: Date.now() - t0 };
   }
 
   // 3–4

@@ -1,0 +1,71 @@
+// ─── GET /admin/discovery/ready-candidates (dev-request 2026-11-29-discovery-oftere-og-kravgjennomgang, slice 2a) ──
+//
+// READ-ONLY. The discovery routine's work list: stored candidates (Bondens
+// Marked pages and Hanen members without a profile) that the nightly
+// pre-screen (services/discovery-candidate-screen.ts, run from
+// rfb-enrichment-nightly.ts) marked `klar` — no duplicate of an active
+// profile, has a website — and that are still unmatched / not registered.
+// Oldest first_seen first. Each row is re-screened live, so a candidate
+// matched or registered since the last night never appears.
+//
+//   ?limit=N  default 50, hard cap 500; anything not a positive integer → 50.
+//
+// Answer: { success, limit, remaining_klar, candidates: [{ source
+// ("bondens_marked"|"hanen"), candidate_key, name, place, website,
+// source_url, first_seen, screened_at }] }.
+//
+// Auth: X-Admin-Key (same requireAdmin as admin-bm-producer-harvest.ts).
+
+import { Router, Request, Response } from "express";
+import { getDb } from "../database/init";
+import {
+  DISCOVERY_READY_DEFAULT_LIMIT,
+  DISCOVERY_READY_MAX_LIMIT,
+  listDiscoveryReadyCandidates,
+} from "../services/discovery-candidate-screen";
+
+const router = Router();
+
+function getAdminKey(): string {
+  return process.env.ADMIN_KEY || process.env.ANALYTICS_ADMIN_KEY || "";
+}
+
+function requireAdmin(req: Request, res: Response): boolean {
+  const expected = getAdminKey();
+  if (!expected) {
+    res.status(503).json({ error: "Admin not configured" });
+    return false;
+  }
+  const provided = (req.headers["x-admin-key"] as string) || "";
+  if (provided !== expected) {
+    res.status(403).json({ error: "Krever X-Admin-Key header" });
+    return false;
+  }
+  return true;
+}
+
+/** `?limit=` → 1..DISCOVERY_READY_MAX_LIMIT, default DISCOVERY_READY_DEFAULT_LIMIT. */
+export function parseDiscoveryReadyLimit(raw: unknown): number {
+  if (typeof raw !== "string" || !/^\d+$/.test(raw.trim())) return DISCOVERY_READY_DEFAULT_LIMIT;
+  const n = parseInt(raw.trim(), 10);
+  if (n <= 0) return DISCOVERY_READY_DEFAULT_LIMIT;
+  return Math.min(n, DISCOVERY_READY_MAX_LIMIT);
+}
+
+router.get("/ready-candidates", (req: Request, res: Response) => {
+  if (!requireAdmin(req, res)) return;
+  const raw = (req.query as Record<string, unknown> | undefined)?.limit;
+  if (raw !== undefined && typeof raw !== "string") {
+    res.status(400).json({ error: "query param 'limit' must be given once, as a plain value", param: "limit" });
+    return;
+  }
+  const limit = parseDiscoveryReadyLimit(raw);
+  try {
+    const { remaining_klar, candidates } = listDiscoveryReadyCandidates(getDb(), limit);
+    res.json({ success: true, limit, remaining_klar, candidates });
+  } catch (err: any) {
+    res.status(500).json({ error: "ready-candidates failed", detail: err?.message || String(err) });
+  }
+});
+
+export default router;
