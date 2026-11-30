@@ -1401,8 +1401,30 @@ Hvis du ikke ba om denne koden, kan du ignorere denne e-posten.
     return { url, text: url.replace(/^https?:\/\//i, '') };
   }
 
+  /**
+   * The «Vi ser nå etter varer på {domene}…» sentence of the takeover e-mail (dev-request
+   * 2026-11-29-rfb-varer-klare-ved-forste-innlogging point 7; wording approved verbatim by Daniel 29.11).
+   * Only when PRODUCT_PREFETCH_OWNER_ENABLED is on for the profile AND it has a stored website; "" otherwise,
+   * so the e-mail is byte-identical to before. Never throws.
+   */
+  private takeoverFetchLine(agentId: string): string {
+    try {
+      const { productPrefetchOwnerEnabledFor } = require('./product-import/takeover-prefetch') as typeof import('./product-import/takeover-prefetch');
+      const { profileWebsite, siteDomain } = require('./product-import/owner-import') as typeof import('./product-import/owner-import');
+      if (!productPrefetchOwnerEnabledFor(agentId)) return '';
+      const website = profileWebsite(agentId);
+      const domain = website ? siteDomain(website) : '';
+      if (!domain) return '';
+      return `Vi ser nå etter varer på ${domain}. Finner vi noen, ligger de klare som forslag når du logger inn, og du velger selv hva som skal vises.`;
+    } catch {
+      return '';
+    }
+  }
+
   private generateClaimConfirmationHtml(agentName: string, loginUrl: string, agentId: string): string {
     const portal = this.ownerPortalAddress(agentId);
+    const fetchLine = this.takeoverFetchLine(agentId);
+    const fetchLineHtml = fetchLine ? `<p>${this.escapeHtml(fetchLine)}</p>\n    ` : '';
     return `
 <!DOCTYPE html>
 <html lang="no">
@@ -1438,7 +1460,7 @@ Hvis du ikke ba om denne koden, kan du ignorere denne e-posten.
       <li>se hvor ofte profilen blir vist og besøkt</li>
       <li>velge om du vil få bestillinger fra kunder på e-post</li>
     </ul>
-    ${ctaButtonHtml({ href: this.escapeHtml(loginUrl), label: "Logg inn i eierportalen", color: "#2d5f2e", radius: "6px", margin: "20px 0" })}
+    ${fetchLineHtml}${ctaButtonHtml({ href: this.escapeHtml(loginUrl), label: "Logg inn i eierportalen", color: "#2d5f2e", radius: "6px", margin: "20px 0" })}
     <p>Lenken virker i 15 minutter. Senere logger du inn på <a href="${this.escapeHtml(portal.url)}">${this.escapeHtml(portal.text)}</a> med denne e-postadressen.</p>
     <p>Har du spørsmål, svarer du bare på denne e-posten.</p>
     <p>Hilsen Daniel, ${this.escapeHtml(this.brand)}</p>
@@ -1450,6 +1472,8 @@ Hvis du ikke ba om denne koden, kan du ignorere denne e-posten.
 
   private generateClaimConfirmationText(agentName: string, loginUrl: string, agentId: string): string {
     const portal = this.ownerPortalAddress(agentId);
+    const fetchLine = this.takeoverFetchLine(agentId);
+    const fetchLineText = fetchLine ? `${fetchLine}\n\n` : '';
     return `
 Hei!
 
@@ -1460,7 +1484,7 @@ I eierportalen kan du:
 - se hvor ofte profilen blir vist og besøkt
 - velge om du vil få bestillinger fra kunder på e-post
 
-Logg inn i eierportalen:
+${fetchLineText}Logg inn i eierportalen:
 ${loginUrl}
 
 Lenken virker i 15 minutter. Senere logger du inn på ${portal.text} med denne e-postadressen.

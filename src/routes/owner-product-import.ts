@@ -64,6 +64,7 @@ import {
   startOwnerFetch,
   type PublishSelection,
 } from "../services/product-import/owner-import";
+import { dismissReadyCard } from "../services/product-import/ready-card";
 import {
   autoSyncStatusView,
   enableWeeklySyncFromImport,
@@ -287,6 +288,22 @@ router.post("/eier/:agentId/produktimport/ikke-na", express.urlencoded({ extende
     dismissProductImportOffer(auth.agentId);
   } catch (err) {
     console.error("[owner-product-import] POST ikke-na error:", err instanceof Error ? err.message : "error");
+  }
+  return res.redirect(303, `/eier/${encodeURIComponent(auth.agentId)}/portal`);
+});
+
+/**
+ * «Ikke nå» on the «Varene dine er hentet» card (dev-request 2026-11-29-rfb-varer-klare-ved-forste-innlogging,
+ * point 1). Same session + same-origin guard as the other card routes; stores the dismissal for the profile's
+ * current newest run (ready-card.ts) and returns to the portal. Starts no fetch, touches no product.
+ */
+router.post("/eier/:agentId/produktimport/kort-ikke-na", express.urlencoded({ extended: false }), (req: Request, res: Response) => {
+  const auth = ownerImportPageAuth(req, res, { write: true });
+  if (!auth.ok) return;
+  try {
+    dismissReadyCard(auth.agentId);
+  } catch (err) {
+    console.error("[owner-product-import] POST kort-ikke-na error:", err instanceof Error ? err.message : "error");
   }
   return res.redirect(303, `/eier/${encodeURIComponent(auth.agentId)}/portal`);
 });

@@ -69,6 +69,7 @@ import {
   getOwnerImportOverview, productImportEnabledFor, profileWebsite, siteDomain, productImportOfferDismissed, productImportStartedBefore, OWNER_FETCH_BUSY_MESSAGE, OWNER_FETCH_DAILY_LIMIT_MESSAGE,
   OWNER_FETCH_RUNNING_MESSAGE, OWNER_IMPORT_NO_WEBSITE_MESSAGE,
 } from "../services/product-import/owner-import";
+import { getReadyCard, readyCardDateText } from "../services/product-import/ready-card";
 import { autoSyncStatusView, importPageAutoSyncChoice, type AutoSyncStatusView } from "../services/product-import/auto-sync";
 import { ownerRowAnchor } from "../owner-features/anchors";
 import { OWNER_ITEMS_INVENTED_TEXT_NB, OWNER_ITEMS_TEXT_NB, readOwnerItems } from "../services/owner-items-view";
@@ -2293,6 +2294,15 @@ function renderOwnerPortalPage(req: Request, res: Response, addForm: OwnerItemsA
       productImportOfferCard = "";
     }
 
+    // Varer klare ved første innlogging (slice 2): «Varene dine er hentet». Flag PRODUCT_PREFETCH_OWNER_ENABLED off = "".
+    let productImportReadyCard = "";
+    try {
+      productImportReadyCard = productImportReadyCardHtml(agentId, session, agent.is_verified);
+    } catch (e) {
+      console.error("[owner-portal] product import ready card failed:", e instanceof Error ? e.message : "error");
+      productImportReadyCard = "";
+    }
+
     const ownerFeaturesCardHtml = hasOwnerFeatures ? ownerFeaturesEntryCardHtml(agentId) : "";
 
     // beta-for-alle S3: the beta card on the regular owner page — only with
@@ -2450,7 +2460,7 @@ function renderOwnerPortalPage(req: Request, res: Response, addForm: OwnerItemsA
         <p>Rediger profilinformasjonen din. Endringer logges og er synlige for support.</p>
         ${alert}
       </div>`;
-    const body = `${productImportOfferCard}${topCardHtml}${overviewHtml}
+    const body = `${productImportReadyCard}${productImportOfferCard}${topCardHtml}${overviewHtml}
 
       <div class="ep-card"${dashboard ? ` id="${OWNER_SHELL_PROFILE_ANCHOR}"` : ""}>
         <h2>Profilinformasjon</h2>${dashboard ? `
@@ -3799,6 +3809,39 @@ export function productImportOfferCardHtml(agentId: string, session: { valid: bo
           </form>
           <form method="post" action="/eier/${id}/produktimport/ikke-na" style="margin:0;">
             <button type="submit" class="ep-btn ep-btn-secondary">${PRODUCT_IMPORT_OFFER_DISMISS}</button>
+          </form>
+        </div>
+      </div>
+
+      `;
+}
+
+/** «Varene dine er hentet» card texts (owner-approved verbatim, daniel-responses/2026-11-29-live-tekst-kort-med-tillegg-og-epostlinje-godkjent.md). */
+export const PRODUCT_IMPORT_READY_TITLE = "Varene dine er hentet";
+export const PRODUCT_IMPORT_READY_BUTTON = "Se over varene";
+export const PRODUCT_IMPORT_READY_DISMISS = "Ikke nå";
+export const PRODUCT_IMPORT_READY_CHECK_PRICE_LINE = "Noen av varene er merket «Sjekk prisen».";
+export const productImportReadyTextHtml = (count: number, domain: string, dateText: string): string =>
+  `Vi har hentet ${count === 1 ? "1 vare" : `${count} varer`} fra ${escapeHtml(domain)} ${escapeHtml(dateText)}. Se over dem og bekreft de du selger. Ingenting vises for kunder før du har bekreftet. Mangler det noe, kan du legge det til selv.`;
+
+/**
+ * The «Varene dine er hentet» card at the top of the portal / dashboard: a verified owner (agents.is_verified = 1)
+ * with unprocessed suggestions, flag PRODUCT_PREFETCH_OWNER_ENABLED on, not dismissed. Pure read.
+ */
+export function productImportReadyCardHtml(agentId: string, session: { valid: boolean; agentId?: string }, agentIsVerified: number, nowMs: number = Date.now()): string {
+  if (agentIsVerified !== 1) return "";
+  if (!isVerifiedOwner(agentId, session)) return "";
+  const card = getReadyCard(agentId);
+  if (!card) return "";
+  const id = encodeURIComponent(agentId);
+  return `<div class="ep-card" data-product-import-ready="1" data-ready-count="${card.count}">
+        <h2>${PRODUCT_IMPORT_READY_TITLE}</h2>
+        <p>${productImportReadyTextHtml(card.count, card.domain, readyCardDateText(card.fetched_at, nowMs))}</p>${card.has_check_price ? `
+        <p data-ready-check-price="1">${PRODUCT_IMPORT_READY_CHECK_PRICE_LINE}</p>` : ""}
+        <div class="ep-form-actions">
+          <a class="ep-btn ep-btn-primary" href="${escapeHtml(card.href)}">${PRODUCT_IMPORT_READY_BUTTON}</a>
+          <form method="post" action="/eier/${id}/produktimport/kort-ikke-na" style="margin:0;">
+            <button type="submit" class="ep-btn ep-btn-secondary">${PRODUCT_IMPORT_READY_DISMISS}</button>
           </form>
         </div>
       </div>
