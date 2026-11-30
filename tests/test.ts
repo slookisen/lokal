@@ -55871,6 +55871,27 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-11-29-rfb-adresseregel-vid-adressen-stopper-ikke-profilen:
+// the wide address rule in runVerifierBatch behind RFB_ADDRESS_WIDE_RULE_ENABLED
+// (AK1 same kommune passes / flag off unchanged, AK2 two kommuner -> judge,
+// AK3 kommune by number). Toggles env vars and swaps the DB (restored in
+// finally), so runSerial.
+runSerial(async () => {
+  console.log("\n── Adresseregel vid (runVerifierBatch, flagg av som standard) ──");
+  try {
+    const { runLokalAgentVerifierAddressWideRuleTests } = require("../src/agents/lokal-agent-verifier-address-wide-rule.test") as
+      typeof import("../src/agents/lokal-agent-verifier-address-wide-rule.test");
+    const r = await runLokalAgentVerifierAddressWideRuleTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("lokal-agent-verifier-address-wide-rule: " + f);
+    console.log(`  lokal-agent-verifier-address-wide-rule: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("lokal-agent-verifier-address-wide-rule: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-11-15-rfb-butikkregel-fisk-og-kjott, slice E2: READ-ONLY
 // classification dry-run suggests retail_focus (fisk/kjott/frukt_gront/annet),
 // reason, chain names, scope=all and counts. Own in-memory DB; swaps
