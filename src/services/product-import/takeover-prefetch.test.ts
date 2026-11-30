@@ -155,6 +155,8 @@ export async function runTakeoverPrefetchTests(opts: { log?: boolean } = {}): Pr
     addAgent("tk-old", { claim: "pending_review" });
     addAgent("tk-throw", { claim: "pending_review" });
     addAgent("tk-noimport", { claim: "pending_review" });
+    addAgent("tk-roll", { claim: "pending_review" });
+    addAgent("tk-revoke", { claim: "pending_review" });
     stageCandidate("tk-fresh", "outreach_prepare", 2 * DAY, "eligible");
     stageCandidate("tk-old", "outreach_prepare", 10 * DAY, "eligible");
 
@@ -230,6 +232,21 @@ export async function runTakeoverPrefetchTests(opts: { log?: boolean } = {}): Pr
       tp.__setPrefetchDepsForTesting(null);
       assertTrue(!threw && r?.ok === true, "AK2: fetch throws → the approval call does not throw and returns ok");
       assertEq((db.prepare("SELECT status FROM agent_claims WHERE id = 'claim-tk-throw'").get() as any).status, "verified", "AK2: fetch throws → the claim is verified in the database");
+    }
+
+    // ─── N1: the job re-checks the claim when it runs ───────────────────────
+    {
+      const r = approve("tk-roll");
+      // An outer transaction rolls the approval back after the fetch was scheduled.
+      db.prepare("UPDATE agent_claims SET status = 'pending_review' WHERE id = 'claim-tk-roll'").run();
+      await settle();
+      assertTrue(r.ok === true, "N1: approval returned ok");
+      assertEq([runsOf("tk-roll").length, hostCalls["tk-roll.no"] ?? 0], [0, 0], "N1: approval rolled back → no fetch, no run");
+      const r2 = approve("tk-revoke");
+      db.prepare("UPDATE agent_claims SET status = 'revoked' WHERE id = 'claim-tk-revoke'").run();
+      await settle();
+      assertTrue(r2.ok === true && runsOf("tk-revoke").length === 0, "N1: claim no longer verified (revoked) → no fetch");
+      assertTrue(tp!.ownerClaimStillVerified("tk-site") === true && tp!.ownerClaimStillVerified("tk-roll") === false, "N1: ownerClaimStillVerified reads the claim status");
     }
 
     // ─── Endpoint ──────────────────────────────────────────────────────────

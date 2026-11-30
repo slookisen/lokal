@@ -54858,6 +54858,24 @@ runSerial(async () => {
   }
 });
 
+// Varer klare ved første innlogging, slice 2: kortet «Varene dine er hentet», e-postlinjen og token-løs forslagsside.
+// Swaps the getDb() singleton and env (restored in finally) — runSerial.
+runSerial(async () => {
+  console.log("\n── varer klare ved første innlogging: kortet og e-postlinjen ──");
+  try {
+    const { runOwnerProductImportReadyCardTests } = require("../src/routes/owner-product-import-ready-card.test") as
+      typeof import("../src/routes/owner-product-import-ready-card.test");
+    const r = await runOwnerProductImportReadyCardTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("owner-product-import-ready-card: " + f);
+    console.log(`  owner-product-import-ready-card: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-product-import-ready-card: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // Swaps the getDb() singleton and env (restored in finally) — runSerial, tail position.
 runSerial(async () => {
   console.log("\n── produktimport skive 3b-1: forhåndsuttrekk før utsendelse ──");

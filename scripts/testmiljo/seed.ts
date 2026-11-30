@@ -363,6 +363,57 @@ function seedRfb(db: BetterSqlite3.Database): void {
     });
   }
 
+  // Ubehandlede forslag til «Testgården Nettside» (4): «Varene dine er hentet»-kortet i eierportalen
+  // (dev-request 2026-11-29-rfb-varer-klare-ved-forste-innlogging). En henting ved overtakelse
+  // (kampanje 'owner-prefetch') i går, tre forslag med status 'pending', ett lest av språkmodell-laget
+  // (tier 'llm' = «Sjekk prisen»). Ingen varer er lagt inn av dem; products er urørt.
+  {
+    const fetchedAt = new Date(Date.now() - 86400000).toISOString().slice(0, 19).replace("T", " ");
+    const runId = "testmiljo-forslag-1";
+    insert(db, "product_import_runs", {
+      id: runId,
+      mode: "owner_fetch",
+      status: "completed",
+      params_json: JSON.stringify({ website: "http://localhost/eksempel" }),
+      profiles_total: 1,
+      profiles_done: 1,
+      llm_call_cap: 1,
+      agent_id: tid(1, 4),
+      campaign: "owner-prefetch",
+      outcome: "ok",
+      tier: "llm",
+      count_new: 3,
+      created_at: fetchedAt,
+      finished_at: fetchedAt,
+    });
+    const suggestions: Array<{ n: number; name: string; price: number; unit: string; tier: string }> = [
+      { n: 1, name: "Testsyltetøy", price: 65, unit: "glass", tier: "structured" },
+      { n: 2, name: "Testeplesaft", price: 45, unit: "liter", tier: "structured" },
+      { n: 3, name: "Testkvede", price: 38, unit: "kg", tier: "llm" },
+    ];
+    for (const c of suggestions) {
+      insert(db, "product_import_candidates", {
+        id: `testmiljo-forslag-1-${c.n}`,
+        run_id: runId,
+        agent_id: tid(1, 4),
+        position: c.n,
+        name: c.name,
+        name_norm: c.name.toLowerCase(),
+        price_nok: c.price,
+        price_text: `${c.price} kr`,
+        unit: c.unit,
+        price_is_from: 0,
+        price_excl_vat: 0,
+        tier: c.tier,
+        source_url: "http://localhost/eksempel",
+        rules_json: "[]",
+        fetched_at: fetchedAt,
+        status: "pending",
+        created_at: fetchedAt,
+      });
+    }
+  }
+
   // Bestillinger på «Testgården Varebod» (3), én per tilstand.
   const orderStatuses = ["pending", "confirmed", "ready", "completed", "declined", "cancelled"] as const;
   orderStatuses.forEach((status, i) => {

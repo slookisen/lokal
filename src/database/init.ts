@@ -7414,6 +7414,22 @@ function initSchema(db: Database.Database): void {
     console.error("Migration product_import_candidates.stock_status failed:", err);
   }
 
+  // ─── product_import_ready_card_dismissed ─────────────────────────────────
+  // dev-request 2026-11-29-rfb-varer-klare-ved-forste-innlogging, slice 2: «Ikke nå» on the
+  // «Varene dine er hentet» card. One row per profile; run_id = the run the card showed, so a
+  // newer run with suggestions brings the card back. Additive, idempotent.
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS product_import_ready_card_dismissed (
+        agent_id TEXT PRIMARY KEY,
+        run_id TEXT,
+        dismissed_at TEXT NOT NULL
+      )
+    `);
+  } catch (err) {
+    console.error("Migration product_import_ready_card_dismissed failed:", err);
+  }
+
   // ─── product_import_outreach_events (Skive 3b-2) ────────────────────────
   // Append-only log per outreach recipient (flag PRODUCT_IMPORT_OUTREACH_ENABLED):
   // 'opened' (the signed landing link was opened; detail = the session state),
