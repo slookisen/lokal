@@ -419,6 +419,27 @@ export async function runCsWatchdog(
   } catch (e: any) {
     env.error(`change-request checks: ${String(e?.message ?? e)}`);
   }
+  try {
+    // A proposal waiting in the approval queue: one notice per proposal (alert key
+    // «queue:<id>», once). Recorded in cs_alert_log only after the e-mail was accepted.
+    // Only the last 7 days, so a deploy never floods Daniel with the old queue.
+    for (const q of db
+      .prepare(
+        `SELECT p.id, p.vertical, p.kind, p.subject, p.block_reason FROM cs_reply_proposals p
+          WHERE p.status = 'approval_needed' AND julianday(p.created_at) >= julianday(?) - 7
+            AND NOT EXISTS (SELECT 1 FROM cs_alert_log a WHERE a.alert_key = 'queue:' || p.id)
+          ORDER BY p.created_at ASC LIMIT 100`,
+      )
+      .all(now.toISOString()) as Array<{ id: string; vertical: string; kind: string; subject: string; block_reason: string | null }>) {
+      items.push({
+        key: `queue:${q.id}`,
+        once: true,
+        line: `• [Svarforslag venter på deg] [${platformName(q.vertical)}] ${q.subject} — type ${q.kind}, stoppet: ${q.block_reason ?? "?"} (${q.id})`,
+      });
+    }
+  } catch (e: any) {
+    env.error(`approval-queue notices: ${String(e?.message ?? e)}`);
+  }
   for (const extra of deps.extraItems?.(now) ?? []) items.push(extra);
   // Threads last: a backlog of old threads must never push a one-time problem
   // (an exhausted forward, a failed registration) out of the e-mail.
@@ -453,7 +474,7 @@ export async function runCsWatchdog(
       console.error(`[cs-watchdog] ${lines.length} new item(s) need attention but ADMIN_NOTIFICATION_EMAIL is not set`);
     } else {
       const text =
-        `Disse sakene har ingen svar eller håndtering etter 24 timer, eller har feilet:\n\n` +
+        `Disse sakene venter på deg, har ingen svar etter 24 timer, eller har feilet:\n\n` +
         lines.join("\n") +
         (due.length > shown.length ? `\n… og ${due.length - shown.length} til (kommer i neste varsel).` : "") +
         `\n\nAlt som venter: ${adminCrmUrl()} (Trenger svar)\n` +
