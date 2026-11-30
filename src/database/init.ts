@@ -3503,7 +3503,8 @@ function initSchema(db: Database.Database): void {
   // One row per DMARC aggregate report about rettfrabonden.com /
   // opplevagent.no (services/dmarc-reports.ts). UNIQUE(reporter_org,
   // report_id): the same report received twice is stored once. Sums only —
-  // no e-mail address (report_metadata/email is never read) and no source IPs.
+  // no e-mail address (report_metadata/email is never read) and no source IPs
+  // here (per-record source IPs live in dmarc_aggregate_report_rows below).
   // report_date = UTC date of date_begin (the per-day key of the summary).
   try {
     db.exec(`
@@ -3532,6 +3533,42 @@ function initSchema(db: Database.Database): void {
     `);
   } catch (err) {
     console.error("Migration dmarc_aggregate_reports failed:", err);
+  }
+
+  // ─── dmarc_aggregate_report_rows (dev-request 2026-11-29-resend-hendelsespuls-
+  // og-dmarc-kilde-per-rad, point 5) ─────────────────────────────────────────
+  // One row per <record> of a stored DMARC aggregate report: sending server
+  // (source_ip), message count, header_from / envelope_from domain, the chosen
+  // DKIM result (domain, selector, result — see dmarc-reports.ts for which one
+  // when a record has several), SPF domain + result, and policy_evaluated
+  // (disposition, dkim, spf). dmarc_pass is 1 when policy_evaluated dkim OR spf
+  // is «pass» — the same rule as the report's dmarc_pass/dmarc_fail sums.
+  // report_ref = dmarc_aggregate_reports.id (the parent's integer key, not its
+  // text report_id). Reports stored before this table existed have no rows.
+  // No e-mail address is stored (DMARC records carry only domains and IPs).
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS dmarc_aggregate_report_rows (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        report_ref INTEGER NOT NULL REFERENCES dmarc_aggregate_reports(id) ON DELETE CASCADE,
+        source_ip TEXT,
+        count INTEGER NOT NULL DEFAULT 0,
+        header_from TEXT,
+        envelope_from TEXT,
+        dkim_domain TEXT,
+        dkim_selector TEXT,
+        dkim_result TEXT,
+        spf_domain TEXT,
+        spf_result TEXT,
+        disposition TEXT,
+        policy_dkim TEXT,
+        policy_spf TEXT,
+        dmarc_pass INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS idx_dmarc_aggregate_report_rows_report ON dmarc_aggregate_report_rows(report_ref);
+    `);
+  } catch (err) {
+    console.error("Migration dmarc_aggregate_report_rows failed:", err);
   }
 
   // ─── CS på serveren, S2: reply proposals (dev-request 2026-11-10-cs-paa-serveren) ──
