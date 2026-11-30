@@ -429,6 +429,27 @@ function seedRfb(db: BetterSqlite3.Database): void {
       container: "gzip",
     });
   }
+
+  // Resend webhook ledger (dev-request 2026-11-29-resend-hendelsespuls): a few
+  // invented events from the last days, so GET /admin/resend-webhook/summary and
+  // the digest's RESEND-PULS line have something to count in the test environment.
+  const resendSeed: Array<[string, string, string, number, number]> = [
+    // svix_id, event_type, outcome, days ago, has_message_id
+    ["testmiljo-svix-1", "email.delivered", "delivery_recorded", 0, 1],
+    ["testmiljo-svix-2", "email.delivered", "delivery_recorded", 1, 1],
+    ["testmiljo-svix-3", "email.bounced", "soft_bounce_logged", 1, 1],
+    ["testmiljo-svix-4", "email.delivery_delayed", "event_logged", 2, 0],
+  ];
+  for (const [svixId, type, outcome, ago, hasMid] of resendSeed) {
+    insert(db, "resend_webhook_events", {
+      svix_id: svixId,
+      event_type: type,
+      email: "mottaker@testmiljo.invalid",
+      outcome,
+      received_at: isoFromToday(-ago, 6),
+      has_message_id: hasMid,
+    });
+  }
 }
 
 // ── Opplevagent gårdssalg ───────────────────────────────────────────────

@@ -996,12 +996,19 @@ function initSchema(db: Database.Database): void {
     -- Svix retries the same svix-id until it gets a 2xx, so a PRIMARY KEY on
     -- it turns a replay into a no-op. Holds the recipient address and the
     -- outcome only — never the payload (subject/body/from are not stored).
+    -- dev-request 2026-11-29-resend-hendelsespuls (points 4, 11): the
+    -- logged-only types email.delivery_delayed / email.failed /
+    -- email.suppressed are recorded too (outcome 'event_logged'), and
+    -- has_message_id says whether the event carried data.message_id
+    -- (1/0; NULL on rows written before the column existed). A flag only —
+    -- the id itself is not stored here.
     CREATE TABLE IF NOT EXISTS resend_webhook_events (
       svix_id TEXT PRIMARY KEY,
       event_type TEXT NOT NULL,
       email TEXT,
       outcome TEXT NOT NULL,
-      received_at TEXT NOT NULL DEFAULT (datetime('now'))
+      received_at TEXT NOT NULL DEFAULT (datetime('now')),
+      has_message_id INTEGER
     );
 
     -- ─── email_delivery_events (eierkrav skive C2, 2026-11-06) ─────
@@ -1285,6 +1292,15 @@ function initSchema(db: Database.Database): void {
   // 'sent' keeps existing rows truthful (they were inbound or actually sent).
   try {
     db.exec("ALTER TABLE crm_messages ADD COLUMN delivery_status TEXT NOT NULL DEFAULT 'sent' CHECK(delivery_status IN ('sent','queued','draft_in_gmail','failed'))");
+  } catch (e) {
+    // column already exists — fine
+  }
+
+  // resend_webhook_events.has_message_id — dev-request
+  // 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad, point 4. Nullable:
+  // rows from before the column read as «unknown» in the admin summary.
+  try {
+    db.exec("ALTER TABLE resend_webhook_events ADD COLUMN has_message_id INTEGER");
   } catch (e) {
     // column already exists — fine
   }

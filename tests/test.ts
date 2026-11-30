@@ -45687,6 +45687,23 @@ runSerial(async () => {
 });
 
 runSerial(async () => {
+  console.log("\n── dev-request 2026-11-29-resend-hendelsespuls: points 1-4, 7 (Resend-puls i oppsummeringen + admin-summary, AK1-AK3) ──");
+  try {
+    const { runResendWebhookPulseTests } = require("../src/services/resend-webhook-pulse.test") as
+      typeof import("../src/services/resend-webhook-pulse.test");
+    const rp = await runResendWebhookPulseTests({ log: false });
+    passed += rp.passed;
+    failed += rp.failed;
+    for (const f of rp.failures) failures.push("resend-webhook-pulse: " + f);
+    console.log(`  resend-webhook-pulse: ${rp.passed} passed, ${rp.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("resend-webhook-pulse: unexpected error: " + String(err?.message || err));
+    console.log(`  ✗ resend-webhook-pulse: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
+runSerial(async () => {
   console.log("\n── dev-request 2026-11-10-cs-paa-serveren: S5 (kontaktskjema: kvittering, avviste innsendinger) ──");
   try {
     const { runContactFormCsTests } = require("../src/services/contact-form-cs.test") as
