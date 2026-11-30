@@ -56161,6 +56161,27 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-11-29-discovery-oftere-og-kravgjennomgang (2b, K9): the nightly
+// Brreg harvest + website search for Brreg hits without hjemmeside, screened as
+// source "brreg" and served by GET /admin/discovery/ready-candidates. Stub
+// Brreg fetch / stub finder / route search seam — no external HTTP. Pinned
+// in-memory DB per scenario, swaps globalThis.fetch — runSerial.
+runSerial(async () => {
+  console.log("\n── 2026-11-29 discovery 2b: Brreg-høsting + nettsidesøk på serveren ──");
+  try {
+    const { runBrregDiscoveryCandidatesTests } = require("../src/services/brreg-discovery-candidates.test") as
+      typeof import("../src/services/brreg-discovery-candidates.test");
+    const r = await runBrregDiscoveryCandidatesTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("brreg-discovery-candidates: " + f);
+    console.log(`  brreg-discovery-candidates: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("brreg-discovery-candidates: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-11-26-app-listen-feil-ignoreres: a busy port must make the real
 // app exit non-zero with a clear error line, not print the banner and hang.
 runSerial(async () => {

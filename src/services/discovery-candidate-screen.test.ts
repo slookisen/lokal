@@ -15,6 +15,9 @@
  *      profile disappears
  *   s4 auth: no key / wrong key → 403, no ADMIN_KEY → 503; repeated limit → 400
  *   s3b the ready list re-screens at most limit + DISCOVERY_READY_STALE_MARGIN rows
+ *   s3c (slice 2b) the route serves klar Brreg rows (org_nr, kommunenummer,
+ *      website_source), never an unsearched one; a since-registered org
+ *      disappears
  *   s5 nightly job: step 2d stamps candidates and reports counts in
  *      report.discovery_prescreen; cap 0 → skipped; an error in the step is
  *      counted and the run still completes
@@ -102,6 +105,8 @@ export async function runDiscoveryCandidateScreenTests(opts: { log?: boolean } =
     "RFB_ENRICHMENT_CAP_CONTENT",
     "RFB_ENRICHMENT_CAP_REVERIFY",
     "RFB_ENRICHMENT_CAP_DISCOVERY_PRESCREEN",
+    "RFB_ENRICHMENT_CAP_BRREG_DISCOVERY_PAGES",
+    "RFB_ENRICHMENT_CAP_BRREG_WEBSITE_SEARCH",
     "OWNER_AUTO_UPDATES_ENABLED",
   ] as const;
   const prevEnv: Record<string, string | undefined> = {};
@@ -241,8 +246,9 @@ export async function runDiscoveryCandidateScreenTests(opts: { log?: boolean } =
       ], "s3: only klar (no dublett / uten_nettside / unscreened), oldest first_seen first, both sources");
       assertEq(r.body?.candidates?.[1], {
         source: "hanen", candidate_key: String(h), name: "Hanen Midt", place: "Lom", website: "https://hanenmidt.no",
+        website_source: "listing", org_nr: null, kommunenummer: null,
         source_url: "https://hanen.no/medlemmer", first_seen: "2026-10-01T12:00:00Z", screened_at: "2026-11-30T00:20:00.000Z",
-      }, "s3: a row carries source, name, place, website, source page, first_seen, screened_at");
+      }, "s3: a row carries source, name, place, website (+ its source), org_nr/kommunenummer (Brreg only), source page, first_seen, screened_at");
       const one = await ready({ limit: "1" });
       assertEq([one.body?.limit, one.body?.candidates?.length, one.body?.remaining_klar], [1, 1, 3], "s3: limit applies; remaining_klar is the whole klar list");
       assertEq((await ready({ limit: "99999" })).body?.limit, 500, "s3: limit hard cap 500");
@@ -278,6 +284,34 @@ export async function runDiscoveryCandidateScreenTests(opts: { log?: boolean } =
       const r2 = await svc.listDiscoveryReadyCandidates(db, 10);
       assertEq([r2.candidates.map((c) => c.candidate_key), r2.remaining_klar], [["fr-0", "fr-1", "fr-2"], 3],
         "s3b: a wider window reaches the fresh rows behind the stale ones");
+    });
+
+    // ── s3c GET /ready-candidates with Brreg rows (slice 2b, AK2) ──
+    await scenario("s3c", async () => {
+      const brreg = (orgnr: string, name: string, status: string, hjemmeside: string | null, found: string | null, firstSeen: string) =>
+        db
+          .prepare(
+            `INSERT INTO brreg_discovery_candidates
+               (orgnr, name, brreg_navn, poststed, kommune, kommunenummer, brreg_hjemmeside, website_search_status, found_website, first_seen_at, last_seen_at)
+             VALUES (?, ?, ?, 'Vik', 'Vik', '4640', ?, ?, ?, ?, ?)`,
+          )
+          .run(orgnr, name, name.toUpperCase(), hjemmeside, status, found, firstSeen, firstSeen);
+      bm("bm-klar", "Nyhage Gård", "Voss", "https://nyhage.no", "2026-11-01T00:00:00.000Z");
+      brreg("960000001", "Brreg Side", "not_needed", "https://brregside.no", null, "2026-10-01T00:00:00.000Z");
+      brreg("960000002", "Brreg Funnet", "found", null, "https://brregfunnet.no", "2026-12-01T00:00:00.000Z");
+      brreg("960000003", "Brreg Ikke Sokt", "pending", null, null, "2026-09-01T00:00:00.000Z");
+      await svc.runDiscoveryPrescreen(db, { cap: 500, now: new Date("2026-11-30T00:20:00Z") });
+      const r = await ready();
+      assertEq(r.body?.candidates?.map((c: any) => [c.source, c.candidate_key, c.website_source, c.org_nr, c.kommunenummer]), [
+        ["brreg", "960000001", "brreg", "960000001", "4640"],
+        ["bondens_marked", "bm-klar", "listing", null, null],
+        ["brreg", "960000002", "search", "960000002", "4640"],
+      ], "s3c: the route serves klar Brreg rows next to the lists (oldest first), never an unsearched one");
+      agent("a-reg", { name: "Annet Navn", city: "Oslo" });
+      db.prepare(`UPDATE agents SET org_nr = '960000002' WHERE id = 'a-reg'`).run();
+      const after = await ready();
+      assertEq([after.body?.candidates?.map((c: any) => c.candidate_key), after.body?.remaining_klar], [["960000001", "bm-klar"], 2],
+        "s3c: a Brreg org registered since (its org.nr on an active profile) disappears from the route at once");
     });
 
     // ── s6 performance: 500 candidates against 5000 active profiles ──
@@ -338,6 +372,9 @@ export async function runDiscoveryCandidateScreenTests(opts: { log?: boolean } =
       RFB_ENRICHMENT_CAP_CONTACT_EXTRACTION: "0",
       RFB_ENRICHMENT_CAP_CONTENT: "0",
       RFB_ENRICHMENT_CAP_REVERIFY: "0",
+      // slice 2b's Brreg steps make external HTTP: off in these scenarios.
+      RFB_ENRICHMENT_CAP_BRREG_DISCOVERY_PAGES: "0",
+      RFB_ENRICHMENT_CAP_BRREG_WEBSITE_SEARCH: "0",
     };
     const NIGHT = new Date("2026-11-30T00:10:00Z");
     const run = () => {

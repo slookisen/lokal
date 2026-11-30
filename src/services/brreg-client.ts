@@ -161,7 +161,9 @@ export function brregCacheSize(): number {
 }
 
 // ─── Polite fetch with timeout ─────────────────────────────────────────
-async function fetchWithTimeout(
+// Exported for the nightly Brreg discovery harvest (services/brreg-discovery-
+// candidates.ts, dev-request 2026-11-29-discovery-oftere-og-kravgjennomgang 2b).
+export async function fetchWithTimeout(
   url: string,
   ms: number,
   fetchImpl: typeof fetch,

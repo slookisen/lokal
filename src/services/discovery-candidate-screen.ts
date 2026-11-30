@@ -8,19 +8,28 @@
 //     (services/bm-unmatched-candidates.ts), unmatched = matched_agent_id IS NULL.
 //   - Hanen members without a profile: hanen_unmatched_members
 //     (services/hanen-scraper.ts), unmatched = imported_agent_id IS NULL.
+//   - Brønnøysund food-NACE units (slice 2b, K9): brreg_discovery_candidates
+//     (services/brreg-discovery-candidates.ts), every stored row — an org
+//     registered since is caught by the org.nr rule below.
 //
 // Each unmatched candidate gets one row in discovery_candidate_screen, keyed
-// by (source, candidate_key) — BM slug / Hanen row id:
+// by (source, candidate_key) — BM slug / Hanen row id / Brreg org.nr:
 //
 //   dublett       the candidate hits an ACTIVE RFB profile on
+//                   - org.nr (Brreg rows): agents.org_nr, or
 //                   - website domain or e-mail: findRfbDomainEmailSiblings
 //                     (rfb-domain-siblings.ts — the same read-only check POST
 //                     /admin/agents/register refuses on, lokal#1641), or
 //                   - name + place: the name-variant rule of
 //                     findKnownBmProducerVariant (equal compact name, or pruned
-//                     Dice ≥ BM_KNOWN_VARIANT_NAME_THRESHOLD) AND the same place.
+//                     Dice ≥ BM_KNOWN_VARIANT_NAME_THRESHOLD) AND the same place
+//                     (a Brreg row tries its poststed, then its kommune).
 //                 screen_match_agent_id / screen_match_kind say which profile.
-//   uten_nettside no duplicate and no website at all.
+//   uten_nettside no duplicate and no website at all. For a Brreg row the
+//                 website is Brreg's usable `hjemmeside`, or the site the
+//                 nightly website search found (name AND place, or org.nr, on
+//                 the page); a row not searched yet has none, so it is
+//                 uten_nettside — never klar — until the search finds a site.
 //   klar          otherwise.
 //
 // Nothing is registered, merged or sent here. The nightly enrichment job
@@ -35,12 +44,15 @@ import { diceCoefficient } from "./debio-cross-check";
 import { BM_KNOWN_VARIANT_NAME_THRESHOLD, bmCompactName } from "./bm-unmatched-candidates";
 import { activeRfbProfileWhereSql, findRfbDomainEmailSiblings } from "./rfb-domain-siblings";
 import { yieldToEventLoop } from "./boot-job-gate";
+import { ensureBrregDiscoveryCandidatesTable, usableBrregHjemmeside } from "./brreg-discovery-candidates";
 
 type Db = ReturnType<typeof getDb>;
 
-export type DiscoveryCandidateSource = "bondens_marked" | "hanen";
+export type DiscoveryCandidateSource = "bondens_marked" | "hanen" | "brreg";
 export type DiscoveryScreenStatus = "klar" | "dublett" | "uten_nettside";
-export type DiscoveryScreenMatchKind = "website_domain" | "email" | "name_place";
+export type DiscoveryScreenMatchKind = "org_nr" | "website_domain" | "email" | "name_place";
+/** Where a candidate's website came from: the listing (BM/Hanen), Brreg's `hjemmeside`, or the nightly search. */
+export type DiscoveryWebsiteSource = "listing" | "brreg" | "search";
 
 /** Default nightly cap (candidates screened per run). */
 export const DISCOVERY_PRESCREEN_NIGHTLY_CAP = 500;
@@ -82,6 +94,12 @@ export interface DiscoveryCandidate {
   place: string | null;
   website: string | null;
   email?: string | null;
+  /** Brreg rows: the org.nr (duplicate on agents.org_nr). */
+  org_nr?: string | null;
+  /** Brreg rows: the kommune, tried for name+place after `place` (the poststed). */
+  place_alt?: string | null;
+  kommunenummer?: string | null;
+  website_source?: DiscoveryWebsiteSource | null;
   source_url: string;
   /** ISO-like, comparable as a string (Hanen's `YYYY-MM-DD HH:MM:SS` is turned into `YYYY-MM-DDTHH:MM:SSZ`). */
   first_seen: string;
@@ -124,6 +142,36 @@ interface ProfileNameEntry {
 export interface ProfileNameIndex {
   byPlaceToken: Map<string, ProfileNameEntry[]>;
   size: number;
+  /**
+   * Normalised org.nr (9 digits) → the lowest active RFB profile id carrying
+   * it, loaded once per run, so the Brreg org.nr check is a Map lookup per
+   * candidate instead of a non-indexed agents scan (review B1, lokal#1698).
+   */
+  orgNrs: Map<string, string>;
+}
+
+/** Digits of an org.nr when it is exactly 9 digits (spaces/dots dropped), else null. */
+export function discoveryOrgNrKey(v: unknown): string | null {
+  if (typeof v !== "string") return null;
+  const d = v.replace(/\D/g, "");
+  return /^\d{9}$/.test(d) ? d : null;
+}
+
+/** READ-ONLY. Active RFB profiles' org.nrs (normalised) → lowest profile id. One scan. */
+export function loadActiveRfbOrgNrs(db: Db): Map<string, string> {
+  const rows = db
+    .prepare(
+      `SELECT a.id AS id, a.org_nr AS org_nr FROM agents a
+        WHERE ${activeRfbProfileWhereSql("a")} AND a.org_nr IS NOT NULL AND TRIM(a.org_nr) != ''
+        ORDER BY a.id`,
+    )
+    .all() as Array<{ id: string; org_nr: string }>;
+  const out = new Map<string, string>();
+  for (const r of rows) {
+    const k = discoveryOrgNrKey(r.org_nr);
+    if (k && !out.has(k)) out.set(k, r.id);
+  }
+  return out;
 }
 
 function placeFirstToken(placeKey: string): string {
@@ -161,7 +209,7 @@ export function loadActiveProfileNameIndex(db: Db): ProfileNameIndex {
     else byPlaceToken.set(tok, [entry]);
     size++;
   }
-  return { byPlaceToken, size };
+  return { byPlaceToken, size, orgNrs: loadActiveRfbOrgNrs(db) };
 }
 
 /**
@@ -196,14 +244,17 @@ export function findNamePlaceMatch(index: ProfileNameIndex, name: string, place:
 /** READ-ONLY. The screen result for one candidate. */
 export function screenDiscoveryCandidate(
   db: Db,
-  c: Pick<DiscoveryCandidate, "name" | "place" | "website" | "email">,
+  c: Pick<DiscoveryCandidate, "name" | "place" | "website" | "email"> & Partial<Pick<DiscoveryCandidate, "org_nr" | "place_alt">>,
   index: ProfileNameIndex = loadActiveProfileNameIndex(db),
 ): DiscoveryScreenResult {
   const website = typeof c.website === "string" && c.website.trim() ? c.website.trim() : null;
+  const orgKey = discoveryOrgNrKey(c.org_nr);
+  const orgHit = orgKey ? index.orgNrs.get(orgKey) : undefined;
+  if (orgHit) return { status: "dublett", matchAgentId: orgHit, matchKind: "org_nr" };
   const hits = findRfbDomainEmailSiblings(db, { url: website ?? undefined, email: c.email ?? undefined });
   if (hits.website_domain[0]) return { status: "dublett", matchAgentId: hits.website_domain[0], matchKind: "website_domain" };
   if (hits.email[0]) return { status: "dublett", matchAgentId: hits.email[0], matchKind: "email" };
-  const np = findNamePlaceMatch(index, c.name, c.place);
+  const np = findNamePlaceMatch(index, c.name, c.place) ?? (c.place_alt ? findNamePlaceMatch(index, c.name, c.place_alt) : null);
   if (np) return { status: "dublett", matchAgentId: np, matchKind: "name_place" };
   if (!website) return { status: "uten_nettside", matchAgentId: null, matchKind: null };
   return { status: "klar", matchAgentId: null, matchKind: null };
@@ -214,22 +265,41 @@ export function screenDiscoveryCandidate(
 const HANEN_FIRST_SEEN_SQL = `CASE WHEN h.first_seen_at LIKE '%T%' THEN h.first_seen_at
   ELSE REPLACE(COALESCE(h.first_seen_at, ''), ' ', 'T') || 'Z' END`;
 
+/** A Brreg row's website: Brreg's usable `hjemmeside`, or the one the nightly search found (else none). */
+const BRREG_WEBSITE_SQL = `CASE r.website_search_status WHEN 'not_needed' THEN r.brreg_hjemmeside
+  WHEN 'found' THEN r.found_website ELSE NULL END`;
+const BRREG_WEBSITE_SOURCE_SQL = `CASE r.website_search_status WHEN 'not_needed' THEN 'brreg'
+  WHEN 'found' THEN 'search' ELSE NULL END`;
+
 /**
- * SELECT of every unmatched candidate of both sources, as DiscoveryCandidate columns.
- * Neither source table has an e-mail column, so `email` is never set here and
- * the e-mail track of screenDiscoveryCandidate (findRfbDomainEmailSiblings'
- * email hit) does not fire for stored candidates — only domain and name+place do.
+ * SELECT of every unmatched candidate of all sources, as DiscoveryCandidate columns.
+ * The BM and Hanen tables have no e-mail column, so the e-mail track of
+ * screenDiscoveryCandidate (findRfbDomainEmailSiblings' email hit) fires only
+ * for Brreg rows that carry Brreg's `epostadresse` — BM and Hanen rows are
+ * checked on domain and name+place only. org_nr / place_alt / kommunenummer
+ * are set for Brreg rows only.
  */
 const UNMATCHED_CANDIDATES_SQL = `
   SELECT 'bondens_marked' AS source, b.slug AS candidate_key, b.name AS name, b.city AS place,
-         b.website AS website, b.source_url AS source_url, b.first_seen AS first_seen
+         b.website AS website, b.source_url AS source_url, b.first_seen AS first_seen,
+         NULL AS email, NULL AS org_nr, NULL AS place_alt, NULL AS kommunenummer,
+         CASE WHEN b.website IS NOT NULL AND TRIM(b.website) != '' THEN 'listing' ELSE NULL END AS website_source
     FROM bm_unmatched_candidates b
    WHERE b.matched_agent_id IS NULL
   UNION ALL
   SELECT 'hanen' AS source, CAST(h.id AS TEXT) AS candidate_key, h.parsed_name AS name, h.parsed_location AS place,
-         h.parsed_website AS website, h.source_url AS source_url, ${HANEN_FIRST_SEEN_SQL} AS first_seen
+         h.parsed_website AS website, h.source_url AS source_url, ${HANEN_FIRST_SEEN_SQL} AS first_seen,
+         NULL AS email, NULL AS org_nr, NULL AS place_alt, NULL AS kommunenummer,
+         CASE WHEN h.parsed_website IS NOT NULL AND TRIM(h.parsed_website) != '' THEN 'listing' ELSE NULL END AS website_source
     FROM hanen_unmatched_members h
-   WHERE h.imported_agent_id IS NULL`;
+   WHERE h.imported_agent_id IS NULL
+  UNION ALL
+  SELECT 'brreg' AS source, r.orgnr AS candidate_key, r.name AS name, COALESCE(r.poststed, r.kommune) AS place,
+         ${BRREG_WEBSITE_SQL} AS website,
+         'https://data.brreg.no/enhetsregisteret/oppslag/enheter/' || r.orgnr AS source_url, r.first_seen_at AS first_seen,
+         r.brreg_email AS email, r.orgnr AS org_nr, r.kommune AS place_alt, r.kommunenummer AS kommunenummer,
+         ${BRREG_WEBSITE_SOURCE_SQL} AS website_source
+    FROM brreg_discovery_candidates r`;
 
 export interface DiscoveryPrescreenResult {
   selected: number;
@@ -237,6 +307,8 @@ export interface DiscoveryPrescreenResult {
   klar: number;
   dublett: number;
   uten_nettside: number;
+  /** The same counts per source (only sources screened in this run). */
+  by_source: Partial<Record<DiscoveryCandidateSource, { klar: number; dublett: number; uten_nettside: number }>>;
   errors: number;
   /** Unmatched candidates never screened, after this run. */
   unscreened_left: number;
@@ -250,9 +322,10 @@ export interface DiscoveryPrescreenResult {
  * DISCOVERY_SCREEN_YIELD_EVERY rows. Never throws (never rejects).
  */
 export async function runDiscoveryPrescreen(db: Db, opts: { cap: number; now: Date }): Promise<DiscoveryPrescreenResult> {
-  const out: DiscoveryPrescreenResult = { selected: 0, screened: 0, klar: 0, dublett: 0, uten_nettside: 0, errors: 0, unscreened_left: 0 };
+  const out: DiscoveryPrescreenResult = { selected: 0, screened: 0, klar: 0, dublett: 0, uten_nettside: 0, by_source: {}, errors: 0, unscreened_left: 0 };
   try {
     ensureDiscoveryCandidateScreenTable(db);
+    ensureBrregDiscoveryCandidatesTable(db);
     const cap = Math.max(0, Math.floor(opts.cap));
     const rows = db
       .prepare(
@@ -282,6 +355,8 @@ export async function runDiscoveryPrescreen(db: Db, opts: { cap: number; now: Da
         upsert.run(r.source, r.candidate_key, res.status, res.matchAgentId, res.matchKind, nowIso);
         out.screened++;
         out[res.status]++;
+        const bySource = (out.by_source[r.source] ??= { klar: 0, dublett: 0, uten_nettside: 0 });
+        bySource[res.status]++;
       } catch (err: any) {
         out.errors++;
         if (!out.error) out.error = String(err?.message ?? err).slice(0, 200);
@@ -308,6 +383,12 @@ export interface DiscoveryReadyCandidate {
   name: string;
   place: string | null;
   website: string | null;
+  /** "listing" (BM/Hanen), "brreg" (Brreg's hjemmeside) or "search" (found by the nightly website search). */
+  website_source: DiscoveryWebsiteSource | null;
+  /** Brreg rows only (else null). */
+  org_nr: string | null;
+  /** Brreg rows only (else null): forretningsadresse.kommunenummer, for the routine's county check. */
+  kommunenummer: string | null;
   source_url: string;
   first_seen: string;
   screened_at: string;
@@ -329,6 +410,7 @@ export async function listDiscoveryReadyCandidates(
   limit: number,
 ): Promise<{ remaining_klar: number; candidates: DiscoveryReadyCandidate[] }> {
   ensureDiscoveryCandidateScreenTable(db);
+  ensureBrregDiscoveryCandidatesTable(db);
   const base = `FROM (${UNMATCHED_CANDIDATES_SQL}) c
     JOIN discovery_candidate_screen s ON s.source = c.source AND s.candidate_key = c.candidate_key
    WHERE s.screen_status = 'klar'`;
@@ -336,11 +418,12 @@ export async function listDiscoveryReadyCandidates(
   const maxChecked = Math.max(0, Math.floor(limit)) + DISCOVERY_READY_STALE_MARGIN;
   const rows = db
     .prepare(
-      `SELECT c.source, c.candidate_key, c.name, c.place, c.website, c.source_url, c.first_seen, s.screened_at ${base}
+      `SELECT c.source, c.candidate_key, c.name, c.place, c.website, c.website_source, c.org_nr, c.kommunenummer,
+              c.source_url, c.first_seen, s.screened_at, c.email, c.place_alt ${base}
         ORDER BY c.first_seen ASC, c.source ASC, c.candidate_key ASC
         LIMIT ?`,
     )
-    .all(maxChecked) as DiscoveryReadyCandidate[];
+    .all(maxChecked) as Array<DiscoveryReadyCandidate & { email: string | null; place_alt: string | null }>;
   const index = loadActiveProfileNameIndex(db);
   const candidates: DiscoveryReadyCandidate[] = [];
   let stale = 0;
@@ -351,7 +434,11 @@ export async function listDiscoveryReadyCandidates(
       stale++;
       continue;
     }
-    candidates.push(r);
+    // The Brreg e-mail is used for the duplicate check only, never served.
+    const { email: _email, place_alt: _placeAlt, ...served } = r;
+    // A Brreg hjemmeside is served as a full URL («www.x.no» → «https://www.x.no»).
+    if (served.website_source === "brreg") served.website = usableBrregHjemmeside(served.website) ?? served.website;
+    candidates.push(served);
   }
   return { remaining_klar: Math.max(0, stored - stale), candidates };
 }
