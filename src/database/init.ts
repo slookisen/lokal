@@ -1033,6 +1033,29 @@ function initSchema(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_email_delivery_events_email ON email_delivery_events(email, delivered_at);
     CREATE INDEX IF NOT EXISTS idx_email_delivery_events_crm_message ON email_delivery_events(crm_message_id);
 
+    -- ─── email_expired_holds (dev-request 2026-11-29-resend-hendelsespuls-
+    -- og-dmarc-kilde-per-rad, point 8) ─────────────────────────────────
+    -- One row per address whose mail Resend reported as a TRANSIENT bounce
+    -- that expired undelivered («Message expired», e.g. after 840 minutes):
+    -- the receiving side never took the mail, so the address is treated as
+    -- dead. Written only by POST /webhooks/resend (services/resend-webhook.ts
+    -- → services/expired-address-hold.ts). Read by the RFB outreach gate
+    -- (computeOutreachCandidates) and the Opplevagent round selection
+    -- (computeGardssalgOutreachSendEligibility + the candidates route) to keep
+    -- the address out of the next round. Keyed on the normalized address, so
+    -- a new address for the same producer is not held. NOT a suppression /
+    -- blocklist row: email_bounces and agent_blocklist are untouched, and
+    -- nothing else (ordering, notifications, profiles) reads this table.
+    CREATE TABLE IF NOT EXISTS email_expired_holds (
+      email TEXT PRIMARY KEY,
+      first_expired_at TEXT NOT NULL,
+      last_expired_at TEXT NOT NULL,
+      expired_count INTEGER NOT NULL DEFAULT 1,
+      last_svix_id TEXT,
+      last_detail TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
 
     -- Analytics indexes (for fast aggregation)
     CREATE INDEX IF NOT EXISTS idx_analytics_page_views_created ON analytics_page_views(created_at);

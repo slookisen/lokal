@@ -62,6 +62,7 @@ import {
   OUTREACH_MAX_TOUCH_VERN_DEFAULT_THRESHOLD,
 } from "../services/outreach-max-touch-vern";
 import { loadRfbPromiseGivenEmails } from "../services/rfb-outreach-promise";
+import { loadExpiredHoldEmails } from "../services/expired-address-hold";
 import {
   buildRfbSiblingDomainIndex,
   createSiblingDomainShadow,
@@ -887,6 +888,11 @@ export function computeOutreachCandidates(
     // dev-request 2026-11-15-rfb-utsending-loftesetning-holdes (mode=second only)
     let promiseGivenCount = 0;
     const promiseGivenEmails = mode === "second" ? loadRfbPromiseGivenEmails(db) : null;
+    // dev-request 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad, point 8:
+    // addresses whose mail expired undelivered («Message expired»), read once per
+    // pass. Keyed on the exact address — a new address for the producer passes.
+    let expiredHoldCount = 0;
+    const expiredHoldEmails = loadExpiredHoldEmails(db);
     const maxTouchSuppressedList: Array<{
       agent_id: string;
       email: string;
@@ -1029,6 +1035,8 @@ export function computeOutreachCandidates(
       // got a template that promises not to write again (services/rfb-outreach-promise.ts).
       const suppressedForPromiseGiven =
         promiseGivenEmails !== null && promiseGivenEmails.has(row.email.trim().toLowerCase());
+      // Point 8: «Message expired» on this exact address (both modes).
+      const suppressedForExpiredHold = expiredHoldEmails.has(row.email.trim().toLowerCase());
 
       // Point 4 (sibling hold) — see the index construction above.
       const siblingHit = siblingIndex
@@ -1051,6 +1059,7 @@ export function computeOutreachCandidates(
       if (suppressedForPersonalAddress) personalAddressCount++;
       if (suppressedForGenericProducts) genericProductsOnlyCount++;
       if (suppressedForPromiseGiven) promiseGivenCount++;
+      if (suppressedForExpiredHold) expiredHoldCount++;
 
       if (suppressedForGenericProducts || suppressedForCategoriesNotCorroborated) {
         const otherReason =
@@ -1066,6 +1075,7 @@ export function computeOutreachCandidates(
           suppressedForCrossPlatform ||
           suppressedForMaxTouch ||
           suppressedForPromiseGiven ||
+          suppressedForExpiredHold ||
           suppressedForPersonalAddress ||
           suppressedForSiblingDomain;
         if (!otherReason) {
@@ -1090,6 +1100,7 @@ export function computeOutreachCandidates(
         !suppressedForCrossPlatform &&
         !suppressedForMaxTouch &&
         !suppressedForPromiseGiven &&
+        !suppressedForExpiredHold &&
         !suppressedForPersonalAddress &&
         !suppressedForGenericProducts
       ) {
@@ -1241,6 +1252,9 @@ export function computeOutreachCandidates(
         max_touch_suppressed: maxTouchSuppressedCount,
         // dev-request 2026-11-15-rfb-utsending-loftesetning-holdes (mode=second; 0 in mode=first)
         promise_given: promiseGivenCount,
+        // dev-request 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad, point 8:
+        // the address's last mail expired undelivered («Message expired»).
+        expired_hold: expiredHoldCount,
         // steg 4 / 4e: skipped because ANOTHER platform mailed this address
         // inside the window. Overlaps with contacted_or_cooldown in mode=second
         // (where lastSentFor already reads every vertical) — the counters are

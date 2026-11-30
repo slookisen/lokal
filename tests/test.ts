@@ -45704,6 +45704,23 @@ runSerial(async () => {
 });
 
 runSerial(async () => {
+  console.log("\n── dev-request 2026-11-29-resend-hendelsespuls: point 8 («Message expired» holder adressen ute av neste runde, AK7) ──");
+  try {
+    const { runExpiredAddressHoldTests } = require("../src/services/expired-address-hold.test") as
+      typeof import("../src/services/expired-address-hold.test");
+    const xh = await runExpiredAddressHoldTests({ log: false });
+    passed += xh.passed;
+    failed += xh.failed;
+    for (const f of xh.failures) failures.push("expired-address-hold: " + f);
+    console.log(`  expired-address-hold: ${xh.passed} passed, ${xh.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("expired-address-hold: unexpected error: " + String(err?.message || err));
+    console.log(`  ✗ expired-address-hold: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
+runSerial(async () => {
   console.log("\n── dev-request 2026-11-10-cs-paa-serveren: S5 (kontaktskjema: kvittering, avviste innsendinger) ──");
   try {
     const { runContactFormCsTests } = require("../src/services/contact-form-cs.test") as

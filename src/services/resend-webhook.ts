@@ -37,6 +37,13 @@
 //        • email.bounced with any other bounce.type (Transient/Undetermined/
 //          missing) → soft: ledger row + console line, nothing recorded.
 //          Mailbox-full / greylisting is not a dead address.
+//          Exception (dev-request 2026-11-29-resend-hendelsespuls, point 8): a
+//          Transient bounce whose diagnostic says «Message expired» (the mail
+//          ran out undelivered) ALSO writes one email_expired_holds row
+//          (services/expired-address-hold.ts), which holds that exact address
+//          out of the next outreach round on both platforms. Outcome stays
+//          soft_bounce_logged; no email_bounces / agent_blocklist / profile
+//          write.
 //        • email.delivered (eierkrav skive C2, 2026-11-06) → one
 //          email_delivery_events row (svix_id UNIQUE, resend_email_id,
 //          recipient, delivered_at, crm_message_id) so a verifier can tell
@@ -74,6 +81,7 @@ import { getDb } from "../database/init";
 import { getDb as getVerticalDb } from "../database/db-factory";
 import { bounceService } from "./bounce-service";
 import { normalizeEmail } from "./blocklist-service";
+import { isMessageExpiredBounce, recordExpiredHold } from "./expired-address-hold";
 
 export const SVIX_TIMESTAMP_TOLERANCE_SECONDS = 5 * 60;
 export const RESEND_WEBHOOK_SOURCE = "resend-webhook";
@@ -218,6 +226,8 @@ export function processResendWebhookEvent(svixId: string, event: any): ResendWeb
   const isHard = type === "email.bounced" && bounceKind.toLowerCase() === "permanent";
   const isComplaint = type === "email.complained";
   const isDelivered = type === "email.delivered";
+  // Point 8: Transient + «Message expired» → the address is held (see header).
+  const isExpired = type === "email.bounced" && !isHard && isMessageExpiredBounce(data?.bounce);
 
   let outcome: ResendWebhookOutcome;
   if (!email) outcome = "ambiguous_recipient";
@@ -296,6 +306,16 @@ export function processResendWebhookEvent(svixId: string, event: any): ResendWeb
         at: isoOrNow(event?.created_at ?? data?.created_at),
       });
     }
+    if (outcome === "soft_bounce_logged" && isExpired) {
+      const diag = typeof data?.bounce?.message === "string" ? data.bounce.message : "";
+      recordExpiredHold({
+        email: email!,
+        at: isoOrNow(event?.created_at ?? data?.created_at),
+        svixId,
+        detail: `${bounceKind}${bounceSubType ? "/" + bounceSubType : ""}${diag ? " — " + diag : ""}`,
+      });
+      return;
+    }
     if (outcome === "delivery_recorded") {
       // Address only — no subject/from/body/headers.
       db.prepare(
@@ -335,6 +355,7 @@ export function processResendWebhookEvent(svixId: string, event: any): ResendWeb
     `[resend-webhook] ${type} ${outcome}` +
       (email ? ` ${email}` : "") +
       (type === "email.bounced" ? ` bounce_type=${bounceKind || "missing"}` : "") +
+      (outcome === "soft_bounce_logged" && isExpired ? " expired_hold" : "") +
       (isDelivered ? ` crm_message=${deliveryCrmMessageId ?? "-"}` : "") +
       (attribution ? ` lane=${attribution.lane} agent=${attribution.agentIdAtSend ?? "-"} batch=${attribution.batchId ?? "-"}` : ""),
   );

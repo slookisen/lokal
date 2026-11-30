@@ -19995,6 +19995,8 @@ export type GardssalgOutreachEligibility =
       // reason "hard_bounced" only: the email_bounces row that suppressed it.
       bounce_type?: string;
       bounced_at?: string;
+      // reason "expired_hold" only: when the address's mail last expired undelivered.
+      expired_at?: string;
       // reason "blocklisted" only: which blocklist key matched (dev-request
       // 2026-11-20-opplevagent-utsending-hele-sperrelista-og-rfb-svar).
       blocklist_matched_on?: GardssalgBlocklistMatchedOn;
@@ -20489,6 +20491,22 @@ export function computeGardssalgOutreachSendEligibility(
       continue;
     }
 
+    // ── «Message expired» (dev-request 2026-11-29-resend-hendelsespuls-og-dmarc-
+    // kilde-per-rad, point 8): the last mail to this exact address expired
+    // undelivered, so it is held out of the round until the provider has another
+    // address. Read from email_expired_holds (RFB db), not email_bounces.
+    const expiredHold = findExpiredHold(email, getRfbDb());
+    if (expiredHold) {
+      out.push({
+        provider_id: providerId,
+        eligible: false,
+        status: "skipped",
+        reason: "expired_hold",
+        expired_at: expiredHold.last_expired_at,
+      });
+      continue;
+    }
+
     // ── Reply guard (dev-request 2026-09-30-opplevagent-svarvakt-og-tak-2):
     // a producer that has answered us never gets another cold email.
     if (gardssalgProducerHasCrmReply(getRfbDb(), providerId)) {
@@ -20829,6 +20847,8 @@ router.get("/admin/gardssalg-outreach-candidates", requireAdmin, (req: Request, 
     let contactedOrCooldownCount = 0;
     let repliedCount = 0;
     let hardBouncedCount = 0;
+    // dev-request 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad, point 8.
+    let expiredHoldCount = 0;
     let blocklistedCount = 0;
     let crossPlatformCooldownCount = 0;
     // dev-request 2026-10-08-kryssplattform-karantene-produsent-og-domene:
@@ -20862,6 +20882,7 @@ router.get("/admin/gardssalg-outreach-candidates", requireAdmin, (req: Request, 
           contacted_or_cooldown: contactedOrCooldownCount,
           replied: repliedCount,
           hard_bounced: hardBouncedCount,
+          expired_hold: expiredHoldCount,
           blocklisted: blocklistedCount,
           cross_platform_cooldown: crossPlatformCooldownCount,
           preflight_no_go: preflightNoGoCount,
@@ -20992,6 +21013,8 @@ router.get("/admin/gardssalg-outreach-candidates", requireAdmin, (req: Request, 
           blocklistedCount++;
         } else if (e.reason === "hard_bounced") {
           hardBouncedCount++;
+        } else if (e.reason === "expired_hold") {
+          expiredHoldCount++;
         } else if (e.reason === "replied") {
           repliedCount++;
         } else if (e.reason === "replied_cross_platform") {
@@ -21124,6 +21147,10 @@ router.get("/admin/gardssalg-outreach-candidates", requireAdmin, (req: Request, 
           hardBouncedCount++;
           continue;
         }
+        if (findExpiredHold(email, rfbDb)) {
+          expiredHoldCount++;
+          continue;
+        }
         recordGardssalgFullSuppressionShadow(fullSuppressionShadow, pf.provider_id, pf.name ?? null, pendingShadow);
         survivors.push({ agent_id: pf.provider_id, name: pf.name ?? "", email, last_sent_at: lastSent });
       }
@@ -21176,6 +21203,7 @@ router.get("/admin/gardssalg-outreach-candidates", requireAdmin, (req: Request, 
         contacted_or_cooldown: contactedOrCooldownCount,
         replied: repliedCount,
         hard_bounced: hardBouncedCount,
+        expired_hold: expiredHoldCount,
         blocklisted: blocklistedCount,
         cross_platform_cooldown: crossPlatformCooldownCount,
         preflight_no_go: preflightNoGoCount,
@@ -21609,6 +21637,19 @@ export async function sendGardssalgOutreachToEligibleProvider(
   if (sendTimeBounce) {
     console.warn(`[${opts.source}] recipient hard-bounced/complained since eligibility — NOT sending`, { providerId, email });
     return { provider_id: providerId, status: "skipped", reason: "hard_bounced" };
+  }
+  // Same re-check for a «Message expired» hold (dev-request 2026-11-29-resend-
+  // hendelsespuls-og-dmarc-kilde-per-rad, point 8). Fail closed like the bounce check.
+  let sendTimeExpired: { email: string; last_expired_at: string } | null;
+  try {
+    sendTimeExpired = findExpiredHold(email, getRfbDb());
+  } catch (lookupErr) {
+    console.error(`[${opts.source}] email_expired_holds lookup failed — NOT sending`, { providerId, email, error: errMsg(lookupErr) });
+    return { provider_id: providerId, status: "skipped", reason: `expired_hold_check_failed: ${errMsg(lookupErr)}` };
+  }
+  if (sendTimeExpired) {
+    console.warn(`[${opts.source}] recipient's mail expired undelivered since eligibility — NOT sending`, { providerId, email });
+    return { provider_id: providerId, status: "skipped", reason: "expired_hold" };
   }
 
   // dev-request 2026-10-22-opplevagent-utsending-v4: render context for the v4
@@ -41324,6 +41365,7 @@ import { nameSimilarity } from "../services/name-matcher";
 import { getExperienceFactsProposalsStatus } from "../services/experience-facts-proposals-job";
 import { wantsStoredTopUp, notInClause, mergeSample } from "./recently-enriched-sample";
 import { describeJudgeHttpError } from "../services/judge-error-body";
+import { findExpiredHold } from "../services/expired-address-hold";
 
 export const EXPERIENCE_FACTS_CANDIDATES_DEFAULT_LIMIT = 10;
 export const EXPERIENCE_FACTS_CANDIDATES_MAX_LIMIT = 25;
