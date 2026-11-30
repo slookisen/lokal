@@ -2557,8 +2557,13 @@ export interface FieldSpotCheckVerdict extends AboutSubstantiationVerdict {
 }
 
 /** Kind of page a match came from: the root page, an about/contact subpage
- *  (tier 1) or a terms/privacy subpage (tier 2). */
-export type FieldSpotCheckPageKind = "root" | "about_contact" | "terms_privacy";
+ *  (tier 1), a terms/privacy subpage (tier 2), the page recorded as the
+ *  field's source in field_provenance ("source", fetched only when it is on
+ *  the producer's own site — passed in as `input.extraPages`), or any other
+ *  same-site page ("other": admin-field-spot-check.ts's claims/phone search
+ *  over further linked pages, A2A dev-request
+ *  2026-11-30-stikkproeve-leser-kildesiden-og-pause-paa-ferske-skrivinger). */
+export type FieldSpotCheckPageKind = "root" | "about_contact" | "terms_privacy" | "source" | "other";
 
 export interface FieldSpotCheckResult {
   /** "match": substantiated on the root or a followed subpage.
@@ -2619,6 +2624,13 @@ export async function computeFieldSpotCheck(
     root_url: string;
     maxSubpages?: number;
     budgetMs?: number;
+    /** Pages to check right after the root, before the discovered
+     *  subpages (the field's recorded source page). The CALLER guarantees
+     *  they are on the producer's own site; a URL equal to the root or to a
+     *  discovered subpage is not fetched twice, and a page whose redirect
+     *  ends on another host is ignored. fetchPage's SSRF guard applies.
+     *  Absent/empty = the walk is exactly as before. */
+    extraPages?: ReadonlyArray<{ url: string; kind: FieldSpotCheckPageKind }>;
   },
   deps: {
     fetchImpl?: typeof fetch;
@@ -2691,12 +2703,46 @@ export async function computeFieldSpotCheck(
   const subpages = fieldSpotCheckSubpageCandidatesWithTier(rootResult.html, rootCheckedUrl, maxSubpages, {
     extended: true,
   });
+  // The walk: caller-supplied extra pages (the field's source page) first,
+  // then the discovered subpages; nothing fetched twice.
+  const pageKey = (u: string): string => {
+    try {
+      const x = new URL(withDefaultScheme(u));
+      x.hash = "";
+      return `${x.host.replace(/^www\./i, "").toLowerCase()}${x.pathname.replace(/\/+$/, "") || "/"}${x.search}`;
+    } catch {
+      return u;
+    }
+  };
+  const walked = new Set<string>([pageKey(input.root_url), pageKey(rootCheckedUrl)]);
+  const walk: { url: string; kind: FieldSpotCheckPageKind; extra: boolean }[] = [];
+  for (const p of input.extraPages ?? []) {
+    const k = pageKey(p.url);
+    if (walked.has(k)) continue;
+    walked.add(k);
+    walk.push({ url: p.url, kind: p.kind, extra: true });
+  }
+  for (const c of subpages) {
+    const k = pageKey(c.url);
+    if (walked.has(k)) continue;
+    walked.add(k);
+    walk.push({ url: c.url, kind: c.tier === 2 ? "terms_privacy" : "about_contact", extra: false });
+  }
+  const sameHost = (a: string, b: string): boolean => {
+    try {
+      const ha = new URL(withDefaultScheme(a)).host.replace(/^www\./i, "").toLowerCase();
+      const hb = new URL(withDefaultScheme(b)).host.replace(/^www\./i, "").toLowerCase();
+      return ha === hb;
+    } catch {
+      return false;
+    }
+  };
   let notChecked = 0;
-  for (let i = 0; i < subpages.length; i++) {
-    const { url: subpageUrl, tier } = subpages[i]!;
+  for (let i = 0; i < walk.length; i++) {
+    const { url: subpageUrl, kind, extra } = walk[i]!;
     const remainingMs = budgetMs - (now() - startedAt);
     if (remainingMs <= 0) {
-      notChecked = subpages.length - i;
+      notChecked = walk.length - i;
       break;
     }
     const subResult = await fetchPage(subpageUrl, {
@@ -2706,16 +2752,18 @@ export async function computeFieldSpotCheck(
     });
     urlsTried.push(subpageUrl);
     if (!subResult.ok) continue; // one dead subpage link never aborts the others
+    // An extra (source) page that redirected off the producer's site is not
+    // the producer's page: ignored.
+    if (extra && subResult.finalUrl && !sameHost(subResult.finalUrl, subpageUrl)) continue;
     deps.onPage?.({
       url: subResult.finalUrl || subpageUrl,
-      kind: tier === 2 ? "terms_privacy" : "about_contact",
+      kind,
       html: subResult.html,
     });
     visibleChars += visibleTextOf(subResult.html).length;
     const subSourceText = `${subResult.html}\n${visibleTextOf(subResult.html)}`;
     const subVerdict: FieldSpotCheckVerdict = substantiate(input.field_value, subSourceText);
     const pageUrl = subResult.finalUrl || subpageUrl;
-    const kind: FieldSpotCheckPageKind = tier === 2 ? "terms_privacy" : "about_contact";
     if (subVerdict.substantiated && !subVerdict.weak) {
       // The stored value itself is on this page. If another page contradicted
       // it, the site disagrees with itself — still a match, but say so.
@@ -2806,7 +2854,7 @@ export async function computeFieldSpotCheck(
     // The root page's own verdict reason is appended so a human reading the
     // weekly report can see WHY (e.g. "street + house number not found" vs
     // "different postal code"), not just that it failed.
-    reason: `not substantiated on the root page or any of ${subpages.length} followed subpage(s) — root page: ${rootVerdict.reason}`,
+    reason: `not substantiated on the root page or any of ${walk.length} followed subpage(s) — root page: ${rootVerdict.reason}`,
   };
 }
 

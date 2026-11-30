@@ -50900,6 +50900,27 @@ runSerial(async () => {
   }
 });
 
+// A2A dev-request 2026-11-30-stikkproeve-leser-kildesiden-og-pause-paa-
+// ferske-skrivinger, del A: the field spot-check reads the field's recorded
+// source page (same site only), searches further same-site pages before an
+// about/phone mismatch stands, and reports mismatch_kind. Own in-memory DB +
+// globalThis.fetch stub + the route's judge seam — tail position.
+runSerial(async () => {
+  console.log("\n── field spot-check: source page + same-site search ──");
+  try {
+    const { runAdminFieldSpotCheckSourcePageTests } = require("../src/routes/admin-field-spot-check-source-page.test") as
+      typeof import("../src/routes/admin-field-spot-check-source-page.test");
+    const sp = await runAdminFieldSpotCheckSourcePageTests({ log: false });
+    passed += sp.passed;
+    failed += sp.failed;
+    for (const f of sp.failures) failures.push("admin-field-spot-check-source-page: " + f);
+    console.log(`  admin-field-spot-check-source-page: ${sp.passed} passed, ${sp.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("admin-field-spot-check-source-page: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-09-22-telefon-css-js-identifikator-falske-positiver,
 // point 3 (PR #909, round 4 of review — the one authorized exception to the
 // 3-round cap, scoped to exactly round 3's 3 CHANGES-REQUESTED findings):
