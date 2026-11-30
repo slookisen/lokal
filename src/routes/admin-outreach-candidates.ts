@@ -331,12 +331,49 @@ export interface OutreachCandidatesParams {
    * complete.
    */
   dataQualityHeldLimit?: number;
+  /**
+   * dev-request 2026-11-29-rfb-tynn-profil-egen-tekst-i-stedet-for-hold: when
+   * true, a row held back ONLY by generic_products_only and/or
+   * categories_not_corroborated (exactly the rows listed in data_quality_held)
+   * is a candidate too, tagged with `data_quality_reasons`. Every other
+   * suppression still applies. Default false — only the RFB daily job passes
+   * it, and only while RFB_THIN_PROFILE_TEXT_ENABLED is on; the HTTP route
+   * never does, so its body is unchanged.
+   */
+  admitDataQualityOnly?: boolean;
 }
 
 export interface OutreachCandidate {
   agent_id: string;
   name: string;
   email: string;
+  /**
+   * Present only with admitDataQualityOnly, on a candidate admitted although
+   * the gate would otherwise hold it: the data-quality reasons it carries
+   * (generic_products_only / categories_not_corroborated).
+   */
+  data_quality_reasons?: string[];
+}
+
+/**
+ * The two data-quality hold reasons for one agent as its profile reads NOW
+ * (same predicates as the gate). The RFB daily job re-reads them after its
+ * pre-send homepage refresh, so a profile that got evidence goes back to the
+ * ordinary text. Read-only.
+ */
+export function currentDataQualityHoldReasons(db: ReturnType<typeof getDb>, agentId: string): string[] {
+  const row = db
+    .prepare(
+      `SELECT a.categories AS categories, k.products AS products, k.field_provenance AS field_provenance
+         FROM agents a LEFT JOIN agent_knowledge k ON k.agent_id = a.id
+        WHERE a.id = ?`,
+    )
+    .get(agentId) as { categories: string | null; products: string | null; field_provenance: string | null } | undefined;
+  if (!row) return [];
+  const reasons: string[] = [];
+  if (productsAreGenericCategoryNames(row.products)) reasons.push("generic_products_only");
+  if (categoriesLackWebsiteCorroboration(row.categories, row.field_provenance)) reasons.push("categories_not_corroborated");
+  return reasons;
 }
 
 /**
@@ -439,6 +476,7 @@ export function computeOutreachCandidates(
   }
   const { mode, cooldownDays, limit } = params;
   const dataQualityHeldCap = params.dataQualityHeldLimit ?? 100;
+  const admitDataQualityOnly = params.admitDataQualityOnly === true;
 
     // ── Global kill-switch (P0-2026-07-11) ──────────────────────────────────
     // OUTREACH_PAUSED=true makes the gate return zero candidates so no batch can
@@ -865,6 +903,8 @@ export function computeOutreachCandidates(
       views_count: number | null;
       google_rating: number | null;
       google_review_count: number | null;
+      /** admitDataQualityOnly only — see OutreachCandidate.data_quality_reasons. */
+      data_quality_reasons?: string[];
     };
     const candidates: InternalCandidate[] = [];
     let contactedOrCooldownCount = 0;
@@ -1052,6 +1092,10 @@ export function computeOutreachCandidates(
       if (suppressedForGenericProducts) genericProductsOnlyCount++;
       if (suppressedForPromiseGiven) promiseGivenCount++;
 
+      // dev-request 2026-11-29-rfb-tynn-profil-egen-tekst-i-stedet-for-hold:
+      // the data-quality reasons of a row held ONLY by them (set below), so
+      // admitDataQualityOnly can let it through. Sibling hold included.
+      let dataQualityOnlyReasons: string[] | null = null;
       if (suppressedForGenericProducts || suppressedForCategoriesNotCorroborated) {
         const otherReason =
           suppressedForContacted ||
@@ -1073,10 +1117,24 @@ export function computeOutreachCandidates(
           if (suppressedForGenericProducts) reasons.push("generic_products_only");
           if (suppressedForCategoriesNotCorroborated) reasons.push("categories_not_corroborated");
           dataQualityHeld.push({ agent_id: row.agent_id, name: row.name, reasons });
+          dataQualityOnlyReasons = reasons;
         }
       }
 
-      if (
+      if (admitDataQualityOnly && dataQualityOnlyReasons) {
+        // Held only by data quality (and not by an enforced sibling hold —
+        // that is in otherReason above). The sibling shadow still records it.
+        if (siblingHit) recordSiblingDomainShadow(siblingShadow, row, siblingHit);
+        candidates.push({
+          agent_id: row.agent_id,
+          name: row.name,
+          email: row.email,
+          views_count: row.views_count,
+          google_rating: row.google_rating,
+          google_review_count: row.google_review_count,
+          data_quality_reasons: dataQualityOnlyReasons,
+        });
+      } else if (
         !suppressedForContacted &&
         !suppressedForReplied &&
         !suppressedForOptOut &&
@@ -1218,7 +1276,12 @@ export function computeOutreachCandidates(
       mode,
       cooldown_days: cooldownDays,
       count: finalCandidates.length,
-      candidates: finalCandidates.map((c) => ({ agent_id: c.agent_id, name: c.name, email: c.email })),
+      candidates: finalCandidates.map((c) => ({
+        agent_id: c.agent_id,
+        name: c.name,
+        email: c.email,
+        ...(c.data_quality_reasons ? { data_quality_reasons: c.data_quality_reasons } : {}),
+      })),
       dedupe_by_email: true,
       dedupe_suppressed_count: deduped.suppressed.length,
       dedupe_email_collision_groups: deduped.emails_with_collisions,
