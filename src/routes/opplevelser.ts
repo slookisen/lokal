@@ -32633,6 +32633,10 @@ type RequarantineCandidateRow = {
   content_field_evidence: string | null;
   admission_verdict: string | null;
   would_publish_if_verified: number;
+  confidence: string | null;
+  evidence_url_verification: string | null;
+  p_brreg_active: number | null;
+  p_field_provenance: string | null;
 };
 
 /**
@@ -32653,6 +32657,8 @@ function selectStatusTransitionCandidates(
     .prepare(
       `SELECT e.id, e.title, e.description, e.category, e.price_band, e.price_from,
               e.evidence_url, e.content_field_evidence, e.admission_verdict,
+              e.confidence, e.evidence_url_verification,
+              p.brreg_active AS p_brreg_active, p.field_provenance AS p_field_provenance,
               (CASE WHEN ${PUBLISH_GATE_SQL_EXCEPT_STATUS} THEN 1 ELSE 0 END) AS would_publish_if_verified
          FROM experiences e
          LEFT JOIN experience_providers p ON p.id = e.provider_id
@@ -32782,27 +32788,56 @@ router.post("/admin/experiences-requarantine-rejudge", requireAdmin, async (req:
         counts.mismatch++;
       }
 
-      const restoreEligibleByVerdict =
-        outcome.verdict === "MATCH" ||
-        (outcome.verdict === "unresolved" &&
-          (outcome.unresolvedReason === "evidence_page_dead" || outcome.unresolvedReason === "evidence_page_parked"));
+      // `unresolved:` rows (include_unresolved) have never had a MATCH, so a
+      // dead/parked page is NOT evidence they were published and wrongly
+      // quarantined: they are restored ONLY on a fresh MATCH that also meets the
+      // bulk-load admission conditions (brreg_active, verified source,
+      // confidence, content quality — evaluateContentJudgePromotion). A dead or
+      // parked page just re-stamps the verdict with no status change.
+      const isUnresolvedRow = (row.admission_verdict ?? "").startsWith("unresolved:");
+      const deadOrParked =
+        outcome.verdict === "unresolved" &&
+        (outcome.unresolvedReason === "evidence_page_dead" || outcome.unresolvedReason === "evidence_page_parked");
+      const restoreEligibleByVerdict = outcome.verdict === "MATCH" || (!isUnresolvedRow && deadOrParked);
       const wasLikelyVerifiedBefore = row.would_publish_if_verified === 1;
-      const eligible = restoreEligibleByVerdict && wasLikelyVerifiedBefore;
+      let admissionMissing: string[] = [];
+      if (isUnresolvedRow && outcome.verdict === "MATCH") {
+        admissionMissing = evaluateContentJudgePromotion(
+          {
+            verification_status: "needs_review",
+            confidence: row.confidence,
+            evidence_url_verification: row.evidence_url_verification,
+            p_brreg_active: row.p_brreg_active,
+            p_field_provenance: row.p_field_provenance,
+            description: row.description,
+          },
+          outcome.verdict,
+          outcome.reason,
+        ).missing;
+      }
+      const admissionOk = admissionMissing.length === 0;
+      const eligible = restoreEligibleByVerdict && wasLikelyVerifiedBefore && admissionOk;
 
-      if (restoreEligibleByVerdict && !wasLikelyVerifiedBefore) counts.held_not_previously_verified++;
+      if (restoreEligibleByVerdict && !(wasLikelyVerifiedBefore && admissionOk)) counts.held_not_previously_verified++;
       if (eligible) counts.restored++;
 
       const verdictKey =
         outcome.verdict === "MATCH" ? "match" : outcome.verdict === "MISMATCH" ? "mismatch" : "unresolved";
+      const techFailure = outcome.verdict === "unresolved" && outcome.infraFailure;
 
       let actionText: string;
       if (eligible) {
         actionText = "verification_status -> verified (requarantine_rejudge); admission_verdict stemplet (requarantine_verified)";
+      } else if (restoreEligibleByVerdict && !admissionOk) {
+        actionText =
+          `ingen statusendring (unresolved-rad holdt tilbake i needs_review — mangler: ${admissionMissing.join(", ")}); admission_verdict stemplet (${verdictKey})`;
       } else if (restoreEligibleByVerdict) {
         actionText =
           "ingen statusendring (var trolig ikke verified/publisert før sveipen — mangler would_publish_if_verified); admission_verdict stemplet (" +
           verdictKey +
           ")";
+      } else if (techFailure) {
+        actionText = "ingen statusendring; teknisk dommerfeil, ikke stemplet (admission_checked_at urørt)";
       } else {
         actionText = `ingen statusendring; admission_verdict stemplet (${verdictKey})`;
       }
@@ -32816,7 +32851,7 @@ router.post("/admin/experiences-requarantine-rejudge", requireAdmin, async (req:
             insertPromotionAudit.run(crypto.randomUUID(), row.id, batchId, `requarantine_rejudge: ${verdictKey}: ${outcome.reason}`);
             stampExperienceAdmissionVerdict(row.id, `requarantine_verified: ${outcome.reason}`);
           }
-        } else if (outcome.verdict === "unresolved" && outcome.infraFailure) {
+        } else if (techFailure) {
           // Technical judge failure: leave the stamp and admission_checked_at as they were.
         } else {
           stampExperienceAdmissionVerdict(row.id, `${verdictKey}: ${outcome.reason}`);
