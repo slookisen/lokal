@@ -479,8 +479,14 @@ export async function runAdminFieldSpotCheckRealPagesTests(
 
     r = await spotCheck("rp-aalan", "phone");
     assertEq(r.body?.status, "mismatch", "rp-phone-neg-01: Aalan invented phone +47 76 08 45 34 -> mismatch");
-    assertEq(r.body?.urls_tried, ["https://www.aalan.no", "https://aalan.no/kontakt-oss-2/", "https://aalan.no/personvernerklaering/"],
+    assertEq((r.body?.urls_tried ?? []).slice(0, 3), ["https://www.aalan.no", "https://aalan.no/kontakt-oss-2/", "https://aalan.no/personvernerklaering/"],
       "rp-phone-neg-02: root, contact page and privacy page all tried before concluding mismatch");
+    // dev-request 2026-11-30-stikkproeve-leser-kildesiden (del A3): before
+    // the mismatch stands, the number is searched for on at most 8 further
+    // same-site pages linked from the pages already fetched.
+    assertTrue((r.body?.urls_tried ?? []).length <= 3 + 8,
+      "rp-phone-neg-02b: at most 8 further same-site pages searched", JSON.stringify(r.body?.urls_tried));
+    assertEq(r.body?.mismatch_kind, "no_source", "rp-phone-neg-02c: no recorded source -> mismatch_kind no_source");
 
     // Every fetch stayed on the producer's own hosts (no other domain was
     // ever requested, whatever the pages link to).
