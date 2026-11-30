@@ -37590,6 +37590,20 @@ const _recentlyEnrichedSpotcheckPromise: Promise<void> = new Promise<void>(r => 
     failures.push("recently-enriched-include-stored: unexpected error: " + String(err?.message || err));
   }
 
+  console.log("\n── orch-pr-20261130-stikkprove-fersk-lager: recently-enriched fresh/stock marking + default 20 (rfb) ──");
+  try {
+    const { runRecentlyEnrichedFreshnessTests } = require("../src/routes/recently-enriched-freshness.test") as
+      typeof import("../src/routes/recently-enriched-freshness.test");
+    const ref = await runRecentlyEnrichedFreshnessTests({ log: false });
+    passed += ref.passed;
+    failed += ref.failed;
+    for (const f of ref.failures) failures.push("recently-enriched-freshness: " + f);
+    console.log(`  recently-enriched-freshness: ${ref.passed} passed, ${ref.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("recently-enriched-freshness: unexpected error: " + String(err?.message || err));
+  }
+
   // dev-request 2026-07-12-experiences-enrichment-supply-and-aggregator-hygiene:
   // GET .../providers/by-hjemmeside (find providers stuck on an aggregator/DMO
   // homepage) + PATCH .../providers/:id/hjemmeside (the correction write path
