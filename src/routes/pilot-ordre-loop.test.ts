@@ -911,6 +911,9 @@ export async function runPilotOrdreLoopTests(opts: { log?: boolean } = {}): Prom
         .replace("Bestilling: 01234567\n", "Ordre-ref: 01234567\nKjøper-ref: bref_unit_00…\n")
         .replace(C_PAY, V1_PAY);
       const a2Html = none.htmlContent
+        // Dev-request 2026-11-29 punkt 6: v2 wraps the HTML in one font; v1 (the pinned rollback) is unchanged.
+        .replace(notifySvc.ORDER_MAIL_FONT_OPEN + "\n", "")
+        .replace("\n" + notifySvc.ORDER_MAIL_FONT_CLOSE, "")
         .replace(/ style="display:inline-block;[^"]*"/, "")
         .replace("Se og bekreft bestillingen", "Bekreft eller avslå ordren her")
         .replace("/kompakt", "")

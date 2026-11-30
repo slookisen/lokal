@@ -211,8 +211,10 @@ const COPY: Record<"no" | "en", Copy> = {
   },
 };
 
+// Plain CSS: shell() wraps extraCss in its own <style> tag. A nested <style>
+// here made the browser drop the first rule (.hl-wrap padding), so the
+// heading sat flush against the left edge on mobile.
 export const HANDELISTE_CSS = `
-<style>
   .hl-wrap{max-width:760px;margin:0 auto;padding:24px 16px 64px}
   .hl-wrap h1{font-size:1.8rem;margin:0 0 8px}
   .hl-lede{color:#41504a;margin:0 0 20px}
@@ -243,7 +245,7 @@ export const HANDELISTE_CSS = `
   .hl-handoff a{margin-right:12px}
   .hl-hint{font-size:.82rem;color:#7c877f}
   .hl-check{display:flex;gap:8px;align-items:flex-start;font-size:.88rem;margin:10px 0}
-</style>`;
+`;
 
 function escapeText(s: string): string {
   return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
