@@ -312,6 +312,9 @@ export function runOpplevelserExperiencesRequarantineRejudgeTests(
           judgeCalls++;
           const body = JSON.parse(init?.body ?? "{}");
           const promptText: string = body?.messages?.[0]?.content ?? "";
+          if (promptText.includes("Infratur")) {
+            return { ok: false, status: 400, statusText: "Bad Request", text: async () => "credit balance too low", json: async () => ({}) } as unknown as Response;
+          }
           if (promptText.includes("Mismatchtur")) return mkAnthropicResponse("MISMATCH\nFortsatt feil innhold.");
           return mkAnthropicResponse("MATCH\nStemmer med kilden.");
         }
@@ -516,6 +519,46 @@ export function runOpplevelserExperiencesRequarantineRejudgeTests(
           [],
           "rq-8a: after apply, the fixed 2026-09-13 window is now EMPTY — every candidate this call touched (restored, held, or re-affirmed mismatch) got its admission_checked_at advanced to the real current time by the re-stamp, so none remain inside a fixed historical window any more, even rq-still-mismatch (whose admission_verdict is still 'mismatch:', just no longer IN this window)",
         );
+      }
+
+      // ── (h) include_unresolved (AK4) + infra failure leaves the stamp (AK3) ──
+      {
+        const OUTAGE = "2026-11-25 12:00:00";
+        const OSINCE = "2026-11-25T00:00:00Z";
+        const OUNTIL = "2026-11-26T23:59:59Z";
+        const ins = (id: string, title: string, verdict: string, url: string) =>
+          insertExperience.run({
+            id, title, slug: id, description: "Tur.", category: "aktivitet", price_band: "standard", price_from: 300,
+            evidence_url: url, verification_status: "needs_review", confidence: "high", canonical_id: null,
+            provider_id: "prov-active", admission_verdict: verdict, admission_checked_at: OUTAGE,
+          });
+        ins("rq-unres-a", "Matchtur uavklart", "unresolved: dommer-API svarte status 400 — avvist fail-closed", "https://good.no/matchtur");
+        ins("rq-unres-infra", "Infratur uavklart", "unresolved: dommer-API svarte status 400 — avvist fail-closed", "https://good.no/matchtur");
+        ins("rq-mism-b", "Mismatchtur utenfor", "mismatch: (outage window, genuinely wrong)", "https://mismatch.no/mismatchtur");
+
+        const without = await callRoute(opplevelserRouter, {
+          method: "POST", url: "/admin/experiences-requarantine-rejudge", headers: adminHeaders,
+          body: { since: OSINCE, until: OUNTIL },
+        });
+        assertEq((without.body.results as any[]).map((x) => x.id).sort(), ["rq-mism-b"], "rq-9a (AK4): without include_unresolved only the mismatch: row is listed");
+
+        const withField = await callRoute(opplevelserRouter, {
+          method: "POST", url: "/admin/experiences-requarantine-rejudge", headers: adminHeaders,
+          body: { since: OSINCE, until: OUNTIL, include_unresolved: true },
+        });
+        assertEq(withField.body.dry_run, true, "rq-9b: still a dry-run");
+        assertEq((withField.body.results as any[]).map((x) => x.id).sort(), ["rq-mism-b", "rq-unres-a", "rq-unres-infra"], "rq-9c (AK4): with include_unresolved the unresolved: rows in the window are listed too");
+        assertEq(snapshot("rq-unres-a").admission_checked_at, OUTAGE, "rq-9d: dry-run wrote nothing");
+        assertEq(withField.body.counts.infra_failure, 1, "rq-9e: counts.infra_failure reports the judge outage row");
+
+        // AK3: apply while the judge is down for one row — its stamp must not move.
+        const applied = await callRoute(opplevelserRouter, {
+          method: "POST", url: "/admin/experiences-requarantine-rejudge", headers: adminHeaders,
+          body: { since: OSINCE, until: OUNTIL, include_unresolved: true, dry_run: false },
+        });
+        assertEq(applied.status, 200, "rq-9f: apply with include_unresolved -> 200");
+        assertEq(snapshot("rq-unres-infra"), { verification_status: "needs_review", admission_verdict: "unresolved: dommer-API svarte status 400 — avvist fail-closed", admission_checked_at: OUTAGE }, "rq-9g (AK3): a technical judge failure leaves verdict and admission_checked_at untouched");
+        assertEq(snapshot("rq-unres-a").verification_status, "verified", "rq-9h: an unresolved: row whose live page now MATCHes is restored");
       }
     } finally {
       globalThis.fetch = prevFetch;

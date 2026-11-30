@@ -2265,7 +2265,10 @@ const ADMISSION_GATE_MAX_JUDGED = 50;
 // Bound what a runaway judge reasoning can write into the row stamp.
 const ADMISSION_VERDICT_STAMP_MAX_CHARS = 500;
 
-type AdmissionOutcome = { status: "match" | "mismatch" | "unresolved"; reason: string };
+// `infraFailure`: the judge got no model answer (missing key, network error,
+// non-2xx, unreadable response). Such a row is quarantined but NOT stamped as
+// checked, so it stays first in the judge queue (2026-11-25/26 empty API credit).
+type AdmissionOutcome = { status: "match" | "mismatch" | "unresolved"; reason: string; infraFailure?: true };
 
 // dev-request 2026-10-31-opplevagent-admisjonsgate-script-json-stripping,
 // slice 1 (diagnostics only): for every row whose evidence page was fetched,
@@ -2315,7 +2318,7 @@ async function judgeBulkLoadCandidate(
   const visibleText = visibleTextOf(fetchResult.html);
   const judged = await judgeExperienceContentMatch(judgeRow, visibleText);
   const outcome: AdmissionOutcome = !judged.ok
-    ? { status: "unresolved", reason: judged.reasoning }
+    ? { status: "unresolved", reason: judged.reasoning, ...(judged.infraFailure ? { infraFailure: true as const } : {}) }
     : judged.verdict === "MATCH"
       ? { status: "match", reason: judged.reasoning }
       : { status: "mismatch", reason: judged.reasoning };
@@ -2435,7 +2438,7 @@ router.post("/admin/bulk-load", requireAdmin, async (req: Request, res: Response
   // that hit the per-request budget and were admitted fail-closed as
   // needs_review WITHOUT spending a fetch/judge call — its own bucket so a
   // capped run is visibly different from a judge outage.
-  const admissionGate = { judged: 0, match: 0, mismatch: 0, unresolved: 0, capped: 0 };
+  const admissionGate = { judged: 0, match: 0, mismatch: 0, unresolved: 0, capped: 0, infra_failure: 0 };
   const admissionGateResults: Array<{
     provider_name: string;
     title: string;
@@ -2670,6 +2673,7 @@ router.post("/admin/bulk-load", requireAdmin, async (req: Request, res: Response
             admission = judgedOutcome;
             if (diagnostic) admissionGateDiagnostics.push(diagnostic);
             admissionGate[admission.status]++;
+            if (admission.infraFailure) admissionGate.infra_failure++;
           }
           admissionGateResults.push({
             provider_name: name,
@@ -2719,6 +2723,9 @@ router.post("/admin/bulk-load", requireAdmin, async (req: Request, res: Response
               stampExperienceAdmissionVerdict(
                 newExperienceId,
                 `${admission.status}: ${admission.reason}`.slice(0, ADMISSION_VERDICT_STAMP_MAX_CHARS),
+                undefined,
+                // A technical judge failure must not stamp the row as checked.
+                { checked: admission.infraFailure ? false : true },
               );
             } catch { /* best-effort */ }
           }
@@ -31210,7 +31217,11 @@ export function writeContentJudgeVerdict(
   reason: string,
   eligibleForPromotion: boolean,
   batchId: string,
+  // Technical judge failure (no model answer): write nothing, so the row's
+  // verdict and admission_checked_at stay exactly as they were.
+  infraFailure = false,
 ): { promoted: boolean } {
+  if (infraFailure && verdict === "unresolved") return { promoted: false };
   let promoted = false;
   if (verdict === "MISMATCH") {
     expDb.prepare(`UPDATE experiences SET verification_status = 'needs_review' WHERE id = ?`).run(rowId);
@@ -31362,7 +31373,7 @@ router.post("/admin/experiences-content-judge-sweep", requireAdmin, async (req: 
        WHERE e.id = ? AND ${PUBLISH_GATE_SQL}`,
     );
 
-    const counts = { match: 0, mismatch: 0, unresolved: 0, description_nulled: 0, published_in_sample: 0, promoted: 0 };
+    const counts = { match: 0, mismatch: 0, unresolved: 0, description_nulled: 0, published_in_sample: 0, promoted: 0, infra_failure: 0 };
     const results: Array<{
       id: string;
       verdict: "MATCH" | "MISMATCH" | "unresolved";
@@ -31467,6 +31478,8 @@ router.post("/admin/experiences-content-judge-sweep", requireAdmin, async (req: 
       const verdictKey: "match" | "mismatch" | "unresolved" =
         outcome.verdict === "MATCH" ? "match" : outcome.verdict === "MISMATCH" ? "mismatch" : "unresolved";
       counts[verdictKey]++;
+      const infraFailure = evidenceOutcome.verdict === "unresolved" && evidenceOutcome.infraFailure === true;
+      if (infraFailure) counts.infra_failure++;
 
       // Publish status is read BEFORE any write this same iteration makes
       // (a MISMATCH row's apply-mode status flip must not retroactively
@@ -31499,7 +31512,7 @@ router.post("/admin/experiences-content-judge-sweep", requireAdmin, async (req: 
 
       let promoted = false;
       if (applyMode) {
-        promoted = writeContentJudgeVerdict(expDb, row.id, outcome.verdict, outcome.reason, eligibleForPromotion, batchId).promoted;
+        promoted = writeContentJudgeVerdict(expDb, row.id, outcome.verdict, outcome.reason, eligibleForPromotion, batchId, infraFailure).promoted;
         if (isBoilerplate) {
           expDb.prepare(`UPDATE experiences SET description = NULL WHERE id = ?`).run(row.id);
         }
@@ -31518,7 +31531,9 @@ router.post("/admin/experiences-content-judge-sweep", requireAdmin, async (req: 
               ? wasNeedsReview
                 ? `ingen statusendring (holdt tilbake i needs_review — mangler: ${missingPromotionReqs.join(", ")}); admission_verdict stemplet (match)`
                 : "ingen statusendring; admission_verdict stemplet (match)"
-              : "ingen statusendring; admission_verdict stemplet (unresolved)";
+              : infraFailure
+                ? "ingen statusendring; teknisk dommerfeil, ikke stemplet (admission_checked_at urørt)"
+                : "ingen statusendring; admission_verdict stemplet (unresolved)";
       const descText = isBoilerplate ? "; description nullstilt (boilerplate-kopi av kildeside)" : "";
 
       const promotionStatus: "not_applicable" | "held" | "would_promote" | "promoted" = !wasNeedsReview
@@ -31579,6 +31594,7 @@ router.post("/admin/experiences-content-judge-sweep", requireAdmin, async (req: 
       batch_id: batchId,
       scanned: rows.length,
       counts,
+      admission_gate: { infra_failure: counts.infra_failure },
       results,
       remaining: Math.max(0, totalEligible - rows.length),
       needs_review_before: needsReviewBefore,
@@ -32601,6 +32617,11 @@ router.get("/admin/experiences-status-transitions", requireAdmin, (req: Request,
 const REQUARANTINE_DEFAULT_LIMIT = 50;
 const REQUARANTINE_MAX_LIMIT = 50;
 
+// Default: only `mismatch:` stamps. With `include_unresolved` also `unresolved:`
+// stamps (rows stamped unresolved while the judge API was down, 2026-11-25/26).
+const REQUARANTINE_VERDICT_WHERE = `e.admission_verdict LIKE 'mismatch:%'`;
+const REQUARANTINE_VERDICT_WHERE_WITH_UNRESOLVED = `(e.admission_verdict LIKE 'mismatch:%' OR e.admission_verdict LIKE 'unresolved:%')`;
+
 type RequarantineCandidateRow = {
   id: string;
   title: string;
@@ -32626,6 +32647,7 @@ function selectStatusTransitionCandidates(
   since: string,
   until: string,
   limit: number,
+  includeUnresolved = false,
 ): RequarantineCandidateRow[] {
   return expDb
     .prepare(
@@ -32635,7 +32657,7 @@ function selectStatusTransitionCandidates(
          FROM experiences e
          LEFT JOIN experience_providers p ON p.id = e.provider_id
         WHERE e.verification_status = 'needs_review'
-          AND e.admission_verdict LIKE 'mismatch:%'
+          AND ${includeUnresolved ? REQUARANTINE_VERDICT_WHERE_WITH_UNRESOLVED : REQUARANTINE_VERDICT_WHERE}
           AND e.admission_checked_at >= ?
           AND e.admission_checked_at <= ?
         ORDER BY e.admission_checked_at ASC
@@ -32646,7 +32668,8 @@ function selectStatusTransitionCandidates(
 
 router.post("/admin/experiences-requarantine-rejudge", requireAdmin, async (req: Request, res: Response) => {
   try {
-    const body = (req.body ?? {}) as { since?: unknown; until?: unknown; dry_run?: unknown; limit?: unknown };
+    const body = (req.body ?? {}) as { since?: unknown; until?: unknown; dry_run?: unknown; limit?: unknown; include_unresolved?: unknown };
+    const includeUnresolved = body.include_unresolved === true;
 
     // STRICT per spec: only an EXPLICIT `dry_run: false` applies anything.
     // Absent, `true`, or any other value is a dry-run.
@@ -32691,14 +32714,14 @@ router.post("/admin/experiences-requarantine-rejudge", requireAdmin, async (req:
         .prepare(
           `SELECT COUNT(*) AS n FROM experiences e
             WHERE e.verification_status = 'needs_review'
-              AND e.admission_verdict LIKE 'mismatch:%'
+              AND ${includeUnresolved ? REQUARANTINE_VERDICT_WHERE_WITH_UNRESOLVED : REQUARANTINE_VERDICT_WHERE}
               AND e.admission_checked_at >= ?
               AND e.admission_checked_at <= ?`,
         )
         .get(since, until) as { n: number }
     ).n;
 
-    const candidates = selectStatusTransitionCandidates(expDb, since, until, limit);
+    const candidates = selectStatusTransitionCandidates(expDb, since, until, limit, includeUnresolved);
 
     const batchId = `requarantine-rejudge-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "")}-${crypto.randomUUID()}`;
 
@@ -32715,6 +32738,7 @@ router.post("/admin/experiences-requarantine-rejudge", requireAdmin, async (req:
       match: 0,
       mismatch: 0,
       judge_failed: 0,
+      infra_failure: 0,
       restored: 0,
       held_not_previously_verified: 0,
     };
@@ -32751,6 +32775,7 @@ router.post("/admin/experiences-requarantine-rejudge", requireAdmin, async (req:
         if (outcome.unresolvedReason === "evidence_page_dead") counts.evidence_page_dead++;
         else if (outcome.unresolvedReason === "evidence_page_parked") counts.evidence_page_parked++;
         else counts.judge_failed++;
+        if (outcome.infraFailure) counts.infra_failure++;
       } else if (outcome.verdict === "MATCH") {
         counts.match++;
       } else {
@@ -32791,6 +32816,8 @@ router.post("/admin/experiences-requarantine-rejudge", requireAdmin, async (req:
             insertPromotionAudit.run(crypto.randomUUID(), row.id, batchId, `requarantine_rejudge: ${verdictKey}: ${outcome.reason}`);
             stampExperienceAdmissionVerdict(row.id, `requarantine_verified: ${outcome.reason}`);
           }
+        } else if (outcome.verdict === "unresolved" && outcome.infraFailure) {
+          // Technical judge failure: leave the stamp and admission_checked_at as they were.
         } else {
           stampExperienceAdmissionVerdict(row.id, `${verdictKey}: ${outcome.reason}`);
         }
