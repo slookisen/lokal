@@ -11,8 +11,9 @@
 //                                      so today's behaviour is unchanged.
 //   OWNER_FEATURES_ALLOWED_SUBJECTS    the shared allowlist (owner-features/
 //                                      allowlist.ts), `gardssalg:<provider id>`.
-// The tab itself is in addition limited to the test producer
-// (experience_providers.is_test_provider = 1) until Daniel's pilot GO.
+// Since slice O2-5 (dev-request 2026-11-12-opplevagent-o2-eierdashbord-for-
+// besok) the flag and the allowlist alone decide who gets the tab; the old
+// test-producer lock (experience_providers.is_test_provider = 1) is gone.
 //
 // Readers here (featureOn, governance S4 rule 2): booking.pause — a new
 // visit request is refused with «tar ikke imot forespørsler nå» on every
@@ -22,6 +23,7 @@
 
 import { isSubjectAllowedForOwnerFeatures } from "./allowlist";
 import { gardssalgFeatureOn } from "./resolve";
+import { ownerFlagMode, type OwnerFlagMode } from "./owner-flag-mode";
 
 export const OA_OWNER_FEATURES_ENABLED_ENV = "OA_OWNER_FEATURES_ENABLED";
 
@@ -50,4 +52,83 @@ export function gardssalgOwnerBookingPaused(providerId: string | null | undefine
     console.error(`[owner-features] booking.pause lookup failed for gardssalg ${providerId}:`, e);
     return true;
   }
+}
+
+// ─── The gårdssalg owner dashboard flag (O2-1) ──────────────────────────────
+// dev-request 2026-11-12-opplevagent-o2-eierdashbord-for-besok, slice O2-1.
+// GARDSSALG_OWNER_DASHBOARD_ENABLED reads the same three modes as the RFB
+// owner flags (owner-flag-mode.ts ownerFlagMode):
+//   "1" / "true" → all    every producer the rest of the gate lets through
+//   "pilot"      → pilot  only `gardssalg:<provider id>` on
+//                         OWNER_FEATURES_ALLOWED_SUBJECTS
+//   anything else → off   (default) — no dashboard, the owner pages exactly
+//                         as before.
+// This is the flag part only. Since slice O2-5 there is no test-producer lock
+// in code: the mode and the allowlist alone decide, and the dashboard still
+// needs a verified owner session for this producer with a live claim
+// (routes/gardssalg-owner-features.ts gardssalgOwnerDashboardOnForSession).
+
+export const GARDSSALG_OWNER_DASHBOARD_ENABLED_ENV = "GARDSSALG_OWNER_DASHBOARD_ENABLED";
+
+/** PURE: the mode of GARDSSALG_OWNER_DASHBOARD_ENABLED. */
+export function gardssalgOwnerDashboardMode(env: NodeJS.ProcessEnv = process.env): OwnerFlagMode {
+  return ownerFlagMode(GARDSSALG_OWNER_DASHBOARD_ENABLED_ENV, env);
+}
+
+/** PURE: the flag lets this producer in (all → yes; pilot → allowlisted; off → no). */
+export function gardssalgOwnerDashboardFlagOnFor(providerId: string | null | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (!providerId) return false;
+  const mode = gardssalgOwnerDashboardMode(env);
+  if (mode === "all") return true;
+  if (mode === "pilot") return isSubjectAllowedForOwnerFeatures("gardssalg", providerId, env);
+  return false;
+}
+
+// ─── The owner's address form (dev-request 2026-11-26-opplevagent-eier-
+// endrer-adresse-selv, slice 1) ─────────────────────────────────────────────
+// GARDSSALG_OWNER_ADDRESS_EDIT_ENABLED reads the same three modes as the
+// dashboard flag above: "1"/"true" → every claimed producer; "pilot" → only
+// `gardssalg:<provider id>` on OWNER_FEATURES_ALLOWED_SUBJECTS; anything else
+// → off (default): no address form on the portal, the POST routes 404.
+// Used by services/gardssalg-owner-address.ts and routes/gardssalg-claim.ts.
+
+export const GARDSSALG_OWNER_ADDRESS_EDIT_ENV = "GARDSSALG_OWNER_ADDRESS_EDIT_ENABLED";
+
+/** PURE: the mode of GARDSSALG_OWNER_ADDRESS_EDIT_ENABLED. */
+export function gardssalgOwnerAddressEditMode(env: NodeJS.ProcessEnv = process.env): OwnerFlagMode {
+  return ownerFlagMode(GARDSSALG_OWNER_ADDRESS_EDIT_ENV, env);
+}
+
+/** PURE: the flag lets this producer in (all → yes; pilot → allowlisted; off → no). */
+export function gardssalgOwnerAddressEditOnFor(providerId: string | null | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (!providerId) return false;
+  const mode = gardssalgOwnerAddressEditMode(env);
+  if (mode === "all") return true;
+  if (mode === "pilot") return isSubjectAllowedForOwnerFeatures("gardssalg", providerId, env);
+  return false;
+}
+
+/**
+ * Slice 2 (review point N5 of lokal#1675): the owner's own switch
+ * contact.address_edit in «Mine valg» (live). While the gårdssalg owner
+ * choices do not apply (OA_OWNER_FEATURES_ENABLED off, or the producer not
+ * allowlisted) nobody can have switched it, so the owner default (on) holds
+ * without any lookup — the same rule as booking.pause above. A lookup error
+ * while the choice applies counts as off (no address form, no write: the
+ * safe side) and is logged.
+ */
+export function gardssalgOwnerAddressEditSwitchOn(providerId: string | null | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (!providerId) return false;
+  if (!gardssalgOwnerFeaturesActive(providerId, env)) return true;
+  try {
+    return gardssalgFeatureOn(providerId, "contact.address_edit", { env });
+  } catch (e) {
+    console.error(`[owner-features] contact.address_edit lookup failed for gardssalg ${providerId}:`, e);
+    return false;
+  }
+}
+
+/** The address form is open for this producer: the flag lets it in AND the owner's switch is on. */
+export function gardssalgOwnerAddressEditOpenFor(providerId: string | null | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
+  return gardssalgOwnerAddressEditOnFor(providerId, env) && gardssalgOwnerAddressEditSwitchOn(providerId, env);
 }

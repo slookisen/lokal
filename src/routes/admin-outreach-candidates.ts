@@ -8,7 +8,8 @@
 //           because the VIEW itself excludes all previously-contacted agents,
 //           making mode=second impossible if we only query the VIEW.
 //        2. cooldown / contacted (outreach_sent_log)
-//        3. not replied (crm_contacts → crm_threads → crm_messages direction='in')
+//        3. not replied (crm_contacts → crm_threads → crm_messages direction='in';
+//           matched by agent_id AND by contact e-mail, see loadRfbRepliedContactEmails)
 //        4. not opted-out (crm_contacts.status != 'active' OR
 //                          agent_knowledge.verification_status = 'opt_out')
 //        5. not a customer (customerRuleSql: claimed_at OR a verified agent_claims row)
@@ -60,6 +61,15 @@ import {
   OUTREACH_MAX_TOUCH_VERN_DEFAULT_ENABLED,
   OUTREACH_MAX_TOUCH_VERN_DEFAULT_THRESHOLD,
 } from "../services/outreach-max-touch-vern";
+import { loadRfbPromiseGivenEmails } from "../services/rfb-outreach-promise";
+import {
+  buildRfbSiblingDomainIndex,
+  createSiblingDomainShadow,
+  recordSiblingDomainShadow,
+  rfbOutreachSiblingDomainHoldEnabled,
+  type RfbSiblingDomainIndex,
+  type SiblingHoldReason,
+} from "../services/rfb-domain-siblings";
 
 import { isCategoryWord } from "./seo";
 import { CATEGORY_LABEL_NO } from "./admin-knowledge";
@@ -346,6 +356,59 @@ export interface OutreachCandidatesResult {
 }
 
 /** ?cooldown_days → integer ≥ 1, default 60 (unchanged route semantics). */
+/** True when crm_contacts carries the vertical_id column (added by a later migration). */
+function crmContactsHasVerticalColumn(db: ReturnType<typeof getDb>): boolean {
+  try {
+    const cols = (db.prepare(`PRAGMA table_info(crm_contacts)`).all() as Array<{ name: string }>).map((c) => c.name);
+    return cols.includes("vertical_id");
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Normalized (LOWER(TRIM())) e-mails of RFB crm_contacts that have replied:
+ * an inbound crm_messages row through crm_threads, or — once the 24-month
+ * retention job deleted the messages — retention_last_inbound_at set.
+ * Keyed by e-mail, NOT agent_id, so a reply on a contact row that was never
+ * (or only later) linked to the producer still counts. Same vertical only:
+ * a contact in another vertical (e.g. experiences) with the same address is
+ * a different relationship and does not suppress RFB outreach. Rows from
+ * before the vertical_id migration are RFB (COALESCE(…,'rfb'), the same
+ * default the schema uses). Read once per run (serverheng slice 5 pattern).
+ */
+export function loadRfbRepliedContactEmails(db: ReturnType<typeof getDb>): Set<string> {
+  const out = new Set<string>();
+  const verticalFilter = crmContactsHasVerticalColumn(db) ? "AND COALESCE(c.vertical_id, 'rfb') = 'rfb'" : "";
+  for (const r of db
+    .prepare(
+      `SELECT DISTINCT LOWER(TRIM(c.email)) AS e
+         FROM crm_messages m
+         JOIN crm_threads t ON t.id = m.thread_id
+         JOIN crm_contacts c ON c.id = t.contact_id
+        WHERE m.direction = 'in'
+          AND c.email IS NOT NULL
+          ${verticalFilter}`,
+    )
+    .all() as Array<{ e: string | null }>) {
+    if (r.e) out.add(r.e);
+  }
+  if (hasContactRetentionMarkers(db)) {
+    for (const r of db
+      .prepare(
+        `SELECT DISTINCT LOWER(TRIM(c.email)) AS e
+           FROM crm_contacts c
+          WHERE c.retention_last_inbound_at IS NOT NULL
+            AND c.email IS NOT NULL
+            ${verticalFilter}`,
+      )
+      .all() as Array<{ e: string | null }>) {
+      if (r.e) out.add(r.e);
+    }
+  }
+  return out;
+}
+
 export function parseOutreachCandidatesCooldownDays(raw: unknown): number {
   return Math.max(1, parseInt(String(raw ?? "60"), 10) || 60);
 }
@@ -568,6 +631,10 @@ export function computeOutreachCandidates(
     // emails are read ONCE per run (one GROUP BY each + one Set), not by a
     // correlated subquery per pool row. Same predicates as before, so the
     // per-row values are identical. Rows are only patched when present.
+    let repliedEmailsForSiblings: Set<string> = new Set();
+    // Addresses that asked for removal (complaint / unsubscribe), from the same
+    // single email_bounces scan — read by the sibling hold (point 4) below.
+    const removalEmailsForSiblings = new Set<string>();
     {
       const viewsByAgent = new Map<string, number>();
       for (const r of db.prepare(`
@@ -588,15 +655,31 @@ export function computeOutreachCandidates(
       }
       const hardBouncedEmails = new Set<string>();
       for (const r of db.prepare(`
-        SELECT DISTINCT LOWER(TRIM(email)) AS e
+        SELECT LOWER(TRIM(email)) AS e,
+               MAX(CASE WHEN bounce_type IN ('complaint', 'unsubscribe') THEN 1 ELSE 0 END) AS removal
         FROM email_bounces
         WHERE bounce_type IN ('hard', 'complaint', 'unsubscribe')
-      `).all() as Array<{ e: string | null }>) {
-        if (r.e !== null) hardBouncedEmails.add(r.e);
+        GROUP BY LOWER(TRIM(email))
+      `).all() as Array<{ e: string | null; removal: number }>) {
+        if (r.e !== null) {
+          hardBouncedEmails.add(r.e);
+          if (r.removal === 1) removalEmailsForSiblings.add(r.e);
+        }
       }
+      // Reply suppression by e-mail (svarsperre): a reply can sit on a
+      // crm_contacts row whose agent_id is still NULL (linked later, or never),
+      // which the agent_id-keyed has_replied column above cannot see. Resolve
+      // once per run the normalized e-mails of RFB contacts with an inbound
+      // message (or a retention reply marker) and OR them into has_replied.
+      // This can only hold MORE rows back, never let one in.
+      const repliedEmails = loadRfbRepliedContactEmails(db);
+      repliedEmailsForSiblings = repliedEmails;
       for (const row of rows) {
         row.views_count = viewsByAgent.get(row.agent_id) ?? 0;
         row.is_hard_bounced = row.email_norm !== null && hardBouncedEmails.has(row.email_norm) ? 1 : 0;
+        if (row.has_replied !== 1 && row.email_norm !== null && repliedEmails.has(row.email_norm)) {
+          row.has_replied = 1;
+        }
       }
     }
 
@@ -732,6 +815,44 @@ export function computeOutreachCandidates(
     // extraction — same SQL, same cutoff, same shape.
     const recentlyEmailedAddresses = getRecentlyEmailedAddresses(db, cooldownDays);
 
+    // ── dev-request 2026-11-22-rfb-dubletter-samme-nettsted-sammenslaaing-og-
+    // utsending, point 4: the gate sees the whole group ─────────────────────
+    // A profile is held back when ANOTHER active RFB profile on the same
+    // registrable website domain has replied, opted out / is blocklisted, or
+    // was sent to inside cooldown_days (services/rfb-domain-siblings.ts —
+    // same domain rule as GET /admin/agents/duplicate-groups; hosted
+    // platforms and free-mail domains never group). The index is built once
+    // per pass.
+    //
+    // SHADOW FIRST: enforcement sits behind RFB_OUTREACH_SIBLING_DOMAIN_HOLD_
+    // ENABLED (default OFF, read per call). Flag off ⇒ the candidate list is
+    // unchanged; sibling_domain_shadow (always returned) counts the profiles
+    // that pass every OTHER suppression and that this rule holds / would hold,
+    // with up to 20 examples (ids, name, domain, reason — never an address).
+    // It can only REMOVE candidates. If the index cannot be built the gate
+    // carries on without it and the shadow says `unavailable: true`.
+    const siblingHoldEnabled = rfbOutreachSiblingDomainHoldEnabled();
+    const siblingShadow = createSiblingDomainShadow(siblingHoldEnabled);
+    let siblingIndex: RfbSiblingDomainIndex | null = null;
+    try {
+      siblingIndex = buildRfbSiblingDomainIndex(db, {
+        cooldownDays,
+        repliedEmails: repliedEmailsForSiblings,
+        removalEmails: removalEmailsForSiblings,
+        recentlyEmailedAddresses,
+      });
+      siblingShadow.shared_domains = siblingIndex.shared_domains;
+    } catch (err) {
+      siblingShadow.unavailable = true;
+      console.error("[outreach-candidates] sibling-domain index failed (gate continues without it):", err);
+    }
+    const siblingDomainCounts: Record<SiblingHoldReason, number> = {
+      replied: 0,
+      opted_out: 0,
+      blocklisted: 0,
+      recently_sent: 0,
+    };
+
     // ── Step 3: separate candidates from suppressed ───────────────────────────
     // Internal working shape carries the dedupe tiebreak fields (views_count,
     // google_rating, google_review_count) through dedupe + ordering + capping.
@@ -763,6 +884,9 @@ export function computeOutreachCandidates(
     // recipient-policy counter (lokal#997 key; malformed addresses only since 2026-10-08)
     let personalAddressCount = 0;
     let genericProductsOnlyCount = 0;
+    // dev-request 2026-11-15-rfb-utsending-loftesetning-holdes (mode=second only)
+    let promiseGivenCount = 0;
+    const promiseGivenEmails = mode === "second" ? loadRfbPromiseGivenEmails(db) : null;
     const maxTouchSuppressedList: Array<{
       agent_id: string;
       email: string;
@@ -901,6 +1025,17 @@ export function computeOutreachCandidates(
       // dev-request 2026-10-08-outreach-sperre-generiske-produkter: every
       // product is a bare category name → the profile shows obvious errors.
       const suppressedForGenericProducts = productsAreGenericCategoryNames(row.products);
+      // dev-request 2026-11-15-rfb-utsending-loftesetning-holdes: this address
+      // got a template that promises not to write again (services/rfb-outreach-promise.ts).
+      const suppressedForPromiseGiven =
+        promiseGivenEmails !== null && promiseGivenEmails.has(row.email.trim().toLowerCase());
+
+      // Point 4 (sibling hold) — see the index construction above.
+      const siblingHit = siblingIndex
+        ? siblingIndex.lookup({ agent_id: row.agent_id, website: row.website, agent_url: row.agent_url })
+        : null;
+      const suppressedForSiblingDomain = siblingHoldEnabled && siblingHit !== null;
+      if (suppressedForSiblingDomain && siblingHit) siblingDomainCounts[siblingHit.reason]++;
 
       if (suppressedForContacted) contactedOrCooldownCount++;
       if (suppressedForReplied) repliedCount++;
@@ -915,6 +1050,7 @@ export function computeOutreachCandidates(
       if (suppressedForMaxTouch) maxTouchSuppressedCount++;
       if (suppressedForPersonalAddress) personalAddressCount++;
       if (suppressedForGenericProducts) genericProductsOnlyCount++;
+      if (suppressedForPromiseGiven) promiseGivenCount++;
 
       if (suppressedForGenericProducts || suppressedForCategoriesNotCorroborated) {
         const otherReason =
@@ -929,7 +1065,9 @@ export function computeOutreachCandidates(
           suppressedForRecentCrmSend ||
           suppressedForCrossPlatform ||
           suppressedForMaxTouch ||
-          suppressedForPersonalAddress;
+          suppressedForPromiseGiven ||
+          suppressedForPersonalAddress ||
+          suppressedForSiblingDomain;
         if (!otherReason) {
           const reasons: string[] = [];
           if (suppressedForGenericProducts) reasons.push("generic_products_only");
@@ -951,9 +1089,15 @@ export function computeOutreachCandidates(
         !suppressedForRecentCrmSend &&
         !suppressedForCrossPlatform &&
         !suppressedForMaxTouch &&
+        !suppressedForPromiseGiven &&
         !suppressedForPersonalAddress &&
         !suppressedForGenericProducts
       ) {
+        if (siblingHit) {
+          // Otherwise a candidate: this is exactly what the sibling hold changes.
+          recordSiblingDomainShadow(siblingShadow, row, siblingHit);
+          if (suppressedForSiblingDomain) continue;
+        }
         candidates.push({
           agent_id: row.agent_id,
           name: row.name,
@@ -1095,6 +1239,8 @@ export function computeOutreachCandidates(
         recent_crm_send_email_match: recentCrmSendCount,
         // dev-request 2026-08-29-outreach-max-touch-vern
         max_touch_suppressed: maxTouchSuppressedCount,
+        // dev-request 2026-11-15-rfb-utsending-loftesetning-holdes (mode=second; 0 in mode=first)
+        promise_given: promiseGivenCount,
         // steg 4 / 4e: skipped because ANOTHER platform mailed this address
         // inside the window. Overlaps with contacted_or_cooldown in mode=second
         // (where lastSentFor already reads every vertical) — the counters are
@@ -1106,6 +1252,14 @@ export function computeOutreachCandidates(
         personal_address: personalAddressCount,
         // dev-request 2026-10-08-outreach-sperre-generiske-produkter
         generic_products_only: genericProductsOnlyCount,
+        // dev-request 2026-11-22 point 4: another active RFB profile on the same
+        // website domain replied / opted out / is blocklisted / was sent to in
+        // the cooldown. Counted only while RFB_OUTREACH_SIBLING_DOMAIN_HOLD_ENABLED
+        // is on (it suppresses nothing otherwise — see sibling_domain_shadow).
+        sibling_domain_replied: siblingDomainCounts.replied,
+        sibling_domain_opted_out: siblingDomainCounts.opted_out,
+        sibling_domain_blocklisted: siblingDomainCounts.blocklisted,
+        sibling_domain_recently_sent: siblingDomainCounts.recently_sent,
       },
       // 4e proper: the count alone would still leave "hvorfor" unanswered, so
       // the suppressing platform is named per producer. Bounded at 100 so a wide
@@ -1177,6 +1331,9 @@ export function computeOutreachCandidates(
         truncated: dataQualityHeld.length > dataQualityHeldCap,
         producers: dataQualityHeld.slice(0, dataQualityHeldCap),
       },
+      // dev-request 2026-11-22 point 4: shadow report of the sibling hold,
+      // returned regardless of the flag. Appended last — existing key order unchanged.
+      sibling_domain_shadow: siblingShadow,
     };
 }
 

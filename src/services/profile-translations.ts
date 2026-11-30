@@ -63,6 +63,7 @@
 import { createHash } from "crypto";
 import type Database from "better-sqlite3";
 import { isJunkDescription, looksTruncatedMidWord } from "./description-quality";
+import { isDelistedAgentId, notQuarantinedSql } from "./agent-visibility";
 
 // ─── Types ───────────────────────────────────────────────────────────────
 
@@ -305,7 +306,11 @@ function pushIf(items: SourceItem[], spec: TranslationFieldSpec, entityId: strin
  * Enumerate every translatable (entity, field) on a platform from its OWN
  * database handle. Only rows that are publicly visible today are included —
  * a hidden/unpublished row must not gain a translation before it gains a
- * Norwegian page.
+ * Norwegian page. RFB: active producers that pass the same quarantine rule
+ * GET /agents/:id/info answers «Agent ikke funnet» on (notQuarantinedSql:
+ * not catalog_hidden, RFB vertical, not a self-registered profile awaiting
+ * review — dev-request 2026-11-16-rfb-selvregistrering-spam-profil-eierkrav)
+ * and not a delisted id.
  */
 export function collectSourceItems(
   db: Database.Database,
@@ -324,11 +329,14 @@ export function collectSourceItems(
            FROM agents a
            LEFT JOIN agent_knowledge k ON k.agent_id = a.id
           WHERE a.is_active = 1 AND a.role = 'producer'
+            AND ${notQuarantinedSql("a")}
           ORDER BY a.id`,
       )
       .all() as Array<{ id: string; name: string; description: string | null; about: string | null }>;
     for (const r of rows) {
       if (idSet && !idSet.has(String(r.id))) continue;
+      // Same "not found" answer GET /agents/:id/info gives a delisted id.
+      if (isDelistedAgentId(String(r.id))) continue;
       for (const spec of specs) {
         pushIf(items, spec, String(r.id), String(r.name || ""), (r as any)[spec.field]);
       }
@@ -1470,6 +1478,56 @@ export function sweepStaleTranslations(
   });
   tx();
   return { checked: rows.length, stale: stale.length, unpublished: act.length, ids: act.map((x) => x.row.id), missing_source: missingSource };
+}
+
+// --- Orphan drafts (no LLM, read-only) ------------------------------------
+//
+// dev-request 2026-11-24-translation-rfb-drafted-rows-not-collected: the stale
+// sweep moves a row back to draft when its Norwegian source changed OR
+// disappeared (the profile was hidden, quarantined, delisted or its text no
+// longer passes the source filter). A draft whose source is gone can never be
+// planned again - planTranslationBatch only walks collectSourceItems() - so it
+// sits in the draft queue forever and looked like a /collect bug from the
+// routine's side. That is the intended outcome (no English page for a profile
+// that has no Norwegian page), so the fix is to NAME these rows, not to hand
+// them out: /status reports them, split from the drafts /collect can still
+// return. Nothing is written.
+
+export interface OrphanDraftSummary {
+  /** Draft rows whose source item is not in the live (public) source set. */
+  source_gone: number;
+  /** Draft rows whose live source is skipped by the planner as junk. */
+  source_junk: number;
+  by_lang: Record<string, number>;
+  /** Up to 200 row ids, oldest updated_at first. */
+  ids: number[];
+}
+
+export function summarizeOrphanDrafts(
+  db: Database.Database,
+  platform: TranslationPlatform,
+  liveItems?: SourceItem[],
+): OrphanDraftSummary {
+  const items = liveItems ?? collectSourceItems(db, platform);
+  const liveText = new Map<string, string>();
+  for (const item of items) liveText.set([item.entity_type, item.entity_id, item.field].join(" | "), item.text);
+  const rows = db
+    .prepare(
+      `SELECT id, entity_type, entity_id, field, lang FROM profile_translations
+        WHERE platform = ? AND status = 'draft'
+        ORDER BY updated_at ASC, id ASC`,
+    )
+    .all(platform) as Array<{ id: number; entity_type: string; entity_id: string; field: string; lang: string }>;
+  const out: OrphanDraftSummary = { source_gone: 0, source_junk: 0, by_lang: {}, ids: [] };
+  for (const r of rows) {
+    const text = liveText.get([r.entity_type, r.entity_id, r.field].join(" | "));
+    if (text === undefined) out.source_gone++;
+    else if (isJunkSource(text)) out.source_junk++;
+    else continue;
+    out.by_lang[r.lang] = (out.by_lang[r.lang] || 0) + 1;
+    if (out.ids.length < 200) out.ids.push(r.id);
+  }
+  return out;
 }
 
 // --- Owner-authored translations ------------------------------------------

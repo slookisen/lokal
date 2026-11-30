@@ -35,7 +35,8 @@ import { getDb as getVerticalDb } from "../database/db-factory";
 import { findOrgnumberByName } from "../services/brreg-client";
 import { checkBrregNameHitAddress } from "../services/brreg-address-guard";
 import { rfbPlaceMatchEntity, pickRfbPlace, rfbPlacesTextQuery, formatPlacesMatchGuardLog, placesFieldMask, googleRatingFetchEnabled, placesAddressFetchEnabled, withoutPlacesAddressField } from "../services/places-match";
-import { isDisplayablePhone, national8, stripLeadingContactLabel, stripAddressLeadingNoise, looksLikeDateText } from "../services/contact-normalizer";
+import { isDisplayablePhone, national8, stripLeadingContactLabel, stripAddressLeadingNoise, looksLikeDateText, classifyPhoneForWrite } from "../services/contact-normalizer";
+import { validOwnerOrgNr } from "../services/debio-register-client";
 // W40 RFB spot-check write guards (Kvestad Sideri address, Aalan Gård phone).
 import { guardAutoPhoneWrite, recordOwnerRelayPhoneAudit, type PhoneWriteVerdict } from "../services/phone-source-write-guard";
 import {
@@ -44,6 +45,7 @@ import {
   isStreetAddressPreferredSource,
   canCorrectRoadOnlyAddress,
 } from "../services/street-address-parse";
+import { ADMIN_CORRECTED, adminCorrectedAddressBlocks } from "../services/admin-corrected-address";
 import { randomUUID } from "crypto";
 import {
   isJunkDescription, looksLikeCodeArtifact, hasInternalNote, looksLikeThemeSpam,
@@ -80,6 +82,8 @@ import { invalidateAgentGeocode } from "../services/agent-geocode-reset";
 import { scheduleRegistrationConfirmation } from "../services/registration-confirmation";
 // dev-request 2026-11-10-rfb-registreringer-og-eierkrav-folges-opp (S2).
 import { scheduleRegistrationPrecheck } from "../services/registration-precheck";
+import { wantsStoredTopUp, notInClause, mergeSample } from "./recently-enriched-sample";
+import { describeJudgeHttpError } from "../services/judge-error-body";
 import {
   publicFieldChoices, publicFieldChoicesForMany, withoutHiddenContact, withoutHiddenFields, publicAgentInfo,
   withoutHiddenCoordinates, hidesPrices, hidesTrust, type PublicFieldChoices,
@@ -570,6 +574,32 @@ router.post("/register", (req: Request, res: Response) => {
       return;
     }
 
+    // dev-request selvregistrering-uten-nettside (F1): the optional
+    // registration-only fields. The schema already validated orgNr (9 digits,
+    // MOD11) and capped phone / salesPlace; the phone gets the same write
+    // guard agent_knowledge.phone uses (shape, not the org.nr, not a date),
+    // checked HERE so a bad number is a 400 instead of a silently blank field.
+    const orgNr = registration.orgNr ? validOwnerOrgNr(registration.orgNr) : null;
+    const phone = registration.phone || null;
+    const salesPlace = registration.salesPlace || null;
+    if (phone && classifyPhoneForWrite(phone, orgNr).rejected) {
+      res.status(400).json({ success: false, error: "Ugyldig telefonnummer" });
+      return;
+    }
+    if (salesPlace && (looksLikeCodeArtifact(salesPlace) || hasInternalNote(salesPlace) || looksLikeThemeSpam(salesPlace))) {
+      res.status(400).json({ success: false, error: "salesPlace rejected" });
+      return;
+    }
+    // The registration pre-check reads a registrant's org.nr from the
+    // `org_nr:<9 digits>` tag and treats it as self-reported (see
+    // services/registration-precheck.ts orgNrTagOfRow / orgNrIsSelfReported).
+    // Deliberately NOT written to agents.org_nr: that column is the audited
+    // admin/Brreg path. Any org_nr: tag the body carried is replaced by the
+    // validated one, so the profile has exactly one.
+    const tags = orgNr
+      ? [...registration.tags.filter((t) => !/^org_nr:/i.test(String(t))), `org_nr:${orgNr}`]
+      : registration.tags;
+
     // Blocklist gate — quietly reject without leaking why.
     const blocked = isBlocked({
       name: registration.name,
@@ -590,7 +620,22 @@ router.post("/register", (req: Request, res: Response) => {
     // caller cannot spoof this) and starts quarantined (`isVetted: false`,
     // i.e. is_vetted=0) until a human approves it via
     // POST /admin/self-registered-review-approve (routes/admin-agents.ts).
-    const agent = marketplaceRegistry.register({ ...registration, origin: "self_registered", isVetted: false });
+    const agent = marketplaceRegistry.register({ ...registration, tags, origin: "self_registered", isVetted: false });
+
+    // F1: phone and «Hvor selger du?» go to the existing agent_knowledge
+    // columns (phone, delivery_options). Best effort — the agent row exists
+    // already, so a failure here is logged, never turned into a 500 that
+    // would make the registrant retry and create a duplicate.
+    if (phone || salesPlace) {
+      try {
+        knowledgeService.upsertKnowledge(agent.id, {
+          ...(phone ? { phone } : {}),
+          ...(salesPlace ? { deliveryOptions: [salesPlace] } : {}),
+        });
+      } catch (err) {
+        console.error(`[register] knowledge write failed for ${agent.id}:`, err);
+      }
+    }
 
     interactionLogger.log("register", {
       agentId: agent.id,
@@ -2758,6 +2803,19 @@ router.put("/agents/:id/knowledge", async (req: Request, res: Response) => {
       logOrganicStripped("PUT /agents/:id/knowledge", agentId, og.stripped);
     }
   }
+  // dev-request 2026-11-08-rfb-adresse-skriveveier-respekterer-admin-retting:
+  // ADMIN lane only (the owner lanes always pass). An address a person
+  // corrected with POST /admin/agents/content-correction is not replaced by a
+  // different value; it is dropped from the body, the rest is written as
+  // before, and the response carries address_rejected_reason. `dataSource:
+  // "owner"` on the shared admin key is not the owner (same rule as below).
+  let addressRejectedReason: string | undefined;
+  if (isAdmin && body.address !== undefined && body.address !== null && adminCorrectedAddressBlocks(getDb(), agentId, body.address)) {
+    addressRejectedReason = ADMIN_CORRECTED;
+    console.log(`[knowledge PUT] admin address write REFUSED for agent ${agentId} — ${ADMIN_CORRECTED}; not written`);
+    const { address: _droppedAddress, ...restBody } = body;
+    body = restBody;
+  }
   let phoneWrite: PhoneWriteVerdict | undefined;
   let phoneBefore: string | null = null;
   if (isAdmin && typeof body.phone === "string") {
@@ -2788,6 +2846,7 @@ router.put("/agents/:id/knowledge", async (req: Request, res: Response) => {
           error: "phone_not_substantiated",
           phone_write: phoneWrite,
           phone_rejected_reason: phoneWrite.outcome,
+          ...(addressRejectedReason ? { address_rejected_reason: addressRejectedReason } : {}),
         });
         return;
       }
@@ -2844,6 +2903,8 @@ router.put("/agents/:id/knowledge", async (req: Request, res: Response) => {
       // W40 write guards: present only on an admin call that carried `phone`.
       ...(phoneWrite ? { phone_write: phoneWrite } : {}),
       ...(phoneWrite && !phoneWrite.allowed ? { phone_rejected_reason: phoneWrite.outcome } : {}),
+      // Present only when an admin-corrected address was left alone ("admin_corrected").
+      ...(addressRejectedReason ? { address_rejected_reason: addressRejectedReason } : {}),
     });
   } catch (err: any) {
     res.status(400).json({ success: false, error: err.message });
@@ -4113,8 +4174,16 @@ router.post("/admin/google-rating-batch", async (req: Request, res: Response) =>
                   isCurated: curatedAddr,
                 })
               ) {
-                writeAddr = true;
-                addressCorrected = true;
+                // dev-request 2026-11-08-rfb-adresse-skriveveier-respekterer-
+                // admin-retting: never over an address a person corrected
+                // with content-correction (the empty-column fill above is
+                // unchanged — an empty column is never admin-corrected).
+                if (adminCorrectedAddressBlocks(db, agentId, gAddrRaw)) {
+                  addressSkippedReason = ADMIN_CORRECTED;
+                } else {
+                  writeAddr = true;
+                  addressCorrected = true;
+                }
               }
             }
 
@@ -4573,8 +4642,29 @@ router.delete("/agents/:id", (req: Request, res: Response) => {
         // A shared platform host (facebook.com, a shop or booking platform)
         // is never blocklisted either, from either source: one producer's
         // removal must not block every other page on that host.
+        //
+        // Survivor-website guard (dev-request 2026-11-22-rfb-dubletter-samme-
+        // nettsted-sammenslaaing-og-utsending, point 6 — the email/name guards
+        // above, one identifier over): deleting one of several profiles on the
+        // SAME website must not blocklist that domain while another ACTIVE
+        // profile still uses it, or the surviving producer is suppressed by its
+        // own site. The deleted row is already gone from `agents` (deleteAll()
+        // above), so every remaining is_active=1 row is a different agent. Its
+        // domain comes from agents.url or agent_knowledge.website, normalized
+        // with the same normalizeDomain() blocklistAdd() writes website_domain
+        // rows with. Only the website identifier is skipped; agent_id/name/
+        // email are handled exactly as before.
+        const activeDomains = new Set<string>();
+        for (const row of db.prepare(
+          "SELECT a.url AS url, k.website AS website FROM agents a LEFT JOIN agent_knowledge k ON k.agent_id = a.id WHERE a.is_active = 1"
+        ).all() as Array<{ url: string | null; website: string | null }>) {
+          for (const site of [row.url, row.website]) {
+            const d = site ? blocklistNormalizeDomain(site) : null;
+            if (d) activeDomains.add(d);
+          }
+        }
         const usableDomain = (d: string | null | undefined): boolean =>
-          !!d && !BLOCKLIST_PROTECTED_DOMAINS.has(d) && !isHostedPlatformHost(d);
+          !!d && !BLOCKLIST_PROTECTED_DOMAINS.has(d) && !isHostedPlatformHost(d) && !activeDomains.has(d);
         const registryUrl: string | undefined = fromRegistry?.url || undefined;
         const knowledgeDomain = blocklistNormalizeDomain(knowledgeWebsite);
         const knowledgeUsable = usableDomain(knowledgeDomain);
@@ -6037,6 +6127,18 @@ router.get("/admin/agents/dump", (req: Request, res: Response) => {
 //                        Dev-request 2026-10-06-kvalitetsmaling-stikkprove-og-wcr
 //                        slice 2: W41/W42 spot-checks sampled enriched-but-empty
 //                        rows and got checked=0.
+//   ?include_stored=1  — top up the sample from content already stored when
+//                        the window yields fewer than `limit` rows (dev-request
+//                        slice c, 2026-11-20: a write pause empties the window
+//                        and blinds the spot-check that should judge it).
+//                        Window rows come first, exactly as without the param;
+//                        the remainder is random agents enriched at ANY time
+//                        (last_enriched_at NOT NULL), is_active = 1, and ALWAYS
+//                        with a checkable field (the with_fields rule), no
+//                        duplicates. Only with this param: each agent carries
+//                        `sample_source: "recent" | "stored"` and the response
+//                        carries `sample_source_counts: { recent, stored }`.
+//                        Off by default (response unchanged).
 //
 // Random-sampled (ORDER BY RANDOM()) rather than deterministic — the
 // point is a spot-check, not the same agents every run.
@@ -6070,9 +6172,9 @@ router.get("/admin/agents/recently-enriched", (req: Request, res: Response) => {
     limit = Math.min(50, Math.max(1, limit));
 
     const withFields = req.query.with_fields === "1";
-    const fieldsClause = withFields
-      ? `AND (COALESCE(TRIM(k.phone), '') <> '' OR COALESCE(TRIM(k.address), '') <> '' OR COALESCE(TRIM(k.about), '') <> '')`
-      : "";
+    const checkableFieldsSql = `AND (COALESCE(TRIM(k.phone), '') <> '' OR COALESCE(TRIM(k.address), '') <> '' OR COALESCE(TRIM(k.about), '') <> '')`;
+    const fieldsClause = withFields ? checkableFieldsSql : "";
+    const includeStored = wantsStoredTopUp(req.query.include_stored);
 
     const rows = db.prepare(`
       SELECT a.id as id, a.name as name, a.url as website,
@@ -6085,7 +6187,7 @@ router.get("/admin/agents/recently-enriched", (req: Request, res: Response) => {
       LIMIT ?
     `).all(since, limit) as any[];
 
-    const agents = rows.map((r) => {
+    const toAgent = (r: any) => {
       let fieldProvenance: Record<string, unknown> = {};
       if (r.field_provenance) {
         try {
@@ -6111,9 +6213,42 @@ router.get("/admin/agents/recently-enriched", (req: Request, res: Response) => {
         last_enriched_at: r.last_enriched_at,
         field_provenance: fieldProvenance,
       };
-    });
+    };
 
-    res.json({ success: true, count: agents.length, agents });
+    const agents = rows.map(toAgent);
+
+    if (!includeStored) {
+      res.json({ success: true, count: agents.length, agents });
+      return;
+    }
+
+    // include_stored=1: top up from stored content. Same filters as the window
+    // query except the `since` bound — and the checkable-fields rule is always
+    // on, since a stored row with nothing to check would only re-create the
+    // checked=0 this top-up exists to remove.
+    let storedAgents: ReturnType<typeof toAgent>[] = [];
+    const remaining = limit - agents.length;
+    if (remaining > 0) {
+      const exclude = notInClause("a.id", agents.map((a) => String(a.id)));
+      const storedRows = db.prepare(`
+        SELECT a.id as id, a.name as name, a.url as website,
+               a.city as location_city,
+               k.last_enriched_at as last_enriched_at, k.field_provenance as field_provenance
+        FROM agents a
+        JOIN agent_knowledge k ON k.agent_id = a.id
+        WHERE k.last_enriched_at IS NOT NULL AND a.is_active = 1 ${checkableFieldsSql} ${exclude.sql}
+        ORDER BY RANDOM()
+        LIMIT ?
+      `).all(...exclude.params, remaining) as any[];
+      storedAgents = storedRows.map(toAgent);
+    }
+    const merged = mergeSample(agents, storedAgents, limit);
+    res.json({
+      success: true,
+      count: merged.rows.length,
+      agents: merged.rows,
+      sample_source_counts: merged.counts,
+    });
   } catch (err: any) {
     res.status(500).json({ error: "recently-enriched fetch failed", detail: err?.message ?? String(err) });
   }
@@ -7990,7 +8125,7 @@ Ved minste tvil, svar ${RFB_CONTACT_JUDGE_REJECT_TOKEN}.`;
   }
 
   if (!response.ok) {
-    return { approved: false, reason: `dommer-API svarte status ${response.status} — avvist fail-closed` };
+    return { approved: false, reason: `dommer-API svarte status ${await describeJudgeHttpError("judgeRfbContactCandidate", response)} — avvist fail-closed` };
   }
 
   let result: any;
@@ -8598,7 +8733,7 @@ router.post("/admin/homepage-provenance-batch", async (req: Request, res: Respon
     // was replaced by a newly extracted guarded value under low_quality mode
     // (see processAgent's write transaction below); absent/false for every
     // other outcome, including the pre-existing fill-if-empty path.
-    | { agentId: string; status: "enriched"; fieldsFound: string[]; provenanceWritten: boolean; emailReplaced?: boolean; addressCorrected?: boolean }
+    | { agentId: string; status: "enriched"; fieldsFound: string[]; provenanceWritten: boolean; emailReplaced?: boolean; addressCorrected?: boolean; addressAdminCorrected?: boolean }
     | { agentId: string; status: "no_data" }
     | { agentId: string; status: "ownership_unverified" }
     | { agentId: string; status: "fetch_error"; error: string }
@@ -8924,6 +9059,7 @@ router.post("/admin/homepage-provenance-batch", async (req: Request, res: Respon
     let curatedFieldsCache: ReturnType<typeof knowledgeService.getCuratedFields> | null = null;
     let emailReplaced = false;
     let addressCorrected = false;
+    let addressAdminCorrected = false;
 
     // dev-request 2026-09-01-rfb-pending-verify-unpark-lever (Daniel Alternativ B,
     // write-site (g)): mirrors write-site (f)'s already-fixed provenanceChanged
@@ -8975,11 +9111,18 @@ router.post("/admin/homepage-provenance-batch", async (req: Request, res: Respon
             isCurated: !!curatedFieldsCache["address"],
           })
         ) {
-          sets.push("address = ?");
-          params.push(extractedAddress);
-          columnWritten = true;
-          addressCorrected = true;
-          invalidateAgentGeocode(db, agentId);
+          // dev-request 2026-11-08-rfb-adresse-skriveveier-respekterer-admin-
+          // retting: never over an address a person corrected with
+          // content-correction (provenance is still merged as before).
+          if (adminCorrectedAddressBlocks(db, agentId, extractedAddress)) {
+            addressAdminCorrected = true;
+          } else {
+            sets.push("address = ?");
+            params.push(extractedAddress);
+            columnWritten = true;
+            addressCorrected = true;
+            invalidateAgentGeocode(db, agentId);
+          }
         }
       }
       // orch-pr-<N> (2026-07-05): mirrors the phone/address backfill above.
@@ -9064,6 +9207,8 @@ router.post("/admin/homepage-provenance-batch", async (req: Request, res: Respon
       ...(emailReplaced ? { emailReplaced: true } : {}),
       // W40 write guards: a road-designation-only address was corrected.
       ...(addressCorrected ? { addressCorrected: true } : {}),
+      // Admin-corrected address left alone (see processAgent's write block).
+      ...(addressAdminCorrected ? { addressAdminCorrected: true } : {}),
     };
   }
 
@@ -9134,6 +9279,12 @@ router.post("/admin/homepage-provenance-batch", async (req: Request, res: Respon
     .filter((o): o is Extract<AgentOutcome, { status: "enriched" }> => o.status === "enriched" && !!(o as any).addressCorrected)
     .map((o) => o.agentId);
 
+  // dev-request 2026-11-08-rfb-adresse-skriveveier-respekterer-admin-retting:
+  // agents whose admin-corrected address was left alone this run.
+  const addressAdminCorrectedIds = outcomes
+    .filter((o): o is Extract<AgentOutcome, { status: "enriched" }> => o.status === "enriched" && !!o.addressAdminCorrected)
+    .map((o) => o.agentId);
+
   const byField: Record<string, number> = {};
   for (const o of outcomes) {
     if (o.status === "enriched") {
@@ -9157,6 +9308,8 @@ router.post("/admin/homepage-provenance-batch", async (req: Request, res: Respon
       email_replaced: emailReplaced,
       address_corrected: addressCorrectedIds.length,
       address_corrected_ids: addressCorrectedIds,
+      // Additive: present only when an admin-corrected address was left alone.
+      ...(addressAdminCorrectedIds.length ? { address_skipped_admin_corrected_ids: addressAdminCorrectedIds, address_skipped_reason: ADMIN_CORRECTED } : {}),
       by_field: byField,
       errors,
       // Agents that crossed the 3-failure parking threshold during this run

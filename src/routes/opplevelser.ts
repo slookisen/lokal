@@ -14,6 +14,7 @@
 import { isPlausibleNorwayCoord } from "../services/geo-distance";
 import { capFreeText } from "../utils/free-text";
 import { hasContactRetentionMarkers } from "../services/privacy-retention";
+import { loadCrmRepliedEmailVerticals } from "../services/crm-replied-emails";
 // The gårdssalg product-name extractor (moved to its own service, behaviour
 // unchanged — see the re-export next to gardssalgProductSourceText below).
 import {
@@ -840,7 +841,20 @@ import {
   deriveOrgLinkedEmailCandidates,
   CATALOG_HIDDEN_REASON_TEST_FIXTURE,
 } from "../services/gardssalg-claim";
+import { revokeGardssalgOwnerAccessOnOwnershipChange } from "../services/gardssalg-owner-session-sliding";
 import { isSubjectAllowedForOwnerFeatures } from "../owner-features/allowlist";
+// dev-request 2026-11-01-opplevagent-drikkeprodusent-selvregistrering,
+// skive 3 — the self-registration review queue below.
+import {
+  isGardssalgSelfRegisterEnabled,
+  listSelfRegisterReviewQueue,
+  SELF_REGISTER_QUEUE_STALE_BUSINESS_DAYS,
+  approveSelfRegistration,
+  rejectSelfRegistration,
+  finishSelfRegisterApproval,
+  finishSelfRegisterRejection,
+  SELF_REGISTER_REVIEW_NOTE_MAX,
+} from "../services/gardssalg-self-register";
 import {
   emailService,
   // dev-request 2026-08-09-outreach-send-uten-crm-spor: the pilot-send route
@@ -854,9 +868,16 @@ import {
   GardssalgOutreachRenderCtx,
   gardssalgOutreachMonthPhrase,
   GARDSSALG_OUTREACH_REPLY_TO,
+  isGardssalgOutreachTemplate,
+  GARDSSALG_OUTREACH_FOLLOWUP_TEMPLATES,
+  GardssalgOutreachSeedModel,
 } from "../services/email-service";
+import { resolveOutreachSeedRecipients, sendOutreachSeedCopies, type OutreachSeedCopyResult } from "../services/outreach-seed-copies";
 import { crmService } from "../services/crm-service";
-import { CRM_SENDER_ADDRESS } from "../services/crm-platform-identity";
+import { replyOwnText } from "../services/cs-inbound";
+import { renderGardssalgClaimMagicLink } from "../services/email-service";
+import { archiveGardssalgClaimMail, isGardssalgClaimWelcomeEmailEnabled, GARDSSALG_CLAIM_CRM_LINK_PLACEHOLDER } from "../services/gardssalg-claim-crm-archive";
+import { crmSenderAddress } from "../services/crm-platform-identity";
 // Used by isGardssalgEpostSynthesisPatternMatch() below (AC6 epost-synthesis
 // audit) — re-added after the post@<domain> claim-derivation tier that used
 // to import this (dev-request 2026-08-06-aldri-gjett-epostadresse slice 1)
@@ -932,6 +953,14 @@ import { cityToFylke } from "../services/norway-fylke";
 import { GARDSSALG_NACE_PRODUCER_TYPE } from "../services/gardssalg-nace-producer-type";
 import { resolveFylke2024 } from "../services/fylke-2024-migration";
 import { fillFylkeFromKommune, runGardssalgFylkeFromKommune } from "../services/gardssalg-fylke-from-kommune";
+// O1-2 (dev-request 2026-11-12-opplevagent-o1-trygg-aa-aapne): honest receipt
+// + calendar file only for a confirmed visit, behind GARDSSALG_HONEST_RECEIPT_ENABLED.
+import {
+  honestReceiptEnabled,
+  receiptFormMessage,
+  confirmedIcsForBooking,
+} from "../services/gardssalg-honest-receipt";
+import { checkGardssalgBookingGuard, duplicateMessage, capReachedMessage } from "../services/gardssalg-booking-caps";
 import {
   createBooking,
   getBookingByRef,
@@ -947,6 +976,10 @@ import {
   sendProducerNotification,
   // booking-flyt-v1 slice 2: pre-visit reminder + auto-expiry engine
   processBookingFollowups,
+  // O1-1: read-only dry-run of the same engine
+  countBookingFollowupsDue,
+  // O4-5: read-only dry-run of the guest reminder the day before a visit
+  countGuestRemindersDue,
   // slice 1 ("myk åpningstidsvalidering"): the slot-bounds/opening-hours
   // check must judge the SAME canonical UTC instant createBooking() ends up
   // storing — a naked datetime-local slot_at is Oslo wall time, not server-
@@ -969,6 +1002,8 @@ import {
   gardssalgBookingPausedByOwner,
   GARDSSALG_NOT_TAKING_REQUESTS_TEXT,
 } from "../services/gardssalg-booking-gate";
+// O1-1 (R11): the producer-notification status echoed on POST /book.
+import { producerNotifyAddressStatus } from "../services/gardssalg-booking-followup";
 // dev-request 2026-09-16-opplevagent-en-setning-booking-via-ai: name →
 // provider resolution + requested-weekday guard + the shared honest-outcome
 // payloads, applied to POST /book BEFORE the unchanged BookingInputSchema →
@@ -986,6 +1021,7 @@ import {
   unknownWeekdayPayload,
   weekdayMismatchPayload,
 } from "../services/gardssalg-booking-resolve";
+import { guestTokenMatches, GUEST_TOKEN_PARAM } from "../services/gardssalg-attendance-guard";
 // dev-request 2026-07-25-reisesok…, Fase 2 — corridor discovery API.
 import { buildReiseApiRouter } from "./reise-api";
 import { getDb as getExperiencesDbHandle } from "../database/db-factory";
@@ -10686,14 +10722,14 @@ router.post("/admin/booking-test-send", requireAdmin, async (req: Request, res: 
 
   let booking;
   try {
-    booking = createBooking(parsed.data, source, { isTest: true });
+    booking = createBooking(parsed.data, source, { isTest: true, guestLang: body.lang });
   } catch (e: any) {
     return res.status(500).json({ success: false, error: "create_failed", message: e?.message ?? String(e) });
   }
 
   // AWAITED here (unlike the fire-and-forget public path) so the operator gets
   // the actual send outcome back in the response — that IS the test result.
-  const sends: Array<{ kind: string; ok: boolean; error?: string }> = [];
+  const sends: Array<{ kind: string; ok: boolean; error?: string; outcome?: string }> = [];
   try {
     await sendBookingConfirmation(booking);
     sends.push({ kind: "guest_confirmation", ok: true });
@@ -10701,8 +10737,9 @@ router.post("/admin/booking-test-send", requireAdmin, async (req: Request, res: 
     sends.push({ kind: "guest_confirmation", ok: false, error: e?.message ?? String(e) });
   }
   try {
-    await sendProducerNotification(booking, provider?.epost ?? null, provider?.opening_hours_text ?? null);
-    sends.push({ kind: "producer_notification", ok: true });
+    // O1-1: sendProducerNotification never throws — its outcome IS the result.
+    const outcome = await sendProducerNotification(booking, provider?.epost ?? null, provider?.opening_hours_text ?? null);
+    sends.push({ kind: "producer_notification", ok: outcome === "sent", outcome });
   } catch (e: any) {
     sends.push({ kind: "producer_notification", ok: false, error: e?.message ?? String(e) });
   }
@@ -10966,6 +11003,18 @@ router.post("/admin/gardssalg-claim-grant", requireAdmin, (req: Request, res: Re
     })
     .then((r) => {
       if (!r.success) console.error(`[gardssalg-claim-grant] send failed for ${providerId}: ${r.error}`);
+      // O3-4: with the welcome flag on, the sent claim link is filed in the
+      // producer's CRM thread with a placeholder instead of the link.
+      if (isGardssalgClaimWelcomeEmailEnabled()) {
+        archiveGardssalgClaimMail({
+          kind: "magic_link",
+          providerId,
+          claimId: result.claim.claimId,
+          to: result.claim.email,
+          rendered: renderGardssalgClaimMagicLink(provider.navn || "din profil", GARDSSALG_CLAIM_CRM_LINK_PLACEHOLDER),
+          sendResult: r,
+        });
+      }
     })
     .catch((e) => console.error("[gardssalg-claim-grant] send error:", e));
 
@@ -11093,6 +11142,7 @@ router.post("/admin/gardssalg-claim-revoke", requireAdmin, (req: Request, res: R
   const batchId = `claim-revoke-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "")}`;
   const revoked: Array<{ claim_id: string; email_masked: string; email_source: string }> = [];
   let claimedAtReset = false;
+  let revokedLinks = 0;
 
   const txn = expDb.transaction(() => {
     for (const claim of activeClaims) {
@@ -11116,6 +11166,10 @@ router.post("/admin/gardssalg-claim-revoke", requireAdmin, (req: Request, res: R
 
       revoked.push({ claim_id: claim.id, email_masked: maskEmail(claim.email), email_source: claim.email_source });
     }
+
+    // O3-3 AK2 (flag on; flag off: 0, as before): the owner is removed, so
+    // every still-open login link of the provider is revoked too.
+    revokedLinks = revokeGardssalgOwnerAccessOnOwnershipChange(expDb, providerId, { changedBy: "admin" });
 
     // A revoked claim resets the owner mark (dev-request 2026-10-22-opplevagent-
     // mine-valg-gardssalg, G1 pt 8): once NO active claim is left on the
@@ -11149,8 +11203,141 @@ router.post("/admin/gardssalg-claim-revoke", requireAdmin, (req: Request, res: R
   });
   txn();
 
-  res.json({ success: true, dry_run: false, provider_id: providerId, revoked, claimed_at_reset: claimedAtReset });
+  res.json({
+    success: true, dry_run: false, provider_id: providerId, revoked, claimed_at_reset: claimedAtReset,
+    ...(revokedLinks > 0 ? { revoked_login_links: revokedLinks } : {}),
+  });
 });
+
+// ─── Gårdssalg self-registration review queue (admin) ───────────────────────
+//
+// dev-request 2026-11-01-opplevagent-drikkeprodusent-selvregistrering,
+// skive 3 (Spec F). Shaped like RFB's /admin/agents/claim-review-queue +
+// -approve / -reject (routes/admin-agents.ts): X-Admin-Key, GET lists
+// oldest first with `count` (all open) + `entries`, the POSTs take one id.
+//
+//   GET  /admin/gardssalg-self-registered-review-queue
+//        → { count, entries } (services/gardssalg-self-register.ts,
+//          listSelfRegisterReviewQueue: name, org.nr, Brreg outcome, the
+//          duplicate signals, submitter + e-mail, the assessment, timestamps
+//          and the e-mail link state — confirmed / pending / expired /
+//          not_sent — so a failed or expired link shows).
+//        dev-request 2026-11-12-opplevagent-o6-tilfang-og-selvregistrering,
+//        slice O6-2 (age alarm, read-only): each entry also carries
+//        `age_hours` (whole hours since created_at), `age_business_days`
+//        (Mon–Fri after the created_at UTC date up to today, holidays not
+//        subtracted — the CS routine's `virkedager`) and `stale`
+//        (age_business_days > 2); the top level adds `stale_count` (stale
+//        rows among `entries`) and `stale_threshold_business_days` (2). The
+//        daily customer-service report raises a finding for a stale row.
+//   POST /admin/gardssalg-self-registered-review-queue-approve { providerId }
+//   POST /admin/gardssalg-self-registered-review-queue-reject  { providerId, note? }
+//        404 provider_not_found · 409 not_pending_review / already_approved /
+//        already_rejected / registration_not_found · 400 bad body.
+//        The decision is stored first; the mail after it (loginLinkSent /
+//        mailSent false on a failed send) never turns into a 500 to retry
+//        into a 409 — the RFB approve's rule.
+//
+// GARDSSALG_SELF_REGISTER_ENABLED off: the gate calls next("route"), so the
+// three paths fall through exactly as they did before they existed (404).
+function gardssalgSelfRegisterAdminGate(_req: Request, _res: Response, next: NextFunction): void {
+  if (isGardssalgSelfRegisterEnabled()) return next();
+  next("route");
+}
+
+router.get("/admin/gardssalg-self-registered-review-queue", gardssalgSelfRegisterAdminGate, requireAdmin, (_req: Request, res: Response) => {
+  try {
+    const { total, entries } = listSelfRegisterReviewQueue();
+    const stale_count = entries.filter((e) => e.stale).length;
+    res.json({ count: total, entries, stale_count, stale_threshold_business_days: SELF_REGISTER_QUEUE_STALE_BUSINESS_DAYS });
+  } catch (err) {
+    console.error("[opplevelser] gardssalg-self-registered-review-queue failed", err);
+    res.status(500).json({ error: "Internal error" });
+  }
+});
+
+function selfRegisterReviewStatus(error: string): number {
+  return error === "provider_not_found" ? 404 : 409;
+}
+
+router.post(
+  "/admin/gardssalg-self-registered-review-queue-approve",
+  gardssalgSelfRegisterAdminGate,
+  requireAdmin,
+  async (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as { providerId?: unknown };
+    const providerId = typeof body.providerId === "string" ? body.providerId.trim() : "";
+    if (!providerId || providerId.length > 200) {
+      res.status(400).json({ error: "Requires { providerId }" });
+      return;
+    }
+    let r: ReturnType<typeof approveSelfRegistration>;
+    try {
+      r = approveSelfRegistration(providerId);
+    } catch (err) {
+      console.error("[opplevelser] gardssalg-self-registered approve failed (rolled back)", err);
+      res.status(500).json({ error: "Internal error" });
+      return;
+    }
+    if (!r.ok) {
+      res.status(selfRegisterReviewStatus(r.error)).json({ error: r.error });
+      return;
+    }
+    const after = await finishSelfRegisterApproval(r.approved);
+    res.json({
+      success: true,
+      providerId,
+      registrationId: r.approved.registrationId,
+      status: "approved",
+      catalogHidden: false,
+      epostSet: r.approved.epostSet,
+      ownerClaimPromoted: r.approved.ownerClaimPromoted,
+      loginLinkSent: after.loginLinkSent,
+      sentTo: maskEmail(r.approved.email),
+      crmRecorded: after.crmRecorded,
+      indexNowPinged: after.indexNowPinged,
+    });
+  },
+);
+
+router.post(
+  "/admin/gardssalg-self-registered-review-queue-reject",
+  gardssalgSelfRegisterAdminGate,
+  requireAdmin,
+  async (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as { providerId?: unknown; note?: unknown };
+    const providerId = typeof body.providerId === "string" ? body.providerId.trim() : "";
+    const noteOk = body.note === undefined || (typeof body.note === "string" && body.note.length <= SELF_REGISTER_REVIEW_NOTE_MAX);
+    if (!providerId || providerId.length > 200 || !noteOk) {
+      res.status(400).json({ error: `Requires { providerId, note? } (note at most ${SELF_REGISTER_REVIEW_NOTE_MAX} characters)` });
+      return;
+    }
+    let r: ReturnType<typeof rejectSelfRegistration>;
+    try {
+      r = rejectSelfRegistration(providerId, body.note as string | undefined);
+    } catch (err) {
+      console.error("[opplevelser] gardssalg-self-registered reject failed (rolled back)", err);
+      res.status(500).json({ error: "Internal error" });
+      return;
+    }
+    if (!r.ok) {
+      res.status(selfRegisterReviewStatus(r.error)).json({ error: r.error });
+      return;
+    }
+    const after = await finishSelfRegisterRejection(r.rejected);
+    res.json({
+      success: true,
+      providerId,
+      registrationId: r.rejected.registrationId,
+      status: "rejected",
+      revokedSessions: r.rejected.revokedSessions,
+      clearedOwnerLocks: r.rejected.clearedOwnerLocks,
+      mailSent: after.mailSent,
+      sentTo: maskEmail(r.rejected.email),
+      crmRecorded: after.crmRecorded,
+    });
+  },
+);
 
 // ─── GET /api/opplevelser/admin/gardssalg-content-audit (admin, read-only) ──
 //
@@ -12945,6 +13132,12 @@ router.post("/admin/gardssalg-set-content-field", requireAdmin, (req: Request, r
       res.status(400).json({ error: "value_required" });
       return;
     }
+    if (result.reason === "owner_request_invalid") {
+      // Unreachable over HTTP: this route never passes an owner context (the
+      // owner's own CS change request is in-process only, cs-owner-request.ts).
+      res.status(409).json({ error: "owner_locked" });
+      return;
+    }
     // defect_type is surfaced so the caller can act on it (regenerate a
     // longer about_text vs. strip UI chrome are different fixes) rather than
     // guessing why a value was refused.
@@ -14568,7 +14761,7 @@ Ved minste tvil, svar ${GARDSSALG_PRODUCER_TYPE_UKLASSIFISERT}. Finn ALDRI på e
   }
 
   if (!response.ok) {
-    return { type: null, raw: `klassifiserer-API svarte status ${response.status} — avvist fail-closed` };
+    return { type: null, raw: `klassifiserer-API svarte status ${await describeJudgeHttpError("judgeGardssalgProducerType", response)} — avvist fail-closed` };
   }
 
   let result: any;
@@ -16585,7 +16778,9 @@ router.post("/admin/gardssalg-mojibake-backfill", requireAdmin, async (req: Requ
 
 import { getDb as getRfbDb } from "../database/init";
 import { storedClientClass } from "../services/traffic-classifier";
+import { restSourceClient } from "../middleware/ai-profile-links";
 import { getDb as getExpDb } from "../database/db-factory";
+import { GARDSSALG_FUNNEL_OUTCOMES, GARDSSALG_FUNNEL_RETENTION_DAYS, getGardssalgBookingFunnel } from "../services/gardssalg-mcp-funnel";
 import { buildCrossPlatformIdentity, type CrossPlatformMatch } from "../services/cross-platform-match";
 import { getRfbSendIndexForOpplevagent } from "../services/outreach-suppression-signals";
 import { recordRun } from "../services/run-ledger";
@@ -17810,6 +18005,12 @@ router.post("/admin/gardssalg/test-provider", requireAdmin, (req: Request, res: 
     res.status(500).json({ error: "Kunne ikke opprette testprodusent", details: String(err) });
   }
 });
+
+// F1-5 (dev-request 2026-11-12-f1-felles-for-ai-kanalene): GET (dry-run) /
+// POST (apply only when explicit) /admin/gardssalg/test-provider/reviewer-state
+// — see routes/opplevelser-test-producer-reviewer.ts. Before "/:id".
+import testProducerReviewerRouter from "./opplevelser-test-producer-reviewer";
+router.use(testProducerReviewerRouter);
 
 // ─── POST /api/opplevelser/admin/rfb-knowledge-enrich ────────────────────────
 //
@@ -19787,6 +19988,11 @@ export type GardssalgOutreachEligibility =
       // reason "hard_bounced" only: the email_bounces row that suppressed it.
       bounce_type?: string;
       bounced_at?: string;
+      // reason "blocklisted" only: which blocklist key matched (dev-request
+      // 2026-11-20-opplevagent-utsending-hele-sperrelista-og-rfb-svar).
+      blocklist_matched_on?: GardssalgBlocklistMatchedOn;
+      // reason "replied_cross_platform" only: the verticals the reply was filed under.
+      reply_verticals?: string[];
     }
   | {
       provider_id: string;
@@ -19795,6 +20001,10 @@ export type GardssalgOutreachEligibility =
       navn: string | null;
       slug: string | null;
       epost: string; // trimmed, non-empty — guaranteed present when eligible:true
+      // dev-request 2026-11-15-opplevagent-fem-henvendelser (A1): real sent-log rows + 1,
+      // and the template GARDSSALG_OUTREACH_TEMPLATE_BY_ROUND names for that round.
+      touch_round: number;
+      template: GardssalgOutreachTemplate;
       // Grep 7 (dev-request 2026-08-19-kursjustering-drikkefunnel-llm-og-supply,
       // Daniel 2026-08-20): the cross-platform 60-day cooldown no longer BLOCKS —
       // a recent RFB send to the same address is reported here instead, so
@@ -19903,13 +20113,240 @@ export function gardssalgProducerHasCrmReply(rfbDb: ReturnType<typeof getRfbDb>,
   return retained !== undefined;
 }
 
-/** Max cold touches per producer in this lane: the first + one follow-up. */
-export const GARDSSALG_OUTREACH_MAX_TOUCHES = 2;
+// ─── Full suppression (dev-request 2026-11-20-opplevagent-utsending-hele-
+// sperrelista-og-rfb-svar) ─────────────────────────────────────────────────
+//
+// Two extra holds on Opplevagent cold outreach, both able only to hold MORE
+// back, never to let anyone in:
+//   1. blocklist_extended: the whole blocklist, not only the e-mail key —
+//      isBlocked() also with the provider's website, org.nr. and name (as the
+//      other isBlocked() calls in this file do).
+//   2. replied_cross_platform: the recipient address has an inbound CRM
+//      message on ANY vertical, linked to the provider or not (e.g. «fjern» in
+//      an RFB thread). The provider_id-scoped reply guard above stays as is.
+// Behind GARDSSALG_OUTREACH_FULL_SUPPRESSION_ENABLED (default OFF, read at call
+// time). Regardless of the flag a read-only shadow report counts the currently
+// eligible producers that would fall out, so Daniel sees the numbers first.
+export function gardssalgOutreachFullSuppressionEnabled(): boolean {
+  const v = String(process.env.GARDSSALG_OUTREACH_FULL_SUPPRESSION_ENABLED ?? "").trim().toLowerCase();
+  return v === "true" || v === "1" || v === "on";
+}
+
+/** Which blocklist key matched, in report vocabulary («name» = name_normalized). */
+export type GardssalgBlocklistMatchedOn = "email" | "website_domain" | "org_nr" | "name" | "agent_id" | "email_domain";
+
+function gardssalgBlocklistMatchedOn(t: string | undefined): GardssalgBlocklistMatchedOn {
+  return t === "name_normalized" ? "name" : ((t ?? "email") as GardssalgBlocklistMatchedOn);
+}
+
+export const GARDSSALG_FULL_SUPPRESSION_SHADOW_MAX_EXAMPLES = 20;
+
+export type GardssalgFullSuppressionShadowExample = {
+  provider_id: string;
+  provider_name: string | null;
+  /** blocklist_extended only. `name` = the name was the only key that hit (isBlocked checks it last). */
+  matched_on?: GardssalgBlocklistMatchedOn;
+  /** replied_cross_platform only: the verticals the inbound reply was filed under. */
+  reply_verticals?: string[];
+};
+
+export type GardssalgFullSuppressionShadow = {
+  flag_enabled: boolean;
+  /**
+   * Flag OFF: producers that are eligible today and would fall out. Flag ON: producers
+   * actually held back by the new checks in this pass. Counted per reason; one producer
+   * can count under both reasons (flag OFF), `providers_total` counts it once.
+   */
+  counts: {
+    blocklist_extended: number;
+    blocklist_extended_name_only: number;
+    replied_cross_platform: number;
+    providers_total: number;
+  };
+  examples: {
+    blocklist_extended: GardssalgFullSuppressionShadowExample[];
+    replied_cross_platform: GardssalgFullSuppressionShadowExample[];
+  };
+};
+
+export function createGardssalgFullSuppressionShadow(): GardssalgFullSuppressionShadow {
+  return {
+    flag_enabled: gardssalgOutreachFullSuppressionEnabled(),
+    counts: { blocklist_extended: 0, blocklist_extended_name_only: 0, replied_cross_platform: 0, providers_total: 0 },
+    examples: { blocklist_extended: [], replied_cross_platform: [] },
+  };
+}
+
+type GardssalgFullSuppressionHit = {
+  blocklist?: { matched_on: GardssalgBlocklistMatchedOn };
+  replied?: { verticals: string[] };
+};
+
+function recordGardssalgFullSuppressionShadow(
+  shadow: GardssalgFullSuppressionShadow | undefined,
+  providerId: string,
+  providerName: string | null,
+  hit: GardssalgFullSuppressionHit,
+): void {
+  if (!shadow || (!hit.blocklist && !hit.replied)) return;
+  const max = GARDSSALG_FULL_SUPPRESSION_SHADOW_MAX_EXAMPLES;
+  shadow.counts.providers_total++;
+  if (hit.blocklist) {
+    shadow.counts.blocklist_extended++;
+    if (hit.blocklist.matched_on === "name") shadow.counts.blocklist_extended_name_only++;
+    if (shadow.examples.blocklist_extended.length < max) {
+      shadow.examples.blocklist_extended.push({ provider_id: providerId, provider_name: providerName, matched_on: hit.blocklist.matched_on });
+    }
+  }
+  if (hit.replied) {
+    shadow.counts.replied_cross_platform++;
+    if (shadow.examples.replied_cross_platform.length < max) {
+      shadow.examples.replied_cross_platform.push({ provider_id: providerId, provider_name: providerName, reply_verticals: hit.replied.verticals });
+    }
+  }
+}
+
+/**
+ * The extended blocklist check. Callers run it only after the e-mail-only check has
+ * passed, so a hit here is one the old lane missed. Returns the matched key, or null.
+ */
+function gardssalgExtendedBlocklistHit(provider: {
+  email: string;
+  website?: string | null;
+  orgNr?: string | null;
+  name?: string | null;
+}): { matched_on: GardssalgBlocklistMatchedOn } | null {
+  const check = isBlocked({
+    email: provider.email,
+    website: provider.website ?? undefined,
+    orgNr: provider.orgNr ?? undefined,
+    name: provider.name ?? undefined,
+  });
+  return check.blocked ? { matched_on: gardssalgBlocklistMatchedOn(check.matchedBy) } : null;
+}
+
+/**
+ * Max cold touches per producer in this lane. dev-request 2026-11-15-opplevagent-fem-henvendelser
+ * (A2): 5 (was 2). Only rounds with a template in GARDSSALG_OUTREACH_TEMPLATE_BY_ROUND are
+ * sent; rounds 4 and 5 have none yet (`no_template_for_touch`). Rollback: set back to 2.
+ */
+export const GARDSSALG_OUTREACH_MAX_TOUCHES = 5;
+
+/**
+ * dev-request 2026-11-15-opplevagent-fem-henvendelser (A1): the ONE lookup from round
+ * number (real sent-log rows for the producer + 1) to template. A round without an
+ * entry is never sent (`no_template_for_touch`): no fallback to another round or to
+ * `standard`.
+ */
+export const GARDSSALG_OUTREACH_TEMPLATE_BY_ROUND: Readonly<Record<number, GardssalgOutreachTemplate>> = {
+  1: "personal-v4",
+  // A2: round 2 is the new text without the promise sentence (replaces F for new sends);
+  // round 3 is its own text. Rounds 4 and 5 are drafts, not approved: no entry.
+  2: "personal-v5-round2",
+  3: "personal-v5-round3",
+};
+
+/**
+ * dev-request 2026-11-15-opplevagent-fem-henvendelser (A2), stop rule per round from
+ * round 3 on: when at least MIN_SENDS of the round's sends are older than AGE_DAYS and
+ * MORE than RATE of those got «fjern» or an unsubscribe, the round is not sent
+ * (`round_stopped_optout_rate`). Complaint and bounce stop the lane as before.
+ */
+export const GARDSSALG_OUTREACH_ROUND_STOP_FROM_ROUND = 3;
+export const GARDSSALG_OUTREACH_ROUND_STOP_MIN_SENDS = 20;
+export const GARDSSALG_OUTREACH_ROUND_STOP_AGE_DAYS = 7;
+export const GARDSSALG_OUTREACH_ROUND_STOP_MAX_RATE = 0.05;
+
+/**
+ * Per round (from GARDSSALG_OUTREACH_ROUND_STOP_FROM_ROUND), the lane's sends older than
+ * GARDSSALG_OUTREACH_ROUND_STOP_AGE_DAYS and how many of them got «fjern» or an
+ * unsubscribe. Same data and same classifier as the per-round measurement (`by_round`):
+ * CRM out-messages carrying `touch_round`, replies on the thread/from the address, and
+ * email_bounces rows of type 'unsubscribe' after the send.
+ */
+export function computeGardssalgOutreachRoundOptoutStats(
+  rfbDb: ReturnType<typeof getRfbDb>,
+  now: Date = new Date(),
+): Record<string, { sends: number; optouts: number; stopped: boolean }> {
+  const cutoff = new Date(now.getTime() - GARDSSALG_OUTREACH_ROUND_STOP_AGE_DAYS * 24 * 60 * 60 * 1000);
+  const msgs = rfbDb
+    .prepare(
+      `SELECT sent_at, to_emails, raw_metadata FROM crm_messages
+        WHERE direction = 'out' AND raw_metadata LIKE '%"touch_round"%'
+          AND datetime(sent_at) <= datetime(?)`,
+    )
+    .all(cutoff.toISOString()) as Array<{ sent_at: string; to_emails: string | null; raw_metadata: string | null }>;
+  const classify = makeGardssalgOutreachOptoutClassifier(rfbDb);
+  const out: Record<string, { sends: number; optouts: number; stopped: boolean }> = {};
+  for (const m of msgs) {
+    let meta: Record<string, unknown> = {};
+    try { meta = JSON.parse(m.raw_metadata || "{}"); } catch { continue; }
+    const round = meta.touch_round;
+    const providerId = typeof meta.provider_id === "string" ? meta.provider_id : null;
+    if (typeof round !== "number" || !Number.isInteger(round) || round < GARDSSALG_OUTREACH_ROUND_STOP_FROM_ROUND || !providerId) continue;
+    const key = String(round);
+    const agg = (out[key] ??= { sends: 0, optouts: 0, stopped: false });
+    agg.sends++;
+    if (classify(providerId, m.to_emails, m.sent_at).unsubscribed) agg.optouts++;
+  }
+  for (const agg of Object.values(out)) {
+    agg.stopped =
+      agg.sends >= GARDSSALG_OUTREACH_ROUND_STOP_MIN_SENDS && agg.optouts / agg.sends > GARDSSALG_OUTREACH_ROUND_STOP_MAX_RATE;
+  }
+  return out;
+}
+
+/** Templates whose text promises «Jeg skriver ikke igjen om dette.» — no round after one (`promise_given`). */
+export const GARDSSALG_OUTREACH_PROMISE_TEMPLATES: ReadonlySet<string> = new Set(["personal-v4-followup"]);
+
+/**
+ * Template name of the producer's latest real (is_test = 0) send, from the sent log.
+ * Rows from before the `template` column carry NULL; for those the lane's own CRM
+ * filing of the latest send (raw_metadata.template on the outreach thread) is read.
+ */
+export function latestGardssalgOutreachSendTemplate(
+  expDb: Database.Database,
+  rfbDb: ReturnType<typeof getRfbDb>,
+  providerId: string,
+): string | null {
+  const row = expDb
+    .prepare(
+      `SELECT template FROM experience_outreach_sent_log
+        WHERE provider_id = ? AND is_test = 0 ORDER BY datetime(sent_at) DESC, id DESC LIMIT 1`,
+    )
+    .get(providerId) as { template: string | null } | undefined;
+  if (!row) return null;
+  if (row.template) return row.template;
+  const msg = rfbDb
+    .prepare(
+      `SELECT raw_metadata FROM crm_messages
+        WHERE thread_id = ? AND direction = 'out' AND raw_metadata LIKE '%"template"%'
+        ORDER BY sent_at DESC, rowid DESC LIMIT 1`,
+    )
+    .get(gardssalgOutreachThreadId(providerId)) as { raw_metadata: string | null } | undefined;
+  try {
+    const t = (JSON.parse(msg?.raw_metadata || "{}") as { template?: unknown }).template;
+    return typeof t === "string" ? t : null;
+  } catch {
+    return null;
+  }
+}
 
 export function computeGardssalgOutreachSendEligibility(
   expDb: Database.Database,
   providerIds: string[],
-  opts?: { skipRecipientDedupe?: boolean; readinessRows?: ReturnType<typeof computeGardssalgReadinessRows> },
+  opts?: {
+    skipRecipientDedupe?: boolean;
+    readinessRows?: ReturnType<typeof computeGardssalgReadinessRows>;
+    /** Test seam only; default GARDSSALG_OUTREACH_TEMPLATE_BY_ROUND. */
+    templateByRound?: Readonly<Record<number, string>>;
+    /**
+     * Collector for the full-suppression shadow report (dev-request 2026-11-20-
+     * opplevagent-utsending-hele-sperrelista-og-rfb-svar). Read-only reporting; the
+     * eligibility decision itself follows GARDSSALG_OUTREACH_FULL_SUPPRESSION_ENABLED.
+     */
+    fullSuppressionShadow?: GardssalgFullSuppressionShadow;
+  },
 ): GardssalgOutreachEligibility[] {
   // Single preflight pass, reused per-provider below — same tiering
   // logic/outcome as POST /admin/gardssalg-outreach-preflight, folding in
@@ -19927,6 +20364,11 @@ export function computeGardssalgOutreachSendEligibility(
   const out: GardssalgOutreachEligibility[] = [];
   // Built on first use, once per call (not per provider).
   let rfbSendIndex: ReturnType<typeof getRfbSendIndexForOpplevagent> | null = null;
+  let roundOptoutStats: ReturnType<typeof computeGardssalgOutreachRoundOptoutStats> | undefined;
+  // Full suppression: the flag is read once per call; the cross-vertical reply
+  // index is built on first use, once per call.
+  const fullSuppression = gardssalgOutreachFullSuppressionEnabled();
+  let repliedEmailVerticals: Map<string, string[]> | null = null;
 
   for (const providerId of providerIds) {
     // G1 point 6: owned profiles never get cold outreach (checked first, so the reason is
@@ -19982,8 +20424,40 @@ export function computeGardssalgOutreachSendEligibility(
 
     const blockCheck = isBlocked({ email });
     if (blockCheck.blocked) {
-      out.push({ provider_id: providerId, eligible: false, status: "skipped", reason: "blocklisted" });
+      out.push({
+        provider_id: providerId,
+        eligible: false,
+        status: "skipped",
+        reason: "blocklisted",
+        blocklist_matched_on: gardssalgBlocklistMatchedOn(blockCheck.matchedBy),
+      });
       continue;
+    }
+
+    // ── Full blocklist (dev-request 2026-11-20-opplevagent-utsending-hele-sperrelista-
+    // og-rfb-svar): website, org.nr. and name too. Flag ON holds the producer back with
+    // the matched key; flag OFF only records it for the shadow report (pendingShadow is
+    // recorded if the producer still ends up eligible below).
+    const pendingShadow: GardssalgFullSuppressionHit = {};
+    const extBlock = gardssalgExtendedBlocklistHit({
+      email,
+      website: providerRow?.hjemmeside,
+      orgNr: providerRow?.org_nr,
+      name: providerRow?.navn,
+    });
+    if (extBlock) {
+      if (fullSuppression) {
+        recordGardssalgFullSuppressionShadow(opts?.fullSuppressionShadow, providerId, providerRow?.navn ?? null, { blocklist: extBlock });
+        out.push({
+          provider_id: providerId,
+          eligible: false,
+          status: "skipped",
+          reason: "blocklisted",
+          blocklist_matched_on: extBlock.matched_on,
+        });
+        continue;
+      }
+      pendingShadow.blocklist = extBlock;
     }
 
     // ── Hard bounce / spam complaint (owner decision 2026-09-29 «1B») ────
@@ -20015,6 +20489,28 @@ export function computeGardssalgOutreachSendEligibility(
       continue;
     }
 
+    // ── Cross-platform reply (dev-request 2026-11-20-opplevagent-utsending-hele-
+    // sperrelista-og-rfb-svar): the address has an inbound CRM message on any vertical,
+    // linked to this provider or not. Case/whitespace-insensitive.
+    repliedEmailVerticals ??= loadCrmRepliedEmailVerticals(getRfbDb());
+    const replyVerticals = repliedEmailVerticals.get(email.trim().toLowerCase());
+    if (replyVerticals) {
+      if (fullSuppression) {
+        recordGardssalgFullSuppressionShadow(opts?.fullSuppressionShadow, providerId, providerRow?.navn ?? null, {
+          replied: { verticals: replyVerticals },
+        });
+        out.push({
+          provider_id: providerId,
+          eligible: false,
+          status: "skipped",
+          reason: "replied_cross_platform",
+          reply_verticals: replyVerticals,
+        });
+        continue;
+      }
+      pendingShadow.replied = { verticals: replyVerticals };
+    }
+
     // ── Max-2-touch cap: 'sent' AND 'reserved' rows both count (a reserved
     // row is a send in flight / kept after an ambiguous failure); test sends
     // (is_test = 1) never count, as in the cooldown check below.
@@ -20026,6 +20522,31 @@ export function computeGardssalgOutreachSendEligibility(
     if (touchCount >= GARDSSALG_OUTREACH_MAX_TOUCHES) {
       out.push({ provider_id: providerId, eligible: false, status: "skipped", reason: "max_touch_reached" });
       continue;
+    }
+
+    // ── Rounds (dev-request 2026-11-15-opplevagent-fem-henvendelser, A1): the promise
+    // in the latest send's template ends the lane for this producer; a round without
+    // a template is not sent. Both read names only, never the text.
+    if (touchCount > 0) {
+      const lastTemplate = latestGardssalgOutreachSendTemplate(expDb, getRfbDb(), providerId);
+      if (lastTemplate !== null && GARDSSALG_OUTREACH_PROMISE_TEMPLATES.has(lastTemplate)) {
+        out.push({ provider_id: providerId, eligible: false, status: "skipped", reason: "promise_given" });
+        continue;
+      }
+    }
+    const touchRound = touchCount + 1;
+    const template = (opts?.templateByRound ?? GARDSSALG_OUTREACH_TEMPLATE_BY_ROUND)[touchRound];
+    if (!isGardssalgOutreachTemplate(template)) {
+      out.push({ provider_id: providerId, eligible: false, status: "skipped", reason: "no_template_for_touch" });
+      continue;
+    }
+    // A2 stop rule (from round 3): computed once per call, only when a round needs it.
+    if (touchRound >= GARDSSALG_OUTREACH_ROUND_STOP_FROM_ROUND) {
+      roundOptoutStats ??= computeGardssalgOutreachRoundOptoutStats(getRfbDb());
+      if (roundOptoutStats[String(touchRound)]?.stopped) {
+        out.push({ provider_id: providerId, eligible: false, status: "skipped", reason: "round_stopped_optout_rate" });
+        continue;
+      }
     }
 
     // ── Own-table cooldown: this vertical's persistent send log ─────────
@@ -20096,6 +20617,9 @@ export function computeGardssalgOutreachSendEligibility(
       ? { sent_at: crossFound.hit.last_sent_at, vertical_id: crossFound.hit.vertical_id }
       : undefined;
 
+    // Flag OFF: eligible today, but the full suppression would hold it back.
+    recordGardssalgFullSuppressionShadow(opts?.fullSuppressionShadow, providerId, providerRow?.navn ?? null, pendingShadow);
+
     out.push({
       provider_id: providerId,
       eligible: true,
@@ -20103,6 +20627,8 @@ export function computeGardssalgOutreachSendEligibility(
       navn: providerRow?.navn ?? null,
       slug: providerRow?.slug ?? null,
       epost: email,
+      touch_round: touchRound,
+      template,
       ...(crossPrior
         ? {
             cross_platform_recent: true as const,
@@ -20304,6 +20830,14 @@ router.get("/admin/gardssalg-outreach-candidates", requireAdmin, (req: Request, 
     let preflightNoGoCount = 0;
     let personalAddressCount = 0;
     let ownerClaimedCount = 0;
+    // dev-request 2026-11-15-opplevagent-fem-henvendelser (A2, N3): promise_given /
+    // no_template_for_touch / round_stopped_optout_rate (were folded into preflight_no_go).
+    let roundRuleCount = 0;
+    // dev-request 2026-11-20-opplevagent-utsending-hele-sperrelista-og-rfb-svar: held
+    // back by a reply on another vertical (flag ON), and the shadow report (always).
+    let repliedCrossPlatformCount = 0;
+    const fullSuppressionShadow = createGardssalgFullSuppressionShadow();
+    const fullSuppression = fullSuppressionShadow.flag_enabled;
 
     type Candidate = { agent_id: string; name: string; email: string; last_sent_at: string | null };
     const survivors: Candidate[] = [];
@@ -20326,8 +20860,11 @@ router.get("/admin/gardssalg-outreach-candidates", requireAdmin, (req: Request, 
           preflight_no_go: preflightNoGoCount,
           personal_address: personalAddressCount,
           owner_claimed: ownerClaimedCount,
+          round_rule: roundRuleCount,
+          replied_cross_platform: repliedCrossPlatformCount,
         },
         recipient_address_types: countRecipientAddressTypes([]),
+        full_suppression_shadow: fullSuppressionShadow,
       });
 
     if (outreachReadyIds.length === 0) {
@@ -20413,6 +20950,7 @@ router.get("/admin/gardssalg-outreach-candidates", requireAdmin, (req: Request, 
       // runs last, over the fully-narrowed candidate set.
       const eligibility = computeGardssalgOutreachSendEligibility(expDb, outreachReadyIds, {
         skipRecipientDedupe: true,
+        fullSuppressionShadow,
       });
 
       for (const e of eligibility) {
@@ -20449,12 +20987,20 @@ router.get("/admin/gardssalg-outreach-candidates", requireAdmin, (req: Request, 
           hardBouncedCount++;
         } else if (e.reason === "replied") {
           repliedCount++;
+        } else if (e.reason === "replied_cross_platform") {
+          repliedCrossPlatformCount++;
         } else if (e.reason === PERSONAL_ADDRESS_REASON) {
           personalAddressCount++;
         } else if (e.reason === "owner_claimed") {
           ownerClaimedCount++;
         } else if (e.reason === "max_touch_reached") {
           contactedOrCooldownCount++;
+        } else if (
+          e.reason === "promise_given" ||
+          e.reason === "no_template_for_touch" ||
+          e.reason === "round_stopped_optout_rate"
+        ) {
+          roundRuleCount++;
         } else if (e.reason === "cooldown_suppressed") {
           if (e.cross_platform) {
             crossPlatformCooldownCount++;
@@ -20479,6 +21025,7 @@ router.get("/admin/gardssalg-outreach-candidates", requireAdmin, (req: Request, 
       const { results: preflightResults } = computeGardssalgOutreachPreflight(expDb, outreachReadyIds, {
         skipRecipientDedupe: true,
       });
+      let repliedEmailVerticals: Map<string, string[]> | null = null;
 
       for (const pf of preflightResults) {
         if (isGardssalgOwnedForOutreach(expDb, pf.provider_id)) {
@@ -20520,6 +21067,24 @@ router.get("/admin/gardssalg-outreach-candidates", requireAdmin, (req: Request, 
           blocklistedCount++;
           continue;
         }
+        // Full suppression (dev-request 2026-11-20-opplevagent-utsending-hele-sperrelista-
+        // og-rfb-svar), same rules as computeGardssalgOutreachSendEligibility: flag ON holds
+        // back; flag OFF records the would-be hit if the producer survives below.
+        const pendingShadow: GardssalgFullSuppressionHit = {};
+        const extBlock = gardssalgExtendedBlocklistHit({
+          email,
+          website: providerWebById.get(pf.provider_id)?.hjemmeside,
+          orgNr: providerWebById.get(pf.provider_id)?.org_nr,
+          name: providerWebById.get(pf.provider_id)?.navn ?? pf.name,
+        });
+        if (extBlock) {
+          if (fullSuppression) {
+            recordGardssalgFullSuppressionShadow(fullSuppressionShadow, pf.provider_id, pf.name ?? null, { blocklist: extBlock });
+            blocklistedCount++;
+            continue;
+          }
+          pendingShadow.blocklist = extBlock;
+        }
         const crossHit = crossPlatformIndex.find(
           buildCrossPlatformIdentity({
             email,
@@ -20536,10 +21101,23 @@ router.get("/admin/gardssalg-outreach-candidates", requireAdmin, (req: Request, 
           repliedCount++;
           continue;
         }
+        repliedEmailVerticals ??= loadCrmRepliedEmailVerticals(rfbDb);
+        const replyVerticals = repliedEmailVerticals.get(email.toLowerCase());
+        if (replyVerticals) {
+          if (fullSuppression) {
+            recordGardssalgFullSuppressionShadow(fullSuppressionShadow, pf.provider_id, pf.name ?? null, {
+              replied: { verticals: replyVerticals },
+            });
+            repliedCrossPlatformCount++;
+            continue;
+          }
+          pendingShadow.replied = { verticals: replyVerticals };
+        }
         if (isHardBounced(email)) {
           hardBouncedCount++;
           continue;
         }
+        recordGardssalgFullSuppressionShadow(fullSuppressionShadow, pf.provider_id, pf.name ?? null, pendingShadow);
         survivors.push({ agent_id: pf.provider_id, name: pf.name ?? "", email, last_sent_at: lastSent });
       }
     }
@@ -20596,7 +21174,13 @@ router.get("/admin/gardssalg-outreach-candidates", requireAdmin, (req: Request, 
         preflight_no_go: preflightNoGoCount,
         personal_address: personalAddressCount,
         owner_claimed: ownerClaimedCount,
+        round_rule: roundRuleCount,
+        replied_cross_platform: repliedCrossPlatformCount,
       },
+      // dev-request 2026-11-20-opplevagent-utsending-hele-sperrelista-og-rfb-svar:
+      // what the full suppression holds back (flag ON) / would hold back (flag OFF).
+      // provider_id, name and matched key / reply vertical only — no addresses.
+      full_suppression_shadow: fullSuppressionShadow,
       // dev-request 2026-10-08-kryssplattform-karantene-produsent-og-domene:
       // one entry per cross-platform-suppressed provider, with the rule that
       // matched (email | domain | website | org_nr). Bounded at 100.
@@ -20707,6 +21291,8 @@ router.post("/admin/gardssalg-outreach-pilot-send", requireAdmin, async (req: Re
     // remaining ELIGIBLE ids are reported as skipped with that reason (still
     // one row per unique id); ineligible ids keep their own skip reason.
     let notAttemptedReason: string | null = null;
+    // Seed copies: the first real send of this call is the model (see onSent).
+    let seedModel: GardssalgOutreachSeedModel | null = null;
     for (const elig of eligibility) {
       if (!elig.eligible) {
         // NO-GO / skipped: no send attempt. `reason`/`preflight_reason`/
@@ -20721,6 +21307,8 @@ router.post("/admin/gardssalg-outreach-pilot-send", requireAdmin, async (req: Re
           suppressed_by: elig.suppressed_by,
           cross_platform: elig.cross_platform,
           match: elig.match,
+          blocklist_matched_on: elig.blocklist_matched_on,
+          reply_verticals: elig.reply_verticals,
         });
         continue;
       }
@@ -20746,13 +21334,24 @@ router.post("/admin/gardssalg-outreach-pilot-send", requireAdmin, async (req: Re
         template,
         isTest,
         source: "gardssalg-outreach-pilot-send",
+        onSent: (m) => {
+          if (!seedModel) seedModel = m;
+        },
       });
       results.push(row);
       notAttemptedReason = gardssalgOutreachBatchStopReason(row);
     }
 
     const summary = summariseGardssalgOutreachSendResults(results);
-    res.json({ dry_run: !apply, results, summary });
+    // Seed copies only for a real (apply, non-test) call; the key is present only
+    // when OUTREACH_SEED_RECIPIENTS is set, so the response is otherwise unchanged.
+    const seedCopies = apply && !isTest ? await sendGardssalgOutreachRunSeedCopies(seedModel) : null;
+    res.json({
+      dry_run: !apply,
+      results,
+      summary,
+      ...(seedCopies ? { seed_copies_sent: seedCopies.sent, seed_copies_failed: seedCopies.failed } : {}),
+    });
   } catch (err) {
     console.error("[gardssalg-outreach-pilot-send] failed:", err);
     res.status(500).json({ error: "Internal error" });
@@ -20774,6 +21373,10 @@ export type GardssalgOutreachSendResultRow = {
   suppressed_by?: string;
   cross_platform?: boolean;
   match?: CrossPlatformMatch;
+  // dev-request 2026-11-20-opplevagent-utsending-hele-sperrelista-og-rfb-svar:
+  // on `blocklisted` / `replied_cross_platform` skips, the key / verticals that matched.
+  blocklist_matched_on?: GardssalgBlocklistMatchedOn;
+  reply_verticals?: string[];
   // Grep 7 (2026-08-19-kursjustering-drikkefunnel-llm-og-supply): the
   // cross-platform cooldown no longer blocks; on ELIGIBLE rows a recent
   // RFB send to the same address is surfaced through these informational
@@ -20945,7 +21548,18 @@ function parseSentLogTimestamp(raw: string): Date {
 export async function sendGardssalgOutreachToEligibleProvider(
   expDb: ReturnType<typeof getExpDb>,
   elig: GardssalgOutreachEligibleRow,
-  opts: { template: GardssalgOutreachTemplate; isTest: boolean; source: string },
+  opts: {
+    template: GardssalgOutreachTemplate;
+    isTest: boolean;
+    source: string;
+    /**
+     * Seed copies (dev-request 2026-11-26-…-kontrollkopier, point 3): called once
+     * after a successful REAL (non-test) send with the exact inputs the mail was
+     * rendered from, so the run can send identical seed copies afterwards. Never
+     * changes this function's result; a throw from it is swallowed.
+     */
+    onSent?: (model: GardssalgOutreachSeedModel) => void;
+  },
 ): Promise<GardssalgOutreachSendResultRow> {
   const { template, isTest } = opts;
   const providerId = elig.provider_id;
@@ -21003,7 +21617,8 @@ export async function sendGardssalgOutreachToEligibleProvider(
       arm: subjectArm,
       eierUrl: `https://opplevagent.no/kategori/gardssalg/eier/${elig.slug ?? ""}`,
     };
-  } else if (template === "personal-v4-followup") {
+  } else if (GARDSSALG_OUTREACH_FOLLOWUP_TEMPLATES.has(template)) {
+    // Every round after the first (F, round 2, round 3 — A2): reply in the first mail's thread.
     let first: ReturnType<typeof findGardssalgOutreachFirstMessage> = null;
     let firstSentAt: Date | null = null;
     try {
@@ -21024,10 +21639,25 @@ export async function sendGardssalgOutreachToEligibleProvider(
     const firstSubject = threadId ? (first?.subject ?? null) : null;
     if (threadId && firstSubject) inReplyToMessageId = threadId;
     renderCtx = {
+      eierUrl: `https://opplevagent.no/kategori/gardssalg/eier/${elig.slug ?? ""}`,
       monthPhrase: gardssalgOutreachMonthPhrase(firstSentAt, new Date()),
       // No usable first message: a new mail with subject A (spec endring 7).
       firstSubject: inReplyToMessageId ? firstSubject : null,
     };
+  }
+
+  // dev-request 2026-11-15-opplevagent-fem-henvendelser (A1): render BEFORE the
+  // reservation. An unknown template name (or a render that throws) is a skip with
+  // nothing written — never a reservation left behind by a throw after it.
+  let rendered: ReturnType<typeof renderGardssalgOutreachVariant>;
+  if (!isGardssalgOutreachTemplate(template)) {
+    return { provider_id: providerId, status: "skipped", reason: "no_template_for_touch" };
+  }
+  try {
+    rendered = renderGardssalgOutreachVariant(template, providerName, profileUrl, renderCtx);
+  } catch (renderErr) {
+    console.error(`[${opts.source}] render failed — NOT sending`, { providerId, template, error: errMsg(renderErr) });
+    return { provider_id: providerId, status: "skipped", reason: `render_failed: ${errMsg(renderErr)}` };
   }
 
   // Reserve BEFORE sending. sent_at takes the column DEFAULT exactly as the
@@ -21048,19 +21678,19 @@ export async function sendGardssalgOutreachToEligibleProvider(
     reservation = isTest
       ? expDb
           .prepare(
-            `INSERT INTO experience_outreach_sent_log (provider_id, recipient_email, channel, message_id, notes, is_test)
-             VALUES (?, ?, 'email', NULL, ?, 1)`,
+            `INSERT INTO experience_outreach_sent_log (provider_id, recipient_email, channel, message_id, notes, is_test, template)
+             VALUES (?, ?, 'email', NULL, ?, 1, ?)`,
           )
-          .run(providerId, email, GARDSSALG_OUTREACH_SENT_LOG_RESERVED_NOTE)
+          .run(providerId, email, GARDSSALG_OUTREACH_SENT_LOG_RESERVED_NOTE, template)
       : expDb
           .prepare(
-            `INSERT INTO experience_outreach_sent_log (provider_id, recipient_email, channel, message_id, notes, is_test)
-             SELECT ?, ?, 'email', NULL, ?, 0
+            `INSERT INTO experience_outreach_sent_log (provider_id, recipient_email, channel, message_id, notes, is_test, template)
+             SELECT ?, ?, 'email', NULL, ?, 0, ?
               WHERE NOT EXISTS (
                 SELECT 1 FROM experience_outreach_sent_log
                  WHERE LOWER(recipient_email) = LOWER(?) AND sent_at >= ? AND is_test = 0)`,
           )
-          .run(providerId, email, GARDSSALG_OUTREACH_SENT_LOG_RESERVED_NOTE, email, gardssalgOutreachCooldownCutoffIso());
+          .run(providerId, email, GARDSSALG_OUTREACH_SENT_LOG_RESERVED_NOTE, template, email, gardssalgOutreachCooldownCutoffIso());
   } catch (dbErr) {
     console.error(`[${opts.source}] sent_log reservation failed — NOT sending`, { providerId, email, error: errMsg(dbErr) });
     return {
@@ -21130,11 +21760,10 @@ export async function sendGardssalgOutreachToEligibleProvider(
     let crmRecorded: boolean | undefined;
     if (!isTest) {
       try {
-        const rendered = renderGardssalgOutreachVariant(template, providerName, profileUrl, renderCtx);
         crmService.ingestThread(
           {
             threadId: gardssalgOutreachThreadId(providerId),
-            subject: template === "personal-v4-followup" ? (renderCtx?.firstSubject ?? rendered.subject) : rendered.subject,
+            subject: GARDSSALG_OUTREACH_FOLLOWUP_TEMPLATES.has(template) ? (renderCtx?.firstSubject ?? rendered.subject) : rendered.subject,
             category: "marketing",
             messages: [
               {
@@ -21143,7 +21772,7 @@ export async function sendGardssalgOutreachToEligibleProvider(
                 // SAME send cannot create a duplicate message row.
                 messageId: sendResult.messageId ?? `outreach-${providerId}-${sentAtIso}`,
                 direction: "out",
-                fromEmail: CRM_SENDER_ADDRESS,
+                fromEmail: crmSenderAddress("experiences"), // same address the send used (O4-1 flag)
                 toEmails: [email],
                 subject: rendered.subject,
                 bodyText: rendered.text,
@@ -21154,6 +21783,9 @@ export async function sendGardssalgOutreachToEligibleProvider(
                   provider_id: providerId,
                   reply_to: GARDSSALG_OUTREACH_REPLY_TO,
                   template,
+                  // dev-request 2026-11-15-opplevagent-fem-henvendelser (A1): the round, when
+                  // the send used that round's template (read by the per-round measurement).
+                  ...(elig.touch_round !== undefined && elig.template === template ? { touch_round: elig.touch_round } : {}),
                   ...(subjectArm ? { subject_arm: subjectArm } : {}),
                   ...(inReplyToMessageId ? { in_reply_to: inReplyToMessageId } : {}),
                 },
@@ -21173,6 +21805,19 @@ export async function sendGardssalgOutreachToEligibleProvider(
         });
       }
     }
+    if (!isTest && opts.onSent) {
+      try {
+        opts.onSent({
+          providerName,
+          profileUrl,
+          template,
+          ...(renderCtx ? { ctx: renderCtx } : {}),
+          ...(inReplyToMessageId ? { inReplyToMessageId } : {}),
+        });
+      } catch {
+        // seed-copy bookkeeping only — never affects the real send's result
+      }
+    }
     return {
       provider_id: providerId,
       status: "sent",
@@ -21181,7 +21826,7 @@ export async function sendGardssalgOutreachToEligibleProvider(
       ...(crmRecorded === undefined ? {} : { crm_recorded: crmRecorded }),
       template,
       ...(subjectArm ? { subject_arm: subjectArm } : {}),
-      ...(template === "personal-v4-followup" ? { threaded: inReplyToMessageId !== undefined } : {}),
+      ...(GARDSSALG_OUTREACH_FOLLOWUP_TEMPLATES.has(template) ? { threaded: inReplyToMessageId !== undefined } : {}),
     };
   } catch (err) {
     // Every write above has its own catch, so only the send itself lands
@@ -21217,6 +21862,24 @@ export function summariseGardssalgOutreachSendResults(results: GardssalgOutreach
     else if (r.status === "error") summary.error++;
   }
   return summary;
+}
+
+/**
+ * Seed copies for one gårdssalg outreach run (dev-request 2026-11-26-innsyn-i-
+ * levering-dmarc-leveringsstatus-og-kontrollkopier, point 3). `model` is the run's
+ * first real send (null when nothing real was sent → no copies). Returns null when
+ * OUTREACH_SEED_RECIPIENTS has no valid address, so the caller can leave its report
+ * exactly as before. Never throws; never writes; logs counts only.
+ */
+export async function sendGardssalgOutreachRunSeedCopies(
+  model: GardssalgOutreachSeedModel | null,
+): Promise<OutreachSeedCopyResult | null> {
+  const recipients = resolveOutreachSeedRecipients();
+  if (recipients.length === 0) return null;
+  if (!model) return { sent: 0, failed: 0 };
+  return await sendOutreachSeedCopies("gardssalg-outreach", recipients, (to) =>
+    emailService.sendGardssalgOutreachSeedCopy(to, model),
+  );
 }
 
 // ─── GET /api/opplevelser/admin/gardssalg-outreach-daily-prep ─────────────
@@ -21653,6 +22316,7 @@ export function computeGardssalgOutreachDailyPrep(expDb: ReturnType<typeof getEx
       refill_hints: { needs_enrichment_count: needsEnrichmentCount },
       active_contact_email_overrides: activeContactEmailOverrides,
       second_line_verified_count: 0,
+      full_suppression_shadow: createGardssalgFullSuppressionShadow(),
     };
     return { response, selected: [] as GardssalgOutreachEligibleRow[] };
   }
@@ -21661,6 +22325,9 @@ export function computeGardssalgOutreachDailyPrep(expDb: ReturnType<typeof getEx
   const readyById = new Map(readyRows.map((r) => [r.id, r]));
 
   let eligibility: GardssalgOutreachEligibility[];
+  // dev-request 2026-11-20-opplevagent-utsending-hele-sperrelista-og-rfb-svar: shadow
+  // report of the full suppression, filled by the eligibility pass below.
+  const fullSuppressionShadow = createGardssalgFullSuppressionShadow();
   try {
     // skipRecipientDedupe: true — PR review fix (MEDIUM finding). The raw
     // preflight go/no-go list must NOT be deduped by recipient email before
@@ -21673,7 +22340,11 @@ export function computeGardssalgOutreachDailyPrep(expDb: ReturnType<typeof getEx
     // cross-candidate batch dedup is deferred. The same-recipient dedup
     // itself now runs further below, AFTER Skive 3, over `afterSkive3` only
     // (see that block's own comment).
-    eligibility = computeGardssalgOutreachSendEligibility(expDb, readyIds, { skipRecipientDedupe: true, readinessRows: rows });
+    eligibility = computeGardssalgOutreachSendEligibility(expDb, readyIds, {
+      skipRecipientDedupe: true,
+      readinessRows: rows,
+      fullSuppressionShadow,
+    });
   } catch (err) {
     throw new GardssalgOutreachDailyPrepError("eligibility", err);
   }
@@ -21696,6 +22367,16 @@ export function computeGardssalgOutreachDailyPrep(expDb: ReturnType<typeof getEx
     quarantine_until?: string;
     address_basis?: GardssalgAddressBasis;
     address_published?: boolean;
+    // dev-request 2026-10-08-outreach-sendinger-mangler-epost-i-rapport:
+    // the address of this lane's latest real send to this provider, on
+    // own-cooldown, max_touch_reached and round-rule rows (promise_given /
+    // no_template_for_touch / round_stopped_optout_rate) whose provider has a
+    // real send (reporting, not a filter).
+    recipient_email?: string;
+    // dev-request 2026-11-20-opplevagent-utsending-hele-sperrelista-og-rfb-svar:
+    // the blocklist key that matched / the verticals a cross-platform reply came from.
+    blocklist_matched_on?: GardssalgBlocklistMatchedOn;
+    reply_verticals?: string[];
   };
 
   // ── producer_type / naeringskode / hjemmeside / field_provenance /
@@ -21846,6 +22527,10 @@ export function computeGardssalgOutreachDailyPrep(expDb: ReturnType<typeof getEx
     afterDedup.push(e);
   }
 
+  // dev-request 2026-11-15-opplevagent-fem-henvendelser (A1): first touches before
+  // follow-ups inside the daily cap, then the lowest round; ties keep id order
+  // (Array.prototype.sort is stable).
+  afterDedup.sort((a, b) => a.touch_round - b.touch_round);
   const selected = afterDedup.slice(0, dailyCap);
   const overflow = afterDedup.slice(dailyCap);
 
@@ -21858,6 +22543,7 @@ export function computeGardssalgOutreachDailyPrep(expDb: ReturnType<typeof getEx
       name: e.navn ?? readyRow?.name ?? null,
       profile_url: profileUrl,
       recipient_email: e.epost,
+      touch_round: e.touch_round,
       address_basis: computeGardssalgAddressBasis(e.epost, extra?.hjemmeside ?? null, extra?.field_provenance ?? null),
       address_published: computeGardssalgAddressPublished(
         e.epost,
@@ -21909,7 +22595,55 @@ export function computeGardssalgOutreachDailyPrep(expDb: ReturnType<typeof getEx
       suppressed_by: s.suppressed_by,
       cross_platform: s.cross_platform,
       quarantine_until: s.last_sent_at ? quarantineUntil(s.last_sent_at) : undefined,
+      blocklist_matched_on: s.blocklist_matched_on,
+      reply_verticals: s.reply_verticals,
     });
+  }
+  // dev-request 2026-10-08-outreach-sendinger-mangler-epost-i-rapport: the
+  // outreach report lists today's recipients from these rows (last_sent_at =
+  // today), but they carried no address. Reporting only; no decision reads it.
+  // - Own cooldown: the recipient of the exact send-log row that caused the
+  //   cooldown (same sent_at, same address as the provider's current e-mail,
+  //   which is what the cooldown check matched on), so last_sent_at and
+  //   recipient_email always describe one send, also when the address is
+  //   shared with another provider.
+  // - max_touch_reached and the round-rule reasons (promise_given /
+  //   no_template_for_touch / round_stopped_optout_rate): the provider's
+  //   latest send-log row (the cap and the rounds count per provider), plus
+  //   its sent_at as last_sent_at. Set after quarantine_until above, so these
+  //   rows get none: neither the cap nor a round rule is a quarantine. A
+  //   provider with no real send keeps the row exactly as it was (no keys).
+  // Reserved rows (notes = 'reserved', send outcome unknown) count, as they do
+  // for cooldown and the cap. Cross-platform cooldown rows are not this
+  // lane's sends and stay unchanged.
+  const cooldownSendStmt = expDb.prepare(
+    `SELECT l.recipient_email FROM experience_outreach_sent_log l
+       JOIN experience_providers p ON p.id = ?
+      WHERE l.is_test = 0 AND l.sent_at = ?
+        AND LOWER(l.recipient_email) = LOWER(TRIM(p.epost))
+      ORDER BY l.id DESC LIMIT 1`,
+  );
+  const latestOwnSendStmt = expDb.prepare(
+    `SELECT recipient_email, sent_at FROM experience_outreach_sent_log
+      WHERE provider_id = ? AND is_test = 0
+      ORDER BY sent_at DESC, id DESC LIMIT 1`,
+  );
+  const latestOwnSendReasons = new Set([
+    "max_touch_reached",
+    "promise_given",
+    "no_template_for_touch",
+    "round_stopped_optout_rate",
+  ]);
+  for (const row of excluded) {
+    if (row.reason === "cooldown_suppressed" && !row.cross_platform && row.last_sent_at) {
+      const hit = cooldownSendStmt.get(row.provider_id, row.last_sent_at) as { recipient_email: string } | undefined;
+      if (hit) row.recipient_email = hit.recipient_email;
+    } else if (latestOwnSendReasons.has(row.reason)) {
+      const last = latestOwnSendStmt.get(row.provider_id) as { recipient_email: string; sent_at: string } | undefined;
+      if (!last) continue;
+      row.recipient_email = last.recipient_email;
+      if (!row.last_sent_at) row.last_sent_at = last.sent_at;
+    }
   }
   // Skive 3 checks 1-3 exclusions (address/profile-text/industry) — computed
   // further above, over the full eligible list, before the daily cap.
@@ -21994,6 +22728,11 @@ export function computeGardssalgOutreachDailyPrep(expDb: ReturnType<typeof getEx
     // dev-request 2026-10-08-mottakerpolicy-alle-adresser: what kind of
     // address each selected candidate has (reporting only, not a filter).
     recipient_address_types: countRecipientAddressTypes(candidates.map((c) => c.recipient_email)),
+    // dev-request 2026-11-20-opplevagent-utsending-hele-sperrelista-og-rfb-svar:
+    // counts + up to 20 examples per reason (provider_id, name, matched key / reply
+    // vertical — no addresses, no message content) of what the full suppression holds
+    // back (flag ON) or would hold back among today's eligible producers (flag OFF).
+    full_suppression_shadow: fullSuppressionShadow,
   };
   return { response, selected };
 }
@@ -22028,6 +22767,11 @@ router.get("/admin/gardssalg-outreach-daily-prep", requireAdmin, (_req: Request,
 const GARDSSALG_V4_MEASUREMENT_WINDOW_HOURS = 72;
 const GARDSSALG_V4_MEASUREMENT_DEFAULT_DAYS = 28;
 const GARDSSALG_V4_MEASUREMENT_MAX_DAYS = 60;
+/** Round of a send filed before CRM metadata carried `touch_round` (cap 2: E first, F second). */
+const GARDSSALG_V4_LEGACY_ROUND_BY_TEMPLATE: ReadonlyMap<string, number> = new Map([
+  ["personal-v4", 1],
+  ["personal-v4-followup", 2],
+]);
 
 /** `YYYY-MM-DD HH:MM:SS` (UTC) — the format SQLite's datetime('now') columns hold. */
 function toSqliteUtc(d: Date): string {
@@ -22068,28 +22812,22 @@ interface GardssalgV4MeasurementRow {
   claimed: boolean;
   replied: boolean;
   unsubscribed: boolean;
+  /**
+   * Resend's verdict for this send's CRM message (crm_message_delivery, fed by the
+   * webhook): 'delivered' | 'soft_bounced' | 'bounced' | 'complained', or null while
+   * none has arrived (dev-request 2026-11-26-innsyn-i-levering, point 4).
+   */
+  delivery: string | null;
 }
 
-export function computeGardssalgV4Measurement(
-  expDb: ReturnType<typeof getExpDb>,
-  rfbDb: ReturnType<typeof getRfbDb>,
-  opts: { days: number; now?: Date },
-) {
-  const now = opts.now ?? new Date();
-  const cutoff = new Date(now.getTime() - opts.days * 24 * 60 * 60 * 1000);
-  // LIKE (not json_extract): raw_metadata may hold malformed JSON on old rows.
-  const msgs = rfbDb
-    .prepare(
-      `SELECT sent_at, to_emails, raw_metadata FROM crm_messages
-        WHERE direction = 'out' AND raw_metadata LIKE '%"template"%personal-v4%' AND datetime(sent_at) >= datetime(?)
-        ORDER BY sent_at ASC, rowid ASC`,
-    )
-    .all(cutoff.toISOString()) as Array<{ sent_at: string; to_emails: string | null; raw_metadata: string | null }>;
-
-  const providerStmt = expDb.prepare(`SELECT slug, claimed_at FROM experience_providers WHERE id = ?`);
-  const claimStmt = expDb.prepare(
-    `SELECT COUNT(*) AS n FROM gardssalg_claims WHERE provider_id = ? AND is_test = 0 AND created_at >= ?`,
-  );
+/**
+ * Per lane send: replied, «fjern» reply, and unsubscribed («fjern» or an email_bounces
+ * 'unsubscribe' row after the send). Shared by the v4 measurement (`by_round`) and the
+ * A2 per-round stop rule, so both count the same thing. «fjern» is read only in the
+ * text the sender wrote (replyOwnText): our own mail, quoted in the reply, tells the
+ * recipient to answer «fjern» and must not count.
+ */
+export function makeGardssalgOutreachOptoutClassifier(rfbDb: ReturnType<typeof getRfbDb>) {
   // Two statements instead of one OR: thread_id is indexed (idx_crm_messages_thread);
   // from_email has no index on crm_messages, so that lookup is a scan, run once per
   // send (a handful of v4 sends per week). datetime() normalises ISO ('T…Z') and
@@ -22107,31 +22845,77 @@ export function computeGardssalgV4Measurement(
   const unsubStmt = rfbDb.prepare(
     `SELECT COUNT(*) AS n FROM email_bounces WHERE LOWER(TRIM(email)) = ? AND bounce_type = 'unsubscribe' AND datetime(bounced_at) >= datetime(?)`,
   );
+  return (providerId: string, toEmails: string | null, sentAt: string): { replied: boolean; fjern: boolean; unsubscribed: boolean } => {
+    let recipient = "";
+    try { recipient = String((JSON.parse(toEmails || "[]") as unknown[])[0] ?? "").trim().toLowerCase(); } catch { /* none */ }
+    const replyRows = [
+      ...(replyByThreadStmt.all(gardssalgOutreachThreadId(providerId), sentAt) as Array<{ id: string; body_text: string | null }>),
+      ...(recipient ? (replyByAddressStmt.all(recipient, sentAt) as Array<{ id: string; body_text: string | null }>) : []),
+    ];
+    const replies = replyRows.filter((r, i) => replyRows.findIndex((x) => x.id === r.id) === i);
+    const fjern = replies.some((r) => /\bfjern\b/i.test(replyOwnText(r.body_text)));
+    const unsubscribed = fjern || (recipient !== "" && (unsubStmt.get(recipient, sentAt) as { n: number }).n > 0);
+    return { replied: replies.length > 0, fjern, unsubscribed };
+  };
+}
+
+export function computeGardssalgV4Measurement(
+  expDb: ReturnType<typeof getExpDb>,
+  rfbDb: ReturnType<typeof getRfbDb>,
+  opts: { days: number; now?: Date },
+) {
+  const now = opts.now ?? new Date();
+  const cutoff = new Date(now.getTime() - opts.days * 24 * 60 * 60 * 1000);
+  // LIKE (not json_extract): raw_metadata may hold malformed JSON on old rows.
+  const msgs = rfbDb
+    .prepare(
+      `SELECT id, sent_at, to_emails, raw_metadata FROM crm_messages
+        WHERE direction = 'out' AND (raw_metadata LIKE '%"template"%personal-v4%' OR raw_metadata LIKE '%"touch_round"%')
+          AND datetime(sent_at) >= datetime(?)
+        ORDER BY sent_at ASC, rowid ASC`,
+    )
+    .all(cutoff.toISOString()) as Array<{ id: string; sent_at: string; to_emails: string | null; raw_metadata: string | null }>;
+  // Point 4 (dev-request 2026-11-26-innsyn-i-levering): Resend's verdict per send. Only
+  // the lane's own CRM messages are read, so a seed copy (never filed) is never counted.
+  const deliveryStmt = (() => {
+    try {
+      return rfbDb.prepare(`SELECT status FROM crm_message_delivery WHERE crm_message_id = ?`);
+    } catch {
+      return null; // pre-migration DB: no verdicts
+    }
+  })();
+  const deliveryOf = (id: string): string | null =>
+    (deliveryStmt?.get(id) as { status: string } | undefined)?.status ?? null;
+
+  const providerStmt = expDb.prepare(`SELECT slug, claimed_at FROM experience_providers WHERE id = ?`);
+  const claimStmt = expDb.prepare(
+    `SELECT COUNT(*) AS n FROM gardssalg_claims WHERE provider_id = ? AND is_test = 0 AND created_at >= ?`,
+  );
+  const classifyOptout = makeGardssalgOutreachOptoutClassifier(rfbDb);
 
   const sends: GardssalgV4MeasurementRow[] = [];
+  // dev-request 2026-11-15-opplevagent-fem-henvendelser (A1): every lane send with a
+  // round, any template name; `sends`/`summary` below keep the two v4 names as before.
+  const roundRows: Array<{ round: number; row: GardssalgV4MeasurementRow; fjern: boolean }> = [];
   for (const m of msgs) {
     let meta: Record<string, unknown> = {};
     try { meta = JSON.parse(m.raw_metadata || "{}"); } catch { /* skipped below */ }
     const template = typeof meta.template === "string" ? meta.template : null;
     const providerId = typeof meta.provider_id === "string" ? meta.provider_id : null;
-    if ((template !== "personal-v4" && template !== "personal-v4-followup") || !providerId) continue;
+    const isV4 = template === "personal-v4" || template === "personal-v4-followup";
+    const round =
+      typeof meta.touch_round === "number" && Number.isInteger(meta.touch_round) && meta.touch_round > 0
+        ? meta.touch_round
+        : template !== null ? GARDSSALG_V4_LEGACY_ROUND_BY_TEMPLATE.get(template) : undefined;
+    if (!template || !providerId || (!isV4 && round === undefined)) continue;
     const provider = providerStmt.get(providerId) as { slug: string | null; claimed_at: string | null } | undefined;
     const slug = provider?.slug ?? null;
     const sentAt = new Date(m.sent_at);
     const windowEnd = new Date(sentAt.getTime() + GARDSSALG_V4_MEASUREMENT_WINDOW_HOURS * 60 * 60 * 1000);
     const sinceSql = toSqliteUtc(sentAt);
-    let recipient = "";
-    try { recipient = String((JSON.parse(m.to_emails || "[]") as unknown[])[0] ?? "").trim().toLowerCase(); } catch { /* none */ }
+    const { replied, fjern: fjernReply, unsubscribed } = classifyOptout(providerId, m.to_emails, m.sent_at);
 
-    const replyRows = [
-      ...(replyByThreadStmt.all(gardssalgOutreachThreadId(providerId), m.sent_at) as Array<{ id: string; body_text: string | null }>),
-      ...(recipient ? (replyByAddressStmt.all(recipient, m.sent_at) as Array<{ id: string; body_text: string | null }>) : []),
-    ];
-    const replies = replyRows.filter((r, i) => replyRows.findIndex((x) => x.id === r.id) === i);
-    const fjernReply = replies.some((r) => /\bfjern\b/i.test(r.body_text ?? ""));
-    const unsubscribed = fjernReply || (recipient !== "" && (unsubStmt.get(recipient, m.sent_at) as { n: number }).n > 0);
-
-    sends.push({
+    const row: GardssalgV4MeasurementRow = {
       slug,
       provider_id: providerId,
       sent_at: m.sent_at,
@@ -22142,13 +22926,15 @@ export function computeGardssalgV4Measurement(
       views_eier_72h: slug ? countGardssalgHumanViews(rfbDb, `/kategori/gardssalg/eier/${slug}`, sentAt, windowEnd) : null,
       claim_link_requested: (claimStmt.get(providerId, sinceSql) as { n: number }).n > 0,
       claimed: !!provider?.claimed_at,
-      replied: replies.length > 0,
+      replied,
       unsubscribed,
-    });
+      delivery: deliveryOf(m.id),
+    };
+    if (isV4) sends.push(row);
+    if (round !== undefined) roundRows.push({ round, row, fjern: fjernReply });
   }
 
-  const summarise = (t: string) => {
-    const rows = sends.filter((s) => s.template === t);
+  const summariseRows = (rows: GardssalgV4MeasurementRow[]) => {
     return {
       sends: rows.length,
       replied: rows.filter((s) => s.replied).length,
@@ -22158,12 +22944,28 @@ export function computeGardssalgV4Measurement(
       with_views_72h: rows.filter((s) => (s.views_profile_72h ?? 0) + (s.views_eier_72h ?? 0) > 0).length,
     };
   };
+  const summarise = (t: string) => summariseRows(sends.filter((s) => s.template === t));
+  // Per round: sends, replies, «fjern»/unsubscribes (`unsubscribed` as above, plus «fjern»
+  // alone as `fjern`) and takeovers (`claimed`), with the template names seen in the round.
+  const byRound: Record<string, ReturnType<typeof summariseRows> & { fjern: number; delivered: number; templates: string[] }> = {};
+  for (const r of Array.from(new Set(roundRows.map((x) => x.round))).sort((a, b) => a - b)) {
+    const rows = roundRows.filter((x) => x.round === r);
+    byRound[String(r)] = {
+      ...summariseRows(rows.map((x) => x.row)),
+      fjern: rows.filter((x) => x.fjern).length,
+      // Point 4 (dev-request 2026-11-26-innsyn-i-levering): Resend reported «delivered»
+      // (a later bounce/complaint outranks it, so such a send is not counted here).
+      delivered: rows.filter((x) => x.row.delivery === "delivered").length,
+      templates: Array.from(new Set(rows.map((x) => x.row.template))).sort(),
+    };
+  }
   return {
     success: true,
     window_hours: GARDSSALG_V4_MEASUREMENT_WINDOW_HOURS,
     days: opts.days,
     summary: { first: summarise("personal-v4"), followup: summarise("personal-v4-followup"), total_sends: sends.length },
     sends,
+    by_round: byRound,
   };
 }
 
@@ -22489,12 +23291,21 @@ export interface GardssalgOutreachDailyRunReport {
   lane: GardssalgOutreachLaneState;
   auto_paused: boolean;
   recent_bounces: GardssalgOutreachBounceHit[];
-  candidates: Array<{ provider_id: string; name: string | null; recipient_email: string; touch: "first" | "second" }>;
+  candidates: Array<{ provider_id: string; name: string | null; recipient_email: string; touch: "first" | "second"; touch_round: number }>;
+  // dev-request 2026-11-15-opplevagent-fem-henvendelser (A1): `sent` rows per round ("1", "2", …).
+  sent_by_round: Record<string, number>;
   // dev-request 2026-10-08-mottakerpolicy-alle-adresser: address types of
   // `candidates` (reporting only; all zero on a skip). Also in the envelope.
   recipient_address_types: Record<RecipientAddressType, number>;
   results: GardssalgOutreachSendResultRow[];
   summary: { sent: number; would_send: number; skipped: number; error: number; total: number };
+  /**
+   * Seed copies (dev-request 2026-11-26-…-kontrollkopier, point 3): counts only,
+   * never addresses. Present only on an apply run that reached the send loop while
+   * OUTREACH_SEED_RECIPIENTS is set; absent otherwise (report unchanged).
+   */
+  seed_copies_sent?: number;
+  seed_copies_failed?: number;
   // Incident 2026-09-27/28 (sent_log reserve-before-send), derived from
   // `results` so every return path carries them (empty/0/false on a skip):
   //   errors — one compact entry per `error` row AND per `sent` row whose
@@ -22581,6 +23392,20 @@ export async function tickGardssalgOutreachDaily(opts: {
   return { lastRunAt: opts.now, report };
 }
 
+/** `sent` result rows per candidate round, keyed by the round number as a string. */
+export function countGardssalgOutreachSentByRound(
+  candidates: ReadonlyArray<{ provider_id: string; touch_round: number }>,
+  results: ReadonlyArray<GardssalgOutreachSendResultRow>,
+): Record<string, number> {
+  const roundById = new Map(candidates.map((c) => [c.provider_id, c.touch_round]));
+  const out: Record<string, number> = {};
+  for (const r of results) {
+    const round = r.status === "sent" ? roundById.get(r.provider_id) : undefined;
+    if (round !== undefined) out[String(round)] = (out[String(round)] ?? 0) + 1;
+  }
+  return out;
+}
+
 async function runGardssalgOutreachDailyOnce(
   opts: { apply: boolean; trigger: "cron" | "manual"; now?: Date },
   runInProgress: boolean,
@@ -22609,8 +23434,10 @@ async function runGardssalgOutreachDailyOnce(
     candidates?: GardssalgOutreachDailyRunReport["candidates"];
     results?: GardssalgOutreachSendResultRow[];
     autosvar_apply?: GardssalgAutosvarApplyResult | null;
+    seed_copies?: OutreachSeedCopyResult | null;
   }): GardssalgOutreachDailyRunReport => {
     const results = partial.results ?? [];
+    const seedCopies = partial.seed_copies ?? null;
     const report: GardssalgOutreachDailyRunReport = {
       run_id: runId,
       agent: GARDSSALG_OUTREACH_DAILY_AGENT,
@@ -22628,7 +23455,9 @@ async function runGardssalgOutreachDailyOnce(
       candidates: partial.candidates ?? [],
       recipient_address_types: countRecipientAddressTypes((partial.candidates ?? []).map((c) => c.recipient_email)),
       results,
+      sent_by_round: countGardssalgOutreachSentByRound(partial.candidates ?? [], results),
       summary: results.length > 0 ? summariseGardssalgOutreachSendResults(results) : empty,
+      ...(seedCopies ? { seed_copies_sent: seedCopies.sent, seed_copies_failed: seedCopies.failed } : {}),
       errors: results
         .filter((r) => r.status === "error" || r.log_recorded === false)
         .map((r) => ({ provider_id: r.provider_id, status: r.status, reason: r.reason ?? "unknown" })),
@@ -22729,6 +23558,11 @@ async function runGardssalgOutreachDailyOnce(
             },
             { type: "custom", value: firstTouchSent, meta: { kind: "gardssalg_outreach_first_touch_sent" } },
             { type: "custom", value: secondTouchSent, meta: { kind: "gardssalg_outreach_second_touch_sent" } },
+            {
+              type: "custom",
+              value: report.summary.sent,
+              meta: { kind: "gardssalg_outreach_sent_by_round", counts: report.sent_by_round },
+            },
             // dev-request 2026-10-08-mottakerpolicy-alle-adresser: the address
             // types of this run's candidates, for reply-rate per type later.
             {
@@ -22736,6 +23570,17 @@ async function runGardssalgOutreachDailyOnce(
               value: report.candidates.length,
               meta: { kind: "gardssalg_outreach_recipient_address_types", counts: report.recipient_address_types },
             },
+            // dev-request 2026-11-26-…-kontrollkopier: seed copies, counts only.
+            // Only when OUTREACH_SEED_RECIPIENTS is set — otherwise the claims are unchanged.
+            ...(seedCopies
+              ? [
+                  {
+                    type: "custom" as const,
+                    value: seedCopies.sent,
+                    meta: { kind: "outreach_seed_copies_sent", lane: "gardssalg-outreach", failed: seedCopies.failed },
+                  },
+                ]
+              : []),
           ],
           evidence: [{ claim_idx: 0, ids: sentIds }],
           notes,
@@ -22843,19 +23688,15 @@ async function runGardssalgOutreachDailyOnce(
       autosvar_apply: autosvarApply,
     });
   }
-  const hasPriorSend = expDb.prepare(
-    `SELECT 1 FROM experience_outreach_sent_log WHERE provider_id = ? AND is_test = 0 LIMIT 1`,
-  );
+  // dev-request 2026-11-15-opplevagent-fem-henvendelser (A1): round and template come
+  // from the eligibility row (GARDSSALG_OUTREACH_TEMPLATE_BY_ROUND); `touch` is kept.
   const candidates = selected.map((e) => ({
     provider_id: e.provider_id,
     name: e.navn ?? null,
     recipient_email: e.epost,
-    touch: (hasPriorSend.get(e.provider_id) ? "second" : "first") as "first" | "second",
+    touch: (e.touch_round > 1 ? "second" : "first") as "first" | "second",
+    touch_round: e.touch_round,
   }));
-  // dev-request 2026-10-22-opplevagent-utsending-v4: text E for a first touch,
-  // text F for a second.
-  const templateFor = (providerId: string): GardssalgOutreachTemplate =>
-    candidates.find((c) => c.provider_id === providerId)?.touch === "second" ? "personal-v4-followup" : "personal-v4";
 
   const results: GardssalgOutreachSendResultRow[] = [];
   // Incident 2026-09-27/28: stop at the first row that stops the batch, same
@@ -22868,6 +23709,8 @@ async function runGardssalgOutreachDailyOnce(
   // og stopper resten av DENNE kjøringen, ikke først neste. Samme pause og
   // kvitteringsmekanisme (bounce_ack_max_id) som førsjekken over.
   let midBatchBounces: GardssalgOutreachBounceHit[] = [];
+  // Seed copies: the first real send of this run is the model (see onSent).
+  let seedModel: GardssalgOutreachSeedModel | null = null;
   for (const elig of selected) {
     if (!opts.apply) {
       results.push({ provider_id: elig.provider_id, status: "would_send" });
@@ -22898,14 +23741,20 @@ async function runGardssalgOutreachDailyOnce(
       continue;
     }
     const row = await sendGardssalgOutreachToEligibleProvider(expDb, elig, {
-      template: templateFor(elig.provider_id),
+      template: elig.template,
       isTest: false,
       source: "gardssalg-outreach-daily-run",
+      onSent: (m) => {
+        if (!seedModel) seedModel = m;
+      },
     });
     results.push(row);
     notAttemptedReason = gardssalgOutreachBatchStopReason(row);
   }
+  // Seed copies (apply runs only; a dry run sends nothing). Never fatal.
+  const seedCopies = opts.apply ? await sendGardssalgOutreachRunSeedCopies(seedModel) : null;
   return finish({
+    seed_copies: seedCopies,
     skipped_reason: null,
     sent_today_before: sentToday,
     budget,
@@ -28924,6 +29773,29 @@ router.get("/admin/gardssalg-provider-lookup", requireAdmin, (req: Request, res:
 //   ?since=<ISO-8601>  — default: 7 days before now (also the fallback
 //                        for an unparseable value)
 //   ?limit=<int>       — default 10, clamped to [1, 50]
+//   ?include_stored=1  — top up the sample from content already stored when
+//                        the window yields fewer than `limit` providers
+//                        (dev-request slice c, 2026-11-20: an enrichment write
+//                        pause empties the window and blinds the spot-check that
+//                        should judge it). Window providers come first, exactly
+//                        as without the param; the remainder is random providers
+//                        enriched at ANY time (last_enriched_at NOT NULL), not
+//                        hidden from the catalog (catalog_hidden unset/0) and not
+//                        the test provider (is_test_provider unset/0), no
+//                        duplicates — and only providers with CHECKABLE content
+//                        after the same projection below: a non-empty
+//                        about_text / visit_text / opening_hours_text, a
+//                        non-empty products list, or at least one
+//                        enriched_experiences row that survived the per-field
+//                        provenance screen (i.e. still has a judgeable
+//                        description/category/booking_url). That is this
+//                        endpoint's own notion of "something to check"; there is
+//                        no with_fields param here. A SQL pre-filter narrows the
+//                        candidates, the projection decides. Only with this
+//                        param: each provider carries `sample_source: "recent" |
+//                        "stored"` and the response carries
+//                        `sample_source_counts: { recent, stored }`. Off by
+//                        default (response unchanged).
 //
 // Auth: requireAdmin (same X-Admin-Key convention as the rest of this file).
 // Returns: 200 { success, count, providers: [{ id, name, website,
@@ -29007,6 +29879,7 @@ router.get("/admin/providers/recently-enriched", requireAdmin, (req: Request, re
     let limit = parseInt((req.query.limit as string) || "10", 10);
     if (!Number.isFinite(limit)) limit = 10;
     limit = Math.min(50, Math.max(1, limit));
+    const includeStored = wantsStoredTopUp(req.query.include_stored);
 
     const rows = expDb
       .prepare(
@@ -29135,7 +30008,8 @@ router.get("/admin/providers/recently-enriched", requireAdmin, (req: Request, re
       console.error("[opplevelser] providers/recently-enriched: could not prepare enriched_experiences query", err);
     }
 
-    const providers = rows.map((r) => {
+    type ProviderRow = (typeof rows)[number];
+    const toProvider = (r: ProviderRow) => {
       let products: unknown[] = [];
       if (r.products) {
         try {
@@ -29310,9 +30184,74 @@ router.get("/admin/providers/recently-enriched", requireAdmin, (req: Request, re
         field_provenance: null,
         provenance_model: "none",
       };
-    });
+    };
 
-    res.json({ success: true, count: providers.length, providers });
+    const providers = rows.map(toProvider);
+
+    if (!includeStored) {
+      res.json({ success: true, count: providers.length, providers });
+      return;
+    }
+
+    // include_stored=1: top up from stored content (see the param doc above).
+    const nonEmpty = (v: string | null): boolean => typeof v === "string" && v.trim() !== "";
+    const hasCheckableContent = (p: ReturnType<typeof toProvider>): boolean =>
+      nonEmpty(p.about_text) || nonEmpty(p.visit_text) || nonEmpty(p.opening_hours_text) ||
+      p.products.length > 0 || p.enriched_experiences.length > 0;
+    let storedProviders: ReturnType<typeof toProvider>[] = [];
+    const remaining = limit - providers.length;
+    if (remaining > 0) {
+      const exclude = notInClause("p.id", providers.map((p) => p.id));
+      // Over-fetch: the per-field provenance screen in toProvider can still
+      // leave a pre-filtered candidate with nothing judgeable. Bounded at 150
+      // candidates (each costs one bounded enriched_experiences read).
+      const candidateLimit = Math.min(150, remaining * 3);
+      // The EXISTS mirrors expRowsStmt's row filter (enrichment_state,
+      // canonical_id, owner/claim lock) plus "at least one judged field
+      // non-empty"; the provenance half of the screen cannot be expressed in
+      // SQL and is applied by toProvider + hasCheckableContent below.
+      const storedRows = expDb
+        .prepare(
+          `SELECT p.id, p.navn, p.hjemmeside, p.last_enriched_at, p.about_text, p.visit_text,
+                  p.opening_hours_text, p.products, p.content_source, p.content_evidence_url
+             FROM experience_providers p
+            WHERE p.last_enriched_at IS NOT NULL
+              AND COALESCE(p.catalog_hidden, 0) = 0
+              AND COALESCE(p.is_test_provider, 0) = 0
+              ${exclude.sql}
+              AND (
+                COALESCE(TRIM(p.about_text), '') <> ''
+                OR COALESCE(TRIM(p.visit_text), '') <> ''
+                OR COALESCE(TRIM(p.opening_hours_text), '') <> ''
+                OR COALESCE(TRIM(p.products), '') NOT IN ('', '[]')
+                OR EXISTS (
+                  SELECT 1 FROM experiences e
+                   WHERE e.provider_id = p.id
+                     AND e.enrichment_state IN ('enriched', 'verified')
+                     AND e.canonical_id IS NULL
+                     AND (e.content_source IS NULL OR e.content_source NOT IN ('manual','claim'))
+                     AND (COALESCE(TRIM(e.description), '') <> ''
+                          OR COALESCE(TRIM(e.category), '') <> ''
+                          OR COALESCE(TRIM(e.booking_url), '') <> '')
+                )
+              )
+            ORDER BY RANDOM()
+            LIMIT ?`
+        )
+        .all(...exclude.params, candidateLimit) as ProviderRow[];
+      for (const row of storedRows) {
+        if (storedProviders.length >= remaining) break;
+        const projected = toProvider(row);
+        if (hasCheckableContent(projected)) storedProviders.push(projected);
+      }
+    }
+    const merged = mergeSample(providers, storedProviders, limit);
+    res.json({
+      success: true,
+      count: merged.rows.length,
+      providers: merged.rows,
+      sample_source_counts: merged.counts,
+    });
   } catch (err: any) {
     console.error("[opplevelser] providers/recently-enriched failed", err);
     res.status(500).json({ error: "Internal error" });
@@ -33822,9 +34761,45 @@ router.post("/book", async (req: Request, res: Response) => {
     return;
   }
 
+  // O1-3 (G6/G7): duplicate guard + request caps, behind
+  // GARDSSALG_BOOKING_CAP_ENABLED (flag off → always "ok", no DB read).
+  // Either outcome: no new row and no e-mail.
+  const guard = checkGardssalgBookingGuard(parsed.data);
+  if (guard.kind === "duplicate") {
+    const existing = getBookingByRef(guard.booking_ref);
+    res.status(200).json({
+      success: true,
+      duplicate: true,
+      booking_ref: guard.booking_ref,
+      status: existing?.status ?? "reserved",
+      provider: providerInfo,
+      slot_at_local: existing ? formatSlotOslo(existing.slot_at) : slotLocal,
+      message: duplicateMessage(guard.booking_ref, "no"),
+      message_en: duplicateMessage(guard.booking_ref, "en"),
+    });
+    return;
+  }
+  if (guard.kind === "cap_reached") {
+    res.status(200).json({
+      success: false,
+      cap_reached: true,
+      reason: "cap_reached",
+      cap: guard.cap,
+      limit: guard.limit,
+      provider: providerInfo,
+      message: capReachedMessage(guard.cap, "no", providerInfo?.navn),
+      message_en: capReachedMessage(guard.cap, "en", providerInfo?.navn),
+    });
+    return;
+  }
+
   let booking;
   try {
-    booking = createBooking(parsed.data);
+    // F1-1: an AI caller (ai_search UA) gets its fixed source_client label;
+    // the web form and plain REST get NULL.
+    // O4-2: `lang` ("nb" | "en") is the guest's language for the e-mails;
+    // missing or anything else → "nb" (normaliseGuestLang()).
+    booking = createBooking(parsed.data, undefined, { sourceClient: restSourceClient(req.headers), guestLang: rawBody.lang });
   } catch (err) {
     console.error("[booking] createBooking failed", err);
     res.status(500).json({ error: "Kunne ikke opprette påmelding" });
@@ -33858,7 +34833,17 @@ router.post("/book", async (req: Request, res: Response) => {
     provider: providerInfo,
     slot_at_local: slotLocal,
     party_size: booking.party_size,
-    message: `Påmelding registrert! Bekreftelse sendes til ${booking.guest_email}.`,
+    // O1-1 (R11): "not_live" when the producer has no address on file — the
+    // request then reaches nobody (admin alerted, never reminded/expired).
+    // "queued" = the producer e-mail is being sent (fire-and-forget).
+    producer_notification: { status: producerNotifyAddressStatus(providerBook?.epost) },
+    // O1-4 (R8): the guest's own token for the confirmation page
+    // (?t=<guest_token>); without it the page shows no guest name, e-mail or
+    // note. Only on a NEW booking: the O1-3 duplicate answer never carries it.
+    guest_token: booking.guest_status_token,
+    message: honestReceiptEnabled()
+      ? receiptFormMessage(booking.guest_email)
+      : `Påmelding registrert! Bekreftelse sendes til ${booking.guest_email}.`,
   });
 });
 
@@ -33891,7 +34876,23 @@ router.get("/book/:ref/ics", (req: Request, res: Response) => {
     res.status(404).json({ error: "Booking ikke funnet" });
     return;
   }
-  const ics = buildIcs(booking);
+  // O1-2 (R4): flag on -> a calendar file exists only for a visit the
+  // producer has confirmed (same 404 as an unknown ref before that), and it
+  // is the confirmed file (LOCATION, no guest data). Flag off: unchanged.
+  if (honestReceiptEnabled()) {
+    const confirmedIcs = confirmedIcsForBooking(booking);
+    if (!confirmedIcs) {
+      res.status(404).json({ error: "Booking ikke funnet" });
+      return;
+    }
+    res.setHeader("Content-Type", "text/calendar; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename="gardssalg-${booking.booking_ref}.ics"`);
+    res.send(confirmedIcs);
+    return;
+  }
+  // O1-4 (R8): the reference alone gives no guest name or e-mail; the
+  // guest's token (?t=, as on the confirm page) keeps the ATTENDEE line.
+  const ics = buildIcs(booking, guestTokenMatches(booking, req.query[GUEST_TOKEN_PARAM]));
   res.setHeader("Content-Type", "text/calendar; charset=utf-8");
   res.setHeader(
     "Content-Disposition",
@@ -33939,6 +34940,42 @@ router.post(
     } catch (err) {
       console.error("[booking-followups] admin run failed:", err);
       res.status(500).json({ error: "Kunne ikke kjøre booking-followups" });
+    }
+  },
+);
+
+// ─── GET /api/opplevelser/admin/booking-followups/dry-run ────────────
+// O1-1: how many rows the followup job would remind and expire right now.
+// Read-only (no claim, no send), admin-keyed. Uses the same decision function
+// as processBookingFollowups().
+router.get(
+  "/admin/booking-followups/dry-run",
+  requireAdmin,
+  (_req: Request, res: Response) => {
+    try {
+      res.json(countBookingFollowupsDue());
+    } catch (err) {
+      console.error("[booking-followups] dry-run failed:", err);
+      res.status(500).json({ error: "Kunne ikke telle booking-followups" });
+    }
+  },
+);
+
+// ─── GET /api/opplevelser/admin/booking-followups/guest-reminders/dry-run ───
+// O4-5: how many guest reminders (the day before a confirmed visit) the
+// followup job would send right now, with the booking refs. Read-only (no
+// claim, no send), admin-keyed, and answers with the flag off too
+// (`enabled` says whether the job would actually send). Uses the same
+// decision function as processBookingFollowups().
+router.get(
+  "/admin/booking-followups/guest-reminders/dry-run",
+  requireAdmin,
+  (_req: Request, res: Response) => {
+    try {
+      res.json(countGuestRemindersDue());
+    } catch (err) {
+      console.error("[booking-followups] guest reminder dry-run failed:", err);
+      res.status(500).json({ error: "Kunne ikke telle påminnelser til gjester" });
     }
   },
 );
@@ -34022,6 +35059,37 @@ router.get(
       rows_capped: total > GSB_ROWS_CAP,
       rows,
     });
+  },
+);
+
+// ─── GET /api/opplevelser/admin/gardssalg/booking-funnel?days=30 ────
+// O5-8 «trakt og kilde» (dev-request 2026-11-12-opplevagent-o5-besok-i-
+// chatgpt-og-assistenter): search → attempt → created → confirmed / declined /
+// expired / cancelled, per AI assistant (source_client, NULL = "unknown") and
+// in total, plus the book_gardssalg outcome codes. Counts only — no rows, refs
+// or contact data. `days`: whole number 1..90 (the outcome log keeps 90 days),
+// default 30. See services/gardssalg-mcp-funnel.ts.
+router.get(
+  "/admin/gardssalg/booking-funnel",
+  requireAdmin,
+  (req: Request, res: Response) => {
+    const raw = req.query?.days;
+    let days = 30;
+    if (raw !== undefined) {
+      const s = typeof raw === "string" ? raw.trim() : "";
+      if (!/^\d{1,3}$/.test(s) || Number(s) < 1 || Number(s) > GARDSSALG_FUNNEL_RETENTION_DAYS) {
+        res.status(400).json({ error: `days must be a whole number from 1 to ${GARDSSALG_FUNNEL_RETENTION_DAYS}` });
+        return;
+      }
+      days = Number(s);
+    }
+    try {
+      const funnel = getGardssalgBookingFunnel(getExpDb("experiences"), days);
+      res.json({ success: true, days, since: funnel.since, outcome_codes: GARDSSALG_FUNNEL_OUTCOMES, by_client: funnel.by_client, total: funnel.total });
+    } catch (err) {
+      console.error("[gardssalg/booking-funnel] query failed:", err);
+      res.status(500).json({ error: "Failed to query the booking funnel" });
+    }
   },
 );
 
@@ -34627,7 +35695,7 @@ Ved minste tvil, svar ${GARDSSALG_JUDGE_REJECT_TOKEN}.`;
   }
 
   if (!response.ok) {
-    return { approved: false, reasoning: `dommer-API svarte status ${response.status} — avvist fail-closed` };
+    return { approved: false, reasoning: `dommer-API svarte status ${await describeJudgeHttpError("judgeGardssalgAboutCandidate", response)} — avvist fail-closed` };
   }
 
   let result: any;
@@ -35321,7 +36389,7 @@ Ved minste tvil, svar ${GARDSSALG_JUDGE_REJECT_TOKEN}.`;
   }
 
   if (!response.ok) {
-    return { approved: false, reasoning: `dommer-API svarte status ${response.status} — avvist fail-closed` };
+    return { approved: false, reasoning: `dommer-API svarte status ${await describeJudgeHttpError("judgeGardssalgVisitCandidateWithSource", response)} — avvist fail-closed` };
   }
 
   let result: any;
@@ -36522,7 +37590,7 @@ export async function judgeExperienceDescriptionCandidate(
   }
 
   if (!response.ok) {
-    return { approved: false, reasoning: `dommer-API svarte status ${response.status} — avvist fail-closed` };
+    return { approved: false, reasoning: `dommer-API svarte status ${await describeJudgeHttpError("judgeExperienceDescriptionCandidate", response)} — avvist fail-closed` };
   }
 
   let result: any;
@@ -40189,6 +41257,8 @@ router.post("/admin/experience-orgnr-job-run", requireAdmin, async (req: Request
 
 import { nameSimilarity } from "../services/name-matcher";
 import { getExperienceFactsProposalsStatus } from "../services/experience-facts-proposals-job";
+import { wantsStoredTopUp, notInClause, mergeSample } from "./recently-enriched-sample";
+import { describeJudgeHttpError } from "../services/judge-error-body";
 
 export const EXPERIENCE_FACTS_CANDIDATES_DEFAULT_LIMIT = 10;
 export const EXPERIENCE_FACTS_CANDIDATES_MAX_LIMIT = 25;

@@ -33,8 +33,9 @@ import { getDb } from "../../database/init";
 import { normalizeName } from "../product-catalog-sync";
 import { extractProductsFromWebsite, HostPacer, type ProductImportDeps, type ProductImportResult } from "./extractor";
 import { ownerFlagEnabledFor, ownerFlagMode, type OwnerFlagMode } from "../../owner-features/owner-flag-mode";
+import { isSubjectAllowedForOwnerFeatures } from "../../owner-features/allowlist";
 import { PRODUCT_IMPORT_DRYRUN_CONCURRENCY, PRODUCT_IMPORT_DRYRUN_HOST_INTERVAL_MS } from "./dry-run";
-import { currentProductsOf, diffAgainst, producerTypesOf, profileWebsite, publishBlockReason, readCurrentList } from "./owner-import";
+import { currentProductsOf, diffAgainst, producerTypesOf, profileWebsite, publishBlockReason, readCurrentList, storedStockStatus } from "./owner-import";
 
 export const PRODUCT_IMPORT_OUTREACH_FLAG = "PRODUCT_IMPORT_OUTREACH_ENABLED";
 export const PRODUCT_IMPORT_OUTREACH_LLM_ACCURACY_ENV = "PRODUCT_IMPORT_OUTREACH_LLM_ACCURACY";
@@ -58,6 +59,25 @@ export function productImportOutreachMode(env: NodeJS.ProcessEnv = process.env):
 /** The outreach is on for this owner (pilot: `rfb:<id>` in OWNER_FEATURES_ALLOWED_SUBJECTS). */
 export function productImportOutreachEnabledFor(agentId: string | null | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
   return ownerFlagEnabledFor(PRODUCT_IMPORT_OUTREACH_FLAG, agentId, env);
+}
+
+/**
+ * N1 (beta-for-alle S3): admin-initiated outreach (POST /admin/product-import/
+ * prepare) is capped at the PILOT LIST and never follows a `beta` tier. The
+ * spec: no new outreach to beta owners unless the owner started the import
+ * themselves. With `product_import_outreach=beta` + OWNER_BETA_MODE=offer,
+ * productImportOutreachEnabledFor() returns true for a beta-enrolled owner
+ * (ownerFeatureAccess source `beta`), so admin-triggered mail could fan out to
+ * owners who never asked for it. This predicate ignores beta rows:
+ *   "all"   → the flag is fully on (admin may target anyone, as before)
+ *   "pilot" → only `rfb:<id>` on OWNER_FEATURES_ALLOWED_SUBJECTS (never beta)
+ *   "off"   → nobody.
+ */
+export function productImportOutreachAdminEnabledFor(agentId: string | null | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
+  const mode = productImportOutreachMode(env);
+  if (mode === "off") return false;
+  if (mode === "all") return true;
+  return isSubjectAllowedForOwnerFeatures("rfb", agentId ?? "", env);
 }
 
 /** The configured measured LLM accuracy (0–1), or null when absent/invalid. PURE. */
@@ -233,8 +253,8 @@ function stageOutreach(r: Recipient, result: ProductImportResult, llmIncluded: b
   const insert = db.prepare(
     `INSERT INTO product_import_candidates
        (id, run_id, agent_id, position, name, name_norm, price_nok, price_text, unit, price_is_from, price_excl_vat,
-        pack_size, tier, source_url, rules_json, fetched_at, status, reject_reason, diff_kind, old_price_nok, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        pack_size, tier, source_url, rules_json, fetched_at, status, reject_reason, diff_kind, old_price_nok, created_at, stock_status)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const rejectedBy: Record<string, number> = {};
   db.transaction(() => {
@@ -245,7 +265,7 @@ function stageOutreach(r: Recipient, result: ProductImportResult, llmIncluded: b
       insert.run(
         `pic-${randomUUID()}`, r.runId, r.agentId, pos++, p.name, normalizeName(p.name), p.price_nok, p.price_text ?? "", p.unit,
         p.price_is_from ? 1 : 0, p.price_excl_vat ? 1 : 0, p.pack_size ?? null, p.tier, p.source_url ?? null,
-        JSON.stringify(p.rules ?? []), fetchedAt, x.status, x.reason, x.kind, x.old, finished,
+        JSON.stringify(p.rules ?? []), fetchedAt, x.status, x.reason, x.kind, x.old, finished, storedStockStatus(p),
       );
     }
     // The extractor's own exclusions (services/events) are audited as rejected rows too.
@@ -253,7 +273,7 @@ function stageOutreach(r: Recipient, result: ProductImportResult, llmIncluded: b
       rejectedBy[e.reason] = (rejectedBy[e.reason] ?? 0) + 1;
       insert.run(
         `pic-${randomUUID()}`, r.runId, r.agentId, pos++, e.name, normalizeName(e.name), null, e.raw_price_text ?? "", null,
-        0, 0, null, e.tier, e.source_url ?? null, "[]", fetchedAt, "rejected", e.reason, null, null, finished,
+        0, 0, null, e.tier, e.source_url ?? null, "[]", fetchedAt, "rejected", e.reason, null, null, finished, null,
       );
     }
     const countNew = rows.filter((x) => x.status === "eligible" && x.kind === "new").length;

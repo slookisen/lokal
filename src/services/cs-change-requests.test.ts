@@ -20,6 +20,22 @@
  *              a 423 on delete is retried.
  *   cq20-cq22  Opplevagent: content field + lock; removal = hide (no delete).
  *   cq23-cq27  routes, run ledger, watchdog + digest.
+ *   cqo1-cqo6  opening hours (RFB): text written as a one-item list, locked,
+ *              verified on the public card; day-and-time text; CR/LF and tab;
+ *              clear; limits.
+ *   cqp1-cqp12 products (RFB, dev-request 2026-11-22-cs-endringsforesporsel-
+ *              kan-fjerne-og-rette-varer): remove / rename a named product —
+ *              the rest of the list unchanged, lock on products, verified on
+ *              card and page; unknown name, owner / import products, an
+ *              owner-locked list, a name collision → refused, nothing written;
+ *              the listing shows action and product in plain text.
+ *   cqa1-cqa15 add (dev-request 2026-11-25-cs-endringsforesporsel-kan-legge-
+ *              til-varer): add with source owner_reported, the rest byte for
+ *              byte; remove + add in one request; dry run; undo from the
+ *              snapshot; refusals with nothing written; organic gate; never
+ *              restamped / overwritten by scraped catalog input; CS may change
+ *              its own owner_reported products, owner sources still to Daniel;
+ *              an add of an owner catalog product → Daniel; catalog defence.
  *   cqr8-cqr18 second re-review: an Opplevagent removal through the REAL
  *              visibility route blocklists only the plan (never an e-mail,
  *              org.nr or site another active profile uses) and verifies on
@@ -32,6 +48,12 @@
  *   cqr19-cqr21 cancel never exposes an earlier removal; a row someone else
  *              adds meanwhile is neither cleaned up nor removed by cancel;
  *              an old cs_change_requests table gets blocklist_plan.
+ *   cse1-cse28 dev-request 2026-11-26-cs-endring-som-eier-opplevagent: the
+ *              owner's own request on an owner-claimed Opplevagent profile
+ *              (AK1), nothing written without the owner's authority, other
+ *              writers and the admin route still owner_locked, a forged owner
+ *              context refused (AK2), the dry run reports locks (AK3), a
+ *              failed map lookup writes nothing (AK4); address as one unit.
  *
  * Standalone:
  *   node node_modules/tsx/dist/cli.mjs src/services/cs-change-requests.test.ts
@@ -40,6 +62,7 @@
 import Database from "better-sqlite3";
 import * as initMod from "../database/init";
 import * as dbFactory from "../database/db-factory";
+import { openingHoursText } from "../utils/opening-hours";
 
 export interface TestSummary {
   passed: number;
@@ -132,6 +155,10 @@ export function runCsChangeRequestsTests(opts: { log?: boolean } = {}): Promise<
           for (const [k, col] of [["phone", "phone"], ["about", "about"], ["email", "email"], ["address", "address"]] as const) {
             if (body[k] !== undefined) db.prepare(`UPDATE agent_knowledge SET ${col} = ? WHERE agent_id = ?`).run(body[k], decodeURIComponent(m[1]));
           }
+          // As the real write path: openingHours is stored only when it is a list.
+          if (Array.isArray(body.openingHours)) db.prepare("UPDATE agent_knowledge SET opening_hours = ? WHERE agent_id = ?").run(JSON.stringify(body.openingHours), decodeURIComponent(m[1]));
+          // As mergeKnowledge: a products list replaces the stored one.
+          if (Array.isArray(body.products)) db.prepare("UPDATE agent_knowledge SET products = ? WHERE agent_id = ?").run(JSON.stringify(body.products), decodeURIComponent(m[1]));
           return res(200, { success: true });
         }
         m = /^\/api\/marketplace\/agents\/([^/?]+)\/description$/.exec(path);
@@ -174,15 +201,27 @@ export function runCsChangeRequestsTests(opts: { log?: boolean } = {}): Promise<
         let m = /^\/api\/marketplace\/agents\/([^/]+)\/card$/.exec(path);
         if (m && cardDown) return r(503, "");
         if (m) {
-          const a = db.prepare(`SELECT a.id, a.name, k.phone, k.about, k.address FROM agents a LEFT JOIN agent_knowledge k ON k.agent_id = a.id WHERE a.id = ?`).get(decodeURIComponent(m[1])) as any;
+          const a = db.prepare(`SELECT a.id, a.name, k.phone, k.about, k.address, k.opening_hours, k.products FROM agents a LEFT JOIN agent_knowledge k ON k.agent_id = a.id WHERE a.id = ?`).get(decodeURIComponent(m[1])) as any;
           if (!a) return r(404, "{}");
-          return r(200, JSON.stringify(staleSurface ? { id: a.id, name: a.name, phone: "22 22 22 22", about: "Gammel tekst om gården" } : a));
+          // As the real card: the stored opening hours list, when there is one.
+          const { opening_hours: oh, products: pr, ...rest } = a;
+          const hours = oh ? JSON.parse(oh) : [];
+          const prods = pr ? JSON.parse(pr) : [];
+          const card0 = Array.isArray(hours) && hours.length ? { ...rest, openingHours: hours } : rest;
+          // As the real card: products by name (and category / price) when there are any.
+          const card = Array.isArray(prods) && prods.length
+            ? { ...card0, products: prods.map((p: any) => (typeof p === "string" ? { name: p } : { name: p.name, category: p.category, price: p.price })) }
+            : card0;
+          return r(200, JSON.stringify(staleSurface ? { id: a.id, name: a.name, phone: "22 22 22 22", about: "Gammel tekst om gården" } : card));
         }
         m = /^\/produsent\/(.+)$/.exec(path);
         if (m) {
-          const a = (db.prepare(`SELECT a.id, a.name, a.is_active, a.catalog_hidden, k.phone, k.about FROM agents a LEFT JOIN agent_knowledge k ON k.agent_id = a.id`).all() as any[]).find((x) => slugify(x.name) === decodeURIComponent(m![1]));
+          const a = (db.prepare(`SELECT a.id, a.name, a.is_active, a.catalog_hidden, k.phone, k.about, k.opening_hours, k.products FROM agents a LEFT JOIN agent_knowledge k ON k.agent_id = a.id`).all() as any[]).find((x) => slugify(x.name) === decodeURIComponent(m![1]));
           if (!a || a.is_active !== 1) return r(404, "Ikke funnet");
-          return r(200, staleSurface ? `<h1>${a.name}</h1><p>22 22 22 22</p><p>Gammel tekst om gården</p>` : `<h1>${a.name}</h1><p>${a.phone}</p><p>${a.about}</p>`);
+          const hoursText = a.opening_hours ? openingHoursText(JSON.parse(a.opening_hours)) : "";
+          const prods = a.products ? JSON.parse(a.products) : [];
+          const prodHtml = Array.isArray(prods) && prods.length ? `<ul>${prods.map((p: any) => `<li>${typeof p === "string" ? p : p.name}</li>`).join("")}</ul>` : "";
+          return r(200, staleSurface ? `<h1>${a.name}</h1><p>22 22 22 22</p><p>Gammel tekst om gården</p>` : `<h1>${a.name}</h1><p>${a.phone}</p><p>${a.about}</p><p>${hoursText}</p>${prodHtml}`);
         }
         if (path.startsWith("/api/marketplace/search")) {
           const rows = db.prepare("SELECT id, name FROM agents WHERE is_active = 1 AND COALESCE(catalog_hidden, 0) = 0").all();
@@ -192,7 +231,10 @@ export function runCsChangeRequestsTests(opts: { log?: boolean } = {}): Promise<
         if (m && host === "opplevagent.no") {
           const p = exp.prepare("SELECT * FROM experience_providers WHERE slug = ?").get(decodeURIComponent(m[1])) as any;
           if (!p || p.catalog_hidden === 1) return r(404, "Ikke funnet");
-          return r(200, `<h1>${p.navn}</h1><p>${p.about_text ?? ""}</p>`);
+          // As the real page: the address line and LocalBusiness JSON-LD (streetAddress = adresse).
+          const ld = { "@context": "https://schema.org", "@type": "LocalBusiness", name: p.navn, address: { "@type": "PostalAddress", streetAddress: p.adresse || undefined, addressLocality: p.poststed || undefined, addressCountry: "NO" } };
+          const addr = [p.adresse, [p.postnummer, p.poststed].filter(Boolean).join(" ")].filter(Boolean).join(", ");
+          return r(200, `<h1>${p.navn}</h1><p>${p.about_text ?? ""}</p>${addr ? `<p>${addr}</p>` : ""}<script type="application/ld+json">${JSON.stringify(ld)}</script>`);
         }
         if (path.startsWith("/api/opplevelser/discover")) {
           const rows = exp.prepare("SELECT id, slug FROM experience_providers WHERE COALESCE(catalog_hidden, 0) = 0").all();
@@ -529,6 +571,679 @@ export function runCsChangeRequestsTests(opts: { log?: boolean } = {}): Promise<
       await cw.runCsWatchdog({ send: async (o: any) => { alerts.push(o); return { success: true }; }, adminEmail: "admin@example.no", trigger: "manual", now: new Date(Date.now() + 4 * 3600_000) });
       ok(String(alerts[0]?.textContent ?? "").includes("ikke bekreftet på siden"), "cq26: the watchdog alerts a change that was not confirmed on the page");
       ok(cw.buildDailyDigest(new Date()).text.includes("ENDRINGER OG SLETTINGER"), "cq27: the digest reports changes and removals per platform");
+
+      // ── cqo1-cqo6: opening hours (Daniel 2026-11-12: the routine fixes opening hours itself, too) ──
+      {
+        mkAgent("ag-oh", "Åpningsgården", "post@apningsgarden.no", "https://apningsgarden.no");
+        const dayRows = JSON.stringify([{ day: "sat", open: "10:00", close: "14:00" }]);
+        db.prepare("UPDATE agent_knowledge SET opening_hours = ? WHERE agent_id = 'ag-oh'").run(dayRows);
+        const tOh = mkThread("rfb", "post@apningsgarden.no");
+        const ohCreate = (openingHours: string) => create({ targetId: "ag-oh", threadId: tOh, requesterEmail: "post@apningsgarden.no", changes: { openingHours } }) as any;
+        const ohRow = () => (db.prepare("SELECT opening_hours FROM agent_knowledge WHERE agent_id = 'ag-oh'").get() as any)?.opening_hours;
+
+        const o1 = ohCreate("Onsdag, ellers når vi er hjemme");
+        await cq.runCsChangeRequests(deps());
+        const o1call = calls.filter((c) => c.path === "/api/marketplace/agents/ag-oh/knowledge").pop();
+        eq([o1.ok, R(o1.request.id).status, ohRow(), o1call?.body?.openingHours, calls.some((c) => /ag-oh\/curated-fields$/.test(c.path) && c.body.field === "opening_hours")],
+          [true, "verified", JSON.stringify(["Onsdag, ellers når vi er hjemme"]), ["Onsdag, ellers når vi er hjemme"], true],
+          "cqo1: the owner's opening hours as text are written as a one-item list, locked (opening_hours) and seen on the public card → verified");
+        eq(JSON.parse(R(o1.request.id).snapshot ?? "{}").openingHours?.old, dayRows, "cqo1b: the snapshot keeps the earlier day rows exactly as stored");
+
+        const o2 = ohCreate("Man–fre 10–17, lør 10–14");
+        await cq.runCsChangeRequests(deps());
+        eq([R(o2.request.id).status, ohRow()], ["verified", JSON.stringify(["Man–fre 10–17, lør 10–14"])], "cqo2: text in the day-and-time form is stored as written and verified");
+        const o2b = ohCreate("Man–fre 10–17,\r\nLør\t10–14");
+        await cq.runCsChangeRequests(deps());
+        eq(R(o2b.request.id).status, "verified", "cqo2b: a CR/LF or tab in the text (escaped in the card JSON) still verifies");
+
+        staleSurface = true;
+        const o3 = ohCreate("Lørdag 12–15");
+        await cq.runCsChangeRequests(deps());
+        const o3stale = R(o3.request.id).status;
+        staleSurface = false;
+        await cq.runCsChangeRequests(deps());
+        eq([o3stale, R(o3.request.id).status], ["executed", "verified"], "cqo3: hours stored but not yet on the public surfaces stay executed, and verify once they show");
+
+        const o4 = ohCreate("");
+        await cq.runCsChangeRequests(deps());
+        eq([R(o4.request.id).status, ohRow()], ["verified", "[]"], "cqo4: an empty value clears the hours, verified once the old text is gone from the page");
+
+        eq([
+          (ohCreate("x".repeat(1001)) as any).status,
+          (cq.createChangeRequest({ vertical: "experiences", targetId: "ep-1", threadId: null, requesterEmail: "hei@siderivest.no", kind: "profile_update", createdBy: "claude", apply: false, changes: { openingHours: "Lørdag 12–15" } } as any, { env: ON }) as any).status,
+        ], [400, 422], "cqo5: more than 1000 characters → 400; Opplevagent keeps its own field (opening_hours_text), so openingHours there → 422");
+
+        eq([
+          cq.openingHoursComparable(null),
+          cq.openingHoursComparable("[]"),
+          cq.openingHoursComparable(JSON.stringify(["Onsdag"])),
+          cq.openingHoursComparable(dayRows),
+          cq.openingHoursComparable("Lørdag 10–14"),
+          cq.openingHoursComparable(JSON.stringify(["Onsdag", "Fredag"])),
+        ], [null, "", "Onsdag", dayRows, "Lørdag 10–14", JSON.stringify(["Onsdag", "Fredag"])],
+          "cqo6: only a one-item text list (or plain text) compares as text; day rows stay their raw JSON");
+      }
+
+      // ── cqp1-cqp12: products (Daniel 2026-11-22: CS removes and renames products itself) ──
+      {
+        mkAgent("ag-p", "Varegården", "post@varegarden.no", "https://varegarden.no");
+        const original = [
+          { name: "Gressfôra kjøtt", category: "meat", seasonal: false, price: "250/kg", priceUnit: "kr" },
+          { name: "grønnsaksandeler", category: "other", seasonal: false },
+          { name: "potet", category: "vegetables", seasonal: true, months: [8, 9] },
+          { source: "enrichment", name: "egg", category: "eggs", seasonal: false },
+        ];
+        const setProducts = (id: string, list: unknown) => db.prepare("UPDATE agent_knowledge SET products = ? WHERE agent_id = ?").run(JSON.stringify(list), id);
+        const productsOf = (id: string) => JSON.parse((db.prepare("SELECT products FROM agent_knowledge WHERE agent_id = ?").get(id) as any).products);
+        const rawProducts = (id: string) => (db.prepare("SELECT products FROM agent_knowledge WHERE agent_id = ?").get(id) as any).products as string;
+        const countRows = () => (db.prepare("SELECT COUNT(*) AS n FROM cs_change_requests").get() as any).n as number;
+        setProducts("ag-p", original);
+        const rawBefore = rawProducts("ag-p");
+        const tP = mkThread("rfb", "post@varegarden.no");
+        const pCreate = (products: unknown, extra: Record<string, unknown> = {}, targetId = "ag-p", requesterEmail = "post@varegarden.no", threadId: string | null = tP) =>
+          create({ targetId, threadId, requesterEmail, products, ...extra } as any) as any;
+        const knowledgePuts = (id: string) => calls.filter((c) => c.method === "PUT" && c.path === `/api/marketplace/agents/${id}/knowledge`).length;
+
+        // AK1: remove one named product.
+        const p1 = pCreate([{ action: "remove", name: "grønnsaksandeler" }]);
+        ok(p1.ok && !p1.dryRun && p1.request.status === "queued", "cqp1a: a request to remove a named product is queued");
+        await cq.runCsChangeRequests(deps());
+        const p1row = R(p1.request.id);
+        eq([p1row.status, productsOf("ag-p")], ["verified", [original[0], original[2], original[3]]],
+          "cqp1 (AK1): the named product is gone, every other product is stored exactly as before, status verified");
+        ok(calls.some((c) => /ag-p\/curated-fields$/.test(c.path) && c.body.field === "products" && c.body.meta?.by === "rfb-customer-service"),
+          "cqp1b (AK1): products is locked (curated-fields, field products)");
+        const p1put = calls.filter((c) => c.path === "/api/marketplace/agents/ag-p/knowledge").pop();
+        eq([Array.isArray(p1put?.body?.products), p1put?.body?.products?.length, p1put?.body?.dataSource], [true, 3, "owner"], "cqp1c: the WHOLE list is written back (a list replaces the stored one)");
+        const p1snap = JSON.parse(p1row.snapshot ?? "{}");
+        eq(p1snap.products?.old, rawBefore, "cqp1d: the snapshot keeps the old list exactly as stored (rollback)");
+        const p1verify = JSON.parse(p1row.steps).filter((x: any) => x.step === "verify").pop();
+        eq(p1verify?.detail?.fields?.["vare «grønnsaksandeler» fjernes"], "fjernet_fra_siden", "cqp1e: verification read the page and the card: the product is gone");
+
+        // AK2: unknown name → refused with a reason, nothing written.
+        {
+          const n0 = countRows();
+          const puts0 = knowledgePuts("ag-p");
+          const before = rawProducts("ag-p");
+          const p2 = pCreate([{ action: "remove", name: "andelslandbruk" }]);
+          const p2dry = pCreate([{ action: "remove", name: "Egg" }], { apply: false });
+          await cq.runCsChangeRequests(deps());
+          eq([p2.ok, p2.status, p2.error, p2.detail?.reason, p2.detail?.stored_names?.includes("egg"), p2dry.error],
+            [false, 422, "product_not_found", "ukjent_vare", true, "product_not_found"],
+            "cqp2 (AK2): an unknown name (also one that differs only in case) is refused with a reason and the stored names");
+          eq([countRows() - n0, knowledgePuts("ag-p") - puts0, rawProducts("ag-p") === before], [0, 0, true], "cqp2b (AK2): nothing is written — no request row, no knowledge write, list unchanged");
+        }
+
+        // Rename happy path: the product keeps every other field.
+        const p4 = pCreate([{ action: "rename", name: "potet", newName: "Potet (gulløye)" }]);
+        await cq.runCsChangeRequests(deps());
+        eq([R(p4.request.id).status, productsOf("ag-p")], ["verified", [original[0], { ...original[2], name: "Potet (gulløye)" }, original[3]]],
+          "cqp4: rename → same product with the new name (category, months kept), the others unchanged, verified");
+        const p4verify = JSON.parse(R(p4.request.id).steps).filter((x: any) => x.step === "verify").pop();
+        eq(p4verify?.detail?.fields?.["vare «potet» → «Potet (gulløye)»"], "nytt_navn_vises_offentlig", "cqp4b: the new name shows on card and page, the old one is off the card");
+
+        // Rename collision.
+        {
+          const before = rawProducts("ag-p");
+          const p5 = pCreate([{ action: "rename", name: "Potet (gulløye)", newName: "EGG" }]);
+          eq([p5.ok, p5.error, p5.detail?.reason, rawProducts("ag-p") === before], [false, "product_name_taken", "navnet_finnes_alt", true],
+            "cqp5: a new name another product already has (any case) is refused, nothing written");
+        }
+
+        // Validation.
+        {
+          const n0 = countRows();
+          const st = (x: any) => x.status;
+          eq([
+            st(pCreate([{ action: "add", name: "Honning" }])),
+            st(pCreate([{ action: "rename", name: "egg", newName: "egg" }])),
+            st(pCreate([{ action: "remove", name: " " }])),
+            st(pCreate([{ action: "rename", name: "egg" }])),
+            st(pCreate([{ action: "remove", name: "egg" }, { action: "remove", name: "egg" }])),
+            st(pCreate([{ action: "remove", name: "x".repeat(201) }])),
+            st(pCreate([])),
+            st(pCreate("egg")),
+            st(pCreate([{ action: "remove", name: "egg" }], { kind: "removal" })),
+            st(cq.createChangeRequest({ vertical: "experiences", targetId: "ep-1", threadId: null, requesterEmail: "hei@siderivest.no", kind: "profile_update", createdBy: "claude", apply: false, products: [{ action: "remove", name: "Sider" }] } as any, { env: ON })),
+            st(pCreate(undefined, { changes: { products: "egg" } })),
+          ], [400, 400, 400, 400, 400, 400, 400, 400, 400, 422, 422],
+            "cqp6: an add needs a category, a rename needs a different newName, names are non-empty and at most 200, no repeats, a list, profile_update and RFB only");
+          eq(countRows(), n0, "cqp6b: none of them filed a request");
+        }
+
+        // AK3: products from the product import / the owner cannot be changed.
+        {
+          mkAgent("ag-po", "Eiergården", "post@eiergarden.no", "https://eiergarden.no");
+          const imported = { name: "Lammelår", category: "meat", seasonal: false, price: "275/kg", source: "owner_import", sourceUrl: "https://eiergarden.no/butikk", fetchedAt: "2026-11-01T10:00:00Z", confirmedAt: "2026-11-02T10:00:00Z" };
+          const scraped = { name: "Ull", category: "other", seasonal: false };
+          setProducts("ag-po", [imported, scraped]);
+          const before = rawProducts("ag-po");
+          const tPo = mkThread("rfb", "post@eiergarden.no");
+          const po = (products: unknown) => pCreate(products, {}, "ag-po", "post@eiergarden.no", tPo);
+          const n0 = countRows();
+          const a = po([{ action: "remove", name: "Lammelår" }]);
+          const b = po([{ action: "rename", name: "Lammelår", newName: "Lammelår (frossen)" }]);
+          const c = po([{ action: "remove", name: "Ull" }]);
+          eq([a.status, a.error, a.detail?.route_to, a.detail?.why, b.error, c.error, c.detail?.why],
+            [422, "product_owner_controlled", "daniel", "source:owner_import", "product_owner_controlled", "product_owner_controlled", "varelista_har_varer_fra_eier"],
+            "cqp3 (AK3): an imported product can be neither removed nor renamed, and a list holding one is not rewritten — refused for Daniel");
+          // An owner-set row in the product catalog (portal «Legg til vare» / stock).
+          mkAgent("ag-pc", "Kataloggården", "post@kataloggarden.no", "https://kataloggarden.no");
+          setProducts("ag-pc", [{ name: "Honning", category: "honey", seasonal: false }, { name: "Sylteøy", category: "other", seasonal: false }]);
+          db.prepare("INSERT INTO products (id, agent_id, name, name_norm, source, availability_source) VALUES ('pr-1', 'ag-pc', 'Honning', 'honning', 'enrichment', 'producer_dashboard')").run();
+          const tPc = mkThread("rfb", "post@kataloggarden.no");
+          const d = pCreate([{ action: "remove", name: "Honning" }], {}, "ag-pc", "post@kataloggarden.no", tPc);
+          // The owner saved the whole list in the portal (owner lock on products).
+          mkAgent("ag-pl", "Låsgården", "post@lasgarden.no", "https://lasgarden.no");
+          setProducts("ag-pl", [{ name: "Ost", category: "dairy", seasonal: false }]);
+          db.prepare("UPDATE agent_knowledge SET curated_fields = ? WHERE agent_id = 'ag-pl'").run(JSON.stringify({ products: { locked_at: "2026-11-01T00:00:00Z", by: "owner" } }));
+          const tPl = mkThread("rfb", "post@lasgarden.no");
+          const e = pCreate([{ action: "remove", name: "Ost" }], {}, "ag-pl", "post@lasgarden.no", tPl);
+          eq([d.error, d.detail?.why, e.error, e.detail?.why], ["product_owner_controlled", "katalog_lager:producer_dashboard", "product_owner_controlled", "varelista_laast_av_eier"],
+            "cqp3b (AK3): a product the owner set in the portal's catalog, and a list the owner locked, are refused for Daniel");
+          eq([countRows() - n0, rawProducts("ag-po") === before, knowledgePuts("ag-po") + knowledgePuts("ag-pc") + knowledgePuts("ag-pl")], [0, true, 0], "cqp3c (AK3): nothing written");
+          // The sylteøy on the catalog farm is still CS's to remove.
+          const f = pCreate([{ action: "remove", name: "Sylteøy" }], {}, "ag-pc", "post@kataloggarden.no", tPc);
+          await cq.runCsChangeRequests(deps());
+          eq([f.ok && R(f.request.id).status, productsOf("ag-pc").map((x: any) => x.name)], ["verified", ["Honning"]], "cqp3d: a scraped product beside an owner catalog row is removed");
+        }
+
+        // The list changed between filing and execution: fails with nothing written.
+        {
+          mkAgent("ag-pm", "Mellomgården", "post@mellomgarden.no", "https://mellomgarden.no");
+          setProducts("ag-pm", [{ name: "Rips", category: "berries", seasonal: true }, { name: "Solbær", category: "berries", seasonal: true }]);
+          const tPm = mkThread("rfb", "post@mellomgarden.no");
+          const g = pCreate([{ action: "remove", name: "Rips" }], {}, "ag-pm", "post@mellomgarden.no", tPm);
+          setProducts("ag-pm", [{ name: "Solbær", category: "berries", seasonal: true }, { name: "Rips", category: "berries", seasonal: true, source: "owner_manual", confirmedAt: "2026-11-22T10:00:00Z" }]);
+          const before = rawProducts("ag-pm");
+          await cq.runCsChangeRequests(deps());
+          const gr = R(g.request.id);
+          eq([gr.status, String(gr.status_reason).startsWith("varer: product_owner_controlled"), knowledgePuts("ag-pm"), rawProducts("ag-pm") === before],
+            ["failed", true, 0, true], "cqp7: a list the owner changed after filing is re-checked at execution: failed with the reason, nothing written");
+        }
+
+        // A product change beside a field change, and a stale surface.
+        {
+          staleSurface = true;
+          const h = pCreate([{ action: "remove", name: "egg" }], { changes: { about: "Vi selger kjøtt og poteter" } });
+          await cq.runCsChangeRequests(deps());
+          const stale = R(h.request.id).status;
+          staleSurface = false;
+          await cq.runCsChangeRequests(deps());
+          const hr = R(h.request.id);
+          eq([stale, hr.status, productsOf("ag-p").map((x: any) => x.name), (db.prepare("SELECT about FROM agent_knowledge WHERE agent_id = 'ag-p'").get() as any).about],
+            ["executed", "verified", ["Gressfôra kjøtt", "Potet (gulløye)"], "Vi selger kjøtt og poteter"],
+            "cqp8: products and a field in one request; not yet on the public card → stays executed, verified once it shows");
+          eq(JSON.parse(hr.changes), { about: "Vi selger kjøtt og poteter", products: [{ action: "remove", name: "egg" }] }, "cqp8b: the ops are stored in changes under products");
+        }
+
+        // A list the write path would change (a price in another product's name) is not written.
+        {
+          mkAgent("ag-pn", "Prisgården", "post@prisgarden.no", "https://prisgarden.no");
+          setProducts("ag-pn", [{ name: "Lammelår – kr 275/kg", category: "meat", seasonal: false }, { name: "Ull", category: "other", seasonal: false }]);
+          const tPn = mkThread("rfb", "post@prisgarden.no");
+          const before = rawProducts("ag-pn");
+          const i = pCreate([{ action: "remove", name: "Ull" }], {}, "ag-pn", "post@prisgarden.no", tPn);
+          await cq.runCsChangeRequests(deps());
+          eq([R(i.request.id).status, String(R(i.request.id).status_reason).includes("skrivestien_ville_endret_andre_varer"), knowledgePuts("ag-pn"), rawProducts("ag-pn") === before], ["failed", true, 0, true],
+            "cqp9: a write that would also change another product (price parsed out of its name) fails before anything is written");
+        }
+
+        // AK4: the listing shows the action and the product in plain text.
+        {
+          const prevKey2 = process.env.ADMIN_KEY;
+          process.env.ADMIN_KEY = "test-admin-key";
+          try {
+            const q = await call("GET", "/change-requests?limit=500");
+            const item = q.body.items.find((x: any) => x.id === p1.request.id);
+            const item4 = q.body.items.find((x: any) => x.id === p4.request.id);
+            eq([item?.changes_text, item4?.changes_text], [["fjern vare «grønnsaksandeler»"], ["endre navn på vare «potet» til «Potet (gulløye)»"]],
+              "cqp10 (AK4): GET /admin/cs/change-requests shows the action and the product in plain text");
+            const one = await call("GET", `/change-requests/${p1.request.id}`);
+            eq(one.body?.request?.changes_text, ["fjern vare «grønnsaksandeler»"], "cqp10b (AK4): so does GET /change-requests/:id");
+            const dry = await call("POST", "/change-requests", { vertical: "rfb", targetId: "ag-p", threadId: tP, requesterEmail: "post@varegarden.no", kind: "profile_update", products: [{ action: "remove", name: "Potet (gulløye)" }] });
+            eq([dry.status, dry.body?.dryRun, dry.body?.plan?.products?.text, dry.body?.plan?.products?.after], [200, true, ["fjern vare «Potet (gulløye)»"], ["Gressfôra kjøtt"]],
+              "cqp11: POST through the route is a dry run by default and shows the list after the change");
+            const bad = await call("POST", "/change-requests", { vertical: "rfb", targetId: "ag-p", threadId: tP, requesterEmail: "post@varegarden.no", kind: "profile_update", products: [{ action: "remove", name: "x", extra: 1 }] });
+            eq(bad.status, 400, "cqp11b: an unknown key in a product op is refused by the route");
+          } finally {
+            if (prevKey2 === undefined) delete process.env.ADMIN_KEY; else process.env.ADMIN_KEY = prevKey2;
+          }
+          eq(cq.describeChanges(JSON.stringify({ phone: "900 11 222", about: "" })), ["phone: «900 11 222»", "tøm about"], "cqp12: field changes read as before in plain text");
+        }
+
+        // ── cqa1-cqa12: add (dev-request 2026-11-25-cs-endringsforesporsel-kan-legge-til-varer) ──
+        {
+          const ks = require("./knowledge-service") as typeof import("./knowledge-service");
+          const catalog = require("./product-catalog-sync") as typeof import("./product-catalog-sync");
+          const catalogRow = (agentId: string, nameNorm: string) =>
+            db.prepare("SELECT name, price_nok, category, source FROM products WHERE agent_id = ? AND name_norm = ?").get(agentId, nameNorm) as any;
+
+          // AK1: add one product; the others are stored byte for byte as before.
+          mkAgent("ag-a", "Nyvaregården", "post@leggtil.no", "https://leggtil.no");
+          const aOrig = [
+            { name: "Gressfôra kjøtt", category: "meat", seasonal: false, price: "250/kg", priceUnit: "kr" },
+            { source: "enrichment", name: "egg", category: "eggs", seasonal: false },
+          ];
+          setProducts("ag-a", aOrig);
+          const tA = mkThread("rfb", "post@leggtil.no");
+          const aCreate = (products: unknown, extra: Record<string, unknown> = {}) => pCreate(products, extra, "ag-a", "post@leggtil.no", tA);
+          const a1 = aCreate([{ action: "add", name: "Honning", category: "honey", price: "kr 120", unit: "glass" }, { action: "add", name: "Syltetøy", category: "preserves" }]);
+          ok(a1.ok && !a1.dryRun && a1.request.status === "queued", "cqa1a: a request to add products is queued");
+          await cq.runCsChangeRequests(deps());
+          const a1row = R(a1.request.id);
+          const aList = productsOf("ag-a");
+          eq([a1row.status, aList.length], ["verified", 4], "cqa1 (AK1): added and verified on card and page");
+          eq(aList.slice(0, 2).map((p: unknown) => JSON.stringify(p)), aOrig.map((p) => JSON.stringify(p)), "cqa1b (AK1): every other product is stored byte for byte as before");
+          eq(aList.slice(2), [
+            { name: "Honning", category: "honey", seasonal: false, price: "kr 120", unit: "glass", source: "owner_reported", reportedVia: `cs_change_request:${a1.request.id}` },
+            { name: "Syltetøy", category: "preserves", seasonal: false, source: "owner_reported", reportedVia: `cs_change_request:${a1.request.id}` },
+          ], "cqa1c (AK1): right name and category, source owner_reported with the request id; the price verbatim, and none when the owner gave none");
+          ok(calls.some((c) => /ag-a\/curated-fields$/.test(c.path) && c.body.field === "products" && c.body.meta?.by === "rfb-customer-service"),
+            "cqa1d (AK3): products is locked after the add (the lock enrichment honours)");
+          const a1verify = JSON.parse(a1row.steps).filter((x: any) => x.step === "verify").pop();
+          eq(a1verify?.detail?.fields?.["vare «Honning» legges til"], "ny_vare_vises_offentlig", "cqa1e: verification read the new product on card and page");
+          eq(cq.describeChanges(a1row.changes), ["legg til vare «Honning» (honey, pris «kr 120», enhet «glass»)", "legg til vare «Syltetøy» (preserves, uten pris)"],
+            "cqa1f: the listing shows the add in plain text");
+          // The real admin write path (non-owner upsertKnowledge) stores the planned list unchanged.
+          {
+            ks.knowledgeService.upsertKnowledge("ag-a", { products: aList, dataSource: "owner" } as any);
+            const canon = (list: any[]) => list.map((p) => JSON.stringify(Object.fromEntries(Object.keys(p).sort().map((k) => [k, p[k]]))));
+            eq(canon(productsOf("ag-a")), canon(aList), "cqa1g (AK3): the admin knowledge write keeps owner_reported (not restamped to enrichment)");
+          }
+
+          // AK1: remove + add in one request («bytt ut lista»), dry run first.
+          mkAgent("ag-s", "Byttegården", "post@byttegarden.no", "https://byttegarden.no");
+          const sOrig = [{ name: "Ved", category: "other", seasonal: false }, { name: "Poteter", category: "vegetables", seasonal: true, months: [8, 9] }];
+          setProducts("ag-s", sOrig);
+          const sRawBefore = rawProducts("ag-s");
+          const tS = mkThread("rfb", "post@byttegarden.no");
+          const sOps = [
+            { action: "remove", name: "Ved" },
+            { action: "remove", name: "Poteter" },
+            { action: "add", name: "Geitost", category: "dairy" },
+            { action: "add", name: "Eplemost", category: "beverages" },
+          ];
+          {
+            const n0 = countRows();
+            const dry = pCreate(sOps, { apply: false }, "ag-s", "post@byttegarden.no", tS);
+            eq([dry.ok, dry.dryRun, dry.plan?.products?.after, dry.plan?.products?.added?.map((p: any) => [p.name, p.category, p.source]), countRows() - n0, rawProducts("ag-s") === sRawBefore],
+              [true, true, ["Geitost", "Eplemost"], [["Geitost", "dairy", "owner_reported"], ["Eplemost", "beverages", "owner_reported"]], 0, true],
+              "cqa2a: the dry run (the default) shows the list as it will be and writes nothing");
+          }
+          const s1 = pCreate(sOps, {}, "ag-s", "post@byttegarden.no", tS);
+          await cq.runCsChangeRequests(deps());
+          const s1row = R(s1.request.id);
+          eq([s1row.status, productsOf("ag-s").map((p: any) => [p.name, p.category, p.source])], ["verified", [["Geitost", "dairy", "owner_reported"], ["Eplemost", "beverages", "owner_reported"]]],
+            "cqa2 (AK1): remove + add in one request gives the new list");
+          // AK5: undo with the snapshot.
+          {
+            const snap = JSON.parse(s1row.snapshot ?? "{}");
+            eq(snap.products?.old, sRawBefore, "cqa3 (AK5): the snapshot keeps the old list exactly as stored");
+            db.prepare("UPDATE agent_knowledge SET products = ? WHERE agent_id = 'ag-s'").run(snap.products.old);
+            eq([rawProducts("ag-s") === sRawBefore, productsOf("ag-s")], [true, sOrig], "cqa3b (AK5): writing the snapshot back gives the old list");
+          }
+
+          // A name a later add brings back (remove + add with another category) verifies.
+          {
+            mkAgent("ag-r", "Omgården", "post@omgarden.no", "https://omgarden.no");
+            setProducts("ag-r", [{ name: "Sylteøy", category: "other", seasonal: false }]);
+            const tR = mkThread("rfb", "post@omgarden.no");
+            const r1 = pCreate([{ action: "remove", name: "Sylteøy" }, { action: "add", name: "Sylteøy", category: "preserves" }], {}, "ag-r", "post@omgarden.no", tR);
+            await cq.runCsChangeRequests(deps());
+            const rv = JSON.parse(R(r1.request.id).steps).filter((x: any) => x.step === "verify").pop();
+            eq([R(r1.request.id).status, productsOf("ag-r").map((p: any) => [p.name, p.category, p.source]), rv?.detail?.fields?.["vare «Sylteøy» fjernes"]],
+              ["verified", [["Sylteøy", "preserves", "owner_reported"]], "erstattet_av_ny_vare"],
+              "cqa4: remove «x» + add «x» (new category) → one product, verified");
+          }
+
+          // AK2: refused, nothing written.
+          {
+            const n0 = countRows();
+            const puts0 = knowledgePuts("ag-a");
+            const before = rawProducts("ag-a");
+            const add = (o: Record<string, unknown>) => ({ action: "add", name: "Gardskunst", category: "other", ...o });
+            const dup = aCreate([add({ name: "Egg" })]);
+            const dupAfterOther = aCreate([{ action: "remove", name: "Syltetøy" }, add({ name: "honning" })]);
+            const st = (x: any) => [x.status, x.error];
+            eq([dup.status, dup.error, dup.detail?.reason, dupAfterOther.error], [422, "product_name_taken", "navnet_finnes_alt", "product_name_taken"],
+              "cqa5 (AK2): a name already in the list (any case) → product_name_taken");
+            const eleven = Array.from({ length: 11 }, (_, i) => add({ name: `Vare ${i + 1}` }));
+            const unknownCat = aCreate([add({ category: "kosmetikk" })]);
+            eq([
+              st(unknownCat),
+              st(aCreate([add({ category: undefined })])),
+              st(aCreate([add({ name: "" })])),
+              st(aCreate([add({ name: " Gardskunst" })])),
+              st(aCreate([add({ name: "Gard\nskunst" })])),
+              st(aCreate([add({ name: "x".repeat(201) })])),
+              st(aCreate(eleven)),
+              st(aCreate([add({ price: "gratis" })])),
+              st(aCreate([add({ price: "" })])),
+              st(aCreate([add({ price: 120 })])),
+              st(aCreate([add({ unit: "" })])),
+              st(aCreate([add({ name: "Honning – kr 120" })])),
+              st(aCreate([add({ name: "HONNING" })])),
+              st(aCreate([add({ newName: "x" })])),
+              st(aCreate([add({}), add({ name: "gardskunst" })])),
+              st(aCreate([{ action: "remove", name: "egg", category: "eggs" }])),
+            ], [
+              ...Array.from({ length: 16 }, () => [400, "invalid_products"]),
+            ], "cqa6 (AK2): unknown or missing category, empty / untrimmed / control-char / too long name, more than 10 ops, a price that is no price, an empty unit, a price or header in the name, stray fields, a repeated add → 400");
+            ok(Array.isArray(unknownCat.detail?.categories) && unknownCat.detail.categories.includes("honey"), "cqa6b: an unknown category is answered with the allowed list");
+            eq([countRows() - n0, knowledgePuts("ag-a") - puts0, rawProducts("ag-a") === before], [0, 0, true], "cqa6c (AK2): nothing is written — no request row, no knowledge write, list unchanged");
+          }
+
+          // Organic gate: an organic product of a producer without a valid Debio status is refused.
+          {
+            const prevGate = process.env.RFB_ORGANIC_CLAIM_GATE;
+            process.env.RFB_ORGANIC_CLAIM_GATE = "1";
+            try {
+              const n0 = countRows();
+              const before = rawProducts("ag-a");
+              const o1 = aCreate([{ action: "add", name: "Økologisk lammekjøtt", category: "meat" }]);
+              eq([o1.status, o1.error, o1.detail?.route_to, countRows() - n0, rawProducts("ag-a") === before], [422, "write_path_would_change_list", "daniel", 0, true],
+                "cqa7: the organic gate applies to new products: refused for Daniel, nothing written");
+            } finally {
+              if (prevGate === undefined) delete process.env.RFB_ORGANIC_CLAIM_GATE; else process.env.RFB_ORGANIC_CLAIM_GATE = prevGate;
+            }
+          }
+
+          // The route: add with its fields passes the strict schema; >10 ops and stray keys are refused.
+          {
+            const prevKey3 = process.env.ADMIN_KEY;
+            process.env.ADMIN_KEY = "test-admin-key";
+            try {
+              const dry = await call("POST", "/change-requests", { vertical: "rfb", targetId: "ag-a", threadId: tA, requesterEmail: "post@leggtil.no", kind: "profile_update", products: [{ action: "add", name: "Gardskunst", category: "other", price: "fra kr 200", unit: "stk" }] });
+              eq([dry.status, dry.body?.dryRun, dry.body?.plan?.products?.after?.slice(-1), dry.body?.plan?.products?.added?.[0]?.price], [200, true, ["Gardskunst"], "fra kr 200"],
+                "cqa8: POST through the route: add is a dry run by default and shows the list after");
+              const bad = await call("POST", "/change-requests", { vertical: "rfb", targetId: "ag-a", threadId: tA, requesterEmail: "post@leggtil.no", kind: "profile_update", products: [{ action: "add", name: "Gardskunst", category: "other", seasonal: true }] });
+              const many = await call("POST", "/change-requests", { vertical: "rfb", targetId: "ag-a", threadId: tA, requesterEmail: "post@leggtil.no", kind: "profile_update", products: Array.from({ length: 11 }, (_, i) => ({ action: "add", name: `V${i}`, category: "other" })) });
+              eq([bad.status, many.status], [400, 400], "cqa8b: an unknown key in an add op, and more than 10 ops, are refused by the route");
+            } finally {
+              if (prevKey3 === undefined) delete process.env.ADMIN_KEY; else process.env.ADMIN_KEY = prevKey3;
+            }
+          }
+
+          // AK3: never restamped, never overwritten by enrichment input in the catalog.
+          {
+            const now = "2026-11-25T12:00:00.000Z";
+            const rep = { name: "Honning", category: "honey", seasonal: false, price: "kr 120", source: "owner_reported" as const, reportedVia: "cs_change_request:chg-1" };
+            const [kept, confirmed, forged] = ks.stampProductSources([rep, { ...rep, confirmedAt: now }, { ...rep, reportedVia: "enrichment-run" }], false, now);
+            eq([kept === rep, confirmed, forged.source], [true, rep, "enrichment"],
+              "cqa9 (AK3): stampProductSources off the owner path keeps owner_reported (drops a confirmation); without a CS reportedVia it is enrichment");
+            const [owned] = ks.stampProductSources([rep], true, now);
+            eq(owned, { name: "Honning", category: "honey", seasonal: false, price: "kr 120", source: "owner_manual", confirmedAt: now }, "cqa9b: the owner saving it in the portal makes it owner_manual");
+            ok(!(ks.OWNER_PRODUCT_SOURCES as readonly string[]).includes("owner_reported") && (ks.PRODUCT_SOURCES as readonly string[]).includes("owner_reported"),
+              "cqa9c: owner_reported is a product source, not one of the owner sources CS must leave alone");
+
+            mkAgent("ag-ac", "Kataloggården to", "post@katalog2.no", "https://katalog2.no");
+            setProducts("ag-ac", [rep, { name: "Egg", category: "eggs", seasonal: false, price: "kr 50" }]);
+            catalog.runProductCatalogSync(db, { agentId: "ag-ac" });
+            eq(catalogRow("ag-ac", "honning"), { name: "Honning", price_nok: 120, category: "honey", source: "owner_reported" }, "cqa10 (AK3): the catalog sync writes source owner_reported (not enrichment)");
+            // Scraped input for the same product (no source, another price and category).
+            setProducts("ag-ac", [{ name: "Honning", category: "other", seasonal: false, price: "kr 300" }, { name: "Egg", category: "eggs", seasonal: false, price: "kr 60" }]);
+            catalog.runProductCatalogSync(db, { agentId: "ag-ac" });
+            eq([catalogRow("ag-ac", "honning"), catalogRow("ag-ac", "egg")?.price_nok], [{ name: "Honning", price_nok: 120, category: "honey", source: "owner_reported" }, 60],
+              "cqa10b (AK3): scraped input never overwrites an owner_reported catalog row (an enrichment row still updates)");
+            // The owner's own word (owner_reported again) still updates it.
+            setProducts("ag-ac", [{ ...rep, price: "kr 140" }]);
+            catalog.runProductCatalogSync(db, { agentId: "ag-ac" });
+            eq(catalogRow("ag-ac", "honning")?.price_nok, 140, "cqa10c: a new owner_reported price updates the row");
+          }
+
+          // AK4: CS may later rename / remove an owner_reported product; owner sources and a locked list still go to Daniel.
+          {
+            catalog.runProductCatalogSync(db, { agentId: "ag-a" }); // the catalog now has owner_reported rows for ag-a
+            const ren = aCreate([{ action: "rename", name: "Honning", newName: "Lynghonning" }]);
+            await cq.runCsChangeRequests(deps());
+            const renamed = productsOf("ag-a").find((p: any) => p.name === "Lynghonning");
+            eq([R(ren.request.id).status, renamed?.source, renamed?.price], ["verified", "owner_reported", "kr 120"], "cqa11 (AK4): CS renames an owner_reported product (source and price kept)");
+            const rem = aCreate([{ action: "remove", name: "Lynghonning" }, { action: "remove", name: "egg" }]);
+            await cq.runCsChangeRequests(deps());
+            eq([R(rem.request.id).status, productsOf("ag-a").map((p: any) => p.name)], ["verified", ["Gressfôra kjøtt", "Syltetøy"]],
+              "cqa11b (AK4): CS removes an owner_reported product, and owner_reported products do not block the rest of the list");
+
+            mkAgent("ag-am", "Manuellgården", "post@manuell.no", "https://manuell.no");
+            setProducts("ag-am", [{ name: "Ost", category: "dairy", seasonal: false, source: "owner_manual", confirmedAt: "2026-11-01T00:00:00Z" }, { name: "Ull", category: "other", seasonal: false }]);
+            const tAm = mkThread("rfb", "post@manuell.no");
+            const am = (products: unknown) => pCreate(products, {}, "ag-am", "post@manuell.no", tAm);
+            const m1 = am([{ action: "remove", name: "Ost" }]);
+            const m2 = am([{ action: "add", name: "Smør", category: "dairy" }]);
+            const tPo2 = mkThread("rfb", "post@eiergarden.no");
+            const i1 = pCreate([{ action: "add", name: "Lammeskank", category: "meat" }], {}, "ag-po", "post@eiergarden.no", tPo2);
+            const i2 = pCreate([{ action: "rename", name: "Lammelår", newName: "Lammelår (fersk)" }], {}, "ag-po", "post@eiergarden.no", tPo2);
+            const tPl2 = mkThread("rfb", "post@lasgarden.no");
+            const l1 = pCreate([{ action: "add", name: "Smør", category: "dairy" }], {}, "ag-pl", "post@lasgarden.no", tPl2);
+            const sum = (x: any) => [x.status, x.error, x.detail?.route_to, x.detail?.why];
+            eq([sum(m1), sum(m2), sum(i1), sum(i2), sum(l1)], [
+              [422, "product_owner_controlled", "daniel", "source:owner_manual"],
+              [422, "product_owner_controlled", "daniel", "varelista_har_varer_fra_eier"],
+              [422, "product_owner_controlled", "daniel", "varelista_har_varer_fra_eier"],
+              [422, "product_owner_controlled", "daniel", "source:owner_import"],
+              [422, "product_owner_controlled", "daniel", "varelista_laast_av_eier"],
+            ], "cqa12 (AK4): owner_manual / owner_import products, a list holding them and an owner-locked list still go to Daniel — also for add");
+          }
+
+          // B1: an add of a name the owner set in the catalog (portal «Legg til vare» / stock) goes to Daniel.
+          {
+            mkAgent("ag-ab", "Portalgården", "post@portalgarden.no", "https://portalgarden.no");
+            setProducts("ag-ab", [{ name: "Ull", category: "other", seasonal: false }]);
+            db.prepare("INSERT INTO products (id, agent_id, name, name_norm, price_nok, category, source, availability_source) VALUES ('pr-ab1', 'ag-ab', 'Smør', 'smør', 150, 'dairy', 'owner', 'producer_dashboard')").run();
+            const tAb = mkThread("rfb", "post@portalgarden.no");
+            const n0 = countRows();
+            const before = rawProducts("ag-ab");
+            const b1 = pCreate([{ action: "add", name: "Smør", category: "dairy", price: "kr 90" }], {}, "ag-ab", "post@portalgarden.no", tAb);
+            const b2 = pCreate([{ action: "add", name: "smør", category: "other" }], { apply: false }, "ag-ab", "post@portalgarden.no", tAb);
+            await cq.runCsChangeRequests(deps());
+            eq([b1.status, b1.error, b1.detail?.route_to, b1.detail?.why, b1.detail?.name, b2.error, countRows() - n0, rawProducts("ag-ab") === before],
+              [422, "product_owner_controlled", "daniel", "katalog_source:owner", "Smør", "product_owner_controlled", 0, true],
+              "cqa13 (B1): an add of a product the owner added in the portal (only in the catalog) is refused for Daniel, nothing written");
+            catalog.runProductCatalogSync(db, { agentId: "ag-ab" });
+            eq(catalogRow("ag-ab", "smør"), { name: "Smør", price_nok: 150, category: "dairy", source: "owner" }, "cqa13b (B1): the owner's catalog price stays");
+          }
+
+          // Defence in depth: incoming owner_reported never overwrites what the owner set in the catalog.
+          {
+            mkAgent("ag-ad", "Forsvarsgården", "post@forsvar.no", "https://forsvar.no");
+            const ins = db.prepare("INSERT INTO products (id, agent_id, name, name_norm, price_nok, category, source, availability_source, owner_confirmed_at) VALUES (?, 'ag-ad', ?, ?, ?, 'dairy', ?, ?, ?)");
+            ins.run("pr-d1", "Smør", "smør", 150, "owner", "enrichment", null);
+            ins.run("pr-d2", "Ost", "ost", 150, "owner_manual", "enrichment", null);
+            ins.run("pr-d3", "Rømme", "rømme", 150, "enrichment", "producer_dashboard", null);
+            ins.run("pr-d4", "Fløte", "fløte", 150, "enrichment", "admin_producer_confirmed", null);
+            ins.run("pr-d5", "Kefir", "kefir", 150, "enrichment", "enrichment", "2026-11-01T00:00:00Z");
+            ins.run("pr-d6", "Myse", "myse", 150, "enrichment", "enrichment", null);
+            const rep = (name: string) => ({ name, category: "other", seasonal: false, price: "kr 90", source: "owner_reported", reportedVia: "cs_change_request:chg-x" });
+            setProducts("ag-ad", ["Smør", "Ost", "Rømme", "Fløte", "Kefir", "Myse"].map(rep));
+            catalog.runProductCatalogSync(db, { agentId: "ag-ad" });
+            const pr = (n: string) => { const r = catalogRow("ag-ad", n); return [r?.price_nok, r?.source]; };
+            eq([pr("smør"), pr("ost"), pr("rømme"), pr("fløte"), pr("kefir"), pr("myse")],
+              [[150, "owner"], [150, "owner_manual"], [150, "enrichment"], [150, "enrichment"], [150, "enrichment"], [90, "owner_reported"]],
+              "cqa14: the catalog sync never lets owner_reported replace an owner row, owner stock, an admin-confirmed price or an owner confirmation (an enrichment row still updates)");
+          }
+
+          // N2: an added product not yet on the public surfaces stays executed.
+          {
+            mkAgent("ag-av", "Ventegården", "post@ventegarden.no", "https://ventegarden.no");
+            setProducts("ag-av", []);
+            const tAv = mkThread("rfb", "post@ventegarden.no");
+            const v1 = pCreate([{ action: "add", name: "Rabarbra", category: "vegetables" }], {}, "ag-av", "post@ventegarden.no", tAv);
+            staleSurface = true;
+            await cq.runCsChangeRequests(deps());
+            staleSurface = false;
+            const vStale = R(v1.request.id);
+            const vStep = JSON.parse(vStale.steps).filter((x: any) => x.step === "verify").pop();
+            eq([vStale.status, vStep?.detail?.fields?.["vare «Rabarbra» legges til"]], ["executed", "ikke_synlig_ennaa"],
+              "cqa15: an add stored but not yet on card / page stays executed (ikke_synlig_ennaa)");
+            await cq.runCsChangeRequests(deps());
+            eq(R(v1.request.id).status, "verified", "cqa15b: verified once it shows");
+          }
+        }
+      }
+
+      // ── dev-request 2026-11-26-cs-endring-som-eier-opplevagent ───────
+      // The owner's own request on an owner-claimed Opplevagent profile;
+      // address as one unit (street, postnummer, poststed, map point); the
+      // dry run reports locks. The geocoder is stubbed (no outbound calls).
+      {
+        const store = require("./experience-store") as typeof import("./experience-store");
+        const au = require("./opplevagent-address-unit") as typeof import("./opplevagent-address-unit");
+        const geoCalls: Array<{ street: string; postnummer: string; poststed: string }> = [];
+        let geoAnswer: { lat: number; lon: number; confidence: string } | null = { lat: 59.9155, lon: 10.7351, confidence: "high" };
+        const geocode: import("./cs-change-requests").AddressGeocoder = async (a) => { geoCalls.push(a); return geoAnswer; };
+        const gdeps = () => deps({ geocode });
+        const OWNER_LOCKS = JSON.stringify({ owner_locks: { about_text: { locked_at: "2026-11-01T00:00:00Z", by: "owner" } } });
+        const mkExp = (id: string, navn: string, epost: string, site: string, slug: string, contentSource: string | null, fp: string | null = null) => {
+          exp.prepare(
+            `INSERT INTO experience_providers (id, navn, epost, hjemmeside, slug, content_source, adresse, postnummer, poststed, lat, lon, about_text, field_provenance)
+             VALUES (?, ?, ?, ?, ?, ?, 'Gamleveien 1', '0150', 'Oslo', 59.9100, 10.7500, 'Gammel tekst om bryggeriet', ?)`,
+          ).run(id, navn, epost, site, slug, contentSource, fp);
+        };
+        mkExp("ep-own", "Ølsmia Test", "post@olsmia.no", "https://olsmia.no", "olsmia-test--own", "claim", OWNER_LOCKS);
+        mkExp("ep-man", "Manuellgården", "post@manuellgarden.no", "https://manuellgarden.no", "manuellgarden--man", "manual");
+        const cols = (id: string) => exp.prepare("SELECT adresse, postnummer, poststed, lat, lon FROM experience_providers WHERE id = ?").get(id) as any;
+        const auditFor = (id: string) => exp.prepare("SELECT field_name, new_value, source_url FROM gardssalg_content_audit WHERE provider_id = ? ORDER BY rowid").all(id) as any[];
+        const expCreate = (targetId: string, from: string, thread: string | null, changes: Record<string, string>, apply = true) =>
+          cq.createChangeRequest({ vertical: "experiences", targetId, threadId: thread, requesterEmail: from, kind: "profile_update", createdBy: "claude", apply, changes }, { env: ON }) as any;
+
+        // parse: one unit, venue name tolerated, refusals.
+        const pu = (v: string) => { const x = au.parseAddressUnit(v); return x.ok ? [x.street, x.postnummer, x.poststed, x.ignored] : x.reason; };
+        eq([pu("Universitetsgata 2, 0164 Oslo"), pu("Rebel, Universitetsgata 2, 0164 Oslo, Norge"), pu("Universitetsgata 2 0164 Oslo")],
+          [["Universitetsgata 2", "0164", "Oslo", []], ["Universitetsgata 2", "0164", "Oslo", ["Rebel"]], ["Universitetsgata 2", "0164", "Oslo", []]],
+          "cse1: «gate, postnummer poststed» is one unit; a leading venue name is not stored in adresse; a trailing «Norge» is dropped");
+        eq([pu("Universitetsgata 2"), pu("Postboks 12, 0164 Oslo"), pu("Universitetsgata 2, 9999 Oslo"), pu("Universitetsgata 2, 0164 Bergen")],
+          ["adresse_mangler_postnummer_og_poststed", "postboks_er_ikke_besoksadresse", "postnummer_ukjent:9999", "poststed_passer_ikke_postnummer:0164=OSLO"],
+          "cse2: no postnummer, a post box, an unknown postnummer, a place that is not the postnummer's → refused");
+
+        // AK3 (+ dry run of the owner path): what each field's write will do.
+        const tOwn = mkThread("experiences", "post@olsmia.no");
+        const tNabo = mkThread("experiences", "naboen@example.no");
+        const dOwn = expCreate("ep-own", "post@olsmia.no", tOwn, { address: "Rebel, Universitetsgata 2, 0164 Oslo", email: "post@olsmia.no" }, false);
+        eq([dOwn.plan.would_be, dOwn.plan.fields, dOwn.plan.address_unit?.adresse, dOwn.plan.address_unit?.postnummer, dOwn.plan.address_unit?.ikke_lagret],
+          ["queued", { address: "owner_request", email: "ok" }, "Universitetsgata 2", "0164", ["Rebel"]],
+          "cse3: dry run from the registered address on an owner-claimed profile → address owner_request, e-mail ok, queued; the unit and the dropped venue name shown");
+        const dNabo = expCreate("ep-own", "naboen@example.no", tNabo, { address: "Universitetsgata 2, 0164 Oslo", name: "Ølsmia" }, false);
+        ok(dNabo.plan.would_be === "approval_needed" && String(dNabo.plan.fields?.address).startsWith("locked: adresse: eier-overtatt profil")
+          && String(dNabo.plan.fields?.name).startsWith("locked: navn:") && dNabo.plan.reason === "avsender_ikke_profilens_adresse",
+          `cse4 (AK3): a field that would be stopped says locked: <reason> and would_be approval_needed, not queued (got ${JSON.stringify(dNabo.plan.fields)} ${dNabo.plan.would_be})`);
+        const dPlain = expCreate("ep-1", "hei@siderivest.no", mkThread("experiences", "hei@siderivest.no"), { about_text: "Velkommen til sideriet vårt" }, false);
+        eq([dPlain.plan.fields, dPlain.plan.would_be], [{ about_text: "ok" }, "queued"], "cse5: a field no lock stops → ok");
+        eq([expCreate("ep-own", "post@olsmia.no", tOwn, { address: "Universitetsgata 2, 9999 Oslo" }, false).error, expCreate("ep-own", "post@olsmia.no", tOwn, { address: "Universitetsgata 2" }, false).detail?.reason],
+          ["invalid_address", "adresse_mangler_postnummer_og_poststed"], "cse6: an invalid address unit is refused already in the dry run");
+
+        // AK4: the map lookup fails → nothing of the four columns (or the point) changes.
+        const before = cols("ep-own");
+        const nAudit = auditFor("ep-own").length;
+        geoAnswer = null;
+        const f1 = expCreate("ep-own", "post@olsmia.no", tOwn, { address: "Universitetsgata 2, 0164 Oslo" });
+        await cq.runCsChangeRequests(gdeps());
+        eq([R(f1.request.id).status, cols("ep-own"), auditFor("ep-own").length], ["failed", before, nAudit],
+          "cse7 (AK4): failed map lookup → request failed, adresse/postnummer/poststed/lat/lon unchanged, no audit row");
+        ok(String(R(f1.request.id).status_reason).includes("kartoppslaget fant ikke"), "cse7b: the reason says the map lookup found nothing");
+        geoAnswer = { lat: 0, lon: 0, confidence: "high" };
+        const f2 = expCreate("ep-own", "post@olsmia.no", tOwn, { address: "Universitetsgata 2, 0164 Oslo", name: "Ølsmia Bryggeri" });
+        await cq.runCsChangeRequests(gdeps());
+        eq([R(f2.request.id).status, cols("ep-own"), (exp.prepare("SELECT navn FROM experience_providers WHERE id = 'ep-own'").get() as any).navn], ["failed", before, "Ølsmia Test"],
+          "cse8 (AK4): a point outside Norway counts as a failed lookup — nothing written, not even the other field");
+
+        // AK1: the owner's own address change → verified, all four columns and the point changed.
+        geoAnswer = { lat: 59.9155, lon: 10.7351, confidence: "high" };
+        const nCalls = calls.length;
+        const a1 = expCreate("ep-own", "post@olsmia.no", tOwn, { address: "Universitetsgata 2, 0164 Oslo" });
+        eq([a1.request.status, a1.request.authority], ["queued", "registered_email"], "cse9: filed from the registered address → queued");
+        await cq.runCsChangeRequests(gdeps());
+        const a1r = R(a1.request.id);
+        eq([a1r.status, cols("ep-own")], ["verified", { adresse: "Universitetsgata 2", postnummer: "0164", poststed: "Oslo", lat: 59.9155, lon: 10.7351 }],
+          "cse10 (AK1): address change from the registered e-mail on an owner-claimed profile → verified; street, postnummer, poststed and map point changed");
+        const src1 = `owner-request via cs-change-request ${a1.request.id}`;
+        const aud1 = auditFor("ep-own").filter((x) => x.source_url === src1);
+        eq(aud1.map((x) => [x.field_name, x.new_value]), [["adresse", "Universitetsgata 2"], ["postnummer", "0164"], ["poststed", "Oslo"]],
+          "cse11: one audit row per address column, source «owner-request via cs-change-request <id>»");
+        const fp1 = JSON.parse((exp.prepare("SELECT field_provenance FROM experience_providers WHERE id = 'ep-own'").get() as any).field_provenance);
+        ok(fp1.adresse?.source_url === src1 && fp1.postnummer?.source_url === src1 && fp1.poststed?.source_url === src1 && !!fp1.owner_locks?.about_text,
+          "cse12: field_provenance for adresse/postnummer/poststed says owner-request; the owner's own locks are kept");
+        const snap1 = JSON.parse(a1r.snapshot!).address;
+        eq([snap1.old, snap1.old_columns?.adresse, snap1.old_columns?.postnummer, snap1.old_columns?.poststed, snap1.old_columns?.lat, snap1.old_columns?.lon, snap1.new?.lat],
+          ["Gamleveien 1", "Gamleveien 1", "0150", "Oslo", 59.91, 10.75, 59.9155], "cse13: the snapshot keeps all old columns and the old point (rollback)");
+        const vStep = JSON.parse(a1r.steps).filter((x: any) => x.step === "verify").pop();
+        ok(String(vStep?.detail?.fields?.address).includes("JSON-LD"), "cse14: verified on the public page's JSON-LD streetAddress");
+        ok(!calls.slice(nCalls).some((c) => c.path.endsWith("gardssalg-set-address")), "cse15: the owner path never calls the admin address route");
+        eq(geoCalls[geoCalls.length - 1], { street: "Universitetsgata 2", postnummer: "0164", poststed: "Oslo" }, "cse16: the map point is looked up for exactly the unit");
+
+        // Owner path for the other locked fields: name (claim row) and about_text (owner_locks).
+        const aboutNew = "Ølsmia er et lite bryggeri på Grünerløkka i Oslo. Vi brygger øl i små batcher og tar imot besøk til smaking i bryggeriet.";
+        const n1 = expCreate("ep-own", "post@olsmia.no", tOwn, { name: "Ølsmia Bryggeri", about_text: aboutNew });
+        await cq.runCsChangeRequests(gdeps());
+        const n1r = R(n1.request.id);
+        const row1 = exp.prepare("SELECT navn, about_text FROM experience_providers WHERE id = 'ep-own'").get() as any;
+        eq([n1r.status, row1.navn, row1.about_text], ["verified", "Ølsmia Bryggeri", aboutNew], "cse17: name and an owner-locked about_text from the owner → written as the owner's own, verified");
+        eq(auditFor("ep-own").filter((x) => x.source_url === `owner-request via cs-change-request ${n1.request.id}`).map((x) => x.field_name), ["navn", "about_text"],
+          "cse18: their audit rows say owner-request via cs-change-request <id>");
+        ok(calls.some((c) => c.path.endsWith("gardssalg-set-field-lock") && c.body.provider_id === "ep-own" && c.body.field === "about_text"), "cse19: the content field is locked after the write, as before");
+
+        // AK2: without the owner's authority nothing is written.
+        const beforeNabo = cols("ep-own");
+        const x1 = expCreate("ep-own", "naboen@example.no", tNabo, { address: "Storgata 1, 0155 Oslo" });
+        eq([x1.request.status, x1.request.status_reason], ["approval_needed", "avsender_ikke_profilens_adresse"], "cse20 (AK2): wrong sender → approval queue");
+        crm.crmService.ingestThread({ threadId: "kontakt-cse-1", subject: "[Kontaktskjema] ny adresse", category: "innkommende", messages: [{ messageId: "kontakt-cse-1-in", direction: "in", fromEmail: "post@olsmia.no", sentAt: ago(1) }] }, "post@olsmia.no", "experiences");
+        const x2 = expCreate("ep-own", "post@olsmia.no", "kontakt-cse-1", { address: "Storgata 1, 0155 Oslo" });
+        eq([x2.request.status, x2.request.status_reason], ["approval_needed", "kontaktskjema"], "cse21 (AK2): the contact form → approval queue");
+        await cq.runCsChangeRequests(gdeps());
+        eq(cols("ep-own"), beforeNabo, "cse22 (AK2): neither is written");
+        // Even approved by Daniel, a request without the owner's authority meets the lock.
+        cq.approveChangeRequest(x1.request.id);
+        await cq.runCsChangeRequests(gdeps());
+        const x1r = R(x1.request.id);
+        const x1w = JSON.parse(x1r.steps).find((x: any) => x.step === "write_address");
+        eq([x1r.status, x1w?.detail?.mode, x1w?.detail?.result?.reason, cols("ep-own")], ["failed", "admin", "owner_locked", beforeNabo],
+          "cse23 (AK2): an approved request without owner authority is written as admin and stopped by owner_locked; nothing changed");
+        // The enrichment write path and the plain admin writer still meet the lock.
+        eq(store.applyGardssalgProviderAddress("ep-own", { adresse: "Storgata 1", postnummer: "0155", poststed: "Oslo" }, "https://example.no/kontakt"), [],
+          "cse24 (AK2): enrichment's address writer writes nothing on an owner-claimed row");
+        const ownRow = exp.prepare("SELECT content_source, field_provenance FROM experience_providers WHERE id = 'ep-own'").get() as any;
+        eq([store.isGardssalgFieldOwnerLocked(ownRow, "adresse"), (store.applyGardssalgSetAddress("ep-own", "Storgata 1", "admin-test") as any).reason, cols("ep-own")],
+          [true, "owner_locked", beforeNabo], "cse25 (AK2): adresse stays owner_locked for every other writer");
+        // A forged owner context: the writer checks the request row itself.
+        const unit = { street: "Storgata 1", postnummer: "0155", poststed: "Oslo", lat: 59.91, lon: 10.75 };
+        const forge = (id: string) => store.applyGardssalgSetAddressUnit("ep-own", unit, "x", { ownerRequest: { changeRequestId: id } }) as any;
+        db.prepare("UPDATE cs_change_requests SET status = 'executing' WHERE id = ?").run(x1.request.id); // approved, being executed
+        const fApproved = forge(x1.request.id).detail;
+        db.prepare("UPDATE cs_change_requests SET status = 'failed' WHERE id = ?").run(x1.request.id);
+        const fDone = forge(a1.request.id).detail; // owner authority, but not being executed
+        db.prepare("UPDATE cs_change_requests SET status = 'executing' WHERE id = ?").run(a1.request.id);
+        const fValue = forge(a1.request.id).detail; // a different address than the request asked for
+        const fOther = (store.applyGardssalgSetAddressUnit("ep-man", { ...unit, street: "Universitetsgata 2", postnummer: "0164" }, "x", { ownerRequest: { changeRequestId: a1.request.id } }) as any).detail;
+        db.prepare("UPDATE cs_change_requests SET status = 'verified' WHERE id = ?").run(a1.request.id);
+        eq([fApproved, forge("chg-finnes-ikke").detail, fDone, fValue, fOther, cols("ep-own")],
+          ["owner_request_no_owner_authority", "owner_request_not_found", "owner_request_not_executing", "owner_request_value_mismatch", "owner_request_wrong_target", beforeNabo],
+          "cse26 (AK2): an owner context is only honoured for a real executing request with owner authority, for this provider and value");
+        // A direct admin HTTP call cannot use the owner path.
+        {
+          const prevKey = process.env.ADMIN_KEY;
+          process.env.ADMIN_KEY = prevKey || "cse-admin-key";
+          try {
+            const router = (require("../routes/opplevelser") as typeof import("../routes/opplevelser")).default as any;
+            const callRoute = (url: string, body: any) => new Promise<{ status: number; body: any }>((resolve) => {
+              const req: any = { method: "POST", url, originalUrl: url, path: url, query: {}, headers: { "x-admin-key": process.env.ADMIN_KEY }, body, get() { return undefined; } };
+              const res: any = { statusCode: 200, status(c: number) { this.statusCode = c; return this; }, json(p: any) { resolve({ status: this.statusCode, body: p }); return this; } };
+              router.handle(req, res, (err?: any) => resolve({ status: 500, body: { error: String(err) } }));
+            });
+            db.prepare("UPDATE cs_change_requests SET status = 'executing' WHERE id = ?").run(a1.request.id);
+            const smuggle = { ownerRequest: { changeRequestId: a1.request.id }, owner_request: true, change_request_id: a1.request.id, dataSource: "owner" };
+            const h1 = await callRoute("/admin/gardssalg-set-address", { provider_id: "ep-own", value: "Universitetsgata 2", source: src1, ...smuggle });
+            const h2 = await callRoute("/admin/gardssalg-set-provider-name", { provider_id: "ep-own", value: "Kapret navn", source: src1, ...smuggle });
+            db.prepare("UPDATE cs_change_requests SET status = 'verified' WHERE id = ?").run(a1.request.id);
+            eq([h1.status, h1.body?.error, h2.status, h2.body?.error, (exp.prepare("SELECT navn FROM experience_providers WHERE id = 'ep-own'").get() as any).navn],
+              [409, "owner_locked", 409, "owner_locked", "Ølsmia Bryggeri"], "cse27 (AK2): a direct admin HTTP call with owner-path fields in the body is still owner_locked");
+          } finally {
+            if (prevKey === undefined) delete process.env.ADMIN_KEY; else process.env.ADMIN_KEY = prevKey;
+          }
+        }
+        // content_source 'manual' locks every field; the owner's request goes through the same narrow path.
+        const m1 = expCreate("ep-man", "post@manuellgarden.no", mkThread("experiences", "post@manuellgarden.no"), { address: "Universitetsgata 2, 0164 Oslo" });
+        await cq.runCsChangeRequests(gdeps());
+        eq([R(m1.request.id).status, cols("ep-man").adresse], ["verified", "Universitetsgata 2"], "cse28: on a content_source=manual profile the owner's own address change → verified");
+      }
     } catch (err: any) {
       failed++;
       failures.push("unexpected error: " + String(err?.stack || err));

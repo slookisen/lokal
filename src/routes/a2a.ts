@@ -28,6 +28,7 @@ import { agentCardUsageLogger } from "../services/mcp-usage-logger";
 import { recordA2aDelivery } from "../services/profile-ai-deliveries";
 import { aiProfileLinksJson } from "../middleware/ai-profile-links";
 import { agentCardProvider } from "../services/company-legal";
+import { rfbAgentCardFaqLinks } from "./rfb-for-produsenter";
 import { isPaymentsEnabled } from "../services/payment-service";
 import { a2aMessageData, capA2aData } from "../utils/a2a-message";
 import { capFreeText } from "../utils/free-text";
@@ -38,6 +39,7 @@ import { emailRevealGuardEnabled, withKnowledgeEmailNull } from "../services/ema
 import { rfbEmailHiddenIds } from "../services/contact-form-only";
 import { guardConversationEmails, messageForListener, liveStreamCacheControl } from "../services/conversation-email-guard";
 import { readSearchText, geocodeSearchPlace, discoveryQueryOf, outsideNorwayText, noProductMatchText } from "../services/rfb-search-reading";
+import { A2A_PROTOCOL_VERSION } from "../services/a2a-protocol-version";
 import {
   isOrderAgentActionsEnabled,
   orderIdForTaskRequest,
@@ -61,6 +63,37 @@ import {
 
 const router = Router();
 const BASE_URL = process.env.BASE_URL || "http://localhost:3000";
+
+// ─── Producer-answer skill (dev-request 2026-11-06-rfb-svar-til-kjoperagenter-tredje-person) ──
+// The skill that starts a conversation record per matching producer used to
+// be «agent-conversation» / «Start Agent Negotiation». Nothing is negotiated:
+// the platform answers in the third person from the producer's public
+// profile, marked «Automatisk svar fra Rett fra Bonden». The card shows only
+// the new id; the old id is still read as an alias of it.
+export const PRODUCER_ANSWER_SKILL_ID = "producer-profile-answer";
+export const RFB_SKILL_ALIASES: Readonly<Record<string, string>> = { "agent-conversation": PRODUCER_ANSWER_SKILL_ID };
+
+/** A requested skill id with an old id read as its current one; undefined when none was sent. */
+export function resolveRfbSkillId(skillId: unknown): string | undefined {
+  if (typeof skillId !== "string" || !skillId.trim()) return undefined;
+  const id = skillId.trim();
+  return RFB_SKILL_ALIASES[id] ?? id;
+}
+
+/** The skill id a message/send names (params.skillId, params.metadata.skillId or message.metadata.skillId). */
+export function requestedRfbSkillId(params: any): string | undefined {
+  return resolveRfbSkillId(params?.skillId ?? params?.metadata?.skillId ?? params?.message?.metadata?.skillId);
+}
+
+function producerAnswerSkill(): Record<string, unknown> {
+  return {
+    id: PRODUCER_ANSWER_SKILL_ID,
+    name: "Answer about a producer from its profile",
+    description: "message/send starts a conversation record with the best-matching producers. Each one gets an automated answer from Rett fra Bonden in the third person, built from the producer's public profile and marked «Automatisk svar fra Rett fra Bonden». The producer does not answer, and nothing is agreed or ordered.",
+    tags: ["producer info", "contact", "local food"],
+    examples: ["Which farms near Trondheim sell honey, and how do I contact them?"],
+  };
+}
 
 // ─── A2A v0.3.0 spec-compliant response helpers (Phase 4.13 / WO #4) ──
 // Spec: task.status is an object {state, timestamp}, not a bare string.
@@ -132,11 +165,11 @@ router.get("/a2a", (_req: Request, res: Response) => {
         description: "Open agent-to-agent food marketplace operator. Norges første A2A-markedsplass for lokal mat.",
       },
       version: "1.0.0",
-      // A2A v1.0 fields, dual-published alongside legacy `authentication`/`interfaces`
-      // below (additive-only — dev-request 2026-07-13-a2a-card-v1-signing slice 1).
-      // Kept in parity with marketplaceRegistry.getRegistryCard()'s v1.0 fields per
-      // that dev-request's acceptance criterion 4 (this card vs. the .well-known card).
-      protocolVersion: "1.0.0",
+      // A2A top-level protocol fields, alongside legacy `authentication`/`interfaces`
+      // below (dev-request 2026-07-13-a2a-card-v1-signing slice 1). Kept in parity
+      // with marketplaceRegistry.getRegistryCard() per that dev-request's acceptance
+      // criterion 4. protocolVersion: the ONE constant (A2A dev-request F1-4).
+      protocolVersion: A2A_PROTOCOL_VERSION,
       preferredTransport: "JSONRPC",
       additionalInterfaces: [
         { url: `${process.env.BASE_URL || "https://rettfrabonden.com"}/api/marketplace`, transport: "HTTP+JSON" },
@@ -183,7 +216,7 @@ router.get("/a2a", (_req: Request, res: Response) => {
       ],
       skills: [
         { id: "discover-local-food-agents", name: "Discover Local Food Agents", description: `Search ${agents.length}+ local food producers in Norway, cross-checked against the Brønnøysund register`, tags: ["local food", "farm direct", "Norway"], examples: ["Find farms near Oslo", "finn grønnsaker i Bergen"] },
-        { id: "agent-conversation", name: "Start Agent Negotiation", description: "Initiate buyer-seller conversation between agents", tags: ["negotiate", "order", "transaction"], examples: ["negotiate delivery of tomatoes"] },
+        producerAnswerSkill(),
         { id: "build-shopping-cart", name: "Build a shopping cart", description: `Cart and order flow is available via the MCP server (POST /mcp): find offers with lokal_find_offers, then lokal_cart_create, lokal_cart_add_item, lokal_cart_view and lokal_cart_submit (${isPaymentsEnabled() ? "pickup order; producers that take prepayment return a Stripe payment link the buyer approves themselves, the others are paid at pickup" : "pickup order, no payment"}). Not available through message/send on /a2a.`, tags: ["cart", "order", "local food", "pickup", "mcp"], examples: ["MCP tools/call lokal_find_offers {items: [\"potet\"], near: \"Oslo\"}", "MCP tools/call lokal_cart_create"] },
         // Fase B3 (mine ordrer): only with ORDER_AGENT_ACTIONS_ENABLED on; off, the card is unchanged.
         ...(isOrderAgentActionsEnabled() ? [managePickupOrderSkill()] : []),
@@ -571,6 +604,10 @@ async function handleMessageSend(params: any, id: any, req: Request, res: Respon
     // present only when the tag filter was actually dropped, so a
     // tagsRelaxed:false result is byte-identical to before this change.
     const relaxedFilters = tagsRelaxed ? ["tags"] : undefined;
+    // The skill the caller named, its old id read as the current one
+    // (RFB_SKILL_ALIASES); absent when none was named, so such an answer is
+    // as before.
+    const skill = requestedRfbSkillId(params);
     // Slice I-AA: lokal_search's texts for a place outside Norway and for
     // words that match no product nationwide (services/rfb-search-reading.ts).
     const note = outsideNorway ? outsideNorwayText(outsideNorway)
@@ -595,6 +632,7 @@ async function handleMessageSend(params: any, id: any, req: Request, res: Respon
               conversations,
               parsedQuery: loggedQuery,
               relaxed_filters: relaxedFilters,
+              skill,
               note,
             },
           }),
@@ -836,7 +874,7 @@ function handleAgentInfo(params: any, id: any, req: Request, res: Response) {
 // REST ENDPOINTS (backward compat + human use)
 // ═══════════════════════════════════════════════════════════════
 
-// GET /.well-known/agent-card.json — A2A Agent Card discovery (spec v1.0.0 compliant)
+// GET /.well-known/agent-card.json — A2A Agent Card discovery (protocolVersion: A2A_PROTOCOL_VERSION)
 // The official A2A spec requires agent-card.json, not agent.json.
 // We serve both paths: the correct one and the legacy one for backward compat.
 function serveAgentCard(_req: Request, res: Response) {
@@ -856,6 +894,10 @@ function serveAgentCard(_req: Request, res: Response) {
       llms: `${BASE_URL}/llms.txt`,
       openapi: `${BASE_URL}/openapi.json`,
     },
+    // A2A dev-request 2026-11-06-faq-fra-forsiden-begge-plattformer: the FAQ
+    // pages, only while FOR_PRODUSENTER_PAGE_ENABLED is on (no key when off,
+    // so the card is unchanged).
+    ...rfbAgentCardFaqLinks(BASE_URL),
   };
 
   // JWS card signing (dev-request 2026-07-13-a2a-card-v1-signing slice 2) —
@@ -872,7 +914,7 @@ function serveAgentCard(_req: Request, res: Response) {
   res.json(card);
 }
 
-router.get("/.well-known/agent-card.json", agentCardUsageLogger("rfb"), serveAgentCard); // A2A spec v1.0.0
+router.get("/.well-known/agent-card.json", agentCardUsageLogger("rfb"), serveAgentCard); // A2A well-known path
 router.get("/.well-known/agent.json", agentCardUsageLogger("rfb"), serveAgentCard);       // Legacy compat
 
 // GET /.well-known/jwks.json — JWKS for verifying A2A agent-card signatures

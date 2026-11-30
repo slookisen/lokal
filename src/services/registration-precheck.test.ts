@@ -10,7 +10,8 @@
  *          410, exact vetted duplicate); any unavailable source (Brreg down /
  *          hang, MX down, website 5xx / throw) never yields godkjenn; a
  *          realistic Enhetsregisteret fixture; privacy (no Brreg name, no
- *          page text stored); name matcher; env flag.
+ *          page text stored); name matcher; env flag; junk content (R3:
+ *          keyboard-mash name, link-only description; + disposable → avvis).
  *   db     gatherRegistrationPrecheckInput duplicates + owner claim.
  *   routes GET self-registered-review-queue returns precheck/precheck_at/
  *          age_days (+ org_nr/city) with the old fields first and the same
@@ -29,7 +30,8 @@
 import Database from "better-sqlite3";
 import {
   type RegistrationPrecheckDeps, type RegistrationPrecheckInput, BRREG_ENHET_URL, assessRegistration,
-  precheckNameMatches, readBrregEnhet, registrationPrecheckEnabled,
+  assessJunkContent, descriptionLinkOnlyHost, domainTiesToName, junkNameReason, precheckNameMatches, readBrregEnhet,
+  registrationPrecheckEnabled,
 } from "./registration-precheck";
 
 export interface TestSummary {
@@ -130,6 +132,7 @@ function baseInput(over: Partial<RegistrationPrecheckInput> = {}): RegistrationP
     url: "https://solbakkengard.no",
     city: "Mesnali",
     orgNr: ORG,
+    orgNrSelfReported: true,
     duplicates: { exact_ids: [], exact_vetted_ids: [], name_place_ids: [] },
     ownerClaimConfirmed: false,
     ...over,
@@ -165,6 +168,19 @@ export async function runRegistrationPrecheckTests(opts: { log?: boolean } = {})
   ok(precheckNameMatches("Solbakken Gård", "Solbakken Gård Kari Nordmann"), "name: ENK with owner name");
   ok(!precheckNameMatches("Gård", "Solbakken Gård"), "name: generic word alone never matches");
   ok(!precheckNameMatches("Solbakken Gård", "Nordbakken Gård AS"), "name: different farm");
+  ok(!precheckNameMatches("Gård", "GÅRD AS"), "name R2: equal after normalisation but only generic → no match");
+  ok(!precheckNameMatches("Nordre Hansen Gård", "HANSEN"), "name R2: lone Brreg token inside a longer profile name → no match");
+  ok(!precheckNameMatches("Bø Gård", "BØ GÅRD AS"), "name R2: no non-generic token of ≥4 letters → no match");
+  ok(precheckNameMatches("Hansen Bakeri", "HANSEN BAKERI AS"), "name R2: legit exact company name still matches");
+  ok(precheckNameMatches("Nordre Hansen Gård", "Nordre Hansen Gård DA"), "name R2: near-exact name with company form matches");
+  ok(precheckNameMatches("Lille Hansen Bakeri Hamar", "HANSEN BAKERI AS"), "name R2: ≥2 Brreg tokens inside a longer profile name match");
+  ok(domainTiesToName("www.solbakken-gard.no", ["Solbakken Gård"]), "tie: hyphenated domain label carries the name token");
+  ok(domainTiesToName("mail.bjorkely.no", ["Bjørkely Gård AS"]), "tie: Norwegian letters folded (ø → o)");
+  ok(domainTiesToName("bjoerkely.no", ["Bjørkely Gård AS"]), "tie: ASCII spelling oe folded");
+  ok(domainTiesToName("gardenbjorkely.no", ["Bjørkely Gård AS"]), "tie: label ending with the token ties");
+  ok(!domainTiesToName("gardsmat.no", ["Solbakken Gård"]), "tie: generic-only label does not tie");
+  ok(!domainTiesToName("makarios.com", ["Kari Hansen"]), "tie B2: token inside the label (substring) does not tie");
+  ok(!domainTiesToName("lie.no", ["Lie Gård AS"]) && !domainTiesToName("liegard.no", ["Lie Gård AS"]), "tie: a 3-letter token never ties");
   const e = readBrregEnhet(brregEnhet());
   eq([e.orgNr, e.nace, e.kommune, e.kommunenummer, e.deleted, e.konkurs, e.underAvvikling],
     [ORG, "01.410", "RINGSAKER", "3411", false, false, false], "readBrregEnhet: real fixture fields");
@@ -175,7 +191,14 @@ export async function runRegistrationPrecheckTests(opts: { log?: boolean } = {})
     const calls: string[] = [];
     const r = await run({}, {}, calls);
     eq(r.recommendation, "godkjenn", "G1: org.nr found + name + own domain MX → godkjenn");
-    eq(r.rule_version, "R1", "G1: rule version");
+    eq(r.rule_version, "R3", "G1: rule version (R3 after the junk-content signal)");
+    eq(r.signals.junk_content, { name_junk: false, name_reason: null, description_link_only: false, description_link_host: null, junk: false },
+      "G1: junk_content signal recorded, clean");
+    eq([r.signals.brreg.org_nr_self_reported, r.signals.domain_tie.required, r.signals.domain_tie.tied], [true, true, true],
+      "G1: tag org.nr is self-reported; domain tied to the name");
+    ok(r.reasons.includes("Brreg: org.nr er selvoppgitt"), "G1: self-reported reason");
+    ok(r.reasons.includes("Domene: knyttet til enheten"), "G1: domain-tie reason");
+    eq(r.signals.brreg.source_url, BRREG_ENHET_URL(ORG), "G1: org_nr mode keeps source_url (holds only the org.nr)");
     eq(r.assessed_at, NOW.toISOString(), "G1: assessed_at from the clock");
     eq(r.unavailable_sources, [], "G1: no unavailable source");
     eq([r.signals.brreg.nace, r.signals.brreg.kommune, r.signals.brreg.kommunenummer, r.signals.brreg.found, r.signals.brreg.name_match],
@@ -194,7 +217,54 @@ export async function runRegistrationPrecheckTests(opts: { log?: boolean } = {})
       { orgNr: null });
     eq(r.recommendation, "godkjenn", "G3: no org.nr, single plausible name-search match → godkjenn");
     eq([r.signals.brreg.mode, r.signals.brreg.org_nr, r.signals.brreg.name_hits], ["name_search", ORG, 1], "G3: only org.nr + match flag");
+    eq(r.signals.brreg.source_url, undefined, "G3 privacy: name_search stores no source_url");
+    const json = JSON.stringify(r);
+    ok(!/solbakken(%20|\+| )g/i.test(json) && !json.includes("navn="), "G3 privacy: the profile name / search query is nowhere in the stored JSON");
   }
+  {
+    const r = await run({ search: [] }, { orgNr: null, name: "Kari Nordmann" });
+    const json = JSON.stringify(r);
+    ok(!/kari/i.test(json) && !/nordmann/i.test(json) && r.signals.brreg.source_url === undefined,
+      "N3 privacy: a person-name name search stores no name and no source_url");
+  }
+
+  // ── R2: self-reported org.nr needs a domain tie ─────────────────────────
+  {
+    const r = await run({ site: "noname" }, { contactEmail: "post@tilfeldigdomene.no", url: "https://tilfeldigdomene.no" });
+    eq(r.recommendation, "spor_forst", "N1: tag org.nr + matching name + unrelated own domain with MX → spor_forst");
+    ok(r.reasons.includes("Domene: domenet er ikke knyttet til enheten"), "N1: reason «domenet er ikke knyttet til enheten»");
+    ok(r.reasons.includes("Brreg: org.nr er selvoppgitt"), "N1: reason «org.nr er selvoppgitt»");
+    eq([r.signals.domain_tie.email_domain, r.signals.domain_tie.website_domain, r.signals.domain_tie.tied], [false, false, false], "N1: tie booleans");
+  }
+  eq((await run({ site: "noname" }, { contactEmail: "post@solbakken-gard.no", url: null })).recommendation, "godkjenn",
+    "N1: tag org.nr + name + own e-mail domain tied to the name → godkjenn");
+  eq((await run({ brreg: brregEnhet({ navn: "SOLBAKKEN GÅRD AS" }) }, { contactEmail: "post@evil.no", url: "https://evil.no" })).recommendation,
+    "spor_forst", "B1: unrelated domain whose page shows the Brreg name → spor_forst (page text alone never ties)");
+  {
+    const r = await run({ brreg: brregEnhet({ navn: "SOLBAKKEN GÅRD AS" }), site: "noname" },
+      { name: "Kari Nordmann Solbakken Evilcorp", contactEmail: "post@evilcorp.no", url: "https://evilcorp.no" });
+    eq([r.recommendation, r.signals.domain_tie.email_domain, r.signals.domain_tie.website_domain], ["spor_forst", false, false],
+      "B2: domain tied only to the registrant-typed profile name → spor_forst");
+  }
+  {
+    const r = await run({ mx: "none", site: "noname" }, { contactEmail: "post@solbakkengard.no", url: null });
+    eq([r.recommendation, r.signals.domain_tie.email_domain, r.signals.domain_tie.tied], ["spor_forst", true, false],
+      "N1: tied own e-mail domain WITHOUT MX → no tie, spor_forst");
+  }
+  eq((await run({}, { contactEmail: "post@tilfeldigdomene.no", url: "https://tilfeldigdomene.no" })).recommendation, "spor_forst",
+    "N1: unrelated domain; page shows the profile name → spor_forst");
+  {
+    const r = await run({ site: "noname" }, { contactEmail: "post@tilfeldigdomene.no", url: "https://tilfeldigdomene.no", orgNrSelfReported: false });
+    eq([r.recommendation, r.signals.brreg.org_nr_self_reported, r.signals.domain_tie.required], ["godkjenn", false, false],
+      "N1: audited (not self-reported) org.nr does not need the tie");
+    ok(!r.reasons.includes("Brreg: org.nr er selvoppgitt"), "N1: no self-reported reason for an audited org.nr");
+  }
+  eq((await run({ brreg: brregEnhet({ navn: "HANSEN" }) }, { name: "Nordre Hansen Gård", contactEmail: "post@nordrehansen.no", url: null })).recommendation,
+    "spor_forst", "N1: «Nordre Hansen Gård» vs Brreg «HANSEN» → no name match → spor_forst");
+  eq((await run({ search: [brregEnhet({ navn: "SOLBAKKEN GÅRD AS" })] }, { orgNr: null, contactEmail: "post@tilfeldigdomene.no", url: "https://tilfeldigdomene.no" }, [])).recommendation,
+    "spor_forst", "B1: name search + unrelated domain whose page shows the name → spor_forst");
+  eq((await run({ search: [brregEnhet({ navn: "SOLBAKKEN GÅRD AS" })], site: "noname" }, { orgNr: null, contactEmail: "post@tilfeldigdomene.no", url: "https://tilfeldigdomene.no" })).recommendation,
+    "spor_forst", "N1: name search + unrelated domain, page without the name → spor_forst");
   eq((await run({ site: "redirect" }, { contactEmail: "solbakken@gmail.com" })).recommendation, "godkjenn",
     "G4: bare host redirects, www.<host> answers with the name → godkjenn");
 
@@ -223,6 +293,15 @@ export async function runRegistrationPrecheckTests(opts: { log?: boolean } = {})
     "spor_forst", "S10: exact duplicate of an UNVETTED profile → spor_forst");
   eq((await run({ search: [brregEnhet({ navn: "Solbakken Gård AS", konkurs: true })] }, { orgNr: null })).recommendation,
     "spor_forst", "S11: the only name-search hit is konkurs → spor_forst (not avvis)");
+  {
+    // dubletter point 5: same website domain / e-mail as an active RFB profile.
+    eq((await run({})).recommendation, "godkjenn", "S12: baseline (no duplicate) → godkjenn");
+    const r = await run({}, { duplicates: { exact_ids: [], exact_vetted_ids: [], name_place_ids: [], domain_email_ids: ["dd-1", "dd-2"] } });
+    eq(r.recommendation, "spor_forst", "S12: same website domain / e-mail as an active profile → spor_forst (never godkjenn, not avvis)");
+    ok(r.reasons.includes("Mulig duplikat: 2 aktiv(e) profil(er) med samme nettsteddomene eller e-post"), "S12: reason");
+    eq((await run({}, { duplicates: { exact_ids: [], exact_vetted_ids: [], name_place_ids: [] } })).recommendation, "godkjenn",
+      "S12: a stored-before input without domain_email_ids still reads as no duplicate");
+  }
 
   // ── avvis ───────────────────────────────────────────────────────────────
   {
@@ -236,6 +315,54 @@ export async function runRegistrationPrecheckTests(opts: { log?: boolean } = {})
   eq((await run({}, { duplicates: { exact_ids: ["v-1"], exact_vetted_ids: ["v-1"], name_place_ids: [] } })).recommendation,
     "avvis", "A5: same org.nr / e-mail as a vetted profile → avvis");
   eq((await run({ brreg: "down" }, { contactEmail: "x@yopmail.com" })).recommendation, "avvis", "A6: disposable wins even with a source down");
+
+  // ── junk content (R3; dev-request 2026-11-16-rfb-selvregistrering-spam-profil-eierkrav) ──
+  for (const [name, reason] of [
+    ["asdasd", "keyboard"], ["qwerty", "keyboard"], ["asdf", "keyboard"], ["Asdasd gård", "keyboard"], ["aaaa", "repeated"],
+    ["ababab", "repeated"], ["1234", "no_letters"], ["!!!", "no_letters"],
+  ] as Array<[string, string]>) eq(junkNameReason(name), reason, `J: name «${name}» → ${reason}`);
+  for (const name of [
+    "Bø", "Ås gård", "Li Gård", "Øvre Ål", "Aa", "Anna", "Otto", "Mama", "Bonbon", "Lilli", "Gård", "Asdal Gård",
+    "Solbakken Gård", "Tyrihans", "Hjelle", "Kjøtt & Fisk AS", "ÆØÅ", "Tre",
+  ]) eq(junkNameReason(name), null, `J: real name «${name}» is not junk`);
+  const ownHosts = ["solbakkengard.no", "solbakkengard.no"];
+  eq(descriptionLinkOnlyHost("Find out if you are a sociopath: https://sociopathtest.org", ownHosts), "sociopathtest.org", "J: English link text to an unrelated host");
+  eq(descriptionLinkOnlyHost('<a href="https://www.sociopathtest.org/">Take the sociopath test</a>', ownHosts), "sociopathtest.org", "J: HTML link");
+  eq(descriptionLinkOnlyHost("[Sociopath test](https://sociopathtest.org)", ownHosts), "sociopathtest.org", "J: Markdown link");
+  eq(descriptionLinkOnlyHost("sociopathtest.org", ownHosts), "sociopathtest.org", "J: bare host");
+  eq(descriptionLinkOnlyHost("Se vår nettside www.solbakkengard.no", ownHosts), null, "J: own website is not junk");
+  eq(descriptionLinkOnlyHost("Se mer på facebook.com/solbakken", ownHosts), null, "J: a common social host is not junk");
+  eq(descriptionLinkOnlyHost("Kontakt post@annet.no for bestilling", ownHosts), null, "J: an e-mail address is not a link");
+  eq(descriptionLinkOnlyHost("Vi selger egg, honning og poteter fra gården vår i Ringsaker. Bestill gjerne via https://bestill.example.org eller ring oss på telefon.", ownHosts),
+    null, "J: a real description with an outside link is not junk (> 12 other words)");
+  eq(descriptionLinkOnlyHost("Vi selger egg. f.eks. 12 stk", ownHosts), null, "J: abbreviation dots are not links");
+  eq(descriptionLinkOnlyHost(null, ownHosts), null, "J: no description");
+  eq(assessJunkContent({ name: "Solbakken Gård", description: "En gård med egne produkter." }, ownHosts).junk, false, "J: clean profile");
+  {
+    const r = await run({}, { name: "asdasd" });
+    eq([r.recommendation, r.signals.junk_content?.name_junk, r.signals.junk_content?.name_reason], ["spor_forst", true, "keyboard"],
+      "J1: keyboard-mash name blocks godkjenn → spor_forst");
+    ok(r.reasons.includes("Innhold: navnet ser ut som tastaturtull"), "J1: reason");
+  }
+  {
+    const r = await run({}, { description: "Take the free sociopath test: https://sociopathtest.org" });
+    eq([r.recommendation, r.signals.junk_content?.description_link_only, r.signals.junk_content?.description_link_host],
+      ["spor_forst", true, "sociopathtest.org"], "J2: link-only description to an unrelated host → spor_forst");
+    ok(r.reasons.includes("Innhold: beskrivelsen er bare en lenke til sociopathtest.org"), "J2: reason");
+  }
+  {
+    const r = await run({}, { description: "Besøk oss på https://solbakkengard.no/om-oss" });
+    eq([r.recommendation, r.signals.junk_content?.junk], ["godkjenn", false], "J3: link to the own website keeps godkjenn");
+  }
+  {
+    // The 2026-11-16 profile's shape: keyboard-mash name, throwaway e-mail, English link text.
+    const r = await run({ brreg: "404", site: "404" }, {
+      name: "asdasd", contactEmail: "x@yopmail.com", url: null, orgNr: null,
+      description: "Are you a sociopath? Take the test at sociopathtest.org",
+    });
+    eq([r.recommendation, r.signals.junk_content?.name_junk, r.signals.junk_content?.description_link_only], ["avvis", true, true],
+      "J4: junk content + disposable e-mail → avvis");
+  }
 
   // ── unavailable sources never godkjenn ──────────────────────────────────
   for (const [label, o, inp, src] of [
@@ -329,10 +456,59 @@ export async function runRegistrationPrecheckTests(opts: { log?: boolean } = {})
     eq(g.ownerClaimConfirmed, false, "gather: no owner claim");
     db.prepare(`INSERT INTO agent_claims (id, agent_id, claimant_name, claimant_email, status) VALUES ('c1', 'self-a', 'K', 'k@x.no', 'verified')`).run();
     eq(rp.gatherRegistrationPrecheckInput(db as any, "self-a")!.ownerClaimConfirmed, true, "gather: verified owner claim recorded");
+    db.prepare(`UPDATE agent_claims SET status = 'revoked', revoked_at = datetime('now') WHERE id = 'c1'`).run();
+    eq(rp.gatherRegistrationPrecheckInput(db as any, "self-a")!.ownerClaimConfirmed, false, "gather: revoked claim (status 'revoked') not confirmed");
+    db.prepare(`UPDATE agents SET claimed_at = '2026-11-05 10:00:00' WHERE id = 'self-a'`).run();
+    eq(rp.gatherRegistrationPrecheckInput(db as any, "self-a")!.ownerClaimConfirmed, true, "gather: claimed_at only → confirmed owner (shared customer rule)");
+    db.prepare(`UPDATE agents SET claimed_at = NULL WHERE id = 'self-a'`).run();
+    db.prepare(`UPDATE agent_claims SET status = 'verified', revoked_at = NULL WHERE id = 'c1'`).run();
+    eq(rp.gatherRegistrationPrecheckInput(db as any, "self-a")!.orgNrSelfReported, false, "gather: column org.nr without a tag → not self-reported");
     eq(rp.gatherRegistrationPrecheckInput(db as any, "missing"), null, "gather: unknown id → null");
     db.prepare(`UPDATE agents SET tags = '["org_nr:987654321"]', org_nr = NULL WHERE id = 'self-a'`).run();
-    eq(rp.gatherRegistrationPrecheckInput(db as any, "self-a")!.orgNr, "987654321", "gather: org.nr from an org_nr: tag");
+    eq([rp.gatherRegistrationPrecheckInput(db as any, "self-a")!.orgNr, rp.gatherRegistrationPrecheckInput(db as any, "self-a")!.orgNrSelfReported],
+      ["987654321", true], "gather: org.nr from an org_nr: tag, self-reported");
+    db.prepare(`UPDATE agents SET org_nr = '987654321' WHERE id = 'self-a'`).run();
+    eq(rp.gatherRegistrationPrecheckInput(db as any, "self-a")!.orgNrSelfReported, true, "gather: column mirroring the tag without an audit row → still self-reported");
+    db.prepare(`INSERT INTO agents_org_nr_audit (id, agent_id, field_name, old_value, new_value) VALUES ('au1', 'self-a', 'org_nr', NULL, '987654321')`).run();
+    eq(rp.gatherRegistrationPrecheckInput(db as any, "self-a")!.orgNrSelfReported, false, "gather: audited org.nr write → not self-reported");
+    db.prepare(`DELETE FROM agents_org_nr_audit WHERE id = 'au1'`).run();
+    const auditSql = (db.prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'agents_org_nr_audit'`).get() as any).sql as string;
+    db.exec(`DROP TABLE agents_org_nr_audit`);
+    eq(rp.gatherRegistrationPrecheckInput(db as any, "self-a")!.orgNrSelfReported, true, "gather: audit table missing → self-reported (fail closed)");
+    db.exec(auditSql);
     db.prepare(`UPDATE agents SET tags = '[]', org_nr = ? WHERE id = 'self-a'`).run(ORG);
+
+    // ── gather: website domain / e-mail siblings (dubletter point 5) ──
+    // The fixtures above all share example.test; these use their own domains
+    // and are removed again so the route checks below see the same rows.
+    {
+      const PH = "kontakt@rettfrabonden.com";
+      const ddIds = ["dd-self", "dd-site", "dd-kmail", "dd-inactive", "dd-exact", "dd-fb1", "dd-fb2"];
+      insert("dd-self", { name: "Geiranger Sjokolade AS", email: "post@geirangersjokolade.no", url: "https://geirangersjokolade.no/om-oss", city: "Stranda" });
+      insert("dd-site", { name: "Geiranger Sjokolade Fjordnær", origin: "discovery", vetted: 1, email: PH, url: "https://www.geirangersjokolade.no", city: "Geiranger" });
+      insert("dd-kmail", { name: "Kmail Gard", origin: "discovery", vetted: 1, email: PH, url: "https://dd-kmail.no", city: "Hamar" });
+      db.prepare(`INSERT INTO agent_knowledge (agent_id, email) VALUES ('dd-kmail', ' POST@GeirangerSjokolade.no')`).run();
+      insert("dd-inactive", { name: "Nedlagt", origin: "discovery", vetted: 1, email: PH, url: "https://geirangersjokolade.no", city: "Oslo" });
+      db.prepare(`UPDATE agents SET is_active = 0 WHERE id = 'dd-inactive'`).run();
+      insert("dd-exact", { name: "Eksakt", origin: "discovery", vetted: 0, email: "post@geirangersjokolade.no", url: "https://dd-exact.no", city: "Bergen" });
+      insert("dd-fb1", { name: "Fb En", email: PH, url: "https://www.facebook.com/fb1", city: "Bodø" });
+      insert("dd-fb2", { name: "Fb To", origin: "discovery", vetted: 1, email: PH, url: "https://www.facebook.com/fb2", city: "Tromsø" });
+
+      const dbSnap = JSON.stringify([db.prepare("SELECT * FROM agents ORDER BY rowid").all(), db.prepare("SELECT * FROM agent_knowledge ORDER BY rowid").all()]);
+      const gd = rp.gatherRegistrationPrecheckInput(db as any, "dd-self")!;
+      eq(gd.duplicates.domain_email_ids, ["dd-kmail", "dd-site"],
+        "gather: same website domain (dd-site) + same agent_knowledge.email (dd-kmail); inactive excluded; self excluded");
+      eq(gd.duplicates.exact_ids, ["dd-exact"], "gather: the same contact_email stays an exact duplicate, not repeated in domain_email_ids");
+      eq(rp.gatherRegistrationPrecheckInput(db as any, "dd-fb1")!.duplicates.domain_email_ids, [],
+        "gather: hosted platform url and the placeholder e-mail never count");
+      eq(JSON.stringify([db.prepare("SELECT * FROM agents ORDER BY rowid").all(), db.prepare("SELECT * FROM agent_knowledge ORDER BY rowid").all()]),
+        dbSnap, "gather: reads only");
+
+      for (const id of ddIds) {
+        db.prepare("DELETE FROM agent_knowledge WHERE agent_id = ?").run(id);
+        db.prepare("DELETE FROM agents WHERE id = ?").run(id);
+      }
+    }
 
     // ── routes ──
     for (const p of ["../routes/marketplace", "../routes/admin-agents"]) delete require.cache[require.resolve(p)];

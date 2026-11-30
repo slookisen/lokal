@@ -23,6 +23,7 @@ import { getDb } from "../database/init";
 import { isOutreachPaused } from "./admin-outreach-candidates";
 import { unsubscribeHeaderValues } from "../services/avmeld-service";
 import { getOutreachMaxTouchVernConfig, getMaxTouchStatusForEmail } from "../services/outreach-max-touch-vern";
+import { hasRfbPromiseGiven, PROMISE_GIVEN_REASON } from "../services/rfb-outreach-promise";
 import {
   classifyAutomated,
   classifyForwardCopy,
@@ -50,8 +51,10 @@ import {
   getProposal,
   listProposals,
   rejectProposal,
+  supersedePendingProposalsForThread,
   type ProposalStatus,
 } from "../services/cs-reply-proposals";
+import { unwrapGoogleRedirectLinks } from "../utils/unwrap-google-redirect";
 import { isPilotForwardCopy } from "../services/inbound-email-webhook";
 
 // ─── Admin auth (matches the fleet-wide admin-route pattern, e.g.
@@ -159,11 +162,14 @@ const ingestSchema = z.object({
 
 // ─── Double-send guard window (steg 1.3, dev-request
 // 2026-08-09-cs-rutine-to-plattformer-og-tradhistorikk) ────────────────────
-// See crmService.findRecentIdenticalOutbound() for the finding and the
-// hard-reject-on-exact-duplicate rationale. 30s comfortably covers a
-// double-click/double-submit (the observed incident was 4s apart) without
-// being long enough to ever catch a human re-reading and re-sending later.
-const DUPLICATE_SEND_WINDOW_SECONDS = 30;
+// See crmService.findRecentDuplicateOutbound() for the finding and the
+// hard-reject-on-duplicate rationale. Widened from 30s to 10 min by dev-request
+// 2026-11-23-crm-send-dobbeltsending-og-tydelig-kvittering: the 2026-11-23
+// incident was a confirm dialog re-appearing after a send that had already
+// gone out — a re-press there, a network retry or a second tab can all land
+// well past 30s. Only the same (normalized) subject+body to the same recipients
+// is refused, so a deliberate different reply is never blocked.
+const DUPLICATE_SEND_WINDOW_SECONDS = 10 * 60;
 
 // A subject that's empty (after trimming) or that trims to NOTHING but a
 // reply/svar prefix ("Re:" / "Sv:", case-insensitive) is contentless — see
@@ -419,7 +425,13 @@ router.post("/threads/:id/notes", (req, res) => {
 router.post("/threads/:id/send", async (req, res) => {
   const parsed = sendSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: "invalid body", details: parsed.error.issues });
-  const { intent, toEmails, ccEmails, subject, bodyText, bodyHtml, replyToMessageId, createdBy, fromDisplayName } = parsed.data;
+  const { intent, toEmails, ccEmails, subject, bodyHtml, replyToMessageId, createdBy, fromDisplayName } = parsed.data;
+  // Gmail redirect links pasted from Gmail (https://www.google.com/url?q=…)
+  // go out as the link they point to — dev-request
+  // 2026-11-23-crm-send-dobbeltsending-og-tydelig-kvittering, point 4. Done
+  // first so the lint, the duplicate guard, the stored message and the sent
+  // mail all see the same text.
+  const bodyText = unwrapGoogleRedirectLinks(parsed.data.bodyText);
   const threadId = req.params.id;
 
   // Look up contact for logging
@@ -472,21 +484,22 @@ router.post("/threads/:id/send", async (req, res) => {
   }
 
   // ─── Double-send guard ────────────────────────────────────────
-  // Hard reject on a byte-identical subject+body sent to this same thread
-  // within DUPLICATE_SEND_WINDOW_SECONDS. See
-  // crmService.findRecentIdenticalOutbound() for the finding this is based
-  // on and why identical-content is the line, not merely "recent".
-  const duplicate = crmService.findRecentIdenticalOutbound(threadId, subject, bodyText, DUPLICATE_SEND_WINDOW_SECONDS);
+  // Hard reject on the same normalized subject+body to the same recipients, sent or
+  // queued on this same thread within DUPLICATE_SEND_WINDOW_SECONDS. See
+  // crmService.findRecentDuplicateOutbound() for the finding this is based
+  // on and why identical content is the line, not merely "recent".
+  const duplicate = crmService.findRecentDuplicateOutbound(threadId, toEmails, subject, bodyText, DUPLICATE_SEND_WINDOW_SECONDS);
   if (duplicate) {
     return res.status(409).json({
       error: "duplicate_send",
       detail:
-        `identical subject+body already sent on this thread at ${duplicate.received_at} ` +
-        `(crm_messages ${duplicate.id}) — refusing to send the same reply twice within ` +
-        `${DUPLICATE_SEND_WINDOW_SECONDS}s. If this is genuinely a second, deliberate reply, ` +
-        `change the subject or body and resend.`,
+        `the same reply to the same recipient is already ${duplicate.delivery_status} on this thread ` +
+        `(${duplicate.received_at}, crm_messages ${duplicate.id}) — refusing to send it again within ` +
+        `${DUPLICATE_SEND_WINDOW_SECONDS / 60} min. If this is genuinely a second, deliberate reply, ` +
+        `change the subject or text and resend.`,
       duplicateMessageId: duplicate.id,
       duplicateAt: duplicate.received_at,
+      duplicateStatus: duplicate.delivery_status,
     });
   }
 
@@ -577,6 +590,20 @@ router.post("/threads/:id/send", async (req, res) => {
         // above) — flip it from 'queued' to the real outcome instead of
         // inserting a second row.
         crmService.updateMessageDeliveryStatus(reserved.messageId, "sent");
+        // Point 3 of the same dev-request: Daniel's own reply makes the
+        // routine's still-unsent proposals on THIS thread stale — they leave
+        // the approval queue (needs-reply stops counting them).
+        // The mail is already out: a failure here must never turn this into
+        // a reported send failure (the outer catch would flip the row to
+        // 'failed' and invite a re-send), so it is contained.
+        let supersededProposals: string[] = [];
+        if (createdBy === "daniel") {
+          try {
+            supersededProposals = supersedePendingProposalsForThread(threadId, { actor: "daniel", crmMessageId: reserved.messageId });
+          } catch (err: any) {
+            console.error("[crm] superseding pending reply proposals failed:", err?.message ?? err);
+          }
+        }
         crmService.logAction({
           threadId,
           contactId: thread.contact_id,
@@ -587,7 +614,10 @@ router.post("/threads/:id/send", async (req, res) => {
             ...(fromDisplayName !== undefined ? { fromDisplayName } : {}),
           },
         });
-        return res.json({ success: true, outboxId: queued.id, messageId: result.messageId, internalMessageId: reserved.messageId, channel: "resend_smtp" });
+        return res.json({
+          success: true, outboxId: queued.id, messageId: result.messageId, internalMessageId: reserved.messageId, channel: "resend_smtp",
+          sentTo: toEmails, supersededProposals,
+        });
       } else {
         crmService.markOutboxResult(queued.id, "failed", undefined, result.error || "send failed");
         // Flip the reserved row to 'failed' (no sent_at) — matches
@@ -794,6 +824,23 @@ export function executeCompose(rawBody: unknown, deps: ComposeDeps = {}): Compos
     const maxTouchRefusal = checkMaxTouchVern(getDb(), to);
     if (maxTouchRefusal) {
       return notSent(429, maxTouchRefusal);
+    }
+
+    // ─── promise_given (dev-request 2026-11-15-rfb-utsending-loftesetning-
+    // holdes) ─────────────────────────────────────────────────────────────
+    // Send-path twin of the gate's promise_given: an address that got an RFB
+    // template promising not to write again gets no new RFB e-mail from
+    // compose. Like max-touch-vern, force/createdBy do not override it, and it
+    // runs before the daily-cap reservation below, so nothing is reserved.
+    // Replies continue on /threads/:id/send, which this does not touch.
+    if (vertical === "rfb" && intent === "resend_send" && hasRfbPromiseGiven(getDb(), to)) {
+      return notSent(409, {
+        success: false,
+        error: PROMISE_GIVEN_REASON,
+        reason:
+          "refusing to send: this address has received an RFB template that promises not to write again " +
+          "(services/rfb-outreach-promise.ts). force/createdBy do not override it.",
+      });
     }
 
     // ─── Bounce/complaint suppression (owner decision 2026-09-29 «Blacklist
@@ -2050,6 +2097,23 @@ router.post("/contacts/reclassify-unknown", (_req, res) => {
   res.json(result);
 });
 
+// ─── POST /admin/crm/contacts/relink-unlinked ────────────────
+// One-time relink of unlinked rfb contacts that classifyEmail() now resolves
+// to a producer (svarsperre, follow-up to lokal#1609). DRY RUN BY DEFAULT:
+// writes happen only when dry_run=false is given explicitly (query or JSON
+// body, string "false" or boolean false) AND the body has confirm: "relink".
+// Anything else returns counts only. The response has ids and counts, no
+// e-mail addresses or names.
+router.post("/contacts/relink-unlinked", (req, res) => {
+  const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
+  const isFalse = (v: unknown) => v === false || v === "false";
+  const rawDryRun = body.dry_run !== undefined ? body.dry_run : (req.query as Record<string, unknown> | undefined)?.dry_run;
+  const explicitApply = isFalse(rawDryRun);
+  const confirmed = body.confirm === "relink";
+  const result = crmService.relinkUnlinkedRfb({ dryRun: !(explicitApply && confirmed) });
+  res.json(result);
+});
+
 // ─── POST /admin/crm/marketing/dedupe-legacy-threads ─────────
 // One-off (idempotent) cleanup for the e16/e17 dual-ingest bug
 // where marketing-agent produced both `marketing-e<N>-<id>` (wrong)
@@ -2138,6 +2202,104 @@ router.get("/marketing/batch-report", (_req, res) => {
     });
   } catch (err: any) {
     res.status(500).json({ error: "batch_report_failed", detail: err.message });
+  }
+});
+
+// ─── GET /admin/crm/messages ─────────────────────────────────
+// dev-request 2026-11-25-platform-verifier-crm-messages-endpoint-mangler.
+// Read-only probe for the platform-verifier: rows by message time window
+// (COALESCE(sent_at, received_at), inclusive), direction (default 'out'),
+// thread vertical and delivery_status. `total` = exact COUNT(*) for the
+// filters (what the verifier compares), independent of `limit`. No bodies,
+// snippets, raw_metadata or e-mail addresses in the output.
+// Strict params: unknown values are 400, never silently ignored.
+const ISO_8601_RE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i;
+const MESSAGE_DELIVERY_STATUSES = ["sent", "queued", "draft_in_gmail", "failed"] as const;
+
+/** Parse an ISO-8601 timestamp to a canonical UTC ISO string; null if invalid.
+ *  A timestamp without an offset is read as UTC (the DB stores UTC). */
+function parseIsoTimestamp(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const s = raw.trim();
+  if (!s || !ISO_8601_RE.test(s)) return null;
+  let norm = s.replace(" ", "T");
+  if (norm.includes("T") && !/(?:Z|[+-]\d{2}:?\d{2})$/i.test(norm)) norm += "Z";
+  const ms = Date.parse(norm);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+}
+
+router.get("/messages", (req, res) => {
+  try {
+    const since = parseIsoTimestamp(req.query.since);
+    if (!since) {
+      res.status(400).json({ error: "invalid_since", detail: "since is required and must be an ISO-8601 timestamp" });
+      return;
+    }
+    let until: string | undefined;
+    if (req.query.until !== undefined && req.query.until !== "") {
+      const u = parseIsoTimestamp(req.query.until);
+      if (!u) {
+        res.status(400).json({ error: "invalid_until", detail: "until must be an ISO-8601 timestamp" });
+        return;
+      }
+      if (Date.parse(u) < Date.parse(since)) {
+        res.status(400).json({ error: "invalid_window", detail: "until must not be before since" });
+        return;
+      }
+      until = u;
+    }
+
+    const directionRaw = req.query.direction === undefined || req.query.direction === "" ? "out" : req.query.direction;
+    if (directionRaw !== "in" && directionRaw !== "out") {
+      res.status(400).json({ error: "invalid_direction", detail: "direction must be 'in' or 'out'" });
+      return;
+    }
+    const direction = directionRaw as "in" | "out";
+
+    let vertical: CrmVertical | undefined;
+    if (req.query.vertical !== undefined && req.query.vertical !== "") {
+      if (!isCrmVertical(req.query.vertical)) {
+        res.status(400).json({ error: "invalid_vertical", detail: `vertical must be one of ${CRM_VERTICALS.join(", ")}` });
+        return;
+      }
+      vertical = req.query.vertical;
+    }
+
+    let deliveryStatus: (typeof MESSAGE_DELIVERY_STATUSES)[number] | undefined;
+    if (req.query.delivery_status !== undefined && req.query.delivery_status !== "") {
+      const ds = req.query.delivery_status;
+      if (typeof ds !== "string" || !(MESSAGE_DELIVERY_STATUSES as readonly string[]).includes(ds)) {
+        res.status(400).json({ error: "invalid_delivery_status", detail: `delivery_status must be one of ${MESSAGE_DELIVERY_STATUSES.join(", ")}` });
+        return;
+      }
+      deliveryStatus = ds as (typeof MESSAGE_DELIVERY_STATUSES)[number];
+    }
+
+    const limitParsed = parseInt(String(req.query.limit ?? ""), 10);
+    const limit = Math.min(Number.isFinite(limitParsed) && limitParsed > 0 ? limitParsed : 500, 2000);
+
+    const { total, messages } = crmService.listMessagesInWindow({
+      since, until, direction, vertical, deliveryStatus, limit,
+    });
+
+    res.json({
+      success: true,
+      total,
+      count: messages.length,
+      truncated: total > messages.length,
+      messages,
+      filters: {
+        since,
+        until: until ?? null,
+        direction,
+        vertical: vertical ?? null,
+        delivery_status: deliveryStatus ?? null,
+        limit,
+      },
+      generated_at: new Date().toISOString(),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: "messages_query_failed", detail: err.message });
   }
 });
 

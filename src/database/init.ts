@@ -238,12 +238,13 @@ export function isOwnPlatformHomepage(row: {
 // untouched by this gate, exactly like before). Only 'retail_shop' is gated:
 // a producer's own farm shop ('farm_shop') and ordinary producers (NULL /
 // 'producer') are NEVER affected. `agents.retail_focus` ('frukt_gront' |
-// 'fisk' | 'annet') says what a retail_shop sells.
+// 'fisk' | 'kjott' | 'annet') says what a retail_shop sells.
 //
 // A retail_shop is outreach-eligible ONLY when BOTH hold:
-//   (a) retail_focus = 'frukt_gront'. 'fisk' is deliberately NOT allowed: Daniel
-//       has not answered whether fish shops count (open question in the
-//       dev-request) — it must be added here explicitly once he does.
+//   (a) retail_focus IN ('frukt_gront', 'fisk', 'kjott'). Independent fish
+//       shops ('fisk') and butchers ('kjott') were added by dev-request
+//       2026-11-15-rfb-butikkregel-fisk-og-kjott (slice E1, Daniel-authorized);
+//       'annet' stays OUT. Any further focus must be added here explicitly.
 //   (b) the profile passes the quality gate: about >= 150 chars AND the `about`
 //       field has a 'homepage' provenance record (own site), AND >= 3 products,
 //       AND the about text describes the business as a shop (butikk /
@@ -253,7 +254,7 @@ export function isOwnPlatformHomepage(row: {
 // retail_profile_not_ready (passes a, fails b). `k`/`a` must alias
 // agent_knowledge/agents. WHERE-clause use only; CASE guards make malformed
 // JSON in field_provenance/products fail the gate safely (excluded, no crash).
-export const RETAIL_SHOP_FOCUS_ALLOWED = ["frukt_gront"] as const;
+export const RETAIL_SHOP_FOCUS_ALLOWED = ["frukt_gront", "fisk", "kjott"] as const;
 export const RETAIL_SHOP_MIN_ABOUT_CHARS = 150;
 export const RETAIL_SHOP_MIN_PRODUCTS = 3;
 const RETAIL_SHOP_ABOUT_LIKE = [
@@ -2568,6 +2569,150 @@ function initSchema(db: Database.Database): void {
     // best-effort
   }
 
+  // ─── dev-request 2026-10-26-lokal-agent-verifier-snapshot-drift-toleranse
+  // (slice 4) — append-only log of every change to an agent's queue
+  // membership inputs: agent_knowledge.verification_status and
+  // agents.is_active (the snapshot claim-count query counts
+  // `a.is_active = 1 AND k.verification_status = <X>`). Read by
+  // GET /admin/verifier/claim-counts?mode=snapshot&drift_since=<ISO> to return
+  // `drift_bound`: how many distinct agents entered or left a queue since the
+  // lokal-agent-verifier read its snapshot claim, so platform-verifier's probe
+  // (10-12 h later) can tell real queue movement from a wrong claim.
+  //
+  // WHY triggers, not agent_knowledge.updated_at: several write sites change
+  // verification_status without touching updated_at (e.g. the parking
+  // UPDATEs in lokal-agent-verifier.ts, admin-agents-terminal-repark.ts,
+  // admin-phone-context-gate-retro-scan.ts, the review_required boot
+  // migration), agents.is_active has no timestamp at all, and updated_at is
+  // bumped by unrelated enrichment writes, so it is neither complete nor
+  // queue-specific. Triggers see every write path, including future ones.
+  // One knowledge row per agent (agent_id is the PK), so each agent moves a
+  // queue count by at most 1 net — counting distinct agents is a sound bound.
+  // No INSERT OR REPLACE on agent_knowledge/agents exists in src (REPLACE
+  // would skip the DELETE trigger since recursive_triggers is off).
+  // Purely observational, no gate reads it. DROP+CREATE every boot so a
+  // future edit to a trigger body actually lands.
+  //
+  // Slice 5: claim-counts also rebuilds the exact queue count as of read_at
+  // (count_at_read) from the earliest event per agent after read_at, so each
+  // event's OLD side must be the agent's real prior state. trg_aqse_agents_del
+  // is therefore BEFORE DELETE: with foreign_keys = ON the agent_knowledge row
+  // is removed by ON DELETE CASCADE before any AFTER DELETE trigger on agents
+  // runs (so an AFTER trigger logged nothing), and the cascaded
+  // trg_aqse_knowledge_del sees no agents row (old_active NULL). Likewise an
+  // agents row that did not exist before (INSERT, or the new id of an id
+  // change) logs old_status NULL: that (agent, knowledge) pair was not counted.
+  //
+  // ROLLBACK (review N3): reverting this code does NOT remove the triggers —
+  // they are stored in the SQLite file and keep writing to
+  // agent_queue_state_events. Dropping that table while they exist makes every
+  // INSERT/UPDATE/DELETE on agents/agent_knowledge fail with "no such table".
+  // A rollback must first run
+  //   DROP TRIGGER IF EXISTS trg_aqse_knowledge_ins;
+  //   DROP TRIGGER IF EXISTS trg_aqse_knowledge_upd;
+  //   DROP TRIGGER IF EXISTS trg_aqse_knowledge_del;
+  //   DROP TRIGGER IF EXISTS trg_aqse_agents_ins;
+  //   DROP TRIGGER IF EXISTS trg_aqse_agents_upd;
+  //   DROP TRIGGER IF EXISTS trg_aqse_agents_del;
+  // and only then DROP TABLE agent_queue_state_events.
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS agent_queue_state_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        agent_id TEXT NOT NULL,
+        old_status TEXT,
+        new_status TEXT,
+        old_active INTEGER,
+        new_active INTEGER,
+        changed_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f','now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_agent_queue_state_events_changed
+        ON agent_queue_state_events(changed_at);
+
+      DROP TRIGGER IF EXISTS trg_aqse_knowledge_ins;
+      CREATE TRIGGER trg_aqse_knowledge_ins
+      AFTER INSERT ON agent_knowledge
+      BEGIN
+        INSERT INTO agent_queue_state_events (agent_id, old_status, new_status, old_active, new_active)
+        VALUES (NEW.agent_id, NULL, NEW.verification_status,
+                (SELECT is_active FROM agents WHERE id = NEW.agent_id),
+                (SELECT is_active FROM agents WHERE id = NEW.agent_id));
+      END;
+
+      DROP TRIGGER IF EXISTS trg_aqse_knowledge_upd;
+      CREATE TRIGGER trg_aqse_knowledge_upd
+      AFTER UPDATE OF verification_status, agent_id ON agent_knowledge
+      WHEN OLD.verification_status IS NOT NEW.verification_status OR OLD.agent_id IS NOT NEW.agent_id
+      BEGIN
+        INSERT INTO agent_queue_state_events (agent_id, old_status, new_status, old_active, new_active)
+        VALUES (OLD.agent_id, OLD.verification_status,
+                CASE WHEN OLD.agent_id IS NEW.agent_id THEN NEW.verification_status END,
+                (SELECT is_active FROM agents WHERE id = OLD.agent_id),
+                (SELECT is_active FROM agents WHERE id = OLD.agent_id));
+        INSERT INTO agent_queue_state_events (agent_id, old_status, new_status, old_active, new_active)
+        SELECT NEW.agent_id, NULL, NEW.verification_status,
+               (SELECT is_active FROM agents WHERE id = NEW.agent_id),
+               (SELECT is_active FROM agents WHERE id = NEW.agent_id)
+         WHERE OLD.agent_id IS NOT NEW.agent_id;
+      END;
+
+      DROP TRIGGER IF EXISTS trg_aqse_knowledge_del;
+      CREATE TRIGGER trg_aqse_knowledge_del
+      AFTER DELETE ON agent_knowledge
+      BEGIN
+        INSERT INTO agent_queue_state_events (agent_id, old_status, new_status, old_active, new_active)
+        VALUES (OLD.agent_id, OLD.verification_status, NULL,
+                (SELECT is_active FROM agents WHERE id = OLD.agent_id),
+                (SELECT is_active FROM agents WHERE id = OLD.agent_id));
+      END;
+
+      DROP TRIGGER IF EXISTS trg_aqse_agents_ins;
+      CREATE TRIGGER trg_aqse_agents_ins
+      AFTER INSERT ON agents
+      BEGIN
+        INSERT INTO agent_queue_state_events (agent_id, old_status, new_status, old_active, new_active)
+        SELECT NEW.id, NULL, k.verification_status, NULL, NEW.is_active
+          FROM agent_knowledge k WHERE k.agent_id = NEW.id;
+      END;
+
+      DROP TRIGGER IF EXISTS trg_aqse_agents_upd;
+      CREATE TRIGGER trg_aqse_agents_upd
+      AFTER UPDATE OF is_active, id ON agents
+      WHEN OLD.is_active IS NOT NEW.is_active OR OLD.id IS NOT NEW.id
+      BEGIN
+        INSERT INTO agent_queue_state_events (agent_id, old_status, new_status, old_active, new_active)
+        SELECT OLD.id, k.verification_status, k.verification_status, OLD.is_active,
+               CASE WHEN OLD.id IS NEW.id THEN NEW.is_active END
+          FROM agent_knowledge k WHERE k.agent_id = OLD.id;
+        INSERT INTO agent_queue_state_events (agent_id, old_status, new_status, old_active, new_active)
+        SELECT NEW.id, NULL, k.verification_status, NULL, NEW.is_active
+          FROM agent_knowledge k WHERE k.agent_id = NEW.id AND OLD.id IS NOT NEW.id;
+      END;
+
+      DROP TRIGGER IF EXISTS trg_aqse_agents_del;
+      CREATE TRIGGER trg_aqse_agents_del
+      BEFORE DELETE ON agents
+      BEGIN
+        INSERT INTO agent_queue_state_events (agent_id, old_status, new_status, old_active, new_active)
+        SELECT OLD.id, k.verification_status, k.verification_status, OLD.is_active, NULL
+          FROM agent_knowledge k WHERE k.agent_id = OLD.id;
+      END;
+    `);
+  } catch (e) {
+    console.error(`[migration] agent_queue_state_events log/triggers failed:`, e);
+  }
+  // Retention (slice 5): keep 14 days (DRIFT_LOG_RETENTION_DAYS in
+  // admin-verifier-claim-counts.ts; a drift_since older than that returns
+  // null). Raw string compare in changed_at's own format, so the index is used.
+  try {
+    db.prepare(
+      `DELETE FROM agent_queue_state_events
+        WHERE changed_at < strftime('%Y-%m-%d %H:%M:%f', 'now', '-14 days')`,
+    ).run();
+  } catch (e) {
+    console.error(`[migration] agent_queue_state_events prune failed:`, e);
+  }
+
   // ─── dev-request 2026-09-01-rfb-pending-verify-unpark-lever (Daniel Alternativ B,
   // 2026-09-02) — dedikert ferskhetskolonne for unpark-leverens filter, FRIKOBLET fra
   // agent_knowledge.updated_at (som 3 reviewrunder viste IKKE er et pålitelig
@@ -3145,8 +3290,9 @@ function initSchema(db: Database.Database): void {
            POOL_OWN_PLATFORM_DOMAIN_EXCLUSION_SQL's own comment above. */
         AND ${POOL_OWN_PLATFORM_DOMAIN_EXCLUSION_SQL}
         /* dev-request 2026-10-01-rfb-butikker-i-outreach-poolen: a row marked
-           business_type='retail_shop' is out unless it is a fruit/veg shop
-           with an enriched, shop-describing profile. Producers and
+           business_type='retail_shop' is out unless it is a fruit/veg, fish
+           or meat shop (RETAIL_SHOP_FOCUS_ALLOWED) with an enriched,
+           shop-describing profile. Producers and
            producer-run farm shops (business_type NULL/'producer'/'farm_shop')
            are untouched. See POOL_RETAIL_SHOP_GATE_SQL's comment above. */
         AND ${POOL_RETAIL_SHOP_GATE_SQL}
@@ -3336,6 +3482,42 @@ function initSchema(db: Database.Database): void {
     console.error("Migration idx_crm_outbox_result_id_norm failed:", err);
   }
 
+  // ─── dmarc_aggregate_reports (dev-request 2026-11-26-innsyn-i-levering-
+  // dmarc-leveringsstatus-og-kontrollkopier, point 1) ───────────────────────
+  // One row per DMARC aggregate report about rettfrabonden.com /
+  // opplevagent.no (services/dmarc-reports.ts). UNIQUE(reporter_org,
+  // report_id): the same report received twice is stored once. Sums only —
+  // no e-mail address (report_metadata/email is never read) and no source IPs.
+  // report_date = UTC date of date_begin (the per-day key of the summary).
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS dmarc_aggregate_reports (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        reporter_org TEXT NOT NULL,
+        report_id TEXT NOT NULL,
+        policy_domain TEXT NOT NULL,
+        date_begin TEXT NOT NULL,
+        date_end TEXT NOT NULL,
+        report_date TEXT NOT NULL,
+        record_count INTEGER NOT NULL DEFAULT 0,
+        message_count INTEGER NOT NULL DEFAULT 0,
+        dkim_aligned_pass INTEGER NOT NULL DEFAULT 0,
+        dkim_aligned_fail INTEGER NOT NULL DEFAULT 0,
+        spf_aligned_pass INTEGER NOT NULL DEFAULT 0,
+        spf_aligned_fail INTEGER NOT NULL DEFAULT 0,
+        dmarc_pass INTEGER NOT NULL DEFAULT 0,
+        dmarc_fail INTEGER NOT NULL DEFAULT 0,
+        container TEXT,
+        inbound_log_id TEXT,
+        received_at TEXT NOT NULL DEFAULT (datetime('now')),
+        UNIQUE(reporter_org, report_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_dmarc_aggregate_reports_date ON dmarc_aggregate_reports(report_date);
+    `);
+  } catch (err) {
+    console.error("Migration dmarc_aggregate_reports failed:", err);
+  }
+
   // ─── CS på serveren, S2: reply proposals (dev-request 2026-11-10-cs-paa-serveren) ──
   // The CS routine writes proposals; the server sends them (or parks them in
   // the approval queue with the reason). No CHECK constraints on purpose: the
@@ -3381,6 +3563,19 @@ function initSchema(db: Database.Database): void {
     `);
   } catch (err) {
     console.error("Migration cs_reply_proposals failed:", err);
+  }
+
+  // ─── crm_threads.case_type: a buyer case («kjoper») ──
+  // Set when a «kjoper_svar» reply proposal is made for the thread, so buyer
+  // cases can be counted on their own. Neither crm_contacts.type nor
+  // crm_threads.category fits (both have CHECK lists without a buyer value,
+  // and widening them means a table rebuild). Nullable, no CHECK: the value
+  // vocabulary lives in code (cs-reply-proposals.ts BUYER_CASE_TYPE). Runs
+  // after the crm_threads B3 rebuild above, so that rebuild never drops it.
+  try {
+    db.exec(`ALTER TABLE crm_threads ADD COLUMN case_type TEXT`);
+  } catch {
+    // Column already exists — expected after first migration
   }
 
   // ─── CS på serveren, S3: Resend's delivery verdict per CRM message ──
@@ -4171,6 +4366,18 @@ function initSchema(db: Database.Database): void {
     console.warn("[init][pr-64] status-CHECK widening skipped:", e instanceof Error ? e.message : String(e));
   }
 
+  // «Mine valg» S3-2: the owner hides one affiliation from the producer page
+  // (owner_hidden_at = when; NULL = shown). Additive and nullable, after the
+  // PR-58/PR-64 rebuilds above so a rebuild can never drop it on this boot.
+  try {
+    const cols = db.prepare("PRAGMA table_info(agent_affiliations)").all() as Array<{ name: string }>;
+    if (!cols.some(c => c.name === "owner_hidden_at")) {
+      db.exec("ALTER TABLE agent_affiliations ADD COLUMN owner_hidden_at TEXT");
+    }
+  } catch (e) {
+    console.warn("[init][mine-valg-s3-2] owner_hidden_at migration skipped:", e instanceof Error ? e.message : String(e));
+  }
+
   // 5.11.A1.4 — Optional partial index on umbrella agents (umbrella_type IS NOT NULL)
   // Speeds up "list all umbrellas" queries. Partial-index pattern matches PR-23's
   // is_active filter so it stays cheap.
@@ -4710,6 +4917,22 @@ function initSchema(db: Database.Database): void {
     try { db.exec(stmt); } catch { /* already exists — expected */ }
   }
 
+  // ─── source_client (dev-request 2026-11-12-rfb-c1-claude-knapp-sporing-
+  // gjenkjenning, slice C1-B2) ─────────────────────────────────────────────
+  // Which AI assistant a cart (and the orders submitted from it) came from:
+  // one of SOURCE_CLIENT_LABELS in utils/url-utm.ts ('chatgpt', 'claude', …),
+  // the same label set as gardssalg_bookings.source_client (F1-1). Set only by
+  // the MCP tool lokal_cart_create; NULL for carts from the website, REST, A2A
+  // and every row created before this column. A coarse assistant tag: it never
+  // identifies a person and is never used for access control. Additive,
+  // nullable.
+  for (const stmt of [
+    `ALTER TABLE carts ADD COLUMN source_client TEXT`,
+    `ALTER TABLE orders ADD COLUMN source_client TEXT`,
+  ]) {
+    try { db.exec(stmt); } catch { /* already exists — expected */ }
+  }
+
   db.exec(`
     CREATE TABLE IF NOT EXISTS cart_wishes (
       id                 TEXT PRIMARY KEY,
@@ -5034,6 +5257,32 @@ function initSchema(db: Database.Database): void {
     )
   `);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_profile_link_clicks_platform_created ON profile_link_clicks(platform, created_at)`);
+
+  // dev-request 2026-10-23-admin-ordre-og-henvisningsdashbord, slice S5:
+  // admin_order_daily_sums — frozen per-day sums for the admin order /
+  // referral dashboard (spec point 9, AC7), written by the nightly job in
+  // services/admin-order-daily-sums.ts and read by services/admin-order-stats.ts.
+  // One row per plattform ('rfb' | 'gardssalg' | 'opplevelser' | 'tannlege')
+  // × metrikk ('<kilde>.<maal>', e.g. 'ordre.antall', plus the per-day
+  // marker '<kilde>.rader' with dimensjon '') × dimensjon (JSON of producer /
+  // provider id, status, click type, bot / test flag) × dag (UTC
+  // 'YYYY-MM-DD'). NO personal data: no name, e-mail, phone, note, session,
+  // IP or URL. Rows are only ever INSERT OR IGNORE'd (a day, once written, is
+  // frozen). Gårdssalg sums live here too, not in experiences.db, so one
+  // table holds the whole history. Brand-new additive table → CREATE IF NOT
+  // EXISTS is the whole migration; rollback may leave it in place.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS admin_order_daily_sums (
+      plattform   TEXT NOT NULL,
+      metrikk     TEXT NOT NULL,
+      dimensjon   TEXT NOT NULL DEFAULT '',
+      dag         TEXT NOT NULL,
+      verdi       REAL NOT NULL DEFAULT 0,
+      computed_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (plattform, metrikk, dimensjon, dag)
+    )
+  `);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_admin_order_daily_sums_dag ON admin_order_daily_sums(plattform, dag)`);
 
   // B4: where the visitor who clicked came from (utm_source on the landing
   // URL / same-origin Referer). Nullable, additive; metadata-only ALTER.
@@ -6117,6 +6366,34 @@ function initSchema(db: Database.Database): void {
     db.exec(`ALTER TABLE agents ADD COLUMN contact_form_only INTEGER NOT NULL DEFAULT 0`);
   } catch { /* already exists — expected */ }
 
+  // ─── dev-request 2026-10-22-rfb-mine-valg-eierbrytere, S5-1 ──────────────
+  // Segment B («bekreftet, ikke eier») as a field: a producer who answered
+  // positively in a customer-service thread (CS buckets B1/B2) but has not
+  // claimed the profile. One row = marked; no row = NULL. owner_interest is
+  // 'confirmed_positive' (CHECK + zod in the route); owner_interest_at =
+  // ISO-8601 UTC; owner_interest_thread = free-text CS thread reference
+  // (≤ 300 chars, enforced in the route). A side table on purpose, not new
+  // `agents` columns: widening `agents` tips SQLite's planner off
+  // idx_agents_geo for the unordered public scans (name-search-fts.test.ts's
+  // plan check), which changes the order of discover/find-match answers —
+  // same reason as agent_registration_precheck / owner_profile_pause above.
+  // Admin-only: the only writer and reader is routes/admin-owner-interest.ts.
+  // No public surface, outreach, e-mail or customerRuleSql() reads it.
+  // Additive, brand-new table, idempotent. Rollback: stop writing (the table
+  // may stay, or DROP TABLE agent_owner_interest).
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS agent_owner_interest (
+        agent_id TEXT NOT NULL PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
+        owner_interest TEXT NOT NULL CHECK (owner_interest IN ('confirmed_positive')),
+        owner_interest_at TEXT NOT NULL,
+        owner_interest_thread TEXT CHECK (owner_interest_thread IS NULL OR length(owner_interest_thread) <= 300)
+      )
+    `);
+  } catch (err) {
+    console.error("Migration agent_owner_interest failed:", err);
+  }
+
   // ─── dev-request 2026-10-22-rfb-mine-valg-eierbrytere, S1b punkt 6 ───────
   // Owner pause (visibility.profile = false). One row = paused; pause_until
   // 'YYYY-MM-DD' (optional) = the pause ends that UTC day. Its own table, not
@@ -6619,6 +6896,30 @@ function initSchema(db: Database.Database): void {
     console.error("Migration rfb_enrichment_nightly tables failed:", err);
   }
 
+  // dev-request 2026-11-15-rfb-nattjobb-hull-kontaktuttrekk-bm-og-koer (B2):
+  // Bondens Marked producer pages the harvest could not match to a profile,
+  // kept as candidates for discovery (services/bm-unmatched-candidates.ts,
+  // which also creates the table on first use).
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS bm_unmatched_candidates (
+        slug TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        city TEXT,
+        source_url TEXT NOT NULL,
+        website TEXT,
+        first_seen TEXT NOT NULL,
+        last_seen TEXT NOT NULL,
+        seen_count INTEGER NOT NULL DEFAULT 1,
+        matched_agent_id TEXT,
+        matched_at TEXT,
+        matched_via TEXT
+      );
+    `);
+  } catch (err) {
+    console.error("Migration bm_unmatched_candidates failed:", err);
+  }
+
   // dev-request 2026-10-08-serverheng-hovedtraad-oppstart-statistikk-samtaler
   // (slice 1): persisted event-loop stalls / slow requests / slow jobs, so the
   // monitor's evidence survives a restart (services/event-loop-persist.ts).
@@ -7101,6 +7402,18 @@ function initSchema(db: Database.Database): void {
     console.error("Migration product_import outreach columns failed:", err);
   }
 
+  // ─── product_import_candidates.stock_status ─────────────────────────────
+  // dev-request 2026-11-21-rfb-produktimport-lagerstatus-og-fullstendighet,
+  // point 3: the site's stock status of a staged candidate ('in_stock' /
+  // 'out_of_stock'; NULL = unknown or flag PRODUCT_IMPORT_STOCK_READ_ENABLED
+  // off), applied when the owner publishes it. Additive, nullable, idempotent.
+  try {
+    const have = new Set((db.prepare(`PRAGMA table_info(product_import_candidates)`).all() as Array<{ name: string }>).map((c) => c.name));
+    if (!have.has("stock_status")) db.exec(`ALTER TABLE product_import_candidates ADD COLUMN stock_status TEXT`);
+  } catch (err) {
+    console.error("Migration product_import_candidates.stock_status failed:", err);
+  }
+
   // ─── product_import_outreach_events (Skive 3b-2) ────────────────────────
   // Append-only log per outreach recipient (flag PRODUCT_IMPORT_OUTREACH_ENABLED):
   // 'opened' (the signed landing link was opened; detail = the session state),
@@ -7178,6 +7491,45 @@ function initSchema(db: Database.Database): void {
     `);
   } catch (err) {
     console.error("Migration registration_confirmation_email_log failed:", err);
+  }
+
+  // ─── owner_beta_enrollment (beta-for-alle S2, 2026-11-13) ───────────────
+  // A2A dev-request 2026-11-09-rfb-eierverktoy-beta-for-alle. One row per
+  // owner (vertical, agent_id): status active | opted_out | interested, the
+  // beta terms version accepted, and ISO-8601 UTC timestamps. No e-mail or IP.
+  // Read only while OWNER_BETA_MODE is offer/all (owner-features/
+  // beta-enrollment.ts); every change also writes one owner_feature_audit row.
+  // Additive, brand-new table, idempotent.
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS owner_beta_enrollment (
+        vertical TEXT NOT NULL,
+        agent_id TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('active','opted_out','interested')),
+        opted_in_at TEXT,
+        opted_out_at TEXT,
+        terms_version TEXT,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (vertical, agent_id)
+      )
+    `);
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_owner_beta_enrollment_status ON owner_beta_enrollment(vertical, status)`);
+  } catch (err) {
+    console.error("Migration owner_beta_enrollment failed:", err);
+  }
+
+  // ─── product_import_offer_dismissed (dev-request 2026-11-24-rfb-vareopphenting-til-alle-eiere, point 4) ──
+  // One row per profile whose owner pressed «Ikke nå» on the offer card at the top of the portal. Additive,
+  // brand-new table; INSERT OR IGNORE keeps it idempotent. dismissed_at is ISO-8601.
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS product_import_offer_dismissed (
+        agent_id TEXT PRIMARY KEY,
+        dismissed_at TEXT NOT NULL
+      )
+    `);
+  } catch (err) {
+    console.error("Migration product_import_offer_dismissed failed:", err);
   }
 
   // ─── S3 of 2026-10-09-rfb-grunnmur-wal-backup-fts-spillbok ──────────────

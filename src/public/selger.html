@@ -312,6 +312,27 @@
           </div>
         </div>
         <div class="form-group">
+          <label>Hvor selger du? (valgfritt)</label>
+          <input type="text" id="regSalesPlace" maxlength="120" placeholder="F.eks. REKO-ringen i Trondheim, Bondens marked Oslo..." />
+          <p class="form-hint">Har du ikke nettside, er dette nok. Mange selger bare via REKO-ring eller marked.</p>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label>Nettside (valgfritt)</label>
+            <input type="url" id="regWebsite" placeholder="https://..." />
+          </div>
+          <div class="form-group">
+            <label>Telefon (valgfritt)</label>
+            <input type="tel" id="regPhone" maxlength="40" placeholder="F.eks. 912 34 567" />
+            <p class="form-hint">Kan vises p&aring; profilen din etter godkjenning.</p>
+          </div>
+        </div>
+        <div class="form-group">
+          <label>Organisasjonsnummer (valgfritt)</label>
+          <input type="text" id="regOrgNr" inputmode="numeric" maxlength="11" placeholder="9 siffer" />
+          <p class="form-hint">Har du et org.nr., hjelper det oss &aring; godkjenne profilen raskere.</p>
+        </div>
+        <div class="form-group">
           <label>Hva selger du? (velg minst &eacute;n)</label>
           <div style="display: flex; flex-wrap: wrap; gap: 6px;" id="regCategories">
             <label style="display:flex;align-items:center;gap:4px;background:var(--gray-100);padding:6px 12px;border-radius:20px;font-size:0.88rem;cursor:pointer;"><input type="checkbox" value="vegetables" style="width:auto;"> Gr&oslash;nnsaker</label>
@@ -1092,7 +1113,7 @@
         cat_vegetables: 'Gr\u00f8nnsaker', cat_fruit: 'Frukt', cat_berries: 'B\u00e6r',
         cat_dairy: 'Meieri', cat_eggs: 'Egg', cat_meat: 'Kj\u00f8tt',
         cat_fish: 'Fisk', cat_bread: 'Br\u00f8d', cat_honey: 'Honning',
-        cat_herbs: 'Urter', cat_other: 'Annet',
+        cat_herbs: 'Urter', cat_other: 'Annet', cat_none: 'Uten kategori',
         all_year: 'Hele \u00e5ret', seasonal: 'Sesongbasert', yes: 'Ja', no: 'Nei',
         no_results: 'Ingen agenter funnet. Pr\u00f8v et annet s\u00f8k.',
         searching: 'S\u00f8ker...',
@@ -1160,7 +1181,7 @@
         cat_vegetables: 'Vegetables', cat_fruit: 'Fruit', cat_berries: 'Berries',
         cat_dairy: 'Dairy', cat_eggs: 'Eggs', cat_meat: 'Meat',
         cat_fish: 'Fish', cat_bread: 'Bread', cat_honey: 'Honey',
-        cat_herbs: 'Herbs', cat_other: 'Other',
+        cat_herbs: 'Herbs', cat_other: 'Other', cat_none: 'No category',
         all_year: 'All year', seasonal: 'Seasonal', yes: 'Yes', no: 'No',
         no_results: 'No agents found. Try a different search.',
         searching: 'Searching...',
@@ -1179,6 +1200,12 @@
     };
 
     function t(key) { return i18n[state.lang][key] || key; }
+    // Category label for the owner's product list: readable fallback for a missing
+    // category, the raw value (never "cat_<x>") for an untranslated one.
+    function productCategoryLabel(c) {
+      if (c === undefined || c === null || String(c).trim() === '') return i18n[state.lang].cat_none;
+      return i18n[state.lang]['cat_' + c] || String(c);
+    }
 
     function applyLang() {
       document.querySelectorAll('[data-i18n]').forEach(function(el) {
@@ -2560,7 +2587,7 @@
 
         var metaSpan = document.createElement('span');
         metaSpan.className = 'product-meta';
-        var metaParts = [t('cat_' + p.category) || p.category];
+        var metaParts = [productCategoryLabel(p.category)];
         if (p.organic) metaParts.push('\u2705 ' + t('organic_label'));
         if (p.seasonal) metaParts.push('\ud83c\udf43 ' + t('seasonal'));
         metaSpan.textContent = ' \u2022 ' + metaParts.join(' \u2022 ');
@@ -3158,6 +3185,10 @@
       var city = document.getElementById('regCity').value.trim();
       var email = document.getElementById('regEmail').value.trim();
       var tagsStr = document.getElementById('regTags').value.trim();
+      var website = document.getElementById('regWebsite').value.trim();
+      var phone = document.getElementById('regPhone').value.trim();
+      var orgNr = document.getElementById('regOrgNr').value.replace(/\s+/g, '');
+      var salesPlace = document.getElementById('regSalesPlace').value.trim();
 
       // Get selected categories
       var categories = [];
@@ -3177,6 +3208,13 @@
         return;
       }
 
+      if (orgNr && !/^\d{9}$/.test(orgNr)) {
+        showAlert('regAlert', 'Organisasjonsnummeret må være 9 siffer.', 'error');
+        return;
+      }
+      // A website typed without a scheme ("minogard.no") is still a website.
+      if (website && !/^https?:\/\//i.test(website)) website = 'https://' + website;
+
       var tags = tagsStr ? tagsStr.split(',').map(function(s) { return s.trim(); }).filter(Boolean) : ['local'];
 
       this.disabled = true;
@@ -3194,13 +3232,19 @@
           description: description,
           provider: name,
           contactEmail: email,
-          url: window.location.origin,
           role: 'producer',
           categories: categories,
           tags: tags,
           skills: skills,
-          location: city ? { city: city, lat: 59.91, lng: 10.75 } : undefined
+          // Only the city: coordinates are set later by geocoding the city,
+          // never guessed here (this used to send Oslo for every city).
+          location: city ? { city: city } : undefined
         };
+        // No website → no url. Never our own origin.
+        if (website) body.url = website;
+        if (orgNr) body.orgNr = orgNr;
+        if (phone) body.phone = phone;
+        if (salesPlace) body.salesPlace = salesPlace;
 
         var resp = await fetch(API + '/register', {
           method: 'POST',
@@ -3262,6 +3306,7 @@
                   document.getElementById('regCity').value = '';
                   document.getElementById('regEmail').value = '';
                   document.getElementById('regTags').value = '';
+                  ['regWebsite', 'regPhone', 'regOrgNr', 'regSalesPlace'].forEach(function(id) { document.getElementById(id).value = ''; });
                   document.querySelectorAll('#regCategories input[type="checkbox"]').forEach(function(cb) { cb.checked = false; });
 
                   // Done — skip the manual claim flow
@@ -3296,6 +3341,7 @@
           document.getElementById('regCity').value = '';
           document.getElementById('regEmail').value = '';
           document.getElementById('regTags').value = '';
+          ['regWebsite', 'regPhone', 'regOrgNr', 'regSalesPlace'].forEach(function(id) { document.getElementById(id).value = ''; });
           document.querySelectorAll('#regCategories input[type="checkbox"]').forEach(function(cb) { cb.checked = false; });
 
           // Legacy: populate claim search if element exists

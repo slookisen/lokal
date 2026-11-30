@@ -25,7 +25,18 @@ import { customerRuleSql } from "../services/customer-rule";
 import { getSupplyGraphHardStaleDays, getSupplyGraphStaleDays } from "../services/supply-graph";
 import { stockSoftExpiryActiveFor } from "../services/stock-soft-expiry";
 import { writeOrderNotificationsOptInWithAudit } from "../services/order-opt-in";
-import { isSubjectAllowedForOwnerFeatures } from "../owner-features/allowlist";
+import {
+  OWNER_SESSION_FIXED_MS,
+  isOwnerSessionSlidingEnabled,
+  isSlidingOwnerSessionRowId,
+  newOwnerSessionLifetimeMs,
+  parseOwnerSessionTime,
+  renewOwnerSessionOnUse,
+} from "../services/owner-session-sliding";
+import { ownerFeatureAccess } from "../owner-features/feature-tiers";
+import { betaCardHtml } from "../owner-features/beta-card";
+import { ownerBetaMode } from "../owner-features/beta-mode";
+import { BETA_TEXTS } from "../owner-features/beta-texts";
 import {
   OWNER_FEATURE_GROUPS, getOwnerFeature, ownerAutoUpdatesEnabled, ownerFeatureEntryForEnv, visibleOwnerFeatureOptions, type OwnerFeatureValue,
 } from "../owner-features/registry";
@@ -55,7 +66,7 @@ import {
   stockCheckOn, soonExpiringItems, confirmStockCheckItems, formatStockCheckDate, type StockCheckItem,
 } from "../services/stock-check-reminder";
 import {
-  getOwnerImportOverview, productImportEnabledFor, profileWebsite, OWNER_FETCH_BUSY_MESSAGE, OWNER_FETCH_DAILY_LIMIT_MESSAGE,
+  getOwnerImportOverview, productImportEnabledFor, profileWebsite, siteDomain, productImportOfferDismissed, productImportStartedBefore, OWNER_FETCH_BUSY_MESSAGE, OWNER_FETCH_DAILY_LIMIT_MESSAGE,
   OWNER_FETCH_RUNNING_MESSAGE, OWNER_IMPORT_NO_WEBSITE_MESSAGE,
 } from "../services/product-import/owner-import";
 import { autoSyncStatusView, importPageAutoSyncChoice, type AutoSyncStatusView } from "../services/product-import/auto-sync";
@@ -325,6 +336,32 @@ router.get("/magic-link-verify", (req: Request, res: Response) => {
         return res.redirect(302, "/?error=invalid_token");
       }
       openOwnerSession(res, agentId, String(magicLink.email || ""));
+    } else if (isOwnerSessionSlidingEnabled() && isSlidingOwnerSessionRowId(magicLink.id)) {
+      // OWNER_SESSION_SLIDING_ENABLED (dev-request 2026-11-09-rfb-eierokt-
+      // fornyes-ved-bruk): the first use starts the session — used_at = now,
+      // expires_at = now + the new-session lifetime (30 days, capped). A link
+      // that is already used keeps its used_at (the 90-day cap's start) and
+      // only gets the usual renewal, so clicking the mail again never resets
+      // the cap. Only "ml_"/"mlsess_" rows (the allowlist); a /selger uuid
+      // row or a bridge row ("mlbridge_") keeps today's branch below: it is
+      // never lengthened.
+      const lifetimeMs = newOwnerSessionLifetimeMs();
+      const nowMs = Date.now();
+      const first = db.prepare(
+        `UPDATE magic_links SET used = 1, used_at = datetime('now'), expires_at = ? WHERE token = ? AND used = 0`
+      ).run(new Date(nowMs + lifetimeMs).toISOString(), token);
+      let cookieMaxAgeMs = lifetimeMs;
+      if (first.changes === 0) {
+        const row = db.prepare(
+          `SELECT id, token, used_at, created_at, expires_at FROM magic_links
+            WHERE token = ? AND used = 1 AND ${OWNER_TOKEN_NOT_EXPIRED_SQL}`
+        ).get(token) as any;
+        if (!row) return res.redirect(302, "/?error=invalid_token");
+        const renewed = renewOwnerSessionOnUse(db, row, nowMs);
+        cookieMaxAgeMs = (renewed ?? parseOwnerSessionTime(row.expires_at)) - nowMs;
+        if (!(cookieMaxAgeMs > 0)) return res.redirect(302, "/?error=invalid_token");
+      }
+      setOwnerSessionCookie(res, token, cookieMaxAgeMs);
     } else {
       // 2. Mark as used
       db.prepare(
@@ -410,6 +447,28 @@ function isClaimApprovalLinkId(id: unknown): boolean {
   return String(id || "").startsWith(OWNER_CLAIM_LINK_ID_PREFIX);
 }
 
+/**
+ * OWNER_SESSION_SLIDING_ENABLED: renew the session row just accepted (see
+ * services/owner-session-sliding.ts). A cookie session gets its cookie re-set
+ * with maxAge = the time to the new expiry, on the request's own response
+ * (Express sets req.res); a Bearer session only gets the row. Never throws —
+ * a failed renewal leaves the session exactly as it was.
+ */
+function renewAcceptedOwnerSession(req: Request, link: any, token: string, viaCookie: boolean): void {
+  if (!isOwnerSessionSlidingEnabled()) return;
+  try {
+    const nowMs = Date.now();
+    const next = renewOwnerSessionOnUse(getDb(), { ...link, token }, nowMs);
+    if (next === null || !viaCookie) return;
+    const res = (req as any).res as Response | undefined;
+    if (res && !res.headersSent && typeof res.cookie === "function") {
+      setOwnerSessionCookie(res, token, next - nowMs);
+    }
+  } catch (err) {
+    console.error("[owner-portal] owner session renewal failed:", err instanceof Error ? err.message : "error");
+  }
+}
+
 export function verifyOwnerSession(req: Request): { valid: boolean; agentId?: string; token?: string } {
   // Try cookie first
   const cookieToken = readSessionCookie(req);
@@ -417,11 +476,12 @@ export function verifyOwnerSession(req: Request): { valid: boolean; agentId?: st
     const db = getDb();
     const link = db
       .prepare(
-        `SELECT id, agent_id FROM magic_links
+        `SELECT id, agent_id, used_at, created_at, expires_at FROM magic_links
          WHERE token = ? AND used = 1 AND ${OWNER_TOKEN_NOT_EXPIRED_SQL}`
       )
       .get(cookieToken) as any;
     if (link && !isClaimApprovalLinkId(link.id)) {
+      renewAcceptedOwnerSession(req, link, cookieToken, true);
       return { valid: true, agentId: link.agent_id, token: cookieToken };
     }
   }
@@ -433,11 +493,12 @@ export function verifyOwnerSession(req: Request): { valid: boolean; agentId?: st
     const db = getDb();
     const link = db
       .prepare(
-        `SELECT id, agent_id FROM magic_links
+        `SELECT id, agent_id, used_at, created_at, expires_at FROM magic_links
          WHERE token = ? AND used = 1 AND ${OWNER_TOKEN_NOT_EXPIRED_SQL}`
       )
       .get(token) as any;
     if (link && !isClaimApprovalLinkId(link.id)) {
+      renewAcceptedOwnerSession(req, link, token, false);
       return { valid: true, agentId: link.agent_id, token };
     }
   }
@@ -547,30 +608,35 @@ function ownerForbiddenJson(agentId: unknown, session: { valid: boolean; agentId
 // Kept out of the request-magic-link rate limit (that limit counts e-mails).
 const OWNER_SESSION_ID_PREFIX = "mlsess_";
 const OWNER_BRIDGE_ID_PREFIX = "mlbridge_";
-const OWNER_SESSION_VALID_MS = MAGIC_LINK_VALID_HOURS * 60 * 60 * 1000;
+// The fixed 7 days (flag off) live in services/owner-session-sliding.ts.
+const OWNER_SESSION_VALID_MS = OWNER_SESSION_FIXED_MS;
 const OWNER_BRIDGE_VALID_MS = 15 * 60 * 1000; // same as knowledge-service createMagicLink
 
-function setOwnerSessionCookie(res: Response, token: string): void {
+function setOwnerSessionCookie(res: Response, token: string, maxAgeMs: number = OWNER_SESSION_VALID_MS): void {
   res.cookie("rfb_owner_session", token, {
     path: "/",
-    maxAge: OWNER_SESSION_VALID_MS,
+    maxAge: maxAgeMs,
     httpOnly: true,
     secure: true,
     sameSite: "lax",
   });
 }
 
-/** A fresh /eier session (magic_links row, used = 1, ISO timestamps, 7 days) + its cookie. */
+/**
+ * A fresh /eier session (magic_links row, used = 1, ISO timestamps) + its
+ * cookie. 7 days; with OWNER_SESSION_SLIDING_ENABLED 30 days (capped).
+ */
 function openOwnerSession(res: Response, agentId: string, email: string): void {
   const token = crypto.randomBytes(32).toString("hex");
   const now = new Date();
-  const expiresAt = new Date(now.getTime() + OWNER_SESSION_VALID_MS);
+  const lifetimeMs = newOwnerSessionLifetimeMs();
+  const expiresAt = new Date(now.getTime() + lifetimeMs);
   getDb().prepare(
     `INSERT INTO magic_links (id, email, token, agent_id, used, used_at, created_at, expires_at)
      VALUES (?, ?, ?, ?, 1, ?, ?, ?)`
   ).run(`${OWNER_SESSION_ID_PREFIX}${crypto.randomBytes(8).toString("hex")}`, email, token, agentId,
     now.toISOString(), now.toISOString(), expiresAt.toISOString());
-  setOwnerSessionCookie(res, token);
+  setOwnerSessionCookie(res, token, lifetimeMs);
 }
 
 /**
@@ -702,11 +768,14 @@ function normalizeOwnerProfileValue(dbField: string, value: unknown): string | n
 // the raw «Åpningstider» text this portal used to store. The portal now
 // stores the owner's text as a JSON string (JSON.stringify(text)), the text
 // variant knowledge-service already reads. Older rows hold the raw text;
-// both read back as the same text here.
+// both read back as the same text here. A CS change request stores the
+// owner's text as a one-item list (["…"]), the form the knowledge write path
+// takes; it reads back as that text too.
 function ownerProfileStoredText(dbField: string, stored: unknown): unknown {
   if (dbField !== "opening_hours" || typeof stored !== "string") return stored;
   try {
     const parsed = JSON.parse(stored);
+    if (Array.isArray(parsed) && parsed.length === 1 && typeof parsed[0] === "string") return parsed[0];
     return typeof parsed === "string" ? parsed : stored;
   } catch {
     return stored; // a raw-text row from before T0d
@@ -2105,6 +2174,14 @@ function renderOwnerPortalPage(req: Request, res: Response, addForm: OwnerItemsA
       alert = pa.ok
         ? `<div class="ep-alert ep-alert-ok" role="status">${escapeHtml(pa.text)}</div>`
         : `<div class="ep-alert ep-alert-error" role="alert">${escapeHtml(pa.text)}</div>`;
+    } else if (betaPortalAlert(status)) {
+      // beta-for-alle S3: the PRG status after opt-in / opt-out / interest.
+      // Only in OWNER_BETA_MODE=offer, so with the flag off the portal is
+      // byte-identical to today (an unknown status is ignored, as before).
+      const ba = betaPortalAlert(status)!;
+      alert = ba.ok
+        ? `<div class="ep-alert ep-alert-ok" role="status">${escapeHtml(ba.text)}</div>`
+        : `<div class="ep-alert ep-alert-error" role="alert">${escapeHtml(ba.text)}</div>`;
     }
 
     // Prepayment card (A2A dev-request 2026-10-09-rfb-forhandsbetaling-
@@ -2122,7 +2199,7 @@ function renderOwnerPortalPage(req: Request, res: Response, addForm: OwnerItemsA
     // allowlist = "" = the portal is byte-identical to before).
     let hasOwnerFeatures = false;
     try {
-      hasOwnerFeatures = isSubjectAllowedForOwnerFeatures("rfb", agentId) && isVerifiedOwner(agentId, session);
+      hasOwnerFeatures = ownerFeatureAccess("mine_valg", "rfb", agentId).allowed && isVerifiedOwner(agentId, session);
     } catch { hasOwnerFeatures = false; }
 
     // S1b punkt 6: «Pause og sletting» card — only with OWNER_PAUSE_ENABLED on
@@ -2208,7 +2285,27 @@ function renderOwnerPortalPage(req: Request, res: Response, addForm: OwnerItemsA
       productImportCard = "";
     }
 
+    let productImportOfferCard = "";
+    try {
+      productImportOfferCard = productImportOfferCardHtml(agentId, session, agent.is_verified);
+    } catch (e) {
+      console.error("[owner-portal] product import offer card failed:", e instanceof Error ? e.message : "error");
+      productImportOfferCard = "";
+    }
+
     const ownerFeaturesCardHtml = hasOwnerFeatures ? ownerFeaturesEntryCardHtml(agentId) : "";
+
+    // beta-for-alle S3: the beta card on the regular owner page — only with
+    // OWNER_BETA_MODE=offer, for a verified NON-pilot owner (betaCardState fails
+    // closed on any DB error / wrong mode / wrong vertical / unverified owner).
+    // Off/unset mode → "" (the portal is byte-identical to today, AC1).
+    let betaCardHtmlStr = "";
+    try {
+      betaCardHtmlStr = betaCardHtml(agentId, isVerifiedOwner(agentId, session), process.env, db);
+    } catch (e) {
+      console.error("[owner-portal] beta card failed:", e instanceof Error ? e.message : "error");
+      betaCardHtmlStr = "";
+    }
 
     // H2 (dev-request 2026-11-01-rfb-hold-profilen-oppdatert): the auto.updates
     // card for every verified owner, allowlist or not — only with
@@ -2353,7 +2450,7 @@ function renderOwnerPortalPage(req: Request, res: Response, addForm: OwnerItemsA
         <p>Rediger profilinformasjonen din. Endringer logges og er synlige for support.</p>
         ${alert}
       </div>`;
-    const body = `${topCardHtml}${overviewHtml}
+    const body = `${productImportOfferCard}${topCardHtml}${overviewHtml}
 
       <div class="ep-card"${dashboard ? ` id="${OWNER_SHELL_PROFILE_ANCHOR}"` : ""}>
         <h2>Profilinformasjon</h2>${dashboard ? `
@@ -2367,7 +2464,7 @@ function renderOwnerPortalPage(req: Request, res: Response, addForm: OwnerItemsA
         </form>${organicNoticeHtml ? `\n        <form id="ep-orgnr-form" method="post" action="/eier/${encodeURIComponent(agent.id)}/org-nr"></form>` : ""}
       </div>
 
-      ${autoUpdatesCardHtml}${ownerFeaturesCardHtml}${ownerSelgerCardHtml(agent.id)}${productImportCard}${orderabilityCardHtml}${ownerOrdersEntryCardHtml(agent.id, pendingOrderCount)}${ordersOrMovedCardHtml}${paymentCardHtml}${pauseCardHtml}
+      ${autoUpdatesCardHtml}${ownerFeaturesCardHtml}${betaCardHtmlStr}${ownerSelgerCardHtml(agent.id)}${productImportCard}${orderabilityCardHtml}${ownerOrdersEntryCardHtml(agent.id, pendingOrderCount)}${ordersOrMovedCardHtml}${paymentCardHtml}${pauseCardHtml}
 
       <div class="ep-card">
         <h2>Statistikk</h2>
@@ -2456,7 +2553,7 @@ function renderOwnerPortalPage(req: Request, res: Response, addForm: OwnerItemsA
     // for a subject on OWNER_FEATURES_ALLOWED_SUBJECTS (off the list = the
     // portal is byte-identical to before).
     let ownerTheme = false;
-    try { ownerTheme = isSubjectAllowedForOwnerFeatures("rfb", agentId); } catch { ownerTheme = false; }
+    try { ownerTheme = ownerFeatureAccess("owner_theme", "rfb", agentId).allowed; } catch { ownerTheme = false; }
     const pageBody = ownerTheme ? `<style>${OWNER_PORTAL_THEME_CSS}</style>${ownerThemeHtml(body)}` : body;
 
     return res.send(portalShell(`Eierportal · ${agent.name}`, pageBody,
@@ -2789,6 +2886,30 @@ const ORDER_EMAIL_ERROR_STATUS: Record<string, string> = {
   email_blocked: "order_email_blocked",
   rate_limited: "order_email_rate",
 };
+
+// beta-for-alle S3: the portal PRG status after opt-in / opt-out / interest
+// (POST /eier/:id/beta/*). Texts are the placeholders in beta-texts.ts (AC8).
+const BETA_STATUS_ALERTS: Record<string, { ok: boolean; text: string }> = {
+  beta_on: { ok: true, text: BETA_TEXTS.alertOn },
+  beta_capped: { ok: true, text: BETA_TEXTS.alertCapped },
+  beta_interest: { ok: true, text: BETA_TEXTS.alertInterest },
+  beta_interest_exists: { ok: true, text: BETA_TEXTS.alertInterestExists },
+  beta_off: { ok: true, text: BETA_TEXTS.alertOff },
+  beta_no_change: { ok: true, text: BETA_TEXTS.alertNoChange },
+  beta_not_offered: { ok: false, text: BETA_TEXTS.alertNotOffered },
+  beta_terms: { ok: false, text: BETA_TEXTS.alertTermsRequired },
+  beta_error: { ok: false, text: BETA_TEXTS.alertError },
+};
+
+/**
+ * The beta PRG alert for a `status`, or null. Only in OWNER_BETA_MODE=offer, so
+ * with the flag off/unset the portal is byte-identical to today (AC1) and an
+ * unknown status falls through, exactly as before.
+ */
+function betaPortalAlert(status: string): { ok: boolean; text: string } | null {
+  if (ownerBetaMode() !== "offer") return null;
+  return Object.prototype.hasOwnProperty.call(BETA_STATUS_ALERTS, status) ? BETA_STATUS_ALERTS[status] : null;
+}
 
 const orderEmailConfirmLimiter = rateLimit({
   windowMs: 60 * 1000,
@@ -3628,7 +3749,7 @@ export function weeklySyncNudgeHtml(agentId: string): string {
   let choice: ReturnType<typeof importPageAutoSyncChoice> = null;
   try {
     // «Mine valg» 404s for subjects off the allowlist (pageGate): no link to a page the owner cannot open.
-    if (!isSubjectAllowedForOwnerFeatures("rfb", agentId)) return "";
+    if (!ownerFeatureAccess("mine_valg", "rfb", agentId).allowed) return "";
     choice = importPageAutoSyncChoice(agentId);
   } catch { choice = null; }
   if (!choice || choice.mode === "weekly") return "";
@@ -3652,6 +3773,37 @@ export function productImportCardVisible(agentId: string, session: { valid: bool
   if (agentIsVerified !== 1) return false;
   if (!isVerifiedOwner(agentId, session)) return false;
   return !!profileWebsite(agentId);
+}
+
+/** Offer card texts (owner-approved verbatim, daniel-responses/2026-11-25-live-brief-svar-eiertekster-og-tre-saker.md, point 4). */
+export const PRODUCT_IMPORT_OFFER_TITLE = "Hent varene dine fra nettsiden din";
+export const PRODUCT_IMPORT_OFFER_BUTTON = "Hent produkter fra nettsiden min";
+export const PRODUCT_IMPORT_OFFER_DISMISS = "Ikke nå";
+export const productImportOfferTextHtml = (website: string | null | undefined): string =>
+  `Vi kan lese varer og priser fra ${escapeHtml(siteDomain(website))} og legge dem klare til deg. Du ser alt først og velger selv hva som publiseres. Ingenting hentes før du trykker.`;
+
+/**
+ * Offer card at the top of the portal: same requirements as the import card (productImportCardVisible), and only until
+ * the owner has pressed «Ikke nå» or started an import. Pure read; the button posts to the existing «hent» route.
+ */
+export function productImportOfferCardHtml(agentId: string, session: { valid: boolean; agentId?: string }, agentIsVerified: number): string {
+  if (!productImportCardVisible(agentId, session, agentIsVerified)) return "";
+  if (productImportOfferDismissed(agentId) || productImportStartedBefore(agentId)) return "";
+  const id = encodeURIComponent(agentId);
+  return `<div class="ep-card" data-product-import-offer="1">
+        <h2>${PRODUCT_IMPORT_OFFER_TITLE}</h2>
+        <p>${productImportOfferTextHtml(profileWebsite(agentId))}</p>
+        <div class="ep-form-actions">
+          <form method="post" action="/eier/${id}/produktimport/hent" style="margin:0;">
+            <button type="submit" class="ep-btn ep-btn-primary">${PRODUCT_IMPORT_OFFER_BUTTON}</button>
+          </form>
+          <form method="post" action="/eier/${id}/produktimport/ikke-na" style="margin:0;">
+            <button type="submit" class="ep-btn ep-btn-secondary">${PRODUCT_IMPORT_OFFER_DISMISS}</button>
+          </form>
+        </div>
+      </div>
+
+      `;
 }
 
 type ImportOverview = ReturnType<typeof getOwnerImportOverview>;

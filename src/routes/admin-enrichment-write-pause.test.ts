@@ -22,6 +22,8 @@
  *   (A) the admin lever itself: auth, defaults, and the ASYMMETRY —
  *       enabling demands `reason`, CLEARING demands an explicit `cleared_by`
  *       and is REJECTED (400) without one, leaving the pause standing.
+ *       Posting a pause that is already on updates `reason` only: its
+ *       triggered_at/triggered_by keep the first start (ewp-130…142).
  *   (B) pause ACTIVE ⇒ all four surfaces answer 423 {paused:true, …} and
  *       total_changes() does not move by a single row.
  *   (C) per-vertical resolution: an RFB pause does not touch a dental agent,
@@ -510,6 +512,46 @@ export async function runAdminEnrichmentWritePauseTests(
     assertEq(r.body?.status?.triggered_by, "admin", "ewp-108: triggered_by falls back to the actor when unstated");
     r = await call(pausePost, { body: { vertical: "rfb", enabled: false, cleared_by: "daniel" } });
     assertEq(r.body?.status?.enabled, false, "ewp-109: cleared again for the remaining assertions");
+
+    // ── K5 (dev-request 2026-11-29-gjennomgang-fem-kodefeil): posting a pause
+    // that is already on must not move its start. datetime('now') has one-second
+    // resolution, so the first start is back-dated to tell the stamps apart. ──
+    const sqliteUtc = (d: Date) => d.toISOString().replace("T", " ").slice(0, 19);
+    const FIRST_START = sqliteUtc(new Date(Date.now() - 47 * 86400_000));
+    r = await call(pausePost, { body: { vertical: "dental", enabled: true, reason: "første grunn", triggered_by: "platform-verifier" } });
+    assertEq([r.status, r.body?.status?.enabled, r.body?.status?.triggered_by], [200, true, "platform-verifier"], "ewp-130: first pause on a vertical with no row stamps triggered_by");
+    testDb.prepare(`UPDATE enrichment_write_pause SET triggered_at = ? WHERE vertical = 'dental'`).run(FIRST_START);
+
+    r = await call(pausePost, { body: { vertical: "dental", enabled: true, reason: "oppdatert grunn", triggered_by: "session-lane" } });
+    assertEq(r.status, 200, "ewp-131: posting the pause again while it is on succeeds");
+    assertEq(r.body?.status?.triggered_at, FIRST_START, "ewp-132: … triggered_at still says when the pause was first set");
+    assertEq(r.body?.status?.triggered_by, "platform-verifier", "ewp-133: … triggered_by still says who first set it");
+    assertEq(r.body?.status?.reason, "oppdatert grunn", "ewp-134: … and reason is updated");
+    assertEq([r.body?.status?.enabled, r.body?.status?.cleared_at, r.body?.status?.cleared_by], [true, null, null], "ewp-135: … the pause stays on, cleared_* stay NULL");
+    r = await call(pausePost, { body: { vertical: "dental", enabled: true, reason: "tredje grunn" } });
+    assertEq([r.body?.status?.triggered_at, r.body?.status?.triggered_by, r.body?.status?.reason], [FIRST_START, "platform-verifier", "tredje grunn"],
+      "ewp-136: the same without triggered_by in the body (no fallback to the actor on an active pause)");
+    r = await call(pauseGet, { query: { vertical: "rfb" } });
+    assertEq(r.body?.status?.enabled, false, "ewp-137: … and the other vertical is untouched");
+
+    r = await call(pausePost, { body: { vertical: "dental", enabled: false, cleared_by: "daniel" } });
+    assertEq([r.body?.status?.enabled, r.body?.status?.triggered_at, r.body?.status?.triggered_by], [false, FIRST_START, "platform-verifier"],
+      "ewp-138: the lift keeps the first start and setter (unchanged)");
+    r = await call(pausePost, { body: { vertical: "dental", enabled: true, reason: "ny pause", triggered_by: "daniel" } });
+    assertTrue(
+      typeof r.body?.status?.triggered_at === "string" && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(r.body.status.triggered_at) &&
+        r.body.status.triggered_at > sqliteUtc(new Date(Date.now() - 3600_000)),
+      `ewp-139: a pause set after a lift gets a NEW triggered_at (got ${r.body?.status?.triggered_at})`,
+    );
+    assertEq([r.body?.status?.triggered_by, r.body?.status?.reason, r.body?.status?.cleared_at, r.body?.status?.cleared_by], ["daniel", "ny pause", null, null],
+      "ewp-140: … with the new setter and reason, and cleared_* reset");
+
+    // An active row with no start time (only possible by a direct DB edit) gets one.
+    testDb.prepare(`UPDATE enrichment_write_pause SET triggered_at = NULL, triggered_by = NULL WHERE vertical = 'dental'`).run();
+    r = await call(pausePost, { body: { vertical: "dental", enabled: true, reason: "ny pause", triggered_by: "platform-verifier" } });
+    assertEq([typeof r.body?.status?.triggered_at, r.body?.status?.triggered_by], ["string", "platform-verifier"], "ewp-141: an active pause without a start time is stamped");
+    r = await call(pausePost, { body: { vertical: "dental", enabled: false, cleared_by: "daniel" } });
+    assertEq(r.body?.status?.enabled, false, "ewp-142: dental cleared again for the remaining assertions");
 
     // ══ (F) Blast radius ═══════════════════════════════════════════════════
     // Pure helpers of the guard, exercised directly.

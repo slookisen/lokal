@@ -71,11 +71,13 @@ import {
   ownerRowAnchor,
 } from "./anchors";
 import { OPPLEVAGENT_PRICE_MESSAGE } from "./price-message";
+import { forProdusenterSectionHref, isForProdusenterPageEnabled } from "../routes/rfb-for-produsenter-anchors";
 import { OWNER_TOKEN_CSS } from "../owner-ui/tokens";
 import { OWNER_ENHANCE_SCRIPT, OWNER_STATUS_CSS, OWNER_STATUS_HTML } from "../owner-ui/enhance";
 import { OWNER_COMMS_GROUP_NOTE, OWNER_NEWS_CONSENT_TEXT, OWNER_NEWS_PLACEMENT_QUESTION, OWNER_NOTIFY_GROUP_NOTE } from "./news-consent";
 import { stockSoftExpiryActiveFor } from "../services/stock-soft-expiry";
 import { OWNER_ORDER_LIMITS_HEADING, ownerAutocancelLine, ownerOrderLimitLines, type OrderLimitsConfig } from "./order-texts";
+import { safeTodayFacts, safeTodayText } from "./today-facts";
 
 /** Entries that need this key on are shown only when it is on (spec «Grensesnitt»). */
 export const OWNER_PAGE_REVEAL_KEY = "orders.enabled";
@@ -94,6 +96,9 @@ export const OWNER_PAGE_PAUSE_KEY = "visibility.profile";
 export const OWNER_PAGE_ORDER_EMAIL_KEY = "orders.email";
 /** T7: the consent row whose question stands at the top of its group. */
 export const OWNER_PAGE_NEWS_KEY = "comms.news";
+/** S3-2: the switch row (or, while it is not built, its group card) that carries the per-affiliation list. */
+export const OWNER_PAGE_AFFILIATIONS_KEY = "auto.affiliations";
+export const OWNER_PAGE_AFFILIATIONS_GROUP = "auto";
 /** Heading of the planned box; the count is appended as « (N)». */
 export const OWNER_PAGE_PLANNED_TITLE = "Planlagt — si fra hvis du vil ha dette";
 
@@ -114,6 +119,11 @@ export interface OwnerPageVariant {
   pagePath: (tail: string) => string;
   /** «Tilbake til eierportalen». */
   backHref: string;
+  /**
+   * Gårdssalg dashboard shell: the menu already leads back to «Oversikt», so
+   * the page drops its «Tilbake til eierportalen» button. Unset = the button.
+   */
+  hideBack?: boolean;
   groups: Array<{ key: OwnerFeatureGroup; label: LocalizedText }>;
   levels: readonly OwnerLevel[];
   /** «Slik er du nå» keys (only the built ones show). */
@@ -139,6 +149,8 @@ export interface OwnerPageBooking {
   maxPartySize: number;
   /** «Les mer» (/for-tilbydere#besok) — only when that page is published. */
   readMoreUrl: string | null;
+  /** O4-3: the address-confirmation block (GARDSSALG_NOTIFY_ADDRESS_CONFIRM_ENABLED on only; absent = as before). */
+  addressConfirmHtml?: string | null;
 }
 
 /** Gårdssalg statistics block (the portal's own GET …/stats numbers). */
@@ -239,10 +251,26 @@ export interface OwnerPageModel {
   variant?: OwnerPageVariant;
   /** Gårdssalg: the booking.enabled row's check and explanation. */
   booking?: OwnerPageBooking | null;
+  /** O4-4: «Slik virker det i dag» (GARDSSALG_TODAY_TEXTS_ENABLED on only; absent = page as before). */
+  todayHtml?: string | null;
   /** Gårdssalg: the statistics block (instead of `stats`). undefined = none, null = read failed. */
   gardssalgStats?: OwnerPageGardssalgStats | null;
   /** «Se all statistikk» (the Statistikk tab in /selger). */
   statsHref?: string;
+  /**
+   * «Mine valg» S3-2: the affiliations the producer page shows (hidden ones
+   * included, so they can be shown again). Unset/null = no list (gate shut).
+   */
+  affiliations?: OwnerPageAffiliations | null;
+}
+
+/** S3-2: the owner's per-affiliation list. */
+export interface OwnerPageAffiliations {
+  items: Array<{ umbrellaId: string; name: string; hidden: boolean }>;
+  /** auto.affiliations is off: the profile shows none of them now. */
+  switchOff: boolean;
+  /** auto.affiliations is locked by Rett fra Bonden: no buttons. */
+  locked?: boolean;
 }
 
 // ── S2f: «Dette har profilen gjort for deg» ─────────────────────────────────
@@ -435,6 +463,8 @@ interface RenderCtx {
   confirmPlaced: boolean;
   /** T8 (RFB page only): the level status from the switches; null = none / gårdssalg. */
   levelStatus: OwnerLevelStatus | null;
+  /** S3-2: the affiliation list has been placed (in its row, else at the end of its group card). */
+  affiliationsPlaced?: boolean;
 }
 
 /** T5: the notice, when it belongs at element `id` and is not placed yet. */
@@ -541,6 +571,10 @@ function rowExtraHtml(ctx: RenderCtx, e: OwnerFeatureEntry, r: ResolvedOwnerFeat
     const day = formatDate(m.newsAnswer.at);
     return `<p class="mv-desc" data-news-answer="${esc(m.newsAnswer.answer)}">${esc(m.newsAnswer.answer === "yes" ? `Du sa ja ${day}.` : `Du sa nei ${day}.`)}</p>`;
   }
+  if (!m.variant && e.key === OWNER_PAGE_AFFILIATIONS_KEY && m.affiliations) {
+    ctx.affiliationsPlaced = true;
+    return affiliationsListHtml(m, `gruppe-${e.group}`);
+  }
   if (e.key === OWNER_PAGE_ORDER_EMAIL_KEY) {
     const oe = m.orderEmail;
     if (!oe) return "";
@@ -550,6 +584,36 @@ function rowExtraHtml(ctx: RenderCtx, e: OwnerFeatureEntry, r: ResolvedOwnerFeat
       (oe.enabled ? `<p class="mv-desc">Vi sender en lenke til den nye adressen. Bestillinger går til den gamle adressen til lenken er brukt.</p>` : "");
   }
   return "";
+}
+
+/**
+ * «Mine valg» S3-2: each affiliation the producer page shows, with «Skjul» /
+ * «Vis igjen» (POST /valg/tilknytning). A hidden one stays in the list.
+ */
+function affiliationsListHtml(m: OwnerPageModel, swap: string): string {
+  const a = m.affiliations;
+  if (!a) return "";
+  const off = a.switchOff
+    ? `<p class="mv-check mv-check-missing" data-affiliations-off="1">«Vis tilknytninger» er slått av, så profilen viser ingen tilknytninger nå.</p>`
+    : "";
+  const locked = a.locked ? `<p class="mv-reason">Tilknytningene er låst av Rett fra Bonden og kan ikke endres her nå.</p>` : "";
+  if (a.items.length === 0) {
+    return `<div class="mv-affs" data-affiliations="0">${off}<p class="mv-desc">Profilen viser ingen tilknytninger nå.</p></div>`;
+  }
+  const rows = a.items.map((it) => {
+    const inner = `<input type="hidden" name="umbrella_id" value="${esc(it.umbrellaId)}">` +
+      `<input type="hidden" name="hidden" value="${it.hidden ? "0" : "1"}">` +
+      `<button type="submit" class="ep-btn ep-btn-secondary" aria-label="${esc(`${it.hidden ? "Vis igjen" : "Skjul"}: ${it.name}`)}">${it.hidden ? "Vis igjen" : "Skjul"}</button>`;
+    return `<li class="mv-item" data-umbrella-id="${esc(it.umbrellaId)}" data-hidden="${it.hidden ? "1" : "0"}">
+            <div class="mv-item-text"><strong>${esc(it.name)}</strong><p class="mv-desc">${it.hidden ? "Skjult på profilen" : "Vises på profilen"}</p></div>
+            <div class="mv-item-ctl">${a.locked ? "" : rowForm(m, "/tilknytning", swap, inner)}</div>
+          </li>`;
+  }).join("");
+  return `<div class="mv-affs" data-affiliations="${a.items.length}">
+          <h3>Tilknytninger på profilen</h3>
+          ${off}${locked}<p class="mv-desc">Skjul en tilknytning du ikke vil ha på profilen. Den forsvinner fra profilsiden og fra det søkemotorer og AI-tjenester leser der.</p>
+          <ul class="mv-list">${rows}</ul>
+        </div>`;
 }
 
 /**
@@ -571,7 +635,7 @@ function bookingCheckHtml(m: OwnerPageModel): string {
   } else {
     check = `<p class="mv-check" data-booking-check="ok">Forespørsler sendes til <strong>${esc(b.requestEmail)}</strong>. Er adressen feil? <a href="${esc(b.fixHref)}">Si fra</a>.</p>`;
   }
-  return check + price;
+  return check + (b.addressConfirmHtml ?? "") + price;
 }
 
 /** Gårdssalg (O1 principle 4): «Slik fungerer det», read from booking-store as built. */
@@ -680,6 +744,25 @@ export function ownerRowDescription(agentId: string, e: OwnerFeatureEntry, env: 
   return ownerFeatureEntryForEnv(e, env).description;
 }
 
+const FAQ_READ_MORE = { no: "Les mer", en: "Read more" } as const;
+
+/**
+ * F2c-1 (A2A dev-request 2026-10-22-rfb-for-produsenter-faq-side, AC6): a
+ * «Les mer» link from a row to the /for-produsenter section that explains it
+ * (the entry's faqAnchor), same tab. RFB page only (gårdssalg has its own
+ * FAQ) and only while FOR_PRODUSENTER_PAGE_ENABLED is on; otherwise "" so the
+ * row is byte-identical to before.
+ */
+export function ownerFaqReadMoreHtml(
+  m: Pick<OwnerPageModel, "variant">,
+  e: OwnerFeatureEntry,
+  lang: "no" | "en" = "no",
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  if (!e.faqAnchor || (m.variant && m.variant.vertical !== "rfb") || !isForProdusenterPageEnabled(env)) return "";
+  return `<p class="mv-desc"><a href="${esc(forProdusenterSectionHref(e.faqAnchor, lang))}" data-faq-anchor="${esc(e.faqAnchor)}">${esc(FAQ_READ_MORE[lang])}</a></p>`;
+}
+
 function rowHtml(ctx: RenderCtx, e: OwnerFeatureEntry, r: ResolvedOwnerFeature, swap: string): string {
   // T8: a row that deviates from the level that applies is an «Unntak».
   const ls = ctx.levelStatus;
@@ -710,7 +793,7 @@ function rowHtml(ctx: RenderCtx, e: OwnerFeatureEntry, r: ResolvedOwnerFeature, 
   // allowlisted RFB page (the registry description feeds public pages).
   const desc = !ctx.m.variant && e.key === OWNER_PAGE_NEWS_KEY ? OWNER_NEWS_CONSENT_TEXT.row.no : ownerRowDescription(ctx.m.agent.id, e).no;
   return `<li class="mv-item" id="${esc(ownerRowAnchor(e.key))}" data-key="${esc(e.key)}">
-          <div class="mv-item-text"><strong>${esc(e.label.no)}</strong>${badges}<p class="mv-desc">${esc(desc)}</p>${exceptionText}${reason}${explain}${rowExtraHtml(ctx, e, r)}</div>
+          <div class="mv-item-text"><strong>${esc(e.label.no)}</strong>${badges}<p class="mv-desc">${esc(desc)}</p>${exceptionText}${reason}${explain}${rowExtraHtml(ctx, e, r)}${ownerFaqReadMoreHtml(ctx.m, e)}</div>
           <div class="mv-item-ctl">${controlHtml(ctx, e, r, swap)}</div>${noticeAtHtml(ctx, ownerRowAnchor(e.key))}${confirm}
         </li>`;
 }
@@ -741,6 +824,9 @@ function groupRegions(ctx: RenderCtx, registry: OwnerFeatureEntry[]): OwnerPageR
       ? `<p class="mv-note">${hidden.length} valg til vises når du slår på «${esc(reveal.label.no)}».</p>`
       : "";
     // T7: the group subtitles, and the news question at the top of «comms» (RFB page only).
+    // S3-2: the affiliation list, when its row is not on the page (the key not built yet).
+    const affs = !m.variant && g.key === OWNER_PAGE_AFFILIATIONS_GROUP && m.affiliations && !ctx.affiliationsPlaced
+      ? (ctx.affiliationsPlaced = true, affiliationsListHtml(m, swap)) : "";
     const note = m.variant ? "" : g.key === "comms" ? OWNER_COMMS_GROUP_NOTE : g.key === "notify" ? OWNER_NOTIFY_GROUP_NOTE : "";
     return { id: swap, html: `<section class="ep-card mv-group" id="${esc(swap)}" data-group="${esc(g.key)}" aria-labelledby="mv-h-${esc(g.key)}">
         <details class="mv-fold" open>
@@ -750,7 +836,7 @@ function groupRegions(ctx: RenderCtx, registry: OwnerFeatureEntry[]): OwnerPageR
           ${g.key === "comms" ? newsQuestionHtml(m, swap) : ""}
           ${basic ? `<ul class="mv-list">${basic}</ul>` : ""}
           ${adv ? `<details class="mv-more"${advOpen ? " open" : ""}><summary>Flere valg</summary><ul class="mv-list">${adv}</ul></details>` : ""}
-          ${hiddenNote}
+          ${hiddenNote}${affs}
         </details>
       </section>` };
   });
@@ -763,14 +849,17 @@ function plannedHtml(ctx: RenderCtx, registry: OwnerFeatureEntry[]): string {
   if (planned.length === 0) return "";
   const groupLabel = new Map(pageGroups(m).map((g) => [g.key as string, g.label.no] as const));
   const interest = m.interest ?? new Set<string>();
+  // T14b: facts are computed once per render, and only when some planned entry has a `today`.
+  const todayFacts = planned.some((e) => e.today) ? safeTodayFacts() : null;
   const rows = planned.map((e) => {
+    const todayText = safeTodayText(e, todayFacts);
     const asked = interest.has(e.key);
     const ctl = asked
       ? `<span class="mv-state mv-asked">Du har sagt fra</span>`
       : rowForm(m, "/interesse", "planlagt",
           `<input type="hidden" name="key" value="${esc(e.key)}"><button type="submit" class="ep-btn ep-btn-secondary">Gi meg beskjed</button>`);
     return `<li class="mv-item mv-item-planned" id="${esc(ownerPlannedAnchor(e.key))}" data-planned-key="${esc(e.key)}">
-          <div class="mv-item-text"><strong>${esc(e.label.no)}</strong> <span class="mv-badge">${esc(groupLabel.get(e.group) ?? "")}</span><p class="mv-desc">${esc(ownerFeatureEntryForEnv(e).description.no)}</p></div>
+          <div class="mv-item-text"><strong>${esc(e.label.no)}</strong> <span class="mv-badge">${esc(groupLabel.get(e.group) ?? "")}</span><p class="mv-desc">${esc(ownerFeatureEntryForEnv(e).description.no)}</p>${todayText ? `<p class="mv-today"><strong>I dag:</strong> ${esc(todayText.no)}</p>` : ""}</div>
           <div class="mv-item-ctl">${ctl}</div>${noticeAtHtml(ctx, ownerPlannedAnchor(e.key))}
         </li>`;
   }).join("");
@@ -1238,6 +1327,8 @@ ${OWNER_TOKEN_CSS}  .mv-page, .mv-page * { overflow-wrap: anywhere; }
   .mv-toast.mv-toast-inline { position: static; box-shadow: none; margin-top: 8px; }
   .mv-pager { align-items: center; }
   .mv-group-note { margin: 0 0 8px; }
+  .mv-affs { margin-top: 8px; }
+  .mv-affs h3 { font-size: 0.95rem; margin: 8px 0 0; }
   .mv-question { margin: 4px 0 12px; padding: 12px 14px; border: 1px solid var(--ow-border); border-radius: 10px; }
   .mv-question h3 { font-size: 1rem; margin: 0 0 6px; }
   .mv-question p { margin: 6px 0 0; }
@@ -1321,10 +1412,10 @@ export function renderOwnerFeaturesPageBody(m: OwnerPageModel): string {
       <div class="ep-card">
         <h1>Mine valg</h1>
         <p><strong>${esc(m.agent.name)}</strong>. Endringer lagres med en gang, og du kan angre den siste.</p>
-        <div class="ep-form-actions"><a class="ep-btn ep-btn-secondary" href="${esc(back)}">Tilbake til eierportalen</a></div>
-        ${jumpNavHtml(m, registry)}
+        ${m.variant?.hideBack ? "" : `<div class="ep-form-actions"><a class="ep-btn ep-btn-secondary" href="${esc(back)}">Tilbake til eierportalen</a></div>
+        `}${jumpNavHtml(m, registry)}
       </div>
-      ${html("statistikk")}
+      ${m.todayHtml ? `${m.todayHtml}\n      ` : ""}${html("statistikk")}
       ${html(OWNER_ANCHOR_LEVEL)}
       ${groups}
       ${html(OWNER_ANCHOR_PLANNED)}

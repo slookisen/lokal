@@ -19,15 +19,16 @@
 
 import { resolveSitemapCacheTtlMs, logSlowSitemap } from "./sitemap-cache-util";
 import express, { Router, Request, Response } from "express";
-import { RFB_CHATGPT_APP_URL } from "../config/distribution-channels";
+import { RFB_CHATGPT_APP_URL, RFB_CLAUDE_CONNECTOR_URL } from "../config/distribution-channels";
 import { marketplaceRegistry, type DiscoverMeta } from "../services/marketplace-registry";
 import { safeHonestCatalogCount } from "../services/honest-count";
 import { resolveRouteIntent } from "../services/route-intent";
 import { productAutoSyncEnabled } from "../services/product-import/auto-sync";
 import { knowledgeService, productPriceText, parseProductPrice, OWNER_PRODUCT_SOURCES, ownerWroteAbout, publicOwnerAboutText } from "../services/knowledge-service";
 import { catalogNameNorm, softStockByNameNorm, stockSoftExpiryBuyerText, type SoftStockFields } from "../services/stock-soft-expiry";
-import { containsOrganicClaim, isOrganicClaimUmbrella, dropOrganicSentences } from "../services/organic-claims";
-import { publicFieldChoices, publicFieldChoicesForMany, withoutHiddenFields, hidesAddress, hidesPrices, debioSwitchOffAgentIds } from "../owner-features/enforce";
+import { containsOrganicClaim, dropOrganicSentences } from "../services/organic-claims";
+import { publicFieldChoices, publicFieldChoicesForMany, withoutHiddenFields, hidesAddress, hidesPrices, debioSwitchOffAgentIds, affiliationsPageMode, categoriesSwitchOffAgentIds } from "../owner-features/enforce";
+import { producerAffiliationRows } from "../services/producer-affiliations";
 import { debioApprovalText, debioProcessText, debioRegisterSyncEnabled, finnokoSearchUrl, readDebioStatusRow } from "../services/debio-approval";
 import { publicCountsShown } from "../services/public-stats-threshold";
 import { emailRevealGuardEnabled, isCcBotUserAgent, revealEmailFor } from "../services/email-reveal-guard";
@@ -49,7 +50,10 @@ import { textEntries } from "../utils/text-entries";
 import { serializeJsonForScript } from "../services/safe-script-json";
 import { getConfig } from "../config/vertical-config";
 import { renderKjopsvilkarContent, KJOPSVILKAR_PATH } from "./rfb-kjopsvilkar";
-import { renderForProdusenterPage, FOR_PRODUSENTER_PATH, FOR_PRODUSENTER_CSS, isForProdusenterPageEnabled, forProdusenterSitemapPaths, forProducersNavHref } from "./rfb-for-produsenter";
+import { renderForProdusenterPage, FOR_PRODUSENTER_PATH, forProdusenterPageCss, isForProdusenterPageEnabled, forProdusenterSitemapPaths, forProducersNavHref, buildForProdusenterFaqLd } from "./rfb-for-produsenter";
+// A2A dev-request 2026-11-06-faq-fra-forsiden-begge-plattformer: «Spørsmål og
+// svar» on the front page + menu/footer link, behind FOR_PRODUSENTER_PAGE_ENABLED.
+import { FRONT_PAGE_FAQ_ANCHOR, FRONT_PAGE_FAQ_LABELS, RFB_FRONT_FAQ_QUESTIONS, RFB_FRONT_FAQ_CSS, pickFaqPairs, renderFrontPageFaqColumns } from "./front-page-faq";
 import { renderProdusentvilkarContent } from "./rfb-produsentvilkar";
 import { PRODUSENTVILKAR_PATH } from "../config/producer-terms";
 import { generalLimiter } from "../middleware/security";
@@ -59,7 +63,7 @@ import { readSearchText, geocodeSearchPlace, discoveryQueryOf, outsideNorwayText
 import { isValidLatLng, resolveSearchRadiusKm, formatPlaceLabel } from "../utils/geo-query";
 import { capFreeText } from "../utils/free-text";
 import { getDb } from "../database/init";
-import { conversationService, buildRequestMeta } from "../services/conversation-service";
+import { conversationService, buildRequestMeta, thirdPersonAutoReply, AUTO_REPLY_MARKER, AUTO_REPLY_MARKER_LINE } from "../services/conversation-service";
 import { withoutSellerEmailAlways } from "../services/conversation-email-guard";
 import { getTrafficStats, getTrafficStatsSnapshot } from "../services/traffic-stats";
 import { publicTrafficYearBlock, TRAFFIC_YEAR_KEYS, trafficYearCell, trafficYearLangOf, type TrafficYearKey } from "../services/traffic-year-compute";
@@ -196,6 +200,7 @@ function escapeHtml(text: string): string {
 import { safeMetaDescription, TRAILING_REPLACEMENT_CHAR_REGEX } from "../utils/meta-description";
 export { safeMetaDescription, TRAILING_REPLACEMENT_CHAR_REGEX };
 import { formatAddressLine } from "../utils/address-format";
+import { isOwnerSessionSlidingEnabled, ownerSessionIdleDays, ownerSessionMaxDays } from "../services/owner-session-sliding";
 export { formatAddressLine };
 // dev-request 2026-07-25-reisesok…, Fase 2c — the /reise corridor page.
 import { corridorSearch, DEFAULT_MAX_DETOUR_KM } from "../services/route-corridor-service";
@@ -792,6 +797,98 @@ export const NAV_MENU_JS = `<script>
   })();
   </script>`;
 
+// ─── «Spørsmål og svar» on the front page ───────────────────
+// A2A dev-request 2026-11-06-faq-fra-forsiden-begge-plattformer. Behind
+// FOR_PRODUSENTER_PAGE_ENABLED: with the flag off every helper returns "",
+// so the front page, header and footer are byte-identical to before. The Q/A
+// are picked from the FAQPage objects the FAQ pages themselves render
+// (/for-produsenter and /guide-mat-ai), never retyped (front-page-faq.ts).
+
+function rfbFrontFaqHref(lang: Lang): string {
+  return `${localizedPath("/", lang)}#${FRONT_PAGE_FAQ_ANCHOR}`;
+}
+
+function rfbFrontFaqLabels(lang: Lang) {
+  return lang === "en" ? FRONT_PAGE_FAQ_LABELS.rfb.en : FRONT_PAGE_FAQ_LABELS.rfb.no;
+}
+
+/** Header link to the front-page block; "" while the flag is off. */
+export function rfbFrontFaqNavLink(lang: Lang): string {
+  if (!isForProdusenterPageEnabled()) return "";
+  return `\n      <a href="${rfbFrontFaqHref(lang)}">${escapeHtml(rfbFrontFaqLabels(lang).nav)}</a>`;
+}
+
+/** Footer link to the front-page block; "" while the flag is off. */
+export function rfbFrontFaqFooterLink(lang: Lang): string {
+  if (!isForProdusenterPageEnabled()) return "";
+  return `<a href="${rfbFrontFaqHref(lang)}">${escapeHtml(rfbFrontFaqLabels(lang).nav)}</a>`;
+}
+
+/** The two front-page columns, each read from its FAQ page's own FAQPage object. Exported for tests. */
+export function rfbFrontPageFaqColumns(lang: Lang) {
+  const L = rfbFrontFaqLabels(lang);
+  const en = lang === "en";
+  const producersUrl = `${BASE_URL}${localizedPath(FOR_PRODUSENTER_PATH, lang)}`;
+  const buyersUrl = `${BASE_URL}${localizedPath("/guide-mat-ai", lang)}`;
+  const producerPairs = faqPairsFromJsonLd(buildForProdusenterFaqLd(lang, producersUrl));
+  const buyerPairs = faqPairsFromJsonLd(buildMcpGuideFaqJsonLd(lang, buyersUrl));
+  return [
+    {
+      id: "kjopere",
+      title: L.buyers,
+      pairs: pickFaqPairs(buyerPairs, en ? RFB_FRONT_FAQ_QUESTIONS.buyers.en : RFB_FRONT_FAQ_QUESTIONS.buyers.no),
+      moreHref: localizedPath("/guide-mat-ai", lang),
+      moreLabel: L.moreBuyers,
+    },
+    {
+      id: "produsenter",
+      title: L.producers,
+      pairs: pickFaqPairs(producerPairs, en ? RFB_FRONT_FAQ_QUESTIONS.producers.en : RFB_FRONT_FAQ_QUESTIONS.producers.no),
+      moreHref: localizedPath(FOR_PRODUSENTER_PATH, lang),
+      moreLabel: L.moreProducers,
+    },
+  ];
+}
+
+/** The front-page block; "" while FOR_PRODUSENTER_PAGE_ENABLED is off. Exported for tests. */
+export function renderRfbFrontPageFaq(lang: Lang): string {
+  if (!isForProdusenterPageEnabled()) return "";
+  const L = rfbFrontFaqLabels(lang);
+  return `<section class="sec fq-sec" id="${FRONT_PAGE_FAQ_ANCHOR}" aria-labelledby="fq-title">
+      <div class="sh">
+        <h2 class="sh-title" id="fq-title">${escapeHtml(L.heading)}</h2>
+      </div>
+      ${renderFrontPageFaqColumns(rfbFrontPageFaqColumns(lang))}
+    </section>`;
+}
+
+// ─── Inbound links to /for-produsenter (F3) ─────────────────
+// A2A dev-request 2026-10-22-rfb-for-produsenter-faq-side, AC7: /teknologi
+// and the unclaimed-profile banner link to /for-produsenter. Behind
+// FOR_PRODUSENTER_PAGE_ENABLED: with the flag off both helpers return "", so
+// the pages are byte-identical to before (and never link to a 404).
+
+/** «Er du produsent?» box at the end of /teknologi; "" while the flag is off. Exported for tests. */
+export function renderTeknologiProducerBox(lang: Lang): string {
+  if (!isForProdusenterPageEnabled()) return "";
+  const en = lang === "en";
+  return `
+  <section class="tech-sec" id="for-produsenter">
+    <div class="setup-guide">
+      <h3>${escapeHtml(en ? "Are you a producer?" : "Er du produsent?")}</h3>
+      <p><a href="${localizedPath(FOR_PRODUSENTER_PATH, lang)}">${escapeHtml(en ? "Read how Rett fra Bonden works for producers" : "Les hvordan Rett fra Bonden fungerer for produsenter")}</a></p>
+    </div>
+  </section>`;
+}
+
+/** Extra «Les hvordan det fungerer» line in the «Eier denne butikken?» banner; "" while the flag is off. Exported for tests. */
+export function claimHeroHowItWorksLink(lang: Lang): string {
+  if (!isForProdusenterPageEnabled()) return "";
+  const en = lang === "en";
+  return `
+             <p class="claim-hero-more"><a href="${localizedPath(FOR_PRODUSENTER_PATH, lang)}#eierskap">${escapeHtml(en ? "Read how it works" : "Les hvordan det fungerer")}</a></p>`;
+}
+
 // ─── Page shell ─────────────────────────────────────────────
 
 export function shell(
@@ -937,7 +1034,7 @@ export function shell(
       <a href="/samtaler">${escapeHtml(t(lang, "nav.conversations"))}</a>
       <a href="${localizedPath("/sok", lang)}">${escapeHtml(t(lang, "nav.search"))}</a>
       <a href="${localizedPath("/teknologi", lang)}">${escapeHtml(t(lang, "nav.how_it_works"))}</a>
-      <a href="${localizedPath("/om", lang)}">${escapeHtml(t(lang, "nav.about"))}</a>
+      <a href="${localizedPath("/om", lang)}">${escapeHtml(t(lang, "nav.about"))}</a>${rfbFrontFaqNavLink(lang)}
       ${langSwitcher}
       <a href="${forProducersNavHref(lang)}" class="nav-cta">${escapeHtml(t(lang, "nav.for_producers"))}</a>
     </div>
@@ -951,7 +1048,7 @@ export function shell(
       </div>
       <div class="ft-col">
         <h4>${escapeHtml(t(lang, "footer.platform"))}</h4>
-        <a href="${localizedPath("/sok", lang)}">${escapeHtml(t(lang, "footer.search_producers"))}</a><a href="${localizedPath("/reise", lang)}">${lang === "en" ? "Along your route" : "Langs ruten"}</a><a href="${localizedPath("/kategori", lang)}">${lang === "en" ? "Sales channels" : "Salgskanaler"}</a><a href="${localizedPath("/teknologi", lang)}">${escapeHtml(t(lang, "footer.how_it_works"))}</a><a href="${localizedPath("/om", lang)}">${escapeHtml(t(lang, "footer.about_link"))}</a><a href="${localizedPath("/personvern", lang)}">${escapeHtml(t(lang, "footer.privacy"))}</a><a href="${localizedPath(KJOPSVILKAR_PATH, lang)}">${escapeHtml(t(lang, "footer.terms_of_purchase"))}</a><a href="${localizedPath("/kontakt", lang)}">${lang === "en" ? "Contact us" : "Kontakt oss"}</a>
+        <a href="${localizedPath("/sok", lang)}">${escapeHtml(t(lang, "footer.search_producers"))}</a><a href="${localizedPath("/reise", lang)}">${lang === "en" ? "Along your route" : "Langs ruten"}</a><a href="${localizedPath("/kategori", lang)}">${lang === "en" ? "Sales channels" : "Salgskanaler"}</a><a href="${localizedPath("/teknologi", lang)}">${escapeHtml(t(lang, "footer.how_it_works"))}</a><a href="${localizedPath("/om", lang)}">${escapeHtml(t(lang, "footer.about_link"))}</a><a href="${localizedPath("/personvern", lang)}">${escapeHtml(t(lang, "footer.privacy"))}</a><a href="${localizedPath(KJOPSVILKAR_PATH, lang)}">${escapeHtml(t(lang, "footer.terms_of_purchase"))}</a><a href="${localizedPath("/kontakt", lang)}">${lang === "en" ? "Contact us" : "Kontakt oss"}</a>${rfbFrontFaqFooterLink(lang)}
       </div>
       <div class="ft-col">
         <h4>${escapeHtml(t(lang, "footer.for_producers"))}</h4>
@@ -1318,8 +1415,21 @@ function buildConversationShowcase(_lang: Lang = "no"): string {
     const convCards = convs.map(conv => {
       const buyer = escapeHtml(conv.buyerAgentName || "AI-agent");
       const seller = escapeHtml(conv.sellerAgentName || "Produsent");
+      // dev-request 2026-11-06-rfb-svar-til-kjoperagenter-tredje-person: an
+      // auto-reply is shown as the platform's, in the third person, marked
+      // «Automatisk svar fra Rett fra Bonden» (replies stored in the
+      // producer's name included; the stored row is unchanged). The marker
+      // is its own label, so the preview keeps its room for the answer.
+      const last = conv.messages[conv.messages.length - 1];
+      const lastIsAuto = !!(last && last.senderRole === "seller" && last.metadata?.autoGenerated);
+      const thirdPerson = lastIsAuto ? thirdPersonAutoReply(last!.content, conv.sellerAgentName) : "";
+      const lastText = !lastIsAuto ? last?.content || ""
+        : thirdPerson.startsWith(`${AUTO_REPLY_MARKER_LINE}\n`) ? thirdPerson.slice(AUTO_REPLY_MARKER_LINE.length + 1) : thirdPerson;
+      const autoLabel = lastIsAuto && conv.messages.length > 1
+        ? `<div class="cv-auto">${escapeHtml(AUTO_REPLY_MARKER)}</div>`
+        : "";
       const lastMsg = conv.messages.length > 1
-        ? escapeHtml(conv.messages[conv.messages.length - 1].content).slice(0, 100) + (conv.messages[conv.messages.length - 1].content.length > 100 ? "..." : "")
+        ? escapeHtml(lastText).slice(0, 100) + (lastText.length > 100 ? "..." : "")
         : "";
       const source = conv.source || "api";
       const srcLabel = sourceLabels[source] || source;
@@ -1333,7 +1443,7 @@ function buildConversationShowcase(_lang: Lang = "no"): string {
           <div class="cv-agents">${buyer} <span class="cv-arrow">&harr;</span> ${seller}</div>
           <span class="cv-src" style="background:${srcColor}15;color:${srcColor}">${srcLabel}</span>
         </div>
-        ${lastMsg ? `<div class="cv-preview">${lastMsg}</div>` : ""}
+        ${autoLabel}${lastMsg ? `<div class="cv-preview">${lastMsg}</div>` : ""}
         <div class="cv-foot">
           <span>${statusEmoji} ${conv.messages.length} meldinger</span>
           <span class="cv-time">${formatConvTime(conv.updatedAt)}</span>
@@ -1344,8 +1454,8 @@ function buildConversationShowcase(_lang: Lang = "no"): string {
     return `<section class="sec conv-showcase">
       <div class="sh">
         <div class="sh-label">Sanntid</div>
-        <div class="sh-title">&#128172; AI-agenter i samtale</div>
-        <div class="sh-sub">Se hva som skjer n\u00e5r AI finner lokal mat for deg</div>
+        <div class="sh-title">&#128172; AI-s\u00f8k og automatiske svar</div>
+        <div class="sh-sub">Se hva som skjer n\u00e5r AI finner lokal mat for deg. Svarene er automatiske svar fra Rett fra Bonden, hentet fra produsentenes profiler \u2014 produsentene svarer ikke selv.</div>
       </div>
       <div class="cv-grid">${convCards}</div>
       <div style="text-align:center;margin-top:20px">
@@ -1538,6 +1648,7 @@ const LANDING_CSS = `
   .cv-agents { font-weight: 700; font-size: 0.88rem; }
   .cv-arrow { color: var(--g300); margin: 0 4px; }
   .cv-src { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 0.68rem; font-weight: 600; }
+  .cv-auto { font-size: 0.68rem; font-weight: 600; color: #b45309; margin-bottom: 4px; }
   .cv-preview { font-size: 0.8rem; color: var(--g500); line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin-bottom: 8px; }
   .cv-foot { display: flex; justify-content: space-between; font-size: 0.72rem; color: var(--g500); }
   .cv-time { color: var(--g300); }
@@ -1749,6 +1860,10 @@ router.get("/", (req: Request, res: Response) => {
         </div>`;
     }).join("\n");
 
+    // «Spørsmål og svar» (dev-request 2026-11-06-faq-fra-forsiden-begge-plattformer):
+    // "" while FOR_PRODUSENTER_PAGE_ENABLED is off, so the page is unchanged.
+    const frontFaqHtml = renderRfbFrontPageFaq(lang);
+
     const content = `
     <section class="hero">
       <div class="hero-inner">
@@ -1801,7 +1916,7 @@ router.get("/", (req: Request, res: Response) => {
           <p class="ai-assist-label">${escapeHtml(t(lang, "home.ai_assist_label"))}</p>
           <div class="ai-assist-btns">
             <a href="${RFB_CHATGPT_APP_URL}" target="_blank" rel="noopener" class="ai-btn ai-chatgpt">ChatGPT</a>
-            <a href="${localizedPath("/teknologi", lang)}#claude-mcp" class="ai-btn ai-claude">Claude</a>
+            <a href="${escapeHtml(RFB_CLAUDE_CONNECTOR_URL)}" target="_blank" rel="noopener" class="ai-btn ai-claude">Claude</a>
           </div>
           <p class="ai-assist-hint">${escapeHtml(t(lang, "home.ai_assist_hint"))} <a href="${localizedPath("/teknologi", lang)}#mcp-oppsett">${escapeHtml(t(lang, "home.ai_assist_setup_link"))}</a></p>
         </div>
@@ -1860,7 +1975,7 @@ ${umbrellaSectionHtml}
         <div class="how-step"><div class="how-num">2</div><h3>${escapeHtml(t(lang, "home.how_step2_title"))}</h3><p>${escapeHtml(t(lang, "home.how_step2_body"))}</p></div>
         <div class="how-step"><div class="how-num">3</div><h3>${escapeHtml(t(lang, "home.how_step3_title"))}</h3><p>${escapeHtml(t(lang, "home.how_step3_body"))}</p></div>
       </div>
-    </section>
+    </section>${frontFaqHtml ? `\n\n    ${frontFaqHtml}` : ""}
 
     <section class="seller-cta">
       <h2>${escapeHtml(t(lang, "home.seller_cta_title"))}</h2>
@@ -1879,7 +1994,7 @@ ${umbrellaSectionHtml}
           <p>${escapeHtml(t(lang, "home.ai_sec_body"))}</p>
           <div class="ai-logos">
             <a href="${RFB_CHATGPT_APP_URL}" target="_blank" rel="noopener" class="ai-logo">\u{1F4AC} ChatGPT</a>
-            <a href="${localizedPath("/teknologi", lang)}#claude-mcp" class="ai-logo">\u{1F50C} Claude MCP</a>
+            <a href="${escapeHtml(RFB_CLAUDE_CONNECTOR_URL)}" target="_blank" rel="noopener" class="ai-logo">\u{1F50C} Claude</a>
             <a href="https://github.com/slookisen/lokal" target="_blank" rel="noopener" class="ai-logo">\u{2B50} GitHub</a>
           </div>
         </div>
@@ -1892,7 +2007,7 @@ ${umbrellaSectionHtml}
       t(lang, "home.title"),
       t(lang, "home.description", { count: totalAgents }),
       content,
-      { canonical: BASE_URL + (lang === "en" ? "/en" : ""), jsonLd: [jsonLd, orgJsonLd], extraCss: LANDING_CSS, lang, pathForAlternate: "/" }
+      { canonical: BASE_URL + (lang === "en" ? "/en" : ""), jsonLd: [jsonLd, orgJsonLd], extraCss: frontFaqHtml ? LANDING_CSS + RFB_FRONT_FAQ_CSS : LANDING_CSS, lang, pathForAlternate: "/" }
     ));
   } catch (err) {
     console.error("SEO / error:", err);
@@ -2517,6 +2632,7 @@ const TECH_CSS = `
   .tech-code .key { color: #7dd3fc; }
   .tech-code .val { color: #86efac; }
   .setup-guide { background: var(--white); border: 1px solid var(--g100); border-radius: var(--r-lg); padding: 28px; margin: 24px 0; }
+  .setup-cta { display: inline-flex; align-items: center; gap: 6px; padding: 8px 16px; background: var(--charcoal); color: var(--white); border-radius: 10px; font-weight: 600; font-size: 0.9rem; text-decoration: none; }
   .setup-guide h3 { font-size: 1.1rem; font-weight: 700; margin-bottom: 12px; }
   .setup-guide p { font-size: 0.9rem; }
   .setup-guide code { background: #f1f5f9; padding: 2px 8px; border-radius: 4px; font-size: 0.85rem; font-family: "SF Mono", "Fira Code", monospace; color: var(--green-700); }
@@ -2624,15 +2740,17 @@ router.get("/teknologi", (req: Request, res: Response) => {
     </div>
 
     <div id="claude-mcp" class="setup-guide">
-      <h3>&#129520; Claude Desktop (Pro/Max/Team/Enterprise)</h3>
-      <p><strong>Method 1 \u2014 Remote MCP (recommended, no install):</strong></p>
+      <h3>&#129520; Claude</h3>
+      <p><strong>Method 1 \u2014 Custom connector (recommended, no install):</strong></p>
+      <p><a class="setup-cta" href="${escapeHtml(RFB_CLAUDE_CONNECTOR_URL)}" target="_blank" rel="noopener">Use in Claude &#8594;</a> \u2014 opens Claude with the name and address already filled in; just click <strong>Add</strong>. Or do it by hand:</p>
       <div class="setup-steps">
-        <div class="setup-step"><span class="step-n">1</span><div>Open Claude Desktop &rarr; <strong>Settings</strong> &rarr; <strong>Integrations</strong></div></div>
-        <div class="setup-step"><span class="step-n">2</span><div>Click <strong>"Add custom connector"</strong></div></div>
-        <div class="setup-step"><span class="step-n">3</span><div>Paste: <code>https://rettfrabonden.com/mcp</code></div></div>
+        <div class="setup-step"><span class="step-n">1</span><div>In Claude (web or desktop app), open <strong>Customize</strong> &rarr; <strong>Connectors</strong></div></div>
+        <div class="setup-step"><span class="step-n">2</span><div>Click <strong>"+"</strong> and choose <strong>"Add custom connector"</strong></div></div>
+        <div class="setup-step"><span class="step-n">3</span><div>Name: <code>Rett fra Bonden</code> \u2014 URL: <code>https://rettfrabonden.com/mcp</code> \u2014 click <strong>Add</strong></div></div>
         <div class="setup-step"><span class="step-n">4</span><div>Done! Try for example <em>"Find lamb in <span translate="no">Trondheim</span>"</em></div></div>
       </div>
-      <p style="font-size:0.82rem;color:var(--g500);margin-top:14px;"><strong>Method 2 \u2014 Local npm package</strong> (for developers, Claude Code, or Claude Desktop without Pro):</p>
+      <p style="font-size:0.82rem;color:var(--g500);">Free Claude accounts can add one custom connector. On Team and Enterprise plans, an Owner adds the connector for the organisation. Rett fra Bonden is an independent service; it is not made or endorsed by Anthropic.</p>
+      <p style="font-size:0.82rem;color:var(--g500);margin-top:14px;"><strong>Method 2 \u2014 Local npm package</strong> (for developers, Claude Code, or other local MCP clients):</p>
       <div class="setup-steps">
         <div class="setup-step"><span class="step-n">1</span><div>Install <a href="https://nodejs.org" target="_blank">Node.js</a> &rarr; Open Claude Desktop &rarr; Settings &rarr; Developer &rarr; <strong>Edit Config</strong></div></div>
         <div class="setup-step"><span class="step-n">2</span><div>Add:
@@ -2746,15 +2864,17 @@ router.get("/teknologi", (req: Request, res: Response) => {
     </div>
 
     <div id="claude-mcp" class="setup-guide">
-      <h3>&#129520; Claude Desktop (Pro/Max/Team/Enterprise)</h3>
-      <p><strong>Metode 1 \u2014 Remote MCP (anbefalt, ingen installasjon):</strong></p>
+      <h3>&#129520; Claude</h3>
+      <p><strong>Metode 1 \u2014 Egendefinert connector (anbefalt, ingen installasjon):</strong></p>
+      <p><a class="setup-cta" href="${escapeHtml(RFB_CLAUDE_CONNECTOR_URL)}" target="_blank" rel="noopener">Bruk i Claude &#8594;</a> \u2014 \u00e5pner Claude med navn og adresse ferdig utfylt; du trenger bare \u00e5 klikke <strong>Add</strong>. Eller gj\u00f8r det for h\u00e5nd:</p>
       <div class="setup-steps">
-        <div class="setup-step"><span class="step-n">1</span><div>\u00c5pne Claude Desktop &rarr; <strong>Settings</strong> &rarr; <strong>Integrations</strong></div></div>
-        <div class="setup-step"><span class="step-n">2</span><div>Klikk <strong>&laquo;Add custom connector&raquo;</strong></div></div>
-        <div class="setup-step"><span class="step-n">3</span><div>Lim inn: <code>https://rettfrabonden.com/mcp</code></div></div>
-        <div class="setup-step"><span class="step-n">4</span><div>Ferdig! Sp\u00f8r f.eks. <em>&laquo;Finn \u00f8kologisk kj\u00f8tt i Trondheim&raquo;</em></div></div>
+        <div class="setup-step"><span class="step-n">1</span><div>I Claude (nett eller skrivebordsappen), \u00e5pne <strong>Customize</strong> &rarr; <strong>Connectors</strong></div></div>
+        <div class="setup-step"><span class="step-n">2</span><div>Klikk <strong>&laquo;+&raquo;</strong> og velg <strong>&laquo;Add custom connector&raquo;</strong></div></div>
+        <div class="setup-step"><span class="step-n">3</span><div>Navn: <code>Rett fra Bonden</code> \u2014 URL: <code>https://rettfrabonden.com/mcp</code> \u2014 klikk <strong>Add</strong></div></div>
+        <div class="setup-step"><span class="step-n">4</span><div>Ferdig! Sp\u00f8r f.eks. <em>&laquo;Finn lammekj\u00f8tt i Trondheim&raquo;</em></div></div>
       </div>
-      <p style="font-size:0.82rem;color:var(--g500);margin-top:14px;"><strong>Metode 2 \u2014 Lokal npm-pakke</strong> (for utviklere, Claude Code, eller Claude Desktop uten Pro):</p>
+      <p style="font-size:0.82rem;color:var(--g500);">Gratis Claude-kontoer kan legge til \u00e9n egendefinert connector. P\u00e5 Team- og Enterprise-planer legger en Owner til connectoren for hele organisasjonen. Rett fra Bonden er en uavhengig tjeneste og er ikke laget eller anbefalt av Anthropic.</p>
+      <p style="font-size:0.82rem;color:var(--g500);margin-top:14px;"><strong>Metode 2 \u2014 Lokal npm-pakke</strong> (for utviklere, Claude Code eller andre lokale MCP-klienter):</p>
       <div class="setup-steps">
         <div class="setup-step"><span class="step-n">1</span><div>Installer <a href="https://nodejs.org" target="_blank">Node.js</a> &rarr; \u00c5pne Claude Desktop &rarr; Settings &rarr; Developer &rarr; <strong>Edit Config</strong></div></div>
         <div class="setup-step"><span class="step-n">2</span><div>Legg til:
@@ -2787,7 +2907,7 @@ router.get("/teknologi", (req: Request, res: Response) => {
   res.send(shell(
     t(lang, "tech.title"),
     t(lang, "tech.description"),
-    content,
+    content + renderTeknologiProducerBox(lang),
     { canonical: `${BASE_URL}${localizedPath("/teknologi", lang)}`, extraCss: TECH_CSS, lang, pathForAlternate: "/teknologi" }
   ));
 });
@@ -3124,7 +3244,7 @@ router.get("/guide-mat-ai", (req: Request, res: Response) => {
   <section class="gma-sec">
     <h2>What is this?</h2>
     <p>Rett fra Bonden runs a remote <a href="${teknologiHref}">MCP (Model Context Protocol)</a> server at <code>https://rettfrabonden.com/mcp</code>. Once connected, your AI assistant can search, filter, and read our verified producer catalog directly — the same data that powers <a href="${sokHref}">the search page</a>, but callable as tools inside a conversation.</p>
-    <p>This guide lists the exact tools the server exposes and how to phrase requests to your assistant. For the connection steps themselves (ChatGPT, Claude Desktop, or the <code>lokal-mcp</code> npm package), see <a href="${teknologiHref}#mcp-oppsett">the setup guide on /teknologi</a>.</p>
+    <p>This guide lists the exact tools the server exposes and how to phrase requests to your assistant. For the connection steps themselves (ChatGPT, Claude, or the <code>lokal-mcp</code> npm package), see <a href="${teknologiHref}#mcp-oppsett">the setup guide on /teknologi</a>.</p>
 
     <h2>The tools, exactly as registered</h2>
     <p class="gma-group-label">Search &amp; discovery</p>
@@ -3162,7 +3282,8 @@ router.get("/guide-mat-ai", (req: Request, res: Response) => {
     </div>
 
     <h2>Get started</h2>
-    <p>Full connection steps for ChatGPT, Claude Desktop, and other MCP clients live on our technology page — we keep setup instructions in one place so they stay current.</p>
+    <p>Full connection steps for ChatGPT, Claude, and other MCP clients live on our technology page — we keep setup instructions in one place so they stay current.</p>
+    <p>Using Claude? <a href="${escapeHtml(RFB_CLAUDE_CONNECTOR_URL)}" target="_blank" rel="noopener">Use in Claude</a> opens Claude's "Add custom connector" dialog with Rett fra Bonden already filled in (Customize &rarr; Connectors).</p>
     <p><a class="gma-cta" href="${teknologiHref}#mcp-oppsett">Set up MCP on /teknologi →</a></p>
   </section>
 
@@ -3182,7 +3303,7 @@ router.get("/guide-mat-ai", (req: Request, res: Response) => {
   <section class="gma-sec">
     <h2>Hva er dette?</h2>
     <p>Rett fra Bonden kjører en ekstern <a href="${teknologiHref}">MCP (Model Context Protocol)</a>-server på <code>https://rettfrabonden.com/mcp</code>. Når AI-assistenten din er koblet til, kan den søke, filtrere og lese vårt verifiserte produsentregister direkte — samme data som driver <a href="${sokHref}">søkesiden</a>, men tilgjengelig som verktøy i en samtale.</p>
-    <p>Denne guiden lister verktøyene serveren eksponerer, og hvordan du kan formulere forespørsler til assistenten din. For selve tilkoblingsstegene (ChatGPT, Claude Desktop, eller npm-pakken <code>lokal-mcp</code>), se <a href="${teknologiHref}#mcp-oppsett">oppsettsguiden på /teknologi</a>.</p>
+    <p>Denne guiden lister verktøyene serveren eksponerer, og hvordan du kan formulere forespørsler til assistenten din. For selve tilkoblingsstegene (ChatGPT, Claude eller npm-pakken <code>lokal-mcp</code>), se <a href="${teknologiHref}#mcp-oppsett">oppsettsguiden på /teknologi</a>.</p>
 
     <h2>Verktøyene, slik de faktisk er registrert</h2>
     <p class="gma-group-label">Søk og oppdagelse</p>
@@ -3220,7 +3341,8 @@ router.get("/guide-mat-ai", (req: Request, res: Response) => {
     </div>
 
     <h2>Kom i gang</h2>
-    <p>Fullstendige tilkoblingssteg for ChatGPT, Claude Desktop og andre MCP-klienter finner du på teknologisiden vår — vi holder oppsettsinstruksjonene ett sted slik at de alltid er oppdaterte.</p>
+    <p>Fullstendige tilkoblingssteg for ChatGPT, Claude og andre MCP-klienter finner du på teknologisiden vår — vi holder oppsettsinstruksjonene ett sted slik at de alltid er oppdaterte.</p>
+    <p>Bruker du Claude? <a href="${escapeHtml(RFB_CLAUDE_CONNECTOR_URL)}" target="_blank" rel="noopener">Bruk i Claude</a> åpner Claudes dialog «Add custom connector» med Rett fra Bonden ferdig utfylt (Customize &rarr; Connectors).</p>
     <p><a class="gma-cta" href="${teknologiHref}#mcp-oppsett">Sett opp MCP på /teknologi →</a></p>
   </section>
 
@@ -3287,6 +3409,17 @@ router.get("/personvern", (req: Request, res: Response) => {
   // payment lifecycle is on — otherwise the page is exactly as before.
   const pp = isPaymentsLifecycleActive() ? renderPrepaymentPrivacy(lang) : null;
   const rc = isBuyerReceiptsEnabled();
+  // OWNER_SESSION_SLIDING_ENABLED (dev-request 2026-11-09-rfb-eierokt-fornyes-
+  // ved-bruk): the sign-in cookie sentence in Daniel's approved wording
+  // (2026-11-09), numbers from the same settings as the session code. Off →
+  // the sentence exactly as before.
+  const sliding = isOwnerSessionSlidingEnabled();
+  const loginCookieEn = sliding
+    ? `a sign-in session cookie for sellers who verify a magic link (httpOnly, expires after ${ownerSessionIdleDays()} days without use and after ${ownerSessionMaxDays()} days at the latest) or a farm-shop ownership claim (httpOnly, expires after 7 days)`
+    : `a sign-in session cookie for sellers who verify a magic link or a farm-shop ownership claim (httpOnly, expires after 7 days)`;
+  const loginCookieNb = sliding
+    ? `en innloggings-cookie for selgere som verifiserer en magisk lenke (httpOnly, utløper etter ${ownerSessionIdleDays()} dager uten bruk og senest etter ${ownerSessionMaxDays()} dager) eller et gårdssalg-eierskapskrav (httpOnly, utløper etter 7 dager)`
+    : `en innloggings-cookie for selgere som verifiserer en magisk lenke eller et gårdssalg-eierskapskrav (httpOnly, utløper etter 7 dager)`;
   const content = en ? `
   <section class="pv-hero">
     <h1>Privacy</h1>
@@ -3314,7 +3447,7 @@ router.get("/personvern", (req: Request, res: Response) => {
     <h3>Visits from AI answers and contact clicks</h3>
     <p>Links to producer pages that we give AI assistants such as ChatGPT and Claude carry a marker (for example <code>utm_source=claude&amp;utm_campaign=ai_search</code>). The marker only says which AI service the link was given to — it contains nothing about you. Together with the referrer it lets us count visits that came from an AI answer. These visits are summed per day, page and AI service, without the IP hash or any other link to the visitor, and the totals are shown on the producer pages.</p>
     <p>When you click a contact button on a producer page (email, phone, website or social media), we count the click: which producer, which button, the time, which source the visit came from (for example an AI answer) and the visit ID. The visit ID contains the same salted, truncated hash of your IP address as the page visits (never the full IP address). Unlike the page visits, contact clicks are not deleted automatically today. Producers see the number of clicks in their dashboard.</p>
-    <p>We use only a small number of essential cookies: a sign-in session cookie for sellers who verify a magic link or a farm-shop ownership claim (httpOnly, expires after 7 days), and one or two cookies that remember your language choice — a cookie set when you use the language switcher (expires after 1 year), and a session-only cookie the server may set when you follow a language-specific link (cleared when you close your browser). We set no third-party analytics, advertising or tracking cookies such as Google Analytics — all analysis happens in our own database.</p>
+    <p>We use only a small number of essential cookies: ${loginCookieEn}, and one or two cookies that remember your language choice — a cookie set when you use the language switcher (expires after 1 year), and a session-only cookie the server may set when you follow a language-specific link (cleared when you close your browser). We set no third-party analytics, advertising or tracking cookies such as Google Analytics — all analysis happens in our own database.</p>
 
     <h3>Search and AI queries</h3>
     <p>When you search for producers \u2014 via the website, ChatGPT, Claude MCP or the API \u2014 we store:</p>
@@ -3492,7 +3625,7 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
     <h3>Besøk fra AI-svar og kontakt-klikk</h3>
     <p>Lenker til produsentsider som vi gir AI-assistenter som ChatGPT og Claude, har et merke (for eksempel <code>utm_source=claude&amp;utm_campaign=ai_search</code>). Merket sier bare hvilken AI-tjeneste lenken ble gitt til — det inneholder ingenting om deg. Sammen med referanse-URL-en lar det oss telle besøk som kom fra et AI-svar. Disse besøkene summeres per dag, side og AI-tjeneste, uten IP-hash eller annen kobling til den besøkende, og summene vises på produsentsidene.</p>
     <p>Når du klikker på en kontaktknapp på en produsentside (e-post, telefon, nettside eller sosiale medier), teller vi klikket: hvilken produsent, hvilken knapp, tidspunktet, hvilken kilde besøket kom fra (for eksempel et AI-svar) og besøks-ID-en. Besøks-ID-en inneholder den samme saltede, forkortede hashen av IP-adressen din som sidebesøkene (aldri hele IP-adressen). Til forskjell fra sidebesøkene slettes kontakt-klikk ikke automatisk i dag. Produsentene ser antallet klikk i oversikten sin.</p>
-    <p>Vi bruker kun et fåtall nødvendige (essensielle) informasjonskapsler: en innloggings-cookie for selgere som verifiserer en magisk lenke eller et gårdssalg-eierskapskrav (httpOnly, utløper etter 7 dager), og én eller to cookies som husker språkvalget ditt — en cookie som settes når du bruker språkvelgeren (utløper etter 1 år), og en økt-cookie (session-cookie) som serveren kan sette når du følger en språkspesifikk lenke (slettes når du lukker nettleseren). Vi bruker ingen tredjeparts analyse-, annonse- eller sporingscookies som Google Analytics — all analyse skjer i vår egen database.</p>
+    <p>Vi bruker kun et fåtall nødvendige (essensielle) informasjonskapsler: ${loginCookieNb}, og én eller to cookies som husker språkvalget ditt — en cookie som settes når du bruker språkvelgeren (utløper etter 1 år), og en økt-cookie (session-cookie) som serveren kan sette når du følger en språkspesifikk lenke (slettes når du lukker nettleseren). Vi bruker ingen tredjeparts analyse-, annonse- eller sporingscookies som Google Analytics — all analyse skjer i vår egen database.</p>
 
     <h3>Søk og AI-spørringer</h3>
     <p>Når du søker etter produsenter \u2014 enten via nettsiden, ChatGPT, Claude MCP eller API-et \u2014 lagrer vi:</p>
@@ -3690,17 +3823,31 @@ router.get(BETALING_PATH, (req: Request, res: Response, next: any) => {
 // GET /for-produsenter (+ /en/for-produsenter via the language prefix
 // middleware) — «Slik fungerer Rett fra Bonden for produsenter» (A2A
 // dev-request 2026-10-22-rfb-for-produsenter-faq-side, F1). Behind
-// FOR_PRODUSENTER_PAGE_ENABLED (default off => next(), i.e. the normal 404
-// through the reserved slug in /:city; not in the sitemap; the header
-// «For produsenter» keeps pointing at /selger). Content and the facts it must
+// FOR_PRODUSENTER_PAGE_ENABLED (default off => the site's 404 page, see
+// below; not in the sitemap; the header «For produsenter» keeps pointing at
+// /selger). Content and the facts it must
 // stay true to live in rfb-for-produsenter.ts.
-router.get(FOR_PRODUSENTER_PATH, (req: Request, res: Response, next: any) => {
-  if (!isForProdusenterPageEnabled()) return next();
+router.get(FOR_PRODUSENTER_PATH, (req: Request, res: Response) => {
   const lang = req.lang;
+  // Flag off: the site's own 404 page (noindex, self-canonical), not
+  // Express's raw «Cannot GET» (dev-request 2026-11-06-faq-fra-forsiden-
+  // begge-plattformer, AC3). Nothing about the page is revealed.
+  if (!isForProdusenterPageEnabled()) {
+    const en = lang === "en";
+    return res.status(404).send(shell(
+      en ? "Page not found" : "Fant ikke siden",
+      en ? "The page does not exist." : "Siden finnes ikke.",
+      `<div class="sec" style="text-align:center;padding:80px 24px;">
+          <h1 style="font-size:1.8rem;margin-bottom:12px;">${en ? "Page not found" : "Fant ikke siden"}</h1>
+          <p style="color:var(--g500);"><a href="${localizedPath("/", lang)}">${escapeHtml(t(lang, "nav.back_home"))}</a></p>
+        </div>`,
+      { robots: "noindex, follow", lang, canonical: `${BASE_URL}${localizedPath(FOR_PRODUSENTER_PATH, lang)}` },
+    ));
+  }
   const canonical = `${BASE_URL}${localizedPath(FOR_PRODUSENTER_PATH, lang)}`;
   const page = renderForProdusenterPage(lang, canonical);
   res.send(shell(page.title, page.description, page.content,
-    { canonical, jsonLd: page.jsonLd, extraCss: FOR_PRODUSENTER_CSS, lang, pathForAlternate: FOR_PRODUSENTER_PATH }));
+    { canonical, jsonLd: page.jsonLd, extraCss: forProdusenterPageCss(), lang, pathForAlternate: FOR_PRODUSENTER_PATH }));
 });
 
 router.get(KJOPSVILKAR_PATH, (req: Request, res: Response) => {
@@ -4837,6 +4984,8 @@ const PROFILE_CSS = `
   .claim-hero { background: linear-gradient(135deg, #2D5016, #1a3d0a); color: var(--white); border-radius: var(--r-lg); padding: 20px 24px; margin: 0 0 20px; display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
   .claim-hero h2 { font-size: 1.15rem; font-weight: 700; margin: 0 0 4px; color: var(--white); }
   .claim-hero p { font-size: 0.9rem; opacity: 0.9; margin: 0; }
+  .claim-hero p.claim-hero-more { margin-top: 6px; }
+  .claim-hero p.claim-hero-more a { color: var(--white); text-decoration: underline; }
   .claim-hero a.claim-hero-btn { display: inline-flex; align-items: center; min-height: 44px; padding: 12px 24px; background: #D4A373; color: #1a1a1a; border-radius: 8px; font-weight: 700; font-size: 0.95rem; text-decoration: none; white-space: nowrap; }
   .claim-hero a.claim-hero-btn:hover, .claim-hero a.claim-hero-btn:focus { background: #e8c9a0; outline: 2px solid #fff; }
   @media (max-width: 600px) { .claim-hero { flex-direction: column; align-items: stretch; text-align: center; } .claim-hero a.claim-hero-btn { width: 100%; justify-content: center; } }
@@ -6136,29 +6285,27 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
       status: string;   // 'active' | 'pending_confirmation'
       source: string;   // 'self_claimed' | 'scraped' | 'admin' | 'umbrella_confirmed' | 'inferred'
     };
+    // «Mine valg» S3-1: the owner's auto.affiliations switch off → no
+    // affiliations card and no memberOf (forward direction only; the query
+    // is skipped). S3-2: with the key live, the rows the owner hid are left
+    // out (same query plus `owner_hidden_at IS NULL`); outside the gate the
+    // query is the one from before. A failed lookup → none (fail closed).
+    const affiliationsMode = isUmbrella ? "as_before" : affiliationsPageMode(agent.id);
     let affiliations: Affiliation[] = [];
     if (!isUmbrella) {
       try {
-        const rows = umbDb.prepare(`
-          SELECT a.id AS umbrella_id, a.name AS umbrella_name, a.umbrella_type, aff.labels,
-                 aff.status, aff.source
-          FROM agent_affiliations aff
-          INNER JOIN agents a ON a.id = aff.umbrella_id
-          WHERE aff.producer_id = ?
-            AND a.is_active = 1
-            AND (aff.status = 'active'
-              OR (aff.status = 'pending_confirmation' AND aff.source = 'inferred'))
-          ORDER BY a.name ASC
-        `).all(agent.id) as any[];
         // Økologi S0 fix-up (review B2): an inactive umbrella (the Debio
         // umbrella was set is_active = 0 on 2026-07-06, its affiliation rows
         // kept) is no chip — same rule as MCP lokal_get_producer_affiliations.
         // Without a valid Debio status no certification-type umbrella and no
         // umbrella or label carrying an organic word (organic-claims.ts) is
         // shown either: «Debio (antatt — ikke bekreftet)» is an organic claim.
-        const organicShown = info?.agent.debioVerified === true;
-        const shownRows = organicShown ? rows : rows.filter((r) =>
-          !isOrganicClaimUmbrella({ umbrella_type: r.umbrella_type, name: r.umbrella_name, labels: r.labels }));
+        // The selection lives in services/producer-affiliations.ts (shared
+        // with the owner's list in «Mine valg»).
+        const shownRows = affiliationsMode === "none" ? [] : producerAffiliationRows(umbDb, agent.id, {
+          organicShown: info?.agent.debioVerified === true,
+          ownerHidden: affiliationsMode === "hide_owner_hidden" ? "exclude" : "ignore",
+        });
         affiliations = shownRows.map(r => ({
           umbrella_id: r.umbrella_id,
           umbrella_name: r.umbrella_name,
@@ -7114,8 +7261,15 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
     }
     let hasDirectSaleSignal = false;
     try {
+      // «Mine valg» S3-3: with the owner's auto.categories switch off (or its
+      // lookup failed — fail closed, logged), only 'manual' channel rows count,
+      // without waiting for the next sweep. Outside the gate: no lookup, the
+      // query as before.
+      const categoriesOff = categoriesSwitchOffAgentIds([agent.id]).has(agent.id);
       hasDirectSaleSignal = !!getDb()
-        .prepare("SELECT 1 FROM agent_salgskanal WHERE agent_id = ? LIMIT 1")
+        .prepare(categoriesOff
+          ? "SELECT 1 FROM agent_salgskanal WHERE agent_id = ? AND source = 'manual' LIMIT 1"
+          : "SELECT 1 FROM agent_salgskanal WHERE agent_id = ? LIMIT 1")
         .get(agent.id);
     } catch (e) {
       console.error(`[seo] /produsent/${slug} agent_salgskanal lookup failed:`, e);
@@ -7157,7 +7311,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
       ? `<div class="claim-hero">
            <div>
              <h2>${lang === "en" ? "Do you own this shop?" : "Eier denne butikken?"}</h2>
-             <p>${lang === "en" ? "Take ownership of " + escapeHtml(agent.name) + " and manage your own profile." : "Ta eierskap over " + escapeHtml(agent.name) + " og styr din egen profil."}</p>
+             <p>${lang === "en" ? "Take ownership of " + escapeHtml(agent.name) + " and manage your own profile." : "Ta eierskap over " + escapeHtml(agent.name) + " og styr din egen profil."}</p>${claimHeroHowItWorksLink(lang)}
            </div>
            <a href="/selger?agent=${encodeURIComponent(agent.id)}" class="claim-hero-btn">${lang === "en" ? "Take ownership here" : "Ta eierskap her"}</a>
          </div>`

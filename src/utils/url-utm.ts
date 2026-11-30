@@ -111,6 +111,32 @@ export function aiSourceFromClient(clientIdentity?: string): string {
   return AI_CLIENT_TO_UTM_SOURCE[clientIdentity] ?? "ai_assistant";
 }
 
+// ─── source_client: which AI assistant a booking/order came from ───
+// dev-request 2026-11-12-f1-felles-for-ai-kanalene, slice F1-1 (gårdssalg
+// bookings; RFB slice C1-B2 is meant to reuse the same functions). The stored
+// value is one of the fixed slugs above, never a raw client name or
+// User-Agent, so the label names an assistant and never a person.
+// Unknown/unidentified client → null (stored as NULL), not "ai_assistant".
+
+/** Every value a `source_client` column may hold (besides NULL). */
+export const SOURCE_CLIENT_LABELS: readonly string[] = Object.freeze(
+  [...new Set(Object.values(AI_CLIENT_TO_UTM_SOURCE))],
+);
+
+/** True when `v` is one of SOURCE_CLIENT_LABELS. */
+export function isSourceClientLabel(v: unknown): v is string {
+  return typeof v === "string" && SOURCE_CLIENT_LABELS.includes(v);
+}
+
+/**
+ * The `source_client` label for a detected client identity (a return value of
+ * detectAiClient / aiClientFromHeaders), or null when unknown or unset.
+ */
+export function sourceClientLabel(clientIdentity?: string | null): string | null {
+  if (!clientIdentity || !Object.prototype.hasOwnProperty.call(AI_CLIENT_TO_UTM_SOURCE, clientIdentity)) return null;
+  return AI_CLIENT_TO_UTM_SOURCE[clientIdentity];
+}
+
 /** The transport a link travelled through to the AI client (utm_medium). */
 export type AiUtmMedium = "mcp" | "a2a" | "api";
 
@@ -143,9 +169,39 @@ export function detectAiClient(userAgent?: string | null, origin?: string | null
   return undefined;
 }
 
+// ─── Claude from the MCP initialize client name (C1-B3) ─────────
+// dev-request 2026-11-12-rfb-c1-claude-knapp-sporing-gjenkjenning, slice B3.
+// Real initialize names: "Claude", "claude-ai", "claude-code",
+// "Anthropic/ClaudeAI"; a name that starts with "Anthropic" is Claude too.
+// Only for telemetry and UTM: never access control, never a person.
+const GENERIC_SDK_CLIENTS: ReadonlySet<string> = new Set(["Python SDK", "Node SDK"]);
+
+/** The AI client an MCP `initialize` client name names, or undefined. */
+export function aiClientFromClientName(clientName?: string | null): string | undefined {
+  const name = String(clientName || "").trim();
+  if (!name) return undefined;
+  if (/^anthropic/i.test(name)) return "Claude";
+  return detectAiClient(name);
+}
+
+/**
+ * `identity` (from User-Agent/Origin) unless it is only a generic SDK
+ * (Python SDK / Node SDK) or unknown and the initialize client name names a
+ * specific assistant: then that assistant. Claude's own connectors may send a
+ * plain node/python UA, but a specific assistant UA (ChatGPT, Cursor …) always
+ * wins over the client name.
+ */
+export function preferNamedAssistant(identity: string | undefined, clientName?: string | null): string | undefined {
+  if (identity && !GENERIC_SDK_CLIENTS.has(identity)) return identity;
+  const named = aiClientFromClientName(clientName);
+  if (!identity) return named;
+  return named && !GENERIC_SDK_CLIENTS.has(named) ? named : identity;
+}
+
 /**
  * The AI client of a request from its headers (User-Agent, Origin) and, for
- * MCP, the client name it sent in `initialize`. Perplexity-User is known too.
+ * MCP, the client name it sent in `initialize` (preferNamedAssistant).
+ * Perplexity-User is known too.
  */
 export function aiClientFromHeaders(
   headers?: Record<string, string | string[] | undefined>,
@@ -153,9 +209,10 @@ export function aiClientFromHeaders(
 ): string | undefined {
   const h = (k: string) => { const v = headers?.[k]; return Array.isArray(v) ? v[0] : v; };
   const ua = h("user-agent");
-  return detectAiClient(ua, h("origin"))
-    ?? (/perplexity/i.test(ua || "") ? "Perplexity" : undefined)
-    ?? (clientName ? detectAiClient(clientName) : undefined);
+  return preferNamedAssistant(
+    detectAiClient(ua, h("origin")) ?? (/perplexity/i.test(ua || "") ? "Perplexity" : undefined),
+    clientName,
+  );
 }
 
 // ─── AI tagging of profile links in responses to AI clients ─────

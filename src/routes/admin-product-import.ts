@@ -38,14 +38,21 @@ import {
   activeOutreachPrepareId,
   getOutreachReport,
   OUTREACH_CAMPAIGN_RE,
-  productImportOutreachEnabledFor,
+  productImportOutreachAdminEnabledFor,
   productImportOutreachMode,
   renderOutreachReportMd,
   startOutreachPrepare,
   validatePrepareInput,
 } from "../services/product-import/outreach-prepare";
 import { getOutreachLinks, getOutreachLog } from "../services/product-import/outreach-landing";
+import { parsePrefetchInput, productPrefetchOwnerEnabled, runOwnerPrefetchBatch } from "../services/product-import/takeover-prefetch";
 
+// Varer klare ved første innlogging, slice 1 (dev-request 2026-11-29-rfb-varer-klare-ved-forste-innlogging, point 3):
+//   POST /admin/product-import/prefetch-owners   body {dry_run?: true (default), limit?: ≤25}
+//        → 200 {dry_run, counts, batch, eligible[], skipped[{agentId, domain, reason}]}
+// Flag PRODUCT_PREFETCH_OWNER_ENABLED off → 404 (before the key check, like the other flagged routes).
+// Dry run only reads. dry_run:false queues the first `limit` eligible owners (one owner fetch each, the
+// 2-concurrent cap respected, 'pending' suggestions only, not counted in the owner's daily limit).
 const router = Router();
 
 function getAdminKey(): string {
@@ -139,7 +146,10 @@ router.post("/prepare", (req: Request, res: Response) => {
   const input = validatePrepareInput(req.body);
   if (!input.ok) return res.status(400).json({ error: input.error, message: input.message });
   const pilot = productImportOutreachMode() === "pilot";
-  const agentIds = pilot ? input.agentIds.filter((id) => productImportOutreachEnabledFor(id)) : input.agentIds;
+  // N1 (beta-for-alle S3): admin-initiated outreach is capped at the pilot
+  // list and never follows a `beta` tier — a beta owner is reached only when
+  // the owner started the import, never by this admin call.
+  const agentIds = pilot ? input.agentIds.filter((id) => productImportOutreachAdminEnabledFor(id)) : input.agentIds;
   const rejected = pilot
     ? input.agentIds.filter((id) => !agentIds.includes(id)).map((agent_id) => ({
       agent_id,
@@ -165,6 +175,14 @@ router.post("/prepare", (req: Request, res: Response) => {
     poll: `/admin/product-import/prepare/${started.campaign}`,
     ...pilotFields,
   });
+});
+
+router.post("/prefetch-owners", (req: Request, res: Response) => {
+  if (!productPrefetchOwnerEnabled()) return res.status(404).json({ error: "Not found" });
+  if (!requireAdmin(req, res)) return;
+  const input = parsePrefetchInput(req.body);
+  if (!input.ok) return res.status(400).json({ error: input.error, message: input.message });
+  return res.status(200).json(runOwnerPrefetchBatch({ dryRun: input.dryRun, limit: input.limit }));
 });
 
 router.get("/prepare/:campaign", (req: Request, res: Response) => {

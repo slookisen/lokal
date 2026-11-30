@@ -150,6 +150,8 @@ import { MEMORY_THRESHOLDS } from "./memory-thresholds";
 import { markJobCompleted, resolveDailyJobLastRunAt } from "./boot-job-gate";
 import { emailService } from "./email-service";
 import { recordRun } from "./run-ledger";
+import { resolveOutreachSeedRecipients, sendOutreachSeedCopies, type OutreachSeedCopyResult } from "./outreach-seed-copies";
+import { unsubscribeHeaderValues } from "./avmeld-service";
 import { marketplaceRegistry } from "./marketplace-registry";
 import { knowledgeService } from "./knowledge-service";
 import { classifyAboutCheapBar, meetsAboutQualityBar } from "./search-enrich";
@@ -540,6 +542,86 @@ export function computeRfbMarketingGuardrailMetrics(db: Db, now: Date): RfbMarke
     hard_bounced_emails: hardBounced.slice(0, 50),
     opt_out_violation_emails: violations.slice(0, 50),
   };
+}
+
+/**
+ * dev-request 2026-11-26-innsyn-i-levering-…-kontrollkopier, point 4: «antall levert»
+ * for the RFB outreach. Resend reports a delivery seconds to minutes AFTER a send, so a
+ * run cannot count its own sends at its end; each run reports the sends of the EARLIER
+ * run(s): ledger rows 'sent' reserved in [window_since, window_until), where
+ * window_until = `before` (this run's start) and window_since = the start of the
+ * previous rfb-marketing-daily run in the run ledger (`runs`, agent
+ * RFB_MARKETING_DAILY_AGENT, started before `before`). The windows of consecutive runs
+ * therefore touch but never overlap, so every send is counted by exactly one run and
+ * the claims can be summed. Without a previous run the window falls back to
+ * RFB_MARKETING_BOUNCE_LOOKBACK_HOURS (window_from 'fallback_lookback'). Resend's
+ * verdict per send is read from crm_message_delivery through the compose outbox row
+ * (crm_outbox.crm_message_id). Seed copies have no ledger row, so they are never
+ * counted. Measurement only. A verdict that arrives after the next run has started is
+ * not counted (deliveries arrive within minutes; counted as no_verdict).
+ */
+export interface RfbMarketingDeliveryCounts {
+  window_from: "previous_run" | "fallback_lookback";
+  window_since: string;
+  window_until: string;
+  sent: number;
+  delivered: number;
+  soft_bounced: number;
+  bounced: number;
+  complained: number;
+  no_verdict: number;
+}
+
+/** Start of the latest rfb-marketing-daily run that started before `before`, or null. */
+function previousRfbMarketingRunStart(db: Db, before: Date): Date | null {
+  try {
+    const row = db
+      .prepare(
+        `SELECT started_at FROM runs
+          WHERE agent = ? AND julianday(started_at) < julianday(?)
+          ORDER BY julianday(started_at) DESC LIMIT 1`,
+      )
+      .get(RFB_MARKETING_DAILY_AGENT, before.toISOString()) as { started_at: string } | undefined;
+    const t = row ? Date.parse(row.started_at) : NaN;
+    return Number.isFinite(t) ? new Date(t) : null;
+  } catch {
+    return null; // no run ledger: fall back
+  }
+}
+
+export function computeRfbMarketingDeliveryCounts(db: Db, before: Date): RfbMarketingDeliveryCounts {
+  const prev = previousRfbMarketingRunStart(db, before);
+  const since = prev ?? new Date(before.getTime() - RFB_MARKETING_BOUNCE_LOOKBACK_HOURS * 3600_000);
+  const out: RfbMarketingDeliveryCounts = {
+    window_from: prev ? "previous_run" : "fallback_lookback",
+    window_since: since.toISOString(),
+    window_until: before.toISOString(),
+    sent: 0,
+    delivered: 0,
+    soft_bounced: 0,
+    bounced: 0,
+    complained: 0,
+    no_verdict: 0,
+  };
+  const rows = db
+    .prepare(
+      `SELECT d.status AS status
+         FROM rfb_marketing_send_ledger l
+         LEFT JOIN crm_outbox o ON o.id = l.outbox_id
+         LEFT JOIN crm_message_delivery d ON d.crm_message_id = o.crm_message_id
+        WHERE l.status = 'sent'
+          AND julianday(l.reserved_at) >= julianday(?) AND julianday(l.reserved_at) < julianday(?)`,
+    )
+    .all(since.toISOString(), before.toISOString()) as Array<{ status: string | null }>;
+  for (const r of rows) {
+    out.sent += 1;
+    if (r.status === "delivered" || r.status === "soft_bounced" || r.status === "bounced" || r.status === "complained") {
+      out[r.status] += 1;
+    } else {
+      out.no_verdict += 1;
+    }
+  }
+  return out;
 }
 
 export interface RfbMarketingHealthSignal {
@@ -1398,6 +1480,12 @@ export interface RfbMarketingGateSummary {
   };
   dedupe_suppressed_count: unknown;
   gate_integrity_violations: unknown;
+  /**
+   * dev-request 2026-11-22 point 4: the gate's sibling-domain shadow report
+   * (counts + up to 20 examples, no addresses), whether or not
+   * RFB_OUTREACH_SIBLING_DOMAIN_HOLD_ENABLED enforces it.
+   */
+  sibling_domain_shadow: unknown;
 }
 
 export interface RfbMarketingHeldEntry {
@@ -1462,6 +1550,45 @@ export interface RfbMarketingDailyRunReport {
   };
   envelope_recorded: boolean;
   errors: string[];
+  /**
+   * Seed copies (dev-request 2026-11-26-…-kontrollkopier, point 3): counts only,
+   * never addresses. Present only on an apply run that reached the send loop while
+   * OUTREACH_SEED_RECIPIENTS is set; absent otherwise (report unchanged).
+   */
+  seed_copies_sent?: number;
+  seed_copies_failed?: number;
+}
+
+/** The exact sendRaw options of one real RFB outreach mail (a seed copy's model). */
+type RfbSendRawOptions = Parameters<NonNullable<ComposeDeps["sendRaw"]>>[0];
+
+/**
+ * Seed copies for one RFB outreach run (dev-request 2026-11-26-innsyn-i-levering-
+ * dmarc-leveringsstatus-og-kontrollkopier, point 3). `model` is the sendRaw options
+ * of the run's first real send (null → no copies). Each copy is the same options
+ * with `to` set to the seed address and, when the real mail carried
+ * List-Unsubscribe, a token signed for the seed address (never a producer's). Sent
+ * on the same transport, bypassing compose: no CRM, outbox, ledger, sent_log or cap
+ * write. Returns null when OUTREACH_SEED_RECIPIENTS has no valid address. Never throws.
+ */
+export async function sendRfbMarketingRunSeedCopies(
+  model: RfbSendRawOptions | null,
+  sendRaw?: ComposeDeps["sendRaw"],
+): Promise<OutreachSeedCopyResult | null> {
+  const recipients = resolveOutreachSeedRecipients();
+  if (recipients.length === 0) return null;
+  if (!model) return { sent: 0, failed: 0 };
+  const transport = sendRaw ?? ((o: RfbSendRawOptions) => emailService.sendRaw(o));
+  return await sendOutreachSeedCopies("rfb-marketing", recipients, (to) => {
+    const { listUnsubscribe: _lu, listUnsubscribePost: _lup, ...rest } = model;
+    const unsub = model.listUnsubscribe ? unsubscribeHeaderValues(to) : null;
+    return transport({
+      ...rest,
+      to,
+      ...(unsub ? { listUnsubscribe: unsub.listUnsubscribe, listUnsubscribePost: unsub.listUnsubscribePost } : {}),
+      redactRecipientInLogs: true,
+    });
+  });
 }
 
 export interface RfbMarketingDailyDeps {
@@ -1501,6 +1628,7 @@ function summarizeGate(r: OutreachCandidatesResult): RfbMarketingGateSummary {
     },
     dedupe_suppressed_count: r.dedupe_suppressed_count ?? null,
     gate_integrity_violations: r.gate_integrity_violations ?? null,
+    sibling_domain_shadow: r.sibling_domain_shadow ?? null,
   };
 }
 
@@ -1640,9 +1768,11 @@ async function runRfbMarketingDailyGuarded(opts: {
     results?: RfbMarketingResultRow[];
     held?: RfbMarketingHeldEntry[];
     homepage_refresh?: RfbMarketingRefreshSummary | null;
+    seed_copies?: OutreachSeedCopyResult | null;
   }): RfbMarketingDailyRunReport => {
     const results = partial.results ?? [];
     const held = partial.held ?? [];
+    const seedCopies = partial.seed_copies ?? null;
     let lane: RfbMarketingLaneState | null = null;
     try {
       lane = getRfbMarketingLaneState(db);
@@ -1682,6 +1812,7 @@ async function runRfbMarketingDailyGuarded(opts: {
       summary: summarizeResults(results),
       envelope_recorded: false,
       errors,
+      ...(seedCopies ? { seed_copies_sent: seedCopies.sent, seed_copies_failed: seedCopies.failed } : {}),
     };
 
     // Envelope: real runs only (a dry run leaves no trace), never when the
@@ -1754,6 +1885,14 @@ async function runRfbMarketingDailyGuarded(opts: {
         );
       } catch (err) {
         console.error("[rfb-marketing-daily] guardrail metrics not computed (non-fatal):", err);
+      }
+      // Point 4 (dev-request 2026-11-26-innsyn-i-levering): delivered count for the
+      // earlier runs' sends (see computeRfbMarketingDeliveryCounts). Non-fatal.
+      try {
+        const dc = computeRfbMarketingDeliveryCounts(db, new Date(startedAt));
+        guardrailClaims.push({ type: "custom", value: dc.delivered, meta: { kind: "rfb_marketing_delivered", lane: "rfb-marketing", ...dc } });
+      } catch (err) {
+        console.error("[rfb-marketing-daily] delivery counts not computed (non-fatal):", err);
       }
       try {
         recordRun({
@@ -1837,6 +1976,17 @@ async function runRfbMarketingDailyGuarded(opts: {
               meta: { kind: "rfb_marketing_gate_summary", gate: report.gate },
             },
             ...guardrailClaims,
+            // dev-request 2026-11-26-…-kontrollkopier: seed copies, counts only.
+            // Only when OUTREACH_SEED_RECIPIENTS is set — otherwise the claims are unchanged.
+            ...(seedCopies
+              ? [
+                  {
+                    type: "custom" as const,
+                    value: seedCopies.sent,
+                    meta: { kind: "outreach_seed_copies_sent", lane: "rfb-marketing", failed: seedCopies.failed },
+                  },
+                ]
+              : []),
           ],
           evidence: [
             {
@@ -2037,8 +2187,19 @@ async function runRfbMarketingDailyGuarded(opts: {
     return row;
   };
   const gate: NonNullable<RfbMarketingDailyRunReport["gate"]> = { cooldown_days: cooldownDays, first: null, second: null };
+  // Seed copies: the sendRaw options of this run's first real send, and the result.
+  let seedModel: RfbSendRawOptions | null = null;
+  let lastSendOptions: RfbSendRawOptions | null = null;
+  let seedCopies: OutreachSeedCopyResult | null = null;
+  const baseSendRaw: NonNullable<ComposeDeps["sendRaw"]> = deps.sendRaw ?? ((o) => emailService.sendRaw(o));
+  // Same transport as before; only remembers what it was handed (seed-copy model).
+  const capturingSendRaw: NonNullable<ComposeDeps["sendRaw"]> = (o) => {
+    lastSendOptions = o;
+    return baseSendRaw(o);
+  };
   const done = (skipped: RfbMarketingDailyRunSkipReason | null) =>
     finish({
+      seed_copies: seedCopies,
       ...budgetInfo,
       social_proof: socialProof,
       gate,
@@ -2328,7 +2489,7 @@ async function runRfbMarketingDailyGuarded(opts: {
             vertical: "rfb",
           },
           {
-            sendRaw: deps.sendRaw,
+            sendRaw: capturingSendRaw,
             // dev-request 2026-10-22-rfb-utsending-v4 (endring 4, 6): sent in
             // Daniel's name (address and Reply-To unchanged); the follow-up
             // replies in the first mail's thread; the CRM row records the
@@ -2379,6 +2540,7 @@ async function runRfbMarketingDailyGuarded(opts: {
         ledgerStatus = "sent";
         row.status = "sent";
         committed += 1;
+        if (!seedModel && lastSendOptions) seedModel = lastSendOptions;
         if (outcome.postSendError) {
           row.post_send_error = outcome.postSendError;
           errors.push(`post-send bookkeeping failed for ${cand.agent_id} (e-mail WAS sent): ${outcome.postSendError}`);
@@ -2494,6 +2656,9 @@ async function runRfbMarketingDailyGuarded(opts: {
       console.error("[rfb-marketing-daily] data-quality held (mode=second, budget used) failed (non-fatal):", errMessage(err));
     }
   }
+
+  // Seed copies (apply runs only; a dry run sends nothing). Never fatal.
+  if (opts.apply) seedCopies = await sendRfbMarketingRunSeedCopies(seedModel, deps.sendRaw);
 
   const actionable = results.some((r) => r.status !== "skipped");
   const gateReturned = (gate.first?.count ?? 0) + (gate.second?.count ?? 0);

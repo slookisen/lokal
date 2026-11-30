@@ -618,7 +618,23 @@ export async function runProfileTranslationsTests(opts: { log?: boolean } = {}):
       rfbDb.prepare("UPDATE agents SET is_active = 0 WHERE id = ?").run("a1");
       const f11 = svc.sweepStaleTranslations(rfbDb as any, "rfb", { dryRun: true, batchId: "s5", actor: "t" });
       ok(f11.missing_source > f11before.missing_source, "F11 a vanished source counts as missing_source", { before: f11before.missing_source, after: f11.missing_source });
+      // dev-request 2026-11-24-translation-rfb-drafted-rows-not-collected: a draft
+      // whose producer is no longer public is never handed out by /collect, and
+      // /status names it as an orphan draft instead of leaving it looking stuck.
+      const f11c = await callRoute(router, { url: "/collect?platform=rfb&langs=sv&limit=200", headers: H });
+      ok(f11c.status === 200 && !f11c.body.items.some((i: any) => i.id === eDesc.id), "F11b /collect does not hand out a draft whose profile is hidden", f11c.body.items);
+      const f11o = svc.summarizeOrphanDrafts(rfbDb as any, "rfb");
+      ok(f11o.ids.includes(eDesc.id) && f11o.source_gone >= 1 && (f11o.by_lang.sv || 0) >= 1, "F11c summarizeOrphanDrafts counts it as source_gone", f11o);
+      const f11s = await callRoute(router, { url: "/status?platform=rfb", headers: H });
+      ok(f11s.status === 200 && f11s.body.orphan_drafts && f11s.body.orphan_drafts.ids.includes(eDesc.id), "F11d GET /status returns orphan_drafts with the row id", f11s.body.orphan_drafts);
       rfbDb.prepare("UPDATE agents SET is_active = 1 WHERE id = ?").run("a1");
+      const f11r = svc.summarizeOrphanDrafts(rfbDb as any, "rfb");
+      ok(!f11r.ids.includes(eDesc.id), "F11e back in public: the draft is no longer an orphan", f11r);
+      // a draft whose live source is planner junk is an orphan too (source_junk)
+      rfbDb.prepare("UPDATE agents SET description = ? WHERE id = ?").run("Oppdaget via brreg-nace-discovery", "a1");
+      const f11j = svc.summarizeOrphanDrafts(rfbDb as any, "rfb");
+      ok(f11j.ids.includes(eDesc.id) && f11j.source_junk >= 1, "F11f a junk live source counts as source_junk", f11j);
+      rfbDb.prepare("UPDATE agents SET description = ? WHERE id = ?").run("Vi selger nå også epler og plommer fra egen hage i Bø.", "a1");
 
       // auto-republish policy
       delete process.env.PROFILE_TRANSLATIONS_AUTO_REPUBLISH_ENABLED;
@@ -702,6 +718,34 @@ export async function runProfileTranslationsTests(opts: { log?: boolean } = {}):
     } finally {
       if (prevDb) initMod.__setDbForTesting(prevDb);
       try { rfbDb.close(); } catch { /* ignore */ }
+    }
+
+    // ─────────── H. rfb collection skips non-public profiles ──────────────
+    // dev-request 2026-11-16-rfb-selvregistrering-spam-profil-eierkrav: an
+    // unvetted self-registered profile (GET /agents/:id/info → «Agent ikke
+    // funnet») was handed out by /collect every run.
+    const prevDbH = initMod.__peekDbForTesting();
+    const hDb = new Database(":memory:");
+    try {
+      initMod.__setDbForTesting(hDb as any);
+      initMod.__initSchemaForTesting(hDb as any);
+      const insH = hDb.prepare(`INSERT INTO agents (id, name, description, provider, contact_email, url, role, api_key, is_active, origin, is_vetted, catalog_hidden) VALUES (?, ?, ?, ?, ?, ?, 'producer', ?, 1, ?, ?, ?)`);
+      const descH = "Vi selger økologiske grønnsaker og honning fra egen gård. Åpent lørdager 10–15.";
+      insH.run("h-pub", "Solgården", descH, "test", "h1@x.no", "https://h1.no", "kh1", "discovery", 1, 0);
+      insH.run("h-self-ok", "Bjørkely Gård", descH, "test", "h2@x.no", "https://h2.no", "kh2", "self_registered", 1, 0);
+      insH.run("h-self-new", "asdasd", "Take the free online test here and find out more about yourself today.", "test", "h3@x.no", "https://h3.no", "kh3", "self_registered", 0, 0);
+      insH.run("h-hidden", "Skjult gård", descH, "test", "h4@x.no", "https://h4.no", "kh4", "test_fixture", 1, 1);
+      const hIds = (items: Array<{ entity_id: string }>) => [...new Set(items.map((i) => i.entity_id))].sort();
+      eq(hIds(svc.collectSourceItems(hDb as any, "rfb")), ["h-pub", "h-self-ok"],
+        "H1 collect: public + vetted self-registered kept; unvetted self-registered and catalog_hidden skipped");
+      eq(svc.collectSourceItems(hDb as any, "rfb", { entityIds: ["h-self-new"] }).length, 0, "H2 collect by id: unvetted self-registered profile not handed out");
+      const hSession = svc.collectForSession(hDb as any, "rfb", ["en"], 50, { batchId: "h", actor: "t" });
+      eq(hIds(hSession.items), ["h-pub", "h-self-ok"], "H3 session collect (GET /collect) never returns the unvetted self-registered profile");
+      hDb.prepare("UPDATE agents SET is_vetted = 1 WHERE id = 'h-self-new'").run();
+      ok(hIds(svc.collectSourceItems(hDb as any, "rfb")).includes("h-self-new"), "H4 once approved (is_vetted = 1) the profile is collected");
+    } finally {
+      if (prevDbH) initMod.__setDbForTesting(prevDbH);
+      try { hDb.close(); } catch { /* ignore */ }
     }
 
     // ───────────────────────────── D. opplevagent collection ──────────

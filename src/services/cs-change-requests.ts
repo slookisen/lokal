@@ -36,6 +36,31 @@ import { marketplaceRegistry } from "./marketplace-registry";
 import { recordRun } from "./run-ledger";
 import { EnvelopeBuilder } from "../types/run-envelope";
 import type { CrmVertical } from "./crm-service";
+import {
+  knowledgeService,
+  stampProductSources,
+  OWNER_PRODUCT_SOURCES,
+  OWNER_REPORTED_SOURCE,
+  CS_REPORTED_VIA_PREFIX,
+  parseProductPrice,
+  isProductHeader,
+  isProductNoise,
+  type ProductInfo,
+} from "./knowledge-service";
+import { normalizeName, parsePriceNok } from "./product-catalog-sync";
+import { PLATFORM_CATEGORIES } from "./search-enrich";
+import { gateOrganicProductsForWrite, hasValidDebioStatus, organicClaimGateEnabled } from "./description-quality";
+import { readDebioVerified } from "./debio-approval";
+import {
+  applyGardssalgSetAddressUnit,
+  applyGardssalgSetContentField,
+  applyGardssalgSetProviderName,
+  gardssalgOwnerLockReason,
+} from "./experience-store";
+import { OWNER_REQUEST_AUTHORITIES } from "./cs-owner-request";
+import { parseAddressUnit } from "./opplevagent-address-unit";
+import { geocodeOne } from "./dental-geocode-worker";
+import { isPlausibleNorwayCoord } from "./geo-distance";
 
 export const CS_CHANGE_REQUESTS_FLAG = "CS_CHANGE_REQUESTS_ENABLED";
 export function csChangeRequestsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -76,16 +101,121 @@ const RFB_FIELDS: Record<string, { route: RfbRoute; key: string; lock: string; c
   postalCode: { route: "knowledge", key: "postalCode", lock: "postal_code", column: { table: "agent_knowledge", name: "postal_code" }, max: 10 },
   website: { route: "knowledge", key: "website", lock: "website", column: { table: "agent_knowledge", name: "website" }, max: 500 },
   about: { route: "knowledge", key: "about", lock: "about", column: { table: "agent_knowledge", name: "about" }, max: 4000 },
+  // The owner's opening hours as text («Onsdag 10–17, ellers når vi er
+  // hjemme», «Man–fre 10–17, lør 10–14»). Stored as a one-item text list,
+  // which every surface already reads (utils/opening-hours.ts): text in the
+  // day-and-time form becomes day rows, any other text shows as written.
+  // An empty value clears the hours.
+  openingHours: { route: "knowledge", key: "openingHours", lock: "opening_hours", column: { table: "agent_knowledge", name: "opening_hours" }, max: 1000 },
 };
 
-const EXP_FIELDS: Record<string, { path: string; body: (v: string) => Record<string, unknown>; lock?: string; column: string; max: number }> = {
-  name: { path: "gardssalg-set-provider-name", body: (v) => ({ value: v }), column: "navn", max: 200 },
-  email: { path: "gardssalg-set-contact-email", body: (v) => ({ email: v, force: false }), column: "epost", max: 254 },
-  phone: { path: "gardssalg-set-contact-phone", body: (v) => ({ phone: v }), column: "telefon", max: 40 },
-  address: { path: "gardssalg-set-address", body: (v) => ({ value: v }), column: "adresse", max: 300 },
-  about_text: { path: "gardssalg-set-content-field", body: (v) => ({ field: "about_text", value: v }), lock: "about_text", column: "about_text", max: 4000 },
-  visit_text: { path: "gardssalg-set-content-field", body: (v) => ({ field: "visit_text", value: v }), lock: "visit_text", column: "visit_text", max: 4000 },
-  opening_hours_text: { path: "gardssalg-set-content-field", body: (v) => ({ field: "opening_hours_text", value: v }), lock: "opening_hours_text", column: "opening_hours_text", max: 1000 },
+/** The knowledge value a change request writes for an RFB field (opening hours are a list). */
+function rfbKnowledgeValue(field: string, value: string): unknown {
+  if (field !== "openingHours") return value;
+  const text = value.trim();
+  return text ? [text] : [];
+}
+
+/**
+ * The stored opening hours as the text a change request compares with: a
+ * one-item text list is that text, an empty list (or nothing) is "", and any
+ * other stored form (day objects from enrichment or the owner portal) stays
+ * its raw JSON, so it never equals a request's text.
+ */
+export function openingHoursComparable(raw: string | null): string | null {
+  if (raw == null) return null;
+  let v: unknown;
+  try {
+    v = JSON.parse(raw);
+  } catch {
+    return raw; // free text stored by the owner portal
+  }
+  if (Array.isArray(v) && v.length === 0) return "";
+  if (Array.isArray(v) && v.length === 1 && typeof v[0] === "string") return v[0];
+  if (typeof v === "string") return v;
+  return raw;
+}
+
+// `ownerLock`: the columns whose owner lock (isGardssalgFieldOwnerLocked) the
+// field's writer checks. The e-mail and phone writers have no owner lock, so
+// they have none and always go through the admin route as before. A field
+// with an owner lock on an owner-claimed profile is written as the owner's
+// own write when the request has the owner's authority (see «The owner's own
+// request on Opplevagent» below). `address` is always written in-process as
+// one unit (street + postnummer + poststed + map point).
+const EXP_FIELDS: Record<string, { path: string; body: (v: string) => Record<string, unknown>; lock?: string; ownerLock: readonly string[]; column: string; max: number }> = {
+  name: { path: "gardssalg-set-provider-name", body: (v) => ({ value: v }), ownerLock: ["navn"], column: "navn", max: 200 },
+  email: { path: "gardssalg-set-contact-email", body: (v) => ({ email: v, force: false }), ownerLock: [], column: "epost", max: 254 },
+  phone: { path: "gardssalg-set-contact-phone", body: (v) => ({ phone: v }), ownerLock: [], column: "telefon", max: 40 },
+  address: { path: "gardssalg-set-address", body: (v) => ({ value: v }), ownerLock: ["adresse", "postnummer", "poststed"], column: "adresse", max: 300 },
+  about_text: { path: "gardssalg-set-content-field", body: (v) => ({ field: "about_text", value: v }), lock: "about_text", ownerLock: ["about_text"], column: "about_text", max: 4000 },
+  visit_text: { path: "gardssalg-set-content-field", body: (v) => ({ field: "visit_text", value: v }), lock: "visit_text", ownerLock: ["visit_text"], column: "visit_text", max: 4000 },
+  opening_hours_text: { path: "gardssalg-set-content-field", body: (v) => ({ field: "opening_hours_text", value: v }), lock: "opening_hours_text", ownerLock: ["opening_hours_text"], column: "opening_hours_text", max: 1000 },
+};
+
+// ─── The owner's own request on Opplevagent ──────────────────────────
+// dev-request 2026-11-26-cs-endring-som-eier-opplevagent (slookisen/A2A).
+// RFB writes a change request with dataSource "owner", so the owner lock
+// lets the owner's own request through. On Opplevagent the admin routes
+// refuse an owner-claimed row with owner_locked, so a field that is owner-
+// locked is written IN-PROCESS by the store writer with an owner-request
+// context (cs-owner-request.ts) — only when:
+//   - the request's authority is registered_email / own_domain (checkAuthority
+//     at filing; a Daniel approval does not count), and
+//   - checkAuthority still holds right before the writes (the profile's
+//     registered address or domain may have changed since), and
+//   - the store writer itself confirms the cs_change_requests row (executing,
+//     this provider, this field and value, owner authority).
+// There is no admin parameter for this: no HTTP caller can reach it.
+// Every other writer still meets the owner lock unchanged.
+
+export type ExpFieldCheck = "ok" | "owner_request" | `locked: ${string}`;
+
+interface ExpLockRow {
+  content_source: string | null;
+  field_provenance: string | null;
+}
+
+function readExpLockRow(providerId: string): ExpLockRow | null {
+  try {
+    return (
+      (getVerticalDb("experiences").prepare("SELECT content_source, field_provenance FROM experience_providers WHERE id = ?").get(providerId) as ExpLockRow | undefined) ?? null
+    );
+  } catch {
+    return null;
+  }
+}
+
+/** The first owner-lock reason on the field's columns, or null. */
+function expLockReason(row: ExpLockRow | null, field: string): string | null {
+  const m = EXP_FIELDS[field];
+  if (!row || !m) return null;
+  for (const col of m.ownerLock) {
+    const why = gardssalgOwnerLockReason(row, col);
+    if (why) return `${col}: ${why}`;
+  }
+  return null;
+}
+
+/** Will each field's write go through: ok, as the owner's own request, or stopped by a lock. */
+export function expFieldChecks(providerId: string, fields: string[], ownerAuthority: boolean): Record<string, ExpFieldCheck> {
+  const row = readExpLockRow(providerId);
+  const out: Record<string, ExpFieldCheck> = {};
+  for (const f of fields) {
+    const why = expLockReason(row, f);
+    out[f] = !why ? "ok" : ownerAuthority ? "owner_request" : `locked: ${why}`;
+  }
+  return out;
+}
+
+/** The map point for an address unit, or null when the lookup did not find a Norwegian point. */
+export type AddressGeocoder = (a: { street: string; postnummer: string; poststed: string }) => Promise<{ lat: number; lon: number; confidence: string } | null>;
+
+/** The same Kartverket adresse-API ladder the Opplevagent geocode worker uses (geocodeOne). */
+export const defaultAddressGeocoder: AddressGeocoder = async ({ street, postnummer, poststed }) => {
+  const r = await geocodeOne(street, postnummer, poststed);
+  if (r.confidence === "no_match" || !isPlausibleNorwayCoord(r.lat, r.lng)) return null;
+  return { lat: r.lat, lon: r.lng, confidence: r.confidence };
 };
 
 /**
@@ -97,6 +227,349 @@ const NOT_RENDERED: Record<ChangeVertical, readonly string[]> = { rfb: ["email"]
 
 export function supportedFields(vertical: ChangeVertical): string[] {
   return Object.keys(vertical === "rfb" ? RFB_FIELDS : EXP_FIELDS);
+}
+
+// ─── Products (RFB): remove or rename a named product ────────────────
+// dev-request 2026-11-22-cs-endringsforesporsel-kan-fjerne-og-rette-varer
+// (slookisen/A2A). A profile_update may carry `products`: a list of
+//   { action: "remove", name }            — the product goes
+//   { action: "rename", name, newName }   — same product, new name
+// `name` is the product's exact stored name. The server reads the stored
+// list, applies the ops, and writes the WHOLE list back (a list in a
+// knowledge write replaces the stored one), so every other product is kept
+// exactly as stored.
+//
+// dev-request 2026-11-25-cs-endringsforesporsel-kan-legge-til-varer adds
+//   { action: "add", name, category, price?, unit? } — a product the owner
+// named in the e-mail. Its source is `owner_reported` (the owner told CS),
+// with `reportedVia: "cs_change_request:<id>"` (the request row holds the
+// sender). The category is one of the platform categories (PLATFORM_CATEGORIES,
+// the list enrichment and admin knowledge use); a price is stored only when
+// the owner gave one, verbatim, and must read as a price (parsePriceNok, the
+// catalog's parser of the stored price text). Ops of all three kinds mix and
+// run in order, so «replace the list» is remove + add in one request.
+//
+// A product the owner stated (source owner_manual / owner_import /
+// owner_auto_sync, an owner confirmation, an owner-set row in the product
+// catalog) is not CS's to change: such a request is refused, for Daniel.
+// So is any request on a list the owner locked, or a list that carries owner
+// products at all — the admin write path would restamp those as enrichment.
+// An `owner_reported` product is CS's own entry on the owner's word: CS may
+// remove or rename it later, and it does not block the list.
+//
+// The ops are stored in `changes` under the key `products`; the old list is
+// kept in the snapshot (`snapshot.products.old`) so the change can be undone.
+
+export type ProductAction = "remove" | "rename" | "add";
+export interface ProductOp {
+  action: ProductAction;
+  name: string;
+  newName?: string;
+  /** add only: a platform category (PLATFORM_CATEGORIES). */
+  category?: string;
+  /** add only: the owner's price text, verbatim. */
+  price?: string;
+  /** add only: the owner's unit, verbatim. */
+  unit?: string;
+}
+export const PRODUCT_NAME_MAX = 200;
+export const PRODUCT_OPS_MAX = 10;
+export const PRODUCT_PRICE_MAX = 100;
+export const PRODUCT_UNIT_MAX = 40;
+/** The categories an added product may have: the platform's own list. */
+export const PRODUCT_CATEGORIES: readonly string[] = PLATFORM_CATEGORIES;
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+
+/** Who to send a refused product request to. */
+const PRODUCTS_TO_DANIEL = "daniel";
+
+type ProductPlanError = { ok: false; status: number; error: string; detail: Record<string, unknown> };
+
+/** Shape check of the request's product ops (types, non-empty, lengths, no repeats). */
+export function validateProductOps(raw: unknown): { ok: true; ops: ProductOp[] } | ProductPlanError {
+  const bad = (detail: Record<string, unknown>): ProductPlanError => ({ ok: false, status: 400, error: "invalid_products", detail });
+  if (!Array.isArray(raw) || raw.length === 0) return bad({ reason: "products må være en ikke-tom liste" });
+  if (raw.length > PRODUCT_OPS_MAX) return bad({ reason: `høyst ${PRODUCT_OPS_MAX} endringer på varer per forespørsel` });
+  const ops: ProductOp[] = [];
+  const seen = new Set<string>();
+  const added = new Set<string>();
+  for (let i = 0; i < raw.length; i++) {
+    const o = raw[i] as Record<string, unknown> | null;
+    if (!o || typeof o !== "object" || Array.isArray(o)) return bad({ index: i, reason: "hver endring er et objekt" });
+    const action = o.action;
+    if (action !== "remove" && action !== "rename" && action !== "add") return bad({ index: i, reason: "action er remove, rename eller add" });
+    const name = o.name;
+    if (typeof name !== "string" || name.trim() === "" || name.length > PRODUCT_NAME_MAX) return bad({ index: i, reason: `name er varens navn (1–${PRODUCT_NAME_MAX} tegn)` });
+    if (action === "add") {
+      const v = validateAddOp(o, name);
+      if (typeof v === "string") return bad({ index: i, reason: v, ...(v.startsWith("category") ? { categories: PRODUCT_CATEGORIES } : {}) });
+      const key = normalizeName(name);
+      if (added.has(key)) return bad({ index: i, reason: "samme nye vare to ganger i én forespørsel" });
+      added.add(key);
+      ops.push(v);
+      continue;
+    }
+    for (const k of ["category", "price", "unit"]) if (o[k] !== undefined) return bad({ index: i, reason: `${k} hører bare til add` });
+    if (seen.has(name)) return bad({ index: i, reason: "samme vare to ganger i én forespørsel" });
+    seen.add(name);
+    if (action === "remove") {
+      if (o.newName !== undefined) return bad({ index: i, reason: "newName hører bare til rename" });
+      ops.push({ action, name });
+      continue;
+    }
+    const newName = o.newName;
+    if (typeof newName !== "string" || newName.trim() === "" || newName.length > PRODUCT_NAME_MAX) return bad({ index: i, reason: `newName er det nye navnet (1–${PRODUCT_NAME_MAX} tegn)` });
+    if (newName !== newName.trim() || CONTROL_CHARS.test(newName)) return bad({ index: i, reason: "newName uten mellomrom i endene og uten linjeskift" });
+    if (newName === name) return bad({ index: i, reason: "newName er det samme som name" });
+    ops.push({ action, name, newName });
+  }
+  return { ok: true, ops };
+}
+
+/** An add op's fields, or the reason it is refused. */
+function validateAddOp(o: Record<string, unknown>, name: string): ProductOp | string {
+  if (o.newName !== undefined) return "newName hører bare til rename";
+  if (name !== name.trim() || CONTROL_CHARS.test(name)) return "name uten mellomrom i endene og uten linjeskift";
+  // The write path and every reader would read such a name as something else:
+  // a section header («HONNING»), a note / divider, or a name with its price.
+  if (isProductHeader(name) || isProductNoise(name)) return "name leses som en overskrift eller merknad, ikke en vare";
+  const parsed = parseProductPrice({ name } as ProductInfo);
+  if (parsed.price !== null || parsed.cleanName !== name) return "name inneholder en pris — prisen går i price";
+  const category = o.category;
+  if (typeof category !== "string" || !PRODUCT_CATEGORIES.includes(category)) return `category er en av plattformens kategorier: ${PRODUCT_CATEGORIES.join(", ")}`;
+  const op: ProductOp = { action: "add", name, category };
+  if (o.price !== undefined) {
+    const price = o.price;
+    if (typeof price !== "string" || price.trim() === "" || price !== price.trim() || price.length > PRODUCT_PRICE_MAX || CONTROL_CHARS.test(price)) {
+      return `price er eierens pris som tekst (1–${PRODUCT_PRICE_MAX} tegn, uten mellomrom i endene)`;
+    }
+    if (parsePriceNok(price) === null) return "price kan ikke leses som en pris (for eksempel «kr 120», «250/kg»)";
+    op.price = price;
+  }
+  if (o.unit !== undefined) {
+    const unit = o.unit;
+    if (typeof unit !== "string" || unit.trim() === "" || unit !== unit.trim() || unit.length > PRODUCT_UNIT_MAX || CONTROL_CHARS.test(unit)) {
+      return `unit er eierens enhet som tekst (1–${PRODUCT_UNIT_MAX} tegn, uten mellomrom i endene)`;
+    }
+    op.unit = unit;
+  }
+  return op;
+}
+
+/** The product entry an add op stores: only what the owner gave, with its source. */
+export function addedProductEntry(op: ProductOp, reportedVia: string): ProductInfo {
+  return {
+    name: op.name,
+    category: op.category!,
+    seasonal: false,
+    ...(op.price !== undefined ? { price: op.price } : {}),
+    ...(op.unit !== undefined ? { unit: op.unit } : {}),
+    source: OWNER_REPORTED_SOURCE,
+    reportedVia,
+  };
+}
+
+/** `reportedVia` for the products a change request adds. */
+export function reportedViaFor(requestId: string): string {
+  return `${CS_REPORTED_VIA_PREFIX}${requestId}`;
+}
+
+function productNameOf(p: unknown): string | null {
+  if (typeof p === "string") return p;
+  if (p && typeof p === "object" && typeof (p as { name?: unknown }).name === "string") return (p as { name: string }).name;
+  return null;
+}
+
+/** Owner provenance on a stored product entry (its own source / confirmation). */
+function ownerProvenance(p: unknown): string | null {
+  if (!p || typeof p !== "object") return null;
+  const o = p as { source?: unknown; confirmedAt?: unknown };
+  if (typeof o.source === "string" && (OWNER_PRODUCT_SOURCES as readonly string[]).includes(o.source)) return `source:${o.source}`;
+  if (typeof o.confirmedAt === "string" && o.confirmedAt) return "bekreftet_av_eier";
+  return null;
+}
+
+export interface ProductState {
+  /** agent_knowledge.products as stored (raw JSON text). */
+  raw: string | null;
+  /** The parsed list, or null when it is not a readable list. */
+  list: unknown[] | null;
+  /** curated_fields.products.by === "owner": the owner saved the list in the portal. */
+  ownerLockedList: boolean;
+  /** name_norm → why, for product-catalog rows the owner (or import) set. Null when the catalog could not be read. */
+  ownerCatalog: Map<string, string> | null;
+}
+
+export function loadProductState(agentId: string): ProductState {
+  const db = getDb();
+  const row = db.prepare("SELECT products, curated_fields FROM agent_knowledge WHERE agent_id = ?").get(agentId) as { products: string | null; curated_fields: string | null } | undefined;
+  const raw = row?.products ?? null;
+  let list: unknown[] | null = null;
+  try {
+    const v = JSON.parse(raw ?? "[]");
+    list = Array.isArray(v) ? v : null;
+  } catch {
+    list = null;
+  }
+  let ownerLockedList = false;
+  try {
+    const cf = JSON.parse(row?.curated_fields ?? "{}");
+    ownerLockedList = !!cf && typeof cf === "object" && (cf as { products?: { by?: unknown } | null }).products?.by === "owner";
+  } catch {
+    ownerLockedList = false;
+  }
+  let ownerCatalog: Map<string, string> | null = new Map();
+  try {
+    const rows = db
+      .prepare(
+        `SELECT name_norm, source, availability_source, owner_confirmed_at FROM products
+          WHERE agent_id = ?
+            AND (source IN ('owner', 'owner_manual', 'owner_import', 'owner_auto_sync')
+                 OR availability_source IN ('producer_dashboard', 'admin_producer_confirmed')
+                 OR owner_confirmed_at IS NOT NULL)`,
+      )
+      .all(agentId) as Array<{ name_norm: string; source: string | null; availability_source: string | null; owner_confirmed_at: string | null }>;
+    for (const r of rows) {
+      const why = r.source && r.source !== "enrichment" ? `katalog_source:${r.source}` : r.availability_source && r.availability_source !== "enrichment" ? `katalog_lager:${r.availability_source}` : "katalog_bekreftet_av_eier";
+      ownerCatalog.set(r.name_norm, why);
+    }
+  } catch {
+    ownerCatalog = null; // cannot tell → refused (fail closed)
+  }
+  return { raw, list, ownerLockedList, ownerCatalog };
+}
+
+/**
+ * Apply the ops, in order, to a stored list. PURE apart from what `state`
+ * carries. `reportedVia` is stamped on the products an add creates.
+ */
+export function planProductOps(state: ProductState, ops: ProductOp[], reportedVia: string): { ok: true; next: unknown[] } | ProductPlanError {
+  const toDaniel = (why: string, extra: Record<string, unknown> = {}): ProductPlanError => ({
+    ok: false,
+    status: 422,
+    error: "product_owner_controlled",
+    detail: { reason: "varer_satt_av_eier_eller_produktimport", why, route_to: PRODUCTS_TO_DANIEL, ...extra },
+  });
+  if (!state.list) return { ok: false, status: 422, error: "products_unreadable", detail: { reason: "varelista_kan_ikke_leses", route_to: PRODUCTS_TO_DANIEL } };
+  if (state.ownerLockedList) return toDaniel("varelista_laast_av_eier");
+  if (!state.ownerCatalog) return toDaniel("produktkatalogen_kunne_ikke_leses");
+  const ownerCatalog = state.ownerCatalog;
+  // The target itself first (the clearer reason), then the rest of the list.
+  for (const op of ops) {
+    if (op.action === "add") {
+      // No stored target; the list name is checked in order below. A product
+      // the owner added in the portal («Legg til vare») or set stock / price
+      // for lives only in the catalog: an add of that name is the owner's
+      // product, for Daniel (never a second, CS-written price for it).
+      const prov = ownerCatalog.get(normalizeName(op.name));
+      if (prov) return toDaniel(prov, { name: op.name });
+      continue;
+    }
+    const hits = state.list.filter((p) => productNameOf(p) === op.name);
+    if (hits.length === 0) {
+      return {
+        ok: false,
+        status: 422,
+        error: "product_not_found",
+        detail: { reason: "ukjent_vare", name: op.name, stored_names: state.list.map(productNameOf).filter((n): n is string => n !== null).slice(0, 100) },
+      };
+    }
+    if (hits.length > 1) return { ok: false, status: 422, error: "product_name_ambiguous", detail: { reason: "flere_varer_med_samme_navn", name: op.name } };
+    const prov = ownerProvenance(hits[0]) ?? ownerCatalog.get(normalizeName(op.name)) ?? null;
+    if (prov) return toDaniel(prov, { name: op.name });
+  }
+  const ownerOthers = state.list.map((p) => (ownerProvenance(p) ? productNameOf(p) : null)).filter((n): n is string => n !== null);
+  if (ownerOthers.length > 0) return toDaniel("varelista_har_varer_fra_eier", { owner_products: ownerOthers.slice(0, 50) });
+
+  let next: unknown[] = [...state.list];
+  for (const op of ops) {
+    if (op.action === "add") {
+      const key = normalizeName(op.name);
+      if (next.some((p) => normalizeName(productNameOf(p) ?? "") === key)) {
+        return { ok: false, status: 422, error: "product_name_taken", detail: { reason: "navnet_finnes_alt", name: op.name } };
+      }
+      next = [...next, addedProductEntry(op, reportedVia)];
+      continue;
+    }
+    const i = next.findIndex((p) => productNameOf(p) === op.name);
+    if (i < 0) return { ok: false, status: 422, error: "product_not_found", detail: { reason: "ukjent_vare", name: op.name } };
+    if (op.action === "remove") {
+      next = next.filter((_, j) => j !== i);
+      continue;
+    }
+    const newName = op.newName!;
+    const taken = next.some((p, j) => j !== i && normalizeName(productNameOf(p) ?? "") === normalizeName(newName));
+    if (taken) return { ok: false, status: 422, error: "product_name_taken", detail: { reason: "navnet_finnes_alt", name: op.name, newName } };
+    const cur = next[i];
+    next = next.map((p, j) => (j !== i ? p : typeof cur === "string" ? newName : { ...(cur as object), name: newName }));
+  }
+  return { ok: true, next };
+}
+
+/**
+ * What the admin knowledge write would store for this list (price parsing,
+ * provenance stamping, the organic gate). The plan is written only when that
+ * is the list itself — a write that would also change another product is
+ * refused before anything is written.
+ */
+function productsAsWritten(agentId: string, next: unknown[]): { ok: true; stored: unknown[] } | { ok: false; why: string } {
+  let out = next as ProductInfo[];
+  try {
+    if (organicClaimGateEnabled() && !hasValidDebioStatus(readDebioVerified(getDb(), agentId))) {
+      const g = gateOrganicProductsForWrite(out);
+      if (!g.ok) return { ok: false, why: `okologiporten_avviser:${g.field}` };
+      out = g.products;
+    }
+    if (out.length) {
+      out = (knowledgeService as unknown as { normalizeProducts(p: ProductInfo[]): ProductInfo[] }).normalizeProducts(out);
+      out = stampProductSources(out, false, new Date().toISOString());
+    }
+  } catch (e: any) {
+    return { ok: false, why: `skrivestien_avviser:${String(e?.message ?? e).slice(0, 200)}` };
+  }
+  return { ok: true, stored: out };
+}
+
+/** The same JSON value, whatever the order of object keys (the write path may reorder a product's keys). */
+function sameJson(a: unknown, b: unknown): boolean {
+  const canon = (v: unknown): unknown =>
+    Array.isArray(v)
+      ? v.map(canon)
+      : v && typeof v === "object"
+        ? Object.fromEntries(Object.keys(v as object).sort().map((k) => [k, canon((v as Record<string, unknown>)[k])]))
+        : v;
+  return JSON.stringify(canon(a)) === JSON.stringify(canon(b));
+}
+
+/** A stored `changes` value split into the field changes and the product ops. */
+export function readChanges(raw: string | null | undefined): { fields: Record<string, string>; products: ProductOp[] } {
+  let v: Record<string, unknown> = {};
+  try {
+    const p = JSON.parse(raw || "{}");
+    if (p && typeof p === "object" && !Array.isArray(p)) v = p;
+  } catch {
+    v = {};
+  }
+  const { products, ...rest } = v;
+  const fields: Record<string, string> = {};
+  for (const [k, val] of Object.entries(rest)) if (typeof val === "string") fields[k] = val;
+  return { fields, products: Array.isArray(products) ? (products as ProductOp[]) : [] };
+}
+
+/** The request's changes in plain text, one line each («fjern vare «x»», «about: «…»»). */
+export function describeChanges(raw: string | null | undefined): string[] {
+  const { fields, products } = readChanges(raw);
+  const clip = (s: string) => (s.length > 200 ? `${s.slice(0, 200)}…` : s);
+  return [
+    ...Object.entries(fields).map(([k, v]) => (v.trim() === "" ? `tøm ${k}` : `${k}: «${clip(v)}»`)),
+    ...products.map((o) =>
+      o.action === "remove"
+        ? `fjern vare «${o.name}»`
+        : o.action === "add"
+          ? `legg til vare «${o.name}» (${[o.category ?? "", o.price !== undefined ? `pris «${o.price}»` : "uten pris", ...(o.unit !== undefined ? [`enhet «${o.unit}»`] : [])].join(", ")})`
+          : `endre navn på vare «${o.name}» til «${o.newName ?? ""}»`,
+    ),
+  ];
 }
 
 // ─── Transport seams (self-HTTP to the server's own routes) ──────────
@@ -206,7 +679,7 @@ export function getChangeRequest(id: string): ChangeRequestRow | null {
   return (getDb().prepare("SELECT * FROM cs_change_requests WHERE id = ?").get(id) as ChangeRequestRow | undefined) ?? null;
 }
 
-export function listChangeRequests(opts: { status?: string; threadId?: string; limit?: number } = {}): Array<ChangeRequestRow & { age_hours: number }> {
+export function listChangeRequests(opts: { status?: string; threadId?: string; limit?: number } = {}): Array<ChangeRequestRow & { age_hours: number; changes_text: string[] }> {
   const where: string[] = [];
   const params: unknown[] = [];
   if (opts.status === "open") where.push("status IN ('approval_needed', 'queued', 'executing', 'executed', 'hidden', 'deleting')");
@@ -226,7 +699,7 @@ export function listChangeRequests(opts: { status?: string; threadId?: string; l
           ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY created_at DESC LIMIT ${limit}`,
       )
       .all(...params) as Array<ChangeRequestRow & { age_hours: number }>
-  ).map((r) => ({ ...r, age_hours: Math.round(Number(r.age_hours) * 10) / 10 }));
+  ).map((r) => ({ ...r, age_hours: Math.round(Number(r.age_hours) * 10) / 10, changes_text: describeChanges(r.changes) }));
 }
 
 function addStep(id: string, step: string, ok: boolean, detail?: unknown, now: Date = new Date()): void {
@@ -380,6 +853,8 @@ export interface CreateChangeRequestInput {
   requesterEmail: string;
   kind: ChangeKind;
   changes?: Record<string, string>;
+  /** RFB only: remove / rename named products (see «Products» above). */
+  products?: unknown;
   evidence?: { messageId?: string | null; quote?: string | null } | null;
   createdBy: "claude" | "daniel";
   apply?: boolean;
@@ -396,15 +871,53 @@ export function createChangeRequest(input: CreateChangeRequestInput, deps: { env
   const target = loadTarget(input.vertical, input.targetId);
   if (!target) return { ok: false, status: 404, error: "target_not_found" };
   const changes = input.changes ?? {};
+  // The id comes first: an added product names the request it came with.
+  const id = `chg-${randomUUID()}`;
+  let productOps: ProductOp[] = [];
+  let productsAfter: unknown[] | null = null;
+  if (input.products !== undefined && input.products !== null) {
+    if (input.kind !== "profile_update") return { ok: false, status: 400, error: "products_only_in_profile_update" };
+    if (input.vertical !== "rfb") return { ok: false, status: 422, error: "products_rfb_only" };
+    const v = validateProductOps(input.products);
+    if (!v.ok) return v;
+    productOps = v.ops;
+    const plan = planProductOps(loadProductState(target.id), productOps, reportedViaFor(id));
+    if (!plan.ok) return plan;
+    // A new product passes the write path's gates (the organic gate, price
+    // parsing) unchanged, or the request is refused now — the dry run shows
+    // the list as it will be stored. (Re-checked at execution.)
+    if (productOps.some((o) => o.action === "add")) {
+      const written = productsAsWritten(target.id, plan.next);
+      if (!written.ok || !sameJson(written.stored, plan.next)) {
+        const why = written.ok ? "skrivestien_ville_endret_varer" : written.why;
+        return { ok: false, status: 422, error: "write_path_would_change_list", detail: { reason: why, route_to: PRODUCTS_TO_DANIEL } };
+      }
+    }
+    productsAfter = plan.next;
+  }
   if (input.kind === "profile_update") {
     const keys = Object.keys(changes);
-    if (keys.length === 0) return { ok: false, status: 400, error: "no_changes" };
+    if (keys.length === 0 && productOps.length === 0) return { ok: false, status: 400, error: "no_changes" };
     const allowed = supportedFields(input.vertical);
     const unsupported = keys.filter((k) => !allowed.includes(k));
     if (unsupported.length) return { ok: false, status: 422, error: "unsupported_fields", detail: { unsupported, supported: allowed } };
     for (const k of keys) {
       const max = (input.vertical === "rfb" ? RFB_FIELDS[k]?.max : EXP_FIELDS[k]?.max) ?? 1000;
       if (typeof changes[k] !== "string" || changes[k].length > max) return { ok: false, status: 400, error: "invalid_value", detail: { field: k, max } };
+    }
+    // Opplevagent address: one unit (street, postnummer, poststed), checked now
+    // so the dry run shows what will be stored. The map point is looked up at
+    // execution; a failed lookup fails the request with nothing written.
+    if (input.vertical === "experiences" && changes.address !== undefined) {
+      const a = parseAddressUnit(changes.address);
+      if (!a.ok) {
+        return {
+          ok: false,
+          status: 422,
+          error: "invalid_address",
+          detail: { field: "address", reason: a.reason, expected: "gate og husnummer, postnummer og poststed, f.eks. «Universitetsgata 2, 0164 Oslo»" },
+        };
+      }
     }
   }
   const auth = checkAuthority({
@@ -427,13 +940,43 @@ export function createChangeRequest(input: CreateChangeRequestInput, deps: { env
   // (removals only: several open profile updates for one profile are fine)
   if (open && input.apply && input.kind === "removal") return { ok: false, status: 409, error: "open_request_exists", detail: open };
   const jobOn = csChangeRequestsEnabled(env);
-  const status: ChangeStatus = auth.ok && jobOn ? "queued" : "approval_needed";
-  const reason = !auth.ok ? auth.reason : jobOn ? null : "endringsjobben_er_av";
+  // Opplevagent: will each field's write go through (ok), go through as the
+  // owner's own request (owner_request), or be stopped by an owner lock? A
+  // field that would be stopped sends the request to Daniel, with the reason.
+  const fieldChecks =
+    input.vertical === "experiences" && input.kind === "profile_update"
+      ? expFieldChecks(target.id, Object.keys(changes), auth.ok && OWNER_REQUEST_AUTHORITIES.includes(auth.authority))
+      : null;
+  const lockedFields = fieldChecks ? Object.entries(fieldChecks).filter(([, c]) => c.startsWith("locked")) : [];
+  const lockReason = lockedFields.length ? `låst: ${lockedFields.map(([f, c]) => `${f} (${c.slice("locked: ".length)})`).join("; ")}`.slice(0, 500) : null;
+  const status: ChangeStatus = auth.ok && jobOn && !lockReason ? "queued" : "approval_needed";
+  const reason = !auth.ok ? auth.reason : lockReason ? lockReason : jobOn ? null : "endringsjobben_er_av";
+  const addressUnit = input.vertical === "experiences" && changes.address !== undefined ? parseAddressUnit(changes.address) : null;
   const plan = {
     vertical: input.vertical,
     target: { id: target.id, name: target.name },
     kind: input.kind,
     changes: input.kind === "profile_update" ? changes : undefined,
+    fields: fieldChecks ?? undefined,
+    address_unit:
+      addressUnit && addressUnit.ok
+        ? {
+            adresse: addressUnit.street,
+            postnummer: addressUnit.postnummer,
+            poststed: addressUnit.poststed,
+            ...(addressUnit.ignored.length ? { ikke_lagret: addressUnit.ignored, note: "Navn/linjer foran gateadressen lagres ikke i adressen (navnet står i profilens navn)." } : {}),
+            kartpunkt: "slås opp i Kartverket ved utføring; finnes det ikke, skrives ingenting",
+          }
+        : undefined,
+    products: productOps.length
+      ? {
+          ops: productOps,
+          text: describeChanges(JSON.stringify({ products: productOps })),
+          after: (productsAfter ?? []).map(productNameOf),
+          // The new products exactly as they will be stored.
+          added: (productsAfter ?? []).filter((p) => !!p && typeof p === "object" && (p as ProductInfo).reportedVia === reportedViaFor(id)),
+        }
+      : undefined,
     authority: auth.authority,
     would_be: status,
     reason,
@@ -449,7 +992,6 @@ export function createChangeRequest(input: CreateChangeRequestInput, deps: { env
   };
   if (!input.apply) return { ok: true, dryRun: true, plan };
 
-  const id = `chg-${randomUUID()}`;
   const ts = now.toISOString();
   getDb()
     .prepare(
@@ -466,7 +1008,7 @@ export function createChangeRequest(input: CreateChangeRequestInput, deps: { env
       input.threadId,
       blocklist.normalizeEmail(input.requesterEmail),
       input.kind,
-      JSON.stringify(changes),
+      JSON.stringify(productOps.length ? { ...changes, products: productOps } : changes),
       input.evidence ? JSON.stringify(input.evidence) : null,
       auth.authority,
       status,
@@ -555,6 +1097,8 @@ export interface ExecDeps {
   adminCall?: AdminCall;
   publicFetch?: PublicFetch;
   env?: NodeJS.ProcessEnv;
+  /** Opplevagent address: the map-point lookup (default: Kartverket, as the geocode worker). */
+  geocode?: AddressGeocoder;
 }
 
 function normText(s: string): string {
@@ -566,7 +1110,7 @@ function normText(s: string): string {
     .replace(/&lt;/gi, "<")
     .replace(/&gt;/gi, ">")
     .replace(/&nbsp;/gi, " ")
-    .replace(/\\n/g, " ")
+    .replace(/\\[nrt]/g, " ") // JSON escapes of a line break or tab (card JSON)
     .replace(/\s+/g, " ")
     .trim()
     .toLowerCase();
@@ -594,6 +1138,9 @@ interface Surfaces {
   /** Every surface answered 2xx — only then can a value's absence mean anything. */
   ok: boolean;
   statuses: Record<string, number>;
+  /** RFB: the profile page alone, and the card as parsed JSON (null when it is not JSON). */
+  page?: string;
+  card?: any;
 }
 
 async function surfaces(vertical: ChangeVertical, target: Target, deps: ExecDeps): Promise<Surfaces> {
@@ -603,7 +1150,13 @@ async function surfaces(vertical: ChangeVertical, target: Target, deps: ExecDeps
     const page = await fetchPublic(`/produsent/${encodeURIComponent(slugify(target.name))}`, "rettfrabonden.com").catch(() => null);
     const cs = card?.status ?? 0;
     const ps = page?.status ?? 0;
-    return { text: `${card?.body ?? ""}\n${page?.body ?? ""}`, ok: okStatus(cs) && okStatus(ps), statuses: { card: cs, page: ps } };
+    let cardJson: any = null;
+    try {
+      cardJson = card?.body ? JSON.parse(card.body) : null;
+    } catch {
+      cardJson = null;
+    }
+    return { text: `${card?.body ?? ""}\n${page?.body ?? ""}`, ok: okStatus(cs) && okStatus(ps), statuses: { card: cs, page: ps }, page: page?.body ?? "", card: cardJson };
   }
   const page = target.slug ? await fetchPublic(`/kategori/gardssalg/produsent/${encodeURIComponent(target.slug)}`, "opplevagent.no").catch(() => null) : null;
   const ps = page?.status ?? 0;
@@ -617,7 +1170,8 @@ function dbValue(vertical: ChangeVertical, targetId: string, field: string): str
       const row = getDb()
         .prepare(f.column.table === "agents" ? `SELECT ${f.column.name} AS v FROM agents WHERE id = ?` : `SELECT ${f.column.name} AS v FROM agent_knowledge WHERE agent_id = ?`)
         .get(targetId) as { v: unknown } | undefined;
-      return row?.v == null ? null : String(row.v);
+      const raw = row?.v == null ? null : String(row.v);
+      return field === "openingHours" ? openingHoursComparable(raw) : raw;
     }
     const row = getVerticalDb("experiences").prepare(`SELECT ${EXP_FIELDS[field].column} AS v FROM experience_providers WHERE id = ?`).get(targetId) as { v: unknown } | undefined;
     return row?.v == null ? null : String(row.v);
@@ -632,12 +1186,37 @@ function okStatus(s: number): boolean {
 
 const FAILED_CALL = (e: any): HttpResult => ({ status: 0, body: String(e?.message ?? e), json: null, location: null });
 
+/**
+ * The owner's own request, right before the writes: authority registered_email
+ * or own_domain at filing (a Daniel approval rewrites it to «approved», which
+ * does not count), and checkAuthority still says so now.
+ */
+function ownerAuthorityHolds(r: ChangeRequestRow, target: Target, evidenceMessageId: string | null): { ok: boolean; reason: string | null; authority: string } {
+  if (!OWNER_REQUEST_AUTHORITIES.includes(r.authority)) return { ok: false, reason: `fullmakt_${r.authority}`, authority: r.authority };
+  const now = checkAuthority({ vertical: r.vertical, target, requesterEmail: r.requester_email, threadId: r.thread_id, evidenceMessageId, kind: r.kind });
+  if (!now.ok || !OWNER_REQUEST_AUTHORITIES.includes(now.authority)) return { ok: false, reason: `fullmakt_holder_ikke_lenger: ${now.reason ?? now.authority}`, authority: now.authority };
+  return { ok: true, reason: null, authority: now.authority };
+}
+
+/** The address columns and map point of an Opplevagent provider, as stored. */
+function expAddressColumns(providerId: string): Record<string, unknown> | null {
+  try {
+    return (
+      (getVerticalDb("experiences")
+        .prepare("SELECT adresse, postnummer, poststed, lat, lon, geocode_source, geocode_confidence FROM experience_providers WHERE id = ?")
+        .get(providerId) as Record<string, unknown> | undefined) ?? null
+    );
+  } catch {
+    return null;
+  }
+}
+
 async function executeProfileUpdate(r: ChangeRequestRow, deps: ExecDeps): Promise<void> {
   const now = deps.now ?? new Date();
   const call = deps.adminCall ?? defaultAdminCall;
   // Claim it: a cancel/reject that lands from here on finds it «executing».
   if (!setStatus(r.id, "executing", null, {}, now, "queued")) return;
-  const changes = JSON.parse(r.changes || "{}") as Record<string, string>;
+  const { fields: changes, products: productOps } = readChanges(r.changes);
   const target = loadTarget(r.vertical, r.target_id);
   if (!target) {
     addStep(r.id, "load_target", false, "profilen finnes ikke lenger", now);
@@ -646,9 +1225,69 @@ async function executeProfileUpdate(r: ChangeRequestRow, deps: ExecDeps): Promis
   }
   // A re-run after an interrupted attempt keeps the FIRST attempt's old
   // values: by now the database may already hold the new ones.
-  const prior = parseJson<Record<string, { old: string | null }>>(r.snapshot);
-  const snapshot: Record<string, { old: string | null }> = {};
+  const prior = parseJson<Record<string, { old: string | null; new?: unknown }>>(r.snapshot);
+  // Products: planned against the list as stored NOW, before anything is
+  // written. A list that changed since the request was filed (a product gone,
+  // an owner product added) fails here with nothing written.
+  let productsNext: unknown[] | null = null;
+  let productsOld: string | null = null;
+  if (productOps.length > 0) {
+    const fail = (reason: string, detail: unknown) => {
+      addStep(r.id, "plan_products", false, detail, now);
+      setStatus(r.id, "failed", `varer: ${reason}`.slice(0, 500), {}, now, "executing");
+    };
+    if (r.vertical !== "rfb") return fail("products_rfb_only", { error: "products_rfb_only" });
+    const state = loadProductState(r.target_id);
+    let plan: ReturnType<typeof planProductOps> = planProductOps(state, productOps, reportedViaFor(r.id));
+    // The first attempt already wrote the list: write the same list again.
+    if (!plan.ok && prior?.products && Array.isArray(prior.products.new) && sameJson(state.list, prior.products.new)) plan = { ok: true, next: prior.products.new };
+    if (!plan.ok) return fail(`${plan.error} ${JSON.stringify(plan.detail)}`, { error: plan.error, ...plan.detail });
+    const written = productsAsWritten(r.target_id, plan.next);
+    if (!written.ok || !sameJson(written.stored, plan.next)) {
+      const why = written.ok ? "skrivestien_ville_endret_andre_varer" : written.why;
+      return fail(`${why} (sendes til Daniel)`, { error: "write_path_would_change_list", why, route_to: PRODUCTS_TO_DANIEL });
+    }
+    productsNext = plan.next;
+    productsOld = prior?.products ? prior.products.old : state.raw;
+    addStep(r.id, "plan_products", true, { ops: productOps, before: state.list?.length ?? 0, after: productsNext.length }, now);
+  }
+  // Opplevagent address: parsed and looked up on the map BEFORE anything is
+  // written. A value that does not parse, an unknown postnummer or a lookup
+  // that finds no Norwegian point fails the whole request with nothing
+  // written (no half address).
+  let addressPlan: { street: string; postnummer: string; poststed: string; lat: number; lon: number; confidence: string } | null = null;
+  if (r.vertical === "experiences" && changes.address !== undefined) {
+    const a = parseAddressUnit(changes.address);
+    if (!a.ok) {
+      addStep(r.id, "plan_address", false, { reason: a.reason }, now);
+      setStatus(r.id, "failed", `adresse: ${a.reason} (ingenting skrevet)`.slice(0, 500), {}, now, "executing");
+      return;
+    }
+    let geo: Awaited<ReturnType<AddressGeocoder>> = null;
+    try {
+      geo = await (deps.geocode ?? defaultAddressGeocoder)({ street: a.street, postnummer: a.postnummer, poststed: a.poststed });
+    } catch (e: any) {
+      geo = null;
+      addStep(r.id, "geocode_error", false, String(e?.message ?? e).slice(0, 300), now);
+    }
+    if (!geo || !isPlausibleNorwayCoord(geo.lat, geo.lon)) {
+      addStep(r.id, "geocode", false, { street: a.street, postnummer: a.postnummer, poststed: a.poststed, found: geo }, now);
+      setStatus(r.id, "failed", `adresse: kartoppslaget fant ikke «${a.street}, ${a.postnummer} ${a.poststed}» (ingenting skrevet)`.slice(0, 500), {}, now, "executing");
+      return;
+    }
+    addressPlan = { street: a.street, postnummer: a.postnummer, poststed: a.poststed, lat: geo.lat, lon: geo.lon, confidence: geo.confidence };
+    addStep(r.id, "geocode", true, { ...addressPlan, ikke_lagret: a.ignored }, now);
+  }
+  const snapshot: Record<string, { old: string | null; new?: unknown; old_columns?: unknown }> = {};
   for (const f of Object.keys(changes)) snapshot[f] = prior && f in prior ? prior[f] : { old: dbValue(r.vertical, r.target_id, f) };
+  if (addressPlan) {
+    // All four columns (and the map point) as they were, for rollback; a
+    // re-run keeps the first attempt's old values.
+    const was = prior?.address as { old: string | null; old_columns?: unknown } | undefined;
+    snapshot.address = { old: was ? was.old : dbValue(r.vertical, r.target_id, "address"), old_columns: was?.old_columns ?? expAddressColumns(r.target_id), new: addressPlan };
+  }
+  // The old list, exactly as stored, is what a rollback writes back.
+  if (productsNext) snapshot.products = { old: productsOld, new: productsNext };
   getDb().prepare("UPDATE cs_change_requests SET snapshot = ? WHERE id = ?").run(JSON.stringify(snapshot), r.id);
   const evidence = (() => {
     try {
@@ -669,8 +1308,9 @@ async function executeProfileUpdate(r: ChangeRequestRow, deps: ExecDeps): Promis
       const m = RFB_FIELDS[f];
       if (m.route === "description") desc[m.key] = v;
       else if (m.route === "patch") patch[m.key] = v;
-      else know[m.key] = v;
+      else know[m.key] = rfbKnowledgeValue(f, v);
     }
+    if (productsNext) know.products = productsNext;
     if (changes.phone !== undefined) {
       know.owner_relay_evidence = { channel: "email", ref: evidence.messageId ?? r.thread_id ?? r.id, received_at: r.created_at };
     }
@@ -693,6 +1333,10 @@ async function executeProfileUpdate(r: ChangeRequestRow, deps: ExecDeps): Promis
         const res = await call("POST", `/api/marketplace/admin/agents/${encodeURIComponent(r.target_id)}/curated-fields`, { field: RFB_FIELDS[f].lock, meta }).catch(FAILED_CALL);
         addStep(r.id, `lock_${RFB_FIELDS[f].lock}`, okStatus(res.status), { status: res.status }, now);
       }
+      if (productsNext) {
+        const res = await call("POST", `/api/marketplace/admin/agents/${encodeURIComponent(r.target_id)}/curated-fields`, { field: "products", meta }).catch(FAILED_CALL);
+        addStep(r.id, "lock_products", okStatus(res.status), { status: res.status }, now);
+      }
     }
     try {
       (marketplaceRegistry as any).invalidateCache?.();
@@ -700,14 +1344,35 @@ async function executeProfileUpdate(r: ChangeRequestRow, deps: ExecDeps): Promis
       /* cache refreshes on its own within 60 s */
     }
   } else {
+    // The owner's own request: owner authority at filing AND still now.
+    const ownerAuthority = ownerAuthorityHolds(r, target, evidence.messageId ?? null);
+    addStep(r.id, "owner_authority", ownerAuthority.ok, ownerAuthority, now);
+    const ownerCtx = ownerAuthority.ok ? { ownerRequest: { changeRequestId: r.id } } : {};
     for (const [f, v] of Object.entries(changes)) {
       const m = EXP_FIELDS[f];
-      const res = await call("POST", `/api/opplevelser/admin/${m.path}`, { provider_id: r.target_id, source, ...m.body(v) }).catch(FAILED_CALL);
-      const ok = okStatus(res.status) && res.json?.success !== false && !res.json?.error;
-      addStep(r.id, `write_${f}`, ok, { status: res.status, response: res.json ?? res.body.slice(0, 300) }, now);
-      if (!ok) {
-        failures.push(`${f}: HTTP ${res.status}${res.json?.error ? ` ${res.json.error}` : ""}`);
+      const lock = expLockReason(readExpLockRow(r.target_id), f);
+      const asOwner = !!lock && ownerAuthority.ok;
+      if (f === "address" && addressPlan) {
+        const res = applyGardssalgSetAddressUnit(r.target_id, addressPlan, source, asOwner ? ownerCtx : {});
+        addStep(r.id, "write_address", res.ok, { mode: asOwner ? "owner_request" : "admin", lock, result: res }, now);
+        if (!res.ok) failures.push(`address: ${res.reason}${"field" in res ? ` ${res.field}` : ""}${"detail" in res ? ` ${res.detail}` : ""}${lock && !asOwner ? ` (${lock})` : ""}`);
         continue;
+      }
+      if (asOwner && (f === "name" || f === "about_text" || f === "visit_text" || f === "opening_hours_text")) {
+        const res = f === "name" ? applyGardssalgSetProviderName(r.target_id, v, source, ownerCtx) : applyGardssalgSetContentField(r.target_id, f, v, source, ownerCtx);
+        addStep(r.id, `write_${f}`, res.ok, { mode: "owner_request", lock, result: res }, now);
+        if (!res.ok) {
+          failures.push(`${f}: ${res.reason}${"detail" in res ? ` ${res.detail}` : ""}${"defect_type" in res ? ` ${res.defect_type}` : ""}`);
+          continue;
+        }
+      } else {
+        const res = await call("POST", `/api/opplevelser/admin/${m.path}`, { provider_id: r.target_id, source, ...m.body(v) }).catch(FAILED_CALL);
+        const ok = okStatus(res.status) && res.json?.success !== false && !res.json?.error;
+        addStep(r.id, `write_${f}`, ok, { status: res.status, response: res.json ?? res.body.slice(0, 300) }, now);
+        if (!ok) {
+          failures.push(`${f}: HTTP ${res.status}${res.json?.error ? ` ${res.json.error}` : ""}${lock ? ` (${lock})` : ""}`);
+          continue;
+        }
       }
       if (m.lock) {
         const l = await call("POST", "/api/opplevelser/admin/gardssalg-set-field-lock", { provider_id: r.target_id, field: m.lock, lock: true, source }).catch(FAILED_CALL);
@@ -725,8 +1390,8 @@ async function executeProfileUpdate(r: ChangeRequestRow, deps: ExecDeps): Promis
 
 export async function verifyProfileUpdate(r: ChangeRequestRow, deps: ExecDeps): Promise<boolean> {
   const now = deps.now ?? new Date();
-  const changes = JSON.parse(r.changes || "{}") as Record<string, string>;
-  const snapshot = JSON.parse(r.snapshot || "{}") as Record<string, { old: string | null }>;
+  const { fields: changes, products: productOps } = readChanges(r.changes);
+  const snapshot = JSON.parse(r.snapshot || "{}") as Record<string, { old: string | null; new?: unknown }>;
   const target = loadTarget(r.vertical, r.target_id);
   if (!target) {
     setStatus(r.id, "verify_failed", "profil_mangler", {}, now, "executed");
@@ -743,8 +1408,17 @@ export async function verifyProfileUpdate(r: ChangeRequestRow, deps: ExecDeps): 
   const results: Record<string, string> = {};
   let all = true;
   for (const [f, v] of Object.entries(changes)) {
+    if (r.vertical === "experiences" && f === "address") {
+      const a = verifyAddressUnit(r.target_id, v, snapshot.address?.new, s.text);
+      results[f] = a.result;
+      all = all && a.ok;
+      continue;
+    }
     const stored = dbValue(r.vertical, r.target_id, f) ?? "";
-    const inDb = stored === v || (f === "phone" && digits(v).length >= 8 && digits(stored).endsWith(digits(v).slice(-8)));
+    const inDb =
+      stored === v ||
+      (f === "openingHours" && stored === v.trim()) ||
+      (f === "phone" && digits(v).length >= 8 && digits(stored).endsWith(digits(v).slice(-8)));
     if (!inDb) {
       results[f] = "ikke_lagret";
       all = false;
@@ -768,6 +1442,11 @@ export async function verifyProfileUpdate(r: ChangeRequestRow, deps: ExecDeps): 
       all = false;
     }
   }
+  if (productOps.length > 0) {
+    const p = verifyProducts(r.target_id, productOps, snapshot.products?.new, s);
+    Object.assign(results, p.results);
+    all = all && p.ok;
+  }
   addStep(r.id, "verify", all, { surfaces: s.statuses, fields: results }, now);
   if (all) {
     setStatus(r.id, "verified", null, { verified_at: now.toISOString() }, now, "executed");
@@ -775,6 +1454,116 @@ export async function verifyProfileUpdate(r: ChangeRequestRow, deps: ExecDeps): 
   }
   if (windowOver) setStatus(r.id, "verify_failed", `ikke synlig etter ${VERIFY_WINDOW_HOURS} t: ${JSON.stringify(results)}`.slice(0, 500), {}, now, "executed");
   return false;
+}
+
+/** Every JSON-LD streetAddress on a page. */
+export function jsonLdStreetAddresses(html: string): string[] {
+  const out: string[] = [];
+  const walk = (v: unknown): void => {
+    if (Array.isArray(v)) return v.forEach(walk);
+    if (!v || typeof v !== "object") return;
+    for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+      if (k === "streetAddress" && typeof x === "string") out.push(x);
+      else walk(x);
+    }
+  };
+  const re = /<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(html)) !== null) {
+    try {
+      walk(JSON.parse(m[1]));
+    } catch {
+      /* not JSON: ignored */
+    }
+  }
+  return out;
+}
+
+/**
+ * Opplevagent address: all four columns and the map point are stored as
+ * planned, and the public page shows the new street — in its JSON-LD
+ * PostalAddress.streetAddress and in the page text.
+ */
+function verifyAddressUnit(providerId: string, value: string, planned: unknown, page: string): { ok: boolean; result: string } {
+  const a = parseAddressUnit(value);
+  if (!a.ok) return { ok: false, result: `ugyldig_adresse:${a.reason}` };
+  const row = expAddressColumns(providerId) as { adresse: string | null; postnummer: string | null; poststed: string | null; lat: number | null; lon: number | null } | null;
+  const p = (planned ?? {}) as { lat?: number; lon?: number };
+  const stored =
+    !!row &&
+    row.adresse === a.street &&
+    row.postnummer === a.postnummer &&
+    row.poststed === a.poststed &&
+    typeof p.lat === "number" &&
+    typeof p.lon === "number" &&
+    row.lat === p.lat &&
+    row.lon === p.lon;
+  if (!stored) return { ok: false, result: "ikke_lagret" };
+  const inLd = jsonLdStreetAddresses(page).some((x) => normText(x) === normText(a.street));
+  const onPage = valueShows("address", a.street, page);
+  if (inLd && onPage) return { ok: true, result: "vises_offentlig (side og JSON-LD streetAddress)" };
+  return { ok: false, result: inLd ? "ikke_synlig_ennaa (siden)" : "ikke_synlig_ennaa (JSON-LD streetAddress)" };
+}
+
+/**
+ * Products: the stored list is exactly the planned one (so no other product
+ * changed), the public card lists the new name and not the old, and the
+ * profile page shows a new name and no longer shows a removed or old one.
+ * When the old name is also part of the profile's remaining text (another
+ * product's name, the about text), the page cannot tell, and the card alone
+ * decides — the result says so.
+ */
+function verifyProducts(agentId: string, ops: ProductOp[], expected: unknown, s: Surfaces): { ok: boolean; results: Record<string, string> } {
+  const results: Record<string, string> = {};
+  const state = loadProductState(agentId);
+  const stored = Array.isArray(expected) && sameJson(state.list, expected);
+  const cardNames = new Set<string>(
+    (Array.isArray(s.card?.products) ? s.card.products : []).map((p: unknown) => normalizeName(productNameOf(p) ?? "")),
+  );
+  const k = getDb()
+    .prepare("SELECT a.description, k.about, k.specialties, k.seasonality FROM agents a LEFT JOIN agent_knowledge k ON k.agent_id = a.id WHERE a.id = ?")
+    .get(agentId) as { description: string | null; about: string | null; specialties: string | null; seasonality: string | null } | undefined;
+  const otherText = normText(
+    [k?.description, k?.about, k?.specialties, k?.seasonality, ...(state.list ?? []).map((p) => productNameOf(p) ?? "")].filter(Boolean).join(" \n "),
+  );
+  const page = s.page ?? "";
+  const goneFromPage = (name: string): string | null => {
+    if (otherText.includes(normText(name))) return "kortet"; // the page cannot tell
+    return valueShows("products", name, page) ? null : "siden";
+  };
+  // A name a later add brings back (remove «x» + add «x» with a new category)
+  // stays on the card and the page: the stored list alone decides for it.
+  const readded = new Set(ops.filter((o) => o.action === "add").map((o) => normalizeName(o.name)));
+  let ok = true;
+  for (const op of ops) {
+    const key = op.action === "remove" ? `vare «${op.name}» fjernes` : op.action === "add" ? `vare «${op.name}» legges til` : `vare «${op.name}» → «${op.newName}»`;
+    if (!stored) {
+      results[key] = "ikke_lagret";
+      ok = false;
+      continue;
+    }
+    if (op.action === "add") {
+      const done = cardNames.has(normalizeName(op.name)) && valueShows("products", op.name, page);
+      results[key] = done ? "ny_vare_vises_offentlig" : "ikke_synlig_ennaa";
+      ok = ok && done;
+      continue;
+    }
+    const oldReadded = readded.has(normalizeName(op.name));
+    const oldOnCard = !oldReadded && cardNames.has(normalizeName(op.name));
+    const gone = oldReadded ? "kortet" : goneFromPage(op.name);
+    if (op.action === "remove") {
+      const done = !oldOnCard && gone !== null;
+      results[key] = done ? (oldReadded ? "erstattet_av_ny_vare" : gone === "kortet" ? "fjernet (kortet; navnet står ellers i profilen)" : "fjernet_fra_siden") : "vises_fortsatt";
+      ok = ok && done;
+      continue;
+    }
+    const newOnCard = cardNames.has(normalizeName(op.newName!));
+    const newOnPage = valueShows("products", op.newName!, page);
+    const done = newOnCard && newOnPage && !oldOnCard && gone !== null;
+    results[key] = done ? "nytt_navn_vises_offentlig" : !newOnCard || !newOnPage ? "ikke_synlig_ennaa" : "gammelt_navn_vises_fortsatt";
+    ok = ok && done;
+  }
+  return { ok, results };
 }
 
 /** Every blocklist row a removal of this target could add — ours AND the Opplevagent visibility route's own (org_nr, e-post, nettside). */

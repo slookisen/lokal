@@ -123,6 +123,84 @@ export function htmlToPlainText(html: string): string {
   return s.replace(/<[^<>]*>/g, " ").replace(/\s+/g, " ").trim();
 }
 
+// ─── The sender's own text in a reply ────────────────────────────────
+
+// The patterns below run on untrusted text: every repeat is bounded, so a
+// hostile body cannot make them backtrack over the whole text.
+const QUOTED_LINE_RE = /^[ \t]*>/;
+// «-----Original Message-----», Samsung's «-------- Opprinnelig melding --------».
+const ORIGINAL_MESSAGE_RE = /-{2,10}[ \t]{0,4}(?:Original Message|Opprinnelig melding|Forwarded message|Videresendt melding)[ \t]{0,4}-{2}/i;
+// Outlook's header block above the mail it answers, which it quotes without
+// «>»: «Fra: … Sendt: …» / «From: … Sent: …» (Samsung: «Dato:»), on two lines
+// or on one (htmlToPlainText), from the «Fra:» nearest before «Sendt:».
+// Case-sensitive: «Videresent fra:» is no match.
+const REPLY_HEADER_BLOCK_RE = /(?:^|[ \t])\*{0,2}(?:Fra|From):\*{0,2}[ \t](?:(?!(?:Fra|From):)[^\n]){0,300}?\s{1,8}\*{0,2}(?:Sendt|Sent|Dato|Date):/;
+// «… kl. 10:15 skrev Navn <adresse>:» (Gmail, Apple Mail), «Den 20.11.2026
+// 10:15, skrev Navn:» (Thunderbird): a time or year right before «skrev», then
+// a name and/or an address, then the colon.
+const SKREV_ATTRIBUTION_RE =
+  /\d[\d.:,]{0,12}(?:[ \t]{1,2}[A-Z]{2,5},?)?[ \t]{1,2}skrev[ \t]{1,2}[^\n:!?<@]{0,80}?(?:<[^<>\n]{3,100}>|&lt;[^\n]{3,100}?&gt;|[^\s<>@]{1,64}@[^\s<>:]{1,100})?[ \t]{0,2}:/g;
+// «On Thu, Nov 20, 2026 at 10:15 AM Name <address> wrote:», from the «On»
+// nearest before «wrote:».
+const WROTE_ATTRIBUTION_RE = /\bOn\s(?:(?!\bOn\s)[^\n]){0,40}?\d(?:(?!\bOn\s)[^\n]){0,200}?\bwrote:/g;
+const LINE_END_RE = /[ \t]*$/y;
+
+/**
+ * Where an attribution starts on the line (Infinity: nowhere). It must name an
+ * address or end its line; «12.11 skrev jeg: fjern oss» is the sender's own
+ * sentence, not an attribution.
+ */
+function attributionStart(line: string): number {
+  let start = Infinity;
+  for (const re of [SKREV_ATTRIBUTION_RE, WROTE_ATTRIBUTION_RE]) {
+    for (const m of line.matchAll(re)) {
+      const index = m.index ?? 0;
+      LINE_END_RE.lastIndex = index + m[0].length;
+      if (m[0].includes("@") || LINE_END_RE.test(line)) {
+        start = Math.min(start, index);
+        break;
+      }
+    }
+  }
+  return start;
+}
+
+/**
+ * The part of a plain-text reply the sender wrote: «>»-quoted lines are left
+ * out, and the text stops at the first reply header that introduces a mail
+ * quoted WITHOUT «>» — «-----Original Message-----», Outlook's «Fra: … Sendt:
+ * …» block, or an attribution («… skrev Navn <adresse>:», «On … wrote:»). An
+ * attribution followed by «>» lines does not stop the text (the quoted lines
+ * are dropped one by one), so a reply written below the quote is kept.
+ * Works on text flattened to one line too (htmlToPlainText); there an
+ * attribution is only recognised when it names an address. The date in front
+ * of «skrev» may be left in the result.
+ */
+export function replyOwnText(bodyText: string | null | undefined): string {
+  if (typeof bodyText !== "string" || !bodyText) return "";
+  const lines = (bodyText.length > HTML_SCAN_MAX ? bodyText.slice(0, HTML_SCAN_MAX) : bodyText).split(/\r\n?|\n/);
+  const own: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (QUOTED_LINE_RE.test(line)) continue;
+    // Where on this line a header or an attribution starts (Infinity: nowhere).
+    const at = (m: RegExpExecArray | null): number => (m && m.index < line.length ? m.index : Infinity);
+    const header = Math.min(at(ORIGINAL_MESSAGE_RE.exec(line)), at(REPLY_HEADER_BLOCK_RE.exec(`${line}\n${lines[i + 1] ?? ""}`)));
+    const attribution = attributionStart(line);
+    const stop = Math.min(header, attribution);
+    if (stop === Infinity) {
+      own.push(line);
+      continue;
+    }
+    own.push(line.slice(0, stop));
+    // An attribution above «>» lines: go on, they are dropped line by line.
+    let next = i + 1;
+    while (next < lines.length && lines[next].trim() === "") next++;
+    if (header < attribution || next >= lines.length || !QUOTED_LINE_RE.test(lines[next])) break;
+  }
+  return own.join("\n").trim();
+}
+
 const FORWARD_SUBJECT_RE = /^\s*\[Innkommende\]/i;
 
 // The forward's own header block, exactly as inbound-email-webhook writes it

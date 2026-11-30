@@ -24,7 +24,10 @@ name: Fleet auto-approve
 # lokal#1401 was APPROVED 2026-11-05T02:52Z, the gate gave up at 03:03Z and
 # never looked again until the PR had gone stale against main. On a sweep run,
 # `resolve-pr` lists open, non-draft fleet PRs that carry a trusted
-# REVIEW-VERDICT: APPROVED comment and no github-actions[bot] approval on their
+# REVIEW-VERDICT: APPROVED comment (or, without one, a supervisor-inbox review
+# doc on A2A main whose Reviewed-head matches their head — verdict lookup
+# fallback, dev-request 2026-11-22-fleet-gate-leser-verdikt-uten-kommentar)
+# and no github-actions[bot] approval on their
 # current head SHA (max 10, oldest first), and `evaluate` runs as a matrix over
 # them with every existing gate unchanged. Sweep runs use a shorter poll budget,
 # skip silently when GitHub has not computed mergeability yet, and never re-post
@@ -70,6 +73,8 @@ jobs:
       - name: Resolve PR number(s) for this event
         id: resolve
         uses: actions/github-script@v7
+        env:
+          A2A_READ_PAT: ${{ secrets.A2A_READ_PAT }}
         with:
           script: |
             let prNumber = null;
@@ -105,6 +110,66 @@ jobs:
             const verdictRe = /^REVIEW-VERDICT:\s*APPROVED\s*—\s*(\S+)/m;
             const SWEEP_MAX_PRS = 10;
 
+            // Verdict lookup fallback (dev-request 2026-11-22-fleet-gate-leser-verdikt-
+            // uten-kommentar): a fleet PR with no REVIEW-VERDICT comment is still a
+            // candidate when slookisen/A2A main has supervisor-inbox/<date>-orchestrator-
+            // pr-<N>-review[-r<k>].md (newest lokal verdict for that PR) whose
+            // Reviewed-head matches the PR's current head. The
+            // evaluate job re-checks all of this and runs every gate. The helpers are
+            // copies of the ones in the evaluate job — keep identical (asserted by
+            // scripts/test-fleet-auto-approve-verdict-lookup.js).
+            function lookupVerdictCandidates(names, prNum) {
+              if (!Array.isArray(names) || !Number.isInteger(prNum) || prNum <= 0) return [];
+              const re = new RegExp(`^(\\d{4}-\\d{2}-\\d{2})-orchestrator-pr-${prNum}-review(?:-r(\\d+))?\\.md$`);
+              const hits = [];
+              for (const n of names) {
+                const m = typeof n === 'string' ? n.match(re) : null;
+                if (m) hits.push({ name: n, date: m[1], round: m[2] ? parseInt(m[2], 10) : 0 });
+              }
+              hits.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.round - a.round));
+              return hits.map((h) => h.name);
+            }
+            function isLokalVerdictDocFor(docText, prNum) {
+              const first = String(docText || '').replace(/^\uFEFF/, '').split(/\r?\n/)[0];
+              return /\bVERDICT:/i.test(first)
+                && new RegExp(`PR[- ]?#?${prNum}\\b`, 'i').test(first)
+                && first.includes('(slookisen/lokal)');
+            }
+            function reviewedHeadMatch(docText, headSha) {
+              const m = String(docText || '').match(/^Reviewed-head:(.*)$/mi);
+              if (!m) return { ok: false, reviewed: null, reason: 'the review doc has no Reviewed-head line' };
+              const reviewed = m[1].trim().toLowerCase();
+              if (!/^[0-9a-f]{7,40}$/.test(reviewed)) {
+                return { ok: false, reviewed, reason: `Reviewed-head "${m[1].trim()}" is not a 7-40 character hex SHA` };
+              }
+              const head = String(headSha || '').toLowerCase();
+              if (!/^[0-9a-f]{40}$/.test(head)) return { ok: false, reviewed, reason: 'the PR head SHA is unknown' };
+              if (!head.startsWith(reviewed)) {
+                return { ok: false, reviewed, reason: `the verdict applies to a different head (Reviewed-head ${reviewed}, PR head ${head})` };
+              }
+              return { ok: true, reviewed, reason: '' };
+            }
+            const a2aContents = async (relPath, accept) => {
+              const resp = await fetch(`https://api.github.com/repos/slookisen/A2A/contents/${relPath}?ref=main`, {
+                headers: { Authorization: `token ${process.env.A2A_READ_PAT}`, Accept: accept },
+              });
+              if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+              return resp;
+            };
+            let inboxNames = null;
+            const listInboxOnce = async () => {
+              if (inboxNames !== null) return inboxNames;
+              inboxNames = [];
+              if (!process.env.A2A_READ_PAT) return inboxNames;
+              try {
+                const listing = await (await a2aContents('supervisor-inbox', 'application/vnd.github+json')).json();
+                if (Array.isArray(listing)) inboxNames = listing.map((e) => e && e.name).filter((n) => typeof n === 'string');
+              } catch (e) {
+                core.warning(`verdict lookup: could not list slookisen/A2A supervisor-inbox: ${e.message}`);
+              }
+              return inboxNames;
+            };
+
             const open = await github.paginate(github.rest.pulls.list, {
               owner, repo, state: 'open', sort: 'created', direction: 'asc', per_page: 100,
             });
@@ -120,7 +185,29 @@ jobs:
               const hasVerdict = comments.some(
                 c => c.user && FLEET_IDENTITIES.includes(c.user.login) && verdictRe.test(c.body || '')
               );
-              if (!hasVerdict) continue;
+              if (!hasVerdict) {
+                // Newest lokal doc for this PR wins; docs for an A2A PR with the same
+                // number are skipped. A fetch error stops the lookup (no fallback to
+                // an older doc).
+                let file = null;
+                let docText = '';
+                try {
+                  for (const cand of lookupVerdictCandidates(await listInboxOnce(), p.number)) {
+                    const text = await (await a2aContents(`supervisor-inbox/${cand}`, 'application/vnd.github.raw+json')).text();
+                    if (isLokalVerdictDocFor(text, p.number)) { file = cand; docText = text; break; }
+                  }
+                } catch (e) {
+                  core.warning(`#${p.number}: verdict lookup could not fetch a review doc: ${e.message}`);
+                  continue;
+                }
+                if (!file) continue;
+                const head = reviewedHeadMatch(docText, p.head.sha);
+                if (!head.ok) {
+                  core.info(`#${p.number}: no verdict comment; supervisor-inbox/${file} not usable — ${head.reason}`);
+                  continue;
+                }
+                core.info(`#${p.number}: no verdict comment, but supervisor-inbox/${file} matches head ${p.head.sha}`);
+              }
               const reviews = await github.paginate(github.rest.pulls.listReviews, {
                 owner, repo, pull_number: p.number, per_page: 100,
               });
@@ -143,6 +230,10 @@ jobs:
     # excludes it from this gate's own "checks still running" test.
     name: evaluate (${{ matrix.pr_number }})
     runs-on: ubuntu-latest
+    # Must exceed the event-run check-poll budget (EVENT_POLL_BUDGET_MIN = 30 in
+    # step 5) plus API calls and the short merge poll, but stop a hung run long
+    # before the 6 h default.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       max-parallel: 3
@@ -152,7 +243,9 @@ jobs:
       group: fleet-auto-approve-pr-${{ matrix.pr_number }}
       # Event runs keep cancel-in-progress (a newer push/comment supersedes an
       # older evaluation). A sweep run must not cancel an event run that is
-      # mid-way through its full poll budget, so sweep runs queue instead.
+      # mid-way through its full poll budget, so sweep runs queue instead (behind
+      # an event run of up to ~30 min; GitHub keeps at most one pending run per
+      # group, so a newer queued sweep replaces an older queued one).
       cancel-in-progress: ${{ github.event_name != 'schedule' && github.event_name != 'workflow_dispatch' }}
     permissions:
       pull-requests: write
@@ -341,6 +434,29 @@ jobs:
             if ((pr.labels || []).some(l => needsDanielRe.test(typeof l === 'string' ? l : (l && l.name) || ''))) {
               await note('PR carries a needs_daniel label. Needs Daniel, no auto-approve.');
               core.info('needs_daniel label — no-op');
+              return;
+            }
+
+            // 1.6. MERGE: DANIEL is a HARD STOP too (dev-request
+            //      2026-11-22-fleet-gate-respekterer-daniels-merge). Signals: label
+            //      exactly "daniels-merge", or PR body line 1 starting with
+            //      "**MERGE: DANIEL**". "**MERGE: GATEN**" does not stop.
+            const DANIELS_MERGE_LABEL = 'daniels-merge';
+            const DANIELS_MERGE_FIRST_LINE_RE = /^\*\*MERGE: DANIEL\*\*/;
+            function isMarkedDanielsMerge(p) {
+              if (!p) return false;
+              const labels = Array.isArray(p.labels) ? p.labels : [];
+              const hasLabel = labels.some((l) => {
+                const name = typeof l === 'string' ? l : (l && l.name) || '';
+                return String(name).trim().toLowerCase() === DANIELS_MERGE_LABEL;
+              });
+              if (hasLabel) return true;
+              const firstLine = String(p.body || '').split(/\r?\n/)[0].replace(/^\s+/, '');
+              return DANIELS_MERGE_FIRST_LINE_RE.test(firstLine);
+            }
+            if (isMarkedDanielsMerge(pr)) {
+              await note('PR er merket MERGE: DANIEL. Venter på Daniel.');
+              core.info('MERGE: DANIEL (label daniels-merge or body line 1) — no-op');
               return;
             }
 
@@ -808,11 +924,115 @@ jobs:
             const verdictComment = [...comments].reverse().find(
               c => c.user && FLEET_IDENTITIES.includes(c.user.login) && verdictRe.test(c.body || '')
             );
-            if (!verdictComment) {
-              core.info('no REVIEW-VERDICT: APPROVED comment from the trusted fleet account yet — waiting');
-              return;
+            // 4a. Verdict lookup fallback (dev-request 2026-11-22-fleet-gate-leser-
+            //     verdikt-uten-kommentar). Used ONLY when no trusted verdict comment
+            //     exists: the gate itself looks in slookisen/A2A main for
+            //     supervisor-inbox/<YYYY-MM-DD>-orchestrator-pr-<N>-review[-r<k>].md
+            //     (exact PR number; newest date, then round, wins; first line must be
+            //     a slookisen/lokal verdict). The doc counts only if its
+            //     Reviewed-head matches this PR's current head (checked after the
+            //     fetch below), and it then goes through exactly the same doc checks
+            //     as a comment-referenced doc. Every later gate is unchanged.
+            //     Helpers are identical copies of the resolve-pr sweep's (asserted by
+            //     scripts/test-fleet-auto-approve-verdict-lookup.js).
+            function lookupVerdictCandidates(names, prNum) {
+              if (!Array.isArray(names) || !Number.isInteger(prNum) || prNum <= 0) return [];
+              const re = new RegExp(`^(\\d{4}-\\d{2}-\\d{2})-orchestrator-pr-${prNum}-review(?:-r(\\d+))?\\.md$`);
+              const hits = [];
+              for (const n of names) {
+                const m = typeof n === 'string' ? n.match(re) : null;
+                if (m) hits.push({ name: n, date: m[1], round: m[2] ? parseInt(m[2], 10) : 0 });
+              }
+              hits.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.round - a.round));
+              return hits.map((h) => h.name);
             }
-            const rawRef = verdictComment.body.match(verdictRe)[1];
+            function isLokalVerdictDocFor(docText, prNum) {
+              const first = String(docText || '').replace(/^\uFEFF/, '').split(/\r?\n/)[0];
+              return /\bVERDICT:/i.test(first)
+                && new RegExp(`PR[- ]?#?${prNum}\\b`, 'i').test(first)
+                && first.includes('(slookisen/lokal)');
+            }
+            function reviewedHeadMatch(docText, headSha) {
+              const m = String(docText || '').match(/^Reviewed-head:(.*)$/mi);
+              if (!m) return { ok: false, reviewed: null, reason: 'the review doc has no Reviewed-head line' };
+              const reviewed = m[1].trim().toLowerCase();
+              if (!/^[0-9a-f]{7,40}$/.test(reviewed)) {
+                return { ok: false, reviewed, reason: `Reviewed-head "${m[1].trim()}" is not a 7-40 character hex SHA` };
+              }
+              const head = String(headSha || '').toLowerCase();
+              if (!/^[0-9a-f]{40}$/.test(head)) return { ok: false, reviewed, reason: 'the PR head SHA is unknown' };
+              if (!head.startsWith(reviewed)) {
+                return { ok: false, reviewed, reason: `the verdict applies to a different head (Reviewed-head ${reviewed}, PR head ${head})` };
+              }
+              return { ok: true, reviewed, reason: '' };
+            }
+            let rawRef;
+            let verdictSource = 'comment';
+            if (verdictComment) {
+              rawRef = verdictComment.body.match(verdictRe)[1];
+            } else {
+              if (!process.env.A2A_READ_PAT) {
+                core.info('no REVIEW-VERDICT: APPROVED comment from the trusted fleet account yet (verdict lookup needs A2A_READ_PAT) — waiting');
+                return;
+              }
+              let inboxNames = [];
+              try {
+                const listing = await withRetry5xx(async () => {
+                  const resp = await fetch('https://api.github.com/repos/slookisen/A2A/contents/supervisor-inbox?ref=main', {
+                    headers: {
+                      Authorization: `token ${process.env.A2A_READ_PAT}`,
+                      Accept: 'application/vnd.github+json',
+                    },
+                  });
+                  if (!resp.ok) {
+                    const err = new Error(`HTTP ${resp.status}`);
+                    err.status = resp.status;
+                    throw err;
+                  }
+                  return resp.json();
+                }, { label: 'A2A supervisor-inbox listing', log: (m) => core.warning(m) });
+                if (Array.isArray(listing)) inboxNames = listing.map((e) => e && e.name).filter((n) => typeof n === 'string');
+              } catch (e) {
+                core.warning(`verdict lookup: could not list slookisen/A2A supervisor-inbox: ${e.message} — waiting`);
+                return;
+              }
+              // Walk candidates newest first (date, then -r<round>). Docs whose first
+              // line is not a lokal verdict for this PR (e.g. an A2A PR with the same
+              // number) are skipped; the first lokal doc wins even if it is not
+              // APPROVED — never fall back to an older one. A fetch error waits.
+              let lookupFile = null;
+              for (const cand of lookupVerdictCandidates(inboxNames, prNumber)) {
+                let candText;
+                try {
+                  candText = await withRetry5xx(async () => {
+                    const resp = await fetch(`https://api.github.com/repos/slookisen/A2A/contents/supervisor-inbox/${cand}?ref=main`, {
+                      headers: {
+                        Authorization: `token ${process.env.A2A_READ_PAT}`,
+                        Accept: 'application/vnd.github.raw+json',
+                      },
+                    });
+                    if (!resp.ok) {
+                      const err = new Error(`HTTP ${resp.status}`);
+                      err.status = resp.status;
+                      throw err;
+                    }
+                    return resp.text();
+                  }, { label: `A2A supervisor-inbox/${cand}`, log: (m) => core.warning(m) });
+                } catch (e) {
+                  core.warning(`verdict lookup: could not fetch supervisor-inbox/${cand}: ${e.message} — waiting`);
+                  return;
+                }
+                if (isLokalVerdictDocFor(candText, prNumber)) { lookupFile = cand; break; }
+                core.info(`verdict lookup: supervisor-inbox/${cand} is not a lokal verdict for PR #${prNumber} — skipped`);
+              }
+              if (!lookupFile) {
+                core.info('no REVIEW-VERDICT: APPROVED comment from the trusted fleet account and no review doc found by lookup yet — waiting');
+                return;
+              }
+              rawRef = `supervisor-inbox/${lookupFile}`;
+              verdictSource = 'lookup';
+              core.info(`no verdict comment; verdict lookup found ${rawRef}`);
+            }
             // Only a bare "supervisor-inbox/<safe-filename>.md" path is accepted — reject
             // anything that looks like a URL, an absolute path, or a path-traversal attempt.
             const pathRe = /^supervisor-inbox\/[A-Za-z0-9_.-]+\.md$/;
@@ -844,6 +1064,18 @@ jobs:
               await note(`could not fetch review doc "${rawRef}": ${e.message}. No auto-approve.`);
               core.info('review doc fetch failed — no-op');
               return;
+            }
+
+            // 4b. A lookup-found doc is usable only for the head it reviewed.
+            if (verdictSource === 'lookup') {
+              const head = isLokalVerdictDocFor(docText, prNumber)
+                ? reviewedHeadMatch(docText, pr.head.sha)
+                : { ok: false, reason: 'its first line is not a slookisen/lokal verdict for this PR' };
+              if (!head.ok) {
+                await note(`no REVIEW-VERDICT comment; review doc "${rawRef}" found by lookup is not usable: ${head.reason}. Waiting for a review of the current head.`);
+                core.info(`verdict lookup doc not usable (${head.reason}) — waiting`);
+                return;
+              }
             }
 
             // needs_daniel, third and last place the fleet records it (Slice B,
@@ -907,13 +1139,24 @@ jobs:
             //    historical runs, confirmed empirically), so returning immediately while
             //    checks are still running leaves the PR stuck with nothing to re-evaluate
             //    it (dev-requests/2026-07-20-fleet-auto-approve-gate-race-checks-pending.md;
-            //    PRs #304, #306, #345 all got stuck this way). Wait here up to ~10 minutes
-            //    (15s intervals) and finish the approve+merge in this same run if checks
-            //    land green within that budget.
+            //    PRs #304, #306, #345 all got stuck this way). Wait here up to
+            //    EVENT_POLL_BUDGET_MIN minutes (15s intervals) and finish the
+            //    approve+merge in this same run if checks land green within that budget.
+            //
+            //    The event budget must outlast the slowest required check: fly-deploy.yml's
+            //    "Test-suite determinism gate (3x same SHA)" takes ~18-23 min, so a ~10-min
+            //    budget gave up before it finished on every fleet PR and left each one
+            //    waiting for the 30-min sweep (dev-request 2026-11-18-fleet-gate-
+            //    pollbudsjett-under-determinismeport; lokal#1613). The evaluate job's
+            //    `timeout-minutes` must stay above this budget — asserted by
+            //    scripts/test-fleet-auto-approve-scheduled-reeval.js.
             const POLL_INTERVAL_MS = 15000;
+            const EVENT_POLL_BUDGET_MIN = 30;
             // Sweep runs fire every 30 min, so they get a short budget (~1 min) instead of
-            // stacking 10-minute jobs; event runs keep the full ~10 minutes.
-            const MAX_POLLS = isSweep ? 4 : 40; // 40 sleeps of 15s = ~10 minutes total (41st fetch is a no-sleep final check)
+            // stacking long jobs; event runs get the full EVENT_POLL_BUDGET_MIN.
+            const SWEEP_MAX_POLLS = 4;
+            const EVENT_MAX_POLLS = Math.ceil((EVENT_POLL_BUDGET_MIN * 60 * 1000) / POLL_INTERVAL_MS); // 120 sleeps of 15s = ~30 min (final fetch is a no-sleep check)
+            const MAX_POLLS = isSweep ? SWEEP_MAX_POLLS : EVENT_MAX_POLLS;
             // Self-check race: this very workflow's own check runs (the `resolve-pr`
             // and `evaluate` jobs of fleet-auto-approve.yml, whose check-run `name`
             // defaults to the job's display name since neither sets a custom `name:`)
@@ -974,7 +1217,7 @@ jobs:
                 core.info('sweep: checks still running after the short poll budget — next sweep will re-evaluate');
                 return;
               }
-              await note('checks still running after the ~10-minute poll budget. No auto-approve yet — a future comment or push will re-evaluate.');
+              await note(`checks still running after the ~${EVENT_POLL_BUDGET_MIN}-minute poll budget. No auto-approve yet — a future comment or push will re-evaluate.`);
               core.info('checks still incomplete after full poll budget — giving up for this run; a future comment/push will re-evaluate');
               return;
             }
@@ -988,7 +1231,7 @@ jobs:
             await github.rest.pulls.createReview({
               owner, repo, pull_number: prNumber,
               event: 'APPROVE',
-              body: `Auto-approved: independent fleet code-reviewer verdict confirmed at slookisen/A2A:${rawRef}, all status checks green, no protected-path or size-cap violation. Branch-protection required-approval satisfied by a distinct identity (github-actions[bot] != ${pr.user.login}).`,
+              body: `Auto-approved: independent fleet code-reviewer verdict confirmed at slookisen/A2A:${rawRef} (verdict source: ${verdictSource === 'lookup' ? `A2A lookup (${rawRef})` : 'comment'}), all status checks green, no protected-path or size-cap violation. Branch-protection required-approval satisfied by a distinct identity (github-actions[bot] != ${pr.user.login}).`,
             });
 
             // Merge + trigger deploy.
@@ -1048,11 +1291,10 @@ jobs:
                     // push/check_suite run when performed under this job's
                     // GITHUB_TOKEN (that's the whole reason this dispatch step
                     // exists). If auto-merge lands after this poll window, this
-                    // PR's deploy will NOT self-trigger — only the periodic
-                    // platform-verifier's /health.git_sha staleness probe (or a
-                    // human) will catch it. Say so plainly; do not claim a
-                    // self-healing path that doesn't exist.
-                    await note('approved; auto-merge enabled but not confirmed merged within ~12s. If/when it lands, fly-deploy.yml will NOT auto-dispatch for this PR (no push/check_suite event fires for a GITHUB_TOKEN-authored merge) — platform-verifier\'s periodic /health.git_sha probe should catch the staleness within its normal cycle, but for a faster fix trigger fly-deploy.yml manually from the Actions tab once /health confirms this merged.');
+                    // PR's deploy will NOT self-trigger from here — the
+                    // scheduled deploy-drift-sweep.yml (main vs /health.git_sha)
+                    // dispatches it after its grace period.
+                    await note('approved; auto-merge enabled but not confirmed merged within ~12s. If/when it lands, fly-deploy.yml will NOT auto-dispatch for this PR (no push/check_suite event fires for a GITHUB_TOKEN-authored merge) — deploy-drift-sweep.yml (triggered when PR CI or this gate completes; waits up to ~18 min, plus a 5-min cron backstop) dispatches it once main has been ahead of prod\'s /health.git_sha for >10 min.');
                   }
                 } catch (autoMergeErr) {
                   await note(`approved, but could not merge or enable auto-merge (${autoMergeErr.message}) — merge manually.`);

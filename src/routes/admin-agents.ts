@@ -36,6 +36,9 @@ import {
   normalizeEnrichmentVertical,
 } from "../services/enrichment-write-pause";
 import { slugify } from "../utils/slug";
+import {
+  computeDanielReview, countKnowledgeProducts, hasDescriptionOf, hasOrgNr, phoneOf, salesPlaceOf,
+} from "../services/selvreg-daniel-review";
 import { catalogHiddenIdExclusionSql } from "../services/agent-visibility";
 // POST /:id/slug-alias below (dev-request 2026-09-03-rfb-korrigering-navn-
 // sted-kategorier, Mål 1): reuses the SAME insertAgentSlugAlias helper that
@@ -67,6 +70,7 @@ import { validatePhoneForWrite } from "../services/contact-normalizer";
 // W40 write guards (Kvestad Sideri): a Brreg street address corrects a stored
 // road-designation-only address in applyAgentBrregContact below.
 import { canCorrectRoadOnlyAddress } from "../services/street-address-parse";
+import { ADMIN_CORRECTED, adminCorrectedAddressBlocks } from "../services/admin-corrected-address";
 // Reused, unchanged, from the admin-knowledge factual-field write gate (see
 // POST /brreg-description-fallback below): canCorrectFactualField's
 // curated-lock refusal is the SAME hard rule every other admin write path
@@ -124,6 +128,7 @@ import {
 import { readDebioVerified } from "../services/debio-approval";
 // The claim admin queue (decision 11=A) — see GET /claim-review-queue below.
 import { knowledgeService, findRegisterSiblingMatch } from "../services/knowledge-service";
+import { findRegisterDomainEmailMatch, RFB_PLACEHOLDER_CONTACT_EMAIL } from "../services/rfb-domain-siblings";
 // D3b (POST /register duplicate fill): the shared "is customer / owner-locked"
 // rule (agents.claimed_at set OR a verified agent_claims row) — one definition.
 import { customerRuleSql } from "../services/customer-rule";
@@ -410,9 +415,15 @@ router.get("/", (req: Request, res: Response) => {
 //   1. org_nr tag match  → { success: false, duplicate: true, existing_id }
 //      (skipped when org_nr is absent — nothing to match on)
 //   2. name+city match   → { success: false, duplicate: true, existing_id }
-//   3. Insert new agent with trust_score 0.3 (lower than owner-claimed 0.5)
-//   (D3: a third sibling check behind REGISTER_SIBLING_DEDUP_ENABLED; D3b:
-//   with REGISTER_DUPLICATE_FILL_ENABLED, rfb, any duplicate hit also fills
+//   3. (D3) sibling check behind REGISTER_SIBLING_DEDUP_ENABLED, rfb only:
+//      org.nr / phone / street address → { ..., match }
+//   4. (rfb only, always on) website domain / org.nr column / e-mail of an
+//      ACTIVE RFB profile (findRegisterDomainEmailMatch, rfb-domain-
+//      siblings.ts; dubletter point 5) → { ..., match: "org_nr" |
+//      "website_domain" | "email" }. Hosted platforms / aggregators /
+//      free-mail domains and the placeholder e-mail never match.
+//   5. Insert new agent with trust_score 0.3 (lower than owner-claimed 0.5)
+//   (D3b: with REGISTER_DUPLICATE_FILL_ENABLED, rfb, any duplicate hit also fills
 //   empty email/website on the existing profile and adds `filled: string[]`
 //   to the response — see fillRegisterDuplicateContact above this route.)
 //
@@ -459,7 +470,7 @@ router.get("/", (req: Request, res: Response) => {
 //     protects a POPULATED value — this path is a pure ADD by construction
 //     (the isPureAdd shortcut), so the curated lock is the only rule left.
 //   - no valid http(s) source_url (body source_url, else body url) → nothing.
-export const REGISTER_PLACEHOLDER_CONTACT_EMAIL = "kontakt@rettfrabonden.com";
+export const REGISTER_PLACEHOLDER_CONTACT_EMAIL = RFB_PLACEHOLDER_CONTACT_EMAIL; // "kontakt@rettfrabonden.com"
 
 export function registerDuplicateFillEnabled(): boolean {
   return process.env.REGISTER_DUPLICATE_FILL_ENABLED === "true";
@@ -821,6 +832,38 @@ router.post("/register", async (req: Request, res: Response) => {
           match: sibling.match,
           message: `Agent matching an existing RFB profile on ${sibling.match} already exists`,
           ...duplicateFillExtra(db, sibling.existingId),
+        });
+        return;
+      }
+    }
+
+    // ── Dedup 4: website domain / org.nr column / e-mail (rfb, always on) ──
+    // dev-request 2026-11-22-rfb-dubletter-samme-nettsted-sammenslaaing-og-
+    // utsending, point 5: "Geiranger Sjokolade AS" was registered next to the
+    // active "Geiranger Sjokolade Fjordnær" on the same website because only
+    // names were compared. Refuse a new RFB profile when an ACTIVE RFB
+    // profile has the same org.nr in agents.org_nr, the same registrable
+    // website domain (agents.url or agent_knowledge.website, via
+    // websiteDomainKey — hosted platforms, aggregators and free-mail never
+    // count) or the same e-mail (agents.contact_email or
+    // agent_knowledge.email; the placeholder never counts). Order org_nr →
+    // website_domain → email, lowest id first. No flag: it only refuses,
+    // reads only, and runs before the Brreg lookup and the INSERT, so a hit
+    // writes nothing (except the D3b fill when that flag is on).
+    if (vertical_id === "rfb") {
+      const hit = findRegisterDomainEmailMatch(db, {
+        url,
+        org_nr: (req.body as { org_nr?: unknown }).org_nr,
+        email: trimmedEmail,
+      });
+      if (hit) {
+        res.json({
+          success: false,
+          duplicate: true,
+          existing_id: hit.existingId,
+          match: hit.match,
+          message: `Agent matching an existing RFB profile on ${hit.match} already exists`,
+          ...duplicateFillExtra(db, hit.existingId),
         });
         return;
       }
@@ -2455,15 +2498,20 @@ router.get("/self-registered-review-queue", (req: Request, res: Response) => {
   const rows = db.prepare(
     `SELECT a.id, a.name, a.contact_email, a.url, a.created_at, a.org_nr, a.city,
             p.registration_precheck, p.registration_precheck_at,
-            CASE WHEN ${customerRuleSql("a")} THEN 1 ELSE 0 END AS owned
+            CASE WHEN ${customerRuleSql("a")} THEN 1 ELSE 0 END AS owned,
+            a.tags, a.description, k.about, k.phone, k.delivery_options, k.products,
+            (SELECT COUNT(*) FROM products pr WHERE pr.agent_id = a.id) AS product_rows
        FROM agents a
        LEFT JOIN agent_registration_precheck p ON p.agent_id = a.id
+       LEFT JOIN agent_knowledge k ON k.agent_id = a.id
       WHERE a.origin = 'self_registered' AND a.is_vetted = 0
       ORDER BY owned DESC, a.created_at ASC, a.id ASC`
   ).all() as Array<{
     id: string; name: string; contact_email: string; url: string; created_at: string | null;
     org_nr: string | null; city: string | null; registration_precheck: string | null; registration_precheck_at: string | null;
     owned: number;
+    tags: string | null; description: string | null; about: string | null; phone: string | null;
+    delivery_options: string | null; products: string | null; product_rows: number;
   }>;
   const nowMs = Date.now();
   const entries = rows.map((r) => {
@@ -2476,11 +2524,51 @@ router.get("/self-registered-review-queue", (req: Request, res: Response) => {
       org_nr: r.org_nr, city: r.city,
       precheck, precheck_at: r.registration_precheck_at, age_days: ageDaysSince(r.created_at, nowMs),
       owner_confirmed: r.owned === 1, owner_label: r.owned === 1 ? "eier bekreftet" : null,
+      ...danielReviewFields(r),
     };
   });
   const ownerConfirmedCount = entries.filter((e) => e.owner_confirmed).length;
-  res.json({ count: entries.length, owner_confirmed_count: ownerConfirmedCount, entries });
+  const danielReviewReadyCount = entries.filter((e) => e.daniel_review?.ready === true).length;
+  res.json({
+    count: entries.length, owner_confirmed_count: ownerConfirmedCount,
+    daniel_review_ready_count: danielReviewReadyCount, entries,
+  });
 });
+
+// F2 (dev-request 2026-11-15-rfb-selvregistrering-uten-nettside): the
+// «godkjenning uten org.nr» fields of one queue entry (services/
+// selvreg-daniel-review.ts). The customer-service routine may only release a
+// profile it finds in Brønnøysund; a profile with no org.nr goes to Daniel
+// instead, and `daniel_review` says whether it is ready for him.
+//
+// email_confirmed: the registration flow has no e-mail confirmation step of
+// its own (the S1 confirmation mail, services/registration-confirmation.ts,
+// has no link to click), so the only signal that the owner controls the
+// address is the shared owner rule already exposed as `owner_confirmed`
+// (customerRuleSql: claimed_at set — stamped when an owner claim is granted —
+// OR a verified agent_claims row, i.e. the owner entered the code mailed to
+// the address, or an admin approved the claim). Same value, own key.
+//
+// product_count: agent_knowledge.products (the JSON list the owner portal
+// and enrichment write; the source of truth) and the products table synced
+// from it (product-catalog-sync.ts) — the larger of the two counts, so a
+// product counted in either place is not missed.
+function danielReviewFields(r: {
+  org_nr: string | null; tags: string | null; owned: number; description: string | null; about: string | null;
+  phone: string | null; delivery_options: string | null; products: string | null; product_rows: number;
+}) {
+  const hasOrg = hasOrgNr(r.org_nr, r.tags);
+  const phone = phoneOf(r.phone);
+  const salesPlace = salesPlaceOf(r.delivery_options);
+  const emailConfirmed = r.owned === 1;
+  const hasDescription = hasDescriptionOf(r.description, r.about);
+  const productCount = Math.max(countKnowledgeProducts(r.products), Number(r.product_rows) || 0);
+  return {
+    has_org_nr: hasOrg, phone, sales_place: salesPlace, email_confirmed: emailConfirmed,
+    has_description: hasDescription, product_count: productCount,
+    daniel_review: computeDanielReview({ hasOrgNr: hasOrg, emailConfirmed, phone, salesPlace, hasDescription, productCount }),
+  };
+}
 
 /** Whole days since an SQLite/ISO timestamp (SQLite's "YYYY-MM-DD HH:MM:SS" is UTC), or null. */
 export function ageDaysSince(createdAt: string | null | undefined, nowMs: number): number | null {
@@ -2549,11 +2637,12 @@ router.post("/self-registered-precheck", async (req: Request, res: Response) => 
 // POST flips is_vetted to 1 for exactly one agent, then — and ONLY then —
 // pings IndexNow for its /produsent/<slug> page, using the EXACT URL
 // convention the old (now-removed) registration-time ping in routes/
-// marketplace.ts used. Body: { agentId }.
+// marketplace.ts used. Body: { agentId, danielApproved? }
+// (F2: danielApproved: true is required when the agent has no org.nr).
 router.post("/self-registered-review-approve", (req: Request, res: Response) => {
   if (!requireAdmin(req, res)) return;
 
-  const body = (req.body ?? {}) as { agentId?: unknown };
+  const body = (req.body ?? {}) as { agentId?: unknown; danielApproved?: unknown };
   const agentId = typeof body.agentId === "string" ? body.agentId.trim() : "";
   if (!agentId) {
     res.status(400).json({ error: "Requires { agentId }" });
@@ -2562,8 +2651,10 @@ router.post("/self-registered-review-approve", (req: Request, res: Response) => 
 
   const db = getDb();
   const agent = db.prepare(
-    `SELECT id, name, origin, is_vetted FROM agents WHERE id = ?`
-  ).get(agentId) as { id: string; name: string; origin: string; is_vetted: number } | undefined;
+    `SELECT id, name, origin, is_vetted, org_nr, tags FROM agents WHERE id = ?`
+  ).get(agentId) as {
+    id: string; name: string; origin: string; is_vetted: number; org_nr: string | null; tags: string | null;
+  } | undefined;
 
   if (!agent) {
     res.status(404).json({ error: "Agent not found" });
@@ -2579,6 +2670,15 @@ router.post("/self-registered-review-approve", (req: Request, res: Response) => 
   }
   if (agent.is_vetted === 1) {
     res.json({ success: true, agentId, isVetted: true, alreadyVetted: true });
+    return;
+  }
+  // F2 (dev-request 2026-11-15-rfb-selvregistrering-uten-nettside): without
+  // an org.nr the routine cannot find the business in Brønnøysund, so only
+  // Daniel releases such a profile — the caller must say so with
+  // `danielApproved: true` (exactly the boolean). Profiles with an org.nr
+  // (agents.org_nr or a valid `org_nr:` tag) are unchanged.
+  if (!hasOrgNr(agent.org_nr, agent.tags) && body.danielApproved !== true) {
+    res.status(409).json({ error: "org_nr_missing_requires_daniel" });
     return;
   }
 
@@ -3091,7 +3191,13 @@ export function applyAgentBrregContact(
   agentId: string,
   values: { address?: string | null; phone?: string | null },
   evidenceUrl: string,
-  opts: { dryRun?: boolean; batchId?: string } = {},
+  opts: {
+    dryRun?: boolean;
+    batchId?: string;
+    /** Out: set to "admin_corrected" when a road-designation upgrade was refused
+     *  because the stored address is an admin content-correction. */
+    report?: { addressSkippedReason?: string };
+  } = {},
 ): string[] {
   const dryRun = !!opts.dryRun;
 
@@ -3134,7 +3240,7 @@ export function applyAgentBrregContact(
   } catch {
     /* malformed curated_fields -> not locked */
   }
-  const roadOnlyCorrectFrom =
+  const roadOnlyEligible =
     !!addressVal && !addressColumnBlank &&
     canCorrectRoadOnlyAddress({
       currAddr: kRow!.address!,
@@ -3143,9 +3249,13 @@ export function applyAgentBrregContact(
       ownName: agentRow.name,
       existingAddressProvenance: existingProv.address,
       isCurated: addressCuratedLocked,
-    })
-      ? kRow!.address!
-      : null;
+    });
+  // dev-request 2026-11-08-rfb-adresse-skriveveier-respekterer-admin-retting:
+  // never upgrade an address a person corrected with content-correction (the
+  // fill of an EMPTY column below is unchanged; provenance is still added).
+  const roadOnlyAdminCorrected = roadOnlyEligible && adminCorrectedAddressBlocks(db, agentId, addressVal);
+  if (roadOnlyAdminCorrected && opts.report) opts.report.addressSkippedReason = ADMIN_CORRECTED;
+  const roadOnlyCorrectFrom = roadOnlyEligible && !roadOnlyAdminCorrected ? kRow!.address! : null;
   const addressWouldFillColumn = !!addressVal && (addressColumnBlank || roadOnlyCorrectFrom !== null);
   const phoneWouldFillColumn = !!phoneVal && phoneColumnBlank;
 
@@ -3320,6 +3430,8 @@ router.post("/brreg-contact-backfill", async (req: Request, res: Response) => {
     let brregHitAny = 0;
     const changed: Array<{ agent_id: string; fields: string[]; address: string | null; phone: string | null; source_url: string }> = [];
     const skippedLocked: string[] = [];
+    // dev-request 2026-11-08-rfb-adresse-skriveveier-respekterer-admin-retting.
+    const addressSkippedAdminCorrected: string[] = [];
     const unresolved: Array<{ agent_id: string; reason: string }> = [];
     const errors: Array<{ agent_id: string; error: string }> = [];
 
@@ -3406,14 +3518,16 @@ router.post("/brreg-contact-backfill", async (req: Request, res: Response) => {
         continue;
       }
 
+      const applyReport: { addressSkippedReason?: string } = {};
       if (dryRun) {
         const wouldTouch = applyAgentBrregContact(
           db,
           agentId,
           { address: gatedAddress, phone: gatedPhone },
           evidenceUrl,
-          { dryRun: true },
+          { dryRun: true, report: applyReport },
         );
+        if (applyReport.addressSkippedReason === ADMIN_CORRECTED) addressSkippedAdminCorrected.push(agentId);
         if (wouldTouch.length === 0) {
           unresolved.push({ agent_id: agentId, reason: "already_up_to_date" });
           continue;
@@ -3432,8 +3546,9 @@ router.post("/brreg-contact-backfill", async (req: Request, res: Response) => {
             agentId,
             { address: gatedAddress, phone: gatedPhone },
             evidenceUrl,
-            { dryRun: false, batchId },
+            { dryRun: false, batchId, report: applyReport },
           );
+          if (applyReport.addressSkippedReason === ADMIN_CORRECTED) addressSkippedAdminCorrected.push(agentId);
           if (written.length > 0) {
             changed.push({
               agent_id: agentId,
@@ -3466,6 +3581,10 @@ router.post("/brreg-contact-backfill", async (req: Request, res: Response) => {
       agents_enriched: changed.length,
       changed,
       skipped_locked: skippedLocked,
+      // Additive: present only when an admin-corrected address was left alone.
+      ...(addressSkippedAdminCorrected.length
+        ? { address_skipped_admin_corrected: addressSkippedAdminCorrected, address_skipped_reason: ADMIN_CORRECTED }
+        : {}),
       unresolved,
       errors,
     });
