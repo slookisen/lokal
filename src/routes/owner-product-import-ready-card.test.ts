@@ -73,6 +73,7 @@ export async function runOwnerProductImportReadyCardTests(opts: { log?: boolean 
       portal: handlerOf(portalRouter, "/eier/:agentId/portal", "get"),
       kortIkkeNa: handlerOf(importRouter, "/eier/:agentId/produktimport/kort-ikke-na", "post"),
       forslag: handlerOf(outreachRouter, "/eier/:agentId/varer/forslag", "get"),
+      forslagPost: handlerOf(outreachRouter, "/eier/:agentId/varer/forslag", "post"),
     };
     type Res = { status: number; body: any; location?: string };
     const invoke = (handler: Function, o: { params: Record<string, string>; token?: string; body?: any; headers?: Record<string, string>; query?: Record<string, string> }) =>
@@ -299,6 +300,63 @@ export async function runOwnerProductImportReadyCardTests(opts: { log?: boolean 
       assertTrue(!hasReady(await portalFor("rc-camp")), "outreach landing off → campaign suggestions are not offered by the card");
       process.env.PRODUCT_IMPORT_OUTREACH_ENABLED = "1";
       void campRun;
+    }
+
+    // ─── N8: token-less SUBMIT of the suggestions page («Bekreft og legg inn») ──
+    // The form the card leads to carries no `t`; the POST must accept only the logged-in verified owner of THIS
+    // profile, with both flags on, from our own site. Every refused call must write nothing.
+    {
+      addAgent("rc-post", { verified: 1, website: "https://www.gaarden-post.no" });
+      session("rc-post");
+      const postRun = stage("rc-post", "outreach_prepare", ["Hjortepølse", "Lammelår"], now - DAY);
+      const ids = [`${postRun}-c0`, `${postRun}-c1`];
+      const submit = (token: string | undefined, headers?: Record<string, string>) =>
+        invoke(H.forslagPost, { params: { agentId: "rc-post" }, token, body: { run: postRun, velg: [...ids] }, headers });
+      /** Everything the submit can write: published products, candidate statuses, the run's published flag. */
+      const writes = (): string => JSON.stringify([
+        (db.prepare("SELECT products FROM agent_knowledge WHERE agent_id = 'rc-post'").get() as any)?.products,
+        db.prepare("SELECT id, status FROM product_import_candidates WHERE agent_id = 'rc-post' ORDER BY id").all(),
+        db.prepare("SELECT published_by_owner FROM product_import_runs WHERE id = ?").get(postRun),
+      ]);
+      const published = (): string[] =>
+        (JSON.parse(((db.prepare("SELECT products FROM agent_knowledge WHERE agent_id = 'rc-post'").get() as any)?.products) || "[]") as any[]).map((p) => p.name);
+      const before = writes();
+      const SAME = { origin: "https://rettfrabonden.com" };
+
+      // Flags off → 404, nothing written.
+      delete process.env.PRODUCT_PREFETCH_OWNER_ENABLED;
+      const offPrefetch = await submit(tokens["rc-post"], SAME);
+      assertTrue(offPrefetch.status === 404 && writes() === before, "N8: PRODUCT_PREFETCH_OWNER_ENABLED off: token-less POST by the owner → 404, nothing written");
+      process.env.PRODUCT_PREFETCH_OWNER_ENABLED = "1";
+      delete process.env.PRODUCT_IMPORT_ENABLED;
+      const offImport = await submit(tokens["rc-post"], SAME);
+      assertTrue(offImport.status === 404 && writes() === before, "N8: PRODUCT_IMPORT_ENABLED off: token-less POST by the owner → 404, nothing written");
+      process.env.PRODUCT_IMPORT_ENABLED = "1";
+      delete process.env.PRODUCT_IMPORT_OUTREACH_ENABLED;
+      const offOutreach = await submit(tokens["rc-post"], SAME);
+      assertTrue(offOutreach.status === 404 && writes() === before, "N8: PRODUCT_IMPORT_OUTREACH_ENABLED off: token-less POST by the owner → 404, nothing written");
+      process.env.PRODUCT_IMPORT_OUTREACH_ENABLED = "1";
+
+      // No session / another profile's session → refused (same «invalid» 404 as a bad link), nothing written.
+      const anon = await submit(undefined, SAME);
+      assertTrue(anon.status === 404 && writes() === before, "N8: token-less POST without a session → 404, nothing written");
+      const other = await submit(tokens["rc-other"], SAME);
+      assertTrue(other.status === 404 && writes() === before, "N8: token-less POST with another owner's session → 404, nothing written");
+
+      // Cross-site from the otherwise-valid owner → 403, nothing written.
+      const evil = await submit(tokens["rc-post"], { origin: "https://evil.example" });
+      assertTrue(evil.status === 403 && writes() === before, "N8: token-less POST with a foreign Origin → 403, nothing written");
+      const sfs = await submit(tokens["rc-post"], { "sec-fetch-site": "cross-site" });
+      assertTrue(sfs.status === 403 && writes() === before, "N8: token-less POST with Sec-Fetch-Site: cross-site (no Origin) → 403, nothing written");
+      const sameSite = await submit(tokens["rc-post"], { "sec-fetch-site": "same-site", origin: "https://shop.rettfrabonden.com" });
+      assertTrue(sameSite.status === 403 && writes() === before, "N8: token-less POST from a sibling subdomain (Sec-Fetch-Site: same-site) → 403, nothing written");
+
+      // The verified owner, same site, both flags on → accepted: both suggestions are published.
+      assertEq(published(), [], "N8: nothing published before the accepted submit");
+      const ok = await submit(tokens["rc-post"], { ...SAME, "sec-fetch-site": "same-origin" });
+      assertTrue(ok.status === 200 && html(ok).includes('data-outreach-confirmed="2"'), "N8: token-less POST by the verified owner, same site → 200 receipt with 2 published");
+      assertEq(published().sort(), ["Hjortepølse", "Lammelår"], "N8: the accepted token-less submit publishes the ticked suggestions");
+      assertTrue(writes() !== before, "N8: the accepted submit is the only call that wrote anything");
     }
 
     // ─── Point 7: the e-mail line ───────────────────────────────────────────
