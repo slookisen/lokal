@@ -25,8 +25,17 @@
 //     extra_contact_info are never read, and a reporter org written as an
 //     address keeps only its domain part.
 // Idempotent: UNIQUE(reporter_org, report_id) — the same report twice is one row.
+//
+// Per record (dev-request 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad,
+// point 5): each <record> is also stored as one row in dmarc_aggregate_report_rows
+// (source IP, count, header_from / envelope_from, DKIM domain + selector + result,
+// SPF domain + result, policy_evaluated), in the same transaction as the summary
+// row, so «which server failed» can be answered. Every value is validated (IP via
+// net.isIP, domains/selectors/results by a strict pattern) and stored as NULL when
+// it does not fit. At most DMARC_MAX_ROWS_PER_REPORT rows are kept per report.
 
 import zlib from "zlib";
+import net from "net";
 import { getDb } from "../database/init";
 
 export const DMARC_MAX_COMPRESSED_BYTES = 5 * 1024 * 1024;
@@ -38,6 +47,14 @@ const XML_MAX_DEPTH = 32;
 const XML_MAX_ELEMENTS = 2_000_000;
 const XML_MAX_TEXT = 1024;
 const MAX_ROW_COUNT = 1_000_000_000;
+/**
+ * Per-record rows kept per report. The summary sums still count every record;
+ * only the stored detail rows stop here, so one huge (or forged) report cannot
+ * fill the database. Real reports for our volume have a handful of records.
+ */
+export const DMARC_MAX_ROWS_PER_REPORT = 500;
+/** auth_results/dkim entries looked at per record. */
+const MAX_DKIM_ENTRIES_PER_RECORD = 10;
 
 export const DMARC_DOMAINS: readonly string[] = ["rettfrabonden.com", "opplevagent.no"];
 
@@ -275,6 +292,60 @@ export interface DmarcReportSummary {
   spfAlignedFail: number;
   dmarcPass: number;
   dmarcFail: number;
+  /** One per <record>, at most DMARC_MAX_ROWS_PER_REPORT (the sums above count all records). */
+  rows: DmarcReportRow[];
+}
+
+/** One <record> of a report. Values that do not validate are null. */
+export interface DmarcReportRow {
+  sourceIp: string | null;
+  count: number;
+  headerFrom: string | null;
+  envelopeFrom: string | null;
+  dkimDomain: string | null;
+  dkimSelector: string | null;
+  dkimResult: string | null;
+  /** The first auth_results/spf entry of the record. */
+  spfDomain: string | null;
+  spfResult: string | null;
+  disposition: string | null;
+  policyDkim: string | null;
+  policySpf: string | null;
+  /** policy_evaluated dkim OR spf is «pass» — the same rule as dmarcPass/dmarcFail. */
+  dmarcPass: boolean;
+}
+
+const cleanIp = (t: string): string | null => (net.isIP(t) ? t.toLowerCase() : null);
+const cleanDomain = (t: string): string | null => {
+  const d = t.toLowerCase().replace(/\.$/, "");
+  return /^[a-z0-9_.-]{1,253}$/.test(d) ? d : null;
+};
+const cleanSelector = (t: string): string | null => (/^[A-Za-z0-9_.-]{1,128}$/.test(t) ? t : null);
+const cleanWord = (t: string): string | null => {
+  const w = t.toLowerCase();
+  return /^[a-z]{1,20}$/.test(w) ? w : null;
+};
+/** a is b, or a subdomain of b, or the other way round (relaxed-alignment approximation). */
+const relatedDomains = (a: string | null, b: string | null): boolean =>
+  !!a && !!b && (a === b || a.endsWith("." + b) || b.endsWith("." + a));
+
+/**
+ * The one DKIM result stored for a record that has several auth_results/dkim
+ * entries: the first passing entry whose domain is header_from (or a sub/parent
+ * domain of it) — the signature that can make DMARC pass — else the first
+ * passing entry, else the first entry. Kept simple on purpose: one DKIM
+ * signature per row is what «which server/signature failed» needs.
+ */
+function pickDkim(
+  entries: Array<{ domain: string | null; selector: string | null; result: string | null }>,
+  headerFrom: string | null,
+): { domain: string | null; selector: string | null; result: string | null } | null {
+  return (
+    entries.find((e) => e.result === "pass" && relatedDomains(e.domain, headerFrom)) ??
+    entries.find((e) => e.result === "pass") ??
+    entries[0] ??
+    null
+  );
 }
 
 /** A reporter org name without any mailbox: «x@y.com» → «y.com». */
@@ -295,13 +366,33 @@ export function parseDmarcAggregateXml(xml: string): { ok: true; report: DmarcRe
   let root = "";
   let records = 0;
   let total = 0, dkimPass = 0, dkimFail = 0, spfPass = 0, spfFail = 0, dmarcPass = 0, dmarcFail = 0;
-  let cur: { count: number | null; dkim: string; spf: string } | null = null;
+  const rows: DmarcReportRow[] = [];
+  type Cur = {
+    count: number | null; dkim: string; spf: string; disposition: string;
+    sourceIp: string; headerFrom: string; envelopeFrom: string;
+    dkims: Array<{ domain: string | null; selector: string | null; result: string | null }>;
+    dkimSeen: number; spfDomain: string; spfResult: string; spfSeen: number;
+  };
+  let cur: Cur | null = null;
   try {
     walkXml(
       xml,
       (path) => {
         if (!root) root = path;
-        if (path === "feedback/record") cur = { count: null, dkim: "", spf: "" };
+        if (path === "feedback/record") {
+          cur = {
+            count: null, dkim: "", spf: "", disposition: "", sourceIp: "", headerFrom: "", envelopeFrom: "",
+            dkims: [], dkimSeen: 0, spfDomain: "", spfResult: "", spfSeen: 0,
+          };
+        } else if (cur) {
+          const c: Cur = cur;
+          if (path === "feedback/record/auth_results/dkim") {
+            c.dkimSeen++;
+            if (c.dkimSeen <= MAX_DKIM_ENTRIES_PER_RECORD) c.dkims.push({ domain: null, selector: null, result: null });
+          } else if (path === "feedback/record/auth_results/spf") {
+            c.spfSeen++;
+          }
+        }
       },
       (path, raw) => {
         const t = raw.trim();
@@ -319,6 +410,25 @@ export function parseDmarcAggregateXml(xml: string): { ok: true; report: DmarcRe
             break;
           case "feedback/record/row/policy_evaluated/dkim": if (cur) cur.dkim = t.toLowerCase(); break;
           case "feedback/record/row/policy_evaluated/spf": if (cur) cur.spf = t.toLowerCase(); break;
+          case "feedback/record/row/policy_evaluated/disposition": if (cur) cur.disposition = t; break;
+          case "feedback/record/row/source_ip": if (cur) cur.sourceIp = t; break;
+          case "feedback/record/identifiers/header_from": if (cur) cur.headerFrom = t; break;
+          case "feedback/record/identifiers/envelope_from": if (cur) cur.envelopeFrom = t; break;
+          case "feedback/record/auth_results/dkim/domain":
+          case "feedback/record/auth_results/dkim/selector":
+          case "feedback/record/auth_results/dkim/result": {
+            // Into the entry opened last; entries past the per-record cap are ignored.
+            const c: Cur | null = cur;
+            const open = c && c.dkimSeen > 0 && c.dkimSeen <= MAX_DKIM_ENTRIES_PER_RECORD ? c.dkims[c.dkimSeen - 1] : null;
+            if (open) {
+              if (path.endsWith("/domain")) open.domain = cleanDomain(t);
+              else if (path.endsWith("/selector")) open.selector = cleanSelector(t);
+              else open.result = cleanWord(t);
+            }
+            break;
+          }
+          case "feedback/record/auth_results/spf/domain": if (cur && cur.spfSeen === 1) cur.spfDomain = t; break;
+          case "feedback/record/auth_results/spf/result": if (cur && cur.spfSeen === 1) cur.spfResult = t; break;
           case "feedback/record": {
             const r = cur;
             cur = null;
@@ -332,6 +442,25 @@ export function parseDmarcAggregateXml(xml: string): { ok: true; report: DmarcRe
             if (dk) dkimPass += c; else dkimFail += c;
             if (sp) spfPass += c; else spfFail += c;
             if (dk || sp) dmarcPass += c; else dmarcFail += c;
+            if (rows.length < DMARC_MAX_ROWS_PER_REPORT) {
+              const headerFrom = cleanDomain(r.headerFrom);
+              const dkim = pickDkim(r.dkims, headerFrom);
+              rows.push({
+                sourceIp: cleanIp(r.sourceIp),
+                count: c,
+                headerFrom,
+                envelopeFrom: cleanDomain(r.envelopeFrom),
+                dkimDomain: dkim?.domain ?? null,
+                dkimSelector: dkim?.selector ?? null,
+                dkimResult: dkim?.result ?? null,
+                spfDomain: cleanDomain(r.spfDomain),
+                spfResult: cleanWord(r.spfResult),
+                disposition: cleanWord(r.disposition),
+                policyDkim: cleanWord(r.dkim),
+                policySpf: cleanWord(r.spf),
+                dmarcPass: dk || sp,
+              });
+            }
             break;
           }
         }
@@ -358,6 +487,7 @@ export function parseDmarcAggregateXml(xml: string): { ok: true; report: DmarcRe
       dkimAlignedPass: dkimPass, dkimAlignedFail: dkimFail,
       spfAlignedPass: spfPass, spfAlignedFail: spfFail,
       dmarcPass, dmarcFail,
+      rows,
     },
   };
 }
@@ -377,20 +507,41 @@ export function ingestDmarcReportAttachment(input: { content: Buffer; inboundLog
   const r = parsed.report;
   if (!dmarcPlatformDomain(r.policyDomain)) return { status: "ignored_domain", reason: "policy domain is not one of ours" };
   const iso = (s: number) => new Date(s * 1000).toISOString();
-  const res = getDb()
-    .prepare(
-      `INSERT OR IGNORE INTO dmarc_aggregate_reports
-         (reporter_org, report_id, policy_domain, date_begin, date_end, report_date,
-          record_count, message_count, dkim_aligned_pass, dkim_aligned_fail,
-          spf_aligned_pass, spf_aligned_fail, dmarc_pass, dmarc_fail, container, inbound_log_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .run(
-      r.reporterOrg, r.reportId, r.policyDomain, iso(r.dateBegin), iso(r.dateEnd), iso(r.dateBegin).slice(0, 10),
-      r.recordCount, r.messageCount, r.dkimAlignedPass, r.dkimAlignedFail,
-      r.spfAlignedPass, r.spfAlignedFail, r.dmarcPass, r.dmarcFail, dec.container, input.inboundLogId ?? null,
+  const db = getDb();
+  // Summary row + its per-record rows in one transaction. A duplicate report
+  // (UNIQUE(reporter_org, report_id) → INSERT OR IGNORE changes 0) adds no rows.
+  const store = db.transaction((): boolean => {
+    const res = db
+      .prepare(
+        `INSERT OR IGNORE INTO dmarc_aggregate_reports
+           (reporter_org, report_id, policy_domain, date_begin, date_end, report_date,
+            record_count, message_count, dkim_aligned_pass, dkim_aligned_fail,
+            spf_aligned_pass, spf_aligned_fail, dmarc_pass, dmarc_fail, container, inbound_log_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        r.reporterOrg, r.reportId, r.policyDomain, iso(r.dateBegin), iso(r.dateEnd), iso(r.dateBegin).slice(0, 10),
+        r.recordCount, r.messageCount, r.dkimAlignedPass, r.dkimAlignedFail,
+        r.spfAlignedPass, r.spfAlignedFail, r.dmarcPass, r.dmarcFail, dec.container, input.inboundLogId ?? null,
+      );
+    if (res.changes !== 1) return false;
+    const reportRef = Number(res.lastInsertRowid);
+    const insRow = db.prepare(
+      `INSERT INTO dmarc_aggregate_report_rows
+         (report_ref, source_ip, count, header_from, envelope_from, dkim_domain, dkim_selector, dkim_result,
+          spf_domain, spf_result, disposition, policy_dkim, policy_spf, dmarc_pass)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
-  return { status: res.changes === 1 ? "stored" : "duplicate", reportId: r.reportId };
+    for (const row of r.rows.slice(0, DMARC_MAX_ROWS_PER_REPORT)) {
+      insRow.run(
+        reportRef, row.sourceIp, row.count, row.headerFrom, row.envelopeFrom, row.dkimDomain, row.dkimSelector,
+        row.dkimResult, row.spfDomain, row.spfResult, row.disposition, row.policyDkim, row.policySpf, row.dmarcPass ? 1 : 0,
+      );
+    }
+    return true;
+  });
+  const stored = store();
+  return { status: stored ? "stored" : "duplicate", reportId: r.reportId };
 }
 
 // ─── From the inbound mail (Resend) ───────────────────────────────────────
@@ -539,14 +690,33 @@ const DOMAIN_SQL = `CASE
   ELSE 'rettfrabonden.com' END`;
 
 const noAt = (s: string) => s.replace(/@/g, "");
+const noAtOrNull = (s: string | null) => (s == null ? null : noAt(s));
 
-/** Sums per day (UTC date of the report period's start) and per submitter, per platform domain. No addresses. */
+/** Sources named in by_source (dev-request 2026-11-29-…-dmarc-kilde-per-rad, point 6). */
+export const DMARC_BY_SOURCE_MAX = 20;
+
+/** Messages that did NOT pass DMARC, per sending source. */
+export interface DmarcFailingSource {
+  source_ip: string | null;
+  dkim_domain: string | null;
+  header_from: string | null;
+  count: number;
+}
+
+/**
+ * Sums per day (UTC date of the report period's start) and per submitter, per
+ * platform domain, plus by_source: per-record rows that did not pass DMARC in
+ * the window, per (source_ip, dkim_domain, header_from), most messages first,
+ * at most DMARC_BY_SOURCE_MAX. Reports stored before per-record rows existed
+ * contribute nothing to by_source. No addresses.
+ */
 export function summarizeDmarcReports(days: number, now: Date = new Date()): {
   days: number;
   since: string;
   totals: DmarcSums;
   by_day: Array<{ date: string; domain: string } & DmarcSums>;
   by_reporter: Array<{ reporter: string; domain: string } & DmarcSums>;
+  by_source: DmarcFailingSource[];
 } {
   const since = new Date(now.getTime() - (days - 1) * 86_400_000).toISOString().slice(0, 10);
   const db = getDb();
@@ -565,12 +735,30 @@ export function summarizeDmarcReports(days: number, now: Date = new Date()): {
         GROUP BY reporter_org, domain ORDER BY messages DESC, reporter_org, domain`,
     )
     .all(since) as Array<{ reporter: string; domain: string } & DmarcSums>;
+  const bySource = db
+    .prepare(
+      `SELECT rr.source_ip AS source_ip, rr.dkim_domain AS dkim_domain, rr.header_from AS header_from,
+              COALESCE(SUM(rr.count),0) AS messages
+         FROM dmarc_aggregate_report_rows rr
+         JOIN dmarc_aggregate_reports r ON r.id = rr.report_ref
+        WHERE r.report_date >= ? AND rr.dmarc_pass = 0
+        GROUP BY rr.source_ip, rr.dkim_domain, rr.header_from
+        ORDER BY messages DESC, rr.source_ip, rr.dkim_domain, rr.header_from
+        LIMIT ?`,
+    )
+    .all(since, DMARC_BY_SOURCE_MAX) as Array<{ source_ip: string | null; dkim_domain: string | null; header_from: string | null; messages: number }>;
   return {
     days,
     since,
     totals,
     by_day: byDay,
     by_reporter: byReporter.map((r) => ({ ...r, reporter: noAt(r.reporter) })),
+    by_source: bySource.map((r) => ({
+      source_ip: noAtOrNull(r.source_ip),
+      dkim_domain: noAtOrNull(r.dkim_domain),
+      header_from: noAtOrNull(r.header_from),
+      count: Number(r.messages || 0),
+    })),
   };
 }
 
@@ -608,10 +796,30 @@ export function digestReporterName(s: string): string {
   return t || "ukjent innsender";
 }
 
-/** DMARC failures (sum of dmarc_fail) in reports received in the 24 h before `now`, per submitter, most first. Throws on a DB error. */
-export function dmarcFailuresLast24h(now: Date = new Date()): { total: number; by_reporter: Array<{ reporter: string; fail: number }> } {
+/** The largest failing sending source of the digest window (point 6). */
+export interface DmarcTopSource {
+  source_ip: string | null;
+  dkim_domain: string | null;
+  count: number;
+}
+
+export interface DmarcFailures24h {
+  total: number;
+  by_reporter: Array<{ reporter: string; fail: number }>;
+  /** Largest (source_ip, dkim_domain) among rows that did not pass DMARC; null when no per-record rows failed. */
+  top_source?: DmarcTopSource | null;
+}
+
+/**
+ * DMARC failures (sum of dmarc_fail) in reports received in the 24 h before
+ * `now`, per submitter, most first, plus the largest failing source from the
+ * per-record rows of those reports (null for reports stored without rows).
+ * Throws on a DB error.
+ */
+export function dmarcFailuresLast24h(now: Date = new Date()): DmarcFailures24h {
   const since = new Date(now.getTime() - 24 * 3600_000).toISOString();
-  const rows = getDb()
+  const db = getDb();
+  const rows = db
     .prepare(
       `SELECT reporter_org AS reporter, COALESCE(SUM(dmarc_fail),0) AS fail
          FROM dmarc_aggregate_reports
@@ -629,15 +837,44 @@ export function dmarcFailuresLast24h(now: Date = new Date()): { total: number; b
     .map(([reporter, fail]) => ({ reporter, fail }))
     .filter((r) => r.fail > 0)
     .sort((a, b) => b.fail - a.fail || a.reporter.localeCompare(b.reporter));
-  return { total: by.reduce((a, r) => a + r.fail, 0), by_reporter: by };
+  const top = db
+    .prepare(
+      `SELECT rr.source_ip AS source_ip, rr.dkim_domain AS dkim_domain, COALESCE(SUM(rr.count),0) AS messages
+         FROM dmarc_aggregate_report_rows rr
+         JOIN dmarc_aggregate_reports r ON r.id = rr.report_ref
+        WHERE julianday(r.received_at) >= julianday(?) AND julianday(r.received_at) <= julianday(?) AND rr.dmarc_pass = 0
+        GROUP BY rr.source_ip, rr.dkim_domain
+        ORDER BY messages DESC, rr.source_ip, rr.dkim_domain
+        LIMIT 1`,
+    )
+    .get(since, now.toISOString()) as { source_ip: string | null; dkim_domain: string | null; messages: number } | undefined;
+  const top_source = top && Number(top.messages) > 0
+    ? { source_ip: top.source_ip, dkim_domain: top.dkim_domain, count: Number(top.messages) }
+    : null;
+  return { total: by.reduce((a, r) => a + r.fail, 0), by_reporter: by, top_source };
+}
+
+/** An IP or domain safe for the digest line (values are validated at ingest; this is a second guard). */
+function digestToken(s: string | null | undefined): string | null {
+  const t = String(s ?? "").replace(/[^A-Za-z0-9._:-]/g, "").slice(0, 80);
+  return t || null;
 }
 
 /** The one digest line, or null when nothing failed. Worded «as reported» — the reports are not verified. */
-export function dmarcDigestLine(f: { total: number; by_reporter: Array<{ reporter: string; fail: number }> }): string | null {
+// With a top_source the line gets one more sentence naming the largest failing
+// source (sending server IP and DKIM domain); without it the line is unchanged.
+export function dmarcDigestLine(f: DmarcFailures24h): string | null {
   if (!f || f.total <= 0) return null;
   const shown = f.by_reporter.slice(0, DMARC_DIGEST_MAX_REPORTERS).map((r) => `${r.reporter} ${r.fail}`);
   const rest = f.by_reporter.slice(DMARC_DIGEST_MAX_REPORTERS);
   if (rest.length > 0) shown.push(`andre ${rest.reduce((a, r) => a + r.fail, 0)}`);
   const what = f.total === 1 ? "1 melding" : `${f.total} meldinger`;
-  return `DMARC: ${what} fra våre utsendinger besto ikke DMARC siste døgn ifølge mottatte rapporter (${shown.join(", ")}).`;
+  let src = "";
+  const ts = f.top_source;
+  if (ts && ts.count > 0) {
+    const ip = digestToken(ts.source_ip);
+    const dkim = digestToken(ts.dkim_domain);
+    src = ` Største kilde: server ${ip ?? "ukjent"}, ${dkim ? `DKIM-domene ${dkim}` : "uten DKIM-domene"} (${ts.count}).`;
+  }
+  return `DMARC: ${what} fra våre utsendinger besto ikke DMARC siste døgn ifølge mottatte rapporter (${shown.join(", ")}).${src}`;
 }

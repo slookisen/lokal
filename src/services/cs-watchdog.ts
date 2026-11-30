@@ -27,6 +27,7 @@ import { BUYER_REPLY_KIND, parkPendingWhenAutosendOff, recoverExpiredLeases } fr
 import { failedReplyDeliveries } from "./crm-delivery-status";
 import { contactRejectionsSince } from "./contact-form-cs";
 import { dmarcDigestLine, dmarcFailuresLast24h } from "./dmarc-reports";
+import { resendPulseDigestLine, resendWebhookPulse, type ResendWebhookPulse } from "./resend-webhook-pulse";
 
 export const CS_WATCHDOG_FLAG = "CS_WATCHDOG_ENABLED";
 export const CS_DAILY_DIGEST_FLAG = "CS_DAILY_DIGEST_ENABLED";
@@ -419,6 +420,27 @@ export async function runCsWatchdog(
   } catch (e: any) {
     env.error(`change-request checks: ${String(e?.message ?? e)}`);
   }
+  try {
+    // A proposal waiting in the approval queue: one notice per proposal (alert key
+    // «queue:<id>», once). Recorded in cs_alert_log only after the e-mail was accepted.
+    // Only the last 7 days, so a deploy never floods Daniel with the old queue.
+    for (const q of db
+      .prepare(
+        `SELECT p.id, p.vertical, p.kind, p.subject, p.block_reason FROM cs_reply_proposals p
+          WHERE p.status = 'approval_needed' AND julianday(p.created_at) >= julianday(?) - 7
+            AND NOT EXISTS (SELECT 1 FROM cs_alert_log a WHERE a.alert_key = 'queue:' || p.id)
+          ORDER BY p.created_at ASC LIMIT 100`,
+      )
+      .all(now.toISOString()) as Array<{ id: string; vertical: string; kind: string; subject: string; block_reason: string | null }>) {
+      items.push({
+        key: `queue:${q.id}`,
+        once: true,
+        line: `• [Svarforslag venter på deg] [${platformName(q.vertical)}] ${q.subject} — type ${q.kind}, stoppet: ${q.block_reason ?? "?"} (${q.id})`,
+      });
+    }
+  } catch (e: any) {
+    env.error(`approval-queue notices: ${String(e?.message ?? e)}`);
+  }
   for (const extra of deps.extraItems?.(now) ?? []) items.push(extra);
   // Threads last: a backlog of old threads must never push a one-time problem
   // (an exhausted forward, a failed registration) out of the e-mail.
@@ -453,7 +475,7 @@ export async function runCsWatchdog(
       console.error(`[cs-watchdog] ${lines.length} new item(s) need attention but ADMIN_NOTIFICATION_EMAIL is not set`);
     } else {
       const text =
-        `Disse sakene har ingen svar eller håndtering etter 24 timer, eller har feilet:\n\n` +
+        `Disse sakene venter på deg, har ingen svar etter 24 timer, eller har feilet:\n\n` +
         lines.join("\n") +
         (due.length > shown.length ? `\n… og ${due.length - shown.length} til (kommer i neste varsel).` : "") +
         `\n\nAlt som venter: ${adminCrmUrl()} (Trenger svar)\n` +
@@ -851,6 +873,17 @@ export function buildDailyDigest(now: Date = new Date()): { subject: string; tex
   } catch (e: any) {
     console.error("[cs-daily-digest] DMARC failure query failed — digest goes out without the DMARC line:", String(e?.message ?? e));
   }
+  // dev-request 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad, points 1/2/7:
+  // one line with what Resend reported in the last 24 h (per type and outcome,
+  // transient bounces) next to how much mail the server sent. Mail sent and zero
+  // events → warning in the line and in the subject. A failing query never stops the digest.
+  let resendPulse: ResendWebhookPulse | null = null;
+  try {
+    resendPulse = resendWebhookPulse(now);
+    lines.push(resendPulseDigestLine(resendPulse));
+  } catch (e: any) {
+    console.error("[cs-daily-digest] Resend pulse query failed — digest goes out without the pulse line:", String(e?.message ?? e));
+  }
   const buyer = buyerRepliesDigest(now);
   if (buyer) {
     lines.push("");
@@ -860,13 +893,17 @@ export function buildDailyDigest(now: Date = new Date()): { subject: string; tex
   lines.push(`Alt som venter: ${adminCrmUrl()}`);
   lines.push("— Daglig oppsummering fra serveren (CS_DAILY_DIGEST_ENABLED)");
 
-  const subject = `CS-oppsummering ${osloClock(now).date}: ${report.counts.threads} trenger svar (${report.counts.p0} over 24 t)`;
+  const subject = `CS-oppsummering ${osloClock(now).date}: ${report.counts.threads} trenger svar (${report.counts.p0} over 24 t)` +
+    (resendPulse?.silent ? " · ⚠ ingen hendelser fra Resend" : "");
   return {
     subject,
     text: lines.join("\n"),
     counts: { inbound, forms, contact_form_rejected: rejected, outbound, needs_reply: report.counts, proposals: proposalCounts,
       kjoper_svar_sent: buyer?.sent ?? 0, kjoper_svar_shown: buyer?.shown ?? 0, kjoper_svar_omitted: buyer?.omitted ?? 0,
-      review_queues: { ...queueAges, findings: queueDigest.findings }, dmarc_fail: dmarcFail },
+      review_queues: { ...queueAges, findings: queueDigest.findings }, dmarc_fail: dmarcFail,
+      resend_pulse: resendPulse
+        ? { total: resendPulse.total, by_type_outcome: resendPulse.by_type_outcome, soft_bounces: resendPulse.soft_bounces, sent: resendPulse.sent, silent: resendPulse.silent }
+        : null },
   };
 }
 

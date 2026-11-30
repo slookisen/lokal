@@ -26,6 +26,8 @@
  *   w7  replayed svix-id → 200 duplicate, no new rows; a second svix-id for
  *       the same email_id → no duplicate bounce/blocklist rows
  *   w8  unrelated event type → 200 no-op (nothing written)
+ *   w14 email.delivery_delayed / email.failed / email.suppressed → 200
+ *       event_logged, ledger row only (+ has_message_id); replay → duplicate
  *   w9  multi-recipient → ambiguous, nothing recorded; display-name +
  *       upper-case recipient normalized
  *   w10 secret rotation (several v1 sigs, one valid) → accepted
@@ -344,12 +346,54 @@ export async function runResendWebhookTests(opts: { log?: boolean } = {}): Promi
     // ── w8 unrelated event ─────────────────────────────────────────────
     {
       const before = counts();
-      for (const type of ["email.sent", "email.opened", "email.delivery_delayed", "contact.created"]) {
+      for (const type of ["email.sent", "email.opened", "email.clicked", "contact.created"]) {
         const body = JSON.stringify({ type, created_at: "2026-09-29T10:00:00Z", data: { email_id: "em_x", to: ["post@ok.rw-farm.no"] } });
         const r = await post(body, signed(body, "msg_w8_" + type));
         assertEq([r.status, r.body.outcome], [200, "ignored_event_type"], `w8: ${type} → 200 ignored`);
       }
       assertEq(counts(), before, "w8: nothing written (not even the ledger)");
+    }
+
+    // ── w14 logged-only event types (dev-request 2026-11-29-resend-hendelsespuls, point 11) ──
+    {
+      const before = counts();
+      const verdictsBefore = (db().prepare("SELECT COUNT(*) c FROM crm_message_delivery").get() as any).c;
+      const gateBefore = gateIds();
+      for (const type of ["email.delivery_delayed", "email.failed", "email.suppressed"]) {
+        const data: any = { email_id: "em_w14", to: ["post@ok.rw-farm.no"], subject: "Hei fra RFB" };
+        if (type === "email.delivery_delayed") data.message_id = "<w14@rettfrabonden.com>";
+        const body = JSON.stringify({ type, created_at: "2026-09-29T10:00:00Z", data });
+        const r = await post(body, signed(body, "msg_w14_" + type));
+        assertEq([r.status, r.body.outcome, r.body.event_type], [200, "event_logged", type], `w14: ${type} → 200 event_logged`);
+      }
+      const after = counts();
+      assertEq(
+        [after.ledger - before.ledger, after.bounces - before.bounces, after.blocklist - before.blocklist, after.deliveries - before.deliveries],
+        [3, 0, 0, 0],
+        "w14: recorded in the ledger only — no bounce, blocklist or delivery row",
+      );
+      assertEq((db().prepare("SELECT COUNT(*) c FROM crm_message_delivery").get() as any).c, verdictsBefore, "w14: no CRM delivery verdict written");
+      assertEq(gateIds(), gateBefore, "w14: outreach gate unchanged (email.suppressed suppresses nothing)");
+      assertEq(
+        db().prepare("SELECT svix_id, event_type, email, outcome, has_message_id FROM resend_webhook_events WHERE svix_id LIKE 'msg_w14_%' ORDER BY svix_id").all(),
+        [
+          { svix_id: "msg_w14_email.delivery_delayed", event_type: "email.delivery_delayed", email: "post@ok.rw-farm.no", outcome: "event_logged", has_message_id: 1 },
+          { svix_id: "msg_w14_email.failed", event_type: "email.failed", email: "post@ok.rw-farm.no", outcome: "event_logged", has_message_id: 0 },
+          { svix_id: "msg_w14_email.suppressed", event_type: "email.suppressed", email: "post@ok.rw-farm.no", outcome: "event_logged", has_message_id: 0 },
+        ],
+        "w14: ledger rows carry type, outcome event_logged and the has_message_id flag",
+      );
+      const replay = JSON.stringify({ type: "email.failed", created_at: "2026-09-29T10:00:00Z", data: { to: ["post@ok.rw-farm.no"] } });
+      const rr = await post(replay, signed(replay, "msg_w14_email.failed"));
+      assertEq([rr.status, rr.body.outcome, rr.body.duplicate], [200, "duplicate", true], "w14: replayed svix-id → 200 duplicate");
+      assertEq(counts().ledger, after.ledger, "w14: replay wrote nothing");
+      // Point 12: a hard bounce is still handled exactly as before (w2 holds the full
+      // check); its ledger row now also carries has_message_id.
+      assertEq(
+        db().prepare("SELECT event_type, outcome, has_message_id FROM resend_webhook_events WHERE svix_id = 'msg_w2'").get(),
+        { event_type: "email.bounced", outcome: "hard_bounce_recorded", has_message_id: 0 },
+        "w14: the w2 hard bounce ledger row is unchanged apart from the flag",
+      );
     }
 
     // ── w9 recipient shapes ────────────────────────────────────────────

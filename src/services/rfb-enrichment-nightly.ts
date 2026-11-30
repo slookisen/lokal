@@ -36,6 +36,35 @@
 //                           e-mail/phone) and scope_agent_ids = tonight's
 //                           cohort (a matched producer outside it is left
 //                           alone) — see buildRfbEnrichmentBmHarvestRequest.
+//   2d discovery_prescreen  DB only, no HTTP, no producer write (dev-request
+//                           2026-11-29-discovery-oftere-og-kravgjennomgang,
+//                           2a): stamps up to RFB_ENRICHMENT_CAP_DISCOVERY_
+//                           PRESCREEN (default 500) stored discovery
+//                           candidates (Bondens Marked + Hanen without a
+//                           profile) klar / dublett / uten_nettside —
+//                           services/discovery-candidate-screen.ts. Not a
+//                           report.steps entry: its counts are in
+//                           report.discovery_prescreen, and an error there
+//                           never fails the run.
+//                           Before it (slice 2b, K9 — services/brreg-
+//                           discovery-candidates.ts), two Brønnøysund steps
+//                           that feed it source "brreg"; neither writes a
+//                           producer, both report in report.brreg_discovery
+//                           and never fail the run:
+//     brreg harvest         up to RFB_ENRICHMENT_CAP_BRREG_DISCOVERY_PAGES
+//                           (default 5) Brreg pages of 100 units for the
+//                           routine's food NACE codes, from a cursor in
+//                           rfb_enrichment_sweep_state (`brreg_discovery_nace`);
+//                           skips konkurs / under avvikling / wholesale /
+//                           blocklisted; 0 turns it off.
+//     brreg website search  up to RFB_ENRICHMENT_CAP_BRREG_WEBSITE_SEARCH
+//                           (default 40) stored rows without a usable Brreg
+//                           hjemmeside, through the RFB website discovery's
+//                           search (findRfbWebsiteForUnregisteredCandidate:
+//                           name AND place, or org.nr, on the page), at most
+//                           RFB_ENRICHMENT_BRREG_WEBSITE_SEARCH_MAX_MINUTES
+//                           (default 5) and never past the write deadline;
+//                           0 turns it off.
 //   3  contact_extraction   POST /admin/rfb-contact-extraction, in process,
 //                           one row per call, for rows whose site answers and
 //                           that have no e-mail. Also (B1 step 2, dev-request
@@ -241,6 +270,25 @@ import contactExtractionRouter, {
 } from "../routes/admin-rfb-contact-extraction";
 import bmProducerHarvestRouter from "../routes/admin-bm-producer-harvest";
 import {
+  DISCOVERY_PRESCREEN_NIGHTLY_CAP,
+  ensureDiscoveryCandidateScreenTable,
+  runDiscoveryPrescreen,
+  type DiscoveryPrescreenResult,
+} from "./discovery-candidate-screen";
+import {
+  BRREG_DISCOVERY_NACE_CODES,
+  BRREG_DISCOVERY_PAGES_NIGHTLY_CAP,
+  BRREG_WEBSITE_SEARCH_MAX_MINUTES_DEFAULT,
+  BRREG_WEBSITE_SEARCH_NIGHTLY_CAP,
+  decodeBrregDiscoveryCursor,
+  encodeBrregDiscoveryCursor,
+  harvestBrregDiscoveryCandidates,
+  runBrregWebsiteSearch,
+  type BrregDiscoveryHarvestResult,
+  type BrregWebsiteFinder,
+  type BrregWebsiteSearchResult,
+} from "./brreg-discovery-candidates";
+import {
   OWNER_REFRESH_PER_ROW_MS,
   OWNER_REFRESH_STEP,
   buildOwnerRefreshPreview,
@@ -311,6 +359,10 @@ export const RFB_ENRICHMENT_ROUTE_CALL_TIMEOUT_MS = 5 * 60_000;
 export const RFB_ENRICHMENT_BM_MIN_REMAINING_MS = 3 * 60_000;
 /** Cursor key in rfb_enrichment_sweep_state. */
 export const RFB_ENRICHMENT_BM_CURSOR = "bm_producer_harvest";
+/** Cursor key in rfb_enrichment_sweep_state for the Brreg discovery harvest (code index × 100 + page). */
+export const RFB_ENRICHMENT_BRREG_DISCOVERY_CURSOR = "brreg_discovery_nace";
+/** The Brreg harvest does not start another page with less than this left before the write deadline. */
+export const RFB_ENRICHMENT_BRREG_DISCOVERY_MIN_REMAINING_MS = 30_000;
 /** The Brreg step's "contact fetch returned nothing" outcome (a 404/410 or an outage). */
 export const RFB_ENRICHMENT_BRREG_FETCH_FAILED = "brreg_contact_fetch_failed";
 /** That many in a row = Brreg is down: stop the step for the night, park nobody. */
@@ -411,6 +463,26 @@ function intEnv(name: string, def: number, min: number, max: number): number {
   const n = parseInt(raw, 10);
   if (!Number.isFinite(n)) return def;
   return Math.min(Math.max(n, min), max);
+}
+
+/** Step 2d's cap (discovery pre-screen, DB only): env RFB_ENRICHMENT_CAP_DISCOVERY_PRESCREEN, 0 turns it off. */
+export function resolveRfbEnrichmentDiscoveryPrescreenCap(): number {
+  return intEnv("RFB_ENRICHMENT_CAP_DISCOVERY_PRESCREEN", DISCOVERY_PRESCREEN_NIGHTLY_CAP, 0, 2000);
+}
+
+/** Brreg discovery harvest: pages per night (env RFB_ENRICHMENT_CAP_BRREG_DISCOVERY_PAGES), 0 turns it off. */
+export function resolveRfbEnrichmentBrregDiscoveryPagesCap(): number {
+  return intEnv("RFB_ENRICHMENT_CAP_BRREG_DISCOVERY_PAGES", BRREG_DISCOVERY_PAGES_NIGHTLY_CAP, 0, 50);
+}
+
+/** Brreg website search: rows per night (env RFB_ENRICHMENT_CAP_BRREG_WEBSITE_SEARCH), 0 turns it off. */
+export function resolveRfbEnrichmentBrregWebsiteSearchCap(): number {
+  return intEnv("RFB_ENRICHMENT_CAP_BRREG_WEBSITE_SEARCH", BRREG_WEBSITE_SEARCH_NIGHTLY_CAP, 0, 200);
+}
+
+/** Brreg website search: the step's own time budget (env RFB_ENRICHMENT_BRREG_WEBSITE_SEARCH_MAX_MINUTES, 1–15). */
+export function resolveRfbEnrichmentBrregWebsiteSearchMaxMs(): number {
+  return intEnv("RFB_ENRICHMENT_BRREG_WEBSITE_SEARCH_MAX_MINUTES", BRREG_WEBSITE_SEARCH_MAX_MINUTES_DEFAULT, 1, 15) * 60_000;
 }
 
 /** Per-step caps from env; unset/junk → start value; clamped to [0, the tool's own max]; 0 turns a step off. */
@@ -1049,6 +1121,29 @@ export function setRfbEnrichmentBmCursor(db: Db, nextOffset: number, total: numb
        total = excluded.total,
        updated_at = excluded.updated_at`,
   ).run(RFB_ENRICHMENT_BM_CURSOR, Math.max(0, Math.floor(nextOffset)), total, at.toISOString());
+}
+
+/** The Brreg discovery cursor (code 0, page 0 when never stored or unreadable). Read-only. */
+export function getRfbEnrichmentBrregDiscoveryCursor(db: Db): { code_idx: number; page: number } {
+  try {
+    const row = db
+      .prepare(`SELECT next_offset FROM rfb_enrichment_sweep_state WHERE cursor = ?`)
+      .get(RFB_ENRICHMENT_BRREG_DISCOVERY_CURSOR) as { next_offset: number } | undefined;
+    return decodeBrregDiscoveryCursor(Number(row?.next_offset ?? 0));
+  } catch {
+    return { code_idx: 0, page: 0 };
+  }
+}
+
+export function setRfbEnrichmentBrregDiscoveryCursor(db: Db, c: { code_idx: number; page: number }, at: Date): void {
+  db.prepare(
+    `INSERT INTO rfb_enrichment_sweep_state (cursor, next_offset, total, updated_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(cursor) DO UPDATE SET
+       next_offset = excluded.next_offset,
+       total = excluded.total,
+       updated_at = excluded.updated_at`,
+  ).run(RFB_ENRICHMENT_BRREG_DISCOVERY_CURSOR, encodeBrregDiscoveryCursor(c), BRREG_DISCOVERY_NACE_CODES.length, at.toISOString());
 }
 
 /**
@@ -2476,6 +2571,24 @@ export interface RfbEnrichmentNightlyReport {
   /** Step 6 — only with OWNER_AUTO_UPDATES_ENABLED, in an apply run that reached the steps (absent otherwise). */
   owner_refresh?: OwnerRefreshStepReport;
   /**
+   * Step 2d — the discovery pre-screen (DB only). Only in an apply run that
+   * reached the steps. `skipped_reason` when it did not run; an error is
+   * counted in `errors` / `error` and never fails the run.
+   */
+  discovery_prescreen?: DiscoveryPrescreenResult & { cap: number; skipped_reason: string | null; duration_ms: number };
+  /**
+   * Slice 2b (K9) — the Brreg discovery harvest and website search that feed
+   * step 2d (source "brreg"). Only in an apply run that reached the steps.
+   * `klar_stored` = Brreg rows stamped klar after step 2d (what the routine's
+   * ready list can hand out). Errors are counted here and never fail the run.
+   */
+  brreg_discovery?: {
+    harvest: BrregDiscoveryHarvestResult & { cap_pages: number; skipped_reason: string | null; duration_ms: number };
+    website_search: BrregWebsiteSearchResult & { cap: number; skipped_reason: string | null; duration_ms: number };
+    stored: number;
+    klar_stored: number;
+  };
+  /**
    * B3: content_refresh's needs_owner markers (active after the step, by
    * field) and how many it newly set tonight (total = field markers). Only in
    * an apply run that reached the steps.
@@ -2496,6 +2609,12 @@ export interface RfbEnrichmentNightlyDeps {
   clock?: () => Date;
   /** Step 6's about judges / fetch seam (tests: stubs — never a real model call or fetch). */
   ownerRefresh?: OwnerRefreshDeps;
+  /**
+   * The Brreg discovery steps' seams (tests). Under NODE_ENV=test the harvest
+   * runs only with `fetchImpl` and the website search only with `finder`
+   * (else skipped: test_env_no_fetch), so no suite reaches Brreg or the web.
+   */
+  brregDiscovery?: { fetchImpl?: typeof fetch; finder?: BrregWebsiteFinder; pauseMs?: number; perRowMs?: number };
 }
 
 function roundUsd(n: number): number {
@@ -3177,6 +3296,120 @@ async function runSteps(rc: RunContext): Promise<void> {
       };
     }
     finishStep(sr, t0, llmBefore);
+  }
+
+  // 2d (before) — Brreg discovery harvest + website search (slice 2b, K9):
+  // external HTTP, bounded by caps, the write deadline and the forbidden
+  // hour; no producer write; fail-soft (report.brreg_discovery).
+  {
+    const testEnv = process.env.NODE_ENV === "test";
+    const bd = rc.deps?.brregDiscovery;
+    const timeSkip = (): string | null => {
+      const t = clock();
+      if (globalStop) return globalStop;
+      if (isRfbEnrichmentForbiddenHour(t)) return "forbidden_hour";
+      if (rc.writeDeadline.getTime() - t.getTime() < RFB_ENRICHMENT_BRREG_DISCOVERY_MIN_REMAINING_MS) return "time_budget";
+      return null;
+    };
+    try {
+      ensureDiscoveryCandidateScreenTable(db);
+    } catch {
+      // the steps below report their own error
+    }
+
+    // harvest
+    const h0 = Date.now();
+    const capPages = resolveRfbEnrichmentBrregDiscoveryPagesCap();
+    const cursor = getRfbEnrichmentBrregDiscoveryCursor(db);
+    const hSkip =
+      timeSkip() ?? (capPages <= 0 ? "cap_zero" : null) ?? (testEnv && !bd?.fetchImpl ? "test_env_no_fetch" : null);
+    let harvest: BrregDiscoveryHarvestResult = {
+      pages_fetched: 0, units_seen: 0, stored_new: 0, updated: 0, with_hjemmeside: 0, skipped_dead: 0,
+      skipped_wholesale: 0, skipped_blocklisted: 0, removed: 0, errors: 0, stopped_reason: null,
+      cursor, next_cursor: cursor, wrapped: false,
+    };
+    if (!hSkip) {
+      await yieldToEventLoop();
+      harvest = await harvestBrregDiscoveryCandidates(db, {
+        cursor,
+        maxPages: capPages,
+        now: clock(),
+        fetchImpl: bd?.fetchImpl ?? fetch,
+        stopBefore: timeSkip,
+        pauseMs: bd?.pauseMs,
+      });
+      if (harvest.pages_fetched > 0) {
+        try {
+          setRfbEnrichmentBrregDiscoveryCursor(db, harvest.next_cursor, clock());
+        } catch (err) {
+          harvest.errors++;
+          if (!harvest.error) harvest.error = `cursor not stored: ${errMessage(err)}`.slice(0, 200);
+        }
+      }
+    }
+
+    // website search
+    const w0 = Date.now();
+    const capSearch = resolveRfbEnrichmentBrregWebsiteSearchCap();
+    const wSkip =
+      timeSkip() ?? (capSearch <= 0 ? "cap_zero" : null) ?? (testEnv && !bd?.finder ? "test_env_no_fetch" : null);
+    let search: BrregWebsiteSearchResult = {
+      selected: 0, searched: 0, found: 0, not_found: 0, abandoned: 0, errors: 0, stopped_reason: null, pending_left: 0,
+    };
+    if (!wSkip) {
+      await yieldToEventLoop();
+      const budgetMs = Math.min(
+        resolveRfbEnrichmentBrregWebsiteSearchMaxMs(),
+        rc.writeDeadline.getTime() - clock().getTime() - RFB_ENRICHMENT_BRREG_DISCOVERY_MIN_REMAINING_MS,
+      );
+      search = await runBrregWebsiteSearch(db, {
+        cap: capSearch,
+        now: clock(),
+        deadlineMs: Date.now() + Math.max(0, budgetMs),
+        finder: bd?.finder,
+        perRowMs: bd?.perRowMs,
+      });
+    }
+    report.brreg_discovery = {
+      harvest: { ...harvest, cap_pages: capPages, skipped_reason: hSkip, duration_ms: w0 - h0 },
+      website_search: { ...search, cap: capSearch, skipped_reason: wSkip, duration_ms: Date.now() - w0 },
+      stored: 0,
+      klar_stored: 0,
+    };
+  }
+
+  // 2d — discovery pre-screen: DB only, bounded, fail-soft (its own report key).
+  {
+    const t0 = Date.now();
+    const cap = resolveRfbEnrichmentDiscoveryPrescreenCap();
+    const t = clock();
+    const skip = globalStop
+      ?? (isRfbEnrichmentForbiddenHour(t) ? "forbidden_hour" : null)
+      ?? (t.getTime() >= rc.deadline.getTime() ? "time_budget" : null)
+      ?? (cap <= 0 ? "cap_zero" : null);
+    const empty: DiscoveryPrescreenResult = { selected: 0, screened: 0, klar: 0, dublett: 0, uten_nettside: 0, by_source: {}, errors: 0, unscreened_left: 0 };
+    let res: DiscoveryPrescreenResult = empty;
+    if (!skip) {
+      await yieldToEventLoop();
+      try {
+        res = await runDiscoveryPrescreen(db, { cap, now: clock() });
+      } catch (err) {
+        res = { ...empty, errors: 1, error: errMessage(err).slice(0, 200) };
+      }
+    }
+    report.discovery_prescreen = { ...res, cap, skipped_reason: skip, duration_ms: Date.now() - t0 };
+    if (report.brreg_discovery) {
+      try {
+        report.brreg_discovery.stored = (db.prepare(`SELECT COUNT(*) AS n FROM brreg_discovery_candidates`).get() as { n: number }).n;
+        report.brreg_discovery.klar_stored = (
+          db
+            .prepare(`SELECT COUNT(*) AS n FROM discovery_candidate_screen WHERE source = 'brreg' AND screen_status = 'klar'`)
+            .get() as { n: number }
+        ).n;
+      } catch {
+        // counts stay 0 (tables missing — the steps above reported it)
+      }
+    }
   }
 
   // 3–4

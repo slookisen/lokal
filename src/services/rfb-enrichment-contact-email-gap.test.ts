@@ -66,6 +66,11 @@ export async function runRfbEnrichmentContactEmailGapTests(opts: { log?: boolean
 
   const prevEnv: Record<string, string | undefined> = {};
   for (const k of ENV_KEYS) prevEnv[k] = process.env[k];
+  // slice 2b (lokal#1698): the Brreg discovery steps make external HTTP — off in this suite
+  // (also when it runs standalone without NODE_ENV=test); restored at the end.
+  const prevBrregDiscoveryCaps = [process.env.RFB_ENRICHMENT_CAP_BRREG_DISCOVERY_PAGES, process.env.RFB_ENRICHMENT_CAP_BRREG_WEBSITE_SEARCH];
+  process.env.RFB_ENRICHMENT_CAP_BRREG_DISCOVERY_PAGES = "0";
+  process.env.RFB_ENRICHMENT_CAP_BRREG_WEBSITE_SEARCH = "0";
   for (const k of ENV_KEYS) delete process.env[k];
 
   let db: any = null;
@@ -230,6 +235,10 @@ export async function runRfbEnrichmentContactEmailGapTests(opts: { log?: boolean
       assertEq(s(JSON.stringify({ contact_email_dns_check: "x" })), "unknown", "g5: non-object stamp → unknown");
     }
   } finally {
+    for (const [k, v] of [["RFB_ENRICHMENT_CAP_BRREG_DISCOVERY_PAGES", prevBrregDiscoveryCaps[0]], ["RFB_ENRICHMENT_CAP_BRREG_WEBSITE_SEARCH", prevBrregDiscoveryCaps[1]]] as const) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
     for (const k of ENV_KEYS) {
       if (prevEnv[k] === undefined) delete process.env[k];
       else process.env[k] = prevEnv[k];
