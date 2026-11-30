@@ -6956,6 +6956,38 @@ function initSchema(db: Database.Database): void {
     console.error("Migration discovery_candidate_screen failed:", err);
   }
 
+  // dev-request 2026-11-29-discovery-oftere-og-kravgjennomgang (slice 2b, K9):
+  // Brønnøysund food-NACE units harvested by the nightly job, with the
+  // result of the website search for those without `hjemmeside`
+  // (services/brreg-discovery-candidates.ts; same DDL as
+  // ensureBrregDiscoveryCandidatesTable there).
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS brreg_discovery_candidates (
+        orgnr TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        brreg_navn TEXT NOT NULL,
+        poststed TEXT,
+        kommune TEXT,
+        kommunenummer TEXT,
+        nace_code TEXT,
+        harvest_nace TEXT,
+        brreg_hjemmeside TEXT,
+        brreg_email TEXT,
+        website_search_status TEXT NOT NULL,
+        website_search_reason TEXT,
+        found_website TEXT,
+        found_host TEXT,
+        found_evidence TEXT,
+        searched_at TEXT,
+        first_seen_at TEXT NOT NULL,
+        last_seen_at TEXT NOT NULL
+      );
+    `);
+  } catch (err) {
+    console.error("Migration brreg_discovery_candidates failed:", err);
+  }
+
   // dev-request 2026-10-08-serverheng-hovedtraad-oppstart-statistikk-samtaler
   // (slice 1): persisted event-loop stalls / slow requests / slow jobs, so the
   // monitor's evidence survives a restart (services/event-loop-persist.ts).

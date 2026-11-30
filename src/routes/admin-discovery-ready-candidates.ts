@@ -1,10 +1,15 @@
 // ─── GET /admin/discovery/ready-candidates (dev-request 2026-11-29-discovery-oftere-og-kravgjennomgang, slice 2a) ──
 //
 // READ-ONLY. The discovery routine's work list: stored candidates (Bondens
-// Marked pages and Hanen members without a profile) that the nightly
+// Marked pages and Hanen members without a profile, and — slice 2b, K9 —
+// Brønnøysund food-NACE units harvested by the nightly job) that the nightly
 // pre-screen (services/discovery-candidate-screen.ts, run from
 // rfb-enrichment-nightly.ts) marked `klar` — no duplicate of an active
-// profile, has a website — and that are still unmatched / not registered.
+// profile (org.nr, website domain, e-mail, name+place), has a website — and
+// that are still unmatched / not registered. A Brreg row's website is Brreg's
+// own `hjemmeside` or the site the nightly website search found and checked
+// (name AND place, or org.nr, on the page); a row not searched yet is never
+// on this list.
 // Oldest first_seen first. Each row is re-screened live, so a candidate
 // matched or registered since the last night never appears. At most limit +
 // DISCOVERY_READY_STALE_MARGIN stored rows are re-screened per call (yielding
@@ -14,8 +19,10 @@
 //   ?limit=N  default 50, hard cap 500; anything not a positive integer → 50.
 //
 // Answer: { success, limit, remaining_klar, candidates: [{ source
-// ("bondens_marked"|"hanen"), candidate_key, name, place, website,
-// source_url, first_seen, screened_at }] }.
+// ("bondens_marked"|"hanen"|"brreg"), candidate_key (BM slug / Hanen row id /
+// org.nr), name, place, website, website_source ("listing"|"brreg"|"search"),
+// org_nr, kommunenummer (Brreg rows; null otherwise), source_url, first_seen,
+// screened_at }] }.
 //
 // Auth: X-Admin-Key (same requireAdmin as admin-bm-producer-harvest.ts).
 
