@@ -50,6 +50,14 @@
  * «Likører», «alkoholholdige drikker»), a beverages row with an alcohol word
  * or a drink producer's beverage (those checks read the text without it).
  *
+ * Beer names (dev-request 2026-11-29-rfb-alkoholregel-kjenner-ikke-igjen-olnavn):
+ * a compound ending in «pils» («Gårdspils») and the beer styles in BEER_STYLES
+ * («Saison», «Julebokk», «NEIPA») are alcohol on the name alone; the ambiguous
+ * words in AMBIGUOUS_BEER_WORDS («Lager», «Amber», «Kveik») only with a drink
+ * sign, an alcohol/brewery category or a drink producer. A brewery category
+ * («Bryggeriet», «Fra bryggeriet») is an alcohol category. «alkoholfri» still
+ * clears all of these.
+ *
  * Pure: no DB access here (the callers read the row).
  */
 
@@ -107,6 +115,43 @@ const ALCOHOL_WORDS = new Set([
   "gin", "rom", "rum", "ol", "vin", "ale", "ipa", "stout", "porter", "beer", "wine", "spirits", "pils",
   "vermouth", "vermut", "cava", "pastis",
 ]);
+// Beer styles (dev-request 2026-11-29-rfb-alkoholregel-kjenner-ikke-igjen-olnavn,
+// spec 2): beer whether they stand alone («Saison», «Tripel», «NEIPA») or end a
+// compound («Julebokk», «Hefeweizen», «Doppelbock»). Only words that are not
+// ordinary Norwegian or English words or names; the ambiguous ones are
+// AMBIGUOUS_BEER_WORDS below. «Weißbier» splits at «ß» into «wei» + «bier».
+export const BEER_STYLES = [
+  "saison", "bokk", "bock", "weissbier", "weisbier", "witbier", "bier", "weizen", "neipa", "dipa", "tripel", "dubbel",
+  "quadrupel", "gose", "lambic", "lambik", "lambikk", "geuze", "gueuze", "kriek", "barleywine", "kolsch",
+];
+// Compounds ending in «pils» are beer («Gårdspils», «Julepils», «Sommerpils»).
+// «Pilspølse» does not end in «pils» and is not touched; «Pilsnerpølse» is the
+// food compound of isFoodToken. «Pupils» is an English word.
+const NOT_PILS_TOKENS = new Set(["pupils"]);
+// Ambiguous beer words (spec 2): ordinary words or names too («lager» =
+// stock, «på lager»; «Bayer»; «sour cream»; «blonde»; «amber»; «kveik» =
+// yeast). In the NAME they count only as whole words and only with a drink
+// sign the rule already knows (hasDrinkSigns: volume, bottle, % above 2.5, or
+// a drinks category), an alcohol or brewery category, or a drink producer.
+export const AMBIGUOUS_BEER_WORDS = ["lager", "bayer", "sour", "blonde", "blond", "amber", "kveik"];
+const AMBIGUOUS_BEER_SET = new Set(AMBIGUOUS_BEER_WORDS);
+// Words around an ambiguous word that make it the ordinary word: «på lager»,
+// «sour cream», «sourdough».
+const NOT_BEER_BEFORE_AMBIGUOUS = new Set(["pa", "paa", "ikke", "fra", "til", "in", "on"]);
+const NOT_BEER_AFTER_AMBIGUOUS = new Set(["cream", "creme", "krem", "dough", "status", "beholdning"]);
+function ambiguousBeerHit(tks: readonly string[]): boolean {
+  return tks.some((t, i) => AMBIGUOUS_BEER_SET.has(t) &&
+    !NOT_BEER_BEFORE_AMBIGUOUS.has(tks[i - 1] ?? "") && !NOT_BEER_AFTER_AMBIGUOUS.has(tks[i + 1] ?? ""));
+}
+// Brewery categories (spec 3): «Bryggeriet», «Bryggeri», «Fra bryggeriet»,
+// «Mikrobryggeri», «Bryggerier». Not a coffee or tea brewery.
+function isBreweryCategoryToken(t: string): boolean {
+  return /bryggeri(et|er|ene)?$/.test(t) && !t.startsWith("kaffe") && !t.startsWith("te");
+}
+function isBeerStyleToken(t: string): boolean {
+  return BEER_STYLES.some((s) => t === s || (t.length >= s.length + 2 && t.endsWith(s)));
+}
+
 // Whole tokens that look like alcohol but are goods.
 // «Mjødurt» (meadowsweet) is a herb, not mead; «Sideretter» are side dishes, not cider.
 const NOT_ALCOHOL_TOKENS = new Set([
@@ -155,6 +200,9 @@ function isAlcoholToken(t: string): boolean {
   // «Rødvinseddik», «Sherryeddik»).
   if (t.endsWith("eddik")) return false;
   if (ALCOHOL_WORDS.has(t)) return true;
+  // 2026-11-29: «-pils» compounds and beer styles.
+  if (t.length > 4 && t.endsWith("pils") && !NOT_PILS_TOKENS.has(t)) return true;
+  if (isBeerStyleToken(t)) return true;
   // S1: brews («Julebrygg», «Høstbrygg»; not «bryggekaffe» or «Kaffebrygg»)
   // and rum compounds («Krydderrom»; roe compounds are isRoeToken). Bitters
   // are decided by their position, see bitterIsDrink.
@@ -172,7 +220,7 @@ function isAlcoholToken(t: string): boolean {
 // The alcohol word must END the first part of a food compound (a linking
 // «s»/«e» allowed): «rodvins|polse», «ol|polse», «aquavit|gele». «ciderm|ost»
 // (from «Cidermost») is not «cider» + «ost».
-const ALCOHOL_COMPOUND_ENDS = [...ALCOHOL_STEMS, ...ALCOHOL_WORDS, "brygg", "spritz"];
+const ALCOHOL_COMPOUND_ENDS = [...ALCOHOL_STEMS, ...ALCOHOL_WORDS, ...BEER_STYLES, "brygg", "spritz"];
 function isAlcoholPrefix(p: string): boolean {
   const ends = (x: string) => x.length > 0 && isAlcoholToken(x) && ALCOHOL_COMPOUND_ENDS.some((s) => x.endsWith(s));
   return ends(p) || ((p.endsWith("s") || p.endsWith("e")) && ends(p.slice(0, -1)));
@@ -335,7 +383,9 @@ const FOOD_CATEGORY_WORDS = new Set([
 function isAlcoholCategoryToken(t: string): boolean {
   if (NOT_ALCOHOL_TOKENS.has(t) || t.endsWith("eddik") || t.startsWith("alkoholfri")) return false;
   return ALCOHOL_CATEGORIES.has(t) || ALCOHOL_WORDS.has(t) || t.startsWith("alkohol") ||
-    ALCOHOL_STEMS.some((s) => t.startsWith(s) || t.endsWith(s));
+    ALCOHOL_STEMS.some((s) => t.startsWith(s) || t.endsWith(s)) ||
+    // 2026-11-29: a brewery category, a beer style or a «-pils» compound.
+    isBreweryCategoryToken(t) || isBeerStyleToken(t) || (t.length > 4 && t.endsWith("pils") && !NOT_PILS_TOKENS.has(t));
 }
 
 // Explicit alcohol-free markers: the only way out for the alcohol kind.
@@ -504,7 +554,12 @@ export function classifyCartItemBan(input: CartItemBanInput): CartItemBan | null
   // Alternative A: no package or gift word anywhere for the «med» and participle rules.
   const noPackage = !nameTokens.some((t) => isPackageToken(t)) && !categoryTokens.some((t) => isPackageToken(t)) &&
     !tokens(description).some((t) => isPackageToken(t, true));
-  const nameAlcoholHit = alcoholWordHit(nameTokens, foodExemptionOpen ? (i) => alcoholIsIngredient(nameTokens, i, noPackage) : undefined) || roseHit;
+  // Ambiguous beer words («Lager», «Amber», «Kveik») only with a drink sign,
+  // an alcohol/brewery category or a drink producer (2026-11-29, spec 2).
+  // A drinks category is a drink sign too (as in the food exemption, 2026-11-11).
+  const ambiguousBeer = ambiguousBeerHit(nameTokens) &&
+    (hasDrinkSigns(name, description) || alcoholCategory || isBeverageCategory || drinkProducer);
+  const nameAlcoholHit = alcoholWordHit(nameTokens, foodExemptionOpen ? (i) => alcoholIsIngredient(nameTokens, i, noPackage) : undefined) || roseHit || ambiguousBeer;
   const alcoholFree = hasAlcoholFreeMarker(textTokens, raw) ||
     (!nameAlcoholHit && hasJuiceOrNoAddedAlcoholMarker(nameTokens, name));
 

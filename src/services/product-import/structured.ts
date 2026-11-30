@@ -20,7 +20,7 @@ import {
   statesExclVat,
   type ProductUnit,
 } from "./normalize";
-import { dropPrice, gateVerdict, isEventShopCategory, markExclVat } from "./rules";
+import { dropPrice, gateVerdict, isEventShopCategory, markExclVat, markShopCategoryAlcohol } from "./rules";
 
 export type ProductImportTier = "shopify" | "woocommerce" | "jsonld" | "llm";
 
@@ -200,7 +200,7 @@ export function parseShopifyProductsJson(
     const rawPrices = variants.map((v) => v?.price).filter((v) => v !== undefined && v !== null).map(String);
     const handle = typeof p.handle === "string" && /^[\w-]+$/.test(p.handle) ? p.handle : null;
     const source_url = handle ? `${origin}/products/${handle}` : `${origin}/products.json`;
-    out.push({
+    const c: ProductCandidate = {
       name,
       price_nok: price,
       price_text: formatPriceText(price, "NOK", isFrom),
@@ -212,8 +212,22 @@ export function parseShopifyProductsJson(
       pack_size: null,
       rules: [],
       stock_status: shopifyStockStatus(variants),
-    });
+    };
+    // The shop's own product_type and tags as category (alcohol only: services
+    // stay with the name rule in applyCandidateRules, as before). Each label
+    // is read on its own, so a service word in one tag cannot hide «Øl» in another.
+    if (shopifyCategoryLabels(p).some((label) => gateVerdict(name, label) === "alcohol")) markShopCategoryAlcohol(c, "alcohol");
+    out.push(c);
   }
+  return out;
+}
+
+/** Shopify's own category labels: product_type and the tags (an array, or a comma-separated string). */
+export function shopifyCategoryLabels(p: any): string[] {
+  const out: string[] = [];
+  if (typeof p?.product_type === "string" && p.product_type.trim()) out.push(decodeHtmlEntities(p.product_type.trim()));
+  const tags: unknown[] = Array.isArray(p?.tags) ? p.tags : typeof p?.tags === "string" ? p.tags.split(",") : [];
+  for (const t of tags) if (typeof t === "string" && t.trim()) out.push(decodeHtmlEntities(t.trim()));
   return out;
 }
 
@@ -293,7 +307,8 @@ export function parseWooStoreProducts(
       rules: [],
       stock_status: wooStockStatus(p),
     };
-    if (verdict === "alcohol") c.rules.push("flag_alcohol");
+    // The shop's category («Bryggeriet», «Øl») follows the candidate to the publish check.
+    markShopCategoryAlcohol(c, verdict);
     // Not purchasable («Les mer», «kontakt oss», no buy button): the Store
     // API reports price "0" or a stale price that is not on sale. An
     // external/affiliate product is never purchasable here but shows a real

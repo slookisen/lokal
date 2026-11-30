@@ -1185,6 +1185,56 @@ export function runProductImportTests(opts: { log?: boolean } = {}): Promise<Tes
         [false, false, true, true], "stock flag: default off; 1/true on");
     }
 
+    // ── The shop's own category follows the candidate (dev-request ────────
+    //    2026-11-29-rfb-alkoholregel-kjenner-ikke-igjen-olnavn, spec 3) ────
+    {
+      const st = require("./structured") as typeof import("./structured");
+      const oiMod = require("./owner-import") as typeof import("./owner-import");
+      const hosts = ex.allowedHostsFor("gard.no");
+      const wooRow = (name: string, cats: string[]) => ({
+        name, permalink: `https://gard.no/p/${encodeURIComponent(name)}`, is_purchasable: true,
+        prices: { price: "4900", currency_code: "NOK", currency_minor_unit: 2 }, categories: cats.map((n) => ({ name: n })),
+      });
+      const woo = st.parseWooStoreProducts(JSON.stringify([
+        wooRow("Fjellbekk 0,33 l", ["Bryggeriet"]),
+        wooRow("Fjellbekk alkoholfri 0,33 l", ["Bryggeriet"]),
+        wooRow("Arbeidspils (alkoholfri)", ["Bryggeriet"]),
+        wooRow("Gårdspils", ["Bryggeriet"]),
+        wooRow("Lys 0,5 l", ["Fra bryggeriet"]),
+        wooRow("Ossobuco", ["Kjøtt"]),
+      ]), "https://gard.no", hosts);
+      const rulesOf = (n: string) => woo.find((c) => c.name === n)?.rules ?? null;
+      assertEq(rulesOf("Fjellbekk 0,33 l"), ["flag_alcohol", "flag_alcohol_category"], "olnavn woo: «Bryggeriet» + unknown name → flag_alcohol + flag_alcohol_category");
+      assertEq(rulesOf("Lys 0,5 l"), ["flag_alcohol", "flag_alcohol_category"], "olnavn woo: «Fra bryggeriet» is a brewery category too");
+      assertEq(rulesOf("Gårdspils"), ["flag_alcohol"], "olnavn woo: «Gårdspils» is alcohol by its name (no category mark needed)");
+      assertEq([rulesOf("Fjellbekk alkoholfri 0,33 l"), rulesOf("Arbeidspils (alkoholfri)"), rulesOf("Ossobuco")], [[], [], []],
+        "olnavn woo: marked alkoholfri, and food in a food category, carry no alcohol mark");
+      const block = (n: string) => oiMod.publishBlockReason(n, 49, [], rulesOf(n) ?? []);
+      assertEq(["Fjellbekk 0,33 l", "Lys 0,5 l", "Gårdspils", "Fjellbekk alkoholfri 0,33 l", "Arbeidspils (alkoholfri)", "Ossobuco"].map(block),
+        ["alcohol", "alcohol", "alcohol", null, null, null], "olnavn: publishBlockReason refuses the category-marked and the beer names, not the alkoholfri ones or food");
+      assertEq(oiMod.publishBlockReason("Fjellbekk 0,33 l", 49, []), null, "olnavn: without the stored rules the name alone is unknown (the mark is what carries the category)");
+      assertEq(oiMod.publishBlockReason("Omvisning på gården", 200, [], ["flag_alcohol_category"]), "service", "olnavn: a service stays a service even with the mark");
+
+      // Shopify: product_type and tags (array or comma string), each label read on its own.
+      const shop = st.parseShopifyProductsJson(JSON.stringify({ products: [
+        { title: "Fjellbekk 0,33 l", handle: "a", product_type: "Øl", variants: [{ title: "Default Title", price: "49.00" }] },
+        { title: "Fjellbekk 0,5 l", handle: "b", product_type: "", tags: ["Kurs", "Bryggeriet"], variants: [{ title: "Default Title", price: "49.00" }] },
+        { title: "Fjellbekk 0,75 l", handle: "c", tags: "Jul, Bryggeri", variants: [{ title: "Default Title", price: "49.00" }] },
+        { title: "Fjellbekk alkoholfri 0,33 l", handle: "d", product_type: "Bryggeriet", variants: [{ title: "Default Title", price: "49.00" }] },
+        { title: "Kjevle m/belegg og lager", handle: "e", product_type: "Bakervarer", tags: ["Lefse"], variants: [{ title: "Default Title", price: "49.00" }] },
+        { title: "Honning", handle: "f", tags: ["Kurs"], variants: [{ title: "Default Title", price: "49.00" }] },
+      ] }), "https://gard.no", hosts);
+      assertEq(shop.map((c) => [c.name, c.rules]), [
+        ["Fjellbekk 0,33 l", ["flag_alcohol", "flag_alcohol_category"]],
+        ["Fjellbekk 0,5 l", ["flag_alcohol", "flag_alcohol_category"]],
+        ["Fjellbekk 0,75 l", ["flag_alcohol", "flag_alcohol_category"]],
+        ["Fjellbekk alkoholfri 0,33 l", []],
+        ["Kjevle m/belegg og lager", []],
+        ["Honning", []],
+      ], "olnavn shopify: product_type «Øl» and tags «Bryggeriet»/«Bryggeri» mark alcohol; a «Kurs» tag neither hides it nor excludes the row; alkoholfri and food unmarked");
+      assertEq(st.shopifyCategoryLabels({ product_type: " Øl ", tags: "Jul, ,Bryggeri" }), ["Øl", "Jul", "Bryggeri"], "olnavn shopify: labels from product_type and comma tags");
+    }
+
     // ── AC1 + flag: the dry-run endpoint ───────────────────────────────────
     const prevAdminKey = process.env.ADMIN_KEY;
     const prevAnalyticsKey = process.env.ANALYTICS_ADMIN_KEY;

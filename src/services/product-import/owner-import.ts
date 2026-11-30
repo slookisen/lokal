@@ -37,6 +37,7 @@ import { randomUUID } from "crypto";
 import { domainToUnicode } from "url";
 import { getDb } from "../../database/init";
 import { classifyCartItemBan } from "../cart-item-ban";
+import { ALCOHOL_SHOP_CATEGORY_RULE } from "./rules";
 import { isCategoryLabel } from "../../utils/category-label";
 import {
   knowledgeService,
@@ -249,19 +250,34 @@ export type PublishBlockReason = "category_label" | "alcohol" | "service" | "che
  * label without a price (utils/category-label isCategoryLabel, as
  * cart-service isCategoryLabelRow) and alcohol / services (cart-item-ban
  * classifyCartItemBan, fail-closed, as cart-service bannedItemError). null =
- * may be published.
+ * may be published. `rules` are the candidate's stored rules: one the shop's
+ * own category marked as alcohol (rules.ts `flag_alcohol_category`, e.g.
+ * «Fjellbekk 0,33 l» in «Bryggeriet») is refused as alcohol, because the
+ * category is not stored and the name alone does not show it.
  */
 export function publishBlockReason(
   name: string,
   priceNok: number | null,
   producerTypes: readonly string[],
+  rules: readonly string[] = [],
 ): PublishBlockReason | null {
   if (isCategoryLabel({ name, hasPrice: priceNok != null, availabilitySource: null })) return "category_label";
   try {
     const ban = classifyCartItemBan({ name, producerTypes });
-    return ban ? ban.kind : null;
+    if (ban) return ban.kind;
+    return rules.includes(ALCOHOL_SHOP_CATEGORY_RULE) ? "alcohol" : null;
   } catch {
     return "check_failed";
+  }
+}
+
+/** The stored rules of a candidate row (rules_json); unreadable → none. */
+export function candidateRulesOf(row: { rules_json: string | null }): string[] {
+  try {
+    const r = JSON.parse(row.rules_json || "[]");
+    return Array.isArray(r) ? r.map(String) : [];
+  } catch {
+    return [];
   }
 }
 
@@ -528,13 +544,7 @@ function readRun(agentId: string, runId: string, mode: ImportRunMode = "owner_fe
 }
 
 function candidateJson(c: CandidateRow, block: PublishBlockReason | null) {
-  let rules: string[] = [];
-  try {
-    const r = JSON.parse(c.rules_json || "[]");
-    if (Array.isArray(r)) rules = r.map(String);
-  } catch {
-    /* unreadable */
-  }
+  const rules = candidateRulesOf(c);
   return {
     id: c.id,
     name: c.name,
@@ -631,7 +641,7 @@ export function getOwnerImportPreview(agentId: string, runId: string, opts: { mo
     rejected: [] as Array<ReturnType<typeof candidateJson> & { reject_reason: string | null }>,
   };
   pending.forEach((r, i) => {
-    const c = candidateJson(r, publishBlockReason(r.name, r.price_nok, types));
+    const c = candidateJson(r, publishBlockReason(r.name, r.price_nok, types, candidateRulesOf(r)));
     const k = diff.kinds[i]!;
     if (k.kind === "new") out.new.push(c);
     else if (k.kind === "changed") out.changed.push({ ...c, old: { price_nok: k.current!.price_nok, unit: k.current!.unit, price: k.current!.price } });
@@ -880,7 +890,7 @@ export function publishOwnerImport(
     const keepBasePrice = cur !== null && f.price === null && !f.priceExplicit;
     const unit = f.unit === null && !f.unitExplicit && cur ? cur.unit : f.unit;
     const effectivePrice = keepBasePrice ? cur!.price_nok : f.price;
-    const block = publishBlockReason(f.name, effectivePrice, types);
+    const block = publishBlockReason(f.name, effectivePrice, types, candidateRulesOf(f.row));
     if (block) {
       rejected.push({ id: f.row.id, name: f.name, reason: block, message: PUBLISH_BLOCK_TEXT_NB[block] });
       continue;

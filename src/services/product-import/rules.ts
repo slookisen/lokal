@@ -14,6 +14,16 @@
 //   flag_alcohol           the gate's alcohol kind: kept (it is a real
 //                          product with a real price), only marked so a
 //                          re-measurement can see it.
+//   flag_alcohol_category  the shop's OWN category (WooCommerce categories,
+//                          Shopify product_type / tags) makes the gate's
+//                          verdict alcohol where the name alone does not
+//                          («Fjellbekk 0,33 l» in «Bryggeriet»). The
+//                          candidate carries it to the publish check
+//                          (owner-import publishBlockReason), which refuses
+//                          it as alcohol: the category is not stored on the
+//                          candidate or the product, so this mark is how it
+//                          follows the candidate (dev-request
+//                          2026-11-29-rfb-alkoholregel-kjenner-ikke-igjen-olnavn).
 //   price_placeholder_dropped  «kommer høsten» / «coming soon» → no price.
 //   price_zero_dropped     a price of 0 is never a real price → no price.
 //
@@ -47,6 +57,7 @@ export type CandidateRule =
   | "unit_pack_weight"
   | "unit_unstated_dropped"
   | "flag_alcohol"
+  | "flag_alcohol_category"
   | "price_not_at_name"
   | "price_reanchored"
   | "price_blog_source_dropped"
@@ -109,6 +120,19 @@ export function gateVerdict(name: string, category?: string | null): "service" |
   } catch {
     return "check_failed";
   }
+}
+
+/**
+ * Mark a candidate whose shop category makes it alcohol: `flag_alcohol`, and
+ * `flag_alcohol_category` when the name alone would not be alcohol (that mark
+ * is what the publish check reads, see the header). `verdictWithCategory` is
+ * gateVerdict(name, <the shop's categories>).
+ */
+export const ALCOHOL_SHOP_CATEGORY_RULE: CandidateRule = "flag_alcohol_category";
+export function markShopCategoryAlcohol(c: ProductCandidate, verdictWithCategory: ReturnType<typeof gateVerdict>): void {
+  if (verdictWithCategory !== "alcohol") return;
+  if (!c.rules.includes("flag_alcohol")) c.rules.push("flag_alcohol");
+  if (gateVerdict(c.name) !== "alcohol" && !c.rules.includes(ALCOHOL_SHOP_CATEGORY_RULE)) c.rules.push(ALCOHOL_SHOP_CATEGORY_RULE);
 }
 
 /**
