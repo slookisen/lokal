@@ -56106,6 +56106,26 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-11-29-discovery-oftere-og-kravgjennomgang (2a): the server-side
+// pre-screen of stored discovery candidates (klar / dublett / uten_nettside),
+// GET /admin/discovery/ready-candidates and nightly step 2d. Pinned in-memory DB
+// per scenario — runSerial.
+runSerial(async () => {
+  console.log("\n── 2026-11-29 discovery: forhåndssjekk av kandidater + ready-candidates ──");
+  try {
+    const { runDiscoveryCandidateScreenTests } = require("../src/services/discovery-candidate-screen.test") as
+      typeof import("../src/services/discovery-candidate-screen.test");
+    const r = await runDiscoveryCandidateScreenTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("discovery-candidate-screen: " + f);
+    console.log(`  discovery-candidate-screen: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("discovery-candidate-screen: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-11-26-app-listen-feil-ignoreres: a busy port must make the real
 // app exit non-zero with a clear error line, not print the banner and hang.
 runSerial(async () => {
