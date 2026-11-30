@@ -450,6 +450,23 @@ export function runCsReplyProposalsTests(opts: { log?: boolean } = {}): Promise<
           const { id: id5 } = buyer(`Slik virker siden: velg en gård på https://rettfrabonden.com/ og ta kontakt.`, KON, { evidence: { kjoper_svar: { tema: "side", alle_deler_besvart: true } } });
           eq((await rp.processProposal(id5, deps({ env: KON }))).outcome, "sent", "ks-ak2f: theme «side» with only the front page skips the product check → sent");
         }
+        // B1: a product name only in the URL slug or inside another word is not «named»
+        {
+          db.prepare(`INSERT INTO products (id, agent_id, name, name_norm) VALUES ('ks-prod-aktiv', 'ks-ok', 'Aktiv', 'aktiv'), ('ks-prod-ost', 'ks-ok', 'Ost', 'ost')`).run();
+          const { id: p1 } = buyer(`Du kan kjøpe hjortepølse hos ${urlOk}`, KON, { evidence: DECL });
+          sends.length = 0;
+          const r1 = await rp.processProposal(p1, deps({ env: KON }));
+          eq([r1.reason, P(p1).status, sends.length], ["kjoper_svar_ikke_godt_svar", "approval_needed", 0], "ks-p1: the product «Aktiv» only in the profile URL slug → not sent");
+          const { id: p2 } = buyer(`Send oss gjerne en post om hjortepølse: ${urlOk}`, KON, { evidence: DECL });
+          const r2 = await rp.processProposal(p2, deps({ env: KON }));
+          eq([r2.reason, P(p2).status, sends.length], ["kjoper_svar_ikke_godt_svar", "approval_needed", 0], "ks-p2: the product «Ost» inside «post» → not sent");
+          const { id: p3 } = buyer(`<p>Vi har <b>ost</b> hos <a href="${urlOk}">${urlOk}</a></p>`, KON, { evidence: DECL, bodyHtml: `<p>Vi har <b>ost</b> hos <a href="${urlOk}">${urlOk}</a></p>` });
+          db.prepare("UPDATE cs_reply_proposals SET body_text = ? WHERE id = ?").run(`Vi har ost hos ${urlOk}`, p3);
+          eq((await rp.processProposal(p3, deps({ env: KON }))).outcome, "sent", "ks-p3: a whole-word product name outside the link still passes");
+          const { id: p5 } = buyer(`x`, KON, { evidence: DECL, bodyHtml: `<p>Vi har G&aring;rdsegg: <a href="${urlOk}">her</a></p>` });
+          eq((await rp.processProposal(p5, deps({ env: KON }))).outcome, "sent", "ks-n5: HTML entities (&aring;) in body_html are decoded before matching");
+          db.prepare("DELETE FROM products WHERE id IN ('ks-prod-aktiv', 'ks-prod-ost')").run();
+        }
         // AK3: no / invalid declaration → never sent
         {
           const bodies = `Du kan kjøpe gårdsegg hos ${urlOk}.`;
@@ -471,6 +488,12 @@ export function runCsReplyProposalsTests(opts: { log?: boolean } = {}): Promise<
           const { id: idBad } = buyer(bodies, KON, { evidence: DECL });
           db.prepare("UPDATE cs_reply_proposals SET evidence = '{not json' WHERE id = ?").run(idBad);
           eq((await rp.processProposal(idBad, deps({ env: KON }))).reason, "kjoper_svar_ikke_godt_svar", "ks-ak3b: unparseable evidence → not sent");
+          const { id: idDbl } = buyer(bodies, KON, {});
+          db.prepare("UPDATE cs_reply_proposals SET evidence = ? WHERE id = ?").run(JSON.stringify(JSON.stringify(DECL)), idDbl);
+          eq((await rp.processProposal(idDbl, deps({ env: KON }))).outcome, "sent", "ks-n1: a double-encoded declaration (JSON string of an object) is accepted");
+          const { id: idGarb } = buyer(bodies, KON, {});
+          db.prepare("UPDATE cs_reply_proposals SET evidence = ? WHERE id = ?").run(JSON.stringify("not json at all"), idGarb);
+          eq((await rp.processProposal(idGarb, deps({ env: KON }))).reason, "kjoper_svar_ikke_godt_svar", "ks-n1b: a JSON string that is not an object stays closed");
           // Daniel pressing Send is not held by the good-answer gate.
           const { id: idD } = buyer(bodies, KON, {});
           const ap = await rp.approveProposal(idD, {}, { env: KON, sendRaw, liveTransport: true });
@@ -668,6 +691,9 @@ export function runCsReplyProposalsTests(opts: { log?: boolean } = {}): Promise<
           ok(String(got[0]?.textContent).includes("[Svarforslag venter på deg]") && !String(got[0]?.textContent).includes(tq.email), "cr53b: …in the usual wording, without the customer's address");
           await cw.runCsWatchdog({ send: sendQ, now: new Date(base + 60_000), adminEmail: "admin@example.no", trigger: "manual", env: OFF });
           eq(count(`(${qid})`), 1, "cr53c: …and not again in the run after");
+          const before = got.length;
+          await cw.runCsWatchdog({ send: sendQ, now: new Date(base + 25 * 3600_000), adminEmail: "admin@example.no", trigger: "manual", env: OFF });
+          eq(got.slice(before).filter((o) => String(o.textContent).includes("[Svarforslag venter på deg]")).length, 0, "cr53d: …nor 25 h later while the proposal still waits (once, not every 24 h)");
         }
         const d = cw.buildDailyDigest(new Date());
         ok(d.text.includes("GODKJENNINGSKØ") && /svar sendt automatisk/.test(d.text) && d.text.includes("SVAR SOM IKKE KOM UT"), "cr52: the digest shows auto-sent vs Daniel, the approval queue and failed replies");

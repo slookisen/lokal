@@ -103,7 +103,10 @@ export interface KjoperSvarErklaering {
 export function parseKjoperSvarErklaering(evidence: string | null | undefined): KjoperSvarErklaering | null {
   if (!evidence) return null;
   try {
-    const e = (JSON.parse(evidence) as { kjoper_svar?: { tema?: unknown; alle_deler_besvart?: unknown } } | null)?.kjoper_svar;
+    let parsed: unknown = JSON.parse(evidence);
+    // A double-encoded declaration (a JSON string holding a JSON object) is accepted; anything else fails closed.
+    if (typeof parsed === "string") parsed = JSON.parse(parsed);
+    const e = (parsed as { kjoper_svar?: { tema?: unknown; alle_deler_besvart?: unknown } } | null)?.kjoper_svar;
     if (!e || typeof e !== "object") return null;
     if (e.alle_deler_besvart !== true) return null;
     if (typeof e.tema !== "string" || !(KJOPER_SVAR_TEMAER as readonly string[]).includes(e.tema)) return null;
@@ -269,6 +272,9 @@ function decodeHtmlEntities(s: string): string {
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&nbsp;/g, " ")
+    .replace(/&aring;/g, "å").replace(/&Aring;/g, "Å")
+    .replace(/&oslash;/g, "ø").replace(/&Oslash;/g, "Ø")
+    .replace(/&aelig;/g, "æ").replace(/&AElig;/g, "Æ")
     .replace(/&amp;/g, "&");
 }
 
@@ -399,11 +405,13 @@ function linkedProfiles(bodyText: string | null | undefined, bodyHtml?: string |
 }
 
 /** Does `textLower` name (case-insensitive) at least one product of the agent? */
-function textNamesProductOf(agentId: string, textLower: string): boolean {
+function textNamesProductOf(agentId: string, text: string): boolean {
   const rows = getDb().prepare(`SELECT name FROM products WHERE agent_id = ?`).all(agentId) as Array<{ name: string }>;
   return rows.some((r) => {
-    const n = String(r.name ?? "").trim().toLowerCase();
-    return n.length >= MIN_PRODUCT_NAME_LEN && textLower.includes(n);
+    const n = String(r.name ?? "").trim();
+    if (n.length < MIN_PRODUCT_NAME_LEN) return false;
+    // Whole-word, Unicode-aware match: «Ost» must not hit «post», inflected forms fail closed.
+    return new RegExp(`(?<![\\p{L}\\p{N}])${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "iu").test(text);
   });
 }
 
@@ -423,7 +431,11 @@ export function kjoperSvarNotGoodReason(p: Pick<ProposalRow, "body_text" | "body
   if (profiles.length === 0) {
     return decl.tema === "vare" ? "temaet er «vare», men svaret lenker ikke til noen produsentprofil" : null;
   }
-  const text = `${p.body_text ?? ""}\n${(p.body_html ?? "").replace(/<[^>]*>/g, " ")}`.toLowerCase();
+  // Match against the prose only: tags (and so href values), URLs and links are removed first,
+  // since a profile slug is the farm name and would otherwise «name» a product by itself.
+  let text = `${p.body_text ?? ""}\n${decodeHtmlEntities((p.body_html ?? "").replace(/<[^>]*>/g, " "))}`;
+  for (const l of extractLinks(p.body_text, p.body_html).sort((a, b) => b.length - a.length)) text = text.split(l).join(" ");
+  text = text.replace(SCHEME_URL_RE, " ").replace(WWW_URL_RE, " ");
   const missing = profiles.filter((l) => !l.agentId || !textNamesProductOf(l.agentId, text)).map((l) => l.url);
   if (missing.length > 0) return `svaret nevner ingen vare fra den lenkede profilen: ${missing.join(", ")}`;
   return null;

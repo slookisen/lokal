@@ -474,7 +474,7 @@ export async function runCsWatchdog(
       console.error(`[cs-watchdog] ${lines.length} new item(s) need attention but ADMIN_NOTIFICATION_EMAIL is not set`);
     } else {
       const text =
-        `Disse sakene har ingen svar eller håndtering etter 24 timer, eller har feilet:\n\n` +
+        `Disse sakene venter på deg, har ingen svar etter 24 timer, eller har feilet:\n\n` +
         lines.join("\n") +
         (due.length > shown.length ? `\n… og ${due.length - shown.length} til (kommer i neste varsel).` : "") +
         `\n\nAlt som venter: ${adminCrmUrl()} (Trenger svar)\n` +
