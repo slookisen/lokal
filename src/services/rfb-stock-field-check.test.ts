@@ -339,6 +339,84 @@ export async function runRfbStockFieldCheckTests(opts: { log?: boolean } = {}): 
     assertEq([postDry.status, postDry.body?.dry_run, keys(postDry.body?.selected ?? [])], [200, true, ["a01:about"]],
       "POST /run without apply is a dry run");
 
+    // ── N3: tick off without the flag, 409 on a parallel apply, /last auth ──
+    const prevFlag = process.env.RFB_ENRICHMENT_NIGHTLY_ENABLED;
+    process.env.RFB_ENRICHMENT_NIGHTLY_ENABLED = "false";
+    const rowsBeforeTick = (db.prepare(`SELECT COUNT(*) AS n FROM rfb_stock_field_checks`).get() as any).n;
+    const tick = await mod.tickStockFieldCheck(new Date("2026-12-02T03:10:00Z"));
+    assertEq([tick, (db.prepare(`SELECT COUNT(*) AS n FROM rfb_stock_field_checks`).get() as any).n], [null, rowsBeforeTick],
+      "tick does nothing while RFB_ENRICHMENT_NIGHTLY_ENABLED is off");
+    if (prevFlag === undefined) delete process.env.RFB_ENRICHMENT_NIGHTLY_ENABLED;
+    else process.env.RFB_ENRICHMENT_NIGHTLY_ENABLED = prevFlag;
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => { release = r; });
+    const blockingCheck = async (input: SpotCheckStoredFieldInput): Promise<SpotCheckStoredFieldOutput> => {
+      await gate;
+      return stubCheck(input);
+    };
+    const inFlight = mod.runStockFieldCheckBatch({ dryRun: false, db }, { check: blockingCheck, judge: okJudge });
+    assertEq(mod.isStockFieldCheckRunning(), true, "a batch is running");
+    const parallel = await callRoute(rfbStockFieldCheckRouter, "POST", "/run", { "x-admin-key": testKey }, { apply: true });
+    assertEq(parallel.status, 409, "POST /run apply while a batch runs -> 409");
+    release();
+    await inFlight;
+    const lastNoKey = await callRoute(rfbStockFieldCheckRouter, "GET", "/last", {});
+    assertEq(lastNoKey.status, 403, "GET /last without admin key -> 403");
+
+    // ── B1: per-item judge failure vs. outage streak ──────────────────────
+    const mkDb = (ids: string[]): Database.Database => {
+      const d = new Database(":memory:");
+      initMod.__initSchemaForTesting(d as any);
+      for (const id of ids) {
+        d.prepare(
+          `INSERT INTO agents (id, name, description, provider, contact_email, url, role, api_key, vertical_id)
+           VALUES (?, ?, 'x', 'test', 'x@example.com', ?, 'producer', ?, 'rfb')`,
+        ).run(id, `Gard ${id}`, `https://${id}.no`, `k-${id}`);
+        d.prepare(
+          `INSERT INTO agent_knowledge (agent_id, website, about, verification_status, curated_fields, field_provenance)
+           VALUES (?, ?, ?, 'verified', '{}', '{}')`,
+        ).run(id, `https://${id}.no`, `Tekst ${id} om garden.`);
+      }
+      return d;
+    };
+    const judgeFailCheck = (failing: Set<string>, failure: "error" | "timeout") =>
+      async (input: SpotCheckStoredFieldInput): Promise<SpotCheckStoredFieldOutput> => {
+        const id = input.ownName.replace("Gard ", "");
+        calls.push(id);
+        const fails = failing.has(id);
+        return {
+          result: {
+            status: fails ? "mismatch" : "match", checked_url: null, urls_tried: [],
+            reason: fails ? "LLM judge unavailable (error: uventet/tvetydig dommersvar)" : "ok",
+            matched_page_kind: null, judge: fails ? "deterministic" : "llm", unsupported_claims: [],
+            judge_failure: fails ? failure : null,
+          } as any,
+          mismatchKind: fails ? "no_source" : null,
+          sourceUrl: null,
+        };
+      };
+    const db3 = mkDb(["b01", "b02", "b03", "b04", "b05"]);
+    calls.length = 0;
+    const p1 = await mod.runStockFieldCheckBatch({ dryRun: false, db: db3 }, { check: judgeFailCheck(new Set(["b02", "b05"]), "error"), judge: okJudge });
+    const rows3 = db3.prepare(`SELECT agent_id, outcome, reason FROM rfb_stock_field_checks ORDER BY agent_id`).all() as any[];
+    assertEq(rows3.map((r) => `${r.agent_id}:${r.outcome}`), ["b01:match", "b02:unverifiable", "b03:match", "b04:match", "b05:unverifiable"],
+      "per-item judge failure stored as unverifiable; later items counted in the same run (incl. a failure at the end)");
+    assertTrue(/uventet\/tvetydig dommersvar/.test(rows3[1]?.reason ?? ""), "unverifiable row carries the judge reason");
+    assertEq([p1.about_halted_reason, p1.about_judge_item_failures, p1.checked, p1.remaining_after], [null, 2, 5, 0],
+      "per-item failures do not halt the run");
+    calls.length = 0;
+    const p2 = await mod.runStockFieldCheckBatch({ dryRun: false, db: db3 }, { check: judgeFailCheck(new Set(["b02", "b05"]), "error"), judge: okJudge });
+    assertEq([calls.length, p2.checked], [0, 0], "next run does not stall on the failed item (it is counted)");
+    db3.close();
+
+    const db4 = mkDb(["c01", "c02", "c03", "c04", "c05"]);
+    calls.length = 0;
+    const s1 = await mod.runStockFieldCheckBatch({ dryRun: false, db: db4 }, { check: judgeFailCheck(new Set(["c01", "c02", "c03", "c04", "c05"]), "timeout"), judge: okJudge });
+    assertEq([calls, s1.about_halted_reason, s1.stored, s1.about_deferred, s1.remaining_after],
+      [["c01", "c02", "c03"], "judge_failure_streak", { match: 0, mismatch: 0, unverifiable: 0 }, 5, 5],
+      `${mod.JUDGE_FAILURE_STREAK_HALT} judge failures in a row = outage: nothing stored, about checks stop`);
+    db4.close();
+
     // ── one pass through the real spot-check (fetch stubbed, no judge) ─────
     const db2 = new Database(":memory:");
     initMod.__setDbForTesting(db2 as any);

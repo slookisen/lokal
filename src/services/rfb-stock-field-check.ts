@@ -26,9 +26,12 @@
 // Caps per run: at most STOCK_FIELD_CHECK_MAX_ITEMS_PER_RUN profile-fields,
 // at most STOCK_FIELD_CHECK_MAX_JUDGE_CALLS_PER_RUN about-judge calls (an
 // about check can ask the judge twice, so a check only starts while two calls
-// are left), and STOCK_FIELD_CHECK_MAX_RUNTIME_MS. A judge that cannot answer
-// stops the about checks for the run and nothing is stored for that item, so
-// an outage never lands in the count. Rows already counted for the same
+// are left), and STOCK_FIELD_CHECK_MAX_RUNTIME_MS. Judge failures: an outage
+// ("unavailable", or JUDGE_FAILURE_STREAK_HALT timeout/error failures in a
+// row) stops the about checks for the run and stores nothing for those
+// items, so an outage never lands in the count; a timeout/error on single
+// items (no page text, an ambiguous answer, a 4xx on one prompt) is stored as
+// unverifiable with the judge's reason, so it cannot stall later runs. Rows already counted for the same
 // stored value are skipped (resume); a changed value is a candidate again.
 
 import { createHash, randomUUID } from "crypto";
@@ -55,6 +58,8 @@ export const STOCK_FIELD_CHECK_HOURS_UTC: readonly number[] = [3, 4];
 export const STOCK_FIELD_CHECK_MIN_HOURS_BETWEEN_RUNS = 20;
 /** An about check may ask the judge this many times (first look + second look). */
 const MAX_JUDGE_CALLS_PER_ABOUT_CHECK = 2;
+/** This many about judge failures (timeout/error) in a row = an outage. */
+export const JUDGE_FAILURE_STREAK_HALT = 3;
 
 export type StockField = "about" | "phone";
 export type StockSelectionReason = "no_source" | "undated_source" | "old_source" | "places_only";
@@ -192,7 +197,9 @@ export interface StockFieldCheckReport {
   /** about items left for a later run because the judge budget / judge was out. */
   about_deferred: number;
   stopped_reason: "limit" | "runtime" | null;
-  about_halted_reason: "judge_cap" | "judge_unavailable" | null;
+  about_halted_reason: "judge_cap" | "judge_unavailable" | "judge_failure_streak" | null;
+  /** about items whose judge failed on that item (timeout/error), stored as unverifiable. */
+  about_judge_item_failures: number;
   errors: number;
   remaining_after: number;
 }
@@ -247,6 +254,7 @@ export async function runStockFieldCheckBatch(
     about_deferred: 0,
     stopped_reason: null,
     about_halted_reason: null,
+    about_judge_item_failures: 0,
     errors: 0,
     remaining_after: pending.length,
   };
@@ -290,8 +298,17 @@ export async function runStockFieldCheckBatch(
       report.stored[outcome]++;
     };
 
+    const heldJudgeFailures: Array<{ c: StockCandidate; reason: string }> = [];
+    const releaseHeldJudgeFailures = (): void => {
+      for (const h of heldJudgeFailures.splice(0)) {
+        report.checked++;
+        report.about_judge_item_failures++;
+        store(h.c, "unverifiable", { judge: "deterministic", reason: `judge failed on this item: ${h.reason}` });
+      }
+    };
+
     for (const c of pending) {
-      if (report.checked >= limit) { report.stopped_reason = "limit"; break; }
+      if (report.checked + heldJudgeFailures.length >= limit) { report.stopped_reason = "limit"; break; }
       if (nowMs() - startedMs >= STOCK_FIELD_CHECK_MAX_RUNTIME_MS) { report.stopped_reason = "runtime"; break; }
       if (c.field === "about") {
         if (report.about_halted_reason) { report.about_deferred++; continue; }
@@ -317,13 +334,28 @@ export async function runStockFieldCheckBatch(
           judge: countingJudge,
         });
         if (c.field === "about" && result.judge_failure) {
-          // Judge outage: store nothing (the item stays uncounted) and stop
-          // the about checks for this run.
+          if (result.judge_failure === "unavailable") {
+            // Outage (no API key): store nothing, stop the about checks.
+            report.checked--;
+            report.about_halted_reason = "judge_unavailable";
+            report.about_deferred++;
+            continue;
+          }
+          // timeout / error: may be this item only (no page text, an
+          // ambiguous answer, a 4xx on one prompt) or an outage. Hold the
+          // item; a later about verdict releases the held ones as
+          // unverifiable, JUDGE_FAILURE_STREAK_HALT in a row is treated as
+          // an outage (held items dropped, nothing stored).
           report.checked--;
-          report.about_halted_reason = "judge_unavailable";
-          report.about_deferred++;
+          heldJudgeFailures.push({ c, reason: String(result.reason ?? "") });
+          if (heldJudgeFailures.length >= JUDGE_FAILURE_STREAK_HALT) {
+            report.about_halted_reason = "judge_failure_streak";
+            report.about_deferred += heldJudgeFailures.length;
+            heldJudgeFailures.length = 0;
+          }
           continue;
         }
+        if (c.field === "about") releaseHeldJudgeFailures();
         store(c, result.status as StockOutcome, {
           mismatch_kind: mismatchKind,
           judge: result.judge,
@@ -336,6 +368,9 @@ export async function runStockFieldCheckBatch(
         store(c, "unverifiable", { reason: `spot-check error: ${String(err?.message || err)}` });
       }
     }
+    // Fewer than JUDGE_FAILURE_STREAK_HALT failures at the end of the run:
+    // per-item failures, counted so the same item cannot stall later runs.
+    releaseHeldJudgeFailures();
   } finally {
     running = false;
   }
