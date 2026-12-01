@@ -73,6 +73,7 @@ import { computePageViewPruneLag, PRUNE_LAG_GRACE_DAYS } from "./services/health
 import { getRetentionWindowDays } from "./services/traffic-stats-compute";
 import { getWritePathHealth } from "./services/health-write-probe";
 import { getHealthCatalog, getHealthQueryCount } from "./services/health-cheap-counts";
+import { hostScopedHealthFields } from "./services/health-host-scope";
 import { MEMORY_LIMIT_MB, MEMORY_THRESHOLDS } from "./services/memory-thresholds";
 import { prewarmTrafficStats } from "./services/traffic-stats";
 import { AGENT_USAGE_PREWARM_INTERVAL_MS, prewarmAgentToolCalls } from "./services/agent-usage";
@@ -830,7 +831,7 @@ const BOOT_TIME = new Date().toISOString();
 // 512 MB) and the memory warning/critical thresholds, which scale with it:
 // services/memory-thresholds.ts, shared with the RFB marketing job's health gate.
 
-app.get("/health", (_req, res) => {
+app.get("/health", (req, res) => {
   const startMs = Date.now();
   try {
     const { marketplaceRegistry } = require("./services/marketplace-registry");
@@ -858,7 +859,18 @@ app.get("/health", (_req, res) => {
     // database.agents = all rows in `agents` with is_active=1 (no umbrella/vetted filter).
     // See dev-request 2026-08-21-rfb-produsenttall-kilde-til-sannhet for why this differs
     // from traffic.totalAgents (below) and from llms.txt's producer count.
-    const agentCount = (db.prepare("SELECT COUNT(*) as c FROM agents WHERE is_active = 1").get() as any).c;
+    // Host isolation (dev-request 2026-11-29-health-endpoint-ikke-host-isolert, A2A):
+    // database.agents, traffic.totalAgents/activeCities and `catalog` are scoped to the
+    // requesting host's vertical by hostScopedHealthFields() (services/health-host-scope.ts,
+    // same hostname rule as /api/stats). The RFB host (and every non-brand host) gets the
+    // exact fields as before, except that `catalog` carries only `rfb`; finn-tannlege /
+    // opplevagent get only their own catalog count and no RFB agents numbers.
+    const scoped = hostScopedHealthFields({
+      hostname: req.hostname,
+      catalog: getHealthCatalog(),
+      rfbAgentCount: () => (db.prepare("SELECT COUNT(*) as c FROM agents WHERE is_active = 1").get() as any).c,
+      rfbStats: stats,
+    });
     // slice 5 (serverheng): cached SWR count, null until the first background count lands.
     const queryCount = getHealthQueryCount(db);
 
@@ -930,7 +942,8 @@ app.get("/health", (_req, res) => {
       database: {
         latencyMs: dbLatencyMs,
         sizeMb: dbSizeMb,
-        agents: agentCount,
+        // RFB host only (omitted on finn-tannlege / opplevagent) — see `scoped` above.
+        ...(scoped.databaseAgents !== undefined ? { agents: scoped.databaseAgents } : {}),
         pageViews: pvCount,
         queries: queryCount,
         pageViewsCachedAgeMs: pvCounts.cachedAgeMs,
@@ -953,15 +966,21 @@ app.get("/health", (_req, res) => {
       // underlying value as GET /api/stats' registry.totalAgents (src/routes/a2a.ts, the
       // /api/stats handler) — both call the same cached getStats(). See dev-request
       // 2026-08-21-rfb-produsenttall-kilde-til-sannhet.
+      // totalAgents/activeCities are RFB-host only (dev-request
+      // 2026-11-29-health-endpoint-ikke-host-isolert): finn-tannlege / opplevagent get
+      // traffic.lastHourPageViews alone. database.latencyMs still times getStats() on
+      // every host.
       traffic: {
         lastHourPageViews: recentPv,
-        totalAgents: stats.totalAgents,
-        activeCities: stats.cities.length,
+        ...(scoped.traffic ?? {}),
       },
-      // ONE catalog number per vertical (services/honest-count.ts) — identical to the
-      // count llms.txt, the agent card, mcp.json/server-card and /api/stats' honestCount
-      // quote. Legacy fields above keep their documented meaning.
-      catalog: getHealthCatalog(),
+      // ONE catalog number per vertical (services/honest-count.ts, via the cached
+      // getHealthCatalog()) — identical to the count llms.txt, the agent card,
+      // mcp.json/server-card and /api/stats' honestCount quote. Only the requesting
+      // host's vertical: { rfb } / { dental } / { experiences } (dev-request
+      // 2026-11-29-health-endpoint-ikke-host-isolert). Legacy fields above keep their
+      // documented meaning.
+      catalog: scoped.catalog,
       // Numbers only here (public endpoint); per-stall request/job detail is
       // admin-only at GET /admin/analytics/ops/event-loop.
       eventLoop: getEventLoopSummary(),
