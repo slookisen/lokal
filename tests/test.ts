@@ -54995,6 +54995,24 @@ runSerial(async () => {
   }
 });
 
+// Varer klare ved første innlogging, punkt 9 (AK9): nye eiere rett til eiersiden etter bekreftet kode.
+// Swaps the getDb() singleton and env (restored in finally) — runSerial.
+runSerial(async () => {
+  console.log("\n── nye eiere rett til eiersiden etter bekreftet kode ──");
+  try {
+    const { runOwnerClaimDirectPortalTests } = require("../src/routes/owner-claim-direct-portal.test") as
+      typeof import("../src/routes/owner-claim-direct-portal.test");
+    const r = await runOwnerClaimDirectPortalTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("owner-claim-direct-portal: " + f);
+    console.log(`  owner-claim-direct-portal: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-claim-direct-portal: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // Swaps the getDb() singleton and env (restored in finally) — runSerial, tail position.
 runSerial(async () => {
   console.log("\n── produktimport skive 3b-1: forhåndsuttrekk før utsendelse ──");
