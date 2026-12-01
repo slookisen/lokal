@@ -515,7 +515,7 @@ export async function runOwnerImportTests(opts: { log?: boolean } = {}): Promise
       assertEq(by("Surdeigsbrød").price, undefined, "publish: an explicit price: null clears the price");
       assertTrue(!!by("Bacon") && r.body.not_removed.includes("Bacon") && by("Bacon").price === "kr 99/kg",
         "publish: a product both published and listed for removal is published, not removed");
-      assertEq(by("Saft").price, "kr 70/l", "publish: an edited price drops «fra» and «ekskl. mva.»");
+      assertEq(by("Saft").price, "kr 70/pakke", "publish: an edited price drops «fra» and «ekskl. mva.» (cheapest variant «0,5 l» is the pack)");
       assertTrue(by("Syltetøy").price.startsWith("fra kr 45") && by("Syltetøy").price.endsWith("ekskl. mva."),
         "publish: an unedited price keeps «fra» and «ekskl. mva.»");
       assertEq(by("Ost").price, "kr 100000", "publish: OWNER_IMPORT_MAX_PRICE_NOK itself is accepted");
