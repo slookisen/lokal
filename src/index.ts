@@ -100,6 +100,7 @@ import { tickCsWatchdog, type CsTickState } from "./services/cs-watchdog";
 import { csAutosendEnabled, runCsAutosend } from "./services/cs-reply-proposals";
 import { csChangeRequestsEnabled, runCsChangeRequests } from "./services/cs-change-requests";
 import { rfbEnrichmentNightlyRouter } from "./routes/admin-rfb-enrichment-nightly";
+import { rfbStockFieldCheckRouter } from "./routes/admin-rfb-stock-field-check";
 import {
   isRfbEnrichmentNightlyEnabled,
   tickRfbEnrichmentNightly,
@@ -1187,6 +1188,10 @@ app.use("/admin/rfb-marketing-daily-run", adminLimiter, rfbMarketingDailyRunRout
 // would take tonight), POST /run ({apply?}, dry run by default), GET /last.
 // services/rfb-enrichment-nightly.ts; the night tick is further down.
 app.use("/admin/rfb-enrichment-nightly", adminLimiter, rfbEnrichmentNightlyRouter);
+// Read-only stock count of old «om oss» texts / phone numbers (dev-request
+// 2026-11-30-rfb-gammelt-lager-om-oss-og-telefon-repareres, points 1 and 3):
+// GET summary, POST /run (dry run unless apply:true), GET /last.
+app.use("/admin/rfb-stock-field-check", adminLimiter, rfbStockFieldCheckRouter);
 app.use("/admin/run-verifier", adminLimiter, adminRunVerifierRoutes);
 // dev-request 2026-10-23-rfb-flere-forstehenvendelser-dommer-bevis-og-kontaktuttrekk
 // (skive 1): read-only shadow preview of the second-line judge WITH own-website evidence.
@@ -3075,6 +3080,32 @@ if (isRfbEnrichmentNightlyEnabled()) {
   });
   setTimeout(() => { void rfbEnrichmentNightlyTick(); }, RFB_ENRICHMENT_FIRST_TICK_MS);
   setInterval(() => { void rfbEnrichmentNightlyTick(); }, RFB_ENRICHMENT_TICK_MS);
+}
+
+// ─── dev-request 2026-11-30-rfb-gammelt-lager-om-oss-og-telefon-repareres,
+// point 1: the read-only stock count. Runs the field spot-check over old /
+// unsourced about texts and old / Places-only phone numbers and stores the
+// outcome in rfb_stock_field_checks; never writes a profile. Same switch as
+// the nightly enrichment above (RFB_ENRICHMENT_NIGHTLY_ENABLED — no tick
+// otherwise); once a night in 03–04Z, persisted in boot_job_state; per-run
+// caps on items, judge calls and runtime (services/rfb-stock-field-check.ts).
+if (isRfbEnrichmentNightlyEnabled()) {
+  const stockFieldCheckTick = trackJob("rfb-stock-field-check", async () => {
+    try {
+      const { tickStockFieldCheck } = await import("./services/rfb-stock-field-check");
+      const r = await tickStockFieldCheck(new Date());
+      if (!r) return;
+      console.log(
+        `[rfb-stock-field-check] run_id=${r.run_id} checked=${r.checked} match=${r.stored.match} ` +
+          `mismatch=${r.stored.mismatch} unverifiable=${r.stored.unverifiable} judge=${r.judge_calls}/${r.judge_cap} ` +
+          `about_halted=${r.about_halted_reason ?? "-"} remaining=${r.remaining_after}`,
+      );
+    } catch (err) {
+      console.error("[rfb-stock-field-check] tick failed (non-fatal, retried next tick):", err);
+    }
+  });
+  setTimeout(() => { void stockFieldCheckTick(); }, 11 * 60_000);
+  setInterval(() => { void stockFieldCheckTick(); }, 15 * 60_000);
 }
 
 // ─── dev-request 2026-07-25-reisesok-korridor-discovery-og-naerhetssok
