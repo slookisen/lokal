@@ -169,6 +169,7 @@ import {
   refreshHomepageContent,
   selectHomepageContentRefreshTargetsByIds,
   type HcrProductNamesExtractor,
+  type HomepageContentRefreshResult,
 } from "../routes/admin-knowledge";
 import { slugify } from "../utils/slug";
 import { RFB_VERIFIER_SCOPE_SQL } from "../agents/lokal-agent-verifier";
@@ -929,6 +930,12 @@ export interface RfbHomepageRefreshRow {
     | "products_extraction_failed"
     | "products_extraction_skipped"
     | "products_curated_locked";
+  /**
+   * Only with opts.aboutMismatchRepair (the nightly content step, AK2): did
+   * the refresh replace the stored about the spot-check judged a mismatch,
+   * and if not, why (rfbAboutRepairReason).
+   */
+  about_repair?: { written: boolean; reason: string };
   ms: number;
 }
 
@@ -943,8 +950,64 @@ export type RfbHomepageRefreshFn = (
     categoriesCorroborateOnly?: boolean;
     /** refreshHomepageContent's extractProductNames — R6 only, never the morning send. */
     extractProductNames?: HcrProductNamesExtractor;
+    /**
+     * refreshHomepageContent's aboutMismatchRepair for this agent — R6's
+     * content step only, for a stock-count mismatch row (AK2), never the
+     * morning send: the value_hash of the stored about judged a mismatch.
+     */
+    aboutMismatchRepair?: { storedValueHash: string; aboutOnly?: boolean };
   },
 ) => Promise<RfbHomepageRefreshRow>;
+
+/**
+ * AK2: why a refresh with aboutMismatchRepair did not replace the stored
+ * about (or that it did). Derived from the refresh's own per-agent report;
+ * PURE. Codes: about_replaced | about_curated_locked | about_judge_unavailable
+ * | about_quality_rejected | about_not_supported | about_not_better |
+ * refresh_timeout | hijacked | write_failed | homepage_fetch_failed (the
+ * refresh reported an error for the agent) | about_write_refused (judges
+ * approved, the gate or a changed stored text
+ * refused) | about_candidate_rejected (a deterministic guard dropped the
+ * page's text) | no_about_candidate (no usable text on the page, the page's
+ * text is the stored one, or the gate refused before any judge).
+ */
+export function rfbAboutRepairReason(
+  raced: Pick<HomepageContentRefreshResult, "changed" | "skipped_curated" | "skipped_unsubstantiated" | "about_reviews" | "errors">,
+  agentId: string,
+): { written: boolean; reason: string } {
+  if (raced.changed.some((c) => c.agent_id === agentId && c.fields.includes("about"))) {
+    return { written: true, reason: "about_replaced" };
+  }
+  // The refresh failed for this agent: its own reason, not "no candidate".
+  const err = (raced.errors ?? []).find((e) => e.agent_id === agentId)?.error;
+  if (err) {
+    if (err.startsWith(HCR_DEADLINE_EXCEEDED)) return { written: false, reason: "refresh_timeout" };
+    if (err.startsWith(HCR_THEME_SPAM_PAGE_ERROR)) return { written: false, reason: "hijacked" };
+    if (err.startsWith("write_failed") || err.startsWith("provenance_merge_failed")) return { written: false, reason: "write_failed" };
+    return { written: false, reason: "homepage_fetch_failed" };
+  }
+  if (raced.skipped_curated.some((c) => c.agent_id === agentId && c.fields.includes("about"))) {
+    return { written: false, reason: "about_curated_locked" };
+  }
+  const reviews = (raced.about_reviews ?? []).filter((r) => r.agent_id === agentId);
+  const last = reviews.length > 0 ? reviews[reviews.length - 1].about_review : null;
+  if (last) {
+    if (last.unavailable) return { written: false, reason: "about_judge_unavailable" };
+    if (!last.quality.approved) return { written: false, reason: "about_quality_rejected" };
+    if (last.facts && !last.facts.supported) return { written: false, reason: "about_not_supported" };
+    if (last.comparison && last.comparison.verdict !== "BEDRE") return { written: false, reason: "about_not_better" };
+    return { written: false, reason: "about_write_refused" };
+  }
+  const aboutReason = raced.skipped_unsubstantiated.some(
+    (c) =>
+      c.agent_id === agentId &&
+      !c.reason.startsWith(HCR_CATEGORIES_NOT_SUPPORTED) &&
+      !c.reason.startsWith(HCR_PRODUCTS_NOT_SUPPORTED) &&
+      !c.reason.startsWith(HCR_PRODUCTS_EXTRACTION_FAILED) &&
+      !c.reason.startsWith(HCR_PRODUCTS_EXTRACTION_SKIPPED),
+  );
+  return { written: false, reason: aboutReason ? "about_candidate_rejected" : "no_about_candidate" };
+}
 
 /**
  * POST /admin/homepage-content-refresh {agentIds:[agentId], apply:true}, in
@@ -976,6 +1039,10 @@ export const refreshRfbCandidateHomepage: RfbHomepageRefreshFn = async (db, agen
         fetchImpl: opts.fetchImpl,
         ...(opts.categoriesCorroborateOnly ? { categoriesCorroborateOnly: true } : {}),
         ...(opts.extractProductNames ? { extractProductNames: opts.extractProductNames } : {}),
+        ...(opts.aboutMismatchRepair
+          ? { aboutMismatchRepair: new Map([[agentId, opts.aboutMismatchRepair.storedValueHash]]) }
+          : {}),
+        ...(opts.aboutMismatchRepair?.aboutOnly ? { aboutMismatchRepairOnly: new Set([agentId]) } : {}),
       }),
       timedOut,
     ]).finally(() => clearTimeout(timer));
@@ -1015,6 +1082,7 @@ export const refreshRfbCandidateHomepage: RfbHomepageRefreshFn = async (db, agen
       ...(rejected ? { rejected } : {}),
       ...(corroboration ? { categories_corroboration: corroboration } : {}),
       ...(productNames ? { product_names: productNames } : {}),
+      ...(opts.aboutMismatchRepair ? { about_repair: rfbAboutRepairReason(raced, agentId) } : {}),
     };
     // Hijacked domain: the page-level skip (nothing written) or the
     // candidate-level rejection (other fields may still have been written).

@@ -51111,6 +51111,26 @@ runSerial(async () => {
   }
 });
 
+// A2A dev-request 2026-11-30-rfb-gammelt-lager-om-oss-og-telefon-repareres,
+// spec point 4 (AK2): the nightly content step repairs a stored about the
+// stock count judged a mismatch. Own in-memory DB per block + globalThis.fetch
+// stub + about-judge stub — runSerial.
+runSerial(async () => {
+  console.log("\n── RFB stock about repair (nightly content step) ──");
+  try {
+    const { runRfbStockAboutRepairTests } = require("../src/services/rfb-stock-about-repair.test") as
+      typeof import("../src/services/rfb-stock-about-repair.test");
+    const ar = await runRfbStockAboutRepairTests({ log: false });
+    passed += ar.passed;
+    failed += ar.failed;
+    for (const f of ar.failures) failures.push("rfb-stock-about-repair: " + f);
+    console.log(`  rfb-stock-about-repair: ${ar.passed} passed, ${ar.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-stock-about-repair: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-09-22-telefon-css-js-identifikator-falske-positiver,
 // point 3 (PR #909, round 4 of review — the one authorized exception to the
 // 3-round cap, scoped to exactly round 3's 3 CHANGES-REQUESTED findings):

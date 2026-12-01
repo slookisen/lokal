@@ -7728,6 +7728,23 @@ function initSchema(db: Database.Database): void {
       )
     `);
     db.exec(`CREATE INDEX IF NOT EXISTS idx_rfb_stock_field_checks_outcome ON rfb_stock_field_checks(field_name, outcome)`);
+    // Spec point 4 (AK2): repair bookkeeping for `about` rows with outcome
+    // mismatch, written by the nightly content step (services/rfb-stock-
+    // about-repair.ts). repair_status NULL (never attempted) | 'repaired' |
+    // 'waiting'. Additive, nullable columns, idempotent.
+    const have = new Set(
+      (db.prepare(`PRAGMA table_info(rfb_stock_field_checks)`).all() as Array<{ name: string }>).map((c) => c.name),
+    );
+    for (const [col, type] of [
+      ["repair_status", "TEXT"],
+      ["repair_reason", "TEXT"],
+      ["repair_attempted_at", "TEXT"],
+      ["repair_attempts", "INTEGER NOT NULL DEFAULT 0"],
+      ["repaired_at", "TEXT"],
+      ["repair_run_id", "TEXT"],
+    ] as const) {
+      if (!have.has(col)) db.exec(`ALTER TABLE rfb_stock_field_checks ADD COLUMN ${col} ${type}`);
+    }
   } catch (err) {
     console.error("Migration rfb_stock_field_checks failed:", err);
   }

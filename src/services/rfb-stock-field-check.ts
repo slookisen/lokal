@@ -40,7 +40,7 @@
 // already counted for the same stored value are skipped (resume); a changed
 // value is a candidate again.
 
-import { createHash, randomUUID } from "crypto";
+import { randomUUID } from "crypto";
 import { getDb } from "../database/init";
 import {
   currentFieldSpotCheckJudge,
@@ -50,6 +50,7 @@ import {
 import { fieldSourceTypes, latestFieldSourceRecord } from "./field-spot-check-site-search";
 import { getJobLastCompletedAt, markJobCompleted } from "./boot-job-gate";
 import { isRfbEnrichmentNightlyEnabled } from "./rfb-enrichment-nightly";
+import { stockValueHash, summarizeAboutRepair, type AboutRepairSummary } from "./rfb-stock-about-repair";
 
 export const STOCK_FIELD_CHECK_JOB = "rfb-stock-field-check";
 /** about: a latest source before this is "old". */
@@ -109,9 +110,8 @@ export function classifyStockCandidate(
   return null;
 }
 
-export function stockValueHash(value: string): string {
-  return createHash("sha256").update(value.trim()).digest("hex");
-}
+/** sha256 of the trimmed value (one definition, shared with the nightly repair). */
+export { stockValueHash };
 
 export interface StockCandidate {
   agent_id: string;
@@ -289,7 +289,9 @@ export async function runStockFieldCheckBatch(
          mismatch_kind = excluded.mismatch_kind, judge = excluded.judge, value_hash = excluded.value_hash,
          source_date = excluded.source_date, source_url = excluded.source_url,
          checked_url = excluded.checked_url, matched_page_kind = excluded.matched_page_kind,
-         reason = excluded.reason, run_id = excluded.run_id, checked_at = excluded.checked_at`,
+         reason = excluded.reason, run_id = excluded.run_id, checked_at = excluded.checked_at,
+         repair_status = NULL, repair_reason = NULL, repair_attempted_at = NULL,
+         repair_attempts = 0, repaired_at = NULL, repair_run_id = NULL`,
     );
     const store = (
       c: StockCandidate,
@@ -416,6 +418,8 @@ export interface StockFieldSummary {
 export function summarizeStockFieldChecks(db: any = getDb()): {
   fields: Record<StockField, StockFieldSummary>;
   last_checked_at: string | null;
+  /** Spec point 4 (AK2): the nightly content step's repair of `about` mismatches. */
+  about_repair: AboutRepairSummary;
 } {
   const candidates = listStockCandidates(db);
   const currentKeys = new Set(candidates.map((c) => `${c.agent_id}\u0000${c.field}\u0000${c.value_hash}`));
@@ -450,7 +454,7 @@ export function summarizeStockFieldChecks(db: any = getDb()): {
     else f.outcomes.unverifiable++;
     if (!last || r.checked_at > last) last = r.checked_at;
   }
-  return { fields, last_checked_at: last };
+  return { fields, last_checked_at: last, about_repair: summarizeAboutRepair(db) };
 }
 
 /** Is the night tick due? PURE. */
