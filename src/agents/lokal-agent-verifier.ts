@@ -4010,6 +4010,10 @@ export function buildRunEnvelope(input: {
     // meta.metric: true on every claim platform-verifier §4 has no probe for
     // (dev-request 2026-11-29-verifier-krav-uten-probe-merkes-metrikk, slice 2).
     // Probed and so unmarked: agents_verified (§4.10) and hourly_report (§4.4).
+    // N4 (same dev-request, spec point 1): counters nobody reads (no probe,
+    // charter, monitored-routines entry, controller script or lokal reader)
+    // are in `notes` as kind=value instead: agents_email_ownership_unproven_enforced
+    // and agents_paraply_epost_mangler.
     claims: [
       { type: "db_state_change", value: verified, meta: { kind: "agents_verified", agent_ids: verifiedAgentIds } },
       { type: "db_state_change", value: newlyVerified, meta: { kind: "agents_newly_verified", metric: true } },
@@ -4036,11 +4040,6 @@ export function buildRunEnvelope(input: {
         : []),
       { type: "db_state_change", ...snap("brreg_inactive_flagged", brregFlagged) },
       { type: "db_state_change", ...snap("agents_domain_incoherent", domainIncoherent) },
-      {
-        type: "db_state_change",
-        value: emailOwnershipUnprovenEnforced,
-        meta: { kind: "agents_email_ownership_unproven_enforced", metric: true },
-      },
       {
         type: "db_state_change",
         value: emailOwnershipReportOnlyResults.length,
@@ -4074,7 +4073,6 @@ export function buildRunEnvelope(input: {
           reasons: sortedCounts(verifiedDemotedReasons),
         },
       },
-      { type: "db_state_change", value: paraplyBlocked, meta: { kind: "agents_paraply_epost_mangler", metric: true } },
       {
         type: "db_state_change",
         value: emailCrossTldHomepage.length,
@@ -4098,7 +4096,8 @@ export function buildRunEnvelope(input: {
       `Verified ${r.length} agents, ${verified} passed kvalitets-gate, ${newlyEligible} added to outreach_ready_pool` +
       (judgeOutageClaim
         ? `; second-line judge outage: ${judgeOutage.infra_failures} infra failures, ${judgeOutage.judge_unavailable} judge_unavailable`
-        : ""),
+        : "") +
+      `; agents_email_ownership_unproven_enforced=${emailOwnershipUnprovenEnforced} agents_paraply_epost_mangler=${paraplyBlocked}`,
   };
 }
 
