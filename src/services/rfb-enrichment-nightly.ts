@@ -145,6 +145,18 @@
 // (rfbEnrichmentContactedVerifiedHeld), after every cohort row, same cap; and
 // a field that missed twice on the homepage is marked needs_owner and not
 // taken for 60 days (RFB_ENRICHMENT_NEEDS_OWNER_*).
+// AK2 (dev-request 2026-11-30-rfb-gammelt-lager-om-oss-og-telefon-repareres,
+// spec point 4): a profile whose stored `about` the RFB stock count judged a
+// MISMATCH with its own site (rfb_stock_field_checks, not yet repaired, same
+// value_hash as the stored text) is a content_refresh row — and only
+// content_refresh's — ranked FIRST (ahead of D4's rank 0), within the cap and
+// the retry window. A cohort row qualifies as it is; a row left out ONLY as
+// contacted is added for content_refresh alone (every other exclusion —
+// customer/owner, curated lock, opt-out, … — still wins). The refresh gets
+// aboutMismatchRepair, so a homepage-sourced stored about may be replaced by
+// a page text that passes every write check (rfb-stock-about-repair.ts). The
+// attempt is recorded on the stock row: repaired (kept) or waiting + reason;
+// counted in the step's extra.about_mismatch_repair.
 //
 // Load and timing guards (serverheng):
 //   • Flag RFB_ENRICHMENT_NIGHTLY_ENABLED ("1"/"true"), default OFF. Off =
@@ -245,6 +257,7 @@ import { outreachSentLogHasVerticalColumn } from "./outreach-suppression-signals
 import { hasContactRetentionMarkers } from "./privacy-retention";
 import { createLlmCallMeter, runWithLlmCallMeter, type LlmCallMeter } from "./llm-call-meter";
 import { refreshRfbCandidateHomepage } from "./rfb-marketing-daily";
+import { currentAboutMismatchHash, readAboutMismatchQueue, recordAboutRepairAttempt } from "./rfb-stock-about-repair";
 import { generateGardssalgProductList, type GardssalgProductsExtractionDiagnostic } from "./gardssalg-product-list";
 import type { HcrProductNamesExtractor } from "../routes/admin-knowledge";
 import { classifyTerminalRow } from "../routes/admin-agents-terminal-repark";
@@ -1214,6 +1227,19 @@ export interface RfbEnrichmentCohort {
    * `contacted` in `excluded`.
    */
   contactedHeld?: RfbEnrichmentCohortRow[];
+  /**
+   * AK2: agent_id → value_hash of the stored about the stock count judged a
+   * mismatch (unrepaired, and the CURRENT about still hashes to it), for rows
+   * in `rows`, `contactedHeld` or `aboutMismatchContacted`. content_refresh
+   * ranks them first; no other step looks at it.
+   */
+  aboutMismatch?: Map<string, string>;
+  /**
+   * AK2: mismatch rows left out ONLY as contacted and not already in
+   * contactedHeld. Only content_refresh may take them (for the about repair);
+   * still counted as `contacted` in `excluded`.
+   */
+  aboutMismatchContacted?: RfbEnrichmentCohortRow[];
 }
 
 /** What the preview / run report show of the cohort. The claim_priority keys exist only with the D4 flag. */
@@ -1555,6 +1581,8 @@ export async function loadRfbEnrichmentCohort(db: Db, nowMs: number = Date.now()
   const openClaims = isRfbEnrichmentClaimPriorityEnabled()
     ? readRfbOpenOwnerClaims(db, nowMs, resolveRfbEnrichmentClaimPriorityDays())
     : null;
+  // AK2: the stock count's unrepaired about mismatches (empty when none).
+  const mismatchQueue = readAboutMismatchQueue(db);
   await yieldToEventLoop();
 
   const excluded: Record<RfbEnrichmentExclusion, number> = {
@@ -1573,6 +1601,8 @@ export async function loadRfbEnrichmentCohort(db: Db, nowMs: number = Date.now()
   const claimPriority = openClaims ? new Map<string, number>() : null;
   let admittedUnvetted = 0;
   const contactedHeld: RfbEnrichmentCohortRow[] = [];
+  const aboutMismatch = new Map<string, string>();
+  const aboutMismatchContacted: RfbEnrichmentCohortRow[] = [];
   for (let i = 0; i < base.length; i++) {
     if (i > 0 && i % 200 === 0) await yieldToEventLoop();
     const r = base[i];
@@ -1586,19 +1616,20 @@ export async function loadRfbEnrichmentCohort(db: Db, nowMs: number = Date.now()
       reason = null;
       admitted = true;
     }
+    const mismatchHash = mismatchQueue.size > 0 ? currentAboutMismatchHash(mismatchQueue, r.id, r.about) : null;
     if (reason) {
       excluded[reason]++;
       // B3: contacted is the ONLY reason (the same check with no contact
       // signals lets the row in) and the row is verified + held by the gate.
-      if (
-        reason === "contacted" &&
-        cohortExclusionOf(r, optOut, NO_CONTACTED_SIGNALS, false) === null &&
-        rfbEnrichmentContactedVerifiedHeld(r)
-      ) {
-        contactedHeld.push(toCohortRow(r));
+      // AK2: the same "contacted only" test admits an about mismatch.
+      if (reason === "contacted" && cohortExclusionOf(r, optOut, NO_CONTACTED_SIGNALS, false) === null) {
+        if (rfbEnrichmentContactedVerifiedHeld(r)) contactedHeld.push(toCohortRow(r));
+        else if (mismatchHash) aboutMismatchContacted.push(toCohortRow(r));
+        if (mismatchHash) aboutMismatch.set(r.id, mismatchHash);
       }
       continue;
     }
+    if (mismatchHash) aboutMismatch.set(r.id, mismatchHash);
     const row = toCohortRow(r);
     rows.push(row);
     byTier[String(row.tier)] = (byTier[String(row.tier)] ?? 0) + 1;
@@ -1607,7 +1638,15 @@ export async function loadRfbEnrichmentCohort(db: Db, nowMs: number = Date.now()
       if (admitted) admittedUnvetted++;
     }
   }
-  const out: RfbEnrichmentCohort = { rows, considered: base.length, excluded, by_tier: byTier, contactedHeld };
+  const out: RfbEnrichmentCohort = {
+    rows,
+    considered: base.length,
+    excluded,
+    by_tier: byTier,
+    contactedHeld,
+    aboutMismatch,
+    aboutMismatchContacted,
+  };
   if (claimPriority) {
     out.claimPriority = claimPriority;
     out.claimPriorityAdmittedUnvetted = admittedUnvetted;
@@ -1736,13 +1775,18 @@ function rfbEnrichmentRowIsThin(r: BaseRow): boolean {
  * job does can contact, claim or curate a producer).
  */
 async function refreshCohortRows(db: Db, cohort: RfbEnrichmentCohort): Promise<void> {
-  const ids = new Set([...cohort.rows, ...(cohort.contactedHeld ?? [])].map((r) => r.id));
+  const ids = new Set(
+    [...cohort.rows, ...(cohort.contactedHeld ?? []), ...(cohort.aboutMismatchContacted ?? [])].map((r) => r.id),
+  );
   const fresh = db.prepare(baseRowsSql()).all() as BaseRow[];
   await yieldToEventLoop();
   const byId = new Map<string, RfbEnrichmentCohortRow>();
   for (const r of fresh) if (ids.has(r.id)) byId.set(r.id, toCohortRow(r));
   cohort.rows = cohort.rows.map((r) => byId.get(r.id) ?? r);
   if (cohort.contactedHeld) cohort.contactedHeld = cohort.contactedHeld.map((r) => byId.get(r.id) ?? r);
+  if (cohort.aboutMismatchContacted) {
+    cohort.aboutMismatchContacted = cohort.aboutMismatchContacted.map((r) => byId.get(r.id) ?? r);
+  }
 }
 
 // ─── Step selection ────────────────────────────────────────────────────────
@@ -1772,6 +1816,8 @@ export interface RfbEnrichmentSelection {
   contact_email_not_in_knowledge?: { eligible: number; selected: number };
   /** content_refresh only (B3): of eligible/selected, contacted verified rows the gate holds. */
   contacted_verified_held?: { eligible: number; selected: number };
+  /** content_refresh only, when the stock count has about mismatches queued (AK2): of eligible/selected. */
+  about_mismatch?: { eligible: number; selected: number };
 }
 
 function parseMs(v: string | null | undefined): number | null {
@@ -1818,6 +1864,7 @@ function stepEligible(
   r: RfbEnrichmentCohortRow,
   ctx: SelectionContext,
   contactedHeld = false,
+  aboutMismatch = false,
 ): boolean | string {
   // B3: a contacted-verified-held row is content_refresh's only.
   if (contactedHeld && step !== "content_refresh") return false;
@@ -1851,6 +1898,12 @@ function stepEligible(
       const url = homepageOf(r);
       if (url === "" || isOwnPlatformHomepage({ website: r.k_website, url: r.a_url }) || !rfbEnrichmentSiteAnswers(r)) {
         return false;
+      }
+      // AK2: a stored about the stock count judged a mismatch with the
+      // producer's own site — never on a social/directory host (not the
+      // producer's own page).
+      if (aboutMismatch) {
+        return rfbEnrichmentHomepageHostExcluded(url) ? "skipped_directory_or_social_host" : true;
       }
       // B3: a field marked needs_owner (two misses, < 60 days) is no reason
       // to take the row; with no other reason left it is skipped (counted).
@@ -1913,6 +1966,15 @@ function buildSelectionContext(
 
 /** B3: contacted-verified-held rows rank behind every cohort row (tiers 0–6). */
 const RFB_ENRICHMENT_HELD_RANK_OFFSET = 100;
+/** AK2: an about mismatch ranks ahead of everything, D4's claim priority (0) included. */
+export const RFB_ENRICHMENT_ABOUT_MISMATCH_RANK = -1;
+
+/** AK2: the queued value_hash when content_refresh should repair this row's about now, else null. */
+export function rfbEnrichmentAboutMismatchHash(cohort: RfbEnrichmentCohort, r: RfbEnrichmentCohortRow): string | null {
+  return cohort.aboutMismatch && cohort.aboutMismatch.size > 0
+    ? currentAboutMismatchHash(cohort.aboutMismatch, r.id, r.about)
+    : null;
+}
 
 /**
  * Rows a step would take now: eligible, not attempted by this step within the
@@ -1926,23 +1988,39 @@ export async function selectRfbEnrichmentStepRows(
   cap: number,
 ): Promise<RfbEnrichmentSelection> {
   const last = ctx.attempts.get(step) ?? new Map<string, number>();
-  const picked: Array<{ row: RfbEnrichmentCohortRow; attemptMs: number; second: number; rank: number; held: boolean }> = [];
+  const picked: Array<{
+    row: RfbEnrichmentCohortRow;
+    attemptMs: number;
+    second: number;
+    rank: number;
+    held: boolean;
+    mismatch: boolean;
+  }> = [];
   const skipped: Record<string, number> = {};
   // B3: content_refresh also looks at the contacted-verified-held rows, after
   // the cohort's own rows (they rank behind every one of them, same cap).
   const held = step === "content_refresh" ? (cohort.contactedHeld ?? []) : [];
-  const all = held.length > 0 ? [...cohort.rows, ...held] : cohort.rows;
+  // AK2: content_refresh — and only it — also looks at the contacted about-
+  // mismatch rows that are not in `held`.
+  const mismatchContacted = step === "content_refresh" ? (cohort.aboutMismatchContacted ?? []) : [];
+  const all =
+    held.length > 0 || mismatchContacted.length > 0 ? [...cohort.rows, ...held, ...mismatchContacted] : cohort.rows;
+  const heldEnd = cohort.rows.length + held.length;
   for (let i = 0; i < all.length; i++) {
     if (i > 0 && i % 200 === 0) await yieldToEventLoop();
     const r = all[i];
-    const isHeld = i >= cohort.rows.length;
+    const isHeld = i >= cohort.rows.length && i < heldEnd;
+    const isMismatchContacted = i >= heldEnd;
+    const isMismatch = step === "content_refresh" && rfbEnrichmentAboutMismatchHash(cohort, r) !== null;
     const attemptMs = last.get(r.id) ?? null;
     // D4 (flag on only): a prioritised row's claim newer than this step's
     // last attempt earns ONE fresh attempt inside the retry window.
     const claimMs = cohort.claimPriority?.get(r.id);
     const freshClaim = claimMs !== undefined && attemptMs !== null && attemptMs < claimMs;
     if (attemptMs !== null && attemptMs > ctx.nowMs - ctx.retryMs && !freshClaim) continue;
-    const ok = stepEligible(step, r, ctx, isHeld);
+    // A contacted mismatch row is eligible only for the about repair.
+    if (isMismatchContacted && !isMismatch) continue;
+    const ok = stepEligible(step, r, ctx, isHeld || isMismatchContacted, isMismatch);
     if (typeof ok === "string") {
       skipped[ok] = (skipped[ok] ?? 0) + 1;
       continue;
@@ -1955,12 +2033,20 @@ export async function selectRfbEnrichmentStepRows(
     // where it can (their org_nr/website gain is unchanged).
     const second = step === "brreg_contact" && trimmed(r.contact_email) !== "" ? 1 : 0;
     // D4: a prioritised row ranks 0, ahead of tiers 1–6 (no priority → its tier, as before).
+    // AK2: an about mismatch ranks first (RFB_ENRICHMENT_ABOUT_MISMATCH_RANK).
     picked.push({
       row: r,
       attemptMs: attemptMs ?? 0,
       second,
-      rank: isHeld ? RFB_ENRICHMENT_HELD_RANK_OFFSET + r.tier : claimMs !== undefined ? 0 : r.tier,
+      rank: isMismatch
+        ? RFB_ENRICHMENT_ABOUT_MISMATCH_RANK
+        : isHeld
+          ? RFB_ENRICHMENT_HELD_RANK_OFFSET + r.tier
+          : claimMs !== undefined
+            ? 0
+            : r.tier,
       held: isHeld,
+      mismatch: isMismatch,
     });
   }
   // Stable sort: cohort order (created_at, id) breaks the remaining ties.
@@ -1973,6 +2059,12 @@ export async function selectRfbEnrichmentStepRows(
       eligible: picked.filter((p) => p.held).length,
       selected: top.filter((p) => p.held).length,
     };
+    if (cohort.aboutMismatch && cohort.aboutMismatch.size > 0) {
+      out.about_mismatch = {
+        eligible: picked.filter((p) => p.mismatch).length,
+        selected: top.filter((p) => p.mismatch).length,
+      };
+    }
   }
   if (step === "url_check") {
     const aOnly = (r: RfbEnrichmentCohortRow) => trimmed(r.k_website) === "";
@@ -2151,6 +2243,8 @@ export interface RfbEnrichmentRowOutcome {
    * step's extra.contact_email_not_in_knowledge_outcomes).
    */
   knowledge_gap?: boolean;
+  /** content_refresh with repairMismatchedAbout only (AK2): the about was replaced, or why not. */
+  about_repair?: { written: boolean; reason: string };
 }
 
 export interface RfbEnrichmentBmOutcome {
@@ -2225,7 +2319,16 @@ export interface RfbEnrichmentExecutors {
    * opts.productNames: the row's LLM reservation is in place — hand the
    * refresh the product-name extractor (generic stored products only).
    */
-  contentRefresh(row: RfbEnrichmentCohortRow, deadlineAtMs: number, opts?: { productNames?: boolean }): Promise<RfbEnrichmentRowOutcome>;
+  /**
+   * opts.repairMismatchedAbout (AK2): the row's stored about is the stock
+   * count's mismatch with this value_hash — hand the refresh
+   * aboutMismatchRepair, and report about_repair.
+   */
+  contentRefresh(
+    row: RfbEnrichmentCohortRow,
+    deadlineAtMs: number,
+    opts?: { productNames?: boolean; repairMismatchedAbout?: { storedValueHash: string } },
+  ): Promise<RfbEnrichmentRowOutcome>;
   reverify(agentId: string): Promise<RfbEnrichmentReverifyOutcome>;
 }
 
@@ -2402,6 +2505,7 @@ export function createDefaultRfbEnrichmentExecutors(
         deadlineAt: deadlineAtMs,
         categoriesCorroborateOnly: true,
         ...(opts?.productNames ? { extractProductNames: productNameExtractor } : {}),
+        ...(opts?.repairMismatchedAbout ? { aboutMismatchRepair: opts.repairMismatchedAbout } : {}),
       });
       if (r.outcome === "write_paused") {
         return { outcome: "write_paused", written: false, changed: false, stop: "enrichment_write_paused" };
@@ -2431,6 +2535,7 @@ export function createDefaultRfbEnrichmentExecutors(
         changed: written,
         ...(r.categories_corroboration ? { categories_corroboration: r.categories_corroboration } : {}),
         ...(r.product_names ? { product_names: r.product_names } : {}),
+        ...(r.about_repair ? { about_repair: r.about_repair } : {}),
         ...(r.outcome === "failed" ? { error: true } : {}),
         ...(detail ? { detail } : {}),
       };
@@ -2525,6 +2630,8 @@ export interface RfbEnrichmentPreview {
     contact_email_not_in_knowledge?: { eligible: number; selected: number };
     /** content_refresh (B3): of eligible/selected, contacted verified rows the gate holds. */
     contacted_verified_held?: { eligible: number; selected: number };
+    /** content_refresh (AK2), only with mismatches queued: of eligible/selected, stock-count about mismatches. */
+    about_mismatch?: { eligible: number; selected: number };
     note?: string;
     bm?: { offset: number; limit: number; last_total: number | null; cursor_updated_at: string | null };
   }>;
@@ -2709,6 +2816,7 @@ export async function buildRfbEnrichmentPreview(db: Db, now: Date): Promise<RfbE
       ...(sel.a_url_only ? { a_url_only: sel.a_url_only } : {}),
       ...(sel.contact_email_not_in_knowledge ? { contact_email_not_in_knowledge: sel.contact_email_not_in_knowledge } : {}),
       ...(sel.contacted_verified_held ? { contacted_verified_held: sel.contacted_verified_held } : {}),
+      ...(sel.about_mismatch ? { about_mismatch: sel.about_mismatch } : {}),
       ...(step === "reverify" ? { note: "plus every row steps 1–4 change tonight (taken first, same cap)" } : {}),
     });
   }
@@ -3131,6 +3239,19 @@ async function runSteps(rc: RunContext): Promise<void> {
         ...(sel.contacted_verified_held ? { contacted_verified_held: sel.contacted_verified_held } : {}),
       };
     }
+    // AK2: the about-mismatch repair counters (only when the stock count has
+    // mismatches queued): selected / repaired / waiting (+ reasons).
+    const mismatchRepair = sel.about_mismatch
+      ? {
+          eligible: sel.about_mismatch.eligible,
+          selected: sel.about_mismatch.selected,
+          attempted: 0,
+          repaired: 0,
+          waiting: 0,
+          waiting_reasons: {} as Record<string, number>,
+        }
+      : null;
+    if (mismatchRepair) sr.extra = { ...(sr.extra ?? {}), about_mismatch_repair: mismatchRepair };
     const llmOptional = RFB_ENRICHMENT_LLM_OPTIONAL_STEPS.has(step);
     // Brreg outage guard (R3-NB1): consecutive brreg_contact_fetch_failed rows
     // are held back unstamped; a different outcome (or the end of the step)
@@ -3187,6 +3308,30 @@ async function runSteps(rc: RunContext): Promise<void> {
       // call can land AFTER this point (B1): keep at least the reservation.
       settleLlm(rowLlm, settledLlmCalls(out.outcome, out.stop, rowLlm, meter.calls - callsBefore));
       tally(sr, row.id, out);
+      // AK2: record the repair attempt on the stock row (repaired / waiting +
+      // reason). The rotation memory below decides when a waiting row is
+      // tried again, exactly as for any other content_refresh row.
+      const mismatchHash = step === "content_refresh" ? rfbEnrichmentAboutMismatchHash(cohort, row) : null;
+      if (mismatchHash && mismatchRepair) {
+        const repaired = out.about_repair?.written === true;
+        const reason = repaired ? "about_replaced" : (out.about_repair?.reason ?? out.outcome);
+        mismatchRepair.attempted++;
+        if (repaired) mismatchRepair.repaired++;
+        else {
+          mismatchRepair.waiting++;
+          mismatchRepair.waiting_reasons[reason] = (mismatchRepair.waiting_reasons[reason] ?? 0) + 1;
+        }
+        try {
+          recordAboutRepairAttempt(db, row.id, mismatchHash, {
+            repaired,
+            reason,
+            atIso: clock().toISOString(),
+            runId: report.run_id,
+          });
+        } catch (err) {
+          report.errors.push(`about repair bookkeeping failed for ${row.id}: ${errMessage(err)}`);
+        }
+      }
       if (step === "brreg_contact" && out.outcome === RFB_ENRICHMENT_BRREG_FETCH_FAILED) {
         pendingFetchFailed.push({ id: row.id, outcome: out.outcome });
         if (pendingFetchFailed.length >= RFB_ENRICHMENT_BRREG_OUTAGE_STREAK) {
@@ -3423,14 +3568,20 @@ async function runSteps(rc: RunContext): Promise<void> {
       },
     }),
   );
-  await runRowStep("content_refresh", (row, rowLlm) =>
-    exec.contentRefresh(
+  await runRowStep("content_refresh", (row, rowLlm) => {
+    // AK2: a stock-count about mismatch is handed to the refresh as such.
+    const mismatchHash = rfbEnrichmentAboutMismatchHash(cohort, row);
+    const opts = {
+      // The product-name call only with this row's reservation in place.
+      ...(rowLlm > 0 ? { productNames: true } : {}),
+      ...(mismatchHash ? { repairMismatchedAbout: { storedValueHash: mismatchHash } } : {}),
+    };
+    return exec.contentRefresh(
       row,
       Math.min(Date.now() + RFB_ENRICHMENT_REFRESH_PER_ROW_MS, Date.now() + (rc.writeDeadline.getTime() - clock().getTime())),
-      // The product-name call only with this row's reservation in place.
-      rowLlm > 0 ? { productNames: true } : undefined,
-    ),
-  );
+      Object.keys(opts).length > 0 ? opts : undefined,
+    );
+  });
   // B3: needs_owner counts — active markers after the step, and the ones it set tonight.
   {
     const summary = summarizeRfbEnrichmentNeedsOwner(needsOwner, now.getTime());

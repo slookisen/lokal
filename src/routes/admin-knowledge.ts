@@ -184,6 +184,7 @@ import { readDebioVerified } from "../services/debio-approval";
 // corrections + the phone-must-be-on-its-source-page gate for the PUT below.
 import { parseStoredStreetAddress, streetAddressBeatsRoadDesignation } from "../services/street-address-parse";
 import { ADMIN_CORRECTED, adminCorrectedAddressBlocks } from "../services/admin-corrected-address";
+import { stockValueHash } from "../services/rfb-stock-about-repair";
 import {
   guardAutoPhoneWrite,
   recordOwnerRelayPhoneAudit,
@@ -691,6 +692,14 @@ export function canCorrectFactualField(opts: {
   existingValue?: string | null;
   incomingValue?: string | null;
   ownName?: string | null;
+  // A2A dev-request 2026-11-30-rfb-gammelt-lager-om-oss-og-telefon-repareres,
+  // spec point 4 (AK2): true ONLY when the caller has established that the
+  // stored `about` is the exact text the RFB stock count's field spot-check
+  // judged a MISMATCH with the producer's own site (rfb_stock_field_checks,
+  // value_hash of the stored text). Set by refreshHomepageContent only for
+  // the nightly content step's aboutMismatchRepair; every other call site
+  // never passes it (unchanged). See the rule below.
+  storedAboutSpotCheckMismatch?: boolean;
 }): CorrectDecision {
   const { field, existingFieldProvenance, websiteOwnershipUnverified, incomingFieldProvenance, isCurated, isPureAdd } = opts;
 
@@ -741,6 +750,24 @@ export function canCorrectFactualField(opts: {
     ) {
       return { allowed: true, reason: "ok_existing_generic_category_names" };
     }
+  }
+
+  // ── A stored about the spot-check judged a mismatch (AK2) ──────────────────
+  // The "never demote an existing homepage value" rule below protects a
+  // homepage-sourced about; but a text the field spot-check found NOT to
+  // match the producer's own site is known bad, so a candidate from that
+  // site (website_homepage) may replace it — about only, never over an
+  // owner-attested (Tier-S) value or a site whose ownership is unverified
+  // (wrong entity). The curated lock above stays absolute, and the caller's
+  // quality / facts / "better than stored" judges still decide first.
+  if (
+    field === "about" &&
+    opts.storedAboutSpotCheckMismatch === true &&
+    incoming.hasPreferredContent &&
+    !existing.hasTierS &&
+    !websiteOwnershipUnverified
+  ) {
+    return { allowed: true, reason: "ok_stored_about_spot_check_mismatch" };
   }
 
   // ── Street address beats a road designation (W40 write guards) ─────────────
@@ -2364,6 +2391,7 @@ function hcrAboutGateMayWrite(
   curatedFieldsJson: string | null | undefined,
   value: string,
   sourceUrl: string,
+  storedAboutSpotCheckMismatch = false,
 ): boolean {
   const parse = (j: string | null | undefined): Record<string, unknown> => {
     if (!j) return {};
@@ -2390,6 +2418,8 @@ function hcrAboutGateMayWrite(
           { source_type: "website_homepage", value, fetched_at: new Date().toISOString(), source_url: sourceUrl },
         ],
         isCurated: !!curated[field],
+        // AK2: about only (description keeps today's rules).
+        ...(field === "about" && storedAboutSpotCheckMismatch ? { storedAboutSpotCheckMismatch: true } : {}),
       }).allowed,
   );
 }
@@ -2540,6 +2570,24 @@ export interface HomepageContentRefreshOptions {
    * fetch.
    */
   extractProductNames?: HcrProductNamesExtractor;
+  /**
+   * NEVER set by the route or the morning send (unset = byte-identical
+   * behaviour). Set only by the nightly RFB enrichment job's content step
+   * (A2A dev-request 2026-11-30-rfb-gammelt-lager-om-oss-og-telefon-
+   * repareres, spec point 4 / AK2) through refreshRfbCandidateHomepage:
+   * agent_id → value_hash (rfb-stock-about-repair.ts stockValueHash) of the
+   * stored about the RFB stock count's spot-check judged a MISMATCH with the
+   * producer's site. For that agent, and only while its stored about still
+   * hashes to that value (checked before the judges and again in the
+   * synchronous write stretch), canCorrectFactualField gets
+   * storedAboutSpotCheckMismatch for the `about` field — a homepage-sourced
+   * stored text may then be replaced. Every other guard runs unchanged:
+   * the deterministic candidate guards, the quality / facts / "better than
+   * stored" judges, the curated lock, the owner-attested (Tier-S) value,
+   * website ownership, and the caller's write-pause. `description` keeps
+   * today's rules.
+   */
+  aboutMismatchRepair?: ReadonlyMap<string, string>;
   /**
    * The about judges (dev-request 2026-10-28-rfb-uttrekk-adresse-og-
    * hjemmeside-forverring, skive B). Unset = the real LLM judges
@@ -3024,6 +3072,12 @@ export async function refreshHomepageContent(
   // above): see HomepageContentRefreshOptions. null = every caller today, unchanged.
   const planFields = opts.planOnlyFields ? new Set(opts.planOnlyFields) : null;
   const plannedWrites: HcrPlannedWrite[] = [];
+  // AK2 (aboutMismatchRepair, nightly content step only): the stored about is
+  // still the exact text the stock count judged a mismatch. Unset = false.
+  const aboutMismatchRepairApplies = (agentId: string, storedAbout: string | null | undefined): boolean => {
+    const hash = opts.aboutMismatchRepair?.get(agentId);
+    return !!hash && typeof storedAbout === "string" && storedAbout.trim() !== "" && stockValueHash(storedAbout) === hash;
+  };
 
   // Bounded concurrency for the network fetches (mirrors homepage-provenance-batch).
   const HCR_CONCURRENCY = 3;
@@ -3567,7 +3621,15 @@ export async function refreshHomepageContent(
         const storedNorm = hcrNormalizeAbout(storedAbout);
         if (storedNorm !== "" && storedNorm === hcrNormalizeAbout(candidateText)) {
           dropAboutCandidates(); // the stored text already: no judge, no write
-        } else if (hcrAboutGateMayWrite(pre?.field_provenance, pre?.curated_fields, candidateText, aboutCandidate.sourceUrl ?? fetchUrl)) {
+        } else if (
+          hcrAboutGateMayWrite(
+            pre?.field_provenance,
+            pre?.curated_fields,
+            candidateText,
+            aboutCandidate.sourceUrl ?? fetchUrl,
+            aboutMismatchRepairApplies(agentId, pre?.about),
+          )
+        ) {
           const producerName = (t.name ?? pre?.name ?? "").trim();
           const review: HcrAboutReview = {
             candidate: candidateText,
@@ -3896,6 +3958,12 @@ export async function refreshHomepageContent(
         // Real names over a generic stored list: the gate's
         // ok_existing_generic_category_names rule needs both values.
         ...(cand.productNames ? { existingValue: kRow?.products ?? null, incomingValue: String(cand.columnVal) } : {}),
+        // AK2: the stored about (read in this synchronous stretch) is still
+        // the text the spot-check judged a mismatch, and the judges approved
+        // this candidate against it (never a write that skipped the judges).
+        ...(cand.field === "about" && judgedStoredAbout !== null && aboutMismatchRepairApplies(agentId, kRow?.about)
+          ? { storedAboutSpotCheckMismatch: true }
+          : {}),
       });
       if (aboutReport && cand.field === "about") aboutReport.about_gate_reason = decision.reason;
       if (decision.allowed) {
