@@ -955,7 +955,7 @@ export type RfbHomepageRefreshFn = (
      * content step only, for a stock-count mismatch row (AK2), never the
      * morning send: the value_hash of the stored about judged a mismatch.
      */
-    aboutMismatchRepair?: { storedValueHash: string };
+    aboutMismatchRepair?: { storedValueHash: string; aboutOnly?: boolean };
   },
 ) => Promise<RfbHomepageRefreshRow>;
 
@@ -964,17 +964,27 @@ export type RfbHomepageRefreshFn = (
  * about (or that it did). Derived from the refresh's own per-agent report;
  * PURE. Codes: about_replaced | about_curated_locked | about_judge_unavailable
  * | about_quality_rejected | about_not_supported | about_not_better |
- * about_write_refused (judges approved, the gate or a changed stored text
+ * refresh_timeout | hijacked | write_failed | homepage_fetch_failed (the
+ * refresh reported an error for the agent) | about_write_refused (judges
+ * approved, the gate or a changed stored text
  * refused) | about_candidate_rejected (a deterministic guard dropped the
  * page's text) | no_about_candidate (no usable text on the page, the page's
  * text is the stored one, or the gate refused before any judge).
  */
 export function rfbAboutRepairReason(
-  raced: Pick<HomepageContentRefreshResult, "changed" | "skipped_curated" | "skipped_unsubstantiated" | "about_reviews">,
+  raced: Pick<HomepageContentRefreshResult, "changed" | "skipped_curated" | "skipped_unsubstantiated" | "about_reviews" | "errors">,
   agentId: string,
 ): { written: boolean; reason: string } {
   if (raced.changed.some((c) => c.agent_id === agentId && c.fields.includes("about"))) {
     return { written: true, reason: "about_replaced" };
+  }
+  // The refresh failed for this agent: its own reason, not "no candidate".
+  const err = (raced.errors ?? []).find((e) => e.agent_id === agentId)?.error;
+  if (err) {
+    if (err.startsWith(HCR_DEADLINE_EXCEEDED)) return { written: false, reason: "refresh_timeout" };
+    if (err.startsWith(HCR_THEME_SPAM_PAGE_ERROR)) return { written: false, reason: "hijacked" };
+    if (err.startsWith("write_failed") || err.startsWith("provenance_merge_failed")) return { written: false, reason: "write_failed" };
+    return { written: false, reason: "homepage_fetch_failed" };
   }
   if (raced.skipped_curated.some((c) => c.agent_id === agentId && c.fields.includes("about"))) {
     return { written: false, reason: "about_curated_locked" };
@@ -1032,6 +1042,7 @@ export const refreshRfbCandidateHomepage: RfbHomepageRefreshFn = async (db, agen
         ...(opts.aboutMismatchRepair
           ? { aboutMismatchRepair: new Map([[agentId, opts.aboutMismatchRepair.storedValueHash]]) }
           : {}),
+        ...(opts.aboutMismatchRepair?.aboutOnly ? { aboutMismatchRepairOnly: new Set([agentId]) } : {}),
       }),
       timedOut,
     ]).finally(() => clearTimeout(timer));

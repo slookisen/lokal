@@ -2589,6 +2589,14 @@ export interface HomepageContentRefreshOptions {
    */
   aboutMismatchRepair?: ReadonlyMap<string, string>;
   /**
+   * With aboutMismatchRepair only (the nightly content step, AK2): agents the
+   * step took ONLY for the about repair (not eligible for the step on their
+   * own merits). For them the refresh writes `about` and nothing else — no
+   * description, products, categories or categories provenance (spec
+   * non-goal: descriptions are not touched). Unset = every field as today.
+   */
+  aboutMismatchRepairOnly?: ReadonlySet<string>;
+  /**
    * The about judges (dev-request 2026-10-28-rfb-uttrekk-adresse-og-
    * hjemmeside-forverring, skive B). Unset = the real LLM judges
    * (HCR_DEFAULT_ABOUT_JUDGES), or the test override.
@@ -3937,6 +3945,8 @@ export async function refreshHomepageContent(
     const curatedSkipped: string[] = productsCuratedLocked ? ["products"] : [];
 
     for (const cand of candidates) {
+      // AK2: a row taken only for the about repair writes about and nothing else.
+      if (cand.field !== "about" && opts.aboutMismatchRepairOnly?.has(agentId)) continue;
       // extractProductNames: only a list that is STILL generic is replaced
       // (this read and the write are one synchronous stretch).
       if (cand.productNames && !productsAreGenericCategoryNames(kRow?.products)) {

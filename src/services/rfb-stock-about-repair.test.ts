@@ -139,22 +139,22 @@ export async function runRfbStockAboutRepairTests(opts: { log?: boolean } = {}):
   /** A content-qualified, uncontacted RFB producer whose about is homepage-sourced (old) and categories corroborated. */
   function seed(
     id: string,
-    o: { about?: string; products?: string; claimed_at?: string; curated?: string; email?: string; name?: string; prov?: Record<string, unknown> } = {},
+    o: { about?: string; products?: string; claimed_at?: string; curated?: string; email?: string; name?: string; prov?: Record<string, unknown>; site?: string; description?: string } = {},
   ): void {
     seq++;
     const about = o.about ?? OLD_ABOUT;
     db.prepare(
       `INSERT INTO agents (id, name, description, provider, contact_email, url, role, api_key, created_at, categories${o.claimed_at ? ", claimed_at" : ""})
-       VALUES (?, ?, 'test', 'test', '', '', 'producer', ?, ?, ?${o.claimed_at ? ", ?" : ""})`,
+       VALUES (?, ?, ?, 'test', '', '', 'producer', ?, ?, ?${o.claimed_at ? ", ?" : ""})`,
     ).run(
-      id, o.name ?? `Gård ${id}`, `key-${id}`, `2026-01-01 00:00:${String(seq).padStart(2, "0")}`, JSON.stringify(["vegetables"]),
+      id, o.name ?? `Gård ${id}`, o.description ?? "test", `key-${id}`, `2026-01-01 00:00:${String(seq).padStart(2, "0")}`, JSON.stringify(["vegetables"]),
       ...(o.claimed_at ? [o.claimed_at] : []),
     );
     const prov = o.prov ?? { about: hp(about), description: hp(about), categories: hp("vegetables") };
     db.prepare(
       `INSERT INTO agent_knowledge (agent_id, verification_status, website, email, about, products, url_last_status, url_last_probed, field_provenance, curated_fields)
        VALUES (?, 'pending_verify', ?, ?, ?, ?, 200, '2026-10-11T00:00:00Z', ?, ?)`,
-    ).run(id, `https://${id}.no`, o.email ?? `post@${id}.no`, about, o.products ?? REAL3, JSON.stringify(prov), o.curated ?? "{}");
+    ).run(id, o.site ?? `https://${id}.no`, o.email ?? `post@${id}.no`, about, o.products ?? REAL3, JSON.stringify(prov), o.curated ?? "{}");
   }
   function stock(id: string, outcome: "match" | "mismatch" | "unverifiable", value: string, repairStatus: string | null = null): void {
     db.prepare(
@@ -183,6 +183,7 @@ export async function runRfbStockAboutRepairTests(opts: { log?: boolean } = {}):
       seed("mm-curated", { curated: JSON.stringify({ about: true }) }); stock("mm-curated", "mismatch", OLD_ABOUT);
       seed("mm-qual"); stock("mm-qual", "mismatch", OLD_ABOUT);
       seed("mm-contacted"); stock("mm-contacted", "mismatch", OLD_ABOUT);
+      seed("mm-fb", { site: "https://www.facebook.com/mm-fb" }); stock("mm-fb", "mismatch", OLD_ABOUT);
       db.prepare(`INSERT INTO outreach_sent_log (agent_id, recipient_email, channel, message_id, notes, vertical_id) VALUES ('mm-contacted', 'post@mm-contacted.no', 'email', 'm-1', 'test', 'rfb')`).run();
 
       const p = await job.buildRfbEnrichmentPreview(db, NIGHT);
@@ -190,10 +191,11 @@ export async function runRfbStockAboutRepairTests(opts: { log?: boolean } = {}):
       assertEq(cr.selected_ids, ["mm-qual", "mm-contacted", "thin-1"], "a1: mismatch rows are taken first (ahead of older tier-1 thin rows), within the cap of 3");
       assertEq(cr.about_mismatch, { eligible: 2, selected: 2 }, "a1: preview counts the about-mismatch rows");
       assertEq(cr.eligible, 4, "a2/e: eligible = 2 mismatch + 2 thin; qual / qual-match / stale / repaired / customer / curated are not");
+      assertEq(cr.skipped, { skipped_directory_or_social_host: 1 }, "M6: a mismatch row on a social host is counted skipped, never taken");
       const cohort = await job.loadRfbEnrichmentCohort(db, NIGHT.getTime());
       assertEq(
         [...(cohort.aboutMismatch?.keys() ?? [])].sort(),
-        ["mm-contacted", "mm-qual"],
+        ["mm-contacted", "mm-fb", "mm-qual"],
         "d: an owner-claimed or curated mismatch profile never enters (cohort exclusions win); stale hash / repaired are not queued",
       );
       assertEq(p.cohort.excluded.contacted, 1, "a3: the contacted mismatch row is still counted as contacted");
@@ -231,10 +233,43 @@ export async function runRfbStockAboutRepairTests(opts: { log?: boolean } = {}):
       seed("mm-fail", { name: "Gård Avvist" }); stock("mm-fail", "mismatch", OLD_ABOUT);
       seed("mm-owner", { name: "Gård Eier", claimed_at: "2026-05-01T00:00:00Z" }); stock("mm-owner", "mismatch", OLD_ABOUT);
       seed("qual2", { name: "Gård Kvalifisert" }); // qualified, no mismatch: never taken
+      // B1: repair-only rows whose description is NOT homepage-sourced (today's
+      // gate would let the shared candidate overwrite it): Places-sourced,
+      // unsourced, and a contacted one. Plus a row eligible on its own merits
+      // (uncorroborated categories) with a Places description: today's behaviour.
+      const places = (v: string) => [{ source_type: "google_places", value: v, fetched_at: "2026-01-01T00:00:00.000Z" }];
+      const DESC = "Gammel beskrivelse fra Google.";
+      seed("mm-desc-places", { name: "Gård Places", description: DESC, prov: { about: hp(OLD_ABOUT), description: places(DESC), categories: hp("vegetables") } });
+      stock("mm-desc-places", "mismatch", OLD_ABOUT);
+      seed("mm-desc-none", { name: "Gård Ukildet", description: DESC, prov: { about: hp(OLD_ABOUT), categories: hp("vegetables") } });
+      stock("mm-desc-none", "mismatch", OLD_ABOUT);
+      seed("mm-desc-contacted", { name: "Gård Kontaktet", description: DESC, prov: { about: hp(OLD_ABOUT), description: places(DESC), categories: hp("vegetables") } });
+      stock("mm-desc-contacted", "mismatch", OLD_ABOUT);
+      db.prepare(`INSERT INTO outreach_sent_log (agent_id, recipient_email, channel, message_id, notes, vertical_id) VALUES ('mm-desc-contacted', 'post@mm-desc-contacted.no', 'email', 'm-2', 'test', 'rfb')`).run();
+      seed("mm-merits", { name: "Gård Egen", description: DESC, prov: { about: hp(OLD_ABOUT), description: places(DESC) } });
+      stock("mm-merits", "mismatch", OLD_ABOUT);
+      const descOf = (id: string) => (db.prepare(`SELECT description FROM agents WHERE id = ?`).get(id) as { description: string }).description;
+      const catProvOf = (id: string) => JSON.parse((db.prepare(`SELECT field_provenance FROM agent_knowledge WHERE agent_id = ?`).get(id) as any).field_provenance).categories;
 
       const r = await job.runRfbEnrichmentNightly({ apply: true, trigger: "manual", now: NIGHT });
       const st = r.steps.find((s) => s.step === "content_refresh")!;
-      assertEq(st.rows.map((x) => x.agent_id), ["mm-pass", "mm-fail"], "b0: content_refresh took exactly the two mismatch rows");
+      assertEq(
+        [...st.rows.map((x) => x.agent_id)].sort(),
+        ["mm-desc-contacted", "mm-desc-none", "mm-desc-places", "mm-fail", "mm-merits", "mm-pass"],
+        "b0: content_refresh took exactly the mismatch rows",
+      );
+      for (const id of ["mm-desc-places", "mm-desc-none", "mm-desc-contacted"]) {
+        assertEq(
+          [aboutOf(id) !== OLD_ABOUT, descOf(id), st.rows.find((x) => x.agent_id === id)?.detail],
+          [true, DESC, "about"],
+          `B1: repair-only ${id} — about replaced, description untouched, only about written`,
+        );
+      }
+      assertEq(catProvOf("mm-desc-places").length, 1, "B1: repair-only row — no categories provenance added");
+      assertTrue(
+        aboutOf("mm-merits") !== OLD_ABOUT && descOf("mm-merits") !== DESC,
+        "B1: a row eligible on its own merits keeps today's behaviour for its other fields (description written by today's gate)",
+      );
       assertTrue(aboutOf("mm-pass") !== OLD_ABOUT && /grønnsaker/.test(aboutOf("mm-pass")), "b1: the mismatched about is replaced by the page text that passed the write checks");
       const prov = JSON.parse((db.prepare(`SELECT field_provenance FROM agent_knowledge WHERE agent_id = 'mm-pass'`).get() as any).field_provenance);
       assertTrue(
@@ -251,7 +286,7 @@ export async function runRfbStockAboutRepairTests(opts: { log?: boolean } = {}):
       assertTrue(!fetched.some((h) => h.startsWith("mm-owner") || h.startsWith("qual2")), "d/e: their sites are never fetched");
       assertEq(
         st.extra?.about_mismatch_repair,
-        { eligible: 2, selected: 2, attempted: 2, repaired: 1, waiting: 1, waiting_reasons: { about_not_better: 1 } },
+        { eligible: 6, selected: 6, attempted: 6, repaired: 5, waiting: 1, waiting_reasons: { about_not_better: 1 } },
         "4: the step report counts selected / repaired / waiting with reasons",
       );
 
@@ -259,7 +294,7 @@ export async function runRfbStockAboutRepairTests(opts: { log?: boolean } = {}):
       assertEq(g.status, 200, "c3: GET answers");
       assertEq(
         [g.body.about_repair?.mismatch_total, g.body.about_repair?.repaired, g.body.about_repair?.waiting, g.body.about_repair?.not_attempted],
-        [3, 1, { total: 1, by_reason: { about_not_better: 1 } }, 1],
+        [7, 5, { total: 1, by_reason: { about_not_better: 1 } }, 1],
         "c3: GET counts repaired / waiting by reason / not attempted",
       );
 
@@ -270,6 +305,33 @@ export async function runRfbStockAboutRepairTests(opts: { log?: boolean } = {}):
       assertEq([cr.selected_ids, cr.about_mismatch], [[], { eligible: 0, selected: 0 }], "c4: inside the retry window the waiting row is not re-selected; the repaired one is out of the queue");
       const r2 = await job.runRfbEnrichmentNightly({ apply: true, trigger: "manual", now: NEXT });
       assertEq([r2.steps.find((s) => s.step === "content_refresh")?.attempted, stockRow("mm-fail")?.repair_attempts], [0, 1], "c4: the second night attempts nothing");
+    });
+
+    // ── M8 / M9 / N2 bookkeeping ──────────────────────────────────────────
+    await withDb("m", async () => {
+      seed("m8"); stock("m8", "mismatch", OLD_ABOUT);
+      const wrong = repair.recordAboutRepairAttempt(db, "m8", repair.stockValueHash("another text"), { repaired: true, reason: "", atIso: "2026-12-02T00:00:00Z", runId: "r" });
+      assertEq([wrong, stockRow("m8")?.repair_status], [false, null], "M8: an attempt for a value other than the judged one updates nothing");
+      // M9: a repaired row whose about changed (and is old stock again) is re-judged → repair columns reset.
+      repair.recordAboutRepairAttempt(db, "m8", repair.stockValueHash(OLD_ABOUT), { repaired: true, reason: "", atIso: "2026-12-02T00:00:00Z", runId: "r" });
+      db.prepare(`UPDATE agent_knowledge SET about = ?, field_provenance = '{}' WHERE agent_id = 'm8'`).run("En helt ny tekst om gården uten kilde, skrevet for hånd.");
+      const stockMod = require("./rfb-stock-field-check") as typeof import("./rfb-stock-field-check");
+      await stockMod.runStockFieldCheckBatch({ dryRun: false, db }, {
+        check: async () => ({
+          result: { status: "mismatch", checked_url: "https://x.no/", urls_tried: [], reason: "stub", matched_page_kind: null, judge: "llm", unsupported_claims: [], judge_failure: null } as any,
+          mismatchKind: "other" as any,
+          sourceUrl: null,
+        }),
+        judge: (async () => ({ ok: true, supported: true, unsupportedClaims: [], bestPage: 0, reason: "stub" })) as any,
+      });
+      const m9 = stockRow("m8");
+      assertEq([m9?.outcome, m9?.repair_status, m9?.repair_attempts, m9?.repaired_at], ["mismatch", null, 0, null], "M9: re-judging a changed value resets the repair columns (back in the queue)");
+      assertEq(repair.readAboutMismatchQueue(db).has("m8"), true, "M9: the re-judged mismatch is queued again");
+      // N2: a refresh error is its own reason.
+      const mkt = require("./rfb-marketing-daily") as typeof import("./rfb-marketing-daily");
+      const empty = { changed: [], skipped_curated: [], skipped_unsubstantiated: [], about_reviews: [] };
+      assertEq(mkt.rfbAboutRepairReason({ ...empty, errors: [{ agent_id: "x", error: "fetch_failed: dns_not_found" }] }, "x").reason, "homepage_fetch_failed", "N2: a fetch failure is counted as homepage_fetch_failed");
+      assertEq(mkt.rfbAboutRepairReason({ ...empty, errors: [] }, "x").reason, "no_about_candidate", "N2: no error and no candidate → no_about_candidate");
     });
 
     // ── (g) the narrow write-gate rule ────────────────────────────────────

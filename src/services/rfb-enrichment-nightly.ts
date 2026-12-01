@@ -1240,6 +1240,12 @@ export interface RfbEnrichmentCohort {
    * still counted as `contacted` in `excluded`.
    */
   aboutMismatchContacted?: RfbEnrichmentCohortRow[];
+  /**
+   * AK2, set by content_refresh's selection: mismatch rows that are not
+   * eligible for content_refresh on their own merits. Their refresh writes
+   * `about` only (no description / products / categories).
+   */
+  aboutRepairOnly?: Set<string>;
 }
 
 /** What the preview / run report show of the cohort. The claim_priority keys exist only with the D4 flag. */
@@ -1995,6 +2001,7 @@ export async function selectRfbEnrichmentStepRows(
     rank: number;
     held: boolean;
     mismatch: boolean;
+    repairOnly: boolean;
   }> = [];
   const skipped: Record<string, number> = {};
   // B3: content_refresh also looks at the contacted-verified-held rows, after
@@ -2021,6 +2028,9 @@ export async function selectRfbEnrichmentStepRows(
     // A contacted mismatch row is eligible only for the about repair.
     if (isMismatchContacted && !isMismatch) continue;
     const ok = stepEligible(step, r, ctx, isHeld || isMismatchContacted, isMismatch);
+    // AK2: would the row be taken without the mismatch? If not, repair only.
+    const repairOnly =
+      isMismatch && ok === true && (isMismatchContacted || stepEligible(step, r, ctx, isHeld, false) !== true);
     if (typeof ok === "string") {
       skipped[ok] = (skipped[ok] ?? 0) + 1;
       continue;
@@ -2047,6 +2057,7 @@ export async function selectRfbEnrichmentStepRows(
             : r.tier,
       held: isHeld,
       mismatch: isMismatch,
+      repairOnly,
     });
   }
   // Stable sort: cohort order (created_at, id) breaks the remaining ties.
@@ -2059,6 +2070,7 @@ export async function selectRfbEnrichmentStepRows(
       eligible: picked.filter((p) => p.held).length,
       selected: top.filter((p) => p.held).length,
     };
+    cohort.aboutRepairOnly = new Set(picked.filter((p) => p.repairOnly).map((p) => p.row.id));
     if (cohort.aboutMismatch && cohort.aboutMismatch.size > 0) {
       out.about_mismatch = {
         eligible: picked.filter((p) => p.mismatch).length,
@@ -2327,7 +2339,7 @@ export interface RfbEnrichmentExecutors {
   contentRefresh(
     row: RfbEnrichmentCohortRow,
     deadlineAtMs: number,
-    opts?: { productNames?: boolean; repairMismatchedAbout?: { storedValueHash: string } },
+    opts?: { productNames?: boolean; repairMismatchedAbout?: { storedValueHash: string; aboutOnly?: boolean } },
   ): Promise<RfbEnrichmentRowOutcome>;
   reverify(agentId: string): Promise<RfbEnrichmentReverifyOutcome>;
 }
@@ -3574,7 +3586,10 @@ async function runSteps(rc: RunContext): Promise<void> {
     const opts = {
       // The product-name call only with this row's reservation in place.
       ...(rowLlm > 0 ? { productNames: true } : {}),
-      ...(mismatchHash ? { repairMismatchedAbout: { storedValueHash: mismatchHash } } : {}),
+      // Taken only for the repair → about only (spec: descriptions untouched).
+      ...(mismatchHash
+        ? { repairMismatchedAbout: { storedValueHash: mismatchHash, aboutOnly: !!cohort.aboutRepairOnly?.has(row.id) } }
+        : {}),
     };
     return exec.contentRefresh(
       row,
