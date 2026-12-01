@@ -7700,6 +7700,38 @@ function initSchema(db: Database.Database): void {
     console.error("Migration product_import_offer_dismissed failed:", err);
   }
 
+  // ─── rfb_stock_field_checks (dev-request 2026-11-30-rfb-gammelt-lager-om-oss-og-telefon-repareres, point 1) ──
+  // The read-only stock count: one row per (RFB profile, field) the field
+  // spot-check judged — outcome match | mismatch (+ mismatch_kind) |
+  // unverifiable. value_hash is the sha256 of the stored value that was
+  // checked, so a profile whose value changed since is a candidate again
+  // (resume). Written only by services/rfb-stock-field-check.ts; no profile
+  // table is ever written by that job. Additive, brand-new table, idempotent.
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS rfb_stock_field_checks (
+        agent_id TEXT NOT NULL,
+        field_name TEXT NOT NULL CHECK (field_name IN ('about','phone')),
+        selection_reason TEXT NOT NULL,
+        outcome TEXT NOT NULL CHECK (outcome IN ('match','mismatch','unverifiable')),
+        mismatch_kind TEXT,
+        judge TEXT,
+        value_hash TEXT NOT NULL,
+        source_date TEXT,
+        source_url TEXT,
+        checked_url TEXT,
+        matched_page_kind TEXT,
+        reason TEXT,
+        run_id TEXT NOT NULL,
+        checked_at TEXT NOT NULL,
+        PRIMARY KEY (agent_id, field_name)
+      )
+    `);
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_rfb_stock_field_checks_outcome ON rfb_stock_field_checks(field_name, outcome)`);
+  } catch (err) {
+    console.error("Migration rfb_stock_field_checks failed:", err);
+  }
+
   // ─── S3 of 2026-10-09-rfb-grunnmur-wal-backup-fts-spillbok ──────────────
   // agents_name_fts (FTS5 trigram over agents.name) + its three sync triggers,
   // populated here only when empty or out of step with agents (one INSERT …

@@ -51091,6 +51091,26 @@ runSerial(async () => {
   }
 });
 
+// A2A dev-request 2026-11-30-rfb-gammelt-lager-om-oss-og-telefon-repareres,
+// points 1 and 3 (AK1): the read-only stock count of old about texts / phone
+// numbers and its admin GET. Own in-memory DB + globalThis.fetch stub — tail
+// position.
+runSerial(async () => {
+  console.log("\n── RFB stock field count (read-only) ──");
+  try {
+    const { runRfbStockFieldCheckTests } = require("../src/services/rfb-stock-field-check.test") as
+      typeof import("../src/services/rfb-stock-field-check.test");
+    const sc = await runRfbStockFieldCheckTests({ log: false });
+    passed += sc.passed;
+    failed += sc.failed;
+    for (const f of sc.failures) failures.push("rfb-stock-field-check: " + f);
+    console.log(`  rfb-stock-field-check: ${sc.passed} passed, ${sc.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-stock-field-check: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-09-22-telefon-css-js-identifikator-falske-positiver,
 // point 3 (PR #909, round 4 of review — the one authorized exception to the
 // 3-round cap, scoped to exactly round 3's 3 CHANGES-REQUESTED findings):

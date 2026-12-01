@@ -912,6 +912,114 @@ function parseProvenance(raw: string | null | undefined): Record<string, unknown
   }
 }
 
+export type SpotCheckFieldName = "phone" | "address" | "about";
+
+/** Input of spotCheckStoredField: everything the route resolves from the DB. */
+export interface SpotCheckStoredFieldInput {
+  fieldName: SpotCheckFieldName;
+  /** The value judged (the stored one, or the route's `candidate`). */
+  fieldValue: string | null;
+  /** The value on file (picks the field's source record in field_provenance). */
+  storedValue: string | null;
+  rootUrl: string;
+  ownName: string;
+  provenance: Record<string, unknown> | null;
+  /** about LLM judge; defaults to the route's (test-seam aware) judge. */
+  judge?: typeof judgeAboutAgainstPages;
+}
+
+export interface SpotCheckStoredFieldOutput {
+  result: AboutSpotCheckOutcome;
+  mismatchKind: MismatchKind | null;
+  sourceUrl: string | null;
+}
+
+/** The judge POST /admin/field-spot-check uses (honours the test seam). */
+export function currentFieldSpotCheckJudge(): typeof judgeAboutAgainstPages {
+  return judgeOverride ?? judgeAboutAgainstPages;
+}
+
+/**
+ * The field spot-check itself (fetch + compare + about judge + same-site
+ * search + mismatch_kind), shared by POST /admin/field-spot-check and the
+ * read-only stock count (services/rfb-stock-field-check.ts). Writes nothing.
+ */
+export async function spotCheckStoredField(input: SpotCheckStoredFieldInput): Promise<SpotCheckStoredFieldOutput> {
+  const { fieldName, fieldValue, rootUrl } = input;
+
+  // Per-field judgment of the stored value against each fetched page:
+  //   about   — write-guard check first, fact-level check
+  //             (about-fact-substantiation.ts, dev-request
+  //             2026-09-24-stikkproeve-undersider-og-faktanivaa-about Del B)
+  //             as an extra chance (checkAboutSpotCheckSubstantiated);
+  //             a deterministic mismatch then goes to the LLM judge
+  //             (resolveAboutSpotCheck, about-spot-check-judge.ts).
+  //   phone   — normalized 8-digit national number (#933).
+  //   address — street name + house number + postal code
+  //             (checkAddressSubstantiatedBySource), the producer's own
+  //             name stripped from the front of the stored value.
+  // W40 false-positive fix: 12 of 14 W40 "mismatches" were this route
+  // judging/fetching wrongly, not bad data — see each function's comment.
+  const ownName = input.ownName;
+  const substantiate =
+    fieldName === "about"
+      ? checkAboutSpotCheckSubstantiated
+      : fieldName === "phone"
+        ? checkPhoneSubstantiatedBySource
+        : fieldName === "address"
+          ? (candidate: string | null | undefined, sourceText: string | null | undefined) =>
+              checkAddressSubstantiatedBySource(candidate, sourceText, { ownName })
+          : undefined; // unreachable today (FIELD_COLUMN_MAP whitelist) — computeFieldSpotCheck's default
+  // The field's latest recorded source (field_provenance). Fetched with
+  // the walk only when it is on the producer's own site; an off-site
+  // source is never fetched (it only sets mismatch_kind).
+  const startedAt = Date.now();
+  const deadline = startedAt + FIELD_SPOT_CHECK_BUDGET_MS;
+  const storedValue = input.storedValue;
+  const sourceUrl = latestFieldSourceUrl(
+    input.provenance,
+    PROVENANCE_KEYS[fieldName] ?? [fieldName],
+    storedValue,
+  );
+  const siteKeys = new Set<string>();
+  const rootKey = sameSiteHostKey(rootUrl);
+  if (rootKey) siteKeys.add(rootKey);
+  const sourceOnSite = sourceUrl !== null && isSameSiteUrl(sourceUrl, siteKeys);
+
+  // Keep the pages the walk fetched: the about LLM judge reuses them, and
+  // the same-site search discovers further links on them.
+  const fetchedPages: SpotCheckFetchedPage[] = [];
+  const deterministic = await computeFieldSpotCheck(
+    {
+      field_value: fieldValue,
+      root_url: rootUrl,
+      extraPages: sourceOnSite ? [{ url: sourceUrl!, kind: "source" }] : [],
+    },
+    { substantiate, onPage: (p) => fetchedPages.push(p) },
+  );
+  // A root that redirected to another host (apex -> other domain) makes
+  // that host the producer's site too, as the subpage walk already treats it.
+  const rootPage = fetchedPages.find((p) => p.kind === "root");
+  const finalRootKey = rootPage ? sameSiteHostKey(rootPage.url) : null;
+  if (finalRootKey) siteKeys.add(finalRootKey);
+
+  const judge = input.judge ?? currentFieldSpotCheckJudge();
+  let result: AboutSpotCheckOutcome =
+    fieldName === "about"
+      ? await resolveAboutSpotCheck(fieldValue, deterministic, fetchedPages, { judge })
+      : { ...deterministic, judge: "deterministic", unsupported_claims: [], judge_failure: null };
+  if (result.status === "mismatch" && fetchedPages.length > 0) {
+    if (fieldName === "about" && result.judge === "llm" && result.unsupported_claims.length > 0) {
+      result = await expandAboutMismatch(String(fieldValue ?? "").trim(), result, fetchedPages, { siteKeys, deadline, judge });
+    } else if (fieldName === "phone") {
+      result = await expandPhoneMismatch(fieldValue, result, fetchedPages, { siteKeys, deadline });
+    }
+  }
+  const mismatchKind: MismatchKind | null =
+    result.status === "mismatch" ? classifyMismatchKind(sourceUrl, siteKeys) : null;
+  return { result, mismatchKind, sourceUrl };
+}
+
 router.post("/", async (req: Request, res: Response) => {
   if (!requireAdmin(req, res)) return;
 
@@ -1003,77 +1111,14 @@ router.post("/", async (req: Request, res: Response) => {
     }
 
     const fieldValue = candidateOverride ?? (knowledge as any)?.[column] ?? null;
-
-    // Per-field judgment of the stored value against each fetched page:
-    //   about   — write-guard check first, fact-level check
-    //             (about-fact-substantiation.ts, dev-request
-    //             2026-09-24-stikkproeve-undersider-og-faktanivaa-about Del B)
-    //             as an extra chance (checkAboutSpotCheckSubstantiated);
-    //             a deterministic mismatch then goes to the LLM judge
-    //             (resolveAboutSpotCheck, about-spot-check-judge.ts).
-    //   phone   — normalized 8-digit national number (#933).
-    //   address — street name + house number + postal code
-    //             (checkAddressSubstantiatedBySource), the producer's own
-    //             name stripped from the front of the stored value.
-    // W40 false-positive fix: 12 of 14 W40 "mismatches" were this route
-    // judging/fetching wrongly, not bad data — see each function's comment.
-    const ownName = agent.name;
-    const substantiate =
-      fieldName === "about"
-        ? checkAboutSpotCheckSubstantiated
-        : fieldName === "phone"
-          ? checkPhoneSubstantiatedBySource
-          : fieldName === "address"
-            ? (candidate: string | null | undefined, sourceText: string | null | undefined) =>
-                checkAddressSubstantiatedBySource(candidate, sourceText, { ownName })
-            : undefined; // unreachable today (FIELD_COLUMN_MAP whitelist) — computeFieldSpotCheck's default
-    // The field's latest recorded source (field_provenance). Fetched with
-    // the walk only when it is on the producer's own site; an off-site
-    // source is never fetched (it only sets mismatch_kind).
-    const startedAt = Date.now();
-    const deadline = startedAt + FIELD_SPOT_CHECK_BUDGET_MS;
-    const storedValue = (knowledge as any)?.[column] ?? null;
-    const sourceUrl = latestFieldSourceUrl(
-      parseProvenance(knowledge?.field_provenance),
-      PROVENANCE_KEYS[fieldName] ?? [fieldName],
-      storedValue,
-    );
-    const siteKeys = new Set<string>();
-    const rootKey = sameSiteHostKey(rootUrl);
-    if (rootKey) siteKeys.add(rootKey);
-    const sourceOnSite = sourceUrl !== null && isSameSiteUrl(sourceUrl, siteKeys);
-
-    // Keep the pages the walk fetched: the about LLM judge reuses them, and
-    // the same-site search discovers further links on them.
-    const fetchedPages: SpotCheckFetchedPage[] = [];
-    const deterministic = await computeFieldSpotCheck(
-      {
-        field_value: fieldValue,
-        root_url: rootUrl,
-        extraPages: sourceOnSite ? [{ url: sourceUrl!, kind: "source" }] : [],
-      },
-      { substantiate, onPage: (p) => fetchedPages.push(p) },
-    );
-    // A root that redirected to another host (apex -> other domain) makes
-    // that host the producer's site too, as the subpage walk already treats it.
-    const rootPage = fetchedPages.find((p) => p.kind === "root");
-    const finalRootKey = rootPage ? sameSiteHostKey(rootPage.url) : null;
-    if (finalRootKey) siteKeys.add(finalRootKey);
-
-    const judge = judgeOverride ?? judgeAboutAgainstPages;
-    let result: AboutSpotCheckOutcome =
-      fieldName === "about"
-        ? await resolveAboutSpotCheck(fieldValue, deterministic, fetchedPages, { judge })
-        : { ...deterministic, judge: "deterministic", unsupported_claims: [], judge_failure: null };
-    if (result.status === "mismatch" && fetchedPages.length > 0) {
-      if (fieldName === "about" && result.judge === "llm" && result.unsupported_claims.length > 0) {
-        result = await expandAboutMismatch(String(fieldValue ?? "").trim(), result, fetchedPages, { siteKeys, deadline, judge });
-      } else if (fieldName === "phone") {
-        result = await expandPhoneMismatch(fieldValue, result, fetchedPages, { siteKeys, deadline });
-      }
-    }
-    const mismatchKind: MismatchKind | null =
-      result.status === "mismatch" ? classifyMismatchKind(sourceUrl, siteKeys) : null;
+    const { result, mismatchKind, sourceUrl } = await spotCheckStoredField({
+      fieldName: fieldName as SpotCheckFieldName,
+      fieldValue,
+      storedValue: (knowledge as any)?.[column] ?? null,
+      rootUrl,
+      ownName: agent.name,
+      provenance: parseProvenance(knowledge?.field_provenance),
+    });
 
     res.json({
       success: true,
