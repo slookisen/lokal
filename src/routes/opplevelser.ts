@@ -23651,19 +23651,19 @@ async function runGardssalgOutreachDailyOnce(
                 provider_ids: sentIds,
               },
             },
-            { type: "custom", value: firstTouchSent, meta: { kind: "gardssalg_outreach_first_touch_sent" } },
-            { type: "custom", value: secondTouchSent, meta: { kind: "gardssalg_outreach_second_touch_sent" } },
+            { type: "custom", value: firstTouchSent, meta: { kind: "gardssalg_outreach_first_touch_sent", metric: true } },
+            { type: "custom", value: secondTouchSent, meta: { kind: "gardssalg_outreach_second_touch_sent", metric: true } },
             {
               type: "custom",
               value: report.summary.sent,
-              meta: { kind: "gardssalg_outreach_sent_by_round", counts: report.sent_by_round },
+              meta: { kind: "gardssalg_outreach_sent_by_round", counts: report.sent_by_round, metric: true },
             },
             // dev-request 2026-10-08-mottakerpolicy-alle-adresser: the address
             // types of this run's candidates, for reply-rate per type later.
             {
               type: "custom",
               value: report.candidates.length,
-              meta: { kind: "gardssalg_outreach_recipient_address_types", counts: report.recipient_address_types },
+              meta: { kind: "gardssalg_outreach_recipient_address_types", counts: report.recipient_address_types, metric: true },
             },
             // dev-request 2026-11-26-…-kontrollkopier: seed copies, counts only.
             // Only when OUTREACH_SEED_RECIPIENTS is set — otherwise the claims are unchanged.
@@ -23672,7 +23672,7 @@ async function runGardssalgOutreachDailyOnce(
                   {
                     type: "custom" as const,
                     value: seedCopies.sent,
-                    meta: { kind: "outreach_seed_copies_sent", lane: "gardssalg-outreach", failed: seedCopies.failed },
+                    meta: { kind: "outreach_seed_copies_sent", lane: "gardssalg-outreach", failed: seedCopies.failed, metric: true },
                   },
                 ]
               : []),
@@ -23695,6 +23695,7 @@ async function runGardssalgOutreachDailyOnce(
                       domains_looked_up: dnsHold.domains_looked_up,
                       cache_hits: dnsHold.cache_hits,
                       truncated: dnsHold.truncated,
+                      metric: true,
                     },
                   },
                 ]

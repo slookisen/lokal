@@ -360,8 +360,18 @@ export function runDentalTriageJudgementJobTests(opts: { log?: boolean } = {}): 
         assertEq(rowOf("g-1").verification_status, "rejected", "dtj-4f: file's AVVIS stored");
         assertEq(exclusionsBy("run-g").length, 1, "dtj-4g: exclusion row with the file's run_id");
         assertTrue(t.envelope_recorded, "dtj-4h: run-ledger envelope recorded");
-        const env1 = (init.getDb().prepare("SELECT vertical, agent, status FROM runs WHERE run_id = ?").get(t.run_id) as any);
+        const env1 = (init.getDb().prepare("SELECT vertical, agent, status, claims FROM runs WHERE run_id = ?").get(t.run_id) as any);
         assertEq([env1?.vertical, env1?.agent, env1?.status], ["dental", "dental-triage-judgement-job", "completed"], "dtj-4i: envelope on the dental vertical");
+        // dev-request 2026-11-29-verifier-krav-uten-probe-merkes-metrikk slice 2b: no kind here has a platform-verifier §4 probe.
+        assertEq(
+          JSON.parse(env1?.claims ?? "[]").map((c: any) => [c.meta?.kind, c.meta?.metric]),
+          [
+            ["dental_triage_judgements_applied", true],
+            ["dental_triage_judgements_processed", true],
+            ["dental_triage_judgements_rejected_rows", true],
+          ],
+          "dtj-4j: every claim carries meta.metric === true",
+        );
       }
 
       // ── dtj-5: idempotency + file-level error + mid-file pause retry. ─
