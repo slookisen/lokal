@@ -82,6 +82,7 @@ import { getDb as getVerticalDb } from "../database/db-factory";
 import { bounceService } from "./bounce-service";
 import { normalizeEmail } from "./blocklist-service";
 import { isMessageExpiredBounce, recordExpiredHold } from "./expired-address-hold";
+import { crmMessageByProviderMessageId, learnProviderMessageId, normalizeProviderMessageId } from "./provider-message-id";
 
 export const SVIX_TIMESTAMP_TOLERANCE_SECONDS = 5 * 60;
 export const RESEND_WEBHOOK_SOURCE = "resend-webhook";
@@ -285,6 +286,14 @@ export function processResendWebhookEvent(svixId: string, event: any): ResendWeb
       console.warn(`[resend-webhook] message attribution failed (event recorded without it): ${err?.message ?? err}`);
     }
   }
+  // Point 10 («Riktig ID»): the id Resend reports is the one the recipient sees
+  // (SES rewrites ours). Learn it only when it named none of our messages AND the
+  // STRICT resolver linked the event (subject given and matched, ambiguity guard) —
+  // never via the looser delivery resolver. Written after the event, best effort.
+  const providerIdToLearn =
+    email && !exactCrmMessageId && verdictCrmMessageId && normSubject(data?.subject) !== ""
+      ? normalizeProviderMessageId(data?.message_id)
+      : null;
   let duplicate = false;
   db.transaction(() => {
     if (ledger.run(svixId, type, email, outcome, hasMessageId(data)).changes === 0) {
@@ -349,6 +358,15 @@ export function processResendWebhookEvent(svixId: string, event: any): ResendWeb
 
   if (duplicate) {
     return { httpStatus: 200, body: { received: true, outcome: "duplicate", event_type: type, duplicate: true } };
+  }
+  // Point 10: separate from the transaction above on purpose — a failure here
+  // must never cost the event its verdict / bounce / delivery row.
+  if (providerIdToLearn && verdictCrmMessageId) {
+    try {
+      learnProviderMessageId(verdictCrmMessageId, providerIdToLearn, db);
+    } catch (err: any) {
+      console.warn(`[resend-webhook] provider message-id not stored (event recorded): ${err?.message ?? err}`);
+    }
   }
   // Address + classification only — never subject/from/body.
   console.log(
@@ -615,6 +633,9 @@ export function resolveVerdictCrmMessage(email: string, acceptedAt: Date, subjec
  *   • the Opplevagent gårdssalg send files it AS crm_messages.id (ingestThread);
  *   • a compose / reply send (the RFB daily job, POST /admin/crm/compose,
  *     /threads/:id/send) keeps it in crm_outbox.result_id, next to crm_message_id.
+ * Since point 10 of dev-request 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad
+ * it also matches crm_messages.provider_message_id — the SES id the recipient sees,
+ * which is what Resend actually reports (learnt by processResendWebhookEvent).
  * Returns the outbound crm_messages.id whose recipients include `email`, or null
  * (no id in the event, or none of ours — e.g. a seed copy, whose Message-ID is
  * stored nowhere). Read-only; throws only on a DB error.
@@ -636,13 +657,17 @@ export function resolveCrmMessageByMessageId(messageIdRaw: unknown, email: strin
       WHERE LOWER(REPLACE(REPLACE(o.result_id,'<',''),'>','')) = ? AND m.direction = 'out'
       ORDER BY o.processed_at DESC LIMIT 1`,
   );
-  const ok = (r: { id: string; to_emails: string | null } | undefined): string | null =>
+  const ok = (r: { id: string; to_emails: string | null } | null | undefined): string | null =>
     r && parseRecipientList(r.to_emails).includes(email) ? r.id : null;
   for (const f of idForms) {
     const hit = ok(byId.get(f) as { id: string; to_emails: string | null } | undefined);
     if (hit) return hit;
   }
-  return ok(byOutbox.get(norm) as { id: string; to_emails: string | null } | undefined);
+  const viaOutbox = ok(byOutbox.get(norm) as { id: string; to_emails: string | null } | undefined);
+  if (viaOutbox) return viaOutbox;
+  // Point 10 («Riktig ID»): the id the recipient saw (SES rewrites ours), once the
+  // webhook has learnt it onto crm_messages.provider_message_id. Same recipient check.
+  return ok(crmMessageByProviderMessageId(norm, db));
 }
 
 export interface EmailDeliveryEvent {

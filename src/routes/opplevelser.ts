@@ -16784,6 +16784,7 @@ router.post("/admin/gardssalg-mojibake-backfill", requireAdmin, async (req: Requ
 // NB: MUST come before "/:id" so "admin" isn't swallowed as an id param.
 
 import { getDb as getRfbDb } from "../database/init";
+import { threadingHeadersFor, type ThreadingHeaders } from "../services/provider-message-id";
 import { storedClientClass } from "../services/traffic-classifier";
 import { restSourceClient } from "../middleware/ai-profile-links";
 import { getDb as getExpDb } from "../database/db-factory";
@@ -21685,6 +21686,7 @@ export async function sendGardssalgOutreachToEligibleProvider(
   // muddy). Read-only; nothing is written here.
   let renderCtx: GardssalgOutreachRenderCtx | undefined;
   let inReplyToMessageId: string | undefined;
+  let threading: ThreadingHeaders | undefined;
   let subjectArm: GardssalgOutreachSubjectArm | undefined;
   if (template === "personal-v4") {
     subjectArm = nextGardssalgOutreachSubjectArm(getRfbDb());
@@ -21712,7 +21714,12 @@ export async function sendGardssalgOutreachToEligibleProvider(
     }
     const threadId = normaliseGardssalgMessageIdHeader(first?.message_id);
     const firstSubject = threadId ? (first?.subject ?? null) : null;
-    if (threadId && firstSubject) inReplyToMessageId = threadId;
+    if (threadId && firstSubject) {
+      inReplyToMessageId = threadId;
+      // Point 10 (dev-request 2026-11-29-resend-hendelsespuls-…): thread on the id the
+      // producer actually saw (SES rewrites ours) when the webhook has learnt it.
+      threading = threadingHeadersFor(threadId, getRfbDb());
+    }
     renderCtx = {
       eierUrl: `https://opplevagent.no/kategori/gardssalg/eier/${elig.slug ?? ""}`,
       monthPhrase: gardssalgOutreachMonthPhrase(firstSentAt, new Date()),
@@ -21789,7 +21796,7 @@ export async function sendGardssalgOutreachToEligibleProvider(
       isTestSend: isTest,
       template,
       ctx: renderCtx,
-      ...(inReplyToMessageId ? { inReplyToMessageId } : {}),
+      ...(threading ?? {}),
     });
     if (!sendResult.success) {
       // Rejected — nothing left the building. Release the reservation so the
@@ -21887,7 +21894,7 @@ export async function sendGardssalgOutreachToEligibleProvider(
           profileUrl,
           template,
           ...(renderCtx ? { ctx: renderCtx } : {}),
-          ...(inReplyToMessageId ? { inReplyToMessageId } : {}),
+          ...(threading ?? {}),
         });
       } catch {
         // seed-copy bookkeeping only — never affects the real send's result

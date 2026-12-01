@@ -1319,6 +1319,26 @@ function initSchema(db: Database.Database): void {
     // column already exists — fine
   }
 
+  // crm_messages.provider_message_id — dev-request
+  // 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad, point 10 («Riktig ID»).
+  // Resend / Amazon SES rewrites the Message-ID on the wire: the recipient sees
+  // `<0102…@eu-west-1.amazonses.com>`, not the nodemailer id we keep. This is that
+  // recipient-visible id of an OUTBOUND message, learnt from Resend's webhook
+  // (services/provider-message-id.ts) and stored normalised (trimmed, no <>,
+  // lower-case). NULL = not known yet; threading then uses our own id as before.
+  try {
+    db.exec("ALTER TABLE crm_messages ADD COLUMN provider_message_id TEXT");
+  } catch (e) {
+    // column already exists — fine
+  }
+  try {
+    db.exec(
+      "CREATE INDEX IF NOT EXISTS idx_crm_messages_provider_message_id ON crm_messages(provider_message_id) WHERE provider_message_id IS NOT NULL",
+    );
+  } catch (err) {
+    console.error("Migration idx_crm_messages_provider_message_id failed:", err);
+  }
+
   // resend_webhook_events.has_message_id — dev-request
   // 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad, point 4. Nullable:
   // rows from before the column read as «unknown» in the admin summary.

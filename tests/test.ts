@@ -25624,7 +25624,8 @@ const _orchPr20260614Promise: Promise<void> = new Promise<void>(r => { _orchPr20
       sent_at TEXT,
       received_at TEXT DEFAULT (datetime('now')),
       raw_metadata TEXT DEFAULT '{}',
-      delivery_status TEXT NOT NULL DEFAULT 'sent'
+      delivery_status TEXT NOT NULL DEFAULT 'sent',
+      provider_message_id TEXT  /* dev-request 2026-11-29-resend-hendelsespuls point 10 (mirrors init.ts) */
     );
 
     CREATE TABLE email_bounces (
@@ -45658,6 +45659,23 @@ runSerial(async () => {
     failed++;
     failures.push("crm-delivery-status: unexpected error: " + String(err?.message || err));
     console.log(`  ✗ crm-delivery-status: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-29-resend-hendelsespuls: point 10 (riktig ID — SES Message-ID, AK9) ──");
+  try {
+    const { runResendProviderMessageIdTests } = require("../src/services/resend-provider-message-id.test") as
+      typeof import("../src/services/resend-provider-message-id.test");
+    const pm = await runResendProviderMessageIdTests({ log: false });
+    passed += pm.passed;
+    failed += pm.failed;
+    for (const f of pm.failures) failures.push("resend-provider-message-id: " + f);
+    console.log(`  resend-provider-message-id: ${pm.passed} passed, ${pm.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("resend-provider-message-id: unexpected error: " + String(err?.message || err));
+    console.log(`  ✗ resend-provider-message-id: unexpected error: ${String(err?.message || err)}`);
   }
 });
 

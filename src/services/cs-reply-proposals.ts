@@ -31,6 +31,7 @@
 
 import { randomUUID } from "crypto";
 import { getDb } from "../database/init";
+import { threadingHeadersFor } from "./provider-message-id";
 import { crmService, isCrmVertical, CrmVertical } from "./crm-service";
 import { crmFromHeader, resolveCrmIdentity, lintOutboundBodyForForeignBranding } from "./crm-platform-identity";
 import { emailService } from "./email-service";
@@ -982,7 +983,8 @@ export async function processProposal(
       subject: p.subject,
       textContent: p.body_text,
       htmlContent: p.body_html ?? plainTextToEmailHtml(p.body_text),
-      inReplyToMessageId: p.in_reply_to ?? undefined,
+      // Point 10: the recipient-visible id when p.in_reply_to is one of our own sends.
+      ...(p.in_reply_to ? threadingHeadersFor(p.in_reply_to) : { inReplyToMessageId: undefined }),
       from: crmFromHeader(thread.vertical_id),
       replyTo: identity.replyTo,
     });
