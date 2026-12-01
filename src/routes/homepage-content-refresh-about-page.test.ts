@@ -218,6 +218,19 @@ const SITES: Record<string, Record<string, string>> = {
       P2,
     ], "Fjellgard"),
   },
+  // dev-request 2026-11-30-rfb-gammelt-lager-om-oss-og-telefon-repareres,
+  // spec 5 / AK3: the about page's address is not om-oss (Ølmheim Sider's
+  // /siderhagen) — only the menu text «Om oss» says what it is.
+  "sidergard.no": {
+    "/": homepage(
+      `<nav><ul><li><a href="/kontakt">Kontakt</a></li>` +
+        `<li><a class="menu-link" href="/siderhagen"><span>Om&nbsp;oss</span></a></li>` +
+        `<li><a href="/nettbutikk">Nettbutikk</a></li></ul></nav>`,
+    ),
+    "/kontakt": CONTACT_PAGE,
+    "/siderhagen": aboutPage([P1, P2, P3], "Sidergard"),
+    "/nettbutikk": "<html><body><p>Eplesider og eplemost.</p></body></html>",
+  },
   // A village «Historie» page on the producer's own host (review finding 3).
   "historiegard.no": {
     "/": homepage(`<nav><a href="/historie">Historie</a></nav>`),
@@ -340,6 +353,7 @@ export function runHomepageContentRefreshAboutPageTests(opts: { log?: boolean } 
         { id: "okogard", name: "Okogard", url: "https://okogard.no/" },
         { id: "tveras2", name: "Tverås Gårdsmat", url: "https://tveras.no/", about: "Gammel kort tekst om gården vår." },
         { id: "okohjem", name: "Tverås Økohjem", url: "https://okohjem.no/" },
+        { id: "sidergard", name: "Sidergard", url: "https://sidergard.no/" },
       ];
 
       function freshDb(): Database.Database {
@@ -444,6 +458,31 @@ export function runHomepageContentRefreshAboutPageTests(opts: { log?: boolean } 
         assertTrue(p.result.changed.some((c) => c.agent_id === "tveras" && c.fields.includes("about") && c.fields.includes("description")), "b-12: changed reports about + description");
         const r = row(p.db, "tveras");
         assertEq([r.about, r.description], [null, "test agent"], "b-13: dry run -> nothing written");
+      }
+
+      // ── (b2) AK3: an about page whose address is not om-oss, found via the
+      // menu link «Om oss» (dev-request 2026-11-30-rfb-gammelt-lager-om-oss-
+      // og-telefon-repareres, spec 5) ─────────────────────────────────────────
+      {
+        const s = await run("sidergard", { dryRun: true, aboutPagePreview: true });
+        const e = s.result.about_candidates?.[0];
+        assertEq(
+          e?.subpages_fetched,
+          ["https://sidergard.no/kontakt", "https://sidergard.no/siderhagen", "https://sidergard.no/nettbutikk"],
+          "b2-1: the «Om oss» menu link /siderhagen is fetched (contact first, still three sub-pages)",
+        );
+        assertEq(
+          e?.about_pages.map((x: any) => [x.url, x.verdict]),
+          [["https://sidergard.no/siderhagen", "chosen"]],
+          "b2-2: /siderhagen reaches aboutPages as the producer's about page",
+        );
+        assertEq(e?.chosen, "about_page", "b2-3: chosen = about_page");
+        assertEq(e?.chosen_source_url, "https://sidergard.no/siderhagen", "b2-4: chosen_source_url = /siderhagen");
+        assertEq(e?.chosen_text, ABOUT_TEXT, "b2-5: chosen_text = the /siderhagen prose");
+        const d = await run("sidergard", { dryRun: false, flag: true });
+        const r = row(d.db, "sidergard");
+        assertEq(r.about, ABOUT_TEXT, "b2-6: flag on + apply -> about written from /siderhagen");
+        assertEq(JSON.parse(r.field_provenance).about[0].source_url, "https://sidergard.no/siderhagen", "b2-7: … with /siderhagen as source_url");
       }
 
       // ── (c) preview with apply: ignored ───────────────────────────────────
