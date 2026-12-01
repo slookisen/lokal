@@ -86,6 +86,7 @@ interface ProvRecordLike {
   value?: unknown;
   source_url?: unknown;
   fetched_at?: unknown;
+  source_type?: unknown;
 }
 
 function recordsOf(entry: unknown): ProvRecordLike[] {
@@ -173,6 +174,26 @@ export function latestFieldSourceRecord(
     }
   }
   return best ? { source_url: best.url, fetched_at: best.fetchedAt, value_match: best.valueMatch } : null;
+}
+
+/**
+ * The non-blank source_type of every record under `keys` (any value), in
+ * order, from the same three on-disk shapes latestFieldSourceRecord reads.
+ * Records without a source_type are left out. PURE.
+ */
+export function fieldSourceTypes(
+  provenance: Record<string, unknown> | null | undefined,
+  keys: readonly string[],
+): string[] {
+  if (!provenance || typeof provenance !== "object") return [];
+  const out: string[] = [];
+  for (const key of keys) {
+    if (!Object.prototype.hasOwnProperty.call(provenance, key)) continue;
+    for (const rec of recordsOf(provenance[key])) {
+      if (typeof rec.source_type === "string" && rec.source_type.trim()) out.push(rec.source_type.trim());
+    }
+  }
+  return out;
 }
 
 // ── same-site link discovery ─────────────────────────────────────────────────
