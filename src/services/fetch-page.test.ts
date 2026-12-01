@@ -335,6 +335,56 @@ export async function runFetchPageTests(opts: { log?: boolean } = {}): Promise<T
       );
     }
 
+    // ── 7c. A menu link named «Om oss» whose address is not om-oss
+    // (dev-request 2026-11-30-rfb-gammelt-lager-om-oss-og-telefon-repareres,
+    // spec 5: Ølmheim Sider's /siderhagen) ─────────────────────────────────
+    {
+      const scoreOf = (html: string, url = "https://x.no/siderhagen"): number | undefined =>
+        rankContentLinks(html, "https://x.no/", 5).find((l) => l.url === url)?.score;
+      assertEq(scoreOf(`<a href="/siderhagen">Om oss</a>`), CONTENT_LINK_SCORE_ABOUT, "menu-about-1: «Om oss» -> about page");
+      assertEq(
+        scoreOf(`<li class="menu-item"><a class="nav" href="/siderhagen"><span class="label">Om</span> <span>oss</span></a></li>`),
+        CONTENT_LINK_SCORE_ABOUT,
+        "menu-about-2: nested markup in the menu link -> about page",
+      );
+      assertEq(scoreOf(`<a href="/siderhagen">Om&nbsp;oss</a>`), CONTENT_LINK_SCORE_ABOUT, "menu-about-3: Om&nbsp;oss -> about page");
+      assertEq(scoreOf(`<a href="/siderhagen">OM&#160;OSS</a>`), CONTENT_LINK_SCORE_ABOUT, "menu-about-4: OM&#160;OSS -> about page");
+      assertEq(scoreOf(`<a href="/siderhagen">Om\u00a0oss</a>`), CONTENT_LINK_SCORE_ABOUT, "menu-about-5: a literal no-break space -> about page");
+      for (const text of ["Om gården", "Om g&aring;rden", "Om garden", "Om meg", "Hvem er vi"]) {
+        assertEq(scoreOf(`<a href="/siderhagen">${text}</a>`), CONTENT_LINK_SCORE_ABOUT, `menu-about-6: «${text}» -> about page`);
+      }
+      for (const text of ["Kom og besøk oss", "Rom oss", "Bestem oss", "Sommer oss", "Om", "Våre siderhager", "Omsorg"]) {
+        assertEq(scoreOf(`<a href="/siderhagen">${text}</a>`), undefined, `menu-about-7: «${text}» is not an about link`);
+      }
+      assertEq(
+        scoreOf(`<a href="/siderhagen">Våre produkter</a>`),
+        1,
+        "menu-about-8: a plain product link keeps the product score",
+      );
+      const mixed =
+        `<a href="/produkter">Produkter</a><a href="/siderhagen">Om oss</a><a href="/kontakt">Kontakt</a>` +
+        `<a href="/kontakt-oss">Kontakt oss</a><a href="/contact">Contact</a>`;
+      assertEq(
+        discoverContentLinks(mixed, "https://x.no/", 3),
+        ["https://x.no/contact", "https://x.no/kontakt", "https://x.no/kontakt-oss"],
+        "menu-about-9: contact links still outrank the «Om oss» menu link; length capped at max",
+      );
+      assertEq(
+        rankContentLinks(mixed, "https://x.no/", 3, { reserveAboutSlotWithin: 3 }).map((l) => [l.url, l.score]),
+        [
+          ["https://x.no/contact", CONTENT_LINK_SCORE_CONTACT],
+          ["https://x.no/kontakt", CONTENT_LINK_SCORE_CONTACT],
+          ["https://x.no/siderhagen", CONTENT_LINK_SCORE_ABOUT],
+        ],
+        "menu-about-10: with the about slot, /siderhagen takes it — still three links",
+      );
+      assertEq(
+        scoreOf(`<a href="/siderhagen">Om oss og kontakt</a>`),
+        CONTENT_LINK_SCORE_CONTACT,
+        "menu-about-11: a link that is both keeps the higher (contact) score",
+      );
+    }
+
     // ── 8. fetchPage end-to-end against a mocked network ───────────────────
     {
       let calls = 0;
