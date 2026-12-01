@@ -417,6 +417,92 @@ export async function runRfbStockFieldCheckTests(opts: { log?: boolean } = {}): 
       `${mod.JUDGE_FAILURE_STREAK_HALT} judge failures in a row = outage: nothing stored, about checks stop`);
     db4.close();
 
+    // ── B2: only a real judge answer releases held failures / breaks the streak
+    // plan per item: "llm" = real judge answer (match), "det" = deterministic
+    // match, "detu" = deterministic unverifiable (judge never asked),
+    // "fail" = judge timeout on this item.
+    type Step = "llm" | "det" | "detu" | "fail";
+    const scriptedCheck = (plan: Record<string, Step>) =>
+      async (input: SpotCheckStoredFieldInput): Promise<SpotCheckStoredFieldOutput> => {
+        const id = input.ownName.replace("Gard ", "");
+        calls.push(id);
+        const step = plan[id] ?? "llm";
+        const fails = step === "fail";
+        return {
+          result: {
+            status: fails ? "mismatch" : step === "detu" ? "unverifiable" : "match", checked_url: null, urls_tried: [],
+            reason: fails ? "LLM judge unavailable (timeout: judge timed out)" : `stub ${step}`,
+            matched_page_kind: null, judge: step === "llm" ? "llm" : "deterministic", unsupported_claims: [],
+            judge_failure: fails ? "timeout" : null,
+          } as any,
+          mismatchKind: fails ? "no_source" : null,
+          sourceUrl: null,
+        };
+      };
+    const storedRows = (d: Database.Database) =>
+      (d.prepare(`SELECT agent_id, outcome, reason FROM rfb_stock_field_checks ORDER BY agent_id`).all() as any[]);
+
+    // Outage with deterministic hits interspersed: the about count halts and
+    // no outage item is stored as unverifiable.
+    const gIds = ["g01", "g02", "g03", "g04", "g05", "g06", "g07", "g08"];
+    const db5 = mkDb(gIds);
+    calls.length = 0;
+    const o1 = await mod.runStockFieldCheckBatch({ dryRun: false, db: db5 }, {
+      check: scriptedCheck({ g01: "det", g02: "fail", g03: "detu", g04: "fail", g05: "det", g06: "fail", g07: "detu", g08: "fail" }),
+      judge: okJudge,
+    });
+    const rows5 = storedRows(db5);
+    assertEq([o1.about_halted_reason, o1.stored, o1.about_judge_item_failures, o1.about_deferred],
+      ["judge_failure_streak", { match: 2, mismatch: 0, unverifiable: 1 }, 0, 5],
+      "B2: deterministic hits do not break the failure streak; the about count halts on the outage");
+    assertEq(rows5.map((r) => `${r.agent_id}:${r.outcome}`), ["g01:match", "g03:unverifiable", "g05:match"],
+      "B2: deterministic results still stored; no outage item (g02/g04/g06/g08) stored");
+    assertTrue(rows5.every((r) => !/judge failed on this item/.test(r.reason ?? "")),
+      "B2: no outage item stored as a per-item judge failure");
+    assertEq(o1.remaining_after, 5, "B2: outage items stay in the stock for a later run");
+    db5.close();
+
+    // N3: a held failure followed by a real judge answer is stored as
+    // unverifiable and the streak restarts (no halt across two answers).
+    const db6 = mkDb(["f01", "f02", "f03", "f04", "f05", "f06"]);
+    calls.length = 0;
+    const n3 = await mod.runStockFieldCheckBatch({ dryRun: false, db: db6 }, {
+      check: scriptedCheck({ f01: "fail", f02: "fail", f03: "llm", f04: "fail", f05: "fail", f06: "llm" }),
+      judge: okJudge,
+    });
+    assertEq(storedRows(db6).map((r) => `${r.agent_id}:${r.outcome}`),
+      ["f01:unverifiable", "f02:unverifiable", "f03:match", "f04:unverifiable", "f05:unverifiable", "f06:match"],
+      "N3: a real judge answer releases the held failures as unverifiable");
+    assertEq([n3.about_halted_reason, n3.about_judge_item_failures, n3.checked, n3.remaining_after], [null, 4, 6, 0],
+      "N3: a real judge answer resets the failure streak");
+    db6.close();
+
+    // N2: held failures at the end of a run with no real judge answer in the
+    // run are not stored (retried next night).
+    const db7 = mkDb(["h01", "h02", "h03"]);
+    calls.length = 0;
+    const n2 = await mod.runStockFieldCheckBatch({ dryRun: false, db: db7 }, {
+      check: scriptedCheck({ h01: "det", h02: "fail", h03: "det" }),
+      judge: okJudge,
+    });
+    assertEq(storedRows(db7).map((r) => `${r.agent_id}:${r.outcome}`), ["h01:match", "h03:match"],
+      "N2: without a judge answer in the run, the held failure is not stored");
+    assertEq([n2.about_halted_reason, n2.about_judge_item_failures, n2.about_deferred, n2.checked, n2.remaining_after],
+      [null, 0, 1, 2, 1], "N2: the held failure is deferred and stays in the stock");
+    db7.close();
+
+    // N4: held failures count toward the per-run item cap.
+    const db8 = mkDb(["k01", "k02", "k03", "k04"]);
+    calls.length = 0;
+    const n4 = await mod.runStockFieldCheckBatch({ dryRun: false, limit: 3, db: db8 }, {
+      check: scriptedCheck({ k01: "llm", k02: "fail", k03: "fail", k04: "llm" }),
+      judge: okJudge,
+    });
+    assertEq([calls, n4.stopped_reason, n4.checked, n4.stored, n4.remaining_after],
+      [["k01", "k02", "k03"], "limit", 3, { match: 1, mismatch: 0, unverifiable: 2 }, 1],
+      "N4: held failures count toward the item cap (k04 not checked); flushed since the judge answered this run");
+    db8.close();
+
     // ── one pass through the real spot-check (fetch stubbed, no judge) ─────
     const db2 = new Database(":memory:");
     initMod.__setDbForTesting(db2 as any);

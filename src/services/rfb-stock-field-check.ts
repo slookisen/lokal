@@ -31,8 +31,14 @@
 // row) stops the about checks for the run and stores nothing for those
 // items, so an outage never lands in the count; a timeout/error on single
 // items (no page text, an ambiguous answer, a 4xx on one prompt) is stored as
-// unverifiable with the judge's reason, so it cannot stall later runs. Rows already counted for the same
-// stored value are skipped (resume); a changed value is a candidate again.
+// unverifiable with the judge's reason, so it cannot stall later runs. Only a
+// real judge answer (result.judge === "llm") proves the judge is up: it
+// releases the held failures and breaks the streak. Deterministic about
+// results (the judge was never asked) are stored but neither release nor
+// reset, and held failures left at the end of a run are stored only if the
+// judge answered at least once in that run (else retried next night). Rows
+// already counted for the same stored value are skipped (resume); a changed
+// value is a candidate again.
 
 import { createHash, randomUUID } from "crypto";
 import { getDb } from "../database/init";
@@ -299,6 +305,8 @@ export async function runStockFieldCheckBatch(
     };
 
     const heldJudgeFailures: Array<{ c: StockCandidate; reason: string }> = [];
+    /** A real LLM judge answer arrived in this run (the judge is up). */
+    let judgeAnsweredThisRun = false;
     const releaseHeldJudgeFailures = (): void => {
       for (const h of heldJudgeFailures.splice(0)) {
         report.checked++;
@@ -343,9 +351,11 @@ export async function runStockFieldCheckBatch(
           }
           // timeout / error: may be this item only (no page text, an
           // ambiguous answer, a 4xx on one prompt) or an outage. Hold the
-          // item; a later about verdict releases the held ones as
-          // unverifiable, JUDGE_FAILURE_STREAK_HALT in a row is treated as
-          // an outage (held items dropped, nothing stored).
+          // item; a later REAL judge answer (judge === "llm") releases the
+          // held ones as unverifiable. Deterministic results in between do
+          // not break the streak: JUDGE_FAILURE_STREAK_HALT failures without
+          // a judge answer between them is an outage (held items dropped,
+          // nothing stored).
           report.checked--;
           heldJudgeFailures.push({ c, reason: String(result.reason ?? "") });
           if (heldJudgeFailures.length >= JUDGE_FAILURE_STREAK_HALT) {
@@ -355,7 +365,10 @@ export async function runStockFieldCheckBatch(
           }
           continue;
         }
-        if (c.field === "about") releaseHeldJudgeFailures();
+        if (c.field === "about" && result.judge === "llm") {
+          judgeAnsweredThisRun = true;
+          releaseHeldJudgeFailures();
+        }
         store(c, result.status as StockOutcome, {
           mismatch_kind: mismatchKind,
           judge: result.judge,
@@ -369,8 +382,14 @@ export async function runStockFieldCheckBatch(
       }
     }
     // Fewer than JUDGE_FAILURE_STREAK_HALT failures at the end of the run:
-    // per-item failures, counted so the same item cannot stall later runs.
-    releaseHeldJudgeFailures();
+    // per-item failures, counted so the same item cannot stall later runs —
+    // but only when the judge answered at least once this run. Without any
+    // judge answer they may be an outage: store nothing, retry next night.
+    if (judgeAnsweredThisRun) releaseHeldJudgeFailures();
+    else {
+      report.about_deferred += heldJudgeFailures.length;
+      heldJudgeFailures.length = 0;
+    }
   } finally {
     running = false;
   }
