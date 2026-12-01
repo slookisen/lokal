@@ -1594,17 +1594,41 @@ export function runProductImportTests(opts: { log?: boolean } = {}): Promise<Tes
         const name100 = shop("Spekepølse, pris pr 100 g", [["Default Title", "39.00"]]);
         assertEq([name100.unit, name100.pack_size, name100.rules], [null, null, ["unit_unstated_dropped"]], "name: «pr 100 g» → no unit (not per gram, not a pack)");
 
+        // Review B1 (lokal#1708): a name that states a price PER kg / l keeps that unit even when it
+        // also writes a weight other than one («ca 10 kg, pris pr kg») — as before main and as
+        // llm.ts packWeightRule. Never «kr 159» with no unit (reads as the whole animal for 159).
+        for (const [n, v, want] of [
+          ["Halvt lam ca 10 kg, pris pr kg", "Default Title", "kg"],
+          ["Lammeskrott 10 kg kr/kg", "Default Title", "kg"],
+          ["Halv gris ca 40 kg – pris pr kg", "Hel", "kg"],
+          ["Saft pr liter 0,5 l", "Default Title", "l"],
+        ] as Array<[string, string, string]>) {
+          const c = shop(n, [[v, "159.00"]]);
+          assertEq([c.unit, c.pack_size, c.rules], [want, null, []], `B1: «${v}» + «${n}» → ${want}`);
+        }
+        assertEq(pub(shop("Halvt lam ca 10 kg, pris pr kg", [["Default Title", "159.00"]])), "kr 159/kg", "B1: «pris pr kg» → «kr 159/kg», not «kr 159»");
+        // The variant's weight with «pris pr kg» in the name is the per-kg price too (as before main).
+        const varKg = shop("Halvt lam, pris pr kg", [["Ca. 10 kg", "159.00"]]);
+        assertEq([varKg.unit, varKg.pack_size, varKg.rules], ["kg", null, []], "B1: variant «Ca. 10 kg» + name «pris pr kg» → kg");
+        // g is not kept on «pr 100 g»: that is a price per 100 g, not per gram.
+        const g100 = shop("Spekepølse 300 g, pris pr 100 g", [["Default Title", "39.00"]]);
+        assertEq([g100.unit, g100.pack_size], [null, null], "B1: «pr 100 g» still sets no «/g»");
+
         // WooCommerce: the unit comes from the name only; same rule.
         const woo = st.parseWooStoreProducts(JSON.stringify([
           { name: "Storfe kjøttdeig pr kg", permalink: "https://hommelstad.no/p/a", prices: { price: "18900", currency_code: "NOK", currency_minor_unit: 2 } },
           { name: "Spekepølse, kr pr 100 g", permalink: "https://hommelstad.no/p/b", prices: { price: "3900", currency_code: "NOK", currency_minor_unit: 2 } },
           { name: "Honning 250 g", permalink: "https://hommelstad.no/p/c", prices: { price: "12000", currency_code: "NOK", currency_minor_unit: 2 } },
+          { name: "Halvt lam ca 10 kg, pris pr kg", permalink: "https://hommelstad.no/p/d", prices: { price: "15900", currency_code: "NOK", currency_minor_unit: 2 } },
+          { name: "Saft pr liter 0,5 l", permalink: "https://hommelstad.no/p/e", prices: { price: "6000", currency_code: "NOK", currency_minor_unit: 2 } },
         ]), "https://hommelstad.no", hosts);
         assertEq(woo.map((c) => [c.name, c.unit, c.pack_size, c.rules]), [
           ["Storfe kjøttdeig pr kg", "kg", null, []],
           ["Spekepølse, kr pr 100 g", null, null, ["unit_unstated_dropped"]],
           ["Honning 250 g", null, null, []],
-        ], "woo: «pr kg» → kg; «pr 100 g» → no unit (was «g»); a bare weight in the name sets no unit (as before)");
+          ["Halvt lam ca 10 kg, pris pr kg", "kg", null, []],
+          ["Saft pr liter 0,5 l", "l", null, []],
+        ], "woo: «pr kg» → kg; «pr 100 g» → no unit (was «g»); a bare weight in the name sets no unit (as before); B1: «ca 10 kg, pris pr kg» → kg, «pr liter 0,5 l» → l");
 
         // JSON-LD: referenceQuantity.value is how much the price buys.
         const ld = (spec: unknown, name = "Vare") => st.parseJsonLdProducts(
@@ -1626,6 +1650,9 @@ export function runProductImportTests(opts: { log?: boolean } = {}): Promise<Tes
           const c = ld(spec);
           assertEq([c.unit, c.pack_size, c.rules], want, `jsonld: ${JSON.stringify(spec)} → ${JSON.stringify(want)}`);
         }
+        // B1: no offer unit → the name; «pris pr kg» keeps kg next to «ca 10 kg».
+        const ldName = ld(undefined, "Halvt lam ca 10 kg, pris pr kg");
+        assertEq([ldName.unit, ldName.pack_size, ldName.rules], ["kg", null, []], "jsonld B1: name «ca 10 kg, pris pr kg» → kg");
         assertEq(oi.formatPrice(ld(ldCases[3]![0]).price_nok, ld(ldCases[3]![0]).unit, false, false), "kr 89/pakke", "jsonld: «per 100 g» → «kr 89/pakke», not «/g»");
       }
     } finally {

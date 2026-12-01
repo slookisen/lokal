@@ -204,13 +204,22 @@ export function measureAmount(label: string, unit: "kg" | "g" | "l"): number | n
 }
 
 /**
- * The price unit for a unit read from a size/name `label`. kg / g / l with an
- * amount other than one is the pack (`packSize`), or no unit when it says
- * «per» that amount («pr 100 g») or no pack size is known. Every other unit
- * (stk, pakke) and kg / g / l without an amount or with one is kept. PURE.
+ * The price unit for a unit read from a size/name `label`. kg / l that the
+ * label (or `context`, the product name) states a price PER («pris pr kg»,
+ * «kr/kg», «pr liter») is kept whatever weight is also written («Halvt lam
+ * ca 10 kg, pris pr kg» → kg), as llm.ts packWeightRule does. Otherwise
+ * kg / g / l with an amount other than one is the pack (`packSize`), or no
+ * unit when it says «per» that amount («pr 100 g») or no pack size is known.
+ * Every other unit (stk, pakke) and kg / g / l without an amount or with one
+ * is kept. PURE.
+ *
+ * g is not kept on statesUnitPrice: for g it also matches «pr 100 g» / «kr/hg»,
+ * a price per 100 g, which «kr X/g» would misstate (association.ts and
+ * packWeightRule only ever see a per-one-unit text for g in practice).
  */
-export function sizeUnitOrPack(label: string, unit: ProductUnit | null, packSize: string | null): UnitOrPack {
+export function sizeUnitOrPack(label: string, unit: ProductUnit | null, packSize: string | null, context?: string | null): UnitOrPack {
   if (unit !== "kg" && unit !== "g" && unit !== "l") return { unit, pack_size: null, rule: null };
+  if (unit !== "g" && (statesUnitPrice(label, unit) || statesUnitPrice(context, unit))) return { unit, pack_size: null, rule: null };
   const n = measureAmount(label, unit);
   if (n === null || n === 1) return { unit, pack_size: null, rule: null };
   if (statesUnitPrice(label, unit) || !packSize) return { unit: null, pack_size: null, rule: "unit_unstated_dropped" };
@@ -252,7 +261,7 @@ export function parseShopifyProductsJson(
       const t = min.title && min.title !== "Default Title" ? min.title.replace(/\s+/g, " ").trim() : "";
       // The cheapest variant's size is what its price buys: «Ca. 400 g» → pakke «Ca. 400 g», «1 kg» → kg.
       const sizeUnit = detectSizeUnit(t);
-      if (sizeUnit) unit = sizeUnitOrPack(t, sizeUnit, t);
+      if (sizeUnit) unit = sizeUnitOrPack(t, sizeUnit, t, name);
     }
     unit = unit ?? nameUnitOrPack(name);
     const rawPrices = variants.map((v) => v?.price).filter((v) => v !== undefined && v !== null).map(String);
