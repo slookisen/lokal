@@ -661,6 +661,9 @@ export async function runAdminEnrichmentWritePauseTests(
         // url-write sibling, and is now wired to the same gate the same way
         // — plus its own test file, which sets up pause state directly via
         // the service to prove the wiring.
+        // dev-request 2026-11-30 (point 6): the phone-removal test sets pause
+        // state via the service to prove the phone item is gated too.
+        "routes/admin-agents-content-correction-phone.test.ts",
         "routes/admin-agents-content-correction.ts",
         // S2w: the content-correction tests set pause state via the service
         // to prove the list/product fields are gated too.
