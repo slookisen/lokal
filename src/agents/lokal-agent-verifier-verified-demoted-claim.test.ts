@@ -147,7 +147,7 @@ export function runLokalAgentVerifierVerifiedDemotedClaimTests(
 
     // ── Case 3: zero verified-origin rows at all -> claim present with
     // value 0 (not omitted), matching this function's zero-value convention
-    // (e.g. agents_paraply_epost_mangler / agents_terminal_unconfirmable
+    // (e.g. agents_terminal_unconfirmable / review_required_promoted
     // are always emitted even when 0). ──────────────────────────────────────
     const noVerifiedOriginResults: VerifierResult[] = [
       makeResult({

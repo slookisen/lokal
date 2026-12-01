@@ -125,6 +125,27 @@ export function runLokalAgentVerifierMetricClaimsTests(opts: { log?: boolean } =
   }
   assertEq(legacy.claims.find((c: any) => c.meta?.kind === "agents_verified")?.meta?.metric, undefined, "mc-09: legacy agents_verified unmarked");
 
+  // N4 (same dev-request, spec point 1): counters nobody reads are in notes,
+  // not in claims; counters a charter/controller reads stay claims.
+  const n4Results = [
+    ...results,
+    result({ agent_id: "a3", new_verification_status: "paraply_epost_mangler" as any }),
+    result({ agent_id: "a4", new_verification_status: "review_required", email_ownership_unproven: true } as any),
+  ];
+  const n4: any = buildRunEnvelope({ run_id: "r4", started_at: "s", finished_at: "f", results: n4Results, snapshotCounts });
+  for (const k of ["agents_email_ownership_unproven_enforced", "agents_paraply_epost_mangler"]) {
+    assertEq(n4.claims.some((c: any) => c.meta?.kind === k), false, `mc-13: unread counter ${k} is not a claim`);
+  }
+  assertEq(
+    String(n4.notes).endsWith("; agents_email_ownership_unproven_enforced=1 agents_paraply_epost_mangler=1"),
+    true,
+    `mc-14: unread counters are in notes as kind=value (notes: ${n4.notes})`,
+  );
+  for (const k of ["agents_verified", "outreach_pool_added", "http_unreachable", "agents_newly_verified", "agents_reverified", "verified_demoted", "agents_terminal_unconfirmable", "review_required_reevaluated", "review_required_promoted", "verifier_slots_verified_fill", "verifier_slots_growth_other", "agents_verified_second_line"]) {
+    assertEq(n4.claims.some((c: any) => c.meta?.kind === k), true, `mc-15: read counter ${k} is still a claim`);
+  }
+  assertEq(n4.claims.find((c: any) => c.meta?.kind === "outreach_pool_added")?.meta?.kind, "outreach_pool_added", "mc-16: controller-read outreach_pool_added kept as claim");
+
   // Shared helpers.
   assertEq(pickSlotClaims([]).every((c) => c.meta.metric === true), true, "mc-10: verifier_slots_* claims marked");
   const outage = secondLineJudgeOutageClaim({ infra_failures: 2, judge_unavailable: 0, first_error: "x" });
