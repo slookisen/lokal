@@ -24730,6 +24730,79 @@ const _platformVerifierPromise = runSerial(async () => {
     db.close();
   }
 
+  // ── meta.metric claims (dev-request 2026-11-29-verifier-krav-uten-probe-merkes-metrikk) ──
+  // Only-metric run → skipped, reason no_probeable_claims, nothing fetched.
+  {
+    const db = freshDb();
+    seedRun(db, "pv-metric-only", [
+      { type: "db_state_change", value: 71, meta: { kind: "agents_review_required", metric: true } },
+      { type: "http_endpoint", value: "https://probe.example/metric-a", meta: { kind: "brreg_inactive_flagged", metric: true } },
+    ]);
+    const { fn, calls } = mockFetch({ "https://probe.example/metric-a": 200 });
+    const res = await runPlatformVerifier({ db, dryRun: false, fetchImpl: fn, now: fixedNow });
+    assertEq(res.runs[0].state, "skipped", "pv-metric: only-metric run → skipped (never verified)");
+    assertEq(res.runs[0].reason, "no_probeable_claims", "pv-metric: only-metric run reason no_probeable_claims");
+    assertEq(calls.length, 0, "pv-metric: metric claims are never fetched");
+    assertEq(JSON.stringify([res.matched, res.skipped, res.failed, res.verdicts.length]), "[0,0,0,0]", "pv-metric: metric claims are not tallied");
+    const row = db.prepare("SELECT verifier_state, verifier_findings FROM runs WHERE run_id = ?").get("pv-metric-only") as any;
+    assertEq(row.verifier_state, "skipped", "pv-metric: only-metric run persisted as skipped");
+    const findings = JSON.parse(row.verifier_findings);
+    assertEq(findings.length, 2, "pv-metric: one finding line per metric claim");
+    assertTrue(findings.every((f: any) => f.probe_kind === "metric" && f.reason.startsWith("metric:") && f.reason.includes("no_probeable_claims")),
+      "pv-metric: persisted findings are metric lines carrying no_probeable_claims");
+    db.close();
+  }
+  // Mixed: one trivially matched claim + one metric claim → verified.
+  {
+    const db = freshDb();
+    seedRun(db, "pv-metric-mixed-ok", [
+      { type: "db_state_change", value: 0, meta: { kind: "alerts_drafted" } },
+      { type: "http_endpoint", value: "https://probe.example/metric-b", meta: { kind: "agents_pending_verify", metric: true } },
+    ]);
+    const { fn, calls } = mockFetch({ "https://probe.example/metric-b": 500 });
+    const res = await runPlatformVerifier({ db, dryRun: false, fetchImpl: fn, now: fixedNow });
+    assertEq(res.runs[0].state, "verified", "pv-metric: matched claim + metric claim → verified");
+    assertEq(res.runs[0].reason, undefined, "pv-metric: mixed run has no no_probeable_claims reason");
+    assertEq(calls.includes("https://probe.example/metric-b"), false, "pv-metric: metric http_endpoint never fetched");
+    assertEq(JSON.stringify([res.matched, res.skipped, res.failed]), "[1,0,0]", "pv-metric: mixed run tallies only the non-metric claim");
+    db.close();
+  }
+  // Mixed: one failing http_endpoint + one metric claim → failed.
+  {
+    const db = freshDb();
+    seedRun(db, "pv-metric-mixed-fail", [
+      { type: "http_endpoint", value: "https://probe.example/down" },
+      { type: "db_state_change", value: 3, meta: { kind: "agents_domain_incoherent", metric: true } },
+    ]);
+    const { fn } = mockFetch({ "https://probe.example/down": 503 });
+    const res = await runPlatformVerifier({ db, dryRun: true, fetchImpl: fn, now: fixedNow });
+    assertEq(res.runs[0].state, "failed", "pv-metric: failing http_endpoint + metric claim → failed");
+    db.close();
+  }
+  // String "true" is not a metric marker → probed as a normal claim.
+  {
+    const db = freshDb();
+    seedRun(db, "pv-metric-string", [
+      { type: "http_endpoint", value: "https://probe.example/str", meta: { metric: "true" } },
+    ]);
+    const { fn, calls } = mockFetch({ "https://probe.example/str": 404 });
+    const res = await runPlatformVerifier({ db, dryRun: true, fetchImpl: fn, now: fixedNow });
+    assertTrue(calls.includes("https://probe.example/str"), "pv-metric: meta.metric string 'true' is probed");
+    assertEq(res.runs[0].state, "failed", "pv-metric: meta.metric string 'true' counts as a normal claim");
+    assertEq(res.runs[0].reason, undefined, "pv-metric: meta.metric string 'true' run has no no_probeable_claims reason");
+    db.close();
+  }
+  // rollUpRunState ignores metric: findings.
+  assertEq(
+    rollUpRunState([{ claim_idx: 0, probe_kind: "metric", matched: false, skipped: true, reason: "metric: x not probed (meta.metric=true)", probed_at: "" }]),
+    "skipped", "pv-metric: rollUp only metric findings → skipped");
+  assertEq(
+    rollUpRunState([
+      { claim_idx: 0, probe_kind: "x", matched: true, reason: "", probed_at: "" },
+      { claim_idx: 1, probe_kind: "metric", matched: false, skipped: true, reason: "metric: x not probed (meta.metric=true)", probed_at: "" },
+    ]),
+    "verified", "pv-metric: rollUp matched + metric → verified");
+
   // ── buildParityLine: shape the comparator consumes ──
   {
     const db = freshDb();
