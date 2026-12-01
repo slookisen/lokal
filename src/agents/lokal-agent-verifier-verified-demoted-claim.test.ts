@@ -242,10 +242,11 @@ export function runLokalAgentVerifierVerifiedDemotedClaimTests(
     // and kind unchanged. ───────────────────────────────────────────────────
     assertEq(demotedClaim?.meta, {
       kind: "verified_demoted",
+      metric: true,
       agent_ids: ["agent-demoted-1", "agent-demoted-2"],
       reasons: { needs_review: 1, review_required: 1 },
     }, "vdm-01: verified_demoted meta has sorted agent_ids and reasons per demoted-to status");
-    assertEq(reconfirmedClaim?.meta, { kind: "verified_demoted", agent_ids: [], reasons: {} },
+    assertEq(reconfirmedClaim?.meta, { kind: "verified_demoted", metric: true, agent_ids: [], reasons: {} },
       "vdm-02: no demotions -> empty agent_ids and reasons");
 
     // Order-independence: same rows, reversed batch order -> same meta.

@@ -39,7 +39,10 @@ export interface Claim {
   type: ClaimType;
   /** The primary value of the claim (e.g. commit SHA, email count, URL). */
   value: string | number | boolean;
-  /** Free-form context the verifier may need to actually probe this claim. */
+  /** Free-form context the verifier may need to actually probe this claim.
+   *  `meta.metric: true` marks a claim with no probe rule in
+   *  platform-verifier.md §4: a metric, not probed, outside the run's
+   *  verifier state (dev-request 2026-11-29-verifier-krav-uten-probe-merkes-metrikk). */
   meta?: Record<string, unknown>;
 }
 

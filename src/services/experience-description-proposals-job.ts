@@ -151,8 +151,8 @@ function configFor(apply: ApplyFn): ProposalQueueConfig {
     apply: apply as unknown as ProposalApplyFn,
     writtenId: (r) => (r.result === "written" && typeof r.id === "string" ? r.id : null),
     claims: ({ written, processed }) => [
-      { type: "db_state_change", value: written, meta: { kind: "experiences_content_enriched", source: "proposals_job" } },
-      { type: "db_state_change", value: processed, meta: { kind: "proposals_processed" } },
+      { type: "db_state_change", value: written, meta: { kind: "experiences_content_enriched", source: "proposals_job", metric: true } },
+      { type: "db_state_change", value: processed, meta: { kind: "proposals_processed", metric: true } },
     ],
   };
 }

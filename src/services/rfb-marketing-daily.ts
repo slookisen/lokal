@@ -1938,12 +1938,12 @@ async function runRfbMarketingDailyGuarded(opts: {
           {
             type: "custom",
             value: g.hard_bounce_rate,
-            meta: { kind: "hard_bounce_rate", ...common, hard_bounced: g.hard_bounced, emails: g.hard_bounced_emails },
+            meta: { kind: "hard_bounce_rate", ...common, hard_bounced: g.hard_bounced, emails: g.hard_bounced_emails, metric: true },
           },
           {
             type: "custom",
             value: g.opt_out_honored_pct,
-            meta: { kind: "opt_out_honored_pct", ...common, violations: g.opt_out_violations, emails: g.opt_out_violation_emails },
+            meta: { kind: "opt_out_honored_pct", ...common, violations: g.opt_out_violations, emails: g.opt_out_violation_emails, metric: true },
           },
         );
       } catch (err) {
@@ -1953,7 +1953,7 @@ async function runRfbMarketingDailyGuarded(opts: {
       // earlier runs' sends (see computeRfbMarketingDeliveryCounts). Non-fatal.
       try {
         const dc = computeRfbMarketingDeliveryCounts(db, new Date(startedAt));
-        guardrailClaims.push({ type: "custom", value: dc.delivered, meta: { kind: "rfb_marketing_delivered", lane: "rfb-marketing", ...dc } });
+        guardrailClaims.push({ type: "custom", value: dc.delivered, meta: { kind: "rfb_marketing_delivered", lane: "rfb-marketing", ...dc, metric: true } });
       } catch (err) {
         console.error("[rfb-marketing-daily] delivery counts not computed (non-fatal):", err);
       }
@@ -1978,12 +1978,12 @@ async function runRfbMarketingDailyGuarded(opts: {
                 agent_ids: sentIds,
               },
             },
-            { type: "custom", value: report.summary.first_touch_sent, meta: { kind: "rfb_marketing_first_touch_sent" } },
-            { type: "custom", value: report.summary.second_touch_sent, meta: { kind: "rfb_marketing_second_touch_sent" } },
+            { type: "custom", value: report.summary.first_touch_sent, meta: { kind: "rfb_marketing_first_touch_sent", metric: true } },
+            { type: "custom", value: report.summary.second_touch_sent, meta: { kind: "rfb_marketing_second_touch_sent", metric: true } },
             {
               type: "custom",
               value: report.summary.unknown,
-              meta: { kind: "rfb_marketing_unknown_delivery", agent_ids: unknownRows.map((r) => r.agent_id) },
+              meta: { kind: "rfb_marketing_unknown_delivery", agent_ids: unknownRows.map((r) => r.agent_id), metric: true },
             },
             // What a report-only routine needs to write marketing-runs/<date>/
             // held-for-reenrichment.json (same row shape as the SKILL's file).
@@ -1995,6 +1995,7 @@ async function runRfbMarketingDailyGuarded(opts: {
                 vertical: "rfb",
                 held: held.slice(0, 100),
                 truncated: held.length > 100,
+                metric: true,
               },
             },
             // Of those: held because the homepage was hijacked (owner
@@ -2005,6 +2006,7 @@ async function runRfbMarketingDailyGuarded(opts: {
               meta: {
                 kind: "rfb_marketing_held_hijacked_homepage",
                 held: held.filter((h) => h.reason === "hijacked_homepage").slice(0, 100),
+                metric: true,
               },
             },
             // The pre-send homepage refresh (the routine logged `by_field` +
@@ -2019,6 +2021,7 @@ async function runRfbMarketingDailyGuarded(opts: {
                   .filter((r) => r.homepage_refresh)
                   .slice(0, 50)
                   .map((r) => ({ agent_id: r.agent_id, ...r.homepage_refresh })),
+                metric: true,
               },
             },
             // N-A: possible contacts written into outreach_sent_log this run.
@@ -2029,6 +2032,7 @@ async function runRfbMarketingDailyGuarded(opts: {
                 kind: "rfb_marketing_sent_log_reconciled",
                 at_start: sentLogReconciliation,
                 at_finalize_agent_ids: finalizeReconciled,
+                metric: true,
               },
             },
             // The gate's own suppression reporting (cross_platform_cooldown,
@@ -2036,7 +2040,7 @@ async function runRfbMarketingDailyGuarded(opts: {
             {
               type: "custom",
               value: report.gate?.first?.count ?? 0,
-              meta: { kind: "rfb_marketing_gate_summary", gate: report.gate },
+              meta: { kind: "rfb_marketing_gate_summary", gate: report.gate, metric: true },
             },
             ...guardrailClaims,
             // dev-request 2026-11-29-rfb-tynn-profil-egen-tekst-i-stedet-for-hold:
@@ -2056,6 +2060,7 @@ async function runRfbMarketingDailyGuarded(opts: {
                         [RFB_OUTREACH_THIN_FOLLOWUP_TEMPLATE_ID]:
                           report.summary.by_template[RFB_OUTREACH_THIN_FOLLOWUP_TEMPLATE_ID] ?? 0,
                       },
+                      metric: true,
                     },
                   },
                 ]
@@ -2067,7 +2072,7 @@ async function runRfbMarketingDailyGuarded(opts: {
                   {
                     type: "custom" as const,
                     value: seedCopies.sent,
-                    meta: { kind: "outreach_seed_copies_sent", lane: "rfb-marketing", failed: seedCopies.failed },
+                    meta: { kind: "outreach_seed_copies_sent", lane: "rfb-marketing", failed: seedCopies.failed, metric: true },
                   },
                 ]
               : []),
@@ -2090,6 +2095,7 @@ async function runRfbMarketingDailyGuarded(opts: {
                       domains_looked_up: dnsHold.domains_looked_up,
                       cache_hits: dnsHold.cache_hits,
                       truncated: dnsHold.truncated,
+                      metric: true,
                     },
                   },
                 ]

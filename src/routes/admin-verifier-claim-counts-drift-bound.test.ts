@@ -262,11 +262,11 @@ export function runAdminVerifierClaimCountsDriftBoundTests(
       const noReadAt: any = buildRunEnvelope({ ...base, snapshotCounts });
       assertEq(
         metaOf(noReadAt, "agents_pending_verify"),
-        { kind: "agents_pending_verify", scope: "snapshot", batch_count: 0 },
+        { kind: "agents_pending_verify", scope: "snapshot", batch_count: 0, metric: true },
         "dbd-32: without snapshotReadAt the snapshot meta is unchanged",
       );
       const legacy: any = buildRunEnvelope({ ...base, snapshotReadAt: READ_AT });
-      assertEq(metaOf(legacy, "agents_pending_verify"), { kind: "agents_pending_verify" }, "dbd-33: batch-tally claims (no snapshotCounts) never get read_at");
+      assertEq(metaOf(legacy, "agents_pending_verify"), { kind: "agents_pending_verify", metric: true }, "dbd-33: batch-tally claims (no snapshotCounts) never get read_at");
     } finally {
       initMod.__setDbForTesting(prevDb);
       if (prevAdminKey === undefined) delete process.env.ADMIN_KEY;

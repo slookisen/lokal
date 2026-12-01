@@ -309,6 +309,8 @@ export function runCsReplyProposalsTests(opts: { log?: boolean } = {}): Promise<
         const run = await rp.runCsAutosend(deps());
         const sentNow = run.processed.filter((r) => r.outcome === "sent").length;
         ok(sentNow >= 2 && !!run.run_id && !!db.prepare("SELECT 1 FROM runs WHERE run_id = ? AND claims LIKE '%cs_autosend%'").get(run.run_id), "cr41: the worker sends due proposals and writes a run-ledger row");
+        // dev-request 2026-11-29-verifier-krav-uten-probe-merkes-metrikk slice 2: cs_autosend has no platform-verifier §4 probe → metric.
+        eq(JSON.parse((db.prepare("SELECT claims FROM runs WHERE run_id = ?").get(run.run_id) as any).claims).map((c: any) => [c.meta?.kind, c.meta?.metric]), [["cs_autosend", true]], "cr41b: cs_autosend claim carries meta.metric === true");
         const idle = await rp.runCsAutosend(deps());
         eq([idle.run_id, idle.processed.length], [null, 0], "cr41b: an idle minute writes no ledger row");
         const t3 = mkThread();

@@ -933,7 +933,7 @@ export async function runCsDailyDigest(deps: { send?: SendFn; now?: Date; adminE
     }
     if (!sent) env.error(`daily digest not accepted: ${reason}`);
   }
-  env.claim({ type: "emails_sent", value: sent ? 1 : 0, meta: { kind: "cs_daily_digest", counts: digest.counts } });
+  env.claim({ type: "emails_sent", value: sent ? 1 : 0, meta: { kind: "cs_daily_digest", counts: digest.counts, metric: true } });
   env.notes(`digest ${sent ? "sent" : "NOT sent"}: ${digest.subject}`);
   let recorded = false;
   try {

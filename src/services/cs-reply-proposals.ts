@@ -1310,6 +1310,7 @@ export async function runCsAutosend(
       failed: count("failed"),
       recovered_leases: recovered.length,
       items: acted.map((r) => ({ id: r.id, outcome: r.outcome, reason: r.reason ?? null })),
+      metric: true,
     },
   });
   for (const r of acted.filter((x) => x.outcome === "failed")) env.error(`proposal ${r.id} failed: ${r.reason}${r.detail ? ` — ${r.detail}` : ""}`);

@@ -640,6 +640,8 @@ export async function runRfbEnrichmentNightlyTests(opts: { log?: boolean } = {})
         ],
         "h3: one claim per step in order, then LLM and totals",
       );
+      // dev-request 2026-11-29-verifier-krav-uten-probe-merkes-metrikk slice 2: no rfb_enrichment_* kind has a platform-verifier §4 probe.
+      assertTrue(claims.every((c: any) => c.meta?.metric === true), "h3b: every claim carries meta.metric === true");
       const need = ["attempted", "written", "rejected", "rejected_reasons", "llm_calls", "est_cost_usd", "re_verified", "new_verified", "new_in_pool", "skipped_reason", "stopped_reason", "agent_ids"];
       assertTrue(claims.slice(0, 7).every((c: any) => need.every((k) => k in (c.meta ?? {}))), "h4: every step claim carries attempted/written/rejected(+reasons)/LLM/cost/re-verified/new verified/new in pool");
       const cr = claims.find((c: any) => c.meta?.kind === "rfb_enrichment_step_content_refresh");
