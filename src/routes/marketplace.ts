@@ -72,7 +72,7 @@ import { buildReiseApiRouter } from "./reise-api";
 import { setProducerAvailabilityByProductId } from "../services/supply-graph";
 import { renderPage, shouldEscalateToRender } from "../services/render-page";
 import { normalizeOpeningHours, entryDaysLabel } from "../utils/opening-hours";
-import { issueOwnerSessionForSelgerLogin } from "./owner-portal";
+import { issueOwnerSessionForSelgerLogin, issueOwnerSessionForClaimVerify } from "./owner-portal";
 import { revokeOwnerAccessExceptVerifiedOwners } from "../services/owner-access-revocation";
 import { HOMEPAGE_CONTACT_PROVENANCE_EXCLUSION_SQL } from "../services/homepage-contact-provenance";
 import { emailWithheldIds, withKnowledgeEmailNull } from "../services/email-reveal-guard";
@@ -2452,6 +2452,17 @@ router.post("/agents/:id/claim/verify", (req: Request, res: Response) => {
     console.error("[Admin notify] Error:", err.message);
   }
 
+  // Punkt 9 (OWNER_CLAIM_DIRECT_PORTAL_ENABLED, default off): where the owner
+  // page is on, the code just confirmed also opens the /eier session and
+  // selger.html goes to /eier/<id>/portal. null = the body is as before.
+  let ownerPortalPath: string | null = null;
+  try {
+    ownerPortalPath = issueOwnerSessionForClaimVerify(req, res, agentId, claimId);
+  } catch (e) {
+    console.error("[marketplace] owner session after claim verify failed:", e instanceof Error ? e.message : "error");
+    ownerPortalPath = null;
+  }
+
   res.json({
     success: true,
     message: "Agenten er nå din! Bruk claim-token for å oppdatere informasjon.",
@@ -2459,6 +2470,7 @@ router.post("/agents/:id/claim/verify", (req: Request, res: Response) => {
       claimToken: result.claimToken,
       agentId: agentId,
       trustScore: newTrustScore,
+      ...(ownerPortalPath ? { redirectTo: ownerPortalPath } : {}),
     },
   });
 });

@@ -662,6 +662,70 @@ export function issueOwnerSessionForSelgerLogin(
   return true;
 }
 
+// ── Punkt 9: code-confirmed owners straight to the owner page ──────────
+// dev-request 2026-11-29-rfb-varer-klare-ved-forste-innlogging, point 9 /
+// AK9. Flag OWNER_CLAIM_DIRECT_PORTAL_ENABLED ("1"/"true"; default OFF).
+// After POST /api/marketplace/agents/:id/claim/verify accepted the code, the
+// owner gets the /eier session at once and is sent to /eier/<id>/portal
+// instead of staying on /selger — only where the owner page (the dashboard
+// shell) is on for the owner. Off = nothing here runs.
+//
+// Same address as the login link: the code went to agent_claims.code_sent_to,
+// and grantClaimOwnership (knowledge-service.ts) has just made that address
+// the verified claimant_email. That is exactly the address the e-mail login
+// sends its link to (request-magic-link via verifiedClaimantEmailFor, and
+// /selger's createMagicLink). Both are checked again here at run time; any
+// mismatch → no session. The session is openOwnerSession, the one the
+// claim-approval login link opens (same lifetime, renewal, revocation).
+export const OWNER_CLAIM_DIRECT_PORTAL_FLAG = "OWNER_CLAIM_DIRECT_PORTAL_ENABLED";
+
+export function ownerClaimDirectPortalEnabled(): boolean {
+  return envFlagOn(OWNER_CLAIM_DIRECT_PORTAL_FLAG);
+}
+
+/**
+ * The owner page is on for this owner: the portal renders as the owner
+ * dashboard (renderOwnerPortalPage: «Mine valg» access + ownerDashboardActiveFor)
+ * and the profile has a verified owner. Never throws.
+ */
+export function ownerPortalPageOnFor(agentId: string): boolean {
+  try {
+    if (!agentId || !agentHasVerifiedOwner(agentId)) return false;
+    return ownerFeatureAccess("mine_valg", "rfb", agentId).allowed && ownerDashboardActiveFor("rfb", agentId, true);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Called by POST /agents/:id/claim/verify after the code was accepted.
+ * Returns the owner page path when the /eier session was opened (or the
+ * request already carries a live session for this agent); null = behave as
+ * today (flag off, owner page off, the claim is not this agent's verified
+ * claim, or the code's address is not the login link's address).
+ */
+export function issueOwnerSessionForClaimVerify(
+  req: Request,
+  res: Response,
+  agentId: string,
+  claimId: string,
+): string | null {
+  if (!ownerClaimDirectPortalEnabled() || !agentId || !claimId) return null;
+  if (!ownerPortalPageOnFor(agentId)) return null;
+  const claim = getDb()
+    .prepare("SELECT agent_id, status, claimant_email, code_sent_to FROM agent_claims WHERE id = ?")
+    .get(claimId) as { agent_id: string; status: string; claimant_email: string | null; code_sent_to: string | null } | undefined;
+  if (!claim || claim.agent_id !== agentId || claim.status !== "verified") return null;
+  const codeAddress = normalizeEmail(claim.code_sent_to);
+  if (!codeAddress || normalizeEmail(claim.claimant_email) !== codeAddress) return null;
+  // The e-mail login for this agent would send its link to exactly this address.
+  if (verifiedClaimantEmailFor(agentId, codeAddress) !== codeAddress) return null;
+  const existing = verifyOwnerSession(req);
+  if (!(existing.valid && existing.agentId === agentId)) openOwnerSession(res, agentId, codeAddress);
+  console.log(`[owner-portal] owner session opened for ${agentId} after the claim code was confirmed`);
+  return `/eier/${encodeURIComponent(agentId)}/portal`;
+}
+
 // ── E-mailed /eier login links (K5, dev-request
 //    2026-11-01-rfb-kravflyt-tal-eiere-fra-e-post) ──────────────────
 // One insert for both mails that carry a /magic-link-verify link:
