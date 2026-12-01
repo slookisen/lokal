@@ -129,6 +129,12 @@ export async function runAdminLoopDispatchFireAlertTests(opts: { log?: boolean }
     assertEq((dispatcherRuns()[0]?.notes ?? "").length <= 480, true, "a5: notes <= 480");
     const meta = dispatcherRuns()[0]?.claims.find((c) => c.meta?.kind === "wakes_failed")?.meta;
     assertEq(meta?.alerted, ["experiences-enrichment"], "a1: marker recorded in wakes_failed meta");
+    // dev-request 2026-11-29-verifier-krav-uten-probe-merkes-metrikk slice 2b: wakes_failed has no
+    // platform-verifier §4 probe (metric); wakes_fired keeps its §4.10 probe (unmarked). The a7
+    // restart check below reads this metric-marked claim back from the ledger.
+    assertEq(meta?.metric, true, "a1b: wakes_failed carries meta.metric === true");
+    const firedMeta = dispatcherRuns()[0]?.claims.find((c) => c.meta?.kind === "wakes_fired")?.meta;
+    assertEq([firedMeta?.kind, firedMeta?.metric], ["wakes_fired", undefined], "a1c: wakes_fired is not metric-marked");
     assertEq(r.fired.length, 2, "a5: both agents still fired");
     seed();
     await runDispatchTick("active");

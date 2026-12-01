@@ -700,6 +700,8 @@ export async function runRfbOwnerRefreshTests(opts: { log?: boolean } = {}): Pro
       assertEq(stamps, [{ agent_id: "n-auto", last_outcome: "written" }, { agent_id: "n-fill", last_outcome: "written" }, { agent_id: "n-own", last_outcome: "written" }], "n4: the rotation memory is stamped as step owner_refresh");
       const oc = claims.find((c: any) => c.meta?.kind === "rfb_enrichment_owner_refresh");
       assertEq([oc?.value, oc?.meta?.fields_written, oc?.meta?.agent_ids], [3, { about: 2, description: 2, categories: 2 }, ["n-fill", "n-auto", "n-own"]], "n4: its own envelope claim");
+      // dev-request 2026-11-29-verifier-krav-uten-probe-merkes-metrikk slice 2b (review N3): no §4 probe for rfb_enrichment_owner_refresh.
+      assertEq(oc?.meta?.metric, true, "n4b: the owner-refresh claim carries meta.metric === true");
       // The next night: automatic is due again, fill_empty has nothing left to fill.
       const r2 = await job.runRfbEnrichmentNightly({ apply: true, trigger: "manual", now: new Date("2026-10-13T00:10:00Z"), deps: deps([]) });
       const o2 = r2.owner_refresh!;

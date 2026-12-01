@@ -275,6 +275,7 @@ export async function runOutreachDnsHoldTests(opts: { log?: boolean } = {}): Pro
           [1, [{ agent_id: "dns-dead", domain: "dead-farm.no", reason: "no_mail_host" }], { domain_not_found: 0, no_mail_host: 1, null_mx: 0 }],
           "r5 (AK8): the run's claims count the held recipient with the reason",
         );
+        assertEq(claim?.meta?.metric, true, "r5b: rfb_marketing_dns_hold carries meta.metric === true (no platform-verifier §4 probe)");
         assertEq([r.dns_hold?.held, r.dns_hold?.unknown], [1, 0], "r6: the run report carries the DNS hold summary");
       }
       // Flag on, transient DNS failure: sent as before, counted unknown.

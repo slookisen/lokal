@@ -369,10 +369,10 @@ export function runGardssalgWebsiteJudgementJobTests(opts: { log?: boolean } = {
         const runs = init.getDb().prepare("SELECT * FROM runs WHERE agent = ? ORDER BY rowid").all(job.GARDSSALG_WEBSITE_JUDGEMENT_AGENT) as any[];
         assertEq(runs.length, 1, "wj-7h: one envelope");
         assertEq(JSON.parse(runs[0].claims), [
-          { type: "db_state_change", value: 3, meta: { kind: "website_judgements_applied", source: "website_judgement_job" } },
-          { type: "db_state_change", value: 4, meta: { kind: "website_judgements_processed" } },
-          { type: "db_state_change", value: 2, meta: { kind: "website_judgements_approved", source: "website_judgement_job" } },
-        ], "wj-7i: envelope claims");
+          { type: "db_state_change", value: 3, meta: { kind: "website_judgements_applied", source: "website_judgement_job", metric: true } },
+          { type: "db_state_change", value: 4, meta: { kind: "website_judgements_processed", metric: true } },
+          { type: "db_state_change", value: 2, meta: { kind: "website_judgements_approved", source: "website_judgement_job", metric: true } },
+        ], "wj-7i: envelope claims (meta.metric: no platform-verifier §4 probe)");
         assertEq([runs[0].vertical, runs[0].status], ["experiences", "partial"], "wj-7j: partial (one file errored)");
 
         const t2 = await tick();

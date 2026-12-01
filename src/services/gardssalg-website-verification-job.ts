@@ -347,9 +347,9 @@ export async function runGardssalgWebsiteVerificationJob(
         ? "partial"
         : "completed";
   const claims = [
-    { type: "db_state_change" as const, value: t.provenance_written, meta: { kind: "gardssalg_website_verification_stamped", verified: t.verified, source: "platform_job" } },
-    { type: "db_state_change" as const, value: t.scanned, meta: { kind: "gardssalg_website_verification_scanned", pages: t.pages } },
-    { type: "db_state_change" as const, value: t.enqueued, meta: { kind: "gardssalg_website_review_enqueued", unverified: t.unverified, dequeued: t.dequeued } },
+    { type: "db_state_change" as const, value: t.provenance_written, meta: { kind: "gardssalg_website_verification_stamped", verified: t.verified, source: "platform_job", metric: true } },
+    { type: "db_state_change" as const, value: t.scanned, meta: { kind: "gardssalg_website_verification_scanned", pages: t.pages, metric: true } },
+    { type: "db_state_change" as const, value: t.enqueued, meta: { kind: "gardssalg_website_review_enqueued", unverified: t.unverified, dequeued: t.dequeued, metric: true } },
   ];
   const notes =
     (pausedMidRun ? "STANSET av skrivepause midt i kjøringen; " : "") +

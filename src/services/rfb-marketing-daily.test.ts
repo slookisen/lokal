@@ -2103,6 +2103,8 @@ export async function runRfbMarketingDailyTests(opts: { log?: boolean } = {}): P
         assertEq([withSeeds.report.seed_copies_sent, withSeeds.report.seed_copies_failed], [2, 0], "y11 (AK3): report counts the copies");
         const seedClaim = withSeeds.claims.find((c) => c.meta?.kind === "outreach_seed_copies_sent");
         assertEq([seedClaim?.value, seedClaim?.meta?.lane, seedClaim?.meta?.failed], [2, "rfb-marketing", 0], "y12 (AK3): envelope claim carries the count");
+        // dev-request 2026-11-29-verifier-krav-uten-probe-merkes-metrikk slice 2b (review N3): no §4 probe for outreach_seed_copies_sent.
+        assertEq(seedClaim?.meta?.metric, true, "y12b: the seed-copies claim carries meta.metric === true");
         assertEq(withSeeds.claims.filter((c) => c.meta?.kind !== "outreach_seed_copies_sent").length, without.claims.length, "y13: every other claim is still there");
         assertEq(withSeeds.claims[0].value, 2, "y14: emails_sent counts only the real mails");
         assertTrue(!JSON.stringify(withSeeds.claims).includes("kontroll-test.example") && !JSON.stringify(withSeeds.report).includes("kontroll-test.example"), "y15: no seed address in claims or report");
