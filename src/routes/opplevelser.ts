@@ -21328,6 +21328,9 @@ router.post("/admin/gardssalg-outreach-pilot-send", requireAdmin, async (req: Re
     let notAttemptedReason: string | null = null;
     // Seed copies: the first real send of this call is the model (see onSent).
     let seedModel: GardssalgOutreachSeedModel | null = null;
+    // Point 9 (dev-request 2026-11-29-resend-hendelsespuls-…): DNS check before a
+    // real send, one checker per call. Off unless OUTREACH_DNS_PRECHECK_ENABLED.
+    const dnsCheck = apply && !isTest && isOutreachDnsPrecheckEnabled() ? createOutreachDnsCheck() : null;
     for (const elig of eligibility) {
       if (!elig.eligible) {
         // NO-GO / skipped: no send attempt. `reason`/`preflight_reason`/
@@ -21372,6 +21375,7 @@ router.post("/admin/gardssalg-outreach-pilot-send", requireAdmin, async (req: Re
         onSent: (m) => {
           if (!seedModel) seedModel = m;
         },
+        dnsCheck,
       });
       results.push(row);
       notAttemptedReason = gardssalgOutreachBatchStopReason(row);
@@ -21386,6 +21390,7 @@ router.post("/admin/gardssalg-outreach-pilot-send", requireAdmin, async (req: Re
       results,
       summary,
       ...(seedCopies ? { seed_copies_sent: seedCopies.sent, seed_copies_failed: seedCopies.failed } : {}),
+      ...(dnsCheck ? { dns_hold: dnsCheck.summary() } : {}),
     });
   } catch (err) {
     console.error("[gardssalg-outreach-pilot-send] failed:", err);
@@ -21594,6 +21599,13 @@ export async function sendGardssalgOutreachToEligibleProvider(
      * changes this function's result; a throw from it is swallowed.
      */
     onSent?: (model: GardssalgOutreachSeedModel) => void;
+    /**
+     * dev-request 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad, point 9:
+     * the run's DNS checker (OUTREACH_DNS_PRECHECK_ENABLED). When given, a real
+     * (non-test) send to a domain that does not exist or takes no mail is a skip
+     * with reason `dns_hold:<reason>`, recorded on the checker. Absent = no check.
+     */
+    dnsCheck?: OutreachDnsCheck | null;
   },
 ): Promise<GardssalgOutreachSendResultRow> {
   const { template, isTest } = opts;
@@ -21650,6 +21662,21 @@ export async function sendGardssalgOutreachToEligibleProvider(
   if (sendTimeExpired) {
     console.warn(`[${opts.source}] recipient's mail expired undelivered since eligibility — NOT sending`, { providerId, email });
     return { provider_id: providerId, status: "skipped", reason: "expired_hold" };
+  }
+  // DNS check before sending (point 9 of the same dev-request): hold only on a
+  // definitive "domain does not exist / takes no mail"; a transient DNS failure
+  // fails open (sent as before). Test sends go to the operator and are not checked.
+  if (!isTest && opts.dnsCheck) {
+    const verdict = await opts.dnsCheck.check(email);
+    if (verdict.held) {
+      opts.dnsCheck.recordHeld(providerId, verdict);
+      console.warn(`[${opts.source}] recipient's domain cannot receive mail — NOT sending`, {
+        providerId,
+        domain: verdict.domain,
+        reason: verdict.reason,
+      });
+      return { provider_id: providerId, status: "skipped", reason: `${DNS_HOLD_REASON_PREFIX}${verdict.reason}` };
+    }
   }
 
   // dev-request 2026-10-22-opplevagent-utsending-v4: render context for the v4
@@ -23357,6 +23384,12 @@ export interface GardssalgOutreachDailyRunReport {
    */
   seed_copies_sent?: number;
   seed_copies_failed?: number;
+  /**
+   * dev-request 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad, point 9:
+   * recipients held because their domain does not exist or takes no mail.
+   * Present only while OUTREACH_DNS_PRECHECK_ENABLED is on.
+   */
+  dns_hold?: OutreachDnsHoldSummary;
   // Incident 2026-09-27/28 (sent_log reserve-before-send), derived from
   // `results` so every return path carries them (empty/0/false on a skip):
   //   errors — one compact entry per `error` row AND per `sent` row whose
@@ -23486,9 +23519,11 @@ async function runGardssalgOutreachDailyOnce(
     results?: GardssalgOutreachSendResultRow[];
     autosvar_apply?: GardssalgAutosvarApplyResult | null;
     seed_copies?: OutreachSeedCopyResult | null;
+    dns_hold?: OutreachDnsHoldSummary | null;
   }): GardssalgOutreachDailyRunReport => {
     const results = partial.results ?? [];
     const seedCopies = partial.seed_copies ?? null;
+    const dnsHold = partial.dns_hold ?? null;
     const report: GardssalgOutreachDailyRunReport = {
       run_id: runId,
       agent: GARDSSALG_OUTREACH_DAILY_AGENT,
@@ -23509,6 +23544,7 @@ async function runGardssalgOutreachDailyOnce(
       sent_by_round: countGardssalgOutreachSentByRound(partial.candidates ?? [], results),
       summary: results.length > 0 ? summariseGardssalgOutreachSendResults(results) : empty,
       ...(seedCopies ? { seed_copies_sent: seedCopies.sent, seed_copies_failed: seedCopies.failed } : {}),
+      ...(dnsHold ? { dns_hold: dnsHold } : {}),
       errors: results
         .filter((r) => r.status === "error" || r.log_recorded === false)
         .map((r) => ({ provider_id: r.provider_id, status: r.status, reason: r.reason ?? "unknown" })),
@@ -23582,6 +23618,7 @@ async function runGardssalgOutreachDailyOnce(
         (stopCause ? ` STOPPED (${stopCause}): not_attempted=${notAttempted.length}` : "") +
         (report.auto_paused ? ` AUTO-PAUSED (${report.recent_bounces.map((b) => b.recipient_email).join(", ")})` : "") +
         (midBatchBounceSkipped > 0 ? ` mid_batch_bounce_skipped=${midBatchBounceSkipped}` : "") +
+        (dnsHold && dnsHold.held > 0 ? ` dns_held=${dnsHold.held}` : "") +
         (report.autosvar_apply
           ? ` autosvar: applied=${report.autosvar_apply.counts.applied} queued=${report.autosvar_apply.counts.queued} ` +
             `already_set=${report.autosvar_apply.counts.already_set} queue_size=${report.autosvar_apply.queue_size}`
@@ -23629,6 +23666,29 @@ async function runGardssalgOutreachDailyOnce(
                     type: "custom" as const,
                     value: seedCopies.sent,
                     meta: { kind: "outreach_seed_copies_sent", lane: "gardssalg-outreach", failed: seedCopies.failed },
+                  },
+                ]
+              : []),
+            // dev-request 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad, point 9:
+            // recipients held before sending because the domain does not exist or
+            // takes no mail, with the reason per row. Only while
+            // OUTREACH_DNS_PRECHECK_ENABLED is on — otherwise the claims are unchanged.
+            ...(dnsHold
+              ? [
+                  {
+                    type: "custom" as const,
+                    value: dnsHold.held,
+                    meta: {
+                      kind: "gardssalg_outreach_dns_hold",
+                      lane: "gardssalg-outreach",
+                      by_reason: dnsHold.by_reason,
+                      held: dnsHold.held_rows.map((h) => ({ provider_id: h.id, domain: h.domain, reason: h.reason })),
+                      unknown: dnsHold.unknown,
+                      unknown_domains: dnsHold.unknown_domains,
+                      domains_looked_up: dnsHold.domains_looked_up,
+                      cache_hits: dnsHold.cache_hits,
+                      truncated: dnsHold.truncated,
+                    },
                   },
                 ]
               : []),
@@ -23762,8 +23822,20 @@ async function runGardssalgOutreachDailyOnce(
   let midBatchBounces: GardssalgOutreachBounceHit[] = [];
   // Seed copies: the first real send of this run is the model (see onSent).
   let seedModel: GardssalgOutreachSeedModel | null = null;
+  // Point 9 (dev-request 2026-11-29-resend-hendelsespuls-…): one DNS checker per
+  // run, cached per domain. Off unless OUTREACH_DNS_PRECHECK_ENABLED.
+  const dnsCheck: OutreachDnsCheck | null = isOutreachDnsPrecheckEnabled() ? createOutreachDnsCheck() : null;
   for (const elig of selected) {
     if (!opts.apply) {
+      // Dry run: the same check (read-only), so the preview shows the hold.
+      if (dnsCheck) {
+        const verdict = await dnsCheck.check(elig.epost);
+        if (verdict.held) {
+          dnsCheck.recordHeld(elig.provider_id, verdict);
+          results.push({ provider_id: elig.provider_id, status: "skipped", reason: `${DNS_HOLD_REASON_PREFIX}${verdict.reason}` });
+          continue;
+        }
+      }
       results.push({ provider_id: elig.provider_id, status: "would_send" });
       continue;
     }
@@ -23798,6 +23870,7 @@ async function runGardssalgOutreachDailyOnce(
       onSent: (m) => {
         if (!seedModel) seedModel = m;
       },
+      dnsCheck,
     });
     results.push(row);
     notAttemptedReason = gardssalgOutreachBatchStopReason(row);
@@ -23806,6 +23879,7 @@ async function runGardssalgOutreachDailyOnce(
   const seedCopies = opts.apply ? await sendGardssalgOutreachRunSeedCopies(seedModel) : null;
   return finish({
     seed_copies: seedCopies,
+    dns_hold: dnsCheck ? dnsCheck.summary() : null,
     skipped_reason: null,
     sent_today_before: sentToday,
     budget,
@@ -41366,6 +41440,13 @@ import { getExperienceFactsProposalsStatus } from "../services/experience-facts-
 import { wantsStoredTopUp, notInClause, mergeSample } from "./recently-enriched-sample";
 import { describeJudgeHttpError } from "../services/judge-error-body";
 import { findExpiredHold } from "../services/expired-address-hold";
+import {
+  createOutreachDnsCheck,
+  DNS_HOLD_REASON_PREFIX,
+  isOutreachDnsPrecheckEnabled,
+  type OutreachDnsCheck,
+  type OutreachDnsHoldSummary,
+} from "../services/outreach-dns-hold";
 
 export const EXPERIENCE_FACTS_CANDIDATES_DEFAULT_LIMIT = 10;
 export const EXPERIENCE_FACTS_CANDIDATES_MAX_LIMIT = 25;
