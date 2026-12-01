@@ -45747,6 +45747,23 @@ runSerial(async () => {
 });
 
 runSerial(async () => {
+  console.log("\n── dev-request 2026-11-29-resend-hendelsespuls: point 9 (DNS-sjekk før sending, AK8) ──");
+  try {
+    const { runOutreachDnsHoldTests } = require("../src/services/outreach-dns-hold.test") as
+      typeof import("../src/services/outreach-dns-hold.test");
+    const dh = await runOutreachDnsHoldTests({ log: false });
+    passed += dh.passed;
+    failed += dh.failed;
+    for (const f of dh.failures) failures.push("outreach-dns-hold: " + f);
+    console.log(`  outreach-dns-hold: ${dh.passed} passed, ${dh.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("outreach-dns-hold: unexpected error: " + String(err?.message || err));
+    console.log(`  ✗ outreach-dns-hold: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
+runSerial(async () => {
   console.log("\n── dev-request 2026-11-10-cs-paa-serveren: S5 (kontaktskjema: kvittering, avviste innsendinger) ──");
   try {
     const { runContactFormCsTests } = require("../src/services/contact-form-cs.test") as

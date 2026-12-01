@@ -173,6 +173,13 @@ import {
 import { slugify } from "../utils/slug";
 import { RFB_VERIFIER_SCOPE_SQL } from "../agents/lokal-agent-verifier";
 import { isColdRecipientAllowed, PERSONAL_ADDRESS_REASON } from "./recipient-policy";
+import {
+  createOutreachDnsCheck,
+  DNS_HOLD_REASON_PREFIX,
+  isOutreachDnsPrecheckEnabled,
+  type OutreachDnsCheck,
+  type OutreachDnsHoldSummary,
+} from "./outreach-dns-hold";
 import { GARDSSALG_OUTREACH_FROM_NAME, gardssalgOutreachMonthPhrase } from "./email-service";
 import {
   RFB_OUTREACH_FOLLOWUP_TEMPLATE_ID,
@@ -1594,6 +1601,12 @@ export interface RfbMarketingDailyRunReport {
    */
   seed_copies_sent?: number;
   seed_copies_failed?: number;
+  /**
+   * dev-request 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad, point 9:
+   * recipients held because their domain does not exist or takes no mail.
+   * Present only while OUTREACH_DNS_PRECHECK_ENABLED is on.
+   */
+  dns_hold?: OutreachDnsHoldSummary;
 }
 
 /** The exact sendRaw options of one real RFB outreach mail (a seed copy's model). */
@@ -1811,10 +1824,12 @@ async function runRfbMarketingDailyGuarded(opts: {
     held?: RfbMarketingHeldEntry[];
     homepage_refresh?: RfbMarketingRefreshSummary | null;
     seed_copies?: OutreachSeedCopyResult | null;
+    dns_hold?: OutreachDnsHoldSummary | null;
   }): RfbMarketingDailyRunReport => {
     const results = partial.results ?? [];
     const held = partial.held ?? [];
     const seedCopies = partial.seed_copies ?? null;
+    const dnsHold = partial.dns_hold ?? null;
     let lane: RfbMarketingLaneState | null = null;
     try {
       lane = getRfbMarketingLaneState(db);
@@ -1856,6 +1871,7 @@ async function runRfbMarketingDailyGuarded(opts: {
       envelope_recorded: false,
       errors,
       ...(seedCopies ? { seed_copies_sent: seedCopies.sent, seed_copies_failed: seedCopies.failed } : {}),
+      ...(dnsHold ? { dns_hold: dnsHold } : {}),
     };
 
     // Envelope: real runs only (a dry run leaves no trace), never when the
@@ -1892,6 +1908,7 @@ async function runRfbMarketingDailyGuarded(opts: {
         `unknown=${report.summary.unknown} refused=${report.summary.refused} errors=${report.summary.error} ` +
         `held=${report.summary.held}` +
         (report.summary.held_hijacked > 0 ? ` (hijacked=${report.summary.held_hijacked})` : "") +
+        (dnsHold && dnsHold.held > 0 ? ` dns_held=${dnsHold.held}` : "") +
         ` budget=${report.budget} daily_cap=${report.daily_cap} ` +
         `sent_today_before=${report.sent_today_before} template=${RFB_OUTREACH_TEMPLATE_ID}` +
         (thinProfileText
@@ -2054,6 +2071,29 @@ async function runRfbMarketingDailyGuarded(opts: {
                   },
                 ]
               : []),
+            // dev-request 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad, point 9:
+            // recipients held before sending because the domain does not exist or
+            // takes no mail, with the reason per row. Only while
+            // OUTREACH_DNS_PRECHECK_ENABLED is on — otherwise the claims are unchanged.
+            ...(dnsHold
+              ? [
+                  {
+                    type: "custom" as const,
+                    value: dnsHold.held,
+                    meta: {
+                      kind: "rfb_marketing_dns_hold",
+                      lane: "rfb-marketing",
+                      by_reason: dnsHold.by_reason,
+                      held: dnsHold.held_rows.map((h) => ({ agent_id: h.id, domain: h.domain, reason: h.reason })),
+                      unknown: dnsHold.unknown,
+                      unknown_domains: dnsHold.unknown_domains,
+                      domains_looked_up: dnsHold.domains_looked_up,
+                      cache_hits: dnsHold.cache_hits,
+                      truncated: dnsHold.truncated,
+                    },
+                  },
+                ]
+              : []),
           ],
           evidence: [
             {
@@ -2079,6 +2119,7 @@ async function runRfbMarketingDailyGuarded(opts: {
         `sent=${report.summary.sent} unknown=${report.summary.unknown} would_send=${report.summary.would_send} ` +
         `refused=${report.summary.refused} errors=${report.summary.error} held=${report.summary.held} ` +
         `held_hijacked=${report.summary.held_hijacked} ` +
+        (dnsHold ? `dns_held=${dnsHold.held} dns_unknown=${dnsHold.unknown} ` : "") +
         `budget=${report.budget} cap=${dailyCap} auto_paused=${report.auto_paused} envelope=${report.envelope_recorded}`,
     );
     return report;
@@ -2264,9 +2305,13 @@ async function runRfbMarketingDailyGuarded(opts: {
     lastSendOptions = o;
     return baseSendRaw(o);
   };
+  // Point 9 (dev-request 2026-11-29-resend-hendelsespuls-…): one DNS checker
+  // per run, cached per domain. Off unless OUTREACH_DNS_PRECHECK_ENABLED.
+  const dnsCheck: OutreachDnsCheck | null = isOutreachDnsPrecheckEnabled() ? createOutreachDnsCheck() : null;
   const done = (skipped: RfbMarketingDailyRunSkipReason | null) =>
     finish({
       seed_copies: seedCopies,
+      dns_hold: dnsCheck ? dnsCheck.summary() : null,
       ...budgetInfo,
       social_proof: socialProof,
       gate,
@@ -2438,6 +2483,19 @@ async function runRfbMarketingDailyGuarded(opts: {
       if (pre.kind === "skip") {
         results.push(pre.row);
         continue;
+      }
+
+      // Point 9: a domain that does not exist or takes no mail is held before
+      // anything else is spent on it (no refresh, no reservation, no compose,
+      // no budget). Dry runs check too (read-only), so the preview matches.
+      // A transient DNS failure never holds (check() fails open).
+      if (dnsCheck) {
+        const verdict = await dnsCheck.check(pre.row.recipient_email);
+        if (verdict.held) {
+          dnsCheck.recordHeld(cand.agent_id, verdict);
+          results.push({ ...pre.row, reason: `${DNS_HOLD_REASON_PREFIX}${verdict.reason}` });
+          continue;
+        }
       }
 
       if (opts.apply) {

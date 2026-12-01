@@ -377,6 +377,39 @@ export function runOpplevelserGardssalgOutreachDailyRunTests(
       assertEq(sent.length, 0, "d7: dry run touches no transporter");
       assertEq(runsFor().length, 1, "d8: dry run records no envelope");
 
+      // dev-request 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad, point 9:
+      // with OUTREACH_DNS_PRECHECK_ENABLED on, the dry run holds a dead domain
+      // (fake resolver — no real DNS) and reports it; off again afterwards.
+      {
+        const dnsHold = require("../services/outreach-dns-hold") as typeof import("../services/outreach-dns-hold");
+        const prevFlag = process.env.OUTREACH_DNS_PRECHECK_ENABLED;
+        process.env.OUTREACH_DNS_PRECHECK_ENABLED = "1";
+        const noData = () => Promise.reject(Object.assign(new Error("ENODATA"), { code: "ENODATA" }));
+        dnsHold.__setOutreachDnsResolverForTesting({
+          resolveMx: (h: string) => (h === "beta-bryggeri.no" ? noData() : Promise.resolve([{ exchange: `mx.${h}`, priority: 10 }])),
+          resolve4: (h: string) => (h === "beta-bryggeri.no" ? noData() : Promise.resolve(["192.0.2.1"])),
+          resolve6: () => noData(),
+        });
+        try {
+          const dnsDry = await runGardssalgOutreachDaily({ apply: false, trigger: "manual" });
+          assertEq(
+            dnsDry.results.map((r) => [r.provider_id, r.status, r.reason ?? null]),
+            [["prov-alpha", "would_send", null], ["prov-beta", "skipped", "dns_hold:no_mail_host"]],
+            "d9: DNS check on — a domain without MX/A is held in the dry run with the reason",
+          );
+          assertEq(
+            [dnsDry.dns_hold?.held, dnsDry.dns_hold?.held_rows],
+            [1, [{ id: "prov-beta", domain: "beta-bryggeri.no", reason: "no_mail_host" }]],
+            "d10: the run report counts the DNS hold",
+          );
+          assertEq([sent.length, runsFor().length], [0, 1], "d11: still nothing sent, no envelope");
+        } finally {
+          dnsHold.__setOutreachDnsResolverForTesting(null);
+          if (prevFlag === undefined) delete process.env.OUTREACH_DNS_PRECHECK_ENABLED;
+          else process.env.OUTREACH_DNS_PRECHECK_ENABLED = prevFlag;
+        }
+      }
+
       // ── (e) real run ───────────────────────────────────────────────────
       const real = await runGardssalgOutreachDaily({ apply: true, trigger: "manual" });
       assertEq(real.skipped_reason, null, "e1: real run not skipped");
