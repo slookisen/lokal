@@ -121,6 +121,7 @@ import {
   isContactEmailCurated,
 } from "./admin-agents-contact-email-write";
 import { validatePhoneForWrite, normalizePhone } from "../services/contact-normalizer";
+import { adminRemovedPhoneBlocks } from "../services/admin-removed-phone";
 // Slice 5: url-write via the SAME evidence-gated evaluation
 // admin-rfb-website-discovery.ts's own external-candidate intake uses —
 // imported, never duplicated (ground rule "export, don't duplicate").
@@ -296,7 +297,9 @@ type PhoneOutcome =
   | "phone_skipped_unchanged"
   | "phone_rejected_invalid"
   // fill_only=1 and agent_knowledge.phone already holds a different, non-blank value.
-  | "phone_skipped_not_empty";
+  | "phone_skipped_not_empty"
+  // dev-request 2026-11-30 (point 6): the number an admin removed with content-correction.
+  | "phone_skipped_admin_removed";
 
 // ─── URL outcomes (slice 5, QUEUE ONLY — see file header) ──────────────────
 // Additive, own vocabulary, same independent-per-field-outcome convention
@@ -475,6 +478,9 @@ function applyBmPhone(
       // fill_only: re-checked on the fresh in-transaction snapshot.
       if (bmFillOnlyBlocks(fillOnly, cur.phone)) {
         return { outcome: "phone_skipped_not_empty", oldValue: cur.phone };
+      }
+      if (adminRemovedPhoneBlocks(db, agentId, newValue)) {
+        return { outcome: "phone_skipped_admin_removed", oldValue: cur.phone };
       }
 
       db.prepare(`UPDATE agent_knowledge SET phone = ? WHERE agent_id = ?`).run(newValue, agentId);
@@ -748,6 +754,10 @@ router.get("/", async (req: Request, res: Response) => {
               phoneOldValue = curP.phone;
             } else if (bmFillOnlyBlocks(fillOnly, curP.phone)) {
               phoneOutcome = "phone_skipped_not_empty";
+              phoneOldValue = curP.phone;
+              phoneNewValue = validated;
+            } else if (adminRemovedPhoneBlocks(db, agentId, validated)) {
+              phoneOutcome = "phone_skipped_admin_removed";
               phoneOldValue = curP.phone;
               phoneNewValue = validated;
             } else {
