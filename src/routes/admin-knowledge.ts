@@ -1112,6 +1112,7 @@ router.put("/", async (req: Request, res: Response) => {
       explicitSourceUrl: body.phone_source_url,
       fieldProvenancePhone: fp?.phone,
       ownerRelayEvidence: body.owner_relay_evidence,
+      adminRemovedCheck: { db, agentId },
     });
     if (phoneWrite.allowed) {
       columnUpdates.push({ col: "phone", val: body.phone });

@@ -55190,6 +55190,27 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-11-30-rfb-gammelt-lager-om-oss-og-telefon-repareres (point 6,
+// AK4): content-correction removes a phone; the automatic phone writers do not
+// fill the same number back in. Global DB handle, ADMIN_KEY,
+// GOOGLE_PLACES_API_KEY, global fetch, the phone-guard fetch stub and the
+// Places address switch are swapped and restored in finally — runSerial.
+runSerial(async () => {
+  console.log("\n── content-correction: telefon ──");
+  try {
+    const { runContentCorrectionPhoneTests } = require("../src/routes/admin-agents-content-correction-phone.test") as
+      typeof import("../src/routes/admin-agents-content-correction-phone.test");
+    const r = await runContentCorrectionPhoneTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("content-correction-phone: " + f);
+    console.log(`  content-correction-phone: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("content-correction-phone: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-11-08-rfb-adresse-skriveveier-respekterer-admin-retting:
 // automatic address write paths (PUT /admin/knowledge with/without
 // allow_correct, PUT /agents/:id/knowledge admin lane, Brreg backfill,

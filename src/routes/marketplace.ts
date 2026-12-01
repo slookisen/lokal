@@ -46,6 +46,7 @@ import {
   canCorrectRoadOnlyAddress,
 } from "../services/street-address-parse";
 import { ADMIN_CORRECTED, adminCorrectedAddressBlocks } from "../services/admin-corrected-address";
+import { adminRemovedPhoneBlocks } from "../services/admin-removed-phone";
 import { randomUUID } from "crypto";
 import {
   isJunkDescription, looksLikeCodeArtifact, hasInternalNote, looksLikeThemeSpam,
@@ -2841,6 +2842,7 @@ router.put("/agents/:id/knowledge", async (req: Request, res: Response) => {
       explicitSourceUrl: body.phone_source_url,
       fieldProvenancePhone: fp?.phone,
       ownerRelayEvidence: body.owner_relay_evidence,
+      adminRemovedCheck: { db: getDb(), agentId },
     });
     if (!phoneWrite.allowed) {
       console.log(
@@ -3383,6 +3385,7 @@ router.post("/admin/bulk-enrich", async (req: Request, res: Response) => {
           existingPhone: knowledgeService.getKnowledge(e.agentId)?.phone ?? null,
           explicitSourceUrl: e.data.phone_source_url,
           fieldProvenancePhone: fp?.phone,
+          adminRemovedCheck: { db: getDb(), agentId: e.agentId },
         });
         if (!verdict.allowed) {
           console.log(`[admin/bulk-enrich] ${e.agentId} phone REJECTED — ${verdict.outcome}; not written`);
@@ -4115,7 +4118,9 @@ router.post("/admin/google-rating-batch", async (req: Request, res: Response) =>
             // Decide which columns we're allowed to overwrite (empty only —
             // plus the W40 road-designation correction below).
             let writeAddr = !currAddr && !!gAddrRaw;
-            const writePhone = !currPhone && !!gPhone;
+            // dev-request 2026-11-30 (point 6): never re-fill the number an
+            // admin removed with content-correction (provenance still merged).
+            const writePhone = !currPhone && !!gPhone && !adminRemovedPhoneBlocks(db, agentId, gPhone);
 
             // Build the incoming provenance payload — include EVERY field we
             // got a value for, regardless of whether the column itself got
@@ -9139,7 +9144,8 @@ router.post("/admin/homepage-provenance-batch", async (req: Request, res: Respon
       const currAddr = (kRow.address ?? "").toString().trim();
       const currEmail = (kRow.email ?? "").toString().trim();
 
-      if (!currPhone && gatedPhone) {
+      // dev-request 2026-11-30 (point 6): not the number an admin removed.
+      if (!currPhone && gatedPhone && !adminRemovedPhoneBlocks(db, agentId, gatedPhone)) {
         sets.push("phone = ?");
         params.push(gatedPhone);
         columnWritten = true;
