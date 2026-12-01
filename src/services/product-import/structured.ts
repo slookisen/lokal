@@ -15,9 +15,12 @@ import {
   detectSizeUnit,
   formatPriceText,
   normalizeProductName,
+  canonicalUnit,
+  packSizeIn,
   parseMachinePrice,
   roundNok,
   statesExclVat,
+  statesUnitPrice,
   type ProductUnit,
 } from "./normalize";
 import { dropPrice, gateVerdict, isEventShopCategory, markExclVat, markShopCategoryAlcohol, subscriptionOrGiftCardReason, type ExcludedCandidate } from "./rules";
@@ -173,6 +176,52 @@ export function combineStockStatus(statuses: StockStatus[]): StockStatus {
   return "unknown";
 }
 
+// ── Size vs. price unit (PURE) ──────────────────────────────────────────────
+//
+// dev-request 2026-11-30-rfb-vareforslag-pakkestorrelse-lest-som-prisenhet:
+// a size label («Ca. 400 g», «Ca. 6 kilo», a JSON-LD referenceQuantity of
+// 100 g) is what the price BUYS, not the unit the price is per. kg / g / l is
+// a unit price only for one unit («1 kg», «Ca. 1 kilo», «Kg», «1 l») or when
+// the text says «per» («kr/kg»). Any other amount → the pack price shape the
+// other layers use (llm.ts packWeightRule): unit «pakke», the size in
+// `pack_size`, rule `unit_pack_weight`. Never converted to a per-kg price.
+
+export interface UnitOrPack {
+  unit: ProductUnit | null;
+  pack_size: string | null;
+  rule: "unit_pack_weight" | "unit_unstated_dropped" | null;
+}
+
+/** The amount written right before a kg / g / l word in `label` («Ca. 0.6 kilo» → 0.6), or null. PURE. */
+export function measureAmount(label: string, unit: "kg" | "g" | "l"): number | null {
+  const re = /(?<![\d.,])(\d+(?:[.,]\d+)?)\s*(kilo|kg|gram|gr|g|liter|litre|ltr|l)(?![a-zæøå])/gi;
+  for (const m of label.matchAll(re)) {
+    if (canonicalUnit(m[2]) !== unit) continue;
+    const n = Number(m[1]!.replace(",", "."));
+    if (Number.isFinite(n)) return n;
+  }
+  return null;
+}
+
+/**
+ * The price unit for a unit read from a size/name `label`. kg / g / l with an
+ * amount other than one is the pack (`packSize`), or no unit when it says
+ * «per» that amount («pr 100 g») or no pack size is known. Every other unit
+ * (stk, pakke) and kg / g / l without an amount or with one is kept. PURE.
+ */
+export function sizeUnitOrPack(label: string, unit: ProductUnit | null, packSize: string | null): UnitOrPack {
+  if (unit !== "kg" && unit !== "g" && unit !== "l") return { unit, pack_size: null, rule: null };
+  const n = measureAmount(label, unit);
+  if (n === null || n === 1) return { unit, pack_size: null, rule: null };
+  if (statesUnitPrice(label, unit) || !packSize) return { unit: null, pack_size: null, rule: "unit_unstated_dropped" };
+  return { unit: "pakke", pack_size: packSize, rule: "unit_pack_weight" };
+}
+
+/** The price unit stated in a product name («… kr/kg», «à 500 g» → pakke «500 g»). PURE. */
+export function nameUnitOrPack(name: string): UnitOrPack {
+  return sizeUnitOrPack(name, detectPriceUnit(name), packSizeIn(name));
+}
+
 // ── Tier 1: Shopify /products.json ──────────────────────────────────────────
 
 export function parseShopifyProductsJson(
@@ -195,16 +244,17 @@ export function parseShopifyProductsJson(
       .filter((v) => v.price !== null) as Array<{ price: number; title: string }>;
     let price: number | null = null;
     let isFrom = false;
-    let unit: ProductUnit | null = null;
+    let unit: UnitOrPack | null = null;
     if (priced.length > 0) {
       const min = priced.reduce((a, b) => (b.price < a.price ? b : a));
       price = roundNok(min.price);
       isFrom = priced.some((v) => v.price !== min.price);
-      const t = min.title && min.title !== "Default Title" ? min.title : "";
-      unit = detectSizeUnit(t) ?? detectPriceUnit(name);
-    } else {
-      unit = detectPriceUnit(name);
+      const t = min.title && min.title !== "Default Title" ? min.title.replace(/\s+/g, " ").trim() : "";
+      // The cheapest variant's size is what its price buys: «Ca. 400 g» → pakke «Ca. 400 g», «1 kg» → kg.
+      const sizeUnit = detectSizeUnit(t);
+      if (sizeUnit) unit = sizeUnitOrPack(t, sizeUnit, t);
     }
+    unit = unit ?? nameUnitOrPack(name);
     const rawPrices = variants.map((v) => v?.price).filter((v) => v !== undefined && v !== null).map(String);
     const handle = typeof p.handle === "string" && /^[\w-]+$/.test(p.handle) ? p.handle : null;
     const source_url = handle ? `${origin}/products/${handle}` : `${origin}/products.json`;
@@ -212,13 +262,13 @@ export function parseShopifyProductsJson(
       name,
       price_nok: price,
       price_text: formatPriceText(price, "NOK", isFrom),
-      unit,
+      unit: unit.unit,
       price_is_from: isFrom,
       source_url: sameHostUrl(source_url, origin, allowedHosts) ?? `${origin}/products.json`,
       tier: "shopify",
       raw_price_text: rawPrices.length ? rawPrices.join(" | ") : null,
-      pack_size: null,
-      rules: [],
+      pack_size: unit.pack_size,
+      rules: unit.rule ? [unit.rule] : [],
       stock_status: shopifyStockStatus(variants),
     };
     // Subscriptions and gift cards by the shop's own product_type / tags and
@@ -338,17 +388,18 @@ export function parseWooStoreProducts(
       // Several variations at different prices → lowest, «fra».
       isFrom = rawMin !== null && rawMax !== null && rawMin !== rawMax;
     }
+    const unit = nameUnitOrPack(name);
     const c: ProductCandidate = {
       name,
       price_nok: price,
       price_text: formatPriceText(price, "NOK", isFrom),
-      unit: detectPriceUnit(name),
+      unit: unit.unit,
       price_is_from: isFrom,
       source_url,
       tier: "woocommerce",
       raw_price_text,
-      pack_size: null,
-      rules: [],
+      pack_size: unit.pack_size,
+      rules: unit.rule ? [unit.rule] : [],
       stock_status: wooStockStatus(p),
     };
     // Alcohol by the name is marked here. The shop's categories are read one
@@ -406,13 +457,24 @@ export function collectNodes(v: unknown, out: any[], depth = 0): void {
   if (o.item && typeof o.item === "object") collectNodes(o.item, out, depth + 1);
 }
 
-function offerUnit(offer: any): ProductUnit | null {
+/**
+ * The unit of an offer's reference quantity. Its `value` is how much the
+ * price buys: none or 1 → the unit («1 KGM» → kg); any other amount of
+ * kg / g / l → the pack («100 GRM» → pakke «100 g»), see sizeUnitOrPack.
+ */
+function offerUnit(offer: any): UnitOrPack | null {
   const spec = Array.isArray(offer?.priceSpecification) ? offer.priceSpecification[0] : offer?.priceSpecification;
   const ref = spec?.referenceQuantity ?? offer?.eligibleQuantity;
   const code = typeof ref?.unitCode === "string" ? ref.unitCode.toUpperCase() : null;
-  if (code && UNIT_CODES[code]) return UNIT_CODES[code]!;
   const text = typeof ref?.unitText === "string" ? ref.unitText : typeof spec?.unitText === "string" ? spec.unitText : null;
-  return text ? detectSizeUnit(text) : null;
+  const unit = code && UNIT_CODES[code] ? UNIT_CODES[code]! : text ? detectSizeUnit(text) : null;
+  if (!unit) return null;
+  const value = ref && typeof ref === "object" ? parseMachinePrice(ref.value) : null;
+  if (value !== null && value > 0) {
+    const size = `${value} ${unit}`;
+    return sizeUnitOrPack(size, unit, size);
+  }
+  return text ? sizeUnitOrPack(text, unit, text.replace(/\s+/g, " ").trim()) : { unit, pack_size: null, rule: null };
 }
 
 export function parseJsonLdProducts(
@@ -434,7 +496,7 @@ export function parseJsonLdProducts(
       const offers: any[] = Array.isArray(node.offers) ? node.offers : node.offers ? [node.offers] : [];
       let price: number | null = null;
       let isFrom = false;
-      let unit: ProductUnit | null = null;
+      let unit: UnitOrPack | null = null;
       const values: number[] = [];
       const rawPrices: string[] = [];
       let exclVat = false;
@@ -472,18 +534,18 @@ export function parseJsonLdProducts(
         price = roundNok(min);
         if (values.some((v) => v !== min)) isFrom = true;
       }
-      unit = unit ?? detectPriceUnit(name);
+      unit = unit ?? nameUnitOrPack(name);
       const c: ProductCandidate = {
         name,
         price_nok: price,
         price_text: formatPriceText(price, "NOK", isFrom),
-        unit,
+        unit: unit.unit,
         price_is_from: isFrom,
         source_url: sameHostUrl(node.url, pageUrl, allowedHosts) ?? pageUrl,
         tier: "jsonld",
         raw_price_text: rawPrices.length ? rawPrices.join(" | ") : null,
-        pack_size: null,
-        rules: [],
+        pack_size: unit.pack_size,
+        rules: unit.rule ? [unit.rule] : [],
         stock_status: combineStockStatus(stock),
       };
       if (exclVat) markExclVat(c);

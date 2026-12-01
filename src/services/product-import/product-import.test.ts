@@ -265,10 +265,12 @@ export function runProductImportTests(opts: { log?: boolean } = {}): Promise<Tes
         r.products.map((x) => [x.name, x.price_nok, x.unit, x.price_is_from, x.source_url]),
         [
           ["Lammelår", 289, "kg", false, "https://butikk.no/products/lammelar"],
-          ["Honning & propolis", 120, "g", true, "https://butikk.no/products/honning"],
+          ["Honning & propolis", 120, "pakke", true, "https://butikk.no/products/honning"],
         ],
-        "AC3 shopify: names, prices, units, from-price, source_url",
+        "AC3 shopify: names, prices, units, from-price, source_url (a 250 g variant is the pack, not the price unit)",
       );
+      assertEq(r.products.map((x) => [x.pack_size, x.rules]), [[null, []], ["250 g", ["unit_pack_weight"]]],
+        "AC3 shopify: «1 kg» keeps kg; «250 g» → pack_size + unit_pack_weight");
       // dev-request 2026-11-29-rfb-vareforslag-uten-abonnement-og-gavekort-…: a gift card is no proposal.
       assertEq(r.excluded.map((x) => [x.name, x.reason, x.source_url]), [["Gavekort", "excluded_gift_card", "https://butikk.no/products/gavekort"]],
         "AC3 shopify: «Gavekort» excluded as a gift card");
@@ -1547,6 +1549,84 @@ export function runProductImportTests(opts: { log?: boolean } = {}): Promise<Tes
           `INSERT OR IGNORE INTO product_import_run_results (run_id, agent_id, outcome, result_json) VALUES (?, 'pr5-a1', 'ok', '{}')`,
         ).run(run5.run_id);
         assertEq((db.prepare(`SELECT COUNT(*) AS n FROM product_import_run_results WHERE run_id = ?`).get(run5.run_id) as any).n, 4, "R2-5: the (run_id, agent_id) key keeps one row");
+      }
+      // ── Pack size is not the price unit (dev-request 2026-11-30-rfb-vareforslag-pakkestorrelse-lest-som-prisenhet) ──
+      {
+        const st = require("./structured") as typeof import("./structured");
+        const oi = require("./owner-import") as typeof import("./owner-import");
+        const hosts = ex.allowedHostsFor("hommelstad.no");
+        const shop = (name: string, variants: Array<[string, string]>) =>
+          st.parseShopifyProductsJson(JSON.stringify({ products: [
+            { title: name, handle: "v", variants: variants.map(([title, price]) => ({ title, price })) },
+          ] }), "https://hommelstad.no", hosts)[0]!;
+        const pub = (c: import("./structured").ProductCandidate) => oi.formatPrice(c.price_nok, c.unit, c.price_is_from, false);
+
+        // AK1: «Ca. 400 g» (165 kr) / «Ca. 600 g» → pakke, pack_size, unit_pack_weight, no «/g».
+        const indre = shop("Indrefilet", [["Ca. 400 g", "165.00"], ["Ca. 600 g", "245.00"]]);
+        assertEq([indre.unit, indre.pack_size, indre.rules, indre.price_nok, indre.price_is_from], ["pakke", "Ca. 400 g", ["unit_pack_weight"], 165, true],
+          "AK1: «Ca. 400 g» cheapest → pakke + pack_size «Ca. 400 g» + unit_pack_weight");
+        assertEq(pub(indre), "fra kr 165/pakke", "AK1: formatPrice has no «/g»");
+        assertTrue(!/\/g\b/.test(pub(indre) ?? ""), "AK1: no «/g» in the price text");
+        const deig = shop("Kjøttdeig", [["Ca. 500 gram", "92.00"], ["Ca. 1 kilo", "180.00"]]);
+        assertEq([deig.unit, deig.pack_size], ["pakke", "Ca. 500 gram"], "AK1: «Ca. 500 gram» → pakke");
+
+        // AK2: sizes other than one kilo are not kg.
+        for (const [t, p] of [["Ca. 6 kilo", "7320.00"], ["Ca. 0.6 kilo", "828.00"], ["Ca. 0.5 kilo", "131.00"], ["2 kilo", "59.00"], ["Ca. 0,5 kg", "131.00"], ["1000 g", "200.00"], ["0.5 l", "60.00"]] as Array<[string, string]>) {
+          const c = shop("Vare", [[t, p]]);
+          assertEq([c.unit, c.pack_size, c.rules], ["pakke", t, ["unit_pack_weight"]], `AK2: «${t}» → pakke, not a unit price`);
+          assertTrue(!/\/(kg|g|l)\b/.test(pub(c) ?? ""), `AK2: «${t}» price text has no /kg, /g or /l`);
+        }
+        assertEq(pub(shop("Hommelstad Reserve, hel skinke u/ben", [["Ca. 6 kilo", "7320.00"], ["Ca. 8 kilo", "9760.00"]])), "fra kr 7320/pakke", "AK2: «Ca. 6 kilo» → «fra kr 7320/pakke»");
+
+        // AK3: one unit keeps its unit.
+        for (const [t, want] of [["Ca. 1 kilo", "kg"], ["1 kg", "kg"], ["Kg", "kg"], ["1,0 kg", "kg"], ["1 l", "l"], ["Stk", "stk"], ["Pakke", "pakke"], ["pr kg", "kg"]] as Array<[string, string]>) {
+          const c = shop("Vare", [[t, "189.00"]]);
+          assertEq([c.unit, c.pack_size, c.rules], [want, null, []], `AK3: «${t}» → ${want}`);
+        }
+        assertEq(pub(shop("Bogstek", [["Ca. 1 kilo", "189.00"]])), "kr 189/kg", "AK3: «Ca. 1 kilo» → «kr 189/kg»");
+        const dt = shop("Lammelår kr/kg", [["Default Title", "289.00"]]);
+        assertEq([dt.unit, dt.pack_size, dt.rules], ["kg", null, []], "AK3: «Default Title» + «kr/kg» in the name → kg");
+        const noSize = shop("Spekeskinke", [["Hel", "1890.00"], ["Halv", "990.00"]]);
+        assertEq([noSize.unit, noSize.pack_size, noSize.rules], [null, null, []], "AK3: no size, no unit in the name → no unit (as before)");
+        // The name path: «kr/kg» is a unit price (above), «pr 100 g» is neither per gram nor a pack.
+        const nameA = shop("Kjøttdeig à 500 g", [["Default Title", "92.00"]]);
+        assertEq([nameA.unit, nameA.pack_size, nameA.rules], [null, null, []], "name: «à 500 g» → no unit (unchanged: detectPriceUnit does not read «à»)");
+        const name100 = shop("Spekepølse, pris pr 100 g", [["Default Title", "39.00"]]);
+        assertEq([name100.unit, name100.pack_size, name100.rules], [null, null, ["unit_unstated_dropped"]], "name: «pr 100 g» → no unit (not per gram, not a pack)");
+
+        // WooCommerce: the unit comes from the name only; same rule.
+        const woo = st.parseWooStoreProducts(JSON.stringify([
+          { name: "Storfe kjøttdeig pr kg", permalink: "https://hommelstad.no/p/a", prices: { price: "18900", currency_code: "NOK", currency_minor_unit: 2 } },
+          { name: "Spekepølse, kr pr 100 g", permalink: "https://hommelstad.no/p/b", prices: { price: "3900", currency_code: "NOK", currency_minor_unit: 2 } },
+          { name: "Honning 250 g", permalink: "https://hommelstad.no/p/c", prices: { price: "12000", currency_code: "NOK", currency_minor_unit: 2 } },
+        ]), "https://hommelstad.no", hosts);
+        assertEq(woo.map((c) => [c.name, c.unit, c.pack_size, c.rules]), [
+          ["Storfe kjøttdeig pr kg", "kg", null, []],
+          ["Spekepølse, kr pr 100 g", null, null, ["unit_unstated_dropped"]],
+          ["Honning 250 g", null, null, []],
+        ], "woo: «pr kg» → kg; «pr 100 g» → no unit (was «g»); a bare weight in the name sets no unit (as before)");
+
+        // JSON-LD: referenceQuantity.value is how much the price buys.
+        const ld = (spec: unknown, name = "Vare") => st.parseJsonLdProducts(
+          `<script type="application/ld+json">${JSON.stringify({ "@type": "Product", name, offers: { "@type": "Offer", price: "89", priceCurrency: "NOK", priceSpecification: spec } })}</script>`,
+          "https://hommelstad.no/p", hosts,
+        )[0]!;
+        const ldCases: Array<[unknown, unknown[]]> = [
+          [{ "@type": "UnitPriceSpecification", referenceQuantity: { unitCode: "KGM" } }, ["kg", null, []]],
+          [{ "@type": "UnitPriceSpecification", referenceQuantity: { value: 1, unitCode: "KGM" } }, ["kg", null, []]],
+          [{ "@type": "UnitPriceSpecification", referenceQuantity: { value: "1", unitCode: "LTR" } }, ["l", null, []]],
+          [{ "@type": "UnitPriceSpecification", referenceQuantity: { value: 100, unitCode: "GRM" } }, ["pakke", "100 g", ["unit_pack_weight"]]],
+          [{ "@type": "UnitPriceSpecification", referenceQuantity: { value: 0.5, unitCode: "KGM" } }, ["pakke", "0.5 kg", ["unit_pack_weight"]]],
+          [{ "@type": "UnitPriceSpecification", referenceQuantity: { value: 6, unitCode: "H87" } }, ["stk", null, []]],
+          [{ "@type": "UnitPriceSpecification", referenceQuantity: { unitText: "500 g" } }, ["pakke", "500 g", ["unit_pack_weight"]]],
+          [{ "@type": "UnitPriceSpecification", referenceQuantity: { unitText: "kg" } }, ["kg", null, []]],
+          [{ "@type": "UnitPriceSpecification", unitText: "pr 100 g" }, [null, null, ["unit_unstated_dropped"]]],
+        ];
+        for (const [spec, want] of ldCases) {
+          const c = ld(spec);
+          assertEq([c.unit, c.pack_size, c.rules], want, `jsonld: ${JSON.stringify(spec)} → ${JSON.stringify(want)}`);
+        }
+        assertEq(oi.formatPrice(ld(ldCases[3]![0]).price_nok, ld(ldCases[3]![0]).unit, false, false), "kr 89/pakke", "jsonld: «per 100 g» → «kr 89/pakke», not «/g»");
       }
     } finally {
       dry.__setDryRunDepsForTesting(null);
