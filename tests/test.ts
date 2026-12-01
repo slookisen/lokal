@@ -50632,6 +50632,25 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-11-29-verifier-krav-uten-probe-merkes-metrikk, slice 2:
+// lokal-agent-verifier claims without a platform-verifier §4 probe carry meta.metric.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-29 slice 2: metric-marked verifier claims ──");
+  try {
+    const { runLokalAgentVerifierMetricClaimsTests } =
+      require("../src/agents/lokal-agent-verifier-metric-claims.test") as
+        typeof import("../src/agents/lokal-agent-verifier-metric-claims.test");
+    const r = runLokalAgentVerifierMetricClaimsTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("lokal-agent-verifier-metric-claims: " + f);
+    console.log(`  lokal-agent-verifier-metric-claims: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("lokal-agent-verifier-metric-claims: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-09-16-handleliste-med-produsentvalg-og-bestillingsflyt,
 // Slice 0: daily automatic catalog sync (runProductCatalogSync, extracted
 // from POST /admin/products/backfill) — proves the availability-preservation

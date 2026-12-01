@@ -809,7 +809,7 @@ export function recordRfbEnrichmentNoRunEnvelope(
       started_at: now.toISOString(),
       finished_at: now.toISOString(),
       status,
-      claims: [{ type: "custom", value: 0, meta: { kind: "rfb_enrichment_no_run", night, status, ...meta } }],
+      claims: [{ type: "custom", value: 0, meta: { kind: "rfb_enrichment_no_run", night, status, ...meta, metric: true } }],
       evidence: [],
       notes: `no enrichment run tonight (${night}): ${meta.reason}`.slice(0, 490),
     });
@@ -3708,6 +3708,7 @@ function recordEnvelope(
       stopped_reason: s.stopped_reason,
       agent_ids: s.changed_agent_ids.slice(0, 100),
       ...(s.extra ? { extra: s.extra } : {}),
+      metric: true,
     },
   }));
   const reverifyIdx = report.steps.findIndex((s) => s.step === "reverify");
@@ -3735,6 +3736,7 @@ function recordEnvelope(
             est_cost_usd: roundUsd(llmCalls * usdPerCall),
             usd_per_call: usdPerCall,
             by_source: { ...meter.bySource },
+            metric: true,
           },
         },
         {
@@ -3747,6 +3749,7 @@ function recordEnvelope(
             ...(report.needs_owner ? { needs_owner: report.needs_owner } : {}),
             deadline_at: report.deadline_at,
             stopped_reason: report.stopped_reason,
+            metric: true,
           },
         },
         // Step 6 (OWNER_AUTO_UPDATES_ENABLED only): its own claim, so the
@@ -3774,6 +3777,7 @@ function recordEnvelope(
                 est_cost_usd: report.owner_refresh.est_cost_usd,
                 agent_ids: report.owner_refresh.changed_agent_ids.slice(0, 100),
                 errors: report.owner_refresh.errors,
+                metric: true,
               },
             }]
           : []),

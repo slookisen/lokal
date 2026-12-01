@@ -158,20 +158,20 @@ export function buildSweepRunEnvelopeClaims(
     SweepJobState,
     "verified" | "newly_verified" | "outreach_pool_added" | "review_required" | "data_insufficient" | "processed"
   >,
-): Array<{ type: "db_state_change" | "custom"; value: number; meta: { kind: string; detail?: string } }> {
+): Array<{ type: "db_state_change" | "custom"; value: number; meta: { kind: string; detail?: string; metric?: true } }> {
   return [
     { type: "db_state_change", value: job.verified, meta: { kind: "agents_verified" } },
-    { type: "db_state_change", value: job.newly_verified, meta: { kind: "agents_newly_verified" } },
-    { type: "db_state_change", value: job.review_required, meta: { kind: "bulk_sweep_review_required" } },
-    { type: "db_state_change", value: job.data_insufficient, meta: { kind: "bulk_sweep_data_insufficient" } },
-    { type: "db_state_change", value: job.processed, meta: { kind: "bulk_sweep_processed" } },
+    { type: "db_state_change", value: job.newly_verified, meta: { kind: "agents_newly_verified", metric: true } },
+    { type: "db_state_change", value: job.review_required, meta: { kind: "bulk_sweep_review_required", metric: true } },
+    { type: "db_state_change", value: job.data_insufficient, meta: { kind: "bulk_sweep_data_insufficient", metric: true } },
+    { type: "db_state_change", value: job.processed, meta: { kind: "bulk_sweep_processed", metric: true } },
     {
       type: "db_state_change",
       value: job.outreach_pool_added,
-      meta: { kind: "outreach_pool_added", detail: OUTREACH_POOL_ADDED_DETAIL },
+      meta: { kind: "outreach_pool_added", detail: OUTREACH_POOL_ADDED_DETAIL, metric: true },
     },
-    { type: "custom", value: 0, meta: { kind: "verifier_slots_verified_fill" } },
-    { type: "custom", value: 0, meta: { kind: "verifier_slots_verified_recheck" } },
+    { type: "custom", value: 0, meta: { kind: "verifier_slots_verified_fill", metric: true } },
+    { type: "custom", value: 0, meta: { kind: "verifier_slots_verified_recheck", metric: true } },
   ];
 }
 

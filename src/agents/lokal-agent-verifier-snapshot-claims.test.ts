@@ -162,12 +162,12 @@ export function runLokalAgentVerifierSnapshotClaimsTests(
 
       const legacy = buildRunEnvelope(base);
       assertEq(findClaim(legacy, "agents_review_required")?.value, 1, "sc-03: without snapshotCounts, batch tally is kept (back-compat)");
-      assertEq(findClaim(legacy, "agents_review_required")?.meta, { kind: "agents_review_required" }, "sc-04: legacy meta unchanged");
+      assertEq(findClaim(legacy, "agents_review_required")?.meta, { kind: "agents_review_required", metric: true }, "sc-04: legacy meta unchanged (+ meta.metric, slice 2)");
 
       const withSnap = buildRunEnvelope({ ...base, snapshotCounts: snap });
       const rr = findClaim(withSnap, "agents_review_required");
       assertEq(rr?.value, 3, "sc-05: with snapshotCounts, review_required claims the DB-wide count");
-      assertEq(rr?.meta, { kind: "agents_review_required", scope: "snapshot", batch_count: 1 }, "sc-06: batch tally preserved in meta.batch_count");
+      assertEq(rr?.meta, { kind: "agents_review_required", scope: "snapshot", batch_count: 1, metric: true }, "sc-06: batch tally preserved in meta.batch_count");
       for (const kind of SNAPSHOT_CLAIM_KINDS) {
         // http_unreachable is per-run since slice 3 (see sc-12..sc-17); its
         // gauge is claimed as http_unreachable_known_total.
@@ -175,7 +175,7 @@ export function runLokalAgentVerifierSnapshotClaimsTests(
         assertEq(findClaim(withSnap, kind)?.value, snap[kind], `sc-07: ${kind} claims snapshot value`);
         assertEq(
           findClaim(withSnap, kind)?.meta,
-          { kind, scope: "snapshot", batch_count: kind === "agents_review_required" ? 1 : 0 },
+          { kind, scope: "snapshot", batch_count: kind === "agents_review_required" ? 1 : 0, metric: true },
           `sc-07b: ${kind} snapshot meta unchanged`,
         );
       }
@@ -202,18 +202,18 @@ export function runLokalAgentVerifierSnapshotClaimsTests(
       const uSnap = buildRunEnvelope({ ...ubase, snapshotCounts: snap });
       assertEq(
         claimOf(uSnap, "http_unreachable"),
-        { type: "custom", value: 1, meta: { kind: "http_unreachable", scope: "per_run" } },
+        { type: "custom", value: 1, meta: { kind: "http_unreachable", scope: "per_run", metric: true } },
         "sc-12: with snapshotCounts, http_unreachable = this run's count, type custom, scope per_run, no probe",
       );
       assertEq(
         claimOf(uSnap, "http_unreachable_known_total"),
-        { type: "db_state_change", value: 2, meta: { kind: "http_unreachable_known_total", scope: "snapshot", batch_count: 1 } },
+        { type: "db_state_change", value: 2, meta: { kind: "http_unreachable_known_total", scope: "snapshot", batch_count: 1, metric: true } },
         "sc-13: with snapshotCounts, http_unreachable_known_total = DB snapshot, batch_count = run count",
       );
       const uLegacy = buildRunEnvelope(ubase);
       assertEq(
         claimOf(uLegacy, "http_unreachable"),
-        { type: "custom", value: 1, meta: { kind: "http_unreachable", scope: "per_run" } },
+        { type: "custom", value: 1, meta: { kind: "http_unreachable", scope: "per_run", metric: true } },
         "sc-14: without snapshotCounts, http_unreachable = this run's count",
       );
       assertEq(claimOf(uLegacy, "http_unreachable_known_total"), undefined, "sc-15: without snapshotCounts, no http_unreachable_known_total");
@@ -222,7 +222,7 @@ export function runLokalAgentVerifierSnapshotClaimsTests(
       assertEq(claimOf(uPartial, "http_unreachable")?.value, 1, "sc-17: partial snapshot keeps http_unreachable per-run");
       assertEq(
         claimOf(uSnap, "agents_review_required"),
-        { type: "db_state_change", value: 3, meta: { kind: "agents_review_required", scope: "snapshot", batch_count: 1 } },
+        { type: "db_state_change", value: 3, meta: { kind: "agents_review_required", scope: "snapshot", batch_count: 1, metric: true } },
         "sc-18: other snapshot kinds unchanged (agents_review_required full claim)",
       );
     } finally {

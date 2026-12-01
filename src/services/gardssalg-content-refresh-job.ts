@@ -317,13 +317,13 @@ export async function runGardssalgContentRefreshDaily(
   const firstCallFailed = drink.calls === 1 && drink.errors.length === 1 && drink.scanned === 0 && generic.calls === 0;
   const status: "completed" | "partial" | "failed" = firstCallFailed ? "failed" : allErrors.length > 0 ? "partial" : "completed";
   const claims = [
-    { type: "db_state_change" as const, value: drink.enriched, meta: { kind: "gardssalg_drink_cohort_enriched", source: "platform_job", llm: false } },
-    { type: "db_state_change" as const, value: drink.cohort_eligible_total ?? 0, meta: { kind: "gardssalg_drink_cohort_eligible", measured: drink.cohort_eligible_total !== null } },
-    { type: "db_state_change" as const, value: drink.cohort_resting_total ?? 0, meta: { kind: "gardssalg_drink_cohort_resting", measured: drink.cohort_resting_total !== null } },
-    { type: "db_state_change" as const, value: generic.enriched, meta: { kind: "gardssalg_content_enriched", source: "platform_job", llm: false } },
-    { type: "db_state_change" as const, value: drink.permanent_errors + generic.permanent_errors, meta: { kind: "http_unreachable" } },
-    { type: "db_state_change" as const, value: drink.parked_now.length + generic.parked_now.length, meta: { kind: "providers_parked" } },
-    { type: "db_state_change" as const, value: drink.judge_required_rows + generic.judge_required_rows, meta: { kind: "gardssalg_judge_required_rows" } },
+    { type: "db_state_change" as const, value: drink.enriched, meta: { kind: "gardssalg_drink_cohort_enriched", source: "platform_job", llm: false, metric: true } },
+    { type: "db_state_change" as const, value: drink.cohort_eligible_total ?? 0, meta: { kind: "gardssalg_drink_cohort_eligible", measured: drink.cohort_eligible_total !== null, metric: true } },
+    { type: "db_state_change" as const, value: drink.cohort_resting_total ?? 0, meta: { kind: "gardssalg_drink_cohort_resting", measured: drink.cohort_resting_total !== null, metric: true } },
+    { type: "db_state_change" as const, value: generic.enriched, meta: { kind: "gardssalg_content_enriched", source: "platform_job", llm: false, metric: true } },
+    { type: "db_state_change" as const, value: drink.permanent_errors + generic.permanent_errors, meta: { kind: "http_unreachable", metric: true } },
+    { type: "db_state_change" as const, value: drink.parked_now.length + generic.parked_now.length, meta: { kind: "providers_parked", metric: true } },
+    { type: "db_state_change" as const, value: drink.judge_required_rows + generic.judge_required_rows, meta: { kind: "gardssalg_judge_required_rows", metric: true } },
   ];
   const notes =
     `4b-det (llm:false): drikke ${drink.enriched} beriket av ${drink.scanned} skannet i ${drink.calls} kall ` +

@@ -3813,13 +3813,13 @@ export async function runVerifierBatch(opts: {
 // always emitted — with 0 counts when no result carries pick_slot (another
 // picker, or an empty batch) — so every lokal-agent-verifier envelope carries
 // the four verifier_slots_* kinds.
-export function pickSlotClaims(results: VerifierResult[]): Array<{ type: "custom"; value: number; meta: { kind: string } }> {
+export function pickSlotClaims(results: VerifierResult[]): Array<{ type: "custom"; value: number; meta: { kind: string; metric: true } }> {
   const count = (slot: VerifierPickSlot) => results.filter((x) => x.pick_slot === slot).length;
   return [
-    { type: "custom", value: count("verified_recheck"), meta: { kind: "verifier_slots_verified_recheck" } },
-    { type: "custom", value: count("verified_fill"), meta: { kind: "verifier_slots_verified_fill" } },
-    { type: "custom", value: count("growth_full_profile"), meta: { kind: "verifier_slots_growth_full_profile" } },
-    { type: "custom", value: count("growth_other"), meta: { kind: "verifier_slots_growth_other" } },
+    { type: "custom", value: count("verified_recheck"), meta: { kind: "verifier_slots_verified_recheck", metric: true } },
+    { type: "custom", value: count("verified_fill"), meta: { kind: "verifier_slots_verified_fill", metric: true } },
+    { type: "custom", value: count("growth_full_profile"), meta: { kind: "verifier_slots_growth_full_profile", metric: true } },
+    { type: "custom", value: count("growth_other"), meta: { kind: "verifier_slots_growth_other", metric: true } },
   ];
 }
 
@@ -3857,6 +3857,7 @@ export function secondLineJudgeOutageClaim(input: {
     value: input.infra_failures,
     meta: {
       kind: SECOND_LINE_JUDGE_INFRA_FAILURE_CLAIM_KIND,
+      metric: true,
       infra_failures: input.infra_failures,
       judge_unavailable: input.judge_unavailable,
       first_error: input.first_error ? input.first_error.slice(0, 500) : null,
@@ -3906,8 +3907,8 @@ export function buildRunEnvelope(input: {
   const r = input.results;
   const snap = (kind: string, batchValue: number, withReadAt = false) => {
     const v = input.snapshotCounts?.[kind];
-    if (typeof v !== "number") return { value: batchValue, meta: { kind } };
-    const meta: Record<string, unknown> = { kind, scope: "snapshot", batch_count: batchValue };
+    if (typeof v !== "number") return { value: batchValue, meta: { kind, metric: true } };
+    const meta: Record<string, unknown> = { kind, scope: "snapshot", batch_count: batchValue, metric: true };
     if (withReadAt && input.snapshotReadAt) meta.read_at = input.snapshotReadAt;
     return { value: v, meta };
   };
@@ -4006,10 +4007,13 @@ export function buildRunEnvelope(input: {
     started_at: input.started_at,
     finished_at: input.finished_at,
     status: judgeOutageClaim ? "partial" : "completed",
+    // meta.metric: true on every claim platform-verifier §4 has no probe for
+    // (dev-request 2026-11-29-verifier-krav-uten-probe-merkes-metrikk, slice 2).
+    // Probed and so unmarked: agents_verified (§4.10) and hourly_report (§4.4).
     claims: [
       { type: "db_state_change", value: verified, meta: { kind: "agents_verified", agent_ids: verifiedAgentIds } },
-      { type: "db_state_change", value: newlyVerified, meta: { kind: "agents_newly_verified" } },
-      { type: "db_state_change", value: reverified, meta: { kind: "agents_reverified" } },
+      { type: "db_state_change", value: newlyVerified, meta: { kind: "agents_newly_verified", metric: true } },
+      { type: "db_state_change", value: reverified, meta: { kind: "agents_reverified", metric: true } },
       { type: "db_state_change", ...snap("agents_review_required", review, true) },
       { type: "db_state_change", ...snap("agents_pending_verify", pending, true) },
       { type: "db_state_change", ...snap("agents_data_insufficient", dataInsufficient, true) },
@@ -4020,13 +4024,13 @@ export function buildRunEnvelope(input: {
       // instead, as type `custom` with no meta.probe so platform-verifier
       // skips it (never compares it to the DB snapshot). The gauge moves to
       // http_unreachable_known_total below.
-      { type: "custom", value: httpUnreachable, meta: { kind: "http_unreachable", scope: "per_run" } },
+      { type: "custom", value: httpUnreachable, meta: { kind: "http_unreachable", scope: "per_run", metric: true } },
       ...(typeof input.snapshotCounts?.http_unreachable === "number"
         ? [
             {
               type: "db_state_change",
               value: input.snapshotCounts.http_unreachable,
-              meta: { kind: "http_unreachable_known_total", scope: "snapshot", batch_count: httpUnreachable },
+              meta: { kind: "http_unreachable_known_total", scope: "snapshot", batch_count: httpUnreachable, metric: true },
             },
           ]
         : []),
@@ -4035,26 +4039,28 @@ export function buildRunEnvelope(input: {
       {
         type: "db_state_change",
         value: emailOwnershipUnprovenEnforced,
-        meta: { kind: "agents_email_ownership_unproven_enforced" },
+        meta: { kind: "agents_email_ownership_unproven_enforced", metric: true },
       },
       {
         type: "db_state_change",
         value: emailOwnershipReportOnlyResults.length,
         meta: {
           kind: "agents_email_ownership_unproven_existing_verified_report_only",
+          metric: true,
           examples: emailOwnershipReportOnlyExamples,
         },
       },
       {
         type: "db_state_change",
         value: newlyEligible,
-        meta: { kind: "outreach_pool_added", detail: OUTREACH_POOL_ADDED_DETAIL },
+        meta: { kind: "outreach_pool_added", detail: OUTREACH_POOL_ADDED_DETAIL, metric: true },
       },
       {
         type: "db_state_change",
         value: verifiedSecondLineResults.length,
         meta: {
           kind: "agents_verified_second_line",
+          metric: true,
           examples: verifiedSecondLineResults.slice(0, 5).map((x) => ({ agent_id: x.agent_id, name: x.agent_name })),
         },
       },
@@ -4063,22 +4069,24 @@ export function buildRunEnvelope(input: {
         value: verifiedDemoted,
         meta: {
           kind: "verified_demoted",
+          metric: true,
           agent_ids: claimAgentIds(verifiedDemotedResults),
           reasons: sortedCounts(verifiedDemotedReasons),
         },
       },
-      { type: "db_state_change", value: paraplyBlocked, meta: { kind: "agents_paraply_epost_mangler" } },
+      { type: "db_state_change", value: paraplyBlocked, meta: { kind: "agents_paraply_epost_mangler", metric: true } },
       {
         type: "db_state_change",
         value: emailCrossTldHomepage.length,
         meta: {
           kind: "agents_email_cross_tld_homepage",
+          metric: true,
           examples: emailCrossTldHomepage.slice(0, 5).map((x) => x.agent_id),
         },
       },
-      { type: "db_state_change", value: terminalUnconfirmable, meta: { kind: "agents_terminal_unconfirmable" } },
-      { type: "db_state_change", value: reviewRequiredReevaluated, meta: { kind: "review_required_reevaluated" } },
-      { type: "db_state_change", value: reviewRequiredPromoted, meta: { kind: "review_required_promoted" } },
+      { type: "db_state_change", value: terminalUnconfirmable, meta: { kind: "agents_terminal_unconfirmable", metric: true } },
+      { type: "db_state_change", value: reviewRequiredReevaluated, meta: { kind: "review_required_reevaluated", metric: true } },
+      { type: "db_state_change", value: reviewRequiredPromoted, meta: { kind: "review_required_promoted", metric: true } },
       ...pickSlotClaims(r),
       ...(judgeOutageClaim ? [judgeOutageClaim] : []),
       ...(input.reportPath

@@ -92,8 +92,8 @@ function configFor(apply: ProposalApplyFn): ProposalQueueConfig {
     // row (Grep 1), so the charter/brief/verifier readers keep working;
     // `source` tells the proposals lane apart from the deterministic job.
     claims: ({ written, processed }) => [
-      { type: "db_state_change", value: written, meta: { kind: "gardssalg_drink_cohort_enriched", source: "visit_proposals_job", llm: false } },
-      { type: "db_state_change", value: processed, meta: { kind: "visit_proposals_processed" } },
+      { type: "db_state_change", value: written, meta: { kind: "gardssalg_drink_cohort_enriched", source: "visit_proposals_job", llm: false, metric: true } },
+      { type: "db_state_change", value: processed, meta: { kind: "visit_proposals_processed", metric: true } },
     ],
   };
 }

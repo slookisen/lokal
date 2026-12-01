@@ -277,6 +277,8 @@ export function runCsChangeRequestsTests(opts: { log?: boolean } = {}): Promise<
       const kcall = calls.find((c) => c.path === "/api/marketplace/agents/ag-1/knowledge");
       ok(!!kcall && kcall.body.owner_relay_evidence?.channel === "email" && calls.some((c) => /curated-fields$/.test(c.path) && c.body.field === "phone"), "cq9b: phone write carries owner-relay evidence; each field is locked");
       ok(!!run1.run_id && !!db.prepare("SELECT 1 FROM runs WHERE run_id = ? AND claims LIKE '%cs_change_request%'").get(run1.run_id), "cq9c: a run-ledger row with each request's steps");
+      // dev-request 2026-11-29-verifier-krav-uten-probe-merkes-metrikk slice 2: cs_change_request has no platform-verifier §4 probe → metric.
+      ok(JSON.parse((db.prepare("SELECT claims FROM runs WHERE run_id = ?").get(run1.run_id) as any).claims).every((c: any) => c.meta?.kind === "cs_change_request" && c.meta?.metric === true), "cq9d: every cs_change_request claim carries meta.metric === true");
       // stale surface
       const tS = mkThread("rfb", "post@skjultgard.no");
       const cS = create({ targetId: "ag-3", threadId: tS, requesterEmail: "post@skjultgard.no", changes: { about: "Helt ny beskrivelse" } });

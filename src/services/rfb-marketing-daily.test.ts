@@ -572,6 +572,9 @@ export async function runRfbMarketingDailyTests(opts: { log?: boolean } = {}): P
       assertEq([claims[0].type, claims[0].value], ["emails_sent", 3], "e21: emails_sent 3");
       assertEq(claims[0].meta.agent_ids, ["f-0000-000a", "f-0000-000b", "s-0000-0001"], "e22: claim names the agents");
       assertEq([claims[1].meta.kind, claims[1].value, claims[2].meta.kind, claims[2].value], ["rfb_marketing_first_touch_sent", 2, "rfb_marketing_second_touch_sent", 1], "e23: first/second-touch split claims");
+      // dev-request 2026-11-29-verifier-krav-uten-probe-merkes-metrikk slice 2: emails_sent keeps its §4.2 probe; every custom claim is a metric.
+      assertEq(claims[0].meta.metric, undefined, "e23b: emails_sent is not metric-marked");
+      assertTrue(claims.slice(1).length > 0 && claims.slice(1).every((c: any) => c.type === "custom" && c.meta?.metric === true), "e23c: every custom claim carries meta.metric === true");
 
       // dev-request 2026-10-22-rfb-utsending-v4: AC3 (From, Reply-To unchanged), AC4 (no first mail in the
       // CRM → new mail with subject A, no threading headers), AC6 (template + arm per send, in CRM and results).
