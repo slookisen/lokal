@@ -786,6 +786,13 @@ export async function runAdminEnrichmentWritePauseTests(
         // (step 6 of the nightly run, which checks the pause) — its test file
         // sets the pause via the service to prove the owner step stops.
         "services/rfb-owner-refresh.test.ts",
+        // dev-request "stikkprøven leser kildesiden og pause på ferske
+        // skrivinger" (B5): the one narrow exception to a live RFB pause (the
+        // about repair queue, nightly content step only) reads the guard to
+        // tell a stored pause from a fail-closed one; its test file sets the
+        // pause via the service to prove everything else still stops.
+        "services/rfb-write-pause-repair-exception.ts",
+        "services/enrichment-write-pause-repair-exception.test.ts",
         // dev-request 2026-10-16-rfb-strukturerte-data-tredjepartsrating-og-
         // places-treffvakt (S3): the Places match guard's test file sets the
         // rfb pause via the service to prove both google-rating routes still

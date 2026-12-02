@@ -7749,6 +7749,32 @@ function initSchema(db: Database.Database): void {
     console.error("Migration rfb_stock_field_checks failed:", err);
   }
 
+  // ─── enrichment_write_pause_exceptions (dev-request "stikkprøven leser kildesiden og pause på ferske skrivinger", B5) ──
+  // One row per write that passed a live RFB enrichment write pause as the
+  // one narrow exception: an `about` in the stock count's repair queue
+  // replaced by the nightly content step (services/rfb-write-pause-repair-
+  // exception.ts). Written inside the write's own transaction. Additive,
+  // brand-new table, idempotent.
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS enrichment_write_pause_exceptions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        vertical TEXT NOT NULL,
+        agent_id TEXT NOT NULL,
+        field_name TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        run_id TEXT,
+        old_value_hash TEXT NOT NULL,
+        pause_reason TEXT,
+        created_at TEXT NOT NULL
+      )
+    `);
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_enrichment_write_pause_exceptions_run ON enrichment_write_pause_exceptions(run_id)`);
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_enrichment_write_pause_exceptions_agent ON enrichment_write_pause_exceptions(agent_id)`);
+  } catch (err) {
+    console.error("Migration enrichment_write_pause_exceptions failed:", err);
+  }
+
   // ─── S3 of 2026-10-09-rfb-grunnmur-wal-backup-fts-spillbok ──────────────
   // agents_name_fts (FTS5 trigram over agents.name) + its three sync triggers,
   // populated here only when empty or out of step with agents (one INSERT …

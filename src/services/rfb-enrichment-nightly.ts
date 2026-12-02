@@ -246,7 +246,7 @@ import { markJobCompleted, resolveDailyJobLastRunAt, getJobLastCompletedAt, yiel
 import { publicListableSql } from "./agent-visibility";
 import { customerRuleSql } from "./customer-rule";
 import { isBlocked } from "./blocklist-service";
-import { enrichmentWritePauseBlock } from "./enrichment-write-pause";
+import { rfbWritePauseKind } from "./rfb-write-pause-repair-exception";
 import {
   FREE_MAIL_DOMAINS,
   categoriesLackWebsiteCorroboration,
@@ -2257,6 +2257,12 @@ export interface RfbEnrichmentRowOutcome {
   knowledge_gap?: boolean;
   /** content_refresh with repairMismatchedAbout only (AK2): the about was replaced, or why not. */
   about_repair?: { written: boolean; reason: string };
+  /**
+   * content_refresh only (B5): the refresh ran as the one exception to a live
+   * RFB write pause; `written` = the about was written under it (recorded in
+   * enrichment_write_pause_exceptions).
+   */
+  write_pause_exception?: { written: boolean };
 }
 
 export interface RfbEnrichmentBmOutcome {
@@ -2339,7 +2345,15 @@ export interface RfbEnrichmentExecutors {
   contentRefresh(
     row: RfbEnrichmentCohortRow,
     deadlineAtMs: number,
-    opts?: { productNames?: boolean; repairMismatchedAbout?: { storedValueHash: string; aboutOnly?: boolean } },
+    opts?: {
+      productNames?: boolean;
+      repairMismatchedAbout?: {
+        storedValueHash: string;
+        aboutOnly?: boolean;
+        /** B5: set by this job's content step only, in pause-repair mode. */
+        writePauseException?: { runId: string | null };
+      };
+    },
   ): Promise<RfbEnrichmentRowOutcome>;
   reverify(agentId: string): Promise<RfbEnrichmentReverifyOutcome>;
 }
@@ -2548,6 +2562,7 @@ export function createDefaultRfbEnrichmentExecutors(
         ...(r.categories_corroboration ? { categories_corroboration: r.categories_corroboration } : {}),
         ...(r.product_names ? { product_names: r.product_names } : {}),
         ...(r.about_repair ? { about_repair: r.about_repair } : {}),
+        ...(r.write_pause_exception ? { write_pause_exception: r.write_pause_exception } : {}),
         ...(r.outcome === "failed" ? { error: true } : {}),
         ...(detail ? { detail } : {}),
       };
@@ -3116,16 +3131,26 @@ async function runSteps(rc: RunContext): Promise<void> {
   let llmCapReached = false;
   let writesPaused = false;
 
-  const writePauseActive = (): boolean => {
-    try {
-      return enrichmentWritePauseBlock(() => db, "rfb") !== null;
-    } catch {
-      return true; // unreadable → fail closed, same as the routes
-    }
+  /** off | paused | fail_closed (unreadable → fail closed, same as the routes). */
+  const writePauseKind = () => rfbWritePauseKind(() => db);
+  const writePauseActive = (): boolean => writePauseKind() !== "off";
+  /**
+   * B5: does the write pause stop this writing step now? content_refresh in
+   * pause-repair mode passes a STORED pause (its rows are filtered to the
+   * about repair queue and each write is decided again by the refresh); a
+   * fail-closed pause stops it like every other step.
+   */
+  const writePauseStops = (step: RfbEnrichmentStep, pauseRepair: boolean): boolean => {
+    if (!WRITING_STEPS.has(step)) return false;
+    const kind = writePauseKind();
+    if (kind === "off") return false;
+    if (pauseRepair && step === "content_refresh" && kind === "paused") return false;
+    writesPaused = true;
+    return true;
   };
 
   /** Why the next row may not start (null = go). */
-  const stopBefore = (step: RfbEnrichmentStep, perRowLlm: number): string | null => {
+  const stopBefore = (step: RfbEnrichmentStep, perRowLlm: number, pauseRepair = false): string | null => {
     const t = clock();
     if (isRfbEnrichmentForbiddenHour(t)) {
       globalStop = "forbidden_hour";
@@ -3140,10 +3165,7 @@ async function runSteps(rc: RunContext): Promise<void> {
       llmCapReached = true;
       return "llm_cap_reached";
     }
-    if (WRITING_STEPS.has(step) && writePauseActive()) {
-      writesPaused = true;
-      return "enrichment_write_paused";
-    }
+    if (writePauseStops(step, pauseRepair)) return "enrichment_write_paused";
     return null;
   };
 
@@ -3179,15 +3201,23 @@ async function runSteps(rc: RunContext): Promise<void> {
   };
 
   /** Why a whole step may not start (null = go). */
-  const skipStep = (step: RfbEnrichmentStep, cap: number): string | null => {
+  const skipStep = (step: RfbEnrichmentStep, cap: number, pauseRepair = false): string | null => {
     if (globalStop) return globalStop;
     if (cap <= 0) return "cap_zero";
     // A step whose model call is optional per row still runs for the rows
     // that need none (RFB_ENRICHMENT_LLM_OPTIONAL_STEPS).
     const stepLlm = RFB_ENRICHMENT_LLM_OPTIONAL_STEPS.has(step) ? 0 : rfbEnrichmentLlmCallsPerRowMax(step);
     if (stepLlm > 0 && llmCapReached) return "llm_cap_reached";
-    if (WRITING_STEPS.has(step) && writesPaused) return "enrichment_write_paused";
-    return stopBefore(step, stepLlm);
+    // B5: the sticky flag yields only to a pause-repair content step while a
+    // STORED pause is live (a pause lifted mid-run keeps today's skip).
+    if (
+      WRITING_STEPS.has(step) &&
+      writesPaused &&
+      !(pauseRepair && step === "content_refresh" && writePauseKind() === "paused")
+    ) {
+      return "enrichment_write_paused";
+    }
+    return stopBefore(step, stepLlm, pauseRepair);
   };
 
   const finishStep = (sr: RfbEnrichmentStepReport, t0: number, llmBefore: number): void => {
@@ -3228,19 +3258,42 @@ async function runSteps(rc: RunContext): Promise<void> {
 
   const runRowStep = async (
     step: RfbEnrichmentStep,
-    run: (row: RfbEnrichmentCohortRow, rowLlm: number) => Promise<RfbEnrichmentRowOutcome>,
+    run: (row: RfbEnrichmentCohortRow, rowLlm: number, ctx: { pauseRepair: boolean }) => Promise<RfbEnrichmentRowOutcome>,
   ): Promise<void> => {
     const t0 = Date.now();
     const llmBefore = meter.calls;
     const sr = newStepReport(step, report.caps[step]);
-    const skip = skipStep(step, sr.cap);
+    // B5: content_refresh may run under a STORED rfb pause, for the about
+    // repair queue only (pause-repair mode); a fail-closed pause skips it.
+    const repairCapable = step === "content_refresh";
+    const skip = skipStep(step, sr.cap, repairCapable);
     if (skip) {
       sr.skipped_reason = skip;
       finishStep(sr, t0, llmBefore);
       return;
     }
+    const pauseRepair = repairCapable && writePauseKind() === "paused";
     if (step === "contact_extraction" || step === "content_refresh") await refreshCohortRows(db, cohort);
     const sel = await selectRfbEnrichmentStepRows(step, cohort, buildSelectionContext(db, now.getTime(), attempts), sr.cap);
+    // B5 pause-repair mode: only cohort rows (never a contacted row) whose
+    // CURRENT about is a queued mismatch value; every other row stays held.
+    const pauseRepairStats = pauseRepair
+      ? { held_by_pause: 0, attempted: 0, written: 0, refused: 0, agent_ids: [] as string[] }
+      : null;
+    if (pauseRepairStats) {
+      const cohortIds = new Set(cohort.rows.map((r) => r.id));
+      const keep = sel.rows.filter((r) => cohortIds.has(r.id) && rfbEnrichmentAboutMismatchHash(cohort, r) !== null);
+      pauseRepairStats.held_by_pause = sel.rows.length - keep.length;
+      sel.rows = keep;
+      // Nothing in the repair queue to take: the step reports the pause
+      // exactly as it did before the exception existed.
+      if (keep.length === 0) {
+        writesPaused = true;
+        sr.skipped_reason = "enrichment_write_paused";
+        finishStep(sr, t0, llmBefore);
+        return;
+      }
+    }
     sr.eligible = sel.eligible;
     sr.selected = sel.rows.length;
     if (Object.keys(sel.skipped).length > 0 || sel.a_url_only || sel.contact_email_not_in_knowledge || sel.contacted_verified_held) {
@@ -3264,6 +3317,7 @@ async function runSteps(rc: RunContext): Promise<void> {
         }
       : null;
     if (mismatchRepair) sr.extra = { ...(sr.extra ?? {}), about_mismatch_repair: mismatchRepair };
+    if (pauseRepairStats) sr.extra = { ...(sr.extra ?? {}), write_pause_repair_exception: pauseRepairStats };
     const llmOptional = RFB_ENRICHMENT_LLM_OPTIONAL_STEPS.has(step);
     // Brreg outage guard (R3-NB1): consecutive brreg_contact_fetch_failed rows
     // are held back unstamped; a different outcome (or the end of the step)
@@ -3280,8 +3334,9 @@ async function runSteps(rc: RunContext): Promise<void> {
       // (it was taken for another field), so no reservation either.
       const productsNeedOwner =
         step === "content_refresh" && rfbEnrichmentNeedsOwnerActive(needsOwner.get(row.id)?.products, now.getTime());
-      const perRowLlm = productsNeedOwner ? 0 : rfbEnrichmentRowLlmCallsMax(step, row);
-      const stop = stopBefore(step, llmOptional ? 0 : perRowLlm);
+      // B5: pause-repair mode makes no product-name call (only about is written).
+      const perRowLlm = productsNeedOwner || pauseRepair ? 0 : rfbEnrichmentRowLlmCallsMax(step, row);
+      const stop = stopBefore(step, llmOptional ? 0 : perRowLlm, pauseRepair);
       if (stop) {
         sr.stopped_reason = stop;
         break;
@@ -3312,7 +3367,7 @@ async function runSteps(rc: RunContext): Promise<void> {
       const rowLlm = reserved ?? 0;
       let out: RfbEnrichmentRowOutcome;
       try {
-        out = await run(row, rowLlm);
+        out = await run(row, rowLlm, { pauseRepair });
       } catch (err) {
         out = { outcome: "error", written: false, changed: false, error: true, detail: errMessage(err) };
       }
@@ -3320,6 +3375,15 @@ async function runSteps(rc: RunContext): Promise<void> {
       // call can land AFTER this point (B1): keep at least the reservation.
       settleLlm(rowLlm, settledLlmCalls(out.outcome, out.stop, rowLlm, meter.calls - callsBefore));
       tally(sr, row.id, out);
+      if (pauseRepairStats) {
+        pauseRepairStats.attempted++;
+        if (out.write_pause_exception?.written) {
+          pauseRepairStats.written++;
+          pauseRepairStats.agent_ids.push(row.id);
+        } else if (out.outcome === "write_paused" || out.outcome === "enrichment_write_paused") {
+          pauseRepairStats.refused++;
+        }
+      }
       // AK2: record the repair attempt on the stock row (repaired / waiting +
       // reason). The rotation memory below decides when a waiting row is
       // tried again, exactly as for any other content_refresh row.
@@ -3371,6 +3435,10 @@ async function runSteps(rc: RunContext): Promise<void> {
           }
         }
       }
+      // B5: in pause-repair mode a refused exception (e.g. the stored about
+      // changed) holds this row only; a fail-closed pause stops the next row
+      // in stopBefore.
+      if (out.stop === "enrichment_write_paused" && pauseRepair) continue;
       if (out.stop) {
         sr.stopped_reason = out.stop;
         if (out.stop === "enrichment_write_paused") writesPaused = true;
@@ -3580,15 +3648,23 @@ async function runSteps(rc: RunContext): Promise<void> {
       },
     }),
   );
-  await runRowStep("content_refresh", (row, rowLlm) => {
+  await runRowStep("content_refresh", (row, rowLlm, ctx) => {
     // AK2: a stock-count about mismatch is handed to the refresh as such.
     const mismatchHash = rfbEnrichmentAboutMismatchHash(cohort, row);
+    // B5 pause-repair mode: about only, and the refresh may ask for the one
+    // exception to the live pause (decided there, per row, fail closed).
     const opts = {
       // The product-name call only with this row's reservation in place.
-      ...(rowLlm > 0 ? { productNames: true } : {}),
+      ...(rowLlm > 0 && !ctx.pauseRepair ? { productNames: true } : {}),
       // Taken only for the repair → about only (spec: descriptions untouched).
       ...(mismatchHash
-        ? { repairMismatchedAbout: { storedValueHash: mismatchHash, aboutOnly: !!cohort.aboutRepairOnly?.has(row.id) } }
+        ? {
+            repairMismatchedAbout: {
+              storedValueHash: mismatchHash,
+              aboutOnly: ctx.pauseRepair || !!cohort.aboutRepairOnly?.has(row.id),
+              ...(ctx.pauseRepair ? { writePauseException: { runId: report.run_id } } : {}),
+            },
+          }
         : {}),
     };
     return exec.contentRefresh(

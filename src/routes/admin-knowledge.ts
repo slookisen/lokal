@@ -186,6 +186,11 @@ import { parseStoredStreetAddress, streetAddressBeatsRoadDesignation } from "../
 import { ADMIN_CORRECTED, adminCorrectedAddressBlocks } from "../services/admin-corrected-address";
 import { stockValueHash } from "../services/rfb-stock-about-repair";
 import {
+  recordRfbWritePauseException,
+  rfbAboutRepairPauseExceptionStillHolds,
+  RFB_PAUSE_EXCEPTION_FIELD,
+} from "../services/rfb-write-pause-repair-exception";
+import {
   guardAutoPhoneWrite,
   recordOwnerRelayPhoneAudit,
   withoutPhoneProvenanceFor,
@@ -2297,6 +2302,12 @@ export interface HomepageContentRefreshResult {
   about_judge_unavailable: number;
   /** Only with opts.planOnlyFields in a dry run: the gate-approved writes, not written. */
   planned_writes?: HcrPlannedWrite[];
+  /**
+   * Only with opts.writePauseAboutRepairException (B5): the writes that passed
+   * the live RFB write pause as the repair-queue exception (each one also has
+   * an enrichment_write_pause_exceptions row). Absent for every other caller.
+   */
+  write_pause_exceptions?: Array<{ agent_id: string; field: string }>;
 }
 
 /**
@@ -2596,6 +2607,32 @@ export interface HomepageContentRefreshOptions {
    * non-goal: descriptions are not touched). Unset = every field as today.
    */
   aboutMismatchRepairOnly?: ReadonlySet<string>;
+  /**
+   * NEVER set by any route (no request field maps to it) or the morning send.
+   * Set only by refreshRfbCandidateHomepage (services/rfb-marketing-daily.ts)
+   * after decideRfbAboutRepairPauseException (services/rfb-write-pause-
+   * repair-exception.ts) granted the nightly content step's one exception to
+   * a LIVE RFB write pause (B5, dev-request "stikkprøven leser kildesiden og
+   * pause på ferske skrivinger"). For that agent only:
+   *   - every candidate but `about` is dropped (no description, products,
+   *     categories or categories provenance);
+   *   - the `about` candidate is written only when the judges approved it,
+   *     canCorrectFactualField allows it (curated / owner locks unchanged),
+   *     and — read in the synchronous write stretch — the repair-queue row is
+   *     still unrepaired with this value_hash and the stored about still
+   *     hashes to it;
+   *   - the write's transaction also inserts the enrichment_write_pause_
+   *     exceptions row (agent, field, run) — no row, no write;
+   *   - no fetch-strike / parking / rotation bookkeeping is written.
+   * Requires aboutMismatchRepair with the same hash; otherwise nothing is
+   * written for the agent.
+   */
+  writePauseAboutRepairException?: {
+    agentId: string;
+    storedValueHash: string;
+    runId: string | null;
+    pauseReason: string | null;
+  };
   /**
    * The about judges (dev-request 2026-10-28-rfb-uttrekk-adresse-og-
    * hjemmeside-forverring, skive B). Unset = the real LLM judges
@@ -3086,6 +3123,13 @@ export async function refreshHomepageContent(
     const hash = opts.aboutMismatchRepair?.get(agentId);
     return !!hash && typeof storedAbout === "string" && storedAbout.trim() !== "" && stockValueHash(storedAbout) === hash;
   };
+  // B5: the one exception to a live RFB write pause (see the option's doc).
+  const pauseException = opts.writePauseAboutRepairException ?? null;
+  const writesUnderPauseException = (agentId: string): boolean => pauseException !== null && pauseException.agentId === agentId;
+  const pauseExceptionWrites: Array<{ agent_id: string; field: string }> = [];
+  // Fetch-strike / parking / rotation bookkeeping: apply runs only, and never
+  // for a write that passes the pause as the exception (only `about` may).
+  const writesBookkeeping = (agentId: string): boolean => !dryRun && !writesUnderPauseException(agentId);
 
   // Bounded concurrency for the network fetches (mirrors homepage-provenance-batch).
   const HCR_CONCURRENCY = 3;
@@ -3158,7 +3202,7 @@ export async function refreshHomepageContent(
       await processOneInner(t);
     } finally {
       flushDeferredAboutReasons(t.agent_id);
-      if (!dryRun) {
+      if (writesBookkeeping(t.agent_id)) {
         const deadlineHit = errors.some(
           (e) => e.agent_id === t.agent_id && e.error.startsWith(HCR_DEADLINE_EXCEEDED),
         );
@@ -3219,14 +3263,14 @@ export async function refreshHomepageContent(
       // uncooperative right now ("transient") — the distinction that decides
       // whether parking the producer would be correct or would strand a live
       // one for 30 days.
-      if (!dryRun) recordHcrFetchFailure(agentId, fetched.persistence);
+      if (writesBookkeeping(agentId)) recordHcrFetchFailure(agentId, fetched.persistence);
       errors.push({
         agent_id: agentId,
         error: `fetch_failed:${fetched.reason} (${fetched.persistence}) for ${t.homepage_url}`,
       });
       return;
     }
-    if (!dryRun) recordHcrFetchSuccess(agentId);
+    if (writesBookkeeping(agentId)) recordHcrFetchSuccess(agentId);
     const { primaryHtml, combinedHtml, fetchUrl, finalUrl, pages: fetchedPages } = fetched;
     // dev-request 2026-09-16-kaprede-produsentdomener-kasino-spam-i-
     // beskrivelser: THIS loop is the path that wrote the live casino copy
@@ -3944,9 +3988,26 @@ export async function refreshHomepageContent(
     > = {};
     const curatedSkipped: string[] = productsCuratedLocked ? ["products"] : [];
 
+    // B5: under the pause exception, `about` is written only when the judges
+    // approved it AND the queue row and stored about still hold (this read
+    // and the write below are one synchronous stretch).
+    const underPauseException = writesUnderPauseException(agentId);
+    const pauseExceptionAboutHolds =
+      underPauseException &&
+      pauseException !== null &&
+      judgedStoredAbout !== null &&
+      opts.aboutMismatchRepair?.get(agentId) === pauseException.storedValueHash &&
+      aboutMismatchRepairApplies(agentId, kRow?.about) &&
+      rfbAboutRepairPauseExceptionStillHolds(db, agentId, pauseException.storedValueHash);
     for (const cand of candidates) {
       // AK2: a row taken only for the about repair writes about and nothing else.
       if (cand.field !== "about" && opts.aboutMismatchRepairOnly?.has(agentId)) continue;
+      // B5: the pause exception writes `about` and nothing else, and only when it still holds.
+      if (underPauseException && (cand.field !== RFB_PAUSE_EXCEPTION_FIELD || cand.provenanceOnly)) continue;
+      if (underPauseException && !pauseExceptionAboutHolds) {
+        skippedUnsubstantiated.push({ agent_id: agentId, reason: "write_pause_exception_refused (judges, queue row or stored about no longer hold)" });
+        continue;
+      }
       // extractProductNames: only a list that is STILL generic is replaced
       // (this read and the write are one synchronous stretch).
       if (cand.productNames && !productsAreGenericCategoryNames(kRow?.products)) {
@@ -3995,6 +4056,11 @@ export async function refreshHomepageContent(
       skippedCurated.push({ agent_id: agentId, fields: Array.from(new Set(curatedSkipped)) });
     }
     if (fieldsToWrite.length === 0) return;
+    // B5 belt and braces: the pause exception never writes anything but `about`.
+    if (underPauseException && fieldsToWrite.some((f) => f.field !== RFB_PAUSE_EXCEPTION_FIELD || f.provenanceOnly || f.onAgents)) {
+      errors.push({ agent_id: agentId, error: "write_failed: write_pause_exception_non_about_field" });
+      return;
+    }
 
     const writtenFields = Array.from(
       new Set(fieldsToWrite.map((f) => (f.provenanceOnly ? HCR_CATEGORIES_CORROBORATED : f.field))),
@@ -4068,8 +4134,22 @@ export async function refreshHomepageContent(
           aParams.push(agentId);
           db.prepare(`UPDATE agents SET ${aSet} WHERE id = ?`).run(...aParams);
         }
+
+        // B5: the write passed a live pause as the repair-queue exception —
+        // its record lands in the same transaction (a failed insert rolls the
+        // write back).
+        if (underPauseException && pauseException) {
+          recordRfbWritePauseException(db, {
+            agentId,
+            storedValueHash: pauseException.storedValueHash,
+            runId: pauseException.runId,
+            pauseReason: pauseException.pauseReason,
+            atIso: nowIso,
+          });
+        }
       });
       tx();
+      if (underPauseException) pauseExceptionWrites.push({ agent_id: agentId, field: RFB_PAUSE_EXCEPTION_FIELD });
     } catch (writeErr: any) {
       errors.push({ agent_id: agentId, error: `write_failed: ${writeErr?.message ?? String(writeErr)}` });
       // Roll the reporting back for this agent — the tx aborted atomically.
@@ -4113,6 +4193,8 @@ export async function refreshHomepageContent(
     ...(aboutPageMode ? { about_page_mode: aboutPageMode, about_candidates: aboutCandidates } : {}),
     // Absent unless planOnlyFields applied (every caller today: unchanged response).
     ...(planFields ? { planned_writes: plannedWrites } : {}),
+    // Absent unless the B5 pause exception was handed in (nightly content step only).
+    ...(pauseException ? { write_pause_exceptions: pauseExceptionWrites } : {}),
   };
 }
 
