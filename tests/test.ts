@@ -51131,6 +51131,26 @@ runSerial(async () => {
   }
 });
 
+// Dev-request "stikkprøven leser kildesiden og pause på ferske skrivinger",
+// B5: the one exception to a live RFB enrichment write pause (the about
+// repair queue, nightly content step only). Own in-memory DB per block +
+// globalThis.fetch stub + about-judge stub — runSerial.
+runSerial(async () => {
+  console.log("\n── RFB write pause: repair-queue exception (B5) ──");
+  try {
+    const { runEnrichmentWritePauseRepairExceptionTests } = require("../src/services/enrichment-write-pause-repair-exception.test") as
+      typeof import("../src/services/enrichment-write-pause-repair-exception.test");
+    const wr = await runEnrichmentWritePauseRepairExceptionTests({ log: false });
+    passed += wr.passed;
+    failed += wr.failed;
+    for (const f of wr.failures) failures.push("enrichment-write-pause-repair-exception: " + f);
+    console.log(`  enrichment-write-pause-repair-exception: ${wr.passed} passed, ${wr.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("enrichment-write-pause-repair-exception: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-09-22-telefon-css-js-identifikator-falske-positiver,
 // point 3 (PR #909, round 4 of review — the one authorized exception to the
 // 3-round cap, scoped to exactly round 3's 3 CHANGES-REQUESTED findings):

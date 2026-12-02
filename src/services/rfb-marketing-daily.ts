@@ -157,6 +157,7 @@ import { marketplaceRegistry } from "./marketplace-registry";
 import { knowledgeService } from "./knowledge-service";
 import { classifyAboutCheapBar, meetsAboutQualityBar } from "./search-enrich";
 import { enrichmentWritePauseBlockForAgents } from "./enrichment-write-pause";
+import { decideRfbAboutRepairPauseException } from "./rfb-write-pause-repair-exception";
 import {
   HCR_CATEGORIES_CORROBORATED,
   HCR_CATEGORIES_NOT_SUPPORTED,
@@ -169,6 +170,7 @@ import {
   refreshHomepageContent,
   selectHomepageContentRefreshTargetsByIds,
   type HcrProductNamesExtractor,
+  type HomepageContentRefreshOptions,
   type HomepageContentRefreshResult,
 } from "../routes/admin-knowledge";
 import { slugify } from "../utils/slug";
@@ -936,6 +938,11 @@ export interface RfbHomepageRefreshRow {
    * and if not, why (rfbAboutRepairReason).
    */
   about_repair?: { written: boolean; reason: string };
+  /**
+   * Only when the B5 exception to a live RFB write pause was granted for this
+   * refresh (nightly content step only): whether the about was written under it.
+   */
+  write_pause_exception?: { written: boolean };
   ms: number;
 }
 
@@ -955,7 +962,20 @@ export type RfbHomepageRefreshFn = (
      * content step only, for a stock-count mismatch row (AK2), never the
      * morning send: the value_hash of the stored about judged a mismatch.
      */
-    aboutMismatchRepair?: { storedValueHash: string; aboutOnly?: boolean };
+    aboutMismatchRepair?: {
+      storedValueHash: string;
+      aboutOnly?: boolean;
+      /**
+       * B5 (dev-request "stikkprøven leser kildesiden og pause på ferske
+       * skrivinger"): set ONLY by the nightly content step (services/rfb-
+       * enrichment-nightly.ts) — never by a route, never from a request.
+       * While the RFB write pause is live, ask for its one exception: the
+       * about-only repair of this queued value
+       * (decideRfbAboutRepairPauseException). Not granted → write_paused as
+       * before. No pause → no effect.
+       */
+      writePauseException?: { runId: string | null };
+    };
   },
 ) => Promise<RfbHomepageRefreshRow>;
 
@@ -1023,8 +1043,25 @@ export const refreshRfbCandidateHomepage: RfbHomepageRefreshFn = async (db, agen
   try {
     // The route's own gate, same call, same fail-closed semantics.
     const pause = enrichmentWritePauseBlockForAgents(() => db, [agentId]);
+    // B5: the one exception to a live RFB pause — the nightly step's about-only
+    // repair of a queued mismatch value. Never for a fail-closed guard.
+    let pauseException: NonNullable<HomepageContentRefreshOptions["writePauseAboutRepairException"]> | null = null;
     if (pause) {
-      return done({ outcome: "write_paused", error: `${pause.fail_closed ? "fail_closed: " : ""}${pause.reason ?? pause.error}` });
+      const repair = opts.aboutMismatchRepair;
+      const granted =
+        !!repair?.writePauseException &&
+        !pause.fail_closed &&
+        pause.vertical === "rfb" &&
+        decideRfbAboutRepairPauseException(db, agentId, repair.storedValueHash);
+      if (!granted || !repair?.writePauseException) {
+        return done({ outcome: "write_paused", error: `${pause.fail_closed ? "fail_closed: " : ""}${pause.reason ?? pause.error}` });
+      }
+      pauseException = {
+        agentId,
+        storedValueHash: repair.storedValueHash,
+        runId: repair.writePauseException.runId,
+        pauseReason: pause.reason,
+      };
     }
     const targets = selectHomepageContentRefreshTargetsByIds(db, [agentId], 1);
     if (targets.length === 0) return done({ outcome: "no_homepage" });
@@ -1038,11 +1075,13 @@ export const refreshRfbCandidateHomepage: RfbHomepageRefreshFn = async (db, agen
         deadlineAt: opts.deadlineAt,
         fetchImpl: opts.fetchImpl,
         ...(opts.categoriesCorroborateOnly ? { categoriesCorroborateOnly: true } : {}),
-        ...(opts.extractProductNames ? { extractProductNames: opts.extractProductNames } : {}),
+        // B5: under the pause exception no product-name call (products are never written then).
+        ...(opts.extractProductNames && !pauseException ? { extractProductNames: opts.extractProductNames } : {}),
         ...(opts.aboutMismatchRepair
           ? { aboutMismatchRepair: new Map([[agentId, opts.aboutMismatchRepair.storedValueHash]]) }
           : {}),
-        ...(opts.aboutMismatchRepair?.aboutOnly ? { aboutMismatchRepairOnly: new Set([agentId]) } : {}),
+        ...(opts.aboutMismatchRepair?.aboutOnly || pauseException ? { aboutMismatchRepairOnly: new Set([agentId]) } : {}),
+        ...(pauseException ? { writePauseAboutRepairException: pauseException } : {}),
       }),
       timedOut,
     ]).finally(() => clearTimeout(timer));
@@ -1083,6 +1122,9 @@ export const refreshRfbCandidateHomepage: RfbHomepageRefreshFn = async (db, agen
       ...(corroboration ? { categories_corroboration: corroboration } : {}),
       ...(productNames ? { product_names: productNames } : {}),
       ...(opts.aboutMismatchRepair ? { about_repair: rfbAboutRepairReason(raced, agentId) } : {}),
+      ...(pauseException
+        ? { write_pause_exception: { written: (raced.write_pause_exceptions ?? []).some((w) => w.agent_id === agentId) } }
+        : {}),
     };
     // Hijacked domain: the page-level skip (nothing written) or the
     // candidate-level rejection (other fields may still have been written).

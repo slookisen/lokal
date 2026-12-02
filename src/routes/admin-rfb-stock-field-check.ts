@@ -30,6 +30,7 @@ import {
   STOCK_PHONE_SOURCE_CUTOFF,
   type StockFieldCheckReport,
 } from "../services/rfb-stock-field-check";
+import { summarizeRfbWritePauseExceptions } from "../services/rfb-write-pause-repair-exception";
 
 function getAdminKey(): string {
   return process.env.ADMIN_KEY || process.env.ANALYTICS_ADMIN_KEY || "";
@@ -69,6 +70,8 @@ rfbStockFieldCheckRouter.get("/", requireAdmin, (_req: Request, res: Response) =
         judge_calls_per_run: STOCK_FIELD_CHECK_MAX_JUDGE_CALLS_PER_RUN,
       },
       running: isStockFieldCheckRunning(),
+      // B5: about repairs written as the one exception to a live RFB write pause. Read-only.
+      write_pause_exceptions: summarizeRfbWritePauseExceptions(getDb()),
     });
   } catch (err) {
     console.error("[rfb-stock-field-check] summary failed:", err);
