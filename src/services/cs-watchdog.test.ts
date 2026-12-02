@@ -19,6 +19,9 @@
  *   cw58-cw74  cs-kjopere slice 2: every kjoper_svar sent in the last 24 h is
  *              in the digest with its full text (newest first, capped at 20
  *              replies / ~30 000 chars with a left-out line).
+ *   cw75-cw104 dev-request 2026-11-29-cs-svartid-claim-fra-serveren: the digest
+ *              posts cs_threads_needing_reply, cs_replied_within_24h (customer
+ *              turns in [slot − 48 h, slot − 24 h), answered ≤ 24 h) and p0_open.
  *
  * Standalone:
  *   node node_modules/tsx/dist/cli.mjs src/services/cs-watchdog.test.ts
@@ -161,7 +164,7 @@ export function runCsWatchdogTests(opts: { log?: boolean } = {}): Promise<TestSu
       eq([dg.sent, digests.length, digests[0]?.to], [true, 1, "admin@example.no"], "cw32: the digest is sent to the admin");
       // dev-request 2026-11-29-verifier-krav-uten-probe-merkes-metrikk slice 2: cs_daily_digest is outside the CRM, no §4.2 probe → metric.
       const dgClaims = JSON.parse((db.prepare("SELECT claims FROM runs WHERE run_id = ?").get(dg.run_id) as any)?.claims ?? "[]");
-      eq(dgClaims.map((c: any) => [c.type, c.meta?.kind, c.meta?.metric]), [["emails_sent", "cs_daily_digest", true]], "cw32b: digest claim carries meta.metric === true");
+      eq(dgClaims.map((c: any) => [c.type, c.meta?.kind, c.meta?.metric]), [["emails_sent", "cs_daily_digest", true], ["custom", "cs_threads_needing_reply", true], ["custom", "cs_replied_within_24h", true], ["custom", "p0_open", true]], "cw32b: digest and reply-time claims carry meta.metric === true");
       const dg2 = await cw.runCsDailyDigest({ send: async () => ({ success: true }), now: new Date(now.getTime() + 86400_000), adminEmail: "", trigger: "manual" });
       eq([dg2.sent, dg2.reason], [false, "no_admin_email"], "cw33: no admin address → not sent, reason recorded");
       eq((db.prepare("SELECT status FROM runs WHERE run_id = ?").get(dg2.run_id) as any)?.status, "failed", "cw34: …and the digest run is FAILED in the ledger");
@@ -357,6 +360,140 @@ export function runCsWatchdogTests(opts: { log?: boolean } = {}): Promise<TestSu
         const d4 = cw.buildDailyDigest(bNow);
         ok(d4.text.includes("HUGE ") && d4.text.includes("teksten er kortet ned her") && d4.text.length < 40_000, "cw74: one reply longer than the cap is shown cut, never dropped");
         db.prepare("DELETE FROM cs_reply_proposals").run();
+      }
+
+      // ── dev-request 2026-11-29-cs-svartid-claim-fra-serveren: reply-time claims ──
+      {
+        const nr = require("./crm-needs-reply") as typeof import("./crm-needs-reply");
+        const clearCrm = () => {
+          for (const t of ["crm_message_delivery", "crm_thread_flags", "crm_actions", "crm_messages", "crm_threads", "crm_untriaged"]) db.prepare(`DELETE FROM ${t}`).run();
+        };
+        const claimsOf = (runId: string): any[] => JSON.parse((db.prepare("SELECT claims FROM runs WHERE run_id = ?").get(runId) as any)?.claims ?? "[]");
+        const claim = (cs: any[], kind: string) => cs.find((c) => c?.meta?.kind === kind);
+
+        // window helpers
+        eq(cw.digestSlotAt(new Date("2026-11-25T06:30:00Z")).toISOString(), "2026-11-25T06:00:00.000Z", "cw75: digest slot = 07:00 Oslo today (winter, UTC+1)");
+        eq(cw.digestSlotAt(new Date("2026-11-25T05:30:00Z")).toISOString(), "2026-11-24T06:00:00.000Z", "cw76: before 07:00 Oslo → yesterday's slot");
+        eq(cw.digestSlotAt(new Date("2026-07-01T05:30:00Z")).toISOString(), "2026-07-01T05:00:00.000Z", "cw77: summer time (UTC+2) → 05:00Z");
+        const RNow = new Date("2026-11-25T06:30:00Z");
+        const win = cw.replyTimeWindow(RNow);
+        eq([win.start.toISOString(), win.end.toISOString()], ["2026-11-23T06:00:00.000Z", "2026-11-24T06:00:00.000Z"], "cw78: window = [slot − 48 h, slot − 24 h)");
+        eq(cw.replyTimeWindow(new Date("2026-11-25T09:30:00Z")).start.toISOString(), win.start.toISOString(), "cw79: a retry later the same day measures the same window");
+
+        const ws = win.start.getTime();
+        const at = (h: number) => new Date(ws + h * 3600_000).toISOString();
+        let n = 0;
+        const thread = (id: string, msgs: Array<["in" | "out", number] | ["in-auto", number]>, opts: { category?: string } = {}) => {
+          crm.crmService.ingestThread(
+            {
+              threadId: id, subject: `Sak ${id}`, category: (opts.category ?? "innkommende") as any,
+              messages: msgs.map(([dir, h]) => ({
+                messageId: `${id}-m${++n}`, direction: dir === "out" ? "out" : "in",
+                fromEmail: dir === "out" ? "post@rettfrabonden.com" : `${id}@kunde.no`, sentAt: at(h),
+                ...(dir === "in-auto" ? { rawMetadata: { automated: 1 } } : {}),
+              })) as any,
+            },
+            `${id}@kunde.no`, "rfb");
+        };
+
+        // AK1: three threads in the window, two answered within 24 h → 3 and 2.
+        clearCrm();
+        thread("rt-a", [["in", 2], ["out", 3]]);    // 1 h
+        thread("rt-b", [["in", 5], ["out", 25]]);   // 20 h
+        thread("rt-c", [["in", 10], ["out", 40]]);  // 30 h — late
+        const ak1 = nr.computeReplyWithin24h(win.start, win.end, RNow);
+        eq([ak1.needing, ak1.replied_within_24h], [3, 2], "cw80 (AK1): three threads in the window, two answered within 24 h → 3 and 2");
+        eq(ak1.late.map((l) => [l.thread_id, l.wait_hours]), [["rt-c", 30]], "cw81: the late thread is listed with its wait");
+        const dg = await cw.runCsDailyDigest({ send: async () => ({ success: true }), now: RNow, adminEmail: "admin@example.no", trigger: "manual" });
+        const cs = claimsOf(dg.run_id);
+        eq([claim(cs, "cs_threads_needing_reply")?.value, claim(cs, "cs_replied_within_24h")?.value], [3, 2], "cw82 (AK1): the digest run envelope carries the claims 3 and 2");
+        eq([claim(cs, "cs_threads_needing_reply")?.meta?.window_start, claim(cs, "cs_replied_within_24h")?.meta?.window_end],
+          [win.start.toISOString(), win.end.toISOString()], "cw83: …each with its window");
+        ok(claim(cs, "p0_open") !== undefined && claim(cs, "cs_daily_digest") !== undefined, "cw84: p0_open is posted next to the digest claim");
+        eq((db.prepare("SELECT status FROM runs WHERE run_id = ?").get(dg.run_id) as any)?.status, "completed", "cw85: the digest run stays completed");
+        const dgFail = await cw.runCsDailyDigest({ send: async () => ({ success: false }), now: new Date(RNow.getTime() + 60_000), adminEmail: "admin@example.no", trigger: "manual" });
+        eq(claim(claimsOf(dgFail.run_id), "cs_replied_within_24h")?.value, 2, "cw86: the claims are measured even when the digest e-mail did not get out");
+
+        // edge cases, each added on top of the three AK1 threads
+        const delta = (label: string, setup: () => void, expect: Partial<Record<"needing" | "replied_within_24h" | "turns" | "excluded_no_reply_mark" | "excluded_closed_without_reply", number>>) => {
+          clearCrm();
+          thread("rt-a", [["in", 2], ["out", 3]]);
+          thread("rt-b", [["in", 5], ["out", 25]]);
+          thread("rt-c", [["in", 10], ["out", 40]]);
+          setup();
+          const r = nr.computeReplyWithin24h(win.start, win.end, RNow) as any;
+          const base: any = { needing: 3, replied_within_24h: 2, turns: 3, excluded_no_reply_mark: 0, excluded_closed_without_reply: 0 };
+          const keys = Object.keys(expect);
+          eq(keys.map((k) => r[k] - base[k]), keys.map((k) => (expect as any)[k]), label);
+        };
+        delta("cw87: fresh mail (customer wrote after the window, < 24 h before the digest) is not counted, answered or not",
+          () => { thread("rt-fresh", [["in", 40]]); thread("rt-fresh2", [["in", 44], ["out", 45]]); }, { needing: 0, replied_within_24h: 0 });
+        delta("cw88: mail from before the window is not counted (it was in yesterday's window)",
+          () => thread("rt-before", [["in", -5]]), { needing: 0 });
+        delta("cw89: an automated inbound (auto-reply, bounce, report) never starts a turn",
+          () => thread("rt-auto", [["in-auto", 3]]), { needing: 0 });
+        delta("cw90: a reminder in the same turn does not restart the clock: first message → reply 22 h → on time, one turn",
+          () => thread("rt-remind", [["in", 1], ["in", 20], ["out", 23]]), { needing: 1, replied_within_24h: 1, turns: 1 });
+        delta("cw91: …and first message → reply 29 h is late even though the reminder got an answer after 10 h",
+          () => thread("rt-remind2", [["in", 1], ["in", 20], ["out", 30]]), { needing: 1, replied_within_24h: 0 });
+        delta("cw92: a turn that started before the window (customer nags inside it) is not counted again",
+          () => thread("rt-cont", [["in", -2], ["in", 3], ["out", 4]]), { needing: 0 });
+        delta("cw93: a reply that bounced does not count as answered",
+          () => {
+            thread("rt-bounce", [["in", 2], ["out", 3]]);
+            const id = (db.prepare("SELECT id FROM crm_messages WHERE thread_id = 'rt-bounce' AND direction = 'out'").get() as any).id;
+            db.prepare("INSERT INTO crm_message_delivery (crm_message_id, status, updated_at) VALUES (?, 'bounced', ?)").run(id, at(4));
+          }, { needing: 1, replied_within_24h: 0 });
+        delta("cw94: a Gmail draft is no reply",
+          () => {
+            thread("rt-draft", [["in", 2], ["out", 3]]);
+            db.prepare("UPDATE crm_messages SET delivery_status = 'draft_in_gmail' WHERE thread_id = 'rt-draft' AND direction = 'out'").run();
+          }, { needing: 1, replied_within_24h: 0 });
+        delta("cw95: a thread marked «trenger ikke svar» while the turn was open is left out (and counted as excluded)",
+          () => {
+            thread("rt-noreply", [["in", 2]]);
+            db.prepare("INSERT INTO crm_thread_flags (thread_id, no_reply_reason, no_reply_at, no_reply_by) VALUES ('rt-noreply', 'takk-melding', ?, 'daniel')").run(at(4));
+          }, { needing: 0, excluded_no_reply_mark: 1 });
+        delta("cw96: done without any reply → left out (closed = no reply needed, as in «Trenger svar»)",
+          () => { thread("rt-done", [["in", 2]]); db.prepare("UPDATE crm_threads SET status = 'done' WHERE id = 'rt-done'").run(); },
+          { needing: 0, excluded_closed_without_reply: 1 });
+        delta("cw97: …but answered late and then closed still counts as late",
+          () => { thread("rt-done-late", [["in", 2], ["out", 40]]); db.prepare("UPDATE crm_threads SET status = 'done' WHERE id = 'rt-done-late'").run(); },
+          { needing: 1, replied_within_24h: 0, excluded_closed_without_reply: 0 });
+        delta("cw98: unanswered and still open → in the denominator, not the numerator",
+          () => thread("rt-open", [["in", 2]]), { needing: 1, replied_within_24h: 0 });
+        delta("cw99: a system thread and an inbound sales pitch are no customer threads",
+          () => { thread("rt-sys", [["in", 2]], { category: "system" }); thread("rt-pitch", [["in", 2]], { category: "marketing" }); }, { needing: 0 });
+        delta("cw100: a producer's reply to OUR outreach (marketing, started outbound) is counted",
+          () => thread("rt-outreach", [["out", -100], ["in", 2], ["out", 5]], { category: "marketing" }), { needing: 1, replied_within_24h: 1 });
+        delta("cw101: two turns in the window, one late → the thread counts once, as not answered within 24 h",
+          () => thread("rt-two", [["in", 1], ["out", 2], ["in", 5], ["out", 40]]), { needing: 1, replied_within_24h: 0, turns: 2 });
+        delta("cw102: a reply sent after the measurement time is not seen",
+          () => thread("rt-future", [["in", 2], ["out", 60]]), { needing: 1, replied_within_24h: 0 });
+
+        // p0_open = what the watchdog alerts as P0 now (real clock: computeNeedsReply ages from julianday('now')).
+        clearCrm();
+        const realAgo = (h: number) => new Date(Date.now() - h * 3600_000).toISOString();
+        crm.crmService.ingestThread({ threadId: "p0-old", subject: "Gammel", category: "innkommende",
+          messages: [{ messageId: "p0-old-m", direction: "in", fromEmail: "a@kunde.no", sentAt: realAgo(30) }] }, "a@kunde.no", "rfb");
+        crm.crmService.ingestThread({ threadId: "p0-fresh", subject: "Fersk", category: "innkommende",
+          messages: [{ messageId: "p0-fresh-m", direction: "in", fromEmail: "b@kunde.no", sentAt: realAgo(2) }] }, "b@kunde.no", "rfb");
+        crm.crmService.ingestThread({ threadId: "p0-answered", subject: "Besvart", category: "innkommende",
+          messages: [
+            { messageId: "p0-ans-in", direction: "in", fromEmail: "c@kunde.no", sentAt: realAgo(40) },
+            { messageId: "p0-ans-out", direction: "out", fromEmail: "post@rettfrabonden.com", sentAt: realAgo(39) },
+          ] }, "c@kunde.no", "rfb");
+        crm.crmService.ingestThread({ threadId: "p0-p1", subject: "Tolv timer", category: "innkommende",
+          messages: [{ messageId: "p0-p1-m", direction: "in", fromEmail: "d@kunde.no", sentAt: realAgo(13) }] }, "d@kunde.no", "rfb");
+        db.prepare("INSERT INTO crm_untriaged (id, thread_id, from_email, subject, reason, created_at) VALUES ('u-p0', 'g-u-p0', 'e@x.no', 'Ufordelt', 'ukjent', ?)").run(realAgo(26));
+        db.prepare("INSERT INTO crm_untriaged (id, thread_id, from_email, subject, reason, created_at, resolved_at) VALUES ('u-done', 'g-u-done', 'f@x.no', 'Fordelt', 'ukjent', ?, ?)").run(realAgo(50), realAgo(1));
+        const pNow = new Date();
+        const dp = await cw.runCsDailyDigest({ send: async () => ({ success: true }), now: pNow, adminEmail: "admin@example.no", trigger: "manual" });
+        const p0c = claim(claimsOf(dp.run_id), "p0_open");
+        eq([p0c?.value, p0c?.meta?.scope], [2, "snapshot"], "cw103: p0_open = unanswered thread ≥ 24 h + open untriaged ≥ 24 h (not the fresh, the 13-h, the answered or the resolved one)");
+        const wd = await cw.runCsWatchdog({ send: async () => ({ success: true }), now: new Date(pNow.getTime() + 1000), adminEmail: "admin@example.no", trigger: "manual" });
+        eq(claim(claimsOf(wd.run_id), "cs_needs_reply")?.value, p0c?.value, "cw104: …the same number the CS watchdog counts as P0");
+        clearCrm();
       }
     } catch (err: any) {
       failed++;

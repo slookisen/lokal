@@ -19,7 +19,7 @@
 
 import { getDb } from "../database/init";
 import { emailService } from "./email-service";
-import { computeNeedsReply, NeedsReplyReport } from "./crm-needs-reply";
+import { computeNeedsReply, computeReplyWithin24h, NeedsReplyReport, ReplyWithin24hReport } from "./crm-needs-reply";
 import { recordRun } from "./run-ledger";
 import { EnvelopeBuilder } from "../types/run-envelope";
 import { getJobLastCompletedAt, markJobCompleted } from "./boot-job-gate";
@@ -907,6 +907,81 @@ export function buildDailyDigest(now: Date = new Date()): { subject: string; tex
   };
 }
 
+// ─── Reply-time claims (dev-request 2026-11-29-cs-svartid-claim-fra-serveren) ─
+// The digest posts three claims per run, from the CRM, so the CS charter can
+// read how fast customers get an answer from the server instead of from the
+// routine's own sends:
+//   cs_threads_needing_reply  customer threads with a customer turn that started
+//                             in the window (definition: computeReplyWithin24h
+//                             in crm-needs-reply.ts — same messages, same
+//                             replies, same thread filter as «Trenger svar»).
+//   cs_replied_within_24h     of those, threads where every such turn got a
+//                             delivered reply within 24 h of its first message.
+//   p0_open                   what the CS watchdog alerts as P0 right now:
+//                             «Trenger svar» threads plus untriaged mail with
+//                             ≥ 24 h since the customer's latest message
+//                             (computeNeedsReply counts.p0, the value the
+//                             watchdog's cs_needs_reply claim carries).
+// Window: the 24 h that ended 24 h before today's digest slot (07:00 Oslo) —
+// [slot − 48 h, slot − 24 h). Every turn in it has had its full 24 h when it is
+// measured, so mail that is still fresh is never counted against us, each
+// digest day measures its own cohort, and a retry later the same day measures
+// the same window (meta.window_start identifies it). Around a DST change two
+// consecutive windows overlap or leave a gap of one hour.
+
+/** The latest 07:00 Europe/Oslo instant at or before `now`. */
+export function digestSlotAt(now: Date): Date {
+  const date = osloClock(now).date;
+  const [y, m, d] = date.split("-").map((x) => parseInt(x, 10));
+  const utcGuess = Date.UTC(y, m - 1, d, CS_DIGEST_HOUR_OSLO);
+  // Oslo is UTC+1 (winter) or UTC+2 (summer): the slot is 07:00 local on that date.
+  let slot = utcGuess - 3600_000;
+  for (const offH of [1, 2]) {
+    const c = osloClock(new Date(utcGuess - offH * 3600_000));
+    if (c.date === date && c.hour === CS_DIGEST_HOUR_OSLO) { slot = utcGuess - offH * 3600_000; break; }
+  }
+  return new Date(slot <= now.getTime() ? slot : slot - 24 * 3600_000);
+}
+
+export function replyTimeWindow(now: Date): { start: Date; end: Date } {
+  const slot = digestSlotAt(now).getTime();
+  return { start: new Date(slot - 48 * 3600_000), end: new Date(slot - 24 * 3600_000) };
+}
+
+export interface ReplyTimeClaims {
+  needing: number;
+  replied: number;
+  p0_open: number;
+  report: ReplyWithin24hReport;
+}
+
+/** The three reply-time claims; posted on `env`. Returns what was posted. */
+export function postReplyTimeClaims(env: EnvelopeBuilder, now: Date, needsReply: NeedsReplyReport["counts"]): ReplyTimeClaims {
+  const w = replyTimeWindow(now);
+  const r = computeReplyWithin24h(w.start, w.end, now);
+  const base = { window_start: r.window_start, window_end: r.window_end, source: "crm" };
+  env.claim({
+    type: "custom",
+    value: r.needing,
+    meta: {
+      kind: "cs_threads_needing_reply", metric: true, ...base, scope: "per_window", turns: r.turns,
+      excluded_no_reply_mark: r.excluded_no_reply_mark, excluded_closed_without_reply: r.excluded_closed_without_reply,
+      by_vertical: r.by_vertical,
+    },
+  });
+  env.claim({
+    type: "custom",
+    value: r.replied_within_24h,
+    meta: { kind: "cs_replied_within_24h", metric: true, ...base, scope: "per_window", turns_replied_within_24h: r.turns_replied_within_24h, late: r.late },
+  });
+  env.claim({
+    type: "custom",
+    value: needsReply.p0,
+    meta: { kind: "p0_open", metric: true, scope: "snapshot", source: "crm", threads: needsReply.threads, untriaged_open: needsReply.untriaged_open },
+  });
+  return { needing: r.needing, replied: r.replied_within_24h, p0_open: needsReply.p0, report: r };
+}
+
 export async function runCsDailyDigest(deps: { send?: SendFn; now?: Date; adminEmail?: string | null; trigger?: "cron" | "manual" } = {}): Promise<{
   run_id: string; sent: boolean; reason: string | null; envelope_recorded: boolean;
 }> {
@@ -934,10 +1009,21 @@ export async function runCsDailyDigest(deps: { send?: SendFn; now?: Date; adminE
     if (!sent) env.error(`daily digest not accepted: ${reason}`);
   }
   env.claim({ type: "emails_sent", value: sent ? 1 : 0, meta: { kind: "cs_daily_digest", counts: digest.counts, metric: true } });
-  env.notes(`digest ${sent ? "sent" : "NOT sent"}: ${digest.subject}`);
+  // Measured from the CRM whether or not the e-mail got out. A failing query
+  // posts no reply-time claim (never a made-up 0) and is recorded as an error.
+  let replyTime = "";
+  let replyTimeOk = true;
+  try {
+    const rt = postReplyTimeClaims(env, now, digest.counts.needs_reply as NeedsReplyReport["counts"]);
+    replyTime = ` · replied_within_24h=${rt.replied}/${rt.needing} p0_open=${rt.p0_open}`;
+  } catch (e: any) {
+    replyTimeOk = false;
+    env.error(`reply-time claims: ${String(e?.message ?? e)}`);
+  }
+  env.notes(`digest ${sent ? "sent" : "NOT sent"}: ${digest.subject}${replyTime}`);
   let recorded = false;
   try {
-    recordRun(env.finish(sent ? "completed" : "failed"));
+    recordRun(env.finish(!sent ? "failed" : replyTimeOk ? "completed" : "partial"));
     recorded = true;
   } catch (e) {
     console.error("[cs-daily-digest] recordRun failed:", e);

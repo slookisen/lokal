@@ -25,6 +25,50 @@ import { getDb } from "../database/init";
 import { crmService } from "./crm-service";
 import type { Actor } from "./crm-service";
 
+// ─── Shared SQL fragments ────────────────────────────────────────────
+// The one definition of «a message from a person», «a reply that reached the
+// customer» and «a thread a customer can be owed a reply in». computeNeedsReply
+// and computeReplyWithin24h both build on these, so «Trenger svar» and the
+// reply-time claims can never disagree about what counts. Each takes a fixed
+// SQL alias written in this file — never user input.
+
+/** Julian day a message counts from: sent_at, else received_at (inbound rows rarely carry sent_at). */
+export const INBOUND_JD_SQL = (m: string): string => `COALESCE(julianday(${m}.sent_at), julianday(${m}.received_at))`;
+
+/**
+ * An inbound message from a person. An auto-reply, bounce or DMARC/TLS report
+ * (raw_metadata.automated = 1) is not; a message without the flag ('{}' / NULL
+ * metadata) is.
+ */
+export const HUMAN_INBOUND_SQL = (m: string): string =>
+  `(${m}.direction = 'in' AND NOT (COALESCE(json_valid(${m}.raw_metadata), 0) = 1 AND COALESCE(json_extract(${m}.raw_metadata, '$.automated'), 0) = 1))`;
+
+/**
+ * An outbound message that actually went out (sent_at set, delivery_status
+ * 'sent') and that Resend did not report as bounced / complained (S3) — a
+ * reply that never reached the customer does not count as answered.
+ */
+export const DELIVERED_OUTBOUND_SQL = (m: string): string =>
+  `(${m}.direction = 'out' AND ${m}.sent_at IS NOT NULL AND ${m}.delivery_status = 'sent'
+    AND NOT EXISTS (SELECT 1 FROM crm_message_delivery d WHERE d.crm_message_id = ${m}.id AND d.status IN ('bounced', 'complained')))`;
+
+/**
+ * A thread a customer can be owed a reply in: not system/leverandor, and not
+ * an inbound sales pitch. 'marketing' covers two kinds of thread: OUR outreach
+ * (first message outbound — a producer's reply there is exactly what CS must
+ * answer) and inbound sales pitches to us (first message inbound — no reply
+ * owed). Only the latter is excluded. Says nothing about status.
+ */
+export const CUSTOMER_THREAD_SQL = (t: string): string =>
+  `(COALESCE(${t}.category, 'unknown') NOT IN ('system', 'leverandor')
+    AND NOT (
+      COALESCE(${t}.category, 'unknown') = 'marketing'
+      AND (SELECT m0.direction FROM crm_messages m0
+            WHERE m0.thread_id = ${t}.id
+            ORDER BY COALESCE(julianday(m0.sent_at), julianday(m0.received_at)) ASC
+            LIMIT 1) = 'in'
+    ))`;
+
 export const NEEDS_REPLY_P1_HOURS = 12;
 export const NEEDS_REPLY_P0_HOURS = 24;
 
@@ -119,11 +163,9 @@ export function computeNeedsReply(opts: { vertical?: string | null; limit?: numb
     .prepare(
       `WITH h AS (
          -- A sent_at julianday cannot parse falls back to received_at.
-         SELECT m.thread_id, MAX(COALESCE(julianday(m.sent_at), julianday(m.received_at))) AS jd
+         SELECT m.thread_id, MAX(${INBOUND_JD_SQL("m")}) AS jd
            FROM crm_messages m
-          WHERE m.direction = 'in'
-            -- COALESCE: a message without the flag ('{}' / NULL metadata) is human.
-            AND NOT (COALESCE(json_valid(m.raw_metadata), 0) = 1 AND COALESCE(json_extract(m.raw_metadata, '$.automated'), 0) = 1)
+          WHERE ${HUMAN_INBOUND_SQL("m")}
           GROUP BY m.thread_id
        ), oa AS (
          SELECT thread_id, MAX(julianday(sent_at)) AS jd
@@ -135,8 +177,7 @@ export function computeNeedsReply(opts: { vertical?: string | null; limit?: numb
          -- the customer — it does not count as answered.
          SELECT m.thread_id, MAX(julianday(m.sent_at)) AS jd
            FROM crm_messages m
-          WHERE m.direction = 'out' AND m.sent_at IS NOT NULL AND m.delivery_status = 'sent'
-            AND NOT EXISTS (SELECT 1 FROM crm_message_delivery d WHERE d.crm_message_id = m.id AND d.status IN ('bounced', 'complained'))
+          WHERE ${DELIVERED_OUTBOUND_SQL("m")}
           GROUP BY m.thread_id
        )
        SELECT t.id AS thread_id, t.vertical_id AS vertical, t.subject, t.status, t.category,
@@ -150,18 +191,7 @@ export function computeNeedsReply(opts: { vertical?: string | null; limit?: numb
          LEFT JOIN oa ON oa.thread_id = t.id
          LEFT JOIN crm_thread_flags f ON f.thread_id = t.id
         WHERE COALESCE(t.status, 'new') NOT IN ('done', 'archived')
-          AND COALESCE(t.category, 'unknown') NOT IN ('system', 'leverandor')
-          -- 'marketing' covers two kinds of thread: OUR outreach (first
-          -- message outbound — a producer's reply there is exactly what CS
-          -- must answer) and inbound sales pitches to us (first message
-          -- inbound — no reply owed). Only the latter is excluded.
-          AND NOT (
-            COALESCE(t.category, 'unknown') = 'marketing'
-            AND (SELECT m0.direction FROM crm_messages m0
-                  WHERE m0.thread_id = t.id
-                  ORDER BY COALESCE(julianday(m0.sent_at), julianday(m0.received_at)) ASC
-                  LIMIT 1) = 'in'
-          )
+          AND ${CUSTOMER_THREAD_SQL("t")}
           AND h.jd IS NOT NULL
           AND (o.jd IS NULL OR h.jd > o.jd)
           -- last_outbound_at only decides for threads with no outbound message
@@ -307,6 +337,173 @@ export function computeNeedsReply(opts: { vertical?: string | null; limit?: numb
     untriaged,
     outbound_failed: outboundFailed,
   };
+}
+
+// ─── Reply time: was the customer answered within 24 h? ───────────────
+// dev-request 2026-11-29-cs-svartid-claim-fra-serveren (slookisen/A2A), spec 1.
+//
+// «Trenger svar» above is a snapshot (who waits NOW). This is the matching
+// flow measure, built on the same fragments, so it counts exactly the
+// messages and replies «Trenger svar» counts:
+//
+//   customer turn   a human inbound message (HUMAN_INBOUND_SQL) whose previous
+//                   counted message in the thread is a delivered reply from us
+//                   (DELIVERED_OUTBOUND_SQL), or that is the thread's first.
+//                   Further customer messages before our reply belong to the
+//                   same turn: the clock starts at the FIRST one and is not
+//                   restarted by a reminder («hallo?»), so one long wait is one
+//                   late turn, not several. Automated inbound (auto-reply,
+//                   bounce, DMARC report) never starts or extends a turn.
+//   answered ≤ 24 h the first delivered reply after the turn start has
+//                   sent_at ≤ start + 24 h. A Gmail draft, a queued or failed
+//                   send, and a reply that bounced or drew a complaint do not
+//                   count (same as «Trenger svar»).
+//   window          turns that STARTED in [windowStart, windowEnd). The caller
+//                   puts windowEnd ≥ 24 h before the time of measurement, so
+//                   every counted turn has had its full 24 h: fresh mail is
+//                   never counted as late, and the result for a window does
+//                   not change with the hour the digest happens to run.
+//   excluded        a turn is left out (and counted in `excluded_*`) when
+//                   • someone marked the thread «trenger ikke svar» while the
+//                     turn was open (no_reply_at ≥ start, before any reply), or
+//                   • the thread is done/archived now and the turn never got a
+//                     reply — closed without an answer is «no reply needed»,
+//                     the same rule «Trenger svar» uses. A thread answered late
+//                     and then closed still counts as late.
+//                   Threads that are no customer thread (CUSTOMER_THREAD_SQL:
+//                   system, leverandor, inbound sales pitch) are never counted.
+//                   Untriaged mail (crm_untriaged) has no thread yet and is not
+//                   counted here (it is in p0_open).
+//   per thread      a thread counts once in `needing` when ≥ 1 counted turn
+//                   started in the window, and once in `replied_within_24h`
+//                   when EVERY counted turn that started there was answered
+//                   ≤ 24 h. replied/needing is then «share of customer threads
+//                   in which nobody waited more than 24 h for us».
+// Senders: direction is what decides. An inbound message is the customer's
+// (also when sent from one of our own addresses — then the CRM filed it as
+// inbound, and «Trenger svar» treats it the same); an outbound one is ours.
+
+export const REPLY_WITHIN_HOURS = 24;
+
+export interface ReplyWithin24hThread {
+  thread_id: string;
+  vertical: string;
+  /** Hours from the first counted turn start in the window that missed 24 h to its reply; null = no reply yet. */
+  wait_hours: number | null;
+}
+
+export interface ReplyWithin24hReport {
+  window_start: string;
+  window_end: string;
+  needing: number;
+  replied_within_24h: number;
+  /** Counted customer turns (a thread can have more than one in the window). */
+  turns: number;
+  turns_replied_within_24h: number;
+  excluded_no_reply_mark: number;
+  excluded_closed_without_reply: number;
+  by_vertical: Record<string, { needing: number; replied_within_24h: number }>;
+  /** Threads that missed 24 h, oldest wait first (at most 20). */
+  late: ReplyWithin24hThread[];
+}
+
+/**
+ * Customer threads with a turn that started in [windowStart, windowEnd), and
+ * how many of them were answered within 24 h. `measuredAt` (default: now) caps
+ * the messages read, so a test or a re-run sees what was known then.
+ */
+export function computeReplyWithin24h(windowStart: Date, windowEnd: Date, measuredAt: Date = new Date()): ReplyWithin24hReport {
+  const db = getDb();
+  const ws = windowStart.toISOString();
+  const we = windowEnd.toISOString();
+  const at = measuredAt.toISOString();
+  // Threads with a human inbound message in the window.
+  const cand = `SELECT DISTINCT m.thread_id FROM crm_messages m JOIN crm_threads t ON t.id = m.thread_id
+                 WHERE ${HUMAN_INBOUND_SQL("m")}
+                   AND ${INBOUND_JD_SQL("m")} >= julianday(?) AND ${INBOUND_JD_SQL("m")} < julianday(?)
+                   AND ${CUSTOMER_THREAD_SQL("t")}`;
+  const threads = db
+    .prepare(
+      `SELECT t.id AS thread_id, t.vertical_id AS vertical, COALESCE(t.status, 'new') AS status, julianday(f.no_reply_at) AS no_reply_jd
+         FROM crm_threads t
+         LEFT JOIN crm_thread_flags f ON f.thread_id = t.id
+        WHERE t.id IN (${cand})`,
+    )
+    .all(ws, we) as Array<{ thread_id: string; vertical: string; status: string; no_reply_jd: number | null }>;
+  // Their counted messages (human inbound + delivered outbound) up to the time
+  // of measurement, oldest first; an inbound and a reply at the same instant:
+  // inbound first, so the reply answers it (as in «Trenger svar», h.jd > o.jd).
+  const msgs = db
+    .prepare(
+      `SELECT m.thread_id, m.direction,
+              CASE WHEN m.direction = 'in' THEN ${INBOUND_JD_SQL("m")} ELSE julianday(m.sent_at) END AS jd
+         FROM crm_messages m
+        WHERE m.thread_id IN (${cand})
+          AND (${HUMAN_INBOUND_SQL("m")} OR ${DELIVERED_OUTBOUND_SQL("m")})
+          AND CASE WHEN m.direction = 'in' THEN ${INBOUND_JD_SQL("m")} ELSE julianday(m.sent_at) END <= julianday(?)
+        ORDER BY m.thread_id, jd ASC, m.direction ASC`,
+    )
+    .all(ws, we, at) as Array<{ thread_id: string; direction: "in" | "out"; jd: number | null }>;
+  const byThread = new Map<string, Array<{ direction: "in" | "out"; jd: number }>>();
+  for (const m of msgs) {
+    if (m.jd === null || !Number.isFinite(m.jd)) continue;
+    const list = byThread.get(m.thread_id) ?? [];
+    list.push({ direction: m.direction, jd: m.jd });
+    byThread.set(m.thread_id, list);
+  }
+  // Window bounds on SQLite's own julianday scale, so they compare exactly with the rows.
+  const { ws_jd: wsJd, we_jd: weJd } = db.prepare("SELECT julianday(?) AS ws_jd, julianday(?) AS we_jd").get(ws, we) as { ws_jd: number; we_jd: number };
+  const dayFrac = REPLY_WITHIN_HOURS / 24;
+
+  const out: ReplyWithin24hReport = {
+    window_start: ws, window_end: we, needing: 0, replied_within_24h: 0, turns: 0, turns_replied_within_24h: 0,
+    excluded_no_reply_mark: 0, excluded_closed_without_reply: 0, by_vertical: {}, late: [],
+  };
+  for (const t of threads) {
+    // Turns: start at the first inbound after a reply (or the first inbound), end at the next reply.
+    const turns: Array<{ start: number; reply: number | null }> = [];
+    let open: { start: number; reply: number | null } | null = null;
+    for (const m of byThread.get(t.thread_id) ?? []) {
+      if (m.direction === "in") {
+        if (!open) { open = { start: m.jd, reply: null }; turns.push(open); }
+      } else if (open) {
+        open.reply = m.jd;
+        open = null;
+      }
+    }
+    let counted = 0;
+    let onTime = 0;
+    let firstMiss: number | null | undefined;
+    for (const turn of turns) {
+      if (turn.start < wsJd || turn.start >= weJd) continue;
+      if (t.no_reply_jd !== null && t.no_reply_jd >= turn.start && (turn.reply === null || t.no_reply_jd < turn.reply)) {
+        out.excluded_no_reply_mark++;
+        continue;
+      }
+      if (turn.reply === null && (t.status === "done" || t.status === "archived")) {
+        out.excluded_closed_without_reply++;
+        continue;
+      }
+      counted++;
+      if (turn.reply !== null && turn.reply - turn.start <= dayFrac) onTime++;
+      else if (firstMiss === undefined) firstMiss = turn.reply === null ? null : Math.round((turn.reply - turn.start) * 240) / 10;
+    }
+    if (counted === 0) continue;
+    out.turns += counted;
+    out.turns_replied_within_24h += onTime;
+    out.needing++;
+    const v = (out.by_vertical[t.vertical] ??= { needing: 0, replied_within_24h: 0 });
+    v.needing++;
+    if (onTime === counted) {
+      out.replied_within_24h++;
+      v.replied_within_24h++;
+    } else {
+      out.late.push({ thread_id: t.thread_id, vertical: t.vertical, wait_hours: firstMiss ?? null });
+    }
+  }
+  out.late.sort((a, b) => (b.wait_hours ?? Infinity) - (a.wait_hours ?? Infinity));
+  out.late = out.late.slice(0, 20);
+  return out;
 }
 
 export const NO_REPLY_REASON_MAX = 300;
