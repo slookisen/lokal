@@ -71,6 +71,7 @@ import { validatePhoneForWrite } from "../services/contact-normalizer";
 // road-designation-only address in applyAgentBrregContact below.
 import { canCorrectRoadOnlyAddress } from "../services/street-address-parse";
 import { ADMIN_CORRECTED, adminCorrectedAddressBlocks } from "../services/admin-corrected-address";
+import { adminRemovedPhoneBlocks } from "../services/admin-removed-phone";
 // Reused, unchanged, from the admin-knowledge factual-field write gate (see
 // POST /brreg-description-fallback below): canCorrectFactualField's
 // curated-lock refusal is the SAME hard rule every other admin write path
@@ -3257,7 +3258,10 @@ export function applyAgentBrregContact(
   if (roadOnlyAdminCorrected && opts.report) opts.report.addressSkippedReason = ADMIN_CORRECTED;
   const roadOnlyCorrectFrom = roadOnlyEligible && !roadOnlyAdminCorrected ? kRow!.address! : null;
   const addressWouldFillColumn = !!addressVal && (addressColumnBlank || roadOnlyCorrectFrom !== null);
-  const phoneWouldFillColumn = !!phoneVal && phoneColumnBlank;
+  // dev-request 2026-11-30 (point 6): never re-fill the number an admin
+  // removed with content-correction (provenance is still added).
+  const phoneAdminRemoved = !!phoneVal && adminRemovedPhoneBlocks(db, agentId, phoneVal);
+  const phoneWouldFillColumn = !!phoneVal && phoneColumnBlank && !phoneAdminRemoved;
 
   const touched: string[] = [];
   if (addressVal && (addressProvNew || addressWouldFillColumn)) touched.push("address");
@@ -3343,7 +3347,7 @@ export function applyAgentBrregContact(
         ).run(agentId);
       }
     }
-    if (phoneVal) {
+    if (phoneVal && !phoneAdminRemoved) {
       const upd = db
         .prepare(
           `UPDATE agent_knowledge SET phone = @val, updated_at = @now, data_enriched_at = @now

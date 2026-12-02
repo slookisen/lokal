@@ -996,12 +996,19 @@ function initSchema(db: Database.Database): void {
     -- Svix retries the same svix-id until it gets a 2xx, so a PRIMARY KEY on
     -- it turns a replay into a no-op. Holds the recipient address and the
     -- outcome only — never the payload (subject/body/from are not stored).
+    -- dev-request 2026-11-29-resend-hendelsespuls (points 4, 11): the
+    -- logged-only types email.delivery_delayed / email.failed /
+    -- email.suppressed are recorded too (outcome 'event_logged'), and
+    -- has_message_id says whether the event carried data.message_id
+    -- (1/0; NULL on rows written before the column existed). A flag only —
+    -- the id itself is not stored here.
     CREATE TABLE IF NOT EXISTS resend_webhook_events (
       svix_id TEXT PRIMARY KEY,
       event_type TEXT NOT NULL,
       email TEXT,
       outcome TEXT NOT NULL,
-      received_at TEXT NOT NULL DEFAULT (datetime('now'))
+      received_at TEXT NOT NULL DEFAULT (datetime('now')),
+      has_message_id INTEGER
     );
 
     -- ─── email_delivery_events (eierkrav skive C2, 2026-11-06) ─────
@@ -1025,6 +1032,29 @@ function initSchema(db: Database.Database): void {
     );
     CREATE INDEX IF NOT EXISTS idx_email_delivery_events_email ON email_delivery_events(email, delivered_at);
     CREATE INDEX IF NOT EXISTS idx_email_delivery_events_crm_message ON email_delivery_events(crm_message_id);
+
+    -- ─── email_expired_holds (dev-request 2026-11-29-resend-hendelsespuls-
+    -- og-dmarc-kilde-per-rad, point 8) ─────────────────────────────────
+    -- One row per address whose mail Resend reported as a TRANSIENT bounce
+    -- that expired undelivered («Message expired», e.g. after 840 minutes):
+    -- the receiving side never took the mail, so the address is treated as
+    -- dead. Written only by POST /webhooks/resend (services/resend-webhook.ts
+    -- → services/expired-address-hold.ts). Read by the RFB outreach gate
+    -- (computeOutreachCandidates) and the Opplevagent round selection
+    -- (computeGardssalgOutreachSendEligibility + the candidates route) to keep
+    -- the address out of the next round. Keyed on the normalized address, so
+    -- a new address for the same producer is not held. NOT a suppression /
+    -- blocklist row: email_bounces and agent_blocklist are untouched, and
+    -- nothing else (ordering, notifications, profiles) reads this table.
+    CREATE TABLE IF NOT EXISTS email_expired_holds (
+      email TEXT PRIMARY KEY,
+      first_expired_at TEXT NOT NULL,
+      last_expired_at TEXT NOT NULL,
+      expired_count INTEGER NOT NULL DEFAULT 1,
+      last_svix_id TEXT,
+      last_detail TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
 
 
     -- Analytics indexes (for fast aggregation)
@@ -1285,6 +1315,35 @@ function initSchema(db: Database.Database): void {
   // 'sent' keeps existing rows truthful (they were inbound or actually sent).
   try {
     db.exec("ALTER TABLE crm_messages ADD COLUMN delivery_status TEXT NOT NULL DEFAULT 'sent' CHECK(delivery_status IN ('sent','queued','draft_in_gmail','failed'))");
+  } catch (e) {
+    // column already exists — fine
+  }
+
+  // crm_messages.provider_message_id — dev-request
+  // 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad, point 10 («Riktig ID»).
+  // Resend / Amazon SES rewrites the Message-ID on the wire: the recipient sees
+  // `<0102…@eu-west-1.amazonses.com>`, not the nodemailer id we keep. This is that
+  // recipient-visible id of an OUTBOUND message, learnt from Resend's webhook
+  // (services/provider-message-id.ts) and stored normalised (trimmed, no <>,
+  // lower-case). NULL = not known yet; threading then uses our own id as before.
+  try {
+    db.exec("ALTER TABLE crm_messages ADD COLUMN provider_message_id TEXT");
+  } catch (e) {
+    // column already exists — fine
+  }
+  try {
+    db.exec(
+      "CREATE INDEX IF NOT EXISTS idx_crm_messages_provider_message_id ON crm_messages(provider_message_id) WHERE provider_message_id IS NOT NULL",
+    );
+  } catch (err) {
+    console.error("Migration idx_crm_messages_provider_message_id failed:", err);
+  }
+
+  // resend_webhook_events.has_message_id — dev-request
+  // 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad, point 4. Nullable:
+  // rows from before the column read as «unknown» in the admin summary.
+  try {
+    db.exec("ALTER TABLE resend_webhook_events ADD COLUMN has_message_id INTEGER");
   } catch (e) {
     // column already exists — fine
   }
@@ -3487,7 +3546,8 @@ function initSchema(db: Database.Database): void {
   // One row per DMARC aggregate report about rettfrabonden.com /
   // opplevagent.no (services/dmarc-reports.ts). UNIQUE(reporter_org,
   // report_id): the same report received twice is stored once. Sums only —
-  // no e-mail address (report_metadata/email is never read) and no source IPs.
+  // no e-mail address (report_metadata/email is never read) and no source IPs
+  // here (per-record source IPs live in dmarc_aggregate_report_rows below).
   // report_date = UTC date of date_begin (the per-day key of the summary).
   try {
     db.exec(`
@@ -3516,6 +3576,42 @@ function initSchema(db: Database.Database): void {
     `);
   } catch (err) {
     console.error("Migration dmarc_aggregate_reports failed:", err);
+  }
+
+  // ─── dmarc_aggregate_report_rows (dev-request 2026-11-29-resend-hendelsespuls-
+  // og-dmarc-kilde-per-rad, point 5) ─────────────────────────────────────────
+  // One row per <record> of a stored DMARC aggregate report: sending server
+  // (source_ip), message count, header_from / envelope_from domain, the chosen
+  // DKIM result (domain, selector, result — see dmarc-reports.ts for which one
+  // when a record has several), SPF domain + result, and policy_evaluated
+  // (disposition, dkim, spf). dmarc_pass is 1 when policy_evaluated dkim OR spf
+  // is «pass» — the same rule as the report's dmarc_pass/dmarc_fail sums.
+  // report_ref = dmarc_aggregate_reports.id (the parent's integer key, not its
+  // text report_id). Reports stored before this table existed have no rows.
+  // No e-mail address is stored (DMARC records carry only domains and IPs).
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS dmarc_aggregate_report_rows (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        report_ref INTEGER NOT NULL REFERENCES dmarc_aggregate_reports(id) ON DELETE CASCADE,
+        source_ip TEXT,
+        count INTEGER NOT NULL DEFAULT 0,
+        header_from TEXT,
+        envelope_from TEXT,
+        dkim_domain TEXT,
+        dkim_selector TEXT,
+        dkim_result TEXT,
+        spf_domain TEXT,
+        spf_result TEXT,
+        disposition TEXT,
+        policy_dkim TEXT,
+        policy_spf TEXT,
+        dmarc_pass INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS idx_dmarc_aggregate_report_rows_report ON dmarc_aggregate_report_rows(report_ref);
+    `);
+  } catch (err) {
+    console.error("Migration dmarc_aggregate_report_rows failed:", err);
   }
 
   // ─── CS på serveren, S2: reply proposals (dev-request 2026-11-10-cs-paa-serveren) ──
@@ -6920,6 +7016,62 @@ function initSchema(db: Database.Database): void {
     console.error("Migration bm_unmatched_candidates failed:", err);
   }
 
+  // dev-request 2026-11-29-discovery-oftere-og-kravgjennomgang (slice 2a):
+  // the nightly pre-screen of the stored discovery candidate lists
+  // (bm_unmatched_candidates, hanen_unmatched_members), one row per candidate
+  // keyed by source + candidate key (services/discovery-candidate-screen.ts).
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS discovery_candidate_screen (
+        source TEXT NOT NULL,
+        candidate_key TEXT NOT NULL,
+        screen_status TEXT NOT NULL,
+        screen_match_agent_id TEXT,
+        screen_match_kind TEXT,
+        screened_at TEXT NOT NULL,
+        PRIMARY KEY (source, candidate_key)
+      );
+    `);
+  } catch (err) {
+    console.error("Migration discovery_candidate_screen failed:", err);
+  }
+
+  // dev-request 2026-11-29-discovery-oftere-og-kravgjennomgang (slice 2b, K9):
+  // Brønnøysund food-NACE units harvested by the nightly job, with the
+  // result of the website search for those without `hjemmeside`
+  // (services/brreg-discovery-candidates.ts; same DDL as
+  // ensureBrregDiscoveryCandidatesTable there).
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS brreg_discovery_candidates (
+        orgnr TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        brreg_navn TEXT NOT NULL,
+        poststed TEXT,
+        kommune TEXT,
+        kommunenummer TEXT,
+        nace_code TEXT,
+        harvest_nace TEXT,
+        brreg_hjemmeside TEXT,
+        brreg_email TEXT,
+        website_search_status TEXT NOT NULL,
+        website_search_reason TEXT,
+        found_website TEXT,
+        found_host TEXT,
+        found_evidence TEXT,
+        searched_at TEXT,
+        first_seen_at TEXT NOT NULL,
+        last_seen_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_brreg_discovery_candidates_pending
+        ON brreg_discovery_candidates (website_search_status, first_seen_at, orgnr);
+      CREATE INDEX IF NOT EXISTS idx_brreg_discovery_candidates_searched
+        ON brreg_discovery_candidates (website_search_status, searched_at);
+    `);
+  } catch (err) {
+    console.error("Migration brreg_discovery_candidates failed:", err);
+  }
+
   // dev-request 2026-10-08-serverheng-hovedtraad-oppstart-statistikk-samtaler
   // (slice 1): persisted event-loop stalls / slow requests / slow jobs, so the
   // monitor's evidence survives a restart (services/event-loop-persist.ts).
@@ -7414,6 +7566,22 @@ function initSchema(db: Database.Database): void {
     console.error("Migration product_import_candidates.stock_status failed:", err);
   }
 
+  // ─── product_import_ready_card_dismissed ─────────────────────────────────
+  // dev-request 2026-11-29-rfb-varer-klare-ved-forste-innlogging, slice 2: «Ikke nå» on the
+  // «Varene dine er hentet» card. One row per profile; run_id = the run the card showed, so a
+  // newer run with suggestions brings the card back. Additive, idempotent.
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS product_import_ready_card_dismissed (
+        agent_id TEXT PRIMARY KEY,
+        run_id TEXT,
+        dismissed_at TEXT NOT NULL
+      )
+    `);
+  } catch (err) {
+    console.error("Migration product_import_ready_card_dismissed failed:", err);
+  }
+
   // ─── product_import_outreach_events (Skive 3b-2) ────────────────────────
   // Append-only log per outreach recipient (flag PRODUCT_IMPORT_OUTREACH_ENABLED):
   // 'opened' (the signed landing link was opened; detail = the session state),
@@ -7530,6 +7698,55 @@ function initSchema(db: Database.Database): void {
     `);
   } catch (err) {
     console.error("Migration product_import_offer_dismissed failed:", err);
+  }
+
+  // ─── rfb_stock_field_checks (dev-request 2026-11-30-rfb-gammelt-lager-om-oss-og-telefon-repareres, point 1) ──
+  // The read-only stock count: one row per (RFB profile, field) the field
+  // spot-check judged — outcome match | mismatch (+ mismatch_kind) |
+  // unverifiable. value_hash is the sha256 of the stored value that was
+  // checked, so a profile whose value changed since is a candidate again
+  // (resume). Written only by services/rfb-stock-field-check.ts; no profile
+  // table is ever written by that job. Additive, brand-new table, idempotent.
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS rfb_stock_field_checks (
+        agent_id TEXT NOT NULL,
+        field_name TEXT NOT NULL CHECK (field_name IN ('about','phone')),
+        selection_reason TEXT NOT NULL,
+        outcome TEXT NOT NULL CHECK (outcome IN ('match','mismatch','unverifiable')),
+        mismatch_kind TEXT,
+        judge TEXT,
+        value_hash TEXT NOT NULL,
+        source_date TEXT,
+        source_url TEXT,
+        checked_url TEXT,
+        matched_page_kind TEXT,
+        reason TEXT,
+        run_id TEXT NOT NULL,
+        checked_at TEXT NOT NULL,
+        PRIMARY KEY (agent_id, field_name)
+      )
+    `);
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_rfb_stock_field_checks_outcome ON rfb_stock_field_checks(field_name, outcome)`);
+    // Spec point 4 (AK2): repair bookkeeping for `about` rows with outcome
+    // mismatch, written by the nightly content step (services/rfb-stock-
+    // about-repair.ts). repair_status NULL (never attempted) | 'repaired' |
+    // 'waiting'. Additive, nullable columns, idempotent.
+    const have = new Set(
+      (db.prepare(`PRAGMA table_info(rfb_stock_field_checks)`).all() as Array<{ name: string }>).map((c) => c.name),
+    );
+    for (const [col, type] of [
+      ["repair_status", "TEXT"],
+      ["repair_reason", "TEXT"],
+      ["repair_attempted_at", "TEXT"],
+      ["repair_attempts", "INTEGER NOT NULL DEFAULT 0"],
+      ["repaired_at", "TEXT"],
+      ["repair_run_id", "TEXT"],
+    ] as const) {
+      if (!have.has(col)) db.exec(`ALTER TABLE rfb_stock_field_checks ADD COLUMN ${col} ${type}`);
+    }
+  } catch (err) {
+    console.error("Migration rfb_stock_field_checks failed:", err);
   }
 
   // ─── S3 of 2026-10-09-rfb-grunnmur-wal-backup-fts-spillbok ──────────────

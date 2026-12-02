@@ -15,6 +15,14 @@
  *   skips  unknown agent / umbrella / no website recorded without fetching.
  *   limit  outreach rows do not count in ownerFetchesToday.
  *   report JSON + Norwegian markdown shape; GET writes nothing; 400 on bad input.
+ *   dev-request 2026-11-29-rfb-vareforslag-uten-abonnement-og-gavekort-og-hel-liste-i-rapporten:
+ *   AK1    Sognefjord's eight subscriptions + Hommelstad's gift card are rejected
+ *          (excluded_subscription / excluded_gift_card) through the real prepare.
+ *   AK3    GET …/:campaign/candidates: rows = new + changed + unchanged, excluded
+ *          = rejected; 403 without / with a wrong key.
+ *   AK4    no e-mail address and no token link in the full list.
+ *   AK5    stock read on → sold-out proposals counted per recipient (JSON + md);
+ *          off → nothing about stock, report as before.
  *
  * Real schema in an in-memory DB swapped in as the getDb() singleton; fake
  * fetch and LLM injected (no network); fixed clock. Env restored in finally.
@@ -30,7 +38,7 @@ export interface TestSummary {
   failures: string[];
 }
 
-const SAVED_ENV = ["PRODUCT_IMPORT_OUTREACH_ENABLED", "PRODUCT_IMPORT_OUTREACH_LLM_ACCURACY", "ADMIN_KEY", "ANALYTICS_ADMIN_KEY"];
+const SAVED_ENV = ["PRODUCT_IMPORT_OUTREACH_ENABLED", "PRODUCT_IMPORT_OUTREACH_LLM_ACCURACY", "PRODUCT_IMPORT_STOCK_READ_ENABLED", "ADMIN_KEY", "ANALYTICS_ADMIN_KEY"];
 const T0 = Date.UTC(2026, 9, 31, 9, 0, 0);
 const KEY = "test-admin-key";
 
@@ -92,7 +100,11 @@ export async function runOutreachPrepareTests(opts: { log?: boolean } = {}): Pro
       if (!layer) throw new Error(`route not found: ${method} ${path}`);
       return layer.route.stack[layer.route.stack.length - 1].handle;
     };
-    const H = { post: handlerOf(router, "/prepare", "post"), get: handlerOf(router, "/prepare/:campaign", "get") };
+    const H = {
+      post: handlerOf(router, "/prepare", "post"),
+      get: handlerOf(router, "/prepare/:campaign", "get"),
+      candidates: handlerOf(router, "/prepare/:campaign/candidates", "get"),
+    };
     const invoke = (handler: Function, o: { params?: Record<string, string>; key?: string | null; body?: any; query?: Record<string, string> }) =>
       new Promise<{ status: number; body: any; type: string | null }>((resolve) => {
         const headers: Record<string, string> = {};
@@ -329,6 +341,150 @@ export async function runOutreachPrepareTests(opts: { log?: boolean } = {}): Pro
       }
       assertEq(JSON.stringify(db.prepare("SELECT * FROM products ORDER BY id").all()), productsBefore, "AC16: products unchanged after every prepare");
       assertEq(emailCalls, 0, "AC16: still no e-mail send method called");
+    }
+
+    // ─── The shop's own category follows the candidate here too (dev-request
+    //     2026-11-29-rfb-alkoholregel-kjenner-ikke-igjen-olnavn, review N1):
+    //     a WooCommerce item in «Bryggeriet» with an unknown name is rejected
+    //     as alcohol by its stored rule; the same item marked alkoholfri is new.
+    {
+      addAgent("op-woo", {});
+      const wooRow = (name: string, slug: string, cats: string[]) => ({
+        name, permalink: `https://op-woo.no/vare/${slug}`, is_purchasable: true,
+        prices: { price: "4900", currency_code: "NOK", currency_minor_unit: 2 }, categories: cats.map((n) => ({ name: n })),
+      });
+      routes["https://op-woo.no/robots.txt"] = ROBOTS_OPEN;
+      routes["https://op-woo.no/wp-json/wc/store/v1/products?per_page=100"] = {
+        contentType: "application/json",
+        body: JSON.stringify([
+          wooRow("Fjellbekk 0,33 l", "fjellbekk", ["Bryggeriet"]),
+          wooRow("Fjellbekk alkoholfri 0,33 l", "fjellbekk-alkoholfri", ["Bryggeriet"]),
+        ]),
+      };
+      clock = T0 + 120_000;
+      const w = await post({ agentIds: ["op-woo"], campaign: "host-2026-bryggeri" });
+      assertEq([w.status, w.body.to_fetch], [202, 1], "N1: prepare for the WooCommerce shop started");
+      await op.__awaitOutreachPrepareForTesting(w.body.prepare_id);
+      const c = db.prepare(
+        "SELECT name, tier, status, reject_reason, diff_kind, rules_json FROM product_import_candidates WHERE agent_id = 'op-woo' ORDER BY position").all();
+      assertEq(c, [
+        { name: "Fjellbekk 0,33 l", tier: "woocommerce", status: "rejected", reject_reason: "alcohol", diff_kind: null, rules_json: '["flag_alcohol","flag_alcohol_category"]' },
+        { name: "Fjellbekk alkoholfri 0,33 l", tier: "woocommerce", status: "eligible", reject_reason: null, diff_kind: "new", rules_json: "[]" },
+      ], "N1: «Fjellbekk 0,33 l» in «Bryggeriet» is rejected as alcohol by its stored rule; marked alkoholfri it is a new product");
+      assertEq(oi.publishBlockReason("Fjellbekk 0,33 l", 49, ["meat"]), null, "N1: the name alone would pass (the candidate's rules are what stops it)");
+    }
+
+    // ─── Subscriptions / gift cards out; the full list (AK1, AK3–AK5) ───────
+    {
+      delete process.env.PRODUCT_IMPORT_OUTREACH_LLM_ACCURACY;
+      const sg = require("./subscription-giftcard.test") as typeof import("./subscription-giftcard.test");
+      addAgent("op-kaffi", { products: [
+        { name: "Espresso Sognefjord", category: "drinks", seasonal: false, price: "kr 129", priceUnit: "kr", source: "owner_manual" },
+        { name: "Filterkaffi Fjord", category: "drinks", seasonal: false, price: "kr 119", priceUnit: "kr", source: "owner_manual" },
+      ] });
+      routes["https://op-kaffi.no/robots.txt"] = ROBOTS_OPEN;
+      routes["https://op-kaffi.no/products.json?limit=250"] = {
+        contentType: "application/json",
+        body: JSON.stringify({ products: [
+          ...sg.shopifyFixtureProducts(),
+          { title: "Espresso Sognefjord", handle: "espresso", product_type: "Kaffi", tags: ["Kaffi"], variants: [{ title: "Default Title", price: "139.00", available: true }] },
+          { title: "Filterkaffi Fjord", handle: "filter", product_type: "Kaffi", tags: [], variants: [{ title: "Default Title", price: "119.00", available: true }] },
+          { title: "Mørkbrent Fjellkaffi", handle: "morkbrent", product_type: "Kaffi", tags: [], variants: [{ title: "Default Title", price: "149.00", available: false }] },
+          { title: "Kaffikopp bestill på kaffi@op-kaffi.example.no", handle: "kopp", product_type: "", tags: [], variants: [{ title: "Default Title", price: "89.00", available: true }] },
+        ] }),
+      };
+      const listOf = (campaign: string, query?: Record<string, string>, key: string | null = KEY) =>
+        invoke(H.candidates, { params: { campaign }, query, key });
+
+      process.env.PRODUCT_IMPORT_STOCK_READ_ENABLED = "1";
+      clock = T0 + 120_000;
+      const started = await post({ agentIds: ["op-kaffi", "op-shop"], campaign: "pulje-3" });
+      assertEq(started.status, 202, "pulje-3: prepare started");
+      await op.__awaitOutreachPrepareForTesting(started.body.prepare_id);
+
+      // AK1 through the real prepare.
+      const rows = db.prepare(
+        "SELECT name, status, reject_reason FROM product_import_candidates WHERE agent_id = 'op-kaffi' ORDER BY position").all() as any[];
+      const subNames = sg.SOGNEFJORD_SUBSCRIPTIONS.map((x) => x.title);
+      assertEq(rows.filter((r) => r.reject_reason === "excluded_subscription").map((r) => r.name).sort(), [...subNames].sort(),
+        "AK1: the eight subscriptions are rejected as excluded_subscription");
+      assertEq(rows.filter((r) => r.reject_reason === "excluded_gift_card").map((r) => r.name), ["Gavekort"], "AK1: the gift card is rejected as excluded_gift_card");
+      assertTrue(rows.filter((r) => [...subNames, "Gavekort"].includes(r.name)).every((r) => r.status === "rejected"), "AK1: none of the nine is a proposal");
+      assertTrue(["Julekoffert", "Gavekoffert"].every((n) => rows.some((r) => r.name === n && r.status === "eligible")),
+        "AK2: the gift packs are proposals");
+      // «Saison 6 stk. i gaveeske» is a gift pack, not a gift card: the gift-card rule leaves it alone. It is beer, so the
+      // alcohol rule stops it (dev-request 2026-11-29-rfb-alkoholregel-kjenner-ikke-igjen-olnavn, AK1).
+      assertEq(rows.filter((r) => r.name === "Saison 6 stk. i gaveeske").map((r) => [r.status, r.reject_reason]), [["rejected", "alcohol"]],
+        "AK2 + beer rule: the beer gift pack is not excluded as a gift card, it is rejected as alcohol");
+
+      // AK3: admin key.
+      assertEq([(await listOf("pulje-3", undefined, null)).status, (await listOf("pulje-3", undefined, "wrong")).status], [403, 403],
+        "AK3: the full list without / with a wrong X-Admin-Key → 403");
+      assertEq([(await listOf("Bad_Slug")).status, (await listOf("ingen-slik")).status, (await listOf("pulje-3", { agent_id: "op-none" })).status],
+        [400, 404, 404], "full list: bad slug 400, unknown campaign 404, recipient not in the campaign 404");
+
+      // AK5 on: the report counts sold-out proposals per recipient.
+      const before = totalChanges();
+      const rep = await report("pulje-3");
+      const full = await listOf("pulje-3");
+      const md = String((await report("pulje-3", { format: "md" })).body);
+      assertEq(totalChanges(), before, "full list / report: GET writes nothing");
+      const kaffi = rep.body.recipients.find((x: any) => x.agent_id === "op-kaffi");
+      const shop = rep.body.recipients.find((x: any) => x.agent_id === "op-shop");
+      assertEq([kaffi.counts.sold_out, shop.counts.sold_out, rep.body.totals.sold_out], [1, 0, 1], "AK5 on: sold-out proposals per recipient and in total");
+      assertEq(kaffi.counts.rejected_by_reason, { alcohol: 1, excluded_subscription: 8, excluded_gift_card: 1 }, "AK1: the report counts the nine by reason (and the beer gift pack as alcohol)");
+      assertTrue(md.includes("- Utsolgte forslag: 1") && md.includes("abonnement 8") && md.includes("gavekort 1"),
+        "AK5 on / point 7: md shows sold-out count and «abonnement» / «gavekort»");
+
+      // AK3: rows match the report's numbers, for every recipient.
+      assertEq(full.status, 200, "full list: 200 with the key");
+      for (const r of rep.body.recipients) {
+        const f = full.body.recipients.find((x: any) => x.agent_id === r.agent_id);
+        assertEq([f.candidates.length, f.excluded.length], [r.counts.new + r.counts.changed + r.counts.unchanged, r.counts.rejected],
+          `AK3: ${r.agent_id} rows = new + changed + unchanged, excluded = rejected`);
+        assertEq(f.counts, r.counts, `AK3: ${r.agent_id} counts identical to the report`);
+      }
+      const fk = full.body.recipients.find((x: any) => x.agent_id === "op-kaffi");
+      const byName = (n: string) => fk.candidates.find((c: any) => c.name === n);
+      assertEq(byName("Espresso Sognefjord"), {
+        change: "changed", name: "Espresso Sognefjord", price_nok: 139, price_text: byName("Espresso Sognefjord").price_text, price_is_from: false,
+        unit: null, stock_status: "in_stock", tier: "shopify", rules: [], source_url: "https://op-kaffi.no/products/espresso", old_price_nok: 129,
+      }, "point 5: a changed row has name, price, fra, unit, stock, tier, rules, URL, change and old price");
+      assertEq([byName("Filterkaffi Fjord").change, byName("Filterkaffi Fjord").old_price_nok], ["unchanged", null], "point 5: unchanged row, no old price");
+      assertEq([byName("Mørkbrent Fjellkaffi").change, byName("Mørkbrent Fjellkaffi").stock_status], ["new", "out_of_stock"], "point 5: new row with its stock status");
+      assertEq(fk.excluded.filter((e: any) => e.reason === "excluded_gift_card").map((e: any) => [e.name, e.reason_nb, e.tier]),
+        [["Gavekort", "gavekort", "shopify"]], "point 5: excluded rows with reason and Norwegian reason");
+      assertEq(fk.excluded.filter((e: any) => e.reason === "excluded_subscription").length, 8, "point 5: the eight subscriptions listed as excluded");
+      assertTrue(!fk.candidates.some((c: any) => [...subNames, "Gavekort"].includes(c.name)), "AK1: none of the nine among the proposals in the full list");
+      const one = await listOf("pulje-3", { agent_id: "op-kaffi" });
+      assertEq(one.body.recipients.map((x: any) => x.agent_id), ["op-kaffi"], "full list: ?agent_id= narrows to one recipient");
+
+      // AK4: no e-mail address, no token link.
+      const text = JSON.stringify(full.body);
+      assertTrue(!/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(text), "AK4: no e-mail address in the full list (not even one in a product name)");
+      assertTrue(!/token|[?&](t|sig|signature)=|\/eier\//i.test(text), "AK4: no token / signed landing link in the full list");
+      assertTrue(fk.candidates.some((c: any) => /^Kaffikopp bestill på \[e-post fjernet\]$/.test(c.name)), "AK4: an address in a product name is blanked");
+      assertEq([
+        op.scrubUrl("https://kaffi.no/p/1?token=abc&x=1#frag"),
+        op.scrubUrl("https://user:pw@kaffi.no/p/2?ref=meny"),
+        op.scrubUrl("https://kaffi.no/p/3?to=ola%40kaffi.no"),
+        op.scrubUrl("ikke en url"),
+      ], ["https://kaffi.no/p/1", "https://kaffi.no/p/2?ref=meny", "https://kaffi.no/p/3", null],
+      "AK4: scrubUrl drops token-like queries, credentials, fragments and e-mail in the query");
+
+      // AK5 off: nothing about stock; the report is as before.
+      delete process.env.PRODUCT_IMPORT_STOCK_READ_ENABLED;
+      const repOff = await report("pulje-3");
+      const fullOff = await listOf("pulje-3");
+      const mdOff = String((await report("pulje-3", { format: "md" })).body);
+      const kOff = repOff.body.recipients.find((x: any) => x.agent_id === "op-kaffi");
+      assertEq(Object.keys(kOff.counts), ["new", "changed", "unchanged", "rejected", "rejected_by_reason"], "AK5 off: report counts have exactly the old keys");
+      assertEq(Object.keys(repOff.body.totals), ["recipients", "with_new_or_changed", "new", "changed", "rejected", "running", "by_outcome"],
+        "AK5 off: report totals have exactly the old keys");
+      assertTrue(!/stock|sold_out/i.test(JSON.stringify(repOff.body)) && !/stock|sold_out/i.test(JSON.stringify(fullOff.body)),
+        "AK5 off: nothing about stock in the report or the full list");
+      assertTrue(!/utsolgt/i.test(mdOff), "AK5 off: md says nothing about sold out");
+      assertEq(emailCalls, 0, "pulje-3: no e-mail send method called");
     }
   } catch (err: any) {
     failed++;

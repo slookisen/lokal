@@ -2004,7 +2004,7 @@ export async function runCsChangeRequests(deps: ExecDeps & { trigger?: "cron" | 
     env.claim({
       type: "custom",
       value: r.status === "verified" ? 1 : 0,
-      meta: { kind: "cs_change_request", id: r.id, vertical: r.vertical, target: r.target_id, request_kind: r.kind, from: p.from, to: r.status, reason: r.status_reason, steps: steps.slice(-8) },
+      meta: { kind: "cs_change_request", id: r.id, vertical: r.vertical, target: r.target_id, request_kind: r.kind, from: p.from, to: r.status, reason: r.status_reason, steps: steps.slice(-8), metric: true },
     });
     if (r.status === "failed" || r.status === "verify_failed") env.error(`${r.id} ${r.status}: ${r.status_reason ?? ""}`);
   }

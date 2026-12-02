@@ -24730,6 +24730,79 @@ const _platformVerifierPromise = runSerial(async () => {
     db.close();
   }
 
+  // ── meta.metric claims (dev-request 2026-11-29-verifier-krav-uten-probe-merkes-metrikk) ──
+  // Only-metric run → skipped, reason no_probeable_claims, nothing fetched.
+  {
+    const db = freshDb();
+    seedRun(db, "pv-metric-only", [
+      { type: "db_state_change", value: 71, meta: { kind: "agents_review_required", metric: true } },
+      { type: "http_endpoint", value: "https://probe.example/metric-a", meta: { kind: "brreg_inactive_flagged", metric: true } },
+    ]);
+    const { fn, calls } = mockFetch({ "https://probe.example/metric-a": 200 });
+    const res = await runPlatformVerifier({ db, dryRun: false, fetchImpl: fn, now: fixedNow });
+    assertEq(res.runs[0].state, "skipped", "pv-metric: only-metric run → skipped (never verified)");
+    assertEq(res.runs[0].reason, "no_probeable_claims", "pv-metric: only-metric run reason no_probeable_claims");
+    assertEq(calls.length, 0, "pv-metric: metric claims are never fetched");
+    assertEq(JSON.stringify([res.matched, res.skipped, res.failed, res.verdicts.length]), "[0,0,0,0]", "pv-metric: metric claims are not tallied");
+    const row = db.prepare("SELECT verifier_state, verifier_findings FROM runs WHERE run_id = ?").get("pv-metric-only") as any;
+    assertEq(row.verifier_state, "skipped", "pv-metric: only-metric run persisted as skipped");
+    const findings = JSON.parse(row.verifier_findings);
+    assertEq(findings.length, 2, "pv-metric: one finding line per metric claim");
+    assertTrue(findings.every((f: any) => f.probe_kind === "metric" && f.reason.startsWith("metric:") && f.reason.includes("no_probeable_claims")),
+      "pv-metric: persisted findings are metric lines carrying no_probeable_claims");
+    db.close();
+  }
+  // Mixed: one trivially matched claim + one metric claim → verified.
+  {
+    const db = freshDb();
+    seedRun(db, "pv-metric-mixed-ok", [
+      { type: "db_state_change", value: 0, meta: { kind: "alerts_drafted" } },
+      { type: "http_endpoint", value: "https://probe.example/metric-b", meta: { kind: "agents_pending_verify", metric: true } },
+    ]);
+    const { fn, calls } = mockFetch({ "https://probe.example/metric-b": 500 });
+    const res = await runPlatformVerifier({ db, dryRun: false, fetchImpl: fn, now: fixedNow });
+    assertEq(res.runs[0].state, "verified", "pv-metric: matched claim + metric claim → verified");
+    assertEq(res.runs[0].reason, undefined, "pv-metric: mixed run has no no_probeable_claims reason");
+    assertEq(calls.includes("https://probe.example/metric-b"), false, "pv-metric: metric http_endpoint never fetched");
+    assertEq(JSON.stringify([res.matched, res.skipped, res.failed]), "[1,0,0]", "pv-metric: mixed run tallies only the non-metric claim");
+    db.close();
+  }
+  // Mixed: one failing http_endpoint + one metric claim → failed.
+  {
+    const db = freshDb();
+    seedRun(db, "pv-metric-mixed-fail", [
+      { type: "http_endpoint", value: "https://probe.example/down" },
+      { type: "db_state_change", value: 3, meta: { kind: "agents_domain_incoherent", metric: true } },
+    ]);
+    const { fn } = mockFetch({ "https://probe.example/down": 503 });
+    const res = await runPlatformVerifier({ db, dryRun: true, fetchImpl: fn, now: fixedNow });
+    assertEq(res.runs[0].state, "failed", "pv-metric: failing http_endpoint + metric claim → failed");
+    db.close();
+  }
+  // String "true" is not a metric marker → probed as a normal claim.
+  {
+    const db = freshDb();
+    seedRun(db, "pv-metric-string", [
+      { type: "http_endpoint", value: "https://probe.example/str", meta: { metric: "true" } },
+    ]);
+    const { fn, calls } = mockFetch({ "https://probe.example/str": 404 });
+    const res = await runPlatformVerifier({ db, dryRun: true, fetchImpl: fn, now: fixedNow });
+    assertTrue(calls.includes("https://probe.example/str"), "pv-metric: meta.metric string 'true' is probed");
+    assertEq(res.runs[0].state, "failed", "pv-metric: meta.metric string 'true' counts as a normal claim");
+    assertEq(res.runs[0].reason, undefined, "pv-metric: meta.metric string 'true' run has no no_probeable_claims reason");
+    db.close();
+  }
+  // rollUpRunState ignores metric: findings.
+  assertEq(
+    rollUpRunState([{ claim_idx: 0, probe_kind: "metric", matched: false, skipped: true, reason: "metric: x not probed (meta.metric=true)", probed_at: "" }]),
+    "skipped", "pv-metric: rollUp only metric findings → skipped");
+  assertEq(
+    rollUpRunState([
+      { claim_idx: 0, probe_kind: "x", matched: true, reason: "", probed_at: "" },
+      { claim_idx: 1, probe_kind: "metric", matched: false, skipped: true, reason: "metric: x not probed (meta.metric=true)", probed_at: "" },
+    ]),
+    "verified", "pv-metric: rollUp matched + metric → verified");
+
   // ── buildParityLine: shape the comparator consumes ──
   {
     const db = freshDb();
@@ -25624,7 +25697,8 @@ const _orchPr20260614Promise: Promise<void> = new Promise<void>(r => { _orchPr20
       sent_at TEXT,
       received_at TEXT DEFAULT (datetime('now')),
       raw_metadata TEXT DEFAULT '{}',
-      delivery_status TEXT NOT NULL DEFAULT 'sent'
+      delivery_status TEXT NOT NULL DEFAULT 'sent',
+      provider_message_id TEXT  /* dev-request 2026-11-29-resend-hendelsespuls point 10 (mirrors init.ts) */
     );
 
     CREATE TABLE email_bounces (
@@ -25637,6 +25711,18 @@ const _orchPr20260614Promise: Promise<void> = new Promise<void>(r => { _orchPr20
       agent_id_at_send TEXT,
       batch_id TEXT,
       investigated INTEGER DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    -- dev-request 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad point 8:
+    -- the candidates route reads the expired-address holds (mirrors init.ts).
+    CREATE TABLE email_expired_holds (
+      email TEXT PRIMARY KEY,
+      first_expired_at TEXT NOT NULL,
+      last_expired_at TEXT NOT NULL,
+      expired_count INTEGER NOT NULL DEFAULT 1,
+      last_svix_id TEXT,
+      last_detail TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
@@ -37590,6 +37676,20 @@ const _recentlyEnrichedSpotcheckPromise: Promise<void> = new Promise<void>(r => 
     failures.push("recently-enriched-include-stored: unexpected error: " + String(err?.message || err));
   }
 
+  console.log("\n── orch-pr-20261130-stikkprove-fersk-lager: recently-enriched fresh/stock marking + default 20 (rfb) ──");
+  try {
+    const { runRecentlyEnrichedFreshnessTests } = require("../src/routes/recently-enriched-freshness.test") as
+      typeof import("../src/routes/recently-enriched-freshness.test");
+    const ref = await runRecentlyEnrichedFreshnessTests({ log: false });
+    passed += ref.passed;
+    failed += ref.failed;
+    for (const f of ref.failures) failures.push("recently-enriched-freshness: " + f);
+    console.log(`  recently-enriched-freshness: ${ref.passed} passed, ${ref.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("recently-enriched-freshness: unexpected error: " + String(err?.message || err));
+  }
+
   // dev-request 2026-07-12-experiences-enrichment-supply-and-aggregator-hygiene:
   // GET .../providers/by-hjemmeside (find providers stuck on an aggregator/DMO
   // homepage) + PATCH .../providers/:id/hjemmeside (the correction write path
@@ -45636,6 +45736,23 @@ runSerial(async () => {
 });
 
 runSerial(async () => {
+  console.log("\n── dev-request 2026-11-29-resend-hendelsespuls: point 10 (riktig ID — SES Message-ID, AK9) ──");
+  try {
+    const { runResendProviderMessageIdTests } = require("../src/services/resend-provider-message-id.test") as
+      typeof import("../src/services/resend-provider-message-id.test");
+    const pm = await runResendProviderMessageIdTests({ log: false });
+    passed += pm.passed;
+    failed += pm.failed;
+    for (const f of pm.failures) failures.push("resend-provider-message-id: " + f);
+    console.log(`  resend-provider-message-id: ${pm.passed} passed, ${pm.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("resend-provider-message-id: unexpected error: " + String(err?.message || err));
+    console.log(`  ✗ resend-provider-message-id: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
+runSerial(async () => {
   console.log("\n── dev-request 2026-11-26-innsyn-i-levering: point 4 (levert per utsending, AK5) ──");
   try {
     const { runOutreachDeliveryStatusTests } = require("../src/services/outreach-delivery-status.test") as
@@ -45683,6 +45800,57 @@ runSerial(async () => {
     failed++;
     failures.push("dmarc-digest: unexpected error: " + String(err?.message || err));
     console.log(`  ✗ dmarc-digest: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-29-resend-hendelsespuls: points 1-4, 7 (Resend-puls i oppsummeringen + admin-summary, AK1-AK3) ──");
+  try {
+    const { runResendWebhookPulseTests } = require("../src/services/resend-webhook-pulse.test") as
+      typeof import("../src/services/resend-webhook-pulse.test");
+    const rp = await runResendWebhookPulseTests({ log: false });
+    passed += rp.passed;
+    failed += rp.failed;
+    for (const f of rp.failures) failures.push("resend-webhook-pulse: " + f);
+    console.log(`  resend-webhook-pulse: ${rp.passed} passed, ${rp.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("resend-webhook-pulse: unexpected error: " + String(err?.message || err));
+    console.log(`  ✗ resend-webhook-pulse: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-29-resend-hendelsespuls: point 8 («Message expired» holder adressen ute av neste runde, AK7) ──");
+  try {
+    const { runExpiredAddressHoldTests } = require("../src/services/expired-address-hold.test") as
+      typeof import("../src/services/expired-address-hold.test");
+    const xh = await runExpiredAddressHoldTests({ log: false });
+    passed += xh.passed;
+    failed += xh.failed;
+    for (const f of xh.failures) failures.push("expired-address-hold: " + f);
+    console.log(`  expired-address-hold: ${xh.passed} passed, ${xh.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("expired-address-hold: unexpected error: " + String(err?.message || err));
+    console.log(`  ✗ expired-address-hold: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-29-resend-hendelsespuls: point 9 (DNS-sjekk før sending, AK8) ──");
+  try {
+    const { runOutreachDnsHoldTests } = require("../src/services/outreach-dns-hold.test") as
+      typeof import("../src/services/outreach-dns-hold.test");
+    const dh = await runOutreachDnsHoldTests({ log: false });
+    passed += dh.passed;
+    failed += dh.failed;
+    for (const f of dh.failures) failures.push("outreach-dns-hold: " + f);
+    console.log(`  outreach-dns-hold: ${dh.passed} passed, ${dh.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("outreach-dns-hold: unexpected error: " + String(err?.message || err));
+    console.log(`  ✗ outreach-dns-hold: unexpected error: ${String(err?.message || err)}`);
   }
 });
 
@@ -48695,6 +48863,24 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-11-29-rfb-smaafeil-fra-testen-av-eiersidene, punkt 6 (AK6):
+// one font in the «Ny henteordre» HTML mail; text part byte-for-byte unchanged.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-29-rfb-smaafeil (punkt 6): «Ny henteordre» one font ──");
+  try {
+    const { runOrderNotifyFontTests } = require("../src/services/order-notify-font.test") as
+      typeof import("../src/services/order-notify-font.test");
+    const nf = await runOrderNotifyFontTests({ log: false });
+    passed += nf.passed;
+    failed += nf.failed;
+    for (const f of nf.failures) failures.push("order-notify-font: " + f);
+    console.log(`  order-notify-font: ${nf.passed} passed, ${nf.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("order-notify-font: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-10-21-rfb-bestillinger-klar-for-forste-ekte-handel, skive 3 (AC9):
 // «Bestill for henting» on /produsent/:slug + /handleliste?produsent=<id> preselect.
 runSerial(async () => {
@@ -50519,6 +50705,25 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-11-29-verifier-krav-uten-probe-merkes-metrikk, slice 2:
+// lokal-agent-verifier claims without a platform-verifier §4 probe carry meta.metric.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-29 slice 2: metric-marked verifier claims ──");
+  try {
+    const { runLokalAgentVerifierMetricClaimsTests } =
+      require("../src/agents/lokal-agent-verifier-metric-claims.test") as
+        typeof import("../src/agents/lokal-agent-verifier-metric-claims.test");
+    const r = runLokalAgentVerifierMetricClaimsTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("lokal-agent-verifier-metric-claims: " + f);
+    console.log(`  lokal-agent-verifier-metric-claims: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("lokal-agent-verifier-metric-claims: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-09-16-handleliste-med-produsentvalg-og-bestillingsflyt,
 // Slice 0: daily automatic catalog sync (runProductCatalogSync, extracted
 // from POST /admin/products/backfill) — proves the availability-preservation
@@ -50862,6 +51067,67 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("admin-field-spot-check-about-judge: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// A2A dev-request 2026-11-30-stikkproeve-leser-kildesiden-og-pause-paa-
+// ferske-skrivinger, del A: the field spot-check reads the field's recorded
+// source page (same site only), searches further same-site pages before an
+// about/phone mismatch stands, and reports mismatch_kind. Own in-memory DB +
+// globalThis.fetch stub + the route's judge seam — tail position.
+runSerial(async () => {
+  console.log("\n── field spot-check: source page + same-site search ──");
+  try {
+    const { runAdminFieldSpotCheckSourcePageTests } = require("../src/routes/admin-field-spot-check-source-page.test") as
+      typeof import("../src/routes/admin-field-spot-check-source-page.test");
+    const sp = await runAdminFieldSpotCheckSourcePageTests({ log: false });
+    passed += sp.passed;
+    failed += sp.failed;
+    for (const f of sp.failures) failures.push("admin-field-spot-check-source-page: " + f);
+    console.log(`  admin-field-spot-check-source-page: ${sp.passed} passed, ${sp.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("admin-field-spot-check-source-page: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// A2A dev-request 2026-11-30-rfb-gammelt-lager-om-oss-og-telefon-repareres,
+// points 1 and 3 (AK1): the read-only stock count of old about texts / phone
+// numbers and its admin GET. Own in-memory DB + globalThis.fetch stub — tail
+// position.
+runSerial(async () => {
+  console.log("\n── RFB stock field count (read-only) ──");
+  try {
+    const { runRfbStockFieldCheckTests } = require("../src/services/rfb-stock-field-check.test") as
+      typeof import("../src/services/rfb-stock-field-check.test");
+    const sc = await runRfbStockFieldCheckTests({ log: false });
+    passed += sc.passed;
+    failed += sc.failed;
+    for (const f of sc.failures) failures.push("rfb-stock-field-check: " + f);
+    console.log(`  rfb-stock-field-check: ${sc.passed} passed, ${sc.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-stock-field-check: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// A2A dev-request 2026-11-30-rfb-gammelt-lager-om-oss-og-telefon-repareres,
+// spec point 4 (AK2): the nightly content step repairs a stored about the
+// stock count judged a mismatch. Own in-memory DB per block + globalThis.fetch
+// stub + about-judge stub — runSerial.
+runSerial(async () => {
+  console.log("\n── RFB stock about repair (nightly content step) ──");
+  try {
+    const { runRfbStockAboutRepairTests } = require("../src/services/rfb-stock-about-repair.test") as
+      typeof import("../src/services/rfb-stock-about-repair.test");
+    const ar = await runRfbStockAboutRepairTests({ log: false });
+    passed += ar.passed;
+    failed += ar.failed;
+    for (const f of ar.failures) failures.push("rfb-stock-about-repair: " + f);
+    console.log(`  rfb-stock-about-repair: ${ar.passed} passed, ${ar.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-stock-about-repair: unexpected error: " + String(err?.message || err));
   }
 });
 
@@ -51519,6 +51785,26 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("rfb-marketing-daily: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-29-rfb-tynn-profil-egen-tekst-i-stedet-for-hold: texts K
+// and L for thin profiles behind RFB_THIN_PROFILE_TEXT_ENABLED (default OFF).
+// Pins the DB singleton on fresh in-memory DBs (restored in finally) —
+// runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-29-rfb-tynn-profil-egen-tekst-i-stedet-for-hold: texts K/L ──");
+  try {
+    const { runRfbThinProfileTextTests } = require("../src/services/rfb-thin-profile-text.test") as
+      typeof import("../src/services/rfb-thin-profile-text.test");
+    const rtp = await runRfbThinProfileTextTests({ log: false });
+    passed += rtp.passed;
+    failed += rtp.failed;
+    for (const f of rtp.failures) failures.push("rfb-thin-profile-text: " + f);
+    console.log(`  rfb-thin-profile-text: ${rtp.passed} passed, ${rtp.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-thin-profile-text: unexpected error: " + String(err?.message || err));
   }
 });
 
@@ -54858,6 +55144,42 @@ runSerial(async () => {
   }
 });
 
+// Varer klare ved første innlogging, slice 2: kortet «Varene dine er hentet», e-postlinjen og token-løs forslagsside.
+// Swaps the getDb() singleton and env (restored in finally) — runSerial.
+runSerial(async () => {
+  console.log("\n── varer klare ved første innlogging: kortet og e-postlinjen ──");
+  try {
+    const { runOwnerProductImportReadyCardTests } = require("../src/routes/owner-product-import-ready-card.test") as
+      typeof import("../src/routes/owner-product-import-ready-card.test");
+    const r = await runOwnerProductImportReadyCardTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("owner-product-import-ready-card: " + f);
+    console.log(`  owner-product-import-ready-card: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-product-import-ready-card: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// Varer klare ved første innlogging, punkt 9 (AK9): nye eiere rett til eiersiden etter bekreftet kode.
+// Swaps the getDb() singleton and env (restored in finally) — runSerial.
+runSerial(async () => {
+  console.log("\n── nye eiere rett til eiersiden etter bekreftet kode ──");
+  try {
+    const { runOwnerClaimDirectPortalTests } = require("../src/routes/owner-claim-direct-portal.test") as
+      typeof import("../src/routes/owner-claim-direct-portal.test");
+    const r = await runOwnerClaimDirectPortalTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("owner-claim-direct-portal: " + f);
+    console.log(`  owner-claim-direct-portal: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-claim-direct-portal: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // Swaps the getDb() singleton and env (restored in finally) — runSerial, tail position.
 runSerial(async () => {
   console.log("\n── produktimport skive 3b-1: forhåndsuttrekk før utsendelse ──");
@@ -54872,6 +55194,25 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("outreach-prepare: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// Vareforslag uten abonnement og gavekort (dev-request 2026-11-29-rfb-vareforslag-uten-
+// abonnement-og-gavekort-og-hel-liste-i-rapporten, AK1/AK2): Shopify product_type/tags,
+// WooCommerce subscription types, gift cards vs gift packs. PURE.
+runSerial(async () => {
+  console.log("\n── produktimport: abonnement og gavekort tas ut ──");
+  try {
+    const { runSubscriptionGiftCardTests } = require("../src/services/product-import/subscription-giftcard.test") as
+      typeof import("../src/services/product-import/subscription-giftcard.test");
+    const r = runSubscriptionGiftCardTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("subscription-giftcard: " + f);
+    console.log(`  subscription-giftcard: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("subscription-giftcard: unexpected error: " + String(err?.message || err));
   }
 });
 
@@ -54959,6 +55300,27 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("content-correction-address: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-30-rfb-gammelt-lager-om-oss-og-telefon-repareres (point 6,
+// AK4): content-correction removes a phone; the automatic phone writers do not
+// fill the same number back in. Global DB handle, ADMIN_KEY,
+// GOOGLE_PLACES_API_KEY, global fetch, the phone-guard fetch stub and the
+// Places address switch are swapped and restored in finally — runSerial.
+runSerial(async () => {
+  console.log("\n── content-correction: telefon ──");
+  try {
+    const { runContentCorrectionPhoneTests } = require("../src/routes/admin-agents-content-correction-phone.test") as
+      typeof import("../src/routes/admin-agents-content-correction-phone.test");
+    const r = await runContentCorrectionPhoneTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("content-correction-phone: " + f);
+    console.log(`  content-correction-phone: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("content-correction-phone: unexpected error: " + String(err?.message || err));
   }
 });
 
@@ -55836,6 +56198,27 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-11-29-rfb-adresseregel-vid-adressen-stopper-ikke-profilen:
+// the wide address rule in runVerifierBatch behind RFB_ADDRESS_WIDE_RULE_ENABLED
+// (AK1 same kommune passes / flag off unchanged, AK2 two kommuner -> judge,
+// AK3 kommune by number). Toggles env vars and swaps the DB (restored in
+// finally), so runSerial.
+runSerial(async () => {
+  console.log("\n── Adresseregel vid (runVerifierBatch, flagg av som standard) ──");
+  try {
+    const { runLokalAgentVerifierAddressWideRuleTests } = require("../src/agents/lokal-agent-verifier-address-wide-rule.test") as
+      typeof import("../src/agents/lokal-agent-verifier-address-wide-rule.test");
+    const r = await runLokalAgentVerifierAddressWideRuleTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("lokal-agent-verifier-address-wide-rule: " + f);
+    console.log(`  lokal-agent-verifier-address-wide-rule: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("lokal-agent-verifier-address-wide-rule: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-11-15-rfb-butikkregel-fisk-og-kjott, slice E2: READ-ONLY
 // classification dry-run suggests retail_focus (fisk/kjott/frukt_gront/annet),
 // reason, chain names, scope=all and counts. Own in-memory DB; swaps
@@ -56103,6 +56486,47 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("testmiljo-ci: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-29-discovery-oftere-og-kravgjennomgang (2a): the server-side
+// pre-screen of stored discovery candidates (klar / dublett / uten_nettside),
+// GET /admin/discovery/ready-candidates and nightly step 2d. Pinned in-memory DB
+// per scenario — runSerial.
+runSerial(async () => {
+  console.log("\n── 2026-11-29 discovery: forhåndssjekk av kandidater + ready-candidates ──");
+  try {
+    const { runDiscoveryCandidateScreenTests } = require("../src/services/discovery-candidate-screen.test") as
+      typeof import("../src/services/discovery-candidate-screen.test");
+    const r = await runDiscoveryCandidateScreenTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("discovery-candidate-screen: " + f);
+    console.log(`  discovery-candidate-screen: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("discovery-candidate-screen: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-29-discovery-oftere-og-kravgjennomgang (2b, K9): the nightly
+// Brreg harvest + website search for Brreg hits without hjemmeside, screened as
+// source "brreg" and served by GET /admin/discovery/ready-candidates. Stub
+// Brreg fetch / stub finder / route search seam — no external HTTP. Pinned
+// in-memory DB per scenario, swaps globalThis.fetch — runSerial.
+runSerial(async () => {
+  console.log("\n── 2026-11-29 discovery 2b: Brreg-høsting + nettsidesøk på serveren ──");
+  try {
+    const { runBrregDiscoveryCandidatesTests } = require("../src/services/brreg-discovery-candidates.test") as
+      typeof import("../src/services/brreg-discovery-candidates.test");
+    const r = await runBrregDiscoveryCandidatesTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("brreg-discovery-candidates: " + f);
+    console.log(`  brreg-discovery-candidates: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("brreg-discovery-candidates: unexpected error: " + String(err?.message || err));
   }
 });
 

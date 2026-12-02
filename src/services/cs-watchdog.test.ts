@@ -136,6 +136,8 @@ export function runCsWatchdogTests(opts: { log?: boolean } = {}): Promise<TestSu
       const run = db.prepare("SELECT status, claims FROM runs WHERE run_id = ?").get(w1.run_id) as any;
       eq(run?.status, "completed", "cw19: a run-ledger row is recorded (completed)");
       ok(String(run?.claims).includes("cs_needs_reply"), "cw20: …with the needs-reply counts as a claim");
+      // dev-request 2026-11-29-verifier-krav-uten-probe-merkes-metrikk slice 2: the three watchdog kinds are probed (§4.7) → never metric.
+      eq(JSON.parse(run?.claims ?? "[]").map((c: any) => [c.meta?.kind, c.meta?.metric ?? null]), [["cs_needs_reply", null], ["cs_forward_retry", null], ["cs_alert", null]], "cw20b: watchdog claims are not metric-marked");
       const w2 = await cw.runCsWatchdog({ send: alertSend, now: new Date(now.getTime() + 60_000), adminEmail: "admin@example.no", trigger: "manual" });
       eq([alerts.length, w2.alerted_items], [1, 0], "cw21: a second run does not re-alert the same items");
       crm.crmService.ingestThread(
@@ -160,6 +162,9 @@ export function runCsWatchdogTests(opts: { log?: boolean } = {}): Promise<TestSu
       const digests: any[] = [];
       const dg = await cw.runCsDailyDigest({ send: async (o: any) => { digests.push(o); return { success: true }; }, now, adminEmail: "admin@example.no", trigger: "manual" });
       eq([dg.sent, digests.length, digests[0]?.to], [true, 1, "admin@example.no"], "cw32: the digest is sent to the admin");
+      // dev-request 2026-11-29-verifier-krav-uten-probe-merkes-metrikk slice 2: cs_daily_digest is outside the CRM, no §4.2 probe → metric.
+      const dgClaims = JSON.parse((db.prepare("SELECT claims FROM runs WHERE run_id = ?").get(dg.run_id) as any)?.claims ?? "[]");
+      eq(dgClaims.map((c: any) => [c.type, c.meta?.kind, c.meta?.metric]), [["emails_sent", "cs_daily_digest", true], ["custom", "cs_threads_needing_reply", true], ["custom", "cs_replied_within_24h", true], ["custom", "p0_open", true]], "cw32b: digest and reply-time claims carry meta.metric === true");
       const dg2 = await cw.runCsDailyDigest({ send: async () => ({ success: true }), now: new Date(now.getTime() + 86400_000), adminEmail: "", trigger: "manual" });
       eq([dg2.sent, dg2.reason], [false, "no_admin_email"], "cw33: no admin address → not sent, reason recorded");
       eq((db.prepare("SELECT status FROM runs WHERE run_id = ?").get(dg2.run_id) as any)?.status, "failed", "cw34: …and the digest run is FAILED in the ledger");

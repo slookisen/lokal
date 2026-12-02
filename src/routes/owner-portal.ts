@@ -69,6 +69,7 @@ import {
   getOwnerImportOverview, productImportEnabledFor, profileWebsite, siteDomain, productImportOfferDismissed, productImportStartedBefore, OWNER_FETCH_BUSY_MESSAGE, OWNER_FETCH_DAILY_LIMIT_MESSAGE,
   OWNER_FETCH_RUNNING_MESSAGE, OWNER_IMPORT_NO_WEBSITE_MESSAGE,
 } from "../services/product-import/owner-import";
+import { getReadyCard, readyCardDateText } from "../services/product-import/ready-card";
 import { autoSyncStatusView, importPageAutoSyncChoice, type AutoSyncStatusView } from "../services/product-import/auto-sync";
 import { ownerRowAnchor } from "../owner-features/anchors";
 import { OWNER_ITEMS_INVENTED_TEXT_NB, OWNER_ITEMS_TEXT_NB, readOwnerItems } from "../services/owner-items-view";
@@ -659,6 +660,70 @@ export function issueOwnerSessionForSelgerLogin(
   openOwnerSession(res, agentId, email);
   console.log(`[owner-portal] unified session opened for ${agentId} from /selger login`);
   return true;
+}
+
+// ── Punkt 9: code-confirmed owners straight to the owner page ──────────
+// dev-request 2026-11-29-rfb-varer-klare-ved-forste-innlogging, point 9 /
+// AK9. Flag OWNER_CLAIM_DIRECT_PORTAL_ENABLED ("1"/"true"; default OFF).
+// After POST /api/marketplace/agents/:id/claim/verify accepted the code, the
+// owner gets the /eier session at once and is sent to /eier/<id>/portal
+// instead of staying on /selger — only where the owner page (the dashboard
+// shell) is on for the owner. Off = nothing here runs.
+//
+// Same address as the login link: the code went to agent_claims.code_sent_to,
+// and grantClaimOwnership (knowledge-service.ts) has just made that address
+// the verified claimant_email. That is exactly the address the e-mail login
+// sends its link to (request-magic-link via verifiedClaimantEmailFor, and
+// /selger's createMagicLink). Both are checked again here at run time; any
+// mismatch → no session. The session is openOwnerSession, the one the
+// claim-approval login link opens (same lifetime, renewal, revocation).
+export const OWNER_CLAIM_DIRECT_PORTAL_FLAG = "OWNER_CLAIM_DIRECT_PORTAL_ENABLED";
+
+export function ownerClaimDirectPortalEnabled(): boolean {
+  return envFlagOn(OWNER_CLAIM_DIRECT_PORTAL_FLAG);
+}
+
+/**
+ * The owner page is on for this owner: the portal renders as the owner
+ * dashboard (renderOwnerPortalPage: «Mine valg» access + ownerDashboardActiveFor)
+ * and the profile has a verified owner. Never throws.
+ */
+export function ownerPortalPageOnFor(agentId: string): boolean {
+  try {
+    if (!agentId || !agentHasVerifiedOwner(agentId)) return false;
+    return ownerFeatureAccess("mine_valg", "rfb", agentId).allowed && ownerDashboardActiveFor("rfb", agentId, true);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Called by POST /agents/:id/claim/verify after the code was accepted.
+ * Returns the owner page path when the /eier session was opened (or the
+ * request already carries a live session for this agent); null = behave as
+ * today (flag off, owner page off, the claim is not this agent's verified
+ * claim, or the code's address is not the login link's address).
+ */
+export function issueOwnerSessionForClaimVerify(
+  req: Request,
+  res: Response,
+  agentId: string,
+  claimId: string,
+): string | null {
+  if (!ownerClaimDirectPortalEnabled() || !agentId || !claimId) return null;
+  if (!ownerPortalPageOnFor(agentId)) return null;
+  const claim = getDb()
+    .prepare("SELECT agent_id, status, claimant_email, code_sent_to FROM agent_claims WHERE id = ?")
+    .get(claimId) as { agent_id: string; status: string; claimant_email: string | null; code_sent_to: string | null } | undefined;
+  if (!claim || claim.agent_id !== agentId || claim.status !== "verified") return null;
+  const codeAddress = normalizeEmail(claim.code_sent_to);
+  if (!codeAddress || normalizeEmail(claim.claimant_email) !== codeAddress) return null;
+  // The e-mail login for this agent would send its link to exactly this address.
+  if (verifiedClaimantEmailFor(agentId, codeAddress) !== codeAddress) return null;
+  const existing = verifyOwnerSession(req);
+  if (!(existing.valid && existing.agentId === agentId)) openOwnerSession(res, agentId, codeAddress);
+  console.log(`[owner-portal] owner session opened for ${agentId} after the claim code was confirmed`);
+  return `/eier/${encodeURIComponent(agentId)}/portal`;
 }
 
 // ── E-mailed /eier login links (K5, dev-request
@@ -2293,6 +2358,15 @@ function renderOwnerPortalPage(req: Request, res: Response, addForm: OwnerItemsA
       productImportOfferCard = "";
     }
 
+    // Varer klare ved første innlogging (slice 2): «Varene dine er hentet». Flag PRODUCT_PREFETCH_OWNER_ENABLED off = "".
+    let productImportReadyCard = "";
+    try {
+      productImportReadyCard = productImportReadyCardHtml(agentId, session, agent.is_verified);
+    } catch (e) {
+      console.error("[owner-portal] product import ready card failed:", e instanceof Error ? e.message : "error");
+      productImportReadyCard = "";
+    }
+
     const ownerFeaturesCardHtml = hasOwnerFeatures ? ownerFeaturesEntryCardHtml(agentId) : "";
 
     // beta-for-alle S3: the beta card on the regular owner page — only with
@@ -2450,7 +2524,7 @@ function renderOwnerPortalPage(req: Request, res: Response, addForm: OwnerItemsA
         <p>Rediger profilinformasjonen din. Endringer logges og er synlige for support.</p>
         ${alert}
       </div>`;
-    const body = `${productImportOfferCard}${topCardHtml}${overviewHtml}
+    const body = `${productImportReadyCard}${productImportOfferCard}${topCardHtml}${overviewHtml}
 
       <div class="ep-card"${dashboard ? ` id="${OWNER_SHELL_PROFILE_ANCHOR}"` : ""}>
         <h2>Profilinformasjon</h2>${dashboard ? `
@@ -3799,6 +3873,39 @@ export function productImportOfferCardHtml(agentId: string, session: { valid: bo
           </form>
           <form method="post" action="/eier/${id}/produktimport/ikke-na" style="margin:0;">
             <button type="submit" class="ep-btn ep-btn-secondary">${PRODUCT_IMPORT_OFFER_DISMISS}</button>
+          </form>
+        </div>
+      </div>
+
+      `;
+}
+
+/** «Varene dine er hentet» card texts (owner-approved verbatim, daniel-responses/2026-11-29-live-tekst-kort-med-tillegg-og-epostlinje-godkjent.md). */
+export const PRODUCT_IMPORT_READY_TITLE = "Varene dine er hentet";
+export const PRODUCT_IMPORT_READY_BUTTON = "Se over varene";
+export const PRODUCT_IMPORT_READY_DISMISS = "Ikke nå";
+export const PRODUCT_IMPORT_READY_CHECK_PRICE_LINE = "Noen av varene er merket «Sjekk prisen».";
+export const productImportReadyTextHtml = (count: number, domain: string, dateText: string): string =>
+  `Vi har hentet ${count === 1 ? "1 vare" : `${count} varer`} fra ${escapeHtml(domain)} ${escapeHtml(dateText)}. Se over dem og bekreft de du selger. Ingenting vises for kunder før du har bekreftet. Mangler det noe, kan du legge det til selv.`;
+
+/**
+ * The «Varene dine er hentet» card at the top of the portal / dashboard: a verified owner (agents.is_verified = 1)
+ * with unprocessed suggestions, flag PRODUCT_PREFETCH_OWNER_ENABLED on, not dismissed. Pure read.
+ */
+export function productImportReadyCardHtml(agentId: string, session: { valid: boolean; agentId?: string }, agentIsVerified: number, nowMs: number = Date.now()): string {
+  if (agentIsVerified !== 1) return "";
+  if (!isVerifiedOwner(agentId, session)) return "";
+  const card = getReadyCard(agentId);
+  if (!card) return "";
+  const id = encodeURIComponent(agentId);
+  return `<div class="ep-card" data-product-import-ready="1" data-ready-count="${card.count}">
+        <h2>${PRODUCT_IMPORT_READY_TITLE}</h2>
+        <p>${productImportReadyTextHtml(card.count, card.domain, readyCardDateText(card.fetched_at, nowMs))}</p>${card.has_check_price ? `
+        <p data-ready-check-price="1">${PRODUCT_IMPORT_READY_CHECK_PRICE_LINE}</p>` : ""}
+        <div class="ep-form-actions">
+          <a class="ep-btn ep-btn-primary" href="${escapeHtml(card.href)}">${PRODUCT_IMPORT_READY_BUTTON}</a>
+          <form method="post" action="/eier/${id}/produktimport/kort-ikke-na" style="margin:0;">
+            <button type="submit" class="ep-btn ep-btn-secondary">${PRODUCT_IMPORT_READY_DISMISS}</button>
           </form>
         </div>
       </div>

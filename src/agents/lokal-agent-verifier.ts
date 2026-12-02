@@ -54,6 +54,14 @@ import { isPlatformOwnedEmailDomain, isSyntacticallyValidEmail } from "../routes
 // parts / icon-extension TLDs / basic structural parsing) — see the "Guard
 // #4" block in runVerifierBatch — rather than re-deriving that detection.
 import { classifyContactCandidateDefect } from "../services/contact-candidate-judge";
+// dev-request 2026-11-29-rfb-adresseregel-vid-adressen-stopper-ikke-profilen:
+// the wide address rule (flag RFB_ADDRESS_WIDE_RULE_ENABLED, default off).
+import {
+  evaluateWideAddressRule,
+  isWideAddressRuleEnabled,
+  wideRuleJudgeEvidence,
+  type WideAddressRuleDecision,
+} from "../services/address-wide-rule";
 import {
   judgeSecondLineProfile,
   sanitizedEvidenceItems,
@@ -1732,6 +1740,24 @@ export function isParaplyRoutedEmail(
  * DB without Phase 5.11's schema degrades to "no affiliation-based
  * domains" rather than failing the whole verifier run.
  */
+/**
+ * dev-request 2026-11-29-rfb-adresseregel-vid-adressen-stopper-ikke-profilen:
+ * true when the row's stored verdict says the wide address rule's judge call
+ * approved it (verification_review_reason.address_uncertain.judge.approved).
+ * Read only when the wide rule's judge had no verdict for a verified row.
+ */
+export function readStoredWideRuleJudgeApproved(db: any, agentId: string): boolean {
+  try {
+    const row = db
+      .prepare(`SELECT verification_review_reason FROM agent_knowledge WHERE agent_id = ?`)
+      .get(agentId) as { verification_review_reason: string | null } | undefined;
+    const parsed = row?.verification_review_reason ? JSON.parse(row.verification_review_reason) : null;
+    return parsed?.address_uncertain?.judge?.approved === true;
+  } catch {
+    return false;
+  }
+}
+
 export function getAffiliatedUmbrellaDomains(db: any, producerId: string): string[] {
   try {
     const rows = db
@@ -2531,8 +2557,13 @@ export interface FieldSpotCheckVerdict extends AboutSubstantiationVerdict {
 }
 
 /** Kind of page a match came from: the root page, an about/contact subpage
- *  (tier 1) or a terms/privacy subpage (tier 2). */
-export type FieldSpotCheckPageKind = "root" | "about_contact" | "terms_privacy";
+ *  (tier 1), a terms/privacy subpage (tier 2), the page recorded as the
+ *  field's source in field_provenance ("source", fetched only when it is on
+ *  the producer's own site — passed in as `input.extraPages`), or any other
+ *  same-site page ("other": admin-field-spot-check.ts's claims/phone search
+ *  over further linked pages, A2A dev-request
+ *  2026-11-30-stikkproeve-leser-kildesiden-og-pause-paa-ferske-skrivinger). */
+export type FieldSpotCheckPageKind = "root" | "about_contact" | "terms_privacy" | "source" | "other";
 
 export interface FieldSpotCheckResult {
   /** "match": substantiated on the root or a followed subpage.
@@ -2593,6 +2624,13 @@ export async function computeFieldSpotCheck(
     root_url: string;
     maxSubpages?: number;
     budgetMs?: number;
+    /** Pages to check right after the root, before the discovered
+     *  subpages (the field's recorded source page). The CALLER guarantees
+     *  they are on the producer's own site; a URL equal to the root or to a
+     *  discovered subpage is not fetched twice, and a page whose redirect
+     *  ends on another host is ignored. fetchPage's SSRF guard applies.
+     *  Absent/empty = the walk is exactly as before. */
+    extraPages?: ReadonlyArray<{ url: string; kind: FieldSpotCheckPageKind }>;
   },
   deps: {
     fetchImpl?: typeof fetch;
@@ -2665,12 +2703,46 @@ export async function computeFieldSpotCheck(
   const subpages = fieldSpotCheckSubpageCandidatesWithTier(rootResult.html, rootCheckedUrl, maxSubpages, {
     extended: true,
   });
+  // The walk: caller-supplied extra pages (the field's source page) first,
+  // then the discovered subpages; nothing fetched twice.
+  const pageKey = (u: string): string => {
+    try {
+      const x = new URL(withDefaultScheme(u));
+      x.hash = "";
+      return `${x.host.replace(/^www\./i, "").toLowerCase()}${x.pathname.replace(/\/+$/, "") || "/"}${x.search}`;
+    } catch {
+      return u;
+    }
+  };
+  const walked = new Set<string>([pageKey(input.root_url), pageKey(rootCheckedUrl)]);
+  const walk: { url: string; kind: FieldSpotCheckPageKind; extra: boolean }[] = [];
+  for (const p of input.extraPages ?? []) {
+    const k = pageKey(p.url);
+    if (walked.has(k)) continue;
+    walked.add(k);
+    walk.push({ url: p.url, kind: p.kind, extra: true });
+  }
+  for (const c of subpages) {
+    const k = pageKey(c.url);
+    if (walked.has(k)) continue;
+    walked.add(k);
+    walk.push({ url: c.url, kind: c.tier === 2 ? "terms_privacy" : "about_contact", extra: false });
+  }
+  const sameHost = (a: string, b: string): boolean => {
+    try {
+      const ha = new URL(withDefaultScheme(a)).host.replace(/^www\./i, "").toLowerCase();
+      const hb = new URL(withDefaultScheme(b)).host.replace(/^www\./i, "").toLowerCase();
+      return ha === hb;
+    } catch {
+      return false;
+    }
+  };
   let notChecked = 0;
-  for (let i = 0; i < subpages.length; i++) {
-    const { url: subpageUrl, tier } = subpages[i]!;
+  for (let i = 0; i < walk.length; i++) {
+    const { url: subpageUrl, kind, extra } = walk[i]!;
     const remainingMs = budgetMs - (now() - startedAt);
     if (remainingMs <= 0) {
-      notChecked = subpages.length - i;
+      notChecked = walk.length - i;
       break;
     }
     const subResult = await fetchPage(subpageUrl, {
@@ -2680,16 +2752,18 @@ export async function computeFieldSpotCheck(
     });
     urlsTried.push(subpageUrl);
     if (!subResult.ok) continue; // one dead subpage link never aborts the others
+    // An extra (source) page that redirected off the producer's site is not
+    // the producer's page: ignored.
+    if (extra && subResult.finalUrl && !sameHost(subResult.finalUrl, subpageUrl)) continue;
     deps.onPage?.({
       url: subResult.finalUrl || subpageUrl,
-      kind: tier === 2 ? "terms_privacy" : "about_contact",
+      kind,
       html: subResult.html,
     });
     visibleChars += visibleTextOf(subResult.html).length;
     const subSourceText = `${subResult.html}\n${visibleTextOf(subResult.html)}`;
     const subVerdict: FieldSpotCheckVerdict = substantiate(input.field_value, subSourceText);
     const pageUrl = subResult.finalUrl || subpageUrl;
-    const kind: FieldSpotCheckPageKind = tier === 2 ? "terms_privacy" : "about_contact";
     if (subVerdict.substantiated && !subVerdict.weak) {
       // The stored value itself is on this page. If another page contradicted
       // it, the site disagrees with itself — still a match, but say so.
@@ -2780,7 +2854,7 @@ export async function computeFieldSpotCheck(
     // The root page's own verdict reason is appended so a human reading the
     // weekly report can see WHY (e.g. "street + house number not found" vs
     // "different postal code"), not just that it failed.
-    reason: `not substantiated on the root page or any of ${subpages.length} followed subpage(s) — root page: ${rootVerdict.reason}`,
+    reason: `not substantiated on the root page or any of ${walk.length} followed subpage(s) — root page: ${rootVerdict.reason}`,
   };
 }
 
@@ -2981,6 +3055,36 @@ export async function runVerifierBatch(opts: {
     // PR-19: aggregate the per-field verdicts into a single agent-level verdict.
     const agentVerdict = aggregateVerdict(crossSourceResults);
 
+    // ── Wide address rule (dev-request 2026-11-29-rfb-adresseregel-vid-
+    //    adressen-stopper-ikke-profilen, spec 1–3, 6) ─────────────────────────
+    // Flag RFB_ADDRESS_WIDE_RULE_ENABLED (exactly "1"), default off. Off: not
+    // evaluated, no extra DB read, the status below is derived from
+    // agentVerdict exactly as before. On, for an rfb row whose first line
+    // passed and whose ONLY gating hold is the address (review_required:
+    // address_conflict / address_uncorroborated): the status is derived as if
+    // the address were pool_eligible, so every later guard (inference-only,
+    // website ownership, domain coherence, corroborated e-mail, paraply)
+    // still applies unchanged. The stored address verdict is NOT changed; the
+    // profile's address is never changed. decision "judge" (addresses in
+    // different kommuner by kommunenummer, or a kommune that cannot be
+    // resolved) is settled by the second-line judge below.
+    let wideAddress: WideAddressRuleDecision | null = null;
+    if (
+      gate.passes &&
+      agentVerdict === "review_required" &&
+      crossSourceResults.address?.verdict === "review_required" &&
+      isWideAddressRuleEnabled() &&
+      aggregateVerdict({ ...crossSourceResults, address: { ...crossSourceResults.address, verdict: "pool_eligible" } }) ===
+        "pool_eligible"
+    ) {
+      const verticalRow = db
+        .prepare(`SELECT COALESCE(vertical_id, 'rfb') AS vertical_id FROM agents WHERE id = ?`)
+        .get(agent.id) as { vertical_id: string } | undefined;
+      if (verticalRow?.vertical_id === "rfb") {
+        wideAddress = evaluateWideAddressRule(crossSourceResults.address, fieldProv);
+      }
+    }
+
     if (gate.passes && agentVerdict !== "pool_eligible") {
       console.log(
         `[verifier] ${agent.id} (${agent.name ?? "?"}) passed basic gate but cross-source verdict=${agentVerdict}: ` +
@@ -3057,7 +3161,7 @@ export async function runVerifierBatch(opts: {
       agent.email,
       { fieldProvenance: fieldProv, knowledgePhone: agent.phone, knowledgeAddress: agent.address },
     );
-    let newVerification = deriveVerificationStatus(gate.passes, gate.flags, agentVerdict);
+    let newVerification = deriveVerificationStatus(gate.passes, gate.flags, wideAddress ? "pool_eligible" : agentVerdict);
     if (newVerification === "terminal_unconfirmable") {
       // dev-request 2026-08-23-terminal-unconfirmable: stamp WHY into the
       // persisted cross_source_reason JSON (mirrors how other flag-based
@@ -3358,6 +3462,97 @@ export async function runVerifierBatch(opts: {
     // verdict (infra failure) or was given up on for this run.
     let judgeInfraFailure = false;
     let judgeUnavailable = false;
+
+    // ── Wide address rule: marking + guard against the wrong business
+    //    (dev-request 2026-11-29-rfb-adresseregel-vid-adressen-stopper-ikke-
+    //    profilen, spec 2 + 4) ─────────────────────────────────────────────
+    // Only when the rule applied above (flag on). The address is marked
+    // uncertain, with its reason, on the persisted verdict
+    // (verification_review_reason.address_uncertain) — additive JSON, no
+    // column, the profile's address untouched. decision "judge": when the row
+    // would now be 'verified' (every other guard is clear), the EXISTING
+    // second-line judge (computeSecondLineVerification — same deterministic
+    // checks, same judge, same outage tracking) decides with the addresses as
+    // evidence; no → review_required. A judge outage never approves: the row
+    // stays review_required, except a row that is verified now and whose
+    // stored marker already carries the judge's yes (same rule as
+    // dev-request 2026-11-25-dommerfeil-skal-ikke-nedgradere-verifiserte-
+    // profiler for the second line).
+    if (wideAddress) {
+      const marker: Record<string, unknown> = {
+        rule: "wide",
+        reason: wideAddress.reason,
+        kommune_check: wideAddress.kommune_check,
+        decision: wideAddress.decision,
+        values: wideAddress.values.map((v) => ({
+          source: v.source,
+          postcode: v.postcode,
+          kommunenummer: v.kommunenummer,
+          kommune: v.kommune,
+        })),
+      };
+      if (wideAddress.decision === "judge" && newVerification === "verified") {
+        const wideJudge = await computeSecondLineVerification({
+          producer_name: agent.name ?? null,
+          city: agent.location_city ?? null,
+          about: agent.about,
+          products,
+          email: agent.email,
+          field_provenance: fieldProv,
+          brreg,
+          gate_reasons: {
+            website_ok: gate.reasons.website_ok,
+            no_wrong_fit: gate.reasons.no_wrong_fit,
+            brreg_active: gate.reasons.brreg_active,
+          },
+          affiliated_umbrella_domains: getAffiliatedUmbrellaDomains(db, agent.id),
+          evidence: wideRuleJudgeEvidence(wideAddress.values),
+          judgeFn: opts.secondLineJudgeFn,
+          judgeUnavailable: judgeRun.gave_up,
+        });
+        judgeInfraFailure = wideJudge.judge_infra_failure === true;
+        judgeUnavailable = wideJudge.judge_unavailable === true;
+        if (judgeInfraFailure) {
+          judgeRun.infra_failures += 1;
+          judgeRun.consecutive_infra_failures += 1;
+          if (judgeRun.first_error === null) judgeRun.first_error = wideJudge.judge_reason ?? "(ingen feiltekst)";
+          if (!judgeRun.gave_up && judgeRun.consecutive_infra_failures >= SECOND_LINE_JUDGE_MAX_CONSECUTIVE_INFRA_FAILURES) {
+            judgeRun.gave_up = true;
+          }
+        } else if (judgeUnavailable) {
+          judgeRun.judge_unavailable += 1;
+        } else {
+          const wr = wideJudge.reasons;
+          if (wr.nace_brreg_ok && wr.email_present && wr.email_not_junk && wr.email_not_paraply && wr.has_accepted_source) {
+            judgeRun.consecutive_infra_failures = 0;
+          }
+        }
+        marker.judge = {
+          approved: wideJudge.passes,
+          reason: wideJudge.judge_reason ?? null,
+          reasons: wideJudge.reasons,
+          ...(judgeInfraFailure ? { infra_failure: true } : {}),
+          ...(judgeUnavailable ? { judge_unavailable: true } : {}),
+        };
+        if (!wideJudge.passes) {
+          const keepVerified =
+            (judgeInfraFailure || judgeUnavailable) &&
+            agent.verification_status === "verified" &&
+            readStoredWideRuleJudgeApproved(db, agent.id);
+          if (keepVerified) {
+            marker.judge = { ...(marker.judge as Record<string, unknown>), kept_verified_on_outage: true };
+          } else {
+            newVerification = "review_required";
+          }
+        }
+        console.log(
+          `[verifier] ${agent.id} (${agent.name ?? "?"}) wide address rule: kommune_check=${wideAddress.kommune_check} — ` +
+          `judge ${wideJudge.passes ? "approved" : judgeInfraFailure || judgeUnavailable ? "had no verdict" : "rejected"} → ${newVerification}`,
+        );
+      }
+      (crossSourceResults as Record<string, unknown>).address_uncertain = marker;
+    }
+
     if (secondLineEnabled) {
       const affiliatedUmbrellaDomains = getAffiliatedUmbrellaDomains(db, agent.id);
 
@@ -3378,6 +3573,9 @@ export async function runVerifierBatch(opts: {
       // verified_second_line = 1) — no new group is let in this way.
       const priorStatus = agent.verification_status as string | null | undefined;
       const demotedOnlyByCrossSource =
+        // Wide address rule: the row was already settled above (its own judge
+        // call); never a second judge call or a second-line override here.
+        !wideAddress &&
         gate.passes &&
         agentVerdict !== "pool_eligible" &&
         (newVerification === "review_required" || newVerification === "data_insufficient") &&
@@ -3615,13 +3813,13 @@ export async function runVerifierBatch(opts: {
 // always emitted — with 0 counts when no result carries pick_slot (another
 // picker, or an empty batch) — so every lokal-agent-verifier envelope carries
 // the four verifier_slots_* kinds.
-export function pickSlotClaims(results: VerifierResult[]): Array<{ type: "custom"; value: number; meta: { kind: string } }> {
+export function pickSlotClaims(results: VerifierResult[]): Array<{ type: "custom"; value: number; meta: { kind: string; metric: true } }> {
   const count = (slot: VerifierPickSlot) => results.filter((x) => x.pick_slot === slot).length;
   return [
-    { type: "custom", value: count("verified_recheck"), meta: { kind: "verifier_slots_verified_recheck" } },
-    { type: "custom", value: count("verified_fill"), meta: { kind: "verifier_slots_verified_fill" } },
-    { type: "custom", value: count("growth_full_profile"), meta: { kind: "verifier_slots_growth_full_profile" } },
-    { type: "custom", value: count("growth_other"), meta: { kind: "verifier_slots_growth_other" } },
+    { type: "custom", value: count("verified_recheck"), meta: { kind: "verifier_slots_verified_recheck", metric: true } },
+    { type: "custom", value: count("verified_fill"), meta: { kind: "verifier_slots_verified_fill", metric: true } },
+    { type: "custom", value: count("growth_full_profile"), meta: { kind: "verifier_slots_growth_full_profile", metric: true } },
+    { type: "custom", value: count("growth_other"), meta: { kind: "verifier_slots_growth_other", metric: true } },
   ];
 }
 
@@ -3659,6 +3857,7 @@ export function secondLineJudgeOutageClaim(input: {
     value: input.infra_failures,
     meta: {
       kind: SECOND_LINE_JUDGE_INFRA_FAILURE_CLAIM_KIND,
+      metric: true,
       infra_failures: input.infra_failures,
       judge_unavailable: input.judge_unavailable,
       first_error: input.first_error ? input.first_error.slice(0, 500) : null,
@@ -3708,8 +3907,8 @@ export function buildRunEnvelope(input: {
   const r = input.results;
   const snap = (kind: string, batchValue: number, withReadAt = false) => {
     const v = input.snapshotCounts?.[kind];
-    if (typeof v !== "number") return { value: batchValue, meta: { kind } };
-    const meta: Record<string, unknown> = { kind, scope: "snapshot", batch_count: batchValue };
+    if (typeof v !== "number") return { value: batchValue, meta: { kind, metric: true } };
+    const meta: Record<string, unknown> = { kind, scope: "snapshot", batch_count: batchValue, metric: true };
     if (withReadAt && input.snapshotReadAt) meta.read_at = input.snapshotReadAt;
     return { value: v, meta };
   };
@@ -3808,10 +4007,17 @@ export function buildRunEnvelope(input: {
     started_at: input.started_at,
     finished_at: input.finished_at,
     status: judgeOutageClaim ? "partial" : "completed",
+    // meta.metric: true on every claim platform-verifier §4 has no probe for
+    // (dev-request 2026-11-29-verifier-krav-uten-probe-merkes-metrikk, slice 2).
+    // Probed and so unmarked: agents_verified (§4.10) and hourly_report (§4.4).
+    // N4 (same dev-request, spec point 1): counters nobody reads (no probe,
+    // charter, monitored-routines entry, controller script or lokal reader)
+    // are in `notes` as kind=value instead: agents_email_ownership_unproven_enforced
+    // and agents_paraply_epost_mangler.
     claims: [
       { type: "db_state_change", value: verified, meta: { kind: "agents_verified", agent_ids: verifiedAgentIds } },
-      { type: "db_state_change", value: newlyVerified, meta: { kind: "agents_newly_verified" } },
-      { type: "db_state_change", value: reverified, meta: { kind: "agents_reverified" } },
+      { type: "db_state_change", value: newlyVerified, meta: { kind: "agents_newly_verified", metric: true } },
+      { type: "db_state_change", value: reverified, meta: { kind: "agents_reverified", metric: true } },
       { type: "db_state_change", ...snap("agents_review_required", review, true) },
       { type: "db_state_change", ...snap("agents_pending_verify", pending, true) },
       { type: "db_state_change", ...snap("agents_data_insufficient", dataInsufficient, true) },
@@ -3822,13 +4028,13 @@ export function buildRunEnvelope(input: {
       // instead, as type `custom` with no meta.probe so platform-verifier
       // skips it (never compares it to the DB snapshot). The gauge moves to
       // http_unreachable_known_total below.
-      { type: "custom", value: httpUnreachable, meta: { kind: "http_unreachable", scope: "per_run" } },
+      { type: "custom", value: httpUnreachable, meta: { kind: "http_unreachable", scope: "per_run", metric: true } },
       ...(typeof input.snapshotCounts?.http_unreachable === "number"
         ? [
             {
               type: "db_state_change",
               value: input.snapshotCounts.http_unreachable,
-              meta: { kind: "http_unreachable_known_total", scope: "snapshot", batch_count: httpUnreachable },
+              meta: { kind: "http_unreachable_known_total", scope: "snapshot", batch_count: httpUnreachable, metric: true },
             },
           ]
         : []),
@@ -3836,27 +4042,24 @@ export function buildRunEnvelope(input: {
       { type: "db_state_change", ...snap("agents_domain_incoherent", domainIncoherent) },
       {
         type: "db_state_change",
-        value: emailOwnershipUnprovenEnforced,
-        meta: { kind: "agents_email_ownership_unproven_enforced" },
-      },
-      {
-        type: "db_state_change",
         value: emailOwnershipReportOnlyResults.length,
         meta: {
           kind: "agents_email_ownership_unproven_existing_verified_report_only",
+          metric: true,
           examples: emailOwnershipReportOnlyExamples,
         },
       },
       {
         type: "db_state_change",
         value: newlyEligible,
-        meta: { kind: "outreach_pool_added", detail: OUTREACH_POOL_ADDED_DETAIL },
+        meta: { kind: "outreach_pool_added", detail: OUTREACH_POOL_ADDED_DETAIL, metric: true },
       },
       {
         type: "db_state_change",
         value: verifiedSecondLineResults.length,
         meta: {
           kind: "agents_verified_second_line",
+          metric: true,
           examples: verifiedSecondLineResults.slice(0, 5).map((x) => ({ agent_id: x.agent_id, name: x.agent_name })),
         },
       },
@@ -3865,22 +4068,23 @@ export function buildRunEnvelope(input: {
         value: verifiedDemoted,
         meta: {
           kind: "verified_demoted",
+          metric: true,
           agent_ids: claimAgentIds(verifiedDemotedResults),
           reasons: sortedCounts(verifiedDemotedReasons),
         },
       },
-      { type: "db_state_change", value: paraplyBlocked, meta: { kind: "agents_paraply_epost_mangler" } },
       {
         type: "db_state_change",
         value: emailCrossTldHomepage.length,
         meta: {
           kind: "agents_email_cross_tld_homepage",
+          metric: true,
           examples: emailCrossTldHomepage.slice(0, 5).map((x) => x.agent_id),
         },
       },
-      { type: "db_state_change", value: terminalUnconfirmable, meta: { kind: "agents_terminal_unconfirmable" } },
-      { type: "db_state_change", value: reviewRequiredReevaluated, meta: { kind: "review_required_reevaluated" } },
-      { type: "db_state_change", value: reviewRequiredPromoted, meta: { kind: "review_required_promoted" } },
+      { type: "db_state_change", value: terminalUnconfirmable, meta: { kind: "agents_terminal_unconfirmable", metric: true } },
+      { type: "db_state_change", value: reviewRequiredReevaluated, meta: { kind: "review_required_reevaluated", metric: true } },
+      { type: "db_state_change", value: reviewRequiredPromoted, meta: { kind: "review_required_promoted", metric: true } },
       ...pickSlotClaims(r),
       ...(judgeOutageClaim ? [judgeOutageClaim] : []),
       ...(input.reportPath
@@ -3892,7 +4096,8 @@ export function buildRunEnvelope(input: {
       `Verified ${r.length} agents, ${verified} passed kvalitets-gate, ${newlyEligible} added to outreach_ready_pool` +
       (judgeOutageClaim
         ? `; second-line judge outage: ${judgeOutage.infra_failures} infra failures, ${judgeOutage.judge_unavailable} judge_unavailable`
-        : ""),
+        : "") +
+      `; agents_email_ownership_unproven_enforced=${emailOwnershipUnprovenEnforced} agents_paraply_epost_mangler=${paraplyBlocked}`,
   };
 }
 

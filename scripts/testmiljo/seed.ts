@@ -16,8 +16,8 @@
  * under the OS temp dir, for the tests), and refuses symlinked target files.
  *
  * Deterministic: fixed ids, fixed created_at stamps (SEED_BASE), and visit /
- * order times relative to the UTC day the seed runs (so "upcoming" stays
- * upcoming). Two runs give identical row counts per table.
+ * order times and product stock stamps relative to the UTC day the seed runs
+ * (so "upcoming" stays upcoming and stock stays fresh). Two runs give identical row counts per table.
  *
  * Usage:
  *   npx tsx scripts/testmiljo/seed.ts                       (→ <repo>/.testmiljo/)
@@ -212,6 +212,13 @@ interface RfbAgentSpec {
   about: string;
   owner?: { name: string; email: string; claimedAt: string };
   curatedFields?: Record<string, unknown>;
+  /**
+   * The internal cross-check passed (agent_knowledge.verification_status =
+   * 'verified', not second-line only) — one of the requirements of the
+   * real-order gate (cart-service.ts isEligibleForRealOrder), so without it
+   * «Ta imot bestillinger» cannot be switched on. Absent = 'unverified'.
+   */
+  checked?: boolean;
 }
 
 function seedRfb(db: BetterSqlite3.Database): void {
@@ -230,14 +237,17 @@ function seedRfb(db: BetterSqlite3.Database): void {
       owner: { name: "Nora Nyeier (test)", email: "nyeier@testgard-nyeier.invalid", claimedAt: baseMinus(1) },
     },
     {
-      // 3. Eier med varer og bestillinger
+      // 3. Eier med varer og bestillinger, sjekket profil: kan ta imot bestillinger
+      // (dev-request 2026-11-29-rfb-smaafeil-fra-testen-av-eiersidene, punkt 7).
       n: 3, name: "Testgården Varebod", city: "Gjøvik", lat: 60.7957, lng: 10.6916,
       categories: ["vegetables", "meat", "honey"],
       about: "Oppdiktet gård med eier, varer og bestillinger i ulike tilstander.",
       owner: { name: "Vera Varebod (test)", email: "eier@testgard-varebod.invalid", claimedAt: baseMinus(40) },
+      checked: true,
     },
     {
-      // 4. Eier med nettside (lokal eksempelside)
+      // 4. Eier med nettside (lokal eksempelside). Usjekket profil med varer på
+      // lager: «Ta imot bestillinger» avvises (punkt 2 i samme dev-request).
       n: 4, name: "Testgården Nettside", city: "Elverum", lat: 60.8819, lng: 11.5623,
       url: "http://localhost/eksempel",
       categories: ["fruit", "juice"],
@@ -312,6 +322,9 @@ function seedRfb(db: BetterSqlite3.Database): void {
       opening_hours: [{ day: "lørdag", open: "10:00", close: "14:00" }],
       data_source: a.owner ? "hybrid" : "auto",
       curated_fields: a.curatedFields ?? {},
+      verification_status: a.checked ? "verified" : "unverified",
+      verified_second_line: 0,
+      last_verified_at: a.checked ? SEED_BASE : null,
       created_at: baseMinus(60 - a.n),
       updated_at: SEED_BASE,
       vertical_id: "rfb",
@@ -356,11 +369,67 @@ function seedRfb(db: BetterSqlite3.Database): void {
       availability: p.availability ?? "in_stock",
       category: p.category,
       source: "owner",
-      availability_source: "owner",
+      // As the owner portal writes an owner's own row (owner-orderability.ts
+      // addOwnerProduct / «Bekreft at varen er på lager»): producer-stated and
+      // fresh, so the real-order gate counts it (punkt 7 / AK7). The stamp is
+      // relative to the seed day, so it stays inside the stock window.
+      availability_source: "producer_dashboard",
+      availability_updated_at: isoFromToday(-1, 9),
       created_at: baseMinus(10),
       updated_at: baseMinus(10),
       owner_confirmed_at: baseMinus(10),
     });
+  }
+
+  // Ubehandlede forslag til «Testgården Nettside» (4): «Varene dine er hentet»-kortet i eierportalen
+  // (dev-request 2026-11-29-rfb-varer-klare-ved-forste-innlogging). En henting ved overtakelse
+  // (kampanje 'owner-prefetch') i går, tre forslag med status 'pending', ett lest av språkmodell-laget
+  // (tier 'llm' = «Sjekk prisen»). Ingen varer er lagt inn av dem; products er urørt.
+  {
+    const fetchedAt = new Date(Date.now() - 86400000).toISOString().slice(0, 19).replace("T", " ");
+    const runId = "testmiljo-forslag-1";
+    insert(db, "product_import_runs", {
+      id: runId,
+      mode: "owner_fetch",
+      status: "completed",
+      params_json: JSON.stringify({ website: "http://localhost/eksempel" }),
+      profiles_total: 1,
+      profiles_done: 1,
+      llm_call_cap: 1,
+      agent_id: tid(1, 4),
+      campaign: "owner-prefetch",
+      outcome: "ok",
+      tier: "llm",
+      count_new: 3,
+      created_at: fetchedAt,
+      finished_at: fetchedAt,
+    });
+    const suggestions: Array<{ n: number; name: string; price: number; unit: string; tier: string }> = [
+      { n: 1, name: "Testsyltetøy", price: 65, unit: "glass", tier: "structured" },
+      { n: 2, name: "Testeplesaft", price: 45, unit: "liter", tier: "structured" },
+      { n: 3, name: "Testkvede", price: 38, unit: "kg", tier: "llm" },
+    ];
+    for (const c of suggestions) {
+      insert(db, "product_import_candidates", {
+        id: `testmiljo-forslag-1-${c.n}`,
+        run_id: runId,
+        agent_id: tid(1, 4),
+        position: c.n,
+        name: c.name,
+        name_norm: c.name.toLowerCase(),
+        price_nok: c.price,
+        price_text: `${c.price} kr`,
+        unit: c.unit,
+        price_is_from: 0,
+        price_excl_vat: 0,
+        tier: c.tier,
+        source_url: "http://localhost/eksempel",
+        rules_json: "[]",
+        fetched_at: fetchedAt,
+        status: "pending",
+        created_at: fetchedAt,
+      });
+    }
   }
 
   // Bestillinger på «Testgården Varebod» (3), én per tilstand.
@@ -427,6 +496,27 @@ function seedRfb(db: BetterSqlite3.Database): void {
       dmarc_pass: dmarcPass,
       dmarc_fail: msgs - dmarcPass,
       container: "gzip",
+    });
+  }
+
+  // Resend webhook ledger (dev-request 2026-11-29-resend-hendelsespuls): a few
+  // invented events from the last days, so GET /admin/resend-webhook/summary and
+  // the digest's RESEND-PULS line have something to count in the test environment.
+  const resendSeed: Array<[string, string, string, number, number]> = [
+    // svix_id, event_type, outcome, days ago, has_message_id
+    ["testmiljo-svix-1", "email.delivered", "delivery_recorded", 0, 1],
+    ["testmiljo-svix-2", "email.delivered", "delivery_recorded", 1, 1],
+    ["testmiljo-svix-3", "email.bounced", "soft_bounce_logged", 1, 1],
+    ["testmiljo-svix-4", "email.delivery_delayed", "event_logged", 2, 0],
+  ];
+  for (const [svixId, type, outcome, ago, hasMid] of resendSeed) {
+    insert(db, "resend_webhook_events", {
+      svix_id: svixId,
+      event_type: type,
+      email: "mottaker@testmiljo.invalid",
+      outcome,
+      received_at: isoFromToday(-ago, 6),
+      has_message_id: hasMid,
     });
   }
 }

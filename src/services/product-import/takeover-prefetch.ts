@@ -97,6 +97,16 @@ export async function __awaitPrefetchQueueForTesting(): Promise<void> {
   while (pump) await pump;
 }
 
+/**
+ * N1 (review of #1686): the claim approval may be rolled back by an outer
+ * transaction (claim-action-link.ts, claim-merge-approve.ts) after the fetch was
+ * scheduled. So the job re-checks, when it actually runs, that the profile still
+ * has a verified owner claim. READ-ONLY.
+ */
+export function ownerClaimStillVerified(agentId: string): boolean {
+  return !!getDb().prepare(`SELECT 1 FROM agent_claims WHERE agent_id = ? AND status = 'verified' LIMIT 1`).get(agentId);
+}
+
 function startOne(agentId: string): StartFetchResult {
   return testDeps?.start ? testDeps.start(agentId) : startOwnerFetch(agentId, undefined, { prefetch: true });
 }
@@ -106,6 +116,11 @@ async function runPump(): Promise<void> {
     const agentId = queue[0]!;
     let r: StartFetchResult;
     try {
+      if (!ownerClaimStillVerified(agentId)) {
+        console.log(`[prefetch] skipped ${agentId}: owner claim is no longer verified`);
+        queue.shift(); queued.delete(agentId);
+        continue;
+      }
       r = startOne(agentId);
     } catch (err) {
       console.error(`[prefetch] start failed for ${agentId}:`, err instanceof Error ? err.message : "error");

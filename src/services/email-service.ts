@@ -209,6 +209,24 @@ export interface EmailOptions {
    * Omitted leaves the headers exactly as before.
    */
   inReplyToMessageId?: string;
+  /**
+   * dev-request 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad (point 10):
+   * the References ids (angle brackets included, oldest first) when they differ
+   * from In-Reply-To — e.g. the id the recipient saw plus our own. Only used
+   * together with inReplyToMessageId. Omitted/empty → References = In-Reply-To,
+   * exactly as before.
+   */
+  referencesMessageIds?: string[];
+}
+
+/**
+ * The References header value: the given ids (space-separated) when there are
+ * any, else In-Reply-To alone (the behaviour before point 10 of
+ * dev-request 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad).
+ */
+export function referencesHeaderValue(inReplyTo: string, referencesIds?: string[]): string {
+  const ids = (referencesIds ?? []).map((v) => (typeof v === "string" ? v.trim() : "")).filter((v) => v !== "");
+  return ids.length > 0 ? ids.join(" ") : inReplyTo;
 }
 
 // ─────────────────────────────────────────────────────────────────
@@ -685,7 +703,7 @@ export class EmailService {
       }
       if (options.inReplyToMessageId) {
         headers['In-Reply-To'] = options.inReplyToMessageId;
-        headers['References'] = options.inReplyToMessageId;
+        headers['References'] = referencesHeaderValue(options.inReplyToMessageId, options.referencesMessageIds);
       }
 
       const mailOptions: Record<string, unknown> = {
@@ -1056,6 +1074,7 @@ https://rettfrabonden.com`;
       from: gardssalgOutreachFromHeader(),
       isTestSend: opts.isTestSend,
       ...(opts.inReplyToMessageId ? { inReplyToMessageId: opts.inReplyToMessageId } : {}),
+      ...(opts.inReplyToMessageId && opts.referencesMessageIds?.length ? { referencesMessageIds: opts.referencesMessageIds } : {}),
       ...(unsub ? { listUnsubscribe: unsub.listUnsubscribe, listUnsubscribePost: unsub.listUnsubscribePost } : {}),
     };
   }
@@ -1077,6 +1096,7 @@ https://rettfrabonden.com`;
       template: model.template,
       ctx: model.ctx,
       ...(model.inReplyToMessageId ? { inReplyToMessageId: model.inReplyToMessageId } : {}),
+      ...(model.referencesMessageIds?.length ? { referencesMessageIds: model.referencesMessageIds } : {}),
     });
     return await this.sendEmail({ ...options, isTestSend: false, redactRecipientInLogs: true });
   }
@@ -1102,6 +1122,14 @@ https://rettfrabonden.com`;
     textContent: string;
     htmlContent?: string;
     inReplyToMessageId?: string;
+    /**
+     * dev-request 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad (point 10):
+     * the References ids (angle brackets included, oldest first) when they differ
+     * from In-Reply-To — e.g. the id the recipient saw plus our own. Only used
+     * together with inReplyToMessageId. Omitted/empty → References = In-Reply-To,
+     * exactly as before.
+     */
+    referencesMessageIds?: string[];
     /**
      * Full RFC 5322 From header, e.g. `"Opplevagent" <kontakt@rettfrabonden.com>`.
      * Steg 3 of the CRM platform split: the ADDRESS is the same for every
@@ -1142,7 +1170,7 @@ https://rettfrabonden.com`;
       }
       if (options.inReplyToMessageId) {
         headers['In-Reply-To'] = options.inReplyToMessageId;
-        headers['References'] = options.inReplyToMessageId;
+        headers['References'] = referencesHeaderValue(options.inReplyToMessageId, options.referencesMessageIds);
       }
       const mailOptions: any = {
         from: options.from || this.fromAddress,
@@ -1401,8 +1429,30 @@ Hvis du ikke ba om denne koden, kan du ignorere denne e-posten.
     return { url, text: url.replace(/^https?:\/\//i, '') };
   }
 
+  /**
+   * The «Vi ser nå etter varer på {domene}…» sentence of the takeover e-mail (dev-request
+   * 2026-11-29-rfb-varer-klare-ved-forste-innlogging point 7; wording approved verbatim by Daniel 29.11).
+   * Only when PRODUCT_PREFETCH_OWNER_ENABLED is on for the profile AND it has a stored website; "" otherwise,
+   * so the e-mail is byte-identical to before. Never throws.
+   */
+  private takeoverFetchLine(agentId: string): string {
+    try {
+      const { productPrefetchOwnerEnabledFor } = require('./product-import/takeover-prefetch') as typeof import('./product-import/takeover-prefetch');
+      const { profileWebsite, siteDomain } = require('./product-import/owner-import') as typeof import('./product-import/owner-import');
+      if (!productPrefetchOwnerEnabledFor(agentId)) return '';
+      const website = profileWebsite(agentId);
+      const domain = website ? siteDomain(website) : '';
+      if (!domain) return '';
+      return `Vi ser nå etter varer på ${domain}. Finner vi noen, ligger de klare som forslag når du logger inn, og du velger selv hva som skal vises.`;
+    } catch {
+      return '';
+    }
+  }
+
   private generateClaimConfirmationHtml(agentName: string, loginUrl: string, agentId: string): string {
     const portal = this.ownerPortalAddress(agentId);
+    const fetchLine = this.takeoverFetchLine(agentId);
+    const fetchLineHtml = fetchLine ? `<p>${this.escapeHtml(fetchLine)}</p>\n    ` : '';
     return `
 <!DOCTYPE html>
 <html lang="no">
@@ -1438,7 +1488,7 @@ Hvis du ikke ba om denne koden, kan du ignorere denne e-posten.
       <li>se hvor ofte profilen blir vist og besøkt</li>
       <li>velge om du vil få bestillinger fra kunder på e-post</li>
     </ul>
-    ${ctaButtonHtml({ href: this.escapeHtml(loginUrl), label: "Logg inn i eierportalen", color: "#2d5f2e", radius: "6px", margin: "20px 0" })}
+    ${fetchLineHtml}${ctaButtonHtml({ href: this.escapeHtml(loginUrl), label: "Logg inn i eierportalen", color: "#2d5f2e", radius: "6px", margin: "20px 0" })}
     <p>Lenken virker i 15 minutter. Senere logger du inn på <a href="${this.escapeHtml(portal.url)}">${this.escapeHtml(portal.text)}</a> med denne e-postadressen.</p>
     <p>Har du spørsmål, svarer du bare på denne e-posten.</p>
     <p>Hilsen Daniel, ${this.escapeHtml(this.brand)}</p>
@@ -1450,6 +1500,8 @@ Hvis du ikke ba om denne koden, kan du ignorere denne e-posten.
 
   private generateClaimConfirmationText(agentName: string, loginUrl: string, agentId: string): string {
     const portal = this.ownerPortalAddress(agentId);
+    const fetchLine = this.takeoverFetchLine(agentId);
+    const fetchLineText = fetchLine ? `${fetchLine}\n\n` : '';
     return `
 Hei!
 
@@ -1460,7 +1512,7 @@ I eierportalen kan du:
 - se hvor ofte profilen blir vist og besøkt
 - velge om du vil få bestillinger fra kunder på e-post
 
-Logg inn i eierportalen:
+${fetchLineText}Logg inn i eierportalen:
 ${loginUrl}
 
 Lenken virker i 15 minutter. Senere logger du inn på ${portal.text} med denne e-postadressen.
@@ -2487,6 +2539,8 @@ export interface GardssalgOutreachSendOpts {
   ctx?: GardssalgOutreachRenderCtx;
   /** Message-ID of the first mail; set on the v4 follow-up so it threads. */
   inReplyToMessageId?: string;
+  /** References ids when they differ from In-Reply-To (point 10, see EmailOptions). */
+  referencesMessageIds?: string[];
 }
 
 /** What a seed copy needs to re-render a run's real gårdssalg outreach mail exactly. */
@@ -2496,6 +2550,7 @@ export interface GardssalgOutreachSeedModel {
   template: GardssalgOutreachTemplate;
   ctx?: GardssalgOutreachRenderCtx;
   inReplyToMessageId?: string;
+  referencesMessageIds?: string[];
 }
 
 export interface GardssalgOutreachRenderCtx {

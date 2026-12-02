@@ -37,6 +37,13 @@
 //        • email.bounced with any other bounce.type (Transient/Undetermined/
 //          missing) → soft: ledger row + console line, nothing recorded.
 //          Mailbox-full / greylisting is not a dead address.
+//          Exception (dev-request 2026-11-29-resend-hendelsespuls, point 8): a
+//          Transient bounce whose diagnostic says «Message expired» (the mail
+//          ran out undelivered) ALSO writes one email_expired_holds row
+//          (services/expired-address-hold.ts), which holds that exact address
+//          out of the next outreach round on both platforms. Outcome stays
+//          soft_bounce_logged; no email_bounces / agent_blocklist / profile
+//          write.
 //        • email.delivered (eierkrav skive C2, 2026-11-06) → one
 //          email_delivery_events row (svix_id UNIQUE, resend_email_id,
 //          recipient, delivered_at, crm_message_id) so a verifier can tell
@@ -74,6 +81,8 @@ import { getDb } from "../database/init";
 import { getDb as getVerticalDb } from "../database/db-factory";
 import { bounceService } from "./bounce-service";
 import { normalizeEmail } from "./blocklist-service";
+import { isMessageExpiredBounce, recordExpiredHold } from "./expired-address-hold";
+import { crmMessageByProviderMessageId, learnProviderMessageId, normalizeProviderMessageId } from "./provider-message-id";
 
 export const SVIX_TIMESTAMP_TOLERANCE_SECONDS = 5 * 60;
 export const RESEND_WEBHOOK_SOURCE = "resend-webhook";
@@ -141,6 +150,7 @@ export type ResendWebhookOutcome =
   | "delivery_recorded"
   | "ambiguous_recipient"
   | "ignored_event_type"
+  | "event_logged"
   | "duplicate";
 
 export interface ResendWebhookResult {
@@ -149,6 +159,18 @@ export interface ResendWebhookResult {
 }
 
 const ACTED_EVENT_TYPES = new Set(["email.bounced", "email.complained", "email.delivered"]);
+// dev-request 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad, point 11:
+// event types that are only RECORDED in the resend_webhook_events ledger (so
+// they show in the daily pulse and GET /admin/resend-webhook/summary) and
+// answered 200. Nothing else is written for them: no email_bounces row, no
+// CRM delivery verdict, no suppression. Whether they are switched on in
+// Resend is the owner's choice.
+export const LOGGED_ONLY_EVENT_TYPES = new Set(["email.delivery_delayed", "email.failed", "email.suppressed"]);
+
+/** 1 when the event carried a non-empty data.message_id, else 0 (point 4; a flag, never the id). */
+function hasMessageId(data: any): number {
+  return typeof data?.message_id === "string" && data.message_id.trim() !== "" ? 1 : 0;
+}
 // Mirrors the upper bound of a valid address (RFC 5321 path limit) plus a
 // minimal local@domain shape. Not a validator — just "is this plausibly the
 // one recipient address, and not junk we'd write into email_bounces".
@@ -181,6 +203,20 @@ function isoOrNow(v: unknown): string {
  */
 export function processResendWebhookEvent(svixId: string, event: any): ResendWebhookResult {
   const type = typeof event?.type === "string" ? event.type : "";
+  if (LOGGED_ONLY_EVENT_TYPES.has(type)) {
+    const data = event?.data ?? {};
+    const email = singleRecipient(data);
+    const changes = getDb()
+      .prepare(
+        `INSERT OR IGNORE INTO resend_webhook_events (svix_id, event_type, email, outcome, has_message_id) VALUES (?, ?, ?, ?, ?)`,
+      )
+      .run(svixId, type, email, "event_logged", hasMessageId(data)).changes;
+    if (changes === 0) {
+      return { httpStatus: 200, body: { received: true, outcome: "duplicate", event_type: type, duplicate: true } };
+    }
+    console.log(`[resend-webhook] ${type} event_logged` + (email ? ` ${email}` : ""));
+    return { httpStatus: 200, body: { received: true, outcome: "event_logged", event_type: type } };
+  }
   if (!ACTED_EVENT_TYPES.has(type)) {
     return { httpStatus: 200, body: { received: true, outcome: "ignored_event_type", event_type: type || undefined } };
   }
@@ -191,6 +227,8 @@ export function processResendWebhookEvent(svixId: string, event: any): ResendWeb
   const isHard = type === "email.bounced" && bounceKind.toLowerCase() === "permanent";
   const isComplaint = type === "email.complained";
   const isDelivered = type === "email.delivered";
+  // Point 8: Transient + «Message expired» → the address is held (see header).
+  const isExpired = type === "email.bounced" && !isHard && isMessageExpiredBounce(data?.bounce);
 
   let outcome: ResendWebhookOutcome;
   if (!email) outcome = "ambiguous_recipient";
@@ -201,7 +239,7 @@ export function processResendWebhookEvent(svixId: string, event: any): ResendWeb
 
   const db = getDb();
   const ledger = db.prepare(
-    `INSERT OR IGNORE INTO resend_webhook_events (svix_id, event_type, email, outcome) VALUES (?, ?, ?, ?)`,
+    `INSERT OR IGNORE INTO resend_webhook_events (svix_id, event_type, email, outcome, has_message_id) VALUES (?, ?, ?, ?, ?)`,
   );
   // Read-only and best effort, so it runs before (outside) the transaction
   // and can never be the reason an event fails.
@@ -248,9 +286,17 @@ export function processResendWebhookEvent(svixId: string, event: any): ResendWeb
       console.warn(`[resend-webhook] message attribution failed (event recorded without it): ${err?.message ?? err}`);
     }
   }
+  // Point 10 («Riktig ID»): the id Resend reports is the one the recipient sees
+  // (SES rewrites ours). Learn it only when it named none of our messages AND the
+  // STRICT resolver linked the event (subject given and matched, ambiguity guard) —
+  // never via the looser delivery resolver. Written after the event, best effort.
+  const providerIdToLearn =
+    email && !exactCrmMessageId && verdictCrmMessageId && normSubject(data?.subject) !== ""
+      ? normalizeProviderMessageId(data?.message_id)
+      : null;
   let duplicate = false;
   db.transaction(() => {
-    if (ledger.run(svixId, type, email, outcome).changes === 0) {
+    if (ledger.run(svixId, type, email, outcome, hasMessageId(data)).changes === 0) {
       duplicate = true;
       return;
     }
@@ -268,6 +314,16 @@ export function processResendWebhookEvent(svixId: string, event: any): ResendWeb
         svixId,
         at: isoOrNow(event?.created_at ?? data?.created_at),
       });
+    }
+    if (outcome === "soft_bounce_logged" && isExpired) {
+      const diag = typeof data?.bounce?.message === "string" ? data.bounce.message : "";
+      recordExpiredHold({
+        email: email!,
+        at: isoOrNow(event?.created_at ?? data?.created_at),
+        svixId,
+        detail: `${bounceKind}${bounceSubType ? "/" + bounceSubType : ""}${diag ? " — " + diag : ""}`,
+      });
+      return;
     }
     if (outcome === "delivery_recorded") {
       // Address only — no subject/from/body/headers.
@@ -303,11 +359,21 @@ export function processResendWebhookEvent(svixId: string, event: any): ResendWeb
   if (duplicate) {
     return { httpStatus: 200, body: { received: true, outcome: "duplicate", event_type: type, duplicate: true } };
   }
+  // Point 10: separate from the transaction above on purpose — a failure here
+  // must never cost the event its verdict / bounce / delivery row.
+  if (providerIdToLearn && verdictCrmMessageId) {
+    try {
+      learnProviderMessageId(verdictCrmMessageId, providerIdToLearn, db);
+    } catch (err: any) {
+      console.warn(`[resend-webhook] provider message-id not stored (event recorded): ${err?.message ?? err}`);
+    }
+  }
   // Address + classification only — never subject/from/body.
   console.log(
     `[resend-webhook] ${type} ${outcome}` +
       (email ? ` ${email}` : "") +
       (type === "email.bounced" ? ` bounce_type=${bounceKind || "missing"}` : "") +
+      (outcome === "soft_bounce_logged" && isExpired ? " expired_hold" : "") +
       (isDelivered ? ` crm_message=${deliveryCrmMessageId ?? "-"}` : "") +
       (attribution ? ` lane=${attribution.lane} agent=${attribution.agentIdAtSend ?? "-"} batch=${attribution.batchId ?? "-"}` : ""),
   );
@@ -567,6 +633,9 @@ export function resolveVerdictCrmMessage(email: string, acceptedAt: Date, subjec
  *   • the Opplevagent gårdssalg send files it AS crm_messages.id (ingestThread);
  *   • a compose / reply send (the RFB daily job, POST /admin/crm/compose,
  *     /threads/:id/send) keeps it in crm_outbox.result_id, next to crm_message_id.
+ * Since point 10 of dev-request 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad
+ * it also matches crm_messages.provider_message_id — the SES id the recipient sees,
+ * which is what Resend actually reports (learnt by processResendWebhookEvent).
  * Returns the outbound crm_messages.id whose recipients include `email`, or null
  * (no id in the event, or none of ours — e.g. a seed copy, whose Message-ID is
  * stored nowhere). Read-only; throws only on a DB error.
@@ -588,13 +657,17 @@ export function resolveCrmMessageByMessageId(messageIdRaw: unknown, email: strin
       WHERE LOWER(REPLACE(REPLACE(o.result_id,'<',''),'>','')) = ? AND m.direction = 'out'
       ORDER BY o.processed_at DESC LIMIT 1`,
   );
-  const ok = (r: { id: string; to_emails: string | null } | undefined): string | null =>
+  const ok = (r: { id: string; to_emails: string | null } | null | undefined): string | null =>
     r && parseRecipientList(r.to_emails).includes(email) ? r.id : null;
   for (const f of idForms) {
     const hit = ok(byId.get(f) as { id: string; to_emails: string | null } | undefined);
     if (hit) return hit;
   }
-  return ok(byOutbox.get(norm) as { id: string; to_emails: string | null } | undefined);
+  const viaOutbox = ok(byOutbox.get(norm) as { id: string; to_emails: string | null } | undefined);
+  if (viaOutbox) return viaOutbox;
+  // Point 10 («Riktig ID»): the id the recipient saw (SES rewrites ours), once the
+  // webhook has learnt it onto crm_messages.provider_message_id. Same recipient check.
+  return ok(crmMessageByProviderMessageId(norm, db));
 }
 
 export interface EmailDeliveryEvent {

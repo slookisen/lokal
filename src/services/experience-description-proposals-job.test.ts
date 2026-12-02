@@ -318,9 +318,9 @@ export function runExperienceDescriptionProposalsJobTests(opts: { log?: boolean 
         assertEq(runs.length, 1, "pj-2o: one run-ledger envelope");
         const claims = JSON.parse(runs[0].claims);
         assertEq(claims, [
-          { type: "db_state_change", value: 2, meta: { kind: "experiences_content_enriched", source: "proposals_job" } },
-          { type: "db_state_change", value: 2, meta: { kind: "proposals_processed" } },
-        ], "pj-2p: envelope claims");
+          { type: "db_state_change", value: 2, meta: { kind: "experiences_content_enriched", source: "proposals_job", metric: true } },
+          { type: "db_state_change", value: 2, meta: { kind: "proposals_processed", metric: true } },
+        ], "pj-2p: envelope claims (meta.metric: no platform-verifier §4 probe)");
         assertEq([runs[0].vertical, runs[0].status], ["experiences", "partial"], "pj-2q: vertical experiences, partial (one file errored)");
         assertTrue(r.envelope_recorded, "pj-2r: report says envelope recorded");
         assertEq(JSON.parse(runs[0].evidence), [

@@ -130,6 +130,11 @@ export async function runRfbEnrichmentCxKnowledgeGapTests(opts: { log?: boolean 
 
   const prevEnv: Record<string, string | undefined> = {};
   for (const k of ENV_KEYS) prevEnv[k] = process.env[k];
+  // slice 2b (lokal#1698): the Brreg discovery steps make external HTTP — off in this suite
+  // (also when it runs standalone without NODE_ENV=test); restored at the end.
+  const prevBrregDiscoveryCaps = [process.env.RFB_ENRICHMENT_CAP_BRREG_DISCOVERY_PAGES, process.env.RFB_ENRICHMENT_CAP_BRREG_WEBSITE_SEARCH];
+  process.env.RFB_ENRICHMENT_CAP_BRREG_DISCOVERY_PAGES = "0";
+  process.env.RFB_ENRICHMENT_CAP_BRREG_WEBSITE_SEARCH = "0";
   const prevAdminKey = process.env.ADMIN_KEY;
   const testKey = process.env.ADMIN_KEY || "rfb-cx-knowledge-gap-test-key";
   process.env.ADMIN_KEY = testKey;
@@ -562,6 +567,10 @@ export async function runRfbEnrichmentCxKnowledgeGapTests(opts: { log?: boolean 
     });
   } finally {
     globalThis.fetch = prevFetch;
+    for (const [k, v] of [["RFB_ENRICHMENT_CAP_BRREG_DISCOVERY_PAGES", prevBrregDiscoveryCaps[0]], ["RFB_ENRICHMENT_CAP_BRREG_WEBSITE_SEARCH", prevBrregDiscoveryCaps[1]]] as const) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
     for (const k of ENV_KEYS) {
       if (prevEnv[k] === undefined) delete process.env[k];
       else process.env[k] = prevEnv[k];

@@ -19,6 +19,11 @@
  *   (i) skive G2: g2_dry_run (same-postcode rule forced on against the stored
  *       field_provenance): would_change, same_postcode_group_unchanged,
  *       flag_enabled, examples without e-mail/phone, and still no writes.
+ *   (j) dev-request 2026-11-29-rfb-adresseregel-vid-adressen-stopper-ikke-
+ *       profilen: AK3 kommune by NUMBER (two Herøy kommuner = different);
+ *       ?rule=wide dry run (består / til dommeren / stoppes av annet, sum =
+ *       total, otherwise_pool_ready, no writes, flag-independent); 400 on an
+ *       unknown rule; address_uncertain_marked counts stored markers.
  *
  * All names and addresses are fictitious. Postnumre are real Kartverket
  * numbers (0150/0151 Oslo, 5003 Bergen) so the bundled lookup resolves them;
@@ -75,6 +80,7 @@ export async function runAdminAddressConflictBreakdownTests(opts: { log?: boolea
   const prevAnalyticsAdminKey = process.env.ANALYTICS_ADMIN_KEY;
   const G2_ENV = "RFB_ADDRESS_SAME_POSTCODE_RULE_ENABLED";
   const prevG2 = process.env[G2_ENV];
+  const prevWide = process.env.RFB_ADDRESS_WIDE_RULE_ENABLED;
 
   const testDb = new Database(":memory:");
   testDb.pragma("journal_mode = DELETE");
@@ -124,6 +130,8 @@ export async function runAdminAddressConflictBreakdownTests(opts: { log?: boolea
       reviewReason: string;
       fieldProvenance?: string;
       status?: string;
+      enrichment?: string;
+      urlStatus?: number;
       active?: number;
       vertical?: string;
       email?: string | null;
@@ -136,8 +144,8 @@ export async function runAdminAddressConflictBreakdownTests(opts: { log?: boolea
       ).run(o.id, o.name, o.contactEmail ?? `${o.id}@eksempel.test`, `key-${o.id}`, o.vertical ?? "rfb", o.active ?? 1);
       testDb.prepare(
         `INSERT INTO agent_knowledge (agent_id, website, email, address, verification_status,
-           verification_review_reason, field_provenance, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+           verification_review_reason, field_provenance, updated_at, enrichment_status, url_last_status, url_last_probed)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         o.id,
         o.website === undefined ? `https://${o.id}.eksempel.test` : o.website,
@@ -147,6 +155,9 @@ export async function runAdminAddressConflictBreakdownTests(opts: { log?: boolea
         o.reviewReason,
         o.fieldProvenance ?? "{}",
         "2026-11-01T00:00:00Z",
+        o.enrichment ?? "thin",
+        o.urlStatus ?? null,
+        o.urlStatus ? new Date().toISOString() : null,
       );
     }
 
@@ -189,9 +200,12 @@ export async function runAdminAddressConflictBreakdownTests(opts: { log?: boolea
         ["homepage", "Gardsvegen 3, 0151 Oslo"],
       ]),
     });
-    // different kommune; brreg vs own website (website_homepage form)
+    // different kommune; brreg vs own website (website_homepage form).
+    // Otherwise pool-ready (rich + fresh 200 probe) for the wide dry run.
     insert({
       id: "acb-diff",
+      enrichment: "rich",
+      urlStatus: 200,
       name: "Testgard Ulik",
       reviewReason: conflictVerdict([
         ["brreg", "Kontorgata 4, 5003 Bergen"],
@@ -261,6 +275,11 @@ export async function runAdminAddressConflictBreakdownTests(opts: { log?: boolea
       name: "X Ingen data",
       reviewReason: JSON.stringify({ address: { verdict: "data_insufficient", agree: false } }),
     });
+
+    // AK3 (wide-rule dev-request): same kommune NAME, different kommunenummer:
+    // 6070 Tjørvåg = Herøy (Møre og Romsdal, 1515), 8842 Brasøy = Herøy
+    // (Nordland, 1818). Not counted in the totals below (the later section j
+    // inserts it after the G1/G2 assertions).
 
     // ── (a) auth ──
     {
@@ -335,19 +354,20 @@ export async function runAdminAddressConflictBreakdownTests(opts: { log?: boolea
     const kom = g("same_kommune_different_postcode").examples[0];
     assertEq(kom.name, "Testgard Kommune", "g3: example carries the business name");
     assertEq(kom.addresses, [
-      { source: "brreg", address: "Kontorveien 2, 0150 Oslo", postcode: "0150", kommune: "Oslo" },
-      { source: "homepage", address: "Gardsvegen 3, 0151 Oslo", postcode: "0151", kommune: "Oslo" },
+      { source: "brreg", address: "Kontorveien 2, 0150 Oslo", postcode: "0150", kommune: "Oslo", kommunenummer: "0301" },
+      { source: "homepage", address: "Gardsvegen 3, 0151 Oslo", postcode: "0151", kommune: "Oslo", kommunenummer: "0301" },
     ], "g4: example carries both addresses with source, postnummer, kommune");
     assertEq(kom.quarantine_reason, "quarantine:address_conflict(major)", "g5: quarantine reason");
     const one = g("fewer_than_two_sources").examples[0];
     assertEq(one.addresses, [
-      { source: "homepage", address: "Enkildeveien 9, 0150 Oslo", postcode: "0150", kommune: "Oslo" },
+      { source: "homepage", address: "Enkildeveien 9, 0150 Oslo", postcode: "0150", kommune: "Oslo", kommunenummer: "0301" },
     ], "g6: one-source example shows its stored provenance address");
     assertEq(one.quarantine_reason, "quarantine:address_uncorroborated", "g7: uncorroborated reason");
 
     // ── (h) pure helpers ──
+    const KNR: Record<string, string> = { Oslo: "0301", Bergen: "4601" };
     const v = (source: string, postcode: string | null, kommune: string | null) =>
-      ({ source, address: "x", postcode, kommune });
+      ({ source, address: "x", postcode, kommune, kommunenummer: kommune ? KNR[kommune] ?? null : null });
     assertEq(mod.classifyAddressValues([]), "fewer_than_two_sources", "h1: empty");
     assertEq(mod.classifyAddressValues([v("homepage", "0150", "Oslo")]), "fewer_than_two_sources", "h2: one");
     assertEq(mod.classifyAddressValues([v("a", "0150", "Oslo"), v("b", "0150", "Oslo")]), "same_postcode", "h3");
@@ -396,6 +416,108 @@ export async function runAdminAddressConflictBreakdownTests(opts: { log?: boolea
     assertEq(r2.body.g2_dry_run.flag_enabled, true, "i9: flag_enabled true with env 1");
     assertEq(r2.body.g2_dry_run.would_change, 3, "i10: would_change independent of env");
     delete process.env[G2_ENV];
+
+    // ── (j) wide address rule (dev-request 2026-11-29-rfb-adresseregel-vid-
+    //    adressen-stopper-ikke-profilen) ──
+    // j-AK3 pure: same name, different number → different_kommune.
+    assertEq(
+      mod.classifyAddressValues([
+        { source: "a", address: "x", postcode: "6070", kommune: "Herøy", kommunenummer: "1515" },
+        { source: "b", address: "y", postcode: "8842", kommune: "Herøy", kommunenummer: "1818" },
+      ]),
+      "different_kommune",
+      "j1: AK3 two kommuner with the same name, different kommunenummer → different_kommune",
+    );
+    assertEq(
+      mod.classifyAddressValues([
+        { source: "a", address: "x", postcode: "1592", kommune: "Våler", kommunenummer: "3114" },
+        { source: "b", address: "y", postcode: "2436", kommune: "Våler", kommunenummer: "3419" },
+      ]),
+      "different_kommune",
+      "j2: AK3 Våler (Østfold) vs Våler (Innlandet) → different_kommune",
+    );
+    // j-AK3 through the route: real Herøy postnumre.
+    insert({
+      id: "acb-heroy",
+      name: "Testgard Herøy",
+      reviewReason: conflictVerdict([
+        ["homepage", "Strandvegen 1, 6070 Tjørvåg"],
+        ["google_places", "Strandvegen 1, 8842 Brasøy"],
+      ]),
+    });
+    // blocked by another quarantine reason (corroborated e-mail missing)
+    insert({
+      id: "acb-other",
+      name: "Testgard Annet",
+      reviewReason: JSON.stringify({
+        ...JSON.parse(conflictVerdict([["homepage", "A 1, 0150 Oslo"], ["google_places", "B 2, 0150 Oslo"]])),
+        corroborated_email_missing: true,
+      }),
+    });
+    // a verified row already marked by the verifier (marker count)
+    insert({
+      id: "acb-marked",
+      name: "Testgard Merket",
+      status: "verified",
+      reviewReason: JSON.stringify({
+        ...JSON.parse(conflictVerdict([["homepage", "A 1, 0150 Oslo"], ["google_places", "B 2, 0151 Oslo"]])),
+        address_uncertain: { rule: "wide", reason: "address_conflict", kommune_check: "same", decision: "pass", values: [] },
+      }),
+    });
+    const before3 = snapshot();
+    const changes3 = (testDb.prepare(`SELECT total_changes() AS c`).get() as any).c;
+    const callQ = async (query: Record<string, string>) => {
+      const res = fakeRes();
+      await handler({ headers: { "x-admin-key": ADMIN_KEY }, query } as any, res as any);
+      return { status: res.statusCode as number, body: res.body as any };
+    };
+    const w = await callQ({ rule: "wide" });
+    assertEq(w.status, 200, "j3: ?rule=wide → 200");
+    assertEq((testDb.prepare(`SELECT total_changes() AS c`).get() as any).c - changes3, 0, "j4: dry run adds 0 to total_changes");
+    assertEq(snapshot(), before3, "j5: dry run writes nothing (tables byte-identical)");
+    const heroy = w.body.groups.find((x: any) => x.group === "different_kommune").examples.map((e: any) => e.agent_id);
+    assertEq(heroy.sort(), ["acb-diff", "acb-heroy"], "j6: AK3 Herøy/Herøy counted as different_kommune in the route");
+    const wr = w.body.wide_rule_dry_run;
+    assertTrue(!!wr && wr.read_only === true, "j7: wide_rule_dry_run present, read_only");
+    assertEq(wr.flag_enabled, false, "j8: flag_enabled false (env unset)");
+    assertEq(wr.total, 19, "j9: total = 17 + acb-heroy + acb-other");
+    assertEq(wr.sum_of_categories, wr.total, "j10: AK4 shape: categories sum to total");
+    const cat = (c: string) => wr.categories.find((x: any) => x.category === c);
+    assertEq(wr.categories.map((x: any) => [x.category, x.label]), [
+      ["passes", "består"],
+      ["to_judge", "til dommeren"],
+      ["blocked_by_other", "stoppes av annet"],
+    ], "j11: categories and Norwegian labels");
+    // to_judge: acb-diff (Bergen/Oslo), acb-heroy (1515/1818), acb-unknown
+    // (9999 not in register), acb-missing (no postnummer on one side).
+    const judgeIds = cat("to_judge").examples.map((e: any) => e.id).sort();
+    assertEq(judgeIds, ["acb-diff", "acb-heroy", "acb-missing", "acb-unknown"], "j12: to_judge rows");
+    assertEq(cat("to_judge").by_kommune_check, { different: 2, unknown: 2 }, "j13: to_judge by kommune_check");
+    assertEq(cat("to_judge").otherwise_pool_ready, 1, "j14: acb-diff is otherwise pool-ready");
+    assertEq(cat("blocked_by_other").count, 1, "j15: blocked_by_other = acb-other");
+    assertEq(cat("blocked_by_other").examples[0].other_reasons, ["quarantine:corroborated_email_missing"], "j16: other reason named");
+    assertEq(cat("passes").count, 14, "j17: passes = 12 same_postcode + acb-kom + acb-one");
+    assertEq(cat("passes").otherwise_pool_ready, 0, "j18: none of the passes fixtures is pool-ready (thin)");
+    const heroyEx = cat("to_judge").examples.find((e: any) => e.id === "acb-heroy");
+    assertEq(heroyEx.kommune_check, "different", "j19: Herøy example kommune_check different");
+    assertEq(heroyEx.addresses.map((a: any) => a.kommunenummer), ["1515", "1818"], "j20: Herøy example shows both kommunenumre");
+    assertTrue(!/@|\+47/.test(JSON.stringify(wr)), "j21: no e-mail or phone in wide_rule_dry_run");
+    assertEq(w.body.address_uncertain_marked.count, 1, "j22: address_uncertain_marked counts the stored marker");
+    assertEq(w.body.address_uncertain_marked.by_status, { verified: 1 }, "j23: marker by status");
+    const plain = await callQ({});
+    assertTrue(!("wide_rule_dry_run" in plain.body), "j24: no wide_rule_dry_run without ?rule=wide");
+    const bad = await callQ({ rule: "bred" });
+    assertEq(bad.status, 400, "j25: unknown rule → 400");
+    process.env.RFB_ADDRESS_WIDE_RULE_ENABLED = "1";
+    const w2 = await callQ({ rule: "wide" });
+    assertEq(w2.body.wide_rule_dry_run.flag_enabled, true, "j26: flag_enabled follows env");
+    assertEq(
+      w2.body.wide_rule_dry_run.categories.map((x: any) => x.count),
+      wr.categories.map((x: any) => x.count),
+      "j27: dry-run counts independent of the flag",
+    );
+    assertEq(snapshot(), before3, "j28: still no writes with flag on");
+    delete process.env.RFB_ADDRESS_WIDE_RULE_ENABLED;
   } catch (err: any) {
     failed++;
     failures.push("admin-address-conflict-breakdown: unexpected error: " + String(err?.stack || err?.message || err));
@@ -404,6 +526,8 @@ export async function runAdminAddressConflictBreakdownTests(opts: { log?: boolea
     else process.env.ADMIN_KEY = prevAdminKey;
     if (prevAnalyticsAdminKey === undefined) delete process.env.ANALYTICS_ADMIN_KEY;
     else process.env.ANALYTICS_ADMIN_KEY = prevAnalyticsAdminKey;
+    if (prevWide === undefined) delete process.env.RFB_ADDRESS_WIDE_RULE_ENABLED;
+    else process.env.RFB_ADDRESS_WIDE_RULE_ENABLED = prevWide;
     if (prevG2 === undefined) delete process.env[G2_ENV];
     else process.env[G2_ENV] = prevG2;
     try {

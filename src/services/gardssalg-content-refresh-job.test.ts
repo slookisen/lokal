@@ -158,6 +158,8 @@ export function runGardssalgContentRefreshJobTests(opts: { log?: boolean } = {})
         assertEq(claimValue(claims, "providers_parked"), 1, "a3-18: claim providers_parked = 1");
         assertEq(claimValue(claims, "gardssalg_judge_required_rows"), 7, "a3-19: claim gardssalg_judge_required_rows = 7");
         assertTrue(String(rows[0].notes).includes("llm:false"), "a3-20: notes say llm:false");
+        // dev-request 2026-11-29-verifier-krav-uten-probe-merkes-metrikk slice 2: no claim has a platform-verifier §4 probe → all metric.
+        assertEq(claims.map((c: any) => c.meta?.metric), Array(7).fill(true), "a3-20b: every claim carries meta.metric === true");
 
         // same day again (cron) -> ledger no-op (ON CONFLICT DO NOTHING)
         const calls2: Call[] = [];

@@ -805,7 +805,7 @@ export async function runSearchConsoleFetchTests(opts: { log?: boolean } = {}): 
       const end = idx.indexOf("responseMs,\n    });", start);
       const healthBlock = start >= 0 && end > start ? idx.slice(start, end) : "";
       t(/\n\s+searchConsoles: getSearchConsolesHealth\(\),\n/.test(healthBlock), "IX1: /health returns searchConsoles: getSearchConsolesHealth()");
-      t(["eventLoop: getEventLoopSummary(),", "catalog: getHealthCatalog(),", "writePath,", "offsiteBackup: getOffsiteBackupHealth(),"].every((f) => healthBlock.includes(f)),
+      t(["eventLoop: getEventLoopSummary(),", "catalog: scoped.catalog,", "writePath,", "offsiteBackup: getOffsiteBackupHealth(),"].every((f) => healthBlock.includes(f)),
         "IX2: the existing /health fields are all still there (the field is additive)");
       t(getSearchConsolesHealth.constructor.name !== "AsyncFunction" && !/await[^\n]*getSearchConsolesHealth/.test(healthBlock),
         "IX3: /health does not await it (it is synchronous)");

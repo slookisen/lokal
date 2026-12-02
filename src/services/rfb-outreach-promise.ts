@@ -11,7 +11,8 @@
 //      files `template` on every compose since the v4 deploy, 2026-10-25).
 //   2. rfb_marketing_send_ledger rows with touch='second' and status
 //      'sent'/'unknown'. Since v4 the job renders the second touch only from
-//      rfb-outreach-v4-followup, so the touch stands for that template. This
+//      rfb-outreach-v4-followup (or, for a thin profile, rfb-outreach-v4-thin-
+//      followup — same promise), so the touch stands for a promise template. This
 //      also covers sends whose CRM row has no template (filed before the
 //      template was recorded, or not yet confirmed into outreach_sent_log):
 //      such rows are counted as promise given — conservative, it can only
@@ -29,12 +30,19 @@
 // reason code.
 
 import type Database from "better-sqlite3";
-import { RFB_OUTREACH_FOLLOWUP_TEMPLATE_ID } from "./rfb-outreach-template";
+import { RFB_OUTREACH_FOLLOWUP_TEMPLATE_ID, RFB_OUTREACH_THIN_FOLLOWUP_TEMPLATE_ID } from "./rfb-outreach-template";
 
 export const PROMISE_GIVEN_REASON = "promise_given";
 
-/** Template ids whose text promises not to write again. */
-export const RFB_PROMISE_TEMPLATE_IDS: ReadonlySet<string> = new Set([RFB_OUTREACH_FOLLOWUP_TEMPLATE_ID]);
+/**
+ * Template ids whose text promises not to write again: text I and text L
+ * (thin-profile follow-up, dev-request 2026-11-29-rfb-tynn-profil-egen-tekst-
+ * i-stedet-for-hold — L carries the same sentence).
+ */
+export const RFB_PROMISE_TEMPLATE_IDS: ReadonlySet<string> = new Set([
+  RFB_OUTREACH_FOLLOWUP_TEMPLATE_ID,
+  RFB_OUTREACH_THIN_FOLLOWUP_TEMPLATE_ID,
+]);
 
 // The ledger is created by init.ts on every booted database; a database that
 // lacks it (hand-built test schema) must not take the whole gate down, so the

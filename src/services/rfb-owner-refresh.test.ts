@@ -144,6 +144,11 @@ export async function runRfbOwnerRefreshTests(opts: { log?: boolean } = {}): Pro
 
   const prevEnv: Record<string, string | undefined> = {};
   for (const k of ENV_KEYS) prevEnv[k] = process.env[k];
+  // slice 2b (lokal#1698): the Brreg discovery steps make external HTTP — off in this suite
+  // (also when it runs standalone without NODE_ENV=test); restored at the end.
+  const prevBrregDiscoveryCaps = [process.env.RFB_ENRICHMENT_CAP_BRREG_DISCOVERY_PAGES, process.env.RFB_ENRICHMENT_CAP_BRREG_WEBSITE_SEARCH];
+  process.env.RFB_ENRICHMENT_CAP_BRREG_DISCOVERY_PAGES = "0";
+  process.env.RFB_ENRICHMENT_CAP_BRREG_WEBSITE_SEARCH = "0";
   const prevFetch = globalThis.fetch;
   const prevLog = console.log;
   if (!log) console.log = () => { /* silence job / route chatter */ };
@@ -695,6 +700,8 @@ export async function runRfbOwnerRefreshTests(opts: { log?: boolean } = {}): Pro
       assertEq(stamps, [{ agent_id: "n-auto", last_outcome: "written" }, { agent_id: "n-fill", last_outcome: "written" }, { agent_id: "n-own", last_outcome: "written" }], "n4: the rotation memory is stamped as step owner_refresh");
       const oc = claims.find((c: any) => c.meta?.kind === "rfb_enrichment_owner_refresh");
       assertEq([oc?.value, oc?.meta?.fields_written, oc?.meta?.agent_ids], [3, { about: 2, description: 2, categories: 2 }, ["n-fill", "n-auto", "n-own"]], "n4: its own envelope claim");
+      // dev-request 2026-11-29-verifier-krav-uten-probe-merkes-metrikk slice 2b (review N3): no §4 probe for rfb_enrichment_owner_refresh.
+      assertEq(oc?.meta?.metric, true, "n4b: the owner-refresh claim carries meta.metric === true");
       // The next night: automatic is due again, fill_empty has nothing left to fill.
       const r2 = await job.runRfbEnrichmentNightly({ apply: true, trigger: "manual", now: new Date("2026-10-13T00:10:00Z"), deps: deps([]) });
       const o2 = r2.owner_refresh!;
@@ -1079,6 +1086,10 @@ export async function runRfbOwnerRefreshTests(opts: { log?: boolean } = {}): Pro
   } finally {
     console.log = prevLog;
     (globalThis as any).fetch = prevFetch;
+    for (const [k, v] of [["RFB_ENRICHMENT_CAP_BRREG_DISCOVERY_PAGES", prevBrregDiscoveryCaps[0]], ["RFB_ENRICHMENT_CAP_BRREG_WEBSITE_SEARCH", prevBrregDiscoveryCaps[1]]] as const) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
     for (const k of ENV_KEYS) {
       if (prevEnv[k] === undefined) delete process.env[k];
       else process.env[k] = prevEnv[k];

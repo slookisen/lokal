@@ -347,15 +347,19 @@ export async function runGardssalgWebsiteVerificationJob(
         ? "partial"
         : "completed";
   const claims = [
-    { type: "db_state_change" as const, value: t.provenance_written, meta: { kind: "gardssalg_website_verification_stamped", verified: t.verified, source: "platform_job" } },
-    { type: "db_state_change" as const, value: t.scanned, meta: { kind: "gardssalg_website_verification_scanned", pages: t.pages } },
-    { type: "db_state_change" as const, value: t.enqueued, meta: { kind: "gardssalg_website_review_enqueued", unverified: t.unverified, dequeued: t.dequeued } },
+    { type: "db_state_change" as const, value: t.provenance_written, meta: { kind: "gardssalg_website_verification_stamped", verified: t.verified, source: "platform_job", metric: true } },
   ];
+  // dev-request 2026-11-29-verifier-krav-uten-probe-merkes-metrikk (N4): the
+  // scanned and enqueued counters have no reader (no platform-verifier probe,
+  // charter, monitored-routines entry, controller script or lokal reader), so
+  // they are in `notes` as kind=value instead of in claims. pages, unverified
+  // and dequeued are already in the notes text.
   const notes =
     (pausedMidRun ? "STANSET av skrivepause midt i kjøringen; " : "") +
     `3f (hjemmesideverifisering, ingen LLM): cohort=${GARDSSALG_WV_JOB_COHORT} offset ${offsetStart}->${offsetEnd}, ${t.pages} sider, ` +
     `${t.scanned} skannet (${t.verified} verifisert/${t.unverified} uverifisert/${t.aggregator} aggregator/${t.missing_source} mangler kilde/${t.unreachable_transient} forbigående); ` +
-    `køet ${t.enqueued}, fjernet fra kø ${t.dequeued}; stopp: ${stopReason}; feil ${t.errors}`;
+    `køet ${t.enqueued}, fjernet fra kø ${t.dequeued}; stopp: ${stopReason}; feil ${t.errors}; ` +
+    `gardssalg_website_verification_scanned=${t.scanned} gardssalg_website_review_enqueued=${t.enqueued}`;
   let envelopeRecorded = false;
   try {
     recordRun(
