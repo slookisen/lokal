@@ -1027,6 +1027,36 @@ export function runContactFormDetectorTests(opts: { log?: boolean } = {}): TestS
     );
   }
 
+  // r6 B1: one long label covering many fields (and <label for> shared by many ids) must not copy
+  // its whole text into every field: label text, fields and output scale together, stay bounded.
+  {
+    const F = `<textarea name="message"></textarea><input type="email" name="e">`;
+    const CAP = 2000;
+    const labelSum = (s: ContactFormSurvey): { n: number; sum: number; max: number } => {
+      const fs = s.forms.flatMap((x) => x.fields);
+      const lens = fs.map((x) => x.label.length);
+      return { n: fs.length, sum: lens.reduce((a, b) => a + b, 0), max: Math.max(0, ...lens) };
+    };
+    const shapes: Array<[string, (f: number) => string]> = [
+      ["label wrapping many fields", (f) => `<form action="/send"><label>${"x".repeat(Math.round(200_000 * f))}${"<input name=a>".repeat(Math.round(200 * f))}</label>${F}</form>`],
+      ["label for= shared by many ids", (f) => `<form action="/send"><label for="x">${"x".repeat(Math.round(200_000 * f))}</label>${"<input id=x name=a>".repeat(Math.round(200 * f))}${F}</form>`],
+      ["spaced label wrapping many fields", (f) => `<form action="/send"><label>${"x ".repeat(Math.round(500_000 * f))}${"<input name=a>".repeat(Math.round(1000 * f))}</label>${F}</form>`],
+      ["nested labels on one field", (f) => `<form action="/send">${"<label>" + "y".repeat(5000)}`.repeat(Math.max(1, Math.round(100 * f))) + `<input name=a>${"</label>".repeat(Math.max(1, Math.round(100 * f)))}${F}</form>`],
+    ];
+    for (const [name, make] of shapes) {
+      const s = linearGuard(`r6 B1: ${name}`, make);
+      const { n, sum, max } = labelSum(s);
+      assertEq(n > 2, true, `r6 B1: ${name}: form detected with its fields (${n})`);
+      assertEq(max <= CAP, true, `r6 B1: ${name}: each field label ≤ ${CAP} chars (max ${max})`);
+      assertEq(sum <= n * CAP, true, `r6 B1: ${name}: Σ label lengths ${sum} ≤ fields × ${CAP}`);
+    }
+    // A "*" past the cut in a long label still marks its field required.
+    const star = only(page(`<form action="/send"><label>Navn ${"z".repeat(5000)} *<input name="navn"></label>${F}</form>`));
+    assertEq(star?.fields.find((x) => x.name === "navn")?.required, true, "r6 B1: '*' beyond the label cut still means required");
+    const starFor = only(page(`<form action="/send"><label for="nv">Navn ${"z".repeat(5000)} *</label><input id="nv" name="navn">${F}</form>`));
+    assertEq(starFor?.fields.find((x) => x.name === "navn")?.required, true, "r6 B1: '*' beyond the label-for cut still means required");
+  }
+
   return { passed, failed, failures };
 }
 

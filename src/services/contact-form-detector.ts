@@ -200,24 +200,33 @@ const RE_OWN_DATA_CONSENT = /samtykke|consent|personvern|privacy|gdpr|lagr(?:es|
 function attrHint(a: Attrs): string {
   return [a.get("name"), a.get("id"), a.get("placeholder"), a.get("aria-label"), a.get("title"), a.get("autocomplete")]
     .filter((v): v is string => !!v)
+    .map((v) => v.slice(0, MAX_HINT_CHARS)) // cut each part before joining (review r6 N3)
     .join(" ");
 }
 
 /**
- * Label / placeholder / hint text longer than this is cut before the
- * classification regexes (review r5 N2): bounds their cost; a real label is
- * far shorter. isRequired still reads the full label ("*" anywhere = required).
+ * Label / placeholder / hint text longer than this is cut (review r5 N2, r6 B1):
+ * each label's text once when it is collected, a field's accumulated label text,
+ * the text shown per field and the classification hint. A real label is far
+ * shorter; the bound keeps the total output at fields × MAX_HINT_CHARS when one
+ * long label covers many fields. A "*" anywhere in a label's full text is kept
+ * as a flag (labelStar), so isRequired sees it even past the cut.
  */
 const MAX_HINT_CHARS = 2000;
 
-function classify(type: string, a: Attrs, label: string): ContactFieldRole {
-  const hint = `${attrHint(a)} ${label}`.slice(0, MAX_HINT_CHARS);
+/** Collapse whitespace and cut to MAX_HINT_CHARS. */
+function boundedText(s: string): string {
+  return cleanText(s).slice(0, MAX_HINT_CHARS).trim();
+}
+
+function classify(type: string, a: Attrs, label: string, labelStar = false): ContactFieldRole {
+  const hint = `${attrHint(a).slice(0, MAX_HINT_CHARS)} ${label.slice(0, MAX_HINT_CHARS)}`.slice(0, MAX_HINT_CHARS);
   const ac = (a.get("autocomplete") || "").toLowerCase();
   if (type === "hidden") return "hidden";
   if (CAPTCHA_NAME_RE.test(a.get("name") || "")) return "other";
   if (type === "checkbox") {
     if (RE_NEWSLETTER.test(hint)) return "optional_checkbox";
-    const req = isRequired(a, label);
+    const req = isRequired(a, label) || labelStar;
     if (req && RE_OWN_DATA_CONSENT.test(hint)) return "consent_required_own_data";
     return req ? "other" : "optional_checkbox";
   }
@@ -403,7 +412,10 @@ export function decodeEntities(s: string): string {
 interface RawField {
   type: string;
   attrs: Attrs;
+  /** Text of the enclosing label(s) without `for`, bounded to MAX_HINT_CHARS. */
   labelText: string;
+  /** A "*" anywhere in the full text of such a label. */
+  labelStar: boolean;
 }
 
 interface RawForm {
@@ -441,7 +453,8 @@ interface PageModel {
   baseHref: string | undefined;
   pageCaptcha: boolean;
   pageCharset: string | null;
-  labelFor: Map<string, string>;
+  /** `<label for=id>` text (bounded to MAX_HINT_CHARS) and whether its full text holds a "*". */
+  labelFor: Map<string, { text: string; star: boolean }>;
   /** A <form> that was not closed by its own </form> (see skjema_uten_slutttagg). */
   unclosedForm: boolean;
   /** A <noscript> with non-whitespace text (raw text when scripting is on). */
@@ -659,7 +672,7 @@ function buildModel(doc: DefaultTreeAdapterTypes.Document, html: string): PageMo
         const submit = isSubmitControl(tag, a);
         const type = tag === "input" ? inputTypeOf(a) : tag;
         const field: RawField | null =
-          tag === "button" || ["submit", "button", "reset", "image"].includes(type) ? null : { type, attrs: a, labelText: "" };
+          tag === "button" || ["submit", "button", "reset", "image"].includes(type) ? null : { type, attrs: a, labelText: "", labelStar: false };
         if (field && label && !label.forId) label.fields.push(field);
         controls.push({ attrs: a, ancestorForm: form, submit, field });
       } else if (form && tag !== "form" && (a.get("role") || "").toLowerCase() === "search") {
@@ -687,11 +700,20 @@ function buildModel(doc: DefaultTreeAdapterTypes.Document, html: string): PageMo
     }
   }
 
-  const labelFor = new Map<string, string>();
+  // Each label's text is cleaned and cut ONCE (review r6 B1); a field gets a bounded copy,
+  // and a field inside several labels keeps at most MAX_HINT_CHARS in all.
+  const labelFor = new Map<string, { text: string; star: boolean }>();
   for (const l of labels) {
-    const text = cleanText(l.parts.join(" "));
-    if (l.forId) labelFor.set(l.forId, text);
-    else for (const f of l.fields) f.labelText = `${f.labelText} ${text}`.trim();
+    const full = l.parts.join(" ");
+    const star = full.includes("*");
+    const text = boundedText(full);
+    if (l.forId) labelFor.set(l.forId, { text, star });
+    else {
+      for (const f of l.fields) {
+        if (star) f.labelStar = true;
+        if (f.labelText.length < MAX_HINT_CHARS) f.labelText = `${f.labelText} ${text}`.slice(0, MAX_HINT_CHARS).trim();
+      }
+    }
   }
 
   return { forms, baseHref, pageCaptcha, pageCharset, labelFor, unclosedForm, noscriptContent, selectDivergence };
@@ -835,16 +857,19 @@ export function detectContactForms(
   model.forms.forEach((rf, index) => {
     const fields: ContactFormField[] = rf.fields.map((f) => {
       const id = f.attrs.get("id");
-      const forText = id ? model.labelFor.get(id) ?? "" : "";
-      const labelText = cleanText(`${f.labelText} ${forText}`);
-      const role = classify(f.type, f.attrs, labelText);
-      const shown = cleanText(
-        [labelText, f.attrs.get("placeholder"), f.attrs.get("aria-label")].filter((v): v is string => !!v).join(" "),
+      const forLabel = id ? model.labelFor.get(id) : undefined;
+      const labelText = boundedText(`${f.labelText} ${forLabel?.text ?? ""}`);
+      const labelStar = f.labelStar || !!forLabel?.star;
+      const role = classify(f.type, f.attrs, labelText, labelStar);
+      const shown = boundedText(
+        [labelText, f.attrs.get("placeholder")?.slice(0, MAX_HINT_CHARS), f.attrs.get("aria-label")?.slice(0, MAX_HINT_CHARS)]
+          .filter((v): v is string => !!v)
+          .join(" "),
       );
       return {
         name: f.attrs.get("name") ?? null,
         type: f.type,
-        required: f.type === "hidden" ? false : isRequired(f.attrs, labelText),
+        required: f.type === "hidden" ? false : labelStar || isRequired(f.attrs, labelText),
         maxLength: parseMaxLength(f.attrs.get("maxlength")),
         role,
         label: shown,
