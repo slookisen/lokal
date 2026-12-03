@@ -22,10 +22,19 @@
 export const SEARCH_NEGATION_WORDS: ReadonlySet<string> = new Set([
   "uten", "utan", "uden", "ikke", "ikkje", "inte", "ingen", "unntatt",
   "fri", "frie", "fritt",
-  "without", "not", "no", "non", "free", "except",
-  // «doesn't», «isn't», «don't» split at the apostrophe
+  "without", "not", "no", "non", "free", "except", "never", "nor", "neither", "none",
+  // «doesn't», «isn't», «don't», «hasn't» … split at the apostrophe (review r1 B1, PR lokal#1722)
   "doesn", "isn", "don", "dont", "doesnt", "isnt",
+  "hasn", "haven", "hadn", "didn", "wasn", "weren", "aren", "won", "wouldn", "couldn", "shouldn", "mustn", "needn",
 ]);
+
+/**
+ * «u/» and «u.», Norwegian short for «uten» («u/sukker», «u. gluten», «pizza
+ * u/ost», «sukker u/»): a standalone «u» right before «/» or «.». Read from the
+ * raw text, since claimTokens() drops the slash and the dot and leaves a bare
+ * «u» (review r1 B1, PR lokal#1722).
+ */
+export const SEARCH_SHORT_NEGATION = /(?:^|[^\p{L}\p{N}])u\s*[\/.]/iu;
 
 /**
  * Endings that make a word a negation: «glutenfri», «laktosefrie»,
@@ -69,6 +78,8 @@ export type SearchClaimKind = "negation" | "zero" | "reduced";
 
 /** The first claim in `text` that no normalisation may touch, or null when there is none. */
 export function searchClaimIn(text: string): { kind: SearchClaimKind; token: string } | null {
+  const short = SEARCH_SHORT_NEGATION.exec(String(text ?? "").normalize("NFC"));
+  if (short) return { kind: "negation", token: short[0].trim() };
   for (const t of claimTokens(text)) {
     if (isNegationToken(t)) return { kind: "negation", token: t };
     if (SEARCH_ZERO_WORDS.has(t) || isZeroNumberToken(t)) return { kind: "zero", token: t };

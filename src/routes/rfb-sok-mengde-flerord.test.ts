@@ -58,7 +58,12 @@ const SALTBAKER = "Saltbakeriet Fixture";
 const GLUTENFRI = "Glutenfribakeriet Fixture";
 const POLSE = "Pølsebua Fixture";
 const YOGHURT = "Yoghurtgården Fixture";
-const ALL = [HONEY_1KG, BIFF, TORRMODNET, LAM, OKO, VANLIG, NORSK, BAKER, MEIERI, SYLTERI, SALTBAKER, GLUTENFRI, POLSE, YOGHURT];
+const TILSETNING = "Tilsetningsfritt Sylteri Fixture";
+const UKESBAKST = "Ukesbakeriet Fixture";
+const SUGARJAM = "Sugar Jam Farm Fixture";
+const PIZZA = "Pizzabakeriet Fixture";
+const ALL = [HONEY_1KG, BIFF, TORRMODNET, LAM, OKO, VANLIG, NORSK, BAKER, MEIERI, SYLTERI, SALTBAKER, GLUTENFRI, POLSE, YOGHURT,
+  TILSETNING, UKESBAKST, SUGARJAM, PIZZA];
 
 const p = (name: string, category: string, priceNok: number) =>
   ({ products: [{ name, category, price: `${priceNok} kr` }], catalog: [{ name, priceNok }] });
@@ -85,6 +90,13 @@ const SEEDS: Seed[] = [
   { id: id(12), name: GLUTENFRI, ...near(0.024), city: "Oslo", categories: ["bakery"], ...p("Brød, glutenfritt", "bakery", 80) },
   { id: id(13), name: POLSE, ...near(0.026), city: "Oslo", categories: ["meat"], ...p("Pølse, saltinnhold lavt", "meat", 90) },
   { id: id(14), name: YOGHURT, ...near(0.028), city: "Oslo", categories: ["dairy"], ...p("Yoghurt med fett", "dairy", 40) },
+  // Review r1 B1 (PR lokal#1722): a 1-letter leftover («u» of «u/sukker», «t» of «hasn't») matched any name
+  // word with that initial, so the word path offered these for «u/sukker», «u. gluten», «hasn't sugar».
+  { id: id(15), name: TILSETNING, ...near(0.030), city: "Oslo", categories: ["bakery"],
+    ...p("Syltetøy med sukker, uten tilsetningsstoffer", "bakery", 75) },
+  { id: id(16), name: UKESBAKST, ...near(0.032), city: "Oslo", categories: ["bakery"], ...p("Glutenbolle, tradisjonell ukesbakst", "bakery", 30) },
+  { id: id(17), name: SUGARJAM, ...near(0.034), city: "Oslo", categories: ["bakery"], ...p("Sugar jam, traditional", "bakery", 65) },
+  { id: id(18), name: PIZZA, ...near(0.036), city: "Oslo", categories: ["bakery"], ...p("Pizza med ost, ukens", "bakery", 120) },
 ];
 
 /**
@@ -123,6 +135,14 @@ const TABLE: Row[] = [
   { q: "brød null gluten", kind: "claim", offers: [] },
   { q: "brød gluten 1kg uten", kind: "claim", offers: [] },
   { q: "lite brød 1kg", kind: "claim", offers: [] },
+  // Review r1 B1: «u/» / «u.» (short for «uten») and the English n't stems; main finds nothing for these.
+  { q: "u/sukker", kind: "claim", offers: [] },
+  { q: "sukker u/", kind: "claim", offers: [] },
+  { q: "u/gluten", kind: "claim", offers: [] },
+  { q: "u. gluten", kind: "claim", offers: [] },
+  { q: "pizza u/ost", kind: "claim", offers: [] },
+  { q: "hasn't sugar", kind: "claim", offers: [] },
+  { q: "didn't gluten", kind: "claim", offers: [] },
   { q: "honning 1kg biff", kind: "middle", offers: [] },
   { q: "brød med 0,5 g salt", kind: "middle", offers: [] },
   { q: "biff 1kg", kind: "qty", product: "biff", matched: "biff" },
@@ -134,6 +154,8 @@ const TABLE: Row[] = [
   { q: "1kg", kind: "qty-only" },
   { q: "500g", kind: "qty-only" },
   { q: "2stk", kind: "qty-only" },
+  // Review r1 N2: quantities only — no product «500g».
+  { q: "1kg 500g", kind: "qty-only" },
   { q: "økologisk honning", kind: "words", offers: [`${OKO}: Økologisk honning`] },
   { q: "honning økologisk", kind: "words", offers: [`${OKO}: Økologisk honning`], matched: undefined },
   { q: "økologisk lam", kind: "words", offers: [] },
@@ -150,7 +172,9 @@ const TABLE: Row[] = [
 
 /** The pinned guard lists (utils/search-claim-guard.ts). Changing a list means changing this too. */
 const PINNED_NEGATION = ["uten", "utan", "uden", "ikke", "ikkje", "inte", "ingen", "unntatt", "fri", "frie", "fritt",
-  "without", "not", "no", "non", "free", "except", "doesn", "isn", "don", "dont", "doesnt", "isnt"];
+  "without", "not", "no", "non", "free", "except", "never", "nor", "neither", "none",
+  "doesn", "isn", "don", "dont", "doesnt", "isnt",
+  "hasn", "haven", "hadn", "didn", "wasn", "weren", "aren", "won", "wouldn", "couldn", "shouldn", "mustn", "needn"];
 const PINNED_NEGATION_SUFFIXES = ["fri", "frie", "fritt", "free"];
 const PINNED_ZERO = ["null", "zero", "nil"];
 const PINNED_REDUCED = ["lite", "litt", "lita", "liten", "lav", "lavt", "låg", "lågt", "redusert", "redusere", "mindre",
@@ -201,6 +225,14 @@ export async function runRfbSokMengdeFlerordTests(opts: { log?: boolean } = {}):
       ["zero", "zero", "zero", "zero", "zero", "zero", "zero"], "guard: a zero amount, as a number (with unit or %) or a word");
     assertEq(kinds(["syltetøy med lite sukker", "LAVT saltinnhold", "low sugar", "Light-yoghurt", "redusert fett"]),
       ["reduced", "reduced", "reduced", "reduced", "reduced"], "guard: a reduced amount by whole word and any case");
+    // Review r1 B1: «u/» and «u.» (short for «uten») from the raw text, and the English n't stems.
+    assertEq(kinds(["u/sukker", "sukker u/", "u/gluten", "u. gluten", "pizza u/ost", "Pizza U/ost", "u /sukker", "brød (u/gluten)"]),
+      ["negation", "negation", "negation", "negation", "negation", "negation", "negation", "negation"],
+      "guard: «u/» and «u.» are a negation (read from the raw text, before the slash or dot is dropped)");
+    assertEq(kinds(["hasn't sugar", "didn't gluten", "haven't", "won't", "never gluten", "none sugar"]),
+      ["negation", "negation", "negation", "negation", "negation", "negation"], "guard: the English n't stems and never/none are a negation");
+    assertEq(kinds(["ullost", "sukkerbit", "u sukker", "tu/ost", "lu. ost"]), [null, null, null, null, null],
+      "guard: «u» only counts standalone and right before «/» or «.»");
     assertEq(kinds(["honning", "biff 1kg", "0,5 kg honning", "10 egg", "500 g honning", "lettmelk", "lavendel honning", "utenlandsk ost",
       "nullstilt", "Øl fra Lindheim", "frisk fisk", "fritert", "100g"]),
     [null, null, null, null, null, null, null, null, null, null, null, null, null],
@@ -240,6 +272,12 @@ export async function runRfbSokMengdeFlerordTests(opts: { log?: boolean } = {}):
       "quantity: quantityIsNonZero");
     assertEq(["1kg", "500g", " 1 kg ", "0,5 kg", "2 stk", "(500 g)"].map(isQuantityOnly), [true, true, true, true, true, true],
       "quantity only: «1kg», «500g», «0,5 kg», «2 stk», «(500 g)» name no product");
+    // Review r1 N2: two or more quantities and nothing else name no product either.
+    assertEq(["1kg 500g", "1 kg, 2 stk", "2 x 500 g 1 l"].map((q) => splitQueryQuantity(q)),
+      [{ product: "", quantities: ["1kg", "500g"] }, { product: "", quantities: ["1 kg", "2 stk"] }, { product: "", quantities: ["2 x 500 g", "1 l"] }],
+      "quantity only: «1kg 500g», «1 kg, 2 stk» name no product (every quantity taken out)");
+    assertEq(["1kg 0g", "1kg biff 500g"].map((q) => isQuantityOnly(q)), [false, false],
+      "quantity only: a zero among them, or a product word, is no quantity-only search");
     assertEq(["biff 1kg", "honning", "", "1", "0g", "0 g", "null"].map(isQuantityOnly), [false, false, false, false, false, false, false],
       "quantity only: a product word, an empty text, a bare number or a zero amount is no quantity-only search");
   }
@@ -259,7 +297,8 @@ export async function runRfbSokMengdeFlerordTests(opts: { log?: boolean } = {}):
   if (!log) console.log = () => { /* silence module chatter */ };
 
   try {
-    const { findOffers, offerSearchWords, offerWordPathWords, isOfferClaimWord, OFFER_CLAIM_WORDS, OFFER_WORD_PATH_MAX_WORDS } =
+    const { findOffers, offerSearchWords, offerWordPathWords, isOfferClaimWord, OFFER_CLAIM_WORDS, OFFER_WORD_PATH_MAX_WORDS,
+      OFFER_WORD_PATH_MIN_WORD_LENGTH } =
       require("../services/catalog-offers") as typeof import("../services/catalog-offers");
     const { catalogRouter } = require("./marketplace-catalog") as typeof import("./marketplace-catalog");
     const mcp = require("./mcp") as typeof import("./mcp");
@@ -378,6 +417,13 @@ export async function runRfbSokMengdeFlerordTests(opts: { log?: boolean } = {}):
       assertEq(offerWordPathWords("Biff", "Biff"), null, "word path: one word that is the phrase is not searched again");
       assertEq(offerWordPathWords("brød uten gluten", "brød uten gluten"), null, "word path: a negation stops it");
       assertEq(offerWordPathWords("lite brød 1kg", "lite brød"), null, "word path: a claim in what was sent stops it");
+      // Review r1 B1: a leftover shorter than three characters stops it, whatever the guard says.
+      assertEq(OFFER_WORD_PATH_MIN_WORD_LENGTH, 3, "word path: words of at least three characters");
+      assertEq(["t sugar", "u sukker", "gluten u", "lam 12", "ost ab"].map((q) => offerWordPathWords(q, q)), [null, null, null, null, null],
+        "word path: a leftover of one or two characters («t», «u», «12», «ab») stops it");
+      for (const q of ["t sugar", "u sukker", "gluten u"]) {
+        assertEq(await offers(q), { term: q, offers: [] }, `word path: findOffers «${q}» is main's answer (a 1-letter word matches no initial)`);
+      }
       const locked = ["økologisk", "økologiske", "økologi", "øko", "organic", "debio", "biodynamisk", "demeter"];
       assertEq(locked.filter((w) => !OFFER_CLAIM_WORDS.has(w)), [], "claim words: OFFER_CLAIM_WORDS holds every locked word");
       const everythingFiller = () => true;

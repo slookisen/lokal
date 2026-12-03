@@ -348,6 +348,14 @@ function likeContaining(s: string): string {
 export const OFFER_WORD_PATH_MAX_WORDS = 2;
 
 /**
+ * The shortest word (in characters) the word path reads. A shorter leftover
+ * («u» of «u/sukker», «t» of «hasn't») would match any name word with that
+ * initial (productNameMatch word start), so the phrase then gets main's
+ * answer (review r1 B1, PR lokal#1722).
+ */
+export const OFFER_WORD_PATH_MIN_WORD_LENGTH = 3;
+
+/**
  * Claim words the word path keeps whatever the filler lists say. Explicit, and
  * locked by src/routes/rfb-sok-mengde-flerord.test.ts; organic-claims.ts
  * isOrganicWord() catches their other forms («økomerket», «Debio-godkjent»).
@@ -381,13 +389,15 @@ export function offerSearchWords(text: string, isFiller: (w: string) => boolean 
 /**
  * The words the word path would search `phrase` by, or null when it must not
  * run: a negation, zero or reduced amount anywhere in `term` (what was sent)
- * or `phrase`, no word left, more than OFFER_WORD_PATH_MAX_WORDS words, or the
+ * or `phrase`, no word left, more than OFFER_WORD_PATH_MAX_WORDS words, a word
+ * (or number) shorter than OFFER_WORD_PATH_MIN_WORD_LENGTH characters, or the
  * one word left being the phrase itself (that would only search it again).
  */
 export function offerWordPathWords(term: string, phrase: string): string[] | null {
   if (hasProtectedSearchClaim(term) || hasProtectedSearchClaim(phrase)) return null;
   const words = offerSearchWords(phrase);
   if (words.length === 0 || words.length > OFFER_WORD_PATH_MAX_WORDS) return null;
+  if (words.some((w) => Array.from(w).length < OFFER_WORD_PATH_MIN_WORD_LENGTH)) return null;
   if (words.length === 1 && words[0] === phrase.trim().toLowerCase()) return null;
   return words;
 }

@@ -18,6 +18,8 @@
  *   taken out: «biff 1kg», «1 kg honning»; «honning 1kg biff» and «brød med
  *   0,5 g salt» are left as they are;
  * - never a quantity whose value is 0;
+ * - a text of two or more quantities and nothing else («1kg 500g») is
+ *   quantity-only too, not a search for «500g» (review r1 N2, PR lokal#1722);
  * - never anything when the text holds a negation, a zero amount or a reduced
  *   amount anywhere (utils/search-claim-guard.ts): the text is returned as
  *   given, so the search reads it exactly as main does.
@@ -41,6 +43,11 @@ const QUANTITY = String.raw`(?:\d+\s*[x×]\s*)?${NUMBER}\s*(?:${QUANTITY_UNITS.j
 
 /** The text is one quantity (optionally in brackets): «1kg», « 500 g », «(2 stk)». */
 const WHOLE = new RegExp(String.raw`^[\s(\[]*(${QUANTITY})[\s)\]]*[.!?]*\s*$`, "iu");
+/** The text is two or more quantities and separators only: «1kg 500g», «1 kg, 2 stk» (review r1 N2, PR lokal#1722). */
+const ONLY_QUANTITIES = new RegExp(
+  String.raw`^[\s(\[]*(?:${QUANTITY})(?:[\s)\],;:\-–—+]+[(\[]?\s*(?:${QUANTITY}))+[\s)\]]*[.!?]*\s*$`, "iu");
+/** Each quantity of a text, in order. */
+const EACH_QUANTITY = new RegExp(QUANTITY, "giu");
 /** A quantity that starts the text and is followed by a separator. */
 const LEADING = new RegExp(String.raw`^[\s(\[]*(${QUANTITY})[\s)\]]*[\s,;:\-–—]+`, "iu");
 /** A quantity that ends the text and follows a separator. */
@@ -74,6 +81,10 @@ export function splitEdgeQuantity(text: string): QueryQuantity {
   const unchanged: QueryQuantity = { product: raw, quantities: [] };
   const whole = WHOLE.exec(raw);
   if (whole) return quantityIsNonZero(whole[1]) ? { product: "", quantities: [whole[1].trim()] } : unchanged;
+  if (ONLY_QUANTITIES.test(raw)) {
+    const all = (raw.match(EACH_QUANTITY) ?? []).map((q) => q.trim());
+    return all.length > 0 && all.every(quantityIsNonZero) ? { product: "", quantities: all } : unchanged;
+  }
   let rest = raw;
   const quantities: string[] = [];
   const lead = LEADING.exec(rest);
