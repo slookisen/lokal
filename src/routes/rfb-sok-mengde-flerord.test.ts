@@ -1,0 +1,409 @@
+/**
+ * rfb-sok-mengde-flerord.test.ts — A2A dev-request
+ * 2026-11-06-rfb-sok-mengde-flerord-og-treffvisning, slices A and B, narrow
+ * («valg A», spec addendum 2026-12-03; replaces PR lokal#1433).
+ *
+ * - Ground rule (utils/search-claim-guard.ts): a phrase holding a negation,
+ *   a zero amount or a reduced amount anywhere is read exactly as main reads
+ *   it, by lokal_search (parseNaturalQuery) and findOffers alike.
+ * - Slice A (utils/query-quantity.ts): a quantity at the very start or end
+ *   («biff 1kg», «1 kg honning») is no product word; never one in the middle,
+ *   never a 0. A quantity alone asks for a product (lokal_search) or gives
+ *   needs_product:true (findOffers).
+ * - Slice B (catalog-offers.ts): when the whole phrase finds nothing and at
+ *   most two words are left after the filler words, all of them must match
+ *   one product name. Organic claim words are never left out.
+ *
+ * The shared table runs every row through both paths. Every guard word is
+ * also run through both paths on its own, and the lists are pinned, so a
+ * word taken out of a list turns this red.
+ *
+ * Data: own fixtures through seedCategoryLabelOfferFixtures
+ * (rfb-kategorietiketter-ikke-tilbud.test.ts) in an in-memory DB with the
+ * production schema (restored in finally). MCP tools through a duck-typed
+ * server, the REST router driven directly. The frozen MCP contract is pinned
+ * in rfb-mcp-contract-freeze.test.ts (no fixture change for these slices).
+ *
+ * Exported runRfbSokMengdeFlerordTests({log}) -> TestSummary; wired into tests/test.ts.
+ * Standalone: npx tsx src/routes/rfb-sok-mengde-flerord.test.ts
+ */
+
+import Database from "better-sqlite3";
+import { __setDbForTesting, __initSchemaForTesting, __peekDbForTesting } from "../database/init";
+import { __setGeocodingFetchForTesting, __clearGeocodeCacheForTesting } from "../services/geocoding-service";
+import { seedCategoryLabelOfferFixtures, sqliteTimestamp, type Seed } from "./rfb-kategorietiketter-ikke-tilbud.test";
+import { callRoute } from "./rfb-kategoritreff-i-offers.test";
+
+export interface TestSummary {
+  passed: number;
+  failed: number;
+  failures: string[];
+}
+
+const O = { lat: 59.9139, lng: 10.7522 }; // Oslo (geocoding-service MAJOR_CITIES)
+const id = (n: number) => `1f000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const near = (dLat: number) => ({ lat: O.lat + dLat, lng: O.lng });
+
+const HONEY_1KG = "Helnora Honning Fixture";
+const BIFF = "Biffgården Fixture";
+const TORRMODNET = "Pølsemaker Fixture";
+const LAM = "Lammegården Fixture";
+const OKO = "Økobigården Fixture";
+const VANLIG = "Vanlig Bigård Fixture";
+const NORSK = "Norskbigården Fixture";
+const BAKER = "Glutenbakeriet Fixture";
+const MEIERI = "Laktosemeieriet Fixture";
+const SYLTERI = "Sylteriet Fixture";
+const SALTBAKER = "Saltbakeriet Fixture";
+const GLUTENFRI = "Glutenfribakeriet Fixture";
+const POLSE = "Pølsebua Fixture";
+const YOGHURT = "Yoghurtgården Fixture";
+const ALL = [HONEY_1KG, BIFF, TORRMODNET, LAM, OKO, VANLIG, NORSK, BAKER, MEIERI, SYLTERI, SALTBAKER, GLUTENFRI, POLSE, YOGHURT];
+
+const p = (name: string, category: string, priceNok: number) =>
+  ({ products: [{ name, category, price: `${priceNok} kr` }], catalog: [{ name, priceNok }] });
+
+const SEEDS: Seed[] = [
+  { id: id(1), name: HONEY_1KG, ...near(0.002), city: "Oslo", categories: ["honey"], ...p("Honning 1kg", "honey", 250) },
+  { id: id(2), name: BIFF, ...near(0.004), city: "Oslo", categories: ["meat"],
+    products: [{ name: "Biff", category: "meat", price: "450 kr" }], catalog: [{ name: "Biff", priceNok: 450, unit: "kg" }] },
+  { id: id(3), name: TORRMODNET, ...near(0.006), city: "Oslo", categories: ["meat"],
+    products: [{ name: "Tørrmodnet biff indrefilet", category: "meat", price: "520 kr" }],
+    catalog: [{ name: "Tørrmodnet biff indrefilet", priceNok: 520, unit: "kg" }] },
+  { id: id(4), name: LAM, ...near(0.008), city: "Oslo", categories: ["meat"], ...p("Lammelår", "meat", 320) },
+  { id: id(5), name: OKO, ...near(0.010), city: "Oslo", categories: ["honey"], ...p("Økologisk honning", "honey", 200) },
+  { id: id(6), name: VANLIG, ...near(0.012), city: "Oslo", categories: ["honey"], ...p("Honning", "honey", 150) },
+  { id: id(7), name: NORSK, ...near(0.014), city: "Oslo", categories: ["honey"], ...p("Norsk honning", "honey", 180) },
+  // Products that hold what a negated / zero / reduced search asks to be without, or to have less of.
+  { id: id(8), name: BAKER, ...near(0.016), city: "Oslo", categories: ["bakery"],
+    products: [{ name: "Brød med gluten", category: "bakery", price: "60 kr" }, { name: "Bread with gluten", category: "bakery", price: "60 kr" }],
+    catalog: [{ name: "Brød med gluten", priceNok: 60 }, { name: "Bread with gluten", priceNok: 60 }] },
+  { id: id(9), name: MEIERI, ...near(0.018), city: "Oslo", categories: ["dairy"], ...p("Melk med laktose", "dairy", 25) },
+  { id: id(10), name: SYLTERI, ...near(0.020), city: "Oslo", categories: ["bakery"], ...p("Syltetøy med sukker", "bakery", 70) },
+  { id: id(11), name: SALTBAKER, ...near(0.022), city: "Oslo", categories: ["bakery"], ...p("Brød med salt", "bakery", 55) },
+  // The word path would find these for «glutenfritt brød» and «lavt saltinnhold»; main finds nothing.
+  { id: id(12), name: GLUTENFRI, ...near(0.024), city: "Oslo", categories: ["bakery"], ...p("Brød, glutenfritt", "bakery", 80) },
+  { id: id(13), name: POLSE, ...near(0.026), city: "Oslo", categories: ["meat"], ...p("Pølse, saltinnhold lavt", "meat", 90) },
+  { id: id(14), name: YOGHURT, ...near(0.028), city: "Oslo", categories: ["dairy"], ...p("Yoghurt med fett", "dairy", 40) },
+];
+
+/**
+ * The shared table (spec addendum 2026-12-03). `kind`:
+ * - "claim": negation / zero / reduced amount — main's answer, nothing reinterpreted;
+ * - "middle": a quantity inside the phrase — left alone, main's answer;
+ * - "qty": a start/end quantity — taken out, same offers as `same`;
+ * - "qty-only": a quantity alone — ask for a product / needs_product;
+ * - "words": slice B.
+ * `offers` is findOffers' expected "producer: product" list; `matched` its matched_term (undefined: none).
+ */
+interface Row {
+  q: string;
+  kind: "claim" | "middle" | "qty" | "qty-only" | "words";
+  offers?: string[];
+  matched?: string;
+  /** "qty": the product text the quantity is taken from. */
+  product?: string;
+}
+
+const TABLE: Row[] = [
+  { q: "brød uten gluten", kind: "claim", offers: [] },
+  { q: "Brød UTEN gluten", kind: "claim", offers: [] },
+  { q: "bread without gluten", kind: "claim", offers: [] },
+  { q: "melk uten laktose", kind: "claim", offers: [] },
+  { q: "glutenfritt brød", kind: "claim", offers: [] },
+  { q: "syltetøy med lite sukker", kind: "claim", offers: [] },
+  { q: "lite sukker syltetøy", kind: "claim", offers: [] },
+  { q: "lavt saltinnhold", kind: "claim", offers: [] },
+  { q: "brød med 0g gluten", kind: "claim", offers: [] },
+  { q: "brød med 0 g gluten", kind: "claim", offers: [] },
+  { q: "syltetøy 0g sukker", kind: "claim", offers: [] },
+  { q: "0 % fett yoghurt", kind: "claim", offers: [] },
+  { q: "melk med 0 g laktose", kind: "claim", offers: [] },
+  { q: "brød 0,0 g salt", kind: "claim", offers: [] },
+  { q: "brød null gluten", kind: "claim", offers: [] },
+  { q: "brød gluten 1kg uten", kind: "claim", offers: [] },
+  { q: "lite brød 1kg", kind: "claim", offers: [] },
+  { q: "honning 1kg biff", kind: "middle", offers: [] },
+  { q: "brød med 0,5 g salt", kind: "middle", offers: [] },
+  { q: "biff 1kg", kind: "qty", product: "biff", matched: "biff" },
+  { q: "biff 1 kg", kind: "qty", product: "biff", matched: "biff" },
+  { q: "1 kg honning", kind: "qty", product: "honning", matched: "honning" },
+  { q: "honning 500 g", kind: "qty", product: "honning", matched: "honning" },
+  { q: "0,5 kg honning", kind: "qty", product: "honning", matched: "honning" },
+  { q: "2 stk biff", kind: "qty", product: "biff", matched: "biff" },
+  { q: "1kg", kind: "qty-only" },
+  { q: "500g", kind: "qty-only" },
+  { q: "2stk", kind: "qty-only" },
+  { q: "økologisk honning", kind: "words", offers: [`${OKO}: Økologisk honning`] },
+  { q: "honning økologisk", kind: "words", offers: [`${OKO}: Økologisk honning`], matched: undefined },
+  { q: "økologisk lam", kind: "words", offers: [] },
+  { q: "organic honning", kind: "words", offers: [] },
+  { q: "norsk lam", kind: "words", offers: [`${LAM}: Lammelår`], matched: "lam" },
+  { q: "Norsk Lam", kind: "words", offers: [`${LAM}: Lammelår`], matched: "lam" },
+  { q: "norsk honning", kind: "words", offers: [`${NORSK}: Norsk honning`] },
+  { q: "butchers cut biff", kind: "words", offers: [] },
+  { q: "indrefilet tørrmodnet biff", kind: "words", offers: [] },
+  { q: "biff tørrmodnet", kind: "words", offers: [`${TORRMODNET}: Tørrmodnet biff indrefilet`], matched: undefined },
+  // «gluten» starts «glutenfritt» (productNameMatch word start, as main reads «gluten» alone; FUNN rfb-sok-fri-sammensetning-prefiks).
+  { q: "brød gluten", kind: "words", offers: [`${BAKER}: Brød med gluten`, `${GLUTENFRI}: Brød, glutenfritt`], matched: undefined },
+];
+
+/** The pinned guard lists (utils/search-claim-guard.ts). Changing a list means changing this too. */
+const PINNED_NEGATION = ["uten", "utan", "uden", "ikke", "ikkje", "inte", "ingen", "unntatt", "fri", "frie", "fritt",
+  "without", "not", "no", "non", "free", "except", "doesn", "isn", "don", "dont", "doesnt", "isnt"];
+const PINNED_NEGATION_SUFFIXES = ["fri", "frie", "fritt", "free"];
+const PINNED_ZERO = ["null", "zero", "nil"];
+const PINNED_REDUCED = ["lite", "litt", "lita", "liten", "lav", "lavt", "låg", "lågt", "redusert", "redusere", "mindre",
+  "minst", "lett", "low", "lower", "less", "reduced", "light"];
+/** Zero amounts written as numbers. */
+const ZERO_NUMBERS = ["0", "0g", "0 g", "0,0 g", "0.0", "0%", "0 %", "00"];
+
+export async function runRfbSokMengdeFlerordTests(opts: { log?: boolean } = {}): Promise<TestSummary> {
+  const log = opts.log ?? false;
+  let passed = 0;
+  let failed = 0;
+  const failures: string[] = [];
+
+  function assertTrue(cond: boolean, label: string): void {
+    if (cond) { passed++; if (log) console.log(`  ✓ ${label}`); }
+    else { failed++; failures.push(`✗ ${label}`); if (log) console.log(`  ✗ ${label}`); }
+  }
+  function assertEq(actual: unknown, expected: unknown, label: string): void {
+    assertTrue(JSON.stringify(actual) === JSON.stringify(expected),
+      `${label} (expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)})`);
+  }
+
+  const guard = require("../utils/search-claim-guard") as typeof import("../utils/search-claim-guard");
+  const { splitQueryQuantity, splitEdgeQuantity, isQuantityOnly, quantityIsNonZero } =
+    require("../utils/query-quantity") as typeof import("../utils/query-quantity");
+
+  // ══════════════════════════════════════════════════════════════
+  // Ground rule: the pinned lists (pure)
+  // ══════════════════════════════════════════════════════════════
+  {
+    assertEq([...guard.SEARCH_NEGATION_WORDS], PINNED_NEGATION, "guard: SEARCH_NEGATION_WORDS is the pinned list");
+    assertEq([...guard.SEARCH_NEGATION_SUFFIXES], PINNED_NEGATION_SUFFIXES, "guard: SEARCH_NEGATION_SUFFIXES is the pinned list");
+    assertEq([...guard.SEARCH_ZERO_WORDS], PINNED_ZERO, "guard: SEARCH_ZERO_WORDS is the pinned list");
+    assertEq([...guard.SEARCH_REDUCED_AMOUNT_WORDS], PINNED_REDUCED, "guard: SEARCH_REDUCED_AMOUNT_WORDS is the pinned list");
+    for (const w of ["uten", "ikke", "fri", "free", "no", "without"]) {
+      assertTrue(guard.SEARCH_NEGATION_WORDS.has(w), `guard: the spec's negation word «${w}» is listed`);
+    }
+    for (const w of ["lite", "litt", "lav", "lavt", "redusert", "mindre", "low", "less", "reduced"]) {
+      assertTrue(guard.SEARCH_REDUCED_AMOUNT_WORDS.has(w), `guard: the spec's reduced-amount word «${w}» is listed`);
+    }
+    assertTrue(guard.SEARCH_ZERO_WORDS.has("null"), "guard: the spec's zero word «null» is listed");
+    const kinds = (qs: string[]) => qs.map((q) => guard.searchClaimIn(q)?.kind ?? null);
+    assertEq(kinds(["brød uten gluten", "Bread WITHOUT gluten", "melk, uten laktose", "glutenfritt brød", "glutenfri", "gluten-fri kake",
+      "laktosefrie", "sugarfree jam", "doesn't contain gluten"]),
+    ["negation", "negation", "negation", "negation", "negation", "negation", "negation", "negation", "negation"],
+    "guard: negation by whole word, by the -fri/-frie/-fritt/-free ending, any case, after a hyphen or apostrophe");
+    assertEq(kinds(["brød med 0g gluten", "0 % fett", "0%", "syltetøy 0,0 g sukker", "null sukker", "zero sugar", "0.0 fett"]),
+      ["zero", "zero", "zero", "zero", "zero", "zero", "zero"], "guard: a zero amount, as a number (with unit or %) or a word");
+    assertEq(kinds(["syltetøy med lite sukker", "LAVT saltinnhold", "low sugar", "Light-yoghurt", "redusert fett"]),
+      ["reduced", "reduced", "reduced", "reduced", "reduced"], "guard: a reduced amount by whole word and any case");
+    assertEq(kinds(["honning", "biff 1kg", "0,5 kg honning", "10 egg", "500 g honning", "lettmelk", "lavendel honning", "utenlandsk ost",
+      "nullstilt", "Øl fra Lindheim", "frisk fisk", "fritert", "100g"]),
+    [null, null, null, null, null, null, null, null, null, null, null, null, null],
+    "guard: no claim in «honning», «0,5 kg», «10», «500 g», «lettmelk», «lavendel», «utenlandsk», «nullstilt», «frisk», «fritert», «100g»");
+  }
+
+  // ══════════════════════════════════════════════════════════════
+  // Slice A: start/end-only quantity (pure)
+  // ══════════════════════════════════════════════════════════════
+  {
+    const cases: Array<[string, string, string[]]> = [
+      ["biff 1kg", "biff", ["1kg"]],
+      ["biff 1 kg", "biff", ["1 kg"]],
+      ["1000g honning", "honning", ["1000g"]],
+      ["0,5 kg smør", "smør", ["0,5 kg"]],
+      ["smør 0.5kg", "smør", ["0.5kg"]],
+      ["500 g kaffe", "kaffe", ["500 g"]],
+      ["2 stk kyllingfilet", "kyllingfilet", ["2 stk"]],
+      ["2stk egg", "egg", ["2stk"]],
+      ["eplemost 3 l", "eplemost", ["3 l"]],
+      ["2 x 500 g kjøttdeig", "kjøttdeig", ["2 x 500 g"]],
+      ["1 kg honning i Oslo", "honning i Oslo", ["1 kg"]],
+      ["Honning, 1 kg", "Honning", ["1 kg"]],
+      ["  biff 1kg  ", "biff", ["1kg"]],
+      ["1 kg biff 500 g", "biff", ["1 kg", "500 g"]],
+    ];
+    assertEq(cases.map(([q]) => { const r = splitQueryQuantity(q); return [r.product, r.quantities]; }), cases.map(([, pr, qs]) => [pr, qs]),
+      "quantity: a quantity at the very start or end is taken out («1kg», «1 kg», «1000g», «0,5 kg», «500 g», «2 stk», «2stk», «3 l», «2 x 500 g»)");
+    const untouched = ["honning 1kg biff", "brød med 0,5 g salt", "biff 1kg tørrmodnet", "5 gårder", "2 lam", "17. mai", "Lager 11", "12 egg",
+      "honning", "Øl fra Lindheim", "kg", "biff kilo", "omega3", "b12g", " Honning "];
+    assertEq(untouched.map((q) => splitQueryQuantity(q)), untouched.map((q) => ({ product: q, quantities: [] })),
+      "quantity: a quantity inside the phrase, a unit without a number or a number without a unit is left alone, text byte-identical");
+    const zeros = ["0 g biff", "biff 0g", "biff 0,0 kg", "0 kg", "0g", "2 x 0 g biff", "biff 0/1 kg"];
+    assertEq(zeros.map((q) => splitEdgeQuantity(q)), zeros.map((q) => ({ product: q, quantities: [] })),
+      "quantity: never a quantity whose value is 0, even without the claim guard (splitEdgeQuantity)");
+    assertEq(["1kg", "0,5 kg", "2 x 500 g", "0 g", "0,0kg", "2 x 0 g"].map(quantityIsNonZero), [true, true, true, false, false, false],
+      "quantity: quantityIsNonZero");
+    assertEq(["1kg", "500g", " 1 kg ", "0,5 kg", "2 stk", "(500 g)"].map(isQuantityOnly), [true, true, true, true, true, true],
+      "quantity only: «1kg», «500g», «0,5 kg», «2 stk», «(500 g)» name no product");
+    assertEq(["biff 1kg", "honning", "", "1", "0g", "0 g", "null"].map(isQuantityOnly), [false, false, false, false, false, false, false],
+      "quantity only: a product word, an empty text, a bare number or a zero amount is no quantity-only search");
+  }
+
+  const prevDb = __peekDbForTesting();
+  const conn = new Database(":memory:");
+  conn.pragma("journal_mode = DELETE");
+  conn.pragma("foreign_keys = ON");
+  __setDbForTesting(conn as any);
+  __initSchemaForTesting(conn as any);
+  seedCategoryLabelOfferFixtures(conn, sqliteTimestamp(new Date(Date.now() - 24 * 3600 * 1000)), SEEDS);
+  __setGeocodingFetchForTesting((async () => ({ ok: false, status: 404, json: async () => ({}) } as Response)) as typeof fetch);
+  __clearGeocodeCacheForTesting();
+  const { marketplaceRegistry } = require("../services/marketplace-registry") as typeof import("../services/marketplace-registry");
+  marketplaceRegistry._agentsCache = null;
+  const prevLog = console.log;
+  if (!log) console.log = () => { /* silence module chatter */ };
+
+  try {
+    const { findOffers, offerSearchWords, offerWordPathWords, isOfferClaimWord, OFFER_CLAIM_WORDS, OFFER_WORD_PATH_MAX_WORDS } =
+      require("../services/catalog-offers") as typeof import("../services/catalog-offers");
+    const { catalogRouter } = require("./marketplace-catalog") as typeof import("./marketplace-catalog");
+    const mcp = require("./mcp") as typeof import("./mcp");
+    const tools = new Map<string, (args: any, extra?: any) => Promise<any>>();
+    mcp.registerTools({
+      registerTool(name: string, _config: any, handler: any) { tools.set(name, handler); },
+      resource() {}, prompt() {}, registerResource() {}, registerPrompt() {},
+    } as any, () => "test-client", () => undefined);
+    const textOf = (r: any) => String(r?.content?.[0]?.text ?? "");
+    const producersIn = (text: string) => ALL.filter((n) => text.includes(n));
+    const offers = async (q: string) => findOffers({ q, lat: O.lat, lng: O.lng, radiusKm: 50 }, { db: conn });
+    const offerNames = (r: { offers: any[] }) => r.offers.map((o) => `${o.producer.name}: ${o.product_name}`);
+    const search = tools.get("lokal_search")!;
+    const searchText = async (q: string) => textOf(await search({ query: q, limit: 20 }));
+    const isAsk = (t: string) => /ikke en vare/.test(t) && /not a product/.test(t);
+    const parse = (q: string) => marketplaceRegistry.parseNaturalQuery(q) as any;
+
+    // ══════════════════════════════════════════════════════════════
+    // The shared table: every row through the parseNaturalQuery path
+    // (lokal_search) and findOffers
+    // ══════════════════════════════════════════════════════════════
+    for (const row of TABLE) {
+      const { q, kind } = row;
+      const split = splitQueryQuantity(q);
+      const r = await offers(q);
+      const t = await searchText(q);
+      if (kind === "claim" || kind === "middle" || kind === "words") {
+        // parseNaturalQuery path: the only change there is splitQueryQuantity(); unchanged input = main's parse.
+        assertEq(split, { product: q, quantities: [] }, `table «${q}» (${kind}): parse path — the text reaches parseNaturalQuery byte-identical`);
+        assertTrue(!isAsk(t), `table «${q}» (${kind}): lokal_search does not ask for a product`);
+      }
+      if (kind === "claim" || kind === "middle") {
+        // findOffers: main's answer is the whole phrase as one term, which finds nothing in the fixtures.
+        assertEq(r, { term: q, offers: [] }, `table «${q}» (${kind}): findOffers gives main's answer (empty, no matched_term, no needs_product)`);
+        assertEq(offerWordPathWords(q, q), null, `table «${q}» (${kind}): the word path is not taken`);
+      }
+      if (kind === "qty") {
+        assertEq(split.product, row.product, `table «${q}» (qty): the quantity is taken out for the parse path`);
+        assertEq(parse(q)._unknownTerms ?? null, parse(row.product!)._unknownTerms ?? null,
+          `table «${q}» (qty): parseNaturalQuery looks up the same words as «${row.product}»`);
+        assertEq(producersIn(t), producersIn(await searchText(row.product!)), `table «${q}» (qty): lokal_search lists the same producers as «${row.product}»`);
+        const same = await offers(row.product!);
+        assertEq(offerNames(r), offerNames(same), `table «${q}» (qty): findOffers gives the same offers as «${row.product}»`);
+        assertTrue(offerNames(r).length > 0, `table «${q}» (qty): findOffers finds offers`);
+        assertEq([r.term, r.matched_term], [q, row.matched], `table «${q}» (qty): term is what was sent, matched_term what was searched`);
+      }
+      if (kind === "qty-only") {
+        assertEq(producersIn(t), [], `table «${q}» (qty-only): lokal_search lists no producers`);
+        assertTrue(isAsk(t) && t.includes(`«${q}»`), `table «${q}» (qty-only): lokal_search asks for a product in NO and EN (got ${JSON.stringify(t.slice(0, 120))})`);
+        assertEq(r, { term: q, offers: [], needs_product: true }, `table «${q}» (qty-only): findOffers gives needs_product:true`);
+      }
+      if (kind === "words") {
+        assertEq(offerNames(r), row.offers, `table «${q}» (words): findOffers offers`);
+        assertEq(r.matched_term, row.matched, `table «${q}» (words): matched_term`);
+        assertTrue(!("needs_product" in r), `table «${q}» (words): no needs_product`);
+      }
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    // Ground rule, word by word: each listed word (and each zero number),
+    // in a phrase that would otherwise lose its end quantity and go down the
+    // word path, keeps the phrase exactly as main reads it in both paths.
+    // ══════════════════════════════════════════════════════════════
+    {
+      const claimForms = [
+        ...PINNED_NEGATION, ...PINNED_NEGATION_SUFFIXES.map((s) => `gluten${s}`), ...PINNED_ZERO, ...PINNED_REDUCED, ...ZERO_NUMBERS,
+      ];
+      const parseBroken: string[] = [];
+      const offersBroken: string[] = [];
+      for (const w of claimForms) {
+        const q = `${w} biff 1kg`;
+        if (JSON.stringify(splitQueryQuantity(q)) !== JSON.stringify({ product: q, quantities: [] })) parseBroken.push(w);
+        const r = await offers(q);
+        if (JSON.stringify(r) !== JSON.stringify({ term: q, offers: [] })) offersBroken.push(`${w} → ${JSON.stringify({ m: r.matched_term, o: offerNames(r) })}`);
+      }
+      assertEq(parseBroken, [], "ground rule: «<word> biff 1kg» reaches parseNaturalQuery unchanged for every guard word and zero number");
+      assertEq(offersBroken, [], "ground rule: findOffers «<word> biff 1kg» is main's answer (empty, no matched_term) for every guard word and zero number");
+      // Control: without a claim word the same shape is reinterpreted, so the loop above tests something.
+      const control = await offers("tørrmodnet biff 1kg");
+      assertEq([control.matched_term, offerNames(control)], ["tørrmodnet biff", [`${TORRMODNET}: Tørrmodnet biff indrefilet`]],
+        "ground rule control: «tørrmodnet biff 1kg» (no claim word) loses its end quantity");
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    // Slice A: lokal_search and REST extras
+    // ══════════════════════════════════════════════════════════════
+    {
+      const biff1kg = await searchText("biff 1kg");
+      assertTrue(!biff1kg.includes(HONEY_1KG), "AC1: lokal_search «biff 1kg» does not list the honey producer with «Honning 1kg»");
+      const honey = await searchText("honning");
+      assertTrue(honey.includes(HONEY_1KG), "lokal_search «honning» still finds «Honning 1kg» (product names are untouched)");
+      assertTrue(!isAsk(await searchText("0g")), "lokal_search «0g» is no quantity-only search (a zero is never a quantity)");
+      const noPos = await findOffers({ q: "500 g" }, { db: conn });
+      assertEq(noPos, { term: "500 g", offers: [], needs_product: true }, "findOffers «500 g» gives needs_product:true before any position is needed");
+      const biff = await offers("biff");
+      assertEq(Object.keys(biff), ["term", "offers"], "findOffers «biff»: a phrase that finds offers gives the same fields as before");
+      const rest = await callRoute(catalogRouter, "GET", "/offers?q=1kg&near=Oslo&radius_km=50&limit=5");
+      assertEq([rest.status, rest.body?.needs_product, rest.body?.offers], [200, true, []],
+        "GET /catalog/offers?q=1kg: the shared findOffers gives needs_product:true");
+      const mcpOffers = tools.get("lokal_find_offers")!;
+      const viaMcp = JSON.parse(textOf(await mcpOffers({ items: ["norsk lam", "1kg", "brød uten gluten"], lat: O.lat, lng: O.lng, radius_km: 50 })));
+      assertEq([viaMcp[0].matched_term, viaMcp[0].offers.length > 0, viaMcp[1].needs_product, viaMcp[2]],
+        ["lam", true, true, { term: "brød uten gluten", offers: [] }],
+        "lokal_find_offers passes matched_term and needs_product through, and a negation stays main's answer");
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    // Slice B: the word path's limits
+    // ══════════════════════════════════════════════════════════════
+    {
+      assertEq(OFFER_WORD_PATH_MAX_WORDS, 2, "word path: at most two words");
+      assertEq(offerWordPathWords("norsk lam", "norsk lam"), ["lam"], "word path: «norsk lam» → «lam»");
+      assertEq(offerWordPathWords("indrefilet tørrmodnet biff", "indrefilet tørrmodnet biff"), null, "word path: three words → not taken");
+      assertEq(offerWordPathWords("jeg vil ha tørrmodnet biff", "jeg vil ha tørrmodnet biff"), ["tørrmodnet", "biff"],
+        "word path: the count is after the filler words");
+      assertEq(offerWordPathWords("Biff", "Biff"), null, "word path: one word that is the phrase is not searched again");
+      assertEq(offerWordPathWords("brød uten gluten", "brød uten gluten"), null, "word path: a negation stops it");
+      assertEq(offerWordPathWords("lite brød 1kg", "lite brød"), null, "word path: a claim in what was sent stops it");
+      const locked = ["økologisk", "økologiske", "økologi", "øko", "organic", "debio", "biodynamisk", "demeter"];
+      assertEq(locked.filter((w) => !OFFER_CLAIM_WORDS.has(w)), [], "claim words: OFFER_CLAIM_WORDS holds every locked word");
+      const everythingFiller = () => true;
+      assertEq(locked.map((w) => offerSearchWords(`${w} honning`, everythingFiller)), locked.map((w) => [w]),
+        "claim words: kept even when the filler lists hold them (every other word left out)");
+      assertEq(["Økologisk", "DEBIO", "økomerket", "Debio-godkjent"].map(isOfferClaimWord), [true, true, true, true],
+        "claim words: other forms and cases count too (organic-claims.ts isOrganicWord)");
+      assertEq(["honning", "norsk", "økonomi"].map(isOfferClaimWord), [false, false, false], "claim words: «honning», «norsk» and «økonomi» are no claim words");
+      assertEq(offerSearchWords("Jeg vil ha norsk lam 12"), ["lam", "12"], "words: filler words are left out, numbers are kept");
+    }
+  } finally {
+    console.log = prevLog;
+    __setGeocodingFetchForTesting(null as any);
+    __clearGeocodeCacheForTesting();
+    marketplaceRegistry._agentsCache = null;
+    if (prevDb) __setDbForTesting(prevDb as any);
+    conn.close();
+  }
+
+  return { passed, failed, failures };
+}
+
+if (require.main === module) {
+  runRfbSokMengdeFlerordTests({ log: true }).then((s) => {
+    console.log(`\n${s.passed} passed, ${s.failed} failed`);
+    if (s.failed) console.log(s.failures.join("\n"));
+    process.exit(s.failed > 0 ? 1 : 0);
+  });
+}
