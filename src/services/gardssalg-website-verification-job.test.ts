@@ -115,6 +115,23 @@ export function runGardssalgWebsiteVerificationJobTests(opts: { log?: boolean } 
         assertEq([auditCount(), provCount()], [60, 60], "4-3: apply stamped provenance + audit for the 60 scanned rows");
         assertEq(offsetNow(), 60, "4-4: persisted sweep offset advanced to 60 (shared with the route)");
         assertEq([r.envelope_recorded, runsFor().length, runsFor()[0]?.status], [true, 1, "completed"], "4-5: one completed ledger envelope");
+        // dev-request 2026-11-29-verifier-krav-uten-probe-merkes-metrikk slice 2b: no kind here has a platform-verifier §4 probe.
+        assertEq(
+          JSON.parse(runsFor()[0].claims).map((c: any) => [c.meta?.kind, c.meta?.metric]),
+          [["gardssalg_website_verification_stamped", true]],
+          "4-5b: every claim carries meta.metric === true",
+        );
+        // N4 (same dev-request): scanned/enqueued have no reader, so they are
+        // in notes as kind=value and no longer in claims.
+        assertEq(
+          [
+            runsFor()[0].notes.includes(`gardssalg_website_verification_scanned=${r.totals.scanned}`),
+            runsFor()[0].notes.includes(`gardssalg_website_review_enqueued=${r.totals.enqueued}`),
+            r.totals.scanned,
+          ],
+          [true, true, 60],
+          "4-5c: scanned and enqueued counters are in notes",
+        );
         // the route's helper sees the same state (single state table)
         assertEq(svc.getGardssalgWebsiteVerificationSweepOffset(expDbRaw, "all"), 60, "4-6: route-side reader sees the job's offset");
       }

@@ -11,10 +11,10 @@
   <script>if('serviceWorker' in navigator&&!/finn-tannlege\.com|opplevagent\.no/.test(location.hostname)){window.addEventListener('load',function(){navigator.serviceWorker.register('/sw.js').catch(function(){});});}</script>
   <script defer src="/install-prompt.js"></script>
   <title>Bli funnet av AI-søk — Rett fra Bonden</title>
-  <meta name="description" content="Bli synlig for AI-søk. Gratis selgerprofil for norske matprodusenter, gårder og REKO-ringer. ChatGPT, Claude og andre AI-assistenter finner dere automatisk.">
+  <meta name="description" content="Bli synlig for AI-søk. Gratis selgerprofil for norske matprodusenter, gårder og REKO-ringer.">
   <link rel="canonical" href="https://rettfrabonden.com/selger">
   <meta property="og:title" content="Bli funnet av AI-søk — Rett fra Bonden">
-  <meta property="og:description" content="Bli synlig for AI-søk. Gratis selgerprofil for norske matprodusenter, gårder og REKO-ringer. ChatGPT, Claude og andre AI-assistenter finner dere automatisk.">
+  <meta property="og:description" content="Bli synlig for AI-søk. Gratis selgerprofil for norske matprodusenter, gårder og REKO-ringer.">
   <meta property="og:url" content="https://rettfrabonden.com/selger">
   <meta property="og:type" content="website">
   <meta property="og:locale" content="nb_NO">
@@ -25,7 +25,7 @@
   <meta property="og:image:alt" content="Rett fra Bonden — lokal mat rett fra bonden i Norge">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Bli funnet av AI-søk — Rett fra Bonden">
-  <meta name="twitter:description" content="Bli synlig for AI-søk. Gratis selgerprofil for norske matprodusenter, gårder og REKO-ringer. ChatGPT, Claude og andre AI-assistenter finner dere automatisk.">
+  <meta name="twitter:description" content="Bli synlig for AI-søk. Gratis selgerprofil for norske matprodusenter, gårder og REKO-ringer.">
   <meta name="twitter:image" content="https://rettfrabonden.com/logo-512.png">
   <meta name="twitter:image:alt" content="Rett fra Bonden — lokal mat rett fra bonden i Norge">
   <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large">
@@ -310,6 +310,27 @@
             <input type="email" id="regEmail" placeholder="din@epost.no" />
             <p class="form-hint">Vi sender deg en bekreftelse og tilgang til dashboardet.</p>
           </div>
+        </div>
+        <div class="form-group">
+          <label>Hvor selger du? (valgfritt)</label>
+          <input type="text" id="regSalesPlace" maxlength="120" placeholder="F.eks. REKO-ringen i Trondheim, Bondens marked Oslo..." />
+          <p class="form-hint">Har du ikke nettside, er dette nok. Mange selger bare via REKO-ring eller marked.</p>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label>Nettside (valgfritt)</label>
+            <input type="url" id="regWebsite" placeholder="https://..." />
+          </div>
+          <div class="form-group">
+            <label>Telefon (valgfritt)</label>
+            <input type="tel" id="regPhone" maxlength="40" placeholder="F.eks. 912 34 567" />
+            <p class="form-hint">Kan vises p&aring; profilen din etter godkjenning.</p>
+          </div>
+        </div>
+        <div class="form-group">
+          <label>Organisasjonsnummer (valgfritt)</label>
+          <input type="text" id="regOrgNr" inputmode="numeric" maxlength="11" placeholder="9 siffer" />
+          <p class="form-hint">Har du et org.nr., hjelper det oss &aring; godkjenne profilen raskere.</p>
         </div>
         <div class="form-group">
           <label>Hva selger du? (velg minst &eacute;n)</label>
@@ -704,6 +725,20 @@
             <div class="stats-grid" id="statsFunnel"></div>
           </div>
 
+          <!-- dev-request 2026-10-14-klikk-fra-ai-svar-per-profil, slice 5b:
+               the AI funnel, from owner-stats' aiFunnel (60 days). A step whose
+               read failed is not in the payload and is not shown; no aiFunnel
+               at all hides the card. -->
+          <div class="card hidden" id="statsAiFunnelCard">
+            <h2>Trakt fra AI: sendt til AI &rarr; klikk fra AI-svar &rarr; kontakt-klikk</h2>
+            <p class="section-hint" style="margin-bottom:0.75rem;">
+              &laquo;Sendt til AI&raquo; er hvor mange ganger profilen din var blant treffene en AI-assistent hentet. &laquo;Klikk fra AI-svar&raquo; er bes&oslash;k fra folk som klikket seg inn p&aring; profilen fra et svar i en AI-assistent (ChatGPT, Claude, Perplexity &hellip;). Tallet er et <strong>minimum</strong>: ikke alle AI-er og nettlesere sier fra hvor bes&oslash;ket kom fra, s&aring; noen klikk blir ikke med. &laquo;Kontakt-klikk&raquo; er klikk p&aring; e-post, telefon og nettside p&aring; profilen din; &laquo;etter klikk fra AI-svar&raquo; er de som kom fra et AI-svar. Siste <span class="statsAiFunnelDays">60</span> dager, eller fra datoen p&aring; kortet.
+            </p>
+            <div class="stats-grid" id="statsAiFunnel"></div>
+            <h3>Klikk fra AI-svar per AI</h3>
+            <ul class="product-list" id="statsAiFunnelVendor"></ul>
+          </div>
+
           <div class="card">
             <h2>Visninger fra mennesker etter kilde (siste <span class="statsWindowDays">60</span> dager)</h2>
             <div id="statsViewsBySource" style="display:flex;flex-direction:column;gap:0.5rem;"></div>
@@ -1078,7 +1113,7 @@
         cat_vegetables: 'Gr\u00f8nnsaker', cat_fruit: 'Frukt', cat_berries: 'B\u00e6r',
         cat_dairy: 'Meieri', cat_eggs: 'Egg', cat_meat: 'Kj\u00f8tt',
         cat_fish: 'Fisk', cat_bread: 'Br\u00f8d', cat_honey: 'Honning',
-        cat_herbs: 'Urter', cat_other: 'Annet',
+        cat_herbs: 'Urter', cat_other: 'Annet', cat_none: 'Uten kategori',
         all_year: 'Hele \u00e5ret', seasonal: 'Sesongbasert', yes: 'Ja', no: 'Nei',
         no_results: 'Ingen agenter funnet. Pr\u00f8v et annet s\u00f8k.',
         searching: 'S\u00f8ker...',
@@ -1146,7 +1181,7 @@
         cat_vegetables: 'Vegetables', cat_fruit: 'Fruit', cat_berries: 'Berries',
         cat_dairy: 'Dairy', cat_eggs: 'Eggs', cat_meat: 'Meat',
         cat_fish: 'Fish', cat_bread: 'Bread', cat_honey: 'Honey',
-        cat_herbs: 'Herbs', cat_other: 'Other',
+        cat_herbs: 'Herbs', cat_other: 'Other', cat_none: 'No category',
         all_year: 'All year', seasonal: 'Seasonal', yes: 'Yes', no: 'No',
         no_results: 'No agents found. Try a different search.',
         searching: 'Searching...',
@@ -1165,6 +1200,12 @@
     };
 
     function t(key) { return i18n[state.lang][key] || key; }
+    // Category label for the owner's product list: readable fallback for a missing
+    // category, the raw value (never "cat_<x>") for an untranslated one.
+    function productCategoryLabel(c) {
+      if (c === undefined || c === null || String(c).trim() === '') return i18n[state.lang].cat_none;
+      return i18n[state.lang]['cat_' + c] || String(c);
+    }
 
     function applyLang() {
       document.querySelectorAll('[data-i18n]').forEach(function(el) {
@@ -1497,7 +1538,13 @@
           state.agentId = res.data.agentId || claimAgentId;
           saveSession();
           showAlert('verifyAlert', t('claim_success'), 'success');
-          setTimeout(function() { loadDashboard(); }, 1000);
+          // Punkt 9: the server opened the owner session — go to the owner page.
+          var ownerPage = res.data.redirectTo;
+          if (typeof ownerPage === 'string' && /^\/eier\/[^\/?#]+\/portal$/.test(ownerPage)) {
+            setTimeout(function() { window.location.href = ownerPage; }, 1000);
+          } else {
+            setTimeout(function() { loadDashboard(); }, 1000);
+          }
         } else {
           // K3: the server's Norwegian message says what to do next (tries
           // left on a wrong code), so it stays. Only a wrong code keeps the
@@ -2180,6 +2227,41 @@
       funnelHtml += '<div class="stat-card"><div class="stat-number">' + (f.contactClicked || 0) + '</div><div class="stat-label">Kontakt-klikk (' + wd + 'd)</div></div>';
       document.getElementById('statsFunnel').innerHTML = funnelHtml;
 
+      // AI funnel (slice 5b): Sendt til AI -> Klikk fra AI-svar -> Kontakt-klikk,
+      // 60 days. Only the steps the payload carries are shown.
+      var af = data.aiFunnel || null;
+      var afCard = document.getElementById('statsAiFunnelCard');
+      var afHtml = '';
+      var afVendorHtml = '';
+      if (af) {
+        var afDays = af.windowDays || 60;
+        Array.prototype.forEach.call(document.querySelectorAll('.statsAiFunnelDays'), function(el) { el.textContent = afDays; });
+        var afNum = function(n) { n = Number(n); return isFinite(n) && n > 0 ? Math.floor(n) : 0; };
+        var afLabel = function(step) { return (step && step.label) || ('siste ' + afDays + ' d'); };
+        if (af.sentToAi) {
+          afHtml += '<div class="stat-card" data-ai-funnel="sentToAi"><div class="stat-number">' + afNum(af.sentToAi.total) + '</div><div class="stat-label">Sendt til AI (' + escHtml(afLabel(af.sentToAi)) + ')</div></div>';
+        }
+        if (af.aiClicks) {
+          afHtml += '<div class="stat-card" data-ai-funnel="aiClicks"><div class="stat-number">' + afNum(af.aiClicks.total) + '</div><div class="stat-label">Klikk fra AI-svar (' + escHtml(afLabel(af.aiClicks)) + ', minst)</div></div>';
+          var AF_VENDOR_LABELS = { chatgpt: 'ChatGPT', claude: 'Claude', perplexity: 'Perplexity', gemini: 'Gemini', copilot: 'Copilot', other: 'Andre AI' };
+          var afBv = af.aiClicks.byVendor || {};
+          Object.keys(AF_VENDOR_LABELS).forEach(function(k) {
+            var n = afNum(afBv[k]);
+            if (n > 0) afVendorHtml += '<li style="display:flex;justify-content:space-between;"><span>' + AF_VENDOR_LABELS[k] + '</span><span>' + n + '</span></li>';
+          });
+        }
+        if (af.contactClicks) {
+          var afFrom = af.contactClicks.fromAi || {};
+          afHtml += '<div class="stat-card" data-ai-funnel="contactClicks"><div class="stat-number">' + afNum(af.contactClicks.total) + '</div><div class="stat-label">Kontakt-klikk (' + escHtml(afLabel(af.contactClicks)) + ')';
+          afHtml += '<br>hvorav etter klikk fra AI-svar: <strong>' + afNum(afFrom.total) + '</strong> (' + escHtml(afLabel(afFrom)) + ')</div></div>';
+        }
+      }
+      document.getElementById('statsAiFunnel').innerHTML = afHtml;
+      document.getElementById('statsAiFunnelVendor').innerHTML = afVendorHtml || (af && af.aiClicks ? '<li style="color:var(--gray-500);">Ingen klikk fra AI-svar registrert enn&aring;.</li>' : '');
+      if (afCard) {
+        if (afHtml) afCard.classList.remove('hidden'); else afCard.classList.add('hidden');
+      }
+
       // Views by source
       var vbs = data.viewsBySource || { totals: {} };
       var totals = vbs.totals || {};
@@ -2511,7 +2593,7 @@
 
         var metaSpan = document.createElement('span');
         metaSpan.className = 'product-meta';
-        var metaParts = [t('cat_' + p.category) || p.category];
+        var metaParts = [productCategoryLabel(p.category)];
         if (p.organic) metaParts.push('\u2705 ' + t('organic_label'));
         if (p.seasonal) metaParts.push('\ud83c\udf43 ' + t('seasonal'));
         metaSpan.textContent = ' \u2022 ' + metaParts.join(' \u2022 ');
@@ -3109,6 +3191,10 @@
       var city = document.getElementById('regCity').value.trim();
       var email = document.getElementById('regEmail').value.trim();
       var tagsStr = document.getElementById('regTags').value.trim();
+      var website = document.getElementById('regWebsite').value.trim();
+      var phone = document.getElementById('regPhone').value.trim();
+      var orgNr = document.getElementById('regOrgNr').value.replace(/\s+/g, '');
+      var salesPlace = document.getElementById('regSalesPlace').value.trim();
 
       // Get selected categories
       var categories = [];
@@ -3128,6 +3214,13 @@
         return;
       }
 
+      if (orgNr && !/^\d{9}$/.test(orgNr)) {
+        showAlert('regAlert', 'Organisasjonsnummeret må være 9 siffer.', 'error');
+        return;
+      }
+      // A website typed without a scheme ("minogard.no") is still a website.
+      if (website && !/^https?:\/\//i.test(website)) website = 'https://' + website;
+
       var tags = tagsStr ? tagsStr.split(',').map(function(s) { return s.trim(); }).filter(Boolean) : ['local'];
 
       this.disabled = true;
@@ -3145,13 +3238,19 @@
           description: description,
           provider: name,
           contactEmail: email,
-          url: window.location.origin,
           role: 'producer',
           categories: categories,
           tags: tags,
           skills: skills,
-          location: city ? { city: city, lat: 59.91, lng: 10.75 } : undefined
+          // Only the city: coordinates are set later by geocoding the city,
+          // never guessed here (this used to send Oslo for every city).
+          location: city ? { city: city } : undefined
         };
+        // No website → no url. Never our own origin.
+        if (website) body.url = website;
+        if (orgNr) body.orgNr = orgNr;
+        if (phone) body.phone = phone;
+        if (salesPlace) body.salesPlace = salesPlace;
 
         var resp = await fetch(API + '/register', {
           method: 'POST',
@@ -3213,6 +3312,7 @@
                   document.getElementById('regCity').value = '';
                   document.getElementById('regEmail').value = '';
                   document.getElementById('regTags').value = '';
+                  ['regWebsite', 'regPhone', 'regOrgNr', 'regSalesPlace'].forEach(function(id) { document.getElementById(id).value = ''; });
                   document.querySelectorAll('#regCategories input[type="checkbox"]').forEach(function(cb) { cb.checked = false; });
 
                   // Done — skip the manual claim flow
@@ -3247,6 +3347,7 @@
           document.getElementById('regCity').value = '';
           document.getElementById('regEmail').value = '';
           document.getElementById('regTags').value = '';
+          ['regWebsite', 'regPhone', 'regOrgNr', 'regSalesPlace'].forEach(function(id) { document.getElementById(id).value = ''; });
           document.querySelectorAll('#regCategories input[type="checkbox"]').forEach(function(cb) { cb.checked = false; });
 
           // Legacy: populate claim search if element exists

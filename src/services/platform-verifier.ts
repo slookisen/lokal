@@ -77,8 +77,9 @@ export interface PlatformVerifierResult {
   failed: number;
   dry_run: boolean;
   verdicts: ClaimVerdictRow[];
-  /** Per-run verifier_state that was (or would be) written. */
-  runs: Array<{ run_id: string; state: VerifierState; written: boolean }>;
+  /** Per-run verifier_state that was (or would be) written. `reason` is
+   *  set to "no_probeable_claims" when every claim was a metric claim. */
+  runs: Array<{ run_id: string; state: VerifierState; written: boolean; reason?: string }>;
   /** Compact JSONL line for the shadow-parity comparator (see writer below). */
   parityLine: string;
 }
@@ -321,14 +322,45 @@ export async function probeClaim(args: {
   }
 }
 
+// ─── Metric claims ──────────────────────────────────────────────
+// A claim with `meta.metric === true` (strict boolean) is a metric, not a
+// statement to check (dev-request
+// 2026-11-29-verifier-krav-uten-probe-merkes-metrikk; platform-verifier.md §4
+// «Metric claims»): it is never probed and never counts toward the run's
+// state. It still gets a finding line, whose reason starts with "metric:" —
+// the prefix rollUpRunState keys off (same contract as the A2A verifier §6).
+export const NO_PROBEABLE_CLAIMS = "no_probeable_claims";
+
+function isMetricClaim(claim: Claim | undefined): boolean {
+  return claim?.meta?.metric === true;
+}
+
+function isMetricFinding(f: VerifierFinding): boolean {
+  return typeof f.reason === "string" && f.reason.startsWith("metric:");
+}
+
+function metricFinding(claim: Claim, claimIdx: number, now: () => number): VerifierFinding {
+  const kind = typeof claim.meta?.kind === "string" ? claim.meta.kind : String(claim.type);
+  return {
+    claim_idx: claimIdx,
+    probe_kind: "metric",
+    matched: false,
+    skipped: true,
+    reason: `metric: ${kind} not probed (meta.metric=true)`,
+    probed_at: ts(now),
+  };
+}
+
 // ─── Roll a run's findings up into a verifier_state ─────────────
-// SKILL rule: any matched=false-and-not-skipped → failed; else if every
-// finding skipped → skipped; else verified.
+// SKILL rule: metric findings never count; any matched=false-and-not-skipped
+// → failed; else if every counted finding skipped → skipped; else verified.
+// A run whose findings are all metrics is skipped (no_probeable_claims).
 export function rollUpRunState(findings: VerifierFinding[]): VerifierState {
-  if (findings.length === 0) return "skipped";
-  const anyFailed = findings.some((f) => f.matched === false && !f.skipped);
+  const counted = findings.filter((f) => !isMetricFinding(f));
+  if (counted.length === 0) return "skipped";
+  const anyFailed = counted.some((f) => f.matched === false && !f.skipped);
   if (anyFailed) return "failed";
-  const allSkipped = findings.every((f) => f.skipped === true);
+  const allSkipped = counted.every((f) => f.skipped === true);
   if (allSkipped) return "skipped";
   return "verified";
 }
@@ -368,8 +400,16 @@ export async function runPlatformVerifier(
     const claims = Array.isArray(run.claims) ? run.claims : [];
     const evidence = Array.isArray(run.evidence) ? run.evidence : [];
     const findings: VerifierFinding[] = [];
+    const allMetric = claims.length > 0 && claims.every((c) => isMetricClaim(c));
 
     for (let i = 0; i < claims.length; i++) {
+      if (isMetricClaim(claims[i])) {
+        // Not probed, not tallied, not in verdicts/parity — only a finding line.
+        const mf = metricFinding(claims[i], i, now);
+        if (allMetric) mf.reason += `; run skipped: ${NO_PROBEABLE_CLAIMS}`;
+        findings.push(mf);
+        continue;
+      }
       const finding = await probeClaim({
         claim: claims[i],
         claimIdx: i,
@@ -413,7 +453,11 @@ export async function runPlatformVerifier(
         written = false;
       }
     }
-    runs.push({ run_id: run.run_id, state, written });
+    runs.push(
+      allMetric
+        ? { run_id: run.run_id, state, written, reason: NO_PROBEABLE_CLAIMS }
+        : { run_id: run.run_id, state, written },
+    );
   }
 
   const result: PlatformVerifierResult = {

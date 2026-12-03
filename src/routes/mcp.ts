@@ -13,6 +13,7 @@
  * ChatGPT Developer Mode: paste https://rettfrabonden.com/mcp as the MCP URL.
  */
 
+import { mcpPackageVersion } from "../config/mcp-versions";
 import { Router, Request, Response } from "express";
 import { randomUUID } from "crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -25,7 +26,7 @@ import { slugify } from "../utils/slug";
 import { textEntries } from "../utils/text-entries";
 import { areGenericCategoryNames, isGenericCategoryName, isCategoryLabel } from "../utils/category-label";
 import { openingHoursText } from "../utils/opening-hours";
-import { addAiUtmParams, detectAiClient } from "../utils/url-utm";
+import { addAiUtmParams, aiClientFromHeaders, detectAiClient, sourceClientLabel } from "../utils/url-utm";
 import { tagMcpToolResults } from "../middleware/ai-profile-links";
 import { getDb } from "../database/init";
 import { isDisplayablePhone } from "../services/contact-normalizer";
@@ -38,6 +39,7 @@ import { evaluateStockFreshness } from "../services/supply-graph";
 import { stockSoftExpiryActiveFor, stockSoftExpiryBuyerTextNb } from "../services/stock-soft-expiry";
 import { findOffers, resolveOffersRadiusKm, resolveOffersLimit, type FindOffersResult } from "../services/catalog-offers";
 import { formatAddressLine } from "../utils/address-format";
+import { preferNamedAssistant } from "../utils/url-utm";
 import { DRINK_SUBCATEGORIES } from "../services/drink-taxonomy";
 import {
   createCart as svcCreateCart,
@@ -54,12 +56,13 @@ import {
 // conversation. buildRequestMeta stays for session/traffic classification.
 import { buildRequestMeta } from "../services/conversation-service";
 import { isMcpInitializeRequestBody, sendMcpSessionNotFound } from "../services/mcp-session-protocol";
+import { serveMcpRequestWithoutSession, shouldServeUnknownMcpIdStateless, TerminatedMcpIds } from "../services/mcp-stale-id-recovery";
 import { foreignPlaceIn } from "../services/outside-norway";
 import { recordMcpDelivery } from "../services/profile-ai-deliveries";
 import { searchCountable } from "../services/search-tracking";
 import { isPlausibleNorwayCoord } from "../services/geo-distance";
-import { BRAND_ENTITIES, brandMcpIcons } from "../config/brand-entities";
-import { publicListableSql, failsProducerRoleGate, isAgentIdPubliclyVisible, notOwnerHiddenSql, ownerHidesAgent, withoutOwnerHidden } from "../services/agent-visibility";
+import { BRAND_ENTITIES, brandMcpIcons, RFB_MCP_SERVER_TITLE } from "../config/brand-entities";
+import { publicListableSql, failsProducerRoleGate, isAgentIdPubliclyVisible, notOwnerHiddenSql, ownerHidesAgent, withoutOwnerHidden, isContactHiddenAgentId, withoutContactFields, redactContactText, redactKnowledgeFreeText, HIDDEN_CONTACT_NOTE_NB } from "../services/agent-visibility";
 import { companyFooterLineHtml } from "../services/company-legal";
 import { safeHonestCatalogCount } from "../services/honest-count";
 import { isPaymentsEnabled, isPaymentsLifecycleActive, submitCartWithPayments, resolvePaymentsStripeClient } from "../services/payment-service";
@@ -756,6 +759,15 @@ export function registerTools(
   // data; with ORDER_AGENT_ACTIONS_ENABLED alone its definition is unchanged.
   const orderMessagesOn = agentActionsOn && isOrderMessagesEnabled();
 
+  // C1-B3 (dev-request 2026-11-12-rfb-c1-claude-knapp-sporing-gjenkjenning):
+  // the session's client from its User-Agent, except that a generic SDK UA
+  // (Node SDK / Python SDK) yields to an assistant named in the initialize
+  // client name (claude-ai, Anthropic/…, claude-code → Claude). Only the UTM
+  // source of links and the source_client label read this; tool definitions
+  // and result text are unchanged.
+  const sessionClient = getClientIdentity;
+  getClientIdentity = () => preferNamedAssistant(sessionClient?.(), server.server?.getClientVersion?.()?.name);
+
   // «Klikk fra AI-svar» slice 3: every profile link in a tool result is tagged
   // for AI (utm_medium=mcp), including lokal_find_offers, lokal_cart_submit and
   // lokal_order_status, at this transport boundary only.
@@ -1197,7 +1209,12 @@ export function registerTools(
       const { agent, knowledge: rawKnowledge = {} as any, meta = {} as any } = info;
       // S2c-1: the owner's contact / price choices (null = not enforced).
       const ownerChoices = publicFieldChoices(agent.id);
-      const k = withoutHiddenContact(rawKnowledge, ownerChoices);
+      // A catalog_hidden row (the hidden test fixture): contact text in its
+      // free-text fields (description, specialties, payment, delivery,
+      // opening hours) is redacted as in `about` below.
+      const contactHidden = isContactHiddenAgentId(getDb(), agent.id);
+      const choiceKnowledge = withoutHiddenContact(rawKnowledge, ownerChoices);
+      const k = contactHidden ? redactKnowledgeFreeText(choiceKnowledge) : choiceKnowledge;
       const BASE_URL = process.env.BASE_URL || "https://rettfrabonden.com";
       const sections: string[] = [`# ${agent.name}`];
 
@@ -1213,21 +1230,30 @@ export function registerTools(
           // an AI agent must not relay the fleet's own working notes either.
           // I-N (AI2-08): scraped HTML tags («<br />») are no text either.
           // I-S (F1): an about of only tags gives no section.
-          const about = mcpProse(k.about);
+          const aboutRaw = mcpProse(k.about);
+          // A hidden row's free text may carry a website, e-mail or phone number.
+          const about = aboutRaw && contactHidden ? redactContactText(aboutRaw) : aboutRaw;
           if (about) sections.push(`\n${about}`);
         }
       }
 
-      // Contact
-      const contact: string[] = [];
-      if (k.address) contact.push(`📍 ${formatAddressLine(k.address, k.postalCode, agent.city)}`);
-      if (isDisplayablePhone(k.phone)) contact.push(`📞 ${k.phone}`);
-      if (k.email) contact.push(`✉️ ${k.email}`);
-      if (k.website) contact.push(`🌐 ${k.website}`);
-      if (contact.length) sections.push(`\n## Kontakt\n${contact.join("\n")}`);
+      if (contactHidden) {
+        // A catalog_hidden row (the hidden test fixture) is still described by
+        // id so it stays orderable, but its contact details and vCard link
+        // are a real person's and appear in no public answer (agent-visibility.ts).
+        sections.push(`\n${HIDDEN_CONTACT_NOTE_NB}`);
+      } else {
+        // Contact
+        const contact: string[] = [];
+        if (k.address) contact.push(`📍 ${formatAddressLine(k.address, k.postalCode, agent.city)}`);
+        if (isDisplayablePhone(k.phone)) contact.push(`📞 ${k.phone}`);
+        if (k.email) contact.push(`✉️ ${k.email}`);
+        if (k.website) contact.push(`🌐 ${k.website}`);
+        if (contact.length) sections.push(`\n## Kontakt\n${contact.join("\n")}`);
 
-      // vCard
-      sections.push(`\n🪪 [Last ned kontaktkort (vCard)](${addAiUtmParams(`${BASE_URL}/api/marketplace/agents/${agent.id}/vcard`, getClientIdentity?.())})`);
+        // vCard
+        sections.push(`\n🪪 [Last ned kontaktkort (vCard)](${addAiUtmParams(`${BASE_URL}/api/marketplace/agents/${agent.id}/vcard`, getClientIdentity?.())})`);
+      }
 
       // Opening hours (an array, or free text — see formatOpeningHoursForMcp)
       const hoursSection = formatOpeningHoursForMcp(k.openingHours);
@@ -1762,9 +1788,18 @@ export function registerTools(
         openWorldHint: false,
       },
     },
-    guardToolHandler("lokal_cart_create", async () => {
+    guardToolHandler("lokal_cart_create", async (_args: unknown, extra?: ToolExtra) => {
       try {
-        const result = svcCreateCart();
+        // C1-B2 (dev-request 2026-11-12-rfb-c1-claude-knapp-sporing-gjenkjenning):
+        // which AI assistant (session identity, else this call's headers /
+        // initialize client name — the F1-1 rule of book_gardssalg), stored on
+        // the cart only as a fixed label (sourceClientLabel), else NULL. Not in
+        // the result: the tool's answer is unchanged.
+        const sourceClient = sourceClientLabel(
+          getClientIdentity?.()
+            ?? aiClientFromHeaders(extra?.requestInfo?.headers, (server as any).server?.getClientVersion?.()?.name ?? null),
+        );
+        const result = svcCreateCart({ sourceClient });
         return {
           content: [{
             type: "text" as const,
@@ -2092,7 +2127,11 @@ export function registerTools(
         return { contents: [{ uri: uri.href, text: "Producer not found", mimeType: "text/plain" }] };
       }
       // S2c-1: without what the owner hid (not enforced = as before).
-      const shown = publicAgentInfo(info, publicFieldChoices(agentId));
+      const choiceShown = publicAgentInfo(info, publicFieldChoices(agentId));
+      // A catalog_hidden row never shows its contact details (see lokal_info).
+      const shown = isContactHiddenAgentId(getDb(), agentId)
+        ? { ...choiceShown, knowledge: withoutContactFields(choiceShown.knowledge) }
+        : choiceShown;
       return { contents: [{ uri: uri.href, text: JSON.stringify(shown, null, 2), mimeType: "application/json" }] };
     }
   );
@@ -2177,6 +2216,8 @@ function detectMcpClient(req: Request): string | undefined {
 
 
 const sessions = new Map<string, McpSession>();
+// F1-3: ids this process ended (DELETE or idle sweep) keep their 404.
+const terminatedSessions = new TerminatedMcpIds();
 const SESSION_TTL_MS = 30 * 60 * 1000; // 30 minutes
 
 // The /mcp rate limiter's "is this a live session?" check (mcpPrimaryKey in
@@ -2193,6 +2234,7 @@ setInterval(() => {
     if (now - session.lastActivity > SESSION_TTL_MS) {
       session.transport.close?.();
       sessions.delete(id);
+      terminatedSessions.add(id);
     }
   }
 }, 5 * 60 * 1000);
@@ -2246,8 +2288,24 @@ export function rfbMcpInstructions(): string {
  * the brand's name and 512 PNG logo from BRAND_ENTITIES.rfb, so the connector
  * shows the brand instead of the bare `name`. websiteUrl is BRAND_ENTITIES.rfb.url.
  */
-export const RFB_MCP_SERVER_TITLE = `${BRAND_ENTITIES.rfb.name} — Norwegian local food producers`;
+export { RFB_MCP_SERVER_TITLE };
 export const RFB_MCP_SERVER_ICONS = brandMcpIcons(BRAND_ENTITIES.rfb);
+
+/** One McpServer with the full tool set; used by a new session and by the stateless answer to an unknown id (F1-3). */
+function buildRfbMcpServer(
+  clientIdentity: string | undefined,
+  requestMeta: import("../services/conversation-service").RequestMeta | undefined,
+): McpServer {
+  const server = new McpServer({
+    name: "rett-fra-bonden",
+    version: mcpPackageVersion("rfb"),
+    title: RFB_MCP_SERVER_TITLE,
+    websiteUrl: BRAND_ENTITIES.rfb.url,
+    icons: RFB_MCP_SERVER_ICONS,
+  }, { instructions: rfbMcpInstructions(), maxToolInputElements: MCP_MAX_TOOL_INPUT_ELEMENTS });
+  registerTools(server, () => clientIdentity, () => requestMeta);
+  return server;
+}
 
 async function getOrCreateSession(
   sessionId: string | undefined,
@@ -2293,15 +2351,7 @@ async function getOrCreateSession(
   const clientIdentity = req ? detectMcpClient(req) : undefined;
   const requestMeta = req ? buildRequestMeta(req) : undefined;
 
-  const server = new McpServer({
-    name: "rett-fra-bonden",
-    version: "0.4.0",
-    title: RFB_MCP_SERVER_TITLE,
-    websiteUrl: BRAND_ENTITIES.rfb.url,
-    icons: RFB_MCP_SERVER_ICONS,
-  }, { instructions: rfbMcpInstructions(), maxToolInputElements: MCP_MAX_TOOL_INPUT_ELEMENTS });
-  const sessionRef: { clientIdentity?: string; requestMeta?: import("../services/conversation-service").RequestMeta } = { clientIdentity, requestMeta };
-  registerTools(server, () => sessionRef.clientIdentity, () => sessionRef.requestMeta);
+  const server = buildRfbMcpServer(clientIdentity, requestMeta);
 
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: () => id,
@@ -2320,6 +2370,12 @@ async function getOrCreateSession(
 router.post("/", async (req: Request, res: Response) => {
   try {
     const sessionId = req.headers["mcp-session-id"] as string | undefined;
+    // F1-3: an id this process does not know (e.g. from before a deploy) on a
+    // stateless request is answered without a session instead of a 404.
+    if (shouldServeUnknownMcpIdStateless(sessionId, (id) => sessions.has(id) || terminatedSessions.has(id), req.body)) {
+      await serveMcpRequestWithoutSession(buildRfbMcpServer(detectMcpClient(req), buildRequestMeta(req)), req, res, req.body);
+      return;
+    }
     const result = await getOrCreateSession(sessionId, isMcpInitializeRequestBody(req.body), req);
     if ("notFound" in result) {
       sendMcpSessionNotFound(res);
@@ -2400,6 +2456,7 @@ router.delete("/", async (req: Request, res: Response) => {
     const session = sessions.get(sessionId)!;
     session.transport.close?.();
     sessions.delete(sessionId);
+    terminatedSessions.add(sessionId);
   }
   res.status(200).json({ ok: true });
 });

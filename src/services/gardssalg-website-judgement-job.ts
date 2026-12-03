@@ -143,9 +143,9 @@ function configFor(apply: ApplyFn): ProposalQueueConfig {
     maxAgeDays: PROPOSAL_QUEUE_MAX_AGE_DAYS,
     writtenId: (r) => (r.result === "written" && typeof r.provider_id === "string" ? r.provider_id : null),
     claims: ({ written, processed, totals }) => [
-      { type: "db_state_change", value: written, meta: { kind: "website_judgements_applied", source: "website_judgement_job" } },
-      { type: "db_state_change", value: processed, meta: { kind: "website_judgements_processed" } },
-      { type: "db_state_change", value: totals.godkjenn ?? 0, meta: { kind: "website_judgements_approved", source: "website_judgement_job" } },
+      { type: "db_state_change", value: written, meta: { kind: "website_judgements_applied", source: "website_judgement_job", metric: true } },
+      { type: "db_state_change", value: processed, meta: { kind: "website_judgements_processed", metric: true } },
+      { type: "db_state_change", value: totals.godkjenn ?? 0, meta: { kind: "website_judgements_approved", source: "website_judgement_job", metric: true } },
     ],
     extraEvidence: [{ claimIdx: 2, id: (r) => (r.result === "written" && r.verdict === "GODKJENN" && typeof r.provider_id === "string" ? r.provider_id : null) }],
   };

@@ -67,6 +67,7 @@ import type Database from "better-sqlite3";
 import { parseContentFieldEvidence, PUBLISH_GATE_SQL } from "./experience-store";
 import { fetchPage, visibleTextOf, type FetchPageOptions } from "./fetch-page";
 import { summarizeAbout } from "./search-enrich";
+import { describeJudgeHttpError } from "./judge-error-body";
 // Reused, not reinvented (dev-request 2026-09-14-opplevagent-falske-
 // karantener-doede-sider-gjenopprett, spec item 1): the SAME hostname-list
 // "parked domain" classification dental_agents.hjemmeside cleanup already
@@ -269,7 +270,18 @@ export function samplePublishedExperiencesForHoldout(
 
 export type ExperienceContentJudgeVerdict =
   | { ok: true; verdict: "MATCH" | "MISMATCH"; reasoning: string }
-  | { ok: false; reasoning: string };
+  | {
+      ok: false;
+      reasoning: string;
+      /**
+       * Set ONLY when no model answer was obtained (missing API key, network
+       * error, non-2xx response, unreadable response JSON or envelope). Absent
+       * when the model did answer but the verdict token was ambiguous. A caller
+       * must not stamp a row as "checked" on an infra failure (an empty API
+       * credit once quarantined and stamped every new row as checked).
+       */
+      infraFailure?: true;
+    };
 
 const JUDGE_MATCH_TOKEN = "MATCH";
 const JUDGE_MISMATCH_TOKEN = "MISMATCH";
@@ -295,7 +307,7 @@ export async function judgeExperienceContentMatch(
 ): Promise<ExperienceContentJudgeVerdict> {
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) {
-    return { ok: false, reasoning: "ANTHROPIC_API_KEY mangler — avvist fail-closed" };
+    return { ok: false, reasoning: "ANTHROPIC_API_KEY mangler — avvist fail-closed", infraFailure: true };
   }
 
   const cappedPageText = (pageText || "").slice(0, JUDGE_PAGE_TEXT_CHAR_CAP);
@@ -344,24 +356,24 @@ Ved minste tvil, svar ${JUDGE_MISMATCH_TOKEN}.`;
       }),
     });
   } catch {
-    return { ok: false, reasoning: "nettverksfeil under dommer-kall — avvist fail-closed" }; // never fabricate
+    return { ok: false, reasoning: "nettverksfeil under dommer-kall — avvist fail-closed", infraFailure: true }; // never fabricate
   }
 
   if (!response.ok) {
-    return { ok: false, reasoning: `dommer-API svarte status ${response.status} — avvist fail-closed` };
+    return { ok: false, reasoning: `dommer-API svarte status ${await describeJudgeHttpError("judgeExperienceContent", response)} — avvist fail-closed`, infraFailure: true };
   }
 
   let result: any;
   try {
     result = await response.json();
   } catch {
-    return { ok: false, reasoning: "ikke-parsbar JSON fra dommer-API — avvist fail-closed" };
+    return { ok: false, reasoning: "ikke-parsbar JSON fra dommer-API — avvist fail-closed", infraFailure: true };
   }
 
   const contentArr = Array.isArray(result?.content) ? result.content : [];
   const text = contentArr.find((c: any) => c?.type === "text")?.text;
   if (typeof text !== "string") {
-    return { ok: false, reasoning: "uventet svarformat fra dommer-API — avvist fail-closed" };
+    return { ok: false, reasoning: "uventet svarformat fra dommer-API — avvist fail-closed", infraFailure: true };
   }
 
   const lines = text.trim().split(/\r?\n/).map((l) => l.trim()).filter((l) => l.length > 0);
@@ -441,6 +453,8 @@ export type EvidenceJudgeOutcome =
       verdict: "unresolved";
       reason: string;
       unresolvedReason: EvidencePageUnresolvedReason;
+      /** Set only when `unresolvedReason` is judge_failed and the judge got no model answer (see ExperienceContentJudgeVerdict.infraFailure). */
+      infraFailure?: true;
       pageText: string | null;
       currentSummary: string | null;
     };
@@ -477,23 +491,49 @@ export async function judgeExperienceEvidencePage(
     };
   }
 
-  const parkedByRequestedUrl = classifyHjemmeside(trimmed).reason === "parked";
-  const parkedByFinalUrl = classifyHjemmeside(fetchResult.finalUrl).reason === "parked";
+  return judgeFetchedEvidencePage(row, trimmed, fetchResult.html, fetchResult.finalUrl);
+}
+
+/**
+ * The post-fetch half of judgeExperienceEvidencePage() above, factored out
+ * (dev-request 2026-08-14-fetch-vegg-headless-fallback, slice R1) so a caller
+ * that already HAS the page content from a different fetch path — POST
+ * /admin/experiences-rejected-rejudge renders the evidence page headless via
+ * the render-worker instead of fetchPage() — runs the EXACT same parked-
+ * domain classification and LLM judge, never a second copy of either.
+ * judgeExperienceEvidencePage() itself delegates here unchanged, so its
+ * behaviour is byte-for-byte what it was before the split.
+ *
+ * Contract: `html`/`finalUrl` come from a SUCCESSFUL fetch — the caller owns
+ * the dead-page (fetch failure / HTTP >= 400) classification, since only the
+ * caller knows its own fetch mechanism's failure shape. `requestedUrl` is the
+ * (already trimmed) URL that was asked for; BOTH it and `finalUrl` are
+ * checked against classifyHjemmeside()'s parking-host list, same as before.
+ * Never throws (judgeExperienceContentMatch is never-throw).
+ */
+export async function judgeFetchedEvidencePage(
+  row: HoldoutExperienceRow,
+  requestedUrl: string,
+  html: string,
+  finalUrl: string,
+): Promise<EvidenceJudgeOutcome> {
+  const parkedByRequestedUrl = classifyHjemmeside(requestedUrl).reason === "parked";
+  const parkedByFinalUrl = classifyHjemmeside(finalUrl).reason === "parked";
   if (parkedByRequestedUrl || parkedByFinalUrl) {
     return {
       verdict: "unresolved",
-      reason: `evidenssiden er en parkert domeneside (${fetchResult.finalUrl})`,
+      reason: `evidenssiden er en parkert domeneside (${finalUrl})`,
       unresolvedReason: "evidence_page_parked",
       pageText: null,
       currentSummary: null,
     };
   }
 
-  const pageText = visibleTextOf(fetchResult.html);
-  const currentSummary = summarizeAbout(fetchResult.html);
+  const pageText = visibleTextOf(html);
+  const currentSummary = summarizeAbout(html);
   const judged = await judgeExperienceContentMatch(row, pageText);
   if (!judged.ok) {
-    return { verdict: "unresolved", reason: judged.reasoning, unresolvedReason: "judge_failed", pageText, currentSummary };
+    return { verdict: "unresolved", reason: judged.reasoning, unresolvedReason: "judge_failed", ...(judged.infraFailure ? { infraFailure: true as const } : {}), pageText, currentSummary };
   }
   return { verdict: judged.verdict, reason: judged.reasoning, pageText, currentSummary };
 }

@@ -4,8 +4,14 @@ import {
   getClaimProviderBySlug,
   deriveOrgLinkedEmailCandidatesWithHarvest,
   issueClaimMagicLink,
+  resendClaimLinkForToken,
   verifyClaimToken,
+  peekClaimToken,
+  confirmClaimToken,
+  type VerifyClaimResult,
+  type ClaimFirstCompletion,
   verifyGardssalgOwnerSessionToken,
+  gardssalgOwnerSessionCookieMaxAge,
   revokeClaimToken,
   updateClaimedProviderProfile,
   releaseClaimedProviderFieldLock,
@@ -24,10 +30,23 @@ import {
   type ClaimProviderRow,
 } from "../services/gardssalg-claim";
 import { getGardssalgOwnerStats } from "../services/gardssalg-owner-stats-service";
-import { emailService } from "../services/email-service";
+import { emailService, renderGardssalgClaimMagicLink, buildGardssalgClaimWelcomeEmail } from "../services/email-service";
+import { archiveGardssalgClaimMail, isGardssalgClaimWelcomeEmailEnabled, GARDSSALG_CLAIM_CRM_LINK_PLACEHOLDER } from "../services/gardssalg-claim-crm-archive";
 import { generalLimiter } from "../middleware/security";
 import { ownerBookingEnableBlock, type OwnerBookingBlock } from "../services/gardssalg-booking-gate";
-import { createGardssalgOwnerFeaturesRouter, gardssalgOwnerFeaturesTabOpen } from "./gardssalg-owner-features";
+import { createGardssalgOwnerFeaturesRouter, gardssalgOversiktHtml, gardssalgOwnerDashboardActiveFor, gardssalgOwnerDashboardOnForSession, gardssalgOwnerFeaturesTabOpen } from "./gardssalg-owner-features";
+import { gardssalgDashboardPath, wrapGardssalgDashboard } from "../owner-ui/gardssalg-dashboard";
+import { CLAIM_LINK_TEXTS, CLAIM_CONFIRM_TEXTS, MANUAL_CLAIM_TEXTS, MANUAL_CLAIM_FORM_TEXTS_NOT_APPROVED } from "./gardssalg-claim-texts";
+import { isManualClaimQueueEnabled, isManualClaimReceiptEnabled, sendManualClaimMail, submitManualClaim } from "../services/gardssalg-manual-claims";
+import {
+  gardssalgOwnerAddressEditOpenFor, saveGardssalgOwnerAddress, ownerAddressMessage, OWNER_ADDRESS_STREET_MAX, OWNER_ADDRESS_POSTSTED_MAX,
+  type OwnerAddressError, type OwnerAddressOutcome,
+} from "../services/gardssalg-owner-address";
+import { poststedForPostnummer } from "../services/norway-postnummer";
+import { isCrossSiteWrite, writeGuardRefusedBody, WRITE_GUARD_REFUSED_TITLE, WRITE_GUARD_CONTACT_OPPLEVAGENT } from "../middleware/same-origin-write";
+import { SlidingWindowCap } from "../services/a2a-traffic-classifier";
+import { getDb as getVerticalDb } from "../database/db-factory";
+import crypto from "crypto";
 
 // ─────────────────────────────────────────────────────────────────
 // GÅRDSSALG PRODUCER OWNER-CLAIM — dev-request 2026-07-21-opplevagent-
@@ -194,7 +213,8 @@ function bookingBlockAlertHtml(block: OwnerBookingBlock): string {
       Du kan ikke slå booking på igjen selv. Ta kontakt med ${CLAIM_MANUAL_FALLBACK_EMAIL}.
     </div>`;
   }
-  return `<div class="gc-alert gc-alert-error" role="alert" data-booking-state="needs_booking_email">${escapeHtml(block.message)}</div>`;
+  const state = block.reason === "pending_review" ? "pending_review" : "needs_booking_email";
+  return `<div class="gc-alert gc-alert-error" role="alert" data-booking-state="${state}">${escapeHtml(block.message)}</div>`;
 }
 
 // ── Cookie parsing (no new deps — same fallback approach as owner-portal.ts
@@ -220,15 +240,22 @@ function readSessionCookie(req: Request): string | undefined {
   return parsed[GARDSSALG_OWNER_SESSION_COOKIE];
 }
 
-export function sessionFromRequest(req: Request): { valid: boolean; providerId?: string; token?: string } {
+export function sessionFromRequest(req: Request, opts: { renew?: boolean } = {}): { valid: boolean; providerId?: string; token?: string } {
   const cookieToken = readSessionCookie(req);
   if (cookieToken) {
-    const s = verifyGardssalgOwnerSessionToken(cookieToken);
-    if (s.valid) return s;
+    const s = verifyGardssalgOwnerSessionToken(cookieToken, opts);
+    if (s.valid) {
+      // O3-3: a renewed cookie session gets its cookie re-set to the new expiry.
+      const res = (req as any).res as Response | undefined;
+      if (s.renewedExpiresAtMs && res && !res.headersSent && typeof res.cookie === "function") {
+        setOwnerSessionCookie(res, cookieToken, s.renewedExpiresAtMs - Date.now());
+      }
+      return s;
+    }
   }
   const authHeader = req.headers.authorization;
   if (authHeader && authHeader.startsWith("Bearer ")) {
-    const s = verifyGardssalgOwnerSessionToken(authHeader.substring(7));
+    const s = verifyGardssalgOwnerSessionToken(authHeader.substring(7), opts);
     if (s.valid) return s;
   }
   return { valid: false };
@@ -242,6 +269,7 @@ export function sessionFromRequest(req: Request): { valid: boolean; providerId?:
 // even apply here; this page just never registers one).
 // ─────────────────────────────────────────────────────────────────
 const SHELL_CSS = `
+  :root { color-scheme: light; }
   *, *::before, *::after { box-sizing: border-box; }
   body { margin: 0; background: #f4f1ea; color: #1a1a1a; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; line-height: 1.6; }
   a { color: #0f5a50; }
@@ -288,6 +316,7 @@ function shell(title: string, body: string): string {
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="robots" content="noindex,nofollow">
+  <meta name="color-scheme" content="light">
   <title>${escapeHtml(title)} — Opplevagent</title>
   <style>${SHELL_CSS}</style>
 </head>
@@ -317,6 +346,110 @@ function manualFallbackBlock(): string {
   </div>`;
 }
 
+// ── Dead claim link: message + «Send ny lenke» (A2A dev-request 2026-11-12-
+// opplevagent-o3-eierkrav-og-innlogging, O3-1; funn R12) ──────────────────
+// An expired, revoked, unknown or missing token on magic-link-verify used to
+// redirect to /kategori/gardssalg?error=invalid_token, which shows nothing.
+// It now answers 200 with the approved OA-4 texts and a form that posts the
+// same token back to /kategori/gardssalg/eier/send-ny-lenke. That POST sends
+// a new link only to the address already on that claim row (see
+// resendClaimLinkForToken) and answers with the same page whether or not
+// anything was sent. Both pages are no-store and no-referrer (the token is in
+// the URL and in the form); nothing here logs a token or a link.
+const CLAIM_TOKEN_SHAPE = /^[0-9a-f]{64}$/;
+
+function claimHelpHtml(): string {
+  const [before, after] = CLAIM_LINK_TEXTS["claim.help"].split("{kontaktadresse}");
+  return `<p>${escapeHtml(before)}<a href="mailto:${CLAIM_MANUAL_FALLBACK_EMAIL}">${CLAIM_MANUAL_FALLBACK_EMAIL}</a>${escapeHtml(after)}</p>`;
+}
+
+function claimInvalidPage(token: string): string {
+  const T = CLAIM_LINK_TEXTS;
+  // Only a token-shaped value is echoed back into the form; anything else
+  // posts an empty token, which gets the same answer.
+  const tokenValue = CLAIM_TOKEN_SHAPE.test(token) ? token : "";
+  return shell(T["claim.invalid.heading"], `<div class="gc-card" data-gc-claim-invalid="1">
+    <h1>${escapeHtml(T["claim.invalid.heading"])}</h1>
+    <p>${escapeHtml(T["claim.invalid.body"])}</p>
+    <form id="gc-claim-resend-form" method="post" action="/kategori/gardssalg/eier/send-ny-lenke">
+      <input type="hidden" name="token" value="${escapeHtml(tokenValue)}">
+      <div class="gc-form-actions">
+        <button type="submit" class="gc-btn gc-btn-primary">${escapeHtml(T["claim.invalid.button"])}</button>
+      </div>
+    </form>
+    ${claimHelpHtml()}
+  </div>`);
+}
+
+function claimResendAnswerPage(outcome: "done" | "too_many"): string {
+  const T = CLAIM_LINK_TEXTS;
+  const text = outcome === "too_many" ? T["claim.resend.tooMany"] : T["claim.resend.done"];
+  const cls = outcome === "too_many" ? "gc-alert gc-alert-error" : "gc-alert gc-alert-ok";
+  return shell(T["claim.invalid.button"], `<div class="gc-card" data-gc-claim-resend="${outcome}">
+    <h1>${escapeHtml(T["claim.invalid.button"])}</h1>
+    <div class="${cls}" role="status">${escapeHtml(text)}</div>
+    ${claimHelpHtml()}
+  </div>`);
+}
+
+function sendClaimLinkPage(res: Response, html: string) {
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  return res.status(200).send(html);
+}
+
+/** Mails a claim row's link with the existing claim-link e-mail. Never logs the link.
+ *  O3-4 (welcome flag on): the sent mail is filed in the CRM without the link. */
+function mailClaimLink(providerId: string, providerName: string, claim: { token: string; email: string; isTest: boolean; claimId?: string }): void {
+  const verifyUrl = `${OPPLEVAGENT_BASE_URL}/kategori/gardssalg/eier/magic-link-verify?token=${claim.token}`;
+  emailService
+    .sendGardssalgClaimMagicLink({
+      to: claim.email,
+      providerName,
+      verifyUrl,
+      // Read from the claim row (is_test) rather than hardcoded.
+      isTestSend: claim.isTest,
+    })
+    .then((emailResult) => {
+      if (!emailResult.success) {
+        console.error(`[gardssalg-claim] Failed to send magic link email for provider ${providerId}`);
+      }
+      if (isGardssalgClaimWelcomeEmailEnabled()) {
+        archiveGardssalgClaimMail({
+          kind: "magic_link",
+          providerId,
+          claimId: claim.claimId,
+          to: claim.email,
+          rendered: renderGardssalgClaimMagicLink(providerName, GARDSSALG_CLAIM_CRM_LINK_PLACEHOLDER),
+          isTest: claim.isTest,
+          sendResult: emailResult,
+        });
+      }
+    })
+    .catch((e) => console.error("[gardssalg-claim] sendGardssalgClaimMagicLink error:", e));
+}
+
+// POST /kategori/gardssalg/eier/send-ny-lenke — the «Send ny lenke» form.
+// Reads only `token` from the body; an address in the body is never read.
+router.post(
+  "/kategori/gardssalg/eier/send-ny-lenke",
+  generalLimiter,
+  express.urlencoded({ extended: false }),
+  async (req: Request, res: Response) => {
+    let outcome: "done" | "too_many" = "done";
+    try {
+      const result = await resendClaimLinkForToken((req.body as any)?.token);
+      outcome = result.outcome;
+      if (result.outcome === "done" && result.issued) {
+        mailClaimLink(result.issued.providerId, result.issued.providerName || "din profil", result.issued);
+      }
+    } catch (err: any) {
+      console.error("[gardssalg-claim] POST send-ny-lenke error:", String(err?.message || err));
+    }
+    return sendClaimLinkPage(res, claimResendAnswerPage(outcome));
+  },
+);
+
 // ─────────────────────────────────────────────────────────────────
 // GET /kategori/gardssalg/eier/magic-link-verify?token=... — validate,
 // mark used, stamp content_source='claim' (verifyClaimToken), set session
@@ -331,29 +464,152 @@ router.get("/kategori/gardssalg/eier/magic-link-verify", generalLimiter, (req: R
   try {
     const { token } = req.query;
     if (!token || typeof token !== "string") {
-      return res.redirect(302, "/kategori/gardssalg?error=invalid_token");
+      return sendClaimLinkPage(res, claimInvalidPage(""));
+    }
+    if (claimConfirmStepEnabled()) {
+      // O3-2: the GET only looks. No row changes, no cookie.
+      const peek = peekClaimToken(token);
+      const provider = peek.valid && peek.providerId ? getClaimProviderById(peek.providerId) : null;
+      if (!provider) return sendClaimLinkPage(res, claimInvalidPage(token));
+      return sendClaimLinkPage(res, claimConfirmPage(token, provider.navn));
     }
     const result = verifyClaimToken(token);
     if (!result.valid || !result.providerId) {
-      return res.redirect(302, "/kategori/gardssalg?error=invalid_token");
+      return sendClaimLinkPage(res, claimInvalidPage(token));
     }
-
-    res.cookie(GARDSSALG_OWNER_SESSION_COOKIE, result.token, {
-      path: "/",
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-      httpOnly: true,
-      secure: true,
-      sameSite: "lax",
-    });
-
-    const provider = getClaimProviderById(result.providerId);
-    const target = provider?.slug ? `/kategori/gardssalg/eier/${encodeURIComponent(provider.slug)}/portal` : "/kategori/gardssalg";
-    return res.redirect(302, target);
+    return grantOwnerSessionAndRedirect(res, result);
   } catch (err) {
     console.error("[gardssalg-claim] magic-link-verify error:", err);
     return res.redirect(302, "/kategori/gardssalg?error=verify_failed");
   }
 });
+
+/** Session cookie + redirect to the portal after a successful claim — the
+ *  same answer the link GET has always given; the O3-2 confirm POST reuses it. */
+function setOwnerSessionCookie(res: Response, token: string, maxAgeMs: number) {
+  res.cookie(GARDSSALG_OWNER_SESSION_COOKIE, token, {
+    path: "/",
+    maxAge: maxAgeMs,
+    httpOnly: true,
+    secure: true,
+    sameSite: "lax",
+  });
+}
+
+function grantOwnerSessionAndRedirect(res: Response, result: VerifyClaimResult) {
+  // Flag off: the fixed 7 days as before (O3-3: services/gardssalg-owner-session-sliding.ts).
+  setOwnerSessionCookie(res, result.token!, gardssalgOwnerSessionCookieMaxAge(result.token!));
+
+  const provider = getClaimProviderById(result.providerId!);
+  if (result.firstCompletion && isGardssalgClaimWelcomeEmailEnabled()) {
+    mailClaimWelcome(result.providerId!, provider, result.firstCompletion);
+  }
+  const target = provider?.slug ? `/kategori/gardssalg/eier/${encodeURIComponent(provider.slug)}/portal` : "/kategori/gardssalg";
+  return res.redirect(302, target);
+}
+
+// ── O3-4: «Du er nå eier av profilen» after a completed claim (A2A
+// dev-request 2026-11-12-opplevagent-o3-eierkrav-og-innlogging; flag
+// GARDSSALG_CLAIM_WELCOME_EMAIL_ENABLED, default off, read per request) ─────
+// Both claim paths end in grantOwnerSessionAndRedirect() above: the link GET
+// (confirm step off) and the confirm POST (confirm step on). The service sets
+// result.firstCompletion only on the use that completed the claim (row used
+// 0 -> 1, and this address never completed a claim on the provider before),
+// so a re-click, a second POST or a later login link sends nothing. The mail
+// goes only to the address the claim was made with. With the flag on, the
+// sent mail is filed in the producer's CRM thread (fail-open).
+function mailClaimWelcome(providerId: string, provider: ClaimProviderRow | null, done: ClaimFirstCompletion): void {
+  if (!provider?.slug) {
+    console.error(`[gardssalg-claim] welcome mail for provider ${providerId} not sent: no login page (no slug)`);
+    return;
+  }
+  const providerName = provider.navn || "din profil";
+  // The owner login page, where an owner asks for a new login link.
+  const loginUrl = `${OPPLEVAGENT_BASE_URL}/kategori/gardssalg/eier/${encodeURIComponent(provider.slug)}`;
+  emailService
+    .sendGardssalgClaimWelcome({ to: done.email, providerName, loginUrl, isTestSend: done.isTest })
+    .then((sendResult) => {
+      if (!sendResult.success) console.error(`[gardssalg-claim] welcome mail for provider ${providerId} was not sent`);
+      archiveGardssalgClaimMail({
+        kind: "welcome",
+        providerId,
+        claimId: done.claimId,
+        to: done.email,
+        rendered: buildGardssalgClaimWelcomeEmail(providerName, loginUrl),
+        isTest: done.isTest,
+        sendResult,
+      });
+    })
+    .catch((e) => console.error("[gardssalg-claim] welcome mail error:", e instanceof Error ? e.message : "error"));
+}
+
+// ── O3-2: a GET does not grant ownership (A2A dev-request 2026-11-12-
+// opplevagent-o3-eierkrav-og-innlogging; flag GARDSSALG_CLAIM_CONFIRM_STEP_
+// ENABLED, default off, read per request) ───────────────────────────────────
+// With the flag on, the link GET above renders a confirm page (OA-4 part 2)
+// and writes nothing, so an e-mail scanner that opens the link triggers
+// nothing. Ownership and the session come only from the POST below, which
+// takes the token in the form body (never in a URL or a log) and accepts a
+// link once: a second POST gets the O3-1 dead-link page. The token itself is
+// the capability, as on send-ny-lenke; no session exists before this POST.
+// «Dette er ikke meg» posts action=not_me and changes nothing.
+// With the flag off the POST route falls through (next()), exactly as before
+// it existed, and the GET behaves as it always has.
+export function claimConfirmStepEnabled(): boolean {
+  return process.env.GARDSSALG_CLAIM_CONFIRM_STEP_ENABLED === "true";
+}
+
+const CLAIM_CONFIRM_PATH = "/kategori/gardssalg/eier/magic-link-confirm";
+
+function fillProdusent(text: string, produsent: string): string {
+  return text.split("{produsent}").map(escapeHtml).join(escapeHtml(produsent));
+}
+
+function claimConfirmPage(token: string, produsent: string): string {
+  const T = CLAIM_CONFIRM_TEXTS;
+  return shell(T["claim.confirm.heading"].replace("{produsent}", produsent), `<div class="gc-card" data-gc-claim-confirm="1">
+    <h1>${fillProdusent(T["claim.confirm.heading"], produsent)}</h1>
+    <p>${escapeHtml(T["claim.confirm.body"])}</p>
+    <p>${fillProdusent(T["claim.confirm.responsibility"], produsent)}</p>
+    <form id="gc-claim-confirm-form" method="post" action="${CLAIM_CONFIRM_PATH}">
+      <input type="hidden" name="token" value="${escapeHtml(token)}">
+      <div class="gc-form-actions">
+        <button type="submit" name="action" value="confirm" class="gc-btn gc-btn-primary">${escapeHtml(T["claim.confirm.button"])}</button>
+        <button type="submit" name="action" value="not_me" class="gc-btn gc-btn-ghost">${escapeHtml(T["claim.confirm.notMe"])}</button>
+      </div>
+    </form>
+    ${claimHelpHtml()}
+  </div>`);
+}
+
+function claimNotMePage(): string {
+  const T = CLAIM_CONFIRM_TEXTS;
+  return shell(T["claim.confirm.notMe"], `<div class="gc-card" data-gc-claim-not-me="1">
+    <h1>${escapeHtml(T["claim.confirm.notMe"])}</h1>
+    <p>${escapeHtml(T["claim.confirm.notMe.done"])}</p>
+  </div>`);
+}
+
+router.post(
+  CLAIM_CONFIRM_PATH,
+  generalLimiter,
+  express.urlencoded({ extended: false }),
+  (req: Request, res: Response, next: express.NextFunction) => {
+    if (!claimConfirmStepEnabled()) return next();
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      if (body.action === "not_me") return sendClaimLinkPage(res, claimNotMePage());
+      const token = typeof body.token === "string" ? body.token : "";
+      const result = token ? confirmClaimToken(token) : { valid: false };
+      if (!result.valid || !result.providerId) return sendClaimLinkPage(res, claimInvalidPage(token));
+      res.setHeader("Cache-Control", "no-store");
+      return grantOwnerSessionAndRedirect(res, result);
+    } catch (err: any) {
+      console.error("[gardssalg-claim] magic-link-confirm error:", String(err?.message || err));
+      return res.redirect(302, "/kategori/gardssalg?error=verify_failed");
+    }
+  },
+);
 
 // ─────────────────────────────────────────────────────────────────
 // GET /kategori/gardssalg/eier/:providerSlug — unauthenticated claim entry
@@ -372,6 +628,22 @@ router.get("/kategori/gardssalg/eier/:providerSlug", generalLimiter, async (req:
     const slug = String((req.params as any).providerSlug || "");
     const provider = getClaimProviderBySlug(slug);
     if (!provider) return res.status(404).send(notFoundPage());
+
+    // Slice 5 (dev-request 2026-11-24-opplevagent-eierdashbord-lyst-tema-og-
+    // testfunn): the logged-in owner of THIS profile, with the owner dashboard
+    // on, goes straight to «Oversikt» instead of «Er dette din bedrift?».
+    // Same session helper and dashboard gate as the portal itself; anyone
+    // else (no or invalid session, another profile's owner, dashboard off)
+    // gets the claim page exactly as before. The session is read only when
+    // the dashboard is on for this profile, and read only (renew: false — no
+    // renewal UPDATE, no Set-Cookie); the portal renews it as before. Checked
+    // before the address harvest, so the redirect costs the website nothing.
+    if (gardssalgOwnerDashboardActiveFor(provider.id)
+      && gardssalgOwnerDashboardOnForSession(provider.id, sessionFromRequest(req, { renew: false }))) {
+      res.setHeader("Cache-Control", "private, no-store");
+      res.setHeader("Vary", "Cookie");
+      return res.redirect(302, gardssalgDashboardPath(slug, "oversikt"));
+    }
 
     // Must mirror issueClaimMagicLink()'s own derivation exactly — otherwise
     // this page could show the "send me a link" form for a provider whose
@@ -404,7 +676,8 @@ router.get("/kategori/gardssalg/eier/:providerSlug", generalLimiter, async (req:
     }
 
     if (candidates.length === 0) {
-      return res.send(shell("Er dette din bedrift?", `${alert}${manualFallbackBlock()}
+      const manualForm = isManualClaimQueueEnabled() && !isGardssalgProviderClaimed(provider.id) ? manualClaimFormHtml(provider) : "";
+      return res.send(shell("Er dette din bedrift?", `${alert}${manualFallbackBlock()}${manualForm}
         <div class="gc-card"><a href="${escapeHtml(backUrl)}" class="gc-btn gc-btn-secondary">Tilbake til profilen</a></div>`));
     }
 
@@ -566,30 +839,59 @@ router.post(
       return res.redirect(303, `${redirectBase}?status=error&reason=${encodeURIComponent(result.error)}`);
     }
 
-    const verifyUrl = `${OPPLEVAGENT_BASE_URL}/kategori/gardssalg/eier/magic-link-verify?token=${result.claim.token}`;
-    emailService
-      .sendGardssalgClaimMagicLink({
-        to: result.claim.email,
-        providerName: provider?.navn || "din profil",
-        verifyUrl,
-        // Always false on this public route (issueClaimMagicLink above is
-        // called with no opts, so result.claim.isTest can only be false here).
-        // Read from the claim row rather than hardcoded so the admin test
-        // route below shares this exact send path.
-        isTestSend: result.claim.isTest,
-      })
-      .then((emailResult) => {
-        if (!emailResult.success) {
-          console.error(`[gardssalg-claim] Failed to send magic link email for provider ${providerId}`);
-        }
-      })
-      .catch((e) => console.error("[gardssalg-claim] sendGardssalgClaimMagicLink error:", e));
+    // result.claim.isTest is always false on this public route
+    // (issueClaimMagicLink above is called without opts.isTest).
+    mailClaimLink(providerId, provider?.navn || "din profil", result.claim);
 
     if (wantsJson) {
       return res.json({ success: true, maskedEmail: result.claim.maskedEmail, message: "Innloggingslenke sendt." });
     }
     if (!redirectBase) return res.status(404).send(notFoundPage());
     return res.redirect(303, `${redirectBase}?status=sent`);
+  },
+);
+
+// ── O3-5: manual claim into the admin queue (services/gardssalg-manual-claims.ts),
+// flag GARDSSALG_CLAIM_MANUAL_QUEUE_ENABLED (default off: the POST falls through,
+// the page is as before). Same answer for a new and an already queued claim. The
+// receipt (GARDSSALG_CLAIM_MANUAL_QUEUE_RECEIPT_ENABLED, default off) goes once,
+// to the address the claimant typed.
+function manualClaimFormHtml(provider: ClaimProviderRow): string {
+  const T = MANUAL_CLAIM_FORM_TEXTS_NOT_APPROVED;
+  return `<div class="gc-card" data-gc-manual-claim="1">
+    <h2>${escapeHtml(T.heading)}</h2>
+    <p>${fillProdusent(T.intro, provider.navn)}</p>
+    <form method="post" action="/kategori/gardssalg/eier/${encodeURIComponent(provider.id)}/manuelt-krav">
+      <div class="gc-field"><label for="gc-mk-name">${escapeHtml(T.name)}</label><input id="gc-mk-name" name="name" required maxlength="200"></div>
+      <div class="gc-field"><label for="gc-mk-email">${escapeHtml(T.email)}</label><input id="gc-mk-email" name="email" type="email" required maxlength="254"></div>
+      <div class="gc-field"><label for="gc-mk-msg">${escapeHtml(T.message)}</label><textarea id="gc-mk-msg" name="message" maxlength="2000"></textarea></div>
+      <div class="gc-form-actions"><button type="submit" class="gc-btn gc-btn-primary">${escapeHtml(T.button)}</button></div>
+    </form>
+  </div>`;
+}
+
+router.post("/kategori/gardssalg/eier/:providerId/manuelt-krav", generalLimiter, express.json(), express.urlencoded({ extended: false }),
+  async (req: Request, res: Response, next: express.NextFunction) => {
+    if (!isManualClaimQueueEnabled()) return next();
+    const wantsJson = (req.headers["content-type"] || "").includes("application/json") || (req.headers.accept || "").includes("application/json");
+    const T = MANUAL_CLAIM_FORM_TEXTS_NOT_APPROVED;
+    let result: Awaited<ReturnType<typeof submitManualClaim>>;
+    try {
+      result = await submitManualClaim(String((req.params as any).providerId || ""), (req.body ?? {}) as Record<string, unknown>);
+    } catch (err) {
+      console.error("[gardssalg-claim] POST manuelt-krav error:", err instanceof Error ? err.message : "error");
+      return wantsJson ? res.status(500).json({ success: false, error: "internal_error" }) : res.status(500).send(shell("Feil", `<div class="gc-card"><h1>Noe gikk galt</h1><p>Prøv igjen senere.</p></div>`));
+    }
+    if (!result.ok) {
+      const status = { provider_not_found: 404, invalid_input: 400, already_claimed: 409, self_service_available: 409, too_many: 429 }[result.error];
+      if (wantsJson) return res.status(status).json({ success: false, error: result.error });
+      if (result.error === "provider_not_found") return res.status(404).send(notFoundPage());
+      const msg = result.error === "invalid_input" ? T.invalid : T.failed;
+      return res.status(status).send(shell(T.heading, `<div class="gc-card"><div class="gc-alert gc-alert-error" role="alert">${escapeHtml(msg)}</div></div>`));
+    }
+    if (result.created && isManualClaimReceiptEnabled()) sendManualClaimMail("receipt", result.id, result.email, result.provider.navn || "din profil");
+    if (wantsJson) return res.json({ success: true });
+    return res.send(shell(T.heading, `<div class="gc-card"><div class="gc-alert gc-alert-ok" role="status">${fillProdusent(MANUAL_CLAIM_TEXTS["claim.manual.receipt.page"], result.provider.navn)}</div></div>`));
   },
 );
 
@@ -653,6 +955,16 @@ router.get("/kategori/gardssalg/eier/:providerSlug/portal", generalLimiter, (req
         `<button type="submit" form="gc-release-form" class="gc-btn gc-btn-secondary gc-btn-small" name="release_field" value="${field}">La Opplevagent oppdatere dette</button></div>`;
     };
 
+    // O2-1/O2-3 (dev-request 2026-11-12-opplevagent-o2-eierdashbord-for-besok):
+    // with the owner dashboard on, the portal is «Oversikt» — the overview card
+    // goes under the name card. Off = "" and the page exactly as before.
+    const dashboardOn = gardssalgOwnerDashboardOnForSession(provider.id, session);
+    const overviewHtml = dashboardOn ? gardssalgOversiktHtml(provider.id, slug) : "";
+    // Slice 4 (dev-request 2026-11-24-opplevagent-eierdashbord-lyst-tema-og-
+    // testfunn): with the dashboard on, the numbers live in «Statistikk» only —
+    // «Oversikt» drops the old stats box (and its fetch), which showed «Med i
+    // AI-søk» twice with labels unlike the tab's. Off = the box as before.
+
     const body = `
       <div class="gc-card">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
@@ -665,7 +977,7 @@ router.get("/kategori/gardssalg/eier/:providerSlug/portal", generalLimiter, (req
         ${alert}
         ${locked ? `<div class="gc-alert gc-alert-error" role="alert">Teksten i denne profilen er låst av Opplevagent-support. Kontakt ${CLAIM_MANUAL_FALLBACK_EMAIL} for å endre den. Booking kan du fortsatt slå av og på selv.</div>` : ""}
       </div>
-      ${mineValgCardHtml(slug, provider.id)}<div class="gc-card">
+      ${overviewHtml}${mineValgCardHtml(slug, provider.id)}<div class="gc-card">
         <h2>Profilinformasjon</h2>
         <form id="gc-profile-form" method="post" action="/kategori/gardssalg/eier/${encodeURIComponent(slug)}/save" novalidate>
           <div class="gc-field">
@@ -705,16 +1017,16 @@ router.get("/kategori/gardssalg/eier/:providerSlug/portal", generalLimiter, (req
           <div id="gc-save-status" aria-live="polite"></div>
         </form>
         <form id="gc-release-form" method="post" action="${releaseAction}"></form>
-      </div>
+      </div>${ownerAddressCardHtml(slug, provider, req.query as Record<string, unknown>)}
       ${mineValg && ownerControlsVisibility(visibilityState) ? mineValgMovedCardHtml(slug) : visibilityCardHtml(slug, visibilityState)}
-      <div class="gc-card">
+      ${dashboardOn ? "" : `<div class="gc-card">
         <h2>Statistikk</h2>
         <div id="gc-stats" class="gc-stats"><div class="gc-stat"><div class="gc-stat-num">…</div><div class="gc-stat-label">Laster</div></div></div>
         <p id="gc-stats-note" style="margin-top:12px;color:#737373;font-size:0.82rem;"></p>
       </div>
-      <script>
+      `}<script>
       (function () {
-        fetch("/api/opplevelser/gardssalg-claim/${encodeURIComponent(provider.id)}/stats", { credentials: "same-origin" })
+        ${dashboardOn ? "" : `fetch("/api/opplevelser/gardssalg-claim/${encodeURIComponent(provider.id)}/stats", { credentials: "same-origin" })
           .then(function (r) { return r.json(); })
           .then(function (j) {
             var el = document.getElementById("gc-stats");
@@ -738,7 +1050,7 @@ router.get("/kategori/gardssalg/eier/:providerSlug/portal", generalLimiter, (req
               note.textContent = "Ikke tilgjengelig ennå: " + j.stats.notAvailable.join(", ") + ".";
             }
           }).catch(function () {});
-
+`}
         var gcDescribeSaveOutcome = ${describeSaveOutcome.toString()};
 
         var form = document.getElementById("gc-profile-form");
@@ -795,6 +1107,13 @@ router.get("/kategori/gardssalg/eier/:providerSlug/portal", generalLimiter, (req
       })();
       </script>
     `;
+    // O2-1 (dev-request 2026-11-12-opplevagent-o2-eierdashbord-for-besok): with
+    // the gårdssalg owner dashboard on for this owner, the portal is «Oversikt»
+    // inside the shell, sent no-store. Off = the response exactly as before.
+    if (dashboardOn) {
+      res.setHeader("Cache-Control", "no-store");
+      return res.send(shell(`Eierportal · ${provider.navn}`, wrapGardssalgDashboard(slug, "oversikt", body, CLAIM_MANUAL_FALLBACK_EMAIL)));
+    }
     return res.send(shell(`Eierportal · ${provider.navn}`, body));
   } catch (err) {
     console.error("[gardssalg-claim] GET portal error:", err);
@@ -804,7 +1123,7 @@ router.get("/kategori/gardssalg/eier/:providerSlug/portal", generalLimiter, (req
 
 // «Mine valg» tab (dev-request 2026-10-22-opplevagent-mine-valg-gardssalg,
 // O1a): a link card, only while the tab is open for this producer
-// (OA_OWNER_FEATURES_ENABLED + allowlist + test producer). Otherwise nothing
+// (OA_OWNER_FEATURES_ENABLED + allowlist). Otherwise nothing
 // is added and the portal is exactly as before.
 function mineValgCardHtml(slug: string, providerId: string): string {
   if (!gardssalgOwnerFeaturesTabOpen(providerId)) return "";
@@ -816,7 +1135,7 @@ function mineValgCardHtml(slug: string, providerId: string): string {
 }
 
 // O1b (v2 principle 7, «Én bryter, ett sted»): while the «Mine valg» tab is
-// open for this producer (flag + allowlist + test producer, the same check as
+// open for this producer (flag + allowlist, the same check as
 // the tab itself, plus the live claim the tab requires), «Ta imot besøk»
 // (booking.enabled ↔ booking_live) and the profile pause (visibility.profile)
 // are chosen there only. The portal then shows no booking checkbox and no
@@ -887,6 +1206,211 @@ router.post(
     if (!outcome.ok && outcome.error === "booking_blocked") return res.redirect(303, `${base}?status=booking_blocked`);
     if (!outcome.ok) return res.redirect(303, `${base}?status=error`);
     return res.redirect(303, `${base}?status=saved`);
+  },
+);
+
+// ─────────────────────────────────────────────────────────────────
+// The owner changes the address — dev-request 2026-11-26-opplevagent-eier-
+// endrer-adresse-selv (slookisen/A2A), slice 1. Behind
+// GARDSSALG_OWNER_ADDRESS_EDIT_ENABLED (off | pilot | 1, default off;
+// services/gardssalg-owner-address.ts):
+//   flag off for the producer → no card on the portal, and both POST routes
+//   fall through (next('route') → 404), nothing read or written.
+// Then, before anything is written: the producer row (404); the owner
+// session (401 / the login page); the session is this producer's (403); a
+// live claim (403); the same-origin write check (isCrossSiteWrite, 403); a
+// per-session cap on saves (each save is one map lookup; 429 / «for mange»).
+// The save itself (saveGardssalgOwnerAddress): the address-unit rules and
+// the map lookup of the CS address writing, then the one-unit writer with
+// the owner-portal context — adresse, postnummer, poststed, lat, lon
+// together or not at all, with the owner as the source. The owner lock for
+// every other writer is unchanged.
+//   POST /kategori/gardssalg/eier/:providerSlug/adresse              form, 303 back to the card
+//   POST /api/opplevelser/gardssalg-claim/:providerId/update-address  JSON
+// ─────────────────────────────────────────────────────────────────
+
+/** Saves per session token per minute (each one is a map lookup). */
+export const GARDSSALG_OWNER_ADDRESS_SAVES_PER_MINUTE = 10;
+const ownerAddressCap = new SlidingWindowCap(GARDSSALG_OWNER_ADDRESS_SAVES_PER_MINUTE, 60 * 1000);
+
+export function __resetGardssalgOwnerAddressRateLimitForTesting(): void {
+  ownerAddressCap.reset();
+}
+
+const OWNER_ADDRESS_ERRORS: readonly OwnerAddressError[] = [
+  "gate_mangler", "gate_for_lang", "gate_ugyldig", "postnummer_ugyldig", "postnummer_ukjent", "poststed_mangler",
+  "poststed_ugyldig", "poststed_passer_ikke", "postboks", "adresse_ugyldig", "kartoppslag_feilet", "laast", "ikke_tilgang", "feil",
+];
+
+/** The address card is on for this producer: the flag (mode / allowlist), the owner's switch and a live claim. Never throws. */
+function ownerAddressEditOpen(providerId: string): boolean {
+  try {
+    return gardssalgOwnerAddressEditOpenFor(providerId) && isGardssalgProviderClaimed(providerId);
+  } catch {
+    return false;
+  }
+}
+
+function ownerAddressCapHit(token: string): boolean {
+  const key = crypto.createHash("sha256").update(token).digest("hex");
+  if (ownerAddressCap.isOver(key)) return true;
+  ownerAddressCap.record(key);
+  return false;
+}
+
+function claimSessionEmail(token: string | undefined): string | null {
+  if (!token) return null;
+  try {
+    const r = getVerticalDb("experiences").prepare(`SELECT email FROM gardssalg_claims WHERE token = ?`).get(token) as { email: string | null } | undefined;
+    return r?.email ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** The message for the card from the 303's query (`adresse=<code>`, `pn=` for the register words). */
+function ownerAddressNotice(q: Record<string, unknown>): { ok: boolean; text: string } | null {
+  const code = typeof q.adresse === "string" ? q.adresse : "";
+  if (!code) return null;
+  if (code === "lagret") return { ok: true, text: ownerAddressMessage({ ok: true, changed: true, address: { adresse: "", postnummer: "", poststed: "" } }, CLAIM_MANUAL_FALLBACK_EMAIL) };
+  if (code === "uendret") return { ok: true, text: ownerAddressMessage({ ok: true, changed: false, address: { adresse: "", postnummer: "", poststed: "" } }, CLAIM_MANUAL_FALLBACK_EMAIL) };
+  if (code === "for_mange") return { ok: false, text: "For mange forsøk på kort tid. Vent et minutt og prøv igjen. Ingenting er lagret." };
+  if (!(OWNER_ADDRESS_ERRORS as readonly string[]).includes(code)) return null;
+  const pn = typeof q.pn === "string" && /^\d{4}$/.test(q.pn) ? q.pn : undefined;
+  const register = pn && code === "poststed_passer_ikke" ? poststedForPostnummer(pn) ?? undefined : undefined;
+  return { ok: false, text: ownerAddressMessage({ ok: false, error: code as OwnerAddressError, postnummer: pn, registerPoststed: register }, CLAIM_MANUAL_FALLBACK_EMAIL) };
+}
+
+/** The «Adresse» card on the portal; "" (the portal exactly as before) while the flag is off for the producer. */
+function ownerAddressCardHtml(slug: string, provider: ClaimProviderRow, q: Record<string, unknown>): string {
+  if (!ownerAddressEditOpen(provider.id)) return "";
+  const p = (getVerticalDb("experiences")
+    .prepare(`SELECT adresse, postnummer, poststed FROM experience_providers WHERE id = ?`)
+    .get(provider.id) as { adresse: string | null; postnummer: string | null; poststed: string | null } | undefined)
+    ?? { adresse: null, postnummer: null, poststed: null };
+  const locked = provider.content_source === "manual";
+  const notice = ownerAddressNotice(q);
+  // After a refused save the form shows what the owner wrote (`g`/`pn`/`ps`), not the stored address.
+  const back = notice && !notice.ok;
+  const val = (k: string, stored: string | null | undefined, max: number) =>
+    escapeHtml((back && typeof q[k] === "string" ? String(q[k]) : String(stored ?? "")).slice(0, max));
+  const dis = locked ? " disabled" : "";
+  const alert = notice
+    ? `<div class="gc-alert ${notice.ok ? "gc-alert-ok" : "gc-alert-error"}" role="${notice.ok ? "status" : "alert"}">${escapeHtml(notice.text)}</div>`
+    : "";
+  return `
+      <div class="gc-card" id="adresse" data-owner-address="1">
+        <h2>Adresse</h2>
+        <p>Adressen vises på profilen din og bestemmer hvor du står på kartet. Når du lagrer, slår vi opp det nye stedet på kartet. Finner vi det ikke, lagres ingenting.</p>
+        ${alert}${locked ? `<div class="gc-alert gc-alert-error" role="alert">Adressen er låst av Opplevagent-support. Skriv til ${CLAIM_MANUAL_FALLBACK_EMAIL} for å endre den.</div>` : ""}
+        <form id="gc-address-form" method="post" action="/kategori/gardssalg/eier/${encodeURIComponent(slug)}/adresse" novalidate>
+          <div class="gc-field">
+            <label for="f-gate">Gateadresse</label>
+            <input id="f-gate" name="gate" type="text" autocomplete="address-line1" maxlength="${OWNER_ADDRESS_STREET_MAX}" value="${val("g", p.adresse, OWNER_ADDRESS_STREET_MAX)}"${dis}>
+            <div class="gc-hint">Gatenavn og nummer, for eksempel «Gardsvegen 12».</div>
+          </div>
+          <div class="gc-field">
+            <label for="f-postnummer">Postnummer</label>
+            <input id="f-postnummer" name="postnummer" type="text" inputmode="numeric" autocomplete="postal-code" maxlength="4" value="${val("pn", p.postnummer, 4)}"${dis}>
+          </div>
+          <div class="gc-field">
+            <label for="f-poststed">Poststed</label>
+            <input id="f-poststed" name="poststed" type="text" autocomplete="address-level2" maxlength="${OWNER_ADDRESS_POSTSTED_MAX}" value="${val("ps", p.poststed, OWNER_ADDRESS_POSTSTED_MAX)}"${dis}>
+          </div>
+          <div class="gc-form-actions">
+            <button type="submit" class="gc-btn gc-btn-primary"${dis}>Lagre adressen</button>
+          </div>
+        </form>
+      </div>`;
+}
+
+const ownerAddressFlagGate = (req: Request, _res: Response, next: (arg?: unknown) => void) => {
+  // Flag off for the producer, or the owner switched contact.address_edit
+  // off in «Mine valg» (slice 2): the route does not exist (falls through
+  // exactly as before, 404), nothing read or written.
+  const id = String((req.params as any).providerId || "") || (getClaimProviderBySlug(String((req.params as any).providerSlug || ""))?.id ?? "");
+  return gardssalgOwnerAddressEditOpenFor(id) ? next() : next("route");
+};
+
+router.post(
+  "/kategori/gardssalg/eier/:providerSlug/adresse",
+  generalLimiter,
+  ownerAddressFlagGate,
+  express.urlencoded({ extended: false }),
+  async (req: Request, res: Response) => {
+    res.setHeader("Cache-Control", "no-store");
+    const slug = String((req.params as any).providerSlug || "");
+    const base = `/kategori/gardssalg/eier/${encodeURIComponent(slug)}/portal`;
+    try {
+      const provider = getClaimProviderBySlug(slug);
+      if (!provider) return res.status(404).send(notFoundPage());
+      const session = sessionFromRequest(req);
+      if (!session.valid || !session.token) return res.redirect(303, `/kategori/gardssalg/eier/${encodeURIComponent(slug)}`);
+      if (session.providerId !== provider.id || !isGardssalgProviderClaimed(provider.id)) {
+        return res.status(403).send(shell("Ingen tilgang", `<div class="gc-card"><h1>Ingen tilgang</h1><p>Du har ikke tilgang til denne produsenten.</p></div>`));
+      }
+      if (isCrossSiteWrite(req)) {
+        return res.status(403).send(shell(WRITE_GUARD_REFUSED_TITLE, `<div class="gc-card">${writeGuardRefusedBody({
+          contact: WRITE_GUARD_CONTACT_OPPLEVAGENT, backHref: base, backLabel: "Tilbake til eiersiden",
+        })}</div>`));
+      }
+      const b = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
+      const keep = (o: OwnerAddressOutcome) => {
+        const pn = typeof b.postnummer === "string" ? b.postnummer.slice(0, 4) : "";
+        const q = new URLSearchParams({ adresse: o.ok ? (o.changed ? "lagret" : "uendret") : o.error });
+        if (!o.ok) {
+          q.set("g", typeof b.gate === "string" ? b.gate.slice(0, OWNER_ADDRESS_STREET_MAX) : "");
+          q.set("pn", pn);
+          q.set("ps", typeof b.poststed === "string" ? b.poststed.slice(0, OWNER_ADDRESS_POSTSTED_MAX) : "");
+        }
+        return res.redirect(303, `${base}?${q.toString()}#adresse`);
+      };
+      if (ownerAddressCapHit(session.token)) return res.redirect(303, `${base}?adresse=for_mange#adresse`);
+      const out = await saveGardssalgOwnerAddress(
+        provider.id,
+        { street: b.gate, postnummer: b.postnummer, poststed: b.poststed },
+        { sessionToken: session.token, actorDetail: claimSessionEmail(session.token) },
+      );
+      return keep(out);
+    } catch (err) {
+      console.error("[gardssalg-claim] POST adresse error:", err);
+      return res.redirect(303, `${base}?adresse=feil#adresse`);
+    }
+  },
+);
+
+router.post(
+  "/api/opplevelser/gardssalg-claim/:providerId/update-address",
+  generalLimiter,
+  ownerAddressFlagGate,
+  express.json(),
+  async (req: Request, res: Response) => {
+    res.setHeader("Cache-Control", "no-store");
+    const { providerId } = req.params as any;
+    try {
+      const session = sessionFromRequest(req);
+      if (!session.valid || !session.token) return res.status(401).json({ success: false, error: "session_invalid", message: "Din sesjon er utløpt. Logg inn på nytt." });
+      if (session.providerId !== providerId) return res.status(403).json({ success: false, error: "forbidden", message: "Du har ikke tilgang til denne produsenten." });
+      if (!getClaimProviderById(providerId)) return res.status(404).json({ success: false, error: "provider_not_found" });
+      if (!isGardssalgProviderClaimed(providerId)) return res.status(403).json({ success: false, error: "forbidden", message: "Du har ikke tilgang til denne produsenten." });
+      if (isCrossSiteWrite(req)) return res.status(403).json({ success: false, error: "cross_site_write", message: "Endringen ble ikke lagret. Gå tilbake til eiersiden og prøv igjen." });
+      if (ownerAddressCapHit(session.token)) {
+        return res.status(429).json({ success: false, error: "too_many", message: "For mange forsøk på kort tid. Vent et minutt og prøv igjen. Ingenting er lagret." });
+      }
+      const b = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
+      const out = await saveGardssalgOwnerAddress(
+        providerId,
+        { street: b.street, postnummer: b.postnummer, poststed: b.poststed },
+        { sessionToken: session.token, actorDetail: claimSessionEmail(session.token) },
+      );
+      const message = ownerAddressMessage(out, CLAIM_MANUAL_FALLBACK_EMAIL);
+      if (out.ok) return res.json({ success: true, changed: out.changed, address: out.address, message });
+      const status = out.error === "laast" ? 409 : out.error === "ikke_tilgang" ? 403 : out.error === "kartoppslag_feilet" ? 422 : out.error === "feil" ? 500 : 400;
+      return res.status(status).json({ success: false, error: out.error, message });
+    } catch (err) {
+      console.error("[gardssalg-claim] POST update-address error:", err);
+      return res.status(500).json({ success: false, error: "feil", message: "Klarte ikke å lagre adressen. Prøv igjen." });
+    }
   },
 );
 

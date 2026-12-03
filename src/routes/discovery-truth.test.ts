@@ -256,7 +256,44 @@ export async function runDiscoveryTruthTests(opts: { log?: boolean } = {}): Prom
 
     // /health serves the shared helper (index.ts boots the whole app, so it is asserted on source)
     const indexSrc = fs.readFileSync(path.join(__dirname, "..", "index.ts"), "utf8");
-    assertTrue(indexSrc.includes("catalog: getHealthCatalog()") && fs.readFileSync(path.join(__dirname, "..", "services", "health-cheap-counts.ts"), "utf8").includes("honestCatalogCounts"), "count-9: /health's `catalog` is honestCatalogCounts() (via the cached health-cheap-counts wrapper)");
+    assertTrue(
+      indexSrc.includes("catalog: getHealthCatalog(),") && indexSrc.includes("catalog: scoped.catalog,") && indexSrc.includes("hostname: req.hostname,") &&
+        fs.readFileSync(path.join(__dirname, "..", "services", "health-cheap-counts.ts"), "utf8").includes("honestCatalogCounts"),
+      "count-9: /health's `catalog` is honestCatalogCounts() (via the cached health-cheap-counts wrapper), host-scoped by hostScopedHealthFields(req.hostname)",
+    );
+
+    // /health host isolation (dev-request 2026-11-29-health-endpoint-ikke-host-isolert):
+    // behavioral test of the pure per-host builder index.ts uses.
+    {
+      const { hostScopedHealthFields } = require("../services/health-host-scope") as typeof import("../services/health-host-scope");
+      const catalog = { rfb: 111, dental: 222, experiences: 333 };
+      const rfbStats = { totalAgents: 444, cities: ["Oslo", "Bergen", "Trondheim"] };
+      let rfbCountCalls = 0;
+      const build = (hostname: string, cat: Record<"rfb" | "dental" | "experiences", number | null> = catalog) =>
+        hostScopedHealthFields({ hostname, catalog: cat, rfbAgentCount: () => { rfbCountCalls++; return 555; }, rfbStats });
+
+      const rfb = build("rettfrabonden.com");
+      assertEq(JSON.stringify(rfb.catalog), JSON.stringify({ rfb: 111 }), "health-host-1a: rettfrabonden.com catalog = { rfb } only");
+      assertEq(rfb.databaseAgents, 555, "health-host-1b: rettfrabonden.com database.agents unchanged (agents is_active count)");
+      assertEq(JSON.stringify(rfb.traffic), JSON.stringify({ totalAgents: 444, activeCities: 3 }), "health-host-1c: rettfrabonden.com traffic.totalAgents/activeCities unchanged");
+      for (const h of ["lokal.fly.dev", "localhost", "", "172.19.0.1"]) {
+        const d = build(h);
+        assertTrue(d.vertical === "rfb" && Object.keys(d.catalog).join() === "rfb" && d.databaseAgents === 555 && d.traffic?.totalAgents === 444,
+          `health-host-1d: non-brand host ${JSON.stringify(h)} behaves as rfb`);
+      }
+
+      const callsBefore = rfbCountCalls;
+      const dental = build("finn-tannlege.com");
+      assertEq(JSON.stringify(dental.catalog), JSON.stringify({ dental: 222 }), "health-host-2a: finn-tannlege.com catalog = { dental } only");
+      assertTrue(dental.databaseAgents === undefined && dental.traffic === undefined, "health-host-2b: finn-tannlege.com exposes no RFB agents numbers");
+      const exp = build("www.opplevagent.no");
+      assertEq(JSON.stringify(exp.catalog), JSON.stringify({ experiences: 333 }), "health-host-3a: opplevagent.no catalog = { experiences } only");
+      assertTrue(exp.databaseAgents === undefined && exp.traffic === undefined, "health-host-3b: opplevagent.no exposes no RFB agents numbers");
+      assertEq(rfbCountCalls, callsBefore, "health-host-4: dental/experiences hosts skip the RFB agents COUNT(*)");
+
+      const cold = build("finn-tannlege.com", { rfb: null, dental: null, experiences: null });
+      assertEq(JSON.stringify(cold.catalog), JSON.stringify({ dental: null }), "health-host-5: cold cache keeps null for the host's vertical");
+    }
 
     // rfb surfaces
     {
@@ -284,6 +321,14 @@ export async function runDiscoveryTruthTests(opts: { log?: boolean } = {}): Prom
       assertEq(digitsToNumber((String(plug?.body?.description_for_model).match(/access to (\d+) producers/) || [])[1]), EXPECT_RFB, "rfb-count-ai-plugin: description count");
       const skills = await callRouter(readinessRouter, "/.well-known/agent-skills/index.json", "rettfrabonden.com");
       assertEq(digitsToNumber((String(skills?.body?.skills?.[0]?.description).match(/Search (\d+) Norwegian/) || [])[1]), EXPECT_RFB, "rfb-count-agent-skills: description count");
+
+      // N1 (Claude directory prep): the public /api index must not claim "verified" producers.
+      for (const p of ["/api", "/api/v1"]) {
+        const idx = await callRouter(discoveryRouter, p, "rettfrabonden.com");
+        const desc = String(idx?.body?.description ?? "");
+        assertTrue(desc.length > 0 && !/verified/i.test(desc), `api-index ${p}: description does not claim "verified" (${desc})`);
+        assertTrue(desc.includes("Brønnøysund"), `api-index ${p}: description names the Brønnøysund cross-check`);
+      }
 
       const st = await callRouter(a2aRouter, "/api/stats", "rettfrabonden.com");
       assertEq(st?.body?.data?.honestCount, EXPECT_RFB, "rfb-count-api-stats: data.honestCount");
@@ -499,6 +544,17 @@ export async function runDiscoveryTruthTests(opts: { log?: boolean } = {}): Prom
     for (const p of ["/.well-known/mcp.json", "/.well-known/mcp/server-card.json", "/.well-known/mcp-server.json"]) {
       const r = await callRouter(readinessRouter, p, "rettfrabonden.com");
       assertEq(names(r?.body?.tools), live.rfb, `tools-rfb-${p}: tools == live tools/list`);
+    }
+    {
+      // G3-S5 rest: the RFB server card carries the same brand title and 512 PNG as /mcp serverInfo.
+      const mcpMod = require("./mcp") as typeof import("./mcp");
+      const sc = await callRouter(readinessRouter, "/.well-known/mcp/server-card.json", "rettfrabonden.com");
+      const icon0 = mcpMod.RFB_MCP_SERVER_ICONS?.[0]?.src;
+      assertTrue(typeof icon0 === "string" && icon0.endsWith(".png"), "rfb-server-card-icon: serverInfo icons[0] is a .png");
+      assertEq(sc?.body?.icon, icon0, "rfb-server-card-icon: card icon == serverInfo icons[0].src");
+      assertTrue(String(sc?.body?.icon).endsWith(".png"), "rfb-server-card-icon: card icon is a .png (not favicon.ico)");
+      assertEq(sc?.body?.title, mcpMod.RFB_MCP_SERVER_TITLE, "rfb-server-card-title: card title == serverInfo title");
+      assertEq(sc?.body?.name, "lokal", "rfb-server-card-title: name unchanged");
     }
     {
       const arr = await callRouter(readinessRouter, "/.well-known/mcp/server-cards.json", "rettfrabonden.com");

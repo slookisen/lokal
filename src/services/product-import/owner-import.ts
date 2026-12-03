@@ -34,8 +34,10 @@
 // profile. Flag PRODUCT_IMPORT_ENABLED ("1"/"true"; "pilot" = allowlisted owners only; default off).
 
 import { randomUUID } from "crypto";
+import { domainToUnicode } from "url";
 import { getDb } from "../../database/init";
 import { classifyCartItemBan } from "../cart-item-ban";
+import { ALCOHOL_SHOP_CATEGORY_RULE } from "./rules";
 import { isCategoryLabel } from "../../utils/category-label";
 import {
   knowledgeService,
@@ -50,6 +52,7 @@ import { auditOwnerProductChange } from "../owner-orderability";
 import { ownerFlagEnabledFor, ownerFlagMode } from "../../owner-features/owner-flag-mode";
 import { extractProductsFromWebsite, HostPacer, type ProductImportDeps, type ProductImportResult } from "./extractor";
 import { canonicalUnit, detectPriceUnit, normalizeProductName, PRODUCT_IMPORT_MAX_PRODUCTS, type ProductUnit } from "./normalize";
+import { productImportStockReadEnabled, type ProductCandidate } from "./structured";
 
 export const PRODUCT_IMPORT_FLAG = "PRODUCT_IMPORT_ENABLED";
 export const OWNER_FETCH_DAILY_LIMIT = 3;
@@ -57,6 +60,12 @@ export const OWNER_FETCH_MAX_CONCURRENT = 2;
 /** The whole fetch (≤ 8 pages + robots.txt + one LLM call) is given up after this. */
 export const OWNER_FETCH_TIMEOUT_MS = 120_000;
 export const OWNER_FETCH_HOST_INTERVAL_MS = 1000;
+/**
+ * product_import_runs.campaign of an owner_fetch the platform started for the owner at takeover or by the one-time
+ * admin batch (dev-request 2026-11-29-rfb-varer-klare-ved-forste-innlogging). Such a run is NOT counted against the
+ * owner's daily limit (ownerFetchesToday); it stages 'pending' suggestions exactly like the owner's own fetch.
+ */
+export const OWNER_PREFETCH_CAMPAIGN = "owner-prefetch";
 export const OWNER_IMPORT_MAX_PRICE_NOK = 100_000;
 
 export const OWNER_FETCH_DAILY_LIMIT_MESSAGE =
@@ -105,6 +114,10 @@ export function __awaitOwnerFetchForTesting(runId: string): Promise<void> {
 export function isOwnerFetchJobRunning(runId: string): boolean {
   return jobs.has(runId);
 }
+/** The promises of the owner fetches running in this process (the takeover queue waits on them for a free slot). */
+export function runningOwnerFetchPromises(): Promise<void>[] {
+  return [...jobs.values()].map((j) => j.promise);
+}
 /** Test-only: forget in-process jobs (as after a restart). */
 export function __forgetOwnerFetchJobsForTesting(): void {
   jobs.clear();
@@ -130,13 +143,41 @@ export function profileWebsite(agentId: string): string | null {
   return row && row.website ? row.website : null;
 }
 
+/** Hostname of the site for owner-facing texts, shown in Unicode (æøå, not xn--). Raw text minus scheme/path when unparseable. Not escaped. */
+export function siteDomain(website: string | null | undefined): string {
+  const raw = (website ?? "").trim();
+  try {
+    const h = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`).hostname;
+    if (h) return domainToUnicode(h) || h;
+  } catch { /* fall through */ }
+  return raw.replace(/^https?:\/\//i, "").split("/")[0] ?? raw;
+}
+
+/**
+ * The offer card at the top of the portal (dev-request 2026-11-24-rfb-vareopphenting-til-alle-eiere, point 4) is
+ * dismissed per profile: one row in product_import_offer_dismissed. «Started an import» needs no row; any
+ * owner_fetch run of the profile counts (product_import_runs).
+ */
+export function productImportOfferDismissed(agentId: string): boolean {
+  return !!getDb().prepare(`SELECT 1 FROM product_import_offer_dismissed WHERE agent_id = ?`).get(agentId);
+}
+
+export function dismissProductImportOffer(agentId: string): void {
+  getDb().prepare(`INSERT OR IGNORE INTO product_import_offer_dismissed (agent_id, dismissed_at) VALUES (?, ?)`).run(agentId, new Date().toISOString());
+}
+
+export function productImportStartedBefore(agentId: string): boolean {
+  return !!getDb().prepare(`SELECT 1 FROM product_import_runs WHERE mode = 'owner_fetch' AND agent_id = ? LIMIT 1`).get(agentId);
+}
+
 /** How many owner fetches this profile started in the UTC day of `nowMs` (from the run table). */
 export function ownerFetchesToday(agentId: string, nowMs: number): number {
   const { start, end } = utcDayBounds(nowMs);
   const row = getDb()
     .prepare(
       `SELECT COUNT(*) AS n FROM product_import_runs
-        WHERE mode = 'owner_fetch' AND agent_id = ? AND created_at >= ? AND created_at < ?`,
+        WHERE mode = 'owner_fetch' AND agent_id = ? AND created_at >= ? AND created_at < ?
+          AND COALESCE(campaign, '') <> '${OWNER_PREFETCH_CAMPAIGN}'`,
     )
     .get(agentId, start, end) as { n: number };
   return row.n;
@@ -209,19 +250,34 @@ export type PublishBlockReason = "category_label" | "alcohol" | "service" | "che
  * label without a price (utils/category-label isCategoryLabel, as
  * cart-service isCategoryLabelRow) and alcohol / services (cart-item-ban
  * classifyCartItemBan, fail-closed, as cart-service bannedItemError). null =
- * may be published.
+ * may be published. `rules` are the candidate's stored rules: one the shop's
+ * own category marked as alcohol (rules.ts `flag_alcohol_category`, e.g.
+ * «Fjellbekk 0,33 l» in «Bryggeriet») is refused as alcohol, because the
+ * category is not stored and the name alone does not show it.
  */
 export function publishBlockReason(
   name: string,
   priceNok: number | null,
   producerTypes: readonly string[],
+  rules: readonly string[] = [],
 ): PublishBlockReason | null {
   if (isCategoryLabel({ name, hasPrice: priceNok != null, availabilitySource: null })) return "category_label";
   try {
     const ban = classifyCartItemBan({ name, producerTypes });
-    return ban ? ban.kind : null;
+    if (ban) return ban.kind;
+    return rules.includes(ALCOHOL_SHOP_CATEGORY_RULE) ? "alcohol" : null;
   } catch {
     return "check_failed";
+  }
+}
+
+/** The stored rules of a candidate row (rules_json); unreadable → none. */
+export function candidateRulesOf(row: { rules_json: string | null }): string[] {
+  try {
+    const r = JSON.parse(row.rules_json || "[]");
+    return Array.isArray(r) ? r.map(String) : [];
+  } catch {
+    return [];
   }
 }
 
@@ -256,8 +312,12 @@ export type StartFetchResult =
  * `opts.llmCap` (default 1, the Skive 3 portal path): how many LLM calls the
  * fetch may make. The Skive 3b outreach re-fetch passes 0 unless the measured
  * LLM accuracy allows the LLM tier there (outreachLlmAllowed).
+ * `opts.prefetch` (takeover / admin batch): the platform starts the fetch, not
+ * the owner — it is marked (campaign OWNER_PREFETCH_CAMPAIGN), skips the
+ * owner's daily limit and does not count against it. Everything else (LLM
+ * layer, caps, concurrency, staging as 'pending') is the owner's own fetch.
  */
-export function startOwnerFetch(agentId: string, deps: OwnerImportDeps = testDeps ?? {}, opts: { llmCap?: 0 | 1 } = {}): StartFetchResult {
+export function startOwnerFetch(agentId: string, deps: OwnerImportDeps = testDeps ?? {}, opts: { llmCap?: 0 | 1; prefetch?: boolean } = {}): StartFetchResult {
   const llmCap = opts.llmCap ?? 1;
   const db = getDb();
   const now = deps.now ?? Date.now;
@@ -266,7 +326,7 @@ export function startOwnerFetch(agentId: string, deps: OwnerImportDeps = testDep
   for (const j of jobs.values()) {
     if (j.agentId === agentId) return { ok: false, status: 409, error: "fetch_running", message: OWNER_FETCH_RUNNING_MESSAGE };
   }
-  if (ownerFetchesToday(agentId, now()) >= OWNER_FETCH_DAILY_LIMIT) {
+  if (!opts.prefetch && ownerFetchesToday(agentId, now()) >= OWNER_FETCH_DAILY_LIMIT) {
     return { ok: false, status: 429, error: "daily_limit", message: OWNER_FETCH_DAILY_LIMIT_MESSAGE };
   }
   if (jobs.size >= OWNER_FETCH_MAX_CONCURRENT) {
@@ -277,9 +337,9 @@ export function startOwnerFetch(agentId: string, deps: OwnerImportDeps = testDep
   // Checks and INSERT run in one synchronous stretch: no other request can
   // slip between the count and the row that it counts.
   db.prepare(
-    `INSERT INTO product_import_runs (id, mode, status, params_json, profiles_total, llm_call_cap, agent_id, created_at)
-     VALUES (?, 'owner_fetch', 'running', ?, 1, ?, ?, ?)`,
-  ).run(runId, JSON.stringify({ website }), llmCap, agentId, sqlTs(startedMs));
+    `INSERT INTO product_import_runs (id, mode, status, params_json, profiles_total, llm_call_cap, agent_id, campaign, created_at)
+     VALUES (?, 'owner_fetch', 'running', ?, 1, ?, ?, ?, ?)`,
+  ).run(runId, JSON.stringify({ website }), llmCap, agentId, opts.prefetch ? OWNER_PREFETCH_CAMPAIGN : null, sqlTs(startedMs));
   const promise = runOwnerFetch(runId, agentId, website, deps, llmCap).finally(() => jobs.delete(runId));
   jobs.set(runId, { agentId, promise });
   return { ok: true, run_id: runId, status: "running" };
@@ -328,6 +388,11 @@ async function runOwnerFetch(runId: string, agentId: string, website: string, de
   }
 }
 
+/** The candidate's stock status as stored (product_import_candidates.stock_status): NULL = unknown. */
+export function storedStockStatus(p: Pick<ProductCandidate, "stock_status">): "in_stock" | "out_of_stock" | null {
+  return p.stock_status === "in_stock" || p.stock_status === "out_of_stock" ? p.stock_status : null;
+}
+
 function stageCandidates(runId: string, agentId: string, result: ProductImportResult, fetchedAtIso: string, finishedSql: string): void {
   const db = getDb();
   const current = currentProductsOf(readCurrentList(agentId));
@@ -338,8 +403,8 @@ function stageCandidates(runId: string, agentId: string, result: ProductImportRe
   const insert = db.prepare(
     `INSERT INTO product_import_candidates
        (id, run_id, agent_id, position, name, name_norm, price_nok, price_text, unit, price_is_from, price_excl_vat,
-        pack_size, tier, source_url, rules_json, fetched_at, status, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
+        pack_size, tier, source_url, rules_json, fetched_at, status, created_at, stock_status)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
   );
   db.transaction(() => {
     const st = db.prepare(`SELECT status FROM product_import_runs WHERE id = ?`).get(runId) as { status: string } | undefined;
@@ -348,7 +413,7 @@ function stageCandidates(runId: string, agentId: string, result: ProductImportRe
       insert.run(
         `pic-${randomUUID()}`, runId, agentId, i, p.name, normalizeName(p.name), p.price_nok, p.price_text ?? "", p.unit,
         p.price_is_from ? 1 : 0, p.price_excl_vat ? 1 : 0, p.pack_size ?? null, p.tier, p.source_url ?? null,
-        JSON.stringify(p.rules ?? []), fetchedAtIso, finishedSql,
+        JSON.stringify(p.rules ?? []), fetchedAtIso, finishedSql, storedStockStatus(p),
       );
     });
     const summary = {
@@ -433,6 +498,8 @@ interface CandidateRow {
   status: string;
   reject_reason: string | null;
   published_at: string | null;
+  /** Only read by publish (point 3 stock read); NULL = unknown. */
+  stock_status?: string | null;
 }
 
 interface RunRow {
@@ -477,13 +544,7 @@ function readRun(agentId: string, runId: string, mode: ImportRunMode = "owner_fe
 }
 
 function candidateJson(c: CandidateRow, block: PublishBlockReason | null) {
-  let rules: string[] = [];
-  try {
-    const r = JSON.parse(c.rules_json || "[]");
-    if (Array.isArray(r)) rules = r.map(String);
-  } catch {
-    /* unreadable */
-  }
+  const rules = candidateRulesOf(c);
   return {
     id: c.id,
     name: c.name,
@@ -530,6 +591,8 @@ function runStatusJson(run: RunRow) {
     created_at: run.created_at,
     finished_at: run.finished_at,
     excluded: Array.isArray(summary?.excluded) ? summary!.excluded : [],
+    /** The LLM step's status from the stored run summary (null on older runs). */
+    llm_status: typeof summary?.llm_status === "string" ? summary.llm_status : null,
     log: {
       count_new: run.count_new,
       count_changed: run.count_changed,
@@ -578,7 +641,7 @@ export function getOwnerImportPreview(agentId: string, runId: string, opts: { mo
     rejected: [] as Array<ReturnType<typeof candidateJson> & { reject_reason: string | null }>,
   };
   pending.forEach((r, i) => {
-    const c = candidateJson(r, publishBlockReason(r.name, r.price_nok, types));
+    const c = candidateJson(r, publishBlockReason(r.name, r.price_nok, types, candidateRulesOf(r)));
     const k = diff.kinds[i]!;
     if (k.kind === "new") out.new.push(c);
     else if (k.kind === "changed") out.changed.push({ ...c, old: { price_nok: k.current!.price_nok, unit: k.current!.unit, price: k.current!.price } });
@@ -615,6 +678,44 @@ export function getOwnerImportOverview(agentId: string, nowMs: number = (testDep
 }
 
 // ── Publish ────────────────────────────────────────────────────────────────
+
+/**
+ * Stock read (dev-request 2026-11-21-rfb-produktimport-lagerstatus-og-
+ * fullstendighet, point 3; flag PRODUCT_IMPORT_STOCK_READ_ENABLED): a
+ * published product the site said was sold out gets availability
+ * 'out_of_stock' on its catalog row, with one audit row. In stock / unknown →
+ * the row is left as the catalog sync made it. Runs after the catalog sync
+ * (which creates the row and never writes availability).
+ */
+function applySoldOutOnPublish(
+  agentId: string,
+  runId: string,
+  toPublish: Array<{ entry: ProductInfo; key: string; soldOut: boolean }>,
+  actorEmail: string | null,
+): void {
+  const sold = toPublish.filter((t) => t.soldOut);
+  if (sold.length === 0) return;
+  const db = getDb();
+  try {
+    db.transaction(() => {
+      const setOut = db.prepare(
+        `UPDATE products SET availability = 'out_of_stock', availability_updated_at = datetime('now'), updated_at = datetime('now')
+          WHERE agent_id = ? AND name_norm = ? AND availability IS NOT 'out_of_stock'`,
+      );
+      const names: string[] = [];
+      for (const t of sold) {
+        const key = currentProductsOf([t.entry])[0]?.key ?? t.key;
+        if (setOut.run(agentId, key).changes > 0) names.push(t.entry.name);
+      }
+      if (names.length > 0) {
+        auditOwnerProductChange(db, agentId, "products.availability", null, "out_of_stock", actorEmail,
+          `import: ${names.length} published product(s) sold out on the website set out of stock in run ${runId}: ${names.join(", ")}`.slice(0, 2000));
+      }
+    })();
+  } catch (err) {
+    console.error("[product-import] sold-out stock read after publish failed:", err instanceof Error ? err.message : err);
+  }
+}
 
 export interface PublishSelection {
   id: string;
@@ -671,6 +772,8 @@ export function publishOwnerImport(
     mode?: ImportRunMode;
     /** Extra writes that must commit or roll back with the publish (Skive 4a: the weekly-sync box). */
     inTransaction?: () => void;
+    /** Read for PRODUCT_IMPORT_STOCK_READ_ENABLED (default process.env). */
+    env?: NodeJS.ProcessEnv;
   } = { actorEmail: null },
 ): PublishResult {
   const db = getDb();
@@ -696,7 +799,7 @@ export function publishOwnerImport(
     ? (db
         .prepare(
           `SELECT id, run_id, agent_id, position, name, name_norm, price_nok, price_text, unit, price_is_from, price_excl_vat,
-                  pack_size, tier, source_url, rules_json, fetched_at, status, reject_reason, published_at
+                  pack_size, tier, source_url, rules_json, fetched_at, status, reject_reason, published_at, stock_status
              FROM product_import_candidates
             WHERE run_id = ? AND agent_id = ? AND id IN (${ids.map(() => "?").join(",")})`,
         )
@@ -777,7 +880,7 @@ export function publishOwnerImport(
 
   const published: Array<{ id: string; name: string; action: "added" | "updated" }> = [];
   const rejected: Array<{ id: string; name: string; reason: PublishBlockReason; message: string }> = [];
-  const toPublish: Array<{ id: string; entry: ProductInfo; replaceIndex: number | null; key: string }> = [];
+  const toPublish: Array<{ id: string; entry: ProductInfo; replaceIndex: number | null; key: string; soldOut: boolean }> = [];
   for (const f of finals) {
     const key = normalizeName(f.name);
     const cur = byKey.get(key) ?? null;
@@ -787,7 +890,7 @@ export function publishOwnerImport(
     const keepBasePrice = cur !== null && f.price === null && !f.priceExplicit;
     const unit = f.unit === null && !f.unitExplicit && cur ? cur.unit : f.unit;
     const effectivePrice = keepBasePrice ? cur!.price_nok : f.price;
-    const block = publishBlockReason(f.name, effectivePrice, types);
+    const block = publishBlockReason(f.name, effectivePrice, types, candidateRulesOf(f.row));
     if (block) {
       rejected.push({ id: f.row.id, name: f.name, reason: block, message: PUBLISH_BLOCK_TEXT_NB[block] });
       continue;
@@ -814,7 +917,7 @@ export function publishOwnerImport(
       delete entry.price;
       delete entry.priceUnit;
     }
-    toPublish.push({ id: f.row.id, entry, replaceIndex: cur ? cur.index : null, key });
+    toPublish.push({ id: f.row.id, entry, replaceIndex: cur ? cur.index : null, key, soldOut: f.row.stock_status === "out_of_stock" });
     published.push({ id: f.row.id, name: f.name, action: cur ? "updated" : "added" });
   }
 
@@ -896,6 +999,7 @@ export function publishOwnerImport(
       catalog_sync = "failed";
       console.error("[product-import] catalog sync after publish failed:", r.error);
     }
+    if (productImportStockReadEnabled(opts.env ?? process.env)) applySoldOutOnPublish(agentId, runId, toPublish, opts.actorEmail);
   }
   return { ok: true, published, rejected, removed: removedNames, not_removed: notRemoved, catalog_sync };
 }

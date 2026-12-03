@@ -1,12 +1,21 @@
 import nodemailer, { Transporter } from 'nodemailer';
+import { isTestmiljo } from '../testmiljo/guard';
+import { createOutboxTransport } from '../testmiljo/outbox';
 import { slugify } from "../utils/slug";
 import { getConfig } from "../config/vertical-config";
 // dev-request 2026-07-26-booking-test-send-guard — per-transaction test-mode
 // redirect, applied at the single send boundary below so no call site can
 // bypass it.
 import { applyTestSendRedirect, TestSendNotConfiguredError } from "./send-guard";
-import { crmFromHeader } from "./crm-platform-identity";
+import { crmFromHeader, crmSenderAddress } from "./crm-platform-identity";
 import { unsubscribeHeaderValues } from "./avmeld-service";
+import { claimRequestMoreBody, claimRequestMoreSignOff, claimRequestMoreSubject } from "./claim-request-more-texts";
+import {
+  REGISTRATION_CONFIRMATION_SUBJECT,
+  buildRegistrationConfirmationHtml,
+  buildRegistrationConfirmationText,
+} from "./registration-confirmation-texts";
+import { isOwnerSessionSlidingEnabled, ownerSessionMaxDays } from "./owner-session-sliding";
 
 /** One line under the eierkrav B1 buttons in the admin claim-review notice. */
 const CLAIM_REVIEW_LINK_NOTE = "Lenken åpner en bekreftelsesside og virker én gang innen 72 timer.";
@@ -51,6 +60,21 @@ const CLAIM_ASSESSMENT_SOURCE_LABELS: Record<string, string> = {
 const CLAIM_ASSESSMENT_NOTE = "Vurderingen er bare registrert og avgjør ikke kravet.";
 /** The note under the block in the eierkrav B2b-1 «godkjent automatisk» notice. */
 const CLAIM_AUTO_APPROVED_NOTE = "Kravet ble godkjent automatisk fordi vurderingen er grønn.";
+
+/** Eierkrav B2b-2: the outcome of the notice to the farm's known address. */
+export type ClaimFarmNoticeSkipReason = "no_known_email" | "same_as_claimant" | "shared_address" | "send_failed";
+export type ClaimFarmNoticeOutcome = { sent: true } | { sent: false; reason: ClaimFarmNoticeSkipReason };
+export const CLAIM_FARM_NOTICE_LABEL = "Varsel til gårdens kjente adresse";
+export const CLAIM_FARM_NOTICE_REASON_LABELS: Record<ClaimFarmNoticeSkipReason, string> = {
+  no_known_email: "ingen kjent adresse",
+  same_as_claimant: "samme som innsender",
+  shared_address: "delt adresse",
+  send_failed: "sendefeil",
+};
+/** «sendt» / «ikke sendt (<grunn>)» for the admin notice. */
+export function claimFarmNoticeLabel(outcome: ClaimFarmNoticeOutcome): string {
+  return outcome.sent ? "sendt" : `ikke sendt (${CLAIM_FARM_NOTICE_REASON_LABELS[outcome.reason] ?? "sendefeil"})`;
+}
 
 /**
  * The assessment block's lines (plain text, unescaped), or null when the value
@@ -98,6 +122,10 @@ const CONTACT_FORM_PLATFORM_LABELS: Record<"rfb" | "experiences" | "dental", str
   dental: "Finn-tannlege",
 };
 const CONTACT_FORM_COPY_SUBJECT_MAX = 150;
+// cs-kjopere slice 2: the copy tells Daniel the CS routine answers simple
+// questions itself (all three platforms share the same CS flow) and that only
+// cases that need him come to the approval queue.
+const CONTACT_FORM_CS_FLOW_LINE = "CS-rutinen svarer selv på enkle spørsmål. Trenger saken deg, kommer den i godkjenningskøen.";
 // C0 + DEL + C1 controls (CR/LF among them) and the Unicode line/paragraph separators.
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
 // Bidi embedding/override/isolate marks: they can make a subject display reversed.
@@ -181,6 +209,24 @@ export interface EmailOptions {
    * Omitted leaves the headers exactly as before.
    */
   inReplyToMessageId?: string;
+  /**
+   * dev-request 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad (point 10):
+   * the References ids (angle brackets included, oldest first) when they differ
+   * from In-Reply-To — e.g. the id the recipient saw plus our own. Only used
+   * together with inReplyToMessageId. Omitted/empty → References = In-Reply-To,
+   * exactly as before.
+   */
+  referencesMessageIds?: string[];
+}
+
+/**
+ * The References header value: the given ids (space-separated) when there are
+ * any, else In-Reply-To alone (the behaviour before point 10 of
+ * dev-request 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad).
+ */
+export function referencesHeaderValue(inReplyTo: string, referencesIds?: string[]): string {
+  const ids = (referencesIds ?? []).map((v) => (typeof v === "string" ? v.trim() : "")).filter((v) => v !== "");
+  return ids.length > 0 ? ids.join(" ") : inReplyTo;
 }
 
 // ─────────────────────────────────────────────────────────────────
@@ -283,6 +329,13 @@ export class EmailService {
   }
 
   private setupTransporter(): boolean {
+    // Testmiljø (src/testmiljo): never SMTP. Every send is captured in the local
+    // outbox and gets a real-looking message id, so flows that treat DRY_RUN as
+    // "not sent" run to the end. isTestmiljo() is false in production.
+    if (isTestmiljo()) {
+      this.transporter = createOutboxTransport() as unknown as Transporter;
+      return true;
+    }
     const smtpHost = process.env.SMTP_HOST;
     const smtpPort = process.env.SMTP_PORT;
     const smtpUser = process.env.SMTP_USER;
@@ -422,6 +475,30 @@ export class EmailService {
   }
 
   /**
+   * Confirmation to a producer who registered through the public
+   * POST /api/marketplace/register (S1, 2026-11-10). Only ever called by
+   * services/registration-confirmation.ts, which owns the flag, the 24 h
+   * per-address limit and the fire-and-forget wiring. Default sender, replies
+   * go to customer service (supportEmail). The recipient is the producer's
+   * own address, so it is kept out of the send log.
+   */
+  async sendRegistrationConfirmation(
+    email: string,
+    agentName: string
+  ): Promise<{ success: boolean; messageId?: string; error?: string }> {
+    return this.sendEmail({
+      to: email,
+      subject: REGISTRATION_CONFIRMATION_SUBJECT,
+      htmlContent: buildRegistrationConfirmationHtml(agentName),
+      textContent: buildRegistrationConfirmationText(agentName),
+      replyTo: this.supportEmail,
+      redactRecipientInLogs: true,
+      // Transactional reply to the producer's own action, not outreach (F8).
+      omitAgentHeader: true,
+    });
+  }
+
+  /**
    * Subject and bodies of the claim verification-code mail, exactly as
    * sendVerificationCode sends them. Also used by claim-crm-tracking.ts to
    * file a copy in the CRM with the code replaced by a mask.
@@ -445,6 +522,123 @@ export class EmailService {
       htmlContent: this.generateClaimConfirmationHtml(agentName, loginUrl, agentId),
       textContent: this.generateClaimConfirmationText(agentName, loginUrl, agentId),
     };
+  }
+
+  /**
+   * Eierkrav B2b-2 (dev-request 2026-10-30-rfb-eierkrav-automatisk-vurdering-
+   * og-ettklikk): after a claim was approved automatically, the farm's KNOWN
+   * address (as it was before the approval) is told that someone registered
+   * as the profile's owner, and to reply if it was not them. Nothing about the
+   * claimant (no name, no e-mail) and no login or action link; Reply-To is
+   * the platform's support address like the other claim mails. Never throws.
+   */
+  async sendClaimFarmNotice(
+    farmEmail: string,
+    agentName: string,
+    at: Date = new Date(),
+  ): Promise<{ success: boolean; messageId?: string; error?: string }> {
+    try {
+      const { subject, htmlContent, textContent } = this.buildClaimFarmNoticeEmail(agentName, at);
+      return await this.sendEmail({
+        to: farmEmail,
+        subject,
+        htmlContent,
+        textContent,
+        replyTo: this.supportEmail,
+        // A transactional notice to the farm, not outreach.
+        omitAgentHeader: true,
+      });
+    } catch (error) {
+      logger.error('Error sending claim farm notice', {
+        agentName,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return { success: false, error: error instanceof Error ? error.message : 'Unknown error' };
+    }
+  }
+
+  /**
+   * Subject and bodies of the B2b-2 farm notice, exactly as sendClaimFarmNotice
+   * sends them. Also used by claim-crm-tracking.ts to file the CRM copy.
+   */
+  buildClaimFarmNoticeEmail(agentName: string, at: Date = new Date()): { subject: string; htmlContent: string; textContent: string } {
+    const date = at.toLocaleDateString('nb-NO', { timeZone: 'Europe/Oslo', day: 'numeric', month: 'long', year: 'numeric' });
+    const lead = `Ny eier registrert for ${agentName} på ${this.brand}.`;
+    const what = `${date} registrerte noen seg som eier av profilen ${agentName} på ${this.brand}.`;
+    const ask = 'Var det ikke dere? Svar på denne e-posten.';
+    const htmlContent = `
+<!DOCTYPE html>
+<html lang="no">
+<head>
+  <meta charset="UTF-8">
+</head>
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', sans-serif; color: #333; max-width: 600px; margin: 0 auto;">
+  <div style="background: #ffffff; padding: 40px 20px;">
+    <div style="font-size: 20px; font-weight: bold; color: #2d5f2e; margin-bottom: 20px;">${this.escapeHtml(this.brand)}</div>
+    <p><strong>${this.escapeHtml(lead)}</strong></p>
+    <p>${this.escapeHtml(what)}</p>
+    <p>${this.escapeHtml(ask)}</p>
+  </div>
+</body>
+</html>`;
+    const textContent = `${lead}\n\n${what}\n\n${ask}\n`;
+    return { subject: `Ny eier registrert for ${agentName} på ${this.brand}`, htmlContent, textContent };
+  }
+
+  /**
+   * Eierkrav B3a: «Be om mer bekreftelse» — asks the person who submitted a
+   * queued owner claim for a bit more proof. One mail to the claim's own
+   * address; Reply-To the platform's support address like the other claim
+   * mails; no link, only the profile name (texts: claim-request-more-texts.ts).
+   * The recipient is never logged. Never throws.
+   */
+  async sendClaimRequestMore(
+    email: string,
+    agentName: string,
+  ): Promise<{ success: boolean; messageId?: string; error?: string }> {
+    try {
+      const { subject, htmlContent, textContent } = this.buildClaimRequestMoreEmail(agentName);
+      return await this.sendEmail({
+        to: email,
+        subject,
+        htmlContent,
+        textContent,
+        replyTo: this.supportEmail,
+        omitAgentHeader: true,
+        redactRecipientInLogs: true,
+      });
+    } catch (error) {
+      logger.error('Error sending claim request-more mail', {
+        error: error instanceof Error ? maskEmails(error.message) : String(error),
+      });
+      return { success: false, error: error instanceof Error ? error.message : 'Unknown error' };
+    }
+  }
+
+  /**
+   * Subject and bodies of the B3a «Be om mer bekreftelse» mail, exactly as
+   * sendClaimRequestMore sends them. Also used by claim-crm-tracking.ts to
+   * file the CRM copy (kind "request_more"; nothing secret in it).
+   */
+  buildClaimRequestMoreEmail(agentName: string): { subject: string; htmlContent: string; textContent: string } {
+    const body = claimRequestMoreBody(agentName);
+    const signOff = claimRequestMoreSignOff(this.brand);
+    const htmlContent = `
+<!DOCTYPE html>
+<html lang="no">
+<head>
+  <meta charset="UTF-8">
+</head>
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', sans-serif; color: #333; max-width: 600px; margin: 0 auto;">
+  <div style="background: #ffffff; padding: 40px 20px;">
+    <div style="font-size: 20px; font-weight: bold; color: #2d5f2e; margin-bottom: 20px;">${this.escapeHtml(this.brand)}</div>
+    <p>${this.escapeHtml(body)}</p>
+    <p>${this.escapeHtml(signOff)}</p>
+  </div>
+</body>
+</html>`;
+    const textContent = `${body}\n\n${signOff}\n`;
+    return { subject: claimRequestMoreSubject(agentName), htmlContent, textContent };
   }
 
   async sendEmail(options: EmailOptions): Promise<{ success: boolean; messageId?: string; error?: string }> {
@@ -509,7 +703,7 @@ export class EmailService {
       }
       if (options.inReplyToMessageId) {
         headers['In-Reply-To'] = options.inReplyToMessageId;
-        headers['References'] = options.inReplyToMessageId;
+        headers['References'] = referencesHeaderValue(options.inReplyToMessageId, options.referencesMessageIds);
       }
 
       const mailOptions: Record<string, unknown> = {
@@ -604,7 +798,7 @@ export class EmailService {
   <div style="font-size:22px;font-weight:700;color:#2D5016;border-bottom:3px solid #2D5016;padding-bottom:16px;margin-bottom:24px;">Rett fra <span style="color:#D4A373;">Bonden</span></div>
   <h1 style="font-size:20px;color:#1a1a1a;">Bekreft ny adresse for bestillinger</h1>
   <p>Eieren av <strong>${safeName}</strong> har bedt om at bestillinger fra kunder på Rett fra Bonden skal sendes til denne e-postadressen.</p>
-  <p>Klikk knappen under for å bekrefte. Til du har bekreftet, går bestillingene til den gamle adressen.</p>
+  <p>Trykk på knappen under for å bekrefte. Til du har bekreftet, går bestillingene til den gamle adressen.</p>
   <p style="text-align:center;"><a href="${safeUrl}" style="display:inline-block;background:#2D5016;color:#ffffff;padding:14px 32px;text-decoration:none;border-radius:8px;font-weight:700;">Bekreft adressen</a></p>
   <p style="font-size:14px;color:#666;">Eller kopier og lim inn denne lenken i nettleseren:<br><code style="word-break:break-all;">${safeUrl}</code></p>
   <p>Lenken er gyldig i ${validHours} timer.</p>
@@ -659,11 +853,12 @@ https://rettfrabonden.com`;
     isTestSend?: boolean;
   }): Promise<{ success: boolean; messageId?: string; error?: string }> {
     const { to, providerName, verifyUrl, isTestSend } = opts;
+    const rendered = renderGardssalgClaimMagicLink(providerName, verifyUrl);
     return await this.sendEmail({
       to,
-      subject: `Logg inn på eierportalen for ${providerName} — Opplevagent`,
-      htmlContent: buildGardssalgClaimMagicLinkHtml(providerName, verifyUrl),
-      textContent: buildGardssalgClaimMagicLinkText(providerName, verifyUrl),
+      subject: rendered.subject,
+      htmlContent: rendered.htmlContent,
+      textContent: rendered.textContent,
       replyTo: "kontakt@opplevagent.no",
       // Steg 3 / funn 2: this mail carries Opplevagent content, so it must READ
       // as Opplevagent in the inbox list. The address stays rettfrabonden.com —
@@ -671,6 +866,156 @@ https://rettfrabonden.com`;
       from: crmFromHeader("experiences"),
       isTestSend,
     });
+  }
+
+  /**
+   * A2A dev-request 2026-11-12-opplevagent-o3-eierkrav-og-innlogging, O3-4:
+   * «Du er nå eier av profilen» to the claimant's address after a completed
+   * claim (flag GARDSSALG_CLAIM_WELCOME_EMAIL_ENABLED in the claim route).
+   * Same transport, From and Reply-To as sendGardssalgClaimMagicLink(). The
+   * mail carries the owner login page, never a token.
+   */
+  async sendGardssalgClaimWelcome(opts: {
+    to: string;
+    providerName: string;
+    loginUrl: string;
+    isTestSend?: boolean;
+  }): Promise<{ success: boolean; messageId?: string; error?: string }> {
+    const rendered = buildGardssalgClaimWelcomeEmail(opts.providerName, opts.loginUrl);
+    return await this.sendEmail({
+      to: opts.to,
+      subject: rendered.subject,
+      htmlContent: rendered.htmlContent,
+      textContent: rendered.textContent,
+      replyTo: "kontakt@opplevagent.no",
+      from: crmFromHeader("experiences"),
+      isTestSend: opts.isTestSend,
+    });
+  }
+
+  /**
+   * dev-request 2026-11-01-opplevagent-drikkeprodusent-selvregistrering,
+   * skive 2 (Spec D): the e-mail-code link sent to the address a
+   * self-registering producer typed in /for-tilbydere/registrer. It proves
+   * access to that mailbox only. Same transport, From and Reply-To as
+   * sendGardssalgClaimMagicLink() just above; the link opens a confirm page
+   * whose button POSTs (a GET changes nothing, so mail scanners are harmless).
+   */
+  async sendGardssalgSelfRegisterConfirmLink(opts: {
+    to: string;
+    providerName: string;
+    confirmUrl: string;
+    validHours: number;
+  }): Promise<{ success: boolean; messageId?: string; error?: string }> {
+    const { to, providerName, confirmUrl, validHours } = opts;
+    return await this.sendEmail({
+      to,
+      subject: `Bekreft registreringen av ${providerName} — Opplevagent`,
+      htmlContent: buildGardssalgSelfRegisterConfirmHtml(providerName, confirmUrl, validHours),
+      textContent: buildGardssalgSelfRegisterConfirmText(providerName, confirmUrl, validHours),
+      replyTo: "kontakt@opplevagent.no",
+      from: crmFromHeader("experiences"),
+    });
+  }
+
+  /**
+   * dev-request 2026-11-01-opplevagent-drikkeprodusent-selvregistrering,
+   * skive 3: «Profilen er godkjent» to the address the self-registering
+   * producer typed (and proved with the e-mail code), with an ordinary
+   * owner-portal login link. Same transport, From and Reply-To as
+   * sendGardssalgClaimMagicLink(). The text is built by
+   * buildGardssalgSelfRegisterApprovedEmail(), which the CRM copy also uses
+   * (with a placeholder instead of the link).
+   */
+  async sendGardssalgSelfRegisterApproved(opts: {
+    to: string;
+    providerName: string;
+    loginUrl: string;
+    profileUrl: string;
+  }): Promise<{ success: boolean; messageId?: string; error?: string }> {
+    const rendered = buildGardssalgSelfRegisterApprovedEmail(opts.providerName, opts.loginUrl, opts.profileUrl);
+    return await this.sendEmail({
+      to: opts.to,
+      subject: rendered.subject,
+      htmlContent: rendered.htmlContent,
+      textContent: rendered.textContent,
+      replyTo: "kontakt@opplevagent.no",
+      from: crmFromHeader("experiences"),
+    });
+  }
+
+  /** Skive 3: the short «Registreringen ble ikke godkjent» to the submitter.
+   *  No link, no secret; the admin note is never in it. */
+  async sendGardssalgSelfRegisterRejected(opts: {
+    to: string;
+    providerName: string;
+  }): Promise<{ success: boolean; messageId?: string; error?: string }> {
+    const rendered = buildGardssalgSelfRegisterRejectedEmail(opts.providerName);
+    return await this.sendEmail({
+      to: opts.to,
+      subject: rendered.subject,
+      htmlContent: rendered.htmlContent,
+      textContent: rendered.textContent,
+      replyTo: "kontakt@opplevagent.no",
+      from: crmFromHeader("experiences"),
+    });
+  }
+
+  /**
+   * Skive 3: tells the admin that a self-registered gårdssalg producer has
+   * confirmed its e-mail and waits in the review queue. The same channel and
+   * skip rule as the RFB owner-claim notices (sendAdminClaimNotification /
+   * sendAdminClaimReviewNotification): ADMIN_NOTIFICATION_EMAIL, skipped
+   * when it is not set. Every value is HTML-escaped.
+   */
+  async sendAdminGardssalgSelfRegisterNotification(opts: {
+    providerName: string;
+    providerId: string;
+    orgNr: string;
+    submitterName: string;
+    submitterEmail: string;
+    brregStatus: string;
+    possibleDuplicateOf: string | null;
+    assessmentResult: string | null;
+  }): Promise<{ success: boolean; messageId?: string; error?: string }> {
+    const adminEmail = process.env.ADMIN_NOTIFICATION_EMAIL;
+    if (!adminEmail) {
+      logger.info('ADMIN_NOTIFICATION_EMAIL not set — skipping gardssalg self-registration notification');
+      return { success: true, messageId: 'NO_ADMIN_EMAIL' };
+    }
+    try {
+      const queuePath = GARDSSALG_SELF_REGISTER_QUEUE_PATH;
+      const subject = `Ny selvregistrert gårdssalg venter på godkjenning: ${opts.providerName}`;
+      const lines: Array<[string, string]> = [
+        ['Produsent', `${opts.providerName} (${opts.providerId})`],
+        ['Org.nr.', opts.orgNr],
+        ['Innsender', opts.submitterName],
+        ['E-post (bekreftet)', opts.submitterEmail],
+        ['Brreg', opts.brregStatus],
+        ['Mulig duplikat av', opts.possibleDuplicateOf ?? 'ingen'],
+        ['Vurdering', opts.assessmentResult ?? 'ingen'],
+      ];
+      const row = (label: string, value: string) =>
+        `<tr><td style="padding: 8px; border-bottom: 1px solid #eee; font-weight: bold;">${label}:</td><td style="padding: 8px; border-bottom: 1px solid #eee;">${this.escapeHtml(value)}</td></tr>`;
+      const htmlContent = `
+        <div style="font-family: -apple-system, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px;">
+          <h2 style="color: #0f5a50;">Selvregistrert gårdssalg venter på godkjenning</h2>
+          <p>Profilen er skjult til den er godkjent. Innsenderen har bekreftet e-postadressen og kan fylle ut et utkast.</p>
+          <table style="width: 100%; border-collapse: collapse; margin: 16px 0;">
+            ${lines.map(([l, v]) => row(l, v)).join('\n            ')}
+          </table>
+          <p>Køen: GET ${this.escapeHtml(queuePath)} (X-Admin-Key)</p>
+          <p style="color: #888; font-size: 12px;">Automatisk varsling fra Opplevagent</p>
+        </div>`;
+      const textContent = `Selvregistrert gårdssalg venter på godkjenning\n\nProfilen er skjult til den er godkjent. Innsenderen har bekreftet e-postadressen og kan fylle ut et utkast.\n\n${lines.map(([l, v]) => `${l}: ${v}`).join('\n')}\n\nKøen: GET ${queuePath} (X-Admin-Key)`;
+      return await this.sendEmail({ to: adminEmail, subject, htmlContent, textContent });
+    } catch (error) {
+      logger.error('Error sending admin gardssalg self-registration notification', {
+        providerId: opts.providerId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return { success: false, error: error instanceof Error ? error.message : 'Unknown error' };
+    }
   }
 
   /**
@@ -689,15 +1034,22 @@ https://rettfrabonden.com`;
     to: string,
     providerName: string,
     profileUrl: string,
-    opts: {
-      isTestSend?: boolean;
-      template?: GardssalgOutreachTemplate;
-      /** v4 render context (subject arm, {eier_url}, {måned}, first subject). */
-      ctx?: GardssalgOutreachRenderCtx;
-      /** Message-ID of the first mail; set on the v4 follow-up so it threads. */
-      inReplyToMessageId?: string;
-    } = {},
+    opts: GardssalgOutreachSendOpts = {},
   ): Promise<{ success: boolean; messageId?: string; error?: string }> {
+    return await this.sendEmail(this.buildGardssalgOutreachEmailOptions(to, providerName, profileUrl, opts));
+  }
+
+  /**
+   * The exact EmailOptions sendGardssalgOutreach() hands to sendEmail(). Split out
+   * (no behaviour change) so a seed copy (sendGardssalgOutreachSeedCopy) is built by
+   * the same code as the real mail.
+   */
+  buildGardssalgOutreachEmailOptions(
+    to: string,
+    providerName: string,
+    profileUrl: string,
+    opts: GardssalgOutreachSendOpts = {},
+  ): EmailOptions {
     // dev-request 2026-08-15-outreach-ab-standard-vs-personlig-drikke:
     // opts.template selects the rendered draft ("standard" HTML template vs
     // the RFB-style plain-text "personal" variant; since 2026-10-22 also the
@@ -710,7 +1062,7 @@ https://rettfrabonden.com`;
     // no template text changes. Behind OUTREACH_UNSUBSCRIBE_ENABLED (the /avmeld route's
     // own flag), so a header never points at a 404; none when off or no server secret.
     const unsub = unsubscribeHeaderValues(to, "experiences");
-    return await this.sendEmail({
+    return {
       to,
       subject: rendered.subject,
       ...(rendered.html !== undefined ? { htmlContent: rendered.html } : {}),
@@ -722,8 +1074,31 @@ https://rettfrabonden.com`;
       from: gardssalgOutreachFromHeader(),
       isTestSend: opts.isTestSend,
       ...(opts.inReplyToMessageId ? { inReplyToMessageId: opts.inReplyToMessageId } : {}),
+      ...(opts.inReplyToMessageId && opts.referencesMessageIds?.length ? { referencesMessageIds: opts.referencesMessageIds } : {}),
       ...(unsub ? { listUnsubscribe: unsub.listUnsubscribe, listUnsubscribePost: unsub.listUnsubscribePost } : {}),
+    };
+  }
+
+  /**
+   * Seed copy (dev-request 2026-11-26-innsyn-i-levering-…-kontrollkopier, point 3):
+   * the same mail sendGardssalgOutreach() sent to a producer, rendered from the same
+   * inputs, to one seed address. Same From, Reply-To, subject, body, HTML-or-not,
+   * In-Reply-To/References and X-Lokal-Agent; the List-Unsubscribe token is signed
+   * for the seed address itself (present only when the real mail had one), so it
+   * cannot suppress a producer. Never a test send (no subject marking). The seed
+   * address is never logged. Nothing is written anywhere.
+   */
+  async sendGardssalgOutreachSeedCopy(
+    seedTo: string,
+    model: GardssalgOutreachSeedModel,
+  ): Promise<{ success: boolean; messageId?: string; error?: string }> {
+    const options = this.buildGardssalgOutreachEmailOptions(seedTo, model.providerName, model.profileUrl, {
+      template: model.template,
+      ctx: model.ctx,
+      ...(model.inReplyToMessageId ? { inReplyToMessageId: model.inReplyToMessageId } : {}),
+      ...(model.referencesMessageIds?.length ? { referencesMessageIds: model.referencesMessageIds } : {}),
     });
+    return await this.sendEmail({ ...options, isTestSend: false, redactRecipientInLogs: true });
   }
 
   /**
@@ -748,6 +1123,14 @@ https://rettfrabonden.com`;
     htmlContent?: string;
     inReplyToMessageId?: string;
     /**
+     * dev-request 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad (point 10):
+     * the References ids (angle brackets included, oldest first) when they differ
+     * from In-Reply-To — e.g. the id the recipient saw plus our own. Only used
+     * together with inReplyToMessageId. Omitted/empty → References = In-Reply-To,
+     * exactly as before.
+     */
+    referencesMessageIds?: string[];
+    /**
      * Full RFC 5322 From header, e.g. `"Opplevagent" <kontakt@rettfrabonden.com>`.
      * Steg 3 of the CRM platform split: the ADDRESS is the same for every
      * platform (Resend verifies one domain), so the display name is what
@@ -764,10 +1147,19 @@ https://rettfrabonden.com`;
     listUnsubscribe?: string;
     /** List-Unsubscribe-Post header value (RFC 8058 one-click); needs listUnsubscribe. */
     listUnsubscribePost?: string;
+    /**
+     * Seed copies (outreach-seed-copies.ts): `to` is logged as "[redacted]" and
+     * addresses inside error messages are masked. Not a mail header. Omitted/false
+     * leaves the logging unchanged.
+     */
+    redactRecipientInLogs?: boolean;
   }): Promise<{ success: boolean; messageId?: string; error?: string }> {
+    const redact = options.redactRecipientInLogs === true;
+    const logTo = (to: string) => (redact ? "[redacted]" : to);
+    const logErr = (msg: string) => (redact ? maskEmails(msg) : msg);
     // See isEmailForceDryRun()'s doc comment above sendEmail() — same rule.
     if (!this.isConfigured || (this.transporter === this.envTransporter && isEmailForceDryRun())) {
-      logger.info('DRY RUN: Would send raw email', { to: options.to, subject: options.subject });
+      logger.info('DRY RUN: Would send raw email', { to: logTo(options.to), subject: options.subject });
       return { success: true, messageId: 'DRY_RUN' };
     }
     try {
@@ -778,7 +1170,7 @@ https://rettfrabonden.com`;
       }
       if (options.inReplyToMessageId) {
         headers['In-Reply-To'] = options.inReplyToMessageId;
-        headers['References'] = options.inReplyToMessageId;
+        headers['References'] = referencesHeaderValue(options.inReplyToMessageId, options.referencesMessageIds);
       }
       const mailOptions: any = {
         from: options.from || this.fromAddress,
@@ -793,11 +1185,11 @@ https://rettfrabonden.com`;
       if (options.cc) mailOptions.cc = options.cc;
       if (options.htmlContent) mailOptions.html = options.htmlContent;
       const info = await this.transporter.sendMail(mailOptions);
-      logger.info('Raw email sent', { to: options.to, subject: options.subject, messageId: info.messageId as string });
+      logger.info('Raw email sent', { to: logTo(options.to), subject: options.subject, messageId: info.messageId as string });
       return { success: true, messageId: info.messageId as string };
     } catch (error) {
-      logger.error('Failed to send raw email', { to: options.to, error: error instanceof Error ? error.message : String(error) });
-      return { success: false, error: error instanceof Error ? error.message : 'Unknown error' };
+      logger.error('Failed to send raw email', { to: logTo(options.to), error: logErr(error instanceof Error ? error.message : String(error)) });
+      return { success: false, error: logErr(error instanceof Error ? error.message : 'Unknown error') };
     }
   }
 
@@ -1037,8 +1429,30 @@ Hvis du ikke ba om denne koden, kan du ignorere denne e-posten.
     return { url, text: url.replace(/^https?:\/\//i, '') };
   }
 
+  /**
+   * The «Vi ser nå etter varer på {domene}…» sentence of the takeover e-mail (dev-request
+   * 2026-11-29-rfb-varer-klare-ved-forste-innlogging point 7; wording approved verbatim by Daniel 29.11).
+   * Only when PRODUCT_PREFETCH_OWNER_ENABLED is on for the profile AND it has a stored website; "" otherwise,
+   * so the e-mail is byte-identical to before. Never throws.
+   */
+  private takeoverFetchLine(agentId: string): string {
+    try {
+      const { productPrefetchOwnerEnabledFor } = require('./product-import/takeover-prefetch') as typeof import('./product-import/takeover-prefetch');
+      const { profileWebsite, siteDomain } = require('./product-import/owner-import') as typeof import('./product-import/owner-import');
+      if (!productPrefetchOwnerEnabledFor(agentId)) return '';
+      const website = profileWebsite(agentId);
+      const domain = website ? siteDomain(website) : '';
+      if (!domain) return '';
+      return `Vi ser nå etter varer på ${domain}. Finner vi noen, ligger de klare som forslag når du logger inn, og du velger selv hva som skal vises.`;
+    } catch {
+      return '';
+    }
+  }
+
   private generateClaimConfirmationHtml(agentName: string, loginUrl: string, agentId: string): string {
     const portal = this.ownerPortalAddress(agentId);
+    const fetchLine = this.takeoverFetchLine(agentId);
+    const fetchLineHtml = fetchLine ? `<p>${this.escapeHtml(fetchLine)}</p>\n    ` : '';
     return `
 <!DOCTYPE html>
 <html lang="no">
@@ -1070,11 +1484,11 @@ Hvis du ikke ba om denne koden, kan du ignorere denne e-posten.
     <p>Profilen til <strong>${this.escapeHtml(agentName)}</strong> er nå koblet til deg, og du kan endre den selv når du vil.</p>
     <p>I eierportalen kan du:</p>
     <ul>
-      <li>rette varer, åpningstider og kontaktinfo</li>
+      <li>rette varer, åpningstider og kontaktinformasjon</li>
       <li>se hvor ofte profilen blir vist og besøkt</li>
       <li>velge om du vil få bestillinger fra kunder på e-post</li>
     </ul>
-    ${ctaButtonHtml({ href: this.escapeHtml(loginUrl), label: "Logg inn i eierportalen", color: "#2d5f2e", radius: "6px", margin: "20px 0" })}
+    ${fetchLineHtml}${ctaButtonHtml({ href: this.escapeHtml(loginUrl), label: "Logg inn i eierportalen", color: "#2d5f2e", radius: "6px", margin: "20px 0" })}
     <p>Lenken virker i 15 minutter. Senere logger du inn på <a href="${this.escapeHtml(portal.url)}">${this.escapeHtml(portal.text)}</a> med denne e-postadressen.</p>
     <p>Har du spørsmål, svarer du bare på denne e-posten.</p>
     <p>Hilsen Daniel, ${this.escapeHtml(this.brand)}</p>
@@ -1086,17 +1500,19 @@ Hvis du ikke ba om denne koden, kan du ignorere denne e-posten.
 
   private generateClaimConfirmationText(agentName: string, loginUrl: string, agentId: string): string {
     const portal = this.ownerPortalAddress(agentId);
+    const fetchLine = this.takeoverFetchLine(agentId);
+    const fetchLineText = fetchLine ? `${fetchLine}\n\n` : '';
     return `
 Hei!
 
 Profilen til ${agentName} er nå koblet til deg, og du kan endre den selv når du vil.
 
 I eierportalen kan du:
-- rette varer, åpningstider og kontaktinfo
+- rette varer, åpningstider og kontaktinformasjon
 - se hvor ofte profilen blir vist og besøkt
 - velge om du vil få bestillinger fra kunder på e-post
 
-Logg inn i eierportalen:
+${fetchLineText}Logg inn i eierportalen:
 ${loginUrl}
 
 Lenken virker i 15 minutter. Senere logger du inn på ${portal.text} med denne e-postadressen.
@@ -1260,7 +1676,7 @@ ${this.brand} | ${getConfig().domain}`;
     recommendation?: string,
     /** Signed one-click links (eierkrav B1, behind CLAIM_ACTION_LINKS_ENABLED).
      *  Undefined → the notice is rendered exactly as before. */
-    actionLinks?: { approve: string; reject: string },
+    actionLinks?: { approve: string; reject: string; request_more?: string; merge_approve?: Array<{ name: string; url: string }> },
     /** The stored claim assessment (eierkrav B2a). Undefined, or not a
      *  readable assessment → the notice is rendered exactly as before. */
     assessment?: unknown
@@ -1292,7 +1708,7 @@ ${this.brand} | ${getConfig().domain}`;
           <p>Køen: GET ${this.escapeHtml(queuePath)} (X-Admin-Key)</p>
           <p style="color: #888; font-size: 12px;">Automatisk varsling fra ${this.brand}</p>
         </div>`;
-      const textContent = `Eierkrav venter på godkjenning på ${this.brand}\n\nIngen kode er sendt. Kravet gir verken tilgang eller merke før det er godkjent.\n\nProdusent: ${agentName} (${agentId})\nNavn: ${claimantName}\nE-post: ${claimantEmail}\nGrunn: ${reason}\n${recommendation ? `Anbefaling: ${recommendation}\n` : ''}Tidspunkt: ${new Date().toISOString()}\n\n${assessmentLines ? `${assessmentLines.join('\n')}\n\n` : ''}${actionLinks ? `Godkjenn: ${actionLinks.approve}\nAvvis: ${actionLinks.reject}\n${CLAIM_REVIEW_LINK_NOTE}\n\n` : ''}Køen: GET ${queuePath} (X-Admin-Key)`;
+      const textContent = `Eierkrav venter på godkjenning på ${this.brand}\n\nIngen kode er sendt. Kravet gir verken tilgang eller merke før det er godkjent.\n\nProdusent: ${agentName} (${agentId})\nNavn: ${claimantName}\nE-post: ${claimantEmail}\nGrunn: ${reason}\n${recommendation ? `Anbefaling: ${recommendation}\n` : ''}Tidspunkt: ${new Date().toISOString()}\n\n${assessmentLines ? `${assessmentLines.join('\n')}\n\n` : ''}${actionLinks ? `Godkjenn: ${actionLinks.approve}\nAvvis: ${actionLinks.reject}\n${actionLinks.request_more ? `Be om mer bekreftelse: ${actionLinks.request_more}\n` : ''}${(actionLinks.merge_approve ?? []).map((m) => `Slå sammen med ${m.name.replace(/\s+/g, ' ')} og godkjenn: ${m.url}\n`).join('')}${CLAIM_REVIEW_LINK_NOTE}\n\n` : ''}Køen: GET ${queuePath} (X-Admin-Key)`;
 
       return await this.sendEmail({
         to: adminEmail,
@@ -1327,6 +1743,9 @@ ${this.brand} | ${getConfig().domain}`;
     assessment: unknown;
     /** A signed C4 `revoke` link; undefined → the admin-route text line. */
     revokeUrl?: string;
+    /** B2b-2: what happened to the notice to the farm's known address
+     *  (the address itself is never shown); undefined → no line. */
+    farmNotice?: ClaimFarmNoticeOutcome;
   }): Promise<{ success: boolean; messageId?: string; error?: string }> {
     const adminEmail = process.env.ADMIN_NOTIFICATION_EMAIL;
     if (!adminEmail) {
@@ -1339,6 +1758,7 @@ ${this.brand} | ${getConfig().domain}`;
       const subject = `Eierkrav godkjent automatisk: ${agentName}`;
       const intro = 'Den automatiske vurderingen var grønn, så kravet er godkjent og innsenderen er nå eier av profilen.';
       const login = opts.loginLinkSent ? 'sendt' : 'ikke sendt';
+      const farmNotice = opts.farmNotice ? claimFarmNoticeLabel(opts.farmNotice) : null;
       const blockLines = claimAssessmentNoticeLines(opts.assessment);
       // B2a's block, with this notice's own note in place of «only recorded».
       const assessmentLines = blockLines ? [...blockLines.slice(0, -1), CLAIM_AUTO_APPROVED_NOTE] : null;
@@ -1359,14 +1779,15 @@ ${this.brand} | ${getConfig().domain}`;
             ${row('Produsent', `${agentName} (${agentId})`)}
             ${row('Navn', claimantName)}
             ${row('E-post', claimantEmail)}
-            ${row('Innlogging', login)}
+            ${row('Innlogging', login)}${farmNotice !== null ? `
+            ${row(CLAIM_FARM_NOTICE_LABEL, farmNotice)}` : ''}
             ${row('Krav-id', claimId)}
             ${row('Tidspunkt', new Date().toLocaleString('nb-NO', { timeZone: 'Europe/Oslo' }))}
           </table>${assessmentLines ? this.claimAssessmentHtml(assessmentLines) : ''}${undoHtml}
           <p style="color: #888; font-size: 12px;">Automatisk varsling fra ${this.brand}</p>
         </div>`;
       const undoText = revokeUrl ? `Angre: ${revokeUrl}\n${CLAIM_REVIEW_LINK_NOTE}` : `Angre: ${revokeCommand}`;
-      const textContent = `Eierkrav godkjent automatisk på ${this.brand}\n\n${intro}\n\nProdusent: ${agentName} (${agentId})\nNavn: ${claimantName}\nE-post: ${claimantEmail}\nInnlogging: ${login}\nKrav-id: ${claimId}\nTidspunkt: ${new Date().toISOString()}\n\n${assessmentLines ? `${assessmentLines.join('\n')}\n\n` : ''}${undoText}`;
+      const textContent = `Eierkrav godkjent automatisk på ${this.brand}\n\n${intro}\n\nProdusent: ${agentName} (${agentId})\nNavn: ${claimantName}\nE-post: ${claimantEmail}\nInnlogging: ${login}\n${farmNotice !== null ? `${CLAIM_FARM_NOTICE_LABEL}: ${farmNotice}\n` : ''}Krav-id: ${claimId}\nTidspunkt: ${new Date().toISOString()}\n\n${assessmentLines ? `${assessmentLines.join('\n')}\n\n` : ''}${undoText}`;
 
       return await this.sendEmail({ to: adminEmail, subject, htmlContent, textContent });
     } catch (error) {
@@ -1417,6 +1838,7 @@ ${this.brand} | ${getConfig().domain}`;
         '',
         opts.message,
         '',
+        CONTACT_FORM_CS_FLOW_LINE,
         `CRM-tråd: ${opts.threadId}`,
         'Svar på denne e-posten går rett til avsenderen. Svaret havner ikke av seg selv i CRM-tråden.',
       ].join('\n');
@@ -1443,11 +1865,19 @@ ${this.brand} | ${getConfig().domain}`;
   }
 
   /** «Godkjenn» / «Avvis» buttons for the admin claim-review notice (B1). */
-  private claimReviewButtonsHtml(links: { approve: string; reject: string }): string {
+  private claimReviewButtonsHtml(links: { approve: string; reject: string; request_more?: string; merge_approve?: Array<{ name: string; url: string }> }): string {
     const btn = (href: string, label: string, color: string) =>
       `<a href="${this.escapeHtml(href)}" style="display: inline-block; padding: 10px 20px; margin: 0 8px 8px 0; background: ${color}; color: #ffffff; text-decoration: none; border-radius: 6px; font-weight: bold;">${label}</a>`;
+    // Eierkrav B3a: the third button only when a request_more link was minted
+    // (CLAIM_REQUEST_MORE_ENABLED); without it the block is today's, byte for byte.
+    const more = links.request_more ? btn(links.request_more, 'Be om mer bekreftelse', '#8a6d1e') : '';
+    // Eierkrav D2: one «Slå sammen med <søsken> og godkjenn» per minted
+    // merge_approve link (sibling name escaped); none → today's block.
+    const merges = (links.merge_approve ?? [])
+      .map((m) => btn(m.url, `Slå sammen med ${this.escapeHtml(m.name)} og godkjenn`, '#3b5b7a'))
+      .join('');
     return `
-          <p>${btn(links.approve, 'Godkjenn', '#2d5016')}${btn(links.reject, 'Avvis', '#8b1e1e')}</p>
+          <p>${btn(links.approve, 'Godkjenn', '#2d5016')}${btn(links.reject, 'Avvis', '#8b1e1e')}${more}${merges}</p>
           <p style="color: #555; font-size: 13px;">${this.escapeHtml(CLAIM_REVIEW_LINK_NOTE)}</p>`;
   }
 
@@ -1519,7 +1949,19 @@ function ctaButtonHtml(opts: {
     </table>`;
 }
 
-function buildOwnerMagicLinkHtml(agentName: string, verifyUrl: string): string {
+/**
+ * Tekstpakke C punkt 5 (approved 2026-11-09): the extra sentence of the
+ * owner login e-mail, only while OWNER_SESSION_SLIDING_ENABLED is on (the
+ * session is then renewed by use); null = off, no sentence.
+ */
+export function ownerLoginSlidingSentence(env: NodeJS.ProcessEnv = process.env): string | null {
+  if (!isOwnerSessionSlidingEnabled(env)) return null;
+  return "Når du har logget inn, holder du deg innlogget på denne enheten så lenge du bruker eierportalen minst én gang i måneden, " +
+    `men høyst i ${ownerSessionMaxDays(env)} dager.`;
+}
+
+export function buildOwnerMagicLinkHtml(agentName: string, verifyUrl: string): string {
+  const sliding = ownerLoginSlidingSentence();
   const safeName = epEscape(agentName);
   const safeUrl = epEscape(verifyUrl);
   return `<!DOCTYPE html>
@@ -1547,7 +1989,7 @@ function buildOwnerMagicLinkHtml(agentName: string, verifyUrl: string): string {
 
     <h1>Hei ${safeName}!</h1>
 
-    <p>Klikk lenken under for å logge inn på eierportalen for <strong>${safeName}</strong>.</p>
+    <p>Trykk på lenken under for å logge inn på eierportalen for <strong>${safeName}</strong>.</p>
 
     ${ctaButtonHtml({ href: safeUrl, label: "Logg inn på eierportalen", color: "#2D5016", radius: "8px", margin: "18px auto", center: true })}
 
@@ -1557,9 +1999,11 @@ function buildOwnerMagicLinkHtml(agentName: string, verifyUrl: string): string {
       <code>${safeUrl}</code>
     </p>
 
-    <p>Lenken er gyldig i 7 dager.</p>
+    <p>Lenken virker én gang og er gyldig i 7 dager.</p>
 
-    <p>Hvis du ikke ba om denne innloggingen, kan du trygt ignorere e-posten.</p>
+    ${sliding ? `<p>${epEscape(sliding)}</p>
+
+    ` : ""}<p>Hvis du ikke ba om denne innloggingen, kan du trygt ignorere e-posten.</p>
 
     <div class="footer">
       <p>Mvh,<br>Rett fra Bonden — kontakt@rettfrabonden.com<br>https://rettfrabonden.com</p>
@@ -1569,15 +2013,16 @@ function buildOwnerMagicLinkHtml(agentName: string, verifyUrl: string): string {
 </html>`;
 }
 
-function buildOwnerMagicLinkText(agentName: string, verifyUrl: string): string {
+export function buildOwnerMagicLinkText(agentName: string, verifyUrl: string): string {
+  const sliding = ownerLoginSlidingSentence();
   return `Hei ${agentName}!
 
-Klikk lenken under for å logge inn på eierportalen for ${agentName}:
+Trykk på lenken under for å logge inn på eierportalen for ${agentName}:
 
 ${verifyUrl}
 
-Lenken er gyldig i 7 dager.
-
+Lenken virker én gang og er gyldig i 7 dager.
+${sliding ? `\n${sliding}\n` : ""}
 Hvis du ikke ba om denne innloggingen, kan du trygt ignorere e-posten.
 
 Mvh,
@@ -1639,6 +2084,184 @@ function buildGardssalgClaimMagicLinkHtml(providerName: string, verifyUrl: strin
   </div>
 </body>
 </html>`;
+}
+
+function buildGardssalgSelfRegisterConfirmHtml(providerName: string, confirmUrl: string, validHours: number): string {
+  const safeName = epEscape(providerName);
+  const safeUrl = epEscape(confirmUrl);
+  return `<!DOCTYPE html>
+<html lang="nb">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+</head>
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 24px 20px;">
+  <div style="font-size: 22px; font-weight: 700; color: #0f5a50; border-bottom: 3px solid #0f5a50; padding-bottom: 16px;">opplevagent.no</div>
+  <h1 style="font-size: 20px; color: #1a1a1a;">Hei!</h1>
+  <p>Vi har mottatt en registrering av <strong>${safeName}</strong> på Opplevagent med denne e-postadressen.</p>
+  <p>Klikk lenken under og trykk «Bekreft» på siden som åpnes. Da kan du fylle ut profilen mens vi vurderer registreringen. Profilen blir ikke synlig før vi har godkjent den.</p>
+  ${ctaButtonHtml({ href: safeUrl, label: "Bekreft e-postadressen", color: "#0f5a50", radius: "8px", margin: "18px auto", center: true })}
+  <p style="font-size: 14px; color: #666;">Eller kopier og lim inn denne lenken i nettleseren:<br /><code>${safeUrl}</code></p>
+  <p>Lenken er gyldig i ${validHours} timer og kan bare brukes én gang.</p>
+  <p>Hvis du ikke har registrert noe hos oss, kan du trygt ignorere e-posten.</p>
+  <p style="margin-top: 36px; font-size: 13px; color: #666;">Mvh,<br>Opplevagent — kontakt@opplevagent.no<br>https://opplevagent.no</p>
+</body>
+</html>`;
+}
+
+function buildGardssalgSelfRegisterConfirmText(providerName: string, confirmUrl: string, validHours: number): string {
+  return `Hei!
+
+Vi har mottatt en registrering av ${providerName} på Opplevagent med denne e-postadressen.
+
+Åpne lenken under og trykk «Bekreft» på siden som åpnes. Da kan du fylle ut profilen mens vi vurderer registreringen. Profilen blir ikke synlig før vi har godkjent den.
+
+${confirmUrl}
+
+Lenken er gyldig i ${validHours} timer og kan bare brukes én gang.
+
+Hvis du ikke har registrert noe hos oss, kan du trygt ignorere e-posten.
+
+Mvh,
+Opplevagent
+kontakt@opplevagent.no
+https://opplevagent.no
+`;
+}
+
+/** The admin review queue for self-registered gårdssalg producers (skive 3). */
+export const GARDSSALG_SELF_REGISTER_QUEUE_PATH = "/api/opplevelser/admin/gardssalg-self-registered-review-queue";
+
+export interface RenderedGardssalgMail {
+  subject: string;
+  htmlContent: string;
+  textContent: string;
+}
+
+/** «Profilen er godkjent» (skive 3). Also rendered for the CRM copy, with a
+ *  placeholder instead of the login link. */
+export function buildGardssalgSelfRegisterApprovedEmail(providerName: string, loginUrl: string, profileUrl: string): RenderedGardssalgMail {
+  const safeName = epEscape(providerName);
+  const safeLogin = epEscape(loginUrl);
+  const safeProfile = epEscape(profileUrl);
+  const subject = `${providerName} er godkjent på Opplevagent`;
+  const htmlContent = `<!DOCTYPE html>
+<html lang="nb">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+</head>
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 24px 20px;">
+  <div style="font-size: 22px; font-weight: 700; color: #0f5a50; border-bottom: 3px solid #0f5a50; padding-bottom: 16px;">opplevagent.no</div>
+  <h1 style="font-size: 20px; color: #1a1a1a;">Hei!</h1>
+  <p>Vi har godkjent registreringen av <strong>${safeName}</strong>. Profilen er nå synlig på Opplevagent:<br /><a href="${safeProfile}">${safeProfile}</a></p>
+  <p>Du kan logge inn på eierportalen og endre profilen med lenken under. Der kan du også slå på booking.</p>
+  ${ctaButtonHtml({ href: safeLogin, label: "Logg inn på eierportalen", color: "#0f5a50", radius: "8px", margin: "18px auto", center: true })}
+  <p style="font-size: 14px; color: #666;">Eller kopier og lim inn denne lenken i nettleseren:<br /><code>${safeLogin}</code></p>
+  <p>Lenken er personlig. Ikke del den med andre.</p>
+  <p style="margin-top: 36px; font-size: 13px; color: #666;">Mvh,<br>Opplevagent — kontakt@opplevagent.no<br>https://opplevagent.no</p>
+</body>
+</html>`;
+  const textContent = `Hei!
+
+Vi har godkjent registreringen av ${providerName}. Profilen er nå synlig på Opplevagent:
+${profileUrl}
+
+Du kan logge inn på eierportalen og endre profilen med lenken under. Der kan du også slå på booking.
+
+${loginUrl}
+
+Lenken er personlig. Ikke del den med andre.
+
+Mvh,
+Opplevagent
+kontakt@opplevagent.no
+https://opplevagent.no
+`;
+  return { subject, htmlContent, textContent };
+}
+
+/** «Registreringen ble ikke godkjent» (skive 3): short, no link. */
+export function buildGardssalgSelfRegisterRejectedEmail(providerName: string): RenderedGardssalgMail {
+  const safeName = epEscape(providerName);
+  const subject = `Registreringen av ${providerName} på Opplevagent`;
+  const htmlContent = `<!DOCTYPE html>
+<html lang="nb">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+</head>
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 24px 20px;">
+  <div style="font-size: 22px; font-weight: 700; color: #0f5a50; border-bottom: 3px solid #0f5a50; padding-bottom: 16px;">opplevagent.no</div>
+  <h1 style="font-size: 20px; color: #1a1a1a;">Hei!</h1>
+  <p>Vi har vurdert registreringen av <strong>${safeName}</strong>, og vi kan dessverre ikke godkjenne den. Profilen blir ikke publisert.</p>
+  <p>Mener du at dette er feil, kan du svare på denne e-posten eller skrive til kontakt@opplevagent.no.</p>
+  <p style="margin-top: 36px; font-size: 13px; color: #666;">Mvh,<br>Opplevagent — kontakt@opplevagent.no<br>https://opplevagent.no</p>
+</body>
+</html>`;
+  const textContent = `Hei!
+
+Vi har vurdert registreringen av ${providerName}, og vi kan dessverre ikke godkjenne den. Profilen blir ikke publisert.
+
+Mener du at dette er feil, kan du svare på denne e-posten eller skrive til kontakt@opplevagent.no.
+
+Mvh,
+Opplevagent
+kontakt@opplevagent.no
+https://opplevagent.no
+`;
+  return { subject, htmlContent, textContent };
+}
+
+/** The claim magic-link mail as sent; the CRM copy renders it with a
+ *  placeholder instead of the link (O3-4). */
+export function renderGardssalgClaimMagicLink(providerName: string, verifyUrl: string): RenderedGardssalgMail {
+  return {
+    subject: `Logg inn på eierportalen for ${providerName} — Opplevagent`,
+    htmlContent: buildGardssalgClaimMagicLinkHtml(providerName, verifyUrl),
+    textContent: buildGardssalgClaimMagicLinkText(providerName, verifyUrl),
+  };
+}
+
+/**
+ * O3-4: the welcome mail after a completed claim — the Daniel-approved text
+ * (marketing-drafts/2026-11-12-opplevagent-tekstpakke-oa-4.md, part 3)
+ * verbatim. The HTML is derived from the same text: every line escaped, one
+ * <p> per paragraph, the login address as a link.
+ */
+export function buildGardssalgClaimWelcomeEmail(providerName: string, loginUrl: string): RenderedGardssalgMail {
+  const subject = `Du er nå eier av profilen til ${providerName} på Opplevagent`;
+  const textContent = `Hei,
+
+Du har tatt over profilen til ${providerName} på Opplevagent.
+
+Du er logget inn i 7 dager på enheten du brukte nå. Senere logger du inn her: ${loginUrl}
+Der ber du om en innloggingslenke, som kommer på e-post. Du trenger ikke passord.
+
+Som eier kan du:
+- rette opplysningene om stedet og åpningstidene
+- bestemme om stedet skal ta imot forespørsler om besøk
+- svare på forespørsler og se oversikten over dem
+
+Har du ikke tatt over denne profilen selv, svarer du på denne e-posten med en gang, så stopper vi det.
+
+Hilsen
+Opplevagent`;
+  const safeLogin = epEscape(loginUrl);
+  const paragraphs = textContent.split("\n\n").map((para) =>
+    `  <p>${para.split("\n").map((line) => epEscape(line).split(safeLogin).join(`<a href="${safeLogin}">${safeLogin}</a>`)).join("<br />\n")}</p>`,
+  );
+  const htmlContent = `<!DOCTYPE html>
+<html lang="nb">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+</head>
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 24px 20px;">
+${paragraphs.join("\n")}
+</body>
+</html>`;
+  return { subject, htmlContent, textContent };
 }
 
 function buildGardssalgClaimMagicLinkText(providerName: string, verifyUrl: string): string {
@@ -1830,7 +2453,14 @@ kontakt@opplevagent.no
 // (kontakt@opplevagent.no), never the personal gmail the RFB template used
 // to carry (removed 2026-08-15, Daniel live) — and never the RFB identity:
 // the draft STYLE is borrowed, the platform separation is not.
-export type GardssalgOutreachTemplate = "standard" | "personal" | "personal-v4" | "personal-v4-followup";
+export type GardssalgOutreachTemplate =
+  | "standard"
+  | "personal"
+  | "personal-v4"
+  | "personal-v4-followup"
+  // dev-request 2026-11-15-opplevagent-fem-henvendelser (A2): round 2 and round 3.
+  | "personal-v5-round2"
+  | "personal-v5-round3";
 
 export function renderGardssalgOutreachPersonal(
   providerName: string,
@@ -1877,12 +2507,13 @@ export const GARDSSALG_OUTREACH_FROM_NAME = "Daniel Fredriksen";
 
 /**
  * `"Daniel Fredriksen" <kontakt@rettfrabonden.com>`. The ADDRESS is taken from
- * the platform identity (crmFromHeader) so it can never drift from it; only the
+ * the platform identity (crmSenderAddress) so it can never drift from it; only the
  * display name differs from the other Opplevagent mail.
  */
 export function gardssalgOutreachFromHeader(): string {
-  const m = /<([^<>\s]+@[^<>\s]+)>/.exec(crmFromHeader("experiences"));
-  return `"${GARDSSALG_OUTREACH_FROM_NAME}" <${m ? m[1] : "kontakt@rettfrabonden.com"}>`;
+  // crmSenderAddress follows OPPLEVAGENT_SENDER_DOMAIN_ENABLED (O4-1): off =
+  // kontakt@rettfrabonden.com exactly as before, on = kontakt@opplevagent.no.
+  return `"${GARDSSALG_OUTREACH_FROM_NAME}" <${crmSenderAddress("experiences")}>`;
 }
 
 /**
@@ -1899,6 +2530,28 @@ export function cleanOutreachProviderName(raw: string): string {
 }
 
 export type GardssalgOutreachSubjectArm = "A" | "B";
+
+/** Options for EmailService.sendGardssalgOutreach(). */
+export interface GardssalgOutreachSendOpts {
+  isTestSend?: boolean;
+  template?: GardssalgOutreachTemplate;
+  /** v4 render context (subject arm, {eier_url}, {måned}, first subject). */
+  ctx?: GardssalgOutreachRenderCtx;
+  /** Message-ID of the first mail; set on the v4 follow-up so it threads. */
+  inReplyToMessageId?: string;
+  /** References ids when they differ from In-Reply-To (point 10, see EmailOptions). */
+  referencesMessageIds?: string[];
+}
+
+/** What a seed copy needs to re-render a run's real gårdssalg outreach mail exactly. */
+export interface GardssalgOutreachSeedModel {
+  providerName: string;
+  profileUrl: string;
+  template: GardssalgOutreachTemplate;
+  ctx?: GardssalgOutreachRenderCtx;
+  inReplyToMessageId?: string;
+  referencesMessageIds?: string[];
+}
 
 export interface GardssalgOutreachRenderCtx {
   /** Subject arm for text E; alternates every first mail. Default "A". */
@@ -1991,6 +2644,66 @@ export function renderGardssalgOutreachV4Followup(
   return { subject, text: paragraphs.join("\n\n") };
 }
 
+// ─── Gårdssalg outreach rounds 2 and 3 (dev-request 2026-11-15-opplevagent-fem-henvendelser, A2) ──
+//
+// Texts «Runde 2 (godkjent)» and «Runde 3 (godkjent)» from marketing-drafts/
+// 2026-11-15-utsendingstekster-opplevagent-runde-2-5.md, approved by Daniel
+// 2026-11-15 and used VERBATIM: only {navn}, {måned}, {profileUrl} and {eier_url}
+// are substituted. Round 2 is text F without «Jeg skriver ikke igjen om dette.».
+// Both are sent like F: plain text, `Re: <first subject>` in the first mail's
+// thread when it exists, else a new mail with subject A.
+
+/** Templates sent as a reply in the first mail's thread (every round after the first). */
+export const GARDSSALG_OUTREACH_FOLLOWUP_TEMPLATES: ReadonlySet<string> = new Set<GardssalgOutreachTemplate>([
+  "personal-v4-followup",
+  "personal-v5-round2",
+  "personal-v5-round3",
+]);
+
+function gardssalgOutreachFollowupSubject(providerName: string, ctx: GardssalgOutreachRenderCtx): string {
+  const first = ctx.firstSubject?.trim();
+  return first ? (/^Re: /i.test(first) ? first : `Re: ${first}`) : gardssalgOutreachSubjectA(providerName);
+}
+
+/** Round 2 — text F without the promise sentence. */
+export function renderGardssalgOutreachRound2(
+  providerName: string,
+  profileUrl: string,
+  ctx: GardssalgOutreachRenderCtx = {},
+): { subject: string; text: string; html?: string } {
+  if (!ctx.monthPhrase) throw new Error("renderGardssalgOutreachRound2: monthPhrase is required");
+  const navn = cleanOutreachProviderName(providerName);
+  const paragraphs = [
+    `Hei igjen,`,
+    `Jeg skrev til dere ${ctx.monthPhrase} om ${navn} på Opplevagent. Det holder med ett ord: tar dere imot besøk, ja eller nei?`,
+    `${profileUrl}`,
+    `Det er gratis å stå der. Vil dere ikke være med, svarer dere «fjern».`,
+    `Vennlig hilsen\nDaniel Fredriksen`,
+    `Slik behandler jeg opplysningene: https://opplevagent.no/personvern`,
+  ];
+  return { subject: gardssalgOutreachFollowupSubject(providerName, ctx), text: paragraphs.join("\n\n") };
+}
+
+/** Round 3 — «Kan dere se over siden?». */
+export function renderGardssalgOutreachRound3(
+  providerName: string,
+  profileUrl: string,
+  ctx: GardssalgOutreachRenderCtx = {},
+): { subject: string; text: string; html?: string } {
+  const navn = cleanOutreachProviderName(providerName);
+  const eierUrl = ctx.eierUrl ?? profileUrl.replace("/kategori/gardssalg/produsent/", "/kategori/gardssalg/eier/");
+  const paragraphs = [
+    `Hei,`,
+    `${navn} står på Opplevagent med det jeg har funnet i Brønnøysundregistrene og på nettsiden deres. Jeg har ikke hørt fra dere, så jeg vet ikke om det stemmer.`,
+    `Kan dere se over siden? Det tar to minutter: ${profileUrl}`,
+    `Er noe feil, svarer dere på denne e-posten, så retter jeg det. Dere kan også rette alt selv, uten passord: ${eierUrl}`,
+    `Vil dere ikke stå der, svarer dere «fjern».`,
+    `Vennlig hilsen\nDaniel Fredriksen`,
+    `Slik behandler jeg opplysningene: https://opplevagent.no/personvern`,
+  ];
+  return { subject: gardssalgOutreachFollowupSubject(providerName, ctx), text: paragraphs.join("\n\n") };
+}
+
 /**
  * The one variant dispatcher both the send path and the CRM-filing path go
  * through (same single-source rule as renderGardssalgOutreach itself, per
@@ -2005,9 +2718,33 @@ export function renderGardssalgOutreachVariant(
 ): { subject: string; text: string; html?: string } {
   if (template === "personal-v4") return renderGardssalgOutreachV4First(providerName, profileUrl, ctx);
   if (template === "personal-v4-followup") return renderGardssalgOutreachV4Followup(providerName, profileUrl, ctx);
-  return template === "personal"
-    ? renderGardssalgOutreachPersonal(providerName, profileUrl)
-    : renderGardssalgOutreach(providerName, profileUrl);
+  if (template === "personal-v5-round2") return renderGardssalgOutreachRound2(providerName, profileUrl, ctx);
+  if (template === "personal-v5-round3") return renderGardssalgOutreachRound3(providerName, profileUrl, ctx);
+  if (template === "personal") return renderGardssalgOutreachPersonal(providerName, profileUrl);
+  if (template === "standard") return renderGardssalgOutreach(providerName, profileUrl);
+  // dev-request 2026-11-15-opplevagent-fem-henvendelser (A1): an unknown name never
+  // falls back to `standard` (an August text with a September deadline).
+  throw new UnknownGardssalgOutreachTemplateError(String(template));
+}
+
+export class UnknownGardssalgOutreachTemplateError extends Error {
+  constructor(public readonly template: string) {
+    super(`unknown gårdssalg outreach template: ${template}`);
+    this.name = "UnknownGardssalgOutreachTemplateError";
+  }
+}
+
+const GARDSSALG_OUTREACH_TEMPLATE_NAMES: ReadonlySet<string> = new Set<GardssalgOutreachTemplate>([
+  "standard",
+  "personal",
+  "personal-v4",
+  "personal-v4-followup",
+  "personal-v5-round2",
+  "personal-v5-round3",
+]);
+
+export function isGardssalgOutreachTemplate(name: unknown): name is GardssalgOutreachTemplate {
+  return typeof name === "string" && GARDSSALG_OUTREACH_TEMPLATE_NAMES.has(name);
 }
 
 export const emailService = new EmailService();

@@ -508,6 +508,7 @@ export async function runDispatchTick(mode: "shadow" | "active"): Promise<Dispat
                 kind: "wakes_failed",
                 statuses: firedFailed.map((f) => ({ agent: f.agent, status: f.status })),
                 ...(alertAgents.length ? { alerted: alertAgents } : {}),
+                metric: true,
               },
             },
           ]

@@ -25,8 +25,10 @@
  *     report-only for that case. Only agents NOT already in the pool are
  *     quarantined (forced to review_required) when unproven.
  *   - Real-domain (non-free-mail) emails are completely unaffected.
- *   - buildRunEnvelope surfaces both an enforced-count claim and a
- *     report-only claim (count + up to 5 {agent_id, name} examples).
+ *   - buildRunEnvelope surfaces a report-only claim (count + up to 5
+ *     {agent_id, name} examples); the enforced count is in `notes` as
+ *     agents_email_ownership_unproven_enforced=<n> (dev-request
+ *     2026-11-29-verifier-krav-uten-probe-merkes-metrikk, N4: no reader).
  *
  * Exported runLokalAgentVerifierEmailOwnershipProvenanceTests({log}) ->
  * TestSummary; wired into tests/test.ts.
@@ -356,18 +358,20 @@ export function runLokalAgentVerifierEmailOwnershipProvenanceTests(
       });
       const claims = (envelope as any).claims as Array<{ value: unknown; meta: Record<string, unknown> }>;
       const enforcedClaim = claims.find((c) => c.meta?.kind === "agents_email_ownership_unproven_enforced");
+      const notes = String((envelope as any).notes);
       const reportOnlyClaim = claims.find(
         (c) => c.meta?.kind === "agents_email_ownership_unproven_existing_verified_report_only",
       );
-      assertTrue(!!enforcedClaim, "eop-22: buildRunEnvelope includes the enforced-count claim");
+      assertTrue(!enforcedClaim && notes.includes("agents_email_ownership_unproven_enforced="),
+        "eop-22: the enforced count is in notes, not in claims (N4)");
       assertTrue(!!reportOnlyClaim, "eop-23: buildRunEnvelope includes the report-only claim");
       // Policy 2026-08-10: with the quarantine retired, every unproven
       // free-mail row is report-only — so the enforced count falls to 0 and
       // all three unproven agents land in the report-only bucket. The claims
-      // themselves are unchanged (still emitted, still counted) — that is the
-      // point of keeping the signal.
-      assertEq(enforcedClaim?.value, 0,
-        `eop-24: enforced claim is now always 0 — nothing is quarantined for free-mail (got ${enforcedClaim?.value})`);
+      // count is still emitted (in notes) — that is the point of keeping the
+      // signal.
+      assertTrue(notes.includes("agents_email_ownership_unproven_enforced=0 "),
+        `eop-24: enforced count is now always 0 — nothing is quarantined for free-mail (notes: ${notes})`);
       assertEq(reportOnlyClaim?.value, 3,
         `eop-25: report-only claim counts all three unproven free-mail agents (got ${reportOnlyClaim?.value})`);
       const examples = (reportOnlyClaim?.meta as any)?.examples as Array<{ agent_id: string; name: string | null }>;
@@ -436,10 +440,12 @@ export function runLokalAgentVerifierEmailOwnershipProvenanceTests(
       });
       const syntheticClaims = (syntheticEnvelope as any).claims as Array<{ value: unknown; meta: Record<string, unknown> }>;
       const synEnforced = syntheticClaims.find((c) => c.meta?.kind === "agents_email_ownership_unproven_enforced");
+      const synNotes = String((syntheticEnvelope as any).notes);
       const synReportOnly = syntheticClaims.find(
         (c) => c.meta?.kind === "agents_email_ownership_unproven_existing_verified_report_only",
       );
-      assertEq(synEnforced?.value, 2, `eop-30: synthetic enforced-claim value = 2 (got ${synEnforced?.value})`);
+      assertTrue(!synEnforced && synNotes.includes("agents_email_ownership_unproven_enforced=2 "),
+        `eop-30: synthetic enforced count = 2, in notes not claims (notes: ${synNotes})`);
       assertEq(synReportOnly?.value, 7, `eop-31: synthetic report-only claim value = 7 (got ${synReportOnly?.value})`);
       const synExamples = (synReportOnly?.meta as any)?.examples as Array<{ agent_id: string; name: string | null }>;
       assertTrue(Array.isArray(synExamples), "eop-32: synthetic report-only examples is an array");

@@ -1,5 +1,6 @@
 
-import { Router, Request, Response } from "express";
+import { mcpPackageVersion } from "../config/mcp-versions";
+import express, { Router, Request, Response } from "express";
 import { createSitemapCache, resolveSitemapCacheTtlMs, logSlowSitemap } from "./sitemap-cache-util";
 import {
   listPublicDentalAgents,
@@ -30,6 +31,7 @@ import { isDisplayablePhone } from "../services/contact-normalizer";
 // clinic's own «Hjemmeside» link carries UTM; booking and directory_url links
 // and the JSON-LD sameAs stay as stored.
 import { addUtmParams, OUTBOUND_UTM } from "../utils/url-utm";
+import { profileLinkHref, profileLinkBeaconAttrs, profileClickBeaconScript, profileLinkRedirectHandler } from "../services/profile-link-clicks";
 const CLINIC_SITE_UTM = OUTBOUND_UTM.dental.clinic_profile;
 import { resolveAcuteClaim, ACUTE_ACCEPTS_LABEL } from "../services/dental-acute-claim";
 import { resolveHelfoClaim, HELFO_CLAIM_REQUIRES_SOURCE } from "../services/dental-helfo-claim";
@@ -41,6 +43,7 @@ import { resolveVerifiedClaim } from "../services/dental-verified-claim";
 import { recordAiPageDelivery } from "../services/profile-ai-deliveries";
 import { recordAiProfileClick } from "../services/profile-ai-clicks";
 import { aiDeliveriesTileFor } from "../services/profile-ai-deliveries-tile";
+import { aiClicksTileFor } from "../services/profile-ai-clicks-tile";
 import { INDEXNOW_KEY } from "../services/indexnow-service";
 // dev-request 2026-10-17-jsonld-script-escaping-felles-serialiserer: the
 // shell's JSON-LD goes through the serializer that escapes < > & U+2028 U+2029.
@@ -65,10 +68,17 @@ import { isDentalSyntheticProbeId } from "../services/dental-contamination";
 import { isHiddenImportRow } from "../services/dental-import-display";
 import { shownDentalAgent } from "../services/dental-places-display";
 import { emailRevealGuardEnabled, isCcBotUserAgent, revealEmailFor } from "../services/email-reveal-guard";
+import {
+  CONTACT_FORM_EMAIL_MAX, CONTACT_FORM_HONEYPOT_FIELD, CONTACT_FORM_MESSAGE_MAX, CONTACT_FORM_NAME_MAX,
+  contactFormHoneypotFilled, contactFormRateCheck, contactFormRecordSend, logContactFormEvent, sendContactFormMail,
+  validateContactFormInput, type ContactFormField,
+} from "../services/contact-form-only";
+import { buildDentalContactFormMail, dentalContactFormEnabled, isDentalContactFormOnly } from "../services/dental-contact-form-only";
+import { EMAIL_TRAP_ROBOTS_DISALLOW, EMAIL_TRAP_ROUTE_PATHS, emailTrapHandler, emailTrapLinkFor } from "../services/email-reveal-trap";
 import { placesDisplayPolicyEnabled } from "../services/places-display-policy";
 import { planDentalSearch, MAX_POSTSTED_IN, MAX_TERM_CHARS, type DentalSearchPlan, type DentalSearchTolkning } from "../services/dental-query-parser";
 import { capFreeText } from "../utils/free-text";
-import { osloWeekdayAndMinutes } from "../utils/opening-hours";
+import { normalizeOpeningHours, openingStatusAt, type OpeningHoursEntry } from "../utils/opening-hours";
 import { DENTAL_STATS_TTL_MS, getCachedDentalPoststeder, getDentalSearchGazetteer } from "../services/dental-search-gazetteer";
 // dev-request 2026-10-17-dental-d3-rettelser (D3d punkt 2, trinn 3): the
 // clinic page names its place in the official spelling, by the same lookup as
@@ -78,11 +88,12 @@ import { officialPlaceSpelling } from "../services/search-intent/norwegian-query
 // the specialties the filter finds a clinic by, and the placeholder postnummer
 // "0000" is never shown, as on the MCP/A2A cards.
 import { clinicSpecialties } from "../config/dental-search-vocabulary";
-import { shownPostnummer } from "../services/norway-postnummer";
+import { shownPostnummer, kommuner2024 } from "../services/norway-postnummer";
+import { resolveFylke2024 } from "../services/fylke-2024-migration";
 // dev-request 2026-10-16-finn-tannlege-landingssider (F1-S1/F1-S2): page size,
 // page-nav window and the static pages' text dates.
 import { DENTAL_EMERGENCY_NOTICE, DENTAL_LANDING_CONFIG, DENTAL_LANDING_FACETS, DENTAL_STATIC_PAGE_DATES, type DentalLandingFacet } from "../config/dental-landing";
-import { getDentalAreaFacts, sumAreaCounts, buildDentalAreaLanding, type DentalAreaLanding, type DentalAreaCounts, type DentalAreaScope } from "../services/dental-area-facts";
+import { getDentalAreaFacts, sumAreaCounts, buildDentalAreaLanding, type DentalAreaLanding, type DentalAreaCounts, type DentalAreaScope, type DentalKommuneFacts } from "../services/dental-area-facts";
 // A2A dev-request 2026-10-16-finn-tannlege-fasettsider (F1-S4a): the facet
 // pages /sted/<sted>/<fasett> and /fylke/<fylke>/<fasett>, their sitemap URLs
 // and the links to them from /sted and /fylke; F1-S4e: the emergency notice
@@ -136,6 +147,11 @@ import {
 import { COMPANY_INFO } from "../config/company-info";
 
 const router = Router();
+
+// S-A4 (dev-request 2026-09-09-epost-eksponering-skjerming-mot-masseinnhosting):
+// the e-mail trap path. Switch EMAIL_REVEAL_GUARD_DENTAL off → next() (the
+// ordinary 404, as on main).
+router.get(EMAIL_TRAP_ROUTE_PATHS, emailTrapHandler("dental"));
 
 // The homepage strip's AI explanation (dev-request 2026-10-13-statistikk-riktig-for-investorer, S7).
 const DENTAL_DELIVERIES_EXPLAIN = "Med i AI-søk: ganger en klinikk var blant treffene en AI-assistent (ChatGPT, Claude …) hentet for noen som spurte (søk, sted, profilsiden, MCP eller A2A), summert over alle klinikker. Tallet viser ikke hvor mange som så det.";
@@ -634,40 +650,49 @@ function getCachedPoststeder(): PoststedRow[] {
 
 // ─── "Åpent nå" helper ───────────────────────────────────────
 
-// Monday first: the index is osloWeekdayAndMinutes().day (Monday = 0).
-const DAY_KEYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
 const DAY_NAMES_NO: Record<string, string> = {
   mon: "Mandag", tue: "Tirsdag", wed: "Onsdag", thu: "Torsdag",
   fri: "Fredag", sat: "Lørdag", sun: "Søndag",
 };
 
 /**
- * Whether the clinic is open at `at` by its hours, on the clock in Norway
- * (Europe/Oslo). The weekday and the time used to come from the server's
- * clock, which runs in UTC, one or two hours behind Norway: at 20:03 in Oslo
- * (18:03 UTC) a clinic that closes at 20:00 still said «Åpent nå» (dev-request
- * 2026-10-16-finn-tannlege-fasettsider, live check after F1-S4a, 2026-10-19).
- * Exported for the tests.
+ * The clinic's hours as shared OpeningHoursEntry rows, one per stored row and
+ * in the same order (null where a row has no usable time), so a row can be
+ * matched with the entry openingStatusAt() names.
+ */
+function dentalEntries(opening_hours: NonNullable<DentalAgent["opening_hours"]>): Array<OpeningHoursEntry | null> {
+  return opening_hours.map((h) => normalizeOpeningHours([h])[0] ?? null);
+}
+
+/**
+ * Open-now status of the clinic at `at` on the clock in Norway (Europe/Oslo),
+ * by the shared openingStatusAt(): an overnight span from the day before
+ * (mon 22:00–02:00 on Tuesday 01:00) counts, and equal times ("00:00–00:00")
+ * or other entries that cannot say anything claim nothing. `row` is the index
+ * of the stored row that is open now, when open. null when no row counts
+ * (the card then has no badge).
+ */
+export function dentalOpenStatus(
+  opening_hours: DentalAgent["opening_hours"],
+  at: Date = new Date()
+): { isOpen: boolean; row: number } | null {
+  if (!opening_hours || opening_hours.length === 0) return null;
+  const entries = dentalEntries(opening_hours);
+  const status = openingStatusAt(entries.filter((e): e is OpeningHoursEntry => e !== null), at);
+  if (!status) return null;
+  return { isOpen: status.isOpen, row: status.isOpen ? entries.findIndex((e) => e !== null && e === status.today) : -1 };
+}
+
+/**
+ * Whether the clinic is open at `at` by its hours, on the clock in Norway.
+ * False when closed or when the hours claim nothing (dentalOpenStatus() tells
+ * those apart). Exported for the tests.
  */
 export function isOpenNow(
   opening_hours: DentalAgent["opening_hours"],
   at: Date = new Date()
 ): boolean {
-  if (!opening_hours || opening_hours.length === 0) return false;
-  const now = osloWeekdayAndMinutes(at);
-  const dayKey = DAY_KEYS[now.day];
-  const entry = opening_hours.find((h) => h.day === dayKey);
-  if (!entry) return false;
-  const [oh, om] = entry.open.split(":").map(Number);
-  const [ch, cm] = entry.close.split(":").map(Number);
-  const nowMin = now.minutes;
-  const openMin = (oh ?? 0) * 60 + (om ?? 0);
-  const closeMin = (ch ?? 0) * 60 + (cm ?? 0);
-  // Handle overnight spans (e.g. 22:00–02:00)
-  if (closeMin <= openMin) {
-    return nowMin >= openMin || nowMin < closeMin;
-  }
-  return nowMin >= openMin && nowMin < closeMin;
+  return dentalOpenStatus(opening_hours, at)?.isOpen === true;
 }
 
 // ─── SVG icons (inline, no emoji) ───────────────────────────
@@ -1087,11 +1112,12 @@ function clinicCard(
   if (agent.chain_brand)
     badges.push(`<span class="badge badge-chain">${escapeHtml(agent.chain_brand)}</span>`);
 
-  const openStatus = agent.opening_hours && agent.opening_hours.length > 0
-    ? (isOpenNow(agent.opening_hours)
-        ? `<span class="badge badge-open">${ICON_CLOCK} Åpent nå</span>`
-        : `<span class="badge badge-closed">${ICON_CLOCK} Stengt nå</span>`)
-    : "";
+  const openNowStatus = dentalOpenStatus(agent.opening_hours);
+  const openStatus = openNowStatus === null
+    ? ""
+    : openNowStatus.isOpen
+      ? `<span class="badge badge-open">${ICON_CLOCK} Åpent nå</span>`
+      : `<span class="badge badge-closed">${ICON_CLOCK} Stengt nå</span>`;
 
   const specialties = (() => {
     const names = clinicSpecialties(agent);
@@ -1841,6 +1867,62 @@ function profileEmailView(req: Request, res: Response, agent: { id?: string; epo
   return isCcBotUserAgent(req.get("user-agent")) ? "none" : "reveal";
 }
 
+// ─── S-D3a: contact form instead of e-mail (dev-request
+// 2026-09-09-epost-eksponering-skjerming-mot-masseinnhosting, «Kontaktskjema
+// som valg per profil», finn-tannlege.com) ──────────────────────────────────
+// Only with CONTACT_FORM_DENTAL on and dental_agents.contact_form_only = 1
+// (set by an admin when the clinic asks). The profile then carries this form
+// in place of the e-mail line (and of «Vis e-post»), JSON-LD has no `email`,
+// GET /klinikk/id/:id/epost answers 404, and POST /klinikk/id/:id/kontakt
+// forwards the message (services/dental-contact-form-only.ts). A plain HTML
+// form post, no script. Switch off → the flag is not read.
+const DENTAL_CONTACT_FORM_COPY: {
+  label: string; name: string; email: string; message: string; note: string; send: string; honey: string;
+  thanksTitle: string; thanks: string; back: string; invalidTitle: string; invalid: Record<ContactFormField, string>;
+  limitedTitle: string; limited: string; failedTitle: string; failed: string;
+} = {
+  label: "Send melding til klinikken",
+  name: "Navn",
+  email: "Din e-post (for svar)",
+  message: "Melding",
+  note: "Finn-tannlege.com sender meldingen videre til klinikken, som svarer direkte til e-postadressen du oppgir. Ikke skriv helseopplysninger i meldingen. Trenger du hjelp raskt, ring klinikken.",
+  send: "Send melding",
+  honey: "Ikke fyll ut dette feltet",
+  thanksTitle: "Takk for meldingen",
+  thanks: "Meldingen er sendt videre til klinikken. Svaret kommer direkte fra klinikken til e-postadressen du oppga.",
+  back: "Tilbake til",
+  invalidTitle: "Meldingen ble ikke sendt",
+  invalid: {
+    name: `Skriv inn navnet ditt (høyst ${CONTACT_FORM_NAME_MAX} tegn).`,
+    reply_email: "Skriv inn en gyldig e-postadresse, så klinikken kan svare deg.",
+    message: `Skriv en melding (høyst ${CONTACT_FORM_MESSAGE_MAX} tegn).`,
+  },
+  limitedTitle: "For mange meldinger",
+  limited: "Det er sendt for mange meldinger herfra den siste timen. Prøv igjen senere, eller kontakt klinikken på telefon.",
+  failedTitle: "Meldingen ble ikke sendt",
+  failed: "Noe gikk galt da meldingen skulle sendes. Prøv igjen senere, eller kontakt klinikken på telefon.",
+};
+
+/** The path of the contact-form POST for a clinic id (named like the «Vis e-post» path). */
+export function dentalContactFormPath(id: string): string {
+  return `/klinikk/id/${encodeURIComponent(id)}/kontakt`;
+}
+
+/** The info-grid item with the form (replaces the e-mail line). */
+function dentalContactFormItem(id: string): string {
+  const c = DENTAL_CONTACT_FORM_COPY;
+  const field = "display:block;width:100%;box-sizing:border-box;padding:8px 10px;margin:4px 0 10px;border:1px solid #d1d5db;border-radius:6px;font:inherit";
+  return `<div class="info-item" id="kontaktskjema" style="grid-column:1/-1"><div class="info-label">${escapeHtml(c.label)}</div><div class="info-value">`
+    + `<form method="post" action="${escapeHtml(dentalContactFormPath(id))}" class="clinic-contact-form">`
+    + `<div hidden aria-hidden="true" style="display:none"><label>${escapeHtml(c.honey)} <input type="text" name="${CONTACT_FORM_HONEYPOT_FIELD}" value="" tabindex="-1" autocomplete="off"></label></div>`
+    + `<label style="display:block">${escapeHtml(c.name)}<input type="text" name="name" required maxlength="${CONTACT_FORM_NAME_MAX}" autocomplete="name" style="${field}"></label>`
+    + `<label style="display:block">${escapeHtml(c.email)}<input type="email" name="reply_email" required maxlength="${CONTACT_FORM_EMAIL_MAX}" autocomplete="email" style="${field}"></label>`
+    + `<label style="display:block">${escapeHtml(c.message)}<textarea name="message" required maxlength="${CONTACT_FORM_MESSAGE_MAX}" rows="5" style="${field};resize:vertical"></textarea></label>`
+    + `<p style="font-size:.82rem;color:var(--g500);margin:0 0 10px">${escapeHtml(c.note)}</p>`
+    + `<button type="submit" class="btn-primary" style="border:none;cursor:pointer">${escapeHtml(c.send)}</button>`
+    + `</form></div></div>`;
+}
+
 function renderClinicProfile(
   stored: DentalAgentRow,
   req: Request,
@@ -1872,8 +1954,15 @@ function renderClinicProfile(
   const canonical = clinicProfileUrl(agent);
   // Slice 2 (S-A1/S-A3): the e-mail this request may see. Switch off → null →
   // agent.epost, exactly as before.
-  const emailView = profileEmailView(req, res, agent);
-  const shownEmail = emailView === null || emailView === "show" ? agent.epost : null;
+  // S-D3a: a clinic with the contact-form-only flag (CONTACT_FORM_DENTAL on)
+  // shows a contact form instead of the e-mail, «Vis e-post» and JSON-LD
+  // `email`; the guard is then asked about no e-mail (nothing counted). No
+  // form on a closed clinic (its POST is a 404). Switch off → the flag is not
+  // read, exactly as before.
+  const contactFormOnly = dentalContactFormEnabled() && isDentalContactFormOnly(agent.id ?? "");
+  const contactFormShown = contactFormOnly && !!agent.epost && agent.is_inactive !== 1;
+  const emailView = profileEmailView(req, res, contactFormOnly ? { ...agent, epost: null } : agent);
+  const shownEmail = contactFormOnly ? null : emailView === null || emailView === "show" ? agent.epost : null;
 
   // ── Header badges
   // dev-request 2026-10-06-dental-nedlagte-og-akuttpastander (skive A): a
@@ -1928,13 +2017,23 @@ function renderClinicProfile(
   }
 
   // ── Action buttons
+  // dev-request 2026-10-23-admin-ordre-og-henvisningsdashbord S4: booking,
+  // website and directory links go through the counting redirect GET
+  // /ut/klinikk/:id/{booking,website,directory} (services/profile-link-
+  // clicks.ts reads the same stored columns, website with the same
+  // CLINIC_SITE_UTM — never a URL from the request); tel: and mailto: links
+  // fire the click beacon (data-track-*). No id → the direct links as before.
+  const clinicId = agent.id ? String(agent.id) : "";
+  const outHref = (kind: "booking" | "website" | "directory", direct: string): string =>
+    escapeHtml(clinicId ? profileLinkHref("klinikk", clinicId, kind) : direct);
+  const telTrack = clinicId ? profileLinkBeaconAttrs("klinikk", clinicId, "phone") : "";
   const _callTelHref = safeTelHref(agent.telefon);
   const callBtn = _callTelHref
-    ? `<a href="${_callTelHref}" class="btn-call">${ICON_PHONE} Ring ${escapeHtml(agent.telefon)}</a>`
+    ? `<a href="${_callTelHref}" class="btn-call"${telTrack}>${ICON_PHONE} Ring ${escapeHtml(agent.telefon)}</a>`
     : "";
   const _bookUrl = safeUrl(agent.online_booking_url);
   const bookBtn = _bookUrl
-    ? `<a href="${escapeHtml(_bookUrl)}" rel="nofollow noopener" target="_blank" class="btn-book">Book time online</a>`
+    ? `<a href="${outHref("booking", _bookUrl)}" rel="nofollow noopener" target="_blank" class="btn-book">Book time online</a>`
     : "";
 
   // ── Om oss
@@ -1951,16 +2050,17 @@ function renderClinicProfile(
   // as before.
   if (agent.adresse) infoItems.push(`<div class="info-item"><div class="info-label">Adresse</div><div class="info-value">${escapeHtml(agent.adresse)}${postnummer ? `, ${escapeHtml(postnummer)}` : ""}${agent.poststed ? ` ${escapeHtml(agent.poststed)}` : ""}</div></div>`);
   else if (stored.adresse && (postnummer || agent.poststed)) infoItems.push(`<div class="info-item"><div class="info-label">Postnummer og sted</div><div class="info-value">${[postnummer, agent.poststed].filter(Boolean).map((v) => escapeHtml(v!)).join(" ")}</div></div>`);
-  { const h = safeTelHref(agent.telefon); if (h) infoItems.push(`<div class="info-item"><div class="info-label">Telefon</div><div class="info-value"><a href="${h}">${escapeHtml(agent.telefon)}</a></div></div>`); }
-  { const h = safeTelHref(agent.mobil); if (h) infoItems.push(`<div class="info-item"><div class="info-label">Mobil</div><div class="info-value"><a href="${h}">${escapeHtml(agent.mobil)}</a></div></div>`); }
-  if (shownEmail) infoItems.push(`<div class="info-item"><div class="info-label">E-post</div><div class="info-value"><a href="mailto:${escapeHtml(shownEmail)}">${escapeHtml(shownEmail)}</a></div></div>`);
+  { const h = safeTelHref(agent.telefon); if (h) infoItems.push(`<div class="info-item"><div class="info-label">Telefon</div><div class="info-value"><a href="${h}"${telTrack}>${escapeHtml(agent.telefon)}</a></div></div>`); }
+  { const h = safeTelHref(agent.mobil); if (h) infoItems.push(`<div class="info-item"><div class="info-label">Mobil</div><div class="info-value"><a href="${h}"${telTrack}>${escapeHtml(agent.mobil)}</a></div></div>`); }
+  if (shownEmail) infoItems.push(`<div class="info-item"><div class="info-label">E-post</div><div class="info-value"><a href="mailto:${escapeHtml(shownEmail)}"${clinicId ? profileLinkBeaconAttrs("klinikk", clinicId, "email") : ""}>${escapeHtml(shownEmail)}</a></div></div>`);
   else if (emailView === "reveal") infoItems.push(`<div class="info-item"><div class="info-label">E-post</div><div class="info-value"><a href="${escapeHtml(dentalEmailRevealPath(agent.id ?? ""))}" rel="nofollow">${DENTAL_EMAIL_REVEAL_LABEL}</a></div></div>`);
-  { const u = safeUrl(agent.hjemmeside); if (u) infoItems.push(`<div class="info-item"><div class="info-label">Hjemmeside</div><div class="info-value"><a href="${escapeHtml(addUtmParams(u, CLINIC_SITE_UTM.source, "referral", CLINIC_SITE_UTM.campaign))}" rel="nofollow noopener" target="_blank">${escapeHtml(u.replace(/^https?:\/\//,""))}</a></div></div>`); }
+  else if (contactFormShown) infoItems.push(dentalContactFormItem(agent.id ?? ""));
+  { const u = safeUrl(agent.hjemmeside); if (u) infoItems.push(`<div class="info-item"><div class="info-label">Hjemmeside</div><div class="info-value"><a href="${outHref("website", addUtmParams(u, CLINIC_SITE_UTM.source, "referral", CLINIC_SITE_UTM.campaign))}" rel="nofollow noopener" target="_blank">${escapeHtml(u.replace(/^https?:\/\//,""))}</a></div></div>`); }
   // dev-request 2026-09-02-dental-profilkvalitet-finn-tannlege (5d):
   // directory_url is NEVER the clinic's own homepage (that's `hjemmeside`
   // above) -- it's a county-directory listing, a Facebook page, or similar.
   // Label it accordingly so a visitor never mistakes it for the clinic's site.
-  { const u = safeUrl(agent.directory_url); if (u) infoItems.push(`<div class="info-item"><div class="info-label">${escapeHtml(directoryUrlLabel(u))}</div><div class="info-value"><a href="${escapeHtml(u)}" rel="nofollow noopener" target="_blank">${escapeHtml(u.replace(/^https?:\/\//,""))}</a></div></div>`); }
+  { const u = safeUrl(agent.directory_url); if (u) infoItems.push(`<div class="info-item"><div class="info-label">${escapeHtml(directoryUrlLabel(u))}</div><div class="info-value"><a href="${outHref("directory", u)}" rel="nofollow noopener" target="_blank">${escapeHtml(u.replace(/^https?:\/\//,""))}</a></div></div>`); }
   if (agent.org_nr) infoItems.push(`<div class="info-item"><div class="info-label">Organisasjonsnr.</div><div class="info-value">${escapeHtml(agent.org_nr)}</div></div>`);
   if (agent.registreringsdato) infoItems.push(`<div class="info-item"><div class="info-label">Registrert</div><div class="info-value">${escapeHtml(agent.registreringsdato)}</div></div>`);
   if (agent.antall_ansatte !== null && agent.antall_ansatte !== undefined) infoItems.push(`<div class="info-item"><div class="info-label">Antall ansatte</div><div class="info-value">${escapeHtml(String(agent.antall_ansatte))}</div></div>`);
@@ -1983,9 +2083,10 @@ function renderClinicProfile(
   // ── Opening hours
   let hoursSection = "";
   if (agent.opening_hours && agent.opening_hours.length > 0) {
-    const rows = agent.opening_hours.map((h) => {
+    const openRow = dentalOpenStatus(agent.opening_hours)?.row ?? -1;
+    const rows = agent.opening_hours.map((h, i) => {
       const dayName = DAY_NAMES_NO[h.day] || h.day;
-      const open = isOpenNow([h]);
+      const open = i === openRow;
       return `<tr><td>${escapeHtml(dayName)}</td><td>${escapeHtml(h.open)}–${escapeHtml(h.close)}</td><td>${open ? '<span class="badge badge-open" style="font-size:.7rem">Åpent nå</span>' : ""}</td></tr>`;
     }).join("");
     hoursSection = `<div class="section-box"><h2>Åpningstider</h2><table class="hours-table" aria-label="Åpningstider"><tbody>${rows}</tbody></table></div>`;
@@ -2244,11 +2345,12 @@ function renderClinicProfile(
       <div class="clinic-badges" style="margin-bottom:12px">${badges.join("")}</div>
       <h1 class="profile-name">${escapeHtml(agent.navn)}</h1>
       <div class="profile-loc">${ICON_PIN} ${isValidLocality(agent.poststed) ? escapeHtml(officialPlaceLabel(agent.poststed!)) : ""}${isValidLocality(agent.poststed) && isValidLocality(agent.fylke) ? `, ${escapeHtml(agent.fylke!)}` : !isValidLocality(agent.poststed) && isValidLocality(agent.fylke) ? escapeHtml(agent.fylke!) : ""}</div>
-      <div class="profile-actions">${callBtn}${bookBtn}</div>
+      <div class="profile-actions">${callBtn}${bookBtn}</div>${clinicId ? profileClickBeaconScript() : ""}
     </div>
   </div>
   <div class="container" style="padding-top:32px;padding-bottom:48px">
     ${aiDeliveriesTileFor("dental", agent.id)}
+    ${aiClicksTileFor("dental", agent.id)}
     ${inactiveNotice}
     ${thinProfileCta}
     ${omOssSection}
@@ -2263,7 +2365,7 @@ function renderClinicProfile(
     ${verificationSection}
     ${disclaimer}
   </div>
-</main>`;
+${emailView === null ? "" : emailTrapLinkFor("dental")}</main>`;
 
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   recordAiPageDelivery(req, res, "ai_page_profile", [agent.id], "dental");
@@ -2276,6 +2378,13 @@ function renderClinicProfile(
     jsonLd: jsonLdArr,
   }));
 }
+
+// GET /ut/klinikk/:id/:kind — counting redirect for the clinic profile's
+// outgoing booking / website / directory links (dev-request
+// 2026-10-23-admin-ordre-og-henvisningsdashbord, S4). Target read only from
+// dental_agents by id + a closed kind (services/profile-link-clicks.ts);
+// Opplevagent surfaces 404 here.
+router.get("/ut/:surface/:id/:kind", generalLimiter, profileLinkRedirectHandler(["klinikk"]));
 
 router.get("/klinikk/id/:id", (req: Request, res: Response) => {
   const agent = getDentalAgentById(String(req.params.id));
@@ -2302,7 +2411,10 @@ router.get("/klinikk/id/:id/epost", (req: Request, res: Response, next) => {
   res.set("X-Robots-Tag", "noindex, nofollow");
   const stored = getDentalAgentById(String(req.params.id));
   const agent = stored ? shownDentalAgent(stored) : null;
-  if (!agent || !agent.epost || agent.verification_status === "rejected" || isDentalSyntheticProbeId(agent.id)) {
+  // S-D3a: a contact-form-only clinic (CONTACT_FORM_DENTAL on) answers exactly
+  // like a clinic without e-mail (404, no address). Switch off → not read.
+  if (!agent || !agent.epost || agent.verification_status === "rejected" || isDentalSyntheticProbeId(agent.id)
+    || (dentalContactFormEnabled() && isDentalContactFormOnly(agent.id))) {
     sendDentalNotFound(res,
       `<div class="container"><div class="empty-state" style="padding:80px 0"><h3>Klinikk ikke funnet</h3><p>Siden du leter etter finnes ikke.</p><a href="/" class="btn-secondary" style="margin-top:16px">Til forsiden</a></div></div>`,
       { title: "Ikke funnet — Finn-tannlege.com" }
@@ -2325,6 +2437,104 @@ router.get("/klinikk/id/:id/epost", (req: Request, res: Response, next) => {
   }
   res.set("Retry-After", "3600");
   res.status(429).send(shell(`<p>Grensen for hvor mange e-postadresser som kan vises herfra, er nådd. Prøv igjen senere, eller kontakt klinikken på telefon eller via nettsiden.</p>`));
+});
+
+// S-D3a: POST /klinikk/id/:id/kontakt — forwards a contact-form message to a
+// flagged clinic's stored address (named like GET /klinikk/id/:id/epost).
+// Only with CONTACT_FORM_DENTAL on; off → next("route"), so the path answers
+// exactly as on main (the catch-all 404). On: the clinic must have a public,
+// active profile (not rejected, not the test row, not a hidden import row,
+// not closed), the contact_form_only flag and a stored e-mail, else 404.
+// Honeypot filled → answered like a success, nothing sent. Per-IP limit (5
+// per hour, req.ip = the trusted client IP, dental's own store) → 429 with
+// Retry-After. Invalid input → 400. One mail via emailService, Reply-To = the
+// sender's address. HTML thank-you page (plain form post), JSON when the
+// client asks for JSON. The clinic's address is never in the answer or a log
+// line. Cache-Control: private, no-store; noindex.
+const dentalContactFormBodyParsers = [
+  express.urlencoded({ extended: false, limit: "16kb" }),
+  express.json({ limit: "16kb" }),
+];
+router.post("/klinikk/id/:id/kontakt", (_req: Request, _res: Response, next) => {
+  // Switch off → skip this route (and its body parsers) entirely.
+  if (!dentalContactFormEnabled()) { next("route"); return; }
+  next();
+}, ...dentalContactFormBodyParsers, async (req: Request, res: Response) => {
+  res.set("Cache-Control", "private, no-store");
+  res.set("X-Robots-Tag", "noindex, nofollow");
+  const c = DENTAL_CONTACT_FORM_COPY;
+  const wantsJson = req.accepts(["html", "json"]) === "json";
+  const page = (title: string, body: string) => dentalShell(
+    `<main><div class="container" style="padding-top:32px;padding-bottom:48px"><div class="section-box"><h1 style="font-size:1.4rem">${escapeHtml(title)}</h1>${body}</div></div></main>`,
+    { title: `${title} | Finn-tannlege.com`, robots: "noindex, nofollow", canonical: null }
+  );
+  const idParam = String(req.params.id);
+  try {
+    const stored = getDentalAgentById(idParam);
+    const agent = stored ? shownDentalAgent(stored) : null;
+    const visible = !!agent && !!stored && agent.verification_status !== "rejected" && !isDentalSyntheticProbeId(agent.id)
+      && !isHiddenImportRow(stored) && agent.is_inactive !== 1;
+    const email = visible && agent && isDentalContactFormOnly(agent.id) && typeof agent.epost === "string" && agent.epost.trim() !== ""
+      ? agent.epost.trim()
+      : null;
+    if (!agent || !email) {
+      if (wantsJson) { res.status(404).json({ ok: false, error: "not_found" }); return; }
+      sendDentalNotFound(res,
+        `<div class="container"><div class="empty-state" style="padding:80px 0"><h3>Klinikk ikke funnet</h3><p>Siden du leter etter finnes ikke.</p><a href="/" class="btn-secondary" style="margin-top:16px">Til forsiden</a></div></div>`,
+        { title: "Ikke funnet — Finn-tannlege.com" }
+      );
+      return;
+    }
+    const profileUrl = clinicProfileUrl(agent);
+    const back = `<p style="margin-top:20px"><a href="${escapeHtml(profileUrl)}">&larr; ${escapeHtml(c.back)} ${escapeHtml(agent.navn)}</a></p>`;
+    const thanks = () => {
+      if (wantsJson) { res.status(200).json({ ok: true }); return; }
+      res.status(200).send(page(c.thanksTitle, `<p>${escapeHtml(c.thanks)}</p>${back}`));
+    };
+    if (contactFormHoneypotFilled(req.body)) {
+      logContactFormEvent({ host: "dental", outcome: "honeypot", profile_id: agent.id });
+      thanks();
+      return;
+    }
+    const rate = contactFormRateCheck(req, "dental");
+    if (!rate.ok) {
+      logContactFormEvent({ host: "dental", outcome: rate.reason === "limit" ? "rate_limited" : "no_ip", profile_id: agent.id, ...(rate.client ? { client: rate.client } : {}) });
+      res.set("Retry-After", String(rate.retryAfter));
+      res.status(429);
+      if (wantsJson) { res.json({ ok: false, error: "rate_limited", retry_after: rate.retryAfter }); return; }
+      res.send(page(c.limitedTitle, `<p>${escapeHtml(c.limited)}</p>${back}`));
+      return;
+    }
+    const parsed = validateContactFormInput(req.body);
+    if (!parsed.ok) {
+      logContactFormEvent({ host: "dental", outcome: "invalid", profile_id: agent.id, client: rate.client, fields: parsed.errors });
+      res.status(400);
+      if (wantsJson) { res.json({ ok: false, error: "invalid", fields: parsed.errors }); return; }
+      const backToForm = `<p style="margin-top:20px"><a href="${escapeHtml(profileUrl)}#kontaktskjema">&larr; ${escapeHtml(c.back)} ${escapeHtml(agent.navn)}</a></p>`;
+      res.send(page(c.invalidTitle, `<ul>${parsed.errors.map((f) => `<li>${escapeHtml(c.invalid[f])}</li>`).join("")}</ul>${backToForm}`));
+      return;
+    }
+    contactFormRecordSend(rate.key, "dental");
+    const mail = buildDentalContactFormMail({ clinicName: agent.navn, profileUrl, input: parsed.value, to: email });
+    let sent = false;
+    try {
+      sent = (await sendContactFormMail(mail)).success === true;
+    } catch {
+      sent = false;
+    }
+    logContactFormEvent({ host: "dental", outcome: sent ? "forwarded" : "send_failed", profile_id: agent.id, client: rate.client });
+    if (!sent) {
+      res.status(502);
+      if (wantsJson) { res.json({ ok: false, error: "send_failed" }); return; }
+      res.send(page(c.failedTitle, `<p>${escapeHtml(c.failed)}</p>${back}`));
+      return;
+    }
+    thanks();
+  } catch (err) {
+    // The error text could carry an address (mail layer) — log the kind only.
+    console.error(`[dental] /klinikk/id/${idParam.replace(/[^a-zA-Z0-9-]/g, "?").slice(0, 64)}/kontakt error:`, err instanceof Error ? err.name : "unknown");
+    if (!res.headersSent) res.status(500).send("Intern feil");
+  }
 });
 
 router.get("/klinikk/:slug", (req: Request, res: Response) => {
@@ -2584,6 +2794,15 @@ function buildDentalSitemapXml(): string {
       xml += `\n  ${urlTag(`${DENTAL_BASE_URL}/sted/${slug}`, "weekly", "0.75", lastmods?.forPoststed(stedSpellings(group)))}`;
     }
 
+    // Kommune pages (A2A dev-request 2026-10-16-finn-tannlege-fasettsider,
+    // F1-S5): only those with a page of their own. A kommune with exactly the
+    // clinics of one /sted page answers 301 there and is left out, so no
+    // place is listed twice. The same decision as the route
+    // (resolveDentalKommunePage); lastmod from the cached aggregate.
+    for (const { kommune, facts } of dentalKommunePages()) {
+      xml += `\n  ${urlTag(`${DENTAL_BASE_URL}/kommune/${kommune.slug}`, "weekly", "0.75", facts.counts.max_updated_at?.slice(0, 10))}`;
+    }
+
     // Facet pages (A2A dev-request 2026-10-16-finn-tannlege-fasettsider,
     // F1-S4a): the ones over the facet gate, of the places the facet routes
     // look up (findStedLandingPlace, findFylkeLandingPlace), so each URL here
@@ -2691,7 +2910,7 @@ router.get("/robots.txt", (_req: Request, res: Response) => {
 # Oversikt:      ${DENTAL_BASE_URL}/llms.txt
 # API:           ${DENTAL_BASE_URL}/api/tannlege/agents
 
-${buildRobotsGroups("")}
+${buildRobotsGroups(EMAIL_TRAP_ROBOTS_DISALLOW)}
 
 Sitemap: ${DENTAL_BASE_URL}/sitemap.xml
 `);
@@ -3341,8 +3560,10 @@ router.get("/hvordan-det-fungerer", (_req: Request, res: Response) => {
 router.get("/personvern", (_req: Request, res: Response) => {
   // 2026-10-13: faktarettinger (dev-request 2026-10-06-personvernerklaeringer-del-a-na-del-b-pa-t, del A);
   // visit and search statistics described (2026-10-13-statistikk-riktig-for-investorer, S2:
-  // searches are now logged); operator → AGENTPLATFORM.NO AS (2026-10-08).
-  const updatedDate = "2026-10-13";
+  // searches are now logged); operator → AGENTPLATFORM.NO AS (2026-10-08). 2026-11-08: the
+  // AI-answer marker (dev-request 2026-10-14-klikk-fra-ai-svar-per-profil, slice 6). 2026-11-11:
+  // clicks on to the clinic (dev-request 2026-10-23-admin-ordre-og-henvisningsdashbord, S4).
+  const updatedDate = "2026-11-11";
   const html = `
 <main>
   <div class="content-page">
@@ -3365,6 +3586,10 @@ router.get("/personvern", (_req: Request, res: Response) => {
     <h2>Besøks- og søkestatistikk</h2>
     <p>For å forstå hvordan tjenesten brukes, registrerer serveren &mdash; uten cookies &mdash; for hvert sidebesøk hvilken side som ble vist, hvor du kom fra (referanse-URL), tidspunktet, en saltet og forkortet hash av IP-adressen (vi lagrer aldri hele IP-adressen) og en grov klassifisering av nettleseren (for eksempel mobil, PC eller søkemotor). Når du søker på nettsiden eller via API-et, lagrer vi i tillegg søketeksten og filtrene du valgte (for eksempel fylke, spesialitet eller akutt), antall treff og den samme IP-hashen. Når en AI-assistent bruker våre MCP- eller A2A-verktøy, logger vi verktøyet, AI-klientens nettleser-/klientstreng og en saltet IP-hash.</p>
     <p>Søk lagres uten navn eller konto, og vi forsøker ikke å knytte dem til deg. Disse enkeltregistreringene slettes automatisk etter 60 dager. Før sletting summeres de til tall uten kobling til den besøkende (for eksempel antall besøk per dag og antall søk per søketekst), og bare disse tallene beholdes. Statistikken lagres i databasen hos Fly.io (se under) og deles ikke med andre.</p>
+
+    <p>Har lenken du kom fra et merke (<code>utm_source</code>, <code>utm_medium</code>, <code>utm_campaign</code>), lagres også merket sammen med sidebesøket. Lenker til klinikksider som vi gir AI-assistenter som ChatGPT og Claude, har et slikt merke (for eksempel <code>utm_source=claude&amp;utm_campaign=ai_search</code>). Merket sier bare hvilken AI-tjeneste lenken ble gitt til &mdash; det inneholder ingenting om deg. Sammen med referanse-URL-en lar det oss telle besøk som kom fra et AI-svar. Disse besøkene summeres per dag, klinikkside og AI-tjeneste, uten IP-hash eller annen kobling til den besøkende, og summene vises på klinikksidene. Summene slettes ikke automatisk i dag.</p>
+
+    <p>Når du klikker på en lenke på en klinikkside videre til klinikken (timebestilling, nettside, telefon eller e-post), teller vi klikket uten cookies og uten navn eller kontaktopplysninger om deg &mdash; bare hvilken klinikk, hvilken lenke, tidspunktet og den samme pseudonyme besøks-ID-en som sidebesøkene (med en saltet, forkortet hash av IP-adressen, aldri hele IP-adressen), og klikkene slettes ikke automatisk i dag.</p>
 
     <h2>Navngitte personer</h2>
     <p>Tannleger og annet helsepersonell kan fremgå av profilene med navn og tittel/spesialitet. Dette er offentlig tilgjengelig informasjon knyttet til yrkesutøvelse og autorisasjon &mdash; ikke privat informasjon. Grunnlaget er at offentligheten har rett og behov for å kjenne til autorisert helsepersonells spesialkompetanse.</p>
@@ -4001,6 +4226,208 @@ router.get("/sted/:stedSlug", (req: Request, res: Response) => {
 });
 
 // ═══════════════════════════════════════════════════════════
+// GET /kommune/:kommuneSlug (A2A dev-request
+// 2026-10-16-finn-tannlege-fasettsider, F1-S5, alternative A)
+// ═══════════════════════════════════════════════════════════
+
+// dental_agents has no kommune column, so a kommune that is not itself one
+// poststed (Bærum: Sandvika, Bekkestua …) had no page. A /kommune page lists
+// the public clinics whose stored postnummer Kartverket's postnummer table
+// (services/norway-postnummer.ts, CC BY 4.0) puts in the kommune, read from
+// the cached area aggregate (getDentalAreaFacts().byKommune). Nothing is
+// stored and no column is added.
+//
+// Canonical rule (Daniel, q23): a kommune whose clinics are exactly the
+// clinics one /sted page lists (the same set of clinic ids in the same
+// aggregate, not the same count) answers 301 to that /sted page and is not
+// in the sitemap. Only a kommune whose clinics differ from every /sted page
+// (several poststeder, or a poststed shared with a neighbour) has a page of
+// its own. A kommune without a clinic is a 404, as a place without one has
+// no /sted page. The route and the sitemap both ask resolveDentalKommunePage,
+// so a /kommune URL in the sitemap always answers 200.
+
+export interface DentalKommuneEntry {
+  kommunenummer: string;
+  /** Display name ("Bærum", "Våler"). */
+  kommune: string;
+  /** The URL segment: slugifyText of the name, or of name and fylke when two kommuner share a name. */
+  slug: string;
+  fylke: string | null;
+}
+
+let _kommunerBySlug: Map<string, DentalKommuneEntry> | null = null;
+
+/** Every kommune in the 2024 table with a postnummer, by slug. Static data, built once. */
+function dentalKommunerBySlug(): Map<string, DentalKommuneEntry> {
+  if (_kommunerBySlug) return _kommunerBySlug;
+  const all = kommuner2024().map(({ kommunenummer, kommune }) => {
+    const f = resolveFylke2024({ kommunenummer });
+    return { kommunenummer, kommune, fylke: "fylke" in f ? f.fylke : null };
+  });
+  const nameCount = new Map<string, number>();
+  for (const k of all) nameCount.set(slugifyText(k.kommune), (nameCount.get(slugifyText(k.kommune)) ?? 0) + 1);
+  const bySlug = new Map<string, DentalKommuneEntry>();
+  for (const k of all.sort((a, b) => a.kommunenummer.localeCompare(b.kommunenummer))) {
+    const plain = slugifyText(k.kommune);
+    // Two kommuner named alike (Herøy, Våler) are told apart by their fylke.
+    const slug = (nameCount.get(plain) ?? 0) > 1 && k.fylke ? slugifyText(`${k.kommune} ${k.fylke}`) : plain;
+    if (slug && !bySlug.has(slug)) bySlug.set(slug, { ...k, slug });
+  }
+  _kommunerBySlug = bySlug;
+  return bySlug;
+}
+
+/** The /sted slug whose page lists exactly the kommune's clinics (same ids), else undefined. */
+function stedWithSameClinicsAsKommune(kommune: DentalKommuneFacts, idsByPoststed: ReadonlyMap<string, ReadonlySet<string>>): string | undefined {
+  // The same clinic set means every clinic has a poststed of one /sted
+  // group, so the first poststed names the only candidate.
+  const first = kommune.poststeder.keys().next().value;
+  if (first === undefined) return undefined;
+  const slug = slugifyText(first);
+  const group = findStedGroup(slug);
+  if (!group || !isDentalStedIndexable(group.count)) return undefined;
+  const stedIds = new Set<string>();
+  for (const spelling of stedSpellings(group)) for (const id of idsByPoststed.get(spelling) ?? []) stedIds.add(id);
+  if (stedIds.size !== kommune.ids.size) return undefined;
+  for (const id of kommune.ids) if (!stedIds.has(id)) return undefined;
+  return slug;
+}
+
+export type DentalKommunePage =
+  | { kind: "not_found" }
+  | { kind: "redirect"; stedSlug: string }
+  | { kind: "page"; kommune: DentalKommuneEntry; facts: DentalKommuneFacts };
+
+/**
+ * What /kommune/<slug> answers: 404, 301 to the /sted page with the same
+ * clinics, or a page of its own. The route and the sitemap both ask this.
+ * Memory only: the kommune table and the cached area aggregate.
+ */
+export function resolveDentalKommunePage(slug: string): DentalKommunePage {
+  const kommune = dentalKommunerBySlug().get(slug);
+  if (!kommune) return { kind: "not_found" };
+  const area = getDentalAreaFacts();
+  const facts = area.byKommune.get(kommune.kommunenummer);
+  if (!facts || !isDentalStedIndexable(facts.counts.total)) return { kind: "not_found" };
+  const stedSlug = stedWithSameClinicsAsKommune(facts, area.idsByPoststed);
+  return stedSlug ? { kind: "redirect", stedSlug } : { kind: "page", kommune, facts };
+}
+
+/** Every kommune with a page of its own (200), for the sitemap: resolveDentalKommunePage per kommune. */
+export function dentalKommunePages(): Array<Extract<DentalKommunePage, { kind: "page" }>> {
+  const out: Array<Extract<DentalKommunePage, { kind: "page" }>> = [];
+  for (const slug of dentalKommunerBySlug().keys()) {
+    const d = resolveDentalKommunePage(slug);
+    if (d.kind === "page") out.push(d);
+  }
+  return out;
+}
+
+router.get("/kommune/:kommuneSlug", (req: Request, res: Response) => {
+  const slugParam = String(req.params.kommuneSlug).toLowerCase().trim();
+  const decision = resolveDentalKommunePage(slugParam);
+  if (decision.kind === "redirect") {
+    res.redirect(301, `/sted/${decision.stedSlug}`);
+    return;
+  }
+  if (decision.kind === "not_found") {
+    sendDentalNotFound(res,
+      `<main><div class="container"><div class="empty-state" style="padding:80px 0"><h3>Kommune ikke funnet</h3><p>Vi fant ikke tannleger for «${escapeHtml(slugParam)}».</p><a href="/" class="btn-secondary" style="margin-top:16px">Til forsiden</a></div></div></main>`,
+      { title: "Kommune ikke funnet — Finn-tannlege.com" }
+    );
+    return;
+  }
+
+  const { kommune, facts } = decision;
+  const name = kommune.kommune;
+  // The clinics with one of the kommune's stored postnumre, the rows the
+  // aggregate counted. Count first, so a ?side= past the last page falls
+  // back to page 1 (F1-S1).
+  const filter: ListFilter = { postnummer_in: facts.postnumre };
+  let total = 0;
+  try { total = countPublicDentalAgents(filter); } catch { /* db not ready */ }
+  const { page, offset, totalPages } = resolveListPage(req.query.side, total);
+  let agents: DentalAgentRow[] = [];
+  try {
+    agents = listPublicDentalAgents(filter, DENTAL_LANDING_CONFIG.listPageSize, offset);
+  } catch { /* db not ready */ }
+
+  const baseUrl = `/kommune/${kommune.slug}`;
+  const canonicalUrl = `${DENTAL_BASE_URL}${baseUrl}`;
+  // Page 1 keeps the bare canonical; page N ≥ 2 is its own (F1-S1).
+  const pageUrl = `${DENTAL_BASE_URL}${listPageHref(baseUrl, page)}`;
+  const pageMeta = listPageMeta(page, totalPages);
+
+  const itemList = dentalItemListJsonLd(`Tannlege i ${name} kommune`, pageUrl, agents, offset);
+  // F1-S3 text from the cached aggregate, worded «etter postnummer», page 1 only.
+  const landing = areaLandingFor(page === 1 ? facts.counts : undefined, total, name, pageUrl, "kommune");
+
+  const breadcrumbItems: BreadcrumbItem[] = [{ name: "Hjem", url: DENTAL_BASE_URL }];
+  if (kommune.fylke) breadcrumbItems.push({ name: kommune.fylke, url: `${DENTAL_BASE_URL}/fylke/${encodeURIComponent(kommune.fylke)}` });
+  breadcrumbItems.push({ name: `${name} kommune`, url: canonicalUrl });
+  const kommuneBreadcrumb = breadcrumbJsonLd(breadcrumbItems);
+
+  // The /sted pages of the kommune's poststeder, one chip per slug, most clinics first.
+  const chips = new Map<string, { label: string; count: number }>();
+  for (const [poststed, n] of [...facts.poststeder].sort((a, b) => b[1] - a[1])) {
+    const slug = slugifyText(poststed);
+    const group = findStedGroup(slug);
+    if (!group || !isDentalStedIndexable(group.count)) continue;
+    const chip = chips.get(slug);
+    if (chip) chip.count += n;
+    else chips.set(slug, { label: titleCasePoststed(group.row.poststed), count: n });
+  }
+  const poststedChips = chips.size > 0
+    ? `<div style="margin-top:40px">
+  <div class="section-title" style="font-size:1rem;margin-bottom:10px">Poststeder i ${escapeHtml(name)}</div>
+  <div style="display:flex;flex-wrap:wrap;gap:8px">
+    ${[...chips].map(([slug, c]) => `<a href="/sted/${escapeHtml(slug)}" class="spec-chip">${escapeHtml(c.label)} <span style="font-size:.75em;opacity:.7">(${c.count})</span></a>`).join("")}
+  </div>
+</div>` : "";
+
+  const fylkeLink = kommune.fylke
+    ? `<p style="margin-top:16px;font-size:.9rem"><a href="/fylke/${encodeURIComponent(kommune.fylke)}">&larr; Alle tannleger i ${escapeHtml(kommune.fylke)}</a></p>`
+    : `<p style="margin-top:16px;font-size:.9rem"><a href="/#fylker">&larr; Velg fylke</a></p>`;
+
+  const resultCards = agents.length > 0
+    ? agents.map(clinicCard).join("")
+    : `<div class="empty-state"><h3>Ingen klinikker funnet</h3><p>Vi har ingen registrerte klinikker i ${escapeHtml(name)} kommune for øyeblikket.</p></div>`;
+
+  const html = `
+<main>
+  <div class="profile-header">
+    <div class="container">
+      ${kommune.fylke ? `<p style="font-size:.85rem;opacity:.7;margin-bottom:8px"><a href="/fylke/${encodeURIComponent(kommune.fylke)}" style="color:rgba(255,255,255,.7)">&larr; ${escapeHtml(kommune.fylke)}</a></p>` : ""}
+      <h1 class="profile-name">Tannlege i ${escapeHtml(name)} kommune</h1>
+      <p style="opacity:.8;font-size:.95rem">${total.toLocaleString("nb")} klinikker registrert etter postnummer</p>
+    </div>
+  </div>
+  <div class="container" style="padding-top:28px;padding-bottom:48px">
+    ${landing.introHtml}${landing.tableHtml}
+    <p class="result-meta">Klinikkene er valgt etter postnummer. Et postnummerområde kan krysse kommunegrensen.</p>
+    <p class="result-meta">Side ${page} av ${totalPages}</p>
+    <div class="clinic-list" role="list" aria-label="Tannleger i ${escapeHtml(name)} kommune">
+      ${resultCards}
+    </div>
+    ${paginationHtml(page, totalPages, baseUrl)}
+    ${landing.faqHtml}
+    ${poststedChips}
+    ${fylkeLink}
+  </div>
+</main>`;
+
+  res.setHeader("Content-Type", "text/html; charset=utf-8");
+  recordAiPageDelivery(req, res, "ai_page_list", agents.map((a) => a.id), "dental");
+  res.send(dentalShell(html, {
+    title: `Tannlege i ${name} kommune${pageMeta.title} — Finn-tannlege.com`,
+    description: `Oversikt over ${total} tannlegeklinikker i ${name} kommune${kommune.fylke ? `, ${kommune.fylke}` : ""}, etter postnummer. Finn klinikk med Helfo-avtale, spesialitet eller tannlegevakt.${pageMeta.description}`,
+    canonical: pageUrl,
+    ...(isDentalStedIndexable(total) ? {} : { robots: "noindex,follow" }),
+    jsonLd: [itemList, kommuneBreadcrumb, ...(landing.faqJsonLd ? [landing.faqJsonLd] : [])],
+  }));
+});
+
+// ═══════════════════════════════════════════════════════════
 // GET /sted/:stedSlug/:facet + GET /fylke/:fylke/:facet (A2A dev-request
 // 2026-10-16-finn-tannlege-fasettsider, F1-S4a; routes/dental-landing.ts)
 // ═══════════════════════════════════════════════════════════
@@ -4235,7 +4662,7 @@ function dentalMcpServerCard() {
     ...mcpProtocolDeclaration(),
     name: "finn-tannlege",
     title: DENTAL_MCP_SERVER_TITLE,
-    version: "0.1.0",
+    version: mcpPackageVersion("dental"),
     description: `Search and compare ${totalLabel} Norwegian dental clinics. ${DENTAL_MCP_SERVER_DESCRIPTION}`,
     homepage: DENTAL_BASE_URL,
     repository: {

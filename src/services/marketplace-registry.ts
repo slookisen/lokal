@@ -69,6 +69,8 @@ import { safeHonestCatalogCount } from "./honest-count";
 import { registeredMcpTools } from "./mcp-tool-manifest";
 import { agentCardProvider } from "./company-legal";
 import { distributionFor } from "../config/distribution-channels";
+// A2A dev-request F1-4: the ONE A2A protocol version (zero imports, PURE, same isolation rule).
+import { A2A_PROTOCOL_VERSION } from "./a2a-protocol-version";
 
 // ─── Marketplace Registry Service (SQLite-backed) ────────────
 // This is the CORE of what makes Lokal unique: the agent registry.
@@ -1444,12 +1446,12 @@ class MarketplaceRegistry {
           "Norges første A2A-markedsplass for lokal mat.",
       },
       version: "1.0.0",
-      // A2A v1.0 (Linux Foundation, released April 2026) top-level protocol fields.
-      // Dual-published alongside the legacy `authentication`/`interfaces` fields below —
-      // registries/clients on the old 0.3.0 shape keep working unchanged (dev-request
-      // 2026-07-13-a2a-card-v1-signing slice 1, additive-only by design: nothing legacy
-      // removed or altered, so this cannot regress an already-working consumer).
-      protocolVersion: "1.0.0",
+      // A2A top-level protocol fields (dev-request 2026-07-13-a2a-card-v1-signing
+      // slice 1), alongside the legacy `authentication`/`interfaces` fields below.
+      // protocolVersion is the version the server speaks (A2A dev-request F1-4,
+      // services/a2a-protocol-version.ts): this card's shape and the /a2a wire
+      // format are A2A v0.3, so it no longer says "1.0.0".
+      protocolVersion: A2A_PROTOCOL_VERSION,
       preferredTransport: "JSONRPC",
       additionalInterfaces: [
         { url: `${baseUrl}/api/marketplace`, transport: "HTTP+JSON" },
@@ -1824,13 +1826,13 @@ class MarketplaceRegistry {
     const includeUnvetted = opts?.includeUnvetted === true;
     const db = getDb();
     if (includeUnvetted) {
-      const rows = db.prepare("SELECT * FROM agents WHERE is_active = 1 AND umbrella_type IS NULL ORDER BY trust_score DESC, created_at DESC").all() as any[];
+      const rows = db.prepare("SELECT * FROM agents WHERE is_active = 1 AND umbrella_type IS NULL ORDER BY trust_score DESC, created_at DESC, rowid ASC").all() as any[];
       return rows.map(r => this.rowToAgent(r)!);
     }
     // S2d-2 «Vis som offentlig»: an as-public view (admin key + ?as_public=1)
     // sees the test fixture, so it neither reads nor fills the shared cache.
     if (isAsPublicView()) {
-      return (db.prepare(`SELECT * FROM agents WHERE umbrella_type IS NULL AND ${activeVettedListableSql()} ORDER BY trust_score DESC, created_at DESC`).all() as any[])
+      return (db.prepare(`SELECT * FROM agents WHERE umbrella_type IS NULL AND ${activeVettedListableSql()} ORDER BY trust_score DESC, created_at DESC, rowid ASC`).all() as any[])
         .filter(r => !isDelistedAgentId(r.id))
         .map(r => this.rowToAgent(r)!);
     }
@@ -1849,7 +1851,12 @@ class MarketplaceRegistry {
     // dev-request 2026-10-01-rfb-skjult-testprodusent-for-ordreflyt: + the shared
     // public-listability predicate (no catalog_hidden fixture, RFB vertical only)
     // — this one line covers every public list surface built on this method.
-    const rows = db.prepare(`SELECT * FROM agents WHERE umbrella_type IS NULL AND ${activeVettedListableSql()} ORDER BY trust_score DESC, created_at DESC`).all() as any[];
+    // dev-request 2026-10-26-marketplace-agents-endepunkt-ignorerer-limit: the
+    // `rowid ASC` tie-break (all three queries here) gives equal trust_score +
+    // created_at rows one fixed order, so GET /api/marketplace/agents pages
+    // with limit/offset neither repeat nor skip a row between calls. rowid is
+    // the order SQLite already returned ties in, so no surface reorders.
+    const rows = db.prepare(`SELECT * FROM agents WHERE umbrella_type IS NULL AND ${activeVettedListableSql()} ORDER BY trust_score DESC, created_at DESC, rowid ASC`).all() as any[];
     // Økologi S0: a delisted id (agent-visibility.ts) is on no public list.
     this._agentsCache = rows.filter(r => !isDelistedAgentId(r.id)).map(r => this.rowToAgent(r)!);
     this._agentsCacheTime = now;

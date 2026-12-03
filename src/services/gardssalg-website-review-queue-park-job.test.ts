@@ -78,7 +78,7 @@ export function runGardssalgWebsiteReviewQueueParkJobTests(opts: { log?: boolean
         (expDbRaw
           .prepare(`SELECT COUNT(*) AS n FROM gardssalg_website_review_queue WHERE reason IN ('verification_failed','candidate_evidence_failed') AND parked_since IS NULL`)
           .get() as any).n as number;
-      const runsFor = () => mainDb().prepare("SELECT run_id, status, trigger_source FROM runs WHERE agent = ? ORDER BY rowid").all(job.GARDSSALG_RQP_JOB_AGENT) as any[];
+      const runsFor = () => mainDb().prepare("SELECT run_id, status, trigger_source, claims FROM runs WHERE agent = ? ORDER BY rowid").all(job.GARDSSALG_RQP_JOB_AGENT) as any[];
       const noPause = () => null;
       const paused = () => ({ paused: true });
       const envOn = { GARDSSALG_WEBSITE_REVIEW_QUEUE_PARK_JOB_ENABLED: "true" } as Record<string, string | undefined>;
@@ -147,6 +147,12 @@ export function runGardssalgWebsiteReviewQueueParkJobTests(opts: { log?: boolean
         assertEq({ ...aCef, parked_since: bCef.parked_since, updated_at: bCef.updated_at }, bCef, "6-5: only parked_since/updated_at changed (candidate_evidence_failed)");
         assertEq([total(), unparkedTerminal()], [n, 0], "6-6: nothing deleted, no unparked terminal rows remain");
         assertEq([r.envelope_recorded, runsFor().length, runsFor()[0]?.status], [true, 1, "completed"], "6-7: one completed ledger envelope");
+        // dev-request 2026-11-29-verifier-krav-uten-probe-merkes-metrikk slice 2b: no platform-verifier §4 probe for this kind.
+        assertEq(
+          JSON.parse(runsFor()[0].claims).map((c: any) => [c.meta?.kind, c.value, c.meta?.metric]),
+          [["gardssalg_website_review_queue_parked", 2, true]],
+          "6-7b: the parked claim carries meta.metric === true",
+        );
       }
 
       // (7) tick: flag on in window runs once; second run same day is a no-op

@@ -789,7 +789,376 @@ export async function runOrderBestillingerSkive1Tests(opts: { log?: boolean } = 
       assertEq(c("Rognkjeksrom"), null, "1b-r3-12: lumpfish roe");
       assertEq(c("Sikkerhetsrom") !== null, true, "1b-r3-13: a word that only STARTS like a fish («sik…rom») is not roe");
       assertEq(c("Spritz-kaker"), null, "1b-r3-14: «Spritz-kaker» are cookies");
+
+      // Food exemption (dev-request 2026-11-11-rfb-alkoholregel-bare-drikkevarer):
+      // alcohol as an ingredient of food passes; drinks stay banned.
+      assertEq(c("Rødvinspølse"), null, "alk-mat-01: «Rødvinspølse» is a sausage (alcohol first, food head last)");
+      assertEq(c("Rødvinspølse 425g"), null, "alk-mat-02: «Rødvinspølse 425g» (a weight is not a drink sign)");
+      assertEq(c("Parisersnabb med konjakk 200g"), null, "alk-mat-03: «<food> med <alcohol>» (Parisersnabb med konjakk)");
+      assertEq(c("Festpølse med akevitt 280g"), null, "alk-mat-04: «Festpølse med akevitt 280g»");
+      assertEq(c("Ølpølse 280g"), null, "alk-mat-05: «Ølpølse 280g»");
+      // Alternative A (2026-11-12, D2): «<food> med <alcohol>» needs a weight in g/kg; was null before.
+      assertEq(c("Kirsebærgelé med Cognac"), "alcohol", "alk-mat-06: «Kirsebærgelé med Cognac» has no weight, stays banned (alternative A)");
+      assertEq(c("Aquavitgelé"), null, "alk-mat-07: «Aquavitgelé»");
+      assertEq(c("Konjakkpølse"), null, "alk-mat-08: «Konjakkpølse»");
+      assertEq(c("Pølse med akevitt"), "alcohol", "alk-mat-09: «Pølse med akevitt» has no weight (alternative A)");
+      assertEq(c("Gelé med cognac"), "alcohol", "alk-mat-10: «Gelé med cognac» has no weight (alternative A)");
+      assertEq(c("Akevitt sennep"), "alcohol", "alk-mat-11: an alcohol word before a food word stays alcohol, fail-closed (Akevitt sennep)");
+      assertEq(c("Whisky fudge 200 g"), "alcohol", "alk-mat-12: «Whisky fudge 200 g» stays alcohol (alcohol word first)");
+      assertEq(c("Akevitt 70 cl"), "alcohol", "alk-mat-13: «Akevitt 70 cl»");
+      assertEq(c("Plommevin"), "alcohol", "alk-mat-14: «Plommevin»");
+      assertEq(c("Juleøl 0,5 l"), "alcohol", "alk-mat-15: «Juleøl 0,5 l»");
+      assertEq(c("Sjokoladelikør 50 cl"), "alcohol", "alk-mat-16: «Sjokoladelikør 50 cl»");
+      assertEq(c("Sjokoladelikør"), "alcohol", "alk-mat-17: the last part decides: «Sjokoladelikør» is a liqueur");
+      assertEq(c("Eplesider"), "alcohol", "alk-mat-18: «Eplesider»");
+      assertEq(c("Gin"), "alcohol", "alk-mat-19: «Gin»");
+      assertEq(c("Rødvinspølse", "alkohol"), "alcohol", "alk-mat-20: an alcohol category is not lifted by a food name");
+      assertEq(c("Rødvinspølse", "wine"), "alcohol", "alk-mat-21: (category «wine»)");
+      assertEq(c("Rødvinspølse", "beverages"), "alcohol", "alk-mat-22: beverages + an alcohol word stays alcohol");
+      assertEq(c("Ølpølse", "beverages", ["bryggeri"]), "alcohol", "alk-mat-23: a drink producer's beverage stays alcohol");
+      assertEq(c("Pølse med akevitt 70 cl"), "alcohol", "alk-mat-24: a volume is a drink sign");
+      assertEq(c("Konjakk 40 % vol"), "alcohol", "alk-mat-25: «% vol»");
+      assertEq(c("Gelé med konjakk 12 %"), "alcohol", "alk-mat-26: a % figure above 2.5 is a drink sign");
+      assertEq(c("Pølse med akevitt, flaske"), "alcohol", "alk-mat-27: «flaske» is a drink sign");
+      assertEq(c("Gavepakke med akevitt"), "alcohol", "alk-mat-28: «med <alcohol>» after a non-food word stays alcohol");
+      assertEq(c("Akevitt og pølse"), "alcohol", "alk-mat-29: alcohol as the first item stays alcohol");
+      assertEq(c("Gin med is"), "alcohol", "alk-mat-30: «Gin med is» stays alcohol");
+      assertEq(c("Pastis"), "alcohol", "alk-mat-31: «Pastis» is a drink, not «-is» ice cream");
+      assertEq(c("Likør"), "alcohol", "alk-mat-32: «Likør»");
+      assertEq(c("Juleøl"), "alcohol", "alk-mat-33: «Juleøl»");
+      assertEq(c("Cognac"), "alcohol", "alk-mat-34: «Cognac»");
+      assertEq(c("Akevitt 0,7 l"), "alcohol", "alk-mat-35: «0,7 l»");
+      assertEq(c("Med akevitt", "pølser"), "alcohol", "alk-mat-36: «med» needs something before it, also with a food category");
+      assertEq(c("Spekepølse med rødvin", "pålegg"), "alcohol", "alk-mat-37: a food category is no weight (alternative A)");
+      assertEq(c("Spekepølse med rødvin 300g", "pålegg"), null, "alk-mat-37b: food name + weight + food category");
+      assertEq(c("Hvitvin Solaris"), "alcohol", "alk-mat-38: a grape name ending in «-is» is not ice cream (Hvitvin Solaris)");
+      assertEq(c("Rødvin Merlot Tost"), "alcohol", "alk-mat-39: a short-head compound after the alcohol word is not a food head");
+      assertEq(c("Vaniljeis med konjakk"), "alcohol", "alk-mat-40: before «med» a short-head compound is read strictly (Vaniljeis med konjakk stays alcohol)");
+      // Review round 1 (lokal#1517). B1: an alcohol word FIRST and a food word after it is a flavoured drink.
+      for (const n of ["Likør Sjokolade", "Likør karamell", "Likør Gelé", "Vodka Karamell", "Brandy Karamell", "Calvados Karamell",
+        "Rum Karamell", "Whisky Karamell", "Aquavit sjokolade", "Akevitt Kirsebærgelé", "Aquavit Trøffel", "Hvitvin Sjokolade",
+        "Fruktvin Gelé", "Cider Karamell", "Sider Karamell", "Mjød Karamell", "Mjød Is", "Gårdsøl Karamell", "Juleøl Sjokolade",
+        "Stout Sjokolade", "Imperial Stout Marmelade", "Porter Ost", "Likør - Sjokolade", "Likør, sjokolade", "Likør (sjokolade)",
+        "Likør: Sjokolade & Chili"]) {
+        assertEq(c(n), "alcohol", `alk-mat-41: flavoured drink «${n}»`);
+      }
+      // B1, owner import: name + producer types, no category.
+      assertEq(c("Juleøl Sjokolade", undefined, ["bryggeri"]), "alcohol", "alk-mat-42: «Juleøl Sjokolade» from a brewery");
+      assertEq(c("Stout Karamell", undefined, ["bryggeri"]), "alcohol", "alk-mat-43: «Stout Karamell» from a brewery");
+      assertEq(c("Porter Sjokolade", undefined, ["mikrobryggeri"]), "alcohol", "alk-mat-44: «Porter Sjokolade» from a microbrewery");
+      // B1: a drink producer's row is food only with an explicit food category.
+      assertEq(c("Rødvinspølse", undefined, ["bryggeri"]), "alcohol", "alk-mat-45: a drink producer's «Rødvinspølse» without a category stays alcohol");
+      assertEq(c("Rødvinspølse", "pølser", ["bryggeri"]), null, "alk-mat-46: …with a food category it is food");
+      assertEq(c("Rødvinspølse", "kjøtt", ["vingard"]), null, "alk-mat-47: …also with a generic food category («kjøtt»)");
+      assertEq(c("Rødvinspølse", "beverages", ["bryggeri"]), "alcohol", "alk-mat-48: …but never in beverages");
+      // B2: drink signs in the description.
+      assertEq(c("Likør Sjokolade", undefined, [], "Søt likør, 50 cl flaske"), "alcohol", "alk-mat-49: description «50 cl flaske»");
+      assertEq(c("Likør Sjokolade", undefined, [], "18 % alkohol"), "alcohol", "alk-mat-50: description «18 % alkohol»");
+      assertEq(c("Rødvinspølse", undefined, [], "Flaske 70 cl"), "alcohol", "alk-mat-51: «Rødvinspølse» with «Flaske 70 cl» in the description");
+      assertEq(c("Rødvinspølse", undefined, [], "Levert på flaske"), "alcohol", "alk-mat-52: «flaske» alone in the description");
+      assertEq(c("Rødvinspølse", undefined, [], "Inneholder 70 cl rødvin"), "alcohol", "alk-mat-53: a volume alone in the description");
+      assertEq(c("Rødvinspølse", undefined, [], "Styrke oppgitt i % vol"), "alcohol", "alk-mat-54: «% vol» in the description (no figure)");
+      assertEq(c("Rødvinspølse", undefined, [], "Styrke: % alkohol"), "alcohol", "alk-mat-55: «% alkohol» in the description (no figure)");
+      assertEq(c("Rødvinspølse", undefined, [], "Inneholder 12 % rødvin"), "alcohol", "alk-mat-56: a % figure above 2.5 in the description");
+      assertEq(c("Rødvinspølse", undefined, [], "Kjøttinnhold 2 %, røkt"), null, "alk-mat-57: a % figure of 2.5 or less is no drink sign");
+      // N1: the word before «med» is read strictly.
+      assertEq(c("Paradis med gin"), "alcohol", "alk-mat-58: «Paradis med gin»");
+      assertEq(c("Spesialpris med akevitt"), "alcohol", "alk-mat-59: «Spesialpris med akevitt»");
+      assertEq(c("Julefrokost med akevitt"), "alcohol", "alk-mat-60: «Julefrokost med akevitt»");
+      // N2: free-text alcohol categories; a food category alone lifts nothing.
+      assertEq(c("Kirsebærgelé med Cognac", "Likører"), "alcohol", "alk-mat-61: category «Likører»");
+      assertEq(c("Rødvinspølse", "Gin & likør"), "alcohol", "alk-mat-62: category «Gin & likør»");
+      assertEq(c("Ølpølse", "alkoholholdige drikker"), "alcohol", "alk-mat-63: category «alkoholholdige drikker»");
+      assertEq(c("Smaksprøve med akevitt", "pølser"), "alcohol", "alk-mat-64: a food category does not make «med <alcohol>» food");
+      assertEq(c("Gave med akevitt", "ost"), "alcohol", "alk-mat-65: (Gave med akevitt / ost)");
+      // N3: mutants of the food test.
+      assertEq(c("Vodkaparis"), "alcohol", "alk-mat-66: an alcohol compound counts as food only when the alcohol part ends right before the food head");
+      assertEq(banSvc.isFoodToken("konjakkbris"), false, "alk-mat-67: (konjakk|br|is is not konjakk + is)");
+      assertEq(banSvc.isFoodToken("kompost"), false, "alk-mat-68: «kompost» is on the not-food list");
+      assertEq([banSvc.isFoodToken("pris"), banSvc.isFoodToken("tost"), banSvc.isFoodToken("brost")], [false, false, false], "alk-mat-69: a short head needs a first part of 4+ letters");
+      assertEq(banSvc.isFoodToken("geitost"), true, "alk-mat-70: …and with 4+ letters it is food (Geitost)");
+      assertEq([banSvc.hasDrinkSigns("Pølse", "40 % vol"), banSvc.hasDrinkSigns("Pølse 425g", ""), banSvc.hasDrinkSigns("Pølse", "0,5 l")], [true, false, true], "alk-mat-71: hasDrinkSigns reads the description");
+      // Review round 2 (lokal#1517). B1: bundles, lists and gift packs with a drink stay alcohol.
+      for (const [n, cat] of [["Gavepakke spekepølse med akevitt"], ["Gaveeske ost med portvin"], ["Julepakke: pølse med akevitt"],
+        ["Julekurv: pølse og ost med akevitt"], ["Smaksboks: salami med akevitt og øl"], ["Spekepølse med ost og akevitt"],
+        ["Pølse med akevitt og pils"], ["Ost med akevitt, øl og vin"], ["Kjeks og ost med portvin"], ["Ost med akevitt", "Gaver"],
+        ["Pølse med akevitt og sennep"], ["Salami med akevitt", "Gavekurver"], ["Pølse med akevitt i gaveeske"]] as Array<[string, string?]>) {
+        assertEq(c(n, cat), "alcohol", `alk-mat-72: bundle/list «${n}»${cat ? ` (category «${cat}»)` : ""}`);
+      }
+      assertEq(c("Parisersnabb med konjakk 200g"), null, "alk-mat-73: weights after the alcohol word are allowed (Parisersnabb med konjakk 200g)");
+      assertEq(c("Festpølse med akevitt 280g"), null, "alk-mat-74: (Festpølse med akevitt 280g)");
+      assertEq(c("Festpølse med akevitt 280 g 2 stk"), "alcohol", "alk-mat-75: a count after the weight is more than the weight (alternative A)");
+      assertEq(c("Festpølse med akevitt 280 g, 2 stk"), "alcohol", "alk-mat-92: a comma in the name is a list, fail-closed");
+      // B2: hot/served drinks built on chocolate or other drinkable heads.
+      assertEq(c("Varm sjokolade med likør"), "alcohol", "alk-mat-76: «Varm sjokolade med likør»");
+      assertEq(c("Varm sjokolade med whisky"), "alcohol", "alk-mat-77: «Varm sjokolade med whisky»");
+      assertEq(c("Sjokolade med whisky", undefined, [], "Serveres varm"), "alcohol", "alk-mat-78: «Sjokolade med whisky», «Serveres varm»");
+      assertEq(c("Sjokolade med whisky"), "alcohol", "alk-mat-79: «sjokolade» is never the food side of «med»");
+      assertEq(c("Kakao med konjakk"), "alcohol", "alk-mat-80: «Kakao med konjakk»");
+      assertEq(c("Ost, kjeks & portvin"), "alcohol", "alk-mat-81: a list in the name («Ost, kjeks & portvin»)");
+      assertEq(c("Toddy med whisky"), "alcohol", "alk-mat-82: «Toddy med whisky»");
+      assertEq(c("Gelé med cognac", undefined, [], "En kopp til kaffen"), "alcohol", "alk-mat-83: «kopp» in the description");
+      assertEq(c("Pølse med akevitt", undefined, [], "God drikke til maten"), "alcohol", "alk-mat-84: «drikk…» in the description");
+      assertEq(c("Konjakksjokolade"), null, "alk-mat-85: compound head rule still makes «Konjakksjokolade» food");
+      assertEq(c("Whiskykaramell"), null, "alk-mat-86: (Whiskykaramell)");
+      // N1: more drink signs.
+      for (const [n, d] of [["Pølse med akevitt 40 prosent"], ["Pølse med akevitt", "40 prosent"], ["Pølse med akevitt alk. 40"],
+        ["Pølse med akevitt", "Alk 40"], ["Pølse med akevitt 70 centiliter"], ["Pølse med akevitt halvflaske"],
+        ["Pølse med akevitt", "I glassflaske"], ["Pølse med akevitt literflaske"], ["Pølse med akevitt", "Selges per liter"]] as Array<[string, string?]>) {
+        assertEq(c(n, undefined, [], d), "alcohol", `alk-mat-87: drink sign «${n}»${d ? ` / «${d}»` : ""}`);
+      }
+      // N2: category tokens use only the explicit lists.
+      assertEq(c("Sprudlende eple", "Alkoholfri drikke"), null, "alk-mat-88: category «Alkoholfri drikke» is not alcohol");
+      assertEq(c("Honning", "Honning og propol"), null, "alk-mat-89: category «Honning og propol» is not alcohol");
+      assertEq(c("Sprudlende eple", "Likører"), "alcohol", "alk-mat-90: category «Likører» still is");
+      assertEq(c("Eddik", "Rødvinseddik"), null, "alk-mat-91: category «Rødvinseddik» is vinegar");
+      // The food word list itself (folded tokens).
+      for (const t of ["polse", "spekepolse", "festpolse", "parisersnabb", "skinke", "gele", "kirsebaergele", "syltetoy", "marmelade", "sjokolade",
+        "konfekt", "troffel", "trofler", "karamell", "fudge", "kake", "kaker", "pepperkake", "kjeks", "is", "vaniljeis", "saus", "sennep",
+        "marinade", "ost", "geitost", "palegg", "postei", "pate", "salami", "rodvinspolse", "aquavitgele", "olpolse", "konjakkpolse"]) {
+        assertEq(banSvc.isFoodToken(t), true, `alk-mat-food: «${t}» is food`);
+      }
+      for (const t of ["likor", "sjokoladelikor", "pastis", "most", "eplemost", "cognac", "konjakk", "juleol", "akevitt", "gin", "cidermost", "anis", "eplesider", "rodvin"]) {
+        assertEq(banSvc.isFoodToken(t), false, `alk-mat-notfood: «${t}» is not food`);
+      }
+      assertEq([banSvc.isFoodToken("solaris"), banSvc.isFoodToken("solaris", true), banSvc.isFoodToken("is", true), banSvc.isFoodToken("ostepolse", true)], [true, false, true, true], "alk-mat-strict: short-head compounds only count when not strict");
+      // Alternative A (dev-request 2026-11-11-rfb-alkoholregel-bare-drikkevarer, owner's choice D2 2026-11-12):
+      // «<food> med <alcohol>» passes only with a weight in g/kg right after the alcohol word and no
+      // package/gift word in the name, category or description. Compounds stay food. Default is ban.
+      // [name, category, description, expected]
+      const altA: Array<[string, string | undefined, string | undefined, "alcohol" | null]> = [
+        // Food.
+        ["Rødvinspølse", undefined, undefined, null],
+        ["Rødvinspølse 425g", undefined, undefined, null],
+        ["Parisersnabb med konjakk 200g", undefined, undefined, null],
+        ["Festpølse med akevitt 280g", undefined, undefined, null],
+        ["Festpølse med akevitt 200 g", undefined, undefined, null],
+        ["Festpølse med akevitt 1,5kg", undefined, undefined, null],
+        ["Festpølse med akevitt 1 kg", undefined, undefined, null],
+        ["Ølpølse 280g", undefined, undefined, null],
+        ["Aquavitgelé", undefined, undefined, null],
+        ["Akevittpølse", undefined, undefined, null],
+        ["Whiskykaramell", undefined, undefined, null],
+        ["Mjødurt Gelé", undefined, undefined, null],
+        ["Cognacmarinert laks", undefined, undefined, null],
+        ["Akevittmarinert gravlaks", undefined, undefined, null],
+        ["Akevittmarinert gravlaks 300g", undefined, undefined, null],
+        ["Festpølse med akevitt 280g", undefined, "Leveres i vakuumpakning", null],
+        ["Lakserogn", "Rogn og rom", undefined, null],
+        ["Potetsalat", "Sideretter", undefined, null],
+        // Drinks.
+        ["Akevitt 70 cl", undefined, undefined, "alcohol"],
+        ["Plommevin", undefined, undefined, "alcohol"],
+        ["Juleøl 0,5 l", undefined, undefined, "alcohol"],
+        ["Sjokoladelikør 50 cl", undefined, undefined, "alcohol"],
+        ["Eplesider", undefined, undefined, "alcohol"],
+        ["Gin", undefined, undefined, "alcohol"],
+        ["Mjød", undefined, undefined, "alcohol"],
+        ["Mjødurtmjød", undefined, undefined, "alcohol"],
+        ["Cider fra Den Lille Juicefabrikken", undefined, undefined, "alcohol"],
+        ["Likør Sjokolade", undefined, undefined, "alcohol"],
+        ["Juleøl Sjokolade", undefined, undefined, "alcohol"],
+        ["Varm sjokolade med likør", undefined, undefined, "alcohol"],
+        ["Sherrylagret Single Malt", undefined, undefined, "alcohol"],
+        ["Cognacmarinert laks 70 cl", undefined, undefined, "alcohol"],
+        // Drink categories («drikk…» / «…drikker»).
+        ["Festpølse med akevitt 280g", "Drikker", undefined, "alcohol"],
+        ["Rødvinspølse", "Drikk", undefined, "alcohol"],
+        ["Rødvinspølse", "Leskedrikker", undefined, "alcohol"],
+        ["Rødvinspølse", "Varme drikker", undefined, "alcohol"],
+        // Package and gift words in the name, category or description.
+        ["Julegave spekepølse med akevitt", undefined, undefined, "alcohol"],
+        ["Julegave spekepølse med akevitt 280g", undefined, undefined, "alcohol"],
+        ["Gavepakke spekepølse med akevitt", undefined, undefined, "alcohol"],
+        ["Gavepakke spekepølse med akevitt 280g", undefined, undefined, "alcohol"],
+        ["Spekepølse med akevitt 280g", "Julegaver", undefined, "alcohol"],
+        ["Pakketilbud pølse med akevitt 280g", undefined, undefined, "alcohol"],
+        ["Kombo pølse med akevitt 280g", undefined, undefined, "alcohol"],
+        ["Duo: pølse med akevitt 280g", undefined, undefined, "alcohol"],
+        ["Trio pølse med akevitt 280g", undefined, undefined, "alcohol"],
+        ["Pølsesett med akevitt 280g", undefined, undefined, "alcohol"],
+        ["Pølse med akevitt 280g", "Sett", undefined, "alcohol"],
+        ["Pølse med akevitt 280g", "Pakker", undefined, "alcohol"],
+        ["Pølse med øl 6 pk", undefined, undefined, "alcohol"],
+        ["Pølse med akevitt 280g 6-pk", undefined, undefined, "alcohol"],
+        ["Pølse med akevitt 280g x6", undefined, undefined, "alcohol"],
+        ["Pølse med akevitt 6x280g", undefined, undefined, "alcohol"],
+        ["2 x Pølse med akevitt 280g", undefined, undefined, "alcohol"],
+        ["Festpølse med akevitt 280g", undefined, "Selges i 6 pk", "alcohol"],
+        ["Festpølse med akevitt 280g", undefined, "Fin julegave", "alcohol"],
+        ["Ost med portvin 200g", undefined, "Gavepakke med ost og portvin", "alcohol"],
+        ["Akevittmarinert gravlaks", undefined, "Gavepakning", "alcohol"],
+        // Nothing but the weight after the alcohol word.
+        ["Pølse med akevitt og pils", undefined, undefined, "alcohol"],
+        ["Pølse med akevitt og pils 280g", undefined, undefined, "alcohol"],
+        ["Festpølse med akevitt ekstra 280g", undefined, undefined, "alcohol"],
+        ["Akevittmarinert gravlaks og pils", undefined, undefined, "alcohol"],
+        // Consequences of alternative A: no weight, or a gift word → banned until the producer gives a weight.
+        ["Kirsebærgelé med Cognac", undefined, undefined, "alcohol"],
+        ["Tyttebærsirup med cognac", undefined, undefined, "alcohol"],
+        ["Granskuddsirup med aquavit", undefined, undefined, "alcohol"],
+        ["Gavepakning med Rognebærsirup og Tyttebærsaus m/cognac", undefined, undefined, "alcohol"],
+        // A comma makes it a list, and the participle stands after the noun: banned.
+        ["Kvita Salatost, whiskyrøkt", undefined, undefined, "alcohol"],
+      ];
+      const importRules = require("../services/product-import/rules") as typeof import("../services/product-import/rules");
+      for (const [n, cat, d, want] of altA) {
+        assertEq(c(n, cat, [], d), want, `alk-a: «${n}»${cat ? ` (category «${cat}»)` : ""}${d ? ` / «${d}»` : ""} → ${want ?? "food"}`);
+        // Parity: the product import (name + category, no description) uses the same rule.
+        assertEq(importRules.gateVerdict(n, cat ?? null), c(n, cat), `alk-a-parity: gateVerdict agrees with classifyCartItemBan on «${n}»${cat ? ` (category «${cat}»)` : ""}`);
+      }
       delete process.env.ORDER_BUYER_RECEIPTS_ENABLED;
+    }
+
+    // ════════════════════════════════════════════════════════════════════════
+    // Beer names (dev-request 2026-11-29-rfb-alkoholregel-kjenner-ikke-igjen-
+    // olnavn): «-pils» compounds, beer styles, ambiguous words only with a
+    // drink sign, brewery categories. AK1, AK2 (table) and AK4 (cart).
+    // ════════════════════════════════════════════════════════════════════════
+    {
+      const c = (name: string, category?: string, producerTypes: string[] = [], description?: string) =>
+        banSvc.classifyCartItemBan({ name, category, producerTypes, description })?.kind ?? null;
+      type OlRow = [name: string, category: string | undefined, producerTypes: string[], description: string | undefined, want: "alcohol" | null];
+      const olnavn: OlRow[] = [
+        // AK1: the name alone.
+        ["Gårdspils", undefined, [], undefined, "alcohol"],
+        ["Gårdspils 6 stk. i gaveeske", undefined, [], undefined, "alcohol"],
+        ["Saison", undefined, [], undefined, "alcohol"],
+        ["Saison 6 stk. i gaveeske", undefined, [], undefined, "alcohol"],
+        ["Julepils", undefined, [], undefined, "alcohol"],
+        ["Sommerpils", undefined, [], undefined, "alcohol"],
+        ["Setesdalspils", undefined, [], undefined, "alcohol"],
+        ["Arbeidspils (alkoholfri)", undefined, [], undefined, null],
+        ["Arbeidspils (alkoholfri)", "Bryggeriet", [], undefined, null],
+        ["Pilspølse 300 g", undefined, [], undefined, null],
+        ["Pilsnerpølse", undefined, [], undefined, null],
+        // Spec 2: beer styles, on the name alone.
+        ["Bock", undefined, [], undefined, "alcohol"],
+        ["Doppelbock", undefined, [], undefined, "alcohol"],
+        ["Bokkøl", undefined, [], undefined, "alcohol"],
+        ["Weissbier", undefined, [], undefined, "alcohol"],
+        ["Weisbier", undefined, [], undefined, "alcohol"],
+        ["Weißbier", undefined, [], undefined, "alcohol"],
+        ["Hefeweißbier", undefined, [], undefined, "alcohol"],
+        ["Witbier", undefined, [], undefined, "alcohol"],
+        ["Altbier", undefined, [], undefined, "alcohol"],
+        // Review B1: «bier» is the plural of «bie» (bee), in the name and as a category.
+        ["Honning fra egne bier", undefined, [], undefined, null],
+        ["Bivoks fra våre bier 100 g", undefined, [], undefined, null],
+        ["Lys av bivoks fra egne bier", undefined, [], undefined, null],
+        ["Bikube med bier", undefined, [], undefined, null],
+        ["Startpakke bier", undefined, [], undefined, null],
+        ["Honningbier", undefined, [], undefined, null],
+        ["Honning 500 g", "Fra våre bier", [], undefined, null],
+        ["Honning 500 g", "Bier", [], undefined, null],
+        // Review N2: «bokk» is also the buck of a goat or a sheep. Ambiguous as a
+        // word and as the last part of a compound: beer only with a drink sign,
+        // an alcohol/brewery category or a drink producer.
+        ["Bokk", undefined, [], undefined, null],
+        ["Julebokk", undefined, [], undefined, null],
+        ["Geitebokk", undefined, [], undefined, null],
+        ["Fenalår av bokk", undefined, [], undefined, null],
+        ["Pinnekjøtt av bokk", undefined, [], undefined, null],
+        ["Kjøttdeig bokk 500 g", undefined, [], undefined, null],
+        ["Geitebokk", "Kjøtt", [], undefined, null],
+        ["Bokk 0,33 l", undefined, [], undefined, "alcohol"],
+        ["Julebokk 0,5 l", undefined, [], undefined, "alcohol"],
+        ["Julebokk", "Øl", [], undefined, "alcohol"],
+        ["Dobbel bokk", "Bryggeriet", [], undefined, "alcohol"],
+        ["Julebokk", undefined, ["bryggeri"], undefined, "alcohol"],
+        ["Bokk alkoholfri 0,33 l", undefined, [], undefined, null],
+        ["Weizen", undefined, [], undefined, "alcohol"],
+        ["Hefeweizen", undefined, [], undefined, "alcohol"],
+        ["NEIPA", undefined, [], undefined, "alcohol"],
+        ["DIPA", undefined, [], undefined, "alcohol"],
+        ["Tripel", undefined, [], undefined, "alcohol"],
+        ["Dubbel", undefined, [], undefined, "alcohol"],
+        ["Quadrupel", undefined, [], undefined, "alcohol"],
+        ["Gose", undefined, [], undefined, "alcohol"],
+        ["Bringebær Gose", "fruit", [], undefined, "alcohol"],
+        ["Lambic", undefined, [], undefined, "alcohol"],
+        ["Kriek", undefined, [], undefined, "alcohol"],
+        ["Geuze", undefined, [], undefined, "alcohol"],
+        ["Barleywine", undefined, [], undefined, "alcohol"],
+        ["Barley Wine", undefined, [], undefined, "alcohol"],
+        ["Kölsch", undefined, [], undefined, "alcohol"],
+        ["Saison alkoholfri", undefined, [], undefined, null],
+        // Spec 2: ambiguous words WITH a drink sign / alcohol or brewery category / drink producer.
+        ["Lager 0,5 l", undefined, [], undefined, "alcohol"],
+        ["Bayer 33 cl", undefined, [], undefined, "alcohol"],
+        ["Sour 4,5 %", undefined, [], undefined, "alcohol"],
+        ["Blonde", undefined, [], "Fås på flaske", "alcohol"],
+        ["Amber", "Øl", [], undefined, "alcohol"],
+        ["Kveik", "Bryggeriet", [], undefined, "alcohol"],
+        ["Lys Lager", "beverages", [], undefined, "alcohol"],
+        ["Toppet Bayer", "beverages", [], undefined, "alcohol"],
+        ["Blond", undefined, ["bryggeri"], undefined, "alcohol"],
+        ["Amber", undefined, ["mikrobryggeri"], undefined, "alcohol"],
+        // …and WITHOUT one: not stopped.
+        ["Lager", undefined, [], undefined, null],
+        ["Bayer", undefined, [], undefined, null],
+        ["Sour", undefined, [], undefined, null],
+        ["Blonde", undefined, [], undefined, null],
+        ["Amber", undefined, [], undefined, null],
+        ["Kveik", undefined, [], undefined, null],
+        ["Amber honning 500 g", undefined, [], undefined, null],
+        ["Kjevle m/belegg og lager", "bakery", [], undefined, null],
+        ["Poteter, gulrot og løk (fra lager store deler av året)", "vegetables", [], undefined, null],
+        ["sour cream", "dairy", [], undefined, null],
+        // The ordinary word next to a drink sign: «på lager», «sour cream».
+        ["Melk 1 l på lager", undefined, [], undefined, null],
+        ["Sour cream 3 dl", undefined, [], undefined, null],
+        // Food and other goods that must not be stopped.
+        ["Ossobuco", "Kjøtt", [], undefined, null],
+        ["Lagerost 500 g", undefined, [], undefined, null],
+        ["Lagret ost", undefined, [], undefined, null],
+        ["Bayersk pølse", undefined, [], undefined, null],
+        ["Blondie kake", undefined, [], undefined, null],
+        ["Kveikbrød", undefined, [], undefined, null],
+        ["Saisonens grønnsaker", undefined, [], undefined, null],
+        ["Trippel ost", undefined, [], undefined, null],
+        ["Bokhvetemel 1 kg", undefined, [], undefined, null],
+        ["Surdeigsbrød", undefined, [], undefined, null],
+        ["Honning 500 g", undefined, [], undefined, null],
+        ["Egg 12 stk", undefined, [], undefined, null],
+        ["Eplemost 1 l", undefined, [], undefined, null],
+        ["Rødvinspølse", undefined, [], undefined, null],
+        // Spec 3: brewery categories (unless marked alkoholfri).
+        ["Fjellbekk 0,33 l", "Bryggeriet", [], undefined, "alcohol"],
+        ["Fjellbekk 0,33 l", "Bryggeri", [], undefined, "alcohol"],
+        ["Fjellbekk 0,33 l", "Fra bryggeriet", [], undefined, "alcohol"],
+        ["Fjellbekk alkoholfri 0,33 l", "Bryggeriet", [], undefined, null],
+        ["Fjellbekk 0,33 l", "Bryggeriet", [], "Alkoholfri", null],
+        ["Fjellbekk 0,33 l", "Kaffebryggeri", [], undefined, null],
+        ["Fjellbekk 0,33 l", undefined, [], undefined, null],
+      ];
+      const importRules = require("../services/product-import/rules") as typeof import("../services/product-import/rules");
+      for (const [n, cat, types, d, want] of olnavn) {
+        const label = `«${n}»${cat ? ` (category «${cat}»)` : ""}${types.length ? ` [${types.join(",")}]` : ""}${d ? ` / «${d}»` : ""}`;
+        assertEq(c(n, cat, types, d), want, `olnavn: ${label} → ${want ?? "not stopped"}`);
+        if (!types.length && d === undefined) {
+          assertEq(importRules.gateVerdict(n, cat ?? null), want, `olnavn-parity: gateVerdict agrees on ${label}`);
+        }
+      }
+      for (const s of banSvc.BEER_STYLES) assertEq(c(s), "alcohol", `olnavn-style: every listed style is beer on its own («${s}»)`);
+      for (const w of banSvc.AMBIGUOUS_BEER_WORDS) {
+        assertEq([c(w), c(`${w} 0,33 l`), c(w, "Bryggeriet"), c(w, undefined, ["bryggeri"])], [null, "alcohol", "alcohol", "alcohol"],
+          `olnavn-ambiguous: «${w}» only with a drink sign, a brewery category or a drink producer`);
+      }
+
+      // AK4: «Gårdspils» is stopped in the cart and at submit (alcohol_not_orderable).
+      insProd.run("p-gardspils", "ag-bonde", "Gårdspils", "gardspils", 59, "flaske", null, null);
+      const cart = cartSvc.createCart();
+      const add = cartSvc.addCartItem(cart.cart_id, "p-gardspils", 1);
+      assertTrue(!add.success && add.status === 422 && add.error.startsWith("alcohol_not_orderable"), "olnavn AK4: adding «Gårdspils» → 422 alcohol_not_orderable");
+      db.prepare("INSERT INTO cart_items (id, cart_id, product_id, agent_id, qty, unit_price_snapshot) VALUES ('ci-gardspils', ?, 'p-gardspils', 'ag-bonde', 1, 59)").run(cart.cart_id);
+      const before = ordersCount();
+      const sub = cartSvc.submitCart(cart.cart_id, { ...BUYER, buyer_email: "gardspils@example.com" });
+      assertTrue(!sub.success && sub.status === 422 && sub.error.startsWith("alcohol_not_orderable"), "olnavn AK4: submit with «Gårdspils» in the cart → 422 alcohol_not_orderable");
+      assertEq(!sub.success ? sub.banned_items?.map((b) => b.product_name) : null, ["Gårdspils"], "olnavn AK4: the refusal names «Gårdspils»");
+      assertEq(ordersCount(), before, "olnavn AK4: no order row");
+      db.prepare("DELETE FROM cart_items WHERE product_id = 'p-gardspils'").run();
+      db.prepare("DELETE FROM products WHERE id = 'p-gardspils'").run();
     }
 
     // ════════════════════════════════════════════════════════════════════════

@@ -17,7 +17,7 @@
 //
 // Reference: PHASE5-ENRICHMENT-REORG.md §8 + WO #8.
 
-import { getDb } from "../database/init";
+import { getDb, POOL_CONTENT_THRESHOLD_SQL } from "../database/init";
 // dev-request 2026-10-01-rfb-skjult-testprodusent-for-ordreflyt: the batch
 // pickers below never select the catalog_hidden test fixture — its cross-check
 // status is owned by POST /admin/test-producer, and a verifier pass would
@@ -54,6 +54,14 @@ import { isPlatformOwnedEmailDomain, isSyntacticallyValidEmail } from "../routes
 // parts / icon-extension TLDs / basic structural parsing) — see the "Guard
 // #4" block in runVerifierBatch — rather than re-deriving that detection.
 import { classifyContactCandidateDefect } from "../services/contact-candidate-judge";
+// dev-request 2026-11-29-rfb-adresseregel-vid-adressen-stopper-ikke-profilen:
+// the wide address rule (flag RFB_ADDRESS_WIDE_RULE_ENABLED, default off).
+import {
+  evaluateWideAddressRule,
+  isWideAddressRuleEnabled,
+  wideRuleJudgeEvidence,
+  type WideAddressRuleDecision,
+} from "../services/address-wide-rule";
 import {
   judgeSecondLineProfile,
   sanitizedEvidenceItems,
@@ -139,6 +147,27 @@ export interface VerifierResult {
   // real transition, which `passed` (basic-gate-pass, independent of the
   // stricter cross-source/domain-coherence/email-ownership guards) cannot.
   prior_verification_status: string;
+  // dev-request 2026-10-10-rfb-verifier-kapasitet-til-fulle-profiler (point
+  // 5): which slot pickBatchBiased gave this row. Only set when the row came
+  // from pickBatchBiased; absent for every other picker.
+  pick_slot?: VerifierPickSlot;
+  // dev-request 2026-11-25-dommerfeil-skal-ikke-nedgradere-verifiserte-
+  // profiler: the second-line judge returned no model verdict for this row
+  // (infra failure), or was not called because the run had given up on it
+  // (judge_unavailable). Absent otherwise. See runVerifierBatch.
+  second_line_judge_infra_failure?: boolean;
+  second_line_judge_unavailable?: boolean;
+}
+
+// dev-request 2026-11-15-verifier-timelane-ny-verifisering-gap: the single
+// outreach_pool_added rule, shared by the hourly run's envelope
+// (buildRunEnvelope) and the bulk sweep's (verifier-sweep.ts). A row counts
+// when runVerifierBatch stamped outreach_eligible_at, i.e. it is now in the
+// pool (verified, enrichment partial|rich, content threshold) and was not
+// verified going in.
+export const OUTREACH_POOL_ADDED_DETAIL = "transitioned to verified+(partial|rich)";
+export function countOutreachPoolAdded(results: Array<Pick<VerifierResult, "outreach_eligible_at">>): number {
+  return results.filter((x) => x.outreach_eligible_at !== null).length;
 }
 
 export interface BrregLookupResult {
@@ -557,6 +586,35 @@ export function pickByIds(db: any, ids: string[]): any[] {
     .all(...ids);
 }
 
+// dev-request 2026-11-25-dommerfeil-skal-ikke-nedgradere-verifiserte-
+// profiler (punkt 5): POST /admin/run-verifier `select` value for rows whose
+// LAST stored second-line result had no judge verdict (infra_failure) or was
+// skipped because the run had given up on the judge (judge_unavailable).
+// Read from agent_knowledge.verification_review_reason (the persisted
+// cross_source_reason JSON) — no new column. RFB scope, same as pickBatch;
+// catalog-hidden rows are excluded by pickByIds when the run starts.
+export const SECOND_LINE_INFRA_FAILURE_SELECTOR = "second_line_infra_failure";
+
+export function selectSecondLineInfraFailureIds(db: any): string[] {
+  try {
+    const rows = db
+      .prepare(
+        `SELECT a.id
+           FROM agents a
+     INNER JOIN agent_knowledge k ON k.agent_id = a.id
+          WHERE ${RFB_VERIFIER_SCOPE_SQL}
+            AND json_valid(k.verification_review_reason)
+            AND (json_extract(k.verification_review_reason, '$.second_line.infra_failure') = 1
+                 OR json_extract(k.verification_review_reason, '$.second_line.judge_unavailable') = 1)
+       ORDER BY k.last_verified_at ASC, a.id ASC`
+      )
+      .all() as Array<{ id: string }>;
+    return rows.map((r) => r.id);
+  } catch {
+    return [];
+  }
+}
+
 // PR-27: Re-process review_required + data_insufficient agents first.
 // After PR-25 backfill + PR-26 aggregateVerdict fix, many of these
 // now have proper provenance and can be moved to `verified`. Default
@@ -729,6 +787,9 @@ export function countPendingVerify(db: any): number {
 //   - growthCount = Math.floor(limit * growthRatio)   (default 21 of 30)
 //   - verifiedCount = limit - growthCount             (default 9 of 30)
 //   - verified sub-query: WHERE verification_status = 'verified'
+//   (2026-10-10-rfb-verifier-kapasitet-til-fulle-profiler: verifiedCount is
+//   now a cap, filled only by verified rows that need a re-check; the rest
+//   goes to growth — see the block just above pickBatchBiased.)
 //
 // orch-pr-20260704-poolfix: 'unverified' (the agent_knowledge column
 // DEFAULT for brand-new rows, see database/init.ts) added to the growth
@@ -764,28 +825,264 @@ export function countPendingVerify(db: any): number {
 // Fall-back: if the growth or verified bucket (after its own internal
 // backfill, for growth) returns fewer rows than its target, the deficit
 // is filled from the OTHER bucket so the caller always gets up to
-// `limit` candidates when any exist. This cross-bucket fall-back is
-// UNCHANGED from before.
+// `limit` candidates when any exist.
 //
 // opt_out agents are always excluded (matches pickBatch).
+// ── dev-request 2026-10-10-rfb-verifier-kapasitet-til-fulle-profiler ──────
+//
+// Spec point 1 (verified slots): a verified slot only goes to a verified row
+// that needs a re-check (verifiedRecheckNeededSql below). The verified share
+// is now a CAP (limit - floor(limit * growthRatio), default 9 of 30), not a
+// fixed quota: slots that no verified row needs go to the growth rows.
+//
+// Spec point 2 (order inside pending_verify / review_required): rows with a
+// full profile (isFullProfileForVerifierRanking) come first. To keep the
+// 2026-08-10 round-robin rule, the ranking only reorders a LOOKAHEAD window at
+// the head of the existing round-robin ORDER (the next
+// FULL_PROFILE_RANKING_LOOKAHEAD rows in rotation): a full-profile row can be
+// picked earlier than its turn, but once processed its sweep_processed_at
+// sends it to the back of the rotation like any other row, so no row is
+// picked again and again and rows without a full profile still reach the
+// head of the queue. A full-profile row swept within the last
+// FULL_PROFILE_RANKING_MIN_AGE_HOURS is not boosted, so a cohort smaller than
+// the lookahead (review_required) cannot re-pick its full profiles each run.
+//
+// Spec point 5 (visibility): every row pickBatchBiased returns carries
+// `pick_slot` (VerifierPickSlot); runVerifierBatch copies it onto the result
+// and buildRunEnvelope counts it into the run-ledger claims.
+
+export type VerifierPickSlot =
+  | "verified_recheck"     // verified row that needs a re-check (point 1)
+  | "verified_fill"        // verified row picked only because growth ran out
+  | "growth_full_profile"  // growth row with a full profile (point 2)
+  | "growth_other";        // any other growth row
+
+// How many rows at the head of the round-robin queue the full-profile ranking
+// may reorder, per status (pending_verify, review_required).
+export const FULL_PROFILE_RANKING_LOOKAHEAD = 120;
+// A full-profile row processed less than this long ago gets no boost: it keeps
+// its round-robin place (at most one boosted pass per row per 3 days).
+export const FULL_PROFILE_RANKING_MIN_AGE_HOURS = 72;
+
+// A verified row whose URL probe will be older than the pool's 30-day limit
+// within this many days counts as "needs a re-check" (pool rule:
+// url_last_probed > now-30d in the outreach_ready_pool VIEW).
+export const VERIFIED_RECHECK_URL_MAX_AGE_DAYS = 30;
+export const VERIFIED_RECHECK_URL_LEAD_DAYS = 7;
+
+// A verified row whose second contact is due within this many days counts as
+// "needs a re-check".
+export const VERIFIED_RECHECK_SECOND_TOUCH_LEAD_DAYS = 14;
+
+// Round-robin guard for the re-check reasons that do not clear themselves
+// when the row is processed (flagged, in/entering the pool, second contact
+// due): such a row only counts as needing a re-check again once its last
+// verifier pass (sweep_processed_at, the picker's own recency key) is at least
+// this old. Same value as FULL_PROFILE_RANKING_MIN_AGE_HOURS for growth rows:
+// with 9 runs a night a pool row is re-checked at most once per 3 nights,
+// well inside the pool's 30-day URL limit (which clause (a) covers on its own
+// — for a row with a website a re-check renews url_last_probed, so (a) needs
+// no guard; a row without a website is never probed, keeps url_last_probed
+// NULL, and is therefore left out of clause (a)).
+export const VERIFIED_RECHECK_MIN_AGE_HOURS = 72;
+
+// Same value as resolveRfbMarketingGateCooldownDays() in
+// services/rfb-marketing-daily.ts (the cooldown mode=second waits after the
+// last send before the next contact). Mirrored, not imported, because
+// rfb-marketing-daily.ts imports this file; a unit test asserts they agree.
+export function verifierSecondTouchCooldownDays(): number {
+  const sendPathCooldown = Math.max(1, parseInt(String(process.env.OUTREACH_COOLDOWN_DAYS ?? "60"), 10) || 60);
+  return Math.max(60, sendPathCooldown);
+}
+
+// Same value as OUTREACH_MAX_TOUCH_VERN_DEFAULT_THRESHOLD
+// (services/outreach-max-touch-vern.ts): a row with this many sends gets no
+// further contact, so no "second contact due" re-check either.
+const VERIFIED_RECHECK_MAX_SENDS = 3;
+
+function sqliteTableExists(db: any, name: string): boolean {
+  try {
+    return !!db.prepare(`SELECT 1 FROM sqlite_master WHERE type IN ('table','view') AND name = ?`).get(name);
+  } catch {
+    return false;
+  }
+}
+
+function sqliteColumnExists(db: any, table: string, column: string): boolean {
+  try {
+    return (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).some((c) => c.name === column);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * SQL predicate (aliases a = agents, k = agent_knowledge) for "this verified
+ * row needs a re-check" — spec point 1. True when ANY of:
+ *   (a) URL check about to go stale: the row has a website (k.website set —
+ *       the only URL runVerifierBatch probes, `if (agent.website)`) and
+ *       url_last_probed is NULL or older than 30 - 7 = 23 days (the pool
+ *       drops a row at 30 days);
+ *   (b) flagged: last HTTP check failed (>= 400), last URL probe not 2xx/3xx,
+ *       homepage parked as unreachable, or a Brreg flag that disqualifies
+ *       (dissolved / bankrupt / wrong_nace);
+ *   (c) in or entering the pool: email set, enrichment rich/partial, content
+ *       over POOL_CONTENT_THRESHOLD_SQL, and no RFB send yet — the
+ *       outreach_ready_pool VIEW's own conditions, minus the URL freshness
+ *       that this re-check is there to renew;
+ *   (d) second contact due within 14 days either way: 1-2 earlier sends (by
+ *       agent id or recipient e-mail, any vertical — the same keys mode=second
+ *       uses) and the due date (latest send + cooldown) between now-14d and
+ *       now+14d. Long-overdue rows are not a re-check reason.
+ * (b), (c) and (d) only count when the row's sweep_processed_at is NULL or
+ * older than VERIFIED_RECHECK_MIN_AGE_HOURS (round-robin guard); (a) clears
+ * itself because a re-check of a row with a website renews url_last_probed.
+ * A row without a website is never probed, so its url_last_probed stays NULL
+ * for good (applyVerifierOutcome's COALESCE keeps the old value): it is not a
+ * clause (a) row, or it would be re-checked in every run. It can still be
+ * picked through (b)-(d), behind the guard.
+ * Clauses whose table/column is missing (minimal test schemas) are left out.
+ */
+export function verifiedRecheckNeededSql(db: any): string {
+  const clauses: string[] = [];
+  const urlClauses: string[] = [];
+  const hasK = (c: string) => sqliteColumnExists(db, "agent_knowledge", c);
+
+  if (hasK("url_last_probed") && hasK("website")) {
+    const days = VERIFIED_RECHECK_URL_MAX_AGE_DAYS - VERIFIED_RECHECK_URL_LEAD_DAYS;
+    urlClauses.push(
+      `(k.website IS NOT NULL AND k.website != ''` +
+      ` AND (k.url_last_probed IS NULL OR datetime(k.url_last_probed) <= datetime('now', '-${days} days')))`
+    );
+  }
+
+  if (hasK("last_http_status")) clauses.push(`(k.last_http_status IS NOT NULL AND k.last_http_status >= 400)`);
+  if (hasK("url_last_status")) {
+    clauses.push(`(k.url_last_status IS NOT NULL AND (k.url_last_status < 200 OR k.url_last_status >= 400))`);
+  }
+  if (hasK("homepage_unreachable_since")) clauses.push(`k.homepage_unreachable_since IS NOT NULL`);
+  if (sqliteColumnExists(db, "agents", "brreg_flag")) {
+    clauses.push(`a.brreg_flag IN ('dissolved', 'bankrupt', 'wrong_nace')`);
+  }
+
+  const hasSentLog = sqliteTableExists(db, "outreach_sent_log");
+  const hasRecipient = hasSentLog && sqliteColumnExists(db, "outreach_sent_log", "recipient_email");
+  const hasVertical = hasSentLog && sqliteColumnExists(db, "outreach_sent_log", "vertical_id");
+  const sentMatch = (o: string) =>
+    hasRecipient
+      ? `(${o}.agent_id = a.id OR (${o}.recipient_email IS NOT NULL AND ${o}.recipient_email = LOWER(k.email)))`
+      : `${o}.agent_id = a.id`;
+
+  if (hasK("enrichment_status") && hasK("about") && hasK("products")) {
+    const notSent = hasSentLog
+      ? ` AND NOT EXISTS (SELECT 1 FROM outreach_sent_log o WHERE ${hasVertical ? "o.vertical_id = 'rfb' AND " : ""}${sentMatch("o")})`
+      : "";
+    clauses.push(
+      `(k.email IS NOT NULL AND k.email != '' AND k.enrichment_status IN ('rich', 'partial') AND ${POOL_CONTENT_THRESHOLD_SQL}${notSent})`
+    );
+  }
+
+  if (hasSentLog) {
+    // due = last send + cooldown, within [now-14d, now+14d]
+    // ⇔ last send within [now-(cooldown+14)d, now-(cooldown-14)d].
+    const cooldown = verifierSecondTouchCooldownDays();
+    const lead = VERIFIED_RECHECK_SECOND_TOUCH_LEAD_DAYS;
+    const newestDays = Math.max(0, cooldown - lead);
+    const oldestDays = cooldown + lead;
+    clauses.push(
+      `((SELECT COUNT(*) FROM outreach_sent_log o2 WHERE ${sentMatch("o2")}) BETWEEN 1 AND ${VERIFIED_RECHECK_MAX_SENDS - 1}` +
+      ` AND (SELECT MAX(datetime(o3.sent_at)) FROM outreach_sent_log o3 WHERE ${sentMatch("o3")})` +
+      ` BETWEEN datetime('now', '-${oldestDays} days') AND datetime('now', '-${newestDays} days'))`
+    );
+  }
+
+  const guarded = clauses.length === 0
+    ? []
+    : hasK("sweep_processed_at")
+      ? [`((k.sweep_processed_at IS NULL OR datetime(k.sweep_processed_at) <= datetime('now', '-${VERIFIED_RECHECK_MIN_AGE_HOURS} hours')) AND (${clauses.join(" OR ")}))`]
+      : [`(${clauses.join(" OR ")})`];
+  const all = [...urlClauses, ...guarded];
+  return all.length > 0 ? `(${all.join(" OR ")})` : "0";
+}
+
+// Lazy: routes/admin-outreach-candidates.ts pulls in route modules; loading it
+// only when the ranking runs keeps it out of this file's import graph.
+function productsAreOnlyCategoryNames(products: unknown): boolean {
+  const json = typeof products === "string" ? products : JSON.stringify(products ?? []);
+  const mod = require("../routes/admin-outreach-candidates") as typeof import("../routes/admin-outreach-candidates");
+  return mod.productsAreGenericCategoryNames(json);
+}
+
+/**
+ * "Full profile" for the verifier's growth-row ranking (spec point 2). Uses
+ * the gate's own helpers, not a copy:
+ *   - website set (k.website);
+ *   - e-mail on the site's domain or a free-mail address —
+ *     computeKvalitetsGate's reasons.email_own_domain (incl. its cross-TLD
+ *     homepage branch);
+ *   - content over the threshold — computeKvalitetsGate's
+ *     reasons.content_threshold — and products that are not only category
+ *     names (productsAreGenericCategoryNames, the outreach gate's
+ *     generic_products_only check);
+ *   - address backed by at least two agreeing non-inference Tier A/B sources
+ *     (or an owner source) — crossSourceAgreement(…, "address").verdict ===
+ *     "pool_eligible", the same check runVerifierBatch applies.
+ * The HTTP check is not known before the run, so the gate is called with a
+ * placeholder 200 and only the reasons above are read. Phone is NOT used.
+ */
+export function isFullProfileForVerifierRanking(row: {
+  name?: string | null;
+  email?: string | null;
+  website?: string | null;
+  about?: string | null;
+  products?: unknown;
+  field_provenance?: unknown;
+}): boolean {
+  try {
+    const website = (row.website ?? "").trim();
+    const email = (row.email ?? "").trim();
+    if (!website || !email) return false;
+
+    const gate = computeKvalitetsGate({
+      http_status: 200,
+      email,
+      website,
+      about: row.about ?? null,
+      products: parseProducts(row.products),
+      brreg: null,
+      field_provenance: row.field_provenance,
+    });
+    if (!gate.reasons.email_own_domain || !gate.reasons.content_threshold) return false;
+    if (productsAreOnlyCategoryNames(row.products)) return false;
+
+    let fieldProv: Record<string, unknown> = {};
+    const raw = row.field_provenance;
+    if (typeof raw === "string") fieldProv = JSON.parse(raw || "{}");
+    else if (raw && typeof raw === "object") fieldProv = raw as Record<string, unknown>;
+    return crossSourceAgreement(fieldProv, "address", { ownName: row.name ?? null }).verdict === "pool_eligible";
+  } catch {
+    return false;
+  }
+}
+
 export function pickBatchBiased(
   db: any,
   limit = 30,
   growthRatio = 0.7
 ): any[] {
-  const growthTarget = Math.floor(limit * growthRatio);
-  const verifiedTarget = limit - growthTarget;
+  const verifiedCap = limit - Math.floor(limit * growthRatio);
 
   const SELECT_COLS = `SELECT a.id, a.name, a.url AS agent_url, a.city AS location_city, a.is_verified,
               k.email, k.phone, k.address,
               k.website, k.about, k.products, k.field_provenance,
               k.verification_status, k.enrichment_status,
-              k.last_verified_at, k.last_http_check_at, k.last_http_status
+              k.last_verified_at, k.last_http_check_at, k.last_http_status,
+              k.sweep_processed_at
          FROM agents a
    INNER JOIN agent_knowledge k ON k.agent_id = a.id${catalogHiddenIdExclusionSql(db, "a")}`;
   // (The catalog_hidden exclusion — "" when there is no hidden row — sits in
   // the INNER JOIN's ON clause: for an inner join that is the same as a WHERE
-  // term, and it reaches all five queries below through this shared prefix.)
+  // term, and it reaches every query below through this shared prefix.)
 
   // ── Round-robin ordering (dev-request 2026-08-10-verifier-portkjede-og-
   // provenansrydding, skive F — Daniel: «Unngå å kjøre gjennom de samme
@@ -809,9 +1106,28 @@ export function pickBatchBiased(
   // guaranteed before any agent repeats. The dead-URL priority is preserved
   // as a TIE-BREAK among agents with equal sweep recency, so it still front-
   // loads broken sites within a round without being able to starve a round.
-  const ORDER = `ORDER BY COALESCE(k.sweep_processed_at, '1970-01-01') ASC,
+  const ORDER_KEYS = `COALESCE(k.sweep_processed_at, '1970-01-01') ASC,
               CASE WHEN k.last_http_status >= 400 THEN 0 ELSE 1 END,
               COALESCE(k.last_verified_at, '1970-01-01') ASC`;
+  const ORDER = `ORDER BY ${ORDER_KEYS}`;
+
+  const recheckSql = verifiedRecheckNeededSql(db);
+
+  // ── Verified slots first (spec point 1): only rows that need a re-check,
+  // up to the cap. Whatever the cap leaves unused goes to growth below.
+  const verifiedRows: any[] = verifiedCap > 0
+    ? db.prepare(
+        `${SELECT_COLS}
+          WHERE ${RFB_VERIFIER_SCOPE_SQL}
+          AND k.verification_status = 'verified'
+          AND ${recheckSql}
+          ${ORDER}
+          LIMIT ?`
+      ).all(verifiedCap)
+    : [];
+  for (const r of verifiedRows) r.pick_slot = "verified_recheck" as VerifierPickSlot;
+
+  const growthTarget = limit - verifiedRows.length;
 
   // Priority order matters: statuses earlier in this list get the
   // "remainder" slots when growthTarget doesn't divide evenly by 4.
@@ -819,93 +1135,108 @@ export function pickBatchBiased(
   // priority since they're the ones that were starved by the old
   // pooled-query behaviour.
   const GROWTH_STATUSES = ['pending_verify', 'review_required', 'unverified', 'data_insufficient'];
+  // Spec point 2: full-profile-first ranking applies to these two statuses.
+  const RANKED_STATUSES = new Set(['pending_verify', 'review_required']);
 
   const perStatusBase = Math.floor(growthTarget / GROWTH_STATUSES.length);
   const perStatusRemainder = growthTarget % GROWTH_STATUSES.length;
+
+  const tagGrowth = (r: any): any => {
+    if (r._full_profile === undefined) r._full_profile = isFullProfileForVerifierRanking(r);
+    r.pick_slot = (r._full_profile ? "growth_full_profile" : "growth_other") as VerifierPickSlot;
+    delete r._full_profile;
+    return r;
+  };
 
   const growthRows: any[] = [];
   const growthHaveIds = new Set<string>();
   GROWTH_STATUSES.forEach((status, idx) => {
     const quota = perStatusBase + (idx < perStatusRemainder ? 1 : 0);
     if (quota <= 0) return;
-    const rows = db.prepare(
+    const ranked = RANKED_STATUSES.has(status);
+    let rows: any[] = db.prepare(
       `${SELECT_COLS}
         WHERE ${RFB_VERIFIER_SCOPE_SQL}
           AND k.verification_status = ?
         ${ORDER}
         LIMIT ?`
-    ).all(status, quota);
+    ).all(status, ranked ? Math.max(quota, FULL_PROFILE_RANKING_LOOKAHEAD) : quota);
+    if (ranked) {
+      // Stable: boosted full profiles first, otherwise the round-robin ORDER
+      // as is. A full profile processed within the last
+      // FULL_PROFILE_RANKING_MIN_AGE_HOURS is not boosted (keeps its
+      // round-robin place), so a small cohort that fits inside the lookahead
+      // window cannot have its full profiles re-picked on every run.
+      const boostBefore = Date.now() - FULL_PROFILE_RANKING_MIN_AGE_HOURS * 3600_000;
+      rows = rows
+        .map((r, i) => {
+          r._full_profile = isFullProfileForVerifierRanking(r);
+          const swept = r.sweep_processed_at ? Date.parse(String(r.sweep_processed_at)) : NaN;
+          const boost = r._full_profile && (Number.isNaN(swept) || swept <= boostBefore);
+          return { r, i, boost };
+        })
+        .sort((x, y) => Number(y.boost) - Number(x.boost) || x.i - y.i)
+        .slice(0, quota)
+        .map((x) => x.r);
+    }
     for (const r of rows) {
-      growthRows.push(r);
+      growthRows.push(tagGrowth(r));
       growthHaveIds.add(r.id);
     }
   });
 
   // Per-status quotas can come up short (a cohort simply doesn't have
   // enough rows) — backfill the shortfall from the combined 4-status
-  // pool, excluding ids already selected. Same backfill idiom as the
-  // growth/verified cross-bucket fall-back further below: over-fetch to
+  // pool, excluding ids already selected: over-fetch to
   // (already-have + shortfall) = growthTarget, filter dupes, slice to
   // the shortfall.
   const growthQuotaShortfall = growthTarget - growthRows.length;
   if (growthQuotaShortfall > 0) {
-    let growthBackfill = db.prepare(
+    const growthBackfill = (db.prepare(
       `${SELECT_COLS}
         WHERE ${RFB_VERIFIER_SCOPE_SQL}
           AND k.verification_status IN ('pending_verify', 'review_required', 'unverified', 'data_insufficient')
         ${ORDER}
         LIMIT ?`
-    ).all(growthTarget);
-    growthBackfill = growthBackfill
+    ).all(growthTarget) as any[])
       .filter((r: any) => !growthHaveIds.has(r.id))
       .slice(0, growthQuotaShortfall);
     for (const r of growthBackfill) {
-      growthRows.push(r);
+      growthRows.push(tagGrowth(r));
       growthHaveIds.add(r.id);
     }
   }
 
-  const verifiedRows = verifiedTarget > 0
-    ? db.prepare(
-        `${SELECT_COLS}
-          WHERE ${RFB_VERIFIER_SCOPE_SQL}
-          AND k.verification_status = 'verified'
-          ${ORDER}
-          LIMIT ?`
-      ).all(verifiedTarget)
-    : [];
-
-  // Fall-back: backfill from the other bucket if one came up short.
+  // Fall-back: growth ran out → fill the rest with verified rows, the ones
+  // that need a re-check first (none of those are left if the cap was not
+  // reached, but the cap may have stopped them), then any verified row.
   const growthDeficit = growthTarget - growthRows.length;
-  const verifiedDeficit = verifiedTarget - verifiedRows.length;
-
   let extraVerified: any[] = [];
   if (growthDeficit > 0) {
-    extraVerified = db.prepare(
+    const haveIds = new Set(verifiedRows.map((r: any) => r.id));
+    extraVerified = (db.prepare(
       `${SELECT_COLS}
         WHERE ${RFB_VERIFIER_SCOPE_SQL}
           AND k.verification_status = 'verified'
-        ${ORDER}
+        ORDER BY CASE WHEN ${recheckSql} THEN 0 ELSE 1 END, ${ORDER_KEYS}
         LIMIT ?`
-    ).all(verifiedTarget + growthDeficit);
-    // Strip the rows we already have to avoid duplicates and cap total.
-    const haveIds = new Set(verifiedRows.map((r: any) => r.id));
-    extraVerified = extraVerified.filter((r: any) => !haveIds.has(r.id)).slice(0, growthDeficit);
+    ).all(verifiedRows.length + growthDeficit) as any[])
+      .filter((r: any) => !haveIds.has(r.id))
+      .slice(0, growthDeficit);
+    if (extraVerified.length > 0) {
+      const recheckIds = new Set(
+        (db.prepare(
+          `SELECT a.id FROM agents a INNER JOIN agent_knowledge k ON k.agent_id = a.id
+            WHERE a.id IN (${extraVerified.map(() => "?").join(", ")}) AND ${recheckSql}`
+        ).all(...extraVerified.map((r: any) => r.id)) as Array<{ id: string }>).map((x) => x.id)
+      );
+      for (const r of extraVerified) {
+        r.pick_slot = (recheckIds.has(r.id) ? "verified_recheck" : "verified_fill") as VerifierPickSlot;
+      }
+    }
   }
 
-  let extraGrowth: any[] = [];
-  if (verifiedDeficit > 0) {
-    extraGrowth = db.prepare(
-      `${SELECT_COLS}
-        WHERE ${RFB_VERIFIER_SCOPE_SQL}
-          AND k.verification_status IN ('unverified', 'pending_verify', 'review_required', 'data_insufficient')
-        ${ORDER}
-        LIMIT ?`
-    ).all(growthTarget + verifiedDeficit);
-    extraGrowth = extraGrowth.filter((r: any) => !growthHaveIds.has(r.id)).slice(0, verifiedDeficit);
-  }
-
-  return [...growthRows, ...extraGrowth, ...verifiedRows, ...extraVerified].slice(0, limit);
+  return [...growthRows, ...verifiedRows, ...extraVerified].slice(0, limit);
 }
 
 // orch-pr-87: sweep-round observability. Returns aggregate counters
@@ -998,6 +1329,12 @@ export function applyVerifierOutcome(
     // those columns are simply never touched then.
     verified_second_line?: boolean;
     second_line_sources?: string[];
+    // dev-request 2026-11-25-dommerfeil-skal-ikke-nedgradere-verifiserte-
+    // profiler (punkt 3): the second-line judge had an infrastructure failure
+    // (or was unavailable) for this row — an outage is not a no-progress
+    // attempt, so the pending_verify no-progress counter / parking block
+    // below is skipped entirely (neither incremented nor reset).
+    skip_no_progress_tracking?: boolean;
   }
 ): void {
   if (outcome.url_last_probed !== undefined || outcome.url_last_status !== undefined) {
@@ -1065,6 +1402,24 @@ export function applyVerifierOutcome(
     // sweep_processed_at column not present in this DB — skip.
   }
 
+  // dev-request 2026-11-11-verifier-ny-verifisering-og-delta-ledd (slice B):
+  // append-only "verified by this run" event, for BOTH UPDATE branches
+  // above. The UPDATE overwrites last_verified_at / verification_status on
+  // every re-process, so a later run (hourly, review-queue or bulk sweep)
+  // erases the evidence an earlier run's agents_verified claim is probed
+  // against. This event row keeps it: claim-counts?kind=agents_verified
+  // (delta) counts these by run_started_at. Best-effort — the table may be
+  // absent in minimal test-harness schemas; it must never break verification.
+  if (outcome.new_verification_status === "verified") {
+    try {
+      db.prepare(
+        `INSERT INTO verifier_verified_events (agent_id, run_started_at) VALUES (?, ?)`
+      ).run(agentId, outcome.runStartedAt);
+    } catch {
+      // verifier_verified_events table not present in this DB — skip.
+    }
+  }
+
   // dev-request 2026-07-12-rfb-enrichment-pool-refill-and-waste-reduction
   // (item 6 follow-up): pending_verify no-progress parking. Runs
   // unconditionally, for every outcome (not just pending_verify->pending_verify)
@@ -1073,43 +1428,74 @@ export function applyVerifierOutcome(
   // in marketplace.ts. Best-effort — same as the sweep_processed_at block
   // above, the columns may be absent in minimal test-harness schemas that
   // build agent_knowledge without running full init().
-  try {
-    if (outcome.new_verification_status === "pending_verify") {
-      db.prepare(
-        `UPDATE agent_knowledge SET pending_verify_no_progress_count = pending_verify_no_progress_count + 1 WHERE agent_id = ?`
-      ).run(agentId);
-      // Stamp when not yet parked — or RE-STAMP when the 30-day backoff has
-      // already expired and the re-probe still made no progress. Without
-      // the re-stamp, the stale timestamp keeps satisfying the exclusion
-      // clause's `<= now-30d` forever, so a still-unresolvable agent would
-      // revert to being selected every sweep after its first backoff cycle
-      // (the exact PR #248 review blocker in the homepage-parking
-      // precedent — must not repeat it here).
-      //
-      // The eligibility check itself is done entirely in SQL (no JS
-      // Date.parse/Date.now() round-trip): a JS-side re-read-then-compare
-      // of the SQL-native "YYYY-MM-DD HH:MM:SS" (no timezone marker)
-      // string is interpreted as LOCAL time by Date.parse per ECMA-262,
-      // while the write side (datetime('now')) and pickPendingVerifyBatch's
-      // read side (datetime('now','-30 days')) are both UTC-native — under
-      // a UTC-behind timezone that JS-side comparison could judge a
-      // SQL-already-expired row as "not yet expired" and silently skip the
-      // re-stamp. Keeping the whole comparison SQL-native (matching
-      // stampParking() in admin-domain-coherence.ts) avoids the mismatch.
-      db.prepare(
-        `UPDATE agent_knowledge
-            SET pending_verify_parked_since = datetime('now')
-          WHERE agent_id = ?
-            AND pending_verify_no_progress_count >= 3
-            AND (pending_verify_parked_since IS NULL OR pending_verify_parked_since <= datetime('now','-30 days'))`
-      ).run(agentId);
-    } else {
-      db.prepare(
-        `UPDATE agent_knowledge SET pending_verify_no_progress_count = 0, pending_verify_parked_since = NULL WHERE agent_id = ?`
-      ).run(agentId);
+  if (!outcome.skip_no_progress_tracking) {
+    try {
+      if (outcome.new_verification_status === "pending_verify") {
+        db.prepare(
+          `UPDATE agent_knowledge SET pending_verify_no_progress_count = pending_verify_no_progress_count + 1 WHERE agent_id = ?`
+        ).run(agentId);
+        // Stamp when not yet parked — or RE-STAMP when the 30-day backoff has
+        // already expired and the re-probe still made no progress. Without
+        // the re-stamp, the stale timestamp keeps satisfying the exclusion
+        // clause's `<= now-30d` forever, so a still-unresolvable agent would
+        // revert to being selected every sweep after its first backoff cycle
+        // (the exact PR #248 review blocker in the homepage-parking
+        // precedent — must not repeat it here).
+        //
+        // The eligibility check itself is done entirely in SQL (no JS
+        // Date.parse/Date.now() round-trip): a JS-side re-read-then-compare
+        // of the SQL-native "YYYY-MM-DD HH:MM:SS" (no timezone marker)
+        // string is interpreted as LOCAL time by Date.parse per ECMA-262,
+        // while the write side (datetime('now')) and pickPendingVerifyBatch's
+        // read side (datetime('now','-30 days')) are both UTC-native — under
+        // a UTC-behind timezone that JS-side comparison could judge a
+        // SQL-already-expired row as "not yet expired" and silently skip the
+        // re-stamp. Keeping the whole comparison SQL-native (matching
+        // stampParking() in admin-domain-coherence.ts) avoids the mismatch.
+        // Observability only (dev-request 2026-10-27-parkering-released-reparked-
+        // tellere): log a 'reparked' event BEFORE the re-stamp, using the exact
+        // same SQL-native predicate as the UPDATE below but restricted to rows
+        // that were ALREADY parked (first-time park, parked_since NULL, is not
+        // a repark). Own try/catch so a missing events table can never block
+        // the re-stamp itself.
+        try {
+          db.prepare(
+            `INSERT INTO pending_verify_parking_events (agent_id, kind)
+             SELECT agent_id, 'reparked' FROM agent_knowledge
+              WHERE agent_id = ?
+                AND pending_verify_no_progress_count >= 3
+                AND pending_verify_parked_since IS NOT NULL
+                AND pending_verify_parked_since <= datetime('now','-30 days')`
+          ).run(agentId);
+        } catch {
+          // events table absent (minimal test schema) — skip.
+        }
+        db.prepare(
+          `UPDATE agent_knowledge
+              SET pending_verify_parked_since = datetime('now')
+            WHERE agent_id = ?
+              AND pending_verify_no_progress_count >= 3
+              AND (pending_verify_parked_since IS NULL OR pending_verify_parked_since <= datetime('now','-30 days'))`
+        ).run(agentId);
+      } else {
+        // Observability only: 'released' event, only when the row was actually
+        // parked before (never-parked rows must not count). Own try/catch.
+        try {
+          db.prepare(
+            `INSERT INTO pending_verify_parking_events (agent_id, kind)
+             SELECT agent_id, 'released' FROM agent_knowledge
+              WHERE agent_id = ? AND pending_verify_parked_since IS NOT NULL`
+          ).run(agentId);
+        } catch {
+          // events table absent (minimal test schema) — skip.
+        }
+        db.prepare(
+          `UPDATE agent_knowledge SET pending_verify_no_progress_count = 0, pending_verify_parked_since = NULL WHERE agent_id = ?`
+        ).run(agentId);
+      }
+    } catch {
+      // pending_verify parking columns not present in this DB — skip.
     }
-  } catch {
-    // pending_verify parking columns not present in this DB — skip.
   }
 
   // dev-request 2026-08-23-rfb-andrelinje-verifisering-lav-terskel
@@ -1309,6 +1695,26 @@ export const RFB_PARAPLY_EMAIL_DOMAINS: ReadonlySet<string> = new Set([
  * malformed email is never "paraply" (it simply is not an address — that
  * is the junk-email backstop's job, not this one's).
  */
+/**
+ * dev-request 2026-11-17-andrelinje-verifiserte-nedgraderes-etter-berikelse
+ * (S1): the stored agent_knowledge.verified_second_line stamp as it was
+ * BEFORE this evaluation (runVerifierBatch only writes it after this read).
+ * Read here, not via the pick queries, so every pick function and pickFn
+ * feeding runVerifierBatch is covered. Same defensive convention as the
+ * write path in applyVerifierOutcome: column absent (minimal schema) or any
+ * read error -> false.
+ */
+export function readStoredVerifiedSecondLine(db: any, agentId: string): boolean {
+  try {
+    const row = db
+      .prepare(`SELECT verified_second_line FROM agent_knowledge WHERE agent_id = ?`)
+      .get(agentId) as { verified_second_line: number | null } | undefined;
+    return Number(row?.verified_second_line ?? 0) === 1;
+  } catch {
+    return false;
+  }
+}
+
 export function isParaplyRoutedEmail(
   email: string | null | undefined,
   affiliatedUmbrellaDomains: readonly string[] = []
@@ -1334,6 +1740,24 @@ export function isParaplyRoutedEmail(
  * DB without Phase 5.11's schema degrades to "no affiliation-based
  * domains" rather than failing the whole verifier run.
  */
+/**
+ * dev-request 2026-11-29-rfb-adresseregel-vid-adressen-stopper-ikke-profilen:
+ * true when the row's stored verdict says the wide address rule's judge call
+ * approved it (verification_review_reason.address_uncertain.judge.approved).
+ * Read only when the wide rule's judge had no verdict for a verified row.
+ */
+export function readStoredWideRuleJudgeApproved(db: any, agentId: string): boolean {
+  try {
+    const row = db
+      .prepare(`SELECT verification_review_reason FROM agent_knowledge WHERE agent_id = ?`)
+      .get(agentId) as { verification_review_reason: string | null } | undefined;
+    const parsed = row?.verification_review_reason ? JSON.parse(row.verification_review_reason) : null;
+    return parsed?.address_uncertain?.judge?.approved === true;
+  } catch {
+    return false;
+  }
+}
+
 export function getAffiliatedUmbrellaDomains(db: any, producerId: string): string[] {
   try {
     const rows = db
@@ -1469,6 +1893,14 @@ export interface SecondLineGateResult {
   };
   sources: string[];
   judge_reason?: string;
+  // dev-request 2026-11-25-dommerfeil-skal-ikke-nedgradere-verifiserte-
+  // profiler: the judge was called but returned no model verdict
+  // (verdict.infraFailure) — `passes` is false, but not because of the profile.
+  judge_infra_failure?: boolean;
+  // ...or the judge was NOT called because this run already saw
+  // SECOND_LINE_JUDGE_MAX_CONSECUTIVE_INFRA_FAILURES infra failures in a row
+  // (input.judgeUnavailable). Only set when the deterministic checks held.
+  judge_unavailable?: boolean;
 }
 
 // ─── dev-request 2026-10-23-rfb-flere-forstehenvendelser-dommer-bevis-og-
@@ -1598,6 +2030,11 @@ export async function computeSecondLineVerification(input: {
     evidence?: readonly SecondLineEvidenceItem[];
     fenceEvidence?: boolean;
   }) => Promise<SecondLineProfileJudgeVerdict>;
+  // dev-request 2026-11-25-dommerfeil-skal-ikke-nedgradere-verifiserte-
+  // profiler (punkt 4): the caller's run has given up on the judge. When the
+  // deterministic checks hold, neither evidence nor the judge is fetched and
+  // the result carries judge_unavailable: true (passes stays false).
+  judgeUnavailable?: boolean;
 }): Promise<SecondLineGateResult> {
   const nace_brreg_ok = input.gate_reasons.no_wrong_fit && input.gate_reasons.brreg_active;
 
@@ -1618,7 +2055,9 @@ export async function computeSecondLineVerification(input: {
 
   let judge_approved = false;
   let judge_reason: string | undefined;
-  if (deterministicOk) {
+  let judge_infra_failure = false;
+  const judge_unavailable = deterministicOk && !!input.judgeUnavailable;
+  if (deterministicOk && !judge_unavailable) {
     const judgeFn = input.judgeFn ?? judgeSecondLineProfile;
     let evidence: readonly SecondLineEvidenceItem[] = input.evidence ?? [];
     if (evidence.length === 0 && input.evidenceFn) {
@@ -1639,6 +2078,7 @@ export async function computeSecondLineVerification(input: {
     });
     judge_approved = verdict.approved;
     judge_reason = verdict.reason;
+    judge_infra_failure = !verdict.approved && verdict.infraFailure === true;
   }
 
   return {
@@ -1646,6 +2086,8 @@ export async function computeSecondLineVerification(input: {
     reasons: { nace_brreg_ok, email_present, email_not_junk, email_not_paraply, has_accepted_source, judge_approved },
     sources,
     judge_reason,
+    ...(judge_infra_failure ? { judge_infra_failure: true } : {}),
+    ...(judge_unavailable ? { judge_unavailable: true } : {}),
   };
 }
 
@@ -2115,8 +2557,13 @@ export interface FieldSpotCheckVerdict extends AboutSubstantiationVerdict {
 }
 
 /** Kind of page a match came from: the root page, an about/contact subpage
- *  (tier 1) or a terms/privacy subpage (tier 2). */
-export type FieldSpotCheckPageKind = "root" | "about_contact" | "terms_privacy";
+ *  (tier 1), a terms/privacy subpage (tier 2), the page recorded as the
+ *  field's source in field_provenance ("source", fetched only when it is on
+ *  the producer's own site — passed in as `input.extraPages`), or any other
+ *  same-site page ("other": admin-field-spot-check.ts's claims/phone search
+ *  over further linked pages, A2A dev-request
+ *  2026-11-30-stikkproeve-leser-kildesiden-og-pause-paa-ferske-skrivinger). */
+export type FieldSpotCheckPageKind = "root" | "about_contact" | "terms_privacy" | "source" | "other";
 
 export interface FieldSpotCheckResult {
   /** "match": substantiated on the root or a followed subpage.
@@ -2177,6 +2624,13 @@ export async function computeFieldSpotCheck(
     root_url: string;
     maxSubpages?: number;
     budgetMs?: number;
+    /** Pages to check right after the root, before the discovered
+     *  subpages (the field's recorded source page). The CALLER guarantees
+     *  they are on the producer's own site; a URL equal to the root or to a
+     *  discovered subpage is not fetched twice, and a page whose redirect
+     *  ends on another host is ignored. fetchPage's SSRF guard applies.
+     *  Absent/empty = the walk is exactly as before. */
+    extraPages?: ReadonlyArray<{ url: string; kind: FieldSpotCheckPageKind }>;
   },
   deps: {
     fetchImpl?: typeof fetch;
@@ -2249,12 +2703,46 @@ export async function computeFieldSpotCheck(
   const subpages = fieldSpotCheckSubpageCandidatesWithTier(rootResult.html, rootCheckedUrl, maxSubpages, {
     extended: true,
   });
+  // The walk: caller-supplied extra pages (the field's source page) first,
+  // then the discovered subpages; nothing fetched twice.
+  const pageKey = (u: string): string => {
+    try {
+      const x = new URL(withDefaultScheme(u));
+      x.hash = "";
+      return `${x.host.replace(/^www\./i, "").toLowerCase()}${x.pathname.replace(/\/+$/, "") || "/"}${x.search}`;
+    } catch {
+      return u;
+    }
+  };
+  const walked = new Set<string>([pageKey(input.root_url), pageKey(rootCheckedUrl)]);
+  const walk: { url: string; kind: FieldSpotCheckPageKind; extra: boolean }[] = [];
+  for (const p of input.extraPages ?? []) {
+    const k = pageKey(p.url);
+    if (walked.has(k)) continue;
+    walked.add(k);
+    walk.push({ url: p.url, kind: p.kind, extra: true });
+  }
+  for (const c of subpages) {
+    const k = pageKey(c.url);
+    if (walked.has(k)) continue;
+    walked.add(k);
+    walk.push({ url: c.url, kind: c.tier === 2 ? "terms_privacy" : "about_contact", extra: false });
+  }
+  const sameHost = (a: string, b: string): boolean => {
+    try {
+      const ha = new URL(withDefaultScheme(a)).host.replace(/^www\./i, "").toLowerCase();
+      const hb = new URL(withDefaultScheme(b)).host.replace(/^www\./i, "").toLowerCase();
+      return ha === hb;
+    } catch {
+      return false;
+    }
+  };
   let notChecked = 0;
-  for (let i = 0; i < subpages.length; i++) {
-    const { url: subpageUrl, tier } = subpages[i]!;
+  for (let i = 0; i < walk.length; i++) {
+    const { url: subpageUrl, kind, extra } = walk[i]!;
     const remainingMs = budgetMs - (now() - startedAt);
     if (remainingMs <= 0) {
-      notChecked = subpages.length - i;
+      notChecked = walk.length - i;
       break;
     }
     const subResult = await fetchPage(subpageUrl, {
@@ -2264,16 +2752,18 @@ export async function computeFieldSpotCheck(
     });
     urlsTried.push(subpageUrl);
     if (!subResult.ok) continue; // one dead subpage link never aborts the others
+    // An extra (source) page that redirected off the producer's site is not
+    // the producer's page: ignored.
+    if (extra && subResult.finalUrl && !sameHost(subResult.finalUrl, subpageUrl)) continue;
     deps.onPage?.({
       url: subResult.finalUrl || subpageUrl,
-      kind: tier === 2 ? "terms_privacy" : "about_contact",
+      kind,
       html: subResult.html,
     });
     visibleChars += visibleTextOf(subResult.html).length;
     const subSourceText = `${subResult.html}\n${visibleTextOf(subResult.html)}`;
     const subVerdict: FieldSpotCheckVerdict = substantiate(input.field_value, subSourceText);
     const pageUrl = subResult.finalUrl || subpageUrl;
-    const kind: FieldSpotCheckPageKind = tier === 2 ? "terms_privacy" : "about_contact";
     if (subVerdict.substantiated && !subVerdict.weak) {
       // The stored value itself is on this page. If another page contradicted
       // it, the site disagrees with itself — still a match, but say so.
@@ -2364,12 +2854,37 @@ export async function computeFieldSpotCheck(
     // The root page's own verdict reason is appended so a human reading the
     // weekly report can see WHY (e.g. "street + house number not found" vs
     // "different postal code"), not just that it failed.
-    reason: `not substantiated on the root page or any of ${subpages.length} followed subpage(s) — root page: ${rootVerdict.reason}`,
+    reason: `not substantiated on the root page or any of ${walk.length} followed subpage(s) — root page: ${rootVerdict.reason}`,
   };
 }
 
 // Main loop. Caller (Fly Machine job, test, or manual) provides a
 // brregLookup function (or null to skip Brreg).
+// ─── dev-request 2026-11-25-dommerfeil-skal-ikke-nedgradere-verifiserte-
+//     profiler (punkt 4): per-run judge outage tracking ───────────────────
+// After this many second-line judge infra failures IN A ROW within one run,
+// the run stops calling the judge; every later row that would need it is
+// marked judge_unavailable instead (same status handling as an infra
+// failure, no API call).
+export const SECOND_LINE_JUDGE_MAX_CONSECUTIVE_INFRA_FAILURES = 3;
+
+export interface SecondLineJudgeRunState {
+  /** Infra failures in a row (reset by any model verdict). */
+  consecutive_infra_failures: number;
+  /** All infra failures this run. */
+  infra_failures: number;
+  /** Rows that needed the judge after the run gave up on it. */
+  judge_unavailable: number;
+  /** The first infra failure's reason text this run. */
+  first_error: string | null;
+  /** True once consecutive_infra_failures reached the max. */
+  gave_up: boolean;
+}
+
+export function newSecondLineJudgeRunState(): SecondLineJudgeRunState {
+  return { consecutive_infra_failures: 0, infra_failures: 0, judge_unavailable: 0, first_error: null, gave_up: false };
+}
+
 export async function runVerifierBatch(opts: {
   batchSize?: number;
   brregLookup?: BrregFn | null;
@@ -2423,11 +2938,34 @@ export async function runVerifierBatch(opts: {
   // buildSecondLineEvidence when RFB_SECOND_LINE_EVIDENCE_ENABLED is on.
   // Production leaves it undefined → global fetch. Never called flag-off.
   secondLineEvidenceFetch?: typeof fetch;
+  // dev-request S5c (2026-11-08): optional absolute deadline (ms, on the
+  // `nowMs` clock). Set ONLY by the synchronous POST /admin/run-verifier
+  // route; once reached, no NEW agent is started (the one in flight
+  // finishes and persists normally) and the rest is reported as
+  // `not_processed`. Unset (cron tick, /sweep, scripts) = no deadline.
+  deadlineAt?: number;
+  // Clock for the deadline check (test seam). Defaults to Date.now.
+  nowMs?: () => number;
+  // dev-request 2026-11-25-dommerfeil-skal-ikke-nedgradere-verifiserte-
+  // profiler (punkt 4): the judge outage tracker for this run. A caller that
+  // runs the verifier one agent at a time as part of a bigger run (the
+  // nightly re-verify step) passes ONE state for all its calls, so "three in
+  // a row" counts across them. Omitted = a fresh state for this batch.
+  secondLineJudgeRunState?: SecondLineJudgeRunState;
 }): Promise<{
   run_id: string;
   started_at: string;
   finished_at: string;
   results: VerifierResult[];
+  // dev-request 2026-11-25-dommerfeil-skal-ikke-nedgradere-verifiserte-
+  // profiler: the judge outage tracker as it stood when the batch ended.
+  // Optional only so injected test doubles (verifier-sweep's runBatch) need
+  // not return it; the real function always does.
+  second_line_judge?: SecondLineJudgeRunState;
+  // S5c: true when deadlineAt stopped the loop before every candidate ran.
+  truncated?: boolean;
+  // S5c: candidates never started because of deadlineAt.
+  not_processed?: number;
 }> {
   const db = opts.db ?? getDb();
   const limit = opts.batchSize ?? 30;
@@ -2468,8 +3006,17 @@ export async function runVerifierBatch(opts: {
   }
 
   const results: VerifierResult[] = [];
+  const judgeRun = opts.secondLineJudgeRunState ?? newSecondLineJudgeRunState();
+  const nowMs = opts.nowMs ?? Date.now;
+  let startedCount = 0;
+  let truncated = false;
 
   for (const agent of candidates) {
+    if (opts.deadlineAt !== undefined && nowMs() >= opts.deadlineAt) {
+      truncated = true;
+      break;
+    }
+    startedCount++;
     const probe = opts.headProbe ?? headProbe;
     const httpStatus = agent.website ? await probe(agent.website) : null;
     const brreg = opts.brregLookup
@@ -2507,6 +3054,36 @@ export async function runVerifierBatch(opts: {
 
     // PR-19: aggregate the per-field verdicts into a single agent-level verdict.
     const agentVerdict = aggregateVerdict(crossSourceResults);
+
+    // ── Wide address rule (dev-request 2026-11-29-rfb-adresseregel-vid-
+    //    adressen-stopper-ikke-profilen, spec 1–3, 6) ─────────────────────────
+    // Flag RFB_ADDRESS_WIDE_RULE_ENABLED (exactly "1"), default off. Off: not
+    // evaluated, no extra DB read, the status below is derived from
+    // agentVerdict exactly as before. On, for an rfb row whose first line
+    // passed and whose ONLY gating hold is the address (review_required:
+    // address_conflict / address_uncorroborated): the status is derived as if
+    // the address were pool_eligible, so every later guard (inference-only,
+    // website ownership, domain coherence, corroborated e-mail, paraply)
+    // still applies unchanged. The stored address verdict is NOT changed; the
+    // profile's address is never changed. decision "judge" (addresses in
+    // different kommuner by kommunenummer, or a kommune that cannot be
+    // resolved) is settled by the second-line judge below.
+    let wideAddress: WideAddressRuleDecision | null = null;
+    if (
+      gate.passes &&
+      agentVerdict === "review_required" &&
+      crossSourceResults.address?.verdict === "review_required" &&
+      isWideAddressRuleEnabled() &&
+      aggregateVerdict({ ...crossSourceResults, address: { ...crossSourceResults.address, verdict: "pool_eligible" } }) ===
+        "pool_eligible"
+    ) {
+      const verticalRow = db
+        .prepare(`SELECT COALESCE(vertical_id, 'rfb') AS vertical_id FROM agents WHERE id = ?`)
+        .get(agent.id) as { vertical_id: string } | undefined;
+      if (verticalRow?.vertical_id === "rfb") {
+        wideAddress = evaluateWideAddressRule(crossSourceResults.address, fieldProv);
+      }
+    }
 
     if (gate.passes && agentVerdict !== "pool_eligible") {
       console.log(
@@ -2584,7 +3161,7 @@ export async function runVerifierBatch(opts: {
       agent.email,
       { fieldProvenance: fieldProv, knowledgePhone: agent.phone, knowledgeAddress: agent.address },
     );
-    let newVerification = deriveVerificationStatus(gate.passes, gate.flags, agentVerdict);
+    let newVerification = deriveVerificationStatus(gate.passes, gate.flags, wideAddress ? "pool_eligible" : agentVerdict);
     if (newVerification === "terminal_unconfirmable") {
       // dev-request 2026-08-23-terminal-unconfirmable: stamp WHY into the
       // persisted cross_source_reason JSON (mirrors how other flag-based
@@ -2880,6 +3457,102 @@ export async function runVerifierBatch(opts: {
     // ═══════════════════════════════════════════════════════════════════
     let verifiedSecondLine = false;
     let secondLineSources: string[] = [];
+    // dev-request 2026-11-25-dommerfeil-skal-ikke-nedgradere-verifiserte-
+    // profiler: set when the second line failed ONLY because the judge had no
+    // verdict (infra failure) or was given up on for this run.
+    let judgeInfraFailure = false;
+    let judgeUnavailable = false;
+
+    // ── Wide address rule: marking + guard against the wrong business
+    //    (dev-request 2026-11-29-rfb-adresseregel-vid-adressen-stopper-ikke-
+    //    profilen, spec 2 + 4) ─────────────────────────────────────────────
+    // Only when the rule applied above (flag on). The address is marked
+    // uncertain, with its reason, on the persisted verdict
+    // (verification_review_reason.address_uncertain) — additive JSON, no
+    // column, the profile's address untouched. decision "judge": when the row
+    // would now be 'verified' (every other guard is clear), the EXISTING
+    // second-line judge (computeSecondLineVerification — same deterministic
+    // checks, same judge, same outage tracking) decides with the addresses as
+    // evidence; no → review_required. A judge outage never approves: the row
+    // stays review_required, except a row that is verified now and whose
+    // stored marker already carries the judge's yes (same rule as
+    // dev-request 2026-11-25-dommerfeil-skal-ikke-nedgradere-verifiserte-
+    // profiler for the second line).
+    if (wideAddress) {
+      const marker: Record<string, unknown> = {
+        rule: "wide",
+        reason: wideAddress.reason,
+        kommune_check: wideAddress.kommune_check,
+        decision: wideAddress.decision,
+        values: wideAddress.values.map((v) => ({
+          source: v.source,
+          postcode: v.postcode,
+          kommunenummer: v.kommunenummer,
+          kommune: v.kommune,
+        })),
+      };
+      if (wideAddress.decision === "judge" && newVerification === "verified") {
+        const wideJudge = await computeSecondLineVerification({
+          producer_name: agent.name ?? null,
+          city: agent.location_city ?? null,
+          about: agent.about,
+          products,
+          email: agent.email,
+          field_provenance: fieldProv,
+          brreg,
+          gate_reasons: {
+            website_ok: gate.reasons.website_ok,
+            no_wrong_fit: gate.reasons.no_wrong_fit,
+            brreg_active: gate.reasons.brreg_active,
+          },
+          affiliated_umbrella_domains: getAffiliatedUmbrellaDomains(db, agent.id),
+          evidence: wideRuleJudgeEvidence(wideAddress.values),
+          judgeFn: opts.secondLineJudgeFn,
+          judgeUnavailable: judgeRun.gave_up,
+        });
+        judgeInfraFailure = wideJudge.judge_infra_failure === true;
+        judgeUnavailable = wideJudge.judge_unavailable === true;
+        if (judgeInfraFailure) {
+          judgeRun.infra_failures += 1;
+          judgeRun.consecutive_infra_failures += 1;
+          if (judgeRun.first_error === null) judgeRun.first_error = wideJudge.judge_reason ?? "(ingen feiltekst)";
+          if (!judgeRun.gave_up && judgeRun.consecutive_infra_failures >= SECOND_LINE_JUDGE_MAX_CONSECUTIVE_INFRA_FAILURES) {
+            judgeRun.gave_up = true;
+          }
+        } else if (judgeUnavailable) {
+          judgeRun.judge_unavailable += 1;
+        } else {
+          const wr = wideJudge.reasons;
+          if (wr.nace_brreg_ok && wr.email_present && wr.email_not_junk && wr.email_not_paraply && wr.has_accepted_source) {
+            judgeRun.consecutive_infra_failures = 0;
+          }
+        }
+        marker.judge = {
+          approved: wideJudge.passes,
+          reason: wideJudge.judge_reason ?? null,
+          reasons: wideJudge.reasons,
+          ...(judgeInfraFailure ? { infra_failure: true } : {}),
+          ...(judgeUnavailable ? { judge_unavailable: true } : {}),
+        };
+        if (!wideJudge.passes) {
+          const keepVerified =
+            (judgeInfraFailure || judgeUnavailable) &&
+            agent.verification_status === "verified" &&
+            readStoredWideRuleJudgeApproved(db, agent.id);
+          if (keepVerified) {
+            marker.judge = { ...(marker.judge as Record<string, unknown>), kept_verified_on_outage: true };
+          } else {
+            newVerification = "review_required";
+          }
+        }
+        console.log(
+          `[verifier] ${agent.id} (${agent.name ?? "?"}) wide address rule: kommune_check=${wideAddress.kommune_check} — ` +
+          `judge ${wideJudge.passes ? "approved" : judgeInfraFailure || judgeUnavailable ? "had no verdict" : "rejected"} → ${newVerification}`,
+        );
+      }
+      (crossSourceResults as Record<string, unknown>).address_uncertain = marker;
+    }
+
     if (secondLineEnabled) {
       const affiliatedUmbrellaDomains = getAffiliatedUmbrellaDomains(db, agent.id);
 
@@ -2887,7 +3560,37 @@ export async function runVerifierBatch(opts: {
       // (gate.passes === false — the exact trigger condition the spec
       // names; an agent that cleared computeKvalitetsGate but got
       // downgraded by a LATER guard above never reaches this branch).
-      if (!gate.passes) {
+      //
+      // dev-request 2026-11-17-andrelinje-verifiserte-nedgraderes-etter-
+      // berikelse (S1): ALSO attempted when the gate passed but the ONLY
+      // thing keeping the agent out of 'verified' is the cross-source
+      // (address — the sole GATING_FIELDS entry) verdict. Every other guard
+      // that can hold an agent back must be clear, otherwise the demotion
+      // stands and the judge is not called. Same call + outcome handling as
+      // the !gate.passes path below (the terminal branch there only fires on
+      // 'pending_verify', which a gate-passing agent never has). Only for a
+      // row the second line has ALREADY approved (stored
+      // verified_second_line = 1) — no new group is let in this way.
+      const priorStatus = agent.verification_status as string | null | undefined;
+      const demotedOnlyByCrossSource =
+        // Wide address rule: the row was already settled above (its own judge
+        // call); never a second judge call or a second-line override here.
+        !wideAddress &&
+        gate.passes &&
+        agentVerdict !== "pool_eligible" &&
+        (newVerification === "review_required" || newVerification === "data_insufficient") &&
+        inferenceOnlyFields.length === 0 &&
+        !websiteOwnershipUnverified &&
+        coherence.coherent &&
+        corroboratedEmail &&
+        gate.reasons.brreg_active &&
+        gate.reasons.no_wrong_fit &&
+        !gate.flags.some((f) => f.startsWith("nace_blacklist") || f === "brreg_konkurs" || f === "brreg_inactive") &&
+        priorStatus !== "opt_out" &&
+        priorStatus !== "terminal_unconfirmable" &&
+        !isParaplyRoutedEmail(agent.email, affiliatedUmbrellaDomains) &&
+        readStoredVerifiedSecondLine(db, agent.id);
+      if (!gate.passes || demotedOnlyByCrossSource) {
         const secondLine = await computeSecondLineVerification({
           producer_name: agent.name ?? null,
           city: agent.location_city ?? null,
@@ -2903,6 +3606,7 @@ export async function runVerifierBatch(opts: {
           },
           affiliated_umbrella_domains: affiliatedUmbrellaDomains,
           judgeFn: opts.secondLineJudgeFn,
+          judgeUnavailable: judgeRun.gave_up,
           ...(secondLineEvidenceEnabled
             ? {
                 evidenceFn: (sources: readonly string[]) =>
@@ -2913,12 +3617,35 @@ export async function runVerifierBatch(opts: {
               }
             : {}),
         });
+        judgeInfraFailure = secondLine.judge_infra_failure === true;
+        judgeUnavailable = secondLine.judge_unavailable === true;
+        const slr = secondLine.reasons;
+        const judgeCalled =
+          !judgeUnavailable && slr.nace_brreg_ok && slr.email_present && slr.email_not_junk && slr.email_not_paraply && slr.has_accepted_source;
+        if (judgeInfraFailure) {
+          judgeRun.infra_failures += 1;
+          judgeRun.consecutive_infra_failures += 1;
+          if (judgeRun.first_error === null) judgeRun.first_error = secondLine.judge_reason ?? "(ingen feiltekst)";
+          if (!judgeRun.gave_up && judgeRun.consecutive_infra_failures >= SECOND_LINE_JUDGE_MAX_CONSECUTIVE_INFRA_FAILURES) {
+            judgeRun.gave_up = true;
+            console.error(
+              `[verifier] second-line judge: ${judgeRun.consecutive_infra_failures} infra failures in a row — ` +
+              `no more judge calls this run (first error: ${judgeRun.first_error})`,
+            );
+          }
+        } else if (judgeUnavailable) {
+          judgeRun.judge_unavailable += 1;
+        } else if (judgeCalled) {
+          judgeRun.consecutive_infra_failures = 0;
+        }
         (crossSourceResults as Record<string, unknown>).second_line = {
           attempted: true,
           passes: secondLine.passes,
           reasons: secondLine.reasons,
           sources: secondLine.sources,
           judge_reason: secondLine.judge_reason,
+          ...(judgeInfraFailure ? { infra_failure: true } : {}),
+          ...(judgeUnavailable ? { judge_unavailable: true } : {}),
         };
         if (secondLine.passes) {
           verifiedSecondLine = true;
@@ -2927,6 +3654,23 @@ export async function runVerifierBatch(opts: {
           console.log(
             `[verifier] ${agent.id} (${agent.name ?? "?"}) second-line verified (sources: ${secondLine.sources.join(", ") || "none"})`,
           );
+        } else if (judgeInfraFailure || judgeUnavailable) {
+          // dev-request 2026-11-25-dommerfeil-skal-ikke-nedgradere-
+          // verifiserte-profiler (punkt 2+3): every deterministic second-line
+          // check held; only the judge's verdict is missing. A row the second
+          // line ALREADY approved (verified now, stored verified_second_line =
+          // 1) keeps 'verified' — no status transition, and the stored
+          // sources stay as they are (verifiedSecondLine stays false, so
+          // applyVerifierOutcome does not rewrite them). Every other row keeps
+          // the first-line result exactly as today: never approved on an
+          // outage. The no-progress counter is skipped below for both.
+          if (priorStatus === "verified" && readStoredVerifiedSecondLine(db, agent.id)) {
+            newVerification = "verified";
+            console.log(
+              `[verifier] ${agent.id} (${agent.name ?? "?"}) second-line judge ${judgeUnavailable ? "unavailable" : "infra failure"} — ` +
+              `stays verified (stored verified_second_line=1)`,
+            );
+          }
         } else if (
           process.env.RFB_TERMINAL_UNCONFIRMABLE_ENABLED === "true" &&
           !secondLine.reasons.has_accepted_source &&
@@ -3017,6 +3761,7 @@ export async function runVerifierBatch(opts: {
       url_last_status: probeResult ? probeResult.status : null,
       verified_second_line: verifiedSecondLine,
       second_line_sources: secondLineSources,
+      ...(judgeInfraFailure || judgeUnavailable ? { skip_no_progress_tracking: true } : {}),
     });
 
     results.push({
@@ -3039,8 +3784,11 @@ export async function runVerifierBatch(opts: {
       email_ownership_unproven: emailOwnershipUnproven,
       email_ownership_report_only: emailOwnershipReportOnly,
       verified_second_line: verifiedSecondLine,
+      ...(judgeInfraFailure ? { second_line_judge_infra_failure: true } : {}),
+      ...(judgeUnavailable ? { second_line_judge_unavailable: true } : {}),
       agent_name: agent.name ?? null,
       prior_verification_status: agent.verification_status,
+      ...(agent.pick_slot ? { pick_slot: agent.pick_slot as VerifierPickSlot } : {}),
     });
   }
 
@@ -3049,11 +3797,93 @@ export async function runVerifierBatch(opts: {
     started_at: startedAt,
     finished_at: new Date().toISOString(),
     results,
+    second_line_judge: { ...judgeRun },
+    truncated,
+    not_processed: candidates.length - startedCount,
   };
 }
 
 // Build a run-envelope payload from verifier results, ready to POST
 // to /admin/runs.
+// dev-request 2026-10-10-rfb-verifier-kapasitet-til-fulle-profiler (point
+// 5): how pickBatchBiased spent this run's slots. `custom` claims:
+// report-only counts, not DB-state claims for the snapshot probe. Rows merged
+// in by includeStaleReviewRequired carry no pick_slot and are not counted here.
+// dev-request 2026-11-11-verifier-ny-verifisering-og-delta-ledd (slice A):
+// always emitted — with 0 counts when no result carries pick_slot (another
+// picker, or an empty batch) — so every lokal-agent-verifier envelope carries
+// the four verifier_slots_* kinds.
+export function pickSlotClaims(results: VerifierResult[]): Array<{ type: "custom"; value: number; meta: { kind: string; metric: true } }> {
+  const count = (slot: VerifierPickSlot) => results.filter((x) => x.pick_slot === slot).length;
+  return [
+    { type: "custom", value: count("verified_recheck"), meta: { kind: "verifier_slots_verified_recheck", metric: true } },
+    { type: "custom", value: count("verified_fill"), meta: { kind: "verifier_slots_verified_fill", metric: true } },
+    { type: "custom", value: count("growth_full_profile"), meta: { kind: "verifier_slots_growth_full_profile", metric: true } },
+    { type: "custom", value: count("growth_other"), meta: { kind: "verifier_slots_growth_other", metric: true } },
+  ];
+}
+
+// dev-request 2026-10-30-verifier-verified-demoted-agent-id-i-meta: max
+// agent ids carried in a claim's meta.agent_ids. The claim's value is always
+// the full count.
+export const CLAIM_AGENT_IDS_MAX = 20;
+
+// Sorted (deterministic regardless of batch order), de-duplicated, capped.
+function claimAgentIds(rows: VerifierResult[]): string[] {
+  return [...new Set(rows.map((x) => x.agent_id))].sort().slice(0, CLAIM_AGENT_IDS_MAX);
+}
+
+function sortedCounts(counts: Record<string, number>): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const k of Object.keys(counts).sort()) out[k] = counts[k];
+  return out;
+}
+
+// dev-request 2026-11-25-dommerfeil-skal-ikke-nedgradere-verifiserte-
+// profiler (punkt 4): the run-ledger claim for a second-line judge outage.
+// Emitted (and the run marked `partial`) only when the run saw at least one
+// infra failure or judge_unavailable row; a run without one is unchanged.
+export const SECOND_LINE_JUDGE_INFRA_FAILURE_CLAIM_KIND = "second_line_judge_infra_failure";
+
+export function secondLineJudgeOutageClaim(input: {
+  infra_failures: number;
+  judge_unavailable: number;
+  first_error: string | null;
+  agent_ids?: string[];
+}): { type: "custom"; value: number; meta: Record<string, unknown> } | null {
+  if (input.infra_failures <= 0 && input.judge_unavailable <= 0) return null;
+  return {
+    type: "custom",
+    value: input.infra_failures,
+    meta: {
+      kind: SECOND_LINE_JUDGE_INFRA_FAILURE_CLAIM_KIND,
+      metric: true,
+      infra_failures: input.infra_failures,
+      judge_unavailable: input.judge_unavailable,
+      first_error: input.first_error ? input.first_error.slice(0, 500) : null,
+      ...(input.agent_ids ? { agent_ids: input.agent_ids } : {}),
+    },
+  };
+}
+
+/** Judge outage totals for a set of results, in run order (first error = first infra-failure row's judge_reason). */
+export function summarizeSecondLineJudgeOutage(results: VerifierResult[]): {
+  infra_failures: number;
+  judge_unavailable: number;
+  first_error: string | null;
+  agent_ids: string[];
+} {
+  const infra = results.filter((x) => x.second_line_judge_infra_failure);
+  const unavailable = results.filter((x) => x.second_line_judge_unavailable);
+  const firstSl = infra[0]?.cross_source_reason?.second_line as { judge_reason?: unknown } | undefined;
+  return {
+    infra_failures: infra.length,
+    judge_unavailable: unavailable.length,
+    first_error: infra.length > 0 ? (typeof firstSl?.judge_reason === "string" ? firstSl.judge_reason : "(ingen feiltekst)") : null,
+    agent_ids: claimAgentIds([...infra, ...unavailable]),
+  };
+}
+
 export function buildRunEnvelope(input: {
   run_id: string;
   started_at: string;
@@ -3067,13 +3897,20 @@ export function buildRunEnvelope(input: {
   // like with like. The batch tally is kept in meta.batch_count. Omitted =
   // legacy batch-scoped values (tests, the standalone runner script).
   snapshotCounts?: Partial<Record<string, number>>;
+  // dev-request 2026-10-26-lokal-agent-verifier-snapshot-drift-toleranse
+  // (slice 4): ISO time taken immediately BEFORE snapshotCounts were read.
+  // The three queue claims carry it as meta.read_at so platform-verifier can
+  // ask claim-counts for drift_bound (queue moves since this read) via
+  // drift_since=<read_at>. Omitted = no read_at (probe keeps fixed +-2).
+  snapshotReadAt?: string;
 }): Record<string, unknown> {
   const r = input.results;
-  const snap = (kind: string, batchValue: number) => {
+  const snap = (kind: string, batchValue: number, withReadAt = false) => {
     const v = input.snapshotCounts?.[kind];
-    return typeof v === "number"
-      ? { value: v, meta: { kind, scope: "snapshot", batch_count: batchValue } }
-      : { value: batchValue, meta: { kind } };
+    if (typeof v !== "number") return { value: batchValue, meta: { kind, metric: true } };
+    const meta: Record<string, unknown> = { kind, scope: "snapshot", batch_count: batchValue, metric: true };
+    if (withReadAt && input.snapshotReadAt) meta.read_at = input.snapshotReadAt;
+    return { value: v, meta };
   };
   const verified = r.filter((x) => x.new_verification_status === "verified").length;
   const review = r.filter((x) => x.new_verification_status === "review_required").length;
@@ -3081,7 +3918,7 @@ export function buildRunEnvelope(input: {
   const dataInsufficient = r.filter((x) => x.new_verification_status === "data_insufficient").length;
   const httpUnreachable = r.filter((x) => x.flags.includes("website_unreachable")).length;
   const brregFlagged = r.filter((x) => x.flags.includes("brreg_inactive") || x.flags.includes("brreg_konkurs")).length;
-  const newlyEligible = r.filter((x) => x.outreach_eligible_at !== null).length;
+  const newlyEligible = countOutreachPoolAdded(r);
   // orch-PR-20260512-33 (Eidsmo fix): track domain-coherence overrides so
   // operators can see at a glance how many agents this hourly run pulled
   // out of pool eligibility for mismatched website/email hosts.
@@ -3111,9 +3948,25 @@ export function buildRunEnvelope(input: {
   // diagnostic batch. This is the one aggregate number that answers that —
   // any row that WAS verified going in and is NOT verified coming out — kept
   // in every envelope instead of only visible in one forced call's response.
-  const verifiedDemoted = r.filter(
+  const verifiedDemotedResults = r.filter(
     (x) => x.prior_verification_status === "verified" && x.new_verification_status !== "verified"
-  ).length;
+  );
+  const verifiedDemoted = verifiedDemotedResults.length;
+  // dev-request 2026-10-30-verifier-verified-demoted-agent-id-i-meta (slice 1):
+  // which rows were demoted and why, so a drop in data_verified can be read
+  // from /admin/runs without a DB read. The reason is the status the row was
+  // demoted to (new_verification_status) — the one single-valued, already-
+  // computed cause on VerifierResult. `reasons` counts every demoted row;
+  // `agent_ids` is capped (value stays the full count, so value >
+  // agent_ids.length means the list was truncated).
+  const verifiedDemotedReasons: Record<string, number> = {};
+  for (const x of verifiedDemotedResults) {
+    verifiedDemotedReasons[x.new_verification_status] = (verifiedDemotedReasons[x.new_verification_status] ?? 0) + 1;
+  }
+  // dev-request 2026-10-30-verifier-verified-demoted-agent-id-i-meta (slice 2):
+  // the agents behind agents_verified, so the claim can be reconciled against
+  // the verified stock per run. Same cap as verified_demoted.
+  const verifiedAgentIds = claimAgentIds(r.filter((x) => x.new_verification_status === "verified"));
   // dev-request 2026-10-01-rfb-verifier-innsyn-second-line-c5: split growth
   // from maintenance. newly + reverified === agents_verified.
   const newlyVerified = r.filter(
@@ -3140,6 +3993,11 @@ export function buildRunEnvelope(input: {
   const reviewRequiredPromoted = r.filter(
     (x) => x.prior_verification_status === "review_required" && x.new_verification_status === "verified"
   ).length;
+  // dev-request 2026-11-25-dommerfeil-skal-ikke-nedgradere-verifiserte-
+  // profiler (punkt 4): a judge outage makes the run `partial` and adds one
+  // claim with the count and the first error text. Absent otherwise.
+  const judgeOutage = summarizeSecondLineJudgeOutage(r);
+  const judgeOutageClaim = secondLineJudgeOutageClaim(judgeOutage);
 
   return {
     run_id: input.run_id,
@@ -3148,62 +4006,98 @@ export function buildRunEnvelope(input: {
     trigger_source: "cron",
     started_at: input.started_at,
     finished_at: input.finished_at,
-    status: "completed",
+    status: judgeOutageClaim ? "partial" : "completed",
+    // meta.metric: true on every claim platform-verifier §4 has no probe for
+    // (dev-request 2026-11-29-verifier-krav-uten-probe-merkes-metrikk, slice 2).
+    // Probed and so unmarked: agents_verified (§4.10) and hourly_report (§4.4).
+    // N4 (same dev-request, spec point 1): counters nobody reads (no probe,
+    // charter, monitored-routines entry, controller script or lokal reader)
+    // are in `notes` as kind=value instead: agents_email_ownership_unproven_enforced
+    // and agents_paraply_epost_mangler.
     claims: [
-      { type: "db_state_change", value: verified, meta: { kind: "agents_verified" } },
-      { type: "db_state_change", value: newlyVerified, meta: { kind: "agents_newly_verified" } },
-      { type: "db_state_change", value: reverified, meta: { kind: "agents_reverified" } },
-      { type: "db_state_change", ...snap("agents_review_required", review) },
-      { type: "db_state_change", ...snap("agents_pending_verify", pending) },
-      { type: "db_state_change", ...snap("agents_data_insufficient", dataInsufficient) },
-      { type: "db_state_change", ...snap("http_unreachable", httpUnreachable) },
+      { type: "db_state_change", value: verified, meta: { kind: "agents_verified", agent_ids: verifiedAgentIds } },
+      { type: "db_state_change", value: newlyVerified, meta: { kind: "agents_newly_verified", metric: true } },
+      { type: "db_state_change", value: reverified, meta: { kind: "agents_reverified", metric: true } },
+      { type: "db_state_change", ...snap("agents_review_required", review, true) },
+      { type: "db_state_change", ...snap("agents_pending_verify", pending, true) },
+      { type: "db_state_change", ...snap("agents_data_insufficient", dataInsufficient, true) },
+      // WHY (dev-request 2026-10-26-lokal-agent-verifier-snapshot-drift-
+      // toleranse, slice 3): the controller reads `http_unreachable` as
+      // http_unreachable_per_run (threshold 25), but the snapshot value is a
+      // DB-wide cumulative gauge that only grows. Claim this run's own tally
+      // instead, as type `custom` with no meta.probe so platform-verifier
+      // skips it (never compares it to the DB snapshot). The gauge moves to
+      // http_unreachable_known_total below.
+      { type: "custom", value: httpUnreachable, meta: { kind: "http_unreachable", scope: "per_run", metric: true } },
+      ...(typeof input.snapshotCounts?.http_unreachable === "number"
+        ? [
+            {
+              type: "db_state_change",
+              value: input.snapshotCounts.http_unreachable,
+              meta: { kind: "http_unreachable_known_total", scope: "snapshot", batch_count: httpUnreachable, metric: true },
+            },
+          ]
+        : []),
       { type: "db_state_change", ...snap("brreg_inactive_flagged", brregFlagged) },
       { type: "db_state_change", ...snap("agents_domain_incoherent", domainIncoherent) },
-      {
-        type: "db_state_change",
-        value: emailOwnershipUnprovenEnforced,
-        meta: { kind: "agents_email_ownership_unproven_enforced" },
-      },
       {
         type: "db_state_change",
         value: emailOwnershipReportOnlyResults.length,
         meta: {
           kind: "agents_email_ownership_unproven_existing_verified_report_only",
+          metric: true,
           examples: emailOwnershipReportOnlyExamples,
         },
       },
       {
         type: "db_state_change",
         value: newlyEligible,
-        meta: { kind: "outreach_pool_added", detail: "transitioned to verified+(partial|rich)" },
+        meta: { kind: "outreach_pool_added", detail: OUTREACH_POOL_ADDED_DETAIL, metric: true },
       },
       {
         type: "db_state_change",
         value: verifiedSecondLineResults.length,
         meta: {
           kind: "agents_verified_second_line",
+          metric: true,
           examples: verifiedSecondLineResults.slice(0, 5).map((x) => ({ agent_id: x.agent_id, name: x.agent_name })),
         },
       },
-      { type: "db_state_change", value: verifiedDemoted, meta: { kind: "verified_demoted" } },
-      { type: "db_state_change", value: paraplyBlocked, meta: { kind: "agents_paraply_epost_mangler" } },
+      {
+        type: "db_state_change",
+        value: verifiedDemoted,
+        meta: {
+          kind: "verified_demoted",
+          metric: true,
+          agent_ids: claimAgentIds(verifiedDemotedResults),
+          reasons: sortedCounts(verifiedDemotedReasons),
+        },
+      },
       {
         type: "db_state_change",
         value: emailCrossTldHomepage.length,
         meta: {
           kind: "agents_email_cross_tld_homepage",
+          metric: true,
           examples: emailCrossTldHomepage.slice(0, 5).map((x) => x.agent_id),
         },
       },
-      { type: "db_state_change", value: terminalUnconfirmable, meta: { kind: "agents_terminal_unconfirmable" } },
-      { type: "db_state_change", value: reviewRequiredReevaluated, meta: { kind: "review_required_reevaluated" } },
-      { type: "db_state_change", value: reviewRequiredPromoted, meta: { kind: "review_required_promoted" } },
+      { type: "db_state_change", value: terminalUnconfirmable, meta: { kind: "agents_terminal_unconfirmable", metric: true } },
+      { type: "db_state_change", value: reviewRequiredReevaluated, meta: { kind: "review_required_reevaluated", metric: true } },
+      { type: "db_state_change", value: reviewRequiredPromoted, meta: { kind: "review_required_promoted", metric: true } },
+      ...pickSlotClaims(r),
+      ...(judgeOutageClaim ? [judgeOutageClaim] : []),
       ...(input.reportPath
         ? [{ type: "file_deployed", value: input.reportPath, meta: { kind: "hourly_report" } }]
         : []),
     ],
     next_suggested: ["platform-verifier"],
-    notes: `Verified ${r.length} agents, ${verified} passed kvalitets-gate, ${newlyEligible} added to outreach_ready_pool`,
+    notes:
+      `Verified ${r.length} agents, ${verified} passed kvalitets-gate, ${newlyEligible} added to outreach_ready_pool` +
+      (judgeOutageClaim
+        ? `; second-line judge outage: ${judgeOutage.infra_failures} infra failures, ${judgeOutage.judge_unavailable} judge_unavailable`
+        : "") +
+      `; agents_email_ownership_unproven_enforced=${emailOwnershipUnprovenEnforced} agents_paraply_epost_mangler=${paraplyBlocked}`,
   };
 }
 

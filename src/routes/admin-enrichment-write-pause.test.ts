@@ -22,6 +22,8 @@
  *   (A) the admin lever itself: auth, defaults, and the ASYMMETRY —
  *       enabling demands `reason`, CLEARING demands an explicit `cleared_by`
  *       and is REJECTED (400) without one, leaving the pause standing.
+ *       Posting a pause that is already on updates `reason` only: its
+ *       triggered_at/triggered_by keep the first start (ewp-130…142).
  *   (B) pause ACTIVE ⇒ all four surfaces answer 423 {paused:true, …} and
  *       total_changes() does not move by a single row.
  *   (C) per-vertical resolution: an RFB pause does not touch a dental agent,
@@ -511,6 +513,46 @@ export async function runAdminEnrichmentWritePauseTests(
     r = await call(pausePost, { body: { vertical: "rfb", enabled: false, cleared_by: "daniel" } });
     assertEq(r.body?.status?.enabled, false, "ewp-109: cleared again for the remaining assertions");
 
+    // ── K5 (dev-request 2026-11-29-gjennomgang-fem-kodefeil): posting a pause
+    // that is already on must not move its start. datetime('now') has one-second
+    // resolution, so the first start is back-dated to tell the stamps apart. ──
+    const sqliteUtc = (d: Date) => d.toISOString().replace("T", " ").slice(0, 19);
+    const FIRST_START = sqliteUtc(new Date(Date.now() - 47 * 86400_000));
+    r = await call(pausePost, { body: { vertical: "dental", enabled: true, reason: "første grunn", triggered_by: "platform-verifier" } });
+    assertEq([r.status, r.body?.status?.enabled, r.body?.status?.triggered_by], [200, true, "platform-verifier"], "ewp-130: first pause on a vertical with no row stamps triggered_by");
+    testDb.prepare(`UPDATE enrichment_write_pause SET triggered_at = ? WHERE vertical = 'dental'`).run(FIRST_START);
+
+    r = await call(pausePost, { body: { vertical: "dental", enabled: true, reason: "oppdatert grunn", triggered_by: "session-lane" } });
+    assertEq(r.status, 200, "ewp-131: posting the pause again while it is on succeeds");
+    assertEq(r.body?.status?.triggered_at, FIRST_START, "ewp-132: … triggered_at still says when the pause was first set");
+    assertEq(r.body?.status?.triggered_by, "platform-verifier", "ewp-133: … triggered_by still says who first set it");
+    assertEq(r.body?.status?.reason, "oppdatert grunn", "ewp-134: … and reason is updated");
+    assertEq([r.body?.status?.enabled, r.body?.status?.cleared_at, r.body?.status?.cleared_by], [true, null, null], "ewp-135: … the pause stays on, cleared_* stay NULL");
+    r = await call(pausePost, { body: { vertical: "dental", enabled: true, reason: "tredje grunn" } });
+    assertEq([r.body?.status?.triggered_at, r.body?.status?.triggered_by, r.body?.status?.reason], [FIRST_START, "platform-verifier", "tredje grunn"],
+      "ewp-136: the same without triggered_by in the body (no fallback to the actor on an active pause)");
+    r = await call(pauseGet, { query: { vertical: "rfb" } });
+    assertEq(r.body?.status?.enabled, false, "ewp-137: … and the other vertical is untouched");
+
+    r = await call(pausePost, { body: { vertical: "dental", enabled: false, cleared_by: "daniel" } });
+    assertEq([r.body?.status?.enabled, r.body?.status?.triggered_at, r.body?.status?.triggered_by], [false, FIRST_START, "platform-verifier"],
+      "ewp-138: the lift keeps the first start and setter (unchanged)");
+    r = await call(pausePost, { body: { vertical: "dental", enabled: true, reason: "ny pause", triggered_by: "daniel" } });
+    assertTrue(
+      typeof r.body?.status?.triggered_at === "string" && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(r.body.status.triggered_at) &&
+        r.body.status.triggered_at > sqliteUtc(new Date(Date.now() - 3600_000)),
+      `ewp-139: a pause set after a lift gets a NEW triggered_at (got ${r.body?.status?.triggered_at})`,
+    );
+    assertEq([r.body?.status?.triggered_by, r.body?.status?.reason, r.body?.status?.cleared_at, r.body?.status?.cleared_by], ["daniel", "ny pause", null, null],
+      "ewp-140: … with the new setter and reason, and cleared_* reset");
+
+    // An active row with no start time (only possible by a direct DB edit) gets one.
+    testDb.prepare(`UPDATE enrichment_write_pause SET triggered_at = NULL, triggered_by = NULL WHERE vertical = 'dental'`).run();
+    r = await call(pausePost, { body: { vertical: "dental", enabled: true, reason: "ny pause", triggered_by: "platform-verifier" } });
+    assertEq([typeof r.body?.status?.triggered_at, r.body?.status?.triggered_by], ["string", "platform-verifier"], "ewp-141: an active pause without a start time is stamped");
+    r = await call(pausePost, { body: { vertical: "dental", enabled: false, cleared_by: "daniel" } });
+    assertEq(r.body?.status?.enabled, false, "ewp-142: dental cleared again for the remaining assertions");
+
     // ══ (F) Blast radius ═══════════════════════════════════════════════════
     // Pure helpers of the guard, exercised directly.
     assertEq(svc.normalizeEnrichmentVertical("  DENTAL "), "dental", "ewp-110: vertical normalisation trims + lowercases");
@@ -619,6 +661,9 @@ export async function runAdminEnrichmentWritePauseTests(
         // url-write sibling, and is now wired to the same gate the same way
         // — plus its own test file, which sets up pause state directly via
         // the service to prove the wiring.
+        // dev-request 2026-11-30 (point 6): the phone-removal test sets pause
+        // state via the service to prove the phone item is gated too.
+        "routes/admin-agents-content-correction-phone.test.ts",
         "routes/admin-agents-content-correction.ts",
         // S2w: the content-correction tests set pause state via the service
         // to prove the list/product fields are gated too.
@@ -645,6 +690,11 @@ export async function runAdminEnrichmentWritePauseTests(
         // SAME shared opplevelser.ts helper, plus its own test file, which
         // sets/clears the pause via the service to prove the wiring.
         "routes/opplevelser-experience-description-write.test.ts",
+        // experience-facts-write (dev-request 2026-10-16-opplevagent-
+        // katalogfakta-alder-og-title-no, S3a): gated by the SAME shared
+        // opplevelser.ts helper; its test file sets/clears the pause via the
+        // service to prove the 423.
+        "routes/experience-facts-proposals.test.ts",
         // experiences-data-corrections (+ /revert): two more routes gated by
         // the SAME shared opplevelser.ts helper, plus their own test file,
         // which sets/clears the pause via the service to prove the wiring.
@@ -698,6 +748,11 @@ export async function runAdminEnrichmentWritePauseTests(
         // pause via the service to prove it, same convention as the others.
         "services/proposal-file-queue.ts",
         "services/gardssalg-visit-proposals-job.test.ts",
+        // experience-facts-proposals-job (S3b, dev-request 2026-10-16-
+        // opplevagent-katalogfakta-alder-og-title-no): the third lane on the
+        // same queue; its test file sets the pause via the service to prove
+        // the tick is skipped before any GitHub fetch.
+        "services/experience-facts-proposals-job.test.ts",
         // experience-content-judgement-job (skive 3k, same dev-request): the
         // job runs on the same queue; its apply step re-checks the pause per
         // row through opplevelser.ts's shared helper. Its test file sets the
@@ -714,6 +769,11 @@ export async function runAdminEnrichmentWritePauseTests(
         // experiences pause itself (423); the job imports only the status
         // constant to recognise that 423 and end the run as `paused`.
         "services/gardssalg-content-refresh-job.ts",
+        // gardssalg-self-register (dev-request 2026-11-01-opplevagent-
+        // drikkeprodusent-selvregistrering, skive 1): the public
+        // /for-tilbydere/registrer form creates an experience_providers row,
+        // so it checks the experiences pause before writing anything.
+        "services/gardssalg-self-register.ts",
         "services/rfb-marketing-daily.test.ts",
         "services/rfb-marketing-daily.ts",
         // dev-request 2026-10-10-rfb-berikelse-nattjobb (R6): the nightly RFB
@@ -726,6 +786,13 @@ export async function runAdminEnrichmentWritePauseTests(
         // (step 6 of the nightly run, which checks the pause) — its test file
         // sets the pause via the service to prove the owner step stops.
         "services/rfb-owner-refresh.test.ts",
+        // dev-request "stikkprøven leser kildesiden og pause på ferske
+        // skrivinger" (B5): the one narrow exception to a live RFB pause (the
+        // about repair queue, nightly content step only) reads the guard to
+        // tell a stored pause from a fail-closed one; its test file sets the
+        // pause via the service to prove everything else still stops.
+        "services/rfb-write-pause-repair-exception.ts",
+        "services/enrichment-write-pause-repair-exception.test.ts",
         // dev-request 2026-10-16-rfb-strukturerte-data-tredjepartsrating-og-
         // places-treffvakt (S3): the Places match guard's test file sets the
         // rfb pause via the service to prove both google-rating routes still
@@ -749,6 +816,17 @@ export async function runAdminEnrichmentWritePauseTests(
         "routes/admin-dental-schema-probe-sweep.ts",
         "routes/admin-dental-wrong-entity-retro-sanitize.ts",
         "routes/admin-dental-write-pause.test.ts",
+        // dev-request 2026-09-02-dental-permanent-triage-needs-review-drain
+        // (3c-1): the dental-triage job and its /run route check the dental
+        // pause before writing; its test file sets/clears the pause.
+        "routes/admin-dental-triage.ts",
+        "services/dental-triage.ts",
+        "services/dental-triage.test.ts",
+        // Slice 3c-2: the dental-triage judgement job (shared file queue with
+        // pauseVertical "dental") re-checks the dental pause before the file
+        // and before each row's write; its test file sets/clears the pause.
+        "services/dental-triage-judgement-job.ts",
+        "services/dental-triage-judgement-job.test.ts",
       ].sort(),
       "ewp-125: the guard is imported by exactly the gated surfaces, the shared write primitives, its own admin route, and the test files",
     );

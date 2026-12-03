@@ -207,6 +207,18 @@ export function runExperienceOrgnrJobTests(opts: { log?: boolean } = {}): Promis
         assertEq(claimValue(claims, "experience_orgnr_processed"), 6, "4-20: processed");
         assertEq(claimValue(claims, "experience_orgnr_unresolved"), 2, "4-21: unresolved = processed - resolved");
         assertEq(claimValue(claims, "needs_review_admission_reset"), 3, "4-22: reset rows claim");
+        // dev-request 2026-11-29-verifier-krav-uten-probe-merkes-metrikk slice 2b: no experience_orgnr_* kind has a platform-verifier §4 probe.
+        assertEq(
+          claims.map((c: any) => [c.meta?.kind, c.meta?.metric]),
+          [
+            ["experience_orgnr_resolved_active", true],
+            ["experience_orgnr_resolved_inactive", true],
+            ["experience_orgnr_processed", true],
+            ["experience_orgnr_unresolved", true],
+            ["needs_review_admission_reset", true],
+          ],
+          "4-22b: every claim carries meta.metric === true",
+        );
         assertTrue(String(rows[0].notes).includes("ingen LLM"), "4-23: notes say no LLM");
       }
 

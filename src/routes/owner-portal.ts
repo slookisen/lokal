@@ -1,4 +1,4 @@
-import express, { Router, Request, Response } from "express";
+import express, { Router, Request, Response, NextFunction } from "express";
 import { getDb } from "../database/init";
 import { emailService } from "../services/email-service";
 import { slugify } from "../utils/slug";
@@ -25,12 +25,29 @@ import { customerRuleSql } from "../services/customer-rule";
 import { getSupplyGraphHardStaleDays, getSupplyGraphStaleDays } from "../services/supply-graph";
 import { stockSoftExpiryActiveFor } from "../services/stock-soft-expiry";
 import { writeOrderNotificationsOptInWithAudit } from "../services/order-opt-in";
-import { isSubjectAllowedForOwnerFeatures } from "../owner-features/allowlist";
+import {
+  OWNER_SESSION_FIXED_MS,
+  isOwnerSessionSlidingEnabled,
+  isSlidingOwnerSessionRowId,
+  newOwnerSessionLifetimeMs,
+  parseOwnerSessionTime,
+  renewOwnerSessionOnUse,
+} from "../services/owner-session-sliding";
+import { ownerFeatureAccess } from "../owner-features/feature-tiers";
+import { betaCardHtml } from "../owner-features/beta-card";
+import { ownerBetaMode } from "../owner-features/beta-mode";
+import { BETA_TEXTS } from "../owner-features/beta-texts";
 import {
   OWNER_FEATURE_GROUPS, getOwnerFeature, ownerAutoUpdatesEnabled, ownerFeatureEntryForEnv, visibleOwnerFeatureOptions, type OwnerFeatureValue,
 } from "../owner-features/registry";
 import { resolveOwnerFeature, setOwnerFeatureValue } from "../owner-features/resolve";
 import { OWNER_PORTAL_THEME_CSS, ownerThemeHtml } from "../owner-ui/tokens";
+import {
+  OWNER_SHELL_MAIN_OPEN, OWNER_SHELL_PROFILE_ANCHOR, OWNER_SHELL_TEXTS, ownerDashboardActiveFor, ownerItemsPagePath, renderOwnerShellStart,
+} from "../owner-ui/shell";
+import { OWNER_OVERVIEW_NEWS_PARAM, OWNER_OVERVIEW_TEXTS, parseOwnerOverviewNewsParam, renderOwnerOverview } from "../owner-ui/overview";
+import { buildOwnerOverviewModel, countPendingOrders, ownerActionCounts, ownerItemsPageActiveFor, ownerStatsPageActiveFor } from "../owner-ui/overview-data";
+import { OWNER_STATS_PAGE_TEXTS, renderOwnerStatsPageBody } from "../owner-ui/stats-page";
 import { ownerPauseEnabled, isOwnerPaused, readOwnerPauseRow } from "../services/agent-visibility";
 import { isBlocked, normalizeEmail } from "../services/blocklist-service";
 import { rateLimit } from "express-rate-limit";
@@ -41,18 +58,26 @@ import { ownerOrdersEntryCardHtml } from "./owner-orders-view";
 import { OWNER_PORTAL_FORM_LABELS, readOwnerAuditFeed } from "./owner-audit-log";
 import { paymentPortalAlert, renderPaymentCard, shouldRenderPaymentCard } from "./owner-payment-card";
 import {
-  ownerOrderabilityPortalEnabledFor, listOwnerProductOrderability, confirmOwnerProductInStock,
-  confirmAllOwnerProductsInStock, addOwnerProduct, orderabilityReasonTextNb, formatOwnerDate,
-  OWNER_PRODUCT_FIELD_TEXT_NB, type OwnerOrderabilityOverview, type OwnerProductField,
+  ownerOrderabilityPortalEnabledFor, confirmOwnerProductInStock,
+  confirmAllOwnerProductsInStock, addOwnerProduct, markOwnerProductSoldOut, orderabilityReasonTextNb, formatOwnerDate,
+  OWNER_PRODUCT_FIELD_TEXT_NB, type OwnerOrderabilityOverview, type OwnerProductB1Field,
 } from "../services/owner-orderability";
 import {
   stockCheckOn, soonExpiringItems, confirmStockCheckItems, formatStockCheckDate, type StockCheckItem,
 } from "../services/stock-check-reminder";
 import {
-  getOwnerImportOverview, productImportEnabledFor, profileWebsite, OWNER_FETCH_BUSY_MESSAGE, OWNER_FETCH_DAILY_LIMIT_MESSAGE,
+  getOwnerImportOverview, productImportEnabledFor, profileWebsite, siteDomain, productImportOfferDismissed, productImportStartedBefore, OWNER_FETCH_BUSY_MESSAGE, OWNER_FETCH_DAILY_LIMIT_MESSAGE,
   OWNER_FETCH_RUNNING_MESSAGE, OWNER_IMPORT_NO_WEBSITE_MESSAGE,
 } from "../services/product-import/owner-import";
-import { autoSyncStatusView, type AutoSyncStatusView } from "../services/product-import/auto-sync";
+import { getReadyCard, readyCardDateText } from "../services/product-import/ready-card";
+import { autoSyncStatusView, importPageAutoSyncChoice, type AutoSyncStatusView } from "../services/product-import/auto-sync";
+import { ownerRowAnchor } from "../owner-features/anchors";
+import { OWNER_ITEMS_INVENTED_TEXT_NB, OWNER_ITEMS_TEXT_NB, readOwnerItems } from "../services/owner-items-view";
+import {
+  OWNER_ITEMS_RETURN_FIELD, OWNER_ITEMS_RETURN_VARER, ownerItemAnchor, ownerItemsAddErrorText, ownerItemsAddFormValues,
+  ownerItemsMissingPriceText, ownerItemsReturnInput, renderOwnerItemsSection, type OwnerItemsAddFormState, type OwnerItemsMessage,
+} from "./owner-items-card";
+import { PRODUCT_WEEKLY_SYNC_KEY } from "../owner-features/product-weekly-sync";
 
 const router = Router();
 
@@ -124,9 +149,9 @@ interface SessionData {
 // ─────────────────────────────────────────────────────────────────
 // POST /api/agents/:id/request-magic-link
 // ─────────────────────────────────────────────────────────────────
-// 1. Validate email matches agent's registered email (case-insensitive), or
+// 1. Rate-limit: max 3 requests per hour, before the address is looked at
+// 2. Validate email matches agent's registered email (case-insensitive), or
 //    the confirmed address of this agent's verified owner (K5, below)
-// 2. Rate-limit: max 3 requests per hour
 // 3. Generate secure token
 // 4. Store in magic_links table
 // 5. Send email with verify link
@@ -150,41 +175,9 @@ router.post("/api/agents/:id/request-magic-link", async (req: Request, res: Resp
 
     const db = getDb();
 
-    // 1. Check if email matches agent's registered email + load agent name
-    const agentKnowledge = db
-      .prepare("SELECT email FROM agent_knowledge WHERE agent_id = ?")
-      .get(id) as any;
-    const agentRow = db
-      .prepare("SELECT name FROM agents WHERE id = ?")
-      .get(id) as any;
-
-    // K5 (dev-request 2026-11-01-rfb-kravflyt-tal-eiere-fra-e-post): an owner
-    // Daniel approved by hand is bound to the address he approved
-    // (agent_claims.claimant_email, status 'verified'), often because the one
-    // on the profile was wrong — and approval never touches
-    // agent_knowledge.email. That confirmed address logs in too, for THIS
-    // agent only. Any other address gets the same 404 as before. The link goes
-    // to the confirmed address (normalized), not to the typed variant of it.
-    const knowledgeMatch =
-      !!agentKnowledge &&
-      !!agentKnowledge.email &&
-      agentKnowledge.email.toLowerCase() === email.toLowerCase();
-    const claimantEmail = knowledgeMatch ? null : verifiedClaimantEmailFor(String(id), email);
-
-    if (!knowledgeMatch && !claimantEmail) {
-      console.log(
-        `[owner-portal] Email mismatch for ${id}: provided=${emailLogLabel(email)}, registered=${emailLogLabel(agentKnowledge?.email)}`
-      );
-      return res.status(404).json({
-        success: false,
-        error: "email_not_associated",
-        message: "Den e-posten er ikke registrert for denne produsenten.",
-      });
-    }
-
-    const agentName: string = (agentRow && agentRow.name) ? String(agentRow.name) : "din profil";
-
-    // 2. Rate-limit check
+    // 1. Rate-limit check, BEFORE the address is looked at: over the limit,
+    // every address gets the same 429, so the limit itself does not tell a
+    // visitor which address belongs to the profile.
     // created_at is stored as an ISO-8601 string (now.toISOString(), e.g.
     // "2026-08-06T13:20:00.000Z" — see the INSERT below), while
     // datetime('now', ...) produces SQLite's own native format (e.g.
@@ -217,6 +210,40 @@ router.post("/api/agents/:id/request-magic-link", async (req: Request, res: Resp
         message: "For mange innloggingsforsøk. Prøv igjen senere.",
       });
     }
+
+    // 2. Check if email matches agent's registered email + load agent name
+    const agentKnowledge = db
+      .prepare("SELECT email FROM agent_knowledge WHERE agent_id = ?")
+      .get(id) as any;
+    const agentRow = db
+      .prepare("SELECT name FROM agents WHERE id = ?")
+      .get(id) as any;
+
+    // K5 (dev-request 2026-11-01-rfb-kravflyt-tal-eiere-fra-e-post): an owner
+    // Daniel approved by hand is bound to the address he approved
+    // (agent_claims.claimant_email, status 'verified'), often because the one
+    // on the profile was wrong — and approval never touches
+    // agent_knowledge.email. That confirmed address logs in too, for THIS
+    // agent only. Any other address gets the same 404 as before. The link goes
+    // to the confirmed address (normalized), not to the typed variant of it.
+    const knowledgeMatch =
+      !!agentKnowledge &&
+      !!agentKnowledge.email &&
+      agentKnowledge.email.toLowerCase() === email.toLowerCase();
+    const claimantEmail = knowledgeMatch ? null : verifiedClaimantEmailFor(String(id), email);
+
+    if (!knowledgeMatch && !claimantEmail) {
+      console.log(
+        `[owner-portal] Email mismatch for ${id}: provided=${emailLogLabel(email)}, registered=${emailLogLabel(agentKnowledge?.email)}`
+      );
+      return res.status(404).json({
+        success: false,
+        error: "email_not_associated",
+        message: "Den e-posten er ikke registrert for denne produsenten.",
+      });
+    }
+
+    const agentName: string = (agentRow && agentRow.name) ? String(agentRow.name) : "din profil";
 
     // 3 + 4. Generate secure token, insert into magic_links (shared helper)
     const recipient = claimantEmail ?? email;
@@ -310,6 +337,32 @@ router.get("/magic-link-verify", (req: Request, res: Response) => {
         return res.redirect(302, "/?error=invalid_token");
       }
       openOwnerSession(res, agentId, String(magicLink.email || ""));
+    } else if (isOwnerSessionSlidingEnabled() && isSlidingOwnerSessionRowId(magicLink.id)) {
+      // OWNER_SESSION_SLIDING_ENABLED (dev-request 2026-11-09-rfb-eierokt-
+      // fornyes-ved-bruk): the first use starts the session — used_at = now,
+      // expires_at = now + the new-session lifetime (30 days, capped). A link
+      // that is already used keeps its used_at (the 90-day cap's start) and
+      // only gets the usual renewal, so clicking the mail again never resets
+      // the cap. Only "ml_"/"mlsess_" rows (the allowlist); a /selger uuid
+      // row or a bridge row ("mlbridge_") keeps today's branch below: it is
+      // never lengthened.
+      const lifetimeMs = newOwnerSessionLifetimeMs();
+      const nowMs = Date.now();
+      const first = db.prepare(
+        `UPDATE magic_links SET used = 1, used_at = datetime('now'), expires_at = ? WHERE token = ? AND used = 0`
+      ).run(new Date(nowMs + lifetimeMs).toISOString(), token);
+      let cookieMaxAgeMs = lifetimeMs;
+      if (first.changes === 0) {
+        const row = db.prepare(
+          `SELECT id, token, used_at, created_at, expires_at FROM magic_links
+            WHERE token = ? AND used = 1 AND ${OWNER_TOKEN_NOT_EXPIRED_SQL}`
+        ).get(token) as any;
+        if (!row) return res.redirect(302, "/?error=invalid_token");
+        const renewed = renewOwnerSessionOnUse(db, row, nowMs);
+        cookieMaxAgeMs = (renewed ?? parseOwnerSessionTime(row.expires_at)) - nowMs;
+        if (!(cookieMaxAgeMs > 0)) return res.redirect(302, "/?error=invalid_token");
+      }
+      setOwnerSessionCookie(res, token, cookieMaxAgeMs);
     } else {
       // 2. Mark as used
       db.prepare(
@@ -395,6 +448,28 @@ function isClaimApprovalLinkId(id: unknown): boolean {
   return String(id || "").startsWith(OWNER_CLAIM_LINK_ID_PREFIX);
 }
 
+/**
+ * OWNER_SESSION_SLIDING_ENABLED: renew the session row just accepted (see
+ * services/owner-session-sliding.ts). A cookie session gets its cookie re-set
+ * with maxAge = the time to the new expiry, on the request's own response
+ * (Express sets req.res); a Bearer session only gets the row. Never throws —
+ * a failed renewal leaves the session exactly as it was.
+ */
+function renewAcceptedOwnerSession(req: Request, link: any, token: string, viaCookie: boolean): void {
+  if (!isOwnerSessionSlidingEnabled()) return;
+  try {
+    const nowMs = Date.now();
+    const next = renewOwnerSessionOnUse(getDb(), { ...link, token }, nowMs);
+    if (next === null || !viaCookie) return;
+    const res = (req as any).res as Response | undefined;
+    if (res && !res.headersSent && typeof res.cookie === "function") {
+      setOwnerSessionCookie(res, token, next - nowMs);
+    }
+  } catch (err) {
+    console.error("[owner-portal] owner session renewal failed:", err instanceof Error ? err.message : "error");
+  }
+}
+
 export function verifyOwnerSession(req: Request): { valid: boolean; agentId?: string; token?: string } {
   // Try cookie first
   const cookieToken = readSessionCookie(req);
@@ -402,11 +477,12 @@ export function verifyOwnerSession(req: Request): { valid: boolean; agentId?: st
     const db = getDb();
     const link = db
       .prepare(
-        `SELECT id, agent_id FROM magic_links
+        `SELECT id, agent_id, used_at, created_at, expires_at FROM magic_links
          WHERE token = ? AND used = 1 AND ${OWNER_TOKEN_NOT_EXPIRED_SQL}`
       )
       .get(cookieToken) as any;
     if (link && !isClaimApprovalLinkId(link.id)) {
+      renewAcceptedOwnerSession(req, link, cookieToken, true);
       return { valid: true, agentId: link.agent_id, token: cookieToken };
     }
   }
@@ -418,11 +494,12 @@ export function verifyOwnerSession(req: Request): { valid: boolean; agentId?: st
     const db = getDb();
     const link = db
       .prepare(
-        `SELECT id, agent_id FROM magic_links
+        `SELECT id, agent_id, used_at, created_at, expires_at FROM magic_links
          WHERE token = ? AND used = 1 AND ${OWNER_TOKEN_NOT_EXPIRED_SQL}`
       )
       .get(token) as any;
     if (link && !isClaimApprovalLinkId(link.id)) {
+      renewAcceptedOwnerSession(req, link, token, false);
       return { valid: true, agentId: link.agent_id, token };
     }
   }
@@ -532,30 +609,35 @@ function ownerForbiddenJson(agentId: unknown, session: { valid: boolean; agentId
 // Kept out of the request-magic-link rate limit (that limit counts e-mails).
 const OWNER_SESSION_ID_PREFIX = "mlsess_";
 const OWNER_BRIDGE_ID_PREFIX = "mlbridge_";
-const OWNER_SESSION_VALID_MS = MAGIC_LINK_VALID_HOURS * 60 * 60 * 1000;
+// The fixed 7 days (flag off) live in services/owner-session-sliding.ts.
+const OWNER_SESSION_VALID_MS = OWNER_SESSION_FIXED_MS;
 const OWNER_BRIDGE_VALID_MS = 15 * 60 * 1000; // same as knowledge-service createMagicLink
 
-function setOwnerSessionCookie(res: Response, token: string): void {
+function setOwnerSessionCookie(res: Response, token: string, maxAgeMs: number = OWNER_SESSION_VALID_MS): void {
   res.cookie("rfb_owner_session", token, {
     path: "/",
-    maxAge: OWNER_SESSION_VALID_MS,
+    maxAge: maxAgeMs,
     httpOnly: true,
     secure: true,
     sameSite: "lax",
   });
 }
 
-/** A fresh /eier session (magic_links row, used = 1, ISO timestamps, 7 days) + its cookie. */
+/**
+ * A fresh /eier session (magic_links row, used = 1, ISO timestamps) + its
+ * cookie. 7 days; with OWNER_SESSION_SLIDING_ENABLED 30 days (capped).
+ */
 function openOwnerSession(res: Response, agentId: string, email: string): void {
   const token = crypto.randomBytes(32).toString("hex");
   const now = new Date();
-  const expiresAt = new Date(now.getTime() + OWNER_SESSION_VALID_MS);
+  const lifetimeMs = newOwnerSessionLifetimeMs();
+  const expiresAt = new Date(now.getTime() + lifetimeMs);
   getDb().prepare(
     `INSERT INTO magic_links (id, email, token, agent_id, used, used_at, created_at, expires_at)
      VALUES (?, ?, ?, ?, 1, ?, ?, ?)`
   ).run(`${OWNER_SESSION_ID_PREFIX}${crypto.randomBytes(8).toString("hex")}`, email, token, agentId,
     now.toISOString(), now.toISOString(), expiresAt.toISOString());
-  setOwnerSessionCookie(res, token);
+  setOwnerSessionCookie(res, token, lifetimeMs);
 }
 
 /**
@@ -578,6 +660,70 @@ export function issueOwnerSessionForSelgerLogin(
   openOwnerSession(res, agentId, email);
   console.log(`[owner-portal] unified session opened for ${agentId} from /selger login`);
   return true;
+}
+
+// ── Punkt 9: code-confirmed owners straight to the owner page ──────────
+// dev-request 2026-11-29-rfb-varer-klare-ved-forste-innlogging, point 9 /
+// AK9. Flag OWNER_CLAIM_DIRECT_PORTAL_ENABLED ("1"/"true"; default OFF).
+// After POST /api/marketplace/agents/:id/claim/verify accepted the code, the
+// owner gets the /eier session at once and is sent to /eier/<id>/portal
+// instead of staying on /selger — only where the owner page (the dashboard
+// shell) is on for the owner. Off = nothing here runs.
+//
+// Same address as the login link: the code went to agent_claims.code_sent_to,
+// and grantClaimOwnership (knowledge-service.ts) has just made that address
+// the verified claimant_email. That is exactly the address the e-mail login
+// sends its link to (request-magic-link via verifiedClaimantEmailFor, and
+// /selger's createMagicLink). Both are checked again here at run time; any
+// mismatch → no session. The session is openOwnerSession, the one the
+// claim-approval login link opens (same lifetime, renewal, revocation).
+export const OWNER_CLAIM_DIRECT_PORTAL_FLAG = "OWNER_CLAIM_DIRECT_PORTAL_ENABLED";
+
+export function ownerClaimDirectPortalEnabled(): boolean {
+  return envFlagOn(OWNER_CLAIM_DIRECT_PORTAL_FLAG);
+}
+
+/**
+ * The owner page is on for this owner: the portal renders as the owner
+ * dashboard (renderOwnerPortalPage: «Mine valg» access + ownerDashboardActiveFor)
+ * and the profile has a verified owner. Never throws.
+ */
+export function ownerPortalPageOnFor(agentId: string): boolean {
+  try {
+    if (!agentId || !agentHasVerifiedOwner(agentId)) return false;
+    return ownerFeatureAccess("mine_valg", "rfb", agentId).allowed && ownerDashboardActiveFor("rfb", agentId, true);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Called by POST /agents/:id/claim/verify after the code was accepted.
+ * Returns the owner page path when the /eier session was opened (or the
+ * request already carries a live session for this agent); null = behave as
+ * today (flag off, owner page off, the claim is not this agent's verified
+ * claim, or the code's address is not the login link's address).
+ */
+export function issueOwnerSessionForClaimVerify(
+  req: Request,
+  res: Response,
+  agentId: string,
+  claimId: string,
+): string | null {
+  if (!ownerClaimDirectPortalEnabled() || !agentId || !claimId) return null;
+  if (!ownerPortalPageOnFor(agentId)) return null;
+  const claim = getDb()
+    .prepare("SELECT agent_id, status, claimant_email, code_sent_to FROM agent_claims WHERE id = ?")
+    .get(claimId) as { agent_id: string; status: string; claimant_email: string | null; code_sent_to: string | null } | undefined;
+  if (!claim || claim.agent_id !== agentId || claim.status !== "verified") return null;
+  const codeAddress = normalizeEmail(claim.code_sent_to);
+  if (!codeAddress || normalizeEmail(claim.claimant_email) !== codeAddress) return null;
+  // The e-mail login for this agent would send its link to exactly this address.
+  if (verifiedClaimantEmailFor(agentId, codeAddress) !== codeAddress) return null;
+  const existing = verifyOwnerSession(req);
+  if (!(existing.valid && existing.agentId === agentId)) openOwnerSession(res, agentId, codeAddress);
+  console.log(`[owner-portal] owner session opened for ${agentId} after the claim code was confirmed`);
+  return `/eier/${encodeURIComponent(agentId)}/portal`;
 }
 
 // ── E-mailed /eier login links (K5, dev-request
@@ -687,11 +833,14 @@ function normalizeOwnerProfileValue(dbField: string, value: unknown): string | n
 // the raw «Åpningstider» text this portal used to store. The portal now
 // stores the owner's text as a JSON string (JSON.stringify(text)), the text
 // variant knowledge-service already reads. Older rows hold the raw text;
-// both read back as the same text here.
+// both read back as the same text here. A CS change request stores the
+// owner's text as a one-item list (["…"]), the form the knowledge write path
+// takes; it reads back as that text too.
 function ownerProfileStoredText(dbField: string, stored: unknown): unknown {
   if (dbField !== "opening_hours" || typeof stored !== "string") return stored;
   try {
     const parsed = JSON.parse(stored);
+    if (Array.isArray(parsed) && parsed.length === 1 && typeof parsed[0] === "string") return parsed[0];
     return typeof parsed === "string" ? parsed : stored;
   } catch {
     return stored; // a raw-text row from before T0d
@@ -832,6 +981,12 @@ router.post("/api/agents/:id/update-profile", (req: Request, res: Response) => {
       if (field in req.body) {
         bodyFields[field] = req.body[field];
       }
+    }
+
+    // dev-request 2026-11-06 (AC 3): a new profile e-mail only from the
+    // verified claimant's own login; refused as a whole, nothing written.
+    if ("email" in bodyFields && profileEmailChangeNeedsClaimant(id, sessionData, bodyFields.email)) {
+      return res.status(403).json({ success: false, error: "claimant_login_required", message: OWNER_CLAIMANT_EMAIL_MESSAGES.profile_email });
     }
 
     // Strip any read-only fields
@@ -1152,6 +1307,7 @@ const PORTAL_PALETTE_CSS = `
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
     line-height: 1.6;
   }
+  button, input, select, textarea { font-family: inherit; }
   a { color: #2D5016; }
   .ep-shell { max-width: 720px; margin: 0 auto; padding: 24px 16px 80px; }
   .ep-topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 24px; }
@@ -1210,6 +1366,7 @@ const PORTAL_PALETTE_CSS = `
   .ep-stat-label { font-size: 0.78rem; color: #737373; }
   .ep-audit-list { list-style: none; padding: 0; margin: 0; }
   .ep-audit-item { padding: 10px 0; border-bottom: 1px solid #f0f0e8; font-size: 0.88rem; }
+  .ep-audit-item { overflow-wrap: anywhere; word-break: break-word; }
   .ep-audit-item:last-child { border-bottom: none; }
   .ep-audit-meta { color: #737373; font-size: 0.78rem; }
   .ep-form-actions { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 8px; }
@@ -1224,7 +1381,11 @@ export function portalWriteRefusedPage(backHref: string, backLabel = "Tilbake ti
   return portalShell(WRITE_GUARD_REFUSED_TITLE, `<div class="ep-card">${writeGuardRefusedBody({ contact: WRITE_GUARD_CONTACT_RFB, backHref, backLabel })}</div>`);
 }
 
-export function portalShell(title: string, body: string, opts: { headHtml?: string } = {}): string {
+export function portalShell(title: string, body: string, opts: { headHtml?: string; ownerShellHtml?: string } = {}): string {
+  // T15a: with the owner shell (renderOwnerShellStart), the skip link and the
+  // menu come first in <body> and the page sits in <main id="innhold">.
+  // Without it the markup is exactly as before.
+  const shell = opts.ownerShellHtml;
   return `<!DOCTYPE html>
 <html lang="nb">
 <head>
@@ -1240,12 +1401,12 @@ export function portalShell(title: string, body: string, opts: { headHtml?: stri
   <title>${escapeHtml(title)} — Rett fra Bonden</title>
   <style>${PORTAL_PALETTE_CSS}</style>${opts.headHtml ? `\n  ${opts.headHtml}` : ""}
 </head>
-<body>
+<body>${shell ? `\n  ${shell}` : ""}
   <div class="ep-shell">
     <div class="ep-topbar">
       <a href="/" class="ep-logo">Rett fra <span>Bonden</span></a>
     </div>
-    ${body}
+    ${shell ? `${OWNER_SHELL_MAIN_OPEN}${body}</main>` : body}
   </div>
 </body>
 </html>`;
@@ -1729,6 +1890,11 @@ export async function requestOwnerOrderEmailChange(
       ? { status: 403, body: { success: false, error: "ownership_not_verified", message: OWNER_ORDER_EMAIL_LOCKED_MESSAGE } }
       : { status: 403, body: { success: false, error: "forbidden", message: "Du har ikke tilgang til denne agenten." } };
   }
+  // dev-request 2026-11-06 (AC 3): only the verified claimant's own login may
+  // ask for a new order address (no token row, no mail otherwise).
+  if (!sessionClaimantOwnerEmail(agentId, session)) {
+    return { status: 403, body: { success: false, error: "claimant_login_required", message: OWNER_CLAIMANT_EMAIL_MESSAGES.order_email } };
+  }
   const email = normalizeEmail(typeof rawEmail === "string" ? rawEmail : "");
   if (!email || !isPlausibleOrderEmail(email)) {
     return { status: 400, body: { success: false, error: "invalid_email", message: "Skriv inn en gyldig e-postadresse." } };
@@ -1895,7 +2061,7 @@ export function ownerFeaturesMovedCardHtml(agentId: string): string {
   const id = encodeURIComponent(agentId);
   return `<div class="ep-card" id="bestillinger">
         <h2>Bestillinger og pause</h2>
-        <p style="margin-bottom:12px;color:#737373;font-size:0.88rem;">Om du tar imot bestillinger, hvilken adresse de sendes til, og pause av profilen, velger du nå i «Mine valg».</p>
+        <p style="margin-bottom:12px;color:#737373;font-size:0.88rem;">Bestillinger, adressen de sendes til og pause velger du i «Mine valg».</p>
         <a class="ep-btn ep-btn-secondary" href="/eier/${id}/valg#gruppe-orders">Gå til bestillinger i Mine valg</a>
         <a class="ep-btn ep-btn-secondary" href="/eier/${id}/valg#gruppe-visibility">Gå til pause i Mine valg</a>
       </div>`;
@@ -1975,7 +2141,15 @@ export function ownerNotVerifiedPage(agentId: string): string {
 // ─────────────────────────────────────────────────────────────────
 // GET /eier/:agentId/portal — authenticated edit page (requires session)
 // ─────────────────────────────────────────────────────────────────
-router.get("/eier/:agentId/portal", (req: Request, res: Response) => {
+router.get("/eier/:agentId/portal", (req: Request, res: Response) => renderOwnerPortalPage(req, res));
+
+/**
+ * The portal page. T13 V1b: POST /varer/ny renders it again (instead of a
+ * redirect) when the «Legg til vare» form is refused, with `addForm` — the
+ * form open, the values kept, the message in it. GET passes nothing, so its
+ * output is unchanged.
+ */
+function renderOwnerPortalPage(req: Request, res: Response, addForm: OwnerItemsAddFormState | null = null) {
   try {
     const agentId = String((req.params as any).agentId || "");
     const session = verifyOwnerSession(req);
@@ -2060,16 +2234,19 @@ router.get("/eier/:agentId/portal", (req: Request, res: Response) => {
       alert = oa.ok
         ? `<div class="ep-alert ep-alert-ok" role="status">${escapeHtml(oa.text)}</div>`
         : `<div class="ep-alert ep-alert-error" role="alert">${escapeHtml(oa.text)}</div>`;
-    } else if (ownerOrderabilityPortalEnabledFor(agentId) && ownerOrderabilityAlert(status, req.query.felt, req.query.uten_pris)) {
-      const va = ownerOrderabilityAlert(status, req.query.felt, req.query.uten_pris)!;
-      alert = va.ok
-        ? `<div class="ep-alert ep-alert-ok" role="status">${escapeHtml(va.text)}</div>`
-        : `<div class="ep-alert ep-alert-error" role="alert">${escapeHtml(va.text)}</div>`;
     } else if (paymentPortalAlert(status)) {
       const pa = paymentPortalAlert(status)!;
       alert = pa.ok
         ? `<div class="ep-alert ep-alert-ok" role="status">${escapeHtml(pa.text)}</div>`
         : `<div class="ep-alert ep-alert-error" role="alert">${escapeHtml(pa.text)}</div>`;
+    } else if (betaPortalAlert(status)) {
+      // beta-for-alle S3: the PRG status after opt-in / opt-out / interest.
+      // Only in OWNER_BETA_MODE=offer, so with the flag off the portal is
+      // byte-identical to today (an unknown status is ignored, as before).
+      const ba = betaPortalAlert(status)!;
+      alert = ba.ok
+        ? `<div class="ep-alert ep-alert-ok" role="status">${escapeHtml(ba.text)}</div>`
+        : `<div class="ep-alert ep-alert-error" role="alert">${escapeHtml(ba.text)}</div>`;
     }
 
     // Prepayment card (A2A dev-request 2026-10-09-rfb-forhandsbetaling-
@@ -2087,7 +2264,7 @@ router.get("/eier/:agentId/portal", (req: Request, res: Response) => {
     // allowlist = "" = the portal is byte-identical to before).
     let hasOwnerFeatures = false;
     try {
-      hasOwnerFeatures = isSubjectAllowedForOwnerFeatures("rfb", agentId) && isVerifiedOwner(agentId, session);
+      hasOwnerFeatures = ownerFeatureAccess("mine_valg", "rfb", agentId).allowed && isVerifiedOwner(agentId, session);
     } catch { hasOwnerFeatures = false; }
 
     // S1b punkt 6: «Pause og sletting» card — only with OWNER_PAUSE_ENABLED on
@@ -2112,12 +2289,22 @@ router.get("/eier/:agentId/portal", (req: Request, res: Response) => {
       } catch { orderEmailHtml = ""; }
     }
 
-    // B1: «Varer som kan bestilles» — only with OWNER_ORDERABILITY_PORTAL_ENABLED
+    // B1: the products card — only with OWNER_ORDERABILITY_PORTAL_ENABLED
     // on and a verified owner (flag off = the portal is byte-identical to before).
     // B1a: and only for a subject in OWNER_FEATURES_ALLOWED_SUBJECTS (off the
     // list = byte-identical to flag off; the banner lives inside the card).
+    // T13 V1a: under that same gate (no new flag) the card is the «Varer»
+    // card (routes/owner-items-card.ts); its POST messages stand in the card
+    // or in the row (T5 anchor contract), not in the top alert. A verified
+    // owner on another address than the claimant's sees the list without buttons.
+    // T15c: with the Varer page (dashboard active + the card shown), the
+    // portal keeps only the #bestillbare-varer anchor with one line and a
+    // link to /eier/:id/varer; off = unchanged.
+    const itemsPage = hasOwnerFeatures && ownerItemsPageActiveFor(agentId, true);
     let orderabilityCardHtml = "";
-    if (ownerOrderabilityPortalEnabledFor(agentId)) {
+    if (itemsPage) {
+      orderabilityCardHtml = ownerItemsMovedCardHtml(agentId);
+    } else if (ownerOrderabilityPortalEnabledFor(agentId)) {
       try {
         if (isVerifiedOwner(agentId, session)) {
           // B2: the stock-check banner (products.stock_check on, an orderable
@@ -2129,7 +2316,16 @@ router.get("/eier/:agentId/portal", (req: Request, res: Response) => {
             console.error("[owner-portal] stock-check banner failed:", e instanceof Error ? e.message : "error");
             banner = "";
           }
-          orderabilityCardHtml = ownerOrderabilityCardHtml(agentId, listOwnerProductOrderability(agentId, db), banner);
+          const now = new Date();
+          orderabilityCardHtml = renderOwnerItemsSection({
+            agentId,
+            model: readOwnerItems(agentId, db, now),
+            now,
+            canEdit: !!sessionClaimantOwnerEmail(agentId, session),
+            bannerHtml: banner,
+            message: addForm ? null : ownerItemsMessageFromQuery(status, req.query as Record<string, unknown>),
+            addForm,
+          });
         }
       } catch (e) {
         console.error("[owner-portal] orderability card failed:", e instanceof Error ? e.message : "error");
@@ -2143,7 +2339,7 @@ router.get("/eier/:agentId/portal", (req: Request, res: Response) => {
     let productImportCard = "";
     try {
       if (productImportCardVisible(agentId, session, agent.is_verified)) {
-        const ia = productImportPortalAlert(status, req.query as any, productImportStockHintHtml(agentId));
+        const ia = productImportPortalAlert(status, req.query as any, productImportStockHintHtml(agentId), status === "produktimport_publisert" ? weeklySyncNudgeHtml(agentId) : "");
         const iaHtml = ia
           ? `<div class="ep-alert ${ia.ok ? "ep-alert-ok" : "ep-alert-error"}" role="${ia.ok ? "status" : "alert"}" data-import-alert="${escapeHtml(status)}">${ia.html}</div>`
           : "";
@@ -2154,7 +2350,36 @@ router.get("/eier/:agentId/portal", (req: Request, res: Response) => {
       productImportCard = "";
     }
 
+    let productImportOfferCard = "";
+    try {
+      productImportOfferCard = productImportOfferCardHtml(agentId, session, agent.is_verified);
+    } catch (e) {
+      console.error("[owner-portal] product import offer card failed:", e instanceof Error ? e.message : "error");
+      productImportOfferCard = "";
+    }
+
+    // Varer klare ved første innlogging (slice 2): «Varene dine er hentet». Flag PRODUCT_PREFETCH_OWNER_ENABLED off = "".
+    let productImportReadyCard = "";
+    try {
+      productImportReadyCard = productImportReadyCardHtml(agentId, session, agent.is_verified);
+    } catch (e) {
+      console.error("[owner-portal] product import ready card failed:", e instanceof Error ? e.message : "error");
+      productImportReadyCard = "";
+    }
+
     const ownerFeaturesCardHtml = hasOwnerFeatures ? ownerFeaturesEntryCardHtml(agentId) : "";
+
+    // beta-for-alle S3: the beta card on the regular owner page — only with
+    // OWNER_BETA_MODE=offer, for a verified NON-pilot owner (betaCardState fails
+    // closed on any DB error / wrong mode / wrong vertical / unverified owner).
+    // Off/unset mode → "" (the portal is byte-identical to today, AC1).
+    let betaCardHtmlStr = "";
+    try {
+      betaCardHtmlStr = betaCardHtml(agentId, isVerifiedOwner(agentId, session), process.env, db);
+    } catch (e) {
+      console.error("[owner-portal] beta card failed:", e instanceof Error ? e.message : "error");
+      betaCardHtmlStr = "";
+    }
 
     // H2 (dev-request 2026-11-01-rfb-hold-profilen-oppdatert): the auto.updates
     // card for every verified owner, allowlist or not — only with
@@ -2175,11 +2400,8 @@ router.get("/eier/:agentId/portal", (req: Request, res: Response) => {
     const ordersOrMovedCardHtml = hasOwnerFeatures ? ownerFeaturesMovedCardHtml(agentId) : ordersCardHtml(agent, orderEmailHtml);
 
     // Fase A2: number of orders waiting for an answer (tolerant: a DB without orders shows 0).
-    let pendingOrderCount = 0;
-    try {
-      const pc = db.prepare("SELECT COUNT(*) AS n FROM orders WHERE agent_id = ? AND status = 'pending'").get(agentId) as any;
-      pendingOrderCount = Number(pc?.n) || 0;
-    } catch { pendingOrderCount = 0; }
+    // T15b: the same read as the menu badge and «Dette bør du gjøre nå» (owner-ui/overview-data.ts).
+    const pendingOrderCount = countPendingOrders(db, agentId);
 
     // Editable fields with display labels (Norwegian Bokmål). The labels live
     // in owner-audit-log.ts, so «Endringslogg» names the fields the same way.
@@ -2253,14 +2475,45 @@ router.get("/eier/:agentId/portal", (req: Request, res: Response) => {
       ${stat("Google-vurdering", knowledge.google_rating)}
       ${stat("Google-anmeldelser", knowledge.google_review_count)}
       ${stat("TripAdvisor", knowledge.tripadvisor_rating)}
-      ${stat(ownerYear ? `Sidevisninger fra mennesker (${ownerYear.labels.nb.humanViews})` : "Sidevisninger fra mennesker", ownerYear ? ownerYear.humanViews.value : null)}
-      ${stat(ownerYear ? `AI-søk (${ownerYear.labels.nb.aiViews})` : "AI-søk", ownerYear ? ownerYear.aiViews.value : null)}
+      ${stat(ownerYear ? `${OWNER_OVERVIEW_TEXTS.statsHumanViews} (${ownerYear.labels.nb.humanViews})` : OWNER_OVERVIEW_TEXTS.statsHumanViews, ownerYear ? ownerYear.humanViews.value : null)}
+      ${stat(ownerYear ? `${OWNER_OVERVIEW_TEXTS.statsAiViews} (${ownerYear.labels.nb.aiViews})` : OWNER_OVERVIEW_TEXTS.statsAiViews, ownerYear ? ownerYear.aiViews.value : null)}
     `;
 
     const slug = agent.slug || "";
+    // T15a: the shared owner shell — OWNER_DASHBOARD_ENABLED + allowlist +
+    // verified owner (hasOwnerFeatures); off = the portal is byte-identical.
+    const dashboard = hasOwnerFeatures && ownerDashboardActiveFor("rfb", agentId, true);
     const backUrl = slug ? `/produsent/${encodeURIComponent(slug)}` : "/";
+    // T15b: the «Oversikt» block under the <h1> card and the menu badges —
+    // one ownerActionCounts() read for both; off = "" (byte-identical).
+    const actionCounts = dashboard ? ownerActionCounts(db, agentId) : null;
+    let overviewHtml = "";
+    if (dashboard && actionCounts) {
+      try {
+        overviewHtml = renderOwnerOverview(buildOwnerOverviewModel({
+          agentId, profileSlug: slug, counts: actionCounts, year: ownerYear, db,
+          newsResult: parseOwnerOverviewNewsParam(req.query[OWNER_OVERVIEW_NEWS_PARAM]),
+          itemsPage,
+          // T15d: the dashboard is active here, so the Statistikk page exists (ownerStatsPageActiveFor).
+          statsPage: true,
+        }));
+      } catch (e) {
+        console.error("[owner-portal] overview block failed:", e instanceof Error ? e.message : "error");
+        overviewHtml = "";
+      }
+    }
 
-    const body = `
+    // Tekstpakke B (2026-11-09): with the owner shell, the menu has «Logg ut»,
+    // so the top card has only the <h1> (and any alert), and the intro line
+    // stands in «Profilinformasjon» with the approved wording. Without the
+    // shell the top card is unchanged.
+    const topCardHtml = dashboard
+      ? `
+      <div class="ep-card">
+        <h1 style="margin:0;">${escapeHtml(agent.name)}</h1>
+        ${alert}
+      </div>`
+      : `
       <div class="ep-card">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
           <h1 style="margin:0;">${escapeHtml(agent.name)}</h1>
@@ -2270,10 +2523,12 @@ router.get("/eier/:agentId/portal", (req: Request, res: Response) => {
         </div>
         <p>Rediger profilinformasjonen din. Endringer logges og er synlige for support.</p>
         ${alert}
-      </div>
+      </div>`;
+    const body = `${productImportReadyCard}${productImportOfferCard}${topCardHtml}${overviewHtml}
 
-      <div class="ep-card">
-        <h2>Profilinformasjon</h2>
+      <div class="ep-card"${dashboard ? ` id="${OWNER_SHELL_PROFILE_ANCHOR}"` : ""}>
+        <h2>Profilinformasjon</h2>${dashboard ? `
+        <p>${escapeHtml(OWNER_PORTAL_PROFILE_INTRO)}</p>` : ""}
         <form id="ep-profile-form" method="post" action="/eier/${encodeURIComponent(agent.id)}/save" novalidate>
           ${fieldHtml}
           <div class="ep-form-actions">
@@ -2283,18 +2538,18 @@ router.get("/eier/:agentId/portal", (req: Request, res: Response) => {
         </form>${organicNoticeHtml ? `\n        <form id="ep-orgnr-form" method="post" action="/eier/${encodeURIComponent(agent.id)}/org-nr"></form>` : ""}
       </div>
 
-      ${autoUpdatesCardHtml}${ownerFeaturesCardHtml}${ownerSelgerCardHtml(agent.id)}${productImportCard}${orderabilityCardHtml}${ownerOrdersEntryCardHtml(agent.id, pendingOrderCount)}${ordersOrMovedCardHtml}${paymentCardHtml}${pauseCardHtml}
+      ${autoUpdatesCardHtml}${ownerFeaturesCardHtml}${betaCardHtmlStr}${ownerSelgerCardHtml(agent.id)}${productImportCard}${orderabilityCardHtml}${ownerOrdersEntryCardHtml(agent.id, pendingOrderCount)}${ordersOrMovedCardHtml}${paymentCardHtml}${pauseCardHtml}
 
       <div class="ep-card">
         <h2>Statistikk</h2>
-        <p style="margin-bottom:12px;color:#737373;font-size:0.88rem;">Disse tallene oppdateres automatisk og kan ikke redigeres.</p>
+        <p style="margin-bottom:12px;color:#737373;font-size:0.88rem;">Tallene oppdateres av seg selv.</p>
         <div class="ep-stats">${statsHtml}</div>
       </div>
 
       <div class="ep-card">
         <h2>Endringslogg</h2>
         <p style="margin-bottom:12px;color:#737373;font-size:0.88rem;">Siste 20 endringer på profilen.</p>
-        <ul id="ep-audit" class="ep-audit-list" aria-live="polite"><li class="ep-audit-item ep-audit-meta">Laster ...</li></ul>
+        <ul id="ep-audit" class="ep-audit-list" aria-live="polite"><li class="ep-audit-item ep-audit-meta">Laster …</li></ul>
       </div>
 
       <script>
@@ -2372,12 +2627,163 @@ router.get("/eier/:agentId/portal", (req: Request, res: Response) => {
     // for a subject on OWNER_FEATURES_ALLOWED_SUBJECTS (off the list = the
     // portal is byte-identical to before).
     let ownerTheme = false;
-    try { ownerTheme = isSubjectAllowedForOwnerFeatures("rfb", agentId); } catch { ownerTheme = false; }
+    try { ownerTheme = ownerFeatureAccess("owner_theme", "rfb", agentId).allowed; } catch { ownerTheme = false; }
     const pageBody = ownerTheme ? `<style>${OWNER_PORTAL_THEME_CSS}</style>${ownerThemeHtml(body)}` : body;
 
-    return res.send(portalShell(`Eierportal · ${agent.name}`, pageBody));
+    return res.send(portalShell(`Eierportal · ${agent.name}`, pageBody,
+      dashboard ? { ownerShellHtml: renderOwnerShellStart({ agentId, current: "oversikt", profileSlug: slug, counts: actionCounts ?? undefined, ...(itemsPage ? { itemsPage } : {}), statsPage: true }) } : {}));
   } catch (err) {
     console.error("[owner-portal] GET /eier/:agentId/portal error:", err);
+    return res.status(500).send(portalShell(
+      "Feil",
+      `<div class="ep-card"><h1>Noe gikk galt</h1><p>Prøv igjen senere.</p></div>`
+    ));
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────
+// T15c: GET /eier/:agentId/varer — the «Varer» page in the owner shell
+// ─────────────────────────────────────────────────────────────────
+// dev-request 2026-10-30-rfb-eierportal-testrunde-1, punkt 9, slice T15c.
+// Only while ownerItemsPageActiveFor (OWNER_DASHBOARD_ENABLED + allowlist +
+// verified owner + the T13 card's own gate). Otherwise the request goes on
+// (next()) exactly as before this route existed. With the gate's env part on:
+// no session → 302 to the login page, another producer's session → 403, as
+// on /portal. The content is the T13 card (renderOwnerItemsSection) with the
+// same data and the same POST routes; its forms carry tilbake=varer, so the
+// answer lands back here.
+
+/** Tekstpakke B punkt 5: the intro line in «Profilinformasjon» (only with the owner shell). */
+export const OWNER_PORTAL_PROFILE_INTRO = "Rediger profilinformasjonen din. Endringene vises i endringsloggen, og kundeservice kan se dem.";
+
+/** T15c: what is left on /portal where the «Varer» card was (the anchor, one line, the link). */
+export function ownerItemsMovedCardHtml(agentId: string): string {
+  const T = OWNER_SHELL_TEXTS;
+  return `<div class="ep-card" id="${ORDERABILITY_ANCHOR}" data-items-moved="t15c">
+        <h2>${escapeHtml(T.items)}</h2>
+        <p>${escapeHtml(T.itemsMoved)} <a href="${escapeHtml(ownerItemsPagePath(agentId))}">${escapeHtml(T.itemsMovedLink)}</a></p>
+      </div>`;
+}
+
+router.get("/eier/:agentId/varer", (req: Request, res: Response, next: NextFunction) => renderOwnerItemsPage(req, res, null, next));
+
+function renderOwnerItemsPage(req: Request, res: Response, addForm: OwnerItemsAddFormState | null, next?: NextFunction) {
+  const pass = () => (next ? next() : res.status(404).send(portalShell("Fant ikke siden", `<div class="ep-card"><h1>Fant ikke siden</h1></div>`)));
+  try {
+    const agentId = String((req.params as any).agentId || "");
+    // The env part of the gate first: off → exactly as before (no route).
+    if (!ownerItemsPageActiveFor(agentId, true)) return pass();
+    const session = verifyOwnerSession(req);
+    if (!session.valid) return res.redirect(302, `/eier/${encodeURIComponent(agentId)}`);
+    if (session.agentId !== agentId) {
+      return res.status(403).send(portalShell(
+        "Ingen tilgang",
+        `<div class="ep-card">
+          <h1>Ingen tilgang</h1>
+          <p>Sesjonen din er knyttet til en annen produsent. <a href="/eier/${encodeURIComponent(session.agentId || "")}/portal">Gå til din egen portal</a> eller <a href="/eier/${encodeURIComponent(agentId)}">logg inn på nytt</a>.</p>
+        </div>`
+      ));
+    }
+    if (!ownerItemsPageActiveFor(agentId, isVerifiedOwner(agentId, session))) return pass();
+
+    const db = getDb();
+    const agent = db.prepare("SELECT id, name FROM agents WHERE id = ?").get(agentId) as any;
+    if (!agent) return pass();
+
+    // The same card as on /portal before T15c: banner, data, message, form.
+    let banner = "";
+    try {
+      if (stockCheckOn(agentId, { db })) banner = stockCheckBannerHtml(agentId, soonExpiringItems(agentId, { db }), process.env, OWNER_ITEMS_RETURN_VARER);
+    } catch (e) {
+      console.error("[owner-portal] stock-check banner failed:", e instanceof Error ? e.message : "error");
+      banner = "";
+    }
+    const now = new Date();
+    const status = String(req.query.status || "");
+    const card = renderOwnerItemsSection({
+      agentId,
+      model: readOwnerItems(agentId, db, now),
+      now,
+      canEdit: !!sessionClaimantOwnerEmail(agentId, session),
+      bannerHtml: banner,
+      message: addForm ? null : ownerItemsMessageFromQuery(status, req.query as Record<string, unknown>),
+      addForm,
+      returnTo: OWNER_ITEMS_RETURN_VARER,
+    });
+    const body = `
+      <div class="ep-card">
+        <h1>${escapeHtml(OWNER_SHELL_TEXTS.items)}</h1>
+      </div>
+      ${card}
+    `;
+    const pageBody = `<style>${OWNER_PORTAL_THEME_CSS}</style>${ownerThemeHtml(body)}`;
+    const shell = renderOwnerShellStart({
+      agentId, current: "varer", profileSlug: slugify(String(agent.name || "")), counts: ownerActionCounts(db, agentId, now), itemsPage: true, statsPage: true,
+    });
+    return res.send(portalShell(`${OWNER_SHELL_TEXTS.items} · ${agent.name}`, pageBody, { ownerShellHtml: shell }));
+  } catch (err) {
+    console.error("[owner-portal] GET /eier/:agentId/varer error:", err instanceof Error ? err.message : "error");
+    return res.status(500).send(portalShell(
+      "Feil",
+      `<div class="ep-card"><h1>Noe gikk galt</h1><p>Prøv igjen senere.</p></div>`
+    ));
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────
+// T15d: GET /eier/:agentId/statistikk — the «Statistikk» page in the owner shell
+// ─────────────────────────────────────────────────────────────────
+// dev-request 2026-10-30-rfb-eierportal-testrunde-1, punkt 9, slice T15d.
+// Only while ownerStatsPageActiveFor (OWNER_DASHBOARD_ENABLED + allowlist +
+// verified owner). Otherwise the request goes on (next()) exactly as before
+// this route existed. With the gate's env part on: no session → 302 to the
+// login page, another producer's session → 403, as on /varer. The content is
+// the /selger Statistikk tab's sections (owner-ui/stats-page.ts) from the same
+// getOwnerStats() read as GET /api/agents/:id/owner-stats; a failed read →
+// «—» and one line (200). Read only.
+
+router.get("/eier/:agentId/statistikk", (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const agentId = String((req.params as any).agentId || "");
+    // The env part of the gate first: off → exactly as before (no route).
+    if (!ownerStatsPageActiveFor(agentId, true)) return next();
+    const session = verifyOwnerSession(req);
+    if (!session.valid) return res.redirect(302, `/eier/${encodeURIComponent(agentId)}`);
+    if (session.agentId !== agentId) {
+      return res.status(403).send(portalShell(
+        "Ingen tilgang",
+        `<div class="ep-card">
+          <h1>Ingen tilgang</h1>
+          <p>Sesjonen din er knyttet til en annen produsent. <a href="/eier/${encodeURIComponent(session.agentId || "")}/portal">Gå til din egen portal</a> eller <a href="/eier/${encodeURIComponent(agentId)}">logg inn på nytt</a>.</p>
+        </div>`
+      ));
+    }
+    if (!ownerStatsPageActiveFor(agentId, isVerifiedOwner(agentId, session))) return next();
+
+    const db = getDb();
+    const agent = db.prepare("SELECT id, name FROM agents WHERE id = ?").get(agentId) as any;
+    if (!agent) return next();
+
+    const now = new Date();
+    // Same read and path derivation as GET /api/agents/:id/owner-stats.
+    let stats: ReturnType<typeof getOwnerStats> | null = null;
+    try {
+      stats = getOwnerStats(db, agentId, `/produsent/${slugify(String(agent.name || ""))}`, now.getTime());
+    } catch (e) {
+      console.error("[owner-portal] statistikk page read failed:", e instanceof Error ? e.message : "error");
+      stats = null;
+    }
+    const body = renderOwnerStatsPageBody({ stats, nowMs: now.getTime() });
+    const pageBody = `<style>${OWNER_PORTAL_THEME_CSS}</style>${ownerThemeHtml(body)}`;
+    const shell = renderOwnerShellStart({
+      agentId, current: "statistikk", profileSlug: slugify(String(agent.name || "")), counts: ownerActionCounts(db, agentId, now),
+      ...(ownerItemsPageActiveFor(agentId, true) ? { itemsPage: true } : {}),
+      statsPage: true,
+    });
+    res.setHeader("Cache-Control", "no-store");
+    return res.send(portalShell(`${OWNER_STATS_PAGE_TEXTS.title} · ${agent.name}`, pageBody, { ownerShellHtml: shell }));
+  } catch (err) {
+    console.error("[owner-portal] GET /eier/:agentId/statistikk error:", err instanceof Error ? err.message : "error");
     return res.status(500).send(portalShell(
       "Feil",
       `<div class="ep-card"><h1>Noe gikk galt</h1><p>Prøv igjen senere.</p></div>`
@@ -2555,6 +2961,30 @@ const ORDER_EMAIL_ERROR_STATUS: Record<string, string> = {
   rate_limited: "order_email_rate",
 };
 
+// beta-for-alle S3: the portal PRG status after opt-in / opt-out / interest
+// (POST /eier/:id/beta/*). Texts are the placeholders in beta-texts.ts (AC8).
+const BETA_STATUS_ALERTS: Record<string, { ok: boolean; text: string }> = {
+  beta_on: { ok: true, text: BETA_TEXTS.alertOn },
+  beta_capped: { ok: true, text: BETA_TEXTS.alertCapped },
+  beta_interest: { ok: true, text: BETA_TEXTS.alertInterest },
+  beta_interest_exists: { ok: true, text: BETA_TEXTS.alertInterestExists },
+  beta_off: { ok: true, text: BETA_TEXTS.alertOff },
+  beta_no_change: { ok: true, text: BETA_TEXTS.alertNoChange },
+  beta_not_offered: { ok: false, text: BETA_TEXTS.alertNotOffered },
+  beta_terms: { ok: false, text: BETA_TEXTS.alertTermsRequired },
+  beta_error: { ok: false, text: BETA_TEXTS.alertError },
+};
+
+/**
+ * The beta PRG alert for a `status`, or null. Only in OWNER_BETA_MODE=offer, so
+ * with the flag off/unset the portal is byte-identical to today (AC1) and an
+ * unknown status falls through, exactly as before.
+ */
+function betaPortalAlert(status: string): { ok: boolean; text: string } | null {
+  if (ownerBetaMode() !== "offer") return null;
+  return Object.prototype.hasOwnProperty.call(BETA_STATUS_ALERTS, status) ? BETA_STATUS_ALERTS[status] : null;
+}
+
 const orderEmailConfirmLimiter = rateLimit({
   windowMs: 60 * 1000,
   max: 30,
@@ -2588,6 +3018,7 @@ router.post("/eier/:agentId/order-email", express.urlencoded({ extended: false }
     const out = await requestOwnerOrderEmailChange(req, agentId, req.body?.email);
     if (out.status === 401) return res.redirect(303, `/eier/${encodeURIComponent(agentId)}`);
     if (out.status === 200) return res.redirect(303, `${base}?status=order_email_sent#bestillinger`);
+    if (out.status === 403 && out.body?.error === "claimant_login_required") return res.status(403).send(ownerEmailNeedsClaimantLoginPage(agentId, "order_email"));
     const mapped = ORDER_EMAIL_ERROR_STATUS[String(out.body?.error || "")];
     if (mapped) return res.redirect(303, `${base}?status=${mapped}#bestillinger`);
     if (out.status === 403 && out.body?.error === "ownership_not_verified") return res.status(403).send(ownerNotVerifiedPage(agentId));
@@ -2709,6 +3140,10 @@ router.post("/eier/:agentId/save", express.urlencoded({ extended: false }), asyn
     for (const key of EDITABLE_FIELDS) {
       const v = (req.body as any)[`field_${key}`];
       if (v !== undefined) payload[key] = String(v);
+    }
+    // dev-request 2026-11-06 (AC 3): same rule as update-profile, answered with the page.
+    if ("email" in payload && profileEmailChangeNeedsClaimant(agentId, session, payload.email)) {
+      return res.status(403).send(ownerEmailNeedsClaimantLoginPage(agentId, "profile_email"));
     }
     const url = `${req.protocol}://${req.get("host")}/api/agents/${encodeURIComponent(agentId)}/update-profile`;
     const resp = await fetch(url, {
@@ -2941,10 +3376,14 @@ export function ownerOrderabilityAlert(status: string, rawFields: unknown, rawNo
     case "vare_finnes": return { ok: false, text: "Du har allerede en vare med det navnet. Bekreft den i listen i stedet." };
     case "vare_kan_ikke_bekreftes": return { ok: false, text: "Denne varen kan ikke bestilles her, så den kan ikke bekreftes." };
     case "vare_feil": return { ok: false, text: "Klarte ikke å lagre. Prøv igjen." };
+    // T13 V1b
+    case "vare_utsolgt": return { ok: true, text: OWNER_ITEMS_TEXT_NB.markedSoldOut };
+    case "vare_kan_ikke_merkes": return { ok: false, text: OWNER_ITEMS_INVENTED_TEXT_NB.cannotMarkSoldOut };
+    case "vare_lagt_til_ikke_lager": return { ok: true, text: OWNER_ITEMS_INVENTED_TEXT_NB.addedNotInStock };
     case "vare_ugyldig": {
       const fields = String(typeof rawFields === "string" ? rawFields : "")
         .split(",")
-        .filter((f): f is OwnerProductField => Object.prototype.hasOwnProperty.call(OWNER_PRODUCT_FIELD_TEXT_NB, f));
+        .filter((f): f is OwnerProductB1Field => Object.prototype.hasOwnProperty.call(OWNER_PRODUCT_FIELD_TEXT_NB, f));
       const detail = fields.map((f) => OWNER_PRODUCT_FIELD_TEXT_NB[f]).join(" ");
       return { ok: false, text: `Varen ble ikke lagt til. ${detail || "Sjekk feltene og prøv igjen."}` };
     }
@@ -3037,6 +3476,47 @@ export function ownerProductsNeedClaimantLoginPage(agentId: string): string {
   );
 }
 
+/**
+ * dev-request 2026-11-06-rfb-krav-for-portal-og-okter-ved-eierskifte (AC 3):
+ * the e-mail writes that need the verified claimant's own login, as products do.
+ */
+export type OwnerClaimantEmailField = "order_email" | "profile_email";
+
+export const OWNER_CLAIMANT_EMAIL_MESSAGES: Record<OwnerClaimantEmailField, string> = {
+  order_email: "For å endre adressen bestillingene sendes til, må du logge inn med e-postadressen til den som har bekreftet eierskapet til profilen.",
+  profile_email: "For å endre e-postadressen på profilen må du logge inn med e-postadressen til den som har bekreftet eierskapet til profilen.",
+};
+
+/** 403 page: verified owner, but this session may not change the order or profile e-mail (not the claimant's own login). */
+export function ownerEmailNeedsClaimantLoginPage(agentId: string, field: OwnerClaimantEmailField): string {
+  const id = encodeURIComponent(agentId);
+  return portalShell(
+    "Logg inn med eierens e-post",
+    `<div class="ep-card" data-claimant-login-required="1">
+          <h1>Logg inn med eierens e-postadresse</h1>
+          <p>${escapeHtml(OWNER_CLAIMANT_EMAIL_MESSAGES[field])} Ingenting er endret.</p>
+          <a class="ep-btn ep-btn-primary" href="/selger?agent=${id}">Logg inn med eierens e-post</a>
+        </div>`
+  );
+}
+
+/**
+ * True when this save would change the profile e-mail (agent_knowledge.email,
+ * compared as the save compares it) and the session is not the verified
+ * claimant's own login — the save must then be refused as a whole.
+ */
+export function profileEmailChangeNeedsClaimant(
+  agentId: string,
+  session: { token?: string } | null | undefined,
+  rawEmail: unknown,
+): boolean {
+  if (rawEmail === undefined) return false;
+  const row = getDb().prepare("SELECT email FROM agent_knowledge WHERE agent_id = ?").get(agentId) as { email?: string | null } | undefined;
+  if (!row) return false; // no profile: the save answers agent_not_found itself
+  if (normalizeOwnerProfileValue("email", rawEmail) === normalizeOwnerProfileValue("email", row.email)) return false;
+  return !sessionClaimantOwnerEmail(agentId, session);
+}
+
 type OwnerOrderabilityAuth = { ok: true; agentId: string; email: string | null } | { ok: false };
 
 /** Flag + allowlist, session, Origin and strict ownership for the B1 POSTs; answers itself on failure. */
@@ -3070,8 +3550,56 @@ function ownerOrderabilityAuth(req: Request, res: Response): OwnerOrderabilityAu
   return { ok: true, agentId, email: ownerSessionEmail(session.token) };
 }
 
-function orderabilityBack(agentId: string, status: string, extra = ""): string {
-  return `/eier/${encodeURIComponent(agentId)}/portal?status=${status}${extra}#${ORDERABILITY_ANCHOR}`;
+/** T15c: which owner page a products POST goes back to — one of two fixed paths. */
+type OwnerItemsBackPage = "portal" | "varer";
+
+/**
+ * T15c: «varer» when the form said tilbake=varer (it stood on the Varer page)
+ * and that page exists for this owner (the POST's auth already checked the
+ * session and ownership); else «portal», as before. Only picks between two
+ * fixed internal paths — nothing from the request ends up in the URL.
+ */
+function ownerItemsBackPage(req: Request, agentId: string): OwnerItemsBackPage {
+  try {
+    const raw = (req.body || {})[OWNER_ITEMS_RETURN_FIELD];
+    return raw === OWNER_ITEMS_RETURN_VARER && ownerItemsPageActiveFor(agentId, true) ? "varer" : "portal";
+  } catch {
+    return "portal";
+  }
+}
+
+function orderabilityBack(agentId: string, status: string, extra = "", page: OwnerItemsBackPage = "portal"): string {
+  return `/eier/${encodeURIComponent(agentId)}/${page === "varer" ? "varer" : "portal"}?status=${status}${extra}#${ORDERABILITY_ANCHOR}`;
+}
+
+/** T13 V1a: a row's own POST → back to that row, with the message placed there (`ved=vare-<id>#vare-<id>`). */
+function itemRowBack(agentId: string, status: string, productId: string, page: OwnerItemsBackPage = "portal"): string {
+  const anchor = encodeURIComponent(ownerItemAnchor(productId));
+  return `/eier/${encodeURIComponent(agentId)}/${page === "varer" ? "varer" : "portal"}?status=${status}&ved=${anchor}#${anchor}`;
+}
+
+/** T15c: «Fant ikke varen» — its link back to the page the form stood on. */
+function itemNotFoundPage(agentId: string, page: OwnerItemsBackPage): string {
+  return portalShell("Fant ikke varen", `<div class="ep-card"><h1>Fant ikke varen</h1><p><a href="/eier/${encodeURIComponent(agentId)}/${page === "varer" ? "varer" : "portal"}#${ORDERABILITY_ANCHOR}">Tilbake til varene</a></p></div>`);
+}
+
+/**
+ * T13 V1a: status=… (and ved=, uten_pris=, felt=) after a products POST → the
+ * «Varer» card's message; null = not ours. The texts are the B1 alerts; the
+ * missing-price count after «Bekreft alle» is the spec's sentence.
+ */
+export function ownerItemsMessageFromQuery(status: string, query: Record<string, unknown>): OwnerItemsMessage | null {
+  const base = ownerOrderabilityAlert(status, query.felt);
+  if (!base) return null;
+  let text = base.text;
+  const rawK = query.uten_pris;
+  if ((status === "varer_bekreftet" || status === "ingen_varer_bekreftet") && typeof rawK === "string" && /^\d{1,5}$/.test(rawK)) {
+    const extra = ownerItemsMissingPriceText(Number(rawK));
+    if (extra) text = `${text} ${extra}`;
+  }
+  const ved = typeof query.ved === "string" ? query.ved : "";
+  const productId = ved.startsWith("vare-") && ved.length <= 205 ? ved.slice(5) : null;
+  return { ok: base.ok, text, productId };
 }
 
 // B2 (products.stock_check): the banner above the list and its one POST.
@@ -3081,7 +3609,7 @@ function orderabilityBack(agentId: string, status: string, extra = ""): string {
 //   confirmable under the B1 rule. Same owner checks as the B1 POSTs.
 
 /** The B2 banner: the orderable items whose stock status expires within 3 days. "" when none. */
-export function stockCheckBannerHtml(agentId: string, items: StockCheckItem[], env: NodeJS.ProcessEnv = process.env): string {
+export function stockCheckBannerHtml(agentId: string, items: StockCheckItem[], env: NodeJS.ProcessEnv = process.env, returnTo: "varer" | null = null): string {
   if (items.length === 0) return "";
   const id = encodeURIComponent(agentId);
   // B2b-3: soft-expiry texts when the rule is active for the producer; off → unchanged.
@@ -3097,7 +3625,7 @@ export function stockCheckBannerHtml(agentId: string, items: StockCheckItem[], e
           <strong>${heading}</strong>
           <p style="margin:6px 0;">${para}</p>
           <ul>${lis}</ul>
-          <form method="post" action="/eier/${id}/varer/bekreft-lagerpaminnelse" style="margin:8px 0 0;">
+          <form method="post" action="/eier/${id}/varer/bekreft-lagerpaminnelse" style="margin:8px 0 0;">${ownerItemsReturnInput(returnTo)}
             ${hidden}
             <button type="submit" class="ep-btn ep-btn-primary">Bekreft at varene fortsatt er på lager</button>
           </form>
@@ -3107,61 +3635,109 @@ export function stockCheckBannerHtml(agentId: string, items: StockCheckItem[], e
 router.post("/eier/:agentId/varer/bekreft-lagerpaminnelse", express.urlencoded({ extended: false }), (req: Request, res: Response) => {
   const auth = ownerOrderabilityAuth(req, res);
   if (!auth.ok) return;
+  const page = ownerItemsBackPage(req, auth.agentId);
   try {
     const raw = (req.body || {}).id;
     const ids = (Array.isArray(raw) ? raw : [raw]).filter((x): x is string => typeof x === "string" && x.length > 0 && x.length <= 200).slice(0, 200);
     const r = confirmStockCheckItems(auth.agentId, ids, { actorEmail: auth.email, via: "portal" });
-    return res.redirect(303, orderabilityBack(auth.agentId, r.confirmed.length > 0 ? "lager_bekreftet" : "ingen_varer_bekreftet"));
+    return res.redirect(303, orderabilityBack(auth.agentId, r.confirmed.length > 0 ? "lager_bekreftet" : "ingen_varer_bekreftet", "", page));
   } catch (err) {
     console.error("[owner-portal] POST varer/bekreft-lagerpaminnelse error:", err instanceof Error ? err.message : "error");
-    return res.redirect(303, orderabilityBack(auth.agentId, "vare_feil"));
+    return res.redirect(303, orderabilityBack(auth.agentId, "vare_feil", "", page));
   }
 });
 
 router.post("/eier/:agentId/varer/bekreft-alle", express.urlencoded({ extended: false }), (req: Request, res: Response) => {
   const auth = ownerOrderabilityAuth(req, res);
   if (!auth.ok) return;
+  const page = ownerItemsBackPage(req, auth.agentId);
   try {
-    const r = confirmAllOwnerProductsInStock(auth.agentId, { actorEmail: auth.email });
+    // T13 V1a: «Bekreft alle ({n})» sends the ids it lists; without ids (an
+    // older form) every confirmable row, as before.
+    const raw = (req.body || {}).id;
+    const ids = raw === undefined
+      ? undefined
+      : (Array.isArray(raw) ? raw : [raw]).filter((x): x is string => typeof x === "string" && x.length > 0 && x.length <= 200).slice(0, 500);
+    const r = confirmAllOwnerProductsInStock(auth.agentId, { actorEmail: auth.email, ids });
     const extra = r.skipped_missing_price > 0 ? `&uten_pris=${r.skipped_missing_price}` : "";
-    return res.redirect(303, orderabilityBack(auth.agentId, r.confirmed > 0 ? "varer_bekreftet" : "ingen_varer_bekreftet", extra));
+    return res.redirect(303, orderabilityBack(auth.agentId, r.confirmed > 0 ? "varer_bekreftet" : "ingen_varer_bekreftet", extra, page));
   } catch (err) {
     console.error("[owner-portal] POST varer/bekreft-alle error:", err instanceof Error ? err.message : "error");
-    return res.redirect(303, orderabilityBack(auth.agentId, "vare_feil"));
+    return res.redirect(303, orderabilityBack(auth.agentId, "vare_feil", "", page));
   }
 });
 
 router.post("/eier/:agentId/varer/ny", express.urlencoded({ extended: false }), (req: Request, res: Response) => {
   const auth = ownerOrderabilityAuth(req, res);
   if (!auth.ok) return;
+  const page = ownerItemsBackPage(req, auth.agentId);
   try {
     const b = (req.body || {}) as Record<string, unknown>;
+    // T13 V1b: the «Varer» card's form (skjema=v1b) adds Kategori, «Varen er
+    // på lager nå» (unticked sends nothing → not in stock) and «Er varen
+    // ferdigpakket?». It goes back to the new row; a refusal renders the
+    // portal again with the form open and the values kept. Without the marker
+    // (the B1 form) everything is as before.
+    const v1b = b.skjema === "v1b";
     const r = addOwnerProduct(auth.agentId, {
       name: b.name, price: b.price, unit: b.unit, ingredients: b.ingredients, allergens: b.allergens, net_weight: b.net_weight,
+      ...(v1b ? { category: b.category, in_stock: b.paa_lager === "1", packaged: b.ferdigpakket === "ja" } : {}),
     }, { actorEmail: auth.email });
-    if (r.ok) return res.redirect(303, orderabilityBack(auth.agentId, "vare_lagt_til"));
-    if (r.error === "exists") return res.redirect(303, orderabilityBack(auth.agentId, "vare_finnes"));
-    return res.redirect(303, orderabilityBack(auth.agentId, "vare_ugyldig", `&felt=${encodeURIComponent(r.fields.join(","))}`));
+    if (v1b) {
+      if (r.ok) return res.redirect(303, itemRowBack(auth.agentId, r.in_stock ? "vare_lagt_til" : "vare_lagt_til_ikke_lager", r.product_id, page));
+      const message = r.error === "exists" ? ownerOrderabilityAlert("vare_finnes", undefined)!.text : ownerItemsAddErrorText(r.fields);
+      res.status(422);
+      const state = { values: ownerItemsAddFormValues(b), message, fields: r.error === "exists" ? ["name" as const] : r.fields };
+      // T15c: from the Varer page the refusal is shown there, with the form open.
+      return page === "varer" ? renderOwnerItemsPage(req, res, state) : renderOwnerPortalPage(req, res, state);
+    }
+    if (r.ok) return res.redirect(303, orderabilityBack(auth.agentId, "vare_lagt_til", "", page));
+    if (r.error === "exists") return res.redirect(303, orderabilityBack(auth.agentId, "vare_finnes", "", page));
+    return res.redirect(303, orderabilityBack(auth.agentId, "vare_ugyldig", `&felt=${encodeURIComponent(r.fields.join(","))}`, page));
   } catch (err) {
     console.error("[owner-portal] POST varer/ny error:", err instanceof Error ? err.message : "error");
-    return res.redirect(303, orderabilityBack(auth.agentId, "vare_feil"));
+    return res.redirect(303, orderabilityBack(auth.agentId, "vare_feil", "", page));
+  }
+});
+
+// T13 V1b «Merk som utsolgt»: the same owner checks as «Bekreft på lager»;
+// the write is supply-graph setProducerAvailabilityByProductId(…,
+// 'out_of_stock') (services/owner-orderability markOwnerProductSoldOut).
+// «På lager igjen» posts to …/bekreft.
+router.post("/eier/:agentId/varer/:productId/utsolgt", express.urlencoded({ extended: false }), (req: Request, res: Response) => {
+  const auth = ownerOrderabilityAuth(req, res);
+  if (!auth.ok) return;
+  const page = ownerItemsBackPage(req, auth.agentId);
+  try {
+    const productId = String((req.params as any).productId || "");
+    const r = markOwnerProductSoldOut(auth.agentId, productId, { actorEmail: auth.email });
+    if (r.ok) return res.redirect(303, itemRowBack(auth.agentId, "vare_utsolgt", productId, page));
+    if (r.error === "not_found") {
+      return res.status(404).send(itemNotFoundPage(auth.agentId, page));
+    }
+    return res.redirect(303, itemRowBack(auth.agentId, "vare_kan_ikke_merkes", productId, page));
+  } catch (err) {
+    console.error("[owner-portal] POST varer/:productId/utsolgt error:", err instanceof Error ? err.message : "error");
+    return res.redirect(303, orderabilityBack(auth.agentId, "vare_feil", "", page));
   }
 });
 
 router.post("/eier/:agentId/varer/:productId/bekreft", express.urlencoded({ extended: false }), (req: Request, res: Response) => {
   const auth = ownerOrderabilityAuth(req, res);
   if (!auth.ok) return;
+  const page = ownerItemsBackPage(req, auth.agentId);
   try {
-    const r = confirmOwnerProductInStock(auth.agentId, String((req.params as any).productId || ""), { actorEmail: auth.email });
-    if (r.ok) return res.redirect(303, orderabilityBack(auth.agentId, "vare_bekreftet"));
-    if (r.error === "missing_price") return res.redirect(303, orderabilityBack(auth.agentId, "vare_mangler_pris"));
+    const productId = String((req.params as any).productId || "");
+    const r = confirmOwnerProductInStock(auth.agentId, productId, { actorEmail: auth.email });
+    if (r.ok) return res.redirect(303, itemRowBack(auth.agentId, "vare_bekreftet", productId, page));
+    if (r.error === "missing_price") return res.redirect(303, itemRowBack(auth.agentId, "vare_mangler_pris", productId, page));
     if (r.error === "not_found") {
-      return res.status(404).send(portalShell("Fant ikke varen", `<div class="ep-card"><h1>Fant ikke varen</h1><p><a href="/eier/${encodeURIComponent(auth.agentId)}/portal#${ORDERABILITY_ANCHOR}">Tilbake til varene</a></p></div>`));
+      return res.status(404).send(itemNotFoundPage(auth.agentId, page));
     }
-    return res.redirect(303, orderabilityBack(auth.agentId, "vare_kan_ikke_bekreftes"));
+    return res.redirect(303, itemRowBack(auth.agentId, "vare_kan_ikke_bekreftes", productId, page));
   } catch (err) {
     console.error("[owner-portal] POST varer/:productId/bekreft error:", err instanceof Error ? err.message : "error");
-    return res.redirect(303, orderabilityBack(auth.agentId, "vare_feil"));
+    return res.redirect(303, orderabilityBack(auth.agentId, "vare_feil", "", page));
   }
 });
 
@@ -3208,6 +3784,7 @@ export function productImportPortalAlert(
   status: string,
   query: { publisert?: unknown; fjernet?: unknown; avvist?: unknown },
   stockHint: string,
+  weeklyNudgeHtml = "",
 ): { ok: boolean; html: string } | null {
   const num = (v: unknown) => (typeof v === "string" && /^\d{1,4}$/.test(v) ? Number(v) : 0);
   const varer = (n: number) => `${n} ${n === 1 ? "vare" : "varer"}`;
@@ -3223,7 +3800,7 @@ export function productImportPortalAlert(
       if (rej > 0) text += ` ${varer(rej)} kunne ikke legges inn (kategorinavn, alkohol eller tjeneste).`;
       return {
         ok: true,
-        html: `<span data-import-published="${pub}" data-import-removed="${rem}">${escapeHtml(text)}</span>${pub > 0 ? ` ${stockHint}` : ""}`,
+        html: `<span data-import-published="${pub}" data-import-removed="${rem}">${escapeHtml(text)}</span>${pub > 0 ? ` ${stockHint}` : ""}${pub > 0 && weeklyNudgeHtml ? ` ${weeklyNudgeHtml}` : ""}`,
       };
     }
     case "produktimport_grense": return { ok: false, html: escapeHtml(OWNER_FETCH_DAILY_LIMIT_MESSAGE) };
@@ -3235,13 +3812,32 @@ export function productImportPortalAlert(
   }
 }
 
+/**
+ * Skive 4-2c: after a publish, the pointer to the «Mine valg» weekly-sync row.
+ * Decided from stored state at render time with the import page's own rule
+ * (importPageAutoSyncChoice: PRODUCT_AUTO_SYNC_ENABLED on and is_verified = 1)
+ * plus the «Mine valg» allowlist (isSubjectAllowedForOwnerFeatures, as its page gate;
+ * mode 'weekly' = already on, so no nudge). "" otherwise. Never writes.
+ */
+export function weeklySyncNudgeHtml(agentId: string): string {
+  let choice: ReturnType<typeof importPageAutoSyncChoice> = null;
+  try {
+    // «Mine valg» 404s for subjects off the allowlist (pageGate): no link to a page the owner cannot open.
+    if (!ownerFeatureAccess("mine_valg", "rfb", agentId).allowed) return "";
+    choice = importPageAutoSyncChoice(agentId);
+  } catch { choice = null; }
+  if (!choice || choice.mode === "weekly") return "";
+  const href = `/eier/${encodeURIComponent(agentId)}/valg#${ownerRowAnchor(PRODUCT_WEEKLY_SYNC_KEY)}`;
+  return `<span data-weekly-sync-nudge="1">${escapeHtml("Vil du at vi holder prisene oppdatert hver uke? Slå det på i")} <a href="${escapeHtml(href)}">«Mine valg»</a>.</span>`;
+}
+
 /** Where imported products are made orderable: the B1 card when it is on for this profile, else a plain sentence. */
 export function productImportStockHintHtml(agentId: string): string {
   let b1 = false;
   try { b1 = ownerOrderabilityPortalEnabledFor(agentId); } catch { b1 = false; }
   const text = "Importerte varer kan ikke bestilles før du har bekreftet at de er på lager";
   return b1
-    ? `<span data-stock-hint="b1">${text} under <a href="/eier/${encodeURIComponent(agentId)}/portal#${ORDERABILITY_ANCHOR}">«Varer som kan bestilles»</a>.</span>`
+    ? `<span data-stock-hint="b1">${text} under <a href="/eier/${encodeURIComponent(agentId)}/portal#${ORDERABILITY_ANCHOR}">«Varer»</a>.</span>`
     : `<span data-stock-hint="text">${text}.</span>`;
 }
 
@@ -3251,6 +3847,70 @@ export function productImportCardVisible(agentId: string, session: { valid: bool
   if (agentIsVerified !== 1) return false;
   if (!isVerifiedOwner(agentId, session)) return false;
   return !!profileWebsite(agentId);
+}
+
+/** Offer card texts (owner-approved verbatim, daniel-responses/2026-11-25-live-brief-svar-eiertekster-og-tre-saker.md, point 4). */
+export const PRODUCT_IMPORT_OFFER_TITLE = "Hent varene dine fra nettsiden din";
+export const PRODUCT_IMPORT_OFFER_BUTTON = "Hent produkter fra nettsiden min";
+export const PRODUCT_IMPORT_OFFER_DISMISS = "Ikke nå";
+export const productImportOfferTextHtml = (website: string | null | undefined): string =>
+  `Vi kan lese varer og priser fra ${escapeHtml(siteDomain(website))} og legge dem klare til deg. Du ser alt først og velger selv hva som publiseres. Ingenting hentes før du trykker.`;
+
+/**
+ * Offer card at the top of the portal: same requirements as the import card (productImportCardVisible), and only until
+ * the owner has pressed «Ikke nå» or started an import. Pure read; the button posts to the existing «hent» route.
+ */
+export function productImportOfferCardHtml(agentId: string, session: { valid: boolean; agentId?: string }, agentIsVerified: number): string {
+  if (!productImportCardVisible(agentId, session, agentIsVerified)) return "";
+  if (productImportOfferDismissed(agentId) || productImportStartedBefore(agentId)) return "";
+  const id = encodeURIComponent(agentId);
+  return `<div class="ep-card" data-product-import-offer="1">
+        <h2>${PRODUCT_IMPORT_OFFER_TITLE}</h2>
+        <p>${productImportOfferTextHtml(profileWebsite(agentId))}</p>
+        <div class="ep-form-actions">
+          <form method="post" action="/eier/${id}/produktimport/hent" style="margin:0;">
+            <button type="submit" class="ep-btn ep-btn-primary">${PRODUCT_IMPORT_OFFER_BUTTON}</button>
+          </form>
+          <form method="post" action="/eier/${id}/produktimport/ikke-na" style="margin:0;">
+            <button type="submit" class="ep-btn ep-btn-secondary">${PRODUCT_IMPORT_OFFER_DISMISS}</button>
+          </form>
+        </div>
+      </div>
+
+      `;
+}
+
+/** «Varene dine er hentet» card texts (owner-approved verbatim, daniel-responses/2026-11-29-live-tekst-kort-med-tillegg-og-epostlinje-godkjent.md). */
+export const PRODUCT_IMPORT_READY_TITLE = "Varene dine er hentet";
+export const PRODUCT_IMPORT_READY_BUTTON = "Se over varene";
+export const PRODUCT_IMPORT_READY_DISMISS = "Ikke nå";
+export const PRODUCT_IMPORT_READY_CHECK_PRICE_LINE = "Noen av varene er merket «Sjekk prisen».";
+export const productImportReadyTextHtml = (count: number, domain: string, dateText: string): string =>
+  `Vi har hentet ${count === 1 ? "1 vare" : `${count} varer`} fra ${escapeHtml(domain)} ${escapeHtml(dateText)}. Se over dem og bekreft de du selger. Ingenting vises for kunder før du har bekreftet. Mangler det noe, kan du legge det til selv.`;
+
+/**
+ * The «Varene dine er hentet» card at the top of the portal / dashboard: a verified owner (agents.is_verified = 1)
+ * with unprocessed suggestions, flag PRODUCT_PREFETCH_OWNER_ENABLED on, not dismissed. Pure read.
+ */
+export function productImportReadyCardHtml(agentId: string, session: { valid: boolean; agentId?: string }, agentIsVerified: number, nowMs: number = Date.now()): string {
+  if (agentIsVerified !== 1) return "";
+  if (!isVerifiedOwner(agentId, session)) return "";
+  const card = getReadyCard(agentId);
+  if (!card) return "";
+  const id = encodeURIComponent(agentId);
+  return `<div class="ep-card" data-product-import-ready="1" data-ready-count="${card.count}">
+        <h2>${PRODUCT_IMPORT_READY_TITLE}</h2>
+        <p>${productImportReadyTextHtml(card.count, card.domain, readyCardDateText(card.fetched_at, nowMs))}</p>${card.has_check_price ? `
+        <p data-ready-check-price="1">${PRODUCT_IMPORT_READY_CHECK_PRICE_LINE}</p>` : ""}
+        <div class="ep-form-actions">
+          <a class="ep-btn ep-btn-primary" href="${escapeHtml(card.href)}">${PRODUCT_IMPORT_READY_BUTTON}</a>
+          <form method="post" action="/eier/${id}/produktimport/kort-ikke-na" style="margin:0;">
+            <button type="submit" class="ep-btn ep-btn-secondary">${PRODUCT_IMPORT_READY_DISMISS}</button>
+          </form>
+        </div>
+      </div>
+
+      `;
 }
 
 type ImportOverview = ReturnType<typeof getOwnerImportOverview>;

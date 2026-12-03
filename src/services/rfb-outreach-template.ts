@@ -33,7 +33,19 @@ import {
 
 export const RFB_OUTREACH_TEMPLATE_ID = "rfb-outreach-v4";
 export const RFB_OUTREACH_FOLLOWUP_TEMPLATE_ID = "rfb-outreach-v4-followup";
-export type RfbOutreachTemplateId = typeof RFB_OUTREACH_TEMPLATE_ID | typeof RFB_OUTREACH_FOLLOWUP_TEMPLATE_ID;
+/**
+ * Texts K and L (dev-request 2026-11-29-rfb-tynn-profil-egen-tekst-i-stedet-
+ * for-hold): first / second contact for a profile the gate would otherwise
+ * hold only for generic_products_only / categories_not_corroborated. Sent
+ * only while RFB_THIN_PROFILE_TEXT_ENABLED is on (services/rfb-marketing-daily.ts).
+ */
+export const RFB_OUTREACH_THIN_TEMPLATE_ID = "rfb-outreach-v4-thin";
+export const RFB_OUTREACH_THIN_FOLLOWUP_TEMPLATE_ID = "rfb-outreach-v4-thin-followup";
+export type RfbOutreachTemplateId =
+  | typeof RFB_OUTREACH_TEMPLATE_ID
+  | typeof RFB_OUTREACH_FOLLOWUP_TEMPLATE_ID
+  | typeof RFB_OUTREACH_THIN_TEMPLATE_ID
+  | typeof RFB_OUTREACH_THIN_FOLLOWUP_TEMPLATE_ID;
 
 /** Daniel's mobile number (fixed value, same constant as Opplevagent v4). */
 export const RFB_OUTREACH_SIGNATURE_PHONE = GARDSSALG_OUTREACH_SIGNATURE_PHONE;
@@ -206,6 +218,78 @@ export function renderRfbOutreachFollowup(input: RfbOutreachRenderInput): RfbOut
   const first = typeof input.firstSubject === "string" ? input.firstSubject.trim() : "";
   return {
     template: RFB_OUTREACH_FOLLOWUP_TEMPLATE_ID,
+    variant,
+    subject: first ? `Re: ${first}` : rfbOutreachSubject("A", input.producerName),
+    text: paragraphs.join("\n\n"),
+  };
+}
+
+// ─── Texts K and L — thin profile (dev-request 2026-11-29-rfb-tynn-profil-
+// egen-tekst-i-stedet-for-hold) ─────────────────────────────────────────────
+//
+// VERBATIM from A2A marketing-drafts/2026-11-29-utkast-rfb-tekst-tynn-profil.md
+// (K and L approved by Daniel 2026-11-29; the yes/no alternative in the same
+// file was NOT chosen and is not built). Subjects, sender, fields, signature
+// and privacy line as in H/I. K differs from H in its first sentence and third
+// paragraph; L differs from I at the end of its first paragraph and keeps the
+// promise «Jeg skriver ikke igjen om dette» (so L is a promise template —
+// services/rfb-outreach-promise.ts).
+
+/** Text K — first contact, thin profile. Same inputs, subject and refusals as text H. */
+export function renderRfbOutreachThinEmail(input: RfbOutreachRenderInput): RfbOutreachRendered {
+  const navn = requireName(input);
+  requireProfileUrl(input);
+  const count = rfbOutreachProducerCountLabel(input.producerCountTotal);
+  if (!count) {
+    throw new RfbOutreachRenderError(`producer count ${input.producerCountTotal} too small for {N}`);
+  }
+  const firstName = typeof input.contactFirstName === "string" ? input.contactFirstName.trim() : "";
+  const variant = rfbOutreachSubjectVariant(input.agentId);
+
+  const paragraphs = [
+    firstName ? `Hei ${firstName},` : "Hei,",
+    `Jeg har ett spørsmål om ${navn}: hva selger dere? Jeg heter Daniel Fredriksen og driver Rett fra Bonden, en gratis oversikt over mer enn ${count} norske matprodusenter. Dere står der allerede:`,
+    input.profileUrl,
+    `Jeg er usikker på om vi har fått med de riktige varene, og jeg vil ikke gjette. Svar gjerne med to eller tre linjer om hva dere selger og hvor folk kan kjøpe det, så retter jeg siden. Er noe annet feil, retter jeg det også.`,
+    `Grunnen til at jeg gjør dette, er at mange nå spør ChatGPT og lignende tjenester om hvor de kan kjøpe lokal mat. Små produsenter kommer ofte ikke med i svarene, fordi informasjonen om dem er spredt eller gammel. Rett fra Bonden samler den og setter den opp slik at disse tjenestene kan lese den. Det erstatter ikke nettsiden deres, men gjør at dere blir funnet der folk nå spør.`,
+    `Det koster ingenting å stå der, og dere binder dere ikke til noe. Vil dere styre siden selv, svarer dere bare på denne e-posten, så hjelper jeg dere med å ta den over.`,
+    `Vil dere ikke være med, svarer dere bare «fjern», så tar jeg siden ned innen et døgn.`,
+    `Vennlig hilsen\nDaniel Fredriksen\nRett fra Bonden\n${RFB_OUTREACH_SIGNATURE_PHONE}`,
+    RFB_OUTREACH_PRIVACY_LINE,
+  ];
+
+  return {
+    template: RFB_OUTREACH_THIN_TEMPLATE_ID,
+    variant,
+    subject: rfbOutreachSubject(variant, input.producerName),
+    text: paragraphs.join("\n\n"),
+  };
+}
+
+/**
+ * Text L — second contact, thin profile. Like text I: `Re: <first subject>`
+ * in the first mail's thread when it is known; otherwise a new mail with
+ * subject A.
+ */
+export function renderRfbOutreachThinFollowup(input: RfbOutreachRenderInput): RfbOutreachRendered {
+  const navn = requireName(input);
+  requireProfileUrl(input);
+  const monthPhrase = String(input.monthPhrase ?? "").trim();
+  if (!monthPhrase) throw new RfbOutreachRenderError("month phrase is missing for the follow-up");
+  const variant = rfbOutreachSubjectVariant(input.agentId);
+
+  const paragraphs = [
+    `Hei igjen,`,
+    `Jeg skrev til dere ${monthPhrase} om ${navn} på Rett fra Bonden. Vi har lite om varene deres der. Det holder med én linje: hva selger dere?`,
+    input.profileUrl,
+    `Det er gratis å stå der. Vil dere ikke være med, svarer dere «fjern». Jeg skriver ikke igjen om dette.`,
+    `Vennlig hilsen\nDaniel Fredriksen`,
+    RFB_OUTREACH_PRIVACY_LINE,
+  ];
+
+  const first = typeof input.firstSubject === "string" ? input.firstSubject.trim() : "";
+  return {
+    template: RFB_OUTREACH_THIN_FOLLOWUP_TEMPLATE_ID,
     variant,
     subject: first ? `Re: ${first}` : rfbOutreachSubject("A", input.producerName),
     text: paragraphs.join("\n\n"),

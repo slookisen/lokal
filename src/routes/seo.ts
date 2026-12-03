@@ -18,18 +18,26 @@
  */
 
 import { resolveSitemapCacheTtlMs, logSlowSitemap } from "./sitemap-cache-util";
-import { Router, Request, Response } from "express";
+import express, { Router, Request, Response } from "express";
+import { RFB_CHATGPT_APP_URL, RFB_CLAUDE_CONNECTOR_URL } from "../config/distribution-channels";
 import { marketplaceRegistry, type DiscoverMeta } from "../services/marketplace-registry";
 import { safeHonestCatalogCount } from "../services/honest-count";
 import { resolveRouteIntent } from "../services/route-intent";
 import { productAutoSyncEnabled } from "../services/product-import/auto-sync";
 import { knowledgeService, productPriceText, parseProductPrice, OWNER_PRODUCT_SOURCES, ownerWroteAbout, publicOwnerAboutText } from "../services/knowledge-service";
 import { catalogNameNorm, softStockByNameNorm, stockSoftExpiryBuyerText, type SoftStockFields } from "../services/stock-soft-expiry";
-import { containsOrganicClaim, isOrganicClaimUmbrella, dropOrganicSentences } from "../services/organic-claims";
-import { publicFieldChoices, publicFieldChoicesForMany, withoutHiddenFields, hidesAddress, hidesPrices, debioSwitchOffAgentIds } from "../owner-features/enforce";
+import { containsOrganicClaim, dropOrganicSentences } from "../services/organic-claims";
+import { publicFieldChoices, publicFieldChoicesForMany, withoutHiddenFields, hidesAddress, hidesPrices, debioSwitchOffAgentIds, affiliationsPageMode, categoriesSwitchOffAgentIds } from "../owner-features/enforce";
+import { producerAffiliationRows } from "../services/producer-affiliations";
 import { debioApprovalText, debioProcessText, debioRegisterSyncEnabled, finnokoSearchUrl, readDebioStatusRow } from "../services/debio-approval";
 import { publicCountsShown } from "../services/public-stats-threshold";
 import { emailRevealGuardEnabled, isCcBotUserAgent, revealEmailFor } from "../services/email-reveal-guard";
+import { EMAIL_TRAP_ROBOTS_DISALLOW, EMAIL_TRAP_ROUTE_PATHS, emailTrapHandler, emailTrapLinkFor } from "../services/email-reveal-trap";
+import {
+  CONTACT_FORM_EMAIL_MAX, CONTACT_FORM_HONEYPOT_FIELD, CONTACT_FORM_MESSAGE_MAX, CONTACT_FORM_NAME_MAX,
+  buildContactFormMail, contactFormEnabled, contactFormHoneypotFilled, contactFormRateCheck, contactFormRecordSend,
+  isContactFormOnly, logContactFormEvent, withContactFormOnlyProducerEmailNull, sendContactFormMail, validateContactFormInput, type ContactFormField,
+} from "../services/contact-form-only";
 // dev-request 2026-10-17-integrasjonstest-oppfolging, I-G: knowledge list
 // fields read by type (see "knowledge fields read by type" below).
 import { textEntries } from "../utils/text-entries";
@@ -42,7 +50,10 @@ import { textEntries } from "../utils/text-entries";
 import { serializeJsonForScript } from "../services/safe-script-json";
 import { getConfig } from "../config/vertical-config";
 import { renderKjopsvilkarContent, KJOPSVILKAR_PATH } from "./rfb-kjopsvilkar";
-import { renderForProdusenterPage, FOR_PRODUSENTER_PATH, FOR_PRODUSENTER_CSS, isForProdusenterPageEnabled, forProdusenterSitemapPaths, forProducersNavHref } from "./rfb-for-produsenter";
+import { renderForProdusenterPage, FOR_PRODUSENTER_PATH, forProdusenterPageCss, isForProdusenterPageEnabled, forProdusenterSitemapPaths, forProducersNavHref, buildForProdusenterFaqLd } from "./rfb-for-produsenter";
+// A2A dev-request 2026-11-06-faq-fra-forsiden-begge-plattformer: «Spørsmål og
+// svar» on the front page + menu/footer link, behind FOR_PRODUSENTER_PAGE_ENABLED.
+import { FRONT_PAGE_FAQ_ANCHOR, FRONT_PAGE_FAQ_LABELS, RFB_FRONT_FAQ_QUESTIONS, RFB_FRONT_FAQ_CSS, pickFaqPairs, renderFrontPageFaqColumns } from "./front-page-faq";
 import { renderProdusentvilkarContent } from "./rfb-produsentvilkar";
 import { PRODUSENTVILKAR_PATH } from "../config/producer-terms";
 import { generalLimiter } from "../middleware/security";
@@ -52,7 +63,8 @@ import { readSearchText, geocodeSearchPlace, discoveryQueryOf, outsideNorwayText
 import { isValidLatLng, resolveSearchRadiusKm, formatPlaceLabel } from "../utils/geo-query";
 import { capFreeText } from "../utils/free-text";
 import { getDb } from "../database/init";
-import { conversationService, buildRequestMeta } from "../services/conversation-service";
+import { conversationService, buildRequestMeta, thirdPersonAutoReply, AUTO_REPLY_MARKER, AUTO_REPLY_MARKER_LINE } from "../services/conversation-service";
+import { withoutSellerEmailAlways } from "../services/conversation-email-guard";
 import { getTrafficStats, getTrafficStatsSnapshot } from "../services/traffic-stats";
 import { publicTrafficYearBlock, TRAFFIC_YEAR_KEYS, trafficYearCell, trafficYearLangOf, type TrafficYearKey } from "../services/traffic-year-compute";
 import { aiDeliveriesYearPeriodLabel } from "../services/profile-year-compute";
@@ -61,6 +73,8 @@ import { isJunkDescription, stripInternalNotes, normalizeProse, organicOwnerGate
 import { getProfileActivity } from "../services/profile-activity-service";
 import { recordAiPageDelivery } from "../services/profile-ai-deliveries";
 import { recordAiProfileClick } from "../services/profile-ai-clicks";
+import { aiClicksPfStatFor } from "../services/profile-ai-clicks-tile";
+import { aiAttributionClientJs } from "../services/contact-ai-attribution";
 import { searchTrafficClass } from "../services/search-tracking";
 import {
   AI_DELIVERIES_LABEL, AI_DELIVERIES_SUBTITLE, aiDeliveriesCountingSince,
@@ -69,7 +83,10 @@ import { slugify } from "../utils/slug";
 import { normalizeBmEventTime } from "../utils/bm-event-time";
 // dev-request 2026-10-01-rfb-skjult-testprodusent-for-ordreflyt: ONE shared
 // public-listability predicate (catalog_hidden fixture + RFB vertical).
-import { publicListableSql, isPubliclyListable, isAsPublicView, failsProducerRoleGate, isAgentIdPubliclyVisible, ownerPauseEnabled, ownerVisibilityEnforced, isProfileOwnerHidden, ownerHiddenChoices, ownerHiddenAgentIds } from "../services/agent-visibility";
+import { publicListableSql, isPubliclyListable, isAsPublicView, failsProducerRoleGate, isAgentIdPubliclyVisible, ownerPauseEnabled, ownerVisibilityEnforced, isProfileOwnerHidden, ownerHiddenChoices, ownerHiddenAgentIds, isAwaitingSelfRegisteredReview } from "../services/agent-visibility";
+import { verifyOwnerSession, isVerifiedOwner } from "./owner-portal";
+import { ownerShellLinks } from "../owner-ui/shell";
+import { umbrellaHasContent, indexableUmbrellas } from "../services/umbrella-indexability";
 // dev-request 2026-10-16-rfb-strukturerte-data-tredjepartsrating-og-places-treffvakt:
 // rating markup, Offer return/shipping terms, the visible rating text and
 // whether the producer page has Product nodes (S6 del B).
@@ -134,6 +151,11 @@ import {
 } from "../utils/freshness";
 
 const router = Router();
+
+// S-A4 (dev-request 2026-09-09-epost-eksponering-skjerming-mot-masseinnhosting):
+// the e-mail trap path, first so no catch-all (/:citySlug) takes it. Switch
+// EMAIL_REVEAL_GUARD_RFB off → next() (the app's ordinary 404, as on main).
+router.get(EMAIL_TRAP_ROUTE_PATHS, emailTrapHandler("rfb"));
 // Daniel 2026-09-03: the language a person chose follows them across pages
 // (session cookie; URL still wins; off unless LANG_COOKIE_REDIRECT_ENABLED).
 // Mounted on THIS router so it is scoped to the RFB host by construction.
@@ -178,6 +200,7 @@ function escapeHtml(text: string): string {
 import { safeMetaDescription, TRAILING_REPLACEMENT_CHAR_REGEX } from "../utils/meta-description";
 export { safeMetaDescription, TRAILING_REPLACEMENT_CHAR_REGEX };
 import { formatAddressLine } from "../utils/address-format";
+import { isOwnerSessionSlidingEnabled, ownerSessionIdleDays, ownerSessionMaxDays } from "../services/owner-session-sliding";
 export { formatAddressLine };
 // dev-request 2026-07-25-reisesok…, Fase 2c — the /reise corridor page.
 import { corridorSearch, DEFAULT_MAX_DETOUR_KM } from "../services/route-corridor-service";
@@ -659,6 +682,8 @@ const CSS = `
   .nav-links a:hover { color: var(--green-700); text-decoration: none; }
   .nav-cta { padding: 7px 18px; background: var(--green-700); color: var(--white) !important; border-radius: 8px; font-weight: 600; font-size: 0.82rem; transition: all 0.2s; }
   .nav-cta:hover { background: var(--green-900); }
+  /* Mobile «Meny» (A2A 2026-10-22-rfb-for-produsenter-faq-side F2b): shown only <=768px */
+  .nav-menu-btn { display: none; }
 
   /* Breadcrumb */
   .bc { max-width: 1100px; margin: 0 auto; padding: 14px 24px 0; font-size: 0.8rem; color: var(--g500); }
@@ -721,10 +746,148 @@ const CSS = `
   @media (max-width: 768px) {
     .nav { padding: 0 16px; }
     .nav-links { display: none; }
+    .nav-menu-btn { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 8px 14px; border: 1px solid var(--g300); border-radius: 8px; background: var(--white); color: var(--charcoal); font: inherit; font-size: 0.9rem; font-weight: 600; cursor: pointer; }
+    .nav-menu-btn:focus-visible { outline: 2px solid var(--green-700); outline-offset: 2px; }
+    .nav-menu-icon, .nav-menu-icon::before, .nav-menu-icon::after { display: block; width: 16px; height: 2px; border-radius: 1px; background: currentColor; transition: transform 0.2s, background 0.2s; }
+    .nav-menu-icon { position: relative; }
+    .nav-menu-icon::before, .nav-menu-icon::after { content: ""; position: absolute; left: 0; }
+    .nav-menu-icon::before { top: -5px; }
+    .nav-menu-icon::after { top: 5px; }
+    .nav-menu-btn[aria-expanded="true"] .nav-menu-icon { background: transparent; }
+    .nav-menu-btn[aria-expanded="true"] .nav-menu-icon::before { transform: translateY(5px) rotate(45deg); }
+    .nav-menu-btn[aria-expanded="true"] .nav-menu-icon::after { transform: translateY(-5px) rotate(-45deg); }
+    .nav-links.is-open { display: flex; position: absolute; top: 100%; left: 0; right: 0; flex-direction: column; align-items: stretch; gap: 0; background: var(--white); border-bottom: 1px solid var(--g200); box-shadow: var(--shadow-lg); padding: 8px 16px 16px; max-height: calc(100vh - 56px); overflow-y: auto; }
+    .nav-links.is-open > a { padding: 12px 4px; border-bottom: 1px solid var(--g100); font-size: 1rem; color: var(--g700); }
+    .nav-links.is-open > a.nav-cta { margin-top: 12px; padding: 12px 18px; border-bottom: 0; text-align: center; font-size: 1rem; }
+    .nav-links.is-open .lang-switch { margin: 12px 0 0; }
+    .nav-links.is-open .lang-switch .ls-menu { position: static; box-shadow: none; margin-top: 6px; }
     .container { padding: 0 16px; }
     .ft-inner { grid-template-columns: 1fr 1fr; gap: 20px; }
   }
 </style>`;
+
+// ─── Mobile «Meny» (<=768px) ────────────────────────────────
+// A2A dev-request 2026-10-22-rfb-for-produsenter-faq-side, slice F2b: below
+// 768px the header links used to vanish with no way to reach them. The
+// button toggles .is-open on #navLinks (the same links, language switch and
+// «For produsenter» as on desktop — one list, so the mobile menu can never
+// drift from the desktop one), keeps aria-expanded in sync, closes on Esc
+// (focus back to the button), on a click outside and when the window grows
+// past the breakpoint. Above 768px the button is display:none and nothing
+// changes. No JS: a <noscript> style shows the links wrapped in the header.
+export const NAV_MENU_JS = `<script>
+  (function(){
+    var btn = document.getElementById('navMenuBtn');
+    var panel = document.getElementById('navLinks');
+    if (!btn || !panel) return;
+    function isOpen(){ return btn.getAttribute('aria-expanded') === 'true'; }
+    function set(open, focusBtn){
+      panel.classList.toggle('is-open', open);
+      btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      if (!open && focusBtn) btn.focus();
+    }
+    btn.addEventListener('click', function(e){ e.stopPropagation(); set(!isOpen(), false); });
+    document.addEventListener('keydown', function(e){ if ((e.key === 'Escape' || e.key === 'Esc') && isOpen()) set(false, true); });
+    document.addEventListener('click', function(e){ if (isOpen() && !panel.contains(e.target)) set(false, false); });
+    if (window.matchMedia) {
+      var mq = window.matchMedia('(min-width: 769px)');
+      var onWide = function(){ if (mq.matches && isOpen()) set(false, false); };
+      if (mq.addEventListener) mq.addEventListener('change', onWide); else if (mq.addListener) mq.addListener(onWide);
+    }
+  })();
+  </script>`;
+
+// ─── «Spørsmål og svar» on the front page ───────────────────
+// A2A dev-request 2026-11-06-faq-fra-forsiden-begge-plattformer. Behind
+// FOR_PRODUSENTER_PAGE_ENABLED: with the flag off every helper returns "",
+// so the front page, header and footer are byte-identical to before. The Q/A
+// are picked from the FAQPage objects the FAQ pages themselves render
+// (/for-produsenter and /guide-mat-ai), never retyped (front-page-faq.ts).
+
+function rfbFrontFaqHref(lang: Lang): string {
+  return `${localizedPath("/", lang)}#${FRONT_PAGE_FAQ_ANCHOR}`;
+}
+
+function rfbFrontFaqLabels(lang: Lang) {
+  return lang === "en" ? FRONT_PAGE_FAQ_LABELS.rfb.en : FRONT_PAGE_FAQ_LABELS.rfb.no;
+}
+
+/** Header link to the front-page block; "" while the flag is off. */
+export function rfbFrontFaqNavLink(lang: Lang): string {
+  if (!isForProdusenterPageEnabled()) return "";
+  return `\n      <a href="${rfbFrontFaqHref(lang)}">${escapeHtml(rfbFrontFaqLabels(lang).nav)}</a>`;
+}
+
+/** Footer link to the front-page block; "" while the flag is off. */
+export function rfbFrontFaqFooterLink(lang: Lang): string {
+  if (!isForProdusenterPageEnabled()) return "";
+  return `<a href="${rfbFrontFaqHref(lang)}">${escapeHtml(rfbFrontFaqLabels(lang).nav)}</a>`;
+}
+
+/** The two front-page columns, each read from its FAQ page's own FAQPage object. Exported for tests. */
+export function rfbFrontPageFaqColumns(lang: Lang) {
+  const L = rfbFrontFaqLabels(lang);
+  const en = lang === "en";
+  const producersUrl = `${BASE_URL}${localizedPath(FOR_PRODUSENTER_PATH, lang)}`;
+  const buyersUrl = `${BASE_URL}${localizedPath("/guide-mat-ai", lang)}`;
+  const producerPairs = faqPairsFromJsonLd(buildForProdusenterFaqLd(lang, producersUrl));
+  const buyerPairs = faqPairsFromJsonLd(buildMcpGuideFaqJsonLd(lang, buyersUrl));
+  return [
+    {
+      id: "kjopere",
+      title: L.buyers,
+      pairs: pickFaqPairs(buyerPairs, en ? RFB_FRONT_FAQ_QUESTIONS.buyers.en : RFB_FRONT_FAQ_QUESTIONS.buyers.no),
+      moreHref: localizedPath("/guide-mat-ai", lang),
+      moreLabel: L.moreBuyers,
+    },
+    {
+      id: "produsenter",
+      title: L.producers,
+      pairs: pickFaqPairs(producerPairs, en ? RFB_FRONT_FAQ_QUESTIONS.producers.en : RFB_FRONT_FAQ_QUESTIONS.producers.no),
+      moreHref: localizedPath(FOR_PRODUSENTER_PATH, lang),
+      moreLabel: L.moreProducers,
+    },
+  ];
+}
+
+/** The front-page block; "" while FOR_PRODUSENTER_PAGE_ENABLED is off. Exported for tests. */
+export function renderRfbFrontPageFaq(lang: Lang): string {
+  if (!isForProdusenterPageEnabled()) return "";
+  const L = rfbFrontFaqLabels(lang);
+  return `<section class="sec fq-sec" id="${FRONT_PAGE_FAQ_ANCHOR}" aria-labelledby="fq-title">
+      <div class="sh">
+        <h2 class="sh-title" id="fq-title">${escapeHtml(L.heading)}</h2>
+      </div>
+      ${renderFrontPageFaqColumns(rfbFrontPageFaqColumns(lang))}
+    </section>`;
+}
+
+// ─── Inbound links to /for-produsenter (F3) ─────────────────
+// A2A dev-request 2026-10-22-rfb-for-produsenter-faq-side, AC7: /teknologi
+// and the unclaimed-profile banner link to /for-produsenter. Behind
+// FOR_PRODUSENTER_PAGE_ENABLED: with the flag off both helpers return "", so
+// the pages are byte-identical to before (and never link to a 404).
+
+/** «Er du produsent?» box at the end of /teknologi; "" while the flag is off. Exported for tests. */
+export function renderTeknologiProducerBox(lang: Lang): string {
+  if (!isForProdusenterPageEnabled()) return "";
+  const en = lang === "en";
+  return `
+  <section class="tech-sec" id="for-produsenter">
+    <div class="setup-guide">
+      <h3>${escapeHtml(en ? "Are you a producer?" : "Er du produsent?")}</h3>
+      <p><a href="${localizedPath(FOR_PRODUSENTER_PATH, lang)}">${escapeHtml(en ? "Read how Rett fra Bonden works for producers" : "Les hvordan Rett fra Bonden fungerer for produsenter")}</a></p>
+    </div>
+  </section>`;
+}
+
+/** Extra «Les hvordan det fungerer» line in the «Eier denne butikken?» banner; "" while the flag is off. Exported for tests. */
+export function claimHeroHowItWorksLink(lang: Lang): string {
+  if (!isForProdusenterPageEnabled()) return "";
+  const en = lang === "en";
+  return `
+             <p class="claim-hero-more"><a href="${localizedPath(FOR_PRODUSENTER_PATH, lang)}#eierskap">${escapeHtml(en ? "Read how it works" : "Les hvordan det fungerer")}</a></p>`;
+}
 
 // ─── Page shell ─────────────────────────────────────────────
 
@@ -860,16 +1023,18 @@ export function shell(
   ${jsonLdScript}
   ${CSS}
   <style>${langSwitcherCss}</style>
+  <noscript><style>@media (max-width: 768px) { .nav-menu-btn { display: none !important; } .nav { height: auto; min-height: 56px; flex-wrap: wrap; padding: 8px 16px; } .nav-links { display: flex; flex-wrap: wrap; gap: 8px 16px; width: 100%; padding: 4px 0 8px; } }</style></noscript>
   ${extra?.extraCss ? `<style>${extra.extraCss}</style>` : ""}
 </head>
 <body>
   <nav class="nav">
     <a href="${localizedPath("/", lang)}" class="nav-logo"><div class="nav-icon">🌱</div> <span translate="no">${getConfig().display_name}</span></a>
-    <div class="nav-links">
+    <button type="button" class="nav-menu-btn" id="navMenuBtn" aria-expanded="false" aria-controls="navLinks"><span class="nav-menu-icon" aria-hidden="true"></span><span>${escapeHtml(t(lang, "nav.menu"))}</span></button>
+    <div class="nav-links" id="navLinks">
       <a href="/samtaler">${escapeHtml(t(lang, "nav.conversations"))}</a>
       <a href="${localizedPath("/sok", lang)}">${escapeHtml(t(lang, "nav.search"))}</a>
       <a href="${localizedPath("/teknologi", lang)}">${escapeHtml(t(lang, "nav.how_it_works"))}</a>
-      <a href="${localizedPath("/om", lang)}">${escapeHtml(t(lang, "nav.about"))}</a>
+      <a href="${localizedPath("/om", lang)}">${escapeHtml(t(lang, "nav.about"))}</a>${rfbFrontFaqNavLink(lang)}
       ${langSwitcher}
       <a href="${forProducersNavHref(lang)}" class="nav-cta">${escapeHtml(t(lang, "nav.for_producers"))}</a>
     </div>
@@ -883,7 +1048,7 @@ export function shell(
       </div>
       <div class="ft-col">
         <h4>${escapeHtml(t(lang, "footer.platform"))}</h4>
-        <a href="${localizedPath("/sok", lang)}">${escapeHtml(t(lang, "footer.search_producers"))}</a><a href="${localizedPath("/reise", lang)}">${lang === "en" ? "Along your route" : "Langs ruten"}</a><a href="${localizedPath("/kategori", lang)}">${lang === "en" ? "Sales channels" : "Salgskanaler"}</a><a href="${localizedPath("/teknologi", lang)}">${escapeHtml(t(lang, "footer.how_it_works"))}</a><a href="${localizedPath("/om", lang)}">${escapeHtml(t(lang, "footer.about_link"))}</a><a href="${localizedPath("/personvern", lang)}">${escapeHtml(t(lang, "footer.privacy"))}</a><a href="${localizedPath(KJOPSVILKAR_PATH, lang)}">${escapeHtml(t(lang, "footer.terms_of_purchase"))}</a><a href="${localizedPath("/kontakt", lang)}">${lang === "en" ? "Contact us" : "Kontakt oss"}</a>
+        <a href="${localizedPath("/sok", lang)}">${escapeHtml(t(lang, "footer.search_producers"))}</a><a href="${localizedPath("/reise", lang)}">${lang === "en" ? "Along your route" : "Langs ruten"}</a><a href="${localizedPath("/kategori", lang)}">${lang === "en" ? "Sales channels" : "Salgskanaler"}</a><a href="${localizedPath("/teknologi", lang)}">${escapeHtml(t(lang, "footer.how_it_works"))}</a><a href="${localizedPath("/om", lang)}">${escapeHtml(t(lang, "footer.about_link"))}</a><a href="${localizedPath("/personvern", lang)}">${escapeHtml(t(lang, "footer.privacy"))}</a><a href="${localizedPath(KJOPSVILKAR_PATH, lang)}">${escapeHtml(t(lang, "footer.terms_of_purchase"))}</a><a href="${localizedPath("/kontakt", lang)}">${lang === "en" ? "Contact us" : "Kontakt oss"}</a>${rfbFrontFaqFooterLink(lang)}
       </div>
       <div class="ft-col">
         <h4>${escapeHtml(t(lang, "footer.for_producers"))}</h4>
@@ -898,6 +1063,7 @@ export function shell(
     <div class="ft-company">${companyFooterLineHtml(toSiteLang(lang), { contactHref: localizedPath("/kontakt", lang) })}</div>
   </footer>
   ${langSwitcherJs}
+  ${NAV_MENU_JS}
 </body>
 </html>`;
 }
@@ -1232,7 +1398,11 @@ function producerCardMediumRich(a: any, knowledge: any, lang: Lang = "no"): stri
 
 function buildConversationShowcase(_lang: Lang = "no"): string {
   try {
-    const convs = conversationService.listConversations({ limit: 3 });
+    // S-A5 (dev-request 2026-09-09-epost-eksponering-skjerming-mot-masseinnhosting):
+    // the front page is the same for every visitor, so with
+    // EMAIL_REVEAL_GUARD_RFB on the reply preview never shows the seller's ✉️
+    // line (services/conversation-email-guard.ts; no budget spent). Off: as before.
+    const convs = withoutSellerEmailAlways(conversationService.listConversations({ limit: 3 }));
     if (convs.length === 0) return "";
 
     const sourceLabels: Record<string, string> = {
@@ -1245,8 +1415,21 @@ function buildConversationShowcase(_lang: Lang = "no"): string {
     const convCards = convs.map(conv => {
       const buyer = escapeHtml(conv.buyerAgentName || "AI-agent");
       const seller = escapeHtml(conv.sellerAgentName || "Produsent");
+      // dev-request 2026-11-06-rfb-svar-til-kjoperagenter-tredje-person: an
+      // auto-reply is shown as the platform's, in the third person, marked
+      // «Automatisk svar fra Rett fra Bonden» (replies stored in the
+      // producer's name included; the stored row is unchanged). The marker
+      // is its own label, so the preview keeps its room for the answer.
+      const last = conv.messages[conv.messages.length - 1];
+      const lastIsAuto = !!(last && last.senderRole === "seller" && last.metadata?.autoGenerated);
+      const thirdPerson = lastIsAuto ? thirdPersonAutoReply(last!.content, conv.sellerAgentName) : "";
+      const lastText = !lastIsAuto ? last?.content || ""
+        : thirdPerson.startsWith(`${AUTO_REPLY_MARKER_LINE}\n`) ? thirdPerson.slice(AUTO_REPLY_MARKER_LINE.length + 1) : thirdPerson;
+      const autoLabel = lastIsAuto && conv.messages.length > 1
+        ? `<div class="cv-auto">${escapeHtml(AUTO_REPLY_MARKER)}</div>`
+        : "";
       const lastMsg = conv.messages.length > 1
-        ? escapeHtml(conv.messages[conv.messages.length - 1].content).slice(0, 100) + (conv.messages[conv.messages.length - 1].content.length > 100 ? "..." : "")
+        ? escapeHtml(lastText).slice(0, 100) + (lastText.length > 100 ? "..." : "")
         : "";
       const source = conv.source || "api";
       const srcLabel = sourceLabels[source] || source;
@@ -1260,7 +1443,7 @@ function buildConversationShowcase(_lang: Lang = "no"): string {
           <div class="cv-agents">${buyer} <span class="cv-arrow">&harr;</span> ${seller}</div>
           <span class="cv-src" style="background:${srcColor}15;color:${srcColor}">${srcLabel}</span>
         </div>
-        ${lastMsg ? `<div class="cv-preview">${lastMsg}</div>` : ""}
+        ${autoLabel}${lastMsg ? `<div class="cv-preview">${lastMsg}</div>` : ""}
         <div class="cv-foot">
           <span>${statusEmoji} ${conv.messages.length} meldinger</span>
           <span class="cv-time">${formatConvTime(conv.updatedAt)}</span>
@@ -1271,8 +1454,8 @@ function buildConversationShowcase(_lang: Lang = "no"): string {
     return `<section class="sec conv-showcase">
       <div class="sh">
         <div class="sh-label">Sanntid</div>
-        <div class="sh-title">&#128172; AI-agenter i samtale</div>
-        <div class="sh-sub">Se hva som skjer n\u00e5r AI finner lokal mat for deg</div>
+        <div class="sh-title">&#128172; AI-s\u00f8k og automatiske svar</div>
+        <div class="sh-sub">Se hva som skjer n\u00e5r AI finner lokal mat for deg. Svarene er automatiske svar fra Rett fra Bonden, hentet fra produsentenes profiler \u2014 produsentene svarer ikke selv.</div>
       </div>
       <div class="cv-grid">${convCards}</div>
       <div style="text-align:center;margin-top:20px">
@@ -1465,6 +1648,7 @@ const LANDING_CSS = `
   .cv-agents { font-weight: 700; font-size: 0.88rem; }
   .cv-arrow { color: var(--g300); margin: 0 4px; }
   .cv-src { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 0.68rem; font-weight: 600; }
+  .cv-auto { font-size: 0.68rem; font-weight: 600; color: #b45309; margin-bottom: 4px; }
   .cv-preview { font-size: 0.8rem; color: var(--g500); line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin-bottom: 8px; }
   .cv-foot { display: flex; justify-content: space-between; font-size: 0.72rem; color: var(--g500); }
   .cv-time { color: var(--g300); }
@@ -1676,6 +1860,10 @@ router.get("/", (req: Request, res: Response) => {
         </div>`;
     }).join("\n");
 
+    // «Spørsmål og svar» (dev-request 2026-11-06-faq-fra-forsiden-begge-plattformer):
+    // "" while FOR_PRODUSENTER_PAGE_ENABLED is off, so the page is unchanged.
+    const frontFaqHtml = renderRfbFrontPageFaq(lang);
+
     const content = `
     <section class="hero">
       <div class="hero-inner">
@@ -1727,8 +1915,8 @@ router.get("/", (req: Request, res: Response) => {
         <div class="ai-assist">
           <p class="ai-assist-label">${escapeHtml(t(lang, "home.ai_assist_label"))}</p>
           <div class="ai-assist-btns">
-            <a href="https://chatgpt.com/g/g-69dbf8593c1c81919050f8da98cd327d-finn-lokal-mat-i-norge" target="_blank" rel="noopener" class="ai-btn ai-chatgpt">ChatGPT</a>
-            <a href="${localizedPath("/teknologi", lang)}#claude-mcp" class="ai-btn ai-claude">Claude</a>
+            <a href="${RFB_CHATGPT_APP_URL}" target="_blank" rel="noopener" class="ai-btn ai-chatgpt">ChatGPT</a>
+            <a href="${escapeHtml(RFB_CLAUDE_CONNECTOR_URL)}" target="_blank" rel="noopener" class="ai-btn ai-claude">Claude</a>
           </div>
           <p class="ai-assist-hint">${escapeHtml(t(lang, "home.ai_assist_hint"))} <a href="${localizedPath("/teknologi", lang)}#mcp-oppsett">${escapeHtml(t(lang, "home.ai_assist_setup_link"))}</a></p>
         </div>
@@ -1787,7 +1975,7 @@ ${umbrellaSectionHtml}
         <div class="how-step"><div class="how-num">2</div><h3>${escapeHtml(t(lang, "home.how_step2_title"))}</h3><p>${escapeHtml(t(lang, "home.how_step2_body"))}</p></div>
         <div class="how-step"><div class="how-num">3</div><h3>${escapeHtml(t(lang, "home.how_step3_title"))}</h3><p>${escapeHtml(t(lang, "home.how_step3_body"))}</p></div>
       </div>
-    </section>
+    </section>${frontFaqHtml ? `\n\n    ${frontFaqHtml}` : ""}
 
     <section class="seller-cta">
       <h2>${escapeHtml(t(lang, "home.seller_cta_title"))}</h2>
@@ -1805,8 +1993,8 @@ ${umbrellaSectionHtml}
           <h3>${escapeHtml(t(lang, "home.ai_sec_title"))}</h3>
           <p>${escapeHtml(t(lang, "home.ai_sec_body"))}</p>
           <div class="ai-logos">
-            <a href="https://chatgpt.com/g/g-69dbf8593c1c81919050f8da98cd327d-finn-lokal-mat-i-norge" target="_blank" rel="noopener" class="ai-logo">\u{1F4AC} ChatGPT</a>
-            <a href="${localizedPath("/teknologi", lang)}#claude-mcp" class="ai-logo">\u{1F50C} Claude MCP</a>
+            <a href="${RFB_CHATGPT_APP_URL}" target="_blank" rel="noopener" class="ai-logo">\u{1F4AC} ChatGPT</a>
+            <a href="${escapeHtml(RFB_CLAUDE_CONNECTOR_URL)}" target="_blank" rel="noopener" class="ai-logo">\u{1F50C} Claude</a>
             <a href="https://github.com/slookisen/lokal" target="_blank" rel="noopener" class="ai-logo">\u{2B50} GitHub</a>
           </div>
         </div>
@@ -1819,7 +2007,7 @@ ${umbrellaSectionHtml}
       t(lang, "home.title"),
       t(lang, "home.description", { count: totalAgents }),
       content,
-      { canonical: BASE_URL + (lang === "en" ? "/en" : ""), jsonLd: [jsonLd, orgJsonLd], extraCss: LANDING_CSS, lang, pathForAlternate: "/" }
+      { canonical: BASE_URL + (lang === "en" ? "/en" : ""), jsonLd: [jsonLd, orgJsonLd], extraCss: frontFaqHtml ? LANDING_CSS + RFB_FRONT_FAQ_CSS : LANDING_CSS, lang, pathForAlternate: "/" }
     ));
   } catch (err) {
     console.error("SEO / error:", err);
@@ -2351,13 +2539,13 @@ router.get("/om", (req: Request, res: Response) => {
       <div class="om-val">
         <span class="om-val-icon">&#127987;</span>
         <h3>Norway first</h3>
-        <p>Built for Norwegian farms, markets and food traditions. <span translate="no">Oslo</span> first, the rest of the country to follow.</p>
+        <p>Built for Norwegian farms, markets and food traditions.</p>
       </div>
     </div>
 
     <h2>Our vision</h2>
     <p>We believe the future of commerce is about visibility. Whoever gets found, gets the customer. We're building the infrastructure that lets local producers compete on equal terms with the big chains \u2014 in a world where more and more shopping happens through AI.</p>
-    <p>${brand} is a non-profit initiative. The code is open source.</p>
+    <p>Free to join today. Run by AGENTPLATFORM.NO AS. The code is open source.</p>
   </section>` : `
   <section class="om-hero">
     <h1>Maten fortjener \u00e5 bli <em>funnet</em></h1>
@@ -2397,13 +2585,13 @@ router.get("/om", (req: Request, res: Response) => {
       <div class="om-val">
         <span class="om-val-icon">&#127987;</span>
         <h3>Norsk f\u00f8rst</h3>
-        <p>Bygget for norske g\u00e5rder, markeder og mattradisjoner. <span translate="no">Oslo</span> f\u00f8rst, hele landet etter.</p>
+        <p>Bygget for norske g\u00e5rder, markeder og mattradisjoner.</p>
       </div>
     </div>
 
     <h2>Visjonen v\u00e5r</h2>
     <p>Vi tror at fremtidens handel handler om synlighet. Den som blir funnet, f\u00e5r kunden. Vi bygger infrastrukturen som gj\u00f8r at lokale produsenter konkurrerer p\u00e5 like vilk\u00e5r med de store kjedene \u2014 i en verden der stadig flere handler gjennom AI.</p>
-    <p>${brand} er et non-profit initiativ. Koden er \u00e5pen kildekode.</p>
+    <p>Gratis \u00e5 v\u00e6re med i dag. Drevet av AGENTPLATFORM.NO AS. Koden er \u00e5pen kildekode.</p>
   </section>`;
 
   res.send(shell(
@@ -2444,6 +2632,7 @@ const TECH_CSS = `
   .tech-code .key { color: #7dd3fc; }
   .tech-code .val { color: #86efac; }
   .setup-guide { background: var(--white); border: 1px solid var(--g100); border-radius: var(--r-lg); padding: 28px; margin: 24px 0; }
+  .setup-cta { display: inline-flex; align-items: center; gap: 6px; padding: 8px 16px; background: var(--charcoal); color: var(--white); border-radius: 10px; font-weight: 600; font-size: 0.9rem; text-decoration: none; }
   .setup-guide h3 { font-size: 1.1rem; font-weight: 700; margin-bottom: 12px; }
   .setup-guide p { font-size: 0.9rem; }
   .setup-guide code { background: #f1f5f9; padding: 2px 8px; border-radius: 4px; font-size: 0.85rem; font-family: "SF Mono", "Fira Code", monospace; color: var(--green-700); }
@@ -2551,15 +2740,17 @@ router.get("/teknologi", (req: Request, res: Response) => {
     </div>
 
     <div id="claude-mcp" class="setup-guide">
-      <h3>&#129520; Claude Desktop (Pro/Max/Team/Enterprise)</h3>
-      <p><strong>Method 1 \u2014 Remote MCP (recommended, no install):</strong></p>
+      <h3>&#129520; Claude</h3>
+      <p><strong>Method 1 \u2014 Custom connector (recommended, no install):</strong></p>
+      <p><a class="setup-cta" href="${escapeHtml(RFB_CLAUDE_CONNECTOR_URL)}" target="_blank" rel="noopener">Use in Claude &#8594;</a> \u2014 opens Claude with the name and address already filled in; just click <strong>Add</strong>. Or do it by hand:</p>
       <div class="setup-steps">
-        <div class="setup-step"><span class="step-n">1</span><div>Open Claude Desktop &rarr; <strong>Settings</strong> &rarr; <strong>Integrations</strong></div></div>
-        <div class="setup-step"><span class="step-n">2</span><div>Click <strong>"Add custom connector"</strong></div></div>
-        <div class="setup-step"><span class="step-n">3</span><div>Paste: <code>https://rettfrabonden.com/mcp</code></div></div>
+        <div class="setup-step"><span class="step-n">1</span><div>In Claude (web or desktop app), open <strong>Customize</strong> &rarr; <strong>Connectors</strong></div></div>
+        <div class="setup-step"><span class="step-n">2</span><div>Click <strong>"+"</strong> and choose <strong>"Add custom connector"</strong></div></div>
+        <div class="setup-step"><span class="step-n">3</span><div>Name: <code>Rett fra Bonden</code> \u2014 URL: <code>https://rettfrabonden.com/mcp</code> \u2014 click <strong>Add</strong></div></div>
         <div class="setup-step"><span class="step-n">4</span><div>Done! Try for example <em>"Find lamb in <span translate="no">Trondheim</span>"</em></div></div>
       </div>
-      <p style="font-size:0.82rem;color:var(--g500);margin-top:14px;"><strong>Method 2 \u2014 Local npm package</strong> (for developers, Claude Code, or Claude Desktop without Pro):</p>
+      <p style="font-size:0.82rem;color:var(--g500);">Free Claude accounts can add one custom connector. On Team and Enterprise plans, an Owner adds the connector for the organisation. Rett fra Bonden is an independent service; it is not made or endorsed by Anthropic.</p>
+      <p style="font-size:0.82rem;color:var(--g500);margin-top:14px;"><strong>Method 2 \u2014 Local npm package</strong> (for developers, Claude Code, or other local MCP clients):</p>
       <div class="setup-steps">
         <div class="setup-step"><span class="step-n">1</span><div>Install <a href="https://nodejs.org" target="_blank">Node.js</a> &rarr; Open Claude Desktop &rarr; Settings &rarr; Developer &rarr; <strong>Edit Config</strong></div></div>
         <div class="setup-step"><span class="step-n">2</span><div>Add:
@@ -2673,15 +2864,17 @@ router.get("/teknologi", (req: Request, res: Response) => {
     </div>
 
     <div id="claude-mcp" class="setup-guide">
-      <h3>&#129520; Claude Desktop (Pro/Max/Team/Enterprise)</h3>
-      <p><strong>Metode 1 \u2014 Remote MCP (anbefalt, ingen installasjon):</strong></p>
+      <h3>&#129520; Claude</h3>
+      <p><strong>Metode 1 \u2014 Egendefinert connector (anbefalt, ingen installasjon):</strong></p>
+      <p><a class="setup-cta" href="${escapeHtml(RFB_CLAUDE_CONNECTOR_URL)}" target="_blank" rel="noopener">Bruk i Claude &#8594;</a> \u2014 \u00e5pner Claude med navn og adresse ferdig utfylt; du trenger bare \u00e5 klikke <strong>Add</strong>. Eller gj\u00f8r det for h\u00e5nd:</p>
       <div class="setup-steps">
-        <div class="setup-step"><span class="step-n">1</span><div>\u00c5pne Claude Desktop &rarr; <strong>Settings</strong> &rarr; <strong>Integrations</strong></div></div>
-        <div class="setup-step"><span class="step-n">2</span><div>Klikk <strong>&laquo;Add custom connector&raquo;</strong></div></div>
-        <div class="setup-step"><span class="step-n">3</span><div>Lim inn: <code>https://rettfrabonden.com/mcp</code></div></div>
-        <div class="setup-step"><span class="step-n">4</span><div>Ferdig! Sp\u00f8r f.eks. <em>&laquo;Finn \u00f8kologisk kj\u00f8tt i Trondheim&raquo;</em></div></div>
+        <div class="setup-step"><span class="step-n">1</span><div>I Claude (nett eller skrivebordsappen), \u00e5pne <strong>Customize</strong> &rarr; <strong>Connectors</strong></div></div>
+        <div class="setup-step"><span class="step-n">2</span><div>Klikk <strong>&laquo;+&raquo;</strong> og velg <strong>&laquo;Add custom connector&raquo;</strong></div></div>
+        <div class="setup-step"><span class="step-n">3</span><div>Navn: <code>Rett fra Bonden</code> \u2014 URL: <code>https://rettfrabonden.com/mcp</code> \u2014 klikk <strong>Add</strong></div></div>
+        <div class="setup-step"><span class="step-n">4</span><div>Ferdig! Sp\u00f8r f.eks. <em>&laquo;Finn lammekj\u00f8tt i Trondheim&raquo;</em></div></div>
       </div>
-      <p style="font-size:0.82rem;color:var(--g500);margin-top:14px;"><strong>Metode 2 \u2014 Lokal npm-pakke</strong> (for utviklere, Claude Code, eller Claude Desktop uten Pro):</p>
+      <p style="font-size:0.82rem;color:var(--g500);">Gratis Claude-kontoer kan legge til \u00e9n egendefinert connector. P\u00e5 Team- og Enterprise-planer legger en Owner til connectoren for hele organisasjonen. Rett fra Bonden er en uavhengig tjeneste og er ikke laget eller anbefalt av Anthropic.</p>
+      <p style="font-size:0.82rem;color:var(--g500);margin-top:14px;"><strong>Metode 2 \u2014 Lokal npm-pakke</strong> (for utviklere, Claude Code eller andre lokale MCP-klienter):</p>
       <div class="setup-steps">
         <div class="setup-step"><span class="step-n">1</span><div>Installer <a href="https://nodejs.org" target="_blank">Node.js</a> &rarr; \u00c5pne Claude Desktop &rarr; Settings &rarr; Developer &rarr; <strong>Edit Config</strong></div></div>
         <div class="setup-step"><span class="step-n">2</span><div>Legg til:
@@ -2714,7 +2907,7 @@ router.get("/teknologi", (req: Request, res: Response) => {
   res.send(shell(
     t(lang, "tech.title"),
     t(lang, "tech.description"),
-    content,
+    content + renderTeknologiProducerBox(lang),
     { canonical: `${BASE_URL}${localizedPath("/teknologi", lang)}`, extraCss: TECH_CSS, lang, pathForAlternate: "/teknologi" }
   ));
 });
@@ -3051,7 +3244,7 @@ router.get("/guide-mat-ai", (req: Request, res: Response) => {
   <section class="gma-sec">
     <h2>What is this?</h2>
     <p>Rett fra Bonden runs a remote <a href="${teknologiHref}">MCP (Model Context Protocol)</a> server at <code>https://rettfrabonden.com/mcp</code>. Once connected, your AI assistant can search, filter, and read our verified producer catalog directly — the same data that powers <a href="${sokHref}">the search page</a>, but callable as tools inside a conversation.</p>
-    <p>This guide lists the exact tools the server exposes and how to phrase requests to your assistant. For the connection steps themselves (ChatGPT, Claude Desktop, or the <code>lokal-mcp</code> npm package), see <a href="${teknologiHref}#mcp-oppsett">the setup guide on /teknologi</a>.</p>
+    <p>This guide lists the exact tools the server exposes and how to phrase requests to your assistant. For the connection steps themselves (ChatGPT, Claude, or the <code>lokal-mcp</code> npm package), see <a href="${teknologiHref}#mcp-oppsett">the setup guide on /teknologi</a>.</p>
 
     <h2>The tools, exactly as registered</h2>
     <p class="gma-group-label">Search &amp; discovery</p>
@@ -3089,7 +3282,8 @@ router.get("/guide-mat-ai", (req: Request, res: Response) => {
     </div>
 
     <h2>Get started</h2>
-    <p>Full connection steps for ChatGPT, Claude Desktop, and other MCP clients live on our technology page — we keep setup instructions in one place so they stay current.</p>
+    <p>Full connection steps for ChatGPT, Claude, and other MCP clients live on our technology page — we keep setup instructions in one place so they stay current.</p>
+    <p>Using Claude? <a href="${escapeHtml(RFB_CLAUDE_CONNECTOR_URL)}" target="_blank" rel="noopener">Use in Claude</a> opens Claude's "Add custom connector" dialog with Rett fra Bonden already filled in (Customize &rarr; Connectors).</p>
     <p><a class="gma-cta" href="${teknologiHref}#mcp-oppsett">Set up MCP on /teknologi →</a></p>
   </section>
 
@@ -3109,7 +3303,7 @@ router.get("/guide-mat-ai", (req: Request, res: Response) => {
   <section class="gma-sec">
     <h2>Hva er dette?</h2>
     <p>Rett fra Bonden kjører en ekstern <a href="${teknologiHref}">MCP (Model Context Protocol)</a>-server på <code>https://rettfrabonden.com/mcp</code>. Når AI-assistenten din er koblet til, kan den søke, filtrere og lese vårt verifiserte produsentregister direkte — samme data som driver <a href="${sokHref}">søkesiden</a>, men tilgjengelig som verktøy i en samtale.</p>
-    <p>Denne guiden lister verktøyene serveren eksponerer, og hvordan du kan formulere forespørsler til assistenten din. For selve tilkoblingsstegene (ChatGPT, Claude Desktop, eller npm-pakken <code>lokal-mcp</code>), se <a href="${teknologiHref}#mcp-oppsett">oppsettsguiden på /teknologi</a>.</p>
+    <p>Denne guiden lister verktøyene serveren eksponerer, og hvordan du kan formulere forespørsler til assistenten din. For selve tilkoblingsstegene (ChatGPT, Claude eller npm-pakken <code>lokal-mcp</code>), se <a href="${teknologiHref}#mcp-oppsett">oppsettsguiden på /teknologi</a>.</p>
 
     <h2>Verktøyene, slik de faktisk er registrert</h2>
     <p class="gma-group-label">Søk og oppdagelse</p>
@@ -3147,7 +3341,8 @@ router.get("/guide-mat-ai", (req: Request, res: Response) => {
     </div>
 
     <h2>Kom i gang</h2>
-    <p>Fullstendige tilkoblingssteg for ChatGPT, Claude Desktop og andre MCP-klienter finner du på teknologisiden vår — vi holder oppsettsinstruksjonene ett sted slik at de alltid er oppdaterte.</p>
+    <p>Fullstendige tilkoblingssteg for ChatGPT, Claude og andre MCP-klienter finner du på teknologisiden vår — vi holder oppsettsinstruksjonene ett sted slik at de alltid er oppdaterte.</p>
+    <p>Bruker du Claude? <a href="${escapeHtml(RFB_CLAUDE_CONNECTOR_URL)}" target="_blank" rel="noopener">Bruk i Claude</a> åpner Claudes dialog «Add custom connector» med Rett fra Bonden ferdig utfylt (Customize &rarr; Connectors).</p>
     <p><a class="gma-cta" href="${teknologiHref}#mcp-oppsett">Sett opp MCP på /teknologi →</a></p>
   </section>
 
@@ -3214,6 +3409,17 @@ router.get("/personvern", (req: Request, res: Response) => {
   // payment lifecycle is on — otherwise the page is exactly as before.
   const pp = isPaymentsLifecycleActive() ? renderPrepaymentPrivacy(lang) : null;
   const rc = isBuyerReceiptsEnabled();
+  // OWNER_SESSION_SLIDING_ENABLED (dev-request 2026-11-09-rfb-eierokt-fornyes-
+  // ved-bruk): the sign-in cookie sentence in Daniel's approved wording
+  // (2026-11-09), numbers from the same settings as the session code. Off →
+  // the sentence exactly as before.
+  const sliding = isOwnerSessionSlidingEnabled();
+  const loginCookieEn = sliding
+    ? `a sign-in session cookie for sellers who verify a magic link (httpOnly, expires after ${ownerSessionIdleDays()} days without use and after ${ownerSessionMaxDays()} days at the latest) or a farm-shop ownership claim (httpOnly, expires after 7 days)`
+    : `a sign-in session cookie for sellers who verify a magic link or a farm-shop ownership claim (httpOnly, expires after 7 days)`;
+  const loginCookieNb = sliding
+    ? `en innloggings-cookie for selgere som verifiserer en magisk lenke (httpOnly, utløper etter ${ownerSessionIdleDays()} dager uten bruk og senest etter ${ownerSessionMaxDays()} dager) eller et gårdssalg-eierskapskrav (httpOnly, utløper etter 7 dager)`
+    : `en innloggings-cookie for selgere som verifiserer en magisk lenke eller et gårdssalg-eierskapskrav (httpOnly, utløper etter 7 dager)`;
   const content = en ? `
   <section class="pv-hero">
     <h1>Privacy</h1>
@@ -3235,8 +3441,13 @@ router.get("/personvern", (req: Request, res: Response) => {
       <li>A pseudonymised, salted hash of your IP address (SHA-256, truncated \u2014 we do not store your full IP address) and a separate hash of your browser type</li>
       <li>For human visitors, a coarse device category (mobile / tablet / desktop) \u2014 never your full, raw browser string. Automated tools and crawlers (e.g. GPTBot, Googlebot) are instead identified by their own self-declared, non-personal client name, so we can see which bots and AI crawlers visit the site</li>
       <li>Timestamp of the visit</li>
+      <li>A classification of the client (human, AI assistant, search engine or other bot), derived from the browser string when the visit was recorded</li>
+      <li>The marker on the link you arrived from (<code>utm_source</code>, <code>utm_medium</code>, <code>utm_campaign</code>), if it has one</li>
     </ul>
-    <p>We use only a small number of essential cookies: a sign-in session cookie for sellers who verify a magic link or a farm-shop ownership claim (httpOnly, expires after 7 days), and one or two cookies that remember your language choice — a cookie set when you use the language switcher (expires after 1 year), and a session-only cookie the server may set when you follow a language-specific link (cleared when you close your browser). We set no third-party analytics, advertising or tracking cookies such as Google Analytics — all analysis happens in our own database.</p>
+    <h3>Visits from AI answers and contact clicks</h3>
+    <p>Links to producer pages that we give AI assistants such as ChatGPT and Claude carry a marker (for example <code>utm_source=claude&amp;utm_campaign=ai_search</code>). The marker only says which AI service the link was given to — it contains nothing about you. Together with the referrer it lets us count visits that came from an AI answer. These visits are summed per day, page and AI service, without the IP hash or any other link to the visitor, and the totals are shown on the producer pages.</p>
+    <p>When you click a contact button on a producer page (email, phone, website or social media), we count the click: which producer, which button, the time, which source the visit came from (for example an AI answer) and the visit ID. The visit ID contains the same salted, truncated hash of your IP address as the page visits (never the full IP address). Unlike the page visits, contact clicks are not deleted automatically today. Producers see the number of clicks in their dashboard.</p>
+    <p>We use only a small number of essential cookies: ${loginCookieEn}, and one or two cookies that remember your language choice — a cookie set when you use the language switcher (expires after 1 year), and a session-only cookie the server may set when you follow a language-specific link (cleared when you close your browser). We set no third-party analytics, advertising or tracking cookies such as Google Analytics — all analysis happens in our own database.</p>
 
     <h3>Search and AI queries</h3>
     <p>When you search for producers \u2014 via the website, ChatGPT, Claude MCP or the API \u2014 we store:</p>
@@ -3263,7 +3474,7 @@ router.get("/personvern", (req: Request, res: Response) => {
       <li>Which source each field came from, and when it was last checked</li>
     </ul>
     <p>If the producer is a sole proprietorship, some of this can also be personal data about the owner, for example when the business carries the owner's name or address. The profile is public and can be fetched by AI assistants and other services (see “Who receives the data”).</p>
-    <p>We may email the public email address on the profile to say that the profile exists and how it can be confirmed or corrected. If you reply “fjern” (remove) to that email, we delete the profile. The emails we have sent you and your replies (email address, name and content) are kept in our customer-service system and in a send log. They are not deleted automatically when the profile is removed, but you can ask us to delete them too. Translated versions of the profile text (English and Swedish) are unpublished but stay in the database until we delete them; tell us if you want them deleted. When a profile is removed on request, we keep some identifiers on a do-not-re-add list — for example website domain, email address and name — so the profile is not created again, and a log entry that the profile was deleted.</p>
+    <p>We may email the public email address on the profile to say that the profile exists and how it can be confirmed or corrected. If you reply “fjern” (remove) to that email, we delete the profile. The emails we have sent you and your replies (email address, name and content) are kept in our customer-service system and in a send log. They are not deleted automatically when the profile is removed, but you can ask us to delete them too. Translated versions of the profile text (English and Swedish) are deleted together with the profile. When a profile is removed on request, we keep some identifiers on a do-not-re-add list — for example website domain, email address and name — so the profile is not created again, and a log entry that the profile was deleted.</p>
 
     <h3>Sellers who register (claim)</h3>
     <p>When you register as a ${getConfig().domain_dictionary.entity} to manage your profile, we collect:</p>
@@ -3344,10 +3555,12 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
       <tbody>
         <tr><td>Page-visit analytics</td><td>Individual page visits (with the pseudonymised IP hash) are deleted automatically after 60 days. Before deletion they are summed into daily counts per page, which contain no IP hash or other link to a visitor and are kept.</td></tr>
         <tr><td>Search logs</td><td>Individual searches (with the pseudonymised IP hash) are deleted automatically after 60 days. Before deletion they are summed into daily counts per search text, without any link to who searched, and those counts are kept.</td></tr>
+        <tr><td>Visits from AI answers</td><td>Kept only as daily totals per page and AI service, with no IP hash or other link to the visitor. Not deleted automatically today.</td></tr>
+        <tr><td>Contact clicks</td><td>Stored with the visit ID (which contains the salted IP hash). Not deleted automatically today.</td></tr>
         <tr><td>Verification codes</td><td>Unverified claims expire after 7 days.</td></tr>
         <tr><td>Magic links</td><td>Expire after 15 minutes. Used links older than 1 hour are auto-deleted.</td></tr>
         <tr><td>Claim token (sign-in)</td><td>Expires after 30 days. Renewed at next sign-in.</td></tr>
-        <tr><td>Producer profile</td><td>For as long as the profile is relevant to the catalogue. Profiles of businesses that have closed down or were registered by mistake are hidden, but stay in the database. If you ask us to remove the profile, we delete it; translated versions of the profile text stay until we delete them on request.</td></tr>
+        <tr><td>Producer profile</td><td>For as long as the profile is relevant to the catalogue. Profiles of businesses that have closed down or were registered by mistake are hidden, but stay in the database. If you ask us to remove the profile, we delete it; translated versions of the profile text are deleted with it.</td></tr>
         <tr><td>Uploaded images</td><td>Stored until manually deleted.</td></tr>
         <tr><td>MCP/A2A tool-call log</td><td>Deleted automatically after 60 days, in the same daily pass as page visits and searches. No daily counts are kept from this log.</td></tr>
         <tr><td>Shopping cart (no contact details yet)</td><td>Valid 7 days, then rejected on use.</td></tr>
@@ -3384,7 +3597,7 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
     <h2>Changes to this policy</h2>
     <p>If we change how we handle data, we update this page. We have no newsletter or popup notifications \u2014 check this page if you're wondering.</p>
 
-    <p class="pv-updated">Last updated: 11 October 2026</p>
+    <p class="pv-updated">Last updated: 8 November 2026</p>
   </section>` : `
   <section class="pv-hero">
     <h1>Personvern</h1>
@@ -3407,8 +3620,12 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
       <li>For besøkende mennesker en grov enhetskategori (mobil / nettbrett / PC) \u2014 aldri din fullstendige, rå nettleser-streng. Automatiserte verktøy og roboter (f.eks. GPTBot, Googlebot) identifiseres i stedet med sitt eget selvangitte, ikke-personlige klientnavn, slik at vi kan se hvilke roboter og AI-crawlere som besøker siden</li>
       <li>Tidspunkt for besøket</li>
       <li>En klassifisering av klienten (menneske, AI-assistent, søkemotor eller annen robot), avledet av nettleser-strengen da besøket ble registrert</li>
+      <li>Merket på lenken du kom fra (<code>utm_source</code>, <code>utm_medium</code>, <code>utm_campaign</code>), hvis den har et</li>
     </ul>
-    <p>Vi bruker kun et fåtall nødvendige (essensielle) informasjonskapsler: en innloggings-cookie for selgere som verifiserer en magisk lenke eller et gårdssalg-eierskapskrav (httpOnly, utløper etter 7 dager), og én eller to cookies som husker språkvalget ditt — en cookie som settes når du bruker språkvelgeren (utløper etter 1 år), og en økt-cookie (session-cookie) som serveren kan sette når du følger en språkspesifikk lenke (slettes når du lukker nettleseren). Vi bruker ingen tredjeparts analyse-, annonse- eller sporingscookies som Google Analytics — all analyse skjer i vår egen database.</p>
+    <h3>Besøk fra AI-svar og kontakt-klikk</h3>
+    <p>Lenker til produsentsider som vi gir AI-assistenter som ChatGPT og Claude, har et merke (for eksempel <code>utm_source=claude&amp;utm_campaign=ai_search</code>). Merket sier bare hvilken AI-tjeneste lenken ble gitt til — det inneholder ingenting om deg. Sammen med referanse-URL-en lar det oss telle besøk som kom fra et AI-svar. Disse besøkene summeres per dag, side og AI-tjeneste, uten IP-hash eller annen kobling til den besøkende, og summene vises på produsentsidene.</p>
+    <p>Når du klikker på en kontaktknapp på en produsentside (e-post, telefon, nettside eller sosiale medier), teller vi klikket: hvilken produsent, hvilken knapp, tidspunktet, hvilken kilde besøket kom fra (for eksempel et AI-svar) og besøks-ID-en. Besøks-ID-en inneholder den samme saltede, forkortede hashen av IP-adressen din som sidebesøkene (aldri hele IP-adressen). Til forskjell fra sidebesøkene slettes kontakt-klikk ikke automatisk i dag. Produsentene ser antallet klikk i oversikten sin.</p>
+    <p>Vi bruker kun et fåtall nødvendige (essensielle) informasjonskapsler: ${loginCookieNb}, og én eller to cookies som husker språkvalget ditt — en cookie som settes når du bruker språkvelgeren (utløper etter 1 år), og en økt-cookie (session-cookie) som serveren kan sette når du følger en språkspesifikk lenke (slettes når du lukker nettleseren). Vi bruker ingen tredjeparts analyse-, annonse- eller sporingscookies som Google Analytics — all analyse skjer i vår egen database.</p>
 
     <h3>Søk og AI-spørringer</h3>
     <p>Når du søker etter produsenter \u2014 enten via nettsiden, ChatGPT, Claude MCP eller API-et \u2014 lagrer vi:</p>
@@ -3435,7 +3652,7 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
       <li>Hvilken kilde hvert felt kom fra, og når det sist ble kontrollert</li>
     </ul>
     <p>Er produsenten et enkeltpersonforetak, kan noen av opplysningene også være personopplysninger om innehaveren, for eksempel når virksomheten har innehaverens navn eller adresse. Profilen er offentlig og kan hentes av KI-assistenter og andre tjenester (se «Hvem som får opplysningene»).</p>
-    <p>Vi kan sende e-post til den offentlige e-postadressen på profilen for å fortelle at profilen finnes, og hvordan den kan bekreftes eller rettes. Svarer du «fjern» på e-posten, sletter vi profilen. E-postene vi har sendt deg og svarene dine (e-postadresse, navn og innhold) lagres i kundeservicesystemet vårt og i en utsendingslogg. De slettes ikke automatisk når profilen fjernes, men du kan be om at også de slettes. Oversatte utgaver av profilteksten (engelsk og svensk) avpubliseres, men blir liggende i databasen til vi sletter dem; si fra hvis du vil ha dem slettet. Når en profil fjernes etter ønske, beholder vi noen kjennetegn i en sperreliste \u2014 for eksempel nettstedsdomene, e-postadresse og navn \u2014 slik at profilen ikke opprettes på nytt, og en logg over at profilen ble slettet.</p>
+    <p>Vi kan sende e-post til den offentlige e-postadressen på profilen for å fortelle at profilen finnes, og hvordan den kan bekreftes eller rettes. Svarer du «fjern» på e-posten, sletter vi profilen. E-postene vi har sendt deg og svarene dine (e-postadresse, navn og innhold) lagres i kundeservicesystemet vårt og i en utsendingslogg. De slettes ikke automatisk når profilen fjernes, men du kan be om at også de slettes. Oversatte utgaver av profilteksten (engelsk og svensk) slettes sammen med profilen. Når en profil fjernes etter ønske, beholder vi noen kjennetegn i en sperreliste \u2014 for eksempel nettstedsdomene, e-postadresse og navn \u2014 slik at profilen ikke opprettes på nytt, og en logg over at profilen ble slettet.</p>
 
     <h3>Selgere som registrerer seg (claim)</h3>
     <p>Når du som ${getConfig().domain_dictionary.entity} registrerer deg for å administrere din profil, samler vi inn:</p>
@@ -3516,10 +3733,12 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
       <tbody>
         <tr><td>Sidebesøk-analytikk</td><td>Enkeltbesøk (med pseudonymisert IP-hash) slettes automatisk etter 60 dager. Før sletting summeres de til tall per dag, uke og måned (antall sidevisninger, besøk og unike besøkende, per side, kilde og type klient), uten IP-hash eller annen kobling til den besøkende, og disse tallene beholdes.</td></tr>
         <tr><td>Søkelogger</td><td>Enkeltsøk (med pseudonymisert IP-hash) slettes automatisk etter 60 dager. Før sletting summeres de til tall per dag, uke og måned per søketekst og per kanal, uten kobling til hvem som søkte, og disse tallene beholdes.</td></tr>
+        <tr><td>Besøk fra AI-svar</td><td>Lagres bare som summer per dag, side og AI-tjeneste, uten IP-hash eller annen kobling til den besøkende. Slettes ikke automatisk i dag.</td></tr>
+        <tr><td>Kontakt-klikk</td><td>Lagres med besøks-ID-en (som inneholder den saltede IP-hashen). Slettes ikke automatisk i dag.</td></tr>
         <tr><td>Verifiseringskoder</td><td>Uverifiserte claims utløper etter 7 dager.</td></tr>
         <tr><td>Magiske lenker</td><td>Utløper etter 15 minutter. Brukte lenker eldre enn 1 time slettes automatisk.</td></tr>
         <tr><td>Claim-token (innlogging)</td><td>Utløper etter 30 dager. Fornyes ved ny innlogging.</td></tr>
-        <tr><td>Produsentprofil</td><td>Så lenge profilen er relevant for katalogen. Profiler for nedlagte eller feilregistrerte virksomheter skjules, men blir liggende i databasen. Ber du oss fjerne profilen, sletter vi den; oversatte utgaver av profilteksten blir liggende til vi sletter dem på forespørsel.</td></tr>
+        <tr><td>Produsentprofil</td><td>Så lenge profilen er relevant for katalogen. Profiler for nedlagte eller feilregistrerte virksomheter skjules, men blir liggende i databasen. Ber du oss fjerne profilen, sletter vi den; oversatte utgaver av profilteksten slettes sammen med den.</td></tr>
         <tr><td>Opplastede bilder</td><td>Lagres til de slettes manuelt.</td></tr>
         <tr><td>MCP/A2A-verktøykall-logg</td><td>Slettes automatisk etter 60 dager, i samme daglige kjøring som sidebesøk og søk. Fra denne loggen beholdes bare antall søk per dag, uke og måned per kanal (MCP eller A2A), uten klient-streng, IP-hash eller annen kobling til den som kalte.</td></tr>
         <tr><td>Handlekurv (uten kontaktinfo ennå)</td><td>Gyldig i 7 dager, deretter avvist ved bruk.</td></tr>
@@ -3556,7 +3775,7 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
     <h2>Endringer i denne policyen</h2>
     <p>Hvis vi endrer hvordan vi behandler data, oppdaterer vi denne siden. Vi har ingen nyhetsbrev eller popup-varsler \u2014 sjekk denne siden hvis du lurer.</p>
 
-    <p class="pv-updated">Sist oppdatert: 11. oktober 2026</p>
+    <p class="pv-updated">Sist oppdatert: 8. november 2026</p>
   </section>`;
 
   res.send(shell(
@@ -3604,17 +3823,31 @@ router.get(BETALING_PATH, (req: Request, res: Response, next: any) => {
 // GET /for-produsenter (+ /en/for-produsenter via the language prefix
 // middleware) — «Slik fungerer Rett fra Bonden for produsenter» (A2A
 // dev-request 2026-10-22-rfb-for-produsenter-faq-side, F1). Behind
-// FOR_PRODUSENTER_PAGE_ENABLED (default off => next(), i.e. the normal 404
-// through the reserved slug in /:city; not in the sitemap; the header
-// «For produsenter» keeps pointing at /selger). Content and the facts it must
+// FOR_PRODUSENTER_PAGE_ENABLED (default off => the site's 404 page, see
+// below; not in the sitemap; the header «For produsenter» keeps pointing at
+// /selger). Content and the facts it must
 // stay true to live in rfb-for-produsenter.ts.
-router.get(FOR_PRODUSENTER_PATH, (req: Request, res: Response, next: any) => {
-  if (!isForProdusenterPageEnabled()) return next();
+router.get(FOR_PRODUSENTER_PATH, (req: Request, res: Response) => {
   const lang = req.lang;
+  // Flag off: the site's own 404 page (noindex, self-canonical), not
+  // Express's raw «Cannot GET» (dev-request 2026-11-06-faq-fra-forsiden-
+  // begge-plattformer, AC3). Nothing about the page is revealed.
+  if (!isForProdusenterPageEnabled()) {
+    const en = lang === "en";
+    return res.status(404).send(shell(
+      en ? "Page not found" : "Fant ikke siden",
+      en ? "The page does not exist." : "Siden finnes ikke.",
+      `<div class="sec" style="text-align:center;padding:80px 24px;">
+          <h1 style="font-size:1.8rem;margin-bottom:12px;">${en ? "Page not found" : "Fant ikke siden"}</h1>
+          <p style="color:var(--g500);"><a href="${localizedPath("/", lang)}">${escapeHtml(t(lang, "nav.back_home"))}</a></p>
+        </div>`,
+      { robots: "noindex, follow", lang, canonical: `${BASE_URL}${localizedPath(FOR_PRODUSENTER_PATH, lang)}` },
+    ));
+  }
   const canonical = `${BASE_URL}${localizedPath(FOR_PRODUSENTER_PATH, lang)}`;
   const page = renderForProdusenterPage(lang, canonical);
   res.send(shell(page.title, page.description, page.content,
-    { canonical, jsonLd: page.jsonLd, extraCss: FOR_PRODUSENTER_CSS, lang, pathForAlternate: FOR_PRODUSENTER_PATH }));
+    { canonical, jsonLd: page.jsonLd, extraCss: forProdusenterPageCss(), lang, pathForAlternate: FOR_PRODUSENTER_PATH }));
 });
 
 router.get(KJOPSVILKAR_PATH, (req: Request, res: Response) => {
@@ -4463,7 +4696,9 @@ router.get([HANDELISTE_PATH_NO, HANDELISTE_PATH_EN], (req: Request, res: Respons
       && isAgentIdPubliclyVisible(getDb(), rawProducer, { surface: "gated" })
       ? findProducerOrderables(rawProducer, { limit: HANDELISTE_MAX_ITEMS })
       : null;
-    const page = buildHandelistePage(lang, orderables ? { producer_name: orderables.producer.name, offers: orderables.offers } : null);
+    // S-D2: a contact-form-only producer's e-mail is null in the pre-selected
+    // offers (CONTACT_FORM_RFB on; switch off → the same offers, flag not read).
+    const page = buildHandelistePage(lang, orderables ? { producer_name: orderables.producer.name, offers: withContactFormOnlyProducerEmailNull(orderables.offers) } : null);
     const noPath = HANDELISTE_PATH_NO;
     const localized = lang === "en" ? "/en" + HANDELISTE_PATH_EN : noPath;
     res.setHeader("Cache-Control", "no-store");
@@ -4749,6 +4984,8 @@ const PROFILE_CSS = `
   .claim-hero { background: linear-gradient(135deg, #2D5016, #1a3d0a); color: var(--white); border-radius: var(--r-lg); padding: 20px 24px; margin: 0 0 20px; display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
   .claim-hero h2 { font-size: 1.15rem; font-weight: 700; margin: 0 0 4px; color: var(--white); }
   .claim-hero p { font-size: 0.9rem; opacity: 0.9; margin: 0; }
+  .claim-hero p.claim-hero-more { margin-top: 6px; }
+  .claim-hero p.claim-hero-more a { color: var(--white); text-decoration: underline; }
   .claim-hero a.claim-hero-btn { display: inline-flex; align-items: center; min-height: 44px; padding: 12px 24px; background: #D4A373; color: #1a1a1a; border-radius: 8px; font-weight: 700; font-size: 0.95rem; text-decoration: none; white-space: nowrap; }
   .claim-hero a.claim-hero-btn:hover, .claim-hero a.claim-hero-btn:focus { background: #e8c9a0; outline: 2px solid #fff; }
   @media (max-width: 600px) { .claim-hero { flex-direction: column; align-items: stretch; text-align: center; } .claim-hero a.claim-hero-btn { width: 100%; justify-content: center; } }
@@ -5493,14 +5730,29 @@ function passesRoleGate(
   agent: { id: string; name: string; role?: string },
   requestedSlug: string,
 ): boolean {
+  return roleGateVerdict(agent, requestedSlug) === "pass";
+}
+
+/**
+ * passesRoleGate with the reason: "pending_review" = the row fails ONLY
+ * because it is a self-registered profile not yet vetted (role gate and
+ * listability both pass); every other failure is "fail". Same query, same
+ * log lines as before.
+ */
+function roleGateVerdict(
+  agent: { id: string; name: string; role?: string },
+  requestedSlug: string,
+): "pass" | "pending_review" | "fail" {
   let roleGateUmbrellaType: string | null = null;
   let roleGateIsVetted = 1;
   let roleGateListable = true;
+  let roleGateAwaitingReview = false;
   try {
     const row = getDb()
       .prepare("SELECT umbrella_type, is_vetted, catalog_hidden, vertical_id, origin FROM agents WHERE id = ?")
       .get(agent.id) as { umbrella_type: string | null; is_vetted: number | null; catalog_hidden: number | null; vertical_id: string | null; origin: string | null } | undefined;
     roleGateUmbrellaType = row ? row.umbrella_type : null;
+    roleGateAwaitingReview = row ? isAwaitingSelfRegisteredReview(row) : false;
     // is_vetted defaults to 1 in the schema (see database/init.ts) — a
     // NULL/undefined read (shouldn't happen post-migration, but this
     // route never fabricates trust either way) is treated as vetted.
@@ -5522,9 +5774,44 @@ function passesRoleGate(
     } else {
       console.log(`[seo:role-gate] suppressed non-producer, non-umbrella agent ${agent.id} (${agent.name}, role=${agent.role}) on /produsent/${requestedSlug}`);
     }
-    return false;
+    return !failsRoleGate && roleGateListable && !roleGateIsVetted && roleGateAwaitingReview ? "pending_review" : "fail";
   }
-  return true;
+  return "pass";
+}
+
+// ─── Owner view of an unvetted self-registered profile (dev-request
+// 2026-11-10-rfb-registreringer-og-eierkrav-folges-opp, S4a) ──────────────
+// OWNER_PENDING_PROFILE_VIEW_ENABLED ("1"/"true", read at call time, default
+// OFF): a verified owner (isVerifiedOwner, session for exactly this agent)
+// who opens their own self-registered profile while it waits for
+// self-registered-review-approve gets a private 200 «Under godkjenning» page
+// instead of the 404. Everyone else — and everything with the flag off —
+// keeps today's 404. Only the name is shown; nothing is written, nothing
+// becomes public, no sitemap entry. Flag off = no session lookup, no query.
+export const OWNER_PENDING_PROFILE_VIEW_FLAG = "OWNER_PENDING_PROFILE_VIEW_ENABLED";
+
+export function ownerPendingProfileViewEnabled(): boolean {
+  const v = process.env[OWNER_PENDING_PROFILE_VIEW_FLAG];
+  return v === "1" || v === "true";
+}
+
+function renderOwnerPendingProfilePage(agent: { id: string; name: string }, slug: string, lang: Lang): string {
+  const en = lang === "en";
+  const name = String(agent.name || "");
+  const portalHref = ownerShellLinks(agent.id).oversikt;
+  return shell(
+    en ? `Under review — ${name}` : `Under godkjenning — ${name}`,
+    en ? "Your profile is under review" : "Profilen din er under godkjenning",
+    `<div class="sec" style="text-align:center;padding:64px 24px 32px;">
+            <h1 style="font-size:2rem;margin-bottom:12px;">${escapeHtml(name)}</h1>
+            <p style="font-size:1.2rem;margin-bottom:12px;"><strong>${escapeHtml(en ? "Your profile is under review" : "Profilen din er under godkjenning")}</strong></p>
+            <p style="color:var(--g500);max-width:640px;margin:0 auto 28px;">${escapeHtml(en
+              ? "We review the profile within two working days. Until it is approved, only you can see this page. Questions? Reply to our e-mail or contact customer service."
+              : "Vi ser over profilen innen to virkedager. Til den er godkjent, er det bare du som ser denne siden. Har du spørsmål, svar på e-posten fra oss eller skriv til kundeservice.")}</p>
+            <a href="${escapeHtml(portalHref)}" class="city-pill">${escapeHtml(en ? "Go to your owner page →" : "Gå til eiersiden din →")}</a>
+          </div>`,
+    { lang, robots: "noindex", canonical: `${BASE_URL}${localizedPath("/produsent/" + slug, lang)}`, pathForAlternate: `/produsent/${encodeURIComponent(slug)}` },
+  );
 }
 
 // ─── E-mail on the producer profile (dev-request
@@ -5568,6 +5855,94 @@ function rfbProfileEmailView(req: Request, res: Response, agentId: string, email
 /** The contact-card line for «Vis e-post» (same markup as the e-mail line, the link instead of the address). */
 function rfbEmailRevealItem(slug: string, lang: Lang): string {
   return `<div class="ct-item"><div class="ct-icon">&#9993;</div><div><div class="ct-label">${escapeHtml(t(lang, "producer.email"))}</div><div class="ct-val"><a href="${escapeHtml(rfbEmailRevealPath(slug, lang))}" rel="nofollow">${escapeHtml(RFB_EMAIL_REVEAL_LABEL[lang] || RFB_EMAIL_REVEAL_LABEL.no)}</a></div></div></div>`;
+}
+
+// ─── S-D1: contact form instead of e-mail (dev-request
+// 2026-09-09-epost-eksponering-skjerming-mot-masseinnhosting, «Kontaktskjema
+// som valg per profil») ────────────────────────────────────────────────────
+// Only with CONTACT_FORM_RFB on and agents.contact_form_only = 1 (set by an
+// admin when the producer asks). The page then carries this form in place of
+// the e-mail line (and of «Vis e-post»), JSON-LD has no `email`, and POST
+// /produsent/:slug/kontakt forwards the message (services/contact-form-only.ts).
+// A plain HTML form post, no script. S-D2 (REST/A2A/MCP) and S-D3 (dental,
+// experiences) are later slices.
+type ContactFormCopy = {
+  label: string; name: string; email: string; message: string; note: string; send: string; honey: string;
+  thanksTitle: string; thanks: string; back: string; invalidTitle: string; invalid: Record<ContactFormField, string>;
+  limitedTitle: string; limited: string; failedTitle: string; failed: string; notFound: string; findProducers: string;
+};
+const RFB_CONTACT_FORM_COPY: Readonly<Record<"no" | "en", ContactFormCopy>> = {
+  no: {
+    label: "Send melding til produsenten",
+    name: "Navn",
+    email: "Din e-post (for svar)",
+    message: "Melding",
+    note: "Rett fra Bonden sender meldingen videre til produsenten. Produsenten svarer direkte til e-postadressen du oppgir.",
+    send: "Send melding",
+    honey: "Ikke fyll ut dette feltet",
+    thanksTitle: "Takk for meldingen",
+    thanks: "Meldingen er sendt videre til produsenten. Svaret kommer direkte fra produsenten til e-postadressen du oppga.",
+    back: "Tilbake til",
+    invalidTitle: "Meldingen ble ikke sendt",
+    invalid: {
+      name: `Skriv inn navnet ditt (høyst ${CONTACT_FORM_NAME_MAX} tegn).`,
+      reply_email: "Skriv inn en gyldig e-postadresse, så produsenten kan svare deg.",
+      message: `Skriv en melding (høyst ${CONTACT_FORM_MESSAGE_MAX} tegn).`,
+    },
+    limitedTitle: "For mange meldinger",
+    limited: "Det er sendt for mange meldinger herfra den siste timen. Prøv igjen senere.",
+    failedTitle: "Meldingen ble ikke sendt",
+    failed: "Noe gikk galt da meldingen skulle sendes. Prøv igjen senere.",
+    notFound: "Ikke funnet",
+    findProducers: "Finn produsenter →",
+  },
+  en: {
+    label: "Send a message to the producer",
+    name: "Name",
+    email: "Your e-mail (for the reply)",
+    message: "Message",
+    note: "Rett fra Bonden forwards your message to the producer. The producer replies directly to the e-mail address you give.",
+    send: "Send message",
+    honey: "Leave this field empty",
+    thanksTitle: "Thank you for your message",
+    thanks: "Your message has been forwarded to the producer. The reply comes directly from the producer to the e-mail address you gave.",
+    back: "Back to",
+    invalidTitle: "The message was not sent",
+    invalid: {
+      name: `Enter your name (at most ${CONTACT_FORM_NAME_MAX} characters).`,
+      reply_email: "Enter a valid e-mail address so the producer can reply.",
+      message: `Write a message (at most ${CONTACT_FORM_MESSAGE_MAX} characters).`,
+    },
+    limitedTitle: "Too many messages",
+    limited: "Too many messages have been sent from here in the last hour. Please try again later.",
+    failedTitle: "The message was not sent",
+    failed: "Something went wrong while sending the message. Please try again later.",
+    notFound: "Not found",
+    findProducers: "Find producers →",
+  },
+};
+function rfbContactFormCopy(lang: Lang): ContactFormCopy {
+  return lang === "en" ? RFB_CONTACT_FORM_COPY.en : RFB_CONTACT_FORM_COPY.no;
+}
+
+/** The path of the contact-form POST for a producer slug (localized like the profile). */
+export function rfbContactFormPath(slug: string, lang: Lang = "no"): string {
+  return localizedPath(`/produsent/${encodeURIComponent(slug)}/kontakt`, lang);
+}
+
+/** The contact-card item with the form (replaces the e-mail line). */
+function rfbContactFormItem(slug: string, lang: Lang): string {
+  const c = rfbContactFormCopy(lang);
+  const field = "display:block;width:100%;box-sizing:border-box;padding:8px 10px;margin:4px 0 10px;border:1px solid #d1d5db;border-radius:6px;font:inherit";
+  return `<div class="ct-item" id="kontaktskjema"><div class="ct-icon">&#9993;</div><div style="flex:1;min-width:0"><div class="ct-label">${escapeHtml(c.label)}</div><div class="ct-val">`
+    + `<form method="post" action="${escapeHtml(rfbContactFormPath(slug, lang))}" class="pf-contact-form">`
+    + `<div hidden aria-hidden="true" style="display:none"><label>${escapeHtml(c.honey)} <input type="text" name="${CONTACT_FORM_HONEYPOT_FIELD}" value="" tabindex="-1" autocomplete="off"></label></div>`
+    + `<label style="display:block">${escapeHtml(c.name)}<input type="text" name="name" required maxlength="${CONTACT_FORM_NAME_MAX}" autocomplete="name" style="${field}"></label>`
+    + `<label style="display:block">${escapeHtml(c.email)}<input type="email" name="reply_email" required maxlength="${CONTACT_FORM_EMAIL_MAX}" autocomplete="email" style="${field}"></label>`
+    + `<label style="display:block">${escapeHtml(c.message)}<textarea name="message" required maxlength="${CONTACT_FORM_MESSAGE_MAX}" rows="5" style="${field};resize:vertical"></textarea></label>`
+    + `<p style="font-size:.82rem;color:var(--g500);margin:0 0 10px">${escapeHtml(c.note)}</p>`
+    + `<button type="submit" style="background:var(--green-700,#15803d);color:#fff;padding:9px 20px;border:none;border-radius:6px;font-weight:600;cursor:pointer">${escapeHtml(c.send)}</button>`
+    + `</form></div></div></div>`;
 }
 
 router.get("/produsent/:slug", (req: Request, res: Response) => {
@@ -5617,8 +5992,19 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
     // 404 exactly like an unknown slug — never leak "this exists but is
     // hidden". Unconditional (applies to producers AND umbrella rows
     // alike, though umbrellas are never self-registered in practice).
-    if (agent && !passesRoleGate(agent, slug)) {
-      agent = undefined;
+    if (agent) {
+      const gate = roleGateVerdict(agent, slug);
+      if (gate !== "pass") {
+        // S4a: the verified owner's own pending profile → «Under godkjenning»
+        // (private, noindex). Flag off: short-circuits before any session lookup.
+        if (gate === "pending_review" && ownerPendingProfileViewEnabled() && isVerifiedOwner(agent.id, verifyOwnerSession(req))) {
+          console.log(`[seo:quarantine-gate] owner pending view for agent ${agent.id}`);
+          res.setHeader("X-Robots-Tag", "noindex");
+          res.setHeader("Cache-Control", "private, no-store");
+          return res.status(200).send(renderOwnerPendingProfilePage(agent, slug, lang));
+        }
+        agent = undefined;
+      }
     }
 
     // dev-request 2026-10-22-rfb-mine-valg-eierbrytere S1b punkt 6: an
@@ -5809,8 +6195,14 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
     const meta = (info?.meta || {}) as any;
     // Slice 3 (S-A1/S-A3): the e-mail this request may see. Switch off → null
     // → k.email, exactly as before.
-    const emailView = rfbProfileEmailView(req, res, agent.id, k.email);
-    const shownEmail = emailView === null || emailView === "show" ? k.email : null;
+    // S-D1: a profile with the contact-form-only flag (CONTACT_FORM_RFB on)
+    // shows a contact form instead of the e-mail, «Vis e-post» and JSON-LD
+    // `email`; the guard is then asked about no e-mail (nothing counted).
+    // Switch off → the flag is not read, exactly as before.
+    const contactFormOnly = contactFormEnabled("rfb") && isContactFormOnly(getDb(), agent.id);
+    const contactFormShown = contactFormOnly && typeof k.email === "string" && k.email.trim() !== "";
+    const emailView = rfbProfileEmailView(req, res, agent.id, contactFormOnly ? null : k.email);
+    const shownEmail = contactFormOnly ? null : emailView === null || emailView === "show" ? k.email : null;
 
     // Render-time guard: nav/boilerplate scraped text masquerading as a real
     // description must never render (dev-request 2026-07-04-rfb-datakvalitet
@@ -5893,29 +6285,27 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
       status: string;   // 'active' | 'pending_confirmation'
       source: string;   // 'self_claimed' | 'scraped' | 'admin' | 'umbrella_confirmed' | 'inferred'
     };
+    // «Mine valg» S3-1: the owner's auto.affiliations switch off → no
+    // affiliations card and no memberOf (forward direction only; the query
+    // is skipped). S3-2: with the key live, the rows the owner hid are left
+    // out (same query plus `owner_hidden_at IS NULL`); outside the gate the
+    // query is the one from before. A failed lookup → none (fail closed).
+    const affiliationsMode = isUmbrella ? "as_before" : affiliationsPageMode(agent.id);
     let affiliations: Affiliation[] = [];
     if (!isUmbrella) {
       try {
-        const rows = umbDb.prepare(`
-          SELECT a.id AS umbrella_id, a.name AS umbrella_name, a.umbrella_type, aff.labels,
-                 aff.status, aff.source
-          FROM agent_affiliations aff
-          INNER JOIN agents a ON a.id = aff.umbrella_id
-          WHERE aff.producer_id = ?
-            AND a.is_active = 1
-            AND (aff.status = 'active'
-              OR (aff.status = 'pending_confirmation' AND aff.source = 'inferred'))
-          ORDER BY a.name ASC
-        `).all(agent.id) as any[];
         // Økologi S0 fix-up (review B2): an inactive umbrella (the Debio
         // umbrella was set is_active = 0 on 2026-07-06, its affiliation rows
         // kept) is no chip — same rule as MCP lokal_get_producer_affiliations.
         // Without a valid Debio status no certification-type umbrella and no
         // umbrella or label carrying an organic word (organic-claims.ts) is
         // shown either: «Debio (antatt — ikke bekreftet)» is an organic claim.
-        const organicShown = info?.agent.debioVerified === true;
-        const shownRows = organicShown ? rows : rows.filter((r) =>
-          !isOrganicClaimUmbrella({ umbrella_type: r.umbrella_type, name: r.umbrella_name, labels: r.labels }));
+        // The selection lives in services/producer-affiliations.ts (shared
+        // with the owner's list in «Mine valg»).
+        const shownRows = affiliationsMode === "none" ? [] : producerAffiliationRows(umbDb, agent.id, {
+          organicShown: info?.agent.debioVerified === true,
+          ownerHidden: affiliationsMode === "hide_owner_hidden" ? "exclude" : "ignore",
+        });
         affiliations = shownRows.map(r => ({
           umbrella_id: r.umbrella_id,
           umbrella_name: r.umbrella_name,
@@ -6056,6 +6446,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
       if (isDisplayablePhone(k.phone)) umbContactItems.push(`<div class="ct-item"><div class="ct-icon">&#128222;</div><div><div class="ct-label">${escapeHtml(t(lang, "producer.phone"))}</div><div class="ct-val"><a href="tel:${k.phone.replace(/\s+/g, "")}">${escapeHtml(k.phone)}</a></div></div></div>`);
       if (shownEmail) umbContactItems.push(`<div class="ct-item"><div class="ct-icon">&#9993;</div><div><div class="ct-label">${escapeHtml(t(lang, "producer.email"))}</div><div class="ct-val"><a href="mailto:${shownEmail}">${escapeHtml(shownEmail)}</a></div></div></div>`);
       else if (emailView === "reveal") umbContactItems.push(rfbEmailRevealItem(slug, lang));
+      else if (contactFormShown) umbContactItems.push(rfbContactFormItem(slug, lang));
       if (k.website) umbContactItems.push(`<div class="ct-item"><div class="ct-icon">&#127760;</div><div><div class="ct-label">${escapeHtml(t(lang, "producer.website"))}</div><div class="ct-val"><a href="${escapeHtml(addUtmParams(k.website))}" target="_blank" rel="noopener">${escapeHtml(k.website.replace(/^https?:\/\//, ""))}</a></div></div></div>`);
       // Google Maps search — search by name + (address|city), never raw coords.
       if (k.address || isDisplayablePhone(k.phone) || k.email || k.website) {
@@ -6275,13 +6666,24 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
       </div>
     </div>`;
 
+      // dev-request 2026-10-06-rfb-sitemap-rollesperre-bm-event-og-paraply-canonical
+      // (Skive B, option A): the umbrella page is its own canonical (it used
+      // to fall through to shell()'s BASE_URL default, i.e. the front page),
+      // and an EMPTY umbrella — no members and no upcoming market days — is
+      // noindex. Same predicate as the sitemap (umbrella-indexability.ts),
+      // so a noindex umbrella is never listed there. null (query failed) =
+      // fail-open, indexable as before.
+      const umbIsEmpty = umbrellaHasContent(umbDb, agent.id) === false;
       return res.send(shell(
         `${agent.name} — ${getConfig().display_name}`,
         aboutText || `${umbTypeBadge} på rettfrabonden.com med ${umbrellaChildren.length} medlemsprodusenter`,
-        umbContent,
+        // S-A4: the hidden trap link, only while the switch is on.
+        umbContent + (emailView === null ? "" : emailTrapLinkFor("rfb")),
         {
           extraCss: PROFILE_CSS,
           lang,
+          canonical: `${BASE_URL}${localizedPath("/produsent/" + slug, lang)}`,
+          ...(umbIsEmpty ? { robots: "noindex" } : {}),
           // dev-request 2026-09-24-ai-sok-bli-svaret-rfb, slice B2: only
           // widen to an array when there's at least one upcoming BM event —
           // zero events keeps emitting exactly today's single Organization
@@ -6337,6 +6739,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
     if (isDisplayablePhone(k.phone)) contactItems.push(`<div class="ct-item"><div class="ct-icon">&#128222;</div><div><div class="ct-label">${escapeHtml(t(lang, "producer.phone"))}</div><div class="ct-val"><a href="tel:${k.phone.replace(/\s+/g, "")}" data-track-kind="phone">${escapeHtml(k.phone)}</a></div></div></div>`);
     if (shownEmail) contactItems.push(`<div class="ct-item"><div class="ct-icon">&#9993;</div><div><div class="ct-label">${escapeHtml(t(lang, "producer.email"))}</div><div class="ct-val"><a href="mailto:${shownEmail}" data-track-kind="email">${escapeHtml(shownEmail)}</a></div></div></div>`);
     else if (emailView === "reveal") contactItems.push(rfbEmailRevealItem(slug, lang));
+    else if (contactFormShown) contactItems.push(rfbContactFormItem(slug, lang));
     // Website now routes through the counting redirect (GET /ut/:agentId/website,
     // src/routes/contact-tracking.ts) instead of linking straight to
     // agent_knowledge.website. This works with JS fully disabled (it's a
@@ -6858,8 +7261,15 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
     }
     let hasDirectSaleSignal = false;
     try {
+      // «Mine valg» S3-3: with the owner's auto.categories switch off (or its
+      // lookup failed — fail closed, logged), only 'manual' channel rows count,
+      // without waiting for the next sweep. Outside the gate: no lookup, the
+      // query as before.
+      const categoriesOff = categoriesSwitchOffAgentIds([agent.id]).has(agent.id);
       hasDirectSaleSignal = !!getDb()
-        .prepare("SELECT 1 FROM agent_salgskanal WHERE agent_id = ? LIMIT 1")
+        .prepare(categoriesOff
+          ? "SELECT 1 FROM agent_salgskanal WHERE agent_id = ? AND source = 'manual' LIMIT 1"
+          : "SELECT 1 FROM agent_salgskanal WHERE agent_id = ? LIMIT 1")
         .get(agent.id);
     } catch (e) {
       console.error(`[seo] /produsent/${slug} agent_salgskanal lookup failed:`, e);
@@ -6901,7 +7311,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
       ? `<div class="claim-hero">
            <div>
              <h2>${lang === "en" ? "Do you own this shop?" : "Eier denne butikken?"}</h2>
-             <p>${lang === "en" ? "Take ownership of " + escapeHtml(agent.name) + " and manage your own profile." : "Ta eierskap over " + escapeHtml(agent.name) + " og styr din egen profil."}</p>
+             <p>${lang === "en" ? "Take ownership of " + escapeHtml(agent.name) + " and manage your own profile." : "Ta eierskap over " + escapeHtml(agent.name) + " og styr din egen profil."}</p>${claimHeroHowItWorksLink(lang)}
            </div>
            <a href="/selger?agent=${encodeURIComponent(agent.id)}" class="claim-hero-btn">${lang === "en" ? "Take ownership here" : "Ta eierskap her"}</a>
          </div>`
@@ -7061,7 +7471,8 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
           ${profileRating ? `<div class="pf-stat"><div class="pf-stat-icon r">&#11088;</div><div><strong>${escapeHtml(profileRating.score)} / 5</strong><small>${escapeHtml(profileRating.attribution)}</small></div></div>` : ""}
           ${!publicCountsOn ? "" : `<div class="pf-stat" data-stat="human" title="${lang === "en" ? "Page views from humans" : "Sidevisninger fra mennesker"}"><div class="pf-stat-icon h">&#127760;</div><div><strong data-fill="human">0</strong><small>${lang === "en" ? "Page views" : "Sidevisninger"}<br><span class="pf-stat-meta">${lang === "en" ? "humans" : "mennesker"}</span></small></div></div>
           <div class="pf-stat" data-stat="ai" title="${lang === "en" ? `Every profile has this statistic. It shows that your information is being found by people searching via ChatGPT, Claude and similar AI services` : `Alle profiler har denne statistikken. Den viser at informasjonen din blir funnet av mennesker som søker via ChatGPT, Claude og lignende AI-tjenester`}"><div class="pf-stat-icon a">&#129302;</div><div><strong data-fill="ai">0</strong><small>${lang === "en" ? "Page views" : "Sidevisninger"}<br><span class="pf-stat-meta">${lang === "en" ? "AI agents" : "AI-agenter"}</span></small></div></div>
-          <div class="pf-stat" data-stat="aiDeliveries" title="${lang === "en" ? `Number of times this profile was among the results an AI assistant such as ChatGPT or Claude fetched for someone who asked (a search, a place, a category, the profile page, MCP or A2A), ${escapeHtml(aiDeliveriesYearPeriodLabel(aiDeliveriesCountingSince(), Date.now(), "en"))}. It does not show how many people saw it.` : `Antall ganger profilen var blant treffene en AI-assistent som ChatGPT eller Claude hentet for noen som spurte (søk, sted, kategori, profilsiden, MCP eller A2A), ${escapeHtml(aiDeliveriesYearPeriodLabel(aiDeliveriesCountingSince(), Date.now(), "nb"))}. Tallet viser ikke hvor mange som så den.`}"><div class="pf-stat-icon a">&#128228;</div><div><strong data-fill="aiDeliveries">0</strong><small>${lang === "en" ? AI_DELIVERIES_LABEL.en : AI_DELIVERIES_LABEL.nb}<br><span class="pf-stat-meta">${lang === "en" ? AI_DELIVERIES_SUBTITLE.en : AI_DELIVERIES_SUBTITLE.nb} &middot; ${escapeHtml(aiDeliveriesYearPeriodLabel(aiDeliveriesCountingSince(), Date.now(), lang === "en" ? "en" : "nb"))}</span></small></div></div>`}
+          <div class="pf-stat" data-stat="aiDeliveries" title="${lang === "en" ? `Number of times this profile was among the results an AI assistant such as ChatGPT or Claude fetched for someone who asked (a search, a place, a category, the profile page, MCP or A2A), ${escapeHtml(aiDeliveriesYearPeriodLabel(aiDeliveriesCountingSince(), Date.now(), "en"))}. It does not show how many people saw it.` : `Antall ganger profilen var blant treffene en AI-assistent som ChatGPT eller Claude hentet for noen som spurte (søk, sted, kategori, profilsiden, MCP eller A2A), ${escapeHtml(aiDeliveriesYearPeriodLabel(aiDeliveriesCountingSince(), Date.now(), "nb"))}. Tallet viser ikke hvor mange som så den.`}"><div class="pf-stat-icon a">&#128228;</div><div><strong data-fill="aiDeliveries">0</strong><small>${lang === "en" ? AI_DELIVERIES_LABEL.en : AI_DELIVERIES_LABEL.nb}<br><span class="pf-stat-meta">${lang === "en" ? AI_DELIVERIES_SUBTITLE.en : AI_DELIVERIES_SUBTITLE.nb} &middot; ${escapeHtml(aiDeliveriesYearPeriodLabel(aiDeliveriesCountingSince(), Date.now(), lang === "en" ? "en" : "nb"))}</span></small></div></div>
+          ${aiClicksPfStatFor(agent.id, lang === "en" ? "en" : "nb")}`}
         </div>
       </div>
 
@@ -7276,13 +7687,18 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
           })
           .catch(function () { /* fail-quiet — no UI on error */ });
 
+        // «Klikk fra AI-svar» slice 4: remember this tab's landing (utm_* and
+        // the AI referrer host) and send it with the beacon and the /ut/ links,
+        // since Referrer-Policy: no-referrer hides it from both.
+        ${aiAttributionClientJs()}
+
         document.addEventListener("click", function (e) {
           var link = e.target && e.target.closest ? e.target.closest("a[data-track-kind]") : null;
           if (!link) return;
           var kind = link.getAttribute("data-track-kind");
           if (!kind) return;
           try {
-            var payload = JSON.stringify({ agentId: agentId, kind: kind });
+            var payload = JSON.stringify(aiAttrInto({ agentId: agentId, kind: kind }));
             if (navigator.sendBeacon) {
               navigator.sendBeacon("/api/track/contact-click", new Blob([payload], { type: "application/json" }));
             } else {
@@ -7307,7 +7723,8 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
     res.send(shell(
       pageTitle,
       pageMetaDescription,
-      content,
+      // S-A4: the hidden trap link, only while the switch is on.
+      content + (emailView === null ? "" : emailTrapLinkFor("rfb")),
       { canonical: `${BASE_URL}${localizedPath("/produsent/" + slug, lang)}`, jsonLd: faqJsonLd ? [jsonLd, faqJsonLd, breadcrumbJsonLd] : [jsonLd, breadcrumbJsonLd], extraCss: PROFILE_CSS + RELATED_PRODUCERS_CSS + (faqSectionHtml ? FAQ_SECTION_CSS : ""), lang, pathForAlternate: "/produsent/" + slug,
         // S2c-2: only set when the owner chose so (byte-identical otherwise).
         ...(ownerNoIndex ? { robots: "noindex" } : {}),
@@ -7342,7 +7759,9 @@ router.get("/produsent/:slug/epost", (req: Request, res: Response, next) => {
     if (agent && !passesRoleGate(agent, slug)) agent = undefined;
     if (agent && (ownerPauseEnabled() || ownerVisibilityEnforced()) && isProfileOwnerHidden(getDb(), agent.id)) agent = undefined;
     let email: string | null = null;
-    if (agent) {
+    // S-D1: a contact-form-only profile (CONTACT_FORM_RFB on) answers exactly
+    // like a profile without e-mail (404, no address). Switch off → not read.
+    if (agent && !(contactFormEnabled("rfb") && isContactFormOnly(getDb(), agent.id))) {
       const info = knowledgeService.getAgentInfo(agent.id);
       const k = withoutHiddenFields((info?.knowledge || {}) as any, publicFieldChoices(agent.id));
       email = typeof k.email === "string" && k.email.trim() !== "" ? k.email : null;
@@ -7380,6 +7799,107 @@ router.get("/produsent/:slug/epost", (req: Request, res: Response, next) => {
   } catch (err) {
     console.error(`SEO /produsent/${slug}/epost error:`, err);
     res.status(500).send(en ? "Internal error" : "Intern feil");
+  }
+});
+
+// S-D1: POST /produsent/:slug/kontakt — forwards a contact-form message to a
+// flagged producer's stored address (named like GET /produsent/:slug/epost;
+// /en/… via langMiddleware). Only with CONTACT_FORM_RFB on; off → next(), so
+// the path answers exactly as on main (the app's fall-through 404). On: the
+// profile must have a public page (same gates as the page and «Vis e-post»),
+// the contact_form_only flag and a stored e-mail, else 404. Honeypot filled →
+// answered like a success, nothing sent. Per-IP limit (5 per hour) → 429 with
+// Retry-After. Invalid input → 400. One mail via emailService, Reply-To = the
+// sender's address. HTML thank-you page (plain form post), JSON when the
+// client asks for JSON. The producer's address is never in the answer or a
+// log line. Cache-Control: private, no-store; noindex.
+const contactFormBodyParsers = [
+  express.urlencoded({ extended: false, limit: "16kb" }),
+  express.json({ limit: "16kb" }),
+];
+router.post("/produsent/:slug/kontakt", (_req: Request, _res: Response, next) => {
+  // Switch off → skip this route (and its body parsers) entirely.
+  if (!contactFormEnabled("rfb")) { next("route"); return; }
+  next();
+}, ...contactFormBodyParsers, async (req: Request, res: Response) => {
+  res.set("Cache-Control", "private, no-store");
+  res.set("X-Robots-Tag", "noindex, nofollow");
+  const lang: Lang = req.lang || "no";
+  const c = rfbContactFormCopy(lang);
+  const slug = String(req.params.slug).toLowerCase();
+  const wantsJson = req.accepts(["html", "json"]) === "json";
+  const profilePath = localizedPath("/produsent/" + encodeURIComponent(slug), lang);
+  const page = (title: string, body: string) => shell(
+    title,
+    title,
+    `<div class="sec" style="padding:48px 24px 48px;max-width:720px;margin:0 auto;"><h1 style="font-size:1.6rem;margin-bottom:16px;">${escapeHtml(title)}</h1>${body}</div>`,
+    { lang, robots: "noindex, nofollow", canonical: BASE_URL + profilePath, pathForAlternate: `/produsent/${encodeURIComponent(slug)}/kontakt` },
+  );
+  try {
+    let agent = marketplaceRegistry.getAgentBySlugIncludingUmbrellas(slug);
+    if (agent && !passesRoleGate(agent, slug)) agent = undefined;
+    if (agent && (ownerPauseEnabled() || ownerVisibilityEnforced()) && isProfileOwnerHidden(getDb(), agent.id)) agent = undefined;
+    let email: string | null = null;
+    if (agent && isContactFormOnly(getDb(), agent.id)) {
+      const info = knowledgeService.getAgentInfo(agent.id);
+      const k = withoutHiddenFields((info?.knowledge || {}) as any, publicFieldChoices(agent.id));
+      email = typeof k.email === "string" && k.email.trim() !== "" ? k.email.trim() : null;
+    }
+    if (!agent || !email) {
+      res.status(404);
+      if (wantsJson) { res.json({ ok: false, error: "not_found" }); return; }
+      res.send(page(c.notFound, `<p><a href="${localizedPath("/sok", lang)}">${escapeHtml(c.findProducers)}</a></p>`));
+      return;
+    }
+    const name = String(agent.name || "");
+    const back = `<p style="margin-top:20px"><a href="${escapeHtml(profilePath)}">&larr; ${escapeHtml(c.back)} ${escapeHtml(name)}</a></p>`;
+    const thanks = () => {
+      if (wantsJson) { res.status(200).json({ ok: true }); return; }
+      res.status(200).send(page(c.thanksTitle, `<p>${escapeHtml(c.thanks)}</p>${back}`));
+    };
+    if (contactFormHoneypotFilled(req.body)) {
+      logContactFormEvent({ outcome: "honeypot", profile_id: agent.id });
+      thanks();
+      return;
+    }
+    const rate = contactFormRateCheck(req);
+    if (!rate.ok) {
+      logContactFormEvent({ outcome: rate.reason === "limit" ? "rate_limited" : "no_ip", profile_id: agent.id, ...(rate.client ? { client: rate.client } : {}) });
+      res.set("Retry-After", String(rate.retryAfter));
+      res.status(429);
+      if (wantsJson) { res.json({ ok: false, error: "rate_limited", retry_after: rate.retryAfter }); return; }
+      res.send(page(c.limitedTitle, `<p>${escapeHtml(c.limited)}</p>${back}`));
+      return;
+    }
+    const parsed = validateContactFormInput(req.body);
+    if (!parsed.ok) {
+      logContactFormEvent({ outcome: "invalid", profile_id: agent.id, client: rate.client, fields: parsed.errors });
+      res.status(400);
+      if (wantsJson) { res.json({ ok: false, error: "invalid", fields: parsed.errors }); return; }
+      const backToForm = `<p style="margin-top:20px"><a href="${escapeHtml(profilePath)}#kontaktskjema">&larr; ${escapeHtml(c.back)} ${escapeHtml(name)}</a></p>`;
+      res.send(page(c.invalidTitle, `<ul>${parsed.errors.map((f) => `<li>${escapeHtml(c.invalid[f])}</li>`).join("")}</ul>${backToForm}`));
+      return;
+    }
+    contactFormRecordSend(rate.key);
+    const mail = buildContactFormMail({ producerName: name, profileUrl: BASE_URL + "/produsent/" + encodeURIComponent(slug), input: parsed.value, to: email });
+    let sent = false;
+    try {
+      sent = (await sendContactFormMail(mail)).success === true;
+    } catch {
+      sent = false;
+    }
+    logContactFormEvent({ outcome: sent ? "forwarded" : "send_failed", profile_id: agent.id, client: rate.client });
+    if (!sent) {
+      res.status(502);
+      if (wantsJson) { res.json({ ok: false, error: "send_failed" }); return; }
+      res.send(page(c.failedTitle, `<p>${escapeHtml(c.failed)}</p>${back}`));
+      return;
+    }
+    thanks();
+  } catch (err) {
+    // The error text could carry an address (mail layer) — log the kind only.
+    console.error(`SEO /produsent/${slug.replace(/[^a-z0-9-]/g, "?").slice(0, 100)}/kontakt error:`, err instanceof Error ? err.name : "unknown");
+    if (!res.headersSent) res.status(500).send(lang === "en" ? "Internal error" : "Intern feil");
   }
 });
 
@@ -7570,6 +8090,7 @@ export function buildSitemapXml(): string {
     const ownerNoSearch = ownerHiddenAgentIds("search_engines");
     const ownerNoEnglish = ownerHiddenAgentIds("english");
     let skippedCount = 0;
+    const emittedProducerSlugs = new Set<string>();
     for (const a of agents) {
       const slug = slugify(a.name);
       if (!slug || slug.length < 2) { skippedCount++; continue; }
@@ -7586,8 +8107,34 @@ export function buildSitemapXml(): string {
       const lastmod = updatedAt ? lastmodForDate(updatedAt) : today;
       const hints = sitemapHintsForStatus(k?.status);
       addEntry(`/produsent/${slug}`, hints.changefreq, hints.priority, lastmod, ownerNoEnglish.has(a.id));
+      emittedProducerSlugs.add(slug);
     }
     console.log(`[sitemap] producer-entry filtering: ${skippedCount}/${agents.length} excluded by WO-17 gate`);
+
+    // dev-request 2026-10-06-rfb-sitemap-rollesperre-bm-event-og-paraply-canonical
+    // (Skive B): umbrella pages (market networks, lokallag, venues, orgs) are
+    // self-canonical now, so the indexable ones are listed too. ONE batch
+    // query (never one SELECT per umbrella) with the route's gates (active,
+    // vetted, publicly listable) and the same "not empty" predicate the page
+    // uses for its noindex. lastmod/priority/changefreq as for producers; a slug already emitted
+    // (a producer with the same slug wins the route's lookup scan) is skipped.
+    // A failed query lists no umbrellas (sitemap stays a subset of 200 pages).
+    const umbrellas = indexableUmbrellas(getDb()) || [];
+    let umbrellaCount = 0;
+    for (const u of umbrellas) {
+      const slug = slugify(u.name);
+      if (!slug || slug.length < 2) continue;
+      if (SITEMAP_EXCLUDED_PRODUCER_SLUGS.has(slug) || emittedProducerSlugs.has(slug)) continue;
+      // S2c-2 (main): the owner's visibility choices apply to umbrella entries too.
+      if (ownerNoSearch.has(u.id)) continue;
+      emittedProducerSlugs.add(slug);
+      const uk = knowledgeByAgent.get(u.id);
+      const updatedAt = parseIsoOrSqlite(uk?.updatedAt);
+      const hints = sitemapHintsForStatus(uk?.status);
+      addEntry(`/produsent/${slug}`, hints.changefreq, hints.priority, updatedAt ? lastmodForDate(updatedAt) : today, ownerNoEnglish.has(u.id));
+      umbrellaCount++;
+    }
+    console.log(`[sitemap] umbrella entries: ${umbrellaCount}/${umbrellas.length} indexable umbrellas listed`);
 
     xml += "\n</urlset>";
     return xml;
@@ -7631,11 +8178,16 @@ router.get(`/${INDEXNOW_KEY}.txt`, (_req: Request, res: Response) => {
 // ignores the rules under "User-agent: *" entirely.
 // /sok is deliberately NOT listed — its pages carry a noindex meta tag,
 // which the crawler can only see if it is allowed to fetch the page.
+// S-A4 (dev-request 2026-09-09-epost-eksponering-skjerming-mot-masseinnhosting):
+// the e-mail trap path (services/email-reveal-trap.ts) is disallowed in every
+// group, also the two blocked outright, so a rule-following robot never
+// fetches it.
 const ROBOTS_DISALLOWS = `Disallow: /samtale/
 Disallow: /eier/
 Disallow: /magic-link-verify
 Disallow: /admin/
-Disallow: /ut/`;
+Disallow: /ut/
+${EMAIL_TRAP_ROBOTS_DISALLOW}`;
 
 router.get("/robots.txt", (_req: Request, res: Response) => {
   res.header("Content-Type", "text/plain; charset=utf-8");
@@ -7731,6 +8283,7 @@ Content-Signal: search=yes, ai-input=yes, ai-train=no
 
 User-agent: CCBot
 Disallow: /
+${EMAIL_TRAP_ROBOTS_DISALLOW}
 
 User-agent: FacebookBot
 Allow: /
@@ -7761,6 +8314,7 @@ ${ROBOTS_DISALLOWS}
 
 User-agent: Omgilibot
 Disallow: /
+${EMAIL_TRAP_ROBOTS_DISALLOW}
 
 Sitemap: ${BASE_URL}/sitemap.xml
 

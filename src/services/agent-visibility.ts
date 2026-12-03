@@ -131,6 +131,150 @@ function catalogHiddenForView(row: { catalog_hidden?: number | null; origin?: st
   return !(isAsPublicView() && row.origin === TEST_FIXTURE_ORIGIN);
 }
 
+// ─── No contact details for a catalog_hidden row (Claude directory checklist,
+// 2026-11-07) ─────────────────────────────────────────────────────────────────
+// lokal_info passes `allowCatalogHidden` (and the ungated by-id surfaces answer
+// any id with OWNER_VISIBILITY_ENFORCE_BY_ID off), so the hidden test fixture
+// is still described by id — it must stay orderable by product id. Its contact
+// details (address, phone, e-mail, website, vCard) belong to a real person and
+// must appear in no public answer. Same "hidden for this view" rule as the
+// lists (catalogHiddenForView): inside the admin as-public view the ORDER
+// fixture reads as public, contact included; every other catalog_hidden row
+// (the claim-test fixture too) never shows contact details.
+
+/** The one line a hidden row shows where its contact block would be. */
+export const HIDDEN_CONTACT_NOTE_NB = "Kontaktinformasjon vises ikke for denne profilen.";
+
+/** Contact fields of a knowledge object that a hidden row never shows. */
+export const HIDDEN_ROW_CONTACT_FIELDS = ["address", "postalCode", "phone", "email", "website"] as const;
+
+/** Are this raw `agents` row's contact details withheld on a public answer? */
+export function contactHiddenForView(row: { catalog_hidden?: number | null; origin?: string | null } | null | undefined): boolean {
+  return !!row && catalogHiddenForView({ catalog_hidden: row.catalog_hidden == null ? 0 : Number(row.catalog_hidden), origin: row.origin });
+}
+
+/**
+ * contactHiddenForView() for a caller that only holds an id. An unknown id or
+ * a failed read (a schema without the column) is false: the answer is then
+ * exactly today's.
+ */
+export function isContactHiddenAgentId(
+  db: { prepare(sql: string): { get(...params: unknown[]): unknown } },
+  agentId: string,
+): boolean {
+  try {
+    const row = db.prepare("SELECT catalog_hidden, origin FROM agents WHERE id = ?").get(agentId) as
+      { catalog_hidden: number | null; origin: string | null } | undefined;
+    return contactHiddenForView(row);
+  } catch {
+    return false;
+  }
+}
+
+/** Marker that replaces e-mail, link and phone text in a hidden row's free text. */
+export const CONTACT_TEXT_REDACTION_NB = "[kontaktinfo fjernet]";
+
+// E-mail, any case. The lookbehind lets a match start only where a local
+// part starts, so text without "@" is scanned once (no quadratic retries).
+const REDACT_EMAIL_RE = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/gi;
+const REDACT_URL_RE = /(?:https?:\/\/|www\.)[^\s<>"')\]]*[^\s<>"')\].,;:!?]/gi;
+// Bare domain: a label, then a known TLD (any case: "gard.no", "GARD.NO"), not
+// followed by more word characters. "egg.Neste" or "2.5 kg" never match; a path
+// after the domain goes with it.
+const REDACT_DOMAIN_RE = /(?<![A-Za-z0-9@.-])[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.(?:no|com|org|net|dk|se|fi|eu|io|info|nu)(?![A-Za-z0-9-])(?:\/[^\s<>"')\]]*[^\s<>"')\].,;:!?])?/gi;
+// Norwegian phone: exactly 8 digits — 12345678, 123 45 678 or 12 34 56 78, with
+// the same space, hyphen or dot between all groups (912-34-567, 91.23.45.67) —
+// and an optional +47 / 0047 / 47 prefix. Not preceded by a digit, "." or ","
+// (or digit + "-"), not followed by a digit or by ".", "," or "-" and a digit:
+// so dates (01.05.2026), decimals (12.5), times (10.00-14.00) and postal codes
+// never match.
+const REDACT_PHONE_RE = /(?<![\d.,]|\d-)(?:(?:\+47|0047)[ .-]?|47 )?(?:\d{8}|\d{3}([ .-])\d{2}\1\d{3}|\d{2}([ .-])\d{2}\2\d{2}\2\d{2})(?!\d|[.,-]\d)/g;
+
+/**
+ * Replaces e-mail addresses, links and Norwegian phone numbers in free text
+ * with CONTACT_TEXT_REDACTION_NB. Conservative: prices, kg amounts, years and
+ * 4-digit postal codes are left alone. Pure.
+ */
+export function redactContactText(text: string): string {
+  if (typeof text !== "string" || !text) return text;
+  return text
+    .replace(REDACT_EMAIL_RE, CONTACT_TEXT_REDACTION_NB)
+    .replace(REDACT_URL_RE, CONTACT_TEXT_REDACTION_NB)
+    .replace(REDACT_DOMAIN_RE, CONTACT_TEXT_REDACTION_NB)
+    .replace(REDACT_PHONE_RE, CONTACT_TEXT_REDACTION_NB);
+}
+
+/**
+ * A copy of a knowledge object without HIDDEN_ROW_CONTACT_FIELDS, with
+ * externalLinks and images emptied and contact text in `about` and the
+ * HIDDEN_ROW_FREE_TEXT_FIELDS redacted (the same value when it is no object).
+ */
+export function withoutContactFields<T>(k: T): T {
+  if (!k || typeof k !== "object") return k;
+  const out: any = { ...(k as any) };
+  for (const f of HIDDEN_ROW_CONTACT_FIELDS) delete out[f];
+  out.externalLinks = [];
+  out.images = [];
+  if (typeof out.about === "string") out.about = redactContactText(out.about);
+  return redactKnowledgeFreeText(out);
+}
+
+/** Free-text knowledge fields a hidden row shows only with contact text redacted. */
+export const HIDDEN_ROW_FREE_TEXT_FIELDS = ["description", "specialties", "paymentMethods", "deliveryOptions", "openingHours"] as const;
+
+// Opening-hours entry keys left as stored: schema.org dayOfWeek may be a URI
+// ("https://schema.org/Saturday") the URL pattern would otherwise eat, and the
+// validity dates are dates. Every other string in an entry (note, description,
+// hours, period, day/days labels, and open/close/opens/closes/from/to — a clock
+// time there never matches, free text there is redacted) can be rendered as
+// free text by utils/opening-hours.ts.
+const OPENING_HOURS_KEPT_KEYS = new Set(["dayOfWeek", "validFrom", "validThrough"]);
+
+function redactStringsDeep(v: unknown): unknown {
+  if (typeof v === "string") return redactContactText(v);
+  if (Array.isArray(v)) return v.map(redactStringsDeep);
+  return v;
+}
+
+function redactOpeningHoursEntry(e: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(e)) {
+    out[key] = OPENING_HOURS_KEPT_KEYS.has(key) ? value : redactStringsDeep(value);
+  }
+  return out;
+}
+
+function redactFreeTextValue(v: unknown): unknown {
+  if (typeof v === "string") return redactContactText(v);
+  if (Array.isArray(v)) {
+    return v.map((e) => {
+      if (typeof e === "string") return redactContactText(e);
+      if (Array.isArray(e)) return redactStringsDeep(e);
+      // An opening-hours entry object, in any stored form.
+      if (e && typeof e === "object") return redactOpeningHoursEntry(e as Record<string, unknown>);
+      return e;
+    });
+  }
+  return v;
+}
+
+/**
+ * A copy of a knowledge object with redactContactText run over
+ * HIDDEN_ROW_FREE_TEXT_FIELDS: strings, string entries of arrays (also
+ * nested), and every string value of an opening-hours entry object except
+ * dayOfWeek / validFrom / validThrough (see OPENING_HOURS_KEPT_KEYS).
+ * Numbers, booleans and null are untouched. Only for a contact-hidden row.
+ * The same value when it is no object.
+ */
+export function redactKnowledgeFreeText<T>(k: T): T {
+  if (!k || typeof k !== "object") return k;
+  const out: any = { ...(k as any) };
+  for (const f of HIDDEN_ROW_FREE_TEXT_FIELDS) {
+    if (f in out) out[f] = redactFreeTextValue(out[f]);
+  }
+  return out;
+}
+
 /**
  * For the non-public pipelines that must leave the fixture alone but have no
  * business filtering on vertical (the RFB verifier batch pickers — their
@@ -379,11 +523,41 @@ export interface AgentVisibilityOptions {
   agentId?: string;
 }
 
+/**
+ * A self-registered profile still waiting for a human review
+ * (self-registered-review-approve sets is_vetted = 1). Only the vetting half
+ * of the quarantine rule — listability is checked separately.
+ */
+export function isAwaitingSelfRegisteredReview(row: { origin?: string | null; is_vetted?: number | null }): boolean {
+  return row.origin === "self_registered" && row.is_vetted !== 1;
+}
+
+/**
+ * SQL twin of `!isAwaitingSelfRegisteredReview(row)`: true unless the row is a
+ * self-registered profile that is not vetted yet (a NULL origin/is_vetted reads
+ * exactly like the in-memory check: NULL is_vetted is "not 1"). Wrap-safe.
+ */
+export function notAwaitingSelfRegisteredReviewSql(alias?: string): string {
+  return `NOT (COALESCE(${col(alias, "origin")}, '') = 'self_registered' AND COALESCE(${col(alias, "is_vetted")}, 0) != 1)`;
+}
+
+/**
+ * SQL twin of today's quarantine rule (quarantinedToday(row, false)) for jobs
+ * that are not a request: not catalog_hidden (never the request-scoped
+ * as-public exception), RFB vertical, and not a self-registered profile
+ * awaiting review. The owner's pause / visibility choices are deliberately NOT
+ * part of it (temporary owner choices, read per request elsewhere). Wrap-safe
+ * AND-chain. Callers that also need delisted ids apply isDelistedAgentId().
+ */
+export function notQuarantinedSql(alias?: string): string {
+  return `${notCatalogHiddenSql(alias, { asPublic: false })} AND COALESCE(${col(alias, "vertical_id")}, '${RFB_VERTICAL_ID}') = '${RFB_VERTICAL_ID}' AND ${notAwaitingSelfRegisteredReviewSql(alias)}`;
+}
+
 /** Today's quarantine rule (what isQuarantinedFromPublicView() has always answered). */
 function quarantinedToday(row: AgentVisibilityRow, allowCatalogHidden: boolean): boolean {
   const listable = isPubliclyListable(allowCatalogHidden ? { ...row, catalog_hidden: 0 } : row);
   if (!listable) return true;
-  return row.origin === "self_registered" && row.is_vetted !== 1;
+  return isAwaitingSelfRegisteredReview(row);
 }
 
 /**

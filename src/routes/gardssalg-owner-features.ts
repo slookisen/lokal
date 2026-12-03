@@ -15,9 +15,25 @@ import {
 } from "../services/gardssalg-claim";
 import { getDb as getVerticalDb } from "../database/db-factory";
 import { getGardssalgOwnerStats } from "../services/gardssalg-owner-stats-service";
-import { previsitReminderHours, previsitExpireHours, BookingInputSchema } from "../services/booking-store";
+import {
+  previsitReminderHours, previsitExpireHours, BookingInputSchema,
+  getBookingByRef, listProviderBookings, isValidSuggestedSlot, visitTimeReached,
+  producerRespondConfirm, producerRespondDecline, producerSuggestTime, resolveBooking,
+  sendPrevisitConfirmedToGuest, sendPrevisitDeclinedToGuest, sendSuggestionToGuest,
+  isBookingPaused, type GardssalgBooking,
+} from "../services/booking-store";
+import { gardssalgBookingPausedByOwner, hasBookingRequestEmail } from "../services/gardssalg-booking-gate";
+import { overviewModel, overviewReadiness, renderGardssalgOversikt } from "../owner-features/gardssalg-oversikt";
+import { renderGardssalgStatistikk, statistikkModel, type StatistikkAi } from "../owner-features/gardssalg-statistikk";
+import { computeAiDeliveries } from "../services/profile-ai-deliveries-compute";
+import { attendanceNotConfirmedText, attendanceRefusal } from "../services/gardssalg-attendance-guard";
 import { isSubjectAllowedForOwnerFeatures } from "../owner-features/allowlist";
-import { oaOwnerFeaturesEnabled } from "../owner-features/gardssalg";
+import { gardssalgOwnerDashboardFlagOnFor, gardssalgOwnerDashboardMode, oaOwnerFeaturesEnabled } from "../owner-features/gardssalg";
+import {
+  renderGardssalgMineBesokEmpty, renderGardssalgMineBesokPage, mineBesokActions, mineBesokCardId, mineBesokWrongStateText,
+  GARDSSALG_VISITS_TEXTS, O2_2_EXTRA_TEXTS, type MineBesokAction, type MineBesokEmptyState,
+} from "../owner-features/gardssalg-mine-besok";
+import { renderGardssalgStatsEmpty, wrapGardssalgDashboard } from "../owner-ui/gardssalg-dashboard";
 import {
   GARDSSALG_OWNER_FEATURE_GROUPS,
   GARDSSALG_OWNER_FEATURE_REGISTRY,
@@ -43,6 +59,7 @@ import {
   undoOwnerChange,
 } from "../owner-features/changes";
 import {
+  OWNER_PAGE_CSS,
   formatOwnerFeatureValue,
   renderOwnerFeaturesPageBody,
   renderOwnerFeaturesPageFragment,
@@ -59,6 +76,16 @@ import {
   parseOwnerFragmentParam, withOwnerFragment,
 } from "../owner-features/anchors";
 import { OWNER_FRAGMENT_HEADER } from "../owner-ui/enhance";
+import { lightOnlyCss } from "../owner-ui/light-only";
+import {
+  gardssalgNotifyAddressConfirmEnabled, gardssalgNotifyRecipient, notifyAddressState, renderNotifyAddressBlock,
+  requestNotifyAddressConfirmation,
+} from "../services/gardssalg-notify-address";
+import { createGardssalgNotifyAddressRouter } from "./gardssalg-notify-address";
+import { gardssalgTodayLawEnabled, gardssalgTodayTextsEnabled, renderTodayBlock } from "../services/gardssalg-today-texts";
+
+/** «Mine valg»'s shared CSS without its dark block (gårdssalg is light only). */
+export const OWNER_PAGE_CSS_LIGHT = lightOnlyCss(OWNER_PAGE_CSS);
 
 // ─────────────────────────────────────────────────────────────────
 // «Mine valg» for gårdssalg owners — dev-request 2026-10-22-opplevagent-
@@ -80,8 +107,9 @@ import { OWNER_FRAGMENT_HEADER } from "../owner-ui/enhance";
 // Order of checks on every call (nothing is read or written before they pass):
 //   1. OA_OWNER_FEATURES_ENABLED off → 404 (flag off = today's behaviour);
 //   2. the producer row (the portal's own slug/id lookup) → 404;
-//   3. the allowlist OWNER_FEATURES_ALLOWED_SUBJECTS (`gardssalg:<id>`) and,
-//      until Daniel's pilot GO, experience_providers.is_test_provider = 1 → 404;
+//   3. the allowlist OWNER_FEATURES_ALLOWED_SUBJECTS (`gardssalg:<id>`) → 404
+//      (since slice O2-5 of dev-request 2026-11-12-opplevagent-o2-eierdashbord-
+//      for-besok the allowlist alone decides; there is no test-producer lock);
 //   4. the portal's owner session (oa_owner_session cookie or Bearer, the
 //      SAME sessionFromRequest) → 401;
 //   5. the session belongs to this producer → 403;
@@ -119,21 +147,120 @@ export interface GardssalgOwnerFeaturesDeps {
   sessionFromRequest: (req: Request) => { valid: boolean; providerId?: string; token?: string };
 }
 
-/** Is this producer row the test producer? (is_test_provider = 1) */
-function isTestProvider(providerId: string): boolean {
+/**
+ * The tab is open for this producer: flag on and allowlisted (O1a). Since
+ * O2-5 the shared allowlist alone decides — the old test-producer lock
+ * (experience_providers.is_test_provider = 1) is gone.
+ */
+export function gardssalgOwnerFeaturesTabOpen(providerId: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  return oaOwnerFeaturesEnabled(env) && isSubjectAllowedForOwnerFeatures(VERTICAL, providerId, env);
+}
+
+// ── O2-1: the gårdssalg owner dashboard shell ─────────────────────────────
+// dev-request 2026-11-12-opplevagent-o2-eierdashbord-for-besok, slice O2-1.
+// GARDSSALG_OWNER_DASHBOARD_ENABLED (off | pilot | 1, owner-features/
+// gardssalg.ts; pilot = the shared allowlist, `gardssalg:<id>`) AND a
+// verified owner session for this producer with a live claim. Then:
+//   - the portal (Oversikt) and «Mine valg» are shown inside the shell
+//     (owner-ui/gardssalg-dashboard.ts) with the four tabs;
+//   - GET …/besok («Mine besøk») and GET …/statistikk («Statistikk») answer
+//     with a neutral empty state while there is no request (O2-2 and O2-4
+//     fill them otherwise).
+// Otherwise the portal and «Mine valg» are byte-identical to before and the
+// two new URLs answer 404. Every dashboard response is `no-store`; the GETs
+// read only.
+
+/**
+ * The dashboard's flag gate for this producer: the flag mode and the
+ * allowlist (pilot). Since O2-5 there is no test-producer lock — the flag
+ * modes and OWNER_FEATURES_ALLOWED_SUBJECTS alone decide.
+ */
+export function gardssalgOwnerDashboardActiveFor(providerId: string, env: NodeJS.ProcessEnv = process.env): boolean {
   try {
-    const row = getVerticalDb("experiences")
-      .prepare(`SELECT is_test_provider FROM experience_providers WHERE id = ?`)
-      .get(providerId) as { is_test_provider: number | null } | undefined;
-    return Number(row?.is_test_provider) === 1;
+    return gardssalgOwnerDashboardFlagOnFor(providerId, env);
   } catch {
     return false;
   }
 }
 
-/** The tab is open for this producer: flag on, allowlisted, the test producer (O1a). */
-export function gardssalgOwnerFeaturesTabOpen(providerId: string, env: NodeJS.ProcessEnv = process.env): boolean {
-  return oaOwnerFeaturesEnabled(env) && isSubjectAllowedForOwnerFeatures(VERTICAL, providerId, env) && isTestProvider(providerId);
+/**
+ * The shell is on for this request: the flag gate above AND the session is
+ * this producer's AND the claim is live. Never throws (any failure = no
+ * shell, the page as before).
+ */
+export function gardssalgOwnerDashboardOnForSession(
+  providerId: string,
+  session: { valid: boolean; providerId?: string },
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  try {
+    return session.valid && session.providerId === providerId
+      && gardssalgOwnerDashboardActiveFor(providerId, env) && isGardssalgProviderClaimed(providerId);
+  } catch {
+    return false;
+  }
+}
+
+// ── O2-3: the «Oversikt» card (owner-features/gardssalg-oversikt.ts) ──────
+// The portal (GET …/portal, routes/gardssalg-claim.ts) puts this card on the
+// page only while gardssalgOwnerDashboardOnForSession() is true. Read only:
+// the owner's own bookings (listProviderBookings, scoped by provider_id) and
+// one experience_providers row; readiness from the existing booking gates.
+// Any read failure → no card (the portal as in O2-1), logged.
+export function gardssalgOversiktHtml(providerId: string, slug: string, now: Date = new Date()): string {
+  try {
+    const row = getVerticalDb("experiences")
+      .prepare(`SELECT booking_live, catalog_hidden, is_test_provider, epost, opening_hours_text FROM experience_providers WHERE id = ?`)
+      .get(providerId) as {
+        booking_live: number | null; catalog_hidden: number | null; is_test_provider: number | null;
+        epost: string | null; opening_hours_text: string | null;
+      } | undefined;
+    if (!row) return "";
+    const readiness = overviewReadiness({
+      switchOn: row.booking_live === 1,
+      bookingGateOpen: !isBookingPaused(row.booking_live, row.catalog_hidden, row.is_test_provider),
+      ownerPaused: gardssalgBookingPausedByOwner(providerId),
+      hasRequestAddress: hasBookingRequestEmail(row.epost),
+      hasOpeningHours: typeof row.opening_hours_text === "string" && row.opening_hours_text.trim() !== "",
+    });
+    return renderGardssalgOversikt(slug, overviewModel(listProviderBookings(providerId), now), readiness);
+  } catch (e) {
+    console.error("[gardssalg-owner-features] Oversikt card failed:", e);
+    return "";
+  }
+}
+
+// ── O2-4: the «Statistikk» numbers (owner-features/gardssalg-statistikk.ts) ─
+// Read only: every booking row of THIS provider (listProviderBookings, scoped
+// by provider_id, no history cap — the counts cover all requests) and the
+// provider's «Med i AI-søk» count (computeAiDeliveries over
+// profile_ai_deliveries, vertical "experiences", profile_id = provider id,
+// whole counting period). null = no request at all → the empty state
+// (empty.stats). The AI read failing only drops the AI row.
+export function gardssalgStatistikkHtml(providerId: string, now: Date = new Date()): string | null {
+  const bookings = listProviderBookings(providerId, Number.MAX_SAFE_INTEGER);
+  if (bookings.length === 0) return null;
+  let ai: StatistikkAi | null = null;
+  try {
+    const d = computeAiDeliveries(getRfbDb(), "experiences", providerId, null, now.getTime());
+    if (d.countingSince) ai = { total: d.total, countingSince: d.countingSince };
+  } catch (e) {
+    console.error("[gardssalg-owner-features] Statistikk AI count failed:", e);
+  }
+  return renderGardssalgStatistikk(statistikkModel(bookings, now), ai);
+}
+
+/** «Mine besøk» empty-state choice: the booking switch and whether any request exists (read only). */
+function mineBesokEmptyState(provider: ClaimProviderRow): MineBesokEmptyState {
+  if (Number(provider.booking_live) !== 1) return "off";
+  try {
+    const row = getVerticalDb("experiences")
+      .prepare(`SELECT COUNT(*) AS n FROM gardssalg_bookings WHERE provider_id = ?`)
+      .get(provider.id) as { n: number } | undefined;
+    return Number(row?.n) === 0 ? "none" : "pending";
+  } catch {
+    return "pending";
+  }
 }
 
 function sessionEmail(token: string | undefined): string | null {
@@ -347,7 +474,7 @@ export function createGardssalgOwnerFeaturesRouter(deps: GardssalgOwnerFeaturesD
     return { ok: true, text, undoBatchId: undoable && undoable.id === batch.id ? batch.id : null };
   }
 
-  function variantFor(slug: string): OwnerPageVariant {
+  function variantFor(slug: string, inDashboard = false): OwnerPageVariant {
     return {
       vertical: VERTICAL,
       platformName: "Opplevagent",
@@ -359,8 +486,205 @@ export function createGardssalgOwnerFeaturesRouter(deps: GardssalgOwnerFeaturesD
       statusKeys: GARDSSALG_OWNER_PAGE_STATUS_KEYS,
       revealKey: "booking.enabled",
       pauseResumeDate: false,
+      // Slice 7 (dev-request 2026-11-24-opplevagent-eierdashbord-lyst-tema-og-
+      // testfunn): in the dashboard shell the menu leads back to «Oversikt».
+      ...(inDashboard ? { hideBack: true } : {}),
     };
   }
+
+  // ── O2-1: «Mine besøk» and «Statistikk» in the dashboard shell ─────────
+  // Order of checks (nothing is read before they pass): flag off → 404;
+  // the producer row → 404; not allowlisted (pilot) → 404;
+  // no session → 401; another producer's session or no live claim → 403.
+  type DashboardGate =
+    | { ok: true; provider: ClaimProviderRow; slug: string; token: string }
+    | { ok: false; send: (res: Response) => Response };
+
+  function dashboardGate(req: Request): DashboardGate {
+    if (gardssalgOwnerDashboardMode() === "off") return { ok: false, send: notFoundPage };
+    const slug = String((req.params as any).providerSlug || "");
+    const provider = getClaimProviderBySlug(slug);
+    if (!provider || !gardssalgOwnerDashboardActiveFor(provider.id)) return { ok: false, send: notFoundPage };
+    const session = deps.sessionFromRequest(req);
+    if (!session.valid || !session.token) {
+      return {
+        ok: false,
+        send: simplePage(401, "Logg inn", `<h1>Logg inn</h1><p>Din sesjon er utløpt. <a href="/kategori/gardssalg/eier/${encodeURIComponent(slug)}">Logg inn på nytt</a>.</p>`),
+      };
+    }
+    if (session.providerId !== provider.id || !isGardssalgProviderClaimed(provider.id)) {
+      return { ok: false, send: simplePage(403, "Ingen tilgang", `<h1>Ingen tilgang</h1><p>Du har ikke tilgang til denne produsenten.</p>`) };
+    }
+    return { ok: true, provider, slug, token: session.token };
+  }
+
+  // ── O2-2: «Mine besøk» — the owner's own requests and their actions ────
+  // GET  …/besok            the list (read only; the O2-1 empty state when
+  //                         the producer has no request at all)
+  // POST …/besok/handling   ref + action=bekreft|foresla|avsla|attended|no_show
+  //                         (+ suggested_slot). Flag off → next('route'), so
+  //                         the URL is exactly as before (404). Then, as the
+  //                         GET: the dashboard gate (flag/pilot list, test-
+  //                         producer lock, session, claim); the same-origin
+  //                         check (isCrossSiteWrite — `Origin: null` under
+  //                         no-referrer is accepted, a foreign Origin or
+  //                         Sec-Fetch-Site cross-site/same-site is 403); the
+  //                         per-session write cap; the booking must belong to
+  //                         THIS producer (else 404, nothing written). The
+  //                         transition is the store's own (the same functions
+  //                         the e-mailed svar/bekreft links call, with the
+  //                         same guest e-mails); a row in the wrong state
+  //                         writes nothing. Every outcome is 303 back to the
+  //                         page with a message (PRG).
+  // No «Avlys besøket»: cancelling is slice O1-5, not built here.
+  const BESOK_PATH = (slug: string, tail = "") => `/kategori/gardssalg/eier/${encodeURIComponent(slug)}/besok${tail}`;
+  const BESOK_ACTIONS: readonly MineBesokAction[] = ["bekreft", "foresla", "avsla", "attended", "no_show"];
+
+  const besokBack = (res: Response, slug: string, melding: string, ref?: string): Response => {
+    const q = `?melding=${encodeURIComponent(melding)}${ref ? `&ref=${encodeURIComponent(ref)}` : ""}`;
+    res.redirect(303, BESOK_PATH(slug, `${q}#${ref ? mineBesokCardId(ref) : "innhold"}`));
+    return res;
+  };
+
+  /** The PRG message for `?melding=` (`ref` = a booking of THIS producer, for the state words). */
+  function besokNotice(provider: ClaimProviderRow, q: Record<string, unknown>, now: Date): { ok: boolean; text: string } | null {
+    const melding = typeof q.melding === "string" ? q.melding : "";
+    const T = GARDSSALG_VISITS_TEXTS;
+    switch (melding) {
+      case "bekreftet": return { ok: true, text: T["visits.confirm.done"] };
+      case "foreslatt": return { ok: true, text: T["visits.suggest.done"] };
+      case "avslatt": return { ok: true, text: T["visits.decline.done"] };
+      case "oppmote": return { ok: true, text: T["visits.attended.done"] };
+      case "ugyldig_tid": return { ok: false, text: O2_2_EXTRA_TEXTS["visits.suggest.invalid"] };
+      case "for_tidlig": return { ok: false, text: O2_2_EXTRA_TEXTS["visits.attended.tooEarly"] };
+      case "for_mange": case "ugyldig": case "feil": return { ok: false, text: PAGE_MESSAGES[melding].text };
+      case "feil_tilstand": case "ikke_bekreftet": {
+        const ref = typeof q.ref === "string" ? q.ref : "";
+        const b = ref ? getBookingByRef(ref) : null;
+        if (!b || b.provider_id !== provider.id) return null;
+        if (melding === "ikke_bekreftet" && attendanceRefusal(b)) return { ok: false, text: attendanceNotConfirmedText(b) };
+        return { ok: false, text: mineBesokWrongStateText(b, now) };
+      }
+      default: return null;
+    }
+  }
+
+  router.get(
+    "/kategori/gardssalg/eier/:providerSlug/besok",
+    generalLimiter,
+    (req: Request, res: Response) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const g = dashboardGate(req);
+      if (!g.ok) return g.send(res);
+      const bookings = listProviderBookings(g.provider.id);
+      const now = new Date();
+      const body = bookings.length === 0
+        ? renderGardssalgMineBesokEmpty(mineBesokEmptyState(g.provider))
+        : renderGardssalgMineBesokPage(bookings, now, {
+          actionPath: BESOK_PATH(g.slug, "/handling"),
+          notice: besokNotice(g.provider, req.query as Record<string, unknown>, now),
+        });
+      return res.send(shell(`Mine besøk · ${g.provider.navn}`, wrapGardssalgDashboard(g.slug, "besok", body, CLAIM_MANUAL_FALLBACK_EMAIL)));
+    } catch (e) {
+      return fail("GET besok")(res, e);
+    }
+  });
+
+  router.post(
+    "/kategori/gardssalg/eier/:providerSlug/besok/handling",
+    // Flag off: this route does not exist (the request falls through exactly as before).
+    (_req: Request, _res: Response, next: (arg?: unknown) => void) => (gardssalgOwnerDashboardMode() === "off" ? next("route") : next()),
+    generalLimiter,
+    express.urlencoded({ extended: false }),
+    (req: Request, res: Response) => {
+    res.setHeader("Cache-Control", "no-store");
+    const slug = String((req.params as any).providerSlug || "");
+    try {
+      const g = dashboardGate(req);
+      if (!g.ok) return g.send(res);
+      const { provider } = g;
+      if (isCrossSiteWrite(req)) {
+        return simplePage(403, WRITE_GUARD_REFUSED_TITLE, writeGuardRefusedBody({
+          contact: WRITE_GUARD_CONTACT_OPPLEVAGENT, backHref: BESOK_PATH(slug), backLabel: "Tilbake til Mine besøk",
+        }))(res);
+      }
+      const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
+      const ref = typeof body.ref === "string" ? body.ref : "";
+      // Ownership: only a request to THIS producer's profile; anything else is 404 and nothing is written.
+      const booking: GardssalgBooking | null = ref ? getBookingByRef(ref) : null;
+      if (!booking || booking.provider_id !== provider.id) return notFoundPage(res);
+      const capKey = crypto.createHash("sha256").update(g.token).digest("hex");
+      if (writeCap.isOver(capKey)) return besokBack(res, slug, "for_mange", booking.booking_ref);
+      writeCap.record(capKey);
+
+      const action = typeof body.action === "string" ? body.action : "";
+      if (!(BESOK_ACTIONS as readonly string[]).includes(action)) return besokBack(res, slug, "ugyldig", booking.booking_ref);
+      const act = action as MineBesokAction;
+      const now = new Date();
+
+      // State guard: the same predicate that decides which buttons the page shows
+      // (mineBesokActions — the svar/bekreft routes' own rules); the store
+      // functions below guard again, so a race also writes nothing.
+      if (!mineBesokActions(booking, now).includes(act)) {
+        if (act === "attended" || act === "no_show") {
+          if (booking.status === "reserved" && attendanceRefusal(booking)) return besokBack(res, slug, "ikke_bekreftet", booking.booking_ref);
+          if (booking.status === "reserved" && !visitTimeReached(booking, now)) return besokBack(res, slug, "for_tidlig", booking.booking_ref);
+        }
+        return besokBack(res, slug, "feil_tilstand", booking.booking_ref);
+      }
+
+      if (act === "bekreft") {
+        const updated = producerRespondConfirm(booking.respond_token!, now);
+        if (!updated || updated.pre_status !== "provider_confirmed") return besokBack(res, slug, "feil_tilstand", booking.booking_ref);
+        sendPrevisitConfirmedToGuest(updated).catch((e) =>
+          console.error("[booking-previsit] guest confirm email failed", updated.booking_ref, e));
+        console.log(`[gardssalg-owner-features] owner confirmed ${updated.booking_ref} for provider ${provider.id} (dashboard)`);
+        return besokBack(res, slug, "bekreftet", booking.booking_ref);
+      }
+      if (act === "avsla") {
+        const updated = producerRespondDecline(booking.respond_token!, now);
+        if (!updated || updated.pre_status !== "provider_declined") return besokBack(res, slug, "feil_tilstand", booking.booking_ref);
+        sendPrevisitDeclinedToGuest(updated).catch((e) =>
+          console.error("[booking-previsit] guest decline email failed", updated.booking_ref, e));
+        console.log(`[gardssalg-owner-features] owner declined ${updated.booking_ref} for provider ${provider.id} (dashboard)`);
+        return besokBack(res, slug, "avslatt", booking.booking_ref);
+      }
+      if (act === "foresla") {
+        const suggested = typeof body.suggested_slot === "string" ? body.suggested_slot.trim() : "";
+        if (!isValidSuggestedSlot(suggested, now)) return besokBack(res, slug, "ugyldig_tid", booking.booking_ref);
+        const updated = producerSuggestTime(booking.respond_token!, suggested, now);
+        if (!updated || updated.pre_status !== "time_suggested") return besokBack(res, slug, "feil_tilstand", booking.booking_ref);
+        sendSuggestionToGuest(updated).catch((e) =>
+          console.error("[booking-previsit] guest suggestion email failed", updated.booking_ref, e));
+        console.log(`[gardssalg-owner-features] owner suggested a new time for ${updated.booking_ref}, provider ${provider.id} (dashboard)`);
+        return besokBack(res, slug, "foreslatt", booking.booking_ref);
+      }
+      // attended / no_show — resolveBooking() refuses an unconfirmed visit (O1-4).
+      const resolved = resolveBooking(booking.confirm_token, act === "attended" ? "confirmed_attended" : "no_show", "eier-dashbord");
+      if (!resolved) return besokBack(res, slug, "feil_tilstand", booking.booking_ref);
+      console.log(`[gardssalg-owner-features] owner registered ${resolved.status} for ${resolved.booking_ref}, provider ${provider.id} (dashboard)`);
+      return besokBack(res, slug, "oppmote", booking.booking_ref);
+    } catch (e) {
+      console.error("[gardssalg-owner-features] POST besok/handling failed:", e);
+      return besokBack(res, slug, "feil");
+    }
+  });
+
+  router.get(
+    "/kategori/gardssalg/eier/:providerSlug/statistikk",
+    generalLimiter,
+    (req: Request, res: Response) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const g = dashboardGate(req);
+      if (!g.ok) return g.send(res);
+      const body = gardssalgStatistikkHtml(g.provider.id) ?? renderGardssalgStatsEmpty();
+      return res.send(shell(`Statistikk · ${g.provider.navn}`, wrapGardssalgDashboard(g.slug, "statistikk", body, CLAIM_MANUAL_FALLBACK_EMAIL)));
+    } catch (e) {
+      return fail("GET statistikk")(res, e);
+    }
+  });
 
   // ── The page ──────────────────────────────────────────────────────────
   router.get(
@@ -414,8 +738,11 @@ export function createGardssalgOwnerFeaturesRouter(deps: GardssalgOwnerFeaturesD
       const log = ownerFeatureChangeLog(VERTICAL, provider.id, Number.isFinite(page) ? page : 1);
 
       const epost = typeof provider.epost === "string" && provider.epost.trim() !== "" ? provider.epost.trim() : null;
+      // O4-3: with GARDSSALG_NOTIFY_ADDRESS_CONFIRM_ENABLED on, the address
+      // block (OA-3 §3.1) and where requests actually go; off: as before.
+      const addressConfirm = gardssalgNotifyAddressConfirmEnabled();
       const booking: OwnerPageBooking = {
-        requestEmail: epost,
+        requestEmail: addressConfirm && epost ? (gardssalgNotifyRecipient(provider.id, epost) ?? epost) : epost,
         adminBrake: provider.booking_admin_brake_at
           ? { note: provider.booking_admin_brake_note && provider.booking_admin_brake_note.trim() ? provider.booking_admin_brake_note.trim() : null }
           : null,
@@ -424,13 +751,18 @@ export function createGardssalgOwnerFeaturesRouter(deps: GardssalgOwnerFeaturesD
         expireHours: previsitExpireHours(),
         maxPartySize: maxPartySize(),
         readMoreUrl: GARDSSALG_BOOKING_READ_MORE_URL,
+        ...(addressConfirm
+          ? { addressConfirmHtml: renderNotifyAddressBlock(notifyAddressState(provider.id, epost), PAGE_PATH(slug, "/adresse")) }
+          : {}),
       };
 
+      // O2-1: inside the dashboard shell when it is on; off = as before.
+      const inDashboard = gardssalgOwnerDashboardActiveFor(provider.id);
       const model: OwnerPageModel = {
         agent: { id: provider.id, name: String(provider.navn || "") },
         resolved,
         registry,
-        variant: variantFor(slug),
+        variant: variantFor(slug, inDashboard),
         level: currentOwnerLevel(VERTICAL, provider.id, resolved, { registry }),
         showIntro: false,
         notice,
@@ -442,6 +774,10 @@ export function createGardssalgOwnerFeaturesRouter(deps: GardssalgOwnerFeaturesD
         booking,
         gardssalgStats: gardssalgOwnerPageStats(provider),
         statsHref: PORTAL_PATH(slug),
+        // O4-4: «Slik virker det i dag» (OA-3 §2) at the top; off: as before.
+        ...(gardssalgTodayTextsEnabled()
+          ? { todayHtml: renderTodayBlock({ bookingOn: Number(provider.booking_live) === 1 && !booking.adminBrake, law: gardssalgTodayLawEnabled() }) }
+          : {}),
       };
       res.setHeader("Cache-Control", "no-store");
       // T9: `?fragment=` → only those regions (same render), after the same gate.
@@ -454,8 +790,12 @@ export function createGardssalgOwnerFeaturesRouter(deps: GardssalgOwnerFeaturesD
         res.setHeader("Content-Type", "text/html; charset=utf-8");
         return res.send(html);
       }
-      const body = renderOwnerFeaturesPageBody(model);
-      return res.send(shell(`Mine valg · ${provider.navn}`, `${body}<style>${GARDSSALG_PAGE_CSS}</style>`));
+      // Lyst tema (2026-11-24): the shared page CSS carries RFB's dark block;
+      // the gårdssalg page gets the light-only copy, RFB's stays as it is.
+      const body = renderOwnerFeaturesPageBody(model).replace(`<style>${OWNER_PAGE_CSS}</style>`, () => `<style>${OWNER_PAGE_CSS_LIGHT}</style>`);
+      // Slice 7: in the shell, no text on the page is smaller than 13px.
+      const pageHtml = inDashboard ? wrapGardssalgDashboard(slug, "valg", body, CLAIM_MANUAL_FALLBACK_EMAIL) : body;
+      return res.send(shell(`Mine valg · ${provider.navn}`, `${pageHtml}<style>${GARDSSALG_PAGE_CSS}</style>${inDashboard ? `<style>${GARDSSALG_DASHBOARD_MIN_TEXT_CSS}</style>` : ""}`));
     } catch (e) {
       return fail("GET valg")(res, e);
     }
@@ -503,6 +843,36 @@ export function createGardssalgOwnerFeaturesRouter(deps: GardssalgOwnerFeaturesD
       return failBack("POST valg/sett")(req, res, e, anchor);
     }
   });
+
+  // ── O4-3: «Send bekreftelse» for the address requests go to ───────────
+  // POST …/valg/adresse — flag GARDSSALG_NOTIFY_ADDRESS_CONFIRM_ENABLED off:
+  // this route does not exist (falls through exactly as before). Then the
+  // page's own checks (pageGate: flag, allowlist, session,
+  // claim; writeGuard: Origin + per-session cap) and 303 back to the
+  // «Ta imot besøk» row, where the block shows the new state (addr.sent).
+  router.post(
+    "/kategori/gardssalg/eier/:providerSlug/valg/adresse",
+    (_req: Request, _res: Response, next: (arg?: unknown) => void) => (gardssalgNotifyAddressConfirmEnabled() ? next() : next("route")),
+    generalLimiter,
+    express.urlencoded({ extended: false }),
+    async (req: Request, res: Response) => {
+    const anchor = ownerRowAnchor("booking.enabled");
+    try {
+      const g = pageGate(req);
+      if (!g.ok) return g.send(res);
+      const guard = writeGuard(req, g.token, anchor);
+      if (guard) return guard(res);
+      const out = await requestNotifyAddressConfirmation(g.provider.id);
+      if (out.kind === "throttled") return backTo(res, g.slug, "melding=for_mange", anchor);
+      if (out.kind === "failed" || out.kind === "not_found" || out.kind === "off") return backTo(res, g.slug, "melding=feil", anchor);
+      return backTo(res, g.slug, "", anchor, { place: false });
+    } catch (e) {
+      return failBack("POST valg/adresse")(req, res, e, anchor);
+    }
+  });
+
+  // The page the e-mailed link opens (routes/gardssalg-notify-address.ts).
+  router.use(createGardssalgNotifyAddressRouter(shell));
 
   router.post(
     "/kategori/gardssalg/eier/:providerSlug/valg/niva",
@@ -680,7 +1050,8 @@ export function createGardssalgOwnerFeaturesRouter(deps: GardssalgOwnerFeaturesD
  * The shared page uses the RFB portal's ep-* classes and forest green; on
  * opplevagent.no the gårdssalg shell (gc-*, teal #0f5a50) carries it, so the
  * same classes get the Opplevagent colours here. Appended after the page's
- * own CSS so it wins; dark mode keeps the page's dark palette.
+ * own CSS so it wins. Light only (lyst tema, 2026-11-24): no dark block here,
+ * and the shared page CSS is swapped for its light-only copy (lightOnlyCss).
  */
 export const GARDSSALG_PAGE_CSS = `
   .ep-card { background: #fff; border: 1px solid #e5e0d3; border-radius: 10px; padding: 24px 20px; margin-bottom: 20px; box-shadow: 0 1px 3px rgba(0,0,0,0.05); }
@@ -706,14 +1077,16 @@ export const GARDSSALG_PAGE_CSS = `
   .mv-level[aria-current="true"] { border-color: #0f5a50; box-shadow: inset 0 0 0 1px #0f5a50; }
   .mv-confirm { border-color: #0f5a50; }
   @media (max-width: 480px) { .ep-card { padding: 18px 14px; } .ep-card h1 { font-size: 1.25rem; } }
-  @media (prefers-color-scheme: dark) {
-    body { background: #0f1614; color: #e6ece9; }
-    .ep-card { background: #16211e; border-color: #2a3a35; box-shadow: none; }
-    .ep-card h1, .ep-card h2, .mv-check, .mv-always, .mv-asked, .mv-stat strong, .mv-more summary, .mv-explain-box summary, .mv-fold-summary::after { color: #9fd6cb; }
-    .mv-check-missing { color: #f5c27a; }
-    .ep-btn-primary { background: #1f7a6c; color: #fff; }
-    .ep-btn-secondary { background: transparent; color: #bfe6de; border-color: #6fb3a6; }
-    .mv-badge-new { background: #1d3d37; color: #bfe6de; }
-    .mv-level[aria-current="true"] { border-color: #6fb3a6; box-shadow: inset 0 0 0 1px #6fb3a6; }
-  }
+`;
+
+/**
+ * Slice 7 (dev-request 2026-11-24-opplevagent-eierdashbord-lyst-tema-og-
+ * testfunn): «Mine valg» inside the gårdssalg dashboard shell has no text
+ * under 13px. Appended after every other style on that page only, so the
+ * same selectors win; the shared CSS (Rett fra Bonden's included) and the
+ * page outside the shell are unchanged.
+ */
+export const GARDSSALG_DASHBOARD_MIN_TEXT_CSS = `
+  .mv-badge, .mv-stat small, .ep-audit-meta, .gc-field .gc-hint, .gc-stat-label, .ow-nav-badge { font-size: 0.8125rem; }
+  @media (max-width: 899.98px) { .ow-nav-item, .ow-more > summary { font-size: 0.8125rem; } }
 `;

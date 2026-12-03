@@ -28,8 +28,10 @@
 
 import { readOrderNotificationsOptIn, writeOrderNotificationsOptIn, readOrderNotificationEmailOverride } from "../services/order-opt-in";
 import { readOwnerProfileVisible, writeOwnerProfileVisible } from "../services/owner-pause-store";
-import { GARDSSALG_BOOKING_ENABLED_ADAPTER, GARDSSALG_PROFILE_VISIBLE_ADAPTER } from "./gardssalg-adapters";
+import { GARDSSALG_BOOKING_ENABLED_ADAPTER, GARDSSALG_NOTIFY_ADDRESS_ADAPTER, GARDSSALG_PROFILE_VISIBLE_ADAPTER } from "./gardssalg-adapters";
 import { PRODUCT_WEEKLY_SYNC_ADAPTER, PRODUCT_WEEKLY_SYNC_FLAG } from "./product-weekly-sync";
+import type { ForProdusenterAnchor } from "../routes/rfb-for-produsenter-anchors";
+import type { ForProdusenterFacts } from "./today-facts";
 
 export const OWNER_FEATURE_KEYS = [
   // Hvem kan finne deg
@@ -110,6 +112,7 @@ export const GARDSSALG_OWNER_FEATURE_KEYS = [
   "contact.phone",
   "contact.email_mode",
   "contact.address",
+  "contact.address_edit",
   "contact.booking_email",
   // Besøk og booking
   "booking.enabled",
@@ -258,6 +261,13 @@ export interface OwnerFeatureEntry {
   killSwitch?: string;
   status: OwnerFeatureStatus;
   /**
+   * What the platform does TODAY for a planned choice, shown as «I dag:» under
+   * its row in «Planlagt» (page + owner API `today`). Computed from the facts
+   * the platform has now; NEVER the choice's default value. Only allowed on
+   * `coming_soon` entries (registry-governance rule).
+   */
+  today?: (facts: ForProdusenterFacts) => LocalizedText;
+  /**
    * Env flag a `live` entry needs: while it is not "1"/"true" the entry
    * behaves exactly as `coming_soon` at run time (resolver, «Mine valg»,
    * owner API, «Gi meg beskjed», /for-produsenter) — ownerFeatureStatus().
@@ -299,6 +309,34 @@ export interface OwnerFeatureEntry {
    * `confirm_by_email`); the page offers the confirmation form instead.
    */
   confirmByEmail?: boolean;
+  /**
+   * F2c-1 (A2A dev-request 2026-10-22-rfb-for-produsenter-faq-side, AC6):
+   * the /for-produsenter section that explains this choice. The RFB «Mine
+   * valg» row links «Les mer» there while FOR_PRODUSENTER_PAGE_ENABLED is on.
+   * Required on every RFB entry with consent or confirmOn/confirmOff
+   * (owner-features/faq-anchor.test.ts).
+   */
+  faqAnchor?: ForProdusenterAnchor;
+  /**
+   * F2c-2 (same dev-request, AC5): a short explanation for sellers, shown in
+   * the «Mine valg» demo on /for-produsenter (FOR_PRODUSENTER_DEMO_ENABLED)
+   * instead of `description`. Visible text on that page needs Daniel's
+   * approval, so it is set only with approved wording; unset = the demo
+   * shows `description` (the text the owner page already shows).
+   */
+  sellerFaq?: LocalizedText;
+  /**
+   * S5-4: the value a recipient's one-click unsubscribe link sets
+   * (notify.report → "off", /rapport-avmeld/:token; S5-5: notify.milestones
+   * → false, /milepael-avmeld/:token; S5-6: notify.changes → false,
+   * /endring-avmeld/:token). RFB only. Written only through
+   * setOwnerFeatureValue with `{ recipientOptOut: true }`, which accepts
+   * exactly this value and nothing else, and is allowed even while the entry
+   * is coming_soon. A stored value equal to it is honoured while coming_soon
+   * (the resolver otherwise answers the default), so an unsubscribe is never
+   * ignored. Must be a visible option (`choice`) or false (`switch`).
+   */
+  recipientOptOut?: OwnerFeatureValue;
 }
 
 export const OWNER_FEATURE_GROUPS: Array<{ key: OwnerFeatureGroup; label: LocalizedText }> = [
@@ -391,6 +429,7 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
   // ── Hvem kan finne deg ──────────────────────────────────────────────────
   entry({
     key: "visibility.profile", group: "visibility", type: "switch",
+    faqAnchor: "personvern",
     label: t("Profilen er synlig", "Profile is visible"),
     description: t(
       "Når denne er av, er profilen borte fra søk, lister, AI-assistenter, feeder og kart. Profilsiden viser «Midlertidig pause».",
@@ -408,11 +447,16 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
   }),
   entry({
     key: "visibility.ai_assistants", group: "visibility", type: "switch",
+    faqAnchor: "synlighet",
     label: t("Synlig for AI-assistenter", "Visible to AI assistants"),
     description: t("AI-assistenter som ChatGPT og Claude kan finne og anbefale deg.", "AI assistants such as ChatGPT and Claude can find and recommend you."),
     default: { owner: true, unclaimed: true },
     requires: ["visibility.profile"],
     confirmOff: t("AI-assistenter vil ikke lenger kunne anbefale deg.", "AI assistants will no longer be able to recommend you."),
+    // T14a (dev-request 2026-10-30-rfb-eierportal-testrunde-1, punkt 8 (1)): live;
+    // enforced through owner-features/visibility.ts OWNER_VISIBILITY_KEYS (services/agent-visibility.ts).
+    status: "live",
+    since: "2026-11-22",
     surfaces: ["mcp_search", "mcp_info", "llms", "a2a"],
   }),
   entry({
@@ -421,6 +465,10 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
     description: t("Søkemotorer kan vise profilsiden din i søkeresultater.", "Search engines can show your profile page in search results."),
     default: { owner: true, unclaimed: true },
     requires: ["visibility.profile"],
+    // T14a (dev-request 2026-10-30-rfb-eierportal-testrunde-1, punkt 8 (1)): live;
+    // enforced through owner-features/visibility.ts OWNER_VISIBILITY_KEYS (services/agent-visibility.ts).
+    status: "live",
+    since: "2026-11-22",
     surfaces: ["profile_html", "sitemap"],
   }),
   entry({
@@ -430,6 +478,10 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
     default: { owner: true, unclaimed: true },
     requires: ["visibility.profile"],
     devRequest: "2026-09-08-produktfeed-gmc-acp-og-vipps-ucp",
+    // T14a (dev-request 2026-10-30-rfb-eierportal-testrunde-1, punkt 8 (1)): live;
+    // enforced through owner-features/visibility.ts OWNER_VISIBILITY_KEYS (services/agent-visibility.ts).
+    status: "live",
+    since: "2026-11-22",
     surfaces: ["acp_feed"],
   }),
   entry({
@@ -438,6 +490,10 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
     description: t("Profilen vises også på engelsk (maskinoversatt). Du kan rette teksten selv.", "Your profile is also shown in English (machine-translated). You can correct the text yourself."),
     default: { owner: true, unclaimed: true },
     requires: ["visibility.profile"],
+    // T14a (dev-request 2026-10-30-rfb-eierportal-testrunde-1, punkt 8 (1)): live;
+    // enforced through owner-features/visibility.ts OWNER_VISIBILITY_KEYS (services/agent-visibility.ts).
+    status: "live",
+    since: "2026-11-22",
     surfaces: ["profile_html", "json_ld", "sitemap"],
   }),
   entry({
@@ -447,19 +503,29 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
     default: { owner: true, unclaimed: true },
     requires: ["visibility.profile"],
     advanced: true,
+    // T14a (dev-request 2026-10-30-rfb-eierportal-testrunde-1, punkt 8 (1)): live;
+    // enforced through owner-features/visibility.ts OWNER_VISIBILITY_KEYS (services/agent-visibility.ts).
+    status: "live",
+    since: "2026-11-22",
     surfaces: ["leaderboard"],
   }),
 
   // ── Kontaktinformasjon ──────────────────────────────────────────────────
   entry({
     key: "contact.phone", group: "contact", type: "switch",
+    faqAnchor: "personvern",
     label: t("Vis telefonnummer", "Show phone number"),
     description: t("Telefonnummeret ditt vises på profilen og for AI-assistenter.", "Your phone number is shown on your profile and to AI assistants."),
     default: { owner: true, unclaimed: true },
+    // T14a (dev-request 2026-10-30-rfb-eierportal-testrunde-1, punkt 8 (1)): live;
+    // enforced through owner-features/enforce.ts ENFORCED_OWNER_FEATURE_KEYS.
+    status: "live",
+    since: "2026-11-22",
     surfaces: PROFILE_FIELD_SURFACES,
   }),
   entry({
     key: "contact.email_mode", group: "contact", type: "choice",
+    faqAnchor: "personvern",
     label: t("E-postadressen din", "Your e-mail address"),
     description: t("Hvordan e-postadressen din vises for besøkende og AI-assistenter.", "How your e-mail address is shown to visitors and AI assistants."),
     options: [
@@ -473,6 +539,7 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
   }),
   entry({
     key: "contact.address", group: "contact", type: "choice",
+    faqAnchor: "personvern",
     label: t("Adresse", "Address"),
     description: t("Hvor mye av adressen din som vises.", "How much of your address is shown."),
     options: [
@@ -480,12 +547,20 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
       { value: "place", label: t("Bare sted", "Place only") },
     ],
     default: { owner: "full", unclaimed: "full" },
+    // T14a (dev-request 2026-10-30-rfb-eierportal-testrunde-1, punkt 8 (1)): live;
+    // enforced through owner-features/enforce.ts ENFORCED_OWNER_FEATURE_KEYS.
+    status: "live",
+    since: "2026-11-22",
     surfaces: PROFILE_FIELD_SURFACES,
   }),
 
   // ── Produkter og priser ─────────────────────────────────────────────────
+  // Varer klare ved første innlogging (dev-request 2026-11-29): the takeover fetch and the one-time admin batch only stage
+  // pending suggestions through this same import job (flag PRODUCT_PREFETCH_OWNER_ENABLED, default off); slice 2 adds the card
+  // «Varene dine er hentet» (shown while suggestions are pending, «Ikke nå» hides it) and a line in the takeover e-mail. Same key, no new choice.
   entry({
     key: "products.import", group: "products", type: "action",
+    faqAnchor: "oppdatering",
     label: t("Hent produkter fra nettsiden min", "Import products from my website"),
     description: t("Henter produktene fra nettsiden din som forslag du godkjenner.", "Fetches the products from your website as suggestions you approve."),
     default: { owner: null, unclaimed: null },
@@ -502,10 +577,11 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
   // job's own rule. Switching on runs nothing at once; the job picks it up.
   entry({
     key: "products.weekly_sync", group: "products", type: "switch",
+    faqAnchor: "oppdatering",
     label: t("Hold produktene oppdatert fra nettsiden", "Keep products updated from my website"),
     description: t(
-      "Vi sjekker nettsiden din hver uke. Varer du har bekreftet, får ny pris automatisk. Nye varer venter til du godkjenner dem, og store avvik stopper oppdateringen.",
-      "We check your website every week. Items you have confirmed get the new price automatically. New items wait for your approval, and large deviations stop the update.",
+      "Vi sjekker nettsiden din hver uke. Varer du har bekreftet, får ny pris automatisk, og vi kan merke dem som utsolgt når nettsiden sier at de er utsolgt. Nye varer venter til du godkjenner dem, og store avvik stopper oppdateringen.",
+      "We check your website every week. Items you have confirmed get the new price automatically, and we may mark them as sold out when your website says they are sold out. New items wait for your approval, and large deviations stop the update.",
     ),
     default: { owner: false, unclaimed: false },
     requires: ["verifiedOwner", "isVerifiedBadge"],
@@ -527,6 +603,10 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
     label: t("Vis priser", "Show prices"),
     description: t("Prisene dine vises på profilen, for AI-assistenter og i produktfeeder.", "Your prices are shown on your profile, to AI assistants and in product feeds."),
     default: { owner: true, unclaimed: true },
+    // T14a (dev-request 2026-10-30-rfb-eierportal-testrunde-1, punkt 8 (1)): live;
+    // enforced through owner-features/enforce.ts ENFORCED_OWNER_FEATURE_KEYS.
+    status: "live",
+    since: "2026-11-22",
     surfaces: ["profile_html", "json_ld", "listing_html", "mcp_search", "mcp_info", "rest_card", "vcard", "acp_feed", "a2a"],
   }),
   // B2 (dev-request 2026-10-28-rfb-bestillinger-fra-start-til-slutt-for-eier):
@@ -541,6 +621,7 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
   // active (services/stock-soft-expiry.ts stockSoftExpiryActiveFor).
   entry({
     key: "products.stock_check", group: "products", type: "switch",
+    faqAnchor: "bestillinger",
     label: t("Minn meg på å bekrefte lagerstatus", "Remind me to confirm stock"),
     description: t(
       "Vi sier fra før lagerstatusen på en vare går ut, slik at kundene fortsatt kan bestille den. Du får høyst én e-post hver 14. dag.",
@@ -558,6 +639,7 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
   // ── Bestillinger ────────────────────────────────────────────────────────
   entry({
     key: "orders.enabled", group: "orders", type: "switch",
+    faqAnchor: "bestillinger",
     label: t("Ta imot bestillinger", "Accept orders"),
     description: t(
       "Kunder og AI-assistenter kan sende deg bestillinger på henting. Uten denne får kunden kontaktinformasjonen din i stedet.",
@@ -581,6 +663,7 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
   }),
   entry({
     key: "orders.email", group: "orders", type: "email",
+    faqAnchor: "bestillinger",
     label: t("Bestillinger sendes til", "Orders are sent to"),
     description: t(
       "E-postadressen bestillingene går til. Standard er profilens e-post. En ny adresse gjelder når du har klikket lenken vi sender dit.",
@@ -599,6 +682,7 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
   }),
   entry({
     key: "orders.pause", group: "orders", type: "switch",
+    faqAnchor: "bestillinger",
     label: t("Ferie: ta ikke imot nye bestillinger", "Holiday: do not accept new orders"),
     description: t("Nye bestillinger stoppes mens du er borte. Profilen er fortsatt synlig.", "New orders are stopped while you are away. Your profile stays visible."),
     default: { owner: false, unclaimed: null },
@@ -648,6 +732,7 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
   }),
   entry({
     key: "orders.reminder", group: "orders", type: "locked",
+    faqAnchor: "bestillinger",
     label: t("Påminnelse om ubesvarte bestillinger", "Reminder about unanswered orders"),
     description: t("Du får en påminnelse når en bestilling ikke er besvart.", "You get a reminder when an order has not been answered."),
     default: { owner: false, unclaimed: null },
@@ -710,6 +795,7 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
   }),
   entry({
     key: "orders.auto_confirm", group: "orders", type: "switch",
+    faqAnchor: "bestillinger",
     label: t("Bekreft bestillinger automatisk", "Confirm orders automatically"),
     description: t("Bestillinger bekreftes til kunden uten at du trykker.", "Orders are confirmed to the customer without you pressing anything."),
     default: { owner: false, unclaimed: null },
@@ -723,6 +809,7 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
   // ── Betaling ────────────────────────────────────────────────────────────
   entry({
     key: "payments.prepay", group: "payments", type: "switch",
+    faqAnchor: "betaling",
     label: t("Ta imot forhåndsbetaling", "Accept prepayment"),
     description: t("Kunden kan betale på forhånd med kort.", "The customer can pay in advance by card."),
     default: { owner: false, unclaimed: null },
@@ -733,6 +820,7 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
   }),
   entry({
     key: "payments.pay_at_pickup", group: "payments", type: "switch",
+    faqAnchor: "betaling",
     label: t("Tillat betaling ved henting", "Allow payment at pickup"),
     description: t("Kunden kan betale når varene hentes.", "The customer can pay when the goods are picked up."),
     default: { owner: true, unclaimed: null },
@@ -744,6 +832,7 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
   // ── Varsler til deg ─────────────────────────────────────────────────────
   entry({
     key: "notify.order_email", group: "notify", type: "locked",
+    faqAnchor: "bestillinger",
     label: t("Ordrevarsel på e-post", "Order notification by e-mail"),
     description: t("Hver ny bestilling sendes til deg på e-post.", "Every new order is sent to you by e-mail."),
     default: { owner: false, unclaimed: null },
@@ -764,6 +853,7 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
   }),
   entry({
     key: "notify.report", group: "notify", type: "choice",
+    faqAnchor: "statistikk",
     label: t("Rapport om profilen din", "Report about your profile"),
     description: t("Visninger, med i AI-svar og klikk, sendt på e-post.", "Views, AI-answer mentions and clicks, sent by e-mail."),
     options: [
@@ -774,6 +864,8 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
     default: { owner: "monthly", unclaimed: "monthly" },
     outward: true,
     surfaces: ["email:owner_monthly_report"],
+    // S5-4: the report's one-click unsubscribe (/rapport-avmeld/:token).
+    recipientOptOut: "off",
   }),
   entry({
     key: "notify.milestones", group: "notify", type: "switch",
@@ -782,6 +874,8 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
     default: { owner: true, unclaimed: true },
     outward: true,
     surfaces: ["email:owner_milestone"],
+    // S5-5: the milestone e-mail's one-click unsubscribe (/milepael-avmeld/:token).
+    recipientOptOut: false,
   }),
   entry({
     key: "notify.changes", group: "notify", type: "switch",
@@ -790,11 +884,14 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
     default: { owner: true, unclaimed: true },
     outward: true,
     surfaces: ["email:owner_changes"],
+    // S5-6: the daily change digest's one-click unsubscribe (/endring-avmeld/:token).
+    recipientOptOut: false,
   }),
 
   // ── Hjelp med å holde profilen oppdatert ────────────────────────────────
   entry({
     key: "auto.guarantee", group: "auto", type: "guarantee",
+    faqAnchor: "oppdatering",
     label: t("Det du skriver selv, overskrives aldri", "What you write yourself is never overwritten"),
     // dev-request 2026-11-01-rfb-hold-profilen-oppdatert (Daniel approved
     // 2026-11-01): with OWNER_AUTO_UPDATES_ENABLED on, new information may be
@@ -819,6 +916,7 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
   // «Foreslå til meg» is hidden until a suggestion page exists.
   entry({
     key: "auto.updates", group: "auto", type: "choice",
+    faqAnchor: "oppdatering",
     label: t("Oppdatering fra nettsiden din og offentlige kilder", "Updates from your website and public sources"),
     description: t("Hva som skjer når vi finner ny informasjon om deg.", "What happens when we find new information about you."),
     options: [
@@ -868,6 +966,7 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
   }),
   entry({
     key: "auto.photos", group: "auto", type: "switch",
+    faqAnchor: "oppdatering",
     label: t("Hent bilder fra nettsiden min", "Fetch photos from my website"),
     description: t("Bilder fra nettsiden din kan brukes på profilen.", "Photos from your website can be used on your profile."),
     default: { owner: false, unclaimed: false },
@@ -879,6 +978,7 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
   // ── Statistikk og offentlige tall ───────────────────────────────────────
   entry({
     key: "stats.public_counts", group: "stats", type: "switch",
+    faqAnchor: "statistikk",
     label: t("Vis besøkstall og «Med i AI-søk» på profilen", "Show visit counts and “In AI search” on the profile"),
     // S2f: the public threshold (PUBLIC_STATS_MIN_VIEWS, default 20; services/public-stats-threshold.ts).
     description: t(
@@ -886,6 +986,10 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
       "Your profile shows how many have seen it, from 20 page views by people in the last 12 months. You always see your own numbers.",
     ),
     default: { owner: true, unclaimed: true },
+    // T14a (dev-request 2026-10-30-rfb-eierportal-testrunde-1, punkt 8 (1)): live;
+    // enforced through owner-features/enforce.ts ENFORCED_OWNER_FEATURE_KEYS.
+    status: "live",
+    since: "2026-11-22",
     surfaces: ["profile_html"],
   }),
   entry({
@@ -893,6 +997,10 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
     label: t("Vis hva folk søker etter", "Show what people search for"),
     description: t("Profilen viser søkeord som førte folk hit.", "Your profile shows search terms that led people here."),
     default: { owner: true, unclaimed: true },
+    // T14a (dev-request 2026-10-30-rfb-eierportal-testrunde-1, punkt 8 (1)): live;
+    // enforced through owner-features/enforce.ts ENFORCED_OWNER_FEATURE_KEYS.
+    status: "live",
+    since: "2026-11-22",
     surfaces: ["profile_html"],
   }),
   entry({
@@ -902,10 +1010,17 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
     default: { owner: true, unclaimed: true },
     advanced: true,
     devRequest: "2026-09-03-rfb-trust-score-offentlig-visning",
-    surfaces: ["profile_html", "rest_card", "vcard", "mcp_info", "a2a"],
+    // T14a (dev-request 2026-10-30-rfb-eierportal-testrunde-1, punkt 8 (1)): live;
+    // enforced through owner-features/enforce.ts ENFORCED_OWNER_FEATURE_KEYS.
+    status: "live",
+    since: "2026-11-22",
+    // T14a: no profile_html — the profile page never renders a trust score
+    // (only the card, vCard, MCP resource and A2A info carry it).
+    surfaces: ["rest_card", "vcard", "mcp_info", "a2a"],
   }),
   entry({
     key: "stats.share_partner", group: "stats", type: "switch",
+    faqAnchor: "statistikk",
     label: t("Del statistikken min med samarbeidspartnere", "Share my statistics with partners"),
     description: t("Partnere du er tilknyttet kan se statistikken din i sine rapporter.", "Partners you are affiliated with can see your statistics in their reports."),
     default: { owner: false, unclaimed: false },
@@ -918,6 +1033,7 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
   // ── Kontakt fra Rett fra Bonden ─────────────────────────────────────────
   entry({
     key: "comms.unsubscribe", group: "comms", type: "guarantee",
+    faqAnchor: "personvern",
     label: t("Avmelding uten å slette profilen", "Unsubscribe without deleting the profile"),
     description: t("Du kan alltid melde deg av e-post fra oss uten at profilen slettes.", "You can always unsubscribe from our e-mails without your profile being deleted."),
     default: { owner: true, unclaimed: true },
@@ -926,6 +1042,7 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
   }),
   entry({
     key: "comms.news", group: "comms", type: "switch",
+    faqAnchor: "personvern",
     label: t("Nyheter og tips", "News and tips"),
     // T7: the allowlisted «Mine valg» page shows the versioned consent text
     // (news-consent.ts) in this row instead; this description stays as it is
@@ -956,6 +1073,7 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
   }),
   entry({
     key: "comms.featured", group: "comms", type: "switch",
+    faqAnchor: "mine-valg",
     label: t("Rett fra Bonden kan vise fram gården min", "Rett fra Bonden may feature my farm"),
     description: t("Vi kan omtale gården din i sosiale medier og nyhetsbrev.", "We may feature your farm on social media and in newsletters."),
     default: { owner: false, unclaimed: false },
@@ -1118,6 +1236,32 @@ export const GARDSSALG_OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
     default: { owner: "full", unclaimed: "full" },
     surfaces: GS_PROFILE_FIELD_SURFACES,
   }),
+  // dev-request 2026-11-26-opplevagent-eier-endrer-adresse-selv, slice 1: the
+  // owner writes street, postnummer and poststed on the owner portal (the map
+  // point follows; services/gardssalg-owner-address.ts). A key of its own:
+  // contact.address is how MUCH of the address is shown (full / place), this
+  // is who may CHANGE it. Built behind GARDSSALG_OWNER_ADDRESS_EDIT_ENABLED
+  // (default off; the flag in prod is Daniel's). Slice 2 (review N5 of
+  // lokal#1675): the card and both POST routes already read the owner's
+  // switch (owner-features/gardssalg.ts gardssalgOwnerAddressEditSwitchOn,
+  // featureOn; off → no card, both POSTs 404 like the flag-off path,
+  // nothing written) and the gårdssalg switch probe has its reader. Still
+  // coming_soon: it flips to live only after the probe is 100 % PASS in
+  // prod (protocols/owner-feature-registry.md rule 5). While coming_soon the
+  // resolver gives the owner default (on) and an owner write is refused.
+  // No outward send. Unclaimed: «Gjelder ikke».
+  gsEntry({
+    key: "contact.address_edit", group: "contact", type: "switch",
+    label: t("Endre adressen selv", "Change the address yourself"),
+    description: t(
+      "Du kan rette gateadresse, postnummer og poststed på eiersiden. Kartpunktet flyttes samtidig.",
+      "You can correct the street address, postcode and town on the owner page. The map point moves with it.",
+    ),
+    default: { owner: true, unclaimed: null },
+    since: "2026-11-26",
+    devRequest: "2026-11-26-opplevagent-eier-endrer-adresse-selv",
+    surfaces: ["owner_portal"],
+  }),
   gsEntry({
     key: "contact.booking_email", group: "contact", type: "email",
     label: t("Besøksforespørsler sendes til", "Visit requests are sent to"),
@@ -1128,7 +1272,21 @@ export const GARDSSALG_OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
     nullable: true,
     default: { owner: null, unclaimed: null },
     outward: true,
-    surfaces: ["email:booking_request"],
+    // O4-3 (dev-request 2026-11-12-opplevagent-o4-epost-og-tekster): live
+    // behind GARDSSALG_NOTIFY_ADDRESS_CONFIRM_ENABLED (liveFlag; off =
+    // coming_soon, the «Planlagt» row exactly as before — whileFlagOff).
+    // The value is where requests go now (adapter, read only); it changes
+    // only through the e-mailed link (confirmByEmail). Surfaces: the request
+    // e-mail's recipient, the confirmation e-mail (OA-3 3.2), the notice to
+    // the old address (3.4) and «Send bekreftelse» in «Mine valg».
+    status: "live",
+    liveFlag: "GARDSSALG_NOTIFY_ADDRESS_CONFIRM_ENABLED",
+    whileFlagOff: { since: GS_SINCE },
+    since: "2026-11-16",
+    devRequest: "2026-11-12-opplevagent-o4-epost-og-tekster",
+    surfaces: ["email:booking_request", "email:address_confirm", "email:address_change_notice", "owner_portal"],
+    storage: GARDSSALG_NOTIFY_ADDRESS_ADAPTER,
+    confirmByEmail: true,
   }),
 
   // ── Besøk og booking ────────────────────────────────────────────────────

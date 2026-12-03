@@ -446,6 +446,13 @@ import { extractEmails } from "./search-enrich";
 import { isAcceptableHomepageEmail, hostFromUrlLike, registrableDomain } from "./cross-source-validator";
 import { ownerBookingEnableBlock, type OwnerBookingBlock } from "./gardssalg-booking-gate";
 import { gardssalgVisibleSql, GARDSSALG_TEST_FIXTURE_REASON } from "./gardssalg-visibility";
+import {
+  gardssalgOwnerSessionCookieMaxAgeMs,
+  gardssalgNewOwnerSessionLifetimeMs,
+  isGardssalgOwnerSessionSlidingEnabled,
+  renewGardssalgOwnerSessionOnUse,
+  revokeGardssalgOwnerAccessOnOwnershipChange,
+} from "./gardssalg-owner-session-sliding";
 
 const VERTICAL = "experiences";
 
@@ -480,10 +487,15 @@ export interface ClaimProviderRow {
   // Admin brake (G1 item 3, services/gardssalg-booking-gate.ts).
   booking_admin_brake_at: string | null;
   booking_admin_brake_note: string | null;
+  // Read by ownerBookingEnableBlock: a self-registered row pending review
+  // ('self_registered_pending_review') can never switch booking on (review
+  // N1 of lokal#1527 — this SELECT used to leave it out, so the gate never
+  // saw it on the real portal path).
+  catalog_hidden_reason: string | null;
 }
 
 const CLAIM_PROVIDER_COLUMNS =
-  "id, navn, slug, org_nr, brreg_verified, hjemmeside, content_source, field_provenance, about_text, visit_text, opening_hours_text, products, booking_live, epost, booking_admin_brake_at, booking_admin_brake_note";
+  "id, navn, slug, org_nr, brreg_verified, hjemmeside, content_source, field_provenance, about_text, visit_text, opening_hours_text, products, booking_live, epost, booking_admin_brake_at, booking_admin_brake_note, catalog_hidden_reason";
 
 export function getClaimProviderById(providerId: string): ClaimProviderRow | null {
   const db = getDb(VERTICAL);
@@ -629,7 +641,7 @@ export type OrgLinkedEmailCandidate = {
 // target, NOT full RFC validation (real deliverability is proven at
 // claim-time by the magic-link actually being clicked, same as every other
 // tier here).
-function isPlausibleEmailShape(value: string): boolean {
+export function isPlausibleEmailShape(value: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
 }
 
@@ -2036,7 +2048,12 @@ export type ClaimEmailSource =
   | "found_site_other"
   | "found_umbrella_member"
   | "outreach_delivered"
-  | "manual";
+  | "manual"
+  // dev-request 2026-11-01-opplevagent-drikkeprodusent-selvregistrering:
+  // the address a self-registering producer typed and proved with the
+  // e-mail code (skive 2), used for the draft session and, after admin
+  // approval (skive 3), for the owner login link.
+  | "self_registered";
 
 export interface IssuedClaim {
   claimId: string;
@@ -2173,6 +2190,105 @@ export async function issueClaimMagicLink(
   return { ok: true, claim };
 }
 
+// ── «Send ny lenke» from a dead claim link (A2A dev-request 2026-11-12-
+// opplevagent-o3-eierkrav-og-innlogging, O3-1) ─────────────────────────────
+// The visitor posts back the token of the link that no longer works. The new
+// link goes ONLY to the address on that claim row — the request carries no
+// address and none is ever read from it — and the caller answers the same
+// whether or not anything was sent (no existence leak).
+//
+// Not resent: draft rows (self-registration sessions), revoked rows, rows of a
+// provider that has had any claim revoked since this row was issued (an admin
+// revoke or a self-registration rejection must not be undone by an old link),
+// a missing provider, and a provider over the per-provider limit
+// (isClaimRateLimited — silently, so that limit never shows).
+//
+// Same eligibility gate as issueClaimMagicLink (review B1): the source row
+// must be at most CLAIM_RESEND_SOURCE_MAX_AGE_DAYS old (every source), and for
+// a self-serve (derived) email_source the provider must still be
+// brreg_verified and the row's address must still be one of the provider's
+// current deriveOrgLinkedEmailCandidatesWithHarvest() candidates. A "manual"
+// (admin-granted) or "self_registered" row was vouched for by a human, not
+// derived, so only the age bound applies to it. Every failed gate gives the
+// same silent "done".
+//
+// The visible limit (outcome "too_many") counts per submitted token string,
+// hashed, in memory: CLAIM_RESEND_MAX_PER_KEY in CLAIM_RATE_LIMIT_WINDOW_HOURS.
+// It counts every string the same, real or made up, so «for mange» is
+// reached the same way for a token that matches nothing. Per process, reset
+// on restart — the per-provider limit above is the durable one.
+export const CLAIM_RESEND_MAX_PER_KEY = 3;
+/** 30 days: a dead link older than this (4× the 7-day link life) is not resent;
+ *  the owner asks again on the profile's claim page, which re-derives everything. */
+export const CLAIM_RESEND_SOURCE_MAX_AGE_DAYS = 30;
+const CLAIM_RESEND_NON_DERIVED_SOURCES: readonly ClaimEmailSource[] = ["manual", "self_registered"];
+const CLAIM_RESEND_KEYS_MAX = 10_000;
+const claimResendAttempts = new Map<string, number[]>();
+
+export function __resetClaimResendLimiterForTesting(): void {
+  claimResendAttempts.clear();
+}
+
+export type ResendClaimLinkResult =
+  | { outcome: "done"; issued: (IssuedClaim & { providerId: string; providerName: string }) | null }
+  | { outcome: "too_many" };
+
+export async function resendClaimLinkForToken(
+  token: unknown,
+  nowMs: number = Date.now(),
+  opts: { fetchImpl?: typeof fetch } = {},
+): Promise<ResendClaimLinkResult> {
+  const raw = typeof token === "string" ? token.slice(0, 200) : "";
+  const key = crypto.createHash("sha256").update(raw).digest("hex");
+  const windowMs = CLAIM_RATE_LIMIT_WINDOW_HOURS * 60 * 60 * 1000;
+  const recent = (claimResendAttempts.get(key) || []).filter((t) => nowMs - t < windowMs);
+  if (recent.length >= CLAIM_RESEND_MAX_PER_KEY) {
+    claimResendAttempts.set(key, recent);
+    return { outcome: "too_many" };
+  }
+  recent.push(nowMs);
+  claimResendAttempts.delete(key);
+  claimResendAttempts.set(key, recent);
+  while (claimResendAttempts.size > CLAIM_RESEND_KEYS_MAX) {
+    const oldest = claimResendAttempts.keys().next().value as string;
+    claimResendAttempts.delete(oldest);
+  }
+
+  if (!/^[0-9a-f]{64}$/.test(raw)) return { outcome: "done", issued: null };
+  const db = getDb(VERTICAL);
+  const row = db
+    .prepare(
+      `SELECT provider_id, email, email_source, created_at, is_test FROM gardssalg_claims
+        WHERE token = ? AND revoked_at IS NULL AND COALESCE(draft_mode, 0) = 0
+          AND datetime(created_at) >= datetime('now', '-' || ? || ' days')`,
+    )
+    .get(raw, CLAIM_RESEND_SOURCE_MAX_AGE_DAYS) as { provider_id: string; email: string; email_source: ClaimEmailSource; created_at: string; is_test: number } | undefined;
+  if (!row || !row.email) return { outcome: "done", issued: null };
+
+  const revokedSince = db
+    .prepare(
+      `SELECT 1 FROM gardssalg_claims
+        WHERE provider_id = ? AND revoked_at IS NOT NULL AND datetime(revoked_at) >= datetime(?) LIMIT 1`,
+    )
+    .get(row.provider_id, row.created_at);
+  if (revokedSince) return { outcome: "done", issued: null };
+  const provider = getClaimProviderById(row.provider_id);
+  if (!provider) return { outcome: "done", issued: null };
+  if (!CLAIM_RESEND_NON_DERIVED_SOURCES.includes(row.email_source)) {
+    if (!(!!provider.org_nr && provider.brreg_verified === 1)) return { outcome: "done", issued: null };
+    const candidates = await deriveOrgLinkedEmailCandidatesWithHarvest(provider, undefined, {
+      fetchImpl: opts.fetchImpl,
+      cacheKey: provider.id,
+    });
+    const want = normalizeEmail(row.email);
+    if (!want || !candidates.some((c) => normalizeEmail(c.email) === want)) return { outcome: "done", issued: null };
+  }
+  if (isClaimRateLimited(row.provider_id)) return { outcome: "done", issued: null };
+
+  const claim = insertGardssalgClaimRow(row.provider_id, row.email, row.email_source, { isTest: row.is_test === 1 });
+  return { outcome: "done", issued: { ...claim, providerId: row.provider_id, providerName: provider.navn } };
+}
+
 // ── Admin-granted claim (dev-request 2026-07-30-opplevagent-claim-epost-og-
 // perfelt-laas, item 2 ONLY — item 3 per-field lock and item 4 CTA-hiding are
 // separate slices, not built here) ────────────────────────────────────────
@@ -2241,7 +2357,13 @@ export function issueAdminGrantedClaimMagicLink(providerId: string, email: strin
 
   if (hasActiveNonRevokedClaim(providerId)) return { ok: false, error: "already_claimed" };
 
-  const claim = insertGardssalgClaimRow(providerId, normalized, "manual");
+  // O3-3 AK2 (flag on): assigning a new owner revokes every other address's
+  // still-open login links for the provider before the new link is issued.
+  const db = getDb(VERTICAL);
+  const claim = db.transaction(() => {
+    revokeGardssalgOwnerAccessOnOwnershipChange(db, providerId, { keepEmail: normalized, changedBy: "admin" });
+    return insertGardssalgClaimRow(providerId, normalized, "manual");
+  })();
   return { ok: true, claim };
 }
 
@@ -2250,6 +2372,41 @@ export interface VerifyClaimResult {
   valid: boolean;
   providerId?: string;
   token?: string;
+  /** O3-4: set only when THIS call completed a claim — see claimFirstCompletion(). */
+  firstCompletion?: ClaimFirstCompletion;
+}
+
+/** O3-4: the claim a call just completed, for the welcome mail. */
+export interface ClaimFirstCompletion {
+  claimId: string;
+  /** The address the claim was made with (gardssalg_claims.email). */
+  email: string;
+  isTest: boolean;
+}
+
+type ClaimRowForUse = { id: string; provider_id: string; token: string; email: string; used: number; is_test: number | null };
+
+/**
+ * O3-4 (welcome mail): does this use of the claim row complete a claim? Yes
+ * only when the row is still unused (a re-click or second POST is not) AND
+ * this address has never completed a claim on this provider before (every
+ * later login link is a new gardssalg_claims row for the same address, and a
+ * login is not a new takeover). Read inside the caller's transaction BEFORE
+ * markClaimUsedAndLockProvider(), so used 0 -> 1 decides it exactly once.
+ * O3-5: an admin-approved manual claim's owner row (granted_claim_id) does not
+ * count, so the welcome mail follows the first click of the approval's link.
+ */
+function claimFirstCompletion(db: ReturnType<typeof getDb>, claim: ClaimRowForUse): ClaimFirstCompletion | undefined {
+  if (claim.used !== 0) return undefined;
+  const earlier = db
+    .prepare(
+      `SELECT 1 FROM gardssalg_claims
+        WHERE provider_id = ? AND id <> ? AND used = 1 AND lower(trim(email)) = lower(trim(?))
+          AND id NOT IN (SELECT granted_claim_id FROM gardssalg_manual_claims WHERE granted_claim_id IS NOT NULL) LIMIT 1`,
+    )
+    .get(claim.provider_id, claim.id, claim.email);
+  if (earlier) return undefined;
+  return { claimId: claim.id, email: claim.email, isTest: claim.is_test === 1 };
 }
 
 /**
@@ -2271,29 +2428,134 @@ export interface VerifyClaimResult {
  */
 export function verifyClaimToken(token: string): VerifyClaimResult {
   const db = getDb(VERTICAL);
-  const claim = db
-    .prepare(
-      `SELECT id, provider_id, token FROM gardssalg_claims
-       WHERE token = ? AND expires_at > datetime('now') AND revoked_at IS NULL`,
-    )
-    .get(token) as { id: string; provider_id: string; token: string } | undefined;
-
-  if (!claim) return { valid: false };
-
-  const txn = db.transaction(() => {
-    db.prepare(`UPDATE gardssalg_claims SET used = 1, used_at = datetime('now') WHERE id = ?`).run(claim.id);
-    db.prepare(
-      `UPDATE experience_providers SET content_source = 'claim', updated_at = datetime('now')
-       WHERE id = ? AND (content_source IS NULL OR content_source NOT IN ('manual', 'claim'))`,
-    ).run(claim.provider_id);
-    db.prepare(
-      `UPDATE experience_providers SET claimed_at = datetime('now')
-       WHERE id = ? AND claimed_at IS NULL`,
-    ).run(claim.provider_id);
+  const txn = db.transaction((): VerifyClaimResult => {
+    const claim = db
+      .prepare(
+        `SELECT id, provider_id, token, email, used, is_test FROM gardssalg_claims
+         WHERE token = ? AND expires_at > datetime('now') AND revoked_at IS NULL
+           AND COALESCE(draft_mode, 0) = 0`,
+      )
+      .get(token) as ClaimRowForUse | undefined;
+    if (!claim) return { valid: false };
+    const firstCompletion = claimFirstCompletion(db, claim);
+    markClaimUsedAndLockProvider(db, claim.id, claim.provider_id);
+    return { valid: true, providerId: claim.provider_id, token: claim.token, ...(firstCompletion ? { firstCompletion } : {}) };
   });
-  txn();
+  return txn();
+}
 
-  return { valid: true, providerId: claim.provider_id, token: claim.token };
+// ── O3-2: confirm step (A2A dev-request 2026-11-12-opplevagent-o3-eierkrav-
+// og-innlogging; flag GARDSSALG_CLAIM_CONFIRM_STEP_ENABLED in the route) ────
+// With the flag on, a GET on the link only looks (peekClaimToken: no write)
+// and the owner's POST from the confirm page takes ownership
+// (confirmClaimToken). Unlike verifyClaimToken, both require used = 0, so a
+// link works for one confirmation only and a second POST is rejected.
+const UNUSED_CLAIM_SQL = `SELECT id, provider_id, token, email, used, is_test FROM gardssalg_claims
+   WHERE token = ? AND used = 0 AND expires_at > datetime('now') AND revoked_at IS NULL
+     AND COALESCE(draft_mode, 0) = 0`;
+
+/** Read-only: is this an unused, live claim link? Writes nothing. */
+export function peekClaimToken(token: string): { valid: boolean; providerId?: string } {
+  const claim = getDb(VERTICAL).prepare(UNUSED_CLAIM_SQL).get(token) as { provider_id: string } | undefined;
+  return claim ? { valid: true, providerId: claim.provider_id } : { valid: false };
+}
+
+/** The confirm POST: the same writes as verifyClaimToken, once per link. The
+ *  check and the writes run in one transaction, so two POSTs cannot both win. */
+export function confirmClaimToken(token: string): VerifyClaimResult {
+  const db = getDb(VERTICAL);
+  const txn = db.transaction((): VerifyClaimResult => {
+    const claim = db.prepare(UNUSED_CLAIM_SQL).get(token) as ClaimRowForUse | undefined;
+    if (!claim) return { valid: false };
+    const firstCompletion = claimFirstCompletion(db, claim);
+    markClaimUsedAndLockProvider(db, claim.id, claim.provider_id);
+    return { valid: true, providerId: claim.provider_id, token: claim.token, ...(firstCompletion ? { firstCompletion } : {}) };
+  });
+  return txn();
+}
+
+/** The writes a used claim makes: the claim row used, content_source='claim'
+ *  (never over 'manual'), claimed_at first-claim-wins. Shared by
+ *  verifyClaimToken() and promoteSelfRegisteredDraftClaim() so there is one
+ *  ownership model. Runs inside the caller's transaction. */
+function markClaimUsedAndLockProvider(db: ReturnType<typeof getDb>, claimId: string, providerId: string): void {
+  if (!isGardssalgOwnerSessionSlidingEnabled()) {
+    db.prepare(`UPDATE gardssalg_claims SET used = 1, used_at = datetime('now') WHERE id = ?`).run(claimId);
+  } else {
+    // O3-3 (GARDSSALG_OWNER_SESSION_SLIDING_ENABLED): the first use opens the
+    // session with min(idle, cap) days; a re-click of an already used link is
+    // a use of the session — renewed, used_at (the cap anchor) kept.
+    const nowMs = Date.now();
+    const first = db.prepare(
+      `UPDATE gardssalg_claims SET used = 1, used_at = datetime('now'), expires_at = ? WHERE id = ? AND used = 0`,
+    ).run(new Date(nowMs + gardssalgNewOwnerSessionLifetimeMs()).toISOString(), claimId);
+    if (first.changes === 0) {
+      const row = db.prepare(`SELECT token, used_at, created_at, expires_at FROM gardssalg_claims WHERE id = ?`).get(claimId);
+      if (row) renewGardssalgOwnerSessionOnUse(db, row, nowMs);
+    }
+  }
+  db.prepare(
+    `UPDATE experience_providers SET content_source = 'claim', updated_at = datetime('now')
+     WHERE id = ? AND (content_source IS NULL OR content_source NOT IN ('manual', 'claim'))`,
+  ).run(providerId);
+  db.prepare(
+    `UPDATE experience_providers SET claimed_at = datetime('now')
+     WHERE id = ? AND claimed_at IS NULL`,
+  ).run(providerId);
+}
+
+/**
+ * dev-request 2026-11-01-opplevagent-drikkeprodusent-selvregistrering,
+ * skive 3: on admin approval the self-registered producer's draft claim
+ * (draft_mode=1, used=0, not revoked — the row the e-mail code issued, so the
+ * mailbox is proven) becomes an ordinary owner claim: draft_mode=0 and the
+ * same writes verifyClaimToken() makes on a click (used=1, content_source=
+ * 'claim', claimed_at). Returns false when the claim is not such a draft row.
+ * Call inside the approval transaction.
+ */
+export function promoteSelfRegisteredDraftClaim(claimId: string): boolean {
+  const db = getDb(VERTICAL);
+  const row = db
+    .prepare(
+      `SELECT id, provider_id FROM gardssalg_claims
+        WHERE id = ? AND draft_mode = 1 AND used = 0 AND revoked_at IS NULL`,
+    )
+    .get(claimId) as { id: string; provider_id: string } | undefined;
+  if (!row) return false;
+  db.prepare(`UPDATE gardssalg_claims SET draft_mode = 0 WHERE id = ?`).run(row.id);
+  markClaimUsedAndLockProvider(db, row.id, row.provider_id);
+  return true;
+}
+
+/**
+ * O3-5 (services/gardssalg-manual-claims.ts): an admin-approved manual claim.
+ * The same ownership model as promoteSelfRegisteredDraftClaim(): an owner
+ * row ("manual", used=1, content_source='claim', claimed_at), plus a separate
+ * login-link row to the same address for the route to mail. Other addresses'
+ * open access is revoked first (O3-3, flag-gated). Call inside the approval
+ * transaction; the caller checks hasActiveNonRevokedClaim() first.
+ */
+export function grantManualQueueOwnership(providerId: string, email: string): { ownerClaimId: string; loginLink: IssuedClaim } | null {
+  const normalized = normalizeEmail(email);
+  if (!normalized || !isPlausibleEmailShape(normalized)) return null;
+  const db = getDb(VERTICAL);
+  revokeGardssalgOwnerAccessOnOwnershipChange(db, providerId, { keepEmail: normalized, changedBy: "admin" });
+  const owner = insertGardssalgClaimRow(providerId, normalized, "manual");
+  markClaimUsedAndLockProvider(db, owner.claimId, providerId);
+  return { ownerClaimId: owner.claimId, loginLink: insertGardssalgClaimRow(providerId, normalized, "manual") };
+}
+
+/**
+ * Skive 3: the owner login link mailed on approval of a self-registration —
+ * an ordinary magic-link row (insertGardssalgClaimRow, email_source
+ * 'self_registered') to the address the submitter typed, opened through
+ * /kategori/gardssalg/eier/magic-link-verify like every other claim link.
+ * The draft session's own token is never mailed.
+ */
+export function issueSelfRegisteredOwnerLoginLink(providerId: string, email: string): IssuedClaim | null {
+  const normalized = normalizeEmail(email);
+  if (!normalized || !isPlausibleEmailShape(normalized)) return null;
+  return insertGardssalgClaimRow(providerId, normalized, "self_registered");
 }
 
 // ── Session verification (cookie or Bearer, mirrors RFB's
@@ -2302,19 +2564,39 @@ export interface OwnerSession {
   valid: boolean;
   providerId?: string;
   token?: string;
+  /** O3-3, flag on: set when this call moved the session's expiry (ms). */
+  renewedExpiresAtMs?: number;
 }
 
-export function verifyGardssalgOwnerSessionToken(token: string | undefined | null): OwnerSession {
+export function verifyGardssalgOwnerSessionToken(token: string | undefined | null, opts: { renew?: boolean } = {}): OwnerSession {
   if (!token) return { valid: false };
   const db = getDb(VERTICAL);
+  // renew: false = read only (no O3-3 renewal UPDATE), for a page that only
+  // needs to know whose session it is. Default: renewed by use, as before.
+  const sliding = opts.renew !== false && isGardssalgOwnerSessionSlidingEnabled();
   const claim = db
     .prepare(
-      `SELECT provider_id FROM gardssalg_claims
-       WHERE token = ? AND used = 1 AND expires_at > datetime('now') AND revoked_at IS NULL`,
+      `SELECT provider_id${sliding ? ", used_at, created_at, expires_at" : ""} FROM gardssalg_claims
+       WHERE token = ? AND used = 1 AND expires_at > datetime('now') AND revoked_at IS NULL
+         AND COALESCE(draft_mode, 0) = 0`,
     )
-    .get(token) as { provider_id: string } | undefined;
+    .get(token) as { provider_id: string; used_at?: string; created_at?: string; expires_at?: string } | undefined;
   if (!claim) return { valid: false };
+  if (sliding) {
+    // O3-3: renewed by use. Never throws — a failed renewal leaves the session as it was.
+    try {
+      const next = renewGardssalgOwnerSessionOnUse(db, { ...claim, token });
+      if (next !== null) return { valid: true, providerId: claim.provider_id, token, renewedExpiresAtMs: next };
+    } catch (err) {
+      console.error("[gardssalg-claim] owner session renewal failed:", err instanceof Error ? err.message : "error");
+    }
+  }
   return { valid: true, providerId: claim.provider_id, token };
+}
+
+/** Cookie maxAge for a session just granted (O3-3; flag off: 7 days, as before). */
+export function gardssalgOwnerSessionCookieMaxAge(token: string): number {
+  return gardssalgOwnerSessionCookieMaxAgeMs(getDb(VERTICAL), token);
 }
 
 /** GDPR-minimum revoke: invalidates the session/token immediately (unlike
@@ -2486,7 +2768,7 @@ export function updateClaimedProviderProfile(
   const row = db
     .prepare(
       `SELECT id, content_source, about_text, visit_text, opening_hours_text, products, hjemmeside, booking_live,
-              epost, booking_admin_brake_at, booking_admin_brake_note
+              epost, booking_admin_brake_at, booking_admin_brake_note, catalog_hidden_reason
          FROM experience_providers WHERE id = ?`,
     )
     .get(providerId) as
@@ -2497,6 +2779,7 @@ export function updateClaimedProviderProfile(
         epost: string | null;
         booking_admin_brake_at: string | null;
         booking_admin_brake_note: string | null;
+        catalog_hidden_reason: string | null;
       } & Record<string, unknown>)
     | undefined;
   if (!row) return { ok: false, error: "provider_not_found" };

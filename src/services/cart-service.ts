@@ -18,6 +18,7 @@
 import { formatAddressLine } from "../utils/address-format";
 import { randomUUID, randomBytes } from "crypto";
 import { getDb } from "../database/init";
+import { isContactHiddenAgentId } from "./agent-visibility";
 import { recordTrustEvent } from "./trust-event-service";
 import { sendOrderNotificationForOrder, OrderNotificationInput } from "./order-notify-service";
 import { evaluateStockFreshness, producerStockExpiresAt, producerStockHardExpiresAt, type StockFreshness } from "./supply-graph";
@@ -28,7 +29,12 @@ import { isBlocked } from "./blocklist-service";
 import { isCategoryLabel } from "../utils/category-label";
 import { classifyCartItemBan, banErrorText, BAN_CHECK_FAILED_ERROR, type BannedItemKind } from "./cart-item-ban";
 import { summarizePricing } from "./order-pricing";
-import { isOrderCapNoticeEnabled, orderCapHandoffFields, recordOrderCapEvent, type OrderCapReason } from "./order-cap-notice";
+import { isSourceClientLabel } from "../utils/url-utm";
+import {
+  claimOrderCapAdminAlert, isOrderCapNoticeEnabled, isOrderCapV2Enabled, orderCapHandoffFields, orderCapHandoffFieldsV2,
+  orderCapReasonForDetail, osloDayStartUtc, recordOrderCapEvent, ORDER_CAP_CEILING_PREWARN_AT,
+  type OrderCapDetail, type OrderCapReason,
+} from "./order-cap-notice";
 
 // ─── Test-DB override (module-local, race-proof) ─────────────────────────────
 // In production _cartTestDb is always null → getDb() is used as normal.
@@ -225,17 +231,29 @@ export function isEligibleForRealOrder(agentId: string, dbOverride?: any): boole
 
 // ─── Create cart ─────────────────────────────────────────────────────────────
 
-export function createCart(): { cart_id: string; buyer_ref: string } {
+export interface CreateCartOptions {
+  /**
+   * C1-B2 (dev-request 2026-11-12-rfb-c1-claude-knapp-sporing-gjenkjenning):
+   * which AI assistant the cart came from, one of SOURCE_CLIENT_LABELS
+   * (utils/url-utm.ts). Only the MCP tool lokal_cart_create passes it. Any
+   * value that is not an allow-listed label is stored as NULL. Never used for
+   * access control and never shown to producers or buyers.
+   */
+  sourceClient?: string | null;
+}
+
+export function createCart(opts: CreateCartOptions = {}): { cart_id: string; buyer_ref: string } {
   const db = _cartTestDb ?? getDb();
   const cart_id = randomUUID();
   const buyer_ref = generateBuyerRef();
   // Carts expire after 7 days
   const expires_at = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+  const source_client = isSourceClientLabel(opts.sourceClient) ? opts.sourceClient : null;
 
   db.prepare(`
-    INSERT INTO carts (id, buyer_ref, buyer_kind, status, currency, created_at, updated_at, expires_at)
-    VALUES (?, ?, 'platform_agent', 'open', 'NOK', datetime('now'), datetime('now'), ?)
-  `).run(cart_id, buyer_ref, expires_at);
+    INSERT INTO carts (id, buyer_ref, buyer_kind, status, currency, created_at, updated_at, expires_at, source_client)
+    VALUES (?, ?, 'platform_agent', 'open', 'NOK', datetime('now'), datetime('now'), ?, ?)
+  `).run(cart_id, buyer_ref, expires_at, source_client);
 
   return { cart_id, buyer_ref };
 }
@@ -1251,7 +1269,8 @@ export interface ContactHandoff {
    * (order-cap-notice.ts orderCapBuyerNotice, Norwegian).
    */
   cap_reached?: true;
-  cap_reason?: OrderCapReason;
+  /** T11 (ORDER_CAP_V2_ENABLED): additive values 'platform_ceiling' | 'buyer_daily_cap'. */
+  cap_reason?: OrderCapReason | OrderCapDetail;
   cap?: number;
   cap_notice?: string;
 }
@@ -1307,7 +1326,10 @@ function buildContactHandoff(
   lines: Array<{ name: string; qty: number; unit?: string | null }>
 ): ContactHandoff {
   const info = knowledgeService.getAgentInfo(agentId);
-  const k = info?.knowledge;
+  // A catalog_hidden producer (the hidden test fixture, e.g. when its order
+  // cap is hit or it is retired) never shows its phone/e-mail here: they are
+  // a real person's (agent-visibility.ts). profile_url and message stay.
+  const k = isContactHiddenAgentId(cartServiceDb(), agentId) ? undefined : info?.knowledge;
   return {
     agent_id: agentId,
     name: agentName,
@@ -1371,6 +1393,93 @@ function orderCapReached(db: any, agentId: string, contact?: SubmitContactInput)
     return null;
   } catch {
     // A cap that cannot be read must not block a real buyer.
+    return null;
+  }
+}
+
+// ─── T11: order caps v2 (ORDER_CAP_V2_ENABLED) ───────────────────────────────
+// dev-request 2026-10-30-rfb-eierportal-testrunde-1, punkt 5. The producer-wide
+// 10/day cap is gone (many different buyers may order the same day). Per buyer
+// per producer: ORDER_CAP_OPEN_PENDING_PER_BUYER (3) open unanswered and
+// ORDER_CAP_NEW_PER_BUYER_PER_DAY (10) new per Oslo day. Per producer: the
+// platform ceiling ORDER_CAP_PRODUCER_CEILING_PER_DAY (50) new per Oslo day,
+// all statuses. A day runs midnight to midnight Europe/Oslo. No limit per IP
+// or AI assistant (shared outgoing addresses).
+export function orderCapNewPerBuyerPerDay(): number { return envPositiveInt("ORDER_CAP_NEW_PER_BUYER_PER_DAY", 10); }
+/** Read only with ORDER_CAP_V2_ENABLED on. */
+export function orderCapProducerCeilingPerDay(): number { return envPositiveInt("ORDER_CAP_PRODUCER_CEILING_PER_DAY", 50); }
+
+/**
+ * The buyer's e-mail as the caps compare it: trimmed, lower case, without a
+ * «+tag» in the local part (« Ola+x@Example.no » → «ola@example.no»). "" = none.
+ */
+export function normalizeBuyerEmailForCap(raw: string | null | undefined): string {
+  const e = String(raw ?? "").trim().toLowerCase();
+  if (!e) return "";
+  const at = e.lastIndexOf("@");
+  if (at <= 0) return e;
+  const local = e.slice(0, at).split("+")[0]!;
+  return `${local || e.slice(0, at)}@${e.slice(at + 1)}`;
+}
+
+/**
+ * The buyer's phone as the caps compare it: digits only, without the
+ * Norwegian country code (+47 / 0047 / 47 before 8 digits):
+ * «+47 900 00 000» and «90000000» are the same buyer. "" = none.
+ */
+export function normalizeBuyerPhoneForCap(raw: string | null | undefined): string {
+  const s = String(raw ?? "").trim();
+  let d = s.replace(/\D+/g, "");
+  if (s.startsWith("+") && d.startsWith("47")) d = d.slice(2);
+  else if (d.startsWith("0047")) d = d.slice(4);
+  else if (d.length === 10 && d.startsWith("47")) d = d.slice(2);
+  return d;
+}
+
+export type OrderCapV2Hit = { reason: OrderCapReason; detail: OrderCapDetail; cap: number; todayCount: number };
+
+/**
+ * Which v2 cap (if any) turns this producer's order into a handoff. The
+ * buyer is recognised by e-mail OR phone (both normalised, both checked: a
+ * new e-mail with the same phone is the same buyer). Order: the platform
+ * ceiling (the day is full for everyone), then the buyer's open orders, then
+ * the buyer's new orders today. `now` is injectable for the tests. A read
+ * error never blocks the buyer (null).
+ */
+export function orderCapReachedV2(db: any, agentId: string, contact?: SubmitContactInput, now: Date = new Date()): OrderCapV2Hit | null {
+  try {
+    const dayStart = osloDayStartUtc(now);
+    const rows = db.prepare(
+      "SELECT buyer_email, buyer_phone, status, created_at FROM orders WHERE agent_id = ? AND (status = 'pending' OR created_at >= ?)"
+    ).all(agentId, dayStart) as Array<{ buyer_email: string | null; buyer_phone: string | null; status: string; created_at: string }>;
+    const today = rows.filter((r) => String(r.created_at) >= dayStart);
+    const ceiling = orderCapProducerCeilingPerDay();
+    if (today.length >= ceiling) return { reason: orderCapReasonForDetail("platform_ceiling"), detail: "platform_ceiling", cap: ceiling, todayCount: today.length };
+    const email = normalizeBuyerEmailForCap(contact?.buyer_email);
+    const phone = normalizeBuyerPhoneForCap(contact?.buyer_phone);
+    if (!email && !phone) return null;
+    const sameBuyer = (r: { buyer_email: string | null; buyer_phone: string | null }) =>
+      (!!email && normalizeBuyerEmailForCap(r.buyer_email) === email) || (!!phone && normalizeBuyerPhoneForCap(r.buyer_phone) === phone);
+    const openCap = orderCapOpenPerBuyer();
+    if (rows.filter((r) => r.status === "pending" && sameBuyer(r)).length >= openCap) {
+      return { reason: orderCapReasonForDetail("buyer_open_cap"), detail: "buyer_open_cap", cap: openCap, todayCount: today.length };
+    }
+    const perBuyer = orderCapNewPerBuyerPerDay();
+    if (today.filter(sameBuyer).length >= perBuyer) {
+      return { reason: orderCapReasonForDetail("buyer_daily_cap"), detail: "buyer_daily_cap", cap: perBuyer, todayCount: today.length };
+    }
+    return null;
+  } catch {
+    // A cap that cannot be read must not block a real buyer.
+    return null;
+  }
+}
+
+/** New orders for the producer since Oslo midnight (all statuses); null on a read error. */
+function ordersTodayForProducer(db: any, agentId: string, now: Date): number | null {
+  try {
+    return (db.prepare("SELECT COUNT(*) AS n FROM orders WHERE agent_id = ? AND created_at >= ?").get(agentId, osloDayStartUtc(now)) as { n: number }).n;
+  } catch {
     return null;
   }
 }
@@ -1575,9 +1684,13 @@ export function submitCart(cartId: string, contact?: SubmitContactInput, opts?: 
   // B4: the cap and its reason are kept per producer — recorded for the
   // producer's daily digest and admin count, and (ORDER_CAP_NOTICE_ENABLED)
   // told to the buyer on the handoff.
-  const cappedAgents = new Map<string, { reason: OrderCapReason; cap: number }>();
+  // T11: ORDER_CAP_V2_ENABLED swaps the rule (per buyer + platform ceiling);
+  // off, orderCapReached() exactly as before.
+  const capV2On = isOrderCapV2Enabled();
+  const capNow = new Date();
+  const cappedAgents = new Map<string, { reason: OrderCapReason; cap: number; detail?: OrderCapDetail }>();
   for (const agent_id of Array.from(eligibleAgentIds)) {
-    const capHit = orderCapReached(db, agent_id, contact);
+    const capHit = capV2On ? orderCapReachedV2(db, agent_id, contact, capNow) : orderCapReached(db, agent_id, contact);
     if (capHit) {
       eligibleAgentIds.delete(agent_id);
       ineligibleAgentIds.add(agent_id);
@@ -1618,7 +1731,12 @@ export function submitCart(cartId: string, contact?: SubmitContactInput, opts?: 
     }
   }
 
-  const buyer_ref = (db.prepare("SELECT buyer_ref FROM carts WHERE id = ?").get(cartId) as any).buyer_ref;
+  const cartRow = db.prepare("SELECT buyer_ref, source_client FROM carts WHERE id = ?").get(cartId) as
+    { buyer_ref: string; source_client: string | null };
+  const buyer_ref = cartRow.buyer_ref;
+  // C1-B2: every order inherits the cart's AI-assistant label (NULL stays NULL;
+  // re-checked against the allow-list so only a fixed label is ever copied).
+  const source_client = isSourceClientLabel(cartRow.source_client) ? cartRow.source_client : null;
 
   // Prepayment decision per real-order producer (skive 2). Evaluated BEFORE
   // the transaction so a throwing hook can never half-write a submit.
@@ -1696,17 +1814,20 @@ export function submitCart(cartId: string, contact?: SubmitContactInput, opts?: 
         INSERT INTO orders
           (id, cart_id, agent_id, buyer_ref, status, fulfilment, pickup_time,
            total_nok, confirm_token, created_at, updated_at,
-           buyer_name, buyer_email, buyer_phone, delivery_note, contact_consent_at)
+           buyer_name, buyer_email, buyer_phone, delivery_note, contact_consent_at,
+           source_client)
         VALUES
           (?, ?, ?, ?, 'pending', 'pickup', NULL, ?, ?, datetime('now'), datetime('now'),
-           ?, ?, ?, ?, CASE WHEN ? THEN datetime('now') ELSE NULL END)
+           ?, ?, ?, ?, CASE WHEN ? THEN datetime('now') ELSE NULL END,
+           ?)
       `).run(
         order_id, cartId, agent_id, buyer_ref, total_nok, confirm_token,
         sharedContact.buyer_name,
         sharedContact.buyer_email,
         sharedContact.buyer_phone,
         sharedContact.delivery_note,
-        consentNow ? 1 : 0
+        consentNow ? 1 : 0,
+        source_client
       );
       if (prepayAgentIds.has(agent_id)) {
         db.prepare(`UPDATE orders SET payment_mode = 'prepay' WHERE id = ?`).run(order_id);
@@ -1807,13 +1928,30 @@ export function submitCart(cartId: string, contact?: SubmitContactInput, opts?: 
   // B4: every cap hit is counted (no buyer data); the buyer is told only
   // with ORDER_CAP_NOTICE_ENABLED on — off, the response is unchanged.
   for (const [agent_id, hit] of cappedAgents) {
-    recordOrderCapEvent({ agent_id, cart_id: cartId, reason: hit.reason, cap: hit.cap }, db);
+    if (hit.detail) recordOrderCapEvent({ agent_id, cart_id: cartId, reason: hit.reason, cap: hit.cap, reason_detail: hit.detail }, db);
+    else recordOrderCapEvent({ agent_id, cart_id: cartId, reason: hit.reason, cap: hit.cap }, db);
+  }
+  // T11: the admin's internal alerts (never a producer or buyer e-mail), at
+  // most one per producer per Oslo day per kind: at the ceiling, and the
+  // pre-warning once a producer reaches ORDER_CAP_CEILING_PREWARN_AT today.
+  if (capV2On) {
+    const ceiling = orderCapProducerCeilingPerDay();
+    for (const [agent_id, hit] of cappedAgents) {
+      if (hit.detail === "platform_ceiling") claimOrderCapAdminAlert({ agent_id, kind: "ceiling", count: ceiling, cap: ceiling, now: capNow }, db);
+    }
+    if (ORDER_CAP_CEILING_PREWARN_AT < ceiling) {
+      for (const agent_id of new Set(orderSummaries.map((o) => o.agent_id))) {
+        const n = ordersTodayForProducer(db, agent_id, capNow);
+        if (n !== null && n >= ORDER_CAP_CEILING_PREWARN_AT) claimOrderCapAdminAlert({ agent_id, kind: "prewarn", count: n, cap: ceiling, now: capNow }, db);
+      }
+    }
   }
   const capNoticeOn = isOrderCapNoticeEnabled();
   const contact_handoffs: ContactHandoff[] = Array.from(handoffByAgent.entries()).map(([agent_id, v]) => {
     const h = buildContactHandoff(agent_id, v.name, v.lines);
     const hit = cappedAgents.get(agent_id);
-    return capNoticeOn && hit ? { ...h, ...orderCapHandoffFields(hit.reason, hit.cap) } : h;
+    if (!capNoticeOn || !hit) return h;
+    return hit.detail ? { ...h, ...orderCapHandoffFieldsV2(hit.detail, hit.cap) } : { ...h, ...orderCapHandoffFields(hit.reason, hit.cap) };
   });
 
   const orders = orderSummaries.map((o) => ({ ...o, producer_contact: producerContact(o.agent_id, o.producer_name) }));
@@ -2087,6 +2225,11 @@ export function transitionOrder(
     completionSource?: OrderCompletionSource | null;
     /** Fase A1: set orders.pickup_time in the same write (confirm with a pickup time). */
     pickupTime?: string | null;
+    /**
+     * T12: orders.cancel_detail in the same write ('sold_out' | 'cannot_deliver'; cancelled only).
+     * Tekstpakke C punkt 10: also 'sold_out' on a decline («Avslå – utsolgt»).
+     */
+    cancelDetail?: string | null;
   }
 ): TransitionResult {
   const db = _cartTestDb ?? getDb();
@@ -2153,6 +2296,7 @@ export function transitionOrder(
     ? (opts?.completionSource ?? (actorRole === "admin" ? "admin" : actorRole === "seller" ? "seller" : actorRole === "buyer" ? "buyer" : null))
     : null;
   const pickupTime = toStatus === "confirmed" ? (opts?.pickupTime ?? null) : null;
+  const cancelDetail = toStatus === "cancelled" || toStatus === "declined" ? (opts?.cancelDetail ?? null) : null;
 
   // Concurrency guard: the UPDATE re-asserts the from-status we validated
   // against (id AND status), so two racing transitions (multi-instance, or
@@ -2172,6 +2316,9 @@ export function transitionOrder(
     }
     if (pickupTime) {
       db.prepare("UPDATE orders SET pickup_time = ? WHERE id = ?").run(pickupTime, orderId);
+    }
+    if (cancelDetail) {
+      db.prepare("UPDATE orders SET cancel_detail = ? WHERE id = ?").run(cancelDetail, orderId);
     }
     db.prepare(`
       INSERT INTO order_events (id, order_id, from_status, to_status, actor, actor_role, channel, idempotency_key, created_at)

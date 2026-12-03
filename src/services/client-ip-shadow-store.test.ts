@@ -1047,10 +1047,12 @@ export async function runClientIpShadowStoreTests(opts: { log?: boolean } = {}):
           'index.ts: app.use("/ut", generalLimiter);',
           "routes/dental-a2a.ts: router.use(dentalLimiter);",
           'routes/dental-seo.ts: router.get("/sok", generalLimiter, (req: Request, res: Response) => {',
+          'routes/dental-seo.ts: router.get("/ut/:surface/:id/:kind", generalLimiter, profileLinkRedirectHandler(["klinikk"]));',
           'routes/experiences-a2a.ts: router.use(jsonRpcLimiter);',
           'routes/experiences-seo.ts: router.get("/for-tilbydere/finn", generalLimiter, (req: Request, res: Response) => {',
           'routes/experiences-seo.ts: router.get("/reise", generalLimiter, async (req: Request, res: Response) => {',
           'routes/experiences-seo.ts: router.get("/sok", generalLimiter, async (req: Request, res: Response) => {',
+          'routes/experiences-seo.ts: router.get("/ut/:surface/:id/:kind", generalLimiter, profileLinkRedirectHandler(["opplevelse", "tilbyder", "gardssalg"]));',
           'routes/gardssalg-claim.ts: router.get("/api/opplevelser/gardssalg-claim/:providerId/profile", generalLimiter, (req: Request, res: Response) => {',
           'routes/gardssalg-claim.ts: router.get("/api/opplevelser/gardssalg-claim/:providerId/session-status", generalLimiter, (req: Request, res: Response) => {',
           'routes/gardssalg-claim.ts: router.get("/api/opplevelser/gardssalg-claim/:providerId/stats", generalLimiter, (req: Request, res: Response) => {',
@@ -1059,6 +1061,7 @@ export async function runClientIpShadowStoreTests(opts: { log?: boolean } = {}):
           'routes/gardssalg-claim.ts: router.get("/kategori/gardssalg/eier/magic-link-verify", generalLimiter, (req: Request, res: Response) => {',
           'routes/gardssalg-claim.ts: router.post("/api/opplevelser/gardssalg-claim/:providerId/release-field", generalLimiter, express.json(), (req: Request, res: Response) => {',
           'routes/gardssalg-claim.ts: router.post("/api/opplevelser/gardssalg-claim/:providerId/update-profile", generalLimiter, express.json(), (req: Request, res: Response) => {',
+          'routes/gardssalg-claim.ts: router.post("/kategori/gardssalg/eier/:providerId/manuelt-krav", generalLimiter, express.json(), express.urlencoded({ extended: false }),',
           'routes/gardssalg-claim.ts: router.post("/kategori/gardssalg/eier/:providerSlug/logout", generalLimiter, (req: Request, res: Response) => {',
           'routes/seo.ts: router.get("/sok", generalLimiter, async (req: Request, res: Response) => {',
           // POST /kategori/gardssalg/book/:providerSlug (experiences-seo.ts) and POST
@@ -1517,7 +1520,8 @@ export async function runClientIpShadowStoreTests(opts: { log?: boolean } = {}):
         db.close();
         assertEq(
           [...flow, f[0], f[1], f[3]],
-          [[200, 202, 200, 200, 200, 200, 200, 404, 404, 404, 200], 4, 5, "mcp", 3],
+          // F1-3: the router answers tools/list with a stale id without a session (200, not 404).
+          [[200, 202, 200, 200, 200, 200, 200, 200, 200, 200, 200], 4, 5, "mcp", 3],
           "I6: through installClientIp's default and the real Opplevagent router, AC2 counts against mcp exactly the 5 requests its primary keyed on the IP (2 initialize, 3 stale ids: RateLimit-Remaining fell by 4 after the first), not the 6 in the session"
         );
       } finally {

@@ -23,6 +23,7 @@
  * src/index.ts, so rettfrabonden.com and finn-tannlege.com never reach it.
  */
 
+import { mcpPackageVersion } from "../config/mcp-versions";
 import express, { Router, Request, Response, NextFunction } from "express";
 import { createSitemapCache, resolveSitemapCacheTtlMs, logSlowSitemap } from "./sitemap-cache-util";
 import { isAsPublicView } from "../services/agent-visibility";
@@ -38,6 +39,7 @@ import { analyticsService } from "../services/analytics-service";
 import { recordAiPageDelivery } from "../services/profile-ai-deliveries";
 import { recordAiProfileClick } from "../services/profile-ai-clicks";
 import { aiDeliveriesTileFor } from "../services/profile-ai-deliveries-tile";
+import { aiClicksTileFor } from "../services/profile-ai-clicks-tile";
 import { TRAFFIC_YEAR_KEYS, trafficYearCell, trafficYearLangOf, type TrafficYear, type TrafficYearKey } from "../services/traffic-year-compute";
 import { filterQueryText } from "../services/search-tracking";
 import { getExperiencesAgentCard, OPPLEVAGENT_CUSTOM_GPT_URL } from "../services/experiences-agent-card";
@@ -50,6 +52,7 @@ import { isJunkDescription, looksTruncatedMidWord } from "../services/descriptio
 // to the provider's own website carry UTM; booking_url, «Kilde:» and JSON-LD
 // url/sameAs stay as stored.
 import { addUtmParams, OUTBOUND_UTM, withRequestQuery } from "../utils/url-utm";
+import { profileLinkHref, profileLinkBeaconAttrs, profileClickBeaconScript, profileLinkRedirectHandler } from "../services/profile-link-clicks";
 const PROVIDER_SITE_UTM = OUTBOUND_UTM.opplevagent.provider_profile;
 const GARDSSALG_SITE_UTM = OUTBOUND_UTM.opplevagent.gardssalg_profile;
 // dev-request 2026-10-16-opplevagent-indekserbarhet-og-strukturdata, E1-S1:
@@ -172,6 +175,13 @@ import { EXPERIENCE_TAGS, type ExperienceTag } from "../services/experience-tags
 // reader.
 import { isGardssalgContactEmailFlaggedForReview } from "./opplevelser";
 import { emailRevealGuardEnabled, isCcBotUserAgent, revealEmailFor } from "../services/email-reveal-guard";
+import { EMAIL_TRAP_ROBOTS_DISALLOW, EMAIL_TRAP_ROUTE_PATHS, emailTrapHandler, emailTrapLinkFor } from "../services/email-reveal-trap";
+import {
+  CONTACT_FORM_EMAIL_MAX, CONTACT_FORM_HONEYPOT_FIELD, CONTACT_FORM_MESSAGE_MAX, CONTACT_FORM_NAME_MAX,
+  contactFormHoneypotFilled, contactFormRateCheck, contactFormRecordSend, logContactFormEvent, sendContactFormMail,
+  validateContactFormInput, type ContactFormField,
+} from "../services/contact-form-only";
+import { buildExperiencesContactFormMail, experiencesContactFormEnabled, isExperiencesContactFormOnly } from "../services/experiences-contact-form-only";
 // dev-request 2026-08-07-orch-fylke-2024-migrasjon: the /fylke/:fylke 301
 // fallback below reuses norway-fylke.ts's own historical-alias map
 // (ALIAS_TO_CANONICAL), merged-legacy equivalence classes
@@ -188,6 +198,29 @@ import { corridorSearch, DEFAULT_MAX_DETOUR_KM } from "../services/route-corrido
 // already relies on. See route-intent.ts's module header for why this must
 // stay a strict whole-string resolver + reluctant heuristic, unmodified.
 import { resolveRouteIntent, detectRouteIntent, reiseUrlFor } from "../services/route-intent";
+// O1-2 (dev-request 2026-11-12-opplevagent-o1-trygg-aa-aapne): honest receipt page
+// behind GARDSSALG_HONEST_RECEIPT_ENABLED (text package OA-1 §1.1).
+import {
+  honestReceiptEnabled,
+  oa1Text,
+  fillOa1,
+  formatOsloInstant,
+  calendarFileAllowed,
+  dropFristSentences,
+} from "../services/gardssalg-honest-receipt";
+// O1-4 (R6/R7/R8): attendance only on confirmed visits, 48 h after a
+// suggestion, guest data on the confirm page only with the guest's token.
+import {
+  OA1_ATTENDANCE_TEXTS,
+  attendanceRefusal,
+  attendanceNotConfirmedText,
+  guestTokenMatches,
+  guestTokenQuery,
+  GUEST_TOKEN_PARAM,
+} from "../services/gardssalg-attendance-guard";
+// O1-5 (R2): cancellation by the guest or the producer, behind
+// GARDSSALG_CANCEL_ENABLED (routes and page blocks in ./gardssalg-cancel).
+import { createGardssalgCancelRouter, guestStatusCancelView, svarCancelView } from "./gardssalg-cancel";
 import { getDb, getDb as getExpDbForReise } from "../database/db-factory";
 import {
   createBooking,
@@ -224,11 +257,12 @@ import {
   osloDatetimeLocalToUtcIso,
   defaultBookingSlotAtDatetimeLocal,
   BOOKING_NOT_ACTIVATED_MSG,
-  BOOKING_NOT_ACTIVATED_INTEREST_MSG,
+  BOOKING_NOT_ACTIVATED_CONTACT_MSG,
   // slice 1 ("myk åpningstidsvalidering"): normalise BEFORE
   // checkBookingSlotAllowed() — see that call site's own comment.
   normaliseBookingSlotInput,
 } from "../services/booking-store";
+import { checkGardssalgBookingGuard, capReachedMessage } from "../services/gardssalg-booking-caps";
 // dev-request 2026-07-14-booking-flyt-v1, slice 1 ("myk åpningstidsvalidering")
 // — the SAME shared choke point POST /api/opplevelser/book and the
 // book_gardssalg MCP tool use, never re-derived here.
@@ -288,9 +322,20 @@ import {
   FOR_TILBYDERE_FAQ_META,
   type ForTilbydereSection,
 } from "./experiences-for-tilbydere-faq";
+// A2A dev-request 2026-11-06-faq-fra-forsiden-begge-plattformer: «Spørsmål og
+// svar» on the front page + menu/footer/llms.txt links, behind the same
+// FOR_TILBYDERE_FAQ_ENABLED. Q/A picked from the FAQ pages' FAQPage objects.
+import { FRONT_PAGE_FAQ_ANCHOR, FRONT_PAGE_FAQ_LABELS, OA_FRONT_FAQ_QUESTIONS, OA_FRONT_FAQ_CSS, pickFaqPairs, renderFrontPageFaqColumns } from "./front-page-faq";
+import { createGardssalgSelfRegisterRouter, GARDSSALG_SELF_REGISTER_PATH } from "./gardssalg-self-register";
+import { isGardssalgSelfRegisterEnabled } from "../services/gardssalg-self-register";
 import { faqPairsFromJsonLd, type FaqPair } from "../services/faq-section";
 
 const router = Router();
+
+// S-A4 (dev-request 2026-09-09-epost-eksponering-skjerming-mot-masseinnhosting):
+// the e-mail trap path. Switch EMAIL_REVEAL_GUARD_EXPERIENCES off → next()
+// (the ordinary 404, as on main).
+router.get(EMAIL_TRAP_ROUTE_PATHS, emailTrapHandler("experiences"));
 
 // Lazy, one-shot backfill of experience_providers.slug (additive migration).
 let _providerSlugBackfillDone = false;
@@ -358,6 +403,11 @@ function pwaHeadTags(opts: { includeThemeColor?: boolean } = {}): string {
 // item 3) so untrusted DB text (provider names, kommune names, …) gets the
 // exact same `& < > " '` escaping there as everywhere else in this file —
 // XML escaping doesn't differ from HTML escaping for that character set.
+/** Gårdssalg guest-contact sweep leaves '' in guest_name/guest_email: render «slettet». */
+export function escapeOrDeleted(text: unknown): string {
+  return typeof text === "string" && text.trim() ? escapeHtml(text) : "slettet";
+}
+
 export function escapeHtml(text: unknown): string {
   return String(text ?? "")
     .replace(/&/g, "&amp;")
@@ -451,6 +501,11 @@ function oaProfileLabels(lang: Lang) {
     gsKicker: "Gårdssalg &amp; smaking", gsCrumb: "Gårdssalg og smaking", gsAbout: "Om produsenten", gsVisit: "Besøket", gsPractical: "Praktisk info",
     gsReserve: "Reserver", gsAddress: "Adresse", gsHours: "Åpningstider", gsSite: "Nettside", gsEmail: "E-post",
     gsEmailReveal: "Vis e-post",
+    // dev-request 2026-11-06-opplevagent-meld-interesse-fjernes-mens-booking-av:
+    // the aside card a booking-off profile shows instead of a reserve CTA.
+    gsContact: "Kontakt produsenten",
+    gsContactNone: "Vi har ikke kontaktinformasjon for denne produsenten ennå. Finn produsenten via egne kanaler",
+    gsContactNoneHours: ", eller kom innom i åpningstidene som står under Praktisk info",
     gsMeta: (navn: string, sted: string) => `${navn}${sted ? " i " + sted : ""} — produsentprofil på Opplevagent med fakta om produsenten.`,
   };
   const en: typeof no = {
@@ -473,6 +528,9 @@ function oaProfileLabels(lang: Lang) {
     gsKicker: "Farm sales &amp; tasting", gsCrumb: "Farm sales and tasting", gsAbout: "About the producer", gsVisit: "The visit", gsPractical: "Practical information",
     gsReserve: "Reserve", gsAddress: "Address", gsHours: "Opening hours", gsSite: "Website", gsEmail: "Email",
     gsEmailReveal: "Show e-mail",
+    gsContact: "Contact the producer",
+    gsContactNone: "We do not have contact details for this producer yet. Find the producer through their own channels",
+    gsContactNoneHours: ", or drop by during the opening hours listed under Practical information",
     gsMeta: (navn: string, sted: string) => `${navn}${sted ? " in " + sted : ""} — producer profile on Opplevagent with facts about the producer.`,
   };
   const sv: typeof no = {
@@ -495,11 +553,64 @@ function oaProfileLabels(lang: Lang) {
     gsKicker: "Gårdsförsäljning &amp; provsmakning", gsCrumb: "Gårdsförsäljning och provsmakning", gsAbout: "Om producenten", gsVisit: "Besöket", gsPractical: "Praktisk information",
     gsReserve: "Reservera", gsAddress: "Adress", gsHours: "Öppettider", gsSite: "Webbplats", gsEmail: "E-post",
     gsEmailReveal: "Visa e-post",
+    gsContact: "Kontakta producenten",
+    gsContactNone: "Vi har inga kontaktuppgifter för denna producent ännu. Hitta producenten via deras egna kanaler",
+    gsContactNoneHours: ", eller kom förbi under öppettiderna som står under Praktisk information",
     gsMeta: (navn: string, sted: string) => `${navn}${sted ? " i " + sted : ""} — producentprofil på Opplevagent med fakta om producenten.`,
   };
   if (lang === "en") return en;
   if (lang === "sv") return sv;
   return no;
+}
+
+// ─── «Spørsmål og svar» on the front page ───────────────────────────────────
+// A2A dev-request 2026-11-06-faq-fra-forsiden-begge-plattformer. Behind
+// FOR_TILBYDERE_FAQ_ENABLED; with the flag off every helper returns "", so
+// the front page, header, footer and llms.txt are byte-identical to before.
+// Norwegian only, like /for-tilbydere and /slik-fungerer-det: an EN/SV page
+// would otherwise link to Norwegian-only text (same honesty rule as the footer).
+
+function oaFrontFaqOn(lang: Lang): boolean {
+  return lang === "no" && isForTilbydereFaqEnabled();
+}
+
+/** Header link to the front-page block; "" while off or not Norwegian. */
+export function oaFrontFaqNavLink(lang: Lang): string {
+  if (!oaFrontFaqOn(lang)) return "";
+  return `
+      <a href="/#${FRONT_PAGE_FAQ_ANCHOR}">${escapeHtml(FRONT_PAGE_FAQ_LABELS.oa.nav)}</a>`;
+}
+
+/** Footer link to the front-page block; "" while off or not Norwegian. */
+export function oaFrontFaqFooterLink(lang: Lang): string {
+  if (!oaFrontFaqOn(lang)) return "";
+  return `
+      <a href="/#${FRONT_PAGE_FAQ_ANCHOR}">${escapeHtml(FRONT_PAGE_FAQ_LABELS.oa.nav)}</a>`;
+}
+
+/** The two front-page columns, each read from its FAQ page's own FAQPage object. Exported for tests. */
+export function oaFrontPageFaqColumns() {
+  const url = baseUrl();
+  const L = FRONT_PAGE_FAQ_LABELS.oa;
+  const guestPairs = faqPairsFromJsonLd(buildOpplevagentMcpGuideFaqJsonLd("no", `${url}/guide-opplevelser-mcp`));
+  const providerPairs = faqPairsFromJsonLd(buildForTilbydereFaqLd(`${url}/for-tilbydere`));
+  return [
+    { id: "gjester", title: L.guests, pairs: pickFaqPairs(guestPairs, OA_FRONT_FAQ_QUESTIONS.guests), moreHref: "/guide-opplevelser-mcp", moreLabel: L.moreGuests },
+    { id: "tilbydere", title: L.providers, pairs: pickFaqPairs(providerPairs, OA_FRONT_FAQ_QUESTIONS.providers), moreHref: "/for-tilbydere#sporsmal", moreLabel: L.moreProviders },
+  ];
+}
+
+/** The front-page block; "" while FOR_TILBYDERE_FAQ_ENABLED is off or the page is not Norwegian. Exported for tests. */
+export function renderOaFrontPageFaq(lang: Lang): string {
+  if (!oaFrontFaqOn(lang)) return "";
+  return `<section class="section" id="${FRONT_PAGE_FAQ_ANCHOR}" aria-labelledby="fq-title">
+    <div class="container">
+      <div class="sec-head center">
+        <h2 id="fq-title">${escapeHtml(FRONT_PAGE_FAQ_LABELS.oa.heading)}</h2>
+      </div>
+      ${renderFrontPageFaqColumns(oaFrontPageFaqColumns())}
+    </div>
+  </section>`;
 }
 
 function oaSiteNav(opts: { active?: OaNavActive; lang?: Lang; path?: string; switcher?: boolean } = {}): string {
@@ -537,7 +648,7 @@ function oaSiteNav(opts: { active?: OaNavActive; lang?: Lang; path?: string; swi
       <a href="/opplevelser"${cur("opplevelser")}>${S.navAll}</a>
       <a href="${langPrefix}#kategorier"${cur("kategorier")}>${S.navCategories}</a>
       <a href="/kategori/gardssalg"${cur("gardssalg")}>${navGardssalg}</a>
-      <a href="/for-tilbydere"${cur("tilbydere")}>${S.navProviders}</a>${langToggle}
+      <a href="/for-tilbydere"${cur("tilbydere")}>${S.navProviders}</a>${oaFrontFaqNavLink(lang)}${langToggle}
       <a class="nav-cta" href="/opplevelser">${S.navExplore}</a>
     </nav>
   </div>
@@ -566,7 +677,7 @@ function oaSiteFooter(opts: { lang?: Lang } = {}): string {
       <a href="/opplevelser">${S.navAll}</a>
       <a href="${langPrefix}#kategorier">${S.navCategories}</a>
       <a href="${langPrefix}#slik-funker-det">${S.navHow}</a>
-      <a href="/for-tilbydere">${S.navProviders}</a>
+      <a href="/for-tilbydere">${S.navProviders}</a>${oaFrontFaqFooterLink(lang)}
       <!-- dev-request 2026-08-08-opplevagent-slik-fungerer-det: the producer-
            facing explainer the outreach email points at. NO-only for now —
            the page itself is Norwegian, so an EN footer link would promise a
@@ -1597,8 +1708,11 @@ function isGardssalgCategorySlug(category: string | null | undefined): boolean {
 //
 // `metaDescPaused`/`ledePaused` (dev-request 2026-10-17-integrasjonstest-
 // oppfolging, SD-11): the copy while booking is not live for the vertical
-// (gardssalgBookingLive() false). The cards then say «Meld interesse», so
-// the page invites an interest request instead of promising a booking.
+// (gardssalgBookingLive() false). The cards then link to the profile's
+// contact info («Se kontaktinfo»), so the page points at the producer's own
+// contact routes instead of promising a booking — and never an interest
+// request we would not store (dev-request 2026-11-06-opplevagent-meld-
+// interesse-fjernes-mens-booking-av).
 export type GardssalgTypePageDef = {
   label: string;          // chip/breadcrumb label — same canonical labels as DRINK_TYPE_META
   producerTypes: string[]; // raw producer_type spellings aggregated by this page
@@ -1615,54 +1729,54 @@ export const GARDSSALG_TYPE_PAGES: Record<string, GardssalgTypePageDef> = {
     producerTypes: ["bryggeri"],
     title: "Bryggerier med gårdssalg og smaking | Opplevagent",
     metaDesc: "Besøk lokale bryggerier — book ølsmaking eller omvisning rett hos bryggeriet. Verifisert mot Brønnøysundregistrene.",
-    metaDescPaused: "Besøk lokale bryggerier — meld interesse for ølsmaking eller omvisning hos bryggeriet. Verifisert mot Brønnøysundregistrene.",
+    metaDescPaused: "Lokale bryggerier — se hva bryggeriet tilbyr og hvordan du tar kontakt. Verifisert mot Brønnøysundregistrene.",
     lede: (n) => `Det finnes ${n} ${n === 1 ? "bryggeri" : "bryggerier"} på Opplevagent — book en ølsmaking eller omvisning rett hos bryggeriet.`,
-    ledePaused: (n) => `Det finnes ${n} ${n === 1 ? "bryggeri" : "bryggerier"} på Opplevagent — meld interesse for en ølsmaking eller omvisning hos bryggeriet.`,
+    ledePaused: (n) => `Det finnes ${n} ${n === 1 ? "bryggeri" : "bryggerier"} på Opplevagent — se hva bryggeriet tilbyr og hvordan du tar kontakt.`,
   },
   destilleri: {
     label: "Destillat",
     producerTypes: ["destilleri"],
     title: "Destillerier med gårdssalg og smaking | Opplevagent",
     metaDesc: "Besøk lokale destillerier — book smaking av destillater eller omvisning rett hos produsenten. Verifisert mot Brønnøysundregistrene.",
-    metaDescPaused: "Besøk lokale destillerier — meld interesse for smaking av destillater eller omvisning hos produsenten. Verifisert mot Brønnøysundregistrene.",
+    metaDescPaused: "Lokale destillerier — se hva produsenten tilbyr og hvordan du tar kontakt. Verifisert mot Brønnøysundregistrene.",
     lede: (n) => `Det finnes ${n} ${n === 1 ? "destilleri" : "destillerier"} på Opplevagent — book en smaking eller omvisning rett hos destilleriet.`,
-    ledePaused: (n) => `Det finnes ${n} ${n === 1 ? "destilleri" : "destillerier"} på Opplevagent — meld interesse for en smaking eller omvisning hos destilleriet.`,
+    ledePaused: (n) => `Det finnes ${n} ${n === 1 ? "destilleri" : "destillerier"} på Opplevagent — se hva destilleriet tilbyr og hvordan du tar kontakt.`,
   },
   sider: {
     label: "Sider",
     producerTypes: ["cideri", "sideri"],
     title: "Siderier med gårdssalg og smaking | Opplevagent",
     metaDesc: "Besøk lokale siderprodusenter — book sidersmaking eller omvisning i frukthagen rett hos produsenten. Verifisert mot Brønnøysundregistrene.",
-    metaDescPaused: "Besøk lokale siderprodusenter — meld interesse for sidersmaking eller omvisning i frukthagen hos produsenten. Verifisert mot Brønnøysundregistrene.",
+    metaDescPaused: "Lokale siderprodusenter — se hva produsenten tilbyr og hvordan du tar kontakt. Verifisert mot Brønnøysundregistrene.",
     lede: (n) => `Det finnes ${n} ${n === 1 ? "siderprodusent" : "siderprodusenter"} på Opplevagent — book en sidersmaking rett hos produsenten.`,
-    ledePaused: (n) => `Det finnes ${n} ${n === 1 ? "siderprodusent" : "siderprodusenter"} på Opplevagent — meld interesse for en sidersmaking hos produsenten.`,
+    ledePaused: (n) => `Det finnes ${n} ${n === 1 ? "siderprodusent" : "siderprodusenter"} på Opplevagent — se hva produsenten tilbyr og hvordan du tar kontakt.`,
   },
   fruktvin: {
     label: "Fruktvin",
     producerTypes: ["vingård", "vingard", "vingaard"],
     title: "Fruktvin — vingårder med gårdssalg og smaking | Opplevagent",
     metaDesc: "Besøk lokale fruktvinprodusenter — book smaking av fruktvin og en tur i vingården rett hos produsenten. Verifisert mot Brønnøysundregistrene.",
-    metaDescPaused: "Besøk lokale fruktvinprodusenter — meld interesse for smaking av fruktvin og en tur i vingården hos produsenten. Verifisert mot Brønnøysundregistrene.",
+    metaDescPaused: "Lokale fruktvinprodusenter — se hva produsenten tilbyr og hvordan du tar kontakt. Verifisert mot Brønnøysundregistrene.",
     lede: (n) => `Det finnes ${n} ${n === 1 ? "fruktvinprodusent" : "fruktvinprodusenter"} på Opplevagent — book en smaking rett hos produsenten.`,
-    ledePaused: (n) => `Det finnes ${n} ${n === 1 ? "fruktvinprodusent" : "fruktvinprodusenter"} på Opplevagent — meld interesse for en smaking hos produsenten.`,
+    ledePaused: (n) => `Det finnes ${n} ${n === 1 ? "fruktvinprodusent" : "fruktvinprodusenter"} på Opplevagent — se hva produsenten tilbyr og hvordan du tar kontakt.`,
   },
   mjod: {
     label: "Mjød",
     producerTypes: ["mjøderi", "mjoderi", "mjoederi"],
     title: "Mjøderier med gårdssalg og smaking | Opplevagent",
     metaDesc: "Besøk lokale mjøderier — book mjødsmaking eller omvisning rett hos produsenten. Verifisert mot Brønnøysundregistrene.",
-    metaDescPaused: "Besøk lokale mjøderier — meld interesse for mjødsmaking eller omvisning hos produsenten. Verifisert mot Brønnøysundregistrene.",
+    metaDescPaused: "Lokale mjøderier — se hva produsenten tilbyr og hvordan du tar kontakt. Verifisert mot Brønnøysundregistrene.",
     lede: (n) => `Det finnes ${n} ${n === 1 ? "mjøderi" : "mjøderier"} på Opplevagent — book en mjødsmaking rett hos produsenten.`,
-    ledePaused: (n) => `Det finnes ${n} ${n === 1 ? "mjøderi" : "mjøderier"} på Opplevagent — meld interesse for en mjødsmaking hos produsenten.`,
+    ledePaused: (n) => `Det finnes ${n} ${n === 1 ? "mjøderi" : "mjøderier"} på Opplevagent — se hva produsenten tilbyr og hvordan du tar kontakt.`,
   },
   kombucha: {
     label: "Kombucha",
     producerTypes: ["seltzeri"],
     title: "Kombucha-produsenter med gårdssalg og smaking | Opplevagent",
     metaDesc: "Besøk lokale kombucha-produsenter — book smaking eller omvisning rett hos produsenten. Verifisert mot Brønnøysundregistrene.",
-    metaDescPaused: "Besøk lokale kombucha-produsenter — meld interesse for smaking eller omvisning hos produsenten. Verifisert mot Brønnøysundregistrene.",
+    metaDescPaused: "Lokale kombucha-produsenter — se hva produsenten tilbyr og hvordan du tar kontakt. Verifisert mot Brønnøysundregistrene.",
     lede: (n) => `Det finnes ${n} ${n === 1 ? "kombucha-produsent" : "kombucha-produsenter"} på Opplevagent — book en smaking rett hos produsenten.`,
-    ledePaused: (n) => `Det finnes ${n} ${n === 1 ? "kombucha-produsent" : "kombucha-produsenter"} på Opplevagent — meld interesse for en smaking hos produsenten.`,
+    ledePaused: (n) => `Det finnes ${n} ${n === 1 ? "kombucha-produsent" : "kombucha-produsenter"} på Opplevagent — se hva produsenten tilbyr og hvordan du tar kontakt.`,
   },
 };
 
@@ -2230,6 +2344,9 @@ ${yearItemsHtml}
     },
   ];
   const ldScripts = jsonLd.map((ld) => jsonLdScriptTag(ld)).join("\n");
+  // «Spørsmål og svar» (dev-request 2026-11-06-faq-fra-forsiden-begge-plattformer):
+  // "" while FOR_TILBYDERE_FAQ_ENABLED is off, so the page is unchanged.
+  const oaFrontFaqHtml = renderOaFrontPageFaq(lang);
 
   const desc = S.metaDesc;
   // E2-S3: the default PNG card (it was the square app icon, favicon.svg).
@@ -2458,7 +2575,7 @@ ${ldScripts}
      loft-kategorimotiver): discreet line-drawn backdrop for the #kategorier
      section ONLY — never the hero, which keeps its own untouched illustrated
      scene above. */
-  ${stillSketchCss("hjem")}
+  ${stillSketchCss("hjem")}${oaFrontFaqHtml ? OA_FRONT_FAQ_CSS : ""}
 </style>
 </head>
 <body>
@@ -2601,7 +2718,7 @@ ${oaSiteNav({ active: "hjem", lang, switcher: isOpplevagentLangSwitcherEnabled()
         </div>
       </div>
     </div>
-  </section>
+  </section>${oaFrontFaqHtml ? `\n\n  ${oaFrontFaqHtml}` : ""}
 
   <section class="section" id="for-agenter" aria-labelledby="agent-title">
     <div class="container">
@@ -2692,6 +2809,11 @@ router.get(`/${INDEXNOW_KEY}.txt`, (_req: Request, res: Response) => {
 //   /kategori/gardssalg/status/     booking status page (bookingRef+guestToken).
 //   /admin/                         admin surface — X-Admin-Key gated
 //                                   regardless; this is defense-in-depth.
+//   /for-tilbydere/registrer        gårdssalg self-registration form (dev-
+//                                   request 2026-11-01-opplevagent-drikke-
+//                                   produsent-selvregistrering). Served
+//                                   whether GARDSSALG_SELF_REGISTER_ENABLED is
+//                                   on or off (off = 404 there anyway).
 // Every one of these already carries its own noindex meta tag (svar/
 // gjestesvar/status/bekreft render through the shared previsitPage() shell;
 // confirm/eier render their own) — Disallow keeps crawlers from spending
@@ -2714,6 +2836,7 @@ Disallow: /kategori/gardssalg/bekreft/
 Disallow: /kategori/gardssalg/svar/
 Disallow: /kategori/gardssalg/gjestesvar/
 Disallow: /kategori/gardssalg/status/
+Disallow: /for-tilbydere/registrer
 Disallow: /admin/`;
 
 router.get("/robots.txt", (_req: Request, res: Response) => {
@@ -2728,7 +2851,7 @@ router.get("/robots.txt", (_req: Request, res: Response) => {
 # Oversikt:      ${url}/llms.txt
 # Discovery:     ${url}/api/opplevelser/discover
 
-${buildRobotsGroups(GARDSSALG_ROBOTS_DISALLOWS)}
+${buildRobotsGroups(GARDSSALG_ROBOTS_DISALLOWS + "\n" + EMAIL_TRAP_ROBOTS_DISALLOW)}
 
 Sitemap: ${url}/sitemap.xml
 `);
@@ -2966,6 +3089,19 @@ router.get("/sitemap.xml", (_req: Request, res: Response) => {
 // GET /llms.txt
 // ═══════════════════════════════════════════════════════════
 
+// A2A dev-request 2026-11-06-faq-fra-forsiden-begge-plattformer: links to the
+// FAQ pages while FOR_TILBYDERE_FAQ_ENABLED is on; "" while it is off, so
+// llms.txt is byte-identical. Exported for tests.
+export function oaFaqLlmsSection(url: string): string {
+  if (!isForTilbydereFaqEnabled()) return "";
+  return `## Spørsmål og svar
+
+- ${url}/#${FRONT_PAGE_FAQ_ANCHOR} — spørsmål og svar for gjester og tilbydere på forsiden
+- ${url}/for-tilbydere#sporsmal — spørsmål og svar for tilbydere
+
+`;
+}
+
 router.get("/llms.txt", (_req: Request, res: Response) => {
   const url = baseUrl();
   // ONE catalog number (services/honest-count.ts): published experiences — the same
@@ -3148,7 +3284,7 @@ bookingstatus (se discover_gardssalgs \`booking.live\`) avvises med en
 tydelig melding, aldri en stille feil. Ingen betaling — pickup/oppmøte, som
 i dag.
 
-## Lisens
+${oaFaqLlmsSection(url)}## Lisens
 
 Provider-data verifiseres mot Brønnøysundregistrene (CC0). Innhold gjengis
 som faktaoppsummering med kildehenvisning.
@@ -3312,7 +3448,7 @@ function experiencesMcpServerCard() {
     ...mcpProtocolDeclaration(),
     name: "opplevagent",
     title: "Opplevagent — Norwegian experiences marketplace",
-    version: "0.1.0",
+    version: mcpPackageVersion("experiences"),
     description:
       `Discover ${totalLabel} curated, Brreg-verified Norwegian experiences and activities. ` +
       "Filter by county (fylke), municipality, category, weather suitability, season, indoor/outdoor, " +
@@ -3741,23 +3877,31 @@ function renderOpplevelseDetail(
     : `<p class="lede lede-soft">Detaljert beskrivelse publiseres fortløpende. ${escapeHtml(displayTitle)} er en ${escapeHtml(catLabel(cat).toLowerCase())}-opplevelse${place ? " i " + escapeHtml(place) : ""}. Se tilbyderens nettside for program, priser og bestilling.</p>`;
 
   // Booking CTA.
+  // dev-request 2026-10-23-admin-ordre-og-henvisningsdashbord S4: the booking
+  // and website links go through the counting redirect GET
+  // /ut/opplevelse/:id/{booking,website} (services/profile-link-clicks.ts),
+  // which reads the same stored columns (experiences.booking_url, the
+  // provider's hjemmeside, website with the same UTM) — never a URL from the
+  // request. The phone link fires the click beacon (data-track-*).
   const bookingUrl = safeHttpUrl(exp.booking_url);
+  const expId = String(exp.id);
+  const siteHref = escapeHtml(profileLinkHref("opplevelse", expId, "website"));
   let cta = "";
   if (bookingUrl) {
-    cta = `<a class="cta" href="${escapeHtml(bookingUrl)}" target="_blank" rel="noopener nofollow">${L.ctaBook}</a>`;
+    cta = `<a class="cta" href="${escapeHtml(profileLinkHref("opplevelse", expId, "booking"))}" target="_blank" rel="noopener nofollow">${L.ctaBook}</a>`;
   } else if (provSite) {
-    cta = `<a class="cta" href="${escapeHtml(addUtmParams(provSite, PROVIDER_SITE_UTM.source, "referral", PROVIDER_SITE_UTM.campaign))}" target="_blank" rel="noopener nofollow">${L.ctaSite}</a>`;
+    cta = `<a class="cta" href="${siteHref}" target="_blank" rel="noopener nofollow">${L.ctaSite}</a>`;
   } else {
     cta = `<p class="cta-soft">${L.ctaSoft}</p>`;
   }
   // Phone — rendered only when the provider has one on file (no fabrication).
   const phoneBlock = provTel
-    ? `<p class="prov-phone">${L.phone}: <a href="tel:${escapeHtml(provTel.replace(/\s+/g, ""))}">${escapeHtml(provTel)}</a></p>`
+    ? `<p class="prov-phone">${L.phone}: <a href="tel:${escapeHtml(provTel.replace(/\s+/g, ""))}"${profileLinkBeaconAttrs("opplevelse", expId, "phone")}>${escapeHtml(provTel)}</a></p>${profileClickBeaconScript()}`
     : "";
 
   // Provider card.
   const provInner = provName
-    ? `<p class="prov-name">${provSite ? `<a href="${escapeHtml(addUtmParams(provSite, PROVIDER_SITE_UTM.source, "referral", PROVIDER_SITE_UTM.campaign))}" target="_blank" rel="noopener">${escapeHtml(provName)}</a>` : escapeHtml(provName)}</p>
+    ? `<p class="prov-name">${provSite ? `<a href="${siteHref}" target="_blank" rel="noopener nofollow">${escapeHtml(provName)}</a>` : escapeHtml(provName)}</p>
        ${brregVerified ? `<p class="prov-verified">${L.provVerified}${orgNr ? ` · org.nr ${escapeHtml(orgNr)}` : ""}</p>` : `<p class="prov-soft">${L.provPending}</p>`}
        <p class="prov-link"><a href="/tilbyder/${escapeHtml(String(provider!.slug || provider!.id))}">${L.provAll}</a></p>`
     : `<p class="prov-soft">${L.provUnmatched}</p>`;
@@ -4057,6 +4201,7 @@ ${oaSiteNav({ lang: uiLang, path: noPath, switcher: switcherOn })}
     <div class="badges">${badges.join("")}</div>
   </header>
   ${aiDeliveriesTileFor("experiences", exp.id)}
+  ${aiClicksTileFor("experiences", exp.id)}
   <div class="layout">
     <article>
       ${heroMedia}
@@ -5839,8 +5984,14 @@ function renderGardssalgCatalogPage(opts: { typeSlug?: string | null; page: numb
     // .gs-card-cta-paused's own comment); punkt 4 only swaps its flat grey
     // for the card's own colour, so a grid of not-yet-activated producers
     // stops reading as a grid of disabled buttons.
+    // dev-request 2026-11-06-opplevagent-meld-interesse-fjernes-mens-booking-av:
+    // booking off ⇒ the outline CTA no longer says «Meld interesse» nor
+    // points at /book (whose form stored nothing); it opens the profile,
+    // where the producer's contact info is. Booking on ⇒ unchanged.
     const link = bookHref
-      ? `<a href="${bookHref}" class="${bookingPaused ? "gs-card-cta-paused" : "gs-card-cta"}"${bookingPaused ? ` style="background:#fff;border-color:${accent}66;color:${accent}"` : ""}>${bookingPaused ? "Meld interesse" : "Book besøk"}</a>`
+      ? bookingPaused
+        ? `<a href="${profileHref}" class="gs-card-cta-paused" style="background:#fff;border-color:${accent}66;color:${accent}">Se kontaktinfo</a>`
+        : `<a href="${bookHref}" class="gs-card-cta">Book besøk</a>`
       : "";
     // Cards carry POSITIVE markers only (dev-request 2026-08-09-gardssalg-
     // kommer-snart-fjernes-eier-aktivert-booking, AC5 options — Daniel
@@ -5893,14 +6044,15 @@ function renderGardssalgCatalogPage(opts: { typeSlug?: string | null; page: numb
   // SD-11 (dev-request 2026-10-17-integrasjonstest-oppfolging): the meta
   // description and the hero only promise booking while booking is live for
   // the vertical — the same collective flag as the homepage's #drikkested
-  // section. Otherwise they invite an interest request, like the cards'
-  // «Meld interesse» button.
+  // section. Otherwise they point at the producer's contact info, like the
+  // cards' «Se kontaktinfo» link (never an interest request — dev-request
+  // 2026-11-06-opplevagent-meld-interesse-fjernes-mens-booking-av).
   const bookingLive = gardssalgBookingLive();
   const metaDesc = typeDef
     ? (bookingLive ? typeDef.metaDesc : typeDef.metaDescPaused)
     : bookingLive
       ? "Besøk lokale drikkeprodusenter — bryggeri, sideri, mjød og mer. Book en smaking eller omvisning rett hos produsenten."
-      : "Besøk lokale drikkeprodusenter — bryggeri, sideri, mjød og mer. Meld interesse for en smaking eller omvisning hos produsenten.";
+      : "Lokale drikkeprodusenter — bryggeri, sideri, mjød og mer. Se hva produsenten tilbyr og hvordan du tar kontakt.";
   // Type-page h1 = the <title> minus the brand suffix; base keeps its
   // pre-S3 hero copy byte-identically.
   const heroH1 = typeDef ? typeDef.title.replace(/ \| Opplevagent$/, "") : "Lokale drikkeprodusenter";
@@ -5912,7 +6064,7 @@ function renderGardssalgCatalogPage(opts: { typeSlug?: string | null; page: numb
     ? (bookingLive ? typeDef.lede(total) : typeDef.ledePaused(total))
     : bookingLive
       ? "Besøk bryggeri, sideri, mjøderi og mer — book en smaking eller omvisning rett hos produsenten."
-      : "Besøk bryggeri, sideri, mjøderi og mer — meld interesse for en smaking eller omvisning hos produsenten.";
+      : "Bryggeri, sideri, mjøderi og mer — se hva produsenten tilbyr og hvordan du tar kontakt.";
   // Share card (SD-11, reviewer-FUNN from #1099): the gårdssalg PNG card,
   // the same one the producer profiles use; the page's own title is in
   // og:title and the alt text.
@@ -5984,7 +6136,7 @@ ${BROWSE_CSS}
    .gs-card-cta keeps the pre-existing active "Book besøk" styling verbatim
    (was inline); .gs-card-cta-paused mirrors the produsent-profil page's own
    .reserve-cta-paused convention (arbeidspunkt 5, PR #571) — a neutral,
-   non-gradient style for "Meld interesse" so the button never looks bookable
+   non-gradient style for "Se kontaktinfo" so the button never looks bookable
    while it isn't. */
 .gs-card-cta{display:inline-block;margin-top:10px;padding:8px 16px;background:var(--fjord-700);color:#fff;border-radius:6px;font-size:.84rem;font-weight:600;text-decoration:none}
 .gs-card-cta:hover{text-decoration:none}
@@ -6230,6 +6382,140 @@ function gardssalgProfileEmailView(req: Request, provider: GardssalgProviderRow,
   return isCcBotUserAgent(req.get("user-agent")) || gardssalgRevealableEmail(provider) === null ? "none" : "reveal";
 }
 
+// ─── S-D3b: contact form instead of e-mail (dev-request
+// 2026-09-09-epost-eksponering-skjerming-mot-masseinnhosting, «Kontaktskjema
+// som valg per profil», opplevagent.no) ──────────────────────────────────────
+// Only with CONTACT_FORM_EXPERIENCES on and experience_providers
+// .contact_form_only = 1 (set by an admin when the producer asks). The
+// gårdssalg producer page then carries this form in place of the «E-post» row
+// (and of «Vis e-post»), JSON-LD has no `email`, GET …/:providerSlug/epost
+// answers 404, and POST …/:providerSlug/kontakt forwards the message
+// (services/experiences-contact-form-only.ts). A plain HTML form post, no
+// script. No form where the page would not show the e-mail anyway
+// (gardssalgRevealableEmail: none stored, under review, hidden, test
+// producer). Switch off → the flag is not read.
+type GardssalgContactFormCopy = {
+  label: string; name: string; email: string; message: string; note: string; send: string; honey: string;
+  thanksTitle: string; thanks: string; back: string; invalidTitle: string; invalid: Record<ContactFormField, string>;
+  limitedTitle: string; limited: string; failedTitle: string; failed: string; notFound: string; catalog: string;
+};
+const GARDSSALG_CONTACT_FORM_COPY: Record<Lang, GardssalgContactFormCopy> = {
+  no: {
+    label: "Send melding",
+    name: "Navn",
+    email: "Din e-post (for svar)",
+    message: "Melding",
+    note: "Opplevagent sender meldingen videre til produsenten, som svarer direkte til e-postadressen du oppgir.",
+    send: "Send melding",
+    honey: "Ikke fyll ut dette feltet",
+    thanksTitle: "Takk for meldingen",
+    thanks: "Meldingen er sendt videre til produsenten. Svaret kommer direkte fra produsenten til e-postadressen du oppga.",
+    back: "Tilbake til",
+    invalidTitle: "Meldingen ble ikke sendt",
+    invalid: {
+      name: `Skriv inn navnet ditt (høyst ${CONTACT_FORM_NAME_MAX} tegn).`,
+      reply_email: "Skriv inn en gyldig e-postadresse, så produsenten kan svare deg.",
+      message: `Skriv en melding (høyst ${CONTACT_FORM_MESSAGE_MAX} tegn).`,
+    },
+    limitedTitle: "For mange meldinger",
+    limited: "Det er sendt for mange meldinger herfra den siste timen. Prøv igjen senere, eller kontakt produsenten på telefon eller via nettsiden.",
+    failedTitle: "Meldingen ble ikke sendt",
+    failed: "Noe gikk galt da meldingen skulle sendes. Prøv igjen senere, eller kontakt produsenten på telefon eller via nettsiden.",
+    notFound: "Ikke funnet",
+    catalog: "Gårdssalg og smaking →",
+  },
+  en: {
+    label: "Send a message",
+    name: "Name",
+    email: "Your e-mail (for the reply)",
+    message: "Message",
+    note: "Opplevagent forwards the message to the producer, who replies directly to the e-mail address you give.",
+    send: "Send message",
+    honey: "Do not fill in this field",
+    thanksTitle: "Thank you for your message",
+    thanks: "The message has been forwarded to the producer. The reply comes directly from the producer to the e-mail address you gave.",
+    back: "Back to",
+    invalidTitle: "The message was not sent",
+    invalid: {
+      name: `Enter your name (at most ${CONTACT_FORM_NAME_MAX} characters).`,
+      reply_email: "Enter a valid e-mail address so the producer can reply.",
+      message: `Write a message (at most ${CONTACT_FORM_MESSAGE_MAX} characters).`,
+    },
+    limitedTitle: "Too many messages",
+    limited: "Too many messages have been sent from here in the last hour. Please try again later, or contact the producer by phone or through their website.",
+    failedTitle: "The message was not sent",
+    failed: "Something went wrong while sending the message. Please try again later, or contact the producer by phone or through their website.",
+    notFound: "Not found",
+    catalog: "Farm sales and tasting →",
+  },
+  sv: {
+    label: "Skicka meddelande",
+    name: "Namn",
+    email: "Din e-post (för svar)",
+    message: "Meddelande",
+    note: "Opplevagent skickar meddelandet vidare till producenten, som svarar direkt till e-postadressen du anger.",
+    send: "Skicka meddelande",
+    honey: "Fyll inte i det här fältet",
+    thanksTitle: "Tack för meddelandet",
+    thanks: "Meddelandet har skickats vidare till producenten. Svaret kommer direkt från producenten till e-postadressen du angav.",
+    back: "Tillbaka till",
+    invalidTitle: "Meddelandet skickades inte",
+    invalid: {
+      name: `Skriv ditt namn (högst ${CONTACT_FORM_NAME_MAX} tecken).`,
+      reply_email: "Skriv en giltig e-postadress, så att producenten kan svara dig.",
+      message: `Skriv ett meddelande (högst ${CONTACT_FORM_MESSAGE_MAX} tecken).`,
+    },
+    limitedTitle: "För många meddelanden",
+    limited: "För många meddelanden har skickats härifrån den senaste timmen. Försök igen senare, eller kontakta producenten per telefon eller via webbplatsen.",
+    failedTitle: "Meddelandet skickades inte",
+    failed: "Något gick fel när meddelandet skulle skickas. Försök igen senare, eller kontakta producenten per telefon eller via webbplatsen.",
+    notFound: "Hittades inte",
+    catalog: "Gårdsförsäljning och provsmakning →",
+  },
+};
+
+/** The path of the contact-form POST for a producer slug (named and localized like the «Vis e-post» path). */
+export function gardssalgContactFormPath(slug: string, lang: Lang = "no"): string {
+  return localizedPath(`/kategori/gardssalg/produsent/${encodeURIComponent(slug)}/kontakt`, lang);
+}
+
+/** The «Praktisk info» value cell with the form (replaces the e-mail row). */
+function gardssalgContactFormCell(slug: string, lang: Lang): string {
+  const c = GARDSSALG_CONTACT_FORM_COPY[lang];
+  const field = "display:block;width:100%;box-sizing:border-box;padding:8px 10px;margin:4px 0 10px;border:1px solid var(--line);border-radius:6px;font:inherit";
+  return `<form method="post" action="${escapeHtml(gardssalgContactFormPath(slug, lang))}" id="kontaktskjema" class="produsent-contact-form">`
+    + `<div hidden aria-hidden="true" style="display:none"><label>${escapeHtml(c.honey)} <input type="text" name="${CONTACT_FORM_HONEYPOT_FIELD}" value="" tabindex="-1" autocomplete="off"></label></div>`
+    + `<label style="display:block">${escapeHtml(c.name)}<input type="text" name="name" required maxlength="${CONTACT_FORM_NAME_MAX}" autocomplete="name" style="${field}"></label>`
+    + `<label style="display:block">${escapeHtml(c.email)}<input type="email" name="reply_email" required maxlength="${CONTACT_FORM_EMAIL_MAX}" autocomplete="email" style="${field}"></label>`
+    + `<label style="display:block">${escapeHtml(c.message)}<textarea name="message" required maxlength="${CONTACT_FORM_MESSAGE_MAX}" rows="5" style="${field};resize:vertical"></textarea></label>`
+    + `<p style="font-size:.8rem;color:var(--mist);margin:0 0 10px">${escapeHtml(c.note)}</p>`
+    + `<button type="submit" class="reserve-cta" style="border:none;cursor:pointer;width:100%">${escapeHtml(c.send)}</button>`
+    + `</form>`;
+}
+
+// dev-request 2026-11-06-opplevagent-meld-interesse-fjernes-mens-booking-av:
+// what the /book panel shows INSTEAD of the reservation form while booking is
+// off for the producer. Phone and website only (same escaping, same tel: link
+// and same counting website redirect as the profile page's facts rows); the
+// e-mail is deliberately NOT printed here — it is published under the review,
+// «Vis e-post» and contact-form gates that only the profile page applies, so
+// this panel links there instead of re-deciding them. No promise of a reply
+// or a booking.
+function gardssalgBookPanelContactHtml(provider: GardssalgProviderRow, profilePath: string): string {
+  const rows: string[] = [];
+  const gsId = String(provider.id ?? "");
+  if (isDisplayablePhone(provider.telefon)) {
+    rows.push(`<li>Telefon: <a href="tel:${escapeHtml(provider.telefon)}">${escapeHtml(provider.telefon)}</a></li>`);
+  }
+  const site = safeHttpUrl(provider.hjemmeside);
+  if (site) {
+    const href = escapeHtml(gsId ? profileLinkHref("gardssalg", gsId, "website") : addUtmParams(site, GARDSSALG_SITE_UTM.source, "referral", GARDSSALG_SITE_UTM.campaign));
+    rows.push(`<li>Nettside: <a href="${href}" target="_blank" rel="noopener nofollow">${escapeHtml(hostOf(site))}</a></li>`);
+  }
+  const list = rows.length ? `<ul class="microcopy" style="list-style:none">${rows.join("")}</ul>` : "";
+  return `<div id="book-contact">${list}<p class="microcopy"><a href="${escapeHtml(profilePath)}">Se kontaktinfo på profilsiden</a></p></div>`;
+}
+
 router.get(
   "/kategori/gardssalg/produsent/:providerSlug",
   (req: Request, res: Response, next: NextFunction) => {
@@ -6289,6 +6575,12 @@ router.get(
     const meta = drinkTypeMeta(provider.producer_type);
     const badge = drinkBadge(provider.producer_type);
     const site = safeHttpUrl(provider.hjemmeside);
+    // S4 (dev-request 2026-10-23-admin-ordre-og-henvisningsdashbord): the
+    // website goes through the counting redirect /ut/gardssalg/:id/website
+    // (same stored hjemmeside, same GARDSSALG_SITE_UTM); phone and e-mail
+    // fire the click beacon. No id (never for a real row) → direct link.
+    const gsId = String(provider.id ?? "");
+    const gsSiteHref = site ? escapeHtml(gsId ? profileLinkHref("gardssalg", gsId, "website") : addUtmParams(site, GARDSSALG_SITE_UTM.source, "referral", GARDSSALG_SITE_UTM.campaign)) : "";
     const lat = numOrNull(provider.lat);
     const lon = numOrNull(provider.lon);
     // Step D fallback (experiences-geocode-worker.ts): a kommune/fylke
@@ -6333,7 +6625,7 @@ router.get(
     const aboutBody = hasRealAbout
       ? `<p>${escapeHtml(tr.about_text || (provider.about_text as string))}</p>`
       : site
-      ? `<p>${escapeHtml(provider.navn)} er en lokal drikkeprodusent${sted ? " i " + escapeHtml(sted) : ""}. Les mer om produsenten og produktene på <a href="${escapeHtml(addUtmParams(site, GARDSSALG_SITE_UTM.source, "referral", GARDSSALG_SITE_UTM.campaign))}" target="_blank" rel="noopener nofollow">${escapeHtml(hostOf(site))}</a>.</p>`
+      ? `<p>${escapeHtml(provider.navn)} er en lokal drikkeprodusent${sted ? " i " + escapeHtml(sted) : ""}. Les mer om produsenten og produktene på <a href="${gsSiteHref}" target="_blank" rel="noopener nofollow">${escapeHtml(hostOf(site))}</a>.</p>`
       : `<p>${escapeHtml(provider.navn)} er en lokal drikkeprodusent${sted ? " i " + escapeHtml(sted) : ""}. Utfyllende presentasjon publiseres fortløpende.</p>`;
 
     // "Besøket" — real enriched copy (visit_text) when present; otherwise the
@@ -6357,8 +6649,8 @@ router.get(
       && !isJunkDescription(provider.opening_hours_text)
       && !looksTruncatedMidWord(provider.opening_hours_text)
     ) facts.push([L.gsHours, escapeHtml(tr.opening_hours_text || provider.opening_hours_text)]);
-    if (site) facts.push([L.gsSite, `<a href="${escapeHtml(addUtmParams(site, GARDSSALG_SITE_UTM.source, "referral", GARDSSALG_SITE_UTM.campaign))}" target="_blank" rel="noopener nofollow">${escapeHtml(hostOf(site))}</a>`]);
-    if (isDisplayablePhone(provider.telefon)) facts.push([L.phone, `<a href="tel:${escapeHtml(provider.telefon)}">${escapeHtml(provider.telefon)}</a>`]);
+    if (site) facts.push([L.gsSite, `<a href="${gsSiteHref}" target="_blank" rel="noopener nofollow">${escapeHtml(hostOf(site))}</a>`]);
+    if (isDisplayablePhone(provider.telefon)) facts.push([L.phone, `<a href="tel:${escapeHtml(provider.telefon)}"${gsId ? profileLinkBeaconAttrs("gardssalg", gsId, "phone") : ""}>${escapeHtml(provider.telefon)}</a>`]);
     // epostUnderReview: Skive C(b)/AC4 — a flagged (domain-deviating) address
     // is published NOWHERE on this page until a human resolves it: not in the
     // visible fact row here, and not in the JSON-LD `email` further down (the
@@ -6366,15 +6658,37 @@ router.get(
     // the two would fix nothing). telefon is untouched — this gate is
     // email-only.
     const epostUnderReview = isGardssalgContactEmailFlaggedForReview(provider.field_provenance, provider.epost);
+    // S-D3b: a producer with the contact-form-only flag (CONTACT_FORM_EXPERIENCES
+    // on) shows a contact form instead of the e-mail row, «Vis e-post» and
+    // JSON-LD `email`; the guard is then asked about no e-mail (nothing
+    // counted). No form where the e-mail would not be shown anyway (none,
+    // under review, hidden, test producer — its POST is a 404). Switch off →
+    // the flag is not read, exactly as before.
+    const contactFormOnly = experiencesContactFormEnabled() && isExperiencesContactFormOnly(String(provider.id ?? ""));
+    const contactFormShown = contactFormOnly && gardssalgRevealableEmail(provider) !== null;
     // Slice 4 (S-A1/S-A3): the e-mail this request may see, on top of the
     // review gate. Switch off → null → exactly the line below as before.
-    const emailView = gardssalgProfileEmailView(req, provider, provider.epost && !epostUnderReview ? provider.epost : null);
-    const emailShown = emailView === null || emailView === "show";
-    if (provider.epost && !epostUnderReview && emailShown) facts.push([L.gsEmail, `<a href="mailto:${escapeHtml(provider.epost)}">${escapeHtml(provider.epost)}</a>`]);
+    const emailView = gardssalgProfileEmailView(req, provider, !contactFormOnly && provider.epost && !epostUnderReview ? provider.epost : null);
+    const emailShown = !contactFormOnly && (emailView === null || emailView === "show");
+    if (provider.epost && !epostUnderReview && emailShown) facts.push([L.gsEmail, `<a href="mailto:${escapeHtml(provider.epost)}"${gsId ? profileLinkBeaconAttrs("gardssalg", gsId, "email") : ""}>${escapeHtml(provider.epost)}</a>`]);
     else if (emailView === "reveal") facts.push([L.gsEmail, `<a href="${escapeHtml(gardssalgEmailRevealPath(slug, uiLang))}" rel="nofollow">${escapeHtml(L.gsEmailReveal)}</a>`]);
+    else if (contactFormShown) facts.push([GARDSSALG_CONTACT_FORM_COPY[uiLang].label, gardssalgContactFormCell(slug, uiLang)]);
+    // dev-request 2026-11-06-opplevagent-meld-interesse-fjernes-mens-booking-av:
+    // while booking is off the aside shows the producer's own contact routes
+    // instead of a «Meld interesse» CTA (whose form stored nothing). The rows
+    // are the SAME cells the facts table just built — same e-mail review /
+    // reveal / contact-form gates, same escaping and beacons — never a
+    // parallel lookup. The contact form itself lives in the facts table
+    // (id="kontaktskjema"), so the aside only links to it.
+    const hoursShown = facts.some(([k]) => k === L.gsHours);
+    const pausedContactRows: Array<[string, string]> = facts.filter(([k]) => k === L.gsSite || k === L.phone || k === L.gsEmail);
+    if (contactFormShown) pausedContactRows.push([GARDSSALG_CONTACT_FORM_COPY[uiLang].label, `<a href="#kontaktskjema">${escapeHtml(GARDSSALG_CONTACT_FORM_COPY[uiLang].label)}</a>`]);
+    const pausedContactHtml = pausedContactRows.length
+      ? `<ul class="reserve-contact-list">${pausedContactRows.map(([k, v]) => `<li><span class="reserve-contact-k">${escapeHtml(k)}</span> ${v}</li>`).join("")}</ul>`
+      : `<p class="reserve-contact-none">${escapeHtml(L.gsContactNone)}${hoursShown ? escapeHtml(L.gsContactNoneHours) : ""}.</p>`;
     const factsRows = facts.map(([k, v]) => `<tr><th scope="row">${escapeHtml(k)}</th><td>${v}</td></tr>`).join("");
     const factsBlock = facts.length
-      ? `<table class="facts"><caption class="skip-link">Praktisk info</caption><tbody>${factsRows}</tbody></table>
+      ? `<table class="facts"><caption class="skip-link">Praktisk info</caption><tbody>${factsRows}</tbody></table>${gsId ? profileClickBeaconScript() : ""}
          <p class="produsent-note">Sesong, varighet, pris og kapasitet legges til etter hvert som profilen berikes.</p>`
       : `<p class="produsent-note">Praktisk info legges til etter hvert som profilen berikes. Kontakt produsenten ved reservasjon.</p>`;
 
@@ -6572,7 +6886,14 @@ ${BROWSE_CSS}
    already says so in words; this fix is the matching visual signal). */
 .reserve-cta-paused{display:block;text-align:center;background:var(--canvas-2);color:var(--ink-soft);font-weight:800;padding:14px 18px;border-radius:var(--r-pill);border:1px solid var(--line);box-shadow:none}
 .reserve-cta-paused:hover{text-decoration:none;background:var(--line)}
-.reserve-notice{font-size:.8rem;font-weight:600;color:var(--fjord-800);background:var(--canvas-2);border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:10px}
+/* display:block above would otherwise beat the UA [hidden]{display:none}: the hidden owner slot must stay hidden until the swap script removes the attribute. */
+.reserve-cta-paused[hidden]{display:none}
+${bookingPaused ? `.reserve-contact-list{list-style:none;margin:0;padding:0;font-size:.9rem;color:var(--ink-soft)}
+.reserve-contact-list li{padding:6px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.reserve-contact-list li:last-child{border-bottom:none}
+.reserve-contact-k{display:block;font-size:.74rem;font-weight:600;color:var(--mist)}
+.reserve-contact-none{font-size:.86rem;color:var(--ink-soft);margin:0}
+` : ""}.reserve-notice{font-size:.8rem;font-weight:600;color:var(--fjord-800);background:var(--canvas-2);border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:10px}
 .map-card{display:flex;align-items:center;gap:12px;color:var(--ink-soft);background:var(--canvas-2);border:1px solid var(--line);border-radius:var(--r-md);padding:14px 16px}
 .map-card:hover{text-decoration:none;border-color:var(--fjord-600)}
 .map-card svg{color:var(--fjord-600);flex:0 0 22px}
@@ -6599,6 +6920,7 @@ ${switcherOn ? oaSiteNav({ active: "gardssalg", lang, path: noPath, switcher: tr
     <a href="${localizedPath("/", uiLang) || "/"}">${L.home}</a> · <a href="/kategori/gardssalg">${L.gsCrumb}</a> · ${escapeHtml(provider.navn)}
   </nav>
   ${aiDeliveriesTileFor("experiences", String(provider.id))}
+  ${aiClicksTileFor("experiences", String(provider.id))}
   <div class="produsent-layout">
     <article>
       <div class="info-card">
@@ -6616,11 +6938,16 @@ ${switcherOn ? oaSiteNav({ active: "gardssalg", lang, path: noPath, switcher: tr
       </div>
     </article>
     <aside>
-      <div class="aside-card">
+      ${bookingPaused ? `<div class="aside-card" id="reserve-contact">
+        <h2>${L.gsContact}</h2>
+        <p class="reserve-notice">${BOOKING_NOT_ACTIVATED_MSG}${isClaimed ? "" : ` Er dette din bedrift? <a href="/kategori/gardssalg/eier/${encodeURIComponent(slug)}">Ta over profilen og aktiver booking</a>.`}</p>
+        ${pausedContactHtml}
+        <a id="reserve-owner-cta" class="reserve-cta-paused" hidden></a>
+      </div>` : `<div class="aside-card">
         <h2>${L.gsReserve}</h2>
-        ${bookingPaused ? `<p class="reserve-notice">${BOOKING_NOT_ACTIVATED_MSG}${isClaimed ? "" : ` Er dette din bedrift? <a href="/kategori/gardssalg/eier/${encodeURIComponent(slug)}">Ta over profilen og aktiver booking</a>.`}</p>` : ""}
-        <a id="reserve-cta" class="${bookingPaused ? "reserve-cta-paused" : "reserve-cta"}" href="${bookHref}">${bookingPaused ? "Meld interesse" : "Reserver besøk"}</a>
-      </div>
+        
+        <a id="reserve-cta" class="reserve-cta" href="${bookHref}">Reserver besøk</a>
+      </div>`}
       <div class="aside-card">
         <h2>${L.place}</h2>
         ${mapBlock}
@@ -6646,17 +6973,20 @@ ${switcherOn ? oaSiteNav({ active: "gardssalg", lang, path: noPath, switcher: tr
     </aside>
   </div>
   <p class="legal-note" style="font-size:.78rem;color:#7a7163;margin-top:24px;padding-top:16px;border-top:1px solid #e4ded0">Vi formidler besøket og smakingen hos produsenten. Selve salget skjer hos produsenten, som har egen kommunal bevilling.</p>
-</main>
+${emailView === null ? "" : emailTrapLinkFor("experiences")}</main>
 ${switcherOn ? oaSiteFooter({ lang }) : oaSiteFooter({})}
 <script>
 (function () {
   // dev-request 2026-08-06-eier-ser-reserver-knapp-paa-egen-profil: swap
-  // "Reserver besøk" to an owner action ONLY for the logged-in owner of
+  // the #reserve-cta link to an owner action ONLY for the logged-in owner of
   // THIS provider, entirely client-side — this page's server-rendered HTML
   // (see the doc comment above decideOwnerCtaSwap() in experiences-seo.ts)
   // is identical for every visitor/cache. Fails closed to "no change" if
   // the fetch errors, is unauthenticated, or is for a different provider.
-  var cta = document.getElementById("reserve-cta");
+  // Booking off: no reserve link is rendered at all; the owner
+  // action goes into the hidden, label-less #reserve-owner-cta slot instead
+  // (dev-request 2026-11-06-opplevagent-meld-interesse-fjernes-mens-booking-av).
+  var cta = document.getElementById("reserve-cta") || document.getElementById("reserve-owner-cta");
   if (!cta || !window.fetch) return;
   var decideOwnerCtaSwap = ${decideOwnerCtaSwap.toString()};
   var providerId = ${serializeJsonForScript(provider.id)};
@@ -6669,6 +6999,7 @@ ${switcherOn ? oaSiteFooter({ lang }) : oaSiteFooter({})}
       if (!decision.swap) return;
       cta.textContent = decision.primaryLabel;
       cta.setAttribute("href", decision.primaryHref);
+      cta.removeAttribute("hidden");
       var secondary = document.createElement("a");
       secondary.id = "reserve-cta-preview";
       secondary.setAttribute("href", decision.secondaryHref);
@@ -6717,7 +7048,12 @@ router.get(
         ensureProviderSlugs();
         provider = getGardssalgProviderBySlug(slug);
       }
-      const email = provider ? gardssalgRevealableEmail(provider) : null;
+      // S-D3b: a contact-form-only producer (CONTACT_FORM_EXPERIENCES on)
+      // answers exactly like a producer without e-mail (404, no address).
+      // Switch off → not read.
+      const email = provider && !(experiencesContactFormEnabled() && isExperiencesContactFormOnly(String(provider.id ?? "")))
+        ? gardssalgRevealableEmail(provider)
+        : null;
       const profilePath = localizedPath(`/kategori/gardssalg/produsent/${encodeURIComponent(slug)}`, uiLang);
       const page = (title: string, body: string) => `<!doctype html>
 <html lang="${htmlLangAttr(uiLang)}">
@@ -6768,6 +7104,125 @@ ${oaSiteFooter({ lang: uiLang })}
   },
 );
 
+// S-D3b: POST /kategori/gardssalg/produsent/:providerSlug/kontakt — forwards a
+// contact-form message to a flagged producer's stored address (named like GET
+// …/:providerSlug/epost; /en and /sv reach it through langMiddleware). Only
+// with CONTACT_FORM_EXPERIENCES on; off → next("route"), so the path answers
+// exactly as on main (the router's catch-all 404). On: the producer must have
+// a public profile (getGardssalgProviderBySlug), an e-mail the page would show
+// (gardssalgRevealableEmail: stored, not under review, not hidden, not the
+// test producer) and the contact_form_only flag, else 404. Honeypot filled →
+// answered like a success, nothing sent. Per-IP limit (5 per hour, req.ip =
+// the trusted client IP, the experiences store) → 429 with Retry-After.
+// Invalid input → 400. One mail via emailService, Reply-To = the sender's
+// address, From = Opplevagent (as the booking notices). HTML page (plain form
+// post), JSON when the client asks for JSON. The producer's address is never
+// in the answer or a log line. Cache-Control: private, no-store; noindex.
+const gardssalgContactFormBodyParsers = [
+  express.urlencoded({ extended: false, limit: "16kb" }),
+  express.json({ limit: "16kb" }),
+];
+router.post("/kategori/gardssalg/produsent/:providerSlug/kontakt", (_req: Request, _res: Response, next: NextFunction) => {
+  // Switch off → skip this route (and its body parsers) entirely.
+  if (!experiencesContactFormEnabled()) { next("route"); return; }
+  next();
+}, ...gardssalgContactFormBodyParsers, async (req: Request, res: Response) => {
+  res.set("Cache-Control", "private, no-store");
+  res.set("X-Robots-Tag", "noindex, nofollow");
+  const slug = String(req.params.providerSlug || "");
+  const uiLang: Lang = isOpplevagentLangSwitcherEnabled() && (req.lang === "en" || req.lang === "sv") ? req.lang : "no";
+  const c = GARDSSALG_CONTACT_FORM_COPY[uiLang];
+  const wantsJson = req.accepts(["html", "json"]) === "json";
+  const page = (title: string, body: string) => `<!doctype html>
+<html lang="${htmlLangAttr(uiLang)}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${escapeHtml(title)} | Opplevagent</title>
+<meta name="robots" content="noindex, nofollow">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+${pwaHeadTags()}
+<style>${BROWSE_CSS}${OA_CHROME_CSS}</style>
+</head>
+<body>
+<a class="skip-link" href="#main">${uiLang === "en" ? "Skip to content" : uiLang === "sv" ? "Hoppa till innehållet" : "Hopp til innhold"}</a>
+${oaSiteNav({ lang: uiLang })}
+<main id="main" class="container"><div class="head" style="padding:48px 0;max-width:720px"><h1>${escapeHtml(title)}</h1>${body}</div></main>
+${oaSiteFooter({ lang: uiLang })}
+</body>
+</html>`;
+  try {
+    let provider: GardssalgProviderRow | null = null;
+    if (slug) {
+      ensureProviderSlugs();
+      provider = getGardssalgProviderBySlug(slug);
+    }
+    const providerId = provider ? String(provider.id ?? "") : "";
+    const stored = provider && providerId && isExperiencesContactFormOnly(providerId) ? gardssalgRevealableEmail(provider) : null;
+    const email = typeof stored === "string" && stored.trim() !== "" ? stored.trim() : null;
+    if (!provider || !email) {
+      if (wantsJson) { res.status(404).json({ ok: false, error: "not_found" }); return; }
+      res.status(404).send(page(c.notFound, `<p><a href="${localizedPath("/kategori/gardssalg", uiLang)}">${escapeHtml(c.catalog)}</a></p>`));
+      return;
+    }
+    const name = String(provider.navn || "");
+    const profilePath = localizedPath(`/kategori/gardssalg/produsent/${encodeURIComponent(slug)}`, uiLang);
+    const back = `<p style="margin-top:20px"><a href="${escapeHtml(profilePath)}">&larr; ${escapeHtml(c.back)} ${escapeHtml(name)}</a></p>`;
+    const thanks = () => {
+      if (wantsJson) { res.status(200).json({ ok: true }); return; }
+      res.status(200).send(page(c.thanksTitle, `<p>${escapeHtml(c.thanks)}</p>${back}`));
+    };
+    if (contactFormHoneypotFilled(req.body)) {
+      logContactFormEvent({ host: "experiences", outcome: "honeypot", profile_id: providerId });
+      thanks();
+      return;
+    }
+    const rate = contactFormRateCheck(req, "experiences");
+    if (!rate.ok) {
+      logContactFormEvent({ host: "experiences", outcome: rate.reason === "limit" ? "rate_limited" : "no_ip", profile_id: providerId, ...(rate.client ? { client: rate.client } : {}) });
+      res.set("Retry-After", String(rate.retryAfter));
+      res.status(429);
+      if (wantsJson) { res.json({ ok: false, error: "rate_limited", retry_after: rate.retryAfter }); return; }
+      res.send(page(c.limitedTitle, `<p>${escapeHtml(c.limited)}</p>${back}`));
+      return;
+    }
+    const parsed = validateContactFormInput(req.body);
+    if (!parsed.ok) {
+      logContactFormEvent({ host: "experiences", outcome: "invalid", profile_id: providerId, client: rate.client, fields: parsed.errors });
+      res.status(400);
+      if (wantsJson) { res.json({ ok: false, error: "invalid", fields: parsed.errors }); return; }
+      const backToForm = `<p style="margin-top:20px"><a href="${escapeHtml(profilePath)}#kontaktskjema">&larr; ${escapeHtml(c.back)} ${escapeHtml(name)}</a></p>`;
+      res.send(page(c.invalidTitle, `<ul>${parsed.errors.map((f) => `<li>${escapeHtml(c.invalid[f])}</li>`).join("")}</ul>${backToForm}`));
+      return;
+    }
+    contactFormRecordSend(rate.key, "experiences");
+    const mail = buildExperiencesContactFormMail({
+      providerName: name,
+      profileUrl: `${baseUrl()}/kategori/gardssalg/produsent/${encodeURIComponent(slug)}`,
+      input: parsed.value,
+      to: email,
+    });
+    let sent = false;
+    try {
+      sent = (await sendContactFormMail(mail)).success === true;
+    } catch {
+      sent = false;
+    }
+    logContactFormEvent({ host: "experiences", outcome: sent ? "forwarded" : "send_failed", profile_id: providerId, client: rate.client });
+    if (!sent) {
+      res.status(502);
+      if (wantsJson) { res.json({ ok: false, error: "send_failed" }); return; }
+      res.send(page(c.failedTitle, `<p>${escapeHtml(c.failed)}</p>${back}`));
+      return;
+    }
+    thanks();
+  } catch (err) {
+    // The error text could carry an address (mail layer) — log the kind only.
+    console.error("SEO /kategori/gardssalg/produsent/:providerSlug/kontakt error:", err instanceof Error ? err.name : "unknown");
+    if (!res.headersSent) res.status(500).send(uiLang === "en" ? "Internal error" : "Intern feil");
+  }
+});
+
 // ─── Gårdssalg reservation → confirmation journey (2026-07-02) ──────────────
 //
 // Fixes the live "Book besøk" 404: gårdssalg producers have zero rows in the
@@ -6790,7 +7245,7 @@ ${oaSiteFooter({ lang: uiLang })}
 // call the exact same createBooking()/sendBookingConfirmation() functions
 // from ../services/booking-store — no business logic is duplicated.
 
-function bookingErrorMessage(code: string): string {
+function bookingErrorMessage(code: string, producerName?: string | null): string {
   switch (code) {
     case "invalid":
       return "Sjekk at alle obligatoriske felt er fylt ut riktig (dato/tid, antall personer, navn og e-post), og prøv igjen.";
@@ -6802,7 +7257,7 @@ function bookingErrorMessage(code: string): string {
     // (dev-request 2026-08-09-gardssalg-kommer-snart-fjernes-eier-aktivert-
     // booking): plain "not activated" fact, no "coming soon" promise.
     case "paused":
-      return BOOKING_NOT_ACTIVATED_INTEREST_MSG;
+      return BOOKING_NOT_ACTIVATED_CONTACT_MSG;
     // «Mine valg» booking.pause (O1a): the owner is not taking requests now.
     case "not_taking":
       return GARDSSALG_NOT_TAKING_REQUESTS_TEXT.no;
@@ -6815,6 +7270,13 @@ function bookingErrorMessage(code: string): string {
     // form fields.
     case "slot_bounds":
       return "Det valgte tidspunktet må være i fremtiden og innenfor bookingvinduet. Velg et gyldig tidspunkt og prøv igjen.";
+    // O1-3: the no-JS form's cap_reached redirect (?error=cap_<cap>).
+    case "cap_open_per_guest_producer":
+      return capReachedMessage("open_per_guest_producer", "no", producerName);
+    case "cap_guest_per_day":
+      return capReachedMessage("guest_per_day", "no", producerName);
+    case "cap_producer_per_day":
+      return capReachedMessage("producer_per_day", "no", producerName);
     default:
       return "Noe gikk galt. Prøv igjen.";
   }
@@ -6860,7 +7322,7 @@ router.get(
       errorParam === "outside_hours"
         ? bookingOutsideHoursMessage(String(req.query.hours || ""))
         : errorParam
-          ? bookingErrorMessage(errorParam)
+          ? bookingErrorMessage(errorParam, provider.navn)
           : "";
     const errorBanner = errorMsg
       ? `<div role="alert" style="background:#fdecea;border:1px solid #f3b6ae;color:#8a2f24;padding:12px 16px;border-radius:8px;margin-bottom:16px;font-size:.9rem">${escapeHtml(errorMsg)}</div>`
@@ -6885,18 +7347,24 @@ router.get(
     // fill in a request that the POST below refuses.
     const ownerPaused = !notLive && gardssalgBookingPausedByOwner(provider.id);
     const pausedNotice = notLive
-      ? `<div class="notice-paused" role="status"><strong>Booking ikke aktivert</strong>${BOOKING_NOT_ACTIVATED_INTEREST_MSG}${panelClaimCta}</div>`
+      ? `<div class="notice-paused" role="status"><strong>Booking ikke aktivert</strong>${BOOKING_NOT_ACTIVATED_CONTACT_MSG}${panelClaimCta}</div>`
       : ownerPaused
         ? `<div class="notice-paused" role="status" data-owner-paused="1"><strong>Tar ikke imot forespørsler nå</strong>${escapeHtml(GARDSSALG_NOT_TAKING_REQUESTS_TEXT.no)}</div>`
         : "";
 
+    // dev-request 2026-11-06-opplevagent-meld-interesse-fjernes-mens-booking-av:
+    // booking off ⇒ no reservation form at all (its submission is hard-stopped
+    // and nothing is stored), only the producer's own contact routes. Booking
+    // on ⇒ the form below, byte-identical to before.
+    const profilePagePath = `/kategori/gardssalg/produsent/${encodeURIComponent(slug)}`;
+    const pausedContactBlock = notLive ? gardssalgBookPanelContactHtml(provider, profilePagePath) : "";
     const html = `<!doctype html>
 <html lang="nb">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Book besøk hos ${escapeHtml(provider.navn)} | Opplevagent</title>
-<meta name="description" content="Reserver en smaking eller omvisning hos ${escapeHtml(provider.navn)}${sted ? " i " + escapeHtml(sted) : ""}. Ingen betaling nå — kun en reservasjon.">
+<title>${notLive ? "Kontakt" : "Book besøk hos"} ${escapeHtml(provider.navn)} | Opplevagent</title>
+<meta name="description" content="${notLive ? `Kontaktinformasjon for ${escapeHtml(provider.navn)}${sted ? " i " + escapeHtml(sted) : ""}.` : `Reserver en smaking eller omvisning hos ${escapeHtml(provider.navn)}${sted ? " i " + escapeHtml(sted) : ""}. Ingen betaling nå — kun en reservasjon.`}">
 <meta name="robots" content="noindex, follow">
 <link rel="canonical" href="${canonical}">
 ${pwaHeadTags()}
@@ -6936,24 +7404,25 @@ ${BROWSE_CSS}
     ${sted ? `<div class="sted">${escapeHtml(sted)}</div>` : ""}
     <h1>${escapeHtml(provider.navn)}</h1>
     ${badge}
-    ${notLive ? "" : `<p class="microcopy">Du betaler ingenting nå — dette er en reservasjon.</p>`}
+    ${notLive ? pausedContactBlock : `<p class="microcopy">Du betaler ingenting nå — dette er en reservasjon.</p>
     <form class="book-form" method="POST" action="${canonical}" id="book-form">
       <input type="hidden" name="provider_id" value="${escapeHtml(provider.id)}">
+      <input type="hidden" name="lang" value="nb">
       <label for="slot_at">Dato og tid (norsk tid)</label>
-      <input id="slot_at" name="slot_at" type="datetime-local" value="${escapeHtml(defaultBookingSlotAtDatetimeLocal())}" required>
+      <input id="slot_at" name="slot_at" type="datetime-local" value="${escapeHtml(defaultBookingSlotAtDatetimeLocal())}" autocomplete="off" required>
       <label for="party_size">Antall personer</label>
-      <input id="party_size" name="party_size" type="number" min="1" max="50" value="2" required>
+      <input id="party_size" name="party_size" type="number" min="1" max="50" value="2" inputmode="numeric" autocomplete="off" required>
       <label for="guest_name">Navn</label>
       <input id="guest_name" name="guest_name" type="text" maxlength="200" autocomplete="name" required>
       <label for="guest_email">E-post</label>
-      <input id="guest_email" name="guest_email" type="email" autocomplete="email" required>
+      <input id="guest_email" name="guest_email" type="email" autocomplete="email" inputmode="email" required>
       <label for="guest_phone">Telefon <span style="font-weight:400;color:var(--mist)">(valgfritt)</span></label>
-      <input id="guest_phone" name="guest_phone" type="tel" maxlength="30" autocomplete="tel">
+      <input id="guest_phone" name="guest_phone" type="tel" maxlength="30" autocomplete="tel" inputmode="tel">
       <label for="notes">Kommentar til produsenten <span style="font-weight:400;color:var(--mist)">(valgfritt)</span></label>
-      <textarea id="notes" name="notes" maxlength="500" rows="3" placeholder="F.eks. allergier, spørsmål eller ønsker for besøket"></textarea>
-      <button type="submit">Reserver besøk</button>
+      <textarea id="notes" name="notes" maxlength="500" rows="3" autocomplete="off" placeholder="F.eks. allergier, spørsmål eller ønsker for besøket"></textarea>
+      <button type="submit" aria-describedby="book-form-status">Reserver besøk</button>
       <p class="hint" id="book-form-status" role="status" aria-live="polite"></p>
-    </form>
+    </form>`}
   </div>
 </main>
 <footer style="margin-top:48px;padding:24px 0;border-top:1px solid #e4ded0;font-size:.8rem;color:#7a7163;text-align:center">
@@ -6975,7 +7444,8 @@ ${BROWSE_CSS}
       slot_at: String(fd.get("slot_at") || ""),
       party_size: partySize,
       guest_name: String(fd.get("guest_name") || ""),
-      guest_email: String(fd.get("guest_email") || "")
+      guest_email: String(fd.get("guest_email") || ""),
+      lang: String(fd.get("lang") || "nb")
     };
     var phone = String(fd.get("guest_phone") || "").trim();
     if (phone) payload.guest_phone = phone;
@@ -6995,7 +7465,7 @@ ${BROWSE_CSS}
       })
       .then(function (res) {
         if (res.ok && res.data && res.data.success && res.data.booking_ref) {
-          window.location.href = ${serializeJsonForScript(canonical)} + "/confirm/" + encodeURIComponent(res.data.booking_ref);
+          window.location.href = ${serializeJsonForScript(canonical)} + "/confirm/" + encodeURIComponent(res.data.booking_ref) + (res.data.guest_token ? "?${GUEST_TOKEN_PARAM}=" + encodeURIComponent(res.data.guest_token) : "");
           return;
         }
         if (btn) btn.disabled = false;
@@ -7108,9 +7578,24 @@ router.post(
       return;
     }
 
+    // O1-3 (G6/G7): duplicate guard + request caps, behind
+    // GARDSSALG_BOOKING_CAP_ENABLED (flag off → always "ok"). A duplicate goes
+    // to the existing request's receipt page; a cap to the form with the
+    // cap's sentence. Either way: no new row, no e-mail.
+    const guard = checkGardssalgBookingGuard(parsed.data);
+    if (guard.kind === "duplicate") {
+      res.redirect(303, `${backTo}/confirm/${encodeURIComponent(guard.booking_ref)}`);
+      return;
+    }
+    if (guard.kind === "cap_reached") {
+      res.redirect(303, `${backTo}?error=cap_${guard.cap}`);
+      return;
+    }
+
     let booking;
     try {
-      booking = createBooking(parsed.data);
+      // O4-2: the form's `lang` field (this page is Norwegian: "nb").
+      booking = createBooking(parsed.data, undefined, { guestLang: body.lang });
     } catch (err) {
       console.error("[gardssalg-book] createBooking failed", err);
       res.redirect(303, `${backTo}?error=internal`);
@@ -7129,7 +7614,8 @@ router.post(
       console.error("[gardssalg-book] producer notification failed", booking.booking_ref, e),
     );
 
-    res.redirect(303, `${backTo}/confirm/${encodeURIComponent(booking.booking_ref)}`);
+    // O1-4 (R8): the guest's own token, so the page can show their details.
+    res.redirect(303, `${backTo}/confirm/${encodeURIComponent(booking.booking_ref)}${guestTokenQuery(booking)}`);
   },
 );
 
@@ -7176,14 +7662,31 @@ router.get(
       qrSvg = "";
     }
 
-    const icsUrl = `/api/opplevelser/book/${encodeURIComponent(booking.booking_ref)}/ics`;
+    // O1-4 (R8): the reference alone (QR, duplicate answer, a shared link)
+    // shows no guest name, e-mail or note; the guest's token (?t=) does.
+    const guestView = guestTokenMatches(booking, req.query[GUEST_TOKEN_PARAM]);
+    const icsUrl = `/api/opplevelser/book/${encodeURIComponent(booking.booking_ref)}/ics${guestView ? guestTokenQuery(booking) : ""}`;
+
+    // O1-2 (R3/G13): flag on -> the page says the request is received, not
+    // confirmed (OA-1 §1.1), and the calendar link only shows for a visit the
+    // producer has confirmed. Flag off: byte-identical to before.
+    const honest = honestReceiptEnabled();
+    const fristText = honest ? formatOsloInstant(booking.respond_token_expires_at, "nb") : "";
+    // No answer deadline -> the {frist} sentence is dropped (never reworded).
+    const honestLead = honest
+      ? fillOa1(
+          escapeHtml(fristText ? oa1Text("receipt.lead", "nb") : dropFristSentences(oa1Text("receipt.lead", "nb"))),
+          { produsent: escapeHtml(provider.navn), frist: escapeHtml(fristText) },
+        )
+      : "";
+    const showIcsLink = !honest || calendarFileAllowed(booking);
 
     const html = `<!doctype html>
 <html lang="nb">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Reservasjon bekreftet | Opplevagent</title>
+<title>${honest ? escapeHtml(oa1Text("receipt.pageTitle", "nb")) : "Reservasjon bekreftet | Opplevagent"}</title>
 <meta name="robots" content="noindex, nofollow">
 ${pwaHeadTags()}
 <style>
@@ -7210,19 +7713,20 @@ ${BROWSE_CSS}
 </nav>
 <main id="main" class="container">
   <div class="confirm-panel">
-    <h1>Reservasjon bekreftet</h1>
-    <p>Hos ${escapeHtml(provider.navn)}</p>
+    <h1>${honest ? escapeHtml(oa1Text("receipt.heading", "nb")) : "Reservasjon bekreftet"}</h1>
+    <p>Hos ${escapeHtml(provider.navn)}</p>${honestLead ? `\n    <p>${honestLead}</p>` : ""}
     ${qrSvg ? `<div class="qr">${qrSvg}</div>` : ""}
     <div class="ref">${escapeHtml(booking.booking_ref)}</div>
     <p class="hint">Vis ved ankomst — produsenten bekrefter oppmøtet.</p>
     <div class="recap">
       <div><strong>Dato/tid:</strong> ${escapeHtml(slotFormatted)}</div>
       <div><strong>Antall:</strong> ${booking.party_size} person${booking.party_size > 1 ? "er" : ""}</div>
-      <div><strong>Navn:</strong> ${escapeHtml(booking.guest_name)}</div>
+${guestView ? `      <div><strong>Navn:</strong> ${escapeOrDeleted(booking.guest_name)}</div>
       ${booking.notes ? `<div><strong>Kommentar:</strong> ${escapeHtml(booking.notes)}</div>` : ""}
-    </div>
-    <p class="hint">En bekreftelse er sendt til ${escapeHtml(booking.guest_email)}.</p>
-    <a class="ics-link" href="${icsUrl}">Last ned kalenderfil (.ics)</a>
+` : ""}    </div>
+    <p class="hint">${!guestView ? escapeHtml(OA1_ATTENDANCE_TEXTS["page.guestDataHidden"].nb) : honest ? fillOa1(escapeHtml(oa1Text("receipt.formMessage", "nb")), { "e-post": escapeOrDeleted(booking.guest_email) }) : `En bekreftelse er sendt til ${escapeOrDeleted(booking.guest_email)}.`}</p>${honest && guestView ? `
+    <p><a href="/kategori/gardssalg/status/${encodeURIComponent(booking.booking_ref)}/${encodeURIComponent(booking.guest_status_token || "")}">${escapeHtml(oa1Text("receipt.statusLink", "nb"))}</a></p>` : ""}${showIcsLink ? `
+    <a class="ics-link" href="${icsUrl}">Last ned kalenderfil (.ics)</a>` : ""}
   </div>
 </main>
 <footer style="margin-top:48px;padding:24px 0;border-top:1px solid #e4ded0;font-size:.8rem;color:#7a7163;text-align:center">
@@ -7288,6 +7792,8 @@ router.get(
         ? `<div class="bekreft-banner ok" role="status">Registrert: ${escapeHtml(BEKREFT_STATUS_LABEL[done])}</div>`
         : errorParam === "too_early"
           ? `<div class="bekreft-banner warn" role="alert">Oppmøte kan først registreres etter besøkstidspunktet.</div>`
+          : errorParam === "not_confirmed" && attendanceRefusal(booking)
+            ? `<div class="bekreft-banner warn" role="alert">${escapeHtml(attendanceNotConfirmedText(booking))}</div>`
           : errorParam
             ? `<div class="bekreft-banner warn" role="alert">Kunne ikke oppdatere reservasjonen. Prøv igjen.</div>`
             : "";
@@ -7299,6 +7805,15 @@ router.get(
     let actionsHtml = "";
     if (booking.status === "cancelled") {
       actionsHtml = "";
+    } else if (attendanceRefusal(booking)) {
+      // O1-4 (R6): no «Møtte»/«Ikke møtt» on a visit the producer has not
+      // confirmed; «Angre» stays for a row resolved before this guard.
+      actionsHtml = errorParam === "not_confirmed"
+        ? ""
+        : `<p class="bekreft-wait">${escapeHtml(attendanceNotConfirmedText(booking))}</p>`;
+      if (booking.status === "confirmed_attended" || booking.status === "no_show") {
+        actionsHtml += actBtn("reopen", "Angre — tilbake til reservert", "act-undo");
+      }
     } else if (!canConfirm) {
       actionsHtml = `<p class="bekreft-wait">Oppmøte kan registreres etter besøket (fra ${escapeHtml(slotFormatted)}).</p>`;
       if (booking.status === "confirmed_attended" || booking.status === "no_show") {
@@ -7358,8 +7873,8 @@ ${BROWSE_CSS}
     <div class="recap">
       <div><strong>Dato/tid:</strong> ${escapeHtml(slotFormatted)}</div>
       <div><strong>Antall:</strong> ${booking.party_size} person${booking.party_size > 1 ? "er" : ""}</div>
-      <div><strong>Gjest:</strong> ${escapeHtml(booking.guest_name)}</div>
-      <div><strong>E-post:</strong> ${escapeHtml(booking.guest_email)}</div>
+      <div><strong>Gjest:</strong> ${escapeOrDeleted(booking.guest_name)}</div>
+      <div><strong>E-post:</strong> ${escapeOrDeleted(booking.guest_email)}</div>
       ${booking.guest_phone ? `<div><strong>Telefon:</strong> ${escapeHtml(booking.guest_phone)}</div>` : ""}
       ${booking.notes ? `<div><strong>Kommentar fra gjesten:</strong> ${escapeHtml(booking.notes)}</div>` : ""}
     </div>
@@ -7402,6 +7917,13 @@ router.post(
 
     if (action !== "attended" && action !== "no_show") {
       res.redirect(303, `${backTo}?error=ugyldig`);
+      return;
+    }
+
+    // O1-4 (R6): only on a visit the producer has confirmed (resolveBooking()
+    // refuses too); nothing is written, billable is untouched.
+    if (booking.status !== "cancelled" && attendanceRefusal(booking)) {
+      res.redirect(303, `${backTo}?error=not_confirmed`);
       return;
     }
 
@@ -7512,8 +8034,8 @@ function previsitRecapHtml(booking: GardssalgBooking, forProducer: boolean): str
       <div><strong>Dato/tid:</strong> ${escapeHtml(previsitSlotNb(booking.slot_at))}</div>
       ${booking.suggested_slot_at && booking.pre_status === "time_suggested" ? `<div><strong>Foreslått nytt tidspunkt:</strong> ${escapeHtml(previsitSlotNb(booking.suggested_slot_at))}</div>` : ""}
       <div><strong>Antall:</strong> ${booking.party_size} person${booking.party_size > 1 ? "er" : ""}</div>
-      ${forProducer ? `<div><strong>Gjest:</strong> ${escapeHtml(booking.guest_name)}</div>
-      <div><strong>E-post:</strong> ${escapeHtml(booking.guest_email)}</div>
+      ${forProducer ? `<div><strong>Gjest:</strong> ${escapeOrDeleted(booking.guest_name)}</div>
+      <div><strong>E-post:</strong> ${escapeOrDeleted(booking.guest_email)}</div>
       ${booking.guest_phone ? `<div><strong>Telefon:</strong> ${escapeHtml(booking.guest_phone)}</div>` : ""}
       ${booking.notes ? `<div><strong>Kommentar fra gjesten:</strong> ${escapeHtml(booking.notes)}</div>` : ""}` : ""}
     </div>`;
@@ -7538,7 +8060,8 @@ router.get(
 
     const provider = getProviderById(booking.provider_id) as { navn?: string | null } | null;
     const state = respondTokenState(booking);
-    const statusLabel = PRE_STATUS_LABEL[booking.pre_status] || booking.pre_status;
+    const cancelView = svarCancelView(booking, token, String(req.query.done || ""));
+    const statusLabel = cancelView?.label ?? (PRE_STATUS_LABEL[booking.pre_status] || booking.pre_status);
 
     const done = String(req.query.done || "");
     const errorParam = String(req.query.error || "");
@@ -7596,16 +8119,17 @@ router.get(
       <label for="suggested_slot">Foreslå nytt tidspunkt (norsk tid)</label>
       <input id="suggested_slot" name="suggested_slot" type="datetime-local" required>
       <button type="submit" class="act-btn act-secondary">Send forslag til gjesten</button>
+      <p class="hint">${escapeHtml(OA1_ATTENDANCE_TEXTS["suggest.deadlineNote"].nb)}</p>
     </form>
     <form method="POST" action="${postTo}"><input type="hidden" name="action" value="avsla"><button type="submit" class="act-btn act-secondary">Avslå forespørselen</button></form>`;
     }
 
     const inner = `    <h1>Reservasjonsforespørsel hos ${escapeHtml(provider?.navn || "deg")}</h1>
     <div class="ref">${escapeHtml(booking.booking_ref)}</div>
-    ${banner}
+    ${banner}${cancelView?.extra ?? ""}
     <div class="status-line">Status: <strong>${escapeHtml(statusLabel)}</strong></div>
     ${previsitRecapHtml(booking, true)}
-    ${actionsHtml}
+    ${actionsHtml}${cancelView?.actions ?? ""}
     <p class="hint">Denne siden er for produsenten. Lenken er personlig for denne forespørselen${booking.respond_token_expires_at ? ` og utløper automatisk ${escapeHtml(previsitSlotNb(booking.respond_token_expires_at))}` : ""} — ikke del den videre.</p>`;
 
     res.setHeader("Content-Type", "text/html; charset=utf-8");
@@ -7839,9 +8363,10 @@ router.get(
     }
 
     const provider = getProviderById(booking.provider_id) as { navn?: string | null } | null;
-    const statusLabel = PRE_STATUS_LABEL[booking.pre_status] || booking.pre_status;
-    const extra =
-      booking.pre_status === "expired"
+    const cancelView = guestStatusCancelView(booking, guestToken, String(req.query.done || ""));
+    const statusLabel = cancelView?.label ?? (PRE_STATUS_LABEL[booking.pre_status] || booking.pre_status);
+    const extra = cancelView?.extra ??
+      (booking.pre_status === "expired"
         ? `<div class="bekreft-banner warn" role="status">Vi beklager — forespørselen ble dessverre ikke avklart i tide og er utløpt. <a href="/kategori/gardssalg">Se alternative tilbydere her</a>.</div>`
         : booking.pre_status === "provider_declined"
           ? `<div class="bekreft-banner warn" role="status">Vi beklager at forespørselen ikke kunne bekreftes. <a href="/kategori/gardssalg">Se alternative tilbydere her</a>.</div>`
@@ -7849,13 +8374,13 @@ router.get(
             ? `<div class="bekreft-banner ok" role="status">Sjekk e-posten din — du har fått en lenke for å akseptere eller avslå det nye tidspunktet.</div>`
             : booking.pre_status === "provider_confirmed"
               ? `<div class="bekreft-banner ok" role="status">Reservasjonen er bekreftet — velkommen!</div>`
-              : "";
+              : "");
 
     const inner = `    <h1>Reservasjon hos ${escapeHtml(provider?.navn || "produsenten")}</h1>
     <div class="ref">${escapeHtml(booking.booking_ref)}</div>
     <div class="status-line">Status: <strong>${escapeHtml(statusLabel)}</strong></div>
     ${extra}
-    ${previsitRecapHtml(booking, false)}
+    ${previsitRecapHtml(booking, false)}${cancelView?.actions ?? ""}
     <p class="hint">Denne siden viser alltid gjeldende status for reservasjonen din. Lenken er personlig — ikke del den videre.</p>`;
 
     res.setHeader("Content-Type", "text/html; charset=utf-8");
@@ -7863,6 +8388,10 @@ router.get(
     res.send(previsitPage(`Status — ${booking.booking_ref}`, inner));
   },
 );
+
+// O1-5: GET/POST …/status/:ref/:token/avlys and …/svar/:token/avlys. Flag off:
+// every route next()s to the 404 catch-all.
+router.use(createGardssalgCancelRouter(previsitPage));
 
 // Price wording for the FAQ and answer-first builders below (FUNN
 // sted-lede-fra-0-kr; dev-request 2026-10-17-integrasjonstest-oppfolging):
@@ -8836,11 +9365,16 @@ export function buildProviderContact(
     ? [street, [postal, locality].filter(Boolean).join(" ")].filter((x) => x && x.trim()).join(", ")
     : "";
   if (addr) rows.push(`<li><strong>Adresse:</strong> ${escapeHtml(addr)}</li>`);
-  if (phone) rows.push(`<li><strong>Telefon:</strong> <a href="tel:${escapeHtml(phone)}">${escapeHtml(phone)}</a></li>`);
-  if (site) rows.push(`<li><strong>Nettside:</strong> <a href="${escapeHtml(addUtmParams(site, PROVIDER_SITE_UTM.source, "referral", PROVIDER_SITE_UTM.campaign))}" target="_blank" rel="noopener nofollow">${escapeHtml(hostOf(site))}</a></li>`);
+  // S4 (dev-request 2026-10-23-admin-ordre-og-henvisningsdashbord): phone
+  // fires the click beacon, the website goes through the counting redirect
+  // /ut/tilbyder/:id/website (same stored hjemmeside, same UTM). Without a
+  // provider id (never on the /tilbyder/ page) the links stay direct.
+  const pid = clean(provider.id);
+  if (phone) rows.push(`<li><strong>Telefon:</strong> <a href="tel:${escapeHtml(phone)}"${pid ? profileLinkBeaconAttrs("tilbyder", pid, "phone") : ""}>${escapeHtml(phone)}</a></li>`);
+  if (site) rows.push(`<li><strong>Nettside:</strong> <a href="${escapeHtml(pid ? profileLinkHref("tilbyder", pid, "website") : addUtmParams(site, PROVIDER_SITE_UTM.source, "referral", PROVIDER_SITE_UTM.campaign))}" target="_blank" rel="noopener nofollow">${escapeHtml(hostOf(site))}</a></li>`);
   if (orgNr) rows.push(`<li><strong>Org.nr.:</strong> ${escapeHtml(orgNr)}</li>`);
   const contactHtml = rows.length
-    ? `<section class="prov-contact" aria-label="Kontaktinformasjon"><ul style="list-style:none;padding:0;margin:12px 0">${rows.join("")}</ul></section>`
+    ? `<section class="prov-contact" aria-label="Kontaktinformasjon"><ul style="list-style:none;padding:0;margin:12px 0">${rows.join("")}</ul></section>${pid && phone ? profileClickBeaconScript() : ""}`
     : "";
 
   let organizationLd: Record<string, unknown> | null = null;
@@ -8898,9 +9432,11 @@ router.get("/tilbyder/:providerSlugOrId", (req: Request, res: Response, next: Ne
   let ledeBits = `Alle håndplukkede opplevelser fra ${navn}`;
   if (place) ledeBits += ` (${place})`;
   ledeBits += ".";
+  // S4: the website chip goes through the counting redirect (same target).
+  const provSiteHref = escapeHtml(profileLinkHref("tilbyder", providerId, "website"));
   const verifiedNote = brregVerified
-    ? `<div class="chips"><span class="chip">✓ Verifisert mot Brønnøysundregistrene</span>${provSite ? `<a class="chip" href="${escapeHtml(addUtmParams(provSite, PROVIDER_SITE_UTM.source, "referral", PROVIDER_SITE_UTM.campaign))}" target="_blank" rel="noopener nofollow">Tilbyderens nettside →</a>` : ""}</div>`
-    : provSite ? `<div class="chips"><a class="chip" href="${escapeHtml(addUtmParams(provSite, PROVIDER_SITE_UTM.source, "referral", PROVIDER_SITE_UTM.campaign))}" target="_blank" rel="noopener nofollow">Tilbyderens nettside →</a></div>` : "";
+    ? `<div class="chips"><span class="chip">✓ Verifisert mot Brønnøysundregistrene</span>${provSite ? `<a class="chip" href="${provSiteHref}" target="_blank" rel="noopener nofollow">Tilbyderens nettside →</a>` : ""}</div>`
+    : provSite ? `<div class="chips"><a class="chip" href="${provSiteHref}" target="_blank" rel="noopener nofollow">Tilbyderens nettside →</a></div>` : "";
 
   const providerCanonicalPath = `/tilbyder/${encodeURIComponent(String(provider.slug || providerId))}`;
   const contact = buildProviderContact(provider, `${baseUrl()}${providerCanonicalPath}`);
@@ -9572,6 +10108,16 @@ ${oaSiteFooter({})}
   res.send(html);
 });
 
+// ═══════════════════════════════════════════════════════════
+// GET /ut/:surface/:id/:kind — counting redirect for the outgoing links on
+// the opplevelse, tilbyder and gårdssalg produsent pages (dev-request
+// 2026-10-23-admin-ordre-og-henvisningsdashbord, S4). The target is read only
+// from this vertical's database by id + a closed kind; see
+// services/profile-link-clicks.ts for the open-redirect guard. Surfaces of
+// finn-tannlege.com (klinikk) 404 here.
+// ═══════════════════════════════════════════════════════════
+router.get("/ut/:surface/:id/:kind", generalLimiter, profileLinkRedirectHandler(["opplevelse", "tilbyder", "gardssalg"]));
+
 router.get("/opplevelse/:slug", (req: Request, res: Response, next: NextFunction) => {
   const slug = String(req.params.slug || "");
   let exp: ReturnType<typeof getPublishedExperienceBySlug> = null;
@@ -9863,7 +10409,7 @@ router.get(["/privacy", "/privacy-policy", "/personvern"], (_req: Request, res: 
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Cache-Control", "public, max-age=3600");
   res.send(legalPage("Personvern / Privacy", `<div class="lang"><a href="#en">English</a></div>
-<h1>Personvern</h1><p><strong>Sist oppdatert:</strong> 13. oktober 2026</p>
+<h1>Personvern</h1><p><strong>Sist oppdatert:</strong> 11. november 2026</p>
 <p>Opplevagent (opplevagent.no) er en agent-til-agent-markedsplass som hjelper AI-agenter og mennesker med å finne norske opplevelser og aktiviteter — turer, kurs, severdigheter og ting å gjøre. Vi respekterer personvernet til tilbydere, brukere og AI-agenter som samhandler med plattformen.</p>
 <h2>Hva vi samler inn</h2><ul>
 <li><strong>Opplevelsesdata:</strong> tittel, beskrivelse, tilbyder, kategori, fylke/kommune, varighet, pris, sesong og bookinglenke — offentlig tilgjengelig informasjon hentet fra tilbydernes egne nettsider og åpne kilder (Brønnøysundregistrene, Visit Norway / CBIS m.fl.).</li>
@@ -9872,6 +10418,8 @@ router.get(["/privacy", "/privacy-policy", "/personvern"], (_req: Request, res: 
 <li><strong>Agent-forespørsler:</strong> for hvert søk logger vi hvilket verktøy som ble brukt, hvilke filtre/søkeord som ble sendt, og navnet på AI-klienten (f.eks. ChatGPT eller Claude, utledet av nettleser-/klientstrengen). Vi lagrer ikke IP-adresse, navn, konto eller andre personlige identifikatorer i denne loggen.</li>
 <li><strong>Teknisk logg over MCP/A2A-kall:</strong> separat fra loggen over logger vi for hvert kall verktøy, protokoll, svartid, AI-klientens nettleser-/klientstreng og en saltet, forkortet hash av IP-adressen, for å se hvilke AI-klienter som bruker tjenesten.</li>
 <li><strong>Besøks- og søkestatistikk:</strong> for hvert sidebesøk registrerer serveren, uten cookies, hvilken side som ble vist, hvor du kom fra (referanse-URL), tidspunktet, en saltet og forkortet hash av IP-adressen (aldri hele IP-adressen) og en grov klassifisering av nettleseren (f.eks. mobil, PC eller søkemotor). Søk på nettsiden og via API-et lagres med søketekst, valgte filtre (f.eks. sted eller tema), antall treff og den samme IP-hashen.</li>
+<li><strong>Besøk fra AI-svar:</strong> har lenken du kom fra et merke (<code>utm_source</code>, <code>utm_medium</code>, <code>utm_campaign</code>), lagres også merket sammen med sidebesøket. Lenker til opplevelsessider som vi gir AI-assistenter som ChatGPT og Claude, har et slikt merke (for eksempel <code>utm_source=claude&amp;utm_campaign=ai_search</code>). Merket sier bare hvilken AI-tjeneste lenken ble gitt til — det inneholder ingenting om deg. Sammen med referanse-URL-en lar det oss telle besøk som kom fra et AI-svar. Disse besøkene summeres per dag, side og AI-tjeneste, uten IP-hash eller annen kobling til den besøkende, og summene vises på opplevelsessidene. Summene slettes ikke automatisk i dag.</li>
+<li><strong>Klikk videre til tilbyderen:</strong> når du klikker på en lenke på en opplevelses-, tilbyder- eller produsentside videre til tilbyderen (booking, nettside, telefon eller e-post), teller vi klikket uten cookies og uten navn eller kontaktopplysninger om deg — bare hvilken profil, hvilken lenke, tidspunktet og den samme pseudonyme besøks-ID-en som sidebesøkene (med en saltet, forkortet hash av IP-adressen, aldri hele IP-adressen), og klikkene slettes ikke automatisk i dag.</li>
 <li><strong>Besøksforespørsler til gårdssalg:</strong> når du ber om et besøk hos en gårdssalg-produsent — på nettsiden eller via en AI-assistent som ChatGPT eller Claude — lagrer vi navn, e-postadresse, eventuelt telefonnummer, ønsket dato/tid, antall personer og en eventuell kommentar. Opplysningene sendes på e-post til produsenten du ba om å besøke, slik at produsenten kan svare deg, og du får selv en kvittering med en statuslenke. Formålet er kun å formidle og følge opp forespørselen; opplysningene brukes ikke til markedsføring.</li></ul>
 <h2>Tilbyderprofiler og e-post vi sender uten at du har bedt om det</h2>
 <p>De fleste profilene i katalogen har vi laget uten at tilbyderen har meldt seg på. De bygger på opplysninger som allerede er offentlige: Brønnøysundregistrene, tilbyderens egen nettside, Visit Norway / CBIS, Rett fra Bondens produsentregister, nettsøk (Brave Search) og kataloger og oppføringssider. Vi kan sende tilbyderen en e-post om at profilen finnes, slik at den kan se over, rette eller overta profilen. Grunnlaget er berettiget interesse (personvernforordningen art. 6 nr. 1 bokstav f): å gi tilbydere synlighet i en gratis katalog som AI-assistenter kan hente fra.</p>
@@ -9900,7 +10448,7 @@ router.get(["/privacy", "/privacy-policy", "/personvern"], (_req: Request, res: 
 <tr><td>Sperreliste</td><td>Så lenge tjenesten finnes, slik at en fjernet profil ikke opprettes på nytt og vi ikke tar kontakt igjen. Lagrer nettstedsdomene, avsenderens e-postadresse og årsak.</td></tr>
 <tr><td>Besøks- og søkestatistikk og teknisk MCP/A2A-logg</td><td>Slettes automatisk etter 60 dager. Før sletting summeres de til tall uten kobling til den besøkende (for eksempel antall besøk per dag og antall søk per søketekst), og bare disse tallene beholdes.</td></tr>
 <tr><td>Agent-forespørsler</td><td>Loggen over, uten personopplysninger, slettes ikke automatisk i dag.</td></tr>
-<tr><td>Besøksforespørsler</td><td>Ingen automatisk sletting i dag. De lagres til du ber oss slette dem, og vi sletter dem da innen 30 dager. E-posten som er sendt til produsenten, ligger også i produsentens og din egen innboks; den kan vi ikke slette.</td></tr>
+<tr><td>Besøksforespørsler</td><td>Navn, e-post, telefon og kommentar slettes automatisk 30 dager etter at forespørselen er avgjort (gjennomført besøk, uteblitt eller kansellert), eller 30 dager etter ønsket besøksdato hvis den aldri ble avgjort. Dato, produsent, antall personer og status beholdes uten opplysninger om deg. Ber du om det, sletter vi tidligere. E-posten som er sendt til produsenten, ligger også i produsentens og din egen innboks; den kan vi ikke slette.</td></tr>
 <tr><td>Sikkerhetskopier av databasen</td><td>Daglige kopier hos Tigris beholdes i 7 dager, og én kopi per uke i 4 uker til. Før større endringer tar vi i tillegg av og til en manuell kopi på serveren; de ti nyeste beholdes, og ingen kopi lever lenger enn 30 dager. En slettet opplysning kan derfor ligge i en sikkerhetskopi en stund etter at den er slettet.</td></tr>
 </tbody></table>
 <h2>Rettighetene dine</h2><p>Etter personopplysningsloven og personvernforordningen (GDPR) har du rett til å:</p><ul>
@@ -9911,7 +10459,7 @@ router.get(["/privacy", "/privacy-policy", "/personvern"], (_req: Request, res: 
 <li><strong>Klage</strong> — du kan klage til Datatilsynet (datatilsynet.no).</li></ul>
 <h2>Kontakt</h2><p>${companyControllerSentenceHtml("nb", { siteName: "Opplevagent", siteEmail: "kontakt@opplevagent.no" })}</p>
 <hr>
-<h1 id="en">Privacy Policy</h1><p><strong>Last updated:</strong> 13 October 2026</p>
+<h1 id="en">Privacy Policy</h1><p><strong>Last updated:</strong> 11 November 2026</p>
 <p>Opplevagent (opplevagent.no) is an agent-to-agent marketplace that helps AI agents and humans find Norwegian experiences and activities — tours, courses, attractions, and things to do. We respect the privacy of providers, end-users, and AI agents that interact with the platform.</p>
 <h2>What we collect</h2><ul>
 <li><strong>Experience data:</strong> title, description, provider, category, county/municipality, duration, price, season, and booking link — public information gathered from providers' own websites and open sources (the Norwegian business registry, Visit Norway / CBIS, etc.).</li>
@@ -9920,6 +10468,8 @@ router.get(["/privacy", "/privacy-policy", "/personvern"], (_req: Request, res: 
 <li><strong>Agent requests:</strong> for each search we log which tool was used, which filters/search terms were sent, and the name of the AI client (e.g. ChatGPT or Claude, derived from the browser/client string). This log holds no IP address, name, account or other personal identifier.</li>
 <li><strong>Technical log of MCP/A2A calls:</strong> separately from the log above, for each call we log the tool, protocol, response time, the AI client's browser/client string and a salted, truncated hash of the IP address, to see which AI clients use the service.</li>
 <li><strong>Visit and search statistics:</strong> for each page visit the server records, without cookies, which page was shown, where you came from (referrer URL), the time, a salted and truncated hash of the IP address (never the full IP address) and a rough classification of the browser (e.g. mobile, desktop or search engine). Searches on the website and through the API are stored with the search text, the filters chosen (e.g. place or theme), the number of results and the same IP hash.</li>
+<li><strong>Visits from AI answers:</strong> if the link you arrived from has a marker (<code>utm_source</code>, <code>utm_medium</code>, <code>utm_campaign</code>), the marker is stored with the page visit. Links to experience pages that we give AI assistants such as ChatGPT and Claude carry such a marker (for example <code>utm_source=claude&amp;utm_campaign=ai_search</code>). The marker only says which AI service the link was given to — it contains nothing about you. Together with the referrer it lets us count visits that came from an AI answer. These visits are summed per day, page and AI service, with no IP hash or other link to the visitor, and the totals are shown on the experience pages. The totals are not deleted automatically today.</li>
+<li><strong>Clicks on to the provider:</strong> when you click a link on an experience, provider or producer page that leads on to the provider (booking, website, phone or email), we count the click without cookies and without your name or contact details — only which profile, which link, the time and the same pseudonymous visit ID as the page visits (with a salted, truncated hash of the IP address, never the full IP address), and the clicks are not deleted automatically today.</li>
 <li><strong>Farm-sale visit requests:</strong> when you request a visit to a farm-sale (gårdssalg) producer — on the website or through an AI assistant such as ChatGPT or Claude — we store your name, email address, optional phone number, requested date/time, party size and any note. These details are emailed to the producer you asked to visit so they can reply to you, and you receive a receipt with a status link. They are used only to pass on and follow up the request, never for marketing.</li></ul>
 <h2>Provider profiles and emails we send without being asked</h2>
 <p>Most profiles in the catalogue were created without the provider signing up. They are built on information that is already public: the Norwegian business registry, the provider's own website, Visit Norway / CBIS, the Rett fra Bonden producer register, web search (Brave Search) and directory and listing pages. We may email the provider to say the profile exists, so they can review, correct or take over the profile. The basis is legitimate interest (GDPR art. 6(1)(f)): giving providers visibility in a free catalogue that AI assistants can fetch from.</p>
@@ -9948,7 +10498,7 @@ router.get(["/privacy", "/privacy-policy", "/personvern"], (_req: Request, res: 
 <tr><td>Do-not-contact list</td><td>For as long as the service exists, so that a removed profile is not re-created and we do not contact you again. Stores the website domain, the sender's email address and the reason.</td></tr>
 <tr><td>Visit and search statistics and the technical MCP/A2A log</td><td>Deleted automatically after 60 days. Before deletion they are summed into totals with no link to the visitor (for example visits per day and searches per search text), and only those totals are kept.</td></tr>
 <tr><td>Agent requests</td><td>The log above, without personal data, is not deleted automatically today.</td></tr>
-<tr><td>Visit requests</td><td>No automatic deletion today. They are kept until you ask us to delete them, and we then delete them within 30 days. The email already sent to the producer also sits in the producer's and your own inbox, which we cannot delete.</td></tr>
+<tr><td>Visit requests</td><td>Name, email, phone and comment are deleted automatically 30 days after the request is resolved (visit completed, no-show or cancelled), or 30 days after the requested visit date if it was never resolved. The date, producer, party size and status are kept without any information about you. If you ask, we delete sooner. The email already sent to the producer also sits in the producer's and your own inbox, which we cannot delete.</td></tr>
 <tr><td>Database backups</td><td>Daily copies with Tigris are kept for 7 days, and one copy per week for 4 more weeks. Before larger changes we occasionally also take a manual copy on the server; the ten newest are kept, and never longer than 30 days. A deleted detail can therefore remain in a backup for a while after it is deleted.</td></tr>
 </tbody></table>
 <h2>Your rights</h2><p>Under the Norwegian Personal Data Act and the GDPR you have the right to:</p><ul>
@@ -10545,7 +11095,15 @@ router.get("/for-tilbydere/finn", generalLimiter, (req: Request, res: Response) 
   const resultBlock = !q
     ? `<div class="ft-hint"><p><strong>Skriv inn bedriftsnavnet</strong> (eller stedet) i feltet over, så finner vi profilen din. Du kan også bla i <a href="/kategori/gardssalg">katalogen</a>.</p></div>`
     : hits.length === 0
-    ? `<div class="ft-hint"><p>Ingen treff på «${escapeHtml(q)}». Prøv et kortere navn eller stedet bedriften ligger på — eller bla i <a href="/kategori/gardssalg">katalogen</a>. Finner du ikke bedriften, ta kontakt på <a href="mailto:kontakt@opplevagent.no">kontakt@opplevagent.no</a>, så hjelper vi deg.</p></div>`
+    ? `<div class="ft-hint"><p>Ingen treff på «${escapeHtml(q)}». Prøv et kortere navn eller stedet bedriften ligger på — eller bla i <a href="/kategori/gardssalg">katalogen</a>. Finner du ikke bedriften, ta kontakt på <a href="mailto:kontakt@opplevagent.no">kontakt@opplevagent.no</a>, så hjelper vi deg.</p>${
+        // dev-request 2026-11-01-opplevagent-drikkeprodusent-selvregistrering:
+        // the self-registration door, in addition to the contact address, and
+        // only while GARDSSALG_SELF_REGISTER_ENABLED is on (off = byte-identical
+        // to before).
+        isGardssalgSelfRegisterEnabled()
+          ? `<p class="ft-register"><strong>Finner du ikke bedriften?</strong> <a href="${GARDSSALG_SELF_REGISTER_PATH}?navn=${encodeURIComponent(q)}">Registrer den</a>.</p>`
+          : ""
+      }</div>`
     : `<p class="count">${hits.length} treff — klikk «Er dette din bedrift?» på din egen oppføring for å ta eierskap.</p>
   <ul class="ft-hits">
 ${hitCards}
@@ -10568,6 +11126,12 @@ ${hitCards}
     main,
   }));
 });
+
+// GET|POST /for-tilbydere/registrer — gårdssalg self-registration (dev-request
+// 2026-11-01-opplevagent-drikkeprodusent-selvregistrering, skive 1). Its own
+// module; mounted here so it shares this router's host gate, page chrome and
+// 404. Flag off → both routes fall through to the 404 below (AC1).
+router.use(createGardssalgSelfRegisterRouter(forTilbyderePage));
 
 // ═══════════════════════════════════════════════════════════
 // GET /kontakt — public contact form (opplevagent.no)

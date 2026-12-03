@@ -42,6 +42,7 @@ import {
 } from "./about-source-substantiation";
 import { DEFAULT_FETCH_TIMEOUT_MS, fetchPage, isSafeFetchUrl } from "./fetch-page";
 import { randomUUID } from "crypto";
+import { adminRemovedPhoneBlocks, ADMIN_REMOVED } from "./admin-removed-phone";
 
 /** Normalize a stored phone number to 8 national digits: strip every
  *  non-digit, then strip a leading 0047/47 country code when exactly 8
@@ -175,6 +176,8 @@ export type PhoneWriteOutcome =
   | "rejected_no_source_url"
   | "rejected_source_url_invalid"
   | "rejected_not_on_source_page"
+  /** the same number an admin removed with content-correction (admin-removed-phone.ts) */
+  | "rejected_admin_removed"
   | "fetch_failed"
   | "cooldown_skipped";
 
@@ -326,6 +329,10 @@ export async function guardAutoPhoneWrite(opts: {
   /** Per-caller opt-in: an `owner` provenance record for the same number
    *  counts as an owner relay. Default false; no route opts in today. */
   acceptOwnerProvenanceRecord?: boolean;
+  /** dev-request 2026-11-30 (point 6): when given, the same number an admin
+   *  removed with content-correction is refused (rejected_admin_removed)
+   *  before any page fetch. An owner relay still wins. */
+  adminRemovedCheck?: { db: { prepare(sql: string): { get(...params: unknown[]): unknown } }; agentId: string };
 }): Promise<PhoneWriteVerdict> {
   const phone = opts.phone;
   if (!phone.trim()) return { allowed: true, outcome: "cleared", source_url: null };
@@ -343,6 +350,15 @@ export async function guardAutoPhoneWrite(opts: {
   }
   if (opts.acceptOwnerProvenanceRecord && hasOwnerPhoneProvenance(phone, opts.fieldProvenancePhone)) {
     return { allowed: true, outcome: "owner_relay", source_url: null };
+  }
+  if (opts.adminRemovedCheck && adminRemovedPhoneBlocks(opts.adminRemovedCheck.db, opts.adminRemovedCheck.agentId, phone)) {
+    return {
+      allowed: false,
+      outcome: "rejected_admin_removed",
+      source_url: null,
+      detail: ADMIN_REMOVED,
+      ...(evidenceRejected ? { owner_relay_evidence_rejected: evidenceRejected } : {}),
+    };
   }
   const sourceUrl = findPhoneSourceUrl(phone, {
     explicitSourceUrl: opts.explicitSourceUrl,

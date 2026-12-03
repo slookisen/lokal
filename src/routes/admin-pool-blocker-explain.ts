@@ -44,9 +44,11 @@
 import { Router, Request, Response } from "express";
 import { getDb, isContentQualified, retailShopPoolBlockers } from "../database/init";
 import { isBlocked } from "../services/blocklist-service";
+import { hasContactRetentionMarkers } from "../services/privacy-retention";
 import { hasHomepageContactProvenance } from "../services/homepage-contact-provenance";
 import { buildCrossPlatformIdentity } from "../services/cross-platform-match";
 import { getRecentlyEmailedAddresses, getCrossPlatformSuppressors, getOpenExperiencesDb } from "../services/outreach-suppression-signals";
+import { loadRfbPromiseGivenEmails } from "../services/rfb-outreach-promise";
 
 const router = Router();
 
@@ -64,7 +66,7 @@ function getAdminKey(): string {
   return process.env.ADMIN_KEY || process.env.ANALYTICS_ADMIN_KEY || "";
 }
 
-function requireAdmin(req: Request, res: Response): boolean {
+export function requireAdmin(req: Request, res: Response): boolean {
   const expected = getAdminKey();
   if (!expected) {
     res.status(503).json({ error: "Admin not configured" });
@@ -163,7 +165,7 @@ function provenanceSourceCounts(raw: string | null): Record<string, number> {
 // already persisted in `agent_knowledge.verification_review_reason`. That
 // makes the reported blocker exactly what the verifier concluded on its
 // last pass, with `stale_as_of` so a caller can see how fresh it is.
-interface VerifierStoredVerdict {
+export interface VerifierStoredVerdict {
   domain_coherence?: { coherent?: boolean; reason?: string } | null;
   email_ownership_unproven?: boolean | null;
   // dev-request 2026-10-01-rfb-verifier-epostdomene-paa-tvers-av-tld: set by
@@ -193,10 +195,53 @@ interface VerifierStoredVerdict {
     verdict?: "pool_eligible" | "review_required" | "data_insufficient";
     conflict?: { values?: { source: string; value: string }[]; severity?: "minor" | "major" };
   } | null;
+  // dev-request 2026-11-29-rfb-adresseregel-vid-adressen-stopper-ikke-
+  // profilen (spec 4): the wide address rule's "address uncertain" marker,
+  // stamped by the verifier only while RFB_ADDRESS_WIDE_RULE_ENABLED is on.
+  address_uncertain?: {
+    rule?: string;
+    reason?: string;
+    kommune_check?: string;
+    decision?: string;
+    values?: unknown;
+    judge?: { approved?: boolean; reason?: string | null; infra_failure?: boolean; judge_unavailable?: boolean } | null;
+  } | null;
   [key: string]: unknown;
 }
 
-function parseReviewReason(raw: string | null): VerifierStoredVerdict | null {
+/**
+ * dev-request 2026-11-29-rfb-adresseregel-vid-adressen-stopper-ikke-profilen
+ * (spec 4): the stored "address uncertain" marker as shown per agent, or null
+ * when the verifier has not stamped one (flag off, or the rule did not apply).
+ * READ-ONLY.
+ */
+export function addressUncertainView(v: VerifierStoredVerdict | null): {
+  reason: string | null;
+  kommune_check: string | null;
+  decision: string | null;
+  values: unknown;
+  judge: { approved: boolean; reason: string | null; infra_failure: boolean; judge_unavailable: boolean } | null;
+} | null {
+  const m = v?.address_uncertain;
+  if (!m || typeof m !== "object" || Array.isArray(m)) return null;
+  const j = m.judge && typeof m.judge === "object" ? m.judge : null;
+  return {
+    reason: typeof m.reason === "string" ? m.reason : null,
+    kommune_check: typeof m.kommune_check === "string" ? m.kommune_check : null,
+    decision: typeof m.decision === "string" ? m.decision : null,
+    values: Array.isArray(m.values) ? m.values : [],
+    judge: j
+      ? {
+          approved: j.approved === true,
+          reason: typeof j.reason === "string" ? j.reason : null,
+          infra_failure: j.infra_failure === true,
+          judge_unavailable: j.judge_unavailable === true,
+        }
+      : null,
+  };
+}
+
+export function parseReviewReason(raw: string | null): VerifierStoredVerdict | null {
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw);
@@ -218,6 +263,11 @@ function secondLineView(
   reasons: unknown;
   sources: string[];
   judge_reason: string | null;
+  // dev-request 2026-11-25-dommerfeil-skal-ikke-nedgradere-verifiserte-
+  // profiler (punkt 4): the judge gave no verdict (infra failure) / was not
+  // called because the run had given up on it. false for older verdicts.
+  infra_failure: boolean;
+  judge_unavailable: boolean;
   as_of: string | null;
 } | null {
   const sl = v?.second_line;
@@ -229,6 +279,8 @@ function secondLineView(
     reasons: o.reasons ?? null,
     sources: Array.isArray(o.sources) ? (o.sources as unknown[]).filter((x): x is string => typeof x === "string") : [],
     judge_reason: typeof o.judge_reason === "string" ? o.judge_reason : null,
+    infra_failure: o.infra_failure === true,
+    judge_unavailable: o.judge_unavailable === true,
     as_of: asOf,
   };
 }
@@ -346,7 +398,7 @@ function withinDays(iso: string | null, days: number, nowMs: number): boolean {
 // object (unconditionally stamped by the verifier for every row it
 // processes) in addition to the new explicit top-level flag, for the same
 // historical-coverage reason.
-function quarantineReasons(
+export function quarantineReasons(
   fieldProvenanceRaw: string | null,
   storedVerdict: VerifierStoredVerdict | null,
 ): string[] {
@@ -372,6 +424,15 @@ function quarantineReasons(
     }
   } else if (addressVerdict === "data_insufficient") {
     reasons.push("quarantine:address_data_insufficient");
+  }
+  // dev-request 2026-11-29-rfb-adresseregel-vid-adressen-stopper-ikke-
+  // profilen (spec 2): the wide rule sent the row to the second-line judge
+  // (addresses in different kommuner) and the judge said no. Only present
+  // when the verifier stamped the marker (flag on).
+  const wideJudge = storedVerdict?.address_uncertain?.judge;
+  if (wideJudge && typeof wideJudge === "object" && wideJudge.approved === false &&
+      wideJudge.infra_failure !== true && wideJudge.judge_unavailable !== true) {
+    reasons.push("quarantine:address_wide_rule_judge_rejected");
   }
 
   let websiteOwnershipUnverified = storedVerdict?.website_ownership_unverified === true;
@@ -407,6 +468,47 @@ function quarantineReasons(
   }
   return reasons;
 }
+
+// contacted_at = MAX(sent_at) of outbound CRM messages to a.contact_email.
+// Slettefrist slice A: messages the 24-month retention job deleted are kept
+// as crm_contacts.retention_last_outbound_at, so the newer of the two is
+// used (same value as before the cleanup). Expects `a` = agents in the outer
+// query. Exported so GET /admin/address-conflict-breakdown selects the same
+// "uncontacted" cohort as this route (dev-request 2026-11-15-rfb-
+// adressekonflikt-smal-regel-torrkjoring, G1). Constant SQL, no user input.
+export function buildContactedAtSql(db: ReturnType<typeof getDb>): string {
+  const liveContactedSql = `(
+             SELECT MAX(m.sent_at)
+             FROM crm_messages m
+             JOIN crm_threads t ON t.id = m.thread_id
+             JOIN crm_contacts c ON c.id = t.contact_id
+             WHERE m.direction = 'out'
+               AND a.contact_email IS NOT NULL AND a.contact_email != ''
+               AND LOWER(c.email) = LOWER(a.contact_email)
+           )`;
+  const retainedContactedSql = `(
+             SELECT MAX(cr.retention_last_outbound_at)
+             FROM crm_contacts cr
+             WHERE a.contact_email IS NOT NULL AND a.contact_email != ''
+               AND LOWER(cr.email) = LOWER(a.contact_email)
+           )`;
+  return hasContactRetentionMarkers(db)
+    ? `(CASE WHEN ${retainedContactedSql} IS NULL THEN ${liveContactedSql}
+             WHEN ${liveContactedSql} IS NULL THEN ${retainedContactedSql}
+             WHEN ${liveContactedSql} >= ${retainedContactedSql} THEN ${liveContactedSql}
+             ELSE ${retainedContactedSql} END)`
+    : liveContactedSql;
+}
+
+// The outreach_ready_pool VIEW's outreach_sent_log exclusion, re-derived 1:1
+// (expects `a` = agents and `k` = agent_knowledge in the outer query). Shared
+// with GET /admin/address-conflict-breakdown for the same reason as above.
+export const ALREADY_SENT_SQL = `EXISTS(
+             SELECT 1 FROM outreach_sent_log o
+             WHERE o.vertical_id = 'rfb'
+               AND (o.agent_id = a.id
+                    OR (o.recipient_email IS NOT NULL AND o.recipient_email = LOWER(k.email)))
+           )`;
 
 router.get("/", (req: Request, res: Response) => {
   if (!requireAdmin(req, res)) return;
@@ -445,6 +547,11 @@ router.get("/", (req: Request, res: Response) => {
   // outreach-suppression-signals.ts.
   const recentlyEmailedAddresses = getRecentlyEmailedAddresses(db, cooldownDays);
   const crossPlatformSuppressors = getCrossPlatformSuppressors(db, cooldownDays, { expDb: getOpenExperiencesDb() });
+  // dev-request 2026-11-15-rfb-utsending-loftesetning-holdes: the gate's
+  // mode=second promise_given set, same helper.
+  const promiseGivenEmails = loadRfbPromiseGivenEmails(db);
+
+  const contactedAtSql = buildContactedAtSql(db);
 
   const stmt = db.prepare(`
     SELECT a.id AS id, a.name AS name, a.umbrella_type AS umbrella_type,
@@ -464,21 +571,8 @@ router.get("/", (req: Request, res: Response) => {
            k.pending_verify_parked_since AS pending_verify_parked_since,
            k.no_yield_streak AS no_yield_streak, k.wrong_entity_streak AS wrong_entity_streak,
            k.last_enrichment_attempt_at AS last_enrichment_attempt_at,
-           (
-             SELECT MAX(m.sent_at)
-             FROM crm_messages m
-             JOIN crm_threads t ON t.id = m.thread_id
-             JOIN crm_contacts c ON c.id = t.contact_id
-             WHERE m.direction = 'out'
-               AND a.contact_email IS NOT NULL AND a.contact_email != ''
-               AND LOWER(c.email) = LOWER(a.contact_email)
-           ) AS contacted_at,
-           EXISTS(
-             SELECT 1 FROM outreach_sent_log o
-             WHERE o.vertical_id = 'rfb'
-               AND (o.agent_id = a.id
-                    OR (o.recipient_email IS NOT NULL AND o.recipient_email = LOWER(k.email)))
-           ) AS already_sent,
+           ${contactedAtSql} AS contacted_at,
+           ${ALREADY_SENT_SQL} AS already_sent,
            EXISTS(SELECT 1 FROM outreach_ready_pool p WHERE p.agent_id = a.id) AS in_pool
       FROM agents a
       LEFT JOIN agent_knowledge k ON k.agent_id = a.id
@@ -531,6 +625,8 @@ router.get("/", (req: Request, res: Response) => {
       }).blocked,
       recent_crm_send_email_match: email.length > 0 && recentlyEmailedAddresses.has(emailLower),
       cross_platform_cooldown: crossPlatformFound !== undefined,
+      // Holds the address in mode=second (and at compose) — see rfb-outreach-promise.ts.
+      promise_given: email.length > 0 && promiseGivenEmails.has(emailLower),
     };
 
     // ── Funnel A: outreach-ready pool legs (admin-outreach-pool.ts order) ──
@@ -667,6 +763,9 @@ router.get("/", (req: Request, res: Response) => {
       // outcome and terminal reason from the stored verdict (all statuses).
       second_line: secondLineView(storedVerdict, row.last_verified_at),
       terminal_reason: terminalReasonView(storedVerdict),
+      // dev-request 2026-11-29-rfb-adresseregel-vid-adressen-stopper-ikke-
+      // profilen (spec 4): the address-uncertain marker (all statuses).
+      address_uncertain: addressUncertainView(storedVerdict),
       crawl_auto_select: {
         eligible: crawlBlockers.length === 0,
         blockers: crawlBlockers,

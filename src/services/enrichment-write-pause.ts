@@ -187,7 +187,10 @@ export interface EnrichmentWritePausePatch {
   enabled: boolean;
   /** Required when enabled === true. Ignored when clearing (kept for audit). */
   reason?: string | null;
-  /** Who set the pause. Falls back to `actor` when absent. */
+  /**
+   * Who set the pause. Falls back to `actor` when absent. Not stored when the
+   * pause is already on: the row keeps who first set it.
+   */
   triggered_by?: string | null;
   /**
    * REQUIRED when enabled === false. There is no default and no fallback to
@@ -209,9 +212,14 @@ function trimmedOrNull(value: unknown): string | null {
  *
  * The asymmetry lives HERE, in the API, not merely in a caller's discipline:
  *
- *   enabled: true  → `reason` is mandatory; stamps triggered_at/triggered_by
- *                    and clears any stale cleared_at/cleared_by (a new pause
- *                    supersedes the previous lift).
+ *   enabled: true  → `reason` is mandatory. When the vertical is NOT already
+ *                    paused (no row, or a lifted one): stamps
+ *                    triggered_at/triggered_by and clears any stale
+ *                    cleared_at/cleared_by (a new pause supersedes the
+ *                    previous lift). When the pause is ALREADY on: only
+ *                    `reason` is updated — triggered_at/triggered_by keep
+ *                    saying when and by whom the pause was first set, so
+ *                    posting an active pause again does not move its start.
  *   enabled: false → `cleared_by` is mandatory; stamps cleared_at/cleared_by
  *                    and PRESERVES reason/triggered_at/triggered_by so the
  *                    record of what was paused and why survives the lift.
@@ -236,6 +244,9 @@ export function setEnrichmentWritePause(
       );
     }
     const triggeredBy = trimmedOrNull(patch.triggered_by) ?? actor;
+    // The CASEs read the row as it stood BEFORE this statement (SQLite
+    // evaluates every SET expression against the old row): a pause that is
+    // already on, with a start time, keeps its triggered_at/triggered_by.
     db.prepare(
       `INSERT INTO enrichment_write_pause
          (vertical, enabled, reason, triggered_at, triggered_by, cleared_at, cleared_by)
@@ -243,8 +254,14 @@ export function setEnrichmentWritePause(
        ON CONFLICT(vertical) DO UPDATE SET
          enabled = 1,
          reason = excluded.reason,
-         triggered_at = excluded.triggered_at,
-         triggered_by = excluded.triggered_by,
+         triggered_at = CASE
+           WHEN enrichment_write_pause.enabled = 1 AND enrichment_write_pause.triggered_at IS NOT NULL
+             THEN enrichment_write_pause.triggered_at
+           ELSE excluded.triggered_at END,
+         triggered_by = CASE
+           WHEN enrichment_write_pause.enabled = 1 AND enrichment_write_pause.triggered_at IS NOT NULL
+             THEN enrichment_write_pause.triggered_by
+           ELSE excluded.triggered_by END,
          cleared_at = NULL,
          cleared_by = NULL`,
     ).run({ vertical, reason, triggered_by: triggeredBy });

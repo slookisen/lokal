@@ -35,17 +35,30 @@ const VERIFIED = "2026-10-16";
 const STDIO_DESC = "Stdio-transport package for local Claude Desktop / Cursor / Cline installs.";
 const A2A_DESC = "A2A protocol registry listing — direct JSON-RPC at /a2a.";
 
-const RFB_GPT = "https://chatgpt.com/g/g-69dbf8593c1c81919050f8da98cd327d-rett-fra-bonden";
+// Rett fra Bonden's ChatGPT app (MCP on rettfrabonden.com/mcp). Replaces the RFB Custom
+// GPT, which OpenAI retires on 2026-12-11. Single source for every "ChatGPT" link on the
+// RFB site (seo.ts homepage buttons, discovery.ts llms.txt); src/public/app.html is static
+// and carries the same literal.
+export const RFB_CHATGPT_APP_URL =
+  "https://chatgpt.com/plugins/plugin_asdk_app_6acbf3965a9881918afbcacd99a8e157";
+// Rett fra Bonden in Claude — single source for every "Claude" link on the RFB site (seo.ts
+// homepage buttons + /teknologi#claude-mcp + /guide-mat-ai, discovery.ts llms.txt);
+// src/public/app.html is static and carries the same literal. RFB is not yet published in
+// Claude's connector directory (in review), so this opens Claude's pre-filled "Add custom
+// connector" dialog (name + https://rettfrabonden.com/mcp). Once published, replace it with
+// "https://claude.ai/directory/connectors/rett-fra-bonden" (one line; update app.html too).
+// Deliberately NOT a CHANNELS entry: x-distribution probes expect 200, and claude.ai
+// answers 403 to robots, so a claude.ai probe would always read as broken.
+export const RFB_CLAUDE_CONNECTOR_URL =
+  "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Rett%20fra%20Bonden&connectorUrl=https%3A%2F%2Frettfrabonden.com%2Fmcp";
 const DENTAL_GPT = "https://chatgpt.com/g/g-6a21e79241cc8191a04642bda508e42b-finn-tannlege-i-norge";
+// No Smithery entry (removed 2026-11-29, dev-request 2026-11-29-gjennomgang-fem-kodefeil K4):
+// Smithery shut down its hosted proxy on 2026-10-31, and the listing page
+// https://smithery.ai/servers/@slookisen/rettfrabonden answers 404 «Not found». Add the
+// channel back only with a listing that answers 200 (x-distribution probes expect 200).
 
 const CHANNELS: Record<DistributionVertical, Entry[]> = {
   rfb: [
-    {
-      channel: "smithery",
-      url: "https://smithery.ai/servers/@slookisen/rettfrabonden",
-      install: "https://server.smithery.ai/@slookisen/rettfrabonden",
-      description: "Public Smithery listing of the lokal MCP server (rett-fra-bonden). Reads are open; writes require X-API-Key.",
-    },
     {
       channel: "npm",
       url: "https://www.npmjs.com/package/lokal-mcp",
@@ -78,9 +91,9 @@ const CHANNELS: Record<DistributionVertical, Entry[]> = {
     },
     {
       channel: "custom-gpt",
-      url: RFB_GPT,
-      install: RFB_GPT,
-      description: "ChatGPT Custom GPT — Rett fra Bonden local-food discovery; Actions on rettfrabonden.com/openapi.yaml.",
+      url: RFB_CHATGPT_APP_URL,
+      install: RFB_CHATGPT_APP_URL,
+      description: "ChatGPT app — Rett fra Bonden local-food discovery (MCP on rettfrabonden.com).",
     },
     {
       channel: "agenstry",

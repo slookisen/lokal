@@ -9,6 +9,22 @@
 //   * dry-run by DEFAULT. `apply` must be an explicit truthy form.
 //   * Row-level lock: if EITHER agent in the pair has `agents.claimed_at`,
 //     the WHOLE PAIR is skipped (`skipped_claimed`) — neither row is touched.
+//     Per-pair opt-in `allow_claimed_survivor: true` (strict boolean `true`
+//     only) lifts this for the SURVIVOR side alone: the pair is then not
+//     skipped merely because the survivor is claimed. A claimed DUPLICATE is
+//     ALWAYS `skipped_claimed`, with or without the option. Everything else
+//     (fill-only, the survivor's curated_fields per-field lock, provenance
+//     append, audit rows, duplicate deactivation) is unchanged — a claimed
+//     survivor's owner-set values are never overwritten because fill-only
+//     only writes blank fields and curated fields are skipped. The duplicate's
+//     own curated_fields are never consulted (it is only read, then
+//     deactivated). The option is honoured on both the dry-run plan and the
+//     in-transaction re-check on apply. Any present value other than the
+//     booleans true/false (e.g. "true", 1) rejects that item as
+//     `rejected_invalid_item` (detail `allow_claimed_survivor_must_be_boolean`)
+//     so a caller never believes it opted in when it did not. When the option
+//     is true the result item echoes `allow_claimed_survivor: true`; without
+//     it (absent or false) the result item is exactly as before.
 //   * Per-field lock: `agent_knowledge.curated_fields` on the SURVIVOR is
 //     checked before filling each field. A locked field is skipped on its
 //     own (`skipped_curated_field:<name>`) — it does not abort the pair.
@@ -41,6 +57,17 @@
 // numeric/rating columns, and data_source/auto_sources/timestamps are
 // explicitly OUT OF SCOPE for this fill-only pass — see the dev-request.
 //
+// ── Shared core (claim-merge-approve) ────────────────────────────────────
+// The per-pair core (readAgentSnapshot → computeFillPlan → applyMergeWrites)
+// is exported so POST /admin/agents/claim-merge-approve (eierkrav D1,
+// services/claim-merge-approve.ts) runs the SAME fill-only / curated-lock /
+// append-only-provenance / audit / deactivation discipline instead of a copy.
+// That caller opts in to `{ g8: true }`, which ALSO fill-only moves opening
+// hours, the delivery fields the profile page shows (delivery_options,
+// delivery_radius, min_order_value) and the map point (agents.lat/lng with
+// its geo_precision/geocode_source/geocode_outcome). Without the option —
+// this route — the plan, the writes and the outcome are exactly as above.
+//
 // ── The trap this route avoids ───────────────────────────────────────────
 // A naive "just UPDATE the survivor with the duplicate's values" would
 // silently clobber curated/owner-set data and would leave the duplicate
@@ -53,6 +80,7 @@ import { Router, Request, Response } from "express";
 import { randomUUID } from "crypto";
 import { getDb } from "../database/init";
 import { coerceProvenanceToArrayShape } from "../services/cross-source-validator";
+import { invalidateAgentGeocode } from "../services/agent-geocode-reset";
 
 const router = Router();
 
@@ -100,6 +128,31 @@ export type KnowledgeMergeField = (typeof KNOWLEDGE_MERGE_FIELDS)[number];
 /** '' and NULL both count as "blank" for every field this route touches. */
 export function isBlank(v: string | null | undefined): boolean {
   return v === null || v === undefined || v === "";
+}
+
+/** G8 (claim-merge-approve only): agent_knowledge columns the profile page
+ *  shows for opening hours and delivery (routes/seo.ts producer page). */
+export const G8_KNOWLEDGE_FIELDS = ["opening_hours", "delivery_options", "delivery_radius", "min_order_value"] as const;
+export type G8KnowledgeField = (typeof G8_KNOWLEDGE_FIELDS)[number];
+
+/** G8: the map point — agents.lat/lng and the provenance of that position
+ *  (geo-precision.ts honesty rule), moved together as one unit. */
+export const MAP_POINT_FIELDS = ["lat", "lng", "geo_precision", "geocode_source", "geocode_outcome"] as const;
+export type MapPointField = (typeof MAP_POINT_FIELDS)[number];
+
+type ScalarValue = string | number | null;
+
+/** G8 blank: NULL, '' (after trim), or an empty JSON array/object — the
+ *  column defaults ('[]') count as "nothing set". */
+export function isBlankG8(v: ScalarValue | undefined): boolean {
+  if (v === null || v === undefined) return true;
+  if (typeof v === "number") return false;
+  const t = v.trim();
+  return t === "" || t === "[]" || t === "{}";
+}
+
+function normAddress(v: string | null): string {
+  return (v ?? "").trim().toLowerCase().replace(/\s+/g, " ");
 }
 
 /**
@@ -170,7 +223,7 @@ export function mergeFieldProvenance(
 }
 
 // ── Row snapshot ─────────────────────────────────────────────────────────
-interface AgentSnapshot {
+export interface AgentSnapshot {
   id: string;
   claimedAt: string | null;
   contactEmail: string | null;
@@ -178,6 +231,9 @@ interface AgentSnapshot {
   mergedInto: string | null;
   hasKnowledgeRow: boolean;
   knowledge: Record<KnowledgeMergeField, string | null>;
+  /** G8 columns — read always, used only with `{ g8: true }`. */
+  g8Knowledge: Record<G8KnowledgeField, ScalarValue>;
+  mapPoint: Record<MapPointField, ScalarValue>;
   curatedFields: string | null;
   fieldProvenance: string | null;
 }
@@ -188,13 +244,17 @@ interface AgentSnapshot {
  * note — an INNER JOIN here would silently make such rows un-mergeable).
  * `k_agent_id IS NULL` is the join-miss signal used to set hasKnowledgeRow.
  */
-function readAgentSnapshot(db: ReturnType<typeof getDb>, id: string): AgentSnapshot | null {
+export function readAgentSnapshot(db: ReturnType<typeof getDb>, id: string): AgentSnapshot | null {
   const row = db
     .prepare(
       `SELECT a.id AS a_id, a.claimed_at AS a_claimed_at, a.contact_email AS a_contact_email,
               a.is_active AS a_is_active, a.merged_into AS a_merged_into,
+              a.lat AS a_lat, a.lng AS a_lng, a.geo_precision AS a_geo_precision,
+              a.geocode_source AS a_geocode_source, a.geocode_outcome AS a_geocode_outcome,
               k.agent_id AS k_agent_id, k.address AS k_address, k.postal_code AS k_postal_code,
               k.website AS k_website, k.phone AS k_phone, k.email AS k_email, k.about AS k_about,
+              k.opening_hours AS k_opening_hours, k.delivery_options AS k_delivery_options,
+              k.delivery_radius AS k_delivery_radius, k.min_order_value AS k_min_order_value,
               k.curated_fields AS k_curated_fields, k.field_provenance AS k_field_provenance
          FROM agents a
          LEFT JOIN agent_knowledge k ON k.agent_id = a.id
@@ -221,21 +281,51 @@ function readAgentSnapshot(db: ReturnType<typeof getDb>, id: string): AgentSnaps
       email: row.k_email as string | null,
       about: row.k_about as string | null,
     },
+    g8Knowledge: {
+      opening_hours: row.k_opening_hours,
+      delivery_options: row.k_delivery_options,
+      delivery_radius: row.k_delivery_radius,
+      min_order_value: row.k_min_order_value,
+    },
+    mapPoint: {
+      lat: row.a_lat,
+      lng: row.a_lng,
+      geo_precision: row.a_geo_precision,
+      geocode_source: row.a_geocode_source,
+      geocode_outcome: row.a_geocode_outcome,
+    },
     curatedFields: row.k_curated_fields as string | null,
     fieldProvenance: row.k_field_provenance as string | null,
   };
 }
 
 // ── Fill plan ────────────────────────────────────────────────────────────
-interface FieldFillPlan {
-  field: string; // "contact_email" | KnowledgeMergeField
+export interface FieldFillPlan {
+  field: string; // "contact_email" | KnowledgeMergeField | G8KnowledgeField | MapPointField
   table: "agents" | "agent_knowledge";
-  newValue: string;
+  newValue: string | number | null;
 }
 
-interface MergePlan {
+export interface MergePlan {
   fillable: FieldFillPlan[];
   curatedSkipped: string[];
+  /** G8 only: the map point (MAP_POINT_FIELDS) is moved from the duplicate. */
+  mapPointMoved?: boolean;
+  /** G8 only: why a map point the survivor lacks was NOT moved. */
+  mapPointSkipped?: string;
+  /** G8 only: the survivor's address is filled from the duplicate while the
+   *  survivor keeps its own map point → re-geocode it (invalidateAgentGeocode). */
+  geocodeReset?: boolean;
+}
+
+export interface FillPlanOptions {
+  /** claim-merge-approve: also fill-only move G8 fields + the map point. */
+  g8?: boolean;
+}
+
+function knowledgeOldValue(survivor: AgentSnapshot, field: string): ScalarValue {
+  if ((G8_KNOWLEDGE_FIELDS as readonly string[]).includes(field)) return survivor.g8Knowledge[field as G8KnowledgeField];
+  return survivor.knowledge[field as KnowledgeMergeField];
 }
 
 /**
@@ -247,7 +337,7 @@ interface MergePlan {
  * curatedSkipped, not in fillable — it does not affect any other field or
  * the pair's overall outcome.
  */
-function computeFillPlan(survivor: AgentSnapshot, duplicate: AgentSnapshot): MergePlan {
+export function computeFillPlan(survivor: AgentSnapshot, duplicate: AgentSnapshot, opts: FillPlanOptions = {}): MergePlan {
   const fillable: FieldFillPlan[] = [];
   const curatedSkipped: string[] = [];
 
@@ -271,7 +361,60 @@ function computeFillPlan(survivor: AgentSnapshot, duplicate: AgentSnapshot): Mer
     }
   }
 
-  return { fillable, curatedSkipped };
+  if (!opts.g8) return { fillable, curatedSkipped };
+
+  // ── G8 (claim-merge-approve only) ──────────────────────────────────────
+  for (const field of G8_KNOWLEDGE_FIELDS) {
+    const survivorVal = survivor.g8Knowledge[field];
+    const dupVal = duplicate.g8Knowledge[field];
+    if (isBlankG8(survivorVal) && !isBlankG8(dupVal)) {
+      if (isFieldCurated(survivor.curatedFields, field)) {
+        curatedSkipped.push(field);
+      } else {
+        fillable.push({ field, table: "agent_knowledge", newValue: dupVal });
+      }
+    }
+  }
+
+  // The address the survivor will carry after the fills above.
+  const addressFilled = fillable.some((f) => f.field === "address");
+  const finalAddress = addressFilled ? duplicate.knowledge.address : survivor.knowledge.address;
+  const finalPostal = fillable.some((f) => f.field === "postal_code") ? duplicate.knowledge.postal_code : survivor.knowledge.postal_code;
+
+  // Any half of a point counts as "has one" — fill-only never overwrites it.
+  const survivorHasPoint = survivor.mapPoint.lat !== null || survivor.mapPoint.lng !== null;
+  const duplicateHasPoint = duplicate.mapPoint.lat !== null && duplicate.mapPoint.lng !== null;
+  let mapPointMoved = false;
+  let mapPointSkipped: string | undefined;
+  if (!survivorHasPoint && duplicateHasPoint) {
+    if (isFieldCurated(survivor.curatedFields, "lat") || isFieldCurated(survivor.curatedFields, "lng")) {
+      curatedSkipped.push("lat", "lng");
+      mapPointSkipped = "curated";
+    } else if (
+      // The duplicate's point belongs to the duplicate's address. Moved only
+      // when the survivor ends up at that same address (or has none) — a
+      // point for another address would put the farm in the wrong place; the
+      // geocode worker places the survivor's own address instead.
+      !isBlank(finalAddress) &&
+      (normAddress(finalAddress) !== normAddress(duplicate.knowledge.address) ||
+        (!isBlank(finalPostal) && !isBlank(duplicate.knowledge.postal_code) && String(finalPostal).trim() !== String(duplicate.knowledge.postal_code).trim()))
+    ) {
+      mapPointSkipped = "address_differs";
+    } else {
+      for (const field of MAP_POINT_FIELDS) {
+        if (survivor.mapPoint[field] !== duplicate.mapPoint[field]) {
+          fillable.push({ field, table: "agents", newValue: duplicate.mapPoint[field] });
+        }
+      }
+      mapPointMoved = true;
+    }
+  }
+
+  // Address filled from the duplicate while the survivor keeps a point that
+  // was placed without that address → re-geocode (same as geocode-reset).
+  const geocodeReset = addressFilled && survivorHasPoint;
+
+  return { fillable, curatedSkipped, mapPointMoved, ...(mapPointSkipped ? { mapPointSkipped } : {}), geocodeReset };
 }
 
 function curatedDetail(curatedSkipped: string[]): string | undefined {
@@ -293,8 +436,146 @@ function curatedDetail(curatedSkipped: string[]): string | undefined {
  * block on the survivor having some unrelated merged_into value — only the
  * two conditions above are the defect this guards against.
  */
-function isAlreadyMergedPair(survivor: AgentSnapshot, duplicate: AgentSnapshot): boolean {
+export function isAlreadyMergedPair(survivor: AgentSnapshot, duplicate: AgentSnapshot): boolean {
   return !survivor.isActive || duplicate.mergedInto !== null;
+}
+
+// ── Contact / outreach history (dev-request
+//    2026-11-22-rfb-dubletter-samme-nettsted-sammenslaaing-og-utsending,
+//    point 2) ─────────────────────────────────────────────────────────────
+//
+// The outreach reply-block and the send/cooldown gates read per-agent history
+// by agent_id (admin-outreach-candidates.ts has_replied / is_opted_out:
+// crm_contacts.agent_id → crm_threads.contact_id → crm_messages; the
+// outreach_ready_pool VIEW and the second-touch cooldown: outreach_sent_log
+// .agent_id; the RFB marketing job's follow-up threading: rfb_marketing_send
+// _ledger.agent_id). A merge that only deactivates the duplicate leaves that
+// history on the dead row, so the surviving profile looks "never contacted /
+// never replied" and gets a follow-up after the farm already answered (real
+// incident: the reply sat on a contact still pointing at a merged profile).
+// The merge therefore re-points that history duplicate → survivor in the SAME
+// transaction as the deactivation:
+//
+//   crm_contacts.agent_id            duplicate → survivor
+//   crm_threads                      no agent column — threads hang off
+//                                    crm_threads.contact_id, so they follow
+//                                    their contact automatically; counted and
+//                                    audited, never updated themselves
+//   outreach_sent_log.agent_id       duplicate → survivor
+//   rfb_marketing_send_ledger.agent_id duplicate → survivor (when the table exists)
+//
+// Conflict rule: none of these UNIQUE constraints includes the agent column
+// (crm_contacts is UNIQUE(email, vertical_id); rfb_marketing_send_ledger is
+// UNIQUE(day, recipient_email); outreach_sent_log has none), so re-pointing
+// can never collide. When the survivor already has its own rows (e.g. its own
+// contact under another address), the survivor's rows are left exactly as
+// they are and the duplicate's rows are added next to them — a union. No row
+// is ever deleted or folded into another, so no reply, opt-out (contact
+// status) or send is lost and every move is reversible from the audit rows.
+//
+// Audit: one agent_knowledge_audit row per table that actually moved
+// (field_name `merge_moved:<table>`, on the DUPLICATE's id like the 'merge'
+// row, old_value = duplicate_id, new_value = survivor_id, notes = JSON with
+// count + moved ids). Rollback = UPDATE <table> SET agent_id = old_value
+// WHERE id IN (notes.ids); threads follow their contacts.
+
+/** Per-table counts of the history a merge moves (or would move). */
+export interface HistoryMoveCounts {
+  crm_contacts: number;
+  crm_threads: number;
+  outreach_sent_log: number;
+  rfb_marketing_send_ledger: number;
+}
+
+function tableExists(db: ReturnType<typeof getDb>, name: string): boolean {
+  return !!db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`).get(name);
+}
+
+/** The duplicate's history row ids per table (exported for the old-merge
+ *  backfill, admin-agents-merge-history-backfill.ts). */
+export interface HistoryRows {
+  crm_contacts: string[];
+  crm_threads: string[];
+  outreach_sent_log: number[];
+  rfb_marketing_send_ledger: number[];
+}
+
+export function readDuplicateHistory(db: ReturnType<typeof getDb>, duplicateId: string): HistoryRows {
+  const ids = <T>(sql: string): T[] => (db.prepare(sql).all(duplicateId) as Array<{ id: T }>).map((r) => r.id);
+  return {
+    crm_contacts: ids<string>(`SELECT id FROM crm_contacts WHERE agent_id = ? ORDER BY id`),
+    crm_threads: ids<string>(
+      `SELECT t.id AS id FROM crm_threads t JOIN crm_contacts c ON c.id = t.contact_id WHERE c.agent_id = ? ORDER BY t.id`,
+    ),
+    outreach_sent_log: ids<number>(`SELECT id FROM outreach_sent_log WHERE agent_id = ? ORDER BY id`),
+    rfb_marketing_send_ledger: tableExists(db, "rfb_marketing_send_ledger")
+      ? ids<number>(`SELECT id FROM rfb_marketing_send_ledger WHERE agent_id = ? ORDER BY id`)
+      : [],
+  };
+}
+
+function countsOf(rows: HistoryRows): HistoryMoveCounts {
+  return {
+    crm_contacts: rows.crm_contacts.length,
+    crm_threads: rows.crm_threads.length,
+    outreach_sent_log: rows.outreach_sent_log.length,
+    rfb_marketing_send_ledger: rows.rfb_marketing_send_ledger.length,
+  };
+}
+
+/** Dry-run: what moveAgentHistory would move. Reads only. */
+export function countHistoryToMove(db: ReturnType<typeof getDb>, duplicateId: string): HistoryMoveCounts {
+  return countsOf(readDuplicateHistory(db, duplicateId));
+}
+
+/**
+ * Re-points the duplicate's contact / outreach history onto the survivor (see
+ * the block comment above for tables, conflict rule and audit). Caller owns
+ * the surrounding transaction. Returns what moved.
+ */
+export function moveAgentHistory(
+  db: ReturnType<typeof getDb>,
+  survivorId: string,
+  duplicateId: string,
+  reason: string,
+  batchTag: string,
+): HistoryMoveCounts {
+  const rows = readDuplicateHistory(db, duplicateId);
+  if (rows.crm_contacts.length > 0) {
+    db.prepare(`UPDATE crm_contacts SET agent_id = ? WHERE agent_id = ?`).run(survivorId, duplicateId);
+  }
+  if (rows.outreach_sent_log.length > 0) {
+    db.prepare(`UPDATE outreach_sent_log SET agent_id = ? WHERE agent_id = ?`).run(survivorId, duplicateId);
+  }
+  if (rows.rfb_marketing_send_ledger.length > 0) {
+    db.prepare(`UPDATE rfb_marketing_send_ledger SET agent_id = ? WHERE agent_id = ?`).run(survivorId, duplicateId);
+  }
+
+  const audit = db.prepare(
+    `INSERT INTO agent_knowledge_audit
+       (id, agent_id, field_name, old_value, new_value, changed_by, changed_by_email, changed_at, notes)
+     VALUES (?, ?, ?, ?, ?, 'system', NULL, datetime('now'), ?)`,
+  );
+  for (const table of ["crm_contacts", "crm_threads", "outreach_sent_log", "rfb_marketing_send_ledger"] as const) {
+    const moved = rows[table] as Array<string | number>;
+    if (moved.length === 0) continue;
+    audit.run(
+      randomUUID(),
+      duplicateId,
+      `merge_moved:${table}`,
+      duplicateId,
+      survivorId,
+      JSON.stringify({
+        batch: batchTag,
+        reason,
+        table,
+        column: table === "crm_threads" ? "contact_id (follows crm_contacts, not updated)" : "agent_id",
+        count: moved.length,
+        ids: moved,
+      }),
+    );
+  }
+  return countsOf(rows);
 }
 
 // ── Writes ───────────────────────────────────────────────────────────────
@@ -302,18 +583,19 @@ function isAlreadyMergedPair(survivor: AgentSnapshot, duplicate: AgentSnapshot):
 /**
  * Performs the actual writes for one pair (agents.contact_email fill,
  * agent_knowledge fill/create + provenance append, audit rows, and the
- * mandatory duplicate deactivation + merge-decision audit row). Caller is
+ * mandatory duplicate deactivation + merge-decision audit row, and the
+ * contact / outreach history move — moveAgentHistory). Caller is
  * responsible for the surrounding transaction and the fresh claimed/curated
  * re-check.
  */
-function applyMergeWrites(
+export function applyMergeWrites(
   db: ReturnType<typeof getDb>,
   survivor: AgentSnapshot,
   duplicate: AgentSnapshot,
   plan: MergePlan,
   reason: string,
   batchTag: string,
-): { fieldsFilled: string[] } {
+): { fieldsFilled: string[]; historyMoved: HistoryMoveCounts } {
   const fieldsFilled: string[] = [];
 
   const contactFill = plan.fillable.find((f) => f.table === "agents" && f.field === "contact_email");
@@ -325,6 +607,19 @@ function applyMergeWrites(
        VALUES (?, ?, 'contact_email', ?, ?, 'system', NULL, datetime('now'), ?)`,
     ).run(randomUUID(), survivor.id, survivor.contactEmail, contactFill.newValue, `${batchTag}: ${reason}`);
     fieldsFilled.push("contact_email");
+  }
+
+  // G8 map point (only present with `{ g8: true }`): other `agents` columns.
+  for (const f of plan.fillable) {
+    if (f.table !== "agents" || f.field === "contact_email") continue;
+    if (!(MAP_POINT_FIELDS as readonly string[]).includes(f.field)) throw new Error(`unexpected agents fill: ${f.field}`);
+    db.prepare(`UPDATE agents SET ${f.field} = ? WHERE id = ?`).run(f.newValue, survivor.id);
+    db.prepare(
+      `INSERT INTO agent_knowledge_audit
+         (id, agent_id, field_name, old_value, new_value, changed_by, changed_by_email, changed_at, notes)
+       VALUES (?, ?, ?, ?, ?, 'system', NULL, datetime('now'), ?)`,
+    ).run(randomUUID(), survivor.id, f.field, survivor.mapPoint[f.field as MapPointField], f.newValue, `${batchTag}: ${reason}`);
+    fieldsFilled.push(f.field);
   }
 
   const knowledgeFills = plan.fillable.filter((f) => f.table === "agent_knowledge");
@@ -346,7 +641,7 @@ function applyMergeWrites(
     }
 
     for (const f of knowledgeFills) {
-      const oldValue = survivor.knowledge[f.field as KnowledgeMergeField];
+      const oldValue = knowledgeOldValue(survivor, f.field);
       db.prepare(
         `INSERT INTO agent_knowledge_audit
            (id, agent_id, field_name, old_value, new_value, changed_by, changed_by_email, changed_at, notes)
@@ -367,6 +662,28 @@ function applyMergeWrites(
     ).run(randomUUID(), survivor.id, survivor.fieldProvenance, mergedProvenance, `${batchTag}: ${reason}`);
   }
 
+  // G8: the survivor's address came from the duplicate but its map point was
+  // placed without it → clear the point so the geocode worker re-places it
+  // (invalidateAgentGeocode, same as POST /admin/agents/:id/geocode-reset).
+  // One audit row per cleared value carries the old point.
+  if (plan.geocodeReset) {
+    for (const field of MAP_POINT_FIELDS) {
+      const old = survivor.mapPoint[field];
+      if (old === null) continue;
+      db.prepare(
+        `INSERT INTO agent_knowledge_audit
+           (id, agent_id, field_name, old_value, new_value, changed_by, changed_by_email, changed_at, notes)
+         VALUES (?, ?, ?, ?, NULL, 'system', NULL, datetime('now'), ?)`,
+      ).run(randomUUID(), survivor.id, field, old, `${batchTag}: geocode reset (address filled from ${duplicate.id}): ${reason}`);
+    }
+    invalidateAgentGeocode(db, survivor.id);
+  }
+
+  // The duplicate's CRM contact / outreach history goes with the merge, so the
+  // survivor inherits "has replied / was contacted / opted out" (see the
+  // history block comment above moveAgentHistory).
+  const historyMoved = moveAgentHistory(db, survivor.id, duplicate.id, reason, batchTag);
+
   // Mandatory, independent of whether any field above was fillable: the
   // caller's decision to merge this pair is executed regardless.
   db.prepare(`UPDATE agents SET is_active = 0, merged_into = ? WHERE id = ?`).run(survivor.id, duplicate.id);
@@ -376,7 +693,7 @@ function applyMergeWrites(
      VALUES (?, ?, 'merge', ?, ?, 'system', NULL, datetime('now'), ?)`,
   ).run(randomUUID(), duplicate.id, duplicate.id, survivor.id, reason);
 
-  return { fieldsFilled };
+  return { fieldsFilled, historyMoved };
 }
 
 type PairOutcome =
@@ -393,14 +710,32 @@ interface PairResult {
   outcome: PairOutcome;
   fieldsFilled?: string[];
   detail?: string;
+  /** would_merge: history that would move; merged: history that moved. */
+  history?: HistoryMoveCounts;
+}
+
+/**
+ * Row-level claim lock. A claimed duplicate always blocks the pair; a claimed
+ * survivor blocks it unless the caller opted in per pair with
+ * `allow_claimed_survivor: true` (default false — every other caller keeps
+ * the original "either side claimed → skip" rule).
+ */
+export function isClaimBlocked(survivor: AgentSnapshot, duplicate: AgentSnapshot, allowClaimedSurvivor = false): boolean {
+  if (duplicate.claimedAt) return true;
+  return !!survivor.claimedAt && !allowClaimedSurvivor;
 }
 
 /** Dry-run preview: reads once, writes nothing. */
-function planMergePair(db: ReturnType<typeof getDb>, survivorId: string, duplicateId: string): PairResult {
+function planMergePair(
+  db: ReturnType<typeof getDb>,
+  survivorId: string,
+  duplicateId: string,
+  allowClaimedSurvivor = false,
+): PairResult {
   const survivor = readAgentSnapshot(db, survivorId);
   const duplicate = readAgentSnapshot(db, duplicateId);
   if (!survivor || !duplicate) return { outcome: "not_found" };
-  if (survivor.claimedAt || duplicate.claimedAt) return { outcome: "skipped_claimed" };
+  if (isClaimBlocked(survivor, duplicate, allowClaimedSurvivor)) return { outcome: "skipped_claimed" };
   if (isAlreadyMergedPair(survivor, duplicate)) return { outcome: "skipped_already_merged" };
 
   const plan = computeFillPlan(survivor, duplicate);
@@ -408,6 +743,7 @@ function planMergePair(db: ReturnType<typeof getDb>, survivorId: string, duplica
     outcome: "would_merge",
     fieldsFilled: plan.fillable.map((f) => f.field),
     detail: curatedDetail(plan.curatedSkipped),
+    history: countHistoryToMove(db, duplicateId),
   };
 }
 
@@ -424,19 +760,20 @@ function applyMergePair(
   duplicateId: string,
   reason: string,
   batchTag: string,
+  allowClaimedSurvivor = false,
 ): PairResult {
   try {
     const tx = db.transaction((): PairResult => {
       const survivor = readAgentSnapshot(db, survivorId);
       const duplicate = readAgentSnapshot(db, duplicateId);
       if (!survivor || !duplicate) return { outcome: "not_found" };
-      if (survivor.claimedAt || duplicate.claimedAt) return { outcome: "skipped_claimed" };
+      if (isClaimBlocked(survivor, duplicate, allowClaimedSurvivor)) return { outcome: "skipped_claimed" };
       if (isAlreadyMergedPair(survivor, duplicate)) return { outcome: "skipped_already_merged" };
 
       const plan = computeFillPlan(survivor, duplicate);
-      const { fieldsFilled } = applyMergeWrites(db, survivor, duplicate, plan, reason, batchTag);
+      const { fieldsFilled, historyMoved } = applyMergeWrites(db, survivor, duplicate, plan, reason, batchTag);
 
-      return { outcome: "merged", fieldsFilled, detail: curatedDetail(plan.curatedSkipped) };
+      return { outcome: "merged", fieldsFilled, detail: curatedDetail(plan.curatedSkipped), history: historyMoved };
     });
     return tx();
   } catch (e: any) {
@@ -448,21 +785,34 @@ interface ResultItem {
   survivor_id: string;
   duplicate_id: string;
   outcome: PairOutcome;
+  /** Echoed only when the caller set it to true for this pair. */
+  allow_claimed_survivor?: true;
   fields_filled?: string[];
   detail?: string;
+  /** Dry-run (would_merge only): contact / outreach history that would move. */
+  would_move?: HistoryMoveCounts;
+  /** Apply (merged only): contact / outreach history that moved. */
+  moved?: HistoryMoveCounts;
+}
+
+/** Dry-run by default: only an explicit truthy form (true, 1, "1", "true" in
+ *  the body, or ?apply=1|true) applies. Shared with claim-merge-approve. */
+export function isExplicitApply(bodyApply: unknown, queryApply?: unknown): boolean {
+  return (
+    bodyApply === true ||
+    bodyApply === 1 ||
+    bodyApply === "1" ||
+    bodyApply === "true" ||
+    queryApply === "1" ||
+    queryApply === "true"
+  );
 }
 
 router.post("/", (req: Request, res: Response) => {
   if (!requireAdmin(req, res)) return;
 
   const body = (req.body ?? {}) as { pairs?: unknown; apply?: unknown };
-  const apply =
-    body.apply === true ||
-    body.apply === 1 ||
-    body.apply === "1" ||
-    body.apply === "true" ||
-    req.query?.apply === "1" ||
-    req.query?.apply === "true";
+  const apply = isExplicitApply(body.apply, req.query?.apply);
   const dryRun = !apply;
 
   if (!Array.isArray(body.pairs) || body.pairs.length === 0) {
@@ -485,7 +835,7 @@ router.post("/", (req: Request, res: Response) => {
   const usedIds = new Set<string>();
 
   for (const raw of body.pairs as unknown[]) {
-    const it = (raw ?? {}) as { survivor_id?: unknown; duplicate_id?: unknown; reason?: unknown };
+    const it = (raw ?? {}) as { survivor_id?: unknown; duplicate_id?: unknown; reason?: unknown; allow_claimed_survivor?: unknown };
     const survivorId = typeof it.survivor_id === "string" ? it.survivor_id.trim() : "";
     const duplicateId = typeof it.duplicate_id === "string" ? it.duplicate_id.trim() : "";
     const reason = typeof it.reason === "string" ? it.reason.trim() : "";
@@ -499,6 +849,21 @@ router.post("/", (req: Request, res: Response) => {
       });
       continue;
     }
+
+    // Strict boolean opt-in: absent/false = original behaviour; true = opt in;
+    // anything else is rejected so a "true"/1 never silently means "no".
+    const allowRaw = it.allow_claimed_survivor;
+    if (allowRaw !== undefined && typeof allowRaw !== "boolean") {
+      results.push({
+        survivor_id: survivorId,
+        duplicate_id: duplicateId,
+        outcome: "rejected_invalid_item",
+        detail: "allow_claimed_survivor_must_be_boolean",
+      });
+      continue;
+    }
+    const allowClaimedSurvivor = allowRaw === true;
+    const echo = allowClaimedSurvivor ? { allow_claimed_survivor: true as const } : {};
 
     if (usedIds.has(survivorId) || usedIds.has(duplicateId)) {
       results.push({
@@ -520,24 +885,28 @@ router.post("/", (req: Request, res: Response) => {
     usedIds.add(duplicateId);
 
     if (dryRun) {
-      const plan = planMergePair(db, survivorId, duplicateId);
+      const plan = planMergePair(db, survivorId, duplicateId, allowClaimedSurvivor);
       results.push({
         survivor_id: survivorId,
         duplicate_id: duplicateId,
         outcome: plan.outcome,
+        ...echo,
         ...(plan.fieldsFilled ? { fields_filled: plan.fieldsFilled } : {}),
         ...(plan.detail ? { detail: plan.detail } : {}),
+        ...(plan.history ? { would_move: plan.history } : {}),
       });
       continue;
     }
 
-    const applied = applyMergePair(db, survivorId, duplicateId, reason, batchTag);
+    const applied = applyMergePair(db, survivorId, duplicateId, reason, batchTag, allowClaimedSurvivor);
     results.push({
       survivor_id: survivorId,
       duplicate_id: duplicateId,
       outcome: applied.outcome,
+      ...echo,
       ...(applied.fieldsFilled ? { fields_filled: applied.fieldsFilled } : {}),
       ...(applied.detail ? { detail: applied.detail } : {}),
+      ...(applied.history ? { moved: applied.history } : {}),
     });
   }
 
