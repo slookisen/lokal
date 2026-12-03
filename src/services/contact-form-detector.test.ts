@@ -21,6 +21,9 @@ import {
   CONTACT_FORM_MAX_DEPTH,
   CONTACT_FORM_MAX_ELEMENTS,
   CONTACT_FORM_MAX_END_TAGS,
+  CONTACT_FORM_LABEL_BUDGET_MIN,
+  UNFILLABLE_ENTRY_MAX_CHARS,
+  UNFILLABLE_MAX_ENTRIES,
   type ContactFormField,
   type ContactFormSurvey,
   type DetectedContactForm,
@@ -1055,6 +1058,68 @@ export function runContactFormDetectorTests(opts: { log?: boolean } = {}): TestS
     assertEq(star?.fields.find((x) => x.name === "navn")?.required, true, "r6 B1: '*' beyond the label cut still means required");
     const starFor = only(page(`<form action="/send"><label for="nv">Navn ${"z".repeat(5000)} *</label><input id="nv" name="navn">${F}</form>`));
     assertEq(starFor?.fields.find((x) => x.name === "navn")?.required, true, "r6 B1: '*' beyond the label-for cut still means required");
+  }
+
+  // r7 B1: the label budget is per SURVEY, not only per field. One long label shared by 59 000
+  // fields (wrapping them, or <label for> on 59 000 equal ids) gave 241 MB of JSON from 0.4–0.7 MB
+  // of HTML: every field and every nameless required field carried a copy. Now Σ labels ≤
+  // max(html, 64 KB) and unfillableRequired is ≤ 50 entries of ≤ 100 chars, so the output is at most
+  // 2 × html + a fixed structure per reported field/form (≤ CONTACT_FORM_MAX_ELEMENTS of them).
+  {
+    const F = `<textarea name="message"></textarea><input type="email" name="e">`;
+    const W = "Ord ".repeat(500);
+    const PER_FIELD = 128; // {"name":…,"type":…,"required":…,"maxLength":…,"role":…,"label":""} without name/label text
+    const PER_FORM = 1024 + 2 * PAGE.length;
+    const SLACK = CONTACT_FORM_LABEL_BUDGET_MIN + UNFILLABLE_MAX_ENTRIES * (UNFILLABLE_ENTRY_MAX_CHARS + 8) + 4096;
+    const shapes: Array<[string, boolean, (n: number, star: string) => string]> = [
+      ["wrap", true, (n, star) => `<form action="/send"><label>${W}${star}${"<input>".repeat(n)}</label>${F}</form>`],
+      ["for=", true, (n, star) => `<form action="/send"><label for=x>${W}${star}</label>${"<input id=x>".repeat(n)}${F}</form>`],
+    ];
+    const cases: Array<[string, number, string]> = [];
+    for (const [name] of shapes) {
+      cases.push([name, 5_900, "*"], [name, 5_900, ""], [name, 59_000, "*"]);
+    }
+    cases.push(["wrap", 59_000, ""]);
+    for (const [name, n, star] of cases) {
+      const make = shapes.find((x) => x[0] === name)![2];
+      const html = make(n, star);
+      const s = detectContactForms(html, PAGE, SITE);
+      const out = JSON.stringify(s).length;
+      const f = s.forms[0];
+      const tag = `r7 B1: ${name} ${star ? "with" : "without"} '*', ${n} fields (${html.length} chars → ${out})`;
+      assertEq(s.forms.length === 1 && f!.fields.length === n + 2, true, `${tag}: form and all fields reported`);
+      const fieldCount = s.forms.reduce((a, x) => a + x.fields.length, 0);
+      assertEq(out <= 2 * html.length + PER_FIELD * fieldCount + PER_FORM * s.forms.length + SLACK, true, `${tag}: output ≤ 2 × html + structure`);
+      assertEq(out <= 2 * html.length + PER_FIELD * CONTACT_FORM_MAX_ELEMENTS + SLACK, true, `${tag}: output ≤ 2 × html + constant`);
+      const labels = s.forms.flatMap((x) => x.fields).reduce((a, x) => a + JSON.stringify(x.label).length - 2, 0);
+      assertEq(labels <= Math.max(html.length, CONTACT_FORM_LABEL_BUDGET_MIN), true, `${tag}: Σ labels ${labels} ≤ max(html, 64 KB)`);
+      // Semantics on the first fields are those of an ordinary page: full label, "*" = required.
+      assertEq(f?.fields[0]?.label, (W + star).trim().slice(0, 2000).trim(), `${tag}: first field keeps its (per-field cut) label`);
+      assertEq(f?.fields.every((x, i) => i >= n || x.required === !!star), true, `${tag}: '*' marks every shared-label field required`);
+      assertEq(f?.fields.at(-2)?.role, "message", `${tag}: message field still classified`);
+      assertEq(f?.fields.at(-1)?.role, "email", `${tag}: email field still classified`);
+      if (star) {
+        assertEq(f?.unfillableRequired.length, UNFILLABLE_MAX_ENTRIES, `${tag}: unfillableRequired capped at ${UNFILLABLE_MAX_ENTRIES}`);
+        assertEq(f?.unfillableRequiredOmitted, n - UNFILLABLE_MAX_ENTRIES, `${tag}: omitted entries counted`);
+        assertEq(f?.unfillableRequired.every((x) => x.length > 0 && x.length <= UNFILLABLE_ENTRY_MAX_CHARS), true, `${tag}: entries ≤ ${UNFILLABLE_ENTRY_MAX_CHARS} chars`);
+      } else {
+        assertEq([f?.unfillableRequired, f?.unfillableRequiredOmitted], [[], 0], `${tag}: nothing unfillable`);
+      }
+    }
+    // An ordinary page is untouched by the budget: every label in full, the omitted count 0.
+    const plain = only(page(PLAIN_FORM));
+    assertEq(plain?.fields.map((x) => x.label.length > 0), [true, true, true, true, true, true, false, true, true], "r7 B1: plain form keeps all labels");
+    assertEq(plain?.unfillableRequiredOmitted, 0, "r7 B1: plain form omits no unfillable entry");
+    // A long name is cut in unfillableRequired (the field's own name is kept, it is what the form submits).
+    const longName = "n".repeat(500);
+    const ln = only(page(`<form action="/send"><input name="${longName}" required>${F}</form>`));
+    assertEq(ln?.unfillableRequired, [longName.slice(0, UNFILLABLE_ENTRY_MAX_CHARS)], "r7 B1: unfillable name cut to 100 chars");
+    assertEq(ln?.fields[0]?.name, longName, "r7 B1: field name itself unchanged");
+    // Escaping counts: labels of quote characters cost two JSON chars each and stay within budget.
+    const q = `"`.repeat(1000);
+    const qs = detectContactForms(`<form action="/send"><label>${q}${"<input>".repeat(5_000)}</label>${F}</form>`, PAGE, SITE);
+    const qLabels = qs.forms[0]!.fields.reduce((a, x) => a + JSON.stringify(x.label).length - 2, 0);
+    assertEq(qLabels <= CONTACT_FORM_LABEL_BUDGET_MIN, true, `r7 B1: escaped label chars charged to the budget (${qLabels})`);
   }
 
   return { passed, failed, failures };

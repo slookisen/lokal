@@ -120,8 +120,13 @@ export interface DetectedContactForm {
   phoneRequired: boolean;
   hasMessageField: boolean;
   hasEmailField: boolean;
-  /** Names/labels of required fields the rules cannot fill ("other", or a required optional-type box such as newsletter). */
+  /**
+   * Names/labels of required fields the rules cannot fill ("other", or a required optional-type box such as
+   * newsletter): each cut to UNFILLABLE_ENTRY_MAX_CHARS, at most UNFILLABLE_MAX_ENTRIES (review r7 B1).
+   */
   unfillableRequired: string[];
+  /** Required unfillable fields left out of `unfillableRequired` by its entry cap (0 when none). */
+  unfillableRequiredOmitted: number;
   skipReason: ContactFormSkipReason | null;
 }
 
@@ -158,6 +163,19 @@ export const CONTACT_FORM_MAX_ELEMENTS = 60_000;
  * are bounded separately; counting "</" over-counts (text, scripts), never under.
  */
 export const CONTACT_FORM_MAX_END_TAGS = 60_000;
+
+/**
+ * Label-derived output budget per survey (review r7 B1): Σ over every reported field of its `label`
+ * (counted as JSON-escaped characters) is at most max(html length, this). One label may cover many
+ * fields (wrapping them, or <label for> shared by many ids), so without a total the per-field cut
+ * alone let 0.4 MB of HTML produce 240 MB of output. Fields past the budget get a cut or empty
+ * `label`; their role, `required` (incl. the "*" flag) and name are computed from the full text first.
+ */
+export const CONTACT_FORM_LABEL_BUDGET_MIN = 64 * 1024;
+/** Each `unfillableRequired` entry is cut to this many characters (review r7 B1). */
+export const UNFILLABLE_ENTRY_MAX_CHARS = 100;
+/** At most this many `unfillableRequired` entries per form; the rest are counted in `unfillableRequiredOmitted`. */
+export const UNFILLABLE_MAX_ENTRIES = 50;
 
 /** Attribute values (decoded by the parser; first occurrence wins, as in HTML). */
 type Attrs = Map<string, string>;
@@ -208,9 +226,10 @@ function attrHint(a: Attrs): string {
  * Label / placeholder / hint text longer than this is cut (review r5 N2, r6 B1):
  * each label's text once when it is collected, a field's accumulated label text,
  * the text shown per field and the classification hint. A real label is far
- * shorter; the bound keeps the total output at fields × MAX_HINT_CHARS when one
- * long label covers many fields. A "*" anywhere in a label's full text is kept
- * as a flag (labelStar), so isRequired sees it even past the cut.
+ * shorter. The total label output of a survey is bounded separately
+ * (CONTACT_FORM_LABEL_BUDGET_MIN, review r7 B1), since one long label may
+ * cover many fields. A "*" anywhere in a label's full text is kept as a flag
+ * (labelStar), so isRequired sees it even past the cut.
  */
 const MAX_HINT_CHARS = 2000;
 
@@ -853,6 +872,22 @@ export function detectContactForms(
     return m === "post" ? "post" : m === "dialog" ? "dialog" : "get";
   };
 
+  /** Remaining label budget (JSON-escaped characters) for the whole survey (review r7 B1). */
+  let labelBudget = Math.max(src.length, CONTACT_FORM_LABEL_BUDGET_MIN);
+  const spendLabel = (label: string): string => {
+    if (!label || labelBudget <= 0) return "";
+    const cost = JSON.stringify(label).length - 2;
+    if (cost <= labelBudget) {
+      labelBudget -= cost;
+      return label;
+    }
+    // Over budget: keep a prefix whose escaped length fits, then nothing more for any later field.
+    let cut = label.slice(0, labelBudget);
+    while (cut && JSON.stringify(cut).length - 2 > labelBudget) cut = cut.slice(0, Math.floor(cut.length / 2));
+    labelBudget = 0;
+    return cut.trim();
+  };
+
   const forms: DetectedContactForm[] = [];
   model.forms.forEach((rf, index) => {
     const fields: ContactFormField[] = rf.fields.map((f) => {
@@ -906,6 +941,13 @@ export function detectContactForms(
       });
     }
 
+    const unfillable = fields.filter((f) => f.required && (f.role === "other" || f.role === "optional_checkbox"));
+    const unfillableRequired = unfillable
+      .slice(0, UNFILLABLE_MAX_ENTRIES)
+      .map((f) => (f.name || f.label || f.type).slice(0, UNFILLABLE_ENTRY_MAX_CHARS));
+    // Only now, with role / required / unfillable taken from the full text, is each label charged to the budget.
+    for (const f of fields) f.label = spendLabel(f.label);
+
     const detected: DetectedContactForm = {
       index,
       action,
@@ -922,9 +964,8 @@ export function detectContactForms(
       phoneRequired: fields.some((f) => f.role === "phone" && f.required),
       hasMessageField: true,
       hasEmailField: fields.some((f) => f.role === "email"),
-      unfillableRequired: fields
-        .filter((f) => f.required && (f.role === "other" || f.role === "optional_checkbox"))
-        .map((f) => f.name || f.label || f.type),
+      unfillableRequired,
+      unfillableRequiredOmitted: unfillable.length - unfillableRequired.length,
       skipReason: null,
     };
     detected.skipReason = formSkipReason(detected, messageLength);
