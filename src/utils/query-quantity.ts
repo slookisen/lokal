@@ -41,17 +41,34 @@ export const QUANTITY_UNITS: readonly string[] = [
 const NUMBER = String.raw`\d+(?:[.,/]\d+)?`;
 const QUANTITY = String.raw`(?:\d+\s*[x×]\s*)?${NUMBER}\s*(?:${QUANTITY_UNITS.join("|")})(?![\p{L}\p{N}])`;
 
+/*
+ * Linear time (review r2 B1, PR lokal#1722). No two neighbouring parts of a
+ * pattern below may take the same character, or a long run of spaces or
+ * separators makes the regex engine try every way of sharing it out: the old
+ * TRAILING (`[\s,;:\-–—]+[(\[]?\s*…`, no start anchor) took ~1 s on 2 000
+ * spaces and ONLY_QUANTITIES (the same overlap inside a repeated group)
+ * doubled its time per «1kg  ». So:
+ * - spaces before a quantity belong to the separator run, and `\s*` follows
+ *   only an opening bracket: `SEP+(?:[(\[]\s*)?` (same texts as `SEP+[(\[]?\s*`);
+ * - the end `[\s)\]]*[.!?]*\s*$` is written `[\s)\]]*(?:[.!?]+\s*)?$`
+ *   (same texts: without a «.!?» the last `\s*` adds nothing);
+ * - TRAILING starts only where a separator run starts (lookbehind), which is
+ *   where its leftmost match started before too, so `trail.index` is unchanged.
+ * Locked by the timing checks in src/routes/rfb-sok-mengde-flerord.test.ts.
+ */
+/** The end of a text after its last quantity: closing brackets, spaces, then «.!?» and spaces. */
+const END = String.raw`[\s)\]]*(?:[.!?]+\s*)?$`;
 /** The text is one quantity (optionally in brackets): «1kg», « 500 g », «(2 stk)». */
-const WHOLE = new RegExp(String.raw`^[\s(\[]*(${QUANTITY})[\s)\]]*[.!?]*\s*$`, "iu");
+const WHOLE = new RegExp(String.raw`^[\s(\[]*(${QUANTITY})${END}`, "iu");
 /** The text is two or more quantities and separators only: «1kg 500g», «1 kg, 2 stk» (review r1 N2, PR lokal#1722). */
 const ONLY_QUANTITIES = new RegExp(
-  String.raw`^[\s(\[]*(?:${QUANTITY})(?:[\s)\],;:\-–—+]+[(\[]?\s*(?:${QUANTITY}))+[\s)\]]*[.!?]*\s*$`, "iu");
+  String.raw`^[\s(\[]*(?:${QUANTITY})(?:[\s)\],;:\-–—+]+(?:[(\[]\s*)?(?:${QUANTITY}))+${END}`, "iu");
 /** Each quantity of a text, in order. */
 const EACH_QUANTITY = new RegExp(QUANTITY, "giu");
 /** A quantity that starts the text and is followed by a separator. */
 const LEADING = new RegExp(String.raw`^[\s(\[]*(${QUANTITY})[\s)\]]*[\s,;:\-–—]+`, "iu");
-/** A quantity that ends the text and follows a separator. */
-const TRAILING = new RegExp(String.raw`[\s,;:\-–—]+[(\[]?\s*(${QUANTITY})[\s)\]]*[.!?]*\s*$`, "iu");
+/** A quantity that ends the text and follows a separator (matched from the start of a separator run only). */
+const TRAILING = new RegExp(String.raw`(?<![\s,;:\-–—])[\s,;:\-–—]+(?:[(\[]\s*)?(${QUANTITY})${END}`, "iu");
 
 export interface QueryQuantity {
   /** The text without the quantity (trimmed); the text exactly as given when nothing was taken out; "" for a quantity only. */

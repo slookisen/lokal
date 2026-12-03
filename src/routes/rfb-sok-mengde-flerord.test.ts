@@ -143,6 +143,16 @@ const TABLE: Row[] = [
   { q: "pizza u/ost", kind: "claim", offers: [] },
   { q: "hasn't sugar", kind: "claim", offers: [] },
   { q: "didn't gluten", kind: "claim", offers: [] },
+  // Review r2 N1: «sin» / «ei» («without» / «not») are filler or stop words, so without the guard the word path
+  // offered «Saft med sukker» / «Syltetøy med sukker»; main finds nothing.
+  { q: "saft sin sukker", kind: "claim", offers: [] },
+  { q: "syltetøy ei sukker", kind: "claim", offers: [] },
+  { q: "syltetøy sans sukker", kind: "claim", offers: [] },
+  // Review r2 N6: «w/o», «u-» and the full-width «u／» are a negation too.
+  { q: "saft w/o sugar 1l", kind: "claim", offers: [] },
+  { q: "u-sukker", kind: "claim", offers: [] },
+  { q: "u／sukker", kind: "claim", offers: [] },
+  { q: "syltetøy u-sukker 1kg", kind: "claim", offers: [] },
   { q: "honning 1kg biff", kind: "middle", offers: [] },
   { q: "brød med 0,5 g salt", kind: "middle", offers: [] },
   { q: "biff 1kg", kind: "qty", product: "biff", matched: "biff" },
@@ -174,13 +184,32 @@ const TABLE: Row[] = [
 const PINNED_NEGATION = ["uten", "utan", "uden", "ikke", "ikkje", "inte", "ingen", "unntatt", "fri", "frie", "fritt",
   "without", "not", "no", "non", "free", "except", "never", "nor", "neither", "none",
   "doesn", "isn", "don", "dont", "doesnt", "isnt",
-  "hasn", "haven", "hadn", "didn", "wasn", "weren", "aren", "won", "wouldn", "couldn", "shouldn", "mustn", "needn"];
+  "hasn", "haven", "hadn", "didn", "wasn", "weren", "aren", "won", "wouldn", "couldn", "shouldn", "mustn", "needn",
+  "sans", "ohne", "senza", "sin", "sem", "zonder", "ei", "ej"];
 const PINNED_NEGATION_SUFFIXES = ["fri", "frie", "fritt", "free"];
 const PINNED_ZERO = ["null", "zero", "nil"];
 const PINNED_REDUCED = ["lite", "litt", "lita", "liten", "lav", "lavt", "låg", "lågt", "redusert", "redusere", "mindre",
   "minst", "lett", "low", "lower", "less", "reduced", "light"];
 /** Zero amounts written as numbers. */
 const ZERO_NUMBERS = ["0", "0g", "0 g", "0,0 g", "0.0", "0%", "0 %", "00"];
+
+/** Review r2 B1: long inputs that made a backtracking quantity regex slow (name, text of about n characters). */
+const PERF_INPUTS: Array<[string, (n: number) => string]> = [
+  ["spaces", (n) => " ".repeat(n)],
+  ["tabs", (n) => "\t".repeat(n)],
+  ["a<spaces>b", (n) => "a" + " ".repeat(n) + "b"],
+  ["biff<spaces>1", (n) => "biff" + " ".repeat(n) + "1"],
+  ["biff<spaces>(1", (n) => "biff" + " ".repeat(n) + "(1"],
+  ["« ,- » repeated", (n) => " ,- ".repeat(n / 4)],
+  ["«1 » repeated", (n) => "1 ".repeat(n / 2)],
+  ["digits", (n) => "1".repeat(n)],
+  ["1kg<spaces>x", (n) => "1kg" + " ".repeat(n) + "x"],
+  ["1kg<)>x", (n) => "1kg" + ")".repeat(n) + "x"],
+  ["«1kg  » repeated, then x", (n) => "1kg  ".repeat(n / 5) + "x"],
+  ["1<spaces>x<spaces>1", (n) => "1" + " ".repeat(n / 2) + "x" + " ".repeat(n / 2) + "1"],
+  ["«u » repeated", (n) => "u ".repeat(n / 2)],
+  ["w<spaces>/", (n) => "w" + " ".repeat(n) + "/"],
+];
 
 export async function runRfbSokMengdeFlerordTests(opts: { log?: boolean } = {}): Promise<TestSummary> {
   const log = opts.log ?? false;
@@ -231,8 +260,18 @@ export async function runRfbSokMengdeFlerordTests(opts: { log?: boolean } = {}):
       "guard: «u/» and «u.» are a negation (read from the raw text, before the slash or dot is dropped)");
     assertEq(kinds(["hasn't sugar", "didn't gluten", "haven't", "won't", "never gluten", "none sugar"]),
       ["negation", "negation", "negation", "negation", "negation", "negation"], "guard: the English n't stems and never/none are a negation");
-    assertEq(kinds(["ullost", "sukkerbit", "u sukker", "tu/ost", "lu. ost"]), [null, null, null, null, null],
-      "guard: «u» only counts standalone and right before «/» or «.»");
+    assertEq(kinds(["ullost", "sukkerbit", "u sukker", "tu/ost", "lu. ost", "nu-sukker"]), [null, null, null, null, null, null],
+      "guard: «u» only counts standalone and right before «/», «.» or «-»");
+    // Review r2 N1 / N6: «sin», «ei» and «without» in more languages; «w/o», «u-» and the full-width «u／».
+    assertEq(kinds(["saft sin sukker", "syltetøy ei sukker", "Brot ohne Gluten", "pain sans gluten", "pane senza glutine", "pan sin gluten",
+      "pão sem glúten", "brood zonder gluten", "bröd ej gluten"]),
+    ["negation", "negation", "negation", "negation", "negation", "negation", "negation", "negation", "negation"],
+    "guard: «sin», «ei», «ohne», «sans», «senza», «sem», «zonder», «ej» are a negation");
+    assertEq(kinds(["saft w/o sugar 1l", "W/O sugar", "w / o gluten", "u-sukker", "U-sukker", "u‐sukker", "u／sukker", "ｕ／sukker", "u．gluten", "u－sukker"]),
+      ["negation", "negation", "negation", "negation", "negation", "negation", "negation", "negation", "negation", "negation"],
+      "guard: «w/o», «u-» (any hyphen) and full-width «u／», «u．», «u－» are a negation (raw text in NFKC form)");
+    assertEq(kinds(["sinnep", "eik", "seminar", "w/ost", "wo sugar", "two/one"]), [null, null, null, null, null, null],
+      "guard: «sinnep», «eik», «seminar», «w/ost», «wo» and «two/one» hold no negation (whole words, standalone «w/o» only)");
     assertEq(kinds(["honning", "biff 1kg", "0,5 kg honning", "10 egg", "500 g honning", "lettmelk", "lavendel honning", "utenlandsk ost",
       "nullstilt", "Øl fra Lindheim", "frisk fisk", "fritert", "100g"]),
     [null, null, null, null, null, null, null, null, null, null, null, null, null],
@@ -280,6 +319,38 @@ export async function runRfbSokMengdeFlerordTests(opts: { log?: boolean } = {}):
       "quantity only: a zero among them, or a product word, is no quantity-only search");
     assertEq(["biff 1kg", "honning", "", "1", "0g", "0 g", "null"].map(isQuantityOnly), [false, false, false, false, false, false, false],
       "quantity only: a product word, an empty text, a bare number or a zero amount is no quantity-only search");
+  }
+
+  // ══════════════════════════════════════════════════════════════
+  // Review r2 B1: linear time. The old TRAILING regex took ~1 s on 2 000
+  // spaces (cubic) and ONLY_QUANTITIES doubled per «1kg  » (exponential).
+  // Each input of 2 000 and 10 000 characters must take < 50 ms in both the
+  // quantity split and the claim guard (a second try absorbs a GC pause; a
+  // slow 2 000 skips its 10 000, which would take minutes on a bad regex).
+  // ══════════════════════════════════════════════════════════════
+  {
+    const BUDGET_MS = 50;
+    const slow: string[] = [];
+    const timed = (fn: () => unknown): number => {
+      let best = Infinity;
+      for (let i = 0; i < 2 && best >= BUDGET_MS; i++) {
+        const t0 = performance.now();
+        fn();
+        best = Math.min(best, performance.now() - t0);
+      }
+      return best;
+    };
+    for (const [name, make] of PERF_INPUTS) {
+      for (const n of [2_000, 10_000]) {
+        const text = make(n);
+        const a = timed(() => splitQueryQuantity(text));
+        const b = timed(() => guard.hasProtectedSearchClaim(text));
+        if (a >= BUDGET_MS) slow.push(`splitQueryQuantity ${name} ${n}: ${Math.round(a)} ms`);
+        if (b >= BUDGET_MS) slow.push(`hasProtectedSearchClaim ${name} ${n}: ${Math.round(b)} ms`);
+        if (a >= BUDGET_MS || b >= BUDGET_MS) break;
+      }
+    }
+    assertEq(slow, [], `timing: splitQueryQuantity and hasProtectedSearchClaim take < ${BUDGET_MS} ms on every 2 000 / 10 000-character input`);
   }
 
   const prevDb = __peekDbForTesting();
@@ -403,6 +474,18 @@ export async function runRfbSokMengdeFlerordTests(opts: { log?: boolean } = {}):
       assertEq([viaMcp[0].matched_term, viaMcp[0].offers.length > 0, viaMcp[1].needs_product, viaMcp[2]],
         ["lam", true, true, { term: "brød uten gluten", offers: [] }],
         "lokal_find_offers passes matched_term and needs_product through, and a negation stays main's answer");
+      // Review r2 B1: 20 long items took ~19 s in lokal_find_offers (main: 5 ms). 1 990 characters, so
+      // capFreeText (2 000) leaves them whole.
+      const longItems = Array.from({ length: 20 }, (_, i) => PERF_INPUTS[i % PERF_INPUTS.length][1](1_990));
+      const t0 = performance.now();
+      const viaMcpLong = JSON.parse(textOf(await mcpOffers({ items: longItems, lat: O.lat, lng: O.lng, radius_km: 50 })));
+      const mcpMs = performance.now() - t0;
+      assertTrue(Array.isArray(viaMcpLong) && viaMcpLong.length === 20 && mcpMs < 2_000,
+        `timing: lokal_find_offers with 20 items of about 2 000 characters answers in < 2 s (took ${Math.round(mcpMs)} ms)`);
+      const t1 = performance.now();
+      for (const item of longItems) await offers(item);
+      const findMs = performance.now() - t1;
+      assertTrue(findMs < 2_000, `timing: findOffers on the same 20 items in < 2 s (took ${Math.round(findMs)} ms)`);
     }
 
     // ══════════════════════════════════════════════════════════════

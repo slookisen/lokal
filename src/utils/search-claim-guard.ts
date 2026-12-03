@@ -18,7 +18,7 @@
  * Pure: no DB, no imports.
  */
 
-/** Negation and absence words, whole words, lower case (Norwegian, Swedish, Danish, English). */
+/** Negation and absence words, whole words, lower case (Norwegian, Swedish, Danish, English, and «without» in a few more). */
 export const SEARCH_NEGATION_WORDS: ReadonlySet<string> = new Set([
   "uten", "utan", "uden", "ikke", "ikkje", "inte", "ingen", "unntatt",
   "fri", "frie", "fritt",
@@ -26,15 +26,22 @@ export const SEARCH_NEGATION_WORDS: ReadonlySet<string> = new Set([
   // «doesn't», «isn't», «don't», «hasn't» … split at the apostrophe (review r1 B1, PR lokal#1722)
   "doesn", "isn", "don", "dont", "doesnt", "isnt",
   "hasn", "haven", "hadn", "didn", "wasn", "weren", "aren", "won", "wouldn", "couldn", "shouldn", "mustn", "needn",
+  // «without» / «not» in French, German, Italian, Spanish, Portuguese, Dutch, Swedish/Danish («ej»), and the
+  // Norwegian «ei» («not», also an article) and Spanish «sin» (also Norwegian «his/her»): coarse on purpose, a
+  // phrase with one only gets main's answer (review r2 N1, PR lokal#1722: «saft sin sukker» gave «Saft med sukker»).
+  "sans", "ohne", "senza", "sin", "sem", "zonder", "ei", "ej",
 ]);
 
 /**
- * «u/» and «u.», Norwegian short for «uten» («u/sukker», «u. gluten», «pizza
- * u/ost», «sukker u/»): a standalone «u» right before «/» or «.». Read from the
- * raw text, since claimTokens() drops the slash and the dot and leaves a bare
- * «u» (review r1 B1, PR lokal#1722).
+ * «u/», «u.» and «u-», Norwegian short for «uten» («u/sukker», «u. gluten»,
+ * «pizza u/ost», «sukker u/», «u-sukker»), and English «w/o» («saft w/o
+ * sugar»): a standalone «u» right before «/», «.» or «-», or a standalone
+ * «w/o». Read from the raw text in NFKC form, so the full-width «／», «．» and
+ * «－» count too («u／sukker»), since claimTokens() drops the punctuation and
+ * leaves a bare «u» or «w», «o» (review r1 B1, review r2 N6, PR lokal#1722).
+ * Linear: a «\s*» runs only right after a standalone «u» or «w».
  */
-export const SEARCH_SHORT_NEGATION = /(?:^|[^\p{L}\p{N}])u\s*[\/.]/iu;
+export const SEARCH_SHORT_NEGATION = /(?:^|[^\p{L}\p{N}])(?:u\s*[\/.\-\u2010\u2011]|w\s*\/\s*o(?![\p{L}\p{N}]))/iu;
 
 /**
  * Endings that make a word a negation: «glutenfri», «laktosefrie»,
@@ -78,7 +85,7 @@ export type SearchClaimKind = "negation" | "zero" | "reduced";
 
 /** The first claim in `text` that no normalisation may touch, or null when there is none. */
 export function searchClaimIn(text: string): { kind: SearchClaimKind; token: string } | null {
-  const short = SEARCH_SHORT_NEGATION.exec(String(text ?? "").normalize("NFC"));
+  const short = SEARCH_SHORT_NEGATION.exec(String(text ?? "").normalize("NFKC"));
   if (short) return { kind: "negation", token: short[0].trim() };
   for (const t of claimTokens(text)) {
     if (isNegationToken(t)) return { kind: "negation", token: t };
