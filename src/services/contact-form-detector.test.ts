@@ -18,6 +18,9 @@ import {
   parseMaxLength,
   decodeEntities,
   CONTACT_FORM_MAX_HTML_CHARS,
+  CONTACT_FORM_MAX_DEPTH,
+  CONTACT_FORM_MAX_ELEMENTS,
+  CONTACT_FORM_MAX_END_TAGS,
   type ContactFormField,
   type DetectedContactForm,
 } from "./contact-form-detector";
@@ -561,9 +564,11 @@ export function runContactFormDetectorTests(opts: { log?: boolean } = {}): TestS
     assertEq([cut.forms.length, cut.forms[0]?.sameSiteAsProducer], [1, false], "r2 B1: unterminated tag → fail closed");
     const cutQ = detectContactForms(page(`<form action="/send" method="post">${FIELDS}</form><p title="never closed>`), PAGE, SITE);
     assertEq(cutQ.forms[0]?.sameSiteAsProducer, false, "r2 B1: unclosed quoted value → fail closed");
-    // Truncated at the size limit → fail closed too.
+    assertEq([cut.untrustedReason, cutQ.untrustedReason], ["html_avbrutt", "html_avbrutt"], "r2 B1: EOF inside a tag → html_avbrutt");
+    // Above the size limit → not parsed at all, fail closed with a reason.
     const big = page(`<form action="/send" method="post">${FIELDS}</form>`) + " ".repeat(CONTACT_FORM_MAX_HTML_CHARS);
-    assertEq(detectContactForms(big, PAGE, SITE).forms[0]?.sameSiteAsProducer, false, "r2 B1: truncated page → fail closed");
+    const bigS = detectContactForms(big, PAGE, SITE);
+    assertEq([bigS.forms.length, bigS.formsTotal, bigS.untrustedReason], [0, 0, "html_for_stor"], "r2 B1: oversized page → html_for_stor, no forms");
     // Attribute parsing follows the browser: quotes only after "=", first wins, "=" may start a name.
     const q = only(page(`<form action="/send" method="post">${FIELDS}<button =" formaction="https://evil.com">S</button></form>`));
     assertEq(q?.sameSiteAsProducer, false, "r2 B1: '=\"' as attribute name does not swallow formaction");
@@ -607,15 +612,16 @@ export function runContactFormDetectorTests(opts: { log?: boolean } = {}): TestS
     );
     const unit = `<form id="x">${FIELDS}</form>`;
     const btn = `<button form="x" formaction="/ok">S</button>`;
-    const k = Math.floor(CONTACT_FORM_MAX_HTML_CHARS / 2 / unit.length);
-    const kb = Math.floor(CONTACT_FORM_MAX_HTML_CHARS / 2 / btn.length);
+    // Sized to stay inside the parse bounds (CONTACT_FORM_MAX_ELEMENTS / _END_TAGS) so the page is really analysed.
+    const k = 12_000;
+    const kb = 20_000;
     const html = unit.repeat(k) + btn.repeat(kb);
     const t0 = Date.now();
     const r = detectContactForms(html, PAGE, SITE);
     const ms = Date.now() - t0;
     if (log) console.log(`    timing r2 B3 shared id: ${k} forms + ${kb} buttons, ${html.length} chars in ${ms} ms`);
     assertEq(ms < 2000, true, `r2 B3: ${k} forms sharing an id + ${kb} form= buttons (${html.length} chars) under 2 s`);
-    assertEq([r.formsTotal, r.forms[0]?.submitActions.length, r.forms[1]?.submitActions.length], [k, kb, 0], "r2 B3: buttons counted once, on the first form");
+    assertEq([r.untrustedReason, r.formsTotal, r.forms[0]?.submitActions.length, r.forms[1]?.submitActions.length], [null, k, kb, 0], "r2 B3: buttons counted once, on the first form");
   }
 
   // 23f. Review N4: method=dialog (form or formmethod) sends nothing → skip.
@@ -658,18 +664,24 @@ export function runContactFormDetectorTests(opts: { log?: boolean } = {}): TestS
     // B2: foreign content (<svg>/<math>) → nothing is same-site.
     evil(`<form action="/send">${F}<svg><style><p><button formaction="https://evil.com/">S</button></style></svg></form>`, "r3 B2: <svg><style> is not raw text");
     evil(`<svg><base href="https://www.gard.no/"></svg><base href="https://evil.com/"><form action="/send">${F}</form>`, "r3 B2: <base> inside <svg> is not the document base");
-    evil(`<form action="/send">${F}<math><title><button formaction="https://evil.com/">S</button></title></math></form>`, "r3 B2: <math><title> is not raw text");
-    evil(`<form action="/send">${F}</form><SVG viewBox="0 0 1 1"></SVG>`, "r3 B2: any <svg> start tag fails closed (case-insensitive)");
+    // Inside <math> a <button> is a MathML element, not an HTML submit button (it does not submit), but in a
+    // MathML text integration point (<mi>) it is HTML again (parser-derived, no blanket svg/math rule needed).
+    ok(`<form action="/send">${F}<math><title><button formaction="https://evil.com/">S</button></title></math></form>`, "r3 B2: <math><title><button> is a MathML element, not a submit button");
+    evil(`<form action="/send">${F}<math><mi><button formaction="https://evil.com/">S</button></mi></math></form>`, "r3 B2: <math><mi><button> is an HTML submit button");
+    evil(`<form action="/send">${F}<svg><foreignObject><button formaction="https://evil.com/">S</button></foreignObject></svg></form>`, "r3 B2: <svg><foreignObject><button> is an HTML submit button");
+    ok(`<form action="/send">${F}</form><SVG viewBox="0 0 1 1"></SVG>`, "r3 B2: a harmless <svg> no longer fails the page (parser handles foreign content)");
 
     // B3: character references in URL attributes.
     evil(`<form action="&#47&#47evil.com/x">${F}</form>`, "r3 B3: &#47 without ;");
-    evil(`<form action="&sol;&sol;evil.com/x">${F}</form>`, "r3 B3: &sol; (unknown named ref) → ambiguous");
+    evil(`<form action="&sol;&sol;evil.com/x">${F}</form>`, "r3 B3: &sol; decodes to /");
     evil(`<form action="https&colon;//evil.com/x">${F}</form>`, "r3 B3: &colon;");
     evil(`<form action="&#00000000047;&#00000000047;evil.com/x">${F}</form>`, "r3 B3: leading zeros");
     evil(`<form action="&#x2f&#X2F;evil.com/x">${F}</form>`, "r3 B3: hex without ; / upper X");
     evil(`<form action="/send">${F}<button formaction="&#0000047&#47evil.com/">S</button></form>`, "r3 B3: formaction with references");
-    evil(`<base href="&sol;&sol;evil.com/"><form action="/send">${F}</form>`, "r3 B3: ambiguous <base href>");
-    evil(`<form action="/send&#x80;/x">${F}</form>`, "r3 B3: C1 reference (windows-1252 remap) → ambiguous");
+    evil(`<base href="&sol;&sol;evil.com/"><form action="/send">${F}</form>`, "r3 B3: &sol; in <base href>");
+    // C1 references are remapped as in browsers (&#x80; → "€"), so the action is known exactly.
+    assertEq(only(page(`<form action="/send&#x80;/x">${F}</form>`))?.action, "https://www.gard.no/send%E2%82%AC/x", "r3 B3: &#x80; decoded to € (windows-1252 remap)");
+    evil(`<form action="/send">${F}<button formaction="https:&#x2F;&#x2F;evil.com/">S</button></form>`, "r3 B3: hex references in formaction");
     ok(`<form action="/send?a=1&amp;b=2">${F}</form>`, "r3 B3: &amp; in a query string stays same-site");
     ok(`<form action="/send?a=1&b=2&copy=3">${F}</form>`, "r3 B3: &name= is never a reference in an attribute");
     ok(`<form action="&#47;send">${F}</form>`, "r3 B3: &#47;send → /send");
@@ -728,7 +740,7 @@ export function runContactFormDetectorTests(opts: { log?: boolean } = {}): TestS
       'r3 N4: formmethod="dialog " is GET',
     );
 
-    // N5: tokenizer edges.
+    // N5: tokenizer edges (now the parser's job; kept as regressions).
     {
       const raw = only(page(`<form action="/send"><textarea name="message"></textareaX><button formaction="https://evil.com/">S</button></textarea><input type="email" name="email"></form>`));
       assertEq([raw?.submitActions.length, raw?.sameSiteAsProducer], [0, true], "r3 N5: </textareaX> does not end the textarea");
@@ -751,7 +763,7 @@ export function runContactFormDetectorTests(opts: { log?: boolean } = {}): TestS
     ok(`<script><!-- old-style hiding --></script><form action="/send">${F}</form>`, "r3: <!-- in a script without <script inside stays same-site");
   }
 
-  // 24. Review B3: tokenizing is linear — 2 MB of adversarial input in well under 2 s each.
+  // 24. Review B3: parsing stays linear — 2 MB of adversarial input in well under 2 s each.
   {
     const MB2 = CONTACT_FORM_MAX_HTML_CHARS;
     const fill = (unit: string): string => unit.repeat(Math.ceil(MB2 / unit.length)).slice(0, MB2);
@@ -785,6 +797,155 @@ export function runContactFormDetectorTests(opts: { log?: boolean } = {}): TestS
       const ms = Date.now() - t0;
       if (log) console.log(`    timing ${name}: ${html.length} chars in ${ms} ms`);
       assertEq(ms < 2000, true, `B3: ${name} (${html.length} chars) under 2 s`);
+    }
+  }
+
+  // 25. Review r4 (B6 scope boundaries, B7 <select> mode, N1 <plaintext>) and the parse5 rebuild:
+  // the tree builder decides where every element lands; the detector reads ownership from the tree.
+  {
+    const F = `<textarea name="message"></textarea><input type="email" name="email">`;
+    const EVIL = `<button formaction="https://evil.com/x">S</button>`;
+    const survey = (body: string) => detectContactForms(page(body), PAGE, SITE);
+
+    // B6: scope boundaries are a stack in the parser. Each </form> below is NOT in scope (an
+    // object/applet/marquee/table opened inside the form is still open), so the form stays open
+    // and the later button is a descendant the form OWNS — and the form never got its </form>.
+    const b6: Array<[string, string]> = [
+      ["object/marquee", `<form action="/send">${F}<object><marquee></object></marquee></form>${EVIL}`],
+      ["applet/object", `<form action="/send">${F}<applet><object></applet></object></form>${EVIL}`],
+      ["marquee/table", `<form action="/send">${F}<marquee><table></marquee></table></form>${EVIL}`],
+      ["object/table", `<form action="/send">${F}<object><table></object></table></form>${EVIL}`],
+    ];
+    for (const [name, body] of b6) {
+      const s = survey(body);
+      assertEq(s.forms[0]?.submitActions.map((a) => a.action), ["https://evil.com/x"], `r4 B6 ${name}: the parser puts the button in the form`);
+      assertEq([s.forms[0]?.sameSiteAsProducer, s.forms[0]?.skipReason], [false, "annet_domene"], `r4 B6 ${name}: not same-site`);
+      assertEq(s.untrustedReason, "skjema_uten_slutttagg", `r4 B6 ${name}: form without its own </form> → page untrusted`);
+    }
+
+    // B7: in <select>, </form> and raw-text start tags (style, xmp, title, iframe, noembed,
+    // plaintext) are ignored by the "in select" mode, so </select> still ends the select and the
+    // button lands in the form.
+    const b7: Array<[string, string]> = [
+      ["</form> in select", `<form action="/send">${F}<select></form></select>${EVIL}</form>`],
+      ...["style", "xmp", "title", "iframe", "noembed"].map((t): [string, string] => [
+        `<${t}> in select`,
+        `<form action="/send">${F}<select><${t}></select>${EVIL}</${t}></form>`,
+      ]),
+      ["<plaintext> in select", `<form action="/send">${F}<select><plaintext></select>${EVIL}</form>`],
+    ];
+    for (const [name, body] of b7) {
+      const s = survey(body);
+      assertEq(s.forms[0]?.submitActions.map((a) => a.action), ["https://evil.com/x"], `r4 B7 ${name}: the parser puts the button in the form`);
+      assertEq(s.forms[0]?.sameSiteAsProducer, false, `r4 B7 ${name}: not same-site`);
+    }
+    // Markup in a <select> beyond option/optgroup/hr/script/template parses differently in browsers
+    // with the newer customizable-select parser → fail closed; a plain select stays usable.
+    assertEq(survey(`<form action="/send">${F}<select name="s"><div>x</div></select></form>`).untrustedReason, "select_avvik", "r4 B7: <div> in a select → select_avvik");
+    const plainSelect = survey(`<form action="/send">${F}<select name="emne"><option>A</option><optgroup label="g"><option>B</optgroup><hr></select></form>`);
+    assertEq([plainSelect.untrustedReason, plainSelect.forms[0]?.sameSiteAsProducer, plainSelect.forms[0]?.fields.map((f) => f.type)], [null, true, ["textarea", "email", "select"]], "r4 B7: plain select stays same-site");
+
+    // N1: <plaintext> turns the rest of the document into text.
+    const pt = survey(`<form action="/send">${F}</form><plaintext></form><form action="https://evil.com/">${F}</form>`);
+    assertEq([pt.formsTotal, pt.forms[0]?.sameSiteAsProducer, pt.untrustedReason], [1, true, null], "r4 N1: a form after <plaintext> is text");
+    const pt2 = survey(`<form action="/send">${F}<plaintext></form>${EVIL}`);
+    assertEq([pt2.forms[0]?.submitActions.length, pt2.forms[0]?.sameSiteAsProducer, pt2.untrustedReason], [0, false, "skjema_uten_slutttagg"], "r4 N1: <plaintext> inside a form swallows </form> → untrusted");
+
+    // Form element pointer: a form closed by something other than its </form> keeps the parser's
+    // pointer, which attaches later controls OUTSIDE its subtree → fail closed.
+    const tbl = survey(`<table><form action="/send"><tr><td>${F}${EVIL}</td></tr></table>`);
+    assertEq([tbl.formsTotal, tbl.untrustedReason], [1, "skjema_uten_slutttagg"], "pointer: <form> in a table");
+    const div = survey(`<div><form action="/send"></div>${F}${EVIL}`);
+    assertEq(div.untrustedReason, "skjema_uten_slutttagg", "pointer: </div> closing an open form");
+    const eofForm = survey(`<form action="/send">${F}`);
+    assertEq([eofForm.forms[0]?.sameSiteAsProducer, eofForm.untrustedReason], [false, "skjema_uten_slutttagg"], "pointer: form left open at the end");
+    const leftover = survey(`<form action="/send">${F}<div></form>${EVIL}</div>`);
+    assertEq([leftover.untrustedReason, leftover.forms[0]?.sameSiteAsProducer], [null, false], "an element left open after </form> keeps later controls in the form");
+
+    // form= ownership: the FIRST element with the id must be a <form>; fields can be owned too.
+    const notForm = survey(`<div id="k"></div><form id="k" action="/send">${F}</form><button form="k" formaction="https://evil.com/">S</button>`);
+    assertEq([notForm.forms[0]?.submitActions.length, notForm.forms[0]?.sameSiteAsProducer], [0, true], "form=: first element with the id is a <div> → the button has no form");
+    const svgId = survey(`<svg id="k"></svg><form id="k" action="/send">${F}</form><button form="k" formaction="https://evil.com/">S</button>`);
+    assertEq(svgId.forms[0]?.submitActions.length, 0, "form=: ids of foreign elements count too");
+    const fieldOut = survey(`<form id="k" action="/send"><input type="email" name="e"></form><textarea form="k" name="m"></textarea>`);
+    assertEq(fieldOut.forms[0]?.fields.map((f) => f.name), ["e", "m"], "form=: a textarea outside the form is owned by it");
+    const pointsAway = survey(`<form id="a" action="/send">${F}<button form="b" formaction="https://evil.com/">S</button></form><form id="b" action="/other"><input name="q"></form>`);
+    assertEq([pointsAway.forms[0]?.submitActions.length, pointsAway.forms[0]?.sameSiteAsProducer], [0, true], "form=: a button inside form a that names form b belongs to b");
+    const emptyAttr = survey(`<form id="" action="/send">${F}<button form="" formaction="https://evil.com/">S</button></form>`);
+    assertEq(emptyAttr.forms[0]?.submitActions.length, 0, 'form="": no form owner, not even the ancestor');
+    const tplTarget = survey(`<template><form id="k" action="https://evil.com/"></form></template><form id="k" action="/send">${F}</form><button form="k" formaction="/ok">S</button>`);
+    assertEq([tplTarget.formsTotal, tplTarget.forms[0]?.submitActions.length], [1, 1], "form=: a form in <template> content is not in the tree");
+
+    // <template> contents are inert, also when nested.
+    const tpl = survey(`<form action="/send">${F}<template><template></template></form></template>${EVIL}</form>`);
+    assertEq([tpl.forms[0]?.submitActions.length, tpl.untrustedReason], [1, null], "template: nested template does not hide the real button");
+
+    // <noscript>: parsed as raw text (scripting on); a scripting-off parse that yields other forms → untrusted.
+    const ns = survey(`<form action="/send">${F}<noscript>${EVIL}</noscript></form>`);
+    assertEq([ns.forms[0]?.submitActions.length, ns.untrustedReason], [0, "noscript_avvik"], "noscript: button only without scripting → noscript_avvik");
+    assertEq(survey(`<noscript><img src="/pixel.gif"></noscript><form action="/send">${F}</form>`).untrustedReason, null, "noscript: a tracking pixel changes no form");
+
+    // Ordinary pages carry no untrusted reason.
+    assertEq(detectContactForms(page(PLAIN_FORM), PAGE, SITE).untrustedReason, null, "untrustedReason null on an ordinary page");
+    assertEq(decodeEntities("a &lt;b&gt; &amp;amp; &#x2F;"), "a <b> &amp; /", "decodeEntities: one pass, markup stays text");
+  }
+
+  // 26. Parse bounds: depth, element count and size are capped, and a large adversarial page
+  // (duplicate ids, many form= buttons, deep nesting) is analysed in well under 1 s.
+  {
+    const FIELDS = `<textarea name="m"></textarea><input type="email" name="e">`;
+    const deep = "<div>".repeat(CONTACT_FORM_MAX_DEPTH + 10) + `<form action="/send">${FIELDS}</form>`;
+    assertEq(detectContactForms(deep, PAGE, SITE).untrustedReason, "html_for_dyp", "bounds: nesting deeper than the cap → html_for_dyp");
+    const many = "<br>".repeat(CONTACT_FORM_MAX_ELEMENTS + 1);
+    assertEq(detectContactForms(many, PAGE, SITE).untrustedReason, "html_for_mange_tagger", "bounds: too many elements → html_for_mange_tagger");
+    const ends = "</x>".repeat(CONTACT_FORM_MAX_END_TAGS + 1);
+    assertEq(detectContactForms(ends, PAGE, SITE).untrustedReason, "html_for_mange_tagger", "bounds: too many end tags → html_for_mange_tagger");
+    assertEq(detectContactForms("</x>".repeat(CONTACT_FORM_MAX_END_TAGS), PAGE, SITE).untrustedReason, null, "bounds: end tags at the cap are parsed");
+    const atLimit = page(`<form action="/send">${FIELDS}</form>`);
+    assertEq(detectContactForms(atLimit + " ".repeat(CONTACT_FORM_MAX_HTML_CHARS - atLimit.length), PAGE, SITE).untrustedReason, null, "bounds: exactly at the size limit is parsed");
+
+    // The adversarial page: 200 nested divs, 10 000 forms sharing one id, 20 000 form= buttons.
+    const unit = `<form id="x" action="/a">${FIELDS}</form>`;
+    const btn = `<button form="x" formaction="/ok">S</button>`;
+    const html = "<div>".repeat(200) + unit.repeat(10_000) + btn.repeat(20_000);
+    const t0 = Date.now();
+    const r = detectContactForms(html, PAGE, SITE);
+    const ms = Date.now() - t0;
+    if (log) console.log(`    timing adversarial: ${html.length} chars, 10000 forms + 20000 form= buttons at depth 200, in ${ms} ms`);
+    assertEq(
+      [r.untrustedReason, r.formsTotal, r.forms[0]?.submitActions.length, r.forms[1]?.submitActions.length, r.forms[0]?.sameSiteAsProducer],
+      [null, 10_000, 20_000, 0, true],
+      "perf: all buttons on the first form with the id",
+    );
+    assertEq(ms < 1000, true, `perf: ${html.length} chars adversarial page under 1 s (${ms} ms)`);
+
+    // Shapes that are slow for a tree builder without bounds (stack scans per token).
+    const MB2 = CONTACT_FORM_MAX_HTML_CHARS;
+    const fill = (prefix: string, u: string): string => prefix + u.repeat(Math.ceil((MB2 - prefix.length) / u.length)).slice(0, MB2 - prefix.length);
+    const D = "<div>".repeat(CONTACT_FORM_MAX_DEPTH - 10);
+    const shapes: Array<[string, string]> = [
+      ["<div> repeated", fill("", "<div>")],
+      ["deep + </h1>", fill(D, "</h1>")],
+      ["deep + </li>", fill(D, "</li>")],
+      ["deep + <dd>", fill(D, "<dd>")],
+      ["deep + <button></button>", fill(D, "<button></button>")],
+      ["deep + text/<i>", fill(D, "x<i>y</i>")],
+      ["<b><p> repeated", fill("", "<b><p>")],
+      ["<table> repeated", fill("", "<table>")],
+      ["<select> repeated", fill("", "<select>")],
+      ["<div><form></div> repeated", fill("", "<div><form></div>")],
+      ["<form><textarea>", fill("<form><textarea>", "x")],
+      ["<b> + deep + text/comments", fill("<b>" + D, "x<!---->")],
+      ["deep + </h1> at the end-tag cap", D + "</h1>".repeat(CONTACT_FORM_MAX_END_TAGS)],
+      ["deep svg + <g/>", fill("<svg>".repeat(CONTACT_FORM_MAX_DEPTH - 10), "<g/>")],
+      ["deep + <p>", fill(D, "<p>")],
+    ];
+    for (const [name, h] of shapes) {
+      const t1 = Date.now();
+      const s = detectContactForms(h, PAGE, SITE);
+      const ms1 = Date.now() - t1;
+      if (log) console.log(`    timing ${name}: ${h.length} chars in ${ms1} ms (${s.untrustedReason})`);
+      assertEq(ms1 < 1000, true, `perf: ${name} (${h.length} chars) under 1 s`);
     }
   }
 
