@@ -22,6 +22,7 @@ import {
   CONTACT_FORM_MAX_ELEMENTS,
   CONTACT_FORM_MAX_END_TAGS,
   type ContactFormField,
+  type ContactFormSurvey,
   type DetectedContactForm,
 } from "./contact-form-detector";
 import { parseRobotsTxt, isPathAllowed } from "./product-import/robots";
@@ -76,6 +77,52 @@ export function runContactFormDetectorTests(opts: { log?: boolean } = {}): TestS
   function only(html: string, pageUrl = PAGE, site = SITE, len = 0): DetectedContactForm | undefined {
     const s = detectContactForms(html, pageUrl, site, len);
     return s.forms.length === 1 ? s.forms[0] : undefined;
+  }
+
+  // Timing guards (review r5 B3). Fixed sub-second limits flaked on the slower CI runner
+  // (as in about-page-candidate.test.ts): 1.8 MB inputs took 0.3 s locally but over 2 s in the
+  // full CI suite, and 2 MB inputs under load also pay extra GC. The regressions
+  // they guard against are quadratic and take far longer at the input cap (one 224 KB class
+  // token took 12.6 s; the fuzzed tokenizer shapes ~1 s at 40 KB). linearGuard(label, make):
+  //   1. runs make(1) (the full-size input) once — under FAST_MS it passes outright;
+  //   2. otherwise times make(0.25) and make(1), each as the min of 3 runs: the full size must
+  //      stay under SCALE_MAX × the quarter size (≈4–6 when linear — GC on the larger heap adds
+  //      some — and ≈16 when quadratic; the quarter time floored at BASE_FLOOR_MS against timer
+  //      noise), and always under the absolute BACKSTOP_MS.
+  // A slow runner widens the limit; a quadratic path still fails. Returns the full-size survey.
+  const FAST_MS = 3_000;
+  const SCALE_MAX = 10;
+  const BASE_FLOOR_MS = 20;
+  const BACKSTOP_MS = 30_000;
+  function timed(html: string): { ms: number; survey: ContactFormSurvey } {
+    const t0 = performance.now();
+    const survey = detectContactForms(html, PAGE, SITE);
+    return { ms: performance.now() - t0, survey };
+  }
+  function minMs(html: string): number {
+    let best = Infinity;
+    for (let i = 0; i < 3; i++) {
+      const { ms } = timed(html);
+      best = Math.min(best, ms);
+      if (ms > BACKSTOP_MS) break; // a real regression: do not repeat a multi-second run
+    }
+    return best;
+  }
+  function linearGuard(label: string, make: (scale: number) => string): ContactFormSurvey {
+    const full = make(1);
+    const first = timed(full);
+    if (first.ms < FAST_MS) {
+      if (log) console.log(`    timing ${label}: ${full.length} chars in ${first.ms.toFixed(0)} ms`);
+      assertEq(true, true, `${label}: linear (${full.length} chars)`);
+      return first.survey;
+    }
+    const quarter = make(0.25);
+    const qMs = minMs(quarter);
+    const fMs = Math.min(first.ms, minMs(full));
+    const ok = fMs < BACKSTOP_MS && (fMs < FAST_MS || fMs < SCALE_MAX * Math.max(qMs, BASE_FLOOR_MS));
+    if (log) console.log(`    timing ${label}: ${quarter.length} chars ${qMs.toFixed(0)} ms, ${full.length} chars ${fMs.toFixed(0)} ms`);
+    assertEq(ok, true, `${label}: linear (${quarter.length} chars ${qMs.toFixed(0)} ms → ${full.length} chars ${fMs.toFixed(0)} ms, limit ×${SCALE_MAX})`);
+    return first.survey;
   }
 
   // 1. Plain same-domain contact form with Norwegian names/labels: no skip.
@@ -615,12 +662,9 @@ export function runContactFormDetectorTests(opts: { log?: boolean } = {}): TestS
     // Sized to stay inside the parse bounds (CONTACT_FORM_MAX_ELEMENTS / _END_TAGS) so the page is really analysed.
     const k = 12_000;
     const kb = 20_000;
-    const html = unit.repeat(k) + btn.repeat(kb);
-    const t0 = Date.now();
-    const r = detectContactForms(html, PAGE, SITE);
-    const ms = Date.now() - t0;
-    if (log) console.log(`    timing r2 B3 shared id: ${k} forms + ${kb} buttons, ${html.length} chars in ${ms} ms`);
-    assertEq(ms < 2000, true, `r2 B3: ${k} forms sharing an id + ${kb} form= buttons (${html.length} chars) under 2 s`);
+    const r = linearGuard(`r2 B3: ${k} forms sharing an id + ${kb} form= buttons`, (f) =>
+      unit.repeat(Math.round(k * f)) + btn.repeat(Math.round(kb * f)),
+    );
     assertEq([r.untrustedReason, r.formsTotal, r.forms[0]?.submitActions.length, r.forms[1]?.submitActions.length], [null, k, kb, 0], "r2 B3: buttons counted once, on the first form");
   }
 
@@ -654,12 +698,9 @@ export function runContactFormDetectorTests(opts: { log?: boolean } = {}): TestS
     evil(`<form action="/send">${F}<!---><button formaction="https://evil.com/">S</button>--></form>`, "r3 B1: <!---> is an empty comment");
     ok(`<form action="/send">${F}<!-- <button formaction="https://evil.com/">S</button> --!> --></form>`, "r3 B1: button inside a --!>-closed comment is dropped");
     ok(`<form action="/send">${F}<!--!><button formaction="https://evil.com/">S</button> --></form>`, "r3 B1: <!--!> does not end the comment");
-    {
-      const many = `<form action="/send">${F}</form>` + "<!---->".repeat(Math.floor(CONTACT_FORM_MAX_HTML_CHARS / 8));
-      const t0 = Date.now();
-      detectContactForms(many, PAGE, SITE);
-      assertEq(Date.now() - t0 < 2000, true, "r3 B1: many comments without --!> stay linear (under 2 s)");
-    }
+    linearGuard("r3 B1: many comments without --!>", (f) =>
+      `<form action="/send">${F}</form>` + "<!---->".repeat(Math.floor((CONTACT_FORM_MAX_HTML_CHARS * f) / 8)),
+    );
 
     // B2: foreign content (<svg>/<math>) → nothing is same-site.
     evil(`<form action="/send">${F}<svg><style><p><button formaction="https://evil.com/">S</button></style></svg></form>`, "r3 B2: <svg><style> is not raw text");
@@ -688,12 +729,8 @@ export function runContactFormDetectorTests(opts: { log?: boolean } = {}): TestS
     assertEq(only(page(`<form action="&#0000047send">${F}</form>`))?.action, "https://www.gard.no/send", "r3 B3: &#0000047 decodes to /");
     assertEq(only(page(`<form action="&amp;#47;&amp;#47;evil.com">${F}</form>`))?.action, "https://www.gard.no/&#47;&#47;evil.com", "r3 B3: decoding is one pass");
     assertEq(decodeEntities("&#0;&#x110000;&#xD800;&#99999999999999999999;"), "����", "r3 B3: invalid code points → U+FFFD");
-    {
-      const t0 = Date.now();
-      detectContactForms(`<form action="${"&#0".repeat(600_000)}">${F}</form>`, PAGE, SITE);
-      detectContactForms(`<form action="${"&a".repeat(900_000)}">${F}</form>`, PAGE, SITE);
-      assertEq(Date.now() - t0 < 2000, true, "r3 B3: 2 MB of references in one attribute under 2 s");
-    }
+    linearGuard("r3 B3: numeric references in one attribute", (f) => `<form action="${"&#0".repeat(600_000 * f)}">${F}</form>`);
+    linearGuard("r3 B3: named-reference prefixes in one attribute", (f) => `<form action="${"&a".repeat(900_000 * f)}">${F}</form>`);
 
     // B4: button/input type is not trimmed.
     evil(`<form action="/send">${F}<button type="button " formaction="https://evil.com/">S</button></form>`, 'r3 B4: type="button " is submit');
@@ -763,40 +800,40 @@ export function runContactFormDetectorTests(opts: { log?: boolean } = {}): TestS
     ok(`<script><!-- old-style hiding --></script><form action="/send">${F}</form>`, "r3: <!-- in a script without <script inside stays same-site");
   }
 
-  // 24. Review B3: parsing stays linear — 2 MB of adversarial input in well under 2 s each.
+  // 24. Review B3: parsing stays linear on 2 MB of adversarial input (linearGuard: n vs n/4).
   {
     const MB2 = CONTACT_FORM_MAX_HTML_CHARS;
-    const fill = (unit: string): string => unit.repeat(Math.ceil(MB2 / unit.length)).slice(0, MB2);
-    const shapes: Array<[string, string]> = [
-      ['"<a".repeat(1e6)', "<a".repeat(1_000_000)],
-      ["<a b= (repeated)", fill("<a b=")],
-      ['<a b=" (repeated)', fill('<a b="')],
-      ["<a b=' (repeated)", fill("<a b='")],
-      ['<a b="<a c=\' (mixed quotes)', fill("<a b=\"<a c='")],
-      ["<a x=y' (unquoted + quote)", fill("<a x=y'")],
-      ["</a (close tags)", fill("</a ")],
-      ["<!-- (comments)", fill("<!--")],
-      ["<script> + </script (unterminated)", "<script>" + fill("</script ")],
-      ['<form><textarea> + "<a" unclosed', "<form><textarea name=m>" + fill("<a")],
-      ["<a = = (bare equals)", fill("<a = =")],
+    let size = MB2;
+    const fill = (unit: string): string => unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
+    const shapes: Array<[string, () => string]> = [
+      ['"<a".repeat(1e6)', () => "<a".repeat(size / 2)],
+      ["<a b= (repeated)", () => fill("<a b=")],
+      ['<a b=" (repeated)', () => fill('<a b="')],
+      ["<a b=' (repeated)", () => fill("<a b='")],
+      ['<a b="<a c=\' (mixed quotes)', () => fill("<a b=\"<a c='")],
+      ["<a x=y' (unquoted + quote)", () => fill("<a x=y'")],
+      ["</a (close tags)", () => fill("</a ")],
+      ["<!-- (comments)", () => fill("<!--")],
+      ["<script> + </script (unterminated)", () => "<script>" + fill("</script ")],
+      ['<form><textarea> + "<a" unclosed', () => "<form><textarea name=m>" + fill("<a")],
+      ["<a = = (bare equals)", () => fill("<a = =")],
       // Shapes found by fuzzing a no-memo variant (quadratic there: ~1 s at 40 KB).
-      ['<a"=" (quote after name)', fill('<a"="')],
-      ["<a'x=' (quoted value swallows next tag)", fill("<a'x='")],
-      ['""="<a', fill('""="<a')],
-      ['<a<a"="', fill('<a<a"="')],
+      ['<a"=" (quote after name)', () => fill('<a"="')],
+      ["<a'x=' (quoted value swallows next tag)", () => fill("<a'x='")],
+      ['""="<a', () => fill('""="<a')],
+      ['<a<a"="', () => fill('<a<a"="')],
       // Review r3 shapes: per-element checks added for comments, noscript, script, template, scope boundaries.
-      ["<!--x--!> (bang-closed comments)", fill("<!--x--!>")],
-      ["<noscript><!-- (comment inside noscript)", fill("<noscript><!--</noscript>")],
-      ["<script><!-- (escaped scripts)", fill("<script><!--</script>")],
-      ["<template><a (templates)", fill("<template><a</template>")],
-      ["<form><table><td> (scope boundaries)", fill("<form><table><td></form>")],
+      ["<!--x--!> (bang-closed comments)", () => fill("<!--x--!>")],
+      ["<noscript><!-- (comment inside noscript)", () => fill("<noscript><!--</noscript>")],
+      ["<script><!-- (escaped scripts)", () => fill("<script><!--</script>")],
+      ["<template><a (templates)", () => fill("<template><a</template>")],
+      ["<form><table><td> (scope boundaries)", () => fill("<form><table><td></form>")],
     ];
-    for (const [name, html] of shapes) {
-      const t0 = Date.now();
-      detectContactForms(html, PAGE, SITE);
-      const ms = Date.now() - t0;
-      if (log) console.log(`    timing ${name}: ${html.length} chars in ${ms} ms`);
-      assertEq(ms < 2000, true, `B3: ${name} (${html.length} chars) under 2 s`);
+    for (const [name, make] of shapes) {
+      linearGuard(`B3: ${name}`, (f) => {
+        size = Math.round(MB2 * f);
+        return make();
+      });
     }
   }
 
@@ -844,6 +881,29 @@ export function runContactFormDetectorTests(opts: { log?: boolean } = {}): TestS
     assertEq(survey(`<form action="/send">${F}<select name="s"><div>x</div></select></form>`).untrustedReason, "select_avvik", "r4 B7: <div> in a select → select_avvik");
     const plainSelect = survey(`<form action="/send">${F}<select name="emne"><option>A</option><optgroup label="g"><option>B</optgroup><hr></select></form>`);
     assertEq([plainSelect.untrustedReason, plainSelect.forms[0]?.sameSiteAsProducer, plainSelect.forms[0]?.fields.map((f) => f.type)], [null, true, ["textarea", "email", "select"]], "r4 B7: plain select stays same-site");
+
+    // r5 B1: parse5 7.3's "in select" mode still lets <textarea>/<keygen> close an open <select>;
+    // current browsers do not, so after </form> the select (and the form) stay open there and the
+    // later button belongs to the form. A <select> not closed by its own </select> → select_avvik.
+    const b1: Array<[string, string]> = [
+      ["<textarea> in select", `<form action="/send" method="post"><input type="email" name="email"><textarea name="message"></textarea><select name="s"><textarea name="t"></textarea></form><button formaction="https://evil.com/x">Send</button>`],
+      ["<keygen> in select", `<form action="/send" method="post"><input type="email" name="email"><textarea name="message"></textarea><select name="s"><keygen name="k"></form><button formaction="https://evil.com/x">Send</button>`],
+      ["select left open at the end", `<form action="/send">${F}</form><select name="s"><option>a`],
+    ];
+    for (const [name, body] of b1) {
+      const s = survey(body);
+      assertEq(s.untrustedReason, "select_avvik", `r5 B1 ${name}: select without its own </select> → select_avvik`);
+      assertEq(s.forms.length > 0 && s.forms.every((f) => !f.sameSiteAsProducer), true, `r5 B1 ${name}: not same-site`);
+    }
+    // In the scripting-off (noscript) parse too.
+    const nsSel = survey(`<form action="/send">${F}<noscript><select name="s"><textarea name="t"></textarea></noscript></form>`);
+    assertEq([nsSel.untrustedReason, nsSel.forms[0]?.sameSiteAsProducer], ["select_avvik", false], "r5 B1: unclosed select in the noscript parse → select_avvik");
+    const wellFormed = survey(`<form action="/send" method="post">${F}<select name="emne"><option value="a">A</option><option value="b" selected>B</option></select><button>Send</button></form>`);
+    assertEq(
+      [wellFormed.untrustedReason, wellFormed.forms[0]?.sameSiteAsProducer, wellFormed.forms[0]?.fields.map((f) => f.type)],
+      [null, true, ["textarea", "email", "select"]],
+      "r5 B1: a well-formed <select>…</select> in a form is unaffected",
+    );
 
     // N1: <plaintext> turns the rest of the document into text.
     const pt = survey(`<form action="/send">${F}</form><plaintext></form><form action="https://evil.com/">${F}</form>`);
@@ -907,46 +967,64 @@ export function runContactFormDetectorTests(opts: { log?: boolean } = {}): TestS
     // The adversarial page: 200 nested divs, 10 000 forms sharing one id, 20 000 form= buttons.
     const unit = `<form id="x" action="/a">${FIELDS}</form>`;
     const btn = `<button form="x" formaction="/ok">S</button>`;
-    const html = "<div>".repeat(200) + unit.repeat(10_000) + btn.repeat(20_000);
-    const t0 = Date.now();
-    const r = detectContactForms(html, PAGE, SITE);
-    const ms = Date.now() - t0;
-    if (log) console.log(`    timing adversarial: ${html.length} chars, 10000 forms + 20000 form= buttons at depth 200, in ${ms} ms`);
+    const r = linearGuard("perf: 10000 forms sharing an id + 20000 form= buttons at depth 200", (f) =>
+      "<div>".repeat(200) + unit.repeat(10_000 * f) + btn.repeat(20_000 * f),
+    );
     assertEq(
       [r.untrustedReason, r.formsTotal, r.forms[0]?.submitActions.length, r.forms[1]?.submitActions.length, r.forms[0]?.sameSiteAsProducer],
       [null, 10_000, 20_000, 0, true],
       "perf: all buttons on the first form with the id",
     );
-    assertEq(ms < 1000, true, `perf: ${html.length} chars adversarial page under 1 s (${ms} ms)`);
 
     // Shapes that are slow for a tree builder without bounds (stack scans per token).
     const MB2 = CONTACT_FORM_MAX_HTML_CHARS;
-    const fill = (prefix: string, u: string): string => prefix + u.repeat(Math.ceil((MB2 - prefix.length) / u.length)).slice(0, MB2 - prefix.length);
+    let size = MB2;
+    const fill = (prefix: string, u: string): string => prefix + u.repeat(Math.ceil((size - prefix.length) / u.length)).slice(0, size - prefix.length);
     const D = "<div>".repeat(CONTACT_FORM_MAX_DEPTH - 10);
-    const shapes: Array<[string, string]> = [
-      ["<div> repeated", fill("", "<div>")],
-      ["deep + </h1>", fill(D, "</h1>")],
-      ["deep + </li>", fill(D, "</li>")],
-      ["deep + <dd>", fill(D, "<dd>")],
-      ["deep + <button></button>", fill(D, "<button></button>")],
-      ["deep + text/<i>", fill(D, "x<i>y</i>")],
-      ["<b><p> repeated", fill("", "<b><p>")],
-      ["<table> repeated", fill("", "<table>")],
-      ["<select> repeated", fill("", "<select>")],
-      ["<div><form></div> repeated", fill("", "<div><form></div>")],
-      ["<form><textarea>", fill("<form><textarea>", "x")],
-      ["<b> + deep + text/comments", fill("<b>" + D, "x<!---->")],
-      ["deep + </h1> at the end-tag cap", D + "</h1>".repeat(CONTACT_FORM_MAX_END_TAGS)],
-      ["deep svg + <g/>", fill("<svg>".repeat(CONTACT_FORM_MAX_DEPTH - 10), "<g/>")],
-      ["deep + <p>", fill(D, "<p>")],
+    const shapes: Array<[string, () => string]> = [
+      ["<div> repeated", () => fill("", "<div>")],
+      ["deep + </h1>", () => fill(D, "</h1>")],
+      ["deep + </li>", () => fill(D, "</li>")],
+      ["deep + <dd>", () => fill(D, "<dd>")],
+      ["deep + <button></button>", () => fill(D, "<button></button>")],
+      ["deep + text/<i>", () => fill(D, "x<i>y</i>")],
+      ["<b><p> repeated", () => fill("", "<b><p>")],
+      ["<table> repeated", () => fill("", "<table>")],
+      ["<select> repeated", () => fill("", "<select>")],
+      ["<div><form></div> repeated", () => fill("", "<div><form></div>")],
+      ["<form><textarea>", () => fill("<form><textarea>", "x")],
+      ["<b> + deep + text/comments", () => fill("<b>" + D, "x<!---->")],
+      ["deep + </h1> at the end-tag cap", () => D + "</h1>".repeat(Math.round((CONTACT_FORM_MAX_END_TAGS * size) / MB2))],
+      ["deep svg + <g/>", () => fill("<svg>".repeat(CONTACT_FORM_MAX_DEPTH - 10), "<g/>")],
+      ["deep + <p>", () => fill(D, "<p>")],
     ];
-    for (const [name, h] of shapes) {
-      const t1 = Date.now();
-      const s = detectContactForms(h, PAGE, SITE);
-      const ms1 = Date.now() - t1;
-      if (log) console.log(`    timing ${name}: ${h.length} chars in ${ms1} ms (${s.untrustedReason})`);
-      assertEq(ms1 < 1000, true, `perf: ${name} (${h.length} chars) under 1 s`);
+    for (const [name, make] of shapes) {
+      linearGuard(`perf: ${name}`, (f) => {
+        size = Math.round(MB2 * f);
+        return make();
+      });
     }
+  }
+
+  // 27. Review r5 B2: captcha class tokens are checked without a backtracking regex (one long
+  // class token was quadratic: 224 KB → 12.6 s); detection semantics are kept.
+  {
+    const FIELDS = `<textarea name="m"></textarea><input type="email" name="e">`;
+    const withClass = (cls: string): boolean | undefined => only(page(`<form action="/send">${FIELDS}<div class="${cls}"></div></form>`))?.captcha;
+    assertEq(
+      ["g-recaptcha", "x h-captcha", "cf-turnstile", "CF-Turnstile y", "frc-captcha", "my-Captcha-box", "a\tnocaptcha_widget\nb"].map(withClass),
+      [true, true, true, true, true, true, true],
+      "r5 B2: captcha class tokens still detected",
+    );
+    assertEq(["contact", "cf-turnstiles", "turnstile", "x-cf-turnstile"].map(withClass), [false, false, false, false], "r5 B2: non-captcha classes stay clean");
+    const big = linearGuard("r5 B2: one long captcha-like class token", (f) => {
+      const n = Math.floor((CONTACT_FORM_MAX_HTML_CHARS * f - 64) / 7);
+      return `<div class="${"captcha".repeat(n)}."></div>`;
+    });
+    assertEq(big.pageCaptcha, true, "r5 B2: the long token still counts as a captcha marker");
+    linearGuard("r5 N2: a very long label is classified quickly", (f) =>
+      page(`<form action="/send"><label>${"navn epost ".repeat(Math.floor((CONTACT_FORM_MAX_HTML_CHARS * f - 400) / 11))}<input name="x"></label>${FIELDS}</form>`),
+    );
   }
 
   return { passed, failed, failures };

@@ -68,7 +68,10 @@ export type ContactFormSkipReason =
  *                              (<noscript> content as markup) than with scripting on.
  *   select_avvik             — a <select> holds markup other than option/optgroup/hr/script/
  *                              template, which browsers with the newer customizable-select
- *                              parser keep but parse5's (older) "in select" mode drops.
+ *                              parser keep but parse5's (older) "in select" mode drops; or a
+ *                              <select> was not closed by its own </select> (parse5 7.3 still
+ *                              lets <textarea>/<keygen> close a select, current browsers do
+ *                              not, so what follows lands elsewhere — review r5 B1).
  */
 export type ContactFormUntrustedReason =
   | "html_for_stor"
@@ -162,7 +165,21 @@ type Attrs = Map<string, string>;
 // ── Classification ──────────────────────────────────────────────────────────
 
 const CAPTCHA_NAME_RE = /captcha|g-recaptcha|h-captcha|cf-turnstile|frc-/i;
-const CAPTCHA_CLASS_RE = /(?:^|\s)(?:g-recaptcha|h-captcha|cf-turnstile|frc-captcha|[\w-]*captcha[\w-]*)(?:\s|$)/i;
+/**
+ * A captcha widget class: any class token containing "captcha" (g-recaptcha,
+ * h-captcha, frc-captcha, my-captcha-box …) or exactly "cf-turnstile". Token
+ * checks are plain substring/equality tests, never a backtracking regex over
+ * the attribute (review r5 B2: `[\w-]*captcha[\w-]*` was quadratic on one long
+ * token). Splitting on any JS whitespace (a superset of HTML's ASCII
+ * whitespace) and matching "captcha" anywhere in a token only ever finds MORE
+ * captchas than the old regex, i.e. more forms skipped (fail closed).
+ */
+function captchaClass(cls: string): boolean {
+  if (!cls) return false;
+  const lower = cls.toLowerCase();
+  if (lower.includes("captcha")) return true;
+  return lower.includes("cf-turnstile") && lower.split(/\s+/).includes("cf-turnstile");
+}
 /** script / iframe / link / img URLs of captcha providers (review N2: ALTCHA, Arkose/FunCaptcha, friendly-challenge). */
 const CAPTCHA_SCRIPT_SRC_RE =
   /recaptcha|hcaptcha\.com|challenges\.cloudflare\.com\/turnstile|friendlycaptcha|friendly-challenge|frc-captcha|captcha|\baltcha|arkoselabs|funcaptcha/i;
@@ -186,8 +203,15 @@ function attrHint(a: Attrs): string {
     .join(" ");
 }
 
+/**
+ * Label / placeholder / hint text longer than this is cut before the
+ * classification regexes (review r5 N2): bounds their cost; a real label is
+ * far shorter. isRequired still reads the full label ("*" anywhere = required).
+ */
+const MAX_HINT_CHARS = 2000;
+
 function classify(type: string, a: Attrs, label: string): ContactFieldRole {
-  const hint = `${attrHint(a)} ${label}`;
+  const hint = `${attrHint(a)} ${label}`.slice(0, MAX_HINT_CHARS);
   const ac = (a.get("autocomplete") || "").toLowerCase();
   if (type === "hidden") return "hidden";
   if (CAPTCHA_NAME_RE.test(a.get("name") || "")) return "other";
@@ -557,7 +581,7 @@ function buildModel(doc: DefaultTreeAdapterTypes.Document, html: string): PageMo
     const a = attrsOf(el);
     const cls = a.get("class") || "";
     const markerCaptcha =
-      CAPTCHA_CLASS_RE.test(cls) || a.has("data-sitekey") || CAPTCHA_NAME_RE.test(a.get("id") || "") || CAPTCHA_TAG_RE.test(tag);
+      captchaClass(cls) || a.has("data-sitekey") || CAPTCHA_NAME_RE.test(a.get("id") || "") || CAPTCHA_TAG_RE.test(tag);
 
     if (isHtml && tag === "template") {
       // Inert contents: captcha markers only (a page that ships one is treated as having one).
@@ -612,8 +636,14 @@ function buildModel(doc: DefaultTreeAdapterTypes.Document, html: string): PageMo
           break;
         case "select": {
           const loc = el.sourceCodeLocation;
-          const from = loc?.startTag?.endOffset ?? html.length;
-          const to = loc?.endTag?.startOffset ?? loc?.endOffset ?? html.length;
+          // Closed by anything but its own </select> (<textarea>, <keygen>, <input>, a table end
+          // tag, EOF …): parse5's old "in select" rules may differ from the browser's → fail closed.
+          if (!loc?.endTag) {
+            selectDivergence = true;
+            break;
+          }
+          const from = loc.startTag?.endOffset ?? html.length;
+          const to = loc.endTag.startOffset;
           const body = html.slice(from, Math.max(from, to));
           SOURCE_TAG_RE.lastIndex = 0;
           for (let m = SOURCE_TAG_RE.exec(body); m; m = SOURCE_TAG_RE.exec(body)) {
@@ -752,7 +782,8 @@ export function detectContactForms(
     try {
       const alt = buildModel(parseBounded(src, false).doc, src);
       pageCaptcha = pageCaptcha || alt.pageCaptcha;
-      if (alt.unclosedForm || alt.selectDivergence || formSignature(alt) !== formSignature(model)) untrusted ??= "noscript_avvik";
+      if (alt.selectDivergence) untrusted ??= "select_avvik";
+      if (alt.unclosedForm || formSignature(alt) !== formSignature(model)) untrusted ??= "noscript_avvik";
     } catch (e) {
       if (!(e instanceof ParseLimit)) throw e;
       untrusted ??= e.reason;
