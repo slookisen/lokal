@@ -64,6 +64,7 @@ import {
 import { FILLER_WORDS, isFillerNoPlaceAt, NO_PRODUCT_WORDS, QUALIFIER_WORDS } from "./search-intent/rfb-filler-words";
 import { officialPoststedFylker } from "./norway-postnummer";
 import { productNameMatch, type ProductNameMatch } from "../utils/product-name-match";
+import { splitQueryQuantity } from "../utils/query-quantity";
 import { isCategoryLabel } from "../utils/category-label";
 import { safeHonestCatalogCount } from "./honest-count";
 import { registeredMcpTools } from "./mcp-tool-manifest";
@@ -863,6 +864,17 @@ class MarketplaceRegistry {
     /** Slice I-W: the words nothing else in the query explains (unknownProductWords), for discover() step 3c. */
     _unknownTerms?: string[];
   } {
+    // A2A dev-request 2026-11-06-rfb-sok-mengde-flerord-og-treffvisning,
+    // slice A (narrow): a quantity at the very start or end («biff 1kg»,
+    // «1 kg honning») is no product word. It is taken out before anything
+    // below splits the text into words, or unknownProductWords would look up
+    // «1kg» (or «0» and «5kg») in the product names. The text is given back
+    // exactly as sent when it holds a negation, a zero or a reduced amount
+    // anywhere, or no start/end quantity (utils/query-quantity.ts). A
+    // quantity alone is left as it is here: lokal_search and findOffers ask
+    // for a product before they get this far.
+    const qtySplit = splitQueryQuantity(query);
+    if (qtySplit.product) query = qtySplit.product;
     const q = query.toLowerCase().replace(/[?!.,]/g, "");
 
     // ── English queries (dev-request 2026-09-05-rfb-mcp-engelsk-sok-kategorifeil) ──

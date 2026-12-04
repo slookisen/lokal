@@ -56584,3 +56584,26 @@ runSerial(async () => {
     failures.push("listen-error: unexpected error: " + String(err?.message || err));
   }
 });
+
+// A2A dev-request 2026-11-06-rfb-sok-mengde-flerord-og-treffvisning, slices A+B
+// (narrow, spec addendum 2026-12-03): a negation, zero or reduced amount
+// anywhere keeps main's answer (utils/search-claim-guard.ts); a start/end
+// quantity is no product word, a quantity alone asks for a product; findOffers
+// reads a phrase that found nothing by its words only when at most two are
+// left, all in one product name. Own in-memory DB (restored in finally),
+// runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── RFB-søk: mengde er ikke produktord, find_offers med inntil to ord (skive A+B, smal) ──");
+  try {
+    const { runRfbSokMengdeFlerordTests } = require("../src/routes/rfb-sok-mengde-flerord.test") as
+      typeof import("../src/routes/rfb-sok-mengde-flerord.test");
+    const r = await runRfbSokMengdeFlerordTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-sok-mengde-flerord: " + f);
+    console.log(`  rfb-sok-mengde-flerord: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-sok-mengde-flerord: unexpected error: " + String(err?.message || err));
+  }
+});
