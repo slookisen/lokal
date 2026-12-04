@@ -426,6 +426,14 @@ export function summariseRuns(opts: {
  * holder's run_id/started_at when an active, non-stale lock is already
  * held by someone else — the existing row is never overwritten in that case.
  */
+/**
+ * Default staleness window (minutes) for an orchestrator_locks row, measured on the
+ * server-stamped `locked_at`. Shared by acquireLock (a stale row may be taken over)
+ * and getActiveLock (a stale row no longer counts as held), so both agree on when a
+ * lease has expired.
+ */
+export const ORCHESTRATOR_LOCK_STALE_MINUTES = 90;
+
 export function acquireLock(args: {
   agent: string;
   run_id: string;
@@ -434,7 +442,7 @@ export function acquireLock(args: {
   db?: Database.Database;
 }): { acquired: true } | { acquired: false; holder: { run_id: string; started_at: string } } {
   const conn = args.db ?? getDb();
-  const staleMinutes = args.staleMinutes ?? 90;
+  const staleMinutes = args.staleMinutes ?? ORCHESTRATOR_LOCK_STALE_MINUTES;
   const staleCutoff = new Date(Date.now() - staleMinutes * 60_000).toISOString();
   const lockedAt = new Date().toISOString();
 
@@ -475,6 +483,26 @@ export function acquireLock(args: {
   // no-ops when a conflicting row already exists, so `holder` is always
   // found here.
   return { acquired: false, holder: holder ?? { run_id: args.run_id, started_at: args.started_at } };
+}
+
+/**
+ * Read-only: the CURRENT, non-stale holder of the lock for `agent`, or null when no
+ * row exists or the row's `locked_at` is older than the stale window (same clock and
+ * same cutoff rule as acquireLock — a row acquireLock would take over is not held).
+ * Never writes. Throws on DB errors (e.g. table missing); callers decide how to fail.
+ */
+export function getActiveLock(args: {
+  agent: string;
+  staleMinutes?: number;
+  db?: Database.Database;
+}): { run_id: string; locked_at: string } | null {
+  const conn = args.db ?? getDb();
+  const staleMinutes = args.staleMinutes ?? ORCHESTRATOR_LOCK_STALE_MINUTES;
+  const staleCutoff = new Date(Date.now() - staleMinutes * 60_000).toISOString();
+  const row = conn
+    .prepare(`SELECT run_id, locked_at FROM orchestrator_locks WHERE agent = ? AND locked_at >= ?`)
+    .get(args.agent, staleCutoff) as { run_id: string; locked_at: string } | undefined;
+  return row ?? null;
 }
 
 /**
