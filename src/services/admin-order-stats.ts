@@ -42,6 +42,7 @@
 import type Database from "better-sqlite3";
 import { aiDeliveriesCountingSince, AI_DELIVERY_CHANNELS, AI_DELIVERY_VENDORS } from "./profile-ai-deliveries-compute";
 import { SOURCE_CLIENT_LABELS, isSourceClientLabel } from "../utils/url-utm";
+import { isBookingPaused } from "./booking-store";
 
 type Db = Database.Database;
 
@@ -1474,6 +1475,79 @@ export function combineRfbStatusCounts(a: RfbStatusCounts, b: RfbStatusCounts): 
 /** SQLite datetime('now', '-N days') computed from `now` (same text format). */
 export function sqliteDaysAgo(now: Date, days: number): string {
   return sqliteDateTime(new Date(now.getTime() - days * 86_400_000));
+}
+
+// ─── Owner counts («eiere») — utfall S2a ────────────────────────────────────
+//
+// Top-level `eiere` block of GET /admin/api/ordre/oversikt: how many
+// producers / providers have taken over their profile («tatt over»), how many
+// did so in the last 7 days, and how many take orders / bookings.
+// These numbers are CURRENT STATE plus a fixed 7-day window; they do NOT
+// follow `periode`. Pure reads, explicit columns, no buyer/guest column.
+
+export const EIERE_VINDU_DAGER = 7;
+
+export interface EiereRfb {
+  tatt_over: number;
+  nye_7d: number;
+  bestilling_paa: number;
+  test: { tatt_over: number; bestilling_paa: number };
+}
+export interface EiereGardssalg {
+  tatt_over: number;
+  nye_7d: number;
+  bookbare: number;
+  test: { tatt_over: number };
+}
+export interface Eiere {
+  vindu_dager: number;
+  rfb?: EiereRfb | GardssalgUnavailable;
+  gardssalg?: EiereGardssalg | GardssalgUnavailable;
+}
+
+function countOf(db: Db, sql: string, ...params: unknown[]): number {
+  return Number((db.prepare(sql).get(...params) as { n: number }).n);
+}
+
+/**
+ * RFB owner counts (lokal.db, agents). `claimed_at` may be ISO ('T'/'Z') or
+ * SQLite 'YYYY-MM-DD HH:MM:SS', so the window is compared with datetime().
+ */
+export function computeRfbOwnerCounts(db: Db, now: Date = new Date()): EiereRfb {
+  const cutoff = sqliteDaysAgo(now, EIERE_VINDU_DAGER);
+  const isTest = rfbIsTestSql("a.id");
+  const claimed = `a.claimed_at IS NOT NULL AND a.is_active = 1`;
+  return {
+    tatt_over: countOf(db, `SELECT COUNT(*) AS n FROM agents a WHERE ${claimed} AND NOT ${isTest}`),
+    nye_7d: countOf(db, `SELECT COUNT(*) AS n FROM agents a WHERE ${claimed} AND NOT ${isTest} AND datetime(a.claimed_at) >= datetime(?)`, cutoff),
+    bestilling_paa: countOf(db, `SELECT COUNT(*) AS n FROM agents a WHERE a.order_notifications_opt_in = 1 AND a.is_active = 1 AND NOT ${isTest}`),
+    test: {
+      tatt_over: countOf(db, `SELECT COUNT(*) AS n FROM agents a WHERE ${claimed} AND ${isTest}`),
+      bestilling_paa: countOf(db, `SELECT COUNT(*) AS n FROM agents a WHERE a.order_notifications_opt_in = 1 AND a.is_active = 1 AND ${isTest}`),
+    },
+  };
+}
+
+/**
+ * Gårdssalg owner counts (experiences.db, experience_providers). `bookbare`
+ * uses isBookingPaused(booking_live, catalog_hidden, is_test_provider), the
+ * same arguments the booking surface passes. NB: for real providers that also
+ * depends on the BOOKING_DISPATCH_ENABLED master switch.
+ */
+export function computeGardssalgOwnerCounts(db: Db, now: Date = new Date()): EiereGardssalg {
+  const cutoff = sqliteDaysAgo(now, EIERE_VINDU_DAGER);
+  const notTest = `COALESCE(is_test_provider, 0) != 1`;
+  const rows = db.prepare(
+    `SELECT booking_live, catalog_hidden, is_test_provider, claimed_at FROM experience_providers WHERE claimed_at IS NOT NULL AND ${notTest}`,
+  ).all() as Array<{ booking_live: number | null; catalog_hidden: number | null; is_test_provider: number | null; claimed_at: string }>;
+  const newCount = countOf(db,
+    `SELECT COUNT(*) AS n FROM experience_providers WHERE claimed_at IS NOT NULL AND ${notTest} AND datetime(claimed_at) >= datetime(?)`, cutoff);
+  return {
+    tatt_over: rows.length,
+    nye_7d: newCount,
+    bookbare: rows.filter((r) => !isBookingPaused(r.booking_live, r.catalog_hidden, r.is_test_provider)).length,
+    test: { tatt_over: countOf(db, `SELECT COUNT(*) AS n FROM experience_providers WHERE claimed_at IS NOT NULL AND COALESCE(is_test_provider, 0) = 1`) },
+  };
 }
 
 // ─── CSV export (aggregates only) ───────────────────────────────────────────

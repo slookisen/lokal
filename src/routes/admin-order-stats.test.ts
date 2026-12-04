@@ -795,6 +795,79 @@ export async function runAdminOrderStatsTests(opts: { log?: boolean } = {}): Pro
       assertEq(svc.henvisningType("weird"), "annet", "s3: unknown kind → annet");
     }
 
+    // ── Utfall S2a: owner counts («eiere») ─────────────────────────────────
+    {
+      const db3 = new Database(":memory:");
+      const exp3 = new Database(":memory:");
+      const prevDispatch = process.env.BOOKING_DISPATCH_ENABLED;
+      try {
+        initMod.__initSchemaForTesting(db3 as any);
+        expInit.initExperiencesSchema(exp3);
+        process.env.BOOKING_DISPATCH_ENABLED = "true";
+        // NOW = 2026-11-08T12:00Z → the 7-day cutoff is 2026-11-01 12:00:00.
+        const insA = db3.prepare(`INSERT INTO agents (id, name, description, provider, contact_email, url, role, api_key, categories, claimed_at, is_active, order_notifications_opt_in, origin)
+          VALUES (?, ?, 'Produsent', 'self', ?, 'https://example.no', 'producer', ?, '["vegetables"]', ?, ?, ?, ?)`);
+        const ag = (id: string, claimed: string | null, active: number, optIn: number, origin: string = "discovery") =>
+          insA.run(id, "Eier " + id, id + "@produsent-eksempel.no", "k-" + id, claimed, active, optIn, origin);
+        ag("e1", "2026-11-07T10:00:00.000Z", 1, 1);   // ISO 'T'/'Z', recent, takes orders
+        ag("e2", "2026-11-05 09:00:00", 1, 0);        // SQLite format, recent
+        ag("e3", "2026-10-31T12:00:00.000Z", 1, 1);   // 8 days ago (ISO): tatt_over, not nye_7d
+        ag("e6", "2026-10-31 12:00:00", 1, 0);        // 8 days ago (SQLite format)
+        ag("e4", "2026-11-07T10:00:00.000Z", 0, 1);   // inactive: counted nowhere
+        ag("e5", null, 1, 1);                         // not claimed, takes orders
+        ag("et", "2026-11-07T10:00:00.000Z", 1, 1, "test_fixture");
+        ag(svc.RFB_LEGACY_TEST_AGENT_ID, "2026-11-06 10:00:00", 1, 0);
+
+        const insP = exp3.prepare(`INSERT INTO experience_providers (id, navn, vertical, enrichment_state, verification_status, source, confidence, claimed_at, booking_live, catalog_hidden, is_test_provider)
+          VALUES (?, ?, 'experiences', 'raw', 'pending_verify', 'test-fixture', 'medium', ?, ?, ?, ?)`);
+        insP.run("q1", "Q1", "2026-11-07T10:00:00.000Z", 1, 0, null);  // bookable
+        insP.run("q2", "Q2", "2026-11-06 08:00:00", 0, 0, null);       // recent, booking off
+        insP.run("q3", "Q3", "2026-10-31T12:00:00.000Z", 1, 1, null);  // 8 days, delisted
+        insP.run("q4", "Q4", null, 1, 0, null);                        // not claimed
+        insP.run("qt", "QT", "2026-11-07T10:00:00.000Z", 1, 0, 1);     // test provider
+        routeMod.__setAdminOrderStatsTestDbs(db3, exp3);
+
+        const before = (await req("GET", `/admin/api/ordre/oversikt?plattform=alle&${P}`, K)).body;
+        const eAlle = before.eiere;
+        assertEq(eAlle.vindu_dager, 7, "eiere: vindu_dager = 7");
+        assertEq(eAlle.rfb, { tatt_over: 4, nye_7d: 2, bestilling_paa: 3, test: { tatt_over: 2, bestilling_paa: 1 } },
+          "eiere rfb: tatt_over/nye_7d/bestilling_paa/test (inactive excluded, 8 days not in nye_7d, both timestamp formats)");
+        assertEq(eAlle.gardssalg, { tatt_over: 3, nye_7d: 2, bookbare: 1, test: { tatt_over: 1 } },
+          "eiere gardssalg: tatt_over/nye_7d/bookbare/test");
+        // Same numbers regardless of periode (they do not follow it).
+        const other = (await req("GET", `/admin/api/ordre/oversikt?plattform=alle&fra=2026-01-01&til=2026-01-05`, K)).body;
+        assertEq(other.eiere, eAlle, "eiere: independent of periode");
+        // Master switch off: real providers are paused for the booking surface too.
+        process.env.BOOKING_DISPATCH_ENABLED = "false";
+        assertEq((await req("GET", `/admin/api/ordre/oversikt?plattform=gardssalg&${P}`, K)).body.eiere.gardssalg.bookbare, 0, "eiere: bookbare follows isBookingPaused (master switch off -> 0)");
+        process.env.BOOKING_DISPATCH_ENABLED = "true";
+
+        const rfbOnly = (await req("GET", `/admin/api/ordre/oversikt?plattform=rfb&${P}`, K)).body;
+        assertTrue(rfbOnly.eiere.rfb !== undefined && !("gardssalg" in rfbOnly.eiere), "eiere: plattform=rfb has no gardssalg key");
+        const gsOnly = (await req("GET", `/admin/api/ordre/oversikt?plattform=gardssalg&${P}`, K)).body;
+        assertTrue(gsOnly.eiere.gardssalg !== undefined && !("rfb" in gsOnly.eiere), "eiere: plattform=gardssalg has no rfb key");
+
+        // Existing keys are unchanged: everything but `eiere` equals the pre-eiere shape.
+        const keys = Object.keys(before).filter((k) => k !== "eiere");
+        assertEq(keys, ["success", "plattform", "periode", "generated_at", "forklaring", "rfb", "gardssalg", "ai_leveranser", "henvisninger"],
+          "eiere: existing top-level keys unchanged, eiere is additive");
+        // CSV is not changed by eiere.
+        assertTrue(!(await reqH("GET", `${CSV}?plattform=alle&${P}`, K)).text.includes("eiere"), "eiere: CSV export unchanged");
+        // No buyer/guest/personal fields.
+        const txt = JSON.stringify(eAlle);
+        assertTrue(!/@|buyer|guest|e-?post|navn/i.test(txt), "eiere: no personal data or contact fields");
+        // Service level: gardssalg unavailable when the experiences DB is not pinned.
+        routeMod.__setAdminOrderStatsTestDbs(db3, null);
+        const noExp = (await req("GET", `/admin/api/ordre/oversikt?plattform=alle&${P}`, K)).body.eiere;
+        assertTrue(noExp.gardssalg.available === false && noExp.rfb.tatt_over === 4, "eiere: gardssalg unavailable does not break rfb");
+      } finally {
+        if (prevDispatch === undefined) delete process.env.BOOKING_DISPATCH_ENABLED; else process.env.BOOKING_DISPATCH_ENABLED = prevDispatch;
+        routeMod.__setAdminOrderStatsTestDbs(db, exp);
+        try { db3.close(); } catch { /* best-effort */ }
+        try { exp3.close(); } catch { /* best-effort */ }
+      }
+    }
+
     // Read-only: nothing changed in either DB.
     {
       assertEq((db.prepare("SELECT COUNT(*) AS n FROM contact_clicks").get() as any).n, 12, "ro: contact_clicks unchanged");
