@@ -43,6 +43,7 @@ import type Database from "better-sqlite3";
 import { aiDeliveriesCountingSince, AI_DELIVERY_CHANNELS, AI_DELIVERY_VENDORS } from "./profile-ai-deliveries-compute";
 import { SOURCE_CLIENT_LABELS, isSourceClientLabel } from "../utils/url-utm";
 import { isBookingPaused } from "./booking-store";
+import { gardssalgBookingPausedByOwner } from "./gardssalg-booking-gate";
 
 type Db = Database.Database;
 
@@ -1499,10 +1500,16 @@ export interface EiereGardssalg {
   bookbare: number;
   test: { tatt_over: number };
 }
+/** A platform whose owner counts could not be read (neutral: not gårdssalg-specific). */
+export interface EiereUnavailable {
+  available: false;
+  forklaring: string;
+  merknader: string[];
+}
 export interface Eiere {
   vindu_dager: number;
-  rfb?: EiereRfb | GardssalgUnavailable;
-  gardssalg?: EiereGardssalg | GardssalgUnavailable;
+  rfb?: EiereRfb | EiereUnavailable;
+  gardssalg?: EiereGardssalg | EiereUnavailable;
 }
 
 function countOf(db: Db, sql: string, ...params: unknown[]): number {
@@ -1531,21 +1538,26 @@ export function computeRfbOwnerCounts(db: Db, now: Date = new Date()): EiereRfb 
 /**
  * Gårdssalg owner counts (experiences.db, experience_providers). `bookbare`
  * uses isBookingPaused(booking_live, catalog_hidden, is_test_provider), the
- * same arguments the booking surface passes. NB: for real providers that also
- * depends on the BOOKING_DISPATCH_ENABLED master switch.
+ * same arguments the booking surface passes, and excludes providers whose
+ * owner paused booking («Mine valg» booking.pause, gardssalgBookingPausedByOwner,
+ * as gardssalgBookingStatus does). NB: for real providers this also depends on
+ * the BOOKING_DISPATCH_ENABLED master switch. The owner-pause lookup reads the
+ * global lokal.db (not the `db` argument) and only applies while
+ * OA_OWNER_FEATURES_ENABLED is on and the provider is allowlisted; it is not
+ * driven in admin-order-stats.test.ts (covered by gardssalg-owner-features-o1a.test.ts).
  */
 export function computeGardssalgOwnerCounts(db: Db, now: Date = new Date()): EiereGardssalg {
   const cutoff = sqliteDaysAgo(now, EIERE_VINDU_DAGER);
   const notTest = `COALESCE(is_test_provider, 0) != 1`;
   const rows = db.prepare(
-    `SELECT booking_live, catalog_hidden, is_test_provider, claimed_at FROM experience_providers WHERE claimed_at IS NOT NULL AND ${notTest}`,
-  ).all() as Array<{ booking_live: number | null; catalog_hidden: number | null; is_test_provider: number | null; claimed_at: string }>;
+    `SELECT id, booking_live, catalog_hidden, is_test_provider, claimed_at FROM experience_providers WHERE claimed_at IS NOT NULL AND ${notTest}`,
+  ).all() as Array<{ id: string; booking_live: number | null; catalog_hidden: number | null; is_test_provider: number | null; claimed_at: string }>;
   const newCount = countOf(db,
     `SELECT COUNT(*) AS n FROM experience_providers WHERE claimed_at IS NOT NULL AND ${notTest} AND datetime(claimed_at) >= datetime(?)`, cutoff);
   return {
     tatt_over: rows.length,
     nye_7d: newCount,
-    bookbare: rows.filter((r) => !isBookingPaused(r.booking_live, r.catalog_hidden, r.is_test_provider)).length,
+    bookbare: rows.filter((r) => !isBookingPaused(r.booking_live, r.catalog_hidden, r.is_test_provider) && !gardssalgBookingPausedByOwner(r.id)).length,
     test: { tatt_over: countOf(db, `SELECT COUNT(*) AS n FROM experience_providers WHERE claimed_at IS NOT NULL AND COALESCE(is_test_provider, 0) = 1`) },
   };
 }

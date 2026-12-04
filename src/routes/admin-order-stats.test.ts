@@ -813,6 +813,9 @@ export async function runAdminOrderStatsTests(opts: { log?: boolean } = {}): Pro
         ag("e2", "2026-11-05 09:00:00", 1, 0);        // SQLite format, recent
         ag("e3", "2026-10-31T12:00:00.000Z", 1, 1);   // 8 days ago (ISO): tatt_over, not nye_7d
         ag("e6", "2026-10-31 12:00:00", 1, 0);        // 8 days ago (SQLite format)
+        ag("e7", "2026-11-01T11:00:00.000Z", 1, 0);   // ISO, 1 h BEFORE the cutoff (12:00): not nye_7d
+        ag("e8", "2026-11-01 13:00:00", 1, 0);        // SQLite format, 1 h AFTER the cutoff: nye_7d
+        ag("e9", "2026-10-20 08:00:00", 1, 0);        // old (makes old > new so a flipped window fails)
         ag("e4", "2026-11-07T10:00:00.000Z", 0, 1);   // inactive: counted nowhere
         ag("e5", null, 1, 1);                         // not claimed, takes orders
         ag("et", "2026-11-07T10:00:00.000Z", 1, 1, "test_fixture");
@@ -823,6 +826,10 @@ export async function runAdminOrderStatsTests(opts: { log?: boolean } = {}): Pro
         insP.run("q1", "Q1", "2026-11-07T10:00:00.000Z", 1, 0, null);  // bookable
         insP.run("q2", "Q2", "2026-11-06 08:00:00", 0, 0, null);       // recent, booking off
         insP.run("q3", "Q3", "2026-10-31T12:00:00.000Z", 1, 1, null);  // 8 days, delisted
+        insP.run("q5", "Q5", "2026-11-01T11:00:00.000Z", 0, 0, null);  // ISO, 1 h BEFORE the cutoff: not nye_7d
+        insP.run("q6", "Q6", "2026-11-01 13:00:00", 0, 0, null);       // SQLite, 1 h AFTER the cutoff: nye_7d
+        insP.run("q7", "Q7", "2026-10-15 00:00:00", 0, 0, null);       // old
+        insP.run("q8", "Q8", "2026-10-10T00:00:00.000Z", 0, 0, null);  // old (old > new)
         insP.run("q4", "Q4", null, 1, 0, null);                        // not claimed
         insP.run("qt", "QT", "2026-11-07T10:00:00.000Z", 1, 0, 1);     // test provider
         routeMod.__setAdminOrderStatsTestDbs(db3, exp3);
@@ -830,9 +837,9 @@ export async function runAdminOrderStatsTests(opts: { log?: boolean } = {}): Pro
         const before = (await req("GET", `/admin/api/ordre/oversikt?plattform=alle&${P}`, K)).body;
         const eAlle = before.eiere;
         assertEq(eAlle.vindu_dager, 7, "eiere: vindu_dager = 7");
-        assertEq(eAlle.rfb, { tatt_over: 4, nye_7d: 2, bestilling_paa: 3, test: { tatt_over: 2, bestilling_paa: 1 } },
+        assertEq(eAlle.rfb, { tatt_over: 7, nye_7d: 3, bestilling_paa: 3, test: { tatt_over: 2, bestilling_paa: 1 } },
           "eiere rfb: tatt_over/nye_7d/bestilling_paa/test (inactive excluded, 8 days not in nye_7d, both timestamp formats)");
-        assertEq(eAlle.gardssalg, { tatt_over: 3, nye_7d: 2, bookbare: 1, test: { tatt_over: 1 } },
+        assertEq(eAlle.gardssalg, { tatt_over: 7, nye_7d: 3, bookbare: 1, test: { tatt_over: 1 } },
           "eiere gardssalg: tatt_over/nye_7d/bookbare/test");
         // Same numbers regardless of periode (they do not follow it).
         const other = (await req("GET", `/admin/api/ordre/oversikt?plattform=alle&fra=2026-01-01&til=2026-01-05`, K)).body;
@@ -859,7 +866,7 @@ export async function runAdminOrderStatsTests(opts: { log?: boolean } = {}): Pro
         // Service level: gardssalg unavailable when the experiences DB is not pinned.
         routeMod.__setAdminOrderStatsTestDbs(db3, null);
         const noExp = (await req("GET", `/admin/api/ordre/oversikt?plattform=alle&${P}`, K)).body.eiere;
-        assertTrue(noExp.gardssalg.available === false && noExp.rfb.tatt_over === 4, "eiere: gardssalg unavailable does not break rfb");
+        assertTrue(noExp.gardssalg.available === false && noExp.rfb.tatt_over === 7, "eiere: gardssalg unavailable does not break rfb");
       } finally {
         if (prevDispatch === undefined) delete process.env.BOOKING_DISPATCH_ENABLED; else process.env.BOOKING_DISPATCH_ENABLED = prevDispatch;
         routeMod.__setAdminOrderStatsTestDbs(db, exp);
