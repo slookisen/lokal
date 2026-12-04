@@ -45685,6 +45685,23 @@ runSerial(async () => {
 });
 
 runSerial(async () => {
+  console.log("\n── dev-request 2026-11-05-ingen-varsel-ved-tom-token-fleet-stillstand: flåtevakt (server-side alert when the Claude-routine fleet is silent) ──");
+  try {
+    const { runFleetSilenceTests } = require("../src/services/fleet-silence.test") as
+      typeof import("../src/services/fleet-silence.test");
+    const fst = await runFleetSilenceTests({ log: false });
+    passed += fst.passed;
+    failed += fst.failed;
+    for (const f of fst.failures) failures.push("fleet-silence: " + f);
+    console.log(`  fleet-silence: ${fst.passed} passed, ${fst.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("fleet-silence: unexpected error: " + String(err?.message || err));
+    console.log(`  ✗ fleet-silence: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
+runSerial(async () => {
   console.log("\n── dev-request 2026-11-15-rfb-nattjobb-hull-kontaktuttrekk-bm-og-koer: B4 (køene får alder i CS-oppsummeringen) ──");
   try {
     const { runCsDigestReviewQueueTests } = require("../src/services/cs-digest-review-queues.test") as
