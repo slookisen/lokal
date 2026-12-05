@@ -2090,6 +2090,22 @@ export async function runRfbMarketingDailyTests(opts: { log?: boolean } = {}): P
         assertEq(withSeeds.calls.length, 4, "y5 (AK3): 2 real mails + one copy per seed address");
         assertEq(withSeeds.calls.slice(2).map((c) => c.to), [SEED_A, SEED_B], "y6 (AK3): copies go to the trimmed, lowercased, deduped seed list");
         const model = withSeeds.calls[0];
+        // dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft (S2): the RFB
+        // outreach and its seed copy go out without X-Lokal-Agent (S1 withdrawn: base64 stays).
+        {
+          const { emailService } = require("./email-service") as typeof import("./email-service");
+          const wireMod = require("./email-agent-header.test") as typeof import("./email-agent-header.test");
+          const wire = await wireMod.withWireTransport(async () => {
+            await emailService.sendRaw(model);
+            await emailService.sendRaw(withSeeds.calls[2]);
+          });
+          for (const [i, w] of wire.entries()) {
+            const parts = wireMod.textParts(w.raw);
+            assertEq(parts.map((p) => [p.contentType, p.encoding]), [["text/plain", "base64"], ["text/html", "base64"]], `y6c.${i} (S1 withdrawn): RFB ${i === 0 ? "outreach" : "seed copy"} text stays base64 on the wire`);
+            assertEq(parts[0]?.decoded, model.textContent, `y6d.${i}: æøå and the profile link arrive unchanged`);
+            assertTrue(!/^X-Lokal-Agent:/im.test(wireMod.topHeaders(w.raw)), `y6e.${i} (AK2): no X-Lokal-Agent header`);
+          }
+        }
         for (const [i, copy] of withSeeds.calls.slice(2).entries()) {
           assertEq(
             [copy.from, copy.replyTo, copy.subject, copy.textContent, copy.htmlContent, copy.inReplyToMessageId, copy.listUnsubscribePost, copy.cc],

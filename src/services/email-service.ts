@@ -1076,6 +1076,10 @@ https://rettfrabonden.com`;
       ...(opts.inReplyToMessageId ? { inReplyToMessageId: opts.inReplyToMessageId } : {}),
       ...(opts.inReplyToMessageId && opts.referencesMessageIds?.length ? { referencesMessageIds: opts.referencesMessageIds } : {}),
       ...(unsub ? { listUnsubscribe: unsub.listUnsubscribe, listUnsubscribePost: unsub.listUnsubscribePost } : {}),
+      // dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft (S2): no
+      // `X-Lokal-Agent` header (a spam signal at Microsoft; nothing reads it). Built
+      // here, so the seed copy carries the same.
+      omitAgentHeader: true,
     };
   }
 
@@ -1083,7 +1087,7 @@ https://rettfrabonden.com`;
    * Seed copy (dev-request 2026-11-26-innsyn-i-levering-…-kontrollkopier, point 3):
    * the same mail sendGardssalgOutreach() sent to a producer, rendered from the same
    * inputs, to one seed address. Same From, Reply-To, subject, body, HTML-or-not,
-   * In-Reply-To/References and X-Lokal-Agent; the List-Unsubscribe token is signed
+   * In-Reply-To/References and (no) X-Lokal-Agent; the List-Unsubscribe token is signed
    * for the seed address itself (present only when the real mail had one), so it
    * cannot suppress a producer. Never a test send (no subject marking). The seed
    * address is never logged. Nothing is written anywhere.
@@ -1163,7 +1167,11 @@ https://rettfrabonden.com`;
       return { success: true, messageId: 'DRY_RUN' };
     }
     try {
-      const headers: Record<string, string> = { 'X-Lokal-Agent': 'crm-system/v1' };
+      // dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft (S2): no
+      // `X-Lokal-Agent: crm-system/v1` header. It is a spam signal at Microsoft on mail
+      // that goes to producers/customers (CRM compose/reply, RFB outreach + seed copies,
+      // CS replies, contact-form receipts), and nothing in the codebase reads it.
+      const headers: Record<string, string> = {};
       if (options.listUnsubscribe) {
         headers['List-Unsubscribe'] = options.listUnsubscribe;
         if (options.listUnsubscribePost) headers['List-Unsubscribe-Post'] = options.listUnsubscribePost;
