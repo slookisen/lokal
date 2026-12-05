@@ -32244,7 +32244,7 @@ Promise.allSettled(_oaHomeCountersDeps).then(async () => {
     console.log(`  opplevelser-gardssalg-outreach-rounds-a2: ${gora2.passed} passed, ${gora2.failed} failed`);
 
     // dev-request 2026-11-15-opplevagent-fem-henvendelser, A3: round-4 text (golden),
-    // {type_flertall} from producer_type, round 5 still without a template.
+    // {type_flertall} from producer_type, round 4 is the last (cap 4).
     console.log("\n── opplevelser-gardssalg-outreach-round4-a3: round-4 text + {type_flertall} ──");
     const { runOpplevelserGardssalgOutreachRound4A3Tests } = require("../src/routes/opplevelser-gardssalg-outreach-round4-a3.test") as
       typeof import("../src/routes/opplevelser-gardssalg-outreach-round4-a3.test");

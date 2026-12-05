@@ -20237,10 +20237,12 @@ function gardssalgExtendedBlocklistHit(provider: {
 
 /**
  * Max cold touches per producer in this lane. dev-request 2026-11-15-opplevagent-fem-henvendelser
- * (A2): 5 (was 2). Only rounds with a template in GARDSSALG_OUTREACH_TEMPLATE_BY_ROUND are
- * sent; round 5 has none yet (`no_template_for_touch`). Rollback: set back to 2.
+ * (A2): 5 (was 2). A3 (Daniel live 2026-12-05 12:15Z): round 4 is the last contact, round 5
+ * is dropped -> 4. Only rounds with a template in GARDSSALG_OUTREACH_TEMPLATE_BY_ROUND are
+ * sent (`no_template_for_touch` otherwise). Rollback: set back to 3 together with removing
+ * round 4 from the table.
  */
-export const GARDSSALG_OUTREACH_MAX_TOUCHES = 5;
+export const GARDSSALG_OUTREACH_MAX_TOUCHES = 4;
 
 /**
  * dev-request 2026-11-15-opplevagent-fem-henvendelser (A1): the ONE lookup from round
@@ -20251,8 +20253,8 @@ export const GARDSSALG_OUTREACH_MAX_TOUCHES = 5;
 export const GARDSSALG_OUTREACH_TEMPLATE_BY_ROUND: Readonly<Record<number, GardssalgOutreachTemplate>> = {
   1: "personal-v4",
   // A2: round 2 is the new text without the promise sentence (replaces F for new sends);
-  // round 3 is its own text. A3: round 4 approved by Daniel 2026-12-05. Round 5 is a
-  // draft, not approved: no entry.
+  // round 3 is its own text. A3: round 4 approved by Daniel 2026-12-05 and is the last
+  // round (cap 4); there is no round 5.
   2: "personal-v5-round2",
   3: "personal-v5-round3",
   4: "personal-v6-round4",

@@ -7,7 +7,8 @@
  *          producer_type -> «bryggerier og destillerier». {type_flertall} mapping per value.
  *   AK-b — 3 real sends (last round 3, past cooldown) -> eligible at round 4 with
  *          personal-v6-round4 in daily-prep; the send threads like rounds 2/3 and files
- *          the approved text; round 5 stays no_template_for_touch, nothing reserved.
+ *          the approved text. Round 4 is the last (Daniel live 2026-12-05 12:15Z): cap 4,
+ *          so 4 real sends -> max_touch_reached, nothing reserved.
  *   AK-c — round 4 is not a promise template; an unknown name never falls back to standard.
  *   AK-d — the v4 measurement's `by_round` counts round-4 sends.
  *
@@ -29,7 +30,7 @@ const APPROVED_ROUND4 = `Hei,
 
 Opplevagent har en egen del for norske {type_flertall} som tar imot besøk, og {navn} har allerede en gratis side der. Dette får dere ut av den:
 
-– Dere blir funnet når folk spør Google, ChatGPT og lignende tjenester om {type_flertall} de kan besøke.
+– Dere kan bli funnet når folk spør Google, ChatGPT og lignende tjenester om {type_flertall} de kan besøke.
 – Dere styrer teksten, åpningstidene og varene selv, uten passord.
 – Dere ser hvor mange som har vært inne på siden.
 – Dere kan selv slå på besøksforespørsler, og svare ja eller nei på e-post.
@@ -46,7 +47,7 @@ Daniel Fredriksen
 
 Slik behandler jeg opplysningene: https://opplevagent.no/personvern`;
 // sha256 of the fence content in the markdown file (guards this constant against edits).
-const APPROVED_ROUND4_SHA256 = "95c39455f4486f3dd1252a36cc8eaf9fc9d7ea32212719295ad5cc4b6ec71575";
+const APPROVED_ROUND4_SHA256 = "91dafb880d8874220b5377ad0f9318778e5472834b86cf4fd548e966571ec81e";
 
 const VERIFIED_PROVENANCE = {
   hjemmeside_verification: { verified: true, classification: "verified", checked_at: "2026-09-01T00:00:00.000Z" },
@@ -191,8 +192,9 @@ export function runOpplevelserGardssalgOutreachRound4A3Tests(opts: { log?: boole
       assertEq(
         [1, 2, 3, 4, 5].map((r) => m.GARDSSALG_OUTREACH_TEMPLATE_BY_ROUND[r] ?? null),
         ["personal-v4", "personal-v5-round2", "personal-v5-round3", "personal-v6-round4", null],
-        "AKc1: round 4 -> personal-v6-round4; round 5 has no template",
+        "AKc1: round 4 -> personal-v6-round4; no round 5",
       );
+      assertEq(m.GARDSSALG_OUTREACH_MAX_TOUCHES, 4, "AKc1b: cap is 4 (round 4 is the last)");
       assertEq(m.GARDSSALG_OUTREACH_PROMISE_TEMPLATES.has("personal-v6-round4"), false, "AKc2: round 4 is not a promise template");
       assertEq(email.GARDSSALG_OUTREACH_FOLLOWUP_TEMPLATES.has("personal-v6-round4"), true, "AKc3: round 4 is sent in the first mail's thread");
       assertEq(
@@ -256,7 +258,7 @@ export function runOpplevelserGardssalgOutreachRound4A3Tests(opts: { log?: boole
       const reasonOf = (e: any) => (e.eligible ? "eligible" : e.reason);
       const daysAgoIso = (d: number) => new Date(Date.now() - d * 86400_000).toISOString();
 
-      // ── AK-b: round 4 eligible, round 5 not ──
+      // ── AK-b: round 4 eligible; 4 sends capped ──
       // a3-r4: three real sends, the first one in the CRM with a real Message-ID -> threads.
       const eR4 = mk("a3-r4", "sideri");
       addLog("a3-r4", eR4, 150, "personal-v4");
@@ -280,7 +282,7 @@ export function runOpplevelserGardssalgOutreachRound4A3Tests(opts: { log?: boole
       addLog("a3-r4-notype", eNoType, 150, "personal-v4");
       addLog("a3-r4-notype", eNoType, 100, "personal-v5-round2");
       addLog("a3-r4-notype", eNoType, 60, "personal-v5-round3");
-      // a3-r5: four real sends -> round 5, no template.
+      // a3-r5: four real sends -> cap 4 reached.
       const eR5 = mk("a3-r5", "bryggeri");
       addLog("a3-r5", eR5, 200, "personal-v4");
       addLog("a3-r5", eR5, 150, "personal-v5-round2");
@@ -290,7 +292,7 @@ export function runOpplevelserGardssalgOutreachRound4A3Tests(opts: { log?: boole
       const ids = ["a3-r4", "a3-r4-notype", "a3-r5"];
       const beforeElig = sentLogCount();
       const elig = m.computeGardssalgOutreachSendEligibility(expDb, ids, { skipRecipientDedupe: true });
-      assertEq(elig.map(reasonOf), ["eligible", "eligible", "no_template_for_touch"], "AKb1: round 4 eligible; round 5 no_template_for_touch");
+      assertEq(elig.map(reasonOf), ["eligible", "eligible", "max_touch_reached"], "AKb1: round 4 eligible; 4 real sends max_touch_reached");
       const r4Elig: any = elig[0];
       assertEq([r4Elig.touch_round, r4Elig.template], [4, "personal-v6-round4"], "AKb2: round 4 uses personal-v6-round4");
 
@@ -299,18 +301,19 @@ export function runOpplevelserGardssalgOutreachRound4A3Tests(opts: { log?: boole
       const selR4: any = prep.selected.find((s) => s.provider_id === "a3-r4");
       assertEq([cand?.touch_round, selR4?.touch_round, selR4?.template], [4, 4, "personal-v6-round4"], "AKb3: daily-prep candidate at round 4 with personal-v6-round4");
       const exReason = new Map(prep.response.excluded.map((x: any) => [x.provider_id, x.reason]));
-      assertEq(exReason.get("a3-r5"), "no_template_for_touch", "AKb4: daily-prep shows round 5 as no_template_for_touch");
-      assertEq(prep.selected.some((s) => s.provider_id === "a3-r5"), false, "AKb5: round 5 never selected");
+      assertEq(exReason.get("a3-r5"), "max_touch_reached", "AKb4: daily-prep shows 4 real sends as max_touch_reached");
+      assertEq(prep.selected.some((s) => s.provider_id === "a3-r5"), false, "AKb5: a producer with 4 sends is never selected");
       assertEq(sentLogCount(), beforeElig, "AKb6: eligibility and daily-prep reserve nothing");
 
-      // Round 5 through the send helper: skipped, no reservation.
+      // The send helper still refuses a round the table has no template for (no round 5):
+      // skipped, no reservation.
       const r5Skip = await m.sendGardssalgOutreachToEligibleProvider(
         expDb,
         { ...r4Elig, provider_id: "a3-r5", epost: eR5, navn: "a3-r5", slug: "a3-r5", touch_round: 5, template: undefined as any },
         { template: m.GARDSSALG_OUTREACH_TEMPLATE_BY_ROUND[5] as any, isTest: false, source: "round4-a3-test" },
       );
-      assertEq([r5Skip.status, r5Skip.reason], ["skipped", "no_template_for_touch"], "AKb7: round 5 send is skipped no_template_for_touch");
-      assertEq(sentLogCount(), beforeElig, "AKb8: no sent-log row for round 5");
+      assertEq([r5Skip.status, r5Skip.reason], ["skipped", "no_template_for_touch"], "AKb7: send helper skips a round without a template (no round 5)");
+      assertEq(sentLogCount(), beforeElig, "AKb8: no sent-log row written");
 
       // Round-4 send (dry-run transport): reserves, files the exact text, threads on the first mail.
       const sent = await m.sendGardssalgOutreachToEligibleProvider(expDb, r4Elig, { template: r4Elig.template, isTest: false, source: "round4-a3-test" });
@@ -363,10 +366,10 @@ export function runOpplevelserGardssalgOutreachRound4A3Tests(opts: { log?: boole
       );
       rfbDb.prepare(`UPDATE crm_messages SET id = 'dry-run-a3-r4-notype' WHERE id = 'DRY_RUN'`).run();
 
-      // After round 4 the producer is at round 5: no template, not max_touch_reached yet.
+      // After round 4 the producer has 4 real sends: the lane is done for it.
       expDb.prepare(`UPDATE experience_outreach_sent_log SET sent_at = ? WHERE provider_id = ? AND template = 'personal-v6-round4'`).run(daysAgoIso(50), "a3-r4");
       const after4: any = m.computeGardssalgOutreachSendEligibility(expDb, ["a3-r4"], { skipRecipientDedupe: true })[0];
-      assertEq(reasonOf(after4), "no_template_for_touch", "AKb15: after round 4 the next round (5) has no template");
+      assertEq(reasonOf(after4), "max_touch_reached", "AKb15: after round 4 the producer is max_touch_reached (cap 4)");
 
       // ── AK-d: the per-round measurement counts round-4 sends ──
       const measurement = m.computeGardssalgV4Measurement(expDb, rfbDb as any, { days: 30 });

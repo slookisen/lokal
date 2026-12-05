@@ -2712,7 +2712,7 @@ export function renderGardssalgOutreachRound3(
 // ─── Gårdssalg outreach round 4 (dev-request 2026-11-15-opplevagent-fem-henvendelser, A3) ──
 //
 // Text «Runde 4 (godkjent)» from marketing-drafts/2026-12-04-utkast-opplevagent-synlighet-
-// forste-henvendelse-og-runde-4.md, approved by Daniel 2026-12-05 and used VERBATIM: only
+// forste-henvendelse-og-runde-4.md, approved by Daniel 2026-12-05 (first bullet «Dere kan bli funnet», 12:15Z) and used VERBATIM: only
 // {type_flertall}, {navn}, {profileUrl} and {eier_url} are substituted. Sent like rounds 2
 // and 3: plain text, `Re: <first subject>` in the first mail's thread when it exists.
 // No promise sentence, so not in GARDSSALG_OUTREACH_PROMISE_TEMPLATES.
@@ -2754,7 +2754,7 @@ export function renderGardssalgOutreachRound4(
     `Hei,`,
     `Opplevagent har en egen del for norske ${typeFlertall} som tar imot besøk, og ${navn} har allerede en gratis side der. Dette får dere ut av den:`,
     [
-      `– Dere blir funnet når folk spør Google, ChatGPT og lignende tjenester om ${typeFlertall} de kan besøke.`,
+      `– Dere kan bli funnet når folk spør Google, ChatGPT og lignende tjenester om ${typeFlertall} de kan besøke.`,
       `– Dere styrer teksten, åpningstidene og varene selv, uten passord.`,
       `– Dere ser hvor mange som har vært inne på siden.`,
       `– Dere kan selv slå på besøksforespørsler, og svare ja eller nei på e-post.`,
