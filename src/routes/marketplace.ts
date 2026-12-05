@@ -9661,7 +9661,15 @@ router.post("/admin/agents/city-backfill", async (req: Request, res: Response) =
 // column rather than a scheduled worker.
 //
 // Body (all optional):
-//   { limit?: number (1-200, default 50), dry_run?: boolean (default false) }
+//   { limit?: number (1-200, default 50), dry_run?: boolean (default false;
+//     TRUE when cohort is "centroid"), after?: string (keyset cursor),
+//     cohort?: "centroid" }
+//
+// cohort: omitted = the 'address'-precision cohort described above (unchanged).
+// "centroid" = active rows NOT at 'address' precision whose point is >50 km
+// from the place of their stored postal code (dev-request
+// 2026-12-04-rfb-kartpunkt-etterslep-etter-rettet-adresse). Any other value,
+// including "address", is rejected with 400.
 //
 // The limit clamp and the STRICT dry_run parser are reused verbatim from the
 // Fase-1a geocode worker (see agents-postal-backfill.ts's own admin route

@@ -1008,21 +1008,6 @@ class GeocodingService {
     return null;
   }
 
-  /**
-   * Public Stedsnavn-only lookup of one place name: the same Kartverket call,
-   * type allowlist and name-match guard geocode() uses, but WITHOUT geocode()'s
-   * hardcoded table, in-memory cache or the `agents.city` database fallback.
-   * For callers that must compare a stored point against an independent
-   * reference (agents-geocode-invalidate-backfill.ts, cohort "centroid"): a
-   * lookup that could answer from the very rows being checked would be no
-   * check. Returns null on a miss, an unacceptable hit or a network error.
-   */
-  async lookupStedsnavnOnly(placeName: string): Promise<GeoResult | null> {
-    const name = (placeName || "").trim();
-    if (name.length < 2) return null;
-    return this.lookupKartverket(name);
-  }
-
   private async lookupKartverket(placeName: string): Promise<GeoResult | null> {
     try {
       const navn = await this.fetchStedsnavnHits(placeName);
