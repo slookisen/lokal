@@ -6,7 +6,8 @@
  * RFB Custom GPT. Locks:
  *   (a) no file under src/ (.ts/.html/.js, this file excluded) carries the old RFB GPT id;
  *   (b) the rfb distribution-channel entry uses the app link;
- *   (c) the Opplevagent and Finn tannlege Custom GPT links are unchanged;
+ *   (c) the Opplevagent Custom GPT link is unchanged; the retiring Finn tannlege Custom GPT
+ *       is gone (no dental custom-gpt channel, no src/ file carries its id — removed 2026-12-05);
  *   (d) the homepage buttons, llms.txt line and static app.html carry the app link.
  *
  * Exported runRfbChatgptAppLinkTests({log}) -> TestSummary; wired into tests/test.ts.
@@ -22,7 +23,8 @@ const SRC = path.resolve(__dirname, "..");
 const OLD_RFB_GPT_ID = "69dbf8593c1c8191" + "9050f8da98cd327d";
 const APP_URL = "https://chatgpt.com/plugins/plugin_asdk_app_6acbf3965a9881918afbcacd99a8e157";
 const OPPLEVAGENT_GPT_ID = "6a3ab590a7f081919c528a15c6765a7d";
-const DENTAL_GPT_ID = "6a21e79241cc8191a04642bda508e42b";
+// Split so this file never contains the retired Finn tannlege GPT id as one literal.
+const DENTAL_GPT_ID = "6a21e79241cc8191" + "a04642bda508e42b";
 
 function walk(dir: string, out: string[]): string[] {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -68,10 +70,18 @@ export async function runRfbChatgptAppLinkTests(opts: { log?: boolean } = {}): P
   // (c)
   const cfgSrc = fs.readFileSync(path.join(__dirname, "distribution-channels.ts"), "utf8");
   check("rfb-chatgpt-c1: Opplevagent Custom GPT id still in distribution-channels.ts", cfgSrc.includes(OPPLEVAGENT_GPT_ID));
-  check("rfb-chatgpt-c2: Finn tannlege Custom GPT id still in distribution-channels.ts", cfgSrc.includes(DENTAL_GPT_ID));
+  const dentalHits = walk(SRC, [])
+    .filter((f) => !/\.test\.ts$/.test(f))
+    .filter((f) => fs.readFileSync(f, "utf8").includes(DENTAL_GPT_ID))
+    .map((f) => path.relative(SRC, f));
+  check("rfb-chatgpt-c2: no src/ file (tests excluded) links the retired Finn tannlege Custom GPT", dentalHits.length === 0, dentalHits.join(", "));
   check("rfb-chatgpt-c3: OPPLEVAGENT_CUSTOM_GPT_URL unchanged", cfg.OPPLEVAGENT_CUSTOM_GPT_URL.includes(OPPLEVAGENT_GPT_ID));
-  const dental = cfg.distributionFor("dental", "https://example.test/.well-known/agent-card.json").find((c) => c.channel === "custom-gpt");
-  check("rfb-chatgpt-c4: dental custom-gpt entry still points to the Finn tannlege GPT", !!dental && dental.url.includes(DENTAL_GPT_ID));
+  const dentalList = cfg.distributionFor("dental", "https://example.test/.well-known/agent-card.json");
+  check(
+    "rfb-chatgpt-c4: dental distribution list has no custom-gpt entry",
+    !dentalList.some((c) => c.channel === "custom-gpt" || c.url.includes(DENTAL_GPT_ID)),
+    JSON.stringify(dentalList.map((c) => c.channel)),
+  );
 
   // (d)
   const seoSrc = fs.readFileSync(path.join(SRC, "routes", "seo.ts"), "utf8");
