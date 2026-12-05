@@ -9661,7 +9661,15 @@ router.post("/admin/agents/city-backfill", async (req: Request, res: Response) =
 // column rather than a scheduled worker.
 //
 // Body (all optional):
-//   { limit?: number (1-200, default 50), dry_run?: boolean (default false) }
+//   { limit?: number (1-200, default 50), dry_run?: boolean (default false;
+//     TRUE when cohort is "centroid"), after?: string (keyset cursor),
+//     cohort?: "centroid" }
+//
+// cohort: omitted = the 'address'-precision cohort described above (unchanged).
+// "centroid" = active rows NOT at 'address' precision whose point is >50 km
+// from the place of their stored postal code (dev-request
+// 2026-12-04-rfb-kartpunkt-etterslep-etter-rettet-adresse). Any other value,
+// including "address", is rejected with 400.
 //
 // The limit clamp and the STRICT dry_run parser are reused verbatim from the
 // Fase-1a geocode worker (see agents-postal-backfill.ts's own admin route
@@ -9679,11 +9687,14 @@ router.post("/admin/agents/geocode-invalidate-backfill", async (req: Request, re
     return;
   }
 
-  const body = (req.body || {}) as { limit?: unknown; dry_run?: unknown; after?: unknown };
+  const body = (req.body || {}) as { limit?: unknown; dry_run?: unknown; after?: unknown; cohort?: unknown };
 
   const { clampGeocodeBatchLimit, parseDryRunFlag } =
     require("../services/agents-geocode-worker") as typeof import("../services/agents-geocode-worker");
-  const { agentsGeocodeInvalidateBackfillTick, agentsGeocodeInvalidateBackfillQueueStatus } =
+  const {
+    agentsGeocodeInvalidateBackfillTick, agentsGeocodeInvalidateBackfillQueueStatus,
+    agentsGeocodeCentroidBackfillTick, agentsGeocodeCentroidBackfillQueueStatus,
+  } =
     require("../services/agents-geocode-invalidate-backfill") as
       typeof import("../services/agents-geocode-invalidate-backfill");
 
@@ -9694,17 +9705,31 @@ router.post("/admin/agents/geocode-invalidate-backfill", async (req: Request, re
   // from the beginning".
   const cursorAfter = typeof body.after === "string" ? body.after : undefined;
 
+  // `cohort` (dev-request 2026-12-04-rfb-kartpunkt-etterslep-etter-rettet-adresse):
+  // absent -> the default 'address' cohort, unchanged; "centroid" -> rows NOT at
+  // 'address' precision whose point is far from their postal code's place.
+  // Anything else is rejected rather than silently run as the default.
+  if (body.cohort !== undefined && body.cohort !== null && body.cohort !== "centroid") {
+    res.status(400).json({ success: false, error: `cohort må være utelatt eller "centroid" — fikk ${JSON.stringify(body.cohort)}` });
+    return;
+  }
+  const centroid = body.cohort === "centroid";
+
   const dry = parseDryRunFlag(body.dry_run);
   if (!dry.ok) {
     res.status(400).json({ success: false, error: dry.error });
     return;
   }
-  const dryRun = dry.dryRun;
+  // The default cohort keeps its existing default (absent dry_run = apply). The
+  // centroid cohort is dry-run unless dry_run is explicitly false.
+  const dryRun = centroid && (body.dry_run === undefined || body.dry_run === null) ? true : dry.dryRun;
 
   try {
-    const before = agentsGeocodeInvalidateBackfillQueueStatus();
-    const result = await agentsGeocodeInvalidateBackfillTick(limit, { dryRun, after: cursorAfter });
-    const after = agentsGeocodeInvalidateBackfillQueueStatus();
+    const before = centroid ? agentsGeocodeCentroidBackfillQueueStatus() : agentsGeocodeInvalidateBackfillQueueStatus();
+    const result = centroid
+      ? await agentsGeocodeCentroidBackfillTick(limit, { dryRun, after: cursorAfter })
+      : await agentsGeocodeInvalidateBackfillTick(limit, { dryRun, after: cursorAfter });
+    const after = centroid ? agentsGeocodeCentroidBackfillQueueStatus() : agentsGeocodeInvalidateBackfillQueueStatus();
 
     res.json({
       success: true,
