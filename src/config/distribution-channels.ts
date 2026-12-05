@@ -51,7 +51,10 @@ export const RFB_CHATGPT_APP_URL =
 // answers 403 to robots, so a claude.ai probe would always read as broken.
 export const RFB_CLAUDE_CONNECTOR_URL =
   "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Rett%20fra%20Bonden&connectorUrl=https%3A%2F%2Frettfrabonden.com%2Fmcp";
-const DENTAL_GPT = "https://chatgpt.com/g/g-6a21e79241cc8191a04642bda508e42b-finn-tannlege-i-norge";
+// No dental custom-gpt entry (removed 2026-12-05, dev-request
+// 2026-12-05-finn-tannlege-fra-egendefinert-gpt-til-chatgpt-plugin S1): OpenAI retires
+// custom GPTs on 2026-12-11 and the Finn tannlege GPT page goes away. Add a ChatGPT channel
+// back only as a ChatGPT app/plugin listing that answers 200.
 // No Smithery entry (removed 2026-11-29, dev-request 2026-11-29-gjennomgang-fem-kodefeil K4):
 // Smithery shut down its hosted proxy on 2026-10-31, and the listing page
 // https://smithery.ai/servers/@slookisen/rettfrabonden answers 404 «Not found». Add the
@@ -103,12 +106,6 @@ const CHANNELS: Record<DistributionVertical, Entry[]> = {
     },
   ],
   dental: [
-    {
-      channel: "custom-gpt",
-      url: DENTAL_GPT,
-      install: DENTAL_GPT,
-      description: "ChatGPT Custom GPT — Finn tannlege i Norge clinic discovery; Actions on finn-tannlege.com/openapi.json.",
-    },
     {
       channel: "npm",
       url: "https://www.npmjs.com/package/finn-tannlege-mcp",

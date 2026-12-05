@@ -674,7 +674,12 @@ export async function runDiscoveryTruthTests(opts: { log?: boolean } = {}): Prom
       const eCard = (await callRouter(expRouter, "/.well-known/agent-card.json", "opplevagent.no"))?.body;
       const dCh = (dCard?.["x-distribution"] || []).map((c: any) => c.channel).sort();
       const eCh = (eCard?.["x-distribution"] || []).map((c: any) => c.channel).sort();
-      assertEq(dCh, ["a2a-registry", "agenstry", "custom-gpt", "glama", "mcp-so", "npm", "official-mcp-registry"], "xdist-dental: real channels declared (glama + mcp-so verified live 2026-10-16)");
+      assertEq(dCh, ["a2a-registry", "agenstry", "glama", "mcp-so", "npm", "official-mcp-registry"], "xdist-dental: real channels declared (glama + mcp-so verified live 2026-10-16; custom-gpt removed 2026-12-05)");
+      // OpenAI retires custom GPTs on 2026-12-11: no Finn tannlege surface links a GPT page.
+      for (const p of ["/llms.txt", "/hvordan-det-fungerer"]) {
+        const r = await callRouter(dentalRouter, p, "finn-tannlege.com");
+        assertTrue(r?.status === 200 && r.text.length > 0 && !r.text.includes("chatgpt.com/g/"), `dental-no-custom-gpt: ${p} renders without a chatgpt.com/g/ link`);
+      }
       assertEq(eCh, ["a2a-registry", "agenstry", "custom-gpt", "mcp-so", "npm", "official-mcp-registry"], "xdist-exp: real channels declared");
       assertTrue(
         [...(dCard?.["x-distribution"] || []), ...(eCard?.["x-distribution"] || [])].every((c: any) => c.status === "live" && /^https:\/\//.test(c.url) && c.install),
