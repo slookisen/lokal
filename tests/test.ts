@@ -56584,3 +56584,52 @@ runSerial(async () => {
     failures.push("listen-error: unexpected error: " + String(err?.message || err));
   }
 });
+
+// dev-request 2026-12-04-rfb-slettejobb-kjoperkontakt-viser-ekte-modus (S1): the
+// pilot-status cart_contact_sweep block shows live vs dry-run without leaking env.
+runSerial(async () => {
+  console.log("\n── 2026-12-04 cart_contact_sweep status: live-flagg + siste kjøring ──");
+  const sweep = require("../src/services/cart-contact-sweep") as typeof import("../src/services/cart-contact-sweep");
+  const prev = process.env.CART_CONTACT_SWEEP_LIVE;
+  try {
+    // AK1: live only for exactly "true".
+    delete process.env.CART_CONTACT_SWEEP_LIVE;
+    assertEq(sweep.getCartContactSweepStatus().live, false, "AK1: unset -> live=false");
+    for (const v of ["1", "TRUE", "True", "yes", "", " true", "false"]) {
+      process.env.CART_CONTACT_SWEEP_LIVE = v;
+      assertEq(sweep.getCartContactSweepStatus().live, false, `AK1: "${v}" -> live=false`);
+    }
+    process.env.CART_CONTACT_SWEEP_LIVE = "true";
+    assertEq(sweep.getCartContactSweepStatus().live, true, 'AK1: "true" -> live=true');
+    assertEq(sweep.isCartContactSweepLive(), true, "AK1: helper agrees");
+
+    // AK2: only booleans/numbers/null + one timestamp string; no env value.
+    sweep.__resetCartContactSweepLastRun();
+    const before = sweep.getCartContactSweepStatus();
+    assertEq(JSON.stringify(Object.keys(before)),
+      JSON.stringify(["live", "last_run_at", "last_dry_run", "last_swept_count", "last_swept_order_count"]),
+      "AK2: block keys");
+    assertEq(before.last_run_at, null, "AK2: last_run_at null before run");
+    assertEq(before.last_dry_run, null, "AK2: last_dry_run null before run");
+    assertEq(before.last_swept_count, null, "AK2: last_swept_count null before run");
+    assertEq(before.last_swept_order_count, null, "AK2: last_swept_order_count null before run");
+
+    sweep.recordCartContactSweepRun({ sweptCartIds: ["c1"], sweptCount: 3, sweptOrderIds: [], sweptOrderCount: 2, dryRun: true });
+    const after = sweep.getCartContactSweepStatus();
+    assertEq(after.last_dry_run, true, "AK2: last_dry_run recorded");
+    assertEq(after.last_swept_count, 3, "AK2: last_swept_count recorded");
+    assertEq(after.last_swept_order_count, 2, "AK2: last_swept_order_count recorded");
+    assertTrue(typeof after.last_run_at === "string" && !isNaN(Date.parse(after.last_run_at as string)), "AK2: last_run_at is ISO timestamp");
+    for (const [k, v] of Object.entries(after)) {
+      const ok = v === null || typeof v === "boolean" || typeof v === "number" || (k === "last_run_at" && typeof v === "string");
+      assertTrue(ok, `AK2: ${k} has an allowed type`);
+    }
+    assertTrue(!JSON.stringify(after).includes("CART_CONTACT_SWEEP"), "AK2: no env name/value in block");
+  } catch (err: any) {
+    failed++;
+    failures.push("cart-contact-sweep-status: unexpected error: " + String(err?.message || err));
+  } finally {
+    if (prev === undefined) delete process.env.CART_CONTACT_SWEEP_LIVE; else process.env.CART_CONTACT_SWEEP_LIVE = prev;
+    sweep.__resetCartContactSweepLastRun();
+  }
+});
