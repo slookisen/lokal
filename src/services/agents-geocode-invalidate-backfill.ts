@@ -107,6 +107,9 @@ import { getDb } from "../database/init";
 import { geocodeOne, type GeocodeDeps } from "./dental-geocode-worker";
 import { haversineDistanceKm } from "./geo-distance";
 import { budgetedFetch } from "./kartverket-budget";
+import { geocodingService, type GeoResult } from "./geocoding-service";
+import { poststedForPostnummer } from "./norway-postnummer";
+import { invalidateAgentGeocode } from "./agent-geocode-reset";
 
 /**
  * A fresh re-check that disagrees with the stored point by more than this
@@ -316,6 +319,142 @@ export async function agentsGeocodeInvalidateBackfillTick(
     } catch (err) {
       stats.errors++;
       console.error(`[agents-geocode-invalidate-backfill] failed for ${row.id}:`, err);
+    }
+  }
+
+  stats.duration_ms = Date.now() - start;
+  return stats;
+}
+
+// ─── Cohort "centroid" ───────────────────────────────────────────────
+// dev-request 2026-12-04-rfb-kartpunkt-etterslep-etter-rettet-adresse, slice S1.
+//
+// The default cohort above only looks at rows with geo_precision = 'address'.
+// A row whose point was geocoded to a wrong place-name centroid (Romstad Gård:
+// stored point is Molde, postal code 7160 is Bjugn, ~175 km apart) and whose
+// precision is anything but 'address' is never checked by it. This cohort
+// compares the stored point with the place of the STORED POSTAL CODE
+// (poststedForPostnummer) looked up in Kartverket Stedsnavn, and clears the
+// geocode fields (invalidateAgentGeocode) when they are more than the same
+// 50 km threshold apart. It never writes a coordinate. A miss, an unknown
+// postal code or a lookup error is rejected_uncertain: nothing is reset.
+// Rows carry only id, postal code and distance: no contact data.
+
+export type CentroidBackfillPlannedChange = {
+  agent_id: string;
+  postal_code: string;
+  outcome: "re_geocode_flagged" | "rejected_uncertain" | "confirmed_plausible";
+  distance_km: number | null;
+  detail: string;
+};
+
+export type CentroidBackfillResult = Omit<InvalidateBackfillResult, "planned"> & {
+  cohort: "centroid";
+  planned: CentroidBackfillPlannedChange[];
+};
+
+type CentroidCandidateRow = { id: string; lat: number; lng: number; postal_code: string };
+
+/** Active rows with a point and a stored postal code, NOT at 'address' precision (those belong to the default cohort). */
+const CENTROID_CANDIDATE_WHERE = `
+  a.is_active = 1
+  AND (a.geo_precision IS NULL OR a.geo_precision <> 'address')
+  AND a.lat IS NOT NULL AND a.lng IS NOT NULL
+  AND k.postal_code IS NOT NULL AND TRIM(k.postal_code) <> ''
+`;
+
+export function agentsGeocodeCentroidBackfillQueueStatus(): { eligible: number } {
+  const row = getDb()
+    .prepare(
+      `SELECT COUNT(*) AS n
+         FROM agents a
+         LEFT JOIN agent_knowledge k ON k.agent_id = a.id
+        WHERE ${CENTROID_CANDIDATE_WHERE}`
+    )
+    .get() as any;
+  return { eligible: row?.n ?? 0 };
+}
+
+/**
+ * One pass over up to `limit` rows of the centroid cohort. Pagination is the
+ * same keyset cursor as the default cohort (`after` -> `next_after`).
+ */
+export async function agentsGeocodeCentroidBackfillTick(
+  limit: number = 50,
+  deps: { dryRun?: boolean; after?: string } = {}
+): Promise<CentroidBackfillResult> {
+  const start = Date.now();
+  const dryRun = deps.dryRun === true;
+  const db = getDb();
+  const after = typeof deps.after === "string" ? deps.after : "";
+  const { planned: _unused, ...base } = emptyStats(dryRun);
+  const stats: CentroidBackfillResult = { ...base, cohort: "centroid", planned: [] };
+
+  const candidates = db
+    .prepare(
+      `SELECT a.id AS id, a.lat AS lat, a.lng AS lng, k.postal_code AS postal_code
+         FROM agents a
+         LEFT JOIN agent_knowledge k ON k.agent_id = a.id
+        WHERE ${CENTROID_CANDIDATE_WHERE}
+          AND a.id > ?
+        ORDER BY a.id ASC
+        LIMIT ?`
+    )
+    .all(after, limit) as CentroidCandidateRow[];
+  stats.next_after = candidates.length === limit && candidates.length > 0 ? candidates[candidates.length - 1].id : null;
+
+  // One Kartverket lookup per distinct place name per call.
+  const placeCache = new Map<string, GeoResult | null>();
+  const lookupPlace = async (poststed: string): Promise<GeoResult | null> => {
+    if (placeCache.has(poststed)) return placeCache.get(poststed) ?? null;
+    const geo = await geocodingService.lookupStedsnavnOnly(poststed);
+    placeCache.set(poststed, geo);
+    return geo;
+  };
+
+  for (const row of candidates) {
+    stats.processed++;
+    const postal = (row.postal_code || "").trim();
+    try {
+      const poststed = poststedForPostnummer(postal);
+      const place = poststed ? await lookupPlace(poststed) : null;
+      if (!place) {
+        stats.rejected_uncertain++;
+        stats.planned.push({
+          agent_id: row.id,
+          postal_code: postal,
+          outcome: "rejected_uncertain",
+          distance_km: null,
+          detail: poststed
+            ? "Kartverket found no acceptable place for the postal code's poststed — cannot corroborate; left untouched"
+            : "postal code unknown or malformed — cannot corroborate; left untouched",
+        });
+        continue;
+      }
+      const distanceKm = Math.round(haversineDistanceKm(row.lat, row.lng, place.lat, place.lng) * 10) / 10;
+      if (distanceKm > IMPLAUSIBLE_DISTANCE_KM_THRESHOLD) {
+        stats.re_geocode_flagged++;
+        stats.planned.push({
+          agent_id: row.id,
+          postal_code: postal,
+          outcome: "re_geocode_flagged",
+          distance_km: distanceKm,
+          detail: `stored point is ${Math.round(distanceKm)} km from the postal code's place (threshold ${IMPLAUSIBLE_DISTANCE_KM_THRESHOLD} km) — geocode fields cleared for re-attempt`,
+        });
+        if (!dryRun) invalidateAgentGeocode(db, row.id);
+      } else {
+        stats.confirmed_plausible++;
+        stats.planned.push({
+          agent_id: row.id,
+          postal_code: postal,
+          outcome: "confirmed_plausible",
+          distance_km: distanceKm,
+          detail: `stored point within ${IMPLAUSIBLE_DISTANCE_KM_THRESHOLD} km of the postal code's place — left untouched`,
+        });
+      }
+    } catch (err) {
+      stats.errors++;
+      console.error(`[agents-geocode-invalidate-backfill] centroid check failed for ${row.id}:`, err);
     }
   }
 

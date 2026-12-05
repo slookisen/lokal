@@ -31,6 +31,14 @@
  *           geo_precision write either way) still ADVANCES on the next call
  *           via the `next_after` cursor, instead of the plain
  *           `ORDER BY id LIMIT ?` re-selecting the exact same rows forever
+ *   c1-c16  dev-request 2026-12-04-rfb-kartpunkt-etterslep-etter-rettet-adresse
+ *           (cohort "centroid"): a Romstad-shaped row (Molde point, postal
+ *           7160 Bjugn, precision not 'address') is flagged and, on apply,
+ *           reset; a row within 50 km is untouched; a Kartverket miss or an
+ *           unknown postal code is rejected_uncertain; dry run writes nothing;
+ *           'address'-precision rows are never selected by this cohort; the
+ *           default cohort is unchanged. Network seam: the geocoding
+ *           service's __setGeocodingFetchForTesting.
  *
  * Every scenario asserts the geocode-field RESET is the exact same
  * seven-field shape PUT /admin/knowledge's own invalidation uses (geo_
@@ -282,6 +290,70 @@ export function runAgentsGeocodeInvalidateBackfillTests(
         cursorPage2Ids.includes("zz-cursor-03") && cursorPage2.next_after === null,
         `b30: page 2 reaches row 3, and next_after is null once the page comes back shorter than \`limit\` — backlog exhausted (ids=${JSON.stringify(cursorPage2Ids)}, next_after=${cursorPage2.next_after})`
       );
+
+      // ── c1-c16: cohort "centroid" ────────────────────────────────────
+      const geoSvc = require("./geocoding-service") as typeof import("./geocoding-service");
+      const stedUrls: string[] = [];
+      geoSvc.__setGeocodingFetchForTesting((async (input: any) => {
+        const url = decodeURIComponent(String(input));
+        stedUrls.push(url);
+        let navn: any[] = [];
+        if (/sok=BJUGN/i.test(url)) {
+          navn = [{
+            navneobjekttype: "Tettsted",
+            stedsnavn: [{ skrivemåte: "Bjugn", navnestatus: "hovednavn" }],
+            representasjonspunkt: { nord: 63.765, øst: 9.809 },
+          }];
+        }
+        return { ok: true, status: 200, json: async () => ({ navn }) } as unknown as Response;
+      }) as unknown as typeof fetch);
+      try {
+        // Isolate from the rows seeded above: ids sort after all of them.
+        seed({ id: "zy-romstad", name: "Romstad Gård", lat: 62.7375, lng: 7.1591, geo_precision: "city", address: "Furunesvn. 396", postal_code: "7160" });
+        seed({ id: "zy-null-prec", name: "Null Prec Gård", lat: 62.7375, lng: 7.1591, geo_precision: "city", address: null, postal_code: "7160" });
+        db.prepare("UPDATE agents SET geo_precision = NULL WHERE id = 'zy-null-prec'").run(); // seed() maps null to 'address'
+        seed({ id: "zy-near", name: "Near Gård", lat: 63.70, lng: 9.70, geo_precision: "city", address: "Nær 1", postal_code: "7160" });
+        seed({ id: "zy-miss", name: "Miss Gård", lat: 62.7375, lng: 7.1591, geo_precision: "city", address: "Bom 1", postal_code: "9990" });
+        seed({ id: "zy-badpostal", name: "Bad Postal Gård", lat: 62.7375, lng: 7.1591, geo_precision: "city", address: "Bom 2", postal_code: "0000" });
+        seed({ id: "zy-addr", name: "Address Gård", lat: 62.7375, lng: 7.1591, geo_precision: "address", address: "Adr 1", postal_code: "7160" });
+        const cStatus = worker.agentsGeocodeCentroidBackfillQueueStatus();
+        assertEq(cStatus.eligible, 6, "c1: queue status counts the 5 rows seeded here plus skip-city-01 (non-address, point, postal code)");
+
+        const snap = (id: string) => JSON.stringify(rowOf(id));
+        const romBefore = snap("zy-romstad");
+        const dry = await worker.agentsGeocodeCentroidBackfillTick(200, { after: "zy-", dryRun: true });
+        assertEq(dry.cohort, "centroid", "c2: result names the cohort");
+        assertEq(dry.dry_run, true, "c3: dry_run echoed");
+        assertEq(snap("zy-romstad"), romBefore, "c4: dry run writes nothing for the flagged row");
+        const dRom = dry.planned.find((p) => p.agent_id === "zy-romstad");
+        assertEq(dRom?.outcome, "re_geocode_flagged", "c5: Romstad-shaped row (Molde point, postal 7160) flagged");
+        assertTrue((dRom?.distance_km ?? 0) > 150 && (dRom?.distance_km ?? 0) < 200, `c6: distance ~175 km (got ${dRom?.distance_km})`);
+        assertEq(dRom?.postal_code, "7160", "c7: row reports the postal code");
+        assertTrue(!Object.keys(dRom ?? {}).some((k) => /name|email|phone|address/i.test(k)), "c8: planned rows carry no name/contact/address fields");
+        assertTrue(!dry.planned.some((p) => p.agent_id === "zy-addr") && !dry.planned.some((p) => !p.agent_id.startsWith("zy-")), "c9: 'address'-precision row and rows from earlier cohorts are never selected");
+
+        const lookupsAfterDry = stedUrls.filter((u) => /sok=BJUGN/i.test(u)).length;
+        const applied = await worker.agentsGeocodeCentroidBackfillTick(200, { after: "zy-", dryRun: false });
+        const rom = rowOf("zy-romstad");
+        assertTrue(rom.geo_precision === null && rom.lat === null && rom.lng === null && rom.geocode_attempts === 0 && rom.geocode_attempted_at === null,
+          "c10: on apply the flagged row's geocode fields are reset");
+        assertEq(rowOf("zy-null-prec").lat, null, "c11: NULL-precision row with a far point is also reset");
+        assertEq(rowOf("zy-near").lat, 63.70, "c12: row within 50 km is untouched");
+        assertEq(applied.planned.find((p) => p.agent_id === "zy-near")?.outcome, "confirmed_plausible", "c13: near row reported confirmed_plausible");
+        assertEq(applied.planned.find((p) => p.agent_id === "zy-miss")?.outcome, "rejected_uncertain", "c14a: Kartverket miss -> rejected_uncertain");
+        assertEq(applied.planned.find((p) => p.agent_id === "zy-badpostal")?.outcome, "rejected_uncertain", "c14b: unknown postal code -> rejected_uncertain");
+        assertEq(rowOf("zy-miss").lat, 62.7375, "c15: uncertain rows are never reset");
+        assertEq(applied.re_geocode_flagged, 2, "c16a: 2 flagged (zy-romstad, zy-null-prec)");
+        assertEq(applied.errors, 0, "c16b: no errors");
+        assertEq(stedUrls.filter((u) => /sok=BJUGN/i.test(u)).length - lookupsAfterDry, 1, "c16c: one Kartverket lookup per distinct place per call");
+        assertEq(rowOf("zy-addr").geo_precision, "address", "c16d: address-precision row untouched by this cohort");
+
+        const def = await worker.agentsGeocodeInvalidateBackfillTick(50, { ...deps, dryRun: true, after: "zy-" });
+        const defIds = def.planned.map((p) => p.agent_id).filter((id) => id.startsWith("zy-"));
+        assertEq(JSON.stringify(defIds), JSON.stringify(["zy-addr"]), "c17: default cohort still selects only the 'address' row among this section's rows");
+      } finally {
+        geoSvc.__setGeocodingFetchForTesting();
+      }
     } finally {
       initMod.__setDbForTesting(prevDb);
       try {
