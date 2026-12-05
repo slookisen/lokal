@@ -1165,8 +1165,9 @@ export function runOpplevelserGardssalgOutreachDailyPrepTests(
       expDb.prepare(`DELETE FROM experience_outreach_sent_log WHERE provider_id LIKE 'q-%'`).run();
 
       // ══ (r) dev-request 2026-10-08-outreach-sendinger-mangler-epost-i-rapport:
-      // a producer already mailed in rounds 1-3 whose round 4 has no template
-      // shows up as no_template_for_touch; that row carries the latest REAL
+      // a producer already mailed in rounds 1-4 whose round 5 has no template
+      // shows up as no_template_for_touch (round 4 got a template in A3, so the
+      // fixture now has four real sends); that row carries the latest REAL
       // send's recipient_email + last_sent_at (is_test sends ignored). A
       // no_template_for_touch row without any real send gets neither key.
       // Reporting only: reasons and counts stay what eligibility says. ════
@@ -1190,12 +1191,13 @@ export function runOpplevelserGardssalgOutreachDailyPrepTests(
           .run(providerId, to, at, isTest, template);
         return at;
       };
-      // r-01: rounds 1-3 sent (round 3 to a changed address), newest is a test send.
-      rFixture("r-01-round4", "500000001", "post@r01-fixture.no");
-      rLog("r-01-round4", "gammel@r01-fixture.no", 300, "personal-v4", 0);
-      rLog("r-01-round4", "gammel@r01-fixture.no", 200, "personal-v5-round2", 0);
-      const r01LastAt = rLog("r-01-round4", "post@r01-fixture.no", 100, "personal-v5-round3", 0);
-      rLog("r-01-round4", "test@example.invalid", 90, "personal-v5-round3", 1);
+      // r-01: rounds 1-4 sent (rounds 3-4 to a changed address), newest is a test send.
+      rFixture("r-01-round5", "500000001", "post@r01-fixture.no");
+      rLog("r-01-round5", "gammel@r01-fixture.no", 300, "personal-v4", 0);
+      rLog("r-01-round5", "gammel@r01-fixture.no", 200, "personal-v5-round2", 0);
+      rLog("r-01-round5", "post@r01-fixture.no", 150, "personal-v5-round3", 0);
+      const r01LastAt = rLog("r-01-round5", "post@r01-fixture.no", 100, "personal-v6-round4", 0);
+      rLog("r-01-round5", "test@example.invalid", 90, "personal-v6-round4", 1);
       // r-02: never really sent (only a test send); round 1 made template-less below.
       rFixture("r-02-nosend", "500000002", "post@r02-fixture.no");
       rLog("r-02-nosend", "test@example.invalid", 10, "personal-v4", 1);
@@ -1207,8 +1209,8 @@ export function runOpplevelserGardssalgOutreachDailyPrepTests(
           const r = await callRoute(opplevelserRouter, { headers: auth });
           assertEq(r.status, 200, "r0: daily-prep -> 200");
           const rExcl = new Map((r.body.excluded as any[]).map((e) => [e.provider_id, e]));
-          const row1: any = rExcl.get("r-01-round4");
-          assertEq(row1?.reason, "no_template_for_touch", "r1: 3 real sends, round 4 has no template -> no_template_for_touch");
+          const row1: any = rExcl.get("r-01-round5");
+          assertEq(row1?.reason, "no_template_for_touch", "r1: 4 real sends, round 5 has no template -> no_template_for_touch");
           assertEq(
             [row1?.recipient_email, row1?.last_sent_at],
             ["post@r01-fixture.no", r01LastAt],
@@ -1224,7 +1226,7 @@ export function runOpplevelserGardssalgOutreachDailyPrepTests(
             "r6: a no_template_for_touch row without a real send gets no recipient_email/last_sent_at",
           );
           // AC2: counts unchanged — excluded reasons agree with eligibility, totals agree.
-          const elig = opplevelserModule.computeGardssalgOutreachSendEligibility(expDb, ["r-01-round4", "r-02-nosend"], {
+          const elig = opplevelserModule.computeGardssalgOutreachSendEligibility(expDb, ["r-01-round5", "r-02-nosend"], {
             skipRecipientDedupe: true,
           });
           assertEq(
