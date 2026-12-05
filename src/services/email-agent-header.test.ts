@@ -1,25 +1,25 @@
 /**
- * email-transfer-encoding.test.ts — dev-request
- * 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft, slices S1 + S2.
+ * email-agent-header.test.ts — dev-request
+ * 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft, slice S2 (S1 was
+ * withdrawn).
  *
- * S1: outreach (RFB + Opplevagent gårdssalg), their seed copies and CS replies
- * go out with `Content-Transfer-Encoding: quoted-printable` on the text parts
- * (base64 plain text is a spam signal at Microsoft); any mail whose text or
- * HTML carries a link with `=` (one-time links) keeps base64, even when the
- * caller asked for quoted-printable; every other caller keeps base64.
- * S2: those mails carry no `X-Lokal-Agent` header.
+ * S2: outreach (RFB + Opplevagent gårdssalg), their seed copies, CS replies and
+ * contact-form receipts carry no `X-Lokal-Agent` header (a spam signal at
+ * Microsoft; nothing reads it); other sendEmail mail keeps `outreach-system/v1`.
+ * S1 withdrawal: the text parts stay base64 (the provider re-encodes anyway) —
+ * locked here with a non-ASCII text part.
  *
  * Wire level: the real emailService singleton with its transporter swapped for
  * nodemailer's streamTransport (buffer: true), so each send is rendered to the
  * exact raw RFC 5322 message that would leave the process. The swap and the
  * isConfigured flag are restored in finally (the repo-wide pattern).
  *
- * Exported runEmailTransferEncodingTests({log}) -> TestSummary; wired into
- * tests/test.ts. Standalone: npx tsx src/services/email-transfer-encoding.test.ts
+ * Exported runEmailAgentHeaderTests({log}) -> TestSummary; wired into
+ * tests/test.ts. Standalone: npx tsx src/services/email-agent-header.test.ts
  *
- * Also exports withWireTransport() / textParts() for the caller-level wire
- * checks in cs-reply-proposals.test.ts, contact-form-cs.test.ts and
- * rfb-marketing-daily.test.ts.
+ * Also exports withWireTransport() / textParts() / topHeaders() for the
+ * caller-level wire checks in cs-reply-proposals.test.ts, contact-form-cs.test.ts
+ * and rfb-marketing-daily.test.ts.
  */
 
 export interface TestSummary {
@@ -65,22 +65,6 @@ export async function withWireTransport(fn: () => Promise<unknown>): Promise<Wir
   return wire;
 }
 
-/** Decode quoted-printable (soft line breaks + =XX) to a UTF-8 string. */
-function decodeQuotedPrintable(body: string): string {
-  const joined = body.replace(/=\r?\n/g, "");
-  const bytes: number[] = [];
-  for (let i = 0; i < joined.length; i++) {
-    const c = joined[i];
-    if (c === "=" && /^[0-9A-F]{2}$/i.test(joined.slice(i + 1, i + 3))) {
-      bytes.push(parseInt(joined.slice(i + 1, i + 3), 16));
-      i += 2;
-    } else {
-      bytes.push(...Buffer.from(c, "utf8"));
-    }
-  }
-  return Buffer.from(bytes).toString("utf8");
-}
-
 export interface TextPart {
   contentType: string;
   encoding: string;
@@ -116,14 +100,13 @@ export function textParts(raw: string): TextPart[] {
     const body = trimmed.slice(sep + 2).replace(/\n$/, "");
     let decoded: string;
     if (enc === "base64") decoded = Buffer.from(body.replace(/\s+/g, ""), "base64").toString("utf8");
-    else if (enc === "quoted-printable") decoded = decodeQuotedPrintable(body);
     else decoded = body;
     out.push({ contentType: ct[1].toLowerCase(), encoding: enc, decoded });
   }
   return out;
 }
 
-export async function runEmailTransferEncodingTests(opts: { log?: boolean } = {}): Promise<TestSummary> {
+export async function runEmailAgentHeaderTests(opts: { log?: boolean } = {}): Promise<TestSummary> {
   const log = opts.log ?? false;
   let passed = 0;
   let failed = 0;
@@ -150,20 +133,6 @@ export async function runEmailTransferEncodingTests(opts: { log?: boolean } = {}
     const { plainTextToEmailHtml } = require("../utils/plain-text-to-html") as typeof import("../utils/plain-text-to-html");
     const noAgentHeader = (raw: string) => !/^X-Lokal-Agent:/im.test(topHeaders(raw));
 
-    // ── resolveTextEncoding / containsUrlWithEquals (the safety rule) ────────
-    assertEq(es.resolveTextEncoding(undefined, "Hei", undefined), "base64", "u1: nothing asked → base64 (unchanged default)");
-    assertEq(es.resolveTextEncoding("base64", "Hei", undefined), "base64", "u2: base64 asked → base64");
-    assertEq(es.resolveTextEncoding("quoted-printable", "Hei æøå https://rettfrabonden.com/produsent/x", undefined), "quoted-printable", "u3: quoted-printable asked, no `=` link → quoted-printable");
-    assertEq(es.resolveTextEncoding("quoted-printable", "Logg inn: https://rettfrabonden.com/magic-link-verify?token=abc", undefined), "base64", "u4: `=` link in text → base64");
-    assertEq(es.resolveTextEncoding("quoted-printable", "Hei", `<a href="https://x.no/a?magic=t">x</a>`), "base64", "u5: `=` link in HTML → base64");
-    assertEq(es.resolveTextEncoding("quoted-printable", "Se rettfrabonden.com/selger?agent=abc", undefined), "base64", "u6: scheme-less `host.tld/…?a=b` link → base64");
-    assertEq(es.resolveTextEncoding("quoted-printable", "www.x.no/?a=b", undefined), "base64", "u7: www. link with `=` → base64");
-    assertEq(
-      es.resolveTextEncoding("quoted-printable", "1 + 1 = 2", `<p style="margin:0;color:#333"><a href="https://opplevagent.no/personvern" style="color:#0f5a50">x</a></p><meta name="viewport" content="width=device-width, initial-scale=1.0">`),
-      "quoted-printable",
-      "u8: `=` outside links (prose, HTML attributes) does not count",
-    );
-
     // ── Gårdssalg outreach (standard = text + HTML; personal-v4 = text only) ──
     process.env.OUTREACH_UNSUBSCRIBE_ENABLED = "1";
     const navn = "Bær & Brygg Gårdsbryggeri Ølstøl";
@@ -180,7 +149,7 @@ export async function runEmailTransferEncodingTests(opts: { log?: boolean } = {}
       const parts = textParts(gWire[0]?.raw ?? "");
       const plain = parts.find((p) => p.contentType === "text/plain");
       const html = parts.find((p) => p.contentType === "text/html");
-      assertEq([plain?.encoding, html?.encoding], ["quoted-printable", "quoted-printable"], "g1 (AK1): standard gårdssalg outreach — text and HTML parts are quoted-printable on the wire");
+      assertEq([plain?.encoding, html?.encoding], ["base64", "base64"], "g1 (S1 withdrawn): standard gårdssalg outreach — text and HTML parts stay base64 on the wire");
       assertEq(plain?.decoded, stdRendered.text, "g2 (AK1): decoded text is byte-identical to the template (æøå, links)");
       assertEq(html?.decoded, stdRendered.html, "g3 (AK1): decoded HTML is byte-identical to the template");
       assertTrue(!!plain && plain.decoded.includes(profileUrl) && plain.decoded.includes("Brønnøysundregistrene") && plain.decoded.includes(navn), "g4: profile link and æøå arrive unchanged");
@@ -189,14 +158,14 @@ export async function runEmailTransferEncodingTests(opts: { log?: boolean } = {}
     }
     {
       const parts = textParts(gWire[1]?.raw ?? "");
-      assertEq(parts.map((p) => [p.contentType, p.encoding]), [["text/plain", "quoted-printable"]], "g7 (AK1): personal-v4 gårdssalg outreach — text-only, quoted-printable");
+      assertEq(parts.map((p) => [p.contentType, p.encoding]), [["text/plain", "base64"]], "g7 (S1 withdrawn): personal-v4 gårdssalg outreach — text-only, base64");
       assertEq(parts[0]?.decoded, v4Rendered.text, "g8 (AK1): decoded text identical to the template (æøå, both links)");
       assertTrue(noAgentHeader(gWire[1]?.raw ?? ""), "g9 (AK2): no X-Lokal-Agent header");
     }
     {
       const copy = gWire[2];
       const parts = textParts(copy?.raw ?? "");
-      assertEq(parts.map((p) => [p.contentType, p.encoding]), [["text/plain", "quoted-printable"]], "g10 (AK1/AK2): gårdssalg seed copy — quoted-printable like the real mail");
+      assertEq(parts.map((p) => [p.contentType, p.encoding]), [["text/plain", "base64"]], "g10 (AK2): gårdssalg seed copy — base64 like the real mail");
       assertEq(parts[0]?.decoded, v4Rendered.text, "g11: seed copy text identical to the real mail");
       assertTrue(noAgentHeader(copy?.raw ?? ""), "g12 (AK2): seed copy has no X-Lokal-Agent header");
       assertEq([copy?.options.textEncoding, copy?.options.headers?.["X-Lokal-Agent"]], [gWire[1]?.options.textEncoding, gWire[1]?.options.headers?.["X-Lokal-Agent"]], "g13: seed copy mirrors the real mail (encoding, header)");
@@ -215,7 +184,6 @@ export async function runEmailTransferEncodingTests(opts: { log?: boolean } = {}
       replyTo: "kontakt@rettfrabonden.com",
       listUnsubscribe: "<https://rettfrabonden.com/avmeld/tok>",
       listUnsubscribePost: "List-Unsubscribe=One-Click",
-      textEncoding: "quoted-printable" as const,
     };
     const { sendRfbMarketingRunSeedCopies } = require("./rfb-marketing-daily") as typeof import("./rfb-marketing-daily");
     const prevSeeds = process.env.OUTREACH_SEED_RECIPIENTS;
@@ -234,7 +202,7 @@ export async function runEmailTransferEncodingTests(opts: { log?: boolean } = {}
       const parts = textParts(rWire[i]?.raw ?? "");
       const plain = parts.find((p) => p.contentType === "text/plain");
       const html = parts.find((p) => p.contentType === "text/html");
-      assertEq([plain?.encoding, html?.encoding], ["quoted-printable", "quoted-printable"], `r${i}.1 (AK1): ${label} — text and HTML quoted-printable`);
+      assertEq([plain?.encoding, html?.encoding], ["base64", "base64"], `r${i}.1 (S1 withdrawn): ${label} — text and HTML stay base64`);
       assertEq([plain?.decoded, html?.decoded], [rfb.text, rfbOptions.htmlContent], `r${i}.2 (AK1): ${label} — decoded text/HTML identical (æøå, profile link)`);
       assertTrue(noAgentHeader(rWire[i]?.raw ?? ""), `r${i}.3 (AK2): ${label} — no X-Lokal-Agent header`);
     }
@@ -242,37 +210,31 @@ export async function runEmailTransferEncodingTests(opts: { log?: boolean } = {}
     // ── CS reply shape (free text with æøå and a plain link) through sendRaw ──
     const csText = "Hei Åse,\n\nTakk for meldingen! Vi har rettet åpningstidene på siden: https://rettfrabonden.com/produsent/bjork-gard\n\nVennlig hilsen\nRett fra Bonden";
     const csWire = await withWireTransport(async () => {
-      await emailService.sendRaw({ to: "kunde@example.no", subject: "Re: Åpningstider", textContent: csText, htmlContent: plainTextToEmailHtml(csText), textEncoding: "quoted-printable" });
+      await emailService.sendRaw({ to: "kunde@example.no", subject: "Re: Åpningstider", textContent: csText, htmlContent: plainTextToEmailHtml(csText) });
     });
     {
       const parts = textParts(csWire[0]?.raw ?? "");
-      assertEq(parts.map((p) => p.encoding), ["quoted-printable", "quoted-printable"], "c1 (AK1): CS reply — quoted-printable");
+      assertEq(parts.map((p) => p.encoding), ["base64", "base64"], "c1 (S1 withdrawn): CS reply — base64");
       assertEq(parts.find((p) => p.contentType === "text/plain")?.decoded, csText, "c2 (AK1): CS reply text arrives unchanged");
       assertTrue(noAgentHeader(csWire[0]?.raw ?? ""), "c3 (AK2): CS reply — no X-Lokal-Agent header (sendRaw never sets it)");
     }
 
-    // ── Safety rule + unchanged mails ────────────────────────────────────────
+    // ── Unchanged mails ──────────────────────────────────────────────────────
     const magic = "https://rettfrabonden.com/magic-link-verify?token=AbC123xyz_lang-token-som-ikke-maa-brytes-0123456789abcdef";
     const sWire = await withWireTransport(async () => {
-      // A caller asking for quoted-printable with a `=` link in the body (sendRaw and sendEmail).
-      await emailService.sendRaw({ to: "kunde@example.no", subject: "Lenke", textContent: `Hei, logg inn her: ${magic}`, textEncoding: "quoted-printable" });
-      await emailService.sendEmail({ to: "kunde@example.no", subject: "Lenke", textContent: "Hei på deg", htmlContent: `<a href="${magic}">Logg inn på eierportalen</a>`, textEncoding: "quoted-printable", omitAgentHeader: true });
-      // The owner magic-link mail (one-time link) — no option, unchanged.
       await emailService.sendOwnerMagicLink({ to: "eier@example.no", agentName: "Bjørk Gård", verifyUrl: magic });
       // Any other sendEmail caller — unchanged (base64 + the outreach header).
       await emailService.sendEmail({ to: "a@example.no", subject: "s", textContent: "Hei æøå" });
     });
-    assertEq(sWire.length, 4, "s0: four mails rendered");
+    assertEq(sWire.length, 2, "s0: two mails rendered");
     {
-      const parts = textParts(sWire[0]?.raw ?? "");
-      assertEq(parts.map((p) => p.encoding), ["base64"], "s1 (AK1): sendRaw — quoted-printable asked but a `=` link in the text → base64");
-      assertTrue(parts[0]?.decoded.includes(magic) === true, "s2: the one-time link arrives intact");
-      assertEq(textParts(sWire[1]?.raw ?? "").map((p) => p.encoding), ["base64", "base64"], "s3 (AK1): sendEmail — `=` link in the HTML → base64");
-      const ml = textParts(sWire[2]?.raw ?? "");
-      assertTrue(ml.length === 2 && ml.every((p) => p.encoding === "base64"), "s4 (AK1): owner magic-link mail still base64");
-      assertTrue(ml.find((p) => p.contentType === "text/plain")?.decoded.includes(magic) === true, "s5: magic link intact");
-      assertEq(textParts(sWire[3]?.raw ?? "").map((p) => p.encoding), ["base64"], "s6: any other caller → base64 (unchanged default)");
-      assertEq(/^X-Lokal-Agent:\s*(.*)$/im.exec(topHeaders(sWire[3]?.raw ?? ""))?.[1]?.trim(), "outreach-system/v1", "s7: other sendEmail mail keeps its X-Lokal-Agent header (unchanged)");
+      const ml = textParts(sWire[0]?.raw ?? "");
+      assertTrue(ml.length === 2 && ml.every((p) => p.encoding === "base64"), "s1: owner magic-link mail still base64");
+      assertTrue(ml.find((p) => p.contentType === "text/plain")?.decoded.includes(magic) === true, "s2: magic link intact");
+      const other = textParts(sWire[1]?.raw ?? "");
+      assertEq(other.map((p) => [p.encoding, p.decoded]), [["base64", "Hei æøå"]], "s3 (S1 withdrawn): a non-ASCII text part is base64 and decodes unchanged");
+      assertEq(sWire[1]?.options.textEncoding, "base64", "s4 (S1 withdrawn): sendEmail still hard-sets textEncoding base64");
+      assertEq(/^X-Lokal-Agent:\s*(.*)$/im.exec(topHeaders(sWire[1]?.raw ?? ""))?.[1]?.trim(), "outreach-system/v1", "s5: other sendEmail mail keeps its X-Lokal-Agent header (unchanged)");
     }
 
   } catch (err: any) {
@@ -288,8 +250,8 @@ export async function runEmailTransferEncodingTests(opts: { log?: boolean } = {}
 if (require.main === module) {
   process.env.NODE_ENV = "test";
   process.env.EMAIL_FORCE_DRY_RUN = "true";
-  runEmailTransferEncodingTests({ log: true }).then((r) => {
-    console.log(`\nemail-transfer-encoding: ${r.passed} passed, ${r.failed} failed`);
+  runEmailAgentHeaderTests({ log: true }).then((r) => {
+    console.log(`\nemail-agent-header: ${r.passed} passed, ${r.failed} failed`);
     for (const f of r.failures) console.log(f);
     process.exit(r.failed > 0 ? 1 : 0);
   });

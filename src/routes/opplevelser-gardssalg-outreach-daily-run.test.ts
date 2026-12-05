@@ -929,9 +929,9 @@ export function runOpplevelserGardssalgOutreachDailyRunTests(
           assertEq(wire.slice(2).map((m) => String(m.to)), [SEED_A, SEED_B], "o9 (AK3): one copy per seed address (trimmed, lowercased, deduped, junk dropped)");
           const model = wire[0];
           // dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft: the real mail
-          // asks for quoted-printable (S1) and carries no X-Lokal-Agent (S2); o10/o11 below
+          // carries no X-Lokal-Agent (S2) and keeps base64 (S1 withdrawn); o10/o11 below
           // show the copies mirror it.
-          assertEq([model.textEncoding, "X-Lokal-Agent" in (model.headers ?? {})], ["quoted-printable", false], "o9b: real gårdssalg mail is quoted-printable without X-Lokal-Agent");
+          assertEq([model.textEncoding, "X-Lokal-Agent" in (model.headers ?? {})], ["base64", false], "o9b: real gårdssalg mail is base64 without X-Lokal-Agent");
           for (const [i, copy] of wire.slice(2).entries()) {
             assertEq(
               [copy.from, copy.replyTo, copy.subject, copy.text, copy.html, copy.textEncoding],

@@ -2741,10 +2741,6 @@ async function runRfbMarketingDailyGuarded(opts: {
           },
           {
             sendRaw: capturingSendRaw,
-            // dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft (S1):
-            // quoted-printable text (sendRaw keeps base64 if a link carries `=`). The
-            // seed copies reuse these sendRaw options, so they carry the same.
-            textEncoding: "quoted-printable",
             // dev-request 2026-10-22-rfb-utsending-v4 (endring 4, 6): sent in
             // Daniel's name (address and Reply-To unchanged); the follow-up
             // replies in the first mail's thread; the CRM row records the

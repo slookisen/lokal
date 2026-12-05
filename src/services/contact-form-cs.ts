@@ -143,9 +143,6 @@ export async function sendContactReceipt(
         htmlContent: plainTextToEmailHtml(t.text),
         from: crmFromHeader(input.platform),
         replyTo: identity.replyTo,
-        // dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft (S1):
-        // quoted-printable text (the receipt carries no link).
-        textEncoding: "quoted-printable",
       });
       outcome = r.success ? "sent" : "failed";
       if (!r.success) detail = r.error ?? "send failed";

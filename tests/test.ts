@@ -56634,22 +56634,22 @@ runSerial(async () => {
   }
 });
 
-// dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft (S1 + S2):
-// outreach, seed copies and CS replies go out quoted-printable (base64 kept for
-// any `=` link) and without X-Lokal-Agent. Swaps the emailService transporter for
-// a nodemailer streamTransport (restored in finally) — runSerial, tail position.
+// dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft (S2): outreach,
+// seed copies, CS replies and contact-form receipts carry no X-Lokal-Agent header;
+// text encoding unchanged (base64). Swaps the emailService transporter for a
+// nodemailer streamTransport (restored in finally) — runSerial, tail position.
 runSerial(async () => {
-  console.log("\n── 2026-12-05 utsending: quoted-printable + uten X-Lokal-Agent ──");
+  console.log("\n── 2026-12-05 utsending: uten X-Lokal-Agent ──");
   try {
-    const { runEmailTransferEncodingTests } = require("../src/services/email-transfer-encoding.test") as
-      typeof import("../src/services/email-transfer-encoding.test");
-    const r = await runEmailTransferEncodingTests({ log: false });
+    const { runEmailAgentHeaderTests } = require("../src/services/email-agent-header.test") as
+      typeof import("../src/services/email-agent-header.test");
+    const r = await runEmailAgentHeaderTests({ log: false });
     passed += r.passed;
     failed += r.failed;
-    for (const f of r.failures) failures.push("email-transfer-encoding: " + f);
-    console.log(`  email-transfer-encoding: ${r.passed} passed, ${r.failed} failed`);
+    for (const f of r.failures) failures.push("email-agent-header: " + f);
+    console.log(`  email-agent-header: ${r.passed} passed, ${r.failed} failed`);
   } catch (err: any) {
     failed++;
-    failures.push("email-transfer-encoding: unexpected error: " + String(err?.message || err));
+    failures.push("email-agent-header: unexpected error: " + String(err?.message || err));
   }
 });

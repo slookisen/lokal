@@ -17,7 +17,7 @@ import {
   countOpenUntriaged,
   isAutoDismissedSender,
 } from "../services/crm-triage";
-import { emailService, GARDSSALG_OUTREACH_FROM_NAME, type MailTextEncoding } from "../services/email-service";
+import { emailService, GARDSSALG_OUTREACH_FROM_NAME } from "../services/email-service";
 import { plainTextToEmailHtml } from "../utils/plain-text-to-html";
 import { getDb } from "../database/init";
 import { threadingHeadersFor } from "../services/provider-message-id";
@@ -755,12 +755,6 @@ export interface ComposeDeps {
   inReplyToMessageId?: string;
   /** Extra raw_metadata on the CRM message row (template, subject_arm, …). */
   messageMetadata?: Record<string, unknown>;
-  /**
-   * Text encoding asked of sendRaw (dev-request 2026-12-05-utsending-havner-i-
-   * soppelpost-hos-microsoft, S1). Only a trusted in-process caller (the RFB
-   * outreach job) sets it — not part of composeSchema. Omitted = base64, as before.
-   */
-  textEncoding?: MailTextEncoding;
 }
 
 export interface ComposeOutcome {
@@ -1176,7 +1170,6 @@ export function executeCompose(rawBody: unknown, deps: ComposeDeps = {}): Compos
               ...(vertical === "rfb" && category === "marketing" && createdBy === "claude"
                 ? coldUnsubscribeOptions(to)
                 : {}),
-              ...(deps.textEncoding ? { textEncoding: deps.textEncoding } : {}),
             };
             transportAttempted = true;
             const result = await sendRaw(sendOptions);

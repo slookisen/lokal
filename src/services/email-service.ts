@@ -203,15 +203,6 @@ export interface EmailOptions {
    */
   omitAgentHeader?: boolean;
   /**
-   * dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft (S1):
-   * the Content-Transfer-Encoding the caller asks for on the text parts.
-   * Omitted / "base64" = base64, exactly as before. "quoted-printable" is set
-   * only where the mail is built for outreach, seed copies and CS replies
-   * (base64 plain text is a spam signal at Microsoft); resolveTextEncoding()
-   * still falls back to base64 when the body carries a URL with `=`.
-   */
-  textEncoding?: MailTextEncoding;
-  /**
    * dev-request 2026-10-22-opplevagent-utsending-v4 (endring 7): Message-ID of
    * the message this one answers (angle brackets included). Sets both
    * `In-Reply-To` and `References` so the mail lands in the same thread.
@@ -226,39 +217,6 @@ export interface EmailOptions {
    * exactly as before.
    */
   referencesMessageIds?: string[];
-}
-
-/** Content-Transfer-Encoding for the text parts of an outgoing mail. */
-export type MailTextEncoding = "base64" | "quoted-printable";
-
-// A token (split on whitespace, quotes and angle brackets, so HTML attribute
-// syntax like `style="…"` never counts) that looks like a link: a scheme, a
-// `www.` start, or a `host.tld/` / `host.tld?` shape.
-const LINK_LIKE_RE = /:\/\/|^www\.|mailto:|[a-z0-9-]+\.[a-z]{2,}[/?]/i;
-
-/** True when `body` contains a link-like token with `=` in it (e.g. `?magic=<token>`). */
-export function containsUrlWithEquals(body: string | undefined | null): boolean {
-  if (!body) return false;
-  for (const token of body.match(/[^\s"'<>]+/g) ?? []) {
-    if (token.includes("=") && LINK_LIKE_RE.test(token)) return true;
-  }
-  return false;
-}
-
-/**
- * dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft (S1): the
- * text encoding actually used on the wire. base64 unless the caller asked for
- * quoted-printable; and even then base64 when the text or HTML carries a link
- * with `=`, so a one-time link can never be broken by quoted-printable soft
- * line-wrapping (the 2026-05-05 reason base64 was forced).
- */
-export function resolveTextEncoding(
-  requested: MailTextEncoding | undefined,
-  text: string | undefined | null,
-  html: string | undefined | null,
-): MailTextEncoding {
-  if (requested !== "quoted-printable") return "base64";
-  return containsUrlWithEquals(text) || containsUrlWithEquals(html) ? "base64" : "quoted-printable";
 }
 
 /**
@@ -757,13 +715,12 @@ export class EmailService {
         text: options.textContent,
         replyTo: options.replyTo,
         headers,
-        // base64 by default, to preserve `=` in URLs (e.g. magic-link
-        // ?magic=<token>). Quoted-printable line-wraps long URLs at the `=`
-        // boundary, and some receivers decode `=XX` as a single byte before
+        // Force base64 transfer-encoding to preserve `=` in URLs (e.g. magic-link
+        // ?magic=<token>). Default quoted-printable line-wraps long URLs at the
+        // `=` boundary, and some receivers decode `=XX` as a single byte before
         // Gmail's plaintext extractor strips the now-invalid char. Verified
-        // 2026-05-05 (rfb-supervisor claim-flow E2E test). quoted-printable only
-        // when the caller asks for it AND no link carries `=` (resolveTextEncoding).
-        textEncoding: resolveTextEncoding(options.textEncoding, options.textContent, options.htmlContent),
+        // 2026-05-05 (rfb-supervisor claim-flow E2E test).
+        textEncoding: 'base64' as const,
       };
       if (options.attachments?.length) {
         mailOptions.attachments = options.attachments.map((a) => ({
@@ -1119,11 +1076,10 @@ https://rettfrabonden.com`;
       ...(opts.inReplyToMessageId ? { inReplyToMessageId: opts.inReplyToMessageId } : {}),
       ...(opts.inReplyToMessageId && opts.referencesMessageIds?.length ? { referencesMessageIds: opts.referencesMessageIds } : {}),
       ...(unsub ? { listUnsubscribe: unsub.listUnsubscribe, listUnsubscribePost: unsub.listUnsubscribePost } : {}),
-      // dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft: no
-      // `X-Lokal-Agent` header (S2) and quoted-printable text (S1; base64 only if a
-      // link carries `=`). Built here, so the seed copy carries the same.
+      // dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft (S2): no
+      // `X-Lokal-Agent` header (a spam signal at Microsoft; nothing reads it). Built
+      // here, so the seed copy carries the same.
       omitAgentHeader: true,
-      textEncoding: "quoted-printable",
     };
   }
 
@@ -1131,7 +1087,7 @@ https://rettfrabonden.com`;
    * Seed copy (dev-request 2026-11-26-innsyn-i-levering-…-kontrollkopier, point 3):
    * the same mail sendGardssalgOutreach() sent to a producer, rendered from the same
    * inputs, to one seed address. Same From, Reply-To, subject, body, HTML-or-not,
-   * In-Reply-To/References, (no) X-Lokal-Agent and text encoding; the List-Unsubscribe token is signed
+   * In-Reply-To/References and (no) X-Lokal-Agent; the List-Unsubscribe token is signed
    * for the seed address itself (present only when the real mail had one), so it
    * cannot suppress a producer. Never a test send (no subject marking). The seed
    * address is never logged. Nothing is written anywhere.
@@ -1201,11 +1157,6 @@ https://rettfrabonden.com`;
      * leaves the logging unchanged.
      */
     redactRecipientInLogs?: boolean;
-    /**
-     * dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft (S1):
-     * see EmailOptions.textEncoding. Omitted = base64, exactly as before.
-     */
-    textEncoding?: MailTextEncoding;
   }): Promise<{ success: boolean; messageId?: string; error?: string }> {
     const redact = options.redactRecipientInLogs === true;
     const logTo = (to: string) => (redact ? "[redacted]" : to);
@@ -1217,10 +1168,9 @@ https://rettfrabonden.com`;
     }
     try {
       // dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft (S2): no
-      // `X-Lokal-Agent: crm-system/v1` any more. Every sendRaw caller writes to a
-      // producer or a customer (CRM compose/reply, RFB outreach + its seed copies,
-      // CS replies, contact-form receipts), the header marked that mail as
-      // system/bulk mail, and nothing in the codebase reads it.
+      // `X-Lokal-Agent: crm-system/v1` header. It is a spam signal at Microsoft on mail
+      // that goes to producers/customers (CRM compose/reply, RFB outreach + seed copies,
+      // CS replies, contact-form receipts), and nothing in the codebase reads it.
       const headers: Record<string, string> = {};
       if (options.listUnsubscribe) {
         headers['List-Unsubscribe'] = options.listUnsubscribe;
@@ -1237,9 +1187,8 @@ https://rettfrabonden.com`;
         subject: options.subject,
         text: options.textContent,
         headers,
-        // See sendEmail above — base64 unless the caller asks for quoted-printable
-        // and no link carries `=`.
-        textEncoding: resolveTextEncoding(options.textEncoding, options.textContent, options.htmlContent),
+        // See sendEmail above — base64 transfer-encoding to preserve URL `=`.
+        textEncoding: 'base64',
       };
       if (options.cc) mailOptions.cc = options.cc;
       if (options.htmlContent) mailOptions.html = options.htmlContent;
