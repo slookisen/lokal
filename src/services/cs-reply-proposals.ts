@@ -987,6 +987,9 @@ export async function processProposal(
       ...(p.in_reply_to ? threadingHeadersFor(p.in_reply_to) : { inReplyToMessageId: undefined }),
       from: crmFromHeader(thread.vertical_id),
       replyTo: identity.replyTo,
+      // dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft (S1):
+      // quoted-printable text; sendRaw keeps base64 when a link carries `=`.
+      textEncoding: "quoted-printable",
     });
   } catch (e: any) {
     result = { success: false, error: String(e?.message ?? e) };

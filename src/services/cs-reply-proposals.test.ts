@@ -142,6 +142,21 @@ export function runCsReplyProposalsTests(opts: { log?: boolean } = {}): Promise<
       eq(r1.outcome, "sent", "cr9: a clean «takk» proposal is sent automatically");
       eq([sends.length, sends[0]?.to, sends[0]?.inReplyToMessageId], [1, t1.email, "<in-1@mail.x.no>"], "cr10: to the thread's contact, in the same thread (In-Reply-To)");
       ok(String(sends[0]?.from).includes("Rett fra Bonden"), "cr11: From carries the thread platform's name");
+      eq(sends[0]?.textEncoding, "quoted-printable", "cr11b (dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft, S1): the CS reply asks for quoted-printable");
+      {
+        // Same path end to end through the real sendRaw, rendered on the wire.
+        const { emailService } = require("./email-service") as typeof import("./email-service");
+        const wireMod = require("./email-transfer-encoding.test") as typeof import("./email-transfer-encoding.test");
+        const tw = mkThread("rfb", { subject: "Åpningstider på lørdag" });
+        const cw1 = create(tw.id, { bodyText: "Hei,\n\nTakk for meldingen! Vi har åpent lørdag 10–14. Se https://rettfrabonden.com/produsent/bjork-gard\n\nVennlig hilsen\nRett fra Bonden" });
+        const wire = await wireMod.withWireTransport(async () => {
+          await rp.processProposal(cw1.ok ? cw1.proposal.id : "", deps({ sendRaw: (o: any) => emailService.sendRaw(o) }));
+        });
+        const parts = wireMod.textParts(wire[0]?.raw ?? "");
+        eq([wire.length, parts.map((p) => [p.contentType, p.encoding])], [1, [["text/plain", "quoted-printable"], ["text/html", "quoted-printable"]]], "cr11c (AK1): the CS reply is quoted-printable on the wire");
+        eq(parts[0]?.decoded, cw1.ok ? cw1.proposal.body_text : null, "cr11d (AK1): æøå and the link arrive unchanged");
+        ok(!/^X-Lokal-Agent:/im.test(wireMod.topHeaders(wire[0]?.raw ?? "")), "cr11e (AK2): no X-Lokal-Agent header on the CS reply");
+      }
       const sent1 = P(p1.id);
       eq([sent1.status, sent1.sent_mode, sent1.smtp_message_id], ["sent", "auto", "<smtp-1@rfb>"], "cr12: proposal sent (auto), SMTP id stored");
 

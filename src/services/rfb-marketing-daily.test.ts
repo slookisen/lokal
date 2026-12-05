@@ -2090,10 +2090,27 @@ export async function runRfbMarketingDailyTests(opts: { log?: boolean } = {}): P
         assertEq(withSeeds.calls.length, 4, "y5 (AK3): 2 real mails + one copy per seed address");
         assertEq(withSeeds.calls.slice(2).map((c) => c.to), [SEED_A, SEED_B], "y6 (AK3): copies go to the trimmed, lowercased, deduped seed list");
         const model = withSeeds.calls[0];
+        // dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft (S1): the RFB
+        // outreach asks sendRaw for quoted-printable, and the copies carry the same.
+        assertEq(withSeeds.calls.map((c) => c.textEncoding), ["quoted-printable", "quoted-printable", "quoted-printable", "quoted-printable"], "y6b (S1): real mails and seed copies ask for quoted-printable");
+        {
+          const { emailService } = require("./email-service") as typeof import("./email-service");
+          const wireMod = require("./email-transfer-encoding.test") as typeof import("./email-transfer-encoding.test");
+          const wire = await wireMod.withWireTransport(async () => {
+            await emailService.sendRaw(model);
+            await emailService.sendRaw(withSeeds.calls[2]);
+          });
+          for (const [i, w] of wire.entries()) {
+            const parts = wireMod.textParts(w.raw);
+            assertEq(parts.map((p) => [p.contentType, p.encoding]), [["text/plain", "quoted-printable"], ["text/html", "quoted-printable"]], `y6c.${i} (AK1): RFB ${i === 0 ? "outreach" : "seed copy"} is quoted-printable on the wire`);
+            assertEq(parts[0]?.decoded, model.textContent, `y6d.${i} (AK1): æøå and the profile link arrive unchanged`);
+            assertTrue(!/^X-Lokal-Agent:/im.test(wireMod.topHeaders(w.raw)), `y6e.${i} (AK2): no X-Lokal-Agent header`);
+          }
+        }
         for (const [i, copy] of withSeeds.calls.slice(2).entries()) {
           assertEq(
-            [copy.from, copy.replyTo, copy.subject, copy.textContent, copy.htmlContent, copy.inReplyToMessageId, copy.listUnsubscribePost, copy.cc],
-            [model.from, model.replyTo, model.subject, model.textContent, model.htmlContent, model.inReplyToMessageId, model.listUnsubscribePost, model.cc],
+            [copy.from, copy.replyTo, copy.subject, copy.textContent, copy.htmlContent, copy.inReplyToMessageId, copy.listUnsubscribePost, copy.cc, copy.textEncoding],
+            [model.from, model.replyTo, model.subject, model.textContent, model.htmlContent, model.inReplyToMessageId, model.listUnsubscribePost, model.cc, model.textEncoding],
             `y7.${i} (AK3): copy = first real mail (From, Reply-To, subject, text, html, threading, one-click)`,
           );
           assertEq([tokenEmail(copy.listUnsubscribe), copy.redactRecipientInLogs], [copy.to, true], `y8.${i}: unsubscribe token signed for the seed address; recipient redacted in logs`);

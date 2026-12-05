@@ -102,6 +102,20 @@ export function runContactFormCsTests(opts: { log?: boolean } = {}): Promise<Tes
       const r1 = await cf.sendContactReceipt({ email: "Ola@Example.no", platform: "rfb", threadId: thread.id }, { env: ON, sendRaw: stubSend, liveTransport: true });
       eq([r1, sent.length, sent[0]?.to], ["sent", 1, "ola@example.no"], "cf7: flag on → one receipt to the form address");
       ok(!String(sent[0]?.textContent).includes("Ola") && !String(sent[0]?.textContent).includes("Hemmelig") && String(sent[0]?.from).includes("Rett fra Bonden"), "cf8: fixed template — never echoes the visitor's name or text; platform identity");
+      eq(sent[0]?.textEncoding, "quoted-printable", "cf8b (dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft, S1): the receipt asks for quoted-printable");
+      {
+        // The receipt end to end through the real sendRaw, rendered on the wire.
+        const { emailService } = require("./email-service") as typeof import("./email-service");
+        const wireMod = require("./email-transfer-encoding.test") as typeof import("./email-transfer-encoding.test");
+        const wire = await wireMod.withWireTransport(async () => {
+          await cf.sendContactReceipt({ email: "wire@example.no", platform: "experiences", threadId: thread.id }, { env: ON, sendRaw: (o) => emailService.sendRaw(o), liveTransport: true });
+        });
+        const parts = wireMod.textParts(wire[0]?.raw ?? "");
+        eq([wire.length, parts.map((p) => p.encoding)], [1, ["quoted-printable", "quoted-printable"]], "cf8c (AK1): the receipt is quoted-printable on the wire");
+        eq(parts[0]?.decoded, cf.receiptTemplate("experiences").text, "cf8d (AK1): the decoded text (æøå) is the template, unchanged");
+        ok(!/^X-Lokal-Agent:/im.test(wireMod.topHeaders(wire[0]?.raw ?? "")), "cf8e (AK2): no X-Lokal-Agent header on the receipt");
+        db.prepare("DELETE FROM contact_form_receipts WHERE email = 'wire@example.no'").run();
+      }
       const r2 = await cf.sendContactReceipt({ email: "ola@example.no", platform: "rfb", threadId: thread.id }, { env: ON, sendRaw: stubSend, liveTransport: true });
       eq([r2, sent.length], ["already_sent_24h", 1], "cf9: at most one receipt per address per 24 h");
       const r3 = await cf.sendContactReceipt({ email: "ny@example.no", platform: "experiences", threadId: thread.id }, { env: ON, sendRaw: stubSend, liveTransport: false });
