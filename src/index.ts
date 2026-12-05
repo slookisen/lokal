@@ -78,7 +78,7 @@ import { MEMORY_LIMIT_MB, MEMORY_THRESHOLDS } from "./services/memory-thresholds
 import { prewarmTrafficStats } from "./services/traffic-stats";
 import { AGENT_USAGE_PREWARM_INTERVAL_MS, prewarmAgentToolCalls } from "./services/agent-usage";
 import { prewarmAgentStats } from "./services/agent-stats-reader";
-import { sweepExpiredCartContactData } from "./services/cart-contact-sweep";
+import { sweepExpiredCartContactData, isCartContactSweepLive, recordCartContactSweepRun } from "./services/cart-contact-sweep";
 import { sweepExpiredGardssalgGuestContact } from "./services/gardssalg-guest-contact-sweep";
 import { scheduleBookingFollowupsJob } from "./services/gardssalg-booking-followup";
 import analyticsRoutes from "./routes/analytics";
@@ -1954,8 +1954,9 @@ app.listen(Number(PORT), HOST, async (listenErr?: Error) => {
       // additions in this file. Flip it once a few days of dry-run log lines
       // (below) look sane in production.
       try {
-        const sweepLive = process.env.CART_CONTACT_SWEEP_LIVE === "true";
+        const sweepLive = isCartContactSweepLive();
         const sweepResult = sweepExpiredCartContactData(30, now, !sweepLive);
+        recordCartContactSweepRun(sweepResult);
         console.log(
           `[cart-contact-sweep] dryRun=${sweepResult.dryRun} sweptCount=${sweepResult.sweptCount} sweptOrderCount=${sweepResult.sweptOrderCount}` +
           (sweepResult.dryRun

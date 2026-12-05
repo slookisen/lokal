@@ -585,7 +585,7 @@ export async function runAdminOrderStatsTests(opts: { log?: boolean } = {}): Pro
       const ovNow = (await req("GET", "/admin/api/ordre/oversikt?plattform=rfb", K)).body;
       assertEq(ps.status, 200, "s2-ps: pilot-status 200");
       assertEq((await req("GET", "/admin/orders/pilot-status")).status, 401, "s2-ps: pilot-status still 401 without key");
-      assertEq(Object.keys(ps.body), ["success", "opt_in", "passes_gate", "verified_count", "orders_30d", "auto_complete", "unanswered"], "s2-ps: pilot-status top-level shape unchanged");
+      assertEq(Object.keys(ps.body), ["success", "opt_in", "passes_gate", "verified_count", "orders_30d", "auto_complete", "cart_contact_sweep", "unanswered"], "s2-ps: pilot-status top-level shape (cart_contact_sweep added in S1 of 2026-12-04 dev-request)");
       assertEq(Object.keys(ps.body.orders_30d), ["window_days", "by_status", "total", "completed_auto", "completed_confirmed"], "s2-ps: orders_30d shape unchanged");
       assertEq(Object.keys(ps.body.orders_30d.by_status), ["pending", "confirmed", "declined", "ready", "completed", "cancelled"], "s2-ps: by_status keys unchanged");
       assertEq(ps.body.orders_30d.by_status, { pending: 2, confirmed: 1, declined: 1, ready: 0, completed: 3, cancelled: 1 }, "s2-ps: pilot-status counts every order in 30 days (test included, as before)");
