@@ -32243,6 +32243,17 @@ Promise.allSettled(_oaHomeCountersDeps).then(async () => {
     for (const f of gora2.failures) failures.push("opplevelser-gardssalg-outreach-rounds-a2: " + f);
     console.log(`  opplevelser-gardssalg-outreach-rounds-a2: ${gora2.passed} passed, ${gora2.failed} failed`);
 
+    // dev-request 2026-11-15-opplevagent-fem-henvendelser, A3: round-4 text (golden),
+    // {type_flertall} from producer_type, round 4 is the last (cap 4).
+    console.log("\n── opplevelser-gardssalg-outreach-round4-a3: round-4 text + {type_flertall} ──");
+    const { runOpplevelserGardssalgOutreachRound4A3Tests } = require("../src/routes/opplevelser-gardssalg-outreach-round4-a3.test") as
+      typeof import("../src/routes/opplevelser-gardssalg-outreach-round4-a3.test");
+    const gora3 = await runOpplevelserGardssalgOutreachRound4A3Tests({ log: false });
+    passed += gora3.passed;
+    failed += gora3.failed;
+    for (const f of gora3.failures) failures.push("opplevelser-gardssalg-outreach-round4-a3: " + f);
+    console.log(`  opplevelser-gardssalg-outreach-round4-a3: ${gora3.passed} passed, ${gora3.failed} failed`);
+
     // dev-request 2026-08-09-daglig-outreach-klargjoering-og-stoerrelsesgate,
     // Skive 1: antall_ansatte size signal + hard exclusion gate layered onto
     // the readiness/preflight/pilot-send trio above, plus the new DB-backed
