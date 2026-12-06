@@ -50177,29 +50177,24 @@ runSerial(async () => {
   }
 });
 
-// dev-request 2026-09-10-gardssalg-geocode-backlog-sted-retry:
-// runExperiencesGeocodeBacklogPass() (the deliberate, bounded re-attempt of
-// rows already at geocode_confidence='approximate' via the same corroborated
-// Stedsnavn-in-kommune lookup PRs #840/#841 shipped for NEW rows) + POST
-// /admin/gardssalg-geocode-backlog-sweep (routes/opplevelser.ts). Own
-// in-memory experiences DB, geocodingService's injected fetch seam, and
-// router.handle() for the route section — same conventions as
-// experiences-geocode-sted.test.ts / opplevelser-listing-homepage-
-// discovery.test.ts respectively. Tail position is the convention for a new
-// registration, not load-bearing.
+// Geokoding fase 1 (2026-12-06): experiencesGeocodeTick() rotates (never-
+// attempted first, then oldest attempt), lifts rows already at 'approximate'
+// on its own, never downgrades a stored point, and parks a row after
+// AGENTS_GEOCODE_MAX_ATTEMPTS. Replaces the removed backlog-sweep test. Own
+// in-memory experiences DB and geocodingService's injected fetch seam.
 runSerial(async () => {
-  console.log("\n── dev-request 2026-09-10-gardssalg-geocode-backlog-sted-retry: backlog re-geocode pass + admin route ──");
+  console.log("\n── Geokoding fase 1: the experiences geocode tick rotates, lifts and parks ──");
   try {
-    const { runExperiencesGeocodeBacklogTests } = require("../src/services/experiences-geocode-backlog.test") as
-      typeof import("../src/services/experiences-geocode-backlog.test");
-    const egb = await runExperiencesGeocodeBacklogTests({ log: false });
-    passed += egb.passed;
-    failed += egb.failed;
-    for (const f of egb.failures) failures.push("experiences-geocode-backlog: " + f);
-    console.log(`  experiences-geocode-backlog: ${egb.passed} passed, ${egb.failed} failed`);
+    const { runExperiencesGeocodeRotationTests } = require("../src/services/experiences-geocode-rotation.test") as
+      typeof import("../src/services/experiences-geocode-rotation.test");
+    const egr = await runExperiencesGeocodeRotationTests({ log: false });
+    passed += egr.passed;
+    failed += egr.failed;
+    for (const f of egr.failures) failures.push("experiences-geocode-rotation: " + f);
+    console.log(`  experiences-geocode-rotation: ${egr.passed} passed, ${egr.failed} failed`);
   } catch (err: any) {
     failed++;
-    failures.push("experiences-geocode-backlog: unexpected error: " + String(err?.message || err));
+    failures.push("experiences-geocode-rotation: unexpected error: " + String(err?.message || err));
   }
 });
 
@@ -50207,10 +50202,8 @@ runSerial(async () => {
 // parseStreetShapeWithoutPostnummer() + queryKartverketByStreetAndKommune()
 // (experiences-geocode-worker.ts) — a kommune-disambiguated Kartverket
 // address-tier fallback for street-shaped addresses missing a postnummer,
-// wired into both Step D (experiencesGeocodeTick()) and the backlog pass
-// (runExperiencesGeocodeBacklogPass()). Same conventions as
-// experiences-geocode-backlog.test.ts. Tail position is the convention for a
-// new registration, not load-bearing.
+// wired into the tick's provider ladder (experiencesGeocodeTick() Step A).
+// Same conventions as experiences-geocode-rotation.test.ts.
 runSerial(async () => {
   console.log("\n── dev-request 2026-09-12-opplevagent-gateadresse-uten-postnummer: kommune-disambiguated address fallback ──");
   try {

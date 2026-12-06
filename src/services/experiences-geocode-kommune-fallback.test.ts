@@ -13,29 +13,30 @@
  * as `kommunenavn` disambiguation instead of a postnummer.
  *
  * parseStreetShapeWithoutPostnummer() + queryKartverketByStreetAndKommune()
- * (both in experiences-geocode-worker.ts) are the fix, wired into BOTH places
- * parseAddressLike() gates the address tier: Step D's provider
- * kommune/fylke-centroid fallback (experiencesGeocodeTick()) and the
- * backlog re-geocode pass's Fix-3 flow (runExperiencesGeocodeBacklogPass()).
+ * (both in experiences-geocode-worker.ts) are the fix, wired into the tick's
+ * provider ladder (experiencesGeocodeTick() Step A, step 3). Since Geokoding
+ * fase 1 (2026-12-06) the tick itself revisits rows already at 'approximate',
+ * so every section below runs the ordinary tick — there is no separate
+ * backlog pass any more. tickOnly() parks every other provider first, so the
+ * tick's Step A counters describe the one row a section is about.
  *
  * Sections:
- *   A — backlog: missing postnummer, single unambiguous kommunenavn-scoped
- *       hit -> upgraded_address, geocode_confidence='high'.
- *   B — tick (Step D): the "Harstad pattern" — Step A's OWN geocodeOne() call
- *       already had a genuinely STORED postnummer and still came back
- *       no_match; Step D's kommune-disambiguated retry resolves it anyway.
- *       Coordinate written, stored postnummer left untouched,
- *       providers_postal_mismatch counted (NOT providers_kommune_fallback_upgraded).
- *   C — backlog: kommunenavn isn't a real Kartverket kommunenavn (zero hits
- *       scoped) -> one free-text retry -> upgraded_address.
+ *   A — an 'approximate' row with no postnummer, single unambiguous
+ *       kommunenavn-scoped hit -> lifted, geocode_confidence='high'.
+ *   B — the "Harstad pattern" — Step A's OWN geocodeOne() call already had a
+ *       genuinely STORED postnummer and still came back no_match; the
+ *       kommune-disambiguated retry resolves it anyway. Coordinate written,
+ *       stored postnummer left untouched, providers_postal_mismatch counted
+ *       (NOT providers_kommune_fallback_upgraded).
+ *   C — kommunenavn isn't a real Kartverket kommunenavn (zero hits scoped)
+ *       -> one free-text retry -> lifted.
  *   D — parseStreetShapeWithoutPostnummer() rejections: prose is not
  *       street-shaped, and NON_STREET_HEAD ("Postboks 12") is not a street —
- *       neither ever reaches a Kartverket call for this path.
- *   E — backlog: ambiguous kommunenavn-scoped hits (different adressekode,
- *       >50m apart) -> no write, skipped_ambiguous.
- *   F — tick (Step D): the plain missing-postnummer case (no prior stored
- *       postnummer at all) -> providers_kommune_fallback_upgraded, proving
- *       Step D's own wiring independently of the backlog's.
+ *       neither ever reaches the kommune-scoped Kartverket query.
+ *   E — ambiguous kommunenavn-scoped hits (different adressekode, >50m
+ *       apart) -> no write, the attempt is stamped and counted.
+ *   F — the plain missing-postnummer case on a never-geocoded row ->
+ *       providers_kommune_fallback_upgraded.
  *
  * Post-deploy live-verification fix-up round (2026-09-12, 3 bugs found
  * against production after PR #854 shipped):
@@ -44,13 +45,12 @@
  *       10" scoped to kommune Løten) -> upgraded via the hit matching the
  *       REQUESTED number (10), not rejected as ambiguous.
  *   H — Bug 1: filtering down to the requested house number leaves ZERO hits
- *       (Kartverket has the street but not that exact number) -> no_match,
- *       reported as skipped_address_shaped (an honest miss), never
- *       skipped_ambiguous.
+ *       (Kartverket has the street but not that exact number) -> an honest
+ *       miss: no write, the attempt is stamped.
  *   I — Bug 2: parseStreetShapeWithoutPostnummer() rescues a street address
  *       whose house number collides with the postnummer scan ("Vinjevegen
  *       1075, Vinje") — unit-level, plus a live-style integration test
- *       through the backlog path proving the row actually gets upgraded.
+ *       through the tick proving the row actually gets lifted.
  *   J — Bug 2 regression: parseAddressLike() on the SAME input, and on the
  *       existing "Gården vår i Vestre Slidre 2966" prose input, still
  *       returns exactly what it returned before this fix-up (null both
@@ -60,15 +60,13 @@
  *       the genuine prose case ("Gården vår i Vestre Slidre 2966") — its
  *       word-count guard fires independently of the postnummer/housenumber
  *       collision routing, so prose is never accidentally rescued.
- *   L — Bug 3: backlog pass, the "Harstad pattern" retry that Step D already
- *       had but the backlog's own address-tier branch was missing — a row
- *       with a street-shaped `adresse` carrying its OWN (wrong) embedded
- *       postnummer, geocodeOne() mocked to no_match on it, kommune-
- *       disambiguated retry mocked to one hit -> row upgraded, the row's
- *       stored postnummer is NOT overwritten, a NEW postal-mismatch counter
- *       increments, and skipped_address_shaped does NOT also fire for it.
+ *   L — Bug 3: the "Harstad pattern" for a street-shaped `adresse` carrying
+ *       its OWN (wrong) embedded postnummer, geocodeOne() mocked to no_match
+ *       on it, kommune-disambiguated retry mocked to one hit -> row lifted,
+ *       the stored postnummer is NOT overwritten, providers_postal_mismatch
+ *       increments.
  *
- * Same two independent HTTP seams as experiences-geocode-backlog.test.ts:
+ * Two independent HTTP seams:
  * `deps.fetchImpl` (dental-geocode-worker's kartverketQuery AND this file's
  * new queryKartverketByStreetAndKommune/free-text helper — both are plain
  * fetch calls against /adresser/v1/sok, distinguished below by URL shape) and
@@ -142,15 +140,23 @@ export function runExperiencesGeocodeKommuneFallbackTests(opts: { log?: boolean 
           geocode_source: string | null; postnummer: string | null; poststed: string | null;
         };
       }
+      function readAttempts(id: string) {
+        return db.prepare("SELECT geocode_attempts, geocode_attempted_at FROM experience_providers WHERE id = ?")
+          .get(id) as { geocode_attempts: number | null; geocode_attempted_at: string | null };
+      }
+      /** Park every other provider so the tick's Step A works on `id` alone. */
+      async function tickOnly(id: string, fetchImpl: typeof fetch) {
+        db.prepare("UPDATE experience_providers SET geocode_attempts = 99 WHERE id <> ?").run(id);
+        return worker.experiencesGeocodeTick(50, { fetchImpl, sleep: async () => {} });
+      }
 
-      // ═══ A — backlog: missing postnummer, single unambiguous kommunenavn hit ═══
+      // ═══ A — 'approximate' row, missing postnummer, single unambiguous kommunenavn hit ═══
       {
         const id = expStore.createProvider({
           navn: "Brenneri Gårdsutsalg", fylke: "Innlandet", kommune: "Løten",
           kommunenummer: "3403", adresse: "Brennerivegen 10",
           brreg_verified: 1, brreg_active: 1, verification_status: "verified",
         } as any);
-        // Backlog only re-attempts rows already at geocode_confidence='approximate'.
         db.prepare(
           `UPDATE experience_providers SET lat = 60.85, lon = 11.35, geocode_source = 'kommune_fallback',
                   geocode_confidence = 'approximate', updated_at = datetime('now') WHERE id = ?`
@@ -170,22 +176,19 @@ export function runExperiencesGeocodeKommuneFallbackTests(opts: { log?: boolean 
           return jsonResponse(EMPTY_ADRESSER);
         }) as unknown as typeof fetch;
 
-        const result = await worker.runExperiencesGeocodeBacklogPass(50, {
-          dryRun: false, deps: { fetchImpl, sleep: async () => {} },
-        });
+        const result = await tickOnly(id, fetchImpl);
         const row = readProvider(id);
         assertTrue(row?.lat != null && Math.abs(row.lat - HIT.lat) < 1e-6 && Math.abs((row.lon ?? 0) - HIT.lon) < 1e-6,
-          `A1: row upgraded to the kommunenavn-scoped hit, not the kommune centroid (got ${row?.lat}, ${row?.lon})`);
+          `A1: row lifted to the kommunenavn-scoped hit, not the kommune centroid (got ${row?.lat}, ${row?.lon})`);
         assertEq(row?.geocode_confidence, "high", "A2: geocode_confidence='high'");
-        assertEq(row?.geocode_source, "kartverket_backlog_kommune", "A3: geocode_source tags this as the kommune-fallback backlog path");
+        assertEq(row?.geocode_source, "kartverket_kommune_fallback", "A3: geocode_source tags the kommune-fallback path");
         assertEq(row?.postnummer, "2340", "A4: empty postnummer filled from the Kartverket hit");
         assertEq(row?.poststed, "Løten", "A5: empty poststed filled from the Kartverket hit");
-        assertEq(result.upgraded_address, 1, "A6: result.upgraded_address counts it (same address-tier counter as Fix 3)");
-        const rowReport = result.rows.find((r) => r.provider_id === id);
-        assertEq(rowReport?.action, "upgraded_address", "A7: per-row report action='upgraded_address'");
+        assertEq(result.providers_kommune_fallback_upgraded, 1, "A6: result.providers_kommune_fallback_upgraded counts it");
+        assertEq(readAttempts(id).geocode_attempts, 0, "A7: a lift resets the attempt counter");
       }
 
-      // ═══ B — tick (Step D): "Harstad pattern" postnummer mismatch ═══
+      // ═══ B — "Harstad pattern" postnummer mismatch ═══
       {
         const id = expStore.createProvider({
           navn: "Andreas Linds Gårdsutsalg", fylke: "Troms og Finnmark", kommune: "Harstad",
@@ -212,13 +215,13 @@ export function runExperiencesGeocodeKommuneFallbackTests(opts: { log?: boolean 
           return jsonResponse(EMPTY_ADRESSER);
         }) as unknown as typeof fetch;
 
-        const result = await worker.experiencesGeocodeTick(50, { fetchImpl, sleep: async () => {} });
+        const result = await tickOnly(id, fetchImpl);
         const row = readProvider(id);
 
         assertTrue(row?.lat != null && Math.abs(row.lat - HIT.lat) < 1e-6 && Math.abs((row.lon ?? 0) - HIT.lon) < 1e-6,
           `B1: row upgraded to the kommune-disambiguated hit (got ${row?.lat}, ${row?.lon})`);
         assertEq(row?.geocode_confidence, "high", "B2: geocode_confidence='high'");
-        assertEq(row?.geocode_source, "kartverket_kommune_fallback", "B3: geocode_source tags this as Step D's kommune-fallback path");
+        assertEq(row?.geocode_source, "kartverket_kommune_fallback", "B3: geocode_source tags the kommune-fallback path");
         assertEq(row?.postnummer, "9405", "B4: the row's already-stored postnummer is NOT overwritten, even though the hit disagrees (9406)");
         assertEq(row?.poststed, "Harstad", "B5: poststed WAS empty, so it IS filled in from the hit");
         assertEq(result.providers_postal_mismatch, 1, "B6: result.providers_postal_mismatch counts it");
@@ -226,7 +229,7 @@ export function runExperiencesGeocodeKommuneFallbackTests(opts: { log?: boolean 
         assertTrue(calls.some((u) => /treffPerSide=1/.test(u)), "B8: Step A's own postnummer-based attempt actually ran first");
       }
 
-      // ═══ C — backlog: kommune isn't a real kommunenavn, free-text fallback ═══
+      // ═══ C — kommune isn't a real kommunenavn, free-text fallback ═══
       {
         const id = expStore.createProvider({
           navn: "Sekse Gårdsutsalg", fylke: "Vestland", kommune: "Sekse",
@@ -250,19 +253,18 @@ export function runExperiencesGeocodeKommuneFallbackTests(opts: { log?: boolean 
           return jsonResponse(EMPTY_ADRESSER);
         }) as unknown as typeof fetch;
 
-        const result = await worker.runExperiencesGeocodeBacklogPass(50, {
-          dryRun: false, deps: { fetchImpl, sleep: async () => {} },
-        });
+        const result = await tickOnly(id, fetchImpl);
         const row = readProvider(id);
-        assertTrue(row?.lat != null && Math.abs(row.lat - HIT.lat) < 1e-6, `C1: row upgraded via the free-text fallback (got ${row?.lat})`);
-        assertEq(result.upgraded_address, 1, "C2: result.upgraded_address counts it");
+        assertTrue(row?.lat != null && Math.abs(row.lat - HIT.lat) < 1e-6, `C1: row lifted via the free-text fallback (got ${row?.lat})`);
+        assertEq(result.providers_kommune_fallback_upgraded, 1, "C2: result.providers_kommune_fallback_upgraded counts it");
         assertTrue(calls.some((u) => /kommunenavn=Sekse/i.test(u)), "C3: the kommunenavn-scoped call was attempted first");
         assertTrue(calls.some((u) => /sok=Seksevegen 62, Sekse/i.test(u) && !/kommunenavn=/.test(u)),
           "C4: exactly one free-text retry (no kommunenavn param) was made after the scoped call returned zero hits");
-        assertEq(calls.length, 2, `C5: at most 2 Kartverket calls total for this path (got ${calls.length})`);
+        const kommuneTierCalls = calls.filter((u) => /treffPerSide=5/.test(u)).length;
+        assertEq(kommuneTierCalls, 2, `C5: at most 2 Kartverket calls for the kommune tier (got ${kommuneTierCalls})`);
       }
 
-      // ═══ D — parseStreetShapeWithoutPostnummer() rejections: no Kartverket call attempted ═══
+      // ═══ D — parseStreetShapeWithoutPostnummer() rejections: no kommune-scoped call ═══
       {
         const { parseStreetShapeWithoutPostnummer, parseAddressLike } = worker;
 
@@ -275,8 +277,7 @@ export function runExperiencesGeocodeKommuneFallbackTests(opts: { log?: boolean 
         assertEq(parseAddressLike("Postboks 12"), null, "D2b: …parseAddressLike() agrees");
 
         // Full integration check: a NON_STREET_HEAD address, even with a real
-        // kommune, must never even reach the new Kartverket helper — verified
-        // by a fetch stub that fails the test if it is ever called.
+        // kommune, must never reach the kommune-scoped Kartverket query.
         const id = expStore.createProvider({
           navn: "Postboks Gårdsutsalg", fylke: "Innlandet", kommune: "Løten",
           adresse: "Postboks 12",
@@ -286,13 +287,15 @@ export function runExperiencesGeocodeKommuneFallbackTests(opts: { log?: boolean 
           `UPDATE experience_providers SET lat = 60.85, lon = 11.35, geocode_source = 'kommune_fallback',
                   geocode_confidence = 'approximate', updated_at = datetime('now') WHERE id = ?`
         ).run(id);
-        let fetchCalled = false;
-        const fetchImpl = (async () => { fetchCalled = true; return jsonResponse(EMPTY_ADRESSER); }) as unknown as typeof fetch;
-        await worker.runExperiencesGeocodeBacklogPass(50, { dryRun: false, deps: { fetchImpl, sleep: async () => {} } });
-        assertTrue(!fetchCalled, "D3: no Kartverket call was attempted for a NON_STREET_HEAD address");
+        const calls: string[] = [];
+        const fetchImpl = (async (input: any) => { calls.push(String(input)); return jsonResponse(EMPTY_ADRESSER); }) as unknown as typeof fetch;
+        await tickOnly(id, fetchImpl);
+        assertTrue(!calls.some((u) => /kommunenavn=|treffPerSide=5/.test(u)),
+          "D3: no kommune-scoped Kartverket query was made for a NON_STREET_HEAD address");
+        assertEq(readProvider(id)?.geocode_confidence, "approximate", "D4: …and the row keeps its approximate point");
       }
 
-      // ═══ E — backlog: ambiguous kommunenavn-scoped hits ═══
+      // ═══ E — ambiguous kommunenavn-scoped hits ═══
       {
         const id = expStore.createProvider({
           navn: "Vollgata Gårdsutsalg", fylke: "Innlandet", kommune: "Elverum",
@@ -322,18 +325,15 @@ export function runExperiencesGeocodeKommuneFallbackTests(opts: { log?: boolean 
           return jsonResponse(EMPTY_ADRESSER);
         }) as unknown as typeof fetch;
 
-        const result = await worker.runExperiencesGeocodeBacklogPass(50, {
-          dryRun: false, deps: { fetchImpl, sleep: async () => {} },
-        });
+        const result = await tickOnly(id, fetchImpl);
         const row = readProvider(id);
-        assertEq(row?.geocode_confidence, "approximate", "E1: ambiguous row left COMPLETELY unchanged, no write");
+        assertEq(row?.geocode_confidence, "approximate", "E1: ambiguous row left unchanged, no write");
         assertEq(row?.lat, 60.88, "E2: …coordinate untouched");
-        assertTrue(result.skipped_ambiguous >= 1, "E3: result.skipped_ambiguous counts it");
-        const rowReport = result.rows.find((r) => r.provider_id === id);
-        assertEq(rowReport?.action, "skipped_ambiguous", "E4: per-row report action='skipped_ambiguous'");
+        assertEq(result.providers_kommune_fallback_upgraded, 0, "E3: nothing counted as lifted");
+        assertEq(readAttempts(id).geocode_attempts, 1, "E4: the attempt is counted, so the row rotates (and parks eventually)");
       }
 
-      // ═══ F — tick (Step D): plain missing-postnummer upgrade (no prior stored postnummer) ═══
+      // ═══ F — plain missing-postnummer lift (never geocoded, no stored postnummer) ═══
       {
         const id = expStore.createProvider({
           navn: "Havsjøveien Gårdsutsalg", fylke: "Trøndelag", kommune: "Røros",
@@ -350,11 +350,11 @@ export function runExperiencesGeocodeKommuneFallbackTests(opts: { log?: boolean 
           return jsonResponse(EMPTY_ADRESSER); // Step A's own ladder never hits
         }) as unknown as typeof fetch;
 
-        const result = await worker.experiencesGeocodeTick(50, { fetchImpl, sleep: async () => {} });
+        const result = await tickOnly(id, fetchImpl);
         const row = readProvider(id);
-        assertTrue(row?.lat != null && Math.abs(row.lat - HIT.lat) < 1e-6, `F1: row upgraded via Step D's kommune-disambiguated fallback (got ${row?.lat})`);
+        assertTrue(row?.lat != null && Math.abs(row.lat - HIT.lat) < 1e-6, `F1: row lifted via the kommune-disambiguated fallback (got ${row?.lat})`);
         assertEq(row?.geocode_confidence, "high", "F2: geocode_confidence='high'");
-        assertEq(row?.geocode_source, "kartverket_kommune_fallback", "F3: geocode_source tags Step D's path");
+        assertEq(row?.geocode_source, "kartverket_kommune_fallback", "F3: geocode_source tags the kommune-fallback path");
         assertEq(row?.postnummer, "7374", "F4: postnummer filled in (was empty, no prior stored value)");
         assertEq(result.providers_kommune_fallback_upgraded, 1, "F5: result.providers_kommune_fallback_upgraded counts it");
         assertEq(result.providers_postal_mismatch, 0, "F6: NOT counted as a postal mismatch — there was no prior stored postnummer to conflict with");
@@ -391,22 +391,17 @@ export function runExperiencesGeocodeKommuneFallbackTests(opts: { log?: boolean 
           return jsonResponse(EMPTY_ADRESSER);
         }) as unknown as typeof fetch;
 
-        const result = await worker.runExperiencesGeocodeBacklogPass(50, {
-          dryRun: false, deps: { fetchImpl, sleep: async () => {} },
-        });
+        const result = await tickOnly(id, fetchImpl);
         const row = readProvider(id);
         assertTrue(
           row?.lat != null && Math.abs(row.lat - HIT10.lat) < 1e-6 && Math.abs((row.lon ?? 0) - HIT10.lon) < 1e-6,
           `G1: row upgraded to the house-number-10 hit specifically, not rejected as ambiguous (got ${row?.lat}, ${row?.lon})`
         );
         assertEq(row?.geocode_confidence, "high", "G2: geocode_confidence='high' (resolved, not ambiguous)");
-        assertEq(result.upgraded_address, 1, "G3: result.upgraded_address counts it");
-        assertEq(result.skipped_ambiguous, 0, "G4: NOT counted as ambiguous — same adressekode + different house numbers is not real ambiguity");
-        const rowReport = result.rows.find((r) => r.provider_id === id);
-        assertEq(rowReport?.action, "upgraded_address", "G5: per-row action='upgraded_address'");
+        assertEq(result.providers_kommune_fallback_upgraded, 1, "G3: result.providers_kommune_fallback_upgraded counts it");
       }
 
-      // ═══ H — Bug 1: filtered-to-requested-number set is EMPTY -> no_match, not ambiguous ═══
+      // ═══ H — Bug 1: filtered-to-requested-number set is EMPTY -> honest miss ═══
       {
         const id = expStore.createProvider({
           navn: "Brenneri Gårdsutsalg 3", fylke: "Innlandet", kommune: "Løten",
@@ -433,15 +428,12 @@ export function runExperiencesGeocodeKommuneFallbackTests(opts: { log?: boolean 
           return jsonResponse(EMPTY_ADRESSER);
         }) as unknown as typeof fetch;
 
-        const result = await worker.runExperiencesGeocodeBacklogPass(50, {
-          dryRun: false, deps: { fetchImpl, sleep: async () => {} },
-        });
+        const result = await tickOnly(id, fetchImpl);
         const row = readProvider(id);
         assertEq(row?.geocode_confidence, "approximate", "H1: row left untouched — Kartverket has the street but not house number 25");
-        assertTrue(result.skipped_address_shaped >= 1, "H2: result.skipped_address_shaped counts it (honest miss, not ambiguity)");
-        assertEq(result.skipped_ambiguous, 0, "H3: NOT counted as ambiguous");
-        const rowReport = result.rows.find((r) => r.provider_id === id);
-        assertEq(rowReport?.action, "skipped_address_shaped", "H4: per-row action='skipped_address_shaped', not 'skipped_ambiguous'");
+        assertEq(row?.lat, 60.85, "H2: …coordinate untouched");
+        assertEq(result.providers_kommune_fallback_upgraded, 0, "H3: nothing counted as lifted");
+        assertTrue(readAttempts(id).geocode_attempted_at != null, "H4: the attempt is stamped");
       }
 
       // ═══ I — Bug 2: postnummer/housenumber collision is rescued, not rejected ═══
@@ -450,7 +442,7 @@ export function runExperiencesGeocodeKommuneFallbackTests(opts: { log?: boolean 
         assertEq(parsed?.street, "Vinjevegen 1075",
           "I1: 'Vinjevegen 1075, Vinje' is rescued (the 1075/postnummer collision is not a real postnummer)");
 
-        // Live-style integration through the backlog path: the row must
+        // Live-style integration through the tick: the row must
         // actually reach the kommune-disambiguated Kartverket call and get
         // upgraded, not just parse correctly in isolation.
         const id = expStore.createProvider({
@@ -474,14 +466,12 @@ export function runExperiencesGeocodeKommuneFallbackTests(opts: { log?: boolean 
           return jsonResponse(EMPTY_ADRESSER);
         }) as unknown as typeof fetch;
 
-        const result = await worker.runExperiencesGeocodeBacklogPass(50, {
-          dryRun: false, deps: { fetchImpl, sleep: async () => {} },
-        });
+        const result = await tickOnly(id, fetchImpl);
         const row = readProvider(id);
         assertTrue(row?.lat != null && Math.abs(row.lat - HIT.lat) < 1e-6,
-          `I2: row upgraded via the postnummer/housenumber-collision rescue (got ${row?.lat})`);
+          `I2: row lifted via the postnummer/housenumber-collision rescue (got ${row?.lat})`);
         assertEq(row?.geocode_confidence, "high", "I3: geocode_confidence='high'");
-        assertEq(result.upgraded_address, 1, "I4: result.upgraded_address counts it (missing-postnummer tier, not postal-mismatch)");
+        assertEq(result.providers_kommune_fallback_upgraded, 1, "I4: counted under the missing-postnummer tier, not postal-mismatch");
       }
 
       // ═══ J — Bug 2 regression: parseAddressLike() unchanged ═══
@@ -498,14 +488,13 @@ export function runExperiencesGeocodeKommuneFallbackTests(opts: { log?: boolean 
           "K1: prose with a 5-word name part is still rejected — the word-count guard fires independently of the postnummer/housenumber collision routing");
       }
 
-      // ═══ L — Bug 3: backlog pass "Harstad pattern" retry (was missing) ═══
+      // ═══ L — Bug 3: "Harstad pattern" with the postnummer embedded in adresse ═══
       {
         const id = expStore.createProvider({
           navn: "Andreas Linds Gårdsutsalg 2", fylke: "Troms og Finnmark", kommune: "Harstad",
           kommunenummer: "5054", adresse: "Andreas Linds gate 9, 9405 Harstad", postnummer: "9405",
           brreg_verified: 1, brreg_active: 1, verification_status: "verified",
         } as any);
-        // Backlog only re-attempts rows already at geocode_confidence='approximate'.
         db.prepare(
           `UPDATE experience_providers SET lat = 68.5, lon = 16.0, geocode_source = 'kommune_fallback',
                   geocode_confidence = 'approximate', updated_at = datetime('now') WHERE id = ?`
@@ -527,22 +516,18 @@ export function runExperiencesGeocodeKommuneFallbackTests(opts: { log?: boolean 
           return jsonResponse(EMPTY_ADRESSER);
         }) as unknown as typeof fetch;
 
-        const result = await worker.runExperiencesGeocodeBacklogPass(50, {
-          dryRun: false, deps: { fetchImpl, sleep: async () => {} },
-        });
+        const result = await tickOnly(id, fetchImpl);
         const row = readProvider(id);
 
         assertTrue(row?.lat != null && Math.abs(row.lat - HIT.lat) < 1e-6 && Math.abs((row.lon ?? 0) - HIT.lon) < 1e-6,
-          `L1: row upgraded via the kommune-disambiguated retry (got ${row?.lat}, ${row?.lon})`);
+          `L1: row lifted via the kommune-disambiguated retry (got ${row?.lat}, ${row?.lon})`);
         assertEq(row?.geocode_confidence, "high", "L2: geocode_confidence='high'");
-        assertEq(row?.geocode_source, "kartverket_backlog_kommune", "L3: geocode_source tags this as the kommune-fallback backlog path");
+        assertEq(row?.geocode_source, "kartverket_kommune_fallback", "L3: geocode_source tags the kommune-fallback path");
         assertEq(row?.postnummer, "9405", "L4: the row's already-stored postnummer is NOT overwritten, even though the hit disagrees (9406)");
         assertEq(row?.poststed, "Harstad", "L5: poststed WAS empty, so it IS filled in from the hit");
-        assertTrue(result.upgraded_postal_mismatch >= 1, "L6: result.upgraded_postal_mismatch counts it (NEW counter)");
-        assertTrue(calls.some((u) => /treffPerSide=1/.test(u)), "L9: the address-tier geocodeOne() attempt actually ran first");
-        const rowReport = result.rows.find((r) => r.provider_id === id);
-        assertEq(rowReport?.action, "upgraded_postal_mismatch",
-          "L7+L8: per-row action='upgraded_postal_mismatch' — NOT double-counted under the plain address-tier counter, and skipped_address_shaped does not also fire for THIS row (leftover 'approximate' rows from earlier sections may contribute their own skipped_address_shaped counts to the shared in-memory DB's totals, so this is checked per-row rather than against the global counter)");
+        assertEq(result.providers_postal_mismatch, 1, "L6: result.providers_postal_mismatch counts it");
+        assertEq(result.providers_kommune_fallback_upgraded, 0, "L7: NOT double-counted under the plain missing-postnummer counter");
+        assertTrue(calls.some((u) => /treffPerSide=1/.test(u)), "L8: the address-tier geocodeOne() attempt actually ran first");
       }
 
       // ═══ M — dev-request 2026-09-12-opplevagent-gaardsnavn-foran-
@@ -587,7 +572,7 @@ export function runExperiencesGeocodeKommuneFallbackTests(opts: { log?: boolean 
         assertEq(worker.parseAddressLike("Gården vår i Vestre Slidre 2966"), null, "M9i: the prose case still rejects exactly as before");
         assertEq(worker.parseAddressLike("c/o Josef Flatlandsmo, Åbyfaret 12B")?.street, "Åbyfaret 12B", "M9j: the c/o-prefix case still parses exactly as before");
 
-        // ── M1-M3: full integration — 3 positive rows via the backlog pass,
+        // ── M1-M3: full integration — 3 positive rows via the tick,
         // mocked Kartverket, resolve within the measured coordinates. ──
         const ROHNE_HIT = { lat: 60.6932, lon: 11.2028 };
         const idRohne = expStore.createProvider({
@@ -608,9 +593,7 @@ export function runExperiencesGeocodeKommuneFallbackTests(opts: { log?: boolean 
           }
           return jsonResponse(EMPTY_ADRESSER);
         }) as unknown as typeof fetch;
-        const rohneResult = await worker.runExperiencesGeocodeBacklogPass(50, {
-          dryRun: false, deps: { fetchImpl: rohneFetch, sleep: async () => {} },
-        });
+        const rohneResult = await tickOnly(idRohne, rohneFetch);
         const rohneRow = readProvider(idRohne);
         assertTrue(
           rohneRow?.lat != null && Math.abs(rohneRow.lat - ROHNE_HIT.lat) < 0.001 && Math.abs((rohneRow.lon ?? 0) - ROHNE_HIT.lon) < 0.001,
@@ -619,9 +602,7 @@ export function runExperiencesGeocodeKommuneFallbackTests(opts: { log?: boolean 
         assertEq(rohneRow?.geocode_confidence, "high", "M1b: geocode_confidence='high'");
         const rohneAdresse = (db.prepare("SELECT adresse FROM experience_providers WHERE id = ?").get(idRohne) as any)?.adresse;
         assertEq(rohneAdresse, "Nedre Røhne Gård, Jernbanegata 287", "M1c: the original `adresse` text is NOT rewritten — the farm name stays");
-        const rohneReport = rohneResult.rows.find((r) => r.provider_id === idRohne);
-        assertEq(rohneReport?.action, "upgraded_address", "M1d: per-row action='upgraded_address'");
-        assertEq(rohneReport?.planned?.place_name, "Jernbanegata 287", "M1e: planned place_name is the STREET segment only, farm name dropped from the lookup");
+        assertEq(rohneResult.providers_kommune_fallback_upgraded, 1, "M1d: counted as a kommune-tier lift (the stub only answers the bare street segment)");
 
         const HITRA_HIT = { lat: 63.5444, lon: 9.1548 };
         const idHitra = expStore.createProvider({
@@ -642,16 +623,13 @@ export function runExperiencesGeocodeKommuneFallbackTests(opts: { log?: boolean 
           }
           return jsonResponse(EMPTY_ADRESSER);
         }) as unknown as typeof fetch;
-        const hitraResult = await worker.runExperiencesGeocodeBacklogPass(50, {
-          dryRun: false, deps: { fetchImpl: hitraFetch, sleep: async () => {} },
-        });
+        const hitraResult = await tickOnly(idHitra, hitraFetch);
         const hitraRow = readProvider(idHitra);
         assertTrue(
           hitraRow?.lat != null && Math.abs(hitraRow.lat - HITRA_HIT.lat) < 0.001 && Math.abs((hitraRow.lon ?? 0) - HITRA_HIT.lon) < 0.001,
           `M2: Innsia Kulturbryggeri resolves within 100m of (63.5444, 9.1548) — got (${hitraRow?.lat}, ${hitraRow?.lon})`
         );
-        const hitraReport = hitraResult.rows.find((r) => r.provider_id === idHitra);
-        assertEq(hitraReport?.action, "upgraded_address", "M2b: per-row action='upgraded_address'");
+        assertEq(hitraResult.providers_kommune_fallback_upgraded, 1, "M2b: counted as a kommune-tier lift");
 
         const JAREN_HIT = { lat: 58.7343, lon: 5.6503 };
         const idJaren = expStore.createProvider({
@@ -672,18 +650,15 @@ export function runExperiencesGeocodeKommuneFallbackTests(opts: { log?: boolean 
           }
           return jsonResponse(EMPTY_ADRESSER);
         }) as unknown as typeof fetch;
-        const jarenResult = await worker.runExperiencesGeocodeBacklogPass(50, {
-          dryRun: false, deps: { fetchImpl: jarenFetch, sleep: async () => {} },
-        });
+        const jarenResult = await tickOnly(idJaren, jarenFetch);
         const jarenRow = readProvider(idJaren);
         assertTrue(
           jarenRow?.lat != null && Math.abs(jarenRow.lat - JAREN_HIT.lat) < 0.001 && Math.abs((jarenRow.lon ?? 0) - JAREN_HIT.lon) < 0.001,
           `M3: Jærakevitt resolves within 100m of (58.7343, 5.6503) — got (${jarenRow?.lat}, ${jarenRow?.lon})`
         );
-        const jarenReport = jarenResult.rows.find((r) => r.provider_id === idJaren);
-        assertEq(jarenReport?.action, "upgraded_address", "M3b: per-row action='upgraded_address'");
+        assertEq(jarenResult.providers_kommune_fallback_upgraded, 1, "M3b: counted as a kommune-tier lift");
 
-        // ── M4: negative — NO segment has street shape, stays skipped_no_match ──
+        // ── M4: negative — NO segment has street shape, row unchanged ──
         const idNegative = expStore.createProvider({
           navn: "Agnes Torg Sjøparken", fylke: "Vestfold og Telemark", kommune: "Larvik",
           adresse: "Agnes Torg Sjøparken Larvik",
@@ -693,32 +668,22 @@ export function runExperiencesGeocodeKommuneFallbackTests(opts: { log?: boolean 
           `UPDATE experience_providers SET lat = 59.05, lon = 10.03, geocode_source = 'kommune_fallback',
                   geocode_confidence = 'approximate', updated_at = datetime('now') WHERE id = ?`
         ).run(idNegative);
-        // Other still-'approximate' rows left over from earlier sections (e.g.
-        // section D's "Postboks 12", section E's/H's own rows) are ALSO
-        // re-scanned by this call (it re-attempts every 'approximate' row up
-        // to `limit`, not just the one just created) and may legitimately
-        // reach this fetchImpl for THEIR OWN street. So M4b checks specifically
-        // that no call was made for THIS row's (non-)address, not that the
-        // fetch was never called at all.
         const negativeCalls: string[] = [];
         const negativeFetch = (async (input: any) => {
           negativeCalls.push(decodeURIComponent(String(input)));
           return jsonResponse(EMPTY_ADRESSER);
         }) as unknown as typeof fetch;
-        const negativeResult = await worker.runExperiencesGeocodeBacklogPass(50, {
-          dryRun: false, deps: { fetchImpl: negativeFetch, sleep: async () => {} },
-        });
+        const negativeResult = await tickOnly(idNegative, negativeFetch);
         const negativeRow = readProvider(idNegative);
-        assertEq(negativeRow?.geocode_confidence, "approximate", "M4: 'Agnes Torg Sjøparken Larvik' left COMPLETELY unchanged — no street shape anywhere");
+        assertEq(negativeRow?.geocode_confidence, "approximate", "M4: 'Agnes Torg Sjøparken Larvik' left unchanged — no street shape anywhere");
         assertTrue(
-          !negativeCalls.some((u) => /agnes|sjøparken|sjoparken/i.test(u)),
-          `M4b: the address-tier Kartverket call was never even attempted FOR THIS ROW (no street shape found in any segment) — calls: ${JSON.stringify(negativeCalls)}`
+          !negativeCalls.some((u) => /treffPerSide=5/.test(u)),
+          `M4b: the kommune-scoped query was never attempted (no street shape found in any segment) — calls: ${JSON.stringify(negativeCalls)}`
         );
-        const negativeReport = negativeResult.rows.find((r) => r.provider_id === idNegative);
-        assertEq(negativeReport?.action, "skipped_no_match", "M4c: reported as skipped_no_match (routed to the Stedsnavn tier, which this file's stub always misses)");
+        assertEq(negativeResult.providers_sted_fallback, 0, "M4c: routed to the Stedsnavn tier, which this file's stub always misses — nothing lifted");
 
         // ── M5: segment two IS street-shaped, but the Kartverket lookup is
-        // ambiguous -> skipped_ambiguous, no write (same shape as section E,
+        // ambiguous -> no write (same shape as section E,
         // but exercised through the multi-segment fallback path). ──
         const idAmbiguous = expStore.createProvider({
           navn: "Nystrand Gårdsutsalg", fylke: "Innlandet", kommune: "Elverum",
@@ -741,35 +706,11 @@ export function runExperiencesGeocodeKommuneFallbackTests(opts: { log?: boolean 
           }
           return jsonResponse(EMPTY_ADRESSER);
         }) as unknown as typeof fetch;
-        const ambiguousResult = await worker.runExperiencesGeocodeBacklogPass(50, {
-          dryRun: false, deps: { fetchImpl: ambiguousFetch, sleep: async () => {} },
-        });
+        const ambiguousResult = await tickOnly(idAmbiguous, ambiguousFetch);
         const ambiguousRow = readProvider(idAmbiguous);
-        assertEq(ambiguousRow?.geocode_confidence, "approximate", "M5: ambiguous segment-two match — row left COMPLETELY unchanged, no write");
+        assertEq(ambiguousRow?.geocode_confidence, "approximate", "M5: ambiguous segment-two match — row left unchanged, no write");
         assertEq(ambiguousRow?.lat, 60.88, "M5b: …coordinate untouched");
-        const ambiguousReport = ambiguousResult.rows.find((r) => r.provider_id === idAmbiguous);
-        assertEq(ambiguousReport?.action, "skipped_ambiguous", "M5c: reported as skipped_ambiguous");
-        assertTrue(ambiguousResult.skipped_ambiguous >= 1, "M5d: result.skipped_ambiguous counts it");
-
-        // ── M6: dry-run twin of M1 — reported as would_upgrade_address,
-        // nothing written. ──
-        const idDry = expStore.createProvider({
-          navn: "Røhne Bryggerhus Dry", fylke: "Innlandet", kommune: "Stange",
-          adresse: "Nedre Røhne Gård, Jernbanegata 287",
-          brreg_verified: 1, brreg_active: 1, verification_status: "verified",
-        } as any);
-        db.prepare(
-          `UPDATE experience_providers SET lat = 60.7, lon = 11.2, geocode_source = 'kommune_fallback',
-                  geocode_confidence = 'approximate', updated_at = datetime('now') WHERE id = ?`
-        ).run(idDry);
-        const dryResult = await worker.runExperiencesGeocodeBacklogPass(50, {
-          dryRun: true, deps: { fetchImpl: rohneFetch, sleep: async () => {} },
-        });
-        const dryRow = readProvider(idDry);
-        assertEq(dryRow?.geocode_confidence, "approximate", "M6: dry_run does not write");
-        const dryReport = dryResult.rows.find((r) => r.provider_id === idDry);
-        assertEq(dryReport?.action, "would_upgrade_address", "M6b: reported as would_upgrade_address");
-        assertTrue(dryResult.would_upgrade_address >= 1, "M6c: result.would_upgrade_address counts it");
+        assertEq(ambiguousResult.providers_kommune_fallback_upgraded, 0, "M5c: nothing counted as lifted");
       }
     } catch (err: any) {
       failed++;
