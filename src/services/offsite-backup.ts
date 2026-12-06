@@ -196,7 +196,12 @@ export class RateLimitTransform extends Transform {
     const now = this.clockMs();
     if (this.startMs === null) this.startMs = now;
     this.total += chunk.length;
-    const wait = this.startMs + (this.total / this.bytesPerSec) * 1000 - now;
+    let wait = this.startMs + (this.total / this.bytesPerSec) * 1000 - now;
+    // Token-bucket style: after a downstream stall allow at most ~1 s of catch-up burst, not unlimited credit.
+    if (wait < -1000) {
+      this.startMs += -wait - 1000;
+      wait = -1000;
+    }
     if (wait > 0) this.sleep(Math.ceil(wait)).then(() => cb(null, chunk), (e) => cb(e));
     else cb(null, chunk);
   }
@@ -215,6 +220,9 @@ function pacedRead(filePath: string, deps: S3Deps): NodeJS.ReadableStream {
   const lim = makeIoLimiter(deps);
   if (!lim) return rs;
   rs.on("error", (e) => lim.destroy(e));
+  // .pipe() never destroys its source: when the consumer tears the chain down (failed PUT, socket
+  // reset, timeout) lim is destroyed, so tie rs's lifetime to it or the fd (and a deleted gz) leaks.
+  lim.once("close", () => rs.destroy());
   return rs.pipe(lim);
 }
 
