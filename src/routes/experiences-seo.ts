@@ -42,7 +42,7 @@ import { aiDeliveriesTileFor } from "../services/profile-ai-deliveries-tile";
 import { aiClicksTileFor } from "../services/profile-ai-clicks-tile";
 import { TRAFFIC_YEAR_KEYS, trafficYearCell, trafficYearLangOf, type TrafficYear, type TrafficYearKey } from "../services/traffic-year-compute";
 import { filterQueryText } from "../services/search-tracking";
-import { getExperiencesAgentCard, OPPLEVAGENT_CUSTOM_GPT_URL } from "../services/experiences-agent-card";
+import { getExperiencesAgentCard, OPPLEVAGENT_CHATGPT_APP_URL } from "../services/experiences-agent-card";
 import { getJWKS } from "../services/agent-card-signing";
 import { getExperiencesOpenapi } from "../services/experiences-openapi";
 import { generalLimiter } from "../middleware/security";
@@ -2730,7 +2730,7 @@ ${oaSiteNav({ active: "hjem", lang, switcher: isOpplevagentLangSwitcherEnabled()
             <p>${S.agentsBody}</p>
             <ul class="endpoints" aria-label="${S.endpointsAria}">
               <li><a href="/.well-known/agent-card.json" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 8 H16 M8 12 H16 M8 16 H13" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg> Agent Card ↗</a></li>
-              <li><a href="${OPPLEVAGENT_CUSTOM_GPT_URL}" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M4 5 H20 V16 H9 L5 20 V16 H4 Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></svg> ChatGPT ↗</a></li>
+              <li><a href="${OPPLEVAGENT_CHATGPT_APP_URL}" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M4 5 H20 V16 H9 L5 20 V16 H4 Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></svg> ChatGPT ↗</a></li>
               <li><a href="/mcp" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 12 H16 M12 8 V16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg> MCP ↗</a></li>
               <li><a href="/openapi.json" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M3 12 H21 M12 3 C15 6 15 18 12 21 C9 18 9 6 12 3" fill="none" stroke="currentColor" stroke-width="2"/></svg> OpenAPI 3.1 ↗</a></li>
               <li><a href="/llms.txt" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M6 3 H14 L19 8 V21 H6 Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M14 3 V8 H19" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg> llms.txt ↗</a></li>
@@ -3121,9 +3121,9 @@ bygget for å bli oppdaget og spurt av AI-agenter. Tjenesten lar agenter finne
 turer, kurs og opplevelser filtrert på fylke, kommune, kategori, vær, sesong,
 gruppestørrelse, alder, pris, varighet og språk.
 ${catalogLine}
-## ChatGPT Custom GPT
+## ChatGPT-app
 
-ChatGPT Custom GPT — Opplevagent: https://chatgpt.com/g/g-6a3ab590a7f081919c528a15c6765a7d-opplevagent-finn-opplevelser-i-norge
+ChatGPT app — Opplevagent: ${OPPLEVAGENT_CHATGPT_APP_URL}
 
 ## MCP (Model Context Protocol) — Streamable HTTP
 

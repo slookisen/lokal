@@ -27,9 +27,11 @@ type Entry = Omit<DistributionChannel, "status" | "verifiedAt" | "probe"> & {
   verifiedAt?: string;
 };
 
-// Opplevagent's ChatGPT Custom GPT — also linked from the homepage (experiences-seo.ts).
-export const OPPLEVAGENT_CUSTOM_GPT_URL =
-  "https://chatgpt.com/g/g-6a3ab590a7f081919c528a15c6765a7d-opplevagent-finn-opplevelser-i-norge";
+// Opplevagent's ChatGPT app (published plugin). Replaces the Opplevagent Custom GPT, which
+// OpenAI retires on 2026-12-11. Single source for the homepage link and llms.txt
+// (experiences-seo.ts) and the experiences distribution channel.
+export const OPPLEVAGENT_CHATGPT_APP_URL =
+  "https://chatgpt.com/plugins/plugin_asdk_app_6acbf2d0f8e88191bd6bdacea7f13fa1";
 
 const VERIFIED = "2026-10-16";
 const STDIO_DESC = "Stdio-transport package for local Claude Desktop / Cursor / Cline installs.";
@@ -146,9 +148,9 @@ const CHANNELS: Record<DistributionVertical, Entry[]> = {
   experiences: [
     {
       channel: "custom-gpt",
-      url: OPPLEVAGENT_CUSTOM_GPT_URL,
-      install: OPPLEVAGENT_CUSTOM_GPT_URL,
-      description: "ChatGPT Custom GPT — Opplevagent experiences discovery; 3 Actions on opplevagent.no/openapi.json (discover/categories/get).",
+      url: OPPLEVAGENT_CHATGPT_APP_URL,
+      install: OPPLEVAGENT_CHATGPT_APP_URL,
+      description: "ChatGPT app — Opplevagent experiences discovery (published ChatGPT plugin).",
     },
     {
       channel: "npm",
