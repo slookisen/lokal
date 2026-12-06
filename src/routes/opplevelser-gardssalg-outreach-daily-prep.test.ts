@@ -1166,9 +1166,12 @@ export function runOpplevelserGardssalgOutreachDailyPrepTests(
 
       // ══ (r) dev-request 2026-10-08-outreach-sendinger-mangler-epost-i-rapport:
       // a producer already mailed in rounds 1-3 whose round 4 has no template
-      // shows up as no_template_for_touch; that row carries the latest REAL
-      // send's recipient_email + last_sent_at (is_test sends ignored). A
-      // no_template_for_touch row without any real send gets neither key.
+      // shows up as no_template_for_touch (round 4 got a template in A3, so the
+      // test removes it from the table for this block); that row carries the
+      // latest REAL send's recipient_email + last_sent_at (is_test sends
+      // ignored). A no_template_for_touch row without any real send gets neither
+      // key. A3 (cap 4): a producer with 4 real sends is max_touch_reached and
+      // nothing is reserved.
       // Reporting only: reasons and counts stay what eligibility says. ════
       const rFixture = (id: string, orgNr: string, epost: string) =>
         insertProviderRaw.run({
@@ -1196,19 +1199,30 @@ export function runOpplevelserGardssalgOutreachDailyPrepTests(
       rLog("r-01-round4", "gammel@r01-fixture.no", 200, "personal-v5-round2", 0);
       const r01LastAt = rLog("r-01-round4", "post@r01-fixture.no", 100, "personal-v5-round3", 0);
       rLog("r-01-round4", "test@example.invalid", 90, "personal-v5-round3", 1);
+      // r-03: rounds 1-4 sent (A3: round 4 is the last) -> max_touch_reached.
+      rFixture("r-03-cap4", "500000003", "post@r03-fixture.no");
+      rLog("r-03-cap4", "post@r03-fixture.no", 300, "personal-v4", 0);
+      rLog("r-03-cap4", "post@r03-fixture.no", 200, "personal-v5-round2", 0);
+      rLog("r-03-cap4", "post@r03-fixture.no", 150, "personal-v5-round3", 0);
+      rLog("r-03-cap4", "post@r03-fixture.no", 100, "personal-v6-round4", 0);
+      const rSentLogCount = (): number =>
+        (expDb.prepare(`SELECT COUNT(*) AS n FROM experience_outreach_sent_log`).get() as { n: number }).n;
       // r-02: never really sent (only a test send); round 1 made template-less below.
       rFixture("r-02-nosend", "500000002", "post@r02-fixture.no");
       rLog("r-02-nosend", "test@example.invalid", 10, "personal-v4", 1);
+      const rBefore = rSentLogCount();
       const byRound = opplevelserModule.GARDSSALG_OUTREACH_TEMPLATE_BY_ROUND as Record<number, string>;
       const round1Template = byRound[1];
+      const round4Template = byRound[4];
       delete byRound[1];
+      delete byRound[4];
       try {
         await withDailyCapEnv("10", async () => {
           const r = await callRoute(opplevelserRouter, { headers: auth });
           assertEq(r.status, 200, "r0: daily-prep -> 200");
           const rExcl = new Map((r.body.excluded as any[]).map((e) => [e.provider_id, e]));
           const row1: any = rExcl.get("r-01-round4");
-          assertEq(row1?.reason, "no_template_for_touch", "r1: 3 real sends, round 4 has no template -> no_template_for_touch");
+          assertEq(row1?.reason, "no_template_for_touch", "r1: 3 real sends, round 4 without a template -> no_template_for_touch");
           assertEq(
             [row1?.recipient_email, row1?.last_sent_at],
             ["post@r01-fixture.no", r01LastAt],
@@ -1237,9 +1251,18 @@ export function runOpplevelserGardssalgOutreachDailyPrepTests(
             !(r.body.candidates as any[]).some((c) => c.provider_id.startsWith("r-")),
             "r9: neither r-fixture is a candidate",
           );
+          // A3 (cap 4): 4 real sends -> max_touch_reached, never a candidate, nothing reserved.
+          assertEq(rExcl.get("r-03-cap4")?.reason, "max_touch_reached", "r10: 4 real sends -> max_touch_reached (cap 4)");
+          assertEq(
+            opplevelserModule.computeGardssalgOutreachSendEligibility(expDb, ["r-03-cap4"], { skipRecipientDedupe: true }).map((e: any) => (e.eligible ? "eligible" : e.reason)),
+            ["max_touch_reached"],
+            "r11: eligibility agrees for 4 real sends",
+          );
+          assertEq(rSentLogCount(), rBefore, "r12: no sent-log row written for the capped producer");
         });
       } finally {
         byRound[1] = round1Template;
+        byRound[4] = round4Template;
       }
       expDb.prepare(`DELETE FROM experience_providers WHERE id LIKE 'r-%'`).run();
       expDb.prepare(`DELETE FROM experience_outreach_sent_log WHERE provider_id LIKE 'r-%'`).run();

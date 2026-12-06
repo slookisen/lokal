@@ -78,7 +78,7 @@ import { MEMORY_LIMIT_MB, MEMORY_THRESHOLDS } from "./services/memory-thresholds
 import { prewarmTrafficStats } from "./services/traffic-stats";
 import { AGENT_USAGE_PREWARM_INTERVAL_MS, prewarmAgentToolCalls } from "./services/agent-usage";
 import { prewarmAgentStats } from "./services/agent-stats-reader";
-import { sweepExpiredCartContactData } from "./services/cart-contact-sweep";
+import { sweepExpiredCartContactData, isCartContactSweepLive, recordCartContactSweepRun } from "./services/cart-contact-sweep";
 import { sweepExpiredGardssalgGuestContact } from "./services/gardssalg-guest-contact-sweep";
 import { scheduleBookingFollowupsJob } from "./services/gardssalg-booking-followup";
 import analyticsRoutes from "./routes/analytics";
@@ -97,6 +97,7 @@ import adminOutreachMaxTouchVernRoutes from "./routes/admin-outreach-max-touch-v
 import { rfbMarketingLaneRouter, rfbMarketingDailyRunRouter } from "./routes/admin-rfb-marketing";
 import { tickRfbMarketingDaily } from "./services/rfb-marketing-daily";
 import { tickCsWatchdog, type CsTickState } from "./services/cs-watchdog";
+import { tickFleetSilenceWatch } from "./services/fleet-silence";
 import { csAutosendEnabled, runCsAutosend } from "./services/cs-reply-proposals";
 import { csChangeRequestsEnabled, runCsChangeRequests } from "./services/cs-change-requests";
 import { rfbEnrichmentNightlyRouter } from "./routes/admin-rfb-enrichment-nightly";
@@ -1953,8 +1954,9 @@ app.listen(Number(PORT), HOST, async (listenErr?: Error) => {
       // additions in this file. Flip it once a few days of dry-run log lines
       // (below) look sane in production.
       try {
-        const sweepLive = process.env.CART_CONTACT_SWEEP_LIVE === "true";
+        const sweepLive = isCartContactSweepLive();
         const sweepResult = sweepExpiredCartContactData(30, now, !sweepLive);
+        recordCartContactSweepRun(sweepResult);
         console.log(
           `[cart-contact-sweep] dryRun=${sweepResult.dryRun} sweptCount=${sweepResult.sweptCount} sweptOrderCount=${sweepResult.sweptOrderCount}` +
           (sweepResult.dryRun
@@ -2995,6 +2997,31 @@ if (process.env.RFB_MARKETING_PLATFORM_ENABLED === "1") {
   });
   setTimeout(() => { void csWatchdogTick(); }, 180_000);
   setInterval(() => { void csWatchdogTick(); }, 10 * 60_000);
+}
+
+// ─── Flåtevakt (dev-request 2026-11-05-ingen-varsel-ved-tom-token-fleet-stillstand) ──
+// Server-side, independent of Claude quota: e-mails ADMIN_NOTIFICATION_EMAIL
+// when no Claude Cloud Routine has posted a real run for
+// FLEET_SILENCE_MAX_HOURS (16 h), or the controller for
+// FLEET_SILENCE_CONTROLLER_MAX_HOURS (30 h). Tick every 10 min, evaluation
+// (and its run-envelope, agent fleet-silence-watch) at most every 30 min,
+// persisted in boot_job_state. Default ON; FLEET_SILENCE_WATCH_ENABLED=false
+// (or 0) is the rollback switch — checked inside the tick.
+{
+  let fleetSilenceLastRunAt: Date | null = null;
+  const fleetSilenceTick = trackJob("fleet-silence-watch", async () => {
+    try {
+      const t = await tickFleetSilenceWatch(fleetSilenceLastRunAt);
+      fleetSilenceLastRunAt = t.lastRunAt;
+      if (t.run?.result && t.run.result.status !== "ok") {
+        console.log(`[fleet-silence-watch] status=${t.run.result.status} silenceH=${t.run.result.silenceH} alert_sent=${t.run.alert_sent}`);
+      }
+    } catch (err) {
+      console.error("[fleet-silence-watch] tick failed (non-fatal, retried next tick):", err);
+    }
+  });
+  setTimeout(() => { void fleetSilenceTick(); }, 240_000);
+  setInterval(() => { void fleetSilenceTick(); }, 10 * 60_000);
 }
 
 // ─── CS på serveren, S2: the reply-proposal send worker (CS_AUTOSEND_ENABLED) ──

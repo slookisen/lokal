@@ -20237,10 +20237,12 @@ function gardssalgExtendedBlocklistHit(provider: {
 
 /**
  * Max cold touches per producer in this lane. dev-request 2026-11-15-opplevagent-fem-henvendelser
- * (A2): 5 (was 2). Only rounds with a template in GARDSSALG_OUTREACH_TEMPLATE_BY_ROUND are
- * sent; rounds 4 and 5 have none yet (`no_template_for_touch`). Rollback: set back to 2.
+ * (A2): 5 (was 2). A3 (Daniel live 2026-12-05 12:15Z): round 4 is the last contact, round 5
+ * is dropped -> 4. Only rounds with a template in GARDSSALG_OUTREACH_TEMPLATE_BY_ROUND are
+ * sent (`no_template_for_touch` otherwise). Rollback: set back to 3 together with removing
+ * round 4 from the table.
  */
-export const GARDSSALG_OUTREACH_MAX_TOUCHES = 5;
+export const GARDSSALG_OUTREACH_MAX_TOUCHES = 4;
 
 /**
  * dev-request 2026-11-15-opplevagent-fem-henvendelser (A1): the ONE lookup from round
@@ -20251,9 +20253,11 @@ export const GARDSSALG_OUTREACH_MAX_TOUCHES = 5;
 export const GARDSSALG_OUTREACH_TEMPLATE_BY_ROUND: Readonly<Record<number, GardssalgOutreachTemplate>> = {
   1: "personal-v4",
   // A2: round 2 is the new text without the promise sentence (replaces F for new sends);
-  // round 3 is its own text. Rounds 4 and 5 are drafts, not approved: no entry.
+  // round 3 is its own text. A3: round 4 approved by Daniel 2026-12-05 and is the last
+  // round (cap 4); there is no round 5.
   2: "personal-v5-round2",
   3: "personal-v5-round3",
+  4: "personal-v6-round4",
 };
 
 /**
@@ -21695,7 +21699,7 @@ export async function sendGardssalgOutreachToEligibleProvider(
       eierUrl: `https://opplevagent.no/kategori/gardssalg/eier/${elig.slug ?? ""}`,
     };
   } else if (GARDSSALG_OUTREACH_FOLLOWUP_TEMPLATES.has(template)) {
-    // Every round after the first (F, round 2, round 3 — A2): reply in the first mail's thread.
+    // Every round after the first (F, rounds 2 and 3 — A2, round 4 — A3): reply in the first mail's thread.
     let first: ReturnType<typeof findGardssalgOutreachFirstMessage> = null;
     let firstSentAt: Date | null = null;
     try {
@@ -21726,6 +21730,19 @@ export async function sendGardssalgOutreachToEligibleProvider(
       // No usable first message: a new mail with subject A (spec endring 7).
       firstSubject: inReplyToMessageId ? firstSubject : null,
     };
+    // A3 (dev-request 2026-11-15-opplevagent-fem-henvendelser): round 4's {type_flertall}
+    // comes from the provider's producer_type. Read-only; a failed read is a skip.
+    if (template === "personal-v6-round4") {
+      try {
+        const typeRow = expDb
+          .prepare(`SELECT producer_type FROM experience_providers WHERE id = ?`)
+          .get(providerId) as { producer_type: string | null } | undefined;
+        renderCtx.producerType = typeRow?.producer_type ?? null;
+      } catch (lookupErr) {
+        console.error(`[${opts.source}] producer_type lookup failed — NOT sending`, { providerId, error: errMsg(lookupErr) });
+        return { provider_id: providerId, status: "skipped", reason: `producer_type_lookup_failed: ${errMsg(lookupErr)}` };
+      }
+    }
   }
 
   // dev-request 2026-11-15-opplevagent-fem-henvendelser (A1): render BEFORE the

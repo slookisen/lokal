@@ -2958,10 +2958,6 @@ Eksempel (cURL):
     -H "Content-Type: application/json" \\
     -d '{"jsonrpc":"2.0","method":"message/send","params":{"message":{"text":"finn tannlege med helfo-avtale i Oslo"}},"id":"1"}'
 
-## ChatGPT Custom GPT
-
-ChatGPT Custom GPT — Finn tannlege i Norge: https://chatgpt.com/g/g-6a21e79241cc8191a04642bda508e42b-finn-tannlege-i-norge
-
 ## MCP (Model Context Protocol)
 
 HTTP Streamable MCP:  ${DENTAL_BASE_URL}/mcp
@@ -3535,12 +3531,6 @@ router.get("/hvordan-det-fungerer", (_req: Request, res: Response) => {
       <li><a href="/mcp">/mcp</a> &mdash; MCP Streamable HTTP (ChatGPT, Claude Desktop, Cursor)</li>
       <li><code>npx finn-tannlege-mcp</code> &mdash; stdio MCP-pakke for lokal bruk</li>
     </ul>
-    <p style="margin-top:20px">
-      <a href="https://chatgpt.com/g/g-6a21e79241cc8191a04642bda508e42b-finn-tannlege-i-norge" target="_blank" rel="noopener"
-         style="display:inline-block;background:var(--navy,#1a3a5c);color:#fff;padding:10px 18px;border-radius:6px;font-size:.95rem;font-weight:600;text-decoration:none">
-        Pr&oslash;v v&aring;r ChatGPT-assistent: Finn tannlege i Norge &rarr;
-      </a>
-    </p>
   </div>
 </main>`;
 

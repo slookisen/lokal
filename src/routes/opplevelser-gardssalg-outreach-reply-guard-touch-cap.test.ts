@@ -7,7 +7,7 @@
  *   - reason "max_touch_reached": >=GARDSSALG_OUTREACH_MAX_TOUCHES real rows in
  *     experience_outreach_sent_log (status sent AND reserved both count). The cap
  *     was 2; dev-request 2026-11-15-opplevagent-fem-henvendelser (A2) raised it to 5,
- *     so the fixtures below carry 5 rows,
+ *     A3 set it to 4 (round 4 is the last), so the fixtures below carry exactly 4 rows,
  * and computeGardssalgOutreachDailyPrep must show the same reasons in its
  * `excluded` list. A producer with exactly 1 send (outside cooldown) and no
  * reply stays a follow-up candidate.
@@ -156,12 +156,11 @@ export function runOpplevelserGardssalgOutreachReplyGuardTouchCapTests(
       const emailB = mk("prov-b-replied");
       addLog("prov-b-replied", emailB, 50, null);
       addInbound("prov-b-replied", emailB);
-      // prov-c-max: 5 sends (four sent, one reserved), all outside cooldown, no reply -> max_touch_reached (cap 5, A2).
+      // prov-c-max: 4 sends (three sent, one reserved), all outside cooldown, no reply -> max_touch_reached (cap 4, A3).
       const emailC = mk("prov-c-max");
       addLog("prov-c-max", emailC, 120, null);
       addLog("prov-c-max", emailC, 110, null);
       addLog("prov-c-max", emailC, 100, null);
-      addLog("prov-c-max", emailC, 90, null);
       addLog("prov-c-max", emailC, 50, "reserved");
       // prov-d-followup: exactly 1 send 50d ago, no reply -> still eligible follow-up.
       const emailD = mk("prov-d-followup");
@@ -169,9 +168,8 @@ export function runOpplevelserGardssalgOutreachReplyGuardTouchCapTests(
       // prov-e-replied-first: reply and no sends at all -> replied wins (never cold-mail a replier).
       const emailE = mk("prov-e-replied-first");
       addInbound("prov-e-replied-first", emailE);
-      // prov-f-reserved2: five RESERVED rows only -> max_touch_reached (reserved counts; cap 5, A2).
+      // prov-f-reserved2: four RESERVED rows only -> max_touch_reached (reserved counts; cap 4, A3).
       const emailF = mk("prov-f-reserved2");
-      addLog("prov-f-reserved2", emailF, 120, "reserved");
       addLog("prov-f-reserved2", emailF, 110, "reserved");
       addLog("prov-f-reserved2", emailF, 100, "reserved");
       addLog("prov-f-reserved2", emailF, 90, "reserved");
@@ -201,10 +199,10 @@ export function runOpplevelserGardssalgOutreachReplyGuardTouchCapTests(
 
       assertEq(view("prov-a-fresh"), [true, null], "a1: no history -> eligible");
       assertEq(view("prov-b-replied"), [false, "replied"], "b1: inbound CRM reply -> replied (even though outside cooldown)");
-      assertEq(view("prov-c-max"), [false, "max_touch_reached"], "c1: 4 sent + 1 reserved row (cap 5) -> max_touch_reached");
+      assertEq(view("prov-c-max"), [false, "max_touch_reached"], "c1: 3 sent + 1 reserved row (cap 4) -> max_touch_reached");
       assertEq(view("prov-d-followup"), [true, null], "d1: 1 send, no reply -> still an eligible follow-up candidate");
       assertEq(view("prov-e-replied-first"), [false, "replied"], "e1: reply without any prior send -> replied");
-      assertEq(view("prov-f-reserved2"), [false, "max_touch_reached"], "f1: five reserved rows count (cap 5) -> max_touch_reached");
+      assertEq(view("prov-f-reserved2"), [false, "max_touch_reached"], "f1: four reserved rows count (cap 4) -> max_touch_reached");
 
       // A test send (is_test=1) never counts toward the cap.
       expDb

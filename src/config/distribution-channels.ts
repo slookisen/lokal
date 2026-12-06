@@ -27,9 +27,11 @@ type Entry = Omit<DistributionChannel, "status" | "verifiedAt" | "probe"> & {
   verifiedAt?: string;
 };
 
-// Opplevagent's ChatGPT Custom GPT — also linked from the homepage (experiences-seo.ts).
-export const OPPLEVAGENT_CUSTOM_GPT_URL =
-  "https://chatgpt.com/g/g-6a3ab590a7f081919c528a15c6765a7d-opplevagent-finn-opplevelser-i-norge";
+// Opplevagent's ChatGPT app (published plugin). Replaces the Opplevagent Custom GPT, which
+// OpenAI retires on 2026-12-11. Single source for the homepage link and llms.txt
+// (experiences-seo.ts) and the experiences distribution channel.
+export const OPPLEVAGENT_CHATGPT_APP_URL =
+  "https://chatgpt.com/plugins/plugin_asdk_app_6acbf2d0f8e88191bd6bdacea7f13fa1";
 
 const VERIFIED = "2026-10-16";
 const STDIO_DESC = "Stdio-transport package for local Claude Desktop / Cursor / Cline installs.";
@@ -51,7 +53,10 @@ export const RFB_CHATGPT_APP_URL =
 // answers 403 to robots, so a claude.ai probe would always read as broken.
 export const RFB_CLAUDE_CONNECTOR_URL =
   "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Rett%20fra%20Bonden&connectorUrl=https%3A%2F%2Frettfrabonden.com%2Fmcp";
-const DENTAL_GPT = "https://chatgpt.com/g/g-6a21e79241cc8191a04642bda508e42b-finn-tannlege-i-norge";
+// No dental custom-gpt entry (removed 2026-12-05, dev-request
+// 2026-12-05-finn-tannlege-fra-egendefinert-gpt-til-chatgpt-plugin S1): OpenAI retires
+// custom GPTs on 2026-12-11 and the Finn tannlege GPT page goes away. Add a ChatGPT channel
+// back only as a ChatGPT app/plugin listing that answers 200.
 // No Smithery entry (removed 2026-11-29, dev-request 2026-11-29-gjennomgang-fem-kodefeil K4):
 // Smithery shut down its hosted proxy on 2026-10-31, and the listing page
 // https://smithery.ai/servers/@slookisen/rettfrabonden answers 404 «Not found». Add the
@@ -104,12 +109,6 @@ const CHANNELS: Record<DistributionVertical, Entry[]> = {
   ],
   dental: [
     {
-      channel: "custom-gpt",
-      url: DENTAL_GPT,
-      install: DENTAL_GPT,
-      description: "ChatGPT Custom GPT — Finn tannlege i Norge clinic discovery; Actions on finn-tannlege.com/openapi.json.",
-    },
-    {
       channel: "npm",
       url: "https://www.npmjs.com/package/finn-tannlege-mcp",
       install: "npx finn-tannlege-mcp",
@@ -149,9 +148,9 @@ const CHANNELS: Record<DistributionVertical, Entry[]> = {
   experiences: [
     {
       channel: "custom-gpt",
-      url: OPPLEVAGENT_CUSTOM_GPT_URL,
-      install: OPPLEVAGENT_CUSTOM_GPT_URL,
-      description: "ChatGPT Custom GPT — Opplevagent experiences discovery; 3 Actions on opplevagent.no/openapi.json (discover/categories/get).",
+      url: OPPLEVAGENT_CHATGPT_APP_URL,
+      install: OPPLEVAGENT_CHATGPT_APP_URL,
+      description: "ChatGPT app — Opplevagent experiences discovery (published ChatGPT plugin).",
     },
     {
       channel: "npm",

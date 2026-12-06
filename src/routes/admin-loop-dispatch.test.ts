@@ -18,6 +18,9 @@
  *   d6  runDispatchTick records the envelope with dispatchEnvelopeStatus().
  *   d7  planNow lists runs by finished_at too (long run finished recently still wakes);
  *       listRecentRuns finishedSinceMinutes; DISPATCH_PLAN_FINISHED_LOOKBACK_MIN knob (pinned in-memory DB).
+ *   d8  build-lane lock: a non-stale orchestrator_locks row for platform-orchestrator skips its
+ *       wake ("lane locked by <run_id>") without consuming the suggestion; release / stale →
+ *       fires; other agents unaffected; lock-read error → fail open (pinned in-memory DB).
  * d1-d6 are pure — env is injected; no DB, no network.
  *
  * Two ways to run:
@@ -29,8 +32,8 @@ import fs from "fs";
 import path from "path";
 import { dispatchEnvelopeStatus, fireRoutineEnvStem, parseRoutines, planNow } from "./admin-loop-dispatch";
 import { __pinInMemoryDbForTesting } from "../database/init";
-import { listRecentRuns, recordRun } from "../services/run-ledger";
-import { resolveFinishedLookbackMin } from "../services/loop-dispatch";
+import { acquireLock, getActiveLock, listRecentRuns, ORCHESTRATOR_LOCK_STALE_MINUTES, recordRun, releaseLock } from "../services/run-ledger";
+import { computeWakeList, resolveFinishedLookbackMin } from "../services/loop-dispatch";
 
 export interface TestSummary {
   passed: number;
@@ -270,6 +273,96 @@ export function runAdminLoopDispatchTests(opts: { log?: boolean } = {}): TestSum
     } finally {
       for (const k of envKeys) { if (savedEnv[k] === undefined) delete process.env[k]; else process.env[k] = savedEnv[k]; }
       restoreDb();
+    }
+
+    // ── d8: build-lane lock (orchestrator_locks) gates platform-orchestrator wakes ──
+    // dev-requests/2026-12-03-dispatcher-vekker-ikke-orkestrator-mens-byggelinjen-er-laast.
+    // Pure part: computeWakeList with orchestratorLaneLock passed in.
+    {
+      const nowMs = Date.parse("2026-12-04T10:00:00Z");
+      const run = (run_id: string, agent: string, agoMin: number, next: string[]) => ({
+        run_id,
+        agent,
+        started_at: new Date(nowMs - agoMin * 60_000).toISOString(),
+        finished_at: new Date(nowMs - agoMin * 60_000).toISOString(),
+        next_suggested: next,
+      });
+      const runs = [run("r-sup", "rfb-customer-service", 5, ["platform-orchestrator", "platform-verifier"])];
+      const locked = computeWakeList(runs, { nowMs, orchestratorLaneLock: { run_id: "run-holder-1" } });
+      assertEq(locked.wake.map((w) => w.agent), ["platform-verifier"], "d8a(pure): lane held -> orchestrator not woken, verifier still woken");
+      assertTrue(locked.skip.some((x) => x.agent === "platform-orchestrator" && x.reason === "lane locked by run-holder-1"), "d8a(pure): skip reason 'lane locked by <run_id>'");
+      const free = computeWakeList(runs, { nowMs, orchestratorLaneLock: null });
+      assertEq(free.wake.map((w) => w.agent), ["platform-orchestrator", "platform-verifier"], "d8b(pure): lane free -> orchestrator woken");
+      const other = computeWakeList([run("r-o", "platform-orchestrator", 5, ["orchestrator-v3-controller"])], { nowMs, orchestratorLaneLock: { run_id: "run-holder-1" } });
+      assertEq(other.wake.map((w) => w.agent), ["orchestrator-v3-controller"], "d8d(pure): another agent's suggestion is unaffected by the orchestrator lock");
+    }
+    // DB part: planNow() reads orchestrator_locks (pinned in-memory DB).
+    {
+      const savedEnv8: Record<string, string | undefined> = {};
+      for (const k of envKeys) savedEnv8[k] = process.env[k];
+      const restoreDb8 = __pinInMemoryDbForTesting();
+      try {
+        for (const k of envKeys) delete process.env[k];
+        process.env.FIRE_ROUTINES = JSON.stringify({ orchestrator: { trig: "trig_o", token: "tok_o" } });
+        const { getDb } = require("../database/init");
+        const db = getDb();
+        const ago = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
+        recordRun({
+          run_id: "d8-cs",
+          vertical: "rfb",
+          agent: "rfb-customer-service",
+          trigger_source: "cron",
+          started_at: ago(6),
+          finished_at: ago(5),
+          status: "completed",
+          claims: [],
+          evidence: [],
+          next_suggested: ["platform-orchestrator", "orchestrator-v3-controller"],
+        });
+        const plan = () => planNow();
+        const wakes = (p: ReturnType<typeof planNow>) => p.wake.map((w) => w.agent);
+
+        // (a) fresh lock held -> not fired, reason names the holder, suggestion still pending
+        acquireLock({ agent: "platform-orchestrator", run_id: "run-d8-holder", started_at: ago(10) });
+        const pa = plan();
+        assertEq(wakes(pa), ["orchestrator-v3-controller"], "d8a: lane held -> platform-orchestrator not woken, other agent woken");
+        assertTrue(pa.skip.some((x) => x.agent === "platform-orchestrator" && x.reason === "lane locked by run-d8-holder"), "d8a: skip reason 'lane locked by run-d8-holder'");
+        assertEq(pa.candidates, 1, "d8a: the suggesting run is still a candidate (suggestion kept)");
+        assertEq(db.prepare(`SELECT COUNT(*) AS n FROM runs WHERE agent = 'platform-orchestrator'`).get().n, 0, "d8a: no fire-marker / run written for the orchestrator");
+        assertEq(wakes(plan()), ["orchestrator-v3-controller"], "d8a: still skipped on the next tick while held");
+
+        // (b) release -> fires on the next decide
+        assertEq(releaseLock({ agent: "platform-orchestrator", run_id: "run-d8-holder" }).released, true, "d8b: lock released");
+        assertEq(wakes(plan()), ["platform-orchestrator", "orchestrator-v3-controller"], "d8b: after release -> platform-orchestrator woken");
+
+        // (c) stale lock (locked_at older than the stale window) -> fires
+        acquireLock({ agent: "platform-orchestrator", run_id: "run-d8-stale", started_at: ago(200) });
+        db.prepare(`UPDATE orchestrator_locks SET locked_at = ? WHERE agent = ?`).run(ago(ORCHESTRATOR_LOCK_STALE_MINUTES + 5), "platform-orchestrator");
+        assertEq(getActiveLock({ agent: "platform-orchestrator" }), null, "d8c: getActiveLock ignores a stale row");
+        assertEq(wakes(plan()), ["platform-orchestrator", "orchestrator-v3-controller"], "d8c: stale lock -> platform-orchestrator woken");
+        db.prepare(`UPDATE orchestrator_locks SET locked_at = ? WHERE agent = ?`).run(ago(ORCHESTRATOR_LOCK_STALE_MINUTES - 5), "platform-orchestrator");
+        assertEq(wakes(plan()), ["orchestrator-v3-controller"], "d8c: just inside the stale window still counts as held");
+
+        // (d) a lock for a different agent does not gate platform-orchestrator
+        db.prepare(`DELETE FROM orchestrator_locks`).run();
+        acquireLock({ agent: "lokal-agent-verifier-tick", run_id: "run-d8-other", started_at: ago(1) });
+        assertEq(wakes(plan()), ["platform-orchestrator", "orchestrator-v3-controller"], "d8d: another agent's lock row does not block the orchestrator");
+
+        // (e) lock table missing / query throws -> fail open
+        db.exec(`DROP TABLE orchestrator_locks`);
+        const origWarn = console.warn;
+        let pe: ReturnType<typeof planNow> | null = null;
+        console.warn = () => {};
+        try {
+          pe = plan();
+        } finally {
+          console.warn = origWarn;
+        }
+        assertEq(pe ? wakes(pe) : null, ["platform-orchestrator", "orchestrator-v3-controller"], "d8e: lock table missing -> fail open, orchestrator woken");
+      } finally {
+        for (const k of envKeys) { if (savedEnv8[k] === undefined) delete process.env[k]; else process.env[k] = savedEnv8[k]; }
+        restoreDb8();
+      }
     }
   } catch (err) {
     failed++;

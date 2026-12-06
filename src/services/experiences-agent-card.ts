@@ -15,18 +15,18 @@ import { signAgentCard } from "./agent-card-signing";
 import { A2A_PROTOCOL_VERSION } from "./a2a-protocol-version";
 import { registeredMcpTools } from "./mcp-tool-manifest";
 import { agentCardProvider } from "./company-legal";
-import { distributionFor, OPPLEVAGENT_CUSTOM_GPT_URL } from "../config/distribution-channels";
+import { distributionFor, OPPLEVAGENT_CHATGPT_APP_URL } from "../config/distribution-channels";
 import { isForTilbydereFaqEnabled } from "../routes/experiences-for-tilbydere-faq";
 import { FRONT_PAGE_FAQ_ANCHOR } from "../routes/front-page-faq";
 
 const OPPLEVAGENT_BASE_URL =
   process.env.OPPLEVAGENT_BASE_URL || "https://opplevagent.no";
 
-// Single source of truth for Opplevagent's ChatGPT Custom GPT — referenced
+// Single source of truth for Opplevagent's ChatGPT app — referenced
 // both by the agent card's x-distribution entry and by the "For AI-agenter"
 // human-facing link on the homepage (src/routes/experiences-seo.ts). Defined in
 // config/distribution-channels.ts and re-exported here.
-export { OPPLEVAGENT_CUSTOM_GPT_URL };
+export { OPPLEVAGENT_CHATGPT_APP_URL };
 
 // Ensure URL never has a trailing slash (A2A spec requirement).
 function baseUrl(): string {

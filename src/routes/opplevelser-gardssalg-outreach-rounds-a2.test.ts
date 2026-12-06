@@ -4,8 +4,9 @@
  *   AK1 — the round-2 and round-3 texts are byte-identical with «Runde 2 (godkjent)»
  *         and «Runde 3 (godkjent)» in marketing-drafts/2026-11-15-utsendingstekster-
  *         opplevagent-runde-2-5.md (fenced text embedded below, placeholders filled).
- *   AK4 — cap 5; round 3 -> round-3 text; rounds 4 and 5 -> no_template_for_touch with
- *         nothing reserved; 5 sends -> max_touch_reached.
+ *   AK4 — cap 4 since A3 (was 5); round 3 -> round-3 text; round 4 -> round-4 text (A3, see
+ *         opplevelser-gardssalg-outreach-round4-a3.test.ts) and is the last; 4 or 5 sends ->
+ *         max_touch_reached with nothing reserved.
  *   Stop rule — from round 3: >=20 sends older than 7 days with MORE than 5 % «fjern» or
  *         unsubscribe -> round_stopped_optout_rate; exactly 5 % or <20 sends -> still sent.
  *   N2 — promise_given reads the LATEST send (by time, either insertion order).
@@ -161,11 +162,11 @@ export function runOpplevelserGardssalgOutreachRoundsA2Tests(opts: { log?: boole
       assertEq(threw, true, "AK1h: round 2 without {måned} throws (never sent with a hole)");
 
       // ── Constants ──
-      assertEq(m.GARDSSALG_OUTREACH_MAX_TOUCHES, 5, "c1: cap is 5");
+      assertEq(m.GARDSSALG_OUTREACH_MAX_TOUCHES, 4, "c1: cap is 4 (A3: round 4 is the last)");
       assertEq(
         [1, 2, 3, 4, 5].map((r) => m.GARDSSALG_OUTREACH_TEMPLATE_BY_ROUND[r] ?? null),
-        ["personal-v4", "personal-v5-round2", "personal-v5-round3", null, null],
-        "c2: round -> template (4 and 5 have none)",
+        ["personal-v4", "personal-v5-round2", "personal-v5-round3", "personal-v6-round4", null],
+        "c2: round -> template (round 4 since A3; no round 5)",
       );
       assertEq(
         ["personal-v4-followup", "personal-v5-round2", "personal-v5-round3"].map((t) => m.GARDSSALG_OUTREACH_PROMISE_TEMPLATES.has(t)),
@@ -265,7 +266,7 @@ export function runOpplevelserGardssalgOutreachRoundsA2Tests(opts: { log?: boole
       const ids = ["a2-r3", "a2-r4", "a2-r5", "a2-max"];
       const beforeElig = sentLogCount();
       const elig = m.computeGardssalgOutreachSendEligibility(expDb, ids, { skipRecipientDedupe: true });
-      assertEq(elig.map(reasonOf), ["eligible", "no_template_for_touch", "no_template_for_touch", "max_touch_reached"], "AK4a: round 3 eligible; rounds 4 and 5 no_template_for_touch; 5 sends max_touch_reached");
+      assertEq(elig.map(reasonOf), ["eligible", "eligible", "max_touch_reached", "max_touch_reached"], "AK4a: rounds 3 and 4 eligible; 4 and 5 sends max_touch_reached (cap 4)");
       const r3Elig: any = elig[0];
       assertEq([r3Elig.touch_round, r3Elig.template], [3, "personal-v5-round3"], "AK4b: round 3 uses the round-3 template");
       assertEq(sentLogCount(), beforeElig, "AK4c: eligibility writes nothing");
@@ -274,12 +275,12 @@ export function runOpplevelserGardssalgOutreachRoundsA2Tests(opts: { log?: boole
       const exReason = new Map(prep.response.excluded.map((x: any) => [x.provider_id, x.reason]));
       assertEq(
         [exReason.get("a2-r4"), exReason.get("a2-r5"), exReason.get("a2-max")],
-        ["no_template_for_touch", "no_template_for_touch", "max_touch_reached"],
-        "AK4d: daily-prep shows rounds 4/5 as no_template_for_touch",
+        [undefined, "max_touch_reached", "max_touch_reached"],
+        "AK4d: daily-prep shows 4 and 5 sends as max_touch_reached (round 4 is not excluded since A3)",
       );
       const candR3: any = prep.response.candidates.find((c: any) => c.provider_id === "a2-r3");
       assertEq(candR3?.touch_round, 3, "AK4e: daily-prep candidate at round 3");
-      assertEq(prep.selected.some((s) => s.provider_id === "a2-r4" || s.provider_id === "a2-r5"), false, "AK4f: rounds 4/5 never selected (nothing reserved)");
+      assertEq(prep.selected.some((s) => s.provider_id === "a2-r5"), false, "AK4f: 4 sends never selected (nothing reserved)");
       assertEq(sentLogCount(), beforeElig, "AK4g: daily-prep reserves nothing");
 
       // Round-3 send (dry-run transport): reserves with the round-3 name, files the exact text, threads on the first mail.

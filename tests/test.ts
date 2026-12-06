@@ -20700,8 +20700,8 @@ withMemoryVerticalDb("EXPERIENCES_DB_PATH", () => {
   // surfaces the ChatGPT Custom GPT (human "try it now" entry point).
   const expAgentCard = require("../src/services/experiences-agent-card") as typeof import("../src/services/experiences-agent-card");
   assertTrue(
-    landing.body.includes(`href="${expAgentCard.OPPLEVAGENT_CUSTOM_GPT_URL}"`),
-    "orch19-06n: landing endpoints list links the ChatGPT Custom GPT URL"
+    landing.body.includes(`href="${expAgentCard.OPPLEVAGENT_CHATGPT_APP_URL}"`),
+    "orch19-06n: landing endpoints list links the ChatGPT app URL"
   );
   assertTrue(/ChatGPT ↗/.test(landing.body), "orch19-06o: landing endpoints list shows 'ChatGPT ↗' link text");
 
@@ -32242,6 +32242,17 @@ Promise.allSettled(_oaHomeCountersDeps).then(async () => {
     failed += gora2.failed;
     for (const f of gora2.failures) failures.push("opplevelser-gardssalg-outreach-rounds-a2: " + f);
     console.log(`  opplevelser-gardssalg-outreach-rounds-a2: ${gora2.passed} passed, ${gora2.failed} failed`);
+
+    // dev-request 2026-11-15-opplevagent-fem-henvendelser, A3: round-4 text (golden),
+    // {type_flertall} from producer_type, round 4 is the last (cap 4).
+    console.log("\n── opplevelser-gardssalg-outreach-round4-a3: round-4 text + {type_flertall} ──");
+    const { runOpplevelserGardssalgOutreachRound4A3Tests } = require("../src/routes/opplevelser-gardssalg-outreach-round4-a3.test") as
+      typeof import("../src/routes/opplevelser-gardssalg-outreach-round4-a3.test");
+    const gora3 = await runOpplevelserGardssalgOutreachRound4A3Tests({ log: false });
+    passed += gora3.passed;
+    failed += gora3.failed;
+    for (const f of gora3.failures) failures.push("opplevelser-gardssalg-outreach-round4-a3: " + f);
+    console.log(`  opplevelser-gardssalg-outreach-round4-a3: ${gora3.passed} passed, ${gora3.failed} failed`);
 
     // dev-request 2026-08-09-daglig-outreach-klargjoering-og-stoerrelsesgate,
     // Skive 1: antall_ansatte size signal + hard exclusion gate layered onto
@@ -45685,6 +45696,23 @@ runSerial(async () => {
 });
 
 runSerial(async () => {
+  console.log("\n── dev-request 2026-11-05-ingen-varsel-ved-tom-token-fleet-stillstand: flåtevakt (server-side alert when the Claude-routine fleet is silent) ──");
+  try {
+    const { runFleetSilenceTests } = require("../src/services/fleet-silence.test") as
+      typeof import("../src/services/fleet-silence.test");
+    const fst = await runFleetSilenceTests({ log: false });
+    passed += fst.passed;
+    failed += fst.failed;
+    for (const f of fst.failures) failures.push("fleet-silence: " + f);
+    console.log(`  fleet-silence: ${fst.passed} passed, ${fst.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("fleet-silence: unexpected error: " + String(err?.message || err));
+    console.log(`  ✗ fleet-silence: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
+runSerial(async () => {
   console.log("\n── dev-request 2026-11-15-rfb-nattjobb-hull-kontaktuttrekk-bm-og-koer: B4 (køene får alder i CS-oppsummeringen) ──");
   try {
     const { runCsDigestReviewQueueTests } = require("../src/services/cs-digest-review-queues.test") as
@@ -52356,6 +52384,27 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-11-29-rfb-uten-egen-nettside-trinn-1-bondens-marked-og-hanen,
+// slice 2: POST /admin/agents/register with listing_url (rfb, no url) creates a
+// website-less profile with the BM/Hanen listing as source; the e-mail rule
+// decides whether the body e-mail is stored. Own in-memory DB, stubbed listing
+// fetch and MX, env restored in finally — runSerial.
+runSerial(async () => {
+  console.log("\n── uten egen nettside S2: register with Bondens marked / Hanen listing ──");
+  try {
+    const { runAdminAgentsRegisterListingTests } = require("../src/routes/admin-agents-register-listing.test") as
+      typeof import("../src/routes/admin-agents-register-listing.test");
+    const rl = await runAdminAgentsRegisterListingTests({ log: false });
+    passed += rl.passed;
+    failed += rl.failed;
+    for (const f of rl.failures) failures.push("register-listing: " + f);
+    console.log(`  register-listing: ${rl.passed} passed, ${rl.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("register-listing: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-10-30-rfb-eierkrav-automatisk-vurdering-og-ettklikk, slice
 // B2b-2: after a B2b-1 auto-approval the farm's known address (as before the
 // approval) gets «Ny eier registrert for <profil>» when it exists, differs
@@ -56588,5 +56637,74 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("rfb-sok-mengde-flerord: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-12-04-rfb-slettejobb-kjoperkontakt-viser-ekte-modus (S1): the
+// pilot-status cart_contact_sweep block shows live vs dry-run without leaking env.
+runSerial(async () => {
+  console.log("\n── 2026-12-04 cart_contact_sweep status: live-flagg + siste kjøring ──");
+  const sweep = require("../src/services/cart-contact-sweep") as typeof import("../src/services/cart-contact-sweep");
+  const prev = process.env.CART_CONTACT_SWEEP_LIVE;
+  try {
+    // AK1: live only for exactly "true".
+    delete process.env.CART_CONTACT_SWEEP_LIVE;
+    assertEq(sweep.getCartContactSweepStatus().live, false, "AK1: unset -> live=false");
+    for (const v of ["1", "TRUE", "True", "yes", "", " true", "false"]) {
+      process.env.CART_CONTACT_SWEEP_LIVE = v;
+      assertEq(sweep.getCartContactSweepStatus().live, false, `AK1: "${v}" -> live=false`);
+    }
+    process.env.CART_CONTACT_SWEEP_LIVE = "true";
+    assertEq(sweep.getCartContactSweepStatus().live, true, 'AK1: "true" -> live=true');
+    assertEq(sweep.isCartContactSweepLive(), true, "AK1: helper agrees");
+
+    // AK2: only booleans/numbers/null + one timestamp string; no env value.
+    sweep.__resetCartContactSweepLastRun();
+    const before = sweep.getCartContactSweepStatus();
+    assertEq(JSON.stringify(Object.keys(before)),
+      JSON.stringify(["live", "last_run_at", "last_dry_run", "last_swept_count", "last_swept_order_count"]),
+      "AK2: block keys");
+    assertEq(before.last_run_at, null, "AK2: last_run_at null before run");
+    assertEq(before.last_dry_run, null, "AK2: last_dry_run null before run");
+    assertEq(before.last_swept_count, null, "AK2: last_swept_count null before run");
+    assertEq(before.last_swept_order_count, null, "AK2: last_swept_order_count null before run");
+
+    sweep.recordCartContactSweepRun({ sweptCartIds: ["c1"], sweptCount: 3, sweptOrderIds: [], sweptOrderCount: 2, dryRun: true });
+    const after = sweep.getCartContactSweepStatus();
+    assertEq(after.last_dry_run, true, "AK2: last_dry_run recorded");
+    assertEq(after.last_swept_count, 3, "AK2: last_swept_count recorded");
+    assertEq(after.last_swept_order_count, 2, "AK2: last_swept_order_count recorded");
+    assertTrue(typeof after.last_run_at === "string" && !isNaN(Date.parse(after.last_run_at as string)), "AK2: last_run_at is ISO timestamp");
+    for (const [k, v] of Object.entries(after)) {
+      const ok = v === null || typeof v === "boolean" || typeof v === "number" || (k === "last_run_at" && typeof v === "string");
+      assertTrue(ok, `AK2: ${k} has an allowed type`);
+    }
+    assertTrue(!JSON.stringify(after).includes("CART_CONTACT_SWEEP"), "AK2: no env name/value in block");
+  } catch (err: any) {
+    failed++;
+    failures.push("cart-contact-sweep-status: unexpected error: " + String(err?.message || err));
+  } finally {
+    if (prev === undefined) delete process.env.CART_CONTACT_SWEEP_LIVE; else process.env.CART_CONTACT_SWEEP_LIVE = prev;
+    sweep.__resetCartContactSweepLastRun();
+  }
+});
+
+// dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft (S2): outreach,
+// seed copies, CS replies and contact-form receipts carry no X-Lokal-Agent header;
+// text encoding unchanged (base64). Swaps the emailService transporter for a
+// nodemailer streamTransport (restored in finally) — runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── 2026-12-05 utsending: uten X-Lokal-Agent ──");
+  try {
+    const { runEmailAgentHeaderTests } = require("../src/services/email-agent-header.test") as
+      typeof import("../src/services/email-agent-header.test");
+    const r = await runEmailAgentHeaderTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("email-agent-header: " + f);
+    console.log(`  email-agent-header: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("email-agent-header: unexpected error: " + String(err?.message || err));
   }
 });
