@@ -52384,6 +52384,27 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-11-29-rfb-uten-egen-nettside-trinn-1-bondens-marked-og-hanen,
+// slice 2: POST /admin/agents/register with listing_url (rfb, no url) creates a
+// website-less profile with the BM/Hanen listing as source; the e-mail rule
+// decides whether the body e-mail is stored. Own in-memory DB, stubbed listing
+// fetch and MX, env restored in finally — runSerial.
+runSerial(async () => {
+  console.log("\n── uten egen nettside S2: register with Bondens marked / Hanen listing ──");
+  try {
+    const { runAdminAgentsRegisterListingTests } = require("../src/routes/admin-agents-register-listing.test") as
+      typeof import("../src/routes/admin-agents-register-listing.test");
+    const rl = await runAdminAgentsRegisterListingTests({ log: false });
+    passed += rl.passed;
+    failed += rl.failed;
+    for (const f of rl.failures) failures.push("register-listing: " + f);
+    console.log(`  register-listing: ${rl.passed} passed, ${rl.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("register-listing: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-10-30-rfb-eierkrav-automatisk-vurdering-og-ettklikk, slice
 // B2b-2: after a B2b-1 auto-approval the farm's known address (as before the
 // approval) gets «Ny eier registrert for <profil>» when it exists, differs
