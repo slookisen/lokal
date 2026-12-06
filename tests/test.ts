@@ -40563,7 +40563,7 @@ withMemoryVerticalDb("DENTAL_DB_PATH", () => {
     // As the pages show the badge since F2-S8 (A2A dev-request
     // 2026-10-16-finn-tannlege-tillit-kilder-metode-ikon): only when the
     // stored results of the rule-based check (computeDentalVerifiedRule, run
-    // by hand in small batches) meet its conditions; no manual way, and no
+    // every hour in small batches since slice V9) meet its conditions; no manual way, and no
     // order the code does not keep.
     {
       const { DENTAL_VERIFIED_BADGE_TEXT } = require("../src/services/dental-data-sources") as typeof import("../src/services/dental-data-sources");
@@ -40575,7 +40575,7 @@ withMemoryVerticalDb("DENTAL_DB_PATH", () => {
         !mainDp.includes("etter at en administrator") && !mainDp.includes("after an administrator") &&
         !mainDp.includes("sorteres lenger ned enn verifiserte klinikker") && !mainDp.includes("ranked below verified clinics") &&
         !mainDp.includes("Statusen settes manuelt per klinikk") && !mainDp.includes("The status is set manually per clinic"),
-        "prov-dental-05c: 'Verified' badge is described as shown only when the rule-based check's stored results meet its conditions (run by hand, in small batches), with no manual way and no unkept ranking promise (NO + EN)");
+        "prov-dental-05c: 'Verified' badge is described as shown only when the rule-based check's stored results meet its conditions (run every hour, in small batches), with no manual way and no unkept ranking promise (NO + EN)");
     }
     assertTrue(bodyDp.includes("badge-verified"), "prov-dental-06: page shows the Verifisert badge example");
     assertTrue(bodyDp.length > 2000, "prov-dental-07: page body has substantial server-rendered content (SSR, no JS)");
