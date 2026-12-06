@@ -1,10 +1,12 @@
 /**
- * Builds the ChatGPT plugin ZIPs for Rett fra Bonden and Opplevagent
- * (portable format: plugin.json + mcp.json + assets/logo.png) from the
+ * Builds the ChatGPT plugin ZIPs for Rett fra Bonden, Opplevagent and
+ * Finn-tannlege (portable format: plugin.json + mcp.json + assets/logo.png) from the
  * submission files in the repo root. See src/services/chatgpt-plugin-package.ts.
  *
  *   npx tsx scripts/build-chatgpt-plugin-zips.ts [--out dist/chatgpt-plugins]
  *       [--demo-rettfrabonden-no <url>] [--demo-opplevagent-no <url>]
+ *       [--demo-finn-tannlege-no <url>]
+ *   (one --demo-<name> per PLUGIN_APPS entry)
  *
  * Refuses to write a package that fails the final-submission checks.
  */
