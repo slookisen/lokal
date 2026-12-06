@@ -11977,6 +11977,21 @@ console.log("\n── vcard: CHARSET params + RFC 6266 Content-Disposition ─�
 }
 
 
+// ─── V11: Smithery channel retired — footer MCP link → npm, smithery.yaml removed ──
+{
+  console.log("\n── V11: Smithery retired (footer + smithery.yaml) ──");
+  const { shell: seoShell } = require("../src/routes/seo");
+  for (const l of ["no", "en"]) {
+    const html: string = seoShell("t", "d", "<p>x</p>", { lang: l });
+    assertTrue(!/smithery\.ai/i.test(html), `v11: rendered footer (${l}) has no smithery.ai link`);
+    assertTrue(html.includes("npmjs.com/package/lokal-mcp"), `v11: rendered footer (${l}) links to npmjs.com/package/lokal-mcp`);
+  }
+  assertTrue(
+    !require("fs").existsSync(require("path").join(__dirname, "../smithery.yaml")),
+    "v11: smithery.yaml no longer exists at repo root"
+  );
+}
+
 // ─── PR-58: Debio C.1-C — auto-tag enrichment for organic certifications ──
 {
   console.log("\n── PR-58: Debio auto-tag enrichment ──");
