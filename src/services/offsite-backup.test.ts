@@ -262,6 +262,39 @@ export async function runOffsiteBackupTests(opts: { log?: boolean } = {}): Promi
     const r = await ob.backupOneDb(target, lcfg, deps);
     ok(r.ok && r.key === "db/dental/dental-2026-10-10T04-00-05-123Z.db.gz", `backup ok with dated key (${r.error ?? r.key})`);
     ok(r.attempts === 1, "backup uploaded on the first attempt");
+    // AK-F3b: per-phase timings
+    const ph = r.phasesMs;
+    ok(!!ph && (["copy", "gzip", "upload", "retention"] as const).every((k) => typeof ph[k] === "number" && ph[k]! >= 0), "AK-F3b: successful run returns phasesMs {copy,gzip,upload,retention}");
+
+    // AK-F3a: pacing
+    {
+      const inPath = path.join(tmp, "f3-in.bin");
+      const data = crypto.randomBytes(300_000);
+      fs.writeFileSync(inPath, Buffer.concat([data, Buffer.alloc(300_000, 7)]));
+      const gzWith = async (lim: any, out: string) => {
+        const { pipeline: pl } = require("stream/promises");
+        const stages: any[] = [fs.createReadStream(inPath, { highWaterMark: 64 * 1024 })];
+        if (lim) stages.push(lim);
+        stages.push(zlib.createGzip({ level: 1 }), fs.createWriteStream(out));
+        await pl(...stages);
+        return fs.readFileSync(out);
+      };
+      let fakeNow = 0; let slept = 0;
+      const sleep = async (ms: number) => { slept += ms; fakeNow += ms; };
+      const limited = await gzWith(new ob.RateLimitTransform(100_000, () => fakeNow, sleep), path.join(tmp, "f3-a.gz"));
+      const plain = await gzWith(null, path.join(tmp, "f3-b.gz"));
+      ok(limited.equals(plain) && crypto.createHash("sha256").update(limited).digest("hex") === crypto.createHash("sha256").update(plain).digest("hex"),
+        "AK-F3a: gz output byte-identical (same sha256) with limiter on vs off");
+      ok(slept >= 5800 && slept <= 6100, `AK-F3a: 600000 B at 100000 B/s paces ~6 s on the fake clock (slept ${slept} ms)`);
+      ok(ob.makeIoLimiter({ ioMaxBytesPerSec: 0 }) === null && ob.makeIoLimiter({ ioMaxBytesPerSec: -5 }) === null, "AK-F3a: 0/negative disables the limiter");
+      ok(ob.makeIoLimiter({ ioMaxBytesPerSec: 1000 }) !== null, "AK-F3a: positive rate enables the limiter");
+      ok(ob.parseOffsiteIoRate(undefined) === 32 * 1024 * 1024 && ob.parseOffsiteIoRate("abc") === 32 * 1024 * 1024 && ob.parseOffsiteIoRate("1.5") === 32 * 1024 * 1024,
+        "AK-F3a: env unset/invalid -> default 32 MB/s");
+      ok(ob.parseOffsiteIoRate("1048576") === 1048576 && ob.parseOffsiteIoRate("0") === 0 && ob.parseOffsiteIoRate("-1") === 0, "AK-F3a: env integer parsed; 0/negative -> off");
+      // real run end-to-end with pacing on gives identical uploaded bytes to the unpaced run above
+      const paced = await ob.backupOneDb(target, lcfg, { ...deps, ioMaxBytesPerSec: 50_000_000, now: () => new Date("2026-10-10T04:00:05.123Z") });
+      ok(paced.ok && paced.key === r.key && typeof paced.phasesMs?.upload === "number", "AK-F3a: backupOneDb with pacing on succeeds (same key, upload via paced read)");
+    }
     const stored = r.key ? fake.store.get(r.key) : undefined;
     ok(!!stored && stored.meta === r.sha256 && crypto.createHash("sha256").update(stored.body).digest("hex") === r.sha256, "uploaded object sha256 = meta = result");
     let restoredRows = -1;

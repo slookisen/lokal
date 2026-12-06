@@ -34,6 +34,7 @@ import * as http from "http";
 import * as https from "https";
 import * as zlib from "zlib";
 import { pipeline } from "stream/promises";
+import { Transform } from "stream";
 import { Worker } from "worker_threads";
 import { ensureThreadPoolStartedOnMainThread, lowerPriorityBootstrapSource } from "./thread-priority";
 import { getJobLastCompletedAt, markJobCompleted } from "./boot-job-gate";
@@ -158,6 +159,63 @@ export interface S3Deps {
   timeoutMs?: number;
   /** Waits between PUT attempts (default 5 s, 15 s → 3 attempts). */
   retryDelaysMs?: number[];
+  /** Disk-read pacing in bytes/s (0 or negative = off). Default: env OFFSITE_IO_MAX_BYTES_PER_SEC, else 32 MB/s. */
+  ioMaxBytesPerSec?: number;
+  /** Test seams for the pacing (monotonic ms clock, timer-based sleep). */
+  ioClockMs?: () => number;
+  ioSleep?: (ms: number) => Promise<void>;
+}
+
+// ── Disk I/O pacing ───────────────────────────────────────────────────
+
+export const OFFSITE_IO_DEFAULT_BYTES_PER_SEC = 32 * 1024 * 1024;
+
+/** Env parse: unset/invalid -> default; integer <= 0 -> 0 (off). */
+export function parseOffsiteIoRate(raw: string | undefined): number {
+  if (raw === undefined || raw.trim() === "" || !/^-?\d+$/.test(raw.trim())) return OFFSITE_IO_DEFAULT_BYTES_PER_SEC;
+  const n = parseInt(raw.trim(), 10);
+  return n > 0 ? n : 0;
+}
+
+/**
+ * Passes chunks through unchanged but delays (timers, never a busy loop) so throughput stays
+ * <= bytesPerSec. The nightly backup reads ~1.5 GB; unpaced it starves the main thread's
+ * synchronous SQLite reads of disk (2026-12-06 freeze log).
+ */
+export class RateLimitTransform extends Transform {
+  private total = 0;
+  private startMs: number | null = null;
+  constructor(
+    private readonly bytesPerSec: number,
+    private readonly clockMs: () => number = () => Number(process.hrtime.bigint() / 1_000_000n),
+    private readonly sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
+  ) {
+    super();
+  }
+  _transform(chunk: Buffer, _enc: BufferEncoding, cb: (err?: Error | null, data?: Buffer) => void): void {
+    const now = this.clockMs();
+    if (this.startMs === null) this.startMs = now;
+    this.total += chunk.length;
+    const wait = this.startMs + (this.total / this.bytesPerSec) * 1000 - now;
+    if (wait > 0) this.sleep(Math.ceil(wait)).then(() => cb(null, chunk), (e) => cb(e));
+    else cb(null, chunk);
+  }
+}
+
+/** A pacing transform for these deps, or null when pacing is off. */
+export function makeIoLimiter(deps: S3Deps = {}): RateLimitTransform | null {
+  const rate = deps.ioMaxBytesPerSec ?? parseOffsiteIoRate(process.env.OFFSITE_IO_MAX_BYTES_PER_SEC);
+  if (!(rate > 0)) return null;
+  return new RateLimitTransform(rate, deps.ioClockMs, deps.ioSleep);
+}
+
+/** Read stream of a file, paced when a limiter is configured. */
+function pacedRead(filePath: string, deps: S3Deps): NodeJS.ReadableStream {
+  const rs = fs.createReadStream(filePath);
+  const lim = makeIoLimiter(deps);
+  if (!lim) return rs;
+  rs.on("error", (e) => lim.destroy(e));
+  return rs.pipe(lim);
 }
 
 export interface S3Response {
@@ -268,17 +326,17 @@ async function s3Send(cfg: S3Config, method: string, key: string, opts: SendOpts
     req.setTimeout(deps.timeoutMs ?? 120_000, () => req.destroy(new Error(`S3 ${method} ${key || "/"} timed out`)));
     req.on("error", fail);
     if (opts.bodyFile) {
-      pipeline(fs.createReadStream(opts.bodyFile), req).catch((err) => fail(err instanceof Error ? err : new Error(String(err))));
+      pipeline(pacedRead(opts.bodyFile, deps), req).catch((err) => fail(err instanceof Error ? err : new Error(String(err))));
     } else {
       req.end();
     }
   });
 }
 
-export function sha256File(filePath: string): Promise<string> {
+export function sha256File(filePath: string, deps: S3Deps = {}): Promise<string> {
   return new Promise((resolve, reject) => {
     const hash = crypto.createHash("sha256");
-    const stream = fs.createReadStream(filePath);
+    const stream = pacedRead(filePath, deps);
     stream.on("data", (chunk) => hash.update(chunk));
     stream.on("end", () => resolve(hash.digest("hex")));
     stream.on("error", reject);
@@ -298,7 +356,7 @@ export async function putObjectFromFile(
   deps: S3Deps = {},
 ): Promise<{ size: number; sha256: string; attempts: number }> {
   const size = fs.statSync(filePath).size;
-  const sha256 = await sha256File(filePath);
+  const sha256 = await sha256File(filePath, deps);
   const delays = deps.retryDelaysMs ?? [5_000, 15_000];
   for (let attempt = 1; ; attempt++) {
     try {
@@ -599,16 +657,28 @@ export interface DbBackupResult {
   skipped?: "low_disk";
   error?: string;
   durationMs: number;
+  /** Per-phase wall time (ms); on failure only the phases that completed. */
+  phasesMs?: Partial<PhasesMs>;
 }
+
+export interface PhasesMs { copy: number; gzip: number; upload: number; retention: number }
 
 export async function backupOneDb(t: BackupTarget, cfg: S3Config, deps: OffsiteDeps = {}): Promise<DbBackupResult> {
   const started = Date.now();
   const now = (deps.now ?? (() => new Date()))();
-  const done = (r: Omit<DbBackupResult, "vertical" | "durationMs">): DbBackupResult => ({
+  const phasesMs: Partial<PhasesMs> = {};
+  const done = (r: Omit<DbBackupResult, "vertical" | "durationMs" | "phasesMs">): DbBackupResult => ({
     vertical: t.vertical,
     ...r,
     durationMs: Date.now() - started,
+    phasesMs: { ...phasesMs },
   });
+  const timed = async <T>(phase: keyof PhasesMs, fn: () => Promise<T>): Promise<T> => {
+    const t0 = Date.now();
+    const out = await fn();
+    phasesMs[phase] = Date.now() - t0;
+    return out;
+  };
   let rawPath = "";
   let gzPath = "";
   try {
@@ -623,16 +693,22 @@ export async function backupOneDb(t: BackupTarget, cfg: S3Config, deps: OffsiteD
     const key = backupObjectKey(t.vertical, now);
     rawPath = path.join(dir, path.basename(key, ".gz"));
     gzPath = rawPath + ".gz";
-    await backupFileInWorker(dbFile, rawPath);
+    await timed("copy", () => backupFileInWorker(dbFile, rawPath));
     const dbBytes = fileSize(rawPath);
-    await pipeline(fs.createReadStream(rawPath), zlib.createGzip({ level: 1 }), fs.createWriteStream(gzPath));
+    await timed("gzip", async () => {
+      const lim = makeIoLimiter(deps);
+      const gz = zlib.createGzip({ level: 1 });
+      if (lim) await pipeline(fs.createReadStream(rawPath), lim, gz, fs.createWriteStream(gzPath));
+      else await pipeline(fs.createReadStream(rawPath), gz, fs.createWriteStream(gzPath));
+    });
     await rmQuiet(rawPath);
-    const { size: gzBytes, sha256, attempts } = await putObjectFromFile(cfg, key, gzPath, deps);
+    const { size: gzBytes, sha256, attempts } = await timed("upload", () => putObjectFromFile(cfg, key, gzPath, deps));
     await rmQuiet(gzPath);
 
     // Retention only after a successful upload; a retention error never fails the backup.
     const deleted: string[] = [];
     let retentionError: string | undefined;
+    const retStart = Date.now();
     try {
       const objs = await listObjects(cfg, `db/${t.vertical}/`, deps);
       for (const k of selectBackupsToDelete(objs)) {
@@ -643,6 +719,7 @@ export async function backupOneDb(t: BackupTarget, cfg: S3Config, deps: OffsiteD
     } catch (err) {
       retentionError = errMsg(err);
     }
+    phasesMs.retention = Date.now() - retStart;
     return done({ ok: true, key, dbBytes, gzBytes, sha256, attempts, deleted, ...(retentionError ? { retentionError } : {}) });
   } catch (err) {
     return done({ ok: false, error: errMsg(err) });
@@ -880,6 +957,7 @@ function logBackup(r: DbBackupResult): void {
   console.log(
     `[offsite-backup] ${r.vertical} ok=${r.ok} key=${r.key ?? "-"} dbBytes=${r.dbBytes ?? "-"} gzBytes=${r.gzBytes ?? "-"} ` +
       `attempts=${r.attempts ?? "-"} deleted=${r.deleted?.length ?? 0} ms=${r.durationMs}` +
+      (r.phasesMs ? ` phasesMs=${JSON.stringify(r.phasesMs)}` : "") +
       (r.skipped ? ` skipped=${r.skipped}` : "") +
       (r.error ? ` error=${r.error}` : "") +
       (r.retentionError ? ` retentionError=${r.retentionError}` : ""),
