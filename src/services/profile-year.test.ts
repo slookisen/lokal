@@ -107,7 +107,7 @@ export async function runProfileYearTests(opts: { log?: boolean } = {}): Promise
       assertEq(y.humanViews, { value: 5 + 2 + 7, since: null }, "(a) humans: stored window days + raw, legacy/other profile/outside left out; whole window → since null");
       assertEq(y.aiViews, { value: 4 + 1, since: null }, "(a) AI views: the S0 bucket + raw; whole window → since null");
       assertEq([y.aiDeliveries.value, y.aiDeliveries.since, y.aiDeliveries.byVendor.claude], [3, null, 3], "(a) «Med i AI-søk» over 365 days of the rfb profile");
-      assertEq(y.labels.nb, { humanViews: "siste 12 måneder", aiViews: "siste 12 måneder", aiDeliveries: "siste 12 måneder" }, "(a) nb labels for a full window");
+      assertEq(y.labels.nb, { humanViews: "siste 12 måneder", aiViews: "siste 12 måneder", aiDeliveries: "siste 12 måneder", aiDeliveriesFrom: "" }, "(a) nb labels for a full window (no «Fra <dato>»: a 0 tile stays hidden)");
       assertEq(y.labels.en.humanViews, "last 12 months", "(a) en label for a full window");
       assertEq(y.labels.nb.humanViews, ty.trafficYearPeriodLabel(null, "nb"), "(a) the label is the strip's own");
 
@@ -133,6 +133,17 @@ export async function runProfileYearTests(opts: { log?: boolean } = {}): Promise
       assertEq(y.labels.nb.aiDeliveries, ty.trafficYearPeriodLabel("2026-10-26", "nb"), "(a) «Med i AI-søk» label = the strip's");
       assertEq(y.labels.en.aiViews, ty.trafficYearPeriodLabel("2026-10-07", "en"), "(a) en «since <date>»");
       assertTrue(!/60/.test(JSON.stringify(y.labels)), "(a) no 60 in any label");
+      // «Med i AI-søk» at 0 in the first window: «Fra <dato>», as «Klikk fra AI-svar» at 0.
+      const fromNb = "Fra " + new Date(Date.parse("2026-10-26T00:00:00Z")).toLocaleDateString("nb-NO", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+      const fromEn = "From " + new Date(Date.parse("2026-10-26T00:00:00Z")).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+      assertEq([y.aiDeliveries.value, y.labels.nb.aiDeliveriesFrom, y.labels.en.aiDeliveriesFrom], [0, fromNb, fromEn], "(a) «Med i AI-søk» 0 in the first window: «Fra <dato>» / «From <date>»");
+      assertEq([ty.trafficYearFromLabel("2026-10-26", "nb"), ty.trafficYearFromLabel("2026-10-26", "en")], [fromNb, fromEn], "(a) the label is trafficYearFromLabel");
+      assertTrue(!/^siden|^Siden/.test(y.labels.nb.aiDeliveriesFrom), "(a) the 0 value never reads «Siden <dato>»");
+      // With deliveries the subtitle keeps «siden <dato>».
+      addDelivery.run("rfb", "p1", "2026-11-02", "mcp", "claude", 2);
+      const y4 = py.computeProfileYear(db, "p1", { rawFrom: "2026-10-21", humanViews: 10, aiViews: 3 }, now);
+      assertEq([y4.aiDeliveries.value, y4.labels.nb.aiDeliveries, y4.labels.en.aiDeliveries], [2, ty.trafficYearPeriodLabel("2026-10-26", "nb"), ty.trafficYearPeriodLabel("2026-10-26", "en")], "(a) «Med i AI-søk» > 0: unchanged «siden <dato>» / «since <date>» subtitle");
+      assertTrue(y4.labels.nb.aiDeliveries.startsWith("siden "), "(a) > 0: subtitle starts «siden »");
 
       // Only legacy stored days so far (today, 2026-10-26): since = the raw floor.
       clear();

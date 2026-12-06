@@ -7621,7 +7621,6 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
             var y = s.year;
             if (!y || !y.labels) return;
             var lb = y.labels[${serializeJsonForScript(lang === "en" ? "en" : "nb")}] || {};
-            var cap = function (t) { return t ? t.charAt(0).toUpperCase() + t.slice(1) : ""; };
             // The approved tooltip text stays word for word; the period follows it
             // («…, siste 12 måneder.»), as the window did before.
             var setMeta = function (el, prefix, key, end) {
@@ -7657,9 +7656,10 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
             // «Med i AI-søk» (dev-request 2026-10-14-med-i-ai-svar-per-profil, renamed in S1 2026-10-25): times the
             // profile was sent to an AI, split per AI in the tooltip. While the counting is
             // younger than the window the subtitle says «siden <dato>», and at 0 the tile
-            // shows that date instead of 0 (Daniel 2026-10-15).
+            // shows «Fra <dato>» instead of 0 (Daniel 2026-10-15; «Fra», as «Klikk fra
+            // AI-svar» at 0). lb.aiDeliveriesFrom comes from the server (profile-year-compute.ts).
             var d = y.aiDeliveries;
-            var partial = !!(d && d.since && lb.aiDeliveries);
+            var partial = !!(d && d.since && lb.aiDeliveries && lb.aiDeliveriesFrom);
             // Shown with deliveries, or at 0 while the counting is younger than the window;
             // a 0 over a full window stays hidden, as before.
             if (d && (d.value > 0 || partial)) {
@@ -7670,7 +7670,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
                   tile.querySelector('[data-fill="aiDeliveries"]').textContent = fmt(d.value);
                   if (meta && lb.aiDeliveries) meta.textContent = ${serializeJsonForScript(lang === "en" ? AI_DELIVERIES_SUBTITLE.en + " · " : AI_DELIVERIES_SUBTITLE.nb + " · ")} + lb.aiDeliveries;
                 } else {
-                  tile.querySelector('[data-fill="aiDeliveries"]').textContent = cap(lb.aiDeliveries);
+                  tile.querySelector('[data-fill="aiDeliveries"]').textContent = lb.aiDeliveriesFrom;
                   if (meta) meta.textContent = ${serializeJsonForScript(lang === "en" ? AI_DELIVERIES_SUBTITLE.en : AI_DELIVERIES_SUBTITLE.nb)};
                 }
                 tile.style.display = "flex";
