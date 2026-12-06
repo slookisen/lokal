@@ -33989,6 +33989,18 @@ Promise.allSettled(_oaHomeCountersDeps).then(async () => {
     for (const f of goc.failures) failures.push("opplevelser-gardssalg-outreach-candidates: " + f);
     console.log(`  opplevelser-gardssalg-outreach-candidates: ${goc.passed} passed, ${goc.failed} failed`);
 
+    // dev-request 2026-09-19-prod-event-loop-stall-mcp-unhealthy, serverheng F2:
+    // candidates + daily-prep read per-run batched lookups — same answers as the
+    // single-row helpers (AK-F2a), O(1) queries per run (AK-F2b).
+    console.log("\n── opplevelser-gardssalg-outreach-batch-lookups-f2: batched per-row lookups ──");
+    const { runOpplevelserGardssalgOutreachBatchLookupsF2Tests } = require("../src/routes/opplevelser-gardssalg-outreach-batch-lookups-f2.test") as
+      typeof import("../src/routes/opplevelser-gardssalg-outreach-batch-lookups-f2.test");
+    const gf2 = await runOpplevelserGardssalgOutreachBatchLookupsF2Tests({ log: false });
+    passed += gf2.passed;
+    failed += gf2.failed;
+    for (const f of gf2.failures) failures.push("opplevelser-gardssalg-outreach-batch-lookups-f2: " + f);
+    console.log(`  opplevelser-gardssalg-outreach-batch-lookups-f2: ${gf2.passed} passed, ${gf2.failed} failed`);
+
     // dev-request 2026-08-16-opplevagent-outreach-rutine (slookisen/A2A),
     // autosvar-detection slice: GET /admin/gardssalg-autosvar-scan —
     // read-only scan of inbound CRM messages on gårdssalg contacts for a

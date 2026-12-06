@@ -20021,6 +20021,301 @@ export function gardssalgProducerHasCrmReply(rfbDb: ReturnType<typeof getRfbDb>,
   return retained !== undefined;
 }
 
+// ─── Batched per-run lookups (serverheng F2, dev-request
+// 2026-09-19-prod-event-loop-stall-mcp-unhealthy) ─────────────────────────
+//
+// GET /admin/gardssalg-outreach-candidates and GET /admin/gardssalg-outreach-
+// daily-prep used to run the single-provider helpers above (and a handful of
+// inline queries) once PER CANDIDATE ROW, several of them full scans
+// (LOWER(TRIM(email)) on email_bounces, LOWER(recipient_email) on
+// experience_outreach_sent_log). Same remedy as RFB's computeOutreachCandidates
+// (serverheng slice 5): each lookup is fetched ONCE per run, for the whole id
+// set, into a Map/Set, and the per-row loop reads memory. Every batched query
+// keeps the single-row helper's predicate, ordering and tie-break verbatim
+// (SQL computes the stored side's key; the probe side uses the same SQLite
+// LOWER/TRIM semantics, see sqliteLower/sqliteTrim). Each map is loaded lazily
+// on first use, so a run that never reaches a check never runs its query —
+// the same "only when reached" behaviour as the per-row code. An id outside the
+// run's id set falls back to the single-row helper (never a wrong answer).
+// The single-row helpers stay for the other callers (send-time re-checks).
+
+/** SQLite's built-in lower(): ASCII A-Z only (no ICU in better-sqlite3). */
+function sqliteLower(s: string): string {
+  return s.replace(/[A-Z]+/g, (m) => m.toLowerCase());
+}
+/** SQLite's one-argument trim(): spaces only, both ends. */
+function sqliteTrim(s: string): string {
+  return s.replace(/^ +/, "").replace(/ +$/, "");
+}
+
+const GARDSSALG_BATCH_IN_CHUNK = 900;
+
+/** Runs `sqlFor(placeholders)` once per chunk of ids (one chunk below 900 ids) and concatenates the rows. */
+function allForIdChunks<T>(
+  db: Database.Database,
+  ids: readonly string[],
+  sqlFor: (placeholders: string) => string,
+): T[] {
+  const out: T[] = [];
+  for (let i = 0; i < ids.length; i += GARDSSALG_BATCH_IN_CHUNK) {
+    const chunk = ids.slice(i, i + GARDSSALG_BATCH_IN_CHUNK);
+    const ph = chunk.map(() => "?").join(", ");
+    out.push(...(db.prepare(sqlFor(ph)).all(...chunk) as T[]));
+  }
+  return out;
+}
+
+export type GardssalgOutreachProviderRow = {
+  navn: string | null;
+  slug: string | null;
+  epost: string | null;
+  org_nr: string | null;
+  hjemmeside: string | null;
+};
+
+export interface GardssalgOutreachBatchLookups {
+  /** = isGardssalgOwnedForOutreach(expDb, id) (flag read at call time). */
+  isOwned(providerId: string): boolean;
+  /** = SELECT navn, slug, epost, org_nr, hjemmeside FROM experience_providers WHERE id = ? */
+  providerRow(providerId: string): GardssalgOutreachProviderRow | undefined;
+  /** = findGardssalgOutreachHardBounce(email) */
+  hardBounce(email: string): { bounce_type: string; bounced_at: string } | null;
+  /** = the candidates route's isHardBounced: LOWER(email) = LOWER(?) (no TRIM), same bounce types. */
+  isHardBouncedExact(email: string): boolean;
+  /** = findExpiredHold(email, rfbDb) */
+  expiredHold(email: string | null | undefined): { email: string; last_expired_at: string } | null;
+  /** = gardssalgProducerHasCrmReply(rfbDb, id) */
+  hasCrmReply(providerId: string): boolean;
+  /** = COUNT(*) FROM experience_outreach_sent_log WHERE provider_id = ? AND is_test = 0 */
+  touchCount(providerId: string): number;
+  /** = latestGardssalgOutreachSendTemplate(expDb, rfbDb, id) */
+  latestTemplate(providerId: string): string | null;
+  /** = latest own real send to LOWER(email) with sent_at >= cutoff, or undefined. */
+  ownCooldownPrior(email: string, cutoffIso: string): { sent_at: string } | undefined;
+}
+
+export function createGardssalgOutreachBatchLookups(
+  expDb: Database.Database,
+  rfbDb: ReturnType<typeof getRfbDb>,
+  providerIds: readonly string[],
+): GardssalgOutreachBatchLookups {
+  const ids = [...new Set(providerIds)];
+  const inSet = new Set(ids);
+
+  let owned: Set<string> | null = null;
+  let providerRows: Map<string, GardssalgOutreachProviderRow> | null = null;
+  let bounces: { byTrimKey: Map<string, { bounce_type: string; bounced_at: string }>; exactKeys: Set<string> } | null = null;
+  let holds: Map<string, { email: string; last_expired_at: string }> | null = null;
+  let replied: Set<string> | null = null;
+  let touches: Map<string, number> | null = null;
+  let templates: Map<string, string | null> | null = null;
+  const cooldownByCutoff = new Map<string, Map<string, string>>();
+
+  return {
+    isOwned(providerId) {
+      if (!gardssalgOutreachExcludeOwnedEnabled()) return false;
+      if (!inSet.has(providerId)) return isGardssalgOwnedForOutreach(expDb, providerId);
+      if (!owned) {
+        owned = new Set(
+          allForIdChunks<{ id: string }>(
+            expDb,
+            ids,
+            (ph) => `SELECT p.id FROM experience_providers p
+                      WHERE p.id IN (${ph})
+                        AND (p.content_source = 'claim'
+                             OR p.claimed_at IS NOT NULL
+                             OR EXISTS (SELECT 1 FROM gardssalg_claims c
+                                         WHERE c.provider_id = p.id AND c.used = 1 AND c.revoked_at IS NULL))`,
+          ).map((r) => r.id),
+        );
+      }
+      return owned.has(providerId);
+    },
+
+    providerRow(providerId) {
+      if (!inSet.has(providerId)) {
+        return expDb
+          .prepare(`SELECT navn, slug, epost, org_nr, hjemmeside FROM experience_providers WHERE id = ?`)
+          .get(providerId) as GardssalgOutreachProviderRow | undefined;
+      }
+      if (!providerRows) {
+        providerRows = new Map();
+        for (const r of allForIdChunks<GardssalgOutreachProviderRow & { id: string }>(
+          expDb,
+          ids,
+          (ph) => `SELECT id, navn, slug, epost, org_nr, hjemmeside FROM experience_providers WHERE id IN (${ph})`,
+        )) {
+          const { id, ...row } = r;
+          providerRows.set(id, row);
+        }
+      }
+      return providerRows.get(providerId);
+    },
+
+    hardBounce(email) {
+      const b = loadBounces();
+      return b.byTrimKey.get(sqliteLower(sqliteTrim(email))) ?? null;
+    },
+
+    isHardBouncedExact(email) {
+      return loadBounces().exactKeys.has(sqliteLower(email));
+    },
+
+    expiredHold(email) {
+      const e = normalizeEmail(email);
+      if (!e) return null;
+      if (!holds) {
+        holds = new Map();
+        for (const r of rfbDb.prepare(`SELECT email, last_expired_at FROM email_expired_holds`).all() as Array<{
+          email: string;
+          last_expired_at: string;
+        }>) {
+          if (typeof r.email === "string" && !holds.has(r.email)) holds.set(r.email, r);
+        }
+      }
+      return holds.get(e) ?? null;
+    },
+
+    hasCrmReply(providerId) {
+      if (!inSet.has(providerId)) return gardssalgProducerHasCrmReply(rfbDb, providerId);
+      if (!replied) {
+        replied = new Set(
+          allForIdChunks<{ provider_id: string }>(
+            rfbDb,
+            ids,
+            (ph) => `SELECT DISTINCT cc.provider_id
+                       FROM crm_contacts cc
+                       JOIN crm_threads ct ON ct.contact_id = cc.id
+                       JOIN crm_messages cm ON cm.thread_id = ct.id
+                      WHERE cc.provider_id IN (${ph})
+                        AND cc.vertical_id = 'experiences'
+                        AND cm.direction = 'in'`,
+          ).map((r) => r.provider_id),
+        );
+        if (hasContactRetentionMarkers(rfbDb)) {
+          for (const r of allForIdChunks<{ provider_id: string }>(
+            rfbDb,
+            ids,
+            (ph) => `SELECT DISTINCT cc.provider_id FROM crm_contacts cc
+                      WHERE cc.provider_id IN (${ph})
+                        AND cc.vertical_id = 'experiences'
+                        AND cc.retention_last_inbound_at IS NOT NULL`,
+          )) {
+            replied.add(r.provider_id);
+          }
+        }
+      }
+      return replied.has(providerId);
+    },
+
+    touchCount(providerId) {
+      if (!inSet.has(providerId)) {
+        return (
+          expDb
+            .prepare(`SELECT COUNT(*) AS n FROM experience_outreach_sent_log WHERE provider_id = ? AND is_test = 0`)
+            .get(providerId) as { n: number }
+        ).n;
+      }
+      if (!touches) {
+        touches = new Map();
+        for (const r of allForIdChunks<{ provider_id: string; n: number }>(
+          expDb,
+          ids,
+          (ph) => `SELECT provider_id, COUNT(*) AS n FROM experience_outreach_sent_log
+                    WHERE provider_id IN (${ph}) AND is_test = 0 GROUP BY provider_id`,
+        )) {
+          touches.set(r.provider_id, r.n);
+        }
+      }
+      return touches.get(providerId) ?? 0;
+    },
+
+    latestTemplate(providerId) {
+      if (!inSet.has(providerId)) return latestGardssalgOutreachSendTemplate(expDb, rfbDb, providerId);
+      if (!templates) {
+        templates = new Map();
+        // Same ordering as the single-row helper, first row per provider wins.
+        const needCrm: string[] = [];
+        for (const r of allForIdChunks<{ provider_id: string; template: string | null }>(
+          expDb,
+          ids,
+          (ph) => `SELECT provider_id, template FROM experience_outreach_sent_log
+                    WHERE provider_id IN (${ph}) AND is_test = 0
+                    ORDER BY provider_id, datetime(sent_at) DESC, id DESC`,
+        )) {
+          if (templates.has(r.provider_id)) continue;
+          templates.set(r.provider_id, r.template || null);
+          if (!r.template) needCrm.push(r.provider_id);
+        }
+        // Legacy rows without a template: the lane's own CRM filing of the latest send.
+        if (needCrm.length > 0) {
+          const threadToProvider = new Map(needCrm.map((id) => [gardssalgOutreachThreadId(id), id]));
+          const metaByThread = new Map<string, string | null>();
+          for (const m of allForIdChunks<{ thread_id: string; raw_metadata: string | null }>(
+            rfbDb,
+            [...threadToProvider.keys()],
+            (ph) => `SELECT thread_id, raw_metadata FROM crm_messages
+                      WHERE thread_id IN (${ph}) AND direction = 'out' AND raw_metadata LIKE '%"template"%'
+                      ORDER BY thread_id, sent_at DESC, rowid DESC`,
+          )) {
+            if (!metaByThread.has(m.thread_id)) metaByThread.set(m.thread_id, m.raw_metadata);
+          }
+          for (const [threadId, id] of threadToProvider) {
+            let t: string | null = null;
+            try {
+              const v = (JSON.parse(metaByThread.get(threadId) || "{}") as { template?: unknown }).template;
+              t = typeof v === "string" ? v : null;
+            } catch {
+              t = null;
+            }
+            templates.set(id, t);
+          }
+        }
+      }
+      return templates.get(providerId) ?? null;
+    },
+
+    ownCooldownPrior(email, cutoffIso) {
+      let byKey = cooldownByCutoff.get(cutoffIso);
+      if (!byKey) {
+        byKey = new Map();
+        for (const r of expDb
+          .prepare(
+            `SELECT LOWER(recipient_email) AS k, MAX(sent_at) AS sent_at FROM experience_outreach_sent_log
+              WHERE sent_at >= ? AND is_test = 0 AND recipient_email IS NOT NULL
+              GROUP BY LOWER(recipient_email)`,
+          )
+          .all(cutoffIso) as Array<{ k: string; sent_at: string }>) {
+          byKey.set(r.k, r.sent_at);
+        }
+        cooldownByCutoff.set(cutoffIso, byKey);
+      }
+      const sentAt = byKey.get(sqliteLower(email));
+      return sentAt === undefined ? undefined : { sent_at: sentAt };
+    },
+  };
+
+  function loadBounces() {
+    if (!bounces) {
+      const byTrimKey = new Map<string, { bounce_type: string; bounced_at: string }>();
+      const exactKeys = new Set<string>();
+      // ORDER BY id DESC: the first row per key is the single-row helper's LIMIT 1 row.
+      for (const r of rfbDb
+        .prepare(
+          `SELECT LOWER(TRIM(email)) AS k_trim, LOWER(email) AS k_exact, bounce_type, bounced_at FROM email_bounces
+            WHERE email IS NOT NULL AND bounce_type IN ('hard', 'complaint', 'unsubscribe')
+            ORDER BY id DESC`,
+        )
+        .all() as Array<{ k_trim: string; k_exact: string; bounce_type: string; bounced_at: string }>) {
+        if (!byTrimKey.has(r.k_trim)) byTrimKey.set(r.k_trim, { bounce_type: r.bounce_type, bounced_at: r.bounced_at });
+        exactKeys.add(r.k_exact);
+      }
+      bounces = { byTrimKey, exactKeys };
+    }
+    return bounces;
+  }
+}
+
 // ─── Full suppression (dev-request 2026-11-20-opplevagent-utsending-hele-
 // sperrelista-og-rfb-svar) ─────────────────────────────────────────────────
 //
@@ -20258,6 +20553,12 @@ export function computeGardssalgOutreachSendEligibility(
      * eligibility decision itself follows GARDSSALG_OUTREACH_FULL_SUPPRESSION_ENABLED.
      */
     fullSuppressionShadow?: GardssalgFullSuppressionShadow;
+    /**
+     * Serverheng F2: per-run batched lookups (createGardssalgOutreachBatchLookups). A
+     * caller that already built them for the same ids passes them here; otherwise one
+     * set is built for `providerIds`. Answers are identical to the single-row helpers.
+     */
+    lookups?: GardssalgOutreachBatchLookups;
   },
 ): GardssalgOutreachEligibility[] {
   // Single preflight pass, reused per-provider below — same tiering
@@ -20281,11 +20582,15 @@ export function computeGardssalgOutreachSendEligibility(
   // index is built on first use, once per call.
   const fullSuppression = gardssalgOutreachFullSuppressionEnabled();
   let repliedEmailVerticals: Map<string, string[]> | null = null;
+  // Serverheng F2: every per-provider lookup below reads these per-run maps
+  // (one query per lookup kind per call, loaded on first use), never one
+  // query per provider.
+  const lookups = opts?.lookups ?? createGardssalgOutreachBatchLookups(expDb, getRfbDb(), providerIds);
 
   for (const providerId of providerIds) {
     // G1 point 6: owned profiles never get cold outreach (checked first, so the reason is
     // reported as such and not folded into a preflight reason).
-    if (isGardssalgOwnedForOutreach(expDb, providerId)) {
+    if (lookups.isOwned(providerId)) {
       out.push({ provider_id: providerId, eligible: false, status: "skipped", reason: "owner_claimed" });
       continue;
     }
@@ -20308,17 +20613,7 @@ export function computeGardssalgOutreachSendEligibility(
       continue;
     }
 
-    const providerRow = expDb
-      .prepare(`SELECT navn, slug, epost, org_nr, hjemmeside FROM experience_providers WHERE id = ?`)
-      .get(providerId) as
-      | {
-          navn: string | null;
-          slug: string | null;
-          epost: string | null;
-          org_nr: string | null;
-          hjemmeside: string | null;
-        }
-      | undefined;
+    const providerRow = lookups.providerRow(providerId);
 
     const email = providerRow?.epost?.trim();
     if (!email) {
@@ -20381,7 +20676,7 @@ export function computeGardssalgOutreachSendEligibility(
     // and compose's recipient_bounced guard. Covers every caller of this
     // function (pilot-send, daily-prep → daily-run, candidates mode=first);
     // sendGardssalgOutreachToEligibleProvider re-checks at send time.
-    const bounced = findGardssalgOutreachHardBounce(email);
+    const bounced = lookups.hardBounce(email);
     if (bounced) {
       out.push({
         provider_id: providerId,
@@ -20398,7 +20693,7 @@ export function computeGardssalgOutreachSendEligibility(
     // kilde-per-rad, point 8): the last mail to this exact address expired
     // undelivered, so it is held out of the round until the provider has another
     // address. Read from email_expired_holds (RFB db), not email_bounces.
-    const expiredHold = findExpiredHold(email, getRfbDb());
+    const expiredHold = lookups.expiredHold(email);
     if (expiredHold) {
       out.push({
         provider_id: providerId,
@@ -20412,7 +20707,7 @@ export function computeGardssalgOutreachSendEligibility(
 
     // ── Reply guard (dev-request 2026-09-30-opplevagent-svarvakt-og-tak-2):
     // a producer that has answered us never gets another cold email.
-    if (gardssalgProducerHasCrmReply(getRfbDb(), providerId)) {
+    if (lookups.hasCrmReply(providerId)) {
       out.push({ provider_id: providerId, eligible: false, status: "skipped", reason: "replied" });
       continue;
     }
@@ -20442,11 +20737,7 @@ export function computeGardssalgOutreachSendEligibility(
     // ── Max-2-touch cap: 'sent' AND 'reserved' rows both count (a reserved
     // row is a send in flight / kept after an ambiguous failure); test sends
     // (is_test = 1) never count, as in the cooldown check below.
-    const touchCount = (
-      expDb
-        .prepare(`SELECT COUNT(*) AS n FROM experience_outreach_sent_log WHERE provider_id = ? AND is_test = 0`)
-        .get(providerId) as { n: number }
-    ).n;
+    const touchCount = lookups.touchCount(providerId);
     if (touchCount >= GARDSSALG_OUTREACH_MAX_TOUCHES) {
       out.push({ provider_id: providerId, eligible: false, status: "skipped", reason: "max_touch_reached" });
       continue;
@@ -20456,7 +20747,7 @@ export function computeGardssalgOutreachSendEligibility(
     // in the latest send's template ends the lane for this producer; a round without
     // a template is not sent. Both read names only, never the text.
     if (touchCount > 0) {
-      const lastTemplate = latestGardssalgOutreachSendTemplate(expDb, getRfbDb(), providerId);
+      const lastTemplate = lookups.latestTemplate(providerId);
       if (lastTemplate !== null && GARDSSALG_OUTREACH_PROMISE_TEMPLATES.has(lastTemplate)) {
         out.push({ provider_id: providerId, eligible: false, status: "skipped", reason: "promise_given" });
         continue;
@@ -20478,13 +20769,7 @@ export function computeGardssalgOutreachSendEligibility(
     }
 
     // ── Own-table cooldown: this vertical's persistent send log ─────────
-    const ownPrior = expDb
-      .prepare(
-        `SELECT sent_at FROM experience_outreach_sent_log
-          WHERE LOWER(recipient_email) = LOWER(?) AND sent_at >= ? AND is_test = 0
-          ORDER BY sent_at DESC LIMIT 1`,
-      )
-      .get(email, cooldownCutoff) as { sent_at: string } | undefined;
+    const ownPrior = lookups.ownCooldownPrior(email, cooldownCutoff);
 
     if (ownPrior) {
       out.push({
@@ -20855,22 +21140,18 @@ router.get("/admin/gardssalg-outreach-candidates", requireAdmin, (req: Request, 
     // ── replied: mirrors admin-outreach-candidates.ts's has_replied subquery
     // (~L242-250), agent_id -> provider_id + vertical_id = 'experiences'
     // (crm-service.ts resolveContact()'s experiences-vertical scoping).
-    const hasCrmReply = (providerId: string): boolean => gardssalgProducerHasCrmReply(rfbDb, providerId);
+    // Serverheng F2: per-run batched lookups shared by both modes and by the
+    // eligibility pass (mode=first) — one query per lookup kind per request,
+    // never one per provider. Same answers as the single-row helpers.
+    const lookups = createGardssalgOutreachBatchLookups(expDb, rfbDb, outreachReadyIds);
+    const hasCrmReply = (providerId: string): boolean => lookups.hasCrmReply(providerId);
 
     // ── hard-bounced: email_bounces lives in the RFB db and is
     // vertical-agnostic (keyed on email only, no agent/provider FK) — reused
     // directly, same predicate as admin-outreach-candidates.ts's
-    // is_hard_bounced CASE (~L265-269).
-    const isHardBounced = (email: string): boolean => {
-      const row = rfbDb
-        .prepare(
-          `SELECT 1 FROM email_bounces
-            WHERE LOWER(email) = LOWER(?) AND bounce_type IN ('hard', 'complaint', 'unsubscribe')
-            LIMIT 1`,
-        )
-        .get(email);
-      return row !== undefined;
-    };
+    // is_hard_bounced CASE (~L265-269): LOWER(email) = LOWER(?) over
+    // bounce_type IN ('hard', 'complaint', 'unsubscribe').
+    const isHardBounced = (email: string): boolean => lookups.isHardBouncedExact(email);
 
     if (mode === "first") {
       // Reuse the shared preflight/eligibility machinery for the readiness-
@@ -20882,6 +21163,7 @@ router.get("/admin/gardssalg-outreach-candidates", requireAdmin, (req: Request, 
       const eligibility = computeGardssalgOutreachSendEligibility(expDb, outreachReadyIds, {
         skipRecipientDedupe: true,
         fullSuppressionShadow,
+        lookups,
       });
 
       for (const e of eligibility) {
@@ -20961,7 +21243,7 @@ router.get("/admin/gardssalg-outreach-candidates", requireAdmin, (req: Request, 
       let repliedEmailVerticals: Map<string, string[]> | null = null;
 
       for (const pf of preflightResults) {
-        if (isGardssalgOwnedForOutreach(expDb, pf.provider_id)) {
+        if (lookups.isOwned(pf.provider_id)) {
           ownerClaimedCount++; // G1 point 6 — owned profiles never get cold outreach
           continue;
         }
@@ -21050,7 +21332,7 @@ router.get("/admin/gardssalg-outreach-candidates", requireAdmin, (req: Request, 
           hardBouncedCount++;
           continue;
         }
-        if (findExpiredHold(email, rfbDb)) {
+        if (lookups.expiredHold(email)) {
           expiredHoldCount++;
           continue;
         }
@@ -22613,30 +22895,65 @@ export function computeGardssalgOutreachDailyPrep(expDb: ReturnType<typeof getEx
   // Reserved rows (notes = 'reserved', send outcome unknown) count, as they do
   // for cooldown and the cap. Cross-platform cooldown rows are not this
   // lane's sends and stay unchanged.
-  const cooldownSendStmt = expDb.prepare(
-    `SELECT l.recipient_email FROM experience_outreach_sent_log l
-       JOIN experience_providers p ON p.id = ?
-      WHERE l.is_test = 0 AND l.sent_at = ?
-        AND LOWER(l.recipient_email) = LOWER(TRIM(p.epost))
-      ORDER BY l.id DESC LIMIT 1`,
-  );
-  const latestOwnSendStmt = expDb.prepare(
-    `SELECT recipient_email, sent_at FROM experience_outreach_sent_log
-      WHERE provider_id = ? AND is_test = 0
-      ORDER BY sent_at DESC, id DESC LIMIT 1`,
-  );
+  //
+  // Serverheng F2: both lookups are fetched once for all such rows (one IN-list
+  // query each, the per-row predicate and ORDER BY kept, first row per key wins)
+  // instead of one query per excluded row.
   const latestOwnSendReasons = new Set([
     "max_touch_reached",
     "promise_given",
     "no_template_for_touch",
     "round_stopped_optout_rate",
   ]);
+  const isOwnCooldownRow = (row: DailyPrepExcludedRow): boolean =>
+    row.reason === "cooldown_suppressed" && !row.cross_platform && !!row.last_sent_at;
+  const cooldownRows = excluded.filter(isOwnCooldownRow);
+  const latestOwnRows = excluded.filter((row) => !isOwnCooldownRow(row) && latestOwnSendReasons.has(row.reason));
+  // Cooldown rows: the send-log row with that exact sent_at whose LOWER(recipient_email)
+  // equals LOWER(TRIM(p.epost)) of the provider, highest id.
+  const cooldownRecipientByKey = new Map<string, string>();
+  const providerEmailKey = new Map<string, string | null>();
+  if (cooldownRows.length > 0) {
+    for (const r of allForIdChunks<{ id: string; k: string | null }>(
+      expDb,
+      [...new Set(cooldownRows.map((r) => r.provider_id))],
+      (ph) => `SELECT id, LOWER(TRIM(epost)) AS k FROM experience_providers WHERE id IN (${ph})`,
+    )) {
+      providerEmailKey.set(r.id, r.k);
+    }
+    for (const l of allForIdChunks<{ sent_at: string; k: string; recipient_email: string }>(
+      expDb,
+      [...new Set(cooldownRows.map((r) => r.last_sent_at as string))],
+      (ph) => `SELECT sent_at, LOWER(recipient_email) AS k, recipient_email FROM experience_outreach_sent_log
+                WHERE is_test = 0 AND sent_at IN (${ph})
+                ORDER BY id DESC`,
+    )) {
+      const key = `${l.sent_at}\u0000${l.k}`;
+      if (!cooldownRecipientByKey.has(key)) cooldownRecipientByKey.set(key, l.recipient_email);
+    }
+  }
+  // Cap / round-rule rows: the provider's latest real send (sent_at DESC, id DESC).
+  const latestOwnSendByProvider = new Map<string, { recipient_email: string; sent_at: string }>();
+  if (latestOwnRows.length > 0) {
+    for (const l of allForIdChunks<{ provider_id: string; recipient_email: string; sent_at: string }>(
+      expDb,
+      [...new Set(latestOwnRows.map((r) => r.provider_id))],
+      (ph) => `SELECT provider_id, recipient_email, sent_at FROM experience_outreach_sent_log
+                WHERE provider_id IN (${ph}) AND is_test = 0
+                ORDER BY provider_id, sent_at DESC, id DESC`,
+    )) {
+      if (!latestOwnSendByProvider.has(l.provider_id)) {
+        latestOwnSendByProvider.set(l.provider_id, { recipient_email: l.recipient_email, sent_at: l.sent_at });
+      }
+    }
+  }
   for (const row of excluded) {
-    if (row.reason === "cooldown_suppressed" && !row.cross_platform && row.last_sent_at) {
-      const hit = cooldownSendStmt.get(row.provider_id, row.last_sent_at) as { recipient_email: string } | undefined;
-      if (hit) row.recipient_email = hit.recipient_email;
+    if (isOwnCooldownRow(row)) {
+      const k = providerEmailKey.get(row.provider_id);
+      const hit = k == null ? undefined : cooldownRecipientByKey.get(`${row.last_sent_at}\u0000${k}`);
+      if (hit !== undefined) row.recipient_email = hit;
     } else if (latestOwnSendReasons.has(row.reason)) {
-      const last = latestOwnSendStmt.get(row.provider_id) as { recipient_email: string; sent_at: string } | undefined;
+      const last = latestOwnSendByProvider.get(row.provider_id);
       if (!last) continue;
       row.recipient_email = last.recipient_email;
       if (!row.last_sent_at) row.last_sent_at = last.sent_at;
