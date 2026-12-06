@@ -153,6 +153,19 @@ const TABLE: Row[] = [
   { q: "u-sukker", kind: "claim", offers: [] },
   { q: "u／sukker", kind: "claim", offers: [] },
   { q: "syltetøy u-sukker 1kg", kind: "claim", offers: [] },
+  // Review r4 B1: an exclusion operator glued to a word is a negation; the word path split it off, so «brød -gluten»
+  // offered «Brød med gluten» (matched_term «brød gluten»). Main finds nothing for these.
+  { q: "brød -gluten", kind: "claim", offers: [] },
+  { q: "-gluten brød", kind: "claim", offers: [] },
+  { q: "brød, -gluten", kind: "claim", offers: [] },
+  { q: "brød (-gluten)", kind: "claim", offers: [] },
+  { q: "brød !gluten", kind: "claim", offers: [] },
+  { q: "brød ~gluten", kind: "claim", offers: [] },
+  { q: "brød ^gluten", kind: "claim", offers: [] },
+  { q: "pizza -ost", kind: "claim", offers: [] },
+  { q: "syltetøy -sukker", kind: "claim", offers: [] },
+  { q: "melk -laktose", kind: "claim", offers: [] },
+  { q: "brød ÷gluten 1kg", kind: "claim", offers: [] },
   { q: "honning 1kg biff", kind: "middle", offers: [] },
   { q: "brød med 0,5 g salt", kind: "middle", offers: [] },
   { q: "biff 1kg", kind: "qty", product: "biff", matched: "biff" },
@@ -209,6 +222,7 @@ const PERF_INPUTS: Array<[string, (n: number) => string]> = [
   ["1<spaces>x<spaces>1", (n) => "1" + " ".repeat(n / 2) + "x" + " ".repeat(n / 2) + "1"],
   ["«u » repeated", (n) => "u ".repeat(n / 2)],
   ["w<spaces>/", (n) => "w" + " ".repeat(n) + "/"],
+  ["«a -» repeated", (n) => "a -".repeat(n / 3)],
 ];
 
 export async function runRfbSokMengdeFlerordTests(opts: { log?: boolean } = {}): Promise<TestSummary> {
@@ -270,6 +284,17 @@ export async function runRfbSokMengdeFlerordTests(opts: { log?: boolean } = {}):
     assertEq(kinds(["saft w/o sugar 1l", "W/O sugar", "w / o gluten", "u-sukker", "U-sukker", "u‐sukker", "u／sukker", "ｕ／sukker", "u．gluten", "u－sukker"]),
       ["negation", "negation", "negation", "negation", "negation", "negation", "negation", "negation", "negation", "negation"],
       "guard: «w/o», «u-» (any hyphen) and full-width «u／», «u．», «u－» are a negation (raw text in NFKC form)");
+    // Review r4 B1: an exclusion operator glued to the next word, after the start or a non-letter/digit.
+    assertEq(kinds(["brød -gluten", "-gluten brød", "brød, -gluten", "brød (-gluten)", "brød !gluten", "brød ~gluten", "brød ^gluten",
+      "pizza -ost", "syltetøy -sukker", "melk -laktose", "brød −gluten", "brød –gluten", "brød ¬gluten", "brød ÷gluten", "brød －gluten",
+      "brød ！gluten"]),
+    Array(16).fill("negation"),
+    "guard: «-», «−», «–», «!», «~», «¬», «^», «÷» (and full-width forms) glued to a word are a negation");
+    assertEq(kinds(["1 kg - honning", "ø-merket honning", "økologisk honning", "1kg honning", "hel-melk", "2-pakning egg", "honning!",
+      "brød - gluten", "~1kg honning", "honning -"]),
+    [null, null, null, null, null, null, null, null, null, null],
+    "guard: a dash after a letter or digit, a free-standing dash, or an operator before a digit or nothing is no negation");
+    assertEq(splitQueryQuantity("1 kg - honning").quantities, ["1 kg"], "guard: «1 kg - honning» still loses its start quantity");
     assertEq(kinds(["sinnep", "eik", "seminar", "w/ost", "wo sugar", "two/one"]), [null, null, null, null, null, null],
       "guard: «sinnep», «eik», «seminar», «w/ost», «wo» and «two/one» hold no negation (whole words, standalone «w/o» only)");
     assertEq(kinds(["honning", "biff 1kg", "0,5 kg honning", "10 egg", "500 g honning", "lettmelk", "lavendel honning", "utenlandsk ost",

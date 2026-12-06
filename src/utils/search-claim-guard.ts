@@ -44,6 +44,21 @@ export const SEARCH_NEGATION_WORDS: ReadonlySet<string> = new Set([
 export const SEARCH_SHORT_NEGATION = /(?:^|[^\p{L}\p{N}])(?:u\s*[\/.\-\u2010\u2011]|w\s*\/\s*o(?![\p{L}\p{N}]))/iu;
 
 /**
+ * An exclusion operator glued to the next word: «brød -gluten», «-gluten
+ * brød», «brød, -gluten», «brød (-gluten)», «brød !gluten», «brød ~gluten»,
+ * «brød ^gluten», «brød ¬gluten», «brød ÷gluten» and the dash variants «−», «–»,
+ * «—», «‐». The findOffers word path splits on these characters, so without
+ * this the operator vanished and «brød -gluten» offered «Brød med gluten»
+ * (review r4 B1, PR lokal#1722). The operator must stand at the start or after
+ * a character that is no letter or digit, and a letter must follow it directly:
+ * «ø-merket», «hel-melk» and «2-pakning» (a letter or digit before the dash) and
+ * a free-standing dash with spaces around it («1 kg - honning») are no negation.
+ * Read from the raw text in NFKC form, so the full-width «－», «！», «～», «＾»
+ * count too. Linear: no quantifier at all.
+ */
+export const SEARCH_OPERATOR_NEGATION = /(?:^|[^\p{L}\p{N}])[-\u2010\u2011\u2012\u2013\u2014\u2212!~\u00ac^\u00f7]\p{L}/u;
+
+/**
  * Endings that make a word a negation: «glutenfri», «laktosefrie»,
  * «glutenfritt», «sugarfree». A word that only ends like this («fri» alone)
  * is in SEARCH_NEGATION_WORDS too.
@@ -85,8 +100,11 @@ export type SearchClaimKind = "negation" | "zero" | "reduced";
 
 /** The first claim in `text` that no normalisation may touch, or null when there is none. */
 export function searchClaimIn(text: string): { kind: SearchClaimKind; token: string } | null {
-  const short = SEARCH_SHORT_NEGATION.exec(String(text ?? "").normalize("NFKC"));
+  const nfkc = String(text ?? "").normalize("NFKC");
+  const short = SEARCH_SHORT_NEGATION.exec(nfkc);
   if (short) return { kind: "negation", token: short[0].trim() };
+  const operator = SEARCH_OPERATOR_NEGATION.exec(nfkc);
+  if (operator) return { kind: "negation", token: operator[0].trim() };
   for (const t of claimTokens(text)) {
     if (isNegationToken(t)) return { kind: "negation", token: t };
     if (SEARCH_ZERO_WORDS.has(t) || isZeroNumberToken(t)) return { kind: "zero", token: t };
