@@ -1082,6 +1082,24 @@ console.log("\n── deploy-drift (main vs prod sweep decision) ──");
   console.log(`  deploy-drift: ${r.passed} passed, ${r.failed} failed`);
 }
 
+// dev-request 2026-11-09-rfb-chatgpt-knapper-til-appen part B: Norwegian
+// openai/toolInvocation step texts on every RFB MCP tool.
+runSerial(async () => {
+  console.log("\n── rfb-mcp-step-texts (openai/toolInvocation on RFB MCP tools) ──");
+  try {
+    const { runRfbMcpStepTextsTests } = require("./rfb-mcp-step-texts.test") as
+      typeof import("./rfb-mcp-step-texts.test");
+    const r = await runRfbMcpStepTextsTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-mcp-step-texts: " + f);
+    console.log(`  rfb-mcp-step-texts: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-mcp-step-texts: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // ── dev-request 2026-07-04-app-strategi-pwa, slice 1 of 3: manifest.json +
 // icons (rfb host only). Pins the required PWA fields on
 // src/public/manifest.json (name/short_name/start_url/display/icons).

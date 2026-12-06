@@ -1,13 +1,13 @@
 {
-  "_doc": "SHA-256 of the Rett fra Bonden MCP tools/list and the buyer order tools (Fase B1: lokal_order_cancel, lokal_order_picked_up; Fase B2: lokal_order_message) with ORDER_AGENT_ACTIONS_ENABLED=1, once per PAYMENTS_ENABLED value. Dev-request 2026-10-21-rfb-mine-ordrer-ett-klikk-og-kjoperagent, Fase B1 and B2 (AC10). ORDER_MESSAGES_ENABLED is held off for these hashes. Every other part of the contract with the switch on must equal rfb-mcp-contract-freeze.json (checked by rfb-cf-6). The switch is off by default, so the default contract is unchanged. Print current hashes with: npx tsx src/routes/rfb-mcp-contract-freeze.test.ts --print",
+  "_doc": "SHA-256 of the Rett fra Bonden MCP tools/list and the buyer order tools (Fase B1: lokal_order_cancel, lokal_order_picked_up; Fase B2: lokal_order_message) with ORDER_AGENT_ACTIONS_ENABLED=1, once per PAYMENTS_ENABLED value. Dev-request 2026-10-21-rfb-mine-ordrer-ett-klikk-og-kjoperagent, Fase B1 and B2 (AC10). ORDER_MESSAGES_ENABLED is held off for these hashes. Every other part of the contract with the switch on must equal rfb-mcp-contract-freeze.json (checked by rfb-cf-6). The switch is off by default, so the default contract is unchanged. Print current hashes with: npx tsx src/routes/rfb-mcp-contract-freeze.test.ts --print 2026-12-06: tools/list hashes (the whole result and every tool) changed deliberately by A2A dev-request 2026-11-09-rfb-chatgpt-knapper-til-appen part B: every RFB tool now carries _meta with openai/toolInvocation/invoking and invoked (Norwegian step texts, RFB_TOOL_STEP_TEXTS in mcp.ts); instructions, serverInfo and resources unchanged.",
   "hashes": {
-    "ORDER_AGENT_ACTIONS_ENABLED=1 PAYMENTS_ENABLED=0 tools/list": "db1874ec58b9da4370d9839c0aeff755f9b61a8bf289c16bb8e74de8d3a326bb",
-    "ORDER_AGENT_ACTIONS_ENABLED=1 PAYMENTS_ENABLED=0 tools/list#lokal_order_cancel": "2dbdcfe49f46e8f9fce3a9c4c1446fbc033dbf5192e5ba138d3fbd4c7e1e502b",
-    "ORDER_AGENT_ACTIONS_ENABLED=1 PAYMENTS_ENABLED=0 tools/list#lokal_order_message": "71231405e71fb6b43c4c6ce2cfa773b9175c00e3b86ac9270a182f0af4730753",
-    "ORDER_AGENT_ACTIONS_ENABLED=1 PAYMENTS_ENABLED=0 tools/list#lokal_order_picked_up": "52a3f0b60684b0c9c8b73eadb08fe8e09497d657b8c90fa8372ba23d2cda1513",
-    "ORDER_AGENT_ACTIONS_ENABLED=1 PAYMENTS_ENABLED=1 tools/list": "d778ba4c83b1953de8c20ac51a6f3beff715932ceed6c6ed695afd5efdc0d441",
-    "ORDER_AGENT_ACTIONS_ENABLED=1 PAYMENTS_ENABLED=1 tools/list#lokal_order_cancel": "2dbdcfe49f46e8f9fce3a9c4c1446fbc033dbf5192e5ba138d3fbd4c7e1e502b",
-    "ORDER_AGENT_ACTIONS_ENABLED=1 PAYMENTS_ENABLED=1 tools/list#lokal_order_message": "71231405e71fb6b43c4c6ce2cfa773b9175c00e3b86ac9270a182f0af4730753",
-    "ORDER_AGENT_ACTIONS_ENABLED=1 PAYMENTS_ENABLED=1 tools/list#lokal_order_picked_up": "52a3f0b60684b0c9c8b73eadb08fe8e09497d657b8c90fa8372ba23d2cda1513"
+    "ORDER_AGENT_ACTIONS_ENABLED=1 PAYMENTS_ENABLED=0 tools/list": "bbd4b067dc4eab32f05a0ef3d31a3cd0892f6f3fa8b7451e6e183102b21393fb",
+    "ORDER_AGENT_ACTIONS_ENABLED=1 PAYMENTS_ENABLED=0 tools/list#lokal_order_cancel": "e126ee4f0db184fc150699b5ffeb2ae9f0ad5c1385f28637206b42b1faa57bbb",
+    "ORDER_AGENT_ACTIONS_ENABLED=1 PAYMENTS_ENABLED=0 tools/list#lokal_order_message": "81061f17c63cc959fd664e20d800c96f474c66533df239e10f54829f6529d251",
+    "ORDER_AGENT_ACTIONS_ENABLED=1 PAYMENTS_ENABLED=0 tools/list#lokal_order_picked_up": "04f652bb321e0dfa2fbed30676816424d9bef54c749ccc934c10dc8b5efafda6",
+    "ORDER_AGENT_ACTIONS_ENABLED=1 PAYMENTS_ENABLED=1 tools/list": "9027ddeafc06e14d6f9df6ffe2d527dc9ee8c1fec2218a08569a88fc4d3b5ab0",
+    "ORDER_AGENT_ACTIONS_ENABLED=1 PAYMENTS_ENABLED=1 tools/list#lokal_order_cancel": "e126ee4f0db184fc150699b5ffeb2ae9f0ad5c1385f28637206b42b1faa57bbb",
+    "ORDER_AGENT_ACTIONS_ENABLED=1 PAYMENTS_ENABLED=1 tools/list#lokal_order_message": "81061f17c63cc959fd664e20d800c96f474c66533df239e10f54829f6529d251",
+    "ORDER_AGENT_ACTIONS_ENABLED=1 PAYMENTS_ENABLED=1 tools/list#lokal_order_picked_up": "04f652bb321e0dfa2fbed30676816424d9bef54c749ccc934c10dc8b5efafda6"
   }
 }
