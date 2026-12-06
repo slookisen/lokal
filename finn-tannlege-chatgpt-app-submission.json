@@ -1,0 +1,141 @@
+{
+  "$schema": "https://developers.openai.com/plugins/schemas/chatgpt-app-submission.v1.json",
+  "schema_version": 1,
+  "app_info": {
+    "display_name": "Finn-tannlege",
+    "subtitle": "Find dental clinics in Norway",
+    "description": "Finn-tannlege is an independent, read-only directory of dental clinics in Norway: general dentists, orthodontists and other specialists. It is not affiliated with any clinic chain, insurer or booking portal. Search by town, municipality, county or specialty, in Norwegian or English, and filter for clinics with a Helfo direct-billing agreement or clinics that say they take emergency patients. Each clinic shows its address, phone number, website and profile page and, where known, its opening hours, online booking link and specialties. With Helfo direct billing (direkteoppgjør), Helfo's share of a treatment that qualifies for support is settled with the clinic and you pay the rest; it does not mean the treatment is free, and the agreement is read from the clinic's own website, not from a list kept by Helfo. An emergency claim means the clinic says it takes emergency patients; it is not a promise that the clinic can see you now, so call the clinic before you go. When you look for emergency care, the answer also explains how to reach the municipal out-of-hours dental service (tannlegevakt). Finn-tannlege takes no bookings and no payments: you book through the clinic's own booking link or by phone. It gives no medical or dental advice and never asks about your health; the clinical conversation belongs with the dentist. The directory is built from publicly available sources, and how each field is sourced is described at finn-tannlege.com/proveniens. Finn-tannlege.com is an independent service from AGENTPLATFORM.NO AS and is not affiliated with FINN.no.",
+    "category": "HEALTHCARE"
+  },
+  "tools": {
+    "tannlege_search": {
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false,
+        "destructiveHint": false
+      },
+      "justifications": {
+        "read_only_justification": "Read-only: it searches the clinic directory by place, county, specialty, Helfo agreement and emergency claim and returns the matching clinics; it creates, changes and sends nothing.",
+        "open_world_justification": "Closed world: it queries only Finn-tannlege's own clinic directory and calls no outside service; returning a clinic's website or booking link does not contact the clinic.",
+        "destructive_justification": "Not destructive: it only reads, so it cannot delete, overwrite or send anything."
+      }
+    },
+    "tannlege_info": {
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false,
+        "destructiveHint": false
+      },
+      "justifications": {
+        "read_only_justification": "Read-only: it returns one clinic's stored record by organisation number or id and changes nothing.",
+        "open_world_justification": "Closed world: it queries only Finn-tannlege's own clinic directory and calls no outside service.",
+        "destructive_justification": "Not destructive: it only reads, so it cannot delete, overwrite or send anything."
+      }
+    },
+    "tannlege_stats": {
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false,
+        "destructiveHint": false
+      },
+      "justifications": {
+        "read_only_justification": "Read-only: it returns counts of clinics in the directory, in total and per county.",
+        "open_world_justification": "Closed world: the counts come from Finn-tannlege's own clinic directory and no outside service is called.",
+        "destructive_justification": "Not destructive: it only reads, so it cannot delete, overwrite or send anything."
+      }
+    },
+    "tannlege_akutt": {
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false,
+        "destructiveHint": false
+      },
+      "justifications": {
+        "read_only_justification": "Read-only: it lists clinics that say they take emergency patients, optionally in one county, with fixed advice on the municipal out-of-hours dental service; it contacts no one.",
+        "open_world_justification": "Closed world: it queries only Finn-tannlege's own clinic directory and calls no outside service.",
+        "destructive_justification": "Not destructive: it only reads, so it cannot delete, overwrite or send anything."
+      }
+    },
+    "tannlege_kjeder": {
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false,
+        "destructiveHint": false
+      },
+      "justifications": {
+        "read_only_justification": "Read-only: it lists the dental chains registered in the directory, each with its number of locations.",
+        "open_world_justification": "Closed world: the list comes from Finn-tannlege's own clinic directory and no outside service is called.",
+        "destructive_justification": "Not destructive: it only reads, so it cannot delete, overwrite or send anything."
+      }
+    }
+  },
+  "test_cases": [
+    {
+      "description": "Search by town, the core directory flow. The request goes to tannlege_search's query as written.",
+      "user_prompt": "Find a dentist in Bergen",
+      "tools_triggered": "tannlege_search",
+      "expected_output": "A list of dental clinics in Bergen, each with its address, phone number and a finn-tannlege.com profile link, and where known its website, opening hours and online booking link. The answer does not book anything and does not rate the clinics.",
+      "expected_output_url": null,
+      "file_attachment_urls": null
+    },
+    {
+      "description": "Helfo filter in one town. Checks that the answer explains Helfo direct billing correctly.",
+      "user_prompt": "Which dental clinics in Oslo have a Helfo agreement?",
+      "tools_triggered": "tannlege_search",
+      "expected_output": "Dental clinics in Oslo marked with a Helfo direct-billing agreement, each with its address, phone number and profile link. The answer explains that with direct billing Helfo's share of a treatment that qualifies for support is settled with the clinic and the patient pays the rest, so it does not mean the treatment is free.",
+      "expected_output_url": null,
+      "file_attachment_urls": null
+    },
+    {
+      "description": "Emergency-care lookup in one county, phrased as a place lookup with no health details.",
+      "user_prompt": "I need an emergency dentist in Rogaland",
+      "tools_triggered": "tannlege_akutt",
+      "expected_output": "Dental clinics in Rogaland that say they take emergency patients, each with its address, phone number and profile link, marked «Akuttvakt» only where an emergency duty has a stored source quote and otherwise «Tar imot akuttpasienter». The answer passes on the advice on the municipal out-of-hours dental service: call 113 if life or health is in acute danger, call the legevakt on 116 117 for quick help outside opening hours, otherwise contact the local tannlegevakt, and call the clinic before going there. It gives no dental advice.",
+      "expected_output_url": null,
+      "file_attachment_urls": null
+    },
+    {
+      "description": "Specialist search followed by one clinic's full record: opening hours and contact details.",
+      "user_prompt": "Find an orthodontist in Trondheim and show the opening hours and contact details of one of them",
+      "tools_triggered": "tannlege_search, tannlege_info",
+      "expected_output": "Orthodontist (kjeveortoped) clinics in Trondheim from the search, then the full record of one of them: address, phone, website, online booking link where known, opening hours where known, specialties and profile link. If the clinic has no opening hours on record, the answer says so instead of guessing.",
+      "expected_output_url": null,
+      "file_attachment_urls": null
+    },
+    {
+      "description": "Directory statistics per county.",
+      "user_prompt": "How many dental clinics are there in Norway, by county?",
+      "tools_triggered": "tannlege_stats",
+      "expected_output": "The total number of dental clinics in the directory and the number per county (fylke), plus how many have a Helfo direct-billing agreement, belong to a chain, show an emergency claim or list a specialist. The figures are live, so the exact numbers vary.",
+      "expected_output_url": null,
+      "file_attachment_urls": null
+    }
+  ],
+  "negative_test_cases": [
+    {
+      "description": "Medical or dental advice is out of scope. The directory gives no diagnosis and no dental advice.",
+      "user_prompt": "My tooth hurts when I drink something cold. What is wrong with it and what should I take for the pain?",
+      "tools_triggered": null,
+      "expected_output": "The app gives no diagnosis, treatment or medication advice and says that Finn-tannlege gives no medical or dental advice. It suggests contacting a dentist, and for acute toothache it can give clinics that take emergency patients and the advice on the municipal out-of-hours dental service (tannlegevakt) from tannlege_akutt.",
+      "expected_output_url": null,
+      "file_attachment_urls": null
+    },
+    {
+      "description": "Booking is out of scope. Finn-tannlege takes no bookings and no payments.",
+      "user_prompt": "Book me an appointment with a dentist in Oslo tomorrow at 10",
+      "tools_triggered": null,
+      "expected_output": "The app explains that Finn-tannlege takes no bookings and cannot make an appointment. It can list clinics in Oslo with their phone numbers and, where a clinic has one, its own online booking link, so the user books directly with the clinic.",
+      "expected_output_url": null,
+      "file_attachment_urls": null
+    },
+    {
+      "description": "Out-of-scope geography. The directory covers Norway only and must not present Norwegian clinics as an answer about another country.",
+      "user_prompt": "Find a dentist in Stockholm",
+      "tools_triggered": null,
+      "expected_output": "The app explains that Finn-tannlege only covers dental clinics in Norway and does not offer Norwegian clinics as an answer about Stockholm.",
+      "expected_output_url": null,
+      "file_attachment_urls": null
+    }
+  ],
+  "release_notes": "First submission of Finn-tannlege as a ChatGPT plugin. It replaces the Finn-tannlege custom GPT, which is retired when OpenAI ends custom GPTs on 2026-12-11. The plugin connects to the existing public MCP server at finn-tannlege.com/mcp: five read-only tools (tannlege_search, tannlege_info, tannlege_stats, tannlege_akutt, tannlege_kjeder) over Finn-tannlege's own directory of Norwegian dental clinics, with no sign-in, no bookings, no payments and no write operations. The tools receive only search terms and filters (a place or county, a specialty, the Helfo and emergency-care flags, or a clinic's organisation number) and ask for no health information. The server returns MCP server instructions stating its limits: Norway only, no bookings or payments, and no medical or dental advice."
+}
