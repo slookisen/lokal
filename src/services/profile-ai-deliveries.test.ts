@@ -253,7 +253,7 @@ export async function runProfileAiDeliveriesTests(opts: { log?: boolean } = {}):
       assertTrue(human.body.includes("Tallet viser ikke hvor mange som så den."), "(d) help text: it does not show how many saw it");
       assertTrue(human.body.includes("var d = y.aiDeliveries;"), "(d) the tile is filled from /api/agents/:id/stats year.aiDeliveries (S2c)");
       assertTrue(human.body.includes("d.value > 0 || partial"), "(d) the tile also shows at 0 while the counting is younger than the window");
-      assertTrue(human.body.includes("textContent = cap(lb.aiDeliveries)") && human.body.includes('"ganger profilen var blant treffene en AI-assistent hentet · " + lb.aiDeliveries'), "(d) at 0 it shows «Siden <dato>»; in the first window «siden <dato>»");
+      assertTrue(human.body.includes("textContent = lb.aiDeliveriesFrom;") && !human.body.includes("cap(lb.aiDeliveries)") && human.body.includes('"ganger profilen var blant treffene en AI-assistent hentet · " + lb.aiDeliveries'), "(d) at 0 it shows «Fra <dato>» (server label); in the first window with deliveries «siden <dato>»");
       assertTrue(human.body.includes('"nb-NO"'), "(d) Norwegian date format on the Norwegian page");
       assertTrue(!human.body.includes("${"), "(d) rendered HTML has no literal ${");
       assertTrue(!/vist i ChatGPT/i.test(human.body), "(d) never «vist i ChatGPT»");

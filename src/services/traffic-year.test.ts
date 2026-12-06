@@ -160,6 +160,9 @@ export async function runTrafficYearTests(opts: { log?: boolean } = {}): Promise
       assertEq(year.trafficYearPeriodLabel(yd.humanViews.since, "en"), "last 12 months", "(a) full window label (en)");
       assertEq(year.trafficYearPeriodLabel("2026-08-13", "nb"), "siden 13. aug. 2026", "(a) partial label (nb)");
       assertEq(year.trafficYearPeriodLabel("2026-08-13", "en"), "since 13 Aug 2026", "(a) partial label (en)");
+      assertEq(year.trafficYearFromLabel("2026-08-13", "en"), "From 13 Aug 2026", "(a) «From <date>» (en), the 0-tile value");
+      assertTrue(year.trafficYearFromLabel("2026-08-13", "nb") === "Fra " + year.trafficYearPeriodLabel("2026-08-13", "nb").slice("siden ".length), "(a) «Fra <dato>» (nb), same date as «siden <dato>»");
+      assertEq([year.trafficYearFromLabel(null, "nb"), year.trafficYearFromLabel(null, "en")], ["", ""], "(a) full window: no «Fra» label");
 
       // A stored row just inside the window but lookups from a later day only.
       insertDay(db, "experiences", "2026-03-01", { views: 5, human: 2, visits: 1, ai: 2, crawler: 0 });
