@@ -15,9 +15,12 @@
 //            Kartverket adresse-API 4-step retry ladder (reusing
 //            geocodeOne/kartverketQuery/transliterate/stripHouseLetterSuffix
 //            from dental-geocode-worker.ts — those helpers are already
-//            generic, taking plain address/postnummer/poststed strings).
-//   Step D — for providers Step A could not (or will never usefully) place
-//            at address precision, fall back to a kommune/fylke-centroid
+//            generic, taking plain address/postnummer/poststed strings),
+//            then the kommune-scoped address query and the Stedsnavn tier.
+//            Rotates (geocode_attempted_at) and parks after
+//            AGENTS_GEOCODE_MAX_ATTEMPTS, and only ever lifts a row.
+//   Step D — for providers with no point at all (Step A's no_match, or no
+//            address), fall back to a kommune/fylke-centroid
 //            lookup via geocodingService, tagged geocode_confidence=
 //            'approximate' so the profile page can render it honestly
 //            (added 2026-07-12, dev-request gardssalg-go-live-gate slice 3
@@ -49,6 +52,7 @@ import {
   type GeocodeDeps,
 } from "./dental-geocode-worker";
 import { geocodingService } from "./geocoding-service";
+import { AGENTS_GEOCODE_MAX_ATTEMPTS } from "./agents-geocode-worker";
 import { isPlausibleNorwayCoord, NORWAY_BBOX } from "./geo-distance";
 import { getJobLastCompletedAt, markJobCompleted, shouldSkipRecentRun } from "./boot-job-gate";
 
@@ -79,16 +83,16 @@ const VERTICAL = "experiences";
 // «Postboks 123, 0150 Oslo» is a real postal address and NOT a location.
 const NON_STREET_HEAD = /^(postboks|postbox|p\.?\s?b\.?|boks|bygg|byggetrinn|sal|rom|inngang|port|kai|spor|plattform|gate\s?nr|rv|fv|ev|e)$/i;
 
-// Monotonic ms stamps for Step F's rotation key (review B2). datetime('now')
+// Monotonic ms stamps for the rotation keys of Step A and Step F (review B2). datetime('now')
 // is 1-second granular, so a whole batch would collapse to a single value and
 // the ORDER BY would fall back to the `id` tiebreaker — reinstating exactly
 // the "same rows every tick" defect the stamp exists to fix. Same helper shape
 // as agents-geocode-worker.ts's nextAttemptStamp().
-let lastMeetingPointStampMs = 0;
-function nextMeetingPointStamp(): string {
+let lastAttemptStampMs = 0;
+function nextAttemptStamp(): string {
   const now = Date.now();
-  lastMeetingPointStampMs = now > lastMeetingPointStampMs ? now : lastMeetingPointStampMs + 1;
-  return new Date(lastMeetingPointStampMs).toISOString();
+  lastAttemptStampMs = now > lastAttemptStampMs ? now : lastAttemptStampMs + 1;
+  return new Date(lastAttemptStampMs).toISOString();
 }
 
 type StreetShapeCore = { street: string; postnummer: string | null; careOfMatch: boolean };
@@ -552,6 +556,116 @@ async function resolveMissingPostnummerViaKommune(
   return pickUnambiguousKartverketHit(freeText.hits, street);
 }
 
+// ─── Step A's provider ladder (Geokoding fase 1, 2026-12-06) ─────────────
+
+type ProviderLadderRow = {
+  id: string;
+  adresse: string;
+  postnummer: string | null;
+  poststed: string | null;
+  kommune: string | null;
+  kommunenummer: string | null;
+  lat: number | null;
+  geocode_confidence: string | null;
+  geocode_attempts: number | null;
+};
+
+type ProviderLiftCounter =
+  | "providers_high"
+  | "providers_medium"
+  | "providers_low"
+  | "providers_sted_fallback"
+  | "providers_kommune_fallback_upgraded"
+  | "providers_postal_mismatch";
+
+type ProviderLift = {
+  lat: number;
+  lng: number;
+  source: string;
+  confidence: "high" | "medium" | "low" | "sted";
+  /** Filled only where the row had none (kommune tier); null = keep the row's own. */
+  postnummer?: string | null;
+  poststed?: string | null;
+  counter: ProviderLiftCounter;
+};
+
+/**
+ * Quality order of experience_providers.geocode_confidence, worst first. A
+ * point may only replace the stored one when its rank is strictly higher —
+ * the no-downgrade rule. NULL and 'no_match' (no point) rank lowest; a value
+ * this worker does not write ranks with 'high', so it is never overwritten.
+ */
+const PROVIDER_CONFIDENCE_RANK: Record<string, number> = {
+  no_match: 0, approximate: 1, sted: 2, low: 3, medium: 4, high: 5,
+};
+export function providerLiftRank(confidence: string | null | undefined): number {
+  if (confidence == null) return 0;
+  return PROVIDER_CONFIDENCE_RANK[confidence] ?? PROVIDER_CONFIDENCE_RANK.high;
+}
+
+/** Runs Step A's ladder for one row; the best corroborated point, or null. Never writes. */
+async function runProviderLadder(
+  row: ProviderLadderRow,
+  deps: GeocodeDeps,
+  stats: ExperiencesGeocodeResult
+): Promise<ProviderLift | null> {
+  const kommune = row.kommune && row.kommune.trim() ? row.kommune : null;
+  const poststed = row.poststed ?? row.kommune ?? "";
+  const parsed = parseAddressLike(row.adresse);
+
+  // 1 + 2 — Kartverket adresse-API ladder, raw text first, then the cleaned street.
+  const attempts: Array<[string, string]> = [[row.adresse, row.postnummer ?? ""]];
+  if (parsed && parsed.street !== row.adresse.trim()) {
+    attempts.push([parsed.street, parsed.postnummer ?? row.postnummer ?? ""]);
+  }
+  for (const [adresse, postnummer] of attempts) {
+    const result = await geocodeOne(adresse, postnummer, poststed, deps);
+    if (result.confidence === "no_match") continue;
+    if (!isPlausibleNorwayCoord(result.lat, result.lng)) {
+      // A geocoder answer that cannot be a Norwegian position is never written.
+      stats.providers_implausible_rejected++;
+      console.warn(
+        `[experiences-geocode] rejected implausible coordinate for provider ${row.id}: ` +
+        `${result.lat}/${result.lng} (${result.reason})`
+      );
+      continue;
+    }
+    return {
+      lat: result.lat, lng: result.lng, source: "kartverket", confidence: result.confidence,
+      counter: result.confidence === "high" ? "providers_high" : result.confidence === "medium" ? "providers_medium" : "providers_low",
+    };
+  }
+  stats.providers_no_match++;
+
+  // 3 — street-shaped: kommune-disambiguated address query (never Stedsnavn).
+  const street = parsed?.street ?? parseStreetShapeWithoutPostnummer(row.adresse)?.street ?? null;
+  if (street) {
+    if (!kommune) return null;
+    const kd = await resolveMissingPostnummerViaKommune(street, kommune, deps.fetchImpl ?? fetch);
+    if (kd.status !== "hit" || !isPlausibleNorwayCoord(kd.lat, kd.lng)) return null;
+    // The "Harstad pattern": a postnummer was already known and still missed.
+    // The coordinate is written; the stored postnummer/poststed are left as
+    // they are (never proven wrong, just unconfirmed) and only filled if empty.
+    const hadStoredPostnummer = !!(row.postnummer && row.postnummer.trim());
+    const postalMismatch = hadStoredPostnummer || !!parsed?.postnummer;
+    return {
+      lat: kd.lat, lng: kd.lng, source: "kartverket_kommune_fallback", confidence: "high",
+      postnummer: hadStoredPostnummer ? row.postnummer : kd.postnummer,
+      poststed: row.poststed && row.poststed.trim() ? row.poststed : kd.poststed,
+      counter: postalMismatch ? "providers_postal_mismatch" : "providers_kommune_fallback_upgraded",
+    };
+  }
+
+  // 4 — a place name: Stedsnavn scoped to the row's own kommune
+  // (dev-request 2026-09-09-opplevagent-stedsetikett-poststed-og-kommunesentroide-kart, Skive 2).
+  const sted = await geocodingService.geocodeStedInKommune(row.adresse, row.kommunenummer, row.kommune);
+  if (!sted || !isPlausibleNorwayCoord(sted.lat, sted.lng)) return null;
+  return {
+    lat: sted.lat, lng: sted.lng, source: "stedsnavn_kommune", confidence: "sted",
+    counter: "providers_sted_fallback",
+  };
+}
+
 export type ExperiencesGeocodeResult = {
   providers_processed: number;
   providers_high: number;
@@ -570,8 +684,8 @@ export type ExperiencesGeocodeResult = {
    */
   providers_sted_fallback: number;
   /**
-   * dev-request 2026-09-12-opplevagent-gateadresse-uten-postnummer: Step D
-   * rows that are street-shaped (parseStreetShapeWithoutPostnummer()) with
+   * dev-request 2026-09-12-opplevagent-gateadresse-uten-postnummer: Step A
+   * (ladder step 3) rows that are street-shaped (parseStreetShapeWithoutPostnummer()) with
    * NO postnummer stored at all, resolved via the kommune-disambiguated
    * Kartverket address query instead of being misrouted to the Stedsnavn
    * tier. geocode_confidence='high', geocode_source=
@@ -583,16 +697,18 @@ export type ExperiencesGeocodeResult = {
    * dev-request 2026-09-12-opplevagent-gateadresse-uten-postnummer, the
    * "Harstad pattern": Step A's own geocodeOne() call already had a STORED
    * postnummer and still came back no_match (the stored postnummer disagrees
-   * with Kartverket's index for that street). Step D's kommune-disambiguated
-   * retry resolved it anyway — the coordinate is written but the row's
+   * with Kartverket's index for that street). The kommune-disambiguated
+   * retry (ladder step 3) resolved it anyway — the coordinate is written but the row's
    * already-stored postnummer/poststed are left untouched (never proven
    * wrong, just unconfirmed), so this is counted distinctly from
    * providers_kommune_fallback_upgraded above rather than silently folded
    * into it.
    */
   providers_postal_mismatch: number;
+  /** Step A rows whose attempt counter reached AGENTS_GEOCODE_MAX_ATTEMPTS this tick (now parked). */
+  providers_parked_now: number;
   // 2026-08-25: a geocoder answer that cannot be a Norwegian position, refused
-  // at the write instead of being stored (see Step A / Step D).
+  // at the write instead of being stored (see Step A).
   providers_implausible_rejected: number;
   // Rows whose already-stored coordinate was impossible and has been cleared
   // so the normal ladder can resolve it properly (Step 0).
@@ -623,7 +739,6 @@ export type { GeocodeDeps };
  * address precision), Step B (propagate provider location -> experiences),
  * Step C (kommune-centroid fallback for experiences still unresolved), each
  * capped at `limit` rows so a large backlog can't runaway a single tick.
- * Sequential and deterministic (ORDER BY id) so re-runs are reproducible.
  */
 export async function experiencesGeocodeTick(
   limit: number = 50,
@@ -643,6 +758,7 @@ export async function experiencesGeocodeTick(
     providers_sted_fallback: 0,
     providers_kommune_fallback_upgraded: 0,
     providers_postal_mismatch: 0,
+    providers_parked_now: 0,
     providers_implausible_rejected: 0,
     providers_coords_reset: 0,
     experiences_coords_reset: 0,
@@ -674,7 +790,7 @@ export async function experiencesGeocodeTick(
   const resetProviderCoords = db.prepare(
     `UPDATE experience_providers
         SET lat = NULL, lon = NULL, geocode_source = NULL, geocode_confidence = NULL,
-            updated_at = datetime('now')
+            geocode_attempted_at = NULL, geocode_attempts = 0, updated_at = datetime('now')
       WHERE lat IS NOT NULL AND lon IS NOT NULL
         AND (lat NOT BETWEEN ${NORWAY_BBOX.minLat} AND ${NORWAY_BBOX.maxLat}
              OR lon NOT BETWEEN ${NORWAY_BBOX.minLon} AND ${NORWAY_BBOX.maxLon})`
@@ -711,109 +827,117 @@ export async function experiencesGeocodeTick(
     }
   }
 
-  // ─── Step A — provider address geocoding ───────────────────────────
-  // Excludes both successfully-geocoded rows (lat IS NOT NULL) and prior
-  // no_match rows (geocode_confidence='no_match'), so the worker is naturally
-  // idempotent across ticks and never re-hammers a dead address.
+  // ─── Step A — provider address ladder, with rotation and parking ────
+  // Geokoding fase 1 (2026-12-06). Step A used to select `lat IS NULL AND
+  // geocode_confidence IS NULL` and so never revisited a row: anything that
+  // once got a no_match or a kommune centroid stayed there for ever, and a
+  // separate manual backlog sweep existed only to work around that. The tick
+  // now drains on its own, with the RFB worker's pattern
+  // (agents-geocode-worker.ts):
+  //   • SELECT every provider with an address that is not yet at the ceiling
+  //     ('high'), never-attempted first, then oldest attempt.
+  //   • ALWAYS STAMP: geocode_attempted_at + geocode_attempts on every attempt,
+  //     whatever the outcome, so an unlifted row rotates to the back.
+  //   • PARK after AGENTS_GEOCODE_MAX_ATTEMPTS consecutive attempts without a
+  //     lift. The counter resets to 0 whenever a row is lifted.
+  //   • NEVER DOWNGRADE: a result replaces the stored point only when it is
+  //     strictly better (providerLiftRank). A row that is not lifted keeps its
+  //     lat/lon/confidence exactly as they were.
+  // Only known ladder values are selected: a stored point with a confidence
+  // this worker did not write (a seed's 'exact', or NULL beside a point) is
+  // never re-geocoded or overwritten.
   //
-  // `postnummer` is NOT required (changed 2026-08-25, Daniel's finding above).
-  // It used to mirror dental-geocode-worker's WHERE clause exactly, which also
-  // demanded a separate postnummer column — but experience_providers routinely
-  // holds the whole address in `adresse` ("Utgårdsveien 4, 1684 Vesterøy")
-  // with postnummer empty, and those rows were dropped straight past the
-  // geocoder into Step D's kommune centroid. geocodeOne() builds a free-text
-  // Kartverket query, so an embedded or absent postcode is fine as long as
-  // there is a street line: both of the rows that exposed this bug resolve on
-  // the FIRST query with 1 hit each. A row whose address genuinely doesn't
-  // resolve still lands on `no_match` and drops to Step D as before — the
-  // fallback is now the last resort it was meant to be, not the first stop.
+  // The ladder (first hit wins):
+  //   1. geocodeOne() on the raw `adresse` (+ postnummer, poststed ?? kommune).
+  //      `postnummer` is not required: experience_providers often holds the
+  //      whole address in `adresse` ("Utgårdsveien 4, 1684 Vesterøy").
+  //   2. geocodeOne() on the cleaned street parseAddressLike() extracts, when
+  //      it differs from the raw text (a "c/o <name>," prefix, a farm name).
+  //   3. A street-shaped address with a kommune: the kommunenavn-scoped
+  //      Kartverket query (resolveMissingPostnummerViaKommune) — for a missing
+  //      postnummer, and for the "Harstad pattern" where a stored or embedded
+  //      postnummer disagrees with Kartverket's index.
+  //   4. Not street-shaped at all (a place name like "Innset"): the Stedsnavn
+  //      lookup scoped to the row's own kommune (geocode_confidence='sted').
+  // A street address is never sent to Stedsnavn, and an ambiguous answer is
+  // never guessed at. Rows with no lift and no point become 'no_match', which
+  // Step D below turns into an honest kommune centroid.
   const providerRows = db
     .prepare(
-      `SELECT id, adresse, postnummer, poststed, kommune
-       FROM experience_providers
-       WHERE adresse IS NOT NULL
-         AND adresse <> ''
-         AND lat IS NULL
-         AND geocode_confidence IS NULL
-       ORDER BY id
-       LIMIT ?`
+      `SELECT id, adresse, postnummer, poststed, kommune, kommunenummer, lat, geocode_confidence, geocode_attempts
+         FROM experience_providers
+        WHERE adresse IS NOT NULL AND TRIM(adresse) <> ''
+          AND (geocode_confidence IN ('no_match', 'approximate', 'sted', 'low', 'medium')
+               OR (geocode_confidence IS NULL AND lat IS NULL))
+          AND COALESCE(geocode_attempts, 0) < ${AGENTS_GEOCODE_MAX_ATTEMPTS}
+        ORDER BY (geocode_attempted_at IS NOT NULL), geocode_attempted_at ASC, id ASC
+        LIMIT ?`
     )
-    .all(limit) as Array<{
-    id: string;
-    adresse: string;
-    postnummer: string | null;
-    poststed: string | null;
-    kommune: string | null;
-  }>;
+    .all(limit) as ProviderLadderRow[];
 
-  const updateProviderGeocoded = db.prepare(
+  const writeProviderLift = db.prepare(
     `UPDATE experience_providers
-        SET lat = ?, lon = ?, geocode_source = 'kartverket', geocode_confidence = ?,
-            updated_at = datetime('now')
+        SET lat = ?, lon = ?, geocode_source = ?, geocode_confidence = ?, postnummer = ?, poststed = ?,
+            geocode_attempted_at = ?, geocode_attempts = 0, updated_at = datetime('now')
       WHERE id = ?`
   );
-  const updateProviderNoMatch = db.prepare(
+  const writeProviderNoMatch = db.prepare(
     `UPDATE experience_providers
         SET geocode_source = 'kartverket', geocode_confidence = 'no_match',
+            geocode_attempted_at = ?, geocode_attempts = COALESCE(geocode_attempts, 0) + 1,
             updated_at = datetime('now')
       WHERE id = ?`
   );
+  // Attempt-only: no position change, so updated_at is left alone.
+  const stampProviderAttempt = db.prepare(
+    `UPDATE experience_providers
+        SET geocode_attempted_at = ?, geocode_attempts = COALESCE(geocode_attempts, 0) + 1
+      WHERE id = ?`
+  );
+  const recordNoLift = (row: ProviderLadderRow) => {
+    try {
+      if (row.lat == null && row.geocode_confidence == null) writeProviderNoMatch.run(nextAttemptStamp(), row.id);
+      else stampProviderAttempt.run(nextAttemptStamp(), row.id);
+      if ((row.geocode_attempts ?? 0) + 1 >= AGENTS_GEOCODE_MAX_ATTEMPTS) stats.providers_parked_now++;
+    } catch (err) {
+      console.error(`[experiences-geocode] could not stamp provider attempt for ${row.id}:`, err);
+    }
+  };
 
   for (const row of providerRows) {
     try {
-      // poststed falls back to kommune: with no postnummer, the place name is
-      // what disambiguates a street that exists in several municipalities.
-      const result = await geocodeOne(
-        row.adresse,
-        row.postnummer ?? "",
-        row.poststed ?? row.kommune ?? "",
-        deps
-      );
       stats.providers_processed++;
-
-      if (result.confidence === "no_match") {
-        stats.providers_no_match++;
-        updateProviderNoMatch.run(row.id);
-      } else if (!isPlausibleNorwayCoord(result.lat, result.lng)) {
-        // Same sanity gate as Step D's write below: a geocoder answer that
-        // cannot be a Norwegian position is treated as no match, never
-        // written. This is what stops a 0/0 from entering the DB at all.
-        stats.providers_no_match++;
-        stats.providers_implausible_rejected++;
-        console.warn(
-          `[experiences-geocode] rejected implausible coordinate for provider ${row.id}: ` +
-          `${result.lat}/${result.lng} (${result.reason})`
+      const lift = await runProviderLadder(row, deps, stats);
+      if (lift && providerLiftRank(lift.confidence) > providerLiftRank(row.geocode_confidence)) {
+        writeProviderLift.run(
+          lift.lat, lift.lng, lift.source, lift.confidence,
+          lift.postnummer ?? row.postnummer, lift.poststed ?? row.poststed,
+          nextAttemptStamp(), row.id
         );
-        updateProviderNoMatch.run(row.id);
+        stats[lift.counter]++;
       } else {
-        if (result.confidence === "high") stats.providers_high++;
-        else if (result.confidence === "medium") stats.providers_medium++;
-        else if (result.confidence === "low") stats.providers_low++;
-        updateProviderGeocoded.run(result.lat, result.lng, result.confidence, row.id);
+        recordNoLift(row);
       }
     } catch (err) {
       stats.errors++;
       console.error(`[experiences-geocode] provider geocoding failed for ${row.id}:`, err);
+      // Errors rotate too, so a row that throws every tick cannot pin the head.
+      recordNoLift(row);
     }
   }
 
   // ─── Step D — provider kommune/fylke-centroid fallback ─────────────
-  // (numbered D, not C, to match the pre-existing Step C below it — this
-  // fills the gap dev-request 2026-07-12-gardssalg-go-live-gate-dark-launch-
-  // og-onboarding slice 3 calls out: rural gårdssalg addresses often never
-  // resolve via the Kartverket adresse-API, so Step A leaves them
-  // geocode_confidence='no_match' and the profile page's map block shows
-  // "posisjon ikke registrert" forever — even though the provider's own
-  // kommune/fylke IS known and geocodable. Mirrors Step C's kommune-centroid
-  // lookup, but writes the PROVIDER's own lat/lon (not an experience's), and
-  // only for rows Step A could not (or will never usefully) resolve at
-  // address precision — never overwrites a real address-level geocode.
-  // geocode_confidence='approximate' tags the result distinctly from
-  // Step A's high/medium/low tiers so the profile route can render an
-  // honest "ca. posisjon" label instead of claiming address precision.
+  // (numbered D, not C, to match the pre-existing Step C below it — dev-request
+  // 2026-07-12-gardssalg-go-live-gate-dark-launch-og-onboarding slice 3: rural
+  // gårdssalg addresses often never resolve via the Kartverket adresse-API,
+  // yet the provider's own kommune/fylke IS known and geocodable.) Only for
+  // rows with no point at all — Step A's no_match rows and rows with no
+  // address — so it never overwrites a real geocode. geocode_confidence=
+  // 'approximate' lets the profile route render an honest "ca. posisjon".
+  // Step A keeps trying to lift these rows on later ticks until they park.
   const providerFallbackRows = db
     .prepare(
-      `SELECT id, adresse, kommune, kommunenummer, fylke, postnummer, poststed
+      `SELECT id, kommune, kommunenummer, fylke
          FROM experience_providers
         WHERE lat IS NULL
           AND (
@@ -827,15 +951,7 @@ export async function experiencesGeocodeTick(
         ORDER BY id
         LIMIT ?`
     )
-    .all(limit) as Array<{
-    id: string;
-    adresse: string | null;
-    kommune: string | null;
-    kommunenummer: string | null;
-    fylke: string | null;
-    postnummer: string | null;
-    poststed: string | null;
-  }>;
+    .all(limit) as Array<{ id: string; kommune: string | null; kommunenummer: string | null; fylke: string | null }>;
 
   const updateProviderApprox = db.prepare(
     `UPDATE experience_providers
@@ -843,80 +959,9 @@ export async function experiencesGeocodeTick(
             updated_at = datetime('now')
       WHERE id = ?`
   );
-  // dev-request 2026-09-09-opplevagent-stedsetikett-poststed-og-kommunesentroide-
-  // kart, Skive 2: same shape as updateProviderApprox, distinct
-  // geocode_source/geocode_confidence so the profile page can render this as
-  // an approximate POINT (see experiences-seo.ts's gardssalgMapPresentation())
-  // rather than the kommune tier's no-point card.
-  const updateProviderSted = db.prepare(
-    `UPDATE experience_providers
-        SET lat = ?, lon = ?, geocode_source = 'stedsnavn_kommune', geocode_confidence = 'sted',
-            updated_at = datetime('now')
-      WHERE id = ?`
-  );
-  // dev-request 2026-09-12-opplevagent-gateadresse-uten-postnummer: the same
-  // "high" address-tier write Step A itself does, reached via a
-  // kommune-disambiguated Kartverket query instead of a postnummer. postnummer/
-  // poststed are passed in pre-resolved (fill-only-if-currently-empty — see
-  // the call site below) so a populated value on the row is NEVER overwritten.
-  const updateProviderKommuneDisambiguated = db.prepare(
-    `UPDATE experience_providers
-        SET lat = ?, lon = ?, geocode_source = 'kartverket_kommune_fallback', geocode_confidence = 'high',
-            postnummer = ?, poststed = ?,
-            updated_at = datetime('now')
-      WHERE id = ?`
-  );
 
   for (const row of providerFallbackRows) {
     try {
-      // dev-request 2026-09-09-opplevagent-stedsetikett-poststed-og-
-      // kommunesentroide-kart, Skive 2: BEFORE falling to the kommune
-      // centroid, try the place name itself when `adresse` holds one.
-      // parseAddressLike() already exists in this file to recognise a real
-      // street address ("<name> <number>"); a place name like "Innset" has no
-      // house number, so it returns null there — which used to be treated as
-      // meaning "this is a place name, not a street" outright. dev-request
-      // 2026-09-12 fix: that conflated two different reasons parseAddressLike()
-      // can return null — a genuine place name (no house number at all) AND a
-      // real street address that is merely missing its postnummer. Only the
-      // former is a place name; parseStreetShapeWithoutPostnummer() tells them
-      // apart. Rows with no adresse (or a genuine street address WITH a
-      // postnummer, which Step A already tried and failed) skip straight to
-      // the unchanged kommune fallback below.
-      let stedGeo = null as Awaited<ReturnType<typeof geocodingService.geocodeStedInKommune>> | null;
-      if (row.adresse && row.adresse.trim() && !parseAddressLike(row.adresse)) {
-        const streetShape = parseStreetShapeWithoutPostnummer(row.adresse);
-        if (streetShape && row.kommune && row.kommune.trim()) {
-          // A real street, just missing its postnummer (or — if row.postnummer
-          // IS already stored — Step A's own geocodeOne() call already tried
-          // that EXACT stored postnummer and it came back no_match: the
-          // "Harstad pattern" postnummer-mismatch case). Either way this is
-          // NOT a place name, so the Stedsnavn lookup below would be the wrong
-          // API for it; try the kommune-disambiguated address query instead.
-          const kd = await resolveMissingPostnummerViaKommune(streetShape.street, row.kommune, deps.fetchImpl ?? fetch);
-          if (kd.status === "hit" && isPlausibleNorwayCoord(kd.lat, kd.lng)) {
-            const hadStoredPostnummer = !!(row.postnummer && row.postnummer.trim());
-            const finalPostnummer = hadStoredPostnummer ? row.postnummer : kd.postnummer;
-            const finalPoststed = row.poststed && row.poststed.trim() ? row.poststed : kd.poststed;
-            updateProviderKommuneDisambiguated.run(kd.lat, kd.lng, finalPostnummer, finalPoststed, row.id);
-            if (hadStoredPostnummer) stats.providers_postal_mismatch++;
-            else stats.providers_kommune_fallback_upgraded++;
-            continue;
-          }
-          // Ambiguous or still no match after the free-text retry — leave
-          // stedGeo null (never query Stedsnavn for a real street) and fall
-          // through to the ordinary kommune/fylke centroid below, same as any
-          // other row this tier cannot confidently place.
-        } else if (!streetShape) {
-          stedGeo = await geocodingService.geocodeStedInKommune(row.adresse, row.kommunenummer, row.kommune);
-        }
-      }
-      if (stedGeo && isPlausibleNorwayCoord(stedGeo.lat, stedGeo.lng)) {
-        updateProviderSted.run(stedGeo.lat, stedGeo.lng, row.id);
-        stats.providers_sted_fallback++;
-        continue;
-      }
-
       // dev-request 2026-07-25 fix 0a: geocodeKommune (Kartverket's kommune
       // REGISTER, keyed on kommunenummer when we have one) instead of the
       // free-text geocode() this used to call. Stedsnavn's fuzzy search
@@ -1183,7 +1228,7 @@ export async function experiencesGeocodeTick(
   // be the reason a row is silently skipped.
   const stampAttempt = (id: string) => {
     try {
-      stampMeetingPointAttempt.run(nextMeetingPointStamp(), id);
+      stampMeetingPointAttempt.run(nextAttemptStamp(), id);
     } catch (err) {
       console.error(`[experiences-geocode] could not stamp meeting_point attempt for ${id}:`, err);
     }
@@ -1210,7 +1255,7 @@ export async function experiencesGeocodeTick(
         stampAttempt(row.id);
         continue;
       }
-      upgradeFromMeetingPoint.run(result.lat, result.lng, nextMeetingPointStamp(), row.id);
+      upgradeFromMeetingPoint.run(result.lat, result.lng, nextAttemptStamp(), row.id);
       stats.experiences_upgraded_to_address++;
       stats.experiences_upgraded_from_meeting_point++;
     } catch (err) {
@@ -1224,608 +1269,4 @@ export async function experiencesGeocodeTick(
 
   stats.duration_ms = Date.now() - start;
   return stats;
-}
-
-// ─── Backlog re-geocode pass — dev-request 2026-09-10-gardssalg-geocode-
-// backlog-sted-retry ──────────────────────────────────────────────────────
-//
-// PRs #840/#841 shipped Step D's Stedsnavn-in-kommune tier just above
-// (providers_sted_fallback), but measured live 2026-09-10 it has hit ZERO
-// rows in production. The cause is Step D's own SELECT — `WHERE lat IS NULL
-// AND (geocode_confidence = 'no_match' OR …)` — which is exactly right for
-// the ordinary tick's documented idempotence ("never re-hammers a dead
-// address"), but has the side effect that the 85 rows already sitting at
-// geocode_confidence='approximate' (a real lat/lon already stored, from
-// BEFORE Skive 2 shipped) are invisible to it forever: they already have a
-// lat/lon, so `lat IS NULL` excludes them on every future tick, no matter how
-// long the worker runs.
-//
-// This is a deliberate, EXPLICIT, BOUNDED exception to that idempotence rule
-// — a distinct entry point, never folded into experiencesGeocodeTick()/Step D
-// itself, so the ordinary tick's own SELECT (and its idempotence contract for
-// dead addresses) stays completely untouched. It only ever looks at rows
-// already at geocode_confidence='approximate' (the readiness report's
-// "kommune" bucket — see GET /admin/gardssalg-outreach-readiness's own
-// bucketing, which treats 'approximate' as the sole provider-level "kommune
-// precision" value), only ever attempts the SAME stedsnavn-in-kommune lookup
-// Step D uses (geocodeStedInKommuneDiagnostic(), the diagnostic twin of
-// geocodeStedInKommune() in geocoding-service.ts — no lookup logic
-// reimplemented here), and — like Step D — REFUSES to write anything it
-// cannot corroborate to the row's own kommune: an honest kommune centroid
-// always beats a wrong precise point, so an ambiguous or no-match lookup
-// leaves the row byte-identical. Never touches `experiences.geo_precision` —
-// Step B/E's own comments already document that propagating a 'sted'-tier
-// provider point down to experiences is a distinct, un-asked-for future
-// slice, and this backlog pass inherits that same boundary unchanged.
-//
-// dev-request 2026-09-11 fix 3 — a row parseAddressLike() now (correctly,
-// since fix 2 above) recognises as street-address-shaped gets a REAL shot at
-// the address tier instead of being skipped outright: geocodeOne() (the same
-// Step A entry point, same GeocodeDeps test-injection seam threaded through
-// as `opts.deps`) is tried against the CLEANED street parseAddressLike()
-// already extracted. A confirmed hit upgrades the row past 'approximate' at
-// address precision (geocode_source='kartverket_backlog'); no match or an
-// implausible coordinate falls back to the exact same skipped_address_shaped
-// counter/action as before — "tried and still couldn't confirm" rather than
-// "never tried". Still never writes a coordinate this pass cannot corroborate.
-//
-// Pagination (dev-request 2026-09-11-backfill-sveip-kan-ikke-paginere-forbi-
-// forste-vindu, PR #852) — an `after` cursor (last-seen id) threads through
-// selectBacklogCandidates()'s WHERE clause so a row that is scanned but
-// SKIPPED (no match / already correct / ambiguous) does not sort right back
-// to the top of the very next call's window: it keeps the exact same column
-// values, so a bare `ORDER BY id LIMIT ?` with no cursor re-selects it
-// forever and the tail of the backlog past `limit` is never reached.
-// `next_after` (the id of the last row this call scanned, or null once a
-// page comes back shorter than `limit` — the backlog is exhausted) is the
-// caller's cue to pass `after: next_after` on the next call, same
-// keyset-pagination contract as GET /admin/providers/all.
-//
-// Cooldown rotation (dev-request 2026-09-11-geocode-backlog-sweep-mangler-
-// cursor-rekkevidde) — the `after` cursor above only rotates within ONE
-// caller's own tracked sequence of calls. This route has no automated
-// scheduled caller of its own (unlike the M0 verification sweep's
-// server-persisted next_offset — gardssalg_website_verification_sweep_state);
-// it is invoked ad hoc, wake to wake, and a wake that does not thread
-// `after` through (the common shape this dev-request's own measurement used)
-// is right back to scanning the same top-of-order rows every time regardless
-// of the cursor's existence. `backlog_sweep_attempted_at` is a second,
-// caller-independent rotation: selectBacklogCandidates()'s WHERE clause
-// additionally excludes any row stamped within the last
-// EXPERIENCES_GEOCODE_BACKLOG_COOLDOWN_HOURS by a `skipped_no_match`/
-// `skipped_address_shaped` outcome, so even a bare, cursor-less call
-// naturally reaches un-tried rows instead of the identical top slice.
-//
-// This deliberately deviates from the dev-request's own literal spec text on
-// one point: it originally described `skipped_address_shaped` rows as
-// structurally OUT of this tier's scope and asked for them to be excluded
-// from the SELECT entirely (never cooled down, never retried) — true when
-// that dev-request was written, but stale by the time this was built. PR
-// #852 (fix 3, shipped the SAME day) gave an address-shaped adresse a real
-// geocodeOne() address-tier attempt instead of skipping it outright, and
-// that is now this backlog pass's single largest source of real upgrades
-// (36 of 79 rows in the 2026-09-11 apply run). Permanently excluding those
-// rows from the SELECT would silently regress that capability. So
-// `skipped_address_shaped` gets the exact same cooldown stamp as
-// `skipped_no_match` instead — both are "tried, got an answer, could not
-// confirm" outcomes that benefit from rotating out of the window, neither is
-// out of scope. `skipped_ambiguous`/`skipped_race`/`error` are never
-// stamped, same "a transport failure is not a no-signal answer" rule
-// admin-dental-brreg-address-sweep.ts's own cooldown column follows.
-
-export type ExperiencesGeocodeBacklogAction =
-  | "upgraded"
-  | "upgraded_address"
-  /** Bug fix 2026-09-12 — the "Harstad pattern" twin of "upgraded_address": the address-tier geocodeOne() call's own (embedded-in-adresse) postnummer came back no_match, but the kommune-disambiguated retry resolved it anyway. */
-  | "upgraded_postal_mismatch"
-  | "would_upgrade"
-  | "would_upgrade_address"
-  /** Dry-run twin of "upgraded_postal_mismatch". */
-  | "would_upgrade_postal_mismatch"
-  | "skipped_address_shaped"
-  | "skipped_ambiguous"
-  | "skipped_no_match"
-  | "skipped_race"
-  | "error";
-
-export type ExperiencesGeocodeBacklogRowOutcome = {
-  provider_id: string;
-  navn: string | null;
-  kommune: string | null;
-  adresse: string;
-  before: { lat: number | null; lon: number | null; geocode_confidence: string | null };
-  action: ExperiencesGeocodeBacklogAction;
-  reason?: string;
-  /** Only set for "upgraded"/"would_upgrade"/"upgraded_address"/"would_upgrade_address"/"upgraded_postal_mismatch"/"would_upgrade_postal_mismatch" — the planned point and its source label (Stedsnavn place name, or the cleaned street for the address tier). */
-  planned?: { lat: number; lon: number; place_name: string };
-};
-
-export type ExperiencesGeocodeBacklogResult = {
-  dry_run: boolean;
-  limit: number;
-  candidates_scanned: number;
-  upgraded: number;
-  /** Fix 3 — address-tier upgrades (parseAddressLike() + geocodeOne()), counted separately from the sted-tier `upgraded` above. */
-  upgraded_address: number;
-  /**
-   * Bug fix 2026-09-12 (post-deploy live verification of PR #854): the
-   * backlog-pass twin of experiencesGeocodeTick()'s Step D
-   * `providers_postal_mismatch` — the address-tier geocodeOne() call above
-   * already had a postnummer embedded in `adresse` and still came back
-   * no_match (the embedded postnummer disagrees with Kartverket's index for
-   * that street). The kommune-disambiguated retry (same
-   * resolveMissingPostnummerViaKommune() helper Step D uses) resolved it
-   * anyway — the coordinate is written but the row's own stored postnummer/
-   * poststed are left untouched (never proven wrong, just unconfirmed), so
-   * this is counted distinctly from `upgraded_address` rather than folded
-   * into it, exactly like Step D keeps it distinct from
-   * `providers_kommune_fallback_upgraded`.
-   */
-  upgraded_postal_mismatch: number;
-  would_upgrade: number;
-  /** Fix 3 — dry-run twin of `upgraded_address`. */
-  would_upgrade_address: number;
-  /** Dry-run twin of `upgraded_postal_mismatch`. */
-  would_upgrade_postal_mismatch: number;
-  skipped_address_shaped: number;
-  skipped_ambiguous: number;
-  skipped_no_match: number;
-  skipped_race: number;
-  errors: number;
-  rows: ExperiencesGeocodeBacklogRowOutcome[];
-  duration_ms: number;
-  /** Keyset pagination cursor — the id of the last row scanned this call, or null once the page came back shorter than `limit` (backlog exhausted). Pass back as `opts.after` on the next call. */
-  next_after: string | null;
-};
-
-// Smaller ceiling than agents-geocode-worker.ts's clampGeocodeBatchLimit
-// (max 200) — this route deliberately re-attempts rows that already have a
-// stored value, so a bounded, resumable chunk matters more here than a big
-// single call. Same "cap style" as LH_DISCOVERY_BATCH_CAP (opplevelser.ts)
-// and this file's own `limit` param, just with its own name/default per the
-// spec's own "30-50 rows per call" instruction.
-export const EXPERIENCES_GEOCODE_BACKLOG_LIMIT_DEFAULT = 40;
-export const EXPERIENCES_GEOCODE_BACKLOG_LIMIT_MAX = 50;
-
-/** Cooldown window (see the module comment above) — a row stamped by a `skipped_no_match`/`skipped_address_shaped` outcome is excluded from the SELECT until this many hours have passed. */
-export const EXPERIENCES_GEOCODE_BACKLOG_COOLDOWN_HOURS = 24;
-
-/** Clamp a caller-supplied batch limit into [1, 50]; non-numbers -> default (mirrors clampGeocodeBatchLimit's shape). */
-export function clampExperiencesGeocodeBacklogLimit(raw: unknown): number {
-  const n = typeof raw === "number" && Number.isFinite(raw) ? Math.floor(raw) : EXPERIENCES_GEOCODE_BACKLOG_LIMIT_DEFAULT;
-  return Math.max(1, Math.min(EXPERIENCES_GEOCODE_BACKLOG_LIMIT_MAX, n));
-}
-
-/**
- * STRICT dry_run parser — same non-negotiable-boolean discipline as
- * agents-geocode-worker.ts's parseDryRunFlag() (review B4: a quoted
- * "true"/"false" is REJECTED rather than silently misread, because a
- * misparsed dry_run on a mutation-rehearsal switch would otherwise perform a
- * real write). The default is flipped relative to that function, though:
- * parseDryRunFlag()'s caller (city-backfill) writes rows that start out
- * EMPTY, so its safe default is "no dry_run field = apply". This route
- * REWRITES rows that already carry a geocoded point, so the safe default has
- * to be the other way — no dry_run field = read-only — matching
- * admin-knowledge.ts's address-norge-suffix-sweep default-safe convention
- * (`dry_run !== false`).
- */
-export function parseExperiencesGeocodeBacklogDryRunFlag(
-  raw: unknown
-): { ok: true; dryRun: boolean } | { ok: false; error: string } {
-  if (raw === undefined || raw === null) return { ok: true, dryRun: true };
-  if (typeof raw === "boolean") return { ok: true, dryRun: raw };
-  return {
-    ok: false,
-    error:
-      `dry_run må være en boolsk verdi (true/false uten anførselstegn) — fikk ${JSON.stringify(raw)}. ` +
-      `Avvist i stedet for tolket: denne ruten skriver over rader som allerede har et geokodet punkt.`,
-  };
-}
-
-/**
- * The backlog SELECT, as its own function so the admin route's queue-status
- * check (before/after, same shape as city-backfill's own
- * cityBackfillQueueStatus()) can share the exact same WHERE clause as the
- * pass itself — the same "one source of truth for eligibility" discipline
- * agents-geocode-worker.ts's own module comment documents for its selector.
- */
-type BacklogCandidateRow = {
-  id: string;
-  navn: string | null;
-  adresse: string;
-  kommune: string | null;
-  kommunenummer: string | null;
-  fylke: string | null;
-  lat: number;
-  lon: number;
-  geocode_confidence: string | null;
-  postnummer: string | null;
-  poststed: string | null;
-};
-
-/**
- * Base eligibility — no `id > ?` cursor, no LIMIT — shared by
- * selectBacklogCandidates() and experiencesGeocodeBacklogQueueStatus() so
- * "pending" always means exactly what the pass would select next (same "one
- * source of truth for eligibility" discipline this file's own module comment
- * documents for agents-geocode-worker.ts's SELECTABLE). The cooldown clause
- * is the module comment's rotation mechanism: a row stamped within the last
- * EXPERIENCES_GEOCODE_BACKLOG_COOLDOWN_HOURS by a skipped_no_match/
- * skipped_address_shaped outcome is excluded until the window elapses.
- */
-const BACKLOG_ELIGIBLE_SQL = `geocode_confidence = 'approximate'
-          AND lat IS NOT NULL AND lon IS NOT NULL
-          AND adresse IS NOT NULL AND adresse <> ''
-          AND (backlog_sweep_attempted_at IS NULL
-               OR backlog_sweep_attempted_at < datetime('now', '-${EXPERIENCES_GEOCODE_BACKLOG_COOLDOWN_HOURS} hours'))`;
-
-function selectBacklogCandidates(
-  db: ReturnType<typeof getDb>,
-  limit: number,
-  after: string
-): BacklogCandidateRow[] {
-  return db
-    .prepare(
-      `SELECT id, navn, adresse, kommune, kommunenummer, fylke, lat, lon, geocode_confidence, postnummer, poststed
-         FROM experience_providers
-        WHERE ${BACKLOG_ELIGIBLE_SQL}
-          AND id > ?
-        ORDER BY id
-        LIMIT ?`
-    )
-    .all(after, limit) as BacklogCandidateRow[];
-}
-
-/** Same base eligibility as the pass's own SELECT (BACKLOG_ELIGIBLE_SQL), no cursor/LIMIT — cheap status check for the admin route's before/after block. */
-export function experiencesGeocodeBacklogQueueStatus(): { pending: number } {
-  const db = getDb(VERTICAL);
-  const row = db
-    .prepare(
-      `SELECT COUNT(*) AS n
-         FROM experience_providers
-        WHERE ${BACKLOG_ELIGIBLE_SQL}`
-    )
-    .get() as { n: number };
-  return { pending: row?.n ?? 0 };
-}
-
-/**
- * Backlog re-geocode pass. Chunked (bounded by `limit`), resumable three ways
- * — a row this call upgrades past 'approximate' is excluded from the very
- * next call's SELECT by the WHERE clause itself (no separate "already
- * processed" bookkeeping needed); a row this call scans but leaves
- * 'approximate' (skipped/ambiguous/no_match) is excluded from the NEXT call
- * by the `after` keyset cursor (`opts.after`, echoed back as
- * `result.next_after`) IF the caller threads it through — without it, a
- * byte-identical skipped row sorts right back to the top of the very next
- * `ORDER BY id LIMIT ?` window and the tail of the backlog past `limit` is
- * never reached; and, independent of whether any caller ever passes `after`
- * at all, a `skipped_no_match`/`skipped_address_shaped` row is additionally
- * excluded from the SELECT for EXPERIENCES_GEOCODE_BACKLOG_COOLDOWN_HOURS via
- * `backlog_sweep_attempted_at` (see the module comment above) — the
- * caller-independent rotation a bare, cursor-less call still benefits from.
- * And dry-run-safe by default (see
- * parseExperiencesGeocodeBacklogDryRunFlag() above). `opts.deps` threads the
- * same GeocodeDeps test-injection seam experiencesGeocodeTick() itself uses,
- * for the fix-3 address-tier geocodeOne() call below.
- */
-export async function runExperiencesGeocodeBacklogPass(
-  limit: number = EXPERIENCES_GEOCODE_BACKLOG_LIMIT_DEFAULT,
-  opts: { dryRun?: boolean; after?: string; deps?: GeocodeDeps } = {}
-): Promise<ExperiencesGeocodeBacklogResult> {
-  const start = Date.now();
-  const dryRun = opts.dryRun !== false;
-  const after = typeof opts.after === "string" ? opts.after : "";
-  const deps: GeocodeDeps = opts.deps ?? {};
-  const db = getDb(VERTICAL);
-
-  const result: ExperiencesGeocodeBacklogResult = {
-    dry_run: dryRun,
-    limit,
-    candidates_scanned: 0,
-    upgraded: 0,
-    upgraded_address: 0,
-    upgraded_postal_mismatch: 0,
-    would_upgrade: 0,
-    would_upgrade_address: 0,
-    would_upgrade_postal_mismatch: 0,
-    skipped_address_shaped: 0,
-    skipped_ambiguous: 0,
-    skipped_no_match: 0,
-    skipped_race: 0,
-    errors: 0,
-    rows: [],
-    duration_ms: 0,
-    next_after: null,
-  };
-
-  const rows = selectBacklogCandidates(db, limit, after);
-  // Keyset cursor for the NEXT call — the last id this call scanned, or null
-  // once a page comes back shorter than `limit` (nothing left to scan). Set
-  // up front from the SELECT itself so it reflects what was scanned even if
-  // an individual row's processing throws below.
-  result.next_after = rows.length === limit && rows.length > 0 ? rows[rows.length - 1].id : null;
-
-  const updateSted = db.prepare(
-    `UPDATE experience_providers
-        SET lat = ?, lon = ?, geocode_source = 'stedsnavn_kommune_backlog', geocode_confidence = 'sted',
-            updated_at = datetime('now')
-      WHERE id = ? AND geocode_confidence = 'approximate'`
-  );
-  // Fix 3 — the address-tier upgrade. Same compare-and-swap guard as
-  // updateSted above: never overwrite a row that moved off 'approximate'
-  // between this call's SELECT and its UPDATE. geocode_confidence is written
-  // from geocodeOne()'s OWN confidence tier (high/medium/low) — the same
-  // honest propagation Step A itself does — rather than a hardcoded value.
-  const updateAddress = db.prepare(
-    `UPDATE experience_providers
-        SET lat = ?, lon = ?, geocode_source = 'kartverket_backlog', geocode_confidence = ?,
-            updated_at = datetime('now')
-      WHERE id = ? AND geocode_confidence = 'approximate'`
-  );
-  // dev-request 2026-09-12-opplevagent-gateadresse-uten-postnummer: same
-  // compare-and-swap guard, same address-tier write shape as updateAddress
-  // above, for a row reached via the kommune-disambiguated query instead of
-  // geocodeOne()'s postnummer ladder. Fixed geocode_confidence='high' (a
-  // single unambiguous Kartverket hit, not a 4-step ladder tier) and its own
-  // geocode_source for provenance, while still clearly an address-tier/
-  // high-confidence source. postnummer/poststed are passed in pre-resolved
-  // (fill-only-if-currently-empty), so a populated value is never overwritten.
-  const updateAddressKommuneFallback = db.prepare(
-    `UPDATE experience_providers
-        SET lat = ?, lon = ?, geocode_source = 'kartverket_backlog_kommune', geocode_confidence = 'high',
-            postnummer = ?, poststed = ?,
-            updated_at = datetime('now')
-      WHERE id = ? AND geocode_confidence = 'approximate'`
-  );
-  // Cooldown rotation stamp (see module comment above) — written for a
-  // skipped_no_match/skipped_address_shaped outcome ONLY, and only outside
-  // dry_run (same "a rehearsal never has side effects" rule the row updates
-  // above already follow, and the same "only a real write stamps the
-  // attempt" convention admin-dental-brreg-address-sweep.ts's own
-  // brreg_address_attempted_at follows). SQL-side datetime('now') — see the
-  // migration's own comment on why this is not a JS-side ISO string.
-  const stampCooldown = db.prepare(
-    `UPDATE experience_providers SET backlog_sweep_attempted_at = datetime('now') WHERE id = ?`
-  );
-  function markCooldown(id: string): void {
-    if (!dryRun) stampCooldown.run(id);
-  }
-
-  for (const row of rows) {
-    result.candidates_scanned++;
-    const before = { lat: row.lat, lon: row.lon, geocode_confidence: row.geocode_confidence };
-    const base = { provider_id: row.id, navn: row.navn, kommune: row.kommune, adresse: row.adresse, before };
-
-    try {
-      // Step D's OWN gate, reused verbatim: an address-SHAPED adresse is not
-      // what the STEDSNAVN tier below is for (a dead STREET address is Step
-      // A's problem, not the sted lookup's) — parseAddressLike() returning
-      // non-null means "this looks like a street". Fix 3 (dev-request
-      // 2026-09-11): rather than skip it outright, give it the real address
-      // tier's own shot first — reusing the CLEANED street parseAddressLike()
-      // already extracted, never re-derived.
-      const parsedAddress = parseAddressLike(row.adresse);
-      if (parsedAddress) {
-        const addressResult = await geocodeOne(
-          parsedAddress.street,
-          parsedAddress.postnummer ?? "",
-          row.kommune ?? row.fylke ?? "",
-          deps
-        );
-
-        if (
-          addressResult.confidence !== "no_match" &&
-          isPlausibleNorwayCoord(addressResult.lat, addressResult.lng)
-        ) {
-          const planned = { lat: addressResult.lat, lon: addressResult.lng, place_name: parsedAddress.street };
-
-          if (dryRun) {
-            result.would_upgrade_address++;
-            result.rows.push({ ...base, action: "would_upgrade_address", planned });
-            continue;
-          }
-
-          const write = updateAddress.run(addressResult.lat, addressResult.lng, addressResult.confidence, row.id);
-          if (write.changes > 0) {
-            result.upgraded_address++;
-            result.rows.push({ ...base, action: "upgraded_address", planned });
-          } else {
-            // Same concurrent-race guard as updateSted below.
-            result.skipped_race++;
-            result.rows.push({
-              ...base, action: "skipped_race",
-              reason: "row's geocode_confidence changed since selection (concurrent run?) — left untouched",
-            });
-          }
-          continue;
-        }
-
-        // Bug fix 2026-09-12 (post-deploy live verification of PR #854, "the
-        // Harstad pattern"): the address-tier call above already had a
-        // postnummer embedded in `adresse` and still came back no_match — the
-        // embedded postnummer may simply disagree with Kartverket's own index
-        // for that street. Step D already retries this exact case via
-        // resolveMissingPostnummerViaKommune() (providers_postal_mismatch);
-        // this was the one place that retry was missing. One retry only, and
-        // only when a kommune is known to scope it — never overwrites the
-        // row's own already-stored postnummer/poststed (mirrors Step D's
-        // discipline exactly: it "won't be empty" here, since a stored
-        // postnummer is what caused this address-tier attempt in the first
-        // place, but the fill-only-if-empty guard is kept for parity anyway).
-        if (row.kommune && row.kommune.trim()) {
-          const kd = await resolveMissingPostnummerViaKommune(parsedAddress.street, row.kommune, deps.fetchImpl ?? fetch);
-
-          if (kd.status === "hit" && isPlausibleNorwayCoord(kd.lat, kd.lng)) {
-            const finalPostnummer = row.postnummer && row.postnummer.trim() ? row.postnummer : kd.postnummer;
-            const finalPoststed = row.poststed && row.poststed.trim() ? row.poststed : kd.poststed;
-            const planned = { lat: kd.lat, lon: kd.lng, place_name: parsedAddress.street };
-
-            if (dryRun) {
-              result.would_upgrade_postal_mismatch++;
-              result.rows.push({ ...base, action: "would_upgrade_postal_mismatch", planned });
-              continue;
-            }
-
-            const write = updateAddressKommuneFallback.run(kd.lat, kd.lng, finalPostnummer, finalPoststed, row.id);
-            if (write.changes > 0) {
-              result.upgraded_postal_mismatch++;
-              result.rows.push({ ...base, action: "upgraded_postal_mismatch", planned });
-            } else {
-              // Same concurrent-race guard as updateSted/updateAddress above.
-              result.skipped_race++;
-              result.rows.push({
-                ...base, action: "skipped_race",
-                reason: "row's geocode_confidence changed since selection (concurrent run?) — left untouched",
-              });
-            }
-            continue;
-          }
-
-          if (kd.status === "ambiguous") {
-            result.skipped_ambiguous++;
-            result.rows.push({
-              ...base, action: "skipped_ambiguous",
-              reason: "kommune-disambiguated postal-mismatch retry returned multiple non-corroborating hits",
-            });
-            continue;
-          }
-          // kd.status === "no_match" — falls through to the unchanged
-          // skipped_address_shaped outcome below, same as before this fix.
-        }
-
-        // Tried the address tier (and, if a kommune was known, the
-        // postal-mismatch retry too) and it could not confirm a point — same
-        // counter/action as before fix 3, but now honestly "attempted and
-        // still unconfirmed" rather than "never attempted".
-        result.skipped_address_shaped++;
-        markCooldown(row.id);
-        result.rows.push({
-          ...base, action: "skipped_address_shaped",
-          reason: "adresse is street-address-shaped; address-tier geocode attempted but returned no confirmable Norwegian match",
-        });
-        continue;
-      }
-
-      // parseAddressLike() returned null — either a genuine place name (no
-      // house number at all) or, dev-request 2026-09-12-opplevagent-
-      // gateadresse-uten-postnummer, a real street address that is missing
-      // ONLY its postnummer. parseStreetShapeWithoutPostnummer() tells the
-      // two apart; only the latter gets a real address-tier shot here — a
-      // genuine place name still falls straight to the Stedsnavn diagnostic
-      // below, unchanged.
-      const streetShape = parseStreetShapeWithoutPostnummer(row.adresse);
-      if (streetShape && row.kommune && row.kommune.trim()) {
-        const kd = await resolveMissingPostnummerViaKommune(streetShape.street, row.kommune, deps.fetchImpl ?? fetch);
-
-        if (kd.status === "hit" && isPlausibleNorwayCoord(kd.lat, kd.lng)) {
-          const planned = { lat: kd.lat, lon: kd.lng, place_name: streetShape.street };
-          const finalPostnummer = row.postnummer && row.postnummer.trim() ? row.postnummer : kd.postnummer;
-          const finalPoststed = row.poststed && row.poststed.trim() ? row.poststed : kd.poststed;
-
-          if (dryRun) {
-            result.would_upgrade_address++;
-            result.rows.push({ ...base, action: "would_upgrade_address", planned });
-            continue;
-          }
-
-          const write = updateAddressKommuneFallback.run(kd.lat, kd.lng, finalPostnummer, finalPoststed, row.id);
-          if (write.changes > 0) {
-            result.upgraded_address++;
-            result.rows.push({ ...base, action: "upgraded_address", planned });
-          } else {
-            // Same concurrent-race guard as updateSted/updateAddress above.
-            result.skipped_race++;
-            result.rows.push({
-              ...base, action: "skipped_race",
-              reason: "row's geocode_confidence changed since selection (concurrent run?) — left untouched",
-            });
-          }
-          continue;
-        }
-
-        if (kd.status === "ambiguous") {
-          result.skipped_ambiguous++;
-          result.rows.push({
-            ...base, action: "skipped_ambiguous",
-            reason: "kommune-disambiguated address query returned multiple non-corroborating hits",
-          });
-          continue;
-        }
-
-        // no_match after both the kommunenavn-scoped query and the free-text
-        // retry — this genuinely is a street address, so the Stedsnavn
-        // diagnostic below (place names only) would be the wrong API for it.
-        // Same "tried, couldn't confirm" outcome as the parsedAddress branch
-        // above, just for the missing-postnummer path.
-        result.skipped_address_shaped++;
-        markCooldown(row.id);
-        result.rows.push({
-          ...base, action: "skipped_address_shaped",
-          reason: "adresse is street-address-shaped but missing a postnummer; kommune-disambiguated address-tier geocode attempted but returned no confirmable Norwegian match",
-        });
-        continue;
-      }
-
-      const outcome = await geocodingService.geocodeStedInKommuneDiagnostic(row.adresse, row.kommunenummer, row.kommune);
-
-      if (outcome.status === "ambiguous") {
-        result.skipped_ambiguous++;
-        result.rows.push({ ...base, action: "skipped_ambiguous", reason: outcome.reason });
-        continue;
-      }
-      if (outcome.status === "no_match") {
-        result.skipped_no_match++;
-        markCooldown(row.id);
-        result.rows.push({ ...base, action: "skipped_no_match", reason: outcome.reason });
-        continue;
-      }
-
-      // resolved — but never trust a geocoder answer that cannot be a
-      // Norwegian position, the exact same sanity gate as Step A/D above.
-      if (!isPlausibleNorwayCoord(outcome.geo.lat, outcome.geo.lng)) {
-        result.skipped_no_match++;
-        markCooldown(row.id);
-        result.rows.push({
-          ...base, action: "skipped_no_match",
-          reason: `Stedsnavn hit (${outcome.geo.lat}/${outcome.geo.lng}) is not a plausible Norwegian position`,
-        });
-        continue;
-      }
-
-      const planned = { lat: outcome.geo.lat, lon: outcome.geo.lng, place_name: outcome.geo.name };
-
-      if (dryRun) {
-        result.would_upgrade++;
-        result.rows.push({ ...base, action: "would_upgrade", planned });
-        continue;
-      }
-
-      const write = updateSted.run(outcome.geo.lat, outcome.geo.lng, row.id);
-      if (write.changes > 0) {
-        result.upgraded++;
-        result.rows.push({ ...base, action: "upgraded", planned });
-      } else {
-        // Compare-and-swap missed: the row moved off geocode_confidence=
-        // 'approximate' between this call's SELECT and its UPDATE (e.g. the
-        // ordinary tick ran concurrently, or a prior chunk in the same call
-        // already… no, `id` rows are only visited once per call — this is the
-        // concurrent-process case). Never double-write; report it plainly
-        // rather than silently dropping it (review discipline: a resumable
-        // batch must never look like it did nothing when it actually raced).
-        result.skipped_race++;
-        result.rows.push({
-          ...base, action: "skipped_race",
-          reason: "row's geocode_confidence changed since selection (concurrent run?) — left untouched",
-        });
-      }
-    } catch (err) {
-      result.errors++;
-      result.rows.push({ ...base, action: "error", reason: String((err as any)?.message || err) });
-      console.error(`[experiences-geocode-backlog] row ${row.id} failed:`, err);
-    }
-  }
-
-  result.duration_ms = Date.now() - start;
-  return result;
 }
