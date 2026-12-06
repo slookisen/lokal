@@ -20700,8 +20700,8 @@ withMemoryVerticalDb("EXPERIENCES_DB_PATH", () => {
   // surfaces the ChatGPT Custom GPT (human "try it now" entry point).
   const expAgentCard = require("../src/services/experiences-agent-card") as typeof import("../src/services/experiences-agent-card");
   assertTrue(
-    landing.body.includes(`href="${expAgentCard.OPPLEVAGENT_CUSTOM_GPT_URL}"`),
-    "orch19-06n: landing endpoints list links the ChatGPT Custom GPT URL"
+    landing.body.includes(`href="${expAgentCard.OPPLEVAGENT_CHATGPT_APP_URL}"`),
+    "orch19-06n: landing endpoints list links the ChatGPT app URL"
   );
   assertTrue(/ChatGPT ↗/.test(landing.body), "orch19-06o: landing endpoints list shows 'ChatGPT ↗' link text");
 
