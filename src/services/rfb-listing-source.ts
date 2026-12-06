@@ -20,7 +20,7 @@ import { getDb } from "../database/init";
 import { RFB_PARAPLY_EMAIL_DOMAINS } from "../agents/lokal-agent-verifier";
 import { emailDomain, isFreeMailDomain, isHostedPlatformHost, registrableDomain } from "./claim-domain-rule";
 import { fetchPage } from "./fetch-page";
-import { domainTiesToName, getRegistrationPrecheckDeps } from "./registration-precheck";
+import { domainTiesToName, getRegistrationPrecheckDeps, pageShowsName } from "./registration-precheck";
 import { activeRfbProfileWhereSql, findRfbDomainEmailSiblings } from "./rfb-domain-siblings";
 
 type Db = ReturnType<typeof getDb>;
@@ -215,6 +215,47 @@ export async function judgeListingEmail(
     if (code === "ENOTFOUND" || code === "ENODATA") return { accepted: false, reason: "no_mx" };
     return { accepted: false, reason: "mx_lookup_failed" };
   }
+}
+
+/**
+ * The listing page is this producer's page: the producer name is shown on it.
+ * Bondens marked answers 200 with a generic page for an unknown slug (soft
+ * 404), so a 200 alone does not prove the listing exists.
+ */
+export function listingShowsProducer(html: string, producerName: string): boolean {
+  return pageShowsName(html, producerName);
+}
+
+/**
+ * Dedup keys from the body e-mail in listing mode, independent of whether the
+ * e-mail rule lets it be STORED: an address shown verbatim in the listing and
+ * not on an umbrella domain still identifies the business. `url` is its own
+ * domain as a website (empty for free-mail), so an existing profile whose
+ * website is on that domain is found as a duplicate.
+ */
+export function listingDedupKeys(html: string, email: string): { email: string; url: string } {
+  const domain = emailDomain(email);
+  if (!domain || isUmbrellaEmailDomain(domain) || !listingShowsEmail(html, email)) return { email: "", url: "" };
+  if (isFreeMailDomain(domain)) return { email: email.trim(), url: "" };
+  return { email: email.trim(), url: `https://${registrableDomain(domain) ?? domain}/` };
+}
+
+/** The last 8 digits of each phone-like number on the page (Norwegian numbers; +47/0047 dropped). */
+function phoneKeys(text: string): Set<string> {
+  const out = new Set<string>();
+  for (const m of text.match(/\+?\d[\d\s.()-]{6,}\d/g) ?? []) {
+    const d = m.replace(/\D/g, "");
+    if (d.length >= 8) out.add(d.slice(-8));
+  }
+  return out;
+}
+
+/** The phone number occurs on the listing page (digits compared, last 8). */
+export function listingShowsPhone(html: string, phone: string): boolean {
+  const d = phone.replace(/\D/g, "");
+  if (d.length < 8) return false;
+  const page = decodeBasicEntities(html).replace(/&nbsp;|&#160;/gi, " ");
+  return phoneKeys(page).has(d.slice(-8));
 }
 
 /** An existing profile that already carries this listing as its source (tag), or null. */

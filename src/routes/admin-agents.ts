@@ -131,7 +131,8 @@ import { readDebioVerified } from "../services/debio-approval";
 import { knowledgeService, findRegisterSiblingMatch } from "../services/knowledge-service";
 import { findRegisterDomainEmailMatch, RFB_PLACEHOLDER_CONTACT_EMAIL } from "../services/rfb-domain-siblings";
 import {
-  findProfileByListingUrl, getListingFetch, judgeListingEmail, LISTING_SOURCE_TYPE, listingUrlTag, parseListingUrl,
+  findProfileByListingUrl, getListingFetch, judgeListingEmail, LISTING_SOURCE_TYPE, listingDedupKeys, listingShowsPhone,
+  listingShowsProducer, listingUrlTag, parseListingUrl,
 } from "../services/rfb-listing-source";
 // D3b (POST /register duplicate fill): the shared "is customer / owner-locked"
 // rule (agents.claimed_at set OR a verified agent_claims row) — one definition.
@@ -875,7 +876,11 @@ router.post("/register", async (req: Request, res: Response) => {
     // profile is created without e-mail and the response says why.
     let listingFetchedAt: string | null = null;
     let listingEmailOutcome: { email_stored: boolean; email_rejected_reason?: string } | null = null;
+    let listingPhoneOutcome: { phone_stored: boolean; phone_rejected_reason?: string } | null = null;
     let effectiveEmail = trimmedEmail;
+    let effectivePhone = trimmedPhone;
+    let dedupUrl: unknown = url;
+    let dedupEmail = trimmedEmail;
     if (listing) {
       const existingByListing = findProfileByListingUrl(db, listing.url);
       if (existingByListing) {
@@ -896,8 +901,30 @@ router.post("/register", async (req: Request, res: Response) => {
         });
         return;
       }
+      // Soft 404: an unknown slug still answers 200 with a generic page, so the
+      // producer's name must be on the page. Nothing is written otherwise.
+      if (!listingShowsProducer(page.html, String(name))) {
+        res.status(422).json({
+          error: "listing_not_found",
+          detail: "the producer name is not shown on the listing page; nothing was registered",
+        });
+        return;
+      }
       listingFetchedAt = new Date().toISOString();
       effectiveEmail = "";
+      // Dedup uses the address the listing shows even when the e-mail rule
+      // refuses to store it (e.g. other_business_domain), plus its domain as a
+      // website domain — so a listing for a business we already have is a
+      // duplicate, not a second profile.
+      const keys = trimmedEmail ? listingDedupKeys(page.html, trimmedEmail) : { email: "", url: "" };
+      dedupEmail = keys.email;
+      dedupUrl = keys.url;
+      // Phone: only when the number is on the listing page.
+      if (trimmedPhone) {
+        const shown = listingShowsPhone(page.html, trimmedPhone);
+        effectivePhone = shown ? trimmedPhone : "";
+        listingPhoneOutcome = shown ? { phone_stored: true } : { phone_stored: false, phone_rejected_reason: "not_in_listing" };
+      }
       if (trimmedEmail) {
         const verdict = await judgeListingEmail(db, { email: trimmedEmail, producerName: String(name), listingHtml: page.html });
         if (verdict.accepted) {
@@ -926,9 +953,9 @@ router.post("/register", async (req: Request, res: Response) => {
     // writes nothing (except the D3b fill when that flag is on).
     if (vertical_id === "rfb") {
       const hit = findRegisterDomainEmailMatch(db, {
-        url,
+        url: dedupUrl,
         org_nr: (req.body as { org_nr?: unknown }).org_nr,
-        email: effectiveEmail,
+        email: dedupEmail,
       });
       if (hit) {
         res.json({
@@ -1051,7 +1078,7 @@ router.post("/register", async (req: Request, res: Response) => {
     // mergeFieldProvenance — the SAME field_provenance merge every other
     // admin write path in this codebase uses — rather than hand-rolling a
     // new shape.
-    if (effectiveEmail || trimmedPhone || listing) {
+    if (effectiveEmail || effectivePhone || listing) {
       const nowIso = new Date().toISOString();
       // source_type: prefer the caller's own `source` (e.g.
       // "lokal-agent-discovery"); fall back to a generic label when absent
@@ -1083,7 +1110,13 @@ router.post("/register", async (req: Request, res: Response) => {
             : { value: effectiveEmail, source_type: sourceType, fetched_at: nowIso },
         ];
       }
-      if (trimmedPhone) incoming.phone = [{ value: trimmedPhone, source_type: sourceType, fetched_at: nowIso }];
+      if (effectivePhone) {
+        incoming.phone = [
+          listing
+            ? { value: effectivePhone, source_type: LISTING_SOURCE_TYPE[listing.kind], fetched_at: listingFetchedAt!, source_url: listing.url }
+            : { value: effectivePhone, source_type: sourceType, fetched_at: nowIso },
+        ];
+      }
       // The listing as the profile's source (slice 3 reads this key).
       if (listing) {
         incoming.listing_source = [
@@ -1094,7 +1127,7 @@ router.post("/register", async (req: Request, res: Response) => {
 
       db.prepare(
         `UPDATE agent_knowledge SET email = ?, phone = ?, field_provenance = ?, updated_at = ? WHERE agent_id = ?`
-      ).run(effectiveEmail || null, trimmedPhone || null, JSON.stringify(mergedProv), nowIso, id);
+      ).run(effectiveEmail || null, effectivePhone || null, JSON.stringify(mergedProv), nowIso, id);
     }
 
     res.status(201).json({
@@ -1105,7 +1138,7 @@ router.post("/register", async (req: Request, res: Response) => {
       contact_email: contactEmailValue,
       message: "Agent registered",
       ...(listing
-        ? { listing_source: { kind: listing.kind, url: listing.url, fetched_at: listingFetchedAt }, ...listingEmailOutcome }
+        ? { listing_source: { kind: listing.kind, url: listing.url, fetched_at: listingFetchedAt }, ...listingEmailOutcome, ...listingPhoneOutcome }
         : {}),
     });
   } catch (err: any) {
