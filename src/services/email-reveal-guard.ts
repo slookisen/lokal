@@ -68,14 +68,55 @@
  * (routes/experiences-seo.ts) to the experiences counter. The Opplevagent
  * MCP/REST/A2A answers give no producer e-mail (S-A0), so nothing else there.
  *
- * Not yet: S-A2 (verified AI readers via reverse DNS — hook:
- * emailRevealLimitFor), S-A4 (trap address), S-D (contact form) and the RFB
- * REST/A2A/MCP answers (S-A5).
+ * Slice 6 (S-A5, RFB REST + A2A) wires the rettfrabonden.com API answers to
+ * the same rfb counter via emailWithheldIds: GET /api/marketplace/agents/:id
+ * /card, /info and /vcard, the contact blocks of POST /discover and GET
+ * /search, contact_handoffs of POST /cart/:id/submit (routes/marketplace.ts,
+ * routes/marketplace-cart.ts), and the A2A per-producer card (x-knowledge) and
+ * agent/info (routes/a2a.ts). The RFB MCP answers are not wired yet.
+ *
+ * S-A2 (verified AI readers): emailRevealLimitFor gives a known AI reader /
+ * search fetcher whose origin is verified (forward-confirmed reverse DNS for
+ * Google / Bing / Apple, the operator's published IP list for OpenAI,
+ * Anthropic and Perplexity) the higher EMAIL_REVEAL_AI_READER_PER_HOUR
+ * (default 300) instead of the base limit. The User-Agent only picks the operator to verify against; it
+ * never raises the limit by itself. Registry, accepted domains per operator
+ * the IP-list sources and the cache: services/email-reveal-ai-readers.ts.
+ * Never blocks on DNS or on a list fetch: a cache miss (or a list not loaded
+ * yet) gets the base limit for that request and starts one background
+ * lookup / fetch; later requests use the result. Counting is unchanged (same store, key and window);
+ * only the limit differs. CCBot (S-A3) is checked first and never gets
+ * e-mail. Switch off for the host → nothing of this runs (no DNS lookup, no
+ * list fetch). One log line `email_reveal_ai_reader_verified` (operator,
+ * host, hashed client — never the IP) per successful verification, and one
+ * `email_reveal_ai_reader_ip_list` (list id, outcome, prefix count or failure
+ * reason — never an IP) per list fetch.
+ *
+ * Both limits are capped at EMAIL_REVEAL_MAX_LIMIT (1000): a larger whole
+ * number is cut to the cap (per-client memory grows with the limit).
+ *
+ * S-A4 (trap address): a client that fetches the trap path (served by
+ * services/email-reveal-trap.ts on all three hosts, disallowed for every
+ * robot in robots.txt) is recorded here with recordEmailRevealTrapHit and
+ * gets NO e-mail for EMAIL_REVEAL_TRAP_BLOCK_MS (24 h) on that host:
+ * revealEmailFor withholds every id exactly as over the limit (reason
+ * "trap_blocked" in the log line), so every surface already wired to
+ * revealEmailFor / emailWithheldIds honours the block with no change of its
+ * own. Pages render as normal otherwise (shared IPs are not locked out). The
+ * block is keyed like the counter (same salted hash, IPv6 per /56), per host,
+ * per process (with N machines a client is blocked only on the machine that
+ * served its trap hit), at most EMAIL_REVEAL_TRAP_MAX_BLOCKED keys per host
+ * (expired ones pruned first, else the oldest block is dropped). Nobody is
+ * exempt — verified AI readers included: a hit means robots.txt was ignored.
+ * Switch off for the host → nothing is recorded and nothing changes.
+ *
+ * Not yet: S-D (contact form) and the RFB MCP answers (S-A5).
  */
 
 import crypto from "crypto";
-import type { Request } from "express";
+import type { Request, Response } from "express";
 import { createStatsKey } from "../middleware/client-ip";
+import { AiReaderVerifier, aiReaderEntryOf, type AiReaderVerifierOptions } from "./email-reveal-ai-readers";
 
 export type EmailRevealHost = "dental" | "rfb" | "experiences";
 
@@ -87,9 +128,17 @@ export const EMAIL_REVEAL_SWITCH_ENV: Readonly<Record<EmailRevealHost, string>> 
 
 export const EMAIL_REVEAL_LIMIT_ENV = "EMAIL_REVEAL_PER_IP_PER_HOUR";
 export const EMAIL_REVEAL_DEFAULT_LIMIT = 30;
+export const EMAIL_REVEAL_AI_READER_LIMIT_ENV = "EMAIL_REVEAL_AI_READER_PER_HOUR";
+export const EMAIL_REVEAL_AI_READER_DEFAULT_LIMIT = 300;
+/** Upper bound for both limits (a larger configured value is cut to this). */
+export const EMAIL_REVEAL_MAX_LIMIT = 1000;
 export const EMAIL_REVEAL_WINDOW_MS = 60 * 60_000;
 /** Clients kept per host before the least recently seen is evicted. */
 export const EMAIL_REVEAL_MAX_CLIENTS = 20_000;
+/** S-A4: how long a trap hit withholds e-mail from that client (24 h). */
+export const EMAIL_REVEAL_TRAP_BLOCK_MS = 24 * 60 * 60_000;
+/** S-A4: blocked clients kept per host before the oldest block is dropped. */
+export const EMAIL_REVEAL_TRAP_MAX_BLOCKED = 20_000;
 const MAX_PROFILE_ID_LEN = 64;
 const LOGGED_IDS = 5;
 
@@ -101,11 +150,21 @@ export function emailRevealGuardEnabled(host: EmailRevealHost, env: Env = proces
   return raw === "on" || raw === "1" || raw === "true";
 }
 
-/** EMAIL_REVEAL_PER_IP_PER_HOUR as a whole number ≥ 0; anything else → the default (30). */
+/** A whole number ≥ 0 (at most six digits), cut to EMAIL_REVEAL_MAX_LIMIT; anything else → `fallback`. */
+function parseLimit(raw: string | undefined, fallback: number): number {
+  const v = (raw ?? "").trim();
+  if (!/^\d{1,6}$/.test(v)) return fallback;
+  return Math.min(Number(v), EMAIL_REVEAL_MAX_LIMIT);
+}
+
+/** EMAIL_REVEAL_PER_IP_PER_HOUR as a whole number ≥ 0, at most 1000; anything else → the default (30). */
 export function emailRevealBaseLimit(env: Env = process.env): number {
-  const raw = (env[EMAIL_REVEAL_LIMIT_ENV] ?? "").trim();
-  if (!/^\d{1,6}$/.test(raw)) return EMAIL_REVEAL_DEFAULT_LIMIT;
-  return Number(raw);
+  return parseLimit(env[EMAIL_REVEAL_LIMIT_ENV], EMAIL_REVEAL_DEFAULT_LIMIT);
+}
+
+/** EMAIL_REVEAL_AI_READER_PER_HOUR as a whole number ≥ 0, at most 1000; anything else → the default (300). */
+export function emailRevealAiReaderLimit(env: Env = process.env): number {
+  return parseLimit(env[EMAIL_REVEAL_AI_READER_LIMIT_ENV], EMAIL_REVEAL_AI_READER_DEFAULT_LIMIT);
 }
 
 /** Whether a User-Agent is Common Crawl's (S-A3): «CCBot» anywhere, any case. */
@@ -113,14 +172,47 @@ export function isCcBotUserAgent(ua: string | undefined | null): boolean {
   return typeof ua === "string" && /ccbot/i.test(ua);
 }
 
+let aiReaders: AiReaderVerifier | null = null;
+let aiReaderOpts: AiReaderVerifierOptions = {};
+let logLine: (line: string) => void = (line) => console.log(line);
+
+/** Created on first use, so nothing (not even a resolver) exists while every switch is off. */
+function aiReaderVerifier(): AiReaderVerifier {
+  if (!aiReaders) {
+    aiReaders = new AiReaderVerifier({
+      ...aiReaderOpts,
+      onVerified: (entry, context) => {
+        logLine(JSON.stringify({ evt: "email_reveal_ai_reader_verified", operator: entry.operator, token: entry.token, ...context }));
+      },
+      onIpListEvent: (event) => {
+        logLine(JSON.stringify({ evt: "email_reveal_ai_reader_ip_list", ...event }));
+      },
+    });
+  }
+  return aiReaders;
+}
+
 /**
- * The per-hour limit for this request. S-A2 plugs in here: a known AI reader
- * whose origin is verified (reverse DNS or the operator's published ranges)
- * gets a higher limit. Not built in slice 1, so every client gets the base
- * limit.
+ * The per-hour limit for this request (S-A2). A User-Agent from the AI-reader
+ * registry whose IP is verified (forward-confirmed reverse DNS, cached; or in
+ * the operator's published IP list for that fetcher) gets
+ * max(baseLimit, EMAIL_REVEAL_AI_READER_PER_HOUR); everyone else — unknown
+ * UA, a cache miss (verification then starts in the background), a list not
+ * loaded yet, an IP outside the list, a failed or timed-out lookup — gets
+ * baseLimit. Synchronous; never waits for DNS or a list fetch. CCBot is never raised (and revealEmailFor
+ * checks it before calling this). `client` is the hashed client id for the
+ * verification log line.
  */
-export function emailRevealLimitFor(_req: Request, _host: EmailRevealHost, baseLimit: number): number {
-  return baseLimit;
+export function emailRevealLimitFor(req: Request, host: EmailRevealHost, baseLimit: number, client?: string): number {
+  const ua = typeof req.headers?.["user-agent"] === "string" ? req.headers["user-agent"] : undefined;
+  if (isCcBotUserAgent(ua)) return baseLimit;
+  const entry = aiReaderEntryOf(ua);
+  if (!entry || (entry.method === "ip_list" && !entry.ipList)) return baseLimit;
+  const aiLimit = emailRevealAiReaderLimit();
+  if (aiLimit <= baseLimit) return baseLimit; // nothing to gain: no lookup
+  if (typeof req.ip !== "string" || req.ip.trim() === "") return baseLimit;
+  const context: Record<string, string> = client ? { host, client } : { host };
+  return aiReaderVerifier().isVerified(req.ip, entry, context) ? aiLimit : baseLimit;
 }
 
 // ─── Store ──────────────────────────────────────────────────────────────
@@ -214,8 +306,101 @@ export class EmailRevealStore {
   }
 }
 
+// ─── Trap blocks (S-A4) ─────────────────────────────────────────────────
+
+export interface EmailRevealTrapStoreOptions {
+  now?: () => number;
+  blockMs?: number;
+  maxBlocked?: number;
+}
+
+/**
+ * Clients blocked by a trap hit, per host: hashed client key → when the
+ * block ends. In memory, per process, bounded by maxBlocked per host.
+ */
+export class EmailRevealTrapStore {
+  private readonly now: () => number;
+  private readonly blockMs: number;
+  private readonly maxBlocked: number;
+  private readonly hosts = new Map<EmailRevealHost, Map<string, number>>();
+  private lastSweep = 0;
+
+  constructor(opts: EmailRevealTrapStoreOptions = {}) {
+    this.now = opts.now ?? Date.now;
+    this.blockMs = opts.blockMs ?? EMAIL_REVEAL_TRAP_BLOCK_MS;
+    this.maxBlocked = Math.max(1, opts.maxBlocked ?? EMAIL_REVEAL_TRAP_MAX_BLOCKED);
+  }
+
+  /** Blocks `clientKey` on `host` from now for blockMs (a new hit renews it). Returns whether it was already blocked. */
+  block(host: EmailRevealHost, clientKey: string): boolean {
+    const now = this.now();
+    const blocked = this.blockedOf(host);
+    this.sweep(now);
+    const until = blocked.get(clientKey);
+    const wasBlocked = until !== undefined && until > now;
+    blocked.delete(clientKey); // re-insert below: Map order = oldest block first
+    if (blocked.size >= this.maxBlocked) {
+      for (const [key, end] of blocked) if (end <= now) blocked.delete(key);
+      while (blocked.size >= this.maxBlocked) blocked.delete(blocked.keys().next().value as string);
+    }
+    blocked.set(clientKey, now + this.blockMs);
+    return wasBlocked;
+  }
+
+  /** Whether `clientKey` is blocked on `host` right now. */
+  isBlocked(host: EmailRevealHost, clientKey: string): boolean {
+    const blocked = this.hosts.get(host);
+    const until = blocked?.get(clientKey);
+    if (until === undefined) return false;
+    if (until > this.now()) return true;
+    blocked!.delete(clientKey);
+    return false;
+  }
+
+  /** Blocked clients held for a host (tests: the memory bound). */
+  size(host: EmailRevealHost): number {
+    return this.hosts.get(host)?.size ?? 0;
+  }
+
+  private blockedOf(host: EmailRevealHost): Map<string, number> {
+    let blocked = this.hosts.get(host);
+    if (!blocked) { blocked = new Map(); this.hosts.set(host, blocked); }
+    return blocked;
+  }
+
+  /** Drops every expired block; at most once a minute. */
+  private sweep(now: number): void {
+    if (now - this.lastSweep < 60_000) return;
+    this.lastSweep = now;
+    for (const blocked of this.hosts.values()) {
+      for (const [key, end] of blocked) if (end <= now) blocked.delete(key);
+    }
+  }
+}
+
 let store = new EmailRevealStore();
-let logLine: (line: string) => void = (line) => console.log(line);
+let trapStore = new EmailRevealTrapStore();
+
+/** The short hashed client id used in log lines (never the IP). */
+function logClientId(key: string): string {
+  return Buffer.from(key, "base64url").toString("hex", 0, 6);
+}
+
+/**
+ * S-A4: records a hit on the trap path for this request's client on `host`.
+ * "off" = the switch for `host` is off (nothing recorded, no log); "no_ip" =
+ * no usable req.ip (nothing recorded); "blocked" = blocked for 24 h from now
+ * ("renewed" when it already was). One JSON log line per recorded hit, with
+ * the host and the hashed client id — never the IP.
+ */
+export function recordEmailRevealTrapHit(req: Request, host: EmailRevealHost): "off" | "no_ip" | "blocked" | "renewed" {
+  if (!emailRevealGuardEnabled(host)) return "off";
+  if (typeof req.ip !== "string" || req.ip.trim() === "") return "no_ip";
+  const key = store.clientKey(req.ip);
+  const renewed = trapStore.block(host, key);
+  logLine(JSON.stringify({ evt: "email_reveal_trap_hit", host, reason: "trap_hit", client: logClientId(key), renewed }));
+  return renewed ? "renewed" : "blocked";
+}
 
 /**
  * The ids in `profileIds` (each a profile that HAS an e-mail in this answer)
@@ -226,7 +411,7 @@ export function revealEmailFor(req: Request, host: EmailRevealHost, profileIds: 
   if (!emailRevealGuardEnabled(host)) return null;
   if (profileIds.length === 0) return new Set();
   const ua = typeof req.headers?.["user-agent"] === "string" ? req.headers["user-agent"] : undefined;
-  let reason: "ccbot" | "no_ip" | "limit";
+  let reason: "ccbot" | "no_ip" | "trap_blocked" | "limit";
   let allowed: Set<string>;
   let client: string | undefined;
   if (isCcBotUserAgent(ua)) {
@@ -236,10 +421,16 @@ export function revealEmailFor(req: Request, host: EmailRevealHost, profileIds: 
     reason = "no_ip";
     allowed = new Set();
   } else {
-    reason = "limit";
     const key = store.clientKey(req.ip);
-    client = Buffer.from(key, "base64url").toString("hex", 0, 6);
-    allowed = store.reveal(host, key, profileIds, emailRevealLimitFor(req, host, emailRevealBaseLimit()));
+    client = logClientId(key);
+    if (trapStore.isBlocked(host, key)) {
+      // S-A4: a trap hit within the last 24 h → no e-mail, as over the limit.
+      reason = "trap_blocked";
+      allowed = new Set();
+    } else {
+      reason = "limit";
+      allowed = store.reveal(host, key, profileIds, emailRevealLimitFor(req, host, emailRevealBaseLimit(), client));
+    }
   }
   const withheld = profileIds.filter((id) => !allowed.has(id));
   if (withheld.length > 0) {
@@ -256,8 +447,49 @@ export function revealEmailFor(req: Request, host: EmailRevealHost, profileIds: 
   return allowed;
 }
 
-/** Test-only: a fresh store (optionally with an injected clock) and log sink. */
-export function __resetEmailRevealGuardForTesting(opts: EmailRevealStoreOptions & { log?: (line: string) => void } = {}): void {
+/**
+ * For an API answer: the ids among `idsWithEmail` (each a profile that HAS an
+ * e-mail in this answer) whose e-mail this request may NOT get. null when the
+ * switch for `host` is off: the caller then changes nothing (headers
+ * included). With the switch on the answer depends on the client, so it is
+ * Cache-Control: private — also when `idsWithEmail` is empty.
+ */
+export function emailWithheldIds(req: Request, res: Response, host: EmailRevealHost, idsWithEmail: readonly string[]): ReadonlySet<string> | null {
+  if (!emailRevealGuardEnabled(host)) return null;
+  res.set("Cache-Control", "private");
+  const allowed = revealEmailFor(req, host, idsWithEmail);
+  if (allowed === null) return null;
+  return new Set(idsWithEmail.filter((id) => !allowed.has(id)));
+}
+
+/**
+ * An RFB getAgentInfo()-shaped answer with knowledge.email null: what a
+ * producer with no stored e-mail reads (agent_knowledge.email NULL), so the
+ * shape is unchanged (S-A5, REST /info and A2A agent/info).
+ */
+export function withKnowledgeEmailNull<T extends { knowledge: { email?: string | null } }>(info: T): T {
+  return { ...info, knowledge: { ...info.knowledge, email: null } };
+}
+
+/**
+ * Test-only: a fresh store and trap store (optionally with an injected clock;
+ * `trap` sets the trap store's bounds) and log sink,
+ * and a fresh AI-reader verifier (S-A2) with `aiReaders` options (injected
+ * resolver, IP-list fetcher, clock, timeout, bounds). Without
+ * `aiReaders.resolver` / `aiReaders.ipListFetcher` the real DNS resolver /
+ * global fetch would be used, so tests that reach a verification pass them.
+ */
+export function __resetEmailRevealGuardForTesting(
+  opts: EmailRevealStoreOptions & { log?: (line: string) => void; aiReaders?: Omit<AiReaderVerifierOptions, "onVerified" | "onIpListEvent">; trap?: Omit<EmailRevealTrapStoreOptions, "now"> } = {}
+): void {
   store = new EmailRevealStore(opts);
+  trapStore = new EmailRevealTrapStore({ ...(opts.trap ?? {}), ...(opts.now ? { now: opts.now } : {}) });
   logLine = opts.log ?? ((line) => console.log(line));
+  aiReaders = null;
+  aiReaderOpts = opts.aiReaders ?? {};
+}
+
+/** Test-only: resolves when every background AI-reader verification has finished. */
+export async function __emailRevealAiReadersSettledForTesting(): Promise<void> {
+  if (aiReaders) await aiReaders.settled();
 }

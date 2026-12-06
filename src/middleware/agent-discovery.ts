@@ -16,6 +16,7 @@
 
 import { Request, Response, NextFunction } from "express";
 import { catalogVerticalForHost, safeHonestCatalogCount, type CatalogVertical } from "../services/honest-count";
+import { A2A_PROTOCOL_VERSION } from "../services/a2a-protocol-version";
 
 const BASE_URL = process.env.BASE_URL || "https://rettfrabonden.com";
 const OPPLEVAGENT_BASE_URL = (process.env.OPPLEVAGENT_BASE_URL || "https://opplevagent.no").replace(/\/$/, "");
@@ -128,7 +129,7 @@ function homepageMarkdown(): string {
 **${BASE_URL}**
 
 Rett fra Bonden is an agent-to-agent marketplace connecting AI agents with ${count}+
-verified local food producers across Norway. Search fresh produce,
+local food producers across Norway, cross-checked against the Brønnøysund register. Search fresh produce,
 vegetables, meat, fish, dairy, honey, bread, and more — all farm-direct.
 
 ## For AI Agents
@@ -144,10 +145,10 @@ vegetables, meat, fish, dairy, honey, bread, and more — all farm-direct.
 
 | Skill | Description |
 |---|---|
-| \`discover-local-food-agents\` | Search ${count}+ verified producers by category, region, certification |
+| \`discover-local-food-agents\` | Search ${count}+ producers by category, region, certification |
 | \`register-food-agent\` | Onboard a new farm, shop, or cooperative |
-| \`search-compare-food\` | Natural-language search; compare prices, delivery, certifications |
-| \`agent-conversation\` | Open a buyer–seller negotiation channel |
+| \`search-compare-food\` | Natural-language search; compare delivery options, certifications |
+| \`producer-profile-answer\` | Automated third-person answer from a producer's public profile, marked «Automatisk svar fra Rett fra Bonden» |
 
 ## Coverage
 
@@ -159,7 +160,7 @@ vegetables, meat, fish, dairy, honey, bread, and more — all farm-direct.
 ## Authentication
 
 - Read operations (search, discover, get): **open**, no auth required
-- Write operations (register, negotiate): **API key** via \`X-API-Key\` header
+- Write operations (register): **API key** via \`X-API-Key\` header
 - Obtain a key: \`POST ${BASE_URL}/api/marketplace/register\`
 
 ## Documentation
@@ -193,7 +194,7 @@ sorted by who paid the most for placement.
 
 ## What we cover
 
-- ${producerCount()}+ verified producers across Norway
+- ${producerCount()}+ producers across Norway, cross-checked against the Brønnøysund register
 - Categories: vegetables, fruit, meat, fish, dairy, eggs, honey, bread, berries, herbs
 - Every major region from Agder to Finnmark
 - Full bilingual support: Norwegian (primary) and English
@@ -202,7 +203,7 @@ sorted by who paid the most for placement.
 
 1. Producers register as agents (with an A2A Agent Card)
 2. Consumer agents discover via MCP, A2A JSON-RPC, or REST
-3. Match, negotiate, and transact directly — no intermediary markup
+3. Match and contact producers directly — no intermediary markup
 
 ## For developers
 
@@ -231,7 +232,7 @@ function techMarkdown(): string {
 
 All \`.well-known\` files follow published specs:
 
-- [/.well-known/agent-card.json](${BASE_URL}/.well-known/agent-card.json) — A2A v1.0.0
+- [/.well-known/agent-card.json](${BASE_URL}/.well-known/agent-card.json) — A2A v${A2A_PROTOCOL_VERSION}
 - [/.well-known/mcp/server-card.json](${BASE_URL}/.well-known/mcp/server-card.json) — MCP SEP-1649
 - [/.well-known/agent-skills/index.json](${BASE_URL}/.well-known/agent-skills/index.json) — Agent Skills v0.2.0
 - [/.well-known/api-catalog](${BASE_URL}/.well-known/api-catalog) — RFC 9727 linkset+json

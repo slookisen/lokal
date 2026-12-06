@@ -106,12 +106,22 @@ import {
   fetchBmProducerRecord,
   matchBmProducerToCatalog,
 } from "../services/bm-producer-harvest";
+// Slice B2 (dev-request 2026-11-15-rfb-nattjobb-hull-kontaktuttrekk-bm-og-koer):
+// apply-mode keeps unmatched pages as candidates for discovery.
+import {
+  recordBmUnmatchedCandidate,
+  markBmCandidateMatched,
+  listBmUnmatchedCandidates,
+  BmCandidateOutcome,
+  BM_CANDIDATES_MAX_LIMIT,
+} from "../services/bm-unmatched-candidates";
 import {
   isSyntacticallyValidEmail,
   isPlatformOwnedEmailDomain,
   isContactEmailCurated,
 } from "./admin-agents-contact-email-write";
 import { validatePhoneForWrite, normalizePhone } from "../services/contact-normalizer";
+import { adminRemovedPhoneBlocks } from "../services/admin-removed-phone";
 // Slice 5: url-write via the SAME evidence-gated evaluation
 // admin-rfb-website-discovery.ts's own external-candidate intake uses —
 // imported, never duplicated (ground rule "export, don't duplicate").
@@ -199,10 +209,30 @@ const APPLY_MAX_LIMIT = HARD_CAP_SLUGS; // was: 50 — see dev-request 2026-08-1
 // time_budget_exceeded / skipped_due_to_time_budget convention
 // admin-rfb-website-discovery.ts already established for this exact same
 // class of problem — same field names, same "stop starting new work, don't
-// abort work already in flight" semantics. 60s is generous for this route's
-// DB-only per-row cost (dry-run's own ~400-slug/no-fetch runs are far
-// faster) but well short of typical HTTP gateway/proxy timeouts.
-export const APPLY_TIME_BUDGET_MS = 60_000;
+// abort work already in flight" semantics.
+//
+// BM_HARVEST_TIME_BUDGET_MS bounds BOTH branches (dry-run and apply): the
+// dry-run branch used to have no valve at all and fetched the whole ~347-page
+// catalog sequentially (15 s timeout per page) before responding, so a prod
+// call outlived the HTTP proxy and came back as a 502. The budget is 20 s
+// because a prod probe on 2026-11-06 showed the caller→route response window
+// is ~30 s (a limit=400 dry-run answered HTTP 502 "upstream request failed"
+// after 30.3 s, while the whole 359-slug catalog takes ~30 s). 20 s leaves
+// room for the sitemap fetch plus one in-flight slug (the check only stops
+// NEW slugs from starting) under that window. A cut-short call reports
+// `next_offset` so the caller can resume exactly where it stopped.
+export const BM_HARVEST_TIME_BUDGET_MS = 20_000;
+/** Alias kept for existing imports/tests — same value as BM_HARVEST_TIME_BUDGET_MS (was 60 s). */
+export const APPLY_TIME_BUDGET_MS = BM_HARVEST_TIME_BUDGET_MS;
+
+/**
+ * Resume cursor for both branches: `offset + processed` while that is still
+ * inside the catalog, else null (the window reached the catalog end).
+ */
+function bmHarvestNextOffset(offset: number, processed: number, totalSlugs: number): number | null {
+  const next = offset + processed;
+  return next < totalSlugs ? next : null;
+}
 
 // Test-only injection point for the wall-clock used by the time-budget check
 // below (mirrors __setRfbWdNowForTesting, admin-rfb-website-discovery.ts):
@@ -267,7 +297,9 @@ type PhoneOutcome =
   | "phone_skipped_unchanged"
   | "phone_rejected_invalid"
   // fill_only=1 and agent_knowledge.phone already holds a different, non-blank value.
-  | "phone_skipped_not_empty";
+  | "phone_skipped_not_empty"
+  // dev-request 2026-11-30 (point 6): the number an admin removed with content-correction.
+  | "phone_skipped_admin_removed";
 
 // ─── URL outcomes (slice 5, QUEUE ONLY — see file header) ──────────────────
 // Additive, own vocabulary, same independent-per-field-outcome convention
@@ -302,6 +334,10 @@ interface ApplyResultItem {
   url_new_value?: string;
   url_final_url?: string;
   url_detail?: string;
+  // Slice B2: only on `unmatched` rows in apply mode.
+  candidate_outcome?: BmCandidateOutcome;
+  candidate_known_agent_id?: string;
+  candidate_detail?: string;
 }
 
 /**
@@ -443,6 +479,9 @@ function applyBmPhone(
       if (bmFillOnlyBlocks(fillOnly, cur.phone)) {
         return { outcome: "phone_skipped_not_empty", oldValue: cur.phone };
       }
+      if (adminRemovedPhoneBlocks(db, agentId, newValue)) {
+        return { outcome: "phone_skipped_admin_removed", oldValue: cur.phone };
+      }
 
       db.prepare(`UPDATE agent_knowledge SET phone = ? WHERE agent_id = ?`).run(newValue, agentId);
       db.prepare(
@@ -461,6 +500,35 @@ function applyBmPhone(
 
 /** Query params that must appear at most once (a repeat would arrive as an array). */
 const BM_HARVEST_SINGLE_PARAMS = ["dry_run", "limit", "offset", "fill_only"] as const;
+
+// ─── GET /admin/bm-producer-harvest/unmatched-candidates (slice B2) ─────────
+//
+// READ-ONLY. Bondens Marked producer pages the apply branch could not match to
+// a profile: name, city, the BM page, website, first_seen, last_seen,
+// seen_count. Newest last_seen first. `limit` default 100, max 500.
+// `include_matched=1` also lists rows that matched a profile later.
+router.get("/unmatched-candidates", (req: Request, res: Response) => {
+  if (!requireAdmin(req, res)) return;
+  for (const name of ["limit", "include_matched"]) {
+    const v = (req.query as Record<string, unknown> | undefined)?.[name];
+    if (v !== undefined && typeof v !== "string") {
+      res.status(400).json({ error: `query param '${name}' must be given once, as a plain value`, param: name });
+      return;
+    }
+  }
+  let limit = 100;
+  if (typeof req.query.limit === "string" && /^\d+$/.test(req.query.limit.trim())) {
+    const n = parseInt(req.query.limit.trim(), 10);
+    if (n > 0) limit = Math.min(n, BM_CANDIDATES_MAX_LIMIT);
+  }
+  const includeMatched = parseBmHarvestFillOnly(req.query.include_matched);
+  try {
+    const { total, candidates } = listBmUnmatchedCandidates(getDb(), { limit, includeMatched });
+    res.json({ success: true, total, limit, include_matched: includeMatched, candidates });
+  } catch (err: any) {
+    res.status(500).json({ error: "unmatched-candidates failed", detail: err?.message || String(err) });
+  }
+});
 
 router.get("/", async (req: Request, res: Response) => {
   if (!requireAdmin(req, res)) return;
@@ -530,7 +598,7 @@ router.get("/", async (req: Request, res: Response) => {
       // uniformly skipped and there is nothing per-slug to record for them.
       let timeBudgetExceeded = false;
       for (const slug of slugsToProcess) {
-        if (effectiveBmHarvestNowMs() - tApply0 > APPLY_TIME_BUDGET_MS) {
+        if (effectiveBmHarvestNowMs() - tApply0 > BM_HARVEST_TIME_BUDGET_MS) {
           timeBudgetExceeded = true;
           break;
         }
@@ -543,10 +611,20 @@ router.get("/", async (req: Request, res: Response) => {
 
         const match = matchBmProducerToCatalog(db, record);
         if (!match) {
-          results.push({ slug, outcome: "unmatched" });
+          // Slice B2: keep the page as a candidate (a known name variant is
+          // not one). Independent of scope_agent_ids: no profile is written.
+          const cand = recordBmUnmatchedCandidate(db, record, new Date().toISOString());
+          results.push({
+            slug,
+            outcome: "unmatched",
+            candidate_outcome: cand.outcome,
+            ...(cand.agentId ? { candidate_known_agent_id: cand.agentId } : {}),
+            ...(cand.detail ? { candidate_detail: cand.detail } : {}),
+          });
           continue;
         }
         const agentId = match.agentId;
+        markBmCandidateMatched(db, slug, agentId, new Date().toISOString());
 
         // scope_agent_ids: a matched agent outside the caller's scope gets no
         // write and no queue proposal of any kind.
@@ -678,6 +756,10 @@ router.get("/", async (req: Request, res: Response) => {
               phoneOutcome = "phone_skipped_not_empty";
               phoneOldValue = curP.phone;
               phoneNewValue = validated;
+            } else if (adminRemovedPhoneBlocks(db, agentId, validated)) {
+              phoneOutcome = "phone_skipped_admin_removed";
+              phoneOldValue = curP.phone;
+              phoneNewValue = validated;
             } else {
               const wp = applyBmPhone(db, agentId, validated, batchTag, slug, fillOnly);
               phoneOutcome = wp.outcome;
@@ -776,6 +858,7 @@ router.get("/", async (req: Request, res: Response) => {
         // url outcomes by slice 5).
         if (r.phone_outcome) acc[r.phone_outcome] = (acc[r.phone_outcome] ?? 0) + 1;
         if (r.url_outcome) acc[r.url_outcome] = (acc[r.url_outcome] ?? 0) + 1;
+        if (r.candidate_outcome) acc[r.candidate_outcome] = (acc[r.candidate_outcome] ?? 0) + 1;
         return acc;
       }, {});
 
@@ -798,6 +881,8 @@ router.get("/", async (req: Request, res: Response) => {
         results,
         time_budget_exceeded: timeBudgetExceeded,
         skipped_due_to_time_budget: slugsToProcess.length - results.length,
+        processed: results.length,
+        next_offset: bmHarvestNextOffset(offset, results.length, total_slugs),
         duration_ms: effectiveBmHarvestNowMs() - tApply0,
       });
     } catch (err: any) {
@@ -809,7 +894,7 @@ router.get("/", async (req: Request, res: Response) => {
     return;
   }
 
-  const t0 = Date.now();
+  const t0 = effectiveBmHarvestNowMs();
   try {
     let limit = HARD_CAP_SLUGS;
     if (typeof req.query.limit === "string") {
@@ -849,7 +934,16 @@ router.get("/", async (req: Request, res: Response) => {
       nameScore: number;
     }> = [];
 
+    // Same wall-clock valve as the apply branch (BM_HARVEST_TIME_BUDGET_MS):
+    // checked before each slug starts; once tripped no further slug starts.
+    let timeBudgetExceeded = false;
+    let processed = 0;
     for (const slug of slugsToProcess) {
+      if (effectiveBmHarvestNowMs() - t0 > BM_HARVEST_TIME_BUDGET_MS) {
+        timeBudgetExceeded = true;
+        break;
+      }
+      processed++;
       const record = await fetchBmProducerRecord(slug);
       if (!record) {
         parse_failed++;
@@ -932,7 +1026,11 @@ router.get("/", async (req: Request, res: Response) => {
       would_write_estimate,
       bm_domain_email_excluded_count,
       sample,
-      duration_ms: Date.now() - t0,
+      time_budget_exceeded: timeBudgetExceeded,
+      skipped_due_to_time_budget: slugsToProcess.length - processed,
+      processed,
+      next_offset: bmHarvestNextOffset(offset, processed, total_slugs),
+      duration_ms: effectiveBmHarvestNowMs() - t0,
     });
   } catch (err: any) {
     res.status(500).json({

@@ -192,6 +192,10 @@ export async function runOwnerAuditLogTests(opts: { log?: boolean } = {}): Promi
       insAgent.run(id, `Gård ${id}`, `post@${id}.example.no`, `https://${id}.example.no`, `key-${id}`, cats, id === B ? 0 : 1, "2026-10-01T00:00:00.000Z");
       insKnowledge.run(id, `post@${id}.example.no`, `https://${id}.example.no`, about);
     }
+    // dev-request 2026-11-06-rfb-krav-for-portal-og-okter-ved-eierskifte (AC 3):
+    // the owner's save changes the profile e-mail, so A's session is the verified claimant's.
+    db.prepare("INSERT INTO agent_claims (id, agent_id, claimant_email, claimant_name, status, verified_at) VALUES (?, ?, ?, 'Eier', 'verified', '2026-10-01T00:00:00.000Z')")
+      .run(`claim-al-${A}`, A, OWNER_EMAIL);
     const tokA = session(A, OWNER_EMAIL);
     const tokB = session(B, `post@${B}.example.no`);
     const tokD = session(D, `post@${D}.example.no`);
@@ -351,8 +355,10 @@ export async function runOwnerAuditLogTests(opts: { log?: boolean } = {}): Promi
       ];
       for (const [what, v] of shapes) {
         f("text", v); // warm
-        const viaFormat = Math.max(ms(() => f("text", v)), ms(() => f("text", v)));
-        const viaStrip = Math.max(ms(() => lg.stripEmailAddresses(v)), ms(() => lg.stripEmailAddresses(v)));
+        // Fastest of 3: a real ReDoS is slow on every run, a GC pause or a busy runner only on some
+        // (main d006a44 went red on one 65.7 ms run). The 50 ms bound is unchanged.
+        const viaFormat = Math.min(ms(() => f("text", v)), ms(() => f("text", v)), ms(() => f("text", v)));
+        const viaStrip = Math.min(ms(() => lg.stripEmailAddresses(v)), ms(() => lg.stripEmailAddresses(v)), ms(() => lg.stripEmailAddresses(v)));
         assertTrue(viaFormat < 50 && viaStrip < 50, `v14 (ReDoS): 200k ${what} — the shown value and stripEmailAddresses alone each under 50 ms`, `format ${viaFormat.toFixed(1)} ms, strip ${viaStrip.toFixed(1)} ms`);
       }
       // The cap keeps what the owner sees: an early address is still stripped, the cut word is dropped, the value ends with «…».

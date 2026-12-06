@@ -79,8 +79,10 @@ import { getDentalSearchGazetteer } from "../services/dental-search-gazetteer";
 import { toDentalClinicCard } from "../services/dental-clinic-card";
 import { hasAcuteVaktQuote } from "../services/dental-acute-claim";
 import { emailRevealGuardEnabled, revealEmailFor } from "../services/email-reveal-guard";
+import { dentalContactFormOnlyIds } from "../services/dental-contact-form-only";
 import { ENRICHMENT_WRITE_PAUSE_HTTP_STATUS } from "../services/enrichment-write-pause";
 import { dentalEnrichmentWritePauseBlock } from "../services/dental-enrichment-write-pause";
+import { wantsStoredTopUp, notInClause, mergeSample } from "./recently-enriched-sample";
 
 const router = Router();
 
@@ -223,19 +225,32 @@ function withoutEmailProvenance(prov: unknown): unknown {
   return Object.fromEntries(Object.entries(prov).filter(([key]) => !EMAIL_PROVENANCE_KEYS.has(key)));
 }
 
-/** The ids among `agents` whose e-mail this request may not see; null = switch off (change nothing). */
+/**
+ * The ids among `agents` whose e-mail this request may not see; null = both
+ * switches off (change nothing).
+ *
+ * S-D3a (same dev-request): with CONTACT_FORM_DENTAL on, a clinic with the
+ * contact-form-only flag has no e-mail in the public view either (the
+ * X-Admin-Key view keeps it), and it is not passed to the guard, so it spends
+ * no budget. That part depends on the flag, not on the client, so it adds no
+ * Cache-Control. Switch off → the flag is not read.
+ */
 function restEmailWithheld(
   req: Request,
   res: Response,
   agents: ReadonlyArray<{ id: string; epost?: string | null }>,
   adminView: boolean
 ): ReadonlySet<string> | null {
-  if (!emailRevealGuardEnabled("dental")) return null;
+  const flagged = adminView ? null : dentalContactFormOnlyIds(agents.filter((a) => !!a.epost).map((a) => a.id));
+  const hasFlagged = flagged !== null && flagged.size > 0;
+  if (!emailRevealGuardEnabled("dental")) return hasFlagged ? flagged : null;
   res.set("Cache-Control", "private");
   if (adminView) return null;
-  const withEmail = agents.filter((a) => !!a.epost).map((a) => a.id);
+  const withEmail = agents.filter((a) => !!a.epost && !(hasFlagged && flagged.has(a.id))).map((a) => a.id);
   const allowed = revealEmailFor(req, "dental", withEmail);
-  return allowed === null ? null : new Set(withEmail.filter((id) => !allowed.has(id)));
+  const withheld = allowed === null ? null : new Set(withEmail.filter((id) => !allowed.has(id)));
+  if (!hasFlagged) return withheld;
+  return new Set([...(withheld ?? []), ...flagged]);
 }
 
 function withoutEmail<T extends { epost?: string | null }>(agent: T): T {
@@ -1205,8 +1220,26 @@ router.get(
 //                        Dev-request 2026-10-06-kvalitetsmaling-stikkprove-og-wcr
 //                        slice 2 (W42 sampled rows with nothing to check).
 //
-// dental_agents has no is_active column (unlike rfb's agents table), so
-// there is no activity filter here — just the last_enriched_at window.
+//   ?include_stored=1  — top up the sample from content already stored when
+//                        the window yields fewer than `limit` rows (dev-request
+//                        slice c, 2026-11-20: the dental enrichment write pause
+//                        empties the window, so the spot-check recorded
+//                        insufficient_sample and the pause blinded its own
+//                        follow-up). Window rows come first, exactly as without
+//                        the param; the remainder is random clinics enriched at
+//                        ANY time (last_enriched_at NOT NULL), ALWAYS with a
+//                        checkable field (the with_fields rule), no duplicates,
+//                        and not hidden from the public catalog (the same
+//                        exclusion dental-store's publicOnly listing applies:
+//                        verification_status != 'rejected' and is_inactive
+//                        unset/0). Only with this param: each agent carries
+//                        `sample_source: "recent" | "stored"` and the response
+//                        carries `sample_source_counts: { recent, stored }`.
+//                        Off by default (response unchanged).
+//
+// The window query has no activity filter (unlike rfb's agents.is_active —
+// that is the pre-existing contract and is left untouched); only the stored
+// top-up above excludes rejected/closed clinics.
 //
 // Auth: requireAdmin (same X-Admin-Key convention as the rest of this file).
 // Returns: 200 { success, count, agents: [{ id, name, website,
@@ -1231,9 +1264,9 @@ router.get("/admin/agents/recently-enriched", requireAdmin, (req: Request, res: 
     limit = Math.min(50, Math.max(1, limit));
 
     const withFields = req.query.with_fields === "1";
-    const fieldsClause = withFields
-      ? `AND (COALESCE(TRIM(telefon), '') <> '' OR COALESCE(TRIM(adresse), '') <> '' OR COALESCE(TRIM(om_oss), '') <> '')`
-      : "";
+    const checkableFieldsSql = `AND (COALESCE(TRIM(telefon), '') <> '' OR COALESCE(TRIM(adresse), '') <> '' OR COALESCE(TRIM(om_oss), '') <> '')`;
+    const fieldsClause = withFields ? checkableFieldsSql : "";
+    const includeStored = wantsStoredTopUp(req.query.include_stored);
 
     const rows = db
       .prepare(
@@ -1251,7 +1284,8 @@ router.get("/admin/agents/recently-enriched", requireAdmin, (req: Request, res: 
         field_provenance: string | null;
       }>;
 
-    const agents = rows.map((r) => {
+    type SampleRow = (typeof rows)[number];
+    const toAgent = (r: SampleRow) => {
       let fieldProvenance: Record<string, unknown> = {};
       if (r.field_provenance) {
         try {
@@ -1268,9 +1302,41 @@ router.get("/admin/agents/recently-enriched", requireAdmin, (req: Request, res: 
         last_enriched_at: r.last_enriched_at,
         field_provenance: fieldProvenance,
       };
-    });
+    };
 
-    res.json({ success: true, count: agents.length, agents });
+    const agents = rows.map(toAgent);
+
+    if (!includeStored) {
+      res.json({ success: true, count: agents.length, agents });
+      return;
+    }
+
+    // include_stored=1: top up from stored content (see the param doc above).
+    let storedAgents: ReturnType<typeof toAgent>[] = [];
+    const remaining = limit - agents.length;
+    if (remaining > 0) {
+      const exclude = notInClause("id", agents.map((a) => a.id));
+      const storedRows = db
+        .prepare(
+          `SELECT id, navn, hjemmeside, last_enriched_at, field_provenance
+             FROM dental_agents
+            WHERE last_enriched_at IS NOT NULL
+              AND verification_status != 'rejected'
+              AND (is_inactive IS NULL OR is_inactive = 0)
+              ${checkableFieldsSql} ${exclude.sql}
+            ORDER BY RANDOM()
+            LIMIT ?`
+        )
+        .all(...exclude.params, remaining) as SampleRow[];
+      storedAgents = storedRows.map(toAgent);
+    }
+    const merged = mergeSample(agents, storedAgents, limit);
+    res.json({
+      success: true,
+      count: merged.rows.length,
+      agents: merged.rows,
+      sample_source_counts: merged.counts,
+    });
   } catch (err: any) {
     console.error("[tannlege] agents/recently-enriched failed", err);
     res.status(500).json({ error: "Internal error" });

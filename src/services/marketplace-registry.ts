@@ -69,6 +69,8 @@ import { safeHonestCatalogCount } from "./honest-count";
 import { registeredMcpTools } from "./mcp-tool-manifest";
 import { agentCardProvider } from "./company-legal";
 import { distributionFor } from "../config/distribution-channels";
+// A2A dev-request F1-4: the ONE A2A protocol version (zero imports, PURE, same isolation rule).
+import { A2A_PROTOCOL_VERSION } from "./a2a-protocol-version";
 
 // ─── Marketplace Registry Service (SQLite-backed) ────────────
 // This is the CORE of what makes Lokal unique: the agent registry.
@@ -1418,7 +1420,8 @@ class MarketplaceRegistry {
       // Both need to find us. Bilingual descriptions = 2x discovery surface.
       name: "Rett fra Bonden",
       description: "A2A marketplace for local food in Norway. " +
-        `Connect AI agents with ${stats.totalAgents || 1169}+ verified local farms, shops, cooperatives, farm shops, REKO rings, and markets. ` +
+        `Connect AI agents with ${stats.totalAgents || 1169}+ local farms, shops, cooperatives, farm shops, REKO rings, and markets, ` +
+        "cross-checked against the Brønnøysund register (the only badge is \"Verified by owner\", set by the owner). " +
         "Search kortreist mat — fresh produce, organic vegetables, meat, fish, dairy, honey, bread, herbs, eggs, and seasonal produce. " +
         "Agent-markedsplass for lokal mat i Norge — ferske grønnsaker, frukt, kjøtt, fisk, meieri, honning, brød, økologisk, kortreist, gårdsbutikk, REKO-ring og mer.",
       // A2A spec: this MUST be the JSON-RPC endpoint, not the website root.
@@ -1438,22 +1441,22 @@ class MarketplaceRegistry {
       // the card's own `name` keeps the brand.
       provider: {
         ...agentCardProvider(),
-        contactUrl: `${baseUrl}/docs`,
+        contactUrl: `${baseUrl}/kontakt`,
         description: "Open agent-to-agent food marketplace operator. " +
           "Norges første A2A-markedsplass for lokal mat.",
       },
       version: "1.0.0",
-      // A2A v1.0 (Linux Foundation, released April 2026) top-level protocol fields.
-      // Dual-published alongside the legacy `authentication`/`interfaces` fields below —
-      // registries/clients on the old 0.3.0 shape keep working unchanged (dev-request
-      // 2026-07-13-a2a-card-v1-signing slice 1, additive-only by design: nothing legacy
-      // removed or altered, so this cannot regress an already-working consumer).
-      protocolVersion: "1.0.0",
+      // A2A top-level protocol fields (dev-request 2026-07-13-a2a-card-v1-signing
+      // slice 1), alongside the legacy `authentication`/`interfaces` fields below.
+      // protocolVersion is the version the server speaks (A2A dev-request F1-4,
+      // services/a2a-protocol-version.ts): this card's shape and the /a2a wire
+      // format are A2A v0.3, so it no longer says "1.0.0".
+      protocolVersion: A2A_PROTOCOL_VERSION,
       preferredTransport: "JSONRPC",
       additionalInterfaces: [
         { url: `${baseUrl}/api/marketplace`, transport: "HTTP+JSON" },
       ],
-      documentationUrl: `${baseUrl}/docs`,
+      documentationUrl: `${baseUrl}/teknologi`,
       // dev-request 2026-07-25-proveniens-transparens: additive link to the
       // public "how we verify our data" page (field_provenance / cross-source
       // agreement machinery, already live server-side — docs only, no new
@@ -1500,12 +1503,12 @@ class MarketplaceRegistry {
         {
           id: "discover-local-food-agents",
           name: "Discover Local Food Agents / Finn lokale matagenter",
-          description: `Search a registry of ${stats.totalAgents || 1396}+ verified local food producers in Norway. ` +
+          description: `Search a registry of ${stats.totalAgents || 1396}+ local food producers in Norway, cross-checked against the Brønnøysund register. ` +
             "Filter by category (vegetables, fruit, meat, fish, dairy, eggs, honey, herbs, bread, berries), " +
             "location (Oslo, Bergen, Trondheim, Stavanger, Tromsø, and rural districts), " +
             "certifications (organic, Debio, farm-direct), delivery options (pickup, local delivery), " +
             "and trust score. Returns ranked results with contact info and A2A endpoints. " +
-            `Søk blant ${stats.totalAgents || 1396}+ verifiserte lokale ${getConfig().domain_dictionary.entity_plural_long} i Norge.`,
+            `Søk blant ${stats.totalAgents || 1396}+ lokale ${getConfig().domain_dictionary.entity_plural_long} i Norge, kryssjekket mot Brønnøysundregistrene.`,
           tags: [
             // English discovery keywords (what agents actually search for)
             "local food", "fresh produce", "organic", "farm direct", "vegetables", "fruit",
@@ -1549,18 +1552,20 @@ class MarketplaceRegistry {
         {
           id: "search-compare-food",
           name: "Search & Compare Local Food / Søk og sammenlign",
-          description: "Natural language search across all producers. Compare prices, delivery options, " +
+          // Not a price-comparison service: prices are shown only where a producer
+          // has listed them (A2A dev-request 2026-11-06-rfb-claude-katalog-innsending).
+          description: "Natural language search across all producers. Compare delivery options, " +
             "organic certifications, and availability. Supports both English and Norwegian queries. " +
-            "Søk, sammenlign priser, leveringsalternativer og tilgjengelighet.",
+            "Søk og sammenlign leveringsalternativer, økologisk sertifisering og tilgjengelighet.",
           tags: [
-            "search", "compare", "price", "delivery", "availability",
-            "søk", "sammenlign", "pris", "levering", "tilgjengelighet",
+            "search", "compare", "delivery", "availability",
+            "søk", "sammenlign", "levering", "tilgjengelighet",
           ],
           inputModes: ["text/plain", "application/json"],
           outputModes: ["application/json"],
           examples: [
-            "compare cheese prices in Oslo",
-            "finn billig honning nær Trondheim",
+            "cheese producers with pickup in Oslo",
+            "finn honning med levering nær Trondheim",
           ],
         },
         // Fase B3 (mine ordrer): only with ORDER_AGENT_ACTIONS_ENABLED on; off, the card is unchanged.
@@ -1821,13 +1826,13 @@ class MarketplaceRegistry {
     const includeUnvetted = opts?.includeUnvetted === true;
     const db = getDb();
     if (includeUnvetted) {
-      const rows = db.prepare("SELECT * FROM agents WHERE is_active = 1 AND umbrella_type IS NULL ORDER BY trust_score DESC, created_at DESC").all() as any[];
+      const rows = db.prepare("SELECT * FROM agents WHERE is_active = 1 AND umbrella_type IS NULL ORDER BY trust_score DESC, created_at DESC, rowid ASC").all() as any[];
       return rows.map(r => this.rowToAgent(r)!);
     }
     // S2d-2 «Vis som offentlig»: an as-public view (admin key + ?as_public=1)
     // sees the test fixture, so it neither reads nor fills the shared cache.
     if (isAsPublicView()) {
-      return (db.prepare(`SELECT * FROM agents WHERE umbrella_type IS NULL AND ${activeVettedListableSql()} ORDER BY trust_score DESC, created_at DESC`).all() as any[])
+      return (db.prepare(`SELECT * FROM agents WHERE umbrella_type IS NULL AND ${activeVettedListableSql()} ORDER BY trust_score DESC, created_at DESC, rowid ASC`).all() as any[])
         .filter(r => !isDelistedAgentId(r.id))
         .map(r => this.rowToAgent(r)!);
     }
@@ -1846,7 +1851,12 @@ class MarketplaceRegistry {
     // dev-request 2026-10-01-rfb-skjult-testprodusent-for-ordreflyt: + the shared
     // public-listability predicate (no catalog_hidden fixture, RFB vertical only)
     // — this one line covers every public list surface built on this method.
-    const rows = db.prepare(`SELECT * FROM agents WHERE umbrella_type IS NULL AND ${activeVettedListableSql()} ORDER BY trust_score DESC, created_at DESC`).all() as any[];
+    // dev-request 2026-10-26-marketplace-agents-endepunkt-ignorerer-limit: the
+    // `rowid ASC` tie-break (all three queries here) gives equal trust_score +
+    // created_at rows one fixed order, so GET /api/marketplace/agents pages
+    // with limit/offset neither repeat nor skip a row between calls. rowid is
+    // the order SQLite already returned ties in, so no surface reorders.
+    const rows = db.prepare(`SELECT * FROM agents WHERE umbrella_type IS NULL AND ${activeVettedListableSql()} ORDER BY trust_score DESC, created_at DESC, rowid ASC`).all() as any[];
     // Økologi S0: a delisted id (agent-visibility.ts) is on no public list.
     this._agentsCache = rows.filter(r => !isDelistedAgentId(r.id)).map(r => this.rowToAgent(r)!);
     this._agentsCacheTime = now;

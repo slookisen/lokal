@@ -29,8 +29,17 @@
 //   pickPendingVerifyBatch always selects the oldest un-processed pending_verify
 //   agents first. The sweep is therefore restartable without double-processing.
 
-import { runVerifierBatch, pickPendingVerifyBatch, countPendingVerify } from "../agents/lokal-agent-verifier";
-import type { VerifierResult } from "../agents/lokal-agent-verifier";
+import {
+  runVerifierBatch,
+  pickPendingVerifyBatch,
+  countPendingVerify,
+  resolveBrregLookup,
+  countOutreachPoolAdded,
+  OUTREACH_POOL_ADDED_DETAIL,
+  newSecondLineJudgeRunState,
+  secondLineJudgeOutageClaim,
+} from "../agents/lokal-agent-verifier";
+import type { VerifierResult, BrregFn, SecondLineJudgeRunState } from "../agents/lokal-agent-verifier";
 import { getDb } from "../database/init";
 import { recordRun } from "./run-ledger";
 
@@ -49,6 +58,18 @@ export interface SweepJobState {
   /** Total agents processed so far (sum across all chunks) */
   processed: number;
   verified: number;
+  /**
+   * Of `verified`, the agents whose prior verification_status was not
+   * `verified` (same definition as the full run's `agents_newly_verified`).
+   * Tracked separately because the explicit `agentIds` path (pickByIds) can
+   * re-process already-verified rows, so `verified` is not always growth.
+   */
+  newly_verified: number;
+  /**
+   * Agents that entered outreach_ready_pool this sweep — the same rule
+   * (countOutreachPoolAdded) as the hourly run's `outreach_pool_added` claim.
+   */
+  outreach_pool_added: number;
   review_required: number;
   data_insufficient: number;
   /** Agents that remain pending_verify after processing (re-verified but still pending) */
@@ -69,6 +90,12 @@ export interface SweepJobState {
   // orchestrator-pr-16: website-ownership unverified (homepage name-mismatch)
   // surfaced by Guard #1 at crawl time; counted here when the flag is present.
   website_ownership_unverified: number;
+  // dev-request 2026-11-25-dommerfeil-skal-ikke-nedgradere-verifiserte-
+  // profiler (punkt 4): second-line judge outage across the whole sweep (one
+  // tracker shared by every chunk). >0 makes the sweep's envelope `partial`.
+  judge_infra_failures: number;
+  judge_unavailable: number;
+  judge_first_error: string | null;
 }
 
 // ─── Singleton state ─────────────────────────────────────────────────────────
@@ -84,6 +111,8 @@ let _sweepJob: SweepJobState = {
   chunkSize: 50,
   processed: 0,
   verified: 0,
+  newly_verified: 0,
+  outreach_pool_added: 0,
   review_required: 0,
   data_insufficient: 0,
   still_pending: 0,
@@ -94,7 +123,57 @@ let _sweepJob: SweepJobState = {
   thin_content: 0,
   inference_only_field: 0,
   website_ownership_unverified: 0,
+  judge_infra_failures: 0,
+  judge_unavailable: 0,
+  judge_first_error: null,
 };
+
+/**
+ * Claims for the bulk sweep's summary run-envelope.
+ *
+ * dev-request 2026-10-26-lokal-agent-verifier-snapshot-drift-toleranse, slice 2:
+ * the values here are this sweep's own per-run tallies. platform-verifier probes
+ * the global kinds `agents_review_required` / `agents_data_insufficient` as
+ * SNAPSHOTS (DB-wide count via claim-counts?mode=snapshot), so posting a per-sweep
+ * tally under those names failed verification on every sweep. Only the full
+ * lokal-agent-verifier run posts the global names (with snapshot values). The
+ * sweep therefore uses its own `bulk_sweep_*` kinds; `agents_verified` stays,
+ * as it is a genuine per-run delta.
+ *
+ * dev-request 2026-11-11-verifier-ny-verifisering-og-delta-ledd (slice A): the
+ * sweep posts under the same agent as the full run, so it also always carries
+ * `agents_newly_verified` (per-run delta, from the separate `newly_verified`
+ * counter — not `verified`, because the explicit-agentIds path can re-process
+ * already-verified rows) and the `verifier_slots_verified_fill` /
+ * `verifier_slots_verified_recheck` custom claims, always 0 here: the sweep
+ * picks via pickPendingVerifyBatch/pickByIds, never pickBatchBiased slots.
+ *
+ * dev-request 2026-11-15-verifier-timelane-ny-verifisering-gap: the sweep does
+ * most of the new verifications, so it also posts `outreach_pool_added`, with
+ * the hourly run's rule and detail string. Always emitted (0 when none), as
+ * the hourly run does.
+ */
+export function buildSweepRunEnvelopeClaims(
+  job: Pick<
+    SweepJobState,
+    "verified" | "newly_verified" | "outreach_pool_added" | "review_required" | "data_insufficient" | "processed"
+  >,
+): Array<{ type: "db_state_change" | "custom"; value: number; meta: { kind: string; detail?: string; metric?: true } }> {
+  return [
+    { type: "db_state_change", value: job.verified, meta: { kind: "agents_verified" } },
+    { type: "db_state_change", value: job.newly_verified, meta: { kind: "agents_newly_verified", metric: true } },
+    { type: "db_state_change", value: job.review_required, meta: { kind: "bulk_sweep_review_required", metric: true } },
+    { type: "db_state_change", value: job.data_insufficient, meta: { kind: "bulk_sweep_data_insufficient", metric: true } },
+    { type: "db_state_change", value: job.processed, meta: { kind: "bulk_sweep_processed", metric: true } },
+    {
+      type: "db_state_change",
+      value: job.outreach_pool_added,
+      meta: { kind: "outreach_pool_added", detail: OUTREACH_POOL_ADDED_DETAIL, metric: true },
+    },
+    { type: "custom", value: 0, meta: { kind: "verifier_slots_verified_fill", metric: true } },
+    { type: "custom", value: 0, meta: { kind: "verifier_slots_verified_recheck", metric: true } },
+  ];
+}
 
 export function getSweepJob(): Readonly<SweepJobState> {
   return { ..._sweepJob };
@@ -134,6 +213,8 @@ export interface StartSweepOpts {
     pickFn: (db: any, limit?: number) => any[];
     db?: any;
     agentIds?: string[];
+    brregLookup?: BrregFn | null;
+    secondLineJudgeRunState?: SecondLineJudgeRunState;
   }) => Promise<{ run_id: string; started_at: string; finished_at: string; results: VerifierResult[] }>;
   /**
    * Injectable sleep — defaults to defaultSleep. Pass `() => Promise.resolve()`
@@ -142,6 +223,15 @@ export interface StartSweepOpts {
   sleep?: (ms: number) => Promise<void>;
   /** Injectable DB — defaults to getDb(). */
   db?: any;
+  /**
+   * dev-request 2026-10-10-rfb-verifier-kapasitet-til-fulle-profiler (point
+   * 4): the Brreg lookup passed to every runVerifierBatch chunk. Defaults to
+   * resolveBrregLookup — the same lookup the scheduled path
+   * (routes/admin-run-verifier.ts) passes — so Brreg name-match as an
+   * identity source and the NACE/Brreg flags work in the sweep too. Tests
+   * inject a mock (no network).
+   */
+  brregLookup?: BrregFn | null;
   /**
    * dev-request 2026-09-16-run-verifier-agentids-og-pool-blocker-explain-
    * gate-felt: optional explicit id filter. When set (non-empty), REPLACES
@@ -187,6 +277,7 @@ export function startSweep(opts: StartSweepOpts = {}): StartSweepResult {
   const sleepFn = opts.sleep ?? defaultSleep;
   const db = opts.db ?? getDb();
   const agentIds = opts.agentIds && opts.agentIds.length > 0 ? [...opts.agentIds] : undefined;
+  const brregLookup = opts.brregLookup === undefined ? resolveBrregLookup : opts.brregLookup;
 
   const jobId = makeJobId();
   const startedAt = new Date().toISOString();
@@ -201,6 +292,8 @@ export function startSweep(opts: StartSweepOpts = {}): StartSweepResult {
     chunkSize,
     processed: 0,
     verified: 0,
+    newly_verified: 0,
+    outreach_pool_added: 0,
     review_required: 0,
     data_insufficient: 0,
     still_pending: 0,
@@ -211,7 +304,12 @@ export function startSweep(opts: StartSweepOpts = {}): StartSweepResult {
     thin_content: 0,
     inference_only_field: 0,
     website_ownership_unverified: 0,
+    judge_infra_failures: 0,
+    judge_unavailable: 0,
+    judge_first_error: null,
   };
+  // One judge outage tracker for the whole sweep, so "three in a row" spans chunks.
+  const judgeRunState = newSecondLineJudgeRunState();
 
   // ── Background loop (fire-and-forget) ──────────────────────────────────────
   // NOT awaited — the loop runs after startSweep() returns. This is the key
@@ -243,7 +341,7 @@ export function startSweep(opts: StartSweepOpts = {}): StartSweepResult {
 
         const chunkAgentIds = agentIds ? agentIds.slice(idCursor, idCursor + chunkSize) : undefined;
 
-        let chunkResult: Awaited<ReturnType<typeof runVerifierBatch>>;
+        let chunkResult: Awaited<ReturnType<typeof runBatchFn>>;
         try {
           chunkResult = chunkAgentIds
             ? await runBatchFn({
@@ -251,11 +349,15 @@ export function startSweep(opts: StartSweepOpts = {}): StartSweepResult {
                 pickFn: pickPendingVerifyBatch,
                 agentIds: chunkAgentIds,
                 db,
+                brregLookup,
+                secondLineJudgeRunState: judgeRunState,
               })
             : await runBatchFn({
                 batchSize: chunkSize,
                 pickFn: pickPendingVerifyBatch,
                 db,
+                brregLookup,
+                secondLineJudgeRunState: judgeRunState,
               });
           // Advance the cursor only after a successful chunk, so a failed
           // chunk (caught below) is retried on the same slice of ids rather
@@ -301,6 +403,10 @@ export function startSweep(opts: StartSweepOpts = {}): StartSweepResult {
         // Aggregate counts into job state.
         _sweepJob.processed += results.length;
         _sweepJob.verified += results.filter((r) => r.new_verification_status === "verified").length;
+        _sweepJob.newly_verified += results.filter(
+          (r) => r.new_verification_status === "verified" && r.prior_verification_status !== "verified",
+        ).length;
+        _sweepJob.outreach_pool_added += countOutreachPoolAdded(results);
         _sweepJob.review_required += results.filter((r) => r.new_verification_status === "review_required").length;
         _sweepJob.data_insufficient += results.filter((r) => r.new_verification_status === "data_insufficient").length;
         // orch-pr-20260614-4: flag-level counters (single source of truth in VerifierResult.flags).
@@ -308,6 +414,16 @@ export function startSweep(opts: StartSweepOpts = {}): StartSweepResult {
         _sweepJob.thin_content += results.filter((r) => r.flags.includes("thin_content")).length;
         _sweepJob.inference_only_field += results.filter((r) => r.flags.some((f) => f.startsWith("inference_only_field"))).length;
         _sweepJob.website_ownership_unverified += results.filter((r) => r.flags.includes("website_ownership_unverified")).length;
+        for (const r of results) {
+          if (r.second_line_judge_infra_failure) {
+            _sweepJob.judge_infra_failures++;
+            if (_sweepJob.judge_first_error === null) {
+              const sl = r.cross_source_reason?.second_line as { judge_reason?: unknown } | undefined;
+              _sweepJob.judge_first_error = typeof sl?.judge_reason === "string" ? sl.judge_reason : "(ingen feiltekst)";
+            }
+          }
+          if (r.second_line_judge_unavailable) _sweepJob.judge_unavailable++;
+        }
         _sweepJob.lastChunkAt = new Date().toISOString();
 
         console.log(
@@ -334,6 +450,11 @@ export function startSweep(opts: StartSweepOpts = {}): StartSweepResult {
       // Record a summary run-envelope so the orchestrator's daily rollup
       // can see the bulk sweep in the runs ledger.
       try {
+        const judgeOutageClaim = secondLineJudgeOutageClaim({
+          infra_failures: _sweepJob.judge_infra_failures,
+          judge_unavailable: _sweepJob.judge_unavailable,
+          first_error: _sweepJob.judge_first_error,
+        });
         const fakeEnvelope = {
           run_id: jobId,
           vertical: "rfb",
@@ -341,13 +462,8 @@ export function startSweep(opts: StartSweepOpts = {}): StartSweepResult {
           trigger_source: "manual" as const,
           started_at: startedAt,
           finished_at: _sweepJob.finishedAt,
-          status: "completed" as const,
-          claims: [
-            { type: "db_state_change" as const, value: _sweepJob.verified, meta: { kind: "agents_verified" } },
-            { type: "db_state_change" as const, value: _sweepJob.review_required, meta: { kind: "agents_review_required" } },
-            { type: "db_state_change" as const, value: _sweepJob.data_insufficient, meta: { kind: "agents_data_insufficient" } },
-            { type: "db_state_change" as const, value: _sweepJob.processed, meta: { kind: "bulk_sweep_processed" } },
-          ],
+          status: judgeOutageClaim ? ("partial" as const) : ("completed" as const),
+          claims: [...buildSweepRunEnvelopeClaims(_sweepJob), ...(judgeOutageClaim ? [judgeOutageClaim] : [])],
           evidence: [],
           notes: `Bulk pending_verify sweep: processed ${_sweepJob.processed} agents, ${_sweepJob.verified} verified, ${_sweepJob.still_pending} still_pending`,
         };

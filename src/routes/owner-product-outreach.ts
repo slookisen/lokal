@@ -52,7 +52,7 @@ import {
   verifyOwnerSession,
 } from "./owner-portal";
 import { publishSelectionFromForm, renderImportPreviewPage, type FormState, type Preview, type PreviewVariant } from "./owner-product-import";
-import { outreachLlmAllowed, productImportOutreachEnabled } from "../services/product-import/outreach-prepare";
+import { outreachLlmAllowed, productImportOutreachEnabledFor } from "../services/product-import/outreach-prepare";
 import {
   getOwnerImportPreview,
   isOwnerFetchJobRunning,
@@ -68,6 +68,8 @@ import {
   verifyOutreachToken,
   type OutreachNotice,
 } from "../services/product-import/outreach-landing";
+import { productPrefetchOwnerEnabledFor } from "../services/product-import/takeover-prefetch";
+import { OUTREACH_CAMPAIGN_RE } from "../services/product-import/outreach-prepare";
 import { confirmOwnerProductInStock } from "../services/owner-orderability";
 import { normalizeName } from "../services/product-catalog-sync";
 import { formatImportRunTime } from "./owner-portal";
@@ -150,7 +152,7 @@ function stockChoiceHtml(checked: boolean): string {
 function variantFor(agentId: string, token: string, runId: string, notice: OutreachNotice | null, extractedAt: string, stockChecked: boolean): PreviewVariant {
   return {
     title: TITLE,
-    selfHref: outreachLandingPath(agentId, token),
+    selfHref: landingHref(agentId, token),
     actionHref: `/eier/${encodeURIComponent(agentId)}${OUTREACH_LANDING_SUFFIX}`,
     submitLabel: "Bekreft og legg inn",
     hiddenFields: { t: token, run: runId },
@@ -187,7 +189,7 @@ function listReplacedPage(agentId: string, token: string): string {
     `<div class="ep-card" data-outreach-replaced="1">
         <h1>Listen er oppdatert</h1>
         <p>Vi har hentet varene fra nettsiden din på nytt. Ingenting er lagt inn. Åpne listen igjen og bekreft på nytt.</p>
-        <p><a class="ep-btn ep-btn-primary" href="${escapeHtml(outreachLandingPath(agentId, token))}">Åpne listen</a></p>
+        <p><a class="ep-btn ep-btn-primary" href="${escapeHtml(landingHref(agentId, token))}">Åpne listen</a></p>
       </div>`,
   );
 }
@@ -199,6 +201,7 @@ function ownerIsVerified(agentId: string, session: ReturnType<typeof verifyOwner
 }
 
 function setReturnCookie(res: Response, agentId: string, token: string): void {
+  if (!token) return;
   res.cookie(OUTREACH_RETURN_COOKIE, outreachLandingPath(agentId, token), {
     path: "/",
     maxAge: RETURN_COOKIE_MS,
@@ -208,6 +211,34 @@ function setReturnCookie(res: Response, agentId: string, token: string): void {
   });
 }
 
+/** The landing path: with the signed link's token, or (token-less, for the logged-in owner) the bare path. */
+function landingHref(agentId: string, token: string): string {
+  return token ? outreachLandingPath(agentId, token) : `/eier/${encodeURIComponent(agentId)}${OUTREACH_LANDING_SUFFIX}`;
+}
+
+/**
+ * Who may see the list. With a `t` token: the signed link, exactly as before. WITHOUT a token (the «Varene dine er
+ * hentet» card, dev-request 2026-11-29-rfb-varer-klare-ved-forste-innlogging point 1): only the logged-in, verified
+ * owner of THIS profile, and only with PRODUCT_PREFETCH_OWNER_ENABLED on; the campaign is the profile's latest
+ * outreach_prepare campaign (null = none). Everyone else without a token gets the same «invalid» as a bad token.
+ */
+function resolveListAccess(
+  agentId: string,
+  token: string,
+  session: ReturnType<typeof verifyOwnerSession>,
+): { state: "valid"; campaign: string | null } | { state: "invalid" } | { state: "expired" } {
+  if (token) {
+    const tok = verifyOutreachToken(token, agentId);
+    return tok.state === "valid" ? { state: "valid", campaign: tok.campaign } : { state: tok.state };
+  }
+  if (!productPrefetchOwnerEnabledFor(agentId)) return { state: "invalid" };
+  if (!session.valid || session.agentId !== agentId || !ownerIsVerified(agentId, session)) return { state: "invalid" };
+  const row = getDb()
+    .prepare(`SELECT campaign FROM product_import_runs WHERE mode = 'outreach_prepare' AND agent_id = ? AND campaign IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1`)
+    .get(agentId) as { campaign: string } | undefined;
+  return { state: "valid", campaign: row && OUTREACH_CAMPAIGN_RE.test(row.campaign) ? row.campaign : null };
+}
+
 function noStore(res: Response): void {
   res.setHeader("Cache-Control", "no-store");
   // The token is in the URL: never send it on to the producer's own website.
@@ -215,26 +246,27 @@ function noStore(res: Response): void {
 }
 
 router.get(PATH, (req: Request, res: Response) => {
-  if (!productImportOutreachEnabled()) return res.status(404).send(PAGE_404());
+  const agentId = String((req.params as any).agentId || "");
+  if (!productImportOutreachEnabledFor(agentId)) return res.status(404).send(PAGE_404());
   noStore(res);
   try {
-    const agentId = String((req.params as any).agentId || "");
     const token = typeof req.query?.t === "string" ? req.query.t : "";
-    const tok = verifyOutreachToken(token, agentId);
-    if (tok.state !== "valid") return res.status(tok.state === "expired" ? 410 : 404).send(linkUnusablePage());
     const session = verifyOwnerSession(req);
+    const tok = resolveListAccess(agentId, token, session);
+    if (tok.state !== "valid") return res.status(tok.state === "expired" ? 410 : 404).send(linkUnusablePage());
     if (!session.valid || session.agentId !== agentId) {
-      logOutreachOpened(tok.campaign, agentId, "no_session");
+      if (tok.campaign) logOutreachOpened(tok.campaign, agentId, "no_session");
       setReturnCookie(res, agentId, token);
       // K4: no verified owner yet → the /eier login is a dead end (it only mails
       // agent_knowledge.email, which the profile may not list): claim flow first.
       return res.send(agentHasVerifiedOwner(agentId) ? loginPage(agentId) : claimPage(agentId));
     }
     if (!ownerIsVerified(agentId, session)) {
-      logOutreachOpened(tok.campaign, agentId, "not_verified");
+      if (tok.campaign) logOutreachOpened(tok.campaign, agentId, "not_verified");
       setReturnCookie(res, agentId, token);
       return res.send(claimPage(agentId));
     }
+    if (!tok.campaign) return res.send(noListPage(agentId));
     logOutreachOpened(tok.campaign, agentId, "owner");
     const view = resolveOutreachView(agentId, tok.campaign, { allowRefetch: true, isJobRunning: isOwnerFetchJobRunning });
     if (view.kind === "none") return res.send(noListPage(agentId));
@@ -274,17 +306,18 @@ function receiptPage(agentId: string, published: number, rejected: number, inSto
 }
 
 router.post(PATH, express.urlencoded({ extended: false, parameterLimit: 5000 }), (req: Request, res: Response) => {
-  if (!productImportOutreachEnabled()) return res.status(404).send(PAGE_404());
+  const agentId = String((req.params as any).agentId || "");
+  if (!productImportOutreachEnabledFor(agentId)) return res.status(404).send(PAGE_404());
   noStore(res);
   try {
-    const agentId = String((req.params as any).agentId || "");
     const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
     const token = typeof body.t === "string" ? body.t : "";
-    const tok = verifyOutreachToken(token, agentId);
-    if (tok.state !== "valid") return res.status(tok.state === "expired" ? 410 : 404).send(linkUnusablePage());
     const session = verifyOwnerSession(req);
+    const tok = resolveListAccess(agentId, token, session);
+    if (tok.state !== "valid") return res.status(tok.state === "expired" ? 410 : 404).send(linkUnusablePage());
+    if (!tok.campaign) return res.status(404).send(linkUnusablePage());
     if (!session.valid || session.agentId !== agentId) return res.status(401).send(loginPage(agentId));
-    if (isCrossSiteWrite(req)) return res.status(403).send(portalWriteRefusedPage(outreachLandingPath(agentId, token), "Tilbake til varene"));
+    if (isCrossSiteWrite(req)) return res.status(403).send(portalWriteRefusedPage(landingHref(agentId, token), "Tilbake til varene"));
     if (!ownerIsVerified(agentId, session)) return res.status(403).send(claimPage(agentId));
     const claimantEmail = sessionClaimantOwnerEmail(agentId, session);
     if (!claimantEmail) return res.status(403).send(ownerProductsNeedClaimantLoginPage(agentId));

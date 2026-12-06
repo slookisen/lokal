@@ -1,3 +1,4 @@
+import { deliveryForMessages } from "./crm-delivery-status";
 import { randomUUID } from "crypto";
 import { getDb } from "../database/init";
 import { getDb as getVerticalDb } from "../database/db-factory";
@@ -104,6 +105,20 @@ const VENDOR_DOMAINS = new Set([
   "intercom.com", "linear.app", "notion.so", "atlassian.com",
 ]);
 
+/**
+ * Normalization the double-send guard compares on: Unicode NFC, CRLF/CR to
+ * LF, every whitespace run collapsed to one space, trimmed. Two bodies that
+ * only differ in invisible spacing are the same reply.
+ */
+export function normalizeOutboundBody(text: string): string {
+  return String(text ?? "").normalize("NFC").replace(/\r\n?/g, "\n").replace(/\s+/g, " ").trim();
+}
+
+/** Recipient set as a comparable key: lower-cased, trimmed, de-duplicated, sorted. */
+export function normalizeRecipients(emails: string[]): string {
+  return Array.from(new Set(emails.map((e) => String(e).trim().toLowerCase()).filter(Boolean))).sort().join(",");
+}
+
 class CrmService {
   // ─── Contacts ───────────────────────────────────────────────
 
@@ -183,11 +198,17 @@ class CrmService {
    * brand-new contact that hasn't been INSERTed yet (crm_actions.contact_id
    * has an ON DELETE SET NULL FK — logging against a not-yet-existing row
    * would violate it under foreign_keys=ON).
+   *
+   * `opts.noSideEffects` (default false) makes the call strictly read-only:
+   * a blocked platform-name match is still treated as "no match", but no
+   * crm_actions row is written and nothing (incl. the e-mail) is logged to the
+   * console. Used by relinkUnlinkedRfb()'s dry run, which must not write.
    */
   classifyEmail(
     email: string,
     vertical: CrmVertical,
     contactIdForLog: string | null = null,
+    opts: { noSideEffects?: boolean } = {},
   ): { type: ContactType; agentId: string | null; providerId: string | null } {
     const db = getDb();
     const lowerEmail = email.trim().toLowerCase();
@@ -209,6 +230,7 @@ class CrmService {
     // auto-link, per the guard above.
     const blockIfPlatformNameAgent = (agentId: string): boolean => {
       if (!this.isPlatformNameAgent(agentId, vertical)) return false;
+      if (opts.noSideEffects) return true;
       console.warn(
         `[crm] classifyEmail: refusing to auto-link ${lowerEmail} to agent ${agentId} — ` +
           `its name matches the '${vertical}' platform's own display_name ` +
@@ -431,6 +453,101 @@ class CrmService {
   }
 
   /**
+   * One-time relink of existing UNLINKED rfb contacts (svarsperre follow-up to
+   * lokal#1609). A contact that replied while its agent_id was NULL is invisible
+   * to every agent_id-keyed suppression reader; this sweep links every such row
+   * that classifyEmail() now resolves to a producer.
+   *
+   * Candidates use the same rule as resolveContact()'s needsReclassify for rfb:
+   * vertical rfb, agent_id NULL, type not 'vendor'/'marketing' (so 'unknown'
+   * and 'producer' are included). A candidate is "relinkable" only when
+   * classifyEmail() returns a non-null agentId; a type-only outcome (e.g.
+   * unknown -> vendor with no agent) is NOT counted and NOT written here —
+   * that is reclassifyUnknown()'s job.
+   *
+   * dryRun=true performs NO writes: classifyEmail runs with noSideEffects, so
+   * even a blocked platform-name match writes no crm_actions row.
+   * dryRun=false applies everything in ONE transaction: a guarded UPDATE
+   * (`AND agent_id IS NULL`, so a concurrently-linked row is never overwritten)
+   * plus one 'contact_reclassified' crm_actions audit row (actor 'system',
+   * payload.source 'relink_unlinked_rfb') per relinked contact. Idempotent: a
+   * second apply finds no relinkable rows.
+   *
+   * The result carries ids and counts only — no e-mail addresses or names.
+   */
+  relinkUnlinkedRfb(opts: { dryRun: boolean }): {
+    dry_run: boolean;
+    evaluated: number;
+    relinkable: number;
+    relinked: number;
+    with_inbound_reply: number;
+    sample: Array<{ contact_id: string; agent_id: string; type: ContactType }>;
+  } {
+    const db = getDb();
+    const dryRun = opts.dryRun !== false;
+    const run = () => {
+      const rows = db
+        .prepare(
+          `SELECT id, email, type FROM crm_contacts
+            WHERE COALESCE(vertical_id, 'rfb') = 'rfb'
+              AND agent_id IS NULL
+              AND type NOT IN ('vendor', 'marketing')
+            ORDER BY id`,
+        )
+        .all() as Array<{ id: string; email: string; type: ContactType }>;
+      const hasInbound = db.prepare(
+        `SELECT 1 FROM crm_contacts c
+          WHERE c.id = ?
+            AND (c.retention_last_inbound_at IS NOT NULL
+                 OR EXISTS (SELECT 1 FROM crm_threads t
+                              JOIN crm_messages m ON m.thread_id = t.id
+                             WHERE t.contact_id = c.id AND m.direction = 'in'))`,
+      );
+      const update = db.prepare(
+        "UPDATE crm_contacts SET type = ?, agent_id = ?, provider_id = ? WHERE id = ? AND agent_id IS NULL",
+      );
+      let relinkable = 0;
+      let relinked = 0;
+      let withInboundReply = 0;
+      const sample: Array<{ contact_id: string; agent_id: string; type: ContactType }> = [];
+      for (const r of rows) {
+        const c = dryRun
+          ? this.classifyEmail(r.email, "rfb", null, { noSideEffects: true })
+          : this.classifyEmail(r.email, "rfb", r.id);
+        if (!c.agentId) continue;
+        relinkable++;
+        if (hasInbound.get(r.id)) withInboundReply++;
+        if (sample.length < 20) sample.push({ contact_id: r.id, agent_id: c.agentId, type: c.type });
+        if (dryRun) continue;
+        const res = update.run(c.type, c.agentId, c.providerId, r.id);
+        if (res.changes > 0) {
+          relinked++;
+          this.logAction({
+            contactId: r.id,
+            type: "contact_reclassified",
+            actor: "system",
+            payload: {
+              source: "relink_unlinked_rfb",
+              previous_type: r.type,
+              type: c.type,
+              agent_id: c.agentId,
+            },
+          });
+        }
+      }
+      return {
+        dry_run: dryRun,
+        evaluated: rows.length,
+        relinkable,
+        relinked,
+        with_inbound_reply: withInboundReply,
+        sample,
+      };
+    };
+    return dryRun ? run() : db.transaction(run)();
+  }
+
+  /**
    * Manual (admin) classification override.
    *
    * steg 6 validation, fail-loud on every branch:
@@ -644,13 +761,25 @@ class CrmService {
    */
   private recomputeThreadStats(threadId: string): number {
     const db = getDb();
+    // Latest by TIME, not by string: rows mix 'YYYY-MM-DD HH:MM:SS' (SQLite
+    // datetime('now')) and ISO 'YYYY-MM-DDTHH:MM:SS(.sss)Z' (JS / Resend). On
+    // the same date 'T' sorts after ' ', so a string MAX could pick an OLDER
+    // ISO value over a newer one and make a later message look already
+    // answered (CS på serveren, S1 review). The stored value is unchanged —
+    // only which one wins.
     const stats = db.prepare(`
+      WITH m AS (
+        SELECT
+          CASE WHEN direction = 'in' THEN COALESCE(sent_at, received_at) ELSE sent_at END AS v_msg,
+          CASE WHEN direction = 'in' THEN COALESCE(sent_at, received_at) END AS v_in,
+          CASE WHEN direction = 'out' THEN sent_at END AS v_out
+        FROM crm_messages WHERE thread_id = ?
+      )
       SELECT
-        COUNT(*) AS cnt,
-        MAX(CASE WHEN direction = 'in' THEN COALESCE(sent_at, received_at) ELSE sent_at END) AS last_msg,
-        MAX(CASE WHEN direction = 'in' THEN COALESCE(sent_at, received_at) END) AS last_in,
-        MAX(CASE WHEN direction = 'out' THEN sent_at END) AS last_out
-      FROM crm_messages WHERE thread_id = ?
+        (SELECT COUNT(*) FROM m) AS cnt,
+        (SELECT v_msg FROM m WHERE v_msg IS NOT NULL ORDER BY julianday(v_msg) DESC, v_msg DESC LIMIT 1) AS last_msg,
+        (SELECT v_in FROM m WHERE v_in IS NOT NULL ORDER BY julianday(v_in) DESC, v_in DESC LIMIT 1) AS last_in,
+        (SELECT v_out FROM m WHERE v_out IS NOT NULL ORDER BY julianday(v_out) DESC, v_out DESC LIMIT 1) AS last_out
     `).get(threadId) as any;
 
     db.prepare(`
@@ -768,22 +897,48 @@ class CrmService {
    * not a soft warning: there is no legitimate reason to send the exact same
    * reply twice within `windowSeconds`, so there is nothing for a human to
    * weigh — this is closer to a validation error than a judgment call.
+   *
+   * Widened by dev-request 2026-11-23-crm-send-dobbeltsending-og-tydelig-
+   * kvittering (point 2): the match is now the NORMALIZED subject+body
+   * (whitespace / line endings, see normalizeOutboundBody) to the same
+   * recipient set, not byte-identical subject+body, inside a 10-minute
+   * window; failed attempts no longer count — a failed send must stay
+   * retryable. A changed subject still counts as a deliberate new reply
+   * (the escape hatch the 409 has always named).
    */
-  findRecentIdenticalOutbound(
+  findRecentDuplicateOutbound(
     threadId: string,
+    toEmails: string[],
     subject: string,
     bodyText: string,
-    windowSeconds = 30,
-  ): { id: string; received_at: string } | null {
+    windowSeconds = 600,
+  ): { id: string; received_at: string; delivery_status: string } | null {
     const db = getDb();
-    const row = db.prepare(`
-      SELECT id, received_at FROM crm_messages
+    // Only rows that went out or are on their way: a 'failed' attempt must
+    // stay retryable with the same text. The in-flight resend_send
+    // reservation ('queued') is what makes this guard race-safe — see the
+    // reservation comment in POST /threads/:id/send.
+    const rows = db.prepare(`
+      SELECT id, received_at, delivery_status, to_emails, subject, body_text FROM crm_messages
       WHERE thread_id = ? AND direction = 'out'
-        AND subject = ? AND body_text = ?
+        AND delivery_status IN ('sent', 'queued', 'draft_in_gmail')
         AND received_at >= datetime('now', '-' || ? || ' seconds')
-      ORDER BY received_at DESC LIMIT 1
-    `).get(threadId, subject, bodyText, windowSeconds) as { id: string; received_at: string } | undefined;
-    return row ?? null;
+      ORDER BY received_at DESC
+    `).all(threadId, windowSeconds) as Array<{
+      id: string; received_at: string; delivery_status: string; to_emails: string | null; subject: string | null; body_text: string | null;
+    }>;
+    const wantSubject = normalizeOutboundBody(subject);
+    const wantBody = normalizeOutboundBody(bodyText);
+    const wantTo = normalizeRecipients(toEmails);
+    for (const r of rows) {
+      if (normalizeOutboundBody(r.body_text ?? "") !== wantBody) continue;
+      if (normalizeOutboundBody(r.subject ?? "") !== wantSubject) continue;
+      let stored: unknown = [];
+      try { stored = JSON.parse(r.to_emails ?? "[]"); } catch { stored = []; }
+      if (normalizeRecipients(Array.isArray(stored) ? stored.map(String) : []) !== wantTo) continue;
+      return { id: r.id, received_at: r.received_at, delivery_status: r.delivery_status };
+    }
+    return null;
   }
 
   // ─── Compose a brand-new outbound thread ──────────────────
@@ -1208,7 +1363,10 @@ class CrmService {
       ORDER BY created_at DESC
     `).all(threadId);
 
-    return { thread, messages, actions };
+    // S3 (CS på serveren): Resend's verdict per outbound message, keyed by message id.
+    const deliveries = deliveryForMessages((messages as Array<{ id: string; direction: string }>).filter((m) => m.direction === "out").map((m) => m.id));
+
+    return { thread, messages, actions, deliveries };
   }
 
   /**
@@ -1511,6 +1669,84 @@ class CrmService {
         thread_origin: String(r.thread_id).startsWith("compose-") ? "compose" : "inbound",
       };
     });
+  }
+
+  /**
+   * dev-request 2026-11-25-platform-verifier-crm-messages-endpoint-mangler —
+   * read-only window count/list behind GET /admin/crm/messages. The
+   * platform-verifier counts outbound rows (direction='out') whose own time
+   * falls inside a run's [started_at, finished_at] for one vertical, and
+   * compares with the run's claim. `total` is an exact COUNT(*) for the
+   * filters, independent of `limit`.
+   *
+   * Message time = COALESCE(sent_at, received_at). Both sides are wrapped in
+   * datetime(...) for the same reason as listSentMessages() above: the column
+   * mixes SQLite's 'YYYY-MM-DD HH:MM:SS' and JS ISO 'T…Z' with ms, and a raw
+   * string compare between the two is wrong. datetime() works at whole-second
+   * precision, so the bounds are inclusive at the second. Vertical filters on
+   * the thread (crm_threads.vertical_id). No contact join (contact-less rows
+   * count too) and no body/snippet/address columns are selected.
+   */
+  listMessagesInWindow(opts: {
+    since: string;
+    until?: string;
+    direction: "in" | "out";
+    vertical?: CrmVertical;
+    deliveryStatus?: "sent" | "queued" | "draft_in_gmail" | "failed";
+    limit?: number;
+  }): {
+    total: number;
+    messages: Array<{
+      message_id: string;
+      thread_id: string;
+      direction: "in" | "out";
+      vertical: string;
+      sent_at: string | null;
+      received_at: string | null;
+      delivery_status: string;
+      subject: string | null;
+    }>;
+  } {
+    const db = getDb();
+    const limit = Math.max(1, Math.min(opts.limit ?? 500, 2000));
+    const where: string[] = [
+      "m.direction = ?",
+      "datetime(COALESCE(m.sent_at, m.received_at)) >= datetime(?)",
+    ];
+    const params: unknown[] = [opts.direction, opts.since];
+    if (opts.until) {
+      where.push("datetime(COALESCE(m.sent_at, m.received_at)) <= datetime(?)");
+      params.push(opts.until);
+    }
+    if (opts.vertical) {
+      where.push("t.vertical_id = ?");
+      params.push(opts.vertical);
+    }
+    if (opts.deliveryStatus) {
+      where.push("m.delivery_status = ?");
+      params.push(opts.deliveryStatus);
+    }
+    const fromWhere = `
+      FROM crm_messages m
+      JOIN crm_threads t ON t.id = m.thread_id
+      WHERE ${where.join(" AND ")}
+    `;
+    const totalRow = db.prepare(`SELECT COUNT(*) AS n ${fromWhere}`).get(...params) as { n: number };
+    const messages = db.prepare(`
+      SELECT
+        m.id              AS message_id,
+        m.thread_id,
+        m.direction,
+        t.vertical_id     AS vertical,
+        m.sent_at,
+        m.received_at,
+        m.delivery_status,
+        m.subject
+      ${fromWhere}
+      ORDER BY datetime(COALESCE(m.sent_at, m.received_at)) ASC, m.id ASC
+      LIMIT ?
+    `).all(...params, limit) as any[];
+    return { total: Number(totalRow?.n ?? 0), messages };
   }
 
   /**

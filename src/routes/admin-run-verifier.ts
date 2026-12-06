@@ -13,7 +13,15 @@
 // All endpoints require X-Admin-Key.
 
 import { Router, Request, Response } from "express";
-import { runVerifierBatch, buildRunEnvelope, pickReviewQueueBatch, pickBatchBiased, resolveBrregLookup } from "../agents/lokal-agent-verifier";
+import {
+  runVerifierBatch,
+  buildRunEnvelope,
+  pickReviewQueueBatch,
+  pickBatchBiased,
+  resolveBrregLookup,
+  SECOND_LINE_INFRA_FAILURE_SELECTOR,
+  selectSecondLineInfraFailureIds,
+} from "../agents/lokal-agent-verifier";
 import { recordRun, acquireLock } from "../services/run-ledger";
 import { getSnapshotClaimCounts } from "./admin-verifier-claim-counts";
 
@@ -43,6 +51,26 @@ function parseAgentIds(req: Request): string[] | undefined {
   ids = ids.filter((v) => v.length > 0);
   return ids.length > 0 ? ids : undefined;
 }
+
+// dev-request 2026-11-25-dommerfeil-skal-ikke-nedgradere-verifiserte-
+// profiler (punkt 5): optional `select` (body or query). The only value is
+// SECOND_LINE_INFRA_FAILURE_SELECTOR ("second_line_infra_failure"): the rows
+// whose last stored second-line result had a judge infra failure or
+// judge_unavailable. Dry run by default — only an explicit dry_run=false
+// (false / "false" / "0" / 0) runs the verifier on them.
+function parseSelect(req: Request): string | undefined {
+  const raw = req.body && req.body.select !== undefined ? req.body.select : req.query.select;
+  if (raw === undefined || raw === null || String(raw).trim() === "") return undefined;
+  return String(raw).trim();
+}
+
+function isExplicitNoDryRun(req: Request): boolean {
+  const raw = req.body && req.body.dry_run !== undefined ? req.body.dry_run : req.query.dry_run;
+  return raw === false || raw === 0 || raw === "false" || raw === "0";
+}
+
+/** Max agent ids echoed in a selector dry-run response. */
+export const RUN_VERIFIER_SELECT_DRY_RUN_IDS_MAX = 50;
 
 function requireAdmin(req: Request, res: Response): boolean {
   const expected = getAdminKey();
@@ -107,7 +135,61 @@ export type VerifierTickResult =
       envelope_recorded: boolean;
       reprocess_review_queue: boolean;
       bias_growth: boolean;
+      // S5c: only a caller that passes deadlineAt (the POST / route) can see
+      // truncated=true; without a deadline these are always false / 0.
+      truncated: boolean;
+      not_processed: number;
     };
+
+/** Default time budget (ms) for one synchronous POST /admin/run-verifier call. */
+export const VERIFY_ROUTE_TIME_BUDGET_MS = 20_000;
+
+/**
+ * VERIFY_ROUTE_TIME_BUDGET_MS, overridable by the env var of the same name
+ * (a positive integer, else the default). dev-request S5c (2026-11-08): a
+ * prod probe on 2026-11-06 (see BM_HARVEST_TIME_BUDGET_MS,
+ * admin-bm-producer-harvest.ts) showed the caller→route response window is
+ * ~30 s, so a routine's synchronous call of this route came back as HTTP 502
+ * "upstream request failed" when the batch ran longer. 20 s leaves room for
+ * the agent in flight (the budget only stops NEW agents from starting) and
+ * the envelope/response under that window. The cron tick and /sweep keep no
+ * deadline.
+ */
+export function resolveVerifyRouteTimeBudgetMs(env: Record<string, string | undefined> = process.env): number {
+  const n = parseInt(String(env.VERIFY_ROUTE_TIME_BUDGET_MS ?? ""), 10);
+  return Number.isInteger(n) && n > 0 ? n : VERIFY_ROUTE_TIME_BUDGET_MS;
+}
+
+// Test-only clock for the POST / route's time budget (production leaves it
+// null and gets Date.now()). Used for both the deadline and the per-agent
+// check, so a test can cross the budget without real waiting.
+let verifyRouteNowForTesting: (() => number) | null = null;
+export function __setVerifyRouteNowForTesting(fn: (() => number) | null): void {
+  verifyRouteNowForTesting = fn;
+}
+function effectiveVerifyRouteNowMs(): number {
+  return verifyRouteNowForTesting ? verifyRouteNowForTesting() : Date.now();
+}
+
+// Snapshot claim counts plus their read time (meta.read_at on the queue
+// claims). read_at is taken BEFORE the reads, so every write during/after them
+// falls at or after read_at: it is inside the probe's drift_bound and is
+// undone by count_at_read (dev-request 2026-10-26-lokal-agent-verifier-
+// snapshot-drift-toleranse, slices 4 + 5). Fail-open: counts undefined if the
+// query throws (the envelope then keeps the legacy batch tally).
+export function readSnapshotClaimCounts(db: any): {
+  snapshotCounts: ReturnType<typeof getSnapshotClaimCounts> | undefined;
+  snapshotReadAt: string;
+} {
+  const snapshotReadAt = new Date().toISOString();
+  let snapshotCounts: ReturnType<typeof getSnapshotClaimCounts> | undefined;
+  try {
+    snapshotCounts = getSnapshotClaimCounts(db);
+  } catch (e: any) {
+    console.error(`[admin/run-verifier] snapshot claim counts failed:`, e?.message || e);
+  }
+  return { snapshotCounts, snapshotReadAt };
+}
 
 // runVerifierTick — the actual verifier-batch-run + stat-computation +
 // envelope-record logic, extracted out of the POST / handler below so it
@@ -150,6 +232,11 @@ export async function runVerifierTick(opts: {
   // full semantics). Default undefined — every existing caller (cron tick,
   // 2B-PENDING, PR-97 drain) omits this and is byte-for-byte unchanged.
   agentIds?: string[];
+  // S5c: absolute deadline (ms on `nowMs`) after which no NEW agent starts.
+  // Passed ONLY by the synchronous POST / route — the index.ts cron tick
+  // never sets it, so the tick has no deadline.
+  deadlineAt?: number;
+  nowMs?: () => number;
 } = {}): Promise<VerifierTickResult> {
   const tickStartedAt = new Date().toISOString();
   const tickRunId = `run-${tickStartedAt.replace(/[:.]/g, "").slice(0, 15)}-lokal-agent-verifier-tick`;
@@ -199,12 +286,13 @@ export async function runVerifierTick(opts: {
   // pickStaleReviewRequiredBatch's own doc comment in lokal-agent-
   // verifier.ts. Additive only: candidates pickFn already returned are
   // never duplicated (runVerifierBatch dedupes by agent id).
+  const deadlineOpts = opts.deadlineAt !== undefined ? { deadlineAt: opts.deadlineAt, nowMs: opts.nowMs } : {};
   const batchResult = await runVerifierBatch(
     reprocessReviewQueue
-      ? { batchSize, pickFn: pickReviewQueueBatch, brregLookup: resolveBrregLookup, agentIds: opts.agentIds }
+      ? { batchSize, pickFn: pickReviewQueueBatch, brregLookup: resolveBrregLookup, agentIds: opts.agentIds, ...deadlineOpts }
       : biasGrowth
-        ? { batchSize, pickFn: pickBatchBiased, brregLookup: resolveBrregLookup, includeStaleReviewRequired: true, agentIds: opts.agentIds }
-        : { batchSize, brregLookup: resolveBrregLookup, includeStaleReviewRequired: true, agentIds: opts.agentIds }
+        ? { batchSize, pickFn: pickBatchBiased, brregLookup: resolveBrregLookup, includeStaleReviewRequired: true, agentIds: opts.agentIds, ...deadlineOpts }
+        : { batchSize, brregLookup: resolveBrregLookup, includeStaleReviewRequired: true, agentIds: opts.agentIds, ...deadlineOpts }
   );
   const results = batchResult.results;
 
@@ -300,18 +388,14 @@ export async function runVerifierTick(opts: {
   // dev-request 2026-10-09-lokal-agent-verifier-batch-claim-vs-snapshot-probe-
   // mismatch: claim DB-wide current-state counts for the snapshot-semantic
   // kinds. Fail-open to the legacy batch tally if the count query throws.
-  let snapshotCounts: ReturnType<typeof getSnapshotClaimCounts> | undefined;
-  try {
-    snapshotCounts = getSnapshotClaimCounts(getDb());
-  } catch (e: any) {
-    console.error(`[admin/run-verifier] snapshot claim counts failed:`, e?.message || e);
-  }
+  const { snapshotCounts, snapshotReadAt } = readSnapshotClaimCounts(getDb());
   const envelope: any = buildRunEnvelope({
     run_id: batchResult.run_id,
     started_at: batchResult.started_at,
     finished_at: batchResult.finished_at,
     results,
     snapshotCounts,
+    snapshotReadAt,
   });
   if (!envelope.evidence) envelope.evidence = [];
 
@@ -350,6 +434,8 @@ export async function runVerifierTick(opts: {
     envelope_recorded: envelopeRecorded,
     reprocess_review_queue: reprocessReviewQueue,
     bias_growth: biasGrowth,
+    truncated: batchResult.truncated ?? false,
+    not_processed: batchResult.not_processed ?? 0,
   };
 }
 
@@ -361,8 +447,49 @@ export async function runVerifierTick(opts: {
 //   not the 22:00-06:00 UTC window check. Default off; every existing
 //   caller (including plain force=1) is unaffected unless it opts in.
 //   Returns: { success, run_id, results, skipped?: boolean, reason? }
+//   select=second_line_infra_failure (body or query): re-run the rows whose
+//   last second-line result was a judge infra failure / judge_unavailable.
+//   Dry run by default ({matched, would_process, agent_ids}); dry_run=false
+//   runs them (normal window/force/tick-lock rules apply).
 router.post("/", async (req: Request, res: Response) => {
   if (!requireAdmin(req, res)) return;
+
+  // dev-request 2026-11-25-dommerfeil-skal-ikke-nedgradere-verifiserte-
+  // profiler (punkt 5): `select` resolves to an explicit agentIds list. The
+  // dry run (default) is read-only, so it is answered before the window gate.
+  const select = parseSelect(req);
+  let selectedIds: string[] | undefined;
+  if (select !== undefined) {
+    if (select !== SECOND_LINE_INFRA_FAILURE_SELECTOR) {
+      res.status(400).json({ success: false, error: `unknown select '${select}'`, allowed: [SECOND_LINE_INFRA_FAILURE_SELECTOR] });
+      return;
+    }
+    if (parseAgentIds(req)) {
+      res.status(400).json({ success: false, error: "select and agentIds cannot be combined" });
+      return;
+    }
+    const ids = selectSecondLineInfraFailureIds(getDb());
+    const selBatchRaw = (req.body && req.body.batchSize) || req.query.batchSize;
+    const selBatch = Math.min(Math.max(parseInt(String(selBatchRaw ?? (process.env.VERIFY_BATCH_SIZE ?? "30")), 10) || 30, 1), 100);
+    if (!isExplicitNoDryRun(req)) {
+      res.json({
+        success: true,
+        dry_run: true,
+        select,
+        matched: ids.length,
+        would_process: Math.min(ids.length, selBatch),
+        agent_ids: ids.slice(0, RUN_VERIFIER_SELECT_DRY_RUN_IDS_MAX),
+        hint: "POST again with dry_run=false (and force=1 outside 22-06 UTC) to re-verify them",
+      });
+      return;
+    }
+    if (ids.length === 0) {
+      // Never fall through with an empty id list: that would run the normal picker.
+      res.json({ success: true, dry_run: false, select, matched: 0, processed: 0 });
+      return;
+    }
+    selectedIds = ids.slice(0, selBatch);
+  }
 
   const now = new Date();
   const hourUTC = now.getUTCHours();
@@ -424,10 +551,22 @@ router.post("/", async (req: Request, res: Response) => {
   // gate-felt: optional explicit id filter — see parseAgentIds/runVerifierTick/
   // runVerifierBatch doc comments. Default undefined; every existing caller
   // that doesn't pass this is byte-for-byte unaffected.
-  const agentIds = parseAgentIds(req);
+  const agentIds = selectedIds ?? parseAgentIds(req);
 
   try {
-    const tick = await runVerifierTick({ batchSize, reprocessReviewQueue, biasGrowth, skipTickLock, agentIds });
+    // S5c: this synchronous route (unlike the cron tick and /sweep) has a
+    // time budget — no new agent starts once it is spent; the response says
+    // `truncated` and how many were `not_processed`.
+    const deadlineAt = effectiveVerifyRouteNowMs() + resolveVerifyRouteTimeBudgetMs();
+    const tick = await runVerifierTick({
+      batchSize,
+      reprocessReviewQueue,
+      biasGrowth,
+      skipTickLock,
+      agentIds,
+      deadlineAt,
+      nowMs: effectiveVerifyRouteNowMs,
+    });
 
     if (tick.skipped) {
       // dev-request 2026-08-17-verifier-tick-lock: same response shape as
@@ -471,6 +610,9 @@ router.post("/", async (req: Request, res: Response) => {
       tick_lock_skipped: !!skipTickLock,
       reprocess_review_queue: tick.reprocess_review_queue,
       bias_growth: tick.bias_growth,
+      truncated: tick.truncated,
+      not_processed: tick.not_processed,
+      ...(selectedIds ? { select, dry_run: false, selected: selectedIds.length } : {}),
     });
   } catch (err: any) {
     res.status(500).json({

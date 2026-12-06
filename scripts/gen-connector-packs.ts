@@ -37,6 +37,8 @@ const DIRECTORY_POLICY = "https://support.claude.com/en/articles/13145358-anthro
 const DEV_REQUEST = "A2A dev-request 2026-10-16-merkevare-entitet-og-connector-pakker";
 /** When the portal facts above (who can submit, steps, limits) were read from the docs. */
 const DOCS_READ = "2026-10-17";
+/** The A2A procedure that batches tool-definition changes per server into one window (F1-2). */
+export const CONTRACT_WINDOW_DOC = "https://github.com/slookisen/A2A/blob/main/protocols/kontraktvindu-verktoytekster.md";
 /** When the hand-kept prerequisite rows were last checked. */
 const RECORDED = "2026-10-17";
 
@@ -68,7 +70,8 @@ export const ONLY_IF_ASKED = "**Use only if the portal asks.** It has no field f
 /**
  * Description wording the directory rejects as prompt injection ("describe what
  * the tool does, and don't tell Claude how to behave"). Same patterns as the
- * lint planned in A2A dev-request 2026-10-16-mcp-beskrivelser-intensjonsord-og-lint (S6).
+ * lint in src/routes/mcp-description-policy.test.ts (A2A dev-request
+ * 2026-10-16-mcp-beskrivelser-intensjonsord-og-lint, S6), which checks the two lists are equal.
  */
 export const DIRECTIVE_PATTERNS: readonly RegExp[] = [
   /\bALWAYS (use|call)\b/i,
@@ -145,6 +148,12 @@ export interface PackSpec {
   /** README rows for the folder's other contents ([path, what it is]), and lines on paths that are not the directory. */
   otherContents: ReadonlyArray<readonly [string, string]>;
   notADirectoryPath: readonly string[];
+  /**
+   * The server's contract-freeze test and ChatGPT submission JSON, for the README checklist that links the
+   * tool-contract window procedure (CONTRACT_WINDOW_DOC; A2A dev-request 2026-11-12-f1-felles-for-ai-kanalene,
+   * F1-2). null: the procedure does not cover this server.
+   */
+  contractWindow: { freezeTest: string; submissionJson: string } | null;
 }
 
 /** MCP App carousel screenshots: the PNGs in carousel order, their prompts file, and the card templates they show. */
@@ -214,13 +223,16 @@ export const PACKS: Readonly<Record<CatalogVertical, PackSpec>> = {
       lokal_cart_submit: "Sends a real pickup order by e-mail to each producer in the cart who has opted in to orders through the platform; for the others it returns contact details. No payment.",
     },
     owners: { descriptions: "2026-10-16-mcp-beskrivelser-intensjonsord-og-lint (S6)", terms: DASH, docs: DASH, icon: DASH, screenshots: DASH },
-    descriptionsGate: "The fix waits for OpenAI's decision on the RFB ChatGPT app: tool metadata stays frozen while OpenAI reviews it (Daniel reports the decision).",
+    // S6 (A2A 2026-10-16-mcp-beskrivelser-intensjonsord-og-lint, Utvidelse 2026-11-06): the RFB app is listed and
+    // OpenAI reviews each tool change on its own, so a description fix no longer waits for a decision.
+    descriptionsGate: null,
     recordedPrerequisites: [],
     caveats: [
       "Prices: most producers list products without a price, and the tools say so. Do not describe the connector as a price comparison.",
       "Prepayment: production runs with PAYMENTS_ENABLED unset, and the generator reads the tools that way. If it is switched on (A2A dev-request 2026-10-09-rfb-forhandsbetaling-stripe-connect), lokal_cart_submit's description and the financial-transactions answer change: update `productionToolDefinitions()` and `PACKS` in the generator, regenerate this pack and answer again before submitting.",
     ],
     otherContents: [["assets/rfb-square-512.png", "The icon to upload: square, full-bleed, no rounded corners (clients crop it themselves)."]],
+    contractWindow: { freezeTest: "src/routes/rfb-mcp-contract-freeze.test.ts", submissionJson: "chatgpt-app-submission.json" },
     notADirectoryPath: [
       "Desktop extension (MCPB): the directory no longer accepts local servers packaged as MCPB. `mcp-server/lokal-mcp.mcpb` and the npm package `lokal-mcp` still work for manual install, but they are not a directory submission.",
       "ChatGPT app: a separate submission to OpenAI (repo root `chatgpt-app-submission.json`), not covered here.",
@@ -274,20 +286,23 @@ export const PACKS: Readonly<Record<CatalogVertical, PackSpec>> = {
     extraPrompts: [{ prompt: "Hvilke kategorier med opplevelser finnes?", tool: "list_experience_categories" }],
     writeToolNotes: { book_gardssalg: "Sends a real visit request by e-mail to the producer, and a status link to the guest. It never confirms a booking: the producer answers. Only producers with live booking can be booked. No payment." },
     owners: { descriptions: "2026-10-16-mcp-beskrivelser-intensjonsord-og-lint (S7)", terms: DASH, docs: DASH, icon: DASH, screenshots: "G3-S6 of this dev-request (follow-up)" },
-    descriptionsGate: "A fix waits for OpenAI's decision on the Opplevagent ChatGPT app: tool metadata stays frozen while OpenAI reviews it.",
+    // S7+S9 (A2A 2026-10-16-mcp-beskrivelser-intensjonsord-og-lint, «Løsning av S7 og S9 2026-11-06»): OpenAI approved
+    // and published the Opplevagent app, and it reviews each tool change on its own, so a description fix no longer waits.
+    descriptionsGate: null,
     recordedPrerequisites: [
       { item: "Free-text search in discover_experiences (`query`)", status: "done", owner: "2026-10-16-opplevagent-mcp-fritekst-query",
         detail: "lokal#1089: the user's request goes in `query`, and a place search never returns an unfiltered all-Norway list." },
-      { item: "OpenAI's decision on the Opplevagent ChatGPT app", status: "waiting", owner: "Daniel (OpenAI review)",
-        detail: "Submit after it. Tool titles and first sentences (lint S7) and serverInfo title, websiteUrl and icons (G3-S5) change once OpenAI has decided, and the directory should review the final metadata. Daniel reports the decision." },
+      { item: "OpenAI's decision on the Opplevagent ChatGPT app", status: "done", owner: "Daniel (OpenAI review)",
+        detail: "Daniel reported on 2026-11-06 that OpenAI approved and published the app (A2A daniel-responses/2026-11-06-live-opplevagent-chatgpt-app-godkjent.md). The tool titles and first sentences changed after it (lint S7 and S9); serverInfo title, websiteUrl and icons (G3-S5) are a separate change." },
     ],
     caveats: ["book_gardssalg is a real write: a request e-mails the producer. Keep it out of demos with real producers."],
     otherContents: [
       ["assets/opplevagent-brand-512.png", "The icon to upload: Opplevagent's own mark, square, no rounded corners."],
       ["assets/0?-*.png", "MCP App carousel screenshots; the prompt for each is in `assets/prompts.txt` (see `assets/README.md`)."],
-      ["chatgpt-app/", "The ChatGPT app submission. Frozen while OpenAI reviews it; not part of this pack."],
+      ["chatgpt-app/", "The ChatGPT app submission (approved and listed by OpenAI); not part of this pack."],
       ["claude-desktop/", "Deprecated: the MCPB desktop-extension path, kept as history."],
     ],
+    contractWindow: { freezeTest: "src/routes/opplevagent-mcp-contract-freeze.test.ts", submissionJson: "opplevagent-chatgpt-app-submission.json" },
     notADirectoryPath: [
       "Desktop extension (MCPB): the directory no longer accepts local servers packaged as MCPB. `claude-desktop/` is kept as history only; do not submit `claude-desktop/manifest.json`.",
       "ChatGPT app: `chatgpt-app/` is a separate submission to OpenAI.",
@@ -366,6 +381,7 @@ export const PACKS: Readonly<Record<CatalogVertical, PackSpec>> = {
       "If life or health is in immediate danger: call 113. Emergency care says nothing about hours: the data has no out-of-hours times, and a clinic marked with emergency care may still be unable to see you now. Call the clinic before you go there; when it is closed, contact the out-of-hours medical service (legevakt) on 116 117 or the emergency dental service (tannlegevakt) where you live. tannlege_akutt's answer has advice on the municipal out-of-hours dental service (kommunal tannlegevakt).",
     ],
     otherContents: [["assets/finn-tannlege-square-512.png", "The icon to upload: the «Søket» mark (a tooth in a magnifier, white on teal), square, full-bleed, no rounded corners. The same file as the site's /favicon-512.png."]],
+    contractWindow: null,
     notADirectoryPath: ["Desktop extension (MCPB): the directory no longer accepts local servers packaged as MCPB. The npm package `finn-tannlege-mcp` still works for manual install, but it is not a directory submission."],
   },
 };
@@ -765,6 +781,21 @@ export function renderPack(spec: PackSpec, input: PackInput): Record<(typeof PAC
     "",
     `src/routes/connector-packs-fresh.test.ts fails when a file here differs from what the generator writes. After a change to any of these, run \`npx tsx ${GENERATOR}\` and commit the result. \`--verify-floors\` compares the floors with the live honest counts.`,
     "",
+    ...(spec.contractWindow
+      ? [
+          "## When a tool definition changes",
+          "",
+          `A change to a tool's name, title, description, input schema, annotations, \`_meta\`, widget HTML, or the server's instructions or serverInfo is a contract change. Follow the tool-contract window procedure: ${CONTRACT_WINDOW_DOC}.`,
+          "",
+          "- [ ] Gather this server's pending contract changes into one window; one contract change per PR, merged and deployed together.",
+          `- [ ] Show before/after text and hash per changed tool in the PR (\`npx tsx ${spec.contractWindow.freezeTest} --print\`).`,
+          "- [ ] Keep the live definition working: new input fields optional, nothing removed or renamed in the same window.",
+          `- [ ] Deploy, then scan, then upload: never upload \`${spec.contractWindow.submissionJson}\` or a ZIP before the deploy.`,
+          `- [ ] Regenerate this pack (\`npx tsx ${GENERATOR}\`) and commit the result.`,
+          "- [ ] Give Daniel the procedure's one list: what to rescan at OpenAI, what to edit or report in the Claude directory, and whether a new ZIP/version is needed.",
+          "",
+        ]
+      : []),
     "## Not a directory path",
     "",
     ...spec.notADirectoryPath.map((l) => `- ${l}`),
@@ -1036,15 +1067,20 @@ export function stalePackFiles(rendered: Map<string, string>, root = ROOT): stri
 
 // ─── CLI ────────────────────────────────────────────────────────────────────
 
-/** Compares the floors with the live honest counts (rettfrabonden.com /health reports all three). */
+/**
+ * Compares the floors with the live honest counts. /health is host-isolated
+ * (dev-request 2026-11-29-health-endpoint-ikke-host-isolert): each brand host's
+ * /health reports only its own vertical's `catalog`, so each vertical is read
+ * from its own host.
+ */
 async function verifyFloors(): Promise<boolean> {
   const floors = readCatalogFloors();
-  const url = `${BRAND_ENTITIES.rfb.url}/health`;
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`${url} answered ${res.status}`);
-  const catalog = ((await res.json()) as { catalog?: Partial<Record<CatalogVertical, number | null>> }).catalog ?? {};
   let ok = true;
   for (const v of PACK_VERTICALS) {
+    const url = `${BRAND_ENTITIES[v].url}/health`;
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`${url} answered ${res.status}`);
+    const catalog = ((await res.json()) as { catalog?: Partial<Record<CatalogVertical, number | null>> }).catalog ?? {};
     const live = catalog[v];
     if (typeof live !== "number") {
       console.log(`  ${v}: floor ${floors[v]}, live honest count unknown (not filled yet) — try again`);

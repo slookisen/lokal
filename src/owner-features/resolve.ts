@@ -68,6 +68,12 @@ export interface OwnerFeatureSubject {
   conditions?: Partial<Record<OwnerFeatureCondition, { met: boolean; reason?: LocalizedText }>>;
 }
 
+/** T7: consent metadata for a consent key's audit row (text version + where it was answered). */
+export interface OwnerConsentStamp {
+  textVersion: string | null;
+  placement: string | null;
+}
+
 export interface OwnerFeatureOptions {
   db?: any;
   env?: NodeJS.ProcessEnv;
@@ -146,7 +152,57 @@ const CONDITION_REASONS: Record<OwnerFeatureCondition, LocalizedText> = {
     no: "Synligheten kan ikke endres herfra. Kontakt kontakt@opplevagent.no.",
     en: "Visibility cannot be changed from here. Contact kontakt@opplevagent.no.",
   },
+  // T10: the fallback; the resolver names what is missing (orderRequirementText).
+  orderGateReady: {
+    no: "Profilen er ikke klar for bestillinger ennå. Kontakt kontakt@rettfrabonden.com.",
+    en: "The profile is not ready for orders yet. Contact kontakt@rettfrabonden.com.",
+  },
 };
+
+/**
+ * T10: what is missing before orders can be switched on, one text per
+ * cart-service orderReadiness() reason (the level preview's «Dette mangler»
+ * and the orderGateReady block reason).
+ */
+export const ORDER_REQUIREMENT_TEXTS: Readonly<Record<string, LocalizedText>> = {
+  owner_not_verified: {
+    no: "Profilen er ikke verifisert. Bekreft eierskapet ditt først.",
+    en: "The profile is not verified. Verify your ownership first.",
+  },
+  order_email_missing: {
+    no: "Det finnes ingen e-postadresse som bestillingene kan sendes til.",
+    en: "There is no e-mail address the orders can be sent to.",
+  },
+  order_email_suppressed: {
+    no: "E-postadressen for bestillinger kan ikke motta e-post fra oss.",
+    en: "The order e-mail address cannot receive e-mail from us.",
+  },
+  profile_not_checked: {
+    no: "Rett fra Bonden har ikke kontrollert profilen ennå. Kontakt kontakt@rettfrabonden.com.",
+    en: "Rett fra Bonden has not checked the profile yet. Contact kontakt@rettfrabonden.com.",
+  },
+  producer_not_eligible: {
+    no: "Profilen kan ikke ta imot bestillinger ennå. Kontakt kontakt@rettfrabonden.com.",
+    en: "The profile cannot accept orders yet. Contact kontakt@rettfrabonden.com.",
+  },
+};
+
+export function orderRequirementText(code: string): LocalizedText {
+  return Object.prototype.hasOwnProperty.call(ORDER_REQUIREMENT_TEXTS, code)
+    ? ORDER_REQUIREMENT_TEXTS[code]
+    : ORDER_REQUIREMENT_TEXTS.producer_not_eligible;
+}
+
+/** T10: the real-order gate with orders on (cart-service orderReadiness), loaded lazily (no import cycle). */
+export function readOrderReadiness(db: any, agentId: string): { ready: boolean; missing: string[]; orderableIfOn: number } {
+  try {
+    const cart = require("../services/cart-service") as typeof import("../services/cart-service");
+    const r = cart.orderReadiness(db, agentId);
+    return { ready: r.ready, missing: r.missing.map((m) => m.code), orderableIfOn: r.orderable_if_on };
+  } catch {
+    return { ready: false, missing: ["producer_not_eligible"], orderableIfOn: 0 };
+  }
+}
 const CONDITIONS = new Set<string>(Object.keys(CONDITION_REASONS));
 
 function requiresKeyReason(label: LocalizedText): LocalizedText {
@@ -260,10 +316,29 @@ class Resolver {
     return this.subject.vertical === "gardssalg" ? REASON_GUARANTEE_GARDSSALG : REASON_GUARANTEE;
   }
 
+  private orderGate: { met: boolean; reason: LocalizedText } | null = null;
+
   /** Is a non-key condition met for this subject? (loader state first) */
   conditionState(c: OwnerFeatureCondition): { met: boolean; reason: LocalizedText } {
     const given = this.subject.conditions?.[c];
     if (given) return { met: given.met, reason: given.reason ?? CONDITION_REASONS[c] };
+    if (c === "orderGateReady" && this.subject.vertical === "rfb") {
+      // Read only when switching on (enableRequires), once per resolver.
+      if (!this.orderGate) {
+        const r = readOrderReadiness(this.db, this.subject.subjectId);
+        const texts = r.missing.map(orderRequirementText);
+        this.orderGate = r.ready
+          ? { met: true, reason: CONDITION_REASONS.orderGateReady }
+          : {
+              met: false,
+              reason: {
+                no: `Bestillinger kan ikke slås på før dette er på plass: ${texts.map((x) => x.no).join(" ")}`,
+                en: `Orders cannot be switched on until this is in place: ${texts.map((x) => x.en).join(" ")}`,
+              },
+            };
+      }
+      return this.orderGate;
+    }
     const met = c === "verifiedOwner" ? this.subject.verifiedOwner
       : c === "isVerifiedBadge" ? this.subject.isVerifiedBadge
       : false; // stripeActive / drinkProducer / gårdssalg conditions without loader state
@@ -296,6 +371,13 @@ class Resolver {
     const s = this.stored.get(e.key);
     if (!s || s.admin_locked) return undefined;
     return { value: s.value, source: s.set_by === "owner" ? "owner" : "admin" };
+  }
+
+  /** S5-4: the stored row when it holds the entry's recipient opt-out value, else undefined. */
+  storedRecipientOptOut(e: OwnerFeatureEntry): { value: OwnerFeatureValue; source: OwnerFeatureSource } | undefined {
+    if (e.recipientOptOut === undefined || e.storage) return undefined;
+    const x = this.explicitValue(e);
+    return x && sameValue(x.value, e.recipientOptOut) ? x : undefined;
   }
 
   /** First unmet requirement's reason, or null when all are met. */
@@ -337,7 +419,14 @@ class Resolver {
     const s = this.stored.get(e.key);
     if (s && s.admin_locked) return fixed(s.value, "admin", "admin_locked", this.reasonAdmin());
     // 3. not changeable / requirements (a liveFlag entry with its flag off is coming_soon)
-    if (ownerFeatureStatus(e, this.env) === "coming_soon") return fixed(d, "default", "coming_soon", REASON_COMING_SOON);
+    //    S5-4: a stored recipient opt-out (entry.recipientOptOut) is honoured
+    //    while coming_soon; any other stored value is not (the default applies).
+    if (ownerFeatureStatus(e, this.env) === "coming_soon") {
+      const optOut = this.storedRecipientOptOut(e);
+      return optOut
+        ? fixed(optOut.value, optOut.source, "coming_soon", REASON_COMING_SOON)
+        : fixed(d, "default", "coming_soon", REASON_COMING_SOON);
+    }
     if (this.subject.segment === "unclaimed" && e.default.unclaimed === null) {
       return fixed(null, "locked", "not_applicable", REASON_NOT_APPLICABLE);
     }
@@ -570,6 +659,16 @@ export type SetOwnerFeatureResult =
   | { kind: "invalid_value"; reason: LocalizedText }
   | { kind: "ok"; changed: boolean; feature: ResolvedOwnerFeature };
 
+/** S5-4: setOwnerFeatureValue options; `recipientOptOut` only for /rapport-avmeld, (S5-5) /milepael-avmeld and (S5-6) /endring-avmeld. */
+export interface SetOwnerFeatureOptions extends OwnerFeatureOptions {
+  recipientOptOut?: boolean;
+}
+
+const REASON_NOT_RECIPIENT_OPT_OUT: LocalizedText = {
+  no: "Avmeldingslenken kan bare slå dette av.",
+  en: "The unsubscribe link can only switch this off.",
+};
+
 /**
  * The owner sets one key. Runs in one transaction: re-resolve, check, write
  * (owner_feature_settings row, or the adapter column), and exactly one
@@ -577,20 +676,31 @@ export type SetOwnerFeatureResult =
  * Turning a key to its off value is allowed even when a requirement is unmet
  * (an owner can always drop a duty); every other block → `blocked`.
  * The caller has already checked ownership (isVerifiedOwner) and the allowlist.
+ *
+ * S5-4: `opts.recipientOptOut` (only the /rapport-avmeld, /milepael-avmeld and /endring-avmeld routes) writes the
+ * entry's `recipientOptOut` value and nothing else — any other value, or an
+ * entry without one, is `invalid_value` before anything is read or written.
+ * It is allowed while the entry is coming_soon (the only extra block it
+ * passes); kill switch and admin lock still block.
  */
 export function setOwnerFeatureValue(
   vertical: OwnerFeatureVertical,
   subjectId: string,
   key: string,
   rawValue: unknown,
-  actor: { actor: "owner" | "admin" | "cs" | "system"; detail?: string | null },
-  opts: OwnerFeatureOptions = {},
+  actor: { actor: "owner" | "admin" | "cs" | "system"; detail?: string | null; consent?: OwnerConsentStamp | null },
+  opts: SetOwnerFeatureOptions = {},
 ): SetOwnerFeatureResult {
   const registry = opts.registry ?? ownerFeatureRegistryFor(vertical);
   const e = findOwnerFeature(key, registry);
   if (!e) return { kind: "unknown_key" };
+  const optOutWrite = opts.recipientOptOut === true;
+  if (optOutWrite && (e.recipientOptOut === undefined || e.storage || e.confirmByEmail || !sameValue(rawValue as OwnerFeatureValue, e.recipientOptOut))) {
+    return { kind: "invalid_value", reason: REASON_NOT_RECIPIENT_OPT_OUT };
+  }
   const db = opts.db ?? getDb();
-  const ropts: OwnerFeatureOptions = { ...opts, db, registry };
+  const { recipientOptOut: _ro, ...baseOpts } = opts;
+  const ropts: OwnerFeatureOptions = { ...baseOpts, db, registry };
   // S2e: never a direct write, not even to the off value (the confirmation
   // flow owns the column).
   if (e.confirmByEmail) {
@@ -603,20 +713,21 @@ export function setOwnerFeatureValue(
     const r = makeResolver(vertical, subjectId, ropts);
     if (!r.subject.exists) return { kind: "not_found" };
     const before = r.resolve(key);
-    if (before.block && before.block !== "requirement_not_met") {
+    if (before.block && before.block !== "requirement_not_met" && !(optOutWrite && before.block === "coming_soon")) {
       return { kind: "blocked", block: before.block, reason: before.reason ?? REASON_COMING_SOON };
     }
     const v = validateOwnerFeatureValue(e, rawValue);
     if (!v.ok) return { kind: "invalid_value", reason: v.reason };
     const d = r.segmentDefault(e);
-    if (!sameValue(v.value, offValue(e, d))) {
-      const unmet = r.unmetRequirement(e) ?? r.unmetEnableRequirement(e);
-      if (unmet) return { kind: "blocked", block: "requirement_not_met", reason: unmet };
-    }
-
     // No-op: compare with the explicit value (or the default when none).
     const x = r.explicitValue(e);
     const current = x ? x.value : d;
+    if (!optOutWrite && !sameValue(v.value, offValue(e, d))) {
+      // T10: an `enableRequires` condition only stops switching ON — a value
+      // that is already on is never refused (or changed) because of it.
+      const unmet = r.unmetRequirement(e) ?? (sameValue(current, v.value) ? null : r.unmetEnableRequirement(e));
+      if (unmet) return { kind: "blocked", block: "requirement_not_met", reason: unmet };
+    }
     if (sameValue(current, v.value)) return { kind: "ok", changed: false, feature: before };
 
     const now = new Date().toISOString();
@@ -626,12 +737,23 @@ export function setOwnerFeatureValue(
     // not cover: written last, a failed log insert can never leave the
     // column changed without its «Mine valg» log row. An adapter that does
     // not write rolls the lokal.db rows back (AdapterRefusal below).
-    db.prepare(
-      `INSERT INTO owner_feature_audit (vertical, subject_id, key, old_json, new_json, actor, actor_detail, at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(vertical, subjectId, key, JSON.stringify(current ?? null), JSON.stringify(v.value), actor.actor, actor.detail ?? null, now);
+    // T7: a consent key's audit row also says which consent text the owner
+    // saw and where (owner_feature_audit.text_version / placement).
+    const stamp = e.consent && actor.consent ? actor.consent : null;
+    if (stamp) {
+      db.prepare(
+        `INSERT INTO owner_feature_audit (vertical, subject_id, key, old_json, new_json, actor, actor_detail, at, text_version, placement)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(vertical, subjectId, key, JSON.stringify(current ?? null), JSON.stringify(v.value), actor.actor, actor.detail ?? null, now,
+        stamp.textVersion ?? null, stamp.placement ?? null);
+    } else {
+      db.prepare(
+        `INSERT INTO owner_feature_audit (vertical, subject_id, key, old_json, new_json, actor, actor_detail, at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(vertical, subjectId, key, JSON.stringify(current ?? null), JSON.stringify(v.value), actor.actor, actor.detail ?? null, now);
+    }
     if (e.storage) {
-      const w = e.storage.write(db, subjectId, v.value);
+      const w = e.storage.write(db, subjectId, v.value, { actor: actor.actor, detail: actor.detail ?? null });
       if (w !== true) {
         throw new AdapterRefusal(
           w && typeof w === "object"

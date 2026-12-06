@@ -31,6 +31,7 @@ import crypto from "crypto";
 import type Database from "better-sqlite3";
 import { isBookingPaused } from "./booking-store";
 import { gardssalgOwnerBookingPaused } from "../owner-features/gardssalg";
+import { addressText, notifyAddressConfirmationMissing } from "./gardssalg-notify-address";
 
 /** True when the provider has an address a booking request can be sent to.
  *  Same rule the admin lever has always applied (non-empty, trimmed epost). */
@@ -40,7 +41,7 @@ export function hasBookingRequestEmail(epost: string | null | undefined): boolea
 
 // ── Owner enable gate ───────────────────────────────────────────────────────
 
-export type OwnerBookingBlockReason = "admin_brake" | "no_booking_email";
+export type OwnerBookingBlockReason = "admin_brake" | "no_booking_email" | "pending_review" | "address_unconfirmed";
 
 export interface OwnerBookingBlock {
   reason: OwnerBookingBlockReason;
@@ -52,6 +53,20 @@ export interface OwnerBookingBlock {
 
 export const OWNER_BOOKING_ADMIN_BRAKE_MSG =
   "Booking er stanset av Opplevagent. Du kan ikke slå den på igjen selv. Ta kontakt med kontakt@opplevagent.no.";
+export const OWNER_BOOKING_PENDING_REVIEW_MSG =
+  "Booking kan ikke slås på før Opplevagent har godkjent registreringen. Ta kontakt med kontakt@opplevagent.no.";
+/** catalog_hidden_reason of a self-registered row awaiting manual review
+ *  (dev-request 2026-11-01-opplevagent-drikkeprodusent-selvregistrering). */
+export const SELF_REGISTERED_PENDING_REVIEW_REASON = "self_registered_pending_review";
+/** catalog_hidden_reason of a self-registered row an admin rejected (skive 3).
+ *  The row stays hidden and is never bookable. */
+export const SELF_REGISTERED_REJECTED_REASON = "self_registered_rejected";
+
+/** A self-registered row that has not been approved (pending or rejected):
+ *  booking can never be switched on for it. */
+export function isSelfRegisteredUnapprovedReason(reason: string | null | undefined): boolean {
+  return reason === SELF_REGISTERED_PENDING_REVIEW_REASON || reason === SELF_REGISTERED_REJECTED_REASON;
+}
 export const OWNER_BOOKING_NO_EMAIL_MSG =
   "Booking kan ikke slås på før profilen har en e-postadresse som forespørslene kan sendes til. Ta kontakt med kontakt@opplevagent.no.";
 
@@ -59,11 +74,24 @@ export interface OwnerBookingGateRow {
   epost: string | null;
   booking_admin_brake_at: string | null;
   booking_admin_brake_note: string | null;
+  /** Optional: callers that select it get the pending-review block below.
+   *  Callers that do not are unchanged. */
+  catalog_hidden_reason?: string | null;
+  /** Optional: callers that select it get the O4-3 confirmed-address rule
+   *  (only with GARDSSALG_NOTIFY_ADDRESS_CONFIRM_ENABLED on). */
+  id?: string | null;
 }
 
 /** Why the owner may not switch booking ON for this row, or null if allowed.
  *  The admin brake is checked first: it wins even when an address exists. */
 export function ownerBookingEnableBlock(row: OwnerBookingGateRow): OwnerBookingBlock | null {
+  // A self-registered row is never bookable before a human has approved it
+  // (dev-request 2026-11-01-opplevagent-drikkeprodusent-selvregistrering,
+  // Spec E), even if it has an e-mail address.
+  // Skive 3: a rejected self-registration is refused the same way.
+  if (isSelfRegisteredUnapprovedReason(row.catalog_hidden_reason)) {
+    return { reason: "pending_review", message: OWNER_BOOKING_PENDING_REVIEW_MSG, note: null };
+  }
   if (row.booking_admin_brake_at) {
     const note = typeof row.booking_admin_brake_note === "string" && row.booking_admin_brake_note.trim() !== ""
       ? row.booking_admin_brake_note.trim()
@@ -72,6 +100,13 @@ export function ownerBookingEnableBlock(row: OwnerBookingGateRow): OwnerBookingB
   }
   if (!hasBookingRequestEmail(row.epost)) {
     return { reason: "no_booking_email", message: OWNER_BOOKING_NO_EMAIL_MSG, note: null };
+  }
+  // O4-3 (dev-request 2026-11-12-opplevagent-o4-epost-og-tekster): with
+  // GARDSSALG_NOTIFY_ADDRESS_CONFIRM_ENABLED on, the address must also have
+  // been confirmed from the link e-mailed to it (OA-3 `addr.required`).
+  // Flag off: never blocks (notifyAddressConfirmationMissing is false).
+  if (notifyAddressConfirmationMissing(row.id, row.epost)) {
+    return { reason: "address_unconfirmed", message: addressText("addr.required"), note: null };
   }
   return null;
 }

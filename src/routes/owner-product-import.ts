@@ -35,6 +35,7 @@
 
 import express, { Router, Request, Response } from "express";
 import { getDb } from "../database/init";
+import { siteDomain, dismissProductImportOffer } from "../services/product-import/owner-import";
 import { isCrossSiteWrite } from "../middleware/same-origin-write";
 import {
   formatImportRunTime,
@@ -50,18 +51,26 @@ import {
   productImportOutcomeTextNb,
   sessionClaimantOwnerEmail,
   verifyOwnerSession,
+  autoSyncStatusHtml,
 } from "./owner-portal";
 import { ownerOrderabilityPortalEnabledFor } from "../services/owner-orderability";
 import {
   getOwnerImportOverview,
   getOwnerImportPreview,
   OWNER_IMPORT_NO_WEBSITE_MESSAGE,
-  productImportEnabled,
+  productImportEnabledFor,
   profileWebsite,
   publishOwnerImport,
   startOwnerFetch,
   type PublishSelection,
 } from "../services/product-import/owner-import";
+import { dismissReadyCard } from "../services/product-import/ready-card";
+import {
+  autoSyncStatusView,
+  enableWeeklySyncFromImport,
+  importPageAutoSyncChoice,
+  type ProductSyncMode,
+} from "../services/product-import/auto-sync";
 
 const router = Router();
 
@@ -77,7 +86,7 @@ type AccessCheck =
   | { ok: false; reason: "flag_off" | "not_logged_in" | "cross_site" | "foreign" | "not_verified"; agentId: string; session: Session | null };
 
 function checkOwnerImportAccess(req: Request, agentId: string, opts: { write: boolean }): AccessCheck {
-  if (!productImportEnabled()) return { ok: false, reason: "flag_off", agentId, session: null };
+  if (!productImportEnabledFor(agentId)) return { ok: false, reason: "flag_off", agentId, session: null };
   const session = verifyOwnerSession(req);
   if (!session.valid) return { ok: false, reason: "not_logged_in", agentId, session };
   if (opts.write && isCrossSiteWrite(req)) return { ok: false, reason: "cross_site", agentId, session };
@@ -267,6 +276,38 @@ router.post("/eier/:agentId/produktimport/hent", express.urlencoded({ extended: 
   }
 });
 
+/**
+ * «Ikke nå» on the offer card shown at the top of the portal (dev-request 2026-11-24-rfb-vareopphenting-til-alle-eiere,
+ * point 4). Same session + same-origin guard as «Hent»; stores the dismissal for the profile and returns to the portal.
+ * Starts no fetch and changes nothing else.
+ */
+router.post("/eier/:agentId/produktimport/ikke-na", express.urlencoded({ extended: false }), (req: Request, res: Response) => {
+  const auth = ownerImportPageAuth(req, res, { write: true });
+  if (!auth.ok) return;
+  try {
+    dismissProductImportOffer(auth.agentId);
+  } catch (err) {
+    console.error("[owner-product-import] POST ikke-na error:", err instanceof Error ? err.message : "error");
+  }
+  return res.redirect(303, `/eier/${encodeURIComponent(auth.agentId)}/portal`);
+});
+
+/**
+ * «Ikke nå» on the «Varene dine er hentet» card (dev-request 2026-11-29-rfb-varer-klare-ved-forste-innlogging,
+ * point 1). Same session + same-origin guard as the other card routes; stores the dismissal for the profile's
+ * current newest run (ready-card.ts) and returns to the portal. Starts no fetch, touches no product.
+ */
+router.post("/eier/:agentId/produktimport/kort-ikke-na", express.urlencoded({ extended: false }), (req: Request, res: Response) => {
+  const auth = ownerImportPageAuth(req, res, { write: true });
+  if (!auth.ok) return;
+  try {
+    dismissReadyCard(auth.agentId);
+  } catch (err) {
+    console.error("[owner-product-import] POST kort-ikke-na error:", err instanceof Error ? err.message : "error");
+  }
+  return res.redirect(303, `/eier/${encodeURIComponent(auth.agentId)}/portal`);
+});
+
 export type Preview = NonNullable<ReturnType<typeof getOwnerImportPreview>>;
 type PreviewCandidate = Preview["new"][number];
 type PreviewChanged = Preview["changed"][number];
@@ -367,6 +408,38 @@ function isTicked(c: PreviewCandidate, form: FormState | null): boolean {
   return form ? form.selected.has(c.id) : !c.publish_blocked;
 }
 
+/** Badge on rows read from plain page text (LLM layer); structured layers are never marked. */
+export const LLM_BADGE_NB = "Sjekk prisen";
+export const LLM_EXPLAIN_NB =
+  "Noen av varene har vi lest fra vanlig tekst på nettsiden din, ikke fra en nettbutikk. De er merket «Sjekk prisen». Se over navn, pris og enhet før du publiserer.";
+const llmExplainHtml = (p: Pick<Preview, "new" | "changed">): string =>
+  [...p.new, ...p.changed].some((c) => c.llm) ? `<p class="ep-audit-meta" data-llm-explain="1">${escapeHtml(LLM_EXPLAIN_NB)}</p>` : "";
+
+const NO_PRODUCTS_LLM_UNRELIABLE = new Set(["budget_exhausted", "invalid_json", "not_array", "infra_failure"]);
+
+/** Reason text for the «found nothing» view by outcome (owner-approved wording); null = keep today's text. Domain is HTML-escaped; result is HTML. */
+export function importNothingFoundReasonHtml(
+  outcome: string | null | undefined,
+  website: string | null | undefined,
+  /** excluded: candidates the rules removed; llmStatus: the run's LLM status. Both optional (older callers / runs). */
+  extra: { excluded?: number; llmStatus?: string | null } = {},
+): string | null {
+  const domain = siteDomain(website);
+  if (!domain) return null; // no derivable domain: keep today's generic text, never «på .»
+  const d = escapeHtml(domain);
+  if (outcome === "no_products_found") {
+    // Not a true «site shows no prices» when products were found but filtered out, or the LLM step did not give a clean answer.
+    if ((extra.excluded ?? 0) > 0) return null;
+    if (extra.llmStatus && NO_PRODUCTS_LLM_UNRELIABLE.has(extra.llmStatus)) return null;
+    return `Vi fant ingen varer med pris på ${d}. Det ser ut til at nettsiden ikke viser priser. Du kan legge inn varene selv her, eller legge prisene på nettsiden og prøve igjen.`;
+  }
+  if (typeof outcome === "string" && outcome.startsWith("fetch_failed"))
+    return `Vi fikk ikke åpnet ${d}. Sjekk at adressen under «Nettside» er riktig, og prøv igjen.`;
+  if (outcome === "js_unreadable")
+    return `Vi klarte ikke å lese varene på ${d}, fordi siden lastes på en måte vi ikke kan lese ennå. Du kan legge inn varene selv her.`;
+  return null;
+}
+
 function candidateRowHtml(
   c: PreviewCandidate,
   kind: "new" | "changed",
@@ -399,6 +472,7 @@ function candidateRowHtml(
   }
   if (c.price_excl_vat) notes.push(`<div class="ep-lock" data-excl-vat="1">Prisen på nettsiden er oppgitt ekskl. mva. Sjekk at det er prisen kundene skal betale.</div>`);
   if (c.price_is_from) notes.push(`<div class="ep-audit-meta" data-from-price="1">Nettsiden oppgir en «fra»-pris.</div>`);
+  if (c.llm) notes.push(`<div class="ep-audit-meta" data-llm-badge="1"><strong>${LLM_BADGE_NB}</strong></div>`);
   if (c.llm) notes.push(`<div class="ep-audit-meta" data-llm="1">Funnet ved å lese teksten på siden. Sjekk navn og pris ekstra nøye.</div>`);
   if (c.publish_blocked_text) notes.push(`<div class="ep-alert ep-alert-error" role="note" data-blocked="${escapeHtml(String(c.publish_blocked))}">${escapeHtml(c.publish_blocked_text)}</div>`);
   if (showFetchedAt && fetchedDateText(c.fetched_at)) {
@@ -433,6 +507,13 @@ export function renderImportPreviewPage(
     variant?: PreviewVariant;
     /** «Velg alle» / «Velg ingen» without JS (GET ?valg=): ticks every / no suggestion. Ignored when `form` is set. */
     valg?: BulkChoice | null;
+    /**
+     * Skive 4a: the «Hold prisene oppdatert automatisk hver uke» box (absent /
+     * null = no box: flag off or not is_verified = 1). `mode` is the stored
+     * value (the box is ticked when 'weekly'); `checked` the submitted tick on
+     * a re-render after a refused publish; `statusHtml` the auto-sync status.
+     */
+    autoSync?: { mode: ProductSyncMode; checked?: boolean; statusHtml?: string } | null;
   } = { claimant: true },
 ): string {
   const id = encodeURIComponent(agentId);
@@ -459,14 +540,15 @@ export function renderImportPreviewPage(
     ? `<a class="ep-btn ep-btn-primary" href="/eier/${id}/portal#${ORDERABILITY_ANCHOR}">Legg inn varer selv</a>`
     : "";
   if (p.status !== "completed" || totalCandidates === 0) {
-    const explain = productImportOutcomeTextNb(p.outcome);
+    const reasonHtml = importNothingFoundReasonHtml(p.outcome, p.website, { excluded: p.excluded.length, llmStatus: p.llm_status });
+    const explain = reasonHtml ? null : productImportOutcomeTextNb(p.outcome);
     // failed / interrupted / timed-out runs stage nothing, so this is the
     // zero-result screen for every non-completed run too.
     const title = "Fant ingen produkter med pris på nettsiden. Legg dem inn selv.";
     return `${head}
       <div class="ep-card" data-import-status="${escapeHtml(p.status)}" data-import-zero="1"${p.outcome ? ` data-import-outcome="${escapeHtml(p.outcome)}"` : ""}>
         <p><strong>${escapeHtml(title)}</strong></p>
-        ${explain ? `<p data-outcome-text="1">${escapeHtml(explain)}</p>` : ""}
+        ${reasonHtml ? `<p data-outcome-text="1" data-outcome-reason="1">${reasonHtml}</p>` : explain ? `<p data-outcome-text="1">${escapeHtml(explain)}</p>` : ""}
         <p>${addYourself} <a class="ep-btn ep-btn-secondary" href="${back}">Tilbake til portalen</a></p>
       </div>`;
   }
@@ -518,6 +600,7 @@ export function renderImportPreviewPage(
       .join("");
     return `${head}
       <div class="ep-card" data-import-status="completed" data-outreach-list="1">
+        ${llmExplainHtml(p)}
         <p>Vi fant disse varene på nettsiden din. Alle er krysset av. Rett navn, pris eller enhet om noe er feil, og fjern krysset for varer du ikke vil ha med. Varene du har i profilen i dag, beholdes.</p>
         <form method="post" action="${escapeHtml(v.actionHref)}">
           ${hidden}
@@ -552,6 +635,7 @@ export function renderImportPreviewPage(
   return `${head}
       <div class="ep-card" data-import-status="completed" data-import-select-root="1">
         <p><span data-valg-lead="1">${escapeHtml(lead)}</span> Varene du har i dag, beholdes med mindre du krysser av for å fjerne dem.</p>
+        ${llmExplainHtml(p)}
         <form method="post" action="${self}/publiser">
           ${bulkBar}
           ${section("Nye produkter", 'data-section="new"', "", newRows, "Ingen nye produkter.")}
@@ -560,7 +644,7 @@ export function renderImportPreviewPage(
           ${unchanged}
           ${done}
           <p class="ep-audit-meta" data-stock-note="1">Varer du publiserer, vises på profilen din, men kan ikke bestilles før du har bekreftet at de er på lager.</p>
-          ${claimantNote}
+          ${claimantNote}${opts.autoSync ? `\n          ${weeklySyncBoxHtml(opts.autoSync)}` : ""}
           <div class="ep-form-actions">
             <button type="submit" class="ep-btn ep-btn-primary">Publiser valgte</button>
             ${total ? counter("submit") : ""}
@@ -569,6 +653,34 @@ export function renderImportPreviewPage(
         </form>
         ${total ? BULK_SELECT_SCRIPT : ""}
       </div>`;
+}
+
+/** The form field of the weekly-sync box (Skive 4a). */
+export const WEEKLY_SYNC_FIELD = "ukentlig_oppdatering";
+
+/**
+ * The «Hold prisene oppdatert automatisk hver uke» box above «Publiser
+ * valgte» with the short rules of the weekly sync (Skive 4a). Unticked
+ * unless the profile already is 'weekly' (or the owner ticked it before a
+ * refused publish). PURE.
+ */
+export function weeklySyncBoxHtml(a: { mode: ProductSyncMode; checked?: boolean; statusHtml?: string }): string {
+  const checked = a.checked ?? a.mode === "weekly";
+  return `<div class="ep-field" data-weekly-sync-box="${a.mode}">
+            <label><input type="checkbox" name="${WEEKLY_SYNC_FIELD}" value="1"${checked ? " checked" : ""}> <strong>Hold prisene oppdatert automatisk hver uke</strong></label>
+            <ul class="ep-audit-meta" data-weekly-sync-rules="1">
+              <li>Varer du har bekreftet, får ny pris automatisk når prisen endres på nettsiden.</li>
+              <li>Nye varer vi finner, legges ikke inn før du har godkjent dem.</li>
+              <li>Store avvik, for eksempel en pris som endres mye eller mange varer som mangler, stopper oppdateringen.</li>
+            </ul>${a.statusHtml ? `\n            ${a.statusHtml}` : ""}
+          </div>`;
+}
+
+/** The weekly-sync box state for the preview page, or null (no box). Never writes. */
+function autoSyncBoxFor(agentId: string, checked?: boolean): { mode: ProductSyncMode; checked?: boolean; statusHtml?: string } | null {
+  const choice = importPageAutoSyncChoice(agentId);
+  if (!choice) return null;
+  return { mode: choice.mode, checked, statusHtml: autoSyncStatusHtml(autoSyncStatusView(agentId)) };
 }
 
 /** The «Velg alle» / «Velg ingen» choice a GET of the preview page may carry. */
@@ -646,7 +758,7 @@ router.get("/eier/:agentId/produktimport/:runId", (req: Request, res: Response) 
     const claimant = !!sessionClaimantOwnerEmail(auth.agentId, auth.session);
     // ?valg=alle / ?valg=ingen (Skive 3c, «Velg alle» / «Velg ingen» without JS) only changes the ticks; still read-only.
     const valg = parseBulkChoice((req.query as Record<string, unknown> | undefined)?.valg);
-    const html = renderImportPreviewPage(auth.agentId, preview, { claimant, valg });
+    const html = renderImportPreviewPage(auth.agentId, preview, { claimant, valg, autoSync: autoSyncBoxFor(auth.agentId) });
     const headHtml = preview.status === "running" ? `<meta http-equiv="refresh" content="4">` : undefined;
     return res.send(portalShell(pageTitle(), html, { headHtml }));
   } catch (err) {
@@ -698,7 +810,13 @@ router.post("/eier/:agentId/produktimport/:runId/publiser", express.urlencoded({
     if (!preview) return res.status(404).send(PAGE_404());
     const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
     const { selection, remove, form } = publishSelectionFromForm(preview, body);
-    const r = publishOwnerImport(auth.agentId, runId, selection, remove, { actorEmail: claimantEmail });
+    // Skive 4a: the box only counts when it was offered (flag on, is_verified
+    // = 1; enableWeeklySyncFromImport checks both again). Unticked → mode unchanged.
+    const weekly = asList(body[WEEKLY_SYNC_FIELD]).includes("1");
+    const r = publishOwnerImport(auth.agentId, runId, selection, remove, {
+      actorEmail: claimantEmail,
+      inTransaction: weekly ? () => { enableWeeklySyncFromImport(auth.agentId, claimantEmail, runId); } : undefined,
+    });
     if (r.ok) {
       return res.redirect(303, importCardBack(
         auth.agentId,
@@ -706,7 +824,9 @@ router.post("/eier/:agentId/produktimport/:runId/publiser", express.urlencoded({
         `&publisert=${r.published.length}&fjernet=${r.removed.length}&avvist=${r.rejected.length}`,
       ));
     }
-    const html = renderImportPreviewPage(auth.agentId, preview, { claimant: true, errorText: r.message, form, fields: r.fields });
+    const html = renderImportPreviewPage(auth.agentId, preview, {
+      claimant: true, errorText: r.message, form, fields: r.fields, autoSync: autoSyncBoxFor(auth.agentId, weekly),
+    });
     return res.status(r.status).send(portalShell(pageTitle(), html));
   } catch (err) {
     console.error("[owner-product-import] POST publiser error:", err instanceof Error ? err.message : "error");

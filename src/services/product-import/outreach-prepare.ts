@@ -32,8 +32,11 @@ import { randomUUID } from "crypto";
 import { getDb } from "../../database/init";
 import { normalizeName } from "../product-catalog-sync";
 import { extractProductsFromWebsite, HostPacer, type ProductImportDeps, type ProductImportResult } from "./extractor";
+import { ownerFlagEnabledFor, ownerFlagMode, type OwnerFlagMode } from "../../owner-features/owner-flag-mode";
+import { isSubjectAllowedForOwnerFeatures } from "../../owner-features/allowlist";
 import { PRODUCT_IMPORT_DRYRUN_CONCURRENCY, PRODUCT_IMPORT_DRYRUN_HOST_INTERVAL_MS } from "./dry-run";
-import { currentProductsOf, diffAgainst, producerTypesOf, profileWebsite, publishBlockReason, readCurrentList } from "./owner-import";
+import { productImportStockReadEnabled } from "./structured";
+import { currentProductsOf, diffAgainst, producerTypesOf, profileWebsite, publishBlockReason, readCurrentList, storedStockStatus } from "./owner-import";
 
 export const PRODUCT_IMPORT_OUTREACH_FLAG = "PRODUCT_IMPORT_OUTREACH_ENABLED";
 export const PRODUCT_IMPORT_OUTREACH_LLM_ACCURACY_ENV = "PRODUCT_IMPORT_OUTREACH_LLM_ACCURACY";
@@ -44,10 +47,38 @@ const MODE = "outreach_prepare";
 /** Rules that dropped a price the source had (not verbatim / not at the name / not real). */
 const PRICE_DROP_RULES = new Set(["price_not_at_name", "price_blog_source_dropped", "price_placeholder_dropped", "price_zero_dropped"]);
 
-/** Flag: "1"/"true" turns the outreach routes on. Anything else = off (404). */
+/** Flag: "1"/"true" turns the outreach on for every owner ("all" mode). */
 export function productImportOutreachEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  const v = env[PRODUCT_IMPORT_OUTREACH_FLAG];
-  return v === "1" || v === "true";
+  return ownerFlagMode(PRODUCT_IMPORT_OUTREACH_FLAG, env) === "all";
+}
+
+/** The flag's mode: "all" ("1"/"true"), "pilot" (allowlisted owners only) or "off". */
+export function productImportOutreachMode(env: NodeJS.ProcessEnv = process.env): OwnerFlagMode {
+  return ownerFlagMode(PRODUCT_IMPORT_OUTREACH_FLAG, env);
+}
+
+/** The outreach is on for this owner (pilot: `rfb:<id>` in OWNER_FEATURES_ALLOWED_SUBJECTS). */
+export function productImportOutreachEnabledFor(agentId: string | null | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
+  return ownerFlagEnabledFor(PRODUCT_IMPORT_OUTREACH_FLAG, agentId, env);
+}
+
+/**
+ * N1 (beta-for-alle S3): admin-initiated outreach (POST /admin/product-import/
+ * prepare) is capped at the PILOT LIST and never follows a `beta` tier. The
+ * spec: no new outreach to beta owners unless the owner started the import
+ * themselves. With `product_import_outreach=beta` + OWNER_BETA_MODE=offer,
+ * productImportOutreachEnabledFor() returns true for a beta-enrolled owner
+ * (ownerFeatureAccess source `beta`), so admin-triggered mail could fan out to
+ * owners who never asked for it. This predicate ignores beta rows:
+ *   "all"   → the flag is fully on (admin may target anyone, as before)
+ *   "pilot" → only `rfb:<id>` on OWNER_FEATURES_ALLOWED_SUBJECTS (never beta)
+ *   "off"   → nobody.
+ */
+export function productImportOutreachAdminEnabledFor(agentId: string | null | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
+  const mode = productImportOutreachMode(env);
+  if (mode === "off") return false;
+  if (mode === "all") return true;
+  return isSubjectAllowedForOwnerFeatures("rfb", agentId ?? "", env);
 }
 
 /** The configured measured LLM accuracy (0–1), or null when absent/invalid. PURE. */
@@ -201,7 +232,7 @@ function stageOutreach(r: Recipient, result: ProductImportResult, llmIncluded: b
   const rows: Row[] = result.products.map((p) => {
     let reason: string | null = null;
     if (p.tier === "llm" && !llmIncluded) reason = "llm_below_accuracy";
-    else reason = publishBlockReason(p.name, p.price_nok, types);
+    else reason = publishBlockReason(p.name, p.price_nok, types, p.rules);
     if (!reason && p.price_nok === null) {
       reason = p.raw_price_text || p.rules.some((x) => PRICE_DROP_RULES.has(x)) ? "price_not_anchored" : "no_price";
     }
@@ -223,8 +254,8 @@ function stageOutreach(r: Recipient, result: ProductImportResult, llmIncluded: b
   const insert = db.prepare(
     `INSERT INTO product_import_candidates
        (id, run_id, agent_id, position, name, name_norm, price_nok, price_text, unit, price_is_from, price_excl_vat,
-        pack_size, tier, source_url, rules_json, fetched_at, status, reject_reason, diff_kind, old_price_nok, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        pack_size, tier, source_url, rules_json, fetched_at, status, reject_reason, diff_kind, old_price_nok, created_at, stock_status)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const rejectedBy: Record<string, number> = {};
   db.transaction(() => {
@@ -235,7 +266,7 @@ function stageOutreach(r: Recipient, result: ProductImportResult, llmIncluded: b
       insert.run(
         `pic-${randomUUID()}`, r.runId, r.agentId, pos++, p.name, normalizeName(p.name), p.price_nok, p.price_text ?? "", p.unit,
         p.price_is_from ? 1 : 0, p.price_excl_vat ? 1 : 0, p.pack_size ?? null, p.tier, p.source_url ?? null,
-        JSON.stringify(p.rules ?? []), fetchedAt, x.status, x.reason, x.kind, x.old, finished,
+        JSON.stringify(p.rules ?? []), fetchedAt, x.status, x.reason, x.kind, x.old, finished, storedStockStatus(p),
       );
     }
     // The extractor's own exclusions (services/events) are audited as rejected rows too.
@@ -243,7 +274,7 @@ function stageOutreach(r: Recipient, result: ProductImportResult, llmIncluded: b
       rejectedBy[e.reason] = (rejectedBy[e.reason] ?? 0) + 1;
       insert.run(
         `pic-${randomUUID()}`, r.runId, r.agentId, pos++, e.name, normalizeName(e.name), null, e.raw_price_text ?? "", null,
-        0, 0, null, e.tier, e.source_url ?? null, "[]", fetchedAt, "rejected", e.reason, null, null, finished,
+        0, 0, null, e.tier, e.source_url ?? null, "[]", fetchedAt, "rejected", e.reason, null, null, finished, null,
       );
     }
     const countNew = rows.filter((x) => x.status === "eligible" && x.kind === "new").length;
@@ -277,6 +308,7 @@ interface ReportRunRow {
 interface ReportCandRow {
   name: string; price_nok: number | null; price_text: string; unit: string | null; tier: string; source_url: string | null;
   status: string; reject_reason: string | null; diff_kind: string | null; old_price_nok: number | null;
+  price_is_from: number; rules_json: string | null; stock_status: string | null;
 }
 
 const parse = <T>(s: string | null | undefined, fallback: T): T => {
@@ -287,10 +319,9 @@ const parse = <T>(s: string | null | undefined, fallback: T): T => {
   }
 };
 
-/** The campaign's latest run per recipient, with counts and up to three examples. Never writes. */
-export function getOutreachReport(campaign: string, nowMs: number = (testDeps?.now ?? Date.now)()) {
-  const db = getDb();
-  const runs = db
+/** The campaign's latest run per recipient (newest first in the table). */
+function latestRunsOf(campaign: string): ReportRunRow[] | null {
+  const runs = getDb()
     .prepare(
       `SELECT id, agent_id, status, outcome, tier, params_json, summary_json, created_at, finished_at, count_new, count_changed, prepare_id
          FROM product_import_runs WHERE mode = '${MODE}' AND campaign = ? ORDER BY created_at DESC, id DESC`,
@@ -299,13 +330,44 @@ export function getOutreachReport(campaign: string, nowMs: number = (testDeps?.n
   if (runs.length === 0) return null;
   const latest = new Map<string, ReportRunRow>();
   for (const r of runs) if (!latest.has(r.agent_id)) latest.set(r.agent_id, r);
-  const cands = db.prepare(
-    `SELECT name, price_nok, price_text, unit, tier, source_url, status, reject_reason, diff_kind, old_price_nok
-       FROM product_import_candidates WHERE run_id = ? ORDER BY position`,
-  );
+  return [...latest.values()].sort((a, b) => a.agent_id.localeCompare(b.agent_id));
+}
+
+const CAND_SELECT = `SELECT name, price_nok, price_text, unit, tier, source_url, status, reject_reason, diff_kind, old_price_nok,
+       price_is_from, rules_json, stock_status
+  FROM product_import_candidates WHERE run_id = ? ORDER BY position`;
+
+/** The per-recipient counts the report and the full list share. PURE. */
+function countsOf(rows: ReportCandRow[]) {
+  const shown = rows.filter((c) => c.status === "eligible");
+  return {
+    new: shown.filter((c) => c.diff_kind === "new").length,
+    changed: shown.filter((c) => c.diff_kind === "changed").length,
+    unchanged: rows.filter((c) => c.status === "unchanged").length,
+    rejected: rows.filter((c) => c.status === "rejected").length,
+    rejected_by_reason: rows.reduce<Record<string, number>>((o, c) => {
+      if (c.status === "rejected") o[c.reject_reason ?? "unknown"] = (o[c.reject_reason ?? "unknown"] ?? 0) + 1;
+      return o;
+    }, {}),
+  };
+}
+
+/**
+ * Sold-out proposals (eligible candidates the site marks out_of_stock), only
+ * while PRODUCT_IMPORT_STOCK_READ_ENABLED is on; with it off the report says
+ * nothing about stock (spec point 6). PURE.
+ */
+const soldOutOf = (rows: ReportCandRow[]): number => rows.filter((c) => c.status === "eligible" && c.stock_status === "out_of_stock").length;
+
+/** The campaign's latest run per recipient, with counts and up to three examples. Never writes. */
+export function getOutreachReport(campaign: string, nowMs: number = (testDeps?.now ?? Date.now)(), env: NodeJS.ProcessEnv = process.env) {
+  const db = getDb();
+  const latestRuns = latestRunsOf(campaign);
+  if (!latestRuns) return null;
+  const stockRead = productImportStockReadEnabled(env);
+  const cands = db.prepare(CAND_SELECT);
   const nameOf = db.prepare(`SELECT name FROM agents WHERE id = ?`);
-  const recipients = [...latest.values()]
-    .sort((a, b) => a.agent_id.localeCompare(b.agent_id))
+  const recipients = latestRuns
     .map((run) => {
       const params = parse<{ agent_name?: string | null; website?: string | null; llm_included?: boolean }>(run.params_json, {});
       const summary = parse<{ llm_status?: string; count_unchanged?: number; rejected_by_reason?: Record<string, number> } | null>(run.summary_json, null);
@@ -322,16 +384,8 @@ export function getOutreachReport(campaign: string, nowMs: number = (testDeps?.n
         website: params.website ?? null,
         prepared_at: run.created_at,
         finished_at: run.finished_at,
-        counts: {
-          new: shown.filter((c) => c.diff_kind === "new").length,
-          changed: shown.filter((c) => c.diff_kind === "changed").length,
-          unchanged: rows.filter((c) => c.status === "unchanged").length,
-          rejected: rows.filter((c) => c.status === "rejected").length,
-          rejected_by_reason: rows.reduce<Record<string, number>>((o, c) => {
-            if (c.status === "rejected") o[c.reject_reason ?? "unknown"] = (o[c.reject_reason ?? "unknown"] ?? 0) + 1;
-            return o;
-          }, {}),
-        },
+        // sold_out only with the stock read on: with it off the response is exactly as before.
+        counts: { ...countsOf(rows), ...(stockRead ? { sold_out: soldOutOf(rows) } : {}) } as ReturnType<typeof countsOf> & { sold_out?: number },
         tiers: [...new Set([run.tier, ...rows.filter((c) => c.status !== "rejected").map((c) => c.tier)].filter((t): t is string => !!t))],
         llm: { included: params.llm_included === true, status: summary?.llm_status ?? null },
         examples: [...shown.filter((c) => c.diff_kind === "new"), ...shown.filter((c) => c.diff_kind === "changed")].slice(0, 3).map((c) => ({
@@ -360,12 +414,120 @@ export function getOutreachReport(campaign: string, nowMs: number = (testDeps?.n
       rejected: recipients.reduce((n, r) => n + r.counts.rejected, 0),
       running: recipients.filter((r) => r.status === "running").length,
       by_outcome: byOutcome,
+      ...(stockRead ? { sold_out: recipients.reduce((n, r) => n + (r.counts.sold_out ?? 0), 0) } : {}),
     },
     recipients,
   };
 }
 
 export type OutreachReport = NonNullable<ReturnType<typeof getOutreachReport>>;
+
+// ── Full candidate list (READ-ONLY, admin only) ─────────────────────────────
+//
+// dev-request 2026-11-29-rfb-vareforslag-uten-abonnement-og-gavekort-og-hel-
+// liste-i-rapporten, point 5: every candidate per recipient, so a batch can be
+// checked before it is sent without going to the shops. GET
+// /admin/product-import/prepare/:campaign/candidates[?agent_id=]. No e-mail
+// address, no token link, no personal data: only what the shop publishes about
+// its products (scrubbed once more below), and the producer's id and name.
+
+const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+const HAS_EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
+/** Query parameters that may carry a secret; a URL with one loses its query. */
+const SECRET_PARAM_RE = /^(token|t|sig|signature|key|api_key|apikey|auth|access_token|code|session|sid|password|pw|email|e)$/i;
+
+/** Text from a shop page, with any e-mail address blanked. PURE. */
+export function scrubText(s: string | null | undefined): string {
+  return String(s ?? "").replace(EMAIL_RE, "[e-post fjernet]");
+}
+
+/** A shop URL without credentials, fragment or a query that could carry a token / e-mail. PURE. */
+export function scrubUrl(u: string | null | undefined): string | null {
+  if (!u) return null;
+  try {
+    const url = new URL(u);
+    url.username = "";
+    url.password = "";
+    url.hash = "";
+    const query = [...url.searchParams.entries()];
+    if (query.some(([k, v]) => SECRET_PARAM_RE.test(k) || HAS_EMAIL_RE.test(v))) url.search = "";
+    return scrubText(url.toString());
+  } catch {
+    return null;
+  }
+}
+
+const rulesOf = (s: string | null): string[] => {
+  const v = parse<unknown>(s, []);
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+};
+
+/**
+ * Every candidate of the campaign's latest run per recipient (all recipients,
+ * or one with `agentId`): proposals (new / changed / unchanged) and the
+ * excluded ones with their reason. `null` when the campaign has no run. Never writes.
+ */
+export function getOutreachCandidates(
+  campaign: string,
+  opts: { agentId?: string | null; nowMs?: number; env?: NodeJS.ProcessEnv } = {},
+) {
+  const latestRuns = latestRunsOf(campaign);
+  if (!latestRuns) return null;
+  const db = getDb();
+  const stockRead = productImportStockReadEnabled(opts.env ?? process.env);
+  const cands = db.prepare(CAND_SELECT);
+  const nameOf = db.prepare(`SELECT name FROM agents WHERE id = ?`);
+  const recipients = latestRuns
+    .filter((run) => !opts.agentId || run.agent_id === opts.agentId)
+    .map((run) => {
+      const params = parse<{ agent_name?: string | null }>(run.params_json, {});
+      const rows = cands.all(run.id) as ReportCandRow[];
+      const status = run.status === "running" && !jobs.has(run.prepare_id) ? "interrupted" : run.status;
+      return {
+        agent_id: run.agent_id,
+        name: params.agent_name ?? (nameOf.get(run.agent_id) as { name: string } | undefined)?.name ?? null,
+        run_id: run.id,
+        status,
+        outcome: status === "interrupted" ? "interrupted" : run.outcome,
+        counts: { ...countsOf(rows), ...(stockRead ? { sold_out: soldOutOf(rows) } : {}) },
+        candidates: rows
+          .filter((c) => c.status === "eligible" || c.status === "unchanged")
+          .map((c) => ({
+            change: c.status === "unchanged" ? "unchanged" : c.diff_kind,
+            name: scrubText(c.name),
+            price_nok: c.price_nok,
+            price_text: scrubText(c.price_text),
+            price_is_from: c.price_is_from === 1,
+            unit: c.unit,
+            ...(stockRead ? { stock_status: c.stock_status ?? "unknown" } : {}),
+            tier: c.tier,
+            rules: rulesOf(c.rules_json),
+            source_url: scrubUrl(c.source_url),
+            old_price_nok: c.diff_kind === "changed" ? c.old_price_nok : null,
+          })),
+        excluded: rows
+          .filter((c) => c.status === "rejected")
+          .map((c) => ({
+            name: scrubText(c.name),
+            reason: c.reject_reason ?? "unknown",
+            reason_nb: REASON_NB[c.reject_reason ?? ""] ?? c.reject_reason ?? "ukjent",
+            price_nok: c.price_nok,
+            price_text: scrubText(c.price_text),
+            tier: c.tier,
+            rules: rulesOf(c.rules_json),
+            source_url: scrubUrl(c.source_url),
+          })),
+      };
+    });
+  return {
+    campaign,
+    generated_at: new Date(opts.nowMs ?? (testDeps?.now ?? Date.now)()).toISOString(),
+    published: false,
+    // Nothing about stock at all while the stock read is off (spec point 6).
+    ...(stockRead ? { stock_read: true } : {}),
+    recipients,
+  };
+}
 
 const OUTCOME_NB: Record<string, string> = {
   ok: "Produkter funnet",
@@ -391,6 +553,8 @@ const REASON_NB: Record<string, string> = {
   excluded_event_category: "arrangement",
   excluded_password_protected: "passordbeskyttet",
   excluded_check_failed: "sjekk feilet",
+  excluded_subscription: "abonnement",
+  excluded_gift_card: "gavekort",
 };
 const outcomeNb = (o: string | null, status: string): string =>
   o ? OUTCOME_NB[o] ?? (o.startsWith("fetch_failed") ? `Fikk ikke kontakt med nettsiden (${o.slice(13)})` : o) : status === "running" ? "Pågår" : status;
@@ -414,6 +578,7 @@ export function renderOutreachReportMd(rep: OutreachReport): string {
     `- Nye produkter: ${t.new}`,
     `- Endrede priser: ${t.changed}`,
     `- Avviste kandidater: ${t.rejected}`,
+    ...(t.sold_out !== undefined ? [`- Utsolgte forslag: ${t.sold_out}`] : []),
     ...(t.running > 0 ? [`- Pågår fortsatt: ${t.running}`] : []),
     ...Object.entries(t.by_outcome).map(([o, n]) => `- ${outcomeNb(o, o)}: ${n}`),
   ];
@@ -427,6 +592,7 @@ export function renderOutreachReportMd(rep: OutreachReport): string {
       `- Utfall: ${outcomeNb(r.outcome, r.status)}`,
       ...(r.website ? [`- Nettside: ${mdText(r.website)}`] : []),
       `- Nye: ${c.new}, endrede: ${c.changed}, uendrede: ${c.unchanged}, avviste: ${c.rejected}${rej ? ` (${rej})` : ""}`,
+      ...(c.sold_out !== undefined ? [`- Utsolgte forslag: ${c.sold_out}`] : []),
       `- Nivåer brukt: ${r.tiers.length ? r.tiers.join(", ") : "ingen"}${r.llm.included ? "" : " (LLM-nivå ikke brukt)"}`,
     );
     if (r.examples.length) {

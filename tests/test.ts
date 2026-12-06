@@ -531,7 +531,8 @@ function fanoutConv(o: {
 }
 
 // (a) N one-shot conversations for the SAME query+session collapse to ONE card
-// with a "N produsenter svarte" header (N = distinct producers).
+// with a "N produsenter funnet" header (N = distinct producers; «svarte» until
+// 2026-11-13 — the producers do not answer, the platform does).
 {
   const fanout = [
     fanoutConv({ id: "c1", query: "honning bergen", sellerId: "s1", sellerName: "Birøkter A", reply: "Hei fra Birøkter A! 👋", taskId: "task-XYZ" }),
@@ -545,9 +546,9 @@ function fanoutConv(o: {
   assertEq(groups.length, 1, "group: 6-producer fan-out for one query+session → ONE card");
   assertEq(groups[0]!.conversations.length, 6, "group: all 6 distinct producers kept inside the card");
   assertEq(groups[0]!.queryText, "honning bergen", "group: card carries the query text");
-  // The rendered header is `${count} produsenter svarte`; prove the count is 6.
-  assertEq(`${groups[0]!.conversations.length} produsenter svarte`, "6 produsenter svarte",
-    "group: header renders «honning bergen» → 6 produsenter svarte");
+  // The rendered header is `${count} produsenter funnet`; prove the count is 6.
+  assertEq(`${groups[0]!.conversations.length} produsenter funnet`, "6 produsenter funnet",
+    "group: header renders «honning bergen» → 6 produsenter funnet");
 }
 
 // (b) Different queries stay in separate cards.
@@ -708,7 +709,9 @@ const ITEM5_REPLY = [
   };
   const html = renderTranscriptBody(conv);
   const qIdx = html.indexOf("honning fra bergen");
-  const replyIdx = html.indexOf("Hei fra Kjells Gård");
+  // The stored reply (written in the producer's name before 2026-11-13) is
+  // shown in the third person (thirdPersonAutoReply).
+  const replyIdx = html.indexOf("Ifølge profilen til Kjells Gård");
   assertTrue(qIdx >= 0, "transcript: question text rendered");
   assertTrue(replyIdx >= 0, "transcript: producer reply rendered");
   assertTrue(qIdx < replyIdx, "transcript: question bubble comes BEFORE the producer reply (timeline)");
@@ -726,7 +729,8 @@ const ITEM5_REPLY = [
   assertTrue(bubbleSlice.slice(0, cardIdx - replyIdx).indexOf("Se profilen") === -1,
     "transcript: profile-link boilerplate NOT inside the reply bubble");
   // Slice-1 honesty preserved.
-  assertTrue(html.includes("automatisk svar fra profilen"), "transcript: auto-reply tag preserved on producer bubble");
+  assertTrue(html.includes(">Automatisk svar fra Rett fra Bonden</span>"), "transcript: auto-reply tag preserved on producer bubble («Automatisk svar fra Rett fra Bonden»)");
+  assertTrue(!html.includes("Hei fra Kjells Gård") && !html.includes("Ta gjerne kontakt"), "transcript: the stored first-person lines are shown in the third person");
   assertTrue(!html.includes("Forhandling"), "transcript: no fabricated 'Forhandling' label");
 }
 
@@ -932,6 +936,26 @@ runSerial(async () => {
   }
 });
 
+// ── katalogfakta S3c-i-a: bulk-load keeps min_age, age_suitability,
+// languages, group_min/group_max (sanitized) on NEW experiences only, and
+// reports facts_dropped in dry-run and apply. Own in-memory experiences DB +
+// pinned RFB db, no evidence_url (no fetch stub needed) — runSerial().
+runSerial(async () => {
+  console.log("\n── bulk-load: catalog facts (S3c-i-a) ──");
+  try {
+    const { runOpplevelserBulkLoadCatalogFactsTests } = require("../src/routes/opplevelser-bulk-load-catalog-facts.test") as
+      typeof import("../src/routes/opplevelser-bulk-load-catalog-facts.test");
+    const r = await runOpplevelserBulkLoadCatalogFactsTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("bulk-load-catalog-facts: " + f);
+    console.log(`  bulk-load-catalog-facts: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("bulk-load-catalog-facts: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // bulk-load stamps experience_providers.name_collision at first harvest
 // (verdict.name_collision from classifyProvider) — own in-memory DBs,
 // runSerial() like the sibling bulk-load blocks.
@@ -1029,6 +1053,21 @@ console.log("\n── gardssalg-quality-update (defect classifier + margin proxy
   failed += r.failed;
   for (const f of r.failures) failures.push("gardssalg-quality-update: " + f);
   console.log(`  gardssalg-quality-update: ${r.passed} passed, ${r.failed} failed`);
+}
+
+// dev-request 2026-11-16-fleet-gate-dispatch-sen-automerge: pure decision
+// logic (scripts/deploy-drift.js) behind .github/workflows/deploy-drift-sweep.yml,
+// which dispatches fly-deploy.yml when main has been ahead of prod's
+// /health.git_sha for longer than the grace period.
+console.log("\n── deploy-drift (main vs prod sweep decision) ──");
+{
+  const { runDeployDriftTests } = require("./deploy-drift.test") as
+    typeof import("./deploy-drift.test");
+  const r = runDeployDriftTests({ log: false });
+  passed += r.passed;
+  failed += r.failed;
+  for (const f of r.failures) failures.push("deploy-drift: " + f);
+  console.log(`  deploy-drift: ${r.passed} passed, ${r.failed} failed`);
 }
 
 // ── dev-request 2026-07-04-app-strategi-pwa, slice 1 of 3: manifest.json +
@@ -1397,6 +1436,21 @@ console.log("\n── crm-service (resolveContact self-healing agent_id link) �
   console.log(`  crm-service-resolve-contact: ${r.passed} passed, ${r.failed} failed`);
 }
 
+// ── crm-service: one-time relink of unlinked rfb contacts (svarsperre,
+// follow-up to lokal#1609). relinkUnlinkedRfb() + POST
+// /admin/crm/contacts/relink-unlinked: dry run by default, no writes in dry
+// run, audited + idempotent apply, no e-mail addresses in the response.
+console.log("\n── crm-service (relink unlinked rfb contacts) ──");
+{
+  const { runCrmServiceRelinkUnlinkedTests } = require("../src/services/crm-service-relink-unlinked.test") as
+    typeof import("../src/services/crm-service-relink-unlinked.test");
+  const r = runCrmServiceRelinkUnlinkedTests({ log: false });
+  passed += r.passed;
+  failed += r.failed;
+  for (const f of r.failures) failures.push("crm-service-relink-unlinked: " + f);
+  console.log(`  crm-service-relink-unlinked: ${r.passed} passed, ${r.failed} failed`);
+}
+
 // ── admin-outreach-candidates: belt-and-suspenders CRM-send guard (P0 fix) ──
 // Pins the defense-in-depth fix for the same 2026-07-11 P0 incident: an
 // independent recipient-email check against crm_messages, so a broken
@@ -1472,6 +1526,35 @@ console.log("── admin-outreach-candidates (max-touch-vern: mode=second exclu
   console.log(`  admin-outreach-candidates-max-touch-vern: ${r.passed} passed, ${r.failed} failed`);
 }
 
+// ── reply suppression also matches unlinked CRM contacts by e-mail (svarsperre) ──
+console.log("── admin-outreach-candidates (reply suppression by contact e-mail) ──");
+{
+  const { runAdminOutreachCandidatesReplyByEmailTests } =
+    require("../src/routes/admin-outreach-candidates-reply-by-email.test") as
+      typeof import("../src/routes/admin-outreach-candidates-reply-by-email.test");
+  const r = runAdminOutreachCandidatesReplyByEmailTests({ log: false });
+  passed += r.passed;
+  failed += r.failed;
+  for (const f of r.failures) failures.push("admin-outreach-candidates-reply-by-email: " + f);
+  console.log(`  admin-outreach-candidates-reply-by-email: ${r.passed} passed, ${r.failed} failed`);
+}
+
+// ── dev-request 2026-11-22-rfb-dubletter-samme-nettsted-sammenslaaing-og-utsending,
+// point 4: the outreach gate holds a profile whose same-domain sibling replied /
+// opted out / is blocklisted / was sent to inside the cooldown, behind
+// RFB_OUTREACH_SIBLING_DOMAIN_HOLD_ENABLED, with the sibling_domain_shadow report.
+console.log("── admin-outreach-candidates (sibling-domain hold + shadow) ──");
+{
+  const { runAdminOutreachCandidatesSiblingDomainTests } =
+    require("../src/routes/admin-outreach-candidates-sibling-domain.test") as
+      typeof import("../src/routes/admin-outreach-candidates-sibling-domain.test");
+  const r = runAdminOutreachCandidatesSiblingDomainTests({ log: false });
+  passed += r.passed;
+  failed += r.failed;
+  for (const f of r.failures) failures.push("admin-outreach-candidates-sibling-domain: " + f);
+  console.log(`  admin-outreach-candidates-sibling-domain: ${r.passed} passed, ${r.failed} failed`);
+}
+
 // ── dev-request 2026-08-29-outreach-max-touch-vern: send-time invariant on
 // /threads/:id/send and /compose (Part B). Async (the routes under test are
 // `async` handlers) — registered via runSerial() so it is automatically
@@ -1494,6 +1577,25 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("crm-max-touch-vern-send-guard: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// ── dev-request 2026-11-15-rfb-utsending-loftesetning-holdes: promise_given
+// in the mode=second gate, pool-blocker-explain and executeCompose ──
+runSerial(async () => {
+  console.log("── rfb-outreach-promise-given (gate + explain + compose guard) ──");
+  try {
+    const { runRfbOutreachPromiseGivenTests } =
+      require("../src/routes/rfb-outreach-promise-given.test") as
+        typeof import("../src/routes/rfb-outreach-promise-given.test");
+    const r = await runRfbOutreachPromiseGivenTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-outreach-promise-given: " + f);
+    console.log(`  rfb-outreach-promise-given: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-outreach-promise-given: unexpected error: " + String(err?.message || err));
   }
 });
 
@@ -2794,7 +2896,7 @@ console.log("── human-visits strip: referral classification + aggregation �
     assertEq(classifyAiClickSource({ referrer: "https://claude.ai/" }), "claude", "aiClick: claude.ai referrer");
     assertEq(classifyAiClickSource({ utm_source: "claude", utm_campaign: "ai_search" }), "claude", "aiClick: utm_source=claude without referrer");
     assertEq(classifyAiClickSource({ utm_source: "chatgpt.com" }), "chatgpt", "aiClick: utm_source=chatgpt.com");
-    assertEq(classifyAiClickSource({ utm_source: ["chatgpt.com", "claude"] }), "chatgpt", "aiClick: array, first whitelist hit");
+    assertEq(classifyAiClickSource({ utm_source: ["chatgpt.com", "claude"] }), "claude", "aiClick: array, our own mark (claude) wins over ChatGPT's chatgpt.com (klikk-fra-ai-svar S3)");
     assertEq(classifyAiClickSource({ utm_source: ["claude", "chatgpt.com"] }), "claude", "aiClick: array, reversed order is still AI");
     assertEq(classifyAiClickSource({ utm_source: "claudes-gard" }), null, "aiClick: producer campaign containing claude is not AI");
     assertEq(classifyAiClickSource({ utm_source: "chatgpt", utm_campaign: "ai_search" }), "chatgpt", "aiClick: utm_source=chatgpt without referrer");
@@ -10071,8 +10173,12 @@ console.log("\n── vcard: CHARSET params + RFC 6266 Content-Disposition ─�
   );
 
   // Test 2.13: SQL queries use only A1 schema (no new tables/columns required)
+  // «Mine valg» S3-2: the forward query moved to services/producer-affiliations.ts
+  // (shared with the owner's list); seo.ts calls producerAffiliationRows().
+  const affSrc = require("fs").readFileSync("src/services/producer-affiliations.ts", "utf8");
   assertTrue(
-    /FROM agent_affiliations aff[\s\S]{0,200}INNER JOIN agents a ON a\.id = aff\.umbrella_id[\s\S]{0,200}WHERE aff\.producer_id = \?/.test(seoSrc),
+    /producerAffiliationRows\(umbDb, agent\.id,/.test(seoSrc) &&
+    /FROM agent_affiliations aff[\s\S]{0,200}INNER JOIN agents a ON a\.id = aff\.umbrella_id[\s\S]{0,200}WHERE aff\.producer_id = \?/.test(affSrc),
     "phase5.11-a2: forward query uses agent_affiliations + agents JOIN, gated to status='active'"
   );
 
@@ -11646,8 +11752,8 @@ console.log("\n── vcard: CHARSET params + RFC 6266 Content-Disposition ─�
 // The homepage AI-logos block previously linked Claude MCP to
 // https://www.npmjs.com/package/lokal-mcp — a raw npm package page that
 // confuses end-users (most can't install MCPs from npm manually). The
-// link now points to our own /teknologi#claude-mcp setup guide which has
-// the Pro/Max Integrations method and the npm fallback.
+// link now opens Claude's add-custom-connector dialog (C1-B1); the
+// /teknologi#claude-mcp setup guide keeps the manual steps and npm fallback.
 //
 // These are source-presence checks against src/routes/seo.ts.
 {
@@ -11670,11 +11776,12 @@ console.log("\n── vcard: CHARSET params + RFC 6266 Content-Disposition ─�
     "pr53: homepage ai-logos block does NOT link to npmjs.com/package/lokal-mcp"
   );
 
-  // (2) Homepage Claude MCP button uses the localizedPath helper and
-  //     points at the /teknologi#claude-mcp anchor.
+  // (2) Homepage Claude button reads the single Claude link constant
+  //     (C1-B1, dev-request 2026-11-12-rfb-c1-claude-knapp-sporing-gjenkjenning:
+  //     opens Claude's pre-filled add-custom-connector dialog).
   assertTrue(
-    /localizedPath\("\/teknologi", lang\)\}#claude-mcp/.test(aiLogosBlock),
-    "pr53: homepage Claude MCP link uses localizedPath('/teknologi') + #claude-mcp anchor"
+    /href="\$\{escapeHtml\(RFB_CLAUDE_CONNECTOR_URL\)\}"/.test(aiLogosBlock),
+    "pr53: homepage Claude link reads RFB_CLAUDE_CONNECTOR_URL"
   );
 
   // (3) The setup-guide anchor target still exists on /teknologi.
@@ -11714,9 +11821,11 @@ console.log("\n── vcard: CHARSET params + RFC 6266 Content-Disposition ─�
     /name: "rett-fra-bonden"/.test(mcpSrc),
     "phase5.11-a7: McpServer name is 'rett-fra-bonden' (matches npm package)"
   );
+  // dev-request 2026-11-01-visibility-mcp-versjonsnummer-spriker: the version is no
+  // longer a literal — it is read from mcp-server/package.json (the npm package).
   assertTrue(
-    /version: "0\.4\.0"/.test(mcpSrc),
-    "phase5.11-a7: McpServer version is '0.4.0' (matches npm-published lokal-mcp)"
+    /version: mcpPackageVersion\("rfb"\)/.test(mcpSrc),
+    "phase5.11-a7: McpServer version is read from the npm package (mcpPackageVersion('rfb'))"
   );
   assertTrue(
     !/name: "lokal", version: "0\.3\.0"/.test(mcpSrc),
@@ -11761,7 +11870,9 @@ console.log("\n── vcard: CHARSET params + RFC 6266 Content-Disposition ─�
 // ─── PR-56: Smithery distribution channel wired into agent-card + server.json ──
 // PR-56 sequence:
 //   1. server.json (root) + mcp-server/server.json bumped to v0.4.0 with remotes[]
-//      now including Smithery gateway URL
+//      now including Smithery gateway URL — removed again 2026-11-29 (dev-request
+//      2026-11-29-gjennomgang-fem-kodefeil, K4): Smithery shut down that proxy on
+//      2026-10-31, so remotes[] must NOT list it
 //   2. getRegistryCard() emits a `x-distribution` field listing smithery + npm + a2a
 //      (x- prefix per code-reviewer note re strict A2A validators)
 //      so consumer agents that hit /.well-known/agent-card.json can discover us
@@ -11769,7 +11880,9 @@ console.log("\n── vcard: CHARSET params + RFC 6266 Content-Disposition ─�
 {
   console.log("\n── PR-56: Smithery distribution wiring ──");
 
-  // (1) server.json (root) — must contain Smithery URL in remotes[]
+  // (1) server.json (root) — remotes[] lists our own endpoint and no Smithery address
+  const isSmitheryRemote = (r: any) => typeof r?.url === "string" && /smithery\.ai/i.test(r.url);
+  const isOwnRemote = (r: any) => r?.type === "streamable-http" && r?.url === "https://rettfrabonden.com/mcp";
   const serverJsonRoot = require("fs").readFileSync("server.json", "utf-8");
   const serverParsed = JSON.parse(serverJsonRoot);
   assertTrue(
@@ -11777,24 +11890,24 @@ console.log("\n── vcard: CHARSET params + RFC 6266 Content-Disposition ─�
     "pr-56: server.json at v0.5.1 (SDK 1.32.1 security fix; stdio bridge since 0.5.0)"
   );
   assertTrue(
-    Array.isArray(serverParsed.remotes) &&
-      serverParsed.remotes.some((r: any) =>
-        typeof r.url === "string" && r.url.includes("server.smithery.ai")),
-    "pr-56: server.json remotes[] includes server.smithery.ai entry"
+    Array.isArray(serverParsed.remotes) && !serverParsed.remotes.some(isSmitheryRemote),
+    "pr-56: server.json remotes[] has no smithery.ai entry (dead server.smithery.ai proxy removed)"
+  );
+  assertTrue(
+    Array.isArray(serverParsed.remotes) && serverParsed.remotes.some(isOwnRemote),
+    "pr-56: server.json remotes[] still lists https://rettfrabonden.com/mcp"
   );
   assertTrue(
     !serverParsed.remotes.some((r: any) => "headers" in r),
     "pr-56: server.json remotes[] do NOT include headers[] (per code-reviewer — would be misused as real HTTP headers)"
   );
 
-  // (2) mcp-server/server.json — also has Smithery in remotes[]
+  // (2) mcp-server/server.json — same: own endpoint, no Smithery address
   const mcpServerJson = require("fs").readFileSync("mcp-server/server.json", "utf-8");
   const mcpParsed = JSON.parse(mcpServerJson);
   assertTrue(
-    Array.isArray(mcpParsed.remotes) &&
-      mcpParsed.remotes.some((r: any) =>
-        typeof r.url === "string" && r.url.includes("server.smithery.ai")),
-    "pr-56: mcp-server/server.json remotes[] includes Smithery"
+    Array.isArray(mcpParsed.remotes) && !mcpParsed.remotes.some(isSmitheryRemote) && mcpParsed.remotes.some(isOwnRemote),
+    "pr-56: mcp-server/server.json remotes[] has no smithery.ai entry and still lists https://rettfrabonden.com/mcp"
   );
 
   // (3) Behavioural test — actually invoke getRegistryCard() and assert on
@@ -11830,13 +11943,13 @@ console.log("\n── vcard: CHARSET params + RFC 6266 Content-Disposition ─�
     const card = regMod56.marketplaceRegistry.getRegistryCard("https://rettfrabonden.com") as any;
     const dist = card["x-distribution"];
     assertTrue(
-      Array.isArray(dist) && dist.length === 8,
-      `pr-56: getRegistryCard() emits x-distribution with 8 entries (acp-product-feed removed while the feed has 0 rows) (got ${Array.isArray(dist) ? dist.length : typeof dist})`
+      Array.isArray(dist) && dist.length === 7,
+      `pr-56: getRegistryCard() emits x-distribution with 7 entries (acp-product-feed removed while the feed has 0 rows; smithery removed 2026-11-29, listing answers 404) (got ${Array.isArray(dist) ? dist.length : typeof dist})`
     );
     const channels = (dist || []).map((d: any) => d.channel).sort();
     assertTrue(
-      JSON.stringify(channels) === JSON.stringify(["a2a-registry", "agenstry", "custom-gpt", "glama", "mcp-so", "npm", "official-mcp-registry", "smithery"]),
-      `pr-56: x-distribution channels are exactly [a2a-registry, agenstry, custom-gpt, glama, mcp-so, npm, official-mcp-registry, smithery] (got ${JSON.stringify(channels)})`
+      JSON.stringify(channels) === JSON.stringify(["a2a-registry", "agenstry", "custom-gpt", "glama", "mcp-so", "npm", "official-mcp-registry"]),
+      `pr-56: x-distribution channels are exactly [a2a-registry, agenstry, custom-gpt, glama, mcp-so, npm, official-mcp-registry] (got ${JSON.stringify(channels)})`
     );
     const urlOf = (c: string) => (dist || []).find((d: any) => d.channel === c)?.url;
     assertTrue(
@@ -11849,10 +11962,13 @@ console.log("\n── vcard: CHARSET params + RFC 6266 Content-Disposition ─�
         a2aEntry.install.startsWith("https://rettfrabonden.com/.well-known/"),
       "pr-56: x-distribution a2a-registry.install correctly interpolates baseUrl"
     );
-    const smitheryEntry = (dist || []).find((d: any) => d.channel === "smithery");
     assertTrue(
-      smitheryEntry && smitheryEntry.url === "https://smithery.ai/servers/@slookisen/rettfrabonden",
-      "pr-56: x-distribution smithery.url points to public Smithery listing page"
+      !(dist || []).some((d: any) => d.channel === "smithery"),
+      "pr-56: x-distribution has no smithery channel (proxy shut down 2026-10-31, listing page answers 404)"
+    );
+    assertTrue(
+      !(dist || []).some((d: any) => /smithery\.ai/i.test(`${d.url} ${d.install} ${d.probe?.url}`)),
+      "pr-56: no x-distribution entry points at smithery.ai"
     );
 
     // Cleanup so subsequent tests can re-init their own db
@@ -20120,7 +20236,7 @@ console.log("\n── orch-pr-19: opplevagent.no host-gate (experiences) ──"
   const card = getExperiencesAgentCard() as any;
 
   assertEq(card.name, "Opplevagent", "orch19-02a: name is 'Opplevagent'");
-  assertEq(card.protocolVersion, "1.0.0", "orch19-02b: protocolVersion is '1.0.0' (bumped by dev-request 2026-07-13-a2a-card-v1-signing slice 1)");
+  assertEq(card.protocolVersion, "0.3.0", "orch19-02b: protocolVersion is '0.3.0' — the A2A version the server speaks (A2A dev-request F1-4)");
   assertTrue(typeof card.url === "string" && card.url.length > 0, "orch19-02c: url is a string");
   assertTrue(card.url.endsWith("/a2a"), "orch19-02d: url ends with '/a2a'");
   assertTrue(!card.url.replace(/\/a2a$/, "").endsWith("/"), "orch19-02e: base url has NO double trailing slash");
@@ -20584,8 +20700,8 @@ withMemoryVerticalDb("EXPERIENCES_DB_PATH", () => {
   // surfaces the ChatGPT Custom GPT (human "try it now" entry point).
   const expAgentCard = require("../src/services/experiences-agent-card") as typeof import("../src/services/experiences-agent-card");
   assertTrue(
-    landing.body.includes(`href="${expAgentCard.OPPLEVAGENT_CUSTOM_GPT_URL}"`),
-    "orch19-06n: landing endpoints list links the ChatGPT Custom GPT URL"
+    landing.body.includes(`href="${expAgentCard.OPPLEVAGENT_CHATGPT_APP_URL}"`),
+    "orch19-06n: landing endpoints list links the ChatGPT app URL"
   );
   assertTrue(/ChatGPT ↗/.test(landing.body), "orch19-06o: landing endpoints list shows 'ChatGPT ↗' link text");
 
@@ -24614,6 +24730,79 @@ const _platformVerifierPromise = runSerial(async () => {
     db.close();
   }
 
+  // ── meta.metric claims (dev-request 2026-11-29-verifier-krav-uten-probe-merkes-metrikk) ──
+  // Only-metric run → skipped, reason no_probeable_claims, nothing fetched.
+  {
+    const db = freshDb();
+    seedRun(db, "pv-metric-only", [
+      { type: "db_state_change", value: 71, meta: { kind: "agents_review_required", metric: true } },
+      { type: "http_endpoint", value: "https://probe.example/metric-a", meta: { kind: "brreg_inactive_flagged", metric: true } },
+    ]);
+    const { fn, calls } = mockFetch({ "https://probe.example/metric-a": 200 });
+    const res = await runPlatformVerifier({ db, dryRun: false, fetchImpl: fn, now: fixedNow });
+    assertEq(res.runs[0].state, "skipped", "pv-metric: only-metric run → skipped (never verified)");
+    assertEq(res.runs[0].reason, "no_probeable_claims", "pv-metric: only-metric run reason no_probeable_claims");
+    assertEq(calls.length, 0, "pv-metric: metric claims are never fetched");
+    assertEq(JSON.stringify([res.matched, res.skipped, res.failed, res.verdicts.length]), "[0,0,0,0]", "pv-metric: metric claims are not tallied");
+    const row = db.prepare("SELECT verifier_state, verifier_findings FROM runs WHERE run_id = ?").get("pv-metric-only") as any;
+    assertEq(row.verifier_state, "skipped", "pv-metric: only-metric run persisted as skipped");
+    const findings = JSON.parse(row.verifier_findings);
+    assertEq(findings.length, 2, "pv-metric: one finding line per metric claim");
+    assertTrue(findings.every((f: any) => f.probe_kind === "metric" && f.reason.startsWith("metric:") && f.reason.includes("no_probeable_claims")),
+      "pv-metric: persisted findings are metric lines carrying no_probeable_claims");
+    db.close();
+  }
+  // Mixed: one trivially matched claim + one metric claim → verified.
+  {
+    const db = freshDb();
+    seedRun(db, "pv-metric-mixed-ok", [
+      { type: "db_state_change", value: 0, meta: { kind: "alerts_drafted" } },
+      { type: "http_endpoint", value: "https://probe.example/metric-b", meta: { kind: "agents_pending_verify", metric: true } },
+    ]);
+    const { fn, calls } = mockFetch({ "https://probe.example/metric-b": 500 });
+    const res = await runPlatformVerifier({ db, dryRun: false, fetchImpl: fn, now: fixedNow });
+    assertEq(res.runs[0].state, "verified", "pv-metric: matched claim + metric claim → verified");
+    assertEq(res.runs[0].reason, undefined, "pv-metric: mixed run has no no_probeable_claims reason");
+    assertEq(calls.includes("https://probe.example/metric-b"), false, "pv-metric: metric http_endpoint never fetched");
+    assertEq(JSON.stringify([res.matched, res.skipped, res.failed]), "[1,0,0]", "pv-metric: mixed run tallies only the non-metric claim");
+    db.close();
+  }
+  // Mixed: one failing http_endpoint + one metric claim → failed.
+  {
+    const db = freshDb();
+    seedRun(db, "pv-metric-mixed-fail", [
+      { type: "http_endpoint", value: "https://probe.example/down" },
+      { type: "db_state_change", value: 3, meta: { kind: "agents_domain_incoherent", metric: true } },
+    ]);
+    const { fn } = mockFetch({ "https://probe.example/down": 503 });
+    const res = await runPlatformVerifier({ db, dryRun: true, fetchImpl: fn, now: fixedNow });
+    assertEq(res.runs[0].state, "failed", "pv-metric: failing http_endpoint + metric claim → failed");
+    db.close();
+  }
+  // String "true" is not a metric marker → probed as a normal claim.
+  {
+    const db = freshDb();
+    seedRun(db, "pv-metric-string", [
+      { type: "http_endpoint", value: "https://probe.example/str", meta: { metric: "true" } },
+    ]);
+    const { fn, calls } = mockFetch({ "https://probe.example/str": 404 });
+    const res = await runPlatformVerifier({ db, dryRun: true, fetchImpl: fn, now: fixedNow });
+    assertTrue(calls.includes("https://probe.example/str"), "pv-metric: meta.metric string 'true' is probed");
+    assertEq(res.runs[0].state, "failed", "pv-metric: meta.metric string 'true' counts as a normal claim");
+    assertEq(res.runs[0].reason, undefined, "pv-metric: meta.metric string 'true' run has no no_probeable_claims reason");
+    db.close();
+  }
+  // rollUpRunState ignores metric: findings.
+  assertEq(
+    rollUpRunState([{ claim_idx: 0, probe_kind: "metric", matched: false, skipped: true, reason: "metric: x not probed (meta.metric=true)", probed_at: "" }]),
+    "skipped", "pv-metric: rollUp only metric findings → skipped");
+  assertEq(
+    rollUpRunState([
+      { claim_idx: 0, probe_kind: "x", matched: true, reason: "", probed_at: "" },
+      { claim_idx: 1, probe_kind: "metric", matched: false, skipped: true, reason: "metric: x not probed (meta.metric=true)", probed_at: "" },
+    ]),
+    "verified", "pv-metric: rollUp matched + metric → verified");
+
   // ── buildParityLine: shape the comparator consumes ──
   {
     const db = freshDb();
@@ -25507,7 +25696,9 @@ const _orchPr20260614Promise: Promise<void> = new Promise<void>(r => { _orchPr20
       to_emails TEXT,
       sent_at TEXT,
       received_at TEXT DEFAULT (datetime('now')),
-      delivery_status TEXT NOT NULL DEFAULT 'sent'
+      raw_metadata TEXT DEFAULT '{}',
+      delivery_status TEXT NOT NULL DEFAULT 'sent',
+      provider_message_id TEXT  /* dev-request 2026-11-29-resend-hendelsespuls point 10 (mirrors init.ts) */
     );
 
     CREATE TABLE email_bounces (
@@ -25520,6 +25711,18 @@ const _orchPr20260614Promise: Promise<void> = new Promise<void>(r => { _orchPr20
       agent_id_at_send TEXT,
       batch_id TEXT,
       investigated INTEGER DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    -- dev-request 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad point 8:
+    -- the candidates route reads the expired-address holds (mirrors init.ts).
+    CREATE TABLE email_expired_holds (
+      email TEXT PRIMARY KEY,
+      first_expired_at TEXT NOT NULL,
+      last_expired_at TEXT NOT NULL,
+      expired_count INTEGER NOT NULL DEFAULT 1,
+      last_svix_id TEXT,
+      last_detail TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
@@ -26471,7 +26674,11 @@ console.log("\n── orch-pr-20260614-6: Phase 1 cart MVP ──");
       buyer_email TEXT,
       buyer_phone TEXT,
       delivery_note TEXT,
-      contact_consent_at TEXT
+      contact_consent_at TEXT,
+      -- C1-B2 (dev-request 2026-11-12-rfb-c1-claude-knapp-sporing-
+      -- gjenkjenning): createCart() writes and submitCart() reads the
+      -- AI-assistant label (NULL outside MCP).
+      source_client TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_carts_buyer_ref ON carts(buyer_ref);
     CREATE TABLE cart_items (
@@ -26512,7 +26719,9 @@ console.log("\n── orch-pr-20260614-6: Phase 1 cart MVP ──");
       -- kjoperagent): the shared order-action layer reads notify_sent_at and
       -- transitionOrder writes completion_source.
       notify_sent_at TEXT,
-      completion_source TEXT
+      completion_source TEXT,
+      -- C1-B2: submitCart() copies the cart's source_client onto every order.
+      source_client TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_orders_cart_id  ON orders(cart_id);
     CREATE INDEX IF NOT EXISTS idx_orders_agent_id ON orders(agent_id);
@@ -29840,7 +30049,8 @@ withFreshModules([
   const redirGB = goodPostGB.redirectTo || "";
   assertTrue(redirGB.startsWith(`/kategori/gardssalg/book/${slugGB}/confirm/`),
     "gb-05b: redirects to the confirm sub-path for the same provider slug");
-  const refGB = decodeURIComponent(redirGB.split("/confirm/")[1] || "");
+  // O1-4 (R8): the redirect carries the guest's token as ?t=… after the ref.
+  const refGB = decodeURIComponent((redirGB.split("/confirm/")[1] || "").split("?")[0]);
   assertTrue(/^GARD-\d{8}-[A-Z0-9]{5}$/.test(refGB), "gb-05c: booking_ref has the GARD-YYYYMMDD-XXXXX shape");
 
   const bookingGB = bookStGB.getBookingByRef(refGB);
@@ -29870,7 +30080,11 @@ withFreshModules([
   assertTrue(!listGB.body.includes(`/tilbyder/${slugGB}`),
     "gb-08c: listing no longer links this provider to the dead /tilbyder/<slug> route");
   assertTrue(listGB.body.includes("Book besøk"), "gb-08d: 'Book besøk' CTA text still present");
-  assertTrue(!!otherRowGB && listGB.body.includes(`/kategori/gardssalg/book/${otherRowGB.slug}`),
+  // dev-request 2026-11-06-opplevagent-meld-interesse-fjernes-mens-booking-av:
+  // a paused producer's card CTA opens the profile («Se kontaktinfo»), a live
+  // one the booking panel — either way the CTA renders without a website.
+  assertTrue(!!otherRowGB && (listGB.body.includes(`/kategori/gardssalg/book/${otherRowGB.slug}`)
+      || listGB.body.includes(`href="/kategori/gardssalg/produsent/${otherRowGB.slug}" class="gs-card-cta-paused"`)),
     "gb-08e: CTA gate is now slug-based, not hjemmeside-based (shows for a producer with no website)");
 
   console.log("  gardssalg-book: OK (panel render, unknown-slug 404, no-JS POST create+redirect, provider ownership, CTA fix)");
@@ -30067,7 +30281,11 @@ withFreshModules([
   assertTrue(panelGDL.body.includes("<strong>Booking ikke aktivert</strong>"), "gdl-03c: panel notice heading is 'Booking ikke aktivert'");
   assertTrue(!panelGDL.body.includes("Du betaler ingenting nå — dette er en reservasjon."),
     "gdl-03d: panel does NOT show the 'this is a reservation' microcopy that would imply it works today");
-  assertTrue(panelGDL.body.includes('method="POST"'), "gdl-03e: the reservation <form> itself is still present (only submission is blocked)");
+  // dev-request 2026-11-06-opplevagent-meld-interesse-fjernes-mens-booking-av:
+  // the form is no longer rendered while paused (its submission stored
+  // nothing); the panel points at the producer's contact info instead.
+  assertTrue(!panelGDL.body.includes('id="book-form"') && !panelGDL.body.includes('method="POST"') && panelGDL.body.includes('id="book-contact"'),
+    "gdl-03e: no reservation <form> while paused — the contact block replaces it");
 
   // gdl-04: produsent profile — same signal on the reserve CTA; CTA
   // href/button text unchanged (no-regression guarantee for the existing
@@ -30076,9 +30294,11 @@ withFreshModules([
     { providerSlug: slugGDL }, `/kategori/gardssalg/produsent/${slugGDL}`);
   assertEq(profileGDL.status, 200, "gdl-04a: GET produsent profile still 200 when paused");
   assertTrue(profileGDL.body.includes('class="reserve-notice"'), "gdl-04b: profile reserve CTA shows the 'not active yet' notice");
-  assertTrue(profileGDL.body.includes(`href="/kategori/gardssalg/book/${slugGDL}"`),
-    "gdl-04c: profile CTA href is unchanged");
-  assertTrue(profileGDL.body.includes("Reserver besøk"), "gdl-04d: profile CTA button text is unchanged");
+  // dev-request 2026-11-06-opplevagent-meld-interesse-fjernes-mens-booking-av:
+  // paused ⇒ no reserve/interest CTA at all, the contact card instead.
+  assertTrue(!profileGDL.body.includes(`href="/kategori/gardssalg/book/${slugGDL}"`) && profileGDL.body.includes('id="reserve-contact"'),
+    "gdl-04c: paused profile has no link into the booking form, the contact card instead");
+  assertTrue(!profileGDL.body.includes("Reserver besøk") && !profileGDL.body.includes("Meld interesse"), "gdl-04d: paused profile has no «Reserver besøk» / «Meld interesse»");
 
   // gdl-05: category browse page — NO booking-status marker on the cards
   // (the original discreet "Kommer snart" badge was removed by dev-request
@@ -30106,7 +30326,7 @@ withFreshModules([
   const errBannerGDL = invokeSeoGDL("get", "/kategori/gardssalg/book/:providerSlug",
     { providerSlug: slugGDL }, `/kategori/gardssalg/book/${slugGDL}`, { query: { error: "paused" } });
   assertTrue(errBannerGDL.body.includes('role="alert"'), "gdl-07a: ?error=paused renders the role=alert error banner");
-  assertTrue(errBannerGDL.body.includes("før booking er aktivert"), "gdl-07b: ?error=paused banner shows the same honest 'ikke aktivert' copy");
+  assertTrue(errBannerGDL.body.includes("ikke aktivert for denne produsenten ennå. Ta kontakt med produsenten direkte."), "gdl-07b: ?error=paused banner shows the same honest 'ikke aktivert' copy");
 
   // gdl-08: POST /api/opplevelser/book (JSON API) while paused → explicit
   // paused/coming-soon JSON (200, so the panel's fetch() script doesn't treat
@@ -30182,7 +30402,7 @@ withFreshModules([
   assertEq(postLiveGDL.status, 303, "gdl-11a: valid no-JS submission while live → 303 redirect (unchanged)");
   const redirLiveGDL = postLiveGDL.redirectTo || "";
   assertTrue(redirLiveGDL.includes("/confirm/"), "gdl-11b: redirects to the confirm sub-path (unchanged)");
-  const refLiveGDL = decodeURIComponent(redirLiveGDL.split("/confirm/")[1] || "");
+  const refLiveGDL = decodeURIComponent((redirLiveGDL.split("/confirm/")[1] || "").split("?")[0]);
   const bookingLiveGDL = bookStGDL.getBookingByRef(refLiveGDL);
   assertTrue(!!bookingLiveGDL, "gdl-11c: reserved row created via getBookingByRef() (unchanged)");
   assertEq(bookingLiveGDL?.status, "reserved", "gdl-11d: booking starts 'reserved' (unchanged)");
@@ -30713,8 +30933,10 @@ const _bekreftLoekkePromise = runSerial(async () => {
     { providerSlug: slugBKC }, `/kategori/gardssalg/book/${slugBKC}`,
     { body: { slot_at: formSlotWallBKC, party_size: "2", guest_name: "Nora Vik", guest_email: "nora@example.no", notes: `  ${noteRawBKC}  ` } });
   assertEq(postFormBKC.status, 303, "bkc-02a: no-JS submission with a note → 303");
-  const refFormBKC = decodeURIComponent((postFormBKC.redirectTo || "").split("/confirm/")[1] || "");
+  const refFormBKC = decodeURIComponent(((postFormBKC.redirectTo || "").split("/confirm/")[1] || "").split("?")[0]);
   const bookingFormBKC = bookStBKC.getBookingByRef(refFormBKC);
+  assertTrue((postFormBKC.redirectTo || "").endsWith(`?t=${bookingFormBKC?.guest_status_token}`),
+    "bkc-02l: O1-4 — the no-JS redirect carries the guest's own token (?t=)");
   assertEq(bookingFormBKC?.notes, noteRawBKC, "bkc-02b: note persisted on the booking row (trimmed)");
   const tokenFormBKC = String(bookingFormBKC?.confirm_token);
   const guestMailBKC = emailCallsBKC.find((c) => c.to === "nora@example.no");
@@ -30740,11 +30962,17 @@ const _bekreftLoekkePromise = runSerial(async () => {
     "bkc-02k: text version carries the bekreft link too");
 
   // ═══ (1c) the /confirm/:ref guest page shows the comment (escaped) ═══
+  // O1-4 (R8): the note shows only with the guest's token (?t=).
   const confirmPageBKC = await invokeSeoBKC("get", "/kategori/gardssalg/book/:providerSlug/confirm/:ref",
-    { providerSlug: slugBKC, ref: refFormBKC }, `/kategori/gardssalg/book/${slugBKC}/confirm/${refFormBKC}`);
+    { providerSlug: slugBKC, ref: refFormBKC }, `/kategori/gardssalg/book/${slugBKC}/confirm/${refFormBKC}`,
+    { query: { t: String(bookingFormBKC?.guest_status_token) } });
   assertEq(confirmPageBKC.status, 200, "bkc-03a: guest confirmation page renders");
   assertTrue(confirmPageBKC.body.includes("Kommentar:") && confirmPageBKC.body.includes("Har hund &lt;b&gt;og&lt;/b&gt;"),
     "bkc-03b: confirmation page shows the note, escaped");
+  const confirmPageRefOnlyBKC = await invokeSeoBKC("get", "/kategori/gardssalg/book/:providerSlug/confirm/:ref",
+    { providerSlug: slugBKC, ref: refFormBKC }, `/kategori/gardssalg/book/${slugBKC}/confirm/${refFormBKC}`);
+  assertTrue(confirmPageRefOnlyBKC.status === 200 && !confirmPageRefOnlyBKC.body.includes("Har hund") && !confirmPageRefOnlyBKC.body.includes("Nora Vik"),
+    "bkc-03c: O1-4 — with only the reference the page shows neither note nor name");
 
   // ═══ (1d) JSON API: notes persist; confirm_url no longer leaks to guest ═══
   const jsonBookBKC = await invokeOppBKC("post", "/book", {}, {
@@ -30768,6 +30996,10 @@ const _bekreftLoekkePromise = runSerial(async () => {
   assertEq(oldGetMissBKC.status, 404, "bkc-05d: unknown token on the legacy endpoint → 404");
 
   // ═══ (2b) bekreft page: GET mutates nothing; future visit → time-guarded ═══
+  // O1-4 (R6): attendance needs a visit the producer has confirmed; confirm
+  // it here so the time guard below is what is being tested.
+  assertTrue(!!bookStBKC.producerRespondConfirm(String(bookingFormBKC?.respond_token)),
+    "bkc-06-setup: producer confirms the visit (svar loop)");
   const bekreftPageBKC = await invokeSeoBKC("get", "/kategori/gardssalg/bekreft/:token",
     { token: tokenFormBKC }, `/kategori/gardssalg/bekreft/${tokenFormBKC}`);
   assertEq(bekreftPageBKC.status, 200, "bkc-06a: bekreft page renders for the producer");
@@ -30801,6 +31033,9 @@ const _bekreftLoekkePromise = runSerial(async () => {
   });
   const pastRefBKC = pastBookingBKC.booking_ref;
   const pastTokenBKC = pastBookingBKC.confirm_token;
+  // O1-4 (R6): attendance only on a visit the producer has confirmed.
+  assertTrue(!!bookStBKC.producerRespondConfirm(String(pastBookingBKC.respond_token)),
+    "bkc-08-setup: producer confirms the past visit (svar loop)");
   const pastPageBKC = await invokeSeoBKC("get", "/kategori/gardssalg/bekreft/:token",
     { token: pastTokenBKC }, `/kategori/gardssalg/bekreft/${pastTokenBKC}`);
   assertTrue(pastPageBKC.body.includes('value="attended"') && pastPageBKC.body.includes('value="no_show"'),
@@ -31184,11 +31419,12 @@ withFreshModules([
   // source of truth shared with the booking panel and category cards).
   assertTrue(profGP.body.includes("Sider"), "gp-04: drink-type badge shows 'Sider' for producer_type=sideri");
 
-  // gp-05: CTA links to the existing booking route for the SAME slug — the
-  // booking flow itself is untouched by this profile-page slice.
-  assertTrue(profGP.body.includes(`href="/kategori/gardssalg/book/${slugGP}"`),
-    "gp-05: 'Reserver besøk' CTA links to the unchanged /kategori/gardssalg/book/<slug> route");
-  assertTrue(profGP.body.includes("Reserver besøk"), "gp-05b: CTA button text present");
+  // gp-05: this fixture is booking-paused, so (dev-request 2026-11-06-
+  // opplevagent-meld-interesse-fjernes-mens-booking-av) the aside shows the
+  // contact card instead of a reserve CTA into the booking route.
+  assertTrue(!profGP.body.includes(`href="/kategori/gardssalg/book/${slugGP}"`) && profGP.body.includes('id="reserve-contact"'),
+    "gp-05: paused profile shows the contact card, no CTA into /kategori/gardssalg/book/<slug>");
+  assertTrue(!profGP.body.includes("Reserver besøk") && !profGP.body.includes("Meld interesse"), "gp-05b: no reserve/interest CTA text while paused");
 
   // gp-06: practical-info rows — only real data, all five seeded fields.
   assertTrue(/<th scope="row">Sted<\/th>/.test(profGP.body), "gp-06a: practical info has a Sted row");
@@ -31260,8 +31496,11 @@ withFreshModules([
   assertEq(listGP.status, 200, "gp-11a: GET /kategori/gardssalg → 200");
   assertTrue(listGP.body.includes(`href="/kategori/gardssalg/produsent/${slugGP}"`),
     "gp-11b: category listing links the provider name to the new profile route");
-  assertTrue(listGP.body.includes(`href="/kategori/gardssalg/book/${slugGP}"`),
-    "gp-11c: category listing's 'Book besøk' CTA still links straight to the booking route");
+  // Paused fixture ⇒ the card CTA reads «Se kontaktinfo» and opens the
+  // profile (dev-request 2026-11-06-opplevagent-meld-interesse-fjernes-mens-
+  // booking-av); only a live card links straight to the booking route.
+  assertTrue(listGP.body.includes(`href="/kategori/gardssalg/produsent/${slugGP}" class="gs-card-cta-paused"`) && !listGP.body.includes(`href="/kategori/gardssalg/book/${slugGP}"`),
+    "gp-11c: a paused card's CTA links to the profile, not the booking route");
 
   // gp-12: no-regression check — the booking panel route (unchanged by this
   // slice) still renders 200 for the same slug the profile page now serves.
@@ -31970,6 +32209,51 @@ Promise.allSettled(_oaHomeCountersDeps).then(async () => {
     for (const f of gorg.failures) failures.push("opplevelser-gardssalg-outreach-reply-guard-touch-cap: " + f);
     console.log(`  opplevelser-gardssalg-outreach-reply-guard-touch-cap: ${gorg.passed} passed, ${gorg.failed} failed`);
 
+    // dev-request 2026-11-20-opplevagent-utsending-hele-sperrelista-og-rfb-svar: whole
+    // blocklist + cross-platform replies behind GARDSSALG_OUTREACH_FULL_SUPPRESSION_ENABLED,
+    // with the shadow report in daily-prep and the candidates route.
+    console.log("\n── opplevelser-gardssalg-outreach-full-suppression: whole blocklist + cross-platform replies ──");
+    const { runOpplevelserGardssalgOutreachFullSuppressionTests } = require("../src/routes/opplevelser-gardssalg-outreach-full-suppression.test") as
+      typeof import("../src/routes/opplevelser-gardssalg-outreach-full-suppression.test");
+    const gofs = await runOpplevelserGardssalgOutreachFullSuppressionTests({ log: false });
+    passed += gofs.passed;
+    failed += gofs.failed;
+    for (const f of gofs.failures) failures.push("opplevelser-gardssalg-outreach-full-suppression: " + f);
+    console.log(`  opplevelser-gardssalg-outreach-full-suppression: ${gofs.passed} passed, ${gofs.failed} failed`);
+
+    // dev-request 2026-11-15-opplevagent-fem-henvendelser, A1: rounds, template
+    // per round without fallback, promise_given, ordering and per-round counts.
+    console.log("\n── opplevelser-gardssalg-outreach-rounds-a1: rounds + promise_given + no_template_for_touch ──");
+    const { runOpplevelserGardssalgOutreachRoundsA1Tests } = require("../src/routes/opplevelser-gardssalg-outreach-rounds-a1.test") as
+      typeof import("../src/routes/opplevelser-gardssalg-outreach-rounds-a1.test");
+    const gora1 = await runOpplevelserGardssalgOutreachRoundsA1Tests({ log: false });
+    passed += gora1.passed;
+    failed += gora1.failed;
+    for (const f of gora1.failures) failures.push("opplevelser-gardssalg-outreach-rounds-a1: " + f);
+    console.log(`  opplevelser-gardssalg-outreach-rounds-a1: ${gora1.passed} passed, ${gora1.failed} failed`);
+
+    // dev-request 2026-11-15-opplevagent-fem-henvendelser, A2: cap 5, approved texts
+    // for rounds 2 and 3 (golden), rounds 4/5 without a template, per-round stop rule.
+    console.log("\n── opplevelser-gardssalg-outreach-rounds-a2: cap 5 + round 2/3 texts + stop rule ──");
+    const { runOpplevelserGardssalgOutreachRoundsA2Tests } = require("../src/routes/opplevelser-gardssalg-outreach-rounds-a2.test") as
+      typeof import("../src/routes/opplevelser-gardssalg-outreach-rounds-a2.test");
+    const gora2 = await runOpplevelserGardssalgOutreachRoundsA2Tests({ log: false });
+    passed += gora2.passed;
+    failed += gora2.failed;
+    for (const f of gora2.failures) failures.push("opplevelser-gardssalg-outreach-rounds-a2: " + f);
+    console.log(`  opplevelser-gardssalg-outreach-rounds-a2: ${gora2.passed} passed, ${gora2.failed} failed`);
+
+    // dev-request 2026-11-15-opplevagent-fem-henvendelser, A3: round-4 text (golden),
+    // {type_flertall} from producer_type, round 4 is the last (cap 4).
+    console.log("\n── opplevelser-gardssalg-outreach-round4-a3: round-4 text + {type_flertall} ──");
+    const { runOpplevelserGardssalgOutreachRound4A3Tests } = require("../src/routes/opplevelser-gardssalg-outreach-round4-a3.test") as
+      typeof import("../src/routes/opplevelser-gardssalg-outreach-round4-a3.test");
+    const gora3 = await runOpplevelserGardssalgOutreachRound4A3Tests({ log: false });
+    passed += gora3.passed;
+    failed += gora3.failed;
+    for (const f of gora3.failures) failures.push("opplevelser-gardssalg-outreach-round4-a3: " + f);
+    console.log(`  opplevelser-gardssalg-outreach-round4-a3: ${gora3.passed} passed, ${gora3.failed} failed`);
+
     // dev-request 2026-08-09-daglig-outreach-klargjoering-og-stoerrelsesgate,
     // Skive 1: antall_ansatte size signal + hard exclusion gate layered onto
     // the readiness/preflight/pilot-send trio above, plus the new DB-backed
@@ -32183,6 +32467,101 @@ Promise.allSettled(_oaHomeCountersDeps).then(async () => {
     failed += gbcr.failed;
     for (const f of gbcr.failures) failures.push("opplevelser-gardssalg-bookings-count: " + f);
     console.log(`  opplevelser-gardssalg-bookings-count: ${gbcr.passed} passed, ${gbcr.failed} failed`);
+
+    // O5-8 (dev-request 2026-11-12-opplevagent-o5-besok-i-chatgpt-og-
+    // assistenter): book_gardssalg / discover_gardssalg outcome log and
+    // GET /admin/gardssalg/booking-funnel; tools/list stays byte-identical.
+    console.log("\n── opplevelser-gardssalg-mcp-funnel-o5-8: outcome log + admin booking funnel ──");
+    const { runOpplevelserGardssalgMcpFunnelTests } = require("../src/routes/opplevelser-gardssalg-mcp-funnel-o5-8.test") as
+      typeof import("../src/routes/opplevelser-gardssalg-mcp-funnel-o5-8.test");
+    const gmf = await runOpplevelserGardssalgMcpFunnelTests({ log: false });
+    passed += gmf.passed;
+    failed += gmf.failed;
+    for (const f of gmf.failures) failures.push("opplevelser-gardssalg-mcp-funnel-o5-8: " + f);
+    console.log(`  opplevelser-gardssalg-mcp-funnel-o5-8: ${gmf.passed} passed, ${gmf.failed} failed`);
+
+    // O5-7: POST /api/opplevelser/book in the OpenAPI document, and
+    // book_gardssalg as an A2A task through the MCP tool's own chain (same
+    // row, same e-mails, same payload, same outcome rows, own quota bucket);
+    // tools/list stays byte-identical.
+    console.log("\n── experiences-a2a-book-gardssalg-o5-7: OpenAPI booking path + A2A booking task ──");
+    const { runExperiencesA2aBookGardssalgTests } = require("../src/routes/experiences-a2a-book-gardssalg-o5-7.test") as
+      typeof import("../src/routes/experiences-a2a-book-gardssalg-o5-7.test");
+    const eabg = await runExperiencesA2aBookGardssalgTests({ log: false });
+    passed += eabg.passed;
+    failed += eabg.failed;
+    for (const f of eabg.failures) failures.push("experiences-a2a-book-gardssalg-o5-7: " + f);
+    console.log(`  experiences-a2a-book-gardssalg-o5-7: ${eabg.passed} passed, ${eabg.failed} failed`);
+
+    // O1-1 (R1/R11): booking follow-up after restart — first run 5 min after
+    // boot, clock from the registered producer notification, one retry +
+    // admin alert for a failed producer e-mail, admin dry-run count.
+    console.log("\n── gardssalg-booking-followup: boot run + registered-notification clock + retry/alert + dry-run ──");
+    const { runGardssalgBookingFollowupTests } = require("../src/services/gardssalg-booking-followup.test") as
+      typeof import("../src/services/gardssalg-booking-followup.test");
+    const gbfu = await runGardssalgBookingFollowupTests({ log: false });
+    passed += gbfu.passed;
+    failed += gbfu.failed;
+    for (const f of gbfu.failures) failures.push("gardssalg-booking-followup: " + f);
+    console.log(`  gardssalg-booking-followup: ${gbfu.passed} passed, ${gbfu.failed} failed`);
+
+    // O1-2 (R3/R4/G13): honest receipt + calendar file only on confirmation,
+    // behind GARDSSALG_HONEST_RECEIPT_ENABLED; flag off byte-identical.
+    console.log("\n── gardssalg-honest-receipt: OA-1 texts + flag off unchanged + .ics only after confirmation ──");
+    const { runGardssalgHonestReceiptTests } = require("../src/services/gardssalg-honest-receipt.test") as
+      typeof import("../src/services/gardssalg-honest-receipt.test");
+    const ghr = await runGardssalgHonestReceiptTests({ log: false });
+    passed += ghr.passed;
+    failed += ghr.failed;
+    for (const f of ghr.failures) failures.push("gardssalg-honest-receipt: " + f);
+    console.log(`  gardssalg-honest-receipt: ${ghr.passed} passed, ${ghr.failed} failed`);
+
+    // O1-3 (G6/G7): duplicate guard + request caps behind
+    // GARDSSALG_BOOKING_CAP_ENABLED; flag off unchanged.
+    console.log("\n── gardssalg-booking-caps: duplicate guard + caps + flag off unchanged ──");
+    const { runGardssalgBookingCapsTests } = require("../src/services/gardssalg-booking-caps.test") as
+      typeof import("../src/services/gardssalg-booking-caps.test");
+    const gbc = await runGardssalgBookingCapsTests({ log: false });
+    passed += gbc.passed;
+    failed += gbc.failed;
+    for (const f of gbc.failures) failures.push("gardssalg-booking-caps: " + f);
+    console.log(`  gardssalg-booking-caps: ${gbc.passed} passed, ${gbc.failed} failed`);
+
+    // O1-4 (R6/R7/R8): attendance only on confirmed visits, 48 h after a
+    // suggestion, guest data on the confirm page / .ics only with the token.
+    console.log("\n── gardssalg-attendance-guard: attendance on confirmed visits + suggestion deadline + guest data behind token ──");
+    const { runGardssalgAttendanceGuardTests } = require("../src/services/gardssalg-attendance-guard.test") as
+      typeof import("../src/services/gardssalg-attendance-guard.test");
+    const gag = await runGardssalgAttendanceGuardTests({ log: false });
+    passed += gag.passed;
+    failed += gag.failed;
+    for (const f of gag.failures) failures.push("gardssalg-attendance-guard: " + f);
+    console.log(`  gardssalg-attendance-guard: ${gag.passed} passed, ${gag.failed} failed`);
+
+    // O1-5 (R2): cancellation by the guest or the producer behind
+    // GARDSSALG_CANCEL_ENABLED (OA-1 §4 texts, flag off inert, followup job
+    // and attendance leave a cancelled row alone).
+    console.log("\n── gardssalg-cancel: guest/producer cancellation + flag off inert + OA-1 §4 texts ──");
+    const { runGardssalgCancelTests } = require("../src/services/gardssalg-cancel.test") as
+      typeof import("../src/services/gardssalg-cancel.test");
+    const gcx = await runGardssalgCancelTests({ log: false });
+    passed += gcx.passed;
+    failed += gcx.failed;
+    for (const f of gcx.failures) failures.push("gardssalg-cancel: " + f);
+    console.log(`  gardssalg-cancel: ${gcx.passed} passed, ${gcx.failed} failed`);
+
+    // O4-2: every gårdssalg booking e-mail text in one register
+    // (gardssalg-email-texts.ts); Norwegian byte-identical to the pre-move
+    // golden capture, English (OA-2 A / OA-1) only with
+    // GARDSSALG_EMAIL_EN_ENABLED and guest_lang "en".
+    console.log("\n── gardssalg-email-texts: one text register + golden Norwegian e-mails + guest language ──");
+    const { runGardssalgEmailTextsTests } = require("../src/services/gardssalg-email-texts.test") as
+      typeof import("../src/services/gardssalg-email-texts.test");
+    const get = await runGardssalgEmailTextsTests({ log: false });
+    passed += get.passed;
+    failed += get.failed;
+    for (const f of get.failures) failures.push("gardssalg-email-texts: " + f);
+    console.log(`  gardssalg-email-texts: ${get.passed} passed, ${get.failed} failed`);
 
     // GET /admin/gardssalg-provider-lookup — read-only, case-insensitive
     // substring lookup of experience_providers by navn, returning
@@ -32850,6 +33229,17 @@ Promise.allSettled(_oaHomeCountersDeps).then(async () => {
     for (const f of ms404.failures) failures.push("mcp-session-404: " + f);
     console.log(`  mcp-session-404: ${ms404.passed} passed, ${ms404.failed} failed`);
 
+    // F1-3 (A2A dev-request 2026-11-12-f1-felles-for-ai-kanalene): a stale
+    // mcp-session-id on a stateless request is answered without a session.
+    console.log("\n── mcp-stale-id-recovery: stale id after a deploy, SDK client recovers (rfb + dental + opplevagent) ──");
+    const { runMcpStaleIdRecoveryTests } = require("../src/routes/mcp-stale-id-recovery.test") as
+      typeof import("../src/routes/mcp-stale-id-recovery.test");
+    const msr = await runMcpStaleIdRecoveryTests({ log: false });
+    passed += msr.passed;
+    failed += msr.failed;
+    for (const f of msr.failures) failures.push("mcp-stale-id-recovery: " + f);
+    console.log(`  mcp-stale-id-recovery: ${msr.passed} passed, ${msr.failed} failed`);
+
     // dev-request 2026-09-19-prod-event-loop-stall-mcp-unhealthy (A2A): the
     // event-loop stall monitor (src/services/event-loop-monitor.ts) and the
     // 60 s cache that keeps GET /health from a full COUNT(*) on every probe
@@ -33013,6 +33403,83 @@ Promise.allSettled(_oaHomeCountersDeps).then(async () => {
     failed += gmbk.failed;
     for (const f of gmbk.failures) failures.push("opplevelser-gardssalg-mcp-booking: " + f);
     console.log(`  opplevelser-gardssalg-mcp-booking: ${gmbk.passed} passed, ${gmbk.failed} failed`);
+
+    // O5-1 (dev-request 2026-11-12-opplevagent-o5-besok-i-chatgpt-og-
+    // assistenter): guest_ref + status_url in the book_gardssalg result behind
+    // GARDSSALG_MCP_GUEST_REF_ENABLED; flag off byte-identical, tools/list
+    // unchanged, guest_ref stored only as a hash and never logged.
+    console.log("\n── opplevelser-gardssalg-mcp-guest-ref-o5-1: guest_ref + status_url behind flag ──");
+    const { runOpplevelserGardssalgMcpGuestRefTests } = require("../src/routes/opplevelser-gardssalg-mcp-guest-ref-o5-1.test") as
+      typeof import("../src/routes/opplevelser-gardssalg-mcp-guest-ref-o5-1.test");
+    const gmgr = await runOpplevelserGardssalgMcpGuestRefTests({ log: false });
+    passed += gmgr.passed;
+    failed += gmgr.failed;
+    for (const f of gmgr.failures) failures.push("opplevelser-gardssalg-mcp-guest-ref-o5-1: " + f);
+    console.log(`  opplevelser-gardssalg-mcp-guest-ref-o5-1: ${gmgr.passed} passed, ${gmgr.failed} failed`);
+
+    // O5-2 (same dev-request): get_gardssalg_booking behind
+    // GARDSSALG_MCP_STATUS_TOOL_ENABLED; flag off tools/list byte-identical,
+    // one not-found answer for any wrong pair, verifyGuestRef always hashes
+    // (O5-1 review N3), lookup quota.
+    console.log("\n── opplevelser-gardssalg-mcp-status-tool-o5-2: get_gardssalg_booking behind flag ──");
+    const { runOpplevelserGardssalgMcpStatusToolTests } = require("../src/routes/opplevelser-gardssalg-mcp-status-tool-o5-2.test") as
+      typeof import("../src/routes/opplevelser-gardssalg-mcp-status-tool-o5-2.test");
+    const gmst = await runOpplevelserGardssalgMcpStatusToolTests({ log: false });
+    passed += gmst.passed;
+    failed += gmst.failed;
+    for (const f of gmst.failures) failures.push("opplevelser-gardssalg-mcp-status-tool-o5-2: " + f);
+    console.log(`  opplevelser-gardssalg-mcp-status-tool-o5-2: ${gmst.passed} passed, ${gmst.failed} failed`);
+
+    // O5-3 (same dev-request): cancel_gardssalg_booking behind
+    // GARDSSALG_MCP_CANCEL_TOOL_ENABLED (and O1-5's GARDSSALG_CANCEL_ENABLED);
+    // flag off tools/list byte-identical, cancels through O1-5 with one
+    // producer e-mail, idempotent second call, not-found for a wrong pair,
+    // own cancel quota.
+    console.log("\n── opplevelser-gardssalg-mcp-cancel-tool-o5-3: cancel_gardssalg_booking behind flag ──");
+    const { runOpplevelserGardssalgMcpCancelToolTests } = require("../src/routes/opplevelser-gardssalg-mcp-cancel-tool-o5-3.test") as
+      typeof import("../src/routes/opplevelser-gardssalg-mcp-cancel-tool-o5-3.test");
+    const gmct = await runOpplevelserGardssalgMcpCancelToolTests({ log: false });
+    passed += gmct.passed;
+    failed += gmct.failed;
+    for (const f of gmct.failures) failures.push("opplevelser-gardssalg-mcp-cancel-tool-o5-3: " + f);
+    console.log(`  opplevelser-gardssalg-mcp-cancel-tool-o5-3: ${gmct.passed} passed, ${gmct.failed} failed`);
+
+    // O5-4 (same dev-request): book_gardssalg preview + shares/privacy/age lines
+    // and the C1/C2 tool texts behind GARDSSALG_MCP_PREVIEW_ENABLED; flag off
+    // tools/list and results byte-identical, preview stores and sends nothing.
+    console.log("\n── opplevelser-gardssalg-mcp-preview-o5-4: book_gardssalg preview behind flag ──");
+    const { runOpplevelserGardssalgMcpPreviewTests } = require("../src/routes/opplevelser-gardssalg-mcp-preview-o5-4.test") as
+      typeof import("../src/routes/opplevelser-gardssalg-mcp-preview-o5-4.test");
+    const gmpv = await runOpplevelserGardssalgMcpPreviewTests({ log: false });
+    passed += gmpv.passed;
+    failed += gmpv.failed;
+    for (const f of gmpv.failures) failures.push("opplevelser-gardssalg-mcp-preview-o5-4: " + f);
+    console.log(`  opplevelser-gardssalg-mcp-preview-o5-4: ${gmpv.passed} passed, ${gmpv.failed} failed`);
+
+    // O5-5 (same dev-request): discover_gardssalg rows carry the producer's own
+    // opening hours + visit description behind GARDSSALG_MCP_VISIT_FACTS_ENABLED;
+    // flag off rows and tools/list byte-identical, content rules (no product,
+    // brand, price or strength).
+    console.log("\n── opplevelser-gardssalg-mcp-visit-facts-o5-5: discover_gardssalg visit facts behind flag ──");
+    const { runOpplevelserGardssalgMcpVisitFactsTests } = require("../src/routes/opplevelser-gardssalg-mcp-visit-facts-o5-5.test") as
+      typeof import("../src/routes/opplevelser-gardssalg-mcp-visit-facts-o5-5.test");
+    const gmvf = await runOpplevelserGardssalgMcpVisitFactsTests({ log: false });
+    passed += gmvf.passed;
+    failed += gmvf.failed;
+    for (const f of gmvf.failures) failures.push("opplevelser-gardssalg-mcp-visit-facts-o5-5: " + f);
+    console.log(`  opplevelser-gardssalg-mcp-visit-facts-o5-5: ${gmvf.passed} passed, ${gmvf.failed} failed`);
+
+    // O5-6 (same dev-request): the producer list and booking summary cards
+    // behind GARDSSALG_MCP_CARDS_ENABLED; flag off tools/list, resources/list
+    // and results byte-identical; content rules and CSP metadata.
+    console.log("\n── opplevelser-gardssalg-mcp-cards-o5-6: gårdssalg cards behind flag ──");
+    const { runOpplevelserGardssalgMcpCardsTests } = require("../src/routes/opplevelser-gardssalg-mcp-cards-o5-6.test") as
+      typeof import("../src/routes/opplevelser-gardssalg-mcp-cards-o5-6.test");
+    const gmcd = await runOpplevelserGardssalgMcpCardsTests({ log: false });
+    passed += gmcd.passed;
+    failed += gmcd.failed;
+    for (const f of gmcd.failures) failures.push("opplevelser-gardssalg-mcp-cards-o5-6: " + f);
+    console.log(`  opplevelser-gardssalg-mcp-cards-o5-6: ${gmcd.passed} passed, ${gmcd.failed} failed`);
 
     // dev-request 2026-10-03-booking-avlistet-produsent-bypass: a catalog_hidden=1
     // (delisted) producer is never dispatched to; the test provider has its own
@@ -35592,8 +36059,8 @@ const _samtalerSeoPromise: Promise<void> = new Promise<void>(r => { _samtalerSeo
       "seo6: grouped query text is present in raw server-rendered HTML");
     assertTrue(list.body.includes("Bergen Honninggård"),
       "seo6: producer name is present in raw server-rendered HTML");
-    assertTrue(/Hei fra Bergen Honninggård/.test(list.body),
-      "seo6: producer auto-reply snippet is present in raw server-rendered HTML (not client-injected)");
+    assertTrue(/Automatisk svar fra Rett fra Bonden\.\nIfølge profilen til Bergen Honninggård/.test(list.body),
+      "seo6: producer auto-reply snippet is present in raw server-rendered HTML (not client-injected; third person, marked)");
 
     // ?kilde= filter variants must canonicalize to the bare /samtaler —
     // never register as duplicate content.
@@ -36480,6 +36947,22 @@ const _recentlyEnrichedSpotcheckPromise: Promise<void> = new Promise<void>(r => 
     failures.push("dental-catalog-class-judge: unexpected error: " + String(err?.message || err));
   }
 
+  // ── dev-request 2026-11-25-dommerfeil-skal-ikke-nedgradere-verifiserte-profiler
+  //    (spec point 6): non-2xx judge reasons carry the API's error text ──
+  console.log("\n── dev-request 2026-11-25-dommerfeil (punkt 6): judge-error-body ──");
+  try {
+    const { runJudgeErrorBodyTests } = require("../src/services/judge-error-body.test") as
+      typeof import("../src/services/judge-error-body.test");
+    const jeb = await runJudgeErrorBodyTests({ log: false });
+    passed += jeb.passed;
+    failed += jeb.failed;
+    for (const f of jeb.failures) failures.push("judge-error-body: " + f);
+    console.log(`  judge-error-body: ${jeb.passed} passed, ${jeb.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("judge-error-body: unexpected error: " + String(err?.message || err));
+  }
+
   console.log("\n── dev-request 2026-09-02-dental-catalog-class-triage (slice 1c): admin-dental-catalog-class-sonnet-sample ──");
   try {
     const { runAdminDentalCatalogClassSonnetSampleTests } = require("../src/routes/admin-dental-catalog-class-sonnet-sample.test") as
@@ -36866,6 +37349,21 @@ const _recentlyEnrichedSpotcheckPromise: Promise<void> = new Promise<void>(r => 
     failures.push("dental area landing (F1-S3): unexpected error: " + String(err?.message || err));
   }
 
+  // ── A2A dev-request 2026-10-16-finn-tannlege-fasettsider (F1-S5): kommune
+  //    pages /kommune/<slug>, 301 to /sted on the same clinic set, gate/sitemap parity ──
+  try {
+    const { runDentalKommunePagesTests } = require("../src/routes/dental-kommune-pages.test") as
+      typeof import("../src/routes/dental-kommune-pages.test");
+    const dkp = await runDentalKommunePagesTests({ log: false });
+    passed += dkp.passed;
+    failed += dkp.failed;
+    for (const f of dkp.failures) failures.push("dental kommune pages (F1-S5): " + f);
+    console.log(`  dental kommune pages (F1-S5): ${dkp.passed} passed, ${dkp.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("dental kommune pages (F1-S5): unexpected error: " + String(err?.message || err));
+  }
+
   // ── A2A dev-request 2026-10-16-finn-tannlege-fasettsider (F1-S4a): facet
   //    pages /sted/<sted>/<fasett> and /fylke/<fylke>/<fasett> behind one gate,
   //    the same predicate for route, sitemap and links, and the facet config ──
@@ -37173,6 +37671,34 @@ const _recentlyEnrichedSpotcheckPromise: Promise<void> = new Promise<void>(r => 
   } catch (err: any) {
     failed++;
     failures.push("opplevelser-providers-recently-enriched: unexpected error: " + String(err?.message || err));
+  }
+
+  console.log("\n── orch-pr-20261120-stikkprove-lagret: recently-enriched include_stored=1 top-up (rfb/dental/experiences) ──");
+  try {
+    const { runRecentlyEnrichedIncludeStoredTests } = require("../src/routes/recently-enriched-include-stored.test") as
+      typeof import("../src/routes/recently-enriched-include-stored.test");
+    const ris = await runRecentlyEnrichedIncludeStoredTests({ log: false });
+    passed += ris.passed;
+    failed += ris.failed;
+    for (const f of ris.failures) failures.push("recently-enriched-include-stored: " + f);
+    console.log(`  recently-enriched-include-stored: ${ris.passed} passed, ${ris.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("recently-enriched-include-stored: unexpected error: " + String(err?.message || err));
+  }
+
+  console.log("\n── orch-pr-20261130-stikkprove-fersk-lager: recently-enriched fresh/stock marking + default 20 (rfb) ──");
+  try {
+    const { runRecentlyEnrichedFreshnessTests } = require("../src/routes/recently-enriched-freshness.test") as
+      typeof import("../src/routes/recently-enriched-freshness.test");
+    const ref = await runRecentlyEnrichedFreshnessTests({ log: false });
+    passed += ref.passed;
+    failed += ref.failed;
+    for (const f of ref.failures) failures.push("recently-enriched-freshness: " + f);
+    console.log(`  recently-enriched-freshness: ${ref.passed} passed, ${ref.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("recently-enriched-freshness: unexpected error: " + String(err?.message || err));
   }
 
   // dev-request 2026-07-12-experiences-enrichment-supply-and-aggregator-hygiene:
@@ -37501,6 +38027,188 @@ const _orderActionsA1Promise: Promise<void> = new Promise<void>(r => {
     failed++;
     failures.push("order-cap-notice-b4: unexpected error: " + String(err?.message || err));
   }
+  // T11 (bestillingsgrenser v2, ORDER_CAP_V2_ENABLED, dev-request 2026-10-30-rfb-eierportal-testrunde-1 punkt 5) — own in-memory DB.
+  try {
+    const { runOrderCapV2Tests } = require("../src/services/order-cap-v2.test") as
+      typeof import("../src/services/order-cap-v2.test");
+    const t11 = await runOrderCapV2Tests({ log: false });
+    passed += t11.passed;
+    failed += t11.failed;
+    for (const f of t11.failures) failures.push("order-cap-v2: " + f);
+    console.log(`  order-cap-v2: ${t11.passed} passed, ${t11.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("order-cap-v2: unexpected error: " + String(err?.message || err));
+  }
+  // T12 (kansellering og oversikt, dev-request 2026-10-30-rfb-eierportal-testrunde-1 punkt 6) — own in-memory DB.
+  try {
+    const { runOwnerOrdersT12Tests } = require("../src/routes/owner-orders-t12-kansellering.test") as
+      typeof import("../src/routes/owner-orders-t12-kansellering.test");
+    const t12 = await runOwnerOrdersT12Tests({ log: false });
+    passed += t12.passed;
+    failed += t12.failed;
+    for (const f of t12.failures) failures.push("owner-orders-t12-kansellering: " + f);
+    console.log(`  owner-orders-t12-kansellering: ${t12.passed} passed, ${t12.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-orders-t12-kansellering: unexpected error: " + String(err?.message || err));
+  }
+  // T13 V1a (Varer-kortet: visning og trygg bulk, dev-request 2026-10-30-rfb-eierportal-testrunde-1 punkt 7) — own in-memory DB.
+  try {
+    const { runOwnerItemsT13Tests } = require("../src/routes/owner-items-t13-varer.test") as
+      typeof import("../src/routes/owner-items-t13-varer.test");
+    const t13 = await runOwnerItemsT13Tests({ log: false });
+    passed += t13.passed;
+    failed += t13.failed;
+    for (const f of t13.failures) failures.push("owner-items-t13-varer: " + f);
+    console.log(`  owner-items-t13-varer: ${t13.passed} passed, ${t13.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-items-t13-varer: unexpected error: " + String(err?.message || err));
+  }
+  // T13 V1b (Varer-kortet: «Merk som utsolgt», kategori, lagervalg, ferdigpakket, same dev-request punkt 7) — own in-memory DB.
+  try {
+    const { runOwnerItemsT13V1bTests } = require("../src/routes/owner-items-t13-v1b.test") as
+      typeof import("../src/routes/owner-items-t13-v1b.test");
+    const t13b = await runOwnerItemsT13V1bTests({ log: false });
+    passed += t13b.passed;
+    failed += t13b.failed;
+    for (const f of t13b.failures) failures.push("owner-items-t13-v1b: " + f);
+    console.log(`  owner-items-t13-v1b: ${t13b.passed} passed, ${t13b.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-items-t13-v1b: unexpected error: " + String(err?.message || err));
+  }
+  // Tekstpakke A (approved owner texts 2026-11-09: Mine valg, Varer, Mine ordrer; F-b) — pure renders, no DB.
+  try {
+    const { runOwnerTekstpakkeATests } = require("../src/routes/owner-tekstpakke-a.test") as
+      typeof import("../src/routes/owner-tekstpakke-a.test");
+    const tpa = await runOwnerTekstpakkeATests({ log: false });
+    passed += tpa.passed;
+    failed += tpa.failed;
+    for (const f of tpa.failures) failures.push("owner-tekstpakke-a: " + f);
+    console.log(`  owner-tekstpakke-a: ${tpa.passed} passed, ${tpa.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-tekstpakke-a: unexpected error: " + String(err?.message || err));
+  }
+  // Tekstpakke B (approved owner dashboard texts 2026-11-09: Oversikt, Statistikk; top «Logg ut», Varer heading, N2 link) — own in-memory DB.
+  try {
+    const { runOwnerTekstpakkeBTests } = require("../src/routes/owner-tekstpakke-b.test") as
+      typeof import("../src/routes/owner-tekstpakke-b.test");
+    const tpb = await runOwnerTekstpakkeBTests({ log: false });
+    passed += tpb.passed;
+    failed += tpb.failed;
+    for (const f of tpb.failures) failures.push("owner-tekstpakke-b: " + f);
+    console.log(`  owner-tekstpakke-b: ${tpb.passed} passed, ${tpb.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-tekstpakke-b: unexpected error: " + String(err?.message || err));
+  }
+  // Tekstpakke C (approved e-mail, buyer receipt and /kjopsvilkar texts 2026-11-09; digest V2, «Avslå – utsolgt» reason) — own in-memory DB.
+  try {
+    const { runOwnerTekstpakkeCTests } = require("../src/routes/owner-tekstpakke-c.test") as
+      typeof import("../src/routes/owner-tekstpakke-c.test");
+    const tpc = await runOwnerTekstpakkeCTests({ log: false });
+    passed += tpc.passed;
+    failed += tpc.failed;
+    for (const f of tpc.failures) failures.push("owner-tekstpakke-c: " + f);
+    console.log(`  owner-tekstpakke-c: ${tpc.passed} passed, ${tpc.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-tekstpakke-c: unexpected error: " + String(err?.message || err));
+  }
+  // Tekstpakke B2 (approved owner stat names in «Mine valg», «(siste N dager)» on the owner Statistikk AI card) — pure renders.
+  try {
+    const { runOwnerTekstpakkeB2Tests } = require("../src/owner-features/owner-tekstpakke-b2.test") as
+      typeof import("../src/owner-features/owner-tekstpakke-b2.test");
+    const tpb2 = await runOwnerTekstpakkeB2Tests({ log: false });
+    passed += tpb2.passed;
+    failed += tpb2.failed;
+    for (const f of tpb2.failures) failures.push("owner-tekstpakke-b2: " + f);
+    console.log(`  owner-tekstpakke-b2: ${tpb2.passed} passed, ${tpb2.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-tekstpakke-b2: unexpected error: " + String(err?.message || err));
+  }
+  // Slice T14b: optional «I dag» field on planned owner-feature entries (infrastructure, no texts).
+  try {
+    const { runOwnerTodayFieldTests } = require("../src/owner-features/owner-today-field.test") as
+      typeof import("../src/owner-features/owner-today-field.test");
+    const otf = await runOwnerTodayFieldTests({ log: false });
+    passed += otf.passed;
+    failed += otf.failed;
+    for (const f of otf.failures) failures.push("owner-today-field: " + f);
+    console.log(`  owner-today-field: ${otf.passed} passed, ${otf.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-today-field: unexpected error: " + String(err?.message || err));
+  }
+  // Owner pages style fixes F-a, F-c, F-d, F-e, F-f (375 px browser test, CSS only) — pure renders.
+  try {
+    const { runOwnerStyleFixesFTests } = require("../src/routes/owner-style-fixes-f.test") as
+      typeof import("../src/routes/owner-style-fixes-f.test");
+    const sff = await runOwnerStyleFixesFTests({ log: false });
+    passed += sff.passed;
+    failed += sff.failed;
+    for (const f of sff.failures) failures.push("owner-style-fixes-f: " + f);
+    console.log(`  owner-style-fixes-f: ${sff.passed} passed, ${sff.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-style-fixes-f: unexpected error: " + String(err?.message || err));
+  }
+  // T15a (eierportal skall og meny, dev-request 2026-10-30-rfb-eierportal-testrunde-1 punkt 9) — own in-memory DB.
+  try {
+    const { runOwnerShellT15aTests } = require("../src/routes/owner-shell-t15a.test") as
+      typeof import("../src/routes/owner-shell-t15a.test");
+    const t15a = await runOwnerShellT15aTests({ log: false });
+    passed += t15a.passed;
+    failed += t15a.failed;
+    for (const f of t15a.failures) failures.push("owner-shell-t15a: " + f);
+    console.log(`  owner-shell-t15a: ${t15a.passed} passed, ${t15a.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-shell-t15a: unexpected error: " + String(err?.message || err));
+  }
+  // T15b (eierportal «Oversikt», menu badges, news question on Oversikt; dev-request 2026-10-30-rfb-eierportal-testrunde-1 punkt 9) — own in-memory DB.
+  try {
+    const { runOwnerOverviewT15bTests } = require("../src/routes/owner-overview-t15b.test") as
+      typeof import("../src/routes/owner-overview-t15b.test");
+    const t15b = await runOwnerOverviewT15bTests({ log: false });
+    passed += t15b.passed;
+    failed += t15b.failed;
+    for (const f of t15b.failures) failures.push("owner-overview-t15b: " + f);
+    console.log(`  owner-overview-t15b: ${t15b.passed} passed, ${t15b.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-overview-t15b: unexpected error: " + String(err?.message || err));
+  }
+  // T15c (eierportal «Varer»-siden /eier/:id/varer, the T13 card in the shell; dev-request 2026-10-30-rfb-eierportal-testrunde-1 punkt 9) — own in-memory DB.
+  try {
+    const { runOwnerItemsPageT15cTests } = require("../src/routes/owner-items-page-t15c.test") as
+      typeof import("../src/routes/owner-items-page-t15c.test");
+    const t15c = await runOwnerItemsPageT15cTests({ log: false });
+    passed += t15c.passed;
+    failed += t15c.failed;
+    for (const f of t15c.failures) failures.push("owner-items-page-t15c: " + f);
+    console.log(`  owner-items-page-t15c: ${t15c.passed} passed, ${t15c.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-items-page-t15c: unexpected error: " + String(err?.message || err));
+  }
+  // T15d (eierportal «Statistikk»-siden /eier/:id/statistikk, the /selger Statistikk tab in the shell; dev-request 2026-10-30-rfb-eierportal-testrunde-1 punkt 9) — own in-memory DB.
+  try {
+    const { runOwnerStatsPageT15dTests } = require("../src/routes/owner-stats-page-t15d.test") as
+      typeof import("../src/routes/owner-stats-page-t15d.test");
+    const t15d = await runOwnerStatsPageT15dTests({ log: false });
+    passed += t15d.passed;
+    failed += t15d.failed;
+    for (const f of t15d.failures) failures.push("owner-stats-page-t15d: " + f);
+    console.log(`  owner-stats-page-t15d: ${t15d.passed} passed, ${t15d.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-stats-page-t15d: unexpected error: " + String(err?.message || err));
+  }
   // B2 (lagerpåminnelse, products.stock_check, dev-request 2026-10-28-rfb-bestillinger-fra-start-til-slutt-for-eier) — own in-memory DB.
   try {
     const { runStockCheckReminderB2Tests } = require("../src/routes/stock-check-reminder-b2.test") as
@@ -37539,6 +38247,19 @@ const _orderActionsA1Promise: Promise<void> = new Promise<void>(r => {
   } catch (err: any) {
     failed++;
     failures.push("bestillinger-b1b: unexpected error: " + String(err?.message || err));
+  }
+  // dev-request 2026-11-06 AC 3 (products, order e-mail, profile e-mail only from the verified claimant's own login) — own in-memory DB.
+  try {
+    const { runOwnerClaimantEmailRuleTests } = require("../src/routes/owner-claimant-email-rule.test") as
+      typeof import("../src/routes/owner-claimant-email-rule.test");
+    const cer = await runOwnerClaimantEmailRuleTests({ log: false });
+    passed += cer.passed;
+    failed += cer.failed;
+    for (const f of cer.failures) failures.push("owner-claimant-email-rule: " + f);
+    console.log(`  owner-claimant-email-rule: ${cer.passed} passed, ${cer.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-claimant-email-rule: unexpected error: " + String(err?.message || err));
   }
   // B2b-1 (bestillinger: soft stock expiry 14–60 days, confirm refresh, «Utsolgt» on decline) — own in-memory DB.
   try {
@@ -40062,8 +40783,10 @@ withMemoryVerticalDb("EXPERIENCES_DB_PATH", () => {
     layerA2aProv.route.stack[layerA2aProv.route.stack.length - 1].handle({} as any, a2aCardResProv);
     assertEq(a2aCardBodyProv.provenancePageUrl, "https://rettfrabonden.com/proveniens",
       "prov-rfb-card-01: /a2a card has additive provenancePageUrl");
-    assertEq(a2aCardBodyProv.documentationUrl, "https://rettfrabonden.com/docs",
-      "prov-rfb-card-02: /a2a card documentationUrl is unchanged (additive-only)");
+    // documentationUrl moved off the unrouted /docs (404) to /teknologi (A2A dev-request
+    // 2026-11-06-rfb-claude-katalog-innsending, slice 1).
+    assertEq(a2aCardBodyProv.documentationUrl, "https://rettfrabonden.com/teknologi",
+      "prov-rfb-card-02: /a2a card documentationUrl is the routed /teknologi page");
     assertEq(a2aCardBodyProv.securitySchemes.apiKey.name, "X-API-Key",
       "prov-rfb-card-03: /a2a card securitySchemes.apiKey is unchanged (additive-only)");
     // A2A skill honesty (dev-request 2026-09-16-handleliste slice 5): the cart skill must
@@ -40082,10 +40805,10 @@ withMemoryVerticalDb("EXPERIENCES_DB_PATH", () => {
     const registryCardProv: any = marketplaceRegistry.getRegistryCard("https://rettfrabonden.com");
     assertEq(registryCardProv.provenancePageUrl, "https://rettfrabonden.com/proveniens",
       "prov-rfb-card-04: getRegistryCard() has additive provenancePageUrl");
-    assertEq(registryCardProv.documentationUrl, "https://rettfrabonden.com/docs",
-      "prov-rfb-card-05: getRegistryCard() documentationUrl is unchanged (additive-only)");
-    assertEq(registryCardProv.protocolVersion, "1.0.0",
-      "prov-rfb-card-06: getRegistryCard() protocolVersion is unchanged (additive-only)");
+    assertEq(registryCardProv.documentationUrl, "https://rettfrabonden.com/teknologi",
+      "prov-rfb-card-05: getRegistryCard() documentationUrl is the routed /teknologi page");
+    assertEq(registryCardProv.protocolVersion, "0.3.0",
+      "prov-rfb-card-06: getRegistryCard() protocolVersion is the A2A version the server speaks (A2A dev-request F1-4)");
 
     // ── discovery.ts /llms.txt links to /proveniens ──
     // Source-grep approach (same pattern as PR-73's llms.txt-expansion block
@@ -41658,7 +42381,7 @@ withFreshModules(["../src/database/db-factory", "../src/services/dental-store"],
   try {
     buildTestDb();
     const rfbCard: any = marketplaceRegistry.getRegistryCard("https://rettfrabonden.com");
-    assertEq(rfbCard.protocolVersion, "1.0.0", "a2a-v1: rfb protocolVersion bumped to 1.0.0");
+    assertEq(rfbCard.protocolVersion, "0.3.0", "a2a-v1: rfb protocolVersion is 0.3.0, the version /a2a speaks (A2A dev-request F1-4)");
     assertEq(rfbCard.preferredTransport, "JSONRPC", "a2a-v1: rfb preferredTransport is JSONRPC");
     assertTrue(Array.isArray(rfbCard.additionalInterfaces) && rfbCard.additionalInterfaces.length === 1, "a2a-v1: rfb additionalInterfaces has one entry");
     assertEq(rfbCard.additionalInterfaces[0].url, "https://rettfrabonden.com/api/marketplace", "a2a-v1: rfb additionalInterfaces REST url");
@@ -41673,7 +42396,7 @@ withFreshModules(["../src/database/db-factory", "../src/services/dental-store"],
     assertEq(rfbCard.interfaces[0].type, "json-rpc", "a2a-v1: rfb legacy interfaces[0].type untouched");
 
     const dentalCard: any = getDentalAgentCard();
-    assertEq(dentalCard.protocolVersion, "1.0.0", "a2a-v1: dental protocolVersion bumped to 1.0.0");
+    assertEq(dentalCard.protocolVersion, "0.3.0", "a2a-v1: dental protocolVersion is 0.3.0, the version /a2a speaks (A2A dev-request F1-4)");
     assertEq(dentalCard.preferredTransport, "JSONRPC", "a2a-v1: dental preferredTransport is JSONRPC");
     assertEq(dentalCard.additionalInterfaces[0].url, "https://finn-tannlege.com/api/tannlege", "a2a-v1: dental additionalInterfaces REST url");
     assertEq(dentalCard.additionalInterfaces[0].transport, "HTTP+JSON", "a2a-v1: dental additionalInterfaces transport");
@@ -41689,7 +42412,7 @@ withFreshModules(["../src/database/db-factory", "../src/services/dental-store"],
     assertTrue(!("security" in dentalCard), "a2a-v1: dental has no `security` requirement array (advertisement only, not auth)");
 
     const expCard: any = getExperiencesAgentCard();
-    assertEq(expCard.protocolVersion, "1.0.0", "a2a-v1: experiences protocolVersion bumped to 1.0.0");
+    assertEq(expCard.protocolVersion, "0.3.0", "a2a-v1: experiences protocolVersion is 0.3.0, the version /a2a speaks (A2A dev-request F1-4)");
     assertEq(expCard.preferredTransport, "JSONRPC", "a2a-v1: experiences preferredTransport is JSONRPC");
     assertEq(expCard.additionalInterfaces[0].url, "https://opplevagent.no/api/opplevelser", "a2a-v1: experiences additionalInterfaces REST url");
     assertEq(expCard.additionalInterfaces[0].transport, "HTTP+JSON", "a2a-v1: experiences additionalInterfaces transport");
@@ -41912,6 +42635,11 @@ const _previsitSvarsloyfePromise = runSerial(async () => {
   const prevExpirePV = process.env.BOOKING_PREVISIT_EXPIRE_HOURS;
   delete process.env.BOOKING_PREVISIT_REMINDER_HOURS;
   delete process.env.BOOKING_PREVISIT_EXPIRE_HOURS;
+  // O1-1: the followup clock starts at the registered producer notification,
+  // never before BOOKING_FOLLOWUP_CLOCK_FLOOR (default: the deploy date). This
+  // block's bookings are made "now", so pin the floor into the past.
+  const prevClockFloorPV = process.env.BOOKING_FOLLOWUP_CLOCK_FLOOR;
+  process.env.BOOKING_FOLLOWUP_CLOCK_FLOOR = "2020-01-01T00:00:00Z";
 
   // P0 CI fix (2026-09-11): this block used to have no top-level try/finally,
   // so any assertion failure that THROWS (rather than merely recording a
@@ -42068,6 +42796,8 @@ const _previsitSvarsloyfePromise = runSerial(async () => {
       guest_name: "Gjest Previsit", guest_email: "gjest-pv@example.no", ...extra,
     });
     assertEq(r.status, 201, "pv-book: booking created (201)");
+    // O1-1: let the fire-and-forget producer send stamp notify_sent_at.
+    await new Promise((res) => setImmediate(res));
     return bookStPV.getBookingByRef(String(r.json?.booking_ref));
   }
 
@@ -42651,7 +43381,11 @@ const _previsitSvarsloyfePromise = runSerial(async () => {
     provider_id: provIdPV, slot_at: "2020-01-06T12:00", party_size: 2,
     guest_name: "Gjest Previsit", guest_email: "gjest-pv11@example.no",
   });
-  bookStPV.resolveBooking(String(b11!.confirm_token), "confirmed_attended", "pv-test");
+  // O1-4 (R6): resolveBooking() now refuses an unconfirmed visit. This test
+  // needs a row resolved while pre_status is still awaiting_provider (rows
+  // resolved before O1-4), so it is set up directly.
+  dbPV.prepare("UPDATE gardssalg_bookings SET status = 'confirmed_attended', billable = 1, resolved_at = datetime('now') WHERE booking_ref = ?")
+    .run(String(b11!.booking_ref));
   assertEq(bookStPV.getBookingByRef(String(b11!.booking_ref))?.status, "confirmed_attended",
     "pv-27-setup: b11 resolved post-visit");
   assertEq(bookStPV.producerRespondConfirm(String(b11!.respond_token)), null,
@@ -42731,6 +43465,8 @@ const _previsitSvarsloyfePromise = runSerial(async () => {
     else process.env.BOOKING_PREVISIT_REMINDER_HOURS = prevReminderPV;
     if (prevExpirePV === undefined) delete process.env.BOOKING_PREVISIT_EXPIRE_HOURS;
     else process.env.BOOKING_PREVISIT_EXPIRE_HOURS = prevExpirePV;
+    if (prevClockFloorPV === undefined) delete process.env.BOOKING_FOLLOWUP_CLOCK_FLOOR;
+    else process.env.BOOKING_FOLLOWUP_CLOCK_FLOOR = prevClockFloorPV;
     dbFacOwnPV?.__resetDbFactoryForTesting();
     restoreModulesPV();
   }
@@ -42794,6 +43530,26 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("verifier-rfb-scope: unexpected error: " + String(err?.stack || err?.message || err));
+  }
+});
+
+// ── dev-request 2026-10-10-rfb-verifier-kapasitet-til-fulle-profiler:
+// verified slots only for rows that need a re-check, full profiles first in
+// pending_verify/review_required, Brreg lookup in the sweep, slot claims.
+// Own in-memory DB (swaps getDb()) — runSerial like the suite above.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-10-10: verifier capacity to full profiles ──");
+  try {
+    const { runLokalAgentVerifierCapacityTests } = require("../src/agents/lokal-agent-verifier-capacity.test") as
+      typeof import("../src/agents/lokal-agent-verifier-capacity.test");
+    const rs = await runLokalAgentVerifierCapacityTests({ log: false });
+    passed += rs.passed;
+    failed += rs.failed;
+    for (const f of rs.failures) failures.push("verifier-capacity: " + f);
+    console.log(`  verifier-capacity: ${rs.passed} passed, ${rs.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("verifier-capacity: unexpected error: " + String(err?.stack || err?.message || err));
   }
 });
 
@@ -43050,6 +43806,48 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("duplicate-merge: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-22-rfb-dubletter-samme-nettsted-sammenslaaing-og-utsending
+// (point 2 / AK2): the duplicate-merge carries the duplicate's CRM contact +
+// outreach history (crm_contacts, threads via contact, outreach_sent_log,
+// rfb_marketing_send_ledger) onto the survivor, checked against the real
+// outreach gate. Pins its own in-memory DB as the getDb() singleton for the
+// (synchronous) run and restores it — runSerial keeps it from interleaving.
+runSerial(async () => {
+  console.log("\n── admin-agents-duplicate-merge-history: merge carries contact + outreach history ──");
+  try {
+    const { runAdminAgentsDuplicateMergeHistoryTests } = require("../src/routes/admin-agents-duplicate-merge-history.test") as
+      typeof import("../src/routes/admin-agents-duplicate-merge-history.test");
+    const dmh = runAdminAgentsDuplicateMergeHistoryTests({ log: false });
+    passed += dmh.passed;
+    failed += dmh.failed;
+    for (const f of dmh.failures) failures.push("duplicate-merge-history: " + f);
+    console.log(`  duplicate-merge-history: ${dmh.passed} passed, ${dmh.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("duplicate-merge-history: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-22-rfb-dubletter-samme-nettsted-sammenslaaing-og-utsending
+// (points 1 and 3): GET /admin/agents/duplicate-groups (read-only detector)
+// and POST /admin/agents/merge-history-backfill (old merges' history to the
+// final survivor). Own in-memory DB through the routes' seams.
+runSerial(async () => {
+  console.log("\n── admin-agents-duplicate-groups + merge-history-backfill ──");
+  try {
+    const { runAdminAgentsDuplicateGroupsBackfillTests } = require("../src/routes/admin-agents-duplicate-groups-backfill.test") as
+      typeof import("../src/routes/admin-agents-duplicate-groups-backfill.test");
+    const dgb = runAdminAgentsDuplicateGroupsBackfillTests({ log: false });
+    passed += dgb.passed;
+    failed += dgb.failed;
+    for (const f of dgb.failures) failures.push("duplicate-groups-backfill: " + f);
+    console.log(`  duplicate-groups-backfill: ${dgb.passed} passed, ${dgb.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("duplicate-groups-backfill: unexpected error: " + String(err?.message || err));
   }
 });
 
@@ -43319,6 +44117,50 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("gardssalg-claim routes: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// ── dev-request 2026-11-01-opplevagent-drikkeprodusent-selvregistrering,
+// skive 1 (AC1–AC5): /for-tilbydere/registrer — flag, duplicate check, Brreg
+// gate (mocked), RFB filters, IP limit, hidden row on no public surface. Own
+// in-memory experiences db and a real http.Server (raw http.request, never
+// global fetch), restored in its own finally — runSerial like the suites
+// around it.
+runSerial(async () => {
+  console.log("\n── gardssalg-self-register: /for-tilbydere/registrer (skive 1) ──");
+  try {
+    const { runGardssalgSelfRegisterTests } = require("../src/routes/gardssalg-self-register.test") as
+      typeof import("../src/routes/gardssalg-self-register.test");
+    const gsr = await runGardssalgSelfRegisterTests({ log: false });
+    passed += gsr.passed;
+    failed += gsr.failed;
+    for (const f of gsr.failures) failures.push("gardssalg-self-register: " + f);
+    console.log(`  gardssalg-self-register: ${gsr.passed} passed, ${gsr.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("gardssalg-self-register: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-01-opplevagent-drikkeprodusent-selvregistrering,
+// skive 3 (Spec F): the admin review queue (list / approve / reject) for
+// self-registered gårdssalg producers, the admin notice on confirm, owner
+// locks on approve/reject and the «Mine valg» booking adapter. Own in-memory
+// experiences db and a real http.Server, restored in its own finally —
+// runSerial like the suites around it.
+runSerial(async () => {
+  console.log("\n── gardssalg-self-register-review: admin queue approve/reject (skive 3) ──");
+  try {
+    const { runGardssalgSelfRegisterReviewTests } = require("../src/routes/gardssalg-self-register-review.test") as
+      typeof import("../src/routes/gardssalg-self-register-review.test");
+    const gsrr = await runGardssalgSelfRegisterReviewTests({ log: false });
+    passed += gsrr.passed;
+    failed += gsrr.failed;
+    for (const f of gsrr.failures) failures.push("gardssalg-self-register-review: " + f);
+    console.log(`  gardssalg-self-register-review: ${gsrr.passed} passed, ${gsrr.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("gardssalg-self-register-review: unexpected error: " + String(err?.message || err));
   }
 });
 
@@ -43878,6 +44720,9 @@ runSerial(async () => {
   const suites: Array<[string, () => Promise<Summary>]> = [
     ["mcp-lokal-info-and-category-labels", () => (require("../src/routes/mcp-lokal-info-and-category-labels.test") as typeof import("../src/routes/mcp-lokal-info-and-category-labels.test")).runMcpLokalInfoAndCategoryLabelsTests({ log: false })],
     ["rfb-mcp-contract-freeze", () => (require("../src/routes/rfb-mcp-contract-freeze.test") as typeof import("../src/routes/rfb-mcp-contract-freeze.test")).runRfbMcpContractFreezeTests({ log: false })],
+    // dev-request 2026-09-09-epost-eksponering-skjerming-mot-masseinnhosting (S-A5 RFB-MCP prerequisite):
+    // chatgpt-app-submission.json's lokal_search test cases replayed offline on a fixed fixture.
+    ["rfb-submission-replay", () => (require("../src/routes/rfb-submission-replay.test") as typeof import("../src/routes/rfb-submission-replay.test")).runRfbSubmissionReplayTests({ log: false })],
   ];
   for (const [name, run] of suites) {
     try {
@@ -44800,6 +45645,278 @@ runSerial(async () => {
 });
 
 runSerial(async () => {
+  console.log("\n── dev-request 2026-11-10-cs-paa-serveren: S1a (innkommende sikkerhetsnett, registrering på serveren, trenger svar) ──");
+  try {
+    const { runCsInboundTests } = require("../src/services/cs-inbound.test") as
+      typeof import("../src/services/cs-inbound.test");
+    const cit = await runCsInboundTests({ log: false });
+    passed += cit.passed;
+    failed += cit.failed;
+    for (const f of cit.failures) failures.push("cs-inbound: " + f);
+    console.log(`  cs-inbound: ${cit.passed} passed, ${cit.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("cs-inbound: unexpected error: " + String(err?.message || err));
+    console.log(`  ✗ cs-inbound: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
+runSerial(async () => {
+  console.log("\n── pilot-innboks (pilot@rettfrabonden.com): forbi CRM og CS, videresendt som [Pilot] ──");
+  try {
+    const { runInboundPilotTests } = require("../src/services/inbound-pilot.test") as
+      typeof import("../src/services/inbound-pilot.test");
+    const ipt = await runInboundPilotTests({ log: false });
+    passed += ipt.passed;
+    failed += ipt.failed;
+    for (const f of ipt.failures) failures.push("inbound-pilot: " + f);
+    console.log(`  inbound-pilot: ${ipt.passed} passed, ${ipt.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("inbound-pilot: unexpected error: " + String(err?.message || err));
+    console.log(`  ✗ inbound-pilot: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-10-cs-paa-serveren: S1b (CS-vakt, ny videresending, daglig oppsummering) ──");
+  try {
+    const { runCsWatchdogTests } = require("../src/services/cs-watchdog.test") as
+      typeof import("../src/services/cs-watchdog.test");
+    const cwt = await runCsWatchdogTests({ log: false });
+    passed += cwt.passed;
+    failed += cwt.failed;
+    for (const f of cwt.failures) failures.push("cs-watchdog: " + f);
+    console.log(`  cs-watchdog: ${cwt.passed} passed, ${cwt.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("cs-watchdog: unexpected error: " + String(err?.message || err));
+    console.log(`  ✗ cs-watchdog: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-05-ingen-varsel-ved-tom-token-fleet-stillstand: flåtevakt (server-side alert when the Claude-routine fleet is silent) ──");
+  try {
+    const { runFleetSilenceTests } = require("../src/services/fleet-silence.test") as
+      typeof import("../src/services/fleet-silence.test");
+    const fst = await runFleetSilenceTests({ log: false });
+    passed += fst.passed;
+    failed += fst.failed;
+    for (const f of fst.failures) failures.push("fleet-silence: " + f);
+    console.log(`  fleet-silence: ${fst.passed} passed, ${fst.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("fleet-silence: unexpected error: " + String(err?.message || err));
+    console.log(`  ✗ fleet-silence: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-15-rfb-nattjobb-hull-kontaktuttrekk-bm-og-koer: B4 (køene får alder i CS-oppsummeringen) ──");
+  try {
+    const { runCsDigestReviewQueueTests } = require("../src/services/cs-digest-review-queues.test") as
+      typeof import("../src/services/cs-digest-review-queues.test");
+    const rqt = await runCsDigestReviewQueueTests({ log: false });
+    passed += rqt.passed;
+    failed += rqt.failed;
+    for (const f of rqt.failures) failures.push("cs-digest-review-queues: " + f);
+    console.log(`  cs-digest-review-queues: ${rqt.passed} passed, ${rqt.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("cs-digest-review-queues: unexpected error: " + String(err?.message || err));
+    console.log(`  ✗ cs-digest-review-queues: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-10-cs-paa-serveren: S2 (svarforslag, sendejobb, godkjenningskø, utboks) ──");
+  try {
+    const { runCsReplyProposalsTests } = require("../src/services/cs-reply-proposals.test") as
+      typeof import("../src/services/cs-reply-proposals.test");
+    const crp = await runCsReplyProposalsTests({ log: false });
+    passed += crp.passed;
+    failed += crp.failed;
+    for (const f of crp.failures) failures.push("cs-reply-proposals: " + f);
+    console.log(`  cs-reply-proposals: ${crp.passed} passed, ${crp.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("cs-reply-proposals: unexpected error: " + String(err?.message || err));
+    console.log(`  ✗ cs-reply-proposals: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-10-cs-paa-serveren: S3 (leveringsstatus per CRM-melding) ──");
+  try {
+    const { runCrmDeliveryStatusTests } = require("../src/services/crm-delivery-status.test") as
+      typeof import("../src/services/crm-delivery-status.test");
+    const cds = await runCrmDeliveryStatusTests({ log: false });
+    passed += cds.passed;
+    failed += cds.failed;
+    for (const f of cds.failures) failures.push("crm-delivery-status: " + f);
+    console.log(`  crm-delivery-status: ${cds.passed} passed, ${cds.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("crm-delivery-status: unexpected error: " + String(err?.message || err));
+    console.log(`  ✗ crm-delivery-status: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-29-resend-hendelsespuls: point 10 (riktig ID — SES Message-ID, AK9) ──");
+  try {
+    const { runResendProviderMessageIdTests } = require("../src/services/resend-provider-message-id.test") as
+      typeof import("../src/services/resend-provider-message-id.test");
+    const pm = await runResendProviderMessageIdTests({ log: false });
+    passed += pm.passed;
+    failed += pm.failed;
+    for (const f of pm.failures) failures.push("resend-provider-message-id: " + f);
+    console.log(`  resend-provider-message-id: ${pm.passed} passed, ${pm.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("resend-provider-message-id: unexpected error: " + String(err?.message || err));
+    console.log(`  ✗ resend-provider-message-id: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-26-innsyn-i-levering: point 4 (levert per utsending, AK5) ──");
+  try {
+    const { runOutreachDeliveryStatusTests } = require("../src/services/outreach-delivery-status.test") as
+      typeof import("../src/services/outreach-delivery-status.test");
+    const ods = await runOutreachDeliveryStatusTests({ log: false });
+    passed += ods.passed;
+    failed += ods.failed;
+    for (const f of ods.failures) failures.push("outreach-delivery-status: " + f);
+    console.log(`  outreach-delivery-status: ${ods.passed} passed, ${ods.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("outreach-delivery-status: unexpected error: " + String(err?.message || err));
+    console.log(`  ✗ outreach-delivery-status: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-26-innsyn-i-levering: point 1 (DMARC-rapportene leses, AK1+AK2) ──");
+  try {
+    const { runDmarcReportsTests } = require("../src/services/dmarc-reports.test") as
+      typeof import("../src/services/dmarc-reports.test");
+    const dmr = await runDmarcReportsTests({ log: false });
+    passed += dmr.passed;
+    failed += dmr.failed;
+    for (const f of dmr.failures) failures.push("dmarc-reports: " + f);
+    console.log(`  dmarc-reports: ${dmr.passed} passed, ${dmr.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("dmarc-reports: unexpected error: " + String(err?.message || err));
+    console.log(`  ✗ dmarc-reports: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-26-innsyn-i-levering: point 2 (DMARC-feil i den daglige oppsummeringen) ──");
+  try {
+    const { runDmarcDigestTests } = require("../src/services/dmarc-digest.test") as
+      typeof import("../src/services/dmarc-digest.test");
+    const dd = await runDmarcDigestTests({ log: false });
+    passed += dd.passed;
+    failed += dd.failed;
+    for (const f of dd.failures) failures.push("dmarc-digest: " + f);
+    console.log(`  dmarc-digest: ${dd.passed} passed, ${dd.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("dmarc-digest: unexpected error: " + String(err?.message || err));
+    console.log(`  ✗ dmarc-digest: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-29-resend-hendelsespuls: points 1-4, 7 (Resend-puls i oppsummeringen + admin-summary, AK1-AK3) ──");
+  try {
+    const { runResendWebhookPulseTests } = require("../src/services/resend-webhook-pulse.test") as
+      typeof import("../src/services/resend-webhook-pulse.test");
+    const rp = await runResendWebhookPulseTests({ log: false });
+    passed += rp.passed;
+    failed += rp.failed;
+    for (const f of rp.failures) failures.push("resend-webhook-pulse: " + f);
+    console.log(`  resend-webhook-pulse: ${rp.passed} passed, ${rp.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("resend-webhook-pulse: unexpected error: " + String(err?.message || err));
+    console.log(`  ✗ resend-webhook-pulse: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-29-resend-hendelsespuls: point 8 («Message expired» holder adressen ute av neste runde, AK7) ──");
+  try {
+    const { runExpiredAddressHoldTests } = require("../src/services/expired-address-hold.test") as
+      typeof import("../src/services/expired-address-hold.test");
+    const xh = await runExpiredAddressHoldTests({ log: false });
+    passed += xh.passed;
+    failed += xh.failed;
+    for (const f of xh.failures) failures.push("expired-address-hold: " + f);
+    console.log(`  expired-address-hold: ${xh.passed} passed, ${xh.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("expired-address-hold: unexpected error: " + String(err?.message || err));
+    console.log(`  ✗ expired-address-hold: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-29-resend-hendelsespuls: point 9 (DNS-sjekk før sending, AK8) ──");
+  try {
+    const { runOutreachDnsHoldTests } = require("../src/services/outreach-dns-hold.test") as
+      typeof import("../src/services/outreach-dns-hold.test");
+    const dh = await runOutreachDnsHoldTests({ log: false });
+    passed += dh.passed;
+    failed += dh.failed;
+    for (const f of dh.failures) failures.push("outreach-dns-hold: " + f);
+    console.log(`  outreach-dns-hold: ${dh.passed} passed, ${dh.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("outreach-dns-hold: unexpected error: " + String(err?.message || err));
+    console.log(`  ✗ outreach-dns-hold: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-10-cs-paa-serveren: S5 (kontaktskjema: kvittering, avviste innsendinger) ──");
+  try {
+    const { runContactFormCsTests } = require("../src/services/contact-form-cs.test") as
+      typeof import("../src/services/contact-form-cs.test");
+    const cft = await runContactFormCsTests({ log: false });
+    passed += cft.passed;
+    failed += cft.failed;
+    for (const f of cft.failures) failures.push("contact-form-cs: " + f);
+    console.log(`  contact-form-cs: ${cft.passed} passed, ${cft.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("contact-form-cs: unexpected error: " + String(err?.message || err));
+    console.log(`  ✗ contact-form-cs: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-10-cs-paa-serveren: S4 (endringer og fjerning, utført og verifisert av serveren) ──");
+  try {
+    const { runCsChangeRequestsTests } = require("../src/services/cs-change-requests.test") as
+      typeof import("../src/services/cs-change-requests.test");
+    const cct = await runCsChangeRequestsTests({ log: false });
+    passed += cct.passed;
+    failed += cct.failed;
+    for (const f of cct.failures) failures.push("cs-change-requests: " + f);
+    console.log(`  cs-change-requests: ${cct.passed} passed, ${cct.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("cs-change-requests: unexpected error: " + String(err?.message || err));
+    console.log(`  ✗ cs-change-requests: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
+runSerial(async () => {
   console.log("\n── dev-request 2026-07-27-crm-plattformadskillelse: steg 4 (innkommende triage + utriaged-bøtte) ──");
   try {
     const { runCrmTriageTests } = require("../src/services/crm-triage.test") as
@@ -45096,6 +46213,132 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-10-14-klikk-fra-ai-svar-per-profil, slice 5c: the admin
+// «Klikk fra AI-svar» view (GET /admin/analytics/ai-clicks + dashboard panel):
+// sums, click rate per 100 sent, top list, counting-since rule. Swaps getDb(),
+// the dental / experiences db handles and ADMIN_KEY (restored in finally), so serial.
+runSerial(async () => {
+  console.log("\n── Klikk fra AI-svar S5c: admin view ──");
+  try {
+    const { runAdminAiClicksTests } = require("../src/services/admin-ai-clicks.test") as
+      typeof import("../src/services/admin-ai-clicks.test");
+    const r = await runAdminAiClicksTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("admin-ai-clicks: " + f);
+    console.log(`  admin-ai-clicks: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push(`admin-ai-clicks: unexpected error: ${String(err?.message || err)}`);
+    console.log(`  ✗ admin-ai-clicks: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
+runSerial(async () => {
+  // dev-request 2026-10-14-klikk-fra-ai-svar-per-profil, slice 5a: the public
+  // «Klikk fra AI-svar · 60d: N» tile on the rfb producer, dental clinic,
+  // gårdssalg provider and experience pages. Swaps getDb() and the dental /
+  // experiences db handles (restored in finally), so serial.
+  console.log("\n── Klikk fra AI-svar S5a: public tile on the profile pages ──");
+  try {
+    const { runProfileAiClicksTileTests } = require("../src/services/profile-ai-clicks-tile.test") as
+      typeof import("../src/services/profile-ai-clicks-tile.test");
+    const r = await runProfileAiClicksTileTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("profile-ai-clicks-tile: " + f);
+    console.log(`  profile-ai-clicks-tile: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push(`profile-ai-clicks-tile: unexpected error: ${String(err?.message || err)}`);
+    console.log(`  ✗ profile-ai-clicks-tile: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
+runSerial(async () => {
+  // dev-request 2026-10-14-klikk-fra-ai-svar-per-profil, slice 5b: the owner
+  // portal's AI funnel «Sendt til AI» → «Klikk fra AI-svar» → «Kontakt-klikk»
+  // (owner-stats aiFunnel, 60 days) and its render in selger.html. Swaps
+  // getDb() (restored in finally), so serial.
+  console.log("\n── Klikk fra AI-svar S5b: owner-portal AI funnel ──");
+  try {
+    const { runOwnerAiFunnelTests } = require("../src/services/owner-ai-funnel.test") as
+      typeof import("../src/services/owner-ai-funnel.test");
+    const r = await runOwnerAiFunnelTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("owner-ai-funnel: " + f);
+    console.log(`  owner-ai-funnel: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push(`owner-ai-funnel: unexpected error: ${String(err?.message || err)}`);
+    console.log(`  ✗ owner-ai-funnel: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
+runSerial(async () => {
+  // dev-request 2026-10-14-klikk-fra-ai-svar-per-profil, slice 3 («Merking»):
+  // profile links handed to AI clients over MCP, A2A and REST (ai_search) carry
+  // utm_*=ai_search, at the transport boundary only; 301s keep the query.
+  // Swaps getDb() and the dental / experiences db handles, so serial.
+  console.log("\n── Klikk fra AI-svar S3: AI-tagged profile links ──");
+  try {
+    const { runAiProfileLinksTests } = require("../src/middleware/ai-profile-links.test") as
+      typeof import("../src/middleware/ai-profile-links.test");
+    const r = await runAiProfileLinksTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("ai-profile-links: " + f);
+    console.log(`  ai-profile-links: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push(`ai-profile-links: unexpected error: ${String(err?.message || err)}`);
+    console.log(`  ✗ ai-profile-links: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
+runSerial(async () => {
+  // dev-request 2026-11-12-rfb-c1-claude-knapp-sporing-gjenkjenning, slice C1-B3:
+  // claude-ai, Anthropic/* and claude-code are Claude for telemetry and UTM; a
+  // Claude initialize name beats a generic SDK UA. Swaps getDb(), so serial.
+  console.log("\n── C1-B3: Claude recognised from the MCP client name ──");
+  try {
+    const { runUrlUtmClaudeRecognitionTests } = require("../src/utils/url-utm-claude-recognition.test") as
+      typeof import("../src/utils/url-utm-claude-recognition.test");
+    const r = await runUrlUtmClaudeRecognitionTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("url-utm-claude-recognition: " + f);
+    console.log(`  url-utm-claude-recognition: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push(`url-utm-claude-recognition: unexpected error: ${String(err?.message || err)}`);
+    console.log(`  ✗ url-utm-claude-recognition: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
+runSerial(async () => {
+  // dev-request 2026-10-14-klikk-fra-ai-svar-per-profil, slice 4 («Kontakt-klikk»):
+  // the profile page sends its landing (utm_* + AI referrer host) with the
+  // contact beacon and /ut/ links; contact_clicks.ai_source is classified
+  // server-side; funnel read per profile x AI. Swaps getDb() and the dental /
+  // experiences db handles, so serial.
+  console.log("\n── Klikk fra AI-svar S4: contact clicks from an AI landing ──");
+  try {
+    const { runContactAiAttributionTests } = require("../src/services/contact-ai-attribution.test") as
+      typeof import("../src/services/contact-ai-attribution.test");
+    const r = await runContactAiAttributionTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("contact-ai-attribution: " + f);
+    console.log(`  contact-ai-attribution: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push(`contact-ai-attribution: unexpected error: ${String(err?.message || err)}`);
+    console.log(`  ✗ contact-ai-attribution: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
 runSerial(async () => {
   // dev-request 2026-10-13-statistikk-riktig-for-investorer, S2: searches
   // logged from /sok on all three sites, the public search API, and counted
@@ -45245,6 +46488,48 @@ runSerial(async () => {
     failed++;
     failures.push("crm-send-message-history: unexpected error: " + String(err?.message || err));
     console.log(`  ✗ crm-send-message-history: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
+// dev-request 2026-11-23-crm-send-dobbeltsending-og-tydelig-kvittering —
+// POST /threads/:id/send: 10-min normalized double-send guard (AC2), own
+// reply supersedes the routine's pending proposals (AC3), Gmail redirect
+// links unwrapped before sending (AC4). Own in-memory DB, same pattern as
+// crm-send-message-history just above.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-23-crm-send-dobbeltsending: server-side dobbeltsperre, superseded, Gmail-lenker ──");
+  try {
+    const { runCrmSendDobbeltsperreTests } = require("../src/routes/crm-send-dobbeltsperre.test") as
+      typeof import("../src/routes/crm-send-dobbeltsperre.test");
+    const r = await runCrmSendDobbeltsperreTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("crm-send-dobbeltsperre: " + f);
+    console.log(`  crm-send-dobbeltsperre: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("crm-send-dobbeltsperre: unexpected error: " + String(err?.message || err));
+    console.log(`  ✗ crm-send-dobbeltsperre: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
+// Same dev-request, AC1 — admin-crm.html thread reply: one press = one
+// confirm() = one POST, receipt shown; blur no longer re-dispatches buttons
+// (the root cause). Executes the page's marked pure blocks in a vm sandbox;
+// no DB, no shared module state.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-23-crm-send-dobbeltsending: admin-CRM svar-knapp (AC1) ──");
+  try {
+    const { runAdminCrmReplySendTests } = require("../src/routes/admin-crm-reply-send.test") as
+      typeof import("../src/routes/admin-crm-reply-send.test");
+    const r = await runAdminCrmReplySendTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("admin-crm-reply-send: " + f);
+    console.log(`  admin-crm-reply-send: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("admin-crm-reply-send: unexpected error: " + String(err?.message || err));
   }
 });
 
@@ -45522,6 +46807,24 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("outreach-pool-pending-verify-parking: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-10-27-parkering-released-reparked-tellere: released/reparked
+// 24h + prev-24h counters on pending_verify_parking (events table).
+runSerial(async () => {
+  console.log("\n── dev-request 2026-10-27-parkering-released-reparked-tellere: pending_verify parking event counters ──");
+  try {
+    const { runAdminOutreachPoolParkingEventCountersTests } = require("../src/routes/admin-outreach-pool-parking-event-counters.test") as
+      typeof import("../src/routes/admin-outreach-pool-parking-event-counters.test");
+    const pec = await runAdminOutreachPoolParkingEventCountersTests({ log: false });
+    passed += pec.passed;
+    failed += pec.failed;
+    for (const f of pec.failures) failures.push("parking-event-counters: " + f);
+    console.log(`  parking-event-counters: ${pec.passed} passed, ${pec.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("parking-event-counters: unexpected error: " + String(err?.message || err));
   }
 });
 
@@ -46085,6 +47388,44 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-10-12-slettefrist-korrespondanse-og-oversettelser, slice C:
+// POST /admin/privacy/erasure-by-email (src/routes/admin-privacy-erasure.ts) —
+// art. 17 erasure by e-mail, dry-run by default (AC3). Own in-memory DB seam.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-10-12-slettefrist (slice C): admin-privacy-erasure ──");
+  try {
+    const { runAdminPrivacyErasureTests } = require("../src/routes/admin-privacy-erasure.test") as
+      typeof import("../src/routes/admin-privacy-erasure.test");
+    const pe = await runAdminPrivacyErasureTests({ log: false });
+    passed += pe.passed;
+    failed += pe.failed;
+    for (const f of pe.failures) failures.push("admin-privacy-erasure: " + f);
+    console.log(`  admin-privacy-erasure: ${pe.passed} passed, ${pe.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("admin-privacy-erasure: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-10-12-slettefrist-korrespondanse-og-oversettelser, slice A:
+// nightly 24-month retention job (src/services/privacy-retention.ts) — dry_run
+// default, batched apply, guard/cooldown decisions identical before/after (AC1).
+runSerial(async () => {
+  console.log("\n── dev-request 2026-10-12-slettefrist (slice A): privacy-retention ──");
+  try {
+    const { runPrivacyRetentionTests } = require("../src/services/privacy-retention.test") as
+      typeof import("../src/services/privacy-retention.test");
+    const pr = await runPrivacyRetentionTests({ log: false });
+    passed += pr.passed;
+    failed += pr.failed;
+    for (const f of pr.failures) failures.push("privacy-retention: " + f);
+    console.log(`  privacy-retention: ${pr.passed} passed, ${pr.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("privacy-retention: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-07-23-crm-house-bucket-kimaere-opprydding, slice 3:
 // GET /admin/crm-chimera-contacts-diagnose
 // (src/routes/admin-crm-chimera-contacts-diagnose.ts) — the remaining
@@ -46598,6 +47939,42 @@ runSerial(async () => {
   }
 });
 
+// Step 3f: the gårdssalg website-verification sweep as a server-side daily job.
+// Serial: in-memory DBs.
+runSerial(async () => {
+  console.log("\n── 3f: gardssalg-website-verification-job (server-side) ──");
+  try {
+    const { runGardssalgWebsiteVerificationJobTests } = require("../src/services/gardssalg-website-verification-job.test") as
+      typeof import("../src/services/gardssalg-website-verification-job.test");
+    const wj = await runGardssalgWebsiteVerificationJobTests({ log: false });
+    passed += wj.passed;
+    failed += wj.failed;
+    for (const f of wj.failures) failures.push("gardssalg-website-verification-job: " + f);
+    console.log(`  gardssalg-website-verification-job: ${wj.passed} passed, ${wj.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("gardssalg-website-verification-job: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// Step 3m: the gårdssalg review-queue parking as a server-side daily job.
+// Serial: in-memory DBs.
+runSerial(async () => {
+  console.log("\n── 3m: gardssalg-website-review-queue-park-job (server-side) ──");
+  try {
+    const { runGardssalgWebsiteReviewQueueParkJobTests } = require("../src/services/gardssalg-website-review-queue-park-job.test") as
+      typeof import("../src/services/gardssalg-website-review-queue-park-job.test");
+    const pj = await runGardssalgWebsiteReviewQueueParkJobTests({ log: false });
+    passed += pj.passed;
+    failed += pj.failed;
+    for (const f of pj.failures) failures.push("gardssalg-website-review-queue-park-job: " + f);
+    console.log(`  gardssalg-website-review-queue-park-job: ${pj.passed} passed, ${pj.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("gardssalg-website-review-queue-park-job: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // A2A dev-request 2026-10-06-experiences-enrichment-plattformjobb-og-felles-
 // serverjobbramme, «Innsnevring 2026-10-28», skive 3k med punkt b: the
 // needs_review content judge without an LLM — candidate GET (batches 1..4),
@@ -46620,6 +47997,25 @@ runSerial(async () => {
   }
 });
 
+// Skive 3j: gårdssalg website-judge as a file queue — candidate GET, the
+// no-LLM apply step with its deterministic re-checks and the hourly job.
+// api.anthropic.com and global fetch are counted and asserted zero. Serial.
+runSerial(async () => {
+  console.log("\n── 3j: gardssalg-website-judgement-job (candidates, apply, job) ──");
+  try {
+    const { runGardssalgWebsiteJudgementJobTests } = require("../src/services/gardssalg-website-judgement-job.test") as
+      typeof import("../src/services/gardssalg-website-judgement-job.test");
+    const wj = await runGardssalgWebsiteJudgementJobTests({ log: false });
+    passed += wj.passed;
+    failed += wj.failed;
+    for (const f of wj.failures) failures.push("gardssalg-website-judgement-job: " + f);
+    console.log(`  gardssalg-website-judgement-job: ${wj.passed} passed, ${wj.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("gardssalg-website-judgement-job: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // Tillegg 2026-10-15 «4b-forslag»: gårdssalg visit-text proposals — the
 // candidates GET, the shared apply function behind POST /admin/gardssalg-
 // visit-proposals-write (server re-fetch + verbatim evidence + overlap) and
@@ -46638,6 +48034,49 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("gardssalg-visit-proposals-job: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// A2A dev-request 2026-10-25-besokstekst-oversettelse-ikke-norske-kilder:
+// «4b-forslag» over a NON-Norwegian homepage — gardssalgVisitSourceLooksNorwegian()
+// and the translated-source gates (≥ 2 snippets, digit tokens, weekdays/
+// months) that replace word overlap there; nynorsk stays on the overlap gate;
+// kill switch GARDSSALG_VISIT_TRANSLATED_SOURCES_DISABLED. api.anthropic.com
+// is counted and asserted zero. Serial: in-memory DB + globalThis.fetch.
+runSerial(async () => {
+  console.log("\n── 2026-10-25 «4b-forslag»: gardssalg-visit translated sources ──");
+  try {
+    const { runGardssalgVisitTranslatedSourcesTests } = require("../src/services/gardssalg-visit-translated-sources.test") as
+      typeof import("../src/services/gardssalg-visit-translated-sources.test");
+    const vt = await runGardssalgVisitTranslatedSourcesTests({ log: false });
+    passed += vt.passed;
+    failed += vt.failed;
+    for (const f of vt.failures) failures.push("gardssalg-visit-translated-sources: " + f);
+    console.log(`  gardssalg-visit-translated-sources: ${vt.passed} passed, ${vt.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("gardssalg-visit-translated-sources: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// A2A dev-request 2026-10-16-opplevagent-katalogfakta-alder-og-title-no,
+// slice S3b: the catalogue facts proposals job on the shared proposal file
+// queue (flag OFF by default) storing through S3a's
+// applyExperienceFactsProposals(). api.anthropic.com is counted and asserted
+// zero. Serial: in-memory DB + globalThis.fetch.
+runSerial(async () => {
+  console.log("\n── S3b: experience-facts-proposals-job (proposal file queue) ──");
+  try {
+    const { runExperienceFactsProposalsJobTests } = require("../src/services/experience-facts-proposals-job.test") as
+      typeof import("../src/services/experience-facts-proposals-job.test");
+    const fj = await runExperienceFactsProposalsJobTests({ log: false });
+    passed += fj.passed;
+    failed += fj.failed;
+    for (const f of fj.failures) failures.push("experience-facts-proposals-job: " + f);
+    console.log(`  experience-facts-proposals-job: ${fj.passed} passed, ${fj.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("experience-facts-proposals-job: unexpected error: " + String(err?.message || err));
   }
 });
 
@@ -47300,6 +48739,47 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-11-17-andrelinje-verifiserte-nedgraderes-etter-berikelse
+// (S1): second line also attempted when the gate passes but only the
+// cross-source address verdict demotes. Same in-memory DB seam as above.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-17 S1: second line after enrichment (gate passes, address-only demotion) ──");
+  try {
+    const { runLokalAgentVerifierSecondLineAfterEnrichmentTests } = require("../src/agents/lokal-agent-verifier-second-line-after-enrichment.test") as
+      typeof import("../src/agents/lokal-agent-verifier-second-line-after-enrichment.test");
+    const sae = await runLokalAgentVerifierSecondLineAfterEnrichmentTests({ log: false });
+    passed += sae.passed;
+    failed += sae.failed;
+    for (const f of sae.failures) failures.push("lokal-agent-verifier-second-line-after-enrichment: " + f);
+    console.log(`  lokal-agent-verifier-second-line-after-enrichment: ${sae.passed} passed, ${sae.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("lokal-agent-verifier-second-line-after-enrichment: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-25-dommerfeil-skal-ikke-nedgradere-verifiserte-profiler
+// (AK1–AK6): a second-line judge infra failure keeps a second-line-verified
+// profile verified, never approves a new one, is not a no-progress attempt,
+// stops judge calls after 3 in a row (run `partial`), /health warning, and
+// POST /admin/run-verifier select=second_line_infra_failure. Same in-memory
+// DB seam as the two suites above.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-25: second-line judge infra failure does not demote verified profiles ──");
+  try {
+    const { runLokalAgentVerifierSecondLineInfraFailureTests } = require("../src/agents/lokal-agent-verifier-second-line-infra-failure.test") as
+      typeof import("../src/agents/lokal-agent-verifier-second-line-infra-failure.test");
+    const sif = await runLokalAgentVerifierSecondLineInfraFailureTests({ log: false });
+    passed += sif.passed;
+    failed += sif.failed;
+    for (const f of sif.failures) failures.push("lokal-agent-verifier-second-line-infra-failure: " + f);
+    console.log(`  lokal-agent-verifier-second-line-infra-failure: ${sif.passed} passed, ${sif.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("lokal-agent-verifier-second-line-infra-failure: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-10-23-rfb-flere-forstehenvendelser-dommer-bevis-og-
 // kontaktuttrekk (skive 1): own-website evidence for the RFB second-line judge
 // behind RFB_SECOND_LINE_EVIDENCE_ENABLED (default OFF) + the read-only
@@ -47449,6 +48929,24 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-11-29-rfb-smaafeil-fra-testen-av-eiersidene, punkt 6 (AK6):
+// one font in the «Ny henteordre» HTML mail; text part byte-for-byte unchanged.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-29-rfb-smaafeil (punkt 6): «Ny henteordre» one font ──");
+  try {
+    const { runOrderNotifyFontTests } = require("../src/services/order-notify-font.test") as
+      typeof import("../src/services/order-notify-font.test");
+    const nf = await runOrderNotifyFontTests({ log: false });
+    passed += nf.passed;
+    failed += nf.failed;
+    for (const f of nf.failures) failures.push("order-notify-font: " + f);
+    console.log(`  order-notify-font: ${nf.passed} passed, ${nf.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("order-notify-font: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-10-21-rfb-bestillinger-klar-for-forste-ekte-handel, skive 3 (AC9):
 // «Bestill for henting» on /produsent/:slug + /handleliste?produsent=<id> preselect.
 runSerial(async () => {
@@ -47499,6 +48997,22 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("cart-contact-sweep: unexpected error: " + String(err?.message || err));
+  }
+});
+
+runSerial(async () => {
+  console.log("\n── dev-request 2026-10-23-opplevagent-besoksforesporsler-automatisk-sletting: gardssalg guest-contact sweep ──");
+  try {
+    const { runGardssalgGuestContactSweepTests } = require("../src/services/gardssalg-guest-contact-sweep.test") as
+      typeof import("../src/services/gardssalg-guest-contact-sweep.test");
+    const ggs = await runGardssalgGuestContactSweepTests({ log: false });
+    passed += ggs.passed;
+    failed += ggs.failed;
+    for (const f of ggs.failures) failures.push("gardssalg-guest-contact-sweep: " + f);
+    console.log(`  gardssalg-guest-contact-sweep: ${ggs.passed} passed, ${ggs.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("gardssalg-guest-contact-sweep: unexpected error: " + String(err?.message || err));
   }
 });
 
@@ -47955,6 +49469,86 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-11-11-verifier-ny-verifisering-og-delta-ledd (slice B):
+// agents_verified delta mode counts verifier_verified_events (written by
+// applyVerifierOutcome) instead of current status/last_verified_at.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-11-verifier-ny-verifisering-og-delta-ledd: verified events ──");
+  try {
+    const { runAdminVerifierClaimCountsVerifiedEventsTests } =
+      require("../src/routes/admin-verifier-claim-counts-verified-events.test") as
+        typeof import("../src/routes/admin-verifier-claim-counts-verified-events.test");
+    const vve = await runAdminVerifierClaimCountsVerifiedEventsTests({ log: false });
+    passed += vve.passed;
+    failed += vve.failed;
+    for (const f of vve.failures) failures.push("admin-verifier-claim-counts-verified-events: " + f);
+    console.log(`  admin-verifier-claim-counts-verified-events: ${vve.passed} passed, ${vve.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("admin-verifier-claim-counts-verified-events: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-10-26-lokal-agent-verifier-snapshot-drift-toleranse (slice 4):
+// mode=snapshot&drift_since returns drift_bound from agent_queue_state_events;
+// queue claims carry meta.read_at.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-10-26-lokal-agent-verifier-snapshot-drift-toleranse: drift bound ──");
+  try {
+    const { runAdminVerifierClaimCountsDriftBoundTests } =
+      require("../src/routes/admin-verifier-claim-counts-drift-bound.test") as
+        typeof import("../src/routes/admin-verifier-claim-counts-drift-bound.test");
+    const dbd = await runAdminVerifierClaimCountsDriftBoundTests({ log: false });
+    passed += dbd.passed;
+    failed += dbd.failed;
+    for (const f of dbd.failures) failures.push("admin-verifier-claim-counts-drift-bound: " + f);
+    console.log(`  admin-verifier-claim-counts-drift-bound: ${dbd.passed} passed, ${dbd.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("admin-verifier-claim-counts-drift-bound: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-10-26-lokal-agent-verifier-snapshot-drift-toleranse (slice 5):
+// mode=snapshot&drift_since also returns count_at_read (exact queue count
+// rebuilt as of read_at from agent_queue_state_events); probe uses it with ±2.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-10-26-lokal-agent-verifier-snapshot-drift-toleranse: count_at_read ──");
+  try {
+    const { runAdminVerifierClaimCountsCountAtReadTests } =
+      require("../src/routes/admin-verifier-claim-counts-count-at-read.test") as
+        typeof import("../src/routes/admin-verifier-claim-counts-count-at-read.test");
+    const car = await runAdminVerifierClaimCountsCountAtReadTests({ log: false });
+    passed += car.passed;
+    failed += car.failed;
+    for (const f of car.failures) failures.push("admin-verifier-claim-counts-count-at-read: " + f);
+    console.log(`  admin-verifier-claim-counts-count-at-read: ${car.passed} passed, ${car.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("admin-verifier-claim-counts-count-at-read: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-10-26-lokal-agent-verifier-snapshot-drift-toleranse (slice 6):
+// http_unreachable snapshot claims use the queue kinds' fixed ±2 fallback
+// (the gauge cannot be rebuilt as of read_at); other non-queue kinds stay exact.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-10-26-lokal-agent-verifier-snapshot-drift-toleranse: http_unreachable ±2 ──");
+  try {
+    const { runAdminVerifierClaimCountsHttpUnreachableTests } =
+      require("../src/routes/admin-verifier-claim-counts-http-unreachable.test") as
+        typeof import("../src/routes/admin-verifier-claim-counts-http-unreachable.test");
+    const hu = await runAdminVerifierClaimCountsHttpUnreachableTests({ log: false });
+    passed += hu.passed;
+    failed += hu.failed;
+    for (const f of hu.failures) failures.push("admin-verifier-claim-counts-http-unreachable: " + f);
+    console.log(`  admin-verifier-claim-counts-http-unreachable: ${hu.passed} passed, ${hu.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("admin-verifier-claim-counts-http-unreachable: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-09-02-experiences-karantene-utgang-match-til-verified: the
 // content-judge sweep's new quarantine-exit promotion transition
 // (needs_review -> verified, gated on judge MATCH + provider brreg_active=1
@@ -48235,6 +49829,25 @@ runSerial(async () => {
     failed += asg.failed;
     for (const f of asg.failures) failures.push("a2a-spam-guard: " + f);
     console.log(`  a2a-spam-guard: ${asg.passed} passed, ${asg.failed} failed`);
+
+    // A2A dev-request F1-4: the cards declare the A2A version the server speaks
+    // (A2A_PROTOCOL_VERSION), tied to each server's own /a2a answer.
+    const { runA2aProtocolVersionTests } = require("../src/routes/a2a-protocol-version.test") as
+      typeof import("../src/routes/a2a-protocol-version.test");
+    const apv = await runA2aProtocolVersionTests({ log: false });
+    passed += apv.passed;
+    failed += apv.failed;
+    for (const f of apv.failures) failures.push("a2a-protocol-version (F1-4): " + f);
+    console.log(`  a2a-protocol-version (F1-4): ${apv.passed} passed, ${apv.failed} failed`);
+
+    // dev-request 2026-11-06-rfb-svar-til-kjoperagenter-tredje-person.
+    const { runRfbTredjepersonSvarTests } = require("../src/routes/rfb-tredjeperson-svar.test") as
+      typeof import("../src/routes/rfb-tredjeperson-svar.test");
+    const tps = await runRfbTredjepersonSvarTests({ log: false });
+    passed += tps.passed;
+    failed += tps.failed;
+    for (const f of tps.failures) failures.push("rfb-tredjeperson-svar: " + f);
+    console.log(`  rfb-tredjeperson-svar: ${tps.passed} passed, ${tps.failed} failed`);
 
     const { runAdminConversationsTrafficClassTests } = require("../src/routes/admin-conversations-traffic-class.test") as
       typeof import("../src/routes/admin-conversations-traffic-class.test");
@@ -49139,6 +50752,44 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-10-26-lokal-agent-verifier-snapshot-drift-toleranse, slice 2:
+// the bulk sweep envelope posts its own bulk_sweep_* kinds, not the global snapshot kinds.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-10-26 slice 2: bulk sweep claim kinds ──");
+  try {
+    const { runVerifierSweepClaimsTests } =
+      require("../src/services/verifier-sweep-claims.test") as
+        typeof import("../src/services/verifier-sweep-claims.test");
+    const r = await runVerifierSweepClaimsTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("verifier-sweep-claims: " + f);
+    console.log(`  verifier-sweep-claims: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("verifier-sweep-claims: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-29-verifier-krav-uten-probe-merkes-metrikk, slice 2:
+// lokal-agent-verifier claims without a platform-verifier §4 probe carry meta.metric.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-29 slice 2: metric-marked verifier claims ──");
+  try {
+    const { runLokalAgentVerifierMetricClaimsTests } =
+      require("../src/agents/lokal-agent-verifier-metric-claims.test") as
+        typeof import("../src/agents/lokal-agent-verifier-metric-claims.test");
+    const r = runLokalAgentVerifierMetricClaimsTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("lokal-agent-verifier-metric-claims: " + f);
+    console.log(`  lokal-agent-verifier-metric-claims: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("lokal-agent-verifier-metric-claims: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-09-16-handleliste-med-produsentvalg-og-bestillingsflyt,
 // Slice 0: daily automatic catalog sync (runProductCatalogSync, extracted
 // from POST /admin/products/backfill) — proves the availability-preservation
@@ -49485,6 +51136,87 @@ runSerial(async () => {
   }
 });
 
+// A2A dev-request 2026-11-30-stikkproeve-leser-kildesiden-og-pause-paa-
+// ferske-skrivinger, del A: the field spot-check reads the field's recorded
+// source page (same site only), searches further same-site pages before an
+// about/phone mismatch stands, and reports mismatch_kind. Own in-memory DB +
+// globalThis.fetch stub + the route's judge seam — tail position.
+runSerial(async () => {
+  console.log("\n── field spot-check: source page + same-site search ──");
+  try {
+    const { runAdminFieldSpotCheckSourcePageTests } = require("../src/routes/admin-field-spot-check-source-page.test") as
+      typeof import("../src/routes/admin-field-spot-check-source-page.test");
+    const sp = await runAdminFieldSpotCheckSourcePageTests({ log: false });
+    passed += sp.passed;
+    failed += sp.failed;
+    for (const f of sp.failures) failures.push("admin-field-spot-check-source-page: " + f);
+    console.log(`  admin-field-spot-check-source-page: ${sp.passed} passed, ${sp.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("admin-field-spot-check-source-page: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// A2A dev-request 2026-11-30-rfb-gammelt-lager-om-oss-og-telefon-repareres,
+// points 1 and 3 (AK1): the read-only stock count of old about texts / phone
+// numbers and its admin GET. Own in-memory DB + globalThis.fetch stub — tail
+// position.
+runSerial(async () => {
+  console.log("\n── RFB stock field count (read-only) ──");
+  try {
+    const { runRfbStockFieldCheckTests } = require("../src/services/rfb-stock-field-check.test") as
+      typeof import("../src/services/rfb-stock-field-check.test");
+    const sc = await runRfbStockFieldCheckTests({ log: false });
+    passed += sc.passed;
+    failed += sc.failed;
+    for (const f of sc.failures) failures.push("rfb-stock-field-check: " + f);
+    console.log(`  rfb-stock-field-check: ${sc.passed} passed, ${sc.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-stock-field-check: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// A2A dev-request 2026-11-30-rfb-gammelt-lager-om-oss-og-telefon-repareres,
+// spec point 4 (AK2): the nightly content step repairs a stored about the
+// stock count judged a mismatch. Own in-memory DB per block + globalThis.fetch
+// stub + about-judge stub — runSerial.
+runSerial(async () => {
+  console.log("\n── RFB stock about repair (nightly content step) ──");
+  try {
+    const { runRfbStockAboutRepairTests } = require("../src/services/rfb-stock-about-repair.test") as
+      typeof import("../src/services/rfb-stock-about-repair.test");
+    const ar = await runRfbStockAboutRepairTests({ log: false });
+    passed += ar.passed;
+    failed += ar.failed;
+    for (const f of ar.failures) failures.push("rfb-stock-about-repair: " + f);
+    console.log(`  rfb-stock-about-repair: ${ar.passed} passed, ${ar.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-stock-about-repair: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// Dev-request "stikkprøven leser kildesiden og pause på ferske skrivinger",
+// B5: the one exception to a live RFB enrichment write pause (the about
+// repair queue, nightly content step only). Own in-memory DB per block +
+// globalThis.fetch stub + about-judge stub — runSerial.
+runSerial(async () => {
+  console.log("\n── RFB write pause: repair-queue exception (B5) ──");
+  try {
+    const { runEnrichmentWritePauseRepairExceptionTests } = require("../src/services/enrichment-write-pause-repair-exception.test") as
+      typeof import("../src/services/enrichment-write-pause-repair-exception.test");
+    const wr = await runEnrichmentWritePauseRepairExceptionTests({ log: false });
+    passed += wr.passed;
+    failed += wr.failed;
+    for (const f of wr.failures) failures.push("enrichment-write-pause-repair-exception: " + f);
+    console.log(`  enrichment-write-pause-repair-exception: ${wr.passed} passed, ${wr.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("enrichment-write-pause-repair-exception: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-09-22-telefon-css-js-identifikator-falske-positiver,
 // point 3 (PR #909, round 4 of review — the one authorized exception to the
 // 3-round cap, scoped to exactly round 3's 3 CHANGES-REQUESTED findings):
@@ -49626,6 +51358,115 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("rfb-for-produsenter: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// «Spørsmål og svar» on the front pages (A2A dev-request
+// 2026-11-06-faq-fra-forsiden-begge-plattformer): flags off = front pages,
+// menus, footers, llms.txt and agent cards byte-identical (and equal to the
+// flag-on page minus the additions); flags on = block + menu + footer links on
+// both platforms; Q/A picked from the FAQ pages' own FAQPage objects (AC2);
+// /for-produsenter flag off = the site's 404 page (AC3). Calls the handlers
+// directly; restores both flags in finally — tail position.
+runSerial(async () => {
+  console.log("\n── Spørsmål og svar fra forsiden (rettfrabonden.com + opplevagent.no) ──");
+  try {
+    const { runFrontPageFaqTests } = require("../src/routes/front-page-faq.test") as
+      typeof import("../src/routes/front-page-faq.test");
+    const r = await runFrontPageFaqTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("front-page-faq: " + f);
+    console.log(`  front-page-faq: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("front-page-faq: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// «For produsenter» F3 — inbound links (A2A dev-request
+// 2026-10-22-rfb-for-produsenter-faq-side, AC7): /teknologi box, the
+// «Eier denne butikken?» banner link to #eierskap, #synlighet → /teknologi;
+// flag off = no box, no banner link. In-memory RFB DB swapped in and restored;
+// restores FOR_PRODUSENTER_PAGE_ENABLED in finally — tail position.
+runSerial(async () => {
+  console.log("\n── for produsenter F3 (innlenker: /teknologi + profilbanner) ──");
+  try {
+    const { runRfbForProdusenterInnlenkerTests } = require("../src/routes/rfb-for-produsenter-innlenker.test") as
+      typeof import("../src/routes/rfb-for-produsenter-innlenker.test");
+    const r = await runRfbForProdusenterInnlenkerTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-for-produsenter-innlenker: " + f);
+    console.log(`  rfb-for-produsenter-innlenker: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-for-produsenter-innlenker: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// «For produsenter» F2a (A2A dev-request 2026-10-22-rfb-for-produsenter-faq-side,
+// «Endringer fra Daniel 08.11»): the facts module owner-features/today-facts.ts,
+// the three states for_alle / i_pilot / planlagt checked against the code's own
+// per-owner gates, «I pilot» badge (AC9), nothing pilot-only called available to
+// all (AC10), the pilot invitation + mailto (AC11), ORDER_CAP_V2 text, JSON-LD
+// parity. Pure renders with explicit env objects, no DB, no process.env writes.
+runSerial(async () => {
+  console.log("\n── for produsenter F2a (today-facts, «I pilot») ──");
+  try {
+    const { runTodayFactsTests } = require("../src/owner-features/today-facts.test") as
+      typeof import("../src/owner-features/today-facts.test");
+    const tf = await runTodayFactsTests({ log: false });
+    passed += tf.passed;
+    failed += tf.failed;
+    for (const f of tf.failures) failures.push("today-facts: " + f);
+    console.log(`  today-facts: ${tf.passed} passed, ${tf.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("today-facts: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// «For produsenter» F2c-1 (A2A dev-request 2026-10-22-rfb-for-produsenter-faq-side,
+// AC6): registry faqAnchor on every RFB consent/confirm entry, each anchor a
+// section id rendered on /for-produsenter (NO + EN, flag on), and the «Les mer»
+// link on RFB «Mine valg» (flag on only; never on the gårdssalg page). Swaps
+// getDb() and FOR_PRODUSENTER_PAGE_ENABLED, restored in finally — runSerial.
+runSerial(async () => {
+  console.log("\n── for produsenter F2c-1 («Les mer» via faqAnchor) ──");
+  try {
+    const { runFaqAnchorTests } = require("../src/owner-features/faq-anchor.test") as
+      typeof import("../src/owner-features/faq-anchor.test");
+    const r = await runFaqAnchorTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("faq-anchor: " + f);
+    console.log(`  faq-anchor: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("faq-anchor: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// «For produsenter» F2c-2 (A2A dev-request 2026-10-22-rfb-for-produsenter-faq-side,
+// AC5): the clickable «Mine valg» demo in #mine-valg behind
+// FOR_PRODUSENTER_DEMO_ENABLED — built from the registry (fixture sellerFaq via
+// the render's registry seam), coming_soon disabled, no write calls (markup +
+// script run on a fake DOM), flag off byte-identical, EN. Sets the page/demo
+// env flags for the route check, restored in finally — runSerial.
+runSerial(async () => {
+  console.log("\n── for produsenter F2c-2 («Mine valg»-demo) ──");
+  try {
+    const { runRfbForProdusenterDemoTests } = require("../src/routes/rfb-for-produsenter-demo.test") as
+      typeof import("../src/routes/rfb-for-produsenter-demo.test");
+    const r = await runRfbForProdusenterDemoTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-for-produsenter-demo: " + f);
+    console.log(`  rfb-for-produsenter-demo: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-for-produsenter-demo: unexpected error: " + String(err?.message || err));
   }
 });
 
@@ -50033,6 +51874,26 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-11-29-rfb-tynn-profil-egen-tekst-i-stedet-for-hold: texts K
+// and L for thin profiles behind RFB_THIN_PROFILE_TEXT_ENABLED (default OFF).
+// Pins the DB singleton on fresh in-memory DBs (restored in finally) —
+// runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-29-rfb-tynn-profil-egen-tekst-i-stedet-for-hold: texts K/L ──");
+  try {
+    const { runRfbThinProfileTextTests } = require("../src/services/rfb-thin-profile-text.test") as
+      typeof import("../src/services/rfb-thin-profile-text.test");
+    const rtp = await runRfbThinProfileTextTests({ log: false });
+    passed += rtp.passed;
+    failed += rtp.failed;
+    for (const f of rtp.failures) failures.push("rfb-thin-profile-text: " + f);
+    console.log(`  rfb-thin-profile-text: ${rtp.passed} passed, ${rtp.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-thin-profile-text: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // Incident 2026-09-28: GET /admin/crm/sent-log filtered contact_email in
 // memory AFTER listSentMessages()'s platform-wide LIMIT (default 500), so
 // `?since_hours=all&contact_email=x` returned count 0 for producers whose
@@ -50200,6 +52061,28 @@ runSerial(async () => {
   }
 });
 
+runSerial(async () => {
+  console.log("\n── public text decisions 2026-11-06 ──");
+  const { runRfbTekstrettinger20261106Tests } = require("../src/routes/rfb-tekstrettinger-20261106.test") as
+    typeof import("../src/routes/rfb-tekstrettinger-20261106.test");
+  const tr = runRfbTekstrettinger20261106Tests();
+  passed += tr.passed;
+  failed += tr.failed;
+  for (const f of tr.failures) failures.push("rfb-tekstrettinger-20261106: " + f);
+  console.log(`  rfb-tekstrettinger-20261106: ${tr.passed} passed, ${tr.failed} failed`);
+});
+
+runSerial(async () => {
+  console.log("\n── selger: product without category ──");
+  const { runRfbSelgerCatUndefinedTests } = require("../src/routes/rfb-selger-cat-undefined.test") as
+    typeof import("../src/routes/rfb-selger-cat-undefined.test");
+  const cr = runRfbSelgerCatUndefinedTests();
+  passed += cr.passed;
+  failed += cr.failed;
+  for (const f of cr.failures) failures.push("rfb-selger-cat-undefined: " + f);
+  console.log(`  rfb-selger-cat-undefined: ${cr.passed} passed, ${cr.failed} failed`);
+});
+
 // dev-request 2026-11-01-rfb-kravflyt-tal-eiere-fra-e-post, K1–K3: the same
 // claimant gets the same claim back (code_already_sent, no new code), «Send
 // koden på nytt» (same code, same farm address, once, ≥ 10 min, platform cap),
@@ -50246,6 +52129,28 @@ runSerial(async () => {
   }
 });
 
+// Eierkrav slice C3: the claim-flow mails to the claimant (code, resend,
+// approval) are filed as outbound crm_messages in one CRM thread per claim
+// (claim-<claimId>) behind CLAIM_CRM_TRACKING_ENABLED (default off); no code
+// or login link is stored. Pins getDb() to its own in-memory DB, stubs the
+// e-mail transporter and a crmService method, sets env (all restored in
+// finally) — runSerial.
+runSerial(async () => {
+  console.log("\n── eierkrav C3: claim-flow mails recorded as one CRM thread per claim ──");
+  try {
+    const { runRfbClaimCrmThreadC3Tests } = require("../src/routes/rfb-claim-crm-thread-c3.test") as
+      typeof import("../src/routes/rfb-claim-crm-thread-c3.test");
+    const c3 = await runRfbClaimCrmThreadC3Tests({ log: false });
+    passed += c3.passed;
+    failed += c3.failed;
+    for (const f of c3.failures) failures.push("rfb-claim-crm-thread-c3: " + f);
+    console.log(`  rfb-claim-crm-thread-c3: ${c3.passed} passed, ${c3.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-claim-crm-thread-c3: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-10-30-rfb-eierkrav-automatisk-vurdering-og-ettklikk, slice
 // C1: POST /admin/agents/claim-revoke puts the profile back from the pre-grant
 // snapshot. Pins getDb() to its own in-memory DB, runs an in-process server,
@@ -50263,6 +52168,302 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("rfb-claim-revoke: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-06-rfb-krav-for-portal-og-okter-ved-eierskifte, spec
+// point 2 / AC 2: unclaim, reset-claim and an owner change revoke the old
+// owner's /eier sessions and open login links; the new owner logs in. Pins
+// getDb() to its own in-memory DB, runs an in-process server, sets env and an
+// e-mail stub (restored in finally) — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-06 eierskifte: owner sessions and login links follow ownership ──");
+  try {
+    const { runRfbOwnerAccessRevocationTests } = require("../src/routes/rfb-owner-access-revocation.test") as
+      typeof import("../src/routes/rfb-owner-access-revocation.test");
+    const r = await runRfbOwnerAccessRevocationTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-owner-access-revocation: " + f);
+    console.log(`  rfb-owner-access-revocation: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-owner-access-revocation: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-10-30-rfb-eierkrav-automatisk-vurdering-og-ettklikk, slice
+// C4: signed one-click links (approve / reject / revoke) for owner claims —
+// GET writes nothing, POST runs once, expiry/tamper/flag/secret refusals. Pins
+// getDb() to its own in-memory DB, runs an in-process server, sets env
+// (restored in finally) — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-10-30-rfb-eierkrav C4: signed one-click claim-action links ──");
+  try {
+    const { runClaimActionLinkTests } = require("../src/routes/claim-action-link.test") as
+      typeof import("../src/routes/claim-action-link.test");
+    const c4 = await runClaimActionLinkTests({ log: false });
+    passed += c4.passed;
+    failed += c4.failed;
+    for (const f of c4.failures) failures.push("claim-action-link: " + f);
+    console.log(`  claim-action-link: ${c4.passed} passed, ${c4.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("claim-action-link: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-10-30-rfb-eierkrav-automatisk-vurdering-og-ettklikk, slice
+// B1: signed «Godkjenn» / «Avvis» buttons (the C4 links) in the admin notice
+// for a queued claim — flag on mints two links for the admin only; flag off /
+// no secret / a mint throw sends today's notice; a repeat claim sends nothing.
+// Pins getDb() to its own in-memory DB, stubs the mail transporter, sets env
+// (restored in finally) — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-10-30-rfb-eierkrav B1: signed buttons in the admin claim notice ──");
+  try {
+    const { runRfbClaimNoticeButtonsB1Tests } = require("../src/routes/rfb-claim-notice-buttons-b1.test") as
+      typeof import("../src/routes/rfb-claim-notice-buttons-b1.test");
+    const b1 = await runRfbClaimNoticeButtonsB1Tests({ log: false });
+    passed += b1.passed;
+    failed += b1.failed;
+    for (const f of b1.failures) failures.push("rfb-claim-notice-buttons-b1: " + f);
+    console.log(`  rfb-claim-notice-buttons-b1: ${b1.passed} passed, ${b1.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-claim-notice-buttons-b1: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-10-30-rfb-eierkrav-automatisk-vurdering-og-ettklikk, slice
+// B2a: the stored claim assessment in the admin notice for a queued claim —
+// with CLAIM_AUTO_ASSESSMENT_ENABLED the notice waits (bounded) for this
+// claim's running assessment and shows its result, signals and unavailable
+// sources (escaped); no assessment → today's notice byte for byte. Pins
+// getDb() to its own in-memory DB, stubs the mail transporter and the
+// assessment deps, sets env (restored in finally) — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-10-30-rfb-eierkrav B2a: claim assessment in the admin claim notice ──");
+  try {
+    const { runRfbClaimNoticeAssessmentB2aTests } = require("../src/routes/rfb-claim-notice-assessment-b2a.test") as
+      typeof import("../src/routes/rfb-claim-notice-assessment-b2a.test");
+    const b2a = await runRfbClaimNoticeAssessmentB2aTests({ log: false });
+    passed += b2a.passed;
+    failed += b2a.failed;
+    for (const f of b2a.failures) failures.push("rfb-claim-notice-assessment-b2a: " + f);
+    console.log(`  rfb-claim-notice-assessment-b2a: ${b2a.passed} passed, ${b2a.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-claim-notice-assessment-b2a: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-10-30-rfb-eierkrav-automatisk-vurdering-og-ettklikk, slice
+// B2b-1: with CLAIM_AUTO_APPROVE_ENABLED and CLAIM_AUTO_ASSESSMENT_ENABLED
+// both exactly "true", a queued claim whose own assessment settles green is
+// approved through the admin path (claimed_via = auto_assessment), the login
+// mail goes out (CRM trail) and the admin gets «Eierkrav godkjent
+// automatisk» with a revoke link / claim-revoke line; anything else is
+// today's queue notice. Pins getDb() to its own in-memory DB, stubs the mail
+// transporter and the assessment deps, sets env (restored in finally) —
+// runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-10-30-rfb-eierkrav B2b-1: green claim auto-approval ──");
+  try {
+    const { runRfbClaimAutoApproveB2b1Tests } = require("../src/routes/rfb-claim-auto-approve-b2b1.test") as
+      typeof import("../src/routes/rfb-claim-auto-approve-b2b1.test");
+    const b2b1 = await runRfbClaimAutoApproveB2b1Tests({ log: false });
+    passed += b2b1.passed;
+    failed += b2b1.failed;
+    for (const f of b2b1.failures) failures.push("rfb-claim-auto-approve-b2b1: " + f);
+    console.log(`  rfb-claim-auto-approve-b2b1: ${b2b1.passed} passed, ${b2b1.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-claim-auto-approve-b2b1: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-10-30-rfb-eierkrav-automatisk-vurdering-og-ettklikk, slice
+// B3a: «Be om mer bekreftelse» as a third choice on a queued claim (behind
+// CLAIM_REQUEST_MORE_ENABLED) — third link/button in the admin notice (flag
+// off: today's notice), the request_more link (GET writes nothing, POST sends
+// one mail + CRM copy, claim stays queued, single use), the admin route
+// POST /admin/agents/claim-request-more, the shared 24 h rule and the
+// failed-send path. Pins getDb() to its own in-memory DB, runs an in-process
+// server, stubs the mail transporter, sets env (restored in finally) —
+// runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-10-30-rfb-eierkrav B3a: «Be om mer bekreftelse» on a queued claim ──");
+  try {
+    const { runRfbClaimRequestMoreB3aTests } = require("../src/routes/rfb-claim-request-more-b3a.test") as
+      typeof import("../src/routes/rfb-claim-request-more-b3a.test");
+    const b3a = await runRfbClaimRequestMoreB3aTests({ log: false });
+    passed += b3a.passed;
+    failed += b3a.failed;
+    for (const f of b3a.failures) failures.push("rfb-claim-request-more-b3a: " + f);
+    console.log(`  rfb-claim-request-more-b3a: ${b3a.passed} passed, ${b3a.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-claim-request-more-b3a: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-10-30-rfb-eierkrav-automatisk-vurdering-og-ettklikk, slice
+// D1: «Slå sammen og godkjenn» — POST /admin/agents/claim-merge-approve
+// (behind CLAIM_MERGE_APPROVE_ENABLED): dry-run writes nothing, apply merges a
+// sibling into the claimed profile (duplicate-merge core + G8 opening hours /
+// delivery / map point) and approves the claim in one transaction; every
+// refusal writes nothing; a failed approval rolls the merge back; the
+// extracted sibling rule equals the claim assessment's. Pins getDb() to its
+// own in-memory DB, runs an in-process server, stubs the mail transporter,
+// sets env (restored in finally) — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-10-30-rfb-eierkrav D1: «Slå sammen og godkjenn» ──");
+  try {
+    const { runAdminAgentsClaimMergeApproveTests } = require("../src/routes/admin-agents-claim-merge-approve.test") as
+      typeof import("../src/routes/admin-agents-claim-merge-approve.test");
+    const d1 = await runAdminAgentsClaimMergeApproveTests({ log: false });
+    passed += d1.passed;
+    failed += d1.failed;
+    for (const f of d1.failures) failures.push("claim-merge-approve-d1: " + f);
+    console.log(`  claim-merge-approve-d1: ${d1.passed} passed, ${d1.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("claim-merge-approve-d1: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-10-30-rfb-eierkrav-automatisk-vurdering-og-ettklikk, slice
+// D2: a signed «Slå sammen med <søsken> og godkjenn» button (C4 action
+// merge_approve, behind CLAIM_MERGE_APPROVE_ENABLED) in the admin notice for a
+// queued claim — bound to claim + sibling (payload + duplicate_id), GET writes
+// nothing, POST runs the D1 operation once with the link used up in the same
+// transaction, refusals write nothing and keep the link. Pins getDb() to its
+// own in-memory DB, runs an in-process server, stubs the mail transporter,
+// sets env (restored in finally) — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-10-30-rfb-eierkrav D2: signed «Slå sammen og godkjenn» button ──");
+  try {
+    const { runRfbClaimMergeApproveLinkD2Tests } = require("../src/routes/rfb-claim-merge-approve-link-d2.test") as
+      typeof import("../src/routes/rfb-claim-merge-approve-link-d2.test");
+    const d2 = await runRfbClaimMergeApproveLinkD2Tests({ log: false });
+    passed += d2.passed;
+    failed += d2.failed;
+    for (const f of d2.failures) failures.push("claim-merge-approve-link-d2: " + f);
+    console.log(`  claim-merge-approve-link-d2: ${d2.passed} passed, ${d2.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("claim-merge-approve-link-d2: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// G7 discovery-dedup, slice D3: POST /admin/agents/register refuses a new RFB
+// profile that matches an existing RFB profile on org.nr, phone or street
+// address + postal code (the owner-claim sibling rule, claimSiblingsForRow),
+// behind REGISTER_SIBLING_DEDUP_ENABLED (default off). Pins getDb() to its
+// own in-memory DB, sets env (restored in finally) — runSerial.
+runSerial(async () => {
+  console.log("\n── G7 discovery-dedup D3: register sibling dedup ──");
+  try {
+    const { runAdminAgentsRegisterSiblingDedupTests } = require("../src/routes/admin-agents-register-sibling-dedup.test") as
+      typeof import("../src/routes/admin-agents-register-sibling-dedup.test");
+    const d3 = await runAdminAgentsRegisterSiblingDedupTests({ log: false });
+    passed += d3.passed;
+    failed += d3.failed;
+    for (const f of d3.failures) failures.push("register-sibling-dedup-d3: " + f);
+    console.log(`  register-sibling-dedup-d3: ${d3.passed} passed, ${d3.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("register-sibling-dedup-d3: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// G7 discovery-dedup, slice D3b (dev-request 2026-10-30-rfb-eierkrav-
+// automatisk-vurdering-og-ettklikk): a POST /admin/agents/register duplicate
+// hit fills an empty email/website on the existing RFB profile (fill-only,
+// provenance, owner/curated guards), behind REGISTER_DUPLICATE_FILL_ENABLED
+// (default off); plus numeric org_nr/postal_code/phone in the sibling rule.
+// Pins getDb() to its own in-memory DB, sets env (restored in finally) —
+// runSerial.
+runSerial(async () => {
+  console.log("\n── G7 discovery-dedup D3b: register duplicate fill ──");
+  try {
+    const { runAdminAgentsRegisterDuplicateFillTests } = require("../src/routes/admin-agents-register-duplicate-fill.test") as
+      typeof import("../src/routes/admin-agents-register-duplicate-fill.test");
+    const d3b = await runAdminAgentsRegisterDuplicateFillTests({ log: false });
+    passed += d3b.passed;
+    failed += d3b.failed;
+    for (const f of d3b.failures) failures.push("register-duplicate-fill-d3b: " + f);
+    console.log(`  register-duplicate-fill-d3b: ${d3b.passed} passed, ${d3b.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("register-duplicate-fill-d3b: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-22-rfb-dubletter-samme-nettsted-sammenslaaing-og-
+// utsending, point 5 (AK5): POST /admin/agents/register (rfb, always on)
+// refuses a candidate sharing the website domain, org.nr (column) or e-mail
+// with an ACTIVE RFB profile (Geiranger case). Pins getDb() to its own
+// in-memory DB, sets env (restored in finally) — runSerial.
+runSerial(async () => {
+  console.log("\n── dubletter point 5: register website-domain / org.nr / e-mail dedup ──");
+  try {
+    const { runAdminAgentsRegisterDomainDedupTests } = require("../src/routes/admin-agents-register-domain-dedup.test") as
+      typeof import("../src/routes/admin-agents-register-domain-dedup.test");
+    const dd = await runAdminAgentsRegisterDomainDedupTests({ log: false });
+    passed += dd.passed;
+    failed += dd.failed;
+    for (const f of dd.failures) failures.push("register-domain-dedup: " + f);
+    console.log(`  register-domain-dedup: ${dd.passed} passed, ${dd.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("register-domain-dedup: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-29-rfb-uten-egen-nettside-trinn-1-bondens-marked-og-hanen,
+// slice 2: POST /admin/agents/register with listing_url (rfb, no url) creates a
+// website-less profile with the BM/Hanen listing as source; the e-mail rule
+// decides whether the body e-mail is stored. Own in-memory DB, stubbed listing
+// fetch and MX, env restored in finally — runSerial.
+runSerial(async () => {
+  console.log("\n── uten egen nettside S2: register with Bondens marked / Hanen listing ──");
+  try {
+    const { runAdminAgentsRegisterListingTests } = require("../src/routes/admin-agents-register-listing.test") as
+      typeof import("../src/routes/admin-agents-register-listing.test");
+    const rl = await runAdminAgentsRegisterListingTests({ log: false });
+    passed += rl.passed;
+    failed += rl.failed;
+    for (const f of rl.failures) failures.push("register-listing: " + f);
+    console.log(`  register-listing: ${rl.passed} passed, ${rl.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("register-listing: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-10-30-rfb-eierkrav-automatisk-vurdering-og-ettklikk, slice
+// B2b-2: after a B2b-1 auto-approval the farm's known address (as before the
+// approval) gets «Ny eier registrert for <profil>» when it exists, differs
+// from the claimant's and is not shared; the admin notice says «sendt» /
+// «ikke sendt (<grunn>)», a send failure never undoes the approval, and with
+// CLAIM_CRM_TRACKING_ENABLED it is a farm_notice row in claim-<claimId>. Own
+// in-memory DB, stubbed transporter and assessment deps, env restored in
+// finally — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-10-30-rfb-eierkrav B2b-2: farm notice after auto-approval ──");
+  try {
+    const { runRfbClaimFarmNoticeB2b2Tests } = require("../src/routes/rfb-claim-farm-notice-b2b2.test") as
+      typeof import("../src/routes/rfb-claim-farm-notice-b2b2.test");
+    const b2b2 = await runRfbClaimFarmNoticeB2b2Tests({ log: false });
+    passed += b2b2.passed;
+    failed += b2b2.failed;
+    for (const f of b2b2.failures) failures.push("rfb-claim-farm-notice-b2b2: " + f);
+    console.log(`  rfb-claim-farm-notice-b2b2: ${b2b2.passed} passed, ${b2b2.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-claim-farm-notice-b2b2: unexpected error: " + String(err?.message || err));
   }
 });
 
@@ -50518,6 +52719,38 @@ runSerial(async () => {
 });
 
 runSerial(async () => {
+  console.log("\n── rfb-chatgpt-app-link: RFB ChatGPT links point to the ChatGPT app, not the retiring Custom GPT ──");
+  try {
+    const { runRfbChatgptAppLinkTests } = require("../src/config/rfb-chatgpt-app-link.test") as
+      typeof import("../src/config/rfb-chatgpt-app-link.test");
+    const r = await runRfbChatgptAppLinkTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-chatgpt-app-link: " + f);
+    console.log(`  rfb-chatgpt-app-link: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-chatgpt-app-link: unexpected error: " + String(err?.message || err));
+  }
+});
+
+runSerial(async () => {
+  console.log("\n── rfb-claude-connector-link: one Use-in-Claude link + current connector guide (C1-B1) ──");
+  try {
+    const { runRfbClaudeConnectorLinkTests } = require("../src/config/rfb-claude-connector-link.test") as
+      typeof import("../src/config/rfb-claude-connector-link.test");
+    const r = await runRfbClaudeConnectorLinkTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-claude-connector-link: " + f);
+    console.log(`  rfb-claude-connector-link: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-claude-connector-link: unexpected error: " + String(err?.message || err));
+  }
+});
+
+runSerial(async () => {
   console.log("\n── mcp-stdio-bridge: stdio bridges (finn-tannlege-mcp, lokal-mcp, opplevagent-mcp) vs the real /mcp routers ──");
   try {
     const { runMcpStdioBridgeTests } = require("../src/routes/mcp-stdio-bridge.test") as
@@ -50648,6 +52881,24 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-11-01-visibility-mcp-versjonsnummer-spriker: serverInfo.version and the server
+// card version of each vertical equal the version in its published npm package.json.
+runSerial(async () => {
+  console.log("\n── mcp-versions: serverInfo + server-card version == npm package.json ──");
+  try {
+    const { runMcpVersionsTests } = require("../src/config/mcp-versions.test") as
+      typeof import("../src/config/mcp-versions.test");
+    const mv = await runMcpVersionsTests({ log: false });
+    passed += mv.passed;
+    failed += mv.failed;
+    for (const f of mv.failures) failures.push("mcp-versions: " + f);
+    console.log(`  mcp-versions: ${mv.passed} passed, ${mv.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("mcp-versions: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // A2A dev-request 2026-10-16-merkevare-entitet-og-connector-pakker (G3-S6): the Claude directory
 // packs equal what scripts/gen-connector-packs.ts generates from the code. Throwaway MCP servers,
 // file reads, PAYMENTS_ENABLED unset while rendering (restored) — runSerial, tail position.
@@ -50708,6 +52959,24 @@ runSerial(async () => {
   }
 });
 
+// ── dev-request 2026-10-06 (Skive B): umbrella pages self-canonical, empty
+// umbrellas noindex, indexable umbrellas in the sitemap. Own in-memory DB.
+runSerial(async () => {
+  console.log("\n── Skive B: umbrella canonical + sitemap ──");
+  try {
+    const { runSeoParaplyCanonicalSitemapTests } = require("../src/routes/seo-paraply-canonical-sitemap.test") as
+      typeof import("../src/routes/seo-paraply-canonical-sitemap.test");
+    const pc = await runSeoParaplyCanonicalSitemapTests({ log: false });
+    passed += pc.passed;
+    failed += pc.failed;
+    for (const f of pc.failures) failures.push("seo-paraply-canonical-sitemap: " + f);
+    console.log(`  seo-paraply-canonical-sitemap: ${pc.passed} passed, ${pc.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("seo-paraply-canonical-sitemap: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-10-10-rfb-berikelse-nattjobb (R6; Daniel live 2026-10-11):
 // GET /admin/bm-producer-harvest gained an optional `offset` (both branches,
 // default unchanged, echoed in the response). Pins its own in-memory DB and a
@@ -50725,6 +52994,25 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("bm-producer-harvest-offset: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// GET /admin/bm-producer-harvest 502 fix: 30 s wall-clock budget in BOTH
+// branches + `processed` / `next_offset`. Pins its own in-memory DB, a stub
+// global fetch and the injected clock (all restored in finally) — runSerial.
+runSerial(async () => {
+  console.log("\n── bm-producer-harvest time budget + next_offset ──");
+  try {
+    const { runAdminBmProducerHarvestTimeBudgetTests } = require("../src/routes/admin-bm-producer-harvest-time-budget.test") as
+      typeof import("../src/routes/admin-bm-producer-harvest-time-budget.test");
+    const bt = await runAdminBmProducerHarvestTimeBudgetTests({ log: false });
+    passed += bt.passed;
+    failed += bt.failed;
+    for (const f of bt.failures) failures.push("bm-producer-harvest-time-budget: " + f);
+    console.log(`  bm-producer-harvest-time-budget: ${bt.passed} passed, ${bt.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("bm-producer-harvest-time-budget: unexpected error: " + String(err?.message || err));
   }
 });
 
@@ -50747,6 +53035,88 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("rfb-enrichment-nightly: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-10-30-rfb-eierkrav-automatisk-vurdering-og-ettklikk, slice
+// D4: open owner claims on thin RFB profiles go first in the nightly
+// enrichment (behind RFB_ENRICHMENT_CLAIM_PRIORITY_ENABLED, default OFF) —
+// AC D4.1–D4.4. Pins a fresh in-memory DB per block (restored in finally) —
+// runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-10-30-rfb-eierkrav (D4): rfb-enrichment-claim-priority ──");
+  try {
+    const { runRfbEnrichmentClaimPriorityTests } = require("../src/services/rfb-enrichment-claim-priority.test") as
+      typeof import("../src/services/rfb-enrichment-claim-priority.test");
+    const rcp = await runRfbEnrichmentClaimPriorityTests({ log: false });
+    passed += rcp.passed;
+    failed += rcp.failed;
+    for (const f of rcp.failures) failures.push("rfb-enrichment-claim-priority: " + f);
+    console.log(`  rfb-enrichment-claim-priority: ${rcp.passed} passed, ${rcp.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-enrichment-claim-priority: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-15-rfb-nattjobb-hull-kontaktuttrekk-bm-og-koer, slice
+// B1 step 1: the nightly enrichment preview's read-only
+// contact_email_not_in_knowledge count (DNS buckets, website split, counts
+// only). Pins a fresh in-memory DB per block (restored in finally) —
+// runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-15-rfb-nattjobb-hull (B1-1): rfb-enrichment-contact-email-gap ──");
+  try {
+    const { runRfbEnrichmentContactEmailGapTests } = require("../src/services/rfb-enrichment-contact-email-gap.test") as
+      typeof import("../src/services/rfb-enrichment-contact-email-gap.test");
+    const rcg = await runRfbEnrichmentContactEmailGapTests({ log: false });
+    passed += rcg.passed;
+    failed += rcg.failed;
+    for (const f of rcg.failures) failures.push("rfb-enrichment-contact-email-gap: " + f);
+    console.log(`  rfb-enrichment-contact-email-gap: ${rcg.passed} passed, ${rcg.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-enrichment-contact-email-gap: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-15-rfb-nattjobb-hull-kontaktuttrekk-bm-og-koer (B3):
+// content_refresh marks a field needs_owner after two misses (60-day hold,
+// counted in preview + envelope) and also takes contacted, verified rows the
+// gate holds from a second outreach. Fresh in-memory DB per block — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-15-rfb-nattjobb-hull (B3): rfb-enrichment-needs-owner ──");
+  try {
+    const { runRfbEnrichmentNeedsOwnerTests } = require("../src/services/rfb-enrichment-needs-owner.test") as
+      typeof import("../src/services/rfb-enrichment-needs-owner.test");
+    const rno = await runRfbEnrichmentNeedsOwnerTests({ log: false });
+    passed += rno.passed;
+    failed += rno.failed;
+    for (const f of rno.failures) failures.push("rfb-enrichment-needs-owner: " + f);
+    console.log(`  rfb-enrichment-needs-owner: ${rno.passed} passed, ${rno.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-enrichment-needs-owner: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-15-rfb-nattjobb-hull-kontaktuttrekk-bm-og-koer (B1-2):
+// contact_extraction also takes contact_email-not-in-knowledge rows — own-site
+// proof first, scrape fallback on rejected_not_on_site (knowledge e-mail only),
+// default route cohorts unchanged. Fresh in-memory DB per block — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-15-rfb-nattjobb-hull (B1-2): rfb-enrichment-cx-knowledge-gap ──");
+  try {
+    const { runRfbEnrichmentCxKnowledgeGapTests } = require("../src/services/rfb-enrichment-cx-knowledge-gap.test") as
+      typeof import("../src/services/rfb-enrichment-cx-knowledge-gap.test");
+    const rkg = await runRfbEnrichmentCxKnowledgeGapTests({ log: false });
+    passed += rkg.passed;
+    failed += rkg.failed;
+    for (const f of rkg.failures) failures.push("rfb-enrichment-cx-knowledge-gap: " + f);
+    console.log(`  rfb-enrichment-cx-knowledge-gap: ${rkg.passed} passed, ${rkg.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-enrichment-cx-knowledge-gap: unexpected error: " + String(err?.message || err));
   }
 });
 
@@ -50980,6 +53350,26 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-10-16-klient-ip-fra-fly-client-ip, trinn 3: the client
+// headers normalizer (middleware/client-headers.ts) — X-Forwarded-Host
+// stripped, X-Forwarded-Proto only from fly-forwarded-proto (http|https),
+// CLIENT_HEADERS_NORMALIZE_DEFAULT switch, and index.ts mounting order.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-10-16-klient-ip-fra-fly-client-ip, trinn 3: normalize forwarded host/proto ──");
+  try {
+    const { runClientHeadersTests } = require("../src/middleware/client-headers.test") as
+      typeof import("../src/middleware/client-headers.test");
+    const ch = await runClientHeadersTests({ log: false });
+    passed += ch.passed;
+    failed += ch.failed;
+    for (const f of ch.failures) failures.push("client-headers: " + f);
+    console.log(`  client-headers: ${ch.passed} passed, ${ch.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("client-headers: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-10-16-klient-ip-fra-fly-client-ip, trinn 1c: the closed
 // client-IP shadow windows are stored (client_ip_shadow_windows, written by
 // the store's timer, never by the request path), so clientIp.cumulative
@@ -51157,6 +53547,96 @@ runSerial(async () => {
   }
 });
 
+// A2A dev-request 2026-11-12-opplevagent-o3-eierkrav-og-innlogging, O3-1:
+// a dead gårdssalg claim link shows a message and «Send ny lenke» (AK1/AK2).
+runSerial(async () => {
+  console.log("\n── O3-1: utløpt eller ugyldig lenke gir melding og «Send ny lenke» ──");
+  try {
+    const { runGardssalgClaimInvalidLinkO31Tests } = require("../src/routes/gardssalg-claim-invalid-link-o3-1.test") as
+      typeof import("../src/routes/gardssalg-claim-invalid-link-o3-1.test");
+    const r = await runGardssalgClaimInvalidLinkO31Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("gardssalg-claim-invalid-link-o3-1: " + f);
+    console.log(`  gardssalg-claim-invalid-link-o3-1: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("gardssalg-claim-invalid-link-o3-1: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// A2A dev-request 2026-11-12-opplevagent-o3-eierkrav-og-innlogging, O3-2:
+// a GET on the claim link does not grant ownership (AK1/AK2/AK3).
+runSerial(async () => {
+  console.log("\n── O3-2: en GET gir ikke eierskap (bekreft med en knapp) ──");
+  try {
+    const { runGardssalgClaimConfirmStepO32Tests } = require("../src/routes/gardssalg-claim-confirm-step-o3-2.test") as
+      typeof import("../src/routes/gardssalg-claim-confirm-step-o3-2.test");
+    const r = await runGardssalgClaimConfirmStepO32Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("gardssalg-claim-confirm-step-o3-2: " + f);
+    console.log(`  gardssalg-claim-confirm-step-o3-2: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("gardssalg-claim-confirm-step-o3-2: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// A2A dev-request 2026-11-12-opplevagent-o3-eierkrav-og-innlogging, O3-3:
+// the gårdssalg owner session is renewed by use; an ownership change ends the
+// previous owner's sessions (AK1/AK2).
+runSerial(async () => {
+  console.log("\n── O3-3: gårdssalg-eierøkten fornyes ved bruk ──");
+  try {
+    const { runGardssalgOwnerSessionSlidingTests } = require("../src/services/gardssalg-owner-session-sliding.test") as
+      typeof import("../src/services/gardssalg-owner-session-sliding.test");
+    const r = await runGardssalgOwnerSessionSlidingTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("gardssalg-owner-session-sliding: " + f);
+    console.log(`  gardssalg-owner-session-sliding: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("gardssalg-owner-session-sliding: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// A2A dev-request 2026-11-12-opplevagent-o3-eierkrav-og-innlogging, O3-4:
+// «Du er nå eier av profilen» once per completed claim + CRM copy (AK1-AK3).
+runSerial(async () => {
+  console.log("\n── O3-4: velkomst-e-post etter fullført eierkrav ──");
+  try {
+    const { runGardssalgClaimWelcomeO34Tests } = require("../src/routes/gardssalg-claim-welcome-o3-4.test") as
+      typeof import("../src/routes/gardssalg-claim-welcome-o3-4.test");
+    const r = await runGardssalgClaimWelcomeO34Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("gardssalg-claim-welcome-o3-4: " + f);
+    console.log(`  gardssalg-claim-welcome-o3-4: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("gardssalg-claim-welcome-o3-4: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// A2A dev-request 2026-11-12-opplevagent-o3-eierkrav-og-innlogging, O3-5: manual claim queue + domain rule.
+runSerial(async () => {
+  console.log("\n── O3-5: manuelle eierkrav — adminkø og domeneregel ──");
+  try {
+    const { runGardssalgManualClaimsO35Tests } = require("../src/routes/gardssalg-manual-claims-o3-5.test") as
+      typeof import("../src/routes/gardssalg-manual-claims-o3-5.test");
+    const r = await runGardssalgManualClaimsO35Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("gardssalg-manual-claims-o3-5: " + f);
+    console.log(`  gardssalg-manual-claims-o3-5: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("gardssalg-manual-claims-o3-5: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-10-22-opplevagent-mine-valg-gardssalg, G1 pkt 4: eid profil —
 // eierens pause / «fjern» / kvalitetsskjul, og admin-spaken på eide rader.
 runSerial(async () => {
@@ -51232,6 +53712,26 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-11-26-opplevagent-eier-endrer-adresse-selv, slice 1: the
+// owner changes street, postnummer and poststed on the gårdssalg owner portal
+// (map point with it, stubbed lookup), behind GARDSSALG_OWNER_ADDRESS_EDIT_ENABLED;
+// the owner lock for every other writer unchanged. Swaps getDb() + env — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-26-opplevagent-eier-endrer-adresse-selv: eieren endrer adressen selv ──");
+  try {
+    const { runGardssalgOwnerAddressTests } = require("../src/routes/gardssalg-owner-address.test") as
+      typeof import("../src/routes/gardssalg-owner-address.test");
+    const r = await runGardssalgOwnerAddressTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("gardssalg-owner-address: " + f);
+    console.log(`  gardssalg-owner-address: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("gardssalg-owner-address: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-10-22-opplevagent-mine-valg-gardssalg, O2a: owner login on
 // the gårdssalg test producer (POST /admin/gardssalg/test-provider
 // owner_email), its fixture hidden state (catalog_hidden_reason='test_fixture')
@@ -51249,6 +53749,197 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("gardssalg-owner-features-o2a: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-12-opplevagent-o2-eierdashbord-for-besok, O2-1: the
+// gårdssalg owner dashboard shell and GARDSSALG_OWNER_DASHBOARD_ENABLED
+// (off | pilot | 1). Swaps getDb() + env — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-12-opplevagent-o2-eierdashbord-for-besok O2-1: dashbordskallet for gårdssalg ──");
+  try {
+    const { runGardssalgOwnerDashboardO21Tests } = require("../src/routes/gardssalg-owner-dashboard-o2-1.test") as
+      typeof import("../src/routes/gardssalg-owner-dashboard-o2-1.test");
+    const r = await runGardssalgOwnerDashboardO21Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("gardssalg-owner-dashboard-o2-1: " + f);
+    console.log(`  gardssalg-owner-dashboard-o2-1: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("gardssalg-owner-dashboard-o2-1: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-12-opplevagent-o2-eierdashbord-for-besok, O2-2: «Mine
+// besøk» wired to a page — own requests only, the actions as plain POST forms
+// (Origin: null accepted), wrong-state rows refused. Swaps getDb() + env — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-12-opplevagent-o2-eierdashbord-for-besok O2-2: «Mine besøk» koblet til en side ──");
+  try {
+    const { runGardssalgOwnerDashboardO22Tests } = require("../src/routes/gardssalg-owner-dashboard-o2-2.test") as
+      typeof import("../src/routes/gardssalg-owner-dashboard-o2-2.test");
+    const r = await runGardssalgOwnerDashboardO22Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("gardssalg-owner-dashboard-o2-2: " + f);
+    console.log(`  gardssalg-owner-dashboard-o2-2: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("gardssalg-owner-dashboard-o2-2: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-12-opplevagent-o2-eierdashbord-for-besok, O2-3: the
+// «Oversikt» card — numbers == the admin list GET, own profile only, readiness
+// from the existing booking gates. Swaps getDb() + env — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-12-opplevagent-o2-eierdashbord-for-besok O2-3: «Oversikt» ──");
+  try {
+    const { runGardssalgOwnerDashboardO23Tests } = require("../src/routes/gardssalg-owner-dashboard-o2-3.test") as
+      typeof import("../src/routes/gardssalg-owner-dashboard-o2-3.test");
+    const r = await runGardssalgOwnerDashboardO23Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("gardssalg-owner-dashboard-o2-3: " + f);
+    console.log(`  gardssalg-owner-dashboard-o2-3: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("gardssalg-owner-dashboard-o2-3: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-12-opplevagent-o2-eierdashbord-for-besok, O2-4: the
+// «Statistikk» tab — counts == booking-store, own profile only, the AI row
+// from computeAiDeliveries. Swaps getDb() + env — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-12-opplevagent-o2-eierdashbord-for-besok O2-4: «Statistikk» ──");
+  try {
+    const { runGardssalgOwnerDashboardO24Tests } = require("../src/routes/gardssalg-owner-dashboard-o2-4.test") as
+      typeof import("../src/routes/gardssalg-owner-dashboard-o2-4.test");
+    const r = await runGardssalgOwnerDashboardO24Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("gardssalg-owner-dashboard-o2-4: " + f);
+    console.log(`  gardssalg-owner-dashboard-o2-4: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("gardssalg-owner-dashboard-o2-4: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// «Hjelpelinjen»: help.contact exactly once on all four dashboard tabs.
+// Swaps getDb() + env — runSerial.
+runSerial(async () => {
+  console.log("\n── gårdssalg-dashbord: hjelpelinjen på alle fire faner ──");
+  try {
+    const { runGardssalgOwnerDashboardHjelpelinjeTests } = require("../src/routes/gardssalg-owner-dashboard-hjelpelinje.test") as
+      typeof import("../src/routes/gardssalg-owner-dashboard-hjelpelinje.test");
+    const r = await runGardssalgOwnerDashboardHjelpelinjeTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("gardssalg-owner-dashboard-hjelpelinje: " + f);
+    console.log(`  gardssalg-owner-dashboard-hjelpelinje: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("gardssalg-owner-dashboard-hjelpelinje: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-24-opplevagent-eierdashbord-lyst-tema-og-testfunn,
+// slices 5, 7, 8: the claim page sends the logged-in owner to «Oversikt»,
+// «Mine valg» in the shell (no back button, no text under 13px), the lock
+// box only on a locked profile. Swaps getDb() + env — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-24-opplevagent-eierdashbord-lyst-tema-og-testfunn: skive 5, 7, 8 ──");
+  try {
+    const { runGardssalgOwnerDashboardTestfunnTests } = require("../src/routes/gardssalg-owner-dashboard-testfunn.test") as
+      typeof import("../src/routes/gardssalg-owner-dashboard-testfunn.test");
+    const r = await runGardssalgOwnerDashboardTestfunnTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("gardssalg-owner-dashboard-testfunn: " + f);
+    console.log(`  gardssalg-owner-dashboard-testfunn: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("gardssalg-owner-dashboard-testfunn: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-12-opplevagent-o4-epost-og-tekster, O4-3: the owner
+// confirms the address for visit requests (GARDSSALG_NOTIFY_ADDRESS_CONFIRM_ENABLED).
+// Swaps getDb() + env — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-12-opplevagent-o4-epost-og-tekster O4-3: bekreftet adresse for forespørsler ──");
+  try {
+    const { runGardssalgNotifyAddressO43Tests } = require("../src/routes/gardssalg-notify-address-o4-3.test") as
+      typeof import("../src/routes/gardssalg-notify-address-o4-3.test");
+    const r = await runGardssalgNotifyAddressO43Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("gardssalg-notify-address-o4-3: " + f);
+    console.log(`  gardssalg-notify-address-o4-3: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("gardssalg-notify-address-o4-3: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-12-opplevagent-o4-epost-og-tekster, O4-4: «Slik virker
+// det i dag» and the pilot invitation in one register (GARDSSALG_TODAY_TEXTS_ENABLED).
+// Swaps getDb() + env — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-12-opplevagent-o4-epost-og-tekster O4-4: «Slik virker det i dag» og pilottekstene ──");
+  try {
+    const { runGardssalgTodayTextsO44Tests } = require("../src/routes/gardssalg-today-texts-o4-4.test") as
+      typeof import("../src/routes/gardssalg-today-texts-o4-4.test");
+    const r = await runGardssalgTodayTextsO44Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("gardssalg-today-texts-o4-4: " + f);
+    console.log(`  gardssalg-today-texts-o4-4: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("gardssalg-today-texts-o4-4: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-12-opplevagent-o4-epost-og-tekster, O4-5: the guest's
+// reminder the day before a confirmed visit (GARDSSALG_GUEST_REMINDER_ENABLED).
+// Swaps getDb() + env + the mailer — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-12-opplevagent-o4-epost-og-tekster O4-5: påminnelse til gjesten dagen før ──");
+  try {
+    const { runGardssalgGuestReminderO45Tests } = require("../src/services/gardssalg-guest-reminder-o4-5.test") as
+      typeof import("../src/services/gardssalg-guest-reminder-o4-5.test");
+    const r = await runGardssalgGuestReminderO45Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("gardssalg-guest-reminder-o4-5: " + f);
+    console.log(`  gardssalg-guest-reminder-o4-5: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("gardssalg-guest-reminder-o4-5: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-12-opplevagent-o4-epost-og-tekster, O4-5b: the booking
+// e-mails to the producer filed in one CRM thread per booking
+// (GARDSSALG_BOOKING_CRM_ARCHIVE_ENABLED). Pins the main getDb() and swaps the
+// experiences db-factory, env and the mailer (all restored) — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-12-opplevagent-o4-epost-og-tekster O4-5b: produsentens booking-e-poster i CRM-tråden ──");
+  try {
+    const { runGardssalgBookingCrmArchiveO45bTests } = require("../src/services/gardssalg-booking-crm-archive-o4-5b.test") as
+      typeof import("../src/services/gardssalg-booking-crm-archive-o4-5b.test");
+    const r = await runGardssalgBookingCrmArchiveO45bTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("gardssalg-booking-crm-archive-o4-5b: " + f);
+    console.log(`  gardssalg-booking-crm-archive-o4-5b: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("gardssalg-booking-crm-archive-o4-5b: unexpected error: " + String(err?.message || err));
   }
 });
 
@@ -51291,6 +53982,47 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-10-30-rfb-eierportal-testrunde-1, T9 («lagres der du står»,
+// steg 2): ?fragment= regions, the shared script (no re-send on an HTTP
+// answer), one #mv-status, no inline handlers. Swaps getDb() + env + module
+// cache — runSerial.
+runSerial(async () => {
+  console.log("\n── eierportal testrunde 1 T9: lagres der du står, steg 2 ──");
+  try {
+    const { runOwnerFeaturesT9EnhanceTests } = require("../src/routes/owner-features-t9-enhance.test") as
+      typeof import("../src/routes/owner-features-t9-enhance.test");
+    const r = await runOwnerFeaturesT9EnhanceTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("owner-features-t9-enhance: " + f);
+    console.log(`  owner-features-t9-enhance: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-features-t9-enhance: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-10-30-rfb-eierportal-testrunde-1, T10 (forhåndsvisning med
+// konsekvenser): the level preview's sections, hard requirements (no confirm
+// button, POST writes nothing), soft warnings, orderGateReady, and hard
+// requirements ⇔ isEligibleForRealOrder() with orders on. Swaps getDb() +
+// env + module cache — runSerial.
+runSerial(async () => {
+  console.log("\n── eierportal testrunde 1 T10: forhåndsvisning med konsekvenser ──");
+  try {
+    const { runOwnerFeaturesT10PreviewTests } = require("../src/routes/owner-features-t10-preview.test") as
+      typeof import("../src/routes/owner-features-t10-preview.test");
+    const r = await runOwnerFeaturesT10PreviewTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("owner-features-t10-preview: " + f);
+    console.log(`  owner-features-t10-preview: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-features-t10-preview: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // Eierportal testrunde 1, T6 («felles drakt, lys og mørk»): shared colour
 // tokens on «Mine valg», the portal and the owner's «Mine ordrer» list —
 // contrast ≥ 4.5:1 / 3:1 in both themes, no colour inline styles for an
@@ -51309,6 +54041,28 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("owner-ui-tokens-t6: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// Eierportal testrunde 1, T7 («Nyheter og tips» nederst, uten refleks-nei):
+// the question at the top of #gruppe-comms (the last group), equal «Ja takk» /
+// «Ikke nå», a quiet «Nei, ikke spør meg igjen»; «Ikke nå» writes no setting or
+// audit row and rests 90 days (three rounds max); «Ja takk» audited with
+// text_version + placement and undoable; consent text hash pinned per version.
+// Swaps getDb() + env + module cache (restored in finally) — runSerial.
+runSerial(async () => {
+  console.log("\n── eierportal testrunde 1 T7: «Nyheter og tips» nederst ──");
+  try {
+    const { runOwnerFeaturesT7Tests } = require("../src/routes/owner-features-t7.test") as
+      typeof import("../src/routes/owner-features-t7.test");
+    const r = await runOwnerFeaturesT7Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("owner-features-t7: " + f);
+    console.log(`  owner-features-t7: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-features-t7: unexpected error: " + String(err?.message || err));
   }
 });
 
@@ -51541,7 +54295,8 @@ runSerial(async () => {
 
 // dev-request 2026-10-22-rfb-mine-valg-eierbrytere S2e (side v2, AC25–30):
 // «Planlagt» box + «Gi meg beskjed» (interest rows, admin counts), two levels
-// (stored «aktiv»/«full_fart» read as «Ta imot bestillinger»), no fake values,
+// (T8, testrunde-1 AC4: «Minst mulig» / «Utnytte mulighetene», old keys read
+// as aliases, level from the switches, who-chose status line), no fake values,
 // the orders explanation + orderable-items check, the portal cards moved into
 // «Mine valg», the first-login answer in its row. Swaps the getDb() singleton,
 // env vars and the confirm-mail sender (restored in finally) — runSerial.
@@ -51601,6 +54356,66 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-10-22-rfb-mine-valg-eierbrytere S3-1: the owner's
+// auto.affiliations switch on the producer page (affiliations card) and its
+// JSON-LD (memberOf); gate, coming_soon and fail-closed. Swaps getDb() and
+// env — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-10-22-rfb-mine-valg-eierbrytere S3-1: «Vis tilknytninger» på produsentsiden ──");
+  try {
+    const { runOwnerFeaturesS31Tests } = require("../src/routes/owner-features-s3-1.test") as
+      typeof import("../src/routes/owner-features-s3-1.test");
+    const r = await runOwnerFeaturesS31Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("owner-features-s3-1: " + f);
+    console.log(`  owner-features-s3-1: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-features-s3-1: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-10-22-rfb-mine-valg-eierbrytere S3-2: the owner hides
+// single affiliations in «Mine valg» (agent_affiliations.owner_hidden_at),
+// honoured on the producer page and its memberOf; gate, refusals, change log,
+// migration. Swaps getDb() and env — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-10-22-rfb-mine-valg-eierbrytere S3-2: skjul enkelt-tilknytninger ──");
+  try {
+    const { runOwnerFeaturesS32Tests } = require("../src/routes/owner-features-s3-2.test") as
+      typeof import("../src/routes/owner-features-s3-2.test");
+    const r = await runOwnerFeaturesS32Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("owner-features-s3-2: " + f);
+    console.log(`  owner-features-s3-2: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-features-s3-2: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-10-22-rfb-mine-valg-eierbrytere S3-3: the owner's
+// auto.categories switch in the salgskanal sweep (no auto placement, auto rows
+// removed, untouched on a failed lookup) and on the producer page (auto rows
+// not counted); gate, coming_soon, off → on. Swaps getDb() and env — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-10-22-rfb-mine-valg-eierbrytere S3-3: «Plasser meg i salgskanaler automatisk» ──");
+  try {
+    const { runOwnerFeaturesS33Tests } = require("../src/routes/owner-features-s3-3.test") as
+      typeof import("../src/routes/owner-features-s3-3.test");
+    const r = await runOwnerFeaturesS33Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("owner-features-s3-3: " + f);
+    console.log(`  owner-features-s3-3: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-features-s3-3: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-10-22-rfb-mine-valg-eierbrytere S2d-1 (AC21): optional
 // owner_email on POST /admin/test-producer arms the fixture's owner login
 // (agent_knowledge.email + claimed_at, fixture-pinned); magic link → «Mine
@@ -51618,6 +54433,67 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("admin-test-producer-owner-login: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-12-f1-felles-for-ai-kanalene, slice F1-5: the hidden,
+// bookable gårdssalg test producer — reviewer-state dry-run/apply (AK3), a
+// walk over every public surface (AK1) and book_gardssalg by id (AK2).
+// Swaps the experiences DB, env (ADMIN_KEY, BOOKING_DISPATCH_ENABLED) and the
+// mailer — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-12-f1-felles-for-ai-kanalene F1-5: skjult, bookbar testprodusent ──");
+  try {
+    const { runOpplevelserTestProducerHiddenBookableTests } = require("../src/routes/opplevelser-test-producer-hidden-bookable.test") as
+      typeof import("../src/routes/opplevelser-test-producer-hidden-bookable.test");
+    const r = await runOpplevelserTestProducerHiddenBookableTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("opplevelser-test-producer-hidden-bookable: " + f);
+    console.log(`  opplevelser-test-producer-hidden-bookable: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("opplevelser-test-producer-hidden-bookable: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-12-f1-felles-for-ai-kanalene, slice F1-1: source_client
+// (which AI assistant) on gårdssalg bookings — MCP, REST, web form, allow-list.
+// Swaps the experiences DB, BOOKING_DISPATCH_ENABLED and the mailer — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-12-f1-felles-for-ai-kanalene F1-1: source_client på gårdssalg-bookinger ──");
+  try {
+    const { runOpplevelserGardssalgSourceClientTests } = require("../src/routes/opplevelser-gardssalg-source-client.test") as
+      typeof import("../src/routes/opplevelser-gardssalg-source-client.test");
+    const r = await runOpplevelserGardssalgSourceClientTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("opplevelser-gardssalg-source-client: " + f);
+    console.log(`  opplevelser-gardssalg-source-client: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("opplevelser-gardssalg-source-client: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-12-rfb-c1-claude-knapp-sporing-gjenkjenning C1-B2:
+// carts.source_client / orders.source_client (which AI assistant an RFB order
+// came from) over the real /mcp router, the REST cart route and the admin
+// order statistics. Swaps getDb(), the cart test db, the admin-stats dbs and
+// env (restored in finally) — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-12-rfb-c1 C1-B2: source_client på RFB-handlekurv og ordre ──");
+  try {
+    const { runRfbCartSourceClientTests } = require("../src/routes/rfb-cart-source-client.test") as
+      typeof import("../src/routes/rfb-cart-source-client.test");
+    const r = await runRfbCartSourceClientTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-cart-source-client: " + f);
+    console.log(`  rfb-cart-source-client: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-cart-source-client: unexpected error: " + String(err?.message || err));
   }
 });
 
@@ -51728,6 +54604,28 @@ runSerial(async () => {
   }
 });
 
+// Produktimport skive 4-2b: the «Mine valg» switch products.weekly_sync wired
+// to product_auto_sync_state.product_sync_mode (live behind
+// PRODUCT_AUTO_SYNC_ENABLED; flag off = byte-identical page/API, change
+// refused as before; on → 'weekly' + one agent_knowledge_audit row; off →
+// 'off', sync state kept; is_verified = 0 / non-owner refused). Swaps getDb()
+// and env — runSerial.
+runSerial(async () => {
+  console.log("\n── produktimport skive 4-2b: «Mine valg»-bryteren products.weekly_sync ──");
+  try {
+    const { runProductWeeklySyncSwitchTests } = require("../src/owner-features/product-weekly-sync.test") as
+      typeof import("../src/owner-features/product-weekly-sync.test");
+    const r = await runProductWeeklySyncSwitchTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("product-weekly-sync-switch: " + f);
+    console.log(`  product-weekly-sync-switch: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("product-weekly-sync-switch: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-09-09-epost-eksponering-skjerming-mot-masseinnhosting,
 // slice 1: the per-IP e-mail limit (services/email-reveal-guard.ts — switch
 // per host, default off; CCBot never; shared counter per host) and its wiring
@@ -51739,7 +54637,30 @@ runSerial(async () => {
 // Slice 4 adds the Opplevagent gårdssalg producer profile page and its «Vis
 // e-post» endpoint (EMAIL_REVEAL_GUARD_EXPERIENCES, the experiences counter;
 // switch off = byte-identical).
-// Switch off = byte-identical answers; MCP tannlege_info untouched. Sets env
+// S-A5 adds the RFB REST and A2A answers (rfb counter shared with the profile
+// page; switch off = byte-identical; MCP untouched).
+// S-A5 (conversations) adds the public conversation answers: REST
+// /api/conversations*, /samtale/:id, the /api/live and AG-UI streams (rfb
+// counter; switch off = byte-identical), /samtaler and the front page preview.
+// S-A2 adds the higher limit for verified AI readers (forward-confirmed
+// reverse DNS, injected fake resolver; switch off = no DNS lookup).
+// S-A5 adds the dental MCP tannlege_info (same dental counter).
+// S-A4 adds the trap path /kontakt-arkiv on all three hosts (robots.txt
+// Disallow in every group, hidden link on the profile pages, a hit blocks
+// e-mail for that IP for 24 h; tested in the guard, rfb api, dental and
+// experiences profile suites).
+// S-D1 adds the contact-form option per RFB profile (CONTACT_FORM_RFB, default
+// off; flagged profile → form instead of e-mail, POST /produsent/:slug/kontakt
+// forwards via a stubbed sender).
+// S-D2 hides a flagged profile's e-mail in the RFB REST and A2A answers too
+// (same switch; MCP untouched; the buyer's own order keeps it).
+// S-D3a does the same per clinic on finn-tannlege.com (CONTACT_FORM_DENTAL:
+// the form on the clinic pages, POST /klinikk/id/:id/kontakt, the e-mail left
+// out of REST, A2A and MCP tannlege_info).
+// S-D3b does it per gårdssalg producer on opplevagent.no
+// (CONTACT_FORM_EXPERIENCES: the form on /kategori/gardssalg/produsent/:slug,
+// «Vis e-post» 404, POST …/:slug/kontakt; MCP and A2A untouched).
+// Switch off = byte-identical answers. Sets env
 // flags and swaps the dental db-factory (restored in finally) — runSerial,
 // tail position.
 runSerial(async () => {
@@ -51753,6 +54674,26 @@ runSerial(async () => {
     ["rfb profile email reveal", () => (require("../src/routes/rfb-profile-email-reveal.test") as typeof import("../src/routes/rfb-profile-email-reveal.test")).runRfbProfileEmailRevealTests({ log: false })],
     // slice 4: the Opplevagent gårdssalg profile page (/kategori/gardssalg/produsent/:providerSlug) and «Vis e-post» (…/:providerSlug/epost).
     ["experiences profile email reveal", () => (require("../src/routes/experiences-profile-email-reveal.test") as typeof import("../src/routes/experiences-profile-email-reveal.test")).runExperiencesProfileEmailRevealTests({ log: false })],
+    // S-A5 (RFB REST + A2A): card/info/vcard, discover/search contact blocks, cart submit contact_handoffs, agent.json and A2A agent/info (rfb counter; switch off = byte-identical).
+    ["rfb api email reveal", () => (require("../src/routes/rfb-api-email-reveal.test") as typeof import("../src/routes/rfb-api-email-reveal.test")).runRfbApiEmailRevealTests({ log: false })],
+    // S-A5 (conversations): the seller auto-reply's ✉️ line on /api/conversations*, /samtale/:id, /api/live, AG-UI, /samtaler and the front page (rfb counter; switch off = byte-identical).
+    ["rfb conversations email reveal", () => (require("../src/routes/rfb-conversations-email-reveal.test") as typeof import("../src/routes/rfb-conversations-email-reveal.test")).runRfbConversationsEmailRevealTests({ log: false })],
+    // S-A2: a higher limit for AI readers verified by forward-confirmed reverse DNS (fake resolver, no network; switch off = no lookup).
+    ["email reveal ai readers", () => (require("../src/services/email-reveal-ai-readers.test") as typeof import("../src/services/email-reveal-ai-readers.test")).runEmailRevealAiReadersTests({ log: false })],
+    // S-A2 (IP-list slice): OpenAI / Anthropic / Perplexity verified against the operators' published IP lists (fake fetcher, no network; switch off = no fetch).
+    ["email reveal ai reader ip lists", () => (require("../src/services/email-reveal-ai-reader-ip-lists.test") as typeof import("../src/services/email-reveal-ai-reader-ip-lists.test")).runEmailRevealAiReaderIpListsTests({ log: false })],
+    // S-A5: the dental MCP tannlege_info on the same dental counter (switch off = byte-identical).
+    ["dental mcp email reveal", () => (require("../src/routes/dental-mcp-email-reveal.test") as typeof import("../src/routes/dental-mcp-email-reveal.test")).runDentalMcpEmailRevealTests({ log: false })],
+    // S-D1: «Kontaktskjema som valg per profil» on rettfrabonden.com — agents.contact_form_only (admin POST /admin/agents/:id/contact-form-only), the form on /produsent/:slug and POST /produsent/:slug/kontakt (CONTACT_FORM_RFB; switch off = byte-identical; stubbed sender, no network).
+    ["rfb contact form only", () => (require("../src/routes/rfb-contact-form-only.test") as typeof import("../src/routes/rfb-contact-form-only.test")).runRfbContactFormOnlyTests({ log: false })],
+    // S-D2: a contact-form-only profile's e-mail left out of the RFB REST + A2A answers (card/info/vcard, search/discover, cart submit handoffs, catalog offers, agent.json, A2A agent/info, conversations; CONTACT_FORM_RFB; switch off = byte-identical; buyer's own order keeps it; MCP untouched).
+    ["rfb contact form only s-d2", () => (require("../src/routes/rfb-contact-form-only-sd2.test") as typeof import("../src/routes/rfb-contact-form-only-sd2.test")).runRfbContactFormOnlySd2Tests({ log: false })],
+    // S-D3a: the same option per clinic on finn-tannlege.com — dental_agents.contact_form_only (admin POST /admin/dental/agents/:id/contact-form-only), the form on /klinikk/:slug + /klinikk/id/:id, «Vis e-post» 404, POST /klinikk/id/:id/kontakt, and the e-mail left out of REST /api/tannlege/agents[/:id], A2A message/send and MCP tannlege_info (CONTACT_FORM_DENTAL; switch off = byte-identical; stubbed sender, no network).
+    ["dental contact form only", () => (require("../src/routes/dental-contact-form-only.test") as typeof import("../src/routes/dental-contact-form-only.test")).runDentalContactFormOnlyTests({ log: false })],
+    // S-D3b: the same option per gårdssalg producer on opplevagent.no — experience_providers.contact_form_only (admin POST /admin/experiences/providers/:id/contact-form-only), the form on /kategori/gardssalg/produsent/:providerSlug, «Vis e-post» 404, POST …/:providerSlug/kontakt (CONTACT_FORM_EXPERIENCES; switch off = byte-identical; per-host rate store; stubbed sender, no network; MCP/A2A untouched).
+    ["experiences contact form only", () => (require("../src/routes/experiences-contact-form-only.test") as typeof import("../src/routes/experiences-contact-form-only.test")).runExperiencesContactFormOnlyTests({ log: false })],
+    // G1-3: browser-agent form check — /handleliste (RFB order form) + /kategori/gardssalg/book/:slug (Opplevagent visit request): one label per field, visible text byte-identical to main, autocomplete/inputmode tokens.
+    ["forms browser agent g1-3", () => (require("../src/routes/forms-browser-agent-g1-3.test") as typeof import("../src/routes/forms-browser-agent-g1-3.test")).runFormsBrowserAgentG13Tests({ log: false })],
   ] as Array<[string, () => Promise<{ passed: number; failed: number; failures: string[] }>]>) {
     try {
       const r = await load();
@@ -51808,6 +54749,27 @@ runSerial(async () => {
   }
 });
 
+// A2A dev-request 2026-10-26-marketplace-agents-endepunkt-ignorerer-limit
+// (re-specified 2026-10-28): GET /api/marketplace/agents keeps the 50 cap,
+// pages with limit/offset without overlap or gaps (rowid tie-break), reads a
+// negative/non-numeric offset as 0, and every row carries umbrella_type.
+// Swaps the getDb() singleton (restored in finally) — runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-10-26-marketplace-agents: limit/offset-paginering og umbrella_type ──");
+  try {
+    const { runMarketplaceAgentsPagingTests } = require("../src/routes/marketplace-agents-paging.test") as
+      typeof import("../src/routes/marketplace-agents-paging.test");
+    const r = await runMarketplaceAgentsPagingTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("marketplace-agents-paging: " + f);
+    console.log(`  marketplace-agents-paging: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("marketplace-agents-paging: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // A2A dev-request 2026-10-28-rfb-okologisk-merking-debio-register-og-
 // tekstrevisjon, S0 (P0, Debio complaint): no organic claim on any public read
 // surface without a valid Debio status (debio_verified = 1 until S1) — profile
@@ -51852,6 +54814,54 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("organic-claim-gate-s3b: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// A2A dev-request 2026-10-28-rfb-okologisk-merking-debio-register-og-
+// tekstrevisjon, S3c (the owner's own text): RFB_ORGANIC_CLAIM_GATE +
+// RFB_ORGANIC_OWNER_GATE — owner save stored unchanged with organic_notice,
+// portal message + org.nr. form, POST /eier/:id/org-nr (candidate only, never
+// agents.org_nr), register sync → pending owner_org_nr review row, profile
+// page NO/EN/SV drops organic sentences from owner-written about for a
+// producer without a valid Debio status. Swaps the getDb() singleton, env
+// vars, fetch and console.log (restored in finally) — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-10-28-rfb-okologisk-merking S3c: eierens egen tekst og org.nr. ──");
+  try {
+    const { runOrganicOwnerGateS3cTests } = require("../src/routes/organic-owner-gate-s3c.test") as
+      typeof import("../src/routes/organic-owner-gate-s3c.test");
+    const r = await runOrganicOwnerGateS3cTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("organic-owner-gate-s3c: " + f);
+    console.log(`  organic-owner-gate-s3c: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("organic-owner-gate-s3c: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// A2A dev-request 2026-10-28-rfb-okologisk-merking-debio-register-og-
+// tekstrevisjon, S3c-2 (the owner's own text on every public read):
+// getAgentInfo (GET /agents/:id/info, MCP lokal_info), A2A agent.json
+// x-knowledge, /llms-full.txt and the SEO translation / related-preview
+// helpers drop organic sentences from an owner-written about of a producer
+// without a valid Debio status, behind RFB_ORGANIC_CLAIM_GATE +
+// RFB_ORGANIC_OWNER_GATE. Swaps the getDb() singleton, env vars and
+// console.log (restored in finally) — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-10-28-rfb-okologisk-merking S3c-2: eiertekst på alle offentlige lesesider ──");
+  try {
+    const { runOrganicOwnerGateS3c2Tests } = require("../src/routes/organic-owner-gate-s3c2.test") as
+      typeof import("../src/routes/organic-owner-gate-s3c2.test");
+    const r = await runOrganicOwnerGateS3c2Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("organic-owner-gate-s3c2: " + f);
+    console.log(`  organic-owner-gate-s3c2: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("organic-owner-gate-s3c2: unexpected error: " + String(err?.message || err));
   }
 });
 
@@ -51914,6 +54924,128 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("debio-register-s1c: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// økologi S1d: manual Debio register link (POST /admin/debio/match-review/manual,
+// dry run by default) + the profile-name tagline fix in the name match. Pins
+// the getDb() singleton and sets ADMIN_KEY / OWNER_FEATURES_* (restored in
+// finally) — runSerial.
+runSerial(async () => {
+  console.log("\n── økologi S1d: manuell Debio-registerkobling ──");
+  try {
+    const { runDebioRegisterS1dTests } = require("../src/services/debio-register-s1d.test") as
+      typeof import("../src/services/debio-register-s1d.test");
+    const r = await runDebioRegisterS1dTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("debio-register-s1d: " + f);
+    console.log(`  debio-register-s1d: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("debio-register-s1d: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// økologi S3f: read-only GET /admin/debio/organic-claims-summary (daily
+// organic-word counts per Debio status, unverified alert + sample). Pins the
+// getDb() singleton and sets ADMIN_KEY (restored in finally) — runSerial.
+runSerial(async () => {
+  console.log("\n── økologi S3f: daglig opptelling av økologi-ord ──");
+  try {
+    const { runOrganicClaimsSummaryS3fTests } = require("../src/services/organic-claims-summary-s3f.test") as
+      typeof import("../src/services/organic-claims-summary-s3f.test");
+    const r = await runOrganicClaimsSummaryS3fTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("organic-claims-summary-s3f: " + f);
+    console.log(`  organic-claims-summary-s3f: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("organic-claims-summary-s3f: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// økologi S4a: Debio certificate-detail client + normalizer + read-only probe
+// (POST /admin/debio/cert-detail-probe). Pins the getDb() singleton and sets
+// ADMIN_KEY / clears DEBIO_REGISTER_EXTRA_CA_PEM (restored in finally) — runSerial.
+runSerial(async () => {
+  console.log("\n── økologi S4a: Debio sertifikatdetalj-probe ──");
+  try {
+    const { runDebioCertDetailS4aTests } = require("../src/services/debio-cert-detail-s4a.test") as
+      typeof import("../src/services/debio-cert-detail-s4a.test");
+    const r = await runDebioCertDetailS4aTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("debio-cert-detail-s4a: " + f);
+    console.log(`  debio-cert-detail-s4a: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("debio-cert-detail-s4a: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// økologi S4a-2: the cert-detail probe takes registerSid and uses the
+// register row's certificates[].enquiryOrigSid (normalizer + route; the field
+// is never persisted). Pins the getDb() singleton and sets ADMIN_KEY /
+// RFB_DEBIO_REGISTER_SYNC / clears DEBIO_REGISTER_EXTRA_CA_PEM (restored in
+// finally) — runSerial.
+runSerial(async () => {
+  console.log("\n── økologi S4a-2: sertifikatdetalj-probe med registerSid ──");
+  try {
+    const { runDebioCertDetailS4a2Tests } = require("../src/services/debio-cert-detail-s4a2.test") as
+      typeof import("../src/services/debio-cert-detail-s4a2.test");
+    const r = await runDebioCertDetailS4a2Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("debio-cert-detail-s4a2: " + f);
+    console.log(`  debio-cert-detail-s4a2: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("debio-cert-detail-s4a2: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// økologi S4b-1: normalizeCertDetail() reads Debio's real getcertificatedetail
+// format (top-level certificateDetailPos[]; partnerFullName never read). Pins
+// the getDb() singleton and sets ADMIN_KEY / clears DEBIO_REGISTER_EXTRA_CA_PEM
+// (restored in finally) — runSerial.
+runSerial(async () => {
+  console.log("\n── økologi S4b-1: sertifikatdetalj, ekte Debio-format ──");
+  try {
+    const { runDebioCertDetailS4b1Tests } = require("../src/services/debio-cert-detail-s4b1.test") as
+      typeof import("../src/services/debio-cert-detail-s4b1.test");
+    const r = await runDebioCertDetailS4b1Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("debio-cert-detail-s4b1: " + f);
+    console.log(`  debio-cert-detail-s4b1: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("debio-cert-detail-s4b1: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// økologi S4b-2: weekly storage of Debio certificate-detail lines
+// (services/debio-cert-detail-sync.ts, agent_debio_cert_detail, POST
+// /admin/debio/cert-detail-sync, GET /admin/debio/cert-detail-status) behind
+// RFB_DEBIO_CERT_DETAIL_SYNC (off). Pins the getDb() singleton, replaces
+// globalThis.fetch with a throwing stub and sets ADMIN_KEY /
+// RFB_DEBIO_CERT_DETAIL_SYNC / clears DEBIO_REGISTER_EXTRA_CA_PEM (all restored
+// in finally) — runSerial.
+runSerial(async () => {
+  console.log("\n── økologi S4b-2: ukentlig lagring av sertifikatdetalj ──");
+  try {
+    const { runDebioCertDetailS4b2Tests } = require("../src/services/debio-cert-detail-s4b2.test") as
+      typeof import("../src/services/debio-cert-detail-s4b2.test");
+    const r = await runDebioCertDetailS4b2Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("debio-cert-detail-s4b2: " + f);
+    console.log(`  debio-cert-detail-s4b2: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("debio-cert-detail-s4b2: unexpected error: " + String(err?.message || err));
   }
 });
 
@@ -52026,7 +55158,6 @@ runSerial(async () => {
 // staged only in product_import_candidates (not on profile / offers / feed),
 // read-only preview diff, merge-publish as owner_import with owner lock and
 // catalog sync (not orderable alone), 3 fetches per UTC day, concurrency cap.
-// Swaps the getDb() singleton and env (restored in finally) — runSerial, tail position.
 runSerial(async () => {
   console.log("\n── produktimport skive 3-1: eierhenting fra egen nettside ──");
   try {
@@ -52064,11 +55195,98 @@ runSerial(async () => {
   }
 });
 
+runSerial(async () => {
+  console.log("\n── produktimport punkt 4: tilbudskort øverst i portalen ──");
+  try {
+    const { runOwnerProductImportOfferTests } = require("../src/routes/owner-product-import-offer.test") as
+      typeof import("../src/routes/owner-product-import-offer.test");
+    const r = await runOwnerProductImportOfferTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("owner-product-import-offer: " + f);
+    console.log(`  owner-product-import-offer: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-product-import-offer: unexpected error: " + String(err?.message || err));
+  }
+});
+
+runSerial(async () => {
+  console.log("\n── produktimport punkt 3+5: «Sjekk prisen» og årsakstekst ──");
+  try {
+    const { runOwnerProductImportMarkingTests } = require("../src/routes/owner-product-import-marking.test") as
+      typeof import("../src/routes/owner-product-import-marking.test");
+    const r = await runOwnerProductImportMarkingTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("owner-product-import-marking: " + f);
+    console.log(`  owner-product-import-marking: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-product-import-marking: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // Produktimport skive 3b-1: outreach pre-extraction (admin only) — flag-gated
 // POST /admin/product-import/prepare + GET report (JSON / Norwegian md);
 // controls (category label, alcohol, duplicate/unchanged, unanchored price,
 // LLM tier only at measured accuracy ≥ 0.95); nothing public, no e-mail,
 // not counted in the owner's daily fetch limit.
+// Swaps the getDb() singleton and env (restored in finally) — runSerial, tail position.
+// Varer klare ved første innlogging, slice 1: henting ved overtakelse + admin-pulje (flagg PRODUCT_PREFETCH_OWNER_ENABLED).
+// Swaps the getDb() singleton and env (restored in finally) — runSerial.
+runSerial(async () => {
+  console.log("\n── varer klare ved første innlogging: henting ved overtakelse ──");
+  try {
+    const { runTakeoverPrefetchTests } = require("../src/services/product-import/takeover-prefetch.test") as
+      typeof import("../src/services/product-import/takeover-prefetch.test");
+    const r = await runTakeoverPrefetchTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("takeover-prefetch: " + f);
+    console.log(`  takeover-prefetch: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("takeover-prefetch: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// Varer klare ved første innlogging, slice 2: kortet «Varene dine er hentet», e-postlinjen og token-løs forslagsside.
+// Swaps the getDb() singleton and env (restored in finally) — runSerial.
+runSerial(async () => {
+  console.log("\n── varer klare ved første innlogging: kortet og e-postlinjen ──");
+  try {
+    const { runOwnerProductImportReadyCardTests } = require("../src/routes/owner-product-import-ready-card.test") as
+      typeof import("../src/routes/owner-product-import-ready-card.test");
+    const r = await runOwnerProductImportReadyCardTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("owner-product-import-ready-card: " + f);
+    console.log(`  owner-product-import-ready-card: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-product-import-ready-card: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// Varer klare ved første innlogging, punkt 9 (AK9): nye eiere rett til eiersiden etter bekreftet kode.
+// Swaps the getDb() singleton and env (restored in finally) — runSerial.
+runSerial(async () => {
+  console.log("\n── nye eiere rett til eiersiden etter bekreftet kode ──");
+  try {
+    const { runOwnerClaimDirectPortalTests } = require("../src/routes/owner-claim-direct-portal.test") as
+      typeof import("../src/routes/owner-claim-direct-portal.test");
+    const r = await runOwnerClaimDirectPortalTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("owner-claim-direct-portal: " + f);
+    console.log(`  owner-claim-direct-portal: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-claim-direct-portal: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // Swaps the getDb() singleton and env (restored in finally) — runSerial, tail position.
 runSerial(async () => {
   console.log("\n── produktimport skive 3b-1: forhåndsuttrekk før utsendelse ──");
@@ -52083,6 +55301,25 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("outreach-prepare: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// Vareforslag uten abonnement og gavekort (dev-request 2026-11-29-rfb-vareforslag-uten-
+// abonnement-og-gavekort-og-hel-liste-i-rapporten, AK1/AK2): Shopify product_type/tags,
+// WooCommerce subscription types, gift cards vs gift packs. PURE.
+runSerial(async () => {
+  console.log("\n── produktimport: abonnement og gavekort tas ut ──");
+  try {
+    const { runSubscriptionGiftCardTests } = require("../src/services/product-import/subscription-giftcard.test") as
+      typeof import("../src/services/product-import/subscription-giftcard.test");
+    const r = runSubscriptionGiftCardTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("subscription-giftcard: " + f);
+    console.log(`  subscription-giftcard: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("subscription-giftcard: unexpected error: " + String(err?.message || err));
   }
 });
 
@@ -52149,6 +55386,71 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("content-correction-owner-consent: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// Daniel 2026-11-07 (Lega): POST /admin/agents/content-correction field
+// "address" — audited address correction; resets the geocode on a real
+// change and never touches field_provenance (verdict unchanged). Own
+// ":memory:" DB via the route's seam;
+// sets ADMIN_KEY only if unset (restored) — runSerial.
+runSerial(async () => {
+  console.log("\n── content-correction: adresse ──");
+  try {
+    const { runAdminAgentsContentCorrectionAddressTests } = require("../src/routes/admin-agents-content-correction-address.test") as
+      typeof import("../src/routes/admin-agents-content-correction-address.test");
+    const r = await runAdminAgentsContentCorrectionAddressTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("content-correction-address: " + f);
+    console.log(`  content-correction-address: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("content-correction-address: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-30-rfb-gammelt-lager-om-oss-og-telefon-repareres (point 6,
+// AK4): content-correction removes a phone; the automatic phone writers do not
+// fill the same number back in. Global DB handle, ADMIN_KEY,
+// GOOGLE_PLACES_API_KEY, global fetch, the phone-guard fetch stub and the
+// Places address switch are swapped and restored in finally — runSerial.
+runSerial(async () => {
+  console.log("\n── content-correction: telefon ──");
+  try {
+    const { runContentCorrectionPhoneTests } = require("../src/routes/admin-agents-content-correction-phone.test") as
+      typeof import("../src/routes/admin-agents-content-correction-phone.test");
+    const r = await runContentCorrectionPhoneTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("content-correction-phone: " + f);
+    console.log(`  content-correction-phone: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("content-correction-phone: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-08-rfb-adresse-skriveveier-respekterer-admin-retting:
+// automatic address write paths (PUT /admin/knowledge with/without
+// allow_correct, PUT /agents/:id/knowledge admin lane, Brreg backfill,
+// Places batch, homepage batch) leave an admin-corrected address alone.
+// Global DB handle, ADMIN_KEY, GOOGLE_PLACES_API_KEY, ANTHROPIC_API_KEY,
+// global fetch and the Places address switch are swapped and restored in
+// finally — runSerial.
+runSerial(async () => {
+  console.log("\n── admin-corrected address guard ──");
+  try {
+    const { runAdminCorrectedAddressGuardTests } = require("../src/routes/admin-corrected-address-guard.test") as
+      typeof import("../src/routes/admin-corrected-address-guard.test");
+    const r = await runAdminCorrectedAddressGuardTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("admin-corrected-address-guard: " + f);
+    console.log(`  admin-corrected-address-guard: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("admin-corrected-address-guard: unexpected error: " + String(err?.message || err));
   }
 });
 
@@ -52282,5 +55584,1142 @@ runSerial(async () => {
       failed++;
       failures.push(`${label}: unexpected error: ` + String(err?.message || err));
     }
+  }
+});
+
+// A2A dev-request 2026-08-14-fetch-vegg-headless-fallback, slice R1: POST
+// /admin/experiences-rejected-rejudge — id-based headless re-render + re-judge
+// of `rejected` rows; MATCH + explicit apply moves rejected -> needs_review
+// with one stamp + one audit row. Own in-memory-db harness (mirrors the
+// requarantine-rejudge block); swaps env, globalThis.fetch and the route's
+// render seam (restored in finally) — runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── fetch-vegg R1: rejected-rejudge (headless) ──");
+  try {
+    const { runOpplevelserRejectedRejudgeTests } = require("../src/routes/opplevelser-rejected-rejudge.test") as
+      typeof import("../src/routes/opplevelser-rejected-rejudge.test");
+    const r = await runOpplevelserRejectedRejudgeTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("opplevelser-rejected-rejudge: " + f);
+    console.log(`  opplevelser-rejected-rejudge: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("opplevelser-rejected-rejudge: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// Skive C1 (dev-request 2026-10-28-rfb-uttrekk-adresse-og-hjemmeside-
+// forverring, AC4): POST /admin/homepage-provenance-batch's default
+// auto-select excludes only profiles with a homepage source on
+// address/phone/email (a homepage source on website/about no longer
+// excludes); cohort route + pool-blocker-explain mirror agree. Swaps the
+// getDb() singleton, global fetch, ADMIN_KEY and ANTHROPIC_API_KEY (restored
+// in finally) — runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── C1: homepage-provenance-batch auto-select — kun kontaktfelt-hjemmesidekilde ekskluderer ──");
+  try {
+    const { runHomepageProvenanceContactFieldSelectorTests } = require("../src/routes/homepage-provenance-contact-field-selector.test") as
+      typeof import("../src/routes/homepage-provenance-contact-field-selector.test");
+    const r = await runHomepageProvenanceContactFieldSelectorTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("homepage-provenance-contact-field-selector: " + f);
+    console.log(`  homepage-provenance-contact-field-selector: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("homepage-provenance-contact-field-selector: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// Produktimport skive 4-1: weekly auto-sync of a verified owner's products from
+// their own website (flag PRODUCT_AUTO_SYNC_ENABLED, default off) — price/unit
+// changes applied as owner_auto_sync, new products staged only, not-found →
+// out of stock (never deleted), three deviation locks (fetch failure, > 50 %
+// missing, price ± 50 %) with zero product changes, 3 locks in a row → mode
+// off, flag-off tick writes nothing. Swaps the getDb() singleton and env
+// (restored in finally) — runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── produktimport skive 4-1: ukentlig synk fra egen nettside ──");
+  try {
+    const { runAutoSyncTests } = require("../src/services/product-import/auto-sync.test") as
+      typeof import("../src/services/product-import/auto-sync.test");
+    const r = await runAutoSyncTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("product-auto-sync: " + f);
+    console.log(`  product-auto-sync: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("product-auto-sync: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// Produktimport skive 4-2a (= skive 4a + visibility): the «Hold prisene
+// oppdatert automatisk hver uke» box on the import page (ticked publish →
+// product_sync_mode 'weekly' + change-log row in the publish transaction;
+// unticked → unchanged; hidden with the flag off or is_verified = 0), the
+// owner's auto-sync status and the profile page's «Oppdatert automatisk fra
+// <domene> <dato>» (flag off = unchanged). Swaps the getDb() singleton and env
+// (restored in finally) — runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── produktimport skive 4-2a: ukentlig-boks på importsiden + synlighet ──");
+  try {
+    const { runOwnerImportAutoSyncTests } = require("../src/routes/owner-product-import-auto-sync.test") as
+      typeof import("../src/routes/owner-product-import-auto-sync.test");
+    const r = await runOwnerImportAutoSyncTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("product-import-weekly-box: " + f);
+    console.log(`  product-import-weekly-box: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("product-import-weekly-box: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// Produktimport skive 4-2c: receipt nudge to «Mine valg» weekly_sync after a
+// publish, products.weekly_sync in the owner change log, status-line escaping.
+// Swaps the getDb() singleton and env (restored in finally) — runSerial.
+runSerial(async () => {
+  console.log("\n── produktimport skive 4-2c: kvittering → Mine valg + endringslogg ──");
+  try {
+    const { runOwnerImportWeeklyNudgeTests } = require("../src/routes/owner-product-import-weekly-nudge.test") as
+      typeof import("../src/routes/owner-product-import-weekly-nudge.test");
+    const r = await runOwnerImportWeeklyNudgeTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("product-import-weekly-nudge: " + f);
+    console.log(`  product-import-weekly-nudge: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("product-import-weekly-nudge: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-05-eierflagg-koblet-til-pilotlisten: PRODUCT_IMPORT_ENABLED,
+// OWNER_ORDER_EMAIL_ENABLED, OWNER_UNIFIED_SESSION_ENABLED and
+// PRODUCT_IMPORT_OUTREACH_ENABLED accept exactly "pilot" (on only for owners in
+// OWNER_FEATURES_ALLOWED_SUBJECTS); "1"/"true" unchanged; anything else off.
+// Per call site, the admin prepare route's per-id rejection and the switch
+// probe's mode report. Swaps the getDb() singleton and env (restored in
+// finally) — runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── eierflagg med pilotmodus (OWNER_FEATURES_ALLOWED_SUBJECTS) ──");
+  try {
+    const { runOwnerFlagPilotTests } = require("../src/owner-features/owner-flag-pilot.test") as
+      typeof import("../src/owner-features/owner-flag-pilot.test");
+    const r = await runOwnerFlagPilotTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("owner-flag-pilot: " + f);
+    console.log(`  owner-flag-pilot: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-flag-pilot: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// A2A dev-request 2026-10-16-mcp-beskrivelser-intensjonsord-og-lint, S6: the
+// shared lint for MCP tool titles and descriptions on all three servers (no
+// directive wording, no other brand's names, the dental brand guards, no RFB
+// certification claims) and the S6 texts of lokal_search / lokal_find_offers.
+// Swaps PAYMENTS_ENABLED / ORDER_AGENT_ACTIONS_ENABLED / ORDER_MESSAGES_ENABLED
+// (restored in finally) — runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── MCP-beskrivelser: delt lint (S6) ──");
+  try {
+    const { runMcpDescriptionPolicyTests } = require("../src/routes/mcp-description-policy.test") as
+      typeof import("../src/routes/mcp-description-policy.test");
+    const r = await runMcpDescriptionPolicyTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("mcp-description-policy: " + f);
+    console.log(`  mcp-description-policy: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("mcp-description-policy: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// A2A dev-request 2026-10-16-mcp-beskrivelser-intensjonsord-og-lint, S7 + S9:
+// the five Opplevagent tools open with the user's intent (gårdssalg, smaking og
+// drikke, decision 1=B) — no broad word from alternative A in any first
+// sentence, intent words from src/config/mcp-intent-terms.ts in
+// discover_experiences and discover_gardssalg, and the gårdssalg tools say they
+// do not sell or order products. Read-only; runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── Opplevagent: verktøy-metadata (S7/S9) ──");
+  try {
+    const { runOpplevagentToolMetadataTests } = require("../src/routes/opplevagent-tool-metadata.test") as
+      typeof import("../src/routes/opplevagent-tool-metadata.test");
+    const r = runOpplevagentToolMetadataTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("opplevagent-tool-metadata: " + f);
+    console.log(`  opplevagent-tool-metadata: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("opplevagent-tool-metadata: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-06-rfb-krav-for-portal-og-okter-ved-eierskifte point 1:
+// GET /admin/owner-gate-impact — READ-ONLY count of profiles without a verified
+// owner and live sessions / login links OWNER_VERIFIED_OWNER_GATE_ENABLED would
+// stop. Own in-memory DB via its seam; toggles the gate env (restored in
+// finally) — runSerial.
+runSerial(async () => {
+  console.log("\n── admin-owner-gate-impact: hvem eiergaten ville stoppe ──");
+  try {
+    const { runAdminOwnerGateImpactTests } = require("../src/routes/admin-owner-gate-impact.test") as
+      typeof import("../src/routes/admin-owner-gate-impact.test");
+    const r = await runAdminOwnerGateImpactTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("admin-owner-gate-impact: " + f);
+    console.log(`  admin-owner-gate-impact: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("admin-owner-gate-impact: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-09-02-dental-permanent-triage-needs-review-drain, slice 3c-1:
+// the deterministic dental-triage job + POST /admin/dental/triage/{dry-run,run}.
+// Own in-memory dental/main DBs, swaps ADMIN_KEY / DENTAL_TRIAGE_JOB_ENABLED
+// (restored in finally) — runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── dental-triage: needs_review-drenering (skive 3c-1) ──");
+  try {
+    const { runDentalTriageTests } = require("../src/services/dental-triage.test") as
+      typeof import("../src/services/dental-triage.test");
+    const r = await runDentalTriageTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("dental-triage: " + f);
+    console.log(`  dental-triage: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("dental-triage: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-09-02-dental-permanent-triage-needs-review-drain, slice 3c-2:
+// the dental-triage judgement file queue (AVVIS / KATALOGKLASSE), its no-LLM
+// apply step and GET /admin/dental/triage/{judge-candidates,judgement-status}.
+// Own in-memory dental/main DBs, stubbed GitHub, global fetch asserted unused —
+// runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── dental-triage-judgement-job: skjønnskø (skive 3c-2) ──");
+  try {
+    const { runDentalTriageJudgementJobTests } = require("../src/services/dental-triage-judgement-job.test") as
+      typeof import("../src/services/dental-triage-judgement-job.test");
+    const r = await runDentalTriageJudgementJobTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("dental-triage-judgement-job: " + f);
+    console.log(`  dental-triage-judgement-job: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("dental-triage-judgement-job: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// POST /admin/orders/close-stale: old RFB orders closed as cancelled /
+// legacy_cleanup with no e-mail, no trust event and no payment change; the
+// 30-day contact sweep then picks them up. Own in-memory DB, adopt-ambient
+// admin key, stubbed mail (restored in finally) — runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── admin-orders: close-stale (legacy_cleanup) ──");
+  try {
+    const { runAdminOrdersCloseStaleTests } = require("../src/routes/admin-orders-close-stale.test") as
+      typeof import("../src/routes/admin-orders-close-stale.test");
+    const r = await runAdminOrdersCloseStaleTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("admin-orders-close-stale: " + f);
+    console.log(`  admin-orders-close-stale: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("admin-orders-close-stale: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-10-16-opplevagent-katalogfakta-alder-og-title-no, slice
+// S3a: GET /admin/experience-facts-candidates + applyExperienceFactsProposals()
+// behind POST /admin/experience-facts-write (dry-run default, server-side
+// fetch + verbatim excerpt, fill-only, scope + publish gate per item).
+// api.anthropic.com is counted and asserted zero. Own in-memory DBs,
+// globalThis.fetch stubbed (restored in finally) — runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-10-16-opplevagent-katalogfakta S3a: experience-facts-proposals ──");
+  try {
+    const { runExperienceFactsProposalsTests } = require("../src/routes/experience-facts-proposals.test") as
+      typeof import("../src/routes/experience-facts-proposals.test");
+    const r = await runExperienceFactsProposalsTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("experience-facts-proposals: " + f);
+    console.log(`  experience-facts-proposals: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("experience-facts-proposals: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// Admin order statistics, slices S1+S2+S3: GET /admin/api/ordre/{oversikt,liste,eksport.csv},
+// GET /admin/ordre, pilot-status agreement, S3 referrals (contact_clicks, bot
+// and test clicks apart) + «levert til AI-assistent» —
+// read-only RFB order + Opplevagent gårdssalg counts, test data apart, no
+// buyer/guest data. Own in-memory lokal/experiences DBs pinned on the route
+// module, swaps ADMIN_KEY / ENABLE_EXPERIENCES (restored in finally) —
+// runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── admin-order-stats: GET /admin/api/ordre/{oversikt,liste,eksport.csv} + /admin/ordre (S1+S2+S3) ──");
+  try {
+    const { runAdminOrderStatsTests } = require("../src/routes/admin-order-stats.test") as
+      typeof import("../src/routes/admin-order-stats.test");
+    const r = await runAdminOrderStatsTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("admin-order-stats: " + f);
+    console.log(`  admin-order-stats: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("admin-order-stats: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-10-23-admin-ordre-og-henvisningsdashbord, slice S5:
+// nightly frozen day sums (admin_order_daily_sums) for the admin order /
+// referral dashboard and the read rule in oversikt (AC7: a deleted row does
+// not change a past day). Own in-memory DBs pinned on the route module,
+// swaps ADMIN_KEY / ADMIN_ORDER_DAILY_SUMS_DISABLED (restored in finally) —
+// runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── admin-order-daily-sums: nightly frozen day sums + oversikt read rule (S5) ──");
+  try {
+    const { runAdminOrderDailySumsTests } = require("../src/services/admin-order-daily-sums.test") as
+      typeof import("../src/services/admin-order-daily-sums.test");
+    const r = await runAdminOrderDailySumsTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("admin-order-daily-sums: " + f);
+    console.log(`  admin-order-daily-sums: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("admin-order-daily-sums: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// Claude directory checklist (2026-11-07): the hidden RFB test fixture
+// (catalog_hidden = 1) is still described by id on lokal_info (orderable by
+// product id), but its contact details and vCard link appear in no public
+// answer — lokal_info, the MCP producer resource, A2A agent/info, the seller
+// auto-reply and contact_handoffs. A visible producer's answer is unchanged;
+// the admin as-public view follows its existing rule. Swaps
+// OWNER_VISIBILITY_ENFORCE_BY_ID (restored in finally) — runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── RFB: skjult testprodusent uten kontaktinfo ──");
+  try {
+    const { runRfbHiddenContactOmissionTests } = require("../src/routes/rfb-hidden-contact-omission.test") as
+      typeof import("../src/routes/rfb-hidden-contact-omission.test");
+    const r = await runRfbHiddenContactOmissionTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-hidden-contact-omission: " + f);
+    console.log(`  rfb-hidden-contact-omission: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-hidden-contact-omission: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// Katalog skive 6 (N1 from #1427): a hidden row shows no links, images or contact
+// text in about on lokal_info, the MCP resource and A2A agent/info.
+runSerial(async () => {
+  console.log("\n── Skjult rad: ingen lenker, bilder eller kontakttekst (N1) ──");
+  try {
+    const { runHiddenRowN1Tests } = require("../src/services/hidden-row-n1.test") as
+      typeof import("../src/services/hidden-row-n1.test");
+    const r = await runHiddenRowN1Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("hidden-row-n1: " + f);
+    console.log(`  hidden-row-n1: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("hidden-row-n1: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// Eierkrav E1: GET /admin/claims/auto-approval-audit — read-only audit of
+// automatic owner-claim approvals (assessment, CRM thread, claim_approved
+// message, delivery within 1 h → verdict). Own in-memory DB pinned on getDb(),
+// swaps ADMIN_KEY / ANALYTICS_ADMIN_KEY and the claim flags (restored in
+// finally) — runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── eierkrav E1: auto-approval-audit ──");
+  try {
+    const { runClaimAutoApprovalAuditE1Tests } = require("../src/routes/claim-auto-approval-audit-e1.test") as
+      typeof import("../src/routes/claim-auto-approval-audit-e1.test");
+    const r = await runClaimAutoApprovalAuditE1Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("claim-auto-approval-audit-e1: " + f);
+    console.log(`  claim-auto-approval-audit-e1: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("claim-auto-approval-audit-e1: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-10-rfb-registreringer-og-eierkrav-folges-opp, slice S2:
+// record-only pre-check recommendation for self-registered profiles
+// (registration-precheck.ts), the review-queue fields, the admin precheck
+// route and the /register trigger. Own in-memory DB pinned on getDb(), stubbed
+// network deps, swaps ADMIN_KEY / REGISTRATION_PRECHECK_ENABLED and the
+// indexnow-service cache entry (restored in finally) — runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── S2: registrerings-forhåndssjekk (record-only) ──");
+  try {
+    const { runRegistrationPrecheckTests } = require("../src/services/registration-precheck.test") as
+      typeof import("../src/services/registration-precheck.test");
+    const r = await runRegistrationPrecheckTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("registration-precheck: " + f);
+    console.log(`  registration-precheck: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("registration-precheck: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-10-rfb-registreringer-og-eierkrav-folges-opp S4a: a
+// verified owner sees «Under godkjenning» (200, noindex, private) instead of
+// the 404 on their own unvetted self-registered profile
+// (OWNER_PENDING_PROFILE_VIEW_ENABLED, default off); everyone else keeps the
+// 404. Own in-memory DB pinned on getDb(), swaps the flag (restored in
+// finally) — runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── S4a: eier ser «Under godkjenning» på egen profil ──");
+  try {
+    const { runOwnerPendingProfileViewS4aTests } = require("../src/routes/owner-pending-profile-view-s4a.test") as
+      typeof import("../src/routes/owner-pending-profile-view-s4a.test");
+    const r = await runOwnerPendingProfileViewS4aTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("owner-pending-profile-view-s4a: " + f);
+    console.log(`  owner-pending-profile-view-s4a: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-pending-profile-view-s4a: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// S1 2026-11-10: flagged confirmation mail after a successful public
+// POST /register (REGISTRATION_CONFIRMATION_EMAIL_ENABLED, 24 h per address).
+// Own in-memory DB pinned on getDb(), stubs the emailService transporter and
+// sets the flag (both restored in finally) — runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── registrering: bekreftelses-e-post (S1) ──");
+  try {
+    const { runRegistrationConfirmationTests } = require("../src/services/registration-confirmation.test") as
+      typeof import("../src/services/registration-confirmation.test");
+    const r = await runRegistrationConfirmationTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("registration-confirmation: " + f);
+    console.log(`  registration-confirmation: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("registration-confirmation: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-10-rfb-bakke-rydding-dublett-og-innlimte-varer S2:
+// POST /admin/agents/products-tab-cleanup — splits pasted tab-separated
+// product rows of one profile (dry-run default, curated lock, audit with old
+// value, catalog rename/retire). Own in-memory DB pinned on getDb(), sets
+// ADMIN_KEY only if unset (both restored in finally) — runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── S2: produkter med innlimte tabulatorrader ──");
+  try {
+    const { runAdminAgentsProductsTabCleanupTests } = require("../src/routes/admin-agents-products-tab-cleanup.test") as
+      typeof import("../src/routes/admin-agents-products-tab-cleanup.test");
+    const r = await runAdminAgentsProductsTabCleanupTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("products-tab-cleanup: " + f);
+    console.log(`  products-tab-cleanup: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("products-tab-cleanup: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-10-rfb-registreringer-og-eierkrav-folges-opp S4b:
+// GET /admin/agents/self-registered-review-queue marks owner_confirmed
+// (customerRuleSql) + owner_label «eier bekreftet», sorts those rows first
+// (each group oldest first) and adds owner_confirmed_count; read-only.
+// Own in-memory DB pinned on getDb(), sets ADMIN_KEY (restored in finally)
+// — runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── S4b: registreringskø med «eier bekreftet» øverst ──");
+  try {
+    const { runSelfRegisteredQueueOwnerS4bTests } = require("../src/routes/self-registered-queue-owner-s4b.test") as
+      typeof import("../src/routes/self-registered-queue-owner-s4b.test");
+    const r = await runSelfRegisteredQueueOwnerS4bTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("self-registered-queue-owner-s4b: " + f);
+    console.log(`  self-registered-queue-owner-s4b: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("self-registered-queue-owner-s4b: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-10-23-admin-ordre-og-henvisningsdashbord S4: counting
+// redirects GET /ut/<surface>/<id>/<kind> + beacon POST /api/track/profile-click
+// for the Opplevagent and Finn-tannlege profile links, and their clicks in
+// /admin/api/ordre/{oversikt,eksport.csv} (bots and test providers apart).
+// Own in-memory lokal/experiences/dental DBs (init pin + db-factory swap),
+// a local HTTP server, swaps ENABLE_* / *_DB_PATH / ADMIN_KEY (restored in
+// finally) — runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── S4: tellende lenker på Opplevagent og Finn-tannlege ──");
+  try {
+    const { runProfileLinkClicksTests } = require("../src/routes/profile-link-clicks.test") as
+      typeof import("../src/routes/profile-link-clicks.test");
+    const r = await runProfileLinkClicksTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("profile-link-clicks: " + f);
+    console.log(`  profile-link-clicks: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("profile-link-clicks: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// A2A dev-request 2026-11-09-rfb-eierverktoy-beta-for-alle, S1: the owner
+// feature tier register (pilot | beta | ga, default pilot for all) and the
+// central ownerFeatureAccess gate every pilot-list owner feature goes through.
+// Pure (env objects passed in); swaps console.warn/error and the beta
+// enrollment lookup (restored in finally) — runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── beta-for-alle S1: funksjonsnivåer og sentral tilgangssjekk ──");
+  try {
+    const { runFeatureTiersTests } = require("../src/owner-features/feature-tiers.test") as
+      typeof import("../src/owner-features/feature-tiers.test");
+    const r = await runFeatureTiersTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("feature-tiers: " + f);
+    console.log(`  feature-tiers: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("feature-tiers: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// A2A dev-request 2026-11-09-rfb-eierverktoy-beta-for-alle, S2: the
+// owner_beta_enrollment table, OWNER_BETA_MODE / OWNER_BETA_CAP, the enrollment
+// writes (cap + audit), beta access and the bulk paths, GET
+// /admin/owner-beta/stats. Own in-memory DB; swaps console.warn/error, the
+// enrollment test DB and process.env ADMIN_KEY / OWNER_BETA_* (restored in
+// finally) — runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── beta-for-alle S2: påmeldingstabell, hovedflagg, tak og admin-tall ──");
+  try {
+    const { runBetaEnrollmentTests } = require("../src/owner-features/beta-enrollment.test") as
+      typeof import("../src/owner-features/beta-enrollment.test");
+    const r = await runBetaEnrollmentTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("beta-enrollment: " + f);
+    console.log(`  beta-enrollment: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("beta-enrollment: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// beta-for-alle S3 (2026-11-09-rfb-eierverktoy-beta-for-alle): the owner beta
+// card, opt-in/opt-out/register-interest POST routes, the Beta badge, the N1
+// (admin outreach cap) and N2 (verified-owner intersection) review follow-ups,
+// and AC1 (no beta markup with the flag off). Own in-memory DB; swaps the main
+// test DB, the enrollment test DB and OWNER_BETA_* / OWNER_FEATURE_* env
+// (restored in finally) — runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── beta-for-alle S3: eier-beta-kort, slå på/av, merke, N1/N2 ──");
+  try {
+    const { runBetaCardTests } = require("../src/owner-features/beta-card.test") as
+      typeof import("../src/owner-features/beta-card.test");
+    const r = await runBetaCardTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("beta-card: " + f);
+    console.log(`  beta-card: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("beta-card: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-09-rfb-eierokt-fornyes-ved-bruk: the RFB owner session
+// renewed by use (OWNER_SESSION_SLIDING_ENABLED, default off) — fake-clock
+// AC1 cases, flag-off byte-identity and the /personvern sentence. Pins getDb()
+// to its own in-memory DB, runs an in-process server, swaps OWNER_SESSION_* /
+// OWNER_* env (all restored in finally) — runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── eierøkt fornyes ved bruk: 30 dager uten bruk, tak 90, flagg av = som før ──");
+  try {
+    const { runOwnerSessionSlidingTests } = require("../src/routes/owner-session-sliding.test") as
+      typeof import("../src/routes/owner-session-sliding.test");
+    const r = await runOwnerSessionSlidingTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("owner-session-sliding: " + f);
+    console.log(`  owner-session-sliding: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-session-sliding: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// O1-7 (2026-11-12-opplevagent-o1-trygg-aa-aapne): test-only clock for the
+// «Møtte»/«Ikke møtt» time gate (no effect under NODE_ENV=production, AK1),
+// and the route test for the existing guest-contact dry-run count (AK2).
+// Own in-memory DBs; swaps NODE_ENV / FLY_APP_NAME / GARDSSALG_TEST_NOW /
+// ADMIN_KEY (restored in finally) — runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── O1-7: testklokke for oppmøte + tørrkjøringstall for gjestekontakt ──");
+  try {
+    const { runGardssalgTestClockTests } = require("../src/services/gardssalg-test-clock.test") as
+      typeof import("../src/services/gardssalg-test-clock.test");
+    const r = await runGardssalgTestClockTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("gardssalg-test-clock: " + f);
+    console.log(`  gardssalg-test-clock: ${r.passed} passed, ${r.failed} failed`);
+    const { runAdminGardssalgGuestContactSweepRouteTests } = require("../src/routes/admin-gardssalg-guest-contact-sweep.test") as
+      typeof import("../src/routes/admin-gardssalg-guest-contact-sweep.test");
+    const d = await runAdminGardssalgGuestContactSweepRouteTests({ log: false });
+    passed += d.passed;
+    failed += d.failed;
+    for (const f of d.failures) failures.push("admin-gardssalg-guest-contact-sweep: " + f);
+    console.log(`  admin-gardssalg-guest-contact-sweep: ${d.passed} passed, ${d.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("o1-7 test clock / dry-run: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// G1-1 (Google Connected Apps): /.well-known/google-connected-apps domain
+// verification behind GOOGLE_CONNECTED_APPS_VERIFICATION_ENABLED — 404 when
+// off or misconfigured, 200 {"verification_tokens":[...]} on both hosts when
+// on, never a redirect, and mounted in index.ts before the host gates. Own
+// Express apps, injected env (no env mutation), no DB.
+runSerial(async () => {
+  console.log("\n── G1-1: Google Connected Apps domain-verification route ──");
+  try {
+    const { runGoogleConnectedAppsTests } = require("../src/routes/google-connected-apps.test") as
+      typeof import("../src/routes/google-connected-apps.test");
+    const r = await runGoogleConnectedAppsTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("google-connected-apps: " + f);
+    console.log(`  google-connected-apps: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("google-connected-apps: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request selvregistrering-uten-nettside, slice F1: the public POST
+// /register accepts a producer without a website (no own-origin url) and
+// without coordinates (no Oslo 59.91/10.75 for every city); optional org.nr
+// (MOD11, → `org_nr:` tag for the pre-check), phone and «Hvor selger du?»;
+// plus the read-only dry-run selection for already-stored bad rows. Own
+// in-memory DB pinned on getDb(), swaps REGISTRATION_PRECHECK_ENABLED /
+// REGISTRATION_CONFIRMATION_EMAIL_ENABLED (restored in finally) — runSerial,
+// tail position.
+runSerial(async () => {
+  console.log("\n── F1: selvregistrering uten nettside ──");
+  try {
+    const { runSelvregUtenNettsideTests } = require("../src/routes/marketplace-selvreg-uten-nettside.test") as
+      typeof import("../src/routes/marketplace-selvreg-uten-nettside.test");
+    const r = await runSelvregUtenNettsideTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("selvreg-uten-nettside: " + f);
+    console.log(`  selvreg-uten-nettside: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("selvreg-uten-nettside: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-15-rfb-adressekonflikt-smal-regel-torrkjoring, G1:
+// GET /admin/address-conflict-breakdown, a READ-ONLY count of the
+// address_conflict / address_uncorroborated cohort (AK1 no writes, AK2
+// sum_of_groups == total). Own in-memory DB; swaps ADMIN_KEY (restored in
+// finally), so runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── G1: adressekonflikt-telling (GET /admin/address-conflict-breakdown) ──");
+  try {
+    const { runAdminAddressConflictBreakdownTests } = require("../src/routes/admin-address-conflict-breakdown.test") as
+      typeof import("../src/routes/admin-address-conflict-breakdown.test");
+    const r = await runAdminAddressConflictBreakdownTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("admin-address-conflict-breakdown: " + f);
+    console.log(`  admin-address-conflict-breakdown: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("admin-address-conflict-breakdown: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-15-rfb-adressekonflikt-smal-regel-torrkjoring, G2:
+// same-postcode address rule in crossSourceAgreement(), behind
+// RFB_ADDRESS_SAME_POSTCODE_RULE_ENABLED (AK3 flag off = unchanged, AK4 flag
+// on). Toggles that env var (restored in finally), so runSerial.
+runSerial(async () => {
+  console.log("\n── G2: adresseregel samme postnummer (crossSourceAgreement, flagg av som standard) ──");
+  try {
+    const { runCrossSourceSamePostcodeG2Tests } = require("../src/services/cross-source-same-postcode-g2.test") as
+      typeof import("../src/services/cross-source-same-postcode-g2.test");
+    const r = await runCrossSourceSamePostcodeG2Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("cross-source-same-postcode-g2: " + f);
+    console.log(`  cross-source-same-postcode-g2: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("cross-source-same-postcode-g2: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-29-rfb-adresseregel-vid-adressen-stopper-ikke-profilen:
+// the wide address rule in runVerifierBatch behind RFB_ADDRESS_WIDE_RULE_ENABLED
+// (AK1 same kommune passes / flag off unchanged, AK2 two kommuner -> judge,
+// AK3 kommune by number). Toggles env vars and swaps the DB (restored in
+// finally), so runSerial.
+runSerial(async () => {
+  console.log("\n── Adresseregel vid (runVerifierBatch, flagg av som standard) ──");
+  try {
+    const { runLokalAgentVerifierAddressWideRuleTests } = require("../src/agents/lokal-agent-verifier-address-wide-rule.test") as
+      typeof import("../src/agents/lokal-agent-verifier-address-wide-rule.test");
+    const r = await runLokalAgentVerifierAddressWideRuleTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("lokal-agent-verifier-address-wide-rule: " + f);
+    console.log(`  lokal-agent-verifier-address-wide-rule: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("lokal-agent-verifier-address-wide-rule: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-15-rfb-butikkregel-fisk-og-kjott, slice E2: READ-ONLY
+// classification dry-run suggests retail_focus (fisk/kjott/frukt_gront/annet),
+// reason, chain names, scope=all and counts. Own in-memory DB; swaps
+// ADMIN_KEY (restored in finally), so runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── E2: butikk-klassifisering fisk/kjøtt (GET /admin/agents/business-type/classification-dryrun) ──");
+  try {
+    const { runAdminAgentsBusinessTypeE2Tests } = require("../src/routes/admin-agents-business-type-e2.test") as
+      typeof import("../src/routes/admin-agents-business-type-e2.test");
+    const r = await runAdminAgentsBusinessTypeE2Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("admin-agents-business-type-e2: " + f);
+    console.log(`  admin-agents-business-type-e2: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("admin-agents-business-type-e2: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-15-rfb-selvregistrering-uten-nettside, slice F2:
+// GET self-registered-review-queue gains has_org_nr / phone / sales_place /
+// email_confirmed / has_description / product_count / daniel_review and
+// daniel_review_ready_count; POST self-registered-review-approve answers 409
+// org_nr_missing_requires_daniel for a no-org.nr agent unless
+// danielApproved: true. Own in-memory DB pinned on getDb(), swaps ADMIN_KEY
+// and the indexnow-service cache entry (restored in finally) — runSerial,
+// tail position.
+runSerial(async () => {
+  console.log("\n── F2: godkjenning uten org.nr (Daniel-kø) ──");
+  try {
+    const { runSelvregDanielReviewF2Tests } = require("../src/routes/selvreg-daniel-review-f2.test") as
+      typeof import("../src/routes/selvreg-daniel-review-f2.test");
+    const r = await runSelvregDanielReviewF2Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("selvreg-daniel-review-f2: " + f);
+    console.log(`  selvreg-daniel-review-f2: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("selvreg-daniel-review-f2: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-10-22-rfb-mine-valg-eierbrytere, S5-1: segment B
+// («bekreftet, ikke eier») as an admin-only field — POST
+// /admin/agents/:id/owner-interest + GET /admin/owner-interest. Own in-memory
+// DB via the route's seam; sets ADMIN_KEY only when none exists (restored in
+// finally) — runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── S5-1: segment B som felt (owner-interest) ──");
+  try {
+    const { runAdminOwnerInterestTests } = require("../src/routes/admin-owner-interest.test") as
+      typeof import("../src/routes/admin-owner-interest.test");
+    const r = await runAdminOwnerInterestTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("admin-owner-interest: " + f);
+    console.log(`  admin-owner-interest: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("admin-owner-interest: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-10-22-rfb-mine-valg-eierbrytere, S5-2: read-only preview link
+// for segment B — POST /admin/agents/:id/preview-link + GET /forhandsvis/:token.
+// Own in-memory DB via the route's seam; env restored in finally — runSerial, tail.
+runSerial(async () => {
+  console.log("\n── S5-2: forhåndsvisning for segment B (forhandsvis) ──");
+  try {
+    const { runOwnerPreviewTests } = require("../src/routes/owner-preview.test") as
+      typeof import("../src/routes/owner-preview.test");
+    const r = await runOwnerPreviewTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("owner-preview: " + f);
+    console.log(`  owner-preview: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-preview: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-10-22-rfb-mine-valg-eierbrytere, S5-3: monthly owner report
+// e-mail template + admin-only preview GET /admin/agents/:id/owner-report-preview.
+// Own in-memory DB via the route's seam; env set and restored in finally — runSerial, tail.
+runSerial(async () => {
+  console.log("\n── S5-3: månedsrapport til eier (mal + admin-forhåndsvisning) ──");
+  try {
+    const { runOwnerReportPreviewTests } = require("../src/routes/admin-owner-report-preview.test") as
+      typeof import("../src/routes/admin-owner-report-preview.test");
+    const r = await runOwnerReportPreviewTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("owner-report-preview: " + f);
+    console.log(`  owner-report-preview: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-report-preview: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-10-22-rfb-mine-valg-eierbrytere, S5-4: /rapport-avmeld/:token,
+// the monthly owner report's unsubscribe (notify.report = off, also while coming_soon).
+// Own in-memory DB via the route's seam; env set and restored in finally — runSerial, tail.
+runSerial(async () => {
+  console.log("\n── S5-4: avmelding fra månedsrapporten (/rapport-avmeld) ──");
+  try {
+    const { runRapportAvmeldTests } = require("../src/routes/rapport-avmeld.test") as
+      typeof import("../src/routes/rapport-avmeld.test");
+    const r = await runRapportAvmeldTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rapport-avmeld: " + f);
+    console.log(`  rapport-avmeld: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rapport-avmeld: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-10-22-rfb-mine-valg-eierbrytere, S5-5: milestone owner e-mail
+// template + admin-only preview GET /admin/agents/:id/owner-milestone-preview and
+// its unsubscribe /milepael-avmeld/:token (notify.milestones = false).
+// Own in-memory DB via the routes' seams; env set and restored in finally — runSerial, tail.
+runSerial(async () => {
+  console.log("\n── S5-5: milepæl-e-post til eier (mal + admin-forhåndsvisning + avmelding) ──");
+  try {
+    const { runOwnerMilestonePreviewTests } = require("../src/routes/admin-owner-milestone-preview.test") as
+      typeof import("../src/routes/admin-owner-milestone-preview.test");
+    const r = await runOwnerMilestonePreviewTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("owner-milestone-preview: " + f);
+    console.log(`  owner-milestone-preview: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-milestone-preview: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-10-22-rfb-mine-valg-eierbrytere, S5-6: daily change-digest owner
+// e-mail template + admin-only preview GET /admin/agents/:id/owner-changes-preview and
+// its unsubscribe /endring-avmeld/:token (notify.changes = false).
+// Own in-memory DB via the routes' seams; env set and restored in finally — runSerial, tail.
+runSerial(async () => {
+  console.log("\n── S5-6: endringsvarsel til eier (mal + admin-forhåndsvisning + avmelding) ──");
+  try {
+    const { runOwnerChangesPreviewTests } = require("../src/routes/admin-owner-changes-preview.test") as
+      typeof import("../src/routes/admin-owner-changes-preview.test");
+    const r = await runOwnerChangesPreviewTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("owner-changes-preview: " + f);
+    console.log(`  owner-changes-preview: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-changes-preview: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-24-rfb-vareopphenting-til-alle-eiere, slice 1: site
+// platform + no-hit reason diagnostics on the product-import result and the
+// dry-run summary (measurement only). Fake fetch / LLM, no DB — runSerial, tail.
+runSerial(async () => {
+  console.log("\n── 2026-11-24 vareopphenting S1: plattform + årsak uten treff (måling) ──");
+  try {
+    const { runSiteDiagnosticsTests } = require("../src/services/product-import/site-diagnostics.test") as
+      typeof import("../src/services/product-import/site-diagnostics.test");
+    const r = await runSiteDiagnosticsTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("site-diagnostics: " + f);
+    console.log(`  site-diagnostics: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("site-diagnostics: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-25-platform-verifier-crm-messages-endpoint-mangler:
+// read-only GET /admin/crm/messages (window/direction/vertical count for the
+// platform-verifier). Pins its own in-memory DB via __pinInMemoryDbForTesting()
+// (restored in finally) — runSerial, tail.
+runSerial(async () => {
+  console.log("\n── 2026-11-25 verifier-probe: GET /admin/crm/messages (vindu/retning/vertikal) ──");
+  try {
+    const { runCrmMessagesWindowTests } = require("../src/routes/crm-messages-window.test") as
+      typeof import("../src/routes/crm-messages-window.test");
+    const r = await runCrmMessagesWindowTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("crm-messages-window: " + f);
+    console.log(`  crm-messages-window: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("crm-messages-window: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-25-testmiljo-froedata, slice 1: local test environment.
+// Seeds three temp `.testmiljo/` DBs twice through the real CLI (child
+// processes, so this process's DB singletons are never touched): identical row
+// counts per table (AK5), refusal with NODE_ENV=production / FLY_APP_NAME /
+// FLY_MACHINE_ID / a target outside .testmiljo/, every e-mail on .invalid, and
+// the launcher's credential stripping. Temp dir removed in finally — runSerial, tail.
+runSerial(async () => {
+  console.log("\n── 2026-11-25 testmiljø S1: frødata (seed + oppstart) ──");
+  try {
+    const { runTestmiljoTests } = require("./testmiljo.test") as
+      typeof import("./testmiljo.test");
+    const r = await runTestmiljoTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("testmiljo: " + f);
+    console.log(`  testmiljo: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("testmiljo: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-25-testmiljo-lokal-kopi-med-testdata-foer-prodsetting
+// (points 2, 3, 4): the local test environment's switch, local host names,
+// outbound guard, e-mail outbox and /testmiljo pages. Sets and restores
+// TESTMILJO, pins its own in-memory RFB DB, swaps in its own db-factory copy
+// (both restored in finally), and briefly wraps net.Socket.prototype.connect —
+// runSerial, tail.
+runSerial(async () => {
+  console.log("\n── 2026-11-25 testmiljø: bryter, adresser, utgående sperre, e-postfangst, innlogging ──");
+  try {
+    const { runTestmiljoTests } = require("../src/testmiljo/testmiljo.test") as
+      typeof import("../src/testmiljo/testmiljo.test");
+    const r = await runTestmiljoTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("testmiljo-app: " + f);
+    console.log(`  testmiljo-app: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("testmiljo-app: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-25-testmiljo-lokal-kopi-med-testdata-foer-prodsetting,
+// point 7 («Vedlikehold i CI», AK6): seeds a temp `.testmiljo/`, starts the
+// real app as a child process (testmiljo.env via launch.ts's buildAppEnv, on a
+// free 127.0.0.1 port, TESTMILJO=1, owner-dashboard flags for the seeded
+// owners only) and fetches every main page of the three sites and, logged in
+// through /testmiljo, every owner page: all 200, no error lines in the app's
+// output. Child processes only (this process's DB singletons untouched); the
+// child's process group is killed and the temp dir removed in finally —
+// runSerial, tail.
+runSerial(async () => {
+  console.log("\n── 2026-11-26 testmiljø pkt 7: frødata + oppstart + alle sider (CI) ──");
+  try {
+    const { runTestmiljoCiTests } = require("./testmiljo-ci.test") as
+      typeof import("./testmiljo-ci.test");
+    const r = await runTestmiljoCiTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("testmiljo-ci: " + f);
+    console.log(`  testmiljo-ci: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("testmiljo-ci: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-29-discovery-oftere-og-kravgjennomgang (2a): the server-side
+// pre-screen of stored discovery candidates (klar / dublett / uten_nettside),
+// GET /admin/discovery/ready-candidates and nightly step 2d. Pinned in-memory DB
+// per scenario — runSerial.
+runSerial(async () => {
+  console.log("\n── 2026-11-29 discovery: forhåndssjekk av kandidater + ready-candidates ──");
+  try {
+    const { runDiscoveryCandidateScreenTests } = require("../src/services/discovery-candidate-screen.test") as
+      typeof import("../src/services/discovery-candidate-screen.test");
+    const r = await runDiscoveryCandidateScreenTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("discovery-candidate-screen: " + f);
+    console.log(`  discovery-candidate-screen: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("discovery-candidate-screen: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-29-discovery-oftere-og-kravgjennomgang (2b, K9): the nightly
+// Brreg harvest + website search for Brreg hits without hjemmeside, screened as
+// source "brreg" and served by GET /admin/discovery/ready-candidates. Stub
+// Brreg fetch / stub finder / route search seam — no external HTTP. Pinned
+// in-memory DB per scenario, swaps globalThis.fetch — runSerial.
+runSerial(async () => {
+  console.log("\n── 2026-11-29 discovery 2b: Brreg-høsting + nettsidesøk på serveren ──");
+  try {
+    const { runBrregDiscoveryCandidatesTests } = require("../src/services/brreg-discovery-candidates.test") as
+      typeof import("../src/services/brreg-discovery-candidates.test");
+    const r = await runBrregDiscoveryCandidatesTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("brreg-discovery-candidates: " + f);
+    console.log(`  brreg-discovery-candidates: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("brreg-discovery-candidates: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-26-app-listen-feil-ignoreres: a busy port must make the real
+// app exit non-zero with a clear error line, not print the banner and hang.
+runSerial(async () => {
+  console.log("\n── 2026-11-26 app.listen-feil: opptatt port gir exit != 0 ──");
+  try {
+    const { runListenErrorTests } = require("./listen-error.test") as
+      typeof import("./listen-error.test");
+    const r = await runListenErrorTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("listen-error: " + f);
+    console.log(`  listen-error: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("listen-error: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-12-04-rfb-slettejobb-kjoperkontakt-viser-ekte-modus (S1): the
+// pilot-status cart_contact_sweep block shows live vs dry-run without leaking env.
+runSerial(async () => {
+  console.log("\n── 2026-12-04 cart_contact_sweep status: live-flagg + siste kjøring ──");
+  const sweep = require("../src/services/cart-contact-sweep") as typeof import("../src/services/cart-contact-sweep");
+  const prev = process.env.CART_CONTACT_SWEEP_LIVE;
+  try {
+    // AK1: live only for exactly "true".
+    delete process.env.CART_CONTACT_SWEEP_LIVE;
+    assertEq(sweep.getCartContactSweepStatus().live, false, "AK1: unset -> live=false");
+    for (const v of ["1", "TRUE", "True", "yes", "", " true", "false"]) {
+      process.env.CART_CONTACT_SWEEP_LIVE = v;
+      assertEq(sweep.getCartContactSweepStatus().live, false, `AK1: "${v}" -> live=false`);
+    }
+    process.env.CART_CONTACT_SWEEP_LIVE = "true";
+    assertEq(sweep.getCartContactSweepStatus().live, true, 'AK1: "true" -> live=true');
+    assertEq(sweep.isCartContactSweepLive(), true, "AK1: helper agrees");
+
+    // AK2: only booleans/numbers/null + one timestamp string; no env value.
+    sweep.__resetCartContactSweepLastRun();
+    const before = sweep.getCartContactSweepStatus();
+    assertEq(JSON.stringify(Object.keys(before)),
+      JSON.stringify(["live", "last_run_at", "last_dry_run", "last_swept_count", "last_swept_order_count"]),
+      "AK2: block keys");
+    assertEq(before.last_run_at, null, "AK2: last_run_at null before run");
+    assertEq(before.last_dry_run, null, "AK2: last_dry_run null before run");
+    assertEq(before.last_swept_count, null, "AK2: last_swept_count null before run");
+    assertEq(before.last_swept_order_count, null, "AK2: last_swept_order_count null before run");
+
+    sweep.recordCartContactSweepRun({ sweptCartIds: ["c1"], sweptCount: 3, sweptOrderIds: [], sweptOrderCount: 2, dryRun: true });
+    const after = sweep.getCartContactSweepStatus();
+    assertEq(after.last_dry_run, true, "AK2: last_dry_run recorded");
+    assertEq(after.last_swept_count, 3, "AK2: last_swept_count recorded");
+    assertEq(after.last_swept_order_count, 2, "AK2: last_swept_order_count recorded");
+    assertTrue(typeof after.last_run_at === "string" && !isNaN(Date.parse(after.last_run_at as string)), "AK2: last_run_at is ISO timestamp");
+    for (const [k, v] of Object.entries(after)) {
+      const ok = v === null || typeof v === "boolean" || typeof v === "number" || (k === "last_run_at" && typeof v === "string");
+      assertTrue(ok, `AK2: ${k} has an allowed type`);
+    }
+    assertTrue(!JSON.stringify(after).includes("CART_CONTACT_SWEEP"), "AK2: no env name/value in block");
+  } catch (err: any) {
+    failed++;
+    failures.push("cart-contact-sweep-status: unexpected error: " + String(err?.message || err));
+  } finally {
+    if (prev === undefined) delete process.env.CART_CONTACT_SWEEP_LIVE; else process.env.CART_CONTACT_SWEEP_LIVE = prev;
+    sweep.__resetCartContactSweepLastRun();
+  }
+});
+
+// dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft (S2): outreach,
+// seed copies, CS replies and contact-form receipts carry no X-Lokal-Agent header;
+// text encoding unchanged (base64). Swaps the emailService transporter for a
+// nodemailer streamTransport (restored in finally) — runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── 2026-12-05 utsending: uten X-Lokal-Agent ──");
+  try {
+    const { runEmailAgentHeaderTests } = require("../src/services/email-agent-header.test") as
+      typeof import("../src/services/email-agent-header.test");
+    const r = await runEmailAgentHeaderTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("email-agent-header: " + f);
+    console.log(`  email-agent-header: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("email-agent-header: unexpected error: " + String(err?.message || err));
   }
 });

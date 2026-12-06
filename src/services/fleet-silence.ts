@@ -1,0 +1,433 @@
+// ─── Flåtevakt: server-side alert when the Claude-routine fleet goes silent ──
+// dev-request 2026-11-05-ingen-varsel-ved-tom-token-fleet-stillstand (slookisen/A2A),
+// Daniel chose option A: a direct alert to Daniel.
+//
+// On 04–05.11 every Claude Cloud Routine stopped for 2–3 days (token quota
+// empty) and nothing alerted anyone: the per-routine cadence detector runs
+// inside a Claude routine (the controller), so it went silent too. This job
+// runs in the lokal server process, independent of any Claude quota, reads the
+// run-ledger and e-mails ADMIN_NOTIFICATION_EMAIL when
+//   • no Claude routine has posted a real run for > FLEET_SILENCE_MAX_HOURS
+//     (fleet_silent), or
+//   • the fleet runs but orchestrator-v3-controller (the per-routine detector
+//     itself) has been silent > FLEET_SILENCE_CONTROLLER_MAX_HOURS
+//     (controller_silent).
+//
+// computeFleetSilence is pure (no DB, no Date.now(); the caller passes nowMs),
+// in the style of loop-health.ts. runFleetSilenceWatch / tickFleetSilenceWatch
+// are the thin runner: read, compute, alert (de-duplicated in cs_alert_log under
+// a `fleet-silence:` key prefix), and post its own run-envelope as agent
+// `fleet-silence-watch` so its runs are visible in /admin/runs.
+//
+// Rollback switch: FLEET_SILENCE_WATCH_ENABLED — default ON; only the literal
+// `false` / `0` turns it off.
+
+import { getDb } from "../database/init";
+import { emailService } from "./email-service";
+import { recordRun } from "./run-ledger";
+import { EnvelopeBuilder } from "../types/run-envelope";
+import { getJobLastCompletedAt, markJobCompleted } from "./boot-job-gate";
+import { alertDue, recordAlerts, type SendFn } from "./cs-watchdog";
+
+// ─── Config ───────────────────────────────────────────────────────────
+
+export const FLEET_SILENCE_FLAG = "FLEET_SILENCE_WATCH_ENABLED";
+export const FLEET_SILENCE_JOB = "fleet-silence-watch";
+export const CONTROLLER_AGENT = "orchestrator-v3-controller";
+
+/**
+ * Claude Cloud Routines (agents that only run when Claude has quota). Server
+ * jobs in this process (loop-dispatcher, cs-watchdog, cs-daily-digest,
+ * cs-autosend, lokal-agent-verifier, rfb-enrichment-nightly,
+ * rfb-marketing-platform, opplevagent-outreach-platform, gardssalg-*,
+ * experience-proposals-job, phaseb-holdout, daniel-manual-trigger,
+ * selskap-og-regnskap, fleet-silence-watch itself) must NOT be here: they keep
+ * running while the Claude fleet is down and would mask the outage.
+ * Override: FLEET_SILENCE_AGENTS (comma-separated).
+ */
+export const DEFAULT_CLAUDE_ROUTINE_AGENTS: readonly string[] = [
+  "platform-orchestrator",
+  "orchestrator-v3-controller",
+  "rfb-supervisor",
+  "platform-verifier",
+  "rfb-customer-service",
+  "marketing-comms-agent",
+  "opplevagent-outreach-agent",
+  "rfb-ai-visibility-growth",
+  "dental-agent-enrichment",
+  "lokal-agent-enrichment",
+  "lokal-agent-discovery",
+  "experiences-enrichment",
+  "rfb-profile-translation",
+  "opplevagent-profile-translation",
+  "brreg-nace-discovery",
+  "platform-report-review",
+  "daniel-daily-brief",
+];
+
+/*
+ * Thresholds. The dev-request suggested N = 6 h, but ledger data
+ * 2026-11-25..12-04 shows normal overnight gaps between Claude-routine runs of
+ * up to 11.8 h, so 6 h would false-alarm every night (acceptance criterion 4:
+ * no false positives). 16 h still catches the 2–3-day outage of 04.11 and the
+ * 23 h gap of 18–19.11. The controller normally runs every 24.0 h, hence 30 h.
+ */
+export const DEFAULT_FLEET_MAX_SILENCE_H = 16;
+export const DEFAULT_CONTROLLER_MAX_SILENCE_H = 30;
+/** How far back the runner reads. Comfortably above both thresholds, so "no run in the window" is a real silence. */
+export const DEFAULT_READ_WINDOW_H = 72;
+/** The tick runs every 10 min; an evaluation (and its run-envelope) at most every 30 min. */
+export const EVALUATE_EVERY_MIN = 30;
+
+export function fleetSilenceWatchEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const v = (env[FLEET_SILENCE_FLAG] ?? "").trim();
+  return !(v === "false" || v === "0");
+}
+
+function positiveNumber(v: string | undefined, dflt: number): number {
+  if (v === undefined || v.trim() === "") return dflt;
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : dflt;
+}
+
+export interface FleetSilenceConfig {
+  claudeAgents: string[];
+  fleetMaxSilenceH: number;
+  controllerMaxSilenceH: number;
+}
+
+export function resolveFleetSilenceConfig(env: NodeJS.ProcessEnv = process.env): FleetSilenceConfig {
+  const list = (env.FLEET_SILENCE_AGENTS ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return {
+    claudeAgents: list.length > 0 ? list : [...DEFAULT_CLAUDE_ROUTINE_AGENTS],
+    fleetMaxSilenceH: positiveNumber(env.FLEET_SILENCE_MAX_HOURS, DEFAULT_FLEET_MAX_SILENCE_H),
+    controllerMaxSilenceH: positiveNumber(env.FLEET_SILENCE_CONTROLLER_MAX_HOURS, DEFAULT_CONTROLLER_MAX_SILENCE_H),
+  };
+}
+
+// ─── Pure computation ─────────────────────────────────────────────────
+
+/** Minimal shape needed from a run-ledger record. `RunRecord` satisfies it. */
+export interface FleetRunLite {
+  run_id: string;
+  agent: string;
+  started_at: string;
+  finished_at?: string | null;
+}
+
+export type FleetSilenceStatus = "ok" | "fleet_silent" | "controller_silent";
+
+export interface FleetSilenceResult {
+  status: FleetSilenceStatus;
+  now: string;
+  /** Newest real Claude-routine run in the window (null = none in the window). */
+  lastClaudeRunAt: string | null;
+  lastClaudeAgent: string | null;
+  /** Newest real orchestrator-v3-controller run in the window (null = none). */
+  lastControllerRunAt: string | null;
+  /** Hours since the newest Claude-routine run (since the window start when none). */
+  fleetSilenceH: number;
+  /** Hours since the controller's newest run (since the window start when none). */
+  controllerSilenceH: number;
+  /** The silence that decided the status: the controller's for controller_silent, else the fleet's. */
+  silenceH: number;
+  fleetMaxSilenceH: number;
+  controllerMaxSilenceH: number;
+  readWindowH: number;
+  /** Real Claude-routine runs counted. */
+  countedRuns: number;
+}
+
+export interface FleetSilenceOpts {
+  nowMs: number;
+  fleetMaxSilenceH?: number;
+  controllerMaxSilenceH?: number;
+  claudeAgents?: readonly string[];
+  /** The window the caller read (hours back from nowMs). Used as the silence when no run is in it. */
+  readWindowH?: number;
+}
+
+function round1(h: number): number {
+  return Math.round(h * 10) / 10;
+}
+
+/**
+ * Pure: decide whether the Claude-routine fleet (or its controller) is silent.
+ *
+ * A run counts only if its agent is in the allowlist AND its run_id does not
+ * start with `firemarker-` (the loop-dispatcher posts fire-marker rows under
+ * platform-orchestrator / experiences-enrichment; they are not real runs).
+ * Time = finished_at, falling back to started_at; unparseable times and times
+ * in the future are skipped. fleet_silent takes precedence over
+ * controller_silent.
+ */
+export function computeFleetSilence(runs: ReadonlyArray<FleetRunLite>, opts: FleetSilenceOpts): FleetSilenceResult {
+  const fleetMax = opts.fleetMaxSilenceH ?? DEFAULT_FLEET_MAX_SILENCE_H;
+  const ctrlMax = opts.controllerMaxSilenceH ?? DEFAULT_CONTROLLER_MAX_SILENCE_H;
+  const windowH = opts.readWindowH ?? DEFAULT_READ_WINDOW_H;
+  const allow = new Set(opts.claudeAgents ?? DEFAULT_CLAUDE_ROUTINE_AGENTS);
+  const nowMs = opts.nowMs;
+
+  let lastFleet: { t: number; agent: string } | null = null;
+  let lastCtrl: number | null = null;
+  let counted = 0;
+  for (const r of runs) {
+    if (!r || typeof r.agent !== "string" || typeof r.run_id !== "string") continue;
+    if (r.run_id.startsWith("firemarker-")) continue;
+    const t = Date.parse((r.finished_at || r.started_at) as string);
+    if (Number.isNaN(t) || t > nowMs) continue;
+    if (r.agent === CONTROLLER_AGENT && (lastCtrl === null || t > lastCtrl)) lastCtrl = t;
+    if (!allow.has(r.agent)) continue;
+    counted++;
+    if (!lastFleet || t > lastFleet.t) lastFleet = { t, agent: r.agent };
+  }
+
+  const fleetSilenceH = lastFleet ? (nowMs - lastFleet.t) / 3600_000 : windowH;
+  const controllerSilenceH = lastCtrl !== null ? (nowMs - lastCtrl) / 3600_000 : windowH;
+  let status: FleetSilenceStatus = "ok";
+  if (fleetSilenceH > fleetMax) status = "fleet_silent";
+  else if (controllerSilenceH > ctrlMax) status = "controller_silent";
+
+  return {
+    status,
+    now: new Date(nowMs).toISOString(),
+    lastClaudeRunAt: lastFleet ? new Date(lastFleet.t).toISOString() : null,
+    lastClaudeAgent: lastFleet ? lastFleet.agent : null,
+    lastControllerRunAt: lastCtrl !== null ? new Date(lastCtrl).toISOString() : null,
+    fleetSilenceH: round1(fleetSilenceH),
+    controllerSilenceH: round1(controllerSilenceH),
+    silenceH: round1(status === "controller_silent" ? controllerSilenceH : fleetSilenceH),
+    fleetMaxSilenceH: fleetMax,
+    controllerMaxSilenceH: ctrlMax,
+    readWindowH: windowH,
+    countedRuns: counted,
+  };
+}
+
+/** The de-dup key of the current silence episode (null when status is ok). */
+export function fleetSilenceAlertKey(r: FleetSilenceResult): string | null {
+  if (r.status === "fleet_silent") return `fleet-silence:fleet:${r.lastClaudeRunAt ?? "none"}`;
+  if (r.status === "controller_silent") return `fleet-silence:controller:${r.lastControllerRunAt ?? "none"}`;
+  return null;
+}
+
+/** Oslo wall-clock time for the e-mail ("ukjent" for null). */
+function osloTime(iso: string | null): string {
+  if (!iso) return "ukjent";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return (
+    new Intl.DateTimeFormat("nb-NO", {
+      timeZone: "Europe/Oslo", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+    }).format(d) + " (Oslo)"
+  );
+}
+
+export function buildFleetSilenceEmail(r: FleetSilenceResult): { subject: string; text: string } {
+  const hours = Math.floor(r.silenceH);
+  const subject =
+    r.status === "controller_silent"
+      ? `Flåtevakt: controlleren har ikke kjørt på ${hours} t`
+      : `Flåtevakt: ingen Claude-rutine har kjørt på ${hours} t`;
+  const lastClaude = r.lastClaudeRunAt
+    ? `${osloTime(r.lastClaudeRunAt)} — ${r.lastClaudeAgent}`
+    : `ingen i run-ledgeren de siste ${r.readWindowH} t`;
+  const lastCtrl = r.lastControllerRunAt
+    ? osloTime(r.lastControllerRunAt)
+    : `ingen i run-ledgeren de siste ${r.readWindowH} t`;
+  const intro =
+    r.status === "controller_silent"
+      ? `Claude-rutinene kjører, men ${CONTROLLER_AGENT} (som selv skal oppdage rutiner som har stoppet) har ikke levert en kjøring på ${hours} timer.`
+      : `Ingen Claude-rutine har levert en kjøring på ${hours} timer. Hele flåten ser ut til å stå stille.`;
+  const text =
+    `${intro}\n\n` +
+    `Siste observerte Claude-rutine-kjøring: ${lastClaude}\n` +
+    `Controllerens siste kjøring: ${lastCtrl}\n` +
+    `Terskler: flåten ${r.fleetMaxSilenceH} t, controlleren ${r.controllerMaxSilenceH} t (serverjobber og fire-markører teller ikke).\n\n` +
+    `Vanligste årsak: tom token-kvote, eller modell-/triggeroppsettet for rutinene på claude.ai/code/routines.\n\n` +
+    `Samme stillstand varsles høyst én gang per døgn. Kjøringene til denne vakten: /admin/runs?agent=${FLEET_SILENCE_JOB}\n` +
+    `— Flåtevakten på serveren`;
+  return { subject, text };
+}
+
+// ─── Runner ───────────────────────────────────────────────────────────
+
+/**
+ * Default reader: real Claude-routine rows (allowlist + controller, no
+ * fire-markers) from the run-ledger over the window. A direct query rather
+ * than listRecentRuns(): that helper caps at 1000 rows across all agents and
+ * cannot exclude fire-markers in SQL, so busy server jobs (or the
+ * loop-dispatcher's fire-markers, which keep coming during an outage) could
+ * push the last real routine run out of the result.
+ */
+export function readFleetRuns(agents: readonly string[], sinceHours: number, nowMs: number = Date.now()): FleetRunLite[] {
+  const names = Array.from(new Set([...agents, CONTROLLER_AGENT]));
+  if (names.length === 0) return [];
+  const sinceISO = new Date(nowMs - sinceHours * 3600_000).toISOString();
+  const rows = getDb()
+    .prepare(
+      `SELECT run_id, agent, started_at, finished_at FROM runs
+       WHERE agent IN (${names.map(() => "?").join(",")})
+         AND run_id NOT LIKE 'firemarker-%'
+         AND (started_at >= ? OR finished_at >= ?)
+       ORDER BY started_at DESC
+       LIMIT 5000`,
+    )
+    .all(...names, sinceISO, sinceISO) as FleetRunLite[];
+  return rows;
+}
+
+function succeeded(r: unknown): boolean {
+  return !!r && typeof r === "object" && (r as { success?: unknown }).success === true;
+}
+
+function runStamp(now: Date): string {
+  return now.toISOString().slice(0, 19).replace(/[:]/g, "");
+}
+
+export interface FleetSilenceRunResult {
+  run_id: string;
+  result: FleetSilenceResult | null;
+  alert_key: string | null;
+  /** null = no alert due (ok, or already alerted for this episode within 24 h). */
+  alert_sent: boolean | null;
+  envelope_recorded: boolean;
+}
+
+export interface FleetSilenceDeps {
+  now?: Date;
+  send?: SendFn;
+  adminEmail?: string | null;
+  readRuns?: (sinceHours: number, nowMs: number) => ReadonlyArray<FleetRunLite>;
+  env?: NodeJS.ProcessEnv;
+  trigger?: "cron" | "manual";
+}
+
+/** One evaluation. Never throws. */
+export async function runFleetSilenceWatch(deps: FleetSilenceDeps = {}): Promise<FleetSilenceRunResult> {
+  const now = deps.now ?? new Date();
+  const env = deps.env ?? process.env;
+  const runId = `run-${runStamp(now)}-${FLEET_SILENCE_JOB}`;
+  const out: FleetSilenceRunResult = { run_id: runId, result: null, alert_key: null, alert_sent: null, envelope_recorded: false };
+  let b: EnvelopeBuilder | null = null;
+  try {
+    b = new EnvelopeBuilder({ run_id: runId, vertical: "rfb", agent: FLEET_SILENCE_JOB, trigger_source: deps.trigger ?? "cron" });
+  } catch (e) {
+    console.error(`[${FLEET_SILENCE_JOB}] envelope builder failed:`, e);
+  }
+  let failed = false;
+  try {
+    const cfg = resolveFleetSilenceConfig(env);
+    const readRuns = deps.readRuns ?? ((h: number, nowMs: number) => readFleetRuns(cfg.claudeAgents, h, nowMs));
+    const runs = readRuns(DEFAULT_READ_WINDOW_H, now.getTime());
+    const r = computeFleetSilence(runs, {
+      nowMs: now.getTime(),
+      fleetMaxSilenceH: cfg.fleetMaxSilenceH,
+      controllerMaxSilenceH: cfg.controllerMaxSilenceH,
+      claudeAgents: cfg.claudeAgents,
+      readWindowH: DEFAULT_READ_WINDOW_H,
+    });
+    out.result = r;
+    const key = fleetSilenceAlertKey(r);
+    out.alert_key = key;
+    if (key && alertDue(key, now)) {
+      const adminEmail = (deps.adminEmail !== undefined ? deps.adminEmail : env.ADMIN_NOTIFICATION_EMAIL || "")?.trim() || "";
+      if (!adminEmail) {
+        out.alert_sent = false;
+        b?.error("ADMIN_NOTIFICATION_EMAIL is not set — fleet-silence alert could not be sent", { status: r.status });
+        console.error(`[${FLEET_SILENCE_JOB}] ${r.status} (${r.silenceH} h) but ADMIN_NOTIFICATION_EMAIL is not set`);
+      } else {
+        const mail = buildFleetSilenceEmail(r);
+        const send = deps.send ?? ((o) => emailService.sendEmail(o as any));
+        try {
+          out.alert_sent = succeeded(await send({ to: adminEmail, subject: mail.subject, textContent: mail.text, omitAgentHeader: true }));
+        } catch (e: any) {
+          out.alert_sent = false;
+          b?.error(`alert send failed: ${String(e?.message ?? e)}`);
+        }
+        if (out.alert_sent) {
+          try {
+            recordAlerts([key], now);
+          } catch (e: any) {
+            b?.error(`recordAlerts failed: ${String(e?.message ?? e)}`);
+          }
+        } else {
+          b?.error("fleet-silence alert e-mail was not accepted by the mail relay", { status: r.status });
+        }
+      }
+    }
+    b?.claim({
+      type: "custom",
+      value: r.status,
+      meta: {
+        kind: "fleet_silence",
+        metric: true,
+        silence_h: r.silenceH,
+        fleet_silence_h: r.fleetSilenceH,
+        controller_silence_h: r.controllerSilenceH,
+        last_claude_run_at: r.lastClaudeRunAt,
+        last_claude_agent: r.lastClaudeAgent,
+        last_controller_run_at: r.lastControllerRunAt,
+        alert_key: key,
+        alert_sent: out.alert_sent,
+      },
+    });
+    b?.notes(
+      `status=${r.status} silenceH=${r.silenceH} fleetSilenceH=${r.fleetSilenceH} controllerSilenceH=${r.controllerSilenceH} ` +
+        `lastClaude=${r.lastClaudeRunAt ?? "none"}(${r.lastClaudeAgent ?? "-"}) lastController=${r.lastControllerRunAt ?? "none"} ` +
+        `thresholds=${r.fleetMaxSilenceH}/${r.controllerMaxSilenceH}h counted=${r.countedRuns} alert_sent=${out.alert_sent}`,
+    );
+  } catch (e: any) {
+    failed = true;
+    b?.error(`fleet-silence evaluation threw: ${String(e?.message ?? e)}`);
+    console.error(`[${FLEET_SILENCE_JOB}] evaluation failed:`, e);
+  }
+  if (b) {
+    try {
+      recordRun(b.finish(failed ? "failed" : out.alert_sent === false ? "partial" : "completed"));
+      out.envelope_recorded = true;
+    } catch (e) {
+      console.error(`[${FLEET_SILENCE_JOB}] recordRun failed:`, e);
+    }
+  }
+  return out;
+}
+
+/** Evaluate at most every EVALUATE_EVERY_MIN (a little slack for a 10-min tick). */
+export function fleetSilenceEvalDue(now: Date, lastRunAt: Date | null): boolean {
+  return !lastRunAt || now.getTime() - lastRunAt.getTime() >= (EVALUATE_EVERY_MIN - 5) * 60_000;
+}
+
+export interface FleetSilenceTickResult {
+  lastRunAt: Date | null;
+  ran: boolean;
+  run: FleetSilenceRunResult | null;
+}
+
+/** Called every 10 min from index.ts. No-op with the flag off. Never throws. */
+export async function tickFleetSilenceWatch(
+  lastRunAt: Date | null,
+  deps: FleetSilenceDeps = {},
+): Promise<FleetSilenceTickResult> {
+  const now = deps.now ?? new Date();
+  const env = deps.env ?? process.env;
+  try {
+    if (!fleetSilenceWatchEnabled(env)) return { lastRunAt, ran: false, run: null };
+    const db = getDb();
+    const persisted = getJobLastCompletedAt(db, FLEET_SILENCE_JOB);
+    const last =
+      [lastRunAt, persisted]
+        .filter((d): d is Date => !!d && d.getTime() <= now.getTime())
+        .sort((a, b) => b.getTime() - a.getTime())[0] ?? null;
+    if (!fleetSilenceEvalDue(now, last)) return { lastRunAt, ran: false, run: null };
+    const run = await runFleetSilenceWatch({ ...deps, now, env });
+    markJobCompleted(db, FLEET_SILENCE_JOB, now);
+    return { lastRunAt: now, ran: true, run };
+  } catch (e) {
+    console.error(`[${FLEET_SILENCE_JOB}] tick failed (non-fatal, retried next tick):`, e);
+    return { lastRunAt, ran: false, run: null };
+  }
+}

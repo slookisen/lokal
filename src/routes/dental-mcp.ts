@@ -11,8 +11,10 @@
  * ChatGPT / Claude Desktop: paste https://finn-tannlege.com/mcp as the MCP URL.
  */
 
+import { mcpPackageVersion } from "../config/mcp-versions";
 import { Router, Request, Response } from "express";
 import { randomUUID } from "crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
@@ -43,15 +45,19 @@ import type { PlaceGazetteer } from "../services/search-intent/norwegian-query";
 import { capFreeText, capName } from "../utils/free-text";
 import { getDentalSearchGazetteer } from "../services/dental-search-gazetteer";
 import { recordMcpDelivery } from "../services/profile-ai-deliveries";
+import { tagMcpToolResults } from "../middleware/ai-profile-links";
 import { toDentalClinicCard, type DentalSearchCard } from "../services/dental-clinic-card";
 import { DENTAL_EMERGENCY_NOTICE } from "../config/dental-landing";
 
 import { createMcpRateLimiters, MCP_RATE_LIMIT_PROFILES } from "../middleware/mcp-rate-limit";
 import { isMcpInitializeRequestBody, sendMcpSessionNotFound } from "../services/mcp-session-protocol";
+import { serveMcpRequestWithoutSession, shouldServeUnknownMcpIdStateless, TerminatedMcpIds } from "../services/mcp-stale-id-recovery";
 import { companyFooterLineHtml } from "../services/company-legal";
 import { BRAND_ENTITIES, brandMcpIcons } from "../config/brand-entities";
 import { mcpInternalErrorText, mcpToolInternalErrorResult } from "../utils/internal-error";
 import { MCP_MAX_TOOL_INPUT_ELEMENTS } from "../services/mcp-input-limits";
+import { emailRevealGuardEnabled, revealEmailFor } from "../services/email-reveal-guard";
+import { dentalContactFormOnlyIds } from "../services/dental-contact-form-only";
 
 const router = Router();
 
@@ -263,6 +269,10 @@ function toolInternalError(tool: string, err: unknown) {
 // ─── Tool registrations ──────────────────────────────────────
 
 export function registerDentalTools(server: McpServer): void {
+  // «Klikk fra AI-svar» slice 3: clinic profile links in every tool result
+  // are tagged for AI (utm_medium=mcp) here, never in clinicProfileUrl.
+  tagMcpToolResults(server);
+
   // «Med i AI-svar» (dev-request 2026-10-14-med-i-ai-svar-per-profil, S2): the
   // clinics a data tool hands the caller, counted with the same rules as rfb
   // (profile-ai-deliveries.ts recordMcpDelivery).
@@ -396,7 +406,10 @@ export function registerDentalTools(server: McpServer): void {
         // The detail card: the keys this tool has always returned, with the
         // phone, acute_vakt (only with «Akuttvakt», F1-S4c) and profile-link
         // rules of the search card.
-        const result = toDentalClinicCard(agent, "detail", { specialists: listSpecialistsForClinic(agent.id) });
+        const card = toDentalClinicCard(agent, "detail", { specialists: listSpecialistsForClinic(agent.id) });
+        // S-D3a: a contact-form-only clinic (CONTACT_FORM_DENTAL on) has epost
+        // null, as a clinic without e-mail, and is not counted by the guard.
+        const result = card.epost && (dentalContactFormOnlyIds([agent.id])?.has(agent.id) === true || !dentalMcpEmailAllowed(agent.id)) ? { ...card, epost: null } : card;
 
         deliver("tannlege_info", { org_nr, id }, extra, [agent.id]);
         return {
@@ -550,6 +563,24 @@ export function registerDentalTools(server: McpServer): void {
   );
 }
 
+// ─── E-mail reveal guard (dev-request 2026-09-09-epost-eksponering-skjerming-mot-masseinnhosting, S-A5) ──
+// tannlege_info shares the dental counter of the REST, A2A and profile-page
+// answers (services/email-reveal-guard.ts). The tool handler runs inside the
+// POST handler's transport.handleRequest, so the Express request (req.ip, the
+// app's one trusted client IP, and the User-Agent) reaches it through this
+// store. Switch off → revealEmailFor is null and the card is unchanged. Switch
+// on with no request in reach (not over HTTP) → fail closed, as for no IP.
+const dentalMcpRequestStore = new AsyncLocalStorage<Request>();
+
+/** Whether this request may see clinic `id`'s e-mail (true when the switch is off). */
+function dentalMcpEmailAllowed(id: string): boolean {
+  if (!emailRevealGuardEnabled("dental")) return true;
+  const req = dentalMcpRequestStore.getStore();
+  if (!req) return false;
+  const allowed = revealEmailFor(req, "dental", [id]);
+  return allowed === null || allowed.has(id);
+}
+
 // ─── Session management ──────────────────────────────────────
 // Each MCP client gets its own transport+server pair.
 // Sessions are cleaned up after 30 min of inactivity (mirrors mcp.ts).
@@ -561,6 +592,8 @@ interface DentalMcpSession {
 }
 
 const dentalSessions = new Map<string, DentalMcpSession>();
+// F1-3: ids this process ended (DELETE or idle sweep) keep their 404.
+const terminatedDentalSessions = new TerminatedMcpIds();
 const DENTAL_SESSION_TTL_MS = 30 * 60 * 1000; // 30 minutes
 
 // The rate limiter's "is this a live session?" check (router.use at the top
@@ -576,9 +609,24 @@ setInterval(() => {
     if (now - session.lastActivity > DENTAL_SESSION_TTL_MS) {
       session.transport.close?.();
       dentalSessions.delete(id);
+      terminatedDentalSessions.add(id);
     }
   }
 }, 5 * 60 * 1000);
+
+/** One McpServer with the full tool set; used by a new session and by the stateless answer to an unknown id (F1-3). */
+function buildDentalMcpServer(): McpServer {
+  const server = new McpServer({
+    name: "finn-tannlege",
+    version: mcpPackageVersion("dental"),
+    title: DENTAL_MCP_SERVER_TITLE,
+    description: DENTAL_MCP_SERVER_DESCRIPTION,
+    websiteUrl: BRAND_ENTITIES.dental.url,
+    icons: DENTAL_MCP_SERVER_ICONS,
+  }, { instructions: DENTAL_MCP_INSTRUCTIONS, maxToolInputElements: MCP_MAX_TOOL_INPUT_ELEMENTS });
+  registerDentalTools(server);
+  return server;
+}
 
 async function getOrCreateDentalSession(
   sessionId: string | undefined,
@@ -613,16 +661,7 @@ async function getOrCreateDentalSession(
   // mints the server's own id — a client-supplied id is never adopted here.
   const id = randomUUID();
 
-  const server = new McpServer({
-    name: "finn-tannlege",
-    version: "0.1.0",
-    title: DENTAL_MCP_SERVER_TITLE,
-    description: DENTAL_MCP_SERVER_DESCRIPTION,
-    websiteUrl: BRAND_ENTITIES.dental.url,
-    icons: DENTAL_MCP_SERVER_ICONS,
-  }, { instructions: DENTAL_MCP_INSTRUCTIONS, maxToolInputElements: MCP_MAX_TOOL_INPUT_ELEMENTS });
-
-  registerDentalTools(server);
+  const server = buildDentalMcpServer();
 
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: () => id,
@@ -650,12 +689,18 @@ async function getOrCreateDentalSession(
 router.post(["/", "/mcp"], async (req: Request, res: Response) => {
   try {
     const sessionId = req.headers["mcp-session-id"] as string | undefined;
+    // F1-3: an id this process does not know (e.g. from before a deploy) on a
+    // stateless request is answered without a session instead of a 404.
+    if (shouldServeUnknownMcpIdStateless(sessionId, (id) => dentalSessions.has(id) || terminatedDentalSessions.has(id), req.body)) {
+      await dentalMcpRequestStore.run(req, () => serveMcpRequestWithoutSession(buildDentalMcpServer(), req, res, req.body));
+      return;
+    }
     const result = await getOrCreateDentalSession(sessionId, isMcpInitializeRequestBody(req.body));
     if ("notFound" in result) {
       sendMcpSessionNotFound(res);
       return;
     }
-    await result.session.transport.handleRequest(req, res, req.body);
+    await dentalMcpRequestStore.run(req, () => result.session.transport.handleRequest(req, res, req.body));
   } catch (err: any) {
     console.error("[dental-mcp] POST error:", err.message);
     if (!res.headersSent) {
@@ -725,6 +770,7 @@ router.delete(["/", "/mcp"], async (req: Request, res: Response) => {
     const session = dentalSessions.get(sessionId)!;
     session.transport.close?.();
     dentalSessions.delete(sessionId);
+    terminatedDentalSessions.add(sessionId);
   }
   res.status(200).json({ ok: true });
 });

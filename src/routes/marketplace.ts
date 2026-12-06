@@ -3,7 +3,7 @@ import { marketplaceRegistry, type DiscoverMeta } from "../services/marketplace-
 import { getConfig } from "../config/vertical-config";
 import { AgentRegistrationSchema, AdminRegistrationSchema, DiscoveryQuerySchema } from "../models/marketplace";
 import { interactionLogger } from "../services/interaction-logger";
-import { knowledgeService, parseProductPrice, isProductHeader, isProductNoise, productPriceText, productsWriteError, isSingleEmailAddress, CLAIM_CODE_VALID_HOURS, EMAIL_ADDRESS_MAX_LENGTH, formatClaimTime, type ClaimReviewReason, type SkippedKnowledgeField, type ClaimRateLimitScope, type ClaimCodeRoute, type ClaimResendRefusal } from "../services/knowledge-service";
+import { knowledgeService, parseProductPrice, isProductHeader, isProductNoise, productPriceText, productsWriteError, isSingleEmailAddress, CLAIM_CODE_VALID_HOURS, EMAIL_ADDRESS_MAX_LENGTH, formatClaimTime, parseStoredClaimAssessment, type ClaimReviewReason, type SkippedKnowledgeField, type ClaimRateLimitScope, type ClaimCodeRoute, type ClaimResendRefusal } from "../services/knowledge-service";
 import { isDebioVerifiedValue, isOrganicClaimUmbrella, stripOrganicCategories } from "../services/organic-claims";
 import { textEntries } from "../utils/text-entries";
 import { geocodingService } from "../services/geocoding-service";
@@ -11,6 +11,8 @@ import { getDb } from "../database/init";
 import { emailService } from "../services/email-service";
 import { deleteAgentProfileTranslations } from "../services/profile-translations";
 import { handleInboundEmailWebhook } from "../services/inbound-email-webhook";
+import { recordClaimMail, isClaimCrmTrackingEnabled } from "../services/claim-crm-tracking";
+import { buildClaimAutoApprovalAudit, parseAuditSinceHours } from "../services/claim-auto-approval-audit";
 import { trustScoreService } from "../services/trust-score-service";
 import { conversationService, buildRequestMeta } from "../services/conversation-service";
 import { slugify } from "../utils/slug";
@@ -33,7 +35,8 @@ import { getDb as getVerticalDb } from "../database/db-factory";
 import { findOrgnumberByName } from "../services/brreg-client";
 import { checkBrregNameHitAddress } from "../services/brreg-address-guard";
 import { rfbPlaceMatchEntity, pickRfbPlace, rfbPlacesTextQuery, formatPlacesMatchGuardLog, placesFieldMask, googleRatingFetchEnabled, placesAddressFetchEnabled, withoutPlacesAddressField } from "../services/places-match";
-import { isDisplayablePhone, national8, stripLeadingContactLabel, stripAddressLeadingNoise, looksLikeDateText } from "../services/contact-normalizer";
+import { isDisplayablePhone, national8, stripLeadingContactLabel, stripAddressLeadingNoise, looksLikeDateText, classifyPhoneForWrite } from "../services/contact-normalizer";
+import { validOwnerOrgNr } from "../services/debio-register-client";
 // W40 RFB spot-check write guards (Kvestad Sideri address, Aalan Gård phone).
 import { guardAutoPhoneWrite, recordOwnerRelayPhoneAudit, type PhoneWriteVerdict } from "../services/phone-source-write-guard";
 import {
@@ -42,6 +45,8 @@ import {
   isStreetAddressPreferredSource,
   canCorrectRoadOnlyAddress,
 } from "../services/street-address-parse";
+import { ADMIN_CORRECTED, adminCorrectedAddressBlocks } from "../services/admin-corrected-address";
+import { adminRemovedPhoneBlocks } from "../services/admin-removed-phone";
 import { randomUUID } from "crypto";
 import {
   isJunkDescription, looksLikeCodeArtifact, hasInternalNote, looksLikeThemeSpam,
@@ -53,7 +58,11 @@ import { isJunkEmail } from "../services/gardssalg-rfb-enrich";
 // Decision 11=A: the claim response shows the farm address masked, the same
 // helper the Opplevagent claim page uses; per-IP limit on claim requests.
 import { maskEmail } from "../services/gardssalg-claim";
-import { CLAIM_RECOMMENDATION_LABELS, type ClaimRecommendation } from "../services/claim-domain-rule";
+import { CLAIM_RECOMMENDATION_LABELS, isHostedPlatformHost, type ClaimRecommendation } from "../services/claim-domain-rule";
+import { createClaimActionLinks, isClaimActionLinksEnabled, isClaimRequestMoreEnabled, isClaimMergeApproveEnabled, type ClaimAction } from "../services/claim-action-link";
+import { mergeApproveCandidates } from "../services/claim-merge-approve";
+import { claimAssessmentEnabled, waitForClaimAssessmentOutcome, type ClaimAssessment } from "../services/claim-assessment";
+import { autoApproveGreenClaim, claimAutoApproveEnabled } from "../services/claim-auto-approve";
 import { rfbClaimRequestLimiter } from "../middleware/security";
 import { isValidLatLng, resolveSearchRadiusKm, buildSearchNote, formatPlaceLabel } from "../utils/geo-query";
 import { capFreeText, capName } from "../utils/free-text";
@@ -64,7 +73,18 @@ import { buildReiseApiRouter } from "./reise-api";
 import { setProducerAvailabilityByProductId } from "../services/supply-graph";
 import { renderPage, shouldEscalateToRender } from "../services/render-page";
 import { normalizeOpeningHours, entryDaysLabel } from "../utils/opening-hours";
-import { issueOwnerSessionForSelgerLogin } from "./owner-portal";
+import { issueOwnerSessionForSelgerLogin, issueOwnerSessionForClaimVerify } from "./owner-portal";
+import { revokeOwnerAccessExceptVerifiedOwners } from "../services/owner-access-revocation";
+import { HOMEPAGE_CONTACT_PROVENANCE_EXCLUSION_SQL } from "../services/homepage-contact-provenance";
+import { emailWithheldIds, withKnowledgeEmailNull } from "../services/email-reveal-guard";
+import { rfbEmailHiddenIds } from "../services/contact-form-only";
+import { hasContactRetentionMarkers } from "../services/privacy-retention";
+import { invalidateAgentGeocode } from "../services/agent-geocode-reset";
+import { scheduleRegistrationConfirmation } from "../services/registration-confirmation";
+// dev-request 2026-11-10-rfb-registreringer-og-eierkrav-folges-opp (S2).
+import { scheduleRegistrationPrecheck } from "../services/registration-precheck";
+import { wantsStoredTopUp, notInClause, mergeSample, computeFieldFreshness, hasFreshField } from "./recently-enriched-sample";
+import { describeJudgeHttpError } from "../services/judge-error-body";
 import {
   publicFieldChoices, publicFieldChoicesForMany, withoutHiddenContact, withoutHiddenFields, publicAgentInfo,
   withoutHiddenCoordinates, hidesPrices, hidesTrust, type PublicFieldChoices,
@@ -236,17 +256,19 @@ function ensureAgentInDb(agentId: string): boolean {
 // Used by /search, /discover (via enrichment) and /vcard endpoint.
 // Keeping these inline to avoid a new util module just yet.
 
-function buildContactBlock(agentId: string, choices?: PublicFieldChoices | null): {
+type ContactBlock = {
   address?: string;
   postalCode?: string;
   phone?: string;
-  email?: string;
+  email?: string | null;
   website?: string;
   openingHours?: Array<{ day: string; open: string; close: string }>;
   paymentMethods?: string[];
   deliveryOptions?: string[];
   vcardUrl: string;
-} | null {
+};
+
+function buildContactBlock(agentId: string, choices?: PublicFieldChoices | null): ContactBlock | null {
   const info = knowledgeService.getAgentInfo(agentId);
   if (!info) return null;
   // S2c-1: without the phone / address the owner hid (choices null = as before).
@@ -268,6 +290,35 @@ function buildContactBlock(agentId: string, choices?: PublicFieldChoices | null)
     deliveryOptions: k.deliveryOptions,
     vcardUrl: `/api/marketplace/agents/${agentId}/vcard`,
   };
+}
+
+// dev-request 2026-09-09-epost-eksponering-skjerming-mot-masseinnhosting,
+// S-A5 (RFB REST): the producer e-mail in these answers follows the per-IP
+// limit of services/email-reveal-guard.ts — the rfb counter the profile page
+// /produsent/:slug uses (switch EMAIL_REVEAL_GUARD_RFB, default off). Over
+// the limit, or for CCBot, the e-mail is left out exactly as for a producer
+// without one (no new field). In a list each producer with an e-mail counts
+// on its own, in list order. Switch on: Cache-Control: private. Switch off:
+// nothing changes, headers included. The guard logs ids and counts only.
+
+/** A contact block as buildContactBlock gives it for the same producer without an e-mail. */
+function contactBlockWithoutEmail<T extends ContactBlock | null>(block: T): T {
+  if (!block || !block.email) return block;
+  if (!(block.address || block.phone || block.website)) return { vcardUrl: block.vcardUrl } as T;
+  return { ...block, email: null };
+}
+
+// S-D2 (dev-request 2026-09-09-…, «Kontaktskjema som valg per profil»): with
+// CONTACT_FORM_RFB on, a profile with agents.contact_form_only = 1 has its
+// e-mail left out of these answers the same way (rfbEmailHiddenIds,
+// services/contact-form-only.ts) and spends no budget. Switch off: the flag
+// is not read.
+
+/** The list's contact blocks with the e-mail left out where this request is over the rfb limit or the profile is contact-form-only (switches off: as given). */
+function guardContactBlocks<T extends { agentId: string; contact: ContactBlock | null }>(req: Request, res: Response, rows: T[]): T[] {
+  const withheld = rfbEmailHiddenIds(req, res, rows.filter((r) => !!r.contact?.email).map((r) => r.agentId));
+  if (!withheld || withheld.size === 0) return rows;
+  return rows.map((r) => (withheld.has(r.agentId) ? { ...r, contact: contactBlockWithoutEmail(r.contact) } : r));
 }
 
 // dev-request 2026-07-04-rfb-datakvalitet item 1 (description sanitizer,
@@ -309,7 +360,7 @@ function escapeVCard(value: string): string {
 const VCARD_CHARSET = "CHARSET=UTF-8";
 const VCARD_NOTE_PREFIX = `NOTE;${VCARD_CHARSET}:`;
 
-function buildVCard(agentId: string): string | null {
+function buildVCard(agentId: string, emailAllowed: (agentId: string) => boolean = () => true): string | null {
   const info = knowledgeService.getAgentInfo(agentId);
   if (!info) return null;
   // S2c-1: the owner's contact / price / trust choices (null = as before).
@@ -324,7 +375,7 @@ function buildVCard(agentId: string): string | null {
   lines.push(`ORG;${VCARD_CHARSET}:${escapeVCard(agent.name)}`);
   if (k.about) lines.push(`${VCARD_NOTE_PREFIX}${escapeVCard(k.about)}`);
   if (isDisplayablePhone(k.phone)) lines.push(`TEL;TYPE=WORK,VOICE:${escapeVCard(k.phone)}`);
-  if (k.email) lines.push(`EMAIL;TYPE=WORK:${escapeVCard(k.email)}`);
+  if (k.email && emailAllowed(agentId)) lines.push(`EMAIL;TYPE=WORK:${escapeVCard(k.email)}`);
   if (k.website) lines.push(`URL:${escapeVCard(k.website)}`);
   if (k.address || agent.city) {
     // ADR;TYPE=WORK:;;<street>;<city>;<region>;<postal>;<country>
@@ -524,6 +575,32 @@ router.post("/register", (req: Request, res: Response) => {
       return;
     }
 
+    // dev-request selvregistrering-uten-nettside (F1): the optional
+    // registration-only fields. The schema already validated orgNr (9 digits,
+    // MOD11) and capped phone / salesPlace; the phone gets the same write
+    // guard agent_knowledge.phone uses (shape, not the org.nr, not a date),
+    // checked HERE so a bad number is a 400 instead of a silently blank field.
+    const orgNr = registration.orgNr ? validOwnerOrgNr(registration.orgNr) : null;
+    const phone = registration.phone || null;
+    const salesPlace = registration.salesPlace || null;
+    if (phone && classifyPhoneForWrite(phone, orgNr).rejected) {
+      res.status(400).json({ success: false, error: "Ugyldig telefonnummer" });
+      return;
+    }
+    if (salesPlace && (looksLikeCodeArtifact(salesPlace) || hasInternalNote(salesPlace) || looksLikeThemeSpam(salesPlace))) {
+      res.status(400).json({ success: false, error: "salesPlace rejected" });
+      return;
+    }
+    // The registration pre-check reads a registrant's org.nr from the
+    // `org_nr:<9 digits>` tag and treats it as self-reported (see
+    // services/registration-precheck.ts orgNrTagOfRow / orgNrIsSelfReported).
+    // Deliberately NOT written to agents.org_nr: that column is the audited
+    // admin/Brreg path. Any org_nr: tag the body carried is replaced by the
+    // validated one, so the profile has exactly one.
+    const tags = orgNr
+      ? [...registration.tags.filter((t) => !/^org_nr:/i.test(String(t))), `org_nr:${orgNr}`]
+      : registration.tags;
+
     // Blocklist gate — quietly reject without leaking why.
     const blocked = isBlocked({
       name: registration.name,
@@ -544,7 +621,22 @@ router.post("/register", (req: Request, res: Response) => {
     // caller cannot spoof this) and starts quarantined (`isVetted: false`,
     // i.e. is_vetted=0) until a human approves it via
     // POST /admin/self-registered-review-approve (routes/admin-agents.ts).
-    const agent = marketplaceRegistry.register({ ...registration, origin: "self_registered", isVetted: false });
+    const agent = marketplaceRegistry.register({ ...registration, tags, origin: "self_registered", isVetted: false });
+
+    // F1: phone and «Hvor selger du?» go to the existing agent_knowledge
+    // columns (phone, delivery_options). Best effort — the agent row exists
+    // already, so a failure here is logged, never turned into a 500 that
+    // would make the registrant retry and create a duplicate.
+    if (phone || salesPlace) {
+      try {
+        knowledgeService.upsertKnowledge(agent.id, {
+          ...(phone ? { phone } : {}),
+          ...(salesPlace ? { deliveryOptions: [salesPlace] } : {}),
+        });
+      } catch (err) {
+        console.error(`[register] knowledge write failed for ${agent.id}:`, err);
+      }
+    }
 
     interactionLogger.log("register", {
       agentId: agent.id,
@@ -569,6 +661,15 @@ router.post("/register", (req: Request, res: Response) => {
         registeredAt: agent.registeredAt,
       },
     });
+    // S1 2026-11-10: flagged (REGISTRATION_CONFIRMATION_EMAIL_ENABLED), fire-and-forget, never throws.
+    scheduleRegistrationConfirmation({ email: registration.contactEmail, name: registration.name, agentId: agent.id });
+
+    // dev-request 2026-11-10-rfb-registreringer-og-eierkrav-folges-opp (S2):
+    // record-only pre-check recommendation, started AFTER the response above
+    // (fire-and-forget, never throws; REGISTRATION_PRECHECK_ENABLED="false"
+    // is the kill switch). It never changes is_vetted, the response or any
+    // e-mail — see services/registration-precheck.ts.
+    scheduleRegistrationPrecheck(agent.id);
   } catch (error: any) {
     // A pause that went live between the gate above and the INSERT still ends
     // as a 423, never a 500 — the primitive's own gate is what caught it. The
@@ -636,10 +737,14 @@ router.post("/discover", (req: Request, res: Response) => {
     }
 
     const ownerChoices = publicFieldChoicesForMany(results.map((r: any) => r.agent.id));
-    const enrichedResults = results.map((r: any) => ({
+    const contacts = guardContactBlocks(req, res, results.map((r: any) => ({
+      agentId: r.agent.id as string,
+      contact: buildContactBlock(r.agent.id, ownerChoices.get(r.agent.id)),
+    })));
+    const enrichedResults = results.map((r: any, i: number) => ({
       ...r,
       agent: withSanitizedDescription(r.agent),
-      contact: buildContactBlock(r.agent.id, ownerChoices.get(r.agent.id)),
+      contact: contacts[i]!.contact,
     }));
 
     // dev-request 2026-07-25 fix 0g(ii): structured discovery is a read-only
@@ -934,9 +1039,13 @@ router.get("/search", async (req: Request, res: Response) => {
   const BASE_URL = process.env.BASE_URL || "https://rettfrabonden.com";
 
   const ownerChoices = publicFieldChoicesForMany(results.map((r: any) => r.agent.id));
-  const enrichedResults = results.map((r: any) => {
+  const contacts = guardContactBlocks(req, res, results.map((r: any) => ({
+    agentId: r.agent.id as string,
+    contact: buildContactBlock(r.agent.id, ownerChoices.get(r.agent.id)),
+  })));
+  const enrichedResults = results.map((r: any, i: number) => {
     const choices = ownerChoices.get(r.agent.id);
-    const contact = buildContactBlock(r.agent.id, choices);
+    const contact = contacts[i]!.contact;
     // Skive A2: no profile link for roles whose /produsent/<slug> 404s.
     const profileUrl = failsProducerRoleGate(r.agent.role, false)
       ? undefined
@@ -1070,11 +1179,18 @@ router.get("/agents/:id/vcard", (req: Request, res: Response) => {
     res.status(404).json({ success: false, error: "Agent ikke funnet" });
     return;
   }
-  const vcard = buildVCard(agentId);
+  // S-A5: the EMAIL line follows the rfb per-IP limit (see guardContactBlocks);
+  // S-D2: no EMAIL line for a contact-form-only profile (CONTACT_FORM_RFB on).
+  let emailGuarded = false;
+  const vcard = buildVCard(agentId, (id) => {
+    emailGuarded = true;
+    return !rfbEmailHiddenIds(req, res, [id])?.has(id);
+  });
   if (!vcard) {
     res.status(404).json({ success: false, error: "Agent ikke funnet" });
     return;
   }
+  if (!emailGuarded) emailWithheldIds(req, res, "rfb", []); // switch on: Cache-Control: private all the same
   const info = knowledgeService.getAgentInfo(agentId);
   const contentDisposition = vcardContentDisposition(info?.agent.name || "agent");
 
@@ -1131,7 +1247,10 @@ router.get("/agents/:id/card", (req: Request, res: Response) => {
     if (cityName) contact.city = cityName;
     contact.country = "Norway";
     if (isDisplayablePhone(k.phone)) contact.phone = k.phone;
-    if (k.email) contact.email = k.email;
+    // S-A5: the e-mail follows the rfb per-IP limit (see guardContactBlocks);
+    // S-D2: left out for a contact-form-only profile (CONTACT_FORM_RFB on).
+    const emailWithheld = rfbEmailHiddenIds(req, res, k.email ? [agentId] : []);
+    if (k.email && !emailWithheld?.has(agentId)) contact.email = k.email;
     if (k.website) contact.website = addUtmParams(k.website);
     if (Object.keys(contact).length > 1) card.contact = contact;
 
@@ -1563,13 +1682,25 @@ router.get("/geocode", async (req: Request, res: Response) => {
 
 // ─── GET /agents — List all active agents ────────────────────
 
+// dev-request 2026-10-26-marketplace-agents-endepunkt-ignorerer-limit
+// (re-specified 2026-10-28, Daniel 3.9): the 50-row cap per call stays — a
+// whole catalogue in one call invites bulk harvesting — and clients page with
+// `limit=50&offset=n` until a page has fewer than 50 rows. So `offset` must be
+// safe: a negative or non-numeric value reads as 0 (a negative offset used to
+// reach Array.slice as a from-the-end index and return the LAST rows), and a
+// limit ≤ 0 or non-numeric reads as the cap. The order is stable across pages
+// (rowid tie-break in getActiveAgents). Every row carries `umbrella_type`:
+// always null here, since this list excludes umbrella agents
+// (getActiveAgents' `umbrella_type IS NULL`), so the enrichment SKILLs'
+// client-side umbrella filter reads an explicit value instead of a missing key.
 router.get("/agents", (req: Request, res: Response) => {
   const HARD_CAP = 50;
   const allAgents = marketplaceRegistry.getActiveAgents();
   const total = allAgents.length;
-  let limit = parseInt(req.query.limit as string) || HARD_CAP;
-  if (limit > HARD_CAP) limit = HARD_CAP;
-  const offset = parseInt(req.query.offset as string) || 0;
+  const rawLimit = parseInt(req.query.limit as string, 10);
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, HARD_CAP) : HARD_CAP;
+  const rawOffset = parseInt(req.query.offset as string, 10);
+  const offset = Number.isFinite(rawOffset) && rawOffset > 0 ? rawOffset : 0;
   const agents = allAgents.slice(offset, offset + limit);
   res.json({
     success: true,
@@ -1596,6 +1727,7 @@ router.get("/agents", (req: Request, res: Response) => {
         isVerified: a.isVerified,
         isClaimed: knowledgeService.isAgentClaimed(a.id),
         skills: a.skills.map(s => ({ id: s.id, name: s.name, tags: s.tags })),
+        umbrella_type: null,
       };
     }),
   });
@@ -1715,6 +1847,13 @@ router.get("/agents/:id/info", (req: Request, res: Response) => {
   if (ownerChoices && !isOwnerRead) {
     info = publicAgentInfo(info, ownerChoices);
   }
+  // S-A5: knowledge.email follows the rfb per-IP limit (see
+  // guardContactBlocks); withheld it reads null, as a producer without one.
+  // The owner's own /selger read (X-Claim-Token) is not limited.
+  // S-D2: null for a contact-form-only profile (CONTACT_FORM_RFB on), except
+  // in the owner's own read.
+  const infoEmailWithheld = rfbEmailHiddenIds(req, res, info.knowledge.email && !isOwnerRead ? [agentId] : []);
+  if (infoEmailWithheld?.has(agentId)) info = withKnowledgeEmailNull(info);
   const data = {
     ...info,
     ...(provenance ? { provenance } : {}),
@@ -1943,10 +2082,124 @@ function claimRequestFieldError(b: { name: unknown; email: unknown; phone: unkno
   return null;
 }
 
+/** Eierkrav B1: signed «Godkjenn» / «Avvis» links (slice C4) for the admin
+ *  notice of a queued claim. Only when CLAIM_ACTION_LINKS_ENABLED is on and
+ *  there is a recipient; C4's own mint checks the secret. Anything else —
+ *  flag off, secret missing/short, a mint refusal or a throw — gives
+ *  undefined, and the notice goes out exactly as before (never an unsigned
+ *  link). Neither the links nor their tokens are logged.
+ *  Eierkrav B3a: with CLAIM_REQUEST_MORE_ENABLED === "true" as well, a third
+ *  link, request_more («Be om mer bekreftelse»), is minted with them; flag off
+ *  → exactly the two links (and the notice) as before.
+ *  Eierkrav D2: with CLAIM_MERGE_APPROVE_ENABLED === "true" as well, one
+ *  merge_approve link per mergeable sibling (claimMergeApproveLinks); none,
+ *  the flag off or any failure there → no merge_approve key, so the notice is
+ *  exactly as without D2. */
+function claimQueuedActionLinks(claimId: string): { approve: string; reject: string; request_more?: string; merge_approve?: Array<{ name: string; url: string }> } | undefined {
+  if (!isClaimActionLinksEnabled() || !process.env.ADMIN_NOTIFICATION_EMAIL) return undefined;
+  try {
+    const requestMore = isClaimRequestMoreEnabled();
+    const wanted: ClaimAction[] = requestMore ? ["approve", "reject", "request_more"] : ["approve", "reject"];
+    const minted = createClaimActionLinks(claimId, wanted);
+    if (!minted.ok) {
+      console.warn("[Admin notify] claim-action links not minted:", minted.reason);
+      return undefined;
+    }
+    const approve = minted.links.find((l) => l.action === "approve")?.url;
+    const reject = minted.links.find((l) => l.action === "reject")?.url;
+    if (!approve || !reject) return undefined;
+    const more = requestMore ? minted.links.find((l) => l.action === "request_more")?.url : undefined;
+    const links: { approve: string; reject: string; request_more?: string; merge_approve?: Array<{ name: string; url: string }> } =
+      more ? { approve, reject, request_more: more } : { approve, reject };
+    const merges = claimMergeApproveLinks(claimId, minted.agent_id);
+    if (merges.length > 0) links.merge_approve = merges;
+    return links;
+  } catch (err: any) {
+    console.error("[Admin notify] claim-action links failed:", err?.message);
+    return undefined;
+  }
+}
+
+/** Eierkrav D2: «Slå sammen med <søsken> og godkjenn» links for the notice —
+ *  siblings read fresh (mergeApproveCandidates: the D1 rule, no inactive or
+ *  owned profile, at most 3). Flag off, no sibling, a refusal or a throw →
+ *  [] (and nothing minted: one transaction). Never logs a link. */
+function claimMergeApproveLinks(claimId: string, agentId: string): Array<{ name: string; url: string }> {
+  if (!isClaimMergeApproveEnabled()) return [];
+  try {
+    const db = getDb();
+    return db.transaction(() => {
+      const out: Array<{ name: string; url: string }> = [];
+      for (const sib of mergeApproveCandidates(agentId)) {
+        const m = createClaimActionLinks(claimId, ["merge_approve"], { duplicateId: sib.id, db });
+        const url = m.ok ? m.links[0]?.url : undefined;
+        if (!url) throw new Error(`merge_approve not minted: ${m.ok ? "no link" : m.reason}`);
+        out.push({ name: sib.name, url });
+      }
+      return out;
+    })();
+  } catch (err: any) {
+    console.warn("[Admin notify] merge_approve links not minted:", err?.message);
+    return [];
+  }
+}
+
 /** Tells the admin (ADMIN_NOTIFICATION_EMAIL) that a claim entered the admin
  *  queue. Fire-and-forget, like the verified-claim notice below; the queue's
- *  own caps bound how often it fires. */
+ *  own caps bound how often it fires.
+ *
+ *  Eierkrav B2a: with CLAIM_AUTO_ASSESSMENT_ENABLED === "true" the notice
+ *  first waits (bounded, CLAIM_ASSESSMENT_NOTICE_MAX_WAIT_MS) for this
+ *  claim's already-started assessment, then shows what is stored in
+ *  claim_assessment. Flag off, no stored assessment, a timeout or an
+ *  unreadable value → the notice goes out exactly as before. The caller
+ *  never waits for any of it.
+ *
+ *  Eierkrav B2b-1: with CLAIM_AUTO_APPROVE_ENABLED === "true" as well, a
+ *  claim whose own run settled within the wait with a green stored result is
+ *  approved automatically (autoApproveGreenClaim), which sends the claimant's
+ *  login mail and the «godkjent automatisk» notice instead of this one. One
+ *  decision per claim, here: anything not approved (not green, no run, over
+ *  the wait, already decided, the profile got an owner) gets the notice
+ *  above. */
 function notifyAdminClaimQueued(claimId: string): void {
+  let assessmentOn = false;
+  try {
+    assessmentOn = claimAssessmentEnabled();
+  } catch { /* off */ }
+  if (!assessmentOn) {
+    sendAdminClaimQueuedNotice(claimId, undefined);
+    return;
+  }
+  try {
+    waitForClaimAssessmentOutcome(claimId)
+      .then(async (outcome) => {
+        const assessment = storedClaimAssessment(claimId);
+        let autoOn = false;
+        try {
+          autoOn = claimAutoApproveEnabled();
+        } catch { /* off */ }
+        if (autoOn && outcome === "settled" && assessment && await autoApproveGreenClaim(claimId, assessment)) return;
+        sendAdminClaimQueuedNotice(claimId, assessment);
+      })
+      .catch((err: any) => console.error("[Admin notify] claim-review notice error:", err?.message));
+  } catch (err: any) {
+    console.error("[Admin notify] claim-review notice error:", err?.message);
+  }
+}
+
+/** The claim's stored assessment, or undefined (none, unreadable or a read error). */
+function storedClaimAssessment(claimId: string): ClaimAssessment | undefined {
+  try {
+    const row = getDb().prepare("SELECT claim_assessment FROM agent_claims WHERE id = ?").get(claimId) as { claim_assessment: string | null } | undefined;
+    return parseStoredClaimAssessment(row?.claim_assessment) ?? undefined;
+  } catch (err: any) {
+    console.warn("[Admin notify] claim assessment not read:", err?.code ?? "error");
+    return undefined;
+  }
+}
+
+function sendAdminClaimQueuedNotice(claimId: string, assessment: ClaimAssessment | undefined): void {
   try {
     const row = getDb().prepare(
       `SELECT c.agent_id, c.claimant_name, c.claimant_email, c.review_reason, c.recommendation, a.name AS agent_name
@@ -1959,7 +2212,7 @@ function notifyAdminClaimQueued(claimId: string): void {
     const recommendation = row.recommendation
       ? `${row.recommendation} — ${CLAIM_RECOMMENDATION_LABELS[row.recommendation] ?? ""}`.replace(/ — $/, "")
       : undefined;
-    emailService.sendAdminClaimReviewNotification(row.agent_name, row.agent_id, row.claimant_name, row.claimant_email, reason, recommendation)
+    emailService.sendAdminClaimReviewNotification(row.agent_name, row.agent_id, row.claimant_name, row.claimant_email, reason, recommendation, claimQueuedActionLinks(claimId), assessment)
       .catch((err: any) => console.error("[Admin notify] claim-review notice failed:", err?.message));
   } catch (err: any) {
     console.error("[Admin notify] claim-review notice error:", err?.message);
@@ -2055,6 +2308,7 @@ router.post("/agents/:id/claim", rfbClaimRequestLimiter, async (req: Request, re
     // `email` (unless that IS the farm's address). Domain rule P1/P2 (flag
     // on): to the claimant's own address, whose domain qualified.
     const emailResult = await emailService.sendVerificationCode(result.recipient, result.verificationCode, agentName);
+    recordClaimMail({ kind: "claim_code", claimId: result.claimId, agentId, email: result.recipient, agentName, sendResult: emailResult });
     const dryRun = emailResult.success && emailResult.messageId === "DRY_RUN";
     const returnDevCode = dryRun && mayReturnDevClaimCode();
     if (!emailResult.success || (dryRun && !returnDevCode)) {
@@ -2123,7 +2377,9 @@ router.post("/agents/:id/claim/resend", rfbClaimRequestLimiter, async (req: Requ
 
     // Same bookkeeping lookup as the claim request above.
     const agent = marketplaceRegistry.getActiveAgents({ includeUnvetted: true }).find((a: any) => a.id === agentId);
-    const emailResult = await emailService.sendVerificationCode(result.recipient, result.verificationCode, agent?.name || "Ukjent produsent");
+    const resendAgentName = agent?.name || "Ukjent produsent";
+    const emailResult = await emailService.sendVerificationCode(result.recipient, result.verificationCode, resendAgentName);
+    recordClaimMail({ kind: "claim_code", claimId, agentId, email: result.recipient, agentName: resendAgentName, sendResult: emailResult });
     const dryRun = emailResult.success && emailResult.messageId === "DRY_RUN";
     const returnDevCode = dryRun && mayReturnDevClaimCode();
     if (!emailResult.success || (dryRun && !returnDevCode)) {
@@ -2197,6 +2453,17 @@ router.post("/agents/:id/claim/verify", (req: Request, res: Response) => {
     console.error("[Admin notify] Error:", err.message);
   }
 
+  // Punkt 9 (OWNER_CLAIM_DIRECT_PORTAL_ENABLED, default off): where the owner
+  // page is on, the code just confirmed also opens the /eier session and
+  // selger.html goes to /eier/<id>/portal. null = the body is as before.
+  let ownerPortalPath: string | null = null;
+  try {
+    ownerPortalPath = issueOwnerSessionForClaimVerify(req, res, agentId, claimId);
+  } catch (e) {
+    console.error("[marketplace] owner session after claim verify failed:", e instanceof Error ? e.message : "error");
+    ownerPortalPath = null;
+  }
+
   res.json({
     success: true,
     message: "Agenten er nå din! Bruk claim-token for å oppdatere informasjon.",
@@ -2204,6 +2471,7 @@ router.post("/agents/:id/claim/verify", (req: Request, res: Response) => {
       claimToken: result.claimToken,
       agentId: agentId,
       trustScore: newTrustScore,
+      ...(ownerPortalPath ? { redirectTo: ownerPortalPath } : {}),
     },
   });
 });
@@ -2340,19 +2608,29 @@ router.post("/agents/:id/unclaim", (req: Request, res: Response) => {
 
   try {
     const db = getDb();
-    // Remove this specific claim
-    db.prepare("DELETE FROM agent_claims WHERE agent_id = ? AND claim_token = ?").run(agentId, claimToken);
+    // One transaction: the claim goes and the login rows go with it, or
+    // neither does (dev-request 2026-11-06-rfb-krav-for-portal-og-okter-ved-
+    // eierskifte, spec point 2).
+    db.transaction(() => {
+      // Remove this specific claim
+      db.prepare("DELETE FROM agent_claims WHERE agent_id = ? AND claim_token = ?").run(agentId, claimToken);
 
-    // Check if any other verified claims remain for this agent
-    const remainingClaims = db.prepare(
-      "SELECT COUNT(*) as c FROM agent_claims WHERE agent_id = ? AND status = 'verified'"
-    ).get(agentId) as any;
+      // Check if any other verified claims remain for this agent
+      const remainingClaims = db.prepare(
+        "SELECT COUNT(*) as c FROM agent_claims WHERE agent_id = ? AND status = 'verified'"
+      ).get(agentId) as any;
 
-    if (remainingClaims.c === 0) {
-      // No owners left — reset verified status and data source
-      db.prepare("UPDATE agents SET is_verified = 0 WHERE id = ?").run(agentId);
-      db.prepare("UPDATE agent_knowledge SET data_source = 'auto' WHERE agent_id = ?").run(agentId);
-    }
+      if (remainingClaims.c === 0) {
+        // No owners left — reset verified status and data source
+        db.prepare("UPDATE agents SET is_verified = 0 WHERE id = ?").run(agentId);
+        db.prepare("UPDATE agent_knowledge SET data_source = 'auto' WHERE agent_id = ?").run(agentId);
+      }
+
+      // /eier sessions and open login links for the profile end here. A
+      // remaining verified co-owner keeps theirs (still an owner); with no
+      // owner left, every row for the profile is revoked.
+      revokeOwnerAccessExceptVerifiedOwners(db, agentId, "unclaim");
+    })();
 
     // Recalculate trust score
     trustScoreService.update(agentId);
@@ -2380,20 +2658,28 @@ router.post("/admin/agents/:id/reset-claim", (req: Request, res: Response) => {
 
   try {
     const db = getDb();
-    db.prepare("UPDATE agents SET is_verified = 0 WHERE id = ?").run(agentId);
-    // Ownership given by the order activation link (skive 2) is revoked here
-    // too; other claimed_via stamps are left as before.
-    db.prepare("UPDATE agents SET claimed_at = NULL, claimed_via = NULL WHERE id = ? AND claimed_via = 'activation_link'").run(agentId);
-    db.prepare("DELETE FROM agent_claims WHERE agent_id = ?").run(agentId);
-    db.prepare("UPDATE agent_knowledge SET data_source = 'auto' WHERE agent_id = ?").run(agentId);
-    // S1b punkt 7 (dev-request 2026-10-22-rfb-mine-valg-eierbrytere): a
-    // pending owner change of the order e-mail belongs to the old owner —
-    // kill it. Best-effort: a DB without the table never breaks reset-claim.
-    try {
-      db.prepare(
-        "UPDATE owner_order_email_change SET outcome = 'superseded', consumed_at = ? WHERE agent_id = ? AND outcome IS NULL AND consumed_at IS NULL"
-      ).run(new Date().toISOString(), agentId);
-    } catch { /* table missing — nothing pending */ }
+    // One transaction: ownership reset and login-row revocation succeed or
+    // fail together, so a reset never leaves the old owner's sessions live
+    // (dev-request 2026-11-06-rfb-krav-for-portal-og-okter-ved-eierskifte).
+    db.transaction(() => {
+      db.prepare("UPDATE agents SET is_verified = 0 WHERE id = ?").run(agentId);
+      // Ownership given by the order activation link (skive 2) is revoked here
+      // too; other claimed_via stamps are left as before.
+      db.prepare("UPDATE agents SET claimed_at = NULL, claimed_via = NULL WHERE id = ? AND claimed_via = 'activation_link'").run(agentId);
+      db.prepare("DELETE FROM agent_claims WHERE agent_id = ?").run(agentId);
+      db.prepare("UPDATE agent_knowledge SET data_source = 'auto' WHERE agent_id = ?").run(agentId);
+      // S1b punkt 7 (dev-request 2026-10-22-rfb-mine-valg-eierbrytere): a
+      // pending owner change of the order e-mail belongs to the old owner —
+      // kill it. Best-effort: a DB without the table never breaks reset-claim.
+      try {
+        db.prepare(
+          "UPDATE owner_order_email_change SET outcome = 'superseded', consumed_at = ? WHERE agent_id = ? AND outcome IS NULL AND consumed_at IS NULL"
+        ).run(new Date().toISOString(), agentId);
+      } catch { /* table missing — nothing pending */ }
+      // Every /eier session and open login link for the profile (no verified
+      // owner remains after the DELETE above).
+      revokeOwnerAccessExceptVerifiedOwners(db, agentId, "reset-claim");
+    })();
     trustScoreService.update(agentId);
     res.json({ success: true, message: "Claim and verification reset" });
   } catch (err: any) {
@@ -2530,6 +2816,19 @@ router.put("/agents/:id/knowledge", async (req: Request, res: Response) => {
       logOrganicStripped("PUT /agents/:id/knowledge", agentId, og.stripped);
     }
   }
+  // dev-request 2026-11-08-rfb-adresse-skriveveier-respekterer-admin-retting:
+  // ADMIN lane only (the owner lanes always pass). An address a person
+  // corrected with POST /admin/agents/content-correction is not replaced by a
+  // different value; it is dropped from the body, the rest is written as
+  // before, and the response carries address_rejected_reason. `dataSource:
+  // "owner"` on the shared admin key is not the owner (same rule as below).
+  let addressRejectedReason: string | undefined;
+  if (isAdmin && body.address !== undefined && body.address !== null && adminCorrectedAddressBlocks(getDb(), agentId, body.address)) {
+    addressRejectedReason = ADMIN_CORRECTED;
+    console.log(`[knowledge PUT] admin address write REFUSED for agent ${agentId} — ${ADMIN_CORRECTED}; not written`);
+    const { address: _droppedAddress, ...restBody } = body;
+    body = restBody;
+  }
   let phoneWrite: PhoneWriteVerdict | undefined;
   let phoneBefore: string | null = null;
   if (isAdmin && typeof body.phone === "string") {
@@ -2543,6 +2842,7 @@ router.put("/agents/:id/knowledge", async (req: Request, res: Response) => {
       explicitSourceUrl: body.phone_source_url,
       fieldProvenancePhone: fp?.phone,
       ownerRelayEvidence: body.owner_relay_evidence,
+      adminRemovedCheck: { db: getDb(), agentId },
     });
     if (!phoneWrite.allowed) {
       console.log(
@@ -2560,6 +2860,7 @@ router.put("/agents/:id/knowledge", async (req: Request, res: Response) => {
           error: "phone_not_substantiated",
           phone_write: phoneWrite,
           phone_rejected_reason: phoneWrite.outcome,
+          ...(addressRejectedReason ? { address_rejected_reason: addressRejectedReason } : {}),
         });
         return;
       }
@@ -2616,6 +2917,8 @@ router.put("/agents/:id/knowledge", async (req: Request, res: Response) => {
       // W40 write guards: present only on an admin call that carried `phone`.
       ...(phoneWrite ? { phone_write: phoneWrite } : {}),
       ...(phoneWrite && !phoneWrite.allowed ? { phone_rejected_reason: phoneWrite.outcome } : {}),
+      // Present only when an admin-corrected address was left alone ("admin_corrected").
+      ...(addressRejectedReason ? { address_rejected_reason: addressRejectedReason } : {}),
     });
   } catch (err: any) {
     res.status(400).json({ success: false, error: err.message });
@@ -3082,6 +3385,7 @@ router.post("/admin/bulk-enrich", async (req: Request, res: Response) => {
           existingPhone: knowledgeService.getKnowledge(e.agentId)?.phone ?? null,
           explicitSourceUrl: e.data.phone_source_url,
           fieldProvenancePhone: fp?.phone,
+          adminRemovedCheck: { db: getDb(), agentId: e.agentId },
         });
         if (!verdict.allowed) {
           console.log(`[admin/bulk-enrich] ${e.agentId} phone REJECTED — ${verdict.outcome}; not written`);
@@ -3289,14 +3593,9 @@ router.post("/admin/google-rating/:id", async (req: Request, res: Response) => {
 // below (google-rating-batch, homepage-provenance-batch) are fill-empty-only.
 // canCorrectRoadOnlyAddress (services/street-address-parse.ts) is the one
 // exception; a corrected address also resets the geocode, below.
-/** Same geocode reset PUT /admin/knowledge applies on a real address change
- *  (dev-request 2026-09-11-rettet-adresse-oppdaterer-ikke-kartpunktet). */
-function invalidateAgentGeocode(db: ReturnType<typeof getDb>, agentId: string): void {
-  db.prepare(
-    `UPDATE agents SET geo_precision = NULL, lat = NULL, lng = NULL, geocode_source = NULL,
-       geocode_outcome = NULL, geocode_attempts = 0, geocode_attempted_at = NULL WHERE id = ?`,
-  ).run(agentId);
-}
+// invalidateAgentGeocode (services/agent-geocode-reset.ts) is the same geocode
+// reset PUT /admin/knowledge applies on a real address change (dev-request
+// 2026-09-11-rettet-adresse-oppdaterer-ikke-kartpunktet).
 
 // ─── POST /admin/agents/:id/geocode-reset — re-geocode one producer ──
 // Clears one producer's coordinate and its geocode attempt counter, so the
@@ -3819,7 +4118,9 @@ router.post("/admin/google-rating-batch", async (req: Request, res: Response) =>
             // Decide which columns we're allowed to overwrite (empty only —
             // plus the W40 road-designation correction below).
             let writeAddr = !currAddr && !!gAddrRaw;
-            const writePhone = !currPhone && !!gPhone;
+            // dev-request 2026-11-30 (point 6): never re-fill the number an
+            // admin removed with content-correction (provenance still merged).
+            const writePhone = !currPhone && !!gPhone && !adminRemovedPhoneBlocks(db, agentId, gPhone);
 
             // Build the incoming provenance payload — include EVERY field we
             // got a value for, regardless of whether the column itself got
@@ -3890,8 +4191,16 @@ router.post("/admin/google-rating-batch", async (req: Request, res: Response) =>
                   isCurated: curatedAddr,
                 })
               ) {
-                writeAddr = true;
-                addressCorrected = true;
+                // dev-request 2026-11-08-rfb-adresse-skriveveier-respekterer-
+                // admin-retting: never over an address a person corrected
+                // with content-correction (the empty-column fill above is
+                // unchanged — an empty column is never admin-corrected).
+                if (adminCorrectedAddressBlocks(db, agentId, gAddrRaw)) {
+                  addressSkippedReason = ADMIN_CORRECTED;
+                } else {
+                  writeAddr = true;
+                  addressCorrected = true;
+                }
               }
             }
 
@@ -4347,10 +4656,37 @@ router.delete("/agents/:id", (req: Request, res: Response) => {
         // agent_knowledge.website. A knowledge-sourced domain that is a shared
         // free-mail/ISP/vipps host (PROTECTED_DOMAINS) is never blocklisted.
         // OWN_DOMAINS is still enforced inside blocklistAdd().
+        // A shared platform host (facebook.com, a shop or booking platform)
+        // is never blocklisted either, from either source: one producer's
+        // removal must not block every other page on that host.
+        //
+        // Survivor-website guard (dev-request 2026-11-22-rfb-dubletter-samme-
+        // nettsted-sammenslaaing-og-utsending, point 6 — the email/name guards
+        // above, one identifier over): deleting one of several profiles on the
+        // SAME website must not blocklist that domain while another ACTIVE
+        // profile still uses it, or the surviving producer is suppressed by its
+        // own site. The deleted row is already gone from `agents` (deleteAll()
+        // above), so every remaining is_active=1 row is a different agent. Its
+        // domain comes from agents.url or agent_knowledge.website, normalized
+        // with the same normalizeDomain() blocklistAdd() writes website_domain
+        // rows with. Only the website identifier is skipped; agent_id/name/
+        // email are handled exactly as before.
+        const activeDomains = new Set<string>();
+        for (const row of db.prepare(
+          "SELECT a.url AS url, k.website AS website FROM agents a LEFT JOIN agent_knowledge k ON k.agent_id = a.id WHERE a.is_active = 1"
+        ).all() as Array<{ url: string | null; website: string | null }>) {
+          for (const site of [row.url, row.website]) {
+            const d = site ? blocklistNormalizeDomain(site) : null;
+            if (d) activeDomains.add(d);
+          }
+        }
+        const usableDomain = (d: string | null | undefined): boolean =>
+          !!d && !BLOCKLIST_PROTECTED_DOMAINS.has(d) && !isHostedPlatformHost(d) && !activeDomains.has(d);
         const registryUrl: string | undefined = fromRegistry?.url || undefined;
         const knowledgeDomain = blocklistNormalizeDomain(knowledgeWebsite);
-        const knowledgeUsable = !!knowledgeDomain && !BLOCKLIST_PROTECTED_DOMAINS.has(knowledgeDomain);
-        const primaryWebsite: string | undefined = registryUrl || (knowledgeUsable ? knowledgeWebsite : undefined);
+        const knowledgeUsable = usableDomain(knowledgeDomain);
+        const primaryWebsite: string | undefined =
+          registryUrl && usableDomain(blocklistNormalizeDomain(registryUrl)) ? registryUrl : knowledgeUsable ? knowledgeWebsite : undefined;
         blocklistResult = blocklistAdd({
           agentId,
           name: nameHasActiveSurvivor ? undefined : agent.name,
@@ -4881,6 +5217,40 @@ router.get("/admin/claims", (req: Request, res: Response) => {
       verified: (claims as any[]).filter((c: any) => c.status === 'verified').length,
     }
   });
+});
+
+// ─── GET /admin/claims/auto-approval-audit — eierkrav E1 (read only) ──
+// Automatic owner-claim approvals (verification_method 'auto_assessment')
+// with verified_at in the last since_hours (integer 1–720, default 48; else
+// 400): assessment present, CRM thread, «claim_approved» message, delivery
+// within 1 h, and a verdict per claim. Same admin-key guard as /admin/claims
+// (403 / 503). No writes, no personal data (ids, statuses, timestamps only).
+router.get("/admin/claims/auto-approval-audit", (req: Request, res: Response) => {
+  const expectedKey = getAdminKey();
+  if (!expectedKey) { res.status(503).json({ error: "Admin not configured" }); return; }
+  const adminKey = (req.headers["x-admin-key"] as string) || (req.query.key as string);
+  if (!adminKey || adminKey !== expectedKey) {
+    res.status(403).json({ error: "Krever admin-nøkkel" });
+    return;
+  }
+  const sinceHours = parseAuditSinceHours(req.query.since_hours);
+  if (sinceHours === null) {
+    res.status(400).json({ error: "since_hours må være et heltall 1–720" });
+    return;
+  }
+  try {
+    let autoApproveOn = false;
+    try { autoApproveOn = claimAutoApproveEnabled(); } catch { /* off */ }
+    const audit = buildClaimAutoApprovalAudit(getDb(), {
+      sinceHours,
+      now: new Date(),
+      flags: { auto_approve_enabled: autoApproveOn, crm_tracking_enabled: isClaimCrmTrackingEnabled() },
+    });
+    res.json({ success: true, ...audit });
+  } catch (err: any) {
+    console.error("[claims-auto-approval-audit] failed:", err?.code ?? "error");
+    res.status(500).json({ error: "Audit failed" });
+  }
 });
 
 // ─── GET /admin/claim-funnel: read-only invited → opened → started → verified funnel ──
@@ -5705,6 +6075,22 @@ router.get("/admin/agents/dump", (req: Request, res: Response) => {
     for (const r of sentRows) {
       if (r.contacted_at != null) contactedByEmail.set(r.email, r.contacted_at);
     }
+    // Slettefrist slice A: outbound messages the 24-month retention job
+    // deleted are kept as crm_contacts.retention_last_outbound_at — the newer
+    // of the two is the same MAX(sent_at) as before the cleanup.
+    if (hasContactRetentionMarkers(db)) {
+      const retainedRows = db.prepare(`
+        SELECT LOWER(email) AS email, MAX(retention_last_outbound_at) AS contacted_at
+        FROM crm_contacts
+        WHERE retention_last_outbound_at IS NOT NULL AND email IS NOT NULL
+        GROUP BY LOWER(email)
+      `).all() as Array<{ email: string; contacted_at: string | null }>;
+      for (const r of retainedRows) {
+        if (r.contacted_at == null) continue;
+        const live = contactedByEmail.get(r.email);
+        if (live === undefined || r.contacted_at > live) contactedByEmail.set(r.email, r.contacted_at);
+      }
+    }
 
     let sql = `
       SELECT a.id, a.name, a.city, a.contact_email as email, a.url as website,
@@ -5751,20 +6137,51 @@ router.get("/admin/agents/dump", (req: Request, res: Response) => {
 //   ?since=<ISO-8601>  — default: 7 days before now (also the fallback
 //                        for an unparseable value, so a bad query never
 //                        500s or silently returns everything)
-//   ?limit=<int>       — default 10, clamped to [1, 50]
+//   ?limit=<int>       — default 20 (was 10 until dev-request
+//                        2026-11-30-stikkproeve-leser-kildesiden-og-pause-paa-
+//                        ferske-skrivinger B2), clamped to [1, 50]
 //   ?with_fields=1     — only agents whose agent_knowledge row carries at
 //                        least one checkable value (phone, address or about
 //                        non-empty). Off by default (unchanged contract).
 //                        Dev-request 2026-10-06-kvalitetsmaling-stikkprove-og-wcr
 //                        slice 2: W41/W42 spot-checks sampled enriched-but-empty
 //                        rows and got checked=0.
+//                        Since dev-request 2026-11-30-stikkproeve-leser-
+//                        kildesiden-og-pause-paa-ferske-skrivinger B1 (this is
+//                        the spot-check's mode — the platform-verifier is the
+//                        caller that sends it): the window sample is further
+//                        drawn only among agents where at least one checkable
+//                        field is FRESH, i.e. the provenance record for its
+//                        stored value is dated (fetched_at) at or after `since`.
+//                        A recent last_enriched_at alone no longer qualifies.
+//                        The include_stored top-up is not filtered this way.
+//
+// Every returned agent (any mode) carries the additive `field_freshness`:
+//   { [phone|address|about]: { freshness: "fresh" | "stock",
+//                               source_date, source_url } }
+// for each checkable field with a non-blank stored value. "fresh" = the
+// provenance record for the stored value (same pick as the field spot-check's
+// source: latestFieldSourceRecord) is dated inside the window; "stock" =
+// older, undated, or no provenance. All other response fields are unchanged.
+//   ?include_stored=1  — top up the sample from content already stored when
+//                        the window yields fewer than `limit` rows (dev-request
+//                        slice c, 2026-11-20: a write pause empties the window
+//                        and blinds the spot-check that should judge it).
+//                        Window rows come first, exactly as without the param;
+//                        the remainder is random agents enriched at ANY time
+//                        (last_enriched_at NOT NULL), is_active = 1, and ALWAYS
+//                        with a checkable field (the with_fields rule), no
+//                        duplicates. Only with this param: each agent carries
+//                        `sample_source: "recent" | "stored"` and the response
+//                        carries `sample_source_counts: { recent, stored }`.
+//                        Off by default (response unchanged).
 //
 // Random-sampled (ORDER BY RANDOM()) rather than deterministic — the
 // point is a spot-check, not the same agents every run.
 //
 // Auth: X-Admin-Key (same pattern as /admin/agents/dump above).
 // Returns: 200 { success, count, agents: [{ id, name, website, location_city,
-//   last_enriched_at, field_provenance }] }
+//   last_enriched_at, field_provenance, field_freshness }] }
 router.get("/admin/agents/recently-enriched", (req: Request, res: Response) => {
   const adminKey = req.headers["x-admin-key"] as string;
   const expectedKey = getAdminKey();
@@ -5786,36 +6203,52 @@ router.get("/admin/agents/recently-enriched", (req: Request, res: Response) => {
       }
     }
 
-    let limit = parseInt((req.query.limit as string) || "10", 10);
-    if (!Number.isFinite(limit)) limit = 10;
+    const DEFAULT_SAMPLE_LIMIT = 20;
+    let limit = parseInt((req.query.limit as string) || String(DEFAULT_SAMPLE_LIMIT), 10);
+    if (!Number.isFinite(limit)) limit = DEFAULT_SAMPLE_LIMIT;
     limit = Math.min(50, Math.max(1, limit));
+    const sinceMs = Date.parse(since);
 
     const withFields = req.query.with_fields === "1";
-    const fieldsClause = withFields
-      ? `AND (COALESCE(TRIM(k.phone), '') <> '' OR COALESCE(TRIM(k.address), '') <> '' OR COALESCE(TRIM(k.about), '') <> '')`
-      : "";
+    const checkableFieldsSql = `AND (COALESCE(TRIM(k.phone), '') <> '' OR COALESCE(TRIM(k.address), '') <> '' OR COALESCE(TRIM(k.about), '') <> '')`;
+    const fieldsClause = withFields ? checkableFieldsSql : "";
+    const includeStored = wantsStoredTopUp(req.query.include_stored);
 
-    const rows = db.prepare(`
+    // with_fields=1 (spot-check mode): the fresh-field filter runs in JS on
+    // the parsed provenance, so every window row is read (random order) and
+    // the first `limit` eligible ones kept. Without it: SQL LIMIT as before.
+    const windowRows = db.prepare(`
       SELECT a.id as id, a.name as name, a.url as website,
              a.city as location_city,
-             k.last_enriched_at as last_enriched_at, k.field_provenance as field_provenance
+             k.last_enriched_at as last_enriched_at, k.field_provenance as field_provenance,
+             k.phone as phone, k.address as address, k.about as about
       FROM agents a
       JOIN agent_knowledge k ON k.agent_id = a.id
       WHERE k.last_enriched_at >= ? AND a.is_active = 1 ${fieldsClause}
       ORDER BY RANDOM()
-      LIMIT ?
-    `).all(since, limit) as any[];
+      ${withFields ? "" : "LIMIT ?"}
+    `).all(...(withFields ? [since] : [since, limit])) as any[];
 
-    const agents = rows.map((r) => {
-      let fieldProvenance: Record<string, unknown> = {};
-      if (r.field_provenance) {
+    const parseProv = (raw: unknown): Record<string, unknown> => {
+      if (typeof raw === "string" && raw) {
         try {
-          const parsed = JSON.parse(r.field_provenance);
+          const parsed = JSON.parse(raw);
           if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-            fieldProvenance = parsed;
+            return parsed;
           }
         } catch { /* malformed → empty */ }
       }
+      return {};
+    };
+    const freshnessOf = (r: any) =>
+      computeFieldFreshness(parseProv(r.field_provenance), { phone: r.phone, address: r.address, about: r.about }, sinceMs);
+
+    const rows = withFields
+      ? windowRows.filter((r) => hasFreshField(freshnessOf(r))).slice(0, limit)
+      : windowRows;
+
+    const toAgent = (r: any) => {
+      const fieldProvenance = parseProv(r.field_provenance);
       return {
         id: r.id,
         name: r.name,
@@ -5831,10 +6264,47 @@ router.get("/admin/agents/recently-enriched", (req: Request, res: Response) => {
         location_city: r.location_city ?? null,
         last_enriched_at: r.last_enriched_at,
         field_provenance: fieldProvenance,
+        // Additive (dev-request 2026-11-30-stikkproeve-leser-kildesiden-og-
+        // pause-paa-ferske-skrivinger B1): fresh/stock per checkable field.
+        field_freshness: freshnessOf(r),
       };
-    });
+    };
 
-    res.json({ success: true, count: agents.length, agents });
+    const agents = rows.map(toAgent);
+
+    if (!includeStored) {
+      res.json({ success: true, count: agents.length, agents });
+      return;
+    }
+
+    // include_stored=1: top up from stored content. Same filters as the window
+    // query except the `since` bound — and the checkable-fields rule is always
+    // on, since a stored row with nothing to check would only re-create the
+    // checked=0 this top-up exists to remove.
+    let storedAgents: ReturnType<typeof toAgent>[] = [];
+    const remaining = limit - agents.length;
+    if (remaining > 0) {
+      const exclude = notInClause("a.id", agents.map((a) => String(a.id)));
+      const storedRows = db.prepare(`
+        SELECT a.id as id, a.name as name, a.url as website,
+               a.city as location_city,
+               k.last_enriched_at as last_enriched_at, k.field_provenance as field_provenance,
+               k.phone as phone, k.address as address, k.about as about
+        FROM agents a
+        JOIN agent_knowledge k ON k.agent_id = a.id
+        WHERE k.last_enriched_at IS NOT NULL AND a.is_active = 1 ${checkableFieldsSql} ${exclude.sql}
+        ORDER BY RANDOM()
+        LIMIT ?
+      `).all(...exclude.params, remaining) as any[];
+      storedAgents = storedRows.map(toAgent);
+    }
+    const merged = mergeSample(agents, storedAgents, limit);
+    res.json({
+      success: true,
+      count: merged.rows.length,
+      agents: merged.rows,
+      sample_source_counts: merged.counts,
+    });
   } catch (err: any) {
     res.status(500).json({ error: "recently-enriched fetch failed", detail: err?.message ?? String(err) });
   }
@@ -7711,7 +8181,7 @@ Ved minste tvil, svar ${RFB_CONTACT_JUDGE_REJECT_TOKEN}.`;
   }
 
   if (!response.ok) {
-    return { approved: false, reason: `dommer-API svarte status ${response.status} — avvist fail-closed` };
+    return { approved: false, reason: `dommer-API svarte status ${await describeJudgeHttpError("judgeRfbContactCandidate", response)} — avvist fail-closed` };
   }
 
   let result: any;
@@ -8205,9 +8675,19 @@ router.post("/admin/homepage-provenance-batch", async (req: Request, res: Respon
       .slice(0, limit)
       .map((r) => r.agent_id);
   } else {
-    // Auto-select: agents with a website, some enrichment data, but
-    // field_provenance is empty/{} or lacks a homepage Tier-A source, and
-    // whose verification_status indicates they need more enrichment.
+    // Auto-select: agents with a website, some enrichment data, whose
+    // verification_status indicates they need more enrichment, and whose
+    // homepage has NOT yet been used for a contact field.
+    // dev-request 2026-10-28-rfb-uttrekk-adresse-og-hjemmeside-forverring
+    // (AC4, skive C1): the exclusion used to be `field_provenance NOT LIKE
+    // '%"homepage"%'` — any homepage source on any field. applyRfbAgentWebsite
+    // writes a homepage source on `website` only (and the thin-profile text
+    // writer on `about`/`description`), so a profile that just got its website
+    // was never picked for contact extraction. Only a homepage source on
+    // address/phone/email (the fields this batch extracts) excludes now;
+    // NULL, '{}' and malformed JSON stay selectable. Shared with
+    // GET /admin/homepage-provenance-cohort and pool-blocker-explain via
+    // services/homepage-contact-provenance.ts.
     const rows = db
       .prepare(
         `SELECT k.agent_id, COALESCE(k.website, a.url) AS homepage_url
@@ -8216,11 +8696,7 @@ router.post("/admin/homepage-provenance-batch", async (req: Request, res: Respon
           WHERE k.verification_status IN ('data_insufficient', 'review_required', 'pending_verify')
             AND (k.website IS NOT NULL AND k.website != '' OR a.url IS NOT NULL AND a.url != '')
             AND k.about IS NOT NULL AND k.about != ''
-            AND (
-              k.field_provenance IS NULL
-              OR k.field_provenance = '{}'
-              OR k.field_provenance NOT LIKE '%"homepage"%'
-            )
+            ${HOMEPAGE_CONTACT_PROVENANCE_EXCLUSION_SQL}
             ${parkingExclusion}
             ${backoffExclusion}
           -- orch-pr-20260625-1 (controller-handoff 2026-06-24-lokal-agent-enrichment-2
@@ -8313,7 +8789,7 @@ router.post("/admin/homepage-provenance-batch", async (req: Request, res: Respon
     // was replaced by a newly extracted guarded value under low_quality mode
     // (see processAgent's write transaction below); absent/false for every
     // other outcome, including the pre-existing fill-if-empty path.
-    | { agentId: string; status: "enriched"; fieldsFound: string[]; provenanceWritten: boolean; emailReplaced?: boolean; addressCorrected?: boolean }
+    | { agentId: string; status: "enriched"; fieldsFound: string[]; provenanceWritten: boolean; emailReplaced?: boolean; addressCorrected?: boolean; addressAdminCorrected?: boolean }
     | { agentId: string; status: "no_data" }
     | { agentId: string; status: "ownership_unverified" }
     | { agentId: string; status: "fetch_error"; error: string }
@@ -8639,6 +9115,7 @@ router.post("/admin/homepage-provenance-batch", async (req: Request, res: Respon
     let curatedFieldsCache: ReturnType<typeof knowledgeService.getCuratedFields> | null = null;
     let emailReplaced = false;
     let addressCorrected = false;
+    let addressAdminCorrected = false;
 
     // dev-request 2026-09-01-rfb-pending-verify-unpark-lever (Daniel Alternativ B,
     // write-site (g)): mirrors write-site (f)'s already-fixed provenanceChanged
@@ -8667,7 +9144,8 @@ router.post("/admin/homepage-provenance-batch", async (req: Request, res: Respon
       const currAddr = (kRow.address ?? "").toString().trim();
       const currEmail = (kRow.email ?? "").toString().trim();
 
-      if (!currPhone && gatedPhone) {
+      // dev-request 2026-11-30 (point 6): not the number an admin removed.
+      if (!currPhone && gatedPhone && !adminRemovedPhoneBlocks(db, agentId, gatedPhone)) {
         sets.push("phone = ?");
         params.push(gatedPhone);
         columnWritten = true;
@@ -8690,11 +9168,18 @@ router.post("/admin/homepage-provenance-batch", async (req: Request, res: Respon
             isCurated: !!curatedFieldsCache["address"],
           })
         ) {
-          sets.push("address = ?");
-          params.push(extractedAddress);
-          columnWritten = true;
-          addressCorrected = true;
-          invalidateAgentGeocode(db, agentId);
+          // dev-request 2026-11-08-rfb-adresse-skriveveier-respekterer-admin-
+          // retting: never over an address a person corrected with
+          // content-correction (provenance is still merged as before).
+          if (adminCorrectedAddressBlocks(db, agentId, extractedAddress)) {
+            addressAdminCorrected = true;
+          } else {
+            sets.push("address = ?");
+            params.push(extractedAddress);
+            columnWritten = true;
+            addressCorrected = true;
+            invalidateAgentGeocode(db, agentId);
+          }
         }
       }
       // orch-pr-<N> (2026-07-05): mirrors the phone/address backfill above.
@@ -8779,6 +9264,8 @@ router.post("/admin/homepage-provenance-batch", async (req: Request, res: Respon
       ...(emailReplaced ? { emailReplaced: true } : {}),
       // W40 write guards: a road-designation-only address was corrected.
       ...(addressCorrected ? { addressCorrected: true } : {}),
+      // Admin-corrected address left alone (see processAgent's write block).
+      ...(addressAdminCorrected ? { addressAdminCorrected: true } : {}),
     };
   }
 
@@ -8849,6 +9336,12 @@ router.post("/admin/homepage-provenance-batch", async (req: Request, res: Respon
     .filter((o): o is Extract<AgentOutcome, { status: "enriched" }> => o.status === "enriched" && !!(o as any).addressCorrected)
     .map((o) => o.agentId);
 
+  // dev-request 2026-11-08-rfb-adresse-skriveveier-respekterer-admin-retting:
+  // agents whose admin-corrected address was left alone this run.
+  const addressAdminCorrectedIds = outcomes
+    .filter((o): o is Extract<AgentOutcome, { status: "enriched" }> => o.status === "enriched" && !!o.addressAdminCorrected)
+    .map((o) => o.agentId);
+
   const byField: Record<string, number> = {};
   for (const o of outcomes) {
     if (o.status === "enriched") {
@@ -8872,6 +9365,8 @@ router.post("/admin/homepage-provenance-batch", async (req: Request, res: Respon
       email_replaced: emailReplaced,
       address_corrected: addressCorrectedIds.length,
       address_corrected_ids: addressCorrectedIds,
+      // Additive: present only when an admin-corrected address was left alone.
+      ...(addressAdminCorrectedIds.length ? { address_skipped_admin_corrected_ids: addressAdminCorrectedIds, address_skipped_reason: ADMIN_CORRECTED } : {}),
       by_field: byField,
       errors,
       // Agents that crossed the 3-failure parking threshold during this run
@@ -9166,7 +9661,15 @@ router.post("/admin/agents/city-backfill", async (req: Request, res: Response) =
 // column rather than a scheduled worker.
 //
 // Body (all optional):
-//   { limit?: number (1-200, default 50), dry_run?: boolean (default false) }
+//   { limit?: number (1-200, default 50), dry_run?: boolean (default false;
+//     TRUE when cohort is "centroid"), after?: string (keyset cursor),
+//     cohort?: "centroid" }
+//
+// cohort: omitted = the 'address'-precision cohort described above (unchanged).
+// "centroid" = active rows NOT at 'address' precision whose point is >50 km
+// from the place of their stored postal code (dev-request
+// 2026-12-04-rfb-kartpunkt-etterslep-etter-rettet-adresse). Any other value,
+// including "address", is rejected with 400.
 //
 // The limit clamp and the STRICT dry_run parser are reused verbatim from the
 // Fase-1a geocode worker (see agents-postal-backfill.ts's own admin route
@@ -9184,11 +9687,14 @@ router.post("/admin/agents/geocode-invalidate-backfill", async (req: Request, re
     return;
   }
 
-  const body = (req.body || {}) as { limit?: unknown; dry_run?: unknown; after?: unknown };
+  const body = (req.body || {}) as { limit?: unknown; dry_run?: unknown; after?: unknown; cohort?: unknown };
 
   const { clampGeocodeBatchLimit, parseDryRunFlag } =
     require("../services/agents-geocode-worker") as typeof import("../services/agents-geocode-worker");
-  const { agentsGeocodeInvalidateBackfillTick, agentsGeocodeInvalidateBackfillQueueStatus } =
+  const {
+    agentsGeocodeInvalidateBackfillTick, agentsGeocodeInvalidateBackfillQueueStatus,
+    agentsGeocodeCentroidBackfillTick, agentsGeocodeCentroidBackfillQueueStatus,
+  } =
     require("../services/agents-geocode-invalidate-backfill") as
       typeof import("../services/agents-geocode-invalidate-backfill");
 
@@ -9199,17 +9705,31 @@ router.post("/admin/agents/geocode-invalidate-backfill", async (req: Request, re
   // from the beginning".
   const cursorAfter = typeof body.after === "string" ? body.after : undefined;
 
+  // `cohort` (dev-request 2026-12-04-rfb-kartpunkt-etterslep-etter-rettet-adresse):
+  // absent -> the default 'address' cohort, unchanged; "centroid" -> rows NOT at
+  // 'address' precision whose point is far from their postal code's place.
+  // Anything else is rejected rather than silently run as the default.
+  if (body.cohort !== undefined && body.cohort !== null && body.cohort !== "centroid") {
+    res.status(400).json({ success: false, error: `cohort må være utelatt eller "centroid" — fikk ${JSON.stringify(body.cohort)}` });
+    return;
+  }
+  const centroid = body.cohort === "centroid";
+
   const dry = parseDryRunFlag(body.dry_run);
   if (!dry.ok) {
     res.status(400).json({ success: false, error: dry.error });
     return;
   }
-  const dryRun = dry.dryRun;
+  // The default cohort keeps its existing default (absent dry_run = apply). The
+  // centroid cohort is dry-run unless dry_run is explicitly false.
+  const dryRun = centroid && (body.dry_run === undefined || body.dry_run === null) ? true : dry.dryRun;
 
   try {
-    const before = agentsGeocodeInvalidateBackfillQueueStatus();
-    const result = await agentsGeocodeInvalidateBackfillTick(limit, { dryRun, after: cursorAfter });
-    const after = agentsGeocodeInvalidateBackfillQueueStatus();
+    const before = centroid ? agentsGeocodeCentroidBackfillQueueStatus() : agentsGeocodeInvalidateBackfillQueueStatus();
+    const result = centroid
+      ? await agentsGeocodeCentroidBackfillTick(limit, { dryRun, after: cursorAfter })
+      : await agentsGeocodeInvalidateBackfillTick(limit, { dryRun, after: cursorAfter });
+    const after = centroid ? agentsGeocodeCentroidBackfillQueueStatus() : agentsGeocodeInvalidateBackfillQueueStatus();
 
     res.json({
       success: true,

@@ -47,6 +47,7 @@ export type OwnerAuditValueKind =
   | "email"       // an e-mail address: the row is shown without its values
   | "bool"        // 1/0, true/false → «Ja» / «Nei»
   | "visible"     // visibility.profile (the pause card): on → «Ja», off… → «Nei»
+  | "syncmode"    // product_sync_mode as logged ('weekly' / 'off') → «Ja» / «Nei»
   | "time"        // a timestamp → Norwegian date and time (Europe/Oslo)
   | "hours"       // opening hours: the owner's text, or structured hours as one line
   | "categories"  // a JSON list of category keys → the public category names
@@ -60,6 +61,9 @@ export interface OwnerAuditField {
 }
 
 const L = OWNER_PORTAL_FORM_LABELS;
+
+/** «Mine valg» S3-2: the field_name of an owner hiding / showing one affiliation. */
+export const OWNER_AFFILIATION_HIDDEN_FIELD = "affiliations.hidden";
 
 /**
  * THE table: every agent_knowledge_audit field_name the owner's log may show.
@@ -92,6 +96,8 @@ export const OWNER_AUDIT_FIELDS: Readonly<Record<string, OwnerAuditField>> = {
   "visibility.profile": { label: "Profilen er synlig", kind: "visible" },
   order_notifications_opt_in: { label: "Ta imot bestillinger", kind: "bool" },
   order_notification_email: { label: "Bestillinger sendes til", kind: "email" },
+  // Skive 4-2c: the «Mine valg» switch products.weekly_sync (field name = its registry key; label from the registry entry).
+  "products.weekly_sync": { label: "Hold produktene oppdatert fra nettsiden", kind: "syncmode" },
   // New short names.
   description: { label: "Kort beskrivelse", kind: "prose" },
   categories: { label: "Kategorier", kind: "categories" },
@@ -104,6 +110,8 @@ export const OWNER_AUDIT_FIELDS: Readonly<Record<string, OwnerAuditField>> = {
   "products.added": { label: "Ny vare", kind: "text" },
   "products.imported": { label: "Varer hentet fra nettsiden", kind: "text" },
   "products.removed": { label: "Varer fjernet", kind: "text" },
+  // «Mine valg» S3-2: one affiliation hidden (new value = its name) or shown again (old value = its name).
+  [OWNER_AFFILIATION_HIDDEN_FIELD]: { label: "Skjult tilknytning", kind: "text" },
 };
 
 /** The field names the log shows (the SQL filter of readOwnerAuditFeed). */
@@ -360,6 +368,12 @@ export function formatOwnerAuditValue(kind: OwnerAuditValueKind, raw: unknown): 
       const v = s.toLowerCase();
       if (v === "1" || v === "true") return OWNER_AUDIT_YES;
       if (v === "0" || v === "false") return OWNER_AUDIT_NO;
+      return shortText(s);
+    }
+    case "syncmode": {
+      const v = s.toLowerCase();
+      if (v === "weekly") return OWNER_AUDIT_YES;
+      if (v === "off") return OWNER_AUDIT_NO;
       return shortText(s);
     }
     case "visible": {

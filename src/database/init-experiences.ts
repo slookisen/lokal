@@ -1107,6 +1107,103 @@ export function initExperiencesSchema(db: Database.Database): void {
     try { db.exec(stmt); } catch { /* already present */ }
   }
 
+  // ─── O1-1 (R1/R11): registered producer notification ───────────────────
+  // notify_sent_at   — the producer's booking e-mail was handed to the mailer
+  //                    successfully. The followup job's 24 h / 60 h clock
+  //                    starts here; a row without it is never reminded or
+  //                    expired (services/gardssalg-booking-followup.ts).
+  // notify_failed_at — the first send failed (admin alerted).
+  // notify_retried_at— the followup job's single re-send was claimed, OR the producer had no address
+  //                    (not_live): no send will ever be attempted. Both exclude the row from retry and
+  //                    from the legacy pre-floor rule; do not treat NULL here as "never notified".
+  // Additive, nullable; existing rows stay NULL.
+  for (const stmt of [
+    "ALTER TABLE gardssalg_bookings ADD COLUMN notify_sent_at TEXT",
+    "ALTER TABLE gardssalg_bookings ADD COLUMN notify_failed_at TEXT",
+    "ALTER TABLE gardssalg_bookings ADD COLUMN notify_retried_at TEXT",
+  ]) {
+    try { db.exec(stmt); } catch { /* already present */ }
+  }
+
+  // ─── source_client (dev-request 2026-11-12-f1-felles-for-ai-kanalene, F1-1)
+  // Which AI assistant the booking came from: one of SOURCE_CLIENT_LABELS in
+  // utils/url-utm.ts ('chatgpt', 'claude', …), NULL for the web form, plain
+  // REST and every row created before this column. Additive, nullable.
+  try { db.exec("ALTER TABLE gardssalg_bookings ADD COLUMN source_client TEXT"); } catch { /* already present */ }
+
+  // ─── O1-5 (R2): cancellation by the guest or the producer ──────────────
+  // Written only by services/gardssalg-cancel.ts (behind GARDSSALG_CANCEL_ENABLED)
+  // together with status = 'cancelled'. cancelled_by is 'guest' or 'producer';
+  // cancel_reason is the text the canceller wrote (optional for the guest,
+  // required for the producer). Additive, nullable; existing rows stay NULL.
+  for (const stmt of [
+    "ALTER TABLE gardssalg_bookings ADD COLUMN cancelled_at TEXT",
+    "ALTER TABLE gardssalg_bookings ADD COLUMN cancelled_by TEXT",
+    "ALTER TABLE gardssalg_bookings ADD COLUMN cancel_reason TEXT",
+  ]) {
+    try { db.exec(stmt); } catch { /* already present */ }
+  }
+
+  // ─── O4-2: the guest's language (dev-request 2026-11-12-opplevagent-o4-
+  // epost-og-tekster). "nb" or "en", set by the web form and the REST API
+  // (createBooking() stores "nb" for anything else, the MCP tool included).
+  // Only decides the guest e-mails, and only with GARDSSALG_EMAIL_EN_ENABLED.
+  // Additive, nullable; existing rows stay NULL (= "nb").
+  try { db.exec("ALTER TABLE gardssalg_bookings ADD COLUMN guest_lang TEXT"); } catch { /* already present */ }
+
+  // ─── O4-5: the guest's reminder the day before a confirmed visit (same
+  // dev-request). Stamped by the followup job (processBookingFollowups(),
+  // behind GARDSSALG_GUEST_REMINDER_ENABLED) with a guarded UPDATE before
+  // the send, so a booking gets the reminder at most once. Additive,
+  // nullable; existing rows stay NULL.
+  try { db.exec("ALTER TABLE gardssalg_bookings ADD COLUMN guest_reminder_sent_at TEXT"); } catch { /* already present */ }
+
+  // ─── O5-1: the guest's secret reference for AI assistants (dev-request
+  // 2026-11-12-opplevagent-o5-besok-i-chatgpt-og-assistenter). Only the
+  // SHA-256 hex of guest_ref is stored, never the reference itself. Written
+  // only by issueGuestRef() in services/booking-store.ts, behind
+  // GARDSSALG_MCP_GUEST_REF_ENABLED. Additive, nullable; existing rows stay NULL.
+  try { db.exec("ALTER TABLE gardssalg_bookings ADD COLUMN guest_ref_hash TEXT"); } catch { /* already present */ }
+
+  // ─── O4-3: the confirmed address for visit requests (same dev-request) ───
+  // One row per producer: the confirmed address and the pending single-use
+  // link (stored only as its SHA-256 hash). Written only by
+  // services/gardssalg-notify-address.ts, behind
+  // GARDSSALG_NOTIFY_ADDRESS_CONFIRM_ENABLED. Additive.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS gardssalg_notify_address (
+      provider_id TEXT PRIMARY KEY,
+      confirmed_email TEXT,
+      confirmed_at TEXT,
+      pending_email TEXT,
+      token_hash TEXT,
+      token_expires_at TEXT,
+      token_sent_at TEXT,
+      send_window_start TEXT,
+      send_count INTEGER NOT NULL DEFAULT 0,
+      change_notice_for TEXT,
+      change_notice_sent_at TEXT,
+      updated_at TEXT
+    )
+  `);
+  db.exec("CREATE INDEX IF NOT EXISTS idx_gardssalg_notify_address_token ON gardssalg_notify_address(token_hash)");
+
+  // ─── O5-8: book_gardssalg / discover_gardssalg outcome log (same
+  // dev-request). One row per MCP call: when, a fixed outcome code
+  // (GARDSSALG_FUNNEL_OUTCOMES in services/gardssalg-mcp-funnel.ts) and the
+  // assistant label (SOURCE_CLIENT_LABELS, NULL when unknown). No guest data,
+  // no booking_ref, no provider_id. The writer prunes rows older than 90
+  // days. Additive.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS gardssalg_mcp_funnel_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      created_at TEXT NOT NULL,
+      outcome TEXT NOT NULL,
+      source_client TEXT
+    )
+  `);
+  db.exec("CREATE INDEX IF NOT EXISTS idx_gardssalg_mcp_funnel_created ON gardssalg_mcp_funnel_events(created_at)");
+
   // ─── listing_url (dev-request 2026-07-12-experiences-enrichment-supply-
   // and-aggregator-hygiene, Daniel's 2026-07-19 decision, step 1) ───────────
   // A chunk of experience_providers.hjemmeside rows carry a DMO/aggregator/
@@ -1272,11 +1369,45 @@ export function initExperiencesSchema(db: Database.Database): void {
     // Same column for DBs created before the guard landed (CREATE TABLE IF NOT
     // EXISTS above is a no-op for them). Idempotent — error means present.
     try { db.exec(`ALTER TABLE gardssalg_claims ADD COLUMN is_test INTEGER NOT NULL DEFAULT 0`); } catch { /* already present */ }
+    // dev-request 2026-11-01-opplevagent-drikkeprodusent-selvregistrering,
+    // skive 2 (Spec E): draft_mode=1 marks the owner session a self-registered
+    // submitter gets after confirming the e-mail code. Such a row stays
+    // used=0 (so no "claimed"/"owner" query — all keyed on used=1 — counts
+    // it), is refused by verifyClaimToken and verifyGardssalgOwnerSessionToken,
+    // and is accepted only by the self-registration draft routes.
+    try { db.exec(`ALTER TABLE gardssalg_claims ADD COLUMN draft_mode INTEGER NOT NULL DEFAULT 0`); } catch { /* already present */ }
     db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_gardssalg_claims_token ON gardssalg_claims(token)`);
     db.exec(`CREATE INDEX IF NOT EXISTS idx_gardssalg_claims_provider ON gardssalg_claims(provider_id)`);
     db.exec(`CREATE INDEX IF NOT EXISTS idx_gardssalg_claims_created ON gardssalg_claims(provider_id, created_at)`);
   } catch (e) {
     console.log(`[experiences] gardssalg_claims init skipped: ${(e as Error).message}`);
+  }
+
+  // ─── gardssalg_manual_claims (O3-5): the admin queue for owner claims without
+  // self-service (services/gardssalg-manual-claims.ts). Additive; may stay on rollback.
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS gardssalg_manual_claims (
+        id TEXT PRIMARY KEY,
+        provider_id TEXT NOT NULL REFERENCES experience_providers(id) ON DELETE CASCADE,
+        claimant_name TEXT NOT NULL,
+        claimant_email TEXT NOT NULL,
+        message TEXT,
+        reason TEXT NOT NULL, -- 'not_brreg_verified' | 'no_org_linked_email'
+        status TEXT NOT NULL DEFAULT 'pending', -- 'pending' | 'approved' | 'rejected'
+        created_at TEXT NOT NULL,
+        decided_at TEXT,
+        decision_note TEXT,
+        domain_rule TEXT, -- JSON: the domain rule's outcome at decision time
+        old_value TEXT, -- JSON: the provider's ownership state before the decision
+        granted_claim_id TEXT,
+        receipt_sent_at TEXT
+      )
+    `);
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_gardssalg_manual_claims_status ON gardssalg_manual_claims(status, created_at)`);
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_gardssalg_manual_claims_provider ON gardssalg_manual_claims(provider_id)`);
+  } catch (e) {
+    console.log(`[experiences] gardssalg_manual_claims init skipped: ${(e as Error).message}`);
   }
 
   // ─── claimed_at (dev-request 2026-08-03-claim-bekreftet-merke-og-innlogging)
@@ -1774,6 +1905,12 @@ export function initExperiencesSchema(db: Database.Database): void {
     `);
     db.exec(`CREATE INDEX IF NOT EXISTS idx_experience_outreach_sent_log_recipient_email ON experience_outreach_sent_log(recipient_email)`);
     db.exec(`CREATE INDEX IF NOT EXISTS idx_experience_outreach_sent_log_provider ON experience_outreach_sent_log(provider_id)`);
+    // dev-request 2026-11-15-opplevagent-fem-henvendelser (A1): the template name each
+    // send used, written at reservation. NULL on rows from before this column.
+    const sentLogCols = db.prepare(`PRAGMA table_info(experience_outreach_sent_log)`).all() as Array<{ name: string }>;
+    if (!sentLogCols.some((c) => c.name === "template")) {
+      db.exec(`ALTER TABLE experience_outreach_sent_log ADD COLUMN template TEXT`);
+    }
   } catch (err) {
     console.error("Migration experience_outreach_sent_log failed:", err);
   }
@@ -2084,6 +2221,19 @@ export function initExperiencesSchema(db: Database.Database): void {
     db.exec("ALTER TABLE experience_providers ADD COLUMN terminal_status TEXT DEFAULT NULL");
   } catch { /* already present */ }
 
+  // ─── dev-request 2026-09-09-epost-eksponering-skjerming-mot-masseinnhosting,
+  // S-D3b («Kontaktskjema som valg per profil», opplevagent.no) ─────────────
+  // contact_form_only: 1 = the producer asked that its e-mail is not shown;
+  // with CONTACT_FORM_EXPERIENCES on, the gårdssalg producer page shows a
+  // contact form instead (services/experiences-contact-form-only.ts). DEFAULT
+  // 0, so every existing row is a no-op; GARDSSALG_PROVIDER_COLUMNS does not
+  // list it, so no answer carries it. Only writer: POST
+  // /admin/experiences/providers/:id/contact-form-only. Read only while the
+  // switch is on. Rollback: switch off (the column is additive).
+  try {
+    db.exec("ALTER TABLE experience_providers ADD COLUMN contact_form_only INTEGER NOT NULL DEFAULT 0");
+  } catch { /* already present */ }
+
   // ─── experiences.evidence_url_verification (dev-request 2026-08-24-
   // evidence-url-verifisering-gate) ───────────────────────────────────────
   // `experiences.evidence_url` (the citation substantiating that a specific
@@ -2324,6 +2474,38 @@ export function initExperiencesSchema(db: Database.Database): void {
     console.error("Migration gardssalg_visit_proposal_failures failed:", err);
   }
 
+  // ─── experience_facts_proposal_files / _failures (A2A dev-request
+  // 2026-10-16-opplevagent-katalogfakta-alder-og-title-no, slice S3b) — the
+  // once-per-file ledger + per-path failure counter for the catalogue facts
+  // proposals job (services/experience-facts-proposals-job.ts), same shape
+  // and same semantics as the gårdssalg visit-proposals tables right above
+  // (shared mechanics in services/proposal-file-queue.ts). Additive,
+  // idempotent.
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS experience_facts_proposal_files (
+        path TEXT PRIMARY KEY,
+        sha TEXT NOT NULL,
+        processed_at TEXT NOT NULL,
+        result_json TEXT
+      )
+    `);
+  } catch (err) {
+    console.error("Migration experience_facts_proposal_files failed:", err);
+  }
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS experience_facts_proposal_failures (
+        path TEXT PRIMARY KEY,
+        fail_count INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT,
+        last_failed_at TEXT
+      )
+    `);
+  } catch (err) {
+    console.error("Migration experience_facts_proposal_failures failed:", err);
+  }
+
   // ─── experience_content_judgement_files / _failures (A2A dev-request
   // 2026-10-06-experiences-enrichment-plattformjobb-og-felles-serverjobbramme,
   // «Innsnevring 2026-10-28», skive 3k med punkt b) — the once-per-file
@@ -2354,6 +2536,35 @@ export function initExperiencesSchema(db: Database.Database): void {
     `);
   } catch (err) {
     console.error("Migration experience_content_judgement_failures failed:", err);
+  }
+
+  // ─── gardssalg_website_judgement_files / _failures (slice 3j, same
+  // dev-request) — once-per-file ledger + per-path failure counter for the
+  // website-judgement job (services/gardssalg-website-judgement-job.ts), same
+  // shape as the content-judgement tables above. Additive, idempotent.
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS gardssalg_website_judgement_files (
+        path TEXT PRIMARY KEY,
+        sha TEXT NOT NULL,
+        processed_at TEXT NOT NULL,
+        result_json TEXT
+      )
+    `);
+  } catch (err) {
+    console.error("Migration gardssalg_website_judgement_files failed:", err);
+  }
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS gardssalg_website_judgement_failures (
+        path TEXT PRIMARY KEY,
+        fail_count INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT,
+        last_failed_at TEXT
+      )
+    `);
+  } catch (err) {
+    console.error("Migration gardssalg_website_judgement_failures failed:", err);
   }
 
   // ─── experience_data_corrections (POST /admin/experiences-data-corrections,
@@ -2393,6 +2604,103 @@ export function initExperiencesSchema(db: Database.Database): void {
     db.exec(`CREATE INDEX IF NOT EXISTS idx_exp_data_corrections_experience ON experience_data_corrections(experience_id)`);
   } catch (err) {
     console.error("Migration experience_data_corrections failed:", err);
+  }
+
+  // ─── Gårdssalg self-registration (dev-request 2026-11-01-opplevagent-
+  // drikkeprodusent-selvregistrering, skive 1) ──────────────────────────────
+  // Additive only. A drink producer with no profile can register one at
+  // /for-tilbydere/registrer (routes/gardssalg-self-register.ts, behind
+  // GARDSSALG_SELF_REGISTER_ENABLED). The new row is created hidden
+  // (catalog_hidden=1, catalog_hidden_reason='self_registered_pending_review')
+  // and stays hidden until a human approves it (skive 3).
+  //   origin                — 'self_registered' for a row created by that
+  //                           form; NULL for every other row. Its own column
+  //                           rather than content_source, which carries the
+  //                           enrichment content-lock semantics ('manual' /
+  //                           'claim') and must not gain a third meaning.
+  //   possible_duplicate_of — set when the submitter confirmed "not me" on
+  //                           the "Er dette deg?" step: the id of the
+  //                           experience_providers row, or 'rfb:<agent id>'
+  //                           for an RFB agent with the same org.nr. A
+  //                           marker for the manual review only; nothing is
+  //                           ever merged automatically.
+  try { db.exec("ALTER TABLE experience_providers ADD COLUMN origin TEXT"); } catch { /* already present */ }
+  try { db.exec("ALTER TABLE experience_providers ADD COLUMN possible_duplicate_of TEXT"); } catch { /* already present */ }
+
+  // gardssalg_self_registrations — one row per accepted submission of the
+  // self-registration form. Holds what the submitter typed (their name,
+  // e-mail and phone, the description and producer type), the Brreg outcome
+  // and the duplicate signals. The submitter's e-mail is NEVER written to
+  // experience_providers.epost here (dev-request 2026-08-06-aldri-gjett-
+  // epostadresse): it is the submitter's own claim (submitter_email_source =
+  // 'self_registered') and only becomes the profile address on approval.
+  // status:
+  //   'pending_review'     — a hidden provider row was created (provider_id).
+  //   'exists_hidden'      — the org.nr already has a hidden / quarantined
+  //                          profile (provider_id = that row, after following
+  //                          merged_into); no new row, manual review.
+  //   'brreg_unavailable'  — Brreg did not answer; NO provider row was
+  //                          created (provider_id NULL), manual review.
+  // provider_id has no FK (same database, but the row must outlive a later
+  // hard delete of the provider for the audit trail).
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS gardssalg_self_registrations (
+        id TEXT PRIMARY KEY,
+        status TEXT NOT NULL,
+        provider_id TEXT,
+        org_nr TEXT NOT NULL,
+        submitted_name TEXT NOT NULL,
+        submitted_place TEXT,
+        submitted_producer_type TEXT,
+        submitted_website TEXT,
+        description TEXT,
+        submitter_name TEXT NOT NULL,
+        submitter_email TEXT NOT NULL,
+        submitter_email_source TEXT NOT NULL DEFAULT 'self_registered',
+        submitter_phone TEXT,
+        brreg_status TEXT NOT NULL,
+        brreg_checked_at TEXT,
+        duplicate_signals TEXT,
+        possible_duplicate_of TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      )
+    `);
+    db.exec("CREATE INDEX IF NOT EXISTS idx_gardssalg_self_reg_org_nr ON gardssalg_self_registrations(org_nr)");
+    db.exec("CREATE INDEX IF NOT EXISTS idx_gardssalg_self_reg_status ON gardssalg_self_registrations(status, created_at)");
+    // Skive 2 (Spec D): the e-mail code. One code per registration: the
+    // random token itself is only ever in the e-mail; the row keeps its
+    // SHA-256 (email_code_hash), when it expires, when it was sent and when
+    // it was used (single use). email_confirmed_at = the submitter proved
+    // access to the mailbox (not ownership). claim_assessment = JSON
+    // {result, rule_version, signals[], assessed_at}; until the 2026-10-30
+    // assessment module exists the result is always 'yellow' (Daniel's queue).
+    // Additive, idempotent: an error means the column is already there.
+    for (const col of [
+      "email_code_hash TEXT",
+      "email_code_expires_at TEXT",
+      "email_code_sent_at TEXT",
+      "email_code_used_at TEXT",
+      "email_confirmed_at TEXT",
+      "claim_assessment TEXT",
+    ]) {
+      try { db.exec(`ALTER TABLE gardssalg_self_registrations ADD COLUMN ${col}`); } catch { /* already present */ }
+    }
+    db.exec("CREATE INDEX IF NOT EXISTS idx_gardssalg_self_reg_code ON gardssalg_self_registrations(email_code_hash)");
+    // Skive 3 (admin queue): approve/reject set status 'approved' / 'rejected'
+    // (status is free text) and stamp reviewed_at; review_note is the
+    // optional admin note on a reject (stored, never mailed).
+    // admin_notified_at = when the admin notice for the confirmed e-mail
+    // went out (set once, so it is never sent twice). Additive, idempotent.
+    for (const col of [
+      "reviewed_at TEXT",
+      "review_note TEXT",
+      "admin_notified_at TEXT",
+    ]) {
+      try { db.exec(`ALTER TABLE gardssalg_self_registrations ADD COLUMN ${col}`); } catch { /* already present */ }
+    }
+  } catch (e) {
+    console.log(`[experiences] gardssalg_self_registrations init skipped: ${(e as Error).message}`);
   }
 
   // dev-request 2026-09-02-flerspraklige-profiler-rfb-og-opplevagent: the

@@ -484,6 +484,16 @@ export const CONTENT_LINK_SCORE_PRODUCT = 1;
 
 export type RankedContentLink = { url: string; score: number };
 
+/**
+ * A link TEXT that names an about page with words separated by a space,
+ * which the path-and-text pattern (om-?oss …) does not match: «Om oss»,
+ * «Om gården», «Om garden», «Om meg», «Hvem er vi». Whole words only, so
+ * «Kom og besøk oss» or «Rom oss» are not about links. Checked against the
+ * link text after tags are stripped and &nbsp; is read as a space.
+ */
+export const ABOUT_LINK_TEXT_RE =
+  /(?<![\p{L}\p{N}])(?:om\s+(?:oss|gården|garden|gaarden|meg)|hvem\s+er\s+vi)(?![\p{L}\p{N}])/iu;
+
 export type ContentLinkRankOptions = {
   /**
    * dev-request 2026-10-27-rfb-berikelse-om-oss-sider-til-beskrivelse, spec 1
@@ -536,7 +546,12 @@ export function rankContentLinks(
   const scored = new Map<string, number>();
   for (const m of html.matchAll(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]{0,120}?)<\/a>/gi)) {
     const rawHref = m[1]!;
-    const linkText = m[2]!.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+    const linkText = m[2]!
+      .replace(/<[^>]+>/g, " ")
+      .replace(/&nbsp;|&#160;|&#x0*a0;/gi, " ")
+      .replace(/&aring;|&#229;|&#x0*e5;/gi, "å")
+      .replace(/\s+/g, " ")
+      .trim();
 
     // Drop pure in-page anchors before resolving — "#kontakt" and "/#kontakt"
     // both resolve to the primary page we already have in memory.
@@ -558,6 +573,10 @@ export function rankContentLinks(
     for (const { re, score } of PATTERNS) {
       if (re.test(haystack)) best = Math.max(best, score);
     }
+    // A menu link named «Om oss» (with a space) whose address is not
+    // om-oss — Ølmheim Sider's /siderhagen. Link text only (dev-request
+    // 2026-11-30-rfb-gammelt-lager-om-oss-og-telefon-repareres, spec 5).
+    if (ABOUT_LINK_TEXT_RE.test(linkText)) best = Math.max(best, CONTENT_LINK_SCORE_ABOUT);
     if (best === 0) continue;
 
     const key = abs.toString();

@@ -124,6 +124,22 @@ export function resolveClientIpConfig(
 
 // ─── Fly-Client-IP derivation ───────────────────────────────────────────
 
+/**
+ * Headers a reverse proxy or tunnel adds to a request and a browser never
+ * sends. The local test environment (src/testmiljo/router.ts) refuses a
+ * request that carries one: behind a tunnel every visitor looks like this
+ * machine. Listed here so this file stays the only one in src/ that names
+ * X-Forwarded-For (client-ip.test.ts T14). Nothing in production calls this.
+ */
+export const PROXY_ADDED_HEADERS: readonly string[] = [
+  "x-forwarded-for", "forwarded", "x-real-ip", "via", "x-forwarded-proto", "x-forwarded-port", "x-original-host",
+  "cf-connecting-ip", "true-client-ip",
+];
+
+export function carriesProxyHeaders(headers: Readonly<Record<string, unknown>> | null | undefined): boolean {
+  return !!headers && PROXY_ADDED_HEADERS.some((name) => headers[name] !== undefined);
+}
+
 export type FlyClientIpFallback = "missing" | "invalid" | "non_public";
 
 /**
@@ -524,6 +540,8 @@ export interface ClientIpStatsLine extends ClientIpCounters {
  *   general  generalLimiter 300 (security.ts): /api except /api/tannlege*,
  *            /ut and /reise (index.ts), /sok (seo.ts, experiences-seo.ts,
  *            dental-seo.ts), /reise, /for-tilbydere/finn and the gårdssalg
+ *            self-registration form /for-tilbydere/registrer (experiences-
+ *            seo.ts / gardssalg-self-register.ts) and the gårdssalg
  *            booking form post (experiences-seo.ts; I-T of
  *            2026-10-17-integrasjonstest-oppfolging), every gårdssalg claim
  *            route, /kategori/gardssalg/eier/* and
@@ -544,6 +562,7 @@ export interface ClientIpStatsLine extends ClientIpCounters {
  *            with many sessions meets first.
  * ac2LimitersFor maps a request to them. Not rated: the limiters with another
  * window — registrationLimiter and consumerKeyIssuanceLimiter (50 an hour),
+ * gardssalgSelfRegisterLimiter (10 an hour),
  * cartWishesLimiter and the MCP sideEffect quota (20 a minute),
  * resendWebhookLimiter (120 a minute, Svix only), adminLimiter (500 an hour,
  * admin key). A key near one of those does not fail the criterion.
@@ -596,6 +615,8 @@ export function ac2LimitersFor(path: string, sessionKeyed: () => boolean = () =>
     lower === "/sok/" ||
     lower === "/for-tilbydere/finn" ||
     lower === "/for-tilbydere/finn/" ||
+    lower === "/for-tilbydere/registrer" ||
+    lower === "/for-tilbydere/registrer/" ||
     /^\/kategori\/gardssalg\/book\/[^/]+\/?$/.test(lower) ||
     under(lower, "/kategori/gardssalg/eier")
   ) {

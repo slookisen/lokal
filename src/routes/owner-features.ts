@@ -4,11 +4,11 @@ import { getDb } from "../database/init";
 import {
   verifyOwnerSession, isVerifiedOwner, OWNER_NOT_VERIFIED_MESSAGE, portalWriteRefusedPage,
   portalShell, ownerNotVerifiedPage,
-  ownerOrderEmailEnabled, currentOrderRecipient, pendingOrderEmailChange, requestOwnerOrderEmailChange,
-  parseResumeDate, ownerUnifiedSessionEnabled,
+  ownerOrderEmailEnabledFor, currentOrderRecipient, pendingOrderEmailChange, requestOwnerOrderEmailChange,
+  parseResumeDate, ownerUnifiedSessionEnabledFor, ownerEmailNeedsClaimantLoginPage,
 } from "./owner-portal";
 import { isCrossSiteWrite } from "../middleware/same-origin-write";
-import { isSubjectAllowedForOwnerFeatures } from "../owner-features/allowlist";
+import { ownerFeatureAccess } from "../owner-features/feature-tiers";
 import { OWNER_FEATURE_GROUPS, OWNER_FEATURE_REGISTRY, ownerFeatureEntryForEnv, ownerFeatureStatus, visibleOwnerFeatureOptions, type OwnerFeatureEntry } from "../owner-features/registry";
 import {
   resolveOwnerFeatures,
@@ -20,32 +20,50 @@ import { SlidingWindowCap } from "../services/a2a-traffic-classifier";
 import {
   applyOwnerLevel,
   applyOwnerSingleChange,
-  answerOwnerIntro,
+  answerOwnerNewsQuestion,
+  batchKeys,
   currentOwnerLevel,
   findOwnerLevel,
+  readOwnerLevelChoiceFor,
   getOwnerChangeBatch,
   latestUndoableBatch,
   ownerFeatureChangeLog,
   previewOwnerLevel,
-  readOwnerIntro,
+  readOwnerNewsState,
   undoOwnerChange,
+  type OwnerNewsAnswer,
 } from "../owner-features/changes";
-import { formatOwnerFeatureValue, ownerPageStatsFrom, renderOwnerFeaturesPageBody, type OwnerPageNotice, type OwnerPageStats } from "../owner-features/page";
+import {
+  OWNER_NEWS_ANSWER_TEXT, OWNER_NEWS_CONSENT_VERSION, OWNER_NEWS_PLACEMENTS, OWNER_NEWS_PLACEMENT_OVERVIEW, OWNER_NEWS_PLACEMENT_QUESTION, OWNER_NEWS_PLACEMENT_ROW,
+  type OwnerNewsPlacement,
+} from "../owner-features/news-consent";
+import { OWNER_PAGE_AFFILIATIONS_GROUP, OWNER_PAGE_AFFILIATIONS_KEY, type OwnerPageAffiliations, formatOwnerFeatureValue, ownerPageStatsFrom, renderOwnerFeaturesPageBody, renderOwnerFeaturesPageFragment, type OwnerPageModel, type OwnerPageNotice, type OwnerPageStats } from "../owner-features/page";
+import { OWNER_FRAGMENT_HEADER } from "../owner-ui/enhance";
+import { ownerDashboardActiveFor, ownerItemsPagePath, ownerShellStatsHref, ownerStatsPagePath, renderOwnerShellStart } from "../owner-ui/shell";
+import { ownerOverviewNewsBack, type OwnerOverviewNewsResult } from "../owner-ui/overview";
+import { ownerActionCounts, ownerItemsPageActiveFor, ownerStatsPageActiveFor } from "../owner-ui/overview-data";
 import {
   OWNER_ANCHOR_FALLBACK, OWNER_ANCHOR_LEVEL, OWNER_ANCHOR_LEVEL_PREVIEW, OWNER_ANCHOR_NEWS_QUESTION, OWNER_ANCHOR_PLANNED,
   isOwnerPageAnchor, ownerBatchAnchor, ownerPageTail, ownerPlannedAnchor, ownerRowAnchor, ownerUndoAnchor,
+  parseOwnerFragmentParam, withOwnerFragment,
 } from "../owner-features/anchors";
 import { getOwnerStats } from "../services/owner-stats-service";
 import { publicStatsMinViews } from "../services/public-stats-threshold";
 import { slugify } from "../utils/slug";
 import { findOwnerFeature } from "../owner-features/registry";
 import { readOwnerFeatureInterest, recordOwnerFeatureInterest } from "../owner-features/interest";
-import { countOrderableProducts, orderCapNewPerDay } from "../services/cart-service";
+import { countOrderableProducts, orderCapNewPerBuyerPerDay, orderCapNewPerDay, orderCapOpenPerBuyer, orderCapProducerCeilingPerDay } from "../services/cart-service";
 import { ownerOrderabilityPortalEnabledFor } from "../services/owner-orderability";
 import { readOrderNotificationsOptIn, writeOrderNotificationsOptIn } from "../services/order-opt-in";
 import { OWNER_PAUSE_TABLE } from "../services/agent-visibility";
 import { orderReminderHours, orderAutocancelHours } from "../services/order-followups";
-import { isOrderCapNoticeEnabled } from "../services/order-cap-notice";
+import { isOrderCapNoticeEnabled, isOrderCapV2Enabled } from "../services/order-cap-notice";
+import { isBuyerReceiptsEnabled } from "../services/order-receipt-service";
+import { OWNER_AFFILIATION_HIDDEN_FIELD } from "./owner-audit-log";
+import { affiliationsPerItemEnabled, affiliationsSwitchOffAgentIds, debioSwitchOffAgentIds } from "../owner-features/enforce";
+import { producerAffiliationRows } from "../services/producer-affiliations";
+import { debioStatusShownFor } from "../services/knowledge-service";
+import { safeTodayFacts, safeTodayText } from "../owner-features/today-facts";
 
 // ─────────────────────────────────────────────────────────────────
 // «Mine valg» owner API — dev-request 2026-10-22-rfb-mine-valg-eierbrytere S2a
@@ -83,7 +101,7 @@ type Gate =
 
 function gate(req: Request): Gate {
   const agentId = String(req.params.id || "");
-  if (!isSubjectAllowedForOwnerFeatures(VERTICAL, agentId)) return { ok: false, send: notFound };
+  if (!ownerFeatureAccess("mine_valg", VERTICAL, agentId).allowed) return { ok: false, send: notFound };
   const session = verifyOwnerSession(req);
   if (!session.valid || !session.token) {
     return {
@@ -100,9 +118,10 @@ function gate(req: Request): Gate {
   return { ok: true, agentId, token: session.token };
 }
 
-function featureJson(entry: OwnerFeatureEntry, r: ResolvedOwnerFeature, subject: OwnerFeatureSubject) {
+export function featureJson(entry: OwnerFeatureEntry, r: ResolvedOwnerFeature, subject: OwnerFeatureSubject) {
   // A liveFlag entry with its flag off: the pre-live default / options / since.
   const e = ownerFeatureEntryForEnv(entry);
+  const todayText = e.today ? safeTodayText(e, safeTodayFacts()) : null;
   return {
     key: e.key,
     group: e.group,
@@ -114,6 +133,7 @@ function featureJson(entry: OwnerFeatureEntry, r: ResolvedOwnerFeature, subject:
     ...(e.nullable ? { nullable: true } : {}),
     label: e.label,
     description: e.description,
+    ...(todayText ? { today: todayText } : {}),
     status: ownerFeatureStatus(e),
     advanced: e.advanced,
     consent: e.consent,
@@ -207,11 +227,14 @@ router.put("/api/owner/:id/features/:key", (req: Request, res: Response) => {
 //   GET  /eier/:agentId/valg            the page (?niva= level confirm panel,
 //                                       ?bekreft=&verdi= switch confirm panel,
 //                                       ?side= change-log page, ?endret= /
-//                                       ?melding= the message at the bottom)
+//                                       ?melding= the message at the bottom;
+//                                       T9: ?fragment=<region>[,…] only those
+//                                       regions, unknown id → 404)
 //   POST /eier/:agentId/valg/sett       { key, value[, confirmed] } one entry
 //   POST /eier/:agentId/valg/niva       { level, confirmed } apply a level
 //   POST /eier/:agentId/valg/angre      { batch } undo the newest change
-//   POST /eier/:agentId/valg/intro      { answer: yes|no } first-login card
+//   POST /eier/:agentId/valg/intro      { answer: yes|later|never } the
+//                                       «Nyheter og tips» question (T7)
 // Same order of checks as the API: allowlist (404) → owner session (401) →
 // isVerifiedOwner (403) → [POST] Origin check (403) → per-session write limit
 // (shared with PUT: the PUT answers 429, a page POST 303 «For mange
@@ -233,7 +256,7 @@ function simplePage(status: number, title: string, html: string) {
 
 function pageGate(req: Request): Gate {
   const agentId = String((req.params as any).agentId || "");
-  if (!isSubjectAllowedForOwnerFeatures(VERTICAL, agentId)) {
+  if (!ownerFeatureAccess("mine_valg", VERTICAL, agentId).allowed) {
     return { ok: false, send: simplePage(404, "Fant ikke siden", `<h1>Fant ikke siden</h1>`) };
   }
   const session = verifyOwnerSession(req);
@@ -250,9 +273,12 @@ function pageGate(req: Request): Gate {
   return { ok: true, agentId, token: session.token };
 }
 
-/** T5: 303 back to the page — `query` with the message placed at `anchor`, and `#anchor`. */
+/**
+ * T5: 303 back to the page — `query` with the message placed at `anchor`, and
+ * `#anchor`. T9: a POST sent by the script with `?fragment=` passes it on.
+ */
 function backTo(res: Response, agentId: string, query: string, anchor: string, opts: { place?: boolean } = {}): Response {
-  res.redirect(303, pagePath(agentId, ownerPageTail(query, anchor, opts)));
+  res.redirect(303, pagePath(agentId, ownerPageTail(withOwnerFragment(query, (res as any).req), anchor, opts)));
   return res;
 }
 
@@ -304,8 +330,10 @@ const PAGE_MESSAGES: Record<string, { ok: boolean; text: string }> = {
   angret: { ok: true, text: "Endringen er angret." },
   angre_umulig: { ok: false, text: "Denne endringen kan ikke angres lenger." },
   angre_endret: { ok: false, text: "Endringen kan ikke angres fordi valget er endret siden." },
-  intro_ja: { ok: true, text: "Takk! Svaret ditt er lagret: du vil ha nyheter og tips." },
-  intro_nei: { ok: true, text: "Takk! Svaret ditt er lagret: ingen nyheter og tips." },
+  // T7: the «Nyheter og tips» answers (shown in the group / the row).
+  intro_ja: { ok: true, text: OWNER_NEWS_ANSWER_TEXT.yes },
+  intro_ikke_na: { ok: true, text: OWNER_NEWS_ANSWER_TEXT.later },
+  intro_nei: { ok: true, text: OWNER_NEWS_ANSWER_TEXT.never },
   ugyldig: { ok: false, text: "Verdien er ikke gyldig." },
   feil: { ok: false, text: "Klarte ikke å lagre. Prøv igjen." },
   for_mange: { ok: false, text: "For mange endringer. Prøv igjen om litt." },
@@ -321,6 +349,9 @@ const PAGE_MESSAGES: Record<string, { ok: boolean; text: string }> = {
   ordre_epost_grense: { ok: false, text: "For mange forsøk. Prøv igjen om en time." },
   ordre_epost_feil: { ok: false, text: "Klarte ikke å sende bekreftelsen. Prøv igjen senere." },
   ordre_epost_av: { ok: false, text: "Adressen for bestillinger kan ikke endres her nå." },
+  // S3-2: one affiliation hidden / shown again.
+  tilknytning_skjult: { ok: true, text: "Tilknytningen er skjult. Den vises ikke lenger på profilen din." },
+  tilknytning_vist: { ok: true, text: "Tilknytningen vises igjen på profilen din." },
 };
 
 /** S2e: requestOwnerOrderEmailChange error → page message. */
@@ -364,12 +395,14 @@ export function countOwnerOrderableItems(agentId: string, db: any = getDb(), now
   return n;
 }
 
-/** Where the owner edits the items (the unified session's portal card, else /selger). */
+/** Where the owner edits the items (the Varer page, the unified session's portal card, else /selger). */
 function itemsHref(agentId: string): string {
   const id = encodeURIComponent(agentId);
+  // Tekstpakke B (N2): with the Varer page (T15c), «Gå til varene dine» goes there.
+  if (ownerItemsPageActiveFor(agentId, true)) return ownerItemsPagePath(agentId);
   // B1: with the orderability card on, it is the place to make items orderable.
   if (ownerOrderabilityPortalEnabledFor(agentId)) return `/eier/${id}/portal#bestillbare-varer`;
-  return ownerUnifiedSessionEnabled() ? `/eier/${id}/portal#produkter` : `/selger?agent=${id}`;
+  return ownerUnifiedSessionEnabledFor(agentId) ? `/eier/${id}/portal#produkter` : `/selger?agent=${id}`;
 }
 
 /**
@@ -381,7 +414,7 @@ export const ORDERS_FAQ_URL: string | null = null;
 
 /** «Se all statistikk»: the Statistikk tab in /selger (selger.html opens it on #statistikk). */
 export function ownerStatsHref(agentId: string): string {
-  return `/selger?agent=${encodeURIComponent(agentId)}#statistikk`;
+  return ownerShellStatsHref(agentId);
 }
 
 /**
@@ -436,6 +469,56 @@ function batchNotice(agentId: string, batchId: number): OwnerPageNotice | null {
   return { ok: true, text, undoBatchId: undoable && undoable.id === batch.id ? batch.id : null };
 }
 
+/** T7: is batch `batchId` a single comms.news change (not an undo, not a level)? */
+function isNewsBatch(agentId: string, batchId: number): boolean {
+  const batch = getOwnerChangeBatch(VERTICAL, agentId, batchId);
+  if (!batch || batch.kind !== "single") return false;
+  const keys = batchKeys(batch);
+  return keys.length === 1 && keys[0] === "comms.news";
+}
+
+// ─────────────────────────────────────────────────────────────────
+// «Mine valg» S3-2 — the owner hides single affiliations
+// ─────────────────────────────────────────────────────────────────
+// Gate: affiliationsPerItemEnabled (OWNER_FEATURES_ENFORCE AND the mine_valg
+// allowlist AND auto.affiliations live). Outside it the page shows no list
+// and POST /valg/tilknytning answers 404 without writing. The list is the
+// producer page's own selection (services/producer-affiliations.ts) with the
+// hidden rows included, so a hidden one can be shown again.
+
+/** The selection the producer page uses: organic-claim umbrellas only with a valid Debio status (and auto.debio not off). */
+function ownerAffiliationRows(db: any, agentId: string) {
+  const organicShown = !debioSwitchOffAgentIds([agentId], { db }).has(agentId) && debioStatusShownFor(agentId);
+  return producerAffiliationRows(db, agentId, { organicShown, ownerHidden: "include" });
+}
+
+/** The page's list; null = gate shut (no list) or the read failed (logged). */
+function ownerPageAffiliations(db: any, agentId: string, resolved: { byKey: Record<string, ResolvedOwnerFeature> }): OwnerPageAffiliations | null {
+  if (!affiliationsPerItemEnabled(agentId, { db })) return null;
+  try {
+    const items = ownerAffiliationRows(db, agentId).map((r) => ({
+      umbrellaId: String(r.umbrella_id), name: String(r.umbrella_name || ""), hidden: !!r.owner_hidden_at,
+    }));
+    const r = resolved.byKey[OWNER_PAGE_AFFILIATIONS_KEY];
+    // What the producer page does (enforce.ts, same gate): the switch off → none shown.
+    return { items, switchOff: affiliationsSwitchOffAgentIds([agentId], { db }).has(agentId), locked: affiliationsLocked(r) };
+  } catch (e) {
+    console.error("[owner-features] affiliation list read failed:", e);
+    return null;
+  }
+}
+
+/** An admin lock (or the kill switch) on auto.affiliations also locks the single rows, as /valg/sett refuses a locked key. */
+function affiliationsLocked(r: ResolvedOwnerFeature | undefined): boolean {
+  return !!r && (r.block === "admin_locked" || r.block === "killswitch");
+}
+
+/** Where the list stands: the switch row once it is built, else its group card. */
+function affiliationsAnchor(): string {
+  const e = findOwnerFeature(OWNER_PAGE_AFFILIATIONS_KEY);
+  return e && ownerFeatureStatus(e) !== "coming_soon" ? ownerRowAnchor(e.key) : `gruppe-${OWNER_PAGE_AFFILIATIONS_GROUP}`;
+}
+
 router.get("/eier/:agentId/valg", (req: Request, res: Response) => {
   try {
     const g = pageGate(req);
@@ -459,6 +542,9 @@ router.get("/eier/:agentId/valg", (req: Request, res: Response) => {
     if (Number.isFinite(changedId) && changedId > 0) {
       notice = batchNotice(agentId, changedId);
       if (notice && !noticeAt) noticeAt = ownerBatchAnchor(VERTICAL, agentId, changedId, db);
+      // T7: «Ja takk» says so in its own words («Angre» stays on the message) —
+      // only when that batch is the comms.news change; else the normal message.
+      if (notice && qs("melding") === "intro_ja" && isNewsBatch(agentId, changedId)) notice = { ...notice, text: OWNER_NEWS_ANSWER_TEXT.yes };
     }
     const msg = own(PAGE_MESSAGES, qs("melding"));
     if (!notice && msg) notice = { ok: msg.ok, text: msg.text };
@@ -479,9 +565,12 @@ router.get("/eier/:agentId/valg", (req: Request, res: Response) => {
 
     const page = Number.parseInt(qs("side"), 10);
     const log = ownerFeatureChangeLog(VERTICAL, agentId, Number.isFinite(page) ? page : 1);
-    // v2 principle 8: the first-login card asks only while «Nyheter og tips»
-    // has no answer — neither on the card nor set in its row.
-    const newsAnswered = resolvedKey("comms.news")?.source === "owner";
+    // T7: the «Nyheter og tips» question (top of #gruppe-comms) and the row's
+    // «Du sa ja/nei {dato}» — read only, a GET writes nothing.
+    const news = readOwnerNewsState(VERTICAL, agentId, resolved, { db });
+    // T15a/T15b: the shared owner shell — flag + allowlist (pageGate) + verified owner (pageGate).
+    // With it on, the news question stands on «Oversikt» (the portal), not here.
+    const dashboard = ownerDashboardActiveFor(VERTICAL, agentId, true);
     let orderable: { count: number; itemsHref: string } | null = null;
     try { orderable = { count: countOwnerOrderableItems(agentId, db), itemsHref: itemsHref(agentId) }; } catch (e) {
       console.error("[owner-features] orderable count failed:", e);
@@ -490,16 +579,19 @@ router.get("/eier/:agentId/valg", (req: Request, res: Response) => {
     let orderEmail: { enabled: boolean; current: string | null; pending: string | null } | null = null;
     try {
       orderEmail = {
-        enabled: ownerOrderEmailEnabled(),
+        enabled: ownerOrderEmailEnabledFor(agentId),
         current: currentOrderRecipient(agentId),
         pending: pendingOrderEmailChange(agentId)?.new_email ?? null,
       };
     } catch { orderEmail = null; }
-    const body = renderOwnerFeaturesPageBody({
+    const model: OwnerPageModel = {
       agent: { id: agent.id, name: String(agent.name || "") },
       resolved,
       level: currentOwnerLevel(VERTICAL, agentId, resolved),
-      showIntro: !readOwnerIntro(VERTICAL, agentId) && !newsAnswered,
+      // T8: who chose — read only (the status line's «Du valgte …»).
+      levelChoice: readOwnerLevelChoiceFor(VERTICAL, agentId, { db }),
+      showIntro: news.showQuestion && !dashboard,
+      newsAnswer: news.answer,
       notice,
       noticeAt,
       confirm,
@@ -510,12 +602,43 @@ router.get("/eier/:agentId/valg", (req: Request, res: Response) => {
       orderEmail,
       pauseUntil: resolvedKey("visibility.profile")?.value === false ? currentPauseUntil(agentId) : null,
       ordersReadMoreUrl: ORDERS_FAQ_URL,
-      orderTimings: { reminderHours: orderReminderHours(), autocancelHours: orderAutocancelHours(), dailyCap: orderCapNewPerDay(), capNotice: isOrderCapNoticeEnabled() },
+      orderTimings: {
+        reminderHours: orderReminderHours(), autocancelHours: orderAutocancelHours(), dailyCap: orderCapNewPerDay(), capNotice: isOrderCapNoticeEnabled(),
+        // T11: the v2 limits (and the receipts promise) only with ORDER_CAP_V2_ENABLED on; off, nothing new is passed.
+        ...(isOrderCapV2Enabled()
+          ? {
+            limits: { openPerBuyer: orderCapOpenPerBuyer(), perBuyerPerDay: orderCapNewPerBuyerPerDay(), producerCeilingPerDay: orderCapProducerCeilingPerDay() },
+            buyerReceipts: isBuyerReceiptsEnabled(),
+          }
+          : {}),
+      },
       stats: ownerPageStats(agent.id, String(agent.name || ""), db),
-      statsHref: ownerStatsHref(agent.id),
-    });
+      // T15d: with the Statistikk page (dashboard active), «Se all statistikk» goes there.
+      statsHref: dashboard && ownerStatsPageActiveFor(agentId, true) ? ownerStatsPagePath(agent.id) : ownerStatsHref(agent.id),
+      affiliations: ownerPageAffiliations(db, agentId, resolved),
+    };
     res.setHeader("Cache-Control", "no-store");
-    return res.send(portalShell(`Mine valg · ${agent.name}`, body));
+    // T9: `?fragment=` → only those regions (same render), after the same gate; a GET writes nothing.
+    const fragment = qs("fragment");
+    if (fragment !== "") {
+      const ids = parseOwnerFragmentParam(fragment);
+      const html = ids ? renderOwnerFeaturesPageFragment(model, ids) : null;
+      if (html === null) return res.status(404).type("text/plain").send("Fant ikke delen av siden.");
+      res.setHeader(OWNER_FRAGMENT_HEADER, ids!.join(","));
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      return res.send(html);
+    }
+    // T15a: the shared owner shell; off = as before. T15b: with the menu badges.
+    const shellHtml = dashboard
+      ? renderOwnerShellStart({
+        agentId, current: "valg", profileSlug: slugify(String(agent.name || "")), counts: ownerActionCounts(db, agentId),
+        // T15c: with the Varer page, the menu's Varer goes there.
+        ...(ownerItemsPageActiveFor(agentId, true) ? { itemsPage: true } : {}),
+        // T15d: the dashboard is active here, so Mer → Statistikk goes to its page.
+        statsPage: true,
+      })
+      : null;
+    return res.send(portalShell(`Mine valg · ${agent.name}`, renderOwnerFeaturesPageBody(model), shellHtml ? { ownerShellHtml: shellHtml } : {}));
   } catch (e: any) {
     console.error("[owner-features] GET /eier/:agentId/valg failed:", e);
     return simplePage(500, "Feil", `<h1>Noe gikk galt</h1><p>Prøv igjen senere.</p>`)(res);
@@ -549,8 +672,13 @@ router.post("/eier/:agentId/valg/sett", express.urlencoded({ extended: false }),
       if (!until) return backTo(res, agentId, "melding=ugyldig_dato", anchor);
     }
     const db = getDb();
+    // T7: a consent key changed in its row records the place (and, for
+    // comms.news, the consent text version) on its audit row.
+    const consent = e.consent
+      ? { textVersion: e.key === "comms.news" ? OWNER_NEWS_CONSENT_VERSION : null, placement: OWNER_NEWS_PLACEMENT_ROW }
+      : null;
     const out = db.transaction(() => {
-      const o = applyOwnerSingleChange(VERTICAL, agentId, key, value, { actor: "owner", detail: sessionEmail(g.token) });
+      const o = applyOwnerSingleChange(VERTICAL, agentId, key, value, { actor: "owner", detail: sessionEmail(g.token), consent });
       if (until && o.result.kind === "ok" && o.result.changed) {
         db.prepare(`UPDATE ${OWNER_PAUSE_TABLE} SET pause_until = ? WHERE agent_id = ?`).run(until, agentId);
       }
@@ -585,6 +713,9 @@ router.post("/eier/:agentId/valg/niva", express.urlencoded({ extended: false }),
     // T5: the preview stands inside the level card.
     if (body.confirmed !== "1") return backTo(res, agentId, `niva=${encodeURIComponent(level.key)}`, OWNER_ANCHOR_LEVEL_PREVIEW, { place: false });
     const out = applyOwnerLevel(VERTICAL, agentId, level.key, { actor: "owner", detail: sessionEmail(g.token) });
+    // T10: a hard requirement is missing — nothing was written; back to the
+    // preview, which lists «Dette mangler» and has no confirm button.
+    if (out.kind === "not_ready") return backTo(res, agentId, `niva=${encodeURIComponent(level.key)}`, OWNER_ANCHOR_LEVEL_PREVIEW, { place: false });
     if (out.kind !== "ok") return backTo(res, agentId, "melding=feil", anchor);
     if (out.batchId) {
       console.log(`[owner-features] owner chose level ${level.key} for agent ${agentId}: ${out.changed.join(",")}`);
@@ -634,23 +765,48 @@ router.post("/eier/:agentId/valg/angre", express.urlencoded({ extended: false })
   }
 });
 
+/** The form's answer → yes | later | never ("no" from a page cached before T7 = an explicit no). */
+function newsAnswerOf(raw: unknown): OwnerNewsAnswer | null {
+  if (raw === "yes" || raw === "later" || raw === "never") return raw;
+  if (raw === "no") return "never";
+  return null;
+}
+
 router.post("/eier/:agentId/valg/intro", express.urlencoded({ extended: false }), (req: Request, res: Response) => {
-  // T5: the news question's answer lands on its group (the row: #valg-comms.news).
+  // T5/T7: the question stands in #gruppe-comms; «Ja takk» lands on its row (#valg-comms.news).
   const anchor = OWNER_ANCHOR_NEWS_QUESTION;
+  const rawBody = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
+  // T15b: an answer from «Oversikt» (placement oversikt_question) goes back
+  // to the portal's news block; every other answer as before.
+  const fromOverview = rawBody.placement === OWNER_NEWS_PLACEMENT_OVERVIEW;
+  const overviewBack = (r: OwnerOverviewNewsResult) => {
+    res.redirect(303, ownerOverviewNewsBack(String(req.params.agentId || ""), r));
+    return res;
+  };
   try {
     const g = pageGate(req);
     if (!g.ok) return g.send(res);
+    if (fromOverview && isCrossSiteWrite(req)) {
+      return res.status(403).send(portalWriteRefusedPage(`/eier/${encodeURIComponent(g.agentId)}/portal`));
+    }
     const guard = pageWriteGuard(req, g.token, anchor);
-    if (guard) return guard(res);
+    if (guard) return fromOverview ? overviewBack("error") : guard(res);
     const agentId = g.agentId;
-    const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
-    const answer = body.answer === "yes" ? "yes" : body.answer === "no" ? "no" : null;
-    if (!answer) return backTo(res, agentId, "melding=ugyldig", anchor);
-    const out = answerOwnerIntro(VERTICAL, agentId, answer, { actor: "owner", detail: sessionEmail(g.token) });
-    if (out.batchId) return backTo(res, agentId, `endret=${out.batchId}`, anchor, { place: false });
-    return backTo(res, agentId, `melding=${answer === "yes" ? "intro_ja" : "intro_nei"}`, anchor);
+    const body = rawBody;
+    const answer = newsAnswerOf(body.answer);
+    if (!answer) return fromOverview ? overviewBack("error") : backTo(res, agentId, "melding=ugyldig", anchor);
+    const placement: OwnerNewsPlacement = (OWNER_NEWS_PLACEMENTS as readonly string[]).includes(String(body.placement))
+      ? (body.placement as OwnerNewsPlacement)
+      : OWNER_NEWS_PLACEMENT_QUESTION;
+    const out = answerOwnerNewsQuestion(VERTICAL, agentId, answer, { actor: "owner", detail: sessionEmail(g.token) }, { placement });
+    if (out.kind !== "ok") return fromOverview ? overviewBack("error") : backTo(res, agentId, "melding=ingen_endring", anchor);
+    console.log(`[owner-features] owner answered the news question (${answer}) for agent ${agentId}`);
+    if (fromOverview) return overviewBack(answer);
+    if (out.batchId) return backTo(res, agentId, `endret=${out.batchId}&melding=intro_ja`, anchor, { place: false });
+    return backTo(res, agentId, `melding=${answer === "yes" ? "intro_ja" : answer === "later" ? "intro_ikke_na" : "intro_nei"}`, anchor);
   } catch (e: any) {
     console.error("[owner-features] POST valg/intro failed:", e);
+    if (fromOverview) return overviewBack("error");
     return backTo(res, String(req.params.agentId || ""), "melding=feil", anchor);
   }
 });
@@ -705,12 +861,62 @@ router.post("/eier/:agentId/valg/ordre-epost", express.urlencoded({ extended: fa
       console.log(`[owner-features] owner requested a new order address for agent ${agentId} (page)`);
       return back("ordre_epost_sendt");
     }
+    if (out.status === 403 && out.body?.error === "claimant_login_required") return res.status(403).send(ownerEmailNeedsClaimantLoginPage(agentId, "order_email"));
     const mapped = ORDER_EMAIL_MESSAGES[String(out.body?.error || "")];
     if (mapped) return back(mapped);
     return back("ordre_epost_feil");
   } catch (e: any) {
     console.error("[owner-features] POST valg/ordre-epost failed:", e);
     return backTo(res, String(req.params.agentId || ""), "melding=ordre_epost_feil", anchor);
+  }
+});
+
+router.post("/eier/:agentId/valg/tilknytning", express.urlencoded({ extended: false }), (req: Request, res: Response) => {
+  const anchor = affiliationsAnchor();
+  try {
+    const g = pageGate(req);
+    if (!g.ok) return g.send(res);
+    const guard = pageWriteGuard(req, g.token, anchor);
+    if (guard) return guard(res);
+    const agentId = g.agentId;
+    const db = getDb();
+    const notFoundPage = simplePage(404, "Fant ikke siden", `<h1>Fant ikke siden</h1>`);
+    if (!affiliationsPerItemEnabled(agentId, { db })) return notFoundPage(res);
+    const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
+    const umbrellaId = typeof body.umbrella_id === "string" ? body.umbrella_id : "";
+    const hide = body.hidden === "1" ? true : body.hidden === "0" ? false : null;
+    if (hide === null) return backTo(res, agentId, "melding=ugyldig", anchor);
+    if (affiliationsLocked(resolveOwnerFeatures(VERTICAL, agentId).byKey[OWNER_PAGE_AFFILIATIONS_KEY])) {
+      return backTo(res, agentId, `melding=sperret&nokkel=${encodeURIComponent(OWNER_PAGE_AFFILIATIONS_KEY)}`, anchor);
+    }
+    // Only a row the producer page shows (or would show, when hidden) — never another producer's row.
+    const row = umbrellaId ? ownerAffiliationRows(db, agentId).find((r) => r.umbrella_id === umbrellaId) : undefined;
+    if (!row) return notFoundPage(res);
+    const changed = db.transaction(() => {
+      const now = new Date().toISOString();
+      const r = db.prepare(
+        hide
+          ? `UPDATE agent_affiliations SET owner_hidden_at = ? WHERE producer_id = ? AND umbrella_id = ? AND owner_hidden_at IS NULL`
+          : `UPDATE agent_affiliations SET owner_hidden_at = NULL WHERE producer_id = ? AND umbrella_id = ? AND owner_hidden_at IS NOT NULL`,
+      ).run(...(hide ? [now, agentId, umbrellaId] : [agentId, umbrellaId]));
+      if (r.changes === 0) return false;
+      // The owner's «Endringslogg» (routes/owner-audit-log.ts OWNER_AUDIT_FIELDS["affiliations.hidden"]).
+      const name = String(row.umbrella_name || umbrellaId);
+      db.prepare(
+        `INSERT INTO agent_knowledge_audit
+         (id, agent_id, field_name, old_value, new_value, changed_by, changed_by_email, changed_at, notes)
+         VALUES (?, ?, ?, ?, ?, 'owner', ?, ?, ?)`,
+      ).run(`audit_${crypto.randomBytes(8).toString("hex")}`, agentId, OWNER_AFFILIATION_HIDDEN_FIELD,
+        hide ? null : name, hide ? name : null, sessionEmail(g.token), now,
+        `owner ${hide ? "hid" : "showed again"} affiliation ${umbrellaId} in «Mine valg» (S3-2)`);
+      return true;
+    })();
+    if (!changed) return backTo(res, agentId, "melding=ingen_endring", anchor);
+    console.log(`[owner-features] owner ${hide ? "hid" : "showed"} affiliation ${umbrellaId} for agent ${agentId} (page)`);
+    return backTo(res, agentId, `melding=${hide ? "tilknytning_skjult" : "tilknytning_vist"}`, anchor);
+  } catch (e: any) {
+    console.error("[owner-features] POST valg/tilknytning failed:", e);
+    return backTo(res, String(req.params.agentId || ""), "melding=feil", anchor);
   }
 });
 

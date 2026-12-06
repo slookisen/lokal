@@ -54,7 +54,7 @@ import { DENTAL_MCP_INSTRUCTIONS } from "./dental-mcp";
 import { emergencyDutyWithoutQuote } from "./dental-mcp-instructions.test";
 import { parseClaims } from "./distribution-metadata.test";
 import {
-  DIRECTIVE_PATTERNS, FLOOR_KEY, LIMITS, ONLY_IF_ASKED, PACKS, PACK_FILES, PACK_VERTICALS, PORTAL_FIELDS, PORTAL_URL, SERVER_INFO_FIELDS,
+  CONTRACT_WINDOW_DOC, DIRECTIVE_PATTERNS, FLOOR_KEY, LIMITS, ONLY_IF_ASKED, PACKS, PACK_FILES, PACK_VERTICALS, PORTAL_FIELDS, PORTAL_URL, SERVER_INFO_FIELDS,
   USE_CASE_LIMITS, cardTemplatesMd5, directivePhrases, formatInt, gatherPackInput, readCatalogFloors, readServerConstruction,
   renderConnectorPacks, renderPack, stalePackFiles, type PackInput, type PackSpec,
 } from "../../scripts/gen-connector-packs";
@@ -374,6 +374,17 @@ export function runConnectorPacksFreshTests(opts: { log?: boolean } = {}): TestS
 
       // ── (i) MCPB ───────────────────────────────────────────────────────────
       assertTrue(/## Not a directory path[\s\S]*MCPB/.test(readme), `i1 ${v}: the README says MCPB is not a directory path`);
+      // F1-2 (A2A dev-request 2026-11-12-f1-felles-for-ai-kanalene): the RFB and Opplevagent packs link the
+      // tool-contract window procedure; the dental pack, which it does not cover, does not.
+      const windowSection = readme.split("## When a tool definition changes")[1]?.split("\n## ")[0] ?? "";
+      if (v === "dental") {
+        assertTrue(!readme.includes(CONTRACT_WINDOW_DOC), `i4 ${v}: the dental README does not link the tool-contract window procedure`);
+      } else {
+        assertTrue(CONTRACT_WINDOW_DOC === "https://github.com/slookisen/A2A/blob/main/protocols/kontraktvindu-verktoytekster.md", `i4 ${v}: the procedure link is the A2A protocols file`);
+        assertTrue(windowSection.includes(CONTRACT_WINDOW_DOC) && (windowSection.match(/^- \[ \] /gm) ?? []).length >= 4,
+          `i4 ${v}: the README has a tool-contract checklist that links ${CONTRACT_WINDOW_DOC}`);
+        if (v === "experiences") assertTrue(fs.readFileSync(path.join(ROOT, "opplevagent-connectors-prep/chatgpt-app/README.md"), "utf8").includes(CONTRACT_WINDOW_DOC), "i4 experiences: chatgpt-app/README.md links the procedure");
+      }
 
       // ── (j) Connection and Data handling ─────────────────────────────────
       assertTrue(portal.includes(`| Protocol versions (MCP SDK) | ${SUPPORTED_PROTOCOL_VERSIONS.map((p) => `\`${p}\``).join(", ")} |`),
@@ -440,7 +451,12 @@ export function runConnectorPacksFreshTests(opts: { log?: boolean } = {}): TestS
       const rfbInput = gatherPackInput("rfb", floors);
       const rfbInstructing = withTools({ ...rfbInput, tools: rfbInput.tools.map((t) => ({ ...t, description: "Plain." })) },
         [tool({ name: "x_search", description: "USE THIS TOOL for food." })]);
-      assertEq(rowStatus(readmeOf(rfbSpec, rfbInstructing), "Tool descriptions describe"), "WAITING", "f15: with a gate (OpenAI review) the row is waiting");
+      // S6 (Utvidelse 2026-11-06): RFB's descriptions no longer wait for OpenAI, so an instructing one opens the row;
+      // a pack with a gate still shows it as waiting (no pack has one since S7+S9).
+      assertEq(rfbSpec.descriptionsGate, null, "f15a: RFB's description fix has no gate (S6)");
+      assertEq(rowStatus(readmeOf(rfbSpec, rfbInstructing), "Tool descriptions describe"), "OPEN", "f15b: without a gate an instructing RFB description opens the row");
+      assertEq(rowStatus(readmeOf({ ...rfbSpec, descriptionsGate: "Waits for a review." }, rfbInstructing), "Tool descriptions describe"), "WAITING",
+        "f15: with a gate (OpenAI review) the row is waiting");
       const rfbClean = { ...rfbInput, tools: rfbInput.tools.map((t) => ({ ...t, description: "Plain." })) };
       assertEq(rowStatus(readmeOf(rfbSpec, rfbClean), "Tool descriptions describe"), "DONE", "f16: clean descriptions close the row");
       assertTrue(renderPack(rfbSpec, rfbClean)["claude-directory/portal-answers.md"].includes("| Prompt injection | Tool descriptions say what each tool does"),

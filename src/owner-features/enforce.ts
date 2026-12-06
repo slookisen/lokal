@@ -4,20 +4,31 @@
 // stats.public_counts / public_search_terms / public_trust on the surfaces
 // each declares in the registry (`surfaces`).
 //
-// Gate: OWNER_FEATURES_ENFORCE ("1"/"true") AND the subject is in
-// OWNER_FEATURES_ALLOWED_SUBJECTS. Otherwise the lookup returns nothing
+// Gate: OWNER_FEATURES_ENFORCE ("1"/"true") AND the subject has the
+// `mine_valg` owner feature (feature-tiers.ts ownerFeatureAllowedRfbIds: the
+// pilot list OWNER_FEATURES_ALLOWED_SUBJECTS by default; beta/ga per tier,
+// beta-for-alle S2). Otherwise the lookup returns nothing
 // without touching the DB, and every surface renders exactly as before.
 // Values come from the resolver (./resolve.ts), so a key that is still
 // `coming_soon` keeps its default (shown) — only an admin lock or the status
 // flip after the S2d switch probe makes a choice take effect.
 //
+// The `auto.*` switches with a public effect have their own off-set helpers
+// on the same gate: auto.debio (debioSwitchOffAgentIds) and, «Mine valg»
+// S3-1, auto.affiliations (affiliationsSwitchOffAgentIds: no affiliations
+// card and no JSON-LD memberOf on the producer page). S3-2: with the key
+// live, the owner hides single affiliations (affiliationsPerItemEnabled,
+// affiliationsPageMode). S3-3, auto.categories (categoriesSwitchOffAgentIds
+// for the producer page, categoriesSweepSwitchState for the salgskanal
+// sweep: no automatic sales-channel placement).
+//
 // List surfaces resolve all their allowlisted subjects with one query
 // (resolveOwnerFeatureKeysForSubjects). A failed lookup for an allowlisted
 // subject hides the enforced fields (fail closed) and logs.
 
-import { ownerFeaturesAllowedSubjects } from "./allowlist";
+import { ownerFeatureAllowedRfbIds } from "./feature-tiers";
 import { resolveOwnerFeatureKeysForSubjects, type ResolvedOwnerFeature } from "./resolve";
-import type { OwnerFeatureEntry, OwnerFeatureKey } from "./registry";
+import { OWNER_FEATURE_REGISTRY, ownerFeatureStatus, type OwnerFeatureEntry, type OwnerFeatureKey } from "./registry";
 import { isProductHeader, isProductNoise, parseProductPrice, productPriceText } from "../services/knowledge-service";
 
 export const OWNER_FEATURES_ENFORCE_ENV = "OWNER_FEATURES_ENFORCE";
@@ -82,9 +93,9 @@ export function publicFieldChoicesForMany(agentIds: Iterable<string>, opts: Enfo
   const env = opts.env ?? process.env;
   const out = new Map<string, PublicFieldChoices>();
   if (!ownerFeaturesEnforceOn(env)) return out;
-  const allowed = new Set(ownerFeaturesAllowedSubjects(env));
+  const allowed = new Set(ownerFeatureAllowedRfbIds("mine_valg", { env, db: opts.db }));
   if (allowed.size === 0) return out;
-  const ids = [...new Set(agentIds)].filter((id) => typeof id === "string" && allowed.has(`rfb:${id}`));
+  const ids = [...new Set(agentIds)].filter((id) => typeof id === "string" && allowed.has(id));
   if (ids.length === 0) return out;
   try {
     const resolved = resolveOwnerFeatureKeysForSubjects("rfb", ids, ENFORCED_OWNER_FEATURE_KEYS, {
@@ -187,6 +198,50 @@ export function publicAgentInfo<T extends { agent: any; knowledge: any }>(info: 
 
 
 /**
+ * The allowlisted subjects among `agentIds` when the gate is open
+ * (OWNER_FEATURES_ENFORCE on AND the `mine_valg` owner feature); [] = gate
+ * shut (no DB read for the resolution itself).
+ */
+function gatedSubjectIds(agentIds: Iterable<string>, env: NodeJS.ProcessEnv, db: any): string[] {
+  if (!ownerFeaturesEnforceOn(env)) return [];
+  const allowed = new Set(ownerFeatureAllowedRfbIds("mine_valg", { env, db }));
+  if (allowed.size === 0) return [];
+  return [...new Set(agentIds)].filter((id) => typeof id === "string" && allowed.has(id));
+}
+
+/**
+ * The agents among `ids` whose switch `key` resolves to false. A failed
+ * lookup counts every id as off (fail closed) and logs `<key> lookup failed`.
+ */
+function switchOffIds(ids: string[], key: OwnerFeatureKey, env: NodeJS.ProcessEnv, db: any): Set<string> {
+  const { off, error } = resolveSwitchOff(ids, key, env, db);
+  if (error !== null) {
+    console.error(`[owner-features] ${key} lookup failed, treating the switch as off:`, error);
+    for (const id of ids) off.add(id);
+  }
+  return off;
+}
+
+/**
+ * One batched resolution of switch `key` for `ids`: the ids resolving to
+ * false, or the error when the lookup threw (then `off` is empty and the
+ * caller decides what a failure means). No DB read for an empty `ids`.
+ */
+function resolveSwitchOff(ids: string[], key: OwnerFeatureKey, env: NodeJS.ProcessEnv, db: any): { off: Set<string>; error: unknown | null } {
+  const off = new Set<string>();
+  if (ids.length === 0) return { off, error: null };
+  try {
+    const resolved = resolveOwnerFeatureKeysForSubjects("rfb", ids, [key], {
+      db, env, registry: registryOverride ?? undefined,
+    });
+    for (const [id, byKey] of resolved) if (byKey[key]?.value === false) off.add(id);
+    return { off, error: null };
+  } catch (err) {
+    return { off: new Set<string>(), error: err ?? new Error("lookup failed") };
+  }
+}
+
+/**
  * Økologi S1 (A2A dev-request 2026-10-28-rfb-okologisk-merking-debio-register-
  * og-tekstrevisjon, S1.7): the agents among `agentIds` whose `auto.debio`
  * switch is off — no organic display at all for them (the register sync
@@ -197,20 +252,93 @@ export function publicAgentInfo<T extends { agent: any; knowledge: any }>(info: 
  */
 export function debioSwitchOffAgentIds(agentIds: Iterable<string>, opts: EnforceOptions = {}): Set<string> {
   const env = opts.env ?? process.env;
-  const out = new Set<string>();
-  if (!ownerFeaturesEnforceOn(env)) return out;
-  const allowed = new Set(ownerFeaturesAllowedSubjects(env));
-  if (allowed.size === 0) return out;
-  const ids = [...new Set(agentIds)].filter((id) => typeof id === "string" && allowed.has(`rfb:${id}`));
-  if (ids.length === 0) return out;
-  try {
-    const resolved = resolveOwnerFeatureKeysForSubjects("rfb", ids, ["auto.debio"], {
-      db: opts.db, env, registry: registryOverride ?? undefined,
-    });
-    for (const [id, byKey] of resolved) if (byKey["auto.debio"]?.value === false) out.add(id);
-  } catch (err) {
-    console.error("[owner-features] auto.debio lookup failed, treating the switch as off:", err);
-    for (const id of ids) out.add(id);
-  }
-  return out;
+  return switchOffIds(gatedSubjectIds(agentIds, env, opts.db), "auto.debio", env, opts.db);
+}
+
+const AFFILIATIONS_KEY = "auto.affiliations" as const satisfies OwnerFeatureKey;
+
+/**
+ * «Mine valg» S3-1: the agents among `agentIds` whose `auto.affiliations`
+ * switch is off — the producer page shows no affiliations card and its
+ * JSON-LD no memberOf. Same gate and fail-closed rule as
+ * debioSwitchOffAgentIds.
+ */
+export function affiliationsSwitchOffAgentIds(agentIds: Iterable<string>, opts: EnforceOptions = {}): Set<string> {
+  const env = opts.env ?? process.env;
+  return switchOffIds(gatedSubjectIds(agentIds, env, opts.db), AFFILIATIONS_KEY, env, opts.db);
+}
+
+/** Is the `auto.affiliations` entry live (the registry override in tests)? Registry only, no DB. */
+function affiliationsKeyLive(env: NodeJS.ProcessEnv): boolean {
+  const e = (registryOverride ?? OWNER_FEATURE_REGISTRY).find((x) => x.key === AFFILIATIONS_KEY);
+  return !!e && ownerFeatureStatus(e, env) === "live";
+}
+
+/**
+ * «Mine valg» S3-2: may the owner hide single affiliations, and does the
+ * producer page honour it? The S3-1 gate (OWNER_FEATURES_ENFORCE AND the
+ * profile in the `mine_valg` allowlist) AND `auto.affiliations` live. Reads
+ * no setting (the allowlist only); false outside the gate.
+ */
+export function affiliationsPerItemEnabled(agentId: string, opts: EnforceOptions = {}): boolean {
+  const env = opts.env ?? process.env;
+  if (!agentId) return false;
+  if (gatedSubjectIds([agentId], env, opts.db).length === 0) return false;
+  return affiliationsKeyLive(env);
+}
+
+/**
+ * What the producer page shows of its affiliations (forward direction):
+ *   as_before          gate shut, or the key not live: the query as before;
+ *   none               the switch is off (S3-1), or the lookup failed (fail closed);
+ *   hide_owner_hidden  S3-2: shown, minus the rows the owner hid.
+ * One lookup; outside the gate no DB read for it.
+ */
+export type AffiliationsPageMode = "as_before" | "none" | "hide_owner_hidden";
+
+export function affiliationsPageMode(agentId: string, opts: EnforceOptions = {}): AffiliationsPageMode {
+  const env = opts.env ?? process.env;
+  const ids = agentId ? gatedSubjectIds([agentId], env, opts.db) : [];
+  if (ids.length === 0) return "as_before";
+  if (switchOffIds(ids, AFFILIATIONS_KEY, env, opts.db).has(agentId)) return "none";
+  return affiliationsKeyLive(env) ? "hide_owner_hidden" : "as_before";
+}
+
+const CATEGORIES_KEY = "auto.categories" as const satisfies OwnerFeatureKey;
+
+/**
+ * «Mine valg» S3-3: the agents among `agentIds` whose `auto.categories`
+ * switch («Plasser meg i salgskanaler automatisk») is off — the producer page
+ * counts none of their `source='auto'` agent_salgskanal rows. Same gate and
+ * fail-closed rule as affiliationsSwitchOffAgentIds.
+ */
+export function categoriesSwitchOffAgentIds(agentIds: Iterable<string>, opts: EnforceOptions = {}): Set<string> {
+  const env = opts.env ?? process.env;
+  return switchOffIds(gatedSubjectIds(agentIds, env, opts.db), CATEGORIES_KEY, env, opts.db);
+}
+
+/**
+ * What the salgskanal sweep (job:salgskanal_matcher) may do with each
+ * profile, «Mine valg» S3-3:
+ *   off     the switch is off: no auto placement, its `auto` rows go;
+ *   failed  gated profiles whose lookup threw: leave their rows untouched
+ *           this run (never delete on a failed lookup);
+ *   error   the failure message (null when the lookup succeeded).
+ * Ids in neither set are swept as before. One batched lookup for the whole
+ * sweep; outside the gate (enforce off / not allowlisted) no DB read for it.
+ */
+export interface CategoriesSweepSwitchState {
+  off: Set<string>;
+  failed: Set<string>;
+  error: string | null;
+}
+
+export function categoriesSweepSwitchState(agentIds: Iterable<string>, opts: EnforceOptions = {}): CategoriesSweepSwitchState {
+  const env = opts.env ?? process.env;
+  const ids = gatedSubjectIds(agentIds, env, opts.db);
+  const { off, error } = resolveSwitchOff(ids, CATEGORIES_KEY, env, opts.db);
+  if (error === null) return { off, failed: new Set<string>(), error: null };
+  console.error(`[owner-features] ${CATEGORIES_KEY} lookup failed, the salgskanal sweep leaves ${ids.length} gated profile(s) untouched:`, error);
+  const msg = error instanceof Error ? error.message : String(error);
+  return { off: new Set<string>(), failed: new Set(ids), error: msg };
 }

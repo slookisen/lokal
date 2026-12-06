@@ -1,4 +1,20 @@
-import rateLimit, { ipKeyGenerator } from "express-rate-limit";
+import baseRateLimit, { ipKeyGenerator, type Options as RateLimitOptions } from "express-rate-limit";
+import { isTestmiljo } from "../testmiljo/guard";
+
+// Testmiljø (src/testmiljo): every local request comes from 127.0.0.1, so a tester
+// would hit the per-IP ceilings (10 owner logins an hour) within minutes. The
+// limiters below are skipped there unless TESTMILJO_RATE_LIMITS=on. isTestmiljo()
+// is false in production, so nothing changes there.
+function testmiljoSkipsRateLimits(): boolean {
+  return isTestmiljo() && process.env.TESTMILJO_RATE_LIMITS !== "on";
+}
+function rateLimit(options: Partial<RateLimitOptions>): ReturnType<typeof baseRateLimit> {
+  const ownSkip = options.skip;
+  return baseRateLimit({
+    ...options,
+    skip: (req, res) => testmiljoSkipsRateLimits() || (ownSkip ? ownSkip(req, res) : false),
+  });
+}
 import helmet from "helmet";
 import { Request, Response, NextFunction } from "express";
 
@@ -322,6 +338,23 @@ export const registrationLimiter = rateLimit({
   legacyHeaders: false,
   validate: sharedValidate,
   message: { success: false, error: "Registreringsgrense nådd. Maks 50 registreringer per time." },
+});
+
+// Gårdssalg self-registration limiter — dev-request 2026-11-01-opplevagent-
+// drikkeprodusent-selvregistrering, Spec C («egen IP-grense på
+// registreringen, som registrationLimiter, i tillegg til generalLimiter»).
+// Same shape as registrationLimiter above, its own instance and counter, with
+// a far lower ceiling: this is a public, human-only HTML form (no batch
+// onboarding runs use it), and every accepted POST does a live Brreg lookup
+// and may create a hidden provider row. Mounted on POST /for-tilbydere/registrer
+// only (routes/gardssalg-self-register.ts), after generalLimiter.
+export const gardssalgSelfRegisterLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000, // 1 hour
+  max: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  validate: sharedValidate,
+  message: { success: false, error: "For mange registreringer fra denne adressen. Prøv igjen om en time." },
 });
 
 // Consumer API-key issuance limiter — dev-request

@@ -167,6 +167,8 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
 .compose .send-row{display:flex;justify-content:space-between;margin-top:14px;flex-wrap:wrap;gap:8px}
 .compose .modes{display:flex;gap:14px;font-size:12px;color:var(--text-dim);align-items:center}
 .compose .modes input[type=radio]{margin:0}
+.compose .send-receipt{margin-top:10px;padding:8px 12px;border:1px solid var(--accent);border-radius:6px;font-size:12px}
+.compose .send-receipt.error{border-color:var(--danger);color:var(--danger)}
 .btn-primary{padding:8px 18px;background:var(--accent);color:#000;border:none;border-radius:6px;font-weight:600;cursor:pointer;font-size:13px}
 .btn-primary:disabled{opacity:0.5;cursor:wait}
 .btn-secondary{padding:8px 14px;background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:6px;cursor:pointer;font-size:12px}
@@ -229,6 +231,8 @@ body[data-vertical="rfb"] .topbar{border-bottom:2px solid #4ade80}
       </div>
       <span class="kpi" id="kpiP0" style="display:none"><span class="num">0</span> P0</span>
       <span class="kpi"><span class="num" id="kpiNew">0</span> nye</span>
+      <span class="kpi warn clickable" data-action="openNeedsReply" title="Tråder der siste inngående melding er nyere enn siste svar (CS på serveren)"><span class="num" id="kpiNeedsReply">0</span> trenger svar<span id="kpiNeedsReplyP0" style="display:none"> · <span class="num">0</span> &gt;24 t</span></span>
+      <span class="kpi clickable" data-action="openApprovalQueue" title="Svarforslag som serveren stoppet — send, endre eller avvis (CS på serveren, S2)"><span class="num" id="kpiApproval">0</span> venter på godkjenning</span>
       <span class="kpi warn clickable" data-action="openAwaiting" title="Vis tråder som venter på Daniel"><span class="num" id="kpiAwait">0</span> venter</span>
       <span class="kpi"><span class="num" id="kpiOutbox">0</span> i kø</span>
       <button class="btn-sm" data-action="refresh">↻ Oppdater</button>
@@ -696,6 +700,19 @@ async function loadSummary() {
       document.getElementById('kpiP0').style.display = 'none';
     }
   } catch (e) { toast(e.message, true); }
+  try {
+    const nr = await api('/needs-reply?limit=500');
+    document.getElementById('kpiNeedsReply').textContent = nr.counts.threads + nr.counts.untriaged_open;
+    const p0 = document.getElementById('kpiNeedsReplyP0');
+    if (nr.counts.p0 > 0) { p0.querySelector('.num').textContent = nr.counts.p0; p0.style.display = 'inline'; }
+    else { p0.style.display = 'none'; }
+  } catch (e) { /* older server without /needs-reply — keep the KPI at 0 */ }
+  try {
+    const q = await api('/reply-proposals?status=approval_needed&limit=500');
+    let ch = 0;
+    try { ch = (await apiCs('/change-requests?status=approval_needed&limit=500')).items.length; } catch (e) { ch = 0; }
+    document.getElementById('kpiApproval').textContent = q.items.length + ch;
+  } catch (e) { /* older server without S2 — keep the KPI at 0 */ }
 }
 
 function onSearchChange() {
@@ -840,7 +857,7 @@ async function selectThread(id) {
             </select>
           </span>
         </div>
-        ${messages.map(m => renderMessage(m)).join('')}
+        ${messages.map(m => renderMessage(m, (data.deliveries || {})[m.id])).join('')}
       </div>
 
       <div class="compose">
@@ -855,6 +872,7 @@ async function selectThread(id) {
           </div>
           <button class="btn-primary" data-action="sendReply" data-id="${t.id}" id="sendBtn">Send</button>
         </div>
+        ${renderSendReceipt(t.id)}
       </div>
 
       <div class="notes-section">
@@ -866,8 +884,12 @@ async function selectThread(id) {
   } catch (e) { toast(e.message, true); }
 }
 
-function renderMessage(m) {
+const DELIVERY_LABEL = { delivered: 'levert', bounced: 'kom ikke fram (bounce)', complained: 'merket som spam', soft_bounced: 'midlertidig avvist' };
+function renderMessage(m, delivery) {
   const initial = (m.from_email || '?').charAt(0).toUpperCase();
+  const dTag = delivery
+    ? `<span class="pill${delivery.status === 'bounced' || delivery.status === 'complained' ? ' p0' : ''}" title="${escapeHtml(delivery.detail || '')}">${escapeHtml(DELIVERY_LABEL[delivery.status] || delivery.status)}</span>`
+    : '';
   const body = m.body_text || m.snippet || '(ingen tekst)';
   const long = body.length > 400;
   return `
@@ -876,7 +898,7 @@ function renderMessage(m) {
       <div class="content">
         <div class="meta-row">
           <span><strong>${escapeHtml(m.from_email)}</strong></span>
-          <span>${fmtFull(m.sent_at || m.received_at)}</span>
+          <span>${dTag} ${fmtFull(m.sent_at || m.received_at)}</span>
         </div>
         <div class="body${long ? ' collapsed' : ''}" id="msg-${m.id}">${escapeHtml(body)}</div>
         ${long ? `<span class="show-more" data-action="toggleMsg" data-id="${m.id}">Vis mer ▾</span>` : ''}
@@ -921,33 +943,120 @@ async function saveThreadNotes(id) {
   catch (e) { toast(e.message, true); }
 }
 
-async function sendReply(threadId) {
-  const to = document.getElementById('composeTo').value.trim();
-  const subject = document.getElementById('composeSubject').value.trim();
-  const body = document.getElementById('composeBody').value.trim();
-  const mode = document.querySelector('input[name=sendMode]:checked').value;
-  if (!to || !subject || !body) { toast('Fyll inn alle felter', true); return; }
-  if (mode === 'resend_send' && !confirm(`Sende e-post nå til ${to}?\n\nDenne kan ikke trekkes tilbake.`)) return;
+// ─── Svar fra tråd: én sending per trykk (dev-request
+// 2026-11-23-crm-send-dobbeltsending-og-tydelig-kvittering, punkt 1) ───
+// The block between the reply-send-core markers is pure (no DOM) so
+// src/routes/admin-crm-reply-send.test.ts can run it in isolation.
+// <reply-send-core>
+function formatSendReceipt(mode, to, when) {
+  const hh = String(when.getHours()).padStart(2, '0');
+  const mm = String(when.getMinutes()).padStart(2, '0');
+  return mode === 'resend_send'
+    ? `Sendt ${hh}:${mm} til ${to}`
+    : `Lagt i kø ${hh}:${mm} som Gmail-utkast til ${to}`;
+}
 
-  const btn = document.getElementById('sendBtn');
-  btn.disabled = true;
-  btn.innerHTML = '<span class="spinner"></span>';
+function describeSendError(err) {
+  const raw = String((err && err.message) || err || 'ukjent feil');
+  const m = raw.match(/^(\d{3}): ([\s\S]*)$/);
+  let body = null;
+  if (m) { try { body = JSON.parse(m[2]); } catch (_) { body = null; } }
+  if (body && body.error === 'duplicate_send') {
+    return `Ikke sendt: samme tekst til samme mottaker er allerede sendt i denne tråden (${body.duplicateMessageId || 'ukjent id'}). Endre teksten hvis du vil sende et nytt svar.`;
+  }
+  if (body && (body.error || body.detail)) {
+    return `Ikke sendt (${m[1]}): ${[body.error, body.detail].filter(Boolean).join(' — ')}`;
+  }
+  return `Ikke sendt: ${raw}`;
+}
+
+// One press = at most one confirm() and one POST. `inFlight` holds thread
+// ids with a send on its way; any second call for that thread (a re-dispatched
+// event, a double click) returns 'busy' without a dialog or a request.
+async function runReplySend(threadId, input, deps) {
+  if (deps.inFlight.has(threadId)) return { status: 'busy' };
+  if (!input.to || !input.subject || !input.body) return { status: 'invalid' };
+  // Lock BEFORE the dialog, so nothing can re-enter while it is open.
+  deps.inFlight.add(threadId);
   try {
-    const r = await api('/threads/' + threadId + '/send', {
-      method: 'POST',
-      body: JSON.stringify({
-        intent: mode,
-        toEmails: [to],
-        subject,
-        bodyText: body,
+    if (input.mode === 'resend_send' && !deps.confirm(`Sende e-post nå til ${input.to}?\n\nDenne kan ikke trekkes tilbake.`)) {
+      return { status: 'cancelled' };
+    }
+    deps.lock();
+    try {
+      const result = await deps.post('/threads/' + threadId + '/send', {
+        intent: input.mode,
+        toEmails: [input.to],
+        subject: input.subject,
+        bodyText: input.body,
         createdBy: 'daniel',
-      })
-    });
-    toast(mode === 'resend_send' ? 'Sendt!' : 'Lagt i kø — agent oppretter draft ved neste kjøring');
-    document.getElementById('composeBody').value = '';
-    refresh();
-  } catch (e) { toast(e.message, true); }
-  finally { btn.disabled = false; btn.textContent = 'Send'; }
+      });
+      return { status: 'sent', result, receipt: formatSendReceipt(input.mode, input.to, deps.now()) };
+    } catch (e) {
+      return { status: 'error', error: describeSendError(e) };
+    } finally {
+      deps.unlock();
+    }
+  } finally {
+    deps.inFlight.delete(threadId);
+  }
+}
+// </reply-send-core>
+
+const replySendsInFlight = new Set();
+const sendReceipts = {}; // threadId -> { ok, text } — survives the thread re-render
+
+function renderSendReceipt(threadId) {
+  const r = sendReceipts[threadId];
+  if (!r) return '<div class="send-receipt" id="sendReceipt" style="display:none"></div>';
+  return `<div class="send-receipt${r.ok ? '' : ' error'}" id="sendReceipt" role="status">${escapeHtml(r.text)}</div>`;
+}
+
+function setReplyFormLocked(locked) {
+  ['composeTo', 'composeSubject', 'composeBody', 'sendBtn'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.disabled = locked;
+  });
+  document.querySelectorAll('input[name=sendMode]').forEach(r => { r.disabled = locked; });
+  const btn = document.getElementById('sendBtn');
+  if (btn) {
+    if (locked) btn.innerHTML = '<span class="spinner"></span>';
+    else btn.textContent = 'Send';
+  }
+}
+
+async function sendReply(threadId) {
+  const input = {
+    to: document.getElementById('composeTo').value.trim(),
+    subject: document.getElementById('composeSubject').value.trim(),
+    body: document.getElementById('composeBody').value.trim(),
+    mode: document.querySelector('input[name=sendMode]:checked').value,
+  };
+  const out = await runReplySend(threadId, input, {
+    inFlight: replySendsInFlight,
+    confirm: msg => confirm(msg),
+    post: (path, payload) => api(path, { method: 'POST', body: JSON.stringify(payload) }),
+    lock: () => setReplyFormLocked(true),
+    unlock: () => setReplyFormLocked(false),
+    now: () => new Date(),
+  });
+  if (out.status === 'invalid') { toast('Fyll inn alle felter', true); return; }
+  if (out.status !== 'sent' && out.status !== 'error') return; // busy / cancelled
+  if (out.status === 'error') {
+    sendReceipts[threadId] = { ok: false, text: out.error };
+    const el = document.getElementById('sendReceipt');
+    if (el) { el.className = 'send-receipt error'; el.textContent = out.error; el.style.display = ''; }
+    toast(out.error, true);
+    return;
+  }
+  sendReceipts[threadId] = { ok: true, text: out.receipt };
+  toast(out.receipt);
+  const bodyEl = document.getElementById('composeBody');
+  if (bodyEl) bodyEl.value = '';
+  // Re-render the thread so the sent message shows in it (with the receipt),
+  // then refresh the lists/KPIs around it.
+  if (activeThreadId === threadId) await selectThread(threadId);
+  refresh();
 }
 
 function escapeHtml(s) {
@@ -962,6 +1071,8 @@ function slugify(s) {
 // ─── Awaiting-review (venter) modal ───
 async function openAwaiting() {
   document.getElementById('awaitOverlay').style.display = 'flex';
+  document.getElementById('awaitTitle').textContent = 'Eposter som venter på Daniel';
+  document.getElementById('awaitSubtitle').innerHTML = 'Tråder satt til <code>awaiting_review</code>';
   const list = document.getElementById('awaitList');
   list.innerHTML = '<div class="await-empty">Laster…</div>';
   try {
@@ -999,6 +1110,270 @@ async function openAwaiting() {
   } catch (e) {
     list.innerHTML = `<div class="await-empty" style="color:var(--danger)">Feil: ${escapeHtml(e.message)}</div>`;
   }
+}
+
+// ─── «Trenger svar» (CS på serveren, S1) — reuses the awaiting modal ───
+const PLATFORM_LABEL = { rfb: 'RFB', experiences: 'OpplevAgent', dental: 'Tannlege' };
+async function openNeedsReply() {
+  document.getElementById('awaitOverlay').style.display = 'flex';
+  document.getElementById('awaitTitle').textContent = 'Trenger svar';
+  document.getElementById('awaitSubtitle').textContent = 'Siste inngående melding er nyere enn siste svar. Eldst først.';
+  const list = document.getElementById('awaitList');
+  list.innerHTML = '<div class="await-empty">Laster…</div>';
+  try {
+    const nr = await api('/needs-reply?limit=500');
+    const rows = [];
+    for (const t of nr.threads) {
+      const lvl = t.level === 'p0' ? '<span class="pill p0">&gt;24 t</span>' : t.level === 'p1' ? '<span class="pill p1">&gt;12 t</span>' : '';
+      rows.push(`
+        <div class="await-row">
+          <div class="row-top">
+            <div class="subject">${escapeHtml(t.subject || '(uten emne)')}</div>
+            <div class="when" title="${escapeHtml(fmtFull(t.last_inbound_at))}">${Math.floor(t.age_hours)} t</div>
+          </div>
+          <div class="from"><span class="name">${escapeHtml(t.contact_name || t.contact_email)}</span> · ${escapeHtml(t.contact_email)}</div>
+          <div class="meta">
+            <span class="pill">${escapeHtml(PLATFORM_LABEL[t.vertical] || t.vertical)}</span>
+            ${lvl}
+            <span style="color:var(--text-dim)">Status: ${escapeHtml(t.status)}</span>
+            ${t.proposal ? `<span class="pill" title="${escapeHtml(t.proposal.block_reason || '')}">Svarforslag: ${escapeHtml(PROPOSAL_STATUS_LABEL[t.proposal.status] || t.proposal.status)}</span>` : ''}
+          </div>
+          <div class="actions">
+            <button class="btn-secondary" data-action="markNoReplyNeeded" data-id="${escapeHtml(t.thread_id)}" title="Marker at tråden ikke trenger svar (begrunnelse kreves)">Trenger ikke svar</button>
+            <button class="btn-primary" data-action="openThreadFromAwait" data-id="${escapeHtml(t.thread_id)}" data-contact="${escapeHtml(t.contact_id)}" data-type="${escapeHtml(t.contact_type || 'unknown')}">Åpne tråd →</button>
+          </div>
+        </div>`);
+    }
+    for (const u of nr.untriaged) {
+      rows.push(`
+        <div class="await-row">
+          <div class="row-top">
+            <div class="subject">${escapeHtml(u.subject || '(uten emne)')}</div>
+            <div class="when" title="${escapeHtml(fmtFull(u.created_at))}">${Math.floor(u.age_hours)} t</div>
+          </div>
+          <div class="from"><span class="name">${escapeHtml(u.from_email)}</span></div>
+          <div class="meta"><span class="pill">Ikke fordelt til plattform</span>${u.level === 'p0' ? '<span class="pill p0">&gt;24 t</span>' : ''}</div>
+        </div>`);
+    }
+    if (nr.counts.forward_failed > 0) {
+      rows.unshift(`<div class="await-empty" style="color:var(--danger)">${nr.counts.forward_failed} innkommende e-post kunne ikke videresendes til Gmail (prøves på nytt av CS-vakten, eller ga opp de siste 7 døgn).</div>`);
+    }
+    list.innerHTML = rows.length ? rows.join('') : '<div class="await-empty">Alt er besvart \u2728</div>';
+  } catch (e) {
+    list.innerHTML = `<div class="await-empty" style="color:var(--danger)">Feil: ${escapeHtml(e.message)}</div>`;
+  }
+}
+
+// ─── CS på serveren, S2: godkjenningskø ────────────────────────────
+const PROPOSAL_STATUS_LABEL = {
+  pending: 'venter på sending', approval_needed: 'venter på godkjenning', approved: 'godkjent', sending: 'sendes',
+  sent: 'sendt', failed: 'feilet', rejected: 'avvist', superseded: 'erstattet',
+};
+const BLOCK_REASON_LABEL = {
+  autosending_av: 'Automatisk sending er av',
+  kind_krever_godkjenning: 'Typen sendes ikke automatisk',
+  endring_mangler: 'Bekrefter en endring, men ingen endring er koblet til',
+  endring_ikke_verifisert: 'Endringen er ikke verifisert som utført',
+  feil_merkevare: 'Nevner en annen plattform',
+  tegnsett: 'Feil i æøå / tegnsett',
+  mottaker_avvist: 'Mottakeren har bounce/klage',
+  duplikat: 'Samme tekst er allerede sendt',
+  kvote_mottaker: 'Svarkvote for mottakeren brukt opp',
+  kvote_dag: 'Dagens svarkvote brukt opp',
+  transport_ikke_live: 'E-post er i tørrkjøring',
+  ny_melding_etter_forslag: 'Kunden har skrevet igjen etter forslaget',
+  mottaker_endret: 'Siste melding er fra en annen adresse',
+  ingen_innkommende: 'Ingen melding fra kunden i tråden',
+  traad_mangler: 'Tråden finnes ikke',
+  feil_plattform: 'Feil plattform',
+  endret: 'Endret av deg',
+  sending_feilet: 'Sendingen feilet',
+  venter_paa_endring: 'Venter på at endringen blir bekreftet',
+  mottaker_ikke_kontakt: 'Siste melding er fra en annen enn trådens kontakt',
+  mottaker_er_egen_adresse: 'Mottakeren er en av våre egne adresser',
+  endring_feil_traad: 'Koblet endring gjelder en annen tråd',
+  ukjent_utfall: 'Sendingen ble avbrutt — kan ha blitt levert',
+  lagring_feilet: 'Kunne ikke lagre sendingen',
+};
+const UI_HEADERS = { 'X-Admin-Client': 'admin-crm' };
+
+async function apiCs(path, opts = {}) {
+  const res = await fetch('/admin/cs' + path, {
+    ...opts,
+    headers: { ...(opts.headers || {}), ...UI_HEADERS, 'X-Admin-Key': adminKey, ...(opts.body ? { 'Content-Type': 'application/json' } : {}) }
+  });
+  if (!res.ok) throw new Error(`${res.status}: ${await res.text()}`);
+  return res.json();
+}
+
+const CHANGE_STATUS_LABEL = {
+  approval_needed: 'venter på deg', queued: 'i kø', executing: 'utføres nå', executed: 'utført, kontrolleres', hidden: 'skjult — slettes etter 24 t', deleting: 'slettes nå',
+  verified: 'utført og bekreftet', verify_failed: 'ikke bekreftet på siden', failed: 'feilet', cancelled: 'angret', rejected: 'avvist',
+};
+
+function renderChangeRequest(c) {
+  const id = escapeHtml(c.id);
+  let changes = '';
+  if (Array.isArray(c.changes_text)) changes = c.changes_text.map((t) => escapeHtml(t)).join('<br>');
+  else try { const ch = JSON.parse(c.changes || '{}'); changes = Object.entries(ch).map(([k, v]) => `${escapeHtml(k)}: «${escapeHtml(v)}»`).join('<br>'); } catch (e) { changes = ''; }
+  const buttons = c.status === 'approval_needed'
+    ? `<button class="btn-secondary" data-action="rejectChange" data-id="${id}">Avvis</button>
+       <button class="btn-primary" data-action="approveChange" data-id="${id}">Godkjenn og utfør</button>`
+    : c.status === 'hidden'
+    ? `<button class="btn-secondary" data-action="cancelChange" data-id="${id}">Angre fjerning</button>`
+    : '';
+  return `
+    <div class="await-row">
+      <div class="row-top">
+        <div class="subject">${c.kind === 'removal' ? 'Fjerning' : 'Endring'}: ${escapeHtml(c.target_name || c.target_id)}</div>
+        <div class="when">${Math.floor(c.age_hours)} t</div>
+      </div>
+      <div class="from"><span class="name">Fra: ${escapeHtml(c.requester_email)}</span></div>
+      <div class="meta">
+        <span class="pill">${escapeHtml(PLATFORM_LABEL[c.vertical] || c.vertical)}</span>
+        <span class="pill">${escapeHtml(CHANGE_STATUS_LABEL[c.status] || c.status)}</span>
+        ${c.status_reason ? `<span style="color:var(--danger)">${escapeHtml(c.status_reason)}</span>` : ''}
+      </div>
+      ${changes ? `<div class="from" style="margin-top:6px">${changes}</div>` : ''}
+      <div class="actions">${buttons}</div>
+    </div>`;
+}
+
+async function approveChange(id) {
+  if (!confirm('Utføre denne endringen nå? (fjerning: profilen skjules straks og slettes etter 24 t)')) return;
+  try { const r = await apiCs('/change-requests/' + encodeURIComponent(id) + '/approve', { method: 'POST', body: '{}' }); toast(r.note || 'Godkjent — utføres av serveren'); }
+  catch (e) { toast(e.message, true); }
+  await openApprovalQueue();
+}
+async function rejectChange(id) {
+  const reason = prompt('Hvorfor avvises forespørselen?');
+  if (!reason || !reason.trim()) return;
+  try { await apiCs('/change-requests/' + encodeURIComponent(id) + '/reject', { method: 'POST', body: JSON.stringify({ reason: reason.trim() }) }); toast('Avvist'); }
+  catch (e) { toast(e.message, true); }
+  await openApprovalQueue();
+}
+async function cancelChange(id) {
+  const reason = prompt('Hvorfor angres fjerningen? (profilen blir synlig igjen, sperrene fjernes)');
+  if (!reason || !reason.trim()) return;
+  try { await apiCs('/change-requests/' + encodeURIComponent(id) + '/cancel', { method: 'POST', body: JSON.stringify({ reason: reason.trim() }) }); toast('Fjerningen er angret'); }
+  catch (e) { toast(e.message, true); }
+  await openApprovalQueue();
+}
+
+async function openApprovalQueue() {
+  document.getElementById('awaitOverlay').style.display = 'flex';
+  document.getElementById('awaitTitle').textContent = 'Godkjenningskø';
+  document.getElementById('awaitSubtitle').textContent = 'Svarforslag serveren ikke sendte selv. Send, endre eller avvis. Eldst først.';
+  const list = document.getElementById('awaitList');
+  list.innerHTML = '<div class="await-empty">Laster…</div>';
+  try {
+    const q = await api('/reply-proposals?status=approval_needed&limit=200');
+    const failedQ = await api('/reply-proposals?status=failed&limit=100');
+    const approvedQ = await api('/reply-proposals?status=approved&limit=100');
+    const items = [...q.items, ...failedQ.items, ...approvedQ.items.filter(p => p.age_hours > 0.25)];
+    const rows = items.map(p => {
+      const old = p.age_hours > 48 ? '<span class="pill p0">&gt;48 t</span>' : '';
+      const reason = BLOCK_REASON_LABEL[p.block_reason] || p.block_reason || '';
+      const id = escapeHtml(p.id);
+      return `
+        <div class="await-row" id="prop-${id}">
+          <div class="row-top">
+            <div class="subject">${escapeHtml(p.thread_subject || p.subject)}</div>
+            <div class="when" title="${escapeHtml(fmtFull(p.created_at))}">${Math.floor(p.age_hours)} t</div>
+          </div>
+          <div class="from"><span class="name">Til: ${escapeHtml(p.contact_name || p.to_email)}</span> · ${escapeHtml(p.to_email)}</div>
+          <div class="meta">
+            <span class="pill">${escapeHtml(PLATFORM_LABEL[p.vertical] || p.vertical)}</span>
+            <span class="pill">${escapeHtml(p.kind)}</span>
+            ${old}
+            <span style="color:var(--danger)" title="${escapeHtml(p.block_detail || '')}">Stoppet: ${escapeHtml(reason)}</span>
+          </div>
+          <input class="prop-subject" data-pid="${id}" value="${escapeHtml(p.subject)}" style="width:100%;margin-top:6px" aria-label="Emne">
+          <textarea class="prop-body" data-pid="${id}" rows="8" style="width:100%;margin-top:6px" aria-label="Svartekst">${escapeHtml(p.body_text)}</textarea>
+          <div class="actions">
+            <button class="btn-secondary" data-action="rejectProposal" data-id="${id}">Avvis</button>
+            <button class="btn-secondary" data-action="saveProposal" data-id="${id}">Lagre endring</button>
+            <button class="btn-secondary" data-action="openThreadFromAwait" data-id="${escapeHtml(p.thread_id)}" data-contact="${escapeHtml(p.contact_id || '')}" data-type="${escapeHtml(p.contact_type || 'unknown')}">Åpne tråd →</button>
+            ${p.status === 'approval_needed' || (p.status === 'failed' && p.block_reason !== 'ukjent_utfall')
+              ? `<button class="btn-primary" data-action="approveProposal" data-id="${id}" data-reason="${escapeHtml(p.block_reason || '')}">Send</button>`
+              : `<span style="color:var(--text-dim)">${p.status === 'failed' ? 'Kan ha blitt sendt — sjekk tråden før noe sendes på nytt' : 'Godkjent, men ikke sendt'}</span>`}
+          </div>
+        </div>`;
+    });
+    try {
+      const waiting = await apiCs('/change-requests?status=approval_needed&limit=200');
+      const hidden = await apiCs('/change-requests?status=hidden&limit=200');
+      const failedCh = await apiCs('/change-requests?status=verify_failed&limit=50');
+      const chRows = [...waiting.items, ...hidden.items, ...failedCh.items].map(renderChangeRequest);
+      if (chRows.length) rows.push('<div class="await-empty" style="text-align:left;font-weight:600">Endringer og fjerninger</div>', ...chRows);
+    } catch (e) { /* older server without S4 */ }
+    list.innerHTML = rows.length ? rows.join('') : '<div class="await-empty">Ingen svarforslag eller endringer venter \u2728</div>';
+  } catch (e) {
+    list.innerHTML = `<div class="await-empty" style="color:var(--danger)">Feil: ${escapeHtml(e.message)}</div>`;
+  }
+}
+
+function proposalEdits(pid) {
+  const subj = document.querySelector(`.prop-subject[data-pid="${CSS.escape(pid)}"]`);
+  const body = document.querySelector(`.prop-body[data-pid="${CSS.escape(pid)}"]`);
+  const edits = {};
+  if (subj && subj.value !== subj.defaultValue) edits.subject = subj.value;
+  if (body && body.value !== body.defaultValue) edits.bodyText = body.value;
+  return edits;
+}
+
+async function approveProposal(pid, _val, el) {
+  const reason = el?.dataset?.reason || '';
+  const body = proposalEdits(pid);
+  if (reason === 'ny_melding_etter_forslag') {
+    if (!confirm('Kunden har skrevet igjen etter at forslaget ble laget. Har du lest den nye meldingen (Åpne tråd), og skal dette svaret likevel sendes?')) return;
+    body.acknowledgeNewerInbound = true;
+  } else if (!confirm('Sende dette svaret til kunden nå?')) return;
+  try {
+    // Read the body also on 409 (not sent): it carries the reason.
+    const res = await fetch(API + '/reply-proposals/' + encodeURIComponent(pid) + '/approve', {
+      method: 'POST',
+      headers: { ...UI_HEADERS, 'X-Admin-Key': adminKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const r = await res.json().catch(() => ({}));
+    if (r.sent) toast('Sendt');
+    else toast('Ikke sendt: ' + (BLOCK_REASON_LABEL[r.result?.reason] || r.result?.detail || r.error || res.status), true);
+  } catch (e) { toast(e.message, true); }
+  await refresh();
+  await openApprovalQueue();
+}
+
+async function saveProposal(pid) {
+  const edits = proposalEdits(pid);
+  if (!Object.keys(edits).length) { toast('Ingen endring'); return; }
+  try {
+    await api('/reply-proposals/' + encodeURIComponent(pid) + '/edit', { method: 'POST', headers: UI_HEADERS, body: JSON.stringify(edits) });
+    toast('Lagret — trykk Send når du er klar');
+  } catch (e) { toast(e.message, true); }
+  await openApprovalQueue();
+}
+
+async function rejectProposal(pid) {
+  const reason = prompt('Hvorfor avvises forslaget? (tråden blir stående i «Trenger svar»)');
+  if (!reason || !reason.trim()) return;
+  try {
+    await api('/reply-proposals/' + encodeURIComponent(pid) + '/reject', { method: 'POST', headers: UI_HEADERS, body: JSON.stringify({ reason: reason.trim(), actor: 'daniel' }) });
+    toast('Avvist');
+  } catch (e) { toast(e.message, true); }
+  await refresh();
+  await openApprovalQueue();
+}
+
+async function markNoReplyNeeded(threadId) {
+  const reason = prompt('Hvorfor trenger tråden ikke svar? (f.eks. «bare takk», «spam»)');
+  if (!reason || !reason.trim()) return;
+  try {
+    await api('/threads/' + encodeURIComponent(threadId) + '/no-reply-needed', { method: 'POST', body: JSON.stringify({ reason: reason.trim(), actor: 'daniel' }) });
+    toast('Markert: trenger ikke svar');
+    await refresh();
+    await openNeedsReply();
+  } catch (e) { toast(e.message, true); }
 }
 
 function closeAwait() {
@@ -1113,6 +1488,15 @@ const ACTIONS = {
   saveContactNotes: id => saveContactNotes(id),
   saveThreadNotes: id => saveThreadNotes(id),
   openAwaiting,
+  openNeedsReply,
+  markNoReplyNeeded: id => markNoReplyNeeded(id),
+  openApprovalQueue,
+  approveProposal: (id, val, el) => approveProposal(id, val, el),
+  saveProposal: id => saveProposal(id),
+  rejectProposal: id => rejectProposal(id),
+  approveChange: id => approveChange(id),
+  rejectChange: id => rejectChange(id),
+  cancelChange: id => cancelChange(id),
   closeAwait,
   openThreadFromAwait: (id, _val, el) => {
     const contact = el?.dataset?.contact;
@@ -1122,12 +1506,21 @@ const ACTIONS = {
   markDoneFromAwait: id => markDoneFromAwait(id),
 };
 
+// <dispatch-core>
+// Actions that are meant to run on blur (autosave of note fields). Root cause
+// of the 2026-11-23 double confirm dialog: the capture-phase blur listener
+// below dispatched EVERY data-action element on blur — including the Send
+// button. confirm() takes focus from the button → blur → sendReply() ran a
+// second time and showed the dialog again after OK. Only these may fire on blur.
+const BLUR_ACTIONS = new Set(['saveContactNotes', 'saveThreadNotes', 'search']);
+
 function dispatchAction(e, eventType) {
   let el = e.target;
   // Walk up to find element with data-action (handles clicks on child nodes)
   while (el && el !== document.body && !el.dataset.action) el = el.parentElement;
   if (!el || !el.dataset.action) return;
   const action = el.dataset.action;
+  if (eventType === 'blur' && !BLUR_ACTIONS.has(action)) return;
   const fn = ACTIONS[action];
   if (!fn) return;
   const id = el.dataset.id;
@@ -1140,6 +1533,7 @@ function dispatchAction(e, eventType) {
     fn(id, undefined, el);
   }
 }
+// </dispatch-core>
 
 document.body.addEventListener('click', e => dispatchAction(e, 'click'));
 document.body.addEventListener('change', e => dispatchAction(e, 'change'));

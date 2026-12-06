@@ -20,9 +20,43 @@ import {
 import { emailService, GARDSSALG_OUTREACH_FROM_NAME } from "../services/email-service";
 import { plainTextToEmailHtml } from "../utils/plain-text-to-html";
 import { getDb } from "../database/init";
+import { threadingHeadersFor } from "../services/provider-message-id";
 import { isOutreachPaused } from "./admin-outreach-candidates";
 import { unsubscribeHeaderValues } from "../services/avmeld-service";
 import { getOutreachMaxTouchVernConfig, getMaxTouchStatusForEmail } from "../services/outreach-max-touch-vern";
+import { hasRfbPromiseGiven, PROMISE_GIVEN_REASON } from "../services/rfb-outreach-promise";
+import {
+  classifyAutomated,
+  classifyForwardCopy,
+  csInboundServerIngestEnabled,
+  forwardCopyMarker,
+  inboundLogAutomatedKind,
+  inboundLogExists,
+  isOurPlatformAddress,
+  readInboundHeaders,
+  recordThreadAlias,
+  resolveThreadAlias,
+  serverThreadForMarker,
+  stripForwardSubject,
+} from "../services/cs-inbound";
+import { computeNeedsReply, markNoReplyNeeded } from "../services/crm-needs-reply";
+import { buildDailyDigest, csDailyDigestEnabled, csWatchdogEnabled, INBOUND_LOG_RETENTION_DAYS } from "../services/cs-watchdog";
+import { csChangeRequestsEnabled } from "../services/cs-change-requests";
+import { contactReceiptEnabled } from "../services/contact-form-cs";
+import {
+  REPLY_KINDS,
+  csAutosendEnabled,
+  approveProposal,
+  createReplyProposal,
+  editProposal,
+  getProposal,
+  listProposals,
+  rejectProposal,
+  supersedePendingProposalsForThread,
+  type ProposalStatus,
+} from "../services/cs-reply-proposals";
+import { unwrapGoogleRedirectLinks } from "../utils/unwrap-google-redirect";
+import { isPilotForwardCopy } from "../services/inbound-email-webhook";
 
 // ─── Admin auth (matches the fleet-wide admin-route pattern, e.g.
 // admin-affiliations.ts / admin-hanen.ts: ADMIN_KEY primary,
@@ -43,6 +77,24 @@ function requireAdminAuth(req: Request, res: Response, next: Function): void {
 
 const router = Router();
 router.use(requireAdminAuth);
+
+// CS på serveren, S1a: a Gmail thread id the CS agent ingested as a copy of a
+// server-registered e-mail is an ALIAS of the server thread
+// (crm_thread_aliases). Every /threads/:id route resolves it, so the agent can
+// keep using the id it knows. Ids without an alias pass through unchanged.
+router.param("id", (req, _res, next, id) => {
+  // Never throw here: a throw would skip the route entirely. req.path is a
+  // getter on real Express requests but may be absent on hand-built ones.
+  try {
+    const p = typeof (req as any).path === "string" ? (req as any).path : String((req as any).url ?? "");
+    if (p.startsWith("/threads/") && typeof id === "string" && id) {
+      req.params.id = resolveThreadAlias(id);
+    }
+  } catch {
+    // leave the id as given
+  }
+  next();
+});
 
 // ?vertical=rfb|dental|experiences — anything else (or omitted) = all verticals.
 function parseVertical(req: Request): CrmVertical | undefined {
@@ -111,11 +163,14 @@ const ingestSchema = z.object({
 
 // ─── Double-send guard window (steg 1.3, dev-request
 // 2026-08-09-cs-rutine-to-plattformer-og-tradhistorikk) ────────────────────
-// See crmService.findRecentIdenticalOutbound() for the finding and the
-// hard-reject-on-exact-duplicate rationale. 30s comfortably covers a
-// double-click/double-submit (the observed incident was 4s apart) without
-// being long enough to ever catch a human re-reading and re-sending later.
-const DUPLICATE_SEND_WINDOW_SECONDS = 30;
+// See crmService.findRecentDuplicateOutbound() for the finding and the
+// hard-reject-on-duplicate rationale. Widened from 30s to 10 min by dev-request
+// 2026-11-23-crm-send-dobbeltsending-og-tydelig-kvittering: the 2026-11-23
+// incident was a confirm dialog re-appearing after a send that had already
+// gone out — a re-press there, a network retry or a second tab can all land
+// well past 30s. Only the same (normalized) subject+body to the same recipients
+// is refused, so a deliberate different reply is never blocked.
+const DUPLICATE_SEND_WINDOW_SECONDS = 10 * 60;
 
 // A subject that's empty (after trimming) or that trims to NOTHING but a
 // reply/svar prefix ("Re:" / "Sv:", case-insensitive) is contentless — see
@@ -371,7 +426,13 @@ router.post("/threads/:id/notes", (req, res) => {
 router.post("/threads/:id/send", async (req, res) => {
   const parsed = sendSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: "invalid body", details: parsed.error.issues });
-  const { intent, toEmails, ccEmails, subject, bodyText, bodyHtml, replyToMessageId, createdBy, fromDisplayName } = parsed.data;
+  const { intent, toEmails, ccEmails, subject, bodyHtml, replyToMessageId, createdBy, fromDisplayName } = parsed.data;
+  // Gmail redirect links pasted from Gmail (https://www.google.com/url?q=…)
+  // go out as the link they point to — dev-request
+  // 2026-11-23-crm-send-dobbeltsending-og-tydelig-kvittering, point 4. Done
+  // first so the lint, the duplicate guard, the stored message and the sent
+  // mail all see the same text.
+  const bodyText = unwrapGoogleRedirectLinks(parsed.data.bodyText);
   const threadId = req.params.id;
 
   // Look up contact for logging
@@ -424,21 +485,22 @@ router.post("/threads/:id/send", async (req, res) => {
   }
 
   // ─── Double-send guard ────────────────────────────────────────
-  // Hard reject on a byte-identical subject+body sent to this same thread
-  // within DUPLICATE_SEND_WINDOW_SECONDS. See
-  // crmService.findRecentIdenticalOutbound() for the finding this is based
-  // on and why identical-content is the line, not merely "recent".
-  const duplicate = crmService.findRecentIdenticalOutbound(threadId, subject, bodyText, DUPLICATE_SEND_WINDOW_SECONDS);
+  // Hard reject on the same normalized subject+body to the same recipients, sent or
+  // queued on this same thread within DUPLICATE_SEND_WINDOW_SECONDS. See
+  // crmService.findRecentDuplicateOutbound() for the finding this is based
+  // on and why identical content is the line, not merely "recent".
+  const duplicate = crmService.findRecentDuplicateOutbound(threadId, toEmails, subject, bodyText, DUPLICATE_SEND_WINDOW_SECONDS);
   if (duplicate) {
     return res.status(409).json({
       error: "duplicate_send",
       detail:
-        `identical subject+body already sent on this thread at ${duplicate.received_at} ` +
-        `(crm_messages ${duplicate.id}) — refusing to send the same reply twice within ` +
-        `${DUPLICATE_SEND_WINDOW_SECONDS}s. If this is genuinely a second, deliberate reply, ` +
-        `change the subject or body and resend.`,
+        `the same reply to the same recipient is already ${duplicate.delivery_status} on this thread ` +
+        `(${duplicate.received_at}, crm_messages ${duplicate.id}) — refusing to send it again within ` +
+        `${DUPLICATE_SEND_WINDOW_SECONDS / 60} min. If this is genuinely a second, deliberate reply, ` +
+        `change the subject or text and resend.`,
       duplicateMessageId: duplicate.id,
       duplicateAt: duplicate.received_at,
+      duplicateStatus: duplicate.delivery_status,
     });
   }
 
@@ -512,7 +574,10 @@ router.post("/threads/:id/send", async (req, res) => {
         subject,
         textContent: bodyText,
         htmlContent: bodyHtml ?? plainTextToEmailHtml(bodyText),
-        inReplyToMessageId: replyToMessageId ?? undefined,
+        // Point 10 (dev-request 2026-11-29-resend-hendelsespuls-…): when the message
+        // replied to is one of ours whose recipient-visible (SES) id is known, thread
+        // on that id; otherwise exactly as before.
+        ...(replyToMessageId ? threadingHeadersFor(replyToMessageId) : { inReplyToMessageId: undefined }),
         // fromDisplayName is already allow-listed by sendSchema; undefined
         // keeps the platform display name. Address + reply-to unchanged.
         from: crmFromHeader(thread.vertical_id, fromDisplayName),
@@ -529,6 +594,20 @@ router.post("/threads/:id/send", async (req, res) => {
         // above) — flip it from 'queued' to the real outcome instead of
         // inserting a second row.
         crmService.updateMessageDeliveryStatus(reserved.messageId, "sent");
+        // Point 3 of the same dev-request: Daniel's own reply makes the
+        // routine's still-unsent proposals on THIS thread stale — they leave
+        // the approval queue (needs-reply stops counting them).
+        // The mail is already out: a failure here must never turn this into
+        // a reported send failure (the outer catch would flip the row to
+        // 'failed' and invite a re-send), so it is contained.
+        let supersededProposals: string[] = [];
+        if (createdBy === "daniel") {
+          try {
+            supersededProposals = supersedePendingProposalsForThread(threadId, { actor: "daniel", crmMessageId: reserved.messageId });
+          } catch (err: any) {
+            console.error("[crm] superseding pending reply proposals failed:", err?.message ?? err);
+          }
+        }
         crmService.logAction({
           threadId,
           contactId: thread.contact_id,
@@ -539,7 +618,10 @@ router.post("/threads/:id/send", async (req, res) => {
             ...(fromDisplayName !== undefined ? { fromDisplayName } : {}),
           },
         });
-        return res.json({ success: true, outboxId: queued.id, messageId: result.messageId, internalMessageId: reserved.messageId, channel: "resend_smtp" });
+        return res.json({
+          success: true, outboxId: queued.id, messageId: result.messageId, internalMessageId: reserved.messageId, channel: "resend_smtp",
+          sentTo: toEmails, supersededProposals,
+        });
       } else {
         crmService.markOutboxResult(queued.id, "failed", undefined, result.error || "send failed");
         // Flip the reserved row to 'failed' (no sent_at) — matches
@@ -746,6 +828,23 @@ export function executeCompose(rawBody: unknown, deps: ComposeDeps = {}): Compos
     const maxTouchRefusal = checkMaxTouchVern(getDb(), to);
     if (maxTouchRefusal) {
       return notSent(429, maxTouchRefusal);
+    }
+
+    // ─── promise_given (dev-request 2026-11-15-rfb-utsending-loftesetning-
+    // holdes) ─────────────────────────────────────────────────────────────
+    // Send-path twin of the gate's promise_given: an address that got an RFB
+    // template promising not to write again gets no new RFB e-mail from
+    // compose. Like max-touch-vern, force/createdBy do not override it, and it
+    // runs before the daily-cap reservation below, so nothing is reserved.
+    // Replies continue on /threads/:id/send, which this does not touch.
+    if (vertical === "rfb" && intent === "resend_send" && hasRfbPromiseGiven(getDb(), to)) {
+      return notSent(409, {
+        success: false,
+        error: PROMISE_GIVEN_REASON,
+        reason:
+          "refusing to send: this address has received an RFB template that promises not to write again " +
+          "(services/rfb-outreach-promise.ts). force/createdBy do not override it.",
+      });
     }
 
     // ─── Bounce/complaint suppression (owner decision 2026-09-29 «Blacklist
@@ -1061,7 +1160,10 @@ export function executeCompose(rawBody: unknown, deps: ComposeDeps = {}): Compos
               htmlContent: bodyHtml ?? plainTextToEmailHtml(bodyText),
               from: crmFromHeader(vertical, deps.fromDisplayName),
               replyTo: composeIdentity.replyTo,
-              ...(deps.inReplyToMessageId ? { inReplyToMessageId: deps.inReplyToMessageId } : {}),
+              // Point 10 (dev-request 2026-11-29-resend-hendelsespuls-…): In-Reply-To is
+              // the id the recipient saw when known, References carries both ids;
+              // otherwise exactly as before.
+              ...(deps.inReplyToMessageId ? threadingHeadersFor(deps.inReplyToMessageId) : {}),
               // S1a point 3 (OUTREACH_UNSUBSCRIBE_ENABLED, default off): cold RFB
               // outreach carries List-Unsubscribe + One-Click. Spread, so the
               // options are identical to before when off / not cold outreach.
@@ -1183,6 +1285,185 @@ function autoRouteByKnownContact(fromEmail: string): CrmVertical | null {
 router.post("/ingest", (req, res) => {
   const parsed = ingestSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: "invalid body", details: parsed.error.issues });
+
+  // Pilot forward copies («[Pilot] …» from our own address) may hold magic-link
+  // tokens: drop them before any routing, parking or CRM write.
+  const nonPilot = parsed.data.messages.filter((m) => !isPilotForwardCopy(m, parsed.data.subject));
+  if (nonPilot.length < parsed.data.messages.length) {
+    console.log(`[crm/ingest] dropped ${parsed.data.messages.length - nonPilot.length} pilot forward copy(ies) in ${parsed.data.threadId}`);
+    if (nonPilot.length === 0) return res.json({ threadId: null, newMessages: 0, alreadyHandled: true, pilotDropped: true, gmailThreadId: parsed.data.threadId });
+    parsed.data.messages = nonPilot;
+  }
+
+  // ─── CS på serveren, S1a: the Gmail copy of a server-registered e-mail ──
+  // The server already registered the original (cs-inbound). Its forwarded
+  // Gmail copy is an inbound message with subject «[Innkommende] …» whose own,
+  // UNQUOTED text carries "Inbound-ID: inb-…" — or the same copy filed
+  // unwrapped by the CS agent (original sender and subject), recognised by the
+  // forward's header block at the top of its text (forwardCopyMarker). That copy is
+  // NOT filed again: when it is the FIRST message of the Gmail thread, the
+  // Gmail thread id becomes an alias of the server thread and the other
+  // messages (Daniel's Gmail reply, the customer's answer to it) are filed
+  // there. A Gmail thread id that is already an alias goes straight to its
+  // server thread. A quoted marker (a reply), a «Fwd:» of the copy, or a copy
+  // that is not the thread's first message never creates an alias. Routing is
+  // skipped only on this path — the server decided the platform when it
+  // registered the original.
+  {
+    let canonical: { threadId: string; vertical: string; contactId: string } | null = null;
+    let parkedLogId: string | null = null;
+    // Strict: a failed lookup answers 500 (the caller retries) instead of
+    // filing the messages on the Gmail thread id.
+    let aliasTarget: string;
+    try {
+      aliasTarget = resolveThreadAlias(parsed.data.threadId, { strict: true });
+    } catch (err: any) {
+      return res.status(500).json({ error: `alias lookup failed: ${String(err?.message ?? err)}` });
+    }
+    if (aliasTarget !== parsed.data.threadId) {
+      const t = getDb().prepare("SELECT id, vertical_id, contact_id FROM crm_threads WHERE id = ?").get(aliasTarget) as
+        | { id: string; vertical_id: string; contact_id: string }
+        | undefined;
+      if (t) canonical = { threadId: t.id, vertical: t.vertical_id, contactId: t.contact_id };
+    }
+    // The thread's first message: the earliest by sentAt when every message
+    // carries one, otherwise the first in the payload (Gmail's own order).
+    // Only this message can make the Gmail thread id a new alias.
+    const msgs = parsed.data.messages;
+    const times = msgs.map((m) => (m.sentAt ? Date.parse(m.sentAt) : NaN));
+    const first = times.every((t) => Number.isFinite(t)) ? msgs[times.indexOf(Math.min(...times))] : msgs[0];
+    // The Gmail thread subject may stand in for a missing per-message subject
+    // only for a message SENT FROM one of our own platform addresses (the
+    // forward is) — never for a customer's reply, which may carry an old
+    // marker unquoted in its history. Decided per message, so a re-sent
+    // aliased thread recognises its subject-less copy too.
+    const copyIdOf = (m: (typeof parsed.data.messages)[number]): string | null =>
+      forwardCopyMarker(m, isOurPlatformAddress(m.fromEmail) ? parsed.data.subject : undefined);
+    const firstCopyId = copyIdOf(first);
+    if (!canonical) {
+      const logId = firstCopyId;
+      if (logId) {
+        const hit = serverThreadForMarker(logId);
+        if (hit?.kind === "thread") canonical = { threadId: hit.threadId, vertical: hit.vertical, contactId: hit.contactId };
+        else if (hit?.kind === "untriaged") parkedLogId = logId;
+      }
+    }
+    // A copy is kept (filed here) only when its log row says the server did
+    // NOT file that e-mail (flag off, registration error) — then it is the
+    // only record. A copy the server filed (thread or parked) is left out, and
+    // so is one whose log row was purged after 90 days (it was handled then;
+    // filing it now would be a duplicate). The subject fallback in copyIdOf
+    // applies only to a message sent from one of our own addresses, so a
+    // customer's plain-text reply carrying the marker unquoted is still filed.
+    // A missing log row means "purged after the retention window" ONLY when
+    // the copy itself is that old. A recent copy with no row (restored backup,
+    // a log insert that failed) is filed — a duplicate beats a lost e-mail.
+    const purgedLongAgo = (m: (typeof parsed.data.messages)[number]): boolean => {
+      const t = m.sentAt ? Date.parse(m.sentAt) : NaN;
+      return Number.isFinite(t) && Date.now() - t > (INBOUND_LOG_RETENTION_DAYS - 7) * 86400_000;
+    };
+    const serverFiled = (m: (typeof parsed.data.messages)[number]): boolean => {
+      const id = copyIdOf(m);
+      if (id === null) return false;
+      if (!inboundLogExists(id)) return purgedLongAgo(m);
+      return serverThreadForMarker(id) !== null;
+    };
+    if (canonical) {
+      const target = canonical;
+      // Reads first (a DB error here throws before anything is written).
+      const rest = parsed.data.messages.filter((m) => !serverFiled(m));
+      let newMessages = 0;
+      // The alias, the messages and the reopen are one transaction: a DB error
+      // anywhere answers 500 with nothing written, and the retry does it all.
+      try {
+        getDb().transaction(() => {
+          recordThreadAlias(parsed.data.threadId, target.threadId, "cs_gmail_copy");
+          if (rest.length === 0) return;
+          const existed = new Set(
+            (getDb()
+              .prepare(`SELECT id FROM crm_messages WHERE id IN (${rest.map(() => "?").join(",")})`)
+              .all(...rest.map((m) => m.messageId)) as Array<{ id: string }>).map((r) => r.id),
+          );
+          // The contact is the server thread's own — never whatever primaryFromEmail
+          // the caller sent (on a forwarded copy that is often our own address).
+          const contact = getDb().prepare("SELECT email FROM crm_contacts WHERE id = ?").get(target.contactId) as { email: string } | undefined;
+          // A NEW inbound message from a person (e.g. the customer answering
+          // Daniel's Gmail reply directly) reopens a done/archived thread, as on
+          // the server path. Never Daniel's own reply, never an already-filed
+          // message, never an auto-reply or bounce.
+          const newHumanIn = rest.some((m) => {
+            if (existed.has(m.messageId) || m.direction !== "in" || m.rawMetadata?.automated === true) return false;
+            const headers = readInboundHeaders(m.rawMetadata ?? {});
+            const cid = copyIdOf(m);
+            if (!cid) return classifyAutomated({ subject: stripForwardSubject(m.subject ?? null), fromEmail: m.fromEmail, headers }).kind === null;
+            // A kept copy of an e-mail the server logged: its own classification counts.
+            if (inboundLogAutomatedKind(cid)) return false;
+            return classifyForwardCopy({ subject: m.subject ?? parsed.data.subject ?? null, fromEmail: m.fromEmail, headers }).kind === null;
+          });
+          newMessages = crmService.ingestThread(
+            { threadId: target.threadId, messages: rest },
+            contact?.email || parsed.data.primaryFromEmail,
+            target.vertical as CrmVertical,
+          ).newMessages;
+          if (newMessages > 0 && newHumanIn) {
+            const st = getDb().prepare("SELECT status FROM crm_threads WHERE id = ?").get(target.threadId) as { status: string } | undefined;
+            if (st && (st.status === "done" || st.status === "archived")) {
+              crmService.setThreadStatus(target.threadId, "new", "system");
+              crmService.logAction({
+                threadId: target.threadId,
+                contactId: target.contactId,
+                type: "reopened_by_inbound",
+                actor: "system",
+                payload: { previousStatus: st.status, via: "cs_gmail_ingest" },
+              });
+            }
+          }
+        })();
+      } catch (err: any) {
+        return res.status(500).json({ error: String(err?.message ?? "ingest failed") });
+      }
+      return res.json({
+        threadId: canonical.threadId,
+        contactId: canonical.contactId,
+        newMessages,
+        serverRegistered: true,
+        gmailThreadId: parsed.data.threadId,
+      });
+    }
+    // The server parked the original as untriaged. The copy alone adds nothing
+    // (filing it would open a second item for the same e-mail); if the Gmail
+    // thread holds more than the copy, fall through so nothing is lost.
+    if (parkedLogId && parsed.data.messages.every((m) => serverFiled(m))) {
+      // Same contract as a parked ingest (202 + untriaged: true): the caller
+      // must not compose against this thread.
+      const parkedRow = getDb()
+        .prepare("SELECT id, reason FROM crm_untriaged WHERE thread_id = ? ORDER BY created_at DESC LIMIT 1")
+        .get(`inbound-${parkedLogId}`) as { id: string; reason: string } | undefined;
+      return res.status(202).json({
+        untriaged: true,
+        untriagedId: parkedRow?.id ?? null,
+        reason: parkedRow?.reason ?? null,
+        openUntriaged: countOpenUntriaged(),
+        threadId: null,
+        newMessages: 0,
+        serverRegistered: true,
+        parkedUntriaged: true,
+        untriagedThreadId: `inbound-${parkedLogId}`,
+        gmailThreadId: parsed.data.threadId,
+      });
+    }
+    // Falling through to normal routing: copies the server already filed
+    // (parked or on its own thread) are left out, so the e-mail is not filed twice.
+    const unfiled = parsed.data.messages.filter((m) => !serverFiled(m));
+    if (unfiled.length < parsed.data.messages.length) {
+      if (unfiled.length === 0) {
+        // Only copies of e-mails already handled by the server (or purged from
+        // its log after 90 days): nothing new to file.
+        return res.json({ threadId: null, newMessages: 0, serverRegistered: true, alreadyHandled: true, gmailThreadId: parsed.data.threadId });
+      }
+      parsed.data.messages = unfiled;
+    }
+  }
 
   // ─── steg 4: resolve the platform, or park ───────────────────
   //
@@ -1342,6 +1623,150 @@ router.post("/ingest", (req, res) => {
   }
 
   res.json(result);
+});
+
+// ─── GET /admin/crm/needs-reply ──────────────────────────────
+// CS på serveren, S1a: every customer thread whose latest (human) inbound is
+// newer than its latest real outbound, with age and level (P1 ≥ 12 h, P0 ≥
+// 24 h), plus open untriaged rows and inbound mail whose forward failed.
+// ?vertical=rfb|dental|experiences filters threads.
+router.get("/needs-reply", (req, res) => {
+  try {
+    const limitRaw = parseInt(String(req.query.limit ?? ""), 10);
+    // server_mode (S6): which server parts are switched on, so the CS routine
+    // moves each duty to the server only when the server actually does it.
+    res.json({
+      ...computeNeedsReply({ vertical: parseVertical(req) ?? null, limit: Number.isFinite(limitRaw) ? limitRaw : undefined }),
+      server_mode: {
+        inbound_ingest: csInboundServerIngestEnabled(),
+        autosend: csAutosendEnabled(),
+        change_requests: csChangeRequestsEnabled(),
+        watchdog: csWatchdogEnabled(),
+        daily_digest: csDailyDigestEnabled(),
+        contact_receipt: contactReceiptEnabled(),
+      },
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: String(err?.message ?? "needs-reply failed") });
+  }
+});
+
+// ─── GET /admin/crm/daily-digest/preview ─────────────────────
+// CS på serveren, S1b: the exact digest the 07:00 job would e-mail now —
+// read-only, sends nothing (for checking and for the morning report).
+router.get("/daily-digest/preview", (_req, res) => {
+  try {
+    const d = buildDailyDigest(new Date());
+    res.json({ subject: d.subject, text: d.text, counts: d.counts });
+  } catch (err: any) {
+    res.status(500).json({ error: String(err?.message ?? "digest failed") });
+  }
+});
+
+// ─── POST /admin/crm/threads/:id/no-reply-needed ─────────────
+// Mark «trenger ikke svar» (reason required). A later inbound makes the
+// thread need a reply again.
+router.post("/threads/:id/no-reply-needed", (req, res) => {
+  const schema = z.object({
+    reason: z.string().min(1).max(300),
+    actor: z.enum(["claude", "daniel", "system"]).optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: "invalid body", details: parsed.error.issues });
+  const r = markNoReplyNeeded(req.params.id, parsed.data.reason, parsed.data.actor ?? "daniel");
+  if (!r.ok) return res.status(r.error === "thread_not_found" ? 404 : 400).json({ error: r.error });
+  res.json({ success: true });
+});
+
+// ─── CS på serveren, S2: reply proposals + approval queue ────────────
+// dev-request 2026-11-10-cs-paa-serveren, skive S2. The CS routine proposes;
+// the server sends (cs-autosend) or parks the proposal here with the reason.
+// The recipient is never a parameter: it is the sender of the thread's latest
+// human inbound message.
+const proposalSchema = z.object({
+  kind: z.enum(REPLY_KINDS),
+  subject: z.string().max(500).nullable().optional(),
+  bodyText: z.string().min(1).max(50000),
+  bodyHtml: z.string().max(100000).nullable().optional(),
+  changeRequestIds: z.array(z.string().min(1).max(120)).max(20).optional(),
+  evidence: z.unknown().optional(),
+  createdBy: z.enum(["claude", "daniel"]).default("claude"),
+});
+
+router.post("/threads/:id/reply-proposals", (req, res) => {
+  const parsed = proposalSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: "invalid body", details: parsed.error.issues });
+  const r = createReplyProposal({ threadId: req.params.id, ...parsed.data, evidence: parsed.data.evidence });
+  if (!r.ok) return res.status(r.status).json({ error: r.error, detail: r.detail });
+  res.status(201).json({ proposal: r.proposal, superseded: r.superseded });
+});
+
+router.get("/threads/:id/reply-proposals", (req, res) => {
+  res.json({ items: listProposals({ threadId: req.params.id, limit: 100 }) });
+});
+
+const PROPOSAL_STATUSES: ReadonlyArray<ProposalStatus | "open"> = [
+  "open", "pending", "approval_needed", "approved", "sending", "sent", "failed", "rejected", "superseded",
+];
+
+router.get("/reply-proposals", (req, res) => {
+  const status = (req.query.status as string | undefined) ?? "approval_needed";
+  if (!PROPOSAL_STATUSES.includes(status as any)) return res.status(400).json({ error: "invalid status" });
+  const limit = Math.min(parseInt(String(req.query.limit ?? "100"), 10) || 100, 500);
+  res.json({ items: listProposals({ status: status as any, limit }) });
+});
+
+router.get("/reply-proposals/:pid", (req, res) => {
+  const p = getProposal(req.params.pid);
+  if (!p) return res.status(404).json({ error: "proposal not found" });
+  res.json({ proposal: p });
+});
+
+const proposalEditSchema = z.object({
+  subject: z.string().min(1).max(500).optional(),
+  bodyText: z.string().min(1).max(50000).optional(),
+  bodyHtml: z.string().max(100000).nullable().optional(),
+  kind: z.enum(REPLY_KINDS).optional(),
+  changeRequestIds: z.array(z.string().min(1).max(120)).max(20).optional(),
+  note: z.string().max(300).optional(),
+  /** Daniel saw the customer's newer message and still sends this reply. */
+  acknowledgeNewerInbound: z.boolean().optional(),
+});
+
+/** Where an approval came from — the admin page marks its own calls. Audit only (the admin key is shared). */
+function approvalSource(req: Request): "admin-crm" | "api" {
+  return req.get("X-Admin-Client") === "admin-crm" ? "admin-crm" : "api";
+}
+
+router.post("/reply-proposals/:pid/approve", async (req, res) => {
+  const parsed = proposalEditSchema.safeParse(req.body ?? {});
+  if (!parsed.success) return res.status(400).json({ error: "invalid body", details: parsed.error.issues });
+  const { note, acknowledgeNewerInbound, ...edits } = parsed.data;
+  try {
+    const r = await approveProposal(req.params.pid, { edits, note: note ?? null, actor: "daniel", source: approvalSource(req), acknowledgeNewerInbound: acknowledgeNewerInbound === true });
+    if (!r.ok) return res.status(r.status).json({ error: r.error });
+    const sent = r.result.outcome === "sent";
+    res.status(sent ? 200 : 409).json({ sent, result: r.result, proposal: r.proposal });
+  } catch (err: any) {
+    res.status(500).json({ error: String(err?.message ?? err) });
+  }
+});
+
+router.post("/reply-proposals/:pid/edit", (req, res) => {
+  const parsed = proposalEditSchema.safeParse(req.body ?? {});
+  if (!parsed.success) return res.status(400).json({ error: "invalid body", details: parsed.error.issues });
+  const { note: _note, acknowledgeNewerInbound: _ack, ...edits } = parsed.data;
+  const r = editProposal(req.params.pid, edits, "daniel");
+  if (!r.ok) return res.status(r.status).json({ error: r.error });
+  res.json({ proposal: r.proposal });
+});
+
+router.post("/reply-proposals/:pid/reject", (req, res) => {
+  const parsed = z.object({ reason: z.string().trim().min(1).max(300), actor: z.enum(["daniel", "claude"]).default("daniel") }).safeParse(req.body ?? {});
+  if (!parsed.success) return res.status(400).json({ error: "invalid body", details: parsed.error.issues });
+  const r = rejectProposal(req.params.pid, parsed.data.reason, parsed.data.actor);
+  if (!r.ok) return res.status(r.status).json({ error: r.error });
+  res.json({ success: true, proposal: getProposal(req.params.pid) });
 });
 
 // ─── GET /admin/crm/untriaged ────────────────────────────────
@@ -1594,6 +2019,24 @@ router.post("/outbox/:id/result", (req, res) => {
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: "invalid body" });
 
+  // CS på serveren, S2.5: a result is only accepted for a row that is still
+  // waiting (pending / processing). An unknown id is 404; a repeat of the SAME
+  // outcome is an idempotent 200; anything else (e.g. "completed" on a row the
+  // server already marked failed) is 409 — it used to overwrite silently.
+  const current = getDb().prepare("SELECT status FROM crm_outbox WHERE id = ?").get(req.params.id) as { status: string } | undefined;
+  if (!current) return res.status(404).json({ error: "outbox item not found" });
+  if (current.status === parsed.data.status) {
+    // Same outcome again. A new resultId (e.g. a re-created Gmail draft) is
+    // recorded rather than silently dropped.
+    if (parsed.data.resultId) {
+      getDb().prepare("UPDATE crm_outbox SET result_id = ? WHERE id = ? AND COALESCE(result_id, '') != ?").run(parsed.data.resultId, req.params.id, parsed.data.resultId);
+    }
+    return res.json({ success: true, unchanged: true });
+  }
+  if (current.status !== "pending" && current.status !== "processing") {
+    return res.status(409).json({ error: "outbox_not_pending", status: current.status });
+  }
+
   crmService.markOutboxResult(req.params.id, parsed.data.status, parsed.data.resultId, parsed.data.error);
 
   // Look up outbox row to log action
@@ -1658,6 +2101,23 @@ router.post("/outbox/:id/result", (req, res) => {
 // Useful after seeding new producers or fixing email typos.
 router.post("/contacts/reclassify-unknown", (_req, res) => {
   const result = crmService.reclassifyUnknown();
+  res.json(result);
+});
+
+// ─── POST /admin/crm/contacts/relink-unlinked ────────────────
+// One-time relink of unlinked rfb contacts that classifyEmail() now resolves
+// to a producer (svarsperre, follow-up to lokal#1609). DRY RUN BY DEFAULT:
+// writes happen only when dry_run=false is given explicitly (query or JSON
+// body, string "false" or boolean false) AND the body has confirm: "relink".
+// Anything else returns counts only. The response has ids and counts, no
+// e-mail addresses or names.
+router.post("/contacts/relink-unlinked", (req, res) => {
+  const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
+  const isFalse = (v: unknown) => v === false || v === "false";
+  const rawDryRun = body.dry_run !== undefined ? body.dry_run : (req.query as Record<string, unknown> | undefined)?.dry_run;
+  const explicitApply = isFalse(rawDryRun);
+  const confirmed = body.confirm === "relink";
+  const result = crmService.relinkUnlinkedRfb({ dryRun: !(explicitApply && confirmed) });
   res.json(result);
 });
 
@@ -1749,6 +2209,104 @@ router.get("/marketing/batch-report", (_req, res) => {
     });
   } catch (err: any) {
     res.status(500).json({ error: "batch_report_failed", detail: err.message });
+  }
+});
+
+// ─── GET /admin/crm/messages ─────────────────────────────────
+// dev-request 2026-11-25-platform-verifier-crm-messages-endpoint-mangler.
+// Read-only probe for the platform-verifier: rows by message time window
+// (COALESCE(sent_at, received_at), inclusive), direction (default 'out'),
+// thread vertical and delivery_status. `total` = exact COUNT(*) for the
+// filters (what the verifier compares), independent of `limit`. No bodies,
+// snippets, raw_metadata or e-mail addresses in the output.
+// Strict params: unknown values are 400, never silently ignored.
+const ISO_8601_RE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i;
+const MESSAGE_DELIVERY_STATUSES = ["sent", "queued", "draft_in_gmail", "failed"] as const;
+
+/** Parse an ISO-8601 timestamp to a canonical UTC ISO string; null if invalid.
+ *  A timestamp without an offset is read as UTC (the DB stores UTC). */
+function parseIsoTimestamp(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const s = raw.trim();
+  if (!s || !ISO_8601_RE.test(s)) return null;
+  let norm = s.replace(" ", "T");
+  if (norm.includes("T") && !/(?:Z|[+-]\d{2}:?\d{2})$/i.test(norm)) norm += "Z";
+  const ms = Date.parse(norm);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+}
+
+router.get("/messages", (req, res) => {
+  try {
+    const since = parseIsoTimestamp(req.query.since);
+    if (!since) {
+      res.status(400).json({ error: "invalid_since", detail: "since is required and must be an ISO-8601 timestamp" });
+      return;
+    }
+    let until: string | undefined;
+    if (req.query.until !== undefined && req.query.until !== "") {
+      const u = parseIsoTimestamp(req.query.until);
+      if (!u) {
+        res.status(400).json({ error: "invalid_until", detail: "until must be an ISO-8601 timestamp" });
+        return;
+      }
+      if (Date.parse(u) < Date.parse(since)) {
+        res.status(400).json({ error: "invalid_window", detail: "until must not be before since" });
+        return;
+      }
+      until = u;
+    }
+
+    const directionRaw = req.query.direction === undefined || req.query.direction === "" ? "out" : req.query.direction;
+    if (directionRaw !== "in" && directionRaw !== "out") {
+      res.status(400).json({ error: "invalid_direction", detail: "direction must be 'in' or 'out'" });
+      return;
+    }
+    const direction = directionRaw as "in" | "out";
+
+    let vertical: CrmVertical | undefined;
+    if (req.query.vertical !== undefined && req.query.vertical !== "") {
+      if (!isCrmVertical(req.query.vertical)) {
+        res.status(400).json({ error: "invalid_vertical", detail: `vertical must be one of ${CRM_VERTICALS.join(", ")}` });
+        return;
+      }
+      vertical = req.query.vertical;
+    }
+
+    let deliveryStatus: (typeof MESSAGE_DELIVERY_STATUSES)[number] | undefined;
+    if (req.query.delivery_status !== undefined && req.query.delivery_status !== "") {
+      const ds = req.query.delivery_status;
+      if (typeof ds !== "string" || !(MESSAGE_DELIVERY_STATUSES as readonly string[]).includes(ds)) {
+        res.status(400).json({ error: "invalid_delivery_status", detail: `delivery_status must be one of ${MESSAGE_DELIVERY_STATUSES.join(", ")}` });
+        return;
+      }
+      deliveryStatus = ds as (typeof MESSAGE_DELIVERY_STATUSES)[number];
+    }
+
+    const limitParsed = parseInt(String(req.query.limit ?? ""), 10);
+    const limit = Math.min(Number.isFinite(limitParsed) && limitParsed > 0 ? limitParsed : 500, 2000);
+
+    const { total, messages } = crmService.listMessagesInWindow({
+      since, until, direction, vertical, deliveryStatus, limit,
+    });
+
+    res.json({
+      success: true,
+      total,
+      count: messages.length,
+      truncated: total > messages.length,
+      messages,
+      filters: {
+        since,
+        until: until ?? null,
+        direction,
+        vertical: vertical ?? null,
+        delivery_status: deliveryStatus ?? null,
+        limit,
+      },
+      generated_at: new Date().toISOString(),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: "messages_query_failed", detail: err.message });
   }
 });
 

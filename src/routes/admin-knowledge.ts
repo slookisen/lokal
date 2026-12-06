@@ -183,6 +183,13 @@ import { readDebioVerified } from "../services/debio-approval";
 // W40 RFB spot-check write guards: road-designation precedence for address
 // corrections + the phone-must-be-on-its-source-page gate for the PUT below.
 import { parseStoredStreetAddress, streetAddressBeatsRoadDesignation } from "../services/street-address-parse";
+import { ADMIN_CORRECTED, adminCorrectedAddressBlocks } from "../services/admin-corrected-address";
+import { stockValueHash } from "../services/rfb-stock-about-repair";
+import {
+  recordRfbWritePauseException,
+  rfbAboutRepairPauseExceptionStillHolds,
+  RFB_PAUSE_EXCEPTION_FIELD,
+} from "../services/rfb-write-pause-repair-exception";
 import {
   guardAutoPhoneWrite,
   recordOwnerRelayPhoneAudit,
@@ -690,6 +697,14 @@ export function canCorrectFactualField(opts: {
   existingValue?: string | null;
   incomingValue?: string | null;
   ownName?: string | null;
+  // A2A dev-request 2026-11-30-rfb-gammelt-lager-om-oss-og-telefon-repareres,
+  // spec point 4 (AK2): true ONLY when the caller has established that the
+  // stored `about` is the exact text the RFB stock count's field spot-check
+  // judged a MISMATCH with the producer's own site (rfb_stock_field_checks,
+  // value_hash of the stored text). Set by refreshHomepageContent only for
+  // the nightly content step's aboutMismatchRepair; every other call site
+  // never passes it (unchanged). See the rule below.
+  storedAboutSpotCheckMismatch?: boolean;
 }): CorrectDecision {
   const { field, existingFieldProvenance, websiteOwnershipUnverified, incomingFieldProvenance, isCurated, isPureAdd } = opts;
 
@@ -740,6 +755,24 @@ export function canCorrectFactualField(opts: {
     ) {
       return { allowed: true, reason: "ok_existing_generic_category_names" };
     }
+  }
+
+  // ── A stored about the spot-check judged a mismatch (AK2) ──────────────────
+  // The "never demote an existing homepage value" rule below protects a
+  // homepage-sourced about; but a text the field spot-check found NOT to
+  // match the producer's own site is known bad, so a candidate from that
+  // site (website_homepage) may replace it — about only, never over an
+  // owner-attested (Tier-S) value or a site whose ownership is unverified
+  // (wrong entity). The curated lock above stays absolute, and the caller's
+  // quality / facts / "better than stored" judges still decide first.
+  if (
+    field === "about" &&
+    opts.storedAboutSpotCheckMismatch === true &&
+    incoming.hasPreferredContent &&
+    !existing.hasTierS &&
+    !websiteOwnershipUnverified
+  ) {
+    return { allowed: true, reason: "ok_stored_about_spot_check_mismatch" };
   }
 
   // ── Street address beats a road designation (W40 write guards) ─────────────
@@ -1064,8 +1097,21 @@ router.put("/", async (req: Request, res: Response) => {
   // address written through this route — see stripTrailingNorgeSuffix()
   // below for the pure function + the GET/POST sweep for existing rows.
   // Touches ONLY that trailing token; the rest of the string is untouched.
-  if (typeof body.address === "string")
-    columnUpdates.push({ col: "address", val: stripTrailingNorgeSuffix(body.address) });
+  // dev-request 2026-11-08-rfb-adresse-skriveveier-respekterer-admin-retting:
+  // an address a person corrected with POST /admin/agents/content-correction
+  // is not replaced by a different value here — with or without allow_correct
+  // (this lane is the shared admin key, never the owner). The rest of the call
+  // is written as before; the response carries address_rejected_reason.
+  let addressRejectedReason: string | undefined;
+  if (typeof body.address === "string") {
+    const addressVal = stripTrailingNorgeSuffix(body.address);
+    if (adminCorrectedAddressBlocks(db, agentId, addressVal)) {
+      addressRejectedReason = ADMIN_CORRECTED;
+      console.log(`[admin-knowledge] address write REFUSED for agent ${agentId} — ${ADMIN_CORRECTED}; not written`);
+    } else {
+      columnUpdates.push({ col: "address", val: addressVal });
+    }
+  }
   // ── Phone write guard (W40 RFB spot-check, Aalan Gård) ─────────────────
   // This endpoint is the admin/auto enrichment lane (X-Admin-Key only). A
   // phone value is written only when it is SEEN on the source page the write
@@ -1098,6 +1144,7 @@ router.put("/", async (req: Request, res: Response) => {
       explicitSourceUrl: body.phone_source_url,
       fieldProvenancePhone: fp?.phone,
       ownerRelayEvidence: body.owner_relay_evidence,
+      adminRemovedCheck: { db, agentId },
     });
     if (phoneWrite.allowed) {
       columnUpdates.push({ col: "phone", val: body.phone });
@@ -1517,6 +1564,12 @@ router.put("/", async (req: Request, res: Response) => {
     agentColumnUpdates.push(...keptAgentUpdates);
   }
 
+  // Admin-corrected address (refused above, before the allow_correct gate saw
+  // it): reported in corrections[] like any other refused field.
+  if (allowCorrect && addressRejectedReason) {
+    corrections.push({ field: "address", action: "refused", reason: addressRejectedReason });
+  }
+
   // Merge in the city write decided above — AFTER the generic allow_correct-
   // gated loop, which has no "city" entry in its own existingColVal map and
   // would otherwise treat any city entry it saw as a pure ADD and
@@ -1663,6 +1716,8 @@ router.put("/", async (req: Request, res: Response) => {
     // absent, or canCorrectFactualField refused it) — absent (not null) on
     // every ordinary call, same convention as website_rejected_reason above.
     ...(cityRejectedReason ? { city_rejected_reason: cityRejectedReason } : {}),
+    // Present only when an admin-corrected address was left alone ("admin_corrected").
+    ...(addressRejectedReason ? { address_rejected_reason: addressRejectedReason } : {}),
     // W40 write guards: present only when the call carried a `phone` — the
     // guard's verdict (outcome: verified / unchanged / cleared / owner_relay /
     // rejected_no_source_url / rejected_source_url_invalid /
@@ -2247,6 +2302,12 @@ export interface HomepageContentRefreshResult {
   about_judge_unavailable: number;
   /** Only with opts.planOnlyFields in a dry run: the gate-approved writes, not written. */
   planned_writes?: HcrPlannedWrite[];
+  /**
+   * Only with opts.writePauseAboutRepairException (B5): the writes that passed
+   * the live RFB write pause as the repair-queue exception (each one also has
+   * an enrichment_write_pause_exceptions row). Absent for every other caller.
+   */
+  write_pause_exceptions?: Array<{ agent_id: string; field: string }>;
 }
 
 /**
@@ -2286,7 +2347,7 @@ export interface HcrAboutJudges {
 /**
  * Per-call timeout (ms) of each about judge inside refreshHomepageContent. A
  * judge call is not STARTED with less than this left before deadlineAt (the
- * route's budget is 40 s, the morning send's 20 s per candidate).
+ * route's budget is 20 s, the morning send's 20 s per candidate).
  */
 export const HCR_ABOUT_JUDGE_TIMEOUT_MS = 8_000;
 
@@ -2341,6 +2402,7 @@ function hcrAboutGateMayWrite(
   curatedFieldsJson: string | null | undefined,
   value: string,
   sourceUrl: string,
+  storedAboutSpotCheckMismatch = false,
 ): boolean {
   const parse = (j: string | null | undefined): Record<string, unknown> => {
     if (!j) return {};
@@ -2367,6 +2429,8 @@ function hcrAboutGateMayWrite(
           { source_type: "website_homepage", value, fetched_at: new Date().toISOString(), source_url: sourceUrl },
         ],
         isCurated: !!curated[field],
+        // AK2: about only (description keeps today's rules).
+        ...(field === "about" && storedAboutSpotCheckMismatch ? { storedAboutSpotCheckMismatch: true } : {}),
       }).allowed,
   );
 }
@@ -2517,6 +2581,58 @@ export interface HomepageContentRefreshOptions {
    * fetch.
    */
   extractProductNames?: HcrProductNamesExtractor;
+  /**
+   * NEVER set by the route or the morning send (unset = byte-identical
+   * behaviour). Set only by the nightly RFB enrichment job's content step
+   * (A2A dev-request 2026-11-30-rfb-gammelt-lager-om-oss-og-telefon-
+   * repareres, spec point 4 / AK2) through refreshRfbCandidateHomepage:
+   * agent_id → value_hash (rfb-stock-about-repair.ts stockValueHash) of the
+   * stored about the RFB stock count's spot-check judged a MISMATCH with the
+   * producer's site. For that agent, and only while its stored about still
+   * hashes to that value (checked before the judges and again in the
+   * synchronous write stretch), canCorrectFactualField gets
+   * storedAboutSpotCheckMismatch for the `about` field — a homepage-sourced
+   * stored text may then be replaced. Every other guard runs unchanged:
+   * the deterministic candidate guards, the quality / facts / "better than
+   * stored" judges, the curated lock, the owner-attested (Tier-S) value,
+   * website ownership, and the caller's write-pause. `description` keeps
+   * today's rules.
+   */
+  aboutMismatchRepair?: ReadonlyMap<string, string>;
+  /**
+   * With aboutMismatchRepair only (the nightly content step, AK2): agents the
+   * step took ONLY for the about repair (not eligible for the step on their
+   * own merits). For them the refresh writes `about` and nothing else — no
+   * description, products, categories or categories provenance (spec
+   * non-goal: descriptions are not touched). Unset = every field as today.
+   */
+  aboutMismatchRepairOnly?: ReadonlySet<string>;
+  /**
+   * NEVER set by any route (no request field maps to it) or the morning send.
+   * Set only by refreshRfbCandidateHomepage (services/rfb-marketing-daily.ts)
+   * after decideRfbAboutRepairPauseException (services/rfb-write-pause-
+   * repair-exception.ts) granted the nightly content step's one exception to
+   * a LIVE RFB write pause (B5, dev-request "stikkprøven leser kildesiden og
+   * pause på ferske skrivinger"). For that agent only:
+   *   - every candidate but `about` is dropped (no description, products,
+   *     categories or categories provenance);
+   *   - the `about` candidate is written only when the judges approved it,
+   *     canCorrectFactualField allows it (curated / owner locks unchanged),
+   *     and — read in the synchronous write stretch — the repair-queue row is
+   *     still unrepaired with this value_hash and the stored about still
+   *     hashes to it;
+   *   - the write's transaction also inserts the enrichment_write_pause_
+   *     exceptions row (agent, field, run) — no row, no write;
+   *   - no fetch-strike / parking / rotation bookkeeping is written.
+   * Requires aboutMismatchRepair with the same hash; otherwise nothing is
+   * written for the agent.
+   */
+  writePauseAboutRepairException?: {
+    agentId: string;
+    storedValueHash: string;
+    runId: string | null;
+    pauseReason: string | null;
+  };
   /**
    * The about judges (dev-request 2026-10-28-rfb-uttrekk-adresse-og-
    * hjemmeside-forverring, skive B). Unset = the real LLM judges
@@ -3001,6 +3117,19 @@ export async function refreshHomepageContent(
   // above): see HomepageContentRefreshOptions. null = every caller today, unchanged.
   const planFields = opts.planOnlyFields ? new Set(opts.planOnlyFields) : null;
   const plannedWrites: HcrPlannedWrite[] = [];
+  // AK2 (aboutMismatchRepair, nightly content step only): the stored about is
+  // still the exact text the stock count judged a mismatch. Unset = false.
+  const aboutMismatchRepairApplies = (agentId: string, storedAbout: string | null | undefined): boolean => {
+    const hash = opts.aboutMismatchRepair?.get(agentId);
+    return !!hash && typeof storedAbout === "string" && storedAbout.trim() !== "" && stockValueHash(storedAbout) === hash;
+  };
+  // B5: the one exception to a live RFB write pause (see the option's doc).
+  const pauseException = opts.writePauseAboutRepairException ?? null;
+  const writesUnderPauseException = (agentId: string): boolean => pauseException !== null && pauseException.agentId === agentId;
+  const pauseExceptionWrites: Array<{ agent_id: string; field: string }> = [];
+  // Fetch-strike / parking / rotation bookkeeping: apply runs only, and never
+  // for a write that passes the pause as the exception (only `about` may).
+  const writesBookkeeping = (agentId: string): boolean => !dryRun && !writesUnderPauseException(agentId);
 
   // Bounded concurrency for the network fetches (mirrors homepage-provenance-batch).
   const HCR_CONCURRENCY = 3;
@@ -3073,7 +3202,7 @@ export async function refreshHomepageContent(
       await processOneInner(t);
     } finally {
       flushDeferredAboutReasons(t.agent_id);
-      if (!dryRun) {
+      if (writesBookkeeping(t.agent_id)) {
         const deadlineHit = errors.some(
           (e) => e.agent_id === t.agent_id && e.error.startsWith(HCR_DEADLINE_EXCEEDED),
         );
@@ -3134,14 +3263,14 @@ export async function refreshHomepageContent(
       // uncooperative right now ("transient") — the distinction that decides
       // whether parking the producer would be correct or would strand a live
       // one for 30 days.
-      if (!dryRun) recordHcrFetchFailure(agentId, fetched.persistence);
+      if (writesBookkeeping(agentId)) recordHcrFetchFailure(agentId, fetched.persistence);
       errors.push({
         agent_id: agentId,
         error: `fetch_failed:${fetched.reason} (${fetched.persistence}) for ${t.homepage_url}`,
       });
       return;
     }
-    if (!dryRun) recordHcrFetchSuccess(agentId);
+    if (writesBookkeeping(agentId)) recordHcrFetchSuccess(agentId);
     const { primaryHtml, combinedHtml, fetchUrl, finalUrl, pages: fetchedPages } = fetched;
     // dev-request 2026-09-16-kaprede-produsentdomener-kasino-spam-i-
     // beskrivelser: THIS loop is the path that wrote the live casino copy
@@ -3544,7 +3673,15 @@ export async function refreshHomepageContent(
         const storedNorm = hcrNormalizeAbout(storedAbout);
         if (storedNorm !== "" && storedNorm === hcrNormalizeAbout(candidateText)) {
           dropAboutCandidates(); // the stored text already: no judge, no write
-        } else if (hcrAboutGateMayWrite(pre?.field_provenance, pre?.curated_fields, candidateText, aboutCandidate.sourceUrl ?? fetchUrl)) {
+        } else if (
+          hcrAboutGateMayWrite(
+            pre?.field_provenance,
+            pre?.curated_fields,
+            candidateText,
+            aboutCandidate.sourceUrl ?? fetchUrl,
+            aboutMismatchRepairApplies(agentId, pre?.about),
+          )
+        ) {
           const producerName = (t.name ?? pre?.name ?? "").trim();
           const review: HcrAboutReview = {
             candidate: candidateText,
@@ -3851,7 +3988,26 @@ export async function refreshHomepageContent(
     > = {};
     const curatedSkipped: string[] = productsCuratedLocked ? ["products"] : [];
 
+    // B5: under the pause exception, `about` is written only when the judges
+    // approved it AND the queue row and stored about still hold (this read
+    // and the write below are one synchronous stretch).
+    const underPauseException = writesUnderPauseException(agentId);
+    const pauseExceptionAboutHolds =
+      underPauseException &&
+      pauseException !== null &&
+      judgedStoredAbout !== null &&
+      opts.aboutMismatchRepair?.get(agentId) === pauseException.storedValueHash &&
+      aboutMismatchRepairApplies(agentId, kRow?.about) &&
+      rfbAboutRepairPauseExceptionStillHolds(db, agentId, pauseException.storedValueHash);
     for (const cand of candidates) {
+      // AK2: a row taken only for the about repair writes about and nothing else.
+      if (cand.field !== "about" && opts.aboutMismatchRepairOnly?.has(agentId)) continue;
+      // B5: the pause exception writes `about` and nothing else, and only when it still holds.
+      if (underPauseException && (cand.field !== RFB_PAUSE_EXCEPTION_FIELD || cand.provenanceOnly)) continue;
+      if (underPauseException && !pauseExceptionAboutHolds) {
+        skippedUnsubstantiated.push({ agent_id: agentId, reason: "write_pause_exception_refused (judges, queue row or stored about no longer hold)" });
+        continue;
+      }
       // extractProductNames: only a list that is STILL generic is replaced
       // (this read and the write are one synchronous stretch).
       if (cand.productNames && !productsAreGenericCategoryNames(kRow?.products)) {
@@ -3873,6 +4029,12 @@ export async function refreshHomepageContent(
         // Real names over a generic stored list: the gate's
         // ok_existing_generic_category_names rule needs both values.
         ...(cand.productNames ? { existingValue: kRow?.products ?? null, incomingValue: String(cand.columnVal) } : {}),
+        // AK2: the stored about (read in this synchronous stretch) is still
+        // the text the spot-check judged a mismatch, and the judges approved
+        // this candidate against it (never a write that skipped the judges).
+        ...(cand.field === "about" && judgedStoredAbout !== null && aboutMismatchRepairApplies(agentId, kRow?.about)
+          ? { storedAboutSpotCheckMismatch: true }
+          : {}),
       });
       if (aboutReport && cand.field === "about") aboutReport.about_gate_reason = decision.reason;
       if (decision.allowed) {
@@ -3894,6 +4056,11 @@ export async function refreshHomepageContent(
       skippedCurated.push({ agent_id: agentId, fields: Array.from(new Set(curatedSkipped)) });
     }
     if (fieldsToWrite.length === 0) return;
+    // B5 belt and braces: the pause exception never writes anything but `about`.
+    if (underPauseException && fieldsToWrite.some((f) => f.field !== RFB_PAUSE_EXCEPTION_FIELD || f.provenanceOnly || f.onAgents)) {
+      errors.push({ agent_id: agentId, error: "write_failed: write_pause_exception_non_about_field" });
+      return;
+    }
 
     const writtenFields = Array.from(
       new Set(fieldsToWrite.map((f) => (f.provenanceOnly ? HCR_CATEGORIES_CORROBORATED : f.field))),
@@ -3967,8 +4134,22 @@ export async function refreshHomepageContent(
           aParams.push(agentId);
           db.prepare(`UPDATE agents SET ${aSet} WHERE id = ?`).run(...aParams);
         }
+
+        // B5: the write passed a live pause as the repair-queue exception —
+        // its record lands in the same transaction (a failed insert rolls the
+        // write back).
+        if (underPauseException && pauseException) {
+          recordRfbWritePauseException(db, {
+            agentId,
+            storedValueHash: pauseException.storedValueHash,
+            runId: pauseException.runId,
+            pauseReason: pauseException.pauseReason,
+            atIso: nowIso,
+          });
+        }
       });
       tx();
+      if (underPauseException) pauseExceptionWrites.push({ agent_id: agentId, field: RFB_PAUSE_EXCEPTION_FIELD });
     } catch (writeErr: any) {
       errors.push({ agent_id: agentId, error: `write_failed: ${writeErr?.message ?? String(writeErr)}` });
       // Roll the reporting back for this agent — the tx aborted atomically.
@@ -4012,11 +4193,20 @@ export async function refreshHomepageContent(
     ...(aboutPageMode ? { about_page_mode: aboutPageMode, about_candidates: aboutCandidates } : {}),
     // Absent unless planOnlyFields applied (every caller today: unchanged response).
     ...(planFields ? { planned_writes: plannedWrites } : {}),
+    // Absent unless the B5 pause exception was handed in (nightly content step only).
+    ...(pauseException ? { write_pause_exceptions: pauseExceptionWrites } : {}),
   };
 }
 
-/** Default time budget (ms) for one POST /admin/homepage-content-refresh call. */
-export const HCR_ROUTE_TIME_BUDGET_MS = 40_000;
+/**
+ * Default time budget (ms) for one POST /admin/homepage-content-refresh call.
+ * 20 s (was 40 s): a prod probe on 2026-11-06 (see BM_HARVEST_TIME_BUDGET_MS,
+ * admin-bm-producer-harvest.ts) showed the caller→route response window is
+ * ~30 s, not ~60 s, so a 40 s run came back as HTTP 502 "upstream request
+ * failed". 20 s leaves room for the in-flight fetch (aborted at the
+ * deadline) and the response under that window.
+ */
+export const HCR_ROUTE_TIME_BUDGET_MS = 20_000;
 
 /** Upper bound (ms) for the HCR_ROUTE_TIME_BUDGET_MS env override. */
 export const HCR_ROUTE_TIME_BUDGET_MAX_MS = 300_000;

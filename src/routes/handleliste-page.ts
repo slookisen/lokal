@@ -37,7 +37,8 @@ import { KJOPSVILKAR_PATH } from "./rfb-kjopsvilkar";
 import { BETALING_PATH } from "./rfb-betaling";
 import { isPaymentsEnabled } from "../services/payment-service";
 import { serializeJsonForScript } from "../services/safe-script-json";
-import { isOrderCapNoticeEnabled, orderCapBuyerNotice } from "../services/order-cap-notice";
+import { isOrderCapNoticeEnabled, isOrderCapV2Enabled, orderCapBuyerNotice } from "../services/order-cap-notice";
+import { buyerOrderCapNotice } from "../owner-features/order-texts";
 import { stockSoftExpiryBuyerTemplate, stockSoftExpiryEnabled } from "../services/stock-soft-expiry";
 import type { Offer } from "../services/catalog-offers";
 
@@ -210,8 +211,10 @@ const COPY: Record<"no" | "en", Copy> = {
   },
 };
 
+// Plain CSS: shell() wraps extraCss in its own <style> tag. A nested <style>
+// here made the browser drop the first rule (.hl-wrap padding), so the
+// heading sat flush against the left edge on mobile.
 export const HANDELISTE_CSS = `
-<style>
   .hl-wrap{max-width:760px;margin:0 auto;padding:24px 16px 64px}
   .hl-wrap h1{font-size:1.8rem;margin:0 0 8px}
   .hl-lede{color:#41504a;margin:0 0 20px}
@@ -242,7 +245,7 @@ export const HANDELISTE_CSS = `
   .hl-handoff a{margin-right:12px}
   .hl-hint{font-size:.82rem;color:#7c877f}
   .hl-check{display:flex;gap:8px;align-items:flex-start;font-size:.88rem;margin:10px 0}
-</style>`;
+`;
 
 function escapeText(s: string): string {
   return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
@@ -299,8 +302,8 @@ const CLIENT_SCRIPT = `
   function addRow(term, qty, pre){
     var rows = el('hl-rows');
     if (rows.children.length >= MAX_ITEMS) return;
-    var t = mk('input', { type: 'text', maxlength: '80', placeholder: C.item_ph, 'aria-label': C.item_label });
-    var q = mk('input', { type: 'number', min: '1', max: '99', value: String(qty || 1), 'aria-label': C.qty_label });
+    var t = mk('input', { type: 'text', maxlength: '80', placeholder: C.item_ph, 'aria-label': C.item_label, autocomplete: 'off' });
+    var q = mk('input', { type: 'number', min: '1', max: '99', value: String(qty || 1), 'aria-label': C.qty_label, inputmode: 'numeric', autocomplete: 'off' });
     if (term) t.value = term;
     var rm = mk('button', { type: 'button', cls: 'hl-btn', text: C.remove_item });
     var row = mk('div', { cls: 'hl-row' }, [
@@ -731,7 +734,17 @@ export function buildHandelistePage(lang: Lang, preselect?: HandelistePreselect 
     : {};
   // B4: the buyer's daily-cap text (the same function as the API's cap_notice),
   // only with ORDER_CAP_NOTICE_ENABLED on — off, the copy is unchanged.
-  const capCopy = isOrderCapNoticeEnabled()
+  const capV2 = isOrderCapNoticeEnabled() && isOrderCapV2Enabled();
+  const capLang = lang === "en" ? "en" : "no";
+  const capCopy = capV2
+    ? {
+      __cap_v2: {
+        platform_ceiling: buyerOrderCapNotice("platform_ceiling", "{cap}", capLang),
+        buyer_open_cap: buyerOrderCapNotice("buyer_open_cap", "{cap}", capLang),
+        buyer_daily_cap: buyerOrderCapNotice("buyer_daily_cap", "{cap}", capLang),
+      },
+    }
+    : isOrderCapNoticeEnabled()
     ? { __cap_daily: orderCapBuyerNotice("producer_daily_cap", "{cap}", lang === "en" ? "en" : "no"), __cap_open: orderCapBuyerNotice("buyer_open_cap", "{cap}", lang === "en" ? "en" : "no") }
     : {};
   // B2b-1: the soft-expiry buyer text, only with STOCK_SOFT_EXPIRY_ENABLED on — off, the copy is unchanged.
@@ -749,7 +762,7 @@ export function buildHandelistePage(lang: Lang, preselect?: HandelistePreselect 
         <h2>${e(c.step1)}</h2>
         <div id="hl-rows"></div>
         <button type="button" class="hl-btn" id="hl-add">${e(c.add_item)}</button>
-        <div class="hl-row" style="margin-top:12px"><label>${e(c.place_label)}<input type="text" id="hl-place" maxlength="80" placeholder="${e(c.place_ph)}"></label></div>
+        <div class="hl-row" style="margin-top:12px"><label>${e(c.place_label)}<input type="text" id="hl-place" maxlength="80" autocomplete="address-level2" placeholder="${e(c.place_ph)}"></label></div>
         <div id="hl-msg1" class="hl-msg" hidden role="alert"></div>
         <div class="hl-actions"><button type="button" class="hl-btn primary" id="hl-find">${e(c.find)}</button></div>
       </section>
@@ -768,10 +781,10 @@ export function buildHandelistePage(lang: Lang, preselect?: HandelistePreselect 
         <h3>${e(c.contact_h)}</h3>
         <div class="hl-row">
           <label>${e(c.name_label)}<input type="text" id="hl-name" maxlength="120" autocomplete="name"></label>
-          <label>${e(c.email_label)}<input type="email" id="hl-email" maxlength="254" autocomplete="email"></label>
-          <label>${e(c.phone_label)}<input type="tel" id="hl-phone" maxlength="40" autocomplete="tel"></label>
+          <label>${e(c.email_label)}<input type="email" id="hl-email" maxlength="254" autocomplete="email" inputmode="email"></label>
+          <label>${e(c.phone_label)}<input type="tel" id="hl-phone" maxlength="40" autocomplete="tel" inputmode="tel"></label>
         </div>
-        <label style="font-size:.85rem;display:block">${e(c.note_label)}<textarea id="hl-note" rows="2" maxlength="500" placeholder="${e(c.note_ph)}"></textarea></label>
+        <label style="font-size:.85rem;display:block">${e(c.note_label)}<textarea id="hl-note" rows="2" maxlength="500" autocomplete="off" placeholder="${e(c.note_ph)}"></textarea></label>
         <label class="hl-check"><input type="checkbox" id="hl-consent"><span>${e(c.consent_label)}</span></label>
         <div class="hl-hp" aria-hidden="true"><label>Website<input type="text" id="hl-website" tabindex="-1" autocomplete="off"></label></div>
         <p class="hl-hint">${e(c.no_payment)}</p>
@@ -779,7 +792,7 @@ export function buildHandelistePage(lang: Lang, preselect?: HandelistePreselect 
         <div id="hl-msg3" class="hl-msg" hidden role="alert"></div>
         <div class="hl-actions">
           <button type="button" class="hl-btn" id="hl-back2">${e(c.back)}</button>
-          <button type="button" class="hl-btn primary" id="hl-submit">${e(c.submit)}</button>
+          <button type="button" class="hl-btn primary" id="hl-submit" aria-describedby="hl-terms">${e(c.submit)}</button>
         </div>
       </section>
       <section class="hl-step" id="hl-s4" hidden>
@@ -789,10 +802,17 @@ export function buildHandelistePage(lang: Lang, preselect?: HandelistePreselect 
       </section>
     </form>
     <script type="application/json" id="hl-copy">${serializeJsonForScript(copy)}</script>
-    <script>${CLIENT_SCRIPT}</script>
+    <script>${capV2 ? HANDELISTE_CLIENT_SCRIPT_CAP_V2 : CLIENT_SCRIPT}</script>
   </main>`;
   return { title: c.title, description: c.description, content, extraCss: HANDELISTE_CSS };
 }
 
 /** Exposed for tests (syntax check + endpoint-contract assertions). */
 export const HANDELISTE_CLIENT_SCRIPT = CLIENT_SCRIPT;
+
+// T11 (ORDER_CAP_V2_ENABLED + ORDER_CAP_NOTICE_ENABLED): the handoff card also
+// knows the v2 cap_reason values. Only this one line differs, and only the v2
+// page serves it — off, the page carries CLIENT_SCRIPT byte for byte.
+const CAP_LINE_V1 = "var capT = h.cap_reason === 'producer_daily_cap' ? C.__cap_daily : (h.cap_reason === 'buyer_open_cap' ? C.__cap_open : null);";
+const CAP_LINE_V2 = "var capT = (C.__cap_v2 && C.__cap_v2[h.cap_reason]) || null;";
+export const HANDELISTE_CLIENT_SCRIPT_CAP_V2 = CLIENT_SCRIPT.replace(CAP_LINE_V1, CAP_LINE_V2);

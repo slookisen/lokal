@@ -25,7 +25,7 @@
 // the log the owner's product writes already use.
 
 import crypto from "crypto";
-import { isSubjectAllowedForOwnerFeatures } from "../owner-features/allowlist";
+import { ownerFeatureAccess } from "../owner-features/feature-tiers";
 import { evaluateStockFreshness, setProducerAvailabilityByProductId } from "./supply-graph";
 
 export const STOCK_SOFT_EXPIRY_FLAG = "STOCK_SOFT_EXPIRY_ENABLED";
@@ -38,7 +38,7 @@ export function stockSoftExpiryEnabled(env: NodeJS.ProcessEnv = process.env): bo
 /** The flag AND this producer on the owner-features allowlist (`rfb:<id>`). */
 export function stockSoftExpiryActiveFor(agentId: string | null | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
   if (!agentId) return false;
-  return stockSoftExpiryEnabled(env) && isSubjectAllowedForOwnerFeatures("rfb", agentId, env);
+  return stockSoftExpiryEnabled(env) && ownerFeatureAccess("stock_soft_expiry", "rfb", agentId, env).allowed;
 }
 
 /** dd.mm.åååå in Norwegian time ("" when unparseable). */
@@ -201,6 +201,8 @@ export function markOrderItemsSoldOut(
   agentId: string,
   productIds: readonly string[] | null | undefined,
   now: Date = new Date(),
+  /** T12: «cancelled» for «Varen er utsolgt» on a confirmed order; the audit note says which. */
+  on: "declined" | "cancelled" = "declined",
 ): string[] {
   const wanted = new Set(productIds ?? []);
   const written: string[] = [];
@@ -211,7 +213,9 @@ export function markOrderItemsSoldOut(
       if (!setProducerAvailabilityByProductId(agentId, r.product_id, "out_of_stock", db).success) continue;
       written.push(r.product_id);
       audit(db, agentId, "products.availability", r.availability, "out_of_stock",
-        `sold out on declined order ${orderId.slice(0, 8)} (B2b-1 «Utsolgt»): ${r.product_id}`, now);
+        on === "cancelled"
+          ? `sold out on cancelled order ${orderId.slice(0, 8)} (T12 «Varen er utsolgt»): ${r.product_id}`
+          : `sold out on declined order ${orderId.slice(0, 8)} (B2b-1 «Utsolgt»): ${r.product_id}`, now);
     }
   })();
   return written;

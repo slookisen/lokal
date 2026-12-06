@@ -6,8 +6,10 @@
  *   (g) registry: 34 gårdssalg entries (Vedlegg A), vertical, NO+EN, both
  *       segments, the live set, shared RFB key names, two levels;
  *   (f) flag + allowlist: OA_OWNER_FEATURES_ENABLED off → 404 and the portal
- *       unchanged; not allowlisted / not the test producer → 404; no session
- *       → 401; another producer's session → 403;
+ *       unchanged; not allowlisted → 404 (O2-5: an allowlisted real producer
+ *       gets the tab, a real producer off the list does not); no session
+ *       → 401; another producer's session → 403 (also between two real
+ *       producers);
  *   (p) the page from the shared component: real choices only, the closed
  *       «Planlagt» box, no value on planned entries, the price message
  *       verbatim, the visit explanation with the code's timings, the
@@ -36,6 +38,8 @@ const PRICE_MESSAGE =
 const EXPECTED_LIVE = [
   "visibility.profile", "booking.enabled", "booking.pause", "booking.reminder", "booking.attendance",
   "content.guarantee", "notify.booking_email", "comms.unsubscribe",
+  // O4-3: live behind GARDSSALG_NOTIFY_ADDRESS_CONFIRM_ENABLED (coming_soon at run time while it is off).
+  "contact.booking_email",
 ];
 
 function nextWeekdayDatetimeLocal(targetDow: number, hour: number, minute: number, minDaysAhead = 1): string {
@@ -82,7 +86,7 @@ export function runGardssalgOwnerFeaturesO1aTests(opts: { log?: boolean } = {}):
     for (const k of ENV_KEYS) prevEnv[k] = process.env[k];
     process.env.EXPERIENCES_DB_PATH = ":memory:";
     delete process.env.OA_OWNER_FEATURES_ENABLED;
-    process.env.OWNER_FEATURES_ALLOWED_SUBJECTS = "gardssalg:o1-test,gardssalg:o1-noemail,gardssalg:o1-real,gardssalg:o1-brake";
+    process.env.OWNER_FEATURES_ALLOWED_SUBJECTS = "gardssalg:o1-test,gardssalg:o1-noemail,gardssalg:o1-real,gardssalg:o1-brake,gardssalg:o1-real2";
     process.env.BOOKING_DISPATCH_ENABLED = "true";
 
     const restoreModuleCache = (require("../../tests/module-cache") as typeof import("../../tests/module-cache")).swapOutModules([
@@ -147,19 +151,22 @@ export function runGardssalgOwnerFeaturesO1aTests(opts: { log?: boolean } = {}):
       mk("o1-test", "Testgård Sideri", "testgard", "918000001");
       mk("o1-noemail", "Uten Epost Gård", "utenepost", "918000002", { epost: null });
       mk("o1-real", "Ekte Gård", "ektegard", "918000003", { is_test_provider: null });
+      mk("o1-real2", "Andre Ekte Gård", "andreekte", "918000006", { is_test_provider: 0 }); // on the list, real
+      mk("o1-real3", "Tredje Ekte Gård", "tredjeekte", "918000007", { is_test_provider: 0 }); // real, NOT on the list
       mk("o1-other", "Annen Gård", "annengard", "918000004");
       mk("o1-brake", "Bremsegård", "bremsegard", "918000005", { brake_at: "2026-10-20 10:00:00", brake_note: "klage fra gjest" });
       const claimRow = expDb.prepare(
         `INSERT INTO gardssalg_claims (id, provider_id, email, email_source, token, used, created_at, expires_at)
          VALUES (?, ?, ?, 'verified_domain_address', ?, 1, datetime('now'), datetime('now','+7 days'))`,
       );
-      for (const [pid, tok] of [["o1-test", "tok-test"], ["o1-noemail", "tok-ne"], ["o1-real", "tok-real"], ["o1-other", "tok-other"], ["o1-brake", "tok-br"]]) {
+      for (const [pid, tok] of [["o1-test", "tok-test"], ["o1-noemail", "tok-ne"], ["o1-real", "tok-real"], ["o1-other", "tok-other"], ["o1-brake", "tok-br"], ["o1-real2", "tok-real2"], ["o1-real3", "tok-real3"]]) {
         claimRow.run(`gsc_${pid}`, pid, `eier@${pid}.no`, tok);
       }
 
       // ── (g) registry ──────────────────────────────────────────────────
       const R = reg.GARDSSALG_OWNER_FEATURE_REGISTRY;
-      assertEq(R.length, 34, "g1: 34 gårdssalg entries (Vedlegg A)");
+      // 34 Vedlegg A entries + contact.address_edit (dev-request 2026-11-26-opplevagent-eier-endrer-adresse-selv).
+      assertEq(R.length, 35, "g1: 35 gårdssalg entries (Vedlegg A + contact.address_edit)");
       assertEq(R.map((e) => e.key), [...reg.GARDSSALG_OWNER_FEATURE_KEYS], "g2: registry order == GARDSSALG_OWNER_FEATURE_KEYS");
       assertTrue(R.every((e) => JSON.stringify(e.verticals) === JSON.stringify(["gardssalg"])), "g3: every entry has verticals [gardssalg]");
       assertTrue(R.every((e) => e.label.no && e.label.en && e.description.no && e.description.en), "g4: NO+EN label and description on every entry");
@@ -239,7 +246,25 @@ export function runGardssalgOwnerFeaturesO1aTests(opts: { log?: boolean } = {}):
 
       process.env.OA_OWNER_FEATURES_ENABLED = "true";
       assertEq((await req("GET", page("annengard"), cookie("tok-other"))).status, 404, "f9: not allowlisted → 404");
-      assertEq((await req("GET", page("ektegard"), cookie("tok-real"))).status, 404, "f10: allowlisted but not the test producer → 404 (O1a: test producer only)");
+      {
+        // O2-5: the test-producer lock is gone — the allowlist alone decides.
+        const realPage = await req("GET", page("ektegard"), cookie("tok-real"));
+        assertEq(realPage.status, 200, "f10: O2-5 — allowlisted real producer with its own session → «Mine valg» 200");
+        assertTrue(realPage.body.includes("<h1>Mine valg</h1>") && realPage.body.includes("Ekte Gård") && !realPage.body.includes("Andre Ekte Gård") && !realPage.body.includes("Testgård Sideri"), "f10b: O2-5 — the real producer's page is its own");
+        assertEq(realPage.headers["cache-control"], "no-store", "f10c: O2-5 — the real producer's page is no-store");
+        assertEq((await req("GET", api("o1-real"), cookie("tok-real"))).status, 200, "f10d: O2-5 — the real producer's own API → 200");
+        assertEq((await req("GET", page("tredjeekte"), cookie("tok-real3"))).status, 404, "f10e: O2-5 — real producer off the list → 404");
+        assertEq((await req("GET", api("o1-real3"), cookie("tok-real3"))).status, 404, "f10f: O2-5 — real producer off the list → API 404");
+        // Cross-owner between two real producers on the list.
+        const r2Before = bookingLive("o1-real2");
+        const settingsBefore = settingsRows();
+        assertEq((await req("GET", page("andreekte"), cookie("tok-real"))).status, 403, "f10g: O2-5 — real A's session on real B's «Mine valg» → 403");
+        assertEq((await req("GET", api("o1-real2"), cookie("tok-real"))).status, 403, "f10h: O2-5 — real A's session on real B's API → 403");
+        assertEq((await req("POST", page("andreekte", "/sett"), { ...form, ...cookie("tok-real") }, "key=booking.enabled&value=true&confirmed=1")).status, 403, "f10i: O2-5 — real A writes on real B's page → 403");
+        assertEq((await req("PUT", api("o1-real2", "/booking.enabled"), { ...json, ...cookie("tok-real") }, JSON.stringify({ value: true }))).status, 403, "f10j: O2-5 — real A PUTs on real B's API → 403");
+        assertEq((await req("GET", page("ektegard"), cookie("tok-real2"))).status, 403, "f10k: O2-5 — real B's session on real A's «Mine valg» → 403");
+        assertEq([bookingLive("o1-real2"), settingsRows()], [r2Before, settingsBefore], "f10l: O2-5 — the refused cross-owner calls wrote nothing");
+      }
       assertEq((await req("GET", page("testgard"))).status, 401, "f11: no session → 401");
       assertEq((await req("GET", page("testgard"), cookie("tok-other"))).status, 403, "f12: another producer's session → 403 (non-owner rejected)");
       assertEq((await req("GET", api("o1-test"), cookie("tok-other"))).status, 403, "f13: API with another producer's session → 403");
@@ -258,7 +283,9 @@ export function runGardssalgOwnerFeaturesO1aTests(opts: { log?: boolean } = {}):
       assertTrue(profileForm(portalOn.body).length > 0, "f16a: the profile form is there with the tab open");
       assertEq(profileForm(portalOn.body), profileForm(portalOff.body), "f16b: with the tab open the profile text fields are exactly as with the flag off (O1b: booking checkbox and pause card moved to «Mine valg»)");
       const portalReal = await req("GET", "/kategori/gardssalg/eier/ektegard/portal", cookie("tok-real"));
-      assertTrue(portalReal.status === 200 && !portalReal.body.includes("data-mine-valg"), "f17: a real producer's portal gets no link");
+      assertTrue(portalReal.status === 200 && portalReal.body.includes('href="/kategori/gardssalg/eier/ektegard/valg"'), "f17: O2-5 — an allowlisted real producer's portal links to its own «Mine valg»");
+      const portalReal3 = await req("GET", "/kategori/gardssalg/eier/tredjeekte/portal", cookie("tok-real3"));
+      assertTrue(portalReal3.status === 200 && !portalReal3.body.includes("data-mine-valg"), "f17b: O2-5 — a real producer off the list gets no link");
 
       // ── (p) the page ──────────────────────────────────────────────────
       const p = await req("GET", page("testgard"), cookie("tok-test"));
@@ -267,7 +294,7 @@ export function runGardssalgOwnerFeaturesO1aTests(opts: { log?: boolean } = {}):
       assertTrue(b.includes("<h1>Mine valg</h1>") && b.includes("Testgård Sideri"), "p2: the shared «Mine valg» page for the producer");
       assertTrue(!/rett fra bonden/i.test(b), "p3: the page never names Rett fra Bonden");
       assertTrue(b.includes(PRICE_MESSAGE), "p4: the price message, verbatim");
-      const planned = R.filter((e) => e.status === "coming_soon");
+      const planned = R.filter((e) => reg.ownerFeatureStatus(e) === "coming_soon"); // run-time status (O4-3: contact.booking_email is planned while its flag is off)
       assertTrue(b.includes(`Planlagt — si fra hvis du vil ha dette (${planned.length})`), "p5: the «Planlagt» box with its count");
       assertTrue(/<details class="ep-card mv-planned" id="planlagt">/.test(b), "p6: the «Planlagt» box is closed by default");
       assertTrue(planned.every((e) => b.includes(`data-planned-key="${e.key}"`) && !b.includes(`id="valg-${e.key}"`)), "p7: every planned entry is only in the box, never a row in the main view");
@@ -288,7 +315,7 @@ export function runGardssalgOwnerFeaturesO1aTests(opts: { log?: boolean } = {}):
       const pBrake = await req("GET", page("bremsegard"), cookie("tok-br"));
       assertTrue(pBrake.body.includes('data-booking-check="admin_brake"') && pBrake.body.includes("klage fra gjest"), "p21: admin brake → «stanset av Opplevagent» with the reason");
       const apiGet = JSON.parse((await req("GET", api("o1-test"), cookie("tok-test"))).body);
-      assertTrue(apiGet.success && apiGet.features.length === 34, "p22: GET features lists the 34 entries");
+      assertTrue(apiGet.success && apiGet.features.length === 35, "p22: GET features lists the 35 entries");
       assertTrue(apiGet.features.filter((f: any) => f.status === "coming_soon").every((f: any) => f.value === null), "p23: API: no value on a planned entry");
 
       // ── (w) writes ────────────────────────────────────────────────────
@@ -455,6 +482,11 @@ export function runGardssalgOwnerFeaturesO1aTests(opts: { log?: boolean } = {}):
       assertTrue(formOn.status === 303 && !String(formOn.headers.location).includes("error="), "s18: pause off → the form accepts again");
       assertEq(bookingRows(), rowsPauseOff + 1, "s19: … and writes the booking row");
 
+      // T8 is RFB only: before the owner's choice the gårdssalg level card keeps its own words and marks nothing.
+      const pPre = (await req("GET", page("testgard"), cookie("tok-test"))).body;
+      assertTrue(pPre.includes("Du har ikke valgt nivå ennå") && pPre.includes(`data-level="bare_synlig"`) && !pPre.includes(`aria-current="true" data-level=`)
+        && !/Minst mulig|Utnytte mulighetene|Gjelder nå|Du står på standardvalgene|Valgene dine passer med|Tilpasset:|data-level-status|>Unntak</.test(pPre),
+        "l0 (T8): the gårdssalg page keeps «Bare synlig» / «Ta imot besøk» and its own level note — no RFB level status");
       // Level: «Bare synlig» switches visits off; marked only after the owner's choice.
       const lvl = await req("POST", page("testgard", "/niva"), { ...form, ...cookie("tok-test") }, "level=bare_synlig&confirmed=1");
       assertTrue(lvl.status === 303 && /endret=\d+/.test(String(lvl.headers.location)), "l1: choosing «Bare synlig» saves");

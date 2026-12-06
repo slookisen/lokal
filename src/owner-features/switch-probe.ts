@@ -43,6 +43,12 @@
 //                                 owner refresh's own decision (read-only)
 //            email:outreach       avmeld unsubscribeHeaderValues() — the header
 //                                 decision a cold send uses; nothing is sent
+//            T14a keys            the same public route handlers / MCP tools,
+//                                 as-public: the fixture's own phone, street
+//                                 address, prices, stats tiles (threshold
+//                                 forced to 0), search terms, trust score;
+//                                 indexable page / sitemap; the /en page
+//                                 (t14aReaders)
 //   restore  the fixture's stored choices (owner_feature_settings rows, the
 //            adapter columns, the pause row, the level choice, the first-login
 //            answer) are snapshotted first and restored exactly in `finally`;
@@ -82,11 +88,14 @@ import {
   OWNER_LEVELS,
   applyOwnerLevel,
   applyOwnerSingleChange,
+  deriveOwnerLevel,
   ownerFeatureChangeLog,
+  previewOwnerLevel,
   undoOwnerChange,
   type OwnerActor,
 } from "./changes";
 import { isSubjectAllowedForOwnerFeatures } from "./allowlist";
+import { ownerPilotFlagModes, type OwnerFlagMode, type OwnerPilotFlag } from "./owner-flag-mode";
 
 const VERTICAL = "rfb" as const;
 export const SWITCH_PROBE_ACTOR: OwnerActor = { actor: "admin", detail: "switch-probe" };
@@ -123,11 +132,16 @@ export const SWITCH_PROBE_ENV_FLAGS = [
   "OWNER_LOCK_ENFORCE_WRITES",
   "OUTREACH_UNSUBSCRIBE_ENABLED",
   "OWNER_ORDER_EMAIL_ENABLED",
+  "PRODUCT_IMPORT_ENABLED",
+  "OWNER_UNIFIED_SESSION_ENABLED",
+  "PRODUCT_IMPORT_OUTREACH_ENABLED",
   "RFB_DISABLE_ORDER_FOLLOWUPS",
   "PUBLIC_STATS_MIN_VIEWS",
   "STOCK_CHECK_EMAIL_ENABLED",
   "OWNER_ORDERABILITY_PORTAL_ENABLED",
   "OWNER_AUTO_UPDATES_ENABLED",
+  "PRODUCT_AUTO_SYNC_ENABLED",
+  "PRODUCT_IMPORT_STOCK_READ_ENABLED",
 ] as const;
 
 /**
@@ -135,6 +149,21 @@ export const SWITCH_PROBE_ENV_FLAGS = [
  * S4-2a): with the flag off the key is not really live in this environment,
  * so the row is FAIL with that reason.
  */
+/** T14a (dev-request 2026-10-30-rfb-eierportal-testrunde-1, punkt 8 (1)): key × surface of the eleven choices. */
+const T14A_PROBE_CASES: readonly string[] = [
+  ...["mcp_search", "mcp_info", "llms", "a2a"].map((s) => `visibility.ai_assistants × ${s}`),
+  ...["profile_html", "sitemap"].map((s) => `visibility.search_engines × ${s}`),
+  "visibility.shopping_feeds × acp_feed",
+  ...["profile_html", "json_ld", "sitemap"].map((s) => `visibility.english × ${s}`),
+  "visibility.leaderboard × leaderboard",
+  ...["contact.phone", "contact.address"].flatMap((k) =>
+    ["profile_html", "json_ld", "listing_html", "mcp_search", "mcp_info", "rest_card", "vcard", "a2a"].map((s) => `${k} × ${s}`)),
+  ...["profile_html", "json_ld", "listing_html", "mcp_search", "mcp_info", "rest_card", "vcard", "acp_feed", "a2a"].map((s) => `products.show_prices × ${s}`),
+  "stats.public_counts × profile_html",
+  "stats.public_search_terms × profile_html",
+  ...["rest_card", "vcard", "mcp_info", "a2a"].map((s) => `stats.public_trust × ${s}`),
+];
+
 export const SWITCH_PROBE_FLAG_DEPENDENCIES: Readonly<Record<string, string>> = {
   "auto.guarantee × job:knowledge_write": "OWNER_LOCK_ENFORCE_WRITES",
   "comms.unsubscribe × email:outreach": "OUTREACH_UNSUBSCRIBE_ENABLED",
@@ -147,6 +176,11 @@ export const SWITCH_PROBE_FLAG_DEPENDENCIES: Readonly<Record<string, string>> = 
   // OWNER_AUTO_UPDATES_ENABLED is off, so the probe checks it as a planned
   // entry then (409 coming_soon, no effect) and probes every option only
   // with the flag on (liveEntries reads the run-time status).
+  // products.weekly_sync (produktimport skive 4-2b) likewise: its liveFlag is
+  // PRODUCT_AUTO_SYNC_ENABLED.
+  // T14a: the eleven already enforced choices take effect only with
+  // OWNER_FEATURES_ENFORCE (enforce.ts / the visibility lookup).
+  ...Object.fromEntries(T14A_PROBE_CASES.map((id) => [id, "OWNER_FEATURES_ENFORCE"])),
 };
 const FLAG_OFF_REASON = "flag off in this environment";
 
@@ -206,6 +240,8 @@ export interface SwitchProbePlan {
   segment: string;
   allowlisted: boolean;
   env_flags: Record<string, string | null>;
+  /** The four pilot-capable owner flags: off / pilot / all (owner-flag-mode.ts). */
+  owner_flag_modes: Record<OwnerPilotFlag, OwnerFlagMode>;
   baseline: Array<{ key: string; status: string; type: string; value: OwnerFeatureValue | string; source: string; block: string | null }>;
   rows: SwitchProbePlanRow[];
   checks: string[];
@@ -218,6 +254,8 @@ export interface SwitchProbeResult {
   started_at: string;
   finished_at: string;
   env_flags: Record<string, string | null>;
+  /** The four pilot-capable owner flags: off / pilot / all (owner-flag-mode.ts). */
+  owner_flag_modes: Record<OwnerPilotFlag, OwnerFlagMode>;
   rows: SwitchProbeRow[];
   checks: SwitchProbeCheck[];
   pass: number;
@@ -372,7 +410,11 @@ interface FixtureSnapshot {
   owner_profile_pause: any[];
   owner_feature_level_choice: any[];
   owner_feature_intro: any[];
+  /** T7: the «Nyheter og tips» question state (owner_feature_prompt). */
+  owner_feature_prompt: any[];
   agent_knowledge: any;
+  /** Produktimport skive 4-2b: products.weekly_sync's column (and the sync state its «on» write resets). */
+  product_auto_sync_state: any[];
 }
 
 function tableExists(db: any, name: string): boolean {
@@ -388,9 +430,11 @@ export function snapshotFixture(db: any, agentId: string): FixtureSnapshot {
     owner_profile_pause: rows("owner_profile_pause", "agent_id = ?", agentId),
     owner_feature_level_choice: rows("owner_feature_level_choice", "vertical = ? AND subject_id = ?", VERTICAL, agentId),
     owner_feature_intro: rows("owner_feature_intro", "vertical = ? AND subject_id = ?", VERTICAL, agentId),
+    owner_feature_prompt: rows("owner_feature_prompt", "vertical = ? AND subject_id = ?", VERTICAL, agentId),
     agent_knowledge: tableExists(db, "agent_knowledge")
       ? db.prepare(`SELECT about, curated_fields FROM agent_knowledge WHERE agent_id = ?`).get(agentId) ?? null
       : null,
+    product_auto_sync_state: rows("product_auto_sync_state", "agent_id = ?", agentId),
   };
 }
 
@@ -450,9 +494,17 @@ function restoreSnapshot(db: any, agentId: string, snap: FixtureSnapshot): void 
       db.prepare(`DELETE FROM owner_feature_intro WHERE vertical = ? AND subject_id IN (${pinned})`).run(VERTICAL, agentId);
       insertRows(db, "owner_feature_intro", snap.owner_feature_intro);
     }
+    if (tableExists(db, "owner_feature_prompt")) {
+      db.prepare(`DELETE FROM owner_feature_prompt WHERE vertical = ? AND subject_id IN (${pinned})`).run(VERTICAL, agentId);
+      insertRows(db, "owner_feature_prompt", snap.owner_feature_prompt ?? []);
+    }
     if (snap.agent_knowledge) {
       db.prepare(`UPDATE agent_knowledge SET about = ?, curated_fields = ? WHERE agent_id IN (${pinned})`)
         .run(snap.agent_knowledge.about, snap.agent_knowledge.curated_fields, agentId);
+    }
+    if (tableExists(db, "product_auto_sync_state")) {
+      db.prepare(`DELETE FROM product_auto_sync_state WHERE agent_id IN (${pinned})`).run(agentId);
+      insertRows(db, "product_auto_sync_state", snap.product_auto_sync_state ?? []);
     }
     const after = resolveOwnerFeatures(VERTICAL, agentId, { db });
     const now = new Date().toISOString();
@@ -897,6 +949,373 @@ function visibilityUnobservableHint(ctx: ProbeReaderContext, surface: string): s
   }
 }
 
+// ── T14a: the eleven already enforced choices (dev-request 2026-10-30-rfb-
+// eierportal-testrunde-1, punkt 8 (1)) ─────────────────────────────────────
+// visibility.ai_assistants / .shopping_feeds / .leaderboard hide the fixture
+// on their surfaces, so they reuse the presence reader above. The others have
+// their own meaning per surface: search_engines = the page is indexable and
+// listed in the sitemap; english = the /en page, its hreflang and its sitemap
+// alternate; the S2c-1 field keys = the fixture's own phone / street address /
+// prices / stats / trust score on the public surface (read as-public, from the
+// fixture's own agent_knowledge values — nothing is written). A fixture that
+// has no such value cannot show it in the starting state: the probe then calls
+// the surface NOT_OBSERVABLE with the hint, never PASS.
+
+/** The fixture's own public field values (read-only). */
+interface FixtureFieldValues {
+  phoneDigits: string | null;
+  street: string | null;
+  prices: string[];
+}
+
+function fixtureFieldValues(ctx: ProbeReaderContext): FixtureFieldValues {
+  const { parseProductPrice } = require("../services/knowledge-service") as typeof import("../services/knowledge-service");
+  const k = ctx.db.prepare(`SELECT phone, address, products FROM agent_knowledge WHERE agent_id = ?`).get(ctx.fixture.id) as
+    | { phone: string | null; address: string | null; products: string | null } | undefined;
+  const digits = String(k?.phone || "").replace(/\D+/g, "");
+  let products: unknown[] = [];
+  try { const p = JSON.parse(k?.products || "[]"); if (Array.isArray(p)) products = p; } catch { products = []; }
+  const prices = products
+    .map((p) => (p && typeof p === "object" ? parseProductPrice(p as any).price : null))
+    .filter((x): x is string => typeof x === "string" && /\d/.test(x));
+  return {
+    phoneDigits: digits.length >= 8 ? digits.slice(-8) : null,
+    street: String(k?.address || "").trim() || null,
+    prices: [...new Set(prices)],
+  };
+}
+
+/** The T14a field keys and what they show. */
+type T14aField = "phone" | "address" | "prices" | "public_counts" | "public_search_terms" | "public_trust";
+const T14A_FIELD_KEYS: Record<string, T14aField> = {
+  "contact.phone": "phone",
+  "contact.address": "address",
+  "products.show_prices": "prices",
+  "stats.public_counts": "public_counts",
+  "stats.public_search_terms": "public_search_terms",
+  "stats.public_trust": "public_trust",
+};
+
+/** The surfaces each T14a field key is read on (= its registry surfaces). */
+const T14A_FIELD_SURFACES: Record<T14aField, string[]> = {
+  phone: ["profile_html", "json_ld", "listing_html", "mcp_search", "mcp_info", "rest_card", "vcard", "a2a"],
+  address: ["profile_html", "json_ld", "listing_html", "mcp_search", "mcp_info", "rest_card", "vcard", "a2a"],
+  prices: ["profile_html", "json_ld", "listing_html", "mcp_search", "mcp_info", "rest_card", "vcard", "acp_feed", "a2a"],
+  public_counts: ["profile_html"],
+  public_search_terms: ["profile_html"],
+  public_trust: ["rest_card", "vcard", "mcp_info", "a2a"],
+};
+
+const T14A_FIELD_HINT: Record<T14aField, string> = {
+  phone: "testprodusenten har ikke noe telefonnummer i agent_knowledge.phone",
+  address: "testprodusenten har ingen gateadresse i agent_knowledge.address",
+  prices: "testprodusenten har ingen produkter med pris i agent_knowledge.products (på forsiden: bare en pris i produktnavnet, på et av de tre øverste kortene for eide profiler)",
+  public_counts: "statistikkflisene vises ikke på profilsiden selv med terskel 0",
+  public_search_terms: "testprodusenten har ingen søkeord (samtaler) som profilsiden kan vise",
+  public_trust: "testprodusenten har ingen tillitsscore",
+};
+
+/** The page / list / tool readings the T14a readers share, as-public. */
+function t14aReads(ctx: ProbeReaderContext) {
+  const kit = visKit(ctx);
+  const f = ctx.fixture;
+  const call = (h: string, path: string, o: Parameters<typeof probeReq>[2] = {}, lang?: string) => {
+    const req = probeReq(ctx, path, o);
+    if (lang) req.lang = lang;
+    return invokeHandler(ctx, kit.handlers[h], req);
+  };
+  const text = (r: HandlerResult) => (typeof r.body === "string" ? r.body : JSON.stringify(r.body ?? ""));
+  const json = (x: unknown) => JSON.stringify(x ?? null);
+  const pageRes = (lang?: string) => call("produsent", `/produsent/${f.slug}`, { params: { slug: f.slug } }, lang);
+  const ldOf = (html: string) => [...html.matchAll(LD_RE)].map((m) => m[1]).join("\n");
+  const visible = (html: string) => html.replace(LD_RE, "").replace(/<!--[\s\S]*?-->/g, "");
+  const hasName = (s: string) => s.includes(f.name) || s.includes(htmlEscape(f.name));
+  const isPage = (r: HandlerResult) => r.status === 200 && hasName(text(r)) && !text(r).includes("Midlertidig pause");
+  const homeCard = async () => {
+    const h = text(await call("home", "/"));
+    const at = h.indexOf(`<a href="/produsent/${f.slug}" class="pc pc-`);
+    return at < 0 ? "" : h.slice(at, h.indexOf("</a>", at));
+  };
+  const cityNode = async () => {
+    if (!f.citySlug) return undefined;
+    const html = text(await call("city", `/${f.citySlug}`, { params: { city: f.citySlug } }));
+    const found: any[] = [];
+    const walk = (x: any) => {
+      if (Array.isArray(x)) x.forEach(walk);
+      else if (x && typeof x === "object") {
+        if (x["@type"] === "LocalBusiness" && x.name === f.name) found.push(x);
+        Object.values(x).forEach(walk);
+      }
+    };
+    for (const m of html.matchAll(LD_RE)) { try { walk(JSON.parse(m[1])); } catch { /* not JSON */ } }
+    return found[0];
+  };
+  const searchBlock = async () => {
+    const t = await kit.tool("lokal_search", { query: f.name });
+    return t.includes(`**1. ${f.name}**`) ? t : "";
+  };
+  const restSearch = async () =>
+    ((await call("search", "/api/marketplace/search", { query: { q: f.name, heleNorge: "true" } })).body?.results ?? []).find((r: any) => r?.agent?.id === f.id);
+  const findOffer = async () => {
+    if (!f.productName || f.lat === null || f.lng === null) return undefined;
+    const t = await kit.tool("lokal_find_offers", { items: [f.productName.toLowerCase()], lat: f.lat, lng: f.lng });
+    let parsed: any;
+    try { parsed = JSON.parse(t); } catch { return undefined; }
+    return (Array.isArray(parsed) ? parsed : [parsed]).flatMap((x: any) => x?.offers ?? []).find((o: any) => o?.producer?.agent_id === f.id);
+  };
+  const lokalInfo = () => kit.tool("lokal_info", { agentId: f.id });
+  const resource = async () => {
+    const r = await kit.resource("producer-detail", new URL(`lokal://producers/${f.id}`));
+    try { return JSON.parse(String(r?.contents?.[0]?.text ?? "")); } catch { return undefined; }
+  };
+  const card = async () => (await call("card", `/api/marketplace/agents/${f.id}/card`, { params: { id: f.id } })).body;
+  const info = async () => (await call("info", `/api/marketplace/agents/${f.id}/info`, { params: { id: f.id } })).body;
+  const vcard = async () => text(await call("vcard", `/api/marketplace/agents/${f.id}/vcard`, { params: { id: f.id } }));
+  const a2aInfo = async () =>
+    (await call("a2a", "/a2a", { method: "POST", body: { jsonrpc: "2.0", id: 1, method: "agent/info", params: { agentId: f.id } } })).body?.result?.artifacts?.[0];
+  const feedItems = async () => {
+    const out: any[] = [];
+    for (let page = 0, offset = 0; page < FEED_MAX_PAGES; page++, offset += FEED_PAGE_LIMIT) {
+      const q: Record<string, string> = { limit: String(FEED_PAGE_LIMIT), offset: String(offset) };
+      if (f.city) q.city = f.city;
+      const b = (await call("feed", "/api/marketplace/catalog/feed", { query: q })).body;
+      const items: any[] = b?.items ?? [];
+      out.push(...items.filter((i: any) => i?.seller?.agent_id === f.id));
+      if (items.length < FEED_PAGE_LIMIT || offset + items.length >= Number(b?.total ?? 0)) break;
+    }
+    return out;
+  };
+  const acpCsv = async () => text(await call("acp", "/api/marketplace/catalog/acp-feed.csv"));
+  return { kit, f, text, json, pageRes, ldOf, visible, isPage, homeCard, cityNode, searchBlock, restSearch, findOffer, lokalInfo, resource, card, info, vcard, a2aInfo, feedItems, acpCsv };
+}
+
+/** Per endpoint of one surface: does the field show for the fixture right now? */
+async function t14aFieldEndpoints(ctx: ProbeReaderContext, field: T14aField, surface: string, v: FixtureFieldValues): Promise<Record<string, boolean>> {
+  const r = t14aReads(ctx);
+  const squash = (s: string) => s.replace(/[\s .\-]/g, "");
+  const eps: Record<string, () => Promise<boolean>> = {};
+  if (field === "phone") {
+    const d = v.phoneDigits;
+    const has = (s: string) => !!d && squash(s).includes(d);
+    const contactPhone = (x: any) => !!d && has(String(x?.contact?.phone ?? ""));
+    switch (surface) {
+      case "profile_html": eps.produsent = async () => has(r.visible(r.text(await r.pageRes()))); break;
+      case "json_ld": eps.produsent_jsonld = async () => r.ldOf(r.text(await r.pageRes())).includes('"telephone"'); break;
+      case "listing_html":
+        eps.home_cards = async () => has(await r.homeCard());
+        eps.city_jsonld = async () => has(String((await r.cityNode())?.telephone ?? ""));
+        break;
+      case "mcp_search":
+        eps.lokal_search = async () => (await r.searchBlock()).includes("📞");
+        eps.rest_search = async () => contactPhone(await r.restSearch());
+        eps.lokal_find_offers = async () => has(String((await r.findOffer())?.producer?.phone ?? ""));
+        break;
+      case "mcp_info":
+        eps.lokal_info = async () => (await r.lokalInfo()).includes("📞");
+        eps.mcp_resource = async () => has(String((await r.resource())?.knowledge?.phone ?? ""));
+        break;
+      case "rest_card":
+        eps.card = async () => contactPhone(await r.card());
+        eps.info = async () => has(String((await r.info())?.data?.knowledge?.phone ?? ""));
+        break;
+      case "vcard": eps.vcard = async () => (await r.vcard()).includes("\r\nTEL;"); break;
+      case "a2a": eps.agent_info = async () => has(r.json(await r.a2aInfo())); break;
+    }
+  } else if (field === "address") {
+    const st = v.street;
+    const has = (s: string) => !!st && s.includes(st);
+    switch (surface) {
+      case "profile_html": eps.produsent = async () => has(r.visible(r.text(await r.pageRes()))); break;
+      case "json_ld": eps.produsent_jsonld = async () => { const ld = r.ldOf(r.text(await r.pageRes())); return ld.includes('"streetAddress"') && has(ld); }; break;
+      case "listing_html":
+        eps.home_cards = async () => has(await r.homeCard());
+        eps.city_jsonld = async () => has(String((await r.cityNode())?.address?.streetAddress ?? ""));
+        break;
+      case "mcp_search":
+        eps.lokal_search = async () => has(await r.searchBlock());
+        eps.rest_search = async () => has(String((await r.restSearch())?.contact?.address ?? ""));
+        break;
+      case "mcp_info":
+        eps.lokal_info = async () => has(await r.lokalInfo());
+        eps.mcp_resource = async () => has(String((await r.resource())?.knowledge?.address ?? ""));
+        break;
+      case "rest_card":
+        eps.card = async () => has(String((await r.card())?.contact?.address ?? ""));
+        eps.info = async () => has(String((await r.info())?.data?.knowledge?.address ?? ""));
+        break;
+      case "vcard": eps.vcard = async () => has(await r.vcard()); break;
+      case "a2a": eps.agent_info = async () => has(r.json(await r.a2aInfo())); break;
+    }
+  } else if (field === "prices") {
+    const has = (s: string) => v.prices.length > 0 && v.prices.some((p) => s.includes(p));
+    switch (surface) {
+      case "profile_html": eps.produsent = async () => r.visible(r.text(await r.pageRes())).includes('class="prod-price"'); break;
+      case "json_ld": eps.produsent_jsonld = async () => { const ld = r.ldOf(r.text(await r.pageRes())); return ld.includes('"makesOffer"') && ld.includes('"price"'); }; break;
+      // Only a price written into a product name reaches the front-page card (the city JSON-LD carries none).
+      case "listing_html": eps.home_cards = async () => has(await r.homeCard()); break;
+      // lokal_find_offers keeps the price by design (the order path), so it is not read here.
+      case "mcp_search":
+        eps.lokal_search = async () => has(await r.searchBlock());
+        eps.rest_search = async () => has(r.json((await r.restSearch())?.products));
+        break;
+      case "mcp_info":
+        eps.lokal_info = async () => has(await r.lokalInfo());
+        eps.mcp_resource = async () => has(r.json((await r.resource())?.knowledge?.products));
+        break;
+      case "rest_card":
+        eps.card = async () => has(r.json((await r.card())?.products));
+        eps.info = async () => has(r.json((await r.info())?.data?.knowledge?.products));
+        break;
+      case "vcard": eps.vcard = async () => has(await r.vcard()); break;
+      case "acp_feed":
+        eps.feed = async () => (await r.feedItems()).some((i: any) => typeof i?.price?.amount === "number");
+        eps.acp_csv = async () => (await r.acpCsv()).includes(`/produsent/${r.f.slug},`);
+        break;
+      case "a2a": eps.agent_info = async () => has(r.json(await r.a2aInfo())); break;
+    }
+  } else if (field === "public_counts") {
+    // The tiles also follow the public threshold (S2f); forced to 0 here, so only the switch decides.
+    const th = require("../services/public-stats-threshold") as typeof import("../services/public-stats-threshold");
+    if (surface === "profile_html") {
+      eps.produsent = async () => th.runWithPublicStatsMinViews(0, async () => r.visible(r.text(await r.pageRes())).includes('class="pf-stat" data-stat="human"'));
+    }
+  } else if (field === "public_search_terms") {
+    if (surface === "profile_html") eps.produsent = async () => r.visible(r.text(await r.pageRes())).includes("Hva folk søker etter");
+  } else if (field === "public_trust") {
+    switch (surface) {
+      case "rest_card":
+        eps.card = async () => typeof (await r.card())?.["x-lokal"]?.trustScore === "number";
+        eps.info = async () => typeof (await r.info())?.data?.agent?.trustScore === "number";
+        break;
+      case "vcard": eps.vcard = async () => (await r.vcard()).includes("X-LOKAL-TRUST-SCORE"); break;
+      case "mcp_info": eps.mcp_resource = async () => typeof (await r.resource())?.agent?.trustScore === "number"; break;
+      case "a2a": eps.agent_info = async () => r.json(await r.a2aInfo()).includes('"trustScore"'); break;
+    }
+  }
+  if (Object.keys(eps).length === 0) throw new Error(`no T14a reader for ${field} × ${surface}`);
+  const out: Record<string, boolean> = {};
+  for (const [name, fn] of Object.entries(eps)) out[name] = await fn();
+  return out;
+}
+
+/** A T14a switch field (contact.phone, products.show_prices, stats.*): the field shown / gone. */
+function t14aFieldReader(field: T14aField, surface: string): SurfaceReader {
+  return async (ctx) => {
+    const { runAsPublicView } = require("../services/agent-visibility") as typeof import("../services/agent-visibility");
+    return runAsPublicView(async () => {
+      const v = fixtureFieldValues(ctx);
+      const endpoints = await t14aFieldEndpoints(ctx, field, surface, v);
+      // The hint blames the fixture, so it is only given when the fixture value is
+      // really missing (B3): a fixture that HAS the value and still shows nothing is a FAIL.
+      // Exceptions that depend on data, not on the switch: the stats fields, and the
+      // price on the front-page cards (only a price in a product name reaches them).
+      const fixtureLacksValue = field === "phone" ? v.phoneDigits === null
+        // Prices: the front-page cards (only a price in a product name reaches them) and the shopping
+        // feed when the fixture is not in it at all (acp_csv names no fixture row) are structural.
+        : field === "prices" ? v.prices.length === 0 || surface === "listing_html" || (surface === "acp_feed" && endpoints.acp_csv === false)
+        : true;
+      const hint = Object.values(endpoints).some(Boolean) || !fixtureLacksValue ? undefined : T14A_FIELD_HINT[field];
+      return { endpoints, requireAll: !LIST_SURFACES.has(surface), ...(hint ? { unobservableHint: hint } : {}) };
+    });
+  };
+}
+
+/**
+ * contact.address (choice): one endpoint per option — `full` = the street
+ * address is shown (every endpoint of a single-object surface, one of a list
+ * surface), `place` = it is shown nowhere on the surface.
+ */
+function t14aAddressReader(surface: string): SurfaceReader {
+  return async (ctx) => {
+    const { runAsPublicView } = require("../services/agent-visibility") as typeof import("../services/agent-visibility");
+    return runAsPublicView(async () => {
+      const v = fixtureFieldValues(ctx);
+      const eps = await t14aFieldEndpoints(ctx, "address", surface, v);
+      const vals = Object.values(eps);
+      const full = LIST_SURFACES.has(surface) ? vals.some(Boolean) : vals.length > 0 && vals.every(Boolean);
+      const place = vals.length > 0 && vals.every((x) => !x);
+      const detail = `gateadresse ${Object.entries(eps).map(([k, x]) => `${k}=${x ? "ja" : "nei"}`).join(", ")}${v.street ? "" : ` (${T14A_FIELD_HINT.address})`}`;
+      const endpoints = { full: full && !!v.street, place: place && !!v.street };
+      // Only «no street address at all» is a fixture reason (B3): with a street address a
+      // surface that does not show it under «full» is a FAIL, never «not observable».
+      const hint = endpoints.full || v.street ? undefined : T14A_FIELD_HINT.address;
+      return { endpoints, detail, ...(hint ? { unobservableHint: hint } : {}) };
+    });
+  };
+}
+
+/** visibility.search_engines and visibility.english: their own meaning per surface. */
+function t14aVisibilityReader(key: "visibility.search_engines" | "visibility.english", surface: string): SurfaceReader {
+  return async (ctx) => {
+    const { runAsPublicView } = require("../services/agent-visibility") as typeof import("../services/agent-visibility");
+    return runAsPublicView(async () => {
+      const r = t14aReads(ctx);
+      const slug = r.f.slug;
+      const eps: Record<string, () => Promise<boolean>> = {};
+      if (key === "visibility.search_engines") {
+        if (surface === "profile_html") {
+          eps.produsent_indexable = async () => {
+            const res = await r.pageRes();
+            return r.isPage(res) && !r.text(res).includes('<meta name="robots" content="noindex">') && res.headers["x-robots-tag"] === undefined;
+          };
+        } else if (surface === "sitemap") {
+          eps.sitemap_xml = async () => r.kit.buildSitemapXml().includes(`/produsent/${slug}</loc>`);
+        }
+      } else if (surface === "profile_html") {
+        eps.produsent_en = async () => r.isPage(await r.pageRes("en"));
+        eps.produsent_hreflang = async () => r.text(await r.pageRes()).includes(`hreflang="en" href="https://rettfrabonden.com/en/produsent/${slug}"`);
+      } else if (surface === "json_ld") {
+        eps.produsent_en_jsonld = async () => {
+          const res = await r.pageRes("en");
+          return res.status === 200 && r.ldOf(r.text(res)).includes(`"name":"${jsonInner(r.f.name)}"`);
+        };
+      } else if (surface === "sitemap") {
+        eps.sitemap_en = async () => r.kit.buildSitemapXml().includes(`/en/produsent/${slug}</loc>`);
+      }
+      if (Object.keys(eps).length === 0) throw new Error(`no T14a reader for ${key} × ${surface}`);
+      const endpoints: Record<string, boolean> = {};
+      for (const [name, fn] of Object.entries(eps)) endpoints[name] = await fn();
+      return { endpoints, requireAll: true };
+    });
+  };
+}
+
+/** The T14a readers, keyed like OWNER_FEATURE_MATRIX_CASES (key × surface). */
+function t14aReaders(): Record<string, SurfaceReaderDef> {
+  const out: Record<string, SurfaceReaderDef> = {};
+  const heavy = (s: string) => (HEAVY_SURFACES.has(s) ? { pollMs: HEAVY_POLL_MS } : {});
+  const presence: Array<[string, string[]]> = [
+    ["visibility.ai_assistants", ["mcp_search", "mcp_info", "llms", "a2a"]],
+    ["visibility.shopping_feeds", ["acp_feed"]],
+    ["visibility.leaderboard", ["leaderboard"]],
+  ];
+  for (const [key, surfaces] of presence) {
+    for (const s of surfaces) out[caseId(key, s)] = { read: visibilityReader(s), observe: `${s} som offentlig: testprodusenten vist / borte`, ...heavy(s) };
+  }
+  for (const s of ["profile_html", "sitemap"]) {
+    out[caseId("visibility.search_engines", s)] = {
+      read: t14aVisibilityReader("visibility.search_engines", s),
+      observe: s === "profile_html" ? "profilsiden som offentlig: indekserbar (ingen noindex) / noindex" : "sitemap.xml har profilen / ikke",
+      ...heavy(s),
+    };
+  }
+  for (const s of ["profile_html", "json_ld", "sitemap"]) {
+    out[caseId("visibility.english", s)] = {
+      read: t14aVisibilityReader("visibility.english", s),
+      observe: `${s} som offentlig: den engelske profilen (/en, hreflang, sitemap) finnes / ikke`,
+      ...heavy(s),
+    };
+  }
+  for (const [key, field] of Object.entries(T14A_FIELD_KEYS)) {
+    for (const s of T14A_FIELD_SURFACES[field]) {
+      out[caseId(key, s)] = field === "address"
+        ? { read: t14aAddressReader(s), observe: `${s} som offentlig: full adresse (full) / bare sted (place)`, ...heavy(s) }
+        : { read: t14aFieldReader(field, s), observe: `${s} som offentlig: feltet (${field}) vist / borte`, ...heavy(s) };
+    }
+  }
+  return out;
+}
+
 function recipientDecision(ctx: ProbeReaderContext): { eligible: boolean; detail: string } {
   const { resolveOrderNotificationRecipient } = require("../services/order-notify-service") as typeof import("../services/order-notify-service");
   const r = resolveOrderNotificationRecipient(ctx.fixture.id);
@@ -981,6 +1400,17 @@ const autoUpdatesJobSync = (ctx: ProbeReaderContext): SurfaceObservation => {
   };
 };
 
+// products.weekly_sync (produktimport skive 4-2b): the weekly job's own
+// selection rule for the fixture (dueAutoSyncProfiles: mode 'weekly' and
+// agents.is_verified = 1), on the probe's db. Decision only: nothing is
+// fetched or written.
+const productWeeklySyncJobSync = (ctx: ProbeReaderContext): SurfaceObservation => {
+  const { productWeeklySyncSelected } = require("./product-weekly-sync") as typeof import("./product-weekly-sync");
+  const taken = productWeeklySyncSelected(ctx.db, ctx.fixture.id);
+  const flag = flagOn(ctx.env, "PRODUCT_AUTO_SYNC_ENABLED") ? "" : " (PRODUCT_AUTO_SYNC_ENABLED er av: den ukentlige jobben kjører ikke i dette miljøet)";
+  return { endpoints: { weekly_sync_job: taken }, detail: `den ukentlige produktjobben ${taken ? "tar med profilen" : "hopper over profilen"}${flag}` };
+};
+
 const outreachSync = (ctx: ProbeReaderContext): SurfaceObservation => {
   const av = require("../services/avmeld-service") as typeof import("../services/avmeld-service");
   const to = ctx.fixture.outreachEmail;
@@ -1045,6 +1475,7 @@ export function defaultSwitchProbeReaders(): Record<string, SurfaceReaderDef> {
     "products.stock_check × email:stock_check": syncReader(stockCheckMailSync, "allowlist + stockCheckOn() + resolveOrderNotificationRecipient(): lagerpåminnelse sendes / sendes ikke"),
     "products.stock_check × job:stock_check": syncReader(stockCheckJobSync, "allowlist + stockCheckOn(): jobben tar med / hopper over produsenten"),
     "products.stock_check × owner_portal": syncReader(stockCheckPortalSync, "allowlist + stockCheckOn(): banneret i eierportalen kan vises / vises ikke"),
+    "products.weekly_sync × job:product_weekly_sync": syncReader(productWeeklySyncJobSync, "product_sync_mode + is_verified (dueAutoSyncProfiles' regel): den ukentlige produktjobben tar med / hopper over profilen"),
   };
   for (const s of VISIBILITY_SURFACES) {
     out[caseId("visibility.profile", s)] = {
@@ -1052,6 +1483,8 @@ export function defaultSwitchProbeReaders(): Record<string, SurfaceReaderDef> {
       ...(HEAVY_SURFACES.has(s) ? { pollMs: HEAVY_POLL_MS } : {}),
     };
   }
+  // T14a: the eleven already enforced choices.
+  Object.assign(out, t14aReaders());
   return out;
 }
 
@@ -1067,6 +1500,9 @@ const PLANNED_CHECKS = [
   "requirement_unmet:<key> — uoppfylt krav → 409 requirement_not_met, ingen lagring, ingen effekt (rullet tilbake)",
   "level:<nivå> — nivået gir samme effekt som enkeltbryterne",
   "undo:level:<nivå> / undo:single:<key> — «Angre» gjenoppretter effekten",
+  "level_preview:<nivå> — forhåndsvisningen skriver ingenting, er lik det bekreftelsen gjør, og harde krav er tomme hvis og bare hvis isEligibleForRealOrder() er sann med bestillinger på (T10)",
+  "level_derived:<nivå> — etter nivået regnes nettopp dette nivået ut fra bryterne, uten unntak (T10)",
+  "level_invariants:<nivå> — nivået endrer aldri comms.news eller visibility.profile, og orderGateReady slår aldri av en eier som har bestillinger på (T10)",
   "no_surface:<key> — live-nøkkel uten flater: skriving + endringslogg",
   "choice:<key> — hvert valg som tilbys skrives (og tilbake); flaten viser effekten av akkurat det valget",
   "public_stats_threshold — «Vis som offentlig»: statistikkflisene på profilsiden vises bare med minst PUBLIC_STATS_MIN_VIEWS sidevisninger fra mennesker siste 12 mnd (eierens «Sett»), prøvd på begge sider av terskelen",
@@ -1091,6 +1527,7 @@ export function planSwitchProbe(db: any, agentId: string, env: NodeJS.ProcessEnv
     segment: resolved.subject.segment,
     allowlisted: isSubjectAllowedForOwnerFeatures(VERTICAL, agentId, env),
     env_flags: envFlags(env),
+    owner_flag_modes: ownerPilotFlagModes(env),
     baseline: liveEntries(env).map((e) => {
       const r = resolved.byKey[e.key];
       return { key: e.key, status: e.status, type: e.type, value: displayValue(e, r.value), source: r.source, block: r.block };
@@ -1273,7 +1710,9 @@ async function probeSwitch(c: Ctx, e: OwnerFeatureEntry, baseline: OwnerFeatureV
     for (const s of surfaces) {
       const def = c.readers[caseId(e.key, s)];
       let ref = (await readSafe(def, c.readerCtx)).obs;
-      if (isVisibilitySurface(s) && ref && !anyEndpoint(ref)) {
+      // A T14a reader names a fixture reason (hint) only when the fixture value is missing (B3):
+      // without one, a value that should show and does not is a FAIL below, not «not observable».
+      if (isVisibilitySurface(s) && ref && !anyEndpoint(ref) && (!(e.key in T14A_FIELD_KEYS) || ref.unobservableHint)) {
         // Not seen at the first read: give it the normal wait before calling it unobservable.
         const again = await awaitEffect(c, def, true, null, Date.now());
         if (again.obs) ref = again.obs;
@@ -1373,6 +1812,17 @@ async function probeChoice(c: Ctx, e: OwnerFeatureEntry, baseline: OwnerFeatureV
   const dirs = choiceDirections(e, baseline);
   const surfaces = e.surfaces.filter((s) => c.readers[caseId(e.key, s)]);
   for (const s of e.surfaces) if (!c.readers[caseId(e.key, s)]) missingReaderRows(c, e, s, dirs);
+  // T14a (contact.address): a surface that cannot show the starting option's
+  // effect in the starting state (its reader says why: no street address, the
+  // fixture not on that surface) proves nothing either way → NOT_OBSERVABLE,
+  // never PASS and no false FAIL. A reader that throws here stays a FAIL below.
+  const unobservable = new Map<string, string>();
+  if (typeof baseline === "string") {
+    for (const s of surfaces) {
+      const ref = (await readSafe(c.readers[caseId(e.key, s)], c.readerCtx)).obs;
+      if (ref && ref.unobservableHint && ref.endpoints[baseline] !== true) unobservable.set(s, `${ref.unobservableHint} (${describe(ref)})`);
+    }
+  }
   for (const d of dirs) {
     const value = d.slice("value:".length);
     const before = maxAuditId(c.db, c.agentId);
@@ -1382,6 +1832,15 @@ async function probeChoice(c: Ctx, e: OwnerFeatureEntry, baseline: OwnerFeatureV
     const logged = w.kind === "ok" && w.changed ? changeLogged(c, e.key, value, before) : w.kind === "ok" ? null : false;
     c.afterFlip?.(e.key, d);
     for (const s of surfaces) {
+      const why = unobservable.get(s);
+      if (why && w.kind === "ok" && logged !== false) {
+        pushRow(c, {
+          key: e.key, surface: s, direction: d, pass: false, notObservable: why,
+          observed: `ikke observerbar: ${why}`, expected: `effekten av «${value}»`,
+          ms_to_effect: null, write_status: status, change_logged: logged, discriminating: false, reason: why,
+        });
+        continue;
+      }
       const r = await awaitChoiceEffect(c, c.readers[caseId(e.key, s)], value, t0);
       const writeOk = w.kind === "ok";
       pushRow(c, {
@@ -1660,6 +2119,105 @@ function checkLevels(c: Ctx, baseline: ResolvedOwnerFeatures): void {
   }
 }
 
+/** The fixture's real-order gate as it would answer with orders on (always rolled back). */
+function gateWithOrdersOn(c: Ctx): boolean {
+  const { isEligibleForRealOrder } = require("../services/cart-service") as typeof import("../services/cart-service");
+  let out = false;
+  try {
+    c.db.transaction(() => {
+      c.db.prepare(`UPDATE agents SET order_notifications_opt_in = 1 WHERE id = ? AND ${FIXTURE_PIN}`).run(c.agentId);
+      out = isEligibleForRealOrder(c.agentId, c.db);
+      throw new CheckRollback();
+    })();
+  } catch (err) {
+    if (!(err instanceof CheckRollback)) throw err;
+  }
+  return out;
+}
+
+const LEVEL_INVARIANT_KEYS = ["comms.news", "visibility.profile"] as const;
+
+/**
+ * T10 (dev-request 2026-10-30-rfb-eierportal-testrunde-1, punkt 3): per level
+ *   level_preview     the preview writes nothing (stored state, audit, effects),
+ *                     equals what the confirmed level then does (changed and
+ *                     skipped keys), and its hard requirements are empty iff
+ *                     isEligibleForRealOrder() is true with orders on (a level
+ *                     that switches orders on; else always empty);
+ *   level_derived     after the level, deriveOwnerLevel() gives exactly that
+ *                     level with no exceptions;
+ *   level_invariants  the level leaves comms.news and visibility.profile as
+ *                     they were; with orders on, the profile made not ready
+ *                     (cross-check cleared, rolled back) and the level applied
+ *                     again leaves orders on and writes nothing.
+ */
+function checkLevelsT10(c: Ctx, baseline: ResolvedOwnerFeatures): void {
+  const allKeys = liveEntries(c.env).map((e) => e.key);
+  for (const level of OWNER_LEVELS) {
+    restoreValues(c, baseline, allKeys);
+    const o = { db: c.db, env: c.env };
+    // level_preview
+    const stored0 = JSON.stringify(snapshotFixture(c.db, c.agentId));
+    const audit0 = maxAuditId(c.db, c.agentId);
+    const sig0 = effectSignature(c);
+    const before = resolvedNow(c);
+    const p = previewOwnerLevel(VERTICAL, c.agentId, level.key, o);
+    const noWrite = JSON.stringify(snapshotFixture(c.db, c.agentId)) === stored0 && maxAuditId(c.db, c.agentId) === audit0 && effectSignature(c) === sig0;
+    const hard = p?.requirements?.hard ?? [];
+    const switchesOn = level.values.some(([k, v]) => k === "orders.enabled" && v === true) && before.byKey["orders.enabled"]?.value !== true;
+    const gate = gateWithOrdersOn(c);
+    const hardOk = switchesOn ? (hard.length === 0) === gate : hard.length === 0;
+    const out = applyOwnerLevel(VERTICAL, c.agentId, level.key, SWITCH_PROBE_ACTOR, o);
+    const keys = (xs: string[]) => JSON.stringify([...xs].sort());
+    const same = !!p && (out.kind === "ok"
+      ? keys(out.changed) === keys(p.changes.map((x) => x.key)) && keys(out.skipped.map((x) => x.key)) === keys(p.skipped.map((x) => x.key))
+      : out.kind === "not_ready" && hard.length > 0 && maxAuditId(c.db, c.agentId) === audit0);
+    addCheck(c, {
+      check: `level_preview:${level.key}`, pass: noWrite && hardOk && same,
+      observed: `forhåndsvisning ${noWrite ? "skrev ingenting" : "SKREV"}; endres: ${p?.changes.map((x) => x.key).join(", ") || "—"}; harde krav: ${hard.map((h) => h.code).join(", ") || "ingen"}; porten med bestillinger på: ${gate ? "ja" : "nei"}; bekreftet → ${out.kind}${out.kind === "ok" ? ` (${out.changed.join(", ") || "ingen endring"})` : ""}`,
+      ...(!noWrite ? { reason: "forhåndsvisningen skrev noe" } : !hardOk ? { reason: "harde krav stemmer ikke med isEligibleForRealOrder() med bestillinger på" } : !same ? { reason: "forhåndsvisningen er ulik det bekreftelsen gjorde" } : {}),
+    });
+    // level_derived
+    const after = resolvedNow(c);
+    const d = deriveOwnerLevel(after, OWNER_LEVELS);
+    const derivedOk = out.kind === "ok" && !!d && d.level.key === level.key && d.exceptions.length === 0;
+    addCheck(c, {
+      check: `level_derived:${level.key}`, pass: derivedOk,
+      observed: d ? `utregnet nivå: ${d.level.key}, ${d.exceptions.length} unntak` : "ingen nivå regnet ut",
+      ...(derivedOk ? {} : { reason: out.kind !== "ok" ? `nivået ble ikke brukt (${out.kind})` : "bryterne gir ikke nettopp dette nivået" }),
+    });
+    // level_invariants
+    const unchanged = LEVEL_INVARIANT_KEYS.every((k) => sameValue(before.byKey[k]?.value, after.byKey[k]?.value));
+    const presetClean = level.values.every(([k]) => !(LEVEL_INVARIANT_KEYS as readonly string[]).includes(k));
+    let keepsOn = true;
+    let keepsOnNote = "bestillinger av — ikke relevant";
+    if (after.byKey["orders.enabled"]?.value === true) {
+      try {
+        c.db.transaction(() => {
+          c.db.prepare(
+            `UPDATE agent_knowledge SET verification_status = 'pending'
+              WHERE agent_id = ? AND agent_id IN (SELECT id FROM agents WHERE id = ? AND ${FIXTURE_PIN})`,
+          ).run(c.agentId, c.agentId);
+          const a1 = maxAuditId(c.db, c.agentId);
+          const again = applyOwnerLevel(VERTICAL, c.agentId, level.key, SWITCH_PROBE_ACTOR, o);
+          const still = resolvedNow(c).byKey["orders.enabled"]?.value === true;
+          keepsOn = again.kind === "ok" && still && maxAuditId(c.db, c.agentId) === a1;
+          keepsOnNote = `ikke klar (rullet tilbake): nivået på nytt → ${again.kind}; bestillinger ${still ? "fortsatt på" : "AV"}`;
+          throw new CheckRollback();
+        })();
+      } catch (err: any) {
+        if (!(err instanceof CheckRollback)) { keepsOn = false; keepsOnNote = `feil: ${String(err?.message || err)}`; }
+      }
+    }
+    addCheck(c, {
+      check: `level_invariants:${level.key}`, pass: unchanged && presetClean && keepsOn,
+      observed: `${LEVEL_INVARIANT_KEYS.map((k) => `${k}: ${JSON.stringify(before.byKey[k]?.value ?? null)} → ${JSON.stringify(after.byKey[k]?.value ?? null)}`).join("; ")}; ${keepsOnNote}`,
+      ...(!unchanged ? { reason: "nivået endret comms.news eller visibility.profile" } : !presetClean ? { reason: "nivået har en forbudt nøkkel" } : !keepsOn ? { reason: "orderGateReady endret en eier som har bestillinger på" } : {}),
+    });
+    restoreValues(c, baseline, allKeys);
+  }
+}
+
 /** «Angre» on one switch restores the effect (every plain live switch). */
 async function checkUndoSingle(c: Ctx, baseline: ResolvedOwnerFeatures): Promise<void> {
   for (const e of liveEntries(c.env)) {
@@ -1776,7 +2334,7 @@ export function dryRunSwitchProbe(agentId: string, opts: SwitchProbeOptions = {}
   const plan = planSwitchProbe(db, agentId, env, { ...defaultSwitchProbeReaders(), ...(opts.readers || {}) });
   const result: SwitchProbeResult & { plan: SwitchProbePlan } = {
     ok: true, dry_run: true, agent_id: agentId, started_at: started, finished_at: new Date().toISOString(),
-    env_flags: plan.env_flags, rows: [], checks: [], pass: 0, fail: 0, not_observable: 0, restored: true, restore_diff: [], side_effects: [],
+    env_flags: plan.env_flags, owner_flag_modes: plan.owner_flag_modes, rows: [], checks: [], pass: 0, fail: 0, not_observable: 0, restored: true, restore_diff: [], side_effects: [],
     ready_for_daniel_test: false, markdown: renderSwitchProbePlanMarkdown(plan, started), plan,
   };
   return result;
@@ -1835,6 +2393,7 @@ export async function runSwitchProbe(agentId: string, opts: SwitchProbeOptions =
     checkComingSoon(c);
     checkRequirements(c);
     checkLevels(c, baseline);
+    checkLevelsT10(c, baseline);
     await checkUndoSingle(c, baseline);
     await checkPublicStatsThreshold(c);
   } catch (e: any) {
@@ -1872,6 +2431,7 @@ export async function runSwitchProbe(agentId: string, opts: SwitchProbeOptions =
     started_at: started,
     finished_at: new Date().toISOString(),
     env_flags: envFlags(env),
+    owner_flag_modes: ownerPilotFlagModes(env),
     rows: c.rows,
     checks: c.checks,
     pass,
@@ -1900,6 +2460,8 @@ export function renderSwitchProbePlanMarkdown(plan: SwitchProbePlan, at: string)
   lines.push(`- Planlagte rader: ${plan.rows.length} · uten effektleser: ${plan.rows.filter((r) => !r.reader).length}`, "");
   lines.push("| Nøkkel | Flate | Retning | Type | Effektleser |", "|---|---|---|---|---|");
   for (const r of plan.rows) lines.push(`| ${r.key} | ${r.surface} | ${r.direction} | ${r.kind} | ${r.reader ? "ja" : "NEI"} |`);
+  lines.push("", "## Eierflagg med pilotmodus", "", "| Flagg | Modus |", "|---|---|");
+  for (const [k, m] of Object.entries(plan.owner_flag_modes)) lines.push(`| ${k} | ${m} |`);
   lines.push("", "## Startverdier", "", "| Nøkkel | Verdi | Kilde | Sperre |", "|---|---|---|---|");
   for (const b of plan.baseline) lines.push(`| ${b.key} | ${cell(JSON.stringify(b.value))} | ${b.source} | ${b.block ?? ""} |`);
   lines.push("", "## Ekstra kontroller", "");
@@ -1920,6 +2482,8 @@ export function renderSwitchProbeMarkdown(r: SwitchProbeResult): string {
   if (r.error) lines.push(`- Kjøringen ble avbrutt: ${cell(r.error)}`);
   lines.push("", "## Miljøflagg", "", "| Flagg | Verdi |", "|---|---|");
   for (const [k, v] of Object.entries(r.env_flags)) lines.push(`| ${k} | ${v === null ? "(ikke satt)" : cell(v)} |`);
+  lines.push("", "## Eierflagg med pilotmodus", "", "«pilot» = bare produsenter i OWNER_FEATURES_ALLOWED_SUBJECTS; «all» = alle verifiserte eiere («1»/«true»); «off» = av.", "", "| Flagg | Modus |", "|---|---|");
+  for (const [k, m] of Object.entries(r.owner_flag_modes)) lines.push(`| ${k} | ${m} |`);
   lines.push("", "## Bryter × flate × retning", "");
   lines.push("«IKKE OBSERVERBAR»: flaten viser ikke testprodusenten selv i grunntilstanden der den skal være synlig, så ingen av retningene kan bevises (en «av»-rad ville bestått uten bevis). Raden er ikke PASS og stopper `ready_for_daniel_test` som en FAIL, men telles for seg: feilen ligger i hva proben kan se, ikke nødvendigvis i produktet.", "");
   lines.push("«Skiller» = nei: en avvist skriving (låst valg / løfte / bekreftelse på e-post) der flaten skal vise det samme før og etter. En leser som aldri endrer seg ville også bestått, så raden viser bare at skrivingen ble avvist, ikke at flaten reagerer på bryteren.", "");

@@ -1,15 +1,22 @@
 /**
  * chatgpt-plugin-package.test.ts — the ChatGPT plugin packages built from
- * the two submission files must pass the final-submission limits OpenAI
+ * the submission files must pass the final-submission limits OpenAI
  * documents (plugins/deploy/submission-errors), so a package that would be
  * refused at "Submit for review" fails here first.
  *
- *   p1-p6   both packages validate: listing limits, category, four HTTPS
+ *   p1-p6   every package validates: listing limits, category, four HTTPS
  *           listing URLs, 5 positive + 3 negative cases, one streamable-http
  *           MCP server at the production /mcp URL
  *   p7-p9   mapping: publisher is the company, negative cases carry their
  *           expected answer, no demo URL unless one is passed
  *   p10     the logo files are square PNGs of at least 48 px
+ *   p11     the starter prompts are positive test prompts, and every tool a
+ *           positive case names is one the submission file declares
+ *   d1-d3   Finn-tannlege (A2A 2026-12-05-finn-tannlege-fra-egendefinert-
+ *           gpt-til-chatgpt-plugin, S2): its declared tools are exactly the
+ *           tools dental-mcp.ts registers, and no listing text, starter
+ *           prompt, capability or positive case asks about symptoms or
+ *           health (negative cases may: they test the refusal)
  *   v1-v5   the validator catches what final submission rejects
  *
  * Standalone: npx tsx src/services/chatgpt-plugin-package.test.ts
@@ -73,6 +80,31 @@ export function runChatgptPluginPackageTests(opts: { log?: boolean } = {}): Test
       const w = png.readUInt32BE(16);
       const h = png.readUInt32BE(20);
       assertTrue(png.subarray(1, 4).toString() === "PNG" && w === h && w >= 48, `p10: ${spec.name} logo is a square PNG of at least 48 px (${w}x${h})`);
+      const declared = Object.keys((submission as any).tools ?? {});
+      const triggered = submission.test_cases.flatMap((c) => (c.tools_triggered ?? "").split(",").map((t) => t.trim()).filter(Boolean));
+      assertTrue(spec.defaultPrompt.every((p) => submission.test_cases.some((c) => c.user_prompt === p)) && triggered.every((t) => declared.includes(t)),
+        `p11: ${spec.name} starter prompts are positive test prompts and named tools are declared (${triggered.filter((t) => !declared.includes(t)).join(", ") || "all declared"})`);
+    }
+
+    // Finn-tannlege: a directory, not a health service.
+    const dentalSpec = PLUGIN_APPS.find((a) => a.name === "finn-tannlege-no");
+    assertTrue(dentalSpec !== undefined, "d1: PLUGIN_APPS has the Finn-tannlege package");
+    if (dentalSpec) {
+      const dental = JSON.parse(fs.readFileSync(path.join(ROOT, dentalSpec.submissionFile), "utf8"));
+      const source = fs.readFileSync(path.join(ROOT, "src/routes/dental-mcp.ts"), "utf8");
+      const registered = [...source.matchAll(/registerTool\(\s*"([a-z_]+)"/g)].map((m) => m[1]).sort();
+      const declared = Object.keys(dental.tools ?? {}).sort();
+      assertTrue(registered.length > 0 && JSON.stringify(declared) === JSON.stringify(registered),
+        `d2: Finn-tannlege declares exactly the tools dental-mcp.ts registers (declared ${declared.join(", ")}; registered ${registered.join(", ")})`);
+      const HEALTH = /symptom|smerte|tannpine|toothache|\bpain|\bhurt|diagnos|sykdom|illness|medical history|helseopplysning/i;
+      const texts: string[] = [
+        dental.app_info.display_name, dental.app_info.subtitle, dental.app_info.description,
+        ...dentalSpec.capabilities, ...dentalSpec.defaultPrompt,
+        ...dental.test_cases.flatMap((c: any) => [c.description, c.user_prompt, c.expected_output]),
+      ];
+      const hits = texts.filter((t) => HEALTH.test(t));
+      assertTrue(hits.length === 0 && dental.negative_test_cases.some((c: any) => HEALTH.test(c.user_prompt)),
+        `d3: no Finn-tannlege listing text or positive case asks about symptoms or health, and a negative case tests the refusal (${hits.join(" | ") || "none"})`);
     }
 
     const spec = PLUGIN_APPS[0];
