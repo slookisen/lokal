@@ -115,6 +115,7 @@ import { runDentalVerifierBatch } from "./services/dental-verifier";
 import {
   shouldRunDentalVerifierScheduler,
   resolveDentalVerifierSchedulerBatchSize,
+  runDentalVerifierSchedulerTick,
   DENTAL_VERIFIER_SCHEDULER_INTERVAL_MS,
 } from "./services/dental-verifier-scheduler";
 import adminSecondLineJudgePreviewRoutes from "./routes/admin-second-line-judge-preview";
@@ -2296,13 +2297,16 @@ if (process.env.VERIFIER_SCHEDULER_ENABLED === "1") {
 //
 // Drives runDentalVerifierBatch (src/services/dental-verifier.ts) on an
 // hourly cadence — the SAME library call admin-run-dental-verifier.ts's
-// POST / handler makes, not an HTTP self-call and not a re-implementation.
+// POST / handler makes, not an HTTP self-call and not a re-implementation —
+// through runDentalVerifierSchedulerTick, which skips the run while the
+// dental write-pause is on and stops for the rest of the UTC day once
+// DENTAL_VERIFIER_DAILY_INACTIVE_CAP clinics were set inactive (alert row in
+// the run ledger). Slice V9.
 //
-// Gated OFF by default — only runs when DENTAL_VERIFIER_SCHEDULER_ENABLED=1
-// AND ENABLE_DENTAL=1 (the dental.db handle is only open when the dental
-// vertical is enabled). The flag is turned on only by Daniel; nothing in
-// this repo (fly.toml included) sets it. Batch size comes from
-// DENTAL_VERIFIER_BATCH_SIZE (default 30, capped at 200).
+// Runs when DENTAL_VERIFIER_SCHEDULER_ENABLED=1 AND ENABLE_DENTAL=1 (the
+// dental.db handle is only open when the dental vertical is enabled).
+// fly.toml [env] sets the flag (Daniel's decision 2026-12-06). Batch size
+// comes from DENTAL_VERIFIER_BATCH_SIZE (default 30, capped at 200).
 let dentalVerifierTickRunning = false;
 if (shouldRunDentalVerifierScheduler()) {
   const dentalVerifierBatchSize = resolveDentalVerifierSchedulerBatchSize();
@@ -2313,13 +2317,10 @@ if (shouldRunDentalVerifierScheduler()) {
     }
     dentalVerifierTickRunning = true;
     try {
-      const r = await runDentalVerifierBatch({ batchSize: dentalVerifierBatchSize });
-      const verified = r.results.filter((x) => x.new_verification_status === "verified").length;
-      const inactive = r.results.filter((x) => x.new_is_inactive === true).length;
-      console.log(
-        `[dental-verifier-scheduler] run_id=${r.run_id} processed=${r.results.length} ` +
-        `verified=${verified} newly_inactive=${inactive} batch_size=${dentalVerifierBatchSize}`
-      );
+      await runDentalVerifierSchedulerTick({
+        batchSize: dentalVerifierBatchSize,
+        runBatch: (o) => runDentalVerifierBatch(o),
+      });
     } catch (err) {
       console.error("[dental-verifier-scheduler] tick failed:", err);
     } finally {
