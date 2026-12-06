@@ -41,7 +41,7 @@ import a2aRoutes from "./routes/a2a";
 import reservationRoutes from "./routes/reservation";
 import marketplaceRoutes from "./routes/marketplace";
 import { catalogRouter as marketplaceCatalogRouter, adminCatalogRouter } from "./routes/marketplace-catalog";
-import { runProductCatalogSync } from "./services/product-catalog-sync";
+import { runProductCatalogSyncBatched } from "./services/product-catalog-sync";
 import { cartRouter, adminOrderRouter, producerOrderRouter } from "./routes/marketplace-cart";
 import adminOrdersRoutes from "./routes/admin-orders";
 import adminOwnerBetaRoutes from "./routes/admin-owner-beta";
@@ -2212,14 +2212,28 @@ if (process.env.RFB_DISABLE_SALGSKANAL_SYNC !== "1") {
 // OPT-IN (default OFF, same posture as VERIFIER_SCHEDULER_ENABLED below):
 // it ships inert in code until a human sets
 // CATALOG_SYNC_SCHEDULER_ENABLED=true in fly.toml.
+//
+// F1 (dev-request 2026-09-19-prod-event-loop-stall-mcp-unhealthy): the
+// one-pass sync blocked the event loop 3.6–4.7 s every morning, so this tick
+// now runs runProductCatalogSyncBatched() — same upsert, in batches of agents
+// with a setImmediate yield between them. The admin route and the owner-import
+// paths keep the synchronous runProductCatalogSync(). The body is async, so
+// trackJob records the first synchronous slice as blockingMs and the whole run
+// as durationMs. lastCatalogSyncAt is set when a run STARTS and
+// catalogSyncInProgress guards the run itself, so a later hourly tick never
+// starts a second run while one is still yielding.
 let lastCatalogSyncAt: Date | null = null;
+let catalogSyncInProgress = false;
 if (process.env.CATALOG_SYNC_SCHEDULER_ENABLED === "true") {
-  setInterval(trackJob("catalog-sync", () => {
+  setInterval(trackJob("catalog-sync", async () => {
     const now = new Date();
     if (now.getUTCHours() !== 7) return; // fire only during 07:00 UTC window
+    if (catalogSyncInProgress) return;
     if (lastCatalogSyncAt && (now.getTime() - lastCatalogSyncAt.getTime()) < 23 * 3600_000) return;
+    catalogSyncInProgress = true;
+    lastCatalogSyncAt = now;
     try {
-      const result = runProductCatalogSync();
+      const result = await runProductCatalogSyncBatched();
       if (result.success) {
         console.log(
           `[catalog-sync] agents_processed=${result.agents_processed} inserted=${result.inserted} ` +
@@ -2228,9 +2242,10 @@ if (process.env.CATALOG_SYNC_SCHEDULER_ENABLED === "true") {
       } else {
         console.error(`[catalog-sync] failed: ${result.error}`);
       }
-      lastCatalogSyncAt = now;
     } catch (err) {
       console.error("[catalog-sync] failed:", err);
+    } finally {
+      catalogSyncInProgress = false;
     }
   }), 60 * 60_000); // hourly check
 }
