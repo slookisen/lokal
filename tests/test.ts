@@ -47,6 +47,7 @@ import conversationUiRouter, {
 } from "../src/routes/conversation-ui";
 import { swapOutModules, swappedOutModuleIds, withModulesSwappedOut } from "./module-cache";
 import { __setImportValuesHiddenForTesting } from "../src/services/dental-import-display";
+import { __setOutreachMxResolverForTesting } from "../src/services/outreach-microsoft-hold";
 
 // A2A dev-request 2026-10-16-finn-tannlege-tillit-kilder-metode-ikon
 // (F2-S10): with IMPORT_VALUES_HIDDEN on, a dental row without an org.nr.,
@@ -56,6 +57,17 @@ import { __setImportValuesHiddenForTesting } from "../src/services/dental-import
 // F2-S10. src/services/dental-import-display.test.ts runs on the default
 // (on) and puts this back when it is done.
 __setImportValuesHiddenForTesting(false);
+
+// dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft (S6):
+// the cold-outreach Microsoft hold is on by default and looks MX up for every
+// recipient domain that is not a Microsoft consumer domain. Keep the suite
+// hermetic — no real DNS: every domain answers with its own non-Microsoft MX
+// (`mx.<domain>`), so fixtures on ordinary domains are selected as before S6.
+// src/services/outreach-microsoft-hold.test.ts installs its own fakes and
+// puts this one back when it is done.
+__setOutreachMxResolverForTesting({
+  resolveMx: async (h: string) => [{ exchange: `mx.${h}`, priority: 10 }],
+});
 
 // ─────────────────────────────────────────────────────────────────────────
 // SHARED GLOBAL STATE — read this before adding a new test block.
@@ -45879,6 +45891,23 @@ runSerial(async () => {
     failed++;
     failures.push("outreach-dns-hold: unexpected error: " + String(err?.message || err));
     console.log(`  ✗ outreach-dns-hold: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
+runSerial(async () => {
+  console.log("\n── dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft: S6 (hold kald utsending til Microsoft-mottakere, AK6) ──");
+  try {
+    const { runOutreachMicrosoftHoldTests } = require("../src/services/outreach-microsoft-hold.test") as
+      typeof import("../src/services/outreach-microsoft-hold.test");
+    const mh = await runOutreachMicrosoftHoldTests({ log: false });
+    passed += mh.passed;
+    failed += mh.failed;
+    for (const f of mh.failures) failures.push("outreach-microsoft-hold: " + f);
+    console.log(`  outreach-microsoft-hold: ${mh.passed} passed, ${mh.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("outreach-microsoft-hold: unexpected error: " + String(err?.message || err));
+    console.log(`  ✗ outreach-microsoft-hold: unexpected error: ${String(err?.message || err)}`);
   }
 });
 
