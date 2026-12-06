@@ -89,7 +89,7 @@ import { formatRfbDistanceLabel, shouldSuppressDistance } from "./geo-precision"
 import { PRODUCT_CATEGORY_KEYWORDS } from "./marketplace-registry";
 import { PLATFORM_CATEGORIES, PRODUCT_KEY_TO_PLATFORM } from "./search-enrich";
 import { splitQueryQuantity } from "../utils/query-quantity";
-import { hasProtectedSearchClaim } from "../utils/search-claim-guard";
+import { hasProtectedSearchClaim, isPlainSearchText } from "../utils/search-claim-guard";
 import { FILLER_WORDS } from "./search-intent/rfb-filler-words";
 import { tokenize } from "./search-intent/norwegian-query";
 import { isOrganicWord } from "./organic-claims";
@@ -388,12 +388,15 @@ export function offerSearchWords(text: string, isFiller: (w: string) => boolean 
 
 /**
  * The words the word path would search `phrase` by, or null when it must not
- * run: a negation, zero or reduced amount anywhere in `term` (what was sent)
- * or `phrase`, no word left, more than OFFER_WORD_PATH_MAX_WORDS words, a word
+ * run: a character outside the whitelist of isPlainSearchText() in `term`
+ * (what was sent) or `phrase` (review r6 B1: any punctuation, operator, quote,
+ * hyphen, apostrophe or non-ASCII space), a negation, zero or reduced amount
+ * anywhere in `term` or `phrase`, no word left, more than OFFER_WORD_PATH_MAX_WORDS words, a word
  * (or number) shorter than OFFER_WORD_PATH_MIN_WORD_LENGTH characters, or the
  * one word left being the phrase itself (that would only search it again).
  */
 export function offerWordPathWords(term: string, phrase: string): string[] | null {
+  if (!isPlainSearchText(term) || !isPlainSearchText(phrase)) return null;
   if (hasProtectedSearchClaim(term) || hasProtectedSearchClaim(phrase)) return null;
   const words = offerSearchWords(phrase);
   if (words.length === 0 || words.length > OFFER_WORD_PATH_MAX_WORDS) return null;

@@ -22,14 +22,18 @@
  *   quantity-only too, not a search for «500g» (review r1 N2, PR lokal#1722);
  * - never anything when the text holds a negation, a zero amount or a reduced
  *   amount anywhere (utils/search-claim-guard.ts): the text is returned as
- *   given, so the search reads it exactly as main does.
+ *   given, so the search reads it exactly as main does;
+ * - never anything when the text holds a character outside the whitelist of
+ *   isPlainSearchText() (Latin letters, ASCII digits, ASCII space, a decimal
+ *   «,»/«.» between digits; review r6 B1, PR lokal#1722/#1734): «Honning, 1 kg»,
+ *   «1 kg - honning» and «(500 g)» are read as main reads them too.
  *
  * The quantity is only removed from the search. It never changes which
  * products match or their order, and it is never the quantity of a cart line.
  * Product names are not touched: «Honning 1kg» still matches «honning».
  */
 
-import { hasProtectedSearchClaim } from "./search-claim-guard";
+import { hasProtectedSearchClaim, isPlainSearchText } from "./search-claim-guard";
 
 /** The units a quantity may carry, longest first so «kg» is not read as «k» + «g». */
 export const QUANTITY_UNITS: readonly string[] = [
@@ -124,7 +128,7 @@ export function splitEdgeQuantity(text: string): QueryQuantity {
 /** Splits a search text into the product text and its start/end quantity (see the module comment). */
 export function splitQueryQuantity(text: string): QueryQuantity {
   const raw = String(text ?? "");
-  if (hasProtectedSearchClaim(raw)) return { product: raw, quantities: [] };
+  if (!isPlainSearchText(raw) || hasProtectedSearchClaim(raw)) return { product: raw, quantities: [] };
   return splitEdgeQuantity(raw);
 }
 

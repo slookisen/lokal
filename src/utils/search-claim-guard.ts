@@ -123,3 +123,45 @@ export function searchClaimIn(text: string): { kind: SearchClaimKind; token: str
 export function hasProtectedSearchClaim(text: string): boolean {
   return searchClaimIn(text) !== null;
 }
+
+/*
+ * Whitelist (review r6 B1, PR lokal#1722/#1734). Reviews r4, r5 and r6 each
+ * found a new sign that the word path's tokenize() drops, so an exclusion
+ * operator vanished: «brød -gluten», «brød -"gluten"», «brød -´gluten´» (NFKC
+ * makes «´» a space + U+0301), «brød!gluten», «brød <>gluten», «brød =/=gluten»,
+ * «brød /gluten», an operator before a thin space … each offered «Brød med
+ * gluten» where main offers nothing. A blacklist of operator forms does not
+ * close that class, so the rule is turned round: the quantity extraction and
+ * the word path run only on a text that is, after trim(), in BOTH its NFC and
+ * its NFKC form, made of nothing but
+ * - cased letters (\p{Lu}, \p{Ll}, \p{Lt}) of the Latin script: «a–z», «æ ø å»,
+ *   «é», «ü». Not modifier letters (\p{Lm}: «ʼ», «ˆ», «ʹ» look like an
+ *   apostrophe, a caret or a prime) nor other letters (\p{Lo}: «ǃ», «ǀ» look
+ *   like «!» and «|»; «ª», «º»), nor letters of another script (Cyrillic «а»
+ *   looks like «a»). With NFC the Norwegian letters are single code points,
+ *   so no combining mark (\p{M}) is allowed either;
+ * - the ASCII digits 0–9 (no «½», «²», full-width «１»);
+ * - the ASCII space U+0020 (no tab, NBSP, thin space, zero-width space …);
+ * - «,» or «.» between two ASCII digits only: the decimal sign of a quantity
+ *   («0,5 kg honning», «smør 0.5kg»).
+ * Anything else — any punctuation, symbol, operator, quote, bracket, slash,
+ * hyphen, apostrophe, other whitespace, zero-width or control character, a
+ * letter of another script — and the search reads the text exactly as main
+ * does. Deliberate choice: a hyphenated word («røkt-laks», «ø-merket») and an
+ * apostrophe («butcher's») are NOT allowed, nor separators the quantity
+ * grammar used to take («Honning, 1 kg», «1 kg - honning», «(500 g)»): those
+ * get main's answer. The blacklist (searchClaimIn) stays as a second layer.
+ * Linear: four alternatives of one character each, no quantifier.
+ */
+/** A character (or a «,»/«.» not between two ASCII digits) outside the whitelist. */
+const OUTSIDE_PLAIN_SEARCH_TEXT =
+  /[^\p{Script=Latin}0-9 .,]|[^\p{Lu}\p{Ll}\p{Lt}0-9 .,]|(?<![0-9])[.,]|[.,](?![0-9])/u;
+
+/**
+ * True when `text` (trimmed) holds only whitelisted characters in both its NFC
+ * and its NFKC form (see above): only then may a search normalise it.
+ */
+export function isPlainSearchText(text: string): boolean {
+  const t = String(text ?? "").trim();
+  return !OUTSIDE_PLAIN_SEARCH_TEXT.test(t.normalize("NFC")) && !OUTSIDE_PLAIN_SEARCH_TEXT.test(t.normalize("NFKC"));
+}

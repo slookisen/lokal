@@ -105,12 +105,13 @@ const SEEDS: Seed[] = [
  * - "middle": a quantity inside the phrase — left alone, main's answer;
  * - "qty": a start/end quantity — taken out, same offers as `same`;
  * - "qty-only": a quantity alone — ask for a product / needs_product;
- * - "words": slice B.
+ * - "words": slice B;
+ * - "unplain": a character outside the whitelist (isPlainSearchText, review r6 B1) — main's answer, nothing reinterpreted.
  * `offers` is findOffers' expected "producer: product" list; `matched` its matched_term (undefined: none).
  */
 interface Row {
   q: string;
-  kind: "claim" | "middle" | "qty" | "qty-only" | "words";
+  kind: "claim" | "middle" | "qty" | "qty-only" | "words" | "unplain";
   offers?: string[];
   matched?: string;
   /** "qty": the product text the quantity is taken from. */
@@ -183,6 +184,52 @@ const TABLE: Row[] = [
   { q: "melk -(laktose)", kind: "claim", offers: [] },
   { q: "-(gluten) brød", kind: "claim", offers: [] },
   { q: "brød -«gluten»", kind: "claim", offers: [] },
+  // Review r6 B1 / N1 / N2: «´» used as a quote (NFKC: space + U+0301), an operator glued to the previous word, «<>»,
+  // «=/=», «/», and an operator before a thin or hair space. Main finds nothing for these; the whitelist keeps them so.
+  { q: "brød -´gluten´", kind: "unplain", offers: [] },
+  { q: "brød -´gluten", kind: "unplain", offers: [] },
+  { q: "brød !´gluten", kind: "unplain", offers: [] },
+  { q: "brød,-´gluten", kind: "unplain", offers: [] },
+  { q: "melk -´laktose", kind: "unplain", offers: [] },
+  { q: "syltetøy -´sukker´", kind: "unplain", offers: [] },
+  { q: "brød!gluten", kind: "unplain", offers: [] },
+  { q: "brød <>gluten", kind: "unplain", offers: [] },
+  { q: "brød =/=gluten", kind: "unplain", offers: [] },
+  { q: "brød /gluten", kind: "unplain", offers: [] },
+  { q: "brød -\u2009gluten", kind: "unplain", offers: [] },
+  { q: "brød -\u200agluten", kind: "unplain", offers: [] },
+  { q: "brød -\u202fgluten", kind: "unplain", offers: [] },
+  { q: "brød !\u2009gluten", kind: "unplain", offers: [] },
+  { q: "melk -\u202flaktose", kind: "unplain", offers: [] },
+  // Non-ASCII spaces and zero-width characters anywhere (NBSP U+00A0, ZWSP U+200B, ideographic space U+3000).
+  { q: "brød\u00a0-gluten", kind: "unplain", offers: [] },
+  { q: "brød -\u00a0gluten", kind: "unplain", offers: [] },
+  { q: "brød\u00a0gluten", kind: "unplain", offers: [] },
+  { q: "brød\u200b-gluten", kind: "unplain", offers: [] },
+  { q: "brød -\u200bgluten", kind: "unplain", offers: [] },
+  { q: "brød\u200bgluten", kind: "unplain", offers: [] },
+  { q: "brød\u3000gluten", kind: "unplain", offers: [] },
+  { q: "norsk\u00a0lam", kind: "unplain", offers: [] },
+  { q: "biff\u00a01kg", kind: "unplain", offers: [] },
+  // Full-width forms (U+FF01–U+FF0F) in place of the ASCII operator, quote, slash or separator.
+  { q: "brød －gluten", kind: "unplain", offers: [] },
+  { q: "brød！gluten", kind: "unplain", offers: [] },
+  { q: "brød ＂gluten＂", kind: "unplain", offers: [] },
+  { q: "brød （gluten）", kind: "unplain", offers: [] },
+  { q: "brød／gluten", kind: "unplain", offers: [] },
+  { q: "brød，gluten", kind: "unplain", offers: [] },
+  { q: "brød ＋gluten", kind: "unplain", offers: [] },
+  // Review r5 N1 / N2 and r4 rows without a glued operator: a free-standing operator, a trailing «:-».
+  { q: "brød - gluten", kind: "unplain", offers: [] },
+  { q: "brød ! gluten", kind: "unplain", offers: [] },
+  { q: "brød gluten:-", kind: "unplain", offers: [] },
+  { q: "-ost pizza", kind: "unplain", offers: [] },
+  // Deliberate whitelist choice: hyphen, apostrophe and separators the quantity grammar used to take get main's answer.
+  { q: "1 kg - honning", kind: "unplain", offers: [] },
+  { q: "Honning, 1 kg", kind: "unplain", offers: [] },
+  { q: "(500 g)", kind: "unplain", offers: [] },
+  { q: "norsk-lam", kind: "unplain", offers: [] },
+  { q: "butcher's biff", kind: "unplain", offers: [] },
   { q: "honning 1kg biff", kind: "middle", offers: [] },
   { q: "brød med 0,5 g salt", kind: "middle", offers: [] },
   { q: "biff 1kg", kind: "qty", product: "biff", matched: "biff" },
@@ -222,6 +269,21 @@ const PINNED_REDUCED = ["lite", "litt", "lita", "liten", "lav", "lavt", "låg", 
   "minst", "lett", "low", "lower", "less", "reduced", "light"];
 /** Zero amounts written as numbers. */
 const ZERO_NUMBERS = ["0", "0g", "0 g", "0,0 g", "0.0", "0%", "0 %", "00"];
+
+/**
+ * Review r6 B1: the code points the generative tests insert — every ASCII character but letters, digits and the
+ * space (punctuation and controls), U+00A0–U+00BF, U+2000–U+206F, U+FF01–U+FF0F, and a few look-alikes («´», «ʼ»,
+ * «ˆ», «ǃ», «ŉ», combining marks, U+3000, U+FEFF, soft hyphen, «−», «∕», «⁄», «﹣», «～»).
+ */
+const GENERATIVE_CODE_POINTS: readonly number[] = (() => {
+  const cps: number[] = [];
+  for (let c = 0x00; c <= 0x7f; c++) if (!/[A-Za-z0-9 ]/.test(String.fromCharCode(c))) cps.push(c);
+  for (let c = 0xa0; c <= 0xbf; c++) cps.push(c);
+  for (let c = 0x2000; c <= 0x206f; c++) cps.push(c);
+  for (let c = 0xff01; c <= 0xff0f; c++) cps.push(c);
+  cps.push(0x00b4, 0x02bc, 0x02c6, 0x01c3, 0x0149, 0x0301, 0x0308, 0x3000, 0xfeff, 0x00ad, 0x2212, 0x2215, 0x2044, 0xfe63, 0xff5e);
+  return cps;
+})();
 
 /** Review r2 B1: long inputs that made a backtracking quantity regex slow (name, text of about n characters). */
 const PERF_INPUTS: Array<[string, (n: number) => string]> = [
@@ -313,13 +375,76 @@ export async function runRfbSokMengdeFlerordTests(opts: { log?: boolean } = {}):
       "brød - gluten", "~1kg honning", "honning -"]),
     [null, null, null, null, null, null, null, null, null, null],
     "guard: a dash after a letter or digit, a free-standing dash, or an operator before a digit or nothing is no negation");
-    assertEq(splitQueryQuantity("1 kg - honning").quantities, ["1 kg"], "guard: «1 kg - honning» still loses its start quantity");
+    // Review r6 B1: the dash is outside the whitelist, so «1 kg - honning» keeps its quantity (main's reading); the grammar alone would take it.
+    assertEq(splitQueryQuantity("1 kg - honning"), { product: "1 kg - honning", quantities: [] }, "whitelist: «1 kg - honning» is read as main reads it");
+    assertEq(splitEdgeQuantity("1 kg - honning").quantities, ["1 kg"], "quantity grammar: «1 kg - honning» has a start quantity");
     assertEq(kinds(["sinnep", "eik", "seminar", "w/ost", "wo sugar", "two/one"]), [null, null, null, null, null, null],
       "guard: «sinnep», «eik», «seminar», «w/ost», «wo» and «two/one» hold no negation (whole words, standalone «w/o» only)");
     assertEq(kinds(["honning", "biff 1kg", "0,5 kg honning", "10 egg", "500 g honning", "lettmelk", "lavendel honning", "utenlandsk ost",
       "nullstilt", "Øl fra Lindheim", "frisk fisk", "fritert", "100g"]),
     [null, null, null, null, null, null, null, null, null, null, null, null, null],
     "guard: no claim in «honning», «0,5 kg», «10», «500 g», «lettmelk», «lavendel», «utenlandsk», «nullstilt», «frisk», «fritert», «100g»");
+  }
+
+  // ══════════════════════════════════════════════════════════════
+  // Review r6 B1: the whitelist (isPlainSearchText). Quantity extraction and
+  // the word path run only on Latin cased letters, ASCII digits, ASCII space
+  // and a «,»/«.» between digits, in both the NFC and the NFKC form.
+  // ══════════════════════════════════════════════════════════════
+  {
+    const plain = ["biff 1kg", "1 kg honning", "honning 500 g", "0,5 kg honning", "smør 0.5kg", "norsk lam", "økologisk honning",
+      "1kg", "500g", "1kg 500g", "butchers cut biff", "Øl fra Lindheim", "  biff 1kg  ", "crème brûlée", "BIFF",
+      // A combining mark that NFC composes with its letter is that letter («g» + U+0301 → «ǵ»); full-width letters are letters.
+      "brød g\u0301luten", "o\u0308l", "ｂｒｏｄ gluten"];
+    assertEq(plain.map(guard.isPlainSearchText), plain.map(() => true),
+      "whitelist: letters (æøå, é, û, composed marks, full-width letters), ASCII digits, ASCII space and a decimal «,»/«.» between digits pass");
+    const unplain = ["brød -´gluten´", "brød!gluten", "brød <>gluten", "brød =/=gluten", "brød /gluten", "brød -\u2009gluten",
+      "brød -\u200agluten", "brød -\u202fgluten", "brød\u00a0gluten", "brød\u200bgluten", "brød\u3000gluten", "brød －gluten",
+      "brød\tgluten", "brød\ngluten", "røkt-laks", "butcher's biff", "Honning, 1 kg", "honning 1kg.", ",5 kg honning", "5, kg honning",
+      "brød ǃgluten", "brød ǀ gluten", "brød ʼgluten", "brød ˆgluten", "nors\u00aak lam", "brød ŉgluten", "brød \u0430gluten",
+      "brød \u0301gluten", "\u0308brød", "１kg honning", "½ kg honning", "brød\u00adgluten", "brød\u2060gluten", "brød\ufeffgluten",
+      "brød\u0000gluten"];
+    assertEq(unplain.filter(guard.isPlainSearchText), [],
+      "whitelist: any other character fails — operators, quotes, «´» (NFKC space + mark), NBSP, thin/hair space, ZWSP, tab, hyphen, " +
+      "apostrophe, «,»/«.» not between digits, click/modifier letters, «ª», «ŉ» (NFKC «ʼn»), Cyrillic «а», combining marks, full-width forms, «½», soft hyphen, controls");
+    assertEq(["brød ŉgluten", "nors\u00aak lam"].map((q) => [/^[\p{L} ]*$/u.test(q.normalize("NFC")), guard.isPlainSearchText(q)]),
+      [[true, false], [true, false]], "whitelist: a letter that NFKC turns into a modifier letter, and «ª», fail although \\p{L}");
+  }
+
+  // ══════════════════════════════════════════════════════════════
+  // Review r6 B1, generative: insert each punctuation / symbol / space /
+  // format code point at every position of each base query. Whenever the
+  // inserted character is not whitelisted (anything but an ASCII space, or a
+  // «,»/«.» between two ASCII digits), the text must reach the parse path
+  // byte-identical and the word path must not be taken.
+  // ══════════════════════════════════════════════════════════════
+  {
+    const { offerWordPathWords } = require("../services/catalog-offers") as typeof import("../services/catalog-offers");
+    const codePoints = GENERATIVE_CODE_POINTS;
+    const bases = ["brød uten gluten", "brød -gluten", "melk ikke laktose", "syltetøy lite sukker", "brød gluten", "norsk lam", "biff 1kg",
+      "1 kg honning", "biff tørrmodnet"];
+    const broken: string[] = [];
+    let checked = 0;
+    for (const base of bases) {
+      for (let i = 0; i <= base.length; i++) {
+        for (const c of codePoints) {
+          const ch = String.fromCharCode(c);
+          const q = base.slice(0, i) + ch + base.slice(i);
+          const decimal = (ch === "," || ch === ".") && /[0-9]/.test(base[i - 1] ?? "") && /[0-9]/.test(base[i] ?? "");
+          // Whitespace that trim() removes at either end inserts nothing (findOffers trims the term too).
+          // A combining mark NFC composes with the letter before it only makes another letter («glúten»).
+          const composed = /\p{M}/u.test(ch) && !/\p{M}/u.test(q.normalize("NFC"));
+          if (decimal || composed || q.trim() === base) continue;
+          checked++;
+          const split = splitQueryQuantity(q);
+          if (split.product !== q || split.quantities.length > 0) broken.push(`split ${JSON.stringify(q)}`);
+          else if (offerWordPathWords(q, q.trim()) !== null) broken.push(`word path ${JSON.stringify(q)}`);
+          if (broken.length > 20) break;
+        }
+      }
+    }
+    assertTrue(checked > 20_000, `generative: more than 20 000 insertions checked (${checked})`);
+    assertEq(broken.slice(0, 20), [], "generative: a non-whitelisted character anywhere → no quantity taken out, no word path (main's reading)");
   }
 
   // ══════════════════════════════════════════════════════════════
@@ -338,7 +463,6 @@ export async function runRfbSokMengdeFlerordTests(opts: { log?: boolean } = {}):
       ["eplemost 3 l", "eplemost", ["3 l"]],
       ["2 x 500 g kjøttdeig", "kjøttdeig", ["2 x 500 g"]],
       ["1 kg honning i Oslo", "honning i Oslo", ["1 kg"]],
-      ["Honning, 1 kg", "Honning", ["1 kg"]],
       ["  biff 1kg  ", "biff", ["1kg"]],
       ["1 kg biff 500 g", "biff", ["1 kg", "500 g"]],
     ];
@@ -353,12 +477,19 @@ export async function runRfbSokMengdeFlerordTests(opts: { log?: boolean } = {}):
       "quantity: never a quantity whose value is 0, even without the claim guard (splitEdgeQuantity)");
     assertEq(["1kg", "0,5 kg", "2 x 500 g", "0 g", "0,0kg", "2 x 0 g"].map(quantityIsNonZero), [true, true, true, false, false, false],
       "quantity: quantityIsNonZero");
-    assertEq(["1kg", "500g", " 1 kg ", "0,5 kg", "2 stk", "(500 g)"].map(isQuantityOnly), [true, true, true, true, true, true],
-      "quantity only: «1kg», «500g», «0,5 kg», «2 stk», «(500 g)» name no product");
+    assertEq(["1kg", "500g", " 1 kg ", "0,5 kg", "2 stk"].map(isQuantityOnly), [true, true, true, true, true],
+      "quantity only: «1kg», «500g», «0,5 kg», «2 stk» name no product");
+    // Review r6 B1: separators outside the whitelist leave the text as main reads it; the grammar alone (splitEdgeQuantity) still reads them.
+    const separated = ["Honning, 1 kg", "(500 g)", "1 kg, 2 stk", "biff 1kg.", "biff\t1kg", "biff\u00a01kg", "1kg\u200b"];
+    assertEq(separated.map((q) => splitQueryQuantity(q)), separated.map((q) => ({ product: q, quantities: [] })),
+      "whitelist: a comma, bracket, full stop, tab, NBSP or ZWSP leaves the text byte-identical (main's reading)");
+    assertEq(["Honning, 1 kg", "(500 g)", "1 kg, 2 stk"].map((q) => splitEdgeQuantity(q)),
+      [{ product: "Honning", quantities: ["1 kg"] }, { product: "", quantities: ["500 g"] }, { product: "", quantities: ["1 kg", "2 stk"] }],
+      "quantity grammar: «Honning, 1 kg», «(500 g)», «1 kg, 2 stk» (splitEdgeQuantity, without the guards)");
     // Review r1 N2: two or more quantities and nothing else name no product either.
-    assertEq(["1kg 500g", "1 kg, 2 stk", "2 x 500 g 1 l"].map((q) => splitQueryQuantity(q)),
+    assertEq(["1kg 500g", "1 kg 2 stk", "2 x 500 g 1 l"].map((q) => splitQueryQuantity(q)),
       [{ product: "", quantities: ["1kg", "500g"] }, { product: "", quantities: ["1 kg", "2 stk"] }, { product: "", quantities: ["2 x 500 g", "1 l"] }],
-      "quantity only: «1kg 500g», «1 kg, 2 stk» name no product (every quantity taken out)");
+      "quantity only: «1kg 500g», «1 kg 2 stk» name no product (every quantity taken out)");
     assertEq(["1kg 0g", "1kg biff 500g"].map((q) => isQuantityOnly(q)), [false, false],
       "quantity only: a zero among them, or a product word, is no quantity-only search");
     assertEq(["biff 1kg", "honning", "", "1", "0g", "0 g", "null"].map(isQuantityOnly), [false, false, false, false, false, false, false],
@@ -440,12 +571,15 @@ export async function runRfbSokMengdeFlerordTests(opts: { log?: boolean } = {}):
       const split = splitQueryQuantity(q);
       const r = await offers(q);
       const t = await searchText(q);
-      if (kind === "claim" || kind === "middle" || kind === "words") {
+      if (kind === "claim" || kind === "middle" || kind === "words" || kind === "unplain") {
         // parseNaturalQuery path: the only change there is splitQueryQuantity(); unchanged input = main's parse.
         assertEq(split, { product: q, quantities: [] }, `table «${q}» (${kind}): parse path — the text reaches parseNaturalQuery byte-identical`);
         assertTrue(!isAsk(t), `table «${q}» (${kind}): lokal_search does not ask for a product`);
       }
-      if (kind === "claim" || kind === "middle") {
+      if (kind === "unplain") {
+        assertTrue(!guard.isPlainSearchText(q), `table «${q}» (unplain): outside the whitelist`);
+      }
+      if (kind === "claim" || kind === "middle" || kind === "unplain") {
         // findOffers: main's answer is the whole phrase as one term, which finds nothing in the fixtures.
         assertEq(r, { term: q, offers: [] }, `table «${q}» (${kind}): findOffers gives main's answer (empty, no matched_term, no needs_product)`);
         assertEq(offerWordPathWords(q, q), null, `table «${q}» (${kind}): the word path is not taken`);
@@ -470,6 +604,40 @@ export async function runRfbSokMengdeFlerordTests(opts: { log?: boolean } = {}):
         assertEq(r.matched_term, row.matched, `table «${q}» (words): matched_term`);
         assertTrue(!("needs_product" in r), `table «${q}» (words): no needs_product`);
       }
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    // Review r6 B1, generative end to end: the same code points inserted at
+    // the start, the end and next to every space of each base query; findOffers
+    // must give main's answer: the term as sent (trimmed), no matched_term and
+    // no needs_product, so the offers are the whole phrase's as on main («brød,
+    // gluten» finds «Brød, glutenfritt» on main too). For the bases with a
+    // negation the whole phrase finds nothing: empty.
+    // ══════════════════════════════════════════════════════════════
+    {
+      const bases = ["brød uten gluten", "brød gluten", "melk laktose", "syltetøy sukker", "norsk lam", "biff 1kg"];
+      const broken: string[] = [];
+      let checked = 0;
+      for (const base of bases) {
+        const positions = new Set<number>([0, base.length]);
+        for (let i = 0; i < base.length; i++) if (base[i] === " ") { positions.add(i); positions.add(i + 1); }
+        for (const i of positions) {
+          for (const c of GENERATIVE_CODE_POINTS) {
+            const q = base.slice(0, i) + String.fromCharCode(c) + base.slice(i);
+            if (q.trim() === base) continue;
+            checked++;
+            const r = await offers(q);
+            const mainLike = r.term === q.trim() && r.matched_term === undefined && !("needs_product" in r) &&
+              (!guard.hasProtectedSearchClaim(base) || r.offers.length === 0);
+            if (!mainLike) {
+              broken.push(`${JSON.stringify(q)} → ${JSON.stringify({ m: r.matched_term, o: offerNames(r) })}`);
+              if (broken.length >= 20) break;
+            }
+          }
+        }
+      }
+      assertTrue(checked > 5_000, `generative findOffers: more than 5 000 insertions checked (${checked})`);
+      assertEq(broken, [], "generative findOffers: a non-whitelisted character next to a space or at an end gives main's answer");
     }
 
     // ══════════════════════════════════════════════════════════════
