@@ -47,16 +47,19 @@ export const SEARCH_SHORT_NEGATION = /(?:^|[^\p{L}\p{N}])(?:u\s*[\/.\-\u2010\u20
  * An exclusion operator glued to the next word: «brød -gluten», «-gluten
  * brød», «brød, -gluten», «brød (-gluten)», «brød !gluten», «brød ~gluten»,
  * «brød ^gluten», «brød ¬gluten», «brød ÷gluten» and the dash variants «−», «–»,
- * «—», «‐». The findOffers word path splits on these characters, so without
- * this the operator vanished and «brød -gluten» offered «Brød med gluten»
- * (review r4 B1, PR lokal#1722). The operator must stand at the start or after
- * a character that is no letter or digit, and a letter must follow it directly:
- * «ø-merket», «hel-melk» and «2-pakning» (a letter or digit before the dash) and
- * a free-standing dash with spaces around it («1 kg - honning») are no negation.
+ * «—», «‐», also before a quote, bracket or other sign the word path drops
+ * («brød -"gluten"», «brød -(gluten)», «brød -«gluten»», «-.gluten»). The
+ * findOffers word path splits on all of these, so without this the operator
+ * vanished and «brød -gluten» offered «Brød med gluten» (review r4 B1, r5 B1,
+ * PR lokal#1722). The operator must stand at the start or after a character
+ * that is no letter or digit, and the next character must be neither
+ * whitespace nor a digit: «ø-merket», «hel-melk» and «2-pakning» (a letter or
+ * digit before the dash), a free-standing dash with spaces around it («1 kg -
+ * honning»), an operator at the end («honning -») and «~1kg» are no negation.
  * Read from the raw text in NFKC form, so the full-width «－», «！», «～», «＾»
- * count too. Linear: no quantifier at all.
+ * count too. Linear: no quantifier at all (one lookahead character).
  */
-export const SEARCH_OPERATOR_NEGATION = /(?:^|[^\p{L}\p{N}])[-\u2010\u2011\u2012\u2013\u2014\u2212!~\u00ac^\u00f7]\p{L}/u;
+export const SEARCH_OPERATOR_NEGATION = /(?:^|[^\p{L}\p{N}])[-\u2010\u2011\u2012\u2013\u2014\u2212!~\u00ac^\u00f7](?=[^\s\p{N}])/u;
 
 /**
  * Endings that make a word a negation: «glutenfri», «laktosefrie»,
