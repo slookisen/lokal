@@ -21,11 +21,16 @@
  * Two ways to run:
  *   1. Standalone: npx tsx src/services/product-catalog-sync.test.ts
  *   2. Wired into tests/test.ts.
+ *
+ * F1 (dev-request 2026-09-19-prod-event-loop-stall-mcp-unhealthy): also proves
+ * runProductCatalogSyncBatched() — the daily scheduler's batched variant —
+ * writes the same rows and totals as one synchronous pass, yields between
+ * batches, is idempotent, and resolves {success:false} on a mid-run failure.
  */
 
 import Database from "better-sqlite3";
 import { __initSchemaForTesting } from "../database/init";
-import { runProductCatalogSync } from "./product-catalog-sync";
+import { runProductCatalogSync, runProductCatalogSyncBatched, CATALOG_SYNC_DEFAULT_BATCH_SIZE } from "./product-catalog-sync";
 
 export interface TestSummary {
   passed: number;
@@ -256,6 +261,139 @@ export async function runProductCatalogSyncTests(opts: { log?: boolean } = {}): 
     assertEq([d.price_nok, d.category, d.updated_at, d.source, d.source_url], [10, "cat-old", OLD, "enrichment", null],
       `B1b-2 fix (d): admin_producer_confirmed row ${id} fully protected (price, category, provenance)`);
   }
+
+  // ══════════════════════════════════════════════════════════════════════
+  // F1: runProductCatalogSyncBatched == runProductCatalogSync on the same data
+  // ══════════════════════════════════════════════════════════════════════
+  const N_AGENTS = 60; // > 2 batches of 25
+  const freshFixtureDb = () => {
+    const d = new Database(":memory:");
+    d.pragma("journal_mode = DELETE");
+    d.pragma("foreign_keys = ON");
+    __initSchemaForTesting(d as any);
+    const addAgent = d.prepare(`
+      INSERT INTO agents (id, name, description, provider, contact_email, url, role, api_key, city)
+      VALUES (?, ?, 'test', 'test', ?, 'https://example.com', 'producer', ?, 'Oslo')`);
+    const addKnowledge = d.prepare(`INSERT INTO agent_knowledge (agent_id, products, verification_status) VALUES (?, ?, 'verified')`);
+    for (let i = 0; i < N_AGENTS; i++) {
+      const id = `pcs-b-${String(i).padStart(3, "0")}`;
+      addAgent.run(id, `Batch Gård ${i}`, `${id}@example.com`, `key-${id}`);
+      let products: string;
+      if (i % 13 === 5) products = "{not json";                     // unparseable → not counted
+      else if (i % 17 === 3) products = JSON.stringify({ name: "x" }); // not an array → not counted
+      else products = JSON.stringify([
+        { name: `Vare A${i}`, category: "vegetables", price: `kr ${10 + i}` },
+        { name: `vare a${i}`, category: "vegetables", price: "kr 1" },  // in-agent dedupe → skipped
+        { name: "Felles vare", category: i % 2 ? "eggs" : "other", price: "kr 50 - kr 70" }, // same name across agents
+        { name: "GRØNNSAKER", category: "other" },                       // header → skipped
+        { name: `Honning ${i}`, category: "honey", price: "99 kr", source: i % 3 ? "enrichment" : "owner_import",
+          sourceUrl: "https://src.example/" + i },
+        null,                                                            // bad entry → skipped
+      ]);
+      addKnowledge.run(id, products);
+    }
+    // Owner-controlled rows that the upsert must protect identically in both modes.
+    const OLD_TS = "2020-01-01 00:00:00";
+    d.prepare(`
+      INSERT INTO products (id, agent_id, name, name_norm, category, price_nok, currency, availability, source,
+                            availability_source, created_at, updated_at)
+      VALUES ('f1-dash', 'pcs-b-007', 'Honning 7', 'honning 7', 'cat-old', 10, 'NOK', 'out_of_stock', 'enrichment',
+              'producer_dashboard', ?, ?)`).run(OLD_TS, OLD_TS);
+    d.prepare(`
+      INSERT INTO products (id, agent_id, name, name_norm, category, price_nok, currency, availability, source,
+                            availability_source, created_at, updated_at)
+      VALUES ('f1-plain', 'pcs-b-040', 'Vare A40', 'vare a40', 'cat-old', 1, 'NOK', 'in_stock', 'enrichment',
+              'enrichment', ?, ?)`).run(OLD_TS, OLD_TS);
+    return d;
+  };
+  // Every column except the per-run random id and the wall-clock timestamps;
+  // updated_at is compared as "did it move off the fixture value".
+  const snapshot = (d: any) => (d.prepare(
+    "SELECT *, (updated_at = '2020-01-01 00:00:00') AS updated_at_unmoved FROM products ORDER BY agent_id, name_norm"
+  ).all() as any[]).map(({ id: _id, created_at: _c, updated_at: _u, ...rest }) => rest);
+
+  // Row-set comparison without dumping hundreds of rows into the label.
+  const assertSame = (actual: unknown[], expected: unknown[], label: string) =>
+    assertTrue(JSON.stringify(actual) === JSON.stringify(expected), `${label} (${actual.length} vs ${expected.length} rows)`);
+  const syncDb = freshFixtureDb();
+  const batchDb = freshFixtureDb();
+  const rs1 = runProductCatalogSync(syncDb);
+  const yieldSnapshots: number[] = [];
+  const rb1 = await runProductCatalogSyncBatched(batchDb, {
+    batchSize: 25,
+    yieldFn: async () => {
+      yieldSnapshots.push((batchDb.prepare("SELECT COUNT(DISTINCT agent_id) AS c FROM products").get() as { c: number }).c);
+    },
+  });
+  assertTrue(rs1.success && rb1.success, "F1: sync and batched runs both succeed");
+  assertEq(rb1, rs1, "F1 (a): batched result totals equal the synchronous pass");
+  assertTrue(rs1.success && rs1.agents_processed > 25 && rs1.agents_processed < N_AGENTS,
+    "F1 (a): fixture spans several batches and has uncounted (bad JSON / non-array) agents");
+  assertTrue(rs1.success && rs1.inserted > 0 && rs1.updated === 2 && rs1.skipped > 0,
+    "F1 (a): fixture exercises insert, update (2 preexisting rows) and skip paths");
+  const snapSync = snapshot(syncDb);
+  const snapBatch = snapshot(batchDb);
+  assertTrue(snapSync.length > 100, `F1 (a): fixture writes many rows (got ${snapSync.length})`);
+  assertSame(snapBatch, snapSync, "F1 (a): batched run writes exactly the same rows/columns as the synchronous pass");
+  assertEq(snapBatch.find((r: any) => r.name_norm === "honning 7" && r.agent_id === "pcs-b-007"),
+    snapSync.find((r: any) => r.name_norm === "honning 7" && r.agent_id === "pcs-b-007"),
+    "F1 (a): producer_dashboard row protected identically");
+  const dashRow = batchDb.prepare("SELECT price_nok, availability, updated_at FROM products WHERE id = 'f1-dash'").get() as any;
+  assertEq([dashRow.price_nok, dashRow.availability, dashRow.updated_at], [10, "out_of_stock", "2020-01-01 00:00:00"],
+    "F1 (a): batched run keeps the owner-controlled price and never touches availability");
+
+  // (b) yields between batches: 60 agents / 25 → batches 25, 25, 10 → 2 yields,
+  // each after a committed batch (agents visible to another reader).
+  assertEq(yieldSnapshots.length, 2, "F1 (b): yieldFn called between batches (60 agents, batch 25 → 2 yields)");
+  assertTrue(yieldSnapshots.length === 2 && yieldSnapshots[0] > 0 && yieldSnapshots[0] < yieldSnapshots[1],
+    `F1 (b): each batch is committed before yielding (agents with products at yields: ${JSON.stringify(yieldSnapshots)})`);
+  let smallYields = 0;
+  const rbSmall = await runProductCatalogSyncBatched(freshFixtureDb(), { batchSize: 7, yieldFn: async () => { smallYields++; } });
+  assertEq(smallYields, Math.ceil(N_AGENTS / 7) - 1, "F1 (b): batch 7 over 60 agents → ceil(60/7)-1 = 8 yields");
+  assertEq(rbSmall, rs1, "F1 (b): batch size does not change the totals");
+  const defaultDb = freshFixtureDb();
+  let immediateRan = false;
+  setImmediate(() => { immediateRan = true; });
+  const rbDefault = await runProductCatalogSyncBatched(defaultDb);
+  assertTrue(CATALOG_SYNC_DEFAULT_BATCH_SIZE > 0 && CATALOG_SYNC_DEFAULT_BATCH_SIZE < N_AGENTS,
+    "F1 (b): default batch size is smaller than the fixture");
+  assertEq(rbDefault, rs1, "F1 (b): default options (setImmediate yield) give the same totals");
+  assertTrue(immediateRan, "F1 (b): default yield lets other setImmediate work run during the sync");
+  assertSame(snapshot(defaultDb), snapSync, "F1 (b): default options write the same rows");
+
+  // (c) idempotent second run, like the synchronous one.
+  const rs2 = runProductCatalogSync(syncDb);
+  const rb2 = await runProductCatalogSyncBatched(batchDb, { batchSize: 25, yieldFn: async () => {} });
+  assertEq(rb2, rs2, "F1 (c): second batched run returns the same totals as a second synchronous run");
+  assertTrue(rb2.success && rb2.inserted === 0 && rb1.success && rb2.updated === rb1.inserted + rb1.updated,
+    "F1 (c): second batched run inserts nothing and updates every row it wrote");
+  assertSame(snapshot(batchDb), snapshot(syncDb), "F1 (c): rows still identical after second runs");
+  assertEq(snapshot(batchDb).length, snapSync.length, "F1 (c): no duplicate rows after the second batched run");
+
+  // (d) a failure mid-way resolves {success:false}, never throws; earlier
+  // batches stay committed, the failing batch is rolled back as a whole.
+  const failDb = freshFixtureDb();
+  failDb.exec(`CREATE TRIGGER f1_boom BEFORE INSERT ON products WHEN NEW.agent_id = 'pcs-b-040'
+               BEGIN SELECT RAISE(ABORT, 'f1 boom'); END`);
+  let rFail: any;
+  let threw = false;
+  try {
+    rFail = await runProductCatalogSyncBatched(failDb, { batchSize: 25, yieldFn: async () => {} });
+  } catch {
+    threw = true;
+  }
+  assertTrue(!threw, "F1 (d): mid-run failure does not throw");
+  assertTrue(rFail && rFail.success === false && /f1 boom/.test(rFail.error), `F1 (d): returns success:false with the error (got ${JSON.stringify(rFail)})`);
+  const failAgents = (failDb.prepare("SELECT agent_id FROM products WHERE source != 'owner' GROUP BY agent_id").all() as any[]).map((r) => r.agent_id);
+  assertTrue(failAgents.some((a: string) => a < "pcs-b-025") && !failAgents.some((a: string) => a > "pcs-b-024" && a < "pcs-b-050" && a !== "pcs-b-040"),
+    "F1 (d): batch 1 committed, the failing batch (agents 25–49) rolled back as a whole");
+  assertEq(failAgents.some((a: string) => a >= "pcs-b-050"), false, "F1 (d): no batch after the failure ran");
+  let yieldThrew = false;
+  const rYieldFail = await runProductCatalogSyncBatched(freshFixtureDb(), {
+    batchSize: 25, yieldFn: async () => { throw new Error("yield broke"); },
+  }).catch(() => { yieldThrew = true; return null; });
+  assertTrue(!yieldThrew && !!rYieldFail && rYieldFail.success === false && /yield broke/.test((rYieldFail as any).error),
+    "F1 (d): a failing yield resolves success:false instead of rejecting");
 
   return { passed, failed, failures };
 }
