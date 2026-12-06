@@ -409,6 +409,9 @@ export function runOpplevelserExperiencesAdmissionPromotionTests(
         if (urlStr.startsWith("https://good.no/preview-")) {
           return mkPageResponse("<html><body>Gårdsbesøk med omvisning og smaksprøver fra gården.</body></html>", urlStr);
         }
+        if (urlStr === "https://good.no/nodesc") {
+          return mkPageResponse("<html><body>Kajakkurs for nybegynnere på fjorden, to timer med instruktør.</body></html>", urlStr);
+        }
         if (urlStr === "https://good.no/navdump") {
           return mkPageResponse("<html><body>Kajakktur på fjorden med guide, avgang hver dag fra brygga.</body></html>", urlStr);
         }
@@ -916,7 +919,10 @@ export function runOpplevelserExperiencesAdmissionPromotionTests(
         }
 
         const d6 = mod.evaluateContentJudgePromotion({ ...base, description: null }, "MATCH", okReason);
-        assertEq(d6.eligible, true, "adm-g6a: null description -> not blocked by content_quality");
+        // V14 (2026-12-06): a null description is now held — but ONLY by
+        // description_present, never by content_quality.
+        assertEq(d6.eligible, false, "adm-g6a: null description -> held (by description_present only)");
+        assertEq(d6.missing, ["description_present"], "adm-g6a2: null description -> missing=['description_present'] (content_quality does not block)");
         assertEq(d6.contentQualityOk, true, "adm-g6b: null description contentQualityOk=true");
         const d6b = mod.evaluateContentJudgePromotion({ ...base, description: "   " }, "MATCH", okReason);
         assertEq(d6b.contentQualityOk, true, "adm-g6c: blank description contentQualityOk=true");
@@ -957,7 +963,7 @@ export function runOpplevelserExperiencesAdmissionPromotionTests(
           const d = mod.evaluateContentJudgePromotion({ ...base, description: null }, "MATCH", reason);
           assertEq(d.judgeReasonOrgOk, false, `adm-o2.${i}: org-only reason "${reason}" -> judgeReasonOrgOk=false`);
           assertEq(d.eligible, false, `adm-o3.${i}: org-only reason "${reason}" -> NOT eligible (held)`);
-          assertEq(d.missing, ["judge_reason_org"], `adm-o4.${i}: org-only reason "${reason}" -> missing=['judge_reason_org']`);
+          assertEq(d.missing, ["judge_reason_org", "description_present"], `adm-o4.${i}: org-only reason "${reason}" + null description -> missing=['judge_reason_org','description_present']`);
         }
 
         // "No loss of real rows": reasons naming an organisation AND an
@@ -1009,7 +1015,10 @@ export function runOpplevelserExperiencesAdmissionPromotionTests(
           assertEq(mod.contentJudgeReasonOnlyDescribesOrganisation(reason), false, `adm-o5.${i}: org+experience reason "${reason}" -> false`);
           const d = mod.evaluateContentJudgePromotion({ ...base, description: null }, "MATCH", reason);
           assertEq(d.judgeReasonOrgOk, true, `adm-o6.${i}: org+experience reason "${reason}" -> judgeReasonOrgOk=true`);
-          assertEq(d.eligible, true, `adm-o7.${i}: org+experience reason "${reason}" -> still eligible`);
+          // V14: null description -> held by description_present ONLY;
+          // judge_reason_org is still not added for an org+experience reason.
+          assertEq(d.eligible, false, `adm-o7.${i}: org+experience reason "${reason}" + null description -> held by description_present`);
+          assertEq(d.missing, ["description_present"], `adm-o7b.${i}: org+experience reason "${reason}" -> missing=['description_present'] only (no judge_reason_org)`);
         }
 
         // Plain experience / neutral reasons (no organisation term) are never
@@ -1064,7 +1073,7 @@ export function runOpplevelserExperiencesAdmissionPromotionTests(
           "MATCH",
           "Navigasjonsmeny for et produsentsamvirke.",
         );
-        assertEq(dOrgStack.missing, ["confidence", "judge_reason_nav", "judge_reason_org"], "adm-o12: judge_reason_org listed last after the other requirements");
+        assertEq(dOrgStack.missing, ["confidence", "judge_reason_nav", "judge_reason_org", "description_present"], "adm-o12: judge_reason_org listed after the other requirements, description_present last");
         const dOrgStackDesc = mod.evaluateContentJudgePromotion(
           { ...base, confidence: "low", description: navDump },
           "MATCH",
@@ -1084,7 +1093,7 @@ export function runOpplevelserExperiencesAdmissionPromotionTests(
         for (const [i, reason] of orgOnlyReasons.entries()) {
           for (const [j, desc] of [null, "", "   ", "\n\t "].entries()) {
             const d = mod.evaluateContentJudgePromotion({ ...base, description: desc }, "MATCH", reason);
-            assertEq(d.missing, ["judge_reason_org"], `adm-r2a.${i}.${j}: empty description ${JSON.stringify(desc)} + org-only reason "${reason}" -> held`);
+            assertEq(d.missing, ["judge_reason_org", "description_present"], `adm-r2a.${i}.${j}: empty description ${JSON.stringify(desc)} + org-only reason "${reason}" -> held (judge_reason_org + description_present)`);
             assertEq(d.eligible, false, `adm-r2b.${i}.${j}: empty description + org-only reason -> NOT eligible`);
           }
           for (const [j, desc] of ["Kort om gården.", noProse, "x"].entries()) {
@@ -1105,7 +1114,7 @@ export function runOpplevelserExperiencesAdmissionPromotionTests(
         ].entries()) {
           assertEq(mod.contentJudgeReasonOnlyDescribesOrganisation(reason), true, `adm-r2f.${i}: hyphenated org term in "${reason}" detected`);
           const d = mod.evaluateContentJudgePromotion({ ...base, description: null }, "MATCH", reason);
-          assertEq(d.missing, ["judge_reason_org"], `adm-r2g.${i}: hyphenated org-only reason + empty description -> held`);
+          assertEq(d.missing, ["judge_reason_org", "description_present"], `adm-r2g.${i}: hyphenated org-only reason + empty description -> held (judge_reason_org + description_present)`);
         }
 
         // Reviewer r2 phrasings (empty description) no longer held thanks to
@@ -1130,11 +1139,53 @@ export function runOpplevelserExperiencesAdmissionPromotionTests(
           assertEq(mod.contentJudgeReasonOnlyDescribesOrganisation(reason), false, `adm-r2h.${i}: "${reason}" -> describes an experience`);
           const d = mod.evaluateContentJudgePromotion({ ...base, description: null }, "MATCH", reason);
           assertEq(d.judgeReasonOrgOk, true, `adm-r2i.${i}: "${reason}" + empty description -> not held`);
-          assertEq(d.eligible, true, `adm-r2j.${i}: "${reason}" + empty description -> eligible`);
+          // V14: still not held by judge_reason_org, but the empty
+          // description itself now holds the row (description_present only).
+          assertEq(d.eligible, false, `adm-r2j.${i}: "${reason}" + empty description -> held by description_present`);
+          assertEq(d.missing, ["description_present"], `adm-r2j2.${i}: "${reason}" + empty description -> missing=['description_present'] only`);
         }
         // "turn..."/"turb..." are not the prefix "tur".
         assertEq(mod.contentJudgeReasonOnlyDescribesOrganisation("Samvirket har høy turnover."), true, "adm-r2k: 'turnover' is not 'tur'");
         assertEq(mod.contentJudgeReasonOnlyDescribesOrganisation("Samvirket eier en turbin."), true, "adm-r2l: 'turbin' is not 'tur'");
+
+        // ── V14 (2026-12-06): description_present — an empty stored
+        // description is never promoted, whatever the judge says. `base`
+        // meets every other requirement and the reasons are ordinary
+        // experience reasons (no nav, no organisation term).
+        for (const [j, desc] of [null, "", "   ", "\n\t "].entries()) {
+          for (const [i, reason] of [okReason, "Guidet kajakktur langs fjorden, som beskrevet på siden.", null].entries()) {
+            const d = mod.evaluateContentJudgePromotion({ ...base, description: desc }, "MATCH", reason);
+            assertEq(d.descriptionPresentOk, false, `adm-v14a.${j}.${i}: description ${JSON.stringify(desc)} -> descriptionPresentOk=false`);
+            assertEq(d.judgeReasonOrgOk, true, `adm-v14b.${j}.${i}: experience reason -> judgeReasonOrgOk=true (hold is NOT from judge_reason_org)`);
+            assertEq(d.contentQualityOk, true, `adm-v14c.${j}.${i}: empty description -> contentQualityOk=true`);
+            assertEq(d.missing, ["description_present"], `adm-v14d.${j}.${i}: description ${JSON.stringify(desc)} + MATCH + all else ok -> missing=['description_present']`);
+            assertEq(d.eligible, false, `adm-v14e.${j}.${i}: description ${JSON.stringify(desc)} -> NOT eligible`);
+          }
+        }
+        for (const [j, desc] of ["x", "Kort om fjordturen.", "  Kort om fjordturen.  ", noProse].entries()) {
+          const d = mod.evaluateContentJudgePromotion({ ...base, description: desc }, "MATCH", okReason);
+          assertEq(d.descriptionPresentOk, true, `adm-v14f.${j}: non-empty description -> descriptionPresentOk=true`);
+          assertEq(d.missing, [], `adm-v14g.${j}: non-empty description -> description_present not added (missing=[])`);
+          assertEq(d.eligible, true, `adm-v14h.${j}: non-empty description -> eligible as before`);
+        }
+        // Ordering: description_present is LAST, after every other requirement.
+        const dV14All = mod.evaluateContentJudgePromotion(
+          { ...base, confidence: "low", p_brreg_active: 0, p_field_provenance: null, description: "  " },
+          "MISMATCH",
+          "Navigasjonsmeny for et produsentsamvirke.",
+        );
+        assertEq(
+          dV14All.missing,
+          ["judge", "brreg_active", "source_verified", "confidence", "judge_reason_nav", "judge_reason_org", "description_present"],
+          "adm-v14i: description_present listed LAST after all other failed requirements",
+        );
+        const dV14Two = mod.evaluateContentJudgePromotion({ ...base, confidence: "low", description: null }, "MATCH", okReason);
+        assertEq(dV14Two.missing, ["confidence", "description_present"], "adm-v14j: description_present after confidence");
+        // Not-needs_review rows are never eligible anyway; the requirement is
+        // still evaluated and reported.
+        const dV14Ver = mod.evaluateContentJudgePromotion({ ...base, verification_status: "verified", description: null }, "MATCH", okReason);
+        assertEq(dV14Ver.descriptionPresentOk, false, "adm-v14k: verified row with null description -> descriptionPresentOk=false (reported)");
+        assertEq(dV14Ver.eligible, false, "adm-v14l: verified row is never eligible");
       }
 
       // ── Promotion guard through the sweep route (dry-run): a needs_review
@@ -1155,6 +1206,14 @@ export function runOpplevelserExperiencesAdmissionPromotionTests(
           description: "Seiltur i skjærgården med erfaren skipper. Turen varer i tre timer og passer for alle.",
           category: "aktivitet", price_band: "standard", price_from: 700,
           evidence_url: "https://good.no/navreason",
+          evidence_url_verification: null, verification_status: "needs_review", confidence: "high", canonical_id: null,
+        });
+        insertExperience.run({
+          id: "adm-guard-nodesc", provider_id: "prov-active-hjemmeside-verified",
+          title: "Kajakkurs for nybegynnere", slug: "adm-guard-nodesc",
+          description: null,
+          category: "aktivitet", price_band: "standard", price_from: 500,
+          evidence_url: "https://good.no/nodesc",
           evidence_url_verification: null, verification_status: "needs_review", confidence: "high", canonical_id: null,
         });
         insertExperience.run({
@@ -1182,6 +1241,27 @@ export function runOpplevelserExperiencesAdmissionPromotionTests(
         assertEq(gReason?.promotion?.judge_reason_org, true, "adm-g8m: nav-reason row promotion.judge_reason_org=true (no organisation term)");
         assertEq(g?.promotion?.status, "held", "adm-g8d: nav-dump row held (not would_promote)");
         assertEq(g?.promotion?.missing, ["content_quality"], "adm-g8e: dry-run promotion.missing=['content_quality']");
+        // V14: per-row description_present reported like the other requirements.
+        assertEq(g?.promotion?.description_present, true, "adm-v14m: nav-dump row (non-empty description) -> promotion.description_present=true");
+        assertEq(gReason?.promotion?.description_present, true, "adm-v14n: nav-reason row -> promotion.description_present=true");
+        assertEq(gSummit?.promotion?.description_present, true, "adm-v14o: summit row -> promotion.description_present=true");
+        const gNoDesc = (rGuard.body.results as any[]).find((x) => x.id === "adm-guard-nodesc");
+        assertEq(gNoDesc?.verdict, "MATCH", "adm-v14p: null-description row judged MATCH with a clean experience reason");
+        assertEq(gNoDesc?.promotion?.description_present, false, "adm-v14q: null-description row -> promotion.description_present=false");
+        assertEq(gNoDesc?.promotion?.judge_reason_org, true, "adm-v14r: null-description row -> promotion.judge_reason_org=true (clean reason)");
+        assertEq(gNoDesc?.promotion?.status, "held", "adm-v14s: null-description row held (not would_promote)");
+        assertEq(gNoDesc?.promotion?.missing, ["description_present"], "adm-v14t: null-description row missing=['description_present']");
+        assertEq(gNoDesc?.description_preview, null, "adm-v14u: null-description row description_preview=null");
+        assertTrue(
+          (rGuard.body.results as any[]).every((x) => typeof x?.promotion?.description_present === "boolean"),
+          "adm-v14v: every sweep row reports promotion.description_present as a boolean",
+        );
+        assertTrue(
+          (rGuard.body.results as any[]).every(
+            (x) => x?.promotion?.status !== "would_promote" || (typeof x.description_preview === "string" && x.description_preview !== ""),
+          ),
+          "adm-v14w: no would_promote row has an empty description_preview",
+        );
       }
 
       // ── 2026-11-10 (vaktutvidelse): dry-run rows carry `title` +

@@ -31257,7 +31257,7 @@ export function contentJudgeReasonOnlyDescribesOrganisation(reason: string | nul
   return !mentionsExperience;
 }
 
-/** The seven promotion requirements (see the block comment above), each
+/** The eight promotion requirements (see the block comment above), each
  *  evaluated separately. `row` is the state going INTO this write. */
 export type ContentJudgePromotionDecision = {
   wasNeedsReview: boolean;
@@ -31274,15 +31274,22 @@ export type ContentJudgePromotionDecision = {
    *  experience (contentJudgeReasonOnlyDescribesOrganisation). Always true
    *  when the stored description is non-empty. */
   judgeReasonOrgOk: boolean;
+  /** `description_present` (2026-12-06): the row's stored `description` is
+   *  non-empty after trim. Null/empty/blank -> false -> never promoted,
+   *  whatever the judge says (nothing to verify against the source). */
+  descriptionPresentOk: boolean;
   missing: string[];
   eligible: boolean;
 };
 
 /**
- * Promotion guard (2026-11-09; `judge_reason_org` 2026-11-11) — three
- * deterministic requirements on top of
- * judge/brreg_active/source_verified/confidence; all can only make
- * promotion STRICTER, never looser:
+ * Promotion guard (2026-11-09; `judge_reason_org` 2026-11-11;
+ * `description_present` 2026-12-06) — eight requirements in total: the four
+ * base ones (judge/brreg_active/source_verified/confidence) plus four
+ * deterministic guards on top; the guards can only make promotion STRICTER,
+ * never looser. `missing` lists failed requirements in this order: judge,
+ * brreg_active, source_verified, confidence, content_quality,
+ * judge_reason_nav, judge_reason_org, description_present.
  *  - `content_quality`: a non-empty (trimmed) `description` must not look
  *    like nav-menu/chrome text (looksLikeNavBoilerplate, search-enrich.ts).
  *    Design choice: NOT the full meetsAboutQualityBar — that gate also
@@ -31307,6 +31314,14 @@ export type ContentJudgePromotionDecision = {
  *    description + an org-only reason is the actual failure (73f9ed8c had an
  *    empty description): the judge then had nothing to compare but "same
  *    organisation". A row with a real description never depends on the list.
+ *  - `description_present` (decided 2026-12-06, skive V14): the row's
+ *    trimmed stored `description` must be non-empty. A profile without a
+ *    description has nothing to verify — a judge MATCH on it can only say
+ *    "same provider" — so it must never show as verified, whatever the
+ *    judge's wording. Strictly tightening: it only adds a hold, never lifts
+ *    one. It makes `judge_reason_org` redundant for empty descriptions (both
+ *    are then reported); `judge_reason_org` is kept unchanged. Listed LAST
+ *    in `missing`.
  */
 export function evaluateContentJudgePromotion(
   row: Pick<ContentJudgeSweepRow, "verification_status" | "confidence" | "evidence_url_verification" | "p_brreg_active" | "p_field_provenance" | "description">,
@@ -31323,6 +31338,7 @@ export function evaluateContentJudgePromotion(
   const contentQualityOk = description === "" || !looksLikeNavBoilerplate(description);
   const judgeReasonNavOk = !contentJudgeReasonMentionsNav(judgeReason);
   const judgeReasonOrgOk = description !== "" || !contentJudgeReasonOnlyDescribesOrganisation(judgeReason);
+  const descriptionPresentOk = description !== "";
   const missing: string[] = [];
   if (!judgeOk) missing.push("judge");
   if (!brregActiveOk) missing.push("brreg_active");
@@ -31331,6 +31347,7 @@ export function evaluateContentJudgePromotion(
   if (!contentQualityOk) missing.push("content_quality");
   if (!judgeReasonNavOk) missing.push("judge_reason_nav");
   if (!judgeReasonOrgOk) missing.push("judge_reason_org");
+  if (!descriptionPresentOk) missing.push("description_present");
   return {
     wasNeedsReview,
     judgeOk,
@@ -31340,6 +31357,7 @@ export function evaluateContentJudgePromotion(
     contentQualityOk,
     judgeReasonNavOk,
     judgeReasonOrgOk,
+    descriptionPresentOk,
     missing,
     eligible: wasNeedsReview && missing.length === 0,
   };
@@ -31532,6 +31550,7 @@ router.post("/admin/experiences-content-judge-sweep", requireAdmin, async (req: 
         content_quality: boolean;
         judge_reason_nav: boolean;
         judge_reason_org: boolean;
+        description_present: boolean;
         status: "not_applicable" | "held" | "would_promote" | "promoted";
         missing?: string[];
       };
@@ -31649,6 +31668,7 @@ router.post("/admin/experiences-content-judge-sweep", requireAdmin, async (req: 
         contentQualityOk,
         judgeReasonNavOk,
         judgeReasonOrgOk,
+        descriptionPresentOk,
         missing: missingPromotionReqs,
         eligible: eligibleForPromotion,
       } = evaluateContentJudgePromotion(row, outcome.verdict, outcome.reason);
@@ -31714,6 +31734,7 @@ router.post("/admin/experiences-content-judge-sweep", requireAdmin, async (req: 
           content_quality: contentQualityOk,
           judge_reason_nav: judgeReasonNavOk,
           judge_reason_org: judgeReasonOrgOk,
+          description_present: descriptionPresentOk,
           status: promotionStatus,
           ...(promotionStatus === "held" ? { missing: missingPromotionReqs } : {}),
         },
@@ -32935,7 +32956,8 @@ router.post("/admin/experiences-requarantine-rejudge", requireAdmin, async (req:
       // dead/parked page is NOT evidence they were published and wrongly
       // quarantined: they are restored ONLY on a fresh MATCH that also meets the
       // bulk-load admission conditions (brreg_active, verified source,
-      // confidence, content quality — evaluateContentJudgePromotion). A dead or
+      // confidence, content quality, description present —
+      // evaluateContentJudgePromotion). A dead or
       // parked page just re-stamps the verdict with no status change.
       const isUnresolvedRow = (row.admission_verdict ?? "").startsWith("unresolved:");
       const deadOrParked =
