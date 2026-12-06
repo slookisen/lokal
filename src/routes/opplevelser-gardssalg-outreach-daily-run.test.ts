@@ -459,6 +459,8 @@ export function runOpplevelserGardssalgOutreachDailyRunTests(
           ["custom", "gardssalg_outreach_second_touch_sent", true],
           ["custom", "gardssalg_outreach_sent_by_round", true],
           ["custom", "gardssalg_outreach_recipient_address_types", true],
+          // S6 (dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft): hold on by default.
+          ["custom", "gardssalg_outreach_microsoft_hold", true],
         ],
         "e15f: every custom claim carries meta.metric === true",
       );
@@ -514,8 +516,8 @@ export function runOpplevelserGardssalgOutreachDailyRunTests(
       assertEq(prep.status, 200, "h5: daily-prep route still 200 after extraction");
       assertEq(
         Object.keys(prep.body).filter((k) => k !== "refill_hints"),
-        ["generated_at", "candidates", "excluded", "pool", "dry", "missing", "note", "active_contact_email_overrides", "second_line_verified_count", "first_touch_address_not_published_count", "recipient_address_types", "full_suppression_shadow"],
-        "h6: daily-prep response shape (recipient_address_types 2026-10-08; first_touch_address_not_published_count 2026-10-13; full_suppression_shadow appended last 2026-11-20)",
+        ["generated_at", "candidates", "excluded", "pool", "dry", "missing", "note", "active_contact_email_overrides", "second_line_verified_count", "first_touch_address_not_published_count", "recipient_address_types", "full_suppression_shadow", "microsoft_hold"],
+        "h6: daily-prep response shape (recipient_address_types 2026-10-08; first_touch_address_not_published_count 2026-10-13; full_suppression_shadow 2026-11-20; microsoft_hold appended last 2026-12-06, S6)",
       );
       assertEq(prep.body.pool.daily_cap, 4, "h7: daily-prep still reports the cap");
       assertEq(prep.body.candidates.length, 0, "h8: both providers now in cooldown -> no candidates");

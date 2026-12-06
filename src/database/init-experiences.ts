@@ -1920,12 +1920,28 @@ export function initExperiencesSchema(db: Database.Database): void {
         changed_at TEXT,
         changed_by TEXT,
         reason TEXT,
-        bounce_ack_max_id INTEGER
+        bounce_ack_max_id INTEGER,
+        microsoft_hold INTEGER NOT NULL DEFAULT 1,
+        microsoft_hold_changed_at TEXT,
+        microsoft_hold_changed_by TEXT
       )
     `);
     const laneCols = db.prepare(`PRAGMA table_info(experience_outreach_lane_state)`).all() as Array<{ name: string }>;
     if (!laneCols.some((c) => c.name === "bounce_ack_max_id")) {
       db.exec(`ALTER TABLE experience_outreach_lane_state ADD COLUMN bounce_ack_max_id INTEGER`);
+    }
+    // S6 (dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft):
+    // the lane's switch for holding cold outreach to Microsoft-hosted
+    // recipients. 1 = on (default; missing row/NULL is on too), 0 = off.
+    // Same columns as rfb_marketing_lane_state (database/init.ts).
+    if (!laneCols.some((c) => c.name === "microsoft_hold")) {
+      db.exec(`ALTER TABLE experience_outreach_lane_state ADD COLUMN microsoft_hold INTEGER NOT NULL DEFAULT 1`);
+    }
+    if (!laneCols.some((c) => c.name === "microsoft_hold_changed_at")) {
+      db.exec(`ALTER TABLE experience_outreach_lane_state ADD COLUMN microsoft_hold_changed_at TEXT`);
+    }
+    if (!laneCols.some((c) => c.name === "microsoft_hold_changed_by")) {
+      db.exec(`ALTER TABLE experience_outreach_lane_state ADD COLUMN microsoft_hold_changed_by TEXT`);
     }
   } catch (err) {
     console.error("Migration experience_outreach_lane_state failed:", err);

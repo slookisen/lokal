@@ -148,3 +148,98 @@ export function countRecipientAddressTypes(emails: Iterable<unknown>): Record<Re
   for (const e of emails) counts[classifyRecipientAddress(e).reason]++;
   return counts;
 }
+
+// ─── S6: hold cold outreach to Microsoft-hosted recipients ────────────────────
+//
+// dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft, S6
+// (owner's choice C, 2026-12-06): cold outreach lands in junk at Microsoft, so
+// it resumes only to recipients NOT hosted at Microsoft. A recipient is
+// Microsoft when
+//   • the domain is one of Microsoft's own consumer domains (hotmail.*,
+//     outlook.*, live.*, msn.com, windowslive.com) → bucket "private"; or
+//   • the domain's MX points to Microsoft (*.mail.protection.outlook.com,
+//     *.olc.protection.outlook.com, *.mx.microsoft) → bucket "m365".
+// When MX could not be read, the recipient is held too ("mx_unknown") and
+// retried the next run — on purpose the opposite of the DNS pre-check
+// (outreach-dns-hold.ts), which fails open.
+//
+// Known limitation: a business with a filter in front of Microsoft 365
+// (Proofpoint, Mimecast and the like) publishes the filter's MX, not
+// Microsoft's, and is NOT caught.
+//
+// The functions here are pure (no I/O). The MX lookup, its 30-day cache and
+// the per-lane switch live in services/outreach-microsoft-hold.ts; every cold
+// send path asks that checker right after isColdRecipientAllowed.
+
+/** Exact Microsoft consumer domains outside the hotmail/outlook/live brands. */
+const MICROSOFT_CONSUMER_EXACT: ReadonlySet<string> = new Set(["msn.com", "windowslive.com"]);
+/** First label of Microsoft's consumer brand domains: hotmail.*, outlook.*, live.*. */
+const MICROSOFT_CONSUMER_BRANDS: ReadonlySet<string> = new Set(["hotmail", "outlook", "live"]);
+
+function normaliseDomain(domain: unknown): string {
+  return typeof domain === "string" ? domain.trim().toLowerCase().replace(/\.$/, "") : "";
+}
+
+/**
+ * True for a Microsoft consumer domain: msn.com, windowslive.com, or
+ * hotmail/outlook/live followed by a TLD (`live.no`, `hotmail.com`) or a
+ * two-part country suffix (`hotmail.co.uk`, `outlook.com.au`). A deeper name
+ * such as `live.gard.no` is somebody else's domain and does not match.
+ */
+export function isMicrosoftConsumerDomain(domain: unknown): boolean {
+  const d = normaliseDomain(domain);
+  if (!d) return false;
+  if (MICROSOFT_CONSUMER_EXACT.has(d)) return true;
+  const labels = d.split(".");
+  if (!MICROSOFT_CONSUMER_BRANDS.has(labels[0])) return false;
+  const rest = labels.slice(1);
+  if (rest.length === 1) return rest[0].length >= 2;
+  if (rest.length === 2) return rest[0].length >= 2 && rest[0].length <= 3 && rest[1].length === 2;
+  return false;
+}
+
+/** True when an MX host is Microsoft's (Exchange Online / Outlook.com / the new mx.microsoft). */
+export function isMicrosoftMxHost(host: unknown): boolean {
+  const h = normaliseDomain(host);
+  return (
+    h.endsWith(".mail.protection.outlook.com") ||
+    h.endsWith(".olc.protection.outlook.com") ||
+    h.endsWith(".mx.microsoft")
+  );
+}
+
+/** Who receives a domain's mail, by its MX records. "none": no usable MX. */
+export type MxProvider = "microsoft" | "other" | "none";
+
+/**
+ * Classify a domain's MX answer (records as returned by dns.resolveMx, or bare
+ * host strings). Any Microsoft host → "microsoft"; an empty answer or only the
+ * RFC 7505 null MX "." → "none"; otherwise "other".
+ */
+export function classifyMxProvider(records: readonly unknown[]): MxProvider {
+  const hosts = records
+    .map((r) => (typeof r === "string" ? r : (r as { exchange?: unknown } | null | undefined)?.exchange))
+    .map(normaliseDomain)
+    .filter((h) => h !== "" && h !== ".");
+  if (hosts.length === 0) return "none";
+  return hosts.some(isMicrosoftMxHost) ? "microsoft" : "other";
+}
+
+/** Why a recipient is held: private Microsoft address, Microsoft 365, or MX unreadable. */
+export type MicrosoftHoldBucket = "private" | "m365" | "mx_unknown";
+
+/**
+ * The hold decision. `mx` is the domain's provider (from the cache or a fresh
+ * lookup), "unknown" when MX could not be read, or null when it was not looked
+ * up. Consumer domains are decided without MX. Returns null when the recipient
+ * may be sent to (as before S6). A malformed address returns null here — the
+ * recipient policy above already holds it.
+ */
+export function microsoftHoldBucket(email: unknown, mx: MxProvider | "unknown" | null): MicrosoftHoldBucket | null {
+  if (!isColdRecipientAllowed(email)) return null;
+  const domain = normaliseDomain(String(email).split("@")[1]);
+  if (isMicrosoftConsumerDomain(domain)) return "private";
+  if (mx === "microsoft") return "m365";
+  if (mx === "other" || mx === "none") return null;
+  return "mx_unknown";
+}

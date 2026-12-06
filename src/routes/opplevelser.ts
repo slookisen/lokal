@@ -21516,6 +21516,9 @@ router.post("/admin/gardssalg-outreach-pilot-send", requireAdmin, async (req: Re
     // Point 9 (dev-request 2026-11-29-resend-hendelsespuls-…): DNS check before a
     // real send, one checker per call. Off unless OUTREACH_DNS_PRECHECK_ENABLED.
     const dnsCheck = apply && !isTest && isOutreachDnsPrecheckEnabled() ? createOutreachDnsCheck() : null;
+    // S6 (dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft): the
+    // Microsoft hold, per the lane's switch; test sends (to the operator) are not cold.
+    const msHold = isTest ? null : gardssalgMicrosoftHoldCheck(expDb, apply);
     for (const elig of eligibility) {
       if (!elig.eligible) {
         // NO-GO / skipped: no send attempt. `reason`/`preflight_reason`/
@@ -21539,6 +21542,15 @@ router.post("/admin/gardssalg-outreach-pilot-send", requireAdmin, async (req: Re
       // Eligible. Dry run carries the informational cross-platform fields
       // through (JSON.stringify drops them when absent, same convention).
       if (!apply) {
+        // S6: the dry run shows the hold too (read-only).
+        if (msHold) {
+          const verdict = await msHold.check(elig.epost);
+          if (verdict.held) {
+            msHold.recordHeld(elig.provider_id, verdict);
+            results.push({ provider_id: elig.provider_id, status: "skipped", reason: microsoftHoldReason(verdict) });
+            continue;
+          }
+        }
         results.push({
           provider_id: elig.provider_id,
           status: "would_send",
@@ -21561,6 +21573,7 @@ router.post("/admin/gardssalg-outreach-pilot-send", requireAdmin, async (req: Re
           if (!seedModel) seedModel = m;
         },
         dnsCheck,
+        microsoftHold: msHold,
       });
       results.push(row);
       notAttemptedReason = gardssalgOutreachBatchStopReason(row);
@@ -21576,6 +21589,7 @@ router.post("/admin/gardssalg-outreach-pilot-send", requireAdmin, async (req: Re
       summary,
       ...(seedCopies ? { seed_copies_sent: seedCopies.sent, seed_copies_failed: seedCopies.failed } : {}),
       ...(dnsCheck ? { dns_hold: dnsCheck.summary() } : {}),
+      ...(isTest ? {} : { microsoft_hold: msHold ? msHold.summary() : { enabled: false } }),
     });
   } catch (err) {
     console.error("[gardssalg-outreach-pilot-send] failed:", err);
@@ -21791,6 +21805,14 @@ export async function sendGardssalgOutreachToEligibleProvider(
      * with reason `dns_hold:<reason>`, recorded on the checker. Absent = no check.
      */
     dnsCheck?: OutreachDnsCheck | null;
+    /**
+     * S6 (dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft):
+     * the run's Microsoft-hold checker (null when the lane switched it off).
+     * When given, a real (non-test) send to a Microsoft-hosted recipient, or
+     * one whose MX cannot be read, is a skip with reason
+     * `microsoft_hold:<bucket>` — nothing reserved, written or sent.
+     */
+    microsoftHold?: MicrosoftHoldCheck | null;
   },
 ): Promise<GardssalgOutreachSendResultRow> {
   const { template, isTest } = opts;
@@ -21861,6 +21883,21 @@ export async function sendGardssalgOutreachToEligibleProvider(
         reason: verdict.reason,
       });
       return { provider_id: providerId, status: "skipped", reason: `${DNS_HOLD_REASON_PREFIX}${verdict.reason}` };
+    }
+  }
+  // S6: Microsoft hold — before the reservation, so a held recipient is not
+  // used up (no sent_log row, no CRM row, no touch, no cooldown). Test sends
+  // go to the operator and are not checked.
+  if (!isTest && opts.microsoftHold) {
+    const verdict = await opts.microsoftHold.check(email);
+    if (verdict.held) {
+      opts.microsoftHold.recordHeld(providerId, verdict);
+      console.warn(`[${opts.source}] recipient is hosted at Microsoft (or MX unreadable) — NOT sending`, {
+        providerId,
+        domain: verdict.domain,
+        bucket: verdict.bucket,
+      });
+      return { provider_id: providerId, status: "skipped", reason: microsoftHoldReason(verdict) };
     }
   }
 
@@ -22551,7 +22588,20 @@ export class GardssalgOutreachDailyPrepError extends Error {
   }
 }
 
-export function computeGardssalgOutreachDailyPrep(expDb: ReturnType<typeof getExpDb>) {
+export function computeGardssalgOutreachDailyPrep(
+  expDb: ReturnType<typeof getExpDb>,
+  prepOpts?: {
+    /**
+     * S6 (dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft):
+     * the Microsoft hold, applied while filling the day's cap — a held row is
+     * skipped (excluded with reason `microsoft_hold:<bucket>`) and the next
+     * eligible row takes its place. Returns the skip reason, or null to keep
+     * the row. Absent = selection exactly as before S6. Sync: the caller
+     * resolves MX first (computeGardssalgOutreachDailyPrepWithMicrosoftHold).
+     */
+    microsoftHold?: (row: GardssalgOutreachEligibleRow) => string | null;
+  },
+) {
   // Resolved exactly once per request, before the pool-exhausted early
   // return below (which also reports it) so no two places in one response
   // can disagree about which cap was in effect.
@@ -22810,8 +22860,27 @@ export function computeGardssalgOutreachDailyPrep(expDb: ReturnType<typeof getEx
   // follow-ups inside the daily cap, then the lowest round; ties keep id order
   // (Array.prototype.sort is stable).
   afterDedup.sort((a, b) => a.touch_round - b.touch_round);
-  const selected = afterDedup.slice(0, dailyCap);
-  const overflow = afterDedup.slice(dailyCap);
+  let selected = afterDedup.slice(0, dailyCap);
+  let overflow = afterDedup.slice(dailyCap);
+  // S6: with the Microsoft hold, fill the cap in the same order, skipping held rows.
+  const microsoftHeldExcluded: DailyPrepExcludedRow[] = [];
+  const msHold = prepOpts?.microsoftHold;
+  if (msHold) {
+    selected = [];
+    overflow = [];
+    for (const e of afterDedup) {
+      if (selected.length >= dailyCap) {
+        overflow.push(e);
+        continue;
+      }
+      const heldReason = msHold(e);
+      if (heldReason) {
+        microsoftHeldExcluded.push({ provider_id: e.provider_id, name: e.navn ?? null, reason: heldReason });
+        continue;
+      }
+      selected.push(e);
+    }
+  }
 
   const candidates = selected.map((e) => {
     const readyRow = readyById.get(e.provider_id);
@@ -22970,6 +23039,10 @@ export function computeGardssalgOutreachDailyPrep(expDb: ReturnType<typeof getEx
   for (const dup of recipientDedupeExcluded) {
     excluded.push(dup);
   }
+  // S6: recipients held by the Microsoft hold (reason microsoft_hold:<bucket>).
+  for (const h of microsoftHeldExcluded) {
+    excluded.push(h);
+  }
   for (const o of overflow) {
     excluded.push({
       provider_id: o.provider_id,
@@ -23051,10 +23124,64 @@ export function computeGardssalgOutreachDailyPrep(expDb: ReturnType<typeof getEx
   return { response, selected };
 }
 
-router.get("/admin/gardssalg-outreach-daily-prep", requireAdmin, (_req: Request, res: Response) => {
-  let prep: ReturnType<typeof computeGardssalgOutreachDailyPrep>;
+/** Passes over the prep the Microsoft hold may take to resolve MX for the rows it reaches. */
+const GARDSSALG_MICROSOFT_HOLD_PREP_PASSES = 3;
+
+/**
+ * S6: computeGardssalgOutreachDailyPrep with the Microsoft hold. The prep is
+ * sync, the MX lookup is not, so: run the prep with a hook that answers from
+ * what the checker already knows (consumer domain, this run's lookups, the
+ * 30-day cache) and lets an unknown domain through while noting it; look the
+ * noted domains up; run again — at most GARDSSALG_MICROSOFT_HOLD_PREP_PASSES
+ * times. Rows the last pass held are recorded on the checker. A selected row
+ * whose domain is still unresolved after the last pass is held by the
+ * send-time check (runGardssalgOutreachDaily / sendGardssalgOutreachToEligibleProvider),
+ * never sent unchecked. `check` null (lane switch off) = the plain prep.
+ * The response gets `microsoft_hold` (the tally, or {enabled:false}).
+ */
+export async function computeGardssalgOutreachDailyPrepWithMicrosoftHold(
+  expDb: ReturnType<typeof getExpDb>,
+  check: MicrosoftHoldCheck | null,
+): Promise<{
+  response: ReturnType<typeof computeGardssalgOutreachDailyPrep>["response"] & { microsoft_hold: MicrosoftHoldReport };
+  selected: ReturnType<typeof computeGardssalgOutreachDailyPrep>["selected"];
+}> {
+  if (!check) {
+    const plain = computeGardssalgOutreachDailyPrep(expDb);
+    return { selected: plain.selected, response: { ...plain.response, microsoft_hold: { enabled: false } } };
+  }
+  let prep: ReturnType<typeof computeGardssalgOutreachDailyPrep> | null = null;
+  let heldThisPass = new Map<string, Extract<Awaited<ReturnType<MicrosoftHoldCheck["check"]>>, { held: true }>>();
+  for (let pass = 0; pass < GARDSSALG_MICROSOFT_HOLD_PREP_PASSES; pass++) {
+    const pending = new Set<string>();
+    const held = new Map<string, Extract<Awaited<ReturnType<MicrosoftHoldCheck["check"]>>, { held: true }>>();
+    prep = computeGardssalgOutreachDailyPrep(expDb, {
+      microsoftHold: (row) => {
+        const v = check.peek(row.epost);
+        if (v === undefined) {
+          pending.add(row.epost);
+          return null;
+        }
+        if (!v.held) return null;
+        held.set(row.provider_id, v);
+        return microsoftHoldReason(v);
+      },
+    });
+    heldThisPass = held;
+    if (pending.size === 0) break;
+    await check.prefetch(pending);
+  }
+  for (const [providerId, v] of heldThisPass) check.recordHeld(providerId, v);
+  const done = prep as ReturnType<typeof computeGardssalgOutreachDailyPrep>;
+  return { selected: done.selected, response: { ...done.response, microsoft_hold: check.summary() } };
+}
+
+router.get("/admin/gardssalg-outreach-daily-prep", requireAdmin, async (_req: Request, res: Response) => {
+  let prep: Awaited<ReturnType<typeof computeGardssalgOutreachDailyPrepWithMicrosoftHold>>;
   try {
-    prep = computeGardssalgOutreachDailyPrep(getExpDb("experiences"));
+    const expDb = getExpDb("experiences");
+    // S6: read-only route — reads the MX cache, never writes it.
+    prep = await computeGardssalgOutreachDailyPrepWithMicrosoftHold(expDb, gardssalgMicrosoftHoldCheck(expDb, false));
   } catch (err) {
     if (err instanceof GardssalgOutreachDailyPrepError && err.stage === "providers") {
       console.error("[gardssalg-outreach-daily-prep] failed to query providers:", err.cause);
@@ -23425,24 +23552,90 @@ export interface GardssalgOutreachLaneState {
    * kvittering; same mechanism as rfb_marketing_lane_state.
    */
   bounce_ack_max_id: number | null;
+  /**
+   * S6 (dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft):
+   * hold cold outreach to Microsoft-hosted recipients (services/outreach-
+   * microsoft-hold.ts). Default true — also with no row. Flipped with
+   * POST .../gardssalg-outreach-lane {"microsoft_hold": boolean}.
+   */
+  microsoft_hold: boolean;
+  microsoft_hold_changed_at: string | null;
+  microsoft_hold_changed_by: string | null;
 }
 
 export function getGardssalgOutreachLaneState(expDb: ReturnType<typeof getExpDb>): GardssalgOutreachLaneState {
   const row = expDb
     .prepare(
-      `SELECT paused, changed_at, changed_by, reason, bounce_ack_max_id FROM experience_outreach_lane_state WHERE id = 1`,
+      `SELECT paused, changed_at, changed_by, reason, bounce_ack_max_id,
+              microsoft_hold, microsoft_hold_changed_at, microsoft_hold_changed_by
+         FROM experience_outreach_lane_state WHERE id = 1`,
     )
     .get() as
-    | { paused: number; changed_at: string | null; changed_by: string | null; reason: string | null; bounce_ack_max_id: number | null }
+    | {
+        paused: number;
+        changed_at: string | null;
+        changed_by: string | null;
+        reason: string | null;
+        bounce_ack_max_id: number | null;
+        microsoft_hold: number | null;
+        microsoft_hold_changed_at: string | null;
+        microsoft_hold_changed_by: string | null;
+      }
     | undefined;
-  if (!row) return { paused: false, changed_at: null, changed_by: null, reason: null, bounce_ack_max_id: null };
+  if (!row) {
+    return {
+      paused: false,
+      changed_at: null,
+      changed_by: null,
+      reason: null,
+      bounce_ack_max_id: null,
+      microsoft_hold: true,
+      microsoft_hold_changed_at: null,
+      microsoft_hold_changed_by: null,
+    };
+  }
   return {
     paused: row.paused === 1,
     changed_at: row.changed_at,
     changed_by: row.changed_by,
     reason: row.reason,
     bounce_ack_max_id: row.bounce_ack_max_id,
+    microsoft_hold: microsoftHoldFromColumn(row.microsoft_hold),
+    microsoft_hold_changed_at: row.microsoft_hold_changed_at,
+    microsoft_hold_changed_by: row.microsoft_hold_changed_by,
   };
+}
+
+/**
+ * S6: switch the lane's Microsoft hold on/off. Touches only the
+ * microsoft_hold columns (same as setRfbMarketingLaneMicrosoftHold).
+ */
+export function setGardssalgOutreachLaneMicrosoftHold(
+  expDb: ReturnType<typeof getExpDb>,
+  opts: { on: boolean; by: string },
+): GardssalgOutreachLaneState {
+  expDb
+    .prepare(
+      `INSERT INTO experience_outreach_lane_state (id, paused, microsoft_hold, microsoft_hold_changed_at, microsoft_hold_changed_by)
+       VALUES (1, 0, @on, @at, @by)
+       ON CONFLICT(id) DO UPDATE SET
+         microsoft_hold = excluded.microsoft_hold,
+         microsoft_hold_changed_at = excluded.microsoft_hold_changed_at,
+         microsoft_hold_changed_by = excluded.microsoft_hold_changed_by`,
+    )
+    .run({ on: opts.on ? 1 : 0, at: new Date().toISOString(), by: opts.by });
+  return getGardssalgOutreachLaneState(expDb);
+}
+
+/** S6: a Microsoft-hold checker for this lane's run, or null when the lane switched the hold off. */
+function gardssalgMicrosoftHoldCheck(expDb: ReturnType<typeof getExpDb>, persist: boolean): MicrosoftHoldCheck | null {
+  let on = true;
+  try {
+    on = getGardssalgOutreachLaneState(expDb).microsoft_hold;
+  } catch {
+    on = true; // unreadable switch → keep the hold on (fail closed)
+  }
+  return on ? createMicrosoftHoldCheck({ db: getRfbDb(), persist }) : null;
 }
 
 /**
@@ -23629,6 +23822,14 @@ export interface GardssalgOutreachDailyRunReport {
    * Present only while OUTREACH_DNS_PRECHECK_ENABLED is on.
    */
   dns_hold?: OutreachDnsHoldSummary;
+  /**
+   * S6 (dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft):
+   * recipients held because they are hosted at Microsoft (held_microsoft
+   * {private, m365}) or their MX could not be read (held_mx_unknown), or
+   * `{enabled: false}` when the lane's microsoft_hold switch is off. Present
+   * once the run reached candidate selection.
+   */
+  microsoft_hold?: MicrosoftHoldReport;
   // Incident 2026-09-27/28 (sent_log reserve-before-send), derived from
   // `results` so every return path carries them (empty/0/false on a skip):
   //   errors — one compact entry per `error` row AND per `sent` row whose
@@ -23759,10 +23960,13 @@ async function runGardssalgOutreachDailyOnce(
     autosvar_apply?: GardssalgAutosvarApplyResult | null;
     seed_copies?: OutreachSeedCopyResult | null;
     dns_hold?: OutreachDnsHoldSummary | null;
+    microsoft_hold?: MicrosoftHoldReport | null;
   }): GardssalgOutreachDailyRunReport => {
     const results = partial.results ?? [];
     const seedCopies = partial.seed_copies ?? null;
     const dnsHold = partial.dns_hold ?? null;
+    const msHold = partial.microsoft_hold ?? null;
+    const msHoldOn = msHold && msHold.enabled ? msHold : null;
     const report: GardssalgOutreachDailyRunReport = {
       run_id: runId,
       agent: GARDSSALG_OUTREACH_DAILY_AGENT,
@@ -23784,6 +23988,7 @@ async function runGardssalgOutreachDailyOnce(
       summary: results.length > 0 ? summariseGardssalgOutreachSendResults(results) : empty,
       ...(seedCopies ? { seed_copies_sent: seedCopies.sent, seed_copies_failed: seedCopies.failed } : {}),
       ...(dnsHold ? { dns_hold: dnsHold } : {}),
+      ...(msHold ? { microsoft_hold: msHold } : {}),
       errors: results
         .filter((r) => r.status === "error" || r.log_recorded === false)
         .map((r) => ({ provider_id: r.provider_id, status: r.status, reason: r.reason ?? "unknown" })),
@@ -23858,6 +24063,10 @@ async function runGardssalgOutreachDailyOnce(
         (report.auto_paused ? ` AUTO-PAUSED (${report.recent_bounces.map((b) => b.recipient_email).join(", ")})` : "") +
         (midBatchBounceSkipped > 0 ? ` mid_batch_bounce_skipped=${midBatchBounceSkipped}` : "") +
         (dnsHold && dnsHold.held > 0 ? ` dns_held=${dnsHold.held}` : "") +
+        (msHoldOn && msHoldOn.held > 0
+          ? ` microsoft_held=${msHoldOn.held_microsoft.private + msHoldOn.held_microsoft.m365}` +
+            ` (private=${msHoldOn.held_microsoft.private} m365=${msHoldOn.held_microsoft.m365}) mx_unknown_held=${msHoldOn.held_mx_unknown}`
+          : "") +
         (report.autosvar_apply
           ? ` autosvar: applied=${report.autosvar_apply.counts.applied} queued=${report.autosvar_apply.counts.queued} ` +
             `already_set=${report.autosvar_apply.counts.already_set} queue_size=${report.autosvar_apply.queue_size}`
@@ -23927,6 +24136,28 @@ async function runGardssalgOutreachDailyOnce(
                       domains_looked_up: dnsHold.domains_looked_up,
                       cache_hits: dnsHold.cache_hits,
                       truncated: dnsHold.truncated,
+                      metric: true,
+                    },
+                  },
+                ]
+              : []),
+            // S6 (dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft):
+            // the day's held recipients in two buckets. Only while the lane's
+            // microsoft_hold switch is on — otherwise the claims are as before S6.
+            ...(msHoldOn
+              ? [
+                  {
+                    type: "custom" as const,
+                    value: msHoldOn.held,
+                    meta: {
+                      kind: "gardssalg_outreach_microsoft_hold",
+                      lane: "gardssalg-outreach",
+                      held_microsoft: msHoldOn.held_microsoft,
+                      held_mx_unknown: msHoldOn.held_mx_unknown,
+                      held: msHoldOn.held_rows.map((h) => ({ provider_id: h.id, domain: h.domain, bucket: h.bucket })),
+                      domains_looked_up: msHoldOn.domains_looked_up,
+                      cache_hits: msHoldOn.cache_hits,
+                      truncated: msHoldOn.truncated,
                       metric: true,
                     },
                   },
@@ -24029,7 +24260,13 @@ async function runGardssalgOutreachDailyOnce(
     apply: opts.apply,
   });
 
-  const prep = computeGardssalgOutreachDailyPrep(expDb);
+  // S6 (dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft):
+  // the Microsoft hold is applied while the day's cap is filled, so a held
+  // recipient takes no slot and the next eligible one is selected instead.
+  // A dry run reads the MX cache but does not write it.
+  const msHold = gardssalgMicrosoftHoldCheck(expDb, opts.apply);
+  const prep = await computeGardssalgOutreachDailyPrepWithMicrosoftHold(expDb, msHold);
+  const msHoldReport = (): MicrosoftHoldReport => (msHold ? msHold.summary() : { enabled: false });
   const selected = prep.selected.slice(0, budget);
   if (selected.length === 0) {
     return finish({
@@ -24037,6 +24274,7 @@ async function runGardssalgOutreachDailyOnce(
       sent_today_before: sentToday,
       budget,
       autosvar_apply: autosvarApply,
+      microsoft_hold: msHoldReport(),
     });
   }
   // dev-request 2026-11-15-opplevagent-fem-henvendelser (A1): round and template come
@@ -24067,6 +24305,16 @@ async function runGardssalgOutreachDailyOnce(
   const dnsCheck: OutreachDnsCheck | null = isOutreachDnsPrecheckEnabled() ? createOutreachDnsCheck() : null;
   for (const elig of selected) {
     if (!opts.apply) {
+      // S6: a selected row whose MX was still unresolved after the prep passes
+      // is checked here (cached by now in the common case).
+      if (msHold) {
+        const verdict = await msHold.check(elig.epost);
+        if (verdict.held) {
+          msHold.recordHeld(elig.provider_id, verdict);
+          results.push({ provider_id: elig.provider_id, status: "skipped", reason: microsoftHoldReason(verdict) });
+          continue;
+        }
+      }
       // Dry run: the same check (read-only), so the preview shows the hold.
       if (dnsCheck) {
         const verdict = await dnsCheck.check(elig.epost);
@@ -24111,6 +24359,7 @@ async function runGardssalgOutreachDailyOnce(
         if (!seedModel) seedModel = m;
       },
       dnsCheck,
+      microsoftHold: msHold,
     });
     results.push(row);
     notAttemptedReason = gardssalgOutreachBatchStopReason(row);
@@ -24120,6 +24369,7 @@ async function runGardssalgOutreachDailyOnce(
   return finish({
     seed_copies: seedCopies,
     dns_hold: dnsCheck ? dnsCheck.summary() : null,
+    microsoft_hold: msHoldReport(),
     skipped_reason: null,
     sent_today_before: sentToday,
     budget,
@@ -24133,7 +24383,8 @@ async function runGardssalgOutreachDailyOnce(
 
 // ─── GET/POST /api/opplevelser/admin/gardssalg-outreach-lane (admin) ────────
 // The lane's single switch. GET reports state + the knobs the job runs with;
-// POST {paused: boolean, by?: string, reason?: string} flips it.
+// POST {paused?: boolean, microsoft_hold?: boolean, by?: string, reason?: string}
+// flips it (at least one of paused / microsoft_hold).
 //
 // Lifting a pause (paused:false while the lane IS paused) also acknowledges
 // every hard bounce / complaint Guard 3 would see right now: bounce_ack_max_id
@@ -24160,22 +24411,44 @@ router.get("/admin/gardssalg-outreach-lane", requireAdmin, (_req: Request, res: 
   }
 });
 
+// S6 (dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft):
+// `microsoft_hold: boolean` next to `paused` switches the lane's hold on cold
+// outreach to Microsoft-hosted recipients (default on). Either field may be
+// sent alone; a body with only microsoft_hold leaves the pause untouched.
 router.post("/admin/gardssalg-outreach-lane", requireAdmin, (req: Request, res: Response) => {
-  const body = (req.body ?? {}) as { paused?: unknown; by?: unknown; reason?: unknown };
-  if (typeof body.paused !== "boolean") {
+  const body = (req.body ?? {}) as { paused?: unknown; microsoft_hold?: unknown; by?: unknown; reason?: unknown };
+  if (body.microsoft_hold !== undefined && typeof body.microsoft_hold !== "boolean") {
+    res.status(400).json({ error: "microsoft_hold must be a boolean" });
+    return;
+  }
+  const msHold = typeof body.microsoft_hold === "boolean" ? body.microsoft_hold : null;
+  // paused stays required unless the call only flips microsoft_hold.
+  if (typeof body.paused !== "boolean" && (msHold === null || body.paused !== undefined)) {
     res.status(400).json({ error: "paused must be a boolean" });
     return;
   }
+  const paused = typeof body.paused === "boolean" ? body.paused : null;
   const by = typeof body.by === "string" && body.by.trim() !== "" ? body.by.trim().slice(0, 120) : "admin-api";
   const reason = typeof body.reason === "string" && body.reason.trim() !== "" ? body.reason.trim().slice(0, 500) : null;
   try {
     const expDb = getExpDb("experiences");
+    if (msHold !== null) {
+      const st = setGardssalgOutreachLaneMicrosoftHold(expDb, { on: msHold, by });
+      console.log(`[gardssalg-outreach-lane] microsoft_hold=${st.microsoft_hold} by=${by}${reason ? ` reason=${reason}` : ""}`);
+      if (paused === null) {
+        res.json(st);
+        return;
+      }
+    } else if (paused === null) {
+      res.status(400).json({ error: "paused must be a boolean" }); // unreachable: validated above
+      return;
+    }
     let acknowledged: GardssalgOutreachBounceHit[] = [];
-    if (body.paused === false && getGardssalgOutreachLaneState(expDb).paused) {
+    if (paused === false && getGardssalgOutreachLaneState(expDb).paused) {
       acknowledged = findGardssalgOutreachRecentBounces(expDb, getRfbDb(), new Date(), null);
     }
     const state = setGardssalgOutreachLanePaused(expDb, {
-      paused: body.paused,
+      paused,
       by,
       reason,
       bounceAckMaxId: acknowledged.length > 0 ? Math.max(...acknowledged.map((b) => b.bounce_id)) : null,
@@ -24186,7 +24459,7 @@ router.post("/admin/gardssalg-outreach-lane", requireAdmin, (req: Request, res: 
           ? ` acknowledged_bounces=${acknowledged.map((b) => `${b.bounce_id}:${b.recipient_email}`).join(",")}`
           : ""),
     );
-    res.json(body.paused === false ? { ...state, acknowledged_bounces: acknowledged } : state);
+    res.json(paused === false ? { ...state, acknowledged_bounces: acknowledged } : state);
   } catch (err) {
     console.error("[gardssalg-outreach-lane] POST failed:", err);
     res.status(500).json({ error: "Internal error" });
@@ -41707,6 +41980,13 @@ import {
   type OutreachDnsCheck,
   type OutreachDnsHoldSummary,
 } from "../services/outreach-dns-hold";
+import {
+  createMicrosoftHoldCheck,
+  microsoftHoldFromColumn,
+  microsoftHoldReason,
+  type MicrosoftHoldCheck,
+  type MicrosoftHoldReport,
+} from "../services/outreach-microsoft-hold";
 
 export const EXPERIENCE_FACTS_CANDIDATES_DEFAULT_LIMIT = 10;
 export const EXPERIENCE_FACTS_CANDIDATES_MAX_LIMIT = 25;

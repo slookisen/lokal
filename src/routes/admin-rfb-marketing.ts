@@ -9,7 +9,8 @@
 //
 //   GET  /admin/rfb-marketing-lane       — lane state + the knobs the job runs with
 //                                          (incl. transport_live — G1b)
-//   POST /admin/rfb-marketing-lane       — {paused: boolean, by?, reason?}
+//   POST /admin/rfb-marketing-lane       — {paused?: boolean, microsoft_hold?: boolean, by?, reason?}
+//                                          (at least one of paused / microsoft_hold)
 //   POST /admin/rfb-marketing-daily-run  — {apply?: boolean}; absent/false = dry run
 //
 // Anyone with the admin key may pause (routines included, e.g. on a bounce);
@@ -40,6 +41,7 @@ import {
   isRfbMarketingPlatformEnabled,
   resolveRfbMarketingDailyCap,
   runRfbMarketingDaily,
+  setRfbMarketingLaneMicrosoftHold,
   setRfbMarketingLanePaused,
   summarizeRfbMarketingLedgerDay,
   type RfbMarketingBounceHit,
@@ -86,22 +88,44 @@ rfbMarketingLaneRouter.get("/", requireAdmin, (_req: Request, res: Response) => 
   }
 });
 
+// S6 (dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft):
+// `microsoft_hold: boolean` next to `paused` switches the lane's hold on cold
+// outreach to Microsoft-hosted recipients (default on). Either field may be
+// sent alone; a body with only microsoft_hold leaves the pause untouched.
 rfbMarketingLaneRouter.post("/", requireAdmin, (req: Request, res: Response) => {
-  const body = (req.body ?? {}) as { paused?: unknown; by?: unknown; reason?: unknown };
-  if (typeof body.paused !== "boolean") {
+  const body = (req.body ?? {}) as { paused?: unknown; microsoft_hold?: unknown; by?: unknown; reason?: unknown };
+  if (body.microsoft_hold !== undefined && typeof body.microsoft_hold !== "boolean") {
+    res.status(400).json({ error: "microsoft_hold must be a boolean" });
+    return;
+  }
+  const msHold = typeof body.microsoft_hold === "boolean" ? body.microsoft_hold : null;
+  // paused stays required unless the call only flips microsoft_hold.
+  if (typeof body.paused !== "boolean" && (msHold === null || body.paused !== undefined)) {
     res.status(400).json({ error: "paused must be a boolean" });
     return;
   }
+  const paused = typeof body.paused === "boolean" ? body.paused : null;
   const by = typeof body.by === "string" && body.by.trim() !== "" ? body.by.trim().slice(0, 120) : "admin-api";
   const reason = typeof body.reason === "string" && body.reason.trim() !== "" ? body.reason.trim().slice(0, 500) : null;
   try {
     const db = getDb();
+    if (msHold !== null) {
+      const st = setRfbMarketingLaneMicrosoftHold(db, { on: msHold, by });
+      console.log(`[rfb-marketing-lane] microsoft_hold=${st.microsoft_hold} by=${by}${reason ? ` reason=${reason}` : ""}`);
+      if (paused === null) {
+        res.json(st);
+        return;
+      }
+    } else if (paused === null) {
+      res.status(400).json({ error: "paused must be a boolean" }); // unreachable: validated above
+      return;
+    }
     let acknowledged: RfbMarketingBounceHit[] = [];
-    if (body.paused === false && getRfbMarketingLaneState(db).paused) {
+    if (paused === false && getRfbMarketingLaneState(db).paused) {
       acknowledged = findRfbMarketingRecentBounces(db, new Date(), null);
     }
     const state = setRfbMarketingLanePaused(db, {
-      paused: body.paused,
+      paused,
       by,
       reason,
       bounceAckMaxId: acknowledged.length > 0 ? Math.max(...acknowledged.map((b) => b.bounce_id)) : null,
@@ -112,7 +136,7 @@ rfbMarketingLaneRouter.post("/", requireAdmin, (req: Request, res: Response) => 
           ? ` acknowledged_bounces=${acknowledged.map((b) => `${b.bounce_id}:${b.recipient_email}`).join(",")}`
           : ""),
     );
-    res.json(body.paused === false ? { ...state, acknowledged_bounces: acknowledged } : state);
+    res.json(paused === false ? { ...state, acknowledged_bounces: acknowledged } : state);
   } catch (err) {
     console.error("[rfb-marketing-lane] POST failed:", err);
     res.status(500).json({ error: "Internal error" });
