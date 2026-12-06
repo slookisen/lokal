@@ -583,7 +583,7 @@ type ProviderLift = {
   lng: number;
   source: string;
   confidence: "high" | "medium" | "low" | "sted";
-  /** Filled only where the row had none (kommune tier); null = keep the row's own. */
+  /** Fills the row's postnummer/poststed only where empty (kommune tier); never replaces. */
   postnummer?: string | null;
   poststed?: string | null;
   counter: ProviderLiftCounter;
@@ -707,6 +707,8 @@ export type ExperiencesGeocodeResult = {
   providers_postal_mismatch: number;
   /** Step A rows whose attempt counter reached AGENTS_GEOCODE_MAX_ATTEMPTS this tick (now parked). */
   providers_parked_now: number;
+  /** Step A rows changed by someone else while the tick waited on Kartverket — write skipped. */
+  providers_skipped_race: number;
   // 2026-08-25: a geocoder answer that cannot be a Norwegian position, refused
   // at the write instead of being stored (see Step A).
   providers_implausible_rejected: number;
@@ -759,6 +761,7 @@ export async function experiencesGeocodeTick(
     providers_kommune_fallback_upgraded: 0,
     providers_postal_mismatch: 0,
     providers_parked_now: 0,
+    providers_skipped_race: 0,
     providers_implausible_rejected: 0,
     providers_coords_reset: 0,
     experiences_coords_reset: 0,
@@ -875,29 +878,46 @@ export async function experiencesGeocodeTick(
     )
     .all(limit) as ProviderLadderRow[];
 
+  // Compare-and-swap: every Step A write only lands if the row still holds the
+  // values this tick read. The ladder awaits Kartverket, and an owner/admin
+  // can save a new address (and point) meanwhile; a stale answer must never
+  // overwrite that. A miss is counted as providers_skipped_race, not retried.
+  const UNCHANGED_SINCE_READ = `id = ? AND adresse IS ? AND postnummer IS ? AND poststed IS ?
+        AND lat IS ? AND geocode_confidence IS ?`;
+  const asRead = (row: ProviderLadderRow) =>
+    [row.id, row.adresse, row.postnummer, row.poststed, row.lat, row.geocode_confidence] as const;
+  // postnummer/poststed are only ever FILLED when empty, never replaced or nulled.
   const writeProviderLift = db.prepare(
     `UPDATE experience_providers
-        SET lat = ?, lon = ?, geocode_source = ?, geocode_confidence = ?, postnummer = ?, poststed = ?,
+        SET lat = ?, lon = ?, geocode_source = ?, geocode_confidence = ?,
+            postnummer = CASE WHEN postnummer IS NULL OR TRIM(postnummer) = '' THEN COALESCE(?, postnummer) ELSE postnummer END,
+            poststed = CASE WHEN poststed IS NULL OR TRIM(poststed) = '' THEN COALESCE(?, poststed) ELSE poststed END,
             geocode_attempted_at = ?, geocode_attempts = 0, updated_at = datetime('now')
-      WHERE id = ?`
+      WHERE ${UNCHANGED_SINCE_READ}`
   );
   const writeProviderNoMatch = db.prepare(
     `UPDATE experience_providers
         SET geocode_source = 'kartverket', geocode_confidence = 'no_match',
             geocode_attempted_at = ?, geocode_attempts = COALESCE(geocode_attempts, 0) + 1,
             updated_at = datetime('now')
-      WHERE id = ?`
+      WHERE ${UNCHANGED_SINCE_READ}`
   );
   // Attempt-only: no position change, so updated_at is left alone.
   const stampProviderAttempt = db.prepare(
     `UPDATE experience_providers
         SET geocode_attempted_at = ?, geocode_attempts = COALESCE(geocode_attempts, 0) + 1
-      WHERE id = ?`
+      WHERE ${UNCHANGED_SINCE_READ}`
   );
+  const countRace = (row: ProviderLadderRow, changes: number): boolean => {
+    if (changes > 0) return false;
+    stats.providers_skipped_race++;
+    console.warn(`[experiences-geocode] provider ${row.id} changed during the tick — left as is`);
+    return true;
+  };
   const recordNoLift = (row: ProviderLadderRow) => {
     try {
-      if (row.lat == null && row.geocode_confidence == null) writeProviderNoMatch.run(nextAttemptStamp(), row.id);
-      else stampProviderAttempt.run(nextAttemptStamp(), row.id);
+      const stmt = row.lat == null && row.geocode_confidence == null ? writeProviderNoMatch : stampProviderAttempt;
+      if (countRace(row, stmt.run(nextAttemptStamp(), ...asRead(row)).changes)) return;
       if ((row.geocode_attempts ?? 0) + 1 >= AGENTS_GEOCODE_MAX_ATTEMPTS) stats.providers_parked_now++;
     } catch (err) {
       console.error(`[experiences-geocode] could not stamp provider attempt for ${row.id}:`, err);
@@ -909,12 +929,12 @@ export async function experiencesGeocodeTick(
       stats.providers_processed++;
       const lift = await runProviderLadder(row, deps, stats);
       if (lift && providerLiftRank(lift.confidence) > providerLiftRank(row.geocode_confidence)) {
-        writeProviderLift.run(
+        const { changes } = writeProviderLift.run(
           lift.lat, lift.lng, lift.source, lift.confidence,
-          lift.postnummer ?? row.postnummer, lift.poststed ?? row.poststed,
-          nextAttemptStamp(), row.id
+          lift.postnummer ?? null, lift.poststed ?? null,
+          nextAttemptStamp(), ...asRead(row)
         );
-        stats[lift.counter]++;
+        if (!countRace(row, changes)) stats[lift.counter]++;
       } else {
         recordNoLift(row);
       }

@@ -24,6 +24,10 @@
  *   H — the cleaned street: a "c/o <name>," prefix makes the raw query miss,
  *       and the street parseAddressLike() extracts is tried next and lifts.
  *   I — the deleted sweep's helpers are gone from the worker's exports.
+ *   J — race: an owner saves a new address while the tick waits on
+ *       Kartverket. The stale lift, and the stale no_match, are both refused
+ *       (compare-and-swap), the owner's values survive, providers_skipped_race
+ *       counts it.
  *
  * HTTP seams: `deps.fetchImpl` (Kartverket adresse-API, used by geocodeOne()
  * and the kommune-scoped query) and geocodingService's
@@ -310,6 +314,49 @@ export function runExperiencesGeocodeRotationTests(opts: { log?: boolean } = {})
       {
         const exported = Object.keys(worker);
         assertTrue(!exported.some((k) => /Backlog/i.test(k)), `I1: no backlog-sweep export remains (got ${exported.filter((k) => /Backlog/i.test(k))})`);
+      }
+
+      // ═══ J — race: the row changes while the tick waits on Kartverket ═══
+      const saveOwnerAddress = (id: string) => db.prepare(
+        `UPDATE experience_providers
+            SET adresse = 'Berkåkvegen 7', postnummer = '7391', poststed = 'Rennebu',
+                lat = 62.83, lon = 10.01, geocode_source = 'kartverket', geocode_confidence = 'high'
+          WHERE id = ?`
+      ).run(id);
+      function racingFetch(id: string, hitPrefix: RegExp | null) {
+        let saved = false;
+        return (async (input: any) => {
+          if (!saved) { saved = true; saveOwnerAddress(id); } // mid-tick, before the answer returns
+          const url = decodeURIComponent(String(input));
+          const adresser = hitPrefix && hitPrefix.test(url) ? [{ representasjonspunkt: { lat: 62.75, lon: 9.9 } }] : [];
+          return { ok: true, status: 200, json: async () => ({ adresser }) } as unknown as Response;
+        }) as unknown as typeof fetch;
+      }
+      function assertOwnerSurvived(id: string, tag: string) {
+        const row = db.prepare(
+          `SELECT lat, lon, geocode_confidence, geocode_source, postnummer, poststed, geocode_attempts FROM experience_providers WHERE id = ?`
+        ).get(id) as any;
+        assertEq(row.lat, 62.83, `${tag}: the owner's point survives`);
+        assertEq(row.geocode_confidence, "high", `${tag}: …and its confidence`);
+        assertEq(row.geocode_source, "kartverket", `${tag}: …and its source`);
+        assertEq(row.postnummer, "7391", `${tag}: …and postnummer`);
+        assertEq(row.poststed, "Rennebu", `${tag}: …and poststed`);
+        assertTrue(!row.geocode_attempts, `${tag}: …and no attempt is counted against the new address`);
+      }
+      const idRaceLift = seedProvider("p-j-race-lift", "c/o Kari Nordmann, Åbyfaret 12B", approximate);
+      {
+        only(idRaceLift);
+        const stats = await tick(50, racingFetch(idRaceLift, /sok=Åbyfaret 12B/i));
+        assertOwnerSurvived(idRaceLift, "J1 (lift)");
+        assertEq(stats.providers_skipped_race, 1, "J1: the stale lift is counted as a race");
+        assertEq(stats.providers_high, 0, "J1: …and not as a lift");
+      }
+      const idRaceNoMatch = seedProvider("p-j-race-nomatch", "Tussestogo");
+      {
+        only(idRaceNoMatch);
+        const stats = await tick(50, racingFetch(idRaceNoMatch, null));
+        assertOwnerSurvived(idRaceNoMatch, "J2 (no_match)");
+        assertEq(stats.providers_skipped_race, 1, "J2: the stale no_match is counted as a race");
       }
     } catch (err: any) {
       failed++;

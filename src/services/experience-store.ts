@@ -7407,7 +7407,7 @@ export function applyGardssalgSetAddress(
 
   const applyWithAudit = db.transaction(() => {
     db.prepare(
-      `UPDATE experience_providers SET adresse = @value, field_provenance = @field_provenance WHERE id = @id`
+      `UPDATE experience_providers SET adresse = @value, field_provenance = @field_provenance, geocode_attempts = 0, geocode_attempted_at = NULL WHERE id = @id`
     ).run({ id: providerId, value: trimmed, field_provenance: provenanceJson });
     // Exactly ONE audit row, same shape every other gårdssalg writer uses —
     // this is what makes the write reversible through the EXISTING POST
@@ -7561,7 +7561,7 @@ export function applyGardssalgSetAddressUnit(
       `UPDATE experience_providers
           SET adresse = @adresse, postnummer = @postnummer, poststed = @poststed,
               lat = @lat, lon = @lon, geocode_source = 'kartverket', geocode_confidence = @confidence,
-              field_provenance = @field_provenance
+              field_provenance = @field_provenance, geocode_attempts = 0, geocode_attempted_at = NULL
         WHERE id = @id`
     ).run({
       id: providerId,
