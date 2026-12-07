@@ -7738,6 +7738,22 @@ function initSchema(db: Database.Database): void {
     console.error("Migration product_import_offer_dismissed failed:", err);
   }
 
+  // ─── owner_get_started (dev-request 2026-11-29-eiersider-enklere-kom-i-gang-og-innstillinger, skive 1+2) ──
+  // The «Kom i gang» card's own state per profile: dismissed_at («Lukk dette kortet») and ready_shown_at
+  // («Du er klar» shown once). Written only by owner-ui/get-started.ts behind OWNER_SIMPLE_PAGES_ENABLED.
+  // Additive, brand-new table; CREATE IF NOT EXISTS keeps it idempotent. Times are ISO-8601.
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS owner_get_started (
+        agent_id TEXT PRIMARY KEY,
+        dismissed_at TEXT,
+        ready_shown_at TEXT
+      )
+    `);
+  } catch (err) {
+    console.error("Migration owner_get_started failed:", err);
+  }
+
   // ─── rfb_stock_field_checks (dev-request 2026-11-30-rfb-gammelt-lager-om-oss-og-telefon-repareres, point 1) ──
   // The read-only stock count: one row per (RFB profile, field) the field
   // spot-check judged — outcome match | mismatch (+ mismatch_kind) |
