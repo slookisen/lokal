@@ -220,6 +220,7 @@ import adminDebioCrossCheckRoutes from "./routes/admin-debio-cross-check";
 import adminSalgskanalRoutes from "./routes/admin-salgskanal";
 import adminJobsRoutes from "./routes/admin-jobs";
 import adminProductImportRoutes from "./routes/admin-product-import";
+import adminContactFormSurveyRoutes from "./routes/admin-contact-form-survey";
 import { productImportDryRunEnabled, resumeProductImportDryRunOnBoot } from "./services/product-import/dry-run";
 import { productAutoSyncEnabled } from "./services/product-import/auto-sync";
 import platformTriggersRoutes, { adminRouter as adminTriggersRoutes } from "./routes/platform-triggers";
@@ -1466,6 +1467,11 @@ app.use("/admin/salgskanal", adminLimiter, adminSalgskanalRoutes);
 // product extractor — POST/GET /admin/product-import/dry-run[/:id]. Flag PRODUCT_IMPORT_DRYRUN_ENABLED
 // (default off → 404); writes only product_import_runs/_results, never agent_knowledge/products.
 app.use("/admin/product-import", adminLimiter, adminProductImportRoutes);
+// dev-request 2026-10-03-rfb-kontaktskjema-henvendelser, slice 2 (kartlegging, tørrkjøring): contact-form
+// survey of producers without a traceable e-mail — POST/GET /admin/contact-form-survey[/runs/:id]. Switch
+// RFB_CONTACT_FORM_SURVEY_ENABLED (default off → 404); GET only on producers' own sites, nothing submitted;
+// writes only contact_form_survey_runs/_results.
+app.use("/admin/contact-form-survey", adminLimiter, adminContactFormSurveyRoutes);
 // PR-65 (2026-05-17): in-memory job tracker for ?async=1 admin endpoints — GET /admin/jobs[/:id]
 app.use("/admin", adminLimiter, adminJobsRoutes);
 // Phase 0: admin product backfill endpoint

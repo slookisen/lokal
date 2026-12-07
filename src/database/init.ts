@@ -7829,6 +7829,51 @@ function initSchema(db: Database.Database): void {
     console.error("Migration enrichment_write_pause_exceptions failed:", err);
   }
 
+  // ─── contact_form_survey_runs / contact_form_survey_results (dev-request
+  // 2026-10-03-rfb-kontaktskjema-henvendelser, slice 2: kartlegging) ───────
+  // The contact-form survey (POST /admin/contact-form-survey, switch
+  // RFB_CONTACT_FORM_SURVEY_ENABLED, services/contact-form-survey.ts) stores
+  // its runs and one row per checked producer here — and NOWHERE else: agents,
+  // agent_knowledge and the CRM are only read. No column holds an e-mail
+  // address (every stored string is redacted). Additive; brand-new tables.
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS contact_form_survey_runs (
+        id TEXT PRIMARY KEY,
+        status TEXT NOT NULL DEFAULT 'running',
+        params_json TEXT NOT NULL DEFAULT '{}',
+        candidates_total INTEGER NOT NULL DEFAULT 0,
+        candidates_done INTEGER NOT NULL DEFAULT 0,
+        summary_json TEXT,
+        error TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        finished_at TEXT
+      )
+    `);
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS contact_form_survey_results (
+        run_id TEXT NOT NULL,
+        agent_id TEXT NOT NULL,
+        agent_name TEXT,
+        website TEXT,
+        outcome TEXT NOT NULL,
+        own_host TEXT,
+        pages_fetched INTEGER NOT NULL DEFAULT 0,
+        forms_found INTEGER NOT NULL DEFAULT 0,
+        own_site_forms INTEGER NOT NULL DEFAULT 0,
+        captcha INTEGER NOT NULL DEFAULT 0,
+        usable INTEGER NOT NULL DEFAULT 0,
+        duration_ms INTEGER NOT NULL DEFAULT 0,
+        result_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        PRIMARY KEY (run_id, agent_id)
+      )
+    `);
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_contact_form_survey_results_agent ON contact_form_survey_results(agent_id)`);
+  } catch (err) {
+    console.error("Migration contact_form_survey failed:", err);
+  }
+
   // ─── S3 of 2026-10-09-rfb-grunnmur-wal-backup-fts-spillbok ──────────────
   // agents_name_fts (FTS5 trigram over agents.name) + its three sync triggers,
   // populated here only when empty or out of step with agents (one INSERT …
