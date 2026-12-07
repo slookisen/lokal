@@ -51816,6 +51816,26 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-12-04-rfb-om-oss-tekst-uten-privatpersoners-navn (skive 1):
+// about candidates that name a private person are not written (about_names_person).
+// Own in-memory DB, restored in finally — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-12-04-rfb-om-oss-tekst-uten-privatpersoners-navn (skive 1): about names-person guard ──");
+  try {
+    const { runHomepageContentRefreshNamesPersonTests } =
+      require("../src/routes/homepage-content-refresh-names-person.test") as
+        typeof import("../src/routes/homepage-content-refresh-names-person.test");
+    const hnp = await runHomepageContentRefreshNamesPersonTests({ log: false });
+    passed += hnp.passed;
+    failed += hnp.failed;
+    for (const f of hnp.failures) failures.push("homepage-content-refresh-names-person: " + f);
+    console.log(`  homepage-content-refresh-names-person: ${hnp.passed} passed, ${hnp.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("homepage-content-refresh-names-person: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-10-10-rfb-homepage-refresh-kategorinavn-som-produkter: the
 // refresh writes categories only, category-name products are known-bad, the
 // auto-select takes uncorroborated rows, the gate names the stopped rows.

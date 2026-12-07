@@ -51,7 +51,7 @@ export async function runHomepageContentRefreshFirstPersonTests(opts: { log?: bo
   }
 
   // ── S1-3: pure guard ──────────────────────────────────────────────────
-  for (const t of ["Vigdis", "Minnesund", "Jegersborg", "Ossian", "Vårstølen", "Vigdis driver Minnesund gård", "Gården leverer ost.", "Mineral og Mitten"]) {
+  for (const t of ["Vigra", "Minnesund", "Jegersborg", "Ossian", "Vårstølen", "Vigra driver Minnesund gård", "Gården leverer ost.", "Mineral og Mitten"]) {
     assertEq(aboutTextGuard(t), { ok: true }, `S1-3: «${t}» is not stopped (whole words only)`);
   }
   for (const t of ["vi", "Vi", "VI", "Hos oss.", "oss.", "(vår)", "våre", "mitt", "vårt", "Vår gård", "ÅRETS GÅRD ER VÅRE", "meg", "min", "mine", "jeg", "Gården er der, vi lager ost", "Her\nvi"]) {
