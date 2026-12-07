@@ -26,6 +26,25 @@
  * finally).
  */
 
+/**
+ * Best-of-N wall-clock timing for linearity guards: runs fn up to `attempts`
+ * times, stops early once one run is under limitMs, returns the fastest run.
+ * A quadratic scanner is tens of seconds slower on these inputs, so it still
+ * fails every attempt; runner noise (one slow run) no longer does.
+ */
+function bestOf<T>(limitMs: number, fn: () => T, attempts = 3): { ms: number; result: T } {
+  let best = Infinity;
+  let result!: T;
+  for (let i = 0; i < attempts; i++) {
+    const t0 = Date.now();
+    result = fn();
+    const ms = Date.now() - t0;
+    if (ms < best) best = ms;
+    if (best < limitMs) break;
+  }
+  return { ms: best, result };
+}
+
 export interface TestSummary {
   passed: number;
   failed: number;
@@ -895,36 +914,24 @@ export function runProductImportTests(opts: { log?: boolean } = {}): Promise<Tes
         size += c.length;
       }
       const grid = HTML(`<section class="grid">${cards.join("")}</section>`);
-      let t0 = Date.now();
-      const parsedGrid = assoc.parsePageBlocks(grid);
-      let ms = Date.now() - t0;
+      let { ms, result: parsedGrid } = bestOf(1500, () => assoc.parsePageBlocks(grid));
       assertTrue(parsedGrid.text.length > 500_000 && ms < 1500, `B1 parsePageBlocks: 2 MB product grid in ${ms} ms (< 1500)`);
       const brs = "<p>" + "<br>x".repeat(200_000) + "</p>";
-      t0 = Date.now();
-      assoc.parsePageBlocks(brs);
-      ms = Date.now() - t0;
+      ms = bestOf(1500, () => assoc.parsePageBlocks(brs)).ms;
       assertTrue(ms < 1500, `B1 parsePageBlocks: <br>x × 200k in ${ms} ms (< 1500)`);
       const paras = "<p>Litt tekst om gården og varene våre.</p>".repeat(45_000);
-      t0 = Date.now();
-      assoc.parsePageBlocks(paras);
-      ms = Date.now() - t0;
+      ms = bestOf(1500, () => assoc.parsePageBlocks(paras)).ms;
       assertTrue(ms < 1500, `B1 parsePageBlocks: ${(paras.length / 1e6).toFixed(1)} MB of <p> in ${ms} ms (< 1500)`);
     }
     {
       // N2: unclosed tags / scripts from a third-party page stay linear.
       const evilTime = '<time class="'.repeat(80_000);
-      let t0 = Date.now();
-      const blog = assoc.isBlogPostPage("https://gard.no/x", '<article class="type-post">' + evilTime);
-      let ms = Date.now() - t0;
+      let { ms, result: blog } = bestOf(1000, () => assoc.isBlogPostPage("https://gard.no/x", '<article class="type-post">' + evilTime));
       assertTrue(blog === false && ms < 1000, `N2 isBlogPostPage: unclosed <time class=" × 80k in ${ms} ms (< 1000)`);
       const evilScript = '<script type="application/ld+json">{"@type":"BlogPosting"'.repeat(40_000);
-      t0 = Date.now();
-      assoc.isBlogPostPage("https://gard.no/x", evilScript);
-      ms = Date.now() - t0;
+      ms = bestOf(1000, () => assoc.isBlogPostPage("https://gard.no/x", evilScript)).ms;
       assertTrue(ms < 1000, `N2 isBlogPostPage: unclosed ld+json scripts × 40k in ${ms} ms (< 1000)`);
-      t0 = Date.now();
-      assoc.parsePageBlocks(evilTime);
-      ms = Date.now() - t0;
+      ms = bestOf(1000, () => assoc.parsePageBlocks(evilTime)).ms;
       assertTrue(ms < 1000, `N2 parsePageBlocks: unclosed <time class=" × 80k in ${ms} ms (< 1000)`);
     }
     {
@@ -978,9 +985,7 @@ export function runProductImportTests(opts: { log?: boolean } = {}): Promise<Tes
         ["<p x=\"<\">", '<p x="<">t</p>'.repeat(150_000)],
       ];
       for (const [label, input] of cases) {
-        const t0 = Date.now();
-        assoc.parsePageBlocks(input);
-        const ms = Date.now() - t0;
+        const { ms } = bestOf(1500, () => assoc.parsePageBlocks(input));
         assertTrue(ms < 1500, `R1 parsePageBlocks: ${label} (${(input.length / 1e6).toFixed(1)} MB) in ${ms} ms (< 1500)`);
       }
     }
