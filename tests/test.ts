@@ -56883,3 +56883,24 @@ runSerial(async () => {
     failures.push("rfb-sok-mengde-flerord: unexpected error: " + String(err?.message || err));
   }
 });
+
+// A2A dev-request 2026-11-06-rfb-sok-mengde-flerord-og-treffvisning, slice C:
+// lokal_search's compact view names the listed products that made a match
+// («🎯 Treff / match: …», at most three; never a category label, a price the
+// owner hid, or a producer hidden from AI assistants). Own in-memory DB
+// (restored in finally), runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── RFB-søk: treffvisning i lokal_search (skive C) ──");
+  try {
+    const { runRfbSokTreffvisningTests } = require("../src/routes/rfb-sok-treffvisning.test") as
+      typeof import("../src/routes/rfb-sok-treffvisning.test");
+    const r = await runRfbSokTreffvisningTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-sok-treffvisning: " + f);
+    console.log(`  rfb-sok-treffvisning: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-sok-treffvisning: unexpected error: " + String(err?.message || err));
+  }
+});
