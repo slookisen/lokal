@@ -55276,6 +55276,22 @@ runSerial(async () => {
   }
 });
 
+runSerial(async () => {
+  console.log("\n── produktimport punkt 7 (K17): varer uten pris, «Pris ikke oppgitt» ──");
+  try {
+    const { runOwnerProductImportPriceNotGivenTests } = require("../src/routes/owner-product-import-price-not-given.test") as
+      typeof import("../src/routes/owner-product-import-price-not-given.test");
+    const r = await runOwnerProductImportPriceNotGivenTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("owner-product-import-price-not-given: " + f);
+    console.log(`  owner-product-import-price-not-given: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-product-import-price-not-given: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // Produktimport skive 3b-1: outreach pre-extraction (admin only) — flag-gated
 // POST /admin/product-import/prepare + GET report (JSON / Norwegian md);
 // controls (category label, alcohol, duplicate/unchanged, unanchored price,
