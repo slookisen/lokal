@@ -56175,6 +56175,25 @@ runSerial(async () => {
   }
 });
 
+// lokal#1540 r2: single-subject ga grant checks the agent's own vertical_id
+// (rfbAgentSql). Own in-memory DB; swaps the beta-enrollment test DB and console.error
+// (restored in finally) — runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── ownerFeatureAccess ga: agentens egen vertikal ──");
+  try {
+    const { runFeatureTiersGaVerticalTests } = require("../src/owner-features/feature-tiers-ga-vertical.test") as
+      typeof import("../src/owner-features/feature-tiers-ga-vertical.test");
+    const r = await runFeatureTiersGaVerticalTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("feature-tiers-ga-vertical: " + f);
+    console.log(`  feature-tiers-ga-vertical: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("feature-tiers-ga-vertical: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // A2A dev-request 2026-11-09-rfb-eierverktoy-beta-for-alle, S2: the
 // owner_beta_enrollment table, OWNER_BETA_MODE / OWNER_BETA_CAP, the enrollment
 // writes (cap + audit), beta access and the bulk paths, GET
