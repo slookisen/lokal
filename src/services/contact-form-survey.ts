@@ -18,10 +18,13 @@
 //     (urlIsOnProducerHost); anything else stops the fetch and is recorded.
 //     A form that posts elsewhere is recorded by the detector (annet_domene),
 //     never fetched;
-//   • robots.txt is read first and honoured for every URL (the product
-//     importer's parser, product-import/robots.ts, same UA token); a robots.txt
-//     that cannot be read (other than 4xx = none published) stops the site;
-//   • per-host pacing (HostPacer), a per-run cap, and a response-size cap
+//   • robots.txt is read first and honoured for every URL BEFORE it is
+//     requested — also for each redirect hop, and a hop to a new host (e.g.
+//     the www twin) loads that host's robots.txt first (the product
+//     importer's parser, product-import/robots.ts, same UA token); a
+//     robots.txt that cannot be read (other than 4xx = none published) stops
+//     the site;
+//   • per-host pacing (HostPacer, also per redirect hop), a per-run cap, and a response-size cap
 //     (CONTACT_FORM_SURVEY_MAX_BYTES; a larger body is not read to the end);
 //   • a website that is not the producer's own front page (producerOwnHost
 //     null: hosted platform, portal path, own platform) is not fetched at all.
@@ -35,7 +38,8 @@
 //
 // Switch: RFB_CONTACT_FORM_SURVEY_ENABLED, default OFF; on for "on", "1" or
 // "true" (trimmed, any case), read per call. Off → the admin routes answer
-// 404 and nothing is selected, fetched or written.
+// 404 and nothing is selected, fetched or written; a running job checks it
+// before each producer and stops (run status 'stopped') once it is off.
 
 import { randomUUID } from "crypto";
 import type Database from "better-sqlite3";
@@ -225,7 +229,22 @@ export function selectSurveyCandidates(params: SurveySelectParams, db: Database.
 
 // ── Guarded fetch: same-site redirects only, size cap ───────────────────────
 
-export type GuardNote = "offsite_redirect" | "for_stor" | "for_mange_omdirigeringer";
+export type GuardNote = "offsite_redirect" | "for_stor" | "for_mange_omdirigeringer" | "robots_blocked";
+
+/** Optional per-hop hooks for guardedSurveyFetch. */
+export interface GuardHooks {
+  /**
+   * Called for every redirect target BEFORE it is requested (after the
+   * same-site + SSRF checks). true = go on; a string = do not request it
+   * (the reason, e.g. "disallowed" or "robots_<reason>"): `notes` gets
+   * "robots_blocked" and `blocked` the target URL + reason.
+   */
+  beforeHop?: (url: string) => Promise<true | string>;
+  /** Called before every redirect hop is requested (per-host pacing). */
+  pace?: (url: string) => Promise<void>;
+  /** Filled for a request stopped by beforeHop: start URL → { url: the hop not requested, reason }. */
+  blocked?: Map<string, { url: string; reason: string }>;
+}
 
 const NULL_BODY_STATUS = new Set([101, 103, 204, 205, 304]);
 
@@ -237,7 +256,9 @@ function emptyStub(): Response {
  * A fetch for fetchPage() that (1) follows redirects by hand, only while the
  * target is on the producer's own host and passes the SSRF guard — otherwise
  * the target is NOT requested and `notes` gets "offsite_redirect" for the
- * requested URL; (2) never reads more than `maxBytes` of a body ("for_stor").
+ * requested URL; (2) asks `hooks.beforeHop` (robots.txt) before each hop is
+ * requested and paces it with `hooks.pace`; (3) never reads more than
+ * `maxBytes` of a body ("for_stor").
  * A stopped request answers an empty 200, which fetchPage reports as
  * empty_body; the caller reads `notes` first.
  */
@@ -246,6 +267,7 @@ export function guardedSurveyFetch(
   ownHost: string,
   maxBytes: number,
   notes: Map<string, GuardNote>,
+  hooks: GuardHooks = {},
 ): typeof fetch {
   return (async (input: any, init?: RequestInit) => {
     const startUrl = String(typeof input === "string" ? input : input?.url ?? input);
@@ -274,6 +296,15 @@ export function guardedSurveyFetch(
           notes.set(startUrl, "offsite_redirect");
           return emptyStub();
         }
+        if (hooks.beforeHop) {
+          const ok = await hooks.beforeHop(next);
+          if (ok !== true) {
+            notes.set(startUrl, "robots_blocked");
+            hooks.blocked?.set(startUrl, { url: next, reason: ok });
+            return emptyStub();
+          }
+        }
+        if (hooks.pace) await hooks.pace(next);
         url = next;
         continue;
       }
@@ -469,19 +500,42 @@ export async function surveyProducerSite(
   if (!urlIsOnProducerHost(homeUrl, ownHost)) return finish("ikke_egen_side");
 
   const notes = new Map<string, GuardNote>();
+  const blocked = new Map<string, { url: string; reason: string }>();
   const baseFetch = deps.fetchImpl ?? ((...a: Parameters<typeof fetch>) => globalThis.fetch(...a));
-  const guarded = guardedSurveyFetch(baseFetch, ownHost, deps.maxBytes ?? CONTACT_FORM_SURVEY_MAX_BYTES, notes);
-  const get = async (url: string, text: boolean): Promise<{ r: FetchPageResult; note: GuardNote | undefined }> => {
+  const maxBytes = deps.maxBytes ?? CONTACT_FORM_SURVEY_MAX_BYTES;
+  const pace = async (url: string): Promise<void> => {
     if (deps.pacer) await deps.pacer.wait(new URL(url).hostname);
+  };
+  // Pages: every redirect hop is checked against its host's robots.txt (loaded
+  // first when the hop goes to a host not seen yet) and paced, BEFORE it is
+  // requested. robots.txt itself: hops are paced only (robots.txt is always readable).
+  const guardedPage = guardedSurveyFetch(baseFetch, ownHost, maxBytes, notes, {
+    beforeHop: async (url) => {
+      const ok = await robotsCheck(url);
+      return ok === true ? true : ok === false ? "disallowed" : ok;
+    },
+    pace,
+    blocked,
+  });
+  const guardedRobots = guardedSurveyFetch(baseFetch, ownHost, maxBytes, notes, { pace });
+  const get = async (url: string, text: boolean): Promise<{ r: FetchPageResult; note: GuardNote | undefined }> => {
+    await pace(url);
     const r = await fetchPage(url, {
       userAgent: PRODUCT_IMPORT_USER_AGENT,
       timeoutMs: deps.timeoutMs ?? CONTACT_FORM_SURVEY_FETCH_TIMEOUT_MS,
-      fetchImpl: guarded,
+      fetchImpl: text ? guardedRobots : guardedPage,
       sleep: deps.sleep,
       now: deps.now,
       ...(text ? { accept: "text/plain,*/*;q=0.5", allowNonHtmlBody: true } : {}),
     });
     return { r, note: notes.get(url) };
+  };
+  const noteStatus = (note: GuardNote): SurveyPageRecord["status"] =>
+    note === "for_stor" ? "for_stor" : note === "robots_blocked" ? "robots_blocked" : "offsite_redirect";
+  /** The page record for a request the guard stopped (a robots-blocked hop names the hop URL that was not requested). */
+  const notePage = (url: string, kind: SurveyPageRecord["kind"], note: GuardNote): SurveyPageRecord => {
+    const hop = note === "robots_blocked" ? blocked.get(url) : undefined;
+    return hop ? { url: hop.url, kind, status: "robots_blocked", reason: hop.reason } : { url, kind, status: noteStatus(note), reason: note };
   };
 
   // robots.txt per host (cached, as the product importer does). A host whose
@@ -535,16 +589,16 @@ export async function surveyProducerSite(
   }
   const home = await get(homeUrl, false);
   if (home.note) {
-    const status = home.note === "for_stor" ? "for_stor" : "offsite_redirect";
-    result.pages.push({ url: homeUrl, kind: "forside", status, reason: home.note });
-    return finish(home.note === "for_stor" ? "for_stor" : "offsite_redirect");
+    const page = notePage(homeUrl, "forside", home.note);
+    result.pages.push(page);
+    return finish(page.status as SurveyOutcome);
   }
   if (!home.r.ok) {
     result.pages.push({ url: homeUrl, kind: "forside", status: "fetch_failed", reason: home.r.reason });
     return finish(`fetch_failed:${home.r.reason}`);
   }
   const homeFinal = home.r.finalUrl;
-  // A same-site redirect (e.g. to the www twin) lands on a host whose own robots.txt applies too.
+  // Every hop was checked before it was requested; this re-check of the final URL is a cache hit (defence in depth).
   if (homeFinal !== homeUrl && (await robotsCheck(homeFinal)) !== true) {
     result.pages.push({ url: homeFinal, kind: "forside", status: "robots_blocked" });
     return finish("robots_blocked");
@@ -566,7 +620,7 @@ export async function surveyProducerSite(
     }
     const p = await get(url, false);
     if (p.note) {
-      result.pages.push({ url, kind: "kontaktside", status: p.note === "for_stor" ? "for_stor" : "offsite_redirect", reason: p.note });
+      result.pages.push(notePage(url, "kontaktside", p.note));
       continue;
     }
     if (!p.r.ok) {
@@ -720,7 +774,13 @@ export interface SurveyRunDeps extends SiteSurveyDeps {
   hostIntervalMs?: number;
   concurrency?: number;
   messageLengthFor?: (c: SurveyCandidate) => number | null;
+  /** The switch, read before each producer (default contactFormSurveyEnabled()). */
+  isEnabled?: () => boolean;
 }
+
+/** Run status when the switch was turned off during the run (the rest of the candidates were not checked). */
+export const SURVEY_RUN_STATUS_STOPPED = "stopped";
+const SURVEY_STOPPED_REASON = `switch_off: ${CONTACT_FORM_SURVEY_SWITCH_ENV} ble slått av under kjøringen; resten av kandidatene ble ikke sjekket`;
 
 const jobs = new Map<string, Promise<void>>();
 let testDeps: SurveyRunDeps | null = null;
@@ -776,10 +836,17 @@ async function runSurveyJob(runId: string, candidates: SurveyCandidate[], deps: 
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const progress = db.prepare(`UPDATE contact_form_survey_runs SET candidates_done = candidates_done + 1 WHERE id = ?`);
+  const isEnabled = deps.isEnabled ?? (() => contactFormSurveyEnabled());
+  let stopped = false;
   try {
     let next = 0;
     const worker = async () => {
       while (next < candidates.length) {
+        // Switch read before each producer: off mid-run → stop, nothing more fetched.
+        if (stopped || !isEnabled()) {
+          stopped = true;
+          return;
+        }
         const c = candidates[next++]!;
         let res: SiteSurveyResult;
         try {
@@ -819,11 +886,11 @@ async function runSurveyJob(runId: string, candidates: SurveyCandidate[], deps: 
     await Promise.all(Array.from({ length: n }, worker));
     const summary = summarizeContactFormSurvey(storedRows(db, runId));
     db.prepare(
-      `UPDATE contact_form_survey_runs SET status = 'completed', summary_json = ?, finished_at = datetime('now') WHERE id = ?`,
-    ).run(JSON.stringify(summary), runId);
+      `UPDATE contact_form_survey_runs SET status = ?, summary_json = ?, error = ?, finished_at = datetime('now') WHERE id = ?`,
+    ).run(stopped ? SURVEY_RUN_STATUS_STOPPED : "completed", JSON.stringify(summary), stopped ? SURVEY_STOPPED_REASON : null, runId);
     console.log(
       JSON.stringify({
-        event: "contact_form_survey_completed",
+        event: stopped ? "contact_form_survey_stopped" : "contact_form_survey_completed",
         run_id: runId,
         checked: summary.candidates_checked,
         with_form_on_own_site: summary.with_form_on_own_site,
