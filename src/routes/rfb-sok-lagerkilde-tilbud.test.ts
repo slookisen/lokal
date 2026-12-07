@@ -1,8 +1,8 @@
 /**
  * rfb-sok-lagerkilde-tilbud.test.ts — A2A dev-request
  * 2026-11-06-rfb-sok-mengde-flerord-og-treffvisning, slice D (additive): stock source on
- * every offer. (The location_not_found part of slice D is held back: it
- * changes the dyre-oppslag-tak B1 golden, see the PR text.)
+ * every offer. (The location_not_found part of slice D is
+ * rfb-sok-stedsfeil-tilbud.test.ts.)
  *
  *   S   producer_confirmed is on every offer (AC9): a producer who takes
  *       orders and one who does not, a producer-stated row (true) and a
