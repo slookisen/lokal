@@ -141,7 +141,7 @@ function callRoute(
 }
 
 const GOOD_ABOUT =
-  "Vi driver en liten gård i Valdres med sau og bier, og selger lammekjøtt, honning og ull direkte fra gården hele året.";
+  "Gården driver en liten gård i Valdres med sau og bier, og selger lammekjøtt, honning og ull direkte fra gården hele året.";
 const ENGLISH_ABOUT =
   "We are a small family farm selling lamb and honey directly to customers all year round, welcome.";
 

@@ -59,11 +59,11 @@ export interface TestSummary {
   failures: string[];
 }
 
-const PAGE_ABOUT = "Vi driver en liten gård i Valdres og selger honning, egg og lammekjøtt rett fra gården hele året.";
+const PAGE_ABOUT = "Gården driver en liten gård i Valdres og selger honning, egg og lammekjøtt rett fra gården hele året.";
 const OLD_ABOUT = "Gammel tekst fra Google om en gård som selger fisk og skalldyr langs kysten hele året.";
 const HOME_HTML =
   `<html><head><title>Kategori Gård</title><meta property="og:description" content="${PAGE_ABOUT}"></head>` +
-  `<body><h1>Kategori Gård</h1><p>Vi selger honning, egg og lammekjøtt. Velkommen til gården!</p></body></html>`;
+  `<body><h1>Kategori Gård</h1><p>Gården selger honning, egg og lammekjøtt. Velkommen til gården!</p></body></html>`;
 
 function callGateSync(router: any, query: Record<string, string>, key: string): any {
   let body: any;
@@ -332,30 +332,30 @@ export async function runHomepageRefreshKategorinavnTests(opts: { log?: boolean 
     const cvs = require("../services/cross-source-validator") as typeof import("../services/cross-source-validator");
     const CORR_HTML =
       `<html><head><title>Grønt Gård</title><meta property="og:description" content="${PAGE_ABOUT}"></head>` +
-      `<body><h1>Grønt Gård</h1><p>Vi selger grønnsaker, honning og lammekjøtt rett fra gården.</p></body></html>`;
+      `<body><h1>Grønt Gård</h1><p>Gården selger grønnsaker, honning og lammekjøtt rett fra gården.</p></body></html>`;
     // Same categories, but the about summary carries a gambling term (the
     // candidate-level theme-spam rejection; the page as a whole is not spam).
     const SPAM_SUMMARY_HTML =
       `<html><head><title>Grønt Gård</title></head><body><h1>Grønt Gård</h1>` +
-      `<p>Vi selger grønnsaker, honning og lammekjøtt rett fra gården, og spiller casino med gjestene hver helg.</p></body></html>`;
+      `<p>Gården selger grønnsaker, honning og lammekjøtt rett fra gården, og spiller casino med gjestene hver helg.</p></body></html>`;
     // Names berries: product keywords [fruit, berries] → platform [fruit].
     const BERRIES_HTML =
       `<html><head><title>Bær Gård</title></head><body><h1>Bær Gård</h1>` +
-      `<p>Vi selger bær (berries), epler og plommer rett fra gården.</p></body></html>`;
+      `<p>Gården selger bær (berries), epler og plommer rett fra gården.</p></body></html>`;
     // dev-request 2026-10-15-kategori-nokkelord-ae-og-drikke: Norwegian berry
     // words only ("bær" folds to "baer"; the lexicon is folded the same way),
     // and a cidery's drinks (eplesider/juice → beverages; the bare "most" is
     // not a keyword).
     const BAER_HTML =
       `<html><head><title>Bringebærlandet</title></head><body><h1>Bringebærlandet</h1>` +
-      `<p>Vi dyrker bringebær og blåbær, og selger dem rett fra gården.</p></body></html>`;
+      `<p>Gården dyrker bringebær og blåbær, og selger dem rett fra gården.</p></body></html>`;
     const SIDER_HTML =
       `<html><head><title>Aga Sideri</title></head><body><h1>Aga Sideri</h1>` +
       `<p>Me produserer eplesider, most og juice av høg kvalitet.</p></body></html>`;
     // Apples only: product keywords [fruit] → platform [fruit]; no berries.
     const APPLES_HTML =
       `<html><head><title>Eple Gård</title></head><body><h1>Eple Gård</h1>` +
-      `<p>Vi selger epler og plommer rett fra gården.</p></body></html>`;
+      `<p>Gården selger epler og plommer rett fra gården.</p></body></html>`;
     // Requested host → final URL after a redirect (fetchPage reads resp.url).
     const REDIRECTS: Record<string, string> = {
       "c-redir-bad.kat-test.no": "https://www.facebook.com/c-redir-bad",
