@@ -628,6 +628,58 @@ function productsWithMatchesShown(products: readonly unknown[], isMatch: (p: unk
 }
 
 /**
+ * dev-request 2026-11-06-rfb-sok-mengde-flerord-og-treffvisning, slice C: the
+ * line of a compact lokal_search result that names the products which made a
+ * documented match. `matchedNames` are discover()'s DiscoverMeta.productMatches
+ * for the producer — from its product list (step 6b) or from its catalog rows
+ * (step 3c, slice I-W), which can hold names the product list does not.
+ * At most `MATCHED_PRODUCTS_SHOWN` names, once each (case-insensitive), as
+ * names only: the price part of a name is never shown (parseProductPrice), so
+ * a producer who hid prices shows none here. A section header, a noise line
+ * and a category label are never shown: an entry of the producer's product
+ * list is judged by isCategoryLabelProduct (a priced «Egg» is a product, as
+ * lokal_info lists it); a name only in the catalog by isGenericCategoryName.
+ * Undefined when no name is left, or when every name left is already one
+ * of `alreadyShown` (the lower-cased names the «🛒 …» line shows): then that
+ * line names the match already (I-N puts the matched products first), and
+ * the result stays as it was.
+ */
+const MATCHED_PRODUCTS_SHOWN = 3;
+export function matchedProductsLine(
+  matchedNames: readonly string[],
+  products: readonly unknown[] | undefined,
+  alreadyShown: ReadonlySet<string> = new Set(),
+): string | undefined {
+  const entries = new Map<string, unknown>();
+  for (const p of products ?? []) {
+    const key = productNameOf(p).toLowerCase();
+    if (key && !entries.has(key)) entries.set(key, p);
+  }
+  const shown = new Map<string, string>();
+  for (const raw of matchedNames) {
+    if (typeof raw !== "string") continue;
+    const name = raw.trim();
+    if (!name || isProductHeader(name) || isProductNoise(name)) continue;
+    const entry = entries.get(name.toLowerCase());
+    const cleanName = parseProductPrice({ name } as any).cleanName.replace(/\s+/g, " ").trim();
+    if (!cleanName) continue;
+    if (entry !== undefined ? isCategoryLabelProduct(entry) : isGenericCategoryName(cleanName)) continue;
+    const key = cleanName.toLowerCase();
+    if (!shown.has(key)) shown.set(key, cleanName);
+  }
+  if (!shown.size || [...shown.keys()].every((k) => alreadyShown.has(k))) return undefined;
+  const names = [...shown.values()];
+  const more = names.length > MATCHED_PRODUCTS_SHOWN ? ` +${names.length - MATCHED_PRODUCTS_SHOWN} flere` : "";
+  return `🎯 Treff / match: ${names.slice(0, MATCHED_PRODUCTS_SHOWN).join(", ")}${more}`;
+}
+
+/** The lower-cased names the «🛒 …» line of `products` shows (productSummaryText: the first five that are no category label). */
+function summaryShownNames(products: readonly unknown[] | undefined): Set<string> {
+  return new Set((products ?? []).filter((p) => !isCategoryLabelProduct(p)).slice(0, 5)
+    .map((p) => parseProductPrice(p as any).cleanName.replace(/\s+/g, " ").trim().toLowerCase()));
+}
+
+/**
  * Slice I-N (AI2-08): stored prose for MCP text. normalizeProse (entities
  * decoded, internal notes dropped), then the HTML tags scraped text can carry
  * («Liamyrane 6<br />5132 Nyborg»): a line break tag and the end of a block
@@ -1025,12 +1077,19 @@ export function registerTools(
         const categoryLabelOnly = matchedNames.length > 0 || wordEvidence === "label";
         // I-N: the summary shows the product that made a listed match.
         let productSummary = summary.productSummary;
+        let summaryProducts = summary.products;
         if (documented && summary.products) {
           const names = new Set(matchedNames.map((n) => n.trim().toLowerCase()));
           const shown = productsWithMatchesShown(summary.products, (p) => isListedMatch(p, names, labelWords));
           if (shown !== summary.products) productSummary = productSummaryText(shown, summary.hidePrices);
+          summaryProducts = shown;
         }
-        return { categoryOnly, categoryLabelOnly, productSummary };
+        // Slice C: a documented match names the products that made it, when
+        // the «🛒 …» line does not (a name only in the catalog, step 3c).
+        const matchLine = documented && !categoryOnly
+          ? matchedProductsLine(matchedNames, summary.products, summaryShownNames(summaryProducts))
+          : undefined;
+        return { categoryOnly, categoryLabelOnly, productSummary, matchLine };
       };
 
       // Slice I-N (AI-3b): explicit matches come before category matches, as
@@ -1093,7 +1152,7 @@ export function registerTools(
           return sections.join("\n");
         } else {
           // Compact view (compactMatch above).
-          const { categoryOnly, categoryLabelOnly, productSummary } = match;
+          const { categoryOnly, categoryLabelOnly, productSummary, matchLine } = match;
           const categoryOnlyNote = !categoryOnly ? ""
             : categoryLabelOnly
               ? `\n   ⚠️ Kategoritreff: produktlista har «${terms}» bare som kategorinavn, ikke som et bestemt produkt — spør produsenten. / Category match only: the product list has «${terms}» only as a category name, not as a specific product; ask the producer.`
@@ -1103,7 +1162,7 @@ export function registerTools(
               ? ` — Kategoritreff / category-only: «${terms}» bare som kategorinavn / category name only`
               : ` — Kategoritreff / category-only: «${terms}» ikke oppført / not listed`,
             hideDescription: true,
-          } : undefined) + dist + categoryOnlyNote;
+          } : matchLine ? { matchLine } : undefined) + dist + categoryOnlyNote;
         }
       });
 
@@ -2217,7 +2276,7 @@ export function registerTools(
 // category labels, which have no 🛒 line).
 function formatAgentCompact(agent: any, idx: number, contact?: any,
   products?: Pick<AgentKnowledgeSummary, "productSummary" | "productsCount">, clientIdentity?: string,
-  display?: { headingSuffix?: string; hideDescription?: boolean }): string {
+  display?: { headingSuffix?: string; hideDescription?: boolean; matchLine?: string }): string {
   const lines = [`**${idx}. ${agent.name}${display?.headingSuffix ?? ""}**`];
   if (agent.description && !display?.hideDescription) {
     if (isJunkDescription(agent.description)) {
@@ -2245,6 +2304,8 @@ function formatAgentCompact(agent: any, idx: number, contact?: any,
     if (cl.length) lines.push(`   ${cl.join("  ·  ")}`);
   }
 
+  // Slice C: the products that made the match (matchedProductsLine).
+  if (display?.matchLine) lines.push(`   ${display.matchLine}`);
   // Product summary: top products with "get details" hint
   if (products?.productSummary) lines.push(`   ${products.productSummary}`);
   if (products?.productsCount) {
