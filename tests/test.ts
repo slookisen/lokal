@@ -51782,6 +51782,26 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-11-30-rfb-om-oss-tekst-jeg-form-avgjorelse (skive 1, V30):
+// first-person about candidates are not written (about_first_person).
+// Own in-memory DB, restored in finally — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-30-rfb-om-oss-tekst-jeg-form-avgjorelse (skive 1): about first-person guard ──");
+  try {
+    const { runHomepageContentRefreshFirstPersonTests } =
+      require("../src/routes/homepage-content-refresh-first-person.test") as
+        typeof import("../src/routes/homepage-content-refresh-first-person.test");
+    const hfp = await runHomepageContentRefreshFirstPersonTests({ log: false });
+    passed += hfp.passed;
+    failed += hfp.failed;
+    for (const f of hfp.failures) failures.push("homepage-content-refresh-first-person: " + f);
+    console.log(`  homepage-content-refresh-first-person: ${hfp.passed} passed, ${hfp.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("homepage-content-refresh-first-person: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-10-10-rfb-homepage-refresh-kategorinavn-som-produkter: the
 // refresh writes categories only, category-name products are known-bad, the
 // auto-select takes uncorroborated rows, the gate names the stopped rows.

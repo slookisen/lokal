@@ -185,6 +185,7 @@ import { readDebioVerified } from "../services/debio-approval";
 import { parseStoredStreetAddress, streetAddressBeatsRoadDesignation } from "../services/street-address-parse";
 import { ADMIN_CORRECTED, adminCorrectedAddressBlocks } from "../services/admin-corrected-address";
 import { stockValueHash } from "../services/rfb-stock-about-repair";
+import { ABOUT_FIRST_PERSON, aboutTextGuard } from "../services/about-text-guard";
 import {
   recordRfbWritePauseException,
   rfbAboutRepairPauseExceptionStillHolds,
@@ -2940,6 +2941,8 @@ export const HCR_DEADLINE_EXCEEDED = "refresh_deadline_exceeded";
  * platform-side RFB send holds such a candidate instead of e-mailing it.
  */
 export const HCR_THEME_SPAM_PAGE_ERROR = "theme_spam_page";
+/** skipped_unsubstantiated reason: an about/description candidate written in the first person (V30), nothing written. */
+export const HCR_ABOUT_FIRST_PERSON = ABOUT_FIRST_PERSON;
 /** skipped_unsubstantiated reason for an about/description candidate that reads as gambling/theme spam. */
 export const HCR_THEME_SPAM_CANDIDATE_REASON =
   "about/description candidate looks like gambling/theme spam (hijacked or lapsed domain)";
@@ -3353,6 +3356,14 @@ export async function refreshHomepageContent(
         aboutPageChosen = null;
         aboutPageRefusal = REFUSED_ORGANIC_CLAIM_UNVERIFIED;
       }
+      // V30: a first-person about-page text is never written either; the
+      // homepage candidate is evaluated as before (and guarded the same way).
+      if (aboutPageChosen && aboutTextGuard(aboutPageChosen.text).ok === false) {
+        deferAboutReason(agentId, HCR_ABOUT_FIRST_PERSON);
+        console.log(`[homepage-content-refresh] ${agentId} about-page about/description candidate REJECTED — first person`);
+        aboutPageChosen = null;
+        aboutPageRefusal = HCR_ABOUT_FIRST_PERSON;
+      }
       aboutReport = {
         agent_id: agentId,
         homepage_url: fetchUrl,
@@ -3448,6 +3459,18 @@ export async function refreshHomepageContent(
             log: () =>
               console.log(
                 `[homepage-content-refresh] ${agentId} about/description candidate REJECTED — looks like gambling/theme spam (${fetchUrl})`,
+              ),
+          };
+        } else if (aboutTextGuard(aboutSummary).ok === false) {
+          // V30 (dev-request 2026-11-30-rfb-om-oss-tekst-jeg-form-avgjorelse,
+          // skive 1): text the platform writes about a producer is third
+          // person. Deterministic, before the judges (no LLM call).
+          return {
+            ok: false,
+            reason: HCR_ABOUT_FIRST_PERSON,
+            log: () =>
+              console.log(
+                `[homepage-content-refresh] ${agentId} about/description candidate REJECTED — first person (${fetchUrl})`,
               ),
           };
         } else if (
