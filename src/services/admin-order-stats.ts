@@ -44,6 +44,7 @@ import { aiDeliveriesCountingSince, AI_DELIVERY_CHANNELS, AI_DELIVERY_VENDORS } 
 import { SOURCE_CLIENT_LABELS, isSourceClientLabel } from "../utils/url-utm";
 import { isBookingPaused } from "./booking-store";
 import { gardssalgBookingPausedByOwner } from "./gardssalg-booking-gate";
+import { HUMAN_INBOUND_SQL, INBOUND_JD_SQL } from "./crm-needs-reply";
 
 type Db = Database.Database;
 
@@ -1493,12 +1494,18 @@ export interface EiereRfb {
   nye_7d: number;
   bestilling_paa: number;
   test: { tatt_over: number; bestilling_paa: number };
+  /** Replies to our outreach, last 7 days (utfall S2b); null when the CRM read failed (then `utsendingssvar_merknad`). */
+  utsendingssvar_7d?: number | null;
+  utsendingssvar_merknad?: string;
 }
 export interface EiereGardssalg {
   tatt_over: number;
   nye_7d: number;
   bookbare: number;
   test: { tatt_over: number };
+  /** See EiereRfb.utsendingssvar_7d. */
+  utsendingssvar_7d?: number | null;
+  utsendingssvar_merknad?: string;
 }
 /** A platform whose owner counts could not be read (neutral: not gårdssalg-specific). */
 export interface EiereUnavailable {
@@ -1560,6 +1567,31 @@ export function computeGardssalgOwnerCounts(db: Db, now: Date = new Date()): Eie
     bookbare: rows.filter((r) => !isBookingPaused(r.booking_live, r.catalog_hidden, r.is_test_provider) && !gardssalgBookingPausedByOwner(r.id)).length,
     test: { tatt_over: countOf(db, `SELECT COUNT(*) AS n FROM experience_providers WHERE claimed_at IS NOT NULL AND COALESCE(is_test_provider, 0) = 1`) },
   };
+}
+
+/**
+ * Utfall S2b: replies to OUR outreach in the last 7 days — DISTINCT
+ * crm_threads (lokal.db, both platforms) with category 'marketing' and the
+ * given vertical_id whose FIRST message is outbound (our outreach, same rule
+ * as CUSTOMER_THREAD_SQL) and that hold >= 1 human inbound message
+ * (HUMAN_INBOUND_SQL: no auto-reply/bounce) inside the window. The cutoff is
+ * computed from `now` and compared as julianday, so ISO ('T'/'Z') and SQLite
+ * ('YYYY-MM-DD HH:MM:SS') message timestamps compare correctly. Only the
+ * integer is returned. Throws when the CRM tables cannot be read.
+ */
+export function computeOutreachReplies7d(db: Db, vertical: "rfb" | "experiences", now: Date = new Date()): number {
+  const cutoff = sqliteDaysAgo(now, EIERE_VINDU_DAGER);
+  return countOf(db,
+    `SELECT COUNT(*) AS n FROM crm_threads t
+      WHERE t.category = 'marketing' AND t.vertical_id = ?
+        AND (SELECT m0.direction FROM crm_messages m0
+              WHERE m0.thread_id = t.id
+              ORDER BY COALESCE(julianday(m0.sent_at), julianday(m0.received_at)) ASC
+              LIMIT 1) = 'out'
+        AND EXISTS (SELECT 1 FROM crm_messages m
+                     WHERE m.thread_id = t.id AND ${HUMAN_INBOUND_SQL("m")}
+                       AND ${INBOUND_JD_SQL("m")} >= julianday(?))`,
+    vertical, cutoff);
 }
 
 // ─── CSV export (aggregates only) ───────────────────────────────────────────
