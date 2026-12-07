@@ -43,9 +43,16 @@ import {
 import { resolveOwnerFeature, setOwnerFeatureValue } from "../owner-features/resolve";
 import { OWNER_PORTAL_THEME_CSS, ownerThemeHtml } from "../owner-ui/tokens";
 import {
-  OWNER_SHELL_MAIN_OPEN, OWNER_SHELL_PROFILE_ANCHOR, OWNER_SHELL_TEXTS, ownerDashboardActiveFor, ownerItemsPagePath, renderOwnerShellStart,
+  OWNER_SHELL_MAIN_OPEN, OWNER_SHELL_PROFILE_ANCHOR, OWNER_SHELL_TEXTS, isOwnerDashboardEnabled, ownerDashboardActiveFor, ownerItemsPagePath,
+  ownerShellLinks, renderOwnerShellStart,
 } from "../owner-ui/shell";
-import { OWNER_OVERVIEW_NEWS_PARAM, OWNER_OVERVIEW_TEXTS, parseOwnerOverviewNewsParam, renderOwnerOverview } from "../owner-ui/overview";
+import {
+  OWNER_OVERVIEW_CSS, OWNER_OVERVIEW_NEWS_PARAM, OWNER_OVERVIEW_TEXTS, parseOwnerOverviewNewsParam, renderOwnerOverview, renderOwnerPortalParts,
+} from "../owner-ui/overview";
+import {
+  markOwnerGetStartedDismissed, markOwnerGetStartedReadyShown, ownerProfilePagePath, ownerSimplePagesEnabledFor,
+  type OwnerGetStartedStep1,
+} from "../owner-ui/get-started";
 import { buildOwnerOverviewModel, countPendingOrders, ownerActionCounts, ownerItemsPageActiveFor, ownerStatsPageActiveFor } from "../owner-ui/overview-data";
 import { OWNER_STATS_PAGE_TEXTS, renderOwnerStatsPageBody } from "../owner-ui/stats-page";
 import { ownerPauseEnabled, isOwnerPaused, readOwnerPauseRow } from "../services/agent-visibility";
@@ -2143,13 +2150,54 @@ export function ownerNotVerifiedPage(agentId: string): string {
 // ─────────────────────────────────────────────────────────────────
 router.get("/eier/:agentId/portal", (req: Request, res: Response) => renderOwnerPortalPage(req, res));
 
+// Enklere eiersider skive 2 (dev-request 2026-11-29-eiersider-enklere-kom-i-gang-og-innstillinger, punkt 2):
+// «Profil» — the profile form («Profilen din»), the link cards and the change log
+// («Dette har endret seg») moved off «Oversikt». Only while OWNER_SIMPLE_PAGES_ENABLED
+// is on for the owner AND the owner shell is active; otherwise next() — exactly as
+// before this route existed.
+router.get("/eier/:agentId/profil", (req: Request, res: Response, next: NextFunction) => {
+  const agentId = String((req.params as any).agentId || "");
+  if (!ownerSimplePagesEnabledFor(agentId) || !isOwnerDashboardEnabled()) return next();
+  return renderOwnerPortalPage(req, res, null, "profil", next);
+});
+
+// «Lukk dette kortet» on «Kom i gang»: stores the dismissal for the profile and returns
+// to «Oversikt». Same session + verified-owner + same-origin guard as POST /save; 404
+// while the flag or the owner shell is off for the owner. Changes no choice.
+router.post("/eier/:agentId/kom-i-gang/lukk", express.urlencoded({ extended: false }), (req: Request, res: Response) => {
+  const agentId = String((req.params as any).agentId || "");
+  const base = `/eier/${encodeURIComponent(agentId)}/portal`;
+  try {
+    if (!ownerSimplePagesEnabledFor(agentId) || !isOwnerDashboardEnabled()) return res.status(404).send("Not found");
+    const session = verifyOwnerSession(req);
+    if (!session.valid) return res.redirect(303, `/eier/${encodeURIComponent(agentId)}`);
+    if (!ownerSessionAllows(agentId, session)) {
+      return session.agentId === agentId
+        ? res.status(403).send(ownerNotVerifiedPage(agentId))
+        : res.redirect(303, `/eier/${encodeURIComponent(agentId)}`);
+    }
+    if (isCrossSiteWrite(req, "/eier/:agentId/kom-i-gang/lukk")) return res.status(403).send(portalWriteRefusedPage(base));
+    const verified = isVerifiedOwner(agentId, session);
+    const shellOn = verified && ownerFeatureAccess("mine_valg", "rfb", agentId).allowed && ownerDashboardActiveFor("rfb", agentId, true);
+    if (!shellOn) return res.status(404).send("Not found");
+    markOwnerGetStartedDismissed(agentId);
+    return res.redirect(303, base);
+  } catch (err) {
+    console.error("[owner-portal] POST kom-i-gang/lukk error:", err instanceof Error ? err.message : "error");
+    return res.redirect(303, base);
+  }
+});
+
 /**
  * The portal page. T13 V1b: POST /varer/ny renders it again (instead of a
  * redirect) when the «Legg til vare» form is refused, with `addForm` — the
  * form open, the values kept, the message in it. GET passes nothing, so its
  * output is unchanged.
  */
-function renderOwnerPortalPage(req: Request, res: Response, addForm: OwnerItemsAddFormState | null = null) {
+function renderOwnerPortalPage(
+  req: Request, res: Response, addForm: OwnerItemsAddFormState | null = null,
+  view: "portal" | "profil" = "portal", next?: NextFunction,
+) {
   try {
     const agentId = String((req.params as any).agentId || "");
     const session = verifyOwnerSession(req);
@@ -2483,20 +2531,39 @@ function renderOwnerPortalPage(req: Request, res: Response, addForm: OwnerItemsA
     // T15a: the shared owner shell — OWNER_DASHBOARD_ENABLED + allowlist +
     // verified owner (hasOwnerFeatures); off = the portal is byte-identical.
     const dashboard = hasOwnerFeatures && ownerDashboardActiveFor("rfb", agentId, true);
+    // Enklere eiersider skive 1+2: OWNER_SIMPLE_PAGES_ENABLED on for the owner, only with the shell.
+    const simplePages = dashboard && ownerSimplePagesEnabledFor(agentId);
+    if (view === "profil" && !simplePages) return next ? next() : res.status(404).send("Not found");
     const backUrl = slug ? `/produsent/${encodeURIComponent(slug)}` : "/";
     // T15b: the «Oversikt» block under the <h1> card and the menu badges —
     // one ownerActionCounts() read for both; off = "" (byte-identical).
     const actionCounts = dashboard ? ownerActionCounts(db, agentId) : null;
     let overviewHtml = "";
-    if (dashboard && actionCounts) {
+    let getStartedShown = false;
+    if (dashboard && actionCounts && view === "portal") {
       try {
-        overviewHtml = renderOwnerOverview(buildOwnerOverviewModel({
+        const model = buildOwnerOverviewModel({
           agentId, profileSlug: slug, counts: actionCounts, year: ownerYear, db,
           newsResult: parseOwnerOverviewNewsParam(req.query[OWNER_OVERVIEW_NEWS_PARAM]),
           itemsPage,
           // T15d: the dashboard is active here, so the Statistikk page exists (ownerStatsPageActiveFor).
           statsPage: true,
-        }));
+          ...(simplePages
+            ? { simple: { step1: ownerGetStartedStep1(agentId, session, agent.is_verified, productImportReadyCard, productImportOfferCard, itemsPage), profileHref: ownerProfilePagePath(agentId) } }
+            : {}),
+        });
+        overviewHtml = renderOwnerOverview(model);
+        if (model.simple) {
+          // Step 1 carries the «varer klare» / offer card only while step 1 is not done.
+          const gs = model.simple.getStarted;
+          getStartedShown = gs.kind === "card" && !gs.step1Done;
+          // «Du er klar» is shown once.
+          if (model.simple.getStarted.kind === "ready_once") {
+            try { markOwnerGetStartedReadyShown(agentId, db); } catch (e) {
+              console.error("[owner-portal] ready-shown mark failed:", e instanceof Error ? e.message : "error");
+            }
+          }
+        }
       } catch (e) {
         console.error("[owner-portal] overview block failed:", e instanceof Error ? e.message : "error");
         overviewHtml = "";
@@ -2524,35 +2591,7 @@ function renderOwnerPortalPage(req: Request, res: Response, addForm: OwnerItemsA
         <p>Rediger profilinformasjonen din. Endringer logges og er synlige for support.</p>
         ${alert}
       </div>`;
-    const body = `${productImportReadyCard}${productImportOfferCard}${topCardHtml}${overviewHtml}
-
-      <div class="ep-card"${dashboard ? ` id="${OWNER_SHELL_PROFILE_ANCHOR}"` : ""}>
-        <h2>Profilinformasjon</h2>${dashboard ? `
-        <p>${escapeHtml(OWNER_PORTAL_PROFILE_INTRO)}</p>` : ""}
-        <form id="ep-profile-form" method="post" action="/eier/${encodeURIComponent(agent.id)}/save" novalidate>
-          ${fieldHtml}
-          <div class="ep-form-actions">
-            <button type="submit" class="ep-btn ep-btn-primary">Lagre alle endringer</button>
-            <a href="${escapeHtml(backUrl)}" class="ep-btn ep-btn-secondary">Avbryt</a>
-          </div>
-        </form>${organicNoticeHtml ? `\n        <form id="ep-orgnr-form" method="post" action="/eier/${encodeURIComponent(agent.id)}/org-nr"></form>` : ""}
-      </div>
-
-      ${autoUpdatesCardHtml}${ownerFeaturesCardHtml}${betaCardHtmlStr}${ownerSelgerCardHtml(agent.id)}${productImportCard}${orderabilityCardHtml}${ownerOrdersEntryCardHtml(agent.id, pendingOrderCount)}${ordersOrMovedCardHtml}${paymentCardHtml}${pauseCardHtml}
-
-      <div class="ep-card">
-        <h2>Statistikk</h2>
-        <p style="margin-bottom:12px;color:#737373;font-size:0.88rem;">Tallene oppdateres av seg selv.</p>
-        <div class="ep-stats">${statsHtml}</div>
-      </div>
-
-      <div class="ep-card">
-        <h2>Endringslogg</h2>
-        <p style="margin-bottom:12px;color:#737373;font-size:0.88rem;">Siste 20 endringer på profilen.</p>
-        <ul id="ep-audit" class="ep-audit-list" aria-live="polite"><li class="ep-audit-item ep-audit-meta">Laster …</li></ul>
-      </div>
-
-      <script>
+    const auditAndSaveScriptHtml = `      <script>
       (function () {
         // T0c: this script sits inside a TS template literal, which drops the
         // backslash of an escaped double quote. JS strings that hold HTML
@@ -2621,6 +2660,75 @@ function renderOwnerPortalPage(req: Request, res: Response, addForm: OwnerItemsA
       })();
       </script>
     `;
+    const profileFormHtml = `        <form id="ep-profile-form" method="post" action="/eier/${encodeURIComponent(agent.id)}/save" novalidate>
+          ${fieldHtml}
+          <div class="ep-form-actions">
+            <button type="submit" class="ep-btn ep-btn-primary">Lagre alle endringer</button>
+            <a href="${escapeHtml(backUrl)}" class="ep-btn ep-btn-secondary">Avbryt</a>
+          </div>
+        </form>${organicNoticeHtml ? `\n        <form id="ep-orgnr-form" method="post" action="/eier/${encodeURIComponent(agent.id)}/org-nr"></form>` : ""}`;
+    const body = `${productImportReadyCard}${productImportOfferCard}${topCardHtml}${overviewHtml}
+
+      <div class="ep-card"${dashboard ? ` id="${OWNER_SHELL_PROFILE_ANCHOR}"` : ""}>
+        <h2>Profilinformasjon</h2>${dashboard ? `
+        <p>${escapeHtml(OWNER_PORTAL_PROFILE_INTRO)}</p>` : ""}
+${profileFormHtml}
+      </div>
+
+      ${autoUpdatesCardHtml}${ownerFeaturesCardHtml}${betaCardHtmlStr}${ownerSelgerCardHtml(agent.id)}${productImportCard}${orderabilityCardHtml}${ownerOrdersEntryCardHtml(agent.id, pendingOrderCount)}${ordersOrMovedCardHtml}${paymentCardHtml}${pauseCardHtml}
+
+      <div class="ep-card">
+        <h2>Statistikk</h2>
+        <p style="margin-bottom:12px;color:#737373;font-size:0.88rem;">Tallene oppdateres av seg selv.</p>
+        <div class="ep-stats">${statsHtml}</div>
+      </div>
+
+      <div class="ep-card">
+        <h2>Endringslogg</h2>
+        <p style="margin-bottom:12px;color:#737373;font-size:0.88rem;">Siste 20 endringer på profilen.</p>
+        <ul id="ep-audit" class="ep-audit-list" aria-live="polite"><li class="ep-audit-item ep-audit-meta">Laster …</li></ul>
+      </div>
+
+${auditAndSaveScriptHtml}`;
+
+    // Enklere eiersider skive 1+2 (flag on, shell on): «Oversikt» keeps the
+    // «Kom i gang» card / overview and the cards that do something; the profile
+    // form, the link cards and the change log stand on «Profil» (/eier/:id/profil).
+    // With «Kom i gang» shown, step 1 carries the «varer klare» / offer card.
+    let pageContent = body;
+    if (simplePages && view === "portal") {
+      pageContent = `${getStartedShown ? "" : `${productImportReadyCard}${productImportOfferCard}`}${topCardHtml}${overviewHtml}
+
+      ${autoUpdatesCardHtml}${betaCardHtmlStr}${ownerSelgerCardHtml(agent.id)}${productImportCard}${itemsPage ? "" : orderabilityCardHtml}${paymentCardHtml}${pauseCardHtml}
+    `;
+    } else if (simplePages && view === "profil") {
+      const links = ownerShellLinks(agentId, slug, itemsPage, true);
+      pageContent = `${topCardHtml}
+
+      <div class="ep-card" id="${OWNER_SHELL_PROFILE_ANCHOR}">
+        <h2>${escapeHtml(OWNER_PROFILE_PAGE_TEXTS.formTitle)}</h2>
+        <p>${escapeHtml(OWNER_PORTAL_PROFILE_INTRO)}</p>
+        ${profileFormHtml}
+      </div>
+
+      <style>${OWNER_OVERVIEW_CSS}</style>
+      ${renderOwnerPortalParts(links, links.varer, null)}${ordersOrMovedCardHtml}
+
+      <div class="ep-card">
+        <h2>Statistikk</h2>
+        <p style="margin-bottom:12px;color:#737373;font-size:0.88rem;">Tallene oppdateres av seg selv.</p>
+        <div class="ep-stats">${statsHtml}</div>
+      </div>
+
+      <div class="ep-card">
+        <h2>${escapeHtml(OWNER_PROFILE_PAGE_TEXTS.logTitle)}</h2>
+        <p style="margin-bottom:12px;color:#737373;font-size:0.88rem;">Siste 20 endringer på profilen.</p>
+        <ul id="ep-audit" class="ep-audit-list" aria-live="polite"><li class="ep-audit-item ep-audit-meta">Laster …</li></ul>
+      </div>
+
+${auditAndSaveScriptHtml}`;
+    }
+
 
     // T6 (eierportal testrunde 1): the shared owner theme, light and dark —
     // token CSS in the body and colour inline styles as token classes — only
@@ -2628,10 +2736,11 @@ function renderOwnerPortalPage(req: Request, res: Response, addForm: OwnerItemsA
     // portal is byte-identical to before).
     let ownerTheme = false;
     try { ownerTheme = ownerFeatureAccess("owner_theme", "rfb", agentId).allowed; } catch { ownerTheme = false; }
-    const pageBody = ownerTheme ? `<style>${OWNER_PORTAL_THEME_CSS}</style>${ownerThemeHtml(body)}` : body;
+    const pageBody = ownerTheme ? `<style>${OWNER_PORTAL_THEME_CSS}</style>${ownerThemeHtml(pageContent)}` : pageContent;
 
-    return res.send(portalShell(`Eierportal · ${agent.name}`, pageBody,
-      dashboard ? { ownerShellHtml: renderOwnerShellStart({ agentId, current: "oversikt", profileSlug: slug, counts: actionCounts ?? undefined, ...(itemsPage ? { itemsPage } : {}), statsPage: true }) } : {}));
+    if (view === "profil") res.setHeader("Cache-Control", "no-store");
+    return res.send(portalShell(view === "profil" ? `${OWNER_SHELL_TEXTS.profile} · ${agent.name}` : `Eierportal · ${agent.name}`, pageBody,
+      dashboard ? { ownerShellHtml: renderOwnerShellStart({ agentId, current: view === "profil" ? "profil" : "oversikt", profileSlug: slug, counts: actionCounts ?? undefined, ...(itemsPage ? { itemsPage } : {}), statsPage: true, ...(simplePages ? { profilePage: true } : {}) }) } : {}));
   } catch (err) {
     console.error("[owner-portal] GET /eier/:agentId/portal error:", err);
     return res.status(500).send(portalShell(
@@ -2655,6 +2764,42 @@ function renderOwnerPortalPage(req: Request, res: Response, addForm: OwnerItemsA
 
 /** Tekstpakke B punkt 5: the intro line in «Profilinformasjon» (only with the owner shell). */
 export const OWNER_PORTAL_PROFILE_INTRO = "Rediger profilinformasjonen din. Endringene vises i endringsloggen, og kundeservice kan se dem.";
+
+/** Enklere eiersider skive 2 (tekstpakke section 2): the headings on «Profil». */
+export const OWNER_PROFILE_PAGE_TEXTS = {
+  formTitle: "Profilen din",
+  logTitle: "Dette har endret seg",
+} as const;
+
+/**
+ * Enklere eiersider skive 1: step 1 of «Kom i gang» follows what the owner has,
+ * from the existing cards' own conditions — the «varer klare» card is shown
+ * (productImportReadyCardHtml), else the website offer card is shown
+ * (productImportOfferCardHtml), else the way to add the first vare.
+ */
+function ownerGetStartedStep1(
+  agentId: string, session: { valid: boolean; agentId?: string }, agentIsVerified: number,
+  readyCardHtml: string, offerCardHtml: string, itemsPage: boolean,
+): OwnerGetStartedStep1 {
+  const id = encodeURIComponent(agentId);
+  try {
+    if (readyCardHtml) {
+      const card = getReadyCard(agentId);
+      if (card) {
+        return {
+          kind: "ready", count: card.count, domain: card.domain, dateText: readyCardDateText(card.fetched_at, Date.now()),
+          hasCheckPrice: card.has_check_price, href: card.href, dismissAction: `/eier/${id}/produktimport/kort-ikke-na`,
+        };
+      }
+    }
+    if (offerCardHtml && productImportCardVisible(agentId, session, agentIsVerified)) {
+      return { kind: "website", domain: siteDomain(profileWebsite(agentId)), fetchAction: `/eier/${id}/produktimport/hent`, dismissAction: `/eier/${id}/produktimport/ikke-na` };
+    }
+  } catch (e) {
+    console.error("[owner-portal] get-started step 1 failed:", e instanceof Error ? e.message : "error");
+  }
+  return { kind: "add", href: ownerShellLinks(agentId, "", itemsPage, true).varer };
+}
 
 /** T15c: what is left on /portal where the «Varer» card was (the anchor, one line, the link). */
 export function ownerItemsMovedCardHtml(agentId: string): string {
@@ -3113,6 +3258,21 @@ router.post(`${ORDER_EMAIL_CONFIRM_PATH}/:token`, orderEmailConfirmLimiter, expr
   }
 });
 
+/**
+ * Where the profile-form POSTs (/save, /org-nr) send the owner back to: «Profil» when the
+ * simple pages apply to this owner (flag on + owner shell), else «Oversikt» (/portal).
+ */
+function ownerProfileFormBase(agentId: string, session: ReturnType<typeof verifyOwnerSession>): string {
+  let base = `/eier/${encodeURIComponent(agentId)}/portal`;
+  try {
+    if (session.valid && session.agentId === agentId && ownerSimplePagesEnabledFor(agentId) && isOwnerDashboardEnabled()
+      && ownerFeatureAccess("mine_valg", "rfb", agentId).allowed && ownerDashboardActiveFor("rfb", agentId, isVerifiedOwner(agentId, session))) {
+      base = ownerProfilePagePath(agentId);
+    }
+  } catch { /* keep the portal */ }
+  return base;
+}
+
 // ─────────────────────────────────────────────────────────────────
 // POST /eier/:agentId/save — graceful-degradation save (forwards to
 // JSON update-profile endpoint with cookie-bearing session). Re-renders
@@ -3121,7 +3281,7 @@ router.post(`${ORDER_EMAIL_CONFIRM_PATH}/:token`, orderEmailConfirmLimiter, expr
 router.post("/eier/:agentId/save", express.urlencoded({ extended: false }), async (req: Request, res: Response) => {
   const agentId = String((req.params as any).agentId || "");
   const session = verifyOwnerSession(req);
-  const base = `/eier/${encodeURIComponent(agentId)}/portal`;
+  const base = ownerProfileFormBase(agentId, session);
   if (!session.valid) {
     return res.redirect(303, `/eier/${encodeURIComponent(agentId)}`);
   }
@@ -3181,7 +3341,7 @@ router.post("/eier/:agentId/org-nr", express.urlencoded({ extended: false }), (r
   if (!organicOwnerGateActive()) return next();
   const agentId = String((req.params as any).agentId || "");
   const session = verifyOwnerSession(req);
-  const base = `/eier/${encodeURIComponent(agentId)}/portal`;
+  const base = ownerProfileFormBase(agentId, session);
   if (!session.valid) {
     return res.redirect(303, `/eier/${encodeURIComponent(agentId)}`);
   }

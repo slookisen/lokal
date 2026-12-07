@@ -62,6 +62,56 @@ export interface CartContactSweepResult {
 const TERMINAL_ORDER_STATUSES: ReadonlySet<string> = new Set(["declined", "completed", "cancelled"]);
 
 /**
+ * True only when CART_CONTACT_SWEEP_LIVE is exactly the string "true". Single
+ * source of truth shared by the scheduler (src/index.ts) and the admin
+ * readout (GET /admin/orders/pilot-status) so they cannot drift.
+ */
+export function isCartContactSweepLive(): boolean {
+  return process.env.CART_CONTACT_SWEEP_LIVE === "true";
+}
+
+/** In-memory last-run record; null until the first run after a restart. */
+interface CartContactSweepLastRun {
+  last_run_at: string;
+  dry_run: boolean;
+  swept_count: number;
+  swept_order_count: number;
+}
+let _lastRun: CartContactSweepLastRun | null = null;
+
+/** Records the outcome of a sweep run (dry or live). Counts only, no PII. */
+export function recordCartContactSweepRun(result: CartContactSweepResult, at: Date = new Date()): void {
+  _lastRun = {
+    last_run_at: at.toISOString(),
+    dry_run: result.dryRun,
+    swept_count: result.sweptCount,
+    swept_order_count: result.sweptOrderCount,
+  };
+}
+
+/** Test seam: forget the recorded run (as after a restart). */
+export function __resetCartContactSweepLastRun(): void {
+  _lastRun = null;
+}
+
+/** Admin status block: booleans, numbers, null and one timestamp only. */
+export function getCartContactSweepStatus(): {
+  live: boolean;
+  last_run_at: string | null;
+  last_dry_run: boolean | null;
+  last_swept_count: number | null;
+  last_swept_order_count: number | null;
+} {
+  return {
+    live: isCartContactSweepLive(),
+    last_run_at: _lastRun ? _lastRun.last_run_at : null,
+    last_dry_run: _lastRun ? _lastRun.dry_run : null,
+    last_swept_count: _lastRun ? _lastRun.swept_count : null,
+    last_swept_order_count: _lastRun ? _lastRun.swept_order_count : null,
+  };
+}
+
+/**
  * Nulls buyer contact fields on every `carts` row AND every `orders` row
  * eligible per the rules in this file's module doc comment. Pure/idempotent:
  * a row with nothing left to null (already swept, or never had contact

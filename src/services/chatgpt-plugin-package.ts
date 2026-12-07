@@ -1,7 +1,8 @@
 /**
  * chatgpt-plugin-package.ts — builds the ChatGPT plugin packages (portable
  * Agent Plugins format: root plugin.json + mcp.json + assets/) for Rett fra
- * Bonden and Opplevagent from the two submission files in the repo root.
+ * Bonden, Opplevagent and Finn-tannlege from the submission files in the
+ * repo root.
  *
  * Why (ChatGPT pre-submission check 2026-10-10): both apps were submitted
  * through OpenAI's previous app form and were never published. In today's
@@ -13,8 +14,12 @@
  * OpenAI support. The publisher also moves from the individual identity to
  * AGENTPLATFORM.NO AS, which the public legal pages now name.
  *
- * chatgpt-app-submission.json / opplevagent-chatgpt-app-submission.json stay
- * the single source for listing text, test cases and release notes; this
+ * Finn-tannlege (A2A dev-request
+ * 2026-12-05-finn-tannlege-fra-egendefinert-gpt-til-chatgpt-plugin, S2) had
+ * only a custom GPT, which OpenAI retires on 2026-12-11; its package is new.
+ *
+ * chatgpt-app-submission.json / opplevagent-chatgpt-app-submission.json /
+ * finn-tannlege-chatgpt-app-submission.json stay the single source for listing text, test cases and release notes; this
  * module only maps them onto the package fields documented at
  * developers.openai.com/plugins/deploy/submission and validates the public
  * submission limits from /plugins/deploy/submission-errors, so a package
@@ -105,6 +110,32 @@ export const PLUGIN_APPS: readonly PluginAppSpec[] = [
     brandColor: "#047857",
     logoSource: "src/public/opplevagent-favicon-512.png",
     keywords: ["norway", "travel", "experiences", "activities"],
+  },
+  {
+    name: "finn-tannlege-no",
+    version: "1.0.0",
+    submissionFile: "finn-tannlege-chatgpt-app-submission.json",
+    mcpServerName: "finn-tannlege",
+    mcpUrl: "https://finn-tannlege.com/mcp",
+    site: "https://finn-tannlege.com",
+    // A proposal: Daniel confirms the category in the portal before submission.
+    // The app is a clinic directory, not a health service: no tool asks for
+    // health information (DENTAL_MCP_INSTRUCTIONS, src/routes/dental-mcp.ts).
+    category: "Healthcare",
+    capabilities: [
+      "Search Norwegian dental clinics by place, county and specialty",
+      "Show a clinic's address, phone, opening hours and Helfo status",
+      "List clinics that take emergency patients, with out-of-hours advice",
+    ],
+    defaultPrompt: [
+      "Find a dentist in Bergen",
+      "Which dental clinics in Oslo have a Helfo agreement?",
+      "I need an emergency dentist in Rogaland",
+    ],
+    // The site's --teal-700 (dental-seo.ts); 5.5:1 against white.
+    brandColor: "#0F766E",
+    logoSource: "src/public/dental-favicon-512.png",
+    keywords: ["norway", "dentist", "dental clinics", "tannlege"],
   },
 ];
 

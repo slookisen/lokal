@@ -1076,6 +1076,10 @@ https://rettfrabonden.com`;
       ...(opts.inReplyToMessageId ? { inReplyToMessageId: opts.inReplyToMessageId } : {}),
       ...(opts.inReplyToMessageId && opts.referencesMessageIds?.length ? { referencesMessageIds: opts.referencesMessageIds } : {}),
       ...(unsub ? { listUnsubscribe: unsub.listUnsubscribe, listUnsubscribePost: unsub.listUnsubscribePost } : {}),
+      // dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft (S2): no
+      // `X-Lokal-Agent` header (a spam signal at Microsoft; nothing reads it). Built
+      // here, so the seed copy carries the same.
+      omitAgentHeader: true,
     };
   }
 
@@ -1083,7 +1087,7 @@ https://rettfrabonden.com`;
    * Seed copy (dev-request 2026-11-26-innsyn-i-levering-…-kontrollkopier, point 3):
    * the same mail sendGardssalgOutreach() sent to a producer, rendered from the same
    * inputs, to one seed address. Same From, Reply-To, subject, body, HTML-or-not,
-   * In-Reply-To/References and X-Lokal-Agent; the List-Unsubscribe token is signed
+   * In-Reply-To/References and (no) X-Lokal-Agent; the List-Unsubscribe token is signed
    * for the seed address itself (present only when the real mail had one), so it
    * cannot suppress a producer. Never a test send (no subject marking). The seed
    * address is never logged. Nothing is written anywhere.
@@ -1163,7 +1167,11 @@ https://rettfrabonden.com`;
       return { success: true, messageId: 'DRY_RUN' };
     }
     try {
-      const headers: Record<string, string> = { 'X-Lokal-Agent': 'crm-system/v1' };
+      // dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft (S2): no
+      // `X-Lokal-Agent: crm-system/v1` header. It is a spam signal at Microsoft on mail
+      // that goes to producers/customers (CRM compose/reply, RFB outreach + seed copies,
+      // CS replies, contact-form receipts), and nothing in the codebase reads it.
+      const headers: Record<string, string> = {};
       if (options.listUnsubscribe) {
         headers['List-Unsubscribe'] = options.listUnsubscribe;
         if (options.listUnsubscribePost) headers['List-Unsubscribe-Post'] = options.listUnsubscribePost;
@@ -2460,7 +2468,9 @@ export type GardssalgOutreachTemplate =
   | "personal-v4-followup"
   // dev-request 2026-11-15-opplevagent-fem-henvendelser (A2): round 2 and round 3.
   | "personal-v5-round2"
-  | "personal-v5-round3";
+  | "personal-v5-round3"
+  // dev-request 2026-11-15-opplevagent-fem-henvendelser (A3): round 4.
+  | "personal-v6-round4";
 
 export function renderGardssalgOutreachPersonal(
   providerName: string,
@@ -2562,6 +2572,8 @@ export interface GardssalgOutreachRenderCtx {
   monthPhrase?: string;
   /** Subject of the first mail, when it exists in the CRM: F becomes `Re: <it>`. */
   firstSubject?: string | null;
+  /** The provider's `producer_type`, for `{type_flertall}` in round 4 (A3). Missing -> fallback. */
+  producerType?: string | null;
 }
 
 const NORWEGIAN_MONTHS = [
@@ -2658,6 +2670,7 @@ export const GARDSSALG_OUTREACH_FOLLOWUP_TEMPLATES: ReadonlySet<string> = new Se
   "personal-v4-followup",
   "personal-v5-round2",
   "personal-v5-round3",
+  "personal-v6-round4",
 ]);
 
 function gardssalgOutreachFollowupSubject(providerName: string, ctx: GardssalgOutreachRenderCtx): string {
@@ -2704,6 +2717,65 @@ export function renderGardssalgOutreachRound3(
   return { subject: gardssalgOutreachFollowupSubject(providerName, ctx), text: paragraphs.join("\n\n") };
 }
 
+// ─── Gårdssalg outreach round 4 (dev-request 2026-11-15-opplevagent-fem-henvendelser, A3) ──
+//
+// Text «Runde 4 (godkjent)» from marketing-drafts/2026-12-04-utkast-opplevagent-synlighet-
+// forste-henvendelse-og-runde-4.md, approved by Daniel 2026-12-05 (first bullet «Dere kan bli funnet», 12:15Z) and used VERBATIM: only
+// {type_flertall}, {navn}, {profileUrl} and {eier_url} are substituted. Sent like rounds 2
+// and 3: plain text, `Re: <first subject>` in the first mail's thread when it exists.
+// No promise sentence, so not in GARDSSALG_OUTREACH_PROMISE_TEMPLATES.
+
+/** Fallback `{type_flertall}` when the provider has no (known) producer_type. */
+export const GARDSSALG_OUTREACH_TYPE_FLERTALL_FALLBACK = "bryggerier og destillerier";
+
+const GARDSSALG_OUTREACH_TYPE_FLERTALL: Readonly<Record<string, string>> = {
+  // DRINK_PRODUCER_TYPES (route-corridor-service.ts), both spellings where it has two.
+  bryggeri: "bryggerier",
+  seltzeri: "bryggerier", // hard seltzer is brewed; closest word in the approved list
+  destilleri: "destillerier",
+  sideri: "siderier",
+  cideri: "siderier",
+  "vingård": "vingårder",
+  vingard: "vingårder",
+  "mjøderi": "mjøderier",
+  mjoderi: "mjøderier",
+};
+
+/** `{type_flertall}` for round 4, from the provider's `producer_type` (trimmed, case-insensitive). */
+export function gardssalgOutreachTypeFlertall(producerType: string | null | undefined): string {
+  const key = String(producerType ?? "").trim().toLowerCase();
+  return Object.prototype.hasOwnProperty.call(GARDSSALG_OUTREACH_TYPE_FLERTALL, key)
+    ? GARDSSALG_OUTREACH_TYPE_FLERTALL[key]
+    : GARDSSALG_OUTREACH_TYPE_FLERTALL_FALLBACK;
+}
+
+/** Round 4 — what the producer gets out of the page, and one yes/no question. */
+export function renderGardssalgOutreachRound4(
+  providerName: string,
+  profileUrl: string,
+  ctx: GardssalgOutreachRenderCtx = {},
+): { subject: string; text: string; html?: string } {
+  const navn = cleanOutreachProviderName(providerName);
+  const eierUrl = ctx.eierUrl ?? profileUrl.replace("/kategori/gardssalg/produsent/", "/kategori/gardssalg/eier/");
+  const typeFlertall = gardssalgOutreachTypeFlertall(ctx.producerType);
+  const paragraphs = [
+    `Hei,`,
+    `Opplevagent har en egen del for norske ${typeFlertall} som tar imot besøk, og ${navn} har allerede en gratis side der. Dette får dere ut av den:`,
+    [
+      `– Dere kan bli funnet når folk spør Google, ChatGPT og lignende tjenester om ${typeFlertall} de kan besøke.`,
+      `– Dere styrer teksten, åpningstidene og varene selv, uten passord.`,
+      `– Dere ser hvor mange som har vært inne på siden.`,
+      `– Dere kan selv slå på besøksforespørsler, og svare ja eller nei på e-post.`,
+    ].join("\n"),
+    `Siden deres: ${profileUrl}\nTa den over her: ${eierUrl}`,
+    `Ett spørsmål uansett: tar dere imot besøk? Svar «ja» eller «nei», så fører jeg det inn.`,
+    `Vil dere ikke stå der, svarer dere «fjern».`,
+    `Vennlig hilsen\nDaniel Fredriksen`,
+    `Slik behandler jeg opplysningene: https://opplevagent.no/personvern`,
+  ];
+  return { subject: gardssalgOutreachFollowupSubject(providerName, ctx), text: paragraphs.join("\n\n") };
+}
+
 /**
  * The one variant dispatcher both the send path and the CRM-filing path go
  * through (same single-source rule as renderGardssalgOutreach itself, per
@@ -2720,6 +2792,7 @@ export function renderGardssalgOutreachVariant(
   if (template === "personal-v4-followup") return renderGardssalgOutreachV4Followup(providerName, profileUrl, ctx);
   if (template === "personal-v5-round2") return renderGardssalgOutreachRound2(providerName, profileUrl, ctx);
   if (template === "personal-v5-round3") return renderGardssalgOutreachRound3(providerName, profileUrl, ctx);
+  if (template === "personal-v6-round4") return renderGardssalgOutreachRound4(providerName, profileUrl, ctx);
   if (template === "personal") return renderGardssalgOutreachPersonal(providerName, profileUrl);
   if (template === "standard") return renderGardssalgOutreach(providerName, profileUrl);
   // dev-request 2026-11-15-opplevagent-fem-henvendelser (A1): an unknown name never
@@ -2741,6 +2814,7 @@ const GARDSSALG_OUTREACH_TEMPLATE_NAMES: ReadonlySet<string> = new Set<Gardssalg
   "personal-v4-followup",
   "personal-v5-round2",
   "personal-v5-round3",
+  "personal-v6-round4",
 ]);
 
 export function isGardssalgOutreachTemplate(name: unknown): name is GardssalgOutreachTemplate {

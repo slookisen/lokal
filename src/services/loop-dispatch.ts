@@ -124,6 +124,14 @@ export interface DispatchOpts {
   // consume the wake budget can starve the orchestrator behind a morning pileup of
   // worker→verifier suggestions. Omitted → all wakes count (previous behavior).
   fireable?: string[];
+  // Build-lane lock (dev-requests/2026-12-03-dispatcher-vekker-ikke-orkestrator-mens-
+  // byggelinjen-er-laast): the current NON-STALE holder of orchestrator_locks for
+  // platform-orchestrator, or null/omitted when the lane is free. While held, a
+  // platform-orchestrator wake is skipped (`lane locked by <run_id>`) — not consumed:
+  // no wake means no /fire and no fire-marker, so the same next_suggested is still a
+  // candidate on the next tick and fires once the lock is released or goes stale.
+  // Other agents are unaffected. The caller reads the table (staleness included).
+  orchestratorLaneLock?: { run_id: string } | null;
   activeStartUTC?: number; // inclusive hour, default 5  (~06:00 Europe/Oslo)
   activeEndUTC?: number; // exclusive hour, default 21 (~22:00 Europe/Oslo)
 }
@@ -171,6 +179,9 @@ export const DEFAULT_ALLOWLIST: string[] = [
   "lokal-agent-enrichment",
   "experiences-enrichment",
 ];
+
+/** The agent whose wakes are gated by the build-lane lock (orchestrator_locks row). */
+export const LANE_LOCKED_AGENT = "platform-orchestrator";
 
 /**
  * Decide the wake-list from recent runs + a clock. Pure: no DB, no fetch, no
@@ -287,6 +298,10 @@ export function computeWakeList(
             continue;
           }
         }
+      }
+      if (a === LANE_LOCKED_AGENT && opts.orchestratorLaneLock) {
+        skip.push({ agent: a, reason: `lane locked by ${opts.orchestratorLaneLock.run_id}` });
+        continue;
       }
       const countsTowardCap = fireableSet === null || fireableSet.has(a);
       if (countsTowardCap && fireableWakes >= maxWakes) {

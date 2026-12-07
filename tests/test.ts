@@ -47,6 +47,7 @@ import conversationUiRouter, {
 } from "../src/routes/conversation-ui";
 import { swapOutModules, swappedOutModuleIds, withModulesSwappedOut } from "./module-cache";
 import { __setImportValuesHiddenForTesting } from "../src/services/dental-import-display";
+import { __setOutreachMxResolverForTesting } from "../src/services/outreach-microsoft-hold";
 
 // A2A dev-request 2026-10-16-finn-tannlege-tillit-kilder-metode-ikon
 // (F2-S10): with IMPORT_VALUES_HIDDEN on, a dental row without an org.nr.,
@@ -56,6 +57,17 @@ import { __setImportValuesHiddenForTesting } from "../src/services/dental-import
 // F2-S10. src/services/dental-import-display.test.ts runs on the default
 // (on) and puts this back when it is done.
 __setImportValuesHiddenForTesting(false);
+
+// dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft (S6):
+// the cold-outreach Microsoft hold is on by default and looks MX up for every
+// recipient domain that is not a Microsoft consumer domain. Keep the suite
+// hermetic — no real DNS: every domain answers with its own non-Microsoft MX
+// (`mx.<domain>`), so fixtures on ordinary domains are selected as before S6.
+// src/services/outreach-microsoft-hold.test.ts installs its own fakes and
+// puts this one back when it is done.
+__setOutreachMxResolverForTesting({
+  resolveMx: async (h: string) => [{ exchange: `mx.${h}`, priority: 10 }],
+});
 
 // ─────────────────────────────────────────────────────────────────────────
 // SHARED GLOBAL STATE — read this before adding a new test block.
@@ -1069,6 +1081,24 @@ console.log("\n── deploy-drift (main vs prod sweep decision) ──");
   for (const f of r.failures) failures.push("deploy-drift: " + f);
   console.log(`  deploy-drift: ${r.passed} passed, ${r.failed} failed`);
 }
+
+// dev-request 2026-11-09-rfb-chatgpt-knapper-til-appen part B: Norwegian
+// openai/toolInvocation step texts on every RFB MCP tool.
+runSerial(async () => {
+  console.log("\n── rfb-mcp-step-texts (openai/toolInvocation on RFB MCP tools) ──");
+  try {
+    const { runRfbMcpStepTextsTests } = require("./rfb-mcp-step-texts.test") as
+      typeof import("./rfb-mcp-step-texts.test");
+    const r = await runRfbMcpStepTextsTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-mcp-step-texts: " + f);
+    console.log(`  rfb-mcp-step-texts: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-mcp-step-texts: unexpected error: " + String(err?.message || err));
+  }
+});
 
 // ── dev-request 2026-07-04-app-strategi-pwa, slice 1 of 3: manifest.json +
 // icons (rfb host only). Pins the required PWA fields on
@@ -11977,6 +12007,21 @@ console.log("\n── vcard: CHARSET params + RFC 6266 Content-Disposition ─�
 }
 
 
+// ─── V11: Smithery channel retired — footer MCP link → npm, smithery.yaml removed ──
+{
+  console.log("\n── V11: Smithery retired (footer + smithery.yaml) ──");
+  const { shell: seoShell } = require("../src/routes/seo");
+  for (const l of ["no", "en"]) {
+    const html: string = seoShell("t", "d", "<p>x</p>", { lang: l });
+    assertTrue(!/smithery\.ai/i.test(html), `v11: rendered footer (${l}) has no smithery.ai link`);
+    assertTrue(html.includes("npmjs.com/package/lokal-mcp"), `v11: rendered footer (${l}) links to npmjs.com/package/lokal-mcp`);
+  }
+  assertTrue(
+    !require("fs").existsSync(require("path").join(__dirname, "../smithery.yaml")),
+    "v11: smithery.yaml no longer exists at repo root"
+  );
+}
+
 // ─── PR-58: Debio C.1-C — auto-tag enrichment for organic certifications ──
 {
   console.log("\n── PR-58: Debio auto-tag enrichment ──");
@@ -20700,8 +20745,8 @@ withMemoryVerticalDb("EXPERIENCES_DB_PATH", () => {
   // surfaces the ChatGPT Custom GPT (human "try it now" entry point).
   const expAgentCard = require("../src/services/experiences-agent-card") as typeof import("../src/services/experiences-agent-card");
   assertTrue(
-    landing.body.includes(`href="${expAgentCard.OPPLEVAGENT_CUSTOM_GPT_URL}"`),
-    "orch19-06n: landing endpoints list links the ChatGPT Custom GPT URL"
+    landing.body.includes(`href="${expAgentCard.OPPLEVAGENT_CHATGPT_APP_URL}"`),
+    "orch19-06n: landing endpoints list links the ChatGPT app URL"
   );
   assertTrue(/ChatGPT ↗/.test(landing.body), "orch19-06o: landing endpoints list shows 'ChatGPT ↗' link text");
 
@@ -32243,6 +32288,17 @@ Promise.allSettled(_oaHomeCountersDeps).then(async () => {
     for (const f of gora2.failures) failures.push("opplevelser-gardssalg-outreach-rounds-a2: " + f);
     console.log(`  opplevelser-gardssalg-outreach-rounds-a2: ${gora2.passed} passed, ${gora2.failed} failed`);
 
+    // dev-request 2026-11-15-opplevagent-fem-henvendelser, A3: round-4 text (golden),
+    // {type_flertall} from producer_type, round 4 is the last (cap 4).
+    console.log("\n── opplevelser-gardssalg-outreach-round4-a3: round-4 text + {type_flertall} ──");
+    const { runOpplevelserGardssalgOutreachRound4A3Tests } = require("../src/routes/opplevelser-gardssalg-outreach-round4-a3.test") as
+      typeof import("../src/routes/opplevelser-gardssalg-outreach-round4-a3.test");
+    const gora3 = await runOpplevelserGardssalgOutreachRound4A3Tests({ log: false });
+    passed += gora3.passed;
+    failed += gora3.failed;
+    for (const f of gora3.failures) failures.push("opplevelser-gardssalg-outreach-round4-a3: " + f);
+    console.log(`  opplevelser-gardssalg-outreach-round4-a3: ${gora3.passed} passed, ${gora3.failed} failed`);
+
     // dev-request 2026-08-09-daglig-outreach-klargjoering-og-stoerrelsesgate,
     // Skive 1: antall_ansatte size signal + hard exclusion gate layered onto
     // the readiness/preflight/pilot-send trio above, plus the new DB-backed
@@ -33977,6 +34033,18 @@ Promise.allSettled(_oaHomeCountersDeps).then(async () => {
     failed += goc.failed;
     for (const f of goc.failures) failures.push("opplevelser-gardssalg-outreach-candidates: " + f);
     console.log(`  opplevelser-gardssalg-outreach-candidates: ${goc.passed} passed, ${goc.failed} failed`);
+
+    // dev-request 2026-09-19-prod-event-loop-stall-mcp-unhealthy, serverheng F2:
+    // candidates + daily-prep read per-run batched lookups — same answers as the
+    // single-row helpers (AK-F2a), O(1) queries per run (AK-F2b).
+    console.log("\n── opplevelser-gardssalg-outreach-batch-lookups-f2: batched per-row lookups ──");
+    const { runOpplevelserGardssalgOutreachBatchLookupsF2Tests } = require("../src/routes/opplevelser-gardssalg-outreach-batch-lookups-f2.test") as
+      typeof import("../src/routes/opplevelser-gardssalg-outreach-batch-lookups-f2.test");
+    const gf2 = await runOpplevelserGardssalgOutreachBatchLookupsF2Tests({ log: false });
+    passed += gf2.passed;
+    failed += gf2.failed;
+    for (const f of gf2.failures) failures.push("opplevelser-gardssalg-outreach-batch-lookups-f2: " + f);
+    console.log(`  opplevelser-gardssalg-outreach-batch-lookups-f2: ${gf2.passed} passed, ${gf2.failed} failed`);
 
     // dev-request 2026-08-16-opplevagent-outreach-rutine (slookisen/A2A),
     // autosvar-detection slice: GET /admin/gardssalg-autosvar-scan —
@@ -38172,6 +38240,20 @@ const _orderActionsA1Promise: Promise<void> = new Promise<void>(r => {
     failed++;
     failures.push("owner-overview-t15b: unexpected error: " + String(err?.message || err));
   }
+  // Enklere eiersider skive 1+2 («Kom i gang», kortere «Oversikt», «Profil»; dev-request
+  // 2026-11-29-eiersider-enklere-kom-i-gang-og-innstillinger) — own in-memory DB.
+  try {
+    const { runOwnerSimplePagesTests } = require("../src/routes/owner-simple-pages.test") as
+      typeof import("../src/routes/owner-simple-pages.test");
+    const sp = await runOwnerSimplePagesTests({ log: false });
+    passed += sp.passed;
+    failed += sp.failed;
+    for (const f of sp.failures) failures.push("owner-simple-pages: " + f);
+    console.log(`  owner-simple-pages: ${sp.passed} passed, ${sp.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-simple-pages: unexpected error: " + String(err?.message || err));
+  }
   // T15c (eierportal «Varer»-siden /eier/:id/varer, the T13 card in the shell; dev-request 2026-10-30-rfb-eierportal-testrunde-1 punkt 9) — own in-memory DB.
   try {
     const { runOwnerItemsPageT15cTests } = require("../src/routes/owner-items-page-t15c.test") as
@@ -40552,7 +40634,7 @@ withMemoryVerticalDb("DENTAL_DB_PATH", () => {
     // As the pages show the badge since F2-S8 (A2A dev-request
     // 2026-10-16-finn-tannlege-tillit-kilder-metode-ikon): only when the
     // stored results of the rule-based check (computeDentalVerifiedRule, run
-    // by hand in small batches) meet its conditions; no manual way, and no
+    // every hour in small batches since slice V9) meet its conditions; no manual way, and no
     // order the code does not keep.
     {
       const { DENTAL_VERIFIED_BADGE_TEXT } = require("../src/services/dental-data-sources") as typeof import("../src/services/dental-data-sources");
@@ -40564,7 +40646,7 @@ withMemoryVerticalDb("DENTAL_DB_PATH", () => {
         !mainDp.includes("etter at en administrator") && !mainDp.includes("after an administrator") &&
         !mainDp.includes("sorteres lenger ned enn verifiserte klinikker") && !mainDp.includes("ranked below verified clinics") &&
         !mainDp.includes("Statusen settes manuelt per klinikk") && !mainDp.includes("The status is set manually per clinic"),
-        "prov-dental-05c: 'Verified' badge is described as shown only when the rule-based check's stored results meet its conditions (run by hand, in small batches), with no manual way and no unkept ranking promise (NO + EN)");
+        "prov-dental-05c: 'Verified' badge is described as shown only when the rule-based check's stored results meet its conditions (run every hour, in small batches), with no manual way and no unkept ranking promise (NO + EN)");
     }
     assertTrue(bodyDp.includes("badge-verified"), "prov-dental-06: page shows the Verifisert badge example");
     assertTrue(bodyDp.length > 2000, "prov-dental-07: page body has substantial server-rendered content (SSR, no JS)");
@@ -45685,6 +45767,23 @@ runSerial(async () => {
 });
 
 runSerial(async () => {
+  console.log("\n── dev-request 2026-11-05-ingen-varsel-ved-tom-token-fleet-stillstand: flåtevakt (server-side alert when the Claude-routine fleet is silent) ──");
+  try {
+    const { runFleetSilenceTests } = require("../src/services/fleet-silence.test") as
+      typeof import("../src/services/fleet-silence.test");
+    const fst = await runFleetSilenceTests({ log: false });
+    passed += fst.passed;
+    failed += fst.failed;
+    for (const f of fst.failures) failures.push("fleet-silence: " + f);
+    console.log(`  fleet-silence: ${fst.passed} passed, ${fst.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("fleet-silence: unexpected error: " + String(err?.message || err));
+    console.log(`  ✗ fleet-silence: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
+runSerial(async () => {
   console.log("\n── dev-request 2026-11-15-rfb-nattjobb-hull-kontaktuttrekk-bm-og-koer: B4 (køene får alder i CS-oppsummeringen) ──");
   try {
     const { runCsDigestReviewQueueTests } = require("../src/services/cs-digest-review-queues.test") as
@@ -45851,6 +45950,23 @@ runSerial(async () => {
     failed++;
     failures.push("outreach-dns-hold: unexpected error: " + String(err?.message || err));
     console.log(`  ✗ outreach-dns-hold: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
+runSerial(async () => {
+  console.log("\n── dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft: S6 (hold kald utsending til Microsoft-mottakere, AK6) ──");
+  try {
+    const { runOutreachMicrosoftHoldTests } = require("../src/services/outreach-microsoft-hold.test") as
+      typeof import("../src/services/outreach-microsoft-hold.test");
+    const mh = await runOutreachMicrosoftHoldTests({ log: false });
+    passed += mh.passed;
+    failed += mh.failed;
+    for (const f of mh.failures) failures.push("outreach-microsoft-hold: " + f);
+    console.log(`  outreach-microsoft-hold: ${mh.passed} passed, ${mh.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("outreach-microsoft-hold: unexpected error: " + String(err?.message || err));
+    console.log(`  ✗ outreach-microsoft-hold: unexpected error: ${String(err?.message || err)}`);
   }
 });
 
@@ -50149,29 +50265,24 @@ runSerial(async () => {
   }
 });
 
-// dev-request 2026-09-10-gardssalg-geocode-backlog-sted-retry:
-// runExperiencesGeocodeBacklogPass() (the deliberate, bounded re-attempt of
-// rows already at geocode_confidence='approximate' via the same corroborated
-// Stedsnavn-in-kommune lookup PRs #840/#841 shipped for NEW rows) + POST
-// /admin/gardssalg-geocode-backlog-sweep (routes/opplevelser.ts). Own
-// in-memory experiences DB, geocodingService's injected fetch seam, and
-// router.handle() for the route section — same conventions as
-// experiences-geocode-sted.test.ts / opplevelser-listing-homepage-
-// discovery.test.ts respectively. Tail position is the convention for a new
-// registration, not load-bearing.
+// Geokoding fase 1 (2026-12-06): experiencesGeocodeTick() rotates (never-
+// attempted first, then oldest attempt), lifts rows already at 'approximate'
+// on its own, never downgrades a stored point, and parks a row after
+// AGENTS_GEOCODE_MAX_ATTEMPTS. Replaces the removed backlog-sweep test. Own
+// in-memory experiences DB and geocodingService's injected fetch seam.
 runSerial(async () => {
-  console.log("\n── dev-request 2026-09-10-gardssalg-geocode-backlog-sted-retry: backlog re-geocode pass + admin route ──");
+  console.log("\n── Geokoding fase 1: the experiences geocode tick rotates, lifts and parks ──");
   try {
-    const { runExperiencesGeocodeBacklogTests } = require("../src/services/experiences-geocode-backlog.test") as
-      typeof import("../src/services/experiences-geocode-backlog.test");
-    const egb = await runExperiencesGeocodeBacklogTests({ log: false });
-    passed += egb.passed;
-    failed += egb.failed;
-    for (const f of egb.failures) failures.push("experiences-geocode-backlog: " + f);
-    console.log(`  experiences-geocode-backlog: ${egb.passed} passed, ${egb.failed} failed`);
+    const { runExperiencesGeocodeRotationTests } = require("../src/services/experiences-geocode-rotation.test") as
+      typeof import("../src/services/experiences-geocode-rotation.test");
+    const egr = await runExperiencesGeocodeRotationTests({ log: false });
+    passed += egr.passed;
+    failed += egr.failed;
+    for (const f of egr.failures) failures.push("experiences-geocode-rotation: " + f);
+    console.log(`  experiences-geocode-rotation: ${egr.passed} passed, ${egr.failed} failed`);
   } catch (err: any) {
     failed++;
-    failures.push("experiences-geocode-backlog: unexpected error: " + String(err?.message || err));
+    failures.push("experiences-geocode-rotation: unexpected error: " + String(err?.message || err));
   }
 });
 
@@ -50179,10 +50290,8 @@ runSerial(async () => {
 // parseStreetShapeWithoutPostnummer() + queryKartverketByStreetAndKommune()
 // (experiences-geocode-worker.ts) — a kommune-disambiguated Kartverket
 // address-tier fallback for street-shaped addresses missing a postnummer,
-// wired into both Step D (experiencesGeocodeTick()) and the backlog pass
-// (runExperiencesGeocodeBacklogPass()). Same conventions as
-// experiences-geocode-backlog.test.ts. Tail position is the convention for a
-// new registration, not load-bearing.
+// wired into the tick's provider ladder (experiencesGeocodeTick() Step A).
+// Same conventions as experiences-geocode-rotation.test.ts.
 runSerial(async () => {
   console.log("\n── dev-request 2026-09-12-opplevagent-gateadresse-uten-postnummer: kommune-disambiguated address fallback ──");
   try {
@@ -51687,6 +51796,46 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-11-30-rfb-om-oss-tekst-jeg-form-avgjorelse (skive 1, V30):
+// first-person about candidates are not written (about_first_person).
+// Own in-memory DB, restored in finally — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-30-rfb-om-oss-tekst-jeg-form-avgjorelse (skive 1): about first-person guard ──");
+  try {
+    const { runHomepageContentRefreshFirstPersonTests } =
+      require("../src/routes/homepage-content-refresh-first-person.test") as
+        typeof import("../src/routes/homepage-content-refresh-first-person.test");
+    const hfp = await runHomepageContentRefreshFirstPersonTests({ log: false });
+    passed += hfp.passed;
+    failed += hfp.failed;
+    for (const f of hfp.failures) failures.push("homepage-content-refresh-first-person: " + f);
+    console.log(`  homepage-content-refresh-first-person: ${hfp.passed} passed, ${hfp.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("homepage-content-refresh-first-person: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-12-04-rfb-om-oss-tekst-uten-privatpersoners-navn (skive 1):
+// about candidates that name a private person are not written (about_names_person).
+// Own in-memory DB, restored in finally — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-12-04-rfb-om-oss-tekst-uten-privatpersoners-navn (skive 1): about names-person guard ──");
+  try {
+    const { runHomepageContentRefreshNamesPersonTests } =
+      require("../src/routes/homepage-content-refresh-names-person.test") as
+        typeof import("../src/routes/homepage-content-refresh-names-person.test");
+    const hnp = await runHomepageContentRefreshNamesPersonTests({ log: false });
+    passed += hnp.passed;
+    failed += hnp.failed;
+    for (const f of hnp.failures) failures.push("homepage-content-refresh-names-person: " + f);
+    console.log(`  homepage-content-refresh-names-person: ${hnp.passed} passed, ${hnp.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("homepage-content-refresh-names-person: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-10-10-rfb-homepage-refresh-kategorinavn-som-produkter: the
 // refresh writes categories only, category-name products are known-bad, the
 // auto-select takes uncorroborated rows, the gate names the stopped rows.
@@ -52353,6 +52502,27 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("register-domain-dedup: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-29-rfb-uten-egen-nettside-trinn-1-bondens-marked-og-hanen,
+// slice 2: POST /admin/agents/register with listing_url (rfb, no url) creates a
+// website-less profile with the BM/Hanen listing as source; the e-mail rule
+// decides whether the body e-mail is stored. Own in-memory DB, stubbed listing
+// fetch and MX, env restored in finally — runSerial.
+runSerial(async () => {
+  console.log("\n── uten egen nettside S2: register with Bondens marked / Hanen listing ──");
+  try {
+    const { runAdminAgentsRegisterListingTests } = require("../src/routes/admin-agents-register-listing.test") as
+      typeof import("../src/routes/admin-agents-register-listing.test");
+    const rl = await runAdminAgentsRegisterListingTests({ log: false });
+    passed += rl.passed;
+    failed += rl.failed;
+    for (const f of rl.failures) failures.push("register-listing: " + f);
+    console.log(`  register-listing: ${rl.passed} passed, ${rl.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("register-listing: unexpected error: " + String(err?.message || err));
   }
 });
 
@@ -53738,6 +53908,26 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("gardssalg-owner-dashboard-o2-4: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-24-opplevagent-eierdashbord-lyst-tema-og-testfunn,
+// slice 3: «Mine besøk» explains the attendance buttons on a confirmed visit
+// still ahead; the producer's «Gjesten aksepterte …» e-mail points to «Mine
+// besøk» while the owner dashboard is on. Swaps getDb() + env — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-24-opplevagent-eierdashbord-lyst-tema-og-testfunn skive 3: forklaring på oppmøteknappene ──");
+  try {
+    const { runGardssalgEierdashS3Tests } = require("../src/owner-features/gardssalg-eierdash-s3.test") as
+      typeof import("../src/owner-features/gardssalg-eierdash-s3.test");
+    const r = await runGardssalgEierdashS3Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("gardssalg-eierdash-s3: " + f);
+    console.log(`  gardssalg-eierdash-s3: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("gardssalg-eierdash-s3: unexpected error: " + String(err?.message || err));
   }
 });
 
@@ -55140,6 +55330,22 @@ runSerial(async () => {
   }
 });
 
+runSerial(async () => {
+  console.log("\n── produktimport punkt 7 (K17): varer uten pris, «Pris ikke oppgitt» ──");
+  try {
+    const { runOwnerProductImportPriceNotGivenTests } = require("../src/routes/owner-product-import-price-not-given.test") as
+      typeof import("../src/routes/owner-product-import-price-not-given.test");
+    const r = await runOwnerProductImportPriceNotGivenTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("owner-product-import-price-not-given: " + f);
+    console.log(`  owner-product-import-price-not-given: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-product-import-price-not-given: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // Produktimport skive 3b-1: outreach pre-extraction (admin only) — flag-gated
 // POST /admin/product-import/prepare + GET report (JSON / Norwegian md);
 // controls (category label, alcohol, duplicate/unchanged, unanchored price,
@@ -56058,6 +56264,25 @@ runSerial(async () => {
   }
 });
 
+// lokal#1540 r2: single-subject ga grant checks the agent's own vertical_id
+// (rfbAgentSql). Own in-memory DB; swaps the beta-enrollment test DB and console.error
+// (restored in finally) — runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── ownerFeatureAccess ga: agentens egen vertikal ──");
+  try {
+    const { runFeatureTiersGaVerticalTests } = require("../src/owner-features/feature-tiers-ga-vertical.test") as
+      typeof import("../src/owner-features/feature-tiers-ga-vertical.test");
+    const r = await runFeatureTiersGaVerticalTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("feature-tiers-ga-vertical: " + f);
+    console.log(`  feature-tiers-ga-vertical: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("feature-tiers-ga-vertical: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // A2A dev-request 2026-11-09-rfb-eierverktoy-beta-for-alle, S2: the
 // owner_beta_enrollment table, OWNER_BETA_MODE / OWNER_BETA_CAP, the enrollment
 // writes (cap + audit), beta access and the bulk paths, GET
@@ -56584,5 +56809,158 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("listen-error: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-12-04-rfb-slettejobb-kjoperkontakt-viser-ekte-modus (S1): the
+// pilot-status cart_contact_sweep block shows live vs dry-run without leaking env.
+runSerial(async () => {
+  console.log("\n── 2026-12-04 cart_contact_sweep status: live-flagg + siste kjøring ──");
+  const sweep = require("../src/services/cart-contact-sweep") as typeof import("../src/services/cart-contact-sweep");
+  const prev = process.env.CART_CONTACT_SWEEP_LIVE;
+  try {
+    // AK1: live only for exactly "true".
+    delete process.env.CART_CONTACT_SWEEP_LIVE;
+    assertEq(sweep.getCartContactSweepStatus().live, false, "AK1: unset -> live=false");
+    for (const v of ["1", "TRUE", "True", "yes", "", " true", "false"]) {
+      process.env.CART_CONTACT_SWEEP_LIVE = v;
+      assertEq(sweep.getCartContactSweepStatus().live, false, `AK1: "${v}" -> live=false`);
+    }
+    process.env.CART_CONTACT_SWEEP_LIVE = "true";
+    assertEq(sweep.getCartContactSweepStatus().live, true, 'AK1: "true" -> live=true');
+    assertEq(sweep.isCartContactSweepLive(), true, "AK1: helper agrees");
+
+    // AK2: only booleans/numbers/null + one timestamp string; no env value.
+    sweep.__resetCartContactSweepLastRun();
+    const before = sweep.getCartContactSweepStatus();
+    assertEq(JSON.stringify(Object.keys(before)),
+      JSON.stringify(["live", "last_run_at", "last_dry_run", "last_swept_count", "last_swept_order_count"]),
+      "AK2: block keys");
+    assertEq(before.last_run_at, null, "AK2: last_run_at null before run");
+    assertEq(before.last_dry_run, null, "AK2: last_dry_run null before run");
+    assertEq(before.last_swept_count, null, "AK2: last_swept_count null before run");
+    assertEq(before.last_swept_order_count, null, "AK2: last_swept_order_count null before run");
+
+    sweep.recordCartContactSweepRun({ sweptCartIds: ["c1"], sweptCount: 3, sweptOrderIds: [], sweptOrderCount: 2, dryRun: true });
+    const after = sweep.getCartContactSweepStatus();
+    assertEq(after.last_dry_run, true, "AK2: last_dry_run recorded");
+    assertEq(after.last_swept_count, 3, "AK2: last_swept_count recorded");
+    assertEq(after.last_swept_order_count, 2, "AK2: last_swept_order_count recorded");
+    assertTrue(typeof after.last_run_at === "string" && !isNaN(Date.parse(after.last_run_at as string)), "AK2: last_run_at is ISO timestamp");
+    for (const [k, v] of Object.entries(after)) {
+      const ok = v === null || typeof v === "boolean" || typeof v === "number" || (k === "last_run_at" && typeof v === "string");
+      assertTrue(ok, `AK2: ${k} has an allowed type`);
+    }
+    assertTrue(!JSON.stringify(after).includes("CART_CONTACT_SWEEP"), "AK2: no env name/value in block");
+  } catch (err: any) {
+    failed++;
+    failures.push("cart-contact-sweep-status: unexpected error: " + String(err?.message || err));
+  } finally {
+    if (prev === undefined) delete process.env.CART_CONTACT_SWEEP_LIVE; else process.env.CART_CONTACT_SWEEP_LIVE = prev;
+    sweep.__resetCartContactSweepLastRun();
+  }
+});
+
+// dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft (S2): outreach,
+// seed copies, CS replies and contact-form receipts carry no X-Lokal-Agent header;
+// text encoding unchanged (base64). Swaps the emailService transporter for a
+// nodemailer streamTransport (restored in finally) — runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── 2026-12-05 utsending: uten X-Lokal-Agent ──");
+  try {
+    const { runEmailAgentHeaderTests } = require("../src/services/email-agent-header.test") as
+      typeof import("../src/services/email-agent-header.test");
+    const r = await runEmailAgentHeaderTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("email-agent-header: " + f);
+    console.log(`  email-agent-header: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("email-agent-header: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// A2A dev-request 2026-11-06-rfb-sok-mengde-flerord-og-treffvisning, slice A
+// alone (board decision 2026-12-07): a negation, exception, zero or reduced
+// amount anywhere, or a character outside the whitelist, keeps main's answer
+// (utils/search-claim-guard.ts); a start/end quantity is no product word, a
+// quantity alone asks for a product. Own in-memory DB (restored in finally),
+// runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── RFB-søk: mengde er ikke produktord (skive A, smal) ──");
+  try {
+    const { runRfbSokMengdeFlerordTests } = require("../src/routes/rfb-sok-mengde-flerord.test") as
+      typeof import("../src/routes/rfb-sok-mengde-flerord.test");
+    const r = await runRfbSokMengdeFlerordTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-sok-mengde-flerord: " + f);
+    console.log(`  rfb-sok-mengde-flerord: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-sok-mengde-flerord: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// A2A dev-request 2026-11-06-rfb-sok-mengde-flerord-og-treffvisning, slice C:
+// lokal_search's compact view names the listed products that made a match
+// («🎯 Treff / match: …», at most three; never a category label, a price the
+// owner hid, or a producer hidden from AI assistants). Own in-memory DB
+// (restored in finally), runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── RFB-søk: treffvisning i lokal_search (skive C) ──");
+  try {
+    const { runRfbSokTreffvisningTests } = require("../src/routes/rfb-sok-treffvisning.test") as
+      typeof import("../src/routes/rfb-sok-treffvisning.test");
+    const r = await runRfbSokTreffvisningTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-sok-treffvisning: " + f);
+    console.log(`  rfb-sok-treffvisning: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-sok-treffvisning: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// A2A dev-request 2026-11-06-rfb-sok-mengde-flerord-og-treffvisning, slice D:
+// every offer of findOffers / lokal_find_offers carries producer_confirmed
+// (the stock source), whoever the producer is. Own in-memory DB (restored in
+// finally), runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── RFB-søk: lagerkilde i tilbudene (skive D) ──");
+  try {
+    const { runRfbSokLagerkildeTilbudTests } = require("../src/routes/rfb-sok-lagerkilde-tilbud.test") as
+      typeof import("../src/routes/rfb-sok-lagerkilde-tilbud.test");
+    const r = await runRfbSokLagerkildeTilbudTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-sok-lagerkilde-tilbud: " + f);
+    console.log(`  rfb-sok-lagerkilde-tilbud: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-sok-lagerkilde-tilbud: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// A2A dev-request 2026-11-06-rfb-sok-mengde-flerord-og-treffvisning, slice D
+// part 2: findOffers answers location_not_found and a NO / EN note when `near`
+// cannot be resolved, through GET /api/marketplace/catalog/offers and
+// lokal_find_offers; zero hits near a known place is unchanged. Own in-memory
+// DB and a stubbed geocoder fetch (restored in finally), runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── RFB-søk: ukjent sted i tilbudene (skive D, del 2) ──");
+  try {
+    const { runRfbSokStedsfeilTilbudTests } = require("../src/routes/rfb-sok-stedsfeil-tilbud.test") as
+      typeof import("../src/routes/rfb-sok-stedsfeil-tilbud.test");
+    const r = await runRfbSokStedsfeilTilbudTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-sok-stedsfeil-tilbud: " + f);
+    console.log(`  rfb-sok-stedsfeil-tilbud: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-sok-stedsfeil-tilbud: unexpected error: " + String(err?.message || err));
   }
 });

@@ -1056,7 +1056,7 @@ export function shell(
       </div>
       <div class="ft-col">
         <h4>${escapeHtml(t(lang, "footer.for_developers"))}</h4>
-        <a href="/api/marketplace/search?q=mat">${escapeHtml(t(lang, "footer.api"))}</a><a href="https://github.com/slookisen/lokal">${escapeHtml(t(lang, "footer.github"))}</a><a href="https://smithery.ai/servers/slookisen/lokal-norsk-matfinner">${escapeHtml(t(lang, "footer.mcp_server"))}</a>
+        <a href="/api/marketplace/search?q=mat">${escapeHtml(t(lang, "footer.api"))}</a><a href="https://github.com/slookisen/lokal">${escapeHtml(t(lang, "footer.github"))}</a><a href="https://www.npmjs.com/package/lokal-mcp">${escapeHtml(t(lang, "footer.mcp_server"))}</a>
       </div>
     </div>
     <div class="ft-bottom">${escapeHtml(t(lang, "footer.copyright", { year: new Date().getFullYear() }))}</div>
@@ -6802,7 +6802,13 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
           const org = isObject && p.organic ? `<span class="prod-org">&#127793; \u00d8ko</span>` : "";
           const priceText = isObject ? productPriceText(p.price) : "";
           const priceUnit = isObject && typeof p.priceUnit === "string" ? p.priceUnit : "";
-          const price = priceText ? `<span class="prod-price">${escapeHtml(priceText)}${priceUnit && priceUnit !== 'kr' ? ' ' + escapeHtml(priceUnit) : ''}</span>` : "";
+          // K17 punkt 7: a product the owner published from their website
+          // without a price says so («Pris ikke oppgitt»); such a row cannot
+          // be ordered. Other products without a price show none, as before.
+          const importedUnpriced = !priceText && isObject && (p.source === "owner_import" || p.source === "owner_auto_sync");
+          const price = priceText
+            ? `<span class="prod-price">${escapeHtml(priceText)}${priceUnit && priceUnit !== 'kr' ? ' ' + escapeHtml(priceUnit) : ''}</span>`
+            : importedUnpriced ? `<span class="prod-price" data-price-not-given="1">${escapeHtml(t(lang, "producer.price_not_given"))}</span>` : "";
           const soft = softStockOf(p, name);
           if (soft) {
             const note = `<div class="prod-stock" data-stock-confirmed-at="${escapeHtml(soft.stock_confirmed_at)}" data-needs-producer-confirmation="true" style="flex-basis:100%;font-size:0.72rem;color:var(--g500);margin-top:4px">${escapeHtml(stockSoftExpiryBuyerText(soft.stock_confirmed_at, softLang))}</div>`;
@@ -7621,7 +7627,6 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
             var y = s.year;
             if (!y || !y.labels) return;
             var lb = y.labels[${serializeJsonForScript(lang === "en" ? "en" : "nb")}] || {};
-            var cap = function (t) { return t ? t.charAt(0).toUpperCase() + t.slice(1) : ""; };
             // The approved tooltip text stays word for word; the period follows it
             // («…, siste 12 måneder.»), as the window did before.
             var setMeta = function (el, prefix, key, end) {
@@ -7657,9 +7662,10 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
             // «Med i AI-søk» (dev-request 2026-10-14-med-i-ai-svar-per-profil, renamed in S1 2026-10-25): times the
             // profile was sent to an AI, split per AI in the tooltip. While the counting is
             // younger than the window the subtitle says «siden <dato>», and at 0 the tile
-            // shows that date instead of 0 (Daniel 2026-10-15).
+            // shows «Fra <dato>» instead of 0 (Daniel 2026-10-15; «Fra», as «Klikk fra
+            // AI-svar» at 0). lb.aiDeliveriesFrom comes from the server (profile-year-compute.ts).
             var d = y.aiDeliveries;
-            var partial = !!(d && d.since && lb.aiDeliveries);
+            var partial = !!(d && d.since && lb.aiDeliveries && lb.aiDeliveriesFrom);
             // Shown with deliveries, or at 0 while the counting is younger than the window;
             // a 0 over a full window stays hidden, as before.
             if (d && (d.value > 0 || partial)) {
@@ -7670,7 +7676,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
                   tile.querySelector('[data-fill="aiDeliveries"]').textContent = fmt(d.value);
                   if (meta && lb.aiDeliveries) meta.textContent = ${serializeJsonForScript(lang === "en" ? AI_DELIVERIES_SUBTITLE.en + " · " : AI_DELIVERIES_SUBTITLE.nb + " · ")} + lb.aiDeliveries;
                 } else {
-                  tile.querySelector('[data-fill="aiDeliveries"]').textContent = cap(lb.aiDeliveries);
+                  tile.querySelector('[data-fill="aiDeliveries"]').textContent = lb.aiDeliveriesFrom;
                   if (meta) meta.textContent = ${serializeJsonForScript(lang === "en" ? AI_DELIVERIES_SUBTITLE.en : AI_DELIVERIES_SUBTITLE.nb)};
                 }
                 tile.style.display = "flex";

@@ -34,7 +34,7 @@ import { LEGACY_AGENT_VIEW_SOURCE } from "../database/analytics-sql";
 import { isAnalyticsRollupReadEnabled, rollupBoundaryDateOn } from "./analytics-rollup-boundary";
 import { computeAiDeliveries, type AiDeliveries } from "./profile-ai-deliveries-compute";
 import { addDays, dayOf } from "./traffic-history-compute";
-import { TRAFFIC_YEAR_DAYS, trafficYearPeriodLabel, type TrafficYearCount } from "./traffic-year-compute";
+import { TRAFFIC_YEAR_DAYS, trafficYearFromLabel, trafficYearPeriodLabel, type TrafficYearCount } from "./traffic-year-compute";
 
 type Db = Database.Database;
 
@@ -58,9 +58,15 @@ export interface ProfileYear {
   humanViews: TrafficYearCount;
   aiViews: TrafficYearCount;
   aiDeliveries: TrafficYearCount & { byVendor: AiDeliveries["byVendor"] };
-  /** «siste 12 måneder» / «siden <d. mån. åååå>» per number, as on the site strip. */
-  labels: { nb: Record<ProfileYearKey, string>; en: Record<ProfileYearKey, string> };
+  /**
+   * «siste 12 måneder» / «siden <d. mån. åååå>» per number, as on the site strip;
+   * aiDeliveriesFrom is the «Med i AI-søk» tile's value at 0 while the counting
+   * is younger than the window («Fra <d. mån. åååå>»), "" for a full window.
+   */
+  labels: { nb: ProfileYearLabels; en: ProfileYearLabels };
 }
+
+export type ProfileYearLabels = Record<ProfileYearKey, string> & { aiDeliveriesFrom: string };
 
 /** The raw part, counted by the caller from `rawFrom` (the raw floor) on. */
 export interface ProfileYearRaw {
@@ -136,6 +142,7 @@ function labelsFor(c: Record<ProfileYearKey, TrafficYearCount>): ProfileYear["la
     humanViews: trafficYearPeriodLabel(c.humanViews.since, lang),
     aiViews: trafficYearPeriodLabel(c.aiViews.since, lang),
     aiDeliveries: trafficYearPeriodLabel(c.aiDeliveries.since, lang),
+    aiDeliveriesFrom: trafficYearFromLabel(c.aiDeliveries.since, lang),
   });
   return { nb: of("nb"), en: of("en") };
 }

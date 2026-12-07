@@ -48,6 +48,7 @@
 // that page it carries aria-current="page". Without it the link is as in T15a.
 
 import { ownerFeatureAccess } from "../owner-features/feature-tiers";
+import { ownerFlagEnabledFor } from "../owner-features/owner-flag-mode";
 
 export const OWNER_DASHBOARD_ENABLED_ENV = "OWNER_DASHBOARD_ENABLED";
 
@@ -105,7 +106,7 @@ export const OWNER_SHELL_PROFILE_ANCHOR = "profil";
 /** The portal's orderable-items card (owner-portal ORDERABILITY_ANCHOR). */
 export const OWNER_SHELL_ITEMS_ANCHOR = "bestillbare-varer";
 
-export type OwnerShellSection = "oversikt" | "ordrer" | "varer" | "valg" | "statistikk";
+export type OwnerShellSection = "oversikt" | "ordrer" | "varer" | "valg" | "statistikk" | "profil";
 
 /**
  * T15b: what waits for the owner — read once per page by ownerActionCounts()
@@ -131,6 +132,13 @@ export interface OwnerShellOptions {
   itemsPage?: boolean;
   /** T15d: the Statistikk page exists (ownerStatsPageActiveFor) — Mer → Statistikk goes to /statistikk. */
   statsPage?: boolean;
+  /**
+   * Enklere eiersider skive 2: the Profil page /eier/:id/profil exists
+   * (OWNER_SIMPLE_PAGES_ENABLED on for the owner). Absent → read from the
+   * flag for this owner, so every shell page links the same way; false →
+   * Mer → Profil stays the portal's #profil anchor (as before).
+   */
+  profilePage?: boolean;
 }
 
 /** «Statistikk»: the Statistikk tab in /selger (selger.html opens it on #statistikk). */
@@ -232,6 +240,8 @@ export const OWNER_SHELL_CSS = `
 export function renderOwnerShellStart(opts: OwnerShellOptions): string {
   const T = OWNER_SHELL_TEXTS;
   const L = ownerShellLinks(opts.agentId, opts.profileSlug ?? "", opts.itemsPage === true, opts.statsPage === true);
+  const profilePage = opts.profilePage ?? ownerFlagEnabledFor("OWNER_SIMPLE_PAGES_ENABLED", opts.agentId);
+  if (profilePage) L.profil = `/eier/${encodeURIComponent(opts.agentId)}/profil`;
   const cur = (s: OwnerShellSection) => (opts.current === s ? ` aria-current="page"` : "");
   const badge = (n: number | undefined, sr: string) => {
     const k = Number.isFinite(n) ? Math.floor(n as number) : 0;
@@ -242,7 +252,7 @@ export function renderOwnerShellStart(opts: OwnerShellOptions): string {
   const item = (href: string, inner: string, section: OwnerShellSection | null) =>
     `<li><a class="ow-nav-item" href="${esc(href)}"${section ? cur(section) : ""}>${inner}</a></li>`;
   const more = [
-    `<li><a class="ow-more-item" href="${esc(L.profil)}">${esc(T.profile)}</a></li>`,
+    `<li><a class="ow-more-item" href="${esc(L.profil)}"${profilePage ? cur("profil") : ""}>${esc(T.profile)}</a></li>`,
     `<li><a class="ow-more-item" href="${esc(L.statistikk)}"${opts.statsPage === true ? cur("statistikk") : ""}>${esc(T.stats)}</a></li>`,
     L.publicProfile ? `<li><a class="ow-more-item" href="${esc(L.publicProfile)}">${esc(T.publicProfile)}</a></li>` : "",
     `<li><form class="ow-more-form" method="post" action="${esc(L.logout)}"><button type="submit" class="ow-more-item">${esc(T.logout)}</button></form></li>`,

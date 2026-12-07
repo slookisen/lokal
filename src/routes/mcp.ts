@@ -38,6 +38,7 @@ import { mcpInternalErrorText, mcpToolInternalErrorResult } from "../utils/inter
 import { evaluateStockFreshness } from "../services/supply-graph";
 import { stockSoftExpiryActiveFor, stockSoftExpiryBuyerTextNb } from "../services/stock-soft-expiry";
 import { findOffers, resolveOffersRadiusKm, resolveOffersLimit, type FindOffersResult } from "../services/catalog-offers";
+import { splitQueryQuantity } from "../utils/query-quantity";
 import { formatAddressLine } from "../utils/address-format";
 import { preferNamedAssistant } from "../utils/url-utm";
 import { DRINK_SUBCATEGORIES } from "../services/drink-taxonomy";
@@ -627,6 +628,58 @@ function productsWithMatchesShown(products: readonly unknown[], isMatch: (p: unk
 }
 
 /**
+ * dev-request 2026-11-06-rfb-sok-mengde-flerord-og-treffvisning, slice C: the
+ * line of a compact lokal_search result that names the products which made a
+ * documented match. `matchedNames` are discover()'s DiscoverMeta.productMatches
+ * for the producer — from its product list (step 6b) or from its catalog rows
+ * (step 3c, slice I-W), which can hold names the product list does not.
+ * At most `MATCHED_PRODUCTS_SHOWN` names, once each (case-insensitive), as
+ * names only: the price part of a name is never shown (parseProductPrice), so
+ * a producer who hid prices shows none here. A section header, a noise line
+ * and a category label are never shown: an entry of the producer's product
+ * list is judged by isCategoryLabelProduct (a priced «Egg» is a product, as
+ * lokal_info lists it); a name only in the catalog by isGenericCategoryName.
+ * Undefined when no name is left, or when every name left is already one
+ * of `alreadyShown` (the lower-cased names the «🛒 …» line shows): then that
+ * line names the match already (I-N puts the matched products first), and
+ * the result stays as it was.
+ */
+const MATCHED_PRODUCTS_SHOWN = 3;
+export function matchedProductsLine(
+  matchedNames: readonly string[],
+  products: readonly unknown[] | undefined,
+  alreadyShown: ReadonlySet<string> = new Set(),
+): string | undefined {
+  const entries = new Map<string, unknown>();
+  for (const p of products ?? []) {
+    const key = productNameOf(p).toLowerCase();
+    if (key && !entries.has(key)) entries.set(key, p);
+  }
+  const shown = new Map<string, string>();
+  for (const raw of matchedNames) {
+    if (typeof raw !== "string") continue;
+    const name = raw.trim();
+    if (!name || isProductHeader(name) || isProductNoise(name)) continue;
+    const entry = entries.get(name.toLowerCase());
+    const cleanName = parseProductPrice({ name } as any).cleanName.replace(/\s+/g, " ").trim();
+    if (!cleanName) continue;
+    if (entry !== undefined ? isCategoryLabelProduct(entry) : isGenericCategoryName(cleanName)) continue;
+    const key = cleanName.toLowerCase();
+    if (!shown.has(key)) shown.set(key, cleanName);
+  }
+  if (!shown.size || [...shown.keys()].every((k) => alreadyShown.has(k))) return undefined;
+  const names = [...shown.values()];
+  const more = names.length > MATCHED_PRODUCTS_SHOWN ? ` +${names.length - MATCHED_PRODUCTS_SHOWN} flere` : "";
+  return `🎯 Treff / match: ${names.slice(0, MATCHED_PRODUCTS_SHOWN).join(", ")}${more}`;
+}
+
+/** The lower-cased names the «🛒 …» line of `products` shows (productSummaryText: the first five that are no category label). */
+function summaryShownNames(products: readonly unknown[] | undefined): Set<string> {
+  return new Set((products ?? []).filter((p) => !isCategoryLabelProduct(p)).slice(0, 5)
+    .map((p) => parseProductPrice(p as any).cleanName.replace(/\s+/g, " ").trim().toLowerCase()));
+}
+
+/**
  * Slice I-N (AI2-08): stored prose for MCP text. normalizeProse (entities
  * decoded, internal notes dropped), then the HTML tags scraped text can carry
  * («Liamyrane 6<br />5132 Nyborg»): a line break tag and the end of a block
@@ -716,6 +769,16 @@ function noProductMatchText(words: string): string {
     "Try another word, a category (for example «bakery» or «honey») or a producer name.";
 }
 
+/**
+ * A2A dev-request 2026-11-06-rfb-sok-mengde-flerord-og-treffvisning, slice A:
+ * lokal_search's answer to a search of a quantity only («1kg», «500 g»): it
+ * names no product, so no producers are listed (utils/query-quantity.ts).
+ */
+function quantityOnlyText(quantity: string): string {
+  return `🔎 «${quantity}» er en mengde, ikke en vare. Si hvilken vare du ser etter, for eksempel «honning ${quantity}». / ` +
+    `«${quantity}» is a quantity, not a product. Say which product you are looking for, for example «honey ${quantity}».`;
+}
+
 /** Slice I-W: the line above a list of the producers near a place when no product there matches `words`. */
 function areaListText(words: string): string {
   return `🔎 Ingen produsent i området har ${words} i produktlista. Listen under er produsentene i området, ikke treff på ${words}; ` +
@@ -740,6 +803,43 @@ export function withStockNotes(result: FindOffersResult): FindOffersResult {
       return { ...rest, stock_note: stockSoftExpiryBuyerTextNb(o.stock_confirmed_at), producer };
     }),
   };
+}
+
+/**
+ * ChatGPT shows its own step labels for a tool call; without these it strips
+ * æ/ø/å from its generated text ("Fant eggtilbud n r bod"). Norwegian step
+ * texts per tool, the same `_meta` keys as the Opplevagent MCP
+ * (experiences-mcp.ts). dev-request 2026-11-09-rfb-chatgpt-knapper-til-appen,
+ * part B. The `invoked` text of a tool that changes an order says that the
+ * call was handled, never that something was sent, confirmed or cancelled
+ * (the producer may still decline or the call may have been refused).
+ */
+export const RFB_TOOL_STEP_TEXTS: Readonly<Record<string, { invoking: string; invoked: string }>> = {
+  lokal_search: { invoking: "Søker etter lokal mat …", invoked: "Fant lokal mat" },
+  lokal_discover: { invoking: "Leter etter produsenter …", invoked: "Fant produsenter" },
+  lokal_info: { invoking: "Henter produsentinfo …", invoked: "Hentet produsentinfo" },
+  lokal_stats: { invoking: "Henter tall …", invoked: "Hentet tall" },
+  lokal_list_umbrellas: { invoking: "Henter nettverk …", invoked: "Hentet nettverk" },
+  lokal_get_umbrella_members: { invoking: "Henter medlemmer …", invoked: "Hentet medlemmer" },
+  lokal_get_producer_affiliations: { invoking: "Henter tilknytninger …", invoked: "Hentet tilknytninger" },
+  lokal_bm_next_markets: { invoking: "Ser etter Bondens marked …", invoked: "Fant markedsdager" },
+  lokal_geocode: { invoking: "Finner stedet …", invoked: "Fant stedet" },
+  lokal_find_offers: { invoking: "Ser etter varer å kjøpe …", invoked: "Fant tilbud" },
+  lokal_cart_create: { invoking: "Lager handlekurv …", invoked: "Handlekurven er klar" },
+  lokal_cart_add_item: { invoking: "Legger i kurven …", invoked: "Kurven er oppdatert" },
+  lokal_cart_view: { invoking: "Henter handlekurven …", invoked: "Hentet handlekurven" },
+  lokal_cart_submit: { invoking: "Sender inn henteordren …", invoked: "Henteordren er behandlet" },
+  lokal_order_status: { invoking: "Henter ordrestatus …", invoked: "Hentet ordrestatus" },
+  lokal_order_cancel: { invoking: "Avbestiller …", invoked: "Avbestillingen er behandlet" },
+  lokal_order_picked_up: { invoking: "Melder henting …", invoked: "Hentingen er behandlet" },
+  lokal_order_message: { invoking: "Sender melding …", invoked: "Meldingen er behandlet" },
+};
+
+/** The `_meta` of an RFB tool registration: the step texts of RFB_TOOL_STEP_TEXTS. */
+function rfbToolStepMeta(tool: string): Record<string, string> {
+  const t = RFB_TOOL_STEP_TEXTS[tool];
+  if (!t) throw new Error(`RFB_TOOL_STEP_TEXTS has no step texts for ${tool}`);
+  return { "openai/toolInvocation/invoking": t.invoking, "openai/toolInvocation/invoked": t.invoked };
 }
 
 export function registerTools(
@@ -826,6 +926,7 @@ export function registerTools(
         radius_km: z.number().min(1).max(500).optional().describe("Search radius in km around lat/lng. Default 30. Typical: 15 in a city, 50–100 in rural Norway."),
         limit: z.number().min(1).max(50).default(10).describe("Max results"),
       },
+      _meta: rfbToolStepMeta("lokal_search"),
       annotations: {
         title: "Search local food producers",
         readOnlyHint: true,
@@ -845,6 +946,13 @@ export function registerTools(
       const q = capFreeText(query || "");
       const foreign = foreignPlaceIn(q);
       if (foreign) return outsideNorwayAnswer(foreign);
+      // Slice A (2026-11-06-rfb-sok-mengde-flerord-og-treffvisning): a quantity
+      // alone names no product; without this «1kg» gave the honey producer with
+      // «Honning 1kg» in a product name. «0g» is no such quantity (never a zero).
+      const qtySplit = splitQueryQuantity(q);
+      if (qtySplit.quantities.length > 0 && !qtySplit.product) {
+        return { content: [{ type: "text" as const, text: quantityOnlyText(qtySplit.quantities.join(" ")) }] };
+      }
       const parsed = marketplaceRegistry.parseNaturalQuery(q);
 
       // fix 0g(i): explicit coordinates beat any place name in the text —
@@ -969,12 +1077,19 @@ export function registerTools(
         const categoryLabelOnly = matchedNames.length > 0 || wordEvidence === "label";
         // I-N: the summary shows the product that made a listed match.
         let productSummary = summary.productSummary;
+        let summaryProducts = summary.products;
         if (documented && summary.products) {
           const names = new Set(matchedNames.map((n) => n.trim().toLowerCase()));
           const shown = productsWithMatchesShown(summary.products, (p) => isListedMatch(p, names, labelWords));
           if (shown !== summary.products) productSummary = productSummaryText(shown, summary.hidePrices);
+          summaryProducts = shown;
         }
-        return { categoryOnly, categoryLabelOnly, productSummary };
+        // Slice C: a documented match names the products that made it, when
+        // the «🛒 …» line does not (a name only in the catalog, step 3c).
+        const matchLine = documented && !categoryOnly
+          ? matchedProductsLine(matchedNames, summary.products, summaryShownNames(summaryProducts))
+          : undefined;
+        return { categoryOnly, categoryLabelOnly, productSummary, matchLine };
       };
 
       // Slice I-N (AI-3b): explicit matches come before category matches, as
@@ -1037,7 +1152,7 @@ export function registerTools(
           return sections.join("\n");
         } else {
           // Compact view (compactMatch above).
-          const { categoryOnly, categoryLabelOnly, productSummary } = match;
+          const { categoryOnly, categoryLabelOnly, productSummary, matchLine } = match;
           const categoryOnlyNote = !categoryOnly ? ""
             : categoryLabelOnly
               ? `\n   ⚠️ Kategoritreff: produktlista har «${terms}» bare som kategorinavn, ikke som et bestemt produkt — spør produsenten. / Category match only: the product list has «${terms}» only as a category name, not as a specific product; ask the producer.`
@@ -1047,7 +1162,7 @@ export function registerTools(
               ? ` — Kategoritreff / category-only: «${terms}» bare som kategorinavn / category name only`
               : ` — Kategoritreff / category-only: «${terms}» ikke oppført / not listed`,
             hideDescription: true,
-          } : undefined) + dist + categoryOnlyNote;
+          } : matchLine ? { matchLine } : undefined) + dist + categoryOnlyNote;
         }
       });
 
@@ -1087,6 +1202,7 @@ export function registerTools(
         maxDistanceKm: z.number().optional().describe("Max distance in km from lat/lng (1–500, default 30). Only applies when lat/lng are given."),
         limit: z.number().min(1).max(50).default(10).describe("Max results"),
       },
+      _meta: rfbToolStepMeta("lokal_discover"),
       annotations: {
         title: "Discover producers by filter",
         readOnlyHint: true,
@@ -1188,6 +1304,7 @@ export function registerTools(
       inputSchema: {
         agentId: z.string().describe("The producer's agent ID (UUID)"),
       },
+      _meta: rfbToolStepMeta("lokal_info"),
       annotations: {
         title: "Producer details",
         readOnlyHint: true,
@@ -1295,6 +1412,7 @@ export function registerTools(
       title: "Platform statistics",
       description: "Get Lokal platform statistics — total agents, cities covered, interactions.",
       inputSchema: {},
+      _meta: rfbToolStepMeta("lokal_stats"),
       annotations: {
         title: "Platform statistics",
         readOnlyHint: true,
@@ -1340,6 +1458,7 @@ export function registerTools(
         umbrellaType: z.enum(["market_network", "venue", "industry_org", "certification", "cooperative"]).optional().describe("Filter by umbrella type"),
         limit: z.number().min(1).max(200).default(50).describe("Max results"),
       },
+      _meta: rfbToolStepMeta("lokal_list_umbrellas"),
       annotations: {
         title: "List umbrella organizations",
         readOnlyHint: true,
@@ -1418,6 +1537,7 @@ export function registerTools(
         umbrellaId: z.string().describe("Umbrella agent ID (UUID). Use lokal_list_umbrellas to find IDs."),
         limit: z.number().min(1).max(500).default(100).describe("Max results"),
       },
+      _meta: rfbToolStepMeta("lokal_get_umbrella_members"),
       annotations: {
         title: "Get producers in an umbrella's network",
         readOnlyHint: true,
@@ -1477,6 +1597,7 @@ export function registerTools(
       inputSchema: {
         producerId: z.string().describe("Producer agent ID (UUID). Get this from lokal_search or lokal_discover results."),
       },
+      _meta: rfbToolStepMeta("lokal_get_producer_affiliations"),
       annotations: {
         title: "Get a producer's umbrella affiliations",
         readOnlyHint: true,
@@ -1546,6 +1667,7 @@ export function registerTools(
         lokallag_slug: z.string().optional().describe("Lokallag slug, e.g. 'bondens-marked-agder'. Filters to events at any venue under this lokallag."),
         days: z.number().int().min(1).max(90).optional().describe("Look-ahead window in days (default 30, max 90)"),
       },
+      _meta: rfbToolStepMeta("lokal_bm_next_markets"),
       annotations: {
         title: "Upcoming Bondens marked events",
         readOnlyHint: true,
@@ -1643,6 +1765,7 @@ export function registerTools(
       inputSchema: {
         place: z.string().describe("Norwegian place name (city, town, region, fylke, kommune). Examples: 'Oslo', 'Røros', 'Vestland', 'Setesdal', 'Florø'"),
       },
+      _meta: rfbToolStepMeta("lokal_geocode"),
       annotations: {
         title: "Geocode Norwegian place",
         readOnlyHint: true,
@@ -1698,6 +1821,7 @@ export function registerTools(
         lng: z.number().min(-180).max(180).optional().describe("User's longitude (WGS84). Must be supplied together with lat."),
         radius_km: z.number().min(1).max(500).optional().describe("Search radius in km. Default 50."),
       },
+      _meta: rfbToolStepMeta("lokal_find_offers"),
       annotations: {
         title: "Find local food to buy",
         readOnlyHint: true,
@@ -1780,6 +1904,7 @@ export function registerTools(
         ? "Create a new anonymous shopping cart ('handleliste'). Returns a cart_id and a buyer_ref capability token — STORE THE buyer_ref, it is required for all subsequent cart operations and cannot be recovered. Each cart is valid for 7 days. Use lokal_cart_add_item to add products, lokal_cart_view to review, and lokal_cart_submit to place orders (pickup; producers that take prepayment get a Stripe payment link the buyer approves themselves, the others are paid at pickup)."
         : "Create a new anonymous shopping cart ('handleliste'). Returns a cart_id and a buyer_ref capability token — STORE THE buyer_ref, it is required for all subsequent cart operations and cannot be recovered. Each cart is valid for 7 days. Use lokal_cart_add_item to add products, lokal_cart_view to review, and lokal_cart_submit to place orders (pickup, no payment).",
       inputSchema: {},
+      _meta: rfbToolStepMeta("lokal_cart_create"),
       annotations: {
         title: "Create shopping cart",
         readOnlyHint: false,
@@ -1827,6 +1952,7 @@ export function registerTools(
         qty:        z.number().int().positive().describe("Quantity to set for this product in the cart"),
         note:       z.string().optional().describe("Optional line note for this item (e.g. 'please keep cold')"),
       },
+      _meta: rfbToolStepMeta("lokal_cart_add_item"),
       annotations: {
         title: "Add cart item",
         readOnlyHint: false,
@@ -1869,6 +1995,7 @@ export function registerTools(
         cart_id:   z.string().describe("Cart ID from lokal_cart_create"),
         buyer_ref: z.string().describe("Buyer capability token from lokal_cart_create"),
       },
+      _meta: rfbToolStepMeta("lokal_cart_view"),
       annotations: {
         title: "View cart",
         readOnlyHint: true,
@@ -1914,6 +2041,7 @@ export function registerTools(
           ? { pay_at_pickup: z.boolean().optional().describe("true = no prepayment; every order is paid at pickup. Default false: producers that take prepayment get a payment link in payments[].") }
           : {}),
       },
+      _meta: rfbToolStepMeta("lokal_cart_submit"),
       annotations: {
         title: "Submit cart",
         readOnlyHint: false,
@@ -1972,6 +2100,7 @@ export function registerTools(
         order_id:  z.string().describe("Order ID from lokal_cart_submit"),
         buyer_ref: z.string().describe("Buyer capability token (same as used for the cart)"),
       },
+      _meta: rfbToolStepMeta("lokal_order_status"),
       annotations: {
         title: "Order status",
         readOnlyHint: true,
@@ -2011,6 +2140,7 @@ export function registerTools(
           ...buyerOrderInput,
           expected_action: z.enum(["withdraw", "cancel"]).optional().describe("The cancel action lokal_order_status listed in available_actions when the user decided ('withdraw' = free, before confirmation; 'cancel' = after confirmation, § 41). If the order has changed since, nothing happens and the tool returns error expected_action_mismatch."),
         },
+        _meta: rfbToolStepMeta("lokal_order_cancel"),
         annotations: {
           title: "Cancel order",
           readOnlyHint: false,
@@ -2039,6 +2169,7 @@ export function registerTools(
         title: "Report that an order was picked up",
         description: "Report that the buyer has picked up a confirmed pickup order. Requires the order_id and the buyer_ref token. The order becomes completed with completion_source='buyer' and is closed: it can no longer be cancelled through Rett fra Bonden, and the completed order counts in the producer's order record. Only call this tool when the user has explicitly told you that they have picked up the goods. Never assume it from a pickup time that has passed. Reporting pickup cannot be undone. Possible when lokal_order_status lists 'picked_up' in available_actions. Wrong buyer_ref or unknown order: error 403.",
         inputSchema: buyerOrderInput,
+        _meta: rfbToolStepMeta("lokal_order_picked_up"),
         annotations: {
           title: "Report pickup",
           readOnlyHint: false,
@@ -2070,6 +2201,7 @@ export function registerTools(
           ...buyerOrderInput,
           message: z.string().describe(`The message text, at most ${ORDER_MESSAGE_MAX_CHARS} characters. It is sent to the producer as written.`),
         },
+        _meta: rfbToolStepMeta("lokal_order_message"),
         annotations: {
           title: "Message the producer",
           readOnlyHint: false,
@@ -2144,7 +2276,7 @@ export function registerTools(
 // category labels, which have no 🛒 line).
 function formatAgentCompact(agent: any, idx: number, contact?: any,
   products?: Pick<AgentKnowledgeSummary, "productSummary" | "productsCount">, clientIdentity?: string,
-  display?: { headingSuffix?: string; hideDescription?: boolean }): string {
+  display?: { headingSuffix?: string; hideDescription?: boolean; matchLine?: string }): string {
   const lines = [`**${idx}. ${agent.name}${display?.headingSuffix ?? ""}**`];
   if (agent.description && !display?.hideDescription) {
     if (isJunkDescription(agent.description)) {
@@ -2172,6 +2304,8 @@ function formatAgentCompact(agent: any, idx: number, contact?: any,
     if (cl.length) lines.push(`   ${cl.join("  ·  ")}`);
   }
 
+  // Slice C: the products that made the match (matchedProductsLine).
+  if (display?.matchLine) lines.push(`   ${display.matchLine}`);
   // Product summary: top products with "get details" hint
   if (products?.productSummary) lines.push(`   ${products.productSummary}`);
   if (products?.productsCount) {

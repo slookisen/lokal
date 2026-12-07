@@ -185,6 +185,7 @@ import { readDebioVerified } from "../services/debio-approval";
 import { parseStoredStreetAddress, streetAddressBeatsRoadDesignation } from "../services/street-address-parse";
 import { ADMIN_CORRECTED, adminCorrectedAddressBlocks } from "../services/admin-corrected-address";
 import { stockValueHash } from "../services/rfb-stock-about-repair";
+import { ABOUT_FIRST_PERSON, ABOUT_NAMES_PERSON, aboutTextGuard } from "../services/about-text-guard";
 import {
   recordRfbWritePauseException,
   rfbAboutRepairPauseExceptionStillHolds,
@@ -2940,6 +2941,13 @@ export const HCR_DEADLINE_EXCEEDED = "refresh_deadline_exceeded";
  * platform-side RFB send holds such a candidate instead of e-mailing it.
  */
 export const HCR_THEME_SPAM_PAGE_ERROR = "theme_spam_page";
+/** skipped_unsubstantiated reason: an about/description candidate written in the first person (V30), nothing written. */
+export const HCR_ABOUT_FIRST_PERSON = ABOUT_FIRST_PERSON;
+/**
+ * skipped_unsubstantiated reason: an about/description candidate that names a private
+ * person (dev-request 2026-12-04-rfb-om-oss-tekst-uten-privatpersoners-navn), nothing written.
+ */
+export const HCR_ABOUT_NAMES_PERSON = ABOUT_NAMES_PERSON;
 /** skipped_unsubstantiated reason for an about/description candidate that reads as gambling/theme spam. */
 export const HCR_THEME_SPAM_CANDIDATE_REASON =
   "about/description candidate looks like gambling/theme spam (hijacked or lapsed domain)";
@@ -3353,6 +3361,19 @@ export async function refreshHomepageContent(
         aboutPageChosen = null;
         aboutPageRefusal = REFUSED_ORGANIC_CLAIM_UNVERIFIED;
       }
+      // V30: a first-person about-page text is never written either, nor one
+      // that names a private person; the homepage candidate is evaluated as
+      // before (and guarded the same way).
+      const aboutPageGuard = aboutPageChosen ? aboutTextGuard(aboutPageChosen.text, { producerName: t.name }) : null;
+      if (aboutPageGuard && aboutPageGuard.ok === false) {
+        const guardReason = aboutPageGuard.reason === ABOUT_NAMES_PERSON ? HCR_ABOUT_NAMES_PERSON : HCR_ABOUT_FIRST_PERSON;
+        deferAboutReason(agentId, guardReason);
+        console.log(
+          `[homepage-content-refresh] ${agentId} about-page about/description candidate REJECTED — ${guardReason === HCR_ABOUT_NAMES_PERSON ? "names a person" : "first person"}`,
+        );
+        aboutPageChosen = null;
+        aboutPageRefusal = guardReason;
+      }
       aboutReport = {
         agent_id: agentId,
         homepage_url: fetchUrl,
@@ -3420,6 +3441,7 @@ export async function refreshHomepageContent(
         `${primaryHtml}\n${contentText}`,
       );
       if (substantiation.substantiated) {
+        const homepageGuard = aboutTextGuard(aboutSummary, { producerName: t.name });
         // dev-request 2026-08-25-agent-knowledge-about-code-artifact-gap
         // (round-3 finding from #706 that was identified but never actually
         // fixed before that PR merged): both candidates below derive from
@@ -3448,6 +3470,21 @@ export async function refreshHomepageContent(
             log: () =>
               console.log(
                 `[homepage-content-refresh] ${agentId} about/description candidate REJECTED — looks like gambling/theme spam (${fetchUrl})`,
+              ),
+          };
+        } else if (homepageGuard.ok === false) {
+          // V30 (dev-request 2026-11-30-rfb-om-oss-tekst-jeg-form-avgjorelse,
+          // skive 1): text the platform writes about a producer is third
+          // person, and (dev-request 2026-12-04-rfb-om-oss-tekst-uten-
+          // privatpersoners-navn) names no private person. Deterministic,
+          // before the judges (no LLM call).
+          const namesPerson = homepageGuard.reason === ABOUT_NAMES_PERSON;
+          return {
+            ok: false,
+            reason: namesPerson ? HCR_ABOUT_NAMES_PERSON : HCR_ABOUT_FIRST_PERSON,
+            log: () =>
+              console.log(
+                `[homepage-content-refresh] ${agentId} about/description candidate REJECTED — ${namesPerson ? "names a person" : "first person"} (${fetchUrl})`,
               ),
           };
         } else if (

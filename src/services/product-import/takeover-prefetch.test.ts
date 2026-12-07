@@ -157,8 +157,12 @@ export async function runTakeoverPrefetchTests(opts: { log?: boolean } = {}): Pr
     addAgent("tk-noimport", { claim: "pending_review" });
     addAgent("tk-roll", { claim: "pending_review" });
     addAgent("tk-revoke", { claim: "pending_review" });
-    stageCandidate("tk-fresh", "outreach_prepare", 2 * DAY, "eligible");
-    stageCandidate("tk-old", "outreach_prepare", 10 * DAY, "eligible");
+    // The takeover path (approveClaimReview -> scheduleTakeoverPrefetch) reads the wall clock,
+    // not T0, so these two ages are measured from Date.now(); measured from T0 the "fresh" row
+    // aged past OUTREACH_FRESH_DAYS a week after T0 and the test started failing.
+    const wallAge = (ageMs: number) => ageMs - (Date.now() - T0);
+    stageCandidate("tk-fresh", "outreach_prepare", wallAge(2 * DAY), "eligible");
+    stageCandidate("tk-old", "outreach_prepare", wallAge(10 * DAY), "eligible");
 
     // ─── AK5: flag off → nothing at takeover ────────────────────────────────
     {

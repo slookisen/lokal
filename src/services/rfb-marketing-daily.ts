@@ -166,6 +166,8 @@ import {
   HCR_PRODUCTS_EXTRACTION_SKIPPED,
   HCR_PRODUCTS_NOT_SUPPORTED,
   HCR_THEME_SPAM_CANDIDATE_REASON,
+  HCR_ABOUT_FIRST_PERSON,
+  HCR_ABOUT_NAMES_PERSON,
   HCR_THEME_SPAM_PAGE_ERROR,
   refreshHomepageContent,
   selectHomepageContentRefreshTargetsByIds,
@@ -183,6 +185,13 @@ import {
   type OutreachDnsCheck,
   type OutreachDnsHoldSummary,
 } from "./outreach-dns-hold";
+import {
+  createMicrosoftHoldCheck,
+  microsoftHoldFromColumn,
+  microsoftHoldReason,
+  type MicrosoftHoldCheck,
+  type MicrosoftHoldReport,
+} from "./outreach-microsoft-hold";
 import { GARDSSALG_OUTREACH_FROM_NAME, gardssalgOutreachMonthPhrase } from "./email-service";
 import {
   RFB_OUTREACH_FOLLOWUP_TEMPLATE_ID,
@@ -372,25 +381,78 @@ export interface RfbMarketingLaneState {
    * by a human lifting a pause (POST /admin/rfb-marketing-lane {"paused": false}).
    */
   bounce_ack_max_id: number | null;
+  /**
+   * S6 (dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft):
+   * hold cold outreach to Microsoft-hosted recipients (services/outreach-
+   * microsoft-hold.ts). Default true — also with no row. Flipped with
+   * POST /admin/rfb-marketing-lane {"microsoft_hold": boolean}.
+   */
+  microsoft_hold: boolean;
+  microsoft_hold_changed_at: string | null;
+  microsoft_hold_changed_by: string | null;
 }
 
 export function getRfbMarketingLaneState(db: Db): RfbMarketingLaneState {
   const row = db
     .prepare(
-      `SELECT paused, changed_at, changed_by, reason, bounce_ack_max_id
+      `SELECT paused, changed_at, changed_by, reason, bounce_ack_max_id,
+              microsoft_hold, microsoft_hold_changed_at, microsoft_hold_changed_by
          FROM rfb_marketing_lane_state WHERE id = 1`,
     )
     .get() as
-    | { paused: number; changed_at: string | null; changed_by: string | null; reason: string | null; bounce_ack_max_id: number | null }
+    | {
+        paused: number;
+        changed_at: string | null;
+        changed_by: string | null;
+        reason: string | null;
+        bounce_ack_max_id: number | null;
+        microsoft_hold: number | null;
+        microsoft_hold_changed_at: string | null;
+        microsoft_hold_changed_by: string | null;
+      }
     | undefined;
-  if (!row) return { paused: false, changed_at: null, changed_by: null, reason: null, bounce_ack_max_id: null };
+  if (!row) {
+    return {
+      paused: false,
+      changed_at: null,
+      changed_by: null,
+      reason: null,
+      bounce_ack_max_id: null,
+      microsoft_hold: true,
+      microsoft_hold_changed_at: null,
+      microsoft_hold_changed_by: null,
+    };
+  }
   return {
     paused: row.paused === 1,
     changed_at: row.changed_at,
     changed_by: row.changed_by,
     reason: row.reason,
     bounce_ack_max_id: row.bounce_ack_max_id,
+    microsoft_hold: microsoftHoldFromColumn(row.microsoft_hold),
+    microsoft_hold_changed_at: row.microsoft_hold_changed_at,
+    microsoft_hold_changed_by: row.microsoft_hold_changed_by,
   };
+}
+
+/**
+ * S6: switch the lane's Microsoft hold on/off. Touches only the
+ * microsoft_hold columns (the pause and its audit fields are unchanged); a
+ * missing row is created unpaused, which is what a missing row already means.
+ */
+export function setRfbMarketingLaneMicrosoftHold(
+  db: Db,
+  opts: { on: boolean; by: string; now?: Date },
+): RfbMarketingLaneState {
+  db.prepare(
+    `INSERT INTO rfb_marketing_lane_state (id, paused, microsoft_hold, microsoft_hold_changed_at, microsoft_hold_changed_by)
+     VALUES (1, 0, @on, @at, @by)
+     ON CONFLICT(id) DO UPDATE SET
+       microsoft_hold = excluded.microsoft_hold,
+       microsoft_hold_changed_at = excluded.microsoft_hold_changed_at,
+       microsoft_hold_changed_by = excluded.microsoft_hold_changed_by`,
+  ).run({ on: opts.on ? 1 : 0, at: (opts.now ?? new Date()).toISOString(), by: opts.by });
+  return getRfbMarketingLaneState(db);
 }
 
 /**
@@ -987,7 +1049,9 @@ export type RfbHomepageRefreshFn = (
  * refresh_timeout | hijacked | write_failed | homepage_fetch_failed (the
  * refresh reported an error for the agent) | about_write_refused (judges
  * approved, the gate or a changed stored text
- * refused) | about_candidate_rejected (a deterministic guard dropped the
+ * refused) | about_first_person (V30: candidate written in first person) |
+ * about_names_person (candidate names a private person, dev-request
+ * 2026-12-04-rfb-om-oss-tekst-uten-privatpersoners-navn) | about_candidate_rejected (a deterministic guard dropped the
  * page's text) | no_about_candidate (no usable text on the page, the page's
  * text is the stored one, or the gate refused before any judge).
  */
@@ -1017,6 +1081,14 @@ export function rfbAboutRepairReason(
     if (last.facts && !last.facts.supported) return { written: false, reason: "about_not_supported" };
     if (last.comparison && last.comparison.verdict !== "BEDRE") return { written: false, reason: "about_not_better" };
     return { written: false, reason: "about_write_refused" };
+  }
+  // V30: first-person candidate stopped by the deterministic guard: its own code.
+  if (raced.skipped_unsubstantiated.some((c) => c.agent_id === agentId && c.reason === HCR_ABOUT_FIRST_PERSON)) {
+    return { written: false, reason: "about_first_person" };
+  }
+  // A candidate naming a private person, stopped by the same guard: its own code.
+  if (raced.skipped_unsubstantiated.some((c) => c.agent_id === agentId && c.reason === HCR_ABOUT_NAMES_PERSON)) {
+    return { written: false, reason: "about_names_person" };
   }
   const aboutReason = raced.skipped_unsubstantiated.some(
     (c) =>
@@ -1717,6 +1789,14 @@ export interface RfbMarketingDailyRunReport {
    * Present only while OUTREACH_DNS_PRECHECK_ENABLED is on.
    */
   dns_hold?: OutreachDnsHoldSummary;
+  /**
+   * S6 (dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft):
+   * recipients held because they are hosted at Microsoft (held_microsoft
+   * {private, m365}) or their MX could not be read (held_mx_unknown), or
+   * `{enabled: false}` when the lane's microsoft_hold switch is off. Present
+   * once the run reached candidate selection.
+   */
+  microsoft_hold?: MicrosoftHoldReport;
 }
 
 /** The exact sendRaw options of one real RFB outreach mail (a seed copy's model). */
@@ -1935,11 +2015,14 @@ async function runRfbMarketingDailyGuarded(opts: {
     homepage_refresh?: RfbMarketingRefreshSummary | null;
     seed_copies?: OutreachSeedCopyResult | null;
     dns_hold?: OutreachDnsHoldSummary | null;
+    microsoft_hold?: MicrosoftHoldReport | null;
   }): RfbMarketingDailyRunReport => {
     const results = partial.results ?? [];
     const held = partial.held ?? [];
     const seedCopies = partial.seed_copies ?? null;
     const dnsHold = partial.dns_hold ?? null;
+    const msHold = partial.microsoft_hold ?? null;
+    const msHoldOn = msHold && msHold.enabled ? msHold : null;
     let lane: RfbMarketingLaneState | null = null;
     try {
       lane = getRfbMarketingLaneState(db);
@@ -1982,6 +2065,7 @@ async function runRfbMarketingDailyGuarded(opts: {
       errors,
       ...(seedCopies ? { seed_copies_sent: seedCopies.sent, seed_copies_failed: seedCopies.failed } : {}),
       ...(dnsHold ? { dns_hold: dnsHold } : {}),
+      ...(msHold ? { microsoft_hold: msHold } : {}),
     };
 
     // Envelope: real runs only (a dry run leaves no trace), never when the
@@ -2019,6 +2103,10 @@ async function runRfbMarketingDailyGuarded(opts: {
         `held=${report.summary.held}` +
         (report.summary.held_hijacked > 0 ? ` (hijacked=${report.summary.held_hijacked})` : "") +
         (dnsHold && dnsHold.held > 0 ? ` dns_held=${dnsHold.held}` : "") +
+        (msHoldOn && msHoldOn.held > 0
+          ? ` microsoft_held=${msHoldOn.held_microsoft.private + msHoldOn.held_microsoft.m365}` +
+            ` (private=${msHoldOn.held_microsoft.private} m365=${msHoldOn.held_microsoft.m365}) mx_unknown_held=${msHoldOn.held_mx_unknown}`
+          : "") +
         ` budget=${report.budget} daily_cap=${report.daily_cap} ` +
         `sent_today_before=${report.sent_today_before} template=${RFB_OUTREACH_TEMPLATE_ID}` +
         (thinProfileText
@@ -2210,6 +2298,28 @@ async function runRfbMarketingDailyGuarded(opts: {
                   },
                 ]
               : []),
+            // S6 (dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft):
+            // the day's held recipients in two buckets. Only while the lane's
+            // microsoft_hold switch is on — otherwise the claims are as before S6.
+            ...(msHoldOn
+              ? [
+                  {
+                    type: "custom" as const,
+                    value: msHoldOn.held,
+                    meta: {
+                      kind: "rfb_marketing_microsoft_hold",
+                      lane: "rfb-marketing",
+                      held_microsoft: msHoldOn.held_microsoft,
+                      held_mx_unknown: msHoldOn.held_mx_unknown,
+                      held: msHoldOn.held_rows.map((h) => ({ agent_id: h.id, domain: h.domain, bucket: h.bucket })),
+                      domains_looked_up: msHoldOn.domains_looked_up,
+                      cache_hits: msHoldOn.cache_hits,
+                      truncated: msHoldOn.truncated,
+                      metric: true,
+                    },
+                  },
+                ]
+              : []),
           ],
           evidence: [
             {
@@ -2236,6 +2346,9 @@ async function runRfbMarketingDailyGuarded(opts: {
         `refused=${report.summary.refused} errors=${report.summary.error} held=${report.summary.held} ` +
         `held_hijacked=${report.summary.held_hijacked} ` +
         (dnsHold ? `dns_held=${dnsHold.held} dns_unknown=${dnsHold.unknown} ` : "") +
+        (msHoldOn
+          ? `microsoft_held=${msHoldOn.held_microsoft.private}+${msHoldOn.held_microsoft.m365} mx_unknown_held=${msHoldOn.held_mx_unknown} `
+          : "") +
         `budget=${report.budget} cap=${dailyCap} auto_paused=${report.auto_paused} envelope=${report.envelope_recorded}`,
     );
     return report;
@@ -2424,10 +2537,22 @@ async function runRfbMarketingDailyGuarded(opts: {
   // Point 9 (dev-request 2026-11-29-resend-hendelsespuls-…): one DNS checker
   // per run, cached per domain. Off unless OUTREACH_DNS_PRECHECK_ENABLED.
   const dnsCheck: OutreachDnsCheck | null = isOutreachDnsPrecheckEnabled() ? createOutreachDnsCheck() : null;
+  // S6 (dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft):
+  // hold Microsoft-hosted recipients. Per-lane switch (default on), read once
+  // per run; a dry run reads the MX cache but does not write it.
+  let msHoldCheck: MicrosoftHoldCheck | null = null;
+  try {
+    if (getRfbMarketingLaneState(db).microsoft_hold) msHoldCheck = createMicrosoftHoldCheck({ db, persist: opts.apply });
+  } catch (err) {
+    // Fail closed: an unreadable switch keeps the hold on.
+    errors.push(`lane state unreadable for microsoft_hold: ${errMessage(err)} — hold kept on`);
+    msHoldCheck = createMicrosoftHoldCheck({ db, persist: opts.apply });
+  }
   const done = (skipped: RfbMarketingDailyRunSkipReason | null) =>
     finish({
       seed_copies: seedCopies,
       dns_hold: dnsCheck ? dnsCheck.summary() : null,
+      microsoft_hold: msHoldCheck ? msHoldCheck.summary() : { enabled: false },
       ...budgetInfo,
       social_proof: socialProof,
       gate,
@@ -2610,6 +2735,19 @@ async function runRfbMarketingDailyGuarded(opts: {
         if (verdict.held) {
           dnsCheck.recordHeld(cand.agent_id, verdict);
           results.push({ ...pre.row, reason: `${DNS_HOLD_REASON_PREFIX}${verdict.reason}` });
+          continue;
+        }
+      }
+
+      // S6: a Microsoft-hosted recipient (or one whose MX cannot be read) is
+      // held here, before the refresh, the ledger reservation, the CRM and the
+      // budget — nothing is spent on it and it is a candidate again next run.
+      // Dry runs check too, so the preview shows the hold.
+      if (msHoldCheck) {
+        const verdict = await msHoldCheck.check(pre.row.recipient_email);
+        if (verdict.held) {
+          msHoldCheck.recordHeld(cand.agent_id, verdict);
+          results.push({ ...pre.row, reason: microsoftHoldReason(verdict) });
           continue;
         }
       }

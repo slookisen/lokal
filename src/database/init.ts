@@ -7227,7 +7227,10 @@ function initSchema(db: Database.Database): void {
         changed_at TEXT,
         changed_by TEXT,
         reason TEXT,
-        bounce_ack_max_id INTEGER
+        bounce_ack_max_id INTEGER,
+        microsoft_hold INTEGER NOT NULL DEFAULT 1,
+        microsoft_hold_changed_at TEXT,
+        microsoft_hold_changed_by TEXT
       )
     `);
     db.exec(`
@@ -7256,6 +7259,41 @@ function initSchema(db: Database.Database): void {
     db.exec(`CREATE INDEX IF NOT EXISTS idx_rfb_marketing_send_ledger_day_status ON rfb_marketing_send_ledger(day, status)`);
   } catch (err) {
     console.error("Migration rfb_marketing_lane_state/rfb_marketing_send_ledger failed:", err);
+  }
+
+  // ─── S6 Microsoft hold (dev-request 2026-12-05-utsending-havner-i-
+  // soppelpost-hos-microsoft) ─────────────────────────────────────────────
+  // rfb_marketing_lane_state.microsoft_hold: the lane's switch for holding
+  // cold outreach to Microsoft-hosted recipients (services/outreach-
+  // microsoft-hold.ts). 1 = hold on (default; a missing row or NULL is also
+  // on), 0 = off. microsoft_hold_changed_at/_by record who flipped it. The
+  // gårdssalg lane has the same columns on experience_outreach_lane_state
+  // (database/init-experiences.ts). Idempotent ALTERs.
+  //
+  // outreach_mx_provider_cache: who receives mail for a domain, by its MX
+  // (provider 'microsoft' | 'other' | 'none'), cached 30 days. Shared by
+  // both lanes (the gårdssalg lane reads it through getRfbDb()). Only
+  // definitive answers are stored; a failed lookup is retried next run.
+  try {
+    const rfbLaneCols = (db.prepare(`PRAGMA table_info(rfb_marketing_lane_state)`).all() as Array<{ name: string }>).map((c) => c.name);
+    if (!rfbLaneCols.includes("microsoft_hold")) {
+      db.exec(`ALTER TABLE rfb_marketing_lane_state ADD COLUMN microsoft_hold INTEGER NOT NULL DEFAULT 1`);
+    }
+    if (!rfbLaneCols.includes("microsoft_hold_changed_at")) {
+      db.exec(`ALTER TABLE rfb_marketing_lane_state ADD COLUMN microsoft_hold_changed_at TEXT`);
+    }
+    if (!rfbLaneCols.includes("microsoft_hold_changed_by")) {
+      db.exec(`ALTER TABLE rfb_marketing_lane_state ADD COLUMN microsoft_hold_changed_by TEXT`);
+    }
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS outreach_mx_provider_cache (
+        domain TEXT PRIMARY KEY,
+        provider TEXT NOT NULL CHECK (provider IN ('microsoft', 'other', 'none')),
+        checked_at TEXT NOT NULL
+      )
+    `);
+  } catch (err) {
+    console.error("Migration microsoft_hold/outreach_mx_provider_cache failed:", err);
   }
 
   // ─── privacy_erasure_audit (dev-request 2026-10-12-slettefrist-
@@ -7698,6 +7736,22 @@ function initSchema(db: Database.Database): void {
     `);
   } catch (err) {
     console.error("Migration product_import_offer_dismissed failed:", err);
+  }
+
+  // ─── owner_get_started (dev-request 2026-11-29-eiersider-enklere-kom-i-gang-og-innstillinger, skive 1+2) ──
+  // The «Kom i gang» card's own state per profile: dismissed_at («Lukk dette kortet») and ready_shown_at
+  // («Du er klar» shown once). Written only by owner-ui/get-started.ts behind OWNER_SIMPLE_PAGES_ENABLED.
+  // Additive, brand-new table; CREATE IF NOT EXISTS keeps it idempotent. Times are ISO-8601.
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS owner_get_started (
+        agent_id TEXT PRIMARY KEY,
+        dismissed_at TEXT,
+        ready_shown_at TEXT
+      )
+    `);
+  } catch (err) {
+    console.error("Migration owner_get_started failed:", err);
   }
 
   // ─── rfb_stock_field_checks (dev-request 2026-11-30-rfb-gammelt-lager-om-oss-og-telefon-repareres, point 1) ──

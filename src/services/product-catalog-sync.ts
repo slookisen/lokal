@@ -135,29 +135,20 @@ export type ProductCatalogSyncResult =
   | { success: true; agents_processed: number; inserted: number; updated: number; skipped: number }
   | { success: false; error: string };
 
-/**
- * Upserts every agent_knowledge.products row into `products`. Idempotent:
- * inserts new rows, updates price/category/provenance on conflict (updated_at
- * only when price or category changed) — NEVER
- * touches `availability` (see module doc comment above). Never throws;
- * failures come back as `{success:false, error}` so callers (an HTTP route,
- * or the unattended scheduler tick in src/index.ts) can each decide how to
- * report it without a try/catch of their own.
- */
-export function runProductCatalogSync(db?: any, opts: { agentId?: string } = {}): ProductCatalogSyncResult {
-  const conn = db ?? getDb();
-
-  // Produktimport skive 3: `agentId` syncs that one profile only (the owner
-  // import publish), with the same per-row logic as the full sync.
-  const onlyAgent = typeof opts.agentId === "string" && opts.agentId ? opts.agentId : null;
-  const rows = conn.prepare(`
+// Source rows: every agent_knowledge.products row with a non-empty array whose
+// agent still exists. Shared by the one-pass sync and the batched variant.
+const SOURCE_ROWS_SQL = `
     SELECT k.agent_id, k.products
     FROM agent_knowledge k
     INNER JOIN agents a ON a.id = k.agent_id
-    WHERE k.products IS NOT NULL AND k.products != '[]' AND k.products != ''
-    ${onlyAgent ? "AND k.agent_id = ?" : ""}
-  `).all(...(onlyAgent ? [onlyAgent] : [])) as Array<{ agent_id: string; products: string }>;
+    WHERE k.products IS NOT NULL AND k.products != '[]' AND k.products != ''`;
 
+type SourceRow = { agent_id: string; products: string };
+type SyncCounters = { agents_processed: number; inserted: number; updated: number; skipped: number };
+type UpsertStatements = { insert: any; existed: any };
+
+// Prepares the upsert (and the "did it exist" probe) once per run.
+function prepareUpsertStatements(conn: any): UpsertStatements {
   // Every SET expression reads the row as it was, so updated_at compares the
   // new price/category (same expressions) with the stored ones.
   // B1b-2: a SCRAPED product (incoming source not an owner source) never takes
@@ -218,72 +209,163 @@ export function runProductCatalogSync(db?: any, opts: { agentId?: string } = {})
       updated_at = CASE WHEN (${newPrice}) IS NOT products.price_nok OR (${newCategory}) IS NOT products.category
                         THEN datetime('now') ELSE products.updated_at END
   `);
+  const existed = conn.prepare("SELECT 1 FROM products WHERE agent_id = ? AND name_norm = ?");
+  return { insert, existed };
+}
 
-  let agents_processed = 0;
-  let inserted = 0;
-  let updated = 0;
-  let skipped = 0;
+// Upserts one agent's products. Everything here is per agent (the dedupe set
+// is per agent, the UNIQUE key is (agent_id, name_norm)), so the outcome does
+// not depend on which other agents run in the same transaction or in what order.
+function syncAgentRow(stmts: UpsertStatements, row: SourceRow, c: SyncCounters): void {
+  let products: any[];
+  try {
+    products = JSON.parse(row.products);
+    if (!Array.isArray(products)) return;
+  } catch {
+    return;
+  }
+
+  c.agents_processed++;
+  const seen = new Set<string>(); // dedupe within this agent in this run
+
+  for (const p of products) {
+    // Integration test 2026-10-17 (I-G): each entry is DB JSON. A null
+    // entry or a name that is not text threw on `.trim`, a negative,
+    // boolean or object price on `.replace` (parsePriceNok), and an
+    // object or boolean category failed the SQLite bind — any of them
+    // rolled back the whole sync for every agent. Such an entry is
+    // skipped, or its price or category left empty; text gives the same
+    // rows as before.
+    const rawName = p && typeof p.name === "string" ? p.name.trim() : "";
+    if (!rawName) { c.skipped++; continue; }
+    if (isProductHeader(rawName)) { c.skipped++; continue; }
+    if (isProductNoise(rawName)) { c.skipped++; continue; }
+
+    const { cleanName, price: priceStr } = parseProductPrice(p);
+    if (!cleanName) { c.skipped++; continue; }
+
+    const name_norm = normalizeName(cleanName);
+    if (!name_norm) { c.skipped++; continue; }
+    if (seen.has(name_norm)) { c.skipped++; continue; } // in-batch dedupe
+    seen.add(name_norm);
+
+    const price_nok = parsePriceNok(priceStr) ?? parsePriceNok(productPriceText(p.price));
+    const category = typeof p.category === "string" && p.category && p.category !== "other" ? p.category : null;
+
+    const existed = stmts.existed.get(row.agent_id, name_norm);
+
+    stmts.insert.run({
+      id: randomUUID(),
+      agent_id: row.agent_id,
+      name: cleanName,
+      name_norm,
+      category,
+      price_nok,
+      ...productProvenance(p),
+    });
+
+    if (existed) c.updated++;
+    else c.inserted++;
+  }
+}
+
+/**
+ * Upserts every agent_knowledge.products row into `products`. Idempotent:
+ * inserts new rows, updates price/category/provenance on conflict (updated_at
+ * only when price or category changed) — NEVER
+ * touches `availability` (see module doc comment above). Never throws;
+ * failures come back as `{success:false, error}` so callers (an HTTP route,
+ * or the unattended scheduler tick in src/index.ts) can each decide how to
+ * report it without a try/catch of their own.
+ *
+ * One synchronous pass in one transaction. Used by POST /admin/products/
+ * backfill and the per-agent owner-import / auto-sync paths. The daily
+ * scheduler uses runProductCatalogSyncBatched() below instead.
+ */
+export function runProductCatalogSync(db?: any, opts: { agentId?: string } = {}): ProductCatalogSyncResult {
+  const conn = db ?? getDb();
+
+  // Produktimport skive 3: `agentId` syncs that one profile only (the owner
+  // import publish), with the same per-row logic as the full sync.
+  const onlyAgent = typeof opts.agentId === "string" && opts.agentId ? opts.agentId : null;
+  const rows = conn.prepare(`${SOURCE_ROWS_SQL}
+    ${onlyAgent ? "AND k.agent_id = ?" : ""}
+  `).all(...(onlyAgent ? [onlyAgent] : [])) as SourceRow[];
+
+  const stmts = prepareUpsertStatements(conn);
+  const counters: SyncCounters = { agents_processed: 0, inserted: 0, updated: 0, skipped: 0 };
 
   const tx = conn.transaction(() => {
-    for (const row of rows) {
-      let products: any[];
-      try {
-        products = JSON.parse(row.products);
-        if (!Array.isArray(products)) continue;
-      } catch {
-        continue;
-      }
-
-      agents_processed++;
-      const seen = new Set<string>(); // dedupe within this agent in this run
-
-      for (const p of products) {
-        // Integration test 2026-10-17 (I-G): each entry is DB JSON. A null
-        // entry or a name that is not text threw on `.trim`, a negative,
-        // boolean or object price on `.replace` (parsePriceNok), and an
-        // object or boolean category failed the SQLite bind — any of them
-        // rolled back the whole sync for every agent. Such an entry is
-        // skipped, or its price or category left empty; text gives the same
-        // rows as before.
-        const rawName = p && typeof p.name === "string" ? p.name.trim() : "";
-        if (!rawName) { skipped++; continue; }
-        if (isProductHeader(rawName)) { skipped++; continue; }
-        if (isProductNoise(rawName)) { skipped++; continue; }
-
-        const { cleanName, price: priceStr } = parseProductPrice(p);
-        if (!cleanName) { skipped++; continue; }
-
-        const name_norm = normalizeName(cleanName);
-        if (!name_norm) { skipped++; continue; }
-        if (seen.has(name_norm)) { skipped++; continue; } // in-batch dedupe
-        seen.add(name_norm);
-
-        const price_nok = parsePriceNok(priceStr) ?? parsePriceNok(productPriceText(p.price));
-        const category = typeof p.category === "string" && p.category && p.category !== "other" ? p.category : null;
-
-        const existed = conn.prepare(
-          "SELECT 1 FROM products WHERE agent_id = ? AND name_norm = ?"
-        ).get(row.agent_id, name_norm);
-
-        insert.run({
-          id: randomUUID(),
-          agent_id: row.agent_id,
-          name: cleanName,
-          name_norm,
-          category,
-          price_nok,
-          ...productProvenance(p),
-        });
-
-        if (existed) updated++;
-        else inserted++;
-      }
-    }
+    for (const row of rows) syncAgentRow(stmts, row, counters);
   });
 
   try {
     tx();
-    return { success: true, agents_processed, inserted, updated, skipped };
+    return { success: true, ...counters };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { success: false, error: msg };
+  }
+}
+
+// ─── Batched variant for the daily scheduler (F1) ──────────────────────
+// dev-request 2026-09-19-prod-event-loop-stall-mcp-unhealthy, slice F1: the
+// one-pass sync over ~1800 agents blocked prod's event loop 3.6–4.7 s every
+// morning at 07:00Z (better-sqlite3 is synchronous). That is ~2–2.5 ms per
+// agent, so a batch of 25 agents is ~50–65 ms of blocking on average — well
+// under the 200 ms budget even for a batch with a few large catalogues, while
+// keeping the batch count (~72) and the yield overhead small.
+export const CATALOG_SYNC_DEFAULT_BATCH_SIZE = 25;
+
+const yieldToEventLoop = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+/**
+ * Same upsert as runProductCatalogSync() (same source rows, the same shared
+ * per-agent helper and statements), but in batches of `batchSize` agents,
+ * each in its own transaction, yielding to the event loop (setImmediate by
+ * default) between batches. There is no whole-table step: every write is per
+ * agent, so the rows written and the totals equal one synchronous pass on the
+ * same data. Agents are read in agent_id order with a keyset cursor, so each
+ * agent is processed exactly once even if rows change between batches.
+ *
+ * Never throws (resolves `{success:false, error}`). Batches committed before
+ * a failure stay committed (the sync is idempotent, so the next run completes
+ * the rest); the failing batch is rolled back as a whole.
+ */
+export async function runProductCatalogSyncBatched(
+  db?: any,
+  opts: { batchSize?: number; yieldFn?: () => Promise<void> } = {},
+): Promise<ProductCatalogSyncResult> {
+  const batchSize = Number.isInteger(opts.batchSize) && (opts.batchSize as number) > 0
+    ? (opts.batchSize as number) : CATALOG_SYNC_DEFAULT_BATCH_SIZE;
+  const yieldFn = opts.yieldFn ?? yieldToEventLoop;
+  try {
+    const conn = db ?? getDb();
+    // First page has no cursor (so even an agent_id of '' is read); later
+    // pages continue after the last agent_id of the previous batch.
+    const firstPage = conn.prepare(`${SOURCE_ROWS_SQL}
+    ORDER BY k.agent_id
+    LIMIT ?`);
+    const nextPage = conn.prepare(`${SOURCE_ROWS_SQL}
+      AND k.agent_id > ?
+    ORDER BY k.agent_id
+    LIMIT ?`);
+    const stmts = prepareUpsertStatements(conn);
+    const counters: SyncCounters = { agents_processed: 0, inserted: 0, updated: 0, skipped: 0 };
+    const runBatch = conn.transaction((rows: SourceRow[]) => {
+      for (const row of rows) syncAgentRow(stmts, row, counters);
+    });
+
+    let cursor: string | null = null;
+    for (;;) {
+      const rows = (cursor === null ? firstPage.all(batchSize) : nextPage.all(cursor, batchSize)) as SourceRow[];
+      if (rows.length === 0) break;
+      runBatch(rows);
+      cursor = rows[rows.length - 1].agent_id;
+      if (rows.length < batchSize) break;
+      await yieldFn();
+    }
+    return { success: true, ...counters };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return { success: false, error: msg };

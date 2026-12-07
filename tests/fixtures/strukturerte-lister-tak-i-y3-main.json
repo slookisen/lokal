@@ -204,8 +204,8 @@
     },
     "oa GET /a2a": {
       "{}": {
-        "sha256": "0fb66e7a37c182c5338957a59589512cd9c588aeceda254958152cfaeeabe304",
-        "chars": 6831
+        "sha256": "d77a31d867c8557e0e9eea2f927205ed24efe0a9585fda9258b2dfa815956617",
+        "chars": 6732
       }
     }
   }

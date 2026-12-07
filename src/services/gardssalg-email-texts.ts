@@ -289,6 +289,11 @@ export const GARDSSALG_EMAIL_TEXTS = {
   "producer.guestAccepted.body": producer("Gjesten {gjest} har akseptert det nye tidspunktet for reservasjon {ref}."),
   "producer.guestAccepted.time": producer("Avtalt tidspunkt er nå: {tid}."),
   "producer.guestAccepted.attendance": producer("Bekreft oppmøte etter besøket via lenken i den opprinnelige e-posten."),
+  // dev-request 2026-11-24-opplevagent-eierdashbord-lyst-tema-og-testfunn,
+  // slice 3 (board decision T4, 2026-12-06, verbatim): used instead of
+  // .attendance only while the owner dashboard is on for the producer
+  // (booking-store.ts producerOwnerDashboardOn).
+  "producer.guestAccepted.attendanceDashboard": producer("Etter besøket registrerer du oppmøte under «Mine besøk» i eierportalen."),
   "producer.guestDeclined.subject": producer("Gjesten avslo det nye tidspunktet — {ref}"),
   "producer.guestDeclined.body": producer(
     "Gjesten {gjest} kunne dessverre ikke på det foreslåtte tidspunktet, og reservasjonsforespørselen {ref} er avsluttet.",

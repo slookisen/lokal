@@ -540,7 +540,9 @@ export async function runDentalSourcesTruthTests(opts: { log?: boolean } = {}): 
     assertTrue(T.nb.startsWith("«Verifisert»-merket vises bare når den siste kontrollen fant ") && T.en.startsWith("The \"Verified\" badge is shown only when the latest check found ") &&
       !/administrator|gått gjennom profilen|settes på to måter/i.test(T.nb) && !/administrator|reviewed the profile|one of two ways/i.test(T.en),
       "b3: one way: the badge shows only when the latest check found the conditions; no manual way");
-    assertTrue(T.nb.includes("Kontrollen kjøres i dag manuelt, i små partier") && T.en.includes("The check is run by hand today, in small batches"), "b4: the check is run by hand, in small batches");
+    assertTrue(T.nb.includes("Kontrollen kjører automatisk hver time, i små partier") && T.en.includes("The check runs automatically every hour, in small batches") &&
+      !/manuelt|de fleste klinikker/i.test(T.nb) && !/by hand|most clinics/i.test(T.en),
+      "b4: the check runs automatically every hour, in small batches (no «by hand», no «most clinics not checked»)");
     assertTrue(!NOT_A_SOURCE.test(T.nb + T.en) && !/[<>&]/.test(T.nb + T.en), "b5: the text names no HPR and has no HTML-special characters besides quotes");
     const rule = verifier.computeDentalVerifiedRule;
     const base = { brregStatus: "active" as const, websiteOwnership: "verified" as const, catalogClass: "klinikk" as const, directoryUrl: null, richFieldCount: MIN };
@@ -563,22 +565,26 @@ export async function runDentalSourcesTruthTests(opts: { log?: boolean } = {}): 
     assertTrue(verifier.DENTAL_VERIFIER_NACE_ALLOWLIST.length > 0 && /naceMismatch[\s\S]{0,200}needs_review/.test(verifierSrc),
       "b13: an industry code that does not fit takes the badge (needs_review)");
     const indexSrc = read("src/index.ts");
-    // The in-process hourly scheduler (index.ts) exists but is gated OFF by
-    // default: it only starts behind shouldRunDentalVerifierScheduler()
-    // (both DENTAL_VERIFIER_SCHEDULER_ENABLED and ENABLE_DENTAL exactly "1"),
-    // and no fly config sets the flag. While that holds, the text's
-    // «manuelt, i små partier» stays true; turning the flag on (Daniel only)
-    // must come with a text change, and this assertion will need updating.
+    // Slice V9: the in-process hourly scheduler (index.ts) is on in prod:
+    // fly.toml [env] sets DENTAL_VERIFIER_SCHEDULER_ENABLED = '1', and it
+    // starts behind shouldRunDentalVerifierScheduler() (both that flag and
+    // ENABLE_DENTAL exactly "1"), one batch of DENTAL_VERIFIER_BATCH_SIZE
+    // (default 30, capped) an hour. That is what the text's «automatisk hver
+    // time, i små partier» says. Turning the flag off again must come with a
+    // text change, and this assertion will fail until it does.
     const schedGate = require("../services/dental-verifier-scheduler") as typeof import("../services/dental-verifier-scheduler");
-    const flyConfigs = fs.readdirSync(ROOT).filter((f: string) => /^fly.*\.toml$/.test(f)).map((f: string) => read(f)).join("\n");
-    assertTrue(indexSrc.includes('app.use("/admin/run-dental-verifier"') &&
+    const flyToml = read("fly.toml");
+    const flyEnv = flyToml.split(/^\[env\]\s*$/m)[1]?.split(/^\[/m)[0] ?? "";
+    assertTrue(/^\s*DENTAL_VERIFIER_SCHEDULER_ENABLED\s*=\s*'1'\s*$/m.test(flyEnv) &&
+      !/^\s*DENTAL_VERIFIER_SCHEDULER_ENABLED\s*=\s*'(?!1')/m.test(flyToml) &&
+      schedGate.shouldRunDentalVerifierScheduler({ DENTAL_VERIFIER_SCHEDULER_ENABLED: "1", ENABLE_DENTAL: "1" }) &&
+      schedGate.DENTAL_VERIFIER_SCHEDULER_INTERVAL_MS === 60 * 60_000 &&
+      schedGate.DENTAL_VERIFIER_SCHEDULER_DEFAULT_BATCH_SIZE <= 50 && schedGate.DENTAL_VERIFIER_SCHEDULER_MAX_BATCH_SIZE <= 200 &&
+      indexSrc.includes('app.use("/admin/run-dental-verifier"') &&
       (indexSrc.match(/runDentalVerifierBatch\(/g) || []).length === 1 &&
-      /if \(shouldRunDentalVerifierScheduler\(\)\) \{[\s\S]{0,1500}runDentalVerifierBatch\(/.test(indexSrc) &&
-      !schedGate.shouldRunDentalVerifierScheduler({ ENABLE_DENTAL: "1" }) &&
-      !/DENTAL_VERIFIER_SCHEDULER_ENABLED\s*=\s*["']?1/.test(flyConfigs) &&
-      read("src/scripts/run-dental-verifier.ts").includes('process.env.DENTAL_VERIFIER_SCHEDULER_ENABLED !== "1"') &&
-      read("src/routes/admin-run-dental-verifier.ts").includes("|| 20, 1), 50);"),
-      "b14: «manuelt, i små partier»: by default only the admin route (at most 50 a call) runs the verifier; the runner and the in-process scheduler are off by default");
+      /if \(shouldRunDentalVerifierScheduler\(\)\) \{[\s\S]{0,1500}runDentalVerifierSchedulerTick\([\s\S]{0,300}runDentalVerifierBatch\(/.test(indexSrc) &&
+      T.nb.includes("Kontrollen kjører automatisk hver time, i små partier") && T.en.includes("The check runs automatically every hour, in small batches"),
+      "b14: «automatisk hver time, i små partier»: fly.toml [env] sets the scheduler flag to '1', the hourly in-process scheduler runs the verifier in batches, and the text says so (nb and en)");
     // F2-S8: each condition the text names is one the read-time claim reads,
     // and the badge goes when it fails.
     {
@@ -937,7 +943,16 @@ export async function runDentalSourcesTruthTests(opts: { log?: boolean } = {}): 
         "The data is checked regularly", "Profiles are refreshed periodically", "Automatically updated listings"]) {
         assertTrue(FREQUENCY.test(claim), `l11a control: the pattern catches «${claim}»`);
       }
-      assertTrue(!FREQUENCY.test(main) && !FREQUENCY.test(omMain), "l11b: /proveniens and /om claim no frequency", (main + omMain).match(FREQUENCY)?.[0]);
+      // The one exception (slice V9): the verifier's hourly run, which b14
+      // backs (fly.toml flag + the hourly scheduler). Only those exact
+      // clauses are taken out before the check; any other frequency fails.
+      const HOURLY_CHECK = ["Kontrollen kjører automatisk hver time, i små partier", "kontrollen kjører automatisk hver time, i små partier",
+        "The check runs automatically every hour, in small batches"];
+      const withoutHourlyCheck = (t: string): string => HOURLY_CHECK.reduce((x, c) => x.split(c).join(""), t);
+      assertTrue(!FREQUENCY.test(withoutHourlyCheck(main)) && !FREQUENCY.test(withoutHourlyCheck(omMain)),
+        "l11b: /proveniens and /om claim no frequency besides the verifier's hourly run (b14)", (withoutHourlyCheck(main) + withoutHourlyCheck(omMain)).match(FREQUENCY)?.[0]);
+      assertTrue(FREQUENCY.test(withoutHourlyCheck("Kontrollen kjører automatisk hver time, i små partier. Data oppdateres daglig.")),
+        "l11c control: taking out the hourly-check clause does not hide another frequency claim");
 
       // The live numbers: the fixture has 3 public clinics, 2 verified, one of
       // them with no fylke, so the fylke aggregate sees 1 and the page says «minst 1».
@@ -995,7 +1010,7 @@ export async function runDentalSourcesTruthTests(opts: { log?: boolean } = {}): 
       const platform = om.split("<h2>Om plattformen</h2>")[1]?.match(/<p>([\s\S]*?)<\/p>/)?.[1] ?? "";
       assertTrue(platform.length > 0, "m2 control: «Om plattformen» is read");
       assertTrue(!/kontinuerlig|uverifisert|tydelig merket/i.test(om), "m3: /om claims no continuous verification and no «uverifisert» marking (regression)");
-      assertTrue(platform.includes("«Verifisert»-merket vises bare når klinikken oppfyller vilkårene til en regelstyrt kontroll") && platform.includes("kontrollen kjøres i dag manuelt, i små partier") &&
+      assertTrue(platform.includes("«Verifisert»-merket vises bare når klinikken oppfyller vilkårene til en regelstyrt kontroll") && platform.includes("kontrollen kjører automatisk hver time, i små partier") && !/kjøres i dag manuelt|De fleste klinikker er derfor ikke kontrollert/.test(platform) &&
         !/settes enten manuelt|manuelt eller/.test(platform),
         "m4: «Om plattformen» says when the badge shows, as the «Verifisert» text does, with no manual way (F2-S8)");
       assertTrue(platform.includes("Profilsiden viser hva som er kontrollert og når, eller «Ikke kontrollert ennå».") && !platform.includes("ingen merknad om kontrollen") && !platform.includes("uten noen annen markering"),

@@ -64,6 +64,11 @@ import {
   type OrderListRow,
   type OversiktForCsv,
   type DailySumsRead,
+  type Eiere,
+  EIERE_VINDU_DAGER,
+  computeRfbOwnerCounts,
+  computeGardssalgOwnerCounts,
+  computeOutreachReplies7d,
   type Periode,
   type Plattform,
   type Opplosning,
@@ -175,6 +180,41 @@ function computeBlocks(plattform: Plattform, periode: Periode, oppl: Opplosning)
   return out;
 }
 
+/**
+ * Utfall S2a: owner counts. Current state + last 7 days; they do NOT follow
+ * `periode`. A read failure on one platform marks only that platform unavailable.
+ */
+function computeEiere(plattform: Plattform): Eiere {
+  const out: Eiere = { vindu_dager: EIERE_VINDU_DAGER };
+  const unavailable = (err: unknown) => ({
+    available: false as const,
+    forklaring: "Eiertall kunne ikke leses.",
+    merknader: [`Lesing feilet: ${err instanceof Error ? err.message : String(err)}`],
+  });
+  // S2b: CRM lives in lokal.db for both platforms; a CRM read failure only nulls this one number.
+  const withReplies = <T extends { utsendingssvar_7d?: number | null; utsendingssvar_merknad?: string }>(
+    counts: T, vertical: "rfb" | "experiences",
+  ): T => {
+    try { counts.utsendingssvar_7d = computeOutreachReplies7d(rfbDb(), vertical, now()); }
+    catch (err) {
+      counts.utsendingssvar_7d = null;
+      counts.utsendingssvar_merknad = `Svar på utsending kunne ikke leses: ${err instanceof Error ? err.message : String(err)}`;
+    }
+    return counts;
+  };
+  if (plattform === "rfb" || plattform === "alle") {
+    try { out.rfb = withReplies(computeRfbOwnerCounts(rfbDb(), now()), "rfb"); } catch (err) { out.rfb = unavailable(err); }
+  }
+  if (plattform === "gardssalg" || plattform === "alle") {
+    const e = expDb();
+    if ("error" in e) out.gardssalg = gardssalgUnavailable(e.error);
+    else {
+      try { out.gardssalg = withReplies(computeGardssalgOwnerCounts(e.db, now()), "experiences"); } catch (err) { out.gardssalg = unavailable(err); }
+    }
+  }
+  return out;
+}
+
 router.get("/oversikt", (req: Request, res: Response) => {
   if (!requireAdmin(req, res)) return;
   const parsed = parseOversiktParams(req.query as Record<string, unknown>, now());
@@ -196,6 +236,7 @@ router.get("/oversikt", (req: Request, res: Response) => {
         "Tallene leses fra de levende radene. Hver natt låses gårsdagens tall som dagssummer uten persondata; er enkeltrader for en tidligere dag slettet senere, " +
         "brukes dagssummene for den dagen (blokken får da feltet dagssummer). Svartider og «ubesvarte over 24 t» leses alltid fra de levende radene.",
       ...computeBlocks(plattform, periode, oppl),
+      eiere: computeEiere(plattform),
     };
     res.json(body);
   } catch (err) {

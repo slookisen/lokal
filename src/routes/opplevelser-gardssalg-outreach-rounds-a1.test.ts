@@ -186,7 +186,7 @@ export function runOpplevelserGardssalgOutreachRoundsA1Tests(opts: { log?: boole
       assertEq(prep.response.candidates.map((c: any) => c.touch_round), [1, 1, 2, 2], "AK1c: daily-prep shows touch_round per candidate");
       assertEq(prep.selected.map((s) => s.template), ["personal-v4", "personal-v4", "personal-v5-round2", "personal-v5-round2"], "AK1d: template from the round table (E, then round 2 since A2)");
       const reasons = new Map(prep.response.excluded.map((x: any) => [x.provider_id, x.reason]));
-      // A2: cap 5, so E + F is no longer max_touch_reached; F's promise stops it instead.
+      // A2: cap 5 (4 since A3), so E + F is not max_touch_reached; F's promise stops it instead.
       assertEq([reasons.get("a1-p5-max"), reasons.get("a1-p6-cooldown")], ["promise_given", "cooldown_suppressed"], "AK1e: E then F -> promise_given (cap 5); cooldown unchanged");
 
       process.env.DAILY_PREP_MAX_CANDIDATES = "2";
