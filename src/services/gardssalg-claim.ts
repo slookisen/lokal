@@ -2508,22 +2508,33 @@ function markClaimUsedAndLockProvider(db: ReturnType<typeof getDb>, claimId: str
  * dev-request 2026-11-01-opplevagent-drikkeprodusent-selvregistrering,
  * skive 3: on admin approval the self-registered producer's draft claim
  * (draft_mode=1, used=0, not revoked — the row the e-mail code issued, so the
- * mailbox is proven) becomes an ordinary owner claim: draft_mode=0 and the
- * same writes verifyClaimToken() makes on a click (used=1, content_source=
- * 'claim', claimed_at). Returns false when the claim is not such a draft row.
- * Call inside the approval transaction.
+ * mailbox is proven) becomes ownership: the same writes verifyClaimToken()
+ * makes on a click (used=1, content_source='claim', claimed_at).
+ *
+ * Skive 4 (S4.2): the draft row's token sat in the submitter's
+ * oa_selfreg_draft cookie, so it is never turned into an owner session.
+ * Ownership goes to a NEW owner row (insertGardssalgClaimRow, same address,
+ * email_source 'self_registered', as grantManualQueueOwnership does), and the
+ * draft row is revoked. The owner signs in through the fresh login link the
+ * approval mails. owner_locks are not touched (markClaimUsedAndLockProvider
+ * writes only the claim row, content_source and claimed_at). Returns false
+ * when the claim is not such a draft row. Call inside the approval
+ * transaction.
  */
 export function promoteSelfRegisteredDraftClaim(claimId: string): boolean {
   const db = getDb(VERTICAL);
   const row = db
     .prepare(
-      `SELECT id, provider_id FROM gardssalg_claims
+      `SELECT id, provider_id, email FROM gardssalg_claims
         WHERE id = ? AND draft_mode = 1 AND used = 0 AND revoked_at IS NULL`,
     )
-    .get(claimId) as { id: string; provider_id: string } | undefined;
+    .get(claimId) as { id: string; provider_id: string; email: string } | undefined;
   if (!row) return false;
-  db.prepare(`UPDATE gardssalg_claims SET draft_mode = 0 WHERE id = ?`).run(row.id);
-  markClaimUsedAndLockProvider(db, row.id, row.provider_id);
+  const normalized = normalizeEmail(row.email);
+  if (!normalized || !isPlausibleEmailShape(normalized)) return false;
+  const owner = insertGardssalgClaimRow(row.provider_id, normalized, "self_registered");
+  markClaimUsedAndLockProvider(db, owner.claimId, row.provider_id);
+  db.prepare(`UPDATE gardssalg_claims SET revoked_at = datetime('now') WHERE id = ? AND revoked_at IS NULL`).run(row.id);
   return true;
 }
 
