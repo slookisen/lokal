@@ -53857,6 +53857,26 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-11-24-opplevagent-eierdashbord-lyst-tema-og-testfunn,
+// slice 3: «Mine besøk» explains the attendance buttons on a confirmed visit
+// still ahead; the producer's «Gjesten aksepterte …» e-mail points to «Mine
+// besøk» while the owner dashboard is on. Swaps getDb() + env — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-24-opplevagent-eierdashbord-lyst-tema-og-testfunn skive 3: forklaring på oppmøteknappene ──");
+  try {
+    const { runGardssalgEierdashS3Tests } = require("../src/owner-features/gardssalg-eierdash-s3.test") as
+      typeof import("../src/owner-features/gardssalg-eierdash-s3.test");
+    const r = await runGardssalgEierdashS3Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("gardssalg-eierdash-s3: " + f);
+    console.log(`  gardssalg-eierdash-s3: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("gardssalg-eierdash-s3: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // «Hjelpelinjen»: help.contact exactly once on all four dashboard tabs.
 // Swaps getDb() + env — runSerial.
 runSerial(async () => {
