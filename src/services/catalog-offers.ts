@@ -88,6 +88,7 @@ import { productNameMatch, COMPOUND_HEAD_MIN_LENGTH, type ProductNameMatch } fro
 import { formatRfbDistanceLabel, shouldSuppressDistance } from "./geo-precision";
 import { PRODUCT_CATEGORY_KEYWORDS } from "./marketplace-registry";
 import { PLATFORM_CATEGORIES, PRODUCT_KEY_TO_PLATFORM } from "./search-enrich";
+import { splitQueryQuantity } from "../utils/query-quantity";
 
 const BASE_URL = process.env.BASE_URL || "https://rettfrabonden.com";
 
@@ -176,6 +177,11 @@ export interface CategoryMatch {
 
 export interface FindOffersResult {
   term: string;
+  /**
+   * Slice A (A2A dev-request 2026-11-06-rfb-sok-mengde-flerord-og-treffvisning):
+   * true when `term` is a quantity only («1kg», «500 g»): there is no product to look for.
+   */
+  needs_product?: true;
   offers: Offer[];
   /** I-S2: only when non-empty; offers.length + category_matches.length ≤ limit. */
   category_matches?: CategoryMatch[];
@@ -414,6 +420,17 @@ export async function findOffers(params: FindOffersParams, deps: FindOffersDeps 
 
   if (!term) return { term, offers: [] };
 
+  // Slice A (narrow): a quantity at the very start or end («biff 1kg», «1 kg
+  // honning») is no product word; alone («1kg») it names no product. `product`
+  // is `term` exactly when the text holds no such quantity, a negation, an
+  // exception, a zero or a reduced amount anywhere, or a character outside the
+  // whitelist (utils/query-quantity.ts) — then everything below is main's.
+  // The quantity never filters, ranks or sets a cart quantity; `term` in the
+  // answer stays what was sent.
+  const qtySplit = splitQueryQuantity(term);
+  if (qtySplit.quantities.length > 0 && !qtySplit.product) return { term, offers: [], needs_product: true };
+  const product = qtySplit.product;
+
   const position = await resolvePosition(params, geocode);
   if (!position) return { term, offers: [] };
 
@@ -429,7 +446,7 @@ export async function findOffers(params: FindOffersParams, deps: FindOffersDeps 
   // the term is also tried with its first letter upper-cased, or «øl» would
   // miss «Øl fra Lindheim» (an all-caps name is a section header and never
   // reaches `products`).
-  const termLower = term.toLowerCase();
+  const termLower = product.toLowerCase();
   const rows = db.prepare(`
     SELECT
       p.id AS product_id, p.name AS product_name, p.price_nok, p.unit,
@@ -466,11 +483,11 @@ export async function findOffers(params: FindOffersParams, deps: FindOffersDeps 
   // a city centroid) and the query has no ORDER BY, so no choice uses the
   // rows' order: both lists go by distance, then agent id.
   // A term shorter than COMPOUND_HEAD_MIN_LENGTH may end a word of a row in its own category.
-  const termCategories = term.length < COMPOUND_HEAD_MIN_LENGTH ? platformCategoriesOf(term) : [];
+  const termCategories = product.length < COMPOUND_HEAD_MIN_LENGTH ? platformCategoriesOf(product) : [];
   const bestOffer = new Map<string, OfferCandidate>();
   const firstLabel = new Map<string, OfferCandidate>();
   for (const r of rows) {
-    const match = productNameMatch(r.product_name, term, termCategories.length > 0 && rowInCategories(r, termCategories));
+    const match = productNameMatch(r.product_name, product, termCategories.length > 0 && rowInCategories(r, termCategories));
     if (!match) continue;
     const dist = haversineDistanceKm(position.lat, position.lng, r.lat, r.lng);
     if (dist > radiusKm) continue;
@@ -515,7 +532,7 @@ export async function findOffers(params: FindOffersParams, deps: FindOffersDeps 
   });
 
   if (matchRows.length === 0) return { term, offers };
-  const note = categoryMatchNote(term);
+  const note = categoryMatchNote(product);
   const category_matches: CategoryMatch[] = matchRows.map(({ r, dist }) => ({
     match: "category",
     category: r.product_name.trim(),
