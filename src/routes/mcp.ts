@@ -15,6 +15,7 @@
 
 import { mcpPackageVersion } from "../config/mcp-versions";
 import { Router, Request, Response } from "express";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -72,6 +73,8 @@ import { isOrderMessagesEnabled, ORDER_MESSAGES_UNTRUSTED_NOTE, ORDER_MESSAGE_MA
 import { norwegianTermsForEnglishQuery } from "../i18n/product-glossary";
 import { MCP_MAX_TOOL_INPUT_ELEMENTS, MCP_MAX_FILTER_LIST, MCP_MAX_SHOPPING_ITEMS, mcpListTooLongResult } from "../services/mcp-input-limits";
 import { publicFieldChoices, publicFieldChoicesForMany, withoutHiddenContact, hidesPrices, publicAgentInfo, type PublicFieldChoices } from "../owner-features/enforce";
+import { emailRevealGuardEnabled, revealEmailFor } from "../services/email-reveal-guard";
+import { contactFormOnlyIds } from "../services/contact-form-only";
 
 const router = Router();
 
@@ -365,6 +368,67 @@ function buildAgentKnowledgeSummary(agentId: string, choices?: PublicFieldChoice
     products: realProducts,
     ...(hidePrices ? { hidePrices } : {}),
   };
+}
+
+// ─── E-mail reveal guard (dev-request 2026-09-09-epost-eksponering-skjerming-mot-masseinnhosting, S-A5 RFB-MCP) ──
+// The producer e-mail in the MCP answers (lokal_info's ✉️ line, the ✉️ line
+// of lokal_search / lokal_discover, contact_handoffs[].email of
+// lokal_cart_submit and the lokal://producers/{agentId} resource) follows the
+// per-IP limit of services/email-reveal-guard.ts on the rfb counter that the
+// profile page /produsent/:slug, REST and A2A already share (switch
+// EMAIL_REVEAL_GUARD_RFB, default off): CCBot never, a verified AI reader the
+// higher limit, a trap-blocked IP none, and in a list each profile with an
+// e-mail on its own, in the order shown. Withheld, the e-mail is left out as
+// for a producer without one (no ✉️ line; email null in JSON) — no new field,
+// no new text. S-D2: a contact-form-only producer (CONTACT_FORM_RFB on) is
+// withheld too and spends no budget (as rfbEmailHiddenIds on the REST side).
+// Both switches off → nothing is read and every answer is as before.
+//
+// The tool handlers run inside the POST handler's transport.handleRequest, so
+// the Express request (req.ip — the app's one trusted client IP — and the
+// User-Agent) reaches them through this store, as in dental-mcp.ts. MCP calls
+// from ChatGPT / Claude come from the platform's shared egress IPs: they get
+// the higher AI-reader limit only when the User-Agent and IP match the
+// operator's published list (email-reveal-ai-readers.ts), else the base
+// limit; there is no other exemption. Switch on with no request in reach
+// (not over HTTP) → fail closed: no e-mail, as for no IP.
+const rfbMcpRequestStore = new AsyncLocalStorage<Request>();
+
+/** Runs `fn` with `req` in reach of the RFB MCP tool handlers (the e-mail reveal guard's client). */
+export function withRfbMcpRequest<T>(req: Request, fn: () => T): T {
+  return rfbMcpRequestStore.run(req, fn);
+}
+
+/**
+ * The ids among `idsWithEmail` (each a producer whose e-mail this answer
+ * would show, in the order shown) whose e-mail this MCP answer leaves out.
+ * null when EMAIL_REVEAL_GUARD_RFB and CONTACT_FORM_RFB are both off: the
+ * caller then changes nothing.
+ */
+export function rfbMcpEmailWithheldIds(idsWithEmail: readonly string[]): ReadonlySet<string> | null {
+  const guardOn = emailRevealGuardEnabled("rfb");
+  const flagged = contactFormOnlyIds(getDb(), idsWithEmail);
+  if (!guardOn && flagged === null) return null;
+  const withheld = new Set<string>(flagged ?? []);
+  const rest = idsWithEmail.filter((id) => !withheld.has(id));
+  if (guardOn && rest.length > 0) {
+    const req = rfbMcpRequestStore.getStore();
+    const allowed = req ? revealEmailFor(req, "rfb", rest) : null;
+    for (const id of rest) if (!allowed?.has(id)) withheld.add(id);
+  }
+  return withheld;
+}
+
+/** A search result's contact without its e-mail: what a producer without one has (undefined when nothing is left). */
+function contactWithoutEmail(contact: any): any {
+  if (!contact) return contact;
+  const { email: _email, ...rest } = contact;
+  return Object.keys(rest).length ? rest : undefined;
+}
+
+/** The contact a list row shows: without the e-mail when `withheld` has the producer. */
+function shownContact(contact: any, agentId: string, withheld: ReadonlySet<string> | null): any {
+  return withheld?.has(agentId) ? contactWithoutEmail(contact) : contact;
 }
 
 // ─── Integration test 2026-10-17 (AI-1): tolerant fields, no leaked errors ──
@@ -1101,6 +1165,8 @@ export function registerTools(
         return { r, summary, match: isSpecificQuery ? undefined : compactMatch(r, summary) };
       });
       const ordered = [...rows.filter((row) => !row.match?.categoryOnly), ...rows.filter((row) => row.match?.categoryOnly)];
+      // S-A5 RFB-MCP: each shown producer with an e-mail counts on its own, in the order shown.
+      const emailWithheld = rfbMcpEmailWithheldIds(ordered.filter((row) => !!row.summary.contact?.email).map((row) => row.r.agent.id));
 
       const lines = ordered.map(({ r, summary, match }, i: number) => {
         const agent = r.agent;
@@ -1116,7 +1182,7 @@ export function registerTools(
 
         if (!match) {
           // Detailed view: include full product list with prices
-          const sections = [formatAgentCompact(agent, i + 1, summary.contact, undefined, getClientIdentity?.()) + dist];
+          const sections = [formatAgentCompact(agent, i + 1, shownContact(summary.contact, agent.id, emailWithheld), undefined, getClientIdentity?.()) + dist];
 
           // I-F: products and details come from the same knowledge row as
           // the summary; an error there leaves them out of this result only.
@@ -1157,7 +1223,7 @@ export function registerTools(
             : categoryLabelOnly
               ? `\n   ⚠️ Kategoritreff: produktlista har «${terms}» bare som kategorinavn, ikke som et bestemt produkt — spør produsenten. / Category match only: the product list has «${terms}» only as a category name, not as a specific product; ask the producer.`
               : `\n   ⚠️ Kategoritreff: produktlista nevner ikke «${terms}» — spør produsenten. / Category match only: the listed products don't mention «${terms}»; ask the producer.`;
-          return formatAgentCompact(agent, i + 1, summary.contact, { ...summary, productSummary }, getClientIdentity?.(), categoryOnly ? {
+          return formatAgentCompact(agent, i + 1, shownContact(summary.contact, agent.id, emailWithheld), { ...summary, productSummary }, getClientIdentity?.(), categoryOnly ? {
             headingSuffix: categoryLabelOnly
               ? ` — Kategoritreff / category-only: «${terms}» bare som kategorinavn / category name only`
               : ` — Kategoritreff / category-only: «${terms}» ikke oppført / not listed`,
@@ -1279,6 +1345,9 @@ export function registerTools(
 
       const header = `🔍 **Strukturert søk** — ${results.length} resultater:\n`;
       const ownerChoices = publicFieldChoicesForMany(results.map((r: any) => r.agent.id));
+      const summaries = results.map((r: any) => getAgentKnowledgeSummary("lokal_discover", r.agent.id, ownerChoices.get(r.agent.id)));
+      // S-A5 RFB-MCP: each listed producer with an e-mail counts on its own, in list order.
+      const emailWithheld = rfbMcpEmailWithheldIds(results.filter((_r: any, i: number) => !!summaries[i].contact?.email).map((r: any) => r.agent.id));
       const lines = results.map((r: any, i: number) => {
         // Fase 1c honesty rule — see the same note in lokal_search above.
         const dist = r.agent.location?.distanceKm
@@ -1286,8 +1355,8 @@ export function registerTools(
           : r.agent.location?.distanceLabel
             ? ` (${r.agent.location.distanceLabel}, omtrentlig)`
             : "";
-        const summary = getAgentKnowledgeSummary("lokal_discover", r.agent.id, ownerChoices.get(r.agent.id));
-        return formatAgentCompact(r.agent, i + 1, summary.contact, summary, getClientIdentity?.()) + dist;
+        const summary = summaries[i];
+        return formatAgentCompact(r.agent, i + 1, shownContact(summary.contact, r.agent.id, emailWithheld), summary, getClientIdentity?.()) + dist;
       });
 
       deliver("lokal_discover", { categories, tags, drinkSubcategory, lat, lng, maxDistanceKm, limit }, extra, results.map((r: any) => r.agent.id));
@@ -1364,7 +1433,8 @@ export function registerTools(
         const contact: string[] = [];
         if (k.address) contact.push(`📍 ${formatAddressLine(k.address, k.postalCode, agent.city)}`);
         if (isDisplayablePhone(k.phone)) contact.push(`📞 ${k.phone}`);
-        if (k.email) contact.push(`✉️ ${k.email}`);
+        // S-A5 RFB-MCP: withheld, the ✉️ line is left out as for a producer without an e-mail.
+        if (k.email && !rfbMcpEmailWithheldIds([agent.id])?.has(agent.id)) contact.push(`✉️ ${k.email}`);
         if (k.website) contact.push(`🌐 ${k.website}`);
         if (contact.length) sections.push(`\n## Kontakt\n${contact.join("\n")}`);
 
@@ -2083,7 +2153,18 @@ export function registerTools(
             baseUrl: process.env.BASE_URL || "https://rettfrabonden.com",
           })
         : svcSubmitCart(cart_id, contact);
-      return { content: [{ type: "text" as const, text: cartResultText("lokal_cart_submit", result) }] };
+      // S-A5 RFB-MCP: the producer e-mail in contact_handoffs follows the rfb
+      // per-IP limit (and S-D2), each producer with an e-mail on its own, as
+      // in the REST route (marketplace-cart.ts). Withheld it is null, as for a
+      // producer without one. Only this answer changes: cart-service, the
+      // stored handoff rows and orders[].producer_contact (the seller's
+      // contact for the buyer's own order) are untouched.
+      const handoffs = result.success && Array.isArray((result as any).contact_handoffs) ? (result as any).contact_handoffs as Array<{ agent_id: string; email: string | null }> : [];
+      const emailWithheld = handoffs.length ? rfbMcpEmailWithheldIds(handoffs.filter((h) => !!h.email).map((h) => h.agent_id)) : null;
+      const shown = emailWithheld && emailWithheld.size > 0
+        ? { ...result, contact_handoffs: handoffs.map((h) => (emailWithheld.has(h.agent_id) ? { ...h, email: null } : h)) }
+        : result;
+      return { content: [{ type: "text" as const, text: cartResultText("lokal_cart_submit", shown) }] };
     })
   );
 
@@ -2261,9 +2342,18 @@ export function registerTools(
       // S2c-1: without what the owner hid (not enforced = as before).
       const choiceShown = publicAgentInfo(info, publicFieldChoices(agentId));
       // A catalog_hidden row never shows its contact details (see lokal_info).
-      const shown = isContactHiddenAgentId(getDb(), agentId)
+      const contactShown = isContactHiddenAgentId(getDb(), agentId)
         ? { ...choiceShown, knowledge: withoutContactFields(choiceShown.knowledge) }
         : choiceShown;
+      // S-A5 RFB-MCP: knowledge.email null when withheld, as for a producer
+      // without one. Registered with a fixed URI string, which the SDK looks
+      // up by exact match on the parsed URI, so resources/read reaches this
+      // handler neither with a real id nor with the literal URI (its braces
+      // come percent-encoded; rfb-mcp-email-reveal.test.ts R). Guarded all
+      // the same, in case it becomes a ResourceTemplate.
+      const shown = contactShown.knowledge?.email && rfbMcpEmailWithheldIds([agentId])?.has(agentId)
+        ? { ...contactShown, knowledge: { ...contactShown.knowledge, email: null } }
+        : contactShown;
       return { contents: [{ uri: uri.href, text: JSON.stringify(shown, null, 2), mimeType: "application/json" }] };
     }
   );
@@ -2507,7 +2597,7 @@ router.post("/", async (req: Request, res: Response) => {
     // F1-3: an id this process does not know (e.g. from before a deploy) on a
     // stateless request is answered without a session instead of a 404.
     if (shouldServeUnknownMcpIdStateless(sessionId, (id) => sessions.has(id) || terminatedSessions.has(id), req.body)) {
-      await serveMcpRequestWithoutSession(buildRfbMcpServer(detectMcpClient(req), buildRequestMeta(req)), req, res, req.body);
+      await withRfbMcpRequest(req, () => serveMcpRequestWithoutSession(buildRfbMcpServer(detectMcpClient(req), buildRequestMeta(req)), req, res, req.body));
       return;
     }
     const result = await getOrCreateSession(sessionId, isMcpInitializeRequestBody(req.body), req);
@@ -2515,7 +2605,8 @@ router.post("/", async (req: Request, res: Response) => {
       sendMcpSessionNotFound(res);
       return;
     }
-    await result.session.transport.handleRequest(req, res, req.body);
+    // S-A5 RFB-MCP: the tool handlers read req.ip / User-Agent from here.
+    await withRfbMcpRequest(req, () => result.session.transport.handleRequest(req, res, req.body));
   } catch (err: any) {
     console.error("MCP POST error:", err.message);
     if (!res.headersSent) {

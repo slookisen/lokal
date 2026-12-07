@@ -73,7 +73,11 @@
  * /card, /info and /vcard, the contact blocks of POST /discover and GET
  * /search, contact_handoffs of POST /cart/:id/submit (routes/marketplace.ts,
  * routes/marketplace-cart.ts), and the A2A per-producer card (x-knowledge) and
- * agent/info (routes/a2a.ts). The RFB MCP answers are not wired yet.
+ * agent/info (routes/a2a.ts). S-A5 RFB-MCP wires the RFB MCP answers to the
+ * same counter (routes/mcp.ts rfbMcpEmailWithheldIds: lokal_info,
+ * lokal_search, lokal_discover, contact_handoffs of lokal_cart_submit and the
+ * lokal://producers/{agentId} handler; the Express request reaches the tool
+ * handlers through an AsyncLocalStorage, as in dental-mcp.ts).
  *
  * S-A2 (verified AI readers): emailRevealLimitFor gives a known AI reader /
  * search fetcher whose origin is verified (forward-confirmed reverse DNS for
@@ -110,7 +114,7 @@
  * exempt — verified AI readers included: a hit means robots.txt was ignored.
  * Switch off for the host → nothing is recorded and nothing changes.
  *
- * Not yet: S-D (contact form) and the RFB MCP answers (S-A5).
+ * S-D (contact form per profile): services/contact-form-only.ts.
  */
 
 import crypto from "crypto";
