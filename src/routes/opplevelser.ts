@@ -11138,7 +11138,9 @@ router.post("/admin/gardssalg-claim-revoke", requireAdmin, (req: Request, res: R
 //   POST /admin/gardssalg-self-registered-review-queue-approve { providerId }
 //   POST /admin/gardssalg-self-registered-review-queue-reject  { providerId, note? }
 //        404 provider_not_found · 409 not_pending_review / already_approved /
-//        already_rejected / registration_not_found · 400 bad body.
+//        already_rejected / registration_not_found · 409 email_not_confirmed
+//        (approve only: the submitter never confirmed the e-mail code;
+//        nothing changes) · 400 bad body.
 //        The decision is stored first; the mail after it (loginLinkSent /
 //        mailSent false on a failed send) never turns into a 500 to retry
 //        into a 409 — the RFB approve's rule.
