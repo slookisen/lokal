@@ -43,7 +43,7 @@ interface HandlerResult {
 const FLAG = "OWNER_SIMPLE_PAGES_ENABLED";
 const ALLOW_ENV = "OWNER_FEATURES_ALLOWED_SUBJECTS";
 const ENV_KEYS = [
-  FLAG, ALLOW_ENV, "OWNER_DASHBOARD_ENABLED", "OWNER_VERIFIED_OWNER_GATE_ENABLED", "ORDER_MESSAGES_ENABLED", "OWNER_UNIFIED_SESSION_ENABLED",
+  FLAG, ALLOW_ENV, "RFB_ORGANIC_CLAIM_GATE", "RFB_ORGANIC_OWNER_GATE", "OWNER_DASHBOARD_ENABLED", "OWNER_VERIFIED_OWNER_GATE_ENABLED", "ORDER_MESSAGES_ENABLED", "OWNER_UNIFIED_SESSION_ENABLED",
   "OWNER_ORDERABILITY_PORTAL_ENABLED", "PAYMENTS_ENABLED", "PAYMENTS_ALLOWED_AGENT_IDS", "STRIPE_SECRET_KEY",
   "OWNER_PAUSE_ENABLED", "OWNER_FEATURES_ENFORCE", "STOCK_SOFT_EXPIRY_ENABLED", "PRODUCT_IMPORT_ENABLED",
   "PRODUCT_PREFETCH_OWNER_ENABLED", "PRODUCT_IMPORT_OUTREACH_ENABLED", "OWNER_FEATURE_TIERS", "OWNER_BETA_MODE",
@@ -409,6 +409,30 @@ export async function runOwnerSimplePagesTests(opts: { log?: boolean } = {}): Pr
       assertEq([nos.status, nos.body?.__redirect], [302, `/eier/${ADD}`], "profil: no session → login");
       const oth = await invoke(H.profil, makeReq(ADD, WEB));
       assertEq(oth.status, 403, "profil: another producer → 403");
+    }
+
+    // ── B1 (lokal#1752 r1): /save and /org-nr redirect via one helper ───────
+    {
+      const saveH = findRouteHandler(portalMod.default, "/eier/:agentId/save", "post");
+      const orgH = findRouteHandler(portalMod.default, "/eier/:agentId/org-nr", "post");
+      const prevFetch = globalThis.fetch;
+      globalThis.fetch = (async () => ({ ok: true, status: 200, json: async () => ({}) })) as unknown as typeof fetch;
+      setEnv("RFB_ORGANIC_CLAIM_GATE", "1");
+      setEnv("RFB_ORGANIC_OWNER_GATE", "1");
+      try {
+        for (const [on, dest] of [[true, "profil"], [false, "portal"]] as const) {
+          setEnv(FLAG, on ? "1" : null);
+          const s = await invoke(saveH, makeReq(ADD, ADD, { field_about: "Ny tekst" }));
+          assertEq([s.status, s.body?.__redirect], [303, `/eier/${ADD}/${dest}?status=saved`], `B1: /save flag ${on ? "on" : "off"} → /${dest}`);
+          const o = await invoke(orgH, makeReq(ADD, ADD, { org_nr: "12345" }));
+          assertEq([o.status, o.body?.__redirect], [303, `/eier/${ADD}/${dest}?organic=1&orgnr=invalid`], `B1: /org-nr flag ${on ? "on" : "off"} → /${dest}`);
+        }
+      } finally {
+        globalThis.fetch = prevFetch;
+        setEnv("RFB_ORGANIC_CLAIM_GATE", null);
+        setEnv("RFB_ORGANIC_OWNER_GATE", null);
+        setEnv(FLAG, null);
+      }
     }
   } catch (err: any) {
     failed++;

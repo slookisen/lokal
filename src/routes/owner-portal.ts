@@ -3258,6 +3258,21 @@ router.post(`${ORDER_EMAIL_CONFIRM_PATH}/:token`, orderEmailConfirmLimiter, expr
   }
 });
 
+/**
+ * Where the profile-form POSTs (/save, /org-nr) send the owner back to: «Profil» when the
+ * simple pages apply to this owner (flag on + owner shell), else «Oversikt» (/portal).
+ */
+function ownerProfileFormBase(agentId: string, session: ReturnType<typeof verifyOwnerSession>): string {
+  let base = `/eier/${encodeURIComponent(agentId)}/portal`;
+  try {
+    if (session.valid && session.agentId === agentId && ownerSimplePagesEnabledFor(agentId) && isOwnerDashboardEnabled()
+      && ownerFeatureAccess("mine_valg", "rfb", agentId).allowed && ownerDashboardActiveFor("rfb", agentId, isVerifiedOwner(agentId, session))) {
+      base = ownerProfilePagePath(agentId);
+    }
+  } catch { /* keep the portal */ }
+  return base;
+}
+
 // ─────────────────────────────────────────────────────────────────
 // POST /eier/:agentId/save — graceful-degradation save (forwards to
 // JSON update-profile endpoint with cookie-bearing session). Re-renders
@@ -3266,14 +3281,7 @@ router.post(`${ORDER_EMAIL_CONFIRM_PATH}/:token`, orderEmailConfirmLimiter, expr
 router.post("/eier/:agentId/save", express.urlencoded({ extended: false }), async (req: Request, res: Response) => {
   const agentId = String((req.params as any).agentId || "");
   const session = verifyOwnerSession(req);
-  // Enklere eiersider skive 2: with the flag on (and the owner shell), the form lives on «Profil».
-  let base = `/eier/${encodeURIComponent(agentId)}/portal`;
-  try {
-    if (session.valid && session.agentId === agentId && ownerSimplePagesEnabledFor(agentId) && isOwnerDashboardEnabled()
-      && ownerFeatureAccess("mine_valg", "rfb", agentId).allowed && ownerDashboardActiveFor("rfb", agentId, isVerifiedOwner(agentId, session))) {
-      base = ownerProfilePagePath(agentId);
-    }
-  } catch { /* keep the portal */ }
+  const base = ownerProfileFormBase(agentId, session);
   if (!session.valid) {
     return res.redirect(303, `/eier/${encodeURIComponent(agentId)}`);
   }
@@ -3333,7 +3341,7 @@ router.post("/eier/:agentId/org-nr", express.urlencoded({ extended: false }), (r
   if (!organicOwnerGateActive()) return next();
   const agentId = String((req.params as any).agentId || "");
   const session = verifyOwnerSession(req);
-  const base = `/eier/${encodeURIComponent(agentId)}/portal`;
+  const base = ownerProfileFormBase(agentId, session);
   if (!session.valid) {
     return res.redirect(303, `/eier/${encodeURIComponent(agentId)}`);
   }
