@@ -250,6 +250,118 @@ export async function runContactFormSurveyTests(opts: { log?: boolean } = {}): P
       const r2b = await svc.surveyProducerSite("https://tvilling.no", null, { fetchImpl: f2b.impl, sleep: noSleep });
       assertEq(r2b.outcome, "robots_blocked", "robots: the redirect target host's own robots.txt is honoured");
       assertEq(r2b.forms.length, 0, "robots: nothing recorded from a page its host disallows");
+      assertTrue(!f2b.calls.some((c) => c.url === "https://www.tvilling.no/"), "robots: the disallowed redirect target is never requested");
+    }
+
+    // ── robots.txt checked BEFORE each redirect hop is requested (r1 B1) ───
+    {
+      // (1) Same host: /kontakt → 302 /privat/kontakt, robots Disallow: /privat/.
+      robots.__clearRobotsCacheForTesting();
+      const f = makeFetch({
+        "https://gard.no/robots.txt": { body: "User-agent: *\nDisallow: /privat/\n", contentType: "text/plain" },
+        "https://gard.no/": { body: HTML(`<a href="/kontakt">Kontakt oss</a>`) },
+        "https://gard.no/kontakt": { status: 302, headers: { location: "/privat/kontakt" } },
+        "https://gard.no/privat/kontakt": { body: HTML(CONTACT_FORM()) },
+      });
+      const r = await svc.surveyProducerSite("https://gard.no", null, { fetchImpl: f.impl, sleep: noSleep });
+      assertTrue(!f.calls.some((c) => c.url === "https://gard.no/privat/kontakt"), "hop robots: /privat/kontakt (disallowed redirect target) is never requested");
+      assertEq(f.calls.map((c) => c.url), ["https://gard.no/robots.txt", "https://gard.no/", "https://gard.no/kontakt"], "hop robots: same-host — only robots, front page and the redirecting URL");
+      assertEq(r.pages[1], { url: "https://gard.no/privat/kontakt", kind: "kontaktside", status: "robots_blocked", reason: "disallowed" }, "hop robots: blocked hop recorded with its own URL");
+      assertEq([r.outcome, r.forms.length], ["ingen_skjema", 0], "hop robots: nothing read from the blocked hop");
+
+      // (2) New host: gard2.no/ → 301 https://www.gard2.no/, www robots Disallow: /.
+      robots.__clearRobotsCacheForTesting();
+      const f2 = makeFetch({
+        "https://gard2.no/robots.txt": ROBOTS_OPEN,
+        "https://gard2.no/": { status: 301, headers: { location: "https://www.gard2.no/" } },
+        "https://www.gard2.no/robots.txt": { body: "User-agent: *\nDisallow: /\n", contentType: "text/plain" },
+        "https://www.gard2.no/": { body: HTML(CONTACT_FORM()) },
+      });
+      const r2 = await svc.surveyProducerSite("https://gard2.no", null, { fetchImpl: f2.impl, sleep: noSleep });
+      assertTrue(!f2.calls.some((c) => c.url === "https://www.gard2.no/"), "hop robots: https://www.gard2.no/ (disallowed on the new host) is never requested");
+      assertEq(
+        f2.calls.map((c) => c.url),
+        ["https://gard2.no/robots.txt", "https://gard2.no/", "https://www.gard2.no/robots.txt"],
+        "hop robots: the new host's robots.txt is fetched before any page on it",
+      );
+      assertEq([r2.outcome, r2.pages[0]?.url, r2.pages[0]?.status], ["robots_blocked", "https://www.gard2.no/", "robots_blocked"], "hop robots: new host → robots_blocked");
+
+      // (2b) New host allowed: www robots.txt is still read before the www page.
+      robots.__clearRobotsCacheForTesting();
+      const f2c = makeFetch({
+        "https://gard3.no/robots.txt": ROBOTS_OPEN,
+        "https://gard3.no/": { status: 301, headers: { location: "https://www.gard3.no/" } },
+        "https://www.gard3.no/robots.txt": ROBOTS_OPEN,
+        "https://www.gard3.no/": { body: HTML(CONTACT_FORM()) },
+      });
+      const r2c = await svc.surveyProducerSite("https://gard3.no", null, { fetchImpl: f2c.impl, sleep: noSleep });
+      assertEq(
+        f2c.calls.map((c) => c.url),
+        ["https://gard3.no/robots.txt", "https://gard3.no/", "https://www.gard3.no/robots.txt", "https://www.gard3.no/"],
+        "hop robots: allowed new host — its robots.txt before its page",
+      );
+      assertEq(r2c.outcome, "skjema_paa_egen_side", "hop robots: allowed new host is read");
+
+      // (3) Intermediate hop: / → 302 /a/ → 302 /mellom/ → 302 /slutt, robots Disallow: /mellom/.
+      robots.__clearRobotsCacheForTesting();
+      const f3 = makeFetch({
+        "https://mellom.no/robots.txt": { body: "User-agent: *\nDisallow: /mellom/\n", contentType: "text/plain" },
+        "https://mellom.no/": { status: 302, headers: { location: "/a/" } },
+        "https://mellom.no/a/": { status: 302, headers: { location: "/mellom/" } },
+        "https://mellom.no/mellom/": { status: 302, headers: { location: "/slutt" } },
+        "https://mellom.no/slutt": { body: HTML(CONTACT_FORM()) },
+      });
+      const r3 = await svc.surveyProducerSite("https://mellom.no", null, { fetchImpl: f3.impl, sleep: noSleep });
+      assertTrue(!f3.calls.some((c) => c.url === "https://mellom.no/mellom/" || c.url === "https://mellom.no/slutt"), "hop robots: disallowed intermediate hop (and beyond) never requested");
+      assertEq(f3.calls.map((c) => c.url), ["https://mellom.no/robots.txt", "https://mellom.no/", "https://mellom.no/a/"], "hop robots: allowed hops before it are followed");
+      assertEq([r3.outcome, r3.pages[0]?.url], ["robots_blocked", "https://mellom.no/mellom/"], "hop robots: intermediate hop → robots_blocked");
+
+      // (4) Unreadable robots.txt on the hop's new host → stop before the hop.
+      robots.__clearRobotsCacheForTesting();
+      const f4 = makeFetch({
+        "https://gard4.no/robots.txt": ROBOTS_OPEN,
+        "https://gard4.no/": { status: 301, headers: { location: "https://www.gard4.no/" } },
+        "https://www.gard4.no/robots.txt": { status: 503, body: "down", contentType: "text/plain" },
+        "https://www.gard4.no/": { body: HTML(CONTACT_FORM()) },
+      });
+      const r4 = await svc.surveyProducerSite("https://gard4.no", null, { fetchImpl: f4.impl, sleep: noSleep });
+      assertTrue(!f4.calls.some((c) => c.url === "https://www.gard4.no/"), "hop robots: unreadable robots.txt on the new host → page never requested");
+      assertEq([r4.outcome, r4.pages[0]?.reason], ["robots_blocked", "robots_http_5xx"], "hop robots: unreadable → robots_blocked with the reason");
+    }
+
+    // ── per-host pacing applies to each redirect hop (r1 N3) ──────────────
+    {
+      robots.__clearRobotsCacheForTesting();
+      let clock = 0;
+      const slept: number[] = [];
+      const fakeNow = () => clock;
+      const fakeSleep = async (ms: number) => {
+        slept.push(ms);
+        clock += ms;
+      };
+      const f = makeFetch({
+        "https://takt.no/robots.txt": ROBOTS_OPEN,
+        "https://takt.no/": { status: 302, headers: { location: "/hjem" } },
+        "https://takt.no/hjem": { body: HTML(CONTACT_FORM()) },
+      });
+      const at: Array<[string, number]> = [];
+      const timed = (async (input: any, init?: RequestInit) => {
+        at.push([String(input), clock]);
+        return f.impl(input, init);
+      }) as unknown as typeof fetch;
+      const { HostPacer } = require("./product-import/extractor") as typeof import("./product-import/extractor");
+      const r = await svc.surveyProducerSite("https://takt.no", null, {
+        fetchImpl: timed,
+        sleep: fakeSleep,
+        now: fakeNow,
+        pacer: new HostPacer(2000, fakeNow, fakeSleep),
+      });
+      assertEq(r.outcome, "skjema_paa_egen_side", "pacing: site read");
+      assertEq(at, [["https://takt.no/robots.txt", 0], ["https://takt.no/", 2000], ["https://takt.no/hjem", 4000]], "pacing: the redirect hop waits its turn too");
+      assertEq(slept, [2000, 2000], "pacing: one wait per request incl. the hop (fake clock, no real sleep)");
+    }
+
+    {
 
       robots.__clearRobotsCacheForTesting();
       const f3 = makeFetch({
@@ -489,6 +601,29 @@ export async function runContactFormSurveyTests(opts: { log?: boolean } = {}): P
       await svc.__awaitSurveyRunForTesting(String(re.body.run_id));
       const unknown = await callRoute(router, { method: "GET", path: "/runs/nope", headers: { "x-admin-key": key } });
       assertEq(unknown.status, 404, "unknown run → 404");
+
+      // Switch turned off mid-run → the job stops before the next producer (r1 N1).
+      const callsBefore = f.calls.length;
+      let offAfterFirst = false;
+      const switching = (async (input: any, init?: RequestInit) => {
+        if (!offAfterFirst) {
+          offAfterFirst = true;
+          process.env.RFB_CONTACT_FORM_SURVEY_ENABLED = "0";
+        }
+        return f.impl(input, init);
+      }) as unknown as typeof fetch;
+      robots.__clearRobotsCacheForTesting();
+      svc.__setSurveyDepsForTesting({ fetchImpl: switching, sleep: noSleep, hostIntervalMs: 0, concurrency: 1, messageLengthFor: () => 1200 });
+      const mid = await callRoute(router, { method: "POST", path: "/", headers: { "x-admin-key": key }, body: { recheck: true, limit: 3 } });
+      assertEq([mid.status, mid.body.candidates_total], [202, 3], "switch off mid-run: started with three");
+      await svc.__awaitSurveyRunForTesting(String(mid.body.run_id));
+      const midRun = svc.getSurveyRun(String(mid.body.run_id))!;
+      assertEq([midRun.status, midRun.candidates_done, midRun.results.length], ["stopped", 1, 1], "switch off mid-run: status stopped, only the producer in progress finished");
+      assertTrue(String(midRun.error ?? "").startsWith("switch_off:"), "switch off mid-run: clear reason recorded");
+      assertTrue(midRun.finished_at !== null, "switch off mid-run: finished_at set");
+      assertTrue(f.calls.slice(callsBefore).every((c) => c.url.includes("uten.no")), "switch off mid-run: no later producer fetched");
+      assertEq(svc.activeSurveyRunId(), null, "switch off mid-run: no job left running");
+      process.env.RFB_CONTACT_FORM_SURVEY_ENABLED = "on";
     } finally {
       svc.__setSurveyDepsForTesting(null);
       robots.__clearRobotsCacheForTesting();
