@@ -6802,7 +6802,13 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
           const org = isObject && p.organic ? `<span class="prod-org">&#127793; \u00d8ko</span>` : "";
           const priceText = isObject ? productPriceText(p.price) : "";
           const priceUnit = isObject && typeof p.priceUnit === "string" ? p.priceUnit : "";
-          const price = priceText ? `<span class="prod-price">${escapeHtml(priceText)}${priceUnit && priceUnit !== 'kr' ? ' ' + escapeHtml(priceUnit) : ''}</span>` : "";
+          // K17 punkt 7: a product the owner published from their website
+          // without a price says so («Pris ikke oppgitt»); such a row cannot
+          // be ordered. Other products without a price show none, as before.
+          const importedUnpriced = !priceText && isObject && (p.source === "owner_import" || p.source === "owner_auto_sync");
+          const price = priceText
+            ? `<span class="prod-price">${escapeHtml(priceText)}${priceUnit && priceUnit !== 'kr' ? ' ' + escapeHtml(priceUnit) : ''}</span>`
+            : importedUnpriced ? `<span class="prod-price" data-price-not-given="1">${escapeHtml(t(lang, "producer.price_not_given"))}</span>` : "";
           const soft = softStockOf(p, name);
           if (soft) {
             const note = `<div class="prod-stock" data-stock-confirmed-at="${escapeHtml(soft.stock_confirmed_at)}" data-needs-producer-confirmation="true" style="flex-basis:100%;font-size:0.72rem;color:var(--g500);margin-top:4px">${escapeHtml(stockSoftExpiryBuyerText(soft.stock_confirmed_at, softLang))}</div>`;
