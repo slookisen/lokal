@@ -42,7 +42,7 @@ import a2aRoutes from "./routes/a2a";
 import reservationRoutes from "./routes/reservation";
 import marketplaceRoutes from "./routes/marketplace";
 import { catalogRouter as marketplaceCatalogRouter, adminCatalogRouter } from "./routes/marketplace-catalog";
-import { runProductCatalogSync } from "./services/product-catalog-sync";
+import { runProductCatalogSyncBatched } from "./services/product-catalog-sync";
 import { cartRouter, adminOrderRouter, producerOrderRouter } from "./routes/marketplace-cart";
 import adminOrdersRoutes from "./routes/admin-orders";
 import adminOwnerBetaRoutes from "./routes/admin-owner-beta";
@@ -117,6 +117,7 @@ import { runDentalVerifierBatch } from "./services/dental-verifier";
 import {
   shouldRunDentalVerifierScheduler,
   resolveDentalVerifierSchedulerBatchSize,
+  runDentalVerifierSchedulerTick,
   DENTAL_VERIFIER_SCHEDULER_INTERVAL_MS,
 } from "./services/dental-verifier-scheduler";
 import adminSecondLineJudgePreviewRoutes from "./routes/admin-second-line-judge-preview";
@@ -2225,14 +2226,28 @@ if (process.env.RFB_DISABLE_SALGSKANAL_SYNC !== "1") {
 // OPT-IN (default OFF, same posture as VERIFIER_SCHEDULER_ENABLED below):
 // it ships inert in code until a human sets
 // CATALOG_SYNC_SCHEDULER_ENABLED=true in fly.toml.
+//
+// F1 (dev-request 2026-09-19-prod-event-loop-stall-mcp-unhealthy): the
+// one-pass sync blocked the event loop 3.6–4.7 s every morning, so this tick
+// now runs runProductCatalogSyncBatched() — same upsert, in batches of agents
+// with a setImmediate yield between them. The admin route and the owner-import
+// paths keep the synchronous runProductCatalogSync(). The body is async, so
+// trackJob records the first synchronous slice as blockingMs and the whole run
+// as durationMs. lastCatalogSyncAt is set when a run STARTS and
+// catalogSyncInProgress guards the run itself, so a later hourly tick never
+// starts a second run while one is still yielding.
 let lastCatalogSyncAt: Date | null = null;
+let catalogSyncInProgress = false;
 if (process.env.CATALOG_SYNC_SCHEDULER_ENABLED === "true") {
-  setInterval(trackJob("catalog-sync", () => {
+  setInterval(trackJob("catalog-sync", async () => {
     const now = new Date();
     if (now.getUTCHours() !== 7) return; // fire only during 07:00 UTC window
+    if (catalogSyncInProgress) return;
     if (lastCatalogSyncAt && (now.getTime() - lastCatalogSyncAt.getTime()) < 23 * 3600_000) return;
+    catalogSyncInProgress = true;
+    lastCatalogSyncAt = now;
     try {
-      const result = runProductCatalogSync();
+      const result = await runProductCatalogSyncBatched();
       if (result.success) {
         console.log(
           `[catalog-sync] agents_processed=${result.agents_processed} inserted=${result.inserted} ` +
@@ -2241,9 +2256,10 @@ if (process.env.CATALOG_SYNC_SCHEDULER_ENABLED === "true") {
       } else {
         console.error(`[catalog-sync] failed: ${result.error}`);
       }
-      lastCatalogSyncAt = now;
     } catch (err) {
       console.error("[catalog-sync] failed:", err);
+    } finally {
+      catalogSyncInProgress = false;
     }
   }), 60 * 60_000); // hourly check
 }
@@ -2294,13 +2310,16 @@ if (process.env.VERIFIER_SCHEDULER_ENABLED === "1") {
 //
 // Drives runDentalVerifierBatch (src/services/dental-verifier.ts) on an
 // hourly cadence — the SAME library call admin-run-dental-verifier.ts's
-// POST / handler makes, not an HTTP self-call and not a re-implementation.
+// POST / handler makes, not an HTTP self-call and not a re-implementation —
+// through runDentalVerifierSchedulerTick, which skips the run while the
+// dental write-pause is on and stops for the rest of the UTC day once
+// DENTAL_VERIFIER_DAILY_INACTIVE_CAP clinics were set inactive (alert row in
+// the run ledger). Slice V9.
 //
-// Gated OFF by default — only runs when DENTAL_VERIFIER_SCHEDULER_ENABLED=1
-// AND ENABLE_DENTAL=1 (the dental.db handle is only open when the dental
-// vertical is enabled). The flag is turned on only by Daniel; nothing in
-// this repo (fly.toml included) sets it. Batch size comes from
-// DENTAL_VERIFIER_BATCH_SIZE (default 30, capped at 200).
+// Runs when DENTAL_VERIFIER_SCHEDULER_ENABLED=1 AND ENABLE_DENTAL=1 (the
+// dental.db handle is only open when the dental vertical is enabled).
+// fly.toml [env] sets the flag (Daniel's decision 2026-12-06). Batch size
+// comes from DENTAL_VERIFIER_BATCH_SIZE (default 30, capped at 200).
 let dentalVerifierTickRunning = false;
 if (shouldRunDentalVerifierScheduler()) {
   const dentalVerifierBatchSize = resolveDentalVerifierSchedulerBatchSize();
@@ -2311,13 +2330,10 @@ if (shouldRunDentalVerifierScheduler()) {
     }
     dentalVerifierTickRunning = true;
     try {
-      const r = await runDentalVerifierBatch({ batchSize: dentalVerifierBatchSize });
-      const verified = r.results.filter((x) => x.new_verification_status === "verified").length;
-      const inactive = r.results.filter((x) => x.new_is_inactive === true).length;
-      console.log(
-        `[dental-verifier-scheduler] run_id=${r.run_id} processed=${r.results.length} ` +
-        `verified=${verified} newly_inactive=${inactive} batch_size=${dentalVerifierBatchSize}`
-      );
+      await runDentalVerifierSchedulerTick({
+        batchSize: dentalVerifierBatchSize,
+        runBatch: (o) => runDentalVerifierBatch(o),
+      });
     } catch (err) {
       console.error("[dental-verifier-scheduler] tick failed:", err);
     } finally {

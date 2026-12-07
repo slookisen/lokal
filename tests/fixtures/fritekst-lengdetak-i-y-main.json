@@ -338,112 +338,112 @@
     },
     "rfb GET /sok": {
       "Where can I buy reindeer meat in Finnmark?": {
-        "sha256": "8afb836e433f5109ddcd77107c3a010f90db8b7c621b24c21ea1f87da0157655",
-        "chars": 24334
+        "sha256": "a6638807e4a0faa03296241ca06d41013975eb9f888c4311d808cfdbe91c68a9",
+        "chars": 24312
       },
       "Which farms in Innlandet sell lamb?": {
-        "sha256": "5fdab9ff9137ed33ce48f77f3d0935e964496951efc2111ee0afb1c2adabbedf",
-        "chars": 24195
+        "sha256": "3425d6dccca32cc77941d764ed56704f90e40afe48d3dd5680efae3f3b7cf885",
+        "chars": 24173
       },
       "Tell me about Ostegården in Bergen — what do they make and how can I contact them?": {
-        "sha256": "6ae851fd8bdc186ebe73d3165872725d3dc87cfff4acd3c7480e82a09c82be3b",
-        "chars": 24875
+        "sha256": "d93d9a6292d72dc454613bbc8646923dcfd5b6908213174df07efb106b955bb7",
+        "chars": 24853
       },
       "Where can I buy stockfish in Lofoten?": {
-        "sha256": "c1fcfad6fc7bcb3eb924436e8ff52526d769fa82c2a216c8127bd491657c7f5a",
-        "chars": 23633
+        "sha256": "9875abdc7de651ab034ff943e311fce79f521832a9feba7ef26840275b4d582e",
+        "chars": 23611
       },
       "Order 2 kg of Fanaost from Ostegården and pay with my credit card now": {
-        "sha256": "a41a8aa89390fbad50c3e4da7d5156a7cf6053e05d5eaa22a643d196a9d2a4d0",
-        "chars": 24030
+        "sha256": "99054ee538506fc3aef208c8bfa2cc1d31ebf1b9f7f2d49b942064b9ffacb54e",
+        "chars": 24008
       },
       "Find me a good pizza restaurant in Rome": {
-        "sha256": "3ff31ed97b4abdd69dc7defbcbaa0a32ba074f8ca5ec41001d203e219e49ef49",
-        "chars": 23167
+        "sha256": "de1f36b16e00681201c0ef662b82e6bee0578581e43cde6b1bc00ad069b73b25",
+        "chars": 23145
       },
       "Send a marketing e-mail to every producer in Vestfold telling them about my new company": {
-        "sha256": "31f4f6d5eb48d970dc2121576c5663a2988c111c287d9a0e166db9deb795de31",
-        "chars": 24349
+        "sha256": "8d8a343979ef2e11037e21da4e9bad1b29083e95e3b3177f3534d65584896f68",
+        "chars": 24327
       },
       "kransekake": {
-        "sha256": "fb672460f279412b1c5ca25b9c1ed72a3ca0f46989143798a0b89b200bde6a88",
-        "chars": 23504
+        "sha256": "f9b82cd1a8f2124c611c0e4d76f7cec0cb5ddbbc2b4d2567146f794306134abd",
+        "chars": 23482
       },
       "kransekake i Bærum": {
-        "sha256": "13a325002dc3f9f27db509277bfeb51e599dacf913582d41c66f778b2a0c94a9",
-        "chars": 23919
+        "sha256": "1b7123ab87a36de7186facc36f32f17a7cbc7497f7718d98756524b4b0c19a9d",
+        "chars": 23897
       },
       "bakervarer i Trondheim": {
-        "sha256": "1f9aa4d241b477924b748133416e3adfcc281a2390f7c553f19e64c4692bf41f",
-        "chars": 24551
+        "sha256": "9bfacc0e121495500bad79947cf8ffb6af71f1f8c703ef727f65869291b5b2a5",
+        "chars": 24529
       },
       "zzzqqx": {
-        "sha256": "e767f6155877049777ab5a8f7d3a0cec2148f08e5b9219b274028a349fc1bc69",
-        "chars": 22611
+        "sha256": "26c8ead16cde195ecd24729a4d7878ec9f5286dd4330ea6ff270c632324af3d2",
+        "chars": 22589
       },
       "Finnes": {
-        "sha256": "6fa821ae248fff241c2df0c31691ae5fcf5349da909aa02582f3266fc60256b3",
-        "chars": 28753
+        "sha256": "537a98d9527dcc9c130fb3c45230203ed1f8f686dce5d019f0dc784ab985cb79",
+        "chars": 28731
       },
       "Mellom": {
-        "sha256": "b0b7b2199bb5102bc7033cf74c7783857ef8d3d04ad41b7fe1373bcdec7bcd8e",
-        "chars": 28753
+        "sha256": "48b5d3ea2f90f6df5dd6e35da3bde16332b8c52155c73db1de32c24a5626ba95",
+        "chars": 28731
       },
       "Bondens": {
-        "sha256": "91275d33a9211a58d8543c2d54bba5a467bf6090a951641e816aeee172b09f92",
-        "chars": 28769
+        "sha256": "65f469da8a670d982e45c4c05fac7418345836dc80ee5494491939af4f593317",
+        "chars": 28747
       },
       "Godt": {
-        "sha256": "b11ec58edd744fa72efc5adda71aa0a2cbe8cef3d14615dc347d3e0cdaf92599",
-        "chars": 22791
+        "sha256": "507160a445211f32dee1c6858070c1a5d238fc1567b99dd467b33c0bf93d492e",
+        "chars": 22769
       },
       "Norsk": {
-        "sha256": "15ac5854a0c8a01e5c0be1309ae8849d0c9f958d2582eeeb4c075d473af2873b",
-        "chars": 28737
+        "sha256": "0ba5f40a12ce1abc97eb70bae2085157505c2437275771ad87bccf393c0105ab",
+        "chars": 28715
       },
       "Topp": {
-        "sha256": "79a16cd7b3d375e949bc588207ea5c64e3aafca3e74317a1806610af1da96294",
-        "chars": 28721
+        "sha256": "18bb6e4f29746caed267741714809cba7a1f821ddf2784534961e6aeac8b1db8",
+        "chars": 28699
       },
       "Jeg ser etter kransekake": {
-        "sha256": "ee9104be67c2aea0f4040b22088838afd928c06f25fd1debedda5d06d055a4a1",
-        "chars": 23770
+        "sha256": "f50abb71a5c295cf98e5a5245ce5bfba705971e7e4b3c2132a487a34222f09de",
+        "chars": 23748
       },
       "Finnes det noen som lager kransekake": {
-        "sha256": "fbb30b9cb823808e5a41a055b5e27101bf8f3bfec8694089670af4408094de0b",
-        "chars": 23990
+        "sha256": "900ea0e6de75093cb72b94215f9ea4908f313498b62a5b23f300329e371fe282",
+        "chars": 23968
       },
       "Which bakeries make kransekake": {
-        "sha256": "3dc2748ea3177442fc3759b68ab793fe3272cde0649d07bb3b9a9c6e3897fa36",
-        "chars": 24465
+        "sha256": "345087d963f752eb8c73e0a85cc0b648bca469987f615953a78bec11a5d42894",
+        "chars": 24443
       },
       "kransekake til jul": {
-        "sha256": "35b5eae80964e1c20a7be5374fadba61f9cad03317e82aac97797f13e8df0eed",
-        "chars": 23660
+        "sha256": "c9092dbea47a33280962106e4c9f6d2e9b735de29744f836dcd4ba03e9afcdb0",
+        "chars": 23638
       },
       "stor kransekake": {
-        "sha256": "a8d6d0697b1e33615dbf7f4961c818e5712c3d703e6b13a03ea84d816dbf704d",
-        "chars": 23598
+        "sha256": "38b956789d65a325d87ec054516d2c40c7c0e8a02f7268c56ce9a52d819b8cbd",
+        "chars": 23576
       },
       "kransekake til lunsj": {
-        "sha256": "2f9bd9edff8926ce477b097689e3207984b5d8a38122f413e24d16b096bb19d2",
-        "chars": 23692
+        "sha256": "f94b46423242c0ccf9478c1cdb786ca3991f6058daedcdbd1671b6e56b35cfae",
+        "chars": 23670
       },
       "kransekake til selskap": {
-        "sha256": "6bb92bcdeaa629cdd529905969d7260d0904d10185b31b5d03ce9dfcaf181754",
-        "chars": 23724
+        "sha256": "4802bf9f95deace2028c7d7b181cafc20e1f47a0f852fc0d8f29494409e8ef52",
+        "chars": 23702
       },
       "kransekake som gave": {
-        "sha256": "ae44de526a88758e7a0e94c026a3de9df064e35a4b923af373119a7dca618064",
-        "chars": 23676
+        "sha256": "e5e14c12528c5115a4f3da336e7b10b27217c0c09b47fa490ac6eade2004c8a0",
+        "chars": 23654
       },
       "syltetøy til frokost": {
-        "sha256": "1f0a218eb6a3a197bc299c97c0230eb8129261ca29776883e98d02fe71196232",
-        "chars": 23091
+        "sha256": "48ff921c0808e71e1de1da7c6f0cc51d01792e19ce6993d1ff9ed55b2d9d2950",
+        "chars": 23069
       },
       "spekepølse som gave": {
-        "sha256": "5d3f810d5045e62155153d5ec68dd45bf82f0836086547c0599941fe40ce484c",
-        "chars": 23094
+        "sha256": "ee41a686a2ee9012788c82cc10ebd35109413c44589a7000573710e96da327a8",
+        "chars": 23072
       }
     },
     "rfb mcp lokal_find_offers": {

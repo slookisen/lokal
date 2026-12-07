@@ -47,6 +47,7 @@ import conversationUiRouter, {
 } from "../src/routes/conversation-ui";
 import { swapOutModules, swappedOutModuleIds, withModulesSwappedOut } from "./module-cache";
 import { __setImportValuesHiddenForTesting } from "../src/services/dental-import-display";
+import { __setOutreachMxResolverForTesting } from "../src/services/outreach-microsoft-hold";
 
 // A2A dev-request 2026-10-16-finn-tannlege-tillit-kilder-metode-ikon
 // (F2-S10): with IMPORT_VALUES_HIDDEN on, a dental row without an org.nr.,
@@ -56,6 +57,17 @@ import { __setImportValuesHiddenForTesting } from "../src/services/dental-import
 // F2-S10. src/services/dental-import-display.test.ts runs on the default
 // (on) and puts this back when it is done.
 __setImportValuesHiddenForTesting(false);
+
+// dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft (S6):
+// the cold-outreach Microsoft hold is on by default and looks MX up for every
+// recipient domain that is not a Microsoft consumer domain. Keep the suite
+// hermetic — no real DNS: every domain answers with its own non-Microsoft MX
+// (`mx.<domain>`), so fixtures on ordinary domains are selected as before S6.
+// src/services/outreach-microsoft-hold.test.ts installs its own fakes and
+// puts this one back when it is done.
+__setOutreachMxResolverForTesting({
+  resolveMx: async (h: string) => [{ exchange: `mx.${h}`, priority: 10 }],
+});
 
 // ─────────────────────────────────────────────────────────────────────────
 // SHARED GLOBAL STATE — read this before adding a new test block.
@@ -1069,6 +1081,24 @@ console.log("\n── deploy-drift (main vs prod sweep decision) ──");
   for (const f of r.failures) failures.push("deploy-drift: " + f);
   console.log(`  deploy-drift: ${r.passed} passed, ${r.failed} failed`);
 }
+
+// dev-request 2026-11-09-rfb-chatgpt-knapper-til-appen part B: Norwegian
+// openai/toolInvocation step texts on every RFB MCP tool.
+runSerial(async () => {
+  console.log("\n── rfb-mcp-step-texts (openai/toolInvocation on RFB MCP tools) ──");
+  try {
+    const { runRfbMcpStepTextsTests } = require("./rfb-mcp-step-texts.test") as
+      typeof import("./rfb-mcp-step-texts.test");
+    const r = await runRfbMcpStepTextsTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-mcp-step-texts: " + f);
+    console.log(`  rfb-mcp-step-texts: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-mcp-step-texts: unexpected error: " + String(err?.message || err));
+  }
+});
 
 // ── dev-request 2026-07-04-app-strategi-pwa, slice 1 of 3: manifest.json +
 // icons (rfb host only). Pins the required PWA fields on
@@ -11976,6 +12006,21 @@ console.log("\n── vcard: CHARSET params + RFC 6266 Content-Disposition ─�
   }
 }
 
+
+// ─── V11: Smithery channel retired — footer MCP link → npm, smithery.yaml removed ──
+{
+  console.log("\n── V11: Smithery retired (footer + smithery.yaml) ──");
+  const { shell: seoShell } = require("../src/routes/seo");
+  for (const l of ["no", "en"]) {
+    const html: string = seoShell("t", "d", "<p>x</p>", { lang: l });
+    assertTrue(!/smithery\.ai/i.test(html), `v11: rendered footer (${l}) has no smithery.ai link`);
+    assertTrue(html.includes("npmjs.com/package/lokal-mcp"), `v11: rendered footer (${l}) links to npmjs.com/package/lokal-mcp`);
+  }
+  assertTrue(
+    !require("fs").existsSync(require("path").join(__dirname, "../smithery.yaml")),
+    "v11: smithery.yaml no longer exists at repo root"
+  );
+}
 
 // ─── PR-58: Debio C.1-C — auto-tag enrichment for organic certifications ──
 {
@@ -33989,6 +34034,18 @@ Promise.allSettled(_oaHomeCountersDeps).then(async () => {
     for (const f of goc.failures) failures.push("opplevelser-gardssalg-outreach-candidates: " + f);
     console.log(`  opplevelser-gardssalg-outreach-candidates: ${goc.passed} passed, ${goc.failed} failed`);
 
+    // dev-request 2026-09-19-prod-event-loop-stall-mcp-unhealthy, serverheng F2:
+    // candidates + daily-prep read per-run batched lookups — same answers as the
+    // single-row helpers (AK-F2a), O(1) queries per run (AK-F2b).
+    console.log("\n── opplevelser-gardssalg-outreach-batch-lookups-f2: batched per-row lookups ──");
+    const { runOpplevelserGardssalgOutreachBatchLookupsF2Tests } = require("../src/routes/opplevelser-gardssalg-outreach-batch-lookups-f2.test") as
+      typeof import("../src/routes/opplevelser-gardssalg-outreach-batch-lookups-f2.test");
+    const gf2 = await runOpplevelserGardssalgOutreachBatchLookupsF2Tests({ log: false });
+    passed += gf2.passed;
+    failed += gf2.failed;
+    for (const f of gf2.failures) failures.push("opplevelser-gardssalg-outreach-batch-lookups-f2: " + f);
+    console.log(`  opplevelser-gardssalg-outreach-batch-lookups-f2: ${gf2.passed} passed, ${gf2.failed} failed`);
+
     // dev-request 2026-08-16-opplevagent-outreach-rutine (slookisen/A2A),
     // autosvar-detection slice: GET /admin/gardssalg-autosvar-scan —
     // read-only scan of inbound CRM messages on gårdssalg contacts for a
@@ -40563,7 +40620,7 @@ withMemoryVerticalDb("DENTAL_DB_PATH", () => {
     // As the pages show the badge since F2-S8 (A2A dev-request
     // 2026-10-16-finn-tannlege-tillit-kilder-metode-ikon): only when the
     // stored results of the rule-based check (computeDentalVerifiedRule, run
-    // by hand in small batches) meet its conditions; no manual way, and no
+    // every hour in small batches since slice V9) meet its conditions; no manual way, and no
     // order the code does not keep.
     {
       const { DENTAL_VERIFIED_BADGE_TEXT } = require("../src/services/dental-data-sources") as typeof import("../src/services/dental-data-sources");
@@ -40575,7 +40632,7 @@ withMemoryVerticalDb("DENTAL_DB_PATH", () => {
         !mainDp.includes("etter at en administrator") && !mainDp.includes("after an administrator") &&
         !mainDp.includes("sorteres lenger ned enn verifiserte klinikker") && !mainDp.includes("ranked below verified clinics") &&
         !mainDp.includes("Statusen settes manuelt per klinikk") && !mainDp.includes("The status is set manually per clinic"),
-        "prov-dental-05c: 'Verified' badge is described as shown only when the rule-based check's stored results meet its conditions (run by hand, in small batches), with no manual way and no unkept ranking promise (NO + EN)");
+        "prov-dental-05c: 'Verified' badge is described as shown only when the rule-based check's stored results meet its conditions (run every hour, in small batches), with no manual way and no unkept ranking promise (NO + EN)");
     }
     assertTrue(bodyDp.includes("badge-verified"), "prov-dental-06: page shows the Verifisert badge example");
     assertTrue(bodyDp.length > 2000, "prov-dental-07: page body has substantial server-rendered content (SSR, no JS)");
@@ -45883,6 +45940,23 @@ runSerial(async () => {
 });
 
 runSerial(async () => {
+  console.log("\n── dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft: S6 (hold kald utsending til Microsoft-mottakere, AK6) ──");
+  try {
+    const { runOutreachMicrosoftHoldTests } = require("../src/services/outreach-microsoft-hold.test") as
+      typeof import("../src/services/outreach-microsoft-hold.test");
+    const mh = await runOutreachMicrosoftHoldTests({ log: false });
+    passed += mh.passed;
+    failed += mh.failed;
+    for (const f of mh.failures) failures.push("outreach-microsoft-hold: " + f);
+    console.log(`  outreach-microsoft-hold: ${mh.passed} passed, ${mh.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("outreach-microsoft-hold: unexpected error: " + String(err?.message || err));
+    console.log(`  ✗ outreach-microsoft-hold: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
+runSerial(async () => {
   console.log("\n── dev-request 2026-11-10-cs-paa-serveren: S5 (kontaktskjema: kvittering, avviste innsendinger) ──");
   try {
     const { runContactFormCsTests } = require("../src/services/contact-form-cs.test") as
@@ -50215,29 +50289,24 @@ runSerial(async () => {
   }
 });
 
-// dev-request 2026-09-10-gardssalg-geocode-backlog-sted-retry:
-// runExperiencesGeocodeBacklogPass() (the deliberate, bounded re-attempt of
-// rows already at geocode_confidence='approximate' via the same corroborated
-// Stedsnavn-in-kommune lookup PRs #840/#841 shipped for NEW rows) + POST
-// /admin/gardssalg-geocode-backlog-sweep (routes/opplevelser.ts). Own
-// in-memory experiences DB, geocodingService's injected fetch seam, and
-// router.handle() for the route section — same conventions as
-// experiences-geocode-sted.test.ts / opplevelser-listing-homepage-
-// discovery.test.ts respectively. Tail position is the convention for a new
-// registration, not load-bearing.
+// Geokoding fase 1 (2026-12-06): experiencesGeocodeTick() rotates (never-
+// attempted first, then oldest attempt), lifts rows already at 'approximate'
+// on its own, never downgrades a stored point, and parks a row after
+// AGENTS_GEOCODE_MAX_ATTEMPTS. Replaces the removed backlog-sweep test. Own
+// in-memory experiences DB and geocodingService's injected fetch seam.
 runSerial(async () => {
-  console.log("\n── dev-request 2026-09-10-gardssalg-geocode-backlog-sted-retry: backlog re-geocode pass + admin route ──");
+  console.log("\n── Geokoding fase 1: the experiences geocode tick rotates, lifts and parks ──");
   try {
-    const { runExperiencesGeocodeBacklogTests } = require("../src/services/experiences-geocode-backlog.test") as
-      typeof import("../src/services/experiences-geocode-backlog.test");
-    const egb = await runExperiencesGeocodeBacklogTests({ log: false });
-    passed += egb.passed;
-    failed += egb.failed;
-    for (const f of egb.failures) failures.push("experiences-geocode-backlog: " + f);
-    console.log(`  experiences-geocode-backlog: ${egb.passed} passed, ${egb.failed} failed`);
+    const { runExperiencesGeocodeRotationTests } = require("../src/services/experiences-geocode-rotation.test") as
+      typeof import("../src/services/experiences-geocode-rotation.test");
+    const egr = await runExperiencesGeocodeRotationTests({ log: false });
+    passed += egr.passed;
+    failed += egr.failed;
+    for (const f of egr.failures) failures.push("experiences-geocode-rotation: " + f);
+    console.log(`  experiences-geocode-rotation: ${egr.passed} passed, ${egr.failed} failed`);
   } catch (err: any) {
     failed++;
-    failures.push("experiences-geocode-backlog: unexpected error: " + String(err?.message || err));
+    failures.push("experiences-geocode-rotation: unexpected error: " + String(err?.message || err));
   }
 });
 
@@ -50245,10 +50314,8 @@ runSerial(async () => {
 // parseStreetShapeWithoutPostnummer() + queryKartverketByStreetAndKommune()
 // (experiences-geocode-worker.ts) — a kommune-disambiguated Kartverket
 // address-tier fallback for street-shaped addresses missing a postnummer,
-// wired into both Step D (experiencesGeocodeTick()) and the backlog pass
-// (runExperiencesGeocodeBacklogPass()). Same conventions as
-// experiences-geocode-backlog.test.ts. Tail position is the convention for a
-// new registration, not load-bearing.
+// wired into the tick's provider ladder (experiencesGeocodeTick() Step A).
+// Same conventions as experiences-geocode-rotation.test.ts.
 runSerial(async () => {
   console.log("\n── dev-request 2026-09-12-opplevagent-gateadresse-uten-postnummer: kommune-disambiguated address fallback ──");
   try {
@@ -53828,6 +53895,26 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-11-24-opplevagent-eierdashbord-lyst-tema-og-testfunn,
+// slice 3: «Mine besøk» explains the attendance buttons on a confirmed visit
+// still ahead; the producer's «Gjesten aksepterte …» e-mail points to «Mine
+// besøk» while the owner dashboard is on. Swaps getDb() + env — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-24-opplevagent-eierdashbord-lyst-tema-og-testfunn skive 3: forklaring på oppmøteknappene ──");
+  try {
+    const { runGardssalgEierdashS3Tests } = require("../src/owner-features/gardssalg-eierdash-s3.test") as
+      typeof import("../src/owner-features/gardssalg-eierdash-s3.test");
+    const r = await runGardssalgEierdashS3Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("gardssalg-eierdash-s3: " + f);
+    console.log(`  gardssalg-eierdash-s3: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("gardssalg-eierdash-s3: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // «Hjelpelinjen»: help.contact exactly once on all four dashboard tabs.
 // Swaps getDb() + env — runSerial.
 runSerial(async () => {
@@ -55227,6 +55314,22 @@ runSerial(async () => {
   }
 });
 
+runSerial(async () => {
+  console.log("\n── produktimport punkt 7 (K17): varer uten pris, «Pris ikke oppgitt» ──");
+  try {
+    const { runOwnerProductImportPriceNotGivenTests } = require("../src/routes/owner-product-import-price-not-given.test") as
+      typeof import("../src/routes/owner-product-import-price-not-given.test");
+    const r = await runOwnerProductImportPriceNotGivenTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("owner-product-import-price-not-given: " + f);
+    console.log(`  owner-product-import-price-not-given: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-product-import-price-not-given: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // Produktimport skive 3b-1: outreach pre-extraction (admin only) — flag-gated
 // POST /admin/product-import/prepare + GET report (JSON / Norwegian md);
 // controls (category label, alcohol, duplicate/unchanged, unanchored price,
@@ -56123,6 +56226,25 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("feature-tiers: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// lokal#1540 r2: single-subject ga grant checks the agent's own vertical_id
+// (rfbAgentSql). Own in-memory DB; swaps the beta-enrollment test DB and console.error
+// (restored in finally) — runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── ownerFeatureAccess ga: agentens egen vertikal ──");
+  try {
+    const { runFeatureTiersGaVerticalTests } = require("../src/owner-features/feature-tiers-ga-vertical.test") as
+      typeof import("../src/owner-features/feature-tiers-ga-vertical.test");
+    const r = await runFeatureTiersGaVerticalTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("feature-tiers-ga-vertical: " + f);
+    console.log(`  feature-tiers-ga-vertical: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("feature-tiers-ga-vertical: unexpected error: " + String(err?.message || err));
   }
 });
 

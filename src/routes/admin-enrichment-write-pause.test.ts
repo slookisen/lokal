@@ -827,6 +827,12 @@ export async function runAdminEnrichmentWritePauseTests(
         // and before each row's write; its test file sets/clears the pause.
         "services/dental-triage-judgement-job.ts",
         "services/dental-triage-judgement-job.test.ts",
+        // Slice V9 (dev-request 2026-09-02-dental-verifier-website-ownership):
+        // the hourly dental-verifier tick skips its run while the dental pause
+        // is on (dentalEnrichmentWritePauseBlock); both files import the
+        // paused-body type only.
+        "services/dental-verifier-scheduler.ts",
+        "services/dental-verifier.test.ts",
       ].sort(),
       "ewp-125: the guard is imported by exactly the gated surfaces, the shared write primitives, its own admin route, and the test files",
     );

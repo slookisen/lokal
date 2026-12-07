@@ -383,8 +383,9 @@ function seedRfb(db: BetterSqlite3.Database): void {
 
   // Ubehandlede forslag til «Testgården Nettside» (4): «Varene dine er hentet»-kortet i eierportalen
   // (dev-request 2026-11-29-rfb-varer-klare-ved-forste-innlogging). En henting ved overtakelse
-  // (kampanje 'owner-prefetch') i går, tre forslag med status 'pending', ett lest av språkmodell-laget
-  // (tier 'llm' = «Sjekk prisen»). Ingen varer er lagt inn av dem; products er urørt.
+  // (kampanje 'owner-prefetch') i går, fire forslag med status 'pending', ett lest av språkmodell-laget
+  // (tier 'llm' = «Sjekk prisen») og ett uten pris på nettsiden («Pris ikke oppgitt», K17 punkt 7).
+  // Ingen varer er lagt inn av dem; products er urørt.
   {
     const fetchedAt = new Date(Date.now() - 86400000).toISOString().slice(0, 19).replace("T", " ");
     const runId = "testmiljo-forslag-1";
@@ -400,14 +401,15 @@ function seedRfb(db: BetterSqlite3.Database): void {
       campaign: "owner-prefetch",
       outcome: "ok",
       tier: "llm",
-      count_new: 3,
+      count_new: 4,
       created_at: fetchedAt,
       finished_at: fetchedAt,
     });
-    const suggestions: Array<{ n: number; name: string; price: number; unit: string; tier: string }> = [
+    const suggestions: Array<{ n: number; name: string; price: number | null; unit: string | null; tier: string }> = [
       { n: 1, name: "Testsyltetøy", price: 65, unit: "glass", tier: "structured" },
       { n: 2, name: "Testeplesaft", price: 45, unit: "liter", tier: "structured" },
       { n: 3, name: "Testkvede", price: 38, unit: "kg", tier: "llm" },
+      { n: 4, name: "Testrømme", price: null, unit: null, tier: "structured" },
     ];
     for (const c of suggestions) {
       insert(db, "product_import_candidates", {
@@ -418,7 +420,7 @@ function seedRfb(db: BetterSqlite3.Database): void {
         name: c.name,
         name_norm: c.name.toLowerCase(),
         price_nok: c.price,
-        price_text: `${c.price} kr`,
+        price_text: c.price === null ? "" : `${c.price} kr`,
         unit: c.unit,
         price_is_from: 0,
         price_excl_vat: 0,

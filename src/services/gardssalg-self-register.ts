@@ -846,15 +846,20 @@ export function getSelfRegisterDraftProfile(providerId: string): SelfRegisterDra
 //
 // Approve (only a row still hidden with self_registered_pending_review):
 //   - catalog_hidden=0, catalog_hidden_reason cleared (the row is public);
-//   - experience_providers.epost = the address the submitter typed, only
-//     now, with field_provenance.epost.source_type='self_registered' (never
-//     a guessed address; an epost already on the row is left as it is);
+//   - the registration's e-mail must be confirmed (email_confirmed_at set),
+//     else 409 email_not_confirmed and nothing changes (skive 4, S4.1);
+//   - experience_providers.epost is never written: the form promises the
+//     typed address is not shown on the profile (skive 4, S4.3). It is used
+//     only for the owner claim row and the login-link mail; epostSet in the
+//     result is always false;
 //   - the owner locks the draft session set (field_provenance.owner_locks)
 //     are kept: they are the owner's own edits;
-//   - the draft claim (mailbox proven by the e-mail code) becomes an
-//     ordinary owner claim through gardssalg-claim's own writes
-//     (promoteSelfRegisteredDraftClaim: used=1, content_source='claim',
-//     claimed_at); any other draft row is revoked;
+//   - the draft claim (mailbox proven by the e-mail code) becomes
+//     ownership through gardssalg-claim's own writes
+//     (promoteSelfRegisteredDraftClaim: a NEW owner row used=1,
+//     content_source='claim', claimed_at); every draft row for the provider
+//     is revoked, so no token that lived in the oa_selfreg_draft cookie is a
+//     session afterwards (skive 4, S4.2);
 //   - a fresh ordinary login link (issueSelfRegisteredOwnerLoginLink) is
 //     mailed to the owner, the mail is filed in the CRM, and IndexNow is
 //     pinged for /kategori/gardssalg/produsent/<slug>.
@@ -1114,7 +1119,8 @@ export type SelfRegisterReviewError =
   | "not_pending_review"
   | "already_approved"
   | "already_rejected"
-  | "registration_not_found";
+  | "registration_not_found"
+  | "email_not_confirmed";
 
 interface ReviewProviderRow {
   id: string;
@@ -1130,6 +1136,7 @@ interface ReviewRegistrationRow {
   id: string;
   submitter_email: string;
   submitter_name: string;
+  email_confirmed_at: string | null;
 }
 
 class ReviewConflict extends Error {
@@ -1163,13 +1170,17 @@ function loadForReview(
   }
   const registration = db
     .prepare(
-      `SELECT id, submitter_email, submitter_name FROM gardssalg_self_registrations
+      `SELECT id, submitter_email, submitter_name, email_confirmed_at FROM gardssalg_self_registrations
         WHERE provider_id = ? AND status = 'pending_review'
         ORDER BY created_at DESC LIMIT 1`,
     )
     .get(providerId) as ReviewRegistrationRow | undefined;
   if (!registration) return { ok: false, error: "registration_not_found" };
   return { ok: true, provider, registration };
+}
+
+function isEmailConfirmed(registration: ReviewRegistrationRow): boolean {
+  return !!(registration.email_confirmed_at && String(registration.email_confirmed_at).trim());
 }
 
 function parseProvenance(raw: string | null | undefined): Record<string, unknown> {
@@ -1198,8 +1209,9 @@ export interface ApprovedSelfRegistration {
   slug: string | null;
   /** The submitter's typed address: the login link's recipient. */
   email: string;
-  /** Whether experience_providers.epost was set from it on this approval. */
-  epostSet: boolean;
+  /** Kept for the response shape; always false since skive 4 (S4.3): the
+   *  approval never writes experience_providers.epost. */
+  epostSet: false;
   /** Whether a draft claim (mailbox proven) became an owner claim now. */
   ownerClaimPromoted: boolean;
   /** The fresh login link's token (mailed only; never in an HTTP response). */
@@ -1213,6 +1225,8 @@ export function approveSelfRegistration(
   const loaded = loadForReview(providerId);
   if (!loaded.ok) return loaded;
   const { provider, registration } = loaded;
+  // S4.1: only a confirmed mailbox may be approved; nothing is written.
+  if (!isEmailConfirmed(registration)) return { ok: false, error: "email_not_confirmed" };
   const db = getDb(VERTICAL);
   // gardssalg-claim is required here (not at module load) to keep this
   // module's import graph as it was for skive 1/2.
@@ -1221,46 +1235,23 @@ export function approveSelfRegistration(
   const at = new Date().toISOString();
   try {
     const approved = db.transaction((): ApprovedSelfRegistration => {
-      // Re-read inside the transaction: the guard below is what makes a
-      // second (or concurrent) approve a 409 that changes nothing.
-      const current = db
-        .prepare(`SELECT epost, field_provenance FROM experience_providers WHERE id = ?`)
-        .get(providerId) as { epost: string | null; field_provenance: string | null } | undefined;
-      const hasEpost = !!(current?.epost && String(current.epost).trim());
-      const epostSet = !hasEpost && isSingleEmailAddress(email);
-      const provenance = parseProvenance(current?.field_provenance);
-      if (epostSet) {
-        provenance.epost = {
-          source_type: SELF_REGISTERED_CLAIM_EMAIL_SOURCE,
-          value: email,
-          fetched_at: at,
-          registration_id: registration.id,
-        };
-      }
-      // owner_locks are left exactly as the draft session stamped them.
+      // The guard below is what makes a second (or concurrent) approve a
+      // 409 that changes nothing. epost and field_provenance are not touched
+      // (S4.3); owner_locks stay exactly as the draft session stamped them.
       const upd = db
         .prepare(
           `UPDATE experience_providers
               SET catalog_hidden = 0,
                   catalog_hidden_reason = NULL,
-                  epost = CASE WHEN @epost_set = 1 THEN @epost ELSE epost END,
-                  field_provenance = @fp,
                   updated_at = datetime('now')
             WHERE id = @id AND catalog_hidden = 1 AND catalog_hidden_reason = @pending`,
         )
-        .run({
-          id: providerId,
-          epost_set: epostSet ? 1 : 0,
-          epost: email,
-          fp: epostSet ? JSON.stringify(provenance) : current?.field_provenance ?? null,
-          pending: SELF_REGISTERED_PENDING_REVIEW_REASON,
-        });
+        .run({ id: providerId, pending: SELF_REGISTERED_PENDING_REVIEW_REASON });
       if (upd.changes !== 1) throw new ReviewConflict("not_pending_review");
       insertReviewAudit(providerId, "catalog_hidden_reason", SELF_REGISTERED_PENDING_REVIEW_REASON, null);
-      if (epostSet) insertReviewAudit(providerId, "epost", null, email);
 
-      // The draft claim (newest live draft row) becomes the owner claim;
-      // any other draft row is revoked.
+      // The draft claim (newest live draft row) gives ownership on a new
+      // owner row; then every draft row for the provider is revoked (S4.2).
       const drafts = db
         .prepare(
           `SELECT id FROM gardssalg_claims
@@ -1271,10 +1262,11 @@ export function approveSelfRegistration(
       let ownerClaimPromoted = false;
       if (drafts.length > 0) {
         ownerClaimPromoted = claimSvc.promoteSelfRegisteredDraftClaim(drafts[0]!.id);
-        for (const d of drafts.slice(1)) {
-          db.prepare(`UPDATE gardssalg_claims SET revoked_at = datetime('now') WHERE id = ? AND revoked_at IS NULL`).run(d.id);
-        }
       }
+      db.prepare(
+        `UPDATE gardssalg_claims SET revoked_at = datetime('now')
+          WHERE provider_id = ? AND draft_mode = 1 AND revoked_at IS NULL`,
+      ).run(providerId);
       const login = isSingleEmailAddress(email) ? claimSvc.issueSelfRegisteredOwnerLoginLink(providerId, email) : null;
 
       db.prepare(
@@ -1286,7 +1278,7 @@ export function approveSelfRegistration(
         providerName: provider.navn,
         slug: provider.slug,
         email,
-        epostSet,
+        epostSet: false,
         ownerClaimPromoted,
         loginToken: login?.token ?? null,
         loginClaimId: login?.claimId ?? null,

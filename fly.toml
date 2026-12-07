@@ -200,6 +200,17 @@ primary_region = 'arn'
   # `fly secrets list -a lokal` before merge. Rollback: remove the line or set
   # it to 'false' (no migration; rows already in needs_review stay there).
   DENTAL_REPEAT_PARK_TO_REVIEW = 'true'
+  # Dental verifier, hourly (A2A dev-request
+  # 2026-09-02-dental-verifier-website-ownership, slice V9; the board's
+  # decision 2026-12-06, Daniel merges). Starts the in-process hourly scheduler
+  # in src/index.ts (also needs ENABLE_DENTAL=1; read as === '1'): one batch of
+  # DENTAL_VERIFIER_BATCH_SIZE (default 30) per hour. A tick is skipped while
+  # the dental write-pause is on, and the job stops for the rest of the UTC day
+  # once it has set 10 clinics inactive (alert row in /admin/runs). The public
+  # text («automatisk hver time, i små partier») says so. A Fly secret with the
+  # same name overrides this line. Rollback: set it to '0' or remove the line
+  # (no migration). Off in testmiljo.env (FLAG_FILE_PROD_EXCEPTIONS).
+  DENTAL_VERIFIER_SCHEDULER_ENABLED = '1'
 
 [[mounts]]
   source = 'lokal_data'
