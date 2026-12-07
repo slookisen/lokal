@@ -167,6 +167,7 @@ import {
   HCR_PRODUCTS_NOT_SUPPORTED,
   HCR_THEME_SPAM_CANDIDATE_REASON,
   HCR_ABOUT_FIRST_PERSON,
+  HCR_ABOUT_NAMES_PERSON,
   HCR_THEME_SPAM_PAGE_ERROR,
   refreshHomepageContent,
   selectHomepageContentRefreshTargetsByIds,
@@ -1048,7 +1049,9 @@ export type RfbHomepageRefreshFn = (
  * refresh_timeout | hijacked | write_failed | homepage_fetch_failed (the
  * refresh reported an error for the agent) | about_write_refused (judges
  * approved, the gate or a changed stored text
- * refused) | about_first_person (V30: candidate written in first person) | about_candidate_rejected (a deterministic guard dropped the
+ * refused) | about_first_person (V30: candidate written in first person) |
+ * about_names_person (candidate names a private person, dev-request
+ * 2026-12-04-rfb-om-oss-tekst-uten-privatpersoners-navn) | about_candidate_rejected (a deterministic guard dropped the
  * page's text) | no_about_candidate (no usable text on the page, the page's
  * text is the stored one, or the gate refused before any judge).
  */
@@ -1082,6 +1085,10 @@ export function rfbAboutRepairReason(
   // V30: first-person candidate stopped by the deterministic guard: its own code.
   if (raced.skipped_unsubstantiated.some((c) => c.agent_id === agentId && c.reason === HCR_ABOUT_FIRST_PERSON)) {
     return { written: false, reason: "about_first_person" };
+  }
+  // A candidate naming a private person, stopped by the same guard: its own code.
+  if (raced.skipped_unsubstantiated.some((c) => c.agent_id === agentId && c.reason === HCR_ABOUT_NAMES_PERSON)) {
+    return { written: false, reason: "about_names_person" };
   }
   const aboutReason = raced.skipped_unsubstantiated.some(
     (c) =>
