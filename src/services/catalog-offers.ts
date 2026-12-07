@@ -185,7 +185,18 @@ export interface FindOffersResult {
   offers: Offer[];
   /** I-S2: only when non-empty; offers.length + category_matches.length ≤ limit. */
   category_matches?: CategoryMatch[];
+  /**
+   * Slice D (A2A dev-request 2026-11-06-rfb-sok-mengde-flerord-og-treffvisning): true when
+   * `near` was the position to search from and it could not be resolved to a place; `note`
+   * says so (NO / EN). Left out otherwise — zero hits near a known place has neither field.
+   */
+  location_not_found?: true;
+  note?: string;
 }
+
+/** The note sent with location_not_found (NO / EN). */
+export const LOCATION_NOT_FOUND_NOTE =
+  "Fant ikke stedet — prøv et annet stedsnavn eller oppgi lat/lng. / Place not found — try another place name or give lat/lng.";
 
 /** The note of a category match (NO / EN), as I-N labels a category match in lokal_search. */
 export function categoryMatchNote(term: string): string {
@@ -337,20 +348,23 @@ async function defaultGeocode(place: string): Promise<{ lat: number; lng: number
 async function resolvePosition(
   params: FindOffersParams,
   geocode: OffersGeocodeFn
-): Promise<{ lat: number; lng: number } | null> {
+): Promise<{ position: { lat: number; lng: number } | null; nearUnresolved: boolean }> {
   if (isValidLatLng(params.lat as number, params.lng as number)) {
-    return { lat: params.lat as number, lng: params.lng as number };
+    return { position: { lat: params.lat as number, lng: params.lng as number }, nearUnresolved: false };
   }
   const near = (params.near || "").trim();
-  if (!near) return null;
+  if (!near) return { position: null, nearUnresolved: false };
+  let position: { lat: number; lng: number } | null = null;
   try {
-    return await geocode(near);
+    position = await geocode(near);
   } catch {
     // Geocode failure must never throw — same posture as
     // enrichParsedWithGeo() in src/routes/mcp.ts. Caller sees an empty
     // offers list, not a 500.
-    return null;
+    position = null;
   }
+  // Slice D: `near` was the position to search from and gave none.
+  return { position, nearUnresolved: !position };
 }
 
 /**
@@ -407,7 +421,8 @@ function offerProducerOf(
  * producer (I-V), nearest first, and fills the rest of the `limit` with
  * category matches (I-S2).
  * Never throws: an unresolvable position or a geocode failure both result in
- * an empty `offers` array rather than an error.
+ * an empty `offers` array rather than an error; when it was `near` that could
+ * not be resolved, with `location_not_found: true` and a `note` (slice D).
  */
 export async function findOffers(params: FindOffersParams, deps: FindOffersDeps = {}): Promise<FindOffersResult> {
   const db = deps.db ?? getDb();
@@ -431,8 +446,9 @@ export async function findOffers(params: FindOffersParams, deps: FindOffersDeps 
   if (qtySplit.quantities.length > 0 && !qtySplit.product) return { term, offers: [], needs_product: true };
   const product = qtySplit.product;
 
-  const position = await resolvePosition(params, geocode);
-  if (!position) return { term, offers: [] };
+  const { position, nearUnresolved } = await resolvePosition(params, geocode);
+  // Slice D: an unresolvable `near` says so (additive); a known place with no hits does not.
+  if (!position) return nearUnresolved ? { term, offers: [], location_not_found: true, note: LOCATION_NOT_FOUND_NOTE } : { term, offers: [] };
 
   // Bounding-box pre-filter (same shape as marketplace-registry.ts discover()
   // step 2, using the shared geo-distance.ts helpers) so the haversine below

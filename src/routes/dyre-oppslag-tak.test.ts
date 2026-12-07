@@ -77,6 +77,10 @@
  *       moved the tannlege_akutt {fylke: "Oslo"} row, captured again: the
  *       answer ends with `tolkning`, and without it is the row's old hash
  *       (dental-acute-filter.test.ts U1 checks the same byte for byte).
+ *       Slice D part 2 (A2A dev-request 2026-11-06-rfb-sok-mengde-flerord-og-
+ *       treffvisning) moved the catalog/offers {q: "honning", near: "zzzqqx"}
+ *       row, captured again: an unresolvable `near` answers
+ *       location_not_found: true and a note (rfb-sok-stedsfeil-tilbud.test.ts).
  *
  * Data: I-Y's fixtures (own in-memory DBs, restored in finally; geocoding
  * offline), the real handlers: MCP tools through a duck-typed server, the

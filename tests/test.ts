@@ -56924,3 +56924,24 @@ runSerial(async () => {
     failures.push("rfb-sok-lagerkilde-tilbud: unexpected error: " + String(err?.message || err));
   }
 });
+
+// A2A dev-request 2026-11-06-rfb-sok-mengde-flerord-og-treffvisning, slice D
+// part 2: findOffers answers location_not_found and a NO / EN note when `near`
+// cannot be resolved, through GET /api/marketplace/catalog/offers and
+// lokal_find_offers; zero hits near a known place is unchanged. Own in-memory
+// DB and a stubbed geocoder fetch (restored in finally), runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── RFB-søk: ukjent sted i tilbudene (skive D, del 2) ──");
+  try {
+    const { runRfbSokStedsfeilTilbudTests } = require("../src/routes/rfb-sok-stedsfeil-tilbud.test") as
+      typeof import("../src/routes/rfb-sok-stedsfeil-tilbud.test");
+    const r = await runRfbSokStedsfeilTilbudTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-sok-stedsfeil-tilbud: " + f);
+    console.log(`  rfb-sok-stedsfeil-tilbud: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-sok-stedsfeil-tilbud: unexpected error: " + String(err?.message || err));
+  }
+});
