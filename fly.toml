@@ -211,6 +211,33 @@ primary_region = 'arn'
   # same name overrides this line. Rollback: set it to '0' or remove the line
   # (no migration). Off in testmiljo.env (FLAG_FILE_PROD_EXCEPTIONS).
   DENTAL_VERIFIER_SCHEDULER_ENABLED = '1'
+  # dev-request 2026-09-02-dental-permanent-triage-needs-review-drain, slice
+  # «påslag av 3c» (Daniel 2026-10-28 point 3.7, A2A
+  # daniel-responses/2026-10-28-live-svar-byggeko-sjekkliste-punkt-3.md).
+  # Turns on 3c-1: a weekly deterministic drain of dental needs_review rows
+  # (Brreg deleted -> inactive, directory homepage -> directory_url/raw, the
+  # verifier's Verified rule -> verified; everything else stays). Read in
+  # src/index.ts and src/services/dental-triage.ts (=== 'true'; also needs
+  # ENABLE_DENTAL=1). runDentalTriage re-checks the dental write-pause before
+  # writing. A Fly secret with the same name overrides this line: check
+  # `fly secrets list -a lokal` before merge. Rollback: set it to 'false' or
+  # remove the line; no migration; rows already written keep their provenance/
+  # exclusion rows. Off in testmiljo.env (FLAG_FILE_PROD_EXCEPTIONS).
+  DENTAL_TRIAGE_JOB_ENABLED = 'true'
+  # dev-request 2026-09-02-dental-permanent-triage-needs-review-drain, slice
+  # «påslag av 3c» (Daniel 2026-10-28 point 3.7, A2A
+  # daniel-responses/2026-10-28-live-svar-byggeko-sjekkliste-punkt-3.md).
+  # Turns on 3c-2: an hourly tick that reads `dental-triage-judgements/` files
+  # in slookisen/A2A and stores the AVVIS / KATALOGKLASSE decisions, re-checking
+  # each row (dental write-pause, still needs_review) in one transaction per
+  # row. Never calls an LLM, sends nothing. Read in
+  # src/services/dental-triage-judgement-job.ts (=== 'true'; scheduled from
+  # src/index.ts only with ENABLE_DENTAL=1). A Fly secret with the same name
+  # overrides this line: check `fly secrets list -a lokal` before merge.
+  # Rollback: set it to 'false' or remove the line; no migration; rows already
+  # written keep their provenance/exclusion rows. Off in testmiljo.env
+  # (FLAG_FILE_PROD_EXCEPTIONS).
+  DENTAL_TRIAGE_JUDGEMENT_JOB_ENABLED = 'true'
 
 [[mounts]]
   source = 'lokal_data'

@@ -88,6 +88,8 @@ export const FLAG_FILE_PROD_EXCEPTIONS: Record<string, string> = {
   RFB_ENRICHMENT_NIGHTLY_ENABLED: "nightly enrichment fetches web pages and calls an LLM",
   VERIFIER_SCHEDULER_ENABLED: "the verifier fetches producers' websites on a timer",
   DENTAL_VERIFIER_SCHEDULER_ENABLED: "the dental verifier fetches clinics' websites and Brreg on a timer",
+  DENTAL_TRIAGE_JOB_ENABLED: "the dental triage job reads Brreg and clinic homepages on a timer",
+  DENTAL_TRIAGE_JUDGEMENT_JOB_ENABLED: "the dental triage judgement job reads judgement files from GitHub on a timer",
   CATALOG_SYNC_SCHEDULER_ENABLED: "the catalog sync fetches web shops on a timer",
   INDEXNOW_SYNC_ENABLED: "pings IndexNow (search engines) on a timer",
   RFB_WD_HEADLESS_FALLBACK_ENABLED: "starts a headless browser against websites (child process, outside the outbound guard)",

@@ -2336,7 +2336,8 @@ if (shouldRunDentalVerifierScheduler()) {
 // DENTAL_TRIAGE_JOB_ENABLED === "true" AND ENABLE_DENTAL=1, and runDentalTriage
 // itself re-checks the flag and the dental write-pause before writing. Wakes
 // every 6 h; runs when the persisted boot_job_state stamp is >= 7 days old, so
-// a restart does not run it twice in a week. Nothing in fly.toml sets the flag.
+// a restart does not run it twice in a week. fly.toml sets the flag to 'true'
+// (påslag av 3c); testmiljo.env keeps it false.
 if (process.env.ENABLE_DENTAL === "1" && process.env.DENTAL_TRIAGE_JOB_ENABLED === "true") {
   const dentalTriageTick = trackJob("dental-triage", async () => {
     try {
@@ -2363,7 +2364,8 @@ if (process.env.ENABLE_DENTAL === "1" && process.env.DENTAL_TRIAGE_JOB_ENABLED =
 // write-pause, still needs_review in the 3c state) in one transaction per row.
 // Never calls an LLM, sends nothing. OFF by default:
 // DENTAL_TRIAGE_JUDGEMENT_JOB_ENABLED === "true" turns it on; flipping it back
-// is the rollback. First tick 13 minutes after boot, hourly after that; an
+// is the rollback. fly.toml sets it to 'true' (påslag av 3c); testmiljo.env
+// keeps it false. First tick 13 minutes after boot, hourly after that; an
 // overlapping tick is skipped.
 if (process.env.ENABLE_DENTAL === "1") {
   let dentalTriageJudgementsRunning = false;
