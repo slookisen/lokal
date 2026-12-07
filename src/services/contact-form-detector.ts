@@ -72,6 +72,10 @@ export type ContactFormSkipReason =
  *                              <select> was not closed by its own </select> (parse5 7.3 still
  *                              lets <textarea>/<keygen> close a select, current browsers do
  *                              not, so what follows lands elsewhere — review r5 B1).
+ *   utdata_for_stor          — the survey would be larger than CONTACT_FORM_OUTPUT_FACTOR × the
+ *                              html + CONTACT_FORM_OUTPUT_SLACK JSON characters (review r8 B1):
+ *                              the page is not cleared; `forms` is empty (formsTotal and
+ *                              pageCaptcha are still reported).
  */
 export type ContactFormUntrustedReason =
   | "html_for_stor"
@@ -80,10 +84,15 @@ export type ContactFormUntrustedReason =
   | "html_avbrutt"
   | "skjema_uten_slutttagg"
   | "noscript_avvik"
-  | "select_avvik";
+  | "select_avvik"
+  | "utdata_for_stor";
 
 export interface ContactFormField {
-  /** The `name` attribute (what the form submits), or null when absent. */
+  /**
+   * The `name` attribute (what the form submits), or null when absent or longer than
+   * FIELD_NAME_MAX_CHARS (review r8 N2: a cut name would submit under the wrong key, so it is
+   * reported as unknown instead).
+   */
   name: string | null;
   /** Lower-cased input type; "textarea" / "select" for those elements. */
   type: string;
@@ -96,7 +105,10 @@ export interface ContactFormField {
 
 /** A submit control (`<button>`, `<input type=submit|image>`) that overrides the form's action or method. */
 export interface ContactFormSubmitAction {
-  /** Absolute URL the control submits to (its `formaction`, else the form's action), or null if unresolvable. */
+  /**
+   * Absolute URL the control submits to (its `formaction`, else the form's action), or null if
+   * unresolvable or longer than CONTACT_FORM_MAX_ACTION_CHARS (null is never same-site).
+   */
   action: string | null;
   /** Its `formmethod`, lower case, or null when it has none (the form's method applies). */
   method: "get" | "post" | "dialog" | null;
@@ -105,14 +117,24 @@ export interface ContactFormSubmitAction {
 export interface DetectedContactForm {
   /** 0-based position among ALL <form> elements on the page. */
   index: number;
-  /** Absolute action URL (the page URL when absent/empty), resolved against <base href>. */
+  /**
+   * Absolute action URL (the page URL when absent/empty), resolved against <base href>; null when
+   * unresolvable or longer than CONTACT_FORM_MAX_ACTION_CHARS (review r8 B1) — null is never
+   * same-site, so such a form is skipped as "annet_domene".
+   */
   action: string | null;
   method: "get" | "post" | "dialog";
   /** First token of accept-charset, lower case, or null. */
   acceptCharset: string | null;
   fields: ContactFormField[];
-  /** Submit controls owned by the form with their own `formaction` / `formmethod` (review B1). */
+  /**
+   * Submit controls owned by the form with their own `formaction` / `formmethod` (review B1), the
+   * first SUBMIT_ACTIONS_MAX_ENTRIES of them (review r8 B1). `sameSiteAsProducer` and `skipReason`
+   * are computed over ALL of them before the cut.
+   */
   submitActions: ContactFormSubmitAction[];
+  /** Submit controls left out of `submitActions` by its entry cap (0 when none). */
+  submitActionsOmitted: number;
   captcha: boolean;
   /** Page, form action AND every submit control's action are on the producer's own host. */
   sameSiteAsProducer: boolean;
@@ -177,6 +199,39 @@ export const UNFILLABLE_ENTRY_MAX_CHARS = 100;
 /** At most this many `unfillableRequired` entries per form; the rest are counted in `unfillableRequiredOmitted`. */
 export const UNFILLABLE_MAX_ENTRIES = 50;
 
+/**
+ * Resolved action URLs (form `action`, each `formaction`) longer than this become null (review r8
+ * B1): one long action (or <base href>) was otherwise copied into every form and every submit
+ * control, 148 KB of HTML → 200 MB of JSON. Null is never same-site (fail closed). 2048 is the
+ * long-standing practical URL limit; a real contact form's action is far shorter.
+ */
+export const CONTACT_FORM_MAX_ACTION_CHARS = 2048;
+/** At most this many `submitActions` per form; the rest are counted in `submitActionsOmitted` (review r8 B1). */
+export const SUBMIT_ACTIONS_MAX_ENTRIES = 50;
+/** A field `name` longer than this is reported as null (review r8 N2). */
+export const FIELD_NAME_MAX_CHARS = 200;
+/**
+ * Hard ceiling on the survey (review r8 B1, owner decision "A+"): when its JSON would be longer than
+ * CONTACT_FORM_OUTPUT_FACTOR × html length + CONTACT_FORM_OUTPUT_SLACK characters, the page is not
+ * cleared (untrustedReason "utdata_for_stor", no forms). The per-field caps above keep ordinary
+ * pages far below it; this closes the whole amplification class (r6/r7/r8) whatever path a later
+ * change opens. The slack covers small pages: a fixed structure per field/form (≈100 chars for a
+ * 7-char `<input>`), the minimum label budget (64 KB) and a few long actions.
+ */
+export const CONTACT_FORM_OUTPUT_FACTOR = 2;
+export const CONTACT_FORM_OUTPUT_SLACK = 256 * 1024;
+
+/**
+ * `s` cut to at most `n` UTF-16 code units without splitting a surrogate pair (review r8 N3): a
+ * high surrogate left as the last unit is dropped too.
+ */
+export function sliceUnits(s: string, n: number): string {
+  if (s.length <= n) return s;
+  if (n <= 0) return "";
+  const last = s.charCodeAt(n - 1);
+  return s.slice(0, last >= 0xd800 && last <= 0xdbff ? n - 1 : n);
+}
+
 /** Attribute values (decoded by the parser; first occurrence wins, as in HTML). */
 type Attrs = Map<string, string>;
 
@@ -235,7 +290,7 @@ const MAX_HINT_CHARS = 2000;
 
 /** Collapse whitespace and cut to MAX_HINT_CHARS. */
 function boundedText(s: string): string {
-  return cleanText(s).slice(0, MAX_HINT_CHARS).trim();
+  return sliceUnits(cleanText(s), MAX_HINT_CHARS).trim();
 }
 
 function classify(type: string, a: Attrs, label: string, labelStar = false): ContactFieldRole {
@@ -730,7 +785,7 @@ function buildModel(doc: DefaultTreeAdapterTypes.Document, html: string): PageMo
     else {
       for (const f of l.fields) {
         if (star) f.labelStar = true;
-        if (f.labelText.length < MAX_HINT_CHARS) f.labelText = `${f.labelText} ${text}`.slice(0, MAX_HINT_CHARS).trim();
+        if (f.labelText.length < MAX_HINT_CHARS) f.labelText = sliceUnits(`${f.labelText} ${text}`, MAX_HINT_CHARS).trim();
       }
     }
   }
@@ -852,6 +907,8 @@ export function detectContactForms(
     if (r === undefined) {
       try {
         r = key ? new URL(key, baseUrl).toString() : new URL(pageUrl).toString();
+        // Too long to report (review r8 B1): null, i.e. never same-site → the form fails closed.
+        if (r.length > CONTACT_FORM_MAX_ACTION_CHARS) r = null;
       } catch {
         r = null;
       }
@@ -882,14 +939,20 @@ export function detectContactForms(
       return label;
     }
     // Over budget: keep a prefix whose escaped length fits, then nothing more for any later field.
-    let cut = label.slice(0, labelBudget);
-    while (cut && JSON.stringify(cut).length - 2 > labelBudget) cut = cut.slice(0, Math.floor(cut.length / 2));
+    let cut = sliceUnits(label, labelBudget);
+    while (cut && JSON.stringify(cut).length - 2 > labelBudget) cut = sliceUnits(cut, Math.floor(cut.length / 2));
     labelBudget = 0;
     return cut.trim();
   };
 
+  /** Output ceiling (review r8 B1, see CONTACT_FORM_OUTPUT_SLACK) and the running size of `forms`. */
+  const outputLimit = CONTACT_FORM_OUTPUT_FACTOR * src.length + CONTACT_FORM_OUTPUT_SLACK;
+  let outputSize = 0;
+  let outputTooBig = false;
+
   const forms: DetectedContactForm[] = [];
   model.forms.forEach((rf, index) => {
+    if (outputTooBig) return;
     const fields: ContactFormField[] = rf.fields.map((f) => {
       const id = f.attrs.get("id");
       const forLabel = id ? model.labelFor.get(id) : undefined;
@@ -901,8 +964,9 @@ export function detectContactForms(
           .filter((v): v is string => !!v)
           .join(" "),
       );
+      const name = f.attrs.get("name") ?? null;
       return {
-        name: f.attrs.get("name") ?? null,
+        name: name !== null && name.length > FIELD_NAME_MAX_CHARS ? null : name,
         type: f.type,
         required: f.type === "hidden" ? false : labelStar || isRequired(f.attrs, labelText),
         maxLength: parseMaxLength(f.attrs.get("maxlength")),
@@ -929,7 +993,9 @@ export function detectContactForms(
     const ac = (rf.attrs.get("accept-charset") || "").trim().split(/[\s,]+/)[0] || "";
 
     // Every submit button the form owns may be the one used; each with a
-    // formaction / formmethod is reported and must stay on the producer's host.
+    // formaction / formmethod must stay on the producer's host. The checks
+    // (sameSiteAsProducer, skipReason) run over ALL of them; only the first
+    // SUBMIT_ACTIONS_MAX_ENTRIES are reported (review r8 B1).
     const submitActions: ContactFormSubmitAction[] = [];
     for (const s of rf.submitters) {
       const hasAction = s.has("formaction");
@@ -941,10 +1007,12 @@ export function detectContactForms(
       });
     }
 
-    const unfillable = fields.filter((f) => f.required && (f.role === "other" || f.role === "optional_checkbox"));
+    const unfillable = rf.fields
+      .map((raw, i) => ({ rawName: raw.attrs.get("name") ?? null, f: fields[i]! }))
+      .filter(({ f }) => f.required && (f.role === "other" || f.role === "optional_checkbox"));
     const unfillableRequired = unfillable
       .slice(0, UNFILLABLE_MAX_ENTRIES)
-      .map((f) => (f.name || f.label || f.type).slice(0, UNFILLABLE_ENTRY_MAX_CHARS));
+      .map(({ rawName, f }) => sliceUnits(rawName || f.label || f.type, UNFILLABLE_ENTRY_MAX_CHARS));
     // Only now, with role / required / unfillable taken from the full text, is each label charged to the budget.
     for (const f of fields) f.label = spendLabel(f.label);
 
@@ -955,6 +1023,7 @@ export function detectContactForms(
       acceptCharset: ac ? ac.toLowerCase() : null,
       fields,
       submitActions,
+      submitActionsOmitted: 0,
       captcha: pageCaptcha || rf.captcha,
       sameSiteAsProducer:
         pageSameSite &&
@@ -969,10 +1038,22 @@ export function detectContactForms(
       skipReason: null,
     };
     detected.skipReason = formSkipReason(detected, messageLength);
+    // Cut only after sameSiteAsProducer and skipReason have seen every submit control.
+    if (submitActions.length > SUBMIT_ACTIONS_MAX_ENTRIES) {
+      detected.submitActions = submitActions.slice(0, SUBMIT_ACTIONS_MAX_ENTRIES);
+      detected.submitActionsOmitted = submitActions.length - SUBMIT_ACTIONS_MAX_ENTRIES;
+    }
+    // Running output size (review r8 B1): stop adding forms once the ceiling is passed, so the
+    // total is never stringified when it could be huge. Each form alone is bounded by the caps.
+    outputSize += jsonLength(detected) + 1;
+    if (outputSize > outputLimit) {
+      outputTooBig = true;
+      return;
+    }
     forms.push(detected);
   });
 
-  return {
+  const survey: ContactFormSurvey = {
     pageUrl,
     pageHost,
     producerDomain,
@@ -982,6 +1063,19 @@ export function detectContactForms(
     forms,
     untrustedReason: untrusted,
   };
+  if (outputTooBig || jsonLength(survey) > outputLimit) {
+    return { ...nothing("utdata_for_stor"), pageCaptcha, formsTotal: model.forms.length };
+  }
+  return survey;
+}
+
+/** JSON length of `v`, or Infinity when it cannot be stringified (a RangeError on a huge string). */
+function jsonLength(v: unknown): number {
+  try {
+    return JSON.stringify(v).length;
+  } catch {
+    return Infinity;
+  }
 }
 
 /**

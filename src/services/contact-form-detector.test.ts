@@ -24,6 +24,12 @@ import {
   CONTACT_FORM_LABEL_BUDGET_MIN,
   UNFILLABLE_ENTRY_MAX_CHARS,
   UNFILLABLE_MAX_ENTRIES,
+  CONTACT_FORM_MAX_ACTION_CHARS,
+  SUBMIT_ACTIONS_MAX_ENTRIES,
+  FIELD_NAME_MAX_CHARS,
+  CONTACT_FORM_OUTPUT_FACTOR,
+  CONTACT_FORM_OUTPUT_SLACK,
+  sliceUnits,
   type ContactFormField,
   type ContactFormSurvey,
   type DetectedContactForm,
@@ -668,7 +674,14 @@ export function runContactFormDetectorTests(opts: { log?: boolean } = {}): TestS
     const r = linearGuard(`r2 B3: ${k} forms sharing an id + ${kb} form= buttons`, (f) =>
       unit.repeat(Math.round(k * f)) + btn.repeat(Math.round(kb * f)),
     );
-    assertEq([r.untrustedReason, r.formsTotal, r.forms[0]?.submitActions.length, r.forms[1]?.submitActions.length], [null, k, kb, 0], "r2 B3: buttons counted once, on the first form");
+    // The full page now exceeds the r8 output ceiling (12 000 reported forms); ownership is checked on a smaller one.
+    assertEq([r.untrustedReason, r.formsTotal, r.forms.length], ["utdata_for_stor", k, 0], "r2 B3: large page rejected by the output ceiling");
+    const small = detectContactForms(unit.repeat(100) + btn.repeat(200), PAGE, SITE);
+    assertEq(
+      [small.untrustedReason, small.formsTotal, small.forms[0]?.submitActions.length, small.forms[0]?.submitActionsOmitted, small.forms[1]?.submitActions.length],
+      [null, 100, 50, 150, 0],
+      "r2 B3: buttons counted once, on the first form",
+    );
   }
 
   // 23f. Review N4: method=dialog (form or formmethod) sends nothing → skip.
@@ -973,9 +986,11 @@ export function runContactFormDetectorTests(opts: { log?: boolean } = {}): TestS
     const r = linearGuard("perf: 10000 forms sharing an id + 20000 form= buttons at depth 200", (f) =>
       "<div>".repeat(200) + unit.repeat(10_000 * f) + btn.repeat(20_000 * f),
     );
+    assertEq([r.untrustedReason, r.formsTotal, r.forms.length], ["utdata_for_stor", 10_000, 0], "perf: large page rejected by the output ceiling (r8)");
+    const smaller = detectContactForms("<div>".repeat(200) + unit.repeat(100) + btn.repeat(200), PAGE, SITE);
     assertEq(
-      [r.untrustedReason, r.formsTotal, r.forms[0]?.submitActions.length, r.forms[1]?.submitActions.length, r.forms[0]?.sameSiteAsProducer],
-      [null, 10_000, 20_000, 0, true],
+      [smaller.untrustedReason, smaller.formsTotal, smaller.forms[0]?.submitActions.length, smaller.forms[0]?.submitActionsOmitted, smaller.forms[1]?.submitActions.length, smaller.forms[0]?.sameSiteAsProducer],
+      [null, 100, 50, 150, 0, true],
       "perf: all buttons on the first form with the id",
     );
 
@@ -1063,21 +1078,21 @@ export function runContactFormDetectorTests(opts: { log?: boolean } = {}): TestS
   // r7 B1: the label budget is per SURVEY, not only per field. One long label shared by 59 000
   // fields (wrapping them, or <label for> on 59 000 equal ids) gave 241 MB of JSON from 0.4–0.7 MB
   // of HTML: every field and every nameless required field carried a copy. Now Σ labels ≤
-  // max(html, 64 KB) and unfillableRequired is ≤ 50 entries of ≤ 100 chars, so the output is at most
-  // 2 × html + a fixed structure per reported field/form (≤ CONTACT_FORM_MAX_ELEMENTS of them).
+  // max(html, 64 KB) and unfillableRequired is ≤ 50 entries of ≤ 100 chars. The r7 claim "output ≤
+  // 2 × html + 128 × CONTACT_FORM_MAX_ELEMENTS + slack" did not hold for many forms (review r8 N1);
+  // it is superseded by the hard ceiling of r8 B1: output ≤ 2 × html + CONTACT_FORM_OUTPUT_SLACK,
+  // else the page is rejected (untrustedReason "utdata_for_stor"). 59 000 tiny fields (≈85 JSON
+  // chars per 7-char <input>) now hit that ceiling; 1 000 fields still show the label semantics.
   {
     const F = `<textarea name="message"></textarea><input type="email" name="e">`;
     const W = "Ord ".repeat(500);
-    const PER_FIELD = 128; // {"name":…,"type":…,"required":…,"maxLength":…,"role":…,"label":""} without name/label text
-    const PER_FORM = 1024 + 2 * PAGE.length;
-    const SLACK = CONTACT_FORM_LABEL_BUDGET_MIN + UNFILLABLE_MAX_ENTRIES * (UNFILLABLE_ENTRY_MAX_CHARS + 8) + 4096;
     const shapes: Array<[string, boolean, (n: number, star: string) => string]> = [
       ["wrap", true, (n, star) => `<form action="/send"><label>${W}${star}${"<input>".repeat(n)}</label>${F}</form>`],
       ["for=", true, (n, star) => `<form action="/send"><label for=x>${W}${star}</label>${"<input id=x>".repeat(n)}${F}</form>`],
     ];
     const cases: Array<[string, number, string]> = [];
     for (const [name] of shapes) {
-      cases.push([name, 5_900, "*"], [name, 5_900, ""], [name, 59_000, "*"]);
+      cases.push([name, 1_000, "*"], [name, 1_000, ""], [name, 59_000, "*"]);
     }
     cases.push(["wrap", 59_000, ""]);
     for (const [name, n, star] of cases) {
@@ -1087,10 +1102,13 @@ export function runContactFormDetectorTests(opts: { log?: boolean } = {}): TestS
       const out = JSON.stringify(s).length;
       const f = s.forms[0];
       const tag = `r7 B1: ${name} ${star ? "with" : "without"} '*', ${n} fields (${html.length} chars → ${out})`;
+      assertEq(out <= CONTACT_FORM_OUTPUT_FACTOR * html.length + CONTACT_FORM_OUTPUT_SLACK, true, `${tag}: output ≤ 2 × html + slack`);
+      if (n > 50_000) {
+        assertEq([s.untrustedReason, s.forms.length, s.formsTotal], ["utdata_for_stor", 0, 1], `${tag}: rejected by the output ceiling`);
+        continue;
+      }
+      assertEq(s.untrustedReason, null, `${tag}: not rejected`);
       assertEq(s.forms.length === 1 && f!.fields.length === n + 2, true, `${tag}: form and all fields reported`);
-      const fieldCount = s.forms.reduce((a, x) => a + x.fields.length, 0);
-      assertEq(out <= 2 * html.length + PER_FIELD * fieldCount + PER_FORM * s.forms.length + SLACK, true, `${tag}: output ≤ 2 × html + structure`);
-      assertEq(out <= 2 * html.length + PER_FIELD * CONTACT_FORM_MAX_ELEMENTS + SLACK, true, `${tag}: output ≤ 2 × html + constant`);
       const labels = s.forms.flatMap((x) => x.fields).reduce((a, x) => a + JSON.stringify(x.label).length - 2, 0);
       assertEq(labels <= Math.max(html.length, CONTACT_FORM_LABEL_BUDGET_MIN), true, `${tag}: Σ labels ${labels} ≤ max(html, 64 KB)`);
       // Semantics on the first fields are those of an ordinary page: full label, "*" = required.
@@ -1110,16 +1128,116 @@ export function runContactFormDetectorTests(opts: { log?: boolean } = {}): TestS
     const plain = only(page(PLAIN_FORM));
     assertEq(plain?.fields.map((x) => x.label.length > 0), [true, true, true, true, true, true, false, true, true], "r7 B1: plain form keeps all labels");
     assertEq(plain?.unfillableRequiredOmitted, 0, "r7 B1: plain form omits no unfillable entry");
-    // A long name is cut in unfillableRequired (the field's own name is kept, it is what the form submits).
+    // A long name is cut in unfillableRequired; the field's own name is reported as null above
+    // FIELD_NAME_MAX_CHARS (r8 N2: a cut name would submit under the wrong key).
     const longName = "n".repeat(500);
     const ln = only(page(`<form action="/send"><input name="${longName}" required>${F}</form>`));
     assertEq(ln?.unfillableRequired, [longName.slice(0, UNFILLABLE_ENTRY_MAX_CHARS)], "r7 B1: unfillable name cut to 100 chars");
-    assertEq(ln?.fields[0]?.name, longName, "r7 B1: field name itself unchanged");
+    assertEq(ln?.fields[0]?.name, null, "r8 N2: a name over 200 chars is reported as null");
+    const okName = "n".repeat(FIELD_NAME_MAX_CHARS);
+    assertEq(only(page(`<form action="/send"><input name="${okName}">${F}</form>`))?.fields[0]?.name, okName, "r8 N2: a 200-char name is kept");
     // Escaping counts: labels of quote characters cost two JSON chars each and stay within budget.
     const q = `"`.repeat(1000);
-    const qs = detectContactForms(`<form action="/send"><label>${q}${"<input>".repeat(5_000)}</label>${F}</form>`, PAGE, SITE);
+    const qs = detectContactForms(`<form action="/send"><label>${q}${"<input>".repeat(1_000)}</label>${F}</form>`, PAGE, SITE);
     const qLabels = qs.forms[0]!.fields.reduce((a, x) => a + JSON.stringify(x.label).length - 2, 0);
     assertEq(qLabels <= CONTACT_FORM_LABEL_BUDGET_MIN, true, `r7 B1: escaped label chars charged to the budget (${qLabels})`);
+  }
+
+  // r8 B1: resolved action URLs were copied into every form and submit control: 148 KB of HTML gave
+  // 200 MB of JSON (and a RangeError at 200 000 chars × 10 000 buttons). Now an action over
+  // CONTACT_FORM_MAX_ACTION_CHARS is null (never same-site → fail closed), submitActions is cut to
+  // SUBMIT_ACTIONS_MAX_ENTRIES per form after the same-site check has seen every button, and the
+  // whole survey is capped at 2 × html + CONTACT_FORM_OUTPUT_SLACK (else "utdata_for_stor").
+  {
+    const F = `<textarea name="message"></textarea><input type="email" name="e">`;
+    const bound = (html: string) => CONTACT_FORM_OUTPUT_FACTOR * html.length + CONTACT_FORM_OUTPUT_SLACK;
+    const repros: Array<[string, string, boolean]> = [
+      ["repro 1: long form action × 2 000 formmethod buttons", `<form action="/${"a".repeat(100_000)}">${F}${"<button formmethod=post>".repeat(2_000)}</form>`, true],
+      ["repro 1b: 200 000-char action × 10 000 buttons", `<form action="/${"a".repeat(200_000)}">${F}${"<button formmethod=post>".repeat(10_000)}</form>`, true],
+      ["repro 2: long <base> × 5 000 formaction buttons", `<base href="https://www.gard.no/${"a".repeat(100_000)}/"><form action="/send">${F}${"<button formaction=b>".repeat(5_000)}</form>`, false],
+      ["repro 3: long <base> × 2 000 forms", `<base href="https://www.gard.no/${"a".repeat(100_000)}/">` + `<form action=x>${F}</form>`.repeat(2_000), true],
+    ];
+    for (const [name, html, formActionCut] of repros) {
+      let s: ContactFormSurvey | undefined;
+      let threw = "";
+      try {
+        s = detectContactForms(html, PAGE, SITE);
+      } catch (e) {
+        threw = String(e);
+      }
+      assertEq(threw, "", `r8 B1: ${name}: no exception`);
+      let out = Infinity;
+      try {
+        out = JSON.stringify(s).length;
+      } catch {
+        /* RangeError: stays Infinity */
+      }
+      assertEq(out <= bound(html), true, `r8 B1: ${name}: output ${out} ≤ 2 × ${html.length} + slack`);
+      assertEq(s?.forms.every((f) => !f.sameSiteAsProducer && f.skipReason !== null), true, `r8 B1: ${name}: no form trusted`);
+      assertEq(
+        s?.forms.every((f) => (f.action === null) === formActionCut && f.submitActions.every((a) => a.action === null)),
+        true,
+        `r8 B1: ${name}: over-long actions reported as null`,
+      );
+      assertEq(s?.forms.every((f) => f.submitActions.length <= SUBMIT_ACTIONS_MAX_ENTRIES), true, `r8 B1: ${name}: submitActions capped`);
+    }
+    // Repro 1 in detail: one form, cut to 50 submitActions with the rest counted, skipped as annet_domene.
+    const r1 = detectContactForms(repros[0]![1], PAGE, SITE);
+    assertEq(
+      [r1.untrustedReason, r1.forms.length, r1.forms[0]?.submitActions.length, r1.forms[0]?.submitActionsOmitted, r1.forms[0]?.skipReason],
+      [null, 1, SUBMIT_ACTIONS_MAX_ENTRIES, 2_000 - SUBMIT_ACTIONS_MAX_ENTRIES, "annet_domene"],
+      "r8 B1: repro 1 → 50 submitActions, 1 950 omitted, annet_domene",
+    );
+    // An action of exactly the limit is kept and same-site; one char more is null.
+    const path = (n: number) => "/" + "p".repeat(n - "https://www.gard.no/".length);
+    const atLimit = only(page(`<form action="${path(CONTACT_FORM_MAX_ACTION_CHARS)}">${F}</form>`));
+    assertEq([atLimit?.action?.length, atLimit?.sameSiteAsProducer], [CONTACT_FORM_MAX_ACTION_CHARS, true], "r8 B1: action at the limit kept");
+    const overLimit = only(page(`<form action="${path(CONTACT_FORM_MAX_ACTION_CHARS + 1)}">${F}</form>`));
+    assertEq([overLimit?.action, overLimit?.sameSiteAsProducer, overLimit?.skipReason], [null, false, "annet_domene"], "r8 B1: action over the limit → null, fail closed");
+    // Fail closed after the cut: a foreign formaction (or a dialog formmethod) on a button past #50.
+    const own = "<button formaction=/send>".repeat(60);
+    const foreign = only(page(`<form action="/send">${F}${own}<button formaction="https://evil.example/x">Send</button></form>`));
+    assertEq(
+      [foreign?.submitActions.length, foreign?.submitActionsOmitted, foreign?.sameSiteAsProducer, foreign?.skipReason],
+      [SUBMIT_ACTIONS_MAX_ENTRIES, 61 - SUBMIT_ACTIONS_MAX_ENTRIES, false, "annet_domene"],
+      "r8 B1: foreign formaction on button #61 still makes the form untrusted",
+    );
+    assertEq(foreign?.submitActions.every((a) => a.action === "https://www.gard.no/send"), true, "r8 B1: the reported 50 are the first ones");
+    const longBtn = only(page(`<form action="/send">${F}${own}<button formaction="${path(CONTACT_FORM_MAX_ACTION_CHARS + 1)}">Send</button></form>`));
+    assertEq([longBtn?.sameSiteAsProducer, longBtn?.skipReason], [false, "annet_domene"], "r8 B1: over-long formaction on button #61 → untrusted");
+    const dialog = only(page(`<form action="/send" method="post">${F}${own}<button formmethod="dialog">Lukk</button></form>`));
+    assertEq(dialog?.skipReason, "metode_dialog", "r8 B1: dialog formmethod on button #61 still seen");
+    // An ordinary page is unchanged.
+    const plain = detectContactForms(page(PLAIN_FORM), PAGE, SITE);
+    assertEq(
+      [plain.untrustedReason, plain.forms[0]?.action, plain.forms[0]?.submitActions, plain.forms[0]?.submitActionsOmitted, plain.forms[0]?.sameSiteAsProducer],
+      [null, "https://www.gard.no/send", [], 0, true],
+      "r8 B1: plain form keeps its action, nothing omitted, not rejected",
+    );
+    const withBtn = only(page(PLAIN_FORM.replace('<button type="submit">', '<button type="submit" formaction="/send2">')));
+    assertEq([withBtn?.submitActions, withBtn?.submitActionsOmitted], [[{ action: "https://www.gard.no/send2", method: null }], 0], "r8 B1: one formaction kept");
+    // Total ceiling: many small forms, each under every per-field cap, together over 2 × html + slack.
+    const many = `<form action="/send">${F}${"<input>".repeat(40)}</form>`.repeat(1_000);
+    const big = detectContactForms(many, PAGE, SITE);
+    assertEq(
+      [big.untrustedReason, big.forms.length, big.formsTotal],
+      ["utdata_for_stor", 0, 1_000],
+      "r8 B1: survey over the ceiling → utdata_for_stor, no forms",
+    );
+    assertEq(JSON.stringify(big).length <= bound(many), true, "r8 B1: the rejection itself is small");
+    const fewer = detectContactForms(`<form action="/send">${F}${"<input>".repeat(40)}</form>`.repeat(50), PAGE, SITE);
+    assertEq([fewer.untrustedReason, fewer.forms.length], [null, 50], "r8 B1: 50 such forms stay under the ceiling");
+    linearGuard("r8 B1: 10 000 buttons with a 200 000-char action", (f) =>
+      `<form action="/${"a".repeat(200_000)}">${F}${"<button formmethod=post>".repeat(Math.round(10_000 * f))}</form>`,
+    );
+    // r8 N3: cuts never split a surrogate pair.
+    assertEq(sliceUnits("ab\u{1F600}c", 3), "ab", "r8 N3: high surrogate at the cut is dropped");
+    assertEq(sliceUnits("ab\u{1F600}c", 4), "ab\u{1F600}", "r8 N3: whole pair kept");
+    assertEq(sliceUnits("abc", 5), "abc", "r8 N3: short string unchanged");
+    const emoji = "\u{1F600}".repeat(1500); // 3 000 code units, the label cut is at 2 000 (even) → shift by one
+    const em = only(page(`<form action="/send"><label>x${emoji}<input name=a></label>${F}</form>`));
+    const lab = em?.fields[0]?.label ?? "";
+    assertEq(lab.length > 0 && !/[\uD800-\uDBFF]$/.test(lab), true, "r8 N3: label cut does not end in a lone high surrogate");
   }
 
   return { passed, failed, failures };
