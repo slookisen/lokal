@@ -38240,6 +38240,20 @@ const _orderActionsA1Promise: Promise<void> = new Promise<void>(r => {
     failed++;
     failures.push("owner-overview-t15b: unexpected error: " + String(err?.message || err));
   }
+  // Enklere eiersider skive 1+2 («Kom i gang», kortere «Oversikt», «Profil»; dev-request
+  // 2026-11-29-eiersider-enklere-kom-i-gang-og-innstillinger) — own in-memory DB.
+  try {
+    const { runOwnerSimplePagesTests } = require("../src/routes/owner-simple-pages.test") as
+      typeof import("../src/routes/owner-simple-pages.test");
+    const sp = await runOwnerSimplePagesTests({ log: false });
+    passed += sp.passed;
+    failed += sp.failed;
+    for (const f of sp.failures) failures.push("owner-simple-pages: " + f);
+    console.log(`  owner-simple-pages: ${sp.passed} passed, ${sp.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-simple-pages: unexpected error: " + String(err?.message || err));
+  }
   // T15c (eierportal «Varer»-siden /eier/:id/varer, the T13 card in the shell; dev-request 2026-10-30-rfb-eierportal-testrunde-1 punkt 9) — own in-memory DB.
   try {
     const { runOwnerItemsPageT15cTests } = require("../src/routes/owner-items-page-t15c.test") as

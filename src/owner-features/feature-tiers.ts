@@ -62,6 +62,7 @@ export const OWNER_FEATURE_TIER_REGISTRY = {
   product_import_outreach: { defaultTier: "pilot", maxTier: "beta", gate: "owner-flag-mode.ts PRODUCT_IMPORT_OUTREACH_ENABLED=pilot" },
   order_email: { defaultTier: "pilot", gate: "owner-flag-mode.ts OWNER_ORDER_EMAIL_ENABLED=pilot" },
   unified_session: { defaultTier: "pilot", gate: "owner-flag-mode.ts OWNER_UNIFIED_SESSION_ENABLED=pilot" },
+  simple_pages: { defaultTier: "pilot", gate: "owner-flag-mode.ts OWNER_SIMPLE_PAGES_ENABLED=pilot" },
   stock_check: { defaultTier: "pilot", gate: "services/stock-check-reminder.ts stockCheckAllowlisted" },
   stock_soft_expiry: { defaultTier: "pilot", gate: "services/stock-soft-expiry.ts stockSoftExpiryActiveFor (STOCK_SOFT_EXPIRY_ENABLED)" },
 } as const satisfies Record<string, { defaultTier: OwnerFeatureTier; maxTier?: "pilot" | "beta"; gate: string }>;
@@ -79,6 +80,7 @@ export const OWNER_PILOT_FLAG_FEATURE: Readonly<Record<string, OwnerFeatureKey>>
   PRODUCT_IMPORT_OUTREACH_ENABLED: "product_import_outreach",
   OWNER_ORDER_EMAIL_ENABLED: "order_email",
   OWNER_UNIFIED_SESSION_ENABLED: "unified_session",
+  OWNER_SIMPLE_PAGES_ENABLED: "simple_pages",
 };
 
 // ── Logging: each ignored entry once per process ────────────────────────────
