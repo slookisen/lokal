@@ -56861,3 +56861,25 @@ runSerial(async () => {
     failures.push("email-agent-header: unexpected error: " + String(err?.message || err));
   }
 });
+
+// A2A dev-request 2026-11-06-rfb-sok-mengde-flerord-og-treffvisning, slice A
+// alone (board decision 2026-12-07): a negation, exception, zero or reduced
+// amount anywhere, or a character outside the whitelist, keeps main's answer
+// (utils/search-claim-guard.ts); a start/end quantity is no product word, a
+// quantity alone asks for a product. Own in-memory DB (restored in finally),
+// runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── RFB-søk: mengde er ikke produktord (skive A, smal) ──");
+  try {
+    const { runRfbSokMengdeFlerordTests } = require("../src/routes/rfb-sok-mengde-flerord.test") as
+      typeof import("../src/routes/rfb-sok-mengde-flerord.test");
+    const r = await runRfbSokMengdeFlerordTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-sok-mengde-flerord: " + f);
+    console.log(`  rfb-sok-mengde-flerord: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-sok-mengde-flerord: unexpected error: " + String(err?.message || err));
+  }
+});
