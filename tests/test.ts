@@ -56924,3 +56924,25 @@ runSerial(async () => {
     failures.push("rfb-sok-lagerkilde-tilbud: unexpected error: " + String(err?.message || err));
   }
 });
+
+// A2A dev-request 2026-11-06-rfb-sok-mengde-flerord-og-treffvisning, slice B:
+// the word path of findOffers (lokal_find_offers, GET /catalog/offers) — only
+// after a zero-hit whole phrase, only whitelisted intent words («norsk», «jeg
+// vil ha» …) removed, 1–2 words left that all match the same product name,
+// never with a claim; the claim table × every removable word equals main.
+// Own in-memory DB (restored in finally), runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── RFB-søk: ordveien i tilbudene (skive B) ──");
+  try {
+    const { runRfbSokOrdveiTests } = require("../src/routes/rfb-sok-ordvei.test") as
+      typeof import("../src/routes/rfb-sok-ordvei.test");
+    const r = await runRfbSokOrdveiTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-sok-ordvei: " + f);
+    console.log(`  rfb-sok-ordvei: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-sok-ordvei: unexpected error: " + String(err?.message || err));
+  }
+});

@@ -3,8 +3,9 @@
  * addendum 2026-12-03 (choice A, Daniel live 2026-12-02): no normalisation of
  * a food search may remove or change a negation, a zero amount or a reduced
  * amount. Slice A is delivered alone (board decision 2026-12-07, choice B):
- * the only normalisation is the start/end quantity extraction of
- * utils/query-quantity.ts. Earlier attempts (PR lokal#1433, #1722, #1735)
+ * the start/end quantity extraction of utils/query-quantity.ts; slice B adds
+ * the narrow word path of services/catalog-offers.ts (offersWordPath), which
+ * also reads these guards. Earlier attempts (PR lokal#1433, #1722, #1735)
  * were rejected because each normalisation found a new way to flip such a
  * claim: «brød uten gluten» offered «Brød med
  * gluten», «syltetøy med lite sukker» offered «Syltetøy med sukker», and
@@ -84,6 +85,34 @@ export const SEARCH_EXCEPTION_WORDS: ReadonlySet<string> = new Set([
   "other", "others", "than", "but", "besides", "excluding", "excl",
 ]);
 
+/**
+ * Endings that make a word a reduced or absent amount: «sukkerredusert»,
+ * «fettreduserte», «laktosearm», «sukkerlett», «sugarlight», «sugarless»,
+ * «sukkerløs», «glutenlaus» (review N1 on lokal#1755: the compound forms
+ * slipped the whole-word lists). An ending counts only after a stem of at
+ * least SEARCH_REDUCED_AMOUNT_SUFFIX_MIN_STEM letters (4 for «arm», so
+ * «farm», «varm», «alarm», «sjarm» hold none), and «lett» not after an «e»
+ * («kotelett», «omelett» are dishes, not «light»). Coarse on purpose: a
+ * phrase with one only gets main's answer.
+ */
+export const SEARCH_REDUCED_AMOUNT_SUFFIXES: readonly string[] = [
+  "redusert", "reduserte", "arm", "arme", "lett", "light", "less", "løs", "løse", "løst", "laus", "lause",
+];
+
+/** The shortest stem before a SEARCH_REDUCED_AMOUNT_SUFFIXES ending (see there). */
+export const SEARCH_REDUCED_AMOUNT_SUFFIX_MIN_STEM = 3;
+
+/** True for a word with a reduced/absent-amount ending (SEARCH_REDUCED_AMOUNT_SUFFIXES). */
+export function isReducedAmountSuffixToken(token: string): boolean {
+  return SEARCH_REDUCED_AMOUNT_SUFFIXES.some((s) => {
+    if (!token.endsWith(s)) return false;
+    const stem = token.slice(0, token.length - s.length);
+    const minStem = s.startsWith("arm") ? 4 : SEARCH_REDUCED_AMOUNT_SUFFIX_MIN_STEM;
+    if (stem.length < minStem) return false;
+    return !(s === "lett" && stem.endsWith("e"));
+  });
+}
+
 /** Zero-amount words, whole words, lower case. A number whose value is 0 counts too (isZeroNumberToken). */
 export const SEARCH_ZERO_WORDS: ReadonlySet<string> = new Set(["null", "zero", "nil"]);
 
@@ -126,15 +155,30 @@ export function searchClaimIn(text: string): { kind: SearchClaimKind; token: str
   if (operator) return { kind: "negation", token: operator[0].trim() };
   // The words as written, and once more with the accents and other marks taken off, so a letter
   // that lower-cases to a letter plus a mark («İkke» → «i̇kke», review r7 N3) or an accented
-  // «ikké» still reads as «ikke». Only ever more claims, never fewer.
-  const folded = String(text ?? "").normalize("NFC").toLowerCase().normalize("NFD").replace(/\p{M}+/gu, "");
-  for (const t of [...claimTokens(text), ...claimTokens(folded)]) {
+  // «ikké» still reads as «ikke». Review N1 on lokal#1755: also the NFKC form (full-width
+  // «ｕｔｅｎ», «ﬁ» ligatures) and the dotless «ı» read as «i» («ıkke»). Only ever more claims, never fewer.
+  for (const t of claimTokenForms(text)) {
     if (isNegationToken(t)) return { kind: "negation", token: t };
     if (SEARCH_EXCEPTION_WORDS.has(t)) return { kind: "exception", token: t };
     if (SEARCH_ZERO_WORDS.has(t) || isZeroNumberToken(t)) return { kind: "zero", token: t };
-    if (SEARCH_REDUCED_AMOUNT_WORDS.has(t)) return { kind: "reduced", token: t };
+    if (SEARCH_REDUCED_AMOUNT_WORDS.has(t) || isReducedAmountSuffixToken(t)) return { kind: "reduced", token: t };
   }
   return null;
+}
+
+/** `text` lower case without marks, with the dotless «ı» as «i». */
+function foldedForClaims(text: string): string {
+  return text.normalize("NFC").toLowerCase().normalize("NFD").replace(/\p{M}+/gu, "").replace(/ı/g, "i");
+}
+
+/**
+ * The claim tokens of `text` in every form the guard reads: as written (NFC),
+ * folded (no marks, «ı» → «i»), and the same two of the NFKC form.
+ */
+export function claimTokenForms(text: string): string[] {
+  const raw = String(text ?? "");
+  const nfkc = raw.normalize("NFKC");
+  return [...claimTokens(raw), ...claimTokens(foldedForClaims(raw)), ...claimTokens(nfkc), ...claimTokens(foldedForClaims(nfkc))];
 }
 
 /**

@@ -89,6 +89,7 @@ import { formatRfbDistanceLabel, shouldSuppressDistance } from "./geo-precision"
 import { PRODUCT_CATEGORY_KEYWORDS } from "./marketplace-registry";
 import { PLATFORM_CATEGORIES, PRODUCT_KEY_TO_PLATFORM } from "./search-enrich";
 import { splitQueryQuantity } from "../utils/query-quantity";
+import { hasProtectedSearchClaim, isPlainSearchText } from "../utils/search-claim-guard";
 
 const BASE_URL = process.env.BASE_URL || "https://rettfrabonden.com";
 
@@ -178,6 +179,12 @@ export interface CategoryMatch {
 export interface FindOffersResult {
   term: string;
   /**
+   * Slice B (A2A dev-request 2026-11-06-rfb-sok-mengde-flerord-og-treffvisning): only when the
+   * whole phrase found nothing and the word path did (offersWordPath): the words the offers
+   * were found for, e.g. «lam» for «norsk lam». Left out otherwise.
+   */
+  matched_term?: string;
+  /**
    * Slice A (A2A dev-request 2026-11-06-rfb-sok-mengde-flerord-og-treffvisning):
    * true when `term` is a quantity only («1kg», «500 g»): there is no product to look for.
    */
@@ -199,6 +206,55 @@ export interface FindOffersDeps {
   geocode?: OffersGeocodeFn;
   /** Injectable for tests — real callers default to `new Date()`. */
   now?: Date;
+  /** Tests only: true gives the whole-phrase answer alone (main's before slice B), never the word path. */
+  wholePhraseOnly?: boolean;
+}
+
+// ─── Slice B: the word path (A2A dev-request 2026-11-06-rfb-sok-mengde-flerord-og-treffvisning) ───
+// Board decision 2026-12-07 (choice B, with the risk role's conditions): seven
+// review rounds each found a new way a word-by-word reading flipped a claim
+// («brød uten gluten» → «Brød med gluten»), and a wrong content match is worse
+// for the buyer than an empty answer. So the word path is narrow:
+// - it runs only when the whole phrase found nothing (no offer, no category
+//   match): a phrase with hits is answered exactly as before;
+// - it only removes words of OFFERS_WORD_PATH_REMOVABLE, a short explicit
+//   whitelist of intent words and «norsk». Every other word stays, claims
+//   («fersk», «økologisk», «hjemmelaget», «kortreist» …) above all;
+// - at least one word is removed, and 1–2 words of letters only, each of at
+//   least OFFERS_WORD_PATH_MIN_WORD_LENGTH, are left;
+// - every word left must match the SAME product name (productNameMatch),
+//   never one of them;
+// - never when the text holds a negation, an exception, a zero or a reduced
+//   amount (hasProtectedSearchClaim), or a character outside the whitelist
+//   (isPlainSearchText, NFC and NFKC).
+// Otherwise the answer is main's. `term` stays what was sent; `matched_term`
+// names the words the offers were found for.
+
+/** The words the word path may remove (lower case, NFC). Locked by src/routes/rfb-sok-ordvei.test.ts. */
+export const OFFERS_WORD_PATH_REMOVABLE: ReadonlySet<string> = new Set([
+  "jeg", "vil", "ha", "kjøpe", "finn", "søk", "hvor", "norsk",
+]);
+
+/** The most words the word path may leave. */
+export const OFFERS_WORD_PATH_MAX_WORDS = 2;
+
+/** The shortest word the word path may leave. */
+export const OFFERS_WORD_PATH_MIN_WORD_LENGTH = 3;
+
+/**
+ * The words the word path looks up for `text` (the search text after the
+ * start/end quantity is taken out), or null when it may not run for `text`
+ * (see the section comment). `raw` is the text as sent, which the guards read.
+ */
+export function offersWordPath(text: string, raw: string = text): string[] | null {
+  if (!isPlainSearchText(raw) || hasProtectedSearchClaim(raw)) return null;
+  if (!isPlainSearchText(text) || hasProtectedSearchClaim(text)) return null;
+  const words = text.normalize("NFC").trim().split(" ").filter((w) => w !== "");
+  const left = words.filter((w) => !OFFERS_WORD_PATH_REMOVABLE.has(w.toLowerCase()));
+  if (left.length === words.length) return null;
+  if (left.length < 1 || left.length > OFFERS_WORD_PATH_MAX_WORDS) return null;
+  if (!left.every((w) => w.length >= OFFERS_WORD_PATH_MIN_WORD_LENGTH && /^\p{L}+$/u.test(w))) return null;
+  return left;
 }
 
 interface RawOfferRow {
@@ -446,68 +502,95 @@ export async function findOffers(params: FindOffersParams, deps: FindOffersDeps 
   // the term is also tried with its first letter upper-cased, or «øl» would
   // miss «Øl fra Lindheim» (an all-caps name is a section header and never
   // reaches `products`).
-  const termLower = product.toLowerCase();
-  const rows = db.prepare(`
-    SELECT
-      p.id AS product_id, p.name AS product_name, p.price_nok, p.unit,
-      p.availability, p.availability_updated_at, p.availability_source,
-      a.id AS agent_id, a.name AS agent_name, a.city AS city,
-      a.lat AS lat, a.lng AS lng, a.geo_precision AS geo_precision,
-      a.is_verified AS is_verified,
-      p.category AS product_category, a.categories AS agent_categories,
-      p.ingredients AS ingredients, p.allergens AS allergens, p.net_weight AS net_weight
-    FROM products p
-    INNER JOIN agents a ON a.id = p.agent_id
-    INNER JOIN agent_knowledge k ON k.agent_id = a.id
-    WHERE a.umbrella_type IS NULL
-      AND a.is_active = 1
-      AND a.lat IS NOT NULL AND a.lng IS NOT NULL
-      AND k.verification_status = 'verified'
-      AND (k.verified_second_line IS NULL OR k.verified_second_line = 0)
-      AND ${publicListableSql("a")}${params.audience === "ai" ? notOwnerHiddenSql("ai_assistants", "a") : ""}
-      AND a.lat BETWEEN ? AND ? AND a.lng BETWEEN ? AND ?
-      AND (LOWER(p.name) LIKE ? ESCAPE '\\' OR LOWER(p.name) LIKE ? ESCAPE '\\')
-  `).all(
-    position.lat - latDeltaDeg, position.lat + latDeltaDeg,
-    position.lng - lngDeltaDeg, position.lng + lngDeltaDeg,
-    likeContaining(termLower), likeContaining(termLower.charAt(0).toUpperCase() + termLower.slice(1))
-  ) as RawOfferRow[];
+  // Slice B: `terms` is [product] for the whole phrase (exactly main's lookup), or
+  // the words of the word path: the LIKE then pre-filters on the longest
+  // word, and every word must match the same name below.
+  const collect = (terms: readonly string[]) => {
+    const likeTerm = terms.reduce((a, t) => (t.length > a.length ? t : a));
+    const termLower = likeTerm.toLowerCase();
+    const rows = db.prepare(`
+      SELECT
+        p.id AS product_id, p.name AS product_name, p.price_nok, p.unit,
+        p.availability, p.availability_updated_at, p.availability_source,
+        a.id AS agent_id, a.name AS agent_name, a.city AS city,
+        a.lat AS lat, a.lng AS lng, a.geo_precision AS geo_precision,
+        a.is_verified AS is_verified,
+        p.category AS product_category, a.categories AS agent_categories,
+        p.ingredients AS ingredients, p.allergens AS allergens, p.net_weight AS net_weight
+      FROM products p
+      INNER JOIN agents a ON a.id = p.agent_id
+      INNER JOIN agent_knowledge k ON k.agent_id = a.id
+      WHERE a.umbrella_type IS NULL
+        AND a.is_active = 1
+        AND a.lat IS NOT NULL AND a.lng IS NOT NULL
+        AND k.verification_status = 'verified'
+        AND (k.verified_second_line IS NULL OR k.verified_second_line = 0)
+        AND ${publicListableSql("a")}${params.audience === "ai" ? notOwnerHiddenSql("ai_assistants", "a") : ""}
+        AND a.lat BETWEEN ? AND ? AND a.lng BETWEEN ? AND ?
+        AND (LOWER(p.name) LIKE ? ESCAPE '\\' OR LOWER(p.name) LIKE ? ESCAPE '\\')
+    `).all(
+      position.lat - latDeltaDeg, position.lat + latDeltaDeg,
+      position.lng - lngDeltaDeg, position.lng + lngDeltaDeg,
+      likeContaining(termLower), likeContaining(termLower.charAt(0).toUpperCase() + termLower.slice(1))
+    ) as RawOfferRow[];
 
-  // I-S: the labels are split off before the limit, so they do not shorten
-  // the page. I-V: one row per producer, its best (compareOfferRows).
-  // I-S2: the free places go to the nearest label producers, one entry each:
-  // per producer the label whose name sorts first (nb). A producer with a
-  // real offer for the term is never one of them: when there are free
-  // places, every such producer is on the page.
-  // Equal distances are common (all rows of one producer, producers placed at
-  // a city centroid) and the query has no ORDER BY, so no choice uses the
-  // rows' order: both lists go by distance, then agent id.
-  // A term shorter than COMPOUND_HEAD_MIN_LENGTH may end a word of a row in its own category.
-  const termCategories = product.length < COMPOUND_HEAD_MIN_LENGTH ? platformCategoriesOf(product) : [];
-  const bestOffer = new Map<string, OfferCandidate>();
-  const firstLabel = new Map<string, OfferCandidate>();
-  for (const r of rows) {
-    const match = productNameMatch(r.product_name, product, termCategories.length > 0 && rowInCategories(r, termCategories));
-    if (!match) continue;
-    const dist = haversineDistanceKm(position.lat, position.lng, r.lat, r.lng);
-    if (dist > radiusKm) continue;
-    // B2b-1: the order path's stock state — the soft-expiry rule when it is active for the
-    // producer (stock-soft-expiry.ts), else exactly computeEffectiveAvailability().
-    const fresh = orderPathStockFreshness(r, now);
-    const x: OfferCandidate = { r, dist, match, availability: fresh.availability, soft: softExpiryFields(fresh) };
-    if (isCategoryLabel({ name: r.product_name, hasPrice: r.price_nok != null, availabilitySource: r.availability_source })) {
-      const prev = firstLabel.get(r.agent_id);
-      if (!prev || compareLabelRows(r, prev.r) < 0) firstLabel.set(r.agent_id, x);
-    } else {
-      const prev = bestOffer.get(r.agent_id);
-      if (!prev || compareOffersForProducer(x, prev, db) < 0) bestOffer.set(r.agent_id, x);
+    // I-S: the labels are split off before the limit, so they do not shorten
+    // the page. I-V: one row per producer, its best (compareOfferRows).
+    // I-S2: the free places go to the nearest label producers, one entry each:
+    // per producer the label whose name sorts first (nb). A producer with a
+    // real offer for the term is never one of them: when there are free
+    // places, every such producer is on the page.
+    // Equal distances are common (all rows of one producer, producers placed at
+    // a city centroid) and the query has no ORDER BY, so no choice uses the
+    // rows' order: both lists go by distance, then agent id.
+    // A term shorter than COMPOUND_HEAD_MIN_LENGTH may end a word of a row in its own category.
+    const termCategories = terms.map((t) => (t.length < COMPOUND_HEAD_MIN_LENGTH ? platformCategoriesOf(t) : []));
+    const bestOffer = new Map<string, OfferCandidate>();
+    const firstLabel = new Map<string, OfferCandidate>();
+    for (const r of rows) {
+      // One term: its match. Several (slice B): each must match this same name; the weakest counts.
+      let match: ProductNameMatch = 3;
+      for (let i = 0; i < terms.length && match > 0; i++) {
+        const m = productNameMatch(r.product_name, terms[i], termCategories[i].length > 0 && rowInCategories(r, termCategories[i]));
+        if (m < match) match = m;
+      }
+      if (!match) continue;
+      const dist = haversineDistanceKm(position.lat, position.lng, r.lat, r.lng);
+      if (dist > radiusKm) continue;
+      // B2b-1: the order path's stock state — the soft-expiry rule when it is active for the
+      // producer (stock-soft-expiry.ts), else exactly computeEffectiveAvailability().
+      const fresh = orderPathStockFreshness(r, now);
+      const x: OfferCandidate = { r, dist, match, availability: fresh.availability, soft: softExpiryFields(fresh) };
+      if (isCategoryLabel({ name: r.product_name, hasPrice: r.price_nok != null, availabilitySource: r.availability_source })) {
+        const prev = firstLabel.get(r.agent_id);
+        if (!prev || compareLabelRows(r, prev.r) < 0) firstLabel.set(r.agent_id, x);
+      } else {
+        const prev = bestOffer.get(r.agent_id);
+        if (!prev || compareOffersForProducer(x, prev, db) < 0) bestOffer.set(r.agent_id, x);
+      }
+    }
+    const offerRows = [...bestOffer.values()].sort(byDistance).slice(0, limit);
+    const matchRows = [...firstLabel.values()]
+      .filter((x) => !bestOffer.has(x.r.agent_id))
+      .sort(byDistance)
+      .slice(0, limit - offerRows.length);
+    return { offerRows, matchRows };
+  };
+
+  // Slice B: the whole phrase first, exactly as main; only when it finds
+  // nothing at all may the word path try (offersWordPath).
+  let { offerRows, matchRows } = collect([product]);
+  let matchedTerm: string | null = null;
+  if (offerRows.length === 0 && matchRows.length === 0 && !deps.wholePhraseOnly) {
+    const words = offersWordPath(product, term);
+    if (words) {
+      const byWords = collect(words);
+      if (byWords.offerRows.length > 0 || byWords.matchRows.length > 0) {
+        ({ offerRows, matchRows } = byWords);
+        matchedTerm = words.join(" ");
+      }
     }
   }
-  const offerRows = [...bestOffer.values()].sort(byDistance).slice(0, limit);
-  const matchRows = [...firstLabel.values()]
-    .filter((x) => !bestOffer.has(x.r.agent_id))
-    .sort(byDistance)
-    .slice(0, limit - offerRows.length);
 
   // One producer shape for offers and category matches.
   const ownerChoices = publicFieldChoicesForMany([...offerRows, ...matchRows].map((x) => x.r.agent_id), { db });
@@ -533,8 +616,9 @@ export async function findOffers(params: FindOffersParams, deps: FindOffersDeps 
     };
   });
 
-  if (matchRows.length === 0) return { term, offers };
-  const note = categoryMatchNote(product);
+  const head = matchedTerm === null ? { term } : { term, matched_term: matchedTerm };
+  if (matchRows.length === 0) return { ...head, offers };
+  const note = categoryMatchNote(matchedTerm ?? product);
   const category_matches: CategoryMatch[] = matchRows.map(({ r, dist }) => ({
     match: "category",
     category: r.product_name.trim(),
@@ -542,7 +626,7 @@ export async function findOffers(params: FindOffersParams, deps: FindOffersDeps 
     note,
     producer: producerOf(r, dist),
   }));
-  return { term, offers, category_matches };
+  return { ...head, offers, category_matches };
 }
 
 // ─── Skive 3: one producer's orderable products (bestillingsknapp) ───────

@@ -806,6 +806,23 @@ export function withStockNotes(result: FindOffersResult): FindOffersResult {
 }
 
 /**
+ * Slice B (A2A dev-request 2026-11-06-rfb-sok-mengde-flerord-og-treffvisning,
+ * lokal_find_offers): a result findOffers found by the word path
+ * (`matched_term`, e.g. «lam» for «norsk lam») also carries `matched_note`,
+ * right after `matched_term`: the offers match those words, not the whole
+ * request, so the assistant does not present the left-out words («norsk») as
+ * a fact about the product. A result without `matched_term` is returned as it is.
+ */
+export function withMatchedNote(result: FindOffersResult): FindOffersResult & { matched_note?: string } {
+  if (!result.matched_term) return result;
+  const { term, matched_term, ...rest } = result;
+  const matched_note = `Ingen vare heter «${term}»; tilbudene under har «${matched_term}» i navnet. Det er ikke bekreftet at de passer ` +
+    `resten av ønsket — spør produsenten. / No product is named «${term}»; the offers below have «${matched_term}» in the name. ` +
+    "It is not confirmed that they fit the rest of the request — ask the producer.";
+  return { term, matched_term, matched_note, ...rest };
+}
+
+/**
  * ChatGPT shows its own step labels for a tool call; without these it strips
  * æ/ø/å from its generated text ("Fant eggtilbud n r bod"). Norwegian step
  * texts per tool, the same `_meta` keys as the Opplevagent MCP
@@ -1882,7 +1899,8 @@ export function registerTools(
       // B2b-2: an offer in the soft window (it carries needs_producer_confirmation,
       // findOffers) also gets the buyer text, so the assistant states the date and
       // that the producer confirms the order. Every other offer is as before.
-      const shown = results.map((r) => withStockNotes(r));
+      // Slice B: a result found by the word path also gets matched_note (withMatchedNote).
+      const shown = results.map((r) => withMatchedNote(withStockNotes(r)));
       const content = [{ type: "text" as const, text: JSON.stringify(shown, null, 2) }];
       // I-Y2: the JSON stays the list of results; the note is its own part.
       if (items.length > MAX_OFFER_ITEMS) content.push({ type: "text" as const, text: offersItemsOmittedText(items) });
