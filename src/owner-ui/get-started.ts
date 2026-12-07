@@ -107,7 +107,7 @@ export interface OwnerGetStartedFacts {
   /** «Du er klar» was already shown once. */
   readyShown: boolean;
   step1: OwnerGetStartedStep1;
-  /** Where step 2 goes (the «Ta imot bestillinger» row in «Mine valg» until «Slik vil du selge» exists). */
+  /** Where step 2 goes: «Slik vil du selge» on «Mine valg» (sale-choice.ts ownerSaleChoiceHref, skive 3). */
   step2Href: string;
 }
 

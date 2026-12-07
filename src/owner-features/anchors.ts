@@ -8,6 +8,7 @@
 // one list:
 //
 //   level card            #niva            (confirm a level → ?endret=<n>#niva)
+//   sale choice           #salg            (skive 3, flag on: ?endret=<n>&ved=salg#salg)
 //   level preview         #niva-forhandsvis, inside #niva (GET ?niva=<level>)
 //   switch row            #valg-<key>      (its confirm panel inside li#valg-<key>)
 //   news question         #gruppe-comms    (the row: #valg-comms.news)
@@ -48,7 +49,7 @@ export function ownerPlannedAnchor(key: string): string {
  */
 export function isOwnerPageAnchor(id: unknown): id is string {
   return typeof id === "string" && id.length <= 120 &&
-    /^(niva|planlagt|endringslogg|gruppe-[a-z_]+|valg-[a-z0-9_.-]+|planlagt-[a-z0-9_.-]+)$/i.test(id);
+    /^(niva|salg|planlagt|endringslogg|gruppe-[a-z_]+|valg-[a-z0-9_.-]+|planlagt-[a-z0-9_.-]+)$/i.test(id);
 }
 
 /**
@@ -105,7 +106,7 @@ export function ownerUndoAnchor(vertical: string, subjectId: string, batchId: nu
 // request carries it and every Location is the T5 one.
 
 /** The syntax of a region id; the page decides which exist (page.ts renderOwnerFeaturesPageFragment). */
-const OWNER_REGION_ID = /^(statistikk|niva|planlagt|endringslogg|mv-toast-slot|gruppe-[a-z_]+)$/;
+const OWNER_REGION_ID = /^(statistikk|niva|salg|planlagt|endringslogg|mv-toast-slot|gruppe-[a-z_]+)$/;
 const OWNER_FRAGMENT_MAX_IDS = 32;
 
 /** `fragment=` → the region ids (deduplicated, as given), or null for anything else. */

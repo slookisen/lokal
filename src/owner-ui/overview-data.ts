@@ -41,7 +41,7 @@ import {
   type OwnerGetStartedFacts, type OwnerGetStartedStep1,
 } from "./get-started";
 import { ownerDashboardActiveFor, type OwnerActionCounts } from "./shell";
-import { ownerRowAnchor } from "../owner-features/anchors";
+import { ownerSaleChoiceHref } from "./sale-choice";
 import type {
   OwnerOverviewModel, OwnerOverviewNewsResult, OwnerOverviewOrders, OwnerOverviewVisibility,
 } from "./overview";
@@ -171,8 +171,8 @@ export function ownerGetStartedFacts(
   return {
     ordersEnabled, orderableCount, orderPortReady, hasItems, contactOnlyChosen,
     dismissed: stored.dismissed, readyShown: stored.readyShown, step1,
-    // The «Ta imot bestillinger» row in «Mine valg» (page.ts OWNER_PAGE_ORDERS_KEY) until «Slik vil du selge» exists (skive 3).
-    step2Href: `/eier/${encodeURIComponent(agentId)}/valg#${ownerRowAnchor("orders.enabled")}`,
+    // Skive 3: «Slik vil du selge» on «Mine valg» (the card only exists with the flag on, as this one).
+    step2Href: ownerSaleChoiceHref(agentId),
   };
 }
 

@@ -599,7 +599,9 @@ export async function runTestmiljoCiTests(opts: { log?: boolean } = {}): Promise
       const base = `/eier/${encodeURIComponent(owner.id)}`;
       for (const t of RFB_OWNER_TAILS) {
         // The owner shell's menu (OWNER_DASHBOARD_ENABLED on) links to every page.
-        await expect200(RFB_HOST, base + t, cookie, t === "" ? [] : [`${base}/ordrer`, `${base}/statistikk`, `${base}/valg`]);
+        // Eiersider skive 3 (OWNER_SIMPLE_PAGES_ENABLED=pilot here): «Slik vil du selge» stands on «Mine valg».
+        const sale = t === "/valg" ? ['id="salg"', ">Slik vil du selge<"] : [];
+        await expect200(RFB_HOST, base + t, cookie, t === "" ? [] : [`${base}/ordrer`, `${base}/statistikk`, `${base}/valg`, ...sale]);
       }
     }
     for (const owner of owners.gardssalg) {

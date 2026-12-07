@@ -38254,6 +38254,19 @@ const _orderActionsA1Promise: Promise<void> = new Promise<void>(r => {
     failed++;
     failures.push("owner-simple-pages: unexpected error: " + String(err?.message || err));
   }
+  // Enklere eiersider skive 3 («Slik vil du selge» on «Mine valg»; same dev-request) — own in-memory DB.
+  try {
+    const { runOwnerSaleChoiceTests } = require("../src/routes/owner-sale-choice.test") as
+      typeof import("../src/routes/owner-sale-choice.test");
+    const sc = await runOwnerSaleChoiceTests({ log: false });
+    passed += sc.passed;
+    failed += sc.failed;
+    for (const f of sc.failures) failures.push("owner-sale-choice: " + f);
+    console.log(`  owner-sale-choice: ${sc.passed} passed, ${sc.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-sale-choice: unexpected error: " + String(err?.message || err));
+  }
   // T15c (eierportal «Varer»-siden /eier/:id/varer, the T13 card in the shell; dev-request 2026-10-30-rfb-eierportal-testrunde-1 punkt 9) — own in-memory DB.
   try {
     const { runOwnerItemsPageT15cTests } = require("../src/routes/owner-items-page-t15c.test") as

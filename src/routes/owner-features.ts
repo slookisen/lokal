@@ -64,6 +64,8 @@ import { affiliationsPerItemEnabled, affiliationsSwitchOffAgentIds, debioSwitchO
 import { producerAffiliationRows } from "../services/producer-affiliations";
 import { debioStatusShownFor } from "../services/knowledge-service";
 import { safeTodayFacts, safeTodayText } from "../owner-features/today-facts";
+import { ownerSimplePagesEnabledFor } from "../owner-ui/get-started";
+import { OWNER_SALE_ANCHOR, OWNER_SALE_POST_TAIL, ownerSaleAnswerLevel, ownerSaleChoiceModel } from "../owner-ui/sale-choice";
 
 // ─────────────────────────────────────────────────────────────────
 // «Mine valg» owner API — dev-request 2026-10-22-rfb-mine-valg-eierbrytere S2a
@@ -616,6 +618,10 @@ router.get("/eier/:agentId/valg", (req: Request, res: Response) => {
       // T15d: with the Statistikk page (dashboard active), «Se all statistikk» goes there.
       statsHref: dashboard && ownerStatsPageActiveFor(agentId, true) ? ownerStatsPagePath(agent.id) : ownerStatsHref(agent.id),
       affiliations: ownerPageAffiliations(db, agentId, resolved),
+      // Enklere eiersider skive 3: «Slik vil du selge» (flag on + owner shell); unset = the page as before.
+      ...(dashboard && ownerSimplePagesEnabledFor(agentId)
+        ? { saleChoice: ownerSaleChoiceModel(db, agentId, resolved, { itemsHref: itemsHref(agentId), action: pagePath(agentId, OWNER_SALE_POST_TAIL) }) }
+        : {}),
     };
     res.setHeader("Cache-Control", "no-store");
     // T9: `?fragment=` → only those regions (same render), after the same gate; a GET writes nothing.
@@ -727,6 +733,52 @@ router.post("/eier/:agentId/valg/niva", express.urlencoded({ extended: false }),
     return backTo(res, agentId, "melding=niva_valgt", anchor);
   } catch (e: any) {
     console.error("[owner-features] POST valg/niva failed:", e);
+    return backTo(res, String(req.params.agentId || ""), "melding=feil", anchor);
+  }
+});
+
+// ─────────────────────────────────────────────────────────────────
+// Enklere eiersider skive 3 — «Slik vil du selge»
+// ─────────────────────────────────────────────────────────────────
+//   POST /eier/:agentId/valg/salg   { svar: bestillinger | kontakt }
+// Only while OWNER_SIMPLE_PAGES_ENABLED is on for the owner and the owner
+// shell is active (else 404, as if the route did not exist). The same checks
+// as the other «Mine valg» POSTs: allowlist (404) → owner session (401) →
+// isVerifiedOwner for THIS agent (403) → Origin check (403) → per-session
+// write limit. An answer is one of today's RFB levels (owner-ui/sale-choice.ts
+// OWNER_SALE_ANSWERS) applied with applyOwnerLevel — the level picker's own
+// write path, so the keys, values, audit rows, batch and level choice are the
+// same as choosing that level today. The order gate is unchanged: a hard
+// requirement missing → nothing is written (applyOwnerLevel → not_ready) and
+// the card lists what is missing. An unknown answer writes nothing.
+router.post("/eier/:agentId/valg/salg", express.urlencoded({ extended: false }), (req: Request, res: Response) => {
+  const anchor = OWNER_SALE_ANCHOR;
+  try {
+    const rawId = String((req.params as any).agentId || "");
+    if (!ownerSimplePagesEnabledFor(rawId)) return simplePage(404, "Fant ikke siden", `<h1>Fant ikke siden</h1>`)(res);
+    const g = pageGate(req);
+    if (!g.ok) return g.send(res);
+    const agentId = g.agentId;
+    if (!ownerDashboardActiveFor(VERTICAL, agentId, true)) return simplePage(404, "Fant ikke siden", `<h1>Fant ikke siden</h1>`)(res);
+    const guard = pageWriteGuard(req, g.token, anchor);
+    if (guard) return guard(res);
+    const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
+    const level = ownerSaleAnswerLevel(body.svar);
+    if (!level) return backTo(res, agentId, "melding=ugyldig", anchor);
+    const out = applyOwnerLevel(VERTICAL, agentId, level, { actor: "owner", detail: sessionEmail(g.token) });
+    // The card itself says what is missing (one line per requirement).
+    if (out.kind === "not_ready") return backTo(res, agentId, "", anchor, { place: false });
+    if (out.kind !== "ok") return backTo(res, agentId, "melding=feil", anchor);
+    if (out.batchId) {
+      console.log(`[owner-features] owner chose sale answer ${String(body.svar)} (level ${level}) for agent ${agentId}: ${out.changed.join(",")}`);
+      return backTo(res, agentId, `endret=${out.batchId}`, anchor);
+    }
+    if (out.skipped.length) {
+      return backTo(res, agentId, `melding=hoppet&nokkel=${encodeURIComponent(out.skipped.map((x) => x.key).join(","))}`, anchor);
+    }
+    return backTo(res, agentId, "melding=ingen_endring", anchor);
+  } catch (e: any) {
+    console.error("[owner-features] POST valg/salg failed:", e);
     return backTo(res, String(req.params.agentId || ""), "melding=feil", anchor);
   }
 });

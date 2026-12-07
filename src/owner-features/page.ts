@@ -73,6 +73,7 @@ import {
 import { OPPLEVAGENT_PRICE_MESSAGE } from "./price-message";
 import { forProdusenterSectionHref, isForProdusenterPageEnabled } from "../routes/rfb-for-produsenter-anchors";
 import { OWNER_TOKEN_CSS } from "../owner-ui/tokens";
+import { OWNER_SALE_ANCHOR, renderOwnerSaleChoice, type OwnerSaleChoiceModel } from "../owner-ui/sale-choice";
 import { OWNER_ENHANCE_SCRIPT, OWNER_STATUS_CSS, OWNER_STATUS_HTML } from "../owner-ui/enhance";
 import { OWNER_COMMS_GROUP_NOTE, OWNER_NEWS_CONSENT_TEXT, OWNER_NEWS_PLACEMENT_QUESTION, OWNER_NOTIFY_GROUP_NOTE } from "./news-consent";
 import { stockSoftExpiryActiveFor } from "../services/stock-soft-expiry";
@@ -262,6 +263,12 @@ export interface OwnerPageModel {
    * included, so they can be shown again). Unset/null = no list (gate shut).
    */
   affiliations?: OwnerPageAffiliations | null;
+  /**
+   * Enklere eiersider skive 3: «Slik vil du selge» at the top of the page
+   * (OWNER_SIMPLE_PAGES_ENABLED on for the owner, with the owner shell).
+   * Unset = no card and the page exactly as before.
+   */
+  saleChoice?: OwnerSaleChoiceModel | null;
 }
 
 /** S3-2: the owner's per-affiliation list. */
@@ -1377,6 +1384,8 @@ export function renderOwnerFeaturesPageRegions(m: OwnerPageModel): OwnerPageRegi
   const levelStatus = m.variant ? null : ownerRfbLevelStatus(m.resolved, m.levelChoice ?? null, registry);
   const ctx: RenderCtx = { m, now: m.now ?? new Date(), explainedAlways: false, explainedLocked: false, noticePlaced: false, confirmPlaced: false, levelStatus };
   const regions: OwnerPageRegion[] = [
+    // Skive 3: the sale choice is the entry (only with m.saleChoice; else no region, as before).
+    ...(m.saleChoice ? [{ id: OWNER_SALE_ANCHOR, html: renderOwnerSaleChoice(m.saleChoice, noticeAtHtml(ctx, OWNER_SALE_ANCHOR)) }] : []),
     { id: "statistikk", html: statsHtml(m) },
     { id: OWNER_ANCHOR_LEVEL, html: levelsHtml(ctx) },
     ...groupRegions(ctx, registry),
@@ -1415,7 +1424,7 @@ export function renderOwnerFeaturesPageBody(m: OwnerPageModel): string {
         ${m.variant?.hideBack ? "" : `<div class="ep-form-actions"><a class="ep-btn ep-btn-secondary" href="${esc(back)}">Tilbake til eierportalen</a></div>
         `}${jumpNavHtml(m, registry)}
       </div>
-      ${m.todayHtml ? `${m.todayHtml}\n      ` : ""}${html("statistikk")}
+      ${m.todayHtml ? `${m.todayHtml}\n      ` : ""}${m.saleChoice ? `${html(OWNER_SALE_ANCHOR)}\n      ` : ""}${html("statistikk")}
       ${html(OWNER_ANCHOR_LEVEL)}
       ${groups}
       ${html(OWNER_ANCHOR_PLANNED)}
