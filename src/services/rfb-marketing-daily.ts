@@ -166,6 +166,7 @@ import {
   HCR_PRODUCTS_EXTRACTION_SKIPPED,
   HCR_PRODUCTS_NOT_SUPPORTED,
   HCR_THEME_SPAM_CANDIDATE_REASON,
+  HCR_ABOUT_FIRST_PERSON,
   HCR_THEME_SPAM_PAGE_ERROR,
   refreshHomepageContent,
   selectHomepageContentRefreshTargetsByIds,
@@ -1047,7 +1048,7 @@ export type RfbHomepageRefreshFn = (
  * refresh_timeout | hijacked | write_failed | homepage_fetch_failed (the
  * refresh reported an error for the agent) | about_write_refused (judges
  * approved, the gate or a changed stored text
- * refused) | about_candidate_rejected (a deterministic guard dropped the
+ * refused) | about_first_person (V30: candidate written in first person) | about_candidate_rejected (a deterministic guard dropped the
  * page's text) | no_about_candidate (no usable text on the page, the page's
  * text is the stored one, or the gate refused before any judge).
  */
@@ -1077,6 +1078,10 @@ export function rfbAboutRepairReason(
     if (last.facts && !last.facts.supported) return { written: false, reason: "about_not_supported" };
     if (last.comparison && last.comparison.verdict !== "BEDRE") return { written: false, reason: "about_not_better" };
     return { written: false, reason: "about_write_refused" };
+  }
+  // V30: first-person candidate stopped by the deterministic guard: its own code.
+  if (raced.skipped_unsubstantiated.some((c) => c.agent_id === agentId && c.reason === HCR_ABOUT_FIRST_PERSON)) {
+    return { written: false, reason: "about_first_person" };
   }
   const aboutReason = raced.skipped_unsubstantiated.some(
     (c) =>

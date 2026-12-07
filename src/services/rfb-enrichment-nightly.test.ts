@@ -164,7 +164,7 @@ const ENV_KEYS = [
 type EnvKey = (typeof ENV_KEYS)[number];
 
 const LONG_ABOUT =
-  "Vi driver en liten gård i Valdres med sau og bier, og selger lammekjøtt, honning og ull direkte fra gården hele året.";
+  "Gården driver en liten gård i Valdres med sau og bier, og selger lammekjøtt, honning og ull direkte fra gården hele året.";
 
 export async function runRfbEnrichmentNightlyTests(opts: { log?: boolean } = {}): Promise<TestSummary> {
   const log = opts.log ?? false;
@@ -1422,7 +1422,7 @@ export async function runRfbEnrichmentNightlyTests(opts: { log?: boolean } = {})
 
       const PAGE =
         `<html><head><title>Grønt Gård</title></head><body><h1>Grønt Gård</h1>` +
-        `<p>Vi selger grønnsaker, honning og lammekjøtt rett fra gården.</p></body></html>`;
+        `<p>Gården selger grønnsaker, honning og lammekjøtt rett fra gården.</p></body></html>`;
       const fetched: string[] = [];
       (globalThis as any).fetch = async (url: any) => {
         fetched.push(String(url));
@@ -1528,7 +1528,7 @@ export async function runRfbEnrichmentNightlyTests(opts: { log?: boolean } = {})
         `<html><head><title>Gård</title></head><body><h1>Gården</h1><p>${body}</p></body></html>`;
       const PAGES: Record<string, string> = {
         "pn-hag.no": page("Fra fjøset: Helmelk, Skummamelk og Sjokolademelk. [hag]"),
-        "pn-genres.no": page("Vi selger egg og honning. [genres]"),
+        "pn-genres.no": page("Gården selger egg og honning. [genres]"),
         "www.facebook.com": page("Helmelk og Skummamelk på Facebook. [fb]"),
         "pn-real.no": page("Lammepølse og spekeskinke. [real]"),
         "pn-c1.no": page("Gårdsegg og honning fra egne bikuber. [c1]"),
