@@ -56904,3 +56904,23 @@ runSerial(async () => {
     failures.push("rfb-sok-treffvisning: unexpected error: " + String(err?.message || err));
   }
 });
+
+// A2A dev-request 2026-11-06-rfb-sok-mengde-flerord-og-treffvisning, slice D:
+// every offer of findOffers / lokal_find_offers carries producer_confirmed
+// (the stock source), whoever the producer is. Own in-memory DB (restored in
+// finally), runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── RFB-søk: lagerkilde i tilbudene (skive D) ──");
+  try {
+    const { runRfbSokLagerkildeTilbudTests } = require("../src/routes/rfb-sok-lagerkilde-tilbud.test") as
+      typeof import("../src/routes/rfb-sok-lagerkilde-tilbud.test");
+    const r = await runRfbSokLagerkildeTilbudTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-sok-lagerkilde-tilbud: " + f);
+    console.log(`  rfb-sok-lagerkilde-tilbud: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-sok-lagerkilde-tilbud: unexpected error: " + String(err?.message || err));
+  }
+});

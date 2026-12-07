@@ -477,7 +477,7 @@ export async function runOrderBestillingerSkive4bTests(opts: { log?: boolean } =
       addProd("p-f3-c", "ag-f3c", "Kontakt-rødbeter", 30, "enrichment", { category: "vegetables" });
       const res3 = await findOffers({ q: "rødbeter", lat: LAT, lng: LNG, radiusKm: 50, limit: 10 }, { db });
       const c = res3.offers.find((x) => x.producer.agent_id === "ag-f3c");
-      assertTrue(!!c && c.producer.can_order === false && !("producer_confirmed" in c), "f3-04: a producer who does not take orders keeps the old shape (no producer_confirmed)");
+      assertTrue(!!c && c.producer.can_order === false && c.producer_confirmed === false, "f3-04: a producer who does not take orders: a scraped row carries producer_confirmed:false too (slice D of dev-request 2026-11-06-…, AC9: on every offer)");
     }
 
     // ════════════════════════════════════════════════════════════════════════

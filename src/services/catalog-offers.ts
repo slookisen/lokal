@@ -149,8 +149,8 @@ export interface Offer {
   unit: string | null;
   availability: string;
   /**
-   * Skive 4 / 4c: present with food_info, and for every offer of a producer who takes orders
-   * (left out otherwise, so such an answer is what it was): the row was stated by the producer, not scraped.
+   * Skive 4 / 4c / slice D: whether the row was stated by the producer (true) or scraped (false). Sent on
+   * every offer since slice D; can_order (on the producer) says whether it can be ordered here.
    */
   producer_confirmed?: boolean;
   /** Skive 4: ingredients / allergens / net weight where stated, shown to the buyer before submit; left out when none is stated. */
@@ -522,9 +522,11 @@ export async function findOffers(params: FindOffersParams, deps: FindOffersDeps 
       price_nok: r.price_nok ?? null,
       unit: r.unit ?? null,
       availability,
-      // Skive 4c (F3): producer_confirmed is sent for every offer of a producer who takes orders (so a scraped
-      // row is a contact choice already in step 2), and for any offer that carries food information.
-      ...(food_info || producer.can_order ? { producer_confirmed: isProducerStatedSource(r.availability_source) } : {}),
+      // Skive 4c (F3) sent producer_confirmed for every offer of a producer who takes orders and for any offer
+      // with food information. Slice D (dev-request 2026-11-06-rfb-sok-mengde-flerord-og-treffvisning): on
+      // every offer — the stock source is a fact of the row (producer-stated or not), whoever the producer is;
+      // can_order still says whether an order can be placed.
+      producer_confirmed: isProducerStatedSource(r.availability_source),
       ...(food_info ? { food_info } : {}),
       ...soft,
       producer,
