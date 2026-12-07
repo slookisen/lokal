@@ -96,6 +96,8 @@ export const FLAG_FILE_PROD_EXCEPTIONS: Record<string, string> = {
   HOMEPAGE_PROVENANCE_HEADLESS_FALLBACK_ENABLED: "starts a headless browser against websites (child process, outside the outbound guard)",
   RFB_SECOND_LINE_VERIFICATION_ENABLED: "the second-line check calls an LLM",
   GS_SECOND_LINE_VERIFICATION_ENABLED: "the gårdssalg second-line check calls an LLM",
+  CLAIM_AUTO_ASSESSMENT_ENABLED: "each new claim fetches the farm's website, Brreg, RDAP and DNS",
+  RFB_DEBIO_CERT_DETAIL_SYNC: "calls Debio's register and certificate API on a 6-hour timer",
 };
 
 /**
