@@ -55725,6 +55725,26 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-10-03-rfb-kontaktskjema-henvendelser, slice 2: the contact-form
+// survey (kartlegging, tørrkjøring — services/contact-form-survey.ts + its admin
+// routes). Fake fetch only, own pinned in-memory DB and env (restored in finally),
+// nothing submitted. runSerial: it swaps process.env and the DB singleton.
+runSerial(async () => {
+  console.log("\n── contact-form-survey: kontaktskjema-kartlegging (tørrkjøring, ingen innsending) ──");
+  try {
+    const { runContactFormSurveyTests } = require("../src/services/contact-form-survey.test") as
+      typeof import("../src/services/contact-form-survey.test");
+    const r = await runContactFormSurveyTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("contact-form-survey: " + f);
+    console.log(`  contact-form-survey: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("contact-form-survey: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // A2A dev-request 2026-08-14-fetch-vegg-headless-fallback, slice R1: POST
 // /admin/experiences-rejected-rejudge — id-based headless re-render + re-judge
 // of `rejected` rows; MATCH + explicit apply moves rejected -> needs_review
