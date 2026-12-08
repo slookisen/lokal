@@ -543,28 +543,41 @@ export const RFB_VERIFIER_SCOPE_SQL = `a.umbrella_type IS NULL AND COALESCE(a.ve
 // the bulk sweep), and the sweep's 30-day no-progress parking does not hold
 // them back. The first run with the second line writes the marker (also when
 // the deterministic checks stop it before the listing is fetched), after which
-// the row is ordinary again: one re-run per profile, no new endpoint. The tag
+// the row is ordinary again: one re-run per profile, no new endpoint. The
+// marker lives in verification_review_reason, which every verifier run
+// rebuilds: a run with the second line OFF drops it, so turning the flag off
+// and on again gives each listing row one more priority re-run. The tag
 // is only a selector here (canonical prefixes only, and no own website in
 // agent_knowledge either); the verifier re-validates it with parseListingUrl.
 // A row the selector matches that does NOT get a listing-evidence run (tag
 // rejected by parseListingUrl, first line passed, …) gets a terminal marker
 // `listing_evidence.status = "not_applicable"` (runVerifierBatch,
-// LISTING_RERUN_SELECTOR_MATCH), so no row is re-run more than once.
+// listingSelectorMatch), so no row is re-run more than once per flag-on period.
+// The SQL tag test and matchesListingRerunTag are the SAME case-sensitive
+// substring test (instr / includes on LISTING_RERUN_TAG_PREFIXES) — never
+// LIKE, which is ASCII case-insensitive and has wildcards (review r2 B1).
 // Columns: agents.url/tags (CREATE TABLE agents), agent_knowledge.
 // verification_review_reason (init.ts ALTER, NOT NULL DEFAULT '{}').
 /** JS twin of listingRerunPendingSql's tag test (canonical prefixes, as the
  *  JSON-quoted array element). PURE. */
+export const LISTING_RERUN_TAG_PREFIXES: readonly string[] = [
+  '"listing_url:https://bondensmarked.no/produsenter/',
+  '"listing_url:https://hanen.no/bedrift/',
+];
+
 export function matchesListingRerunTag(tagsJson: string | null): boolean {
   const t = tagsJson ?? "";
-  return t.includes('"listing_url:https://bondensmarked.no/produsenter/') || t.includes('"listing_url:https://hanen.no/bedrift/');
+  return LISTING_RERUN_TAG_PREFIXES.some((p) => t.includes(p));
 }
+
+// Constant SQL literal for a prefix (no caller data; ' doubled defensively).
+const sqlLiteral = (v: string): string => `'${v.replace(/'/g, "''")}'`;
 
 export function listingRerunPendingSql(): string | null {
   if (process.env.RFB_SECOND_LINE_VERIFICATION_ENABLED !== "true") return null;
   return `(COALESCE(TRIM(a.url), '') = ''
           AND COALESCE(TRIM(k.website), '') = ''
-          AND (a.tags LIKE '%"listing\\_url:https://bondensmarked.no/produsenter/%' ESCAPE '\\'
-               OR a.tags LIKE '%"listing\\_url:https://hanen.no/bedrift/%' ESCAPE '\\')
+          AND (${LISTING_RERUN_TAG_PREFIXES.map((p) => `instr(a.tags, ${sqlLiteral(p)}) > 0`).join(" OR ")})
           AND NOT (json_valid(k.verification_review_reason)
                    AND json_type(k.verification_review_reason, '$.second_line.listing_evidence') IS NOT NULL))`;
 }

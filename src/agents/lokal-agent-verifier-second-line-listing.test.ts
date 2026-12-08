@@ -410,8 +410,53 @@ export function runLokalAgentVerifierSecondLineListingTests(opts: { log?: boolea
       assertEq(verifier.matchesListingRerunTag(JSON.stringify([`listing_url:${BM_URL}`])), true, "g-11: JS tag test: canonical BM tag");
       assertEq(verifier.matchesListingRerunTag(JSON.stringify(["listing_url:https://evil.example/x"])), false, "g-12: JS tag test: other host");
 
+      // ── Section I — review r2 B1: SQL selector == JS twin, case-sensitive ──
+      db.exec(`DELETE FROM agent_knowledge; DELETE FROM agents;`);
+      const table: Array<[string, string, boolean]> = [
+        ["i-bm", `listing_url:${BM_URL}`, true],
+        ["i-hanen", `listing_url:${HANEN_URL}`, true],
+        ["i-uphost", "listing_url:https://HANEN.no/bedrift/x/", false],
+        ["i-mixed", "listing_url:https://Bondensmarked.no/Produsenter/x", false],
+        ["i-upprefix", "LISTING_URL:https://hanen.no/bedrift/x/", false],
+        ["i-underscore", "listing_url:https://bondensmarked.no/produsenter/a_b", true],
+        ["i-percent", "listing_url:https://bondensmarked.no/produsenter/a%b", true],
+        ["i-wild", "listingXurl:https://bondensmarked.no/produsenter/x", false],
+        ["i-other", "listing_url:https://evil.example/produsenter/x", false],
+      ];
+      for (const [id, tag] of table) seedListing(id, { tagUrl: "https://placeholder.invalid/" });
+      const setTags = db.prepare(`UPDATE agents SET tags = ? WHERE id = ?`);
+      for (const [id, tag] of table) setTags.run(JSON.stringify(["source:x", tag]), id);
+      const sqlHits = new Set(
+        (db.prepare(
+          `SELECT a.id FROM agents a JOIN agent_knowledge k ON k.agent_id = a.id WHERE ${verifier.listingRerunPendingSql()}`,
+        ).all() as Array<{ id: string }>).map((r) => r.id),
+      );
+      for (const [id, tag, want] of table) {
+        const js = verifier.matchesListingRerunTag(JSON.stringify(["source:x", tag]));
+        assertEq([sqlHits.has(id), js], [want, want], `i-1 ${id}: SQL selector and JS twin agree (${want})`);
+      }
+      // Upper/mixed-case rows parked: never picked ahead, stay parked, 3 rounds.
+      db.prepare(
+        `UPDATE agent_knowledge SET pending_verify_parked_since = datetime('now','-1 day'), pending_verify_no_progress_count = 3,
+                sweep_processed_at = '2026-12-07T00:00:00Z' WHERE agent_id IN ('i-uphost','i-mixed','i-upprefix')`,
+      ).run();
+      insertAgent.run("i-web", "Nettgård", "https://nettgard.no", "key-i-web", "[]", "[]");
+      insertKnowledge.run("i-web", "post@nettgard.no", "https://nettgard.no", "{}", "pending_verify");
+      for (let round = 1; round <= 3; round++) {
+        const picked = ids(verifier.pickPendingVerifyBatch(db, 20));
+        assertTrue(!picked.some((x) => ["i-uphost", "i-mixed", "i-upprefix"].includes(x)), `i-2.${round}: parked upper/mixed-case tag rows stay parked`);
+        assertTrue(picked.includes("i-web"), `i-3.${round}: website row picked`);
+        assertEq(picked[0], "i-bm", `i-4.${round}: canonical lowercase listing row still first`);
+      }
+      const ib = await run("i-uphost");
+      // When the normal rotation reaches it, the verifier still uses the
+      // listing (parseListingUrl canonicalises the host) — only the re-run
+      // priority / parking bypass does not apply to it.
+      assertEq(ib.listingCalls, ["https://hanen.no/bedrift/x/"], "i-5: upper-case host tag -> only the canonical url is fetched");
+      assertEq(ib.reason.second_line?.listing_evidence?.status, "ok", "i-6: processed normally with its listing");
+
       // ── Section H — review r1 N3 (umbrella contacts scrubbed) + N4 (403) ──
-      for (const v of ["+47 22 05 46 40", "+4722054640", "22 05 46 40", "0047 22-05-46-40", "22.05.46.40"]) {
+      for (const v of ["+47 22 05 46 40", "+4722054640", "22 05 46 40", "0047 22-05-46-40", "22.05.46.40", "(+47) 22 05 46 40", "(+47 )22054640", "post [at] hanen.no", "post(at)hanen.no", "Post@Hanen.no"]) {
         assertEq(ev.scrubUmbrellaContacts(`Ring ${v} nå`), "Ring nå", `h-1: Hanen phone «${v}» scrubbed`);
       }
       assertEq(ev.scrubUmbrellaContacts("Ring 92 05 00 95"), "Ring 92 05 00 95", "h-2: producer phone untouched");

@@ -80,9 +80,10 @@ export function listingMainText(html: string): string {
 
 // The HANEN umbrella's own contact data, scrubbed wherever it sits on the page
 // (not only in <footer>): phone 22 05 46 40 in any common spacing, with or
-// without +47/0047, and post@hanen.no. Never the producer's.
-const HANEN_PHONE_RE = /(?<![\d+])(?:(?:\+|00)\s*47[\s.-]*)?22[\s.-]*05[\s.-]*46[\s.-]*40(?!\d)/g;
-const HANEN_EMAIL_RE = /post@hanen\.no/gi;
+// without +47/0047/(+47), and post@hanen.no (also «post [at] hanen.no» /
+// «post(at)hanen.no»). Never the producer's.
+const HANEN_PHONE_RE = /(?<![\d+])(?:(?:\(\s*(?:\+|00)\s*47\s*\)|(?:\+|00)\s*47)[\s.-]*)?22[\s.-]*05[\s.-]*46[\s.-]*40(?!\d)/g;
+const HANEN_EMAIL_RE = /post\s*(?:@|\[\s*at\s*\]|\(\s*at\s*\))\s*hanen\.no/gi;
 
 /** Removes the umbrella contact strings above from a text. PURE. */
 export function scrubUmbrellaContacts(text: string): string {
