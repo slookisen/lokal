@@ -15,6 +15,13 @@
  *       host for 24 h (injected clock), other clients and hosts unaffected,
  *       switch off records nothing, no IP records nothing, a renewed hit
  *       extends the block, memory bound, log lines without IP or e-mail
+ *   F   S-A6b Fetch Metadata: cross-site / same-site / subresource hits
+ *       register no block; same-origin / none navigation and absent headers
+ *       do; the skip log line carries no IP
+ *   V   S-A6b verified AI readers (V63) are exempt from the trap (sync cache
+ *       and the awaited settle); an unverified client with an AI-reader UA
+ *       is blocked
+ *   Y   S-A6b Retry-After for a trap-blocked client = remaining block time
  *
  * No DB, no HTTP. Standalone: npx tsx src/services/email-reveal-guard.test.ts
  * Wired into tests/test.ts via runEmailRevealGuardTests().
@@ -26,6 +33,10 @@ import {
   EmailRevealStore,
   EmailRevealTrapStore,
   recordEmailRevealTrapHit,
+  settleEmailRevealTrapAiReader,
+  emailRevealTrapRetryAfterSeconds,
+  emailTrapFetchSkip,
+  __emailRevealAiReadersSettledForTesting,
   emailRevealBaseLimit,
   emailRevealGuardEnabled,
   isCcBotUserAgent,
@@ -197,7 +208,8 @@ export async function runEmailRevealGuardTests(opts: { log?: boolean } = {}): Pr
     {
       const lines: string[] = [];
       t = 30_000_000;
-      __resetEmailRevealGuardForTesting({ now: clock, log: (l) => lines.push(l) });
+      // S-A6b: the trap now asks the AI-reader verifier; no list loads here (no network).
+      __resetEmailRevealGuardForTesting({ now: clock, log: (l) => lines.push(l), aiReaders: { ipListFetcher: async () => new Response("no", { status: 404 }) as any } });
       const req = (ip: string | undefined, ua?: string) => ({ ip, headers: ua === undefined ? {} : { "user-agent": ua } }) as any;
       delete process.env.EMAIL_REVEAL_PER_IP_PER_HOUR;
       delete process.env.EMAIL_REVEAL_GUARD_DENTAL;
@@ -210,7 +222,7 @@ export async function runEmailRevealGuardTests(opts: { log?: boolean } = {}): Pr
       eq(recordEmailRevealTrapHit(req(""), "dental"), "no_ip", "T4: no usable IP -> nothing recorded");
       eq(recordEmailRevealTrapHit(req(undefined), "dental"), "no_ip", "T4b: ... also when req.ip is undefined");
       lines.length = 0;
-      eq(recordEmailRevealTrapHit(req("198.51.100.2", "GPTBot/1.2"), "dental"), "blocked", "T5: switch on -> blocked (no exemption for a known AI reader UA)");
+      eq(recordEmailRevealTrapHit(req("198.51.100.2", "GPTBot/1.2"), "dental"), "blocked", "T5: switch on -> blocked (an AI-reader UA alone does not exempt)");
       eq(sorted(revealEmailFor(req("198.51.100.2"), "dental", ["a", "b"])), [], "T6: the blocked client gets no e-mail on any profile");
       eq(sorted(revealEmailFor(req("198.51.100.2"), "dental", ["a"])), [], "T6b: ... also on a profile it was not refused before");
       eq(sorted(revealEmailFor(req("198.51.100.3"), "dental", ["a", "b"])), ["a", "b"], "T7: another IP is unaffected");
@@ -229,6 +241,7 @@ export async function runEmailRevealGuardTests(opts: { log?: boolean } = {}): Pr
       process.env.EMAIL_REVEAL_GUARD_DENTAL = "on";
       const parsed = lines.map((l) => JSON.parse(l));
       const hits = parsed.filter((p) => p.evt === "email_reveal_trap_hit");
+      await __emailRevealAiReadersSettledForTesting();
       eq(hits.map((p) => [p.host, p.reason, p.renewed]), [["dental", "trap_hit", false], ["dental", "trap_hit", false], ["dental", "trap_hit", true]], "T15: one trap_hit log line per recorded hit");
       ok(hits.every((p) => typeof p.client === "string" && p.client.length === 12), "T16: ... with the hashed client id");
       ok(parsed.filter((p) => p.evt === "email_reveal_withheld").every((p) => p.reason === "trap_blocked" && p.revealed === 0), "T17: withheld lines for the blocked client have reason trap_blocked");
@@ -242,6 +255,114 @@ export async function runEmailRevealGuardTests(opts: { log?: boolean } = {}): Pr
       ts.block("rfb", "k5");
       eq([ts.size("rfb"), ts.isBlocked("rfb", "k2"), ts.isBlocked("rfb", "k5")], [1, false, true], "T20: expired blocks are pruned first");
       eq(ts.size("dental"), 0, "T21: hosts are separate");
+    }
+
+    // ── F: Fetch Metadata (S-A6b) ────────────────────────────────────────
+    {
+      const lines: string[] = [];
+      t = 40_000_000;
+      __resetEmailRevealGuardForTesting({ now: clock, log: (l) => lines.push(l) });
+      process.env.EMAIL_REVEAL_GUARD_DENTAL = "on";
+      const req = (ip: string, h: Record<string, string> = {}) => ({ ip, headers: { "user-agent": "Mozilla/5.0", ...h } }) as any;
+      const blocked = (ip: string) => sorted(revealEmailFor(req(ip), "dental", ["a"]))!.length === 0;
+      eq(recordEmailRevealTrapHit(req("192.0.2.10", { "sec-fetch-site": "cross-site", "sec-fetch-dest": "image", "sec-fetch-mode": "no-cors" }), "dental"),
+        "skipped_cross_site", "F1: cross-site <img> hit -> skipped");
+      eq(blocked("192.0.2.10"), false, "F2: ... and that IP still gets e-mail");
+      eq(recordEmailRevealTrapHit(req("192.0.2.11", { "sec-fetch-site": "cross-site", "sec-fetch-dest": "document" }), "dental"), "skipped_cross_site", "F3: cross-site navigation (a link on another site) -> skipped");
+      eq(recordEmailRevealTrapHit(req("192.0.2.12", { "sec-fetch-site": "same-site", "sec-fetch-dest": "document" }), "dental"), "skipped_cross_site", "F4: same-site -> skipped (conservative)");
+      for (const dest of ["image", "script", "style", "font", "iframe", "frame", "embed", "object", "worker", "manifest", "audio", "video", "track", "serviceworker", "sharedworker", "some-future-dest"]) {
+        eq(recordEmailRevealTrapHit(req("192.0.2.13", { "sec-fetch-site": "same-origin", "sec-fetch-dest": dest }), "dental"), "skipped_subresource", `F5: same-origin Sec-Fetch-Dest ${dest} -> skipped`);
+      }
+      eq(recordEmailRevealTrapHit(req("192.0.2.14", { "sec-fetch-dest": "image" }), "dental"), "skipped_subresource", "F6: Sec-Fetch-Dest image without Sec-Fetch-Site -> skipped");
+      eq([blocked("192.0.2.11"), blocked("192.0.2.12"), blocked("192.0.2.13"), blocked("192.0.2.14")], [false, false, false, false], "F7: no skipped hit left a block");
+      eq(recordEmailRevealTrapHit(req("192.0.2.20", { "sec-fetch-site": "same-origin", "sec-fetch-dest": "document", "sec-fetch-mode": "navigate" }), "dental"), "blocked", "F8: same-origin navigation (the hidden link followed) -> blocked");
+      eq(recordEmailRevealTrapHit(req("192.0.2.21", { "sec-fetch-site": "none", "sec-fetch-dest": "document" }), "dental"), "blocked", "F9: typed URL (none) -> blocked");
+      eq(recordEmailRevealTrapHit(req("192.0.2.22", { "sec-fetch-site": "Same-Origin ", "sec-fetch-dest": "EMPTY" }), "dental"), "blocked", "F10: same-origin fetch, any case / spaces -> blocked");
+      eq(recordEmailRevealTrapHit(req("192.0.2.23"), "dental"), "blocked", "F11: no Sec-Fetch headers (legacy client, curl) -> blocked as before");
+      eq(recordEmailRevealTrapHit(req("192.0.2.24", { "sec-fetch-site": "", "sec-fetch-dest": "" }), "dental"), "blocked", "F12: empty Sec-Fetch headers count as absent -> blocked");
+      eq([blocked("192.0.2.20"), blocked("192.0.2.21"), blocked("192.0.2.22"), blocked("192.0.2.23"), blocked("192.0.2.24")], [true, true, true, true, true], "F13: those clients are blocked");
+      eq(emailTrapFetchSkip(req("192.0.2.25", { "sec-fetch-site": "cross-site\n{\"x\":1}" })), { skip: "cross_site", site: "other" }, "F14: an odd header value is logged as \"other\"");
+      const parsed = lines.map((l) => JSON.parse(l));
+      const ignored = parsed.filter((p) => p.evt === "email_reveal_trap_ignored");
+      eq(ignored.length, 20, "F15: one email_reveal_trap_ignored line per skipped hit");
+      eq(ignored[0], { evt: "email_reveal_trap_ignored", host: "dental", skip: "cross_site", site: "cross-site" }, "F16: ... with host, skip reason and the header token only");
+      ok(lines.every((l) => !l.includes("192.0.2.")), "F17: no IP in any log line");
+      delete process.env.EMAIL_REVEAL_GUARD_DENTAL;
+      eq(recordEmailRevealTrapHit(req("192.0.2.30", { "sec-fetch-site": "cross-site" }), "dental"), "off", "F18: switch off -> off (nothing logged)");
+      eq(lines.length, parsed.length, "F19: ... no log line");
+    }
+
+    // ── V: verified AI readers are exempt (S-A6b, V63) ───────────────────
+    {
+      const lines: string[] = [];
+      t = 50_000_000;
+      const { AI_READER_IP_LISTS } = await import("./email-reveal-ai-readers");
+      const listUrl = AI_READER_IP_LISTS["openai-chatgpt-user"].url;
+      let fetches = 0;
+      const fcrdnsHosts: Record<string, string> = { "66.249.66.1": "crawl-66-249-66-1.googlebot.com" };
+      __resetEmailRevealGuardForTesting({
+        now: clock,
+        log: (l) => lines.push(l),
+        aiReaders: {
+          resolver: {
+            reverse: async (ip: string) => { if (fcrdnsHosts[ip]) return [fcrdnsHosts[ip]!]; throw Object.assign(new Error("ENOTFOUND"), { code: "ENOTFOUND" }); },
+            resolve4: async (h: string) => Object.entries(fcrdnsHosts).filter(([, n]) => n === h).map(([ip]) => ip),
+            resolve6: async () => [],
+          },
+          ipListFetcher: async (url: string) => {
+            fetches++;
+            return new Response(url === listUrl ? JSON.stringify({ prefixes: [{ ipv4Prefix: "198.51.100.128/28" }] }) : "no", { status: url === listUrl ? 200 : 404 }) as any;
+          },
+        } as any,
+      });
+      process.env.EMAIL_REVEAL_GUARD_DENTAL = "on";
+      const CHATGPT = "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; ChatGPT-User/1.0; +https://openai.com/bot";
+      const GOOGLE = "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)";
+      const req = (ip: string, ua: string) => ({ ip, headers: { "user-agent": ua } }) as any;
+      const blocked = (ip: string) => sorted(revealEmailFor(req(ip, "Mozilla/5.0"), "dental", ["a"]))!.length === 0;
+      // awaited settle: list not loaded yet -> the settle waits for it, then the hit is exempt
+      await settleEmailRevealTrapAiReader(req("198.51.100.130", CHATGPT), "dental");
+      eq(fetches, 1, "V1: the settle fetched the operator's list");
+      eq(recordEmailRevealTrapHit(req("198.51.100.130", CHATGPT), "dental"), "skipped_ai_reader", "V2: ChatGPT-User from a listed IP -> exempt, also on its first hit");
+      eq(blocked("198.51.100.130"), false, "V3: ... no block");
+      eq(recordEmailRevealTrapHit(req("198.51.100.200", CHATGPT), "dental"), "blocked", "V4: the same UA from an IP outside the list -> blocked (UA alone never exempts)");
+      eq(blocked("198.51.100.200"), true, "V5: ... and that IP is blocked");
+      eq(recordEmailRevealTrapHit(req("198.51.100.131", "Mozilla/5.0"), "dental"), "blocked", "V6: a listed IP without an AI-reader UA -> blocked");
+      // FCrDNS (Googlebot): the settle awaits the lookup
+      await settleEmailRevealTrapAiReader(req("66.249.66.1", GOOGLE), "dental");
+      eq(recordEmailRevealTrapHit(req("66.249.66.1", GOOGLE), "dental"), "skipped_ai_reader", "V7: Googlebot with forward-confirmed rDNS -> exempt after the awaited settle");
+      await settleEmailRevealTrapAiReader(req("203.0.113.66", GOOGLE), "dental");
+      eq(recordEmailRevealTrapHit(req("203.0.113.66", GOOGLE), "dental"), "blocked", "V8: a Googlebot UA whose rDNS fails -> blocked");
+      eq(recordEmailRevealTrapHit(req("66.249.66.1", "CCBot/2.0 Googlebot"), "dental"), "blocked", "V9: a CCBot UA is never exempt, even from a verified IP");
+      const parsed = lines.map((l) => JSON.parse(l));
+      ok(parsed.some((p) => p.evt === "email_reveal_trap_ignored" && p.skip === "ai_reader" && p.operator === "openai"), "V10: the exempt hit is logged (skip ai_reader, operator)");
+      ok(lines.every((l) => !l.includes("198.51.100.") && !l.includes("66.249.66.") && !l.includes("203.0.113.")), "V11: no IP in any log line");
+      delete process.env.EMAIL_REVEAL_GUARD_DENTAL;
+      const before = fetches;
+      __resetEmailRevealGuardForTesting({ now: clock, log: (l) => lines.push(l), aiReaders: { ipListFetcher: async () => { fetches++; return new Response("no", { status: 404 }) as any; } } as any });
+      await settleEmailRevealTrapAiReader(req("198.51.100.130", CHATGPT), "dental");
+      eq(fetches, before, "V12: switch off -> the settle fetches nothing");
+    }
+
+    // ── Y: Retry-After for a trap-blocked client (S-A6b) ─────────────────
+    {
+      t = 60_000_000;
+      __resetEmailRevealGuardForTesting({ now: clock, log: () => {} });
+      const req = (ip: string) => ({ ip, headers: {} }) as any;
+      eq(emailRevealTrapRetryAfterSeconds(req("192.0.2.50"), "dental"), null, "Y1: switch off -> null");
+      process.env.EMAIL_REVEAL_GUARD_DENTAL = "on";
+      eq(emailRevealTrapRetryAfterSeconds(req("192.0.2.50"), "dental"), null, "Y2: not blocked -> null");
+      recordEmailRevealTrapHit(req("192.0.2.50"), "dental");
+      eq(emailRevealTrapRetryAfterSeconds(req("192.0.2.50"), "dental"), 86_400, "Y3: just blocked -> 86400 s");
+      t += 1500;
+      eq(emailRevealTrapRetryAfterSeconds(req("192.0.2.50"), "dental"), 86_399, "Y4: 1.5 s later -> 86399 (rounded up)");
+      t += EMAIL_REVEAL_TRAP_BLOCK_MS - 1500 - 1;
+      eq(emailRevealTrapRetryAfterSeconds(req("192.0.2.50"), "dental"), 1, "Y5: 1 ms left -> 1 s");
+      t += 1;
+      eq(emailRevealTrapRetryAfterSeconds(req("192.0.2.50"), "dental"), null, "Y6: expired -> null");
+      eq(emailRevealTrapRetryAfterSeconds(req(""), "dental"), null, "Y7: no IP -> null");
+      eq(emailRevealTrapRetryAfterSeconds(req("192.0.2.50"), "rfb"), null, "Y8: other host -> null");
+      delete process.env.EMAIL_REVEAL_GUARD_DENTAL;
     }
   } catch (err: any) {
     failed++;

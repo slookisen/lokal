@@ -397,6 +397,57 @@ export async function runDentalProfileEmailRevealTests(opts: { log?: boolean } =
       ok(!((r: HttpResult) => shows(r, 0))(await ((ip: string) => page(ids[0]!, ip))(ip)), "T22: still blocked just before 24 h");
       now += 1;
       ok(((r: HttpResult) => shows(r, 0))(await ((ip: string) => page(ids[0]!, ip))(ip)), "T23: after 24 h the e-mail is back");
+
+      // S-A6b: Fetch Metadata — a third party's <img> does not block; a same-origin navigation does
+      const getH = (path: string, ip: string, extra: Record<string, string>): Promise<HttpResult> => new Promise((resolve, reject) => {
+        const r = http2.request({ host: "127.0.0.1", port, path, method: "GET", headers: { "x-forwarded-for": ip, "user-agent": BROWSER, ...extra } }, (res) => {
+          let text = "";
+          res.setEncoding("utf8");
+          res.on("data", (chunk) => { text += chunk; });
+          res.on("end", () => resolve({ status: res.statusCode ?? 0, text, headers: res.headers }));
+        });
+        r.on("error", reject);
+        r.end();
+      });
+      const imgHit = await getH("/kontakt-arkiv/", "203.0.113.220", { "sec-fetch-site": "cross-site", "sec-fetch-dest": "image", "sec-fetch-mode": "no-cors" });
+      ok(imgHit.status === 200 && imgHit.text === hit.text && imgHit.headers["cache-control"] === "no-store" && imgHit.headers["x-robots-tag"] === "noindex, nofollow",
+        "T27: a cross-site <img> hit gets the same trap answer");
+      ok(((r: HttpResult) => shows(r, 0))(await ((ip: string) => page(ids[0]!, ip))("203.0.113.220")), "T28: ... but registers no block (the IP still gets the e-mail)");
+      await getH("/kontakt-arkiv/", "203.0.113.221", { "sec-fetch-site": "same-origin", "sec-fetch-dest": "document", "sec-fetch-mode": "navigate" });
+      ok(!((r: HttpResult) => shows(r, 0))(await ((ip: string) => page(ids[0]!, ip))("203.0.113.221")), "T29: a same-origin navigation hit (the hidden link followed) blocks as before");
+      ok(trapLines.some((l) => JSON.parse(l).evt === "email_reveal_trap_ignored" && JSON.parse(l).skip === "cross_site"), "T30: the skipped hit is logged (email_reveal_trap_ignored, cross_site)");
+
+      // S-A6b: the trap-blocked «Vis e-post» 429 — Retry-After = remaining block time, neutral text
+      now += 10_000;
+      const trapped = await reveal(ids[2]!, "203.0.113.221");
+      ok(trapped.status === 429 && !leaks(trapped.text, emails[2]!), "T31: trap-blocked -> 429, no address");
+      eq(trapped.headers["retry-after"], String(24 * 60 * 60 - 10), "T32: ... Retry-After = the block's remaining seconds");
+      ok(trapped.text.includes("E-postadressen kan ikke vises herfra akkurat nå. Prøv igjen senere") && !trapped.text.includes("Grensen for hvor mange"),
+        "T33: ... neutral text, no claim that the hourly limit was reached");
+      eq(trapped.headers["cache-control"], "private", "T34: ... still Cache-Control: private");
+      now -= 10_000;
+
+      // S-A6b / V63: a verified AI reader is exempt, also on its first hit (the route waits for the verification)
+      {
+        const { AI_READER_IP_LISTS } = require("../services/email-reveal-ai-readers") as typeof import("../services/email-reveal-ai-readers");
+        const listUrl = AI_READER_IP_LISTS["openai-chatgpt-user"].url;
+        guard.__resetEmailRevealGuardForTesting({
+          now: () => now,
+          log: (l) => trapLines.push(l),
+          aiReaders: {
+            resolver: { reverse: async () => { throw Object.assign(new Error("ENOTFOUND"), { code: "ENOTFOUND" }); }, resolve4: async () => [], resolve6: async () => [] },
+            ipListFetcher: async (url: string) => new Response(url === listUrl ? JSON.stringify({ prefixes: [{ ipv4Prefix: "203.0.113.224/28" }] }) : "no", { status: url === listUrl ? 200 : 404 }) as any,
+          } as any,
+        });
+        const CHATGPT = "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; ChatGPT-User/1.0; +https://openai.com/bot";
+        const aiHit = await get("/kontakt-arkiv/", "203.0.113.230", CHATGPT);
+        ok(aiHit.status === 200 && aiHit.text === hit.text, "T35: a verified AI reader's hit gets the same trap answer");
+        ok(((r: HttpResult) => shows(r, 0))(await ((ip: string) => page(ids[0]!, ip))("203.0.113.230")), "T36: ... and no block, already on its first hit");
+        await get("/kontakt-arkiv/", "203.0.113.240", CHATGPT);
+        ok(!((r: HttpResult) => shows(r, 0))(await ((ip: string) => page(ids[0]!, ip))("203.0.113.240")), "T37: the same AI-reader UA from an unlisted IP is blocked (UA alone never exempts)");
+        await guard.__emailRevealAiReadersSettledForTesting();
+      }
+
       const joined = trapLines.join("\n");
       ok(trapLines.some((l) => JSON.parse(l).evt === "email_reveal_trap_hit" && JSON.parse(l).host === "dental"), "T24: the hit is logged (email_reveal_trap_hit, host dental)");
       ok(trapLines.some((l) => JSON.parse(l).reason === "trap_blocked"), "T25: withheld answers are logged with reason trap_blocked");
