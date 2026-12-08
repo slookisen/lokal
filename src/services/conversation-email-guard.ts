@@ -3,6 +3,13 @@
  * 2026-09-09-epost-eksponering-skjerming-mot-masseinnhosting, S-A5 for the
  * public RFB conversation answers.
  *
+ * S-A6c («strømmer»): with the switch on, the live streams (/api/live, the
+ * AG-UI live stream and the AG-UI run replay) never follow the per-IP
+ * counter: the seller's e-mail is always left out there and no budget is
+ * spent (messageForStream, conversationForStream), and GET
+ * /api/conversations reads at most GUARDED_CONVERSATION_LIST_MAX_LIMIT
+ * conversations (conversationListLimit). Switch off: unchanged.
+ *
  * The seller's auto-reply (conversation-service generateSellerResponse) holds
  * a contact block with the line «✉️ <producer e-mail>». The public
  * conversation answers (REST /api/conversations*, the /api/live and AG-UI
@@ -33,7 +40,7 @@
  */
 
 import type { Request, Response } from "express";
-import { emailRevealGuardEnabled, emailWithheldIds, revealEmailFor } from "./email-reveal-guard";
+import { emailRevealGuardEnabled, emailWithheldIds } from "./email-reveal-guard";
 import { knowledgeService } from "./knowledge-service";
 import { getDb } from "../database/init";
 import { contactFormEnabled, contactFormOnlyIds } from "./contact-form-only";
@@ -214,27 +221,66 @@ function storedSellerOf(conversationId: unknown): string | null {
 }
 
 /**
- * A message broadcast on a live stream, as one listener may get it: with the
- * switch on, a seller message carrying an e-mail follows that listener's rfb
- * counter (`req` = the listener's own stream request). Switch off, or a
- * message without the seller's e-mail: `msg` as given.
+ * A message broadcast on a live stream (/api/live, the AG-UI live stream), as
+ * every listener gets it. S-A6c («strømmer»): with the switch on, a seller
+ * message carrying an e-mail ALWAYS has the seller's e-mail left out (✉️ line
+ * out of the text, the address out of the metadata) and no per-IP counter is
+ * read or spent — an open stream tab must not use up its IP's budget
+ * passively. The answer is therefore the same for every listener: the
+ * callers work it out once per message. S-D2: a contact-form-only seller's
+ * e-mail is always left out too. Both switches off, or a message without
+ * the seller's e-mail: `msg` as given.
  */
-export function messageForListener<M extends MsgLike & { conversationId?: string }>(req: Request, msg: M, cache: Map<string, string | null> = new Map()): M {
+export function messageForStream<M extends MsgLike & { conversationId?: string }>(msg: M, cache: Map<string, string | null> = new Map()): M {
   const guardOn = emailRevealGuardEnabled("rfb");
   const formOn = contactFormEnabled("rfb");
   if ((!guardOn && !formOn) || !msg || msg.senderRole !== "seller") return msg;
   const seller = storedSellerOf(msg.conversationId) ?? msg.senderAgentId ?? null;
   // S-D2: a contact-form-only seller's e-mail is always left out (no budget).
-  const flagged = formOn && !!seller && !!contactFormOnlyIds(getDb(), [seller])?.has(seller);
+  const flagged = !guardOn && formOn && !!seller && !!contactFormOnlyIds(getDb(), [seller])?.has(seller);
   if (!guardOn && !flagged) return msg;
   const emails = sellerEmailsIn(msg, seller, cache);
   if (emails.length === 0) return msg;
-  if (flagged) return messageWithoutEmail(msg, emails);
-  if (seller) {
-    const allowed = revealEmailFor(req, "rfb", [seller]);
-    if (allowed === null || allowed.has(seller)) return msg;
-  }
   return messageWithoutEmail(msg, emails);
+}
+
+/**
+ * messageForStream for one listener (kept for its callers; `req` is no longer
+ * read — a stream never consults the per-IP counter, S-A6c).
+ */
+export function messageForListener<M extends MsgLike & { conversationId?: string }>(_req: Request, msg: M, cache: Map<string, string | null> = new Map()): M {
+  return messageForStream(msg, cache);
+}
+
+/**
+ * A stored conversation replayed on a stream (the AG-UI run replay). S-A6c:
+ * with the switch on, every seller e-mail is left out and no per-IP counter
+ * is read or spent (as withoutSellerEmailAlways). Switch off: exactly
+ * guardConversationEmails (S-D2's contact-form-only sellers; headers as
+ * before).
+ */
+export function conversationForStream<C extends ConvLike>(req: Request, res: Response, conv: C): C {
+  if (emailRevealGuardEnabled("rfb")) return withoutSellerEmailAlways([conv])[0]!;
+  return guardConversationEmails(req, res, [conv])[0]!;
+}
+
+/**
+ * S-A6c: with the switch on, GET /api/conversations reads at most this many
+ * conversations (each is a seller lookup and a counter step).
+ */
+export const GUARDED_CONVERSATION_LIST_MAX_LIMIT = 50;
+
+/**
+ * The `limit` GET /api/conversations reads for a `?limit=` value. Switch off:
+ * exactly as before (`parseInt(raw) || 50`, no upper bound). Switch on: a
+ * whole number from 1 to GUARDED_CONVERSATION_LIST_MAX_LIMIT; a larger value
+ * is capped, an invalid, zero or negative one reads the cap.
+ */
+export function conversationListLimit(raw: unknown): number {
+  const n = parseInt(raw as string) || 50;
+  if (!emailRevealGuardEnabled("rfb")) return n;
+  if (!Number.isFinite(n) || n < 1) return GUARDED_CONVERSATION_LIST_MAX_LIMIT;
+  return Math.min(n, GUARDED_CONVERSATION_LIST_MAX_LIMIT);
 }
 
 /**
