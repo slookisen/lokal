@@ -116,7 +116,7 @@ export async function runFeatureTiersTests(opts: { log?: boolean } = {}): Promis
   try {
     // ── Registry + default ──────────────────────────────────────────────
     check("registry: every key defaults to pilot", OWNER_FEATURE_KEYS.every((k) => OWNER_FEATURE_TIER_REGISTRY[k].defaultTier === "pilot"));
-    for (const k of ["dashboard", "mine_valg", "orders", "product_import", "product_import_outreach", "order_email", "unified_session", "stock_check", "stock_soft_expiry"]) {
+    for (const k of ["dashboard", "mine_valg", "orders", "product_import", "product_import_outreach", "order_email", "unified_session", "stock_check", "stock_soft_expiry", "webshop_link"]) {
       check(`registry: has ${k}`, isOwnerFeatureKey(k));
     }
     check("registry: every pilot-capable owner flag maps to a key",

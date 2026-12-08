@@ -54729,6 +54729,27 @@ runSerial(async () => {
   }
 });
 
+// «Kjøp i nettbutikken» skive 2 (A2A dev-request 2026-11-21-rfb-kjop-i-
+// nettbutikken-for-produsenter-med-egen-butikk): the link rule (AK3), the
+// «Mine valg» switch orders.webshop behind RFB_WEBSHOP_LINK_ENABLED (flag off
+// = coming_soon, orders.enabled as before — AK4), mutual exclusion with
+// orders.enabled (T4 / T6), no link product (T5), the pilot list. Swaps
+// getDb() and env — runSerial.
+runSerial(async () => {
+  console.log("\n── kjøp i nettbutikken skive 2: eiervalget orders.webshop ──");
+  try {
+    const { runWebshopLinkTests } = require("./webshop-link.test") as typeof import("./webshop-link.test");
+    const r = await runWebshopLinkTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("webshop-link: " + f);
+    console.log(`  webshop-link: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("webshop-link: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-09-09-epost-eksponering-skjerming-mot-masseinnhosting,
 // slice 1: the per-IP e-mail limit (services/email-reveal-guard.ts — switch
 // per host, default off; CCBot never; shared counter per host) and its wiring

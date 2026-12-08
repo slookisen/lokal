@@ -4921,6 +4921,17 @@ function initSchema(db: Database.Database): void {
     try { db.exec(stmt); } catch { /* already exists — expected */ }
   }
 
+  // A2A dev-request 2026-11-21-rfb-kjop-i-nettbutikken-for-produsenter-med-
+  // egen-butikk, skive 2: the «Mine valg» switch orders.webshop («Send kunden
+  // til nettbutikken min») — one truth, written only through the registry's
+  // storage adapter (services/webshop-link.ts WEBSHOP_LINK_ADAPTER). 0 (default)
+  // = off for every existing and new row. Read only while
+  // RFB_WEBSHOP_LINK_ENABLED is on; with the flag off it stands without effect
+  // (the rollback). Same try/catch-duplicate-column guard as above.
+  try {
+    db.exec(`ALTER TABLE agents ADD COLUMN webshop_link_opt_in INTEGER NOT NULL DEFAULT 0`);
+  } catch { /* already exists — expected */ }
+
   // confirm_token is now a lookup key (the /produsent/ordre/:token page), so
   // index it. UNIQUE preferred (it's a capability token, 16 random bytes) —
   // but this must NEVER be able to break boot on an existing prod DB, so a
