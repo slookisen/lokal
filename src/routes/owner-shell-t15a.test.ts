@@ -365,7 +365,8 @@ export async function runOwnerShellT15aTests(opts: { log?: boolean } = {}): Prom
         <p>Rediger profilinformasjonen din. Endringer logges og er synlige for support.</p>
 `)
         .replace(`<h2>Profilinformasjon</h2>\n        <p>${pr.OWNER_PORTAL_PROFILE_INTRO}</p>`, `<h2>Profilinformasjon</h2>`)
-        .split(`href="/eier/${encodeURIComponent(ON_ID)}/varer">Gå til varene dine`).join(`href="/eier/${encodeURIComponent(ON_ID)}/portal#bestillbare-varer">Gå til varene dine`);
+        // Småfeil punkt 2: «Gå til varene dine» (items) or «Gå til varene» (0 items) — same href swap.
+        .split(`href="/eier/${encodeURIComponent(ON_ID)}/varer">Gå til varene`).join(`href="/eier/${encodeURIComponent(ON_ID)}/portal#bestillbare-varer">Gå til varene`);
     };
     for (const p of PAGES) {
       const r = on[`${p}:${ON_ID}`];

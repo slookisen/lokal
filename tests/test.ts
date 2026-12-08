@@ -57019,3 +57019,25 @@ runSerial(async () => {
     failures.push("rfb-sok-stedsfeil-tilbud: unexpected error: " + String(err?.message || err));
   }
 });
+
+// A2A dev-request 2026-11-29-rfb-smaafeil-fra-testen-av-eiersidene, punkt 1–4
+// (styret T9): «På lager» / «Utsolgt» in /handleliste, «Dette mangler» on
+// «Mine valg» before and after a refused switch-on, «Varer» ↔ «Mine valg»
+// without a ring, and «Mine ordrer» when orders are off. Own in-memory DB,
+// swaps getDb() + the cart DB + env + module cache (restored in finally) —
+// runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── småfeil fra testen av eiersidene (punkt 1–4) ──");
+  try {
+    const { runOwnerSmaafeilEiersiderTests } = require("../src/routes/owner-smaafeil-eiersider.test") as
+      typeof import("../src/routes/owner-smaafeil-eiersider.test");
+    const r = await runOwnerSmaafeilEiersiderTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("owner-smaafeil-eiersider: " + f);
+    console.log(`  owner-smaafeil-eiersider: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-smaafeil-eiersider: unexpected error: " + String(err?.message || err));
+  }
+});

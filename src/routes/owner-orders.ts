@@ -24,6 +24,7 @@ import { verifyOwnerSession, ownerSessionAllows, isVerifiedOwner } from "./owner
 import { ownerDashboardActiveFor, renderOwnerShellStart } from "../owner-ui/shell";
 import { ownerActionCounts, ownerItemsPageActiveFor } from "../owner-ui/overview-data";
 import { slugify } from "../utils/slug";
+import { readOrderNotificationsOptIn } from "../services/order-opt-in";
 import {
   isCrossSiteWrite, writeGuardRefusedBody, WRITE_GUARD_REFUSED_TITLE, WRITE_GUARD_CONTACT_RFB,
 } from "../middleware/same-origin-write";
@@ -159,6 +160,11 @@ function ownerThemeFor(agentId: string): boolean {
   try { return ownerFeatureAccess("owner_theme", "rfb", agentId).allowed; } catch { return false; }
 }
 
+// Småfeil punkt 4: orders.enabled is off (agents.order_notifications_opt_in != 1). Never throws.
+function ordersSwitchedOff(agentId: string): boolean {
+  try { return readOrderNotificationsOptIn(getDb(), agentId) === false; } catch { return false; }
+}
+
 // ── Owner session: the list ────────────────────────────────────────────────
 
 router.get("/eier/:agentId/ordrer", ownerOrdersLimiter, (req: Request, res: Response) => {
@@ -181,7 +187,10 @@ router.get("/eier/:agentId/ordrer", ownerOrdersLimiter, (req: Request, res: Resp
       openId: q(req, "o") || null, done: q(req, "done"), error: q(req, "error"),
       ownerTheme: ownerThemeFor(agentId),
       // T12: the cancellation component and the overview, allowlisted producers only.
-      ...(t12OrderActionsActive(agentId) ? { t12: { overview: getOwnerOrderOverview(agentId) } } : {}),
+      // Småfeil punkt 4: the overview says when orders are switched off.
+      ...(t12OrderActionsActive(agentId)
+        ? { t12: { overview: { ...getOwnerOrderOverview(agentId), ordersOff: ordersSwitchedOff(agentId) } } }
+        : {}),
       // T15a: the shared owner shell — flag + allowlist + verified owner; absent = page as before.
       // T15c: with the Varer page, the menu's Varer goes there.
       ...(ownerDashboardActiveFor("rfb", agentId, isVerifiedOwner(agentId, session))

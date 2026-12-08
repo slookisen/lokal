@@ -93,6 +93,9 @@ const COPY: Record<"no" | "en", Copy> = {
     producer_says: "Produsenten oppgir:",
     channels: "Salgskanaler:",
     availability: "Tilgjengelighet:",
+    // Dev-request 2026-11-29 småfeil punkt 1 (styret T9): the buyer never sees the raw value.
+    availability_in_stock: "På lager",
+    availability_out_of_stock: "Utsolgt",
     producer_confirmed: "Oppgitt av produsenten",
     food_ingredients: "Ingredienser:",
     food_allergens: "Allergener:",
@@ -165,6 +168,8 @@ const COPY: Record<"no" | "en", Copy> = {
     producer_says: "The producer states:",
     channels: "Sales channels:",
     availability: "Availability:",
+    availability_in_stock: "In stock",
+    availability_out_of_stock: "Out of stock",
     producer_confirmed: "Stated by the producer",
     food_ingredients: "Ingredients:",
     food_allergens: "Allergens:",
@@ -413,6 +418,13 @@ const CLIENT_SCRIPT = `
     return String(C.__lang === 'en' && parts.length > 1 ? parts[1] : parts[0]);
   }
 
+  // Småfeil punkt 1 (styret T9): «På lager» / «Utsolgt»; any other or empty value shows no line.
+  function availabilityText(v){
+    if (v === 'in_stock') return C.availability_in_stock || '';
+    if (v === 'out_of_stock') return C.availability_out_of_stock || '';
+    return '';
+  }
+
   function offerNode(i, j, o){
     var p = o.producer || {};
     var id = 'hl-o-' + i + '-' + j;
@@ -437,7 +449,8 @@ const CLIENT_SCRIPT = `
     lbl.appendChild(mk('div', { cls: 'hl-meta', text: bits.join(' · ') }));
     if (isCat) lbl.appendChild(mk('div', { cls: 'hl-meta', text: C.category_match }));
     foodNodes(o).forEach(function(n){ lbl.appendChild(n); });
-    if (o.availability) lbl.appendChild(mk('div', { cls: 'hl-meta', text: C.availability + ' ' + String(o.availability) }));
+    var avail = availabilityText(o.availability);
+    if (avail) lbl.appendChild(mk('div', { cls: 'hl-meta', text: C.availability + ' ' + avail }));
     if (Array.isArray(p.salgskanaler) && p.salgskanaler.length) lbl.appendChild(mk('div', { cls: 'hl-meta', text: C.channels + ' ' + p.salgskanaler.join(', ') }));
     if (p.delivery_text) lbl.appendChild(mk('div', { cls: 'hl-meta', text: C.producer_says + ' ' + String(p.delivery_text) }));
     radio.addEventListener('change', function(){

@@ -121,6 +121,22 @@ export const OWNER_ORDER_OVERVIEW_HEADING = "Bestillinger gjennom Rett fra Bonde
 export const OWNER_ORDER_OVERVIEW_EMPTY =
   "Ingen bestillinger ennå. Når kunder bestiller gjennom Rett fra Bonden, ser du dem her.";
 
+// ─── Dev-request 2026-11-29 småfeil fra testen av eiersidene, punkt 2–4 ───────
+// Wording approved by the board (styret T9, 2026-12-06), verbatim.
+
+/** Punkt 2: the lead above one line per unmet order requirement (ORDER_REQUIREMENT_TEXTS). */
+export const OWNER_ORDERS_NOT_READY_LEAD = "Du kan ikke ta imot bestillinger ennå. Dette mangler:";
+/** Punkt 2: the line shown only when missing products is one of the reasons. */
+export const OWNER_ORDERS_NO_ITEMS = "Du har ingen varer som kan bestilles ennå.";
+/** Punkt 2: its button to the items. */
+export const OWNER_ORDERS_GO_TO_ITEMS = "Gå til varene";
+/** Punkt 4: «Mine ordrer» when the owner has orders switched off. */
+export const OWNER_ORDERS_OFF_LINE = "Du tar ikke imot bestillinger gjennom Rett fra Bonden nå.";
+/** Punkt 4: where orders are switched on; `menuName` is the menu's own constant (owner-ui/shell). */
+export function ownerOrdersOffHowTo(menuName: string): { before: string; menu: string; after: string } {
+  return { before: "Du slår det på under «", menu: menuName, after: "»." };
+}
+
 function bestillinger(n: number): string {
   return `${n} ${n === 1 ? "bestilling" : "bestillinger"}`;
 }
