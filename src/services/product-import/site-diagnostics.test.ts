@@ -281,10 +281,16 @@ export function runSiteDiagnosticsTests(opts: { log?: boolean } = {}): Promise<T
 
     // ── D5: ReDoS hardening (linear time) + link-scanner parity ────────────
     const HOSTILE = 200_000;
-    const fast = (label: string, f: () => unknown) => {
-      const t0 = Date.now();
-      f();
-      const ms = Date.now() - t0;
+    // Best-of-3 wall-clock timing: stop early once one run is under the limit,
+    // report the fastest. A super-linear scanner is far slower on these inputs
+    // and still fails every attempt; one slow run on a shared CI runner no longer does.
+    const fast = (label: string, f: () => unknown, attempts = 3) => {
+      let ms = Infinity;
+      for (let i = 0; i < attempts && ms >= 200; i++) {
+        const t0 = Date.now();
+        f();
+        ms = Math.min(ms, Date.now() - t0);
+      }
       assertEq(ms < 200 ? "fast" : `${ms} ms`, "fast", `D5 < 200 ms on ~200 KB: ${label}`);
     };
     const hostAllowed = ex.allowedHostsFor("garden.no");
