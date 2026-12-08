@@ -391,8 +391,10 @@ export async function runWebshopLinkTests(opts: { log?: boolean } = {}): Promise
       db.prepare("UPDATE agent_knowledge SET verification_status = 'pending' WHERE agent_id = ?").run(NOLINK);
       const htmlPending = await pageHtml(NOLINK, { melding: "sperret", nokkel: "orders.enabled" });
       db.prepare("UPDATE agent_knowledge SET verification_status = 'verified' WHERE agent_id = ?").run(NOLINK);
-      assertTrue(html.includes("Dette valget kan ikke endres nå.") && htmlPending.includes("Dette valget kan ikke endres nå."),
-        "flag off (AK4): the page's refusal text for orders.enabled is the old one");
+      // Småfeil punkt 2 (styret T9): a not-ready profile now names what is missing instead of the generic text.
+      assertTrue(html.includes("Dette valget kan ikke endres nå.") && htmlPending.includes("Du kan ikke ta imot bestillinger ennå. Dette mangler:")
+        && htmlPending.includes("Rett fra Bonden har ikke kontrollert profilen ennå.") && !htmlPending.includes("Dette valget kan ikke endres nå."),
+        "flag off (AK4): the refusal text for orders.enabled is the old one when ready, and names the missing check when not");
     }
 
     // ── flag on ──

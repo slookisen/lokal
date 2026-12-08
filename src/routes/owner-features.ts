@@ -11,6 +11,8 @@ import { isCrossSiteWrite } from "../middleware/same-origin-write";
 import { ownerFeatureAccess } from "../owner-features/feature-tiers";
 import { OWNER_FEATURE_GROUPS, OWNER_FEATURE_REGISTRY, ownerFeatureEntryForEnv, ownerFeatureStatus, visibleOwnerFeatureOptions, type OwnerFeatureEntry } from "../owner-features/registry";
 import {
+  orderRequirementText,
+  readOrderReadiness,
   resolveOwnerFeatures,
   setOwnerFeatureValue,
   webshopEnableBlockReason,
@@ -38,7 +40,7 @@ import {
   OWNER_NEWS_ANSWER_TEXT, OWNER_NEWS_CONSENT_VERSION, OWNER_NEWS_PLACEMENTS, OWNER_NEWS_PLACEMENT_OVERVIEW, OWNER_NEWS_PLACEMENT_QUESTION, OWNER_NEWS_PLACEMENT_ROW,
   type OwnerNewsPlacement,
 } from "../owner-features/news-consent";
-import { OWNER_PAGE_AFFILIATIONS_GROUP, OWNER_PAGE_AFFILIATIONS_KEY, type OwnerPageAffiliations, formatOwnerFeatureValue, ownerPageStatsFrom, renderOwnerFeaturesPageBody, renderOwnerFeaturesPageFragment, type OwnerPageModel, type OwnerPageNotice, type OwnerPageStats } from "../owner-features/page";
+import { OWNER_PAGE_AFFILIATIONS_GROUP, OWNER_PAGE_AFFILIATIONS_KEY, OWNER_PAGE_ORDERS_KEY, type OwnerPageAffiliations, formatOwnerFeatureValue, ownerPageStatsFrom, renderOwnerFeaturesPageBody, renderOwnerFeaturesPageFragment, type OwnerPageModel, type OwnerPageNotice, type OwnerPageStats } from "../owner-features/page";
 import { OWNER_FRAGMENT_HEADER } from "../owner-ui/enhance";
 import { ownerDashboardActiveFor, ownerItemsPagePath, ownerShellStatsHref, ownerStatsPagePath, renderOwnerShellStart } from "../owner-ui/shell";
 import { ownerOverviewNewsBack, type OwnerOverviewNewsResult } from "../owner-ui/overview";
@@ -49,6 +51,7 @@ import {
   parseOwnerFragmentParam, withOwnerFragment,
 } from "../owner-features/anchors";
 import { getOwnerStats } from "../services/owner-stats-service";
+import { OWNER_ORDERS_NO_ITEMS, OWNER_ORDERS_NOT_READY_LEAD } from "../owner-features/order-texts";
 import { publicStatsMinViews } from "../services/public-stats-threshold";
 import { slugify } from "../utils/slug";
 import { findOwnerFeature } from "../owner-features/registry";
@@ -535,6 +538,13 @@ router.get("/eier/:agentId/valg", (req: Request, res: Response) => {
     const own = <T>(o: Record<string, T>, k: string): T | undefined =>
       (Object.prototype.hasOwnProperty.call(o, k) ? o[k] : undefined);
     const resolvedKey = (k: string) => own(resolved.byKey, k);
+    // Småfeil punkt 2 (styret T9): what is missing before the owner can take
+    // orders — cart-service orderReadiness() (the gate as it answers with
+    // orders on; nothing is kept), read once, the profile's reasons in
+    // ORDER_REQUIREMENT_TEXTS (unchanged).
+    let readinessRead: { ready: boolean; missing: string[]; orderableIfOn: number } | null = null;
+    const readiness = () => (readinessRead ??= readOrderReadiness(db, agentId));
+    const missingTexts = () => (readiness().ready ? [] : readiness().missing.map((c) => orderRequirementText(c).no));
 
     let notice: OwnerPageNotice | null = null;
     // T5: the card or row the message stands in (`ved=`, or the saved batch's own row/card).
@@ -553,8 +563,19 @@ router.get("/eier/:agentId/valg", (req: Request, res: Response) => {
       const r = resolvedKey(qs("nokkel"));
       // «Kjøp i nettbutikken» skive 2: a refused switch-on of orders.webshop /
       // orders.enabled names why (T4 / T5 / T6); every other refusal as before.
-      const why = r?.reason ?? (r && r.value !== true ? webshopEnableBlockReason(VERTICAL, agentId, r.key, { db }) : null);
-      notice = { ok: false, text: why ? `Kan ikke endres: ${why.no}` : "Dette valget kan ikke endres nå." };
+      const webshopWhy = r && r.value !== true ? webshopEnableBlockReason(VERTICAL, agentId, r.key, { db }) : null;
+      const why = r?.reason ?? webshopWhy;
+      // Småfeil punkt 2 (styret T9): a refused switch-on of orders names what
+      // is missing (profile first, then the items), as on the page before the
+      // attempt — never the generic text alone. A lock, a coming-soon state or
+      // a webshop refusal keeps its own text.
+      const orderCase = !!r && r.key === OWNER_PAGE_ORDERS_KEY && r.value !== true && !webshopWhy
+        && (r.block === null || r.block === "requirement_not_met");
+      const orderLines = orderCase ? missingTexts() : [];
+      if (orderLines.length && readiness().orderableIfOn <= 0) orderLines.push(OWNER_ORDERS_NO_ITEMS);
+      notice = orderLines.length ? { ok: false, text: OWNER_ORDERS_NOT_READY_LEAD, lines: orderLines }
+        : why ? { ok: false, text: `Kan ikke endres: ${why.no}` }
+        : { ok: false, text: "Dette valget kan ikke endres nå." };
     }
     if (!notice && qs("melding") === "hoppet") {
       const reasons = qs("nokkel").split(",").map((k) => resolvedKey(k)).filter((r) => r && r.reason)
@@ -575,8 +596,18 @@ router.get("/eier/:agentId/valg", (req: Request, res: Response) => {
     // T15a/T15b: the shared owner shell — flag + allowlist (pageGate) + verified owner (pageGate).
     // With it on, the news question stands on «Oversikt» (the portal), not here.
     const dashboard = ownerDashboardActiveFor(VERTICAL, agentId, true);
-    let orderable: { count: number; itemsHref: string } | null = null;
-    try { orderable = { count: countOwnerOrderableItems(agentId, db), itemsHref: itemsHref(agentId) }; } catch (e) {
+    let orderable: { count: number; itemsHref: string; missing?: string[] } | null = null;
+    try {
+      // Småfeil punkt 2: with the profile not ready the count is the items
+      // that pass every product check (orderable_if_on), so an owner with an
+      // item in stock is never told that items are missing.
+      const ready = readiness().ready;
+      orderable = {
+        count: ready ? countOwnerOrderableItems(agentId, db) : readiness().orderableIfOn,
+        itemsHref: itemsHref(agentId),
+        missing: missingTexts(),
+      };
+    } catch (e) {
       console.error("[owner-features] orderable count failed:", e);
       orderable = null;
     }
