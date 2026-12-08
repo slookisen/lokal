@@ -422,6 +422,40 @@ export async function runAutoSyncTests(opts: { log?: boolean } = {}): Promise<Te
       const pOn = as.planAutoSync([sold], curJ, { stockRead: true });
       assertEq(pOff.ok && pOff.soldOut.length, 0, "plan: stockRead off → soldOut empty");
       assertEq(pOn.ok && pOn.soldOut.map((x) => x.name), [sold.name], "plan: stockRead on → sold-out confirmed product listed");
+
+      // ── Variant names (point 2): recomputed on every run, set or removed ──
+      const biv = (id: string) => productsOf(id).find((p: any) => p.name === "Bivoksark sett") as any;
+      const sameElse = (a: any, b: any) => { const { variants: _a, ...ra } = a ?? {}; const { variants: _b, ...rb } = b ?? {}; return JSON.stringify(ra) === JSON.stringify(rb); };
+      assertEq(biv("as-stock-off")?.variants, ["Jul1", "Jul2", "S1", "S2"], "variants: stock off → all names set on the confirmed product (price unchanged)");
+      assertEq(biv("as-stock")?.variants, ["Jul2", "S1", "S2"], "variants: stock on → the sold-out variant (Jul1) left out");
+      assertEq(biv("as-stock")?.source, "owner_manual", "variants: a variant-only refresh does not change source");
+      const vAudit = (id: string) =>
+        (db.prepare(`SELECT COUNT(*) AS n FROM agent_knowledge_audit WHERE agent_id = ? AND field_name = 'products.variants'`).get(id) as { n: number }).n;
+      assertEq(vAudit("as-stock"), 1, "variants: one audit row for the refresh");
+      assertEq(JSON.parse(state("as-stock").last_change_summary || "{}").variants_updated, 1, "variants: summary counts it");
+      // Jul1 is back in stock → it comes back on the next run.
+      const setBivVariants = (host: string, variants: unknown[]) => {
+        const body = JSON.parse(routes[`https://${host}/products.json?limit=250`]!.body as string);
+        body.products.find((p: any) => p.title === "Bivoksark sett").variants = variants;
+        routes[`https://${host}/products.json?limit=250`] = { contentType: "application/json", body: JSON.stringify(body) };
+      };
+      setBivVariants("as-stock.no", ["Jul1", "Jul2", "S1", "S2"].map((t) => ({ title: t, price: "149.00", available: true })));
+      const beforeBack = biv("as-stock");
+      const rBack = await as.runAutoSyncForProfile("as-stock", { ...deps, env: { PRODUCT_IMPORT_STOCK_READ_ENABLED: "1" } });
+      assertEq(rBack.status, "applied", "variants: run applied");
+      assertEq(biv("as-stock")?.variants, ["Jul1", "Jul2", "S1", "S2"], "variants: a variant back in stock is listed again");
+      assertTrue(sameElse(biv("as-stock"), beforeBack), "variants: nothing else on the product changed");
+      // Unchanged list → no write, no new audit row.
+      await as.runAutoSyncForProfile("as-stock", { ...deps, env: { PRODUCT_IMPORT_STOCK_READ_ENABLED: "1" } });
+      assertEq(vAudit("as-stock"), 2, "variants: an unchanged list writes nothing");
+      // The site now has a single variant → the list is removed.
+      setBivVariants("as-stock.no", [{ title: "Default Title", price: "149.00", available: true }]);
+      await as.runAutoSyncForProfile("as-stock", { ...deps, env: { PRODUCT_IMPORT_STOCK_READ_ENABLED: "1" } });
+      assertEq("variants" in (biv("as-stock") ?? {}), false, "variants: ≤ 1 variant on the site → list removed");
+      // Pure plan: matched carries changed and unchanged confirmed products.
+      assertEq(pOff.ok && pOff.matched.map((m) => m.current.name), [sold.name], "plan: matched lists the confirmed product found on the site");
+      assertEq([as.variantListsDiffer(undefined, []), as.variantListsDiffer(["A", "B"], ["A", "B"]), as.variantListsDiffer(["A", "B"], ["B", "A"])],
+        [false, false, true], "variantListsDiffer: missing = empty; order counts");
     }
   } catch (err) {
     failed++;

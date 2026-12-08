@@ -486,6 +486,8 @@ function candidateRowHtml(
   }
   if (c.price_excl_vat) notes.push(`<div class="ep-lock" data-excl-vat="1">Prisen på nettsiden er oppgitt ekskl. mva. Sjekk at det er prisen kundene skal betale.</div>`);
   if (c.price_is_from) notes.push(`<div class="ep-audit-meta" data-from-price="1">Nettsiden oppgir en «fra»-pris.</div>`);
+  // Variant names (point 2): listed on the product, never separate products.
+  if (c.variant_list_text) notes.push(`<div class="ep-audit-meta" data-variant-list="1">${escapeHtml(c.variant_list_text)}</div>`);
   if (c.llm) notes.push(`<div class="ep-audit-meta" data-llm-badge="1"><strong>${LLM_BADGE_NB}</strong></div>`);
   if (c.llm) notes.push(`<div class="ep-audit-meta" data-llm="1">Funnet ved å lese teksten på siden. Sjekk navn og pris ekstra nøye.</div>`);
   if (c.publish_blocked_text) notes.push(`<div class="ep-alert ep-alert-error" role="note" data-blocked="${escapeHtml(String(c.publish_blocked))}">${escapeHtml(c.publish_blocked_text)}</div>`);
@@ -684,6 +686,7 @@ export function weeklySyncBoxHtml(a: { mode: ProductSyncMode; checked?: boolean;
             <label><input type="checkbox" name="${WEEKLY_SYNC_FIELD}" value="1"${checked ? " checked" : ""}> <strong>Hold prisene oppdatert automatisk hver uke</strong></label>
             <ul class="ep-audit-meta" data-weekly-sync-rules="1">
               <li>Varer du har bekreftet, får ny pris automatisk når prisen endres på nettsiden.</li>
+              <li>Varianter, som størrelser, listes på varen og oppdateres hver uke.</li>
               <li>Nye varer vi finner, legges ikke inn før du har godkjent dem.</li>
               <li>Store avvik, for eksempel en pris som endres mye eller mange varer som mangler, stopper oppdateringen.</li>
             </ul>${a.statusHtml ? `\n            ${a.statusHtml}` : ""}

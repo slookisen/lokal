@@ -7615,6 +7615,18 @@ function initSchema(db: Database.Database): void {
     console.error("Migration product_import_candidates.stock_status failed:", err);
   }
 
+  // ─── product_import_candidates.variant_names_json ───────────────────────
+  // Same dev-request, point 2: the shop's variant names of a staged
+  // candidate as a JSON array (≥ 2 names; NULL = none), shown on the
+  // product as «Finnes i: …» once the owner publishes it. Additive,
+  // nullable, idempotent.
+  try {
+    const have = new Set((db.prepare(`PRAGMA table_info(product_import_candidates)`).all() as Array<{ name: string }>).map((c) => c.name));
+    if (!have.has("variant_names_json")) db.exec(`ALTER TABLE product_import_candidates ADD COLUMN variant_names_json TEXT`);
+  } catch (err) {
+    console.error("Migration product_import_candidates.variant_names_json failed:", err);
+  }
+
   // ─── product_import_ready_card_dismissed ─────────────────────────────────
   // dev-request 2026-11-29-rfb-varer-klare-ved-forste-innlogging, slice 2: «Ikke nå» on the
   // «Varene dine er hentet» card. One row per profile; run_id = the run the card showed, so a

@@ -31,6 +31,10 @@
 //                            not write availability_source), and
 //                            availability_updated_at is not refreshed (it
 //                            dates the owner's own stock confirmation).
+//   confirmed, found       → its variant names (`variants`, «Finnes i: …»)
+//                            are recomputed from this fetch, set or removed
+//                            (point 2 of the same dev-request); nothing else
+//                            on the product changes for that.
 //
 // Deviation lock — nothing is applied, nothing staged, the reason is stored:
 //   - the fetch or the extraction fails (any outcome but 'ok', a timeout, a
@@ -53,6 +57,7 @@ import { auditOwnerProductChange } from "../owner-orderability";
 import { getJobLastCompletedAt, markJobCompleted, resolveDailyJobLastRunAt } from "../boot-job-gate";
 import { extractProductsFromWebsite, HostPacer, type ProductImportDeps, type ProductImportResult } from "./extractor";
 import { productImportStockReadEnabled, type ProductCandidate } from "./structured";
+import { variantNamesOf, variantNamesToJson } from "../product-variants";
 import {
   currentProductsOf,
   diffAgainst,
@@ -239,8 +244,22 @@ export type AutoSyncPlan =
       newCandidates: ProductCandidate[];
       /** Confirmed products the website states are sold out (stock read on only; else empty). */
       soldOut: CurrentProduct[];
+      /**
+       * Confirmed products found on the website (changed or not) with their
+       * fresh candidate: the variant names are recomputed from these on
+       * every run (dev-request 2026-11-21-…-lagerstatus-og-fullstendighet,
+       * point 2), so a variant back in stock is listed again.
+       */
+      matched: Array<{ current: CurrentProduct; candidate: ProductCandidate }>;
     }
   | { ok: false; reason: string };
+
+/** Do two variant lists differ (order counts)? A missing list equals an empty one. PURE. */
+export function variantListsDiffer(a: unknown, b: unknown): boolean {
+  const x = variantNamesOf(a);
+  const y = variantNamesOf(b);
+  return x.length !== y.length || x.some((n, i) => n !== y[i]);
+}
 
 /** Is a stored product owner-confirmed (owner_manual / owner_import / owner_auto_sync)? */
 export function isOwnerConfirmed(p: CurrentProduct): boolean {
@@ -277,12 +296,14 @@ export function planAutoSync(
   const newCandidates: ProductCandidate[] = [];
   const deviations: string[] = [];
   const soldOut: CurrentProduct[] = [];
+  const matched: Array<{ current: CurrentProduct; candidate: ProductCandidate }> = [];
   cands.forEach((c, i) => {
     const k = diff.kinds[i]!;
     if (k.kind === "new") {
       newCandidates.push(c);
       return;
     }
+    if (k.current) matched.push({ current: k.current, candidate: c });
     if (opts.stockRead === true && c.stock_status === "out_of_stock" && k.current) soldOut.push(k.current);
     if (k.kind !== "changed") return;
     const cur = k.current!;
@@ -297,7 +318,7 @@ export function planAutoSync(
     changes.push({ current: cur, candidate: c, new_price_nok: newPrice, new_unit: c.unit ?? cur.unit });
   });
   if (deviations.length) return { ok: false, reason: `price_deviation: ${deviations.join("; ")}`.slice(0, 500) };
-  return { ok: true, confirmed: confirmed.length, changes, notFound: diff.notFound, newCandidates, soldOut };
+  return { ok: true, confirmed: confirmed.length, changes, notFound: diff.notFound, newCandidates, soldOut, matched };
 }
 
 // ── One profile ────────────────────────────────────────────────────────────
@@ -464,6 +485,20 @@ function applyPlan(
     }
     merged[ch.current.index] = entry;
   }
+  // Variant names (point 2): recomputed for every confirmed product found on
+  // the website, set or removed; nothing else on the product changes here.
+  const variantNames: string[] = [];
+  for (const m of plan.matched) {
+    const entry = merged[m.current.index];
+    if (!entry || !variantListsDiffer(entry.variants, m.candidate.variant_names)) continue;
+    const next: ProductInfo = { ...entry };
+    const names = variantNamesOf(m.candidate.variant_names);
+    if (names.length >= 2) next.variants = names;
+    else delete next.variants;
+    merged[m.current.index] = next;
+    variantNames.push(m.current.name);
+  }
+  const writeList = plan.changes.length > 0 || variantNames.length > 0;
   const changeSummary = {
     run_id: runId,
     at: nowIso,
@@ -476,10 +511,11 @@ function applyPlan(
     })),
     not_found: plan.notFound.map((p) => p.name),
     new_pending: plan.newCandidates.length,
+    variants_updated: variantNames.length,
   };
 
   db.transaction(() => {
-    if (plan.changes.length > 0) {
+    if (writeList) {
       knowledgeService.upsertKnowledge(agentId, { products: merged, dataSource: "owner" }, { ownerPath: true, preStampedProducts: true });
       knowledgeService.setCuratedFieldLock(agentId, "products", {
         locked_at: nowIso,
@@ -494,18 +530,24 @@ function applyPlan(
         `weekly auto-sync updated ${plan.changes.length} product(s) in run ${runId} (produktimport skive 4-1)`,
       );
     }
+    if (variantNames.length > 0) {
+      auditOwnerProductChange(
+        db, agentId, "products.variants", null, variantNames.join(", ").slice(0, 2000), null,
+        `weekly auto-sync refreshed the variant names of ${variantNames.length} product(s) in run ${runId}`,
+      );
+    }
     // New products: staged only, for a later owner approval.
     const insert = db.prepare(
       `INSERT INTO product_import_candidates
          (id, run_id, agent_id, position, name, name_norm, price_nok, price_text, unit, price_is_from, price_excl_vat,
-          pack_size, tier, source_url, rules_json, fetched_at, status, diff_kind, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'new', ?)`,
+          pack_size, tier, source_url, rules_json, fetched_at, status, diff_kind, created_at, variant_names_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'new', ?, ?)`,
     );
     plan.newCandidates.forEach((p, i) => {
       insert.run(
         `pic-${randomUUID()}`, runId, agentId, i, p.name, normalizeName(p.name), p.price_nok, p.price_text ?? "", p.unit,
         p.price_is_from ? 1 : 0, p.price_excl_vat ? 1 : 0, p.pack_size ?? null, p.tier, p.source_url ?? null,
-        JSON.stringify(p.rules ?? []), nowIso, nowSql,
+        JSON.stringify(p.rules ?? []), nowIso, nowSql, variantNamesToJson(p.variant_names),
       );
     });
   })();

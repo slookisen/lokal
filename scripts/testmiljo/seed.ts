@@ -410,8 +410,10 @@ function seedRfb(db: BetterSqlite3.Database): void {
       created_at: fetchedAt,
       finished_at: fetchedAt,
     });
-    const suggestions: Array<{ n: number; name: string; price: number | null; unit: string | null; tier: string }> = [
-      { n: 1, name: "Testsyltetøy", price: 65, unit: "glass", tier: "structured" },
+    // «Testsyltetøy» has variants in the shop (dev-request 2026-11-21-rfb-produktimport-lagerstatus-og-
+    // fullstendighet, punkt 2): the suggestion shows «Finnes i: Jordbær, Bringebær, Solbær».
+    const suggestions: Array<{ n: number; name: string; price: number | null; unit: string | null; tier: string; variants?: string[] }> = [
+      { n: 1, name: "Testsyltetøy", price: 65, unit: "glass", tier: "structured", variants: ["Jordbær", "Bringebær", "Solbær"] },
       { n: 2, name: "Testeplesaft", price: 45, unit: "liter", tier: "structured" },
       { n: 3, name: "Testkvede", price: 38, unit: "kg", tier: "llm" },
       { n: 4, name: "Testrømme", price: null, unit: null, tier: "structured" },
@@ -435,6 +437,7 @@ function seedRfb(db: BetterSqlite3.Database): void {
         fetched_at: fetchedAt,
         status: "pending",
         created_at: fetchedAt,
+        variant_names_json: c.variants ? JSON.stringify(c.variants) : null,
       });
     }
   }

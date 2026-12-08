@@ -53,6 +53,7 @@ import { ownerFlagEnabledFor, ownerFlagMode } from "../../owner-features/owner-f
 import { extractProductsFromWebsite, HostPacer, type ProductImportDeps, type ProductImportResult } from "./extractor";
 import { canonicalUnit, detectPriceUnit, normalizeProductName, PRODUCT_IMPORT_MAX_PRODUCTS, type ProductUnit } from "./normalize";
 import { productImportStockReadEnabled, type ProductCandidate } from "./structured";
+import { formatVariantList, variantNamesFromJson, variantNamesToJson } from "../product-variants";
 
 export const PRODUCT_IMPORT_FLAG = "PRODUCT_IMPORT_ENABLED";
 export const OWNER_FETCH_DAILY_LIMIT = 3;
@@ -403,8 +404,8 @@ function stageCandidates(runId: string, agentId: string, result: ProductImportRe
   const insert = db.prepare(
     `INSERT INTO product_import_candidates
        (id, run_id, agent_id, position, name, name_norm, price_nok, price_text, unit, price_is_from, price_excl_vat,
-        pack_size, tier, source_url, rules_json, fetched_at, status, created_at, stock_status)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+        pack_size, tier, source_url, rules_json, fetched_at, status, created_at, stock_status, variant_names_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
   );
   db.transaction(() => {
     const st = db.prepare(`SELECT status FROM product_import_runs WHERE id = ?`).get(runId) as { status: string } | undefined;
@@ -413,7 +414,7 @@ function stageCandidates(runId: string, agentId: string, result: ProductImportRe
       insert.run(
         `pic-${randomUUID()}`, runId, agentId, i, p.name, normalizeName(p.name), p.price_nok, p.price_text ?? "", p.unit,
         p.price_is_from ? 1 : 0, p.price_excl_vat ? 1 : 0, p.pack_size ?? null, p.tier, p.source_url ?? null,
-        JSON.stringify(p.rules ?? []), fetchedAtIso, finishedSql, storedStockStatus(p),
+        JSON.stringify(p.rules ?? []), fetchedAtIso, finishedSql, storedStockStatus(p), variantNamesToJson(p.variant_names),
       );
     });
     const summary = {
@@ -500,6 +501,8 @@ interface CandidateRow {
   published_at: string | null;
   /** Only read by publish (point 3 stock read); NULL = unknown. */
   stock_status?: string | null;
+  /** The shop's variant names as a JSON array (≥ 2), NULL = none. */
+  variant_names_json?: string | null;
 }
 
 interface RunRow {
@@ -564,6 +567,8 @@ function candidateJson(c: CandidateRow, block: PublishBlockReason | null) {
     price_missing_text: c.price_nok === null ? "Pris mangler på nettsiden. Prisen du har i dag beholdes hvis du ikke endrer den." : null,
     publish_blocked: block,
     publish_blocked_text: block ? PUBLISH_BLOCK_TEXT_NB[block] : null,
+    variant_names: variantNamesFromJson(c.variant_names_json) ?? null,
+    variant_list_text: formatVariantList(variantNamesFromJson(c.variant_names_json), "nb"),
   };
 }
 
@@ -619,7 +624,7 @@ export function getOwnerImportPreview(agentId: string, runId: string, opts: { mo
   const rows = getDb()
     .prepare(
       `SELECT id, run_id, agent_id, position, name, name_norm, price_nok, price_text, unit, price_is_from, price_excl_vat,
-              pack_size, tier, source_url, rules_json, fetched_at, status, reject_reason, published_at
+              pack_size, tier, source_url, rules_json, fetched_at, status, reject_reason, published_at, variant_names_json
          FROM product_import_candidates WHERE run_id = ? AND agent_id = ? ORDER BY position`,
     )
     .all(runId, agentId) as CandidateRow[];
@@ -799,7 +804,8 @@ export function publishOwnerImport(
     ? (db
         .prepare(
           `SELECT id, run_id, agent_id, position, name, name_norm, price_nok, price_text, unit, price_is_from, price_excl_vat,
-                  pack_size, tier, source_url, rules_json, fetched_at, status, reject_reason, published_at, stock_status
+                  pack_size, tier, source_url, rules_json, fetched_at, status, reject_reason, published_at, stock_status,
+                  variant_names_json
              FROM product_import_candidates
             WHERE run_id = ? AND agent_id = ? AND id IN (${ids.map(() => "?").join(",")})`,
         )
@@ -908,6 +914,10 @@ export function publishOwnerImport(
     };
     if (f.row.source_url) entry.sourceUrl = f.row.source_url;
     else delete entry.sourceUrl;
+    // Variant names (point 2): from this fetch, or none.
+    const variants = variantNamesFromJson(f.row.variant_names_json);
+    if (variants) entry.variants = variants;
+    else delete entry.variants;
     if (keepBasePrice) {
       // base.price / base.priceUnit stay as the owner had them.
     } else if (price !== undefined) {

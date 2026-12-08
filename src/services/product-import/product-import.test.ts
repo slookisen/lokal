@@ -1194,6 +1194,56 @@ export function runProductImportTests(opts: { log?: boolean } = {}): Promise<Tes
       assertEq([st.productImportStockReadEnabled({}), st.productImportStockReadEnabled({ PRODUCT_IMPORT_STOCK_READ_ENABLED: "yes" }),
         st.productImportStockReadEnabled({ PRODUCT_IMPORT_STOCK_READ_ENABLED: "1" }), st.productImportStockReadEnabled({ PRODUCT_IMPORT_STOCK_READ_ENABLED: "true" })],
         [false, false, true, true], "stock flag: default off; 1/true on");
+
+      // ── Variant names (point 2): listed on the product, never products ──
+      const vName = ["B1", "B2", "B3", "B4", "B5", "B6", "B8", "B9"];
+      const vFx = () => makeFetch({
+        "https://varianter.no/robots.txt": { body: "User-agent: *\nDisallow:\n", contentType: "text/plain" },
+        "https://varianter.no/products.json?limit=250": {
+          contentType: "application/json",
+          body: JSON.stringify({
+            products: [
+              {
+                title: "Bivoksark XL", handle: "bivoksark-xl",
+                variants: vName.map((t, i) => ({ title: i === 0 ? `  B1 ` : t, price: "149.00", available: t !== "B5" }))
+                  .concat([{ title: "B2", price: "149.00", available: true }]), // a duplicate name
+              },
+              { title: "Honning", handle: "honning", variants: [{ title: "Default Title", price: "120.00", available: true }] },
+              { title: "Lys", handle: "lys", variants: [{ title: "Rød &amp; hvit", price: "50.00" }, { title: "Default Title", price: "50.00" }] },
+            ],
+          }),
+        },
+      });
+      robots.__clearRobotsCacheForTesting();
+      const vOff = await ex.extractProductsFromWebsite("https://varianter.no", { fetchImpl: vFx().impl, llm: noLlm, env: {} });
+      robots.__clearRobotsCacheForTesting();
+      const vOn = await ex.extractProductsFromWebsite("https://varianter.no", { fetchImpl: vFx().impl, llm: noLlm, env: { PRODUCT_IMPORT_STOCK_READ_ENABLED: "1" } });
+      const vOf = (r: typeof vOff, n: string) => r.products.find((c) => c.name === n);
+      assertEq(vOff.products.length, 3, "variants: one candidate per product (variants are not products)");
+      assertEq(vOf(vOff, "Bivoksark XL")?.variant_names, vName, "variants: flag off → all 8 names, trimmed, deduped, in source order");
+      assertEq(vOf(vOn, "Bivoksark XL")?.variant_names, vName.filter((n) => n !== "B5"), "variants: flag on → the sold-out variant (B5) left out, 7 names");
+      assertEq("variant_names" in (vOf(vOff, "Honning") ?? {}), false, "variants: «Default Title» single variant → no variant_names");
+      assertEq("variant_names" in (vOf(vOff, "Lys") ?? {}), false, "variants: one real name + «Default Title» → not a list");
+      assertEq(vOff.products.some((c) => "variant_options" in c), false, "variants: parse-time options never leave the extractor");
+      assertEq(st.shopifyVariantOptions([{ title: "Rød &amp; hvit", available: false }, { title: "Default Title" }, { title: " " }, { title: 7 }]),
+        [{ name: "Rød & hvit", available: false }], "variants: HTML-decoded; Default Title / empty / non-text left out");
+      assertEq(st.variantNamesFrom([{ name: "A", available: false }, { name: "B", available: false }], true), undefined,
+        "variants: flag on, every variant sold out → no list");
+      assertEq(st.variantNamesFrom([{ name: "A", available: null }, { name: "B", available: false }], false), ["A", "B"],
+        "variants: flag off keeps sold-out names");
+
+      const pv = require("../product-variants") as typeof import("../product-variants");
+      const nm = (n: number) => Array.from({ length: n }, (_, i) => `B${i + 1}`);
+      assertEq([pv.formatVariantList(nm(2), "nb"), pv.formatVariantList(nm(2), "en")], ["Finnes i: B1, B2", "Available in: B1, B2"],
+        "formatVariantList: 2 names, nb and en");
+      assertEq(pv.formatVariantList(nm(10), "nb"), `Finnes i: ${nm(10).join(", ")}`, "formatVariantList: 10 names, no rest");
+      assertEq(pv.formatVariantList(nm(10), "en"), `Available in: ${nm(10).join(", ")}`, "formatVariantList: 10 names en");
+      assertEq(pv.formatVariantList(nm(12), "nb"), `Finnes i: ${nm(10).join(", ")} og 2 til`, "formatVariantList: 12 names → ten + «og 2 til»");
+      assertEq(pv.formatVariantList(nm(12), "en"), `Available in: ${nm(10).join(", ")} and 2 more`, "formatVariantList: 12 names → ten + «and 2 more»");
+      assertEq([pv.formatVariantList(["B1"], "nb"), pv.formatVariantList([], "en"), pv.formatVariantList(undefined, "nb"), pv.formatVariantList("B1" as any, "nb")],
+        [null, null, null, null], "formatVariantList: < 2 names or not a list → null");
+      assertEq([pv.variantNamesToJson(["B1"]), pv.variantNamesToJson(["B1", "B2"]), pv.variantNamesFromJson("[\"B1\",\"B2\"]"), pv.variantNamesFromJson("{bad"), pv.variantNamesFromJson(null)],
+        [null, "[\"B1\",\"B2\"]", ["B1", "B2"], undefined, undefined], "variant names: DB form round-trips; < 2 / bad JSON → none");
     }
 
     // ── The shop's own category follows the candidate (dev-request ────────
