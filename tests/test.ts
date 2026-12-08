@@ -43563,6 +43563,24 @@ runSerial(async () => {
   }
 });
 
+// ── dev-request 2026-09-19-prod-event-loop-stall-mcp-unhealthy, slice F4:
+// verifier tick yields between agents + per-phase timings. Own in-memory DB.
+runSerial(async () => {
+  console.log("\n── F4: verifier tick yield + phase timings ──");
+  try {
+    const { runLokalAgentVerifierTickYieldTests } = require("../src/agents/lokal-agent-verifier-tick-yield.test") as
+      typeof import("../src/agents/lokal-agent-verifier-tick-yield.test");
+    const ty = await runLokalAgentVerifierTickYieldTests({ log: false });
+    passed += ty.passed;
+    failed += ty.failed;
+    for (const f of ty.failures) failures.push("verifier-tick-yield: " + f);
+    console.log(`  verifier-tick-yield: ${ty.passed} passed, ${ty.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("verifier-tick-yield: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // ── dev-request 2026-09-16-run-verifier-agentids-og-pool-blocker-explain-
 // gate-felt, punkt 1: optional `agentIds` filter on POST /admin/run-verifier
 // and POST /admin/run-verifier/sweep. Own in-memory DB (swaps the shared

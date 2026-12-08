@@ -2287,7 +2287,8 @@ if (process.env.VERIFIER_SCHEDULER_ENABLED === "1") {
       } else {
         console.log(
           `[verifier-scheduler] run_id=${r.run_id} processed=${r.processed} passed=${r.passed} ` +
-          `pending_verify=${r.pending_verify} review_required=${r.review_required} pool_added=${r.pool_added}`
+          `pending_verify=${r.pending_verify} review_required=${r.review_required} pool_added=${r.pool_added} ` +
+          `phasesMs=${JSON.stringify(r.phasesMs ?? null)} syncMaxMs=${r.syncMaxMs ?? 0} syncMaxAgentId=${r.syncMaxAgentId ?? "null"}`
         );
       }
     } catch (err) {
