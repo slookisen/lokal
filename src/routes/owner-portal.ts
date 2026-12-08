@@ -40,7 +40,8 @@ import { BETA_TEXTS } from "../owner-features/beta-texts";
 import {
   OWNER_FEATURE_GROUPS, getOwnerFeature, ownerAutoUpdatesEnabled, ownerFeatureEntryForEnv, visibleOwnerFeatureOptions, type OwnerFeatureValue,
 } from "../owner-features/registry";
-import { resolveOwnerFeature, setOwnerFeatureValue } from "../owner-features/resolve";
+import { ownerFeatureConditionReason, resolveOwnerFeature, setOwnerFeatureValue } from "../owner-features/resolve";
+import { webshopLinkActiveFor } from "../services/webshop-link";
 import { OWNER_PORTAL_THEME_CSS, ownerThemeHtml } from "../owner-ui/tokens";
 import {
   OWNER_SHELL_MAIN_OPEN, OWNER_SHELL_PROFILE_ANCHOR, OWNER_SHELL_TEXTS, isOwnerDashboardEnabled, ownerDashboardActiveFor, ownerItemsPagePath,
@@ -2971,6 +2972,16 @@ function applyOwnerOrderOptIn(
     } catch { verified = false; }
     if (!verified) {
       return { status: 409, body: { success: false, error: "ownership_not_verified", message: "Bestillinger kan bare slås på for profiler der eierskapet er bekreftet. Bekreft eierskap først." } };
+    }
+    // «Kjøp i nettbutikken» skive 2 (S1 = A): this route writes the column
+    // directly (not through setOwnerFeatureValue), so it checks the same
+    // webshopOff rule itself — orders cannot be switched on while «Send
+    // kunden til nettbutikken min» is in effect (409 with T6, nothing
+    // written). With RFB_WEBSHOP_LINK_ENABLED off webshopLinkActiveFor answers
+    // false without reading anything: the route is exactly as before.
+    if (webshopLinkActiveFor(agentId)) {
+      const t6 = ownerFeatureConditionReason("webshopOff");
+      return { status: 409, body: { success: false, error: "webshop_on", message: t6.no, message_en: t6.en } };
     }
   }
   // S2b (N1): same UPDATE, plus the owner_feature_audit row for

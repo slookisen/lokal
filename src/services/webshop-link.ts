@@ -171,10 +171,18 @@ function isCategoryLabelRow(row: WebshopLinkRow): boolean {
   return isCategoryLabel({ name: row.name, hasPrice: row.price_nok != null, availabilitySource: row.availability_source ?? null });
 }
 
+type AlcoholClassifier = typeof import("./cart-item-ban").classifyCartItemBan;
+let alcoholClassifierForTesting: AlcoholClassifier | null = null;
+/** Test seam: replace the F9 classifier (null = the real one). */
+export function __setWebshopAlcoholClassifierForTesting(fn: AlcoholClassifier | null): void {
+  alcoholClassifierForTesting = fn;
+}
+
 /** Alcohol by the cart's own rule (F9). Fail-closed: a classifier error counts as alcohol. */
 function isAlcoholRow(row: WebshopLinkRow): boolean {
   try {
-    const { classifyCartItemBan } = require("./cart-item-ban") as typeof import("./cart-item-ban");
+    const classifyCartItemBan = alcoholClassifierForTesting
+      ?? (require("./cart-item-ban") as typeof import("./cart-item-ban")).classifyCartItemBan;
     const ban = classifyCartItemBan({
       name: row.name,
       description: row.description ?? null,

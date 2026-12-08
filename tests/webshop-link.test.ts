@@ -194,6 +194,30 @@ export async function runWebshopLinkTests(opts: { log?: boolean } = {}): Promise
     assertEq(why({ name: "Rødvin", source_url: "https://solvanggard.com/products/rodvin" }), "alcohol", "rule (board): wine → no link");
     assertEq(why({ name: "Eplemost", category: "beverages", source_url: "https://solvanggard.com/products/eplemost" }), null, "rule: an alcohol-free apple must keeps its link");
     assertEq(svc.webshopLinkFor(row({ name: "Eplesider", category: "beverages" }), SITE), null, "rule: webshopLinkFor answers null for a rejected row");
+    // Fail-closed (review N6): a classifier error counts as alcohol → no link.
+    svc.__setWebshopAlcoholClassifierForTesting(() => { throw new Error("classifier down"); });
+    try {
+      assertEq(why({ name: "Lynghonning", category: "honey", source_url: "https://solvanggard.com/products/lynghonning" }), "alcohol",
+        "rule (fail-closed): the alcohol classifier throws → no link");
+    } finally {
+      svc.__setWebshopAlcoholClassifierForTesting(null);
+    }
+    assertEq(why({ name: "Lynghonning", category: "honey", source_url: "https://solvanggard.com/products/lynghonning" }), null,
+      "rule (fail-closed): the real classifier back → the same row gets its link");
+  }
+
+  // ── switch probe: restoreValues writes off-values first (review N2) ─────
+  {
+    const probe = require("../src/owner-features/switch-probe") as typeof import("../src/owner-features/switch-probe");
+    const byKey: Record<string, any> = {
+      "orders.enabled": { value: true }, "orders.webshop": { value: false }, "products.stock_check": { value: true },
+      "contact.address": { value: "full" }, "orders.email": { value: null },
+    };
+    assertEq(probe.restoreValuesOrder({ byKey }, ["products.stock_check", "orders.enabled", "orders.webshop", "contact.address", "orders.email", "unknown.key"]),
+      ["orders.webshop", "contact.address", "orders.email", "unknown.key", "products.stock_check", "orders.enabled"],
+      "probe: restoreValues writes every non-true start value first, then the true ones, each in the given order");
+    assertEq(probe.restoreValuesOrder({ byKey }, ["orders.enabled", "orders.webshop"]), ["orders.webshop", "orders.enabled"],
+      "probe: orders.webshop back off before orders.enabled back on (S1 = A)");
   }
 
   // ── DB, resolver, owner API and page ───────────────────────────────────
@@ -444,6 +468,55 @@ export async function runWebshopLinkTests(opts: { log?: boolean } = {}): Promise
       assertEq([u.kind, (u as any).block, col(UNCLAIMED)], ["blocked", "requirement_not_met", 0], "unclaimed: no verified owner → refused, nothing written");
       const b = set(UNBADGED, KEY, true);
       assertEq([b.kind, (b as any).block, col(UNBADGED)], ["blocked", "requirement_not_met", 0], "unbadged: is_verified = 0 → refused, nothing written");
+    }
+
+    // ── review B1: the owner-portal order switch (writes the column directly) ──
+    {
+      const portalMod = require("../src/routes/owner-portal") as typeof import("../src/routes/owner-portal");
+      const P = {
+        api: findRouteHandler(portalMod.default, "/api/agents/:id/order-notifications", "post"),
+        form: findRouteHandler(portalMod.default, "/eier/:agentId/order-notifications", "post"),
+      };
+      const api = (id: string, optIn: unknown) => invoke(P.api, makeReq({ params: { id }, body: { opt_in: optIn }, token: `tok-${id}` }));
+      const form = (id: string, optIn: string) => invoke(P.form, makeReq({ params: { agentId: id }, body: { opt_in: optIn }, token: `tok-${id}` }));
+      assertEq([active(SHOP), ordersCol(SHOP)], [true, 0], "B1 setup: flag on, webshop in effect for SHOP, orders off");
+      const a0 = audits(SHOP, "orders.enabled");
+      const r1 = await api(SHOP, true);
+      assertEq([r1.status, r1.body], [409, { success: false, error: "webshop_on", message: T6.no, message_en: T6.en }],
+        "B1 (API): flag on + webshop on → orders on refused, 409 with T6 (NO + EN)");
+      const r2 = await form(SHOP, "1");
+      assertEq([r2.status, r2.body?.error, r2.body?.message, r2.body?.message_en], [409, "webshop_on", T6.no, T6.en],
+        "B1 (form): flag on + webshop on → 409 with T6");
+      assertEq([ordersCol(SHOP), audits(SHOP, "orders.enabled") - a0, value(SHOP, "orders.enabled")], [0, 0, false],
+        "B1: nothing written (column 0, no audit row), orders stay off");
+      const r3 = await api(SHOP, false);
+      assertEq([r3.status, r3.body?.order_notifications_opt_in], [200, false], "B1: switching orders off stays allowed");
+      // Webshop off again → the route switches orders on as before.
+      assertEq(set(SHOP, KEY, false).kind, "ok", "B1: the owner switches the webshop off");
+      const r4 = await api(SHOP, true);
+      assertEq([r4.status, r4.body, ordersCol(SHOP)], [200, { success: true, agent_id: SHOP, order_notifications_opt_in: true }, 1],
+        "B1: webshop off → orders on (200, column 1)");
+      assertEq((await api(SHOP, false)).status, 200, "B1: orders off again");
+      assertEq(set(SHOP, KEY, true).kind, "ok", "B1: webshop on again");
+
+      // Flag off: the routes are exactly as before — the stored webshop choice has no effect.
+      delete process.env[FLAG];
+      assertEq(col(SHOP), 1, "B1 flag off: the webshop column still 1 (no effect)");
+      const f1 = await api(SHOP, true);
+      assertEq([f1.status, f1.body, ordersCol(SHOP)], [200, { success: true, agent_id: SHOP, order_notifications_opt_in: true }, 1],
+        "B1 flag off (API): orders on → 200 as before, column 1");
+      const f2 = await api(SHOP, false);
+      assertEq([f2.status, f2.body, ordersCol(SHOP)], [200, { success: true, agent_id: SHOP, order_notifications_opt_in: false }, 0],
+        "B1 flag off (API): orders off → 200 as before");
+      const f3 = await form(SHOP, "1");
+      assertEq([f3.status, f3.body?.__redirect, ordersCol(SHOP)], [303, `/eier/${SHOP}/portal?status=orders_on#bestillinger`, 1],
+        "B1 flag off (form): orders on → 303 to the portal as before, column 1");
+      const f4 = await form(SHOP, "0");
+      assertEq([f4.status, f4.body?.__redirect, ordersCol(SHOP)], [303, `/eier/${SHOP}/portal?status=orders_off#bestillinger`, 0],
+        "B1 flag off (form): orders off → 303 as before");
+      const u = await api(UNBADGED, true);
+      assertEq([u.status, u.body?.error], [409, "ownership_not_verified"], "B1 flag off: the is_verified refusal is unchanged");
+      process.env[FLAG] = "1";
     }
 
     // webshopLinkActiveFor guards.

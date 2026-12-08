@@ -176,6 +176,11 @@ const CONDITION_REASONS: Record<OwnerFeatureCondition, LocalizedText> = {
   webshopPilot: REASON_COMING_SOON,
 };
 
+/** A condition's owner text (NO + EN): T4 / T5 / T6 for the «Kjøp i nettbutikken» conditions. */
+export function ownerFeatureConditionReason(c: OwnerFeatureCondition): LocalizedText {
+  return CONDITION_REASONS[c];
+}
+
 /** The «Kjøp i nettbutikken» conditions (skive 2), evaluated only for RFB subjects. */
 const WEBSHOP_CONDITIONS: ReadonlySet<OwnerFeatureCondition> = new Set(["ordersOff", "webshopOff", "hasWebshopLinks", "webshopPilot"]);
 
