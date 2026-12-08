@@ -178,6 +178,7 @@ jobs:
         uses: superfly/flyctl-actions/setup-flyctl@master
 
       - name: Deploy
+        id: deploy
         if: steps.freshness.outputs.stale != 'true'
         # Pass --build-arg BUILD_REV so the Dockerfile's ARG/LABEL/RUN cache-bust
         # block actually invalidates the COPY src/ layer per commit. Without
@@ -193,6 +194,89 @@ jobs:
           sleep 10
           curl -sf -o /dev/null -w "%{http_code}\n" https://rettfrabonden.com/healthz || \
             curl -sf -o /dev/null -w "%{http_code}\n" https://rettfrabonden.com/
+
+      # Post-deploy check, S1 of A2A dev-request
+      # 2026-12-03-deploy-roktest-med-automatisk-tilbakerulling: REPORT ONLY.
+      # This step never fails the job (continue-on-error + exit 0); S2 of the
+      # same dev-request adds the rollback on failure. Runs whenever the Deploy
+      # step itself succeeded, also if the smoke test above failed.
+      # 1. /health.git_sha on each of the three hosts must equal github.sha.
+      # 2. One fixed read-only GET probe per site must answer 200 with a full
+      #    HTML page (</html>). Routes: rettfrabonden.com /sok (src/routes/seo.ts),
+      #    opplevagent.no /kategori/:category (src/routes/experiences-seo.ts),
+      #    finn-tannlege.com /sok (src/routes/dental-seo.ts). GET only, no admin
+      #    key, no writes. The User-Agent starts with «RFB-», which
+      #    src/services/internal-traffic.ts counts as our own traffic.
+      # Up to 3 attempts, 60 s apart (about 3 min with curl time); a check that
+      # passes is not repeated.
+      - name: Post-deploy check (report only) — git_sha and read probes on all three hosts
+        if: always() && steps.deploy.outcome == 'success'
+        continue-on-error: true
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+        run: |
+          set +e
+          set -u
+          UA="RFB-PostDeployCheck/1.0 (read-only; fly-deploy.yml)"
+          HOSTS="rettfrabonden.com opplevagent.no finn-tannlege.com"
+          PROBES="https://rettfrabonden.com/sok?q=honning https://opplevagent.no/kategori/natur_friluft https://finn-tannlege.com/sok?q=oslo"
+          ATTEMPTS=3
+          declare -A SHA_OF SHA_OK PROBE_CODE PROBE_OK
+          for h in $HOSTS; do SHA_OF[$h]="none"; SHA_OK[$h]=0; done
+          for u in $PROBES; do PROBE_CODE[$u]="none"; PROBE_OK[$u]=0; done
+
+          attempt=0
+          while [ "$attempt" -lt "$ATTEMPTS" ]; do
+            attempt=$((attempt + 1))
+            pending=0
+            for h in $HOSTS; do
+              [ "${SHA_OK[$h]}" = "1" ] && continue
+              got=$(curl -s -A "$UA" --max-time 15 "https://$h/health" | jq -r '.git_sha // empty' 2>/dev/null)
+              SHA_OF[$h]="${got:-none}"
+              if [ "$got" = "$EXPECTED_SHA" ]; then SHA_OK[$h]=1; else pending=1; fi
+            done
+            for u in $PROBES; do
+              [ "${PROBE_OK[$u]}" = "1" ] && continue
+              body=$(mktemp)
+              code=$(curl -s -A "$UA" --max-time 30 -o "$body" -w "%{http_code}" "$u")
+              PROBE_CODE[$u]="${code:-000}"
+              if [ "$code" = "200" ] && grep -qi '</html>' "$body"; then PROBE_OK[$u]=1; else pending=1; fi
+              rm -f "$body"
+            done
+            echo "attempt $attempt/$ATTEMPTS: pending=$pending"
+            if [ "$pending" = "0" ]; then break; fi
+            if [ "$attempt" -lt "$ATTEMPTS" ]; then sleep 60; fi
+          done
+
+          failed=0
+          {
+            echo "### Post-deploy check (report only, roktest S1)"
+            echo ""
+            echo "Expected \`$EXPECTED_SHA\`, attempts used: $attempt/$ATTEMPTS"
+            echo ""
+            echo "| check | target | observed | result |"
+            echo "|---|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for h in $HOSTS; do
+            if [ "${SHA_OK[$h]}" = "1" ]; then r=pass; else r=fail; failed=1; fi
+            echo "post-deploy-check host=$h git_sha=${SHA_OF[$h]} expected=$EXPECTED_SHA result=$r"
+            echo "| git_sha | $h | \`${SHA_OF[$h]}\` | $r |" >> "$GITHUB_STEP_SUMMARY"
+          done
+          for u in $PROBES; do
+            if [ "${PROBE_OK[$u]}" = "1" ]; then r=pass; else r=fail; failed=1; fi
+            echo "post-deploy-check probe=$u http=${PROBE_CODE[$u]} result=$r"
+            echo "| probe | $u | HTTP ${PROBE_CODE[$u]} | $r |" >> "$GITHUB_STEP_SUMMARY"
+          done
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$failed" = "1" ]; then
+            echo "::warning::Post-deploy check found failures (report only in S1; nothing is rolled back)."
+            echo "post-deploy-check overall=fail"
+            echo "**Result: fail** (report only, nothing is rolled back)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "post-deploy-check overall=pass"
+            echo "**Result: pass**" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit 0
 
       - name: Notify platform — deploy.completed trigger
         # Posts to /platform/triggers/deploy.completed so platform-verifier
