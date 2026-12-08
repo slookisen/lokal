@@ -13,6 +13,7 @@ import { OWNER_FEATURE_GROUPS, OWNER_FEATURE_REGISTRY, ownerFeatureEntryForEnv, 
 import {
   resolveOwnerFeatures,
   setOwnerFeatureValue,
+  webshopEnableBlockReason,
   type ResolvedOwnerFeature,
   type OwnerFeatureSubject,
 } from "../owner-features/resolve";
@@ -550,7 +551,10 @@ router.get("/eier/:agentId/valg", (req: Request, res: Response) => {
     if (!notice && msg) notice = { ok: msg.ok, text: msg.text };
     if (!notice && qs("melding") === "sperret") {
       const r = resolvedKey(qs("nokkel"));
-      notice = { ok: false, text: r?.reason ? `Kan ikke endres: ${r.reason.no}` : "Dette valget kan ikke endres nå." };
+      // «Kjøp i nettbutikken» skive 2: a refused switch-on of orders.webshop /
+      // orders.enabled names why (T4 / T5 / T6); every other refusal as before.
+      const why = r?.reason ?? (r && r.value !== true ? webshopEnableBlockReason(VERTICAL, agentId, r.key, { db }) : null);
+      notice = { ok: false, text: why ? `Kan ikke endres: ${why.no}` : "Dette valget kan ikke endres nå." };
     }
     if (!notice && qs("melding") === "hoppet") {
       const reasons = qs("nokkel").split(",").map((k) => resolvedKey(k)).filter((r) => r && r.reason)

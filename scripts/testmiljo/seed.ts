@@ -349,13 +349,17 @@ function seedRfb(db: BetterSqlite3.Database): void {
   }
 
   // Varer — only on «Testgården Varebod» (3) and «Testgården Nettside» (4).
-  const products: Array<{ agent: number; n: number; name: string; unit: string; price: number; category: string; availability?: string }> = [
+  // «Kjøp i nettbutikken» skive 2 (dev-request 2026-11-21-rfb-kjop-i-nettbutikken-for-produsenter-med-egen-butikk):
+  // «Testepler» was approved from the owner's own website (source owner_import, a product page on the
+  // website's host), so «Send kunden til nettbutikken min» can be switched on for «Testgården Nettside»
+  // in «Mine valg» (RFB_WEBSHOP_LINK_ENABLED in the UNDER TEST block of testmiljo.env).
+  const products: Array<{ agent: number; n: number; name: string; unit: string; price: number; category: string; availability?: string; fromWebsite?: string }> = [
     { agent: 3, n: 1, name: "Testpoteter", unit: "kg", price: 30, category: "vegetables" },
     { agent: 3, n: 2, name: "Testgulrøtter", unit: "kg", price: 35, category: "vegetables" },
     { agent: 3, n: 3, name: "Testlammelår", unit: "stk", price: 420, category: "meat" },
     { agent: 3, n: 4, name: "Testhonning", unit: "glass", price: 120, category: "honey", availability: "out_of_stock" },
     { agent: 4, n: 5, name: "Testeplemost", unit: "liter", price: 60, category: "juice" },
-    { agent: 4, n: 6, name: "Testepler", unit: "kg", price: 40, category: "fruit" },
+    { agent: 4, n: 6, name: "Testepler", unit: "kg", price: 40, category: "fruit", fromWebsite: "http://localhost/eksempel/testepler" },
   ];
   for (const p of products) {
     insert(db, "products", {
@@ -368,7 +372,8 @@ function seedRfb(db: BetterSqlite3.Database): void {
       price_nok: p.price,
       availability: p.availability ?? "in_stock",
       category: p.category,
-      source: "owner",
+      source: p.fromWebsite ? "owner_import" : "owner",
+      ...(p.fromWebsite ? { source_url: p.fromWebsite, fetched_at: baseMinus(10) } : {}),
       // As the owner portal writes an owner's own row (owner-orderability.ts
       // addOwnerProduct / «Bekreft at varen er på lager»): producer-stated and
       // fresh, so the real-order gate counts it (punkt 7 / AK7). The stamp is

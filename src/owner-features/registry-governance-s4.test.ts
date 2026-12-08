@@ -392,6 +392,8 @@ export const OWNER_LEVEL_FORBIDDEN_KEYS: readonly string[] = [
   "orders.auto_confirm",
   "orders.daily_cap",
   "orders.pause",
+  // «Kjøp i nettbutikken» (dev-request 2026-11-21): no automatic switch-on for any producer.
+  "orders.webshop",
 ];
 export const OWNER_LEVEL_FORBIDDEN_PREFIXES: readonly string[] = ["visibility.", "contact.", "payments."];
 

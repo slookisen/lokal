@@ -65,6 +65,8 @@ export const OWNER_FEATURE_TIER_REGISTRY = {
   simple_pages: { defaultTier: "pilot", gate: "owner-flag-mode.ts OWNER_SIMPLE_PAGES_ENABLED=pilot" },
   stock_check: { defaultTier: "pilot", gate: "services/stock-check-reminder.ts stockCheckAllowlisted" },
   stock_soft_expiry: { defaultTier: "pilot", gate: "services/stock-soft-expiry.ts stockSoftExpiryActiveFor (STOCK_SOFT_EXPIRY_ENABLED)" },
+  // «Kjøp i nettbutikken» (dev-request 2026-11-21): orders.webshop applies only where this lets the owner in (resolver condition webshopPilot).
+  webshop_link: { defaultTier: "pilot", gate: "services/webshop-link.ts webshopLinkPilotAllows (RFB_WEBSHOP_LINK_ENABLED, orders.webshop)" },
 } as const satisfies Record<string, { defaultTier: OwnerFeatureTier; maxTier?: "pilot" | "beta"; gate: string }>;
 
 export type OwnerFeatureKey = keyof typeof OWNER_FEATURE_TIER_REGISTRY;
