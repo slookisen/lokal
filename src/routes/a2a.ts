@@ -38,7 +38,7 @@ import { publicAgentInfo, publicFieldChoices } from "../owner-features/enforce";
 import { emailRevealGuardEnabled, withKnowledgeEmailNull } from "../services/email-reveal-guard";
 import { rfbEmailHiddenIds } from "../services/contact-form-only";
 import { redactEmailsInText, withEmailsRedactedIn } from "../services/email-text-redact";
-import { guardConversationEmails, messageForListener, liveStreamCacheControl } from "../services/conversation-email-guard";
+import { guardConversationEmails, messageForStream, conversationListLimit, liveStreamCacheControl } from "../services/conversation-email-guard";
 import { readSearchText, geocodeSearchPlace, discoveryQueryOf, outsideNorwayText, noProductMatchText } from "../services/rfb-search-reading";
 import { A2A_PROTOCOL_VERSION } from "../services/a2a-protocol-version";
 import {
@@ -1154,14 +1154,16 @@ interactionLogger.on("message", (msg: any) => {
     safe.content = redactPII(msg.content);
   }
   const data = JSON.stringify({ type: "conversation_message", ...safe });
-  // S-A5: a seller message's ✉️ line per listener (see sseClients above).
-  const cache = new Map<string, string | null>();
-  for (const [client, clientReq] of sseClients) {
-    let line = data;
-    try {
-      const shown = messageForListener(clientReq, safe, cache);
-      if (shown !== safe) line = JSON.stringify({ type: "conversation_message", ...shown });
-    } catch { /* guard failure: the message is not sent to this listener */ continue; }
+  // S-A6c: with the switch on a seller message's ✉️ line is always left out
+  // on the stream (no per-IP counter); the same for every listener, so it is
+  // worked out once per message.
+  if (sseClients.size === 0) return;
+  let line: string;
+  try {
+    const shown = messageForStream(safe);
+    line = shown === safe ? data : JSON.stringify({ type: "conversation_message", ...shown });
+  } catch { /* guard failure: the message is not sent */ return; }
+  for (const client of sseClients.keys()) {
     try { client.write(`data: ${line}\n\n`); } catch { sseClients.delete(client); }
   }
 });
@@ -1240,7 +1242,8 @@ function redactConversationForPublic(conv: any): any {
 // GET /api/conversations — List conversations
 router.get("/api/conversations", (req: Request, res: Response) => {
   const conversations = conversationService.listConversations({
-    limit: parseInt(req.query.limit as string) || 50,
+    // S-A6c: switch on → at most GUARDED_CONVERSATION_LIST_MAX_LIMIT; off as before.
+    limit: conversationListLimit(req.query.limit),
     status: (req.query.status as string) || undefined,
     agentId: (req.query.agentId as string) || undefined,
   });

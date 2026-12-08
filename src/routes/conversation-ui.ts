@@ -17,7 +17,7 @@ import { Router, Request, Response } from "express";
 import { randomUUID } from "crypto";
 import { conversationService, buildRequestMeta, thirdPersonAutoReply, AUTO_REPLY_MARKER } from "../services/conversation-service";
 import { interactionLogger } from "../services/interaction-logger";
-import { guardConversationEmails, messageForListener, withoutSellerEmailAlways, liveStreamCacheControl } from "../services/conversation-email-guard";
+import { guardConversationEmails, messageForStream, conversationForStream, withoutSellerEmailAlways, liveStreamCacheControl } from "../services/conversation-email-guard";
 import { redactPII } from "../utils/pii-redact";
 import { parseUserAgent, MIN_HUMAN_REFERRAL_COUNT } from "../services/analytics-service";
 import { readHumanReferralStrip, samtalerHtmlCacheFor } from "../services/samtaler-strip";
@@ -1166,12 +1166,14 @@ interactionLogger.on("message", (rawMsg: any) => {
   const clients = agUiClients.get(rawMsg.conversationId);
   if (!clients?.size) return;
 
-  // S-A5: the message as each client may see it (switch off: rawMsg itself).
-  const cache = new Map<string, string | null>();
-  const views = new Map<Request, any>();
-  const view = (clientReq: Request): any => {
-    if (!views.has(clientReq)) views.set(clientReq, messageForListener(clientReq, rawMsg, cache));
-    return views.get(clientReq);
+  // S-A6c: the message as every client sees it (switch on: the seller's ✉️
+  // line always out, no per-IP counter; switch off: rawMsg itself). Worked
+  // out once per message, on first use.
+  let shown: any;
+  let shownSet = false;
+  const view = (_clientReq: Request): any => {
+    if (!shownSet) { shown = messageForStream(rawMsg); shownSet = true; }
+    return shown;
   };
   const msg = rawMsg;
   const messageId = msg.id || randomUUID();
@@ -1245,9 +1247,9 @@ router.post("/api/ag-ui/conversation/:id/run", (req: Request, res: Response) => 
     res.status(404).json({ type: "RunError", message: "Conversation not found", code: "NOT_FOUND" });
     return;
   }
-  // S-A5: the replayed seller ✉️ line follows the rfb per-IP limit
-  // (services/conversation-email-guard.ts); live updates per client below.
-  const conv = guardConversationEmails(req, res, [stored])[0]!;
+  // S-A6c: switch on → the replayed seller ✉️ line is always left out, no
+  // per-IP counter (services/conversation-email-guard.ts); live updates below.
+  const conv = conversationForStream(req, res, stored);
 
   // Set up SSE
   res.writeHead(200, {
