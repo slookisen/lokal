@@ -67,7 +67,7 @@ import { normalizeHostname } from "../services/dental-hjemmeside-classifier";
 import { isDentalSyntheticProbeId } from "../services/dental-contamination";
 import { isHiddenImportRow } from "../services/dental-import-display";
 import { shownDentalAgent } from "../services/dental-places-display";
-import { emailRevealGuardEnabled, isCcBotUserAgent, revealEmailFor } from "../services/email-reveal-guard";
+import { emailRevealGuardEnabled, emailRevealTrapRetryAfterSeconds, isCcBotUserAgent, revealEmailFor } from "../services/email-reveal-guard";
 import { redactEmailsInText } from "../services/email-text-redact";
 import {
   CONTACT_FORM_EMAIL_MAX, CONTACT_FORM_HONEYPOT_FIELD, CONTACT_FORM_MESSAGE_MAX, CONTACT_FORM_NAME_MAX,
@@ -2441,6 +2441,14 @@ router.get("/klinikk/id/:id/epost", (req: Request, res: Response, next) => {
   }
   if (isCcBotUserAgent(req.get("user-agent"))) {
     res.status(403).send(shell(`<p>E-postadressen vises ikke for denne klienten.</p>`));
+    return;
+  }
+  // S-A6b: trap-blocked → Retry-After = the block's remaining time and
+  // neutral text (no hourly limit was reached).
+  const trapRetry = emailRevealTrapRetryAfterSeconds(req, "dental");
+  if (trapRetry !== null) {
+    res.set("Retry-After", String(trapRetry));
+    res.status(429).send(shell(`<p>E-postadressen kan ikke vises herfra akkurat nå. Prøv igjen senere, eller kontakt klinikken på telefon eller via nettsiden.</p>`));
     return;
   }
   res.set("Retry-After", "3600");

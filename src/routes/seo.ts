@@ -31,7 +31,7 @@ import { publicFieldChoices, publicFieldChoicesForMany, withoutHiddenFields, hid
 import { producerAffiliationRows } from "../services/producer-affiliations";
 import { debioApprovalText, debioProcessText, debioRegisterSyncEnabled, finnokoSearchUrl, readDebioStatusRow } from "../services/debio-approval";
 import { publicCountsShown } from "../services/public-stats-threshold";
-import { emailRevealGuardEnabled, isCcBotUserAgent, revealEmailFor } from "../services/email-reveal-guard";
+import { emailRevealGuardEnabled, emailRevealTrapRetryAfterSeconds, isCcBotUserAgent, revealEmailFor } from "../services/email-reveal-guard";
 import { redactEmailsInText } from "../services/email-text-redact";
 import { EMAIL_TRAP_ROBOTS_DISALLOW, EMAIL_TRAP_ROUTE_PATHS, emailTrapHandler, emailTrapLinkFor } from "../services/email-reveal-trap";
 import {
@@ -7808,6 +7808,18 @@ router.get("/produsent/:slug/epost", (req: Request, res: Response, next) => {
     }
     if (isCcBotUserAgent(req.get("user-agent"))) {
       res.status(403).send(page(title, `<p>${en ? "The e-mail address is not shown to this client." : sv ? "E-postadressen visas inte för den här klienten." : "E-postadressen vises ikke for denne klienten."}</p>${back}`));
+      return;
+    }
+    // S-A6b: trap-blocked → Retry-After = the block's remaining time and
+    // neutral text (no hourly limit was reached).
+    const trapRetry = emailRevealTrapRetryAfterSeconds(req, "rfb");
+    if (trapRetry !== null) {
+      res.set("Retry-After", String(trapRetry));
+      res.status(429).send(page(title, `<p>${en
+        ? "The e-mail address cannot be shown from here right now. Please try again later, or contact the producer by phone or through their website."
+        : sv
+          ? "E-postadressen kan inte visas härifrån just nu. Försök igen senare, eller kontakta producenten per telefon eller via webbplatsen."
+          : "E-postadressen kan ikke vises herfra akkurat nå. Prøv igjen senere, eller kontakt produsenten på telefon eller via nettsiden."}</p>${back}`));
       return;
     }
     res.set("Retry-After", "3600");

@@ -32,13 +32,23 @@
  *   through to the app's ordinary 404, byte-identical to main, and nothing is
  *   recorded or logged.
  *
- * Nobody is exempt, verified AI readers (S-A2) included: a robot that follows
- * robots.txt never fetches the path, so a hit means robots.txt was ignored.
- * The block store is in memory and per process; see email-reveal-guard.ts.
+ * S-A6b: not every hit blocks (the page answers the same either way):
+ *   - a hit whose Fetch Metadata shows another site or a subresource load
+ *     made it (Sec-Fetch-Site other than same-origin / none, or
+ *     Sec-Fetch-Dest other than document / empty) registers nothing, so a
+ *     third party cannot get a shared-IP visitor blocked by embedding the
+ *     path as an image, script, style, frame or link;
+ *   - a verified AI reader (S-A2 verification; board decision V63,
+ *     2026-12-06) registers nothing; a registry User-Agent alone does not
+ *     exempt. The handler waits (bounded) for a verification not cached yet.
+ * Everyone else who fetches the disallowed path is blocked: a robot that
+ * follows robots.txt never fetches it. Rules and lists:
+ * email-reveal-guard.ts (emailTrapFetchSkip). The block store is in memory
+ * and per process; see email-reveal-guard.ts.
  */
 
 import type { NextFunction, Request, Response } from "express";
-import { emailRevealGuardEnabled, recordEmailRevealTrapHit, type EmailRevealHost } from "./email-reveal-guard";
+import { emailRevealGuardEnabled, recordEmailRevealTrapHit, settleEmailRevealTrapAiReader, type EmailRevealHost } from "./email-reveal-guard";
 
 /** The trap path, the same on all three hosts. */
 export const EMAIL_TRAP_PATH = "/kontakt-arkiv";
@@ -73,13 +83,14 @@ export const EMAIL_TRAP_ROUTE_PATHS = [EMAIL_TRAP_PATH, `${EMAIL_TRAP_PATH}/*res
 
 /** The trap route handler for one host's router. */
 export function emailTrapHandler(host: EmailRevealHost) {
-  return (req: Request, res: Response, next: NextFunction): void => {
+  return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     if (!emailRevealGuardEnabled(host)) { next(); return; }
     // Only the exact disallowed prefix: a language-prefixed /en/kontakt-arkiv
     // (i18n middleware strips /en, /sv from req.url) is not in robots.txt, so
     // it must not trap anyone; it falls through like any unknown path.
     const original = (req.originalUrl || "").split("?")[0]!;
     if (original !== EMAIL_TRAP_PATH && !original.startsWith(`${EMAIL_TRAP_PATH}/`)) { next(); return; }
+    await settleEmailRevealTrapAiReader(req, host);
     recordEmailRevealTrapHit(req, host);
     res.set("X-Robots-Tag", "noindex, nofollow");
     res.set("Cache-Control", "no-store");

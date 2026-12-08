@@ -502,6 +502,11 @@ export class AiReaderIpLists {
     }
   }
 
+  /** The running fetch of list `id`, if any (S-A6b: the trap waits for it). */
+  pending(id: AiReaderIpListId): Promise<void> | null {
+    return this.lists.get(id)?.inFlight ?? null;
+  }
+
   /** Test-only: resolves when every running fetch has finished. */
   async settled(): Promise<void> {
     for (;;) {
@@ -597,6 +602,29 @@ export class AiReaderVerifier {
     if (hit) this.cache.delete(key);
     this.start(key, n.ip, entry, context);
     return false;
+  }
+
+  /**
+   * S-A6b: like isVerified, but on a miss waits for the verification it
+   * starts (or the one already running for this IP and operator, or the
+   * list fetch) and answers from its result. Bounded by the lookup timeout
+   * (timeoutMs) or the list fetch timeout; a lookup that could not start
+   * (MAX_IN_FLIGHT reached) or a list that failed to load answers false.
+   * Only for a path where a short wait is acceptable (the trap); the e-mail
+   * surfaces keep the synchronous isVerified.
+   */
+  async verify(rawIp: string, entry: AiReaderEntry, context?: Readonly<Record<string, string>>): Promise<boolean> {
+    if (this.isVerified(rawIp, entry, context)) return true;
+    let running: Promise<void> | null | undefined = null;
+    if (entry.method === "ip_list") {
+      running = entry.ipList ? this.ipLists.pending(entry.ipList) : null;
+    } else if (entry.method === "fcrdns") {
+      const n = normalizeIp(rawIp);
+      running = n ? this.inFlight.get(this.keyOf(n.ip, entry.operator)) : null;
+    }
+    if (!running) return false;
+    await running.catch(() => {});
+    return this.isVerified(rawIp, entry, context);
   }
 
   private isListed(rawIp: string, entry: AiReaderEntry, context: Readonly<Record<string, string>> | undefined): boolean {
