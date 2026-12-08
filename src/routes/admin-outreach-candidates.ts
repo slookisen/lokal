@@ -39,8 +39,16 @@
 //      Idempotent: rows with the same message_id are skipped.
 
 import { Router, Request, Response } from "express";
-import { getDb, isContentQualified, humanAgentViewSql, LEGACY_AGENT_VIEW_SOURCE, POOL_RETAIL_SHOP_GATE_SQL, retailShopPoolBlockers } from "../database/init";
+import { getDb, isContentQualified, outreachReadyPoolWhereSql, humanAgentViewSql, LEGACY_AGENT_VIEW_SOURCE, POOL_RETAIL_SHOP_GATE_SQL, retailShopPoolBlockers } from "../database/init";
 import { isBlocked } from "../services/blocklist-service";
+import {
+  LISTING_SEEN_AT_SQL,
+  LISTING_SOURCE_KIND_SQL,
+  LISTING_URL_SQL,
+  listingPoolBranchSql,
+  poolLinkFreshnessSql,
+  rfbOutreachListingSourceEnabled,
+} from "../services/rfb-outreach-listing-pool";
 import { hasContactRetentionMarkers } from "../services/privacy-retention";
 import { customerRuleSql } from "../services/customer-rule";
 import { publicListableSql } from "../services/agent-visibility";
@@ -657,11 +665,11 @@ export function computeOutreachCandidates(
           AND ${POOL_RETAIL_SHOP_GATE_SQL}
           AND k.verification_status = 'verified'
           AND k.enrichment_status = 'rich'
-          AND k.url_last_status IS NOT NULL
-          AND k.url_last_status >= 200
-          AND k.url_last_status < 400
-          AND k.url_last_probed IS NOT NULL
-          AND k.url_last_probed > datetime('now', '-30 days')
+          -- URL-probe freshness, verbatim as before; with
+          -- RFB_OUTREACH_LISTING_SOURCE_ENABLED=true (read per call) also the
+          -- VIEW's listing branch (services/rfb-outreach-listing-pool.ts,
+          -- dev-request 2026-11-29-rfb-uten-egen-nettside-trinn-1, slice 4).
+          AND ${poolLinkFreshnessSql()}
         ORDER BY k.outreach_eligible_at ASC NULLS LAST
       `).all() as PoolRow[];
     }
@@ -1432,6 +1440,61 @@ router.get("/", (req: Request, res: Response) => {
         limit: parseOutreachCandidatesLimit(req.query.limit),
       }),
     );
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: String(err?.message || err) });
+  }
+});
+
+// ── GET /admin/outreach-candidates/listing-source-preview ────────────────────
+//
+// dev-request 2026-11-29-rfb-uten-egen-nettside-trinn-1-bondens-marked-og-
+// hanen, slice 4: before Daniel turns RFB_OUTREACH_LISTING_SOURCE_ENABLED on
+// he sees who the listing branch would let into the outreach pool — name and
+// source, NO addresses. Read-only, zero writes, works whether the flag is on
+// or off (that is its purpose). The rows are exactly those the
+// outreach_ready_pool VIEW's WHERE (outreachReadyPoolWhereSql, database/
+// init.ts) admits through the listing branch: every other pool gate
+// (e-mail present, umbrella, is_active/role/is_vetted, public-listable,
+// verified, enrichment + content threshold, own-platform domain, retail gate,
+// outreach_sent_log) applies unchanged. The send-time suppression checks of
+// computeOutreachCandidates (replied, opt-out, bounce, blocklist, …) are not
+// applied here. Never returns e-mail or phone.
+export interface ListingSourcePreviewRow {
+  agent_id: string;
+  name: string | null;
+  city: string | null;
+  source: "bondensmarked" | "hanen";
+  listing_url: string | null;
+  listing_seen_at: string | null;
+}
+
+export function computeListingSourcePreview(db: any): {
+  success: true;
+  flag_enabled: boolean;
+  count: number;
+  rows: ListingSourcePreviewRow[];
+} {
+  const rows = db
+    .prepare(
+      `SELECT a.id AS agent_id,
+              a.name AS name,
+              a.city AS city,
+              ${LISTING_SOURCE_KIND_SQL} AS source,
+              ${LISTING_URL_SQL} AS listing_url,
+              ${LISTING_SEEN_AT_SQL} AS listing_seen_at
+         FROM agents a
+   INNER JOIN agent_knowledge k ON k.agent_id = a.id
+        WHERE ${outreachReadyPoolWhereSql(listingPoolBranchSql())}
+     ORDER BY a.name COLLATE NOCASE ASC, a.id ASC`,
+    )
+    .all() as ListingSourcePreviewRow[];
+  return { success: true, flag_enabled: rfbOutreachListingSourceEnabled(), count: rows.length, rows };
+}
+
+router.get("/listing-source-preview", (req: Request, res: Response) => {
+  if (!requireAdmin(req, res)) return;
+  try {
+    res.json(computeListingSourcePreview(getDb()));
   } catch (err: any) {
     res.status(500).json({ success: false, error: String(err?.message || err) });
   }

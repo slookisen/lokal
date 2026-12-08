@@ -51133,6 +51133,27 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-11-29-rfb-uten-egen-nettside-trinn-1-bondens-marked-og-
+// hanen, slice 4: the outreach_ready_pool listing branch behind
+// RFB_OUTREACH_LISTING_SOURCE_ENABLED and the read-only listing-source
+// preview. Own in-memory DBs (swaps the shared getDb() singleton, restores
+// the flag and ADMIN_KEY) — tail position, not load-bearing.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-29-rfb-uten-egen-nettside (slice 4): outreach_ready_pool listing branch ──");
+  try {
+    const { runInitOutreachPoolListingSourceTests } = require("../src/database/init-outreach-pool-listing-source.test") as
+      typeof import("../src/database/init-outreach-pool-listing-source.test");
+    const r = runInitOutreachPoolListingSourceTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("init-outreach-pool-listing-source: " + f);
+    console.log(`  init-outreach-pool-listing-source: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("init-outreach-pool-listing-source: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-09-22-telefon-css-js-identifikator-falske-positiver,
 // point 2 fix-up (B3, adversarial-review CHANGES-REQUESTED finding): POST
 // /admin/field-spot-check — the thin HTTP wrapper around
