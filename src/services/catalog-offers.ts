@@ -203,6 +203,41 @@ export function categoryMatchNote(term: string): string {
   return `Kategoritreff — spør produsenten om de har «${term}». / Category match only — ask the producer whether they have «${term}».`;
 }
 
+/**
+ * S-A5b (dev-request 2026-09-09-epost-eksponering-skjerming-mot-masseinnhosting):
+ * the producers with an e-mail in an offers answer — per result its offers,
+ * then its category matches, in the order shown — each once. The ids the
+ * per-IP e-mail guard counts for lokal_find_offers and GET /catalog/offers.
+ */
+export function offerProducerIdsWithEmail(results: readonly FindOffersResult[]): string[] {
+  const ids = new Set<string>();
+  for (const r of results) {
+    for (const o of [...(r.offers ?? []), ...(r.category_matches ?? [])]) {
+      if (o?.producer?.email) ids.add(o.producer.agent_id);
+    }
+  }
+  return [...ids];
+}
+
+/**
+ * S-A5b: `result` with producer.email null for each producer in `withheld`,
+ * as for a producer without one (no new field). `result` itself when
+ * `withheld` is null or touches none of its producers with an e-mail.
+ */
+export function withOfferEmailsWithheld(result: FindOffersResult, withheld: ReadonlySet<string> | null): FindOffersResult {
+  if (!withheld || withheld.size === 0) return result;
+  const hit = (o: Offer | CategoryMatch) => !!o?.producer?.email && withheld.has(o.producer.agent_id);
+  const offersHit = result.offers.some(hit);
+  const matchesHit = !!result.category_matches?.some(hit);
+  if (!offersHit && !matchesHit) return result;
+  const strip = <T extends Offer | CategoryMatch>(o: T): T => (hit(o) ? { ...o, producer: { ...o.producer, email: null } } : o);
+  return {
+    ...result,
+    offers: offersHit ? result.offers.map(strip) : result.offers,
+    ...(result.category_matches ? { category_matches: matchesHit ? result.category_matches.map(strip) : result.category_matches } : {}),
+  };
+}
+
 export type OffersGeocodeFn = (place: string) => Promise<{ lat: number; lng: number } | null>;
 
 export interface FindOffersDeps {
