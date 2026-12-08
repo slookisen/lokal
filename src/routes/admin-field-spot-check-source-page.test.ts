@@ -93,6 +93,27 @@ const MANGE_NAV = Array.from({ length: 15 }, (_, i) => `<a href="/side-${i + 1}"
   '<a href="/handlekurv">Handlekurv</a><a href="/?add-to-cart=12">Kjøp</a><a href="/katalog.pdf">Katalog</a>' +
   '<a href="https://annet-domene.no/side">Partner</a>';
 
+// ── PlanBi shop (AK6): a Shopify homepage whose link order spends the 8-page
+//    cap on language roots and shop cards before the blog post that alone
+//    carries the number (shape of the real https://planbi.no homepage).
+const BISHOP = "https://bishop-planbi.no/";
+const BISHOP_JOB_POST = "https://bishop-planbi.no/blogs/bikubenytt/er-du-var-nye-produksjonsmedarbeider";
+const BISHOP_SHOP_LINKS = [
+  "/collections/sommerhonning", "/collections/lynghonning", "/collections/flytende-honning", "/collections/smaksatt-honning",
+  "/products/tradisjonell-lynghonning", "/products/presset-lynghonning-250-gram", "/products/smakspakke-3x125-gram",
+  "/products/flytende-honning-350-g", "/products/honningeddik-250-ml", "/products/ra-propolis-50-gram",
+  "/products/653e24a34c040b6446682248", "/collections/kosmetikk",
+];
+const BISHOP_NAV =
+  '<a href="/.well-known/ucp">UCP</a>' +
+  '<a href="/en">English</a><a href="/de">Deutsch</a><a href="/fr">Français</a><a href="/nl">Nederlands</a>' +
+  '<a href="/pages/her-kan-du-kjope-honningen-var">Her kan du kjøpe honningen vår</a>' +
+  BISHOP_SHOP_LINKS.map((h, i) => `<a href="${h}">Vare ${i + 1}</a>`).join("") +
+  '<a href="/blogs/bikubenytt">Bikubenytt</a>' +
+  '<a href="/blogs/bikubenytt/forjulskveld">Forjulskveld</a>' +
+  '<a href="/blogs/bikubenytt/er-du-var-nye-produksjonsmedarbeider">Er du vår nye produksjonsmedarbeider?</a>' +
+  '<a href="/pages/kontakt">Kontakt</a><a href="/pages/om-oss">Om oss</a>';
+
 const PAGES: Record<string, string> = {
   [KORSLUND]: page("Korslund Gård", "<p>Korslund Gård ligger på Romedal i Stange.</p>", KORSLUND_NAV),
   "https://korslundgard.no/omoss": page("Om oss", "<p>Familien har drevet her i mange generasjoner.</p>"),
@@ -118,6 +139,19 @@ const PAGES: Record<string, string> = {
   "https://olmheim.no/produkt": page("Produkt", "<p>Sider i 75 cl flasker.</p>"),
   [MANGE]: page("Mange sider", "<p>Ein gard med mange sider.</p>", MANGE_NAV),
 };
+PAGES[BISHOP] = page("PlanBi", "<p>Honning fra egne bikuber.</p>", BISHOP_NAV);
+PAGES["https://bishop-planbi.no/pages/kontakt"] = page("Kontakt", "<p>Skriv til oss via skjemaet.</p>");
+PAGES["https://bishop-planbi.no/pages/om-oss"] = page("Om oss", "<p>Vi er birøktere.</p>");
+PAGES["https://bishop-planbi.no/pages/her-kan-du-kjope-honningen-var"] = page("Forhandlere", "<p>Butikker som fører honningen.</p>");
+PAGES["https://bishop-planbi.no/blogs/bikubenytt"] = page("Bikubenytt", "<p>Siste nytt fra bigården.</p>");
+PAGES["https://bishop-planbi.no/blogs/bikubenytt/forjulskveld"] = page("Forjulskveld", "<p>Velkommen på forjulskveld.</p>");
+PAGES[BISHOP_JOB_POST] = page(
+  "Er du vår nye produksjonsmedarbeider?",
+  "<p>Vi søker en produksjonsmedarbeider. Spørsmål? Ring Susanne på 918 20 501.</p>",
+);
+for (const l of ["/en", "/de", "/fr", "/nl", "/.well-known/ucp", ...BISHOP_SHOP_LINKS]) {
+  PAGES[`https://bishop-planbi.no${l}`] = page("Butikk", "<p>Honning på glass.</p>");
+}
 for (let i = 1; i <= 15; i++) PAGES[`https://mangesider.no/side-${i}`] = page(`Side ${i}`, "<p>Ingenting særskilt her.</p>");
 
 // Lexical stand-in for the LLM judge: about text -> claims with a marker.
@@ -220,6 +254,8 @@ export async function runAdminFieldSpotCheckSourcePageTests(opts: { log?: boolea
     });
     seed("sp-olmheim", "Ølmheim", OLMHEIM, OLMHEIM_ABOUT, null, { about: [rec(OLMHEIM_ABOUT, OLMHEIM)] });
     seed("sp-olmheim-false", "Ølmheim", OLMHEIM, OLMHEIM_FALSE, null, { about: [rec(OLMHEIM_FALSE, OLMHEIM)] });
+    seed("sp-bishop", "PlanBi", BISHOP, null, "+4791820501", { phone: [rec("+4791820501", BISHOP)] });
+    seed("sp-bishop-nowhere", "PlanBi", BISHOP, null, "+47 400 11 222", { phone: [rec("+47 400 11 222", BISHOP)] });
     seed("sp-mange", "Mange Sider", MANGE, null, "+47 400 11 222", { phone: [rec("+47 400 11 222", MANGE)] });
 
     (globalThis as any).fetch = (async (url: string | URL | Request) => {
@@ -337,6 +373,25 @@ export async function runAdminFieldSpotCheckSourcePageTests(opts: { log?: boolea
     assertTrue(!fetched.some((u) => /handlekurv|add-to-cart|\.pdf|annet-domene/.test(u)),
       "cap-03: cart, add-to-cart, file and off-site links never fetched", JSON.stringify(fetched));
 
+    // ── AK6: PlanBi shop — number only on a blog post linked after the
+    //    language roots and >= 9 shop cards -> found within the 8-page cap
+    r = await spotCheck("sp-bishop", "phone");
+    assertEq(r.body?.status, "match", "ak6-01: PlanBi shop phone on the job-ad blog post -> match");
+    assertEq(r.body?.matched_page_kind, "other", "ak6-02: matched_page_kind 'other'");
+    assertEq(r.body?.checked_url, BISHOP_JOB_POST, "ak6-03: checked_url is the blog post");
+    assertEq(r.body?.mismatch_kind, null, "ak6-04: no mismatch_kind on a match");
+    const bishopExtra = fetched.filter((u) => u !== BISHOP && !/\/pages\/(?:kontakt|om-oss)$/.test(u));
+    assertTrue(bishopExtra.length <= 8, "ak6-05: within the 8-page cap", JSON.stringify(fetched));
+    assertTrue(!fetched.some((u) => /\/(?:products|collections)\/|\/(?:en|de|fr|nl)$|well-known/.test(u)),
+      "ak6-06: no shop card, language root or .well-known page fetched before the hit", JSON.stringify(fetched));
+
+    r = await spotCheck("sp-bishop-nowhere", "phone");
+    assertEq(r.body?.status, "mismatch", "ak6-07: negative control — number on no page -> mismatch");
+    assertEq(r.body?.mismatch_kind, "not_on_site", "ak6-08: mismatch_kind not_on_site");
+    const bishopExtra2 = fetched.filter((u) => u !== BISHOP && !/\/pages\/(?:kontakt|om-oss)$/.test(u));
+    assertEq(bishopExtra2.length, 8, "ak6-09: still exactly 8 further pages (cap unchanged)");
+    assertTrue(!fetched.some((u) => /well-known/.test(u)), "ak6-10: /.well-known/ never fetched", JSON.stringify(fetched));
+
     // ── pure helpers ──────────────────────────────────────────────────────
     const ss = require("../services/field-spot-check-site-search") as typeof import("../services/field-spot-check-site-search");
     assertEq(ss.sameSiteHostKey("https://WWW.Gard.no/x"), "gard.no", "pure-01: www. stripped, lowercased");
@@ -356,6 +411,52 @@ export async function runAdminFieldSpotCheckSourcePageTests(opts: { log?: boolea
     ] }, ["about"], "a"), "https://k.no/new", "pure-09: latest fetched_at wins regardless of array order");
     assertEq(ss.pageHitsClaims("vi har lynghonning", ["lynghonning frå eigne bikuber"]), true, "pure-10: half of the distinctive tokens -> hit");
     assertEq(ss.pageHitsClaims("ingenting her", ["lynghonning frå eigne bikuber"]), false, "pure-11: no token -> no hit");
+
+    // ── pure: page-type ranking for the capped contact search ─────────────
+    const L = (path: string, text = "") => ({ url: `https://gard.no${path}`, text });
+    const tierOf = (path: string, text = "") => ss.contactSearchTier(L(path, text));
+    assertEq(tierOf("/pages/kontakt"), 0, "rank-01: contact path -> tier 0");
+    assertEq(tierOf("/blogs/nytt/er-du-var-nye-produksjonsmedarbeider"), 0, "rank-02: job-ad post (compound 'medarbeider') -> tier 0");
+    assertEq(tierOf("/ledige-stillinger"), 0, "rank-03: 'ledige stillinger' -> tier 0");
+    assertEq(tierOf("/side-7", "Besøk oss"), 0, "rank-04: anchor text hint -> tier 0");
+    assertEq(tierOf("/blogs/bikubenytt/forjulskveld"), 1, "rank-05: Shopify blog post -> tier 1");
+    assertEq(tierOf("/blogg/honningsesongen"), 1, "rank-06: /blogg/<post> -> tier 1");
+    assertEq(tierOf("/", ""), 3, "rank-07: plain root -> tier 3 (middle)");
+    assertEq(ss.contactSearchTier({ url: "https://gard.no/?p=34", text: "" }), 1, "rank-08: WordPress ?p= post -> tier 1");
+    assertEq(tierOf("/blogs/bikubenytt"), 2, "rank-09: Shopify blog index -> tier 2 (below its posts)");
+    assertEq(tierOf("/nyheter"), 2, "rank-10: news index -> tier 2");
+    assertEq(tierOf("/pages/bedriftskuber"), 2, "rank-11: Shopify /pages/ -> tier 2");
+    assertEq(ss.contactSearchTier({ url: "https://gard.no/?page_id=12", text: "" }), 2, "rank-12: WordPress ?page_id= -> tier 2");
+    assertEq(tierOf("/siderhagen"), 3, "rank-13: other page -> tier 3");
+    assertEq(tierOf("/products/honning", "Kontakt oss for pris"), 4, "rank-14: product page -> tier 4 whatever its anchor text");
+    assertEq(tierOf("/collections/lynghonning"), 4, "rank-15: collection -> tier 4");
+    assertEq(tierOf("/produkt-kategori/x/kategori/y"), 4, "rank-16: kategori segment -> tier 4");
+    assertEq(tierOf("/en"), 4, "rank-17: /en language root -> tier 4");
+    assertEq(tierOf("/de/"), 4, "rank-18: /de/ language root -> tier 4");
+    assertEq(tierOf("/en/pages/contact"), 0, "rank-19: a page under a language prefix is not a language root");
+    assertEq(tierOf("/om"), 3, "rank-20: '/om' is not a language root");
+    const ranked = ss.rankLinksForContactSearch([
+      L("/en"), L("/products/a"), L("/siderhagen"), L("/blogs/nytt"), L("/products/b"),
+      L("/blogs/nytt/post-1"), L("/pages/info"), L("/blogs/nytt/post-2"), L("/kontakt"), L("/annet"),
+    ]).map((l) => new URL(l.url).pathname);
+    assertEq(ranked, [
+      "/kontakt", "/blogs/nytt/post-1", "/blogs/nytt/post-2", "/blogs/nytt", "/pages/info",
+      "/siderhagen", "/annet", "/en", "/products/a", "/products/b",
+    ], "rank-21: tiers in order, discovery order kept within a tier; posts before their index");
+    const sameTier = [L("/c"), L("/a"), L("/b")];
+    assertEq(ss.rankLinksForContactSearch(sameTier).map((l) => l.url), sameTier.map((l) => l.url), "rank-22: stable within a tier");
+    const wk = ss.discoverSameSiteLinks(
+      [{ url: "https://gard.no/", html: '<a href="/.well-known/ucp">u</a><a href="/.well-known/security.txt">s</a><a href="/kontakt">k</a>' }],
+      new Set(["gard.no"]), new Set(),
+    ).map((l) => l.url);
+    assertEq(wk, ["https://gard.no/kontakt"], "rank-23: /.well-known/ links never discovered");
+    // about: claim-token score first, page-type tier only breaks ties.
+    const byClaims = ss.rankLinksByClaims(
+      [L("/products/lynghonning"), L("/products/x"), L("/siderhagen"), L("/blogg/post")],
+      ["lynghonning frå eigne bikuber"],
+    ).map((l) => new URL(l.url).pathname);
+    assertEq(byClaims, ["/products/lynghonning", "/blogg/post", "/siderhagen", "/products/x"],
+      "rank-24: rankLinksByClaims — token hit wins even on a product page; ties by tier");
   } catch (err: any) {
     failed++;
     failures.push("admin-field-spot-check-source-page: unexpected error: " + String(err?.stack || err?.message || err));
