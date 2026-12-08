@@ -123,6 +123,7 @@ import crypto from "crypto";
 import type { Request, Response } from "express";
 import { createStatsKey } from "../middleware/client-ip";
 import { AiReaderVerifier, aiReaderEntryOf, type AiReaderVerifierOptions } from "./email-reveal-ai-readers";
+import { withEmailsRedactedIn } from "./email-text-redact";
 
 export type EmailRevealHost = "dental" | "rfb" | "experiences";
 
@@ -471,10 +472,17 @@ export function emailWithheldIds(req: Request, res: Response, host: EmailRevealH
 /**
  * An RFB getAgentInfo()-shaped answer with knowledge.email null: what a
  * producer with no stored e-mail reads (agent_knowledge.email NULL), so the
- * shape is unchanged (S-A5, REST /info and A2A agent/info).
+ * shape is unchanged (S-A5, REST /info and A2A agent/info). S-A6a
+ * («fritekst»): an address in the free text knowledge.about,
+ * knowledge.description and agent.description is replaced too (services/email-text-redact.ts); the
+ * agent object is the same one when its description has none.
  */
-export function withKnowledgeEmailNull<T extends { knowledge: { email?: string | null } }>(info: T): T {
-  return { ...info, knowledge: { ...info.knowledge, email: null } };
+export function withKnowledgeEmailNull<T extends { knowledge: { email?: string | null }; agent?: unknown }>(info: T): T {
+  const knowledge = withEmailsRedactedIn({ ...info.knowledge, email: null }, ["about", "description"]);
+  if (info.agent && typeof info.agent === "object") {
+    return { ...info, agent: withEmailsRedactedIn(info.agent as object, ["description"]), knowledge };
+  }
+  return { ...info, knowledge };
 }
 
 /**

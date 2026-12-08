@@ -68,6 +68,7 @@ import { isDentalSyntheticProbeId } from "../services/dental-contamination";
 import { isHiddenImportRow } from "../services/dental-import-display";
 import { shownDentalAgent } from "../services/dental-places-display";
 import { emailRevealGuardEnabled, isCcBotUserAgent, revealEmailFor } from "../services/email-reveal-guard";
+import { redactEmailsInText } from "../services/email-text-redact";
 import {
   CONTACT_FORM_EMAIL_MAX, CONTACT_FORM_HONEYPOT_FIELD, CONTACT_FORM_MESSAGE_MAX, CONTACT_FORM_NAME_MAX,
   contactFormHoneypotFilled, contactFormRateCheck, contactFormRecordSend, logContactFormEvent, sendContactFormMail,
@@ -1963,6 +1964,13 @@ function renderClinicProfile(
   const contactFormShown = contactFormOnly && !!agent.epost && agent.is_inactive !== 1;
   const emailView = profileEmailView(req, res, contactFormOnly ? { ...agent, epost: null } : agent);
   const shownEmail = contactFormOnly ? null : emailView === null || emailView === "show" ? agent.epost : null;
+  // S-A6a («fritekst»): where this request does not get the stored e-mail
+  // (guard on and withheld or CCBot, or contact-form-only), an address in the
+  // om_oss free text is replaced too — in the «Om klinikken» section, the meta
+  // description and JSON-LD `description`. Switches off → om_oss as before.
+  const omOss = (emailView !== null || contactFormOnly) && !!agent.epost && !shownEmail
+    ? redactEmailsInText(agent.om_oss)
+    : agent.om_oss;
 
   // ── Header badges
   // dev-request 2026-10-06-dental-nedlagte-og-akuttpastander (skive A): a
@@ -2037,8 +2045,8 @@ function renderClinicProfile(
     : "";
 
   // ── Om oss
-  const omOssSection = agent.om_oss
-    ? `<div class="section-box"><h2>Om klinikken</h2><p style="font-size:.95rem;color:var(--g700);line-height:1.7">${escapeHtml(agent.om_oss)}</p></div>`
+  const omOssSection = omOss
+    ? `<div class="section-box"><h2>Om klinikken</h2><p style="font-size:.95rem;color:var(--g700);line-height:1.7">${escapeHtml(omOss)}</p></div>`
     : "";
 
   // ── Key info grid
@@ -2149,7 +2157,7 @@ function renderClinicProfile(
 
   // ── JSON-LD Dentist
   // orch-PR-20260613: guard placeholder/empty om_oss; fall back to structured summary.
-  const richDesc = !isPlaceholderDescription(agent.om_oss) ? agent.om_oss! : null;
+  const richDesc = !isPlaceholderDescription(agent.om_oss) ? omOss! : null;
   // «Det finnes N klinikker i X» (structured meta only): N is what
   // /sted/<poststed> shows — same slug group, same filter, every spelling
   // (D3b) — so a place with 978 clinics no longer reads «21» (integrasjonstest

@@ -49,6 +49,7 @@ import { recordA2aDelivery } from "../services/profile-ai-deliveries";
 import { aiProfileLinksJson } from "../middleware/ai-profile-links";
 import { toDentalA2aClinic } from "../services/dental-clinic-card";
 import { revealEmailFor } from "../services/email-reveal-guard";
+import { withEmailsRedactedIn } from "../services/email-text-redact";
 import { dentalContactFormOnlyIds } from "../services/dental-contact-form-only";
 import { a2aMessageData } from "../utils/a2a-message";
 import { capFreeText, capName } from "../utils/free-text";
@@ -494,7 +495,8 @@ export function withDentalA2aEmailGuard(
   const ids = artifacts.flatMap(clinicsOf).filter(hasEmail).map((c) => c.id);
   const hidden = withheld(ids);
   if (hidden === null || hidden.size === 0) return answer;
-  const strip = (c: any) => (hasEmail(c) && hidden.has(c.id) ? { ...c, epost: null } : c);
+  // S-A6a («fritekst»): an address in the clinic's om_oss goes too.
+  const strip = (c: any) => (hasEmail(c) && hidden.has(c.id) ? withEmailsRedactedIn({ ...c, epost: null }, ["om_oss"]) : c);
   const result = (answer as { result: Record<string, unknown> }).result;
   return {
     ...answer,

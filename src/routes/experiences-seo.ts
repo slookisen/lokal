@@ -175,6 +175,7 @@ import { EXPERIENCE_TAGS, type ExperienceTag } from "../services/experience-tags
 // reader.
 import { isGardssalgContactEmailFlaggedForReview } from "./opplevelser";
 import { emailRevealGuardEnabled, isCcBotUserAgent, revealEmailFor } from "../services/email-reveal-guard";
+import { redactEmailsInText } from "../services/email-text-redact";
 import { EMAIL_TRAP_ROBOTS_DISALLOW, EMAIL_TRAP_ROUTE_PATHS, emailTrapHandler, emailTrapLinkFor } from "../services/email-reveal-trap";
 import {
   CONTACT_FORM_EMAIL_MAX, CONTACT_FORM_HONEYPOT_FIELD, CONTACT_FORM_MESSAGE_MAX, CONTACT_FORM_NAME_MAX,
@@ -6599,6 +6600,34 @@ router.get(
       ? `linear-gradient(135deg,${meta.color} 0%,#0b2e29 75%)`
       : "linear-gradient(135deg,#0e3c36 0%,#0f5a50 100%)";
 
+    // epostUnderReview: Skive C(b)/AC4 — a flagged (domain-deviating) address
+    // is published NOWHERE on this page until a human resolves it: not in the
+    // visible fact row here, and not in the JSON-LD `email` further down (the
+    // structured-data copy is what AI assistants read, so hiding only one of
+    // the two would fix nothing). telefon is untouched — this gate is
+    // email-only.
+    const epostUnderReview = isGardssalgContactEmailFlaggedForReview(provider.field_provenance, provider.epost);
+    // S-D3b: a producer with the contact-form-only flag (CONTACT_FORM_EXPERIENCES
+    // on) shows a contact form instead of the e-mail row, «Vis e-post» and
+    // JSON-LD `email`; the guard is then asked about no e-mail (nothing
+    // counted). No form where the e-mail would not be shown anyway (none,
+    // under review, hidden, test producer — its POST is a 404). Switch off →
+    // the flag is not read, exactly as before.
+    const contactFormOnly = experiencesContactFormEnabled() && isExperiencesContactFormOnly(String(provider.id ?? ""));
+    const contactFormShown = contactFormOnly && gardssalgRevealableEmail(provider) !== null;
+    // Slice 4 (S-A1/S-A3): the e-mail this request may see, on top of the
+    // review gate. Switch off → null → exactly the line below as before.
+    const emailView = gardssalgProfileEmailView(req, provider, !contactFormOnly && provider.epost && !epostUnderReview ? provider.epost : null);
+    const emailShown = !contactFormOnly && (emailView === null || emailView === "show");
+    // S-A6a («fritekst»): where this request does not get the stored e-mail
+    // (guard on and withheld, CCBot or under review, or contact-form-only), an
+    // address in the about / visit / opening-hours free text (and its
+    // published translation) is replaced too — body, JSON-LD `description`.
+    // Decided above «Om produsenten» for that reason; the guard is asked
+    // exactly as before. Switches off → the text as before.
+    const redactFreeText = (emailView !== null || contactFormOnly) && !!provider.epost && !(!epostUnderReview && emailShown);
+    const freeText = <V,>(v: V): V => (redactFreeText ? redactEmailsInText(v) : v);
+
     // "Om produsenten" — real enriched copy (about_text) when the multi-page-
     // crawl slice has filled it; otherwise the same honest fallback as before
     // (real hjemmeside link when we have one, placeholder copy otherwise).
@@ -6623,7 +6652,7 @@ router.get(
       ? `${provider.navn}${meta ? " – " + meta.label.toLowerCase() : ""}${sted ? " i " + sted : ""}. Profil på Opplevagent med kontaktinformasjon der den finnes.`
       : L.gsMeta(provider.navn, sted || "");
     const aboutBody = hasRealAbout
-      ? `<p>${escapeHtml(tr.about_text || (provider.about_text as string))}</p>`
+      ? `<p>${escapeHtml(freeText(tr.about_text || (provider.about_text as string)))}</p>`
       : site
       ? `<p>${escapeHtml(provider.navn)} er en lokal drikkeprodusent${sted ? " i " + escapeHtml(sted) : ""}. Les mer om produsenten og produktene på <a href="${gsSiteHref}" target="_blank" rel="noopener nofollow">${escapeHtml(hostOf(site))}</a>.</p>`
       : `<p>${escapeHtml(provider.navn)} er en lokal drikkeprodusent${sted ? " i " + escapeHtml(sted) : ""}. Utfyllende presentasjon publiseres fortløpende.</p>`;
@@ -6635,7 +6664,7 @@ router.get(
       && !isJunkDescription(provider.visit_text)
       && !looksTruncatedMidWord(provider.visit_text);
     const visitBody = hasRealVisit
-      ? `<p>${escapeHtml(tr.visit_text || (provider.visit_text as string))}</p>`
+      ? `<p>${escapeHtml(freeText(tr.visit_text || (provider.visit_text as string)))}</p>`
       : `<p>Spør ${escapeHtml(provider.navn)} direkte om det går an å komme på besøk.</p>`;
 
     // Practical info — only rows we actually have data for. Sesong/varighet/
@@ -6648,28 +6677,9 @@ router.get(
       provider.opening_hours_text && provider.opening_hours_text.trim()
       && !isJunkDescription(provider.opening_hours_text)
       && !looksTruncatedMidWord(provider.opening_hours_text)
-    ) facts.push([L.gsHours, escapeHtml(tr.opening_hours_text || provider.opening_hours_text)]);
+    ) facts.push([L.gsHours, escapeHtml(freeText(tr.opening_hours_text || provider.opening_hours_text))]);
     if (site) facts.push([L.gsSite, `<a href="${gsSiteHref}" target="_blank" rel="noopener nofollow">${escapeHtml(hostOf(site))}</a>`]);
     if (isDisplayablePhone(provider.telefon)) facts.push([L.phone, `<a href="tel:${escapeHtml(provider.telefon)}"${gsId ? profileLinkBeaconAttrs("gardssalg", gsId, "phone") : ""}>${escapeHtml(provider.telefon)}</a>`]);
-    // epostUnderReview: Skive C(b)/AC4 — a flagged (domain-deviating) address
-    // is published NOWHERE on this page until a human resolves it: not in the
-    // visible fact row here, and not in the JSON-LD `email` further down (the
-    // structured-data copy is what AI assistants read, so hiding only one of
-    // the two would fix nothing). telefon is untouched — this gate is
-    // email-only.
-    const epostUnderReview = isGardssalgContactEmailFlaggedForReview(provider.field_provenance, provider.epost);
-    // S-D3b: a producer with the contact-form-only flag (CONTACT_FORM_EXPERIENCES
-    // on) shows a contact form instead of the e-mail row, «Vis e-post» and
-    // JSON-LD `email`; the guard is then asked about no e-mail (nothing
-    // counted). No form where the e-mail would not be shown anyway (none,
-    // under review, hidden, test producer — its POST is a 404). Switch off →
-    // the flag is not read, exactly as before.
-    const contactFormOnly = experiencesContactFormEnabled() && isExperiencesContactFormOnly(String(provider.id ?? ""));
-    const contactFormShown = contactFormOnly && gardssalgRevealableEmail(provider) !== null;
-    // Slice 4 (S-A1/S-A3): the e-mail this request may see, on top of the
-    // review gate. Switch off → null → exactly the line below as before.
-    const emailView = gardssalgProfileEmailView(req, provider, !contactFormOnly && provider.epost && !epostUnderReview ? provider.epost : null);
-    const emailShown = !contactFormOnly && (emailView === null || emailView === "show");
     if (provider.epost && !epostUnderReview && emailShown) facts.push([L.gsEmail, `<a href="mailto:${escapeHtml(provider.epost)}"${gsId ? profileLinkBeaconAttrs("gardssalg", gsId, "email") : ""}>${escapeHtml(provider.epost)}</a>`]);
     else if (emailView === "reveal") facts.push([L.gsEmail, `<a href="${escapeHtml(gardssalgEmailRevealPath(slug, uiLang))}" rel="nofollow">${escapeHtml(L.gsEmailReveal)}</a>`]);
     else if (contactFormShown) facts.push([GARDSSALG_CONTACT_FORM_COPY[uiLang].label, gardssalgContactFormCell(slug, uiLang)]);
@@ -6769,8 +6779,9 @@ router.get(
     // as before. Gated on the same `hasRealAbout` render-guard as aboutBody
     // above (2026-08-12, arbeidspunkt 5) — a junk/truncated about_text must
     // not leak into JSON-LD just because it's hidden from the visible body.
+    const ldAbout = hasRealAbout ? freeText(provider.about_text!.trim()) : "";
     const ldDescription = hasRealAbout
-      ? (provider.about_text!.trim().length > 300 ? provider.about_text!.trim().slice(0, 300).trim() + "…" : provider.about_text!.trim())
+      ? (ldAbout.length > 300 ? ldAbout.slice(0, 300).trim() + "…" : ldAbout)
       : metaDesc;
     const ld: Record<string, unknown> = {
       "@context": "https://schema.org",
