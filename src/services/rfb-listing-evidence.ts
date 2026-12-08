@@ -75,7 +75,18 @@ export function listingMainText(html: string): string {
     .replace(/<header\b[\s\S]*?<\/header>/gi, " ")
     .replace(/<nav\b[\s\S]*?<\/nav>/gi, " ")
     .replace(/<footer\b[\s\S]*?<\/footer>/gi, " ");
-  return visibleTextOf(body);
+  return scrubUmbrellaContacts(visibleTextOf(body));
+}
+
+// The HANEN umbrella's own contact data, scrubbed wherever it sits on the page
+// (not only in <footer>): phone 22 05 46 40 in any common spacing, with or
+// without +47/0047, and post@hanen.no. Never the producer's.
+const HANEN_PHONE_RE = /(?<![\d+])(?:(?:\+|00)\s*47[\s.-]*)?22[\s.-]*05[\s.-]*46[\s.-]*40(?!\d)/g;
+const HANEN_EMAIL_RE = /post@hanen\.no/gi;
+
+/** Removes the umbrella contact strings above from a text. PURE. */
+export function scrubUmbrellaContacts(text: string): string {
+  return text.replace(HANEN_PHONE_RE, " ").replace(HANEN_EMAIL_RE, " ").replace(/\s+/g, " ").trim();
 }
 
 const LISTING_SITE_LABEL: Record<ListingKind, string> = {
@@ -95,6 +106,8 @@ export interface ListingEvidenceResult {
   detail?: string;
   /** fetch_failed only: the failure is transient (timeout, 5xx, 429, …). */
   transient: boolean;
+  /** fetch_failed only: the site refused deliberately (401/403, …: "blocked"). */
+  blocked?: boolean;
 }
 
 /**
@@ -117,13 +130,17 @@ export async function buildListingEvidence(
   try {
     const page = await (deps.listingFetch ?? getListingFetch())(input.listing.url);
     if (!page.ok) {
-      let transient = false;
+      let persistence: string | undefined;
       try {
-        transient = persistenceOf(page.detail as FetchFailureReason) === "transient";
+        persistence = persistenceOf(page.detail as FetchFailureReason);
       } catch {
-        transient = false;
+        persistence = undefined;
       }
-      return none("fetch_failed", { detail: page.detail, transient });
+      return none("fetch_failed", {
+        detail: page.detail,
+        transient: persistence === "transient",
+        ...(persistence === "blocked" ? { blocked: true } : {}),
+      });
     }
     if (!input.producer_name || !listingShowsProducer(page.html, input.producer_name)) return none("producer_not_shown");
     const text = listingMainText(page.html);

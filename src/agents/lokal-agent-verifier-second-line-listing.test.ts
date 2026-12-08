@@ -317,7 +317,7 @@ export function runLokalAgentVerifierSecondLineListingTests(opts: { log?: boolea
       const e2 = await run("e2", { judgeApproves: false });
       assertEq(e2.listingCalls.length, 0, "e-6: non-allowlisted tag -> no fetch");
       assertTrue(e2.judgeCalls.length === 1 && !("evidence" in e2.judgeCalls[0]), "e-7: non-allowlisted tag -> judge without evidence, as before");
-      assertEq(e2.reason.second_line?.listing_evidence, undefined, "e-8: non-allowlisted tag -> no listing marker");
+      assertEq(e2.reason.second_line?.listing_evidence, undefined, "e-8: non-allowlisted tag -> no listing marker (and not a re-run candidate: see g-1..g-3)");
 
       // Second line off: nothing of this slice runs.
       setEnv("RFB_SECOND_LINE_VERIFICATION_ENABLED", "false");
@@ -369,6 +369,64 @@ export function runLokalAgentVerifierSecondLineListingTests(opts: { log?: boolea
       insertKnowledge.run("f-webtag", "post@webtag.no", "https://webtag.no", "{}", "pending_verify");
       db.prepare(`UPDATE agent_knowledge SET pending_verify_parked_since = datetime('now','-1 day') WHERE agent_id = 'f-webtag'`).run();
       assertTrue(!ids(verifier.pickPendingVerifyBatch(db, 10)).includes("f-webtag"), "f-11: website row with a listing tag is not a re-run candidate");
+
+      // ── Section G — review r1 B1: the re-run selector cannot be gamed ──
+      db.exec(`DELETE FROM agent_knowledge; DELETE FROM agents;`);
+      const parkAll = () => db.prepare(
+        `UPDATE agent_knowledge SET pending_verify_parked_since = datetime('now','-1 day'), pending_verify_no_progress_count = 3,
+                sweep_processed_at = '2026-12-07T00:00:00Z' WHERE agent_id LIKE 'g-evil%' OR agent_id IN ('g-badslug','g-site')`,
+      ).run();
+      for (let i = 1; i <= 3; i++) seedListing(`g-evil${i}`, { tagUrl: `https://evil.example/x${i}` });
+      // An ordinary unparked website row, swept long ago.
+      insertAgent.run("g-web", "Nettgård", "https://nettgard.no", "key-g-web", "[]", "[]");
+      insertKnowledge.run("g-web", "post@nettgard.no", "https://nettgard.no", "{}", "pending_verify");
+      // Canonical prefix, but parseListingUrl rejects the slug.
+      seedListing("g-badslug", { tagUrl: "https://bondensmarked.no/produsenter/Bad_Slug" });
+      // Canonical listing tag but an own website filled in agent_knowledge later.
+      seedListing("g-site", { website: "https://g-site.no" });
+      parkAll();
+      for (let round = 1; round <= 3; round++) {
+        const picked = ids(verifier.pickPendingVerifyBatch(db, 10));
+        assertTrue(!picked.some((x) => x.startsWith("g-evil")), `g-1.${round}: parked rows with a non-canonical listing tag stay parked`);
+        assertTrue(picked.includes("g-web"), `g-2.${round}: the normal website row is picked`);
+        assertTrue(!picked.includes("g-site"), `g-3.${round}: listing row with an own website (k.website) is not a re-run candidate`);
+      }
+      assertEq(ids(verifier.pickPendingVerifyBatch(db, 10))[0], "g-badslug", "g-4: canonical-prefix row is picked once, first");
+      assertEq(ids(verifier.pickBatchBiased(db, 8))[0], "g-badslug", "g-5: hourly picker: same row first");
+      const gb = await run("g-badslug", { judgeApproves: false });
+      assertEq(gb.listingCalls.length, 0, "g-6: rejected slug -> never fetched");
+      assertTrue(gb.judgeCalls.length === 1 && !("evidence" in gb.judgeCalls[0]), "g-7: rejected slug -> judge as before, no evidence");
+      assertEq(gb.reason.second_line?.listing_evidence, { status: "not_applicable" }, "g-8: terminal not_applicable marker written");
+      parkAll();
+      const after = ids(verifier.pickPendingVerifyBatch(db, 10));
+      assertTrue(!after.includes("g-badslug") && after.includes("g-web"), "g-9: marked row is not re-picked (parking applies); website row picked");
+      // Selector match without reaching the second-line branch (e.g. no row
+      // in the second-line path at all): simulated with a matching row whose
+      // e-mail is missing — the marker still lands.
+      seedListing("g-noemail2");
+      db.prepare(`UPDATE agent_knowledge SET email = NULL WHERE agent_id = 'g-noemail2'`).run();
+      const gn = await run("g-noemail2");
+      assertTrue(!!gn.reason.second_line?.listing_evidence, "g-10: matched row gets a marker even without a listing fetch");
+      assertEq(verifier.matchesListingRerunTag(JSON.stringify([`listing_url:${BM_URL}`])), true, "g-11: JS tag test: canonical BM tag");
+      assertEq(verifier.matchesListingRerunTag(JSON.stringify(["listing_url:https://evil.example/x"])), false, "g-12: JS tag test: other host");
+
+      // ── Section H — review r1 N3 (umbrella contacts scrubbed) + N4 (403) ──
+      for (const v of ["+47 22 05 46 40", "+4722054640", "22 05 46 40", "0047 22-05-46-40", "22.05.46.40"]) {
+        assertEq(ev.scrubUmbrellaContacts(`Ring ${v} nå`), "Ring nå", `h-1: Hanen phone «${v}» scrubbed`);
+      }
+      assertEq(ev.scrubUmbrellaContacts("Ring 92 05 00 95"), "Ring 92 05 00 95", "h-2: producer phone untouched");
+      assertEq(ev.scrubUmbrellaContacts("Ring 922054640"), "Ring 922054640", "h-3: no match inside a longer number");
+      const inBody = ev.listingMainText("<html><body><div><h1>Testgård</h1><p>Kontakt POST@hanen.no / +47 22 05 46 40</p><p>Egg</p></div></body></html>");
+      assertTrue(!inBody.toLowerCase().includes("post@hanen.no") && !inBody.includes("46 40") && inBody.includes("Egg"), "h-4: umbrella contacts scrubbed outside <footer> too");
+      seedListing("h-403v", { status: "verified" });
+      db.prepare(`UPDATE agent_knowledge SET verified_second_line = 1 WHERE agent_id = 'h-403v'`).run();
+      const h1 = await run("h-403v", { listingFetch: async () => ({ ok: false, detail: "http_403" }) });
+      assertEq(h1.judgeCalls.length, 0, "h-5: 403 -> judge not called");
+      assertEq(h1.r.new_verification_status, "verified", "h-6: 403 (bot block) does not demote an already second-line-verified row");
+      seedListing("h-403n");
+      const h2 = await run("h-403n", { listingFetch: async () => ({ ok: false, detail: "http_403" }) });
+      assertTrue(h2.r.new_verification_status !== "verified", "h-7: 403 never verifies a new row");
+      assertEq(h2.stored.pending_verify_no_progress_count, h2.r.new_verification_status === "pending_verify" ? 1 : 0, "h-8: 403 on a new row counts as a no-progress attempt");
     } catch (err: any) {
       failed++;
       failures.push("sections C-F: unexpected error: " + String(err?.stack || err));

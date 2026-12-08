@@ -544,13 +544,27 @@ export const RFB_VERIFIER_SCOPE_SQL = `a.umbrella_type IS NULL AND COALESCE(a.ve
 // them back. The first run with the second line writes the marker (also when
 // the deterministic checks stop it before the listing is fetched), after which
 // the row is ordinary again: one re-run per profile, no new endpoint. The tag
-// is only a selector here; the verifier re-validates it with parseListingUrl.
+// is only a selector here (canonical prefixes only, and no own website in
+// agent_knowledge either); the verifier re-validates it with parseListingUrl.
+// A row the selector matches that does NOT get a listing-evidence run (tag
+// rejected by parseListingUrl, first line passed, …) gets a terminal marker
+// `listing_evidence.status = "not_applicable"` (runVerifierBatch,
+// LISTING_RERUN_SELECTOR_MATCH), so no row is re-run more than once.
 // Columns: agents.url/tags (CREATE TABLE agents), agent_knowledge.
 // verification_review_reason (init.ts ALTER, NOT NULL DEFAULT '{}').
+/** JS twin of listingRerunPendingSql's tag test (canonical prefixes, as the
+ *  JSON-quoted array element). PURE. */
+export function matchesListingRerunTag(tagsJson: string | null): boolean {
+  const t = tagsJson ?? "";
+  return t.includes('"listing_url:https://bondensmarked.no/produsenter/') || t.includes('"listing_url:https://hanen.no/bedrift/');
+}
+
 export function listingRerunPendingSql(): string | null {
   if (process.env.RFB_SECOND_LINE_VERIFICATION_ENABLED !== "true") return null;
   return `(COALESCE(TRIM(a.url), '') = ''
-          AND a.tags LIKE '%"listing\\_url:https://%' ESCAPE '\\'
+          AND COALESCE(TRIM(k.website), '') = ''
+          AND (a.tags LIKE '%"listing\\_url:https://bondensmarked.no/produsenter/%' ESCAPE '\\'
+               OR a.tags LIKE '%"listing\\_url:https://hanen.no/bedrift/%' ESCAPE '\\')
           AND NOT (json_valid(k.verification_review_reason)
                    AND json_type(k.verification_review_reason, '$.second_line.listing_evidence') IS NOT NULL))`;
 }
@@ -3618,6 +3632,18 @@ export async function runVerifierBatch(opts: {
       (crossSourceResults as Record<string, unknown>).address_uncertain = marker;
     }
 
+    // Slice 3: the agents row for a website-less profile (tags/categories),
+    // read once; and whether listingRerunPendingSql's selector matches it, so
+    // a matching row that gets no listing-evidence run is still marked below.
+    let listingRow: { tags: string | null; categories: string | null } | undefined;
+    let listingSelectorMatch = false;
+    if (secondLineEnabled && !String(agent.agent_url ?? "").trim()) {
+      listingRow = db.prepare(`SELECT tags, categories FROM agents WHERE id = ?`).get(agent.id) as
+        | { tags: string | null; categories: string | null }
+        | undefined;
+      listingSelectorMatch = !String(agent.website ?? "").trim() && matchesListingRerunTag(listingRow?.tags ?? null);
+    }
+
     if (secondLineEnabled) {
       const affiliatedUmbrellaDomains = getAffiliatedUmbrellaDomains(db, agent.id);
 
@@ -3668,12 +3694,6 @@ export async function runVerifierBatch(opts: {
         const listingMod = !String(agent.agent_url ?? "").trim()
           ? (require("../services/rfb-listing-evidence") as typeof import("../services/rfb-listing-evidence"))
           : null;
-        let listingRow: { tags: string | null; categories: string | null } | undefined;
-        if (listingMod) {
-          listingRow = db.prepare(`SELECT tags, categories FROM agents WHERE id = ?`).get(agent.id) as
-            | { tags: string | null; categories: string | null }
-            | undefined;
-        }
         const listingRef = listingMod && listingRow ? listingMod.listingRefForAgent(agent.agent_url, listingRow.tags) : null;
         let listingEvidence: ListingEvidenceResult | null = null;
         const secondLine = await computeSecondLineVerification({
@@ -3719,8 +3739,14 @@ export async function runVerifierBatch(opts: {
         // already approved keeps 'verified', and the no-progress counter is
         // not touched. A gone listing (404, soft 404, off-host redirect) is a
         // real "no evidence" and the first-line result stands.
+        // A deliberate refusal (401/403 — e.g. a bot block) does not demote a
+        // row the second line already approved either; for any other row it
+        // is "no evidence" like a 404.
         listingEvidenceTransient =
-          !!listingResult && secondLine.evidence_missing === true && listingResult.status === "fetch_failed" && listingResult.transient;
+          !!listingResult &&
+          secondLine.evidence_missing === true &&
+          listingResult.status === "fetch_failed" &&
+          (listingResult.transient || (listingResult.blocked === true && readStoredVerifiedSecondLine(db, agent.id)));
         judgeInfraFailure = secondLine.judge_infra_failure === true;
         judgeUnavailable = secondLine.judge_unavailable === true;
         const slr = secondLine.reasons;
@@ -3859,6 +3885,19 @@ export async function runVerifierBatch(opts: {
           } else {
             (crossSourceResults as Record<string, unknown>).terminal_check = "no_confident_death_evidence_stays_pending";
           }
+        }
+      }
+
+      // Slice 3: a row the re-run selector matches but that got no
+      // listing-evidence run this time is marked terminally, so the re-run
+      // priority / parking bypass applies at most once.
+      if (listingSelectorMatch) {
+        const csr = crossSourceResults as Record<string, any>;
+        const sl = csr.second_line && typeof csr.second_line === "object" ? csr.second_line : null;
+        if (!sl) {
+          csr.second_line = { attempted: false, listing_evidence: { status: "not_applicable" } };
+        } else if (!sl.listing_evidence) {
+          sl.listing_evidence = { status: "not_applicable" };
         }
       }
 
