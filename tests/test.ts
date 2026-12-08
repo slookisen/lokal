@@ -48851,6 +48851,26 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-11-29-rfb-uten-egen-nettside-trinn-1-bondens-marked-og-
+// hanen, slice 3: the producer's own Bondens marked / Hanen listing as the
+// second-line judge's evidence, listing categories as support, and the re-run
+// of existing listing profiles. Own in-memory DB + env, restored in `finally`.
+runSerial(async () => {
+  console.log("\n── uten egen nettside skive 3: oppføringen som bevis i andrelinjen ──");
+  try {
+    const { runLokalAgentVerifierSecondLineListingTests } = require("../src/agents/lokal-agent-verifier-second-line-listing.test") as
+      typeof import("../src/agents/lokal-agent-verifier-second-line-listing.test");
+    const r = await runLokalAgentVerifierSecondLineListingTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("lokal-agent-verifier-second-line-listing: " + f);
+    console.log(`  lokal-agent-verifier-second-line-listing: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("lokal-agent-verifier-second-line-listing: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-08-23-terminal-unconfirmable: new `terminal_unconfirmable`
 // verification status so demonstrably unconfirmable agents (Brreg-dead, or
 // zero identity sources on the second line) stop looping in the hourly
