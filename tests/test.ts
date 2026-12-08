@@ -54750,7 +54750,7 @@ runSerial(async () => {
 // S-A5 adds the dental MCP tannlege_info (same dental counter).
 // S-A5 RFB-MCP adds the RFB MCP answers (lokal_info, lokal_search,
 // lokal_discover, lokal_cart_submit handoffs; rfb counter; switch off =
-// byte-identical).
+// byte-identical). S-A5b adds lokal_find_offers and GET /catalog/offers.
 // S-A4 adds the trap path /kontakt-arkiv on all three hosts (robots.txt
 // Disallow in every group, hidden link on the profile pages, a hit blocks
 // e-mail for that IP for 24 h; tested in the guard, rfb api, dental and
@@ -54792,6 +54792,8 @@ runSerial(async () => {
     ["dental mcp email reveal", () => (require("../src/routes/dental-mcp-email-reveal.test") as typeof import("../src/routes/dental-mcp-email-reveal.test")).runDentalMcpEmailRevealTests({ log: false })],
     // S-A5 RFB-MCP: lokal_info, lokal_search, lokal_discover, lokal_cart_submit contact_handoffs and the lokal://producers/{agentId} handler on the rfb counter shared with REST and the profile page (switch off = byte-identical; S-D2 contact-form-only too).
     ["rfb mcp email reveal", () => (require("../src/routes/rfb-mcp-email-reveal.test") as typeof import("../src/routes/rfb-mcp-email-reveal.test")).runRfbMcpEmailRevealTests({ log: false })],
+    // S-A5b: producer.email of lokal_find_offers and GET /api/marketplace/catalog/offers on the same rfb counter (switch off = byte-identical; S-D2 contact-form-only too).
+    ["rfb find offers email reveal", () => (require("../src/routes/rfb-find-offers-email-reveal.test") as typeof import("../src/routes/rfb-find-offers-email-reveal.test")).runRfbFindOffersEmailRevealTests({ log: false })],
     // S-D1: «Kontaktskjema som valg per profil» on rettfrabonden.com — agents.contact_form_only (admin POST /admin/agents/:id/contact-form-only), the form on /produsent/:slug and POST /produsent/:slug/kontakt (CONTACT_FORM_RFB; switch off = byte-identical; stubbed sender, no network).
     ["rfb contact form only", () => (require("../src/routes/rfb-contact-form-only.test") as typeof import("../src/routes/rfb-contact-form-only.test")).runRfbContactFormOnlyTests({ log: false })],
     // S-D2: a contact-form-only profile's e-mail left out of the RFB REST + A2A answers (card/info/vcard, search/discover, cart submit handoffs, catalog offers, agent.json, A2A agent/info, conversations; CONTACT_FORM_RFB; switch off = byte-identical; buyer's own order keeps it; MCP untouched).

@@ -38,7 +38,7 @@ import { capFreeText, capName, capNameList } from "../utils/free-text";
 import { mcpInternalErrorText, mcpToolInternalErrorResult } from "../utils/internal-error";
 import { evaluateStockFreshness } from "../services/supply-graph";
 import { stockSoftExpiryActiveFor, stockSoftExpiryBuyerTextNb } from "../services/stock-soft-expiry";
-import { findOffers, resolveOffersRadiusKm, resolveOffersLimit, type FindOffersResult } from "../services/catalog-offers";
+import { findOffers, resolveOffersRadiusKm, resolveOffersLimit, offerProducerIdsWithEmail, withOfferEmailsWithheld, type FindOffersResult } from "../services/catalog-offers";
 import { splitQueryQuantity } from "../utils/query-quantity";
 import { formatAddressLine } from "../utils/address-format";
 import { preferNamedAssistant } from "../utils/url-utm";
@@ -1952,7 +1952,12 @@ export function registerTools(
       // B2b-2: an offer in the soft window (it carries needs_producer_confirmation,
       // findOffers) also gets the buyer text, so the assistant states the date and
       // that the producer confirms the order. Every other offer is as before.
-      const shown = results.map((r) => withStockNotes(r));
+      // S-A5b: producer.email follows the rfb per-IP limit (and S-D2), each
+      // producer with an e-mail once per answer, in the order shown (items,
+      // then offers before category matches); withheld it is null, as for a
+      // producer without one. Both switches off: nothing changes.
+      const emailWithheld = rfbMcpEmailWithheldIds(offerProducerIdsWithEmail(results));
+      const shown = results.map((r) => withStockNotes(withOfferEmailsWithheld(r, emailWithheld)));
       const content = [{ type: "text" as const, text: JSON.stringify(shown, null, 2) }];
       // I-Y2: the JSON stays the list of results; the note is its own part.
       if (items.length > MAX_OFFER_ITEMS) content.push({ type: "text" as const, text: offersItemsOmittedText(items) });

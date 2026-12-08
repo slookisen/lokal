@@ -77,7 +77,9 @@
  * same counter (routes/mcp.ts rfbMcpEmailWithheldIds: lokal_info,
  * lokal_search, lokal_discover, contact_handoffs of lokal_cart_submit and the
  * lokal://producers/{agentId} handler; the Express request reaches the tool
- * handlers through an AsyncLocalStorage, as in dental-mcp.ts).
+ * handlers through an AsyncLocalStorage, as in dental-mcp.ts). S-A5b adds
+ * producer.email of lokal_find_offers and GET /api/marketplace/catalog/offers
+ * (catalog-offers.ts offerProducerIdsWithEmail / withOfferEmailsWithheld).
  *
  * S-A2 (verified AI readers): emailRevealLimitFor gives a known AI reader /
  * search fetcher whose origin is verified (forward-confirmed reverse DNS for
