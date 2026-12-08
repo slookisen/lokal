@@ -94,6 +94,11 @@ import { parseNameLocationSuffix } from "../services/location-suffix-parser";
 // checkAboutCandidateSubstantiatedBySource (the SAME substantiation judgment
 // already used at write-time — unchanged, reused, never re-implemented).
 import { DEFAULT_FETCH_TIMEOUT_MS, fetchPage, visibleTextOf } from "../services/fetch-page";
+// dev-request 2026-11-29-rfb-uten-egen-nettside-trinn-1 (slice 3): types only —
+// the module itself is required lazily in runVerifierBatch (it imports
+// rfb-listing-source, which imports this file).
+import type { ListingFetch } from "../services/rfb-listing-source";
+import type { ListingEvidenceResult } from "../services/rfb-listing-evidence";
 import {
   checkAboutCandidateSubstantiatedBySource,
   type AboutSubstantiationVerdict,
@@ -527,6 +532,29 @@ export function computeEnrichmentStatus(input: {
 // NOT use it: explicit run-verifier {agentIds} may target anything.
 export const RFB_VERIFIER_SCOPE_SQL = `a.umbrella_type IS NULL AND COALESCE(a.vertical_id,'rfb') = 'rfb'`;
 
+// ─── dev-request 2026-11-29-rfb-uten-egen-nettside-trinn-1-bondens-marked-
+//     og-hanen (slice 3): re-run of listing-sourced profiles ────────────────
+// A profile registered from its own Bondens marked / Hanen listing (agents.url
+// empty, a `listing_url:` tag) whose stored second-line result has no
+// `listing_evidence` marker yet has never been judged with its listing as
+// evidence. While the second line is on (RFB_SECOND_LINE_VERIFICATION_ENABLED
+// exactly "true", read at call time), such rows go first in the verifier's
+// own pickers (pickBatchBiased — the hourly run — and pickPendingVerifyBatch —
+// the bulk sweep), and the sweep's 30-day no-progress parking does not hold
+// them back. The first run with the second line writes the marker (also when
+// the deterministic checks stop it before the listing is fetched), after which
+// the row is ordinary again: one re-run per profile, no new endpoint. The tag
+// is only a selector here; the verifier re-validates it with parseListingUrl.
+// Columns: agents.url/tags (CREATE TABLE agents), agent_knowledge.
+// verification_review_reason (init.ts ALTER, NOT NULL DEFAULT '{}').
+export function listingRerunPendingSql(): string | null {
+  if (process.env.RFB_SECOND_LINE_VERIFICATION_ENABLED !== "true") return null;
+  return `(COALESCE(TRIM(a.url), '') = ''
+          AND a.tags LIKE '%"listing\\_url:https://%' ESCAPE '\\'
+          AND NOT (json_valid(k.verification_review_reason)
+                   AND json_type(k.verification_review_reason, '$.second_line.listing_evidence') IS NOT NULL))`;
+}
+
 // Pick the next batch of agents to verify. Oldest-verified first;
 // http-failures bumped to the front so we re-check broken sites.
 export function pickBatch(db: any, limit = 30): any[] {
@@ -742,9 +770,15 @@ export function pickStaleReviewRequiredBatch(db: any, cap = 40): any[] {
 // re-probing a cohort proven unresolvable by re-verification alone. Env
 // read at call time so the rollback flag works without a restart.
 export function pickPendingVerifyBatch(db: any, limit = 50): any[] {
+  // Slice 3 (listing re-run): see listingRerunPendingSql. null ⇒ the SQL
+  // below is exactly what it was before.
+  const listingRerun = listingRerunPendingSql();
   const parkingExclusion = process.env.PENDING_VERIFY_PARKING_DISABLED === "true"
     ? ""
-    : `AND (k.pending_verify_parked_since IS NULL OR k.pending_verify_parked_since <= datetime('now','-30 days'))`;
+    : listingRerun
+      ? `AND (k.pending_verify_parked_since IS NULL OR k.pending_verify_parked_since <= datetime('now','-30 days') OR ${listingRerun})`
+      : `AND (k.pending_verify_parked_since IS NULL OR k.pending_verify_parked_since <= datetime('now','-30 days'))`;
+  const listingFirst = listingRerun ? `CASE WHEN ${listingRerun} THEN 0 ELSE 1 END, ` : "";
   const hidden = catalogHiddenIdExclusionSql(db, "a");
   return db
     .prepare(
@@ -759,7 +793,7 @@ export function pickPendingVerifyBatch(db: any, limit = 50): any[] {
           AND k.verification_status = 'pending_verify'
           AND k.verification_status NOT IN ('opt_out')${hidden}
           ${parkingExclusion}
-     ORDER BY COALESCE(k.sweep_processed_at, k.last_verified_at, '1970-01-01') ASC
+     ORDER BY ${listingFirst}COALESCE(k.sweep_processed_at, k.last_verified_at, '1970-01-01') ASC
         LIMIT ?`
     )
     .all(limit);
@@ -1109,7 +1143,12 @@ export function pickBatchBiased(
   const ORDER_KEYS = `COALESCE(k.sweep_processed_at, '1970-01-01') ASC,
               CASE WHEN k.last_http_status >= 400 THEN 0 ELSE 1 END,
               COALESCE(k.last_verified_at, '1970-01-01') ASC`;
-  const ORDER = `ORDER BY ${ORDER_KEYS}`;
+  // Slice 3 (listing re-run): listing profiles not yet judged with their
+  // listing go first in every bucket. null ⇒ ORDER exactly as before.
+  const listingRerun = listingRerunPendingSql();
+  const ORDER = listingRerun
+    ? `ORDER BY CASE WHEN ${listingRerun} THEN 0 ELSE 1 END, ${ORDER_KEYS}`
+    : `ORDER BY ${ORDER_KEYS}`;
 
   const recheckSql = verifiedRecheckNeededSql(db);
 
@@ -1901,6 +1940,10 @@ export interface SecondLineGateResult {
   // SECOND_LINE_JUDGE_MAX_CONSECUTIVE_INFRA_FAILURES infra failures in a row
   // (input.judgeUnavailable). Only set when the deterministic checks held.
   judge_unavailable?: boolean;
+  // dev-request 2026-11-29-rfb-uten-egen-nettside-trinn-1 (slice 3): the
+  // caller required evidence (input.requireEvidence) and there was none, so
+  // the judge was NOT called. Only set when the deterministic checks held.
+  evidence_missing?: boolean;
 }
 
 // ─── dev-request 2026-10-23-rfb-flere-forstehenvendelser-dommer-bevis-og-
@@ -2035,6 +2078,13 @@ export async function computeSecondLineVerification(input: {
   // deterministic checks hold, neither evidence nor the judge is fetched and
   // the result carries judge_unavailable: true (passes stays false).
   judgeUnavailable?: boolean;
+  // dev-request 2026-11-29-rfb-uten-egen-nettside-trinn-1-bondens-marked-og-
+  // hanen (slice 3): for a profile whose only source is its listing page, the
+  // listing's content IS the evidence. true ⇒ when no evidence item could be
+  // built (fetch failed, soft 404, empty page) the judge is not called and
+  // the result carries evidence_missing: true (passes stays false).
+  // Omitted/false ⇒ exactly as before.
+  requireEvidence?: boolean;
 }): Promise<SecondLineGateResult> {
   const nace_brreg_ok = input.gate_reasons.no_wrong_fit && input.gate_reasons.brreg_active;
 
@@ -2056,13 +2106,21 @@ export async function computeSecondLineVerification(input: {
   let judge_approved = false;
   let judge_reason: string | undefined;
   let judge_infra_failure = false;
+  let evidence_missing = false;
   const judge_unavailable = deterministicOk && !!input.judgeUnavailable;
+  let gatheredEvidence: readonly SecondLineEvidenceItem[] = input.evidence ?? [];
   if (deterministicOk && !judge_unavailable) {
-    const judgeFn = input.judgeFn ?? judgeSecondLineProfile;
-    let evidence: readonly SecondLineEvidenceItem[] = input.evidence ?? [];
-    if (evidence.length === 0 && input.evidenceFn) {
-      evidence = await input.evidenceFn(sources).catch(() => []);
+    if (gatheredEvidence.length === 0 && input.evidenceFn) {
+      gatheredEvidence = await input.evidenceFn(sources).catch(() => []);
     }
+    if (input.requireEvidence && sanitizedEvidenceItems(gatheredEvidence).length === 0) {
+      evidence_missing = true;
+      judge_reason = "evidence_missing: no source content could be read — judge not called";
+    }
+  }
+  if (deterministicOk && !judge_unavailable && !evidence_missing) {
+    const judgeFn = input.judgeFn ?? judgeSecondLineProfile;
+    const evidence = gatheredEvidence;
     const verdict = await judgeFn({
       businessName: input.producer_name || "Ukjent produsent",
       city: input.city,
@@ -2088,6 +2146,7 @@ export async function computeSecondLineVerification(input: {
     judge_reason,
     ...(judge_infra_failure ? { judge_infra_failure: true } : {}),
     ...(judge_unavailable ? { judge_unavailable: true } : {}),
+    ...(evidence_missing ? { evidence_missing: true } : {}),
   };
 }
 
@@ -2938,6 +2997,10 @@ export async function runVerifierBatch(opts: {
   // buildSecondLineEvidence when RFB_SECOND_LINE_EVIDENCE_ENABLED is on.
   // Production leaves it undefined → global fetch. Never called flag-off.
   secondLineEvidenceFetch?: typeof fetch;
+  // dev-request 2026-11-29-rfb-uten-egen-nettside-trinn-1 (slice 3): test seam
+  // ONLY — the listing fetch for a profile registered from its Bondens marked
+  // / Hanen listing. Production leaves it undefined → getListingFetch().
+  listingEvidenceFetch?: ListingFetch;
   // dev-request S5c (2026-11-08): optional absolute deadline (ms, on the
   // `nowMs` clock). Set ONLY by the synchronous POST /admin/run-verifier
   // route; once reached, no NEW agent is started (the one in flight
@@ -3462,6 +3525,8 @@ export async function runVerifierBatch(opts: {
     // verdict (infra failure) or was given up on for this run.
     let judgeInfraFailure = false;
     let judgeUnavailable = false;
+    // Slice 3 (listing profiles): the listing could not be read right now.
+    let listingEvidenceTransient = false;
 
     // ── Wide address rule: marking + guard against the wrong business
     //    (dev-request 2026-11-29-rfb-adresseregel-vid-adressen-stopper-ikke-
@@ -3591,6 +3656,26 @@ export async function runVerifierBatch(opts: {
         !isParaplyRoutedEmail(agent.email, affiliatedUmbrellaDomains) &&
         readStoredVerifiedSecondLine(db, agent.id);
       if (!gate.passes || demotedOnlyByCrossSource) {
+        // dev-request 2026-11-29-rfb-uten-egen-nettside-trinn-1-bondens-
+        // marked-og-hanen (slice 3): a profile WITHOUT its own website
+        // (agents.url empty) registered from its own listing (tag
+        // listing_url:<url> that parseListingUrl accepts) gets the listing's
+        // content as the judge's evidence — always, independent of
+        // RFB_SECOND_LINE_EVIDENCE_ENABLED, which keeps governing the
+        // own-website evidence below. No evidence ⇒ no judge call, not
+        // verified. Every other profile (own website: AK6) takes exactly the
+        // path it took before.
+        const listingMod = !String(agent.agent_url ?? "").trim()
+          ? (require("../services/rfb-listing-evidence") as typeof import("../services/rfb-listing-evidence"))
+          : null;
+        let listingRow: { tags: string | null; categories: string | null } | undefined;
+        if (listingMod) {
+          listingRow = db.prepare(`SELECT tags, categories FROM agents WHERE id = ?`).get(agent.id) as
+            | { tags: string | null; categories: string | null }
+            | undefined;
+        }
+        const listingRef = listingMod && listingRow ? listingMod.listingRefForAgent(agent.agent_url, listingRow.tags) : null;
+        let listingEvidence: ListingEvidenceResult | null = null;
         const secondLine = await computeSecondLineVerification({
           producer_name: agent.name ?? null,
           city: agent.location_city ?? null,
@@ -3607,7 +3692,18 @@ export async function runVerifierBatch(opts: {
           affiliated_umbrella_domains: affiliatedUmbrellaDomains,
           judgeFn: opts.secondLineJudgeFn,
           judgeUnavailable: judgeRun.gave_up,
-          ...(secondLineEvidenceEnabled
+          ...(listingRef && listingMod
+            ? {
+                requireEvidence: true,
+                evidenceFn: async () => {
+                  listingEvidence = await listingMod.buildListingEvidence(
+                    { listing: listingRef, producer_name: agent.name ?? null },
+                    { listingFetch: opts.listingEvidenceFetch },
+                  );
+                  return listingEvidence.items;
+                },
+              }
+            : secondLineEvidenceEnabled
             ? {
                 evidenceFn: (sources: readonly string[]) =>
                   buildSecondLineEvidence(
@@ -3617,11 +3713,21 @@ export async function runVerifierBatch(opts: {
               }
             : {}),
         });
+        const listingResult = listingEvidence as ListingEvidenceResult | null;
+        // A listing that could not be read right now (timeout, 5xx, 429, …) is
+        // treated like a judge outage: no verdict, a row the second line
+        // already approved keeps 'verified', and the no-progress counter is
+        // not touched. A gone listing (404, soft 404, off-host redirect) is a
+        // real "no evidence" and the first-line result stands.
+        listingEvidenceTransient =
+          !!listingResult && secondLine.evidence_missing === true && listingResult.status === "fetch_failed" && listingResult.transient;
         judgeInfraFailure = secondLine.judge_infra_failure === true;
         judgeUnavailable = secondLine.judge_unavailable === true;
         const slr = secondLine.reasons;
         const judgeCalled =
-          !judgeUnavailable && slr.nace_brreg_ok && slr.email_present && slr.email_not_junk && slr.email_not_paraply && slr.has_accepted_source;
+          !judgeUnavailable &&
+          secondLine.evidence_missing !== true &&
+          slr.nace_brreg_ok && slr.email_present && slr.email_not_junk && slr.email_not_paraply && slr.has_accepted_source;
         if (judgeInfraFailure) {
           judgeRun.infra_failures += 1;
           judgeRun.consecutive_infra_failures += 1;
@@ -3646,15 +3752,57 @@ export async function runVerifierBatch(opts: {
           judge_reason: secondLine.judge_reason,
           ...(judgeInfraFailure ? { infra_failure: true } : {}),
           ...(judgeUnavailable ? { judge_unavailable: true } : {}),
+          ...(secondLine.evidence_missing ? { evidence_missing: true } : {}),
         };
+        // Slice 3: the listing marker. Its presence also tells
+        // pickPendingVerifyBatch that this listing profile has had its
+        // listing-evidence run (see listingRerunPendingSql).
+        let listingMarker: Record<string, unknown> | null = null;
+        if (listingRef) {
+          const lr = listingEvidence as ListingEvidenceResult | null;
+          listingMarker = {
+            kind: listingRef.kind,
+            url: listingRef.url,
+            status: lr ? lr.status : "not_fetched",
+            ...(lr?.detail ? { detail: lr.detail } : {}),
+            ...(lr?.transient ? { transient: true } : {}),
+          };
+          (crossSourceResults as Record<string, any>).second_line.listing_evidence = listingMarker;
+        }
         if (secondLine.passes) {
           verifiedSecondLine = true;
           secondLineSources = secondLine.sources;
           newVerification = "verified";
+          // Slice 3: the categories on the listing count as support for this
+          // profile's categories — recorded as a field_provenance.categories
+          // record (listing source_type + URL), only when the listing shows
+          // EVERY category (categoriesLackWebsiteCorroboration reads it).
+          const lr = listingEvidence as ListingEvidenceResult | null;
+          if (listingRef && listingMod && listingMarker && lr && lr.status === "ok") {
+            let cats: unknown[] = [];
+            try {
+              const parsed = JSON.parse(listingRow?.categories || "[]");
+              if (Array.isArray(parsed)) cats = parsed;
+            } catch {
+              cats = [];
+            }
+            const catNames = cats.filter((c): c is string => typeof c === "string" && c.trim() !== "");
+            if (catNames.length > 0) {
+              const support = listingMod.listingCategorySupport(catNames, lr.text);
+              const recorded =
+                support.unsupported.length === 0 &&
+                listingMod.recordListingCategoryProvenance(db, agent.id, {
+                  listing: listingRef,
+                  categoriesJson: listingRow?.categories || "[]",
+                  fetchedAt: startedAt,
+                });
+              listingMarker.categories = { supported: support.supported, unsupported: support.unsupported, recorded };
+            }
+          }
           console.log(
             `[verifier] ${agent.id} (${agent.name ?? "?"}) second-line verified (sources: ${secondLine.sources.join(", ") || "none"})`,
           );
-        } else if (judgeInfraFailure || judgeUnavailable) {
+        } else if (judgeInfraFailure || judgeUnavailable || listingEvidenceTransient) {
           // dev-request 2026-11-25-dommerfeil-skal-ikke-nedgradere-
           // verifiserte-profiler (punkt 2+3): every deterministic second-line
           // check held; only the judge's verdict is missing. A row the second
@@ -3667,7 +3815,7 @@ export async function runVerifierBatch(opts: {
           if (priorStatus === "verified" && readStoredVerifiedSecondLine(db, agent.id)) {
             newVerification = "verified";
             console.log(
-              `[verifier] ${agent.id} (${agent.name ?? "?"}) second-line judge ${judgeUnavailable ? "unavailable" : "infra failure"} — ` +
+              `[verifier] ${agent.id} (${agent.name ?? "?"}) second-line ${listingEvidenceTransient ? "listing unreadable (transient)" : `judge ${judgeUnavailable ? "unavailable" : "infra failure"}`} — ` +
               `stays verified (stored verified_second_line=1)`,
             );
           }
@@ -3761,7 +3909,7 @@ export async function runVerifierBatch(opts: {
       url_last_status: probeResult ? probeResult.status : null,
       verified_second_line: verifiedSecondLine,
       second_line_sources: secondLineSources,
-      ...(judgeInfraFailure || judgeUnavailable ? { skip_no_progress_tracking: true } : {}),
+      ...(judgeInfraFailure || judgeUnavailable || listingEvidenceTransient ? { skip_no_progress_tracking: true } : {}),
     });
 
     results.push({
