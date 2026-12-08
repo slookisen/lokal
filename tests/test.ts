@@ -10780,8 +10780,11 @@ console.log("\n── vcard: CHARSET params + RFC 6266 Content-Disposition ─�
     `phase5.11-a4.1: marketplace-registry.ts contains >=6 "umbrella_type IS NULL" filters (actual: ${regCount})`
   );
   const initSrc = fs2.readFileSync("src/database/init.ts", "utf8");
+  // Slice 4 of dev-request 2026-11-29-rfb-uten-egen-nettside moved the VIEW's
+  // WHERE verbatim into outreachReadyPoolWhereSql(), which the VIEW interpolates.
   assertTrue(
-    /CREATE VIEW outreach_ready_pool[\s\S]*?a\.umbrella_type IS NULL[\s\S]*?\)/.test(initSrc),
+    /export function outreachReadyPoolWhereSql\([\s\S]*?a\.umbrella_type IS NULL[\s\S]*?\n}\n/.test(initSrc) &&
+      /CREATE VIEW outreach_ready_pool[\s\S]*?WHERE \$\{outreachReadyPoolWhereSql\(/.test(initSrc),
     "phase5.11-a4.1: outreach_ready_pool VIEW WHERE clause includes a.umbrella_type IS NULL"
   );
 
