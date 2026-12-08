@@ -32,6 +32,7 @@ import { producerAffiliationRows } from "../services/producer-affiliations";
 import { debioApprovalText, debioProcessText, debioRegisterSyncEnabled, finnokoSearchUrl, readDebioStatusRow } from "../services/debio-approval";
 import { publicCountsShown } from "../services/public-stats-threshold";
 import { emailRevealGuardEnabled, isCcBotUserAgent, revealEmailFor } from "../services/email-reveal-guard";
+import { redactEmailsInText } from "../services/email-text-redact";
 import { EMAIL_TRAP_ROBOTS_DISALLOW, EMAIL_TRAP_ROUTE_PATHS, emailTrapHandler, emailTrapLinkFor } from "../services/email-reveal-trap";
 import {
   CONTACT_FORM_EMAIL_MAX, CONTACT_FORM_HONEYPOT_FIELD, CONTACT_FORM_MESSAGE_MAX, CONTACT_FORM_NAME_MAX,
@@ -5298,6 +5299,11 @@ export function renderRelatedSection(
       console.log(`[description-guard] suppressed junk description (related-producer preview) for ${r.id} (${r.name})`);
       previewSource = "";
     }
+    // S-A6a («fritekst»): this card never shows the other producer's e-mail
+    // field, so with EMAIL_REVEAL_GUARD_RFB on its preview never shows an
+    // address from the free text either (redacted before the sentence cut,
+    // which would otherwise split an address at its dot). Off → as before.
+    if (previewSource && emailRevealGuardEnabled("rfb")) previewSource = redactEmailsInText(previewSource);
     const preview = formatRelatedPreview(previewSource, 180);
     const cityLabel = r.city ? escapeHtml(r.city) : "";
     return `<a href="${localizedPath("/produsent/" + slug, lang)}" class="rp-card">
@@ -6203,6 +6209,14 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
     const contactFormShown = contactFormOnly && typeof k.email === "string" && k.email.trim() !== "";
     const emailView = rfbProfileEmailView(req, res, agent.id, contactFormOnly ? null : k.email);
     const shownEmail = contactFormOnly ? null : emailView === null || emailView === "show" ? k.email : null;
+    // S-A6a («fritekst»): where this request does not get the stored e-mail
+    // (guard on and withheld or CCBot, or contact-form-only), an address in
+    // the description / about free text (and their published translations) is
+    // replaced too — hero, umbrella text, JSON-LD and meta description all
+    // read the values below. Switches off → the text as before.
+    const redactFreeText = (emailView !== null || contactFormOnly)
+      && typeof k.email === "string" && k.email.trim() !== "" && !shownEmail;
+    const freeText = <V,>(v: V): V => (redactFreeText ? redactEmailsInText(v) : v);
 
     // Render-time guard: nav/boilerplate scraped text masquerading as a real
     // description must never render (dev-request 2026-07-04-rfb-datakvalitet
@@ -6227,8 +6241,8 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
     // front of it must survive — so the note is stripped, not the field
     // (Daniel 2026-09-03, "Interne notater skal ikke vises"). A value that is
     // NOTHING but a note is already reported by isJunkDescription below.
-    const safeDescription = isJunkDescription(rawDescription) ? "" : normalizeProse(rawDescription);
-    const safeAbout = isJunkDescription(rawAbout) ? "" : normalizeProse(rawAbout);
+    const safeDescription = isJunkDescription(rawDescription) ? "" : freeText(normalizeProse(rawDescription));
+    const safeAbout = isJunkDescription(rawAbout) ? "" : freeText(normalizeProse(rawAbout));
     // dev-request 2026-09-02-flerspraklige-profiler-rfb-og-opplevagent: on
     // /en and /sv, swap in the PUBLISHED, reviewed+verified translation of
     // each prose field when one exists. getPublishedProfileTranslations()
@@ -6239,10 +6253,10 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
     const profileTranslations = lang !== "no"
       ? getPublishedProfileTranslations(getDb(), "rfb", "agent", agent.id, lang)
       : {};
-    const displayDescription = (safeDescription && profileTranslations.description) || safeDescription;
-    const aboutTranslation = ownerOrganicFilter && profileTranslations.about
+    const displayDescription = (safeDescription && freeText(profileTranslations.description)) || safeDescription;
+    const aboutTranslation = freeText(ownerOrganicFilter && profileTranslations.about
       ? dropOrganicSentences(profileTranslations.about)
-      : profileTranslations.about;
+      : profileTranslations.about);
     const displayAbout = (safeAbout && aboutTranslation) || safeAbout;
     const descriptionIsNb = lang !== "no" && !!safeDescription && !profileTranslations.description;
     const aboutIsNb = lang !== "no" && !!safeAbout && !aboutTranslation;

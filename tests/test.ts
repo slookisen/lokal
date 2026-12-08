@@ -54763,6 +54763,8 @@ runSerial(async () => {
 // S-D3a does the same per clinic on finn-tannlege.com (CONTACT_FORM_DENTAL:
 // the form on the clinic pages, POST /klinikk/id/:id/kontakt, the e-mail left
 // out of REST, A2A and MCP tannlege_info).
+// S-A6a («fritekst») replaces an address in a profile's free text wherever
+// its e-mail is withheld (switch off = byte-identical).
 // S-D3b does it per gårdssalg producer on opplevagent.no
 // (CONTACT_FORM_EXPERIENCES: the form on /kategori/gardssalg/produsent/:slug,
 // «Vis e-post» 404, POST …/:slug/kontakt; MCP and A2A untouched).
@@ -54794,6 +54796,11 @@ runSerial(async () => {
     ["rfb mcp email reveal", () => (require("../src/routes/rfb-mcp-email-reveal.test") as typeof import("../src/routes/rfb-mcp-email-reveal.test")).runRfbMcpEmailRevealTests({ log: false })],
     // S-A5b: producer.email of lokal_find_offers and GET /api/marketplace/catalog/offers on the same rfb counter (switch off = byte-identical; S-D2 contact-form-only too).
     ["rfb find offers email reveal", () => (require("../src/routes/rfb-find-offers-email-reveal.test") as typeof import("../src/routes/rfb-find-offers-email-reveal.test")).runRfbFindOffersEmailRevealTests({ log: false })],
+    // S-A6a («fritekst»): an address in a profile's free text is replaced where its e-mail is withheld — the pure helper, then dental (page, REST, A2A, MCP om_oss), RFB (page incl. related previews, card/info/vcard/search/discover, agent.json, A2A agent/info, MCP lokal_info/search/discover) and gårdssalg (page) (switch off = byte-identical; under the limit = unchanged).
+    ["email text redact", () => (require("../src/services/email-text-redact.test") as typeof import("../src/services/email-text-redact.test")).runEmailTextRedactTests({ log: false })],
+    ["dental fritekst email reveal", () => (require("../src/routes/dental-fritekst-email-reveal.test") as typeof import("../src/routes/dental-fritekst-email-reveal.test")).runDentalFritekstEmailRevealTests({ log: false })],
+    ["rfb fritekst email reveal", () => (require("../src/routes/rfb-fritekst-email-reveal.test") as typeof import("../src/routes/rfb-fritekst-email-reveal.test")).runRfbFritekstEmailRevealTests({ log: false })],
+    ["experiences fritekst email reveal", () => (require("../src/routes/experiences-fritekst-email-reveal.test") as typeof import("../src/routes/experiences-fritekst-email-reveal.test")).runExperiencesFritekstEmailRevealTests({ log: false })],
     // S-D1: «Kontaktskjema som valg per profil» on rettfrabonden.com — agents.contact_form_only (admin POST /admin/agents/:id/contact-form-only), the form on /produsent/:slug and POST /produsent/:slug/kontakt (CONTACT_FORM_RFB; switch off = byte-identical; stubbed sender, no network).
     ["rfb contact form only", () => (require("../src/routes/rfb-contact-form-only.test") as typeof import("../src/routes/rfb-contact-form-only.test")).runRfbContactFormOnlyTests({ log: false })],
     // S-D2: a contact-form-only profile's e-mail left out of the RFB REST + A2A answers (card/info/vcard, search/discover, cart submit handoffs, catalog offers, agent.json, A2A agent/info, conversations; CONTACT_FORM_RFB; switch off = byte-identical; buyer's own order keeps it; MCP untouched).

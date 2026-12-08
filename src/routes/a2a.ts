@@ -37,6 +37,7 @@ import { searchCountable } from "../services/search-tracking";
 import { publicAgentInfo, publicFieldChoices } from "../owner-features/enforce";
 import { emailRevealGuardEnabled, withKnowledgeEmailNull } from "../services/email-reveal-guard";
 import { rfbEmailHiddenIds } from "../services/contact-form-only";
+import { redactEmailsInText, withEmailsRedactedIn } from "../services/email-text-redact";
 import { guardConversationEmails, messageForListener, liveStreamCacheControl } from "../services/conversation-email-guard";
 import { readSearchText, geocodeSearchPlace, discoveryQueryOf, outsideNorwayText, noProductMatchText } from "../services/rfb-search-reading";
 import { A2A_PROTOCOL_VERSION } from "../services/a2a-protocol-version";
@@ -983,7 +984,11 @@ router.get("/agents/:id/agent.json", (req: Request, res: Response) => {
     // S-D2: left out for a contact-form-only profile too (CONTACT_FORM_RFB on).
     const agentId = req.params.id as string;
     const emailWithheld = rfbEmailHiddenIds(req, res, knowledge.email ? [agentId] : []);
-    const enriched: Record<string, any> = { ...card };
+    // S-A6a («fritekst»): withheld, an address in the card's description and
+    // in x-knowledge.about is replaced too (services/email-text-redact.ts).
+    const freeTextWithheld = !!knowledge.email && emailWithheld?.has(agentId) === true;
+    if (freeTextWithheld) safeAbout = redactEmailsInText(safeAbout);
+    const enriched: Record<string, any> = freeTextWithheld ? withEmailsRedactedIn({ ...card }, ["description"]) : { ...card };
     enriched["x-knowledge"] = {
       address: knowledge.address,
       postalCode: knowledge.postalCode,

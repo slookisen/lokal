@@ -77,6 +77,7 @@ import { issueOwnerSessionForSelgerLogin, issueOwnerSessionForClaimVerify } from
 import { revokeOwnerAccessExceptVerifiedOwners } from "../services/owner-access-revocation";
 import { HOMEPAGE_CONTACT_PROVENANCE_EXCLUSION_SQL } from "../services/homepage-contact-provenance";
 import { emailWithheldIds, withKnowledgeEmailNull } from "../services/email-reveal-guard";
+import { redactEmailsInText, withEmailsRedactedIn } from "../services/email-text-redact";
 import { rfbEmailHiddenIds } from "../services/contact-form-only";
 import { hasContactRetentionMarkers } from "../services/privacy-retention";
 import { invalidateAgentGeocode } from "../services/agent-geocode-reset";
@@ -315,10 +316,19 @@ function contactBlockWithoutEmail<T extends ContactBlock | null>(block: T): T {
 // is not read.
 
 /** The list's contact blocks with the e-mail left out where this request is over the rfb limit or the profile is contact-form-only (switches off: as given). */
-function guardContactBlocks<T extends { agentId: string; contact: ContactBlock | null }>(req: Request, res: Response, rows: T[]): T[] {
+function guardContactBlocks<T extends { agentId: string; contact: ContactBlock | null }>(req: Request, res: Response, rows: T[]): { rows: T[]; withheld: ReadonlySet<string> | null } {
   const withheld = rfbEmailHiddenIds(req, res, rows.filter((r) => !!r.contact?.email).map((r) => r.agentId));
-  if (!withheld || withheld.size === 0) return rows;
-  return rows.map((r) => (withheld.has(r.agentId) ? { ...r, contact: contactBlockWithoutEmail(r.contact) } : r));
+  if (!withheld || withheld.size === 0) return { rows, withheld };
+  return { rows: rows.map((r) => (withheld.has(r.agentId) ? { ...r, contact: contactBlockWithoutEmail(r.contact) } : r)), withheld };
+}
+
+/**
+ * S-A6a («fritekst»): a result's agent with an address in its `description`
+ * replaced when its e-mail is withheld from this request (services/
+ * email-text-redact.ts); as given otherwise (switches off: always).
+ */
+function withDescriptionEmailWithheld<T extends object>(agent: T, withheld: boolean): T {
+  return withheld ? withEmailsRedactedIn(agent, ["description"]) : agent;
 }
 
 // dev-request 2026-07-04-rfb-datakvalitet item 1 (description sanitizer,
@@ -366,7 +376,11 @@ function buildVCard(agentId: string, emailAllowed: (agentId: string) => boolean 
   // S2c-1: the owner's contact / price / trust choices (null = as before).
   const ownerChoices = publicFieldChoices(agentId);
   const { agent: _agent } = info;
-  const k = withoutHiddenFields(info.knowledge, ownerChoices);
+  const kShown = withoutHiddenFields(info.knowledge, ownerChoices);
+  // S-A5: asked once, before the NOTE line, so S-A6a («fritekst») can replace
+  // an address in the about text when the EMAIL line is withheld.
+  const emailShown = !!kShown.email && emailAllowed(agentId);
+  const k = kShown.email && !emailShown ? withEmailsRedactedIn(kShown, ["about"]) : kShown;
   const agent = withoutHiddenCoordinates(_agent as any, ownerChoices); // Cast for flexibility — agent shape varies
   const lines: string[] = [];
   lines.push("BEGIN:VCARD");
@@ -375,7 +389,7 @@ function buildVCard(agentId: string, emailAllowed: (agentId: string) => boolean 
   lines.push(`ORG;${VCARD_CHARSET}:${escapeVCard(agent.name)}`);
   if (k.about) lines.push(`${VCARD_NOTE_PREFIX}${escapeVCard(k.about)}`);
   if (isDisplayablePhone(k.phone)) lines.push(`TEL;TYPE=WORK,VOICE:${escapeVCard(k.phone)}`);
-  if (k.email && emailAllowed(agentId)) lines.push(`EMAIL;TYPE=WORK:${escapeVCard(k.email)}`);
+  if (emailShown) lines.push(`EMAIL;TYPE=WORK:${escapeVCard(k.email as string)}`);
   if (k.website) lines.push(`URL:${escapeVCard(k.website)}`);
   if (k.address || agent.city) {
     // ADR;TYPE=WORK:;;<street>;<city>;<region>;<postal>;<country>
@@ -737,13 +751,13 @@ router.post("/discover", (req: Request, res: Response) => {
     }
 
     const ownerChoices = publicFieldChoicesForMany(results.map((r: any) => r.agent.id));
-    const contacts = guardContactBlocks(req, res, results.map((r: any) => ({
+    const { rows: contacts, withheld: emailWithheld } = guardContactBlocks(req, res, results.map((r: any) => ({
       agentId: r.agent.id as string,
       contact: buildContactBlock(r.agent.id, ownerChoices.get(r.agent.id)),
     })));
     const enrichedResults = results.map((r: any, i: number) => ({
       ...r,
-      agent: withSanitizedDescription(r.agent),
+      agent: withDescriptionEmailWithheld(withSanitizedDescription(r.agent), emailWithheld?.has(r.agent.id) === true),
       contact: contacts[i]!.contact,
     }));
 
@@ -1039,7 +1053,7 @@ router.get("/search", async (req: Request, res: Response) => {
   const BASE_URL = process.env.BASE_URL || "https://rettfrabonden.com";
 
   const ownerChoices = publicFieldChoicesForMany(results.map((r: any) => r.agent.id));
-  const contacts = guardContactBlocks(req, res, results.map((r: any) => ({
+  const { rows: contacts, withheld: emailWithheld } = guardContactBlocks(req, res, results.map((r: any) => ({
     agentId: r.agent.id as string,
     contact: buildContactBlock(r.agent.id, ownerChoices.get(r.agent.id)),
   })));
@@ -1075,7 +1089,7 @@ router.get("/search", async (req: Request, res: Response) => {
 
     return {
       ...r,
-      agent: withSanitizedDescription(r.agent),
+      agent: withDescriptionEmailWithheld(withSanitizedDescription(r.agent), emailWithheld?.has(r.agent.id) === true),
       contact,
       profileUrl,
       products,
@@ -1251,6 +1265,10 @@ router.get("/agents/:id/card", (req: Request, res: Response) => {
     // S-D2: left out for a contact-form-only profile (CONTACT_FORM_RFB on).
     const emailWithheld = rfbEmailHiddenIds(req, res, k.email ? [agentId] : []);
     if (k.email && !emailWithheld?.has(agentId)) contact.email = k.email;
+    // S-A6a («fritekst»): withheld, an address in the card's description and
+    // x-lokal.about (set below) is replaced too.
+    const freeTextWithheld = !!k.email && emailWithheld?.has(agentId) === true;
+    if (freeTextWithheld && typeof card.description === "string") card.description = redactEmailsInText(card.description);
     if (k.website) contact.website = addUtmParams(k.website);
     if (Object.keys(contact).length > 1) card.contact = contact;
 
@@ -1300,7 +1318,7 @@ router.get("/agents/:id/card", (req: Request, res: Response) => {
     // data-tredjepartsrating-og-places-treffvakt, S4-A1a).
 
     // About text (richer than description)
-    if (k.about) card["x-lokal"].about = k.about;
+    if (k.about) card["x-lokal"].about = freeTextWithheld ? redactEmailsInText(k.about) : k.about;
 
     // A2A protocol versioning
     card.schemaVersion = agent.schemaVersion || "urn:a2a:1.0";

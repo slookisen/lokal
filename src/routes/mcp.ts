@@ -73,7 +73,8 @@ import { isOrderMessagesEnabled, ORDER_MESSAGES_UNTRUSTED_NOTE, ORDER_MESSAGE_MA
 import { norwegianTermsForEnglishQuery } from "../i18n/product-glossary";
 import { MCP_MAX_TOOL_INPUT_ELEMENTS, MCP_MAX_FILTER_LIST, MCP_MAX_SHOPPING_ITEMS, mcpListTooLongResult } from "../services/mcp-input-limits";
 import { publicFieldChoices, publicFieldChoicesForMany, withoutHiddenContact, hidesPrices, publicAgentInfo, type PublicFieldChoices } from "../owner-features/enforce";
-import { emailRevealGuardEnabled, revealEmailFor } from "../services/email-reveal-guard";
+import { emailRevealGuardEnabled, revealEmailFor, withKnowledgeEmailNull } from "../services/email-reveal-guard";
+import { redactEmailsInText, withEmailsRedactedIn } from "../services/email-text-redact";
 import { contactFormOnlyIds } from "../services/contact-form-only";
 
 const router = Router();
@@ -429,6 +430,15 @@ function contactWithoutEmail(contact: any): any {
 /** The contact a list row shows: without the e-mail when `withheld` has the producer. */
 function shownContact(contact: any, agentId: string, withheld: ReadonlySet<string> | null): any {
   return withheld?.has(agentId) ? contactWithoutEmail(contact) : contact;
+}
+
+/**
+ * S-A6a («fritekst»): a listed producer with an address in its description
+ * replaced when its e-mail is withheld from this answer (as given otherwise;
+ * switches off: always).
+ */
+function shownAgent(agent: any, withheld: ReadonlySet<string> | null): any {
+  return withheld?.has(agent?.id) ? withEmailsRedactedIn(agent, ["description"]) : agent;
 }
 
 // ─── Integration test 2026-10-17 (AI-1): tolerant fields, no leaked errors ──
@@ -1182,7 +1192,7 @@ export function registerTools(
 
         if (!match) {
           // Detailed view: include full product list with prices
-          const sections = [formatAgentCompact(agent, i + 1, shownContact(summary.contact, agent.id, emailWithheld), undefined, getClientIdentity?.()) + dist];
+          const sections = [formatAgentCompact(shownAgent(agent, emailWithheld), i + 1, shownContact(summary.contact, agent.id, emailWithheld), undefined, getClientIdentity?.()) + dist];
 
           // I-F: products and details come from the same knowledge row as
           // the summary; an error there leaves them out of this result only.
@@ -1223,7 +1233,7 @@ export function registerTools(
             : categoryLabelOnly
               ? `\n   ⚠️ Kategoritreff: produktlista har «${terms}» bare som kategorinavn, ikke som et bestemt produkt — spør produsenten. / Category match only: the product list has «${terms}» only as a category name, not as a specific product; ask the producer.`
               : `\n   ⚠️ Kategoritreff: produktlista nevner ikke «${terms}» — spør produsenten. / Category match only: the listed products don't mention «${terms}»; ask the producer.`;
-          return formatAgentCompact(agent, i + 1, shownContact(summary.contact, agent.id, emailWithheld), { ...summary, productSummary }, getClientIdentity?.(), categoryOnly ? {
+          return formatAgentCompact(shownAgent(agent, emailWithheld), i + 1, shownContact(summary.contact, agent.id, emailWithheld), { ...summary, productSummary }, getClientIdentity?.(), categoryOnly ? {
             headingSuffix: categoryLabelOnly
               ? ` — Kategoritreff / category-only: «${terms}» bare som kategorinavn / category name only`
               : ` — Kategoritreff / category-only: «${terms}» ikke oppført / not listed`,
@@ -1356,7 +1366,7 @@ export function registerTools(
             ? ` (${r.agent.location.distanceLabel}, omtrentlig)`
             : "";
         const summary = summaries[i];
-        return formatAgentCompact(r.agent, i + 1, shownContact(summary.contact, r.agent.id, emailWithheld), summary, getClientIdentity?.()) + dist;
+        return formatAgentCompact(shownAgent(r.agent, emailWithheld), i + 1, shownContact(summary.contact, r.agent.id, emailWithheld), summary, getClientIdentity?.()) + dist;
       });
 
       deliver("lokal_discover", { categories, tags, drinkSubcategory, lat, lng, maxDistanceKm, limit }, extra, results.map((r: any) => r.agent.id));
@@ -1401,6 +1411,10 @@ export function registerTools(
       const contactHidden = isContactHiddenAgentId(getDb(), agent.id);
       const choiceKnowledge = withoutHiddenContact(rawKnowledge, ownerChoices);
       const k = contactHidden ? redactKnowledgeFreeText(choiceKnowledge) : choiceKnowledge;
+      // S-A5 RFB-MCP: asked once, here, so S-A6a («fritekst») can replace an
+      // address in `about` below when the ✉️ line is withheld. Same condition
+      // as before (shown contact, stored e-mail), so the same count.
+      const emailWithheld = !contactHidden && !!k.email && rfbMcpEmailWithheldIds([agent.id])?.has(agent.id) === true;
       const BASE_URL = process.env.BASE_URL || "https://rettfrabonden.com";
       const sections: string[] = [`# ${agent.name}`];
 
@@ -1418,7 +1432,7 @@ export function registerTools(
           // I-S (F1): an about of only tags gives no section.
           const aboutRaw = mcpProse(k.about);
           // A hidden row's free text may carry a website, e-mail or phone number.
-          const about = aboutRaw && contactHidden ? redactContactText(aboutRaw) : aboutRaw;
+          const about = aboutRaw && contactHidden ? redactContactText(aboutRaw) : emailWithheld ? redactEmailsInText(aboutRaw) : aboutRaw;
           if (about) sections.push(`\n${about}`);
         }
       }
@@ -1434,7 +1448,7 @@ export function registerTools(
         if (k.address) contact.push(`📍 ${formatAddressLine(k.address, k.postalCode, agent.city)}`);
         if (isDisplayablePhone(k.phone)) contact.push(`📞 ${k.phone}`);
         // S-A5 RFB-MCP: withheld, the ✉️ line is left out as for a producer without an e-mail.
-        if (k.email && !rfbMcpEmailWithheldIds([agent.id])?.has(agent.id)) contact.push(`✉️ ${k.email}`);
+        if (k.email && !emailWithheld) contact.push(`✉️ ${k.email}`);
         if (k.website) contact.push(`🌐 ${k.website}`);
         if (contact.length) sections.push(`\n## Kontakt\n${contact.join("\n")}`);
 
@@ -2356,8 +2370,9 @@ export function registerTools(
       // handler neither with a real id nor with the literal URI (its braces
       // come percent-encoded; rfb-mcp-email-reveal.test.ts R). Guarded all
       // the same, in case it becomes a ResourceTemplate.
+      // S-A6a: withheld, an address in about / description is replaced too.
       const shown = contactShown.knowledge?.email && rfbMcpEmailWithheldIds([agentId])?.has(agentId)
-        ? { ...contactShown, knowledge: { ...contactShown.knowledge, email: null } }
+        ? withKnowledgeEmailNull(contactShown)
         : contactShown;
       return { contents: [{ uri: uri.href, text: JSON.stringify(shown, null, 2), mimeType: "application/json" }] };
     }
