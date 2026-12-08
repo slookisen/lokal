@@ -1994,6 +1994,12 @@ function effectSignature(c: Ctx): string {
   return JSON.stringify(sig);
 }
 
+/** The order restoreValues writes `keys` in: every key whose start value is not `true` first, then the `true` ones (each part in the given order). */
+export function restoreValuesOrder(baseline: Pick<ResolvedOwnerFeatures, "byKey">, keys: readonly string[]): string[] {
+  const goesOn = (k: string) => baseline.byKey[k]?.value === true;
+  return [...keys.filter((x) => !goesOn(x)), ...keys.filter(goesOn)];
+}
+
 /**
  * Back to the starting values through the write path (the exact snapshot
  * comes at the end). Values that go off are written first: an owner may
@@ -2001,8 +2007,7 @@ function effectSignature(c: Ctx): string {
  * on only once orders.webshop is off again (and the other way round).
  */
 function restoreValues(c: Ctx, baseline: ResolvedOwnerFeatures, keys: string[]): void {
-  const goesOn = (k: string) => baseline.byKey[k]?.value === true;
-  for (const k of [...keys.filter((x) => !goesOn(x)), ...keys.filter(goesOn)]) {
+  for (const k of restoreValuesOrder(baseline, keys)) {
     const b = baseline.byKey[k];
     if (!b) continue;
     const now = resolvedNow(c).byKey[k];
