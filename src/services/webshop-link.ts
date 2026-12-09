@@ -27,8 +27,11 @@
 // (`rfb:<agents.id>`, the pilot list; owner-feature tier `webshop_link`,
 // default `pilot`): the resolver condition `webshopPilot`.
 //
-// Slice 2 changes no tool, cart, web page or statistics: nothing here is read
-// by a buyer-facing surface yet.
+// Slice 2 changed no tool, cart, web page or statistics. Slice 3 («verktøy,
+// kurv og telling») reads it in the tools (buy_online in findOffers, T9 / T10
+// and the links in lokal_info), the cart (T11 / T12, 422), the redirect
+// GET /ut/:agentId/vare/:productId and the counters (webshop_link_shows /
+// webshop_link_clicks) — each only after webshopLinkActiveFor() says yes.
 
 import { domainToUnicode } from "url";
 import type { OwnerFeatureStorageAdapter, OwnerFeatureValue } from "../owner-features/registry";
@@ -146,6 +149,16 @@ export function comparableHost(u: URL): string {
   return u.hostname.toLowerCase().replace(/\.$/, "").replace(/^www\./, "");
 }
 
+/**
+ * Host and port as the rule compares them (skive 3, «Å ta før flagget slås
+ * på»: comparableHost alone ignored the port, so «shop.no:8443» passed as
+ * «shop.no»). The URL parser leaves the port empty when it is the scheme's
+ * default, so https://shop.no and https://shop.no:443 are the same origin.
+ */
+function comparableOrigin(u: URL): string {
+  return `${comparableHost(u)}:${u.port}`;
+}
+
 const API_PATH_RE = /\/wp-json(\/|$)|\/wc\/store(\/|$)|\/products\.json$|\.(json|js|xml)$/i;
 
 function isApiAddress(u: URL): boolean {
@@ -208,7 +221,7 @@ export function webshopLinkRejection(row: WebshopLinkRow, website: string | null
   if (!u) return "not_http";
   const site = parseWebsite(website);
   if (!site) return "no_website";
-  if (comparableHost(u) !== comparableHost(site)) return "other_domain";
+  if (comparableOrigin(u) !== comparableOrigin(site)) return "other_domain";
   if (isApiAddress(u)) return "api_address";
   if (isFrontPage(u, site)) return "front_page";
   if (isCategoryLabelRow(row)) return "category_label";
@@ -241,6 +254,20 @@ export interface WebshopLinkedProduct extends WebshopLink {
   productId: string;
   /** products.fetched_at: when the price was read from the shop. */
   fetchedAt: string | null;
+  /** products.name_norm (skive 3: lokal_info finds a product line's link by it). */
+  nameNorm: string | null;
+}
+
+type WebshopProductDbRow = WebshopLinkRow & { id: string; name_norm: string | null; fetched_at: string | null };
+
+const WEBSHOP_PRODUCT_COLUMNS =
+  "p.id AS id, p.name AS name, p.name_norm AS name_norm, p.description AS description, p.category AS category, " +
+  "p.price_nok AS price_nok, p.availability_source AS availability_source, p.source AS source, p.source_url AS source_url, " +
+  "p.owner_confirmed_at AS owner_confirmed_at, p.fetched_at AS fetched_at";
+
+function linkedProductOf(r: WebshopProductDbRow, producerTypes: string[], website: string | null): WebshopLinkedProduct | null {
+  const link = webshopLinkFor({ ...r, producer_types: producerTypes }, website);
+  return link ? { productId: r.id, fetchedAt: r.fetched_at ?? null, nameNorm: r.name_norm ?? null, ...link } : null;
 }
 
 /** Every catalog row of the producer that passes the link rule, in name order. Never writes. */
@@ -256,19 +283,41 @@ export function webshopLinkedProducts(db: any, agentId: string): WebshopLinkedPr
   const producerTypes = producerTypesOf(agent.categories, agent.tags);
   const rows = db
     .prepare(
-      `SELECT id, name, description, category, price_nok, availability_source, source, source_url, owner_confirmed_at, fetched_at
-         FROM products
-        WHERE agent_id = ? AND source IN (${WEBSHOP_LINK_SOURCES.map(() => "?").join(",")})
-          AND owner_confirmed_at IS NOT NULL AND source_url IS NOT NULL
-        ORDER BY name_norm, id`,
+      `SELECT ${WEBSHOP_PRODUCT_COLUMNS}
+         FROM products p
+        WHERE p.agent_id = ? AND p.source IN (${WEBSHOP_LINK_SOURCES.map(() => "?").join(",")})
+          AND p.owner_confirmed_at IS NOT NULL AND p.source_url IS NOT NULL
+        ORDER BY p.name_norm, p.id`,
     )
-    .all(agentId, ...WEBSHOP_LINK_SOURCES) as Array<WebshopLinkRow & { id: string; fetched_at: string | null }>;
+    .all(agentId, ...WEBSHOP_LINK_SOURCES) as WebshopProductDbRow[];
   const out: WebshopLinkedProduct[] = [];
   for (const r of rows) {
-    const link = webshopLinkFor({ ...r, producer_types: producerTypes }, agent.website);
-    if (link) out.push({ productId: r.id, fetchedAt: r.fetched_at ?? null, ...link });
+    const linked = linkedProductOf(r, producerTypes, agent.website);
+    if (linked) out.push(linked);
   }
   return out;
+}
+
+/**
+ * One catalog row of this producer with its link (spec §5.1), or null: no
+ * such product, another producer's product, or the rule does not hold.
+ * Skive 3: the offer (buy_online), the cart refusal (T11 vs T12) and the
+ * redirect read it. Never writes.
+ */
+export function webshopProductLink(db: any, agentId: string, productId: string): WebshopLinkedProduct | null {
+  const r = db
+    .prepare(
+      `SELECT ${WEBSHOP_PRODUCT_COLUMNS}, a.categories AS agent_categories, a.tags AS agent_tags, k.website AS website
+         FROM products p
+         INNER JOIN agents a ON a.id = p.agent_id
+         LEFT JOIN agent_knowledge k ON k.agent_id = a.id
+        WHERE p.id = ? AND p.agent_id = ?`,
+    )
+    .get(productId, agentId) as
+    | (WebshopProductDbRow & { agent_categories: string | null; agent_tags: string | null; website: string | null })
+    | undefined;
+  if (!r || !r.website) return null;
+  return linkedProductOf(r, producerTypesOf(r.agent_categories, r.agent_tags), r.website);
 }
 
 /** The `hasWebshopLinks` condition: at least one confirmed product passes the link rule. */
@@ -288,12 +337,137 @@ export function webshopLinkActiveFor(
   opts: { db?: any; env?: NodeJS.ProcessEnv } = {},
 ): boolean {
   const env = opts.env ?? process.env;
-  if (!agentId || !webshopLinkFlagOn(env) || !webshopLinkPilotAllows(agentId, env)) return false;
+  if (!agentId || !webshopLinkFlagOn(env)) return false;
+  // Skive 3 («Å ta før flagget slås på»): the pilot-list read is inside the
+  // try too, so any failed lookup answers false (today's behaviour).
   try {
+    if (!webshopLinkPilotAllows(agentId, env)) return false;
     const rs = require("../owner-features/resolve") as typeof import("../owner-features/resolve");
     return rs.featureOn("rfb", agentId, "orders.webshop", { db: opts.db, env });
   } catch (e) {
     console.error(`[webshop-link] orders.webshop lookup failed for ${agentId}:`, e);
     return false;
+  }
+}
+
+// ── Skive 3: tools, cart and counting ────────────────────────────────────
+// Everything below is read only for a producer webshopLinkActiveFor() says
+// yes to (flag on, pilot list, the owner's switch on). With the flag off no
+// caller reaches it, so every answer is byte-identical to before (AK4).
+
+function baseUrl(): string {
+  return process.env.BASE_URL || "https://rettfrabonden.com";
+}
+
+/** The counting redirect of one product (spec §5.2): /ut/<agentId>/vare/<productId>. */
+export function webshopProductRedirectUrl(agentId: string, productId: string): string {
+  return `${baseUrl()}/ut/${encodeURIComponent(agentId)}/vare/${encodeURIComponent(productId)}`;
+}
+
+/** The existing counting redirect to the producer's website (T12's link). */
+export function webshopWebsiteRedirectUrl(agentId: string): string {
+  return `${baseUrl()}/ut/${encodeURIComponent(agentId)}/website`;
+}
+
+/** The shop's domain as a person reads it (from agent_knowledge.website), or null. */
+export function webshopShopDomain(website: string | null | undefined): string | null {
+  const site = parseWebsite(website);
+  if (!site) return null;
+  const host = comparableHost(site);
+  return domainToUnicode(host) || host;
+}
+
+/** products.fetched_at as a date (YYYY-MM-DD), or null when it is not one. */
+export function webshopFetchedDate(fetchedAt: string | null | undefined): string | null {
+  const m = typeof fetchedAt === "string" ? /^(\d{4}-\d{2}-\d{2})/.exec(fetchedAt.trim()) : null;
+  return m ? m[1]! : null;
+}
+
+// The approved texts (spec §7, Daniel 2026-12-06), NO / EN, verbatim.
+
+/** T7: the link text in a tool answer. */
+export const WEBSHOP_T7_NB = "kjøp";
+
+/** T8: buy_online.note. */
+export function webshopBuyOnlineNote(producer: string, domain: string, date: string): string {
+  return `Kjøpes i nettbutikken til ${producer} (${domain}). Prisen ble hentet ${date} og kan ha endret seg. Pris og lager gjelder i nettbutikken. / ` +
+    `Bought in ${producer}'s online shop (${domain}). The price was fetched on ${date} and may have changed. Price and stock apply in the shop.`;
+}
+
+/** T9: lokal_info, above the product list. */
+export function webshopInfoHeader(domain: string): string {
+  return `Kjøp skjer i nettbutikken til produsenten (${domain}). Lenkene går til varen der. Varene kan ikke bestilles gjennom Rett fra Bonden. / ` +
+    `Purchases are made in the producer's online shop (${domain}). The links go to the product there. The products cannot be ordered through Rett fra Bonden.`;
+}
+
+/** T10: lokal_search / lokal_discover, one line per such producer. */
+export function webshopSearchLine(domain: string): string {
+  return `Selger i egen nettbutikk (${domain}). Lenker til varene: lokal_info eller lokal_find_offers. / ` +
+    `Sells in own online shop (${domain}). Links to the products: lokal_info or lokal_find_offers.`;
+}
+
+/** T11: the cart refuses a product with a link. */
+export function webshopCartRefusalWithLink(producer: string, link: string): string {
+  return `Denne varen selges i nettbutikken til ${producer} og kan ikke bestilles her. Kjøp den her: ${link} / ` +
+    `This product is sold in ${producer}'s online shop and cannot be ordered here. Buy it here: ${link}`;
+}
+
+/** T12: the cart refuses a product without a link. */
+export function webshopCartRefusalWithoutLink(producer: string, link: string): string {
+  return `${producer} tar ikke imot bestillinger gjennom Rett fra Bonden. Se nettbutikken deres: ${link} / ` +
+    `${producer} does not take orders through Rett fra Bonden. See their online shop: ${link}`;
+}
+
+/** The buy_online object of an offer (spec §3.1). */
+export interface WebshopBuyOnline {
+  url: string;
+  shop_domain: string;
+  price_fetched_at: string;
+  note: string;
+}
+
+/**
+ * buy_online for one product of a producer with the choice in effect, or
+ * null. The board's addition (2026-12-06): a price is shown with its date, so
+ * a product whose fetch date is unknown gets no buy_online (fail closed).
+ * The caller has already asked webshopLinkActiveFor().
+ */
+export function webshopBuyOnlineFor(db: any, agentId: string, producerName: string, productId: string): WebshopBuyOnline | null {
+  const linked = webshopProductLink(db, agentId, productId);
+  const date = webshopFetchedDate(linked?.fetchedAt);
+  if (!linked || !date) return null;
+  return {
+    url: webshopProductRedirectUrl(agentId, productId),
+    shop_domain: linked.shopDomain,
+    price_fetched_at: linked.fetchedAt!,
+    note: webshopBuyOnlineNote(producerName, linked.shopDomain, date),
+  };
+}
+
+/** Where a link was shown (spec §5.4). */
+export type WebshopShowSurface = "mcp" | "a2a" | "api" | "web";
+
+/**
+ * One increment per producer for one answer or page that showed at least one
+ * link (webshop_link_shows, per UTC day and surface). The caller counts only
+ * countable traffic (searchCountable). Never throws: counting is best-effort.
+ */
+export function recordWebshopLinkShows(
+  db: any,
+  agentIds: Iterable<string>,
+  surface: WebshopShowSurface,
+  now: Date = new Date(),
+): void {
+  const ids = [...new Set([...agentIds].filter((id) => typeof id === "string" && id))];
+  if (ids.length === 0) return;
+  try {
+    const day = now.toISOString().slice(0, 10);
+    const stmt = db.prepare(
+      `INSERT INTO webshop_link_shows (agent_id, day, surface, shows) VALUES (?, ?, ?, 1)
+       ON CONFLICT(agent_id, day, surface) DO UPDATE SET shows = shows + 1`,
+    );
+    for (const id of ids) stmt.run(id, day, surface);
+  } catch (e) {
+    console.error("[webshop-link] failed to record shows:", e);
   }
 }

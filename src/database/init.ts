@@ -5365,6 +5365,43 @@ function initSchema(db: Database.Database): void {
   `);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_profile_link_clicks_platform_created ON profile_link_clicks(platform, created_at)`);
 
+  // A2A dev-request 2026-11-21-rfb-kjop-i-nettbutikken-for-produsenter-med-
+  // egen-butikk, skive 3 (spec §5.4): counting «Kjøp i nettbutikken».
+  // webshop_link_clicks — one row per click on GET /ut/:agentId/vare/:productId
+  // that was sent on to the product page in the producer's own shop
+  // (routes/contact-tracking.ts). A sibling of contact_clicks with the same
+  // session_id / is_bot / utm_source / ai_source columns, so no reader of
+  // contact_clicks (owner stats, partner report, admin) changes its numbers.
+  // Never a URL. Robots are stored with is_bot = 1 and are not counted on the
+  // owner page (skive 5).
+  // webshop_link_shows — one increment per producer per tool answer or page
+  // that showed at least one link, per UTC day and surface ('mcp' | 'a2a' |
+  // 'api' | 'web'); only countable traffic (search-tracking.ts
+  // searchCountable). Brand-new tables → CREATE IF NOT EXISTS is the whole
+  // migration; with RFB_WEBSHOP_LINK_ENABLED off nothing writes them (rollback).
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS webshop_link_clicks (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      agent_id    TEXT NOT NULL,
+      product_id  TEXT NOT NULL,
+      session_id  TEXT,
+      is_bot      INTEGER NOT NULL DEFAULT 0,
+      utm_source  TEXT,
+      ai_source   TEXT,
+      created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+  `);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_webshop_link_clicks_agent_created ON webshop_link_clicks(agent_id, created_at)`);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS webshop_link_shows (
+      agent_id  TEXT NOT NULL,
+      day       TEXT NOT NULL,
+      surface   TEXT NOT NULL,
+      shows     INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (agent_id, day, surface)
+    )
+  `);
+
   // dev-request 2026-10-23-admin-ordre-og-henvisningsdashbord, slice S5:
   // admin_order_daily_sums — frozen per-day sums for the admin order /
   // referral dashboard (spec point 9, AC7), written by the nightly job in
