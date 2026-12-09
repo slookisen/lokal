@@ -98,6 +98,7 @@ import { DEFAULT_FETCH_TIMEOUT_MS, fetchPage, visibleTextOf } from "../services/
 // the module itself is required lazily in runVerifierBatch (it imports
 // rfb-listing-source, which imports this file).
 import type { ListingFetch } from "../services/rfb-listing-source";
+import { RFB_PARAPLY_EMAIL_DOMAINS as RFB_PARAPLY_EMAIL_DOMAINS_LEAF } from "../services/rfb-paraply-email-domains";
 import type { ListingEvidenceResult } from "../services/rfb-listing-evidence";
 import {
   checkAboutCandidateSubstantiatedBySource,
@@ -1741,16 +1742,12 @@ export function deriveVerificationStatus(
  * documents each entry's evidence — left minimal here per the spec's
  * explicit "narrowest possible check" instruction.
  */
-export const RFB_PARAPLY_EMAIL_DOMAINS: ReadonlySet<string> = new Set([
-  "hanen.no",
-  "bondensmarked.no",
-  "bondensmarkedtroms.no",
-  "bondesmarked.no",
-  "rekonorge.no",
-  "rekoring.no",
-  "reko.no",
-  "mathallenoslo.no",
-]);
+// The list itself lives in the leaf module services/rfb-paraply-email-domains
+// (no imports) so database/init.ts's outreach_ready_pool VIEW can read the
+// same list without an import cycle (dev-request 2026-11-29-rfb-uten-egen-
+// nettside-trinn-1-bondens-marked-og-hanen, slice 4). Re-exported here under
+// the same name for every existing importer.
+export const RFB_PARAPLY_EMAIL_DOMAINS: ReadonlySet<string> = RFB_PARAPLY_EMAIL_DOMAINS_LEAF;
 
 /**
  * True when `email`'s registrable domain is a known umbrella/trade-
@@ -3805,6 +3802,11 @@ export async function runVerifierBatch(opts: {
             status: lr ? lr.status : "not_fetched",
             ...(lr?.detail ? { detail: lr.detail } : {}),
             ...(lr?.transient ? { transient: true } : {}),
+            // Slice 4 (outreach): when the listing was read and shows the
+            // producer, this run's start time: the "listing seen" freshness
+            // the outreach_ready_pool listing branch reads
+            // (services/rfb-outreach-listing-pool.ts).
+            ...(lr?.status === "ok" ? { seen_at: startedAt } : {}),
           };
           (crossSourceResults as Record<string, any>).second_line.listing_evidence = listingMarker;
         }

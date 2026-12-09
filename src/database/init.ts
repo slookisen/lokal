@@ -2,6 +2,7 @@ import Database from "better-sqlite3";
 import path from "path";
 import { ensureProfileTranslationsSchema } from "../services/profile-translations";
 import { publicListableSql } from "../services/agent-visibility";
+import { poolLinkFreshnessSql } from "../services/rfb-outreach-listing-pool";
 import { ensureAgentsNameFts } from "../services/name-search-fts";
 
 // ─── Database Initialization ─────────────────────────────────
@@ -275,6 +276,91 @@ export const POOL_RETAIL_SHOP_GATE_SQL =
   `(COALESCE(a.business_type,'') != 'retail_shop'` +
   ` OR (COALESCE(a.retail_focus,'') IN (${RETAIL_SHOP_FOCUS_ALLOWED.map((f) => `'${f}'`).join(",")})` +
   ` AND ${POOL_RETAIL_SHOP_PROFILE_READY_SQL}))`;
+
+// ─── outreach_ready_pool WHERE (shared) ──────────────────────────────────────
+// dev-request 2026-11-29-rfb-uten-egen-nettside-trinn-1-bondens-marked-og-
+// hanen, slice 4: the VIEW's WHERE clause, moved out of initSchema verbatim so
+// the read-only listing preview (GET /admin/outreach-candidates/listing-
+// source-preview) applies EXACTLY the same gates. `linkFreshnessSql` is the
+// one part that varies: the VIEW passes poolLinkFreshnessSql() (the URL-probe
+// clause, verbatim as before, unless RFB_OUTREACH_LISTING_SOURCE_ENABLED is
+// "true" at boot); the preview passes listingPoolBranchSql(). The comments
+// below are the VIEW's own. `a`/`k` alias agents/agent_knowledge.
+export function outreachReadyPoolWhereSql(linkFreshnessSql: string): string {
+  return `
+        k.email IS NOT NULL
+        AND k.email != ''
+        AND a.umbrella_type IS NULL  /* Phase 5.11 A4.1: exclude umbrella agents from marketing outreach */
+        /* dev-request 2026-09-09-outreach-profilkvalitet: a row could be
+           'verified' with a fresh outreach-eligible URL probe and STILL have
+           no actually-published /produsent/:slug page — nothing here checked
+           that before. Reuses the SAME WO-17/role-gate predicate seo.ts's
+           sitemap.xml generator and the /produsent/:slug route itself already
+           enforce (routes/seo.ts's passesRoleGate + the is_active=1 filter
+           marketplaceRegistry.getAgentBySlugIncludingUmbrellas applies)
+           rather than inventing a new mechanism: is_active must be true, and
+           — for a non-umbrella agent, which every row here already is per
+           the umbrella_type filter above — either no role is set or it is
+           explicitly 'producer', and the agent must not be sitting in
+           first-line quarantine (is_vetted defaults to 1; NULL/1 both mean
+           vetted, exactly as passesRoleGate treats it). A row failing any of
+           these would 404 or render a "not found" page if a producer clicked
+           through the outreach email. */
+        AND a.is_active = 1
+        AND (a.role IS NULL OR a.role = 'producer')
+        AND (a.is_vetted IS NULL OR a.is_vetted = 1)
+        /* dev-request 2026-10-01-rfb-skjult-testprodusent-for-ordreflyt: the
+           shared public-listability predicate (services/agent-visibility.ts) —
+           the hidden test fixture is never an outreach target, and neither is
+           a dental/experiences row that sits in agents (this is the RFB
+           pool). catalog_hidden is added further down this function; SQLite
+           resolves VIEW columns at query time, so the order is harmless. */
+        AND ${publicListableSql("a", { ownerChoices: false })}
+        AND k.verification_status = 'verified'
+        AND k.enrichment_status IN ('rich','partial')
+        AND ${POOL_CONTENT_THRESHOLD_SQL}
+        /* dev-request 2026-09-22-telefon-css-js-identifikator-falske-positiver,
+           point 4: an agent whose "homepage" is actually our OWN platform
+           domain (rettfrabonden.com) is a data bug, never a real producer's
+           site — never eligible for marketing outreach. See
+           POOL_OWN_PLATFORM_DOMAIN_EXCLUSION_SQL's own comment above. */
+        AND ${POOL_OWN_PLATFORM_DOMAIN_EXCLUSION_SQL}
+        /* dev-request 2026-10-01-rfb-butikker-i-outreach-poolen: a row marked
+           business_type='retail_shop' is out unless it is a fruit/veg, fish
+           or meat shop (RETAIL_SHOP_FOCUS_ALLOWED) with an enriched,
+           shop-describing profile. Producers and
+           producer-run farm shops (business_type NULL/'producer'/'farm_shop')
+           are untouched. See POOL_RETAIL_SHOP_GATE_SQL's comment above. */
+        AND ${POOL_RETAIL_SHOP_GATE_SQL}
+        AND 1=1  /* TODO Phase 5.10: AND a.removed_at IS NULL */
+        /* PR-21 / WO-19 link freshness (URL probe), or — dev-request
+           2026-11-29-rfb-uten-egen-nettside-trinn-1-bondens-marked-og-hanen
+           slice 4, only with RFB_OUTREACH_LISTING_SOURCE_ENABLED=true — the
+           listing branch (services/rfb-outreach-listing-pool.ts). */
+        AND ${linkFreshnessSql}
+        /* P0-2026-07-11: email-keyed OR agent_id-keyed exclusion. Matching on
+           recipient_email (the immutable address we emailed) makes suppression
+           survive agent_id churn / duplicate producer rows — the same robust
+           key the blocklist uses. agent_id kept for legacy rows lacking a
+           recipient_email backfill. */
+        AND NOT EXISTS (
+          SELECT 1 FROM outreach_sent_log o
+          /* Platform scope (dev-request 2026-07-27-crm-plattformadskillelse, steg 3
+             precondition). This pool is the RFB outreach pool — its rows are agents
+             in the RFB catalogue. An Opplevagent send resolves to the same producer
+             by EMAIL, so without this line it would drop them out of RFB outreach
+             for good: a silent under-send, where nothing errors and the producer
+             simply stops being contacted.
+             The 60-day cooldown in routes/crm.ts is deliberately NOT scoped this
+             way — see the comment on outreach_sent_log.vertical_id. Suppressing a
+             POOL is per-platform bookkeeping; not cold-mailing the same human twice
+             is a courtesy that does not care which brand is on the envelope. */
+          WHERE o.vertical_id = 'rfb'
+            AND (o.agent_id = a.id
+                 OR (o.recipient_email IS NOT NULL AND o.recipient_email = LOWER(k.email)))
+        )
+  `;
+}
 
 function provenanceHasHomepageSource(raw: unknown, field: string): boolean {
   let parsed: unknown = raw;
@@ -3293,6 +3379,12 @@ function initSchema(db: Database.Database): void {
     // Together: an agent whose URL has not been probed in 30d, OR whose last
     // probe returned 4xx/5xx/0, is silently dropped from the marketing pool
     // until lokal-agent-verifier re-probes successfully.
+    // dev-request 2026-11-29-rfb-uten-egen-nettside-trinn-1-bondens-marked-
+    // og-hanen, slice 4: with RFB_OUTREACH_LISTING_SOURCE_ENABLED=true (read
+    // HERE, once per boot — a flag change needs a restart) a website-less
+    // listing-sourced, second-line-verified row may pass on "listing seen
+    // within 30 days" instead (services/rfb-outreach-listing-pool.ts). Flag
+    // off (default): the freshness clause is the URL probe alone, as before.
     db.exec(`
       CREATE VIEW outreach_ready_pool AS
       SELECT
@@ -3310,78 +3402,7 @@ function initSchema(db: Database.Database): void {
         k.url_last_status
       FROM agents a
       INNER JOIN agent_knowledge k ON k.agent_id = a.id
-      WHERE
-        k.email IS NOT NULL
-        AND k.email != ''
-        AND a.umbrella_type IS NULL  /* Phase 5.11 A4.1: exclude umbrella agents from marketing outreach */
-        /* dev-request 2026-09-09-outreach-profilkvalitet: a row could be
-           'verified' with a fresh outreach-eligible URL probe and STILL have
-           no actually-published /produsent/:slug page — nothing here checked
-           that before. Reuses the SAME WO-17/role-gate predicate seo.ts's
-           sitemap.xml generator and the /produsent/:slug route itself already
-           enforce (routes/seo.ts's passesRoleGate + the is_active=1 filter
-           marketplaceRegistry.getAgentBySlugIncludingUmbrellas applies)
-           rather than inventing a new mechanism: is_active must be true, and
-           — for a non-umbrella agent, which every row here already is per
-           the umbrella_type filter above — either no role is set or it is
-           explicitly 'producer', and the agent must not be sitting in
-           first-line quarantine (is_vetted defaults to 1; NULL/1 both mean
-           vetted, exactly as passesRoleGate treats it). A row failing any of
-           these would 404 or render a "not found" page if a producer clicked
-           through the outreach email. */
-        AND a.is_active = 1
-        AND (a.role IS NULL OR a.role = 'producer')
-        AND (a.is_vetted IS NULL OR a.is_vetted = 1)
-        /* dev-request 2026-10-01-rfb-skjult-testprodusent-for-ordreflyt: the
-           shared public-listability predicate (services/agent-visibility.ts) —
-           the hidden test fixture is never an outreach target, and neither is
-           a dental/experiences row that sits in agents (this is the RFB
-           pool). catalog_hidden is added further down this function; SQLite
-           resolves VIEW columns at query time, so the order is harmless. */
-        AND ${publicListableSql("a", { ownerChoices: false })}
-        AND k.verification_status = 'verified'
-        AND k.enrichment_status IN ('rich','partial')
-        AND ${POOL_CONTENT_THRESHOLD_SQL}
-        /* dev-request 2026-09-22-telefon-css-js-identifikator-falske-positiver,
-           point 4: an agent whose "homepage" is actually our OWN platform
-           domain (rettfrabonden.com) is a data bug, never a real producer's
-           site — never eligible for marketing outreach. See
-           POOL_OWN_PLATFORM_DOMAIN_EXCLUSION_SQL's own comment above. */
-        AND ${POOL_OWN_PLATFORM_DOMAIN_EXCLUSION_SQL}
-        /* dev-request 2026-10-01-rfb-butikker-i-outreach-poolen: a row marked
-           business_type='retail_shop' is out unless it is a fruit/veg, fish
-           or meat shop (RETAIL_SHOP_FOCUS_ALLOWED) with an enriched,
-           shop-describing profile. Producers and
-           producer-run farm shops (business_type NULL/'producer'/'farm_shop')
-           are untouched. See POOL_RETAIL_SHOP_GATE_SQL's comment above. */
-        AND ${POOL_RETAIL_SHOP_GATE_SQL}
-        AND 1=1  /* TODO Phase 5.10: AND a.removed_at IS NULL */
-        AND k.url_last_status IS NOT NULL
-        AND k.url_last_status >= 200
-        AND k.url_last_status < 400
-        AND k.url_last_probed IS NOT NULL
-        AND k.url_last_probed > datetime('now', '-30 days')
-        /* P0-2026-07-11: email-keyed OR agent_id-keyed exclusion. Matching on
-           recipient_email (the immutable address we emailed) makes suppression
-           survive agent_id churn / duplicate producer rows — the same robust
-           key the blocklist uses. agent_id kept for legacy rows lacking a
-           recipient_email backfill. */
-        AND NOT EXISTS (
-          SELECT 1 FROM outreach_sent_log o
-          /* Platform scope (dev-request 2026-07-27-crm-plattformadskillelse, steg 3
-             precondition). This pool is the RFB outreach pool — its rows are agents
-             in the RFB catalogue. An Opplevagent send resolves to the same producer
-             by EMAIL, so without this line it would drop them out of RFB outreach
-             for good: a silent under-send, where nothing errors and the producer
-             simply stops being contacted.
-             The 60-day cooldown in routes/crm.ts is deliberately NOT scoped this
-             way — see the comment on outreach_sent_log.vertical_id. Suppressing a
-             POOL is per-platform bookkeeping; not cold-mailing the same human twice
-             is a courtesy that does not care which brand is on the envelope. */
-          WHERE o.vertical_id = 'rfb'
-            AND (o.agent_id = a.id
-                 OR (o.recipient_email IS NOT NULL AND o.recipient_email = LOWER(k.email)))
-        )
+      WHERE ${outreachReadyPoolWhereSql(poolLinkFreshnessSql())}
     `);
   } catch (err) {
     console.error("Migration outreach_ready_pool VIEW failed:", err);
