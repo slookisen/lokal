@@ -38,7 +38,8 @@ import { capFreeText, capName, capNameList } from "../utils/free-text";
 import { mcpInternalErrorText, mcpToolInternalErrorResult } from "../utils/internal-error";
 import { evaluateStockFreshness } from "../services/supply-graph";
 import { stockSoftExpiryActiveFor, stockSoftExpiryBuyerTextNb } from "../services/stock-soft-expiry";
-import { findOffers, resolveOffersRadiusKm, resolveOffersLimit, offerProducerIdsWithEmail, withOfferEmailsWithheld, type FindOffersResult } from "../services/catalog-offers";
+import { findOffers, resolveOffersRadiusKm, resolveOffersLimit, offerProducerIdsWithEmail, withOfferEmailsWithheld, webshopShownProducerIds, type FindOffersResult } from "../services/catalog-offers";
+import { WEBSHOP_T7_NB, webshopLinkActiveFor, webshopLinkedProducts, webshopFetchedDate, webshopProductRedirectUrl, webshopShopDomain, webshopInfoHeader, webshopSearchLine, recordWebshopLinkShows } from "../services/webshop-link";
 import { splitQueryQuantity } from "../utils/query-quantity";
 import { formatAddressLine } from "../utils/address-format";
 import { preferNamedAssistant } from "../utils/url-utm";
@@ -205,7 +206,16 @@ export function formatProductsForMcp(
   products: unknown,
   productIdByNorm?: Map<string, string>,
   availabilityByNorm?: Map<string, CatalogAvailability>,
-  opts: { hidePrices?: boolean } = {}
+  opts: {
+    hidePrices?: boolean;
+    /**
+     * «Kjøp i nettbutikken» skive 3 (spec §3.1): name_norm → the product's
+     * counting link and fetch date, only for a producer with the choice in
+     * effect (lokal_info). Such a line gets «· kjøp: <url>  · pris hentet:
+     * <dato>» instead of «· id: <uuid>». Absent: every line as before.
+     */
+    webshopLinks?: ReadonlyMap<string, { url: string; fetchedDate: string }>;
+  } = {}
 ): string {
   if (!Array.isArray(products) || !products.length) return "";
 
@@ -248,7 +258,10 @@ export function formatProductsForMcp(
     // had no way to reference a product for the cart. `· id: <uuid>` is both
     // human-readable and trivially machine-parseable.
     const pid = productIdByNorm?.get(normalizeProductName(cleanName));
-    const idStr = pid ? `  · id: ${pid}` : "";
+    const webshopLink = opts.webshopLinks?.get(normalizeProductName(cleanName));
+    const idStr = webshopLink
+      ? `  · ${WEBSHOP_T7_NB}: ${webshopLink.url}  · pris hentet: ${webshopLink.fetchedDate}`
+      : pid ? `  · id: ${pid}` : "";
     // dev-request 2026-07-13-supply-graph-v1 (Slice 1): additive availability
     // annotation — effective value (post supply-graph staleness check) plus
     // the raw producer-set timestamp when one exists. Absent entirely when
@@ -341,6 +354,48 @@ function productSummaryText(realProducts: readonly unknown[], hidePrices = false
   return topItems.length
     ? `🛒 ${topItems.join(", ")}${listed.length > 5 ? ` +${listed.length - 5} flere` : ""}`
     : undefined;
+}
+
+/**
+ * «Kjøp i nettbutikken» skive 3: the shop domain of a producer with the
+ * choice in effect (T9 / T10), or null — always null with the flag off, with
+ * no database read. A failed lookup is null too (the answer as before).
+ */
+export function webshopDomainForMcp(agentId: string, website?: string | null): string | null {
+  try {
+    if (!webshopLinkActiveFor(agentId)) return null;
+    const site = website !== undefined ? website : knowledgeService.getAgentInfo(agentId)?.knowledge?.website;
+    return webshopShopDomain(typeof site === "string" ? site : null);
+  } catch (e) {
+    console.error(`[webshop-link] lokal tool lookup failed for ${agentId}:`, e);
+    return null;
+  }
+}
+
+/**
+ * Skive 3: name_norm → counting link and fetch date of each product of the
+ * producer that passes the link rule and has a fetch date (lokal_info). Call
+ * only when webshopDomainForMcp() gave a domain. Empty on a failed lookup.
+ */
+export function webshopLinksForMcp(agentId: string): Map<string, { url: string; fetchedDate: string }> {
+  const map = new Map<string, { url: string; fetchedDate: string }>();
+  try {
+    for (const p of webshopLinkedProducts(getDb(), agentId)) {
+      const fetchedDate = webshopFetchedDate(p.fetchedAt);
+      if (!p.nameNorm || !fetchedDate || map.has(p.nameNorm)) continue;
+      map.set(p.nameNorm, { url: webshopProductRedirectUrl(agentId, p.productId), fetchedDate });
+    }
+  } catch (e) {
+    console.error(`[webshop-link] lokal_info link lookup failed for ${agentId}:`, e);
+    map.clear();
+  }
+  return map;
+}
+
+/** Skive 3: T10 as one more line of a lokal_search / lokal_discover row (empty for every other producer). */
+function webshopSearchLineFor(agentId: string, website?: string | null): string {
+  const domain = webshopDomainForMcp(agentId, website);
+  return domain ? `\n   ${webshopSearchLine(domain)}` : "";
 }
 
 function buildAgentKnowledgeSummary(agentId: string, choices?: PublicFieldChoices | null): AgentKnowledgeSummary {
@@ -1192,7 +1247,7 @@ export function registerTools(
 
         if (!match) {
           // Detailed view: include full product list with prices
-          const sections = [formatAgentCompact(shownAgent(agent, emailWithheld), i + 1, shownContact(summary.contact, agent.id, emailWithheld), undefined, getClientIdentity?.()) + dist];
+          const sections = [formatAgentCompact(shownAgent(agent, emailWithheld), i + 1, shownContact(summary.contact, agent.id, emailWithheld), undefined, getClientIdentity?.()) + dist + webshopSearchLineFor(agent.id)];
 
           // I-F: products and details come from the same knowledge row as
           // the summary; an error there leaves them out of this result only.
@@ -1238,7 +1293,7 @@ export function registerTools(
               ? ` — Kategoritreff / category-only: «${terms}» bare som kategorinavn / category name only`
               : ` — Kategoritreff / category-only: «${terms}» ikke oppført / not listed`,
             hideDescription: true,
-          } : matchLine ? { matchLine } : undefined) + dist + categoryOnlyNote;
+          } : matchLine ? { matchLine } : undefined) + dist + categoryOnlyNote + webshopSearchLineFor(agent.id);
         }
       });
 
@@ -1366,7 +1421,7 @@ export function registerTools(
             ? ` (${r.agent.location.distanceLabel}, omtrentlig)`
             : "";
         const summary = summaries[i];
-        return formatAgentCompact(shownAgent(r.agent, emailWithheld), i + 1, shownContact(summary.contact, r.agent.id, emailWithheld), summary, getClientIdentity?.()) + dist;
+        return formatAgentCompact(shownAgent(r.agent, emailWithheld), i + 1, shownContact(summary.contact, r.agent.id, emailWithheld), summary, getClientIdentity?.()) + dist + webshopSearchLineFor(r.agent.id);
       });
 
       deliver("lokal_discover", { categories, tags, drinkSubcategory, lat, lng, maxDistanceKm, limit }, extra, results.map((r: any) => r.agent.id));
@@ -1463,11 +1518,21 @@ export function registerTools(
       // Products — structured with parsed prices.
       // orch-pr-14: attach catalog product_id (products.id) to each in-stock
       // product so an MCP-only agent can pass it straight to lokal_cart_add_item.
+      // «Kjøp i nettbutikken» skive 3 (spec §3.1): for a producer with the
+      // choice in effect, T9 above the list and «· kjøp: <url>  · pris hentet:
+      // <dato>» on each product with a link. Every other producer: as before.
+      const webshopDomain = webshopDomainForMcp(agent.id, rawKnowledge?.website ?? null);
+      const webshopLinks = webshopDomain ? webshopLinksForMcp(agent.id) : undefined;
+      if (webshopDomain) sections.push(`\n${webshopInfoHeader(webshopDomain)}`);
+      let webshopLinkShown = false;
       if (k.products?.length) {
         const productSection = formatProductsForMcp(k.products, getCatalogProductIdMap(agent.id), getCatalogAvailabilityMap(agent.id),
-          { hidePrices: hidesPrices(ownerChoices) });
+          { hidePrices: hidesPrices(ownerChoices), webshopLinks: webshopLinks?.size ? webshopLinks : undefined });
         if (productSection) sections.push(productSection);
+        webshopLinkShown = !!webshopLinks && [...webshopLinks.values()].some((l) => productSection.includes(l.url));
       }
+      // Spec §5.4: one show per answer that showed at least one link, countable traffic only.
+      if (webshopLinkShown && countable(extra, agentId, true)) recordWebshopLinkShows(getDb(), [agent.id], "mcp");
 
       const specialties = textEntries(k.specialties);
       const certifications = textEntries(k.certifications);
@@ -1970,6 +2035,12 @@ export function registerTools(
       // producer with an e-mail once per answer, in the order shown (items,
       // then offers before category matches); withheld it is null, as for a
       // producer without one. Both switches off: nothing changes.
+      // «Kjøp i nettbutikken» skive 3 (spec §5.4): one show per producer whose
+      // offer carries buy_online, countable traffic only. None with the flag off.
+      const webshopShown = webshopShownProducerIds(results);
+      if (webshopShown.length > 0 && countable(extra, JSON.stringify({ items: terms, near }), true)) {
+        recordWebshopLinkShows(getDb(), webshopShown, "mcp");
+      }
       const emailWithheld = rfbMcpEmailWithheldIds(offerProducerIdsWithEmail(results));
       const shown = results.map((r) => withStockNotes(withOfferEmailsWithheld(r, emailWithheld)));
       const content = [{ type: "text" as const, text: JSON.stringify(shown, null, 2) }];

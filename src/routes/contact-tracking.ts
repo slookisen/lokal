@@ -41,6 +41,10 @@ import { analyticsService, parseUserAgent } from "../services/analytics-service"
 import { addUtmParams } from "../utils/url-utm";
 import { extractUtmFromUrl } from "../utils/utm-capture";
 import { classifyContactAiSource, readContactAttribution } from "../services/contact-ai-attribution";
+import { webshopLinkActiveFor, webshopProductLink } from "../services/webshop-link";
+import { slugify } from "../utils/slug";
+
+const PROFILE_BASE_URL = process.env.BASE_URL || "https://rettfrabonden.com";
 
 // ─── Shared validation ───────────────────────────────────────────
 // agentId is our own generated id (see routes/marketplace.ts registration) —
@@ -148,20 +152,25 @@ function isOwnReferer(referer: string | undefined, host: string | undefined): bo
  * (readContactAttribution); the AI key is classified here, never taken
  * from the client.
  */
+function clickAttribution(req: Request, res: Response, client: unknown[]) {
+  const ua = analyticsService.getUserAgent(req);
+  const sessionId = analyticsService.getOrCreateSessionId(req, res);
+  const isBot = parseUserAgent(ua).isBot ? 1 : 0;
+  // B4: utm_source of the visit — the page's remembered landing first
+  // (beacon body / /ut/ query), else the same-origin Referer (empty while
+  // Referrer-Policy is no-referrer, kept for the day it is not).
+  const sent = readContactAttribution(...client);
+  const ref = isOwnReferer(req.get("referer"), req.hostname) ? extractUtmFromUrl(req.get("referer")) : null;
+  const utmSource = sent.utm.utm_source || ref?.utm_source || null;
+  const utmCampaign = sent.utm.utm_campaign || ref?.utm_campaign || null;
+  const aiSource = classifyContactAiSource({ utm_source: utmSource, utm_campaign: utmCampaign, aiRef: sent.aiRef });
+  return { sessionId, isBot, utmSource, aiSource };
+}
+
 function recordClick(req: Request, res: Response, agentId: string, kind: string, client: unknown[]): void {
   try {
     const db = getDb();
-    const ua = analyticsService.getUserAgent(req);
-    const sessionId = analyticsService.getOrCreateSessionId(req, res);
-    const isBot = parseUserAgent(ua).isBot ? 1 : 0;
-    // B4: utm_source of the visit — the page's remembered landing first
-    // (beacon body / /ut/ query), else the same-origin Referer (empty while
-    // Referrer-Policy is no-referrer, kept for the day it is not).
-    const sent = readContactAttribution(...client);
-    const ref = isOwnReferer(req.get("referer"), req.hostname) ? extractUtmFromUrl(req.get("referer")) : null;
-    const utmSource = sent.utm.utm_source || ref?.utm_source || null;
-    const utmCampaign = sent.utm.utm_campaign || ref?.utm_campaign || null;
-    const aiSource = classifyContactAiSource({ utm_source: utmSource, utm_campaign: utmCampaign, aiRef: sent.aiRef });
+    const { sessionId, isBot, utmSource, aiSource } = clickAttribution(req, res, client);
     db.prepare(
       `INSERT INTO contact_clicks (agent_id, kind, session_id, is_bot, utm_source, ai_source) VALUES (?, ?, ?, ?, ?, ?)`,
     ).run(agentId, kind, sessionId, isBot, utmSource, aiSource);
@@ -201,6 +210,77 @@ export default trackRouter;
 
 // ─── GET /ut/:agentId/:kind ───────────────────────────────────────
 export const redirectRouter = Router();
+
+// ─── GET /ut/:agentId/vare/:productId ─────────────────────────────
+// «Kjøp i nettbutikken» skive 3 (A2A dev-request 2026-11-21-rfb-kjop-i-
+// nettbutikken-for-produsenter-med-egen-butikk, spec §5.2). Three path
+// segments, so it never meets /:agentId/:kind (two). Same open-redirect
+// guard as above: both ids are closed selectors checked against a fixed
+// regex; the target is ONLY products.source_url of that product, read
+// server-side, re-checked against the link rule on every click
+// (services/webshop-link.ts: flag on, pilot list, the owner's switch on,
+// product of this agent, own-domain product page). No query parameter,
+// header or body is ever a target. When the rule does not hold (switched
+// off, product changed or gone) the click goes to the producer's profile on
+// Rett fra Bonden with 302, never a 404, so an old link in a chat still
+// leads somewhere; only a sent-on click is stored (webshop_link_clicks, with
+// the AI source and the robot flag as contact_clicks). Never indexed.
+const PRODUCT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+
+redirectRouter.get("/:agentId/vare/:productId", (req: Request, res: Response): void => {
+  try {
+    const agentId = String(req.params.agentId || "").trim();
+    const productId = String(req.params.productId || "").trim();
+    res.setHeader("X-Robots-Tag", "noindex, nofollow");
+    // Re-checked on every click: a cached 302 would outlive the owner's switch.
+    res.setHeader("Cache-Control", "no-store");
+
+    if (!agentId || !AGENT_ID_RE.test(agentId) || !productId || !PRODUCT_ID_RE.test(productId)) {
+      res.status(400).json({ success: false, error: "invalid_request" });
+      return;
+    }
+    const db = getDb();
+    const agent = db
+      .prepare("SELECT name FROM agents WHERE id = ? AND (is_active IS NULL OR is_active = 1)")
+      .get(agentId) as { name: string | null } | undefined;
+    if (!agent) {
+      res.status(404).json({ success: false, error: "not_found" });
+      return;
+    }
+
+    let target: string | null = null;
+    if (webshopLinkActiveFor(agentId, { db })) {
+      try {
+        const linked = webshopProductLink(db, agentId, productId);
+        // Defense in depth: the rule already requires an absolute http(s) URL.
+        if (linked && /^https?:\/\//i.test(linked.url)) {
+          target = addUtmParams(linked.url, "rettfrabonden", "referral", "webshop_product");
+        }
+      } catch (err) {
+        console.error("[contact-tracking] /ut vare lookup failed:", err);
+        target = null;
+      }
+    }
+
+    if (!target) {
+      res.redirect(302, `${PROFILE_BASE_URL}/produsent/${slugify(agent.name ?? "")}`);
+      return;
+    }
+
+    try {
+      const { sessionId, isBot, utmSource, aiSource } = clickAttribution(req, res, [req.query]);
+      db.prepare(
+        `INSERT INTO webshop_link_clicks (agent_id, product_id, session_id, is_bot, utm_source, ai_source) VALUES (?, ?, ?, ?, ?, ?)`,
+      ).run(agentId, productId, sessionId, isBot, utmSource, aiSource);
+    } catch (err) {
+      console.error("[contact-tracking] failed to record webshop click:", err);
+    }
+    res.redirect(302, target);
+  } catch (err) {
+    console.error("[contact-tracking] /ut vare redirect error:", err);
+    res.status(500).json({ success: false, error: "internal_error" });
+  }
+});
 
 redirectRouter.get("/:agentId/:kind", (req: Request, res: Response): void => {
   try {

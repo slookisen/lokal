@@ -44903,6 +44903,26 @@ runSerial(async () => {
   }
 });
 
+// A2A dev-request 2026-11-21-rfb-kjop-i-nettbutikken-for-produsenter-med-egen-butikk,
+// skive 3: buy_online offers, the cart's T11 / T12 refusal, the counting
+// redirect /ut/:agentId/vare/:productId and the show / click counters, all
+// behind RFB_WEBSHOP_LINK_ENABLED (AK2, AK3, AK4).
+runSerial(async () => {
+  console.log("\n── «Kjøp i nettbutikken» skive 3 (verktøy, kurv og telling) ──");
+  try {
+    const { runWebshopLinkSkive3Tests } = require("../src/routes/webshop-link-skive3.test") as
+      typeof import("../src/routes/webshop-link-skive3.test");
+    const r = await runWebshopLinkSkive3Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("webshop-link-skive3: " + f);
+    console.log(`  webshop-link-skive3: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("webshop-link-skive3: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-10-17-integrasjonstest-oppfolging, slice I-S2 (b): the
 // producers behind label rows fill the free places of an offers page in the
 // additive field category_matches (one entry per producer, nearest first and

@@ -89,6 +89,7 @@ import { formatRfbDistanceLabel, shouldSuppressDistance } from "./geo-precision"
 import { PRODUCT_CATEGORY_KEYWORDS } from "./marketplace-registry";
 import { PLATFORM_CATEGORIES, PRODUCT_KEY_TO_PLATFORM } from "./search-enrich";
 import { splitQueryQuantity } from "../utils/query-quantity";
+import { webshopLinkActiveFor, webshopBuyOnlineFor, type WebshopBuyOnline } from "./webshop-link";
 
 const BASE_URL = process.env.BASE_URL || "https://rettfrabonden.com";
 
@@ -162,6 +163,14 @@ export interface Offer {
   stock_confirmed_at?: string;
   /** B2b-1: present (true) with stock_confirmed_at — the producer confirms the item is in stock before the order holds. */
   needs_producer_confirmation?: true;
+  /**
+   * «Kjøp i nettbutikken» skive 3 (spec §3.1): only for a producer with the
+   * choice in effect (services/webshop-link.ts webshopLinkActiveFor) and a
+   * row that passes the link rule: the counting link to the product page in
+   * the producer's own shop, the shop's domain, when the price was fetched
+   * and T8. Left out otherwise, so every other offer is as before (AK4).
+   */
+  buy_online?: WebshopBuyOnline;
   producer: OfferProducer;
 }
 
@@ -451,6 +460,28 @@ function offerProducerOf(
 }
 
 /**
+ * «Kjøp i nettbutikken» skive 3: buy_online of one offer row, or null. The
+ * producer's choice is asked first (flag off: no database read, null); a
+ * failed lookup gives no buy_online (the offer as before).
+ */
+function buyOnlineOf(db: any, agentId: string, producerName: string, productId: string | null): WebshopBuyOnline | null {
+  if (!productId || !webshopLinkActiveFor(agentId, { db })) return null;
+  try {
+    return webshopBuyOnlineFor(db, agentId, producerName, productId);
+  } catch (e) {
+    console.error("[catalog-offers] buy_online lookup failed:", e);
+    return null;
+  }
+}
+
+/** The producers of `results` whose offers carry buy_online (each once): the shows to count. */
+export function webshopShownProducerIds(results: readonly FindOffersResult[]): string[] {
+  const ids = new Set<string>();
+  for (const r of results) for (const o of r.offers ?? []) if (o.buy_online) ids.add(o.producer.agent_id);
+  return [...ids];
+}
+
+/**
  * Finds the product offers matching `q` of up to `limit` (max 5) eligible
  * producers within `radiusKm` of the resolved position, one offer per
  * producer (I-V), nearest first, and fills the rest of the `limit` with
@@ -567,6 +598,7 @@ export async function findOffers(params: FindOffersParams, deps: FindOffersDeps 
   const offers: Offer[] = offerRows.map(({ r, dist, availability, soft }) => {
     const food_info = foodInfoOf(r);
     const producer = producerOf(r, dist);
+    const buy_online = buyOnlineOf(db, r.agent_id, r.agent_name, r.product_id);
     return {
       product_id: r.product_id ?? null,
       product_name: r.product_name,
@@ -580,6 +612,7 @@ export async function findOffers(params: FindOffersParams, deps: FindOffersDeps 
       producer_confirmed: isProducerStatedSource(r.availability_source),
       ...(food_info ? { food_info } : {}),
       ...soft,
+      ...(buy_online ? { buy_online } : {}),
       producer,
     };
   });

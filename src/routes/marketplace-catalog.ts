@@ -34,7 +34,8 @@ import { slugify } from "../utils/slug";
 import { evaluateStockFreshness, type StockFreshness } from "../services/supply-graph";
 import { stockSoftExpiryActiveFor, stockSoftExpiryBuyerTextNb } from "../services/stock-soft-expiry";
 import { runProductCatalogSync, normalizeName } from "../services/product-catalog-sync";
-import { findOffers, resolveOffersRadiusKm, resolveOffersLimit, offerProducerIdsWithEmail, withOfferEmailsWithheld } from "../services/catalog-offers";
+import { findOffers, resolveOffersRadiusKm, resolveOffersLimit, offerProducerIdsWithEmail, withOfferEmailsWithheld, webshopShownProducerIds } from "../services/catalog-offers";
+import { recordWebshopLinkShows } from "../services/webshop-link";
 import { rfbEmailHiddenIds } from "../services/contact-form-only";
 import { isValidLatLng } from "../utils/geo-query";
 import { capFreeText, capName } from "../utils/free-text";
@@ -718,6 +719,19 @@ catalogRouter.get("/offers", async (req: Request, res: Response) => {
     // flagged producer spends no budget (rfbEmailHiddenIds). Applied here, not
     // in findOffers (shared with MCP lokal_find_offers). Both switches off:
     // as before, headers included.
+    // «Kjøp i nettbutikken» skive 3 (spec §5.4): one show per producer whose
+    // offer carries buy_online — 'api' for an AI assistant's request
+    // (ai_search), 'web' otherwise (the /handleliste page) — countable
+    // traffic only. With the flag off no offer has buy_online.
+    const webshopShown = webshopShownProducerIds([result]);
+    // Loaded only when a link was shown (flag on): this module's import graph stays as it was.
+    const { searchCountable } = require("../services/search-tracking") as typeof import("../services/search-tracking");
+    const { buildRequestMeta } = require("../services/conversation-service") as typeof import("../services/conversation-service");
+    const { classifyUA } = require("../services/traffic-classifier") as typeof import("../services/traffic-classifier");
+    if (webshopShown.length > 0 && searchCountable({ meta: buildRequestMeta(req), text: q })) {
+      const surface = classifyUA(String(req.headers["user-agent"] || "")) === "ai_search" ? "api" : "web";
+      recordWebshopLinkShows(getDb(), webshopShown, surface);
+    }
     res.json(withOfferEmailsWithheld(result, rfbEmailHiddenIds(req, res, offerProducerIdsWithEmail([result]))));
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
