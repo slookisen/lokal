@@ -634,6 +634,44 @@ export async function runOwnerImportTests(opts: { log?: boolean } = {}): Promise
       assertEq(avail("imp-stock"), { "bivoksark sett": "in_stock", eggekartong: "out_of_stock", [J]: "out_of_stock", saft: "in_stock" },
         "stock on: sold out on the site → out_of_stock (new and updated); in stock / unknown as today");
       assertEq(auditCount("imp-stock"), 1, "stock on: one availability audit row");
+
+      // ── Variant names (point 2): staged, shown, published, recomputed ──
+      const variantsJsonOf = (runId: string, name: string) =>
+        (db.prepare(`SELECT variant_names_json FROM product_import_candidates WHERE run_id = ? AND name = ?`).get(runId, name) as any)?.variant_names_json ?? null;
+      const profileOf = (id: string) => JSON.parse((db.prepare(`SELECT products FROM agent_knowledge WHERE agent_id = ?`).get(id) as any).products) as any[];
+      const prodOf = (id: string, name: string) => profileOf(id).find((p) => p.name === name);
+      const offRun = (db.prepare(`SELECT run_id FROM product_import_candidates WHERE id = ?`).get(off.cands[0].id) as any).run_id;
+      const onRun = (db.prepare(`SELECT run_id FROM product_import_candidates WHERE id = ?`).get(on.cands[0].id) as any).run_id;
+      assertEq(variantsJsonOf(offRun, "Bivoksark sett"), JSON.stringify(["Jul1", "Jul2", "S1", "S2"]), "variants off: all four names staged");
+      assertEq(variantsJsonOf(onRun, "Bivoksark sett"), JSON.stringify(["Jul2", "S1", "S2"]), "variants on: the sold-out variant (Jul1) left out");
+      assertEq(variantsJsonOf(onRun, "Saft"), null, "variants: «Default Title» product → NULL");
+      assertEq(prodOf("imp-stock-off", "Bivoksark sett")?.variants, ["Jul1", "Jul2", "S1", "S2"], "variants publish: entry.variants set from the candidate");
+      assertEq(prodOf("imp-stock", "Bivoksark sett")?.variants, ["Jul2", "S1", "S2"], "variants publish (stock on): entry.variants without the sold-out one");
+      assertEq("variants" in (prodOf("imp-stock", "Saft") ?? {}), false, "variants publish: no list → no variants field");
+      const prev = oi!.getOwnerImportPreview("imp-stock-off", offRun);
+      const pubBiv = prev?.published.find((c: any) => c.name === "Bivoksark sett") as any;
+      assertEq([pubBiv?.variant_names, pubBiv?.variant_list_text], [["Jul1", "Jul2", "S1", "S2"], "Finnes i: Jul1, Jul2, S1, S2"],
+        "variants preview: candidate JSON carries the names and the «Finnes i» line");
+      {
+        const importMod = require("../../routes/owner-product-import") as typeof import("../../routes/owner-product-import");
+        const html = importMod.renderImportPreviewPage("imp-stock-off", { ...prev!, new: [pubBiv, { ...pubBiv, id: "x2", name: "Lys", variant_list_text: "Finnes i: <b>Rød</b>, Hvit" }] } as any, { claimant: true });
+        assertTrue(html.includes(`data-variant-list="1">Finnes i: Jul1, Jul2, S1, S2</div>`), "variants page: the suggestion row shows «Finnes i: …»");
+        assertTrue(html.includes("Finnes i: &lt;b&gt;Rød&lt;/b&gt;, Hvit") && !html.includes("<b>Rød</b>"), "variants page: the line is HTML-escaped");
+      }
+      // The site now sells Bivoksark as one variant → a new import removes the list.
+      routes["https://imp-stock-off.no/products.json?limit=250"] = {
+        contentType: "application/json",
+        body: JSON.stringify({ products: [{ title: "Bivoksark sett", handle: "bivoksark", variants: [{ title: "Default Title", price: "149.00" }] }] }),
+      };
+      clock += 2 * 3_600_000;
+      const again = await importAll("imp-stock-off", {});
+      assertEq(again.pub.ok, true, "variants: re-import published");
+      assertEq("variants" in (prodOf("imp-stock-off", "Bivoksark sett") ?? {}), false, "variants publish: a candidate without a list deletes entry.variants");
+      // Migration: idempotent, the column exists once.
+      initMod.__initSchemaForTesting(db as any);
+      initMod.__initSchemaForTesting(db as any);
+      const cols = (db.prepare(`PRAGMA table_info(product_import_candidates)`).all() as Array<{ name: string }>).filter((c) => c.name === "variant_names_json");
+      assertEq(cols.length, 1, "variants migration: idempotent, column added once");
     }
 
     // ─── AK3 (dev-request 2026-11-29-rfb-alkoholregel-kjenner-ikke-igjen-olnavn):
