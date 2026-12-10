@@ -44329,6 +44329,25 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-10-16-opplevagent-indekserbarhet-og-strukturdata, E3 slice
+// S4: with the switcher on, /en detail pages (experience + producer) are
+// indexable only with a published translation; sitemap, hreflang, EN home copy.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-10-16-opplevagent-indekserbarhet-og-strukturdata E3-S4: /en detail pages indexable only when translated ──");
+  try {
+    const { runExperiencesSeoEnIndexabilityS4Tests } = require("../src/routes/experiences-seo-en-indexability-s4.test") as
+      typeof import("../src/routes/experiences-seo-en-indexability-s4.test");
+    const eis4 = await runExperiencesSeoEnIndexabilityS4Tests({ log: false });
+    passed += eis4.passed;
+    failed += eis4.failed;
+    for (const f of eis4.failures) failures.push("experiences-seo-en-indexability-s4: " + f);
+    console.log(`  experiences-seo-en-indexability-s4: ${eis4.passed} passed, ${eis4.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("experiences-seo-en-indexability-s4: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-10-16-opplevagent-indekserbarhet-og-strukturdata, E2-S1:
 // «Kort fortalt» box + facts table + fallback meta/JSON-LD description from
 // one fact list (services/experience-page-facts.ts), and the lokal#1092
