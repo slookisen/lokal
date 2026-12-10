@@ -20,6 +20,8 @@
  *   od12b     data.message_id links where the subject heuristic alone finds nothing
  *   od8b/od8c N1/N3 gårdssalg: linked via crm_messages.id with a differing subject; an
  *             upper-case Message-ID without <> matches
+ *   od8d/od8e dev-request 2026-11-29-resend-hendelsespuls point 7: a Transient bounce
+ *             is a «soft_bounced» verdict, and by_round counts soft_bounced
  *   od12c     B2: consecutive RFB runs count non-overlapping windows
  *   od12d     N3 RFB: upper-case Message-ID without <> matches crm_outbox.result_id
  *   od13-od15 non-outreach / no message_id: the recipient + time path is unchanged;
@@ -252,6 +254,12 @@ export function runOutreachDeliveryStatusTests(opts: { log?: boolean } = {}): Pr
       await sendG("od-g3");
       const w3 = wire.find((w) => w.to === g3)!;
       const msg3 = (rfbDb.prepare(`SELECT id FROM crm_messages WHERE thread_id = ? AND direction = 'out'`).get("opplevagent-outreach-od-g3") as { id: string }).id;
+      // dev-request 2026-11-29-resend-hendelsespuls, point 7: a transient bounce shows in by_round
+      // (and a later «delivered» outranks it, below).
+      const sb = await webhook("email.bounced", g3, { message_id: w3.messageId, subject: w3.subject, bounce: { type: "Transient", subType: "General", message: "Message expired" } });
+      eq([sb.body?.outcome, verdict(msg3)], ["soft_bounce_logged", "soft_bounced"], "od8d: a Transient bounce is a «soft_bounced» verdict");
+      meas = m.computeGardssalgV4Measurement(expDb, rfbDb as any, { days: 28 });
+      eq([meas.by_round["1"]?.sends, meas.by_round["1"]?.delivered, meas.by_round["1"]?.soft_bounced], [3, 1, 1], "od8e: by_round counts soft_bounced next to delivered");
       await webhook("email.delivered", g3, { message_id: w3.messageId, subject: "Et helt annet emne" });
       eq([msg3 === w3.messageId, verdict(msg3)], [true, "delivered"], "od8b: gårdssalg — a differing subject is still linked via crm_messages.id = message_id");
       // N3: Message-ID compared lower-case and without <> (as cs-inbound.ts does).

@@ -20,6 +20,7 @@ import {
 import { emailService, GARDSSALG_OUTREACH_FROM_NAME } from "../services/email-service";
 import { plainTextToEmailHtml } from "../utils/plain-text-to-html";
 import { getDb } from "../database/init";
+import { threadingHeadersFor } from "../services/provider-message-id";
 import { isOutreachPaused } from "./admin-outreach-candidates";
 import { unsubscribeHeaderValues } from "../services/avmeld-service";
 import { getOutreachMaxTouchVernConfig, getMaxTouchStatusForEmail } from "../services/outreach-max-touch-vern";
@@ -573,7 +574,10 @@ router.post("/threads/:id/send", async (req, res) => {
         subject,
         textContent: bodyText,
         htmlContent: bodyHtml ?? plainTextToEmailHtml(bodyText),
-        inReplyToMessageId: replyToMessageId ?? undefined,
+        // Point 10 (dev-request 2026-11-29-resend-hendelsespuls-…): when the message
+        // replied to is one of ours whose recipient-visible (SES) id is known, thread
+        // on that id; otherwise exactly as before.
+        ...(replyToMessageId ? threadingHeadersFor(replyToMessageId) : { inReplyToMessageId: undefined }),
         // fromDisplayName is already allow-listed by sendSchema; undefined
         // keeps the platform display name. Address + reply-to unchanged.
         from: crmFromHeader(thread.vertical_id, fromDisplayName),
@@ -1156,7 +1160,10 @@ export function executeCompose(rawBody: unknown, deps: ComposeDeps = {}): Compos
               htmlContent: bodyHtml ?? plainTextToEmailHtml(bodyText),
               from: crmFromHeader(vertical, deps.fromDisplayName),
               replyTo: composeIdentity.replyTo,
-              ...(deps.inReplyToMessageId ? { inReplyToMessageId: deps.inReplyToMessageId } : {}),
+              // Point 10 (dev-request 2026-11-29-resend-hendelsespuls-…): In-Reply-To is
+              // the id the recipient saw when known, References carries both ids;
+              // otherwise exactly as before.
+              ...(deps.inReplyToMessageId ? threadingHeadersFor(deps.inReplyToMessageId) : {}),
               // S1a point 3 (OUTREACH_UNSUBSCRIBE_ENABLED, default off): cold RFB
               // outreach carries List-Unsubscribe + One-Click. Spread, so the
               // options are identical to before when off / not cold outreach.

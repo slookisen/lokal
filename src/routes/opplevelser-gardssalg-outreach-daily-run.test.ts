@@ -377,6 +377,39 @@ export function runOpplevelserGardssalgOutreachDailyRunTests(
       assertEq(sent.length, 0, "d7: dry run touches no transporter");
       assertEq(runsFor().length, 1, "d8: dry run records no envelope");
 
+      // dev-request 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad, point 9:
+      // with OUTREACH_DNS_PRECHECK_ENABLED on, the dry run holds a dead domain
+      // (fake resolver — no real DNS) and reports it; off again afterwards.
+      {
+        const dnsHold = require("../services/outreach-dns-hold") as typeof import("../services/outreach-dns-hold");
+        const prevFlag = process.env.OUTREACH_DNS_PRECHECK_ENABLED;
+        process.env.OUTREACH_DNS_PRECHECK_ENABLED = "1";
+        const noData = () => Promise.reject(Object.assign(new Error("ENODATA"), { code: "ENODATA" }));
+        dnsHold.__setOutreachDnsResolverForTesting({
+          resolveMx: (h: string) => (h === "beta-bryggeri.no" ? noData() : Promise.resolve([{ exchange: `mx.${h}`, priority: 10 }])),
+          resolve4: (h: string) => (h === "beta-bryggeri.no" ? noData() : Promise.resolve(["192.0.2.1"])),
+          resolve6: () => noData(),
+        });
+        try {
+          const dnsDry = await runGardssalgOutreachDaily({ apply: false, trigger: "manual" });
+          assertEq(
+            dnsDry.results.map((r) => [r.provider_id, r.status, r.reason ?? null]),
+            [["prov-alpha", "would_send", null], ["prov-beta", "skipped", "dns_hold:no_mail_host"]],
+            "d9: DNS check on — a domain without MX/A is held in the dry run with the reason",
+          );
+          assertEq(
+            [dnsDry.dns_hold?.held, dnsDry.dns_hold?.held_rows],
+            [1, [{ id: "prov-beta", domain: "beta-bryggeri.no", reason: "no_mail_host" }]],
+            "d10: the run report counts the DNS hold",
+          );
+          assertEq([sent.length, runsFor().length], [0, 1], "d11: still nothing sent, no envelope");
+        } finally {
+          dnsHold.__setOutreachDnsResolverForTesting(null);
+          if (prevFlag === undefined) delete process.env.OUTREACH_DNS_PRECHECK_ENABLED;
+          else process.env.OUTREACH_DNS_PRECHECK_ENABLED = prevFlag;
+        }
+      }
+
       // ── (e) real run ───────────────────────────────────────────────────
       const real = await runGardssalgOutreachDaily({ apply: true, trigger: "manual" });
       assertEq(real.skipped_reason, null, "e1: real run not skipped");
@@ -416,6 +449,21 @@ export function runOpplevelserGardssalgOutreachDailyRunTests(
       assertEq(real.results.map((r) => [r.template, r.subject_arm]), [["personal-v4", "A"], ["personal-v4", "B"]], "e13e: result rows carry template + arm");
       assertEq(claims[1].meta?.kind, "gardssalg_outreach_first_touch_sent", "e14: first-touch claim present");
       assertEq(claims[1].value, 2, "e15: first_touch_sent = 2");
+      // dev-request 2026-11-29-verifier-krav-uten-probe-merkes-metrikk slice 2b: emails_sent keeps its
+      // platform-verifier §4.2 probe; the custom gardssalg_outreach_* claims have none and are metrics.
+      assertEq(claims[0].meta?.metric, undefined, "e15e: emails_sent is not metric-marked");
+      assertEq(
+        claims.slice(1).map((c) => [c.type, c.meta?.kind, c.meta?.metric]),
+        [
+          ["custom", "gardssalg_outreach_first_touch_sent", true],
+          ["custom", "gardssalg_outreach_second_touch_sent", true],
+          ["custom", "gardssalg_outreach_sent_by_round", true],
+          ["custom", "gardssalg_outreach_recipient_address_types", true],
+          // S6 (dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft): hold on by default.
+          ["custom", "gardssalg_outreach_microsoft_hold", true],
+        ],
+        "e15f: every custom claim carries meta.metric === true",
+      );
       // dev-request 2026-10-08-mottakerpolicy-alle-adresser: address types of the run's candidates.
       assertEq(
         real.recipient_address_types,
@@ -468,8 +516,8 @@ export function runOpplevelserGardssalgOutreachDailyRunTests(
       assertEq(prep.status, 200, "h5: daily-prep route still 200 after extraction");
       assertEq(
         Object.keys(prep.body).filter((k) => k !== "refill_hints"),
-        ["generated_at", "candidates", "excluded", "pool", "dry", "missing", "note", "active_contact_email_overrides", "second_line_verified_count", "first_touch_address_not_published_count", "recipient_address_types", "full_suppression_shadow"],
-        "h6: daily-prep response shape (recipient_address_types 2026-10-08; first_touch_address_not_published_count 2026-10-13; full_suppression_shadow appended last 2026-11-20)",
+        ["generated_at", "candidates", "excluded", "pool", "dry", "missing", "note", "active_contact_email_overrides", "second_line_verified_count", "first_touch_address_not_published_count", "recipient_address_types", "full_suppression_shadow", "microsoft_hold"],
+        "h6: daily-prep response shape (recipient_address_types 2026-10-08; first_touch_address_not_published_count 2026-10-13; full_suppression_shadow 2026-11-20; microsoft_hold appended last 2026-12-06, S6)",
       );
       assertEq(prep.body.pool.daily_cap, 4, "h7: daily-prep still reports the cap");
       assertEq(prep.body.candidates.length, 0, "h8: both providers now in cooldown -> no candidates");
@@ -882,6 +930,10 @@ export function runOpplevelserGardssalgOutreachDailyRunTests(
           assertEq(wire.slice(0, 2).map((m) => String(m.to)), [realA, realB], "o8: the real mails went first, to the producers");
           assertEq(wire.slice(2).map((m) => String(m.to)), [SEED_A, SEED_B], "o9 (AK3): one copy per seed address (trimmed, lowercased, deduped, junk dropped)");
           const model = wire[0];
+          // dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft: the real mail
+          // carries no X-Lokal-Agent (S2) and keeps base64 (S1 withdrawn); o10/o11 below
+          // show the copies mirror it.
+          assertEq([model.textEncoding, "X-Lokal-Agent" in (model.headers ?? {})], ["base64", false], "o9b: real gårdssalg mail is base64 without X-Lokal-Agent");
           for (const [i, copy] of wire.slice(2).entries()) {
             assertEq(
               [copy.from, copy.replyTo, copy.subject, copy.text, copy.html, copy.textEncoding],
@@ -901,6 +953,7 @@ export function runOpplevelserGardssalgOutreachDailyRunTests(
           const o1Claims = claimsOf(o1.run_id);
           const seedClaim = o1Claims.find((c) => c.meta?.kind === "outreach_seed_copies_sent");
           assertEq([seedClaim?.value, seedClaim?.meta?.failed], [2, 0], "o16 (AK3): envelope claims carry the count");
+          assertEq(seedClaim?.meta?.metric, true, "o16b: outreach_seed_copies_sent carries meta.metric === true (no platform-verifier §4 probe)");
           assertTrue(!JSON.stringify(o1Claims).includes("kontroll-test.example") && !JSON.stringify(o1).includes("kontroll-test.example"), "o17: no seed address in claims or report");
           assertEq(o1Claims[0].value, 2, "o18 (AK3): emails_sent counts only the real mails");
           assertEq(o1.sent_by_round, { "1": 2 }, "o19 (AK3): measurement (sent_by_round) counts only the real mails");
@@ -967,6 +1020,37 @@ export function runOpplevelserGardssalgOutreachDailyRunTests(
             [1, 1, false],
             "o27 (AK4): pilot-send without the secret -> no copy, response unchanged",
           );
+
+          // o28: an apply run with the DNS pre-check on records gardssalg_outreach_dns_hold,
+          // marked as a metric (dev-request 2026-11-29-verifier-krav-uten-probe-merkes-metrikk slice 2b).
+          {
+            const dnsHoldSvc = require("../services/outreach-dns-hold") as typeof import("../services/outreach-dns-hold");
+            const prevDnsFlag = process.env.OUTREACH_DNS_PRECHECK_ENABLED;
+            process.env.OUTREACH_DNS_PRECHECK_ENABLED = "1";
+            const noData = () => Promise.reject(Object.assign(new Error("ENODATA"), { code: "ENODATA" }));
+            dnsHoldSvc.__setOutreachDnsResolverForTesting({
+              resolveMx: (h: string) => (h === "o-dns-dead.no" ? noData() : Promise.resolve([{ exchange: `mx.${h}`, priority: 10 }])),
+              resolve4: (h: string) => (h === "o-dns-dead.no" ? noData() : Promise.resolve(["192.0.2.1"])),
+              resolve6: () => noData(),
+            });
+            try {
+              shiftSentLogBack();
+              mkO("o-dns-dead");
+              mkO("o-dns-live");
+              const oDns = await runGardssalgOutreachDaily({ apply: true, trigger: "manual" });
+              const dnsClaims = claimsOf(oDns.run_id);
+              const dnsClaim = dnsClaims.find((c) => c.meta?.kind === "gardssalg_outreach_dns_hold");
+              assertEq(
+                [oDns.summary.sent, dnsClaim?.value, dnsClaim?.meta?.metric, dnsClaims[0]?.type, dnsClaims[0]?.meta?.metric],
+                [1, 1, true, "emails_sent", undefined],
+                "o28: DNS hold claim recorded with meta.metric === true; emails_sent stays unmarked",
+              );
+            } finally {
+              dnsHoldSvc.__setOutreachDnsResolverForTesting(null);
+              if (prevDnsFlag === undefined) delete process.env.OUTREACH_DNS_PRECHECK_ENABLED;
+              else process.env.OUTREACH_DNS_PRECHECK_ENABLED = prevDnsFlag;
+            }
+          }
         } finally {
           if (prevSeeds === undefined) delete process.env.OUTREACH_SEED_RECIPIENTS;
           else process.env.OUTREACH_SEED_RECIPIENTS = prevSeeds;

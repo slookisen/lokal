@@ -49,6 +49,7 @@ import { Router, Request, Response } from "express";
 import { getDb } from "../database/init";
 import { getDb as getVerticalDb } from "../database/db-factory";
 import {
+  FIELD_SPOT_CHECK_BUDGET_MS,
   computeFieldSpotCheck,
   type FieldSpotCheckPageKind,
   type FieldSpotCheckResult,
@@ -59,7 +60,18 @@ import {
   judgePageTextFromHtml,
   type AboutJudgeVerdict,
 } from "../services/about-spot-check-judge";
-import { visibleTextOf } from "../services/fetch-page";
+import { DEFAULT_FETCH_TIMEOUT_MS, fetchPage, visibleTextOf } from "../services/fetch-page";
+import {
+  FIELD_SPOT_CHECK_MAX_EXTRA_PAGES,
+  discoverSameSiteLinks,
+  isSameSiteUrl,
+  latestFieldSourceUrl,
+  pageHitsClaims,
+  rankLinksByClaims,
+  rankLinksForContactSearch,
+  sameSiteHostKey,
+  urlIdentity,
+} from "../services/field-spot-check-site-search";
 import {
   ABOUT_FACT_MIN_FACTS,
   checkAboutCandidateFactSubstantiated,
@@ -312,6 +324,226 @@ export async function resolveAboutSpotCheck(
         ? ` — fact(s) ${p.absent.join(", ")} appear on none of the fetched pages`
         : ` — fewer than ${ABOUT_FACT_MIN_FACTS} facts to anchor a paraphrase judgment`),
   };
+}
+
+// ── Measure right: source page + same-site search before a mismatch ─────────
+//
+// A2A dev-request 2026-11-30-stikkproeve-leser-kildesiden-og-pause-paa-
+// ferske-skrivinger, del A. W49: Korslund Gård's about text was written from
+// /welcome (its recorded source) and PlanBi's phone number is on a blog post
+// on the producer's own domain; the walk read neither, so both became false
+// mismatches. Now:
+//   1. the field's latest recorded source (field_provenance) is fetched with
+//      the walk when it is on the producer's own site (kind "source");
+//   2. about: before a judge-confirmed mismatch stands, the claims the judge
+//      found unsupported are searched for on further same-site pages linked
+//      from the pages already fetched; pages with a lexical hit are added
+//      and the judge is asked ONE more time (at most two judge calls);
+//   3. phone: before a mismatch stands, the number is searched for on the
+//      same kind of further pages (kind "other" on a hit);
+//   4. a mismatch carries mismatch_kind (see MismatchKind).
+// Further pages: at most FIELD_SPOT_CHECK_MAX_EXTRA_PAGES per call, fetched
+// only while the call's FIELD_SPOT_CHECK_BUDGET_MS (counted from the start
+// of the request's walk) lasts; each through fetchPage (SSRF guard, its own
+// timeout capped to what is left). Running out of budget or candidates
+// keeps the mismatch (the search is an extra chance, not a precondition).
+
+/** Why a final `mismatch` is one:
+ *   not_on_site        — the field's recorded source is on the producer's own
+ *                        site, and the value is not found there or on the
+ *                        other pages checked;
+ *   third_party_source — the recorded source is on another host (not
+ *                        fetched for matching): the value came from a third
+ *                        party, not the producer's site;
+ *   no_source          — no source URL is recorded for the field. */
+export type MismatchKind = "not_on_site" | "third_party_source" | "no_source";
+
+export function classifyMismatchKind(sourceUrl: string | null, siteKeys: ReadonlySet<string>): MismatchKind {
+  if (!sourceUrl) return "no_source";
+  return isSameSiteUrl(sourceUrl, siteKeys) ? "not_on_site" : "third_party_source";
+}
+
+let judgeOverride: typeof judgeAboutAgainstPages | null = null;
+/** Test seam: replace the about LLM judge for the route (null restores it). */
+export function __setFieldSpotCheckJudgeForTesting(fn: typeof judgeAboutAgainstPages | null): void {
+  judgeOverride = fn;
+}
+
+/** Fetch up to `maxPages` of `links` (in order) while the budget lasts.
+ *  A page whose redirect leaves the site is dropped. Every requested URL is
+ *  appended to `urlsTried`. `stopWhen` ends the walk early on a hit. */
+async function fetchExtraSameSitePages(
+  links: ReadonlyArray<{ url: string }>,
+  opts: {
+    siteKeys: ReadonlySet<string>;
+    deadline: number;
+    maxPages: number;
+    urlsTried: string[];
+    stopWhen?: (page: SpotCheckFetchedPage) => boolean;
+  },
+): Promise<{ pages: SpotCheckFetchedPage[]; notChecked: number; budgetSpent: boolean }> {
+  const pages: SpotCheckFetchedPage[] = [];
+  const todo = links.slice(0, opts.maxPages);
+  for (let i = 0; i < todo.length; i++) {
+    const remainingMs = opts.deadline - Date.now();
+    if (remainingMs <= 0) return { pages, notChecked: todo.length - i, budgetSpent: true };
+    const url = todo[i]!.url;
+    const r = await fetchPage(url, {
+      userAgent: "Lokal-FieldSpotCheck/1.0",
+      timeoutMs: Math.min(DEFAULT_FETCH_TIMEOUT_MS, remainingMs),
+    });
+    opts.urlsTried.push(url);
+    if (!r.ok) continue;
+    const finalUrl = r.finalUrl || url;
+    if (!isSameSiteUrl(finalUrl, opts.siteKeys)) continue;
+    const page: SpotCheckFetchedPage = { url: finalUrl, kind: "other", html: r.html };
+    pages.push(page);
+    if (opts.stopWhen?.(page)) return { pages, notChecked: 0, budgetSpent: false };
+  }
+  return { pages, notChecked: 0, budgetSpent: false };
+}
+
+function extraSearchNote(fetched: number, notChecked: number, label: string): string {
+  return (
+    ` | same-site search (${label}): ${fetched} further page(s) fetched` +
+    (notChecked > 0 ? `, ${notChecked} not fetched (time budget spent)` : "")
+  );
+}
+
+/**
+ * about, judge-confirmed mismatch: search the unsupported claims on further
+ * same-site pages and give the judge ONE more look with the pages that hit.
+ * A deterministic match on a hit page settles it without a second call.
+ * Returns the outcome unchanged (reason annotated) when nothing hits or the
+ * second judge call fails. Exported for tests.
+ */
+export async function expandAboutMismatch(
+  about: string,
+  first: AboutSpotCheckOutcome,
+  pages: readonly SpotCheckFetchedPage[],
+  ctx: {
+    siteKeys: ReadonlySet<string>;
+    deadline: number;
+    judge: typeof judgeAboutAgainstPages;
+    maxPages?: number;
+  },
+): Promise<AboutSpotCheckOutcome> {
+  const claims = first.unsupported_claims;
+  const urlsTried = [...first.urls_tried];
+  const exclude = new Set([...urlsTried, ...pages.map((p) => p.url)].map(urlIdentity));
+  const links = rankLinksByClaims(discoverSameSiteLinks(pages, ctx.siteKeys, exclude), claims);
+  const { pages: extra, notChecked } = await fetchExtraSameSitePages(links, {
+    siteKeys: ctx.siteKeys,
+    deadline: ctx.deadline,
+    maxPages: ctx.maxPages ?? FIELD_SPOT_CHECK_MAX_EXTRA_PAGES,
+    urlsTried,
+  });
+  const hits = extra.filter((p) => pageHitsClaims(judgePageTextFromHtml(p.html), claims));
+  const note = extraSearchNote(extra.length, notChecked, `${hits.length} with a claim hit`);
+  if (hits.length === 0) return { ...first, urls_tried: urlsTried, reason: `${first.reason}${note}` };
+
+  // A hit page that carries the text outright needs no model.
+  for (const p of hits) {
+    const v = checkAboutSpotCheckSubstantiated(about, `${p.html}\n${visibleTextOf(p.html)}`);
+    if (v.substantiated) {
+      return {
+        ...first,
+        status: "match",
+        judge: "deterministic",
+        unsupported_claims: [],
+        checked_url: p.url,
+        matched_page_kind: "other",
+        urls_tried: urlsTried,
+        reason: `${v.reason}${note}`,
+      };
+    }
+  }
+
+  const all = [...pages, ...hits];
+  const judgePages = all.map((p) => ({ url: p.url, text: judgePageTextFromHtml(p.html) }));
+  let verdict: AboutJudgeVerdict;
+  try {
+    verdict = await ctx.judge({ about, pages: judgePages });
+  } catch (err: any) {
+    verdict = { ok: false, failure: "error", reason: `judge threw: ${String(err?.message || err)}` };
+  }
+  if (!verdict.ok) {
+    return {
+      ...first,
+      urls_tried: urlsTried,
+      reason: `${first.reason}${note}; second judge look failed (${verdict.failure}: ${verdict.reason}) — first verdict kept`,
+    };
+  }
+  if (verdict.supported) {
+    // The match needed the further pages: report it as "other", on the page
+    // the model named when that is one of them, else the first hit page.
+    const best = verdict.bestPage !== null ? all[verdict.bestPage] : undefined;
+    const page = best && best.kind === "other" ? best : hits[0]!;
+    return {
+      ...first,
+      status: "match",
+      judge: "llm",
+      unsupported_claims: [],
+      checked_url: page.url,
+      matched_page_kind: "other",
+      urls_tried: urlsTried,
+      reason:
+        `llm_judge (second look, with ${hits.length} further same-site page(s)): every factual claim is supported` +
+        `${verdict.reason ? ` — ${verdict.reason}` : ""}${note} | first look: ${first.reason}`,
+    };
+  }
+  return {
+    ...first,
+    unsupported_claims: verdict.unsupportedClaims,
+    urls_tried: urlsTried,
+    reason:
+      `llm_judge (second look, with ${hits.length} further same-site page(s)): not supported — unsupported claim(s): ` +
+      `${verdict.unsupportedClaims.map((c) => `"${c}"`).join("; ")}${verdict.reason ? ` — ${verdict.reason}` : ""}${note}` +
+      ` | first look: ${first.reason}`,
+  };
+}
+
+/** phone, mismatch: search the number (normalized national digits, via the
+ *  same check as every page) on further same-site pages, contact / job /
+ *  blog pages first and shop / catalogue pages last
+ *  (rankLinksForContactSearch); the first page carrying it gives `match`
+ *  with matched_page_kind "other". Exported for tests. */
+export async function expandPhoneMismatch(
+  phone: string | null,
+  first: AboutSpotCheckOutcome,
+  pages: readonly SpotCheckFetchedPage[],
+  ctx: { siteKeys: ReadonlySet<string>; deadline: number; maxPages?: number },
+): Promise<AboutSpotCheckOutcome> {
+  const urlsTried = [...first.urls_tried];
+  const exclude = new Set([...urlsTried, ...pages.map((p) => p.url)].map(urlIdentity));
+  // Contact / job / blog pages before shop and catalogue pages (AK6: PlanBi's
+  // number is only on a blog post linked after ~30 product links).
+  const links = rankLinksForContactSearch(discoverSameSiteLinks(pages, ctx.siteKeys, exclude));
+  let found: { url: string; reason: string } | null = null;
+  const { pages: extra, notChecked } = await fetchExtraSameSitePages(links, {
+    siteKeys: ctx.siteKeys,
+    deadline: ctx.deadline,
+    maxPages: ctx.maxPages ?? FIELD_SPOT_CHECK_MAX_EXTRA_PAGES,
+    urlsTried,
+    stopWhen: (p) => {
+      const v = checkPhoneSubstantiatedBySource(phone, `${p.html}\n${visibleTextOf(p.html)}`);
+      if (v.substantiated) found = { url: p.url, reason: v.reason };
+      return v.substantiated;
+    },
+  });
+  const note = extraSearchNote(extra.length, notChecked, "phone number");
+  const hit = found as { url: string; reason: string } | null;
+  if (hit) {
+    return {
+      ...first,
+      status: "match",
+      checked_url: hit.url,
+      matched_page_kind: "other",
+      urls_tried: urlsTried,
+      reason: `${hit.reason}${note}`,
+    };
+  }
+  return { ...first, urls_tried: urlsTried, reason: `${first.reason}${note}` };
 }
 
 // ── Address (W40 false-positive fix, b4) ─────────────────────────────────────
@@ -663,6 +895,133 @@ interface KnowledgeRow {
   phone: string | null;
   address: string | null;
   about: string | null;
+  field_provenance?: string | null;
+}
+
+/** field_provenance keys to read per field: RFB writes the field name;
+ *  dental writes its own column names (telefon / adresse / om_oss). */
+const PROVENANCE_KEYS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  phone: ["phone", "telefon"],
+  address: ["address", "adresse"],
+  about: ["about", "om_oss"],
+});
+
+function parseProvenance(raw: string | null | undefined): Record<string, unknown> | null {
+  if (!raw) return null;
+  try {
+    const p = JSON.parse(raw);
+    return p && typeof p === "object" && !Array.isArray(p) ? (p as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+export type SpotCheckFieldName = "phone" | "address" | "about";
+
+/** Input of spotCheckStoredField: everything the route resolves from the DB. */
+export interface SpotCheckStoredFieldInput {
+  fieldName: SpotCheckFieldName;
+  /** The value judged (the stored one, or the route's `candidate`). */
+  fieldValue: string | null;
+  /** The value on file (picks the field's source record in field_provenance). */
+  storedValue: string | null;
+  rootUrl: string;
+  ownName: string;
+  provenance: Record<string, unknown> | null;
+  /** about LLM judge; defaults to the route's (test-seam aware) judge. */
+  judge?: typeof judgeAboutAgainstPages;
+}
+
+export interface SpotCheckStoredFieldOutput {
+  result: AboutSpotCheckOutcome;
+  mismatchKind: MismatchKind | null;
+  sourceUrl: string | null;
+}
+
+/** The judge POST /admin/field-spot-check uses (honours the test seam). */
+export function currentFieldSpotCheckJudge(): typeof judgeAboutAgainstPages {
+  return judgeOverride ?? judgeAboutAgainstPages;
+}
+
+/**
+ * The field spot-check itself (fetch + compare + about judge + same-site
+ * search + mismatch_kind), shared by POST /admin/field-spot-check and the
+ * read-only stock count (services/rfb-stock-field-check.ts). Writes nothing.
+ */
+export async function spotCheckStoredField(input: SpotCheckStoredFieldInput): Promise<SpotCheckStoredFieldOutput> {
+  const { fieldName, fieldValue, rootUrl } = input;
+
+  // Per-field judgment of the stored value against each fetched page:
+  //   about   — write-guard check first, fact-level check
+  //             (about-fact-substantiation.ts, dev-request
+  //             2026-09-24-stikkproeve-undersider-og-faktanivaa-about Del B)
+  //             as an extra chance (checkAboutSpotCheckSubstantiated);
+  //             a deterministic mismatch then goes to the LLM judge
+  //             (resolveAboutSpotCheck, about-spot-check-judge.ts).
+  //   phone   — normalized 8-digit national number (#933).
+  //   address — street name + house number + postal code
+  //             (checkAddressSubstantiatedBySource), the producer's own
+  //             name stripped from the front of the stored value.
+  // W40 false-positive fix: 12 of 14 W40 "mismatches" were this route
+  // judging/fetching wrongly, not bad data — see each function's comment.
+  const ownName = input.ownName;
+  const substantiate =
+    fieldName === "about"
+      ? checkAboutSpotCheckSubstantiated
+      : fieldName === "phone"
+        ? checkPhoneSubstantiatedBySource
+        : fieldName === "address"
+          ? (candidate: string | null | undefined, sourceText: string | null | undefined) =>
+              checkAddressSubstantiatedBySource(candidate, sourceText, { ownName })
+          : undefined; // unreachable today (FIELD_COLUMN_MAP whitelist) — computeFieldSpotCheck's default
+  // The field's latest recorded source (field_provenance). Fetched with
+  // the walk only when it is on the producer's own site; an off-site
+  // source is never fetched (it only sets mismatch_kind).
+  const startedAt = Date.now();
+  const deadline = startedAt + FIELD_SPOT_CHECK_BUDGET_MS;
+  const storedValue = input.storedValue;
+  const sourceUrl = latestFieldSourceUrl(
+    input.provenance,
+    PROVENANCE_KEYS[fieldName] ?? [fieldName],
+    storedValue,
+  );
+  const siteKeys = new Set<string>();
+  const rootKey = sameSiteHostKey(rootUrl);
+  if (rootKey) siteKeys.add(rootKey);
+  const sourceOnSite = sourceUrl !== null && isSameSiteUrl(sourceUrl, siteKeys);
+
+  // Keep the pages the walk fetched: the about LLM judge reuses them, and
+  // the same-site search discovers further links on them.
+  const fetchedPages: SpotCheckFetchedPage[] = [];
+  const deterministic = await computeFieldSpotCheck(
+    {
+      field_value: fieldValue,
+      root_url: rootUrl,
+      extraPages: sourceOnSite ? [{ url: sourceUrl!, kind: "source" }] : [],
+    },
+    { substantiate, onPage: (p) => fetchedPages.push(p) },
+  );
+  // A root that redirected to another host (apex -> other domain) makes
+  // that host the producer's site too, as the subpage walk already treats it.
+  const rootPage = fetchedPages.find((p) => p.kind === "root");
+  const finalRootKey = rootPage ? sameSiteHostKey(rootPage.url) : null;
+  if (finalRootKey) siteKeys.add(finalRootKey);
+
+  const judge = input.judge ?? currentFieldSpotCheckJudge();
+  let result: AboutSpotCheckOutcome =
+    fieldName === "about"
+      ? await resolveAboutSpotCheck(fieldValue, deterministic, fetchedPages, { judge })
+      : { ...deterministic, judge: "deterministic", unsupported_claims: [], judge_failure: null };
+  if (result.status === "mismatch" && fetchedPages.length > 0) {
+    if (fieldName === "about" && result.judge === "llm" && result.unsupported_claims.length > 0) {
+      result = await expandAboutMismatch(String(fieldValue ?? "").trim(), result, fetchedPages, { siteKeys, deadline, judge });
+    } else if (fieldName === "phone") {
+      result = await expandPhoneMismatch(fieldValue, result, fetchedPages, { siteKeys, deadline });
+    }
+  }
+  const mismatchKind: MismatchKind | null =
+    result.status === "mismatch" ? classifyMismatchKind(sourceUrl, siteKeys) : null;
+  return { result, mismatchKind, sourceUrl };
 }
 
 router.post("/", async (req: Request, res: Response) => {
@@ -718,7 +1077,7 @@ router.post("/", async (req: Request, res: Response) => {
 
     if (agent) {
       knowledge = db
-        .prepare(`SELECT website AS website, phone AS phone, address AS address, about AS about FROM agent_knowledge WHERE agent_id = ?`)
+        .prepare(`SELECT website AS website, phone AS phone, address AS address, about AS about, field_provenance AS field_provenance FROM agent_knowledge WHERE agent_id = ?`)
         .get(agentId) as KnowledgeRow | undefined;
     } else {
       // dev-request 2026-09-28-dental-field-spot-check-404-endepunkt-mangler:
@@ -726,10 +1085,10 @@ router.post("/", async (req: Request, res: Response) => {
       // agents. Only reached when the RFB lookup found nothing, so RFB
       // behaviour is unchanged. Column mapping: hjemmeside -> website,
       // telefon -> phone, adresse -> address, om_oss -> about. Read-only.
-      let dental: { navn: string; hjemmeside: string | null; telefon: string | null; adresse: string | null; om_oss: string | null } | undefined;
+      let dental: { navn: string; hjemmeside: string | null; telefon: string | null; adresse: string | null; om_oss: string | null; field_provenance: string | null } | undefined;
       try {
         dental = getVerticalDb("dental")
-          .prepare(`SELECT navn AS navn, hjemmeside AS hjemmeside, telefon AS telefon, adresse AS adresse, om_oss AS om_oss FROM dental_agents WHERE id = ?`)
+          .prepare(`SELECT navn AS navn, hjemmeside AS hjemmeside, telefon AS telefon, adresse AS adresse, om_oss AS om_oss, field_provenance AS field_provenance FROM dental_agents WHERE id = ?`)
           .get(agentId) as typeof dental;
       } catch (err) {
         console.warn(`[field-spot-check] dental lookup failed for ${agentId}:`, (err as Error)?.message);
@@ -737,7 +1096,7 @@ router.post("/", async (req: Request, res: Response) => {
       }
       if (dental) {
         agent = { url: null, name: dental.navn };
-        knowledge = { website: dental.hjemmeside, phone: dental.telefon, address: dental.adresse, about: dental.om_oss };
+        knowledge = { website: dental.hjemmeside, phone: dental.telefon, address: dental.adresse, about: dental.om_oss, field_provenance: dental.field_provenance };
         homepageSource = "dental_agents.hjemmeside blank";
       }
     }
@@ -756,41 +1115,14 @@ router.post("/", async (req: Request, res: Response) => {
     }
 
     const fieldValue = candidateOverride ?? (knowledge as any)?.[column] ?? null;
-
-    // Per-field judgment of the stored value against each fetched page:
-    //   about   — write-guard check first, fact-level check
-    //             (about-fact-substantiation.ts, dev-request
-    //             2026-09-24-stikkproeve-undersider-og-faktanivaa-about Del B)
-    //             as an extra chance (checkAboutSpotCheckSubstantiated);
-    //             a deterministic mismatch then goes to the LLM judge
-    //             (resolveAboutSpotCheck, about-spot-check-judge.ts).
-    //   phone   — normalized 8-digit national number (#933).
-    //   address — street name + house number + postal code
-    //             (checkAddressSubstantiatedBySource), the producer's own
-    //             name stripped from the front of the stored value.
-    // W40 false-positive fix: 12 of 14 W40 "mismatches" were this route
-    // judging/fetching wrongly, not bad data — see each function's comment.
-    const ownName = agent.name;
-    const substantiate =
-      fieldName === "about"
-        ? checkAboutSpotCheckSubstantiated
-        : fieldName === "phone"
-          ? checkPhoneSubstantiatedBySource
-          : fieldName === "address"
-            ? (candidate: string | null | undefined, sourceText: string | null | undefined) =>
-                checkAddressSubstantiatedBySource(candidate, sourceText, { ownName })
-            : undefined; // unreachable today (FIELD_COLUMN_MAP whitelist) — computeFieldSpotCheck's default
-    // about only: keep the pages the walk fetched, so the LLM judge
-    // (resolveAboutSpotCheck) reuses them instead of fetching again.
-    const fetchedPages: SpotCheckFetchedPage[] = [];
-    const deterministic = await computeFieldSpotCheck(
-      { field_value: fieldValue, root_url: rootUrl },
-      { substantiate, onPage: fieldName === "about" ? (p) => fetchedPages.push(p) : undefined },
-    );
-    const result: AboutSpotCheckOutcome =
-      fieldName === "about"
-        ? await resolveAboutSpotCheck(fieldValue, deterministic, fetchedPages)
-        : { ...deterministic, judge: "deterministic", unsupported_claims: [], judge_failure: null };
+    const { result, mismatchKind, sourceUrl } = await spotCheckStoredField({
+      fieldName: fieldName as SpotCheckFieldName,
+      fieldValue,
+      storedValue: (knowledge as any)?.[column] ?? null,
+      rootUrl,
+      ownName: agent.name,
+      provenance: parseProvenance(knowledge?.field_provenance),
+    });
 
     res.json({
       success: true,
@@ -804,9 +1136,17 @@ router.post("/", async (req: Request, res: Response) => {
       checked_url: result.checked_url,
       urls_tried: result.urls_tried,
       reason: result.reason,
-      // "root" | "about_contact" | "terms_privacy" on a match, else null —
-      // lets the weekly report tell terms/privacy-page matches apart.
+      // On a match, else null: "root" (homepage) | "about_contact" (om/
+      // kontakt-type subpage) | "terms_privacy" (salgsvilkår/personvern) |
+      // "source" (the field's recorded source page) | "other" (any other
+      // same-site page — the claims/phone search). Lets the weekly report
+      // tell these matches apart.
       matched_page_kind: result.matched_page_kind ?? null,
+      // On a mismatch, else null: "not_on_site" | "third_party_source" |
+      // "no_source" (see MismatchKind).
+      mismatch_kind: mismatchKind,
+      // The field's latest recorded source URL (field_provenance), or null.
+      source_url: sourceUrl,
       // "llm" when the about LLM judge rendered the verdict, else
       // "deterministic" (every phone/address check; about matches and
       // judge-unavailable fallbacks).

@@ -515,7 +515,7 @@ export async function runOwnerImportTests(opts: { log?: boolean } = {}): Promise
       assertEq(by("Surdeigsbrød").price, undefined, "publish: an explicit price: null clears the price");
       assertTrue(!!by("Bacon") && r.body.not_removed.includes("Bacon") && by("Bacon").price === "kr 99/kg",
         "publish: a product both published and listed for removal is published, not removed");
-      assertEq(by("Saft").price, "kr 70/l", "publish: an edited price drops «fra» and «ekskl. mva.»");
+      assertEq(by("Saft").price, "kr 70/pakke", "publish: an edited price drops «fra» and «ekskl. mva.» (cheapest variant «0,5 l» is the pack)");
       assertTrue(by("Syltetøy").price.startsWith("fra kr 45") && by("Syltetøy").price.endsWith("ekskl. mva."),
         "publish: an unedited price keeps «fra» and «ekskl. mva.»");
       assertEq(by("Ost").price, "kr 100000", "publish: OWNER_IMPORT_MAX_PRICE_NOK itself is accepted");
@@ -634,6 +634,96 @@ export async function runOwnerImportTests(opts: { log?: boolean } = {}): Promise
       assertEq(avail("imp-stock"), { "bivoksark sett": "in_stock", eggekartong: "out_of_stock", [J]: "out_of_stock", saft: "in_stock" },
         "stock on: sold out on the site → out_of_stock (new and updated); in stock / unknown as today");
       assertEq(auditCount("imp-stock"), 1, "stock on: one availability audit row");
+
+      // ── Variant names (point 2): staged, shown, published, recomputed ──
+      const variantsJsonOf = (runId: string, name: string) =>
+        (db.prepare(`SELECT variant_names_json FROM product_import_candidates WHERE run_id = ? AND name = ?`).get(runId, name) as any)?.variant_names_json ?? null;
+      const profileOf = (id: string) => JSON.parse((db.prepare(`SELECT products FROM agent_knowledge WHERE agent_id = ?`).get(id) as any).products) as any[];
+      const prodOf = (id: string, name: string) => profileOf(id).find((p) => p.name === name);
+      const offRun = (db.prepare(`SELECT run_id FROM product_import_candidates WHERE id = ?`).get(off.cands[0].id) as any).run_id;
+      const onRun = (db.prepare(`SELECT run_id FROM product_import_candidates WHERE id = ?`).get(on.cands[0].id) as any).run_id;
+      assertEq(variantsJsonOf(offRun, "Bivoksark sett"), JSON.stringify(["Jul1", "Jul2", "S1", "S2"]), "variants off: all four names staged");
+      assertEq(variantsJsonOf(onRun, "Bivoksark sett"), JSON.stringify(["Jul2", "S1", "S2"]), "variants on: the sold-out variant (Jul1) left out");
+      assertEq(variantsJsonOf(onRun, "Saft"), null, "variants: «Default Title» product → NULL");
+      assertEq(prodOf("imp-stock-off", "Bivoksark sett")?.variants, ["Jul1", "Jul2", "S1", "S2"], "variants publish: entry.variants set from the candidate");
+      assertEq(prodOf("imp-stock", "Bivoksark sett")?.variants, ["Jul2", "S1", "S2"], "variants publish (stock on): entry.variants without the sold-out one");
+      assertEq("variants" in (prodOf("imp-stock", "Saft") ?? {}), false, "variants publish: no list → no variants field");
+      const prev = oi!.getOwnerImportPreview("imp-stock-off", offRun);
+      const pubBiv = prev?.published.find((c: any) => c.name === "Bivoksark sett") as any;
+      assertEq([pubBiv?.variant_names, pubBiv?.variant_list_text], [["Jul1", "Jul2", "S1", "S2"], "Finnes i: Jul1, Jul2, S1, S2"],
+        "variants preview: candidate JSON carries the names and the «Finnes i» line");
+      {
+        const importMod = require("../../routes/owner-product-import") as typeof import("../../routes/owner-product-import");
+        const html = importMod.renderImportPreviewPage("imp-stock-off", { ...prev!, new: [pubBiv, { ...pubBiv, id: "x2", name: "Lys", variant_list_text: "Finnes i: <b>Rød</b>, Hvit" }] } as any, { claimant: true });
+        assertTrue(html.includes(`data-variant-list="1">Finnes i: Jul1, Jul2, S1, S2</div>`), "variants page: the suggestion row shows «Finnes i: …»");
+        assertTrue(html.includes("Finnes i: &lt;b&gt;Rød&lt;/b&gt;, Hvit") && !html.includes("<b>Rød</b>"), "variants page: the line is HTML-escaped");
+      }
+      // The site now sells Bivoksark as one variant → a new import removes the list.
+      routes["https://imp-stock-off.no/products.json?limit=250"] = {
+        contentType: "application/json",
+        body: JSON.stringify({ products: [{ title: "Bivoksark sett", handle: "bivoksark", variants: [{ title: "Default Title", price: "149.00" }] }] }),
+      };
+      clock += 2 * 3_600_000;
+      const again = await importAll("imp-stock-off", {});
+      assertEq(again.pub.ok, true, "variants: re-import published");
+      assertEq("variants" in (prodOf("imp-stock-off", "Bivoksark sett") ?? {}), false, "variants publish: a candidate without a list deletes entry.variants");
+      // Migration: idempotent, the column exists once.
+      initMod.__initSchemaForTesting(db as any);
+      initMod.__initSchemaForTesting(db as any);
+      const cols = (db.prepare(`PRAGMA table_info(product_import_candidates)`).all() as Array<{ name: string }>).filter((c) => c.name === "variant_names_json");
+      assertEq(cols.length, 1, "variants migration: idempotent, column added once");
+    }
+
+    // ─── AK3 (dev-request 2026-11-29-rfb-alkoholregel-kjenner-ikke-igjen-olnavn):
+    //     a web-shop item in «Bryggeriet» with an unknown name cannot be
+    //     published; the same item marked alkoholfri can. ─────────────────
+    {
+      oi.__setOwnerImportDepsForTesting({ fetchImpl, llm, now: () => clock, sleep: async () => undefined, hostIntervalMs: 0 });
+      const B = "imp-bryggeri";
+      addAgent(B, { verified: 1 });
+      session(B);
+      routes[`https://${B}.no/robots.txt`] = ROBOTS_OPEN;
+      const wooRow = (name: string, slug: string, cats: string[]) => ({
+        name, permalink: `https://${B}.no/vare/${slug}`, is_purchasable: true,
+        prices: { price: "4900", currency_code: "NOK", currency_minor_unit: 2 }, categories: cats.map((n) => ({ name: n })),
+      });
+      routes[`https://${B}.no/wp-json/wc/store/v1/products?per_page=100`] = {
+        contentType: "application/json",
+        body: JSON.stringify([
+          wooRow("Fjellbekk 0,33 l", "fjellbekk", ["Bryggeriet"]),
+          wooRow("Fjellbekk alkoholfri 0,33 l", "fjellbekk-alkoholfri", ["Bryggeriet"]),
+          wooRow("Gårdspils", "gardspils", ["Bryggeriet"]),
+          wooRow("Arbeidspils (alkoholfri)", "arbeidspils", ["Bryggeriet"]),
+          wooRow("Ossobuco", "ossobuco", ["Kjøtt"]),
+          // Review B2 / B1: food with a pairing category, and honey from the shop's bees.
+          wooRow("Hvitmuggost 200 g", "hvitmuggost", ["Ost", "Passer til vin"]),
+          wooRow("Honning 500 g", "honning", ["Fra våre bier"]),
+        ]),
+      };
+      const f = await fetchFor(B);
+      assertEq(f.status, 202, "AK3: fetch started");
+      await oi.__awaitOwnerFetchForTesting(f.body.run_id);
+      const p = (await runFor(B, f.body.run_id)).body;
+      assertEq([p.tier, p.new.map((c: any) => [c.name, c.publish_blocked, c.publish_blocked_text])], ["woocommerce", [
+        ["Fjellbekk 0,33 l", "alcohol", "Alkohol kan ikke legges inn som vare her."],
+        ["Fjellbekk alkoholfri 0,33 l", null, null],
+        ["Gårdspils", "alcohol", "Alkohol kan ikke legges inn som vare her."],
+        ["Arbeidspils (alkoholfri)", null, null],
+        ["Ossobuco", null, null],
+        ["Hvitmuggost 200 g", null, null],
+        ["Honning 500 g", null, null],
+      ]], "AK3: the preview marks the «Bryggeriet» item and «Gårdspils» as alcohol with the existing text; alkoholfri and food (also with «Passer til vin» / «Fra våre bier») are publishable");
+      const r = await publishFor(B, f.body.run_id, { candidates: p.new.map((c: any) => ({ id: c.id })) });
+      assertEq(r.status, 200, "AK3: publish → 200");
+      assertEq(r.body.rejected.map((x: any) => [x.name, x.reason, x.message]), [
+        ["Fjellbekk 0,33 l", "alcohol", "Alkohol kan ikke legges inn som vare her."],
+        ["Gårdspils", "alcohol", "Alkohol kan ikke legges inn som vare her."],
+      ], "AK3: «Fjellbekk 0,33 l» (category «Bryggeriet») and «Gårdspils» are rejected as alcohol at publish");
+      assertEq(r.body.published.map((x: any) => x.name), ["Fjellbekk alkoholfri 0,33 l", "Arbeidspils (alkoholfri)", "Ossobuco", "Hvitmuggost 200 g", "Honning 500 g"],
+        "AK3: the same item marked alkoholfri is published (and the alkoholfri pils, and food; B1/B2: cheese in «Passer til vin» and honey in «Fra våre bier»)");
+      const names = (ks.knowledgeService.getKnowledge(B)!.products as any[]).map((x) => x.name);
+      assertTrue(!names.includes("Fjellbekk 0,33 l") && !names.includes("Gårdspils"), "AK3: no rejected item on the profile");
+      assertTrue(names.includes("Hvitmuggost 200 g") && names.includes("Honning 500 g"), "B1/B2: the cheese and the honey are on the profile");
     }
   } catch (err) {
     failed++;

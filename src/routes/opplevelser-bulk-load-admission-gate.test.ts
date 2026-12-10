@@ -218,6 +218,14 @@ export function runOpplevelserBulkLoadAdmissionGateTests(
           if (promptText.includes("Mismatch nordlystur")) {
             return mkAnthropicResponse("MISMATCH\nSiden handler om noe helt annet.");
           }
+          if (promptText.includes("Dommerfeil http400")) {
+            // Technical failure: credit exhausted -> HTTP 400 with no model answer.
+            return { ok: false, status: 400, statusText: "Bad Request", text: async () => "credit balance too low", json: async () => ({ error: { message: "credit balance too low" } }) } as unknown as Response;
+          }
+          if (promptText.includes("Tvetydig padling")) {
+            // The model DID answer, but not with an exact token.
+            return mkAnthropicResponse("KANSKJE\nJeg er usikker.");
+          }
           if (promptText.includes("Dommerfeil skitur")) {
             // Judge-side failure: unparseable JSON → { ok: false } fail-closed.
             return { ok: true, status: 200, json: async () => { throw new Error("bad json"); } } as unknown as Response;
@@ -233,6 +241,9 @@ export function runOpplevelserBulkLoadAdmissionGateTests(
         }
         if (urlStr === "https://evidens.example/skitur") {
           return mkPageResponse("<html><body>Skitur i fjellet med guide.</body></html>", urlStr);
+        }
+        if (urlStr === "https://evidens.example/http400" || urlStr === "https://evidens.example/tvetydig") {
+          return mkPageResponse("<html><body>En side om padling og kajakk.</body></html>", urlStr);
         }
         if (urlStr === "https://evidens.example/skriptside") {
           // Simpleview-style CMS: editorial content only as JSON string
@@ -327,10 +338,14 @@ export function runOpplevelserBulkLoadAdmissionGateTests(
         const judgefail = expRow("Dommerfeil skitur");
         assertEq(judgefail?.verification_status, "needs_review", "ag-2j: judge-failure row fails CLOSED to needs_review — never admitted verified on doubt");
         assertTrue(!!judgefail?.admission_verdict && judgefail.admission_verdict.startsWith("unresolved:"), "ag-2k: judge failure stamped as unresolved");
+        assertEq(judgefail?.admission_checked_at, null, "ag-2k2: technical judge failure (unreadable JSON) is NOT stamped as checked");
+        assertEq(r.body.admission_gate.infra_failure, 1, "ag-2k3: admission_gate.infra_failure counts the technical judge failure only");
 
         const fetchfail = expRow("Blokkert fisketur");
         assertEq(fetchfail?.verification_status, "needs_review", "ag-2l: evidence-fetch-failure row fails CLOSED to needs_review");
         assertTrue(!!fetchfail?.admission_verdict && fetchfail.admission_verdict.startsWith("unresolved:"), "ag-2m: fetch failure stamped as unresolved");
+        assertTrue(!!fetchfail?.admission_checked_at, "ag-2m2 (AK2): dead evidence page still stamps admission_checked_at as before");
+        assertTrue(!!mismatch?.admission_checked_at, "ag-2i2 (AK2): MISMATCH still stamps admission_checked_at as before");
 
         // ── (c) no-evidence row: untouched by the gate ────────────────────
         const noEvidence = expRow("Uten evidens byvandring");
@@ -421,6 +436,38 @@ export function runOpplevelserBulkLoadAdmissionGateTests(
         const scriptPrompt = judgePrompts.find((p) => p.includes("Kajakkpadling i Reinefjorden")) ?? "";
         assertTrue(scriptPrompt.includes("Hjem Kart Meny"), "ag-6n: judge still receives the visible text");
         assertTrue(!scriptPrompt.includes("Guidet kajakktur hver dag"), "ag-6o: judge does NOT receive the script-only text — judge input unchanged");
+      }
+
+      // ── (g) AK1 + ambiguous answer: HTTP 400 from the judge ─────────────
+      {
+        const r = await callRoute(opplevelserRouter, {
+          headers: adminHeaders,
+          body: {
+            apply: true,
+            experiences: [
+              { title: "Dommerfeil http400", provider_name: "Aktiv Opplevelser AS", category: "mat_drikke",
+                kommune: "Bodø", fylke: "Nordland", confidence: "high", evidence_url: "https://evidens.example/http400" },
+              { title: "Tvetydig padling", provider_name: "Aktiv Opplevelser AS", category: "mat_drikke",
+                kommune: "Narvik", fylke: "Nordland", confidence: "high", evidence_url: "https://evidens.example/tvetydig" },
+            ],
+          },
+        });
+        assertEq(r.status, 200, "ag-7a: apply with HTTP-400 judge -> 200");
+        assertEq(r.body.admission_gate.infra_failure, 1, "ag-7b: only the HTTP 400 row counts as infra_failure (ambiguous answer does not)");
+        const http400 = expRow("Dommerfeil http400");
+        assertEq(http400?.verification_status, "needs_review", "ag-7c (AK1): HTTP 400 row is needs_review");
+        assertEq(http400?.admission_checked_at, null, "ag-7d (AK1): HTTP 400 row has NULL admission_checked_at");
+        assertTrue(!!http400?.admission_verdict && http400.admission_verdict.startsWith("unresolved:"), "ag-7e: HTTP 400 row carries the unresolved: stamp");
+        const ambiguous = expRow("Tvetydig padling");
+        assertEq(ambiguous?.verification_status, "needs_review", "ag-7f: ambiguous model answer still quarantined");
+        assertTrue(!!ambiguous?.admission_checked_at, "ag-7g: ambiguous model answer still stamps admission_checked_at (not an infra failure)");
+        const opp = require("./opplevelser") as typeof import("./opplevelser");
+        const q = opp.selectContentJudgeCandidates(expDb as any, { limit: "50" });
+        const ids = q.rows.map((x) => x.id);
+        const iHttp = ids.indexOf(http400!.id);
+        const iAmb = ids.indexOf(ambiguous!.id);
+        assertTrue(iHttp >= 0 && (iAmb === -1 || iHttp < iAmb), "ag-7h (AK1): the unchecked HTTP 400 row is in the queue head, ahead of the checked ambiguous row");
+        assertTrue(q.rows.slice(0, iHttp + 1).every((x) => x.admission_checked_at === null), "ag-7i (AK1): the head of the queue up to the HTTP 400 row is all never-checked rows");
       }
     } catch (err: any) {
       failed++;

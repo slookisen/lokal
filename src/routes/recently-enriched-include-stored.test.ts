@@ -140,13 +140,17 @@ export async function runRecentlyEnrichedIncludeStoredTests(opts: { log?: boolea
         `INSERT INTO agents (id, name, description, provider, contact_email, url, city, role, api_key, is_active)
          VALUES (?, ?, 'test agent', 'test-provider', 'test@example.no', ?, 'By', 'producer', ?, ?)`,
       ).run(id, `Navn ${id}`, `https://${id}.example.no`, `key-${id}`, isActive);
-      const insertKnowledge = (agentId: string, lastEnrichedAt: string | null, f: { phone?: string; address?: string; about?: string } = {}) =>
+      const insertKnowledge = (agentId: string, lastEnrichedAt: string | null, f: { phone?: string; address?: string; about?: string } = {}, provenance = "{}") =>
         testDb.prepare(
           `INSERT INTO agent_knowledge (agent_id, last_enriched_at, field_provenance, phone, address, about)
-           VALUES (?, ?, '{}', ?, ?, ?)`,
-        ).run(agentId, lastEnrichedAt, f.phone ?? null, f.address ?? null, f.about ?? null);
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        ).run(agentId, lastEnrichedAt, provenance, f.phone ?? null, f.address ?? null, f.about ?? null);
 
-      insertAgent("r-recent");        insertKnowledge("r-recent", daysAgoIso(1), { phone: "12345678" });
+      // r-recent's phone carries a provenance record dated inside the window:
+      // with_fields=1 samples only rows with a fresh checkable field (dev-request
+      // 2026-11-30-stikkproeve-leser-kildesiden-og-pause-paa-ferske-skrivinger B1).
+      insertAgent("r-recent");        insertKnowledge("r-recent", daysAgoIso(1), { phone: "12345678" },
+        JSON.stringify({ phone: [{ value: "12345678", source_type: "homepage", source_url: "https://r-recent.example.no/kontakt", fetched_at: daysAgoIso(1) }] }));
       insertAgent("r-recent-empty");  insertKnowledge("r-recent-empty", daysAgoIso(1));
       insertAgent("r-old-1");         insertKnowledge("r-old-1", daysAgoIso(30), { address: "Gata 1" });
       insertAgent("r-old-2");         insertKnowledge("r-old-2", daysAgoIso(40), { about: "Gard med geiter" });

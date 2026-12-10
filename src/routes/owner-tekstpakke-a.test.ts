@@ -71,7 +71,10 @@ export async function runOwnerTekstpakkeATests(opts: { log?: boolean } = {}): Pr
     const ch = require("../owner-features/changes") as typeof import("../owner-features/changes");
     ok(ch.OWNER_LEVEL_SOFT_TEXTS.no_orderable_products.no === "Du har ingen varer som kan bestilles ennå. Kundene kan ikke bestille før du har lagt inn varer.",
       "p3-01: the preview warning has the new text");
-    swap(true, "Du har ingen varer som kan bestilles ennå. Legg inn varer eller hent dem fra nettsiden din.",
+    // Småfeil punkt 2 (styret T9): the zero case is the line «Du har ingen varer som kan bestilles ennå.»
+    // (order-texts OWNER_ORDERS_NO_ITEMS) under «Dette mangler:», with the «Gå til varene» button.
+    const orderTexts = require("../owner-features/order-texts") as typeof import("../owner-features/order-texts");
+    swap(orderTexts.OWNER_ORDERS_NO_ITEMS === "Du har ingen varer som kan bestilles ennå.", "esc(OWNER_ORDERS_NO_ITEMS)",
       "Du har 0 varer som kan bestilles", pageSrc, "p3-02: the Bestillinger check (zero case) has the new text, not «0 varer»");
     ok(pageSrc.includes("Du har ${n} ${n === 1 ? \"vare\" : \"varer\"} som kan bestilles."), "p3-03: the count case (N > 0) is unchanged");
 

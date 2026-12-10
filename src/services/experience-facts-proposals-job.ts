@@ -90,8 +90,8 @@ function configFor(apply: ProposalApplyFn): ProposalQueueConfig {
     apply,
     writtenId: (r) => (r.result === "written" && typeof r.id === "string" ? r.id : null),
     claims: ({ written, processed }) => [
-      { type: "db_state_change", value: written, meta: { kind: "published_profile_fact_filled", source: "facts_proposals_job", llm: false } },
-      { type: "db_state_change", value: processed, meta: { kind: "facts_proposals_processed" } },
+      { type: "db_state_change", value: written, meta: { kind: "published_profile_fact_filled", source: "facts_proposals_job", llm: false, metric: true } },
+      { type: "db_state_change", value: processed, meta: { kind: "facts_proposals_processed", metric: true } },
     ],
   };
 }

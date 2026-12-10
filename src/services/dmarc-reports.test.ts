@@ -23,6 +23,15 @@
  *              required; sums per day and per reporter; window; bad ?days → 400;
  *              no «@» anywhere in the JSON; a wider window
  *
+ * dev-request 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad, points 5+6 (AK4):
+ *   dm40-dm42  a report with two records from different servers → two stored rows
+ *              with the right source/identifiers/auth results; per-record rows agree
+ *              with the summary's dmarc_fail; the same report again adds no rows
+ *   dm43-dm45  by_source shows only the record that did not pass; a legacy report
+ *              stored without rows → by_source has nothing for it, no error
+ *   dm46-dm48  several DKIM entries → the aligned passing one is stored; an invalid
+ *              source_ip / domain is stored as NULL; rows are capped per report
+ *
  * Standalone:
  *   npx tsx src/services/dmarc-reports.test.ts
  */
@@ -40,7 +49,16 @@ export interface TestSummary {
   failures: string[];
 }
 
-interface Rec { count: number; dkim: "pass" | "fail"; spf: "pass" | "fail"; ip?: string }
+interface Rec {
+  count: number;
+  dkim: "pass" | "fail";
+  spf: "pass" | "fail";
+  ip?: string;
+  /** auth_results/dkim entries; default one entry: { domain: report domain, result: dkim }. */
+  dkimAuth?: Array<{ domain: string; selector?: string; result: string }>;
+  envelopeFrom?: string;
+  headerFrom?: string;
+}
 
 export function dmarcXml(o: {
   org: string;
@@ -65,9 +83,11 @@ export function dmarcXml(o: {
         <spf>${r.spf}</spf>
       </policy_evaluated>
     </row>
-    <identifiers><header_from>${o.domain}</header_from></identifiers>
+    <identifiers><header_from>${r.headerFrom ?? o.domain}</header_from>${r.envelopeFrom ? `<envelope_from>${r.envelopeFrom}</envelope_from>` : ""}</identifiers>
     <auth_results>
-      <dkim><domain>${o.domain}</domain><result>${r.dkim}</result></dkim>
+      ${(r.dkimAuth ?? [{ domain: o.domain, result: r.dkim }])
+        .map((d) => `<dkim><domain>${d.domain}</domain>${d.selector ? `<selector>${d.selector}</selector>` : ""}<result>${d.result}</result></dkim>`)
+        .join("")}
       <spf><domain>send.${o.domain}</domain><result>pass</result></spf>
     </auth_results>
   </record>`,
@@ -407,6 +427,128 @@ export function runDmarcReportsTests(opts: { log?: boolean } = {}): Promise<Test
       ok(!s.text.includes("@"), "dm38: no «@» (no e-mail address) anywhere in the summary JSON");
       const s90 = await get("/admin/dmarc-reports/summary?days=90");
       eq(s90.body.totals.reports, 5, "dm39: a wider window includes the older report");
+
+      // ── dm40-dm48: per-record rows + by_source (dev-request 2026-11-29, points 5+6) ──
+      const repRows = (reportId: string) =>
+        db.prepare(
+          `SELECT rr.* FROM dmarc_aggregate_report_rows rr JOIN dmarc_aggregate_reports r ON r.id = rr.report_ref
+            WHERE r.report_id = ? ORDER BY rr.id`,
+        ).all(reportId) as any[];
+      const rowCount = () => (db.prepare("SELECT COUNT(*) AS n FROM dmarc_aggregate_report_rows").get() as { n: number }).n;
+      const kildeXml = dmarcXml({
+        org: "google.com",
+        reportId: "kilde-1",
+        domain: "kilde.rettfrabonden.com",
+        begin: day25,
+        end: day25 + 86399,
+        records: [
+          {
+            count: 7, dkim: "pass", spf: "pass", ip: "203.0.113.8", envelopeFrom: "send.kilde.rettfrabonden.com",
+            dkimAuth: [{ domain: "kilde.rettfrabonden.com", selector: "resend", result: "pass" }],
+          },
+          {
+            count: 5, dkim: "fail", spf: "fail", ip: "203.0.113.9", envelopeFrom: "bounce.example.net",
+            dkimAuth: [{ domain: "mailer.example.net", selector: "s1", result: "pass" }],
+          },
+        ],
+      });
+      const kildeGz = zlib.gzipSync(Buffer.from(kildeXml));
+      eq(dm.ingestDmarcReportAttachment({ content: kildeGz }).status, "stored", "dm40: a report with two records from different servers is stored");
+      const kr = repRows("kilde-1");
+      eq(
+        kr.map((r) => [r.source_ip, r.count, r.header_from, r.envelope_from, r.dkim_domain, r.dkim_selector, r.dkim_result,
+          r.spf_domain, r.spf_result, r.disposition, r.policy_dkim, r.policy_spf, r.dmarc_pass]),
+        [
+          ["203.0.113.8", 7, "kilde.rettfrabonden.com", "send.kilde.rettfrabonden.com", "kilde.rettfrabonden.com", "resend", "pass",
+            "send.kilde.rettfrabonden.com", "pass", "none", "pass", "pass", 1],
+          ["203.0.113.9", 5, "kilde.rettfrabonden.com", "bounce.example.net", "mailer.example.net", "s1", "pass",
+            "send.kilde.rettfrabonden.com", "pass", "none", "fail", "fail", 0],
+        ],
+        "dm41 (AK4): two stored rows with the right source, identifiers, auth results and DMARC verdict",
+      );
+      const before42 = rowCount();
+      eq([dm.ingestDmarcReportAttachment({ content: kildeGz }).status, rowCount(), repRows("kilde-1").length], ["duplicate", before42, 2],
+        "dm42: the same report again → duplicate, no extra rows");
+      // The per-record verdict uses the same rule as the summary: failing rows sum to dmarc_fail for every report with rows.
+      const mismatch = db.prepare(
+        `SELECT r.report_id FROM dmarc_aggregate_reports r
+          WHERE EXISTS (SELECT 1 FROM dmarc_aggregate_report_rows x WHERE x.report_ref = r.id)
+            AND r.dmarc_fail != (SELECT COALESCE(SUM(count),0) FROM dmarc_aggregate_report_rows x WHERE x.report_ref = r.id AND x.dmarc_pass = 0)`,
+      ).all() as any[];
+      ok(mismatch.length === 0 && rowCount() > 2, `dm42b: per-record failures match each report's dmarc_fail (mismatches: ${JSON.stringify(mismatch)})`);
+
+      db.prepare("UPDATE dmarc_aggregate_reports SET report_date = ? WHERE report_id = 'kilde-1'").run(today);
+      // A legacy report (stored before per-record rows existed): failing, no rows.
+      db.prepare(
+        `INSERT INTO dmarc_aggregate_reports
+           (reporter_org, report_id, policy_domain, date_begin, date_end, report_date, record_count, message_count, dmarc_pass, dmarc_fail)
+         VALUES ('legacy.example', 'legacy-1', 'rettfrabonden.com', '2026-11-25T00:00:00.000Z', '2026-11-25T23:59:59.000Z', ?, 1, 9, 0, 9)`,
+      ).run(today);
+      const s2 = await get("/admin/dmarc-reports/summary?days=7");
+      eq(s2.status, 200, "dm43: summary with a legacy report → 200");
+      const kildeSrc = (s2.body.by_source as any[]).filter((x) => x.header_from === "kilde.rettfrabonden.com");
+      eq(kildeSrc, [{ source_ip: "203.0.113.9", dkim_domain: "mailer.example.net", header_from: "kilde.rettfrabonden.com", count: 5 }],
+        "dm44 (AK4): by_source shows only the record that did not pass DMARC");
+      const allSrc = s2.body.by_source as any[];
+      ok(
+        Array.isArray(allSrc) && allSrc.length <= dm.DMARC_BY_SOURCE_MAX && !allSrc.some((x) => x.source_ip === "203.0.113.8") &&
+          allSrc.every((x, i) => i === 0 || allSrc[i - 1].count >= x.count) && !s2.text.includes("@"),
+        "dm44b: by_source sorted by count, capped, no passing source, no «@»",
+      );
+      eq(allSrc.reduce((a, x) => a + x.count, 0), s2.body.totals.dmarc_fail - 9, "dm45: by_source sums the failing rows; the legacy report (9) has no rows and adds nothing");
+      // Only legacy reports in the window → by_source empty, no error.
+      const onlyLegacy = dm.summarizeDmarcReports(1, new Date("2031-01-01T12:00:00Z"));
+      eq(onlyLegacy.by_source, [], "dm45b: no rows in the window → by_source is empty");
+
+      const multiXml = dmarcXml({
+        org: "google.com",
+        reportId: "multi-1",
+        domain: "rettfrabonden.com",
+        begin: day25,
+        end: day25 + 86399,
+        records: [
+          {
+            count: 2, dkim: "pass", spf: "fail", ip: "999.1.1.1 &amp; x", headerFrom: "bad domain!",
+            dkimAuth: [
+              { domain: "other.example", selector: "a", result: "fail" },
+              { domain: "foreign.example", selector: "b", result: "pass" },
+              { domain: "rettfrabonden.com", selector: "resend", result: "pass" },
+            ],
+          },
+          {
+            count: 1, dkim: "fail", spf: "fail", ip: "2001:DB8::1",
+            dkimAuth: [
+              { domain: "other.example", selector: "a", result: "fail" },
+              { domain: "foreign.example", selector: "b", result: "pass" },
+            ],
+          },
+        ],
+      });
+      eq(dm.ingestDmarcReportAttachment({ content: zlib.gzipSync(Buffer.from(multiXml)) }).status, "stored", "dm46: report with several DKIM entries stored");
+      const mr = repRows("multi-1");
+      eq(
+        mr.map((r) => [r.source_ip, r.header_from, r.dkim_domain, r.dkim_selector, r.dkim_result]),
+        [[null, null, "foreign.example", "b", "pass"], ["2001:db8::1", "rettfrabonden.com", "foreign.example", "b", "pass"]],
+        "dm47: invalid IP/domain → NULL; with no aligned DKIM pass the first passing entry is stored",
+      );
+      const multi2 = dmarcXml({
+        org: "google.com", reportId: "multi-2", domain: "rettfrabonden.com", begin: day25, end: day25 + 86399,
+        records: [{
+          count: 1, dkim: "pass", spf: "fail",
+          dkimAuth: [
+            { domain: "foreign.example", selector: "b", result: "pass" },
+            { domain: "rettfrabonden.com", selector: "resend", result: "pass" },
+          ],
+        }],
+      });
+      dm.ingestDmarcReportAttachment({ content: zlib.gzipSync(Buffer.from(multi2)) });
+      eq(repRows("multi-2").map((r) => [r.dkim_domain, r.dkim_selector]), [["rettfrabonden.com", "resend"]], "dm47b: the passing DKIM entry aligned with header_from is preferred");
+      const many: Rec[] = Array.from({ length: dm.DMARC_MAX_ROWS_PER_REPORT + 100 }, () => ({ count: 1, dkim: "fail", spf: "fail" }));
+      const bigXml = dmarcXml({ org: "google.com", reportId: "many-1", domain: "rettfrabonden.com", begin: day25, end: day25 + 86399, records: many });
+      eq(dm.ingestDmarcReportAttachment({ content: zlib.gzipSync(Buffer.from(bigXml)) }).status, "stored", "dm48: a report with 600 records is stored");
+      const bigRow = rows().find((r) => r.report_id === "many-1");
+      eq([bigRow?.record_count, bigRow?.dmarc_fail, repRows("many-1").length], [600, 600, dm.DMARC_MAX_ROWS_PER_REPORT],
+        "dm48b: the summary counts every record; stored rows are capped at DMARC_MAX_ROWS_PER_REPORT");
     } catch (err: any) {
       failed++;
       failures.push("unexpected error: " + String(err?.stack || err));

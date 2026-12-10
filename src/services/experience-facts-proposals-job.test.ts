@@ -227,6 +227,8 @@ export function runExperienceFactsProposalsJobTests(opts: { log?: boolean } = {}
       const claims = JSON.parse(runs[0].claims);
       assertEq([claims[0].meta.kind, claims[0].meta.source, claims[0].meta.llm, claims[0].value], ["published_profile_fact_filled", "facts_proposals_job", false, 1], "b1-12: claim kind published_profile_fact_filled, value = written");
       assertEq(claims[1].meta.kind, "facts_proposals_processed", "b1-13: second claim facts_proposals_processed");
+      // dev-request 2026-11-29-verifier-krav-uten-probe-merkes-metrikk slice 2b: neither kind has a platform-verifier §4 probe.
+      assertEq([claims.length, claims[0].meta.metric, claims[1].meta.metric], [2, true, true], "b1-13b: both claims carry meta.metric === true");
       assertEq(runs[0].status, "partial", "b1-14: status partial (one file errored)");
       assertEq(JSON.parse(runs[0].evidence)[0]?.ids, ["j-ok"], "b1-15: written ids as evidence");
 

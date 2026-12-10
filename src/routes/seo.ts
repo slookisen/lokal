@@ -25,13 +25,15 @@ import { safeHonestCatalogCount } from "../services/honest-count";
 import { resolveRouteIntent } from "../services/route-intent";
 import { productAutoSyncEnabled } from "../services/product-import/auto-sync";
 import { knowledgeService, productPriceText, parseProductPrice, OWNER_PRODUCT_SOURCES, ownerWroteAbout, publicOwnerAboutText } from "../services/knowledge-service";
+import { formatVariantList } from "../services/product-variants";
 import { catalogNameNorm, softStockByNameNorm, stockSoftExpiryBuyerText, type SoftStockFields } from "../services/stock-soft-expiry";
 import { containsOrganicClaim, dropOrganicSentences } from "../services/organic-claims";
 import { publicFieldChoices, publicFieldChoicesForMany, withoutHiddenFields, hidesAddress, hidesPrices, debioSwitchOffAgentIds, affiliationsPageMode, categoriesSwitchOffAgentIds } from "../owner-features/enforce";
 import { producerAffiliationRows } from "../services/producer-affiliations";
 import { debioApprovalText, debioProcessText, debioRegisterSyncEnabled, finnokoSearchUrl, readDebioStatusRow } from "../services/debio-approval";
 import { publicCountsShown } from "../services/public-stats-threshold";
-import { emailRevealGuardEnabled, isCcBotUserAgent, revealEmailFor } from "../services/email-reveal-guard";
+import { emailRevealGuardEnabled, emailRevealTrapRetryAfterSeconds, isCcBotUserAgent, revealEmailFor } from "../services/email-reveal-guard";
+import { redactEmailsInText } from "../services/email-text-redact";
 import { EMAIL_TRAP_ROBOTS_DISALLOW, EMAIL_TRAP_ROUTE_PATHS, emailTrapHandler, emailTrapLinkFor } from "../services/email-reveal-trap";
 import {
   CONTACT_FORM_EMAIL_MAX, CONTACT_FORM_HONEYPOT_FIELD, CONTACT_FORM_MESSAGE_MAX, CONTACT_FORM_NAME_MAX,
@@ -1056,7 +1058,7 @@ export function shell(
       </div>
       <div class="ft-col">
         <h4>${escapeHtml(t(lang, "footer.for_developers"))}</h4>
-        <a href="/api/marketplace/search?q=mat">${escapeHtml(t(lang, "footer.api"))}</a><a href="https://github.com/slookisen/lokal">${escapeHtml(t(lang, "footer.github"))}</a><a href="https://smithery.ai/servers/slookisen/lokal-norsk-matfinner">${escapeHtml(t(lang, "footer.mcp_server"))}</a>
+        <a href="/api/marketplace/search?q=mat">${escapeHtml(t(lang, "footer.api"))}</a><a href="https://github.com/slookisen/lokal">${escapeHtml(t(lang, "footer.github"))}</a><a href="https://www.npmjs.com/package/lokal-mcp">${escapeHtml(t(lang, "footer.mcp_server"))}</a>
       </div>
     </div>
     <div class="ft-bottom">${escapeHtml(t(lang, "footer.copyright", { year: new Date().getFullYear() }))}</div>
@@ -5298,6 +5300,11 @@ export function renderRelatedSection(
       console.log(`[description-guard] suppressed junk description (related-producer preview) for ${r.id} (${r.name})`);
       previewSource = "";
     }
+    // S-A6a («fritekst»): this card never shows the other producer's e-mail
+    // field, so with EMAIL_REVEAL_GUARD_RFB on its preview never shows an
+    // address from the free text either (redacted before the sentence cut,
+    // which would otherwise split an address at its dot). Off → as before.
+    if (previewSource && emailRevealGuardEnabled("rfb")) previewSource = redactEmailsInText(previewSource);
     const preview = formatRelatedPreview(previewSource, 180);
     const cityLabel = r.city ? escapeHtml(r.city) : "";
     return `<a href="${localizedPath("/produsent/" + slug, lang)}" class="rp-card">
@@ -6203,6 +6210,14 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
     const contactFormShown = contactFormOnly && typeof k.email === "string" && k.email.trim() !== "";
     const emailView = rfbProfileEmailView(req, res, agent.id, contactFormOnly ? null : k.email);
     const shownEmail = contactFormOnly ? null : emailView === null || emailView === "show" ? k.email : null;
+    // S-A6a («fritekst»): where this request does not get the stored e-mail
+    // (guard on and withheld or CCBot, or contact-form-only), an address in
+    // the description / about free text (and their published translations) is
+    // replaced too — hero, umbrella text, JSON-LD and meta description all
+    // read the values below. Switches off → the text as before.
+    const redactFreeText = (emailView !== null || contactFormOnly)
+      && typeof k.email === "string" && k.email.trim() !== "" && !shownEmail;
+    const freeText = <V,>(v: V): V => (redactFreeText ? redactEmailsInText(v) : v);
 
     // Render-time guard: nav/boilerplate scraped text masquerading as a real
     // description must never render (dev-request 2026-07-04-rfb-datakvalitet
@@ -6227,8 +6242,8 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
     // front of it must survive — so the note is stripped, not the field
     // (Daniel 2026-09-03, "Interne notater skal ikke vises"). A value that is
     // NOTHING but a note is already reported by isJunkDescription below.
-    const safeDescription = isJunkDescription(rawDescription) ? "" : normalizeProse(rawDescription);
-    const safeAbout = isJunkDescription(rawAbout) ? "" : normalizeProse(rawAbout);
+    const safeDescription = isJunkDescription(rawDescription) ? "" : freeText(normalizeProse(rawDescription));
+    const safeAbout = isJunkDescription(rawAbout) ? "" : freeText(normalizeProse(rawAbout));
     // dev-request 2026-09-02-flerspraklige-profiler-rfb-og-opplevagent: on
     // /en and /sv, swap in the PUBLISHED, reviewed+verified translation of
     // each prose field when one exists. getPublishedProfileTranslations()
@@ -6239,10 +6254,10 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
     const profileTranslations = lang !== "no"
       ? getPublishedProfileTranslations(getDb(), "rfb", "agent", agent.id, lang)
       : {};
-    const displayDescription = (safeDescription && profileTranslations.description) || safeDescription;
-    const aboutTranslation = ownerOrganicFilter && profileTranslations.about
+    const displayDescription = (safeDescription && freeText(profileTranslations.description)) || safeDescription;
+    const aboutTranslation = freeText(ownerOrganicFilter && profileTranslations.about
       ? dropOrganicSentences(profileTranslations.about)
-      : profileTranslations.about;
+      : profileTranslations.about);
     const displayAbout = (safeAbout && aboutTranslation) || safeAbout;
     const descriptionIsNb = lang !== "no" && !!safeDescription && !profileTranslations.description;
     const aboutIsNb = lang !== "no" && !!safeAbout && !aboutTranslation;
@@ -6802,13 +6817,25 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
           const org = isObject && p.organic ? `<span class="prod-org">&#127793; \u00d8ko</span>` : "";
           const priceText = isObject ? productPriceText(p.price) : "";
           const priceUnit = isObject && typeof p.priceUnit === "string" ? p.priceUnit : "";
-          const price = priceText ? `<span class="prod-price">${escapeHtml(priceText)}${priceUnit && priceUnit !== 'kr' ? ' ' + escapeHtml(priceUnit) : ''}</span>` : "";
+          // K17 punkt 7: a product the owner published from their website
+          // without a price says so («Pris ikke oppgitt»); such a row cannot
+          // be ordered. Other products without a price show none, as before.
+          const importedUnpriced = !priceText && isObject && (p.source === "owner_import" || p.source === "owner_auto_sync");
+          const price = priceText
+            ? `<span class="prod-price">${escapeHtml(priceText)}${priceUnit && priceUnit !== 'kr' ? ' ' + escapeHtml(priceUnit) : ''}</span>`
+            : importedUnpriced ? `<span class="prod-price" data-price-not-given="1">${escapeHtml(t(lang, "producer.price_not_given"))}</span>` : "";
+          // Variant names (dev-request 2026-11-21-…-lagerstatus-og-fullstendighet,
+          // point 2): «Finnes i: B1, B2, …» on the product line, under the name.
+          const variantText = isObject ? formatVariantList(p.variants, lang === "en" ? "en" : "nb") : null;
+          const variantsHtml = variantText
+            ? `<span class="prod-variants" data-variant-list="1" style="display:block;font-size:0.72rem;color:var(--g500);font-weight:400">${escapeHtml(variantText)}</span>`
+            : "";
           const soft = softStockOf(p, name);
           if (soft) {
             const note = `<div class="prod-stock" data-stock-confirmed-at="${escapeHtml(soft.stock_confirmed_at)}" data-needs-producer-confirmation="true" style="flex-basis:100%;font-size:0.72rem;color:var(--g500);margin-top:4px">${escapeHtml(stockSoftExpiryBuyerText(soft.stock_confirmed_at, softLang))}</div>`;
-            return `<div class="prod-item" style="flex-wrap:wrap"><span class="prod-name">${escapeHtml(productLabel(name, lang, productOrganicOpts))}</span>${price}<div class="prod-meta">${seasonal}${org}</div>${note}</div>`;
+            return `<div class="prod-item" style="flex-wrap:wrap"><span class="prod-name">${escapeHtml(productLabel(name, lang, productOrganicOpts))}${variantsHtml}</span>${price}<div class="prod-meta">${seasonal}${org}</div>${note}</div>`;
           }
-          return `<div class="prod-item"><span class="prod-name">${escapeHtml(productLabel(name, lang, productOrganicOpts))}</span>${price}<div class="prod-meta">${seasonal}${org}</div></div>`;
+          return `<div class="prod-item"><span class="prod-name">${escapeHtml(productLabel(name, lang, productOrganicOpts))}${variantsHtml}</span>${price}<div class="prod-meta">${seasonal}${org}</div></div>`;
         }).filter(Boolean).join("") : "";
 
     // Opening hours — guard against string data (some agents have free-text like "Man-Fre 10-17")
@@ -7621,7 +7648,6 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
             var y = s.year;
             if (!y || !y.labels) return;
             var lb = y.labels[${serializeJsonForScript(lang === "en" ? "en" : "nb")}] || {};
-            var cap = function (t) { return t ? t.charAt(0).toUpperCase() + t.slice(1) : ""; };
             // The approved tooltip text stays word for word; the period follows it
             // («…, siste 12 måneder.»), as the window did before.
             var setMeta = function (el, prefix, key, end) {
@@ -7657,9 +7683,10 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
             // «Med i AI-søk» (dev-request 2026-10-14-med-i-ai-svar-per-profil, renamed in S1 2026-10-25): times the
             // profile was sent to an AI, split per AI in the tooltip. While the counting is
             // younger than the window the subtitle says «siden <dato>», and at 0 the tile
-            // shows that date instead of 0 (Daniel 2026-10-15).
+            // shows «Fra <dato>» instead of 0 (Daniel 2026-10-15; «Fra», as «Klikk fra
+            // AI-svar» at 0). lb.aiDeliveriesFrom comes from the server (profile-year-compute.ts).
             var d = y.aiDeliveries;
-            var partial = !!(d && d.since && lb.aiDeliveries);
+            var partial = !!(d && d.since && lb.aiDeliveries && lb.aiDeliveriesFrom);
             // Shown with deliveries, or at 0 while the counting is younger than the window;
             // a 0 over a full window stays hidden, as before.
             if (d && (d.value > 0 || partial)) {
@@ -7670,7 +7697,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
                   tile.querySelector('[data-fill="aiDeliveries"]').textContent = fmt(d.value);
                   if (meta && lb.aiDeliveries) meta.textContent = ${serializeJsonForScript(lang === "en" ? AI_DELIVERIES_SUBTITLE.en + " · " : AI_DELIVERIES_SUBTITLE.nb + " · ")} + lb.aiDeliveries;
                 } else {
-                  tile.querySelector('[data-fill="aiDeliveries"]').textContent = cap(lb.aiDeliveries);
+                  tile.querySelector('[data-fill="aiDeliveries"]').textContent = lb.aiDeliveriesFrom;
                   if (meta) meta.textContent = ${serializeJsonForScript(lang === "en" ? AI_DELIVERIES_SUBTITLE.en : AI_DELIVERIES_SUBTITLE.nb)};
                 }
                 tile.style.display = "flex";
@@ -7788,6 +7815,18 @@ router.get("/produsent/:slug/epost", (req: Request, res: Response, next) => {
     }
     if (isCcBotUserAgent(req.get("user-agent"))) {
       res.status(403).send(page(title, `<p>${en ? "The e-mail address is not shown to this client." : sv ? "E-postadressen visas inte för den här klienten." : "E-postadressen vises ikke for denne klienten."}</p>${back}`));
+      return;
+    }
+    // S-A6b: trap-blocked → Retry-After = the block's remaining time and
+    // neutral text (no hourly limit was reached).
+    const trapRetry = emailRevealTrapRetryAfterSeconds(req, "rfb");
+    if (trapRetry !== null) {
+      res.set("Retry-After", String(trapRetry));
+      res.status(429).send(page(title, `<p>${en
+        ? "The e-mail address cannot be shown from here right now. Please try again later, or contact the producer by phone or through their website."
+        : sv
+          ? "E-postadressen kan inte visas härifrån just nu. Försök igen senare, eller kontakta producenten per telefon eller via webbplatsen."
+          : "E-postadressen kan ikke vises herfra akkurat nå. Prøv igjen senere, eller kontakt produsenten på telefon eller via nettsiden."}</p>${back}`));
       return;
     }
     res.set("Retry-After", "3600");

@@ -141,6 +141,7 @@ import path from "path";
 import { getDb } from "../database/init";
 import {
   computeOutreachCandidates,
+  currentDataQualityHoldReasons,
   type OutreachCandidate,
   type OutreachCandidatesResult,
 } from "../routes/admin-outreach-candidates";
@@ -156,6 +157,7 @@ import { marketplaceRegistry } from "./marketplace-registry";
 import { knowledgeService } from "./knowledge-service";
 import { classifyAboutCheapBar, meetsAboutQualityBar } from "./search-enrich";
 import { enrichmentWritePauseBlockForAgents } from "./enrichment-write-pause";
+import { decideRfbAboutRepairPauseException } from "./rfb-write-pause-repair-exception";
 import {
   HCR_CATEGORIES_CORROBORATED,
   HCR_CATEGORIES_NOT_SUPPORTED,
@@ -164,20 +166,43 @@ import {
   HCR_PRODUCTS_EXTRACTION_SKIPPED,
   HCR_PRODUCTS_NOT_SUPPORTED,
   HCR_THEME_SPAM_CANDIDATE_REASON,
+  HCR_ABOUT_FIRST_PERSON,
+  HCR_ABOUT_NAMES_PERSON,
   HCR_THEME_SPAM_PAGE_ERROR,
   refreshHomepageContent,
   selectHomepageContentRefreshTargetsByIds,
   type HcrProductNamesExtractor,
+  type HomepageContentRefreshOptions,
+  type HomepageContentRefreshResult,
 } from "../routes/admin-knowledge";
 import { slugify } from "../utils/slug";
 import { RFB_VERIFIER_SCOPE_SQL } from "../agents/lokal-agent-verifier";
 import { isColdRecipientAllowed, PERSONAL_ADDRESS_REASON } from "./recipient-policy";
+import {
+  createOutreachDnsCheck,
+  DNS_HOLD_REASON_PREFIX,
+  isOutreachDnsPrecheckEnabled,
+  type OutreachDnsCheck,
+  type OutreachDnsHoldSummary,
+} from "./outreach-dns-hold";
+import {
+  createMicrosoftHoldCheck,
+  microsoftHoldFromColumn,
+  microsoftHoldReason,
+  type MicrosoftHoldCheck,
+  type MicrosoftHoldReport,
+} from "./outreach-microsoft-hold";
 import { GARDSSALG_OUTREACH_FROM_NAME, gardssalgOutreachMonthPhrase } from "./email-service";
 import {
+  RFB_OUTREACH_FOLLOWUP_TEMPLATE_ID,
   RFB_OUTREACH_TEMPLATE_ID,
+  RFB_OUTREACH_THIN_FOLLOWUP_TEMPLATE_ID,
+  RFB_OUTREACH_THIN_TEMPLATE_ID,
   isValidRfbProfileUrl,
   renderRfbOutreachEmail,
   renderRfbOutreachFollowup,
+  renderRfbOutreachThinEmail,
+  renderRfbOutreachThinFollowup,
   rfbOutreachProducerCountLabel,
   roundProducerCountDown,
   type RfbOutreachRendered,
@@ -237,6 +262,24 @@ export const HEALTH_CRITICAL_DISK_USED_PCT = 95;
 
 export function isRfbMarketingPlatformEnabled(): boolean {
   return process.env.RFB_MARKETING_PLATFORM_ENABLED === "1";
+}
+
+/**
+ * dev-request 2026-11-29-rfb-tynn-profil-egen-tekst-i-stedet-for-hold (L4,
+ * Daniel 2026-11-29): with this flag on, a candidate the gate holds back ONLY
+ * for generic_products_only and/or categories_not_corroborated is sent text K
+ * (first contact) or L (second contact) instead of being held. Every other
+ * gate and check is unchanged (blocklist, replies, customer, quarantine, the
+ * promise rule, sibling profiles, address type, the about-text check), and so
+ * is the daily cap. The selection is per run: the reasons are re-read after
+ * the pre-send refresh, and a profile without them gets H/I as before.
+ * Default OFF; turning it on is Daniel's step. Read per run.
+ */
+export const RFB_THIN_PROFILE_TEXT_FLAG = "RFB_THIN_PROFILE_TEXT_ENABLED";
+
+export function isRfbThinProfileTextEnabled(): boolean {
+  const v = String(process.env[RFB_THIN_PROFILE_TEXT_FLAG] ?? "").trim().toLowerCase();
+  return v === "1" || v === "true" || v === "on";
 }
 
 /** RFB_MARKETING_DAILY_CAP → integer clamped to 1–30; unset/unparseable → 10. */
@@ -338,25 +381,78 @@ export interface RfbMarketingLaneState {
    * by a human lifting a pause (POST /admin/rfb-marketing-lane {"paused": false}).
    */
   bounce_ack_max_id: number | null;
+  /**
+   * S6 (dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft):
+   * hold cold outreach to Microsoft-hosted recipients (services/outreach-
+   * microsoft-hold.ts). Default true — also with no row. Flipped with
+   * POST /admin/rfb-marketing-lane {"microsoft_hold": boolean}.
+   */
+  microsoft_hold: boolean;
+  microsoft_hold_changed_at: string | null;
+  microsoft_hold_changed_by: string | null;
 }
 
 export function getRfbMarketingLaneState(db: Db): RfbMarketingLaneState {
   const row = db
     .prepare(
-      `SELECT paused, changed_at, changed_by, reason, bounce_ack_max_id
+      `SELECT paused, changed_at, changed_by, reason, bounce_ack_max_id,
+              microsoft_hold, microsoft_hold_changed_at, microsoft_hold_changed_by
          FROM rfb_marketing_lane_state WHERE id = 1`,
     )
     .get() as
-    | { paused: number; changed_at: string | null; changed_by: string | null; reason: string | null; bounce_ack_max_id: number | null }
+    | {
+        paused: number;
+        changed_at: string | null;
+        changed_by: string | null;
+        reason: string | null;
+        bounce_ack_max_id: number | null;
+        microsoft_hold: number | null;
+        microsoft_hold_changed_at: string | null;
+        microsoft_hold_changed_by: string | null;
+      }
     | undefined;
-  if (!row) return { paused: false, changed_at: null, changed_by: null, reason: null, bounce_ack_max_id: null };
+  if (!row) {
+    return {
+      paused: false,
+      changed_at: null,
+      changed_by: null,
+      reason: null,
+      bounce_ack_max_id: null,
+      microsoft_hold: true,
+      microsoft_hold_changed_at: null,
+      microsoft_hold_changed_by: null,
+    };
+  }
   return {
     paused: row.paused === 1,
     changed_at: row.changed_at,
     changed_by: row.changed_by,
     reason: row.reason,
     bounce_ack_max_id: row.bounce_ack_max_id,
+    microsoft_hold: microsoftHoldFromColumn(row.microsoft_hold),
+    microsoft_hold_changed_at: row.microsoft_hold_changed_at,
+    microsoft_hold_changed_by: row.microsoft_hold_changed_by,
   };
+}
+
+/**
+ * S6: switch the lane's Microsoft hold on/off. Touches only the
+ * microsoft_hold columns (the pause and its audit fields are unchanged); a
+ * missing row is created unpaused, which is what a missing row already means.
+ */
+export function setRfbMarketingLaneMicrosoftHold(
+  db: Db,
+  opts: { on: boolean; by: string; now?: Date },
+): RfbMarketingLaneState {
+  db.prepare(
+    `INSERT INTO rfb_marketing_lane_state (id, paused, microsoft_hold, microsoft_hold_changed_at, microsoft_hold_changed_by)
+     VALUES (1, 0, @on, @at, @by)
+     ON CONFLICT(id) DO UPDATE SET
+       microsoft_hold = excluded.microsoft_hold,
+       microsoft_hold_changed_at = excluded.microsoft_hold_changed_at,
+       microsoft_hold_changed_by = excluded.microsoft_hold_changed_by`,
+  ).run({ on: opts.on ? 1 : 0, at: (opts.now ?? new Date()).toISOString(), by: opts.by });
+  return getRfbMarketingLaneState(db);
 }
 
 /**
@@ -898,6 +994,17 @@ export interface RfbHomepageRefreshRow {
     | "products_extraction_failed"
     | "products_extraction_skipped"
     | "products_curated_locked";
+  /**
+   * Only with opts.aboutMismatchRepair (the nightly content step, AK2): did
+   * the refresh replace the stored about the spot-check judged a mismatch,
+   * and if not, why (rfbAboutRepairReason).
+   */
+  about_repair?: { written: boolean; reason: string };
+  /**
+   * Only when the B5 exception to a live RFB write pause was granted for this
+   * refresh (nightly content step only): whether the about was written under it.
+   */
+  write_pause_exception?: { written: boolean };
   ms: number;
 }
 
@@ -912,8 +1019,87 @@ export type RfbHomepageRefreshFn = (
     categoriesCorroborateOnly?: boolean;
     /** refreshHomepageContent's extractProductNames — R6 only, never the morning send. */
     extractProductNames?: HcrProductNamesExtractor;
+    /**
+     * refreshHomepageContent's aboutMismatchRepair for this agent — R6's
+     * content step only, for a stock-count mismatch row (AK2), never the
+     * morning send: the value_hash of the stored about judged a mismatch.
+     */
+    aboutMismatchRepair?: {
+      storedValueHash: string;
+      aboutOnly?: boolean;
+      /**
+       * B5 (dev-request "stikkprøven leser kildesiden og pause på ferske
+       * skrivinger"): set ONLY by the nightly content step (services/rfb-
+       * enrichment-nightly.ts) — never by a route, never from a request.
+       * While the RFB write pause is live, ask for its one exception: the
+       * about-only repair of this queued value
+       * (decideRfbAboutRepairPauseException). Not granted → write_paused as
+       * before. No pause → no effect.
+       */
+      writePauseException?: { runId: string | null };
+    };
   },
 ) => Promise<RfbHomepageRefreshRow>;
+
+/**
+ * AK2: why a refresh with aboutMismatchRepair did not replace the stored
+ * about (or that it did). Derived from the refresh's own per-agent report;
+ * PURE. Codes: about_replaced | about_curated_locked | about_judge_unavailable
+ * | about_quality_rejected | about_not_supported | about_not_better |
+ * refresh_timeout | hijacked | write_failed | homepage_fetch_failed (the
+ * refresh reported an error for the agent) | about_write_refused (judges
+ * approved, the gate or a changed stored text
+ * refused) | about_first_person (V30: candidate written in first person) |
+ * about_names_person (candidate names a private person, dev-request
+ * 2026-12-04-rfb-om-oss-tekst-uten-privatpersoners-navn) | about_candidate_rejected (a deterministic guard dropped the
+ * page's text) | no_about_candidate (no usable text on the page, the page's
+ * text is the stored one, or the gate refused before any judge).
+ */
+export function rfbAboutRepairReason(
+  raced: Pick<HomepageContentRefreshResult, "changed" | "skipped_curated" | "skipped_unsubstantiated" | "about_reviews" | "errors">,
+  agentId: string,
+): { written: boolean; reason: string } {
+  if (raced.changed.some((c) => c.agent_id === agentId && c.fields.includes("about"))) {
+    return { written: true, reason: "about_replaced" };
+  }
+  // The refresh failed for this agent: its own reason, not "no candidate".
+  const err = (raced.errors ?? []).find((e) => e.agent_id === agentId)?.error;
+  if (err) {
+    if (err.startsWith(HCR_DEADLINE_EXCEEDED)) return { written: false, reason: "refresh_timeout" };
+    if (err.startsWith(HCR_THEME_SPAM_PAGE_ERROR)) return { written: false, reason: "hijacked" };
+    if (err.startsWith("write_failed") || err.startsWith("provenance_merge_failed")) return { written: false, reason: "write_failed" };
+    return { written: false, reason: "homepage_fetch_failed" };
+  }
+  if (raced.skipped_curated.some((c) => c.agent_id === agentId && c.fields.includes("about"))) {
+    return { written: false, reason: "about_curated_locked" };
+  }
+  const reviews = (raced.about_reviews ?? []).filter((r) => r.agent_id === agentId);
+  const last = reviews.length > 0 ? reviews[reviews.length - 1].about_review : null;
+  if (last) {
+    if (last.unavailable) return { written: false, reason: "about_judge_unavailable" };
+    if (!last.quality.approved) return { written: false, reason: "about_quality_rejected" };
+    if (last.facts && !last.facts.supported) return { written: false, reason: "about_not_supported" };
+    if (last.comparison && last.comparison.verdict !== "BEDRE") return { written: false, reason: "about_not_better" };
+    return { written: false, reason: "about_write_refused" };
+  }
+  // V30: first-person candidate stopped by the deterministic guard: its own code.
+  if (raced.skipped_unsubstantiated.some((c) => c.agent_id === agentId && c.reason === HCR_ABOUT_FIRST_PERSON)) {
+    return { written: false, reason: "about_first_person" };
+  }
+  // A candidate naming a private person, stopped by the same guard: its own code.
+  if (raced.skipped_unsubstantiated.some((c) => c.agent_id === agentId && c.reason === HCR_ABOUT_NAMES_PERSON)) {
+    return { written: false, reason: "about_names_person" };
+  }
+  const aboutReason = raced.skipped_unsubstantiated.some(
+    (c) =>
+      c.agent_id === agentId &&
+      !c.reason.startsWith(HCR_CATEGORIES_NOT_SUPPORTED) &&
+      !c.reason.startsWith(HCR_PRODUCTS_NOT_SUPPORTED) &&
+      !c.reason.startsWith(HCR_PRODUCTS_EXTRACTION_FAILED) &&
+      !c.reason.startsWith(HCR_PRODUCTS_EXTRACTION_SKIPPED),
+  );
+  return { written: false, reason: aboutReason ? "about_candidate_rejected" : "no_about_candidate" };
+}
 
 /**
  * POST /admin/homepage-content-refresh {agentIds:[agentId], apply:true}, in
@@ -929,8 +1115,25 @@ export const refreshRfbCandidateHomepage: RfbHomepageRefreshFn = async (db, agen
   try {
     // The route's own gate, same call, same fail-closed semantics.
     const pause = enrichmentWritePauseBlockForAgents(() => db, [agentId]);
+    // B5: the one exception to a live RFB pause — the nightly step's about-only
+    // repair of a queued mismatch value. Never for a fail-closed guard.
+    let pauseException: NonNullable<HomepageContentRefreshOptions["writePauseAboutRepairException"]> | null = null;
     if (pause) {
-      return done({ outcome: "write_paused", error: `${pause.fail_closed ? "fail_closed: " : ""}${pause.reason ?? pause.error}` });
+      const repair = opts.aboutMismatchRepair;
+      const granted =
+        !!repair?.writePauseException &&
+        !pause.fail_closed &&
+        pause.vertical === "rfb" &&
+        decideRfbAboutRepairPauseException(db, agentId, repair.storedValueHash);
+      if (!granted || !repair?.writePauseException) {
+        return done({ outcome: "write_paused", error: `${pause.fail_closed ? "fail_closed: " : ""}${pause.reason ?? pause.error}` });
+      }
+      pauseException = {
+        agentId,
+        storedValueHash: repair.storedValueHash,
+        runId: repair.writePauseException.runId,
+        pauseReason: pause.reason,
+      };
     }
     const targets = selectHomepageContentRefreshTargetsByIds(db, [agentId], 1);
     if (targets.length === 0) return done({ outcome: "no_homepage" });
@@ -944,7 +1147,13 @@ export const refreshRfbCandidateHomepage: RfbHomepageRefreshFn = async (db, agen
         deadlineAt: opts.deadlineAt,
         fetchImpl: opts.fetchImpl,
         ...(opts.categoriesCorroborateOnly ? { categoriesCorroborateOnly: true } : {}),
-        ...(opts.extractProductNames ? { extractProductNames: opts.extractProductNames } : {}),
+        // B5: under the pause exception no product-name call (products are never written then).
+        ...(opts.extractProductNames && !pauseException ? { extractProductNames: opts.extractProductNames } : {}),
+        ...(opts.aboutMismatchRepair
+          ? { aboutMismatchRepair: new Map([[agentId, opts.aboutMismatchRepair.storedValueHash]]) }
+          : {}),
+        ...(opts.aboutMismatchRepair?.aboutOnly || pauseException ? { aboutMismatchRepairOnly: new Set([agentId]) } : {}),
+        ...(pauseException ? { writePauseAboutRepairException: pauseException } : {}),
       }),
       timedOut,
     ]).finally(() => clearTimeout(timer));
@@ -984,6 +1193,10 @@ export const refreshRfbCandidateHomepage: RfbHomepageRefreshFn = async (db, agen
       ...(rejected ? { rejected } : {}),
       ...(corroboration ? { categories_corroboration: corroboration } : {}),
       ...(productNames ? { product_names: productNames } : {}),
+      ...(opts.aboutMismatchRepair ? { about_repair: rfbAboutRepairReason(raced, agentId) } : {}),
+      ...(pauseException
+        ? { write_pause_exception: { written: (raced.write_pause_exceptions ?? []).some((w) => w.agent_id === agentId) } }
+        : {}),
     };
     // Hijacked domain: the page-level skip (nothing written) or the
     // candidate-level rejection (other fields may still have been written).
@@ -1441,8 +1654,17 @@ export interface RfbMarketingResultRow {
   reason?: string;
   subject_variant?: RfbOutreachSubjectVariant;
   subject?: string;
-  /** Template id of this send: rfb-outreach-v4 (first) / rfb-outreach-v4-followup (second). */
+  /**
+   * Template id of this send: rfb-outreach-v4 (first) / rfb-outreach-v4-followup
+   * (second), or for a thin profile rfb-outreach-v4-thin / rfb-outreach-v4-thin-followup.
+   */
   template?: string;
+  /**
+   * Thin-profile candidate (RFB_THIN_PROFILE_TEXT_ENABLED): the data-quality
+   * reasons the gate admitted it with, and — after the pre-send refresh — the
+   * ones still present (empty → it got the ordinary text).
+   */
+  data_quality_reasons?: string[];
   /** Follow-up only: true when sent as a reply in the first mail's thread. */
   threaded?: boolean;
   profile_url?: string;
@@ -1547,7 +1769,11 @@ export interface RfbMarketingDailyRunReport {
     held: number;
     /** Of `held`: candidates held because the homepage was hijacked (hijacked_homepage). */
     held_hijacked: number;
+    /** Sent (apply) or would_send (dry run) rows per template id. */
+    by_template: Record<string, number>;
   };
+  /** RFB_THIN_PROFILE_TEXT_ENABLED as read at the start of this run. */
+  thin_profile_text_enabled: boolean;
   envelope_recorded: boolean;
   errors: string[];
   /**
@@ -1557,6 +1783,20 @@ export interface RfbMarketingDailyRunReport {
    */
   seed_copies_sent?: number;
   seed_copies_failed?: number;
+  /**
+   * dev-request 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad, point 9:
+   * recipients held because their domain does not exist or takes no mail.
+   * Present only while OUTREACH_DNS_PRECHECK_ENABLED is on.
+   */
+  dns_hold?: OutreachDnsHoldSummary;
+  /**
+   * S6 (dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft):
+   * recipients held because they are hosted at Microsoft (held_microsoft
+   * {private, m365}) or their MX could not be read (held_mx_unknown), or
+   * `{enabled: false}` when the lane's microsoft_hold switch is off. Present
+   * once the run reached candidate selection.
+   */
+  microsoft_hold?: MicrosoftHoldReport;
 }
 
 /** The exact sendRaw options of one real RFB outreach mail (a seed copy's model). */
@@ -1682,9 +1922,13 @@ function summarizeResults(results: RfbMarketingResultRow[]): RfbMarketingDailyRu
     second_touch_sent: 0,
     held: 0,
     held_hijacked: 0,
+    by_template: {} as Record<string, number>,
   };
   for (const r of results) {
     s[r.status] += 1;
+    if ((r.status === "sent" || r.status === "would_send") && r.template) {
+      s.by_template[r.template] = (s.by_template[r.template] ?? 0) + 1;
+    }
     if (r.status === "sent") {
       if (r.touch === "second") s.second_touch_sent += 1;
       else s.first_touch_sent += 1;
@@ -1746,6 +1990,7 @@ async function runRfbMarketingDailyGuarded(opts: {
   const db = getDb();
   const deps = opts.deps ?? {};
   const enabled = isRfbMarketingPlatformEnabled();
+  const thinProfileText = isRfbThinProfileTextEnabled();
   const transportLive = emailService.isLiveTransport();
   const dailyCap = resolveRfbMarketingDailyCap();
   const outreachMaxPerDay = resolveDailyOutreachCap();
@@ -1769,10 +2014,15 @@ async function runRfbMarketingDailyGuarded(opts: {
     held?: RfbMarketingHeldEntry[];
     homepage_refresh?: RfbMarketingRefreshSummary | null;
     seed_copies?: OutreachSeedCopyResult | null;
+    dns_hold?: OutreachDnsHoldSummary | null;
+    microsoft_hold?: MicrosoftHoldReport | null;
   }): RfbMarketingDailyRunReport => {
     const results = partial.results ?? [];
     const held = partial.held ?? [];
     const seedCopies = partial.seed_copies ?? null;
+    const dnsHold = partial.dns_hold ?? null;
+    const msHold = partial.microsoft_hold ?? null;
+    const msHoldOn = msHold && msHold.enabled ? msHold : null;
     let lane: RfbMarketingLaneState | null = null;
     try {
       lane = getRfbMarketingLaneState(db);
@@ -1810,9 +2060,12 @@ async function runRfbMarketingDailyGuarded(opts: {
       results,
       held_for_reenrichment: held,
       summary: summarizeResults(results),
+      thin_profile_text_enabled: thinProfileText,
       envelope_recorded: false,
       errors,
       ...(seedCopies ? { seed_copies_sent: seedCopies.sent, seed_copies_failed: seedCopies.failed } : {}),
+      ...(dnsHold ? { dns_hold: dnsHold } : {}),
+      ...(msHold ? { microsoft_hold: msHold } : {}),
     };
 
     // Envelope: real runs only (a dry run leaves no trace), never when the
@@ -1849,8 +2102,16 @@ async function runRfbMarketingDailyGuarded(opts: {
         `unknown=${report.summary.unknown} refused=${report.summary.refused} errors=${report.summary.error} ` +
         `held=${report.summary.held}` +
         (report.summary.held_hijacked > 0 ? ` (hijacked=${report.summary.held_hijacked})` : "") +
+        (dnsHold && dnsHold.held > 0 ? ` dns_held=${dnsHold.held}` : "") +
+        (msHoldOn && msHoldOn.held > 0
+          ? ` microsoft_held=${msHoldOn.held_microsoft.private + msHoldOn.held_microsoft.m365}` +
+            ` (private=${msHoldOn.held_microsoft.private} m365=${msHoldOn.held_microsoft.m365}) mx_unknown_held=${msHoldOn.held_mx_unknown}`
+          : "") +
         ` budget=${report.budget} daily_cap=${report.daily_cap} ` +
         `sent_today_before=${report.sent_today_before} template=${RFB_OUTREACH_TEMPLATE_ID}` +
+        (thinProfileText
+          ? ` thin=${report.summary.by_template[RFB_OUTREACH_THIN_TEMPLATE_ID] ?? 0}/${report.summary.by_template[RFB_OUTREACH_THIN_FOLLOWUP_TEMPLATE_ID] ?? 0}`
+          : "") +
         (report.homepage_refresh?.mode === "applied"
           ? ` refresh=${report.homepage_refresh.refreshed}/${report.homepage_refresh.attempted}` +
             (report.homepage_refresh.failed + report.homepage_refresh.timeout > 0
@@ -1875,12 +2136,12 @@ async function runRfbMarketingDailyGuarded(opts: {
           {
             type: "custom",
             value: g.hard_bounce_rate,
-            meta: { kind: "hard_bounce_rate", ...common, hard_bounced: g.hard_bounced, emails: g.hard_bounced_emails },
+            meta: { kind: "hard_bounce_rate", ...common, hard_bounced: g.hard_bounced, emails: g.hard_bounced_emails, metric: true },
           },
           {
             type: "custom",
             value: g.opt_out_honored_pct,
-            meta: { kind: "opt_out_honored_pct", ...common, violations: g.opt_out_violations, emails: g.opt_out_violation_emails },
+            meta: { kind: "opt_out_honored_pct", ...common, violations: g.opt_out_violations, emails: g.opt_out_violation_emails, metric: true },
           },
         );
       } catch (err) {
@@ -1890,7 +2151,7 @@ async function runRfbMarketingDailyGuarded(opts: {
       // earlier runs' sends (see computeRfbMarketingDeliveryCounts). Non-fatal.
       try {
         const dc = computeRfbMarketingDeliveryCounts(db, new Date(startedAt));
-        guardrailClaims.push({ type: "custom", value: dc.delivered, meta: { kind: "rfb_marketing_delivered", lane: "rfb-marketing", ...dc } });
+        guardrailClaims.push({ type: "custom", value: dc.delivered, meta: { kind: "rfb_marketing_delivered", lane: "rfb-marketing", ...dc, metric: true } });
       } catch (err) {
         console.error("[rfb-marketing-daily] delivery counts not computed (non-fatal):", err);
       }
@@ -1915,12 +2176,12 @@ async function runRfbMarketingDailyGuarded(opts: {
                 agent_ids: sentIds,
               },
             },
-            { type: "custom", value: report.summary.first_touch_sent, meta: { kind: "rfb_marketing_first_touch_sent" } },
-            { type: "custom", value: report.summary.second_touch_sent, meta: { kind: "rfb_marketing_second_touch_sent" } },
+            { type: "custom", value: report.summary.first_touch_sent, meta: { kind: "rfb_marketing_first_touch_sent", metric: true } },
+            { type: "custom", value: report.summary.second_touch_sent, meta: { kind: "rfb_marketing_second_touch_sent", metric: true } },
             {
               type: "custom",
               value: report.summary.unknown,
-              meta: { kind: "rfb_marketing_unknown_delivery", agent_ids: unknownRows.map((r) => r.agent_id) },
+              meta: { kind: "rfb_marketing_unknown_delivery", agent_ids: unknownRows.map((r) => r.agent_id), metric: true },
             },
             // What a report-only routine needs to write marketing-runs/<date>/
             // held-for-reenrichment.json (same row shape as the SKILL's file).
@@ -1932,6 +2193,7 @@ async function runRfbMarketingDailyGuarded(opts: {
                 vertical: "rfb",
                 held: held.slice(0, 100),
                 truncated: held.length > 100,
+                metric: true,
               },
             },
             // Of those: held because the homepage was hijacked (owner
@@ -1942,6 +2204,7 @@ async function runRfbMarketingDailyGuarded(opts: {
               meta: {
                 kind: "rfb_marketing_held_hijacked_homepage",
                 held: held.filter((h) => h.reason === "hijacked_homepage").slice(0, 100),
+                metric: true,
               },
             },
             // The pre-send homepage refresh (the routine logged `by_field` +
@@ -1956,6 +2219,7 @@ async function runRfbMarketingDailyGuarded(opts: {
                   .filter((r) => r.homepage_refresh)
                   .slice(0, 50)
                   .map((r) => ({ agent_id: r.agent_id, ...r.homepage_refresh })),
+                metric: true,
               },
             },
             // N-A: possible contacts written into outreach_sent_log this run.
@@ -1966,6 +2230,7 @@ async function runRfbMarketingDailyGuarded(opts: {
                 kind: "rfb_marketing_sent_log_reconciled",
                 at_start: sentLogReconciliation,
                 at_finalize_agent_ids: finalizeReconciled,
+                metric: true,
               },
             },
             // The gate's own suppression reporting (cross_platform_cooldown,
@@ -1973,9 +2238,31 @@ async function runRfbMarketingDailyGuarded(opts: {
             {
               type: "custom",
               value: report.gate?.first?.count ?? 0,
-              meta: { kind: "rfb_marketing_gate_summary", gate: report.gate },
+              meta: { kind: "rfb_marketing_gate_summary", gate: report.gate, metric: true },
             },
             ...guardrailClaims,
+            // dev-request 2026-11-29-rfb-tynn-profil-egen-tekst-i-stedet-for-hold:
+            // sends per template (H, I, K, L). Only while RFB_THIN_PROFILE_TEXT_ENABLED
+            // is on — otherwise the claims are unchanged.
+            ...(thinProfileText
+              ? [
+                  {
+                    type: "custom" as const,
+                    value: report.summary.sent,
+                    meta: {
+                      kind: "rfb_marketing_sent_by_template",
+                      by_template: {
+                        [RFB_OUTREACH_TEMPLATE_ID]: report.summary.by_template[RFB_OUTREACH_TEMPLATE_ID] ?? 0,
+                        [RFB_OUTREACH_FOLLOWUP_TEMPLATE_ID]: report.summary.by_template[RFB_OUTREACH_FOLLOWUP_TEMPLATE_ID] ?? 0,
+                        [RFB_OUTREACH_THIN_TEMPLATE_ID]: report.summary.by_template[RFB_OUTREACH_THIN_TEMPLATE_ID] ?? 0,
+                        [RFB_OUTREACH_THIN_FOLLOWUP_TEMPLATE_ID]:
+                          report.summary.by_template[RFB_OUTREACH_THIN_FOLLOWUP_TEMPLATE_ID] ?? 0,
+                      },
+                      metric: true,
+                    },
+                  },
+                ]
+              : []),
             // dev-request 2026-11-26-…-kontrollkopier: seed copies, counts only.
             // Only when OUTREACH_SEED_RECIPIENTS is set — otherwise the claims are unchanged.
             ...(seedCopies
@@ -1983,7 +2270,53 @@ async function runRfbMarketingDailyGuarded(opts: {
                   {
                     type: "custom" as const,
                     value: seedCopies.sent,
-                    meta: { kind: "outreach_seed_copies_sent", lane: "rfb-marketing", failed: seedCopies.failed },
+                    meta: { kind: "outreach_seed_copies_sent", lane: "rfb-marketing", failed: seedCopies.failed, metric: true },
+                  },
+                ]
+              : []),
+            // dev-request 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad, point 9:
+            // recipients held before sending because the domain does not exist or
+            // takes no mail, with the reason per row. Only while
+            // OUTREACH_DNS_PRECHECK_ENABLED is on — otherwise the claims are unchanged.
+            ...(dnsHold
+              ? [
+                  {
+                    type: "custom" as const,
+                    value: dnsHold.held,
+                    meta: {
+                      kind: "rfb_marketing_dns_hold",
+                      lane: "rfb-marketing",
+                      by_reason: dnsHold.by_reason,
+                      held: dnsHold.held_rows.map((h) => ({ agent_id: h.id, domain: h.domain, reason: h.reason })),
+                      unknown: dnsHold.unknown,
+                      unknown_domains: dnsHold.unknown_domains,
+                      domains_looked_up: dnsHold.domains_looked_up,
+                      cache_hits: dnsHold.cache_hits,
+                      truncated: dnsHold.truncated,
+                      metric: true,
+                    },
+                  },
+                ]
+              : []),
+            // S6 (dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft):
+            // the day's held recipients in two buckets. Only while the lane's
+            // microsoft_hold switch is on — otherwise the claims are as before S6.
+            ...(msHoldOn
+              ? [
+                  {
+                    type: "custom" as const,
+                    value: msHoldOn.held,
+                    meta: {
+                      kind: "rfb_marketing_microsoft_hold",
+                      lane: "rfb-marketing",
+                      held_microsoft: msHoldOn.held_microsoft,
+                      held_mx_unknown: msHoldOn.held_mx_unknown,
+                      held: msHoldOn.held_rows.map((h) => ({ agent_id: h.id, domain: h.domain, bucket: h.bucket })),
+                      domains_looked_up: msHoldOn.domains_looked_up,
+                      cache_hits: msHoldOn.cache_hits,
+                      truncated: msHoldOn.truncated,
+                      metric: true,
+                    },
                   },
                 ]
               : []),
@@ -2012,6 +2345,10 @@ async function runRfbMarketingDailyGuarded(opts: {
         `sent=${report.summary.sent} unknown=${report.summary.unknown} would_send=${report.summary.would_send} ` +
         `refused=${report.summary.refused} errors=${report.summary.error} held=${report.summary.held} ` +
         `held_hijacked=${report.summary.held_hijacked} ` +
+        (dnsHold ? `dns_held=${dnsHold.held} dns_unknown=${dnsHold.unknown} ` : "") +
+        (msHoldOn
+          ? `microsoft_held=${msHoldOn.held_microsoft.private}+${msHoldOn.held_microsoft.m365} mx_unknown_held=${msHoldOn.held_mx_unknown} `
+          : "") +
         `budget=${report.budget} cap=${dailyCap} auto_paused=${report.auto_paused} envelope=${report.envelope_recorded}`,
     );
     return report;
@@ -2197,9 +2534,25 @@ async function runRfbMarketingDailyGuarded(opts: {
     lastSendOptions = o;
     return baseSendRaw(o);
   };
+  // Point 9 (dev-request 2026-11-29-resend-hendelsespuls-…): one DNS checker
+  // per run, cached per domain. Off unless OUTREACH_DNS_PRECHECK_ENABLED.
+  const dnsCheck: OutreachDnsCheck | null = isOutreachDnsPrecheckEnabled() ? createOutreachDnsCheck() : null;
+  // S6 (dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft):
+  // hold Microsoft-hosted recipients. Per-lane switch (default on), read once
+  // per run; a dry run reads the MX cache but does not write it.
+  let msHoldCheck: MicrosoftHoldCheck | null = null;
+  try {
+    if (getRfbMarketingLaneState(db).microsoft_hold) msHoldCheck = createMicrosoftHoldCheck({ db, persist: opts.apply });
+  } catch (err) {
+    // Fail closed: an unreadable switch keeps the hold on.
+    errors.push(`lane state unreadable for microsoft_hold: ${errMessage(err)} — hold kept on`);
+    msHoldCheck = createMicrosoftHoldCheck({ db, persist: opts.apply });
+  }
   const done = (skipped: RfbMarketingDailyRunSkipReason | null) =>
     finish({
       seed_copies: seedCopies,
+      dns_hold: dnsCheck ? dnsCheck.summary() : null,
+      microsoft_hold: msHoldCheck ? msHoldCheck.summary() : { enabled: false },
       ...budgetInfo,
       social_proof: socialProof,
       gate,
@@ -2218,6 +2571,7 @@ async function runRfbMarketingDailyGuarded(opts: {
       cooldownDays,
       limit: RFB_MARKETING_CANDIDATE_FETCH_LIMIT,
       dataQualityHeldLimit: RFB_DATA_QUALITY_HELD_LIMIT,
+      ...(thinProfileText ? { admitDataQualityOnly: true } : {}),
     });
   } catch (err) {
     errors.push(`gate (mode=first) failed: ${errMessage(err)}`);
@@ -2285,6 +2639,15 @@ async function runRfbMarketingDailyGuarded(opts: {
         entry: { agent_id: cand.agent_id, name: cand.name, reason: content.reason, description_length: content.description_length },
       };
     }
+    // Thin profile (RFB_THIN_PROFILE_TEXT_ENABLED): admitted by the gate for
+    // data-quality reasons only. Re-read them now (after the pre-send
+    // refresh): a profile that got evidence gets the ordinary text H/I.
+    let thin = false;
+    if (cand.data_quality_reasons && cand.data_quality_reasons.length > 0) {
+      const current = currentDataQualityHoldReasons(db, cand.agent_id);
+      row.data_quality_reasons = current;
+      thin = current.length > 0;
+    }
     let rendered: RfbOutreachRendered;
     let inReplyTo: string | undefined;
     try {
@@ -2296,7 +2659,7 @@ async function runRfbMarketingDailyGuarded(opts: {
           return { kind: "render_failed", row: { ...row, status: "error", reason: "render_failed: followup_without_prior_send" } };
         }
         if (first.messageIdHeader && first.subject) inReplyTo = first.messageIdHeader;
-        rendered = renderRfbOutreachFollowup({
+        rendered = (thin ? renderRfbOutreachThinFollowup : renderRfbOutreachFollowup)({
           agentId: cand.agent_id,
           producerName: cand.name,
           profileUrl,
@@ -2306,7 +2669,7 @@ async function runRfbMarketingDailyGuarded(opts: {
         });
         row.threaded = inReplyTo !== undefined;
       } else {
-        rendered = renderRfbOutreachEmail({
+        rendered = (thin ? renderRfbOutreachThinEmail : renderRfbOutreachEmail)({
           agentId: cand.agent_id,
           producerName: cand.name,
           profileUrl,
@@ -2361,6 +2724,32 @@ async function runRfbMarketingDailyGuarded(opts: {
       if (pre.kind === "skip") {
         results.push(pre.row);
         continue;
+      }
+
+      // Point 9: a domain that does not exist or takes no mail is held before
+      // anything else is spent on it (no refresh, no reservation, no compose,
+      // no budget). Dry runs check too (read-only), so the preview matches.
+      // A transient DNS failure never holds (check() fails open).
+      if (dnsCheck) {
+        const verdict = await dnsCheck.check(pre.row.recipient_email);
+        if (verdict.held) {
+          dnsCheck.recordHeld(cand.agent_id, verdict);
+          results.push({ ...pre.row, reason: `${DNS_HOLD_REASON_PREFIX}${verdict.reason}` });
+          continue;
+        }
+      }
+
+      // S6: a Microsoft-hosted recipient (or one whose MX cannot be read) is
+      // held here, before the refresh, the ledger reservation, the CRM and the
+      // budget — nothing is spent on it and it is a candidate again next run.
+      // Dry runs check too, so the preview shows the hold.
+      if (msHoldCheck) {
+        const verdict = await msHoldCheck.check(pre.row.recipient_email);
+        if (verdict.held) {
+          msHoldCheck.recordHeld(cand.agent_id, verdict);
+          results.push({ ...pre.row, reason: microsoftHoldReason(verdict) });
+          continue;
+        }
       }
 
       if (opts.apply) {
@@ -2624,6 +3013,7 @@ async function runRfbMarketingDailyGuarded(opts: {
         cooldownDays,
         limit: RFB_MARKETING_CANDIDATE_FETCH_LIMIT,
         dataQualityHeldLimit: RFB_DATA_QUALITY_HELD_LIMIT,
+        ...(thinProfileText ? { admitDataQualityOnly: true } : {}),
       });
     } catch (err) {
       errors.push(`gate (mode=second) failed: ${errMessage(err)}`);

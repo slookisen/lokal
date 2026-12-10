@@ -40,12 +40,20 @@ import { BETA_TEXTS } from "../owner-features/beta-texts";
 import {
   OWNER_FEATURE_GROUPS, getOwnerFeature, ownerAutoUpdatesEnabled, ownerFeatureEntryForEnv, visibleOwnerFeatureOptions, type OwnerFeatureValue,
 } from "../owner-features/registry";
-import { resolveOwnerFeature, setOwnerFeatureValue } from "../owner-features/resolve";
+import { ownerFeatureConditionReason, resolveOwnerFeature, setOwnerFeatureValue } from "../owner-features/resolve";
+import { webshopLinkActiveFor } from "../services/webshop-link";
 import { OWNER_PORTAL_THEME_CSS, ownerThemeHtml } from "../owner-ui/tokens";
 import {
-  OWNER_SHELL_MAIN_OPEN, OWNER_SHELL_PROFILE_ANCHOR, OWNER_SHELL_TEXTS, ownerDashboardActiveFor, ownerItemsPagePath, renderOwnerShellStart,
+  OWNER_SHELL_MAIN_OPEN, OWNER_SHELL_PROFILE_ANCHOR, OWNER_SHELL_TEXTS, isOwnerDashboardEnabled, ownerDashboardActiveFor, ownerItemsPagePath,
+  ownerShellLinks, renderOwnerShellStart,
 } from "../owner-ui/shell";
-import { OWNER_OVERVIEW_NEWS_PARAM, OWNER_OVERVIEW_TEXTS, parseOwnerOverviewNewsParam, renderOwnerOverview } from "../owner-ui/overview";
+import {
+  OWNER_OVERVIEW_CSS, OWNER_OVERVIEW_NEWS_PARAM, OWNER_OVERVIEW_TEXTS, parseOwnerOverviewNewsParam, renderOwnerOverview, renderOwnerPortalParts,
+} from "../owner-ui/overview";
+import {
+  markOwnerGetStartedDismissed, markOwnerGetStartedReadyShown, ownerProfilePagePath, ownerSimplePagesEnabledFor,
+  type OwnerGetStartedStep1,
+} from "../owner-ui/get-started";
 import { buildOwnerOverviewModel, countPendingOrders, ownerActionCounts, ownerItemsPageActiveFor, ownerStatsPageActiveFor } from "../owner-ui/overview-data";
 import { OWNER_STATS_PAGE_TEXTS, renderOwnerStatsPageBody } from "../owner-ui/stats-page";
 import { ownerPauseEnabled, isOwnerPaused, readOwnerPauseRow } from "../services/agent-visibility";
@@ -69,6 +77,7 @@ import {
   getOwnerImportOverview, productImportEnabledFor, profileWebsite, siteDomain, productImportOfferDismissed, productImportStartedBefore, OWNER_FETCH_BUSY_MESSAGE, OWNER_FETCH_DAILY_LIMIT_MESSAGE,
   OWNER_FETCH_RUNNING_MESSAGE, OWNER_IMPORT_NO_WEBSITE_MESSAGE,
 } from "../services/product-import/owner-import";
+import { getReadyCard, readyCardDateText } from "../services/product-import/ready-card";
 import { autoSyncStatusView, importPageAutoSyncChoice, type AutoSyncStatusView } from "../services/product-import/auto-sync";
 import { ownerRowAnchor } from "../owner-features/anchors";
 import { OWNER_ITEMS_INVENTED_TEXT_NB, OWNER_ITEMS_TEXT_NB, readOwnerItems } from "../services/owner-items-view";
@@ -659,6 +668,70 @@ export function issueOwnerSessionForSelgerLogin(
   openOwnerSession(res, agentId, email);
   console.log(`[owner-portal] unified session opened for ${agentId} from /selger login`);
   return true;
+}
+
+// ── Punkt 9: code-confirmed owners straight to the owner page ──────────
+// dev-request 2026-11-29-rfb-varer-klare-ved-forste-innlogging, point 9 /
+// AK9. Flag OWNER_CLAIM_DIRECT_PORTAL_ENABLED ("1"/"true"; default OFF).
+// After POST /api/marketplace/agents/:id/claim/verify accepted the code, the
+// owner gets the /eier session at once and is sent to /eier/<id>/portal
+// instead of staying on /selger — only where the owner page (the dashboard
+// shell) is on for the owner. Off = nothing here runs.
+//
+// Same address as the login link: the code went to agent_claims.code_sent_to,
+// and grantClaimOwnership (knowledge-service.ts) has just made that address
+// the verified claimant_email. That is exactly the address the e-mail login
+// sends its link to (request-magic-link via verifiedClaimantEmailFor, and
+// /selger's createMagicLink). Both are checked again here at run time; any
+// mismatch → no session. The session is openOwnerSession, the one the
+// claim-approval login link opens (same lifetime, renewal, revocation).
+export const OWNER_CLAIM_DIRECT_PORTAL_FLAG = "OWNER_CLAIM_DIRECT_PORTAL_ENABLED";
+
+export function ownerClaimDirectPortalEnabled(): boolean {
+  return envFlagOn(OWNER_CLAIM_DIRECT_PORTAL_FLAG);
+}
+
+/**
+ * The owner page is on for this owner: the portal renders as the owner
+ * dashboard (renderOwnerPortalPage: «Mine valg» access + ownerDashboardActiveFor)
+ * and the profile has a verified owner. Never throws.
+ */
+export function ownerPortalPageOnFor(agentId: string): boolean {
+  try {
+    if (!agentId || !agentHasVerifiedOwner(agentId)) return false;
+    return ownerFeatureAccess("mine_valg", "rfb", agentId).allowed && ownerDashboardActiveFor("rfb", agentId, true);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Called by POST /agents/:id/claim/verify after the code was accepted.
+ * Returns the owner page path when the /eier session was opened (or the
+ * request already carries a live session for this agent); null = behave as
+ * today (flag off, owner page off, the claim is not this agent's verified
+ * claim, or the code's address is not the login link's address).
+ */
+export function issueOwnerSessionForClaimVerify(
+  req: Request,
+  res: Response,
+  agentId: string,
+  claimId: string,
+): string | null {
+  if (!ownerClaimDirectPortalEnabled() || !agentId || !claimId) return null;
+  if (!ownerPortalPageOnFor(agentId)) return null;
+  const claim = getDb()
+    .prepare("SELECT agent_id, status, claimant_email, code_sent_to FROM agent_claims WHERE id = ?")
+    .get(claimId) as { agent_id: string; status: string; claimant_email: string | null; code_sent_to: string | null } | undefined;
+  if (!claim || claim.agent_id !== agentId || claim.status !== "verified") return null;
+  const codeAddress = normalizeEmail(claim.code_sent_to);
+  if (!codeAddress || normalizeEmail(claim.claimant_email) !== codeAddress) return null;
+  // The e-mail login for this agent would send its link to exactly this address.
+  if (verifiedClaimantEmailFor(agentId, codeAddress) !== codeAddress) return null;
+  const existing = verifyOwnerSession(req);
+  if (!(existing.valid && existing.agentId === agentId)) openOwnerSession(res, agentId, codeAddress);
+  console.log(`[owner-portal] owner session opened for ${agentId} after the claim code was confirmed`);
+  return `/eier/${encodeURIComponent(agentId)}/portal`;
 }
 
 // ── E-mailed /eier login links (K5, dev-request
@@ -2078,13 +2151,54 @@ export function ownerNotVerifiedPage(agentId: string): string {
 // ─────────────────────────────────────────────────────────────────
 router.get("/eier/:agentId/portal", (req: Request, res: Response) => renderOwnerPortalPage(req, res));
 
+// Enklere eiersider skive 2 (dev-request 2026-11-29-eiersider-enklere-kom-i-gang-og-innstillinger, punkt 2):
+// «Profil» — the profile form («Profilen din»), the link cards and the change log
+// («Dette har endret seg») moved off «Oversikt». Only while OWNER_SIMPLE_PAGES_ENABLED
+// is on for the owner AND the owner shell is active; otherwise next() — exactly as
+// before this route existed.
+router.get("/eier/:agentId/profil", (req: Request, res: Response, next: NextFunction) => {
+  const agentId = String((req.params as any).agentId || "");
+  if (!ownerSimplePagesEnabledFor(agentId) || !isOwnerDashboardEnabled()) return next();
+  return renderOwnerPortalPage(req, res, null, "profil", next);
+});
+
+// «Lukk dette kortet» on «Kom i gang»: stores the dismissal for the profile and returns
+// to «Oversikt». Same session + verified-owner + same-origin guard as POST /save; 404
+// while the flag or the owner shell is off for the owner. Changes no choice.
+router.post("/eier/:agentId/kom-i-gang/lukk", express.urlencoded({ extended: false }), (req: Request, res: Response) => {
+  const agentId = String((req.params as any).agentId || "");
+  const base = `/eier/${encodeURIComponent(agentId)}/portal`;
+  try {
+    if (!ownerSimplePagesEnabledFor(agentId) || !isOwnerDashboardEnabled()) return res.status(404).send("Not found");
+    const session = verifyOwnerSession(req);
+    if (!session.valid) return res.redirect(303, `/eier/${encodeURIComponent(agentId)}`);
+    if (!ownerSessionAllows(agentId, session)) {
+      return session.agentId === agentId
+        ? res.status(403).send(ownerNotVerifiedPage(agentId))
+        : res.redirect(303, `/eier/${encodeURIComponent(agentId)}`);
+    }
+    if (isCrossSiteWrite(req, "/eier/:agentId/kom-i-gang/lukk")) return res.status(403).send(portalWriteRefusedPage(base));
+    const verified = isVerifiedOwner(agentId, session);
+    const shellOn = verified && ownerFeatureAccess("mine_valg", "rfb", agentId).allowed && ownerDashboardActiveFor("rfb", agentId, true);
+    if (!shellOn) return res.status(404).send("Not found");
+    markOwnerGetStartedDismissed(agentId);
+    return res.redirect(303, base);
+  } catch (err) {
+    console.error("[owner-portal] POST kom-i-gang/lukk error:", err instanceof Error ? err.message : "error");
+    return res.redirect(303, base);
+  }
+});
+
 /**
  * The portal page. T13 V1b: POST /varer/ny renders it again (instead of a
  * redirect) when the «Legg til vare» form is refused, with `addForm` — the
  * form open, the values kept, the message in it. GET passes nothing, so its
  * output is unchanged.
  */
-function renderOwnerPortalPage(req: Request, res: Response, addForm: OwnerItemsAddFormState | null = null) {
+function renderOwnerPortalPage(
+  req: Request, res: Response, addForm: OwnerItemsAddFormState | null = null,
+  view: "portal" | "profil" = "portal", next?: NextFunction,
+) {
   try {
     const agentId = String((req.params as any).agentId || "");
     const session = verifyOwnerSession(req);
@@ -2293,6 +2407,15 @@ function renderOwnerPortalPage(req: Request, res: Response, addForm: OwnerItemsA
       productImportOfferCard = "";
     }
 
+    // Varer klare ved første innlogging (slice 2): «Varene dine er hentet». Flag PRODUCT_PREFETCH_OWNER_ENABLED off = "".
+    let productImportReadyCard = "";
+    try {
+      productImportReadyCard = productImportReadyCardHtml(agentId, session, agent.is_verified);
+    } catch (e) {
+      console.error("[owner-portal] product import ready card failed:", e instanceof Error ? e.message : "error");
+      productImportReadyCard = "";
+    }
+
     const ownerFeaturesCardHtml = hasOwnerFeatures ? ownerFeaturesEntryCardHtml(agentId) : "";
 
     // beta-for-alle S3: the beta card on the regular owner page — only with
@@ -2409,20 +2532,39 @@ function renderOwnerPortalPage(req: Request, res: Response, addForm: OwnerItemsA
     // T15a: the shared owner shell — OWNER_DASHBOARD_ENABLED + allowlist +
     // verified owner (hasOwnerFeatures); off = the portal is byte-identical.
     const dashboard = hasOwnerFeatures && ownerDashboardActiveFor("rfb", agentId, true);
+    // Enklere eiersider skive 1+2: OWNER_SIMPLE_PAGES_ENABLED on for the owner, only with the shell.
+    const simplePages = dashboard && ownerSimplePagesEnabledFor(agentId);
+    if (view === "profil" && !simplePages) return next ? next() : res.status(404).send("Not found");
     const backUrl = slug ? `/produsent/${encodeURIComponent(slug)}` : "/";
     // T15b: the «Oversikt» block under the <h1> card and the menu badges —
     // one ownerActionCounts() read for both; off = "" (byte-identical).
     const actionCounts = dashboard ? ownerActionCounts(db, agentId) : null;
     let overviewHtml = "";
-    if (dashboard && actionCounts) {
+    let getStartedShown = false;
+    if (dashboard && actionCounts && view === "portal") {
       try {
-        overviewHtml = renderOwnerOverview(buildOwnerOverviewModel({
+        const model = buildOwnerOverviewModel({
           agentId, profileSlug: slug, counts: actionCounts, year: ownerYear, db,
           newsResult: parseOwnerOverviewNewsParam(req.query[OWNER_OVERVIEW_NEWS_PARAM]),
           itemsPage,
           // T15d: the dashboard is active here, so the Statistikk page exists (ownerStatsPageActiveFor).
           statsPage: true,
-        }));
+          ...(simplePages
+            ? { simple: { step1: ownerGetStartedStep1(agentId, session, agent.is_verified, productImportReadyCard, productImportOfferCard, itemsPage), profileHref: ownerProfilePagePath(agentId) } }
+            : {}),
+        });
+        overviewHtml = renderOwnerOverview(model);
+        if (model.simple) {
+          // Step 1 carries the «varer klare» / offer card only while step 1 is not done.
+          const gs = model.simple.getStarted;
+          getStartedShown = gs.kind === "card" && !gs.step1Done;
+          // «Du er klar» is shown once.
+          if (model.simple.getStarted.kind === "ready_once") {
+            try { markOwnerGetStartedReadyShown(agentId, db); } catch (e) {
+              console.error("[owner-portal] ready-shown mark failed:", e instanceof Error ? e.message : "error");
+            }
+          }
+        }
       } catch (e) {
         console.error("[owner-portal] overview block failed:", e instanceof Error ? e.message : "error");
         overviewHtml = "";
@@ -2450,35 +2592,7 @@ function renderOwnerPortalPage(req: Request, res: Response, addForm: OwnerItemsA
         <p>Rediger profilinformasjonen din. Endringer logges og er synlige for support.</p>
         ${alert}
       </div>`;
-    const body = `${productImportOfferCard}${topCardHtml}${overviewHtml}
-
-      <div class="ep-card"${dashboard ? ` id="${OWNER_SHELL_PROFILE_ANCHOR}"` : ""}>
-        <h2>Profilinformasjon</h2>${dashboard ? `
-        <p>${escapeHtml(OWNER_PORTAL_PROFILE_INTRO)}</p>` : ""}
-        <form id="ep-profile-form" method="post" action="/eier/${encodeURIComponent(agent.id)}/save" novalidate>
-          ${fieldHtml}
-          <div class="ep-form-actions">
-            <button type="submit" class="ep-btn ep-btn-primary">Lagre alle endringer</button>
-            <a href="${escapeHtml(backUrl)}" class="ep-btn ep-btn-secondary">Avbryt</a>
-          </div>
-        </form>${organicNoticeHtml ? `\n        <form id="ep-orgnr-form" method="post" action="/eier/${encodeURIComponent(agent.id)}/org-nr"></form>` : ""}
-      </div>
-
-      ${autoUpdatesCardHtml}${ownerFeaturesCardHtml}${betaCardHtmlStr}${ownerSelgerCardHtml(agent.id)}${productImportCard}${orderabilityCardHtml}${ownerOrdersEntryCardHtml(agent.id, pendingOrderCount)}${ordersOrMovedCardHtml}${paymentCardHtml}${pauseCardHtml}
-
-      <div class="ep-card">
-        <h2>Statistikk</h2>
-        <p style="margin-bottom:12px;color:#737373;font-size:0.88rem;">Tallene oppdateres av seg selv.</p>
-        <div class="ep-stats">${statsHtml}</div>
-      </div>
-
-      <div class="ep-card">
-        <h2>Endringslogg</h2>
-        <p style="margin-bottom:12px;color:#737373;font-size:0.88rem;">Siste 20 endringer på profilen.</p>
-        <ul id="ep-audit" class="ep-audit-list" aria-live="polite"><li class="ep-audit-item ep-audit-meta">Laster …</li></ul>
-      </div>
-
-      <script>
+    const auditAndSaveScriptHtml = `      <script>
       (function () {
         // T0c: this script sits inside a TS template literal, which drops the
         // backslash of an escaped double quote. JS strings that hold HTML
@@ -2547,6 +2661,75 @@ function renderOwnerPortalPage(req: Request, res: Response, addForm: OwnerItemsA
       })();
       </script>
     `;
+    const profileFormHtml = `        <form id="ep-profile-form" method="post" action="/eier/${encodeURIComponent(agent.id)}/save" novalidate>
+          ${fieldHtml}
+          <div class="ep-form-actions">
+            <button type="submit" class="ep-btn ep-btn-primary">Lagre alle endringer</button>
+            <a href="${escapeHtml(backUrl)}" class="ep-btn ep-btn-secondary">Avbryt</a>
+          </div>
+        </form>${organicNoticeHtml ? `\n        <form id="ep-orgnr-form" method="post" action="/eier/${encodeURIComponent(agent.id)}/org-nr"></form>` : ""}`;
+    const body = `${productImportReadyCard}${productImportOfferCard}${topCardHtml}${overviewHtml}
+
+      <div class="ep-card"${dashboard ? ` id="${OWNER_SHELL_PROFILE_ANCHOR}"` : ""}>
+        <h2>Profilinformasjon</h2>${dashboard ? `
+        <p>${escapeHtml(OWNER_PORTAL_PROFILE_INTRO)}</p>` : ""}
+${profileFormHtml}
+      </div>
+
+      ${autoUpdatesCardHtml}${ownerFeaturesCardHtml}${betaCardHtmlStr}${ownerSelgerCardHtml(agent.id)}${productImportCard}${orderabilityCardHtml}${ownerOrdersEntryCardHtml(agent.id, pendingOrderCount)}${ordersOrMovedCardHtml}${paymentCardHtml}${pauseCardHtml}
+
+      <div class="ep-card">
+        <h2>Statistikk</h2>
+        <p style="margin-bottom:12px;color:#737373;font-size:0.88rem;">Tallene oppdateres av seg selv.</p>
+        <div class="ep-stats">${statsHtml}</div>
+      </div>
+
+      <div class="ep-card">
+        <h2>Endringslogg</h2>
+        <p style="margin-bottom:12px;color:#737373;font-size:0.88rem;">Siste 20 endringer på profilen.</p>
+        <ul id="ep-audit" class="ep-audit-list" aria-live="polite"><li class="ep-audit-item ep-audit-meta">Laster …</li></ul>
+      </div>
+
+${auditAndSaveScriptHtml}`;
+
+    // Enklere eiersider skive 1+2 (flag on, shell on): «Oversikt» keeps the
+    // «Kom i gang» card / overview and the cards that do something; the profile
+    // form, the link cards and the change log stand on «Profil» (/eier/:id/profil).
+    // With «Kom i gang» shown, step 1 carries the «varer klare» / offer card.
+    let pageContent = body;
+    if (simplePages && view === "portal") {
+      pageContent = `${getStartedShown ? "" : `${productImportReadyCard}${productImportOfferCard}`}${topCardHtml}${overviewHtml}
+
+      ${autoUpdatesCardHtml}${betaCardHtmlStr}${ownerSelgerCardHtml(agent.id)}${productImportCard}${itemsPage ? "" : orderabilityCardHtml}${paymentCardHtml}${pauseCardHtml}
+    `;
+    } else if (simplePages && view === "profil") {
+      const links = ownerShellLinks(agentId, slug, itemsPage, true);
+      pageContent = `${topCardHtml}
+
+      <div class="ep-card" id="${OWNER_SHELL_PROFILE_ANCHOR}">
+        <h2>${escapeHtml(OWNER_PROFILE_PAGE_TEXTS.formTitle)}</h2>
+        <p>${escapeHtml(OWNER_PORTAL_PROFILE_INTRO)}</p>
+        ${profileFormHtml}
+      </div>
+
+      <style>${OWNER_OVERVIEW_CSS}</style>
+      ${renderOwnerPortalParts(links, links.varer, null)}${ordersOrMovedCardHtml}
+
+      <div class="ep-card">
+        <h2>Statistikk</h2>
+        <p style="margin-bottom:12px;color:#737373;font-size:0.88rem;">Tallene oppdateres av seg selv.</p>
+        <div class="ep-stats">${statsHtml}</div>
+      </div>
+
+      <div class="ep-card">
+        <h2>${escapeHtml(OWNER_PROFILE_PAGE_TEXTS.logTitle)}</h2>
+        <p style="margin-bottom:12px;color:#737373;font-size:0.88rem;">Siste 20 endringer på profilen.</p>
+        <ul id="ep-audit" class="ep-audit-list" aria-live="polite"><li class="ep-audit-item ep-audit-meta">Laster …</li></ul>
+      </div>
+
+${auditAndSaveScriptHtml}`;
+    }
+
 
     // T6 (eierportal testrunde 1): the shared owner theme, light and dark —
     // token CSS in the body and colour inline styles as token classes — only
@@ -2554,10 +2737,11 @@ function renderOwnerPortalPage(req: Request, res: Response, addForm: OwnerItemsA
     // portal is byte-identical to before).
     let ownerTheme = false;
     try { ownerTheme = ownerFeatureAccess("owner_theme", "rfb", agentId).allowed; } catch { ownerTheme = false; }
-    const pageBody = ownerTheme ? `<style>${OWNER_PORTAL_THEME_CSS}</style>${ownerThemeHtml(body)}` : body;
+    const pageBody = ownerTheme ? `<style>${OWNER_PORTAL_THEME_CSS}</style>${ownerThemeHtml(pageContent)}` : pageContent;
 
-    return res.send(portalShell(`Eierportal · ${agent.name}`, pageBody,
-      dashboard ? { ownerShellHtml: renderOwnerShellStart({ agentId, current: "oversikt", profileSlug: slug, counts: actionCounts ?? undefined, ...(itemsPage ? { itemsPage } : {}), statsPage: true }) } : {}));
+    if (view === "profil") res.setHeader("Cache-Control", "no-store");
+    return res.send(portalShell(view === "profil" ? `${OWNER_SHELL_TEXTS.profile} · ${agent.name}` : `Eierportal · ${agent.name}`, pageBody,
+      dashboard ? { ownerShellHtml: renderOwnerShellStart({ agentId, current: view === "profil" ? "profil" : "oversikt", profileSlug: slug, counts: actionCounts ?? undefined, ...(itemsPage ? { itemsPage } : {}), statsPage: true, ...(simplePages ? { profilePage: true } : {}) }) } : {}));
   } catch (err) {
     console.error("[owner-portal] GET /eier/:agentId/portal error:", err);
     return res.status(500).send(portalShell(
@@ -2581,6 +2765,42 @@ function renderOwnerPortalPage(req: Request, res: Response, addForm: OwnerItemsA
 
 /** Tekstpakke B punkt 5: the intro line in «Profilinformasjon» (only with the owner shell). */
 export const OWNER_PORTAL_PROFILE_INTRO = "Rediger profilinformasjonen din. Endringene vises i endringsloggen, og kundeservice kan se dem.";
+
+/** Enklere eiersider skive 2 (tekstpakke section 2): the headings on «Profil». */
+export const OWNER_PROFILE_PAGE_TEXTS = {
+  formTitle: "Profilen din",
+  logTitle: "Dette har endret seg",
+} as const;
+
+/**
+ * Enklere eiersider skive 1: step 1 of «Kom i gang» follows what the owner has,
+ * from the existing cards' own conditions — the «varer klare» card is shown
+ * (productImportReadyCardHtml), else the website offer card is shown
+ * (productImportOfferCardHtml), else the way to add the first vare.
+ */
+function ownerGetStartedStep1(
+  agentId: string, session: { valid: boolean; agentId?: string }, agentIsVerified: number,
+  readyCardHtml: string, offerCardHtml: string, itemsPage: boolean,
+): OwnerGetStartedStep1 {
+  const id = encodeURIComponent(agentId);
+  try {
+    if (readyCardHtml) {
+      const card = getReadyCard(agentId);
+      if (card) {
+        return {
+          kind: "ready", count: card.count, domain: card.domain, dateText: readyCardDateText(card.fetched_at, Date.now()),
+          hasCheckPrice: card.has_check_price, href: card.href, dismissAction: `/eier/${id}/produktimport/kort-ikke-na`,
+        };
+      }
+    }
+    if (offerCardHtml && productImportCardVisible(agentId, session, agentIsVerified)) {
+      return { kind: "website", domain: siteDomain(profileWebsite(agentId)), fetchAction: `/eier/${id}/produktimport/hent`, dismissAction: `/eier/${id}/produktimport/ikke-na` };
+    }
+  } catch (e) {
+    console.error("[owner-portal] get-started step 1 failed:", e instanceof Error ? e.message : "error");
+  }
+  return { kind: "add", href: ownerShellLinks(agentId, "", itemsPage, true).varer };
+}
 
 /** T15c: what is left on /portal where the «Varer» card was (the anchor, one line, the link). */
 export function ownerItemsMovedCardHtml(agentId: string): string {
@@ -2752,6 +2972,16 @@ function applyOwnerOrderOptIn(
     } catch { verified = false; }
     if (!verified) {
       return { status: 409, body: { success: false, error: "ownership_not_verified", message: "Bestillinger kan bare slås på for profiler der eierskapet er bekreftet. Bekreft eierskap først." } };
+    }
+    // «Kjøp i nettbutikken» skive 2 (S1 = A): this route writes the column
+    // directly (not through setOwnerFeatureValue), so it checks the same
+    // webshopOff rule itself — orders cannot be switched on while «Send
+    // kunden til nettbutikken min» is in effect (409 with T6, nothing
+    // written). With RFB_WEBSHOP_LINK_ENABLED off webshopLinkActiveFor answers
+    // false without reading anything: the route is exactly as before.
+    if (webshopLinkActiveFor(agentId)) {
+      const t6 = ownerFeatureConditionReason("webshopOff");
+      return { status: 409, body: { success: false, error: "webshop_on", message: t6.no, message_en: t6.en } };
     }
   }
   // S2b (N1): same UPDATE, plus the owner_feature_audit row for
@@ -3039,6 +3269,21 @@ router.post(`${ORDER_EMAIL_CONFIRM_PATH}/:token`, orderEmailConfirmLimiter, expr
   }
 });
 
+/**
+ * Where the profile-form POSTs (/save, /org-nr) send the owner back to: «Profil» when the
+ * simple pages apply to this owner (flag on + owner shell), else «Oversikt» (/portal).
+ */
+function ownerProfileFormBase(agentId: string, session: ReturnType<typeof verifyOwnerSession>): string {
+  let base = `/eier/${encodeURIComponent(agentId)}/portal`;
+  try {
+    if (session.valid && session.agentId === agentId && ownerSimplePagesEnabledFor(agentId) && isOwnerDashboardEnabled()
+      && ownerFeatureAccess("mine_valg", "rfb", agentId).allowed && ownerDashboardActiveFor("rfb", agentId, isVerifiedOwner(agentId, session))) {
+      base = ownerProfilePagePath(agentId);
+    }
+  } catch { /* keep the portal */ }
+  return base;
+}
+
 // ─────────────────────────────────────────────────────────────────
 // POST /eier/:agentId/save — graceful-degradation save (forwards to
 // JSON update-profile endpoint with cookie-bearing session). Re-renders
@@ -3047,7 +3292,7 @@ router.post(`${ORDER_EMAIL_CONFIRM_PATH}/:token`, orderEmailConfirmLimiter, expr
 router.post("/eier/:agentId/save", express.urlencoded({ extended: false }), async (req: Request, res: Response) => {
   const agentId = String((req.params as any).agentId || "");
   const session = verifyOwnerSession(req);
-  const base = `/eier/${encodeURIComponent(agentId)}/portal`;
+  const base = ownerProfileFormBase(agentId, session);
   if (!session.valid) {
     return res.redirect(303, `/eier/${encodeURIComponent(agentId)}`);
   }
@@ -3107,7 +3352,7 @@ router.post("/eier/:agentId/org-nr", express.urlencoded({ extended: false }), (r
   if (!organicOwnerGateActive()) return next();
   const agentId = String((req.params as any).agentId || "");
   const session = verifyOwnerSession(req);
-  const base = `/eier/${encodeURIComponent(agentId)}/portal`;
+  const base = ownerProfileFormBase(agentId, session);
   if (!session.valid) {
     return res.redirect(303, `/eier/${encodeURIComponent(agentId)}`);
   }
@@ -3799,6 +4044,39 @@ export function productImportOfferCardHtml(agentId: string, session: { valid: bo
           </form>
           <form method="post" action="/eier/${id}/produktimport/ikke-na" style="margin:0;">
             <button type="submit" class="ep-btn ep-btn-secondary">${PRODUCT_IMPORT_OFFER_DISMISS}</button>
+          </form>
+        </div>
+      </div>
+
+      `;
+}
+
+/** «Varene dine er hentet» card texts (owner-approved verbatim, daniel-responses/2026-11-29-live-tekst-kort-med-tillegg-og-epostlinje-godkjent.md). */
+export const PRODUCT_IMPORT_READY_TITLE = "Varene dine er hentet";
+export const PRODUCT_IMPORT_READY_BUTTON = "Se over varene";
+export const PRODUCT_IMPORT_READY_DISMISS = "Ikke nå";
+export const PRODUCT_IMPORT_READY_CHECK_PRICE_LINE = "Noen av varene er merket «Sjekk prisen».";
+export const productImportReadyTextHtml = (count: number, domain: string, dateText: string): string =>
+  `Vi har hentet ${count === 1 ? "1 vare" : `${count} varer`} fra ${escapeHtml(domain)} ${escapeHtml(dateText)}. Se over dem og bekreft de du selger. Ingenting vises for kunder før du har bekreftet. Mangler det noe, kan du legge det til selv.`;
+
+/**
+ * The «Varene dine er hentet» card at the top of the portal / dashboard: a verified owner (agents.is_verified = 1)
+ * with unprocessed suggestions, flag PRODUCT_PREFETCH_OWNER_ENABLED on, not dismissed. Pure read.
+ */
+export function productImportReadyCardHtml(agentId: string, session: { valid: boolean; agentId?: string }, agentIsVerified: number, nowMs: number = Date.now()): string {
+  if (agentIsVerified !== 1) return "";
+  if (!isVerifiedOwner(agentId, session)) return "";
+  const card = getReadyCard(agentId);
+  if (!card) return "";
+  const id = encodeURIComponent(agentId);
+  return `<div class="ep-card" data-product-import-ready="1" data-ready-count="${card.count}">
+        <h2>${PRODUCT_IMPORT_READY_TITLE}</h2>
+        <p>${productImportReadyTextHtml(card.count, card.domain, readyCardDateText(card.fetched_at, nowMs))}</p>${card.has_check_price ? `
+        <p data-ready-check-price="1">${PRODUCT_IMPORT_READY_CHECK_PRICE_LINE}</p>` : ""}
+        <div class="ep-form-actions">
+          <a class="ep-btn ep-btn-primary" href="${escapeHtml(card.href)}">${PRODUCT_IMPORT_READY_BUTTON}</a>
+          <form method="post" action="/eier/${id}/produktimport/kort-ikke-na" style="margin:0;">
+            <button type="submit" class="ep-btn ep-btn-secondary">${PRODUCT_IMPORT_READY_DISMISS}</button>
           </form>
         </div>
       </div>

@@ -1538,7 +1538,13 @@
           state.agentId = res.data.agentId || claimAgentId;
           saveSession();
           showAlert('verifyAlert', t('claim_success'), 'success');
-          setTimeout(function() { loadDashboard(); }, 1000);
+          // Punkt 9: the server opened the owner session — go to the owner page.
+          var ownerPage = res.data.redirectTo;
+          if (typeof ownerPage === 'string' && /^\/eier\/[^\/?#]+\/portal$/.test(ownerPage)) {
+            setTimeout(function() { window.location.href = ownerPage; }, 1000);
+          } else {
+            setTimeout(function() { loadDashboard(); }, 1000);
+          }
         } else {
           // K3: the server's Norwegian message says what to do next (tries
           // left on a wrong code), so it stays. Only a wrong code keeps the

@@ -79,6 +79,7 @@ import { getDentalSearchGazetteer } from "../services/dental-search-gazetteer";
 import { toDentalClinicCard } from "../services/dental-clinic-card";
 import { hasAcuteVaktQuote } from "../services/dental-acute-claim";
 import { emailRevealGuardEnabled, revealEmailFor } from "../services/email-reveal-guard";
+import { withEmailsRedactedIn } from "../services/email-text-redact";
 import { dentalContactFormOnlyIds } from "../services/dental-contact-form-only";
 import { ENRICHMENT_WRITE_PAUSE_HTTP_STATUS } from "../services/enrichment-write-pause";
 import { dentalEnrichmentWritePauseBlock } from "../services/dental-enrichment-write-pause";
@@ -253,8 +254,13 @@ function restEmailWithheld(
   return new Set([...(withheld ?? []), ...flagged]);
 }
 
+/**
+ * The clinic as this request may see it with its e-mail withheld: epost null
+ * (and its provenance gone), and — S-A6a («fritekst») — an address in the
+ * om_oss free text replaced (services/email-text-redact.ts).
+ */
 function withoutEmail<T extends { epost?: string | null }>(agent: T): T {
-  const shown: T = { ...agent, epost: null };
+  const shown: T = withEmailsRedactedIn({ ...agent, epost: null }, ["om_oss"]);
   if ("field_provenance" in shown) {
     (shown as { field_provenance?: unknown }).field_provenance = withoutEmailProvenance((shown as { field_provenance?: unknown }).field_provenance);
   }

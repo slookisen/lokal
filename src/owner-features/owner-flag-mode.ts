@@ -14,12 +14,15 @@ import { OWNER_PILOT_FLAG_FEATURE, ownerFeatureAccess } from "./feature-tiers";
 
 export type OwnerFlagMode = "off" | "pilot" | "all";
 
-/** The four owner flags that accept `pilot`. */
+/** The owner flags that accept `pilot` (the original four + OWNER_SIMPLE_PAGES_ENABLED). */
 export const OWNER_PILOT_FLAGS = [
   "PRODUCT_IMPORT_ENABLED",
   "OWNER_ORDER_EMAIL_ENABLED",
   "OWNER_UNIFIED_SESSION_ENABLED",
   "PRODUCT_IMPORT_OUTREACH_ENABLED",
+  // dev-request 2026-11-29-eiersider-enklere-kom-i-gang-og-innstillinger (spec punkt 7):
+  // one flag for the simpler owner pages («Kom i gang», shorter «Oversikt», later slices).
+  "OWNER_SIMPLE_PAGES_ENABLED",
 ] as const;
 export type OwnerPilotFlag = (typeof OWNER_PILOT_FLAGS)[number];
 

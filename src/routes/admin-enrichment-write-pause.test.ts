@@ -661,6 +661,9 @@ export async function runAdminEnrichmentWritePauseTests(
         // url-write sibling, and is now wired to the same gate the same way
         // — plus its own test file, which sets up pause state directly via
         // the service to prove the wiring.
+        // dev-request 2026-11-30 (point 6): the phone-removal test sets pause
+        // state via the service to prove the phone item is gated too.
+        "routes/admin-agents-content-correction-phone.test.ts",
         "routes/admin-agents-content-correction.ts",
         // S2w: the content-correction tests set pause state via the service
         // to prove the list/product fields are gated too.
@@ -783,6 +786,13 @@ export async function runAdminEnrichmentWritePauseTests(
         // (step 6 of the nightly run, which checks the pause) — its test file
         // sets the pause via the service to prove the owner step stops.
         "services/rfb-owner-refresh.test.ts",
+        // dev-request "stikkprøven leser kildesiden og pause på ferske
+        // skrivinger" (B5): the one narrow exception to a live RFB pause (the
+        // about repair queue, nightly content step only) reads the guard to
+        // tell a stored pause from a fail-closed one; its test file sets the
+        // pause via the service to prove everything else still stops.
+        "services/rfb-write-pause-repair-exception.ts",
+        "services/enrichment-write-pause-repair-exception.test.ts",
         // dev-request 2026-10-16-rfb-strukturerte-data-tredjepartsrating-og-
         // places-treffvakt (S3): the Places match guard's test file sets the
         // rfb pause via the service to prove both google-rating routes still
@@ -817,6 +827,12 @@ export async function runAdminEnrichmentWritePauseTests(
         // and before each row's write; its test file sets/clears the pause.
         "services/dental-triage-judgement-job.ts",
         "services/dental-triage-judgement-job.test.ts",
+        // Slice V9 (dev-request 2026-09-02-dental-verifier-website-ownership):
+        // the hourly dental-verifier tick skips its run while the dental pause
+        // is on (dentalEnrichmentWritePauseBlock); both files import the
+        // paused-body type only.
+        "services/dental-verifier-scheduler.ts",
+        "services/dental-verifier.test.ts",
       ].sort(),
       "ewp-125: the guard is imported by exactly the gated surfaces, the shared write primitives, its own admin route, and the test files",
     );

@@ -4,6 +4,10 @@
 // opplevagent.no, summed per day (UTC date of the report period's start) and
 // per submitter (reporter org), per platform domain. Read-only. No e-mail
 // address appears in the output (none is stored; the reporter is an org name).
+// by_source (dev-request 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad,
+// point 6): per-record rows that did not pass DMARC in the window, summed per
+// (source_ip, dkim_domain, header_from), most first, top 20. Reports stored
+// before per-record rows existed add nothing there.
 //
 //   ?days=N   window in days, 1–366 (default 30), counted back from today (UTC)
 //

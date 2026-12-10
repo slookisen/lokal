@@ -600,7 +600,15 @@ export function stampExperienceAdmissionVerdict(
   // transaction, dev-request 2026-10-06 step 3k) — defaults to the same
   // singleton every existing caller already used, so they are unchanged.
   db: ReturnType<typeof getDb> = getDb(VERTICAL),
+  // `checked: false` (technical judge failure, e.g. empty API credit) writes
+  // the verdict text but leaves admission_checked_at (and its _prev shadow)
+  // untouched, so the row keeps its place in the judge queue (NULL stays NULL).
+  opts: { checked?: boolean } = {},
 ): void {
+  if (opts.checked === false) {
+    db.prepare(`UPDATE experiences SET admission_verdict = @verdict WHERE id = @id`).run({ id: experienceId, verdict });
+    return;
+  }
   db.prepare(
     `UPDATE experiences
         SET admission_verdict_prev = admission_verdict,
@@ -7399,7 +7407,7 @@ export function applyGardssalgSetAddress(
 
   const applyWithAudit = db.transaction(() => {
     db.prepare(
-      `UPDATE experience_providers SET adresse = @value, field_provenance = @field_provenance WHERE id = @id`
+      `UPDATE experience_providers SET adresse = @value, field_provenance = @field_provenance, geocode_attempts = 0, geocode_attempted_at = NULL WHERE id = @id`
     ).run({ id: providerId, value: trimmed, field_provenance: provenanceJson });
     // Exactly ONE audit row, same shape every other gårdssalg writer uses —
     // this is what makes the write reversible through the EXISTING POST
@@ -7553,7 +7561,7 @@ export function applyGardssalgSetAddressUnit(
       `UPDATE experience_providers
           SET adresse = @adresse, postnummer = @postnummer, poststed = @poststed,
               lat = @lat, lon = @lon, geocode_source = 'kartverket', geocode_confidence = @confidence,
-              field_provenance = @field_provenance
+              field_provenance = @field_provenance, geocode_attempts = 0, geocode_attempted_at = NULL
         WHERE id = @id`
     ).run({
       id: providerId,

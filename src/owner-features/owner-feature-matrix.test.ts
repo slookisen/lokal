@@ -68,6 +68,16 @@
  *                             PRODUCT_AUTO_SYNC_ENABLED on): skipped (mode_off)
  *                             → taken (weekly) → skipped → taken; an
  *                             is_verified = 0 owner → 409, nothing written
+ *   «Kjøp i nettbutikken» skive 2 (dev-request 2026-11-21-rfb-kjop-i-
+ *   nettbutikken-for-produsenter-med-egen-butikk):
+ *   orders.webshop × webshop_link  webshopLinkActiveFor() — the one decision
+ *                             slices 3–5 read (RFB_WEBSHOP_LINK_ENABLED on,
+ *                             the producer on the pilot list, one approved
+ *                             product with a link): off → on → off → on,
+ *                             column agents.webshop_link_opt_in following;
+ *                             with orders.enabled on a PUT on → 409 (T4),
+ *                             nothing written; with the flag off → 409
+ *                             coming_soon and the decision stays off
  *   T14a (dev-request 2026-10-30-rfb-eierportal-testrunde-1, punkt 8 (1)):
  *   the eleven already enforced choices × each declared surface, on the rich
  *                             owned producer (OWNER_FEATURES_ENFORCE on): the
@@ -202,6 +212,9 @@ export const OWNER_FEATURE_MATRIX_CASES: readonly OwnerFeatureMatrixCase[] = [
   // Produktimport skive 4-2b: the weekly product auto-sync (products.weekly_sync ↔ product_sync_mode).
   { key: "products.weekly_sync", surface: "job:product_weekly_sync", kind: "switch",
     observe: "dueAutoSyncProfiles() / autoSyncSkipReason(): the weekly job takes the profile (mode weekly) vs skips it (mode_off)" },
+  // «Kjøp i nettbutikken» skive 2: the owner's choice and the shared decision the later slices read.
+  { key: "orders.webshop", surface: "webshop_link", kind: "switch",
+    observe: "webshopLinkActiveFor(): «Kjøp i nettbutikken» in effect for the producer vs not (column agents.webshop_link_opt_in)" },
   // T14a (dev-request 2026-10-30-rfb-eierportal-testrunde-1, punkt 8 (1)): the eleven already enforced choices.
   ...T14A_MATRIX_CASES,
 ];
@@ -226,7 +239,7 @@ const SAVED_ENV = [
   "OUTREACH_PAUSED", "ORDER_AUTOCOMPLETE_ENABLED", "RFB_DISABLE_ORDER_FOLLOWUPS",
   "OWNER_FEATURES_ENFORCE", "OWNER_PAUSE_ENABLED", "OWNER_ORDER_EMAIL_ENABLED", "LANG_COOKIE_REDIRECT_ENABLED",
   "STOCK_CHECK_EMAIL_ENABLED", "OWNER_ORDERABILITY_PORTAL_ENABLED", "SUPPLY_GRAPH_STALE_DAYS",
-  "OWNER_AUTO_UPDATES_ENABLED", "PRODUCT_AUTO_SYNC_ENABLED",
+  "OWNER_AUTO_UPDATES_ENABLED", "PRODUCT_AUTO_SYNC_ENABLED", "RFB_WEBSHOP_LINK_ENABLED",
 ];
 
 /** S2e: the visibility.profile producer — the same rich profile shape as owner-features-s2c2.test.ts. */
@@ -399,6 +412,7 @@ export async function runOwnerFeatureMatrixTests(opts: { log?: boolean } = {}): 
       stockMail: "mx-stock-mail", stockJob: "mx-stock-job", stockPortal: "mx-stock-portal",
       autoUpdates: "mx-auto-updates",
       weeklySync: "mx-weekly-sync",
+      webshop: "mx-webshop",
     };
     const tokens: Record<string, string> = {};
     for (const id of Object.values(ids)) {
@@ -429,6 +443,14 @@ export async function runOwnerFeatureMatrixTests(opts: { log?: boolean } = {}): 
     // public lists (catalog_hidden), so it never shifts what the list
     // surfaces of the other cases show; the weekly job does not read it.
     db.prepare(`UPDATE agents SET catalog_hidden = 1 WHERE id = ?`).run(ids.weeklySync);
+    // «Kjøp i nettbutikken» skive 2: the webshop producer is kept out of the
+    // public lists too, and gets one product approved from its own website
+    // (a product page on the website's host) — the link rule's minimum.
+    db.prepare(`UPDATE agents SET catalog_hidden = 1 WHERE id = ?`).run(ids.webshop);
+    db.prepare(
+      `INSERT INTO products (id, agent_id, name, name_norm, price_nok, unit, availability, category, source, source_url, fetched_at, owner_confirmed_at)
+       VALUES (?, ?, 'Lynghonning', 'lynghonning', 149, 'glass', 'in_stock', 'honey', 'owner_import', ?, '2026-11-20T15:42:01Z', '2026-11-21T08:00:00Z')`,
+    ).run(`pw-${ids.webshop}`, ids.webshop, `https://${ids.webshop}.example.no/produkt/lynghonning`);
     // S2e: the pause producer (rich profile so every list surface shows it today;
     // its own city, so llms.txt's 1–2 samples per city include it).
     const VIS_ID = "mx-vis-pause";
@@ -1391,6 +1413,50 @@ export async function runOwnerFeatureMatrixTests(opts: { log?: boolean } = {}): 
         assertTrue(!autoSync.dueAutoSyncProfiles(Date.now(), 100_000).includes(ids.unbadged), `${L}: the job never takes the is_verified = 0 profile`);
       } finally {
         delete process.env.PRODUCT_AUTO_SYNC_ENABLED;
+      }
+    };
+
+    // ── «Kjøp i nettbutikken» skive 2: orders.webshop × the shared decision ──
+    runners["orders.webshop × webshop_link"] = async (c) => {
+      const id = ids.webshop;
+      const L = matrixCaseId(c);
+      const svc = require("../services/webshop-link") as typeof import("../services/webshop-link");
+      const col = () => (db.prepare("SELECT webshop_link_opt_in AS v FROM agents WHERE id = ?").get(id) as { v: number }).v;
+      const expect = (s: MatrixStep, on: boolean) => {
+        assertEq(svc.webshopLinkActiveFor(id, { db }), on, `${L} [${s}]: webshopLinkActiveFor = ${on}`);
+        assertEq([col(), resolved(id, c.key).value], [on ? 1 : 0, on], `${L} [${s}]: column ${on ? 1 : 0}, resolves ${on}`);
+      };
+      try {
+        // Flag off (the default): coming_soon, PUT refused, nothing written, never in effect.
+        featuresMod.__resetOwnerFeaturesRateLimitForTesting();
+        const a0 = auditRows(id, c.key);
+        const off = await put(id, c.key, true);
+        assertEq([off.status, off.body?.error, col(), auditRows(id, c.key) - a0], [409, "coming_soon", 0, 0], `${L} [flag off]: PUT on → 409 coming_soon, nothing written`);
+        assertEq(svc.webshopLinkActiveFor(id, { db }), false, `${L} [flag off]: never in effect`);
+
+        process.env.RFB_WEBSHOP_LINK_ENABLED = "1";
+        assertEq(svc.webshopLinkedProducts(db, id).map((p) => p.productId), [`pw-${id}`], `${L}: one product passes the link rule (the scraped-row «Poteter» does not)`);
+        expect("default", false); step(c, "default");
+        await switchTo(id, c.key, true, `${L} [on]`);
+        expect("on", true); step(c, "on");
+        await switchTo(id, c.key, false, `${L} [off]`);
+        expect("off", false); step(c, "off");
+        await switchTo(id, c.key, true, `${L} [on_again]`);
+        expect("on_again", true); step(c, "on_again");
+
+        // S1 = A: only one of the two. orders.enabled on → webshop PUT on → 409 T4, nothing written.
+        await switchTo(id, c.key, false, `${L} [T4] webshop off`);
+        await switchTo(id, "orders.enabled", true, `${L} [T4] orders on`);
+        featuresMod.__resetOwnerFeaturesRateLimitForTesting();
+        const a1 = auditRows(id, c.key);
+        const t4 = await put(id, c.key, true);
+        assertEq([t4.status, t4.body?.error, t4.body?.reason, col(), auditRows(id, c.key) - a1],
+          [409, "requirement_not_met", "Slå av «Ta imot bestillinger» først. Bare ett av de to valgene kan være på.", 0, 0],
+          `${L} [T4]: orders on → PUT webshop on → 409 with T4, nothing written`);
+        assertEq(svc.webshopLinkActiveFor(id, { db }), false, `${L} [T4]: not in effect`);
+        await switchTo(id, "orders.enabled", false, `${L} [T4] orders off again`);
+      } finally {
+        delete process.env.RFB_WEBSHOP_LINK_ENABLED;
       }
     };
 

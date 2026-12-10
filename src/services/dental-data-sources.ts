@@ -239,10 +239,12 @@ export const DENTAL_DATA_SOURCES: readonly DentalDataSource[] = [
  * recorded anywhere, and the stored badges came mostly from the enrichment
  * routine through PUT, not from a review. The last sentence is
  * runDentalVerifierBatch's downgrade rules. In production the verifier runs
- * only by hand, through POST /admin/run-dental-verifier (at most 50 rows a
- * call); the standalone runner src/scripts/run-dental-verifier.ts does
- * nothing unless DENTAL_VERIFIER_SCHEDULER_ENABLED=1, and nothing schedules
- * it. /proveniens, /hvordan-det-fungerer and llms.txt print this text; the
+ * every hour in small batches: the in-process scheduler in src/index.ts
+ * (DENTAL_VERIFIER_SCHEDULER_ENABLED='1' in fly.toml, slice V9; one batch of
+ * DENTAL_VERIFIER_BATCH_SIZE, default 30, per tick; a tick is skipped while
+ * the dental write-pause is on or the daily inactive cap is reached), plus
+ * POST /admin/run-dental-verifier by hand (at most 50 rows a call). The text
+ * names no date by which every clinic is checked. /proveniens, /hvordan-det-fungerer and llms.txt print this text; the
  * truth test checks the numbers and the rule against the verifier and the
  * claim. Plain text without HTML-special characters other than quotes.
  */
@@ -251,13 +253,13 @@ export const DENTAL_VERIFIED_BADGE_TEXT = {
     "«Verifisert»-merket vises bare når den siste kontrollen fant enheten aktiv i Brønnøysundregistrene og nettstedet bekreftet som klinikkens eget (siden viser klinikkens organisasjonsnummer, eller navnet sammen med poststed eller postnummer), og minst 3 av 10 utvidede profilfelt er fylt ut. " +
     "For en offentlig tannklinikk kan en katalogoppføring erstatte kravet om bekreftet nettsted, men ikke kravet om aktiv enhet i Brønnøysundregistrene. " +
     "Et merke som er satt på annen måte, for eksempel av en tidligere automatisk rutine, vises bare når de samme vilkårene er oppfylt. " +
-    "Kontrollen kjøres i dag manuelt, i små partier, så de fleste klinikker er ikke kontrollert ennå. " +
+    "Kontrollen kjører automatisk hver time, i små partier, så det tar tid før alle klinikker er kontrollert. " +
     "Den tar også merket bort når Brønnøysundregistrene viser at enheten er slettet, konkurs eller under avvikling, når næringskoden ikke passer en tannklinikk, eller når nettstedet ikke kan bekreftes tre ganger på rad.",
   en:
     "The \"Verified\" badge is shown only when the latest check found the entity active in Brønnøysundregistrene and the website confirmed as the clinic's own (the page shows the clinic's organisation number, or its name together with its town or postcode), and at least 3 of 10 extended profile fields are filled in. " +
     "For a public dental clinic, a directory listing can take the place of a confirmed website, but not of an active entity in Brønnøysundregistrene. " +
     "A badge set in another way, for example by an earlier automated routine, is shown only when the same conditions are met. " +
-    "The check is run by hand today, in small batches, so most clinics have not been checked yet. " +
+    "The check runs automatically every hour, in small batches, so it takes time before every clinic has been checked. " +
     "It also removes the badge when Brønnøysundregistrene shows the entity as dissolved, bankrupt or being wound up, when its industry code does not fit a dental clinic, or when the website cannot be confirmed three times in a row.",
 } as const;
 

@@ -209,7 +209,7 @@ export async function runGardssalgWebsiteReviewQueueParkJob(
         finished_at: new Date().toISOString(),
         status: "completed",
         claims: [
-          { type: "db_state_change" as const, value: result.parked, meta: { kind: "gardssalg_website_review_queue_parked", would_park: result.would_park, source: "platform_job" } },
+          { type: "db_state_change" as const, value: result.parked, meta: { kind: "gardssalg_website_review_queue_parked", would_park: result.would_park, source: "platform_job", metric: true } },
         ],
         evidence: [],
         notes: `3m (parkering av terminale rader i nettsidekøen, ingen LLM): ${result.would_park} kandidater, ${result.parked} parkert`.slice(0, 490),

@@ -33,7 +33,7 @@
 // runDispatchTick(). All routes require X-Admin-Key.
 
 import { Router, Request, Response } from "express";
-import { listRecentRuns, recordRun } from "../services/run-ledger";
+import { getActiveLock, listRecentRuns, recordRun } from "../services/run-ledger";
 import {
   computeWakeList,
   fireTextFor,
@@ -41,6 +41,7 @@ import {
   resolveWindowMin,
   resolveFinishedLookbackMin,
   DEFAULT_ALLOWLIST,
+  LANE_LOCKED_AGENT,
   type DispatchPlan,
 } from "../services/loop-dispatch";
 import type { RunEnvelope } from "../types/run-envelope";
@@ -231,6 +232,16 @@ export function planNow(): DispatchPlan {
   );
   const runs = listRecentRuns({ sinceHours: 1, finishedSinceMinutes, limit: 500 });
   const { map: routines } = parseRoutines();
+  // Build-lane lock: don't wake platform-orchestrator while its lane is held by a
+  // non-stale orchestrator_locks row (staleness = run-ledger's own rule). Fail OPEN on
+  // any read error (missing table, DB hiccup) — the dispatcher then behaves as before.
+  let orchestratorLaneLock: { run_id: string } | null = null;
+  try {
+    const held = getActiveLock({ agent: LANE_LOCKED_AGENT });
+    orchestratorLaneLock = held ? { run_id: held.run_id } : null;
+  } catch (err) {
+    console.warn("[loop-dispatch] orchestrator lane-lock read failed, failing open:", String((err as any)?.message || err).slice(0, 200));
+  }
   return computeWakeList(
     runs.map((r) => ({
       run_id: r.run_id,
@@ -246,6 +257,7 @@ export function planNow(): DispatchPlan {
       activeEndUTC,
       windowMin,
       fireable: Object.keys(routines),
+      orchestratorLaneLock,
     },
   );
 }
@@ -508,6 +520,7 @@ export async function runDispatchTick(mode: "shadow" | "active"): Promise<Dispat
                 kind: "wakes_failed",
                 statuses: firedFailed.map((f) => ({ agent: f.agent, status: f.status })),
                 ...(alertAgents.length ? { alerted: alertAgents } : {}),
+                metric: true,
               },
             },
           ]

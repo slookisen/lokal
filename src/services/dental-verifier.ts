@@ -408,6 +408,12 @@ export interface RunDentalVerifierBatchOpts {
   /** Injectable specialist-affiliation lookup; defaults to listSpecialistsForClinic(). Test seam. */
   listSpecialistsFn?: (clinicId: string) => Array<{ id: string }>;
   now?: () => number;
+  /**
+   * Stop before the next row once this many rows in THIS run have been set
+   * is_inactive (the hourly scheduler's daily cap, dental-verifier-scheduler.ts).
+   * Rows not reached are left untouched and stay in the pool. Omitted -> no limit.
+   */
+  maxNewInactive?: number;
 }
 
 export async function runDentalVerifierBatch(opts: RunDentalVerifierBatchOpts = {}): Promise<{
@@ -430,7 +436,9 @@ export async function runDentalVerifierBatch(opts: RunDentalVerifierBatchOpts = 
   const candidates = pickFn(db, limit);
   const results: DentalVerifierResult[] = [];
 
+  let newInactiveThisRun = 0;
   for (const row of candidates) {
+    if (opts.maxNewInactive !== undefined && newInactiveThisRun >= opts.maxNewInactive) break;
     const nowMs = nowFn();
 
     // ── Signal 1: Brreg liveness ──────────────────────────────────────
@@ -590,6 +598,7 @@ export async function runDentalVerifierBatch(opts: RunDentalVerifierBatchOpts = 
 
     applyDentalVerifierResult(db, row, outcome, nowIsoForRow);
     results.push(outcome);
+    if (newIsInactive) newInactiveThisRun++;
   }
 
   const finishedAt = new Date(nowFn()).toISOString();

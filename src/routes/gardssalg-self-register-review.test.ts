@@ -23,9 +23,10 @@
  *         actionable only for a hidden pending row; no code hash, no token.
  *   note  the admin notice goes out once, at the confirm step, on the RFB
  *         channel (ADMIN_NOTIFICATION_EMAIL via emailService).
- *   ap    approve: public row, epost from the typed address with provenance
- *         self_registered, owner locks kept (N6), the draft claim becomes the
- *         owner claim (used=1, content_source='claim', claimed_at), a fresh
+ *   ap    approve: public row, epost NOT written from the typed address
+ *         (skive 4, S4.3), owner locks kept (N6), ownership on a NEW owner
+ *         row (used=1, content_source='claim', claimed_at) while the draft
+ *         row is revoked (skive 4, S4.2), a fresh
  *         login link (not the draft token) mailed to the typed address and
  *         CRM-filed without the link, IndexNow pinged for the produsent path,
  *         the login link works on magic-link-verify; a second approve /
@@ -34,8 +35,11 @@
  *         revoked (and no longer authenticate), the draft's owner locks
  *         cleared but an admin lock kept (N6), a short mail CRM-filed, note
  *         stored; a second reject / approve is 409.
- *   nd    approve of a registration that never confirmed its e-mail: public,
- *         no owner claim until the mailed link is used.
+ *   nd    approve of a registration that never confirmed its e-mail: 409
+ *         email_not_confirmed, nothing changes (skive 4, S4.1).
+ *   s4    skive 4: the old draft token is no session in either verifier
+ *         after approve, the new login token works once used, owner locks
+ *         unchanged; a pre-existing epost stays, no epost provenance/audit.
  *   age   O6-2 (dev-request 2026-11-12-opplevagent-o6-tilfang-og-
  *         selvregistrering): age_hours, age_business_days, stale per row and
  *         stale_count / stale_threshold_business_days on the GET; the pure
@@ -388,15 +392,18 @@ export function runGardssalgSelfRegisterReviewTests(opts: { log?: boolean } = {}
       // ── ap: approve ─────────────────────────────────────────────────────
       {
         const auditBefore = auditCount();
+        const locksBefore = JSON.parse(provRow("p-ok")?.field_provenance || "{}").owner_locks;
         const r = await admin("POST", `${Q}-approve`, { providerId: "p-ok" });
         assertEq([r.status, r.json?.success, r.json?.status, r.json?.catalogHidden, r.json?.epostSet, r.json?.ownerClaimPromoted, r.json?.loginLinkSent, r.json?.crmRecorded, r.json?.indexNowPinged],
-          [200, true, "approved", false, true, true, true, true, true], "ap-1: approve → 200 with the outcome flags");
+          [200, true, "approved", false, false, true, true, true, true], "ap-1: approve → 200 with the outcome flags (epostSet always false, skive 4)");
         assertTrue(!/[0-9a-f]{64}/.test(r.body) && !r.body.includes("kari@godkjent.no"), "ap-2: the response carries no token and only a masked address");
         const p = provRow("p-ok");
-        assertEq([p?.catalog_hidden, p?.catalog_hidden_reason, p?.epost], [0, null, "kari@godkjent.no"], "ap-3: public, reason cleared, epost = the typed address");
+        assertEq([p?.catalog_hidden, p?.catalog_hidden_reason, p?.epost], [0, null, null], "ap-3 (S4.3): public, reason cleared, epost stays empty (the typed address is not public)");
         const fp = JSON.parse(p?.field_provenance || "{}");
-        assertEq([fp.epost?.source_type, fp.epost?.value, fp.epost?.registration_id], ["self_registered", "kari@godkjent.no", "r-ok"], "ap-4: epost provenance self_registered");
+        assertEq([Object.prototype.hasOwnProperty.call(fp, "epost"), (db.prepare("SELECT COUNT(*) AS n FROM gardssalg_content_audit WHERE provider_id = 'p-ok' AND field_name = 'epost'").get() as any).n],
+          [false, 0], "ap-4 (S4.3): no epost provenance and no epost audit row");
         assertTrue(!!fp.owner_locks?.about_text && !!fp.owner_locks?.products, "ap-5 (N6): the owner locks from the draft are kept on approve");
+        assertEq(fp.owner_locks, locksBefore, "s4-b4: the owner locks are exactly as the draft stamped them");
         assertEq(p?.about_text, "Vi lager vin av egne druer.", "ap-6: the draft text is the public text");
         for (const surface of GARDSSALG_SURFACES) {
           const n = (db.prepare(`SELECT COUNT(*) AS n FROM experience_providers WHERE id = 'p-ok' AND ${gardssalgVisibleSql(surface)}`).get() as any).n;
@@ -404,12 +411,19 @@ export function runGardssalgSelfRegisterReviewTests(opts: { log?: boolean } = {}
         }
         const claims = claimsOf("p-ok");
         const draft = claims.find((c) => c.token === okDraftToken);
-        assertEq([draft?.draft_mode, draft?.used, draft?.revoked_at], [0, 1, null], "ap-8: the draft claim became an ordinary used owner claim");
+        assertEq([draft?.draft_mode, draft?.used, !!draft?.revoked_at], [1, 0, true], "ap-8 (S4.2): the draft claim row is revoked, never turned into an owner session");
+        const ownerRow = claims.find((c) => c.token !== okDraftToken && c.used === 1);
+        assertEq([ownerRow?.draft_mode, ownerRow?.used, ownerRow?.revoked_at, ownerRow?.email, ownerRow?.email_source], [0, 1, null, "kari@godkjent.no", "self_registered"],
+          "s4-b0: ownership sits on a new owner row (new token, used=1) to the confirmed address");
+        assertEq(claims.filter((c) => c.draft_mode === 1 && !c.revoked_at).length, 0, "s4-b1: no draft row for the provider is left unrevoked");
+        assertEq([svc.verifySelfRegisterDraftSession(okDraftToken).valid, claimSvc.verifyGardssalgOwnerSessionToken(okDraftToken, { renew: false }).valid], [false, false],
+          "s4-b2: the old draft token is no session in verifySelfRegisterDraftSession nor verifyGardssalgOwnerSessionToken");
         assertEq([p?.content_source, !!p?.claimed_at, claimSvc.isGardssalgProviderClaimed("p-ok")], ["claim", true, true],
           "ap-9: content_source='claim', claimed_at set, the provider counts as claimed");
-        const login = claims.find((c) => c.token !== okDraftToken);
-        assertEq([claims.length, login?.email, login?.email_source, login?.used, login?.draft_mode], [2, "kari@godkjent.no", "self_registered", 0, 0],
-          "ap-10: one fresh login-link claim row to the typed address (source self_registered)");
+        const login = claims.find((c) => c.token !== okDraftToken && c.used === 0);
+        assertEq([claims.length, login?.email, login?.email_source, login?.used, login?.draft_mode], [3, "kari@godkjent.no", "self_registered", 0, 0],
+          "ap-10: one fresh login-link claim row to the typed address (source self_registered), beside the draft and owner rows");
+        assertEq(claimSvc.verifyGardssalgOwnerSessionToken(login?.token, { renew: false }).valid, false, "s4-b3: the login token is no session before it is used");
         const mail = mails.filter((m) => m.kind === "approved").pop();
         assertEq(mail?.o.to, "kari@godkjent.no", "ap-11: the approval mail goes to the typed address");
         assertTrue(String(mail?.o.loginUrl).endsWith(`/kategori/gardssalg/eier/magic-link-verify?token=${login?.token}`) && !String(mail?.o.loginUrl).includes(okDraftToken),
@@ -434,10 +448,13 @@ export function runGardssalgSelfRegisterReviewTests(opts: { log?: boolean } = {}
           "ap-20: the login link → ordinary owner session + portal redirect");
         const prof = await req("GET", "/api/opplevelser/gardssalg-claim/p-ok/profile", { headers: { Cookie: ownerCookie.split(";")[0] } });
         assertEq(prof.status, 200, "ap-21: the owner JSON profile route accepts that session");
+        assertEq(claimSvc.verifyGardssalgOwnerSessionToken(login?.token, { renew: false }).valid, true, "s4-b5: the new login token is a valid owner session once used");
+        assertEq(claimSvc.verifyGardssalgOwnerSessionToken(okDraftToken, { renew: false }).valid, false, "s4-b6: … and the old draft token still is not");
         const draftAfter = await req("GET", "/for-tilbydere/registrer/utkast", { headers: { Cookie: okDraftCookie } });
         assertEq(draftAfter.status, 401, "ap-22: the old draft cookie no longer opens the draft editor");
         // Booking is no longer blocked by the self-registration gate.
-        assertEq(gate.ownerBookingEnableBlock(claimSvc.getClaimProviderById("p-ok")!), null, "ap-23: ownerBookingEnableBlock allows booking after approval (epost present)");
+        assertEq(gate.ownerBookingEnableBlock(claimSvc.getClaimProviderById("p-ok")!)?.reason, "no_booking_email",
+          "ap-23: after approval the self-registration gate no longer blocks booking; only the ordinary no-epost rule does (S4.3: no epost written)");
 
         const snap = [JSON.stringify(provRow("p-ok")), claimsOf("p-ok").length, auditCount(), mails.length, pings.length];
         const again = await admin("POST", `${Q}-approve`, { providerId: "p-ok" });
@@ -490,16 +507,38 @@ export function runGardssalgSelfRegisterReviewTests(opts: { log?: boolean } = {}
         assertEq((g.json?.entries || []).map((x: any) => x.registration_id), ["r-brreg", "r-exp", "r-nd"], "rj-17: decided registrations leave the queue");
       }
 
-      // ── nd: approve without a confirmed e-mail ───────────────────────────
+      // ── nd: approve without a confirmed e-mail (skive 4, S4.1) ───────────
       {
+        const snap = () => [JSON.stringify(provRow("p-nd")), JSON.stringify(regRow("r-nd")), JSON.stringify(claimsOf("p-nd")), auditCount(), mails.length, pings.length, crm.length];
+        const before = snap();
+        const direct = svc.approveSelfRegistration("p-nd");
+        assertEq(direct, { ok: false, error: "email_not_confirmed" }, "nd-1: the service refuses an unconfirmed registration with email_not_confirmed");
         const r = await admin("POST", `${Q}-approve`, { providerId: "p-nd" });
-        assertEq([r.status, r.json?.ownerClaimPromoted, r.json?.loginLinkSent, r.json?.epostSet], [200, false, true, true],
-          "nd-1: approve of an unconfirmed registration → public, no owner claim promoted, login link sent");
-        assertEq([claimSvc.isGardssalgProviderClaimed("p-nd"), provRow("p-nd")?.claimed_at], [false, null], "nd-2: not claimed until the link is used");
-        const login = claimsOf("p-nd")[0];
-        const v = await req("GET", `/kategori/gardssalg/eier/magic-link-verify?token=${login?.token}`);
-        assertEq([v.status, claimSvc.isGardssalgProviderClaimed("p-nd"), provRow("p-nd")?.content_source], [302, true, "claim"],
-          "nd-3: using the mailed link makes the producer the owner (verifyClaimToken)");
+        assertEq([r.status, r.json?.error], [409, "email_not_confirmed"], "nd-2: the route answers 409 email_not_confirmed");
+        assertEq(snap(), before, "nd-3: nothing changed: profile, registration, claims, audit; no mail, no ping, no CRM write");
+        assertEq([provRow("p-nd")?.catalog_hidden, provRow("p-nd")?.catalog_hidden_reason, regRow("r-nd")?.status, claimSvc.isGardssalgProviderClaimed("p-nd")],
+          [1, pend, "pending_review", false], "nd-4: still hidden pending review, unclaimed");
+      }
+
+      // ── s4: a pre-existing epost stays as it was (skive 4, S4.3) ─────────
+      {
+        prov("p-pre", "920000006", "Etablert Vingård", "etablert-vingard",
+          { fp: JSON.stringify({ epost: { source_type: "brreg", value: "post@etablert.no" } }) });
+        db.prepare("UPDATE experience_providers SET epost = 'post@etablert.no' WHERE id = 'p-pre'").run();
+        reg("r-pre", "p-pre", "920000006", "Etablert Vingård", "eier@privat.no", "2026-11-05 10:00:00");
+        const issued = svc.issueSelfRegisterConfirmToken("r-pre");
+        const c = svc.confirmSelfRegisterEmail(issued!.token);
+        assertTrue(c.ok, "s4-c0: r-pre confirmed");
+        const fpBefore = provRow("p-pre")?.field_provenance;
+        const r = await admin("POST", `${Q}-approve`, { providerId: "p-pre" });
+        assertEq([r.status, r.json?.epostSet, r.json?.ownerClaimPromoted], [200, false, true], "s4-c1: approve → 200, epostSet false");
+        assertEq([provRow("p-pre")?.epost, provRow("p-pre")?.field_provenance], ["post@etablert.no", fpBefore], "s4-c2: the existing epost and its provenance are unchanged");
+        assertEq((db.prepare("SELECT COUNT(*) AS n FROM gardssalg_content_audit WHERE provider_id = 'p-pre' AND field_name = 'epost'").get() as any).n, 0,
+          "s4-c3: no epost audit row");
+        const tok = c.ok ? c.sessionToken : "";
+        assertEq([svc.verifySelfRegisterDraftSession(tok).valid, claimSvc.verifyGardssalgOwnerSessionToken(tok, { renew: false }).valid], [false, false],
+          "s4-c4: the draft token is no session after approve");
+        assertEq(mails.filter((m) => m.kind === "approved").pop()?.o.to, "eier@privat.no", "s4-c5: the login-link mail still goes to the typed address");
       }
 
       // ── n5: the «Mine valg» booking adapter ──────────────────────────────

@@ -16,6 +16,8 @@
  * leaves every endpoint's response byte-identical to before.
  */
 
+import { latestFieldSourceRecord } from "../services/field-spot-check-site-search";
+
 export type SampleSource = "recent" | "stored";
 
 /** Only the literal value "1" enables the top-up (same rule as with_fields). */
@@ -59,4 +61,58 @@ export function mergeSample<T extends { id: string }>(
     rows.push({ ...r, sample_source: "stored" });
   }
   return { rows, counts: { recent: recentCount, stored: rows.length - recentCount } };
+}
+
+// ── fresh / stock marking (RFB spot-check sample) ─────────────────────────────
+// Dev-request 2026-11-30-stikkproeve-leser-kildesiden-og-pause-paa-ferske-
+// skrivinger, part B1: the write pause is to be computed on FRESH writes only.
+// Each checkable field in the sample is marked `fresh` when the provenance
+// record for its stored value (picked exactly as the spot-check picks the
+// field's source: latestFieldSourceRecord) is dated inside the sample window,
+// otherwise `stock` (older, undated, or no provenance at all).
+
+export type FieldFreshness = "fresh" | "stock";
+
+export interface FieldFreshnessEntry {
+  freshness: FieldFreshness;
+  /** fetched_at of the provenance record used, or null when none/undated. */
+  source_date: string | null;
+  /** source_url of that record, or null. */
+  source_url: string | null;
+}
+
+/** Checkable fields -> provenance keys (RFB writes the field name). */
+export const SPOT_CHECK_FIELD_PROVENANCE_KEYS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  phone: ["phone"],
+  address: ["address"],
+  about: ["about"],
+});
+
+/**
+ * fresh/stock per checkable field with a non-blank stored value (fields with
+ * nothing stored are not checked by the spot-check and are left out). PURE.
+ */
+export function computeFieldFreshness(
+  provenance: Record<string, unknown> | null | undefined,
+  storedValues: Readonly<Record<string, string | null | undefined>>,
+  sinceMs: number,
+): Record<string, FieldFreshnessEntry> {
+  const out: Record<string, FieldFreshnessEntry> = {};
+  for (const [field, keys] of Object.entries(SPOT_CHECK_FIELD_PROVENANCE_KEYS)) {
+    const stored = storedValues[field];
+    if (typeof stored !== "string" || !stored.trim()) continue;
+    const rec = latestFieldSourceRecord(provenance, keys, stored, { requireSourceUrl: false });
+    const at = rec?.fetched_at ? Date.parse(rec.fetched_at) : NaN;
+    out[field] = {
+      freshness: Number.isFinite(at) && at >= sinceMs ? "fresh" : "stock",
+      source_date: rec?.fetched_at ?? null,
+      source_url: rec?.source_url ?? null,
+    };
+  }
+  return out;
+}
+
+/** True when at least one field is marked fresh (B1 eligibility). */
+export function hasFreshField(freshness: Readonly<Record<string, FieldFreshnessEntry>>): boolean {
+  return Object.values(freshness).some((f) => f.freshness === "fresh");
 }

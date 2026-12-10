@@ -135,6 +135,7 @@ export const SWITCH_PROBE_ENV_FLAGS = [
   "PRODUCT_IMPORT_ENABLED",
   "OWNER_UNIFIED_SESSION_ENABLED",
   "PRODUCT_IMPORT_OUTREACH_ENABLED",
+  "OWNER_SIMPLE_PAGES_ENABLED",
   "RFB_DISABLE_ORDER_FOLLOWUPS",
   "PUBLIC_STATS_MIN_VIEWS",
   "STOCK_CHECK_EMAIL_ENABLED",
@@ -142,6 +143,7 @@ export const SWITCH_PROBE_ENV_FLAGS = [
   "OWNER_AUTO_UPDATES_ENABLED",
   "PRODUCT_AUTO_SYNC_ENABLED",
   "PRODUCT_IMPORT_STOCK_READ_ENABLED",
+  "RFB_WEBSHOP_LINK_ENABLED",
 ] as const;
 
 /**
@@ -1411,6 +1413,16 @@ const productWeeklySyncJobSync = (ctx: ProbeReaderContext): SurfaceObservation =
   return { endpoints: { weekly_sync_job: taken }, detail: `den ukentlige produktjobben ${taken ? "tar med profilen" : "hopper over profilen"}${flag}` };
 };
 
+// orders.webshop («Kjøp i nettbutikken» skive 2): the shared decision every
+// later buyer-facing surface reads (webshopLinkActiveFor: flag + pilot list +
+// the owner's switch), on the probe's db. Live only with
+// RFB_WEBSHOP_LINK_ENABLED on (liveFlag); off = probed as a planned entry.
+const webshopLinkSync = (ctx: ProbeReaderContext): SurfaceObservation => {
+  const { webshopLinkActiveFor } = require("../services/webshop-link") as typeof import("../services/webshop-link");
+  const on = webshopLinkActiveFor(ctx.fixture.id, { db: ctx.db, env: ctx.env });
+  return { endpoints: { webshop_link: on }, detail: `kjøp i nettbutikken ${on ? "gjelder for profilen" : "gjelder ikke for profilen"}` };
+};
+
 const outreachSync = (ctx: ProbeReaderContext): SurfaceObservation => {
   const av = require("../services/avmeld-service") as typeof import("../services/avmeld-service");
   const to = ctx.fixture.outreachEmail;
@@ -1475,6 +1487,7 @@ export function defaultSwitchProbeReaders(): Record<string, SurfaceReaderDef> {
     "products.stock_check × email:stock_check": syncReader(stockCheckMailSync, "allowlist + stockCheckOn() + resolveOrderNotificationRecipient(): lagerpåminnelse sendes / sendes ikke"),
     "products.stock_check × job:stock_check": syncReader(stockCheckJobSync, "allowlist + stockCheckOn(): jobben tar med / hopper over produsenten"),
     "products.stock_check × owner_portal": syncReader(stockCheckPortalSync, "allowlist + stockCheckOn(): banneret i eierportalen kan vises / vises ikke"),
+    "orders.webshop × webshop_link": syncReader(webshopLinkSync, "webshopLinkActiveFor(): kjøp i nettbutikken gjelder / gjelder ikke for profilen"),
     "products.weekly_sync × job:product_weekly_sync": syncReader(productWeeklySyncJobSync, "product_sync_mode + is_verified (dueAutoSyncProfiles' regel): den ukentlige produktjobben tar med / hopper over profilen"),
   };
   for (const s of VISIBILITY_SURFACES) {
@@ -1981,15 +1994,45 @@ function effectSignature(c: Ctx): string {
   return JSON.stringify(sig);
 }
 
-/** Back to the starting values through the write path (the exact snapshot comes at the end). */
+/** The order restoreValues writes `keys` in: every key whose start value is not `true` first, then the `true` ones (each part in the given order). */
+export function restoreValuesOrder(baseline: Pick<ResolvedOwnerFeatures, "byKey">, keys: readonly string[]): string[] {
+  const goesOn = (k: string) => baseline.byKey[k]?.value === true;
+  return [...keys.filter((x) => !goesOn(x)), ...keys.filter(goesOn)];
+}
+
+/**
+ * Back to the starting values through the write path (the exact snapshot
+ * comes at the end). Values that go off are written first: an owner may
+ * always switch off, and «Kjøp i nettbutikken» (S1 = A) lets orders.enabled
+ * on only once orders.webshop is off again (and the other way round).
+ */
 function restoreValues(c: Ctx, baseline: ResolvedOwnerFeatures, keys: string[]): void {
-  for (const k of keys) {
+  for (const k of restoreValuesOrder(baseline, keys)) {
     const b = baseline.byKey[k];
     if (!b) continue;
     const now = resolvedNow(c).byKey[k];
     if (now && sameValue(now.value, b.value)) continue;
     setOwnerFeatureValue(VERTICAL, c.agentId, k, b.value, SWITCH_PROBE_ACTOR, { db: c.db, env: c.env });
   }
+}
+
+/**
+ * «Kjøp i nettbutikken» skive 2 (S1 = A): orders.enabled and orders.webshop
+ * can be on only one at a time (enableRequires webshopOff / ordersOff). Before
+ * the probe switches one of them on, the other is switched off through the
+ * write path when it is on (an owner may always switch off). Returns the keys
+ * it switched off, for restoreValues. Writes nothing when neither is on.
+ */
+const EXCLUSIVE_SWITCH_OF: Readonly<Record<string, string>> = { ordersOff: "orders.enabled", webshopOff: "orders.webshop" };
+function clearExclusiveSwitches(c: Ctx, e: OwnerFeatureEntry): string[] {
+  const cleared: string[] = [];
+  for (const cond of e.enableRequires ?? []) {
+    const other = EXCLUSIVE_SWITCH_OF[cond];
+    if (!other || resolvedNow(c).byKey[other]?.value !== true) continue;
+    probeWrite(c, other, false);
+    cleared.push(other);
+  }
+  return cleared;
 }
 
 function addCheck(c: Ctx, chk: Omit<SwitchProbeCheck, "result"> & { pass: boolean }): void {
@@ -2224,6 +2267,7 @@ async function checkUndoSingle(c: Ctx, baseline: ResolvedOwnerFeatures): Promise
     if (entryKind(e) !== "switch") continue;
     const b = baseline.byKey[e.key];
     if (!b || typeof b.value !== "boolean" || !b.changeable) continue;
+    const cleared = b.value === false ? clearExclusiveSwitches(c, e) : [];
     const asyncDefs = e.surfaces.map((s) => [s, c.readers[caseId(e.key, s)]] as const).filter(([, d]) => !!d && !d.sync);
     const readAll = async () => {
       const out: Record<string, unknown> = {};
@@ -2236,7 +2280,7 @@ async function checkUndoSingle(c: Ctx, baseline: ResolvedOwnerFeatures): Promise
     const moved = effectSignature(c) !== sig0;
     if (ch.result.kind !== "ok" || !ch.batchId) {
       addCheck(c, { check: `undo:single:${e.key}`, key: e.key, pass: false, observed: `endring → ${putStatusFor(ch.result)}`, reason: "kunne ikke endre bryteren før angre" });
-      restoreValues(c, baseline, [e.key]);
+      restoreValues(c, baseline, [e.key, ...cleared]);
       continue;
     }
     const u = undoOwnerChange(VERTICAL, c.agentId, ch.batchId, SWITCH_PROBE_ACTOR, { db: c.db, env: c.env });
@@ -2247,7 +2291,7 @@ async function checkUndoSingle(c: Ctx, baseline: ResolvedOwnerFeatures): Promise
       observed: `${e.key}=${!b.value} → «Angre» → ${u.kind}; ${back && asyncBack ? "effekten er som ved start" : "effekten er IKKE som ved start"}`,
       ...(!moved ? { reason: "endringen hadde ingen synlig effekt" } : u.kind !== "ok" ? { reason: `angre ga ${u.kind}` } : !(back && asyncBack) ? { reason: "angre gjenopprettet ikke effekten" } : {}),
     });
-    restoreValues(c, baseline, [e.key]);
+    restoreValues(c, baseline, [e.key, ...cleared]);
   }
 }
 
@@ -2378,7 +2422,10 @@ export async function runSwitchProbe(agentId: string, opts: SwitchProbeOptions =
         restoreValues(c, baseline, [e.key]);
         continue;
       }
-      if (kind === "switch") await probeSwitch(c, e, b);
+      if (kind === "switch") {
+        clearExclusiveSwitches(c, e);
+        await probeSwitch(c, e, b);
+      }
       else if (kind === "locked") await probeLocked(c, e);
       else if (kind === "guarantee") await probeGuarantee(c, e);
       else if (kind === "confirm_by_email") await probeConfirmByEmail(c, e);

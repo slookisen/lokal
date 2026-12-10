@@ -6,7 +6,8 @@
  * RFB Custom GPT. Locks:
  *   (a) no file under src/ (.ts/.html/.js, this file excluded) carries the old RFB GPT id;
  *   (b) the rfb distribution-channel entry uses the app link;
- *   (c) the Opplevagent and Finn tannlege Custom GPT links are unchanged;
+ *   (c) the Opplevagent ChatGPT app link replaces its Custom GPT (no src/ file carries its id); the retiring Finn tannlege Custom GPT
+ *       is gone (no dental custom-gpt channel, no src/ file carries its id — removed 2026-12-05);
  *   (d) the homepage buttons, llms.txt line and static app.html carry the app link.
  *
  * Exported runRfbChatgptAppLinkTests({log}) -> TestSummary; wired into tests/test.ts.
@@ -21,8 +22,11 @@ const SRC = path.resolve(__dirname, "..");
 // Split so this file never contains the retired id as one literal.
 const OLD_RFB_GPT_ID = "69dbf8593c1c8191" + "9050f8da98cd327d";
 const APP_URL = "https://chatgpt.com/plugins/plugin_asdk_app_6acbf3965a9881918afbcacd99a8e157";
-const OPPLEVAGENT_GPT_ID = "6a3ab590a7f081919c528a15c6765a7d";
-const DENTAL_GPT_ID = "6a21e79241cc8191a04642bda508e42b";
+// Split so this file never contains the retired Opplevagent GPT id as one literal.
+const OPPLEVAGENT_GPT_ID = "6a3ab590a7f08191" + "9c528a15c6765a7d";
+const OPPLEVAGENT_APP_URL = "https://chatgpt.com/plugins/plugin_asdk_app_6acbf2d0f8e88191bd6bdacea7f13fa1";
+// Split so this file never contains the retired Finn tannlege GPT id as one literal.
+const DENTAL_GPT_ID = "6a21e79241cc8191" + "a04642bda508e42b";
 
 function walk(dir: string, out: string[]): string[] {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -66,12 +70,34 @@ export async function runRfbChatgptAppLinkTests(opts: { log?: boolean } = {}): P
   );
 
   // (c)
-  const cfgSrc = fs.readFileSync(path.join(__dirname, "distribution-channels.ts"), "utf8");
-  check("rfb-chatgpt-c1: Opplevagent Custom GPT id still in distribution-channels.ts", cfgSrc.includes(OPPLEVAGENT_GPT_ID));
-  check("rfb-chatgpt-c2: Finn tannlege Custom GPT id still in distribution-channels.ts", cfgSrc.includes(DENTAL_GPT_ID));
-  check("rfb-chatgpt-c3: OPPLEVAGENT_CUSTOM_GPT_URL unchanged", cfg.OPPLEVAGENT_CUSTOM_GPT_URL.includes(OPPLEVAGENT_GPT_ID));
-  const dental = cfg.distributionFor("dental", "https://example.test/.well-known/agent-card.json").find((c) => c.channel === "custom-gpt");
-  check("rfb-chatgpt-c4: dental custom-gpt entry still points to the Finn tannlege GPT", !!dental && dental.url.includes(DENTAL_GPT_ID));
+  const oppHits = walk(SRC, [])
+    .filter((f) => path.resolve(f) !== self)
+    .filter((f) => fs.readFileSync(f, "utf8").includes(OPPLEVAGENT_GPT_ID))
+    .map((f) => path.relative(SRC, f));
+  check("rfb-chatgpt-c1: no src/ file links the retired Opplevagent Custom GPT", oppHits.length === 0, oppHits.join(", "));
+  const dentalHits = walk(SRC, [])
+    .filter((f) => !/\.test\.ts$/.test(f))
+    .filter((f) => fs.readFileSync(f, "utf8").includes(DENTAL_GPT_ID))
+    .map((f) => path.relative(SRC, f));
+  check("rfb-chatgpt-c2: no src/ file (tests excluded) links the retired Finn tannlege Custom GPT", dentalHits.length === 0, dentalHits.join(", "));
+  check("rfb-chatgpt-c3: OPPLEVAGENT_CHATGPT_APP_URL is the Opplevagent ChatGPT plugin link", cfg.OPPLEVAGENT_CHATGPT_APP_URL === OPPLEVAGENT_APP_URL, cfg.OPPLEVAGENT_CHATGPT_APP_URL);
+  const expEntry = cfg.distributionFor("experiences", "https://example.test/.well-known/agent-card.json").filter((c) => c.channel === "custom-gpt");
+  check(
+    "rfb-chatgpt-c5: Opplevagent custom-gpt channel uses the app link and says ChatGPT app",
+    expEntry.length === 1 && expEntry[0].url === OPPLEVAGENT_APP_URL && expEntry[0].install === OPPLEVAGENT_APP_URL && !/custom gpt/i.test(expEntry[0].description) && /ChatGPT app/.test(expEntry[0].description),
+    JSON.stringify(expEntry),
+  );
+  const expSrc = fs.readFileSync(path.join(SRC, "routes", "experiences-seo.ts"), "utf8");
+  check(
+    "rfb-chatgpt-c6: Opplevagent front page link and llms.txt use OPPLEVAGENT_CHATGPT_APP_URL",
+    expSrc.includes('href="${OPPLEVAGENT_CHATGPT_APP_URL}"') && expSrc.includes("ChatGPT app — Opplevagent: ${OPPLEVAGENT_CHATGPT_APP_URL}"),
+  );
+  const dentalList = cfg.distributionFor("dental", "https://example.test/.well-known/agent-card.json");
+  check(
+    "rfb-chatgpt-c4: dental distribution list has no custom-gpt entry",
+    !dentalList.some((c) => c.channel === "custom-gpt" || c.url.includes(DENTAL_GPT_ID)),
+    JSON.stringify(dentalList.map((c) => c.channel)),
+  );
 
   // (d)
   const seoSrc = fs.readFileSync(path.join(SRC, "routes", "seo.ts"), "utf8");

@@ -487,10 +487,10 @@ export function runExperienceContentJudgementJobTests(opts: { log?: boolean } = 
         const runs = init.getDb().prepare("SELECT * FROM runs WHERE agent = ? ORDER BY rowid").all(job.EXPERIENCE_CONTENT_JUDGEMENT_AGENT) as any[];
         assertEq(runs.length, 1, "cj-8g: one envelope");
         assertEq(JSON.parse(runs[0].claims), [
-          { type: "db_state_change", value: 4, meta: { kind: "content_judgements_applied", source: "content_judgement_job" } },
-          { type: "db_state_change", value: 4, meta: { kind: "content_judgements_processed" } },
-          { type: "db_state_change", value: 1, meta: { kind: "needs_review_judge_sweep_promoted", source: "content_judgement_job" } },
-        ], "cj-8h: envelope claims incl. needs_review_judge_sweep_promoted");
+          { type: "db_state_change", value: 4, meta: { kind: "content_judgements_applied", source: "content_judgement_job", metric: true } },
+          { type: "db_state_change", value: 4, meta: { kind: "content_judgements_processed", metric: true } },
+          { type: "db_state_change", value: 1, meta: { kind: "needs_review_judge_sweep_promoted", source: "content_judgement_job", metric: true } },
+        ], "cj-8h: envelope claims incl. needs_review_judge_sweep_promoted (meta.metric: no platform-verifier §4 probe)");
         const ev = JSON.parse(runs[0].evidence);
         assertEq(ev[2], { claim_idx: 2, ids: ["t-prom"] }, "cj-8i: promoted ids as claim-2 evidence");
         assertEq([runs[0].vertical, runs[0].status], ["experiences", "partial"], "cj-8j: partial (one file errored)");

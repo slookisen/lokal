@@ -271,8 +271,8 @@ export async function runAdminAgentsRecentlyEnrichedTests(opts: { log?: boolean 
       assertTrue(Array.isArray(row.field_provenance.address), "g6: field_provenance.address survives the round-trip");
       assertEq(
         Object.keys(row).sort(),
-        ["field_provenance", "id", "last_enriched_at", "location_city", "name", "website"].sort(),
-        "g7: row has exactly the documented fields",
+        ["field_freshness", "field_provenance", "id", "last_enriched_at", "location_city", "name", "website"].sort(),
+        "g7: row has exactly the documented fields (field_freshness additive since B1)",
       );
       // location_city (dev-request 2026-07-27-kvalitetsporter-uten-signal,
       // slice A): the v3-b0 quality harness gates its Brreg match on the
@@ -327,7 +327,11 @@ export async function runAdminAgentsRecentlyEnrichedTests(opts: { log?: boolean 
       const blank = await callEndpoint({ headers: { "x-admin-key": ADMIN_KEY }, query: { ...q, with_fields: "1" } });
       assertEq((blank.body.agents as any[]).length, 0, "k3: whitespace-only phone does not count as a checkable field");
 
-      testDb.prepare(`UPDATE agent_knowledge SET about = 'Gard med geiter og ost' WHERE agent_id = 'agent-recent'`).run();
+      // about + a provenance record for it dated inside the window: with_fields=1
+      // samples only rows with a fresh checkable field (dev-request
+      // 2026-11-30-stikkproeve-leser-kildesiden-og-pause-paa-ferske-skrivinger B1).
+      testDb.prepare(`UPDATE agent_knowledge SET about = 'Gard med geiter og ost', field_provenance = ? WHERE agent_id = 'agent-recent'`)
+        .run(JSON.stringify({ about: [{ value: "Gard med geiter og ost", source_type: "homepage", source_url: "https://nylig.example.no/om", fetched_at: daysAgoIso(1) }] }));
       testDb.prepare(`UPDATE agent_knowledge SET phone = '12345678' WHERE agent_id = 'agent-inactive'`).run();
       const some = await callEndpoint({ headers: { "x-admin-key": ADMIN_KEY }, query: { ...q, with_fields: "1" } });
       assertEq((some.body.agents as any[]).map((a) => a.id), ["agent-recent"], "k4: with_fields=1 serves only the row with a value (inactive agent still excluded)");

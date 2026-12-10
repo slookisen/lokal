@@ -271,6 +271,15 @@ export async function runRfbSeoFeiltypedeKnowledgeFeltTests(opts: { log?: boolea
         { name: "Kefir", price: "35", priceUnit: "l" },
       ],
     } });
+    // V: variant names on the product (dev-request 2026-11-21-…-lagerstatus-og-fullstendighet, point 2).
+    seedProducer({ id: "v-variants", name: "Vera Varianter", city: "Vtown", geo: [61.11, 10.46], knowledge: {
+      products: [
+        { name: "Bivoksark XL", price: "149", variants: ["B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B9", "B10", "<b>B11</b>", "B12"] },
+        { name: "Lys", variants: ["Rød & hvit", "Blå"] },
+        { name: "Honning", variants: ["Liten"] },
+        { name: "Ost", variants: "B1, B2" },
+      ],
+    } });
     seedProducer({ id: "m-months", name: "Morten Maaneder", city: "M2town", geo: [58.15, 7.99], knowledge: {
       products: [
         { name: "Jordbær", seasonal: true, months: "6,7,8" },
@@ -416,15 +425,16 @@ export async function runRfbSeoFeiltypedeKnowledgeFeltTests(opts: { log?: boolea
       // a legitimate edit of the script's JavaScript changes these hashes too,
       // so take new ones from main then (S1 2026-10-25: «Med i AI-søk» strings;
       // statistikk S2c 2026-10-26: the tiles read s.year and its labels;
-      // «Klikk fra AI-svar» S4 2026-11-06: landing capture + aiAttrInto beacon).
+      // «Klikk fra AI-svar» S4 2026-11-06: landing capture + aiAttrInto beacon;
+      // statistikk V61 2026-12-06: the 0 tile reads lb.aiDeliveriesFrom, cap() removed).
       // The server-written lines are spelled
       // out below so a failure shows which value moved.
       const scriptOf = (body: string): string => scriptElements(body).find((e) => e.content.includes("var agentId"))?.content ?? "";
       const sha256 = (s: string): string => createHash("sha256").update(s, "utf8").digest("hex");
       const no = scriptOf(producer("uuid-gard").body);
       const en = scriptOf(producer("uuid-gard", "en").body);
-      assertEq(sha256(no), "c86703b25296d46217888fba535b594343910938295d1485e467363022f08d5f", "b inline script no: byte-identical to main for a UUID id (sha256)");
-      assertEq(sha256(en), "703d736ae942f5733b63914df5b39071af8f9ad464dfb8b5749fb01ee66158df", "b inline script en: byte-identical to main, language strings included (sha256)");
+      assertEq(sha256(no), "0cfa8372bc4c14064a45db2c8f705e8cd7cb6bff6b355eaa5d19ca9bb275b0d4", "b inline script no: byte-identical to main for a UUID id (sha256)");
+      assertEq(sha256(en), "917fa21c2d923ca55d377fbd01d078c8526ed855dda31baa7f1ccbc5ff938082", "b inline script en: byte-identical to main, language strings included (sha256)");
       assertTrue(no.includes(`var agentId = "${UUID}";`) && en.includes(`var agentId = "${UUID}";`), "b inline script: agentId is the plain JSON string for a UUID");
       assertTrue(no.includes('toLocaleString("nb-NO")') && no.includes('parts.push("Annet" + " " + b.other)') && no.includes('"ganger profilen var blant treffene en AI-assistent hentet · " + lb.aiDeliveries') && no.includes('y.labels["nb"]'),
         "b inline script no: Norwegian language strings as before");
@@ -450,6 +460,21 @@ export async function runRfbSeoFeiltypedeKnowledgeFeltTests(opts: { log?: boolea
         "<div class=\"prod-item\"><span class=\"prod-name\">Rømme</span><span class=\"prod-price\">45</span><div class=\"prod-meta\"></div></div>" +
         "<div class=\"prod-item\"><span class=\"prod-name\">Kefir</span><span class=\"prod-price\">35 l</span><div class=\"prod-meta\"></div></div>",
         "c price: object, array, boolean and negative prices show no price (productPriceText, like lokal_info); a non-text unit is left out; a text unit stays");
+    }
+    {
+      const vs = '<span class="prod-variants" data-variant-list="1" style="display:block;font-size:0.72rem;color:var(--g500);font-weight:400">';
+      const no = producer("vera-varianter");
+      const en = producer("vera-varianter", "en");
+      assertEq([no.status, en.status], [200, 200], "v variants: 200 (no, en)");
+      assertEq(cardGrid(no.body, "prod-grid"),
+        `<div class="prod-item"><span class="prod-name">Bivoksark XL${vs}Finnes i: B1, B2, B3, B4, B5, B6, B7, B8, B9, B10 og 2 til</span></span><span class="prod-price">149</span><div class="prod-meta"></div></div>` +
+        `<div class="prod-item"><span class="prod-name">Lys${vs}Finnes i: Rød &amp; hvit, Blå</span></span><div class="prod-meta"></div></div>` +
+        `<div class="prod-item"><span class="prod-name">Honning</span><div class="prod-meta"></div></div>` +
+        `<div class="prod-item"><span class="prod-name">Ost</span><div class="prod-meta"></div></div>`,
+        "v variants no: «Finnes i: …» under the name (ten + «og 2 til»), escaped; one name or not a list → none");
+      assertTrue((cardGrid(en.body, "prod-grid") ?? "").includes(`${vs}Available in: B1, B2, B3, B4, B5, B6, B7, B8, B9, B10 and 2 more</span>`),
+        "v variants en: «Available in: … and 2 more»");
+      assertEq(junk(no.body).concat(junk(en.body)), [], "v variants: no junk text");
     }
     {
       const r = producer("morten-maaneder");

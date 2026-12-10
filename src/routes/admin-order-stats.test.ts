@@ -585,7 +585,7 @@ export async function runAdminOrderStatsTests(opts: { log?: boolean } = {}): Pro
       const ovNow = (await req("GET", "/admin/api/ordre/oversikt?plattform=rfb", K)).body;
       assertEq(ps.status, 200, "s2-ps: pilot-status 200");
       assertEq((await req("GET", "/admin/orders/pilot-status")).status, 401, "s2-ps: pilot-status still 401 without key");
-      assertEq(Object.keys(ps.body), ["success", "opt_in", "passes_gate", "verified_count", "orders_30d", "auto_complete", "unanswered"], "s2-ps: pilot-status top-level shape unchanged");
+      assertEq(Object.keys(ps.body), ["success", "opt_in", "passes_gate", "verified_count", "orders_30d", "auto_complete", "cart_contact_sweep", "unanswered"], "s2-ps: pilot-status top-level shape (cart_contact_sweep added in S1 of 2026-12-04 dev-request)");
       assertEq(Object.keys(ps.body.orders_30d), ["window_days", "by_status", "total", "completed_auto", "completed_confirmed"], "s2-ps: orders_30d shape unchanged");
       assertEq(Object.keys(ps.body.orders_30d.by_status), ["pending", "confirmed", "declined", "ready", "completed", "cancelled"], "s2-ps: by_status keys unchanged");
       assertEq(ps.body.orders_30d.by_status, { pending: 2, confirmed: 1, declined: 1, ready: 0, completed: 3, cancelled: 1 }, "s2-ps: pilot-status counts every order in 30 days (test included, as before)");
@@ -793,6 +793,149 @@ export async function runAdminOrderStatsTests(opts: { log?: boolean } = {}): Pro
       } finally { bare.close(); }
       assertEq(svc.henvisningType("external:tiktok"), "sosiale_medier", "s3: external:<type> → sosiale_medier");
       assertEq(svc.henvisningType("weird"), "annet", "s3: unknown kind → annet");
+    }
+
+    // ── Utfall S2a: owner counts («eiere») ─────────────────────────────────
+    {
+      const db3 = new Database(":memory:");
+      const exp3 = new Database(":memory:");
+      const prevDispatch = process.env.BOOKING_DISPATCH_ENABLED;
+      try {
+        initMod.__initSchemaForTesting(db3 as any);
+        expInit.initExperiencesSchema(exp3);
+        process.env.BOOKING_DISPATCH_ENABLED = "true";
+        // NOW = 2026-11-08T12:00Z → the 7-day cutoff is 2026-11-01 12:00:00.
+        const insA = db3.prepare(`INSERT INTO agents (id, name, description, provider, contact_email, url, role, api_key, categories, claimed_at, is_active, order_notifications_opt_in, origin)
+          VALUES (?, ?, 'Produsent', 'self', ?, 'https://example.no', 'producer', ?, '["vegetables"]', ?, ?, ?, ?)`);
+        const ag = (id: string, claimed: string | null, active: number, optIn: number, origin: string = "discovery") =>
+          insA.run(id, "Eier " + id, id + "@produsent-eksempel.no", "k-" + id, claimed, active, optIn, origin);
+        ag("e1", "2026-11-07T10:00:00.000Z", 1, 1);   // ISO 'T'/'Z', recent, takes orders
+        ag("e2", "2026-11-05 09:00:00", 1, 0);        // SQLite format, recent
+        ag("e3", "2026-10-31T12:00:00.000Z", 1, 1);   // 8 days ago (ISO): tatt_over, not nye_7d
+        ag("e6", "2026-10-31 12:00:00", 1, 0);        // 8 days ago (SQLite format)
+        ag("e7", "2026-11-01T11:00:00.000Z", 1, 0);   // ISO, 1 h BEFORE the cutoff (12:00): not nye_7d
+        ag("e8", "2026-11-01 13:00:00", 1, 0);        // SQLite format, 1 h AFTER the cutoff: nye_7d
+        ag("e9", "2026-10-20 08:00:00", 1, 0);        // old (makes old > new so a flipped window fails)
+        ag("e4", "2026-11-07T10:00:00.000Z", 0, 1);   // inactive: counted nowhere
+        ag("e5", null, 1, 1);                         // not claimed, takes orders
+        ag("et", "2026-11-07T10:00:00.000Z", 1, 1, "test_fixture");
+        ag(svc.RFB_LEGACY_TEST_AGENT_ID, "2026-11-06 10:00:00", 1, 0);
+
+        const insP = exp3.prepare(`INSERT INTO experience_providers (id, navn, vertical, enrichment_state, verification_status, source, confidence, claimed_at, booking_live, catalog_hidden, is_test_provider)
+          VALUES (?, ?, 'experiences', 'raw', 'pending_verify', 'test-fixture', 'medium', ?, ?, ?, ?)`);
+        insP.run("q1", "Q1", "2026-11-07T10:00:00.000Z", 1, 0, null);  // bookable
+        insP.run("q2", "Q2", "2026-11-06 08:00:00", 0, 0, null);       // recent, booking off
+        insP.run("q3", "Q3", "2026-10-31T12:00:00.000Z", 1, 1, null);  // 8 days, delisted
+        insP.run("q5", "Q5", "2026-11-01T11:00:00.000Z", 0, 0, null);  // ISO, 1 h BEFORE the cutoff: not nye_7d
+        insP.run("q6", "Q6", "2026-11-01 13:00:00", 0, 0, null);       // SQLite, 1 h AFTER the cutoff: nye_7d
+        insP.run("q7", "Q7", "2026-10-15 00:00:00", 0, 0, null);       // old
+        insP.run("q8", "Q8", "2026-10-10T00:00:00.000Z", 0, 0, null);  // old (old > new)
+        insP.run("q4", "Q4", null, 1, 0, null);                        // not claimed
+        insP.run("qt", "QT", "2026-11-07T10:00:00.000Z", 1, 0, 1);     // test provider
+        routeMod.__setAdminOrderStatsTestDbs(db3, exp3);
+
+        const before = (await req("GET", `/admin/api/ordre/oversikt?plattform=alle&${P}`, K)).body;
+        const eAlle = before.eiere;
+        assertEq(eAlle.vindu_dager, 7, "eiere: vindu_dager = 7");
+        assertEq(eAlle.rfb, { tatt_over: 7, nye_7d: 3, bestilling_paa: 3, test: { tatt_over: 2, bestilling_paa: 1 }, utsendingssvar_7d: 0 },
+          "eiere rfb: tatt_over/nye_7d/bestilling_paa/test (inactive excluded, 8 days not in nye_7d, both timestamp formats)");
+        assertEq(eAlle.gardssalg, { tatt_over: 7, nye_7d: 3, bookbare: 1, test: { tatt_over: 1 }, utsendingssvar_7d: 0 },
+          "eiere gardssalg: tatt_over/nye_7d/bookbare/test");
+        // Same numbers regardless of periode (they do not follow it).
+        const other = (await req("GET", `/admin/api/ordre/oversikt?plattform=alle&fra=2026-01-01&til=2026-01-05`, K)).body;
+        assertEq(other.eiere, eAlle, "eiere: independent of periode");
+        // Master switch off: real providers are paused for the booking surface too.
+        process.env.BOOKING_DISPATCH_ENABLED = "false";
+        assertEq((await req("GET", `/admin/api/ordre/oversikt?plattform=gardssalg&${P}`, K)).body.eiere.gardssalg.bookbare, 0, "eiere: bookbare follows isBookingPaused (master switch off -> 0)");
+        process.env.BOOKING_DISPATCH_ENABLED = "true";
+
+        const rfbOnly = (await req("GET", `/admin/api/ordre/oversikt?plattform=rfb&${P}`, K)).body;
+        assertTrue(rfbOnly.eiere.rfb !== undefined && !("gardssalg" in rfbOnly.eiere), "eiere: plattform=rfb has no gardssalg key");
+        const gsOnly = (await req("GET", `/admin/api/ordre/oversikt?plattform=gardssalg&${P}`, K)).body;
+        assertTrue(gsOnly.eiere.gardssalg !== undefined && !("rfb" in gsOnly.eiere), "eiere: plattform=gardssalg has no rfb key");
+
+        // Existing keys are unchanged: everything but `eiere` equals the pre-eiere shape.
+        const keys = Object.keys(before).filter((k) => k !== "eiere");
+        assertEq(keys, ["success", "plattform", "periode", "generated_at", "forklaring", "rfb", "gardssalg", "ai_leveranser", "henvisninger"],
+          "eiere: existing top-level keys unchanged, eiere is additive");
+        // CSV is not changed by eiere.
+        assertTrue(!(await reqH("GET", `${CSV}?plattform=alle&${P}`, K)).text.includes("eiere"), "eiere: CSV export unchanged");
+        // No buyer/guest/personal fields.
+        const txt = JSON.stringify(eAlle);
+        assertTrue(!/@|buyer|guest|e-?post|navn/i.test(txt), "eiere: no personal data or contact fields");
+        // Service level: gardssalg unavailable when the experiences DB is not pinned.
+        routeMod.__setAdminOrderStatsTestDbs(db3, null);
+        const noExp = (await req("GET", `/admin/api/ordre/oversikt?plattform=alle&${P}`, K)).body.eiere;
+        assertTrue(noExp.gardssalg.available === false && noExp.rfb.tatt_over === 7, "eiere: gardssalg unavailable does not break rfb");
+      } finally {
+        if (prevDispatch === undefined) delete process.env.BOOKING_DISPATCH_ENABLED; else process.env.BOOKING_DISPATCH_ENABLED = prevDispatch;
+        routeMod.__setAdminOrderStatsTestDbs(db, exp);
+        try { db3.close(); } catch { /* best-effort */ }
+        try { exp3.close(); } catch { /* best-effort */ }
+      }
+    }
+
+    // ── Utfall S2b: utsendingssvar_7d («replies to our outreach, last 7 days») ──
+    {
+      const db4 = new Database(":memory:");
+      const exp4 = new Database(":memory:");
+      try {
+        initMod.__initSchemaForTesting(db4 as any);
+        expInit.initExperiencesSchema(exp4);
+        // NOW = 2026-11-08T12:00Z → the 7-day cutoff is 2026-11-01 12:00:00.
+        db4.prepare(`INSERT INTO crm_contacts (id, type, email) VALUES ('c-s2b', 'marketing', 'kontakt@produsent-eksempel.no')`).run();
+        let mid = 0;
+        type M = [dir: "in" | "out", ts: string, raw?: string];
+        const thread = (id: string, category: string, vertical: string, msgs: M[]) => {
+          db4.prepare(`INSERT INTO crm_threads (id, contact_id, category, vertical_id) VALUES (?, 'c-s2b', ?, ?)`).run(id, category, vertical);
+          for (const [dir, ts, raw] of msgs) {
+            // Outbound rows carry sent_at; inbound rows only received_at (as in production).
+            db4.prepare(`INSERT INTO crm_messages (id, thread_id, direction, from_email, sent_at, received_at, raw_metadata) VALUES (?, ?, ?, 'x@produsent-eksempel.no', ?, ?, ?)`)
+              .run("m" + (++mid), id, dir, dir === "out" ? ts : null, ts, raw ?? "{}");
+          }
+        };
+        const OUT: M = ["out", "2026-10-20T08:00:00.000Z"];
+        thread("s-ok", "marketing", "rfb", [OUT, ["in", "2026-11-07T10:00:00.000Z"]]);                       // counts
+        thread("s-old", "marketing", "rfb", [OUT, ["in", "2026-10-25 10:00:00"]]);                           // reply older than 7 d
+        thread("s-auto1", "marketing", "rfb", [OUT, ["in", "2026-11-07 10:00:00", '{"automated": true}']]);  // auto-reply
+        thread("s-auto2", "marketing", "rfb", [OUT, ["in", "2026-11-07 10:00:00", '{"automated": 1}']]);     // auto-reply
+        thread("s-mixed", "marketing", "rfb", [OUT, ["in", "2026-10-22 10:00:00"], ["in", "2026-11-07 10:00:00", '{"automated": 1}']]); // recent one is auto, human one is old
+        thread("s-pitch", "marketing", "rfb", [["in", "2026-11-06 10:00:00"], ["out", "2026-11-06 11:00:00"]]); // inbound sales pitch
+        thread("s-innk", "innkommende", "rfb", [OUT, ["in", "2026-11-07 10:00:00"]]);                       // not marketing
+        thread("s-dup", "marketing", "rfb", [OUT, ["in", "2026-11-06 10:00:00"], ["in", "2026-11-07T10:00:00Z"]]); // two replies, counts once
+        thread("s-b-at", "marketing", "rfb", [OUT, ["in", "2026-11-01 12:00:00"]]);                          // exactly at the cutoff: counts
+        thread("s-b-in", "marketing", "rfb", [OUT, ["in", "2026-11-01T12:00:01Z"]]);                         // 1 s inside, ISO: counts
+        thread("s-b-out-iso", "marketing", "rfb", [OUT, ["in", "2026-11-01T11:59:59Z"]]);                    // 1 s outside, ISO: no (a text compare against ' ' would say yes)
+        thread("s-b-out-sql", "marketing", "rfb", [OUT, ["in", "2026-11-01 11:59:59"]]);                     // 1 s outside, SQLite format: no
+        thread("x-ok1", "marketing", "experiences", [OUT, ["in", "2026-11-07 10:00:00"]]);                   // counts for gardssalg only
+        thread("x-ok2", "marketing", "experiences", [OUT, ["in", "2026-11-05T10:00:00Z"]]);
+        thread("x-old", "marketing", "experiences", [OUT, ["in", "2026-10-25 10:00:00"]]);
+        routeMod.__setAdminOrderStatsTestDbs(db4, exp4);
+
+        const body = (await req("GET", `/admin/api/ordre/oversikt?plattform=alle&${P}`, K)).body;
+        assertEq(body.eiere.rfb.utsendingssvar_7d, 4, "S2b rfb: counts outreach threads with a human reply in 7 d (not old / auto / pitch / non-marketing / other vertical; duplicates once; cutoff inclusive, mixed formats)");
+        assertEq(body.eiere.gardssalg.utsendingssvar_7d, 2, "S2b gardssalg: only vertical_id experiences threads count");
+        assertTrue(!("utsendingssvar_merknad" in body.eiere.rfb) && !("utsendingssvar_merknad" in body.eiere.gardssalg), "S2b: no merknad when the read works");
+        // Does not follow periode.
+        const other = (await req("GET", `/admin/api/ordre/oversikt?plattform=alle&fra=2026-01-01&til=2026-01-05`, K)).body;
+        assertEq(other.eiere, body.eiere, "S2b: independent of periode");
+        const rfbOnly = (await req("GET", `/admin/api/ordre/oversikt?plattform=rfb&${P}`, K)).body;
+        assertTrue(rfbOnly.eiere.rfb.utsendingssvar_7d === 4 && !("gardssalg" in rfbOnly.eiere), "S2b: plattform=rfb has no gardssalg key");
+        assertTrue(!/@|thread|s-ok|x-ok/i.test(JSON.stringify(body.eiere)), "S2b: output holds only the integers (no address, name or thread id)");
+        assertEq(svc.computeOutreachReplies7d(db4 as any, "rfb", NOW), 4, "S2b service: rfb");
+        assertEq(svc.computeOutreachReplies7d(db4 as any, "experiences", NOW), 2, "S2b service: experiences");
+
+        // CRM read failure: only the new number turns null, owner counts stay numbers.
+        db4.exec("DROP TABLE crm_messages");
+        const fail = (await req("GET", `/admin/api/ordre/oversikt?plattform=alle&${P}`, K)).body.eiere;
+        assertTrue(fail.rfb.utsendingssvar_7d === null && typeof fail.rfb.utsendingssvar_merknad === "string" && fail.rfb.utsendingssvar_merknad.length > 0, "S2b: CRM failure -> rfb utsendingssvar_7d null + merknad");
+        assertTrue(fail.gardssalg.utsendingssvar_7d === null && typeof fail.gardssalg.utsendingssvar_merknad === "string", "S2b: CRM failure -> gardssalg utsendingssvar_7d null + merknad");
+        assertTrue(typeof fail.rfb.tatt_over === "number" && typeof fail.rfb.nye_7d === "number" && typeof fail.gardssalg.tatt_over === "number" && typeof fail.gardssalg.bookbare === "number", "S2b: CRM failure leaves the owner counts as numbers");
+      } finally {
+        routeMod.__setAdminOrderStatsTestDbs(db, exp);
+        try { db4.close(); } catch { /* best-effort */ }
+        try { exp4.close(); } catch { /* best-effort */ }
+      }
     }
 
     // Read-only: nothing changed in either DB.

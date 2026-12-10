@@ -405,11 +405,11 @@ export async function runExperienceOrgnrDaily(
   const status: "completed" | "partial" | "failed" = nothingRan ? "failed" : callErrors.length > 0 || pausedMidRun ? "partial" : "completed";
   const unresolved = Math.max(0, report.totals.processed - report.totals.resolved_active - report.totals.resolved_inactive);
   const claims = [
-    { type: "db_state_change" as const, value: report.totals.resolved_active, meta: { kind: "experience_orgnr_resolved_active", website: web.resolved_active, name_kommune: nk.resolved_active, source: "platform_job" } },
-    { type: "db_state_change" as const, value: report.totals.resolved_inactive, meta: { kind: "experience_orgnr_resolved_inactive", website: web.resolved_inactive, name_kommune: nk.resolved_inactive } },
-    { type: "db_state_change" as const, value: report.totals.processed, meta: { kind: "experience_orgnr_processed", website: web.processed, name_kommune: nk.processed } },
-    { type: "db_state_change" as const, value: unresolved, meta: { kind: "experience_orgnr_unresolved" } },
-    { type: "db_state_change" as const, value: report.totals.admission_reset_rows, meta: { kind: "needs_review_admission_reset", providers: resets.length } },
+    { type: "db_state_change" as const, value: report.totals.resolved_active, meta: { kind: "experience_orgnr_resolved_active", website: web.resolved_active, name_kommune: nk.resolved_active, source: "platform_job", metric: true } },
+    { type: "db_state_change" as const, value: report.totals.resolved_inactive, meta: { kind: "experience_orgnr_resolved_inactive", website: web.resolved_inactive, name_kommune: nk.resolved_inactive, metric: true } },
+    { type: "db_state_change" as const, value: report.totals.processed, meta: { kind: "experience_orgnr_processed", website: web.processed, name_kommune: nk.processed, metric: true } },
+    { type: "db_state_change" as const, value: unresolved, meta: { kind: "experience_orgnr_unresolved", metric: true } },
+    { type: "db_state_change" as const, value: report.totals.admission_reset_rows, meta: { kind: "needs_review_admission_reset", providers: resets.length, metric: true } },
   ];
   const notes =
     (pausedMidRun ? "STANSET av skrivepause midt i kjøringen; " : "") +

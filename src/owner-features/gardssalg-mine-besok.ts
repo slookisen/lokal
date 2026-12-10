@@ -284,6 +284,10 @@ export const GARDSSALG_VISITS_TEXTS = {
   "visits.decline.submit": "Avslå forespørselen",
   "visits.decline.done": "Forespørselen er avslått. Gjesten har fått e-post.",
   "visits.attended.done": "Oppmøtet er registrert.",
+  /** dev-request 2026-11-24-opplevagent-eierdashbord-lyst-tema-og-testfunn,
+   *  slice 3 (board decision T4, 2026-12-06, verbatim): under a confirmed
+   *  visit whose time is still ahead — «Møtte» / «Møtte ikke» come after it. */
+  "visits.attended.hint": "Etter besøket registrerer du her om gjesten møtte.",
   "visits.wrongState": "Dette går ikke, fordi forespørselen er {status}.",
   "visits.expiryNote": "Svarer du ikke innen fristen, utløper forespørselen, og gjesten får beskjed.",
 } as const;
@@ -476,6 +480,11 @@ function pageCardHtml(booking: GardssalgBooking, now: Date, path: string, withDe
   if (booking.guest_phone) contact.push(`<a href="tel:${escapeHtml(booking.guest_phone.replace(/[^0-9+]/g, ""))}">${escapeHtml(booking.guest_phone)}</a>`);
   if (contact.length) lines.push(`<p class="besok-kontakt">${contact.join(" · ")}</p>`);
   if (booking.notes) lines.push(`<p class="besok-kommentar">${escapeHtml(T["visits.noteLabel"])}: ${escapeHtml(booking.notes)}</p>`);
+  // Slice 3: a confirmed visit still ahead explains where attendance is
+  // registered later. Once the time is reached the buttons replace it.
+  if (status === "confirmed" && !visitTimeReached(booking, now)) {
+    lines.push(`<p class="besok-hint">${escapeHtml(T["visits.attended.hint"])}</p>`);
+  }
   return `<li class="besok-kort" id="${mineBesokCardId(booking.booking_ref)}" data-booking-ref="${escapeHtml(booking.booking_ref)}" data-status="${status}">
 <p class="besok-tid"><strong>${escapeHtml(slotText(booking.slot_at))}</strong></p>
 <p class="besok-status"><strong>${escapeHtml(PAGE_STATUS_TEXT[status])}</strong></p>

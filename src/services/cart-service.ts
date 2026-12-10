@@ -229,6 +229,34 @@ export function isEligibleForRealOrder(agentId: string, dbOverride?: any): boole
   return !isBlocked({ email }).blocked;
 }
 
+function webshopActive(agentId: string, db: any): boolean {
+  const svc = require("./webshop-link") as typeof import("./webshop-link");
+  return svc.webshopLinkActiveFor(agentId, { db });
+}
+
+/**
+ * «Kjøp i nettbutikken» skive 3 (spec §4): the 422 text for a product of a
+ * producer with the choice in effect — T11 with the product's own counting
+ * link when it passes the link rule, else T12 with the producer's website
+ * link (or profile, when it has no website). null when the choice is not in
+ * effect (flag off, not on the pilot list, switch off): today's path.
+ */
+function webshopCartRefusal(db: any, agentId: string, productId: string): string | null {
+  if (!webshopActive(agentId, db)) return null;
+  const svc = require("./webshop-link") as typeof import("./webshop-link");
+  const producer = db
+    .prepare("SELECT a.name AS name, k.website AS website FROM agents a LEFT JOIN agent_knowledge k ON k.agent_id = a.id WHERE a.id = ?")
+    .get(agentId) as { name: string | null; website: string | null } | undefined;
+  const name = producer?.name ?? "";
+  let linked = null;
+  try { linked = svc.webshopProductLink(db, agentId, productId); } catch { /* no link: T12 */ }
+  if (linked) return svc.webshopCartRefusalWithLink(name, svc.webshopProductRedirectUrl(agentId, productId));
+  const link = svc.webshopShopDomain(producer?.website)
+    ? svc.webshopWebsiteRedirectUrl(agentId)
+    : `${HANDOFF_BASE_URL}/produsent/${slugify(name)}`;
+  return svc.webshopCartRefusalWithoutLink(name, link);
+}
+
 // ─── Create cart ─────────────────────────────────────────────────────────────
 
 export interface CreateCartOptions {
@@ -758,6 +786,10 @@ export function addCartItem(
   // F9: alcohol and services/experiences can never be ordered (fail-closed).
   const banned = bannedItemError(db, product);
   if (banned) return { success: false, status: 422, error: banned.error };
+  // «Kjøp i nettbutikken» skive 3 (spec §4): a producer with the choice in
+  // effect sells in its own shop — refused before the stock check (T11 / T12).
+  const webshop = webshopCartRefusal(db, product.agent_id, product.id);
+  if (webshop) return { success: false, status: 422, error: webshop };
 
   // dev-request 2026-07-13-supply-graph-v1 (salvage slice): gate on the
   // EFFECTIVE availability (staleness-checked), not the raw column — a
@@ -1016,6 +1048,9 @@ export function chooseCartWishOffer(
     // Skive 4: same refusal for a scraped row of an eligible producer.
     const chosenUnconfirmed = chosen ? unconfirmedItemError(db, chosen) : null;
     if (chosenUnconfirmed) return { success: false, status: 422, error: chosenUnconfirmed };
+    // «Kjøp i nettbutikken» skive 3: same refusal before the clean-up (T11 / T12).
+    const chosenWebshop = chosen ? webshopCartRefusal(db, chosen.agent_id, productId) : null;
+    if (chosenWebshop) return { success: false, status: 422, error: chosenWebshop };
 
     // Reject if a DIFFERENT wish (or a directly-added, non-wish item)
     // already owns the cart_items row for this exact product in this cart —

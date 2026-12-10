@@ -256,7 +256,44 @@ export async function runDiscoveryTruthTests(opts: { log?: boolean } = {}): Prom
 
     // /health serves the shared helper (index.ts boots the whole app, so it is asserted on source)
     const indexSrc = fs.readFileSync(path.join(__dirname, "..", "index.ts"), "utf8");
-    assertTrue(indexSrc.includes("catalog: getHealthCatalog()") && fs.readFileSync(path.join(__dirname, "..", "services", "health-cheap-counts.ts"), "utf8").includes("honestCatalogCounts"), "count-9: /health's `catalog` is honestCatalogCounts() (via the cached health-cheap-counts wrapper)");
+    assertTrue(
+      indexSrc.includes("catalog: getHealthCatalog(),") && indexSrc.includes("catalog: scoped.catalog,") && indexSrc.includes("hostname: req.hostname,") &&
+        fs.readFileSync(path.join(__dirname, "..", "services", "health-cheap-counts.ts"), "utf8").includes("honestCatalogCounts"),
+      "count-9: /health's `catalog` is honestCatalogCounts() (via the cached health-cheap-counts wrapper), host-scoped by hostScopedHealthFields(req.hostname)",
+    );
+
+    // /health host isolation (dev-request 2026-11-29-health-endpoint-ikke-host-isolert):
+    // behavioral test of the pure per-host builder index.ts uses.
+    {
+      const { hostScopedHealthFields } = require("../services/health-host-scope") as typeof import("../services/health-host-scope");
+      const catalog = { rfb: 111, dental: 222, experiences: 333 };
+      const rfbStats = { totalAgents: 444, cities: ["Oslo", "Bergen", "Trondheim"] };
+      let rfbCountCalls = 0;
+      const build = (hostname: string, cat: Record<"rfb" | "dental" | "experiences", number | null> = catalog) =>
+        hostScopedHealthFields({ hostname, catalog: cat, rfbAgentCount: () => { rfbCountCalls++; return 555; }, rfbStats });
+
+      const rfb = build("rettfrabonden.com");
+      assertEq(JSON.stringify(rfb.catalog), JSON.stringify({ rfb: 111 }), "health-host-1a: rettfrabonden.com catalog = { rfb } only");
+      assertEq(rfb.databaseAgents, 555, "health-host-1b: rettfrabonden.com database.agents unchanged (agents is_active count)");
+      assertEq(JSON.stringify(rfb.traffic), JSON.stringify({ totalAgents: 444, activeCities: 3 }), "health-host-1c: rettfrabonden.com traffic.totalAgents/activeCities unchanged");
+      for (const h of ["lokal.fly.dev", "localhost", "", "172.19.0.1"]) {
+        const d = build(h);
+        assertTrue(d.vertical === "rfb" && Object.keys(d.catalog).join() === "rfb" && d.databaseAgents === 555 && d.traffic?.totalAgents === 444,
+          `health-host-1d: non-brand host ${JSON.stringify(h)} behaves as rfb`);
+      }
+
+      const callsBefore = rfbCountCalls;
+      const dental = build("finn-tannlege.com");
+      assertEq(JSON.stringify(dental.catalog), JSON.stringify({ dental: 222 }), "health-host-2a: finn-tannlege.com catalog = { dental } only");
+      assertTrue(dental.databaseAgents === undefined && dental.traffic === undefined, "health-host-2b: finn-tannlege.com exposes no RFB agents numbers");
+      const exp = build("www.opplevagent.no");
+      assertEq(JSON.stringify(exp.catalog), JSON.stringify({ experiences: 333 }), "health-host-3a: opplevagent.no catalog = { experiences } only");
+      assertTrue(exp.databaseAgents === undefined && exp.traffic === undefined, "health-host-3b: opplevagent.no exposes no RFB agents numbers");
+      assertEq(rfbCountCalls, callsBefore, "health-host-4: dental/experiences hosts skip the RFB agents COUNT(*)");
+
+      const cold = build("finn-tannlege.com", { rfb: null, dental: null, experiences: null });
+      assertEq(JSON.stringify(cold.catalog), JSON.stringify({ dental: null }), "health-host-5: cold cache keeps null for the host's vertical");
+    }
 
     // rfb surfaces
     {
@@ -637,7 +674,12 @@ export async function runDiscoveryTruthTests(opts: { log?: boolean } = {}): Prom
       const eCard = (await callRouter(expRouter, "/.well-known/agent-card.json", "opplevagent.no"))?.body;
       const dCh = (dCard?.["x-distribution"] || []).map((c: any) => c.channel).sort();
       const eCh = (eCard?.["x-distribution"] || []).map((c: any) => c.channel).sort();
-      assertEq(dCh, ["a2a-registry", "agenstry", "custom-gpt", "glama", "mcp-so", "npm", "official-mcp-registry"], "xdist-dental: real channels declared (glama + mcp-so verified live 2026-10-16)");
+      assertEq(dCh, ["a2a-registry", "agenstry", "glama", "mcp-so", "npm", "official-mcp-registry"], "xdist-dental: real channels declared (glama + mcp-so verified live 2026-10-16; custom-gpt removed 2026-12-05)");
+      // OpenAI retires custom GPTs on 2026-12-11: no Finn tannlege surface links a GPT page.
+      for (const p of ["/llms.txt", "/hvordan-det-fungerer"]) {
+        const r = await callRouter(dentalRouter, p, "finn-tannlege.com");
+        assertTrue(r?.status === 200 && r.text.length > 0 && !r.text.includes("chatgpt.com/g/"), `dental-no-custom-gpt: ${p} renders without a chatgpt.com/g/ link`);
+      }
       assertEq(eCh, ["a2a-registry", "agenstry", "custom-gpt", "mcp-so", "npm", "official-mcp-registry"], "xdist-exp: real channels declared");
       assertTrue(
         [...(dCard?.["x-distribution"] || []), ...(eCard?.["x-distribution"] || [])].every((c: any) => c.status === "live" && /^https:\/\//.test(c.url) && c.install),

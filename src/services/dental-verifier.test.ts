@@ -19,7 +19,9 @@
  *      'rejected' clinic is never re-picked/promoted, and that the picker
  *      orders enrichment_state='enriched' rows first.
  *   Plus pure tests for the scheduler gate / batch-size helpers in
- *   dental-verifier-scheduler.ts.
+ *   dental-verifier-scheduler.ts, the hourly tick (slice V9: write-pause
+ *   skip, daily inactive cap + run-ledger alert, normal run below the cap),
+ *   and block M: the cap against the in-memory dental.db.
  *
  * Same fixture/mocking discipline as dental-wrong-entity-streak.test.ts:
  * DENTAL_DB_PATH=":memory:", db-factory reset + require-cache clear
@@ -46,7 +48,15 @@ import {
   resolveDentalVerifierSchedulerBatchSize,
   DENTAL_VERIFIER_SCHEDULER_DEFAULT_BATCH_SIZE,
   DENTAL_VERIFIER_SCHEDULER_MAX_BATCH_SIZE,
+  DENTAL_VERIFIER_DAILY_INACTIVE_CAP,
+  runDentalVerifierSchedulerTick,
+  buildDentalVerifierDailyCapAlert,
+  countDentalVerifierInactivationsOnUtcDay,
+  utcDayOf,
+  type DentalVerifierTickDeps,
 } from "./dental-verifier-scheduler";
+import type { RunEnvelope } from "../types/run-envelope";
+import type { EnrichmentWritePausedBody } from "./enrichment-write-pause";
 import type { BrregVerifyResult } from "./brreg-client";
 import type { FetchPageResult } from "./fetch-page";
 
@@ -280,6 +290,100 @@ export async function runDentalVerifierTests(opts: { log?: boolean } = {}): Prom
   assertEq(resolveDentalVerifierSchedulerBatchSize({ DENTAL_VERIFIER_BATCH_SIZE: "100000" }), M, "bs-11: huge value capped");
   assertEq(resolveDentalVerifierSchedulerBatchSize({ DENTAL_VERIFIER_BATCH_SIZE: "99999999999999999999999" }), M, "bs-12: absurdly huge value capped");
   assertEq(resolveDentalVerifierSchedulerBatchSize({ DENTAL_VERIFIER_BATCH_SIZE: "1" }), 1, "bs-13: minimum 1 accepted");
+
+  // ── Hourly tick (slice V9): write-pause, daily inactive cap, normal run ──
+  {
+    const T0 = Date.parse("2026-12-06T10:00:00.000Z");
+    const pausedBody = (failClosed: boolean): EnrichmentWritePausedBody => ({
+      error: "paused", paused: true, vertical: "dental", reason: "test pause", triggered_at: null, fail_closed: failClosed,
+    });
+    const fakeResults = (n: number, inactive: number) =>
+      Array.from({ length: n }, (_, i) => ({ new_verification_status: i === 0 ? "verified" : "pending_verify", new_is_inactive: i < inactive }));
+    function harness(over: Partial<DentalVerifierTickDeps> & { count?: number; inactive?: number; processed?: number } = {}) {
+      const calls = { count: 0, batch: [] as Array<{ batchSize: number; maxNewInactive: number }>, alerts: [] as RunEnvelope[] };
+      const deps: DentalVerifierTickDeps = {
+        batchSize: 30,
+        now: () => T0,
+        pauseBlock: () => null,
+        countInactivatedOnDay: () => { calls.count++; return over.count ?? 0; },
+        runBatch: async (o) => { calls.batch.push(o); return { run_id: "run-x", results: fakeResults(over.processed ?? 5, over.inactive ?? 0) }; },
+        recordAlert: (e) => { calls.alerts.push(e); },
+        log: () => {},
+        warn: () => {},
+        ...over,
+      };
+      return { deps, calls };
+    }
+
+    assertEq(DENTAL_VERIFIER_DAILY_INACTIVE_CAP, 10, "tick-00: the daily inactive cap is 10");
+
+    {
+      const { deps, calls } = harness({ pauseBlock: () => pausedBody(false) });
+      const out = await runDentalVerifierSchedulerTick(deps);
+      assertEq(out.kind, "paused", "tick-01: write-pause on -> tick reports paused");
+      assertEq([calls.batch.length, calls.count, calls.alerts.length], [0, 0, 0], "tick-02: write-pause on -> no batch run, no count, no alert");
+    }
+    {
+      const { deps, calls } = harness({ pauseBlock: () => pausedBody(true) });
+      const out = await runDentalVerifierSchedulerTick(deps);
+      assertTrue(out.kind === "paused" && out.fail_closed === true && calls.batch.length === 0, "tick-03: a failed pause lookup (fail_closed) also skips the batch");
+    }
+    {
+      const { deps, calls } = harness({ count: 4, inactive: 2, processed: 5 });
+      const out = await runDentalVerifierSchedulerTick(deps);
+      assertEq(calls.batch, [{ batchSize: 30, maxNewInactive: 6 }], "tick-04: below the cap -> one batch, batch size unchanged, told to stop at the remaining 6");
+      assertTrue(out.kind === "ran" && out.processed === 5 && out.newly_inactive === 2 && out.inactivated_today === 6 && !out.cap_reached,
+        "tick-05: below the cap -> runs normally and reports the day's count");
+      assertEq(calls.alerts.length, 0, "tick-06: below the cap -> no alert");
+    }
+    {
+      const { deps, calls } = harness({ count: 0, inactive: 0, processed: 30 });
+      const out = await runDentalVerifierSchedulerTick(deps);
+      assertTrue(out.kind === "ran" && calls.batch[0]?.maxNewInactive === 10 && calls.alerts.length === 0, "tick-07: a fresh day -> the batch may set up to 10 inactive, no alert");
+    }
+    {
+      const { deps, calls } = harness({ count: 10 });
+      const out = await runDentalVerifierSchedulerTick(deps);
+      assertEq(out.kind, "capped", "tick-08: 10 inactivated today -> tick stops");
+      assertEq(calls.batch.length, 0, "tick-09: cap reached -> no batch run");
+      assertEq(calls.alerts.length, 1, "tick-10: cap reached -> one alert recorded");
+      const a = calls.alerts[0];
+      assertTrue(!!a && a.run_id === "run-2026-12-06-dental-verifier-scheduler-daily-cap-dental" && a.status === "partial" &&
+        a.vertical === "dental" && a.agent === "dental-verifier-scheduler" && (a.notes ?? "").includes("10") && (a.notes ?? "").length < 500,
+        "tick-11: the alert is a 'partial' run-ledger row for dental, fixed run_id per UTC day (one row a day)");
+    }
+    {
+      const { deps, calls } = harness({ count: 13 });
+      const out = await runDentalVerifierSchedulerTick(deps);
+      assertTrue(out.kind === "capped" && calls.batch.length === 0, "tick-12: over the cap -> still stopped");
+    }
+    {
+      const { deps, calls } = harness({ count: 7, inactive: 3, processed: 3 });
+      const out = await runDentalVerifierSchedulerTick(deps);
+      assertTrue(out.kind === "ran" && out.cap_reached && out.inactivated_today === 10 && calls.batch[0]?.maxNewInactive === 3,
+        "tick-13: a run that reaches the cap reports it");
+      assertTrue(calls.alerts.length === 1 && calls.alerts[0].claims[0]?.value === 10, "tick-14: … and raises the alert in the same tick");
+    }
+    {
+      const { deps, calls } = harness({ countInactivatedOnDay: () => { throw new Error("db down"); } });
+      let threw = false;
+      try { await runDentalVerifierSchedulerTick(deps); } catch { threw = true; }
+      assertTrue(threw && calls.batch.length === 0, "tick-15: the day count failing -> the tick fails, no batch run (fails closed)");
+    }
+    {
+      const { deps } = harness({ count: 10, recordAlert: () => { throw new Error("ledger down"); } });
+      const out = await runDentalVerifierSchedulerTick(deps);
+      assertEq(out.kind, "capped", "tick-16: a failing alert write does not break the tick; it still stops");
+    }
+    {
+      let seenDay = "";
+      const { deps } = harness({ now: () => Date.parse("2026-12-06T23:59:59.999Z"), countInactivatedOnDay: (d) => { seenDay = d; return 0; } });
+      await runDentalVerifierSchedulerTick(deps);
+      assertTrue(seenDay === "2026-12-06" && utcDayOf(Date.parse("2026-12-07T00:00:00.000Z")) === "2026-12-07", "tick-17: the day is the UTC day");
+    }
+    assertEq(buildDentalVerifierDailyCapAlert("2026-12-06", 10, "x").run_id, buildDentalVerifierDailyCapAlert("2026-12-06", 12, "y").run_id,
+      "tick-18: the alert's run_id depends only on the day");
+  }
 
   // ═══════════════════════════════════════════════════════════════════
   // Block 2: integration tests via runDentalVerifierBatch, in-memory DB
@@ -646,6 +750,54 @@ export async function runDentalVerifierTests(opts: { log?: boolean } = {}): Prom
 
       const top3 = verifierMod.pickDentalVerifierBatch(dentalDb, 3).map((c) => c.id);
       assertEq(top3, [enrOlder, enrNewer, rawNever], "int-L-03: raw rows remain eligible after the enriched ones when the limit allows");
+    }
+
+    // ── M: daily inactive cap against the DB (slice V9) ───────────────
+    {
+      // Every earlier row is is_inactive=1 since block L; fixtures here only.
+      const DAY = "2026-12-06";
+      const at = (h: number) => Date.parse(`${DAY}T${String(h).padStart(2, "0")}:00:00.000Z`);
+      const ids = Array.from({ length: 12 }, (_, i) => makeClinic(`Kapp Tannklinikk ${i} AS`, `91111${String(5000 + i)}`));
+      const batchOf = (list: string[]) => () => list.map((id) => readCandidateRow(dentalDb, id));
+      const runDissolved = (list: string[], nowMs: number, maxNewInactive?: number) =>
+        verifierMod.runDentalVerifierBatch({
+          db: dentalDb, pickFn: batchOf(list), brregLookupFn: async () => dissolvedBrreg(), fetchPageFn: async () => transientFetch(),
+          now: () => nowMs, maxNewInactive,
+        });
+
+      const r1 = await runDissolved(ids.slice(0, 5), at(1), 3);
+      assertEq(r1.results.length, 3, "int-M-01: maxNewInactive stops the batch before the next row once 3 rows went inactive");
+      assertEq(readRow(ids[3]).last_verified_at, null, "int-M-02: rows after the stop are not written");
+      assertEq(countDentalVerifierInactivationsOnUtcDay(dentalDb, DAY), 3, "int-M-03: the day count sees the verifier's 3 inactivations");
+      assertEq(countDentalVerifierInactivationsOnUtcDay(dentalDb, "2026-12-07"), 0, "int-M-04: … and none on another day");
+      // A row another writer (triage / mark-inactive) closed today does not count.
+      const other = makeClinic("Annen Skriver Tannklinikk AS", "911116999", {
+        is_inactive: 1, inactive_reason: "brreg_dissolved", inactive_since: `${DAY}T02:00:00.000Z`, last_verified_at: "2026-01-01T00:00:00.000Z",
+      });
+      assertEq(countDentalVerifierInactivationsOnUtcDay(dentalDb, DAY), 3, "int-M-05: a row closed by another writer is not counted");
+      void other;
+
+      // Full tick against the DB: 3 already today -> the batch may close 7 more.
+      const alerts: RunEnvelope[] = [];
+      let batchCalls = 0;
+      const deps = (nowMs: number): DentalVerifierTickDeps => ({
+        batchSize: 30,
+        now: () => nowMs,
+        pauseBlock: () => null,
+        countInactivatedOnDay: (d) => countDentalVerifierInactivationsOnUtcDay(dentalDb, d),
+        runBatch: (o) => { batchCalls++; return runDissolved(ids.slice(3), nowMs, o.maxNewInactive); },
+        recordAlert: (e) => { alerts.push(e); },
+        log: () => {}, warn: () => {},
+      });
+      const t1 = await runDentalVerifierSchedulerTick(deps(at(2)));
+      assertTrue(t1.kind === "ran" && t1.newly_inactive === 7 && t1.cap_reached, "int-M-06: the tick closes 7 more and reaches the cap of 10");
+      assertEq(countDentalVerifierInactivationsOnUtcDay(dentalDb, DAY), 10, "int-M-07: 10 inactivated today in the DB, not more");
+      assertEq(readRow(ids[11]).is_inactive, 0, "int-M-08: the rows after the cap stay untouched");
+      assertEq(alerts.length, 1, "int-M-09: reaching the cap raises the alert");
+      const t2 = await runDentalVerifierSchedulerTick(deps(at(3)));
+      assertTrue(t2.kind === "capped" && batchCalls === 1, "int-M-10: the next tick the same day stops before any batch");
+      const t3 = await runDentalVerifierSchedulerTick(deps(Date.parse("2026-12-07T00:30:00.000Z")));
+      assertTrue(t3.kind === "ran" && batchCalls === 2, "int-M-11: the next UTC day it runs again");
     }
 
     if (log) console.log(`  dental-verifier: OK (${passed} assertions)`);

@@ -36,6 +36,35 @@
 //                           e-mail/phone) and scope_agent_ids = tonight's
 //                           cohort (a matched producer outside it is left
 //                           alone) — see buildRfbEnrichmentBmHarvestRequest.
+//   2d discovery_prescreen  DB only, no HTTP, no producer write (dev-request
+//                           2026-11-29-discovery-oftere-og-kravgjennomgang,
+//                           2a): stamps up to RFB_ENRICHMENT_CAP_DISCOVERY_
+//                           PRESCREEN (default 500) stored discovery
+//                           candidates (Bondens Marked + Hanen without a
+//                           profile) klar / dublett / uten_nettside —
+//                           services/discovery-candidate-screen.ts. Not a
+//                           report.steps entry: its counts are in
+//                           report.discovery_prescreen, and an error there
+//                           never fails the run.
+//                           Before it (slice 2b, K9 — services/brreg-
+//                           discovery-candidates.ts), two Brønnøysund steps
+//                           that feed it source "brreg"; neither writes a
+//                           producer, both report in report.brreg_discovery
+//                           and never fail the run:
+//     brreg harvest         up to RFB_ENRICHMENT_CAP_BRREG_DISCOVERY_PAGES
+//                           (default 5) Brreg pages of 100 units for the
+//                           routine's food NACE codes, from a cursor in
+//                           rfb_enrichment_sweep_state (`brreg_discovery_nace`);
+//                           skips konkurs / under avvikling / wholesale /
+//                           blocklisted; 0 turns it off.
+//     brreg website search  up to RFB_ENRICHMENT_CAP_BRREG_WEBSITE_SEARCH
+//                           (default 40) stored rows without a usable Brreg
+//                           hjemmeside, through the RFB website discovery's
+//                           search (findRfbWebsiteForUnregisteredCandidate:
+//                           name AND place, or org.nr, on the page), at most
+//                           RFB_ENRICHMENT_BRREG_WEBSITE_SEARCH_MAX_MINUTES
+//                           (default 5) and never past the write deadline;
+//                           0 turns it off.
 //   3  contact_extraction   POST /admin/rfb-contact-extraction, in process,
 //                           one row per call, for rows whose site answers and
 //                           that have no e-mail. Also (B1 step 2, dev-request
@@ -116,6 +145,18 @@
 // (rfbEnrichmentContactedVerifiedHeld), after every cohort row, same cap; and
 // a field that missed twice on the homepage is marked needs_owner and not
 // taken for 60 days (RFB_ENRICHMENT_NEEDS_OWNER_*).
+// AK2 (dev-request 2026-11-30-rfb-gammelt-lager-om-oss-og-telefon-repareres,
+// spec point 4): a profile whose stored `about` the RFB stock count judged a
+// MISMATCH with its own site (rfb_stock_field_checks, not yet repaired, same
+// value_hash as the stored text) is a content_refresh row — and only
+// content_refresh's — ranked FIRST (ahead of D4's rank 0), within the cap and
+// the retry window. A cohort row qualifies as it is; a row left out ONLY as
+// contacted is added for content_refresh alone (every other exclusion —
+// customer/owner, curated lock, opt-out, … — still wins). The refresh gets
+// aboutMismatchRepair, so a homepage-sourced stored about may be replaced by
+// a page text that passes every write check (rfb-stock-about-repair.ts). The
+// attempt is recorded on the stock row: repaired (kept) or waiting + reason;
+// counted in the step's extra.about_mismatch_repair.
 //
 // Load and timing guards (serverheng):
 //   • Flag RFB_ENRICHMENT_NIGHTLY_ENABLED ("1"/"true"), default OFF. Off =
@@ -205,7 +246,7 @@ import { markJobCompleted, resolveDailyJobLastRunAt, getJobLastCompletedAt, yiel
 import { publicListableSql } from "./agent-visibility";
 import { customerRuleSql } from "./customer-rule";
 import { isBlocked } from "./blocklist-service";
-import { enrichmentWritePauseBlock } from "./enrichment-write-pause";
+import { rfbWritePauseKind } from "./rfb-write-pause-repair-exception";
 import {
   FREE_MAIL_DOMAINS,
   categoriesLackWebsiteCorroboration,
@@ -216,6 +257,7 @@ import { outreachSentLogHasVerticalColumn } from "./outreach-suppression-signals
 import { hasContactRetentionMarkers } from "./privacy-retention";
 import { createLlmCallMeter, runWithLlmCallMeter, type LlmCallMeter } from "./llm-call-meter";
 import { refreshRfbCandidateHomepage } from "./rfb-marketing-daily";
+import { currentAboutMismatchHash, readAboutMismatchQueue, recordAboutRepairAttempt } from "./rfb-stock-about-repair";
 import { generateGardssalgProductList, type GardssalgProductsExtractionDiagnostic } from "./gardssalg-product-list";
 import type { HcrProductNamesExtractor } from "../routes/admin-knowledge";
 import { classifyTerminalRow } from "../routes/admin-agents-terminal-repark";
@@ -240,6 +282,25 @@ import contactExtractionRouter, {
   RFB_CX_HARD_CAP,
 } from "../routes/admin-rfb-contact-extraction";
 import bmProducerHarvestRouter from "../routes/admin-bm-producer-harvest";
+import {
+  DISCOVERY_PRESCREEN_NIGHTLY_CAP,
+  ensureDiscoveryCandidateScreenTable,
+  runDiscoveryPrescreen,
+  type DiscoveryPrescreenResult,
+} from "./discovery-candidate-screen";
+import {
+  BRREG_DISCOVERY_NACE_CODES,
+  BRREG_DISCOVERY_PAGES_NIGHTLY_CAP,
+  BRREG_WEBSITE_SEARCH_MAX_MINUTES_DEFAULT,
+  BRREG_WEBSITE_SEARCH_NIGHTLY_CAP,
+  decodeBrregDiscoveryCursor,
+  encodeBrregDiscoveryCursor,
+  harvestBrregDiscoveryCandidates,
+  runBrregWebsiteSearch,
+  type BrregDiscoveryHarvestResult,
+  type BrregWebsiteFinder,
+  type BrregWebsiteSearchResult,
+} from "./brreg-discovery-candidates";
 import {
   OWNER_REFRESH_PER_ROW_MS,
   OWNER_REFRESH_STEP,
@@ -311,6 +372,10 @@ export const RFB_ENRICHMENT_ROUTE_CALL_TIMEOUT_MS = 5 * 60_000;
 export const RFB_ENRICHMENT_BM_MIN_REMAINING_MS = 3 * 60_000;
 /** Cursor key in rfb_enrichment_sweep_state. */
 export const RFB_ENRICHMENT_BM_CURSOR = "bm_producer_harvest";
+/** Cursor key in rfb_enrichment_sweep_state for the Brreg discovery harvest (code index × 100 + page). */
+export const RFB_ENRICHMENT_BRREG_DISCOVERY_CURSOR = "brreg_discovery_nace";
+/** The Brreg harvest does not start another page with less than this left before the write deadline. */
+export const RFB_ENRICHMENT_BRREG_DISCOVERY_MIN_REMAINING_MS = 30_000;
 /** The Brreg step's "contact fetch returned nothing" outcome (a 404/410 or an outage). */
 export const RFB_ENRICHMENT_BRREG_FETCH_FAILED = "brreg_contact_fetch_failed";
 /** That many in a row = Brreg is down: stop the step for the night, park nobody. */
@@ -411,6 +476,26 @@ function intEnv(name: string, def: number, min: number, max: number): number {
   const n = parseInt(raw, 10);
   if (!Number.isFinite(n)) return def;
   return Math.min(Math.max(n, min), max);
+}
+
+/** Step 2d's cap (discovery pre-screen, DB only): env RFB_ENRICHMENT_CAP_DISCOVERY_PRESCREEN, 0 turns it off. */
+export function resolveRfbEnrichmentDiscoveryPrescreenCap(): number {
+  return intEnv("RFB_ENRICHMENT_CAP_DISCOVERY_PRESCREEN", DISCOVERY_PRESCREEN_NIGHTLY_CAP, 0, 2000);
+}
+
+/** Brreg discovery harvest: pages per night (env RFB_ENRICHMENT_CAP_BRREG_DISCOVERY_PAGES), 0 turns it off. */
+export function resolveRfbEnrichmentBrregDiscoveryPagesCap(): number {
+  return intEnv("RFB_ENRICHMENT_CAP_BRREG_DISCOVERY_PAGES", BRREG_DISCOVERY_PAGES_NIGHTLY_CAP, 0, 50);
+}
+
+/** Brreg website search: rows per night (env RFB_ENRICHMENT_CAP_BRREG_WEBSITE_SEARCH), 0 turns it off. */
+export function resolveRfbEnrichmentBrregWebsiteSearchCap(): number {
+  return intEnv("RFB_ENRICHMENT_CAP_BRREG_WEBSITE_SEARCH", BRREG_WEBSITE_SEARCH_NIGHTLY_CAP, 0, 200);
+}
+
+/** Brreg website search: the step's own time budget (env RFB_ENRICHMENT_BRREG_WEBSITE_SEARCH_MAX_MINUTES, 1–15). */
+export function resolveRfbEnrichmentBrregWebsiteSearchMaxMs(): number {
+  return intEnv("RFB_ENRICHMENT_BRREG_WEBSITE_SEARCH_MAX_MINUTES", BRREG_WEBSITE_SEARCH_MAX_MINUTES_DEFAULT, 1, 15) * 60_000;
 }
 
 /** Per-step caps from env; unset/junk → start value; clamped to [0, the tool's own max]; 0 turns a step off. */
@@ -737,7 +822,7 @@ export function recordRfbEnrichmentNoRunEnvelope(
       started_at: now.toISOString(),
       finished_at: now.toISOString(),
       status,
-      claims: [{ type: "custom", value: 0, meta: { kind: "rfb_enrichment_no_run", night, status, ...meta } }],
+      claims: [{ type: "custom", value: 0, meta: { kind: "rfb_enrichment_no_run", night, status, ...meta, metric: true } }],
       evidence: [],
       notes: `no enrichment run tonight (${night}): ${meta.reason}`.slice(0, 490),
     });
@@ -1051,6 +1136,29 @@ export function setRfbEnrichmentBmCursor(db: Db, nextOffset: number, total: numb
   ).run(RFB_ENRICHMENT_BM_CURSOR, Math.max(0, Math.floor(nextOffset)), total, at.toISOString());
 }
 
+/** The Brreg discovery cursor (code 0, page 0 when never stored or unreadable). Read-only. */
+export function getRfbEnrichmentBrregDiscoveryCursor(db: Db): { code_idx: number; page: number } {
+  try {
+    const row = db
+      .prepare(`SELECT next_offset FROM rfb_enrichment_sweep_state WHERE cursor = ?`)
+      .get(RFB_ENRICHMENT_BRREG_DISCOVERY_CURSOR) as { next_offset: number } | undefined;
+    return decodeBrregDiscoveryCursor(Number(row?.next_offset ?? 0));
+  } catch {
+    return { code_idx: 0, page: 0 };
+  }
+}
+
+export function setRfbEnrichmentBrregDiscoveryCursor(db: Db, c: { code_idx: number; page: number }, at: Date): void {
+  db.prepare(
+    `INSERT INTO rfb_enrichment_sweep_state (cursor, next_offset, total, updated_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(cursor) DO UPDATE SET
+       next_offset = excluded.next_offset,
+       total = excluded.total,
+       updated_at = excluded.updated_at`,
+  ).run(RFB_ENRICHMENT_BRREG_DISCOVERY_CURSOR, encodeBrregDiscoveryCursor(c), BRREG_DISCOVERY_NACE_CODES.length, at.toISOString());
+}
+
 /**
  * Where the NEXT run starts: offset + scanned, wrapping to 0 at the end of the
  * slug list (so ~6 nights of 60 cover ~354 slugs, then start over).
@@ -1119,6 +1227,25 @@ export interface RfbEnrichmentCohort {
    * `contacted` in `excluded`.
    */
   contactedHeld?: RfbEnrichmentCohortRow[];
+  /**
+   * AK2: agent_id → value_hash of the stored about the stock count judged a
+   * mismatch (unrepaired, and the CURRENT about still hashes to it), for rows
+   * in `rows`, `contactedHeld` or `aboutMismatchContacted`. content_refresh
+   * ranks them first; no other step looks at it.
+   */
+  aboutMismatch?: Map<string, string>;
+  /**
+   * AK2: mismatch rows left out ONLY as contacted and not already in
+   * contactedHeld. Only content_refresh may take them (for the about repair);
+   * still counted as `contacted` in `excluded`.
+   */
+  aboutMismatchContacted?: RfbEnrichmentCohortRow[];
+  /**
+   * AK2, set by content_refresh's selection: mismatch rows that are not
+   * eligible for content_refresh on their own merits. Their refresh writes
+   * `about` only (no description / products / categories).
+   */
+  aboutRepairOnly?: Set<string>;
 }
 
 /** What the preview / run report show of the cohort. The claim_priority keys exist only with the D4 flag. */
@@ -1460,6 +1587,8 @@ export async function loadRfbEnrichmentCohort(db: Db, nowMs: number = Date.now()
   const openClaims = isRfbEnrichmentClaimPriorityEnabled()
     ? readRfbOpenOwnerClaims(db, nowMs, resolveRfbEnrichmentClaimPriorityDays())
     : null;
+  // AK2: the stock count's unrepaired about mismatches (empty when none).
+  const mismatchQueue = readAboutMismatchQueue(db);
   await yieldToEventLoop();
 
   const excluded: Record<RfbEnrichmentExclusion, number> = {
@@ -1478,6 +1607,8 @@ export async function loadRfbEnrichmentCohort(db: Db, nowMs: number = Date.now()
   const claimPriority = openClaims ? new Map<string, number>() : null;
   let admittedUnvetted = 0;
   const contactedHeld: RfbEnrichmentCohortRow[] = [];
+  const aboutMismatch = new Map<string, string>();
+  const aboutMismatchContacted: RfbEnrichmentCohortRow[] = [];
   for (let i = 0; i < base.length; i++) {
     if (i > 0 && i % 200 === 0) await yieldToEventLoop();
     const r = base[i];
@@ -1491,19 +1622,20 @@ export async function loadRfbEnrichmentCohort(db: Db, nowMs: number = Date.now()
       reason = null;
       admitted = true;
     }
+    const mismatchHash = mismatchQueue.size > 0 ? currentAboutMismatchHash(mismatchQueue, r.id, r.about) : null;
     if (reason) {
       excluded[reason]++;
       // B3: contacted is the ONLY reason (the same check with no contact
       // signals lets the row in) and the row is verified + held by the gate.
-      if (
-        reason === "contacted" &&
-        cohortExclusionOf(r, optOut, NO_CONTACTED_SIGNALS, false) === null &&
-        rfbEnrichmentContactedVerifiedHeld(r)
-      ) {
-        contactedHeld.push(toCohortRow(r));
+      // AK2: the same "contacted only" test admits an about mismatch.
+      if (reason === "contacted" && cohortExclusionOf(r, optOut, NO_CONTACTED_SIGNALS, false) === null) {
+        if (rfbEnrichmentContactedVerifiedHeld(r)) contactedHeld.push(toCohortRow(r));
+        else if (mismatchHash) aboutMismatchContacted.push(toCohortRow(r));
+        if (mismatchHash) aboutMismatch.set(r.id, mismatchHash);
       }
       continue;
     }
+    if (mismatchHash) aboutMismatch.set(r.id, mismatchHash);
     const row = toCohortRow(r);
     rows.push(row);
     byTier[String(row.tier)] = (byTier[String(row.tier)] ?? 0) + 1;
@@ -1512,7 +1644,15 @@ export async function loadRfbEnrichmentCohort(db: Db, nowMs: number = Date.now()
       if (admitted) admittedUnvetted++;
     }
   }
-  const out: RfbEnrichmentCohort = { rows, considered: base.length, excluded, by_tier: byTier, contactedHeld };
+  const out: RfbEnrichmentCohort = {
+    rows,
+    considered: base.length,
+    excluded,
+    by_tier: byTier,
+    contactedHeld,
+    aboutMismatch,
+    aboutMismatchContacted,
+  };
   if (claimPriority) {
     out.claimPriority = claimPriority;
     out.claimPriorityAdmittedUnvetted = admittedUnvetted;
@@ -1641,13 +1781,18 @@ function rfbEnrichmentRowIsThin(r: BaseRow): boolean {
  * job does can contact, claim or curate a producer).
  */
 async function refreshCohortRows(db: Db, cohort: RfbEnrichmentCohort): Promise<void> {
-  const ids = new Set([...cohort.rows, ...(cohort.contactedHeld ?? [])].map((r) => r.id));
+  const ids = new Set(
+    [...cohort.rows, ...(cohort.contactedHeld ?? []), ...(cohort.aboutMismatchContacted ?? [])].map((r) => r.id),
+  );
   const fresh = db.prepare(baseRowsSql()).all() as BaseRow[];
   await yieldToEventLoop();
   const byId = new Map<string, RfbEnrichmentCohortRow>();
   for (const r of fresh) if (ids.has(r.id)) byId.set(r.id, toCohortRow(r));
   cohort.rows = cohort.rows.map((r) => byId.get(r.id) ?? r);
   if (cohort.contactedHeld) cohort.contactedHeld = cohort.contactedHeld.map((r) => byId.get(r.id) ?? r);
+  if (cohort.aboutMismatchContacted) {
+    cohort.aboutMismatchContacted = cohort.aboutMismatchContacted.map((r) => byId.get(r.id) ?? r);
+  }
 }
 
 // ─── Step selection ────────────────────────────────────────────────────────
@@ -1677,6 +1822,8 @@ export interface RfbEnrichmentSelection {
   contact_email_not_in_knowledge?: { eligible: number; selected: number };
   /** content_refresh only (B3): of eligible/selected, contacted verified rows the gate holds. */
   contacted_verified_held?: { eligible: number; selected: number };
+  /** content_refresh only, when the stock count has about mismatches queued (AK2): of eligible/selected. */
+  about_mismatch?: { eligible: number; selected: number };
 }
 
 function parseMs(v: string | null | undefined): number | null {
@@ -1723,6 +1870,7 @@ function stepEligible(
   r: RfbEnrichmentCohortRow,
   ctx: SelectionContext,
   contactedHeld = false,
+  aboutMismatch = false,
 ): boolean | string {
   // B3: a contacted-verified-held row is content_refresh's only.
   if (contactedHeld && step !== "content_refresh") return false;
@@ -1756,6 +1904,12 @@ function stepEligible(
       const url = homepageOf(r);
       if (url === "" || isOwnPlatformHomepage({ website: r.k_website, url: r.a_url }) || !rfbEnrichmentSiteAnswers(r)) {
         return false;
+      }
+      // AK2: a stored about the stock count judged a mismatch with the
+      // producer's own site — never on a social/directory host (not the
+      // producer's own page).
+      if (aboutMismatch) {
+        return rfbEnrichmentHomepageHostExcluded(url) ? "skipped_directory_or_social_host" : true;
       }
       // B3: a field marked needs_owner (two misses, < 60 days) is no reason
       // to take the row; with no other reason left it is skipped (counted).
@@ -1818,6 +1972,15 @@ function buildSelectionContext(
 
 /** B3: contacted-verified-held rows rank behind every cohort row (tiers 0–6). */
 const RFB_ENRICHMENT_HELD_RANK_OFFSET = 100;
+/** AK2: an about mismatch ranks ahead of everything, D4's claim priority (0) included. */
+export const RFB_ENRICHMENT_ABOUT_MISMATCH_RANK = -1;
+
+/** AK2: the queued value_hash when content_refresh should repair this row's about now, else null. */
+export function rfbEnrichmentAboutMismatchHash(cohort: RfbEnrichmentCohort, r: RfbEnrichmentCohortRow): string | null {
+  return cohort.aboutMismatch && cohort.aboutMismatch.size > 0
+    ? currentAboutMismatchHash(cohort.aboutMismatch, r.id, r.about)
+    : null;
+}
 
 /**
  * Rows a step would take now: eligible, not attempted by this step within the
@@ -1831,23 +1994,43 @@ export async function selectRfbEnrichmentStepRows(
   cap: number,
 ): Promise<RfbEnrichmentSelection> {
   const last = ctx.attempts.get(step) ?? new Map<string, number>();
-  const picked: Array<{ row: RfbEnrichmentCohortRow; attemptMs: number; second: number; rank: number; held: boolean }> = [];
+  const picked: Array<{
+    row: RfbEnrichmentCohortRow;
+    attemptMs: number;
+    second: number;
+    rank: number;
+    held: boolean;
+    mismatch: boolean;
+    repairOnly: boolean;
+  }> = [];
   const skipped: Record<string, number> = {};
   // B3: content_refresh also looks at the contacted-verified-held rows, after
   // the cohort's own rows (they rank behind every one of them, same cap).
   const held = step === "content_refresh" ? (cohort.contactedHeld ?? []) : [];
-  const all = held.length > 0 ? [...cohort.rows, ...held] : cohort.rows;
+  // AK2: content_refresh — and only it — also looks at the contacted about-
+  // mismatch rows that are not in `held`.
+  const mismatchContacted = step === "content_refresh" ? (cohort.aboutMismatchContacted ?? []) : [];
+  const all =
+    held.length > 0 || mismatchContacted.length > 0 ? [...cohort.rows, ...held, ...mismatchContacted] : cohort.rows;
+  const heldEnd = cohort.rows.length + held.length;
   for (let i = 0; i < all.length; i++) {
     if (i > 0 && i % 200 === 0) await yieldToEventLoop();
     const r = all[i];
-    const isHeld = i >= cohort.rows.length;
+    const isHeld = i >= cohort.rows.length && i < heldEnd;
+    const isMismatchContacted = i >= heldEnd;
+    const isMismatch = step === "content_refresh" && rfbEnrichmentAboutMismatchHash(cohort, r) !== null;
     const attemptMs = last.get(r.id) ?? null;
     // D4 (flag on only): a prioritised row's claim newer than this step's
     // last attempt earns ONE fresh attempt inside the retry window.
     const claimMs = cohort.claimPriority?.get(r.id);
     const freshClaim = claimMs !== undefined && attemptMs !== null && attemptMs < claimMs;
     if (attemptMs !== null && attemptMs > ctx.nowMs - ctx.retryMs && !freshClaim) continue;
-    const ok = stepEligible(step, r, ctx, isHeld);
+    // A contacted mismatch row is eligible only for the about repair.
+    if (isMismatchContacted && !isMismatch) continue;
+    const ok = stepEligible(step, r, ctx, isHeld || isMismatchContacted, isMismatch);
+    // AK2: would the row be taken without the mismatch? If not, repair only.
+    const repairOnly =
+      isMismatch && ok === true && (isMismatchContacted || stepEligible(step, r, ctx, isHeld, false) !== true);
     if (typeof ok === "string") {
       skipped[ok] = (skipped[ok] ?? 0) + 1;
       continue;
@@ -1860,12 +2043,21 @@ export async function selectRfbEnrichmentStepRows(
     // where it can (their org_nr/website gain is unchanged).
     const second = step === "brreg_contact" && trimmed(r.contact_email) !== "" ? 1 : 0;
     // D4: a prioritised row ranks 0, ahead of tiers 1–6 (no priority → its tier, as before).
+    // AK2: an about mismatch ranks first (RFB_ENRICHMENT_ABOUT_MISMATCH_RANK).
     picked.push({
       row: r,
       attemptMs: attemptMs ?? 0,
       second,
-      rank: isHeld ? RFB_ENRICHMENT_HELD_RANK_OFFSET + r.tier : claimMs !== undefined ? 0 : r.tier,
+      rank: isMismatch
+        ? RFB_ENRICHMENT_ABOUT_MISMATCH_RANK
+        : isHeld
+          ? RFB_ENRICHMENT_HELD_RANK_OFFSET + r.tier
+          : claimMs !== undefined
+            ? 0
+            : r.tier,
       held: isHeld,
+      mismatch: isMismatch,
+      repairOnly,
     });
   }
   // Stable sort: cohort order (created_at, id) breaks the remaining ties.
@@ -1878,6 +2070,13 @@ export async function selectRfbEnrichmentStepRows(
       eligible: picked.filter((p) => p.held).length,
       selected: top.filter((p) => p.held).length,
     };
+    cohort.aboutRepairOnly = new Set(picked.filter((p) => p.repairOnly).map((p) => p.row.id));
+    if (cohort.aboutMismatch && cohort.aboutMismatch.size > 0) {
+      out.about_mismatch = {
+        eligible: picked.filter((p) => p.mismatch).length,
+        selected: top.filter((p) => p.mismatch).length,
+      };
+    }
   }
   if (step === "url_check") {
     const aOnly = (r: RfbEnrichmentCohortRow) => trimmed(r.k_website) === "";
@@ -2056,6 +2255,14 @@ export interface RfbEnrichmentRowOutcome {
    * step's extra.contact_email_not_in_knowledge_outcomes).
    */
   knowledge_gap?: boolean;
+  /** content_refresh with repairMismatchedAbout only (AK2): the about was replaced, or why not. */
+  about_repair?: { written: boolean; reason: string };
+  /**
+   * content_refresh only (B5): the refresh ran as the one exception to a live
+   * RFB write pause; `written` = the about was written under it (recorded in
+   * enrichment_write_pause_exceptions).
+   */
+  write_pause_exception?: { written: boolean };
 }
 
 export interface RfbEnrichmentBmOutcome {
@@ -2130,7 +2337,24 @@ export interface RfbEnrichmentExecutors {
    * opts.productNames: the row's LLM reservation is in place — hand the
    * refresh the product-name extractor (generic stored products only).
    */
-  contentRefresh(row: RfbEnrichmentCohortRow, deadlineAtMs: number, opts?: { productNames?: boolean }): Promise<RfbEnrichmentRowOutcome>;
+  /**
+   * opts.repairMismatchedAbout (AK2): the row's stored about is the stock
+   * count's mismatch with this value_hash — hand the refresh
+   * aboutMismatchRepair, and report about_repair.
+   */
+  contentRefresh(
+    row: RfbEnrichmentCohortRow,
+    deadlineAtMs: number,
+    opts?: {
+      productNames?: boolean;
+      repairMismatchedAbout?: {
+        storedValueHash: string;
+        aboutOnly?: boolean;
+        /** B5: set by this job's content step only, in pause-repair mode. */
+        writePauseException?: { runId: string | null };
+      };
+    },
+  ): Promise<RfbEnrichmentRowOutcome>;
   reverify(agentId: string): Promise<RfbEnrichmentReverifyOutcome>;
 }
 
@@ -2307,6 +2531,7 @@ export function createDefaultRfbEnrichmentExecutors(
         deadlineAt: deadlineAtMs,
         categoriesCorroborateOnly: true,
         ...(opts?.productNames ? { extractProductNames: productNameExtractor } : {}),
+        ...(opts?.repairMismatchedAbout ? { aboutMismatchRepair: opts.repairMismatchedAbout } : {}),
       });
       if (r.outcome === "write_paused") {
         return { outcome: "write_paused", written: false, changed: false, stop: "enrichment_write_paused" };
@@ -2336,6 +2561,8 @@ export function createDefaultRfbEnrichmentExecutors(
         changed: written,
         ...(r.categories_corroboration ? { categories_corroboration: r.categories_corroboration } : {}),
         ...(r.product_names ? { product_names: r.product_names } : {}),
+        ...(r.about_repair ? { about_repair: r.about_repair } : {}),
+        ...(r.write_pause_exception ? { write_pause_exception: r.write_pause_exception } : {}),
         ...(r.outcome === "failed" ? { error: true } : {}),
         ...(detail ? { detail } : {}),
       };
@@ -2430,6 +2657,8 @@ export interface RfbEnrichmentPreview {
     contact_email_not_in_knowledge?: { eligible: number; selected: number };
     /** content_refresh (B3): of eligible/selected, contacted verified rows the gate holds. */
     contacted_verified_held?: { eligible: number; selected: number };
+    /** content_refresh (AK2), only with mismatches queued: of eligible/selected, stock-count about mismatches. */
+    about_mismatch?: { eligible: number; selected: number };
     note?: string;
     bm?: { offset: number; limit: number; last_total: number | null; cursor_updated_at: string | null };
   }>;
@@ -2476,6 +2705,24 @@ export interface RfbEnrichmentNightlyReport {
   /** Step 6 — only with OWNER_AUTO_UPDATES_ENABLED, in an apply run that reached the steps (absent otherwise). */
   owner_refresh?: OwnerRefreshStepReport;
   /**
+   * Step 2d — the discovery pre-screen (DB only). Only in an apply run that
+   * reached the steps. `skipped_reason` when it did not run; an error is
+   * counted in `errors` / `error` and never fails the run.
+   */
+  discovery_prescreen?: DiscoveryPrescreenResult & { cap: number; skipped_reason: string | null; duration_ms: number };
+  /**
+   * Slice 2b (K9) — the Brreg discovery harvest and website search that feed
+   * step 2d (source "brreg"). Only in an apply run that reached the steps.
+   * `klar_stored` = Brreg rows stamped klar after step 2d (what the routine's
+   * ready list can hand out). Errors are counted here and never fail the run.
+   */
+  brreg_discovery?: {
+    harvest: BrregDiscoveryHarvestResult & { cap_pages: number; skipped_reason: string | null; duration_ms: number };
+    website_search: BrregWebsiteSearchResult & { cap: number; skipped_reason: string | null; duration_ms: number };
+    stored: number;
+    klar_stored: number;
+  };
+  /**
    * B3: content_refresh's needs_owner markers (active after the step, by
    * field) and how many it newly set tonight (total = field markers). Only in
    * an apply run that reached the steps.
@@ -2496,6 +2743,12 @@ export interface RfbEnrichmentNightlyDeps {
   clock?: () => Date;
   /** Step 6's about judges / fetch seam (tests: stubs — never a real model call or fetch). */
   ownerRefresh?: OwnerRefreshDeps;
+  /**
+   * The Brreg discovery steps' seams (tests). Under NODE_ENV=test the harvest
+   * runs only with `fetchImpl` and the website search only with `finder`
+   * (else skipped: test_env_no_fetch), so no suite reaches Brreg or the web.
+   */
+  brregDiscovery?: { fetchImpl?: typeof fetch; finder?: BrregWebsiteFinder; pauseMs?: number; perRowMs?: number };
 }
 
 function roundUsd(n: number): number {
@@ -2590,6 +2843,7 @@ export async function buildRfbEnrichmentPreview(db: Db, now: Date): Promise<RfbE
       ...(sel.a_url_only ? { a_url_only: sel.a_url_only } : {}),
       ...(sel.contact_email_not_in_knowledge ? { contact_email_not_in_knowledge: sel.contact_email_not_in_knowledge } : {}),
       ...(sel.contacted_verified_held ? { contacted_verified_held: sel.contacted_verified_held } : {}),
+      ...(sel.about_mismatch ? { about_mismatch: sel.about_mismatch } : {}),
       ...(step === "reverify" ? { note: "plus every row steps 1–4 change tonight (taken first, same cap)" } : {}),
     });
   }
@@ -2877,16 +3131,26 @@ async function runSteps(rc: RunContext): Promise<void> {
   let llmCapReached = false;
   let writesPaused = false;
 
-  const writePauseActive = (): boolean => {
-    try {
-      return enrichmentWritePauseBlock(() => db, "rfb") !== null;
-    } catch {
-      return true; // unreadable → fail closed, same as the routes
-    }
+  /** off | paused | fail_closed (unreadable → fail closed, same as the routes). */
+  const writePauseKind = () => rfbWritePauseKind(() => db);
+  const writePauseActive = (): boolean => writePauseKind() !== "off";
+  /**
+   * B5: does the write pause stop this writing step now? content_refresh in
+   * pause-repair mode passes a STORED pause (its rows are filtered to the
+   * about repair queue and each write is decided again by the refresh); a
+   * fail-closed pause stops it like every other step.
+   */
+  const writePauseStops = (step: RfbEnrichmentStep, pauseRepair: boolean): boolean => {
+    if (!WRITING_STEPS.has(step)) return false;
+    const kind = writePauseKind();
+    if (kind === "off") return false;
+    if (pauseRepair && step === "content_refresh" && kind === "paused") return false;
+    writesPaused = true;
+    return true;
   };
 
   /** Why the next row may not start (null = go). */
-  const stopBefore = (step: RfbEnrichmentStep, perRowLlm: number): string | null => {
+  const stopBefore = (step: RfbEnrichmentStep, perRowLlm: number, pauseRepair = false): string | null => {
     const t = clock();
     if (isRfbEnrichmentForbiddenHour(t)) {
       globalStop = "forbidden_hour";
@@ -2901,10 +3165,7 @@ async function runSteps(rc: RunContext): Promise<void> {
       llmCapReached = true;
       return "llm_cap_reached";
     }
-    if (WRITING_STEPS.has(step) && writePauseActive()) {
-      writesPaused = true;
-      return "enrichment_write_paused";
-    }
+    if (writePauseStops(step, pauseRepair)) return "enrichment_write_paused";
     return null;
   };
 
@@ -2940,15 +3201,23 @@ async function runSteps(rc: RunContext): Promise<void> {
   };
 
   /** Why a whole step may not start (null = go). */
-  const skipStep = (step: RfbEnrichmentStep, cap: number): string | null => {
+  const skipStep = (step: RfbEnrichmentStep, cap: number, pauseRepair = false): string | null => {
     if (globalStop) return globalStop;
     if (cap <= 0) return "cap_zero";
     // A step whose model call is optional per row still runs for the rows
     // that need none (RFB_ENRICHMENT_LLM_OPTIONAL_STEPS).
     const stepLlm = RFB_ENRICHMENT_LLM_OPTIONAL_STEPS.has(step) ? 0 : rfbEnrichmentLlmCallsPerRowMax(step);
     if (stepLlm > 0 && llmCapReached) return "llm_cap_reached";
-    if (WRITING_STEPS.has(step) && writesPaused) return "enrichment_write_paused";
-    return stopBefore(step, stepLlm);
+    // B5: the sticky flag yields only to a pause-repair content step while a
+    // STORED pause is live (a pause lifted mid-run keeps today's skip).
+    if (
+      WRITING_STEPS.has(step) &&
+      writesPaused &&
+      !(pauseRepair && step === "content_refresh" && writePauseKind() === "paused")
+    ) {
+      return "enrichment_write_paused";
+    }
+    return stopBefore(step, stepLlm, pauseRepair);
   };
 
   const finishStep = (sr: RfbEnrichmentStepReport, t0: number, llmBefore: number): void => {
@@ -2989,19 +3258,42 @@ async function runSteps(rc: RunContext): Promise<void> {
 
   const runRowStep = async (
     step: RfbEnrichmentStep,
-    run: (row: RfbEnrichmentCohortRow, rowLlm: number) => Promise<RfbEnrichmentRowOutcome>,
+    run: (row: RfbEnrichmentCohortRow, rowLlm: number, ctx: { pauseRepair: boolean }) => Promise<RfbEnrichmentRowOutcome>,
   ): Promise<void> => {
     const t0 = Date.now();
     const llmBefore = meter.calls;
     const sr = newStepReport(step, report.caps[step]);
-    const skip = skipStep(step, sr.cap);
+    // B5: content_refresh may run under a STORED rfb pause, for the about
+    // repair queue only (pause-repair mode); a fail-closed pause skips it.
+    const repairCapable = step === "content_refresh";
+    const skip = skipStep(step, sr.cap, repairCapable);
     if (skip) {
       sr.skipped_reason = skip;
       finishStep(sr, t0, llmBefore);
       return;
     }
+    const pauseRepair = repairCapable && writePauseKind() === "paused";
     if (step === "contact_extraction" || step === "content_refresh") await refreshCohortRows(db, cohort);
     const sel = await selectRfbEnrichmentStepRows(step, cohort, buildSelectionContext(db, now.getTime(), attempts), sr.cap);
+    // B5 pause-repair mode: only cohort rows (never a contacted row) whose
+    // CURRENT about is a queued mismatch value; every other row stays held.
+    const pauseRepairStats = pauseRepair
+      ? { held_by_pause: 0, attempted: 0, written: 0, refused: 0, agent_ids: [] as string[] }
+      : null;
+    if (pauseRepairStats) {
+      const cohortIds = new Set(cohort.rows.map((r) => r.id));
+      const keep = sel.rows.filter((r) => cohortIds.has(r.id) && rfbEnrichmentAboutMismatchHash(cohort, r) !== null);
+      pauseRepairStats.held_by_pause = sel.rows.length - keep.length;
+      sel.rows = keep;
+      // Nothing in the repair queue to take: the step reports the pause
+      // exactly as it did before the exception existed.
+      if (keep.length === 0) {
+        writesPaused = true;
+        sr.skipped_reason = "enrichment_write_paused";
+        finishStep(sr, t0, llmBefore);
+        return;
+      }
+    }
     sr.eligible = sel.eligible;
     sr.selected = sel.rows.length;
     if (Object.keys(sel.skipped).length > 0 || sel.a_url_only || sel.contact_email_not_in_knowledge || sel.contacted_verified_held) {
@@ -3012,6 +3304,20 @@ async function runSteps(rc: RunContext): Promise<void> {
         ...(sel.contacted_verified_held ? { contacted_verified_held: sel.contacted_verified_held } : {}),
       };
     }
+    // AK2: the about-mismatch repair counters (only when the stock count has
+    // mismatches queued): selected / repaired / waiting (+ reasons).
+    const mismatchRepair = sel.about_mismatch
+      ? {
+          eligible: sel.about_mismatch.eligible,
+          selected: sel.about_mismatch.selected,
+          attempted: 0,
+          repaired: 0,
+          waiting: 0,
+          waiting_reasons: {} as Record<string, number>,
+        }
+      : null;
+    if (mismatchRepair) sr.extra = { ...(sr.extra ?? {}), about_mismatch_repair: mismatchRepair };
+    if (pauseRepairStats) sr.extra = { ...(sr.extra ?? {}), write_pause_repair_exception: pauseRepairStats };
     const llmOptional = RFB_ENRICHMENT_LLM_OPTIONAL_STEPS.has(step);
     // Brreg outage guard (R3-NB1): consecutive brreg_contact_fetch_failed rows
     // are held back unstamped; a different outcome (or the end of the step)
@@ -3028,8 +3334,9 @@ async function runSteps(rc: RunContext): Promise<void> {
       // (it was taken for another field), so no reservation either.
       const productsNeedOwner =
         step === "content_refresh" && rfbEnrichmentNeedsOwnerActive(needsOwner.get(row.id)?.products, now.getTime());
-      const perRowLlm = productsNeedOwner ? 0 : rfbEnrichmentRowLlmCallsMax(step, row);
-      const stop = stopBefore(step, llmOptional ? 0 : perRowLlm);
+      // B5: pause-repair mode makes no product-name call (only about is written).
+      const perRowLlm = productsNeedOwner || pauseRepair ? 0 : rfbEnrichmentRowLlmCallsMax(step, row);
+      const stop = stopBefore(step, llmOptional ? 0 : perRowLlm, pauseRepair);
       if (stop) {
         sr.stopped_reason = stop;
         break;
@@ -3060,7 +3367,7 @@ async function runSteps(rc: RunContext): Promise<void> {
       const rowLlm = reserved ?? 0;
       let out: RfbEnrichmentRowOutcome;
       try {
-        out = await run(row, rowLlm);
+        out = await run(row, rowLlm, { pauseRepair });
       } catch (err) {
         out = { outcome: "error", written: false, changed: false, error: true, detail: errMessage(err) };
       }
@@ -3068,6 +3375,39 @@ async function runSteps(rc: RunContext): Promise<void> {
       // call can land AFTER this point (B1): keep at least the reservation.
       settleLlm(rowLlm, settledLlmCalls(out.outcome, out.stop, rowLlm, meter.calls - callsBefore));
       tally(sr, row.id, out);
+      if (pauseRepairStats) {
+        pauseRepairStats.attempted++;
+        if (out.write_pause_exception?.written) {
+          pauseRepairStats.written++;
+          pauseRepairStats.agent_ids.push(row.id);
+        } else if (out.outcome === "write_paused" || out.outcome === "enrichment_write_paused") {
+          pauseRepairStats.refused++;
+        }
+      }
+      // AK2: record the repair attempt on the stock row (repaired / waiting +
+      // reason). The rotation memory below decides when a waiting row is
+      // tried again, exactly as for any other content_refresh row.
+      const mismatchHash = step === "content_refresh" ? rfbEnrichmentAboutMismatchHash(cohort, row) : null;
+      if (mismatchHash && mismatchRepair) {
+        const repaired = out.about_repair?.written === true;
+        const reason = repaired ? "about_replaced" : (out.about_repair?.reason ?? out.outcome);
+        mismatchRepair.attempted++;
+        if (repaired) mismatchRepair.repaired++;
+        else {
+          mismatchRepair.waiting++;
+          mismatchRepair.waiting_reasons[reason] = (mismatchRepair.waiting_reasons[reason] ?? 0) + 1;
+        }
+        try {
+          recordAboutRepairAttempt(db, row.id, mismatchHash, {
+            repaired,
+            reason,
+            atIso: clock().toISOString(),
+            runId: report.run_id,
+          });
+        } catch (err) {
+          report.errors.push(`about repair bookkeeping failed for ${row.id}: ${errMessage(err)}`);
+        }
+      }
       if (step === "brreg_contact" && out.outcome === RFB_ENRICHMENT_BRREG_FETCH_FAILED) {
         pendingFetchFailed.push({ id: row.id, outcome: out.outcome });
         if (pendingFetchFailed.length >= RFB_ENRICHMENT_BRREG_OUTAGE_STREAK) {
@@ -3095,6 +3435,10 @@ async function runSteps(rc: RunContext): Promise<void> {
           }
         }
       }
+      // B5: in pause-repair mode a refused exception (e.g. the stored about
+      // changed) holds this row only; a fail-closed pause stops the next row
+      // in stopBefore.
+      if (out.stop === "enrichment_write_paused" && pauseRepair) continue;
       if (out.stop) {
         sr.stopped_reason = out.stop;
         if (out.stop === "enrichment_write_paused") writesPaused = true;
@@ -3179,6 +3523,120 @@ async function runSteps(rc: RunContext): Promise<void> {
     finishStep(sr, t0, llmBefore);
   }
 
+  // 2d (before) — Brreg discovery harvest + website search (slice 2b, K9):
+  // external HTTP, bounded by caps, the write deadline and the forbidden
+  // hour; no producer write; fail-soft (report.brreg_discovery).
+  {
+    const testEnv = process.env.NODE_ENV === "test";
+    const bd = rc.deps?.brregDiscovery;
+    const timeSkip = (): string | null => {
+      const t = clock();
+      if (globalStop) return globalStop;
+      if (isRfbEnrichmentForbiddenHour(t)) return "forbidden_hour";
+      if (rc.writeDeadline.getTime() - t.getTime() < RFB_ENRICHMENT_BRREG_DISCOVERY_MIN_REMAINING_MS) return "time_budget";
+      return null;
+    };
+    try {
+      ensureDiscoveryCandidateScreenTable(db);
+    } catch {
+      // the steps below report their own error
+    }
+
+    // harvest
+    const h0 = Date.now();
+    const capPages = resolveRfbEnrichmentBrregDiscoveryPagesCap();
+    const cursor = getRfbEnrichmentBrregDiscoveryCursor(db);
+    const hSkip =
+      timeSkip() ?? (capPages <= 0 ? "cap_zero" : null) ?? (testEnv && !bd?.fetchImpl ? "test_env_no_fetch" : null);
+    let harvest: BrregDiscoveryHarvestResult = {
+      pages_fetched: 0, units_seen: 0, stored_new: 0, updated: 0, with_hjemmeside: 0, skipped_dead: 0,
+      skipped_wholesale: 0, skipped_blocklisted: 0, removed: 0, errors: 0, stopped_reason: null,
+      cursor, next_cursor: cursor, wrapped: false,
+    };
+    if (!hSkip) {
+      await yieldToEventLoop();
+      harvest = await harvestBrregDiscoveryCandidates(db, {
+        cursor,
+        maxPages: capPages,
+        now: clock(),
+        fetchImpl: bd?.fetchImpl ?? fetch,
+        stopBefore: timeSkip,
+        pauseMs: bd?.pauseMs,
+      });
+      if (harvest.pages_fetched > 0) {
+        try {
+          setRfbEnrichmentBrregDiscoveryCursor(db, harvest.next_cursor, clock());
+        } catch (err) {
+          harvest.errors++;
+          if (!harvest.error) harvest.error = `cursor not stored: ${errMessage(err)}`.slice(0, 200);
+        }
+      }
+    }
+
+    // website search
+    const w0 = Date.now();
+    const capSearch = resolveRfbEnrichmentBrregWebsiteSearchCap();
+    const wSkip =
+      timeSkip() ?? (capSearch <= 0 ? "cap_zero" : null) ?? (testEnv && !bd?.finder ? "test_env_no_fetch" : null);
+    let search: BrregWebsiteSearchResult = {
+      selected: 0, searched: 0, found: 0, not_found: 0, abandoned: 0, errors: 0, stopped_reason: null, pending_left: 0,
+    };
+    if (!wSkip) {
+      await yieldToEventLoop();
+      const budgetMs = Math.min(
+        resolveRfbEnrichmentBrregWebsiteSearchMaxMs(),
+        rc.writeDeadline.getTime() - clock().getTime() - RFB_ENRICHMENT_BRREG_DISCOVERY_MIN_REMAINING_MS,
+      );
+      search = await runBrregWebsiteSearch(db, {
+        cap: capSearch,
+        now: clock(),
+        deadlineMs: Date.now() + Math.max(0, budgetMs),
+        finder: bd?.finder,
+        perRowMs: bd?.perRowMs,
+      });
+    }
+    report.brreg_discovery = {
+      harvest: { ...harvest, cap_pages: capPages, skipped_reason: hSkip, duration_ms: w0 - h0 },
+      website_search: { ...search, cap: capSearch, skipped_reason: wSkip, duration_ms: Date.now() - w0 },
+      stored: 0,
+      klar_stored: 0,
+    };
+  }
+
+  // 2d — discovery pre-screen: DB only, bounded, fail-soft (its own report key).
+  {
+    const t0 = Date.now();
+    const cap = resolveRfbEnrichmentDiscoveryPrescreenCap();
+    const t = clock();
+    const skip = globalStop
+      ?? (isRfbEnrichmentForbiddenHour(t) ? "forbidden_hour" : null)
+      ?? (t.getTime() >= rc.deadline.getTime() ? "time_budget" : null)
+      ?? (cap <= 0 ? "cap_zero" : null);
+    const empty: DiscoveryPrescreenResult = { selected: 0, screened: 0, klar: 0, dublett: 0, uten_nettside: 0, by_source: {}, errors: 0, unscreened_left: 0 };
+    let res: DiscoveryPrescreenResult = empty;
+    if (!skip) {
+      await yieldToEventLoop();
+      try {
+        res = await runDiscoveryPrescreen(db, { cap, now: clock() });
+      } catch (err) {
+        res = { ...empty, errors: 1, error: errMessage(err).slice(0, 200) };
+      }
+    }
+    report.discovery_prescreen = { ...res, cap, skipped_reason: skip, duration_ms: Date.now() - t0 };
+    if (report.brreg_discovery) {
+      try {
+        report.brreg_discovery.stored = (db.prepare(`SELECT COUNT(*) AS n FROM brreg_discovery_candidates`).get() as { n: number }).n;
+        report.brreg_discovery.klar_stored = (
+          db
+            .prepare(`SELECT COUNT(*) AS n FROM discovery_candidate_screen WHERE source = 'brreg' AND screen_status = 'klar'`)
+            .get() as { n: number }
+        ).n;
+      } catch {
+        // counts stay 0 (tables missing — the steps above reported it)
+      }
+    }
+  }
+
   // 3–4
   await runRowStep("contact_extraction", (row) =>
     exec.contactExtraction(row, {
@@ -3190,14 +3648,31 @@ async function runSteps(rc: RunContext): Promise<void> {
       },
     }),
   );
-  await runRowStep("content_refresh", (row, rowLlm) =>
-    exec.contentRefresh(
+  await runRowStep("content_refresh", (row, rowLlm, ctx) => {
+    // AK2: a stock-count about mismatch is handed to the refresh as such.
+    const mismatchHash = rfbEnrichmentAboutMismatchHash(cohort, row);
+    // B5 pause-repair mode: about only, and the refresh may ask for the one
+    // exception to the live pause (decided there, per row, fail closed).
+    const opts = {
+      // The product-name call only with this row's reservation in place.
+      ...(rowLlm > 0 && !ctx.pauseRepair ? { productNames: true } : {}),
+      // Taken only for the repair → about only (spec: descriptions untouched).
+      ...(mismatchHash
+        ? {
+            repairMismatchedAbout: {
+              storedValueHash: mismatchHash,
+              aboutOnly: ctx.pauseRepair || !!cohort.aboutRepairOnly?.has(row.id),
+              ...(ctx.pauseRepair ? { writePauseException: { runId: report.run_id } } : {}),
+            },
+          }
+        : {}),
+    };
+    return exec.contentRefresh(
       row,
       Math.min(Date.now() + RFB_ENRICHMENT_REFRESH_PER_ROW_MS, Date.now() + (rc.writeDeadline.getTime() - clock().getTime())),
-      // The product-name call only with this row's reservation in place.
-      rowLlm > 0 ? { productNames: true } : undefined,
-    ),
-  );
+      Object.keys(opts).length > 0 ? opts : undefined,
+    );
+  });
   // B3: needs_owner counts — active markers after the step, and the ones it set tonight.
   {
     const summary = summarizeRfbEnrichmentNeedsOwner(needsOwner, now.getTime());
@@ -3475,6 +3950,7 @@ function recordEnvelope(
       stopped_reason: s.stopped_reason,
       agent_ids: s.changed_agent_ids.slice(0, 100),
       ...(s.extra ? { extra: s.extra } : {}),
+      metric: true,
     },
   }));
   const reverifyIdx = report.steps.findIndex((s) => s.step === "reverify");
@@ -3502,6 +3978,7 @@ function recordEnvelope(
             est_cost_usd: roundUsd(llmCalls * usdPerCall),
             usd_per_call: usdPerCall,
             by_source: { ...meter.bySource },
+            metric: true,
           },
         },
         {
@@ -3514,6 +3991,7 @@ function recordEnvelope(
             ...(report.needs_owner ? { needs_owner: report.needs_owner } : {}),
             deadline_at: report.deadline_at,
             stopped_reason: report.stopped_reason,
+            metric: true,
           },
         },
         // Step 6 (OWNER_AUTO_UPDATES_ENABLED only): its own claim, so the
@@ -3541,6 +4019,7 @@ function recordEnvelope(
                 est_cost_usd: report.owner_refresh.est_cost_usd,
                 agent_ids: report.owner_refresh.changed_agent_ids.slice(0, 100),
                 errors: report.owner_refresh.errors,
+                metric: true,
               },
             }]
           : []),

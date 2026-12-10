@@ -25,6 +25,11 @@
 //        recipients with 0 candidates are listed under without_link, with no link
 //   GET  /admin/product-import/prepare/:campaign/log   → per recipient: extracted,
 //        opened, confirmed (count), «på lager» chosen (yes/no)
+//
+// dev-request 2026-11-29-rfb-vareforslag-uten-abonnement-og-gavekort-og-hel-liste-i-rapporten
+// (same flag, same X-Admin-Key check; read-only):
+//   GET  /admin/product-import/prepare/:campaign/candidates[?agent_id=] → every candidate per
+//        recipient (proposals new/changed/unchanged + excluded with reason); no e-mail, no token link
 
 import { Router, Request, Response } from "express";
 import {
@@ -36,6 +41,7 @@ import {
 } from "../services/product-import/dry-run";
 import {
   activeOutreachPrepareId,
+  getOutreachCandidates,
   getOutreachReport,
   OUTREACH_CAMPAIGN_RE,
   productImportOutreachAdminEnabledFor,
@@ -195,6 +201,18 @@ router.get("/prepare/:campaign", (req: Request, res: Response) => {
     return res.type("text/markdown; charset=utf-8").send(renderOutreachReportMd(report));
   }
   return res.json(report);
+});
+
+router.get("/prepare/:campaign/candidates", (req: Request, res: Response) => {
+  if (!requireOutreachFlag(res) || !requireAdmin(req, res)) return;
+  const campaign = String(req.params.campaign ?? "");
+  if (!OUTREACH_CAMPAIGN_RE.test(campaign)) return res.status(400).json({ error: "invalid_campaign" });
+  const agentId = typeof req.query?.agent_id === "string" && req.query.agent_id.trim() ? req.query.agent_id.trim() : null;
+  res.setHeader("Cache-Control", "no-store");
+  const list = getOutreachCandidates(campaign, { agentId });
+  if (!list) return res.status(404).json({ error: "Fant ingen forhåndsuttrekk for kampanjen" });
+  if (agentId && list.recipients.length === 0) return res.status(404).json({ error: "Mottakeren er ikke med i kampanjen" });
+  return res.json(list);
 });
 
 router.get("/prepare/:campaign/links", (req: Request, res: Response) => {

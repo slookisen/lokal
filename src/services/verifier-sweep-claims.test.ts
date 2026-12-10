@@ -140,7 +140,7 @@ export async function runVerifierSweepClaimsTests(opts: { log?: boolean } = {}):
   const poolClaims = await runSweepCapture(poolRows);
   const poolClaim = poolClaims?.find((c: any) => c.meta?.kind === "outreach_pool_added");
   assertEq(getSweepJob().outreach_pool_added, 2, "sweep pool: job counter = 2 stamped rows");
-  assertEq(poolClaim, { type: "db_state_change", value: 2, meta: { kind: "outreach_pool_added", detail: HOURLY_DETAIL } },
+  assertEq(poolClaim, { type: "db_state_change", value: 2, meta: { kind: "outreach_pool_added", detail: HOURLY_DETAIL, metric: true } },
     "sweep pool: recorded envelope posts outreach_pool_added=2 with the hourly detail");
   // Same rows through the hourly envelope give the same count and claim.
   const hourly: any = buildRunEnvelope({ run_id: "h", started_at: "s", finished_at: "f", results: poolRows as any });
@@ -155,7 +155,7 @@ export async function runVerifierSweepClaimsTests(opts: { log?: boolean } = {}):
   ];
   const reClaims = await runSweepCapture(reRows);
   assertEq(reClaims?.find((c: any) => c.meta?.kind === "outreach_pool_added"),
-    { type: "db_state_change", value: 0, meta: { kind: "outreach_pool_added", detail: HOURLY_DETAIL } },
+    { type: "db_state_change", value: 0, meta: { kind: "outreach_pool_added", detail: HOURLY_DETAIL, metric: true } },
     "sweep pool: re-verifications only -> outreach_pool_added present with 0");
   const hourlyRe: any = buildRunEnvelope({ run_id: "h2", started_at: "s", finished_at: "f", results: reRows as any });
   assertEq(hourlyRe.claims.find((c: any) => c.meta?.kind === "outreach_pool_added")?.value, 0,

@@ -226,6 +226,10 @@ function formatNok(n: number): string {
   return Number.isInteger(n) ? String(n) : n.toFixed(2).replace(".", ",");
 }
 
+/** v2 «Ny henteordre» HTML wrapper: the one font family for the whole mail (the sans-serif the tables use). */
+export const ORDER_MAIL_FONT_OPEN = '<div style="font-family:sans-serif">';
+export const ORDER_MAIL_FONT_CLOSE = "</div>";
+
 /** The payment line + subject for a notification (unchanged when `payment` is absent). */
 interface PaymentCopy { html: string; text: string; subject: string; intro?: string; link?: string }
 const DEFAULT_INTRO = "Du har fått en ny henteordre via Rett fra Bonden";
@@ -360,7 +364,10 @@ export function renderOrderNotificationEmailV2(order: OrderNotificationInput): R
   ].filter(Boolean);
   const buyerBlockText = buyerLinesText.length ? `\nKunde:\n${buyerLinesText.join("\n")}\n` : "";
 
-  const htmlContent = `
+  // Dev-request 2026-11-29 punkt 6: one font in the whole HTML mail. The
+  // tables already use sans-serif; the wrapper gives the paragraphs the same
+  // font instead of the mail client's default (often a serif). Text unchanged.
+  const htmlContent = `${ORDER_MAIL_FONT_OPEN}
 <p>Hei,</p>
 <p>${escHtml(pay.intro)}:</p>
 <table style="border-collapse:collapse;font-family:sans-serif">
@@ -377,7 +384,7 @@ Lenken er personlig for denne bestillingen. Ikke del den videre.</p>
 ${autoCloseLine ? `<p>${escHtml(autoCloseLine)}</p>\n` : ""}<p><a href="${allOrdersUrl}">Se alle bestillingene dine</a> (krever innlogging)</p>
 ${pay.html}
 <p>Hilsen<br>Rett fra Bonden</p>
-    `.trim();
+${ORDER_MAIL_FONT_CLOSE}`.trim();
 
   const textContent = `Hei,\n\n${pay.intro}.\nBestilling: ${orderRef}${order.pickup_time ? `\nHentetid: ${order.pickup_time}` : ""}${order.total_nok != null ? `\n${sumLabelOf(order)}: ${order.total_nok} kr` : ""}\n${buyerBlockText}\nVarer:\n${itemLines}\n\n${linkLabel} (personlig lenke, ikke del videre):\n${confirmUrl}\n\n${autoCloseLine ? autoCloseLine + "\n\n" : ""}Se alle bestillingene dine (krever innlogging): ${allOrdersUrl}\n\n${pay.text}\n\nHilsen\nRett fra Bonden`;
 

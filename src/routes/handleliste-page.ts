@@ -93,6 +93,9 @@ const COPY: Record<"no" | "en", Copy> = {
     producer_says: "Produsenten oppgir:",
     channels: "Salgskanaler:",
     availability: "Tilgjengelighet:",
+    // Dev-request 2026-11-29 småfeil punkt 1 (styret T9): the buyer never sees the raw value.
+    availability_in_stock: "På lager",
+    availability_out_of_stock: "Utsolgt",
     producer_confirmed: "Oppgitt av produsenten",
     food_ingredients: "Ingredienser:",
     food_allergens: "Allergener:",
@@ -165,6 +168,8 @@ const COPY: Record<"no" | "en", Copy> = {
     producer_says: "The producer states:",
     channels: "Sales channels:",
     availability: "Availability:",
+    availability_in_stock: "In stock",
+    availability_out_of_stock: "Out of stock",
     producer_confirmed: "Stated by the producer",
     food_ingredients: "Ingredients:",
     food_allergens: "Allergens:",
@@ -211,8 +216,10 @@ const COPY: Record<"no" | "en", Copy> = {
   },
 };
 
+// Plain CSS: shell() wraps extraCss in its own <style> tag. A nested <style>
+// here made the browser drop the first rule (.hl-wrap padding), so the
+// heading sat flush against the left edge on mobile.
 export const HANDELISTE_CSS = `
-<style>
   .hl-wrap{max-width:760px;margin:0 auto;padding:24px 16px 64px}
   .hl-wrap h1{font-size:1.8rem;margin:0 0 8px}
   .hl-lede{color:#41504a;margin:0 0 20px}
@@ -243,7 +250,7 @@ export const HANDELISTE_CSS = `
   .hl-handoff a{margin-right:12px}
   .hl-hint{font-size:.82rem;color:#7c877f}
   .hl-check{display:flex;gap:8px;align-items:flex-start;font-size:.88rem;margin:10px 0}
-</style>`;
+`;
 
 function escapeText(s: string): string {
   return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
@@ -411,6 +418,13 @@ const CLIENT_SCRIPT = `
     return String(C.__lang === 'en' && parts.length > 1 ? parts[1] : parts[0]);
   }
 
+  // Småfeil punkt 1 (styret T9): «På lager» / «Utsolgt»; any other or empty value shows no line.
+  function availabilityText(v){
+    if (v === 'in_stock') return C.availability_in_stock || '';
+    if (v === 'out_of_stock') return C.availability_out_of_stock || '';
+    return '';
+  }
+
   function offerNode(i, j, o){
     var p = o.producer || {};
     var id = 'hl-o-' + i + '-' + j;
@@ -435,7 +449,8 @@ const CLIENT_SCRIPT = `
     lbl.appendChild(mk('div', { cls: 'hl-meta', text: bits.join(' · ') }));
     if (isCat) lbl.appendChild(mk('div', { cls: 'hl-meta', text: C.category_match }));
     foodNodes(o).forEach(function(n){ lbl.appendChild(n); });
-    if (o.availability) lbl.appendChild(mk('div', { cls: 'hl-meta', text: C.availability + ' ' + String(o.availability) }));
+    var avail = availabilityText(o.availability);
+    if (avail) lbl.appendChild(mk('div', { cls: 'hl-meta', text: C.availability + ' ' + avail }));
     if (Array.isArray(p.salgskanaler) && p.salgskanaler.length) lbl.appendChild(mk('div', { cls: 'hl-meta', text: C.channels + ' ' + p.salgskanaler.join(', ') }));
     if (p.delivery_text) lbl.appendChild(mk('div', { cls: 'hl-meta', text: C.producer_says + ' ' + String(p.delivery_text) }));
     radio.addEventListener('change', function(){

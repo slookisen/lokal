@@ -42,7 +42,7 @@ import { aiDeliveriesTileFor } from "../services/profile-ai-deliveries-tile";
 import { aiClicksTileFor } from "../services/profile-ai-clicks-tile";
 import { TRAFFIC_YEAR_KEYS, trafficYearCell, trafficYearLangOf, type TrafficYear, type TrafficYearKey } from "../services/traffic-year-compute";
 import { filterQueryText } from "../services/search-tracking";
-import { getExperiencesAgentCard, OPPLEVAGENT_CUSTOM_GPT_URL } from "../services/experiences-agent-card";
+import { getExperiencesAgentCard, OPPLEVAGENT_CHATGPT_APP_URL } from "../services/experiences-agent-card";
 import { getJWKS } from "../services/agent-card-signing";
 import { getExperiencesOpenapi } from "../services/experiences-openapi";
 import { generalLimiter } from "../middleware/security";
@@ -174,7 +174,8 @@ import { EXPERIENCE_TAGS, type ExperienceTag } from "../services/experience-tags
 // imported here rather than duplicated, so each stamp keeps exactly one
 // reader.
 import { isGardssalgContactEmailFlaggedForReview } from "./opplevelser";
-import { emailRevealGuardEnabled, isCcBotUserAgent, revealEmailFor } from "../services/email-reveal-guard";
+import { emailRevealGuardEnabled, emailRevealTrapRetryAfterSeconds, isCcBotUserAgent, revealEmailFor } from "../services/email-reveal-guard";
+import { redactEmailsInText } from "../services/email-text-redact";
 import { EMAIL_TRAP_ROBOTS_DISALLOW, EMAIL_TRAP_ROUTE_PATHS, emailTrapHandler, emailTrapLinkFor } from "../services/email-reveal-trap";
 import {
   CONTACT_FORM_EMAIL_MAX, CONTACT_FORM_HONEYPOT_FIELD, CONTACT_FORM_MESSAGE_MAX, CONTACT_FORM_NAME_MAX,
@@ -2730,7 +2731,7 @@ ${oaSiteNav({ active: "hjem", lang, switcher: isOpplevagentLangSwitcherEnabled()
             <p>${S.agentsBody}</p>
             <ul class="endpoints" aria-label="${S.endpointsAria}">
               <li><a href="/.well-known/agent-card.json" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 8 H16 M8 12 H16 M8 16 H13" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg> Agent Card ↗</a></li>
-              <li><a href="${OPPLEVAGENT_CUSTOM_GPT_URL}" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M4 5 H20 V16 H9 L5 20 V16 H4 Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></svg> ChatGPT ↗</a></li>
+              <li><a href="${OPPLEVAGENT_CHATGPT_APP_URL}" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M4 5 H20 V16 H9 L5 20 V16 H4 Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></svg> ChatGPT ↗</a></li>
               <li><a href="/mcp" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 12 H16 M12 8 V16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg> MCP ↗</a></li>
               <li><a href="/openapi.json" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M3 12 H21 M12 3 C15 6 15 18 12 21 C9 18 9 6 12 3" fill="none" stroke="currentColor" stroke-width="2"/></svg> OpenAPI 3.1 ↗</a></li>
               <li><a href="/llms.txt" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M6 3 H14 L19 8 V21 H6 Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M14 3 V8 H19" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg> llms.txt ↗</a></li>
@@ -3121,9 +3122,9 @@ bygget for å bli oppdaget og spurt av AI-agenter. Tjenesten lar agenter finne
 turer, kurs og opplevelser filtrert på fylke, kommune, kategori, vær, sesong,
 gruppestørrelse, alder, pris, varighet og språk.
 ${catalogLine}
-## ChatGPT Custom GPT
+## ChatGPT-app
 
-ChatGPT Custom GPT — Opplevagent: https://chatgpt.com/g/g-6a3ab590a7f081919c528a15c6765a7d-opplevagent-finn-opplevelser-i-norge
+ChatGPT app — Opplevagent: ${OPPLEVAGENT_CHATGPT_APP_URL}
 
 ## MCP (Model Context Protocol) — Streamable HTTP
 
@@ -6599,6 +6600,34 @@ router.get(
       ? `linear-gradient(135deg,${meta.color} 0%,#0b2e29 75%)`
       : "linear-gradient(135deg,#0e3c36 0%,#0f5a50 100%)";
 
+    // epostUnderReview: Skive C(b)/AC4 — a flagged (domain-deviating) address
+    // is published NOWHERE on this page until a human resolves it: not in the
+    // visible fact row here, and not in the JSON-LD `email` further down (the
+    // structured-data copy is what AI assistants read, so hiding only one of
+    // the two would fix nothing). telefon is untouched — this gate is
+    // email-only.
+    const epostUnderReview = isGardssalgContactEmailFlaggedForReview(provider.field_provenance, provider.epost);
+    // S-D3b: a producer with the contact-form-only flag (CONTACT_FORM_EXPERIENCES
+    // on) shows a contact form instead of the e-mail row, «Vis e-post» and
+    // JSON-LD `email`; the guard is then asked about no e-mail (nothing
+    // counted). No form where the e-mail would not be shown anyway (none,
+    // under review, hidden, test producer — its POST is a 404). Switch off →
+    // the flag is not read, exactly as before.
+    const contactFormOnly = experiencesContactFormEnabled() && isExperiencesContactFormOnly(String(provider.id ?? ""));
+    const contactFormShown = contactFormOnly && gardssalgRevealableEmail(provider) !== null;
+    // Slice 4 (S-A1/S-A3): the e-mail this request may see, on top of the
+    // review gate. Switch off → null → exactly the line below as before.
+    const emailView = gardssalgProfileEmailView(req, provider, !contactFormOnly && provider.epost && !epostUnderReview ? provider.epost : null);
+    const emailShown = !contactFormOnly && (emailView === null || emailView === "show");
+    // S-A6a («fritekst»): where this request does not get the stored e-mail
+    // (guard on and withheld, CCBot or under review, or contact-form-only), an
+    // address in the about / visit / opening-hours free text (and its
+    // published translation) is replaced too — body, JSON-LD `description`.
+    // Decided above «Om produsenten» for that reason; the guard is asked
+    // exactly as before. Switches off → the text as before.
+    const redactFreeText = (emailView !== null || contactFormOnly) && !!provider.epost && !(!epostUnderReview && emailShown);
+    const freeText = <V,>(v: V): V => (redactFreeText ? redactEmailsInText(v) : v);
+
     // "Om produsenten" — real enriched copy (about_text) when the multi-page-
     // crawl slice has filled it; otherwise the same honest fallback as before
     // (real hjemmeside link when we have one, placeholder copy otherwise).
@@ -6623,7 +6652,7 @@ router.get(
       ? `${provider.navn}${meta ? " – " + meta.label.toLowerCase() : ""}${sted ? " i " + sted : ""}. Profil på Opplevagent med kontaktinformasjon der den finnes.`
       : L.gsMeta(provider.navn, sted || "");
     const aboutBody = hasRealAbout
-      ? `<p>${escapeHtml(tr.about_text || (provider.about_text as string))}</p>`
+      ? `<p>${escapeHtml(freeText(tr.about_text || (provider.about_text as string)))}</p>`
       : site
       ? `<p>${escapeHtml(provider.navn)} er en lokal drikkeprodusent${sted ? " i " + escapeHtml(sted) : ""}. Les mer om produsenten og produktene på <a href="${gsSiteHref}" target="_blank" rel="noopener nofollow">${escapeHtml(hostOf(site))}</a>.</p>`
       : `<p>${escapeHtml(provider.navn)} er en lokal drikkeprodusent${sted ? " i " + escapeHtml(sted) : ""}. Utfyllende presentasjon publiseres fortløpende.</p>`;
@@ -6635,7 +6664,7 @@ router.get(
       && !isJunkDescription(provider.visit_text)
       && !looksTruncatedMidWord(provider.visit_text);
     const visitBody = hasRealVisit
-      ? `<p>${escapeHtml(tr.visit_text || (provider.visit_text as string))}</p>`
+      ? `<p>${escapeHtml(freeText(tr.visit_text || (provider.visit_text as string)))}</p>`
       : `<p>Spør ${escapeHtml(provider.navn)} direkte om det går an å komme på besøk.</p>`;
 
     // Practical info — only rows we actually have data for. Sesong/varighet/
@@ -6648,28 +6677,9 @@ router.get(
       provider.opening_hours_text && provider.opening_hours_text.trim()
       && !isJunkDescription(provider.opening_hours_text)
       && !looksTruncatedMidWord(provider.opening_hours_text)
-    ) facts.push([L.gsHours, escapeHtml(tr.opening_hours_text || provider.opening_hours_text)]);
+    ) facts.push([L.gsHours, escapeHtml(freeText(tr.opening_hours_text || provider.opening_hours_text))]);
     if (site) facts.push([L.gsSite, `<a href="${gsSiteHref}" target="_blank" rel="noopener nofollow">${escapeHtml(hostOf(site))}</a>`]);
     if (isDisplayablePhone(provider.telefon)) facts.push([L.phone, `<a href="tel:${escapeHtml(provider.telefon)}"${gsId ? profileLinkBeaconAttrs("gardssalg", gsId, "phone") : ""}>${escapeHtml(provider.telefon)}</a>`]);
-    // epostUnderReview: Skive C(b)/AC4 — a flagged (domain-deviating) address
-    // is published NOWHERE on this page until a human resolves it: not in the
-    // visible fact row here, and not in the JSON-LD `email` further down (the
-    // structured-data copy is what AI assistants read, so hiding only one of
-    // the two would fix nothing). telefon is untouched — this gate is
-    // email-only.
-    const epostUnderReview = isGardssalgContactEmailFlaggedForReview(provider.field_provenance, provider.epost);
-    // S-D3b: a producer with the contact-form-only flag (CONTACT_FORM_EXPERIENCES
-    // on) shows a contact form instead of the e-mail row, «Vis e-post» and
-    // JSON-LD `email`; the guard is then asked about no e-mail (nothing
-    // counted). No form where the e-mail would not be shown anyway (none,
-    // under review, hidden, test producer — its POST is a 404). Switch off →
-    // the flag is not read, exactly as before.
-    const contactFormOnly = experiencesContactFormEnabled() && isExperiencesContactFormOnly(String(provider.id ?? ""));
-    const contactFormShown = contactFormOnly && gardssalgRevealableEmail(provider) !== null;
-    // Slice 4 (S-A1/S-A3): the e-mail this request may see, on top of the
-    // review gate. Switch off → null → exactly the line below as before.
-    const emailView = gardssalgProfileEmailView(req, provider, !contactFormOnly && provider.epost && !epostUnderReview ? provider.epost : null);
-    const emailShown = !contactFormOnly && (emailView === null || emailView === "show");
     if (provider.epost && !epostUnderReview && emailShown) facts.push([L.gsEmail, `<a href="mailto:${escapeHtml(provider.epost)}"${gsId ? profileLinkBeaconAttrs("gardssalg", gsId, "email") : ""}>${escapeHtml(provider.epost)}</a>`]);
     else if (emailView === "reveal") facts.push([L.gsEmail, `<a href="${escapeHtml(gardssalgEmailRevealPath(slug, uiLang))}" rel="nofollow">${escapeHtml(L.gsEmailReveal)}</a>`]);
     else if (contactFormShown) facts.push([GARDSSALG_CONTACT_FORM_COPY[uiLang].label, gardssalgContactFormCell(slug, uiLang)]);
@@ -6769,8 +6779,9 @@ router.get(
     // as before. Gated on the same `hasRealAbout` render-guard as aboutBody
     // above (2026-08-12, arbeidspunkt 5) — a junk/truncated about_text must
     // not leak into JSON-LD just because it's hidden from the visible body.
+    const ldAbout = hasRealAbout ? freeText(provider.about_text!.trim()) : "";
     const ldDescription = hasRealAbout
-      ? (provider.about_text!.trim().length > 300 ? provider.about_text!.trim().slice(0, 300).trim() + "…" : provider.about_text!.trim())
+      ? (ldAbout.length > 300 ? ldAbout.slice(0, 300).trim() + "…" : ldAbout)
       : metaDesc;
     const ld: Record<string, unknown> = {
       "@context": "https://schema.org",
@@ -7089,6 +7100,18 @@ ${oaSiteFooter({ lang: uiLang })}
       }
       if (isCcBotUserAgent(req.get("user-agent"))) {
         res.status(403).send(page(title, `<p>${en ? "The e-mail address is not shown to this client." : sv ? "E-postadressen visas inte för den här klienten." : "E-postadressen vises ikke for denne klienten."}</p>${back}`));
+        return;
+      }
+      // S-A6b: trap-blocked → Retry-After = the block's remaining time and
+      // neutral text (no hourly limit was reached).
+      const trapRetry = emailRevealTrapRetryAfterSeconds(req, "experiences");
+      if (trapRetry !== null) {
+        res.setHeader("Retry-After", String(trapRetry));
+        res.status(429).send(page(title, `<p>${en
+          ? "The e-mail address cannot be shown from here right now. Please try again later, or contact the producer by phone or through their website."
+          : sv
+            ? "E-postadressen kan inte visas härifrån just nu. Försök igen senare, eller kontakta producenten per telefon eller via webbplatsen."
+            : "E-postadressen kan ikke vises herfra akkurat nå. Prøv igjen senere, eller kontakt produsenten på telefon eller via nettsiden."}</p>${back}`));
         return;
       }
       res.setHeader("Retry-After", "3600");

@@ -164,7 +164,7 @@ const ENV_KEYS = [
 type EnvKey = (typeof ENV_KEYS)[number];
 
 const LONG_ABOUT =
-  "Vi driver en liten gård i Valdres med sau og bier, og selger lammekjøtt, honning og ull direkte fra gården hele året.";
+  "Gården driver en liten gård i Valdres med sau og bier, og selger lammekjøtt, honning og ull direkte fra gården hele året.";
 
 export async function runRfbEnrichmentNightlyTests(opts: { log?: boolean } = {}): Promise<TestSummary> {
   const log = opts.log ?? false;
@@ -640,6 +640,8 @@ export async function runRfbEnrichmentNightlyTests(opts: { log?: boolean } = {})
         ],
         "h3: one claim per step in order, then LLM and totals",
       );
+      // dev-request 2026-11-29-verifier-krav-uten-probe-merkes-metrikk slice 2: no rfb_enrichment_* kind has a platform-verifier §4 probe.
+      assertTrue(claims.every((c: any) => c.meta?.metric === true), "h3b: every claim carries meta.metric === true");
       const need = ["attempted", "written", "rejected", "rejected_reasons", "llm_calls", "est_cost_usd", "re_verified", "new_verified", "new_in_pool", "skipped_reason", "stopped_reason", "agent_ids"];
       assertTrue(claims.slice(0, 7).every((c: any) => need.every((k) => k in (c.meta ?? {}))), "h4: every step claim carries attempted/written/rejected(+reasons)/LLM/cost/re-verified/new verified/new in pool");
       const cr = claims.find((c: any) => c.meta?.kind === "rfb_enrichment_step_content_refresh");
@@ -1040,6 +1042,8 @@ export async function runRfbEnrichmentNightlyTests(opts: { log?: boolean } = {})
       const meta = JSON.parse(env[0]?.claims ?? "[]")[0]?.meta ?? {};
       assertEq([t3.noRunEnvelopeRecorded, env.length, env[0]?.run_id, env[0]?.status], [true, 1, "run-2026-10-11-rfb-enrichment-nightly-no-run", "partial"], "t2: when the window has ended without a run: one partial envelope");
       assertEq([meta.kind, meta.reason, meta.lock_held_skips, meta.last_lock_holder?.run_id], ["rfb_enrichment_no_run", "verifier_tick_lock_held", 2, "run-held-lokal-agent-verifier-tick"], "t2: with the reason and the lock holder");
+      // dev-request 2026-11-29-verifier-krav-uten-probe-merkes-metrikk slice 2b (review N3): no §4 probe for rfb_enrichment_no_run.
+      assertEq(meta.metric, true, "t2b: the no-run claim carries meta.metric === true");
       const t4 = await job.tickRfbEnrichmentNightly({ now: at("03:30"), lastRunAt: t3.lastRunAt, deps, processStartedAt: started });
       assertEq([t4.noRunEnvelopeRecorded ?? false, count("runs")], [false, 1], "t3: at most once per night");
       db.prepare(`DELETE FROM orchestrator_locks`).run();
@@ -1418,7 +1422,7 @@ export async function runRfbEnrichmentNightlyTests(opts: { log?: boolean } = {})
 
       const PAGE =
         `<html><head><title>Grønt Gård</title></head><body><h1>Grønt Gård</h1>` +
-        `<p>Vi selger grønnsaker, honning og lammekjøtt rett fra gården.</p></body></html>`;
+        `<p>Gården selger grønnsaker, honning og lammekjøtt rett fra gården.</p></body></html>`;
       const fetched: string[] = [];
       (globalThis as any).fetch = async (url: any) => {
         fetched.push(String(url));
@@ -1524,7 +1528,7 @@ export async function runRfbEnrichmentNightlyTests(opts: { log?: boolean } = {})
         `<html><head><title>Gård</title></head><body><h1>Gården</h1><p>${body}</p></body></html>`;
       const PAGES: Record<string, string> = {
         "pn-hag.no": page("Fra fjøset: Helmelk, Skummamelk og Sjokolademelk. [hag]"),
-        "pn-genres.no": page("Vi selger egg og honning. [genres]"),
+        "pn-genres.no": page("Gården selger egg og honning. [genres]"),
         "www.facebook.com": page("Helmelk og Skummamelk på Facebook. [fb]"),
         "pn-real.no": page("Lammepølse og spekeskinke. [real]"),
         "pn-c1.no": page("Gårdsegg og honning fra egne bikuber. [c1]"),

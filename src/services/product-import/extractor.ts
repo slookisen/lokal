@@ -33,6 +33,7 @@ import {
   type RobotsPolicy,
 } from "./robots";
 import {
+  applyVariantNames,
   parseJsonLdProducts,
   parseShopifyProductsJson,
   parseWooStoreProducts,
@@ -517,9 +518,14 @@ export async function extractProductsFromWebsite(
     result.products = dedupeCap(kept);
     // Flag off: the site's stock status is not carried at all (as before).
     // The LLM tier never states one (unknown).
-    if (tier === "llm" || !productImportStockReadEnabled(deps.env ?? process.env)) {
+    const stockRead = productImportStockReadEnabled(deps.env ?? process.env);
+    if (tier === "llm" || !stockRead) {
       for (const p of result.products) delete p.stock_status;
     }
+    // Variant names (point 2): sold-out variants left out only with the
+    // stock read on; recomputed on every fetch, so a variant back in stock
+    // is listed again.
+    for (const p of result.products) applyVariantNames(p, stockRead);
     return finish("ok");
   };
 
@@ -528,8 +534,10 @@ export async function extractProductsFromWebsite(
   if (allowedByRobots(shopifyUrl)) {
     const r = await doFetch(shopifyUrl, "json", true);
     if (r.ok) {
-      const items = parseShopifyProductsJson(r.html, origin, allowed);
-      if (items.length > 0) return done("shopify", items);
+      const shopifyExcluded: ExcludedCandidate[] = [];
+      const items = parseShopifyProductsJson(r.html, origin, allowed, shopifyExcluded);
+      result.excluded.push(...shopifyExcluded);
+      if (items.length > 0 || shopifyExcluded.length > 0) return done("shopify", items);
     }
   }
 

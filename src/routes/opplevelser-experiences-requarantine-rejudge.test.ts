@@ -312,6 +312,9 @@ export function runOpplevelserExperiencesRequarantineRejudgeTests(
           judgeCalls++;
           const body = JSON.parse(init?.body ?? "{}");
           const promptText: string = body?.messages?.[0]?.content ?? "";
+          if (promptText.includes("Infratur")) {
+            return { ok: false, status: 400, statusText: "Bad Request", text: async () => "credit balance too low", json: async () => ({}) } as unknown as Response;
+          }
           if (promptText.includes("Mismatchtur")) return mkAnthropicResponse("MISMATCH\nFortsatt feil innhold.");
           return mkAnthropicResponse("MATCH\nStemmer med kilden.");
         }
@@ -516,6 +519,113 @@ export function runOpplevelserExperiencesRequarantineRejudgeTests(
           [],
           "rq-8a: after apply, the fixed 2026-09-13 window is now EMPTY — every candidate this call touched (restored, held, or re-affirmed mismatch) got its admission_checked_at advanced to the real current time by the re-stamp, so none remain inside a fixed historical window any more, even rq-still-mismatch (whose admission_verdict is still 'mismatch:', just no longer IN this window)",
         );
+      }
+
+      // ── (h) include_unresolved (AK4) + infra failure leaves the stamp (AK3) ──
+      {
+        const OUTAGE = "2026-11-25 12:00:00";
+        const OSINCE = "2026-11-25T00:00:00Z";
+        const OUNTIL = "2026-11-26T23:59:59Z";
+        const ins = (id: string, title: string, verdict: string, url: string) =>
+          insertExperience.run({
+            id, title, slug: id, description: "Tur.", category: "aktivitet", price_band: "standard", price_from: 300,
+            evidence_url: url, verification_status: "needs_review", confidence: "high", canonical_id: null,
+            provider_id: "prov-active", admission_verdict: verdict, admission_checked_at: OUTAGE,
+          });
+        ins("rq-unres-a", "Matchtur uavklart", "unresolved: dommer-API svarte status 400 — avvist fail-closed", "https://good.no/matchtur");
+        // Admission conditions for an unresolved: row on MATCH (bulk-load parity): verified source.
+        expDb.prepare(`UPDATE experiences SET evidence_url_verification = ? WHERE id = ?`).run(JSON.stringify({ verified: true }), "rq-unres-a");
+        ins("rq-unres-infra", "Infratur uavklart", "unresolved: dommer-API svarte status 400 — avvist fail-closed", "https://good.no/matchtur");
+        ins("rq-mism-b", "Mismatchtur utenfor", "mismatch: (outage window, genuinely wrong)", "https://mismatch.no/mismatchtur");
+
+        const without = await callRoute(opplevelserRouter, {
+          method: "POST", url: "/admin/experiences-requarantine-rejudge", headers: adminHeaders,
+          body: { since: OSINCE, until: OUNTIL },
+        });
+        assertEq((without.body.results as any[]).map((x) => x.id).sort(), ["rq-mism-b"], "rq-9a (AK4): without include_unresolved only the mismatch: row is listed");
+
+        const withField = await callRoute(opplevelserRouter, {
+          method: "POST", url: "/admin/experiences-requarantine-rejudge", headers: adminHeaders,
+          body: { since: OSINCE, until: OUNTIL, include_unresolved: true },
+        });
+        assertEq(withField.body.dry_run, true, "rq-9b: still a dry-run");
+        assertEq((withField.body.results as any[]).map((x) => x.id).sort(), ["rq-mism-b", "rq-unres-a", "rq-unres-infra"], "rq-9c (AK4): with include_unresolved the unresolved: rows in the window are listed too");
+        assertEq(snapshot("rq-unres-a").admission_checked_at, OUTAGE, "rq-9d: dry-run wrote nothing");
+        assertEq(withField.body.counts.infra_failure, 1, "rq-9e: counts.infra_failure reports the judge outage row");
+
+        // AK3: apply while the judge is down for one row — its stamp must not move.
+        const applied = await callRoute(opplevelserRouter, {
+          method: "POST", url: "/admin/experiences-requarantine-rejudge", headers: adminHeaders,
+          body: { since: OSINCE, until: OUNTIL, include_unresolved: true, dry_run: false },
+        });
+        assertEq(applied.status, 200, "rq-9f: apply with include_unresolved -> 200");
+        assertEq(snapshot("rq-unres-infra"), { verification_status: "needs_review", admission_verdict: "unresolved: dommer-API svarte status 400 — avvist fail-closed", admission_checked_at: OUTAGE }, "rq-9g (AK3): a technical judge failure leaves verdict and admission_checked_at untouched");
+        assertEq(snapshot("rq-unres-a").verification_status, "verified", "rq-9h: an unresolved: row whose live page now MATCHes (and meets the admission conditions) is restored");
+      }
+
+      // ── (i) B1: unresolved: rows are restored ONLY on a fresh MATCH + admission conditions ──
+      {
+        const U = "2026-11-27 12:00:00";
+        const USINCE = "2026-11-27T00:00:00Z";
+        const UUNTIL = "2026-11-27T23:59:59Z";
+        const STAMP = "unresolved: henting av evidensside feilet";
+        const ins = (id: string, title: string, verdict: string, url: string, provider = "prov-active") =>
+          insertExperience.run({
+            id, title, slug: id, description: "Tur.", category: "aktivitet", price_band: "standard", price_from: 300,
+            evidence_url: url, verification_status: "needs_review", confidence: "high", canonical_id: null,
+            provider_id: provider, admission_verdict: verdict, admission_checked_at: U,
+          });
+        const verifySource = (id: string) =>
+          expDb.prepare(`UPDATE experiences SET evidence_url_verification = ? WHERE id = ?`).run(JSON.stringify({ verified: true }), id);
+        ins("rq-u-dead", "Deadtur uavklart", STAMP, "http://localhost/rq-u-dead");
+        verifySource("rq-u-dead");
+        ins("rq-u-parked", "Parkedtur uavklart", STAMP, "https://sedo.com/search?domain=lapsed-u.no");
+        verifySource("rq-u-parked");
+        ins("rq-u-match-ok", "Matchtur ok", STAMP, "https://good.no/matchtur");
+        verifySource("rq-u-match-ok");
+        ins("rq-u-match-nosrc", "Matchtur uten kilde", STAMP, "https://good.no/matchtur");
+        ins("rq-u-match-nobrreg", "Matchtur uten brreg", STAMP, "https://good.no/matchtur", "prov-inactive");
+        verifySource("rq-u-match-nobrreg");
+        ins("rq-m-dead", "Deadtur mismatch", "mismatch: (dead page misjudged)", "http://localhost/rq-m-dead");
+
+        const dry = await callRoute(opplevelserRouter, {
+          method: "POST", url: "/admin/experiences-requarantine-rejudge", headers: adminHeaders,
+          body: { since: USINCE, until: UUNTIL, include_unresolved: true },
+        });
+        const byId = (body: any, id: string) => (body.results as any[]).find((x) => x.id === id);
+        for (const id of ["rq-u-dead", "rq-u-parked"]) {
+          const r = byId(dry.body, id);
+          assertEq(r.eligible, false, `rq-10a: ${id} dry-run not eligible`);
+          assertTrue(String(r.would_be_action).includes("ingen statusendring"), `rq-10b: ${id} dry-run says no status change`);
+        }
+        assertEq(byId(dry.body, "rq-u-match-ok").eligible, true, "rq-10c: unresolved + MATCH + admission conditions -> eligible");
+        assertEq(byId(dry.body, "rq-u-match-nosrc").eligible, false, "rq-10d: unresolved + MATCH without verified source -> not eligible");
+        assertTrue(String(byId(dry.body, "rq-u-match-nosrc").would_be_action).includes("source_verified"), "rq-10e: dry-run names the missing admission condition");
+        assertEq(byId(dry.body, "rq-u-match-nobrreg").eligible, false, "rq-10f: unresolved + MATCH without brreg_active -> not eligible");
+        assertEq(byId(dry.body, "rq-m-dead").eligible, true, "rq-10g: mismatch: row + dead page still restorable (unchanged)");
+
+        await callRoute(opplevelserRouter, {
+          method: "POST", url: "/admin/experiences-requarantine-rejudge", headers: adminHeaders,
+          body: { since: USINCE, until: UUNTIL, include_unresolved: true, dry_run: false },
+        });
+        assertEq(snapshot("rq-u-dead").verification_status, "needs_review", "rq-10h (B1a): unresolved: row + dead page stays needs_review");
+        assertEq(snapshot("rq-u-parked").verification_status, "needs_review", "rq-10i (B1b): unresolved: row + parked page stays needs_review");
+        assertTrue((snapshot("rq-u-dead").admission_verdict ?? "").startsWith("unresolved:"), "rq-10j: dead page re-stamps the verdict as unresolved:");
+        assertEq(snapshot("rq-u-match-ok").verification_status, "verified", "rq-10k (B1c): unresolved: + MATCH + admission conditions -> verified");
+        assertEq(snapshot("rq-u-match-nosrc").verification_status, "needs_review", "rq-10l: unresolved: + MATCH without verified source stays needs_review");
+        assertEq(snapshot("rq-u-match-nobrreg").verification_status, "needs_review", "rq-10m: unresolved: + MATCH without brreg_active stays needs_review");
+        assertEq(snapshot("rq-m-dead").verification_status, "verified", "rq-10n (B1d): mismatch: row + dead page restored as before");
+      }
+
+      // ── (j) N4: technical judge failure wording ──
+      {
+        const r = await callRoute(opplevelserRouter, {
+          method: "POST", url: "/admin/experiences-requarantine-rejudge", headers: adminHeaders,
+          body: { since: "2026-11-25T00:00:00Z", until: "2026-11-26T23:59:59Z", include_unresolved: true },
+        });
+        const infra = (r.body.results as any[]).find((x) => x.id === "rq-unres-infra");
+        assertTrue(String(infra.would_be_action).includes("teknisk dommerfeil, ikke stemplet"), "rq-11a (N4): dry-run wording for a technical failure");
+        assertTrue(!String(infra.would_be_action).includes("admission_verdict stemplet (unresolved)"), "rq-11b (N4): no longer claims a stamp");
       }
     } finally {
       globalThis.fetch = prevFetch;

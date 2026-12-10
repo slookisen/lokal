@@ -223,6 +223,19 @@ export function trafficYearPeriodLabel(since: string | null, lang: TrafficYearLa
 }
 
 /**
+ * The value a «Med i AI-søk» tile shows at 0 while the counting is younger
+ * than the window: «Fra 4. okt. 2026» / «From 4 Oct 2026» / «Från …», the way
+ * «Klikk fra AI-svar» reads at 0 (profile-ai-clicks-tile.ts). "" for the
+ * whole window (null), where a 0 tile stays hidden.
+ */
+export function trafficYearFromLabel(since: string | null, lang: TrafficYearLang = "nb"): string {
+  if (since === null || Number.isNaN(dayMs(since))) return "";
+  const locale = lang === "en" ? "en-GB" : lang === "sv" ? "sv-SE" : "nb-NO";
+  const d = new Date(dayMs(since)).toLocaleDateString(locale, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+  return (lang === "en" ? "From " : lang === "sv" ? "Från " : "Fra ") + d;
+}
+
+/**
  * The `year` block of GET /api/traffic-stats: the five numbers with their
  * start dates (null = the whole window). null while it is not available.
  */

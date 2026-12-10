@@ -424,9 +424,9 @@ function configFor(pauseBlock: () => EnrichmentWritePausedBody | null): Proposal
     ledgerVertical: "dental",
     writtenId: (r) => (r.result === "written" && typeof r.agent_id === "string" ? r.agent_id : null),
     claims: ({ written, processed, totals }) => [
-      { type: "db_state_change", value: written, meta: { kind: "dental_triage_judgements_applied", source: "dental_triage_judgement_job" } },
-      { type: "db_state_change", value: processed, meta: { kind: "dental_triage_judgements_processed" } },
-      { type: "db_state_change", value: totals.avvis ?? 0, meta: { kind: "dental_triage_judgements_rejected_rows", source: "dental_triage_judgement_job" } },
+      { type: "db_state_change", value: written, meta: { kind: "dental_triage_judgements_applied", source: "dental_triage_judgement_job", metric: true } },
+      { type: "db_state_change", value: processed, meta: { kind: "dental_triage_judgements_processed", metric: true } },
+      { type: "db_state_change", value: totals.avvis ?? 0, meta: { kind: "dental_triage_judgements_rejected_rows", source: "dental_triage_judgement_job", metric: true } },
     ],
     extraEvidence: [{ claimIdx: 2, id: (r) => (r.result === "written" && r.decision === "AVVIS" && typeof r.agent_id === "string" ? r.agent_id : null) }],
   };

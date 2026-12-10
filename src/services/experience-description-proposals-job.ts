@@ -51,9 +51,24 @@
 // BUDGET. At most EXPERIENCE_PROPOSALS_FILES_PER_TICK (2) unprocessed files
 // per tick, oldest date directory first, file names ascending within a
 // date; only date directories from the last 14 UTC days are listed.
+//
+// LOCKED-OVERWRITE CLAIM (governance decision V47, 2026-12-06). The charter
+// guardrail `locked_overwrite_rate` (hard, MUST be ~0) had no source; this
+// job is it — claim index 2, meta.kind "locked_overwrite_rate", value =
+// locked_overwrites / written (0 when nothing was written). The count is
+// measured INDEPENDENTLY of the apply function's own lock gate (the guardrail
+// exists to catch that gate failing): before each real (non-dry-run) apply
+// the item ids' rows are read and their owner lock (isExperienceOwnerLocked:
+// content_source manual/claim) snapshotted; afterwards every `written`
+// result whose row was locked before the write is counted as
+// totals.locked_overwrites, which the shared queue sums across files. The
+// lock is the OWNER lock, not isExperienceContentLocked: this writer only
+// ever targets published (verified) rows, so the published half of that
+// lock would flag every legitimate write.
 
 import type Database from "better-sqlite3";
 import type { PrewrittenExperienceDescriptionsResult } from "../routes/opplevelser";
+import { isExperienceOwnerLocked } from "./experience-store";
 import {
   PROPOSAL_QUEUE_FILES_PER_TICK,
   PROPOSAL_QUEUE_MAX_AGE_DAYS,
@@ -138,6 +153,38 @@ async function defaultApply(): Promise<ApplyFn> {
   return (await import("../routes/opplevelser")).applyPrewrittenExperienceDescriptions as unknown as ApplyFn;
 }
 
+/** Ids (as the write path trims them) of the item rows that are owner-locked
+ *  right now — read straight from the experiences table, never from apply. */
+function ownerLockedItemIds(db: Database.Database, rawItems: unknown): Set<string> {
+  if (!Array.isArray(rawItems)) return new Set();
+  const ids = Array.from(new Set(
+    rawItems
+      .map((r) => (r && typeof r === "object" && typeof (r as { id?: unknown }).id === "string" ? (r as { id: string }).id.trim() : ""))
+      .filter((id) => id !== ""),
+  ));
+  if (ids.length === 0) return new Set();
+  const rows = db
+    .prepare(`SELECT id, content_source FROM experiences WHERE id IN (${ids.map(() => "?").join(",")})`)
+    .all(...ids) as Array<{ id: string; content_source: string | null }>;
+  return new Set(rows.filter((r) => isExperienceOwnerLocked(r)).map((r) => r.id));
+}
+
+/** Wraps apply with the independent pre-write lock snapshot (header:
+ *  LOCKED-OVERWRITE CLAIM). Dry runs pass straight through. */
+export function withLockedOverwriteCount(apply: ApplyFn): ApplyFn {
+  return async (db, rawItems, opts) => {
+    if (opts.dryRun) return apply(db, rawItems, opts);
+    const lockedBefore = ownerLockedItemIds(db, rawItems);
+    const out = await apply(db, rawItems, opts);
+    if (!out.ok) return out;
+    const locked_overwrites = out.results.filter((r) => r.result === "written" && typeof r.id === "string" && lockedBefore.has(r.id)).length;
+    if (locked_overwrites > 0) {
+      console.error(`[experience-proposals] LOCKED OVERWRITE: ${locked_overwrites} written row(s) were owner-locked before the write`);
+    }
+    return { ...out, totals: { ...out.totals, locked_overwrites } } as PrewrittenExperienceDescriptionsResult;
+  };
+}
+
 function configFor(apply: ApplyFn): ProposalQueueConfig {
   return {
     dir: EXPERIENCE_PROPOSALS_DIR,
@@ -148,12 +195,24 @@ function configFor(apply: ApplyFn): ProposalQueueConfig {
     failuresTable: "experience_description_proposal_failures",
     enabled: experienceProposalsJobEnabled,
     validate: validateExperienceProposalFile,
-    apply: apply as unknown as ProposalApplyFn,
+    apply: withLockedOverwriteCount(apply) as unknown as ProposalApplyFn,
     writtenId: (r) => (r.result === "written" && typeof r.id === "string" ? r.id : null),
-    claims: ({ written, processed }) => [
-      { type: "db_state_change", value: written, meta: { kind: "experiences_content_enriched", source: "proposals_job" } },
-      { type: "db_state_change", value: processed, meta: { kind: "proposals_processed" } },
-    ],
+    // Indexes 0/1 are fixed (index-based evidence); index 2 is the charter
+    // guardrail source (header: LOCKED-OVERWRITE CLAIM).
+    claims: ({ written, processed, totals }) => {
+      const locked_overwrites = totals.locked_overwrites ?? 0;
+      return [
+        { type: "db_state_change", value: written, meta: { kind: "experiences_content_enriched", source: "proposals_job", metric: true } },
+        { type: "db_state_change", value: processed, meta: { kind: "proposals_processed", metric: true } },
+        {
+          type: "db_state_change",
+          // max(): a lying apply that reports `written` results but
+          // totals.written 0 still shows up as rate 1, never as 0.
+          value: locked_overwrites > 0 ? locked_overwrites / Math.max(written, locked_overwrites) : 0,
+          meta: { kind: "locked_overwrite_rate", locked_overwrites, written, metric: true },
+        },
+      ];
+    },
   };
 }
 

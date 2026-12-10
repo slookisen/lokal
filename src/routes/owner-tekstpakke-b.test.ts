@@ -271,7 +271,8 @@ export async function runOwnerTekstpakkeBTests(opts: { log?: boolean } = {}): Pr
     ok(portalOff.status === 200 && !portalOff.html.includes("ow-nav"), "route: the portal renders without the shell (flag unset)");
     ok(portalOff.html.includes(`aria-label="Logg ut">Logg ut</button>`) && portalOff.html.includes(`<p>${OLD_INTRO}</p>`) && !portalOff.html.includes(PROFILE_INTRO),
       "nt-01 / p5-01: without the shell the top card keeps «Logg ut» and its intro (unchanged)");
-    ok(valgOff.html.includes(`href="/eier/${ON_ID}/portal#bestillbare-varer">Gå til varene dine</a>`), "nt-02: without the Varer page «Gå til varene dine» keeps the portal anchor");
+    // Småfeil punkt 2 (styret T9): with 0 items the link is the «Gå til varene» button.
+    ok(valgOff.html.includes(`href="/eier/${ON_ID}/portal#bestillbare-varer">Gå til varene</a>`), "nt-02: without the Varer page «Gå til varene» keeps the portal anchor");
 
     process.env.OWNER_DASHBOARD_ENABLED = "1";
     const portalOn = await invoke(H.portal, ON_ID);
@@ -308,7 +309,7 @@ export async function runOwnerTekstpakkeBTests(opts: { log?: boolean } = {}): Pr
     ok(portalOff.html.includes(`data-items-card="t13">\n        <h2>Varer</h2>`), "nt-09: the portal card (no Varer page) keeps its «Varer» heading");
 
     // Not text: «Gå til varene dine» → the Varer page.
-    ok(valgOn.html.includes(`href="/eier/${ON_ID}/varer">Gå til varene dine</a>`) && !valgOn.html.includes("#bestillbare-varer\">Gå til varene dine"), "nt-10: «Gå til varene dine» goes to /eier/:id/varer");
+    ok(valgOn.html.includes(`href="/eier/${ON_ID}/varer">Gå til varene</a>`) && !valgOn.html.includes("#bestillbare-varer\">Gå til varene"), "nt-10: «Gå til varene» goes to /eier/:id/varer");
 
     // ── /selger keeps its wording ────────────────────────────────────────────
     const selger = readFileSync(join(__dirname, "..", "public", "selger.html"), "utf8");

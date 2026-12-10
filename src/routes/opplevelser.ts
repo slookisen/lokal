@@ -2265,7 +2265,10 @@ const ADMISSION_GATE_MAX_JUDGED = 50;
 // Bound what a runaway judge reasoning can write into the row stamp.
 const ADMISSION_VERDICT_STAMP_MAX_CHARS = 500;
 
-type AdmissionOutcome = { status: "match" | "mismatch" | "unresolved"; reason: string };
+// `infraFailure`: the judge got no model answer (missing key, network error,
+// non-2xx, unreadable response). Such a row is quarantined but NOT stamped as
+// checked, so it stays first in the judge queue (2026-11-25/26 empty API credit).
+type AdmissionOutcome = { status: "match" | "mismatch" | "unresolved"; reason: string; infraFailure?: true };
 
 // dev-request 2026-10-31-opplevagent-admisjonsgate-script-json-stripping,
 // slice 1 (diagnostics only): for every row whose evidence page was fetched,
@@ -2315,7 +2318,7 @@ async function judgeBulkLoadCandidate(
   const visibleText = visibleTextOf(fetchResult.html);
   const judged = await judgeExperienceContentMatch(judgeRow, visibleText);
   const outcome: AdmissionOutcome = !judged.ok
-    ? { status: "unresolved", reason: judged.reasoning }
+    ? { status: "unresolved", reason: judged.reasoning, ...(judged.infraFailure ? { infraFailure: true as const } : {}) }
     : judged.verdict === "MATCH"
       ? { status: "match", reason: judged.reasoning }
       : { status: "mismatch", reason: judged.reasoning };
@@ -2435,7 +2438,7 @@ router.post("/admin/bulk-load", requireAdmin, async (req: Request, res: Response
   // that hit the per-request budget and were admitted fail-closed as
   // needs_review WITHOUT spending a fetch/judge call — its own bucket so a
   // capped run is visibly different from a judge outage.
-  const admissionGate = { judged: 0, match: 0, mismatch: 0, unresolved: 0, capped: 0 };
+  const admissionGate = { judged: 0, match: 0, mismatch: 0, unresolved: 0, capped: 0, infra_failure: 0 };
   const admissionGateResults: Array<{
     provider_name: string;
     title: string;
@@ -2670,6 +2673,7 @@ router.post("/admin/bulk-load", requireAdmin, async (req: Request, res: Response
             admission = judgedOutcome;
             if (diagnostic) admissionGateDiagnostics.push(diagnostic);
             admissionGate[admission.status]++;
+            if (admission.infraFailure) admissionGate.infra_failure++;
           }
           admissionGateResults.push({
             provider_name: name,
@@ -2719,6 +2723,9 @@ router.post("/admin/bulk-load", requireAdmin, async (req: Request, res: Response
               stampExperienceAdmissionVerdict(
                 newExperienceId,
                 `${admission.status}: ${admission.reason}`.slice(0, ADMISSION_VERDICT_STAMP_MAX_CHARS),
+                undefined,
+                // A technical judge failure must not stamp the row as checked.
+                { checked: admission.infraFailure ? false : true },
               );
             } catch { /* best-effort */ }
           }
@@ -10512,108 +10519,6 @@ router.post("/admin/gardssalg-address-enrichment", requireAdmin, async (req: Req
   });
 });
 
-// ─── POST /api/opplevelser/admin/gardssalg-geocode-backlog-sweep (admin) ────
-//
-// dev-request 2026-09-10-gardssalg-geocode-backlog-sted-retry.
-//
-// PRs #840/#841 shipped experiences-geocode-worker.ts Step D's Stedsnavn-in-
-// kommune tier (geocode_confidence='sted', see that file's own doc comment),
-// but measured live 2026-09-10 via GET /admin/gardssalg-outreach-readiness it
-// has hit ZERO rows: Step D's SELECT requires `lat IS NULL`, which is exactly
-// right for the ordinary hourly tick's documented idempotence ("never
-// re-hammers a dead address") but means the 85 providers already sitting at
-// geocode_confidence='approximate' (a kommune-centroid point stored BEFORE
-// Skive 2 shipped) are invisible to it forever — they already have a lat/lon.
-//
-// This route is the deliberate, EXPLICIT, BOUNDED exception: it calls
-// services/experiences-geocode-worker.ts's runExperiencesGeocodeBacklogPass(),
-// which re-attempts ONLY rows already at geocode_confidence='approximate',
-// via the SAME corroborated Stedsnavn-in-kommune lookup Step D itself uses
-// (no lookup logic reimplemented) — never writes anything it cannot
-// corroborate to the row's own kommune (an honest kommune centroid always
-// beats a wrong precise point), and never touches anything the ordinary tick
-// itself selects or writes (that SELECT/WHERE clause is completely
-// unmodified). See runExperiencesGeocodeBacklogPass()'s own doc comment for
-// the full reasoning.
-//
-// Pattern-matched to this codebase's two existing STRICT-dry_run admin batch
-// routes rather than this file's own apply=true convention (this route
-// REWRITES rows that already carry a value, unlike most of this file's own
-// admin levers, which fill in previously-blank fields):
-//   - POST /admin/agents/city-backfill (routes/marketplace.ts) — limit clamp
-//     + STRICT dry_run parsing (a quoted "true"/"false" is REJECTED, not
-//     coerced — review B4's own lesson: a misparsed dry_run on a mutation-
-//     rehearsal switch would otherwise perform a real write) + status
-//     before/after block.
-//   - GET/POST /admin/address-norge-suffix-sweep (routes/admin-knowledge.ts)
-//     — default-SAFE dry_run (absent/non-false means read-only) — the
-//     direction this route needs, since (unlike city-backfill's target rows,
-//     which start out empty) every candidate row here already has a stored
-//     point.
-// parseExperiencesGeocodeBacklogDryRunFlag() combines both: STRICT typing,
-// safe-by-default.
-//
-// Chunked/resumable: `limit` bounds each call (clampExperiencesGeocodeBacklogLimit,
-// [1, 50], default 40 — see that function's own comment for why this route's
-// ceiling is smaller than city-backfill's), and a row this call upgrades past
-// 'approximate' is excluded from the very next call's SELECT by the WHERE
-// clause itself — safely re-callable without double-writing, no separate
-// "already processed" bookkeeping needed.
-//
-// Auth: X-Admin-Key via this file's own requireAdmin (same as every other
-// admin route here, including gardssalg-address-enrichment just above).
-router.post("/admin/gardssalg-geocode-backlog-sweep", requireAdmin, async (req: Request, res: Response) => {
-  const body = (req.body ?? {}) as { limit?: unknown; dry_run?: unknown; after?: unknown };
-
-  const {
-    runExperiencesGeocodeBacklogPass,
-    experiencesGeocodeBacklogQueueStatus,
-    clampExperiencesGeocodeBacklogLimit,
-    parseExperiencesGeocodeBacklogDryRunFlag,
-  } = require("../services/experiences-geocode-worker") as typeof import("../services/experiences-geocode-worker");
-
-  const limit = clampExperiencesGeocodeBacklogLimit(body.limit);
-  // Keyset pagination cursor (dev-request 2026-09-11-geo-pagination) — the
-  // last id the PREVIOUS call reported as `next_after`. Same JSON-body
-  // convention as `limit`/`dry_run` above (this route has no query-param
-  // inputs). Absent/non-string means "start from the beginning".
-  const after = typeof body.after === "string" ? body.after : undefined;
-
-  const dry = parseExperiencesGeocodeBacklogDryRunFlag(body.dry_run);
-  if (!dry.ok) {
-    res.status(400).json({ success: false, error: dry.error });
-    return;
-  }
-  const dryRun = dry.dryRun;
-
-  try {
-    const status_before = experiencesGeocodeBacklogQueueStatus();
-    const result = await runExperiencesGeocodeBacklogPass(limit, { dryRun, after });
-    const status_after = experiencesGeocodeBacklogQueueStatus();
-
-    console.log(
-      `[gardssalg-geocode-backlog-sweep] dry_run=${dryRun} limit=${limit} after=${after ?? "(start)"} ` +
-      `scanned=${result.candidates_scanned} upgraded=${result.upgraded} upgraded_address=${result.upgraded_address} ` +
-      `would_upgrade=${result.would_upgrade} would_upgrade_address=${result.would_upgrade_address} ` +
-      `ambiguous=${result.skipped_ambiguous} no_match=${result.skipped_no_match} ` +
-      `address_shaped=${result.skipped_address_shaped} race=${result.skipped_race} errors=${result.errors} ` +
-      `next_after=${result.next_after ?? "(exhausted)"}`
-    );
-
-    res.json({
-      success: true,
-      data: {
-        ...result,
-        status_before,
-        status_after,
-      },
-    });
-  } catch (err: any) {
-    console.error("[gardssalg-geocode-backlog-sweep] admin batch failed:", err);
-    res.status(500).json({ success: false, error: err?.message || "Geocode backlog sweep failed" });
-  }
-});
-
 // ─── POST /api/opplevelser/admin/booking-test-send (admin) ─────────────────
 // ─── POST /api/opplevelser/admin/claim-test-send   (admin) ─────────────────
 //
@@ -11233,7 +11138,9 @@ router.post("/admin/gardssalg-claim-revoke", requireAdmin, (req: Request, res: R
 //   POST /admin/gardssalg-self-registered-review-queue-approve { providerId }
 //   POST /admin/gardssalg-self-registered-review-queue-reject  { providerId, note? }
 //        404 provider_not_found · 409 not_pending_review / already_approved /
-//        already_rejected / registration_not_found · 400 bad body.
+//        already_rejected / registration_not_found · 409 email_not_confirmed
+//        (approve only: the submitter never confirmed the e-mail code;
+//        nothing changes) · 400 bad body.
 //        The decision is stored first; the mail after it (loginLinkSent /
 //        mailSent false on a failed send) never turns into a 500 to retry
 //        into a 409 — the RFB approve's rule.
@@ -16777,6 +16684,7 @@ router.post("/admin/gardssalg-mojibake-backfill", requireAdmin, async (req: Requ
 // NB: MUST come before "/:id" so "admin" isn't swallowed as an id param.
 
 import { getDb as getRfbDb } from "../database/init";
+import { threadingHeadersFor, type ThreadingHeaders } from "../services/provider-message-id";
 import { storedClientClass } from "../services/traffic-classifier";
 import { restSourceClient } from "../middleware/ai-profile-links";
 import { getDb as getExpDb } from "../database/db-factory";
@@ -19988,6 +19896,8 @@ export type GardssalgOutreachEligibility =
       // reason "hard_bounced" only: the email_bounces row that suppressed it.
       bounce_type?: string;
       bounced_at?: string;
+      // reason "expired_hold" only: when the address's mail last expired undelivered.
+      expired_at?: string;
       // reason "blocklisted" only: which blocklist key matched (dev-request
       // 2026-11-20-opplevagent-utsending-hele-sperrelista-og-rfb-svar).
       blocklist_matched_on?: GardssalgBlocklistMatchedOn;
@@ -20113,6 +20023,301 @@ export function gardssalgProducerHasCrmReply(rfbDb: ReturnType<typeof getRfbDb>,
   return retained !== undefined;
 }
 
+// ─── Batched per-run lookups (serverheng F2, dev-request
+// 2026-09-19-prod-event-loop-stall-mcp-unhealthy) ─────────────────────────
+//
+// GET /admin/gardssalg-outreach-candidates and GET /admin/gardssalg-outreach-
+// daily-prep used to run the single-provider helpers above (and a handful of
+// inline queries) once PER CANDIDATE ROW, several of them full scans
+// (LOWER(TRIM(email)) on email_bounces, LOWER(recipient_email) on
+// experience_outreach_sent_log). Same remedy as RFB's computeOutreachCandidates
+// (serverheng slice 5): each lookup is fetched ONCE per run, for the whole id
+// set, into a Map/Set, and the per-row loop reads memory. Every batched query
+// keeps the single-row helper's predicate, ordering and tie-break verbatim
+// (SQL computes the stored side's key; the probe side uses the same SQLite
+// LOWER/TRIM semantics, see sqliteLower/sqliteTrim). Each map is loaded lazily
+// on first use, so a run that never reaches a check never runs its query —
+// the same "only when reached" behaviour as the per-row code. An id outside the
+// run's id set falls back to the single-row helper (never a wrong answer).
+// The single-row helpers stay for the other callers (send-time re-checks).
+
+/** SQLite's built-in lower(): ASCII A-Z only (no ICU in better-sqlite3). */
+function sqliteLower(s: string): string {
+  return s.replace(/[A-Z]+/g, (m) => m.toLowerCase());
+}
+/** SQLite's one-argument trim(): spaces only, both ends. */
+function sqliteTrim(s: string): string {
+  return s.replace(/^ +/, "").replace(/ +$/, "");
+}
+
+const GARDSSALG_BATCH_IN_CHUNK = 900;
+
+/** Runs `sqlFor(placeholders)` once per chunk of ids (one chunk below 900 ids) and concatenates the rows. */
+function allForIdChunks<T>(
+  db: Database.Database,
+  ids: readonly string[],
+  sqlFor: (placeholders: string) => string,
+): T[] {
+  const out: T[] = [];
+  for (let i = 0; i < ids.length; i += GARDSSALG_BATCH_IN_CHUNK) {
+    const chunk = ids.slice(i, i + GARDSSALG_BATCH_IN_CHUNK);
+    const ph = chunk.map(() => "?").join(", ");
+    out.push(...(db.prepare(sqlFor(ph)).all(...chunk) as T[]));
+  }
+  return out;
+}
+
+export type GardssalgOutreachProviderRow = {
+  navn: string | null;
+  slug: string | null;
+  epost: string | null;
+  org_nr: string | null;
+  hjemmeside: string | null;
+};
+
+export interface GardssalgOutreachBatchLookups {
+  /** = isGardssalgOwnedForOutreach(expDb, id) (flag read at call time). */
+  isOwned(providerId: string): boolean;
+  /** = SELECT navn, slug, epost, org_nr, hjemmeside FROM experience_providers WHERE id = ? */
+  providerRow(providerId: string): GardssalgOutreachProviderRow | undefined;
+  /** = findGardssalgOutreachHardBounce(email) */
+  hardBounce(email: string): { bounce_type: string; bounced_at: string } | null;
+  /** = the candidates route's isHardBounced: LOWER(email) = LOWER(?) (no TRIM), same bounce types. */
+  isHardBouncedExact(email: string): boolean;
+  /** = findExpiredHold(email, rfbDb) */
+  expiredHold(email: string | null | undefined): { email: string; last_expired_at: string } | null;
+  /** = gardssalgProducerHasCrmReply(rfbDb, id) */
+  hasCrmReply(providerId: string): boolean;
+  /** = COUNT(*) FROM experience_outreach_sent_log WHERE provider_id = ? AND is_test = 0 */
+  touchCount(providerId: string): number;
+  /** = latestGardssalgOutreachSendTemplate(expDb, rfbDb, id) */
+  latestTemplate(providerId: string): string | null;
+  /** = latest own real send to LOWER(email) with sent_at >= cutoff, or undefined. */
+  ownCooldownPrior(email: string, cutoffIso: string): { sent_at: string } | undefined;
+}
+
+export function createGardssalgOutreachBatchLookups(
+  expDb: Database.Database,
+  rfbDb: ReturnType<typeof getRfbDb>,
+  providerIds: readonly string[],
+): GardssalgOutreachBatchLookups {
+  const ids = [...new Set(providerIds)];
+  const inSet = new Set(ids);
+
+  let owned: Set<string> | null = null;
+  let providerRows: Map<string, GardssalgOutreachProviderRow> | null = null;
+  let bounces: { byTrimKey: Map<string, { bounce_type: string; bounced_at: string }>; exactKeys: Set<string> } | null = null;
+  let holds: Map<string, { email: string; last_expired_at: string }> | null = null;
+  let replied: Set<string> | null = null;
+  let touches: Map<string, number> | null = null;
+  let templates: Map<string, string | null> | null = null;
+  const cooldownByCutoff = new Map<string, Map<string, string>>();
+
+  return {
+    isOwned(providerId) {
+      if (!gardssalgOutreachExcludeOwnedEnabled()) return false;
+      if (!inSet.has(providerId)) return isGardssalgOwnedForOutreach(expDb, providerId);
+      if (!owned) {
+        owned = new Set(
+          allForIdChunks<{ id: string }>(
+            expDb,
+            ids,
+            (ph) => `SELECT p.id FROM experience_providers p
+                      WHERE p.id IN (${ph})
+                        AND (p.content_source = 'claim'
+                             OR p.claimed_at IS NOT NULL
+                             OR EXISTS (SELECT 1 FROM gardssalg_claims c
+                                         WHERE c.provider_id = p.id AND c.used = 1 AND c.revoked_at IS NULL))`,
+          ).map((r) => r.id),
+        );
+      }
+      return owned.has(providerId);
+    },
+
+    providerRow(providerId) {
+      if (!inSet.has(providerId)) {
+        return expDb
+          .prepare(`SELECT navn, slug, epost, org_nr, hjemmeside FROM experience_providers WHERE id = ?`)
+          .get(providerId) as GardssalgOutreachProviderRow | undefined;
+      }
+      if (!providerRows) {
+        providerRows = new Map();
+        for (const r of allForIdChunks<GardssalgOutreachProviderRow & { id: string }>(
+          expDb,
+          ids,
+          (ph) => `SELECT id, navn, slug, epost, org_nr, hjemmeside FROM experience_providers WHERE id IN (${ph})`,
+        )) {
+          const { id, ...row } = r;
+          providerRows.set(id, row);
+        }
+      }
+      return providerRows.get(providerId);
+    },
+
+    hardBounce(email) {
+      const b = loadBounces();
+      return b.byTrimKey.get(sqliteLower(sqliteTrim(email))) ?? null;
+    },
+
+    isHardBouncedExact(email) {
+      return loadBounces().exactKeys.has(sqliteLower(email));
+    },
+
+    expiredHold(email) {
+      const e = normalizeEmail(email);
+      if (!e) return null;
+      if (!holds) {
+        holds = new Map();
+        for (const r of rfbDb.prepare(`SELECT email, last_expired_at FROM email_expired_holds`).all() as Array<{
+          email: string;
+          last_expired_at: string;
+        }>) {
+          if (typeof r.email === "string" && !holds.has(r.email)) holds.set(r.email, r);
+        }
+      }
+      return holds.get(e) ?? null;
+    },
+
+    hasCrmReply(providerId) {
+      if (!inSet.has(providerId)) return gardssalgProducerHasCrmReply(rfbDb, providerId);
+      if (!replied) {
+        replied = new Set(
+          allForIdChunks<{ provider_id: string }>(
+            rfbDb,
+            ids,
+            (ph) => `SELECT DISTINCT cc.provider_id
+                       FROM crm_contacts cc
+                       JOIN crm_threads ct ON ct.contact_id = cc.id
+                       JOIN crm_messages cm ON cm.thread_id = ct.id
+                      WHERE cc.provider_id IN (${ph})
+                        AND cc.vertical_id = 'experiences'
+                        AND cm.direction = 'in'`,
+          ).map((r) => r.provider_id),
+        );
+        if (hasContactRetentionMarkers(rfbDb)) {
+          for (const r of allForIdChunks<{ provider_id: string }>(
+            rfbDb,
+            ids,
+            (ph) => `SELECT DISTINCT cc.provider_id FROM crm_contacts cc
+                      WHERE cc.provider_id IN (${ph})
+                        AND cc.vertical_id = 'experiences'
+                        AND cc.retention_last_inbound_at IS NOT NULL`,
+          )) {
+            replied.add(r.provider_id);
+          }
+        }
+      }
+      return replied.has(providerId);
+    },
+
+    touchCount(providerId) {
+      if (!inSet.has(providerId)) {
+        return (
+          expDb
+            .prepare(`SELECT COUNT(*) AS n FROM experience_outreach_sent_log WHERE provider_id = ? AND is_test = 0`)
+            .get(providerId) as { n: number }
+        ).n;
+      }
+      if (!touches) {
+        touches = new Map();
+        for (const r of allForIdChunks<{ provider_id: string; n: number }>(
+          expDb,
+          ids,
+          (ph) => `SELECT provider_id, COUNT(*) AS n FROM experience_outreach_sent_log
+                    WHERE provider_id IN (${ph}) AND is_test = 0 GROUP BY provider_id`,
+        )) {
+          touches.set(r.provider_id, r.n);
+        }
+      }
+      return touches.get(providerId) ?? 0;
+    },
+
+    latestTemplate(providerId) {
+      if (!inSet.has(providerId)) return latestGardssalgOutreachSendTemplate(expDb, rfbDb, providerId);
+      if (!templates) {
+        templates = new Map();
+        // Same ordering as the single-row helper, first row per provider wins.
+        const needCrm: string[] = [];
+        for (const r of allForIdChunks<{ provider_id: string; template: string | null }>(
+          expDb,
+          ids,
+          (ph) => `SELECT provider_id, template FROM experience_outreach_sent_log
+                    WHERE provider_id IN (${ph}) AND is_test = 0
+                    ORDER BY provider_id, datetime(sent_at) DESC, id DESC`,
+        )) {
+          if (templates.has(r.provider_id)) continue;
+          templates.set(r.provider_id, r.template || null);
+          if (!r.template) needCrm.push(r.provider_id);
+        }
+        // Legacy rows without a template: the lane's own CRM filing of the latest send.
+        if (needCrm.length > 0) {
+          const threadToProvider = new Map(needCrm.map((id) => [gardssalgOutreachThreadId(id), id]));
+          const metaByThread = new Map<string, string | null>();
+          for (const m of allForIdChunks<{ thread_id: string; raw_metadata: string | null }>(
+            rfbDb,
+            [...threadToProvider.keys()],
+            (ph) => `SELECT thread_id, raw_metadata FROM crm_messages
+                      WHERE thread_id IN (${ph}) AND direction = 'out' AND raw_metadata LIKE '%"template"%'
+                      ORDER BY thread_id, sent_at DESC, rowid DESC`,
+          )) {
+            if (!metaByThread.has(m.thread_id)) metaByThread.set(m.thread_id, m.raw_metadata);
+          }
+          for (const [threadId, id] of threadToProvider) {
+            let t: string | null = null;
+            try {
+              const v = (JSON.parse(metaByThread.get(threadId) || "{}") as { template?: unknown }).template;
+              t = typeof v === "string" ? v : null;
+            } catch {
+              t = null;
+            }
+            templates.set(id, t);
+          }
+        }
+      }
+      return templates.get(providerId) ?? null;
+    },
+
+    ownCooldownPrior(email, cutoffIso) {
+      let byKey = cooldownByCutoff.get(cutoffIso);
+      if (!byKey) {
+        byKey = new Map();
+        for (const r of expDb
+          .prepare(
+            `SELECT LOWER(recipient_email) AS k, MAX(sent_at) AS sent_at FROM experience_outreach_sent_log
+              WHERE sent_at >= ? AND is_test = 0 AND recipient_email IS NOT NULL
+              GROUP BY LOWER(recipient_email)`,
+          )
+          .all(cutoffIso) as Array<{ k: string; sent_at: string }>) {
+          byKey.set(r.k, r.sent_at);
+        }
+        cooldownByCutoff.set(cutoffIso, byKey);
+      }
+      const sentAt = byKey.get(sqliteLower(email));
+      return sentAt === undefined ? undefined : { sent_at: sentAt };
+    },
+  };
+
+  function loadBounces() {
+    if (!bounces) {
+      const byTrimKey = new Map<string, { bounce_type: string; bounced_at: string }>();
+      const exactKeys = new Set<string>();
+      // ORDER BY id DESC: the first row per key is the single-row helper's LIMIT 1 row.
+      for (const r of rfbDb
+        .prepare(
+          `SELECT LOWER(TRIM(email)) AS k_trim, LOWER(email) AS k_exact, bounce_type, bounced_at FROM email_bounces
+            WHERE email IS NOT NULL AND bounce_type IN ('hard', 'complaint', 'unsubscribe')
+            ORDER BY id DESC`,
+        )
+        .all() as Array<{ k_trim: string; k_exact: string; bounce_type: string; bounced_at: string }>) {
+        if (!byTrimKey.has(r.k_trim)) byTrimKey.set(r.k_trim, { bounce_type: r.bounce_type, bounced_at: r.bounced_at });
+        exactKeys.add(r.k_exact);
+      }
+      bounces = { byTrimKey, exactKeys };
+    }
+    return bounces;
+  }
+}
+
 // ─── Full suppression (dev-request 2026-11-20-opplevagent-utsending-hele-
 // sperrelista-og-rfb-svar) ─────────────────────────────────────────────────
 //
@@ -20227,10 +20432,12 @@ function gardssalgExtendedBlocklistHit(provider: {
 
 /**
  * Max cold touches per producer in this lane. dev-request 2026-11-15-opplevagent-fem-henvendelser
- * (A2): 5 (was 2). Only rounds with a template in GARDSSALG_OUTREACH_TEMPLATE_BY_ROUND are
- * sent; rounds 4 and 5 have none yet (`no_template_for_touch`). Rollback: set back to 2.
+ * (A2): 5 (was 2). A3 (Daniel live 2026-12-05 12:15Z): round 4 is the last contact, round 5
+ * is dropped -> 4. Only rounds with a template in GARDSSALG_OUTREACH_TEMPLATE_BY_ROUND are
+ * sent (`no_template_for_touch` otherwise). Rollback: set back to 3 together with removing
+ * round 4 from the table.
  */
-export const GARDSSALG_OUTREACH_MAX_TOUCHES = 5;
+export const GARDSSALG_OUTREACH_MAX_TOUCHES = 4;
 
 /**
  * dev-request 2026-11-15-opplevagent-fem-henvendelser (A1): the ONE lookup from round
@@ -20241,9 +20448,11 @@ export const GARDSSALG_OUTREACH_MAX_TOUCHES = 5;
 export const GARDSSALG_OUTREACH_TEMPLATE_BY_ROUND: Readonly<Record<number, GardssalgOutreachTemplate>> = {
   1: "personal-v4",
   // A2: round 2 is the new text without the promise sentence (replaces F for new sends);
-  // round 3 is its own text. Rounds 4 and 5 are drafts, not approved: no entry.
+  // round 3 is its own text. A3: round 4 approved by Daniel 2026-12-05 and is the last
+  // round (cap 4); there is no round 5.
   2: "personal-v5-round2",
   3: "personal-v5-round3",
+  4: "personal-v6-round4",
 };
 
 /**
@@ -20346,6 +20555,12 @@ export function computeGardssalgOutreachSendEligibility(
      * eligibility decision itself follows GARDSSALG_OUTREACH_FULL_SUPPRESSION_ENABLED.
      */
     fullSuppressionShadow?: GardssalgFullSuppressionShadow;
+    /**
+     * Serverheng F2: per-run batched lookups (createGardssalgOutreachBatchLookups). A
+     * caller that already built them for the same ids passes them here; otherwise one
+     * set is built for `providerIds`. Answers are identical to the single-row helpers.
+     */
+    lookups?: GardssalgOutreachBatchLookups;
   },
 ): GardssalgOutreachEligibility[] {
   // Single preflight pass, reused per-provider below — same tiering
@@ -20369,11 +20584,15 @@ export function computeGardssalgOutreachSendEligibility(
   // index is built on first use, once per call.
   const fullSuppression = gardssalgOutreachFullSuppressionEnabled();
   let repliedEmailVerticals: Map<string, string[]> | null = null;
+  // Serverheng F2: every per-provider lookup below reads these per-run maps
+  // (one query per lookup kind per call, loaded on first use), never one
+  // query per provider.
+  const lookups = opts?.lookups ?? createGardssalgOutreachBatchLookups(expDb, getRfbDb(), providerIds);
 
   for (const providerId of providerIds) {
     // G1 point 6: owned profiles never get cold outreach (checked first, so the reason is
     // reported as such and not folded into a preflight reason).
-    if (isGardssalgOwnedForOutreach(expDb, providerId)) {
+    if (lookups.isOwned(providerId)) {
       out.push({ provider_id: providerId, eligible: false, status: "skipped", reason: "owner_claimed" });
       continue;
     }
@@ -20396,17 +20615,7 @@ export function computeGardssalgOutreachSendEligibility(
       continue;
     }
 
-    const providerRow = expDb
-      .prepare(`SELECT navn, slug, epost, org_nr, hjemmeside FROM experience_providers WHERE id = ?`)
-      .get(providerId) as
-      | {
-          navn: string | null;
-          slug: string | null;
-          epost: string | null;
-          org_nr: string | null;
-          hjemmeside: string | null;
-        }
-      | undefined;
+    const providerRow = lookups.providerRow(providerId);
 
     const email = providerRow?.epost?.trim();
     if (!email) {
@@ -20469,7 +20678,7 @@ export function computeGardssalgOutreachSendEligibility(
     // and compose's recipient_bounced guard. Covers every caller of this
     // function (pilot-send, daily-prep → daily-run, candidates mode=first);
     // sendGardssalgOutreachToEligibleProvider re-checks at send time.
-    const bounced = findGardssalgOutreachHardBounce(email);
+    const bounced = lookups.hardBounce(email);
     if (bounced) {
       out.push({
         provider_id: providerId,
@@ -20482,9 +20691,25 @@ export function computeGardssalgOutreachSendEligibility(
       continue;
     }
 
+    // ── «Message expired» (dev-request 2026-11-29-resend-hendelsespuls-og-dmarc-
+    // kilde-per-rad, point 8): the last mail to this exact address expired
+    // undelivered, so it is held out of the round until the provider has another
+    // address. Read from email_expired_holds (RFB db), not email_bounces.
+    const expiredHold = lookups.expiredHold(email);
+    if (expiredHold) {
+      out.push({
+        provider_id: providerId,
+        eligible: false,
+        status: "skipped",
+        reason: "expired_hold",
+        expired_at: expiredHold.last_expired_at,
+      });
+      continue;
+    }
+
     // ── Reply guard (dev-request 2026-09-30-opplevagent-svarvakt-og-tak-2):
     // a producer that has answered us never gets another cold email.
-    if (gardssalgProducerHasCrmReply(getRfbDb(), providerId)) {
+    if (lookups.hasCrmReply(providerId)) {
       out.push({ provider_id: providerId, eligible: false, status: "skipped", reason: "replied" });
       continue;
     }
@@ -20514,11 +20739,7 @@ export function computeGardssalgOutreachSendEligibility(
     // ── Max-2-touch cap: 'sent' AND 'reserved' rows both count (a reserved
     // row is a send in flight / kept after an ambiguous failure); test sends
     // (is_test = 1) never count, as in the cooldown check below.
-    const touchCount = (
-      expDb
-        .prepare(`SELECT COUNT(*) AS n FROM experience_outreach_sent_log WHERE provider_id = ? AND is_test = 0`)
-        .get(providerId) as { n: number }
-    ).n;
+    const touchCount = lookups.touchCount(providerId);
     if (touchCount >= GARDSSALG_OUTREACH_MAX_TOUCHES) {
       out.push({ provider_id: providerId, eligible: false, status: "skipped", reason: "max_touch_reached" });
       continue;
@@ -20528,7 +20749,7 @@ export function computeGardssalgOutreachSendEligibility(
     // in the latest send's template ends the lane for this producer; a round without
     // a template is not sent. Both read names only, never the text.
     if (touchCount > 0) {
-      const lastTemplate = latestGardssalgOutreachSendTemplate(expDb, getRfbDb(), providerId);
+      const lastTemplate = lookups.latestTemplate(providerId);
       if (lastTemplate !== null && GARDSSALG_OUTREACH_PROMISE_TEMPLATES.has(lastTemplate)) {
         out.push({ provider_id: providerId, eligible: false, status: "skipped", reason: "promise_given" });
         continue;
@@ -20550,13 +20771,7 @@ export function computeGardssalgOutreachSendEligibility(
     }
 
     // ── Own-table cooldown: this vertical's persistent send log ─────────
-    const ownPrior = expDb
-      .prepare(
-        `SELECT sent_at FROM experience_outreach_sent_log
-          WHERE LOWER(recipient_email) = LOWER(?) AND sent_at >= ? AND is_test = 0
-          ORDER BY sent_at DESC LIMIT 1`,
-      )
-      .get(email, cooldownCutoff) as { sent_at: string } | undefined;
+    const ownPrior = lookups.ownCooldownPrior(email, cooldownCutoff);
 
     if (ownPrior) {
       out.push({
@@ -20822,6 +21037,8 @@ router.get("/admin/gardssalg-outreach-candidates", requireAdmin, (req: Request, 
     let contactedOrCooldownCount = 0;
     let repliedCount = 0;
     let hardBouncedCount = 0;
+    // dev-request 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad, point 8.
+    let expiredHoldCount = 0;
     let blocklistedCount = 0;
     let crossPlatformCooldownCount = 0;
     // dev-request 2026-10-08-kryssplattform-karantene-produsent-og-domene:
@@ -20855,6 +21072,7 @@ router.get("/admin/gardssalg-outreach-candidates", requireAdmin, (req: Request, 
           contacted_or_cooldown: contactedOrCooldownCount,
           replied: repliedCount,
           hard_bounced: hardBouncedCount,
+          expired_hold: expiredHoldCount,
           blocklisted: blocklistedCount,
           cross_platform_cooldown: crossPlatformCooldownCount,
           preflight_no_go: preflightNoGoCount,
@@ -20924,22 +21142,18 @@ router.get("/admin/gardssalg-outreach-candidates", requireAdmin, (req: Request, 
     // ── replied: mirrors admin-outreach-candidates.ts's has_replied subquery
     // (~L242-250), agent_id -> provider_id + vertical_id = 'experiences'
     // (crm-service.ts resolveContact()'s experiences-vertical scoping).
-    const hasCrmReply = (providerId: string): boolean => gardssalgProducerHasCrmReply(rfbDb, providerId);
+    // Serverheng F2: per-run batched lookups shared by both modes and by the
+    // eligibility pass (mode=first) — one query per lookup kind per request,
+    // never one per provider. Same answers as the single-row helpers.
+    const lookups = createGardssalgOutreachBatchLookups(expDb, rfbDb, outreachReadyIds);
+    const hasCrmReply = (providerId: string): boolean => lookups.hasCrmReply(providerId);
 
     // ── hard-bounced: email_bounces lives in the RFB db and is
     // vertical-agnostic (keyed on email only, no agent/provider FK) — reused
     // directly, same predicate as admin-outreach-candidates.ts's
-    // is_hard_bounced CASE (~L265-269).
-    const isHardBounced = (email: string): boolean => {
-      const row = rfbDb
-        .prepare(
-          `SELECT 1 FROM email_bounces
-            WHERE LOWER(email) = LOWER(?) AND bounce_type IN ('hard', 'complaint', 'unsubscribe')
-            LIMIT 1`,
-        )
-        .get(email);
-      return row !== undefined;
-    };
+    // is_hard_bounced CASE (~L265-269): LOWER(email) = LOWER(?) over
+    // bounce_type IN ('hard', 'complaint', 'unsubscribe').
+    const isHardBounced = (email: string): boolean => lookups.isHardBouncedExact(email);
 
     if (mode === "first") {
       // Reuse the shared preflight/eligibility machinery for the readiness-
@@ -20951,6 +21165,7 @@ router.get("/admin/gardssalg-outreach-candidates", requireAdmin, (req: Request, 
       const eligibility = computeGardssalgOutreachSendEligibility(expDb, outreachReadyIds, {
         skipRecipientDedupe: true,
         fullSuppressionShadow,
+        lookups,
       });
 
       for (const e of eligibility) {
@@ -20985,6 +21200,8 @@ router.get("/admin/gardssalg-outreach-candidates", requireAdmin, (req: Request, 
           blocklistedCount++;
         } else if (e.reason === "hard_bounced") {
           hardBouncedCount++;
+        } else if (e.reason === "expired_hold") {
+          expiredHoldCount++;
         } else if (e.reason === "replied") {
           repliedCount++;
         } else if (e.reason === "replied_cross_platform") {
@@ -21028,7 +21245,7 @@ router.get("/admin/gardssalg-outreach-candidates", requireAdmin, (req: Request, 
       let repliedEmailVerticals: Map<string, string[]> | null = null;
 
       for (const pf of preflightResults) {
-        if (isGardssalgOwnedForOutreach(expDb, pf.provider_id)) {
+        if (lookups.isOwned(pf.provider_id)) {
           ownerClaimedCount++; // G1 point 6 — owned profiles never get cold outreach
           continue;
         }
@@ -21117,6 +21334,10 @@ router.get("/admin/gardssalg-outreach-candidates", requireAdmin, (req: Request, 
           hardBouncedCount++;
           continue;
         }
+        if (lookups.expiredHold(email)) {
+          expiredHoldCount++;
+          continue;
+        }
         recordGardssalgFullSuppressionShadow(fullSuppressionShadow, pf.provider_id, pf.name ?? null, pendingShadow);
         survivors.push({ agent_id: pf.provider_id, name: pf.name ?? "", email, last_sent_at: lastSent });
       }
@@ -21169,6 +21390,7 @@ router.get("/admin/gardssalg-outreach-candidates", requireAdmin, (req: Request, 
         contacted_or_cooldown: contactedOrCooldownCount,
         replied: repliedCount,
         hard_bounced: hardBouncedCount,
+        expired_hold: expiredHoldCount,
         blocklisted: blocklistedCount,
         cross_platform_cooldown: crossPlatformCooldownCount,
         preflight_no_go: preflightNoGoCount,
@@ -21293,6 +21515,12 @@ router.post("/admin/gardssalg-outreach-pilot-send", requireAdmin, async (req: Re
     let notAttemptedReason: string | null = null;
     // Seed copies: the first real send of this call is the model (see onSent).
     let seedModel: GardssalgOutreachSeedModel | null = null;
+    // Point 9 (dev-request 2026-11-29-resend-hendelsespuls-…): DNS check before a
+    // real send, one checker per call. Off unless OUTREACH_DNS_PRECHECK_ENABLED.
+    const dnsCheck = apply && !isTest && isOutreachDnsPrecheckEnabled() ? createOutreachDnsCheck() : null;
+    // S6 (dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft): the
+    // Microsoft hold, per the lane's switch; test sends (to the operator) are not cold.
+    const msHold = isTest ? null : gardssalgMicrosoftHoldCheck(expDb, apply);
     for (const elig of eligibility) {
       if (!elig.eligible) {
         // NO-GO / skipped: no send attempt. `reason`/`preflight_reason`/
@@ -21316,6 +21544,15 @@ router.post("/admin/gardssalg-outreach-pilot-send", requireAdmin, async (req: Re
       // Eligible. Dry run carries the informational cross-platform fields
       // through (JSON.stringify drops them when absent, same convention).
       if (!apply) {
+        // S6: the dry run shows the hold too (read-only).
+        if (msHold) {
+          const verdict = await msHold.check(elig.epost);
+          if (verdict.held) {
+            msHold.recordHeld(elig.provider_id, verdict);
+            results.push({ provider_id: elig.provider_id, status: "skipped", reason: microsoftHoldReason(verdict) });
+            continue;
+          }
+        }
         results.push({
           provider_id: elig.provider_id,
           status: "would_send",
@@ -21337,6 +21574,8 @@ router.post("/admin/gardssalg-outreach-pilot-send", requireAdmin, async (req: Re
         onSent: (m) => {
           if (!seedModel) seedModel = m;
         },
+        dnsCheck,
+        microsoftHold: msHold,
       });
       results.push(row);
       notAttemptedReason = gardssalgOutreachBatchStopReason(row);
@@ -21351,6 +21590,8 @@ router.post("/admin/gardssalg-outreach-pilot-send", requireAdmin, async (req: Re
       results,
       summary,
       ...(seedCopies ? { seed_copies_sent: seedCopies.sent, seed_copies_failed: seedCopies.failed } : {}),
+      ...(dnsCheck ? { dns_hold: dnsCheck.summary() } : {}),
+      ...(isTest ? {} : { microsoft_hold: msHold ? msHold.summary() : { enabled: false } }),
     });
   } catch (err) {
     console.error("[gardssalg-outreach-pilot-send] failed:", err);
@@ -21559,6 +21800,21 @@ export async function sendGardssalgOutreachToEligibleProvider(
      * changes this function's result; a throw from it is swallowed.
      */
     onSent?: (model: GardssalgOutreachSeedModel) => void;
+    /**
+     * dev-request 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad, point 9:
+     * the run's DNS checker (OUTREACH_DNS_PRECHECK_ENABLED). When given, a real
+     * (non-test) send to a domain that does not exist or takes no mail is a skip
+     * with reason `dns_hold:<reason>`, recorded on the checker. Absent = no check.
+     */
+    dnsCheck?: OutreachDnsCheck | null;
+    /**
+     * S6 (dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft):
+     * the run's Microsoft-hold checker (null when the lane switched it off).
+     * When given, a real (non-test) send to a Microsoft-hosted recipient, or
+     * one whose MX cannot be read, is a skip with reason
+     * `microsoft_hold:<bucket>` — nothing reserved, written or sent.
+     */
+    microsoftHold?: MicrosoftHoldCheck | null;
   },
 ): Promise<GardssalgOutreachSendResultRow> {
   const { template, isTest } = opts;
@@ -21603,6 +21859,49 @@ export async function sendGardssalgOutreachToEligibleProvider(
     console.warn(`[${opts.source}] recipient hard-bounced/complained since eligibility — NOT sending`, { providerId, email });
     return { provider_id: providerId, status: "skipped", reason: "hard_bounced" };
   }
+  // Same re-check for a «Message expired» hold (dev-request 2026-11-29-resend-
+  // hendelsespuls-og-dmarc-kilde-per-rad, point 8). Fail closed like the bounce check.
+  let sendTimeExpired: { email: string; last_expired_at: string } | null;
+  try {
+    sendTimeExpired = findExpiredHold(email, getRfbDb());
+  } catch (lookupErr) {
+    console.error(`[${opts.source}] email_expired_holds lookup failed — NOT sending`, { providerId, email, error: errMsg(lookupErr) });
+    return { provider_id: providerId, status: "skipped", reason: `expired_hold_check_failed: ${errMsg(lookupErr)}` };
+  }
+  if (sendTimeExpired) {
+    console.warn(`[${opts.source}] recipient's mail expired undelivered since eligibility — NOT sending`, { providerId, email });
+    return { provider_id: providerId, status: "skipped", reason: "expired_hold" };
+  }
+  // DNS check before sending (point 9 of the same dev-request): hold only on a
+  // definitive "domain does not exist / takes no mail"; a transient DNS failure
+  // fails open (sent as before). Test sends go to the operator and are not checked.
+  if (!isTest && opts.dnsCheck) {
+    const verdict = await opts.dnsCheck.check(email);
+    if (verdict.held) {
+      opts.dnsCheck.recordHeld(providerId, verdict);
+      console.warn(`[${opts.source}] recipient's domain cannot receive mail — NOT sending`, {
+        providerId,
+        domain: verdict.domain,
+        reason: verdict.reason,
+      });
+      return { provider_id: providerId, status: "skipped", reason: `${DNS_HOLD_REASON_PREFIX}${verdict.reason}` };
+    }
+  }
+  // S6: Microsoft hold — before the reservation, so a held recipient is not
+  // used up (no sent_log row, no CRM row, no touch, no cooldown). Test sends
+  // go to the operator and are not checked.
+  if (!isTest && opts.microsoftHold) {
+    const verdict = await opts.microsoftHold.check(email);
+    if (verdict.held) {
+      opts.microsoftHold.recordHeld(providerId, verdict);
+      console.warn(`[${opts.source}] recipient is hosted at Microsoft (or MX unreadable) — NOT sending`, {
+        providerId,
+        domain: verdict.domain,
+        bucket: verdict.bucket,
+      });
+      return { provider_id: providerId, status: "skipped", reason: microsoftHoldReason(verdict) };
+    }
+  }
 
   // dev-request 2026-10-22-opplevagent-utsending-v4: render context for the v4
   // texts, built BEFORE the reservation (the follow-up's {måned} and thread
@@ -21610,6 +21909,7 @@ export async function sendGardssalgOutreachToEligibleProvider(
   // muddy). Read-only; nothing is written here.
   let renderCtx: GardssalgOutreachRenderCtx | undefined;
   let inReplyToMessageId: string | undefined;
+  let threading: ThreadingHeaders | undefined;
   let subjectArm: GardssalgOutreachSubjectArm | undefined;
   if (template === "personal-v4") {
     subjectArm = nextGardssalgOutreachSubjectArm(getRfbDb());
@@ -21618,7 +21918,7 @@ export async function sendGardssalgOutreachToEligibleProvider(
       eierUrl: `https://opplevagent.no/kategori/gardssalg/eier/${elig.slug ?? ""}`,
     };
   } else if (GARDSSALG_OUTREACH_FOLLOWUP_TEMPLATES.has(template)) {
-    // Every round after the first (F, round 2, round 3 — A2): reply in the first mail's thread.
+    // Every round after the first (F, rounds 2 and 3 — A2, round 4 — A3): reply in the first mail's thread.
     let first: ReturnType<typeof findGardssalgOutreachFirstMessage> = null;
     let firstSentAt: Date | null = null;
     try {
@@ -21637,13 +21937,31 @@ export async function sendGardssalgOutreachToEligibleProvider(
     }
     const threadId = normaliseGardssalgMessageIdHeader(first?.message_id);
     const firstSubject = threadId ? (first?.subject ?? null) : null;
-    if (threadId && firstSubject) inReplyToMessageId = threadId;
+    if (threadId && firstSubject) {
+      inReplyToMessageId = threadId;
+      // Point 10 (dev-request 2026-11-29-resend-hendelsespuls-…): thread on the id the
+      // producer actually saw (SES rewrites ours) when the webhook has learnt it.
+      threading = threadingHeadersFor(threadId, getRfbDb());
+    }
     renderCtx = {
       eierUrl: `https://opplevagent.no/kategori/gardssalg/eier/${elig.slug ?? ""}`,
       monthPhrase: gardssalgOutreachMonthPhrase(firstSentAt, new Date()),
       // No usable first message: a new mail with subject A (spec endring 7).
       firstSubject: inReplyToMessageId ? firstSubject : null,
     };
+    // A3 (dev-request 2026-11-15-opplevagent-fem-henvendelser): round 4's {type_flertall}
+    // comes from the provider's producer_type. Read-only; a failed read is a skip.
+    if (template === "personal-v6-round4") {
+      try {
+        const typeRow = expDb
+          .prepare(`SELECT producer_type FROM experience_providers WHERE id = ?`)
+          .get(providerId) as { producer_type: string | null } | undefined;
+        renderCtx.producerType = typeRow?.producer_type ?? null;
+      } catch (lookupErr) {
+        console.error(`[${opts.source}] producer_type lookup failed — NOT sending`, { providerId, error: errMsg(lookupErr) });
+        return { provider_id: providerId, status: "skipped", reason: `producer_type_lookup_failed: ${errMsg(lookupErr)}` };
+      }
+    }
   }
 
   // dev-request 2026-11-15-opplevagent-fem-henvendelser (A1): render BEFORE the
@@ -21714,7 +22032,7 @@ export async function sendGardssalgOutreachToEligibleProvider(
       isTestSend: isTest,
       template,
       ctx: renderCtx,
-      ...(inReplyToMessageId ? { inReplyToMessageId } : {}),
+      ...(threading ?? {}),
     });
     if (!sendResult.success) {
       // Rejected — nothing left the building. Release the reservation so the
@@ -21812,7 +22130,7 @@ export async function sendGardssalgOutreachToEligibleProvider(
           profileUrl,
           template,
           ...(renderCtx ? { ctx: renderCtx } : {}),
-          ...(inReplyToMessageId ? { inReplyToMessageId } : {}),
+          ...(threading ?? {}),
         });
       } catch {
         // seed-copy bookkeeping only — never affects the real send's result
@@ -22272,7 +22590,20 @@ export class GardssalgOutreachDailyPrepError extends Error {
   }
 }
 
-export function computeGardssalgOutreachDailyPrep(expDb: ReturnType<typeof getExpDb>) {
+export function computeGardssalgOutreachDailyPrep(
+  expDb: ReturnType<typeof getExpDb>,
+  prepOpts?: {
+    /**
+     * S6 (dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft):
+     * the Microsoft hold, applied while filling the day's cap — a held row is
+     * skipped (excluded with reason `microsoft_hold:<bucket>`) and the next
+     * eligible row takes its place. Returns the skip reason, or null to keep
+     * the row. Absent = selection exactly as before S6. Sync: the caller
+     * resolves MX first (computeGardssalgOutreachDailyPrepWithMicrosoftHold).
+     */
+    microsoftHold?: (row: GardssalgOutreachEligibleRow) => string | null;
+  },
+) {
   // Resolved exactly once per request, before the pool-exhausted early
   // return below (which also reports it) so no two places in one response
   // can disagree about which cap was in effect.
@@ -22531,8 +22862,27 @@ export function computeGardssalgOutreachDailyPrep(expDb: ReturnType<typeof getEx
   // follow-ups inside the daily cap, then the lowest round; ties keep id order
   // (Array.prototype.sort is stable).
   afterDedup.sort((a, b) => a.touch_round - b.touch_round);
-  const selected = afterDedup.slice(0, dailyCap);
-  const overflow = afterDedup.slice(dailyCap);
+  let selected = afterDedup.slice(0, dailyCap);
+  let overflow = afterDedup.slice(dailyCap);
+  // S6: with the Microsoft hold, fill the cap in the same order, skipping held rows.
+  const microsoftHeldExcluded: DailyPrepExcludedRow[] = [];
+  const msHold = prepOpts?.microsoftHold;
+  if (msHold) {
+    selected = [];
+    overflow = [];
+    for (const e of afterDedup) {
+      if (selected.length >= dailyCap) {
+        overflow.push(e);
+        continue;
+      }
+      const heldReason = msHold(e);
+      if (heldReason) {
+        microsoftHeldExcluded.push({ provider_id: e.provider_id, name: e.navn ?? null, reason: heldReason });
+        continue;
+      }
+      selected.push(e);
+    }
+  }
 
   const candidates = selected.map((e) => {
     const readyRow = readyById.get(e.provider_id);
@@ -22616,30 +22966,65 @@ export function computeGardssalgOutreachDailyPrep(expDb: ReturnType<typeof getEx
   // Reserved rows (notes = 'reserved', send outcome unknown) count, as they do
   // for cooldown and the cap. Cross-platform cooldown rows are not this
   // lane's sends and stay unchanged.
-  const cooldownSendStmt = expDb.prepare(
-    `SELECT l.recipient_email FROM experience_outreach_sent_log l
-       JOIN experience_providers p ON p.id = ?
-      WHERE l.is_test = 0 AND l.sent_at = ?
-        AND LOWER(l.recipient_email) = LOWER(TRIM(p.epost))
-      ORDER BY l.id DESC LIMIT 1`,
-  );
-  const latestOwnSendStmt = expDb.prepare(
-    `SELECT recipient_email, sent_at FROM experience_outreach_sent_log
-      WHERE provider_id = ? AND is_test = 0
-      ORDER BY sent_at DESC, id DESC LIMIT 1`,
-  );
+  //
+  // Serverheng F2: both lookups are fetched once for all such rows (one IN-list
+  // query each, the per-row predicate and ORDER BY kept, first row per key wins)
+  // instead of one query per excluded row.
   const latestOwnSendReasons = new Set([
     "max_touch_reached",
     "promise_given",
     "no_template_for_touch",
     "round_stopped_optout_rate",
   ]);
+  const isOwnCooldownRow = (row: DailyPrepExcludedRow): boolean =>
+    row.reason === "cooldown_suppressed" && !row.cross_platform && !!row.last_sent_at;
+  const cooldownRows = excluded.filter(isOwnCooldownRow);
+  const latestOwnRows = excluded.filter((row) => !isOwnCooldownRow(row) && latestOwnSendReasons.has(row.reason));
+  // Cooldown rows: the send-log row with that exact sent_at whose LOWER(recipient_email)
+  // equals LOWER(TRIM(p.epost)) of the provider, highest id.
+  const cooldownRecipientByKey = new Map<string, string>();
+  const providerEmailKey = new Map<string, string | null>();
+  if (cooldownRows.length > 0) {
+    for (const r of allForIdChunks<{ id: string; k: string | null }>(
+      expDb,
+      [...new Set(cooldownRows.map((r) => r.provider_id))],
+      (ph) => `SELECT id, LOWER(TRIM(epost)) AS k FROM experience_providers WHERE id IN (${ph})`,
+    )) {
+      providerEmailKey.set(r.id, r.k);
+    }
+    for (const l of allForIdChunks<{ sent_at: string; k: string; recipient_email: string }>(
+      expDb,
+      [...new Set(cooldownRows.map((r) => r.last_sent_at as string))],
+      (ph) => `SELECT sent_at, LOWER(recipient_email) AS k, recipient_email FROM experience_outreach_sent_log
+                WHERE is_test = 0 AND sent_at IN (${ph})
+                ORDER BY id DESC`,
+    )) {
+      const key = `${l.sent_at}\u0000${l.k}`;
+      if (!cooldownRecipientByKey.has(key)) cooldownRecipientByKey.set(key, l.recipient_email);
+    }
+  }
+  // Cap / round-rule rows: the provider's latest real send (sent_at DESC, id DESC).
+  const latestOwnSendByProvider = new Map<string, { recipient_email: string; sent_at: string }>();
+  if (latestOwnRows.length > 0) {
+    for (const l of allForIdChunks<{ provider_id: string; recipient_email: string; sent_at: string }>(
+      expDb,
+      [...new Set(latestOwnRows.map((r) => r.provider_id))],
+      (ph) => `SELECT provider_id, recipient_email, sent_at FROM experience_outreach_sent_log
+                WHERE provider_id IN (${ph}) AND is_test = 0
+                ORDER BY provider_id, sent_at DESC, id DESC`,
+    )) {
+      if (!latestOwnSendByProvider.has(l.provider_id)) {
+        latestOwnSendByProvider.set(l.provider_id, { recipient_email: l.recipient_email, sent_at: l.sent_at });
+      }
+    }
+  }
   for (const row of excluded) {
-    if (row.reason === "cooldown_suppressed" && !row.cross_platform && row.last_sent_at) {
-      const hit = cooldownSendStmt.get(row.provider_id, row.last_sent_at) as { recipient_email: string } | undefined;
-      if (hit) row.recipient_email = hit.recipient_email;
+    if (isOwnCooldownRow(row)) {
+      const k = providerEmailKey.get(row.provider_id);
+      const hit = k == null ? undefined : cooldownRecipientByKey.get(`${row.last_sent_at}\u0000${k}`);
+      if (hit !== undefined) row.recipient_email = hit;
     } else if (latestOwnSendReasons.has(row.reason)) {
-      const last = latestOwnSendStmt.get(row.provider_id) as { recipient_email: string; sent_at: string } | undefined;
+      const last = latestOwnSendByProvider.get(row.provider_id);
       if (!last) continue;
       row.recipient_email = last.recipient_email;
       if (!row.last_sent_at) row.last_sent_at = last.sent_at;
@@ -22655,6 +23040,10 @@ export function computeGardssalgOutreachDailyPrep(expDb: ReturnType<typeof getEx
   // block's own comment for why this ordering is the actual bugfix).
   for (const dup of recipientDedupeExcluded) {
     excluded.push(dup);
+  }
+  // S6: recipients held by the Microsoft hold (reason microsoft_hold:<bucket>).
+  for (const h of microsoftHeldExcluded) {
+    excluded.push(h);
   }
   for (const o of overflow) {
     excluded.push({
@@ -22737,10 +23126,64 @@ export function computeGardssalgOutreachDailyPrep(expDb: ReturnType<typeof getEx
   return { response, selected };
 }
 
-router.get("/admin/gardssalg-outreach-daily-prep", requireAdmin, (_req: Request, res: Response) => {
-  let prep: ReturnType<typeof computeGardssalgOutreachDailyPrep>;
+/** Passes over the prep the Microsoft hold may take to resolve MX for the rows it reaches. */
+const GARDSSALG_MICROSOFT_HOLD_PREP_PASSES = 3;
+
+/**
+ * S6: computeGardssalgOutreachDailyPrep with the Microsoft hold. The prep is
+ * sync, the MX lookup is not, so: run the prep with a hook that answers from
+ * what the checker already knows (consumer domain, this run's lookups, the
+ * 30-day cache) and lets an unknown domain through while noting it; look the
+ * noted domains up; run again — at most GARDSSALG_MICROSOFT_HOLD_PREP_PASSES
+ * times. Rows the last pass held are recorded on the checker. A selected row
+ * whose domain is still unresolved after the last pass is held by the
+ * send-time check (runGardssalgOutreachDaily / sendGardssalgOutreachToEligibleProvider),
+ * never sent unchecked. `check` null (lane switch off) = the plain prep.
+ * The response gets `microsoft_hold` (the tally, or {enabled:false}).
+ */
+export async function computeGardssalgOutreachDailyPrepWithMicrosoftHold(
+  expDb: ReturnType<typeof getExpDb>,
+  check: MicrosoftHoldCheck | null,
+): Promise<{
+  response: ReturnType<typeof computeGardssalgOutreachDailyPrep>["response"] & { microsoft_hold: MicrosoftHoldReport };
+  selected: ReturnType<typeof computeGardssalgOutreachDailyPrep>["selected"];
+}> {
+  if (!check) {
+    const plain = computeGardssalgOutreachDailyPrep(expDb);
+    return { selected: plain.selected, response: { ...plain.response, microsoft_hold: { enabled: false } } };
+  }
+  let prep: ReturnType<typeof computeGardssalgOutreachDailyPrep> | null = null;
+  let heldThisPass = new Map<string, Extract<Awaited<ReturnType<MicrosoftHoldCheck["check"]>>, { held: true }>>();
+  for (let pass = 0; pass < GARDSSALG_MICROSOFT_HOLD_PREP_PASSES; pass++) {
+    const pending = new Set<string>();
+    const held = new Map<string, Extract<Awaited<ReturnType<MicrosoftHoldCheck["check"]>>, { held: true }>>();
+    prep = computeGardssalgOutreachDailyPrep(expDb, {
+      microsoftHold: (row) => {
+        const v = check.peek(row.epost);
+        if (v === undefined) {
+          pending.add(row.epost);
+          return null;
+        }
+        if (!v.held) return null;
+        held.set(row.provider_id, v);
+        return microsoftHoldReason(v);
+      },
+    });
+    heldThisPass = held;
+    if (pending.size === 0) break;
+    await check.prefetch(pending);
+  }
+  for (const [providerId, v] of heldThisPass) check.recordHeld(providerId, v);
+  const done = prep as ReturnType<typeof computeGardssalgOutreachDailyPrep>;
+  return { selected: done.selected, response: { ...done.response, microsoft_hold: check.summary() } };
+}
+
+router.get("/admin/gardssalg-outreach-daily-prep", requireAdmin, async (_req: Request, res: Response) => {
+  let prep: Awaited<ReturnType<typeof computeGardssalgOutreachDailyPrepWithMicrosoftHold>>;
   try {
-    prep = computeGardssalgOutreachDailyPrep(getExpDb("experiences"));
+    const expDb = getExpDb("experiences");
+    // S6: read-only route — reads the MX cache, never writes it.
+    prep = await computeGardssalgOutreachDailyPrepWithMicrosoftHold(expDb, gardssalgMicrosoftHoldCheck(expDb, false));
   } catch (err) {
     if (err instanceof GardssalgOutreachDailyPrepError && err.stage === "providers") {
       console.error("[gardssalg-outreach-daily-prep] failed to query providers:", err.cause);
@@ -22947,7 +23390,7 @@ export function computeGardssalgV4Measurement(
   const summarise = (t: string) => summariseRows(sends.filter((s) => s.template === t));
   // Per round: sends, replies, «fjern»/unsubscribes (`unsubscribed` as above, plus «fjern»
   // alone as `fjern`) and takeovers (`claimed`), with the template names seen in the round.
-  const byRound: Record<string, ReturnType<typeof summariseRows> & { fjern: number; delivered: number; templates: string[] }> = {};
+  const byRound: Record<string, ReturnType<typeof summariseRows> & { fjern: number; delivered: number; soft_bounced: number; templates: string[] }> = {};
   for (const r of Array.from(new Set(roundRows.map((x) => x.round))).sort((a, b) => a - b)) {
     const rows = roundRows.filter((x) => x.round === r);
     byRound[String(r)] = {
@@ -22956,6 +23399,9 @@ export function computeGardssalgV4Measurement(
       // Point 4 (dev-request 2026-11-26-innsyn-i-levering): Resend reported «delivered»
       // (a later bounce/complaint outranks it, so such a send is not counted here).
       delivered: rows.filter((x) => x.row.delivery === "delivered").length,
+      // dev-request 2026-11-29-resend-hendelsespuls, point 7: Resend reported only a
+      // transient bounce (a later delivered/bounce/complaint outranks it).
+      soft_bounced: rows.filter((x) => x.row.delivery === "soft_bounced").length,
       templates: Array.from(new Set(rows.map((x) => x.row.template))).sort(),
     };
   }
@@ -23108,24 +23554,90 @@ export interface GardssalgOutreachLaneState {
    * kvittering; same mechanism as rfb_marketing_lane_state.
    */
   bounce_ack_max_id: number | null;
+  /**
+   * S6 (dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft):
+   * hold cold outreach to Microsoft-hosted recipients (services/outreach-
+   * microsoft-hold.ts). Default true — also with no row. Flipped with
+   * POST .../gardssalg-outreach-lane {"microsoft_hold": boolean}.
+   */
+  microsoft_hold: boolean;
+  microsoft_hold_changed_at: string | null;
+  microsoft_hold_changed_by: string | null;
 }
 
 export function getGardssalgOutreachLaneState(expDb: ReturnType<typeof getExpDb>): GardssalgOutreachLaneState {
   const row = expDb
     .prepare(
-      `SELECT paused, changed_at, changed_by, reason, bounce_ack_max_id FROM experience_outreach_lane_state WHERE id = 1`,
+      `SELECT paused, changed_at, changed_by, reason, bounce_ack_max_id,
+              microsoft_hold, microsoft_hold_changed_at, microsoft_hold_changed_by
+         FROM experience_outreach_lane_state WHERE id = 1`,
     )
     .get() as
-    | { paused: number; changed_at: string | null; changed_by: string | null; reason: string | null; bounce_ack_max_id: number | null }
+    | {
+        paused: number;
+        changed_at: string | null;
+        changed_by: string | null;
+        reason: string | null;
+        bounce_ack_max_id: number | null;
+        microsoft_hold: number | null;
+        microsoft_hold_changed_at: string | null;
+        microsoft_hold_changed_by: string | null;
+      }
     | undefined;
-  if (!row) return { paused: false, changed_at: null, changed_by: null, reason: null, bounce_ack_max_id: null };
+  if (!row) {
+    return {
+      paused: false,
+      changed_at: null,
+      changed_by: null,
+      reason: null,
+      bounce_ack_max_id: null,
+      microsoft_hold: true,
+      microsoft_hold_changed_at: null,
+      microsoft_hold_changed_by: null,
+    };
+  }
   return {
     paused: row.paused === 1,
     changed_at: row.changed_at,
     changed_by: row.changed_by,
     reason: row.reason,
     bounce_ack_max_id: row.bounce_ack_max_id,
+    microsoft_hold: microsoftHoldFromColumn(row.microsoft_hold),
+    microsoft_hold_changed_at: row.microsoft_hold_changed_at,
+    microsoft_hold_changed_by: row.microsoft_hold_changed_by,
   };
+}
+
+/**
+ * S6: switch the lane's Microsoft hold on/off. Touches only the
+ * microsoft_hold columns (same as setRfbMarketingLaneMicrosoftHold).
+ */
+export function setGardssalgOutreachLaneMicrosoftHold(
+  expDb: ReturnType<typeof getExpDb>,
+  opts: { on: boolean; by: string },
+): GardssalgOutreachLaneState {
+  expDb
+    .prepare(
+      `INSERT INTO experience_outreach_lane_state (id, paused, microsoft_hold, microsoft_hold_changed_at, microsoft_hold_changed_by)
+       VALUES (1, 0, @on, @at, @by)
+       ON CONFLICT(id) DO UPDATE SET
+         microsoft_hold = excluded.microsoft_hold,
+         microsoft_hold_changed_at = excluded.microsoft_hold_changed_at,
+         microsoft_hold_changed_by = excluded.microsoft_hold_changed_by`,
+    )
+    .run({ on: opts.on ? 1 : 0, at: new Date().toISOString(), by: opts.by });
+  return getGardssalgOutreachLaneState(expDb);
+}
+
+/** S6: a Microsoft-hold checker for this lane's run, or null when the lane switched the hold off. */
+function gardssalgMicrosoftHoldCheck(expDb: ReturnType<typeof getExpDb>, persist: boolean): MicrosoftHoldCheck | null {
+  let on = true;
+  try {
+    on = getGardssalgOutreachLaneState(expDb).microsoft_hold;
+  } catch {
+    on = true; // unreadable switch → keep the hold on (fail closed)
+  }
+  return on ? createMicrosoftHoldCheck({ db: getRfbDb(), persist }) : null;
 }
 
 /**
@@ -23306,6 +23818,20 @@ export interface GardssalgOutreachDailyRunReport {
    */
   seed_copies_sent?: number;
   seed_copies_failed?: number;
+  /**
+   * dev-request 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad, point 9:
+   * recipients held because their domain does not exist or takes no mail.
+   * Present only while OUTREACH_DNS_PRECHECK_ENABLED is on.
+   */
+  dns_hold?: OutreachDnsHoldSummary;
+  /**
+   * S6 (dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft):
+   * recipients held because they are hosted at Microsoft (held_microsoft
+   * {private, m365}) or their MX could not be read (held_mx_unknown), or
+   * `{enabled: false}` when the lane's microsoft_hold switch is off. Present
+   * once the run reached candidate selection.
+   */
+  microsoft_hold?: MicrosoftHoldReport;
   // Incident 2026-09-27/28 (sent_log reserve-before-send), derived from
   // `results` so every return path carries them (empty/0/false on a skip):
   //   errors — one compact entry per `error` row AND per `sent` row whose
@@ -23435,9 +23961,14 @@ async function runGardssalgOutreachDailyOnce(
     results?: GardssalgOutreachSendResultRow[];
     autosvar_apply?: GardssalgAutosvarApplyResult | null;
     seed_copies?: OutreachSeedCopyResult | null;
+    dns_hold?: OutreachDnsHoldSummary | null;
+    microsoft_hold?: MicrosoftHoldReport | null;
   }): GardssalgOutreachDailyRunReport => {
     const results = partial.results ?? [];
     const seedCopies = partial.seed_copies ?? null;
+    const dnsHold = partial.dns_hold ?? null;
+    const msHold = partial.microsoft_hold ?? null;
+    const msHoldOn = msHold && msHold.enabled ? msHold : null;
     const report: GardssalgOutreachDailyRunReport = {
       run_id: runId,
       agent: GARDSSALG_OUTREACH_DAILY_AGENT,
@@ -23458,6 +23989,8 @@ async function runGardssalgOutreachDailyOnce(
       sent_by_round: countGardssalgOutreachSentByRound(partial.candidates ?? [], results),
       summary: results.length > 0 ? summariseGardssalgOutreachSendResults(results) : empty,
       ...(seedCopies ? { seed_copies_sent: seedCopies.sent, seed_copies_failed: seedCopies.failed } : {}),
+      ...(dnsHold ? { dns_hold: dnsHold } : {}),
+      ...(msHold ? { microsoft_hold: msHold } : {}),
       errors: results
         .filter((r) => r.status === "error" || r.log_recorded === false)
         .map((r) => ({ provider_id: r.provider_id, status: r.status, reason: r.reason ?? "unknown" })),
@@ -23531,6 +24064,11 @@ async function runGardssalgOutreachDailyOnce(
         (stopCause ? ` STOPPED (${stopCause}): not_attempted=${notAttempted.length}` : "") +
         (report.auto_paused ? ` AUTO-PAUSED (${report.recent_bounces.map((b) => b.recipient_email).join(", ")})` : "") +
         (midBatchBounceSkipped > 0 ? ` mid_batch_bounce_skipped=${midBatchBounceSkipped}` : "") +
+        (dnsHold && dnsHold.held > 0 ? ` dns_held=${dnsHold.held}` : "") +
+        (msHoldOn && msHoldOn.held > 0
+          ? ` microsoft_held=${msHoldOn.held_microsoft.private + msHoldOn.held_microsoft.m365}` +
+            ` (private=${msHoldOn.held_microsoft.private} m365=${msHoldOn.held_microsoft.m365}) mx_unknown_held=${msHoldOn.held_mx_unknown}`
+          : "") +
         (report.autosvar_apply
           ? ` autosvar: applied=${report.autosvar_apply.counts.applied} queued=${report.autosvar_apply.counts.queued} ` +
             `already_set=${report.autosvar_apply.counts.already_set} queue_size=${report.autosvar_apply.queue_size}`
@@ -23556,19 +24094,19 @@ async function runGardssalgOutreachDailyOnce(
                 provider_ids: sentIds,
               },
             },
-            { type: "custom", value: firstTouchSent, meta: { kind: "gardssalg_outreach_first_touch_sent" } },
-            { type: "custom", value: secondTouchSent, meta: { kind: "gardssalg_outreach_second_touch_sent" } },
+            { type: "custom", value: firstTouchSent, meta: { kind: "gardssalg_outreach_first_touch_sent", metric: true } },
+            { type: "custom", value: secondTouchSent, meta: { kind: "gardssalg_outreach_second_touch_sent", metric: true } },
             {
               type: "custom",
               value: report.summary.sent,
-              meta: { kind: "gardssalg_outreach_sent_by_round", counts: report.sent_by_round },
+              meta: { kind: "gardssalg_outreach_sent_by_round", counts: report.sent_by_round, metric: true },
             },
             // dev-request 2026-10-08-mottakerpolicy-alle-adresser: the address
             // types of this run's candidates, for reply-rate per type later.
             {
               type: "custom",
               value: report.candidates.length,
-              meta: { kind: "gardssalg_outreach_recipient_address_types", counts: report.recipient_address_types },
+              meta: { kind: "gardssalg_outreach_recipient_address_types", counts: report.recipient_address_types, metric: true },
             },
             // dev-request 2026-11-26-…-kontrollkopier: seed copies, counts only.
             // Only when OUTREACH_SEED_RECIPIENTS is set — otherwise the claims are unchanged.
@@ -23577,7 +24115,53 @@ async function runGardssalgOutreachDailyOnce(
                   {
                     type: "custom" as const,
                     value: seedCopies.sent,
-                    meta: { kind: "outreach_seed_copies_sent", lane: "gardssalg-outreach", failed: seedCopies.failed },
+                    meta: { kind: "outreach_seed_copies_sent", lane: "gardssalg-outreach", failed: seedCopies.failed, metric: true },
+                  },
+                ]
+              : []),
+            // dev-request 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad, point 9:
+            // recipients held before sending because the domain does not exist or
+            // takes no mail, with the reason per row. Only while
+            // OUTREACH_DNS_PRECHECK_ENABLED is on — otherwise the claims are unchanged.
+            ...(dnsHold
+              ? [
+                  {
+                    type: "custom" as const,
+                    value: dnsHold.held,
+                    meta: {
+                      kind: "gardssalg_outreach_dns_hold",
+                      lane: "gardssalg-outreach",
+                      by_reason: dnsHold.by_reason,
+                      held: dnsHold.held_rows.map((h) => ({ provider_id: h.id, domain: h.domain, reason: h.reason })),
+                      unknown: dnsHold.unknown,
+                      unknown_domains: dnsHold.unknown_domains,
+                      domains_looked_up: dnsHold.domains_looked_up,
+                      cache_hits: dnsHold.cache_hits,
+                      truncated: dnsHold.truncated,
+                      metric: true,
+                    },
+                  },
+                ]
+              : []),
+            // S6 (dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft):
+            // the day's held recipients in two buckets. Only while the lane's
+            // microsoft_hold switch is on — otherwise the claims are as before S6.
+            ...(msHoldOn
+              ? [
+                  {
+                    type: "custom" as const,
+                    value: msHoldOn.held,
+                    meta: {
+                      kind: "gardssalg_outreach_microsoft_hold",
+                      lane: "gardssalg-outreach",
+                      held_microsoft: msHoldOn.held_microsoft,
+                      held_mx_unknown: msHoldOn.held_mx_unknown,
+                      held: msHoldOn.held_rows.map((h) => ({ provider_id: h.id, domain: h.domain, bucket: h.bucket })),
+                      domains_looked_up: msHoldOn.domains_looked_up,
+                      cache_hits: msHoldOn.cache_hits,
+                      truncated: msHoldOn.truncated,
+                      metric: true,
+                    },
                   },
                 ]
               : []),
@@ -23678,7 +24262,13 @@ async function runGardssalgOutreachDailyOnce(
     apply: opts.apply,
   });
 
-  const prep = computeGardssalgOutreachDailyPrep(expDb);
+  // S6 (dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft):
+  // the Microsoft hold is applied while the day's cap is filled, so a held
+  // recipient takes no slot and the next eligible one is selected instead.
+  // A dry run reads the MX cache but does not write it.
+  const msHold = gardssalgMicrosoftHoldCheck(expDb, opts.apply);
+  const prep = await computeGardssalgOutreachDailyPrepWithMicrosoftHold(expDb, msHold);
+  const msHoldReport = (): MicrosoftHoldReport => (msHold ? msHold.summary() : { enabled: false });
   const selected = prep.selected.slice(0, budget);
   if (selected.length === 0) {
     return finish({
@@ -23686,6 +24276,7 @@ async function runGardssalgOutreachDailyOnce(
       sent_today_before: sentToday,
       budget,
       autosvar_apply: autosvarApply,
+      microsoft_hold: msHoldReport(),
     });
   }
   // dev-request 2026-11-15-opplevagent-fem-henvendelser (A1): round and template come
@@ -23711,8 +24302,30 @@ async function runGardssalgOutreachDailyOnce(
   let midBatchBounces: GardssalgOutreachBounceHit[] = [];
   // Seed copies: the first real send of this run is the model (see onSent).
   let seedModel: GardssalgOutreachSeedModel | null = null;
+  // Point 9 (dev-request 2026-11-29-resend-hendelsespuls-…): one DNS checker per
+  // run, cached per domain. Off unless OUTREACH_DNS_PRECHECK_ENABLED.
+  const dnsCheck: OutreachDnsCheck | null = isOutreachDnsPrecheckEnabled() ? createOutreachDnsCheck() : null;
   for (const elig of selected) {
     if (!opts.apply) {
+      // S6: a selected row whose MX was still unresolved after the prep passes
+      // is checked here (cached by now in the common case).
+      if (msHold) {
+        const verdict = await msHold.check(elig.epost);
+        if (verdict.held) {
+          msHold.recordHeld(elig.provider_id, verdict);
+          results.push({ provider_id: elig.provider_id, status: "skipped", reason: microsoftHoldReason(verdict) });
+          continue;
+        }
+      }
+      // Dry run: the same check (read-only), so the preview shows the hold.
+      if (dnsCheck) {
+        const verdict = await dnsCheck.check(elig.epost);
+        if (verdict.held) {
+          dnsCheck.recordHeld(elig.provider_id, verdict);
+          results.push({ provider_id: elig.provider_id, status: "skipped", reason: `${DNS_HOLD_REASON_PREFIX}${verdict.reason}` });
+          continue;
+        }
+      }
       results.push({ provider_id: elig.provider_id, status: "would_send" });
       continue;
     }
@@ -23747,6 +24360,8 @@ async function runGardssalgOutreachDailyOnce(
       onSent: (m) => {
         if (!seedModel) seedModel = m;
       },
+      dnsCheck,
+      microsoftHold: msHold,
     });
     results.push(row);
     notAttemptedReason = gardssalgOutreachBatchStopReason(row);
@@ -23755,6 +24370,8 @@ async function runGardssalgOutreachDailyOnce(
   const seedCopies = opts.apply ? await sendGardssalgOutreachRunSeedCopies(seedModel) : null;
   return finish({
     seed_copies: seedCopies,
+    dns_hold: dnsCheck ? dnsCheck.summary() : null,
+    microsoft_hold: msHoldReport(),
     skipped_reason: null,
     sent_today_before: sentToday,
     budget,
@@ -23768,7 +24385,8 @@ async function runGardssalgOutreachDailyOnce(
 
 // ─── GET/POST /api/opplevelser/admin/gardssalg-outreach-lane (admin) ────────
 // The lane's single switch. GET reports state + the knobs the job runs with;
-// POST {paused: boolean, by?: string, reason?: string} flips it.
+// POST {paused?: boolean, microsoft_hold?: boolean, by?: string, reason?: string}
+// flips it (at least one of paused / microsoft_hold).
 //
 // Lifting a pause (paused:false while the lane IS paused) also acknowledges
 // every hard bounce / complaint Guard 3 would see right now: bounce_ack_max_id
@@ -23795,22 +24413,44 @@ router.get("/admin/gardssalg-outreach-lane", requireAdmin, (_req: Request, res: 
   }
 });
 
+// S6 (dev-request 2026-12-05-utsending-havner-i-soppelpost-hos-microsoft):
+// `microsoft_hold: boolean` next to `paused` switches the lane's hold on cold
+// outreach to Microsoft-hosted recipients (default on). Either field may be
+// sent alone; a body with only microsoft_hold leaves the pause untouched.
 router.post("/admin/gardssalg-outreach-lane", requireAdmin, (req: Request, res: Response) => {
-  const body = (req.body ?? {}) as { paused?: unknown; by?: unknown; reason?: unknown };
-  if (typeof body.paused !== "boolean") {
+  const body = (req.body ?? {}) as { paused?: unknown; microsoft_hold?: unknown; by?: unknown; reason?: unknown };
+  if (body.microsoft_hold !== undefined && typeof body.microsoft_hold !== "boolean") {
+    res.status(400).json({ error: "microsoft_hold must be a boolean" });
+    return;
+  }
+  const msHold = typeof body.microsoft_hold === "boolean" ? body.microsoft_hold : null;
+  // paused stays required unless the call only flips microsoft_hold.
+  if (typeof body.paused !== "boolean" && (msHold === null || body.paused !== undefined)) {
     res.status(400).json({ error: "paused must be a boolean" });
     return;
   }
+  const paused = typeof body.paused === "boolean" ? body.paused : null;
   const by = typeof body.by === "string" && body.by.trim() !== "" ? body.by.trim().slice(0, 120) : "admin-api";
   const reason = typeof body.reason === "string" && body.reason.trim() !== "" ? body.reason.trim().slice(0, 500) : null;
   try {
     const expDb = getExpDb("experiences");
+    if (msHold !== null) {
+      const st = setGardssalgOutreachLaneMicrosoftHold(expDb, { on: msHold, by });
+      console.log(`[gardssalg-outreach-lane] microsoft_hold=${st.microsoft_hold} by=${by}${reason ? ` reason=${reason}` : ""}`);
+      if (paused === null) {
+        res.json(st);
+        return;
+      }
+    } else if (paused === null) {
+      res.status(400).json({ error: "paused must be a boolean" }); // unreachable: validated above
+      return;
+    }
     let acknowledged: GardssalgOutreachBounceHit[] = [];
-    if (body.paused === false && getGardssalgOutreachLaneState(expDb).paused) {
+    if (paused === false && getGardssalgOutreachLaneState(expDb).paused) {
       acknowledged = findGardssalgOutreachRecentBounces(expDb, getRfbDb(), new Date(), null);
     }
     const state = setGardssalgOutreachLanePaused(expDb, {
-      paused: body.paused,
+      paused,
       by,
       reason,
       bounceAckMaxId: acknowledged.length > 0 ? Math.max(...acknowledged.map((b) => b.bounce_id)) : null,
@@ -23821,7 +24461,7 @@ router.post("/admin/gardssalg-outreach-lane", requireAdmin, (req: Request, res: 
           ? ` acknowledged_bounces=${acknowledged.map((b) => `${b.bounce_id}:${b.recipient_email}`).join(",")}`
           : ""),
     );
-    res.json(body.paused === false ? { ...state, acknowledged_bounces: acknowledged } : state);
+    res.json(paused === false ? { ...state, acknowledged_bounces: acknowledged } : state);
   } catch (err) {
     console.error("[gardssalg-outreach-lane] POST failed:", err);
     res.status(500).json({ error: "Internal error" });
@@ -31107,7 +31747,7 @@ export function contentJudgeReasonOnlyDescribesOrganisation(reason: string | nul
   return !mentionsExperience;
 }
 
-/** The seven promotion requirements (see the block comment above), each
+/** The eight promotion requirements (see the block comment above), each
  *  evaluated separately. `row` is the state going INTO this write. */
 export type ContentJudgePromotionDecision = {
   wasNeedsReview: boolean;
@@ -31124,15 +31764,22 @@ export type ContentJudgePromotionDecision = {
    *  experience (contentJudgeReasonOnlyDescribesOrganisation). Always true
    *  when the stored description is non-empty. */
   judgeReasonOrgOk: boolean;
+  /** `description_present` (2026-12-06): the row's stored `description` is
+   *  non-empty after trim. Null/empty/blank -> false -> never promoted,
+   *  whatever the judge says (nothing to verify against the source). */
+  descriptionPresentOk: boolean;
   missing: string[];
   eligible: boolean;
 };
 
 /**
- * Promotion guard (2026-11-09; `judge_reason_org` 2026-11-11) — three
- * deterministic requirements on top of
- * judge/brreg_active/source_verified/confidence; all can only make
- * promotion STRICTER, never looser:
+ * Promotion guard (2026-11-09; `judge_reason_org` 2026-11-11;
+ * `description_present` 2026-12-06) — eight requirements in total: the four
+ * base ones (judge/brreg_active/source_verified/confidence) plus four
+ * deterministic guards on top; the guards can only make promotion STRICTER,
+ * never looser. `missing` lists failed requirements in this order: judge,
+ * brreg_active, source_verified, confidence, content_quality,
+ * judge_reason_nav, judge_reason_org, description_present.
  *  - `content_quality`: a non-empty (trimmed) `description` must not look
  *    like nav-menu/chrome text (looksLikeNavBoilerplate, search-enrich.ts).
  *    Design choice: NOT the full meetsAboutQualityBar — that gate also
@@ -31157,6 +31804,14 @@ export type ContentJudgePromotionDecision = {
  *    description + an org-only reason is the actual failure (73f9ed8c had an
  *    empty description): the judge then had nothing to compare but "same
  *    organisation". A row with a real description never depends on the list.
+ *  - `description_present` (decided 2026-12-06, skive V14): the row's
+ *    trimmed stored `description` must be non-empty. A profile without a
+ *    description has nothing to verify — a judge MATCH on it can only say
+ *    "same provider" — so it must never show as verified, whatever the
+ *    judge's wording. Strictly tightening: it only adds a hold, never lifts
+ *    one. It makes `judge_reason_org` redundant for empty descriptions (both
+ *    are then reported); `judge_reason_org` is kept unchanged. Listed LAST
+ *    in `missing`.
  */
 export function evaluateContentJudgePromotion(
   row: Pick<ContentJudgeSweepRow, "verification_status" | "confidence" | "evidence_url_verification" | "p_brreg_active" | "p_field_provenance" | "description">,
@@ -31173,6 +31828,7 @@ export function evaluateContentJudgePromotion(
   const contentQualityOk = description === "" || !looksLikeNavBoilerplate(description);
   const judgeReasonNavOk = !contentJudgeReasonMentionsNav(judgeReason);
   const judgeReasonOrgOk = description !== "" || !contentJudgeReasonOnlyDescribesOrganisation(judgeReason);
+  const descriptionPresentOk = description !== "";
   const missing: string[] = [];
   if (!judgeOk) missing.push("judge");
   if (!brregActiveOk) missing.push("brreg_active");
@@ -31181,6 +31837,7 @@ export function evaluateContentJudgePromotion(
   if (!contentQualityOk) missing.push("content_quality");
   if (!judgeReasonNavOk) missing.push("judge_reason_nav");
   if (!judgeReasonOrgOk) missing.push("judge_reason_org");
+  if (!descriptionPresentOk) missing.push("description_present");
   return {
     wasNeedsReview,
     judgeOk,
@@ -31190,6 +31847,7 @@ export function evaluateContentJudgePromotion(
     contentQualityOk,
     judgeReasonNavOk,
     judgeReasonOrgOk,
+    descriptionPresentOk,
     missing,
     eligible: wasNeedsReview && missing.length === 0,
   };
@@ -31210,7 +31868,11 @@ export function writeContentJudgeVerdict(
   reason: string,
   eligibleForPromotion: boolean,
   batchId: string,
+  // Technical judge failure (no model answer): write nothing, so the row's
+  // verdict and admission_checked_at stay exactly as they were.
+  infraFailure = false,
 ): { promoted: boolean } {
+  if (infraFailure && verdict === "unresolved") return { promoted: false };
   let promoted = false;
   if (verdict === "MISMATCH") {
     expDb.prepare(`UPDATE experiences SET verification_status = 'needs_review' WHERE id = ?`).run(rowId);
@@ -31362,7 +32024,7 @@ router.post("/admin/experiences-content-judge-sweep", requireAdmin, async (req: 
        WHERE e.id = ? AND ${PUBLISH_GATE_SQL}`,
     );
 
-    const counts = { match: 0, mismatch: 0, unresolved: 0, description_nulled: 0, published_in_sample: 0, promoted: 0 };
+    const counts = { match: 0, mismatch: 0, unresolved: 0, description_nulled: 0, published_in_sample: 0, promoted: 0, infra_failure: 0 };
     const results: Array<{
       id: string;
       verdict: "MATCH" | "MISMATCH" | "unresolved";
@@ -31378,6 +32040,7 @@ router.post("/admin/experiences-content-judge-sweep", requireAdmin, async (req: 
         content_quality: boolean;
         judge_reason_nav: boolean;
         judge_reason_org: boolean;
+        description_present: boolean;
         status: "not_applicable" | "held" | "would_promote" | "promoted";
         missing?: string[];
       };
@@ -31467,6 +32130,8 @@ router.post("/admin/experiences-content-judge-sweep", requireAdmin, async (req: 
       const verdictKey: "match" | "mismatch" | "unresolved" =
         outcome.verdict === "MATCH" ? "match" : outcome.verdict === "MISMATCH" ? "mismatch" : "unresolved";
       counts[verdictKey]++;
+      const infraFailure = evidenceOutcome.verdict === "unresolved" && evidenceOutcome.infraFailure === true;
+      if (infraFailure) counts.infra_failure++;
 
       // Publish status is read BEFORE any write this same iteration makes
       // (a MISMATCH row's apply-mode status flip must not retroactively
@@ -31493,13 +32158,14 @@ router.post("/admin/experiences-content-judge-sweep", requireAdmin, async (req: 
         contentQualityOk,
         judgeReasonNavOk,
         judgeReasonOrgOk,
+        descriptionPresentOk,
         missing: missingPromotionReqs,
         eligible: eligibleForPromotion,
       } = evaluateContentJudgePromotion(row, outcome.verdict, outcome.reason);
 
       let promoted = false;
       if (applyMode) {
-        promoted = writeContentJudgeVerdict(expDb, row.id, outcome.verdict, outcome.reason, eligibleForPromotion, batchId).promoted;
+        promoted = writeContentJudgeVerdict(expDb, row.id, outcome.verdict, outcome.reason, eligibleForPromotion, batchId, infraFailure).promoted;
         if (isBoilerplate) {
           expDb.prepare(`UPDATE experiences SET description = NULL WHERE id = ?`).run(row.id);
         }
@@ -31518,7 +32184,9 @@ router.post("/admin/experiences-content-judge-sweep", requireAdmin, async (req: 
               ? wasNeedsReview
                 ? `ingen statusendring (holdt tilbake i needs_review — mangler: ${missingPromotionReqs.join(", ")}); admission_verdict stemplet (match)`
                 : "ingen statusendring; admission_verdict stemplet (match)"
-              : "ingen statusendring; admission_verdict stemplet (unresolved)";
+              : infraFailure
+                ? "ingen statusendring; teknisk dommerfeil, ikke stemplet (admission_checked_at urørt)"
+                : "ingen statusendring; admission_verdict stemplet (unresolved)";
       const descText = isBoilerplate ? "; description nullstilt (boilerplate-kopi av kildeside)" : "";
 
       const promotionStatus: "not_applicable" | "held" | "would_promote" | "promoted" = !wasNeedsReview
@@ -31556,6 +32224,7 @@ router.post("/admin/experiences-content-judge-sweep", requireAdmin, async (req: 
           content_quality: contentQualityOk,
           judge_reason_nav: judgeReasonNavOk,
           judge_reason_org: judgeReasonOrgOk,
+          description_present: descriptionPresentOk,
           status: promotionStatus,
           ...(promotionStatus === "held" ? { missing: missingPromotionReqs } : {}),
         },
@@ -31579,6 +32248,7 @@ router.post("/admin/experiences-content-judge-sweep", requireAdmin, async (req: 
       batch_id: batchId,
       scanned: rows.length,
       counts,
+      admission_gate: { infra_failure: counts.infra_failure },
       results,
       remaining: Math.max(0, totalEligible - rows.length),
       needs_review_before: needsReviewBefore,
@@ -32601,6 +33271,11 @@ router.get("/admin/experiences-status-transitions", requireAdmin, (req: Request,
 const REQUARANTINE_DEFAULT_LIMIT = 50;
 const REQUARANTINE_MAX_LIMIT = 50;
 
+// Default: only `mismatch:` stamps. With `include_unresolved` also `unresolved:`
+// stamps (rows stamped unresolved while the judge API was down, 2026-11-25/26).
+const REQUARANTINE_VERDICT_WHERE = `e.admission_verdict LIKE 'mismatch:%'`;
+const REQUARANTINE_VERDICT_WHERE_WITH_UNRESOLVED = `(e.admission_verdict LIKE 'mismatch:%' OR e.admission_verdict LIKE 'unresolved:%')`;
+
 type RequarantineCandidateRow = {
   id: string;
   title: string;
@@ -32612,6 +33287,10 @@ type RequarantineCandidateRow = {
   content_field_evidence: string | null;
   admission_verdict: string | null;
   would_publish_if_verified: number;
+  confidence: string | null;
+  evidence_url_verification: string | null;
+  p_brreg_active: number | null;
+  p_field_provenance: string | null;
 };
 
 /**
@@ -32626,16 +33305,19 @@ function selectStatusTransitionCandidates(
   since: string,
   until: string,
   limit: number,
+  includeUnresolved = false,
 ): RequarantineCandidateRow[] {
   return expDb
     .prepare(
       `SELECT e.id, e.title, e.description, e.category, e.price_band, e.price_from,
               e.evidence_url, e.content_field_evidence, e.admission_verdict,
+              e.confidence, e.evidence_url_verification,
+              p.brreg_active AS p_brreg_active, p.field_provenance AS p_field_provenance,
               (CASE WHEN ${PUBLISH_GATE_SQL_EXCEPT_STATUS} THEN 1 ELSE 0 END) AS would_publish_if_verified
          FROM experiences e
          LEFT JOIN experience_providers p ON p.id = e.provider_id
         WHERE e.verification_status = 'needs_review'
-          AND e.admission_verdict LIKE 'mismatch:%'
+          AND ${includeUnresolved ? REQUARANTINE_VERDICT_WHERE_WITH_UNRESOLVED : REQUARANTINE_VERDICT_WHERE}
           AND e.admission_checked_at >= ?
           AND e.admission_checked_at <= ?
         ORDER BY e.admission_checked_at ASC
@@ -32646,7 +33328,8 @@ function selectStatusTransitionCandidates(
 
 router.post("/admin/experiences-requarantine-rejudge", requireAdmin, async (req: Request, res: Response) => {
   try {
-    const body = (req.body ?? {}) as { since?: unknown; until?: unknown; dry_run?: unknown; limit?: unknown };
+    const body = (req.body ?? {}) as { since?: unknown; until?: unknown; dry_run?: unknown; limit?: unknown; include_unresolved?: unknown };
+    const includeUnresolved = body.include_unresolved === true;
 
     // STRICT per spec: only an EXPLICIT `dry_run: false` applies anything.
     // Absent, `true`, or any other value is a dry-run.
@@ -32691,14 +33374,14 @@ router.post("/admin/experiences-requarantine-rejudge", requireAdmin, async (req:
         .prepare(
           `SELECT COUNT(*) AS n FROM experiences e
             WHERE e.verification_status = 'needs_review'
-              AND e.admission_verdict LIKE 'mismatch:%'
+              AND ${includeUnresolved ? REQUARANTINE_VERDICT_WHERE_WITH_UNRESOLVED : REQUARANTINE_VERDICT_WHERE}
               AND e.admission_checked_at >= ?
               AND e.admission_checked_at <= ?`,
         )
         .get(since, until) as { n: number }
     ).n;
 
-    const candidates = selectStatusTransitionCandidates(expDb, since, until, limit);
+    const candidates = selectStatusTransitionCandidates(expDb, since, until, limit, includeUnresolved);
 
     const batchId = `requarantine-rejudge-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "")}-${crypto.randomUUID()}`;
 
@@ -32715,6 +33398,7 @@ router.post("/admin/experiences-requarantine-rejudge", requireAdmin, async (req:
       match: 0,
       mismatch: 0,
       judge_failed: 0,
+      infra_failure: 0,
       restored: 0,
       held_not_previously_verified: 0,
     };
@@ -32751,33 +33435,64 @@ router.post("/admin/experiences-requarantine-rejudge", requireAdmin, async (req:
         if (outcome.unresolvedReason === "evidence_page_dead") counts.evidence_page_dead++;
         else if (outcome.unresolvedReason === "evidence_page_parked") counts.evidence_page_parked++;
         else counts.judge_failed++;
+        if (outcome.infraFailure) counts.infra_failure++;
       } else if (outcome.verdict === "MATCH") {
         counts.match++;
       } else {
         counts.mismatch++;
       }
 
-      const restoreEligibleByVerdict =
-        outcome.verdict === "MATCH" ||
-        (outcome.verdict === "unresolved" &&
-          (outcome.unresolvedReason === "evidence_page_dead" || outcome.unresolvedReason === "evidence_page_parked"));
+      // `unresolved:` rows (include_unresolved) have never had a MATCH, so a
+      // dead/parked page is NOT evidence they were published and wrongly
+      // quarantined: they are restored ONLY on a fresh MATCH that also meets the
+      // bulk-load admission conditions (brreg_active, verified source,
+      // confidence, content quality, description present —
+      // evaluateContentJudgePromotion). A dead or
+      // parked page just re-stamps the verdict with no status change.
+      const isUnresolvedRow = (row.admission_verdict ?? "").startsWith("unresolved:");
+      const deadOrParked =
+        outcome.verdict === "unresolved" &&
+        (outcome.unresolvedReason === "evidence_page_dead" || outcome.unresolvedReason === "evidence_page_parked");
+      const restoreEligibleByVerdict = outcome.verdict === "MATCH" || (!isUnresolvedRow && deadOrParked);
       const wasLikelyVerifiedBefore = row.would_publish_if_verified === 1;
-      const eligible = restoreEligibleByVerdict && wasLikelyVerifiedBefore;
+      let admissionMissing: string[] = [];
+      if (isUnresolvedRow && outcome.verdict === "MATCH") {
+        admissionMissing = evaluateContentJudgePromotion(
+          {
+            verification_status: "needs_review",
+            confidence: row.confidence,
+            evidence_url_verification: row.evidence_url_verification,
+            p_brreg_active: row.p_brreg_active,
+            p_field_provenance: row.p_field_provenance,
+            description: row.description,
+          },
+          outcome.verdict,
+          outcome.reason,
+        ).missing;
+      }
+      const admissionOk = admissionMissing.length === 0;
+      const eligible = restoreEligibleByVerdict && wasLikelyVerifiedBefore && admissionOk;
 
-      if (restoreEligibleByVerdict && !wasLikelyVerifiedBefore) counts.held_not_previously_verified++;
+      if (restoreEligibleByVerdict && !(wasLikelyVerifiedBefore && admissionOk)) counts.held_not_previously_verified++;
       if (eligible) counts.restored++;
 
       const verdictKey =
         outcome.verdict === "MATCH" ? "match" : outcome.verdict === "MISMATCH" ? "mismatch" : "unresolved";
+      const techFailure = outcome.verdict === "unresolved" && outcome.infraFailure;
 
       let actionText: string;
       if (eligible) {
         actionText = "verification_status -> verified (requarantine_rejudge); admission_verdict stemplet (requarantine_verified)";
+      } else if (restoreEligibleByVerdict && !admissionOk) {
+        actionText =
+          `ingen statusendring (unresolved-rad holdt tilbake i needs_review — mangler: ${admissionMissing.join(", ")}); admission_verdict stemplet (${verdictKey})`;
       } else if (restoreEligibleByVerdict) {
         actionText =
           "ingen statusendring (var trolig ikke verified/publisert før sveipen — mangler would_publish_if_verified); admission_verdict stemplet (" +
           verdictKey +
           ")";
+      } else if (techFailure) {
+        actionText = "ingen statusendring; teknisk dommerfeil, ikke stemplet (admission_checked_at urørt)";
       } else {
         actionText = `ingen statusendring; admission_verdict stemplet (${verdictKey})`;
       }
@@ -32791,6 +33506,8 @@ router.post("/admin/experiences-requarantine-rejudge", requireAdmin, async (req:
             insertPromotionAudit.run(crypto.randomUUID(), row.id, batchId, `requarantine_rejudge: ${verdictKey}: ${outcome.reason}`);
             stampExperienceAdmissionVerdict(row.id, `requarantine_verified: ${outcome.reason}`);
           }
+        } else if (techFailure) {
+          // Technical judge failure: leave the stamp and admission_checked_at as they were.
         } else {
           stampExperienceAdmissionVerdict(row.id, `${verdictKey}: ${outcome.reason}`);
         }
@@ -33227,9 +33944,9 @@ router.get("/admin/experiences/:id/provenance", requireAdmin, (req: Request, res
 // ─── GET /api/opplevelser/admin/gardssalg-geo-marker-diagnostic ─────────────
 //
 // dev-request 2026-09-09-opplevagent-geo-batch-over-alle-profiler, AC4
-// spot-check slice: the batch geocode-backlog sweep (POST .../gardssalg-
-// geocode-backlog-sweep above) upgraded coarse kommune-centroid geocodes to
-// real place-points where a corroborated Kartverket stedsnavn match exists.
+// spot-check slice: the geocode worker (experiences-geocode-worker.ts Step A;
+// formerly a separate backlog sweep) upgrades coarse kommune-centroid geocodes
+// to real place-points where a corroborated Kartverket stedsnavn match exists.
 // AC4 asks for a 20-random-profile spot-check confirming (a) no
 // geocode_confidence='kommune'-class row ever renders a point-marker on any
 // public map (only address/sted precision should) and (b) no row's `sted`
@@ -33248,10 +33965,8 @@ router.get("/admin/experiences/:id/provenance", requireAdmin, (req: Request, res
 // drift from what actually renders. Loaded via an in-handler require(), not
 // a top-level import — experiences-seo.ts already imports FROM this file
 // (isGardssalgContactEmailFlaggedForReview), so a top-level import back
-// would be circular; every other admin route in this file that reaches
-// across a similar boundary (e.g. the geocode-backlog-sweep route's
-// require("../services/experiences-geocode-worker") above) uses the same
-// in-handler require() for exactly this reason.
+// would be circular; other admin routes in this file that reach across a
+// similar boundary use the same in-handler require() for exactly this reason.
 //
 // `sted` is gardssalgPlaceLabel() (also routes/experiences-seo.ts) — the
 // SAME kommune-first label the profile page's hero/meta/map actually show,
@@ -41259,6 +41974,21 @@ import { nameSimilarity } from "../services/name-matcher";
 import { getExperienceFactsProposalsStatus } from "../services/experience-facts-proposals-job";
 import { wantsStoredTopUp, notInClause, mergeSample } from "./recently-enriched-sample";
 import { describeJudgeHttpError } from "../services/judge-error-body";
+import { findExpiredHold } from "../services/expired-address-hold";
+import {
+  createOutreachDnsCheck,
+  DNS_HOLD_REASON_PREFIX,
+  isOutreachDnsPrecheckEnabled,
+  type OutreachDnsCheck,
+  type OutreachDnsHoldSummary,
+} from "../services/outreach-dns-hold";
+import {
+  createMicrosoftHoldCheck,
+  microsoftHoldFromColumn,
+  microsoftHoldReason,
+  type MicrosoftHoldCheck,
+  type MicrosoftHoldReport,
+} from "../services/outreach-microsoft-hold";
 
 export const EXPERIENCE_FACTS_CANDIDATES_DEFAULT_LIMIT = 10;
 export const EXPERIENCE_FACTS_CANDIDATES_MAX_LIMIT = 25;

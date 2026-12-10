@@ -157,7 +157,32 @@ const CONDITION_REASONS: Record<OwnerFeatureCondition, LocalizedText> = {
     no: "Profilen er ikke klar for bestillinger ennå. Kontakt kontakt@rettfrabonden.com.",
     en: "The profile is not ready for orders yet. Contact kontakt@rettfrabonden.com.",
   },
+  // «Kjøp i nettbutikken» skive 2: T4, T6 and T5 of the spec, verbatim
+  // (approved by Daniel 2026-12-06).
+  ordersOff: {
+    no: "Slå av «Ta imot bestillinger» først. Bare ett av de to valgene kan være på.",
+    en: "Switch off «Accept orders» first. Only one of the two can be on.",
+  },
+  webshopOff: {
+    no: "Slå av «Send kunden til nettbutikken min» først. Bare ett av de to valgene kan være på.",
+    en: "Switch off «Send customers to my online shop» first. Only one of the two can be on.",
+  },
+  hasWebshopLinks: {
+    no: "Du har ingen godkjente varer med lenke til nettbutikken din. Hent varene fra nettsiden din først.",
+    en: "You have no approved products with a link to your online shop. Import your products from your website first.",
+  },
+  // Not on the pilot list while the pilot runs: the choice reads as planned
+  // (the existing «Kommer snart.» text; no new owner text).
+  webshopPilot: REASON_COMING_SOON,
 };
+
+/** A condition's owner text (NO + EN): T4 / T5 / T6 for the «Kjøp i nettbutikken» conditions. */
+export function ownerFeatureConditionReason(c: OwnerFeatureCondition): LocalizedText {
+  return CONDITION_REASONS[c];
+}
+
+/** The «Kjøp i nettbutikken» conditions (skive 2), evaluated only for RFB subjects. */
+const WEBSHOP_CONDITIONS: ReadonlySet<OwnerFeatureCondition> = new Set(["ordersOff", "webshopOff", "hasWebshopLinks", "webshopPilot"]);
 
 /**
  * T10: what is missing before orders can be switched on, one text per
@@ -339,10 +364,29 @@ class Resolver {
       }
       return this.orderGate;
     }
+    if (WEBSHOP_CONDITIONS.has(c)) {
+      return { met: this.subject.vertical === "rfb" && this.webshopConditionMet(c), reason: CONDITION_REASONS[c] };
+    }
     const met = c === "verifiedOwner" ? this.subject.verifiedOwner
       : c === "isVerifiedBadge" ? this.subject.isVerifiedBadge
       : false; // stripeActive / drinkProducer / gårdssalg conditions without loader state
     return { met, reason: CONDITION_REASONS[c] };
+  }
+
+  /**
+   * «Kjøp i nettbutikken» skive 2 (RFB only). ordersOff / webshopOff read the
+   * other switch's resolved value (never its own enableRequires, so no
+   * cycle): an `enableRequires` on each side, so only switching ON is
+   * stopped and an owner is never switched off by it. hasWebshopLinks reads
+   * the catalog (services/webshop-link.ts), only when switching on.
+   */
+  private webshopConditionMet(c: OwnerFeatureCondition): boolean {
+    const svc = require("../services/webshop-link") as typeof import("../services/webshop-link");
+    if (c === "ordersOff") return this.resolve("orders.enabled").value !== true;
+    if (c === "webshopOff") return this.resolve(svc.WEBSHOP_LINK_KEY).value !== true;
+    if (c === "webshopPilot") return svc.webshopLinkPilotAllows(this.subject.subjectId, this.env);
+    if (c === "hasWebshopLinks") return svc.hasWebshopLinks(this.db, this.subject.subjectId);
+    return false;
   }
 
   /** First unmet `enableRequires` condition's reason (checked only when switching on), or null. */
@@ -559,6 +603,34 @@ export function resolveOwnerFeature(
 ): ResolvedOwnerFeature {
   getOwnerFeature(key, opts.registry ?? ownerFeatureRegistryFor(vertical));
   return makeResolver(vertical, subjectId, opts).resolve(key);
+}
+
+/**
+ * «Kjøp i nettbutikken» skive 2: why switching `key` ON is refused right now,
+ * when the first unmet `enableRequires` condition is one of the webshop
+ * conditions (T4 / T5 / T6), else null. For the «Mine valg» page's
+ * «Kan ikke endres» message after a refused POST; every other refusal keeps
+ * the page's text as before. Unknown key → null.
+ */
+export function webshopEnableBlockReason(
+  vertical: OwnerFeatureVertical,
+  subjectId: string,
+  key: string,
+  opts: OwnerFeatureOptions = {},
+): LocalizedText | null {
+  const e = findOwnerFeature(key, opts.registry ?? ownerFeatureRegistryFor(vertical));
+  if (!e || vertical !== "rfb" || !(e.enableRequires ?? []).some((c) => WEBSHOP_CONDITIONS.has(c))) return null;
+  // Flag off: orders.webshop is coming_soon and resolves off, so no webshop
+  // condition can be the refusal — answer without reading anything (AK4).
+  const svc = require("../services/webshop-link") as typeof import("../services/webshop-link");
+  if (!svc.webshopLinkFlagOn(opts.env ?? process.env)) return null;
+  const r = makeResolver(vertical, subjectId, opts);
+  if (!r.subject.exists) return null;
+  for (const c of e.enableRequires ?? []) {
+    const st = r.conditionState(c);
+    if (!st.met) return WEBSHOP_CONDITIONS.has(c) ? st.reason : null;
+  }
+  return null;
 }
 
 /** The resolved value of any key. Unknown key → UnknownOwnerFeatureError. */

@@ -1011,6 +1011,157 @@ export async function runOrderBestillingerSkive1Tests(opts: { log?: boolean } = 
     }
 
     // ════════════════════════════════════════════════════════════════════════
+    // Beer names (dev-request 2026-11-29-rfb-alkoholregel-kjenner-ikke-igjen-
+    // olnavn): «-pils» compounds, beer styles, ambiguous words only with a
+    // drink sign, brewery categories. AK1, AK2 (table) and AK4 (cart).
+    // ════════════════════════════════════════════════════════════════════════
+    {
+      const c = (name: string, category?: string, producerTypes: string[] = [], description?: string) =>
+        banSvc.classifyCartItemBan({ name, category, producerTypes, description })?.kind ?? null;
+      type OlRow = [name: string, category: string | undefined, producerTypes: string[], description: string | undefined, want: "alcohol" | null];
+      const olnavn: OlRow[] = [
+        // AK1: the name alone.
+        ["Gårdspils", undefined, [], undefined, "alcohol"],
+        ["Gårdspils 6 stk. i gaveeske", undefined, [], undefined, "alcohol"],
+        ["Saison", undefined, [], undefined, "alcohol"],
+        ["Saison 6 stk. i gaveeske", undefined, [], undefined, "alcohol"],
+        ["Julepils", undefined, [], undefined, "alcohol"],
+        ["Sommerpils", undefined, [], undefined, "alcohol"],
+        ["Setesdalspils", undefined, [], undefined, "alcohol"],
+        ["Arbeidspils (alkoholfri)", undefined, [], undefined, null],
+        ["Arbeidspils (alkoholfri)", "Bryggeriet", [], undefined, null],
+        ["Pilspølse 300 g", undefined, [], undefined, null],
+        ["Pilsnerpølse", undefined, [], undefined, null],
+        // Spec 2: beer styles, on the name alone.
+        ["Bock", undefined, [], undefined, "alcohol"],
+        ["Doppelbock", undefined, [], undefined, "alcohol"],
+        ["Bokkøl", undefined, [], undefined, "alcohol"],
+        ["Weissbier", undefined, [], undefined, "alcohol"],
+        ["Weisbier", undefined, [], undefined, "alcohol"],
+        ["Weißbier", undefined, [], undefined, "alcohol"],
+        ["Hefeweißbier", undefined, [], undefined, "alcohol"],
+        ["Witbier", undefined, [], undefined, "alcohol"],
+        ["Altbier", undefined, [], undefined, "alcohol"],
+        // Review B1: «bier» is the plural of «bie» (bee), in the name and as a category.
+        ["Honning fra egne bier", undefined, [], undefined, null],
+        ["Bivoks fra våre bier 100 g", undefined, [], undefined, null],
+        ["Lys av bivoks fra egne bier", undefined, [], undefined, null],
+        ["Bikube med bier", undefined, [], undefined, null],
+        ["Startpakke bier", undefined, [], undefined, null],
+        ["Honningbier", undefined, [], undefined, null],
+        ["Honning 500 g", "Fra våre bier", [], undefined, null],
+        ["Honning 500 g", "Bier", [], undefined, null],
+        // Review N2: «bokk» is also the buck of a goat or a sheep. Ambiguous as a
+        // word and as the last part of a compound: beer only with a drink sign,
+        // an alcohol/brewery category or a drink producer.
+        ["Bokk", undefined, [], undefined, null],
+        ["Julebokk", undefined, [], undefined, null],
+        ["Geitebokk", undefined, [], undefined, null],
+        ["Fenalår av bokk", undefined, [], undefined, null],
+        ["Pinnekjøtt av bokk", undefined, [], undefined, null],
+        ["Kjøttdeig bokk 500 g", undefined, [], undefined, null],
+        ["Geitebokk", "Kjøtt", [], undefined, null],
+        ["Bokk 0,33 l", undefined, [], undefined, "alcohol"],
+        ["Julebokk 0,5 l", undefined, [], undefined, "alcohol"],
+        ["Julebokk", "Øl", [], undefined, "alcohol"],
+        ["Dobbel bokk", "Bryggeriet", [], undefined, "alcohol"],
+        ["Julebokk", undefined, ["bryggeri"], undefined, "alcohol"],
+        ["Bokk alkoholfri 0,33 l", undefined, [], undefined, null],
+        ["Weizen", undefined, [], undefined, "alcohol"],
+        ["Hefeweizen", undefined, [], undefined, "alcohol"],
+        ["NEIPA", undefined, [], undefined, "alcohol"],
+        ["DIPA", undefined, [], undefined, "alcohol"],
+        ["Tripel", undefined, [], undefined, "alcohol"],
+        ["Dubbel", undefined, [], undefined, "alcohol"],
+        ["Quadrupel", undefined, [], undefined, "alcohol"],
+        ["Gose", undefined, [], undefined, "alcohol"],
+        ["Bringebær Gose", "fruit", [], undefined, "alcohol"],
+        ["Lambic", undefined, [], undefined, "alcohol"],
+        ["Kriek", undefined, [], undefined, "alcohol"],
+        ["Geuze", undefined, [], undefined, "alcohol"],
+        ["Barleywine", undefined, [], undefined, "alcohol"],
+        ["Barley Wine", undefined, [], undefined, "alcohol"],
+        ["Kölsch", undefined, [], undefined, "alcohol"],
+        ["Saison alkoholfri", undefined, [], undefined, null],
+        // Spec 2: ambiguous words WITH a drink sign / alcohol or brewery category / drink producer.
+        ["Lager 0,5 l", undefined, [], undefined, "alcohol"],
+        ["Bayer 33 cl", undefined, [], undefined, "alcohol"],
+        ["Sour 4,5 %", undefined, [], undefined, "alcohol"],
+        ["Blonde", undefined, [], "Fås på flaske", "alcohol"],
+        ["Amber", "Øl", [], undefined, "alcohol"],
+        ["Kveik", "Bryggeriet", [], undefined, "alcohol"],
+        ["Lys Lager", "beverages", [], undefined, "alcohol"],
+        ["Toppet Bayer", "beverages", [], undefined, "alcohol"],
+        ["Blond", undefined, ["bryggeri"], undefined, "alcohol"],
+        ["Amber", undefined, ["mikrobryggeri"], undefined, "alcohol"],
+        // …and WITHOUT one: not stopped.
+        ["Lager", undefined, [], undefined, null],
+        ["Bayer", undefined, [], undefined, null],
+        ["Sour", undefined, [], undefined, null],
+        ["Blonde", undefined, [], undefined, null],
+        ["Amber", undefined, [], undefined, null],
+        ["Kveik", undefined, [], undefined, null],
+        ["Amber honning 500 g", undefined, [], undefined, null],
+        ["Kjevle m/belegg og lager", "bakery", [], undefined, null],
+        ["Poteter, gulrot og løk (fra lager store deler av året)", "vegetables", [], undefined, null],
+        ["sour cream", "dairy", [], undefined, null],
+        // The ordinary word next to a drink sign: «på lager», «sour cream».
+        ["Melk 1 l på lager", undefined, [], undefined, null],
+        ["Sour cream 3 dl", undefined, [], undefined, null],
+        // Food and other goods that must not be stopped.
+        ["Ossobuco", "Kjøtt", [], undefined, null],
+        ["Lagerost 500 g", undefined, [], undefined, null],
+        ["Lagret ost", undefined, [], undefined, null],
+        ["Bayersk pølse", undefined, [], undefined, null],
+        ["Blondie kake", undefined, [], undefined, null],
+        ["Kveikbrød", undefined, [], undefined, null],
+        ["Saisonens grønnsaker", undefined, [], undefined, null],
+        ["Trippel ost", undefined, [], undefined, null],
+        ["Bokhvetemel 1 kg", undefined, [], undefined, null],
+        ["Surdeigsbrød", undefined, [], undefined, null],
+        ["Honning 500 g", undefined, [], undefined, null],
+        ["Egg 12 stk", undefined, [], undefined, null],
+        ["Eplemost 1 l", undefined, [], undefined, null],
+        ["Rødvinspølse", undefined, [], undefined, null],
+        // Spec 3: brewery categories (unless marked alkoholfri).
+        ["Fjellbekk 0,33 l", "Bryggeriet", [], undefined, "alcohol"],
+        ["Fjellbekk 0,33 l", "Bryggeri", [], undefined, "alcohol"],
+        ["Fjellbekk 0,33 l", "Fra bryggeriet", [], undefined, "alcohol"],
+        ["Fjellbekk alkoholfri 0,33 l", "Bryggeriet", [], undefined, null],
+        ["Fjellbekk 0,33 l", "Bryggeriet", [], "Alkoholfri", null],
+        ["Fjellbekk 0,33 l", "Kaffebryggeri", [], undefined, null],
+        ["Fjellbekk 0,33 l", undefined, [], undefined, null],
+      ];
+      const importRules = require("../services/product-import/rules") as typeof import("../services/product-import/rules");
+      for (const [n, cat, types, d, want] of olnavn) {
+        const label = `«${n}»${cat ? ` (category «${cat}»)` : ""}${types.length ? ` [${types.join(",")}]` : ""}${d ? ` / «${d}»` : ""}`;
+        assertEq(c(n, cat, types, d), want, `olnavn: ${label} → ${want ?? "not stopped"}`);
+        if (!types.length && d === undefined) {
+          assertEq(importRules.gateVerdict(n, cat ?? null), want, `olnavn-parity: gateVerdict agrees on ${label}`);
+        }
+      }
+      for (const s of banSvc.BEER_STYLES) assertEq(c(s), "alcohol", `olnavn-style: every listed style is beer on its own («${s}»)`);
+      for (const w of banSvc.AMBIGUOUS_BEER_WORDS) {
+        assertEq([c(w), c(`${w} 0,33 l`), c(w, "Bryggeriet"), c(w, undefined, ["bryggeri"])], [null, "alcohol", "alcohol", "alcohol"],
+          `olnavn-ambiguous: «${w}» only with a drink sign, a brewery category or a drink producer`);
+      }
+
+      // AK4: «Gårdspils» is stopped in the cart and at submit (alcohol_not_orderable).
+      insProd.run("p-gardspils", "ag-bonde", "Gårdspils", "gardspils", 59, "flaske", null, null);
+      const cart = cartSvc.createCart();
+      const add = cartSvc.addCartItem(cart.cart_id, "p-gardspils", 1);
+      assertTrue(!add.success && add.status === 422 && add.error.startsWith("alcohol_not_orderable"), "olnavn AK4: adding «Gårdspils» → 422 alcohol_not_orderable");
+      db.prepare("INSERT INTO cart_items (id, cart_id, product_id, agent_id, qty, unit_price_snapshot) VALUES ('ci-gardspils', ?, 'p-gardspils', 'ag-bonde', 1, 59)").run(cart.cart_id);
+      const before = ordersCount();
+      const sub = cartSvc.submitCart(cart.cart_id, { ...BUYER, buyer_email: "gardspils@example.com" });
+      assertTrue(!sub.success && sub.status === 422 && sub.error.startsWith("alcohol_not_orderable"), "olnavn AK4: submit with «Gårdspils» in the cart → 422 alcohol_not_orderable");
+      assertEq(!sub.success ? sub.banned_items?.map((b) => b.product_name) : null, ["Gårdspils"], "olnavn AK4: the refusal names «Gårdspils»");
+      assertEq(ordersCount(), before, "olnavn AK4: no order row");
+      db.prepare("DELETE FROM cart_items WHERE product_id = 'p-gardspils'").run();
+      db.prepare("DELETE FROM products WHERE id = 'p-gardspils'").run();
+    }
+
+    // ════════════════════════════════════════════════════════════════════════
     // F5 / AC5 — cancel choices for pay-at-pickup orders, PAYMENTS_ENABLED off
     // ════════════════════════════════════════════════════════════════════════
     {

@@ -2,7 +2,8 @@
  * owner-features-s2a.test.ts — dev-request 2026-10-22-rfb-mine-valg-eierbrytere,
  * slice S2a «Mine valg»: registry, storage, lookup and owner API.
  *
- *   registry   all 49 Vedlegg A keys in appendix order, each with NO+EN texts,
+ *   registry   all 49 Vedlegg A keys in appendix order (plus the entries added
+ *              since, REGISTRY_KEYS), each with NO+EN texts,
  *              group, default per segment, status, surfaces; the S2a live set.
  *   lookup     unknown key throws; resolution order kill switch → admin lock →
  *              requirements/locks → owner value → segment default; AC9 (a
@@ -62,6 +63,14 @@ const VEDLEGG_A_KEYS = [
   "connect.own_ai",
 ];
 
+/**
+ * The registry today: Vedlegg A plus the entries later dev-requests added in
+ * place — «Kjøp i nettbutikken» skive 2 (dev-request 2026-11-21-rfb-kjop-i-
+ * nettbutikken-for-produsenter-med-egen-butikk): orders.webshop right after
+ * orders.enabled.
+ */
+const REGISTRY_KEYS = VEDLEGG_A_KEYS.flatMap((k) => (k === "orders.enabled" ? [k, "orders.webshop"] : [k]));
+
 // S2e (side v2) adds visibility.profile (the /eier pause card), orders.email
 // (the confirmed order address) and comms.news (the first-login consent).
 const S2A_LIVE = ["orders.enabled", "orders.reminder", "auto.guarantee", "notify.order_email", "comms.unsubscribe",
@@ -72,6 +81,8 @@ const S2A_LIVE = ["orders.enabled", "orders.reminder", "auto.guarantee", "notify
   "auto.updates",
   // Produktimport skive 4-2b (coming_soon at run time until PRODUCT_AUTO_SYNC_ENABLED).
   "products.weekly_sync",
+  // «Kjøp i nettbutikken» skive 2 (coming_soon at run time until RFB_WEBSHOP_LINK_ENABLED).
+  "orders.webshop",
   // T14a (dev-request 2026-10-30-rfb-eierportal-testrunde-1, punkt 8 (1)): the eleven already enforced choices.
   "visibility.ai_assistants", "visibility.search_engines", "visibility.shopping_feeds", "visibility.english", "visibility.leaderboard",
   "contact.phone", "contact.address", "products.show_prices", "stats.public_counts", "stats.public_search_terms", "stats.public_trust"];
@@ -199,19 +210,21 @@ export async function runOwnerFeaturesS2aTests(opts: { log?: boolean } = {}): Pr
     // ── Registry ───────────────────────────────────────────────────────────
     {
       const keys = reg.OWNER_FEATURE_REGISTRY.map((e) => e.key);
-      assertEq(keys.length, 49, "registry: 49 entries");
-      assertEq(keys, VEDLEGG_A_KEYS, "registry: exactly the Vedlegg A keys, in appendix order");
-      assertEq([...reg.OWNER_FEATURE_KEYS], VEDLEGG_A_KEYS, "registry: OWNER_FEATURE_KEYS matches Vedlegg A");
-      assertEq(new Set(keys).size, 49, "registry: keys unique");
+      assertEq(VEDLEGG_A_KEYS.length, 49, "registry: Vedlegg A has 49 keys");
+      assertEq(keys.length, REGISTRY_KEYS.length, "registry: the Vedlegg A entries + the ones added since");
+      assertEq(keys, REGISTRY_KEYS, "registry: exactly the Vedlegg A keys (+ added ones), in appendix order");
+      assertEq([...reg.OWNER_FEATURE_KEYS], REGISTRY_KEYS, "registry: OWNER_FEATURE_KEYS matches Vedlegg A (+ added ones)");
+      assertEq(new Set(keys).size, REGISTRY_KEYS.length, "registry: keys unique");
       const groupKeys = reg.OWNER_FEATURE_GROUPS.map((g) => g.key);
       const counts: Record<string, number> = {};
       for (const e of reg.OWNER_FEATURE_REGISTRY) counts[e.group] = (counts[e.group] || 0) + 1;
-      assertEq(counts, { visibility: 6, contact: 3, products: 4, orders: 14, payments: 2, notify: 5, auto: 6, stats: 4, comms: 4, connect: 1 },
-        "registry: group sizes match Vedlegg A");
+      // orders: Vedlegg A's 14 + orders.webshop («Kjøp i nettbutikken» skive 2).
+      assertEq(counts, { visibility: 6, contact: 3, products: 4, orders: 15, payments: 2, notify: 5, auto: 6, stats: 4, comms: 4, connect: 1 },
+        "registry: group sizes match Vedlegg A (+ added ones)");
       assertTrue(reg.OWNER_FEATURE_GROUPS.every((g) => !!g.label.no && !!g.label.en), "registry: every group has NO+EN label");
       const types = ["switch", "choice", "number", "date", "email", "action", "guarantee", "locked"];
       const surfaceOk = (s: string) =>
-        /^(profile_html|json_ld|listing_html|mcp_search|mcp_info|rest_card|vcard|acp_feed|sitemap|llms|a2a|leaderboard|order_gate|owner_portal)$/.test(s) || /^(email|job):[a-z_]+$/.test(s);
+        /^(profile_html|json_ld|listing_html|mcp_search|mcp_info|rest_card|vcard|acp_feed|sitemap|llms|a2a|leaderboard|order_gate|owner_portal|webshop_link)$/.test(s) || /^(email|job):[a-z_]+$/.test(s);
       for (const e of reg.OWNER_FEATURE_REGISTRY) {
         const ok =
           !!e.label?.no && !!e.label?.en && !!e.description?.no && !!e.description?.en &&
@@ -233,7 +246,7 @@ export async function runOwnerFeaturesS2aTests(opts: { log?: boolean } = {}): Pr
           `registry: ${e.key} choice options + defaults within options`);
         }
         for (const r of e.requires) {
-          assertTrue(["verifiedOwner", "isVerifiedBadge", "stripeActive", "drinkProducer"].includes(r) || keys.includes(r),
+          assertTrue(["verifiedOwner", "isVerifiedBadge", "stripeActive", "drinkProducer", "webshopPilot"].includes(r) || keys.includes(r),
             `registry: ${e.key} requires known ${r}`);
         }
         if (e.lockedWhen) assertTrue(keys.includes(e.lockedWhen), `registry: ${e.key} lockedWhen is a key`);
@@ -241,7 +254,7 @@ export async function runOwnerFeaturesS2aTests(opts: { log?: boolean } = {}): Pr
         if (e.consent) assertEq([e.default.owner, e.default.unclaimed].filter((d) => d === true).length, 0, `registry: consent entry ${e.key} defaults off`);
       }
       assertEq(reg.OWNER_FEATURE_REGISTRY.filter((e) => e.status === "live").map((e) => e.key).sort(), [...S2A_LIVE].sort(),
-        "registry: live set is exactly the S2a five + S2e visibility.profile, orders.email, comms.news + B2 products.stock_check + auto.updates + products.weekly_sync (behind their flags) + the T14a eleven");
+        "registry: live set is exactly the S2a five + S2e visibility.profile, orders.email, comms.news + B2 products.stock_check + auto.updates + products.weekly_sync + orders.webshop (behind their flags) + the T14a eleven");
       const g = (k: string) => reg.getOwnerFeature(k);
       assertEq(g("orders.enabled").storage?.column, "agents.order_notifications_opt_in", "registry: orders.enabled adapter column");
       assertEq([g("orders.enabled").type, g("orders.enabled").default], ["switch", { owner: false, unclaimed: false }], "registry: orders.enabled switch, off for both segments");
@@ -398,7 +411,7 @@ export async function runOwnerFeaturesS2aTests(opts: { log?: boolean } = {}): Pr
     const g1 = await get(OWNED_ID);
     assertEq([g1.status, g1.body?.success, g1.body?.segment, g1.headers["cache-control"]], [200, true, "owner", "no-store"], "GET: 200 for allowlisted verified owner");
     const feats = (g1.body?.features || []) as any[];
-    assertEq(feats.map((f) => f.key), VEDLEGG_A_KEYS, "GET: all 49 entries in registry order");
+    assertEq(feats.map((f) => f.key), REGISTRY_KEYS, "GET: every entry in registry order");
     assertEq((g1.body?.groups || []).length, 10, "GET: 10 groups with labels");
     const fields = ["key", "group", "type", "label", "description", "status", "advanced", "value", "default", "source", "changeable", "reason"];
     assertTrue(feats.every((f) => fields.every((k) => k in f) && !!f.label.no && !!f.label.en), "GET: every entry carries value, source, reason, texts, status, group, advanced");

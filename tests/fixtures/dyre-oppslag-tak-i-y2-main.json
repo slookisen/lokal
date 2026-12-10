@@ -342,8 +342,8 @@
         "chars": 1070
       },
       "{\"q\":\"honning\",\"near\":\"zzzqqx\"}": {
-        "sha256": "e694709a0a35e869567019046c0599df9c27f9334cd127f1a14685cd6daf7273",
-        "chars": 52
+        "sha256": "4a37bb874bb6a6472f66c8aae52516f582672b3fc0536c7b1e4f78d68f1c2d8b",
+        "chars": 211
       }
     },
     "oa mcp discover_experiences": {
@@ -461,5 +461,5 @@
       }
     }
   },
-  "captured_on": "undefined Slice 4c (2026-10-22, dev-request 2026-10-21-rfb-bestillinger-klar-for-forste-ekte-handel F3): the offers answers (REST + lokal_find_offers) re-captured on purpose: producer_confirmed is now sent for every offer of a producer who takes orders. Slice 3 of dev-request 2026-10-14-klikk-fra-ai-svar-per-profil (2026-11-01): the answers whose profile links are now AI-tagged at the transport (utm_source=<client>&utm_medium=mcp|a2a|api&utm_campaign=ai_search) re-captured on purpose, only those; with the tagging switched off every answer is main's."
+  "captured_on": "undefined Slice 4c (2026-10-22, dev-request 2026-10-21-rfb-bestillinger-klar-for-forste-ekte-handel F3): the offers answers (REST + lokal_find_offers) re-captured on purpose: producer_confirmed is now sent for every offer of a producer who takes orders. Slice 3 of dev-request 2026-10-14-klikk-fra-ai-svar-per-profil (2026-11-01): the answers whose profile links are now AI-tagged at the transport (utm_source=<client>&utm_medium=mcp|a2a|api&utm_campaign=ai_search) re-captured on purpose, only those; with the tagging switched off every answer is main's. Slice D part 2 (2026-12-07, A2A dev-request 2026-11-06-rfb-sok-mengde-flerord-og-treffvisning): the REST catalog/offers {q: honning, near: zzzqqx} row re-captured on purpose with --print, only that row: an unresolvable `near` now answers location_not_found: true and a NO / EN note."
 }

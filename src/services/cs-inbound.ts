@@ -14,7 +14,10 @@
 //     crm-triage's exact alias table, which decides the CS agent's GMAIL
 //     copies (whose recipient is Daniel's inbox, not ours).
 //   • Thread: In-Reply-To / References against the SMTP Message-ID of every
-//     mail we sent (crm_outbox.result_id) and every inbound we registered;
+//     mail we sent (crm_outbox.result_id), the id the recipient actually saw
+//     for it (crm_messages.provider_message_id — Resend/SES rewrites ours;
+//     dev-request 2026-11-29-resend-hendelsespuls-…, point 10) and every
+//     inbound we registered;
 //     otherwise «same contact + same normalized subject» within 180 days;
 //     otherwise a new thread `inbound-<logId>`. Replies to threads the
 //     platform started (compose-*, kontakt-*, outreach) now land in them.
@@ -472,10 +475,18 @@ export function findThreadForInbound(input: {
   const byInbound = db.prepare(
     "SELECT crm_thread_id FROM inbound_email_log WHERE rfc_message_id = ? AND crm_thread_id IS NOT NULL ORDER BY received_at DESC LIMIT 1",
   );
+  // Point 10: the recipient-visible (SES) id of one of our sends, stored
+  // normalised like `id` (idx_crm_messages_provider_message_id).
+  const byProvider = db.prepare(
+    "SELECT thread_id FROM crm_messages WHERE provider_message_id = ? AND direction = 'out' ORDER BY rowid DESC LIMIT 1",
+  );
   for (const id of ids) {
     const o = byOutbox.get(id) as { thread_id: string } | undefined;
     const t1 = threadOk(o?.thread_id);
     if (t1) return { threadId: t1, linkedBy: "header" };
+    const p = byProvider.get(id) as { thread_id: string } | undefined;
+    const tp = threadOk(p?.thread_id);
+    if (tp) return { threadId: tp, linkedBy: "header" };
     const i = byInbound.get(id) as { crm_thread_id: string } | undefined;
     const t2 = threadOk(i?.crm_thread_id);
     if (t2) return { threadId: t2, linkedBy: "header" };

@@ -102,11 +102,11 @@ export interface TestSummary {
 const HOME_META =
   "Tverås Gårdsmat er en liten gård i Hallingdal som selger lammekjøtt og spekemat direkte fra gården.";
 const P1 =
-  "Tverås er en familiegård som har vært drevet av samme slekt siden 1850. Vi driver med sau og storfe på utmarksbeite i fjellet om sommeren.";
+  "Tverås er en familiegård som har vært drevet av samme slekt siden 1850. Gården driver med sau og storfe på utmarksbeite i fjellet om sommeren.";
 const P2 =
-  "Kjøttet foredler vi selv i vårt eget slakteri og pølsemakeri på gården, og vi selger spekemat, pølser og ferskt lammekjøtt direkte til kundene våre.";
+  "Kjøttet foredles i gårdens eget slakteri og pølsemakeri, og gården selger spekemat, pølser og ferskt lammekjøtt direkte til kundene.";
 const P3 =
-  "Du finner oss på REKO-ringen i Gol og på bondens marked i Oslo, og vi tar gjerne imot bestillinger til selskap og høytider.";
+  "Gården finnes på REKO-ringen i Gol og på bondens marked i Oslo, og tar gjerne imot bestillinger til selskap og høytider.";
 const ABOUT_TEXT = `${P1} ${P2} ${P3}`;
 
 const NAV_3_CONTACT_1_ABOUT =
@@ -132,8 +132,8 @@ const SPAM_ABOUT =
   "<html><head><title>Beste casino på nett i 2026</title></head><body><main><p>Spill på nettcasino med gratisspinn og velkomstbonus hos de beste norske casinoene. Vi har testet alle casino uten innskudd.</p><p>" +
   P1 + "</p><p>" + P2 + "</p></main></body></html>";
 const UMBRELLA_ABOUT = aboutPage([
-  "Hallingdal Matforum er et samarbeid mellom lokale produsenter i regionen. Våre medlemmer leverer kjøtt, ost og grønnsaker til butikker og restauranter.",
-  "Vi arrangerer markeder og kurs for medlemmene våre gjennom hele året, og hjelper nye produsenter i gang med salg.",
+  "Hallingdal Matforum er et samarbeid mellom lokale produsenter i regionen. Medlemmene leverer kjøtt, ost og grønnsaker til butikker og restauranter.",
+  "Foreningen arrangerer markeder og kurs for medlemmene gjennom hele året, og hjelper nye produsenter i gang med salg.",
 ]);
 
 /** host -> path -> html. Anything else is a 404. */
@@ -151,7 +151,7 @@ const SITES: Record<string, Record<string, string>> = {
   "okohjem.no": {
     "/": homepage(
       NAV_3_CONTACT_1_ABOUT,
-      "Økologisk gårdsbruk i Hallingdal som selger lammekjøtt og spekemat fra egne dyr rett fra gården vår.",
+      "Økologisk gårdsbruk i Hallingdal som selger lammekjøtt og spekemat fra egne dyr rett fra gården.",
     ),
     "/om-oss": aboutPage([P1, P2, P3], "Tverås Økohjem"),
   },
@@ -159,7 +159,7 @@ const SITES: Record<string, Record<string, string>> = {
     "/": homepage(NAV_3_CONTACT_1_ABOUT),
     "/om-oss": aboutPage(
       [
-        "Okogard er en familiegård som har vært drevet av samme slekt siden 1850. Vi driver økologisk med sau og storfe på utmarksbeite i fjellet om sommeren.",
+        "Okogard er en familiegård som har vært drevet av samme slekt siden 1850. Gården driver økologisk med sau og storfe på utmarksbeite i fjellet om sommeren.",
         P2,
         P3,
       ],
@@ -214,9 +214,22 @@ const SITES: Record<string, Record<string, string>> = {
       "Portalen drives av en ideell stiftelse og finansieres av medlemskontingenter og annonser fra samarbeidspartnere i bransjen.",
     ], "Fellessiden"),
     "/medlem/gard-x/om-oss": aboutPage([
-      "Fjellgard ligger øverst i dalen og har vært drevet av samme familie i fem generasjoner. Vi holder sau og geit på fjellbeite hele sommeren.",
+      "Fjellgard ligger øverst i dalen og har vært drevet av samme familie i fem generasjoner. Gården holder sau og geit på fjellbeite hele sommeren.",
       P2,
     ], "Fjellgard"),
+  },
+  // dev-request 2026-11-30-rfb-gammelt-lager-om-oss-og-telefon-repareres,
+  // spec 5 / AK3: the about page's address is not om-oss (Ølmheim Sider's
+  // /siderhagen) — only the menu text «Om oss» says what it is.
+  "sidergard.no": {
+    "/": homepage(
+      `<nav><ul><li><a href="/kontakt">Kontakt</a></li>` +
+        `<li><a class="menu-link" href="/siderhagen"><span>Om&nbsp;oss</span></a></li>` +
+        `<li><a href="/nettbutikk">Nettbutikk</a></li></ul></nav>`,
+    ),
+    "/kontakt": CONTACT_PAGE,
+    "/siderhagen": aboutPage([P1, P2, P3], "Sidergard"),
+    "/nettbutikk": "<html><body><p>Eplesider og eplemost.</p></body></html>",
   },
   // A village «Historie» page on the producer's own host (review finding 3).
   "historiegard.no": {
@@ -232,7 +245,7 @@ const SITES: Record<string, Record<string, string>> = {
 // fallback /om-oss is the homepage again, prose and all.
 const SOFT_404_HOME =
   `<html><head><meta name="description" content="${HOME_META}"></head><body><main>` +
-  `<p>Softgard er en familiegård som har vært drevet av samme slekt siden 1850. Vi driver med sau og storfe på utmarksbeite i fjellet om sommeren.</p>` +
+  `<p>Softgard er en familiegård som har vært drevet av samme slekt siden 1850. Gården driver med sau og storfe på utmarksbeite i fjellet om sommeren.</p>` +
   `<p>${P2}</p></main></body></html>`;
 
 function makeFetch(log: string[]): typeof fetch {
@@ -340,6 +353,7 @@ export function runHomepageContentRefreshAboutPageTests(opts: { log?: boolean } 
         { id: "okogard", name: "Okogard", url: "https://okogard.no/" },
         { id: "tveras2", name: "Tverås Gårdsmat", url: "https://tveras.no/", about: "Gammel kort tekst om gården vår." },
         { id: "okohjem", name: "Tverås Økohjem", url: "https://okohjem.no/" },
+        { id: "sidergard", name: "Sidergard", url: "https://sidergard.no/" },
       ];
 
       function freshDb(): Database.Database {
@@ -444,6 +458,31 @@ export function runHomepageContentRefreshAboutPageTests(opts: { log?: boolean } 
         assertTrue(p.result.changed.some((c) => c.agent_id === "tveras" && c.fields.includes("about") && c.fields.includes("description")), "b-12: changed reports about + description");
         const r = row(p.db, "tveras");
         assertEq([r.about, r.description], [null, "test agent"], "b-13: dry run -> nothing written");
+      }
+
+      // ── (b2) AK3: an about page whose address is not om-oss, found via the
+      // menu link «Om oss» (dev-request 2026-11-30-rfb-gammelt-lager-om-oss-
+      // og-telefon-repareres, spec 5) ─────────────────────────────────────────
+      {
+        const s = await run("sidergard", { dryRun: true, aboutPagePreview: true });
+        const e = s.result.about_candidates?.[0];
+        assertEq(
+          e?.subpages_fetched,
+          ["https://sidergard.no/kontakt", "https://sidergard.no/siderhagen", "https://sidergard.no/nettbutikk"],
+          "b2-1: the «Om oss» menu link /siderhagen is fetched (contact first, still three sub-pages)",
+        );
+        assertEq(
+          e?.about_pages.map((x: any) => [x.url, x.verdict]),
+          [["https://sidergard.no/siderhagen", "chosen"]],
+          "b2-2: /siderhagen reaches aboutPages as the producer's about page",
+        );
+        assertEq(e?.chosen, "about_page", "b2-3: chosen = about_page");
+        assertEq(e?.chosen_source_url, "https://sidergard.no/siderhagen", "b2-4: chosen_source_url = /siderhagen");
+        assertEq(e?.chosen_text, ABOUT_TEXT, "b2-5: chosen_text = the /siderhagen prose");
+        const d = await run("sidergard", { dryRun: false, flag: true });
+        const r = row(d.db, "sidergard");
+        assertEq(r.about, ABOUT_TEXT, "b2-6: flag on + apply -> about written from /siderhagen");
+        assertEq(JSON.parse(r.field_provenance).about[0].source_url, "https://sidergard.no/siderhagen", "b2-7: … with /siderhagen as source_url");
       }
 
       // ── (c) preview with apply: ignored ───────────────────────────────────

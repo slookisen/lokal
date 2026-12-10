@@ -195,7 +195,50 @@ export interface VerifierStoredVerdict {
     verdict?: "pool_eligible" | "review_required" | "data_insufficient";
     conflict?: { values?: { source: string; value: string }[]; severity?: "minor" | "major" };
   } | null;
+  // dev-request 2026-11-29-rfb-adresseregel-vid-adressen-stopper-ikke-
+  // profilen (spec 4): the wide address rule's "address uncertain" marker,
+  // stamped by the verifier only while RFB_ADDRESS_WIDE_RULE_ENABLED is on.
+  address_uncertain?: {
+    rule?: string;
+    reason?: string;
+    kommune_check?: string;
+    decision?: string;
+    values?: unknown;
+    judge?: { approved?: boolean; reason?: string | null; infra_failure?: boolean; judge_unavailable?: boolean } | null;
+  } | null;
   [key: string]: unknown;
+}
+
+/**
+ * dev-request 2026-11-29-rfb-adresseregel-vid-adressen-stopper-ikke-profilen
+ * (spec 4): the stored "address uncertain" marker as shown per agent, or null
+ * when the verifier has not stamped one (flag off, or the rule did not apply).
+ * READ-ONLY.
+ */
+export function addressUncertainView(v: VerifierStoredVerdict | null): {
+  reason: string | null;
+  kommune_check: string | null;
+  decision: string | null;
+  values: unknown;
+  judge: { approved: boolean; reason: string | null; infra_failure: boolean; judge_unavailable: boolean } | null;
+} | null {
+  const m = v?.address_uncertain;
+  if (!m || typeof m !== "object" || Array.isArray(m)) return null;
+  const j = m.judge && typeof m.judge === "object" ? m.judge : null;
+  return {
+    reason: typeof m.reason === "string" ? m.reason : null,
+    kommune_check: typeof m.kommune_check === "string" ? m.kommune_check : null,
+    decision: typeof m.decision === "string" ? m.decision : null,
+    values: Array.isArray(m.values) ? m.values : [],
+    judge: j
+      ? {
+          approved: j.approved === true,
+          reason: typeof j.reason === "string" ? j.reason : null,
+          infra_failure: j.infra_failure === true,
+          judge_unavailable: j.judge_unavailable === true,
+        }
+      : null,
+  };
 }
 
 export function parseReviewReason(raw: string | null): VerifierStoredVerdict | null {
@@ -381,6 +424,15 @@ export function quarantineReasons(
     }
   } else if (addressVerdict === "data_insufficient") {
     reasons.push("quarantine:address_data_insufficient");
+  }
+  // dev-request 2026-11-29-rfb-adresseregel-vid-adressen-stopper-ikke-
+  // profilen (spec 2): the wide rule sent the row to the second-line judge
+  // (addresses in different kommuner) and the judge said no. Only present
+  // when the verifier stamped the marker (flag on).
+  const wideJudge = storedVerdict?.address_uncertain?.judge;
+  if (wideJudge && typeof wideJudge === "object" && wideJudge.approved === false &&
+      wideJudge.infra_failure !== true && wideJudge.judge_unavailable !== true) {
+    reasons.push("quarantine:address_wide_rule_judge_rejected");
   }
 
   let websiteOwnershipUnverified = storedVerdict?.website_ownership_unverified === true;
@@ -711,6 +763,9 @@ router.get("/", (req: Request, res: Response) => {
       // outcome and terminal reason from the stored verdict (all statuses).
       second_line: secondLineView(storedVerdict, row.last_verified_at),
       terminal_reason: terminalReasonView(storedVerdict),
+      // dev-request 2026-11-29-rfb-adresseregel-vid-adressen-stopper-ikke-
+      // profilen (spec 4): the address-uncertain marker (all statuses).
+      address_uncertain: addressUncertainView(storedVerdict),
       crawl_auto_select: {
         eligible: crawlBlockers.length === 0,
         blockers: crawlBlockers,

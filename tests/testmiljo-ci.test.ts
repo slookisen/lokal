@@ -97,7 +97,7 @@ const PROFILE_LINK: Record<string, RegExp> = {
   [DENTAL_HOST]: /href="(\/klinikk\/(?:id\/)?[a-z0-9-]+)"/g,
 };
 
-const RFB_OWNER_TAILS = ["", "/portal", "/ordrer", "/varer", "/statistikk", "/valg"];
+const RFB_OWNER_TAILS = ["", "/portal", "/ordrer", "/varer", "/statistikk", "/valg", "/profil"];
 const GARDSSALG_TABS = ["/portal", "/besok", "/valg", "/statistikk"];
 
 /**
@@ -197,11 +197,20 @@ function freePort(): Promise<number> {
 interface Res { status: number; headers: http.IncomingHttpHeaders; body: string }
 
 /** One HTTP request to 127.0.0.1:port with the given Host (fetch() cannot set Host). No redirects followed. */
-function request(port: number, host: string, p: string, opts: { method?: string; cookie?: string; form?: Record<string, string> } = {}): Promise<Res> {
-  const body = opts.form ? new URLSearchParams(opts.form).toString() : undefined;
-  const headers: http.OutgoingHttpHeaders = { Host: `${host}:${port}`, Accept: "text/html", "User-Agent": "testmiljo-ci" };
+function request(
+  port: number,
+  host: string,
+  p: string,
+  opts: { method?: string; cookie?: string; form?: Record<string, string>; json?: unknown; headers?: Record<string, string> } = {},
+): Promise<Res> {
+  const body = opts.form ? new URLSearchParams(opts.form).toString() : opts.json !== undefined ? JSON.stringify(opts.json) : undefined;
+  const headers: http.OutgoingHttpHeaders = { Host: `${host}:${port}`, Accept: opts.json !== undefined ? "application/json" : "text/html", "User-Agent": "testmiljo-ci", ...opts.headers };
   if (opts.cookie) headers.Cookie = opts.cookie;
-  if (body !== undefined) {
+  if (opts.json !== undefined) {
+    // An API client (the buyer's assistant), not a page form.
+    headers["Content-Type"] = "application/json";
+    headers["Content-Length"] = Buffer.byteLength(body!);
+  } else if (body !== undefined) {
     headers["Content-Type"] = "application/x-www-form-urlencoded";
     headers["Content-Length"] = Buffer.byteLength(body);
     // The app's same-origin write guard: a browser posting from the page sends its own origin.
@@ -270,6 +279,51 @@ function readOwners(dir: string): SeededOwners {
   } finally {
     rfbDb.close();
     oaDb.close();
+  }
+}
+
+/**
+ * dev-request 2026-11-29-rfb-smaafeil-fra-testen-av-eiersidene, punkt 7: the
+ * seeded RFB owners split by the internal cross-check the real-order gate
+ * requires (agent_knowledge.verification_status = 'verified', not second-line
+ * only). `stocked` = the owner's in-stock, producer-stated products.
+ */
+interface OrderSeedOwner { id: string; checked: boolean; optIn: boolean; stocked: string[] }
+
+function readOrderSeed(dir: string): OrderSeedOwner[] {
+  const db = new Database(path.join(dir, "lokal.db"), { readonly: true, fileMustExist: true });
+  try {
+    const rows = db
+      .prepare(
+        `SELECT a.id AS id, a.order_notifications_opt_in AS opt_in,
+                (k.verification_status = 'verified' AND COALESCE(k.verified_second_line, 0) = 0) AS checked
+           FROM agents a LEFT JOIN agent_knowledge k ON k.agent_id = a.id
+          WHERE EXISTS (SELECT 1 FROM agent_claims c WHERE c.agent_id = a.id AND c.status = 'verified')
+          ORDER BY a.id`,
+      )
+      .all() as Array<{ id: string; opt_in: number | null; checked: number | null }>;
+    const stocked = db.prepare(
+      `SELECT id FROM products WHERE agent_id = ? AND availability = 'in_stock' AND availability_source = 'producer_dashboard' ORDER BY id`,
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      checked: r.checked === 1,
+      optIn: r.opt_in === 1,
+      stocked: (stocked.all(r.id) as Array<{ id: string }>).map((x) => x.id),
+    }));
+  } finally {
+    db.close();
+  }
+}
+
+/** One column of one row of the seeded RFB database, read now (the app may have written it). */
+function readRfbValue(dir: string, sql: string, id: string): unknown {
+  const db = new Database(path.join(dir, "lokal.db"), { readonly: true, fileMustExist: true });
+  try {
+    const row = db.prepare(sql).get(id) as { v: unknown } | undefined;
+    return row ? row.v : undefined;
+  } finally {
+    db.close();
   }
 }
 
@@ -537,9 +591,11 @@ export async function runTestmiljoCiTests(opts: { log?: boolean } = {}): Promise
       return ok ? jar.header() : null;
     };
 
+    const rfbCookies = new Map<string, string>();
     for (const owner of owners.rfb) {
       const cookie = await login(RFB_HOST, "rfb", owner.id, "rfb_owner_session");
       if (!cookie) continue;
+      rfbCookies.set(owner.id, cookie);
       const base = `/eier/${encodeURIComponent(owner.id)}`;
       for (const t of RFB_OWNER_TAILS) {
         // The owner shell's menu (OWNER_DASHBOARD_ENABLED on) links to every page.
@@ -556,6 +612,101 @@ export async function runTestmiljoCiTests(opts: { log?: boolean } = {}): Promise
         const extra = t === "/portal" ? ['id="gc-address-form"', `action="${base}/adresse"`] : [];
         await expect200(OA_HOST, base + t, cookie, [...GARDSSALG_TABS.map((x) => `href="${base}${x}"`), ...extra]);
       }
+    }
+
+    // ── 3c. Orders: switch on and accept one (punkt 7 / AK7) ────────────
+    // dev-request 2026-11-29-rfb-smaafeil-fra-testen-av-eiersidene: with the
+    // seed as it is, a test owner with a checked profile can switch «Ta imot
+    // bestillinger» on in «Mine valg» and accept a new order in «Mine
+    // ordrer»; an owner with an unchecked profile is refused. Everything goes
+    // through the app's own routes (the «Mine valg» form post → the
+    // orders.enabled orderGateReady guard → cart-service orderReadiness /
+    // isEligibleForRealOrder; the buyer's cart API; the «Mine ordrer» action),
+    // so the guard is the app's, not a copy.
+    const orderSeed = readOrderSeed(dir);
+    const checkedOwner = orderSeed.find((o) => o.checked && o.stocked.length > 0);
+    const uncheckedOwner = orderSeed.find((o) => !o.checked && o.stocked.length > 0);
+    check(!!checkedOwner, "tmci-7: the seed has an RFB owner with a checked profile and a product in stock", JSON.stringify(orderSeed));
+    check(!!uncheckedOwner, "tmci-7: the seed has an RFB owner with an unchecked profile and a product in stock", JSON.stringify(orderSeed));
+
+    const setOrders = async (id: string, cookie: string, on: boolean): Promise<string> => {
+      const res = await request(port, RFB_HOST, `/eier/${encodeURIComponent(id)}/valg/sett`, {
+        cookie,
+        form: { key: "orders.enabled", value: on ? "true" : "false", confirmed: "1" },
+      });
+      return res.status >= 300 && res.status < 400 ? String(res.headers.location ?? "") : `status ${res.status}`;
+    };
+    const optInSql = "SELECT order_notifications_opt_in AS v FROM agents WHERE id = ?";
+
+    const cCookie = checkedOwner ? rfbCookies.get(checkedOwner.id) : undefined;
+    if (checkedOwner && cCookie) {
+      const cid = checkedOwner.id;
+      if (checkedOwner.optIn) {
+        const off = await setOrders(cid, cCookie, false);
+        check(off.includes("endret=") && readRfbValue(dir, optInSql, cid) === 0, "tmci-7: the checked owner can switch «Ta imot bestillinger» off", off);
+      }
+      const on = await setOrders(cid, cCookie, true);
+      check(
+        on.includes("endret=") && !on.includes("melding=") && readRfbValue(dir, optInSql, cid) === 1,
+        "tmci-7: the checked owner switches «Ta imot bestillinger» on (the order guard lets it through)",
+        `${on} — opt_in ${String(readRfbValue(dir, optInSql, cid))}`,
+      );
+
+      // A buyer (an AI assistant, through the cart API) orders one in-stock item.
+      let orderId: string | null = null;
+      const created = await request(port, RFB_HOST, "/api/marketplace/cart", { json: {} });
+      const cart = (() => { try { return JSON.parse(created.body) as { cart_id?: string; buyer_ref?: string }; } catch { return {}; } })();
+      if (created.status === 201 && cart.cart_id && cart.buyer_ref) {
+        const tokenHeader = { "X-Cart-Token": cart.buyer_ref };
+        const added = await request(port, RFB_HOST, `/api/marketplace/cart/${cart.cart_id}/items`, {
+          json: { product_id: checkedOwner.stocked[0], qty: 1 }, headers: tokenHeader,
+        });
+        check(added.status === 200, "tmci-7: a buyer can put the checked owner's in-stock product in a cart", `status ${added.status} ${tail(added.body, 300)}`);
+        const submitted = await request(port, RFB_HOST, `/api/marketplace/cart/${cart.cart_id}/submit`, {
+          json: { buyer_name: "Testkjøper CI", buyer_email: "kjoper-ci@kunde.invalid", contact_consent: true },
+          headers: tokenHeader,
+        });
+        let result: { orders?: Array<{ order_id: string; agent_id: string }>; contact_handoffs?: Array<{ agent_id: string }> } = {};
+        try { result = JSON.parse(submitted.body); } catch { /* checked below */ }
+        const order = (result.orders ?? []).find((o) => o.agent_id === cid);
+        orderId = order?.order_id ?? null;
+        check(
+          submitted.status === 201 && !!orderId && !(result.contact_handoffs ?? []).some((h) => h.agent_id === cid),
+          "tmci-7: the buyer's order becomes a real order for the checked owner (not a contact handoff)",
+          `status ${submitted.status} ${tail(submitted.body, 400)}`,
+        );
+      } else {
+        check(false, "tmci-7: the cart API creates a cart", `status ${created.status} ${tail(created.body, 300)}`);
+      }
+
+      if (orderId) {
+        const accepted = await request(port, RFB_HOST, `/eier/${encodeURIComponent(cid)}/ordrer/${encodeURIComponent(orderId)}`, {
+          cookie: cCookie,
+          form: { action: "confirm" },
+        });
+        const loc = String(accepted.headers.location ?? "");
+        const status = readRfbValue(dir, "SELECT status AS v FROM orders WHERE id = ?", orderId);
+        check(
+          accepted.status === 303 && loc.includes("done=confirmed") && status === "confirmed",
+          "tmci-7: the checked owner accepts the order in «Mine ordrer»",
+          `status ${accepted.status} → ${loc} — order ${String(status)}`,
+        );
+      }
+    } else if (checkedOwner) {
+      check(false, "tmci-7: the checked owner is logged in", checkedOwner.id);
+    }
+
+    const uCookie = uncheckedOwner ? rfbCookies.get(uncheckedOwner.id) : undefined;
+    if (uncheckedOwner && uCookie) {
+      const before = readRfbValue(dir, optInSql, uncheckedOwner.id);
+      const on = await setOrders(uncheckedOwner.id, uCookie, true);
+      check(
+        on.includes("melding=sperret") && on.includes("nokkel=orders.enabled") && before === 0 && readRfbValue(dir, optInSql, uncheckedOwner.id) === 0,
+        "tmci-7: the unchecked owner is refused «Ta imot bestillinger» (the order guard holds)",
+        `${on} — opt_in ${String(before)} → ${String(readRfbValue(dir, optInSql, uncheckedOwner.id))}`,
+      );
+    } else if (uncheckedOwner) {
+      check(false, "tmci-7: the unchecked owner is logged in", uncheckedOwner.id);
     }
 
     // ── 4. No error lines ───────────────────────────────────────────────

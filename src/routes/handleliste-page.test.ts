@@ -163,6 +163,15 @@ export async function runHandelistePageTests(opts: { log?: boolean } = {}): Prom
     assertTrue(/hreflang="en" href="[^"]*\/en\/shopping-list"/.test(noHtml), "NO page: hreflang en points at the real /en/shopping-list");
     assertTrue(!/\/en\/handleliste/.test(noHtml), "NO page: no alternate to the non-existent /en/handleliste");
     assertTrue(noHtml.includes('id="hl-website"'), "page carries the honeypot field");
+    // Dev-request 2026-11-29 punkt 5 (AK5): the heading and intro sit inside
+    // .hl-wrap, whose side padding must reach the browser. shell() wraps
+    // extraCss in <style>; a nested <style> inside it made the browser drop
+    // the first rule (the .hl-wrap padding), so it must be plain CSS.
+    assertTrue(/<main class="hl-wrap">\s*<h1>Handleliste<\/h1>\s*<p class="hl-lede">/.test(noHtml), "AK5: h1 + intro sit inside <main class=\"hl-wrap\">");
+    assertTrue(/\.hl-wrap\{[^}]*padding:24px 16px 64px/.test(page.HANDELISTE_CSS), "AK5: .hl-wrap has 16px side padding");
+    assertTrue(!/<\/?style/i.test(page.HANDELISTE_CSS), "AK5: HANDELISTE_CSS is plain CSS (no nested <style> tag that drops the .hl-wrap rule)");
+    assertTrue(/<style>\s*\.hl-wrap\{[^}]*padding:24px 16px 64px/.test(noHtml), "AK5: the rendered page's style block starts with the .hl-wrap padding rule");
+    assertTrue(!/<style>\s*<style>/.test(noHtml), "AK5: no nested <style><style> in the rendered page");
 
     const en = await callRoute(seoRouter, { url: "/shopping-list", lang: "en" });
     const enHtml = String(en.body ?? "");

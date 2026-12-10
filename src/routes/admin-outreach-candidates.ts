@@ -39,8 +39,16 @@
 //      Idempotent: rows with the same message_id are skipped.
 
 import { Router, Request, Response } from "express";
-import { getDb, isContentQualified, humanAgentViewSql, LEGACY_AGENT_VIEW_SOURCE, POOL_RETAIL_SHOP_GATE_SQL, retailShopPoolBlockers } from "../database/init";
+import { getDb, isContentQualified, outreachReadyPoolWhereSql, humanAgentViewSql, LEGACY_AGENT_VIEW_SOURCE, POOL_RETAIL_SHOP_GATE_SQL, retailShopPoolBlockers } from "../database/init";
 import { isBlocked } from "../services/blocklist-service";
+import {
+  LISTING_SEEN_AT_SQL,
+  LISTING_SOURCE_KIND_SQL,
+  LISTING_URL_SQL,
+  listingPoolBranchSql,
+  poolLinkFreshnessSql,
+  rfbOutreachListingSourceEnabled,
+} from "../services/rfb-outreach-listing-pool";
 import { hasContactRetentionMarkers } from "../services/privacy-retention";
 import { customerRuleSql } from "../services/customer-rule";
 import { publicListableSql } from "../services/agent-visibility";
@@ -62,6 +70,7 @@ import {
   OUTREACH_MAX_TOUCH_VERN_DEFAULT_THRESHOLD,
 } from "../services/outreach-max-touch-vern";
 import { loadRfbPromiseGivenEmails } from "../services/rfb-outreach-promise";
+import { loadExpiredHoldEmails } from "../services/expired-address-hold";
 import {
   buildRfbSiblingDomainIndex,
   createSiblingDomainShadow,
@@ -331,12 +340,49 @@ export interface OutreachCandidatesParams {
    * complete.
    */
   dataQualityHeldLimit?: number;
+  /**
+   * dev-request 2026-11-29-rfb-tynn-profil-egen-tekst-i-stedet-for-hold: when
+   * true, a row held back ONLY by generic_products_only and/or
+   * categories_not_corroborated (exactly the rows listed in data_quality_held)
+   * is a candidate too, tagged with `data_quality_reasons`. Every other
+   * suppression still applies. Default false — only the RFB daily job passes
+   * it, and only while RFB_THIN_PROFILE_TEXT_ENABLED is on; the HTTP route
+   * never does, so its body is unchanged.
+   */
+  admitDataQualityOnly?: boolean;
 }
 
 export interface OutreachCandidate {
   agent_id: string;
   name: string;
   email: string;
+  /**
+   * Present only with admitDataQualityOnly, on a candidate admitted although
+   * the gate would otherwise hold it: the data-quality reasons it carries
+   * (generic_products_only / categories_not_corroborated).
+   */
+  data_quality_reasons?: string[];
+}
+
+/**
+ * The two data-quality hold reasons for one agent as its profile reads NOW
+ * (same predicates as the gate). The RFB daily job re-reads them after its
+ * pre-send homepage refresh, so a profile that got evidence goes back to the
+ * ordinary text. Read-only.
+ */
+export function currentDataQualityHoldReasons(db: ReturnType<typeof getDb>, agentId: string): string[] {
+  const row = db
+    .prepare(
+      `SELECT a.categories AS categories, k.products AS products, k.field_provenance AS field_provenance
+         FROM agents a LEFT JOIN agent_knowledge k ON k.agent_id = a.id
+        WHERE a.id = ?`,
+    )
+    .get(agentId) as { categories: string | null; products: string | null; field_provenance: string | null } | undefined;
+  if (!row) return [];
+  const reasons: string[] = [];
+  if (productsAreGenericCategoryNames(row.products)) reasons.push("generic_products_only");
+  if (categoriesLackWebsiteCorroboration(row.categories, row.field_provenance)) reasons.push("categories_not_corroborated");
+  return reasons;
 }
 
 /**
@@ -439,6 +485,7 @@ export function computeOutreachCandidates(
   }
   const { mode, cooldownDays, limit } = params;
   const dataQualityHeldCap = params.dataQualityHeldLimit ?? 100;
+  const admitDataQualityOnly = params.admitDataQualityOnly === true;
 
     // ── Global kill-switch (P0-2026-07-11) ──────────────────────────────────
     // OUTREACH_PAUSED=true makes the gate return zero candidates so no batch can
@@ -618,11 +665,11 @@ export function computeOutreachCandidates(
           AND ${POOL_RETAIL_SHOP_GATE_SQL}
           AND k.verification_status = 'verified'
           AND k.enrichment_status = 'rich'
-          AND k.url_last_status IS NOT NULL
-          AND k.url_last_status >= 200
-          AND k.url_last_status < 400
-          AND k.url_last_probed IS NOT NULL
-          AND k.url_last_probed > datetime('now', '-30 days')
+          -- URL-probe freshness, verbatim as before; with
+          -- RFB_OUTREACH_LISTING_SOURCE_ENABLED=true (read per call) also the
+          -- VIEW's listing branch (services/rfb-outreach-listing-pool.ts,
+          -- dev-request 2026-11-29-rfb-uten-egen-nettside-trinn-1, slice 4).
+          AND ${poolLinkFreshnessSql()}
         ORDER BY k.outreach_eligible_at ASC NULLS LAST
       `).all() as PoolRow[];
     }
@@ -865,6 +912,8 @@ export function computeOutreachCandidates(
       views_count: number | null;
       google_rating: number | null;
       google_review_count: number | null;
+      /** admitDataQualityOnly only — see OutreachCandidate.data_quality_reasons. */
+      data_quality_reasons?: string[];
     };
     const candidates: InternalCandidate[] = [];
     let contactedOrCooldownCount = 0;
@@ -887,6 +936,11 @@ export function computeOutreachCandidates(
     // dev-request 2026-11-15-rfb-utsending-loftesetning-holdes (mode=second only)
     let promiseGivenCount = 0;
     const promiseGivenEmails = mode === "second" ? loadRfbPromiseGivenEmails(db) : null;
+    // dev-request 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad, point 8:
+    // addresses whose mail expired undelivered («Message expired»), read once per
+    // pass. Keyed on the exact address — a new address for the producer passes.
+    let expiredHoldCount = 0;
+    const expiredHoldEmails = loadExpiredHoldEmails(db);
     const maxTouchSuppressedList: Array<{
       agent_id: string;
       email: string;
@@ -1029,6 +1083,8 @@ export function computeOutreachCandidates(
       // got a template that promises not to write again (services/rfb-outreach-promise.ts).
       const suppressedForPromiseGiven =
         promiseGivenEmails !== null && promiseGivenEmails.has(row.email.trim().toLowerCase());
+      // Point 8: «Message expired» on this exact address (both modes).
+      const suppressedForExpiredHold = expiredHoldEmails.has(row.email.trim().toLowerCase());
 
       // Point 4 (sibling hold) — see the index construction above.
       const siblingHit = siblingIndex
@@ -1051,7 +1107,12 @@ export function computeOutreachCandidates(
       if (suppressedForPersonalAddress) personalAddressCount++;
       if (suppressedForGenericProducts) genericProductsOnlyCount++;
       if (suppressedForPromiseGiven) promiseGivenCount++;
+      if (suppressedForExpiredHold) expiredHoldCount++;
 
+      // dev-request 2026-11-29-rfb-tynn-profil-egen-tekst-i-stedet-for-hold:
+      // the data-quality reasons of a row held ONLY by them (set below), so
+      // admitDataQualityOnly can let it through. Sibling hold included.
+      let dataQualityOnlyReasons: string[] | null = null;
       if (suppressedForGenericProducts || suppressedForCategoriesNotCorroborated) {
         const otherReason =
           suppressedForContacted ||
@@ -1066,6 +1127,7 @@ export function computeOutreachCandidates(
           suppressedForCrossPlatform ||
           suppressedForMaxTouch ||
           suppressedForPromiseGiven ||
+          suppressedForExpiredHold ||
           suppressedForPersonalAddress ||
           suppressedForSiblingDomain;
         if (!otherReason) {
@@ -1073,10 +1135,24 @@ export function computeOutreachCandidates(
           if (suppressedForGenericProducts) reasons.push("generic_products_only");
           if (suppressedForCategoriesNotCorroborated) reasons.push("categories_not_corroborated");
           dataQualityHeld.push({ agent_id: row.agent_id, name: row.name, reasons });
+          dataQualityOnlyReasons = reasons;
         }
       }
 
-      if (
+      if (admitDataQualityOnly && dataQualityOnlyReasons) {
+        // Held only by data quality (and not by an enforced sibling hold —
+        // that is in otherReason above). The sibling shadow still records it.
+        if (siblingHit) recordSiblingDomainShadow(siblingShadow, row, siblingHit);
+        candidates.push({
+          agent_id: row.agent_id,
+          name: row.name,
+          email: row.email,
+          views_count: row.views_count,
+          google_rating: row.google_rating,
+          google_review_count: row.google_review_count,
+          data_quality_reasons: dataQualityOnlyReasons,
+        });
+      } else if (
         !suppressedForContacted &&
         !suppressedForReplied &&
         !suppressedForOptOut &&
@@ -1090,6 +1166,7 @@ export function computeOutreachCandidates(
         !suppressedForCrossPlatform &&
         !suppressedForMaxTouch &&
         !suppressedForPromiseGiven &&
+        !suppressedForExpiredHold &&
         !suppressedForPersonalAddress &&
         !suppressedForGenericProducts
       ) {
@@ -1218,7 +1295,12 @@ export function computeOutreachCandidates(
       mode,
       cooldown_days: cooldownDays,
       count: finalCandidates.length,
-      candidates: finalCandidates.map((c) => ({ agent_id: c.agent_id, name: c.name, email: c.email })),
+      candidates: finalCandidates.map((c) => ({
+        agent_id: c.agent_id,
+        name: c.name,
+        email: c.email,
+        ...(c.data_quality_reasons ? { data_quality_reasons: c.data_quality_reasons } : {}),
+      })),
       dedupe_by_email: true,
       dedupe_suppressed_count: deduped.suppressed.length,
       dedupe_email_collision_groups: deduped.emails_with_collisions,
@@ -1241,6 +1323,9 @@ export function computeOutreachCandidates(
         max_touch_suppressed: maxTouchSuppressedCount,
         // dev-request 2026-11-15-rfb-utsending-loftesetning-holdes (mode=second; 0 in mode=first)
         promise_given: promiseGivenCount,
+        // dev-request 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad, point 8:
+        // the address's last mail expired undelivered («Message expired»).
+        expired_hold: expiredHoldCount,
         // steg 4 / 4e: skipped because ANOTHER platform mailed this address
         // inside the window. Overlaps with contacted_or_cooldown in mode=second
         // (where lastSentFor already reads every vertical) — the counters are
@@ -1355,6 +1440,61 @@ router.get("/", (req: Request, res: Response) => {
         limit: parseOutreachCandidatesLimit(req.query.limit),
       }),
     );
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: String(err?.message || err) });
+  }
+});
+
+// ── GET /admin/outreach-candidates/listing-source-preview ────────────────────
+//
+// dev-request 2026-11-29-rfb-uten-egen-nettside-trinn-1-bondens-marked-og-
+// hanen, slice 4: before Daniel turns RFB_OUTREACH_LISTING_SOURCE_ENABLED on
+// he sees who the listing branch would let into the outreach pool — name and
+// source, NO addresses. Read-only, zero writes, works whether the flag is on
+// or off (that is its purpose). The rows are exactly those the
+// outreach_ready_pool VIEW's WHERE (outreachReadyPoolWhereSql, database/
+// init.ts) admits through the listing branch: every other pool gate
+// (e-mail present, umbrella, is_active/role/is_vetted, public-listable,
+// verified, enrichment + content threshold, own-platform domain, retail gate,
+// outreach_sent_log) applies unchanged. The send-time suppression checks of
+// computeOutreachCandidates (replied, opt-out, bounce, blocklist, …) are not
+// applied here. Never returns e-mail or phone.
+export interface ListingSourcePreviewRow {
+  agent_id: string;
+  name: string | null;
+  city: string | null;
+  source: "bondensmarked" | "hanen";
+  listing_url: string | null;
+  listing_seen_at: string | null;
+}
+
+export function computeListingSourcePreview(db: any): {
+  success: true;
+  flag_enabled: boolean;
+  count: number;
+  rows: ListingSourcePreviewRow[];
+} {
+  const rows = db
+    .prepare(
+      `SELECT a.id AS agent_id,
+              a.name AS name,
+              a.city AS city,
+              ${LISTING_SOURCE_KIND_SQL} AS source,
+              ${LISTING_URL_SQL} AS listing_url,
+              ${LISTING_SEEN_AT_SQL} AS listing_seen_at
+         FROM agents a
+   INNER JOIN agent_knowledge k ON k.agent_id = a.id
+        WHERE ${outreachReadyPoolWhereSql(listingPoolBranchSql())}
+     ORDER BY a.name COLLATE NOCASE ASC, a.id ASC`,
+    )
+    .all() as ListingSourcePreviewRow[];
+  return { success: true, flag_enabled: rfbOutreachListingSourceEnabled(), count: rows.length, rows };
+}
+
+router.get("/listing-source-preview", (req: Request, res: Response) => {
+  if (!requireAdmin(req, res)) return;
+  try {
+    res.json(computeListingSourcePreview(getDb()));
   } catch (err: any) {
     res.status(500).json({ success: false, error: String(err?.message || err) });
   }

@@ -1067,15 +1067,20 @@ export function stalePackFiles(rendered: Map<string, string>, root = ROOT): stri
 
 // ─── CLI ────────────────────────────────────────────────────────────────────
 
-/** Compares the floors with the live honest counts (rettfrabonden.com /health reports all three). */
+/**
+ * Compares the floors with the live honest counts. /health is host-isolated
+ * (dev-request 2026-11-29-health-endpoint-ikke-host-isolert): each brand host's
+ * /health reports only its own vertical's `catalog`, so each vertical is read
+ * from its own host.
+ */
 async function verifyFloors(): Promise<boolean> {
   const floors = readCatalogFloors();
-  const url = `${BRAND_ENTITIES.rfb.url}/health`;
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`${url} answered ${res.status}`);
-  const catalog = ((await res.json()) as { catalog?: Partial<Record<CatalogVertical, number | null>> }).catalog ?? {};
   let ok = true;
   for (const v of PACK_VERTICALS) {
+    const url = `${BRAND_ENTITIES[v].url}/health`;
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`${url} answered ${res.status}`);
+    const catalog = ((await res.json()) as { catalog?: Partial<Record<CatalogVertical, number | null>> }).catalog ?? {};
     const live = catalog[v];
     if (typeof live !== "number") {
       console.log(`  ${v}: floor ${floors[v]}, live honest count unknown (not filled yet) — try again`);

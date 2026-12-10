@@ -270,7 +270,18 @@ export function samplePublishedExperiencesForHoldout(
 
 export type ExperienceContentJudgeVerdict =
   | { ok: true; verdict: "MATCH" | "MISMATCH"; reasoning: string }
-  | { ok: false; reasoning: string };
+  | {
+      ok: false;
+      reasoning: string;
+      /**
+       * Set ONLY when no model answer was obtained (missing API key, network
+       * error, non-2xx response, unreadable response JSON or envelope). Absent
+       * when the model did answer but the verdict token was ambiguous. A caller
+       * must not stamp a row as "checked" on an infra failure (an empty API
+       * credit once quarantined and stamped every new row as checked).
+       */
+      infraFailure?: true;
+    };
 
 const JUDGE_MATCH_TOKEN = "MATCH";
 const JUDGE_MISMATCH_TOKEN = "MISMATCH";
@@ -296,7 +307,7 @@ export async function judgeExperienceContentMatch(
 ): Promise<ExperienceContentJudgeVerdict> {
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) {
-    return { ok: false, reasoning: "ANTHROPIC_API_KEY mangler — avvist fail-closed" };
+    return { ok: false, reasoning: "ANTHROPIC_API_KEY mangler — avvist fail-closed", infraFailure: true };
   }
 
   const cappedPageText = (pageText || "").slice(0, JUDGE_PAGE_TEXT_CHAR_CAP);
@@ -345,24 +356,24 @@ Ved minste tvil, svar ${JUDGE_MISMATCH_TOKEN}.`;
       }),
     });
   } catch {
-    return { ok: false, reasoning: "nettverksfeil under dommer-kall — avvist fail-closed" }; // never fabricate
+    return { ok: false, reasoning: "nettverksfeil under dommer-kall — avvist fail-closed", infraFailure: true }; // never fabricate
   }
 
   if (!response.ok) {
-    return { ok: false, reasoning: `dommer-API svarte status ${await describeJudgeHttpError("judgeExperienceContent", response)} — avvist fail-closed` };
+    return { ok: false, reasoning: `dommer-API svarte status ${await describeJudgeHttpError("judgeExperienceContent", response)} — avvist fail-closed`, infraFailure: true };
   }
 
   let result: any;
   try {
     result = await response.json();
   } catch {
-    return { ok: false, reasoning: "ikke-parsbar JSON fra dommer-API — avvist fail-closed" };
+    return { ok: false, reasoning: "ikke-parsbar JSON fra dommer-API — avvist fail-closed", infraFailure: true };
   }
 
   const contentArr = Array.isArray(result?.content) ? result.content : [];
   const text = contentArr.find((c: any) => c?.type === "text")?.text;
   if (typeof text !== "string") {
-    return { ok: false, reasoning: "uventet svarformat fra dommer-API — avvist fail-closed" };
+    return { ok: false, reasoning: "uventet svarformat fra dommer-API — avvist fail-closed", infraFailure: true };
   }
 
   const lines = text.trim().split(/\r?\n/).map((l) => l.trim()).filter((l) => l.length > 0);
@@ -442,6 +453,8 @@ export type EvidenceJudgeOutcome =
       verdict: "unresolved";
       reason: string;
       unresolvedReason: EvidencePageUnresolvedReason;
+      /** Set only when `unresolvedReason` is judge_failed and the judge got no model answer (see ExperienceContentJudgeVerdict.infraFailure). */
+      infraFailure?: true;
       pageText: string | null;
       currentSummary: string | null;
     };
@@ -520,7 +533,7 @@ export async function judgeFetchedEvidencePage(
   const currentSummary = summarizeAbout(html);
   const judged = await judgeExperienceContentMatch(row, pageText);
   if (!judged.ok) {
-    return { verdict: "unresolved", reason: judged.reasoning, unresolvedReason: "judge_failed", pageText, currentSummary };
+    return { verdict: "unresolved", reason: judged.reasoning, unresolvedReason: "judge_failed", ...(judged.infraFailure ? { infraFailure: true as const } : {}), pageText, currentSummary };
   }
   return { verdict: judged.verdict, reason: judged.reasoning, pageText, currentSummary };
 }

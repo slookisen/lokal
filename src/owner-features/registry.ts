@@ -30,6 +30,7 @@ import { readOrderNotificationsOptIn, writeOrderNotificationsOptIn, readOrderNot
 import { readOwnerProfileVisible, writeOwnerProfileVisible } from "../services/owner-pause-store";
 import { GARDSSALG_BOOKING_ENABLED_ADAPTER, GARDSSALG_NOTIFY_ADDRESS_ADAPTER, GARDSSALG_PROFILE_VISIBLE_ADAPTER } from "./gardssalg-adapters";
 import { PRODUCT_WEEKLY_SYNC_ADAPTER, PRODUCT_WEEKLY_SYNC_FLAG } from "./product-weekly-sync";
+import { WEBSHOP_LINK_ADAPTER, WEBSHOP_LINK_FLAG } from "../services/webshop-link";
 import type { ForProdusenterAnchor } from "../routes/rfb-for-produsenter-anchors";
 import type { ForProdusenterFacts } from "./today-facts";
 
@@ -52,6 +53,7 @@ export const OWNER_FEATURE_KEYS = [
   "products.stock_check",
   // Bestillinger
   "orders.enabled",
+  "orders.webshop",
   "orders.email",
   "orders.pause",
   "orders.pickup_times",
@@ -179,11 +181,21 @@ export interface LocalizedText {
  * T10 (RFB): orderGateReady = isEligibleForRealOrder() would be true with
  * orders on (cart-service orderReadiness) — an `enableRequires` of
  * orders.enabled, so it only stops switching orders ON.
+ * «Kjøp i nettbutikken» skive 2 (dev-request 2026-11-21-rfb-kjop-i-
+ * nettbutikken-for-produsenter-med-egen-butikk, S1 = A: two switches, only
+ * one on): ordersOff = orders.enabled resolves off and webshopOff =
+ * orders.webshop resolves off — each an `enableRequires` of the other, so
+ * they only stop switching ON; hasWebshopLinks = at least one confirmed
+ * product passes the link rule (services/webshop-link.ts);
+ * webshopPilot = the owner-feature tier `webshop_link` lets the subject in
+ * (default `pilot`: OWNER_FEATURES_ALLOWED_SUBJECTS; a `requires` of
+ * orders.webshop, so off the list a stored choice has no effect).
  */
 export type OwnerFeatureCondition =
   | "verifiedOwner" | "isVerifiedBadge" | "stripeActive" | "drinkProducer"
   | "bookingRequestEmail" | "noBookingAdminBrake" | "visibilityOwnerControlled"
-  | "orderGateReady";
+  | "orderGateReady"
+  | "ordersOff" | "webshopOff" | "hasWebshopLinks" | "webshopPilot";
 export type OwnerFeatureRequirement = OwnerFeatureKey | OwnerFeatureCondition;
 
 /**
@@ -192,12 +204,16 @@ export type OwnerFeatureRequirement = OwnerFeatureKey | OwnerFeatureCondition;
  * that carry a profile's fields (front-page cards, city/fylke JSON-LD).
  * owner_portal = something shown to the owner in the /eier portal (B2: the
  * stock-check banner).
+ * webshop_link = the shared «Kjøp i nettbutikken» decision every later
+ * buyer-facing surface reads (services/webshop-link.ts webshopLinkActiveFor);
+ * slices 3–5 add their own surfaces with their matrix cases.
  */
 export type OwnerFeatureSurface =
   | "profile_html" | "json_ld" | "listing_html" | "mcp_search" | "mcp_info" | "rest_card" | "vcard"
   | "acp_feed" | "sitemap" | "llms" | "a2a" | "leaderboard" | "order_gate"
   | "booking_gate"
   | "owner_portal"
+  | "webshop_link"
   | `email:${string}` | `job:${string}`;
 
 /** Who an owner write is for (resolve.ts setOwnerFeatureValue's actor), passed on to an adapter's write. */
@@ -556,12 +572,13 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
 
   // ── Produkter og priser ─────────────────────────────────────────────────
   // Varer klare ved første innlogging (dev-request 2026-11-29): the takeover fetch and the one-time admin batch only stage
-  // pending suggestions through this same import job (flag PRODUCT_PREFETCH_OWNER_ENABLED, default off); no new owner choice or text.
+  // pending suggestions through this same import job (flag PRODUCT_PREFETCH_OWNER_ENABLED, default off); slice 2 adds the card
+  // «Varene dine er hentet» (shown while suggestions are pending, «Ikke nå» hides it) and a line in the takeover e-mail. Same key, no new choice.
   entry({
     key: "products.import", group: "products", type: "action",
     faqAnchor: "oppdatering",
     label: t("Hent produkter fra nettsiden min", "Import products from my website"),
-    description: t("Henter produktene fra nettsiden din som forslag du godkjenner.", "Fetches the products from your website as suggestions you approve."),
+    description: t("Henter produktene fra nettsiden din som forslag du godkjenner. Varianter, som størrelser, listes på varen.", "Fetches the products from your website as suggestions you approve. Variants, such as sizes, are listed on the product."),
     default: { owner: null, unclaimed: null },
     devRequest: "2026-10-21-rfb-produktimport-fra-egen-nettside",
     surfaces: ["job:product_import"],
@@ -579,8 +596,8 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
     faqAnchor: "oppdatering",
     label: t("Hold produktene oppdatert fra nettsiden", "Keep products updated from my website"),
     description: t(
-      "Vi sjekker nettsiden din hver uke. Varer du har bekreftet, får ny pris automatisk, og vi kan merke dem som utsolgt når nettsiden sier at de er utsolgt. Nye varer venter til du godkjenner dem, og store avvik stopper oppdateringen.",
-      "We check your website every week. Items you have confirmed get the new price automatically, and we may mark them as sold out when your website says they are sold out. New items wait for your approval, and large deviations stop the update.",
+      "Vi sjekker nettsiden din hver uke. Varer du har bekreftet, får ny pris automatisk, og vi kan merke dem som utsolgt når nettsiden sier at de er utsolgt. Listen over varianter på varen oppdateres også. Nye varer venter til du godkjenner dem, og store avvik stopper oppdateringen.",
+      "We check your website every week. Items you have confirmed get the new price automatically, and we may mark them as sold out when your website says they are sold out. The list of variants on the product is updated too. New items wait for your approval, and large deviations stop the update.",
     ),
     default: { owner: false, unclaimed: false },
     requires: ["verifiedOwner", "isVerifiedBadge"],
@@ -650,7 +667,11 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
     // an order address that is not blocked, the profile checked). Only
     // checked when switching on: an owner who already has orders on is
     // never switched off or changed by it.
-    enableRequires: ["orderGateReady"],
+    // «Kjøp i nettbutikken» skive 2 (S1 = A): not while «Send kunden til
+    // nettbutikken min» is on (409 with T6). orders.webshop is coming_soon
+    // with RFB_WEBSHOP_LINK_ENABLED off and resolves off, so webshopOff is
+    // always met then: nothing changes for anyone with the flag off (AK4).
+    enableRequires: ["webshopOff", "orderGateReady"],
     confirmOn: t(
       "Du får bestillinger på e-post og må svare kunden. Du kan slå det av når som helst.",
       "You will receive orders by e-mail and must reply to the customer. You can switch it off at any time.",
@@ -659,6 +680,46 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
     devRequest: "2026-09-16-handleliste-med-produsentvalg-og-bestillingsflyt",
     surfaces: ["order_gate", "email:order_notification"],
     storage: ORDERS_ENABLED_ADAPTER,
+  }),
+  // «Kjøp i nettbutikken» skive 2 (dev-request 2026-11-21-rfb-kjop-i-
+  // nettbutikken-for-produsenter-med-egen-butikk; spec, T1–T6 and S1 = A
+  // approved by Daniel 2026-12-06). The second «Bestillinger» switch: the
+  // customer is sent to the product page in the producer's own web shop
+  // instead of ordering here. Only one of orders.enabled / orders.webshop
+  // can be on (ordersOff / webshopOff, 409 with T4 / T6); switching on needs
+  // at least one confirmed product with a link (hasWebshopLinks, 409 with
+  // T5). Live behind RFB_WEBSHOP_LINK_ENABLED (liveFlag; off = coming_soon,
+  // no effect, the column agents.webshop_link_opt_in kept as it is). While
+  // the pilot runs it applies only to subjects on
+  // OWNER_FEATURES_ALLOWED_SUBJECTS (webshopPilot, owner-feature tier
+  // webshop_link). Slice 2 builds only the
+  // choice; the buyer-facing surfaces (tools, cart, pages, statistics) come
+  // in slices 3–5 and read webshopLinkActiveFor().
+  entry({
+    key: "orders.webshop", group: "orders", type: "switch",
+    faqAnchor: "bestillinger",
+    label: t("Send kunden til nettbutikken min", "Send customers to my online shop"),
+    description: t(
+      "Varene dine vises med pris og en lenke til varen i nettbutikken din. Kunden kjøper der, og pris og lager gjelder der. Kunden kan ikke bestille hos Rett fra Bonden.",
+      "Your products are shown with price and a link to the product in your online shop. The customer buys there, and price and stock apply there. The customer cannot order through Rett fra Bonden.",
+    ),
+    default: { owner: false, unclaimed: false },
+    requires: ["verifiedOwner", "isVerifiedBadge", "webshopPilot"],
+    enableRequires: ["ordersOff", "hasWebshopLinks"],
+    confirmOn: t(
+      "Bare varer du har godkjent fra nettsiden din, får lenke. Du kan slå det av når som helst.",
+      "Only products you have approved from your website get a link. You can switch it off at any time.",
+    ),
+    status: "live",
+    liveFlag: WEBSHOP_LINK_FLAG,
+    // Flag off: coming_soon (ownerFeatureStatus), the same pattern as
+    // products.weekly_sync. A new entry has no pre-live row to restore, so
+    // only the pilot requirement is dropped from what is shown then.
+    whileFlagOff: { requires: ["verifiedOwner", "isVerifiedBadge"] },
+    since: "2026-12-08",
+    devRequest: "2026-11-21-rfb-kjop-i-nettbutikken-for-produsenter-med-egen-butikk",
+    surfaces: ["webshop_link"],
+    storage: WEBSHOP_LINK_ADAPTER,
   }),
   entry({
     key: "orders.email", group: "orders", type: "email",

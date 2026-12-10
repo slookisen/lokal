@@ -40,8 +40,18 @@
 //     sibling route's per-row error isolation).
 
 import { Router, Request, Response } from "express";
-import * as dns from "dns";
 import { getDb } from "../database/init";
+import {
+  classifyDomain,
+  errorDetail,
+  extractDomain,
+  realDnsResolver,
+  type DnsClassification,
+  type DnsResolverSeam,
+} from "../services/email-domain-dns";
+
+export { classifyDomain, extractDomain };
+export type { DnsResolverSeam };
 
 const router = Router();
 
@@ -65,18 +75,6 @@ function resolveDb(): ReturnType<typeof getDb> {
 // Same shape as geocoding-service.ts's __setGeocodingFetchForTesting: swaps
 // the resolver used for every lookup so tests never make a real network
 // call. Production default is the real `dns.promises`.
-export interface DnsResolverSeam {
-  resolveMx(hostname: string): Promise<unknown[]>;
-  resolve4(hostname: string): Promise<string[]>;
-  resolve6(hostname: string): Promise<string[]>;
-}
-
-const realDnsResolver: DnsResolverSeam = {
-  resolveMx: (hostname: string) => dns.promises.resolveMx(hostname),
-  resolve4: (hostname: string) => dns.promises.resolve4(hostname),
-  resolve6: (hostname: string) => dns.promises.resolve6(hostname),
-};
-
 let dnsResolverOverrideForTesting: DnsResolverSeam | null = null;
 
 /** Test-only. Pass null/undefined to restore the real `dns.promises` resolver. */
@@ -112,82 +110,9 @@ export const CONTACT_EMAIL_DNS_CHECK_MAX_ITEMS = 200;
 /** Repeat scheduled runs don't re-hit the same live domain constantly. */
 const RECHECK_INTERVAL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 
-/**
- * Domain part of an email, lowercased/trimmed. Returns null (not "") when
- * there's no '@' or an empty domain, so callers can tell "invalid" apart from
- * a domain that happens to classify as dead.
- */
-export function extractDomain(rawEmail: string | null | undefined): string | null {
-  const email = (rawEmail ?? "").trim();
-  const at = email.indexOf("@");
-  if (at === -1) return null;
-  const domain = email.slice(at + 1).trim().toLowerCase();
-  return domain.length > 0 ? domain : null;
-}
-
-/**
- * True for the two DNS "this name/record genuinely doesn't exist" codes.
- * Everything else (ETIMEOUT, ESERVFAIL, ECONNREFUSED, ...) is ambiguous and
- * must NOT be treated as proof of a dead domain.
- */
-function isNoRecordError(e: unknown): boolean {
-  const code = (e as { code?: string } | null | undefined)?.code;
-  return code === "ENODATA" || code === "ENOTFOUND";
-}
-
-function errorDetail(e: unknown): string {
-  const err = e as { code?: string; message?: string } | null | undefined;
-  return err?.code || err?.message || String(e);
-}
-
-type DnsClassification =
-  | { outcome: "live"; method: "mx" | "a_aaaa" }
-  | { outcome: "dead"; method: "none" }
-  | { outcome: "unknown"; detail: string };
-
-/**
- * Classifies ONE domain. MX first; empty/ENODATA/ENOTFOUND falls back to
- * A then AAAA; all-empty/ENODATA/ENOTFOUND is "dead". Any other error at any
- * step short-circuits to "unknown" immediately (fail-closed — see header).
- */
-export async function classifyDomain(domain: string, resolver: DnsResolverSeam): Promise<DnsClassification> {
-  try {
-    const mx = await resolver.resolveMx(domain);
-    if (Array.isArray(mx) && mx.length > 0) {
-      return { outcome: "live", method: "mx" };
-    }
-    // Empty MX -> fall through to A/AAAA.
-  } catch (e: unknown) {
-    if (!isNoRecordError(e)) {
-      return { outcome: "unknown", detail: errorDetail(e) };
-    }
-    // ENODATA/ENOTFOUND -> fall through to A/AAAA.
-  }
-
-  try {
-    const a4 = await resolver.resolve4(domain);
-    if (Array.isArray(a4) && a4.length > 0) {
-      return { outcome: "live", method: "a_aaaa" };
-    }
-  } catch (e: unknown) {
-    if (!isNoRecordError(e)) {
-      return { outcome: "unknown", detail: errorDetail(e) };
-    }
-  }
-
-  try {
-    const a6 = await resolver.resolve6(domain);
-    if (Array.isArray(a6) && a6.length > 0) {
-      return { outcome: "live", method: "a_aaaa" };
-    }
-  } catch (e: unknown) {
-    if (!isNoRecordError(e)) {
-      return { outcome: "unknown", detail: errorDetail(e) };
-    }
-  }
-
-  return { outcome: "dead", method: "none" };
-}
+// extractDomain / classifyDomain / isNoRecordError / errorDetail live in
+// services/email-domain-dns.ts (shared with the outreach pre-send DNS hold)
+// and are re-exported above for existing callers.
 
 /**
  * Reads the existing `contact_email_dns_check.checked_at` stamp (if any) out

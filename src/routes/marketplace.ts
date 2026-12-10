@@ -46,6 +46,7 @@ import {
   canCorrectRoadOnlyAddress,
 } from "../services/street-address-parse";
 import { ADMIN_CORRECTED, adminCorrectedAddressBlocks } from "../services/admin-corrected-address";
+import { adminRemovedPhoneBlocks } from "../services/admin-removed-phone";
 import { randomUUID } from "crypto";
 import {
   isJunkDescription, looksLikeCodeArtifact, hasInternalNote, looksLikeThemeSpam,
@@ -72,17 +73,18 @@ import { buildReiseApiRouter } from "./reise-api";
 import { setProducerAvailabilityByProductId } from "../services/supply-graph";
 import { renderPage, shouldEscalateToRender } from "../services/render-page";
 import { normalizeOpeningHours, entryDaysLabel } from "../utils/opening-hours";
-import { issueOwnerSessionForSelgerLogin } from "./owner-portal";
+import { issueOwnerSessionForSelgerLogin, issueOwnerSessionForClaimVerify } from "./owner-portal";
 import { revokeOwnerAccessExceptVerifiedOwners } from "../services/owner-access-revocation";
 import { HOMEPAGE_CONTACT_PROVENANCE_EXCLUSION_SQL } from "../services/homepage-contact-provenance";
 import { emailWithheldIds, withKnowledgeEmailNull } from "../services/email-reveal-guard";
+import { redactEmailsInText, withEmailsRedactedIn } from "../services/email-text-redact";
 import { rfbEmailHiddenIds } from "../services/contact-form-only";
 import { hasContactRetentionMarkers } from "../services/privacy-retention";
 import { invalidateAgentGeocode } from "../services/agent-geocode-reset";
 import { scheduleRegistrationConfirmation } from "../services/registration-confirmation";
 // dev-request 2026-11-10-rfb-registreringer-og-eierkrav-folges-opp (S2).
 import { scheduleRegistrationPrecheck } from "../services/registration-precheck";
-import { wantsStoredTopUp, notInClause, mergeSample } from "./recently-enriched-sample";
+import { wantsStoredTopUp, notInClause, mergeSample, computeFieldFreshness, hasFreshField } from "./recently-enriched-sample";
 import { describeJudgeHttpError } from "../services/judge-error-body";
 import {
   publicFieldChoices, publicFieldChoicesForMany, withoutHiddenContact, withoutHiddenFields, publicAgentInfo,
@@ -314,10 +316,19 @@ function contactBlockWithoutEmail<T extends ContactBlock | null>(block: T): T {
 // is not read.
 
 /** The list's contact blocks with the e-mail left out where this request is over the rfb limit or the profile is contact-form-only (switches off: as given). */
-function guardContactBlocks<T extends { agentId: string; contact: ContactBlock | null }>(req: Request, res: Response, rows: T[]): T[] {
+function guardContactBlocks<T extends { agentId: string; contact: ContactBlock | null }>(req: Request, res: Response, rows: T[]): { rows: T[]; withheld: ReadonlySet<string> | null } {
   const withheld = rfbEmailHiddenIds(req, res, rows.filter((r) => !!r.contact?.email).map((r) => r.agentId));
-  if (!withheld || withheld.size === 0) return rows;
-  return rows.map((r) => (withheld.has(r.agentId) ? { ...r, contact: contactBlockWithoutEmail(r.contact) } : r));
+  if (!withheld || withheld.size === 0) return { rows, withheld };
+  return { rows: rows.map((r) => (withheld.has(r.agentId) ? { ...r, contact: contactBlockWithoutEmail(r.contact) } : r)), withheld };
+}
+
+/**
+ * S-A6a («fritekst»): a result's agent with an address in its `description`
+ * replaced when its e-mail is withheld from this request (services/
+ * email-text-redact.ts); as given otherwise (switches off: always).
+ */
+function withDescriptionEmailWithheld<T extends object>(agent: T, withheld: boolean): T {
+  return withheld ? withEmailsRedactedIn(agent, ["description"]) : agent;
 }
 
 // dev-request 2026-07-04-rfb-datakvalitet item 1 (description sanitizer,
@@ -365,7 +376,11 @@ function buildVCard(agentId: string, emailAllowed: (agentId: string) => boolean 
   // S2c-1: the owner's contact / price / trust choices (null = as before).
   const ownerChoices = publicFieldChoices(agentId);
   const { agent: _agent } = info;
-  const k = withoutHiddenFields(info.knowledge, ownerChoices);
+  const kShown = withoutHiddenFields(info.knowledge, ownerChoices);
+  // S-A5: asked once, before the NOTE line, so S-A6a («fritekst») can replace
+  // an address in the about text when the EMAIL line is withheld.
+  const emailShown = !!kShown.email && emailAllowed(agentId);
+  const k = kShown.email && !emailShown ? withEmailsRedactedIn(kShown, ["about"]) : kShown;
   const agent = withoutHiddenCoordinates(_agent as any, ownerChoices); // Cast for flexibility — agent shape varies
   const lines: string[] = [];
   lines.push("BEGIN:VCARD");
@@ -374,7 +389,7 @@ function buildVCard(agentId: string, emailAllowed: (agentId: string) => boolean 
   lines.push(`ORG;${VCARD_CHARSET}:${escapeVCard(agent.name)}`);
   if (k.about) lines.push(`${VCARD_NOTE_PREFIX}${escapeVCard(k.about)}`);
   if (isDisplayablePhone(k.phone)) lines.push(`TEL;TYPE=WORK,VOICE:${escapeVCard(k.phone)}`);
-  if (k.email && emailAllowed(agentId)) lines.push(`EMAIL;TYPE=WORK:${escapeVCard(k.email)}`);
+  if (emailShown) lines.push(`EMAIL;TYPE=WORK:${escapeVCard(k.email as string)}`);
   if (k.website) lines.push(`URL:${escapeVCard(k.website)}`);
   if (k.address || agent.city) {
     // ADR;TYPE=WORK:;;<street>;<city>;<region>;<postal>;<country>
@@ -736,13 +751,13 @@ router.post("/discover", (req: Request, res: Response) => {
     }
 
     const ownerChoices = publicFieldChoicesForMany(results.map((r: any) => r.agent.id));
-    const contacts = guardContactBlocks(req, res, results.map((r: any) => ({
+    const { rows: contacts, withheld: emailWithheld } = guardContactBlocks(req, res, results.map((r: any) => ({
       agentId: r.agent.id as string,
       contact: buildContactBlock(r.agent.id, ownerChoices.get(r.agent.id)),
     })));
     const enrichedResults = results.map((r: any, i: number) => ({
       ...r,
-      agent: withSanitizedDescription(r.agent),
+      agent: withDescriptionEmailWithheld(withSanitizedDescription(r.agent), emailWithheld?.has(r.agent.id) === true),
       contact: contacts[i]!.contact,
     }));
 
@@ -1038,7 +1053,7 @@ router.get("/search", async (req: Request, res: Response) => {
   const BASE_URL = process.env.BASE_URL || "https://rettfrabonden.com";
 
   const ownerChoices = publicFieldChoicesForMany(results.map((r: any) => r.agent.id));
-  const contacts = guardContactBlocks(req, res, results.map((r: any) => ({
+  const { rows: contacts, withheld: emailWithheld } = guardContactBlocks(req, res, results.map((r: any) => ({
     agentId: r.agent.id as string,
     contact: buildContactBlock(r.agent.id, ownerChoices.get(r.agent.id)),
   })));
@@ -1074,7 +1089,7 @@ router.get("/search", async (req: Request, res: Response) => {
 
     return {
       ...r,
-      agent: withSanitizedDescription(r.agent),
+      agent: withDescriptionEmailWithheld(withSanitizedDescription(r.agent), emailWithheld?.has(r.agent.id) === true),
       contact,
       profileUrl,
       products,
@@ -1250,6 +1265,10 @@ router.get("/agents/:id/card", (req: Request, res: Response) => {
     // S-D2: left out for a contact-form-only profile (CONTACT_FORM_RFB on).
     const emailWithheld = rfbEmailHiddenIds(req, res, k.email ? [agentId] : []);
     if (k.email && !emailWithheld?.has(agentId)) contact.email = k.email;
+    // S-A6a («fritekst»): withheld, an address in the card's description and
+    // x-lokal.about (set below) is replaced too.
+    const freeTextWithheld = !!k.email && emailWithheld?.has(agentId) === true;
+    if (freeTextWithheld && typeof card.description === "string") card.description = redactEmailsInText(card.description);
     if (k.website) contact.website = addUtmParams(k.website);
     if (Object.keys(contact).length > 1) card.contact = contact;
 
@@ -1299,7 +1318,7 @@ router.get("/agents/:id/card", (req: Request, res: Response) => {
     // data-tredjepartsrating-og-places-treffvakt, S4-A1a).
 
     // About text (richer than description)
-    if (k.about) card["x-lokal"].about = k.about;
+    if (k.about) card["x-lokal"].about = freeTextWithheld ? redactEmailsInText(k.about) : k.about;
 
     // A2A protocol versioning
     card.schemaVersion = agent.schemaVersion || "urn:a2a:1.0";
@@ -2452,6 +2471,17 @@ router.post("/agents/:id/claim/verify", (req: Request, res: Response) => {
     console.error("[Admin notify] Error:", err.message);
   }
 
+  // Punkt 9 (OWNER_CLAIM_DIRECT_PORTAL_ENABLED, default off): where the owner
+  // page is on, the code just confirmed also opens the /eier session and
+  // selger.html goes to /eier/<id>/portal. null = the body is as before.
+  let ownerPortalPath: string | null = null;
+  try {
+    ownerPortalPath = issueOwnerSessionForClaimVerify(req, res, agentId, claimId);
+  } catch (e) {
+    console.error("[marketplace] owner session after claim verify failed:", e instanceof Error ? e.message : "error");
+    ownerPortalPath = null;
+  }
+
   res.json({
     success: true,
     message: "Agenten er nå din! Bruk claim-token for å oppdatere informasjon.",
@@ -2459,6 +2489,7 @@ router.post("/agents/:id/claim/verify", (req: Request, res: Response) => {
       claimToken: result.claimToken,
       agentId: agentId,
       trustScore: newTrustScore,
+      ...(ownerPortalPath ? { redirectTo: ownerPortalPath } : {}),
     },
   });
 });
@@ -2829,6 +2860,7 @@ router.put("/agents/:id/knowledge", async (req: Request, res: Response) => {
       explicitSourceUrl: body.phone_source_url,
       fieldProvenancePhone: fp?.phone,
       ownerRelayEvidence: body.owner_relay_evidence,
+      adminRemovedCheck: { db: getDb(), agentId },
     });
     if (!phoneWrite.allowed) {
       console.log(
@@ -3371,6 +3403,7 @@ router.post("/admin/bulk-enrich", async (req: Request, res: Response) => {
           existingPhone: knowledgeService.getKnowledge(e.agentId)?.phone ?? null,
           explicitSourceUrl: e.data.phone_source_url,
           fieldProvenancePhone: fp?.phone,
+          adminRemovedCheck: { db: getDb(), agentId: e.agentId },
         });
         if (!verdict.allowed) {
           console.log(`[admin/bulk-enrich] ${e.agentId} phone REJECTED — ${verdict.outcome}; not written`);
@@ -4103,7 +4136,9 @@ router.post("/admin/google-rating-batch", async (req: Request, res: Response) =>
             // Decide which columns we're allowed to overwrite (empty only —
             // plus the W40 road-designation correction below).
             let writeAddr = !currAddr && !!gAddrRaw;
-            const writePhone = !currPhone && !!gPhone;
+            // dev-request 2026-11-30 (point 6): never re-fill the number an
+            // admin removed with content-correction (provenance still merged).
+            const writePhone = !currPhone && !!gPhone && !adminRemovedPhoneBlocks(db, agentId, gPhone);
 
             // Build the incoming provenance payload — include EVERY field we
             // got a value for, regardless of whether the column itself got
@@ -6120,13 +6155,32 @@ router.get("/admin/agents/dump", (req: Request, res: Response) => {
 //   ?since=<ISO-8601>  — default: 7 days before now (also the fallback
 //                        for an unparseable value, so a bad query never
 //                        500s or silently returns everything)
-//   ?limit=<int>       — default 10, clamped to [1, 50]
+//   ?limit=<int>       — default 20 (was 10 until dev-request
+//                        2026-11-30-stikkproeve-leser-kildesiden-og-pause-paa-
+//                        ferske-skrivinger B2), clamped to [1, 50]
 //   ?with_fields=1     — only agents whose agent_knowledge row carries at
 //                        least one checkable value (phone, address or about
 //                        non-empty). Off by default (unchanged contract).
 //                        Dev-request 2026-10-06-kvalitetsmaling-stikkprove-og-wcr
 //                        slice 2: W41/W42 spot-checks sampled enriched-but-empty
 //                        rows and got checked=0.
+//                        Since dev-request 2026-11-30-stikkproeve-leser-
+//                        kildesiden-og-pause-paa-ferske-skrivinger B1 (this is
+//                        the spot-check's mode — the platform-verifier is the
+//                        caller that sends it): the window sample is further
+//                        drawn only among agents where at least one checkable
+//                        field is FRESH, i.e. the provenance record for its
+//                        stored value is dated (fetched_at) at or after `since`.
+//                        A recent last_enriched_at alone no longer qualifies.
+//                        The include_stored top-up is not filtered this way.
+//
+// Every returned agent (any mode) carries the additive `field_freshness`:
+//   { [phone|address|about]: { freshness: "fresh" | "stock",
+//                               source_date, source_url } }
+// for each checkable field with a non-blank stored value. "fresh" = the
+// provenance record for the stored value (same pick as the field spot-check's
+// source: latestFieldSourceRecord) is dated inside the window; "stock" =
+// older, undated, or no provenance. All other response fields are unchanged.
 //   ?include_stored=1  — top up the sample from content already stored when
 //                        the window yields fewer than `limit` rows (dev-request
 //                        slice c, 2026-11-20: a write pause empties the window
@@ -6145,7 +6199,7 @@ router.get("/admin/agents/dump", (req: Request, res: Response) => {
 //
 // Auth: X-Admin-Key (same pattern as /admin/agents/dump above).
 // Returns: 200 { success, count, agents: [{ id, name, website, location_city,
-//   last_enriched_at, field_provenance }] }
+//   last_enriched_at, field_provenance, field_freshness }] }
 router.get("/admin/agents/recently-enriched", (req: Request, res: Response) => {
   const adminKey = req.headers["x-admin-key"] as string;
   const expectedKey = getAdminKey();
@@ -6167,36 +6221,52 @@ router.get("/admin/agents/recently-enriched", (req: Request, res: Response) => {
       }
     }
 
-    let limit = parseInt((req.query.limit as string) || "10", 10);
-    if (!Number.isFinite(limit)) limit = 10;
+    const DEFAULT_SAMPLE_LIMIT = 20;
+    let limit = parseInt((req.query.limit as string) || String(DEFAULT_SAMPLE_LIMIT), 10);
+    if (!Number.isFinite(limit)) limit = DEFAULT_SAMPLE_LIMIT;
     limit = Math.min(50, Math.max(1, limit));
+    const sinceMs = Date.parse(since);
 
     const withFields = req.query.with_fields === "1";
     const checkableFieldsSql = `AND (COALESCE(TRIM(k.phone), '') <> '' OR COALESCE(TRIM(k.address), '') <> '' OR COALESCE(TRIM(k.about), '') <> '')`;
     const fieldsClause = withFields ? checkableFieldsSql : "";
     const includeStored = wantsStoredTopUp(req.query.include_stored);
 
-    const rows = db.prepare(`
+    // with_fields=1 (spot-check mode): the fresh-field filter runs in JS on
+    // the parsed provenance, so every window row is read (random order) and
+    // the first `limit` eligible ones kept. Without it: SQL LIMIT as before.
+    const windowRows = db.prepare(`
       SELECT a.id as id, a.name as name, a.url as website,
              a.city as location_city,
-             k.last_enriched_at as last_enriched_at, k.field_provenance as field_provenance
+             k.last_enriched_at as last_enriched_at, k.field_provenance as field_provenance,
+             k.phone as phone, k.address as address, k.about as about
       FROM agents a
       JOIN agent_knowledge k ON k.agent_id = a.id
       WHERE k.last_enriched_at >= ? AND a.is_active = 1 ${fieldsClause}
       ORDER BY RANDOM()
-      LIMIT ?
-    `).all(since, limit) as any[];
+      ${withFields ? "" : "LIMIT ?"}
+    `).all(...(withFields ? [since] : [since, limit])) as any[];
 
-    const toAgent = (r: any) => {
-      let fieldProvenance: Record<string, unknown> = {};
-      if (r.field_provenance) {
+    const parseProv = (raw: unknown): Record<string, unknown> => {
+      if (typeof raw === "string" && raw) {
         try {
-          const parsed = JSON.parse(r.field_provenance);
+          const parsed = JSON.parse(raw);
           if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-            fieldProvenance = parsed;
+            return parsed;
           }
         } catch { /* malformed → empty */ }
       }
+      return {};
+    };
+    const freshnessOf = (r: any) =>
+      computeFieldFreshness(parseProv(r.field_provenance), { phone: r.phone, address: r.address, about: r.about }, sinceMs);
+
+    const rows = withFields
+      ? windowRows.filter((r) => hasFreshField(freshnessOf(r))).slice(0, limit)
+      : windowRows;
+
+    const toAgent = (r: any) => {
+      const fieldProvenance = parseProv(r.field_provenance);
       return {
         id: r.id,
         name: r.name,
@@ -6212,6 +6282,9 @@ router.get("/admin/agents/recently-enriched", (req: Request, res: Response) => {
         location_city: r.location_city ?? null,
         last_enriched_at: r.last_enriched_at,
         field_provenance: fieldProvenance,
+        // Additive (dev-request 2026-11-30-stikkproeve-leser-kildesiden-og-
+        // pause-paa-ferske-skrivinger B1): fresh/stock per checkable field.
+        field_freshness: freshnessOf(r),
       };
     };
 
@@ -6233,7 +6306,8 @@ router.get("/admin/agents/recently-enriched", (req: Request, res: Response) => {
       const storedRows = db.prepare(`
         SELECT a.id as id, a.name as name, a.url as website,
                a.city as location_city,
-               k.last_enriched_at as last_enriched_at, k.field_provenance as field_provenance
+               k.last_enriched_at as last_enriched_at, k.field_provenance as field_provenance,
+               k.phone as phone, k.address as address, k.about as about
         FROM agents a
         JOIN agent_knowledge k ON k.agent_id = a.id
         WHERE k.last_enriched_at IS NOT NULL AND a.is_active = 1 ${checkableFieldsSql} ${exclude.sql}
@@ -9088,7 +9162,8 @@ router.post("/admin/homepage-provenance-batch", async (req: Request, res: Respon
       const currAddr = (kRow.address ?? "").toString().trim();
       const currEmail = (kRow.email ?? "").toString().trim();
 
-      if (!currPhone && gatedPhone) {
+      // dev-request 2026-11-30 (point 6): not the number an admin removed.
+      if (!currPhone && gatedPhone && !adminRemovedPhoneBlocks(db, agentId, gatedPhone)) {
         sets.push("phone = ?");
         params.push(gatedPhone);
         columnWritten = true;
@@ -9604,7 +9679,15 @@ router.post("/admin/agents/city-backfill", async (req: Request, res: Response) =
 // column rather than a scheduled worker.
 //
 // Body (all optional):
-//   { limit?: number (1-200, default 50), dry_run?: boolean (default false) }
+//   { limit?: number (1-200, default 50), dry_run?: boolean (default false;
+//     TRUE when cohort is "centroid"), after?: string (keyset cursor),
+//     cohort?: "centroid" }
+//
+// cohort: omitted = the 'address'-precision cohort described above (unchanged).
+// "centroid" = active rows NOT at 'address' precision whose point is >50 km
+// from the place of their stored postal code (dev-request
+// 2026-12-04-rfb-kartpunkt-etterslep-etter-rettet-adresse). Any other value,
+// including "address", is rejected with 400.
 //
 // The limit clamp and the STRICT dry_run parser are reused verbatim from the
 // Fase-1a geocode worker (see agents-postal-backfill.ts's own admin route
@@ -9622,11 +9705,14 @@ router.post("/admin/agents/geocode-invalidate-backfill", async (req: Request, re
     return;
   }
 
-  const body = (req.body || {}) as { limit?: unknown; dry_run?: unknown; after?: unknown };
+  const body = (req.body || {}) as { limit?: unknown; dry_run?: unknown; after?: unknown; cohort?: unknown };
 
   const { clampGeocodeBatchLimit, parseDryRunFlag } =
     require("../services/agents-geocode-worker") as typeof import("../services/agents-geocode-worker");
-  const { agentsGeocodeInvalidateBackfillTick, agentsGeocodeInvalidateBackfillQueueStatus } =
+  const {
+    agentsGeocodeInvalidateBackfillTick, agentsGeocodeInvalidateBackfillQueueStatus,
+    agentsGeocodeCentroidBackfillTick, agentsGeocodeCentroidBackfillQueueStatus,
+  } =
     require("../services/agents-geocode-invalidate-backfill") as
       typeof import("../services/agents-geocode-invalidate-backfill");
 
@@ -9637,17 +9723,31 @@ router.post("/admin/agents/geocode-invalidate-backfill", async (req: Request, re
   // from the beginning".
   const cursorAfter = typeof body.after === "string" ? body.after : undefined;
 
+  // `cohort` (dev-request 2026-12-04-rfb-kartpunkt-etterslep-etter-rettet-adresse):
+  // absent -> the default 'address' cohort, unchanged; "centroid" -> rows NOT at
+  // 'address' precision whose point is far from their postal code's place.
+  // Anything else is rejected rather than silently run as the default.
+  if (body.cohort !== undefined && body.cohort !== null && body.cohort !== "centroid") {
+    res.status(400).json({ success: false, error: `cohort må være utelatt eller "centroid" — fikk ${JSON.stringify(body.cohort)}` });
+    return;
+  }
+  const centroid = body.cohort === "centroid";
+
   const dry = parseDryRunFlag(body.dry_run);
   if (!dry.ok) {
     res.status(400).json({ success: false, error: dry.error });
     return;
   }
-  const dryRun = dry.dryRun;
+  // The default cohort keeps its existing default (absent dry_run = apply). The
+  // centroid cohort is dry-run unless dry_run is explicitly false.
+  const dryRun = centroid && (body.dry_run === undefined || body.dry_run === null) ? true : dry.dryRun;
 
   try {
-    const before = agentsGeocodeInvalidateBackfillQueueStatus();
-    const result = await agentsGeocodeInvalidateBackfillTick(limit, { dryRun, after: cursorAfter });
-    const after = agentsGeocodeInvalidateBackfillQueueStatus();
+    const before = centroid ? agentsGeocodeCentroidBackfillQueueStatus() : agentsGeocodeInvalidateBackfillQueueStatus();
+    const result = centroid
+      ? await agentsGeocodeCentroidBackfillTick(limit, { dryRun, after: cursorAfter })
+      : await agentsGeocodeInvalidateBackfillTick(limit, { dryRun, after: cursorAfter });
+    const after = centroid ? agentsGeocodeCentroidBackfillQueueStatus() : agentsGeocodeInvalidateBackfillQueueStatus();
 
     res.json({
       success: true,

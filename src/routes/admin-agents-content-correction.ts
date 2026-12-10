@@ -39,6 +39,7 @@
 // Body: { apply?: boolean, reason: string, items: [ItemSpec] }, ItemSpec one of
 //   { agent_id, field: "description"|"about", text }
 //   { agent_id, field: "address", text, source_url? }  — see «address» below.
+//   { agent_id, field: "phone", remove: true }  — removal only, see «phone» below.
 //   { agent_id, field: "product_name", old_name, text }  — renames the ONE
 //       agent_knowledge.products entry whose name === old_name (0 or >1
 //       matches -> invalid_item); every other product field kept. Entries
@@ -164,6 +165,27 @@
 // PUT /api/marketplace/agents/:id/knowledge; and the road-designation upgrade
 // paths. None of them knows about an admin correction. Follow-up dev-request:
 // those writers respect it.
+//
+// ── phone (dev-request 2026-11-30-rfb-gammelt-lager-om-oss-og-telefon-…, 6) ──
+// { agent_id, field: "phone", remove: true } empties agent_knowledge.phone
+// (the only phone column; the profile, the agent card and the APIs all read
+// it). Removal only: any other shape (remove not exactly true, or a `text`)
+// is invalid_item — this route never sets a number. Same rules as every item:
+// dry-run by default, reason required, owner lock -> skipped_claimed (or
+// owner_consent), curated_fields "phone" -> skipped_curated, no number stored
+// -> skipped_unchanged, enrichment-write-pause gate. Apply: phone = NULL and
+// one audit row (field_name phone, old_value = the removed number, new_value
+// NULL, changed_by admin), notes carrying the reason and the removed number's
+// field_provenance sources («[phone removed; sources: google_places …]»).
+// field_provenance is NOT touched (same reason as address). Re-fill guard:
+// that audit row is the mark services/admin-removed-phone.ts reads — the
+// automatic phone writers (guardAutoPhoneWrite: PUT /admin/knowledge, PUT
+// /api/marketplace/agents/:id/knowledge admin lane, POST /admin/bulk-enrich;
+// the Google Places batch; the homepage provenance batch; the Brreg contact
+// backfill; the Bondens marked harvest) refuse the SAME number (national
+// digits) while the column is still empty after the removal. A different
+// number still goes through each path's normal rules. Owner lanes are not
+// guarded — the owner always wins.
 
 import { Router, Request, Response } from "express";
 import { randomUUID } from "crypto";
@@ -176,6 +198,7 @@ import {
 import { readDebioVerified } from "../services/debio-approval";
 import { isProductHeader, isProductNoise, parseProductPrice } from "../services/knowledge-service";
 import { normalizeName } from "../services/product-catalog-sync";
+import { phoneDigitsIdentity } from "../services/admin-removed-phone";
 import {
   enrichmentWritePauseBlockForAgents,
   ENRICHMENT_WRITE_PAUSE_HTTP_STATUS,
@@ -220,7 +243,7 @@ function previewValue(s: string | null | undefined, maxLen = 80): string {
 
 type TextField = "description" | "about";
 type ListField = "specialties" | "certifications" | "tags";
-type Field = TextField | "address" | "product_name" | "products_organic_flag" | ListField;
+type Field = TextField | "address" | "phone" | "product_name" | "products_organic_flag" | ListField;
 
 const LIST_FIELDS: readonly ListField[] = ["specialties", "certifications", "tags"];
 export const CONTENT_CORRECTION_MAX_PRODUCT_NAME = 200;
@@ -294,6 +317,8 @@ interface LockSnapshot {
   description: string;
   about: string | null;
   address: string | null;
+  phone: string | null;
+  field_provenance: string | null;
   products: string | null;
   specialties: string | null;
   certifications: string | null;
@@ -310,6 +335,8 @@ const LOCK_SNAPSHOT_SQL = `
          a.tags         AS tags,
          k.about        AS about,
          k.address      AS address,
+         k.phone        AS phone,
+         k.field_provenance AS field_provenance,
          k.products     AS products,
          k.specialties  AS specialties,
          k.certifications AS certifications,
@@ -342,7 +369,7 @@ function isFieldCurated(curatedFieldsJson: string | null | undefined, fieldName:
  * column name). Lists: specialties/certifications are agent_knowledge JSON
  * columns, tags is the agents.tags JSON column.
  */
-function storageColumn(field: Field): TextField | "address" | "products" | ListField {
+function storageColumn(field: Field): TextField | "address" | "phone" | "products" | ListField {
   if (field === "product_name" || field === "products_organic_flag") return "products";
   return field;
 }
@@ -363,6 +390,7 @@ interface OwnerConsent {
 type ValidItem = (
   | { agent_id: string; field: TextField; text: string }
   | { agent_id: string; field: "address"; text: string; source_url?: string }
+  | { agent_id: string; field: "phone"; remove: true }
   | { agent_id: string; field: "product_name"; old_name: string; text: string }
   | { agent_id: string; field: "products_organic_flag" }
   | { agent_id: string; field: ListField; remove: string[] }
@@ -509,6 +537,14 @@ function validateItemFields(raw: unknown): { ok: true; item: ValidItem } | Inval
     return { ok: true, item: { agent_id: agentId, field: "address", text, ...(sourceUrl ? { source_url: sourceUrl } : {}) } };
   }
 
+  if (f === "phone") {
+    // Removal only — this route never sets a new number.
+    if (r.remove !== true || r.text !== undefined) {
+      return { ok: false, outcome: "invalid_item", detail: "phone supports only { remove: true } (removal, no new number)", agent_id: agentId };
+    }
+    return { ok: true, item: { agent_id: agentId, field: "phone", remove: true } };
+  }
+
   if (f === "product_name") {
     // old_name is matched EXACTLY against the stored name — not trimmed.
     const oldName = typeof r.old_name === "string" ? r.old_name : "";
@@ -544,7 +580,7 @@ function validateItemFields(raw: unknown): { ok: true; item: ValidItem } | Inval
   return {
     ok: false,
     outcome: "invalid_item",
-    detail: "field must be description|about|address|product_name|products_organic_flag|specialties|certifications|tags",
+    detail: "field must be description|about|address|phone|product_name|products_organic_flag|specialties|certifications|tags",
     agent_id: agentId,
   };
 }
@@ -605,7 +641,7 @@ function populatedFieldCount(p: Record<string, unknown>): number {
  */
 interface Plan {
   outcome: ItemOutcome;
-  column?: TextField | "address" | "products" | ListField;
+  column?: TextField | "address" | "phone" | "products" | ListField;
   oldValue?: string | null;
   newValue?: string;
   oldPreview?: string | null;
@@ -761,6 +797,15 @@ function plan(
     return { ...base, outcome: "would_write", newValue: item.text };
   }
 
+  if (item.field === "phone") {
+    const oldValue = cur.phone;
+    const base: Plan = { outcome: "would_write", column, oldValue, oldPreview: oldValue, newPreview: "", viaOwnerConsent };
+    if (stop) return { ...base, outcome: stop.stop, detail: stop.detail, viaOwnerConsent: undefined };
+    if (isFieldCurated(cur.curated_fields, "phone")) return { ...base, outcome: "skipped_curated" };
+    if ((oldValue ?? "").trim() === "") return { ...base, outcome: "skipped_unchanged" };
+    return { ...base, outcome: "would_write", newValue: "" };
+  }
+
   const oldValue = (cur as unknown as Record<string, string | null>)[column] ?? null;
   const base: Plan = { outcome: "would_write", column, oldValue, viaOwnerConsent };
   if (stop) return { ...base, outcome: stop.stop, detail: stop.detail, viaOwnerConsent: undefined };
@@ -853,6 +898,29 @@ function plan(
 
 type ApplyResult = Plan & { name?: string; catalog?: CatalogEffect };
 
+/**
+ * phone removal: the field_provenance.phone records of the removed number
+ * (source_type, source_url, fetched_at) for the audit notes — the record of
+ * which source(s) carried it. field_provenance itself is not changed.
+ */
+function removedPhoneSources(fieldProvenanceJson: string | null, removed: string): string {
+  const want = phoneDigitsIdentity(removed);
+  let recs: unknown[] = [];
+  try {
+    const fp = fieldProvenanceJson ? JSON.parse(fieldProvenanceJson) : null;
+    const ph = fp && typeof fp === "object" ? (fp as Record<string, unknown>).phone : undefined;
+    recs = Array.isArray(ph) ? ph : ph && typeof ph === "object" && Array.isArray((ph as { sources?: unknown }).sources)
+      ? (ph as { sources: unknown[] }).sources : [];
+  } catch {
+    return "unknown (malformed field_provenance)";
+  }
+  const out = recs
+    .filter((r): r is Record<string, unknown> => !!r && typeof r === "object")
+    .filter((r) => phoneDigitsIdentity(r.value ?? r.raw_value) === want)
+    .map((r) => [r.source_type, r.source_url, r.fetched_at].filter((x) => typeof x === "string" && x).join(" "));
+  return out.length ? out.join("; ") : "none recorded";
+}
+
 function catalogFor(db: ReturnType<typeof getDb>, item: ValidItem, p: Plan): CatalogEffect | undefined {
   if (item.field !== "product_name") return undefined;
   if (p.outcome !== "would_write" && p.outcome !== "would_merge") return undefined;
@@ -882,7 +950,13 @@ function applyCorrection(item: ValidItem, reason: string, batchTag: string): App
       const col = p.column!;
       const newValue = p.newValue!;
       let addressNote = "";
-      if (item.field === "address") {
+      let auditNewValue: string | null = newValue;
+      if (item.field === "phone") {
+        // plan() only reaches here when a number is stored (so the row exists).
+        db.prepare(`UPDATE agent_knowledge SET phone = NULL, updated_at = ? WHERE agent_id = ?`).run(nowIso, item.agent_id);
+        auditNewValue = null;
+        addressNote = ` [phone removed; sources: ${removedPhoneSources(cur!.field_provenance, p.oldValue ?? "")}]`;
+      } else if (item.field === "address") {
         if (cur!.has_knowledge_row) {
           db.prepare(`UPDATE agent_knowledge SET address = ?, updated_at = ? WHERE agent_id = ?`).run(newValue, nowIso, item.agent_id);
         } else {
@@ -922,7 +996,7 @@ function applyCorrection(item: ValidItem, reason: string, batchTag: string): App
         `INSERT INTO agent_knowledge_audit
            (id, agent_id, field_name, old_value, new_value, changed_by, changed_by_email, changed_at, notes)
          VALUES (?, ?, ?, ?, ?, 'admin', NULL, datetime('now'), ?)`,
-      ).run(randomUUID(), item.agent_id, col, p.oldValue ?? null, newValue, notes);
+      ).run(randomUUID(), item.agent_id, col, p.oldValue ?? null, auditNewValue, notes);
       if (consent) {
         db.prepare(
           `INSERT INTO crm_actions (id, thread_id, contact_id, type, actor, payload)

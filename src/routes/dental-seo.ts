@@ -67,7 +67,8 @@ import { normalizeHostname } from "../services/dental-hjemmeside-classifier";
 import { isDentalSyntheticProbeId } from "../services/dental-contamination";
 import { isHiddenImportRow } from "../services/dental-import-display";
 import { shownDentalAgent } from "../services/dental-places-display";
-import { emailRevealGuardEnabled, isCcBotUserAgent, revealEmailFor } from "../services/email-reveal-guard";
+import { emailRevealGuardEnabled, emailRevealTrapRetryAfterSeconds, isCcBotUserAgent, revealEmailFor } from "../services/email-reveal-guard";
+import { redactEmailsInText } from "../services/email-text-redact";
 import {
   CONTACT_FORM_EMAIL_MAX, CONTACT_FORM_HONEYPOT_FIELD, CONTACT_FORM_MESSAGE_MAX, CONTACT_FORM_NAME_MAX,
   contactFormHoneypotFilled, contactFormRateCheck, contactFormRecordSend, logContactFormEvent, sendContactFormMail,
@@ -1963,6 +1964,13 @@ function renderClinicProfile(
   const contactFormShown = contactFormOnly && !!agent.epost && agent.is_inactive !== 1;
   const emailView = profileEmailView(req, res, contactFormOnly ? { ...agent, epost: null } : agent);
   const shownEmail = contactFormOnly ? null : emailView === null || emailView === "show" ? agent.epost : null;
+  // S-A6a («fritekst»): where this request does not get the stored e-mail
+  // (guard on and withheld or CCBot, or contact-form-only), an address in the
+  // om_oss free text is replaced too — in the «Om klinikken» section, the meta
+  // description and JSON-LD `description`. Switches off → om_oss as before.
+  const omOss = (emailView !== null || contactFormOnly) && !!agent.epost && !shownEmail
+    ? redactEmailsInText(agent.om_oss)
+    : agent.om_oss;
 
   // ── Header badges
   // dev-request 2026-10-06-dental-nedlagte-og-akuttpastander (skive A): a
@@ -2037,8 +2045,8 @@ function renderClinicProfile(
     : "";
 
   // ── Om oss
-  const omOssSection = agent.om_oss
-    ? `<div class="section-box"><h2>Om klinikken</h2><p style="font-size:.95rem;color:var(--g700);line-height:1.7">${escapeHtml(agent.om_oss)}</p></div>`
+  const omOssSection = omOss
+    ? `<div class="section-box"><h2>Om klinikken</h2><p style="font-size:.95rem;color:var(--g700);line-height:1.7">${escapeHtml(omOss)}</p></div>`
     : "";
 
   // ── Key info grid
@@ -2149,7 +2157,7 @@ function renderClinicProfile(
 
   // ── JSON-LD Dentist
   // orch-PR-20260613: guard placeholder/empty om_oss; fall back to structured summary.
-  const richDesc = !isPlaceholderDescription(agent.om_oss) ? agent.om_oss! : null;
+  const richDesc = !isPlaceholderDescription(agent.om_oss) ? omOss! : null;
   // «Det finnes N klinikker i X» (structured meta only): N is what
   // /sted/<poststed> shows — same slug group, same filter, every spelling
   // (D3b) — so a place with 978 clinics no longer reads «21» (integrasjonstest
@@ -2435,6 +2443,14 @@ router.get("/klinikk/id/:id/epost", (req: Request, res: Response, next) => {
     res.status(403).send(shell(`<p>E-postadressen vises ikke for denne klienten.</p>`));
     return;
   }
+  // S-A6b: trap-blocked → Retry-After = the block's remaining time and
+  // neutral text (no hourly limit was reached).
+  const trapRetry = emailRevealTrapRetryAfterSeconds(req, "dental");
+  if (trapRetry !== null) {
+    res.set("Retry-After", String(trapRetry));
+    res.status(429).send(shell(`<p>E-postadressen kan ikke vises herfra akkurat nå. Prøv igjen senere, eller kontakt klinikken på telefon eller via nettsiden.</p>`));
+    return;
+  }
   res.set("Retry-After", "3600");
   res.status(429).send(shell(`<p>Grensen for hvor mange e-postadresser som kan vises herfra, er nådd. Prøv igjen senere, eller kontakt klinikken på telefon eller via nettsiden.</p>`));
 });
@@ -2708,7 +2724,7 @@ router.get("/om", (_req: Request, res: Response) => {
     <p>Klinikker kan be om oppdatering eller fjerning av sin profil ved å sende e-post til <a href="mailto:kontakt@finn-tannlege.com">kontakt@finn-tannlege.com</a>. Vi svarer innen 5 virkedager.</p>
 
     <h2>Om plattformen</h2>
-    <p>Finn-tannlege.com er en del av A2A-agentplattformen. Klinikkdataene hentes fra kildene over av programvare, blant annet KI-modeller som leser klinikkenes nettsider. «Verifisert»-merket vises bare når klinikken oppfyller vilkårene til en regelstyrt kontroll, og kontrollen kjøres i dag manuelt, i små partier. De fleste klinikker er derfor ikke kontrollert ennå. Profilsiden viser hva som er kontrollert og når, eller «Ikke kontrollert ennå». Hvordan kontrollen virker, står på <a href="/proveniens">Metode og kilder</a>.</p>
+    <p>Finn-tannlege.com er en del av A2A-agentplattformen. Klinikkdataene hentes fra kildene over av programvare, blant annet KI-modeller som leser klinikkenes nettsider. «Verifisert»-merket vises bare når klinikken oppfyller vilkårene til en regelstyrt kontroll, og kontrollen kjører automatisk hver time, i små partier. Det tar derfor tid før alle klinikker er kontrollert. Profilsiden viser hva som er kontrollert og når, eller «Ikke kontrollert ennå». Hvordan kontrollen virker, står på <a href="/proveniens">Metode og kilder</a>.</p>
 
     <p>Søsterplattform: <a href="https://rettfrabonden.com" rel="noopener" target="_blank">rettfrabonden.com</a> — lokal mat direkte fra bønder i Norge.</p>
   </div>
@@ -2957,10 +2973,6 @@ Eksempel (cURL):
   curl -X POST ${DENTAL_BASE_URL}/a2a \\
     -H "Content-Type: application/json" \\
     -d '{"jsonrpc":"2.0","method":"message/send","params":{"message":{"text":"finn tannlege med helfo-avtale i Oslo"}},"id":"1"}'
-
-## ChatGPT Custom GPT
-
-ChatGPT Custom GPT — Finn tannlege i Norge: https://chatgpt.com/g/g-6a21e79241cc8191a04642bda508e42b-finn-tannlege-i-norge
 
 ## MCP (Model Context Protocol)
 
@@ -3535,12 +3547,6 @@ router.get("/hvordan-det-fungerer", (_req: Request, res: Response) => {
       <li><a href="/mcp">/mcp</a> &mdash; MCP Streamable HTTP (ChatGPT, Claude Desktop, Cursor)</li>
       <li><code>npx finn-tannlege-mcp</code> &mdash; stdio MCP-pakke for lokal bruk</li>
     </ul>
-    <p style="margin-top:20px">
-      <a href="https://chatgpt.com/g/g-6a21e79241cc8191a04642bda508e42b-finn-tannlege-i-norge" target="_blank" rel="noopener"
-         style="display:inline-block;background:var(--navy,#1a3a5c);color:#fff;padding:10px 18px;border-radius:6px;font-size:.95rem;font-weight:600;text-decoration:none">
-        Pr&oslash;v v&aring;r ChatGPT-assistent: Finn tannlege i Norge &rarr;
-      </a>
-    </p>
   </div>
 </main>`;
 

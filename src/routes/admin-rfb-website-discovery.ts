@@ -1192,6 +1192,126 @@ export async function evaluateRfbWebsiteCandidate(
   return { outcome: "rejected", agent_id: t.id, agent_name: t.name, reason: rejectReason, tried, excluded: excludedHere };
 }
 
+// ─── findRfbWebsiteForUnregisteredCandidate (dev-request 2026-11-29-
+// discovery-oftere-og-kravgjennomgang, slice 2b / K9) ─────────────────────────
+//
+// The same two-tier search this route's auto-select loop runs per target —
+// tier 1 the name-guessed hosts (gardssalgWebsiteCandidateHosts), tier 2 one
+// Brave search (gardssalgWebsiteSearchQuery, only on a tier-1 miss, only when
+// a search impl is wired: a Brave key or __setRfbWdSearchForTesting) — and
+// every host through the SAME tryRfbWebsiteCandidateHostWithinBudget (host
+// exclusions, shared-host guards, contamination guard, evidence match), but
+// for a candidate that is NOT a registered agent (a stored Brreg hit). It
+// writes NOTHING: no agent_knowledge row, no review-queue row; the caller
+// stores the result on its own candidate row.
+//
+// Evidence bar (the discovery routine's Step 2c item 3): the page must show
+// the org.nr, or the name AND the place (kommune/poststed). The target passes
+// no phone, address or postnr, so gardssalgWebsiteEvidenceMatch can only
+// verify on those two branches; the hit is re-checked here as well.
+//
+// `remainingMs` is the caller's budget, read before every host attempt and
+// before the search; an in-flight attempt or search still running when it
+// runs out is abandoned — the outcome is then `abandoned` and nothing is
+// concluded about the candidate.
+export type RfbWdUnregisteredSearchOutcome =
+  | { outcome: "found"; host: string; final_url: string; candidate_url: string; evidence: RfbWdEvidence; search_attempted: boolean }
+  | {
+      outcome: "not_found";
+      reason: string;
+      tried: string[];
+      excluded: Array<{ host: string; reason: string }>;
+      search_attempted: boolean;
+    }
+  | { outcome: "abandoned"; search_attempted: boolean };
+
+/** True when evidence meets Step 2c item 3: org.nr, or name AND place. */
+export function rfbWdEvidenceHasNameAndPlace(e: RfbWdEvidence): boolean {
+  return e.org_nr_found || (e.name_found && e.place_found);
+}
+
+export async function findRfbWebsiteForUnregisteredCandidate(
+  target: { name: string; orgNr: string | null; kommune: string | null; poststed: string | null },
+  ctx: {
+    existingHosts: Set<string>;
+    hostsProposedThisBatch: Set<string>;
+    fallbackCounters: RfbWdFallbackCounters;
+    remainingMs: () => number;
+  },
+): Promise<RfbWdUnregisteredSearchOutcome> {
+  const evidenceTarget = {
+    orgNr: target.orgNr,
+    navn: target.name,
+    kommune: target.kommune,
+    poststed: target.poststed,
+    telefon: null as string | null,
+    mobil: null as string | null,
+    adresse: null as string | null,
+    postnummer: null as string | null,
+  };
+  const tried: string[] = [];
+  const excludedHere: Array<{ host: string; reason: string }> = [];
+  let searchAttempted = false;
+
+  const tryHosts = async (hosts: string[]): Promise<RfbWdHit | "abandoned" | null> => {
+    for (const host of hosts) {
+      if (ctx.remainingMs() <= 0) return "abandoned";
+      const attempt = await tryRfbWebsiteCandidateHostWithinBudget(
+        host,
+        evidenceTarget,
+        ctx.existingHosts,
+        ctx.hostsProposedThisBatch,
+        tried,
+        excludedHere,
+        ctx.fallbackCounters,
+        ctx.remainingMs(),
+      );
+      if (attempt.abandoned) return "abandoned";
+      if (attempt.hit) {
+        if (rfbWdEvidenceHasNameAndPlace(attempt.hit.evidence)) return attempt.hit;
+        excludedHere.push({ host: attempt.hit.host, reason: "evidence_without_name_and_place" });
+      }
+    }
+    return null;
+  };
+
+  const tier1 = await tryHosts(gardssalgWebsiteCandidateHosts(target.name));
+  if (tier1 === "abandoned") return { outcome: "abandoned", search_attempted: false };
+  let hit: RfbWdHit | null = tier1;
+
+  if (!hit) {
+    const searchImpl = effectiveRfbWdSearchImpl();
+    if (searchImpl) {
+      if (ctx.remainingMs() <= 0) return { outcome: "abandoned", search_attempted: false };
+      searchAttempted = true;
+      try {
+        const query = gardssalgWebsiteSearchQuery({ navn: target.name, kommune: target.kommune, poststed: target.poststed });
+        const results = await raceRfbWdBudget(() => searchImpl(query), ctx.remainingMs());
+        if (results === RFB_WD_ABANDONED) return { outcome: "abandoned", search_attempted: true };
+        const tier2 = await tryHosts(gardssalgWebsiteSearchCandidateHosts(results, RFB_WD_SEARCH_MAX_CANDIDATES));
+        if (tier2 === "abandoned") return { outcome: "abandoned", search_attempted: true };
+        hit = tier2;
+      } catch {
+        // A search failure is "tier 2 found nothing" — same as the route.
+      }
+    }
+  }
+
+  if (hit) {
+    ctx.hostsProposedThisBatch.add(hit.host);
+    let candidateUrl: string;
+    try {
+      const u = new URL(hit.finalUrl);
+      candidateUrl = `${u.protocol}//${u.host.toLowerCase()}`;
+    } catch {
+      candidateUrl = `https://${hit.host}`;
+    }
+    return { outcome: "found", host: hit.host, final_url: hit.finalUrl, candidate_url: candidateUrl, evidence: hit.evidence, search_attempted: searchAttempted };
+  }
+  const reason = excludedHere.length > 0 ? excludedHere[0].reason : tried.length > 0 ? "no_candidate_verified" : "no_candidate_hosts";
+  return { outcome: "not_found", reason, tried, excluded: excludedHere, search_attempted: searchAttempted };
+}
+
 const router = Router();
 
 // External-candidate intake item shape (dev-request 2026-08-10-rfb-

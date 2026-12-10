@@ -341,8 +341,9 @@ export async function runRfbConversationsEmailRevealTests(opts: { log?: boolean 
       eq(live.headers["cache-control"], "no-cache, private", "U9: switch on → /api/live Cache-Control: no-cache, private");
       const run = await a.open("POST", `/api/ag-ui/conversation/${convOf.get(P[0]!.id)}/run`, ip, BROWSER, {}); streams.push(run);
       eq(run.headers["cache-control"], "no-cache, private", "U10: switch on → AG-UI run Cache-Control: no-cache, private");
-      await until(() => run.events.some((e) => e.type === "TextMessageContent" && EMAIL_LINE.test(e.delta ?? "")));
-      ok(run.events.some((e) => e.type === "TextMessageContent" && (e.delta ?? "").includes(P[0]!.email)), "U11: switch on, under the limit → AG-UI run replays the ✉️ line");
+      await until(() => run.events.filter((e) => e.type === "TextMessageContent").length >= 2);
+      const replayU = run.events.filter((e) => e.type === "TextMessageContent").map((e) => e.delta as string);
+      ok(replayU.length >= 2 && replayU.every((d) => !EMAIL_LINE.test(d)) && !leaks(run.raw(), P[0]!.email), "U11: switch on, under the limit → AG-UI run replay never has the ✉️ line (S-A6c: streams always strip)");
       const agget = await a.open("GET", `/api/ag-ui/conversation/${convOf.get(P[0]!.id)}`, ip); streams.push(agget);
       eq(agget.headers["cache-control"], "no-cache, private", "U12: switch on → AG-UI stream Cache-Control: no-cache, private");
       for (const s of streams.splice(0)) s.close();
@@ -450,9 +451,10 @@ export async function runRfbConversationsEmailRevealTests(opts: { log?: boolean 
       ok(after.every((x, i) => oneText(x) === storedSellerText(P[i]!.id)), "C4: CCBot spent none of the IP's budget (3 sellers still get their ✉️ line)");
     }
 
-    // ── live streams over the limit ─────────────────────────────────────
+    // ── live streams (S-A6c): always without the ✉️ line, no budget ─────
     {
       freshGuard(1);
+      const logsBefore = logLines.length;
       const ipA = "198.51.100.60";   // will have spent its budget
       const ipB = "198.51.100.61";   // fresh
       await one(P[0]!.id, ipA);      // ipA: P[0] counted, budget gone
@@ -468,13 +470,14 @@ export async function runRfbConversationsEmailRevealTests(opts: { log?: boolean 
       await until(() => !!sellerEv(liveA) && !!sellerEv(liveB) && !!sellerEv(liveC)
         && agA.events.some((e) => e.type === "Custom" && e.name === "a2a.message_type") && agB.events.some((e) => e.type === "Custom" && e.name === "a2a.message_type"));
       const eA = sellerEv(liveA); const eB = sellerEv(liveB); const eC = sellerEv(liveC);
-      ok(!!eB && eB.content === text && eB.metadata?.contact?.email === P[1]!.email, "V1: /api/live → a listener under the limit gets the ✉️ line");
+      ok(!!eB && eB.content === "Hei!\n\nKontakt oss:\n📞 55512345" && !leaks(liveB.raw(), P[1]!.email), "V1: /api/live → a listener under the limit also gets the message without the ✉️ line (S-A6c), address nowhere");
+      eq(eB?.metadata, { contact: { email: "" } }, "V1b: /api/live → under the limit the metadata address is out too");
       ok(!!eA && eA.content === "Hei!\n\nKontakt oss:\n📞 55512345" && !leaks(liveA.raw(), P[1]!.email), "V2: /api/live → a listener over the limit gets the message without the ✉️ line, address nowhere");
       eq(eA?.metadata, { contact: { email: "" } }, "V3: /api/live → over the limit the metadata address is out");
       ok(!!eC && !leaks(liveC.raw(), P[1]!.email), "V4: /api/live → CCBot listener never gets the address");
       eq(Object.keys(eA ?? {}), Object.keys(eB ?? {}), "V5: /api/live → the withheld event has the same keys");
       const agTxt = (s: Stream) => s.events.find((e) => e.type === "TextMessageContent")?.delta;
-      eq(agTxt(agB), text, "V6: AG-UI stream → a client under the limit gets the ✉️ line");
+      ok(agTxt(agB) === "Hei!\n\nKontakt oss:\n📞 55512345" && !leaks(agB.raw(), P[1]!.email), "V6: AG-UI stream → a client under the limit also gets no ✉️ line (S-A6c), address nowhere (Custom metadata too)");
       ok(agTxt(agA) === "Hei!\n\nKontakt oss:\n📞 55512345" && !leaks(agA.raw(), P[1]!.email), "V7: AG-UI stream → a client over the limit gets no ✉️ line, address nowhere (Custom metadata too)");
       // AG-UI run replay over the limit.
       const runA = await a.open("POST", `/api/ag-ui/conversation/${convOf.get(P[2]!.id)}/run`, ipA, BROWSER, {}); streams.push(runA);
@@ -482,7 +485,20 @@ export async function runRfbConversationsEmailRevealTests(opts: { log?: boolean 
       const replay = runA.events.filter((e) => e.type === "TextMessageContent").map((e) => e.delta as string);
       ok(replay.length >= 2 && replay.every((d) => !EMAIL_LINE.test(d)) && !leaks(runA.raw(), P[2]!.email), "V8: AG-UI run over the limit → the replay has no ✉️ line");
       eq(runA.headers["cache-control"], "no-cache, private", "V9: AG-UI run over the limit → no-cache, private");
+      // AK1: the streams never consult or spend the per-IP counter.
+      const runB = await a.open("POST", `/api/ag-ui/conversation/${convOf.get(P[2]!.id)}/run`, ipB, BROWSER, {}); streams.push(runB);
+      await until(() => runB.events.filter((e) => e.type === "TextMessageContent").length >= 2);
+      ok(!leaks(runB.raw(), P[2]!.email), "V10: AG-UI run under the limit → the replay has no ✉️ line either");
+      eq(logLines.length, logsBefore, "V11: the streams logged no withheld request (the per-IP counter was not consulted, CCBot listener included)");
       for (const s of streams.splice(0)) s.close();
+      // ipB (limit 1) heard P[1] on /api/live and the AG-UI stream and replayed P[2]: its counter is still at 0.
+      const b0 = await one(P[0]!.id, ipB);
+      ok(oneText(b0) === storedSellerText(P[0]!.id), "V12: the stream listener's IP still has its whole budget (first REST seller keeps its ✉️ line)");
+      const b1 = await one(P[1]!.id, ipB);
+      ok(!EMAIL_LINE.test(oneText(b1)), "V13: … and that one seller used it (P[1] heard on the streams was never counted)");
+      // ipA had spent its budget on P[0] before; the streams did not count P[1]/P[2] for it either.
+      const a0 = await one(P[0]!.id, ipA);
+      ok(oneText(a0) === storedSellerText(P[0]!.id), "V14: a seller counted before the streams is still free for that IP");
     }
 
     // ── shared pages: never the ✉️ line with the switch on, no budget ───
@@ -523,6 +539,43 @@ export async function runRfbConversationsEmailRevealTests(opts: { log?: boolean 
       ok(!EMAIL_LINE.test(oneText(t)), "S1: REST card + a conversation spend one rfb budget → the 3rd seller has no ✉️ line");
       const back = await one(P[0]!.id, ip);
       ok(oneText(back) === storedSellerText(P[0]!.id), "S2: a seller counted on the REST card is free in a conversation");
+    }
+
+    // ── K: GET /api/conversations caps ?limit= with the switch on (S-A6c) ──
+    {
+      const CAP = convGuard.GUARDED_CONVERSATION_LIST_MAX_LIMIT;
+      eq(CAP, 50, "K0: the cap is 50");
+      for (let i = 0; i < 60; i++) start(MASS[i % MASS.length]!.id);
+      const total = conversationService.listConversations({ limit: 100000 }).length;
+      ok(total > CAP + 10, `K1: the fixture holds more than ${CAP} listable conversations (${total})`);
+      switchOn();
+      freshGuard(1000);
+      for (const q of ["500", "51", "abc", "-1", "0", "99999"]) {
+        const r = await a.get(`/api/conversations?limit=${q}`, "198.51.100.90");
+        const n = (body(r)?.data ?? []).length;
+        ok(r.status === 200 && n === CAP && body(r).count === CAP, `K2: switch on → ?limit=${q} returns ${CAP} conversations (got ${n})`);
+      }
+      const r10 = await a.get("/api/conversations?limit=10", "198.51.100.90");
+      eq(body(r10)?.data?.length, 10, "K3: switch on → a limit under the cap is kept");
+      eq(convGuard.conversationListLimit("500"), CAP, "K4: conversationListLimit(500) → cap (switch on)");
+      eq(convGuard.conversationListLimit(undefined), 50, "K5: conversationListLimit(none) → 50 (switch on)");
+      switchOff();
+      const off = await a.get("/api/conversations?limit=500", "198.51.100.91");
+      const offData = (body(off)?.data ?? []) as any[];
+      eq(offData.length, total, "K6: switch off → ?limit=500 returns every conversation as before (no cap)");
+      eq(off.headers["cache-control"], undefined, "K7: switch off → no Cache-Control");
+      ok(offData.every((c) => JSON.stringify(c.messages.filter((m: any) => m.senderRole === "seller"))
+        === JSON.stringify(stored(c.id).messages.filter((m: any) => m.senderRole === "seller"))), "K8: switch off → seller messages equal the stored rows (byte-identical, ✉️ kept)");
+      const offNeg = await a.get("/api/conversations?limit=-1", "198.51.100.91");
+      eq((body(offNeg)?.data ?? []).length, total, "K9: switch off → ?limit=-1 behaves as before (SQLite LIMIT -1: no bound)");
+      eq([convGuard.conversationListLimit("500"), convGuard.conversationListLimit("abc"), convGuard.conversationListLimit("-1")], [500, 50, -1], "K10: switch off → conversationListLimit is parseInt(raw) || 50 as before");
+      // Stream helpers, switch off: the very same objects (byte-identical answers).
+      const sm = sellerMsg(stored(convOf.get(P[0]!.id)!));
+      ok(convGuard.messageForStream(sm) === sm, "K11: switch off → messageForStream returns the message as given");
+      switchOn();
+      const smOn = convGuard.messageForStream(sm);
+      ok(!EMAIL_LINE.test(smOn.content) && !JSON.stringify(smOn).includes(P[0]!.email), "K12: switch on → messageForStream leaves the ✉️ line out");
+      eq(smOn.content, sm.content.split("\n").filter((x: string) => !x.startsWith("✉️")).join("\n"), "K13: switch on → messageForStream removes only the ✉️ line");
     }
 
     // ── D: stored rows unchanged ────────────────────────────────────────

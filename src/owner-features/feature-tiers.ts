@@ -35,7 +35,7 @@
 
 import { isSubjectAllowedForOwnerFeatures, ownerFeaturesAllowedSubjects } from "./allowlist";
 import { ownerBetaMode, type OwnerBetaMode } from "./beta-mode";
-import { activeVerifiedBetaAgentIds, isVerifiedBetaEnrollmentActive, rfbAgentSql } from "./beta-enrollment";
+import { activeVerifiedBetaAgentIds, isRfbBetaEligibleAgent, isVerifiedBetaEnrollmentActive, rfbAgentSql } from "./beta-enrollment";
 import { customerRuleSql } from "../services/customer-rule";
 import { getDb } from "../database/init";
 
@@ -62,8 +62,11 @@ export const OWNER_FEATURE_TIER_REGISTRY = {
   product_import_outreach: { defaultTier: "pilot", maxTier: "beta", gate: "owner-flag-mode.ts PRODUCT_IMPORT_OUTREACH_ENABLED=pilot" },
   order_email: { defaultTier: "pilot", gate: "owner-flag-mode.ts OWNER_ORDER_EMAIL_ENABLED=pilot" },
   unified_session: { defaultTier: "pilot", gate: "owner-flag-mode.ts OWNER_UNIFIED_SESSION_ENABLED=pilot" },
+  simple_pages: { defaultTier: "pilot", gate: "owner-flag-mode.ts OWNER_SIMPLE_PAGES_ENABLED=pilot" },
   stock_check: { defaultTier: "pilot", gate: "services/stock-check-reminder.ts stockCheckAllowlisted" },
   stock_soft_expiry: { defaultTier: "pilot", gate: "services/stock-soft-expiry.ts stockSoftExpiryActiveFor (STOCK_SOFT_EXPIRY_ENABLED)" },
+  // «Kjøp i nettbutikken» (dev-request 2026-11-21): orders.webshop applies only where this lets the owner in (resolver condition webshopPilot).
+  webshop_link: { defaultTier: "pilot", gate: "services/webshop-link.ts webshopLinkPilotAllows (RFB_WEBSHOP_LINK_ENABLED, orders.webshop)" },
 } as const satisfies Record<string, { defaultTier: OwnerFeatureTier; maxTier?: "pilot" | "beta"; gate: string }>;
 
 export type OwnerFeatureKey = keyof typeof OWNER_FEATURE_TIER_REGISTRY;
@@ -79,6 +82,7 @@ export const OWNER_PILOT_FLAG_FEATURE: Readonly<Record<string, OwnerFeatureKey>>
   PRODUCT_IMPORT_OUTREACH_ENABLED: "product_import_outreach",
   OWNER_ORDER_EMAIL_ENABLED: "order_email",
   OWNER_UNIFIED_SESSION_ENABLED: "unified_session",
+  OWNER_SIMPLE_PAGES_ENABLED: "simple_pages",
 };
 
 // ── Logging: each ignored entry once per process ────────────────────────────
@@ -184,6 +188,18 @@ export function __setBetaEnrollmentLookupForTesting(fn: BetaEnrollmentLookup | n
   betaEnrollmentLookup = fn ?? DB_ENROLLMENT;
 }
 
+// B1 (single subject): a `ga` grant, like the bulk path, only goes to an agent
+// whose OWN agents.vertical_id is rfb (rfbAgentSql) — the `vertical` argument is
+// whatever the call site passes and says nothing about the agent row.
+export type RfbAgentLookup = (agentId: string) => boolean;
+const DB_RFB_AGENT: RfbAgentLookup = (agentId) => isRfbBetaEligibleAgent(agentId);
+let rfbAgentLookup: RfbAgentLookup = DB_RFB_AGENT;
+
+/** Test hook: swap the own-vertical lookup for the ga grant (null = the agents table). */
+export function __setRfbAgentLookupForTesting(fn: RfbAgentLookup | null): void {
+  rfbAgentLookup = fn ?? DB_RFB_AGENT;
+}
+
 export type OwnerFeatureAccessSource = OwnerFeatureTier | null;
 export interface OwnerFeatureAccess {
   allowed: boolean;
@@ -197,7 +213,8 @@ const DENIED: OwnerFeatureAccess = Object.freeze({ allowed: false, source: null 
  * feature's own flag first (and, as today, a verified owner where it did).
  *   - on the pilot list (`<vertical>:<agentId>`) → allowed, source `pilot`
  *   - vertical ≠ rfb → nothing more (today's behaviour)
- *   - effective tier `ga` → allowed, source `ga`
+ *   - effective tier `ga` and the agent's own vertical_id is rfb (rfbAgentSql)
+ *     → allowed, source `ga`; a non-rfb or unknown agent row → not allowed
  *   - effective tier `beta`, OWNER_BETA_MODE offer (or all, for a
  *     beta-capped feature) and an `active` enrollment row → allowed, source `beta`
  *   - otherwise / any error (DB included) → not allowed, source null
@@ -213,7 +230,7 @@ export function ownerFeatureAccess(
     if (isSubjectAllowedForOwnerFeatures(vertical, agentId, env)) return { allowed: true, source: "pilot" };
     if (vertical !== OWNER_FEATURE_TIER_VERTICAL) return DENIED;
     const tier = ownerFeatureEffectiveTier(feature, env);
-    if (tier === "ga") return { allowed: true, source: "ga" };
+    if (tier === "ga") return rfbAgentLookup(agentId) === true ? { allowed: true, source: "ga" } : DENIED;
     if (tier === "beta" && betaRowsHonoured(ownerBetaMode(env)) && betaEnrollmentLookup(vertical, agentId, env) === true) {
       return { allowed: true, source: "beta" };
     }

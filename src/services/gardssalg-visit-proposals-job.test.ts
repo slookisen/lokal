@@ -346,6 +346,8 @@ export function runGardssalgVisitProposalsJobTests(opts: { log?: boolean } = {})
         assertEq(claims[0].meta.source, "visit_proposals_job", "c2-11: claim source visit_proposals_job");
         assertEq(claims[0].value, 1, "c2-12: claim value = written");
         assertEq(claims[1].meta.kind, "visit_proposals_processed", "c2-13: second claim visit_proposals_processed");
+        // dev-request 2026-11-29-verifier-krav-uten-probe-merkes-metrikk slice 2: neither kind has a platform-verifier §4 probe.
+        assertEq([claims[0].meta.metric, claims[1].meta.metric], [true, true], "c2-13b: both claims carry meta.metric === true");
         assertEq(runs[0].status, "partial", "c2-14: status partial (one file errored)");
 
         const t2 = await tick();

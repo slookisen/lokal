@@ -88,6 +88,8 @@ import { productNameMatch, COMPOUND_HEAD_MIN_LENGTH, type ProductNameMatch } fro
 import { formatRfbDistanceLabel, shouldSuppressDistance } from "./geo-precision";
 import { PRODUCT_CATEGORY_KEYWORDS } from "./marketplace-registry";
 import { PLATFORM_CATEGORIES, PRODUCT_KEY_TO_PLATFORM } from "./search-enrich";
+import { splitQueryQuantity } from "../utils/query-quantity";
+import { webshopLinkActiveFor, webshopBuyOnlineFor, type WebshopBuyOnline } from "./webshop-link";
 
 const BASE_URL = process.env.BASE_URL || "https://rettfrabonden.com";
 
@@ -148,8 +150,8 @@ export interface Offer {
   unit: string | null;
   availability: string;
   /**
-   * Skive 4 / 4c: present with food_info, and for every offer of a producer who takes orders
-   * (left out otherwise, so such an answer is what it was): the row was stated by the producer, not scraped.
+   * Skive 4 / 4c / slice D: whether the row was stated by the producer (true) or scraped (false). Sent on
+   * every offer since slice D; can_order (on the producer) says whether it can be ordered here.
    */
   producer_confirmed?: boolean;
   /** Skive 4: ingredients / allergens / net weight where stated, shown to the buyer before submit; left out when none is stated. */
@@ -161,6 +163,14 @@ export interface Offer {
   stock_confirmed_at?: string;
   /** B2b-1: present (true) with stock_confirmed_at — the producer confirms the item is in stock before the order holds. */
   needs_producer_confirmation?: true;
+  /**
+   * «Kjøp i nettbutikken» skive 3 (spec §3.1): only for a producer with the
+   * choice in effect (services/webshop-link.ts webshopLinkActiveFor) and a
+   * row that passes the link rule: the counting link to the product page in
+   * the producer's own shop, the shop's domain, when the price was fetched
+   * and T8. Left out otherwise, so every other offer is as before (AK4).
+   */
+  buy_online?: WebshopBuyOnline;
   producer: OfferProducer;
 }
 
@@ -176,14 +186,65 @@ export interface CategoryMatch {
 
 export interface FindOffersResult {
   term: string;
+  /**
+   * Slice A (A2A dev-request 2026-11-06-rfb-sok-mengde-flerord-og-treffvisning):
+   * true when `term` is a quantity only («1kg», «500 g»): there is no product to look for.
+   */
+  needs_product?: true;
   offers: Offer[];
   /** I-S2: only when non-empty; offers.length + category_matches.length ≤ limit. */
   category_matches?: CategoryMatch[];
+  /**
+   * Slice D (A2A dev-request 2026-11-06-rfb-sok-mengde-flerord-og-treffvisning): true when
+   * `near` was the position to search from and it could not be resolved to a place; `note`
+   * says so (NO / EN). Left out otherwise — zero hits near a known place has neither field.
+   */
+  location_not_found?: true;
+  note?: string;
 }
+
+/** The note sent with location_not_found (NO / EN). */
+export const LOCATION_NOT_FOUND_NOTE =
+  "Fant ikke stedet — prøv et annet stedsnavn eller oppgi lat/lng. / Place not found — try another place name or give lat/lng.";
 
 /** The note of a category match (NO / EN), as I-N labels a category match in lokal_search. */
 export function categoryMatchNote(term: string): string {
   return `Kategoritreff — spør produsenten om de har «${term}». / Category match only — ask the producer whether they have «${term}».`;
+}
+
+/**
+ * S-A5b (dev-request 2026-09-09-epost-eksponering-skjerming-mot-masseinnhosting):
+ * the producers with an e-mail in an offers answer — per result its offers,
+ * then its category matches, in the order shown — each once. The ids the
+ * per-IP e-mail guard counts for lokal_find_offers and GET /catalog/offers.
+ */
+export function offerProducerIdsWithEmail(results: readonly FindOffersResult[]): string[] {
+  const ids = new Set<string>();
+  for (const r of results) {
+    for (const o of [...(r.offers ?? []), ...(r.category_matches ?? [])]) {
+      if (o?.producer?.email) ids.add(o.producer.agent_id);
+    }
+  }
+  return [...ids];
+}
+
+/**
+ * S-A5b: `result` with producer.email null for each producer in `withheld`,
+ * as for a producer without one (no new field). `result` itself when
+ * `withheld` is null or touches none of its producers with an e-mail.
+ */
+export function withOfferEmailsWithheld(result: FindOffersResult, withheld: ReadonlySet<string> | null): FindOffersResult {
+  if (!withheld || withheld.size === 0) return result;
+  const hit = (o: Offer | CategoryMatch) => !!o?.producer?.email && withheld.has(o.producer.agent_id);
+  const offersHit = result.offers.some(hit);
+  const matchesHit = !!result.category_matches?.some(hit);
+  if (!offersHit && !matchesHit) return result;
+  const strip = <T extends Offer | CategoryMatch>(o: T): T => (hit(o) ? { ...o, producer: { ...o.producer, email: null } } : o);
+  return {
+    ...result,
+    offers: offersHit ? result.offers.map(strip) : result.offers,
+    ...(result.category_matches ? { category_matches: matchesHit ? result.category_matches.map(strip) : result.category_matches } : {}),
+  };
 }
 
 export type OffersGeocodeFn = (place: string) => Promise<{ lat: number; lng: number } | null>;
@@ -331,20 +392,23 @@ async function defaultGeocode(place: string): Promise<{ lat: number; lng: number
 async function resolvePosition(
   params: FindOffersParams,
   geocode: OffersGeocodeFn
-): Promise<{ lat: number; lng: number } | null> {
+): Promise<{ position: { lat: number; lng: number } | null; nearUnresolved: boolean }> {
   if (isValidLatLng(params.lat as number, params.lng as number)) {
-    return { lat: params.lat as number, lng: params.lng as number };
+    return { position: { lat: params.lat as number, lng: params.lng as number }, nearUnresolved: false };
   }
   const near = (params.near || "").trim();
-  if (!near) return null;
+  if (!near) return { position: null, nearUnresolved: false };
+  let position: { lat: number; lng: number } | null = null;
   try {
-    return await geocode(near);
+    position = await geocode(near);
   } catch {
     // Geocode failure must never throw — same posture as
     // enrichParsedWithGeo() in src/routes/mcp.ts. Caller sees an empty
     // offers list, not a 500.
-    return null;
+    position = null;
   }
+  // Slice D: `near` was the position to search from and gave none.
+  return { position, nearUnresolved: !position };
 }
 
 /**
@@ -396,12 +460,35 @@ function offerProducerOf(
 }
 
 /**
+ * «Kjøp i nettbutikken» skive 3: buy_online of one offer row, or null. The
+ * producer's choice is asked first (flag off: no database read, null); a
+ * failed lookup gives no buy_online (the offer as before).
+ */
+function buyOnlineOf(db: any, agentId: string, producerName: string, productId: string | null): WebshopBuyOnline | null {
+  if (!productId || !webshopLinkActiveFor(agentId, { db })) return null;
+  try {
+    return webshopBuyOnlineFor(db, agentId, producerName, productId);
+  } catch (e) {
+    console.error("[catalog-offers] buy_online lookup failed:", e);
+    return null;
+  }
+}
+
+/** The producers of `results` whose offers carry buy_online (each once): the shows to count. */
+export function webshopShownProducerIds(results: readonly FindOffersResult[]): string[] {
+  const ids = new Set<string>();
+  for (const r of results) for (const o of r.offers ?? []) if (o.buy_online) ids.add(o.producer.agent_id);
+  return [...ids];
+}
+
+/**
  * Finds the product offers matching `q` of up to `limit` (max 5) eligible
  * producers within `radiusKm` of the resolved position, one offer per
  * producer (I-V), nearest first, and fills the rest of the `limit` with
  * category matches (I-S2).
  * Never throws: an unresolvable position or a geocode failure both result in
- * an empty `offers` array rather than an error.
+ * an empty `offers` array rather than an error; when it was `near` that could
+ * not be resolved, with `location_not_found: true` and a `note` (slice D).
  */
 export async function findOffers(params: FindOffersParams, deps: FindOffersDeps = {}): Promise<FindOffersResult> {
   const db = deps.db ?? getDb();
@@ -414,8 +501,20 @@ export async function findOffers(params: FindOffersParams, deps: FindOffersDeps 
 
   if (!term) return { term, offers: [] };
 
-  const position = await resolvePosition(params, geocode);
-  if (!position) return { term, offers: [] };
+  // Slice A (narrow): a quantity at the very start or end («biff 1kg», «1 kg
+  // honning») is no product word; alone («1kg») it names no product. `product`
+  // is `term` exactly when the text holds no such quantity, a negation, an
+  // exception, a zero or a reduced amount anywhere, or a character outside the
+  // whitelist (utils/query-quantity.ts) — then everything below is main's.
+  // The quantity never filters, ranks or sets a cart quantity; `term` in the
+  // answer stays what was sent.
+  const qtySplit = splitQueryQuantity(term);
+  if (qtySplit.quantities.length > 0 && !qtySplit.product) return { term, offers: [], needs_product: true };
+  const product = qtySplit.product;
+
+  const { position, nearUnresolved } = await resolvePosition(params, geocode);
+  // Slice D: an unresolvable `near` says so (additive); a known place with no hits does not.
+  if (!position) return nearUnresolved ? { term, offers: [], location_not_found: true, note: LOCATION_NOT_FOUND_NOTE } : { term, offers: [] };
 
   // Bounding-box pre-filter (same shape as marketplace-registry.ts discover()
   // step 2, using the shared geo-distance.ts helpers) so the haversine below
@@ -429,7 +528,7 @@ export async function findOffers(params: FindOffersParams, deps: FindOffersDeps 
   // the term is also tried with its first letter upper-cased, or «øl» would
   // miss «Øl fra Lindheim» (an all-caps name is a section header and never
   // reaches `products`).
-  const termLower = term.toLowerCase();
+  const termLower = product.toLowerCase();
   const rows = db.prepare(`
     SELECT
       p.id AS product_id, p.name AS product_name, p.price_nok, p.unit,
@@ -466,11 +565,11 @@ export async function findOffers(params: FindOffersParams, deps: FindOffersDeps 
   // a city centroid) and the query has no ORDER BY, so no choice uses the
   // rows' order: both lists go by distance, then agent id.
   // A term shorter than COMPOUND_HEAD_MIN_LENGTH may end a word of a row in its own category.
-  const termCategories = term.length < COMPOUND_HEAD_MIN_LENGTH ? platformCategoriesOf(term) : [];
+  const termCategories = product.length < COMPOUND_HEAD_MIN_LENGTH ? platformCategoriesOf(product) : [];
   const bestOffer = new Map<string, OfferCandidate>();
   const firstLabel = new Map<string, OfferCandidate>();
   for (const r of rows) {
-    const match = productNameMatch(r.product_name, term, termCategories.length > 0 && rowInCategories(r, termCategories));
+    const match = productNameMatch(r.product_name, product, termCategories.length > 0 && rowInCategories(r, termCategories));
     if (!match) continue;
     const dist = haversineDistanceKm(position.lat, position.lng, r.lat, r.lng);
     if (dist > radiusKm) continue;
@@ -499,23 +598,27 @@ export async function findOffers(params: FindOffersParams, deps: FindOffersDeps 
   const offers: Offer[] = offerRows.map(({ r, dist, availability, soft }) => {
     const food_info = foodInfoOf(r);
     const producer = producerOf(r, dist);
+    const buy_online = buyOnlineOf(db, r.agent_id, r.agent_name, r.product_id);
     return {
       product_id: r.product_id ?? null,
       product_name: r.product_name,
       price_nok: r.price_nok ?? null,
       unit: r.unit ?? null,
       availability,
-      // Skive 4c (F3): producer_confirmed is sent for every offer of a producer who takes orders (so a scraped
-      // row is a contact choice already in step 2), and for any offer that carries food information.
-      ...(food_info || producer.can_order ? { producer_confirmed: isProducerStatedSource(r.availability_source) } : {}),
+      // Skive 4c (F3) sent producer_confirmed for every offer of a producer who takes orders and for any offer
+      // with food information. Slice D (dev-request 2026-11-06-rfb-sok-mengde-flerord-og-treffvisning): on
+      // every offer — the stock source is a fact of the row (producer-stated or not), whoever the producer is;
+      // can_order still says whether an order can be placed.
+      producer_confirmed: isProducerStatedSource(r.availability_source),
       ...(food_info ? { food_info } : {}),
       ...soft,
+      ...(buy_online ? { buy_online } : {}),
       producer,
     };
   });
 
   if (matchRows.length === 0) return { term, offers };
-  const note = categoryMatchNote(term);
+  const note = categoryMatchNote(product);
   const category_matches: CategoryMatch[] = matchRows.map(({ r, dist }) => ({
     match: "category",
     category: r.product_name.trim(),

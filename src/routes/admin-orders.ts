@@ -30,6 +30,7 @@ import { isEligibleForRealOrder, orderCapNewPerBuyerPerDay, orderCapNewPerDay, o
 import { orderReminderHours, listAutoCompleteDue } from "../services/order-followups";
 import { isOrderCapNoticeEnabled, isOrderCapV2Enabled, listOrderCapStats, ORDER_CAP_CEILING_PREWARN_AT } from "../services/order-cap-notice";
 import { isOrderAutocompleteEnabled, orderAutocompleteSinceMs } from "../services/order-lifecycle";
+import { getCartContactSweepStatus } from "../services/cart-contact-sweep";
 import { countRfbOrdersByStatus, combineRfbStatusCounts, sqliteDaysAgo } from "../services/admin-order-stats";
 
 const router = Router();
@@ -230,6 +231,8 @@ router.get("/pilot-status", (req: Request, res: Response) => {
         would_auto_complete: dueNow.length,
         order_ids: dueNow.slice(0, 50),
       },
+      // Buyer-contact deletion job: live or count-only. Flags/counts only.
+      cart_contact_sweep: getCartContactSweepStatus(),
       unanswered: { over_hours: hours, count: unanswered.length, orders: unanswered },
     });
   } catch (err) {

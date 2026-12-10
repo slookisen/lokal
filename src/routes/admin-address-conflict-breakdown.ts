@@ -63,13 +63,48 @@
 //                                     would_change rows: id, name, addresses
 //                                     (source, address, postcode); no e-mail,
 //                                     no phone
+//   rows                            — EVERY would_change row, uncapped, same
+//                                     shape as an example (rows.length ===
+//                                     would_change), so a reviewer can see all
+//                                     of them (dev-request 2026-11-15-rfb-
+//                                     adressekonflikt-smal-regel-torrkjoring,
+//                                     slice G2b)
 // Nothing is written; no stored verdict changes.
+//
+// Kommune by NUMBER (dev-request 2026-11-29-rfb-adresseregel-vid-adressen-
+// stopper-ikke-profilen, spec 3): each value carries `kommunenummer`, and the
+// groups same_kommune_different_postcode / different_kommune compare
+// kommunenummer, not the name (Herøy and Våler exist in two fylker).
+//
+// `address_uncertain_marked` (same dev-request, spec 4): rfb, active rows of
+// ANY status whose stored verdict carries the wide rule's address-uncertain
+// marker (verification_review_reason.address_uncertain), by status, decision
+// and kommune_check. 0 while the flag has never been on.
+//
+// `?rule=wide` (same dev-request, spec 5): adds `wide_rule_dry_run`, a
+// READ-ONLY preview of the wide address rule over the same cohort, using the
+// verifier's own evaluateWideAddressRule() on the stored address verdict:
+//   passes            («består»)        — the address is the only stored
+//                                         blocker and the kommuner agree (or
+//                                         there is one source)
+//   to_judge          («til dommeren»)  — the address is the only stored
+//                                         blocker, but the values lie in
+//                                         different kommuner by number, or a
+//                                         kommune cannot be resolved
+//   blocked_by_other  («stoppes av annet») — another quarantine reason
+//                                         (pool-blocker-explain mapping)
+//                                         holds the row anyway
+// The three are disjoint and sum to `total`. passes/to_judge also count
+// `otherwise_pool_ready`: enrichment rich, or partial over the content
+// threshold, and a URL probe within 30 days that answered 2xx/3xx (the
+// outreach_ready_pool VIEW's legs this cohort does not already fix).
+// Any other `rule` value → 400. Nothing is written.
 //
 // Auth: X-Admin-Key via pool-blocker-explain's requireAdmin (same check as
 // every admin route). Mounted under adminLimiter in index.ts.
 
 import { Router, Request, Response } from "express";
-import { getDb } from "../database/init";
+import { getDb, isContentQualified } from "../database/init";
 import {
   requireAdmin,
   parseReviewReason,
@@ -87,6 +122,7 @@ import {
   extractPostcodeForSamePostcodeRule,
 } from "../services/cross-source-validator";
 import { resolveKommuneFromPostnummer } from "../services/norway-postnummer";
+import { evaluateWideAddressRule, isWideAddressRuleEnabled } from "../services/address-wide-rule";
 
 const router = Router();
 
@@ -106,6 +142,9 @@ export interface AddressValue {
   address: string;
   postcode: string | null;
   kommune: string | null;
+  // Spec 3 (wide-rule dev-request): the comparison key. Optional only so
+  // callers that build values by hand without it read as "unknown".
+  kommunenummer?: string | null;
 }
 
 interface CohortRow {
@@ -114,6 +153,11 @@ interface CohortRow {
   k_address: string | null;
   field_provenance: string | null;
   verification_review_reason: string | null;
+  enrichment_status: string | null;
+  about: string | null;
+  products: string | null;
+  url_last_status: number | null;
+  url_last_probed: string | null;
 }
 
 function sourceHead(source: string): string {
@@ -123,11 +167,15 @@ function sourceHead(source: string): string {
 function describeValue(source: string, value: string, ownName: string | null): AddressValue {
   const { postcode } = parseAddressCore(value, ownName);
   let kommune: string | null = null;
+  let kommunenummer: string | null = null;
   if (postcode) {
     const k = resolveKommuneFromPostnummer(postcode);
-    if ("kommune" in k) kommune = k.kommune;
+    if ("kommune" in k) {
+      kommune = k.kommune;
+      kommunenummer = k.kommunenummer;
+    }
   }
-  return { source, address: value, postcode, kommune };
+  return { source, address: value, postcode, kommune, kommunenummer };
 }
 
 /**
@@ -139,8 +187,9 @@ export function classifyAddressValues(values: AddressValue[]): AddressBreakdownG
   if (values.some((v) => !v.postcode)) return "postcode_missing_or_unknown";
   const postcodes = new Set(values.map((v) => v.postcode));
   if (postcodes.size === 1) return "same_postcode";
-  if (values.some((v) => !v.kommune)) return "postcode_missing_or_unknown";
-  const kommuner = new Set(values.map((v) => v.kommune));
+  // Spec 3 (wide-rule dev-request): by kommunenummer, never by name.
+  if (values.some((v) => !v.kommunenummer)) return "postcode_missing_or_unknown";
+  const kommuner = new Set(values.map((v) => v.kommunenummer));
   return kommuner.size === 1 ? "same_kommune_different_postcode" : "different_kommune";
 }
 
@@ -183,8 +232,47 @@ function emptyCounts(): Record<AddressBreakdownGroup, number> {
   return out;
 }
 
+const WIDE_RULE_CATEGORIES = ["passes", "to_judge", "blocked_by_other"] as const;
+type WideRuleCategory = (typeof WIDE_RULE_CATEGORIES)[number];
+const WIDE_RULE_LABELS: Record<WideRuleCategory, string> = {
+  passes: "består",
+  to_judge: "til dommeren",
+  blocked_by_other: "stoppes av annet",
+};
+
+function isAddressQuarantine(reason: string): boolean {
+  return (
+    reason.startsWith("quarantine:address_conflict(") ||
+    reason === "quarantine:address_uncorroborated" ||
+    reason === "quarantine:address_wide_rule_judge_rejected"
+  );
+}
+
+/** The outreach_ready_pool legs the cohort does not already fix (see header). */
+function otherwisePoolReady(row: CohortRow, nowMs: number): boolean {
+  const enrichmentOk =
+    row.enrichment_status === "rich" ||
+    (row.enrichment_status === "partial" && isContentQualified({ about: row.about, products: row.products }));
+  const status = row.url_last_status;
+  const healthy = typeof status === "number" && status >= 200 && status < 400;
+  let fresh = false;
+  if (row.url_last_probed) {
+    const iso = row.url_last_probed.includes("T") ? row.url_last_probed : row.url_last_probed.replace(" ", "T") + "Z";
+    const t = Date.parse(iso);
+    fresh = !Number.isNaN(t) && nowMs - t < 30 * 24 * 60 * 60 * 1000;
+  }
+  return enrichmentOk && healthy && fresh;
+}
+
 router.get("/", (req: Request, res: Response) => {
   if (!requireAdmin(req, res)) return;
+
+  const ruleParam = typeof req.query?.rule === "string" ? req.query.rule : undefined;
+  if (ruleParam !== undefined && ruleParam !== "wide") {
+    res.status(400).json({ success: false, error: "rule må være «wide» eller utelatt" });
+    return;
+  }
+  const wideDryRun = ruleParam === "wide";
 
   const db = getDb();
   const rows = db
@@ -192,7 +280,12 @@ router.get("/", (req: Request, res: Response) => {
       `SELECT a.id AS id, a.name AS name,
               k.address AS k_address,
               k.field_provenance AS field_provenance,
-              k.verification_review_reason AS verification_review_reason
+              k.verification_review_reason AS verification_review_reason,
+              k.enrichment_status AS enrichment_status,
+              k.about AS about,
+              k.products AS products,
+              k.url_last_status AS url_last_status,
+              k.url_last_probed AS url_last_probed
          FROM agents a
          JOIN agent_knowledge k ON k.agent_id = a.id
         WHERE a.vertical_id = ?
@@ -212,7 +305,11 @@ router.get("/", (req: Request, res: Response) => {
   const byReason = { address_conflict: 0, address_uncorroborated: 0 };
   const pair = { count: 0, by_group: emptyCounts(), examples: [] as unknown[] };
   let total = 0;
-  const g2 = { would_change: 0, same_postcode_group_unchanged: 0, examples: [] as unknown[] };
+  const g2 = { would_change: 0, same_postcode_group_unchanged: 0, examples: [] as unknown[], rows: [] as unknown[] };
+  const nowMs = Date.now();
+  const wide = {} as Record<WideRuleCategory, { count: number; otherwise_pool_ready: number; examples: unknown[] }>;
+  for (const c of WIDE_RULE_CATEGORIES) wide[c] = { count: 0, otherwise_pool_ready: 0, examples: [] };
+  const wideJudgeBy = { different: 0, unknown: 0 };
 
   for (const row of rows) {
     const verdict = parseReviewReason(row.verification_review_reason);
@@ -270,17 +367,90 @@ router.get("/", (req: Request, res: Response) => {
     const wouldChange = storedConflict && underRule.same_postcode_rule === true;
     if (wouldChange) {
       g2.would_change++;
-      if (g2.examples.length < ADDRESS_BREAKDOWN_EXAMPLES_PER_GROUP) {
-        g2.examples.push({
-          id: row.id,
-          name: row.name,
-          addresses: provenanceAddressValues(row.field_provenance)
-            .filter((v) => !isInferenceSource(v.source))
-            .map((v) => ({ source: v.source, address: v.value, postcode: extractPostcodeForSamePostcodeRule(v.value) })),
-        });
-      }
+      const g2Row = {
+        id: row.id,
+        name: row.name,
+        addresses: provenanceAddressValues(row.field_provenance)
+          .filter((v) => !isInferenceSource(v.source))
+          .map((v) => ({ source: v.source, address: v.value, postcode: extractPostcodeForSamePostcodeRule(v.value) })),
+      };
+      g2.rows.push(g2Row);
+      if (g2.examples.length < ADDRESS_BREAKDOWN_EXAMPLES_PER_GROUP) g2.examples.push(g2Row);
     } else if (group === "same_postcode") {
       g2.same_postcode_group_unchanged++;
+    }
+
+    // Wide-rule dry run (?rule=wide): the verifier's own decision function on
+    // the stored address verdict; another quarantine reason wins.
+    if (wideDryRun) {
+      const other = reasons.filter((r) => !isAddressQuarantine(r));
+      const decision = other.length === 0
+        ? evaluateWideAddressRule(verdict?.address as Parameters<typeof evaluateWideAddressRule>[0], parseFieldProvenance(row.field_provenance))
+        : null;
+      const category: WideRuleCategory = !decision ? "blocked_by_other" : decision.decision === "judge" ? "to_judge" : "passes";
+      const bucket = wide[category];
+      bucket.count++;
+      const ready = category !== "blocked_by_other" && otherwisePoolReady(row, nowMs);
+      if (ready) bucket.otherwise_pool_ready++;
+      if (decision && decision.decision === "judge") {
+        if (decision.kommune_check === "different") wideJudgeBy.different++;
+        else wideJudgeBy.unknown++;
+      }
+      if (bucket.examples.length < ADDRESS_BREAKDOWN_EXAMPLES_PER_GROUP) {
+        bucket.examples.push({
+          id: row.id,
+          name: row.name,
+          ...(decision
+            ? {
+                reason: decision.reason,
+                kommune_check: decision.kommune_check,
+                otherwise_pool_ready: ready,
+                addresses: decision.values.map((v) => ({
+                  source: v.source,
+                  address: v.address,
+                  postcode: v.postcode,
+                  kommunenummer: v.kommunenummer,
+                  kommune: v.kommune,
+                })),
+              }
+            : { other_reasons: other }),
+        });
+      }
+    }
+  }
+
+  // Spec 4: rows of any status the verifier marked address-uncertain.
+  const markedRows = db
+    .prepare(
+      `SELECT k.verification_status AS verification_status,
+              k.verification_review_reason AS verification_review_reason
+         FROM agents a
+         JOIN agent_knowledge k ON k.agent_id = a.id
+        WHERE a.vertical_id = ?
+          AND a.is_active = 1
+          AND k.verification_review_reason LIKE ?`,
+    )
+    .all("rfb", '%"address_uncertain"%') as { verification_status: string | null; verification_review_reason: string | null }[];
+  const marked = {
+    count: 0,
+    by_status: {} as Record<string, number>,
+    by_decision: {} as Record<string, number>,
+    by_kommune_check: {} as Record<string, number>,
+    judge_rejected: 0,
+  };
+  for (const m of markedRows) {
+    const au = parseReviewReason(m.verification_review_reason)?.address_uncertain;
+    if (!au || typeof au !== "object" || Array.isArray(au)) continue;
+    marked.count++;
+    const st = m.verification_status ?? "NULL";
+    marked.by_status[st] = (marked.by_status[st] ?? 0) + 1;
+    const dec = typeof au.decision === "string" ? au.decision : "unknown";
+    marked.by_decision[dec] = (marked.by_decision[dec] ?? 0) + 1;
+    const kc = typeof au.kommune_check === "string" ? au.kommune_check : "unknown";
+    marked.by_kommune_check[kc] = (marked.by_kommune_check[kc] ?? 0) + 1;
+    if (au.judge && typeof au.judge === "object" && au.judge.approved === false &&
+        au.judge.infra_failure !== true && au.judge.judge_unavailable !== true) {
+      marked.judge_rejected++;
     }
   }
 
@@ -313,12 +483,44 @@ router.get("/", (req: Request, res: Response) => {
         "same_postcode group whose conflict comes from the Tier-C branch (fewer than two Tier-A/B " +
         "sources) are NOT changed by G2; same_postcode_group_unchanged counts them (with any other " +
         "same_postcode row G2 does not clear). Postcodes here use the G2 extractor (last 4-digit token " +
-        "followed by a place name), not the G1 groups' parser.",
+        "followed by a place name), not the G1 groups' parser. examples is capped at examples_per_group; " +
+        "rows lists ALL would_change rows, uncapped (rows.length === would_change).",
       flag_enabled: isSamePostcodeRuleEnabled(),
       would_change: g2.would_change,
       same_postcode_group_unchanged: g2.same_postcode_group_unchanged,
       examples: g2.examples,
+      rows: g2.rows,
     },
+    address_uncertain_marked: {
+      note:
+        "rfb, active, any status: rows whose stored verdict carries the wide address rule's " +
+        "address-uncertain marker (stamped by the verifier only while RFB_ADDRESS_WIDE_RULE_ENABLED is on)",
+      ...marked,
+    },
+    ...(wideDryRun
+      ? {
+          wide_rule_dry_run: {
+            read_only: true,
+            note:
+              "wide address rule (dev-request 2026-11-29-rfb-adresseregel-vid-adressen-stopper-ikke-profilen) " +
+              "evaluated on the stored address verdict with the verifier's own evaluateWideAddressRule(); " +
+              "kommuner compared by kommunenummer; an unresolvable kommune goes to the judge. Another stored " +
+              "quarantine reason puts the row in blocked_by_other. A first-line hold not stored on the verdict " +
+              "(e.g. a NACE flag) is not visible here. Nothing is written.",
+            flag_enabled: isWideAddressRuleEnabled(),
+            total,
+            sum_of_categories: WIDE_RULE_CATEGORIES.reduce((sum, c) => sum + wide[c].count, 0),
+            categories: WIDE_RULE_CATEGORIES.map((c) => ({
+              category: c,
+              label: WIDE_RULE_LABELS[c],
+              count: wide[c].count,
+              ...(c === "blocked_by_other" ? {} : { otherwise_pool_ready: wide[c].otherwise_pool_ready }),
+              ...(c === "to_judge" ? { by_kommune_check: wideJudgeBy } : {}),
+              examples: wide[c].examples,
+            })),
+          },
+        }
+      : {}),
   });
 });
 

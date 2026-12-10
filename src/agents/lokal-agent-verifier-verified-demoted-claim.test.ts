@@ -147,7 +147,7 @@ export function runLokalAgentVerifierVerifiedDemotedClaimTests(
 
     // ── Case 3: zero verified-origin rows at all -> claim present with
     // value 0 (not omitted), matching this function's zero-value convention
-    // (e.g. agents_paraply_epost_mangler / agents_terminal_unconfirmable
+    // (e.g. agents_terminal_unconfirmable / review_required_promoted
     // are always emitted even when 0). ──────────────────────────────────────
     const noVerifiedOriginResults: VerifierResult[] = [
       makeResult({
@@ -242,10 +242,11 @@ export function runLokalAgentVerifierVerifiedDemotedClaimTests(
     // and kind unchanged. ───────────────────────────────────────────────────
     assertEq(demotedClaim?.meta, {
       kind: "verified_demoted",
+      metric: true,
       agent_ids: ["agent-demoted-1", "agent-demoted-2"],
       reasons: { needs_review: 1, review_required: 1 },
     }, "vdm-01: verified_demoted meta has sorted agent_ids and reasons per demoted-to status");
-    assertEq(reconfirmedClaim?.meta, { kind: "verified_demoted", agent_ids: [], reasons: {} },
+    assertEq(reconfirmedClaim?.meta, { kind: "verified_demoted", metric: true, agent_ids: [], reasons: {} },
       "vdm-02: no demotions -> empty agent_ids and reasons");
 
     // Order-independence: same rows, reversed batch order -> same meta.

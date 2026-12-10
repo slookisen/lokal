@@ -15,6 +15,11 @@
  *   dd16-dd17  the DMARC query throwing → digest still built, no line,
  *              counts.dmarc_fail null
  *   dd18       singular wording for 1 message
+ *   dd19-dd22  dev-request 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad,
+ *              point 6: with per-record rows the line also names the largest
+ *              failing source (server IP + DKIM domain); passing rows and rows of
+ *              reports outside the window are ignored; legacy reports without
+ *              rows keep the line unchanged; still exactly one line
  *
  * Standalone:
  *   node node_modules/tsx/dist/cli.mjs src/services/dmarc-digest.test.ts
@@ -130,6 +135,45 @@ export function runDmarcDigestTests(opts: { log?: boolean } = {}): Promise<TestS
 
       eq(dm.dmarcDigestLine({ total: 1, by_reporter: [{ reporter: "google.com", fail: 1 }] }),
         "DMARC: 1 melding fra våre utsendinger besto ikke DMARC siste døgn ifølge mottatte rapporter (google.com 1).", "dd18: singular for 1 message");
+
+      // ── largest failing source (per-record rows) ──────────────────────
+      eq(dm.dmarcFailuresLast24h(NOW).top_source, null, "dd19: legacy reports without rows → no top_source (line unchanged, see dd15b)");
+      const insWithRows = (org: string, receivedAt: string, recs: Array<{ ip: string; dkim: string | null; count: number; pass: boolean }>) => {
+        n++;
+        const fail = recs.filter((r) => !r.pass).reduce((a, r) => a + r.count, 0);
+        const pass = recs.filter((r) => r.pass).reduce((a, r) => a + r.count, 0);
+        const res = db.prepare(
+          `INSERT INTO dmarc_aggregate_reports
+             (reporter_org, report_id, policy_domain, date_begin, date_end, report_date, record_count, message_count,
+              dmarc_pass, dmarc_fail, received_at)
+           VALUES (?, ?, 'rettfrabonden.com', '2026-11-25T00:00:00.000Z', '2026-11-25T23:59:59.000Z', '2026-11-25', ?, ?, ?, ?, ?)`,
+        ).run(org, `rid-secret-${n}`, recs.length, pass + fail, pass, fail, receivedAt);
+        for (const r of recs) {
+          db.prepare(
+            `INSERT INTO dmarc_aggregate_report_rows (report_ref, source_ip, count, header_from, dkim_domain, dkim_result, policy_dkim, policy_spf, dmarc_pass)
+             VALUES (?, ?, ?, 'rettfrabonden.com', ?, ?, ?, ?, ?)`,
+          ).run(Number(res.lastInsertRowid), r.ip, r.count, r.dkim, r.pass ? "pass" : "fail", r.pass ? "pass" : "fail", r.pass ? "pass" : "fail", r.pass ? 1 : 0);
+        }
+      };
+      insWithRows("google.com", sqlTime(2 * H), [
+        { ip: "198.51.100.7", dkim: "mailer.example.net", count: 4, pass: false },
+        { ip: "203.0.113.8", dkim: "rettfrabonden.com", count: 50, pass: true }, // passing, bigger: ignored
+      ]);
+      insWithRows("Enterprise Outlook", sqlTime(3 * H), [{ ip: "198.51.100.7", dkim: "mailer.example.net", count: 2, pass: false }]);
+      insWithRows("Enterprise Outlook", sqlTime(4 * H), [{ ip: "192.0.2.50", dkim: null, count: 5, pass: false }]);
+      insWithRows("google.com", sqlTime(30 * H), [{ ip: "192.0.2.99", dkim: "old.example", count: 100, pass: false }]); // outside window
+      eq(dm.dmarcFailuresLast24h(NOW).top_source, { source_ip: "198.51.100.7", dkim_domain: "mailer.example.net", count: 6 },
+        "dd20: top_source = largest failing (IP, DKIM domain) summed over reports in the window; passing and old rows ignored");
+      const d4 = cw.buildDailyDigest(NOW);
+      const l4 = dmarcLines(d4.text);
+      eq(l4.length, 1, "dd21: still exactly one DMARC line");
+      eq(l4[0],
+        "DMARC: 28 meldinger fra våre utsendinger besto ikke DMARC siste døgn ifølge mottatte rapporter (google.com 13, Enterprise Outlook 10, a.example 1, b.example 1, c.example 1, andre 2). Største kilde: server 198.51.100.7, DKIM-domene mailer.example.net (6).",
+        "dd22: the line names the largest failing source (server IP and DKIM domain)");
+      eq(dm.dmarcDigestLine({ total: 5, by_reporter: [{ reporter: "x.example", fail: 5 }], top_source: { source_ip: "192.0.2.50", dkim_domain: null, count: 5 } }),
+        "DMARC: 5 meldinger fra våre utsendinger besto ikke DMARC siste døgn ifølge mottatte rapporter (x.example 5). Største kilde: server 192.0.2.50, uten DKIM-domene (5).",
+        "dd22b: a source without a DKIM domain says so");
+      eq(dm.dmarcDigestLine({ total: 0, by_reporter: [], top_source: { source_ip: "192.0.2.50", dkim_domain: null, count: 5 } }), null, "dd22c: no failures → null");
     } catch (err: any) {
       failed++;
       failures.push("unexpected error: " + String(err?.stack || err));

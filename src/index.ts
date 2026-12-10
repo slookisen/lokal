@@ -17,6 +17,7 @@ import { runWalCheckpoints, getWalSizes } from "./services/wal-maintenance";
 import { isNameFtsEnabled, syncAgentsNameFts } from "./services/name-search-fts";
 import { createOffsiteBackupTick, getOffsiteBackupHealth, OFFSITE_TICK_MS } from "./services/offsite-backup";
 import { getSearchConsolesHealth, startSearchConsoleScheduler } from "./services/search-console-fetch";
+import { startAiCitationPanelScheduler } from "./services/ai-citation/panel-job";
 import { loadConfigsAtBoot } from "./config/vertical-config";
 import {
   securityHeaders,
@@ -41,7 +42,7 @@ import a2aRoutes from "./routes/a2a";
 import reservationRoutes from "./routes/reservation";
 import marketplaceRoutes from "./routes/marketplace";
 import { catalogRouter as marketplaceCatalogRouter, adminCatalogRouter } from "./routes/marketplace-catalog";
-import { runProductCatalogSync } from "./services/product-catalog-sync";
+import { runProductCatalogSyncBatched } from "./services/product-catalog-sync";
 import { cartRouter, adminOrderRouter, producerOrderRouter } from "./routes/marketplace-cart";
 import adminOrdersRoutes from "./routes/admin-orders";
 import adminOwnerBetaRoutes from "./routes/admin-owner-beta";
@@ -73,11 +74,12 @@ import { computePageViewPruneLag, PRUNE_LAG_GRACE_DAYS } from "./services/health
 import { getRetentionWindowDays } from "./services/traffic-stats-compute";
 import { getWritePathHealth } from "./services/health-write-probe";
 import { getHealthCatalog, getHealthQueryCount } from "./services/health-cheap-counts";
+import { hostScopedHealthFields } from "./services/health-host-scope";
 import { MEMORY_LIMIT_MB, MEMORY_THRESHOLDS } from "./services/memory-thresholds";
 import { prewarmTrafficStats } from "./services/traffic-stats";
 import { AGENT_USAGE_PREWARM_INTERVAL_MS, prewarmAgentToolCalls } from "./services/agent-usage";
 import { prewarmAgentStats } from "./services/agent-stats-reader";
-import { sweepExpiredCartContactData } from "./services/cart-contact-sweep";
+import { sweepExpiredCartContactData, isCartContactSweepLive, recordCartContactSweepRun } from "./services/cart-contact-sweep";
 import { sweepExpiredGardssalgGuestContact } from "./services/gardssalg-guest-contact-sweep";
 import { scheduleBookingFollowupsJob } from "./services/gardssalg-booking-followup";
 import analyticsRoutes from "./routes/analytics";
@@ -86,6 +88,7 @@ import adminRunsRoutes from "./routes/admin-runs";
 import adminDbTableSizesRoutes from "./routes/admin-db-table-sizes";
 import adminDbBackupRoutes, { diskUsage, createBackupAgeSweepTick, BACKUP_AGE_SWEEP_TICK_MS } from "./routes/admin-db-backup";
 import adminSearchConsolesRoutes from "./routes/admin-search-consoles";
+import adminAiCitationsRoutes from "./routes/admin-ai-citations";
 import adminConversationsTrafficClassRoutes from "./routes/admin-conversations-traffic-class";
 import adminCrossVerticalContactLookupRoutes from "./routes/admin-cross-vertical-contact-lookup";
 import adminCsChangeRequestsRoutes from "./routes/admin-cs-change-requests";
@@ -96,9 +99,11 @@ import adminOutreachMaxTouchVernRoutes from "./routes/admin-outreach-max-touch-v
 import { rfbMarketingLaneRouter, rfbMarketingDailyRunRouter } from "./routes/admin-rfb-marketing";
 import { tickRfbMarketingDaily } from "./services/rfb-marketing-daily";
 import { tickCsWatchdog, type CsTickState } from "./services/cs-watchdog";
+import { tickFleetSilenceWatch } from "./services/fleet-silence";
 import { csAutosendEnabled, runCsAutosend } from "./services/cs-reply-proposals";
 import { csChangeRequestsEnabled, runCsChangeRequests } from "./services/cs-change-requests";
 import { rfbEnrichmentNightlyRouter } from "./routes/admin-rfb-enrichment-nightly";
+import { rfbStockFieldCheckRouter } from "./routes/admin-rfb-stock-field-check";
 import {
   isRfbEnrichmentNightlyEnabled,
   tickRfbEnrichmentNightly,
@@ -112,6 +117,7 @@ import { runDentalVerifierBatch } from "./services/dental-verifier";
 import {
   shouldRunDentalVerifierScheduler,
   resolveDentalVerifierSchedulerBatchSize,
+  runDentalVerifierSchedulerTick,
   DENTAL_VERIFIER_SCHEDULER_INTERVAL_MS,
 } from "./services/dental-verifier-scheduler";
 import adminSecondLineJudgePreviewRoutes from "./routes/admin-second-line-judge-preview";
@@ -184,6 +190,7 @@ import adminRfbBrregSelfSufficiencyRoutes from "./routes/admin-rfb-brreg-selfsuf
 import adminPoolBlockerExplainRoutes from "./routes/admin-pool-blocker-explain";
 import adminAddressConflictBreakdownRoutes from "./routes/admin-address-conflict-breakdown";
 import adminDmarcReportsRoutes from "./routes/admin-dmarc-reports";
+import adminResendWebhookRoutes from "./routes/admin-resend-webhook";
 import adminGardssalgManualClaimsRoutes from "./routes/admin-gardssalg-manual-claims";
 import adminHomepageProvenanceCohortRoutes from "./routes/admin-homepage-provenance-cohort";
 import adminDodBulkRoutes from "./routes/admin-dod-bulk";
@@ -209,11 +216,13 @@ import adminAffiliationsRoutes from "./routes/admin-affiliations";
 import adminBmEventsRoutes from "./routes/admin-bm-events";
 import adminBmReconcileRoutes from "./routes/admin-bm-reconcile";
 import adminBmProducerHarvestRoutes from "./routes/admin-bm-producer-harvest";
+import adminDiscoveryReadyCandidatesRoutes from "./routes/admin-discovery-ready-candidates";
 import adminHanenRoutes, { publicRouter as publicHanenRoutes } from "./routes/admin-hanen";
 import adminDebioCrossCheckRoutes from "./routes/admin-debio-cross-check";
 import adminSalgskanalRoutes from "./routes/admin-salgskanal";
 import adminJobsRoutes from "./routes/admin-jobs";
 import adminProductImportRoutes from "./routes/admin-product-import";
+import adminContactFormSurveyRoutes from "./routes/admin-contact-form-survey";
 import { productImportDryRunEnabled, resumeProductImportDryRunOnBoot } from "./services/product-import/dry-run";
 import { productAutoSyncEnabled } from "./services/product-import/auto-sync";
 import platformTriggersRoutes, { adminRouter as adminTriggersRoutes } from "./routes/platform-triggers";
@@ -828,7 +837,7 @@ const BOOT_TIME = new Date().toISOString();
 // 512 MB) and the memory warning/critical thresholds, which scale with it:
 // services/memory-thresholds.ts, shared with the RFB marketing job's health gate.
 
-app.get("/health", (_req, res) => {
+app.get("/health", (req, res) => {
   const startMs = Date.now();
   try {
     const { marketplaceRegistry } = require("./services/marketplace-registry");
@@ -856,7 +865,18 @@ app.get("/health", (_req, res) => {
     // database.agents = all rows in `agents` with is_active=1 (no umbrella/vetted filter).
     // See dev-request 2026-08-21-rfb-produsenttall-kilde-til-sannhet for why this differs
     // from traffic.totalAgents (below) and from llms.txt's producer count.
-    const agentCount = (db.prepare("SELECT COUNT(*) as c FROM agents WHERE is_active = 1").get() as any).c;
+    // Host isolation (dev-request 2026-11-29-health-endpoint-ikke-host-isolert, A2A):
+    // database.agents, traffic.totalAgents/activeCities and `catalog` are scoped to the
+    // requesting host's vertical by hostScopedHealthFields() (services/health-host-scope.ts,
+    // same hostname rule as /api/stats). The RFB host (and every non-brand host) gets the
+    // exact fields as before, except that `catalog` carries only `rfb`; finn-tannlege /
+    // opplevagent get only their own catalog count and no RFB agents numbers.
+    const scoped = hostScopedHealthFields({
+      hostname: req.hostname,
+      catalog: getHealthCatalog(),
+      rfbAgentCount: () => (db.prepare("SELECT COUNT(*) as c FROM agents WHERE is_active = 1").get() as any).c,
+      rfbStats: stats,
+    });
     // slice 5 (serverheng): cached SWR count, null until the first background count lands.
     const queryCount = getHealthQueryCount(db);
 
@@ -928,7 +948,8 @@ app.get("/health", (_req, res) => {
       database: {
         latencyMs: dbLatencyMs,
         sizeMb: dbSizeMb,
-        agents: agentCount,
+        // RFB host only (omitted on finn-tannlege / opplevagent) — see `scoped` above.
+        ...(scoped.databaseAgents !== undefined ? { agents: scoped.databaseAgents } : {}),
         pageViews: pvCount,
         queries: queryCount,
         pageViewsCachedAgeMs: pvCounts.cachedAgeMs,
@@ -951,15 +972,21 @@ app.get("/health", (_req, res) => {
       // underlying value as GET /api/stats' registry.totalAgents (src/routes/a2a.ts, the
       // /api/stats handler) — both call the same cached getStats(). See dev-request
       // 2026-08-21-rfb-produsenttall-kilde-til-sannhet.
+      // totalAgents/activeCities are RFB-host only (dev-request
+      // 2026-11-29-health-endpoint-ikke-host-isolert): finn-tannlege / opplevagent get
+      // traffic.lastHourPageViews alone. database.latencyMs still times getStats() on
+      // every host.
       traffic: {
         lastHourPageViews: recentPv,
-        totalAgents: stats.totalAgents,
-        activeCities: stats.cities.length,
+        ...(scoped.traffic ?? {}),
       },
-      // ONE catalog number per vertical (services/honest-count.ts) — identical to the
-      // count llms.txt, the agent card, mcp.json/server-card and /api/stats' honestCount
-      // quote. Legacy fields above keep their documented meaning.
-      catalog: getHealthCatalog(),
+      // ONE catalog number per vertical (services/honest-count.ts, via the cached
+      // getHealthCatalog()) — identical to the count llms.txt, the agent card,
+      // mcp.json/server-card and /api/stats' honestCount quote. Only the requesting
+      // host's vertical: { rfb } / { dental } / { experiences } (dev-request
+      // 2026-11-29-health-endpoint-ikke-host-isolert). Legacy fields above keep their
+      // documented meaning.
+      catalog: scoped.catalog,
       // Numbers only here (public endpoint); per-stall request/job detail is
       // admin-only at GET /admin/analytics/ops/event-loop.
       eventLoop: getEventLoopSummary(),
@@ -982,6 +1009,9 @@ app.get("/health", (_req, res) => {
 // (A2A 2026-10-16-gsc-bing-ai-rapporter, S6c). Own router, mounted before the
 // analytics router below.
 app.use("/admin/analytics/search-consoles", adminLimiter, adminSearchConsolesRoutes);
+// GET /admin/analytics/ai-citations[/status] — the weekly AI citation panel
+// (A2A 2026-10-16-siteringspanel, S5a/S5b). Own router, before the analytics router.
+app.use("/admin/analytics/ai-citations", adminLimiter, adminAiCitationsRoutes);
 // Analytics admin endpoints
 app.use("/admin/analytics", analyticsRoutes);
 app.use("/admin/runs", adminLimiter, adminRunsRoutes);
@@ -1166,6 +1196,10 @@ app.use("/admin/rfb-marketing-daily-run", adminLimiter, rfbMarketingDailyRunRout
 // would take tonight), POST /run ({apply?}, dry run by default), GET /last.
 // services/rfb-enrichment-nightly.ts; the night tick is further down.
 app.use("/admin/rfb-enrichment-nightly", adminLimiter, rfbEnrichmentNightlyRouter);
+// Read-only stock count of old «om oss» texts / phone numbers (dev-request
+// 2026-11-30-rfb-gammelt-lager-om-oss-og-telefon-repareres, points 1 and 3):
+// GET summary, POST /run (dry run unless apply:true), GET /last.
+app.use("/admin/rfb-stock-field-check", adminLimiter, rfbStockFieldCheckRouter);
 app.use("/admin/run-verifier", adminLimiter, adminRunVerifierRoutes);
 // dev-request 2026-10-23-rfb-flere-forstehenvendelser-dommer-bevis-og-kontaktuttrekk
 // (skive 1): read-only shadow preview of the second-line judge WITH own-website evidence.
@@ -1382,6 +1416,10 @@ app.use("/admin/address-conflict-breakdown", adminLimiter, adminAddressConflictB
 // point 1: READ-ONLY sums of the stored DMARC aggregate reports per day and per
 // submitter. GET /admin/dmarc-reports/summary?days=N.
 app.use("/admin/dmarc-reports", adminLimiter, adminDmarcReportsRoutes);
+// dev-request 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad, points 3/4/7:
+// READ-ONLY counts of the Resend webhook ledger per day, type and outcome.
+// GET /admin/resend-webhook/summary?days=N.
+app.use("/admin/resend-webhook", adminLimiter, adminResendWebhookRoutes);
 // O3-5 (dev-request 2026-11-12-opplevagent-o3-eierkrav-og-innlogging): the admin
 // queue for gårdssalg owner claims without self-service. Writes dry-run by default.
 app.use("/admin/gardssalg-manual-claims", adminLimiter, adminGardssalgManualClaimsRoutes);
@@ -1420,6 +1458,8 @@ app.use("/admin/bm-events", adminLimiter, adminBmEventsRoutes);
 // PR-123 (2026-06-06): BM canonical reconcile — GET /admin/bm-reconcile
 app.use("/admin/bm-reconcile", adminLimiter, adminBmReconcileRoutes);
 app.use("/admin/bm-producer-harvest", adminLimiter, adminBmProducerHarvestRoutes);
+// dev-request 2026-11-29-discovery-oftere-og-kravgjennomgang (2a): GET /admin/discovery/ready-candidates
+app.use("/admin/discovery", adminLimiter, adminDiscoveryReadyCandidatesRoutes);
 // Phase 5.11 C.2 (2026-05-16): Hanen member-scraping — POST /admin/hanen/scrape
 app.use("/admin/hanen", adminLimiter, adminHanenRoutes);
 // Phase 5.11 C.2 (2026-05-16): public Hanen members list — GET /api/marketplace/hanen/members
@@ -1432,6 +1472,11 @@ app.use("/admin/salgskanal", adminLimiter, adminSalgskanalRoutes);
 // product extractor — POST/GET /admin/product-import/dry-run[/:id]. Flag PRODUCT_IMPORT_DRYRUN_ENABLED
 // (default off → 404); writes only product_import_runs/_results, never agent_knowledge/products.
 app.use("/admin/product-import", adminLimiter, adminProductImportRoutes);
+// dev-request 2026-10-03-rfb-kontaktskjema-henvendelser, slice 2 (kartlegging, tørrkjøring): contact-form
+// survey of producers without a traceable e-mail — POST/GET /admin/contact-form-survey[/runs/:id]. Switch
+// RFB_CONTACT_FORM_SURVEY_ENABLED (default off → 404); GET only on producers' own sites, nothing submitted;
+// writes only contact_form_survey_runs/_results.
+app.use("/admin/contact-form-survey", adminLimiter, adminContactFormSurveyRoutes);
 // PR-65 (2026-05-17): in-memory job tracker for ?async=1 admin endpoints — GET /admin/jobs[/:id]
 app.use("/admin", adminLimiter, adminJobsRoutes);
 // Phase 0: admin product backfill endpoint
@@ -1798,6 +1843,14 @@ app.listen(Number(PORT), HOST, async (listenErr?: Error) => {
   // Status in /health (searchConsoles), numbers at /admin/analytics/search-consoles.
   startSearchConsoleScheduler({ getDb: () => getDb() });
 
+  // ─── AI citation panel (A2A dev-request 2026-10-16-siteringspanel, S5b)
+  // Weekly: ~50 Norwegian questions to the AI engines whose key is set, cited
+  // URLs stored in ai_citation_results. OFF unless AI_CITATION_PANEL_ENABLED=1;
+  // first check 15 min after boot, then hourly, never 00–01Z / 06:30–09:30Z,
+  // capped by AI_CITATION_MAX_USD_PER_RUN / _PER_MONTH. Read at
+  // /admin/analytics/ai-citations (+ /status).
+  startAiCitationPanelScheduler({ getDb: () => getDb() });
+
   // «Med i AI-svar» (dev-request 2026-10-14-med-i-ai-svar-per-profil): the
   // in-memory delivery counts are written as daily sums every minute and on
   // shutdown (below).
@@ -1921,8 +1974,9 @@ app.listen(Number(PORT), HOST, async (listenErr?: Error) => {
       // additions in this file. Flip it once a few days of dry-run log lines
       // (below) look sane in production.
       try {
-        const sweepLive = process.env.CART_CONTACT_SWEEP_LIVE === "true";
+        const sweepLive = isCartContactSweepLive();
         const sweepResult = sweepExpiredCartContactData(30, now, !sweepLive);
+        recordCartContactSweepRun(sweepResult);
         console.log(
           `[cart-contact-sweep] dryRun=${sweepResult.dryRun} sweptCount=${sweepResult.sweptCount} sweptOrderCount=${sweepResult.sweptOrderCount}` +
           (sweepResult.dryRun
@@ -2178,14 +2232,28 @@ if (process.env.RFB_DISABLE_SALGSKANAL_SYNC !== "1") {
 // OPT-IN (default OFF, same posture as VERIFIER_SCHEDULER_ENABLED below):
 // it ships inert in code until a human sets
 // CATALOG_SYNC_SCHEDULER_ENABLED=true in fly.toml.
+//
+// F1 (dev-request 2026-09-19-prod-event-loop-stall-mcp-unhealthy): the
+// one-pass sync blocked the event loop 3.6–4.7 s every morning, so this tick
+// now runs runProductCatalogSyncBatched() — same upsert, in batches of agents
+// with a setImmediate yield between them. The admin route and the owner-import
+// paths keep the synchronous runProductCatalogSync(). The body is async, so
+// trackJob records the first synchronous slice as blockingMs and the whole run
+// as durationMs. lastCatalogSyncAt is set when a run STARTS and
+// catalogSyncInProgress guards the run itself, so a later hourly tick never
+// starts a second run while one is still yielding.
 let lastCatalogSyncAt: Date | null = null;
+let catalogSyncInProgress = false;
 if (process.env.CATALOG_SYNC_SCHEDULER_ENABLED === "true") {
-  setInterval(trackJob("catalog-sync", () => {
+  setInterval(trackJob("catalog-sync", async () => {
     const now = new Date();
     if (now.getUTCHours() !== 7) return; // fire only during 07:00 UTC window
+    if (catalogSyncInProgress) return;
     if (lastCatalogSyncAt && (now.getTime() - lastCatalogSyncAt.getTime()) < 23 * 3600_000) return;
+    catalogSyncInProgress = true;
+    lastCatalogSyncAt = now;
     try {
-      const result = runProductCatalogSync();
+      const result = await runProductCatalogSyncBatched();
       if (result.success) {
         console.log(
           `[catalog-sync] agents_processed=${result.agents_processed} inserted=${result.inserted} ` +
@@ -2194,9 +2262,10 @@ if (process.env.CATALOG_SYNC_SCHEDULER_ENABLED === "true") {
       } else {
         console.error(`[catalog-sync] failed: ${result.error}`);
       }
-      lastCatalogSyncAt = now;
     } catch (err) {
       console.error("[catalog-sync] failed:", err);
+    } finally {
+      catalogSyncInProgress = false;
     }
   }), 60 * 60_000); // hourly check
 }
@@ -2247,13 +2316,16 @@ if (process.env.VERIFIER_SCHEDULER_ENABLED === "1") {
 //
 // Drives runDentalVerifierBatch (src/services/dental-verifier.ts) on an
 // hourly cadence — the SAME library call admin-run-dental-verifier.ts's
-// POST / handler makes, not an HTTP self-call and not a re-implementation.
+// POST / handler makes, not an HTTP self-call and not a re-implementation —
+// through runDentalVerifierSchedulerTick, which skips the run while the
+// dental write-pause is on and stops for the rest of the UTC day once
+// DENTAL_VERIFIER_DAILY_INACTIVE_CAP clinics were set inactive (alert row in
+// the run ledger). Slice V9.
 //
-// Gated OFF by default — only runs when DENTAL_VERIFIER_SCHEDULER_ENABLED=1
-// AND ENABLE_DENTAL=1 (the dental.db handle is only open when the dental
-// vertical is enabled). The flag is turned on only by Daniel; nothing in
-// this repo (fly.toml included) sets it. Batch size comes from
-// DENTAL_VERIFIER_BATCH_SIZE (default 30, capped at 200).
+// Runs when DENTAL_VERIFIER_SCHEDULER_ENABLED=1 AND ENABLE_DENTAL=1 (the
+// dental.db handle is only open when the dental vertical is enabled).
+// fly.toml [env] sets the flag (Daniel's decision 2026-12-06). Batch size
+// comes from DENTAL_VERIFIER_BATCH_SIZE (default 30, capped at 200).
 let dentalVerifierTickRunning = false;
 if (shouldRunDentalVerifierScheduler()) {
   const dentalVerifierBatchSize = resolveDentalVerifierSchedulerBatchSize();
@@ -2264,13 +2336,10 @@ if (shouldRunDentalVerifierScheduler()) {
     }
     dentalVerifierTickRunning = true;
     try {
-      const r = await runDentalVerifierBatch({ batchSize: dentalVerifierBatchSize });
-      const verified = r.results.filter((x) => x.new_verification_status === "verified").length;
-      const inactive = r.results.filter((x) => x.new_is_inactive === true).length;
-      console.log(
-        `[dental-verifier-scheduler] run_id=${r.run_id} processed=${r.results.length} ` +
-        `verified=${verified} newly_inactive=${inactive} batch_size=${dentalVerifierBatchSize}`
-      );
+      await runDentalVerifierSchedulerTick({
+        batchSize: dentalVerifierBatchSize,
+        runBatch: (o) => runDentalVerifierBatch(o),
+      });
     } catch (err) {
       console.error("[dental-verifier-scheduler] tick failed:", err);
     } finally {
@@ -2286,7 +2355,8 @@ if (shouldRunDentalVerifierScheduler()) {
 // DENTAL_TRIAGE_JOB_ENABLED === "true" AND ENABLE_DENTAL=1, and runDentalTriage
 // itself re-checks the flag and the dental write-pause before writing. Wakes
 // every 6 h; runs when the persisted boot_job_state stamp is >= 7 days old, so
-// a restart does not run it twice in a week. Nothing in fly.toml sets the flag.
+// a restart does not run it twice in a week. fly.toml sets the flag to 'true'
+// (påslag av 3c); testmiljo.env keeps it false.
 if (process.env.ENABLE_DENTAL === "1" && process.env.DENTAL_TRIAGE_JOB_ENABLED === "true") {
   const dentalTriageTick = trackJob("dental-triage", async () => {
     try {
@@ -2313,7 +2383,8 @@ if (process.env.ENABLE_DENTAL === "1" && process.env.DENTAL_TRIAGE_JOB_ENABLED =
 // write-pause, still needs_review in the 3c state) in one transaction per row.
 // Never calls an LLM, sends nothing. OFF by default:
 // DENTAL_TRIAGE_JUDGEMENT_JOB_ENABLED === "true" turns it on; flipping it back
-// is the rollback. First tick 13 minutes after boot, hourly after that; an
+// is the rollback. fly.toml sets it to 'true' (påslag av 3c); testmiljo.env
+// keeps it false. First tick 13 minutes after boot, hourly after that; an
 // overlapping tick is skipped.
 if (process.env.ENABLE_DENTAL === "1") {
   let dentalTriageJudgementsRunning = false;
@@ -2965,6 +3036,31 @@ if (process.env.RFB_MARKETING_PLATFORM_ENABLED === "1") {
   setInterval(() => { void csWatchdogTick(); }, 10 * 60_000);
 }
 
+// ─── Flåtevakt (dev-request 2026-11-05-ingen-varsel-ved-tom-token-fleet-stillstand) ──
+// Server-side, independent of Claude quota: e-mails ADMIN_NOTIFICATION_EMAIL
+// when no Claude Cloud Routine has posted a real run for
+// FLEET_SILENCE_MAX_HOURS (16 h), or the controller for
+// FLEET_SILENCE_CONTROLLER_MAX_HOURS (30 h). Tick every 10 min, evaluation
+// (and its run-envelope, agent fleet-silence-watch) at most every 30 min,
+// persisted in boot_job_state. Default ON; FLEET_SILENCE_WATCH_ENABLED=false
+// (or 0) is the rollback switch — checked inside the tick.
+{
+  let fleetSilenceLastRunAt: Date | null = null;
+  const fleetSilenceTick = trackJob("fleet-silence-watch", async () => {
+    try {
+      const t = await tickFleetSilenceWatch(fleetSilenceLastRunAt);
+      fleetSilenceLastRunAt = t.lastRunAt;
+      if (t.run?.result && t.run.result.status !== "ok") {
+        console.log(`[fleet-silence-watch] status=${t.run.result.status} silenceH=${t.run.result.silenceH} alert_sent=${t.run.alert_sent}`);
+      }
+    } catch (err) {
+      console.error("[fleet-silence-watch] tick failed (non-fatal, retried next tick):", err);
+    }
+  });
+  setTimeout(() => { void fleetSilenceTick(); }, 240_000);
+  setInterval(() => { void fleetSilenceTick(); }, 10 * 60_000);
+}
+
 // ─── CS på serveren, S2: the reply-proposal send worker (CS_AUTOSEND_ENABLED) ──
 // Every minute: recover expired leases, then evaluate + send due proposals
 // (or park them in the approval queue with the reason). With the flag off the
@@ -3048,6 +3144,32 @@ if (isRfbEnrichmentNightlyEnabled()) {
   });
   setTimeout(() => { void rfbEnrichmentNightlyTick(); }, RFB_ENRICHMENT_FIRST_TICK_MS);
   setInterval(() => { void rfbEnrichmentNightlyTick(); }, RFB_ENRICHMENT_TICK_MS);
+}
+
+// ─── dev-request 2026-11-30-rfb-gammelt-lager-om-oss-og-telefon-repareres,
+// point 1: the read-only stock count. Runs the field spot-check over old /
+// unsourced about texts and old / Places-only phone numbers and stores the
+// outcome in rfb_stock_field_checks; never writes a profile. Same switch as
+// the nightly enrichment above (RFB_ENRICHMENT_NIGHTLY_ENABLED — no tick
+// otherwise); once a night in 03–04Z, persisted in boot_job_state; per-run
+// caps on items, judge calls and runtime (services/rfb-stock-field-check.ts).
+if (isRfbEnrichmentNightlyEnabled()) {
+  const stockFieldCheckTick = trackJob("rfb-stock-field-check", async () => {
+    try {
+      const { tickStockFieldCheck } = await import("./services/rfb-stock-field-check");
+      const r = await tickStockFieldCheck(new Date());
+      if (!r) return;
+      console.log(
+        `[rfb-stock-field-check] run_id=${r.run_id} checked=${r.checked} match=${r.stored.match} ` +
+          `mismatch=${r.stored.mismatch} unverifiable=${r.stored.unverifiable} judge=${r.judge_calls}/${r.judge_cap} ` +
+          `about_halted=${r.about_halted_reason ?? "-"} remaining=${r.remaining_after}`,
+      );
+    } catch (err) {
+      console.error("[rfb-stock-field-check] tick failed (non-fatal, retried next tick):", err);
+    }
+  });
+  setTimeout(() => { void stockFieldCheckTick(); }, 11 * 60_000);
+  setInterval(() => { void stockFieldCheckTick(); }, 15 * 60_000);
 }
 
 // ─── dev-request 2026-07-25-reisesok-korridor-discovery-og-naerhetssok

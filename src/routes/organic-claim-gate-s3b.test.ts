@@ -52,8 +52,8 @@ export interface TestSummary {
 
 const U = "s3b-uten-status";     // no valid Debio status
 const V = "s3b-med-status";      // debio_verified = 1
-const ORGANIC_ABOUT = "Vi er en liten familiegård i Valdres som driver økologisk og selger grønnsaker rett fra gården hele året.";
-const CLEAN_ABOUT = "Vi er en liten familiegård i Valdres som dyrker gulrøtter og poteter og selger rett fra gården hele året.";
+const ORGANIC_ABOUT = "Dette er en liten familiegård i Valdres som driver økologisk og selger grønnsaker rett fra gården hele året.";
+const CLEAN_ABOUT = "Dette er en liten familiegård i Valdres som dyrker gulrøtter og poteter og selger rett fra gården hele året.";
 const ORGANIC_DESC = "Økologisk gård i Valdres med gårdsutsalg.";
 const CLEAN_DESC = "Familiegård i Valdres med gårdsutsalg.";
 
@@ -321,8 +321,8 @@ export async function runOrganicClaimGateS3bTests(opts: { log?: boolean } = {}):
       r = await call({ agent_id: U, products: [{ name: "Egg", category: "eggs", note: "Fra økologisk drift" }] });
       assertEq([r.status, r.body.outcome, r.body.field], [400, REFUSED_ORGANIC_CLAIM_UNVERIFIED, "products[0].note"], "pak-on-12: organic product note → refused");
       seed(U, { verified: false });
-      r = await call({ agent_id: U, about: "Vi tar vare på økologisk mangfold og selger lam og ull fra gården gjennom hele året.", description: "Sauegård i Valdres.", products: [{ name: "Lam", category: "meat" }] });
-      assertEq([r.status, knowRow(U).about, agentRow(U).description], [200, "Vi tar vare på økologisk mangfold og selger lam og ull fra gården gjennom hele året.", "Sauegård i Valdres."], "pak-on-13: text without organic claim (other meaning) written");
+      r = await call({ agent_id: U, about: "Gården tar vare på økologisk mangfold og selger lam og ull fra gården gjennom hele året.", description: "Sauegård i Valdres.", products: [{ name: "Lam", category: "meat" }] });
+      assertEq([r.status, knowRow(U).about, agentRow(U).description], [200, "Gården tar vare på økologisk mangfold og selger lam og ull fra gården gjennom hele året.", "Sauegård i Valdres."], "pak-on-13: text without organic claim (other meaning) written");
       assertTrue(r.body.organic_claim_gate === undefined, "pak-on-14: no gate key when nothing was stripped");
 
       // flag on + verified: written as given
@@ -338,11 +338,11 @@ export async function runOrganicClaimGateS3bTests(opts: { log?: boolean } = {}):
       const OLD = "Gammel tekst fra Google om en gård som selger fisk og skalldyr langs kysten hele året.";
       const GP = (v: string) => ({ source_type: "google_places", value: v, fetched_at: "2026-01-01T00:00:00.000Z" });
       const HP = (v: string) => ({ source_type: "website_homepage", value: v, fetched_at: "2026-01-01T00:00:00.000Z" });
-      const ORGANIC_PAGE_ABOUT = "Vi driver en liten økologisk gård i Valdres og selger honning, egg og lammekjøtt rett fra gården hele året.";
-      const CLEAN_PAGE_ABOUT = "Vi driver en liten gård i Valdres og selger honning, egg og lammekjøtt rett fra gården hele året.";
+      const ORGANIC_PAGE_ABOUT = "Gården driver en liten økologisk gård i Valdres og selger honning, egg og lammekjøtt rett fra gården hele året.";
+      const CLEAN_PAGE_ABOUT = "Gården driver en liten gård i Valdres og selger honning, egg og lammekjøtt rett fra gården hele året.";
       const page = (about: string, extra = "") =>
         `<html><head><title>Gard</title><meta property="og:description" content="${about}"></head>` +
-        `<body><h1>Gard</h1><p>Vi selger honning, egg og lammekjøtt. ${extra}</p></body></html>`;
+        `<body><h1>Gard</h1><p>Gården selger honning, egg og lammekjøtt. ${extra}</p></body></html>`;
       const hcr = async (id: string, extra: Record<string, unknown> = {}) =>
         knowledgeMod.refreshHomepageContent(db as any, [{ agent_id: id, name: `Gard ${id}`, homepage_url: `https://${id}.example.no` }] as any, {
           dryRun: false, fetchImpl: stubFetch as any, ...extra,

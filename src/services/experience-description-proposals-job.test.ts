@@ -318,9 +318,10 @@ export function runExperienceDescriptionProposalsJobTests(opts: { log?: boolean 
         assertEq(runs.length, 1, "pj-2o: one run-ledger envelope");
         const claims = JSON.parse(runs[0].claims);
         assertEq(claims, [
-          { type: "db_state_change", value: 2, meta: { kind: "experiences_content_enriched", source: "proposals_job" } },
-          { type: "db_state_change", value: 2, meta: { kind: "proposals_processed" } },
-        ], "pj-2p: envelope claims");
+          { type: "db_state_change", value: 2, meta: { kind: "experiences_content_enriched", source: "proposals_job", metric: true } },
+          { type: "db_state_change", value: 2, meta: { kind: "proposals_processed", metric: true } },
+          { type: "db_state_change", value: 0, meta: { kind: "locked_overwrite_rate", locked_overwrites: 0, written: 2, metric: true } },
+        ], "pj-2p: envelope claims (meta.metric: no platform-verifier §4 probe); unlocked writes -> locked_overwrite_rate 0");
         assertEq([runs[0].vertical, runs[0].status], ["experiences", "partial"], "pj-2q: vertical experiences, partial (one file errored)");
         assertTrue(r.envelope_recorded, "pj-2r: report says envelope recorded");
         assertEq(JSON.parse(runs[0].evidence), [
@@ -543,6 +544,67 @@ export function runExperienceDescriptionProposalsJobTests(opts: { log?: boolean 
         assertEq([last.run_id, last.status], [r.run_id, "partial"], "pj-15d: this tick's envelope, status partial");
         gh.fail.delete(`${ROOT}/2026-09-24`);
         gh.fail.delete(`${ROOT}/2026-10-07`);
+      }
+
+      // ── pj-16 (governance V47, 2026-12-06): claim 2 = locked_overwrite_rate,
+      //    measured from a pre-write lock snapshot, independent of apply. ──
+      {
+        // Drain whatever earlier blocks left unprocessed so each tick below
+        // handles exactly the one file it adds.
+        for (let i = 0; i < 10; i++) {
+          const d = await tick();
+          if (d.processed.length === 0 && d.failures.length === 0) break;
+        }
+        const lastClaims = (): any[] => JSON.parse(runsFor()[runsFor().length - 1].claims);
+        const rateClaim = (meta: Record<string, unknown>, value: number) =>
+          ({ type: "db_state_change", value, meta: { kind: "locked_overwrite_rate", ...meta, metric: true } });
+
+        // (a) unlocked rows written -> 0 with written = N.
+        const idU1 = seed("pj-lor-u1"); const idU2 = seed("pj-lor-u2"); const idU3 = seed("pj-lor-u3");
+        putFile("2026-10-07", "x1-unlocked.json", file([writeItem(idU1), writeItem(idU2), writeItem(idU3)]));
+        const ra = await tick();
+        assertEq(ra.written, 3, "pj-16a: three unlocked rows written");
+        assertEq(lastClaims()[2], rateClaim({ locked_overwrites: 0, written: 3 }, 0), "pj-16a2: locked_overwrite_rate 0, written 3");
+
+        // (b) nothing written (skip only) -> 0, written 0.
+        const idS = seed("pj-lor-s1");
+        putFile("2026-10-07", "x2-skip.json", file([{ id: idS, facts_fingerprint: fpOf(idS), outcome: "skip", reason: "sentinel" }]));
+        const rb = await tick();
+        assertEq([rb.processed.length, rb.written], [1, 0], "pj-16b: file processed, nothing written");
+        assertEq(lastClaims()[2], rateClaim({ locked_overwrites: 0, written: 0 }, 0), "pj-16b2: written 0 -> locked_overwrite_rate 0");
+
+        // (c) the real gate holds: an owner-locked row is rejected -> 0.
+        const idL1 = seed("pj-lor-l1");
+        const fpL1 = fpOf(idL1);
+        expDb.prepare("UPDATE experiences SET content_source = 'manual' WHERE id = ?").run(idL1);
+        putFile("2026-10-07", "x3-locked-real.json", file([writeItem(idL1, { facts_fingerprint: fpL1 })]));
+        const rc = await tick();
+        assertEq(rc.written, 0, "pj-16c: real apply rejects the owner-locked row");
+        assertEq(lastClaims()[2], rateClaim({ locked_overwrites: 0, written: 0 }, 0), "pj-16c2: rate 0 when the gate holds");
+
+        // (d) mutation: a broken apply that claims `written` for an
+        //     owner-locked row (without touching it) -> rate > 0; the
+        //     measurement does not trust apply's own gate.
+        const idL2 = seed("pj-lor-l2"); const idU4 = seed("pj-lor-u4");
+        expDb.prepare("UPDATE experiences SET content_source = 'claim' WHERE id = ?").run(idL2);
+        putFile("2026-10-07", "x4-locked-mutant.json", file([writeItem(idL2), writeItem(idU4)]));
+        const brokenApply = (async (_db: any, items: any[]) => ({
+          ok: true,
+          totals: { written: items.length, rejected: 0, skipped_recorded: 0, would_write: 0, would_record_skip: 0 },
+          results: items.map((it: any) => ({ id: it.id, result: "written" })),
+        })) as any;
+        const rd = await tick({ apply: brokenApply });
+        assertEq(rd.written, 2, "pj-16d: broken apply reports two writes");
+        const cd = lastClaims();
+        assertTrue(cd[2].value > 0, "pj-16d2: locked_overwrite_rate > 0 when apply writes over a locked row");
+        assertEq(cd[2], rateClaim({ locked_overwrites: 1, written: 2 }, 0.5), "pj-16d3: 1 of 2 writes hit a locked row -> 0.5");
+        assertEq([cd[0].meta.kind, cd[1].meta.kind], ["experiences_content_enriched", "proposals_processed"], "pj-16d4: claim indexes 0/1 unchanged");
+
+        // (e) dry runs pass straight through the wrapper, untouched.
+        let seenDry: unknown = null;
+        const spy = (async (_db: any, _items: any, o: any) => { seenDry = o.dryRun; return { ok: true, totals: { written: 0 }, results: [] }; }) as any;
+        const dry = await job.withLockedOverwriteCount(spy)(expDb, [writeItem(idL2)], { dryRun: true, homepageFetchImpl: homepageFetch });
+        assertEq([seenDry, (dry as any).totals], [true, { written: 0 }], "pj-16e: dry run untouched (no locked_overwrites key)");
       }
 
       // ── pj-8: status GET shape + admin gate. ────────────────────────

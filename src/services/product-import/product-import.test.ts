@@ -26,6 +26,25 @@
  * finally).
  */
 
+/**
+ * Best-of-N wall-clock timing for linearity guards: runs fn up to `attempts`
+ * times, stops early once one run is under limitMs, returns the fastest run.
+ * A quadratic scanner is tens of seconds slower on these inputs, so it still
+ * fails every attempt; runner noise (one slow run) no longer does.
+ */
+function bestOf<T>(limitMs: number, fn: () => T, attempts = 3): { ms: number; result: T } {
+  let best = Infinity;
+  let result!: T;
+  for (let i = 0; i < attempts; i++) {
+    const t0 = Date.now();
+    result = fn();
+    const ms = Date.now() - t0;
+    if (ms < best) best = ms;
+    if (best < limitMs) break;
+  }
+  return { ms: best, result };
+}
+
 export interface TestSummary {
   passed: number;
   failed: number;
@@ -265,11 +284,15 @@ export function runProductImportTests(opts: { log?: boolean } = {}): Promise<Tes
         r.products.map((x) => [x.name, x.price_nok, x.unit, x.price_is_from, x.source_url]),
         [
           ["Lammelår", 289, "kg", false, "https://butikk.no/products/lammelar"],
-          ["Honning & propolis", 120, "g", true, "https://butikk.no/products/honning"],
-          ["Gavekort", null, null, false, "https://butikk.no/products/gavekort"],
+          ["Honning & propolis", 120, "pakke", true, "https://butikk.no/products/honning"],
         ],
-        "AC3 shopify: names, prices, units, from-price, source_url",
+        "AC3 shopify: names, prices, units, from-price, source_url (a 250 g variant is the pack, not the price unit)",
       );
+      assertEq(r.products.map((x) => [x.pack_size, x.rules]), [[null, []], ["250 g", ["unit_pack_weight"]]],
+        "AC3 shopify: «1 kg» keeps kg; «250 g» → pack_size + unit_pack_weight");
+      // dev-request 2026-11-29-rfb-vareforslag-uten-abonnement-og-gavekort-…: a gift card is no proposal.
+      assertEq(r.excluded.map((x) => [x.name, x.reason, x.source_url]), [["Gavekort", "excluded_gift_card", "https://butikk.no/products/gavekort"]],
+        "AC3 shopify: «Gavekort» excluded as a gift card");
       assertEq(f.calls.length, 2, "AC3 shopify: stops at tier 1 (robots + products.json)");
     }
 
@@ -455,7 +478,9 @@ export function runProductImportTests(opts: { log?: boolean } = {}): Promise<Tes
         wooItem({ name: "Veterinærtreff (91) på Kringler Gjestegård 3.april 2027", type: "variable", is_password_protected: true, permalink: "https://gardwoo2.no/nettbutikk/veterinaertreff/", prices: { price: "285000", price_range: { min_amount: "285000", max_amount: "465000" } } }),
         wooItem({ name: "Operapub på gården fredag 18. desember", permalink: "https://gardwoo2.no/nettbutikk/operapub/", categories: [{ name: "Arrangement" }], prices: { price: "37500" } }),
         wooItem({ name: "Ostesmaking for grupper", permalink: "https://gardwoo2.no/nettbutikk/ostesmaking/", prices: { price: "45000" } }),
-        wooItem({ name: "Gavekort hos partner", type: "external", is_purchasable: false, permalink: "https://gardwoo2.no/produkt/gavekort/", prices: { price: "50000" } }),
+        // External/affiliate product: never purchasable here, keeps its real price. (Was «Gavekort hos partner»;
+        // gift cards are excluded since dev-request 2026-11-29-rfb-vareforslag-uten-abonnement-og-gavekort-….)
+        wooItem({ name: "Spekeskinke hos partner", type: "external", is_purchasable: false, permalink: "https://gardwoo2.no/produkt/spekeskinke/", prices: { price: "50000" } }),
       ];
       const f = makeFetch({
         "https://gardwoo2.no/robots.txt": ROBOTS_OPEN,
@@ -471,7 +496,7 @@ export function runProductImportTests(opts: { log?: boolean } = {}): Promise<Tes
           ["Julepølser 500 g", 115, false, []],
           ["Gammel stabbur-pris", null, false, ["price_not_purchasable"]],
           ["Kjøttpakke", 1200, true, []],
-          ["Gavekort hos partner", 500, false, []],
+          ["Spekeskinke hos partner", 500, false, []],
         ],
         "rules woo: not purchasable / price 0 → no price; normal item unchanged; variation range → lowest + from",
       );
@@ -889,36 +914,24 @@ export function runProductImportTests(opts: { log?: boolean } = {}): Promise<Tes
         size += c.length;
       }
       const grid = HTML(`<section class="grid">${cards.join("")}</section>`);
-      let t0 = Date.now();
-      const parsedGrid = assoc.parsePageBlocks(grid);
-      let ms = Date.now() - t0;
+      let { ms, result: parsedGrid } = bestOf(1500, () => assoc.parsePageBlocks(grid));
       assertTrue(parsedGrid.text.length > 500_000 && ms < 1500, `B1 parsePageBlocks: 2 MB product grid in ${ms} ms (< 1500)`);
       const brs = "<p>" + "<br>x".repeat(200_000) + "</p>";
-      t0 = Date.now();
-      assoc.parsePageBlocks(brs);
-      ms = Date.now() - t0;
+      ms = bestOf(1500, () => assoc.parsePageBlocks(brs)).ms;
       assertTrue(ms < 1500, `B1 parsePageBlocks: <br>x × 200k in ${ms} ms (< 1500)`);
       const paras = "<p>Litt tekst om gården og varene våre.</p>".repeat(45_000);
-      t0 = Date.now();
-      assoc.parsePageBlocks(paras);
-      ms = Date.now() - t0;
+      ms = bestOf(1500, () => assoc.parsePageBlocks(paras)).ms;
       assertTrue(ms < 1500, `B1 parsePageBlocks: ${(paras.length / 1e6).toFixed(1)} MB of <p> in ${ms} ms (< 1500)`);
     }
     {
       // N2: unclosed tags / scripts from a third-party page stay linear.
       const evilTime = '<time class="'.repeat(80_000);
-      let t0 = Date.now();
-      const blog = assoc.isBlogPostPage("https://gard.no/x", '<article class="type-post">' + evilTime);
-      let ms = Date.now() - t0;
+      let { ms, result: blog } = bestOf(1000, () => assoc.isBlogPostPage("https://gard.no/x", '<article class="type-post">' + evilTime));
       assertTrue(blog === false && ms < 1000, `N2 isBlogPostPage: unclosed <time class=" × 80k in ${ms} ms (< 1000)`);
       const evilScript = '<script type="application/ld+json">{"@type":"BlogPosting"'.repeat(40_000);
-      t0 = Date.now();
-      assoc.isBlogPostPage("https://gard.no/x", evilScript);
-      ms = Date.now() - t0;
+      ms = bestOf(1000, () => assoc.isBlogPostPage("https://gard.no/x", evilScript)).ms;
       assertTrue(ms < 1000, `N2 isBlogPostPage: unclosed ld+json scripts × 40k in ${ms} ms (< 1000)`);
-      t0 = Date.now();
-      assoc.parsePageBlocks(evilTime);
-      ms = Date.now() - t0;
+      ms = bestOf(1000, () => assoc.parsePageBlocks(evilTime)).ms;
       assertTrue(ms < 1000, `N2 parsePageBlocks: unclosed <time class=" × 80k in ${ms} ms (< 1000)`);
     }
     {
@@ -972,9 +985,7 @@ export function runProductImportTests(opts: { log?: boolean } = {}): Promise<Tes
         ["<p x=\"<\">", '<p x="<">t</p>'.repeat(150_000)],
       ];
       for (const [label, input] of cases) {
-        const t0 = Date.now();
-        assoc.parsePageBlocks(input);
-        const ms = Date.now() - t0;
+        const { ms } = bestOf(1500, () => assoc.parsePageBlocks(input));
         assertTrue(ms < 1500, `R1 parsePageBlocks: ${label} (${(input.length / 1e6).toFixed(1)} MB) in ${ms} ms (< 1500)`);
       }
     }
@@ -1183,6 +1194,195 @@ export function runProductImportTests(opts: { log?: boolean } = {}): Promise<Tes
       assertEq([st.productImportStockReadEnabled({}), st.productImportStockReadEnabled({ PRODUCT_IMPORT_STOCK_READ_ENABLED: "yes" }),
         st.productImportStockReadEnabled({ PRODUCT_IMPORT_STOCK_READ_ENABLED: "1" }), st.productImportStockReadEnabled({ PRODUCT_IMPORT_STOCK_READ_ENABLED: "true" })],
         [false, false, true, true], "stock flag: default off; 1/true on");
+
+      // ── Variant names (point 2): listed on the product, never products ──
+      const vName = ["B1", "B2", "B3", "B4", "B5", "B6", "B8", "B9"];
+      const vFx = () => makeFetch({
+        "https://varianter.no/robots.txt": { body: "User-agent: *\nDisallow:\n", contentType: "text/plain" },
+        "https://varianter.no/products.json?limit=250": {
+          contentType: "application/json",
+          body: JSON.stringify({
+            products: [
+              {
+                title: "Bivoksark XL", handle: "bivoksark-xl",
+                variants: vName.map((t, i) => ({ title: i === 0 ? `  B1 ` : t, price: "149.00", available: t !== "B5" }))
+                  .concat([{ title: "B2", price: "149.00", available: true }]), // a duplicate name
+              },
+              { title: "Honning", handle: "honning", variants: [{ title: "Default Title", price: "120.00", available: true }] },
+              { title: "Lys", handle: "lys", variants: [{ title: "Rød &amp; hvit", price: "50.00" }, { title: "Default Title", price: "50.00" }] },
+            ],
+          }),
+        },
+      });
+      robots.__clearRobotsCacheForTesting();
+      const vOff = await ex.extractProductsFromWebsite("https://varianter.no", { fetchImpl: vFx().impl, llm: noLlm, env: {} });
+      robots.__clearRobotsCacheForTesting();
+      const vOn = await ex.extractProductsFromWebsite("https://varianter.no", { fetchImpl: vFx().impl, llm: noLlm, env: { PRODUCT_IMPORT_STOCK_READ_ENABLED: "1" } });
+      const vOf = (r: typeof vOff, n: string) => r.products.find((c) => c.name === n);
+      assertEq(vOff.products.length, 3, "variants: one candidate per product (variants are not products)");
+      assertEq(vOf(vOff, "Bivoksark XL")?.variant_names, vName, "variants: flag off → all 8 names, trimmed, deduped, in source order");
+      assertEq(vOf(vOn, "Bivoksark XL")?.variant_names, vName.filter((n) => n !== "B5"), "variants: flag on → the sold-out variant (B5) left out, 7 names");
+      assertEq("variant_names" in (vOf(vOff, "Honning") ?? {}), false, "variants: «Default Title» single variant → no variant_names");
+      assertEq("variant_names" in (vOf(vOff, "Lys") ?? {}), false, "variants: one real name + «Default Title» → not a list");
+      assertEq(vOff.products.some((c) => "variant_options" in c), false, "variants: parse-time options never leave the extractor");
+      assertEq(st.shopifyVariantOptions([{ title: "Rød &amp; hvit", available: false }, { title: "Default Title" }, { title: " " }, { title: 7 }]),
+        [{ name: "Rød & hvit", available: false }], "variants: HTML-decoded; Default Title / empty / non-text left out");
+      assertEq(st.variantNamesFrom([{ name: "A", available: false }, { name: "B", available: false }], true), undefined,
+        "variants: flag on, every variant sold out → no list");
+      assertEq(st.variantNamesFrom([{ name: "A", available: null }, { name: "B", available: false }], false), ["A", "B"],
+        "variants: flag off keeps sold-out names");
+
+      const pv = require("../product-variants") as typeof import("../product-variants");
+      const nm = (n: number) => Array.from({ length: n }, (_, i) => `B${i + 1}`);
+      assertEq([pv.formatVariantList(nm(2), "nb"), pv.formatVariantList(nm(2), "en")], ["Finnes i: B1, B2", "Available in: B1, B2"],
+        "formatVariantList: 2 names, nb and en");
+      assertEq(pv.formatVariantList(nm(10), "nb"), `Finnes i: ${nm(10).join(", ")}`, "formatVariantList: 10 names, no rest");
+      assertEq(pv.formatVariantList(nm(10), "en"), `Available in: ${nm(10).join(", ")}`, "formatVariantList: 10 names en");
+      assertEq(pv.formatVariantList(nm(12), "nb"), `Finnes i: ${nm(10).join(", ")} og 2 til`, "formatVariantList: 12 names → ten + «og 2 til»");
+      assertEq(pv.formatVariantList(nm(12), "en"), `Available in: ${nm(10).join(", ")} and 2 more`, "formatVariantList: 12 names → ten + «and 2 more»");
+      assertEq([pv.formatVariantList(["B1"], "nb"), pv.formatVariantList([], "en"), pv.formatVariantList(undefined, "nb"), pv.formatVariantList("B1" as any, "nb")],
+        [null, null, null, null], "formatVariantList: < 2 names or not a list → null");
+      assertEq([pv.variantNamesToJson(["B1"]), pv.variantNamesToJson(["B1", "B2"]), pv.variantNamesFromJson("[\"B1\",\"B2\"]"), pv.variantNamesFromJson("{bad"), pv.variantNamesFromJson(null)],
+        [null, "[\"B1\",\"B2\"]", ["B1", "B2"], undefined, undefined], "variant names: DB form round-trips; < 2 / bad JSON → none");
+    }
+
+    // ── The shop's own category follows the candidate (dev-request ────────
+    //    2026-11-29-rfb-alkoholregel-kjenner-ikke-igjen-olnavn, spec 3) ────
+    {
+      const st = require("./structured") as typeof import("./structured");
+      const oiMod = require("./owner-import") as typeof import("./owner-import");
+      const hosts = ex.allowedHostsFor("gard.no");
+      const wooRow = (name: string, cats: string[]) => ({
+        name, permalink: `https://gard.no/p/${encodeURIComponent(name)}`, is_purchasable: true,
+        prices: { price: "4900", currency_code: "NOK", currency_minor_unit: 2 }, categories: cats.map((n) => ({ name: n })),
+      });
+      const woo = st.parseWooStoreProducts(JSON.stringify([
+        wooRow("Fjellbekk 0,33 l", ["Bryggeriet"]),
+        wooRow("Fjellbekk alkoholfri 0,33 l", ["Bryggeriet"]),
+        wooRow("Arbeidspils (alkoholfri)", ["Bryggeriet"]),
+        wooRow("Gårdspils", ["Bryggeriet"]),
+        wooRow("Lys 0,5 l", ["Fra bryggeriet"]),
+        wooRow("Ossobuco", ["Kjøtt"]),
+        // Review B2: a pairing category on food is no drink category.
+        wooRow("Hvitmuggost 200 g", ["Ost", "Passer til vin"]),
+        wooRow("Spekepølse 300 g", ["Spekemat", "Til øl"]),
+        // Review B1: «bier» are bees.
+        wooRow("Honning 500 g", ["Fra våre bier"]),
+        wooRow("Honning 250 g", ["Bier"]),
+        // A drink category among other categories, and with a joiner.
+        wooRow("Fjellbekk 0,5 l", ["Nyheter", "Øl og cider"]),
+        wooRow("Fjellbekk 0,75 l", ["Bryggeri"]),
+        wooRow("Amber", ["Drikke"]),
+        // Food by its name is not marked by the brewery category; a soft drink without «alkoholfri» is.
+        wooRow("Lammepølse 500 g", ["Bryggeriet"]),
+        wooRow("Sitronbrus 0,33 l", ["Bryggeriet"]),
+      ]), "https://gard.no", hosts);
+      const rulesOf = (n: string) => woo.find((c) => c.name === n)?.rules ?? null;
+      assertEq(["Hvitmuggost 200 g", "Spekepølse 300 g", "Honning 500 g", "Honning 250 g", "Lammepølse 500 g"].map(rulesOf), [[], [], [], [], []],
+        "B1/B2 woo: food in «Ost» + «Passer til vin», «Spekemat» + «Til øl», «Fra våre bier», «Bier», and a sausage in «Bryggeriet», carry no alcohol mark");
+      assertEq(["Fjellbekk 0,5 l", "Fjellbekk 0,75 l", "Amber", "Sitronbrus 0,33 l"].map(rulesOf),
+        [["flag_alcohol", "flag_alcohol_category"], ["flag_alcohol", "flag_alcohol_category"], ["flag_alcohol", "flag_alcohol_category"], ["flag_alcohol", "flag_alcohol_category"]],
+        "B2 woo: «Øl og cider» (next to «Nyheter»), «Bryggeri», an ambiguous beer word in «Drikke», and a drink without «alkoholfri» in «Bryggeriet», are marked");
+      assertEq(["Hvitmuggost 200 g", "Spekepølse 300 g", "Honning 500 g", "Honning 250 g", "Lammepølse 500 g"].map((n) => oiMod.publishBlockReason(n, 49, [], rulesOf(n) ?? [])),
+        [null, null, null, null, null], "B1/B2 woo: publishBlockReason lets the food rows through");
+      assertEq(rulesOf("Fjellbekk 0,33 l"), ["flag_alcohol", "flag_alcohol_category"], "olnavn woo: «Bryggeriet» + unknown name → flag_alcohol + flag_alcohol_category");
+      assertEq(rulesOf("Lys 0,5 l"), ["flag_alcohol", "flag_alcohol_category"], "olnavn woo: «Fra bryggeriet» is a brewery category too");
+      assertEq(rulesOf("Gårdspils"), ["flag_alcohol"], "olnavn woo: «Gårdspils» is alcohol by its name (no category mark needed)");
+      assertEq([rulesOf("Fjellbekk alkoholfri 0,33 l"), rulesOf("Arbeidspils (alkoholfri)"), rulesOf("Ossobuco")], [[], [], []],
+        "olnavn woo: marked alkoholfri, and food in a food category, carry no alcohol mark");
+      const block = (n: string) => oiMod.publishBlockReason(n, 49, [], rulesOf(n) ?? []);
+      assertEq(["Fjellbekk 0,33 l", "Lys 0,5 l", "Gårdspils", "Fjellbekk alkoholfri 0,33 l", "Arbeidspils (alkoholfri)", "Ossobuco"].map(block),
+        ["alcohol", "alcohol", "alcohol", null, null, null], "olnavn: publishBlockReason refuses the category-marked and the beer names, not the alkoholfri ones or food");
+      assertEq(oiMod.publishBlockReason("Fjellbekk 0,33 l", 49, []), null, "olnavn: without the stored rules the name alone is unknown (the mark is what carries the category)");
+      assertEq(oiMod.publishBlockReason("Omvisning på gården", 200, [], ["flag_alcohol_category"]), "service", "olnavn: a service stays a service even with the mark");
+
+      // Shopify: product_type and tags (array or comma string), each label read on its own.
+      const shop = st.parseShopifyProductsJson(JSON.stringify({ products: [
+        { title: "Fjellbekk 0,33 l", handle: "a", product_type: "Øl", variants: [{ title: "Default Title", price: "49.00" }] },
+        { title: "Fjellbekk 0,5 l", handle: "b", product_type: "", tags: ["Kurs", "Bryggeriet"], variants: [{ title: "Default Title", price: "49.00" }] },
+        { title: "Fjellbekk 0,75 l", handle: "c", tags: "Jul, Bryggeri", variants: [{ title: "Default Title", price: "49.00" }] },
+        { title: "Fjellbekk alkoholfri 0,33 l", handle: "d", product_type: "Bryggeriet", variants: [{ title: "Default Title", price: "49.00" }] },
+        { title: "Kjevle m/belegg og lager", handle: "e", product_type: "Bakervarer", tags: ["Lefse"], variants: [{ title: "Default Title", price: "49.00" }] },
+        { title: "Honning", handle: "f", tags: ["Kurs"], variants: [{ title: "Default Title", price: "49.00" }] },
+      ] }), "https://gard.no", hosts);
+      assertEq(shop.map((c) => [c.name, c.rules]), [
+        ["Fjellbekk 0,33 l", ["flag_alcohol", "flag_alcohol_category"]],
+        ["Fjellbekk 0,5 l", ["flag_alcohol", "flag_alcohol_category"]],
+        ["Fjellbekk 0,75 l", ["flag_alcohol", "flag_alcohol_category"]],
+        ["Fjellbekk alkoholfri 0,33 l", []],
+        ["Kjevle m/belegg og lager", []],
+        ["Honning", []],
+      ], "olnavn shopify: product_type «Øl» and tags «Bryggeriet»/«Bryggeri» mark alcohol; a «Kurs» tag neither hides it nor excludes the row; alkoholfri and food unmarked");
+      assertEq(st.shopifyCategoryLabels({ product_type: " Øl ", tags: "Jul, ,Bryggeri" }), ["Øl", "Jul", "Bryggeri"], "olnavn shopify: labels from product_type and comma tags");
+
+      // Review B2 (Shopify): pairing tags on food do not mark it; review B1: a «bier» tag is bees.
+      const v49 = [{ title: "Default Title", price: "49.00" }];
+      const food = st.parseShopifyProductsJson(JSON.stringify({ products: [
+        { title: "Hvitmuggost 200 g", handle: "g", product_type: "Ost", tags: ["Ost", "Passer til vin"], variants: v49 },
+        { title: "Spekepølse 300 g", handle: "h", tags: "Spekemat, Til øl", variants: v49 },
+        { title: "Rakfisk", handle: "i", tags: ["Akevittmat"], variants: v49 },
+        { title: "Kjeks til ost", handle: "j", tags: ["Vin og ost"], variants: v49 },
+        { title: "Sjokolade", handle: "k", tags: ["Gin"], variants: v49 },
+        { title: "Honning 500 g", handle: "l", product_type: "Bier", tags: ["Fra våre bier"], variants: v49 },
+        { title: "Fjellbekk 0,33 l", handle: "m", product_type: "Drikke", tags: ["Passer til vin", "Øl og cider"], variants: v49 },
+      ] }), "https://gard.no", hosts);
+      assertEq(food.map((c) => [c.name, c.rules, oiMod.publishBlockReason(c.name, 49, [], c.rules)]), [
+        ["Hvitmuggost 200 g", [], null],
+        ["Spekepølse 300 g", [], null],
+        ["Rakfisk", [], null],
+        ["Kjeks til ost", [], null],
+        ["Sjokolade", [], null],
+        ["Honning 500 g", [], null],
+        ["Fjellbekk 0,33 l", ["flag_alcohol", "flag_alcohol_category"], "alcohol"],
+      ], "B1/B2 shopify: «Passer til vin», «Til øl», «Akevittmat», «Vin og ost», «Gin» on food and «Bier» on honey do not mark it; «Øl og cider» next to a pairing tag does");
+
+      // The label rule on its own: a drink category and nothing else.
+      const banMod = require("../cart-item-ban") as typeof import("../cart-item-ban");
+      const drinkLabels = ["Bryggeriet", "Bryggeri", "Fra bryggeriet", "Vårt bryggeri", "Mikrobryggeri", "Øl", "Øl og cider", "Øl & sider", "Vin",
+        "Likører", "Brennevin", "Juleøl", "Sideriet", "Gin", "Alkoholholdige drikker", "Drikke"];
+      const otherLabels = ["Passer til vin", "Til øl", "Akevittmat", "Vin og ost", "Fra våre bier", "Bier", "Ost", "Spekemat", "Kurs", "Julegaver",
+        "Ciderglass", "Kaffebryggeri", "Alkoholfri drikke", "Øl og brus", "Rogn og rom", ""];
+      assertEq(drinkLabels.filter((l) => !banMod.isDrinkCategoryLabel(l)), [], "B2 label: every drink category label counts");
+      assertEq(otherLabels.filter((l) => banMod.isDrinkCategoryLabel(l)), [], "B2 label: pairing, theme, food and bee labels do not count");
+      assertEq(["Sjokolade", "Lammepølse 500 g", "Kjeks til ost", "Spekepølse 300 g", "Røkt laks 200 g", "Fenalår av bokk"].filter((n) => !banMod.isFoodName(n)), [],
+        "B2 name: food by the food heads and the fish and meat nouns");
+      assertEq(["Fjellbekk 0,33 l", "Sitronbrus 0,33 l", "Sjokolade 0,33 l", "Gavepakke med sjokolade", "Varm sjokolade", "Solaris", "Chablis", "Lys 0,5 l", "Rakfisk"].filter((n) => banMod.isFoodName(n)), [],
+        "B2 name: an unknown name, a drink sign, a gift pack, a served drink and a grape or wine name are not food names");
+      type LabelRow = [name: string, labels: string[], want: boolean];
+      const labelRows: LabelRow[] = [
+        ["Fjellbekk 0,33 l", ["Bryggeriet"], true],
+        ["Fjellbekk 0,33 l", ["Bryggeri"], true],
+        ["Fjellbekk 0,33 l", ["Fra bryggeriet"], true],
+        ["Fjellbekk 0,33 l", ["Øl"], true],
+        ["Fjellbekk 0,33 l", ["Øl og cider"], true],
+        ["Fjellbekk 0,33 l", ["Passer til vin", "Øl"], true],
+        ["Solaris", ["Vin"], true],
+        ["Fjellbekk alkoholfri 0,33 l", ["Bryggeriet"], false],
+        ["Eplemost 1 l", ["Sideriet"], false],
+        ["Fjellbekk 0,33 l", ["Passer til vin"], false],
+        ["Fjellbekk 0,33 l", ["Til øl"], false],
+        ["Fjellbekk 0,33 l", ["Fra våre bier"], false],
+        ["Fjellbekk 0,33 l", ["Drikke"], false],
+        ["Fjellbekk 0,33 l", [], false],
+        ["Hvitmuggost 200 g", ["Ost", "Passer til vin"], false],
+        ["Spekepølse 300 g", ["Spekemat", "Til øl"], false],
+        ["Rakfisk", ["Akevittmat"], false],
+        ["Kjeks til ost", ["Vin og ost"], false],
+        ["Sjokolade", ["Gin"], false],
+        ["Honning 500 g", ["Fra våre bier"], false],
+        ["Honning 500 g", ["Bier"], false],
+        ["Lammepølse 500 g", ["Bryggeriet"], false],
+        ["Røkt laks 200 g", ["Fisk", "Akevitt"], false],
+        ["Fenalår av bokk", ["Bryggeriet"], false],
+        // Known limits (fail-closed): a bare drink label on a name the food words do not know, and a drink without «alkoholfri».
+        ["Rakfisk", ["Gin"], true],
+        ["Sitronbrus 0,33 l", ["Bryggeriet"], true],
+        // The name already says alcohol: no category mark is needed.
+        ["Gårdspils", ["Bryggeriet"], false],
+      ];
+      for (const [n, labels, want] of labelRows) {
+        assertEq(rulesMod.shopCategorySaysAlcohol(n, labels), want, `B2 rule: «${n}» with labels ${JSON.stringify(labels)} → ${want ? "alcohol by its category" : "no category mark"}`);
+      }
     }
 
     // ── AC1 + flag: the dry-run endpoint ───────────────────────────────────
@@ -1404,6 +1604,111 @@ export function runProductImportTests(opts: { log?: boolean } = {}): Promise<Tes
           `INSERT OR IGNORE INTO product_import_run_results (run_id, agent_id, outcome, result_json) VALUES (?, 'pr5-a1', 'ok', '{}')`,
         ).run(run5.run_id);
         assertEq((db.prepare(`SELECT COUNT(*) AS n FROM product_import_run_results WHERE run_id = ?`).get(run5.run_id) as any).n, 4, "R2-5: the (run_id, agent_id) key keeps one row");
+      }
+      // ── Pack size is not the price unit (dev-request 2026-11-30-rfb-vareforslag-pakkestorrelse-lest-som-prisenhet) ──
+      {
+        const st = require("./structured") as typeof import("./structured");
+        const oi = require("./owner-import") as typeof import("./owner-import");
+        const hosts = ex.allowedHostsFor("hommelstad.no");
+        const shop = (name: string, variants: Array<[string, string]>) =>
+          st.parseShopifyProductsJson(JSON.stringify({ products: [
+            { title: name, handle: "v", variants: variants.map(([title, price]) => ({ title, price })) },
+          ] }), "https://hommelstad.no", hosts)[0]!;
+        const pub = (c: import("./structured").ProductCandidate) => oi.formatPrice(c.price_nok, c.unit, c.price_is_from, false);
+
+        // AK1: «Ca. 400 g» (165 kr) / «Ca. 600 g» → pakke, pack_size, unit_pack_weight, no «/g».
+        const indre = shop("Indrefilet", [["Ca. 400 g", "165.00"], ["Ca. 600 g", "245.00"]]);
+        assertEq([indre.unit, indre.pack_size, indre.rules, indre.price_nok, indre.price_is_from], ["pakke", "Ca. 400 g", ["unit_pack_weight"], 165, true],
+          "AK1: «Ca. 400 g» cheapest → pakke + pack_size «Ca. 400 g» + unit_pack_weight");
+        assertEq(pub(indre), "fra kr 165/pakke", "AK1: formatPrice has no «/g»");
+        assertTrue(!/\/g\b/.test(pub(indre) ?? ""), "AK1: no «/g» in the price text");
+        const deig = shop("Kjøttdeig", [["Ca. 500 gram", "92.00"], ["Ca. 1 kilo", "180.00"]]);
+        assertEq([deig.unit, deig.pack_size], ["pakke", "Ca. 500 gram"], "AK1: «Ca. 500 gram» → pakke");
+
+        // AK2: sizes other than one kilo are not kg.
+        for (const [t, p] of [["Ca. 6 kilo", "7320.00"], ["Ca. 0.6 kilo", "828.00"], ["Ca. 0.5 kilo", "131.00"], ["2 kilo", "59.00"], ["Ca. 0,5 kg", "131.00"], ["1000 g", "200.00"], ["0.5 l", "60.00"]] as Array<[string, string]>) {
+          const c = shop("Vare", [[t, p]]);
+          assertEq([c.unit, c.pack_size, c.rules], ["pakke", t, ["unit_pack_weight"]], `AK2: «${t}» → pakke, not a unit price`);
+          assertTrue(!/\/(kg|g|l)\b/.test(pub(c) ?? ""), `AK2: «${t}» price text has no /kg, /g or /l`);
+        }
+        assertEq(pub(shop("Hommelstad Reserve, hel skinke u/ben", [["Ca. 6 kilo", "7320.00"], ["Ca. 8 kilo", "9760.00"]])), "fra kr 7320/pakke", "AK2: «Ca. 6 kilo» → «fra kr 7320/pakke»");
+
+        // AK3: one unit keeps its unit.
+        for (const [t, want] of [["Ca. 1 kilo", "kg"], ["1 kg", "kg"], ["Kg", "kg"], ["1,0 kg", "kg"], ["1 l", "l"], ["Stk", "stk"], ["Pakke", "pakke"], ["pr kg", "kg"]] as Array<[string, string]>) {
+          const c = shop("Vare", [[t, "189.00"]]);
+          assertEq([c.unit, c.pack_size, c.rules], [want, null, []], `AK3: «${t}» → ${want}`);
+        }
+        assertEq(pub(shop("Bogstek", [["Ca. 1 kilo", "189.00"]])), "kr 189/kg", "AK3: «Ca. 1 kilo» → «kr 189/kg»");
+        const dt = shop("Lammelår kr/kg", [["Default Title", "289.00"]]);
+        assertEq([dt.unit, dt.pack_size, dt.rules], ["kg", null, []], "AK3: «Default Title» + «kr/kg» in the name → kg");
+        const noSize = shop("Spekeskinke", [["Hel", "1890.00"], ["Halv", "990.00"]]);
+        assertEq([noSize.unit, noSize.pack_size, noSize.rules], [null, null, []], "AK3: no size, no unit in the name → no unit (as before)");
+        // The name path: «kr/kg» is a unit price (above), «pr 100 g» is neither per gram nor a pack.
+        const nameA = shop("Kjøttdeig à 500 g", [["Default Title", "92.00"]]);
+        assertEq([nameA.unit, nameA.pack_size, nameA.rules], [null, null, []], "name: «à 500 g» → no unit (unchanged: detectPriceUnit does not read «à»)");
+        const name100 = shop("Spekepølse, pris pr 100 g", [["Default Title", "39.00"]]);
+        assertEq([name100.unit, name100.pack_size, name100.rules], [null, null, ["unit_unstated_dropped"]], "name: «pr 100 g» → no unit (not per gram, not a pack)");
+
+        // Review B1 (lokal#1708): a name that states a price PER kg / l keeps that unit even when it
+        // also writes a weight other than one («ca 10 kg, pris pr kg») — as before main and as
+        // llm.ts packWeightRule. Never «kr 159» with no unit (reads as the whole animal for 159).
+        for (const [n, v, want] of [
+          ["Halvt lam ca 10 kg, pris pr kg", "Default Title", "kg"],
+          ["Lammeskrott 10 kg kr/kg", "Default Title", "kg"],
+          ["Halv gris ca 40 kg – pris pr kg", "Hel", "kg"],
+          ["Saft pr liter 0,5 l", "Default Title", "l"],
+        ] as Array<[string, string, string]>) {
+          const c = shop(n, [[v, "159.00"]]);
+          assertEq([c.unit, c.pack_size, c.rules], [want, null, []], `B1: «${v}» + «${n}» → ${want}`);
+        }
+        assertEq(pub(shop("Halvt lam ca 10 kg, pris pr kg", [["Default Title", "159.00"]])), "kr 159/kg", "B1: «pris pr kg» → «kr 159/kg», not «kr 159»");
+        // The variant's weight with «pris pr kg» in the name is the per-kg price too (as before main).
+        const varKg = shop("Halvt lam, pris pr kg", [["Ca. 10 kg", "159.00"]]);
+        assertEq([varKg.unit, varKg.pack_size, varKg.rules], ["kg", null, []], "B1: variant «Ca. 10 kg» + name «pris pr kg» → kg");
+        // g is not kept on «pr 100 g»: that is a price per 100 g, not per gram.
+        const g100 = shop("Spekepølse 300 g, pris pr 100 g", [["Default Title", "39.00"]]);
+        assertEq([g100.unit, g100.pack_size], [null, null], "B1: «pr 100 g» still sets no «/g»");
+
+        // WooCommerce: the unit comes from the name only; same rule.
+        const woo = st.parseWooStoreProducts(JSON.stringify([
+          { name: "Storfe kjøttdeig pr kg", permalink: "https://hommelstad.no/p/a", prices: { price: "18900", currency_code: "NOK", currency_minor_unit: 2 } },
+          { name: "Spekepølse, kr pr 100 g", permalink: "https://hommelstad.no/p/b", prices: { price: "3900", currency_code: "NOK", currency_minor_unit: 2 } },
+          { name: "Honning 250 g", permalink: "https://hommelstad.no/p/c", prices: { price: "12000", currency_code: "NOK", currency_minor_unit: 2 } },
+          { name: "Halvt lam ca 10 kg, pris pr kg", permalink: "https://hommelstad.no/p/d", prices: { price: "15900", currency_code: "NOK", currency_minor_unit: 2 } },
+          { name: "Saft pr liter 0,5 l", permalink: "https://hommelstad.no/p/e", prices: { price: "6000", currency_code: "NOK", currency_minor_unit: 2 } },
+        ]), "https://hommelstad.no", hosts);
+        assertEq(woo.map((c) => [c.name, c.unit, c.pack_size, c.rules]), [
+          ["Storfe kjøttdeig pr kg", "kg", null, []],
+          ["Spekepølse, kr pr 100 g", null, null, ["unit_unstated_dropped"]],
+          ["Honning 250 g", null, null, []],
+          ["Halvt lam ca 10 kg, pris pr kg", "kg", null, []],
+          ["Saft pr liter 0,5 l", "l", null, []],
+        ], "woo: «pr kg» → kg; «pr 100 g» → no unit (was «g»); a bare weight in the name sets no unit (as before); B1: «ca 10 kg, pris pr kg» → kg, «pr liter 0,5 l» → l");
+
+        // JSON-LD: referenceQuantity.value is how much the price buys.
+        const ld = (spec: unknown, name = "Vare") => st.parseJsonLdProducts(
+          `<script type="application/ld+json">${JSON.stringify({ "@type": "Product", name, offers: { "@type": "Offer", price: "89", priceCurrency: "NOK", priceSpecification: spec } })}</script>`,
+          "https://hommelstad.no/p", hosts,
+        )[0]!;
+        const ldCases: Array<[unknown, unknown[]]> = [
+          [{ "@type": "UnitPriceSpecification", referenceQuantity: { unitCode: "KGM" } }, ["kg", null, []]],
+          [{ "@type": "UnitPriceSpecification", referenceQuantity: { value: 1, unitCode: "KGM" } }, ["kg", null, []]],
+          [{ "@type": "UnitPriceSpecification", referenceQuantity: { value: "1", unitCode: "LTR" } }, ["l", null, []]],
+          [{ "@type": "UnitPriceSpecification", referenceQuantity: { value: 100, unitCode: "GRM" } }, ["pakke", "100 g", ["unit_pack_weight"]]],
+          [{ "@type": "UnitPriceSpecification", referenceQuantity: { value: 0.5, unitCode: "KGM" } }, ["pakke", "0.5 kg", ["unit_pack_weight"]]],
+          [{ "@type": "UnitPriceSpecification", referenceQuantity: { value: 6, unitCode: "H87" } }, ["stk", null, []]],
+          [{ "@type": "UnitPriceSpecification", referenceQuantity: { unitText: "500 g" } }, ["pakke", "500 g", ["unit_pack_weight"]]],
+          [{ "@type": "UnitPriceSpecification", referenceQuantity: { unitText: "kg" } }, ["kg", null, []]],
+          [{ "@type": "UnitPriceSpecification", unitText: "pr 100 g" }, [null, null, ["unit_unstated_dropped"]]],
+        ];
+        for (const [spec, want] of ldCases) {
+          const c = ld(spec);
+          assertEq([c.unit, c.pack_size, c.rules], want, `jsonld: ${JSON.stringify(spec)} → ${JSON.stringify(want)}`);
+        }
+        // B1: no offer unit → the name; «pris pr kg» keeps kg next to «ca 10 kg».
+        const ldName = ld(undefined, "Halvt lam ca 10 kg, pris pr kg");
+        assertEq([ldName.unit, ldName.pack_size, ldName.rules], ["kg", null, []], "jsonld B1: name «ca 10 kg, pris pr kg» → kg");
+        assertEq(oi.formatPrice(ld(ldCases[3]![0]).price_nok, ld(ldCases[3]![0]).unit, false, false), "kr 89/pakke", "jsonld: «per 100 g» → «kr 89/pakke», not «/g»");
       }
     } finally {
       dry.__setDryRunDepsForTesting(null);
