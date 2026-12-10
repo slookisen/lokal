@@ -748,6 +748,73 @@ export async function runProfileTranslationsTests(opts: { log?: boolean } = {}):
       try { hDb.close(); } catch { /* ignore */ }
     }
 
+    // ─────────── I. /queue paging + owner_claimed filter (S1) ───────────
+    const prevDbI = initMod.__peekDbForTesting();
+    const iDb = new Database(":memory:");
+    try {
+      initMod.__setDbForTesting(iDb as any);
+      initMod.__initSchemaForTesting(iDb as any);
+      const insA = iDb.prepare(`INSERT INTO agents (id, name, description, provider, contact_email, url, role, api_key, is_active, origin, is_vetted, catalog_hidden) VALUES (?, ?, ?, ?, ?, ?, 'producer', ?, 1, 'discovery', 1, 0)`);
+      const insT = iDb.prepare(`INSERT INTO profile_translations (platform, entity_type, entity_id, entity_name, field, lang, source_text, source_hash, status, updated_at) VALUES ('rfb', 'agent', ?, ?, ?, 'en', 'kilde', 'h', 'draft', ?)`);
+      // 12 entities; every third one owner-claimed. Several rows share updated_at to exercise the id tiebreak.
+      const claimedIds: string[] = [];
+      for (let n = 0; n < 12; n++) {
+        const id = `i-${String(n).padStart(2, "0")}`;
+        insA.run(id, `Gård ${n}`, "d", "test", `i${n}@x.no`, `https://i${n}.no`, `ki${n}`);
+        if (n % 3 === 0) {
+          claimedIds.push(id);
+          iDb.prepare("INSERT INTO agent_claims (id, agent_id, claimant_name, claimant_email, status) VALUES (?, ?, 'E', 'e@x.no', 'verified')").run(`ic${n}`, id);
+        }
+        insT.run(id, `Gård ${n}`, "about", `2026-01-01 00:00:${String(Math.floor(n / 2)).padStart(2, "0")}`);
+      }
+      const router = (require("../routes/admin-profile-translations") as typeof import("../routes/admin-profile-translations")).default;
+      const key = process.env.ADMIN_KEY || "profile-translations-test-key";
+      process.env.ADMIN_KEY = key;
+      const H = { "x-admin-key": key };
+      const q = async (qs: string) => callRoute(router, { url: `/queue?platform=rfb&lang=en${qs}`, headers: H });
+
+      const full = await q("&limit=500");
+      eq(full.body.count, 12, "I1 default-shaped call returns all 12 rows");
+      eq([full.body.offset, full.body.limit], [0, 500], "I2 response echoes offset and limit");
+      const fullIds: number[] = full.body.rows.map((r: any) => r.id);
+      const expectOrder = (iDb.prepare("SELECT id FROM profile_translations ORDER BY updated_at DESC, id DESC").all() as Array<{ id: number }>).map((r) => r.id);
+      eq(fullIds, expectOrder, "I3 order is updated_at DESC, id DESC");
+
+      const p0 = await q("&limit=5&offset=0");
+      const p1 = await q("&limit=5&offset=5");
+      const p2 = await q("&limit=5&offset=10");
+      const ids = (r: RouteResult) => r.body.rows.map((x: any) => x.id);
+      eq(ids(p0).filter((x: number) => ids(p1).includes(x)), [], "I4 offset=0 and offset=5 pages share no ids");
+      eq([...ids(p0), ...ids(p1), ...ids(p2)], expectOrder, "I5 pages together cover the ordered set");
+      eq([p1.body.offset, p1.body.limit, p1.body.count, p2.body.count], [5, 5, 5, 2], "I6 echo fields and count per page");
+      eq((await q("&limit=5&offset=99")).body.count, 0, "I7 offset past the end gives an empty page");
+      eq(ids(await q("&limit=5")), ids(p0), "I8 no offset == offset=0 (default unchanged)");
+
+      const cl = await q("&limit=500&owner_claimed=true");
+      eq(cl.body.rows.map((r: any) => r.entity_id).sort(), [...claimedIds].sort(), "I9 owner_claimed=true returns exactly the claimed entities");
+      const un = await q("&limit=500&owner_claimed=false");
+      eq(un.body.count, 8, "I10 owner_claimed=false returns the 8 unclaimed rows");
+      // filter BEFORE limit/offset: page 1 of 2 claimed rows, then page 2, cover the 4 claimed rows with no gaps
+      const c0 = await q("&limit=2&offset=0&owner_claimed=true");
+      const c1 = await q("&limit=2&offset=2&owner_claimed=true");
+      eq([c0.body.count, c1.body.count], [2, 2], "I11 claimed pages are full (filter applied before limit/offset)");
+      eq([...ids(c0), ...ids(c1)], ids(cl), "I12 claimed pages concatenate to the full claimed set in order");
+      ok([...c0.body.rows, ...c1.body.rows].every((r: any) => r.owner_claimed === true), "I13 every row in claimed pages is claimed");
+      const u0 = await q("&limit=3&offset=6&owner_claimed=false");
+      eq(ids(u0), ids(un).slice(6, 9), "I14 unclaimed offset page equals slice of the filtered ordered set");
+      eq((await q("&limit=3&offset=6&owner_claimed=false")).body.offset, 6, "I15 echo offset with filter");
+
+      eq((await q("&offset=-1")).status, 400, "I16 negative offset -> 400");
+      eq((await q("&offset=abc")).status, 400, "I17 non-integer offset -> 400");
+      eq((await q("&offset=1.5")).status, 400, "I18 fractional offset -> 400");
+      eq((await q("&owner_claimed=yes")).status, 400, "I19 owner_claimed=yes -> 400");
+      eq((await q("&owner_claimed=")).status, 400, "I20 empty owner_claimed -> 400");
+      eq((await q("&owner_claimed=TRUE")).status, 400, "I21 owner_claimed is case-strict -> 400");
+    } finally {
+      if (prevDbI) initMod.__setDbForTesting(prevDbI);
+      try { iDb.close(); } catch { /* ignore */ }
+    }
+
     // ───────────────────────────── D. opplevagent collection ──────────
     const prevExpPath = process.env.EXPERIENCES_DB_PATH;
     const dbFactory = require("../database/db-factory") as typeof import("../database/db-factory");
