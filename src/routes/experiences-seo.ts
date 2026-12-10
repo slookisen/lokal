@@ -67,6 +67,8 @@ import {
   NOINDEX_FOLLOW,
   renderableExperienceDescription,
   shouldNoindexExperience,
+  isTranslatedExperienceIndexable,
+  isTranslatedProducerIndexable,
   shouldNoindexAggregatePage,
   isProduktByCellIndexable,
   produktByMinExperiences,
@@ -96,7 +98,7 @@ import {
 import { serializeJsonForScript, jsonLdScriptTag } from "../services/safe-script-json";
 import { INDEXNOW_KEY } from "../services/indexnow-service";
 import { htmlLangAttr, ogLocale, localizedPath, isSvLocaleEnabled, type Lang } from "../i18n/t";
-import { getPublishedProfileTranslations } from "../services/profile-translations";
+import { getPublishedProfileTranslations, getPublishedProfileTranslationsBulk } from "../services/profile-translations";
 import { mcpProtocolDeclaration } from "../services/mcp-protocol-version";
 import { BRAND_ENTITIES, brandMcpIcons } from "../config/brand-entities";
 import {
@@ -464,15 +466,47 @@ function oaSwitcherLangs(): Lang[] {
   return isSvLocaleEnabled() ? ["no", "en", "sv"] : ["no", "en"];
 }
 
-/** hreflang <link> block for a NO-canonical path (e.g. "/opplevelse/foo"). */
-function oaHreflangLinks(url: string, noPath: string): string {
-  const lines = [
-    `<link rel="alternate" hreflang="nb" href="${url}${noPath === "/" ? "" : noPath}">`,
-    `<link rel="alternate" hreflang="en" href="${url}${localizedPath(noPath, "en")}">`,
-  ];
-  if (isSvLocaleEnabled()) lines.push(`<link rel="alternate" hreflang="sv" href="${url}${localizedPath(noPath, "sv")}">`);
+/**
+ * hreflang <link> block for a NO-canonical path (e.g. "/opplevelse/foo").
+ * `translated` (dev-request 2026-10-16-opplevagent-indekserbarhet-og-
+ * strukturdata, E3 slice S4) lists the locales that have an INDEXABLE
+ * translated page; only those get an alternate, so no hreflang ever points at
+ * an English URL with Norwegian text. Empty list → no block at all. Omitted →
+ * the full nb/en/(sv)/x-default block, for pages without per-row translations.
+ */
+function oaHreflangLinks(url: string, noPath: string, translated?: Lang[]): string {
+  const withEn = translated ? translated.includes("en") : true;
+  const withSv = translated ? translated.includes("sv") : true;
+  if (translated && !withEn && !withSv) return "";
+  const lines = [`<link rel="alternate" hreflang="nb" href="${url}${noPath === "/" ? "" : noPath}">`];
+  if (withEn) lines.push(`<link rel="alternate" hreflang="en" href="${url}${localizedPath(noPath, "en")}">`);
+  if (withSv && isSvLocaleEnabled()) lines.push(`<link rel="alternate" hreflang="sv" href="${url}${localizedPath(noPath, "sv")}">`);
   lines.push(`<link rel="alternate" hreflang="x-default" href="${url}${noPath === "/" ? "" : noPath}">`);
   return lines.join("\n");
+}
+
+/** Translated locales the switcher can serve right now (sv only when enabled). */
+function oaTranslatedLocales(): Array<"en" | "sv"> {
+  return isSvLocaleEnabled() ? ["en", "sv"] : ["en"];
+}
+
+/**
+ * Locales whose translated experience page is indexable (E3 slice S4): a
+ * published translated title + description that pass the description rule,
+ * and a NO page that itself has a real description (the translated text is
+ * only shown in place of one). [] unless the switcher is on.
+ */
+function oaIndexableExperienceLangs(expId: string, noDescriptionRow: { description?: string | null }): Lang[] {
+  if (!isOpplevagentLangSwitcherEnabled() || shouldNoindexExperience(noDescriptionRow)) return [];
+  const db = getExpDbForReise("experiences");
+  return oaTranslatedLocales().filter((l) =>
+    isTranslatedExperienceIndexable(getPublishedProfileTranslations(db, "opplevagent", "experience", String(expId), l)));
+}
+
+/** True when a translated (non-NO) experience page must be noindex. */
+function oaExperienceTranslationNoindex(exp: { id: string; description?: string | null }, lang: Lang): boolean {
+  if (lang === "no" || !isOpplevagentLangSwitcherEnabled()) return false;
+  return !oaIndexableExperienceLangs(exp.id, exp).includes(lang);
 }
 
 /** Chrome labels for the two profile pages. `no` is byte-for-byte the
@@ -1834,8 +1868,9 @@ export function homeStrings(lang: Lang) {
     // gårdssalg, smaking and local drink producers, without developer
     // language. Only meta/og, hero (pill, H1, sub, search placeholder) and
     // the agents H2 changed; the catalog stays reachable through the search
-    // box, «Alle opplevelser» and the hint link. `en` and `sv` deliberately
-    // keep their old copy (decision 6=A) — not out of sync by accident.
+    // box, «Alle opplevelser» and the hint link. `en` and `sv` kept their old
+    // copy (decision 6=A) until E3 slice S4, which gives the same ten fields
+    // the same farm-sales / tastings / drinks positioning.
     metaTitle: "Opplevagent — gårdssalg, smaking og lokale drikkeprodusenter",
     metaDesc: "Besøk norske bryggerier, siderier, vingårder, destillerier og gårdskafeer — smaking og gårdssalg rett hos produsenten. Verifisert mot Brønnøysundregistrene.",
     ogTitle: "Opplevagent — gårdssalg, smaking og drikke i Norge",
@@ -1913,20 +1948,20 @@ export function homeStrings(lang: Lang) {
     footTagline: "Norske opplevelser og aktiviteter, håndplukket og verifisert &mdash; søkbart for mennesker og AI-agenter.", footExplore: "Utforsk", footAgents: "For agenter", footPrivacy: "Personvern", footTerms: "Vilkår", footVerified: "Tilbydere verifisert mot Brønnøysundregistrene",
   };
   const en: typeof no = {
-    metaTitle: "Opplevagent — curated marketplace for Norwegian experiences",
-    metaDesc: "Opplevagent is a curated marketplace for Norwegian experiences and activities — whale safaris, treehouses, guided tours, food and more. Searchable for AI agents by place, weather, season and group size.",
-    ogTitle: "Opplevagent — Norwegian experiences, searchable for AI agents",
-    ogImageAlt: "Opplevagent — marketplace for Norwegian experiences",
+    metaTitle: "Opplevagent — farm sales, tastings and local drink producers",
+    metaDesc: "Visit Norwegian breweries, cideries, vineyards, distilleries and meaderies — tastings and farm sales straight from the producer. Cider, beer, spirits and mead, verified against the Norwegian business registry.",
+    ogTitle: "Opplevagent — farm sales, tastings and drinks in Norway",
+    ogImageAlt: "Opplevagent — farm sales and tastings at Norwegian producers",
     skip: "Skip to main content",
     brandAria: "Opplevagent home",
     navAria: "Main navigation",
     navAll: "All experiences", navCategories: "Categories", navHow: "How it works", navAgents: "For AI agents", navExplore: "Explore",
     // Keep in sync with the `no` object above (S4 /for-tilbydere nav entry).
     navProviders: "For providers",
-    heroPill: "A2A marketplace for Norwegian experiences",
-    heroH1: "What can we do ", heroAccent: "today?",
-    heroSub: "From whale safaris and treehouses to mountain hikes, food experiences and laser tag &mdash; hand-picked Norwegian experiences, gathered in one place.",
-    searchAria: "Find experiences", searchLabel: "Describe what you want to do, or type a place", searchPlaceholder: "Search: whale safari, Oslo, food …", searchBtn: "Find experiences",
+    heroPill: "Hand-picked and registry-verified",
+    heroH1: "Farm sales and tastings ", heroAccent: "straight from the producer",
+    heroSub: "Visit breweries, cideries, vineyards, distilleries and farm cafés across Norway, gathered in one place.",
+    searchAria: "Find experiences", searchLabel: "Describe what you want to do, or type a place", searchPlaceholder: "Search: cider, brewery, Hardanger …", searchBtn: "Find experiences",
     hintPre: "Search by place, category or activity &mdash; or ", hintLink: "browse all experiences", hintPost: ".",
     // Keep in sync with the `no` object above.
     hintRoutePre: "\u{1F697} Driving somewhere? Type ", hintRouteLink: "“Oslo to Bergen”", hintRoutePost: " in the search box and we'll find stops along the way &mdash; or plan ", hintRouteLink2: "the full route", hintRoutePost2: ".",
@@ -1958,7 +1993,7 @@ export function homeStrings(lang: Lang) {
     s1t: "Hand-picked selection", s1b: "We gather experiences continuously from selected sources &mdash; not an open ad market, but real Norwegian providers we have picked out.", s1src: "selected provider sources",
     s2t: "Verified provider", s2bPre: "Each provider is checked against the Norwegian business registry to confirm there's an ", s2bStrong: "active company", s2bPost: " behind the experience.", s2src: "Brønnøysund business registry (Brreg)",
     s3t: "Filled in with detail", s3b: "We pull details from the provider's own website, so descriptions, duration and practical info are accurate and up to date.", s3src: "the provider's own site",
-    agentsKicker: "For AI agents", agentsTitle: "Built to be queried by agents", agentsBody: "Opplevagent exposes open, machine-readable surfaces following the A2A protocol. Agents can discover the offering, read the contract and run intent searches &mdash; without scraping.",
+    agentsKicker: "For AI agents", agentsTitle: "Ask your AI assistant about farm sales and tastings", agentsBody: "Opplevagent exposes open, machine-readable surfaces following the A2A protocol. Agents can discover the offering, read the contract and run intent searches &mdash; without scraping.",
     endpointsAria: "Endpoints for agents", codeAria: "Examples of agent calls", codeCmt1: "# message/send &mdash; natural language", codeCmt2: "«what can we do in Tromsø this winter?»",
     footTagline: "Curated marketplace for Norwegian experiences and activities &mdash; searchable for humans and AI agents.", footExplore: "Explore", footAgents: "For agents", footPrivacy: "Privacy", footTerms: "Terms", footVerified: "Providers verified against the Norwegian business registry",
   };
@@ -1967,19 +2002,19 @@ export function homeStrings(lang: Lang) {
   // (src/i18n/t.ts detectLangFromPath) — with the flag off no request ever
   // carries lang === "sv", so this object is inert. Keep in sync with `no`.
   const sv: typeof no = {
-    metaTitle: "Opplevagent — norska upplevelser, handplockade och verifierade",
-    metaDesc: "Handplockade norska upplevelser och aktiviteter — valsafari, trädkojor, guidade turer, mat och mer. Alla arrangörer är verifierade mot Brønnøysundregistrene, och katalogen är sökbar för AI-agenter.",
-    ogTitle: "Opplevagent — norska upplevelser, sökbara för AI-agenter",
-    ogImageAlt: "Opplevagent — marknadsplats för norska upplevelser",
+    metaTitle: "Opplevagent — gårdsförsäljning, provsmakning och lokal dryck",
+    metaDesc: "Besök norska bryggerier, cidermakare, vingårdar, destillerier och mjödbryggerier — provsmakning och gårdsförsäljning direkt hos producenten. Cider, öl, sprit och mjöd, verifierade mot Brønnøysundregistrene.",
+    ogTitle: "Opplevagent — gårdsförsäljning, provsmakning och dryck i Norge",
+    ogImageAlt: "Opplevagent — gårdsförsäljning och provsmakning hos norska producenter",
     skip: "Hoppa till huvudinnehållet",
     brandAria: "Opplevagent startsida",
     navAria: "Huvudnavigering",
     navAll: "Alla upplevelser", navCategories: "Kategorier", navHow: "Så fungerar det", navAgents: "För AI-agenter", navExplore: "Utforska",
     navProviders: "För arrangörer",
-    heroPill: "A2A-marknadsplats för norska upplevelser",
-    heroH1: "Vad ska vi hitta på ", heroAccent: "i dag?",
-    heroSub: "Från valsafari och trädkojor till fjällturer, matupplevelser och lasertag &mdash; handplockade norska upplevelser, samlade på ett ställe.",
-    searchAria: "Hitta upplevelser", searchLabel: "Beskriv vad du vill göra, eller skriv en plats", searchPlaceholder: "Sök: valsafari, Oslo, mat …", searchBtn: "Hitta upplevelser",
+    heroPill: "Handplockat och registerverifierat",
+    heroH1: "Gårdsförsäljning och provsmakning ", heroAccent: "direkt hos producenten",
+    heroSub: "Besök bryggerier, cidermakare, vingårdar, destillerier och gårdscaféer i hela Norge, samlade på ett ställe.",
+    searchAria: "Hitta upplevelser", searchLabel: "Beskriv vad du vill göra, eller skriv en plats", searchPlaceholder: "Sök: cider, bryggeri, Hardanger …", searchBtn: "Hitta upplevelser",
     hintPre: "Sök på plats, kategori eller aktivitet &mdash; eller ", hintLink: "bläddra bland alla upplevelser", hintPost: ".",
     hintRoutePre: "\u{1F697} Ska du ut och köra? Skriv ", hintRouteLink: "«Oslo till Bergen»", hintRoutePost: " i sökfältet, så hittar vi stopp längs vägen &mdash; eller planera ", hintRouteLink2: "hela resrutten", hintRoutePost2: ".",
     quickAria: "Snabbsök", qNature: "Ute i naturen", qAll: "Alla upplevelser",
@@ -2006,7 +2041,7 @@ export function homeStrings(lang: Lang) {
     s1t: "Handplockat urval", s1b: "Vi samlar in upplevelser löpande från utvalda källor &mdash; inte en öppen annonsmarknad, utan riktiga norska arrangörer som vi har valt ut.", s1src: "utvalda arrangörskällor",
     s2t: "Verifierad arrangör", s2bPre: "Varje arrangör kontrolleras mot Brønnøysundregistrene för att bekräfta att det finns ett ", s2bStrong: "aktivt företag", s2bPost: " bakom upplevelsen.", s2src: "Brønnøysundregistrene (Brreg)",
     s3t: "Kompletterat med detaljer", s3b: "Vi hämtar detaljer från arrangörens egen webbplats, så att beskrivningar, varaktighet och praktisk information blir korrekta och uppdaterade.", s3src: "arrangörens egen webbplats",
-    agentsKicker: "För AI-agenter", agentsTitle: "Byggt för att frågas av agenter", agentsBody: "Opplevagent exponerar öppna, maskinläsbara ytor enligt A2A-protokollet. Agenter kan upptäcka utbudet, läsa kontraktet och köra intentsökningar &mdash; utan skrapning.",
+    agentsKicker: "För AI-agenter", agentsTitle: "Fråga din AI-assistent om gårdsförsäljning och provsmakning", agentsBody: "Opplevagent exponerar öppna, maskinläsbara ytor enligt A2A-protokollet. Agenter kan upptäcka utbudet, läsa kontraktet och köra intentsökningar &mdash; utan skrapning.",
     endpointsAria: "Endpoints för agenter", codeAria: "Exempel på agentanrop", codeCmt1: "# message/send &mdash; naturligt språk", codeCmt2: "«vad kan vi göra i Tromsø i vinter?»",
     footTagline: "Norska upplevelser och aktiviteter, handplockade och verifierade &mdash; sökbara för människor och AI-agenter.", footExplore: "Utforska", footAgents: "För agenter", footPrivacy: "Integritet", footTerms: "Villkor", footVerified: "Arrangörer verifierade mot Brønnøysundregistrene",
   };
@@ -3024,14 +3059,26 @@ function buildExperiencesSitemapXml(): string {
     // skipped counts readable without crawling the sitemap.
     let detailListed = 0;
     let detailNoindexSkipped = 0;
-    for (const row of listPublishedExperienceSlugs()) {
-      if (!row.slug) continue;
+    let detailEnListed = 0;
+    const detailRows = listPublishedExperienceSlugs().filter((r) => r.slug);
+    // E3 slice S4: English detail URLs only with the switcher on AND a published
+    // translated title + description that pass the page's own rule — one bulk
+    // query for all rows, same predicate as the page (no N+1).
+    const enByExperience = isOpplevagentLangSwitcherEnabled()
+      ? getPublishedProfileTranslationsBulk(getExpDbForReise("experiences"), "opplevagent", "experience",
+          detailRows.filter((r) => !shouldNoindexExperience(r)).map((r) => String(r.id)), "en")
+      : new Map<string, Record<string, string>>();
+    for (const row of detailRows) {
       if (shouldNoindexExperience(row)) { detailNoindexSkipped++; continue; }
       const lastmod = (row.updated_at || today).slice(0, 10);
       xml += `\n  <url><loc>${url}/opplevelse/${encodeURIComponent(row.slug)}</loc><changefreq>weekly</changefreq><priority>0.6</priority><lastmod>${lastmod}</lastmod></url>`;
       detailListed++;
+      if (enByExperience.size && isTranslatedExperienceIndexable(enByExperience.get(String(row.id)) || {})) {
+        xml += `\n  <url><loc>${url}${localizedPath(`/opplevelse/${encodeURIComponent(row.slug)}`, "en")}</loc><changefreq>weekly</changefreq><priority>0.5</priority><lastmod>${lastmod}</lastmod></url>`;
+        detailEnListed++;
+      }
     }
-    console.log(`[experiences-sitemap] detail listed=${detailListed} noindex_skipped=${detailNoindexSkipped}`);
+    console.log(`[experiences-sitemap] detail listed=${detailListed} noindex_skipped=${detailNoindexSkipped}${isOpplevagentLangSwitcherEnabled() ? ` en_listed=${detailEnListed}` : ""}`);
   } catch { /* experiences DB not open — static sitemap only */ }
   try {
     // Gårdssalg producer profiles (dev-request 2026-07-19-gardssalg-agent-flater,
@@ -3049,10 +3096,21 @@ function buildExperiencesSitemapXml(): string {
     // same "row.updated_at || today" pattern the /opplevelse/<slug> loop above
     // uses) — reuses the SAME list already fetched above, no second query.
     if (gardssalgProvidersForSitemap) {
+      // E3 slice S4: /en producer URLs only with the switcher on, a real NO
+      // about text and a published translated about_text (bulk, one query).
+      const realAbout = (r: { about_text: string | null }) => !!(r.about_text && r.about_text.trim())
+        && !isJunkDescription(r.about_text) && !looksTruncatedMidWord(r.about_text);
+      const enByProvider = isOpplevagentLangSwitcherEnabled()
+        ? getPublishedProfileTranslationsBulk(getExpDbForReise("experiences"), "opplevagent", "provider",
+            gardssalgProvidersForSitemap.filter((r) => r.slug && realAbout(r)).map((r) => String(r.id)), "en")
+        : new Map<string, Record<string, string>>();
       for (const row of gardssalgProvidersForSitemap) {
         if (!row.slug) continue;
         const lastmod = (row.updated_at || today).slice(0, 10);
         xml += `\n  <url><loc>${url}/kategori/gardssalg/produsent/${encodeURIComponent(row.slug)}</loc><changefreq>weekly</changefreq><priority>0.6</priority><lastmod>${lastmod}</lastmod></url>`;
+        if (enByProvider.size && realAbout(row) && isTranslatedProducerIndexable(enByProvider.get(String(row.id)) || {})) {
+          xml += `\n  <url><loc>${url}${localizedPath(`/kategori/gardssalg/produsent/${encodeURIComponent(row.slug)}`, "en")}</loc><changefreq>weekly</changefreq><priority>0.5</priority><lastmod>${lastmod}</lastmod></url>`;
+        }
       }
     }
   } catch { /* experiences DB not open */ }
@@ -3782,6 +3840,8 @@ function renderOpplevelseDetail(
     ? getPublishedProfileTranslations(getExpDbForReise("experiences"), "opplevagent", "experience", String(exp.id), lang)
     : {};
   const canonical = `${url}${switcherOn ? localizedPath(noPath, lang) : noPath}`;
+  // E3 slice S4: hreflang only for locales with an indexable translated page.
+  const hreflangBlock = switcherOn ? oaHreflangLinks(url, noPath, oaIndexableExperienceLangs(String(exp.id), exp)) : "";
   const cat = exp.category || null;
   const place = [exp.kommune, exp.fylke].filter(Boolean).join(", ");
   const provName = provider ? String(provider.navn || "") : "";
@@ -4059,7 +4119,7 @@ function renderOpplevelseDetail(
 <meta name="description" content="${escapeHtml(metaDesc)}">
 <meta name="robots" content="${noindex ? NOINDEX_FOLLOW : "index, follow, max-snippet:-1, max-image-preview:large"}">
 <meta name="theme-color" content="#0e3c36">
-<link rel="canonical" href="${canonical}">${switcherOn ? "\n" + oaHreflangLinks(url, noPath) : ""}
+<link rel="canonical" href="${canonical}">${switcherOn && hreflangBlock ? "\n" + hreflangBlock : ""}
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 ${pwaHeadTags({ includeThemeColor: false })}
 <meta property="og:title" content="${escapeHtml(displayTitle)}">
@@ -6648,6 +6708,18 @@ router.get(
     // (name + type + place) instead of the generic "book a tasting" sentence,
     // which promised a booking/tasting we cannot vouch for. NO locale only;
     // EN/SV keep their existing copy.
+    // E3 slice S4: locales with an indexable translated profile (published,
+    // rule-passing about_text, shown only over a real NO about text). Drives
+    // hreflang on every language of this page, and noindex on a translated URL
+    // that is not among them. Empty unless the switcher is on.
+    const indexableLangs: Lang[] = switcherOn && hasRealAbout
+      ? oaTranslatedLocales().filter((l) => isTranslatedProducerIndexable(
+          l === lang ? tr : getPublishedProfileTranslations(getExpDbForReise("experiences"), "opplevagent", "provider", String(provider.id), l)))
+      : [];
+    const translationNoindex = switcherOn && lang !== "no" && !indexableLangs.includes(lang);
+    const robotsContent = provider.catalog_hidden === 1
+      ? "noindex, nofollow"
+      : translationNoindex ? NOINDEX_FOLLOW : "index, follow, max-snippet:-1, max-image-preview:large";
     const metaDesc = !hasRealAbout && uiLang === "no"
       ? `${provider.navn}${meta ? " – " + meta.label.toLowerCase() : ""}${sted ? " i " + sted : ""}. Profil på Opplevagent med kontaktinformasjon der den finnes.`
       : L.gsMeta(provider.navn, sted || "");
@@ -6853,8 +6925,8 @@ router.get(
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${escapeHtml(provider.navn)}${sted ? " – " + escapeHtml(sted) : ""} | Opplevagent</title>
 <meta name="description" content="${escapeHtml(metaDesc)}">
-<meta name="robots" content="${provider.catalog_hidden === 1 ? "noindex, nofollow" : "index, follow, max-snippet:-1, max-image-preview:large"}">
-<link rel="canonical" href="${canonical}">${switcherOn ? "\n" + oaHreflangLinks(url, noPath) : ""}
+<meta name="robots" content="${robotsContent}">
+<link rel="canonical" href="${canonical}">${switcherOn && indexableLangs.length ? "\n" + oaHreflangLinks(url, noPath, indexableLangs) : ""}
 ${pwaHeadTags()}
 <meta property="og:title" content="${escapeHtml(provider.navn)} | Opplevagent">
 <meta property="og:description" content="${escapeHtml(metaDesc)}">
@@ -7027,6 +7099,7 @@ ${switcherOn ? oaSiteFooter({ lang }) : oaSiteFooter({})}
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     // Slice 4: with the guard on the page depends on the client → private.
     res.setHeader("Cache-Control", emailView === null ? "public, max-age=300" : "private");
+    if (translationNoindex && provider.catalog_hidden !== 1) res.setHeader("X-Robots-Tag", NOINDEX_FOLLOW);
     recordAiPageDelivery(req, res, "ai_page_profile", [String(provider.id)], "experiences");
     recordAiProfileClick(req, res, String(provider.id), "experiences");
     res.send(html);
@@ -10183,7 +10256,9 @@ router.get("/opplevelse/:slug", (req: Request, res: Response, next: NextFunction
   // dev-request 2026-10-16-opplevagent-indekserbarhet-og-strukturdata, E1-S1:
   // one verdict for the X-Robots-Tag header here and the robots meta tag in
   // the page (passed in, not recomputed). Still 200 and still published.
-  const noindex = shouldNoindexExperience(exp);
+  // E3 slice S4: with the switcher on, a translated URL without a complete
+  // published translation is noindex too (never English URL + Norwegian text).
+  const noindex = shouldNoindexExperience(exp) || oaExperienceTranslationNoindex(exp, req.lang);
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Cache-Control", "public, max-age=300");
   if (noindex) res.setHeader("X-Robots-Tag", NOINDEX_FOLLOW);

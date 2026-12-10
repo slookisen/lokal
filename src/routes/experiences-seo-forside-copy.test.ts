@@ -3,8 +3,10 @@
  * 2026-10-16-opplevagent-stedssider-kvalitet, E4-S3: the Norwegian front
  * page is written around gårdssalg, smaking and local drink producers
  * (Daniel's decision 1=B, 2026-10-17), the developer language is gone, the
- * published catalog stays reachable, and English and Swedish keep their copy
- * (decision 6=A).
+ * published catalog stays reachable. English and Swedish kept their old copy
+ * (decision 6=A) until dev-request 2026-10-16-opplevagent-indekserbarhet-og-
+ * strukturdata, E3 slice S4, which rewrote the same ten fields around
+ * farm sales, tastings and drinks (case (c) pins the new copy).
  *
  * Covers:
  *   (a) AC1 on GET / (no): <title> ≤70 characters and names gårdssalg; the
@@ -18,8 +20,8 @@
  *       «Kategorier», the hint link and the «Alle opplevelser» quick chip are
  *       still on the page, and the category grid still lists real
  *       experience categories.
- *   (c) AC3: homeStrings("en") and homeStrings("sv") equal their copy at main
- *       a312b909 (whole-object SHA-256, and the E4-S3 fields verbatim so a
+ *   (c) homeStrings("en") and homeStrings("sv") equal their S4 copy
+ *       (whole-object SHA-256, and the E4-S3 fields verbatim so a
  *       failure names the field); GET / (en) renders that copy, not the new
  *       Norwegian one.
  *   (d) the one exception to AC3: the front page's Organization description
@@ -107,38 +109,38 @@ const E4S3_FIELDS = [
   "heroH1", "heroAccent", "heroSub", "searchPlaceholder", "agentsTitle",
 ] as const;
 
-// ── Frozen copies of `en` and `sv` at main a312b909 (before E4-S3) ──────────
-// Decision 6=A: English waits for the week-47 data, so these must not move
-// in this slice. When the English/Swedish copy is decided, update both the
-// hashes (sha256 of JSON.stringify(homeStrings(lang))) and the fields here.
+// ── Pinned copies of `en` and `sv` after E3 slice S4 ────────────────────────
+// S4 rewrote the same ten fields as E4-S3 did for `no`, around farm sales,
+// tastings and drinks. When the copy is refined, update both the hashes
+// (sha256 of JSON.stringify(homeStrings(lang))) and the fields here.
 const FROZEN_HASH = {
-  en: "2f2927887cf441965d3b2d975fd55b68e0c1484b7c2e1b2f57d68bd0ac7a2619",
-  sv: "7c4531c43b710905799c586bc43457451ea734886230093c7522542a51a70f15",
+  en: "9f71b1f5eedc9714ebba76b3cbe4ed7844c71dd886d812a25f87ef0eb41b683f",
+  sv: "8c9707325f8f2616e5fd0deb5188c5f4c9c04b4baa44cbb5d0dc82486065ae15",
 };
 const FROZEN_FIELDS: Record<"en" | "sv", Record<(typeof E4S3_FIELDS)[number], string>> = {
   en: {
-    metaTitle: "Opplevagent — curated marketplace for Norwegian experiences",
-    metaDesc: "Opplevagent is a curated marketplace for Norwegian experiences and activities — whale safaris, treehouses, guided tours, food and more. Searchable for AI agents by place, weather, season and group size.",
-    ogTitle: "Opplevagent — Norwegian experiences, searchable for AI agents",
-    ogImageAlt: "Opplevagent — marketplace for Norwegian experiences",
-    heroPill: "A2A marketplace for Norwegian experiences",
-    heroH1: "What can we do ",
-    heroAccent: "today?",
-    heroSub: "From whale safaris and treehouses to mountain hikes, food experiences and laser tag &mdash; hand-picked Norwegian experiences, gathered in one place.",
-    searchPlaceholder: "Search: whale safari, Oslo, food …",
-    agentsTitle: "Built to be queried by agents",
+    metaTitle: "Opplevagent — farm sales, tastings and local drink producers",
+    metaDesc: "Visit Norwegian breweries, cideries, vineyards, distilleries and meaderies — tastings and farm sales straight from the producer. Cider, beer, spirits and mead, verified against the Norwegian business registry.",
+    ogTitle: "Opplevagent — farm sales, tastings and drinks in Norway",
+    ogImageAlt: "Opplevagent — farm sales and tastings at Norwegian producers",
+    heroPill: "Hand-picked and registry-verified",
+    heroH1: "Farm sales and tastings ",
+    heroAccent: "straight from the producer",
+    heroSub: "Visit breweries, cideries, vineyards, distilleries and farm cafés across Norway, gathered in one place.",
+    searchPlaceholder: "Search: cider, brewery, Hardanger …",
+    agentsTitle: "Ask your AI assistant about farm sales and tastings",
   },
   sv: {
-    metaTitle: "Opplevagent — norska upplevelser, handplockade och verifierade",
-    metaDesc: "Handplockade norska upplevelser och aktiviteter — valsafari, trädkojor, guidade turer, mat och mer. Alla arrangörer är verifierade mot Brønnøysundregistrene, och katalogen är sökbar för AI-agenter.",
-    ogTitle: "Opplevagent — norska upplevelser, sökbara för AI-agenter",
-    ogImageAlt: "Opplevagent — marknadsplats för norska upplevelser",
-    heroPill: "A2A-marknadsplats för norska upplevelser",
-    heroH1: "Vad ska vi hitta på ",
-    heroAccent: "i dag?",
-    heroSub: "Från valsafari och trädkojor till fjällturer, matupplevelser och lasertag &mdash; handplockade norska upplevelser, samlade på ett ställe.",
-    searchPlaceholder: "Sök: valsafari, Oslo, mat …",
-    agentsTitle: "Byggt för att frågas av agenter",
+    metaTitle: "Opplevagent — gårdsförsäljning, provsmakning och lokal dryck",
+    metaDesc: "Besök norska bryggerier, cidermakare, vingårdar, destillerier och mjödbryggerier — provsmakning och gårdsförsäljning direkt hos producenten. Cider, öl, sprit och mjöd, verifierade mot Brønnøysundregistrene.",
+    ogTitle: "Opplevagent — gårdsförsäljning, provsmakning och dryck i Norge",
+    ogImageAlt: "Opplevagent — gårdsförsäljning och provsmakning hos norska producenter",
+    heroPill: "Handplockat och registerverifierat",
+    heroH1: "Gårdsförsäljning och provsmakning ",
+    heroAccent: "direkt hos producenten",
+    heroSub: "Besök bryggerier, cidermakare, vingårdar, destillerier och gårdscaféer i hela Norge, samlade på ett ställe.",
+    searchPlaceholder: "Sök: cider, bryggeri, Hardanger …",
+    agentsTitle: "Fråga din AI-assistent om gårdsförsäljning och provsmakning",
   },
 };
 
@@ -268,13 +270,13 @@ export function runExperiencesSeoForsideCopyTests(opts: { log?: boolean } = {}):
           "fc-b6: the #kategorier grid still links the published experience categories");
       }
 
-      // ── (c) AC3: English and Swedish unchanged ───────────────────────────
+      // ── (c) English and Swedish carry the S4 copy ───────────────────────────
       {
         for (const lang of ["en", "sv"] as const) {
           const s = seo.homeStrings(lang);
           const drift = E4S3_FIELDS.filter((f) => s[f] !== FROZEN_FIELDS[lang][f]);
-          assertTrue(drift.length === 0, `fc-c1 ${lang}: the E4-S3 fields equal their copy at main a312b909 (changed: ${JSON.stringify(drift)})`);
-          assertTrue(sha256(s) === FROZEN_HASH[lang], `fc-c2 ${lang}: the whole homeStrings("${lang}") object equals main a312b909 (sha256 ${sha256(s)})`);
+          assertTrue(drift.length === 0, `fc-c1 ${lang}: the rewritten fields equal the S4 copy (changed: ${JSON.stringify(drift)})`);
+          assertTrue(sha256(s) === FROZEN_HASH[lang], `fc-c2 ${lang}: the whole homeStrings("${lang}") object equals the S4 copy (sha256 ${sha256(s)})`);
         }
         const en = seo.homeStrings("en");
         const enTitle = textOf(homeEn.body, /<title>([\s\S]*?)<\/title>/);
@@ -286,7 +288,7 @@ export function runExperiencesSeoForsideCopyTests(opts: { log?: boolean } = {}):
         const newNo = [no.metaTitle, no.metaDesc, no.heroPill, no.heroSub, no.agentsTitle];
         assertTrue(newNo.every((t) => !homeEn.body.includes(t)), "fc-c4: none of the new Norwegian front-page strings leaks into the English page");
         assertTrue(no.metaTitle !== en.metaTitle && no.heroH1 !== en.heroH1,
-          "fc-c5: sanity — the Norwegian copy did change while the English did not");
+          "fc-c5: sanity — the English copy is its own text, not the Norwegian one");
       }
 
       // ── (d) the Organization description (the one exception to AC3) ──────
