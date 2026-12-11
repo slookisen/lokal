@@ -4,9 +4,10 @@
  * page is written around gårdssalg, smaking and local drink producers
  * (Daniel's decision 1=B, 2026-10-17), the developer language is gone, the
  * published catalog stays reachable. English and Swedish kept their old copy
- * (decision 6=A) until dev-request 2026-10-16-opplevagent-indekserbarhet-og-
- * strukturdata, E3 slice S4, which rewrote the same ten fields around
- * farm sales, tastings and drinks (case (c) pins the new copy).
+ * (decision 6=A); dev-request 2026-10-16-opplevagent-indekserbarhet-og-
+ * strukturdata, E3 slice S4, rewrote the same ten fields around farm sales,
+ * tastings and drinks, but ONLY with OPPLEVAGENT_LANG_SWITCHER_ENABLED on
+ * (case (c) pins the old copy with the switch off, the new copy with it on).
  *
  * Covers:
  *   (a) AC1 on GET / (no): <title> ≤70 characters and names gårdssalg; the
@@ -20,10 +21,10 @@
  *       «Kategorier», the hint link and the «Alle opplevelser» quick chip are
  *       still on the page, and the category grid still lists real
  *       experience categories.
- *   (c) homeStrings("en") and homeStrings("sv") equal their S4 copy
- *       (whole-object SHA-256, and the E4-S3 fields verbatim so a
- *       failure names the field); GET / (en) renders that copy, not the new
- *       Norwegian one.
+ *   (c) homeStrings("en") and homeStrings("sv") equal the main copy with the
+ *       switch off and the S4 copy with it on (whole-object SHA-256, and the
+ *       E4-S3 fields verbatim so a failure names the field); GET / (en)
+ *       renders that copy, not the new Norwegian one.
  *   (d) the one exception to AC3: the front page's Organization description
  *       is one Norwegian string for every language. It follows the new
  *       positioning on both / and /en, and every other Organization field is
@@ -109,15 +110,49 @@ const E4S3_FIELDS = [
   "heroH1", "heroAccent", "heroSub", "searchPlaceholder", "agentsTitle",
 ] as const;
 
-// ── Pinned copies of `en` and `sv` after E3 slice S4 ────────────────────────
-// S4 rewrote the same ten fields as E4-S3 did for `no`, around farm sales,
-// tastings and drinks. When the copy is refined, update both the hashes
-// (sha256 of JSON.stringify(homeStrings(lang))) and the fields here.
-const FROZEN_HASH = {
+// ── homeStrings() copy per switch state ─────────────────────────────────────
+// OFF (OPPLEVAGENT_LANG_SWITCHER_ENABLED unset, prod today): `en` and `sv` are
+// the copy at main bce2c6b, unchanged ("bryter av gir uendret side"; the /en
+// prefix is always on, so /en must not change before the switch is on).
+const OFF_HASH = {
+  en: "2f2927887cf441965d3b2d975fd55b68e0c1484b7c2e1b2f57d68bd0ac7a2619",
+  sv: "7c4531c43b710905799c586bc43457451ea734886230093c7522542a51a70f15",
+};
+const OFF_FIELDS: Record<"en" | "sv", Record<(typeof E4S3_FIELDS)[number], string>> = {
+  en: {
+    metaTitle: "Opplevagent — curated marketplace for Norwegian experiences",
+    metaDesc: "Opplevagent is a curated marketplace for Norwegian experiences and activities — whale safaris, treehouses, guided tours, food and more. Searchable for AI agents by place, weather, season and group size.",
+    ogTitle: "Opplevagent — Norwegian experiences, searchable for AI agents",
+    ogImageAlt: "Opplevagent — marketplace for Norwegian experiences",
+    heroPill: "A2A marketplace for Norwegian experiences",
+    heroH1: "What can we do ",
+    heroAccent: "today?",
+    heroSub: "From whale safaris and treehouses to mountain hikes, food experiences and laser tag &mdash; hand-picked Norwegian experiences, gathered in one place.",
+    searchPlaceholder: "Search: whale safari, Oslo, food …",
+    agentsTitle: "Built to be queried by agents",
+  },
+  sv: {
+    metaTitle: "Opplevagent — norska upplevelser, handplockade och verifierade",
+    metaDesc: "Handplockade norska upplevelser och aktiviteter — valsafari, trädkojor, guidade turer, mat och mer. Alla arrangörer är verifierade mot Brønnøysundregistrene, och katalogen är sökbar för AI-agenter.",
+    ogTitle: "Opplevagent — norska upplevelser, sökbara för AI-agenter",
+    ogImageAlt: "Opplevagent — marknadsplats för norska upplevelser",
+    heroPill: "A2A-marknadsplats för norska upplevelser",
+    heroH1: "Vad ska vi hitta på ",
+    heroAccent: "i dag?",
+    heroSub: "Från valsafari och trädkojor till fjällturer, matupplevelser och lasertag &mdash; handplockade norska upplevelser, samlade på ett ställe.",
+    searchPlaceholder: "Sök: valsafari, Oslo, mat …",
+    agentsTitle: "Byggt för att frågas av agenter",
+  },
+};
+
+// ON: the S4 copy. S4 rewrote the same ten fields as E4-S3 did for `no`,
+// around farm sales, tastings and drinks. When the copy is refined, update the
+// hashes (sha256 of JSON.stringify(homeStrings(lang))) and the fields here.
+const S4_HASH = {
   en: "9f71b1f5eedc9714ebba76b3cbe4ed7844c71dd886d812a25f87ef0eb41b683f",
   sv: "8c9707325f8f2616e5fd0deb5188c5f4c9c04b4baa44cbb5d0dc82486065ae15",
 };
-const FROZEN_FIELDS: Record<"en" | "sv", Record<(typeof E4S3_FIELDS)[number], string>> = {
+const S4_FIELDS: Record<"en" | "sv", Record<(typeof E4S3_FIELDS)[number], string>> = {
   en: {
     metaTitle: "Opplevagent — farm sales, tastings and local drink producers",
     metaDesc: "Visit Norwegian breweries, cideries, vineyards, distilleries and meaderies — tastings and farm sales straight from the producer. Cider, beer, spirits and mead, verified against the Norwegian business registry.",
@@ -172,6 +207,8 @@ export function runExperiencesSeoForsideCopyTests(opts: { log?: boolean } = {}):
 
   return (async () => {
     const prevDb = process.env.EXPERIENCES_DB_PATH;
+    const prevSwitcher = process.env.OPPLEVAGENT_LANG_SWITCHER_ENABLED;
+    delete process.env.OPPLEVAGENT_LANG_SWITCHER_ENABLED;
     process.env.EXPERIENCES_DB_PATH = ":memory:";
 
     const paths = [
@@ -270,25 +307,54 @@ export function runExperiencesSeoForsideCopyTests(opts: { log?: boolean } = {}):
           "fc-b6: the #kategorier grid still links the published experience categories");
       }
 
-      // ── (c) English and Swedish carry the S4 copy ───────────────────────────
+      // ── (c) English and Swedish copy per switch state ────────────────────
       {
-        for (const lang of ["en", "sv"] as const) {
-          const s = seo.homeStrings(lang);
-          const drift = E4S3_FIELDS.filter((f) => s[f] !== FROZEN_FIELDS[lang][f]);
-          assertTrue(drift.length === 0, `fc-c1 ${lang}: the rewritten fields equal the S4 copy (changed: ${JSON.stringify(drift)})`);
-          assertTrue(sha256(s) === FROZEN_HASH[lang], `fc-c2 ${lang}: the whole homeStrings("${lang}") object equals the S4 copy (sha256 ${sha256(s)})`);
+        const renderEn = async () => {
+          const r = await callHtmlRoute(router, "/", "en");
+          return {
+            body: r.body,
+            title: textOf(r.body, /<title>([\s\S]*?)<\/title>/),
+            h1: textOf(r.body, /<h1 id="hero-title">([\s\S]*?)<\/h1>/),
+            pill: textOf(r.body, /<span class="eyebrow">([\s\S]*?)<\/span>\s*<h1/)?.trim(),
+            desc: metaContent(r.body, "name", "description"),
+            ogTitle: metaContent(r.body, "property", "og:title"),
+            ogAlt: metaContent(r.body, "property", "og:image:alt"),
+            placeholder: (r.body.match(/<input id="discover-q"[^>]*placeholder="([^"]*)"/) ?? [])[1] ?? "",
+            sub: textOf(r.body, /<p class="hero-sub">([\s\S]*?)<\/p>/),
+            agentsH2: textOf(r.body, /<h2 id="agent-title">([\s\S]*?)<\/h2>/),
+          };
+        };
+        const states: Array<["off" | "on", typeof OFF_HASH, typeof OFF_FIELDS]> = [["off", OFF_HASH, OFF_FIELDS], ["on", S4_HASH, S4_FIELDS]];
+        for (const [state, hashes, fields] of states) {
+          if (state === "on") process.env.OPPLEVAGENT_LANG_SWITCHER_ENABLED = "true";
+          else delete process.env.OPPLEVAGENT_LANG_SWITCHER_ENABLED;
+          for (const lang of ["en", "sv"] as const) {
+            const s = seo.homeStrings(lang);
+            const drift = E4S3_FIELDS.filter((f) => s[f] !== fields[lang][f]);
+            assertTrue(drift.length === 0, `fc-c1 ${state} ${lang}: the rewritten fields equal the ${state === "on" ? "S4" : "main bce2c6b"} copy (changed: ${JSON.stringify(drift)})`);
+            assertTrue(sha256(s) === hashes[lang], `fc-c2 ${state} ${lang}: the whole homeStrings("${lang}") object equals the ${state === "on" ? "S4" : "main bce2c6b"} copy (sha256 ${sha256(s)})`);
+          }
+          const en = seo.homeStrings("en");
+          const r = await renderEn();
+          assertTrue(r.title === en.metaTitle && r.h1 === en.heroH1 + en.heroAccent && r.pill === en.heroPill && r.desc === en.metaDesc
+            && r.ogTitle === en.ogTitle && r.ogAlt === en.ogImageAlt && r.sub === en.heroSub.replace(/&mdash;/g, "—") && r.agentsH2 === en.agentsTitle,
+            `fc-c3 ${state}: GET / (en) renders that state's English title, H1, pill, descriptions, og, sub and agents H2 (got «${r.title}» / «${r.h1}» / «${r.pill}»)`);
+          assertTrue(r.placeholder === en.searchPlaceholder, `fc-c3b ${state}: GET / (en) search placeholder («${r.placeholder}»)`);
+          const newNo = [no.metaTitle, no.metaDesc, no.heroPill, no.heroSub, no.agentsTitle];
+          assertTrue(newNo.every((t) => !r.body.includes(t)), `fc-c4 ${state}: none of the new Norwegian front-page strings leaks into the English page`);
+          assertTrue(no.metaTitle !== en.metaTitle && no.heroH1 !== en.heroH1, `fc-c5 ${state}: sanity — the English copy is its own text, not the Norwegian one`);
+          if (state === "off") {
+            // The /en prefix is always on, so with the switch off the English
+            // front page must still read exactly as it did on main.
+            assertTrue(r.title === "Opplevagent — curated marketplace for Norwegian experiences"
+              && r.h1 === "What can we do today?" && r.pill === "A2A marketplace for Norwegian experiences"
+              && r.agentsH2 === "Built to be queried by agents" && r.placeholder === "Search: whale safari, Oslo, food …",
+              `fc-c6: switch off → GET / (en) keeps the main text (title «${r.title}», H1 «${r.h1}»)`);
+          } else {
+            assertTrue(/farm sales/i.test(r.h1 ?? "") && /farm sales/i.test(r.title ?? ""), `fc-c7: switch on → GET / (en) carries the S4 farm-sales copy (got «${r.title}»)`);
+          }
         }
-        const en = seo.homeStrings("en");
-        const enTitle = textOf(homeEn.body, /<title>([\s\S]*?)<\/title>/);
-        const enH1 = textOf(homeEn.body, /<h1 id="hero-title">([\s\S]*?)<\/h1>/);
-        const enPill = textOf(homeEn.body, /<span class="eyebrow">([\s\S]*?)<\/span>\s*<h1/)?.trim();
-        assertTrue(enTitle === en.metaTitle && enH1 === en.heroH1 + en.heroAccent && enPill === en.heroPill
-          && metaContent(homeEn.body, "name", "description") === en.metaDesc,
-          `fc-c3: GET / (en) renders the English title, H1, pill and description (got «${enTitle}» / «${enH1}» / «${enPill}»)`);
-        const newNo = [no.metaTitle, no.metaDesc, no.heroPill, no.heroSub, no.agentsTitle];
-        assertTrue(newNo.every((t) => !homeEn.body.includes(t)), "fc-c4: none of the new Norwegian front-page strings leaks into the English page");
-        assertTrue(no.metaTitle !== en.metaTitle && no.heroH1 !== en.heroH1,
-          "fc-c5: sanity — the English copy is its own text, not the Norwegian one");
+        delete process.env.OPPLEVAGENT_LANG_SWITCHER_ENABLED;
       }
 
       // ── (d) the Organization description (the one exception to AC3) ──────
@@ -311,6 +377,7 @@ export function runExperiencesSeoForsideCopyTests(opts: { log?: boolean } = {}):
       failures.push("experiences-seo-forside-copy: unexpected error: " + String(err?.stack || err?.message || err));
     } finally {
       if (prevDb === undefined) delete process.env.EXPERIENCES_DB_PATH; else process.env.EXPERIENCES_DB_PATH = prevDb;
+      if (prevSwitcher === undefined) delete process.env.OPPLEVAGENT_LANG_SWITCHER_ENABLED; else process.env.OPPLEVAGENT_LANG_SWITCHER_ENABLED = prevSwitcher;
       try {
         (require("../database/db-factory") as typeof import("../database/db-factory")).__resetDbFactoryForTesting();
       } catch { /* best-effort */ }

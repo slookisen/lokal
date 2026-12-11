@@ -606,9 +606,11 @@ function seedExperiences(db: BetterSqlite3.Database): void {
   // To opplevelser (E3 slice S4: /en-sider er indekserbare bare med publisert
   // oversettelse): «Oversatt» har publisert engelsk tittel og beskrivelse,
   // «Uoversatt» har ingen. Produsent 1 har publisert engelsk about_text,
-  // produsent 2 og 3 har ingen. Sees med OPPLEVAGENT_LANG_SWITCHER_ENABLED=true
-  // i «UNDER TEST»-blokken i testmiljo.env: /en/opplevelse/<slug> og
-  // /en/kategori/gardssalg/produsent/<slug>.
+  // produsent 2 og 3 har ingen. Sees på /en/opplevelse/<slug> og
+  // /en/kategori/gardssalg/produsent/<slug> bare med OPPLEVAGENT_LANG_SWITCHER_ENABLED
+  // på. Bryteren står 'false' i fly.toml, så testmiljo.env kan ikke slå den på i
+  // «UNDER TEST»-blokken (protokoll testmiljo.md regel 5). Å teste med den på krever
+  // en ucommittet lokal endring, som føres i kjøringsloggen.
   const expRows = [
     { n: 1, slug: "testopplevelse-oversatt", title: "Testopplevelse oversatt", description: "Oppdiktet guidet tur i Hardanger med smaking av eple og sider, laget for testmiljøet." },
     { n: 2, slug: "testopplevelse-uoversatt", title: "Testopplevelse uoversatt", description: "Oppdiktet guidet tur på Voss med bryggerismaking, laget for testmiljøet." },

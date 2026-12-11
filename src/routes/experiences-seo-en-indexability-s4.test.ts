@@ -18,8 +18,10 @@
  *       no /en URL in the sitemap, and the output is byte-identical to the
  *       same page rendered with every translation deleted.
  *   (e) producer pages: same rules on the translated about_text.
- *   (f) the English home copy is about farm sales, tastings and drinks, no
- *       longer whale safaris / treehouses / "searchable for AI agents".
+ *   (f) with the switcher on the English home copy is about farm sales,
+ *       tastings and drinks; with it off GET / (en) keeps the main text (the
+ *       /en prefix is always on). A `verified` but unpublished translation
+ *       never makes a page indexable (case (b)/(c)).
  *
  * Run standalone: npx tsx src/routes/experiences-seo-en-indexability-s4.test.ts
  * Wired into `npm test` via tests/test.ts.
@@ -112,6 +114,7 @@ export function runExperiencesSeoEnIndexabilityS4Tests(opts: { log?: boolean } =
       const none = mkExp("Kajakktur uten oversettelse", NO_DESC("none"));
       const titleOnly = mkExp("Kajakktur bare tittel", NO_DESC("title"));
       const descOnly = mkExp("Kajakktur bare beskrivelse", NO_DESC("desc"));
+      const verifiedOnly = mkExp("Kajakktur verifisert", NO_DESC("verified"));
 
       const insTr = db.prepare(
         `INSERT INTO profile_translations (platform, entity_type, entity_id, field, lang, source_text, source_hash, translated_text, status, published_at)
@@ -121,6 +124,14 @@ export function runExperiencesSeoEnIndexabilityS4Tests(opts: { log?: boolean } =
       insTr.run({ type: "experience", id: full.id, field: "description", text: EN_DESC("full") });
       insTr.run({ type: "experience", id: titleOnly.id, field: "title", text: "Kayak tour title only" });
       insTr.run({ type: "experience", id: descOnly.id, field: "description", text: EN_DESC("desc") });
+      // A complete title + description that is only `verified`, never published:
+      // must not count (only `published`/`owner_text` rows are served).
+      const insVerified = db.prepare(
+        `INSERT INTO profile_translations (platform, entity_type, entity_id, field, lang, source_text, source_hash, translated_text, status)
+         VALUES ('opplevagent', 'experience', @id, @field, 'en', 'kilde', 'h', @text, 'verified')`,
+      );
+      insVerified.run({ id: verifiedOnly.id, field: "title", text: "Kayak tour verified only" });
+      insVerified.run({ id: verifiedOnly.id, field: "description", text: EN_DESC("verified") });
 
       // Five gårdssalg producers so the vertical is visible in the sitemap
       // (threshold 5): one translated, one not, three fillers.
@@ -190,6 +201,18 @@ export function runExperiencesSeoEnIndexabilityS4Tests(opts: { log?: boolean } =
         db.prepare("DROP TABLE _s4_tr_backup").run();
       }
 
+      {
+        // The /en prefix is always on, so the English front page must keep the
+        // main text with the switcher off (B1 of the PR review).
+        const home = await callHtmlRoute(router, "/", "en");
+        const title = (home.body.match(/<title>([\s\S]*?)<\/title>/) ?? [])[1] ?? "";
+        const h1 = (home.body.match(/<h1 id="hero-title">([\s\S]*?)<\/h1>/) ?? [])[1] ?? "";
+        assertTrue(title === "Opplevagent — curated marketplace for Norwegian experiences" && h1.replace(/<[^>]+>/g, "") === "What can we do today?",
+          `s4-d9: switcher off → GET / (en) keeps the main title and H1 (got «${title}» / «${h1}»)`);
+        assertTrue(seo.homeStrings("en").metaDesc.startsWith("Opplevagent is a curated marketplace") && !/farm sales/i.test(JSON.stringify(seo.homeStrings("en"))),
+          "s4-d10: switcher off → homeStrings(\"en\") is the old copy");
+      }
+
       // ── switcher ON ───────────────────────────────────────────────────────
       process.env.OPPLEVAGENT_LANG_SWITCHER_ENABLED = "true";
 
@@ -210,7 +233,7 @@ export function runExperiencesSeoEnIndexabilityS4Tests(opts: { log?: boolean } =
       }
 
       // (b) untranslated / incomplete
-      for (const [label, e] of [["untranslated", none], ["title only", titleOnly], ["description only", descOnly]] as const) {
+      for (const [label, e] of [["untranslated", none], ["title only", titleOnly], ["description only", descOnly], ["verified, unpublished", verifiedOnly]] as const) {
         const en = await callHtmlRoute(router, P(e), "en");
         assertTrue(en.status === 200 && notIndexed(en), `s4-b1 ${label}: /en page is noindex in meta and X-Robots-Tag`);
         assertTrue(!en.body.includes('<link rel="alternate" hreflang='), `s4-b2 ${label}: /en page emits no hreflang alternate`);
@@ -243,7 +266,7 @@ export function runExperiencesSeoEnIndexabilityS4Tests(opts: { log?: boolean } =
       {
         const xml = sitemap();
         assertTrue(xml.includes(`<loc>https://opplevagent.no/en${P(full)}</loc>`), "s4-c1: switcher on → the translated item's /en URL is in the sitemap");
-        for (const [label, e] of [["untranslated", none], ["title only", titleOnly], ["description only", descOnly]] as const) {
+        for (const [label, e] of [["untranslated", none], ["title only", titleOnly], ["description only", descOnly], ["verified, unpublished", verifiedOnly]] as const) {
           assertTrue(!xml.includes(`/en${P(e)}</loc>`), `s4-c2 ${label}: not in the sitemap as /en`);
           assertTrue(xml.includes(`<loc>https://opplevagent.no${P(e)}</loc>`), `s4-c3 ${label}: the Norwegian URL is still listed`);
         }
