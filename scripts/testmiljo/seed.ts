@@ -603,6 +603,56 @@ function seedExperiences(db: BetterSqlite3.Database): void {
     }
   }
 
+  // To opplevelser (E3 slice S4: /en-sider er indekserbare bare med publisert
+  // oversettelse): «Oversatt» har publisert engelsk tittel og beskrivelse,
+  // «Uoversatt» har ingen. Produsent 1 har publisert engelsk about_text,
+  // produsent 2 og 3 har ingen. Sees på /en/opplevelse/<slug> og
+  // /en/kategori/gardssalg/produsent/<slug> bare med OPPLEVAGENT_LANG_SWITCHER_ENABLED
+  // på. Bryteren står 'false' i fly.toml, så testmiljo.env kan ikke slå den på i
+  // «UNDER TEST»-blokken (protokoll testmiljo.md regel 5). Å teste med den på krever
+  // en ucommittet lokal endring, som føres i kjøringsloggen.
+  const expRows = [
+    { n: 1, slug: "testopplevelse-oversatt", title: "Testopplevelse oversatt", description: "Oppdiktet guidet tur i Hardanger med smaking av eple og sider, laget for testmiljøet." },
+    { n: 2, slug: "testopplevelse-uoversatt", title: "Testopplevelse uoversatt", description: "Oppdiktet guidet tur på Voss med bryggerismaking, laget for testmiljøet." },
+  ];
+  for (const e of expRows) {
+    insert(db, "experiences", {
+      id: tid(10, e.n),
+      provider_id: tid(6, 1),
+      provider_match_status: "matched",
+      title: e.title,
+      slug: e.slug,
+      description: e.description,
+      category: "mat_drikke",
+      fylke: "Vestland",
+      kommune: "Ullensvang",
+      confidence: "high",
+      enrichment_state: "enriched",
+      verification_status: "verified",
+      created_at: baseMinus(30),
+      updated_at: SEED_BASE,
+    });
+  }
+  const translations: Array<{ type: string; id: string; field: string; src: string; text: string }> = [
+    { type: "experience", id: tid(10, 1), field: "title", src: expRows[0].title, text: "Test experience translated" },
+    { type: "experience", id: tid(10, 1), field: "description", src: expRows[0].description, text: "Made-up guided tour in Hardanger with tastings of apples and cider, made for the test environment." },
+    { type: "provider", id: tid(6, 1), field: "about_text", src: "Testsideriet Uteneier er en oppdiktet drikkeprodusent i testmiljøet.", text: "Testsideriet Uteneier is a made-up drink producer in the test environment." },
+  ];
+  for (const t of translations) {
+    insert(db, "profile_translations", {
+      platform: "opplevagent",
+      entity_type: t.type,
+      entity_id: t.id,
+      field: t.field,
+      lang: "en",
+      source_text: t.src,
+      source_hash: `testmiljo-${t.field}`,
+      translated_text: t.text,
+      status: "published",
+      published_at: SEED_BASE,
+    });
+  }
+
   // Besøksforespørsler på «Testmjøderiet Travelt» (3), én per tilstand koden kjenner:
   //   status (etter besøket): reserved | confirmed_attended | no_show | cancelled
   //   pre_status (før besøket): awaiting_provider | provider_confirmed |

@@ -845,12 +845,12 @@ export function getProviderById(id: string): Record<string, unknown> | null {
 // strukturdata, lokal#1092 review S3): the sitemap needs it for
 // shouldNoindexExperience() and reads it here, behind the publish gate, instead
 // of in a second unfiltered query.
-export type PublishedSlugRow = { slug: string; updated_at: string | null; description: string | null };
+export type PublishedSlugRow = { id: string; slug: string; updated_at: string | null; description: string | null };
 export function listPublishedExperienceSlugs(): PublishedSlugRow[] {
   const db = getDb(VERTICAL);
   return db
     .prepare(
-      `SELECT e.slug AS slug, e.updated_at AS updated_at, e.description AS description
+      `SELECT e.id AS id, e.slug AS slug, e.updated_at AS updated_at, e.description AS description
        FROM experiences e
        LEFT JOIN experience_providers p ON p.id = e.provider_id
        WHERE e.slug IS NOT NULL AND ${PUBLISH_GATE_SQL}
