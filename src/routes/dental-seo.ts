@@ -3568,8 +3568,9 @@ router.get("/personvern", (_req: Request, res: Response) => {
   // visit and search statistics described (2026-10-13-statistikk-riktig-for-investorer, S2:
   // searches are now logged); operator → AGENTPLATFORM.NO AS (2026-10-08). 2026-11-08: the
   // AI-answer marker (dev-request 2026-10-14-klikk-fra-ai-svar-per-profil, slice 6). 2026-11-11:
-  // clicks on to the clinic (dev-request 2026-10-23-admin-ordre-og-henvisningsdashbord, S4).
-  const updatedDate = "2026-11-11";
+  // clicks on to the clinic (dev-request 2026-10-23-admin-ordre-og-henvisningsdashbord, S4). 2026-12-12:
+  // offsite Tigris backups + retention disclosed (dev-request 2026-12-04-dental-personvern-nevner-backup-og-guidebook-ferskhet, S1).
+  const updatedDate = "2026-12-12";
   const html = `
 <main>
   <div class="content-page">
@@ -3622,9 +3623,13 @@ router.get("/personvern", (_req: Request, res: Response) => {
       <li><strong>Fly.io</strong> &mdash; hosting og lagring av databasen. Tjenesten kjører i Fly.ios region <strong>arn (Stockholm, Sverige)</strong>, altså innenfor EØS. Fly.io er et amerikansk selskap.</li>
       <li><strong>Cloudflare (Turnstile)</strong> &mdash; spamsjekk på kontaktskjemaet. Når du åpner kontaktsiden, lastes skriptet fra Cloudflare, og nettleserinformasjon og IP-adresse kan bli behandlet av Cloudflare, et amerikansk selskap.</li>
       <li><strong>Anthropic (API)</strong> &mdash; en språkmodell brukes til å vurdere om en oppføring i katalogen faktisk er en tannlegeklinikk. Modellen mottar opplysninger fra Brreg (foretaksnavn, næringskode, organisasjonsform og nettadresse); for enkeltpersonforetak kan foretaksnavnet være personens navn. Anthropic er et amerikansk selskap.</li>
+      <li><strong>Tigris</strong> &mdash; lagring av sikkerhetskopier av databasen, levert via Fly.io. Tigris er et amerikansk selskap.</li>
       <li><strong>Google (Gmail) og Resend</strong> &mdash; e-postkorrespondanse, blant annet henvendelser til og svar fra kontakt@finn-tannlege.com. Begge er amerikanske selskaper.</li>
     </ul>
-    <p>Bruken av Cloudflare, Anthropic, Google og Resend innebærer at personopplysninger kan bli overført til og behandlet i <strong>USA, utenfor EU/EØS</strong>. Slike overføringer krever et overføringsgrunnlag etter GDPR kapittel V. Ta kontakt på <a href="mailto:kontakt@finn-tannlege.com">kontakt@finn-tannlege.com</a> hvis du vil vite mer om grunnlaget for overføringen.</p>
+    <p>Bruken av Cloudflare, Anthropic, Tigris, Google og Resend innebærer at personopplysninger kan bli overført til og behandlet i <strong>USA, utenfor EU/EØS</strong>. Slike overføringer krever et overføringsgrunnlag etter GDPR kapittel V. Ta kontakt på <a href="mailto:kontakt@finn-tannlege.com">kontakt@finn-tannlege.com</a> hvis du vil vite mer om grunnlaget for overføringen.</p>
+
+    <h2>Sikkerhetskopier</h2>
+    <p>Databasen sikkerhetskopieres daglig til lagringstjenesten Tigris. Daglige kopier hos Tigris beholdes i 7 dager, og én kopi per uke i 4 uker til. En slettet opplysning kan derfor ligge i en sikkerhetskopi en stund etter at den er slettet.</p>
 
     <h2>Endringer i erklæringen</h2>
     <p>Vesentlige endringer vil bli varslet på denne siden med oppdatert dato. Sist oppdatert: ${updatedDate}.</p>
