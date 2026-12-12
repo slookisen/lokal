@@ -301,6 +301,15 @@ primary_region = 'arn'
   # ('1' or 'true'). A Fly secret with the same name overrides this line.
   # Rollback: set it to 'false' or remove the line.
   OPPLEVAGENT_SENDER_DOMAIN_ENABLED = 'true'
+  # «Kjøp i nettbutikken» (A2A dev-request 2026-11-21-rfb-kjop-i-nettbutikken-
+  # for-produsenter-med-egen-butikk, T8, slices 2+3). Turned on for AK5 (the
+  # test in prod). The switch «Send kunden til nettbutikken min» then applies
+  # only to producers on OWNER_FEATURES_ALLOWED_SUBJECTS (owner-feature tier
+  # webshop_link, default pilot) and only after the owner switches it on;
+  # every other producer behaves as before. Read per call in
+  # services/webshop-link.ts ('1' or 'true'). A Fly secret with the same name
+  # overrides this line. Rollback: set it to '0' or remove the line.
+  RFB_WEBSHOP_LINK_ENABLED = '1'
 
 [[mounts]]
   source = 'lokal_data'
