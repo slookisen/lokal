@@ -48743,6 +48743,25 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-12-03-skrivepause-tjenerflagg-faller-uten-spor (variant B):
+// structured change / default-read log lines on the enrichment write-pause.
+// Own in-memory DB via the route's DB seam; console.log captured per call.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-12-03-skrivepause-tjenerflagg-faller-uten-spor: endringsspor på skrivepausen ──");
+  try {
+    const { runEnrichmentWritePauseChangeLogTests } = require("../src/routes/enrichment-write-pause-change-log.test") as
+      typeof import("../src/routes/enrichment-write-pause-change-log.test");
+    const r = await runEnrichmentWritePauseChangeLogTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("enrichment-write-pause-change-log: " + f);
+    console.log(`  enrichment-write-pause-change-log: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("enrichment-write-pause-change-log: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // Same dev-request, PR review finding 1: the gate moved DOWN to the shared
 // write primitives (marketplaceRegistry.register, applyRfbAgentWebsite) and out
 // to the six write surfaces `lokal-agent-enrichment` actually calls — the first
