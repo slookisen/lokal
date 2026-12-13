@@ -586,9 +586,76 @@ export async function runMcpLokalInfoAndCategoryLabelsTests(opts: { log?: boolea
           `AI-1 B1 PAYMENTS_ENABLED=0: the same cart submits once the DB works, result unchanged (got: ${JSON.stringify(ok).slice(0, 200)})`);
         assertEq(notified, [`${CART_FARM}@example.no`], "AI-1 B1 PAYMENTS_ENABLED=0: the producer is notified of the order as before");
 
+        // dev-request 2026-12-05 S1 (AK1): the same lokal_cart_submit again
+        // answers with the first submission's result — same order ids, no
+        // new order row, no second producer e-mail.
+        const ordersOfCart = () => (db.prepare("SELECT COUNT(*) AS n FROM orders WHERE cart_id = ?").get(cart.cart_id) as any).n;
+        const again = JSON.parse(textOf(await submit.handler({ ...cart, ...buyer })));
+        await settle();
+        assertEq(again, ok, "S1 AK1 PAYMENTS_ENABLED=0: a repeated lokal_cart_submit returns the first response unchanged (same order ids)");
+        assertEq(again.orders?.map((o: any) => o.order_id), ok.orders.map((o: any) => o.order_id),
+          "S1 AK1 PAYMENTS_ENABLED=0: the repeated submit has the same order ids");
+        assertEq(ordersOfCart(), 1, "S1 AK1 PAYMENTS_ENABLED=0: two submits made one order");
+        assertEq(notified, [`${CART_FARM}@example.no`], "S1 AK1 PAYMENTS_ENABLED=0: two submits sent one producer e-mail");
+        const third = JSON.parse(textOf(await submit.handler({ ...cart, buyer_email: "someone.else@example.no", contact_consent: true })));
+        await settle();
+        assertEq(third.orders?.map((o: any) => o.order_id), ok.orders.map((o: any) => o.order_id),
+          "S1 PAYMENTS_ENABLED=0: a repeat with other contact fields still returns the first orders (no new order)");
+        assertEq([ordersOfCart(), notified.length], [1, 1], "S1 PAYMENTS_ENABLED=0: still one order and one e-mail after a third submit");
+        assertEq(JSON.parse(textOf(await submit.handler({ cart_id: cart.cart_id, buyer_ref: "wrong-token" }))),
+          { success: false, error: "Invalid buyer token" },
+          "S1 PAYMENTS_ENABLED=0: a wrong buyer_ref on a submitted cart answers as before");
+        const realExpiry = (db.prepare("SELECT expires_at FROM carts WHERE id = ?").get(cart.cart_id) as any).expires_at;
+        db.prepare("UPDATE carts SET expires_at = ? WHERE id = ?").run("2000-01-01T00:00:00.000Z", cart.cart_id);
         assertEq(JSON.parse(textOf(await submit.handler({ ...cart, ...buyer }))),
-          { success: false, status: 409, error: "Cart is already submitted" },
-          "AI-1 B1 PAYMENTS_ENABLED=0: a 4xx message is returned as it is");
+          { success: false, error: "Cart has expired" },
+          "S1 PAYMENTS_ENABLED=0: a submitted cart that has expired answers 410 «Cart has expired» as before");
+        assertEq((cartSvc.checkCartToken(cart.cart_id, cart.buyer_ref) as any).status, 410, "S1: the expiry answer is the 410 of checkCartToken");
+        db.prepare("UPDATE carts SET expires_at = ? WHERE id = ?").run(realExpiry, cart.cart_id);
+        assertEq(ordersOfCart(), 1, "S1 PAYMENTS_ENABLED=0: the refused calls wrote no order");
+
+        // S1: a cart with a real order AND a contact handoff (the unverified
+        // bakery) replays both: same order ids and the same contact_handoffs
+        // (rebuilt from cart_handoffs + the cart's lines), nothing new written.
+        const HANDOFF_PRODUCT = "1a000000-0000-4000-8000-0000000000b1";
+        db.prepare(`INSERT OR IGNORE INTO products (id, agent_id, name, name_norm, price_nok, unit, availability, availability_source)
+          VALUES (?, ?, 'Surdeigsbrød', 'surdeigsbrod', 75, 'stk', 'in_stock', 'admin_producer_confirmed')`).run(HANDOFF_PRODUCT, BAKERY);
+        // Discoverable (verified knowledge) but not opted in to orders → a
+        // contact handoff (restored below).
+        const bakeryVerification = (db.prepare("SELECT verification_status FROM agent_knowledge WHERE agent_id = ?").get(BAKERY) as any).verification_status;
+        db.prepare("UPDATE agent_knowledge SET verification_status = 'verified' WHERE agent_id = ?").run(BAKERY);
+        const mixed = JSON.parse(textOf(await tools.get("lokal_cart_create")!.handler({})));
+        await tools.get("lokal_cart_add_item")!.handler({ ...mixed, product_id: CART_PRODUCT, qty: 1 });
+        const addedHandoff = JSON.parse(textOf(await tools.get("lokal_cart_add_item")!.handler({ ...mixed, product_id: HANDOFF_PRODUCT, qty: 2 })));
+        assertTrue(addedHandoff.success === true, `S1 setup: the bakery line is added (got: ${JSON.stringify(addedHandoff).slice(0, 300)})`);
+        const mixedFirst = JSON.parse(textOf(await submit.handler({ ...mixed, ...buyer })));
+        await settle();
+        assertTrue(mixedFirst.success === true && mixedFirst.orders?.length === 1 && mixedFirst.contact_handoffs?.length === 1
+          && mixedFirst.contact_handoffs[0].agent_id === BAKERY,
+          `S1 setup: a cart with one real order and one contact handoff (got: ${JSON.stringify(mixedFirst).slice(0, 300)} … ${JSON.stringify(mixedFirst.contact_handoffs)})`);
+        const countsOf = () => [
+          (db.prepare("SELECT COUNT(*) AS n FROM orders WHERE cart_id = ?").get(mixed.cart_id) as any).n,
+          (db.prepare("SELECT COUNT(*) AS n FROM cart_handoffs WHERE cart_id = ?").get(mixed.cart_id) as any).n,
+          notified.length,
+        ];
+        const before = countsOf();
+        assertEq(JSON.parse(textOf(await submit.handler({ ...mixed, ...buyer }))), mixedFirst,
+          "S1: a repeated submit of a cart with a contact handoff returns the first orders and contact_handoffs unchanged");
+        await settle();
+        assertEq(countsOf(), before, "S1: the repeat wrote no order, no handoff row and sent no e-mail");
+        db.prepare("UPDATE agent_knowledge SET verification_status = ? WHERE agent_id = ?").run(bakeryVerification, BAKERY);
+
+        // contact_required (422) is unchanged: an open cart with a real-order
+        // line and no contact answers 422 and stays open, every time.
+        const noContact = JSON.parse(textOf(await tools.get("lokal_cart_create")!.handler({})));
+        await tools.get("lokal_cart_add_item")!.handler({ ...noContact, product_id: CART_PRODUCT, qty: 1 });
+        for (const n of [1, 2]) {
+          assertEq(JSON.parse(textOf(await submit.handler({ ...noContact }))),
+            { success: false, status: 422, error: cartSvc.CONTACT_REQUIRED_ERROR },
+            `S1 PAYMENTS_ENABLED=0: contact_required (422) is unchanged (call ${n})`);
+        }
+        assertEq((db.prepare("SELECT status FROM carts WHERE id = ?").get(noContact.cart_id) as any)?.status, "open",
+          "S1 PAYMENTS_ENABLED=0: a 422 leaves the cart open (no replay of a cart that was never submitted)");
         const empty = JSON.parse(textOf(await tools.get("lokal_cart_create")!.handler({})));
         assertEq(JSON.parse(textOf(await submit.handler({ cart_id: empty.cart_id, buyer_ref: empty.buyer_ref }))),
           { success: false, status: 400, error: "Cart is empty" },
@@ -636,9 +703,17 @@ export async function runMcpLokalInfoAndCategoryLabelsTests(opts: { log?: boolea
         const ok = JSON.parse(textOf(await toolsOn.get("lokal_cart_submit")!.handler({ ...cart, ...buyer })));
         assertTrue(ok.success === true && ok.orders?.[0]?.payment_mode === "prepay" && ok.payments?.[0]?.checkout_url === "https://checkout.stripe.test/cs_test_ia",
           `AI-1 B1 PAYMENTS_ENABLED=1: the same cart submits through the prepayment path once the DB works, result unchanged (got: ${JSON.stringify(ok).slice(0, 300)})`);
-        assertEq(JSON.parse(textOf(await toolsOn.get("lokal_cart_submit")!.handler({ ...cart, ...buyer }))),
-          { success: false, status: 409, error: "Cart is already submitted" },
-          "AI-1 B1 PAYMENTS_ENABLED=1: a 4xx message is returned as it is");
+        // dev-request 2026-12-05 S1 (AK1), prepayment path: the repeat answers
+        // with the first orders and the same still payable link — no second
+        // Stripe checkout session, no new order.
+        const again = JSON.parse(textOf(await toolsOn.get("lokal_cart_submit")!.handler({ ...cart, ...buyer })));
+        await settle();
+        assertEq(again, ok, "S1 AK1 PAYMENTS_ENABLED=1: a repeated lokal_cart_submit returns the first response unchanged (orders, payments, payment_note)");
+        assertEq(checkoutAccounts.length, 1, "S1 AK1 PAYMENTS_ENABLED=1: the repeat created no second checkout session");
+        assertEq((db.prepare("SELECT COUNT(*) AS n FROM orders WHERE cart_id = ?").get(cart.cart_id) as any).n, 1,
+          "S1 AK1 PAYMENTS_ENABLED=1: two submits made one order");
+        assertEq((db.prepare("SELECT COUNT(*) AS n FROM payments p JOIN orders o ON o.id = p.order_id WHERE o.cart_id = ?").get(cart.cart_id) as any).n, 1,
+          "S1 AK1 PAYMENTS_ENABLED=1: two submits made one payments row");
       }
     } finally {
       failSubmits(false);

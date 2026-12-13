@@ -25,6 +25,7 @@ import { createHash, randomUUID } from "crypto";
 import {
   isEligibleForRealOrder,
   submitCart,
+  replaySubmittedCart,
   transitionOrder,
   buildOrderNotificationInput,
   type SubmitContactInput,
@@ -915,6 +916,35 @@ export function buyerPaymentNote(env: NodeJS.ProcessEnv = process.env): string {
   );
 }
 
+/** The still payable checkout link of a prepay order (repeated submit, S1); null if none. Read-only. */
+function replayPaymentLink(db: any, order: OrderSummary, nowMs: number): OrderPaymentLink | null {
+  try {
+    const p = db.prepare(`
+      SELECT id, agent_id, amount_ore, application_fee_ore, status, checkout_url, checkout_expires_at
+      FROM payments WHERE order_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1
+    `).get(order.order_id) as
+      | { id: string; agent_id: string; amount_ore: number; application_fee_ore: number; status: string; checkout_url: string | null; checkout_expires_at: string | null }
+      | undefined;
+    if (!p || p.status !== "requires_payment" || !p.checkout_url || !p.checkout_expires_at) return null;
+    if (!(Date.parse(p.checkout_expires_at) > nowMs)) return null;
+    return {
+      order_id: order.order_id,
+      payment_id: p.id,
+      seller: order.producer_name,
+      seller_trader_status: sellerTraderStatus(db, p.agent_id),
+      amount_nok: p.amount_ore / 100,
+      currency: "NOK",
+      fees: { stripe_fee_payer: "producer", platform_fee_nok: p.application_fee_ore / 100 },
+      checkout_url: p.checkout_url,
+      expires_at: p.checkout_expires_at,
+      status: "requires_payment",
+      capture: "on_producer_confirmation",
+    };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * submit + prepayment. With PAYMENTS_ENABLED off (or no usable Stripe
  * client) this IS submitCart(), response unchanged. Otherwise orders for
@@ -935,12 +965,34 @@ export async function submitCartWithPayments(params: {
     return submitCart(params.cartId, params.contact);
   }
   const db = params.db ?? getDb();
+  const modeOf = (orderId: string) =>
+    ((db.prepare(`SELECT payment_mode FROM orders WHERE id = ?`).get(orderId) as any)?.payment_mode ?? null) as string | null;
+
+  // dev-request 2026-12-05 S1: a repeated submit of an already submitted
+  // cart answers with the first submission's orders and the payment links
+  // that can still be paid, read from the DB — no new checkout session, no
+  // notification, no write.
+  const replay = replaySubmittedCart(params.cartId);
+  if (replay) {
+    const nowMs = Date.parse(params.now ?? nowIso());
+    const replayPayments: OrderPaymentLink[] = [];
+    for (const o of replay.orders) {
+      if (modeOf(o.order_id) !== "prepay") continue;
+      const link = replayPaymentLink(db, o, nowMs);
+      if (link) replayPayments.push(link);
+    }
+    return {
+      ...replay,
+      orders: replay.orders.map((o) => ({ ...o, payment_mode: (modeOf(o.order_id) === "prepay" ? "prepay" : "at_pickup") as "prepay" | "at_pickup" })),
+      payments: replayPayments,
+      ...(replayPayments.length ? { payment_note: buyerPaymentNote(env) } : {}),
+    };
+  }
+
   const result = submitCart(params.cartId, params.contact, { prepay: makePrepayPredicate(db, env, params.contact) });
   if (!result.success) return result;
 
   const payments: OrderPaymentLink[] = [];
-  const modeOf = (orderId: string) =>
-    ((db.prepare(`SELECT payment_mode FROM orders WHERE id = ?`).get(orderId) as any)?.payment_mode ?? null) as string | null;
 
   for (const o of result.orders) {
     if (modeOf(o.order_id) !== "prepay") continue;
