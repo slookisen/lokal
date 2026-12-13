@@ -1585,6 +1585,21 @@ console.log("── admin-outreach-candidates (sibling-domain hold + shadow) ─
   console.log(`  admin-outreach-candidates-sibling-domain: ${r.passed} passed, ${r.failed} failed`);
 }
 
+// ── dev-request 2026-12-05-rfb-holder-igjen-ved-negativt-svar-paa-opplevagent: the
+// RFB gate holds a profile with a negative / unclassified Opplevagent reply, behind
+// RFB_GATE_HOLD_NEGATIVE_OTHER_PLATFORM, with the other_platform_reply_shadow report.
+console.log("── admin-outreach-candidates (other-platform reply hold + shadow) ──");
+{
+  const { runAdminOutreachCandidatesOtherPlatformReplyTests } =
+    require("../src/routes/admin-outreach-candidates-other-platform-reply.test") as
+      typeof import("../src/routes/admin-outreach-candidates-other-platform-reply.test");
+  const r = runAdminOutreachCandidatesOtherPlatformReplyTests({ log: false });
+  passed += r.passed;
+  failed += r.failed;
+  for (const f of r.failures) failures.push("admin-outreach-candidates-other-platform-reply: " + f);
+  console.log(`  admin-outreach-candidates-other-platform-reply: ${r.passed} passed, ${r.failed} failed`);
+}
+
 // ── dev-request 2026-08-29-outreach-max-touch-vern: send-time invariant on
 // /threads/:id/send and /compose (Part B). Async (the routes under test are
 // `async` handlers) — registered via runSerial() so it is automatically
