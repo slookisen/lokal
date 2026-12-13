@@ -27123,6 +27123,23 @@ console.log("\n── orch-pr-20260614-6: Phase 1 cart MVP ──");
     const o1 = cartDb.prepare("SELECT buyer_name, buyer_email, buyer_phone, delivery_note, contact_consent_at FROM orders WHERE id = ?").get(order1Id) as any;
     assertTrue(!!o1 && o1.buyer_email === "kjoper@example.com" && typeof o1.contact_consent_at === "string" && o1.contact_consent_at.length > 0,
       "cart-41b: order carries the buyer's consented contact copy (skive 2 invariant, F2)");
+
+    // dev-request 2026-12-05 S1: the REST route follows submitCart(), so a
+    // repeated submit by the same buyer answers 201 with the first orders —
+    // no 409, no new order row. A wrong token is still 403.
+    const ordersBefore = (cartDb.prepare("SELECT COUNT(*) AS n FROM orders WHERE cart_id = ?").get(cartId6) as any).n;
+    const again = await req6("POST", `/api/marketplace/cart/${cartId6}/submit`, {
+      body: { buyer_ref: buyerRef6, buyer_email: "kjoper@example.com", contact_consent: true },
+    });
+    assertEq(again.status, 201, `cart-41c: repeated REST submit by the same buyer → 201 (got ${again.status})`);
+    assertEq((again.body.orders || []).map((o: any) => o.order_id).join(","), r.body.orders.map((o: any) => o.order_id).join(","),
+      "cart-41d: repeated REST submit returns the first submission's order ids");
+    assertEq((cartDb.prepare("SELECT COUNT(*) AS n FROM orders WHERE cart_id = ?").get(cartId6) as any).n, ordersBefore,
+      "cart-41e: repeated REST submit wrote no new order");
+    const wrong = await req6("POST", `/api/marketplace/cart/${cartId6}/submit`, {
+      body: { buyer_ref: "not-the-buyer", buyer_email: "kjoper@example.com", contact_consent: true },
+    });
+    assertEq(wrong.status, 403, `cart-41f: repeated REST submit with a wrong token → 403 as before (got ${wrong.status})`);
   }
 
   // ── Test: re-check at submit — mark product OOS after add, then submit ────────
