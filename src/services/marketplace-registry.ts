@@ -149,6 +149,29 @@ export interface DiscoverOptions {
    * OWNER_FEATURES_ENFORCE is on (agent-visibility.ts).
    */
   audience?: OwnerVisibilityAudience;
+  /**
+   * dev-request 2026-12-05-chatgpt-verktoy-gjentatte-kall-og-nytt-siden-filter,
+   * S2 (lokal_discover `added_since`): epoch ms. Set → only producers whose
+   * agents.created_at is at or after it, newest first (relevance breaks
+   * ties). created_at is the moment a row became publicly visible for every
+   * row this pool admits except a self-registered one approved later (no
+   * approval timestamp exists), which can only be left out, never wrongly
+   * shown. Structured path only (a `_nameQuery` search ignores it). Unset =
+   * byte-identical behaviour.
+   */
+  addedSinceMs?: number;
+}
+
+/**
+ * agents.created_at as epoch ms. Rows hold either SQLite's datetime('now')
+ * ("YYYY-MM-DD HH:MM:SS", UTC without a marker) or an ISO string with `Z`
+ * (register()). NaN when missing or unreadable.
+ */
+export function agentCreatedAtMs(createdAt: unknown): number {
+  if (typeof createdAt !== "string" || !createdAt) return NaN;
+  const s = createdAt.trim();
+  const hasZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(s) && s.length > 10;
+  return Date.parse(hasZone ? s : (s.length === 10 ? `${s}T00:00:00Z` : `${s.replace(" ", "T")}Z`));
 }
 
 class MarketplaceRegistry {
@@ -437,6 +460,14 @@ class MarketplaceRegistry {
     const rows = db.prepare(sql).all(...params) as any[];
     let candidates = rows.filter(r => !isDelistedAgentId(r.id)).map(r => this.rowToAgent(r)!);
 
+    // 2b. S2 (2026-12-05): `added_since` — only rows created at or after it.
+    // A row without a readable created_at has no known visible-since and is
+    // left out. Unset → no step, same candidates as before.
+    const addedSinceMs = opts.addedSinceMs;
+    if (typeof addedSinceMs === "number") {
+      candidates = candidates.filter(a => agentCreatedAtMs(a.registeredAt) >= addedSinceMs);
+    }
+
     // 3. Filter by categories (in-app â€" JSON array matching)
     // Slice I-W: through categoryValueMatches, so «bakery» and the old «bread» find each other.
     if (query.categories && query.categories.length > 0) {
@@ -671,6 +702,13 @@ class MarketplaceRegistry {
     if (termMatches && termMatches.size > 0) {
       const m = (r: DiscoveryResult) => termMatches!.get(r.agent.id) ?? NO_TERM_MATCH;
       results.sort((a, b) => Number(m(b).listed) - Number(m(a).listed) || m(b).terms - m(a).terms || m(b).best - m(a).best);
+    }
+
+    // S2 (2026-12-05): with `added_since`, newest first; the stable sort keeps
+    // the ranking above for equal created_at.
+    if (typeof addedSinceMs === "number") {
+      const createdMs = new Map(candidates.map(a => [a.id, agentCreatedAtMs(a.registeredAt)]));
+      results.sort((a, b) => (createdMs.get(b.agent.id) ?? 0) - (createdMs.get(a.agent.id) ?? 0));
     }
 
     const page = results.slice(query.offset || 0, (query.offset || 0) + (query.limit || 20));

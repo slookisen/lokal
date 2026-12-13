@@ -57281,3 +57281,24 @@ runSerial(async () => {
     failures.push("admin-cross-platform-overlap: unexpected error: " + String(err?.message || err));
   }
 });
+
+// A2A dev-request 2026-12-05-chatgpt-verktoy-gjentatte-kall-og-nytt-siden-filter,
+// S2 (RFB): lokal_discover's optional `added_since` — only profiles listed at or
+// after it, newest first, behind the same visibility gates; without it the
+// answer is as before; malformed dates are refused. Own in-memory DB (restored
+// in finally) — runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── lokal_discover added_since (nye siden-filter) ──");
+  try {
+    const { runRfbDiscoverAddedSinceTests } = require("../src/routes/rfb-discover-added-since.test") as
+      typeof import("../src/routes/rfb-discover-added-since.test");
+    const r = await runRfbDiscoverAddedSinceTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-discover-added-since: " + f);
+    console.log(`  rfb-discover-added-since: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-discover-added-since: unexpected error: " + String(err?.message || err));
+  }
+});

@@ -72,7 +72,7 @@ import { isPaymentsEnabled, isPaymentsLifecycleActive, submitCartWithPayments, r
 import { isOrderAgentActionsEnabled, applyBuyerOrderCommand, buyerOrderStatusExtras, postBuyerOrderMessage } from "../services/buyer-order-actions";
 import { isOrderMessagesEnabled, ORDER_MESSAGES_UNTRUSTED_NOTE, ORDER_MESSAGE_MAX_CHARS, ORDER_MESSAGE_RATE_LIMIT } from "../services/order-messages";
 import { norwegianTermsForEnglishQuery } from "../i18n/product-glossary";
-import { MCP_MAX_TOOL_INPUT_ELEMENTS, MCP_MAX_FILTER_LIST, MCP_MAX_SHOPPING_ITEMS, mcpListTooLongResult } from "../services/mcp-input-limits";
+import { MCP_MAX_TOOL_INPUT_ELEMENTS, MCP_MAX_FILTER_LIST, MCP_MAX_SHOPPING_ITEMS, mcpListTooLongResult, parseMcpAddedSince, mcpInvalidAddedSinceResult } from "../services/mcp-input-limits";
 import { publicFieldChoices, publicFieldChoicesForMany, withoutHiddenContact, hidesPrices, publicAgentInfo, type PublicFieldChoices } from "../owner-features/enforce";
 import { emailRevealGuardEnabled, revealEmailFor, withKnowledgeEmailNull } from "../services/email-reveal-guard";
 import { redactEmailsInText, withEmailsRedactedIn } from "../services/email-text-redact";
@@ -1332,6 +1332,12 @@ export function registerTools(
         lng: z.number().optional().describe("Longitude for distance filtering (WGS84). Must be given together with lat."),
         maxDistanceKm: z.number().optional().describe("Max distance in km from lat/lng (1–500, default 30). Only applies when lat/lng are given."),
         limit: z.number().min(1).max(50).default(10).describe("Max results"),
+        // dev-request 2026-12-05-chatgpt-verktoy-gjentatte-kall-og-nytt-siden-
+        // filter, S2: optional; a call without it answers exactly as before.
+        added_since: z.string().optional().describe(
+          "Only producers listed on Rett fra Bonden on or after this ISO date (YYYY-MM-DD) or date-time " +
+          "(UTC unless an offset is given), newest first. Leave out for the normal ranking.",
+        ),
       },
       _meta: rfbToolStepMeta("lokal_discover"),
       annotations: {
@@ -1345,7 +1351,7 @@ export function registerTools(
         openWorldHint: false,
       },
     },
-    guardToolHandler("lokal_discover", async ({ categories: categoriesAsSent, tags: tagsAsSent, drinkSubcategory, lat, lng, maxDistanceKm, limit }, extra) => {
+    guardToolHandler("lokal_discover", async ({ categories: categoriesAsSent, tags: tagsAsSent, drinkSubcategory, lat, lng, maxDistanceKm, limit, added_since }, extra) => {
       // GHSA-46jr (lokal#1229): a list longer than MCP_MAX_FILTER_LIST is
       // refused here, not with .max() in the inputSchema, so tools/list stays
       // the frozen contract (services/mcp-input-limits.ts).
@@ -1366,6 +1372,14 @@ export function registerTools(
       // same lists, so a real call answers as before.
       const categories = capNameList(categoriesAsSent);
       const tags = capNameList(tagsAsSent);
+      // S2 (2026-12-05): `added_since` is refused, like any malformed input,
+      // before anything is read (services/mcp-input-limits.ts).
+      let addedSinceMs: number | undefined;
+      if (added_since !== undefined) {
+        const parsed = parseMcpAddedSince(added_since);
+        if (parsed === null) return mcpInvalidAddedSinceResult();
+        addedSinceMs = parsed;
+      }
       // ChatGPT app re-review 2026-10-03: lat/lng/maxDistanceKm used to be
       // passed top-level, but discover() reads `location: {lat, lng}` — so the
       // distance filter never ran and every call returned a nationwide list
@@ -1395,7 +1409,11 @@ export function registerTools(
       // gets back non-budget producers with no indication the filter was
       // silently dropped.
       const discoverMeta: DiscoverMeta = {};
-      const results = marketplaceRegistry.discover(body, discoverMeta, { trackDiscovery: countable(extra, JSON.stringify(body), true), audience: "ai" });
+      const results = marketplaceRegistry.discover(body, discoverMeta, {
+        trackDiscovery: countable(extra, JSON.stringify(body), true),
+        audience: "ai",
+        ...(addedSinceMs !== undefined ? { addedSinceMs } : {}),
+      });
 
       if (!results?.length) {
         return { content: [{ type: "text" as const, text: "Ingen produsenter funnet med disse filtrene." }] };
@@ -1408,7 +1426,9 @@ export function registerTools(
       // dev-request 2026-07-25 fix 0g(ii): read-only means read-only — see
       // the same note on lokal_search above. No conversation is started here.
 
-      const header = `🔍 **Strukturert søk** — ${results.length} resultater:\n`;
+      const header = addedSinceMs === undefined
+        ? `🔍 **Strukturert søk** — ${results.length} resultater:\n`
+        : `🔍 **Strukturert søk** — ${results.length} resultater, nye siden ${added_since}, nyeste først / listed since ${added_since}, newest first:\n`;
       const ownerChoices = publicFieldChoicesForMany(results.map((r: any) => r.agent.id));
       const summaries = results.map((r: any) => getAgentKnowledgeSummary("lokal_discover", r.agent.id, ownerChoices.get(r.agent.id)));
       // S-A5 RFB-MCP: each listed producer with an e-mail counts on its own, in list order.
@@ -1424,7 +1444,7 @@ export function registerTools(
         return formatAgentCompact(shownAgent(r.agent, emailWithheld), i + 1, shownContact(summary.contact, r.agent.id, emailWithheld), summary, getClientIdentity?.()) + dist + webshopSearchLineFor(r.agent.id);
       });
 
-      deliver("lokal_discover", { categories, tags, drinkSubcategory, lat, lng, maxDistanceKm, limit }, extra, results.map((r: any) => r.agent.id));
+      deliver("lokal_discover", { categories, tags, drinkSubcategory, lat, lng, maxDistanceKm, limit, added_since }, extra, results.map((r: any) => r.agent.id));
       return { content: [{ type: "text" as const, text: tagsRelaxedLine + header + "\n" + lines.join("\n\n") }] };
     })
   );
@@ -2211,7 +2231,13 @@ export function registerTools(
         // rule: "sending messages or transactions you can't undo" → true.
         // (ChatGPT app review 2026-09-24: false in v1.0.1.)
         destructiveHint: true,
-        idempotentHint: false,
+        // dev-request 2026-12-05-chatgpt-verktoy-gjentatte-kall-og-nytt-siden-
+        // filter, S2: idempotent since S1 (lokal#1796) — a repeated submit of
+        // the same cart with the same buyer_ref returns the first submission's
+        // orders (cart-service.ts replaySubmittedCart): no new order, no new
+        // e-mail. destructiveHint stays true (the first call's e-mail cannot be
+        // recalled) and openWorldHint stays true (unchanged by S1).
+        idempotentHint: true,
         // openWorldHint is TRUE because submitting reaches a third party outside
         // this app: sellers who opted in to order notifications are emailed about
         // their own order (order-notify-service). The only other open-world

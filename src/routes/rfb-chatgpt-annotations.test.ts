@@ -51,7 +51,9 @@ export const RFB_EXPECTED_ANNOTATIONS: Record<string, Hints> = {
   lokal_cart_create: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   lokal_cart_add_item: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   lokal_cart_view: READ_CLOSED,
-  lokal_cart_submit: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+  // dev-request 2026-12-05 S2: idempotent since S1 (lokal#1796) — a repeated
+  // submit with the same buyer_ref returns the first submission's orders.
+  lokal_cart_submit: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
   lokal_order_status: READ_CLOSED,
 };
 
