@@ -165,6 +165,16 @@ export async function runAdminAgentsLocationCoherenceFixTests(
     eq(capMax.body.lookup_limit, mod.LOOKUP_LIMIT_MAX, "cap: limit clamped to the max");
     eq((await call(auth, undefined)).body.lookup_limit, mod.LOOKUP_LIMIT_DEFAULT, "cap: default limit");
 
+    // Enrichment write-pause: an apply call is refused (423) and writes nothing.
+    const ewp = require("../services/enrichment-write-pause") as typeof import("../services/enrichment-write-pause");
+    ewp.setEnrichmentWritePause(db as any, { vertical: "rfb", enabled: true, reason: "test-pause" }, "test-actor");
+    const pausedBefore = changes();
+    const paused = await call(auth, { apply: true });
+    eq(paused.status, ewp.ENRICHMENT_WRITE_PAUSE_HTTP_STATUS, "pause: apply refused while the RFB write-pause is on");
+    eq(state("a-myrvang").postal_code, "9107", "pause: nothing written");
+    eq(changes(), pausedBefore, "pause: zero DB writes");
+    ewp.setEnrichmentWritePause(db as any, { vertical: "rfb", enabled: false, cleared_by: "test-actor" }, "test-actor");
+
     // (2) apply: Myrvang fixed
     const applied = await call(auth, { apply: true });
     eq(applied.status, 200, "apply: 200");
