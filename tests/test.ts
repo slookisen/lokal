@@ -54739,6 +54739,27 @@ runSerial(async () => {
   }
 });
 
+// A2A dev-request 2026-11-21-rfb-kjop-i-nettbutikken-for-produsenter-med-egen-
+// butikk (AK5): POST /admin/test-producer mode "webshop_product" gives the
+// hidden test producer one owner-approved import product with a link on its
+// own website, so orders.webshop can be switched on. Swaps getDb() and env —
+// runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-21-rfb-kjop-i-nettbutikken AK5: testprodusentens vare med nettbutikklenke ──");
+  try {
+    const { runAdminTestProducerWebshopProductTests } = require("../src/routes/admin-test-producer-webshop-product.test") as
+      typeof import("../src/routes/admin-test-producer-webshop-product.test");
+    const r = await runAdminTestProducerWebshopProductTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("admin-test-producer-webshop-product: " + f);
+    console.log(`  admin-test-producer-webshop-product: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("admin-test-producer-webshop-product: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-11-12-f1-felles-for-ai-kanalene, slice F1-5: the hidden,
 // bookable gårdssalg test producer — reviewer-state dry-run/apply (AK3), a
 // walk over every public surface (AK1) and book_gardssalg by id (AK2).
