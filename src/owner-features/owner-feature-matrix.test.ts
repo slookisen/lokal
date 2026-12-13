@@ -127,8 +127,8 @@ export interface OwnerFeatureMatrixCase {
  * present / gone, or the producer present / gone).
  */
 const T14A_OBSERVE: Array<{ key: string; kind: MatrixKind; surfaces: string[]; observe: string }> = [
-  { key: "visibility.ai_assistants", kind: "switch", surfaces: ["mcp_search", "mcp_info", "llms", "a2a"],
-    observe: "the MCP tools / REST search / llms.txt / A2A list the producer vs not (the web page stays)" },
+  { key: "visibility.ai_assistants", kind: "switch", surfaces: ["mcp_search", "mcp_info", "llms", "a2a", "rest_card"],
+    observe: "the MCP tools / REST search / llms.txt / A2A / /agents/:id/card list the producer vs not (the web page stays)" },
   { key: "visibility.search_engines", kind: "switch", surfaces: ["profile_html", "sitemap"],
     observe: "/produsent/:slug indexable (no noindex meta / X-Robots-Tag) and in sitemap.xml vs noindex and not listed" },
   { key: "visibility.shopping_feeds", kind: "switch", surfaces: ["acp_feed"],
@@ -808,6 +808,8 @@ export async function runOwnerFeatureMatrixTests(opts: { log?: boolean } = {}): 
       };
       // ai_assistants / shopping_feeds / leaderboard hide the producer on their surfaces: the presence probes.
       for (const s of ["mcp_search", "mcp_info", "llms", "a2a"]) t14a[`visibility.ai_assistants × ${s}`] = presence(s);
+      // rest_card: only the AI data card follows the AI switch; /info is the /selger lookup (human) and stays.
+      t14a["visibility.ai_assistants × rest_card"] = { card: probes.rest_card.card };
       t14a["visibility.shopping_feeds × acp_feed"] = presence("acp_feed");
       t14a["visibility.leaderboard × leaderboard"] = presence("leaderboard");
       visKit = { probes, clear, t14a };

@@ -54694,6 +54694,26 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-12-05-rfb-produsentkort-foelger-ki-bryteren S1: the per-producer
+// card (/agents/:id/card) follows visibility.ai_assistants (audience "ai"); the
+// customer-service confirmation still verifies for an owner with AI off.
+// Swaps getDb() and env — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-12-05-rfb-produsentkort-foelger-ki-bryteren S1: kortet følger KI-bryteren ──");
+  try {
+    const { runCardAiSwitchTests } = require("../src/routes/card-ai-switch.test") as
+      typeof import("../src/routes/card-ai-switch.test");
+    const r = await runCardAiSwitchTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("card-ai-switch: " + f);
+    console.log(`  card-ai-switch: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("card-ai-switch: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-10-22-rfb-mine-valg-eierbrytere S3-1: the owner's
 // auto.affiliations switch on the producer page (affiliations card) and its
 // JSON-LD (memberOf); gate, coming_soon and fail-closed. Swaps getDb() and

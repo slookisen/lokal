@@ -329,8 +329,11 @@ export async function runOwnerVisibilityS1aTests(opts: { log?: boolean } = {}): 
       const mp = read("routes/marketplace.ts");
       for (const route of ["vcard", "card", "info", "trust"]) {
         const at = mp.indexOf(`router.get("/agents/:id/${route}"`);
-        // /info passes the claim-test fixture's one exception (INFO_VIEW); the others pass nothing.
-        const gate = route === "info" ? "marketplaceRegistry.isQuarantinedFromPublicView(agentId, INFO_VIEW)" : "marketplaceRegistry.isQuarantinedFromPublicView(agentId)";
+        // /info passes the claim-test fixture's one exception (INFO_VIEW); /card the AI audience
+        // (dev-request 2026-12-05-rfb-produsentkort-foelger-ki-bryteren); the others pass nothing.
+        const gate = route === "info" ? "marketplaceRegistry.isQuarantinedFromPublicView(agentId, INFO_VIEW)"
+          : route === "card" ? 'marketplaceRegistry.isQuarantinedFromPublicView(agentId, adminRead ? {} : { audience: "ai" })'
+          : "marketplaceRegistry.isQuarantinedFromPublicView(agentId)";
         assertTrue(at > 0 && mp.slice(at, at + 1800).includes(gate), `src-3: /agents/:id/${route} gates through the registry predicate`);
       }
       const disc = read("routes/discovery.ts");

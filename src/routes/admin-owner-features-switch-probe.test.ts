@@ -579,8 +579,9 @@ export async function runAdminOwnerFeaturesSwitchProbeTests(opts: { log?: boolea
       assertTrue(v.rows.filter((x) => x.key === "visibility.profile" && x.direction === "on").every((x) => x.result === "PASS"), "flags-8: … while «on» still PASSes");
       // T14a: without OWNER_FEATURES_ENFORCE the eleven choices have no effect — every row of theirs FAILs «flag off».
       const t14aRows = v.rows.filter((x) => probe.SWITCH_PROBE_FLAG_DEPENDENCIES[`${x.key} × ${x.surface}`] === "OWNER_FEATURES_ENFORCE");
-      assertTrue(t14aRows.length === 84 && t14aRows.every((x) => x.result === "FAIL" && /flag off in this environment \(OWNER_FEATURES_ENFORCE=unset\)/.test(x.reason || "")),
-        `flags-8b (T14a): enforce off → the T14a rows (42 key × surface, 2 rows each) FAIL «flag off» (${t14aRows.length} rows)`);
+      // + visibility.ai_assistants × rest_card (dev-request 2026-12-05-rfb-produsentkort-foelger-ki-bryteren).
+      assertTrue(t14aRows.length === 86 && t14aRows.every((x) => x.result === "FAIL" && /flag off in this environment \(OWNER_FEATURES_ENFORCE=unset\)/.test(x.reason || "")),
+        `flags-8b (T14a): enforce off → the T14a rows (43 key × surface, 2 rows each) FAIL «flag off» (${t14aRows.length} rows)`);
       assertEq([v.restored, rawState(FIX)], [true, before], "flags-9: restored byte-identical");
       setBaseEnv();
       // auto.updates without OWNER_AUTO_UPDATES_ENABLED (between deploy and flag-on): a planned

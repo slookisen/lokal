@@ -1146,7 +1146,15 @@ interface Surfaces {
 async function surfaces(vertical: ChangeVertical, target: Target, deps: ExecDeps): Promise<Surfaces> {
   const fetchPublic = deps.publicFetch ?? defaultPublicFetch;
   if (vertical === "rfb") {
-    const card = await fetchPublic(`/api/marketplace/agents/${encodeURIComponent(target.id)}/card`, "rettfrabonden.com").catch(() => null);
+    const cardPath = `/api/marketplace/agents/${encodeURIComponent(target.id)}/card`;
+    let card = await fetchPublic(cardPath, "rettfrabonden.com").catch(() => null);
+    // dev-request 2026-12-05-rfb-produsentkort-foelger-ki-bryteren: the card
+    // 404s for an owner who switched visibility.ai_assistants off. That is the
+    // owner's choice, not a failed change: read the card with the admin key,
+    // which skips only the AI audience (the same card, every other gate kept).
+    if (card?.status === 404 && hiddenFromAiOnly(target.id)) {
+      card = await (deps.adminCall ?? defaultAdminCall)("GET", cardPath).catch(() => null);
+    }
     const page = await fetchPublic(`/produsent/${encodeURIComponent(slugify(target.name))}`, "rettfrabonden.com").catch(() => null);
     const cs = card?.status ?? 0;
     const ps = page?.status ?? 0;
@@ -1178,6 +1186,11 @@ function dbValue(vertical: ChangeVertical, targetId: string, field: string): str
   } catch {
     return null;
   }
+}
+
+/** The card is hidden only by the owner's AI choice (visibility.ai_assistants), the profile itself is public. */
+function hiddenFromAiOnly(agentId: string): boolean {
+  return marketplaceRegistry.isQuarantinedFromPublicView(agentId, { audience: "ai" }) && !marketplaceRegistry.isQuarantinedFromPublicView(agentId);
 }
 
 function okStatus(s: number): boolean {
@@ -1745,6 +1758,8 @@ async function removalChecks(r: ChangeRequestRow, deps: ExecDeps): Promise<{ ok:
   const checks: Record<string, unknown> = {};
   let ok = true;
   if (r.vertical === "rfb") {
+    // A removal wants the card gone (404); the AI switch can only add a 404, and
+    // the profile page, search and blocklist checks below still decide alone.
     const card = await fetchPublic(`/api/marketplace/agents/${encodeURIComponent(r.target_id)}/card`, "rettfrabonden.com").catch(() => null);
     const slug = slugify(name);
     const page = await fetchPublic(`/produsent/${encodeURIComponent(slug)}`, "rettfrabonden.com").catch(() => null);
