@@ -14,6 +14,9 @@
  *   apply       the row passes webshopProductLink / hasWebshopLinks; one audit
  *               row per change; a second apply changes nothing (idempotent,
  *               owner_confirmed_at kept).
+ *   rollback    a row the link rule refuses (alcohol classifier stubbed) → 409
+ *               fixture_guard_refused; no product, no audit row, the website
+ *               as before.
  *   website     no stored website → 409 no_website; with { website } the
  *               fixture's website is set and the link is on that origin.
  *   switch      before: orders.webshop → blocked; after (orders.enabled off):
@@ -175,6 +178,10 @@ export async function runAdminTestProducerWebshopProductTests(opts: { log?: bool
     assertEq((await postTp({ mode: "webshop_product", website: "ftp://x.example.no", apply: true })).status, 400, "ftp website → 400");
     assertEq((await postTp({ mode: "webshop_product", website: "https://user:pw@x.example.no", apply: true })).status, 400, "website with credentials → 400");
     assertEq((await postTp({ mode: "webshop_product", website: 7, apply: true })).status, 400, "non-string website → 400");
+    assertEq((await postTp({ mode: "webshop_product", website: "http://127.0.0.1", apply: true })).status, 400, "IP literal website → 400");
+    assertEq((await postTp({ mode: "webshop_product", website: "https://intern", apply: true })).status, 400, "host without a dot → 400");
+    const guardFirst = await postTp({ mode: "arm", agent_id: REAL_ID, email: "ordre@fixture-inbox.example.no", website: FIX_SITE });
+    assertEq(guardFirst.status, 409, "arm on a real producer with website → the fixture guard answers first");
     assertEq((await postTp({ mode: "webshop_product", owner_email: "eier@x.example.no", apply: true })).status, 400, "owner_email with webshop_product → 400");
     assertEq((await postTp({ mode: "nope" })).status, 400, "unknown mode → 400");
     assertEq(productCount(), 0, "validation → nothing written");
@@ -201,6 +208,19 @@ export async function runAdminTestProducerWebshopProductTests(opts: { log?: bool
     resolveMod.setOwnerFeatureValue("rfb", FIX_ID, "orders.enabled", false, actor, { db });
     const before = resolveMod.setOwnerFeatureValue("rfb", FIX_ID, "orders.webshop", true, actor, { db });
     assertEq(before.kind, "blocked", "before: orders.webshop on is blocked");
+
+    // ── rollback: the link rule refuses the row → nothing is committed ──
+    linkMod.__setWebshopAlcoholClassifierForTesting((() => ({ kind: "alcohol" })) as any);
+    try {
+      const refused = await postTp({ mode: "webshop_product", website: "https://annen-butikk.example.no", apply: true });
+      assertEq(refused.status, 409, "link rule refuses → 409");
+      assertEq(refused.body?.error, "fixture_guard_refused", "link rule refuses → fixture_guard_refused");
+      assertEq(productCount(), 0, "link rule refuses → no product");
+      assertEq(auditCount(), 0, "link rule refuses → no audit row");
+      assertEq(website(FIX_ID), FIX_SITE, "link rule refuses → website as before");
+    } finally {
+      linkMod.__setWebshopAlcoholClassifierForTesting(null);
+    }
 
     // ── apply ──
     const ap = await postTp({ mode: "webshop_product", apply: true });

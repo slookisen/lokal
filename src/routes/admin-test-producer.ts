@@ -56,6 +56,7 @@
 //     transaction and rolled back if the row does not pass. `email` and
 //     `owner_email` are not read (owner_email → 400, as for retire). The response
 //     carries `webshop` { product_id, source_url, website, has_webshop_links }.
+//     Mode "retire" leaves this product as it is (the fixture is inactive then).
 //   * mode "retire" — is_active=0 and the product out_of_stock. A later "arm"
 //     re-arms it (idempotent both ways). Retire leaves the owner login as is.
 //
@@ -408,7 +409,9 @@ function parseFixtureWebsite(raw: string | null | undefined): URL | null {
   } catch {
     return null;
   }
-  if ((u.protocol !== "http:" && u.protocol !== "https:") || u.username || u.password || !u.hostname.includes(".")) return null;
+  if ((u.protocol !== "http:" && u.protocol !== "https:") || u.username || u.password) return null;
+  // A domain name only: no IP literal, no internal host, no trailing dot.
+  if (!/^([a-z0-9-]+\.)+[a-z][a-z0-9-]*$/i.test(u.hostname)) return null;
   return u;
 }
 
@@ -573,10 +576,6 @@ router.post("/", (req: Request, res: Response) => {
     res.status(400).json({ error: "mode må være 'arm' (standard), 'retire' eller 'webshop_product'" });
     return;
   }
-  if (body.website !== undefined && mode !== "webshop_product") {
-    res.status(400).json({ error: "website er bare gyldig med mode 'webshop_product'" });
-    return;
-  }
   if (body.agent_id !== undefined && (typeof body.agent_id !== "string" || !body.agent_id.trim())) {
     res.status(400).json({ error: "agent_id må være en ikke-tom streng" });
     return;
@@ -589,6 +588,11 @@ router.post("/", (req: Request, res: Response) => {
   const resolved = resolveTarget(db, agentId, mode);
   if (!resolved.ok) {
     res.status(resolved.status).json({ success: false, dry_run: !apply, ...resolved.body });
+    return;
+  }
+
+  if (body.website !== undefined && mode !== "webshop_product") {
+    res.status(400).json({ error: "website er bare gyldig med mode 'webshop_product'" });
     return;
   }
 
