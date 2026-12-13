@@ -41,8 +41,10 @@
  * order status, receipts) keeps the seller's e-mail. Switch off → the flag is
  * not read and every answer is as before.
  *
- * Not yet (later slices): the RFB MCP answers (contract freeze), and the
- * dental + experiences hosts (S-D3). Operational step before the first flag
+ * S-A5 RFB-MCP: the RFB MCP answers leave a flagged profile's e-mail out
+ * too, with no budget spent (routes/mcp.ts rfbMcpEmailWithheldIds:
+ * lokal_info, lokal_search, lokal_discover, contact_handoffs of
+ * lokal_cart_submit). The dental + experiences hosts: S-D3. Operational step before the first flag
  * is set: check that the privacy policy text covers forwarding of
  * contact-form messages.
  */

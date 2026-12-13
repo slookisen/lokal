@@ -215,7 +215,7 @@ export function runAdminKnowledgeAboutSubstantiationTests(
         if (host === "metagard.no") {
           return new Response(
             "<html><head><title>Metagard AS</title>" +
-              '<meta property="og:description" content="Vi produserer ekte gårdshonning fra egne bikuber i Hallingdal, levert rett fra garden.">' +
+              '<meta property="og:description" content="Gården produserer ekte gårdshonning fra egne bikuber i Hallingdal, levert rett fra garden.">' +
               "</head><body><h1>Metagard</h1><p>Kort velkomsttekst.</p></body></html>",
             { status: 200, headers: { "content-type": "text/html; charset=utf-8" } },
           );
@@ -296,7 +296,7 @@ export function runAdminKnowledgeAboutSubstantiationTests(
       assertEq(r.status, 200, "as-01: apply run for the og:description fixture -> 200");
       assertEq(
         aboutOf("as-meta"),
-        "Vi produserer ekte gårdshonning fra egne bikuber i Hallingdal, levert rett fra garden.",
+        "Gården produserer ekte gårdshonning fra egne bikuber i Hallingdal, levert rett fra garden.",
         "as-02: og:description candidate IS written — the substantiation guard did not falsely reject a real, page-derived candidate",
       );
       assertTrue(

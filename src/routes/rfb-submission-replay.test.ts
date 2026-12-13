@@ -21,15 +21,20 @@
  * phone and ✉️ e-mail line for every listed producer that has one. No
  * full-text snapshots.
  *
- * E-mail switches: the e-mail reveal guard (EMAIL_REVEAL_GUARD_RFB) and the
- * contact-form switch (CONTACT_FORM_RFB) do not reach the RFB MCP answers
- * today (contact-form-only.ts: «Not yet … the RFB MCP answers»). This test
- * runs with both unset — their default, production's state — and the ✉️
- * line must be there. When S-A5 RFB-MCP lands (per-IP e-mail limit with its
- * switch), its assertions go next to «r3-*» below: under the limit every case
- * holds as here; over the limit only the ✉️ line is missing; switch off the
- * answer is byte-identical to main. Not asserted here: that code does not
- * exist yet.
+ * E-mail switches: the replay runs first with the e-mail reveal guard
+ * (EMAIL_REVEAL_GUARD_RFB) and the contact-form switch (CONTACT_FORM_RFB)
+ * unset — their default, production's state — and the ✉️ line must be
+ * there. S-A5 RFB-MCP (mcp.ts rfbMcpEmailWithheldIds) then replays every
+ * shape again with the guard on, through a request in reach of the handler
+ * (withRfbMcpRequest, as the /mcp POST route does):
+ *   r5  under the limit: every case holds what it promises (r1–r4, the ✉️
+ *       line included) and the text is byte-identical to the switch-off one;
+ *   r6  over the limit (limit 1, already spent on another profile): every
+ *       case holds r1, r2 and r4 except the e-mail, and the text is the
+ *       switch-off text with only the ✉️ entries removed.
+ * Switch off byte-identical to main: the switch-off pass changes nothing in
+ * mcp.ts (rfbMcpEmailWithheldIds is null), and rfb-mcp-email-reveal.test.ts
+ * checks that per surface.
  *
  * Guards: the submission still has exactly five test_cases, all
  * tools_triggered "lokal_search", whose prompts are the ones replayed here,
@@ -128,7 +133,15 @@ export const ARG_SHAPES: ReadonlyArray<readonly Record<string, unknown>[]> = [
 /** The submission's own prompts, in its order (r0 checks the file still says so). */
 const SUBMISSION_PROMPTS = ARG_SHAPES.map((shapes) => String(shapes[0].query));
 
-const ENV_SWITCHES = ["EMAIL_REVEAL_GUARD_RFB", "CONTACT_FORM_RFB"] as const;
+const ENV_SWITCHES = ["EMAIL_REVEAL_GUARD_RFB", "CONTACT_FORM_RFB", "EMAIL_REVEAL_PER_IP_PER_HOUR"] as const;
+
+/** A switch-off lokal_search text with only its ✉️ entries removed (what a withheld e-mail looks like). */
+export function withoutEmailEntries(text: string): string {
+  return text
+    .replace(/ {2}· {2}✉️ [^\s]+/g, "")
+    .replace(/(^ +)✉️ [^\s]+ {2}· {2}/gm, "$1")
+    .replace(/^ +✉️ [^\s]+\n/gm, "");
+}
 
 interface Listed {
   name: string;
@@ -210,14 +223,11 @@ export function runRfbSubmissionReplayTests(opts: { log?: boolean } = {}): Promi
       const search = async (args: Record<string, unknown>) => textOf(await tools.get("lokal_search")!({ limit: 10, ...args }));
 
       const seedByName = new Map(RFB_SUBMISSION_SEEDS.map((s) => [s.name, s]));
-      for (let c = 0; c < ARG_SHAPES.length; c++) {
-        const exp = expectations[c];
-        for (const args of ARG_SHAPES[c]) {
-          const label = `case ${c} ${JSON.stringify(args)}`;
-          const text = await search(args);
+      /** Every promise of case `c` for one answer; `withEmail` false = the ✉️ line must be missing (S-A5 over the limit). */
+      const checkCase = (c: number, label: string, text: string, withEmail: boolean) => {
+          const exp = expectations[c];
           const listed = listedIn(text);
           const shown = listed.map((l) => l.name);
-          if (log) out(`--- ${label}\n${text}\n`);
 
           // r1: who is returned.
           assertEq(exp.must.filter((n) => !shown.includes(n)), [], `r1a-${label}: the promised producers are listed`);
@@ -232,18 +242,22 @@ export function runRfbSubmissionReplayTests(opts: { log?: boolean } = {}): Promi
           assertEq(listed.filter((l) => l.categoryOnly && !l.block.includes("ask the producer")).map((l) => l.name), [],
             `r2c-${label}: a category-only match carries the note to check with the producer`);
 
-          // r3: contact lines — phone and ✉️ e-mail for every listed producer that has them.
-          // (S-A5 RFB-MCP: the over-limit / switch-on assertions go here.)
+          // r3: contact lines — phone and ✉️ e-mail for every listed producer that has them
+          // (S-A5 over the limit: the phone, and no ✉️ line at all).
           const contactProblems = listed.flatMap((l) => {
             const s = seedByName.get(l.name);
             if (!s) return [`${l.name}: not a fixture producer`];
             if (NO_CONTACT.has(s.id)) return /📞|✉️/.test(l.block) ? [`${l.name}: a contact line it does not have`] : [];
             return [
               ...(l.block.includes(`📞 ${PHONE}`) ? [] : [`${l.name}: 📞 line`]),
-              ...(l.block.includes(`✉️ ${emailOf(s.id)}`) ? [] : [`${l.name}: ✉️ line`]),
+              ...(withEmail
+                ? (l.block.includes(`✉️ ${emailOf(s.id)}`) ? [] : [`${l.name}: ✉️ line`])
+                : (l.block.includes("✉️") || l.block.includes("@example.test") ? [`${l.name}: ✉️ line over the limit`] : [])),
             ];
           });
-          assertEq(contactProblems, [], `r3-${label}: every listed producer with phone/e-mail shows 📞 and ✉️`);
+          assertEq(contactProblems, [], withEmail
+            ? `r3-${label}: every listed producer with phone/e-mail shows 📞 and ✉️`
+            : `r3-${label}: every listed producer with a phone shows 📞, and no ✉️ line is left`);
 
           if (c === 3) {
             // Case 3: the named lookup returns the product list and contact details in one call.
@@ -252,9 +266,51 @@ export function runRfbSubmissionReplayTests(opts: { log?: boolean } = {}): Promi
             const block = oste?.block ?? "";
             assertEq(["Lagret Fanaost", "Jørns Brie", "Jørns Camembert", "Yoghurt"].filter((p) => !block.includes(p)), [],
               `r4b-${label}: the product list is in the answer`);
-            assertEq(["📞 91234567", "✉️ post@example.test", "🌐 https://ostegarden.example.test"].filter((line) => !block.includes(line)), [],
-              `r4c-${label}: phone, e-mail and website are in the answer`);
+            const lines = withEmail
+              ? ["📞 91234567", "✉️ post@example.test", "🌐 https://ostegarden.example.test"]
+              : ["📞 91234567", "🌐 https://ostegarden.example.test"];
+            assertEq(lines.filter((line) => !block.includes(line)), [],
+              withEmail ? `r4c-${label}: phone, e-mail and website are in the answer` : `r4c-${label}: phone and website are in the answer`);
             assertEq(/\/produsent\/[^)\s]+/.test(block), true, `r4d-${label}: a link to the Rett fra Bonden profile`);
+          }
+      };
+
+      const offTexts = new Map<string, string>();
+      for (let c = 0; c < ARG_SHAPES.length; c++) {
+        for (const args of ARG_SHAPES[c]) {
+          const label = `case ${c} ${JSON.stringify(args)}`;
+          const text = await search(args);
+          if (log) out(`--- ${label}\n${text}\n`);
+          offTexts.set(label, text);
+          checkCase(c, label, text, true);
+        }
+      }
+
+      // r5 / r6: S-A5 RFB-MCP — the same replay with the e-mail reveal guard on.
+      const guard = require("../services/email-reveal-guard") as typeof import("../services/email-reveal-guard");
+      const { withRfbMcpRequest } = require("./mcp") as typeof import("./mcp");
+      const reqFrom = (ip: string) => ({ ip, headers: { "user-agent": "Mozilla/5.0 (rfb-submission-replay)" } }) as any;
+      process.env.EMAIL_REVEAL_GUARD_RFB = "on";
+      let n = 0;
+      for (const phase of ["under", "over"] as const) {
+        guard.__resetEmailRevealGuardForTesting({ log: () => { /* no log lines in the replay */ } });
+        process.env.EMAIL_REVEAL_PER_IP_PER_HOUR = phase === "under" ? "1000" : "1";
+        for (let c = 0; c < ARG_SHAPES.length; c++) {
+          for (const args of ARG_SHAPES[c]) {
+            const label = `case ${c} ${JSON.stringify(args)}`;
+            const req = reqFrom(`198.51.100.${++n}`);
+            // Over the limit: this IP already spent its one e-mail on another profile.
+            if (phase === "over") withRfbMcpRequest(req, () => guard.revealEmailFor(req, "rfb", ["another-profile"]));
+            const text = await withRfbMcpRequest(req, () => search(args));
+            const off = offTexts.get(label)!;
+            if (phase === "under") {
+              checkCase(c, `r5 ${label}`, text, true);
+              assertEq(text === off, true, `r5-${label}: switch on, under the limit → byte-identical to switch off`);
+            } else {
+              checkCase(c, `r6 ${label}`, text, false);
+              assertEq(text, withoutEmailEntries(off), `r6-${label}: switch on, over the limit → the switch-off text with only the ✉️ entries removed`);
+              assertEq(text !== off, true, `r6b-${label}: … which differs from switch off (an e-mail was withheld)`);
+            }
           }
         }
       }
@@ -263,6 +319,8 @@ export function runRfbSubmissionReplayTests(opts: { log?: boolean } = {}): Promi
       failures.push("rfb-submission-replay: unexpected error: " + String(err?.stack || err?.message || err));
     } finally {
       console.log = prevLog;
+      // A fresh guard store, so no count of this replay reaches the next suite.
+      (require("../services/email-reveal-guard") as typeof import("../services/email-reveal-guard")).__resetEmailRevealGuardForTesting();
       if (fixtures) fixtures.restore();
       ENV_SWITCHES.forEach((k, i) => {
         if (prevSwitches[i] === undefined) delete process.env[k];

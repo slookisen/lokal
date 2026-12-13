@@ -271,6 +271,15 @@ export async function runRfbSeoFeiltypedeKnowledgeFeltTests(opts: { log?: boolea
         { name: "Kefir", price: "35", priceUnit: "l" },
       ],
     } });
+    // V: variant names on the product (dev-request 2026-11-21-…-lagerstatus-og-fullstendighet, point 2).
+    seedProducer({ id: "v-variants", name: "Vera Varianter", city: "Vtown", geo: [61.11, 10.46], knowledge: {
+      products: [
+        { name: "Bivoksark XL", price: "149", variants: ["B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B9", "B10", "<b>B11</b>", "B12"] },
+        { name: "Lys", variants: ["Rød & hvit", "Blå"] },
+        { name: "Honning", variants: ["Liten"] },
+        { name: "Ost", variants: "B1, B2" },
+      ],
+    } });
     seedProducer({ id: "m-months", name: "Morten Maaneder", city: "M2town", geo: [58.15, 7.99], knowledge: {
       products: [
         { name: "Jordbær", seasonal: true, months: "6,7,8" },
@@ -451,6 +460,21 @@ export async function runRfbSeoFeiltypedeKnowledgeFeltTests(opts: { log?: boolea
         "<div class=\"prod-item\"><span class=\"prod-name\">Rømme</span><span class=\"prod-price\">45</span><div class=\"prod-meta\"></div></div>" +
         "<div class=\"prod-item\"><span class=\"prod-name\">Kefir</span><span class=\"prod-price\">35 l</span><div class=\"prod-meta\"></div></div>",
         "c price: object, array, boolean and negative prices show no price (productPriceText, like lokal_info); a non-text unit is left out; a text unit stays");
+    }
+    {
+      const vs = '<span class="prod-variants" data-variant-list="1" style="display:block;font-size:0.72rem;color:var(--g500);font-weight:400">';
+      const no = producer("vera-varianter");
+      const en = producer("vera-varianter", "en");
+      assertEq([no.status, en.status], [200, 200], "v variants: 200 (no, en)");
+      assertEq(cardGrid(no.body, "prod-grid"),
+        `<div class="prod-item"><span class="prod-name">Bivoksark XL${vs}Finnes i: B1, B2, B3, B4, B5, B6, B7, B8, B9, B10 og 2 til</span></span><span class="prod-price">149</span><div class="prod-meta"></div></div>` +
+        `<div class="prod-item"><span class="prod-name">Lys${vs}Finnes i: Rød &amp; hvit, Blå</span></span><div class="prod-meta"></div></div>` +
+        `<div class="prod-item"><span class="prod-name">Honning</span><div class="prod-meta"></div></div>` +
+        `<div class="prod-item"><span class="prod-name">Ost</span><div class="prod-meta"></div></div>`,
+        "v variants no: «Finnes i: …» under the name (ten + «og 2 til»), escaped; one name or not a list → none");
+      assertTrue((cardGrid(en.body, "prod-grid") ?? "").includes(`${vs}Available in: B1, B2, B3, B4, B5, B6, B7, B8, B9, B10 and 2 more</span>`),
+        "v variants en: «Available in: … and 2 more»");
+      assertEq(junk(no.body).concat(junk(en.body)), [], "v variants: no junk text");
     }
     {
       const r = producer("morten-maaneder");

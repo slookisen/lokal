@@ -164,3 +164,36 @@ export function isProduktByCellIndexable(stats: ProduktByCellStats): boolean {
 export function shouldNoindexAggregatePage(indexableCount: number): boolean {
   return isPlaceholderNoindexEnabled() && indexableCount < 1;
 }
+
+// ─── Translated (/en) detail pages: indexable only when really translated ────
+// dev-request 2026-10-16-opplevagent-indekserbarhet-og-strukturdata, E3 slice
+// S4. With OPPLEVAGENT_LANG_SWITCHER_ENABLED on, /en/opplevelse/<slug> and
+// /en/kategori/gardssalg/produsent/<slug> exist for every row, but a row with
+// no published translation would show Norwegian text under an English URL (a
+// thin duplicate). The rule, read by the page, its hreflang block and the
+// sitemap alike:
+//   - experience: a published translated title AND description; the
+//     translated description must also pass isExperienceIndexable().
+//   - producer: the published translated about_text (the producer's name is
+//     not translated); it must pass the same description rule.
+// The completeness part is NOT behind OPPLEVAGENT_PLACEHOLDER_NOINDEX (that
+// kill switch is for placeholders); only the description-quality part is.
+
+/** Fields a translated experience page needs, all published. */
+export const EN_EXPERIENCE_REQUIRED_FIELDS = ["title", "description"];
+/** Fields a translated producer page needs, all published. */
+export const EN_PRODUCER_REQUIRED_FIELDS = ["about_text"];
+
+function hasText(v: string | null | undefined): boolean {
+  return !!(v && String(v).trim());
+}
+
+/** True when the translated experience (published fields by name) may be indexed. */
+export function isTranslatedExperienceIndexable(tr: Record<string, string>): boolean {
+  return hasText(tr.title) && hasText(tr.description) && !shouldNoindexExperience({ description: tr.description });
+}
+
+/** True when the translated producer profile may be indexed. */
+export function isTranslatedProducerIndexable(tr: Record<string, string>): boolean {
+  return hasText(tr.about_text) && !shouldNoindexExperience({ description: tr.about_text });
+}

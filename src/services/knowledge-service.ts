@@ -304,6 +304,11 @@ export interface ProductInfo {
   // holds the sender), and the unit the owner gave, if any.
   reportedVia?: string;
   unit?: string;
+  // dev-request 2026-11-21-rfb-produktimport-lagerstatus-og-fullstendighet,
+  // point 2: the shop's variant names (≥ 2), shown on the product as
+  // «Finnes i: …» (services/product-variants.ts). Set by the owner import
+  // and recomputed by the weekly auto-sync; never separate products.
+  variants?: string[];
 }
 
 /**

@@ -73,7 +73,13 @@
  * /card, /info and /vcard, the contact blocks of POST /discover and GET
  * /search, contact_handoffs of POST /cart/:id/submit (routes/marketplace.ts,
  * routes/marketplace-cart.ts), and the A2A per-producer card (x-knowledge) and
- * agent/info (routes/a2a.ts). The RFB MCP answers are not wired yet.
+ * agent/info (routes/a2a.ts). S-A5 RFB-MCP wires the RFB MCP answers to the
+ * same counter (routes/mcp.ts rfbMcpEmailWithheldIds: lokal_info,
+ * lokal_search, lokal_discover, contact_handoffs of lokal_cart_submit and the
+ * lokal://producers/{agentId} handler; the Express request reaches the tool
+ * handlers through an AsyncLocalStorage, as in dental-mcp.ts). S-A5b adds
+ * producer.email of lokal_find_offers and GET /api/marketplace/catalog/offers
+ * (catalog-offers.ts offerProducerIdsWithEmail / withOfferEmailsWithheld).
  *
  * S-A2 (verified AI readers): emailRevealLimitFor gives a known AI reader /
  * search fetcher whose origin is verified (forward-confirmed reverse DNS for
@@ -106,17 +112,36 @@
  * block is keyed like the counter (same salted hash, IPv6 per /56), per host,
  * per process (with N machines a client is blocked only on the machine that
  * served its trap hit), at most EMAIL_REVEAL_TRAP_MAX_BLOCKED keys per host
- * (expired ones pruned first, else the oldest block is dropped). Nobody is
- * exempt — verified AI readers included: a hit means robots.txt was ignored.
+ * (expired ones pruned first, else the oldest block is dropped).
  * Switch off for the host → nothing is recorded and nothing changes.
  *
- * Not yet: S-D (contact form) and the RFB MCP answers (S-A5).
+ * S-A6b (trap fixes): a hit registers NO block when
+ *   - its Fetch Metadata says another site (or a subresource load) made it:
+ *     Sec-Fetch-Site present and not "same-origin" / "none", or
+ *     Sec-Fetch-Dest present and not "document" / "empty" (see
+ *     EMAIL_TRAP_BLOCKING_FETCH_SITES / _DESTS) — so a third party cannot
+ *     get a shared-IP visitor blocked with <img src=…/kontakt-arkiv>, a
+ *     script, a style sheet, an iframe or a link; a request without these
+ *     headers (curl, scripts, most scrapers) is counted as before;
+ *   - it comes from a verified AI reader (board decision V63, 2026-12-06):
+ *     the same verification as S-A2 (registry User-Agent + forward-confirmed
+ *     reverse DNS or the operator's IP list). The User-Agent alone never
+ *     exempts; the trap route waits (bounded by the lookup / list timeout)
+ *     for a verification it has not got cached yet.
+ * Each skipped hit logs one `email_reveal_trap_ignored` line (host, skip
+ * reason, normalised header token or operator — never an IP).
+ * A trap-blocked «Vis e-post» answer is the 429 with Retry-After = the
+ * block's remaining seconds (emailRevealTrapRetryAfterSeconds) and neutral
+ * text instead of «grensen er nådd».
+ *
+ * S-D (contact form per profile): services/contact-form-only.ts.
  */
 
 import crypto from "crypto";
 import type { Request, Response } from "express";
 import { createStatsKey } from "../middleware/client-ip";
 import { AiReaderVerifier, aiReaderEntryOf, type AiReaderVerifierOptions } from "./email-reveal-ai-readers";
+import { withEmailsRedactedIn } from "./email-text-redact";
 
 export type EmailRevealHost = "dental" | "rfb" | "experiences";
 
@@ -357,6 +382,12 @@ export class EmailRevealTrapStore {
     return false;
   }
 
+  /** S-A6b: ms left of `clientKey`'s block on `host` (0 when not blocked). */
+  remainingMs(host: EmailRevealHost, clientKey: string): number {
+    if (!this.isBlocked(host, clientKey)) return 0;
+    return Math.max(0, this.hosts.get(host)!.get(clientKey)! - this.now());
+  }
+
   /** Blocked clients held for a host (tests: the memory bound). */
   size(host: EmailRevealHost): number {
     return this.hosts.get(host)?.size ?? 0;
@@ -387,19 +418,121 @@ function logClientId(key: string): string {
 }
 
 /**
+ * S-A6b: the Sec-Fetch-Site values with which a trap hit may block. A
+ * browser sends "same-origin" when a page of the same host made the request
+ * (a scraper following the hidden link) and "none" for a typed URL or a
+ * bookmark. "same-site" (another subdomain of the same site) and
+ * "cross-site" are left out: another site could then have made the request
+ * on the visitor's behalf. An absent header (non-browser client) counts.
+ */
+export const EMAIL_TRAP_BLOCKING_FETCH_SITES: readonly string[] = ["same-origin", "none"];
+/**
+ * S-A6b: the Sec-Fetch-Dest values with which a trap hit may block: a
+ * top-level page load ("document") and a fetch()/XHR ("empty"). Every other
+ * value — image, script, style, font, audio, video, track, object, embed,
+ * iframe, frame, worker, sharedworker, serviceworker, manifest, report,
+ * xslt, paintworklet, audioworklet, … and any future value — is a
+ * subresource or a nested load that markup on a page (also another site's)
+ * can trigger without the visitor doing anything, so it never blocks. An
+ * absent header (non-browser client) counts.
+ */
+export const EMAIL_TRAP_BLOCKING_FETCH_DESTS: readonly string[] = ["document", "empty"];
+
+function headerToken(req: Request, name: string): string | undefined {
+  const raw = req.headers?.[name];
+  if (raw === undefined) return undefined;
+  const v = (Array.isArray(raw) ? raw.join(",") : String(raw)).trim().toLowerCase();
+  return v === "" ? undefined : v;
+}
+
+/** A header value for the log line: a short lowercase token, else "other" (never free text). */
+function logToken(v: string): string {
+  return /^[a-z-]{1,24}$/.test(v) ? v : "other";
+}
+
+/**
+ * S-A6b: why this trap hit must not block, from its Fetch Metadata headers;
+ * null when it may block (headers absent, or a same-origin / direct
+ * top-level or fetch request).
+ */
+export function emailTrapFetchSkip(req: Request): { skip: "cross_site"; site: string } | { skip: "subresource"; dest: string } | null {
+  const site = headerToken(req, "sec-fetch-site");
+  if (site !== undefined && !EMAIL_TRAP_BLOCKING_FETCH_SITES.includes(site)) return { skip: "cross_site", site: logToken(site) };
+  const dest = headerToken(req, "sec-fetch-dest");
+  if (dest !== undefined && !EMAIL_TRAP_BLOCKING_FETCH_DESTS.includes(dest)) return { skip: "subresource", dest: logToken(dest) };
+  return null;
+}
+
+/** S-A6b: the AI-reader registry entry to verify for this request, or null (no UA match, CCBot, no IP). */
+function trapAiReaderEntry(req: Request) {
+  const ua = typeof req.headers?.["user-agent"] === "string" ? req.headers["user-agent"] : undefined;
+  if (isCcBotUserAgent(ua)) return null;
+  const entry = aiReaderEntryOf(ua);
+  if (!entry || (entry.method === "ip_list" && !entry.ipList)) return null;
+  if (typeof req.ip !== "string" || req.ip.trim() === "") return null;
+  return entry;
+}
+
+/**
+ * S-A6b: before recordEmailRevealTrapHit, waits for the AI-reader
+ * verification of this request's client when it is not cached yet (a
+ * registry User-Agent only), so a verified AI reader is exempt also on its
+ * first hit. Does nothing when the switch is off, the hit is skipped by its
+ * Fetch Metadata anyway, or the User-Agent is not in the registry. Bounded
+ * by the verifier's timeouts; never throws.
+ */
+export async function settleEmailRevealTrapAiReader(req: Request, host: EmailRevealHost): Promise<void> {
+  if (!emailRevealGuardEnabled(host) || emailTrapFetchSkip(req)) return;
+  const entry = trapAiReaderEntry(req);
+  if (!entry) return;
+  try {
+    await aiReaderVerifier().verify(req.ip as string, entry, { host, client: logClientId(store.clientKey(req.ip as string)) });
+  } catch { /* the hit is then judged on the cache alone */ }
+}
+
+/**
  * S-A4: records a hit on the trap path for this request's client on `host`.
  * "off" = the switch for `host` is off (nothing recorded, no log); "no_ip" =
  * no usable req.ip (nothing recorded); "blocked" = blocked for 24 h from now
  * ("renewed" when it already was). One JSON log line per recorded hit, with
  * the host and the hashed client id — never the IP.
+ * S-A6b: "skipped_cross_site" / "skipped_subresource" = the Fetch Metadata
+ * says another site or a subresource load made the request
+ * (emailTrapFetchSkip); "skipped_ai_reader" = a verified AI reader (cache
+ * only here; the route awaits settleEmailRevealTrapAiReader first). Nothing
+ * is recorded then; one `email_reveal_trap_ignored` log line.
  */
-export function recordEmailRevealTrapHit(req: Request, host: EmailRevealHost): "off" | "no_ip" | "blocked" | "renewed" {
+export function recordEmailRevealTrapHit(req: Request, host: EmailRevealHost):
+  "off" | "no_ip" | "skipped_cross_site" | "skipped_subresource" | "skipped_ai_reader" | "blocked" | "renewed" {
   if (!emailRevealGuardEnabled(host)) return "off";
   if (typeof req.ip !== "string" || req.ip.trim() === "") return "no_ip";
+  const fetchSkip = emailTrapFetchSkip(req);
+  if (fetchSkip) {
+    logLine(JSON.stringify({ evt: "email_reveal_trap_ignored", host, ...fetchSkip }));
+    return fetchSkip.skip === "cross_site" ? "skipped_cross_site" : "skipped_subresource";
+  }
   const key = store.clientKey(req.ip);
+  const entry = trapAiReaderEntry(req);
+  if (entry && aiReaderVerifier().isVerified(req.ip, entry, { host, client: logClientId(key) })) {
+    logLine(JSON.stringify({ evt: "email_reveal_trap_ignored", host, skip: "ai_reader", operator: entry.operator }));
+    return "skipped_ai_reader";
+  }
   const renewed = trapStore.block(host, key);
   logLine(JSON.stringify({ evt: "email_reveal_trap_hit", host, reason: "trap_hit", client: logClientId(key), renewed }));
   return renewed ? "renewed" : "blocked";
+}
+
+/**
+ * S-A6b: for a «Vis e-post» 429 — the Retry-After (whole seconds, rounded
+ * up, 1…86400) when this request's client is trap-blocked on `host`, else
+ * null (the ordinary hourly limit applies). null when the switch is off.
+ */
+export function emailRevealTrapRetryAfterSeconds(req: Request, host: EmailRevealHost): number | null {
+  if (!emailRevealGuardEnabled(host)) return null;
+  if (typeof req.ip !== "string" || req.ip.trim() === "") return null;
+  const ms = trapStore.remainingMs(host, store.clientKey(req.ip));
+  if (ms <= 0) return null;
+  return Math.min(86_400, Math.max(1, Math.ceil(ms / 1000)));
 }
 
 /**
@@ -465,10 +598,17 @@ export function emailWithheldIds(req: Request, res: Response, host: EmailRevealH
 /**
  * An RFB getAgentInfo()-shaped answer with knowledge.email null: what a
  * producer with no stored e-mail reads (agent_knowledge.email NULL), so the
- * shape is unchanged (S-A5, REST /info and A2A agent/info).
+ * shape is unchanged (S-A5, REST /info and A2A agent/info). S-A6a
+ * («fritekst»): an address in the free text knowledge.about,
+ * knowledge.description and agent.description is replaced too (services/email-text-redact.ts); the
+ * agent object is the same one when its description has none.
  */
-export function withKnowledgeEmailNull<T extends { knowledge: { email?: string | null } }>(info: T): T {
-  return { ...info, knowledge: { ...info.knowledge, email: null } };
+export function withKnowledgeEmailNull<T extends { knowledge: { email?: string | null }; agent?: unknown }>(info: T): T {
+  const knowledge = withEmailsRedactedIn({ ...info.knowledge, email: null }, ["about", "description"]);
+  if (info.agent && typeof info.agent === "object") {
+    return { ...info, agent: withEmailsRedactedIn(info.agent as object, ["description"]), knowledge };
+  }
+  return { ...info, knowledge };
 }
 
 /**

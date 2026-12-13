@@ -27,6 +27,7 @@ import {
   isProducerStatedSource,
   isRowOrderableForRealOrder,
   orderabilityReasons,
+  orderReadiness,
   producerOrderability,
   type OrderabilityReason,
 } from "./cart-service";
@@ -309,8 +310,17 @@ export interface OwnerItemsModel {
   orderable_count: number;
   /** Every product row of the producer — the header's m. */
   total: number;
-  /** Profile-level reasons (shown once); [] when the profile may take orders. */
+  /**
+   * Profile-level reasons (shown once); [] when the profile may take orders.
+   * Småfeil punkt 3 (styret T9): the profile first, the switch (orders_off) last.
+   */
   profile_reasons: OrderabilityReason[];
+  /**
+   * Småfeil punkt 3: «Gå til Mine valg» is shown only when the one thing
+   * missing is that orders are switched off (the profile is ready and there
+   * are items that pass every product check). Absent = false.
+   */
+  choicesLink?: boolean;
   ordersOn: boolean;
   profileEligible: boolean;
   softExpiry: boolean;
@@ -318,6 +328,28 @@ export interface OwnerItemsModel {
   hardStaleDays: number;
   /** V1b: orders.auto_confirm (Mine valg) — «Varen er på lager nå» is then not ticked by default. */
   autoConfirm: boolean;
+}
+
+/**
+ * Småfeil punkt 3 (styret T9): the reasons in the order profile → switch.
+ * With orders off, the profile is explained as the gate answers with orders
+ * on (cart-service orderReadiness, which also names an unchecked profile), so
+ * «Bestillinger er slått av» is never the only reason when something else is
+ * missing too. The link to «Mine valg» only when the switch is all that is
+ * missing and there are items to order. Never throws: on a read error the
+ * gate's own reasons stand, without the link.
+ */
+function profileBlock(db: any, agentId: string, reasons: OrderabilityReason[], now: Date): { reasons: OrderabilityReason[]; choicesLink: boolean } {
+  const off = reasons.filter((r) => r.code === "orders_off");
+  const rest = reasons.filter((r) => r.code !== "orders_off");
+  if (!off.length) return { reasons: rest, choicesLink: false };
+  try {
+    const r = orderReadiness(db, agentId, now);
+    const profile = r.ready ? [] : r.missing;
+    return { reasons: [...profile, ...off], choicesLink: r.ready && r.orderable_if_on > 0 };
+  } catch {
+    return { reasons: [...rest, ...off], choicesLink: false };
+  }
 }
 
 /** The rows and counts for the card, through the order gate itself. */
@@ -349,11 +381,13 @@ export function readOwnerItems(agentId: string, db: any = getDb(), now: Date = n
   try {
     autoConfirm = resolveOwnerFeature("rfb", agentId, "orders.auto_confirm", { db }).value === true;
   } catch { autoConfirm = false; }
+  const blocked = producer.eligible ? null : profileBlock(db, agentId, producer.reasons, now);
   return {
     rows,
     orderable_count: countOrderableProducts(agentId, db, now),
     total: rows.length,
-    profile_reasons: producer.eligible ? [] : producer.reasons,
+    profile_reasons: blocked ? blocked.reasons : [],
+    choicesLink: blocked ? blocked.choicesLink : false,
     ordersOn,
     profileEligible: producer.eligible,
     softExpiry: stockSoftExpiryActiveFor(agentId, env),

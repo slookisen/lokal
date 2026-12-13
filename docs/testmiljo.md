@@ -99,8 +99,8 @@ forblir kommende).
   completed, declined, cancelled) og sjekket profil (`verification_status =
   'verified'`), så «Ta imot bestillinger» kan slås på og bestillinger tas imot ·
   eier med nettside (`http://localhost/eksempel`) og varer, men usjekket profil,
-  så «Ta imot bestillinger» avvises, og med tre ubehandlede vareforslag (ett merket
-  «Sjekk prisen»), så kortet «Varene dine er hentet» vises (flaggene
+  så «Ta imot bestillinger» avvises, og med fire ubehandlede vareforslag (ett merket
+  «Sjekk prisen», ett uten pris merket «Pris ikke oppgitt»), så kortet «Varene dine er hentet» vises (flaggene
   `PRODUCT_IMPORT_ENABLED=pilot` og `PRODUCT_PREFETCH_OWNER_ENABLED=1` i «UNDER TEST»-blokken)
   · to profiler i en dublettgruppe (samme org.nr.) · låst profil (om-tekst og
   åpningstider låst av kundeservice i `curated_fields`).

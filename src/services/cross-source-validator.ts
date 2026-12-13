@@ -1893,7 +1893,67 @@ export function categoriesLackWebsiteCorroboration(
     fieldProv && typeof fieldProv === "object" && !Array.isArray(fieldProv)
       ? coerceProvenanceToArrayShape(fieldProv as Record<string, unknown>)
       : {};
-  return fieldLacksWebsiteCorroboration(hasValue, coerced.categories);
+  if (!fieldLacksWebsiteCorroboration(hasValue, coerced.categories)) return false;
+  return !categoriesCorroboratedByOwnListing(categoriesJson, coerced);
+}
+
+// ─── Listing categories (dev-request 2026-11-29-rfb-uten-egen-nettside-
+//     trinn-1-bondens-marked-og-hanen, slice 3) ──────────────────────────────
+// For a profile registered from its own Bondens marked / Hanen listing (no
+// own website), the categories shown on that listing count as support, the
+// same way website_homepage does for a website profile. The verifier writes a
+// field_provenance.categories record with the listing's source_type and URL
+// (services/rfb-listing-evidence.ts recordListingCategoryProvenance) once the
+// second line has confirmed the listing and found every category on it.
+// It counts only when:
+//   - its source_type is a listing type and its source_url is the profile's
+//     OWN listing (field_provenance.listing_source, written only by the
+//     listing registration path — a website profile has none, so nothing
+//     changes for it);
+//   - its value is the profile's CURRENT category list (order/case/dupes
+//     ignored) — categories changed after the check are not covered.
+// Source-type strings are repeated here (not imported from
+// rfb-listing-source) to keep this module free of that import graph.
+const OWN_LISTING_SOURCE_TYPES: ReadonlySet<string> = new Set(["bondensmarked_listing", "hanen_listing"]);
+
+/** Sorted, lower-cased, de-duplicated JSON of a category list (array or JSON string), else null. PURE. */
+export function normaliseCategoryList(value: unknown): string | null {
+  let arr: unknown = value;
+  if (typeof value === "string") {
+    try {
+      arr = JSON.parse(value);
+    } catch {
+      return null;
+    }
+  }
+  if (!Array.isArray(arr)) return null;
+  const keys = arr
+    .map((c) => (typeof c === "string" ? c.trim().toLowerCase() : ""))
+    .filter((c) => c.length > 0);
+  return JSON.stringify(Array.from(new Set(keys)).sort());
+}
+
+function categoriesCorroboratedByOwnListing(
+  categoriesJson: string | null | undefined,
+  coerced: Record<string, ProvenanceRecord[]>,
+): boolean {
+  const ownListingUrls = new Set(
+    (coerced.listing_source ?? [])
+      .filter((r) => r && typeof r === "object" && OWN_LISTING_SOURCE_TYPES.has(String(r.source_type)))
+      .map((r) => String(r.source_url ?? ""))
+      .filter((u) => u.length > 0),
+  );
+  if (ownListingUrls.size === 0) return false;
+  const want = normaliseCategoryList(categoriesJson ?? "");
+  if (!want || want === "[]") return false;
+  return (coerced.categories ?? []).some(
+    (r) =>
+      !!r &&
+      typeof r === "object" &&
+      OWN_LISTING_SOURCE_TYPES.has(String(r.source_type)) &&
+      ownListingUrls.has(String(r.source_url ?? "")) &&
+      normaliseCategoryList(r.value) === want,
+  );
 }
 
 // ─── Public provenance summary (dev-request 2026-07-13-proveniens-transparens-

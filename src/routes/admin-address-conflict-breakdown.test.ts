@@ -169,13 +169,15 @@ export async function runAdminAddressConflictBreakdownTests(opts: { log?: boolea
     // conflict) — pool_eligible on re-run but not a G2 change (review r1 N4);
     // 06: house number read as postcode by parseAddressCore, postcode missing
     // for the G2 extractor (review r1 B1) — unchanged;
-    // 07-12 have no stored provenance (unchanged).
+    // 07-12 have no stored provenance (unchanged);
+    // 13-22 are further Tier-A same-postnummer pairs (would change), so
+    // would_change (13) exceeds the example cap (10) — G2b.
     const prov = (pairs: [string, string][]) =>
       JSON.stringify({
         address: pairs.map(([source_type, value]) => ({ value, source_type, fetched_at: "2026-11-01T00:00:00Z" })),
         phone: [{ value: "+47 91234567", source_type: "homepage", fetched_at: "2026-11-01T00:00:00Z" }],
       });
-    for (let i = 1; i <= 12; i++) {
+    for (let i = 1; i <= 22; i++) {
       const pairs: [string, string][] = [
         ["homepage", `Testveien ${i}, 0150 Oslo`],
         [i === 4 ? "osm" : "google_places", `Annenveien ${i}, 0150 Oslo`],
@@ -185,7 +187,7 @@ export async function runAdminAddressConflictBreakdownTests(opts: { log?: boolea
         name: `Testgard Lik ${String(i).padStart(2, "0")}`,
         reviewReason: conflictVerdict(pairs),
         fieldProvenance:
-          i <= 4 ? prov(pairs)
+          i <= 4 || i >= 13 ? prov(pairs)
           : i === 5 ? prov([["homepage", "Testveien 5, 0150 Oslo"], ["google_places", "Testveien 5, 0150 Oslo"]])
           : i === 6 ? prov([["homepage", "Gardsveien 1500"], ["google_places", "Annenveien 6, 1500 Moss"]])
           : undefined,
@@ -304,11 +306,11 @@ export async function runAdminAddressConflictBreakdownTests(opts: { log?: boolea
 
     // ── (c) AK2 ──
     const b = r.body;
-    assertEq(b.total, 17, "c1: total = 12 same + kom + diff + missing + unknown + one");
+    assertEq(b.total, 27, "c1: total = 22 same + kom + diff + missing + unknown + one");
     assertEq(b.sum_of_groups, b.total, "c2: AK2 sum_of_groups == total");
     const summed = b.groups.reduce((s: number, g: any) => s + g.count, 0);
     assertEq(summed, b.total, "c3: AK2 summing groups[].count gives total");
-    assertEq(b.by_quarantine_reason, { address_conflict: 16, address_uncorroborated: 1 }, "c4: by_quarantine_reason");
+    assertEq(b.by_quarantine_reason, { address_conflict: 26, address_uncorroborated: 1 }, "c4: by_quarantine_reason");
 
     // ── (d) grouping ──
     const g = (name: string) => b.groups.find((x: any) => x.group === name);
@@ -320,7 +322,7 @@ export async function runAdminAddressConflictBreakdownTests(opts: { log?: boolea
       "postcode_missing_or_unknown",
       "fewer_than_two_sources",
     ], "d0: group order");
-    assertEq(g("same_postcode").count, 12, "d1: same_postcode = 12");
+    assertEq(g("same_postcode").count, 22, "d1: same_postcode = 22");
     assertEq(g("same_kommune_different_postcode").count, 1, "d2: same kommune, different postnummer = 1");
     assertEq(ids("same_kommune_different_postcode"), ["acb-kom"], "d2b: it is acb-kom");
     assertEq(ids("different_kommune"), ["acb-diff"], "d3: different kommune = acb-diff");
@@ -389,14 +391,23 @@ export async function runAdminAddressConflictBreakdownTests(opts: { log?: boolea
     const d = b.g2_dry_run;
     assertTrue(!!d, "i0: g2_dry_run present");
     assertEq(d.flag_enabled, false, "i1: flag_enabled false with env unset");
-    assertEq(d.would_change, 3, "i2: would_change = acb-same-01..03 (Tier-A pair, one postnummer)");
+    assertEq(d.would_change, 13, "i2: would_change = acb-same-01..03 + 13..22 (Tier-A pair, one postnummer)");
     assertEq(d.same_postcode_group_unchanged, 9,
       "i3: same_postcode rows unchanged = 04 (Tier-C) + 05 (agrees without rule, N4) + 06 (house number, B1) + 07-12");
     assertTrue(!d.examples.some((e: any) => e.id === "acb-same-05"), "i3b: N4 row agreeing without the rule is not a G2 change");
     assertTrue(!d.examples.some((e: any) => e.id === "acb-same-06"), "i3c: B1 house-number row is not a G2 change");
     assertTrue(/Tier-C/.test(d.note) && /same_postcode_group_unchanged/.test(d.note),
       "i3d: note says Tier-C same_postcode rows are not changed and are counted as unchanged (N5)");
-    assertEq(d.examples.map((e: any) => e.id), ["acb-same-01", "acb-same-02", "acb-same-03"], "i4: example ids");
+    const wantIds = ["01", "02", "03", ...Array.from({ length: 10 }, (_, k) => String(13 + k))].map((n) => `acb-same-${n}`);
+    assertEq(d.examples.map((e: any) => e.id), wantIds.slice(0, 10), "i4: example ids (capped at 10)");
+    assertEq(d.examples.length, 10, "i4b: examples capped at 10");
+    assertTrue(d.would_change > 10, "i4c: would_change exceeds the example cap");
+    assertEq(d.rows.length, d.would_change, "i4d: rows.length === would_change (uncapped)");
+    assertEq(d.rows.map((e: any) => e.id), wantIds, "i4e: rows ids equal the would_change ids");
+    assertEq(d.rows.slice(0, 10), d.examples, "i4f: examples is the first 10 rows");
+    assertTrue(!d.rows.some((e: any) => ["acb-same-05", "acb-same-06"].includes(e.id)), "i4g: non-changing rows absent from rows");
+    assertTrue(!/@|\+47/.test(JSON.stringify(d.rows)), "i4h: no e-mail or phone in rows");
+    assertTrue(/rows/.test(d.note), "i4i: note mentions rows");
     assertEq(d.examples[0], {
       id: "acb-same-01",
       name: "Testgard Lik 01",
@@ -407,14 +418,14 @@ export async function runAdminAddressConflictBreakdownTests(opts: { log?: boolea
     }, "i5: example shape id/name/addresses(source, address, postcode)");
     assertTrue(!/@|\+47/.test(JSON.stringify(d)), "i6: no e-mail or phone in g2_dry_run");
     // The existing G1 fields are unchanged by the G2 additions.
-    assertEq(g("same_postcode").count, 12, "i7: G1 same_postcode count unchanged");
+    assertEq(g("same_postcode").count, 22, "i7: G1 same_postcode count unchanged");
     // flag_enabled follows the env; counts do not (the rule is forced on).
     process.env[G2_ENV] = "1";
     const before2 = snapshot();
     const r2 = await call();
     assertEq(snapshot(), before2, "i8: no writes with flag on either");
     assertEq(r2.body.g2_dry_run.flag_enabled, true, "i9: flag_enabled true with env 1");
-    assertEq(r2.body.g2_dry_run.would_change, 3, "i10: would_change independent of env");
+    assertEq(r2.body.g2_dry_run.would_change, 13, "i10: would_change independent of env");
     delete process.env[G2_ENV];
 
     // ── (j) wide address rule (dev-request 2026-11-29-rfb-adresseregel-vid-
@@ -480,7 +491,7 @@ export async function runAdminAddressConflictBreakdownTests(opts: { log?: boolea
     const wr = w.body.wide_rule_dry_run;
     assertTrue(!!wr && wr.read_only === true, "j7: wide_rule_dry_run present, read_only");
     assertEq(wr.flag_enabled, false, "j8: flag_enabled false (env unset)");
-    assertEq(wr.total, 19, "j9: total = 17 + acb-heroy + acb-other");
+    assertEq(wr.total, 29, "j9: total = 27 + acb-heroy + acb-other");
     assertEq(wr.sum_of_categories, wr.total, "j10: AK4 shape: categories sum to total");
     const cat = (c: string) => wr.categories.find((x: any) => x.category === c);
     assertEq(wr.categories.map((x: any) => [x.category, x.label]), [
@@ -496,7 +507,7 @@ export async function runAdminAddressConflictBreakdownTests(opts: { log?: boolea
     assertEq(cat("to_judge").otherwise_pool_ready, 1, "j14: acb-diff is otherwise pool-ready");
     assertEq(cat("blocked_by_other").count, 1, "j15: blocked_by_other = acb-other");
     assertEq(cat("blocked_by_other").examples[0].other_reasons, ["quarantine:corroborated_email_missing"], "j16: other reason named");
-    assertEq(cat("passes").count, 14, "j17: passes = 12 same_postcode + acb-kom + acb-one");
+    assertEq(cat("passes").count, 24, "j17: passes = 22 same_postcode + acb-kom + acb-one");
     assertEq(cat("passes").otherwise_pool_ready, 0, "j18: none of the passes fixtures is pool-ready (thin)");
     const heroyEx = cat("to_judge").examples.find((e: any) => e.id === "acb-heroy");
     assertEq(heroyEx.kommune_check, "different", "j19: Herøy example kommune_check different");

@@ -302,7 +302,7 @@ export function renderOwnerItemsSection(input: OwnerItemsSectionInput): string {
     : "";
 
   const profileHtml = model.profile_reasons.length
-    ? `<div class="ep-alert ep-alert-error" role="note" data-orderability-profile="blocked"><strong>${esc(T.profileBlocked)}</strong><ul>${model.profile_reasons.map((r) => `<li data-reason="${esc(r.code)}">${esc(orderabilityReasonTextNb(r))}</li>`).join("")}</ul><a href="/eier/${id}/valg">${esc(T.goToChoices)}</a></div>`
+    ? `<div class="ep-alert ep-alert-error" role="note" data-orderability-profile="blocked"><strong>${esc(T.profileBlocked)}</strong><ul>${model.profile_reasons.map((r) => `<li data-reason="${esc(r.code)}">${esc(orderabilityReasonTextNb(r))}</li>`).join("")}</ul>${model.choicesLink ? `<a href="/eier/${id}/valg">${esc(T.goToChoices)}</a>` : ""}</div>`
     : "";
 
   const head = model.total

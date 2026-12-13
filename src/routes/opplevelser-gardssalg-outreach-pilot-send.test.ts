@@ -34,12 +34,15 @@
  *       after the eligibility pass (skip, not a batch stop)
  *   (e) own-table cooldown skip -> skipped/cooldown_suppressed,
  *       suppressed_by:"experiences", no cross_platform flag
- *   (f) cross-platform history is INFORMATIONAL, not blocking (Grep 7,
- *       dev-request 2026-08-19-kursjustering-drikkefunnel-llm-og-supply,
- *       Daniel 2026-08-20): a recent RFB send to the same address (seeded in
- *       the EXISTING RFB outreach_sent_log, vertical_id='rfb') leaves the
- *       row would_send/eligible, flagged cross_platform_recent:true with
- *       cross_platform_by naming the other vertical
+ *   (f) cross-platform history BLOCKS (dev-request 2026-12-04-kryssplattform-
+ *       lik-epost-sperrer-begge-veier, Daniel 2026-12-04 V4-A, replacing the
+ *       2026-08-20 «informational» rule): a recent RFB send to the same
+ *       address (seeded in the EXISTING RFB outreach_sent_log,
+ *       vertical_id='rfb') -> skipped/cooldown_suppressed, cross_platform:true,
+ *       match:"email", suppressed_by:"rfb"; same e-mail domain / website /
+ *       org.nr each block with their own `match`; an Opplevagent send mirrored
+ *       into outreach_sent_log (vertical 'experiences') alone is NOT a
+ *       cross-platform hit
  *   (g) dry-run zero-write: apply absent -> would_send for an eligible row,
  *       but NEITHER experience_outreach_sent_log NOR the transporter is
  *       touched (before/after SELECT + sent-array length)
@@ -469,9 +472,9 @@ export function runOpplevelserGardssalgOutreachPilotSendTests(
       assertTrue(!ownCooldown.body.results[0].cross_platform, "e5: not flagged cross_platform");
       assertTrue(!!ownCooldown.body.results[0].last_sent_at, "e6: last_sent_at is populated");
 
-      // ── (f) cross-platform history: informational, NOT blocking (Grep 7) ──
-      // Same seed as when this was a blocking cooldown — the assertion flips:
-      // the row must now stay eligible, carrying the informational flag.
+      // ── (f) cross-platform history BLOCKS (V4-A, 2026-12-04) ──────────
+      // Same seed as the old 2026-08-20 «informational» case — the assertion
+      // flips back: a recent RFB send to the same address now blocks.
       rfbDb
         .prepare(
           `INSERT INTO agents (id, name, description, provider, contact_email, url, role, api_key, is_active)
@@ -486,12 +489,63 @@ export function runOpplevelserGardssalgOutreachPilotSendTests(
         .run();
       const crossRecent = await callRoute(opplevelserRouter, { headers: auth, body: { provider_ids: ["prov-delta"] } });
       assertEq(crossRecent.status, 200, "f1: cross-platform history row -> 200");
-      assertEq(crossRecent.body.results[0].status, "would_send", "f2: status is would_send — RFB history no longer blocks");
-      assertTrue(!crossRecent.body.results[0].suppressed_by, "f3: no suppressed_by on the eligible row");
-      assertEq(crossRecent.body.results[0].cross_platform_recent, true, "f4: flagged cross_platform_recent:true (informational)");
-      assertEq(crossRecent.body.results[0].cross_platform_by, "rfb", "f5: cross_platform_by names the OTHER vertical (rfb)");
-      assertTrue(!!crossRecent.body.results[0].cross_platform_last_sent_at, "f6: cross_platform_last_sent_at is populated");
-      assertTrue(!crossRecent.body.results[0].reason, "f7: no cooldown_suppressed reason on the eligible row");
+      assertEq(crossRecent.body.results[0].status, "skipped", "f2: status is skipped — RFB history to the same address blocks (V4-A)");
+      assertEq(crossRecent.body.results[0].reason, "cooldown_suppressed", "f3: reason is cooldown_suppressed");
+      assertEq(crossRecent.body.results[0].cross_platform, true, "f4: flagged cross_platform:true");
+      assertEq(crossRecent.body.results[0].match, "email", "f5: match is email");
+      assertEq(crossRecent.body.results[0].suppressed_by, "rfb", "f6: suppressed_by names the OTHER vertical (rfb)");
+      assertTrue(!!crossRecent.body.results[0].last_sent_at, "f7: last_sent_at is populated");
+      assertTrue(!crossRecent.body.results[0].cross_platform_recent, "f8: no informational cross_platform_recent flag any more");
+
+      // (f-producer) same producer, different address: domain / website / org.nr.
+      for (const [id, navn, epost, slug] of [
+        ["prov-sierra", "Sierra Gård", "post@fixture-sierra.no", "sierra-gard"],
+        ["prov-tango", "Tango Gård", "post@fixture-tango.no", "tango-gard"],
+        ["prov-uniform", "Uniform Gård", "post@fixture-uniform.no", "uniform-gard"],
+        ["prov-victor", "Victor Gård", "post@fixture-victor.no", "victor-gard"],
+      ]) {
+        insertGo.run({ id, navn, hjemmeside: `https://${slug}.example.no`, epost, slug, field_provenance: VERIFIED_STAMP });
+      }
+      expDb.prepare(`UPDATE experience_providers SET org_nr = '987654321' WHERE id = 'prov-uniform'`).run();
+      const insertAgent = rfbDb.prepare(
+        `INSERT INTO agents (id, name, description, provider, contact_email, url, role, api_key, is_active)
+         VALUES (?, ?, 'x', 'test', ?, ?, 'producer', ?, 1)`,
+      );
+      const insertRfbSend = rfbDb.prepare(
+        `INSERT INTO outreach_sent_log (agent_id, recipient_email, sent_at, channel, vertical_id)
+         VALUES (?, ?, datetime('now', '-3 days'), 'email', ?)`,
+      );
+      // Domain: another address on the producer's own mail domain.
+      insertAgent.run("agent-fixture-sierra", "Fixture Agent Sierra", "salg@fixture-sierra.no", "https://sierra-rfb.example.no", "fixture-key-sierra");
+      insertRfbSend.run("agent-fixture-sierra", "salg@fixture-sierra.no", "rfb");
+      // Website: unrelated mail domain, same website on the RFB agent row.
+      insertAgent.run("agent-fixture-tango", "Fixture Agent Tango", "tango@annet-domene-tango.no", "https://tango-gard.example.no", "fixture-key-tango");
+      insertRfbSend.run("agent-fixture-tango", "tango@annet-domene-tango.no", "rfb");
+      // org.nr: unrelated mail domain and website, same org number.
+      insertAgent.run("agent-fixture-uniform", "Fixture Agent Uniform", "uni@annet-domene-uniform.no", "https://uniform-rfb.example.no", "fixture-key-uniform");
+      rfbDb.prepare(`UPDATE agents SET org_nr = '987654321' WHERE id = 'agent-fixture-uniform'`).run();
+      insertRfbSend.run("agent-fixture-uniform", "uni@annet-domene-uniform.no", "rfb");
+      // Experiences mirror: Opplevagent's own send, mirrored into RFB's log under
+      // vertical 'experiences' — same address, but NOT a cross-platform hit.
+      // (Website on the agent row matches too, so no rule can see it.)
+      insertAgent.run("agent-fixture-victor", "Fixture Agent Victor", "post@fixture-victor.no", "https://victor-gard.example.no", "fixture-key-victor");
+      insertRfbSend.run("agent-fixture-victor", "post@fixture-victor.no", "experiences");
+
+      const producerCross = await callRoute(opplevelserRouter, {
+        headers: auth,
+        body: { provider_ids: ["prov-sierra", "prov-tango", "prov-uniform", "prov-victor"] },
+      });
+      const pById = new Map((producerCross.body.results as any[]).map((r) => [r.provider_id, r]));
+      const crossView = (id: string) => {
+        const r = pById.get(id);
+        return [r?.status, r?.reason, r?.cross_platform, r?.match, r?.suppressed_by];
+      };
+      assertEq(crossView("prov-sierra"), ["skipped", "cooldown_suppressed", true, "domain", "rfb"], "f9: same e-mail domain -> cooldown_suppressed, match domain");
+      assertEq(crossView("prov-tango"), ["skipped", "cooldown_suppressed", true, "website", "rfb"], "f10: same website -> cooldown_suppressed, match website");
+      assertEq(crossView("prov-uniform"), ["skipped", "cooldown_suppressed", true, "org_nr", "rfb"], "f11: same org.nr -> cooldown_suppressed, match org_nr");
+      assertEq(pById.get("prov-victor")?.status, "would_send", "f12: an 'experiences'-vertical mirror row alone does not block");
+      assertTrue(!pById.get("prov-victor")?.cross_platform, "f13: the mirror row is not reported as cross_platform");
+      assertTrue(!pById.get("prov-victor")?.cross_platform_recent, "f14: the mirror row is not flagged cross_platform_recent");
 
       // ── (g) dry-run zero-write for an eligible row ───────────────────
       const beforeLogCount = (

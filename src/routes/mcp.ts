@@ -15,6 +15,7 @@
 
 import { mcpPackageVersion } from "../config/mcp-versions";
 import { Router, Request, Response } from "express";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -37,7 +38,9 @@ import { capFreeText, capName, capNameList } from "../utils/free-text";
 import { mcpInternalErrorText, mcpToolInternalErrorResult } from "../utils/internal-error";
 import { evaluateStockFreshness } from "../services/supply-graph";
 import { stockSoftExpiryActiveFor, stockSoftExpiryBuyerTextNb } from "../services/stock-soft-expiry";
-import { findOffers, resolveOffersRadiusKm, resolveOffersLimit, type FindOffersResult } from "../services/catalog-offers";
+import { findOffers, resolveOffersRadiusKm, resolveOffersLimit, offerProducerIdsWithEmail, withOfferEmailsWithheld, webshopShownProducerIds, type FindOffersResult } from "../services/catalog-offers";
+import { WEBSHOP_T7_NB, webshopLinkActiveFor, webshopLinkedProducts, webshopFetchedDate, webshopProductRedirectUrl, webshopShopDomain, webshopInfoHeader, webshopSearchLine, recordWebshopLinkShows } from "../services/webshop-link";
+import { splitQueryQuantity } from "../utils/query-quantity";
 import { formatAddressLine } from "../utils/address-format";
 import { preferNamedAssistant } from "../utils/url-utm";
 import { DRINK_SUBCATEGORIES } from "../services/drink-taxonomy";
@@ -69,8 +72,11 @@ import { isPaymentsEnabled, isPaymentsLifecycleActive, submitCartWithPayments, r
 import { isOrderAgentActionsEnabled, applyBuyerOrderCommand, buyerOrderStatusExtras, postBuyerOrderMessage } from "../services/buyer-order-actions";
 import { isOrderMessagesEnabled, ORDER_MESSAGES_UNTRUSTED_NOTE, ORDER_MESSAGE_MAX_CHARS, ORDER_MESSAGE_RATE_LIMIT } from "../services/order-messages";
 import { norwegianTermsForEnglishQuery } from "../i18n/product-glossary";
-import { MCP_MAX_TOOL_INPUT_ELEMENTS, MCP_MAX_FILTER_LIST, MCP_MAX_SHOPPING_ITEMS, mcpListTooLongResult } from "../services/mcp-input-limits";
+import { MCP_MAX_TOOL_INPUT_ELEMENTS, MCP_MAX_FILTER_LIST, MCP_MAX_SHOPPING_ITEMS, mcpListTooLongResult, parseMcpAddedSince, mcpInvalidAddedSinceResult } from "../services/mcp-input-limits";
 import { publicFieldChoices, publicFieldChoicesForMany, withoutHiddenContact, hidesPrices, publicAgentInfo, type PublicFieldChoices } from "../owner-features/enforce";
+import { emailRevealGuardEnabled, revealEmailFor, withKnowledgeEmailNull } from "../services/email-reveal-guard";
+import { redactEmailsInText, withEmailsRedactedIn } from "../services/email-text-redact";
+import { contactFormOnlyIds } from "../services/contact-form-only";
 
 const router = Router();
 
@@ -200,7 +206,16 @@ export function formatProductsForMcp(
   products: unknown,
   productIdByNorm?: Map<string, string>,
   availabilityByNorm?: Map<string, CatalogAvailability>,
-  opts: { hidePrices?: boolean } = {}
+  opts: {
+    hidePrices?: boolean;
+    /**
+     * «Kjøp i nettbutikken» skive 3 (spec §3.1): name_norm → the product's
+     * counting link and fetch date, only for a producer with the choice in
+     * effect (lokal_info). Such a line gets «· kjøp: <url>  · pris hentet:
+     * <dato>» instead of «· id: <uuid>». Absent: every line as before.
+     */
+    webshopLinks?: ReadonlyMap<string, { url: string; fetchedDate: string }>;
+  } = {}
 ): string {
   if (!Array.isArray(products) || !products.length) return "";
 
@@ -243,7 +258,10 @@ export function formatProductsForMcp(
     // had no way to reference a product for the cart. `· id: <uuid>` is both
     // human-readable and trivially machine-parseable.
     const pid = productIdByNorm?.get(normalizeProductName(cleanName));
-    const idStr = pid ? `  · id: ${pid}` : "";
+    const webshopLink = opts.webshopLinks?.get(normalizeProductName(cleanName));
+    const idStr = webshopLink
+      ? `  · ${WEBSHOP_T7_NB}: ${webshopLink.url}  · pris hentet: ${webshopLink.fetchedDate}`
+      : pid ? `  · id: ${pid}` : "";
     // dev-request 2026-07-13-supply-graph-v1 (Slice 1): additive availability
     // annotation — effective value (post supply-graph staleness check) plus
     // the raw producer-set timestamp when one exists. Absent entirely when
@@ -338,6 +356,48 @@ function productSummaryText(realProducts: readonly unknown[], hidePrices = false
     : undefined;
 }
 
+/**
+ * «Kjøp i nettbutikken» skive 3: the shop domain of a producer with the
+ * choice in effect (T9 / T10), or null — always null with the flag off, with
+ * no database read. A failed lookup is null too (the answer as before).
+ */
+export function webshopDomainForMcp(agentId: string, website?: string | null): string | null {
+  try {
+    if (!webshopLinkActiveFor(agentId)) return null;
+    const site = website !== undefined ? website : knowledgeService.getAgentInfo(agentId)?.knowledge?.website;
+    return webshopShopDomain(typeof site === "string" ? site : null);
+  } catch (e) {
+    console.error(`[webshop-link] lokal tool lookup failed for ${agentId}:`, e);
+    return null;
+  }
+}
+
+/**
+ * Skive 3: name_norm → counting link and fetch date of each product of the
+ * producer that passes the link rule and has a fetch date (lokal_info). Call
+ * only when webshopDomainForMcp() gave a domain. Empty on a failed lookup.
+ */
+export function webshopLinksForMcp(agentId: string): Map<string, { url: string; fetchedDate: string }> {
+  const map = new Map<string, { url: string; fetchedDate: string }>();
+  try {
+    for (const p of webshopLinkedProducts(getDb(), agentId)) {
+      const fetchedDate = webshopFetchedDate(p.fetchedAt);
+      if (!p.nameNorm || !fetchedDate || map.has(p.nameNorm)) continue;
+      map.set(p.nameNorm, { url: webshopProductRedirectUrl(agentId, p.productId), fetchedDate });
+    }
+  } catch (e) {
+    console.error(`[webshop-link] lokal_info link lookup failed for ${agentId}:`, e);
+    map.clear();
+  }
+  return map;
+}
+
+/** Skive 3: T10 as one more line of a lokal_search / lokal_discover row (empty for every other producer). */
+function webshopSearchLineFor(agentId: string, website?: string | null): string {
+  const domain = webshopDomainForMcp(agentId, website);
+  return domain ? `\n   ${webshopSearchLine(domain)}` : "";
+}
+
 function buildAgentKnowledgeSummary(agentId: string, choices?: PublicFieldChoices | null): AgentKnowledgeSummary {
   const info = knowledgeService.getAgentInfo(agentId);
   if (!info) return { productsCount: 0 };
@@ -364,6 +424,76 @@ function buildAgentKnowledgeSummary(agentId: string, choices?: PublicFieldChoice
     products: realProducts,
     ...(hidePrices ? { hidePrices } : {}),
   };
+}
+
+// ─── E-mail reveal guard (dev-request 2026-09-09-epost-eksponering-skjerming-mot-masseinnhosting, S-A5 RFB-MCP) ──
+// The producer e-mail in the MCP answers (lokal_info's ✉️ line, the ✉️ line
+// of lokal_search / lokal_discover, contact_handoffs[].email of
+// lokal_cart_submit and the lokal://producers/{agentId} resource) follows the
+// per-IP limit of services/email-reveal-guard.ts on the rfb counter that the
+// profile page /produsent/:slug, REST and A2A already share (switch
+// EMAIL_REVEAL_GUARD_RFB, default off): CCBot never, a verified AI reader the
+// higher limit, a trap-blocked IP none, and in a list each profile with an
+// e-mail on its own, in the order shown. Withheld, the e-mail is left out as
+// for a producer without one (no ✉️ line; email null in JSON) — no new field,
+// no new text. S-D2: a contact-form-only producer (CONTACT_FORM_RFB on) is
+// withheld too and spends no budget (as rfbEmailHiddenIds on the REST side).
+// Both switches off → nothing is read and every answer is as before.
+//
+// The tool handlers run inside the POST handler's transport.handleRequest, so
+// the Express request (req.ip — the app's one trusted client IP — and the
+// User-Agent) reaches them through this store, as in dental-mcp.ts. MCP calls
+// from ChatGPT / Claude come from the platform's shared egress IPs: they get
+// the higher AI-reader limit only when the User-Agent and IP match the
+// operator's published list (email-reveal-ai-readers.ts), else the base
+// limit; there is no other exemption. Switch on with no request in reach
+// (not over HTTP) → fail closed: no e-mail, as for no IP.
+const rfbMcpRequestStore = new AsyncLocalStorage<Request>();
+
+/** Runs `fn` with `req` in reach of the RFB MCP tool handlers (the e-mail reveal guard's client). */
+export function withRfbMcpRequest<T>(req: Request, fn: () => T): T {
+  return rfbMcpRequestStore.run(req, fn);
+}
+
+/**
+ * The ids among `idsWithEmail` (each a producer whose e-mail this answer
+ * would show, in the order shown) whose e-mail this MCP answer leaves out.
+ * null when EMAIL_REVEAL_GUARD_RFB and CONTACT_FORM_RFB are both off: the
+ * caller then changes nothing.
+ */
+export function rfbMcpEmailWithheldIds(idsWithEmail: readonly string[]): ReadonlySet<string> | null {
+  const guardOn = emailRevealGuardEnabled("rfb");
+  const flagged = contactFormOnlyIds(getDb(), idsWithEmail);
+  if (!guardOn && flagged === null) return null;
+  const withheld = new Set<string>(flagged ?? []);
+  const rest = idsWithEmail.filter((id) => !withheld.has(id));
+  if (guardOn && rest.length > 0) {
+    const req = rfbMcpRequestStore.getStore();
+    const allowed = req ? revealEmailFor(req, "rfb", rest) : null;
+    for (const id of rest) if (!allowed?.has(id)) withheld.add(id);
+  }
+  return withheld;
+}
+
+/** A search result's contact without its e-mail: what a producer without one has (undefined when nothing is left). */
+function contactWithoutEmail(contact: any): any {
+  if (!contact) return contact;
+  const { email: _email, ...rest } = contact;
+  return Object.keys(rest).length ? rest : undefined;
+}
+
+/** The contact a list row shows: without the e-mail when `withheld` has the producer. */
+function shownContact(contact: any, agentId: string, withheld: ReadonlySet<string> | null): any {
+  return withheld?.has(agentId) ? contactWithoutEmail(contact) : contact;
+}
+
+/**
+ * S-A6a («fritekst»): a listed producer with an address in its description
+ * replaced when its e-mail is withheld from this answer (as given otherwise;
+ * switches off: always).
+ */
+function shownAgent(agent: any, withheld: ReadonlySet<string> | null): any {
+  return withheld?.has(agent?.id) ? withEmailsRedactedIn(agent, ["description"]) : agent;
 }
 
 // ─── Integration test 2026-10-17 (AI-1): tolerant fields, no leaked errors ──
@@ -627,6 +757,58 @@ function productsWithMatchesShown(products: readonly unknown[], isMatch: (p: unk
 }
 
 /**
+ * dev-request 2026-11-06-rfb-sok-mengde-flerord-og-treffvisning, slice C: the
+ * line of a compact lokal_search result that names the products which made a
+ * documented match. `matchedNames` are discover()'s DiscoverMeta.productMatches
+ * for the producer — from its product list (step 6b) or from its catalog rows
+ * (step 3c, slice I-W), which can hold names the product list does not.
+ * At most `MATCHED_PRODUCTS_SHOWN` names, once each (case-insensitive), as
+ * names only: the price part of a name is never shown (parseProductPrice), so
+ * a producer who hid prices shows none here. A section header, a noise line
+ * and a category label are never shown: an entry of the producer's product
+ * list is judged by isCategoryLabelProduct (a priced «Egg» is a product, as
+ * lokal_info lists it); a name only in the catalog by isGenericCategoryName.
+ * Undefined when no name is left, or when every name left is already one
+ * of `alreadyShown` (the lower-cased names the «🛒 …» line shows): then that
+ * line names the match already (I-N puts the matched products first), and
+ * the result stays as it was.
+ */
+const MATCHED_PRODUCTS_SHOWN = 3;
+export function matchedProductsLine(
+  matchedNames: readonly string[],
+  products: readonly unknown[] | undefined,
+  alreadyShown: ReadonlySet<string> = new Set(),
+): string | undefined {
+  const entries = new Map<string, unknown>();
+  for (const p of products ?? []) {
+    const key = productNameOf(p).toLowerCase();
+    if (key && !entries.has(key)) entries.set(key, p);
+  }
+  const shown = new Map<string, string>();
+  for (const raw of matchedNames) {
+    if (typeof raw !== "string") continue;
+    const name = raw.trim();
+    if (!name || isProductHeader(name) || isProductNoise(name)) continue;
+    const entry = entries.get(name.toLowerCase());
+    const cleanName = parseProductPrice({ name } as any).cleanName.replace(/\s+/g, " ").trim();
+    if (!cleanName) continue;
+    if (entry !== undefined ? isCategoryLabelProduct(entry) : isGenericCategoryName(cleanName)) continue;
+    const key = cleanName.toLowerCase();
+    if (!shown.has(key)) shown.set(key, cleanName);
+  }
+  if (!shown.size || [...shown.keys()].every((k) => alreadyShown.has(k))) return undefined;
+  const names = [...shown.values()];
+  const more = names.length > MATCHED_PRODUCTS_SHOWN ? ` +${names.length - MATCHED_PRODUCTS_SHOWN} flere` : "";
+  return `🎯 Treff / match: ${names.slice(0, MATCHED_PRODUCTS_SHOWN).join(", ")}${more}`;
+}
+
+/** The lower-cased names the «🛒 …» line of `products` shows (productSummaryText: the first five that are no category label). */
+function summaryShownNames(products: readonly unknown[] | undefined): Set<string> {
+  return new Set((products ?? []).filter((p) => !isCategoryLabelProduct(p)).slice(0, 5)
+    .map((p) => parseProductPrice(p as any).cleanName.replace(/\s+/g, " ").trim().toLowerCase()));
+}
+
+/**
  * Slice I-N (AI2-08): stored prose for MCP text. normalizeProse (entities
  * decoded, internal notes dropped), then the HTML tags scraped text can carry
  * («Liamyrane 6<br />5132 Nyborg»): a line break tag and the end of a block
@@ -714,6 +896,16 @@ function noProductMatchText(words: string): string {
     "Prøv et annet ord, en kategori (for eksempel «bakervarer» eller «honning») eller et produsentnavn. / " +
     `No producer lists ${words} as a product or has it in its name, so there are no matches. ` +
     "Try another word, a category (for example «bakery» or «honey») or a producer name.";
+}
+
+/**
+ * A2A dev-request 2026-11-06-rfb-sok-mengde-flerord-og-treffvisning, slice A:
+ * lokal_search's answer to a search of a quantity only («1kg», «500 g»): it
+ * names no product, so no producers are listed (utils/query-quantity.ts).
+ */
+function quantityOnlyText(quantity: string): string {
+  return `🔎 «${quantity}» er en mengde, ikke en vare. Si hvilken vare du ser etter, for eksempel «honning ${quantity}». / ` +
+    `«${quantity}» is a quantity, not a product. Say which product you are looking for, for example «honey ${quantity}».`;
 }
 
 /** Slice I-W: the line above a list of the producers near a place when no product there matches `words`. */
@@ -883,6 +1075,13 @@ export function registerTools(
       const q = capFreeText(query || "");
       const foreign = foreignPlaceIn(q);
       if (foreign) return outsideNorwayAnswer(foreign);
+      // Slice A (2026-11-06-rfb-sok-mengde-flerord-og-treffvisning): a quantity
+      // alone names no product; without this «1kg» gave the honey producer with
+      // «Honning 1kg» in a product name. «0g» is no such quantity (never a zero).
+      const qtySplit = splitQueryQuantity(q);
+      if (qtySplit.quantities.length > 0 && !qtySplit.product) {
+        return { content: [{ type: "text" as const, text: quantityOnlyText(qtySplit.quantities.join(" ")) }] };
+      }
       const parsed = marketplaceRegistry.parseNaturalQuery(q);
 
       // fix 0g(i): explicit coordinates beat any place name in the text —
@@ -1007,12 +1206,19 @@ export function registerTools(
         const categoryLabelOnly = matchedNames.length > 0 || wordEvidence === "label";
         // I-N: the summary shows the product that made a listed match.
         let productSummary = summary.productSummary;
+        let summaryProducts = summary.products;
         if (documented && summary.products) {
           const names = new Set(matchedNames.map((n) => n.trim().toLowerCase()));
           const shown = productsWithMatchesShown(summary.products, (p) => isListedMatch(p, names, labelWords));
           if (shown !== summary.products) productSummary = productSummaryText(shown, summary.hidePrices);
+          summaryProducts = shown;
         }
-        return { categoryOnly, categoryLabelOnly, productSummary };
+        // Slice C: a documented match names the products that made it, when
+        // the «🛒 …» line does not (a name only in the catalog, step 3c).
+        const matchLine = documented && !categoryOnly
+          ? matchedProductsLine(matchedNames, summary.products, summaryShownNames(summaryProducts))
+          : undefined;
+        return { categoryOnly, categoryLabelOnly, productSummary, matchLine };
       };
 
       // Slice I-N (AI-3b): explicit matches come before category matches, as
@@ -1024,6 +1230,8 @@ export function registerTools(
         return { r, summary, match: isSpecificQuery ? undefined : compactMatch(r, summary) };
       });
       const ordered = [...rows.filter((row) => !row.match?.categoryOnly), ...rows.filter((row) => row.match?.categoryOnly)];
+      // S-A5 RFB-MCP: each shown producer with an e-mail counts on its own, in the order shown.
+      const emailWithheld = rfbMcpEmailWithheldIds(ordered.filter((row) => !!row.summary.contact?.email).map((row) => row.r.agent.id));
 
       const lines = ordered.map(({ r, summary, match }, i: number) => {
         const agent = r.agent;
@@ -1039,7 +1247,7 @@ export function registerTools(
 
         if (!match) {
           // Detailed view: include full product list with prices
-          const sections = [formatAgentCompact(agent, i + 1, summary.contact, undefined, getClientIdentity?.()) + dist];
+          const sections = [formatAgentCompact(shownAgent(agent, emailWithheld), i + 1, shownContact(summary.contact, agent.id, emailWithheld), undefined, getClientIdentity?.()) + dist + webshopSearchLineFor(agent.id)];
 
           // I-F: products and details come from the same knowledge row as
           // the summary; an error there leaves them out of this result only.
@@ -1075,17 +1283,17 @@ export function registerTools(
           return sections.join("\n");
         } else {
           // Compact view (compactMatch above).
-          const { categoryOnly, categoryLabelOnly, productSummary } = match;
+          const { categoryOnly, categoryLabelOnly, productSummary, matchLine } = match;
           const categoryOnlyNote = !categoryOnly ? ""
             : categoryLabelOnly
               ? `\n   ⚠️ Kategoritreff: produktlista har «${terms}» bare som kategorinavn, ikke som et bestemt produkt — spør produsenten. / Category match only: the product list has «${terms}» only as a category name, not as a specific product; ask the producer.`
               : `\n   ⚠️ Kategoritreff: produktlista nevner ikke «${terms}» — spør produsenten. / Category match only: the listed products don't mention «${terms}»; ask the producer.`;
-          return formatAgentCompact(agent, i + 1, summary.contact, { ...summary, productSummary }, getClientIdentity?.(), categoryOnly ? {
+          return formatAgentCompact(shownAgent(agent, emailWithheld), i + 1, shownContact(summary.contact, agent.id, emailWithheld), { ...summary, productSummary }, getClientIdentity?.(), categoryOnly ? {
             headingSuffix: categoryLabelOnly
               ? ` — Kategoritreff / category-only: «${terms}» bare som kategorinavn / category name only`
               : ` — Kategoritreff / category-only: «${terms}» ikke oppført / not listed`,
             hideDescription: true,
-          } : undefined) + dist + categoryOnlyNote;
+          } : matchLine ? { matchLine } : undefined) + dist + categoryOnlyNote + webshopSearchLineFor(agent.id);
         }
       });
 
@@ -1124,6 +1332,12 @@ export function registerTools(
         lng: z.number().optional().describe("Longitude for distance filtering (WGS84). Must be given together with lat."),
         maxDistanceKm: z.number().optional().describe("Max distance in km from lat/lng (1–500, default 30). Only applies when lat/lng are given."),
         limit: z.number().min(1).max(50).default(10).describe("Max results"),
+        // dev-request 2026-12-05-chatgpt-verktoy-gjentatte-kall-og-nytt-siden-
+        // filter, S2: optional; a call without it answers exactly as before.
+        added_since: z.string().optional().describe(
+          "Only producers listed on Rett fra Bonden on or after this ISO date (YYYY-MM-DD) or date-time " +
+          "(UTC unless an offset is given), newest first. Leave out for the normal ranking.",
+        ),
       },
       _meta: rfbToolStepMeta("lokal_discover"),
       annotations: {
@@ -1137,7 +1351,7 @@ export function registerTools(
         openWorldHint: false,
       },
     },
-    guardToolHandler("lokal_discover", async ({ categories: categoriesAsSent, tags: tagsAsSent, drinkSubcategory, lat, lng, maxDistanceKm, limit }, extra) => {
+    guardToolHandler("lokal_discover", async ({ categories: categoriesAsSent, tags: tagsAsSent, drinkSubcategory, lat, lng, maxDistanceKm, limit, added_since }, extra) => {
       // GHSA-46jr (lokal#1229): a list longer than MCP_MAX_FILTER_LIST is
       // refused here, not with .max() in the inputSchema, so tools/list stays
       // the frozen contract (services/mcp-input-limits.ts).
@@ -1158,6 +1372,14 @@ export function registerTools(
       // same lists, so a real call answers as before.
       const categories = capNameList(categoriesAsSent);
       const tags = capNameList(tagsAsSent);
+      // S2 (2026-12-05): `added_since` is refused, like any malformed input,
+      // before anything is read (services/mcp-input-limits.ts).
+      let addedSinceMs: number | undefined;
+      if (added_since !== undefined) {
+        const parsed = parseMcpAddedSince(added_since);
+        if (parsed === null) return mcpInvalidAddedSinceResult();
+        addedSinceMs = parsed;
+      }
       // ChatGPT app re-review 2026-10-03: lat/lng/maxDistanceKm used to be
       // passed top-level, but discover() reads `location: {lat, lng}` — so the
       // distance filter never ran and every call returned a nationwide list
@@ -1187,7 +1409,11 @@ export function registerTools(
       // gets back non-budget producers with no indication the filter was
       // silently dropped.
       const discoverMeta: DiscoverMeta = {};
-      const results = marketplaceRegistry.discover(body, discoverMeta, { trackDiscovery: countable(extra, JSON.stringify(body), true), audience: "ai" });
+      const results = marketplaceRegistry.discover(body, discoverMeta, {
+        trackDiscovery: countable(extra, JSON.stringify(body), true),
+        audience: "ai",
+        ...(addedSinceMs !== undefined ? { addedSinceMs } : {}),
+      });
 
       if (!results?.length) {
         return { content: [{ type: "text" as const, text: "Ingen produsenter funnet med disse filtrene." }] };
@@ -1200,8 +1426,13 @@ export function registerTools(
       // dev-request 2026-07-25 fix 0g(ii): read-only means read-only — see
       // the same note on lokal_search above. No conversation is started here.
 
-      const header = `🔍 **Strukturert søk** — ${results.length} resultater:\n`;
+      const header = addedSinceMs === undefined
+        ? `🔍 **Strukturert søk** — ${results.length} resultater:\n`
+        : `🔍 **Strukturert søk** — ${results.length} resultater, nye siden ${added_since}, nyeste først / listed since ${added_since}, newest first:\n`;
       const ownerChoices = publicFieldChoicesForMany(results.map((r: any) => r.agent.id));
+      const summaries = results.map((r: any) => getAgentKnowledgeSummary("lokal_discover", r.agent.id, ownerChoices.get(r.agent.id)));
+      // S-A5 RFB-MCP: each listed producer with an e-mail counts on its own, in list order.
+      const emailWithheld = rfbMcpEmailWithheldIds(results.filter((_r: any, i: number) => !!summaries[i].contact?.email).map((r: any) => r.agent.id));
       const lines = results.map((r: any, i: number) => {
         // Fase 1c honesty rule — see the same note in lokal_search above.
         const dist = r.agent.location?.distanceKm
@@ -1209,11 +1440,11 @@ export function registerTools(
           : r.agent.location?.distanceLabel
             ? ` (${r.agent.location.distanceLabel}, omtrentlig)`
             : "";
-        const summary = getAgentKnowledgeSummary("lokal_discover", r.agent.id, ownerChoices.get(r.agent.id));
-        return formatAgentCompact(r.agent, i + 1, summary.contact, summary, getClientIdentity?.()) + dist;
+        const summary = summaries[i];
+        return formatAgentCompact(shownAgent(r.agent, emailWithheld), i + 1, shownContact(summary.contact, r.agent.id, emailWithheld), summary, getClientIdentity?.()) + dist + webshopSearchLineFor(r.agent.id);
       });
 
-      deliver("lokal_discover", { categories, tags, drinkSubcategory, lat, lng, maxDistanceKm, limit }, extra, results.map((r: any) => r.agent.id));
+      deliver("lokal_discover", { categories, tags, drinkSubcategory, lat, lng, maxDistanceKm, limit, added_since }, extra, results.map((r: any) => r.agent.id));
       return { content: [{ type: "text" as const, text: tagsRelaxedLine + header + "\n" + lines.join("\n\n") }] };
     })
   );
@@ -1255,6 +1486,10 @@ export function registerTools(
       const contactHidden = isContactHiddenAgentId(getDb(), agent.id);
       const choiceKnowledge = withoutHiddenContact(rawKnowledge, ownerChoices);
       const k = contactHidden ? redactKnowledgeFreeText(choiceKnowledge) : choiceKnowledge;
+      // S-A5 RFB-MCP: asked once, here, so S-A6a («fritekst») can replace an
+      // address in `about` below when the ✉️ line is withheld. Same condition
+      // as before (shown contact, stored e-mail), so the same count.
+      const emailWithheld = !contactHidden && !!k.email && rfbMcpEmailWithheldIds([agent.id])?.has(agent.id) === true;
       const BASE_URL = process.env.BASE_URL || "https://rettfrabonden.com";
       const sections: string[] = [`# ${agent.name}`];
 
@@ -1272,7 +1507,7 @@ export function registerTools(
           // I-S (F1): an about of only tags gives no section.
           const aboutRaw = mcpProse(k.about);
           // A hidden row's free text may carry a website, e-mail or phone number.
-          const about = aboutRaw && contactHidden ? redactContactText(aboutRaw) : aboutRaw;
+          const about = aboutRaw && contactHidden ? redactContactText(aboutRaw) : emailWithheld ? redactEmailsInText(aboutRaw) : aboutRaw;
           if (about) sections.push(`\n${about}`);
         }
       }
@@ -1287,7 +1522,8 @@ export function registerTools(
         const contact: string[] = [];
         if (k.address) contact.push(`📍 ${formatAddressLine(k.address, k.postalCode, agent.city)}`);
         if (isDisplayablePhone(k.phone)) contact.push(`📞 ${k.phone}`);
-        if (k.email) contact.push(`✉️ ${k.email}`);
+        // S-A5 RFB-MCP: withheld, the ✉️ line is left out as for a producer without an e-mail.
+        if (k.email && !emailWithheld) contact.push(`✉️ ${k.email}`);
         if (k.website) contact.push(`🌐 ${k.website}`);
         if (contact.length) sections.push(`\n## Kontakt\n${contact.join("\n")}`);
 
@@ -1302,11 +1538,21 @@ export function registerTools(
       // Products — structured with parsed prices.
       // orch-pr-14: attach catalog product_id (products.id) to each in-stock
       // product so an MCP-only agent can pass it straight to lokal_cart_add_item.
+      // «Kjøp i nettbutikken» skive 3 (spec §3.1): for a producer with the
+      // choice in effect, T9 above the list and «· kjøp: <url>  · pris hentet:
+      // <dato>» on each product with a link. Every other producer: as before.
+      const webshopDomain = webshopDomainForMcp(agent.id, rawKnowledge?.website ?? null);
+      const webshopLinks = webshopDomain ? webshopLinksForMcp(agent.id) : undefined;
+      if (webshopDomain) sections.push(`\n${webshopInfoHeader(webshopDomain)}`);
+      let webshopLinkShown = false;
       if (k.products?.length) {
         const productSection = formatProductsForMcp(k.products, getCatalogProductIdMap(agent.id), getCatalogAvailabilityMap(agent.id),
-          { hidePrices: hidesPrices(ownerChoices) });
+          { hidePrices: hidesPrices(ownerChoices), webshopLinks: webshopLinks?.size ? webshopLinks : undefined });
         if (productSection) sections.push(productSection);
+        webshopLinkShown = !!webshopLinks && [...webshopLinks.values()].some((l) => productSection.includes(l.url));
       }
+      // Spec §5.4: one show per answer that showed at least one link, countable traffic only.
+      if (webshopLinkShown && countable(extra, agentId, true)) recordWebshopLinkShows(getDb(), [agent.id], "mcp");
 
       const specialties = textEntries(k.specialties);
       const certifications = textEntries(k.certifications);
@@ -1805,7 +2051,18 @@ export function registerTools(
       // B2b-2: an offer in the soft window (it carries needs_producer_confirmation,
       // findOffers) also gets the buyer text, so the assistant states the date and
       // that the producer confirms the order. Every other offer is as before.
-      const shown = results.map((r) => withStockNotes(r));
+      // S-A5b: producer.email follows the rfb per-IP limit (and S-D2), each
+      // producer with an e-mail once per answer, in the order shown (items,
+      // then offers before category matches); withheld it is null, as for a
+      // producer without one. Both switches off: nothing changes.
+      // «Kjøp i nettbutikken» skive 3 (spec §5.4): one show per producer whose
+      // offer carries buy_online, countable traffic only. None with the flag off.
+      const webshopShown = webshopShownProducerIds(results);
+      if (webshopShown.length > 0 && countable(extra, JSON.stringify({ items: terms, near }), true)) {
+        recordWebshopLinkShows(getDb(), webshopShown, "mcp");
+      }
+      const emailWithheld = rfbMcpEmailWithheldIds(offerProducerIdsWithEmail(results));
+      const shown = results.map((r) => withStockNotes(withOfferEmailsWithheld(r, emailWithheld)));
       const content = [{ type: "text" as const, text: JSON.stringify(shown, null, 2) }];
       // I-Y2: the JSON stays the list of results; the note is its own part.
       if (items.length > MAX_OFFER_ITEMS) content.push({ type: "text" as const, text: offersItemsOmittedText(items) });
@@ -1974,7 +2231,13 @@ export function registerTools(
         // rule: "sending messages or transactions you can't undo" → true.
         // (ChatGPT app review 2026-09-24: false in v1.0.1.)
         destructiveHint: true,
-        idempotentHint: false,
+        // dev-request 2026-12-05-chatgpt-verktoy-gjentatte-kall-og-nytt-siden-
+        // filter, S2: idempotent since S1 (lokal#1796) — a repeated submit of
+        // the same cart with the same buyer_ref returns the first submission's
+        // orders (cart-service.ts replaySubmittedCart): no new order, no new
+        // e-mail. destructiveHint stays true (the first call's e-mail cannot be
+        // recalled) and openWorldHint stays true (unchanged by S1).
+        idempotentHint: true,
         // openWorldHint is TRUE because submitting reaches a third party outside
         // this app: sellers who opted in to order notifications are emailed about
         // their own order (order-notify-service). The only other open-world
@@ -2006,7 +2269,18 @@ export function registerTools(
             baseUrl: process.env.BASE_URL || "https://rettfrabonden.com",
           })
         : svcSubmitCart(cart_id, contact);
-      return { content: [{ type: "text" as const, text: cartResultText("lokal_cart_submit", result) }] };
+      // S-A5 RFB-MCP: the producer e-mail in contact_handoffs follows the rfb
+      // per-IP limit (and S-D2), each producer with an e-mail on its own, as
+      // in the REST route (marketplace-cart.ts). Withheld it is null, as for a
+      // producer without one. Only this answer changes: cart-service, the
+      // stored handoff rows and orders[].producer_contact (the seller's
+      // contact for the buyer's own order) are untouched.
+      const handoffs = result.success && Array.isArray((result as any).contact_handoffs) ? (result as any).contact_handoffs as Array<{ agent_id: string; email: string | null }> : [];
+      const emailWithheld = handoffs.length ? rfbMcpEmailWithheldIds(handoffs.filter((h) => !!h.email).map((h) => h.agent_id)) : null;
+      const shown = emailWithheld && emailWithheld.size > 0
+        ? { ...result, contact_handoffs: handoffs.map((h) => (emailWithheld.has(h.agent_id) ? { ...h, email: null } : h)) }
+        : result;
+      return { content: [{ type: "text" as const, text: cartResultText("lokal_cart_submit", shown) }] };
     })
   );
 
@@ -2184,9 +2458,19 @@ export function registerTools(
       // S2c-1: without what the owner hid (not enforced = as before).
       const choiceShown = publicAgentInfo(info, publicFieldChoices(agentId));
       // A catalog_hidden row never shows its contact details (see lokal_info).
-      const shown = isContactHiddenAgentId(getDb(), agentId)
+      const contactShown = isContactHiddenAgentId(getDb(), agentId)
         ? { ...choiceShown, knowledge: withoutContactFields(choiceShown.knowledge) }
         : choiceShown;
+      // S-A5 RFB-MCP: knowledge.email null when withheld, as for a producer
+      // without one. Registered with a fixed URI string, which the SDK looks
+      // up by exact match on the parsed URI, so resources/read reaches this
+      // handler neither with a real id nor with the literal URI (its braces
+      // come percent-encoded; rfb-mcp-email-reveal.test.ts R). Guarded all
+      // the same, in case it becomes a ResourceTemplate.
+      // S-A6a: withheld, an address in about / description is replaced too.
+      const shown = contactShown.knowledge?.email && rfbMcpEmailWithheldIds([agentId])?.has(agentId)
+        ? withKnowledgeEmailNull(contactShown)
+        : contactShown;
       return { contents: [{ uri: uri.href, text: JSON.stringify(shown, null, 2), mimeType: "application/json" }] };
     }
   );
@@ -2199,7 +2483,7 @@ export function registerTools(
 // category labels, which have no 🛒 line).
 function formatAgentCompact(agent: any, idx: number, contact?: any,
   products?: Pick<AgentKnowledgeSummary, "productSummary" | "productsCount">, clientIdentity?: string,
-  display?: { headingSuffix?: string; hideDescription?: boolean }): string {
+  display?: { headingSuffix?: string; hideDescription?: boolean; matchLine?: string }): string {
   const lines = [`**${idx}. ${agent.name}${display?.headingSuffix ?? ""}**`];
   if (agent.description && !display?.hideDescription) {
     if (isJunkDescription(agent.description)) {
@@ -2227,6 +2511,8 @@ function formatAgentCompact(agent: any, idx: number, contact?: any,
     if (cl.length) lines.push(`   ${cl.join("  ·  ")}`);
   }
 
+  // Slice C: the products that made the match (matchedProductsLine).
+  if (display?.matchLine) lines.push(`   ${display.matchLine}`);
   // Product summary: top products with "get details" hint
   if (products?.productSummary) lines.push(`   ${products.productSummary}`);
   if (products?.productsCount) {
@@ -2428,7 +2714,7 @@ router.post("/", async (req: Request, res: Response) => {
     // F1-3: an id this process does not know (e.g. from before a deploy) on a
     // stateless request is answered without a session instead of a 404.
     if (shouldServeUnknownMcpIdStateless(sessionId, (id) => sessions.has(id) || terminatedSessions.has(id), req.body)) {
-      await serveMcpRequestWithoutSession(buildRfbMcpServer(detectMcpClient(req), buildRequestMeta(req)), req, res, req.body);
+      await withRfbMcpRequest(req, () => serveMcpRequestWithoutSession(buildRfbMcpServer(detectMcpClient(req), buildRequestMeta(req)), req, res, req.body));
       return;
     }
     const result = await getOrCreateSession(sessionId, isMcpInitializeRequestBody(req.body), req);
@@ -2436,7 +2722,8 @@ router.post("/", async (req: Request, res: Response) => {
       sendMcpSessionNotFound(res);
       return;
     }
-    await result.session.transport.handleRequest(req, res, req.body);
+    // S-A5 RFB-MCP: the tool handlers read req.ip / User-Agent from here.
+    await withRfbMcpRequest(req, () => result.session.transport.handleRequest(req, res, req.body));
   } catch (err: any) {
     console.error("MCP POST error:", err.message);
     if (!res.headersSent) {

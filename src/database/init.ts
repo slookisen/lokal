@@ -2,6 +2,7 @@ import Database from "better-sqlite3";
 import path from "path";
 import { ensureProfileTranslationsSchema } from "../services/profile-translations";
 import { publicListableSql } from "../services/agent-visibility";
+import { poolLinkFreshnessSql } from "../services/rfb-outreach-listing-pool";
 import { ensureAgentsNameFts } from "../services/name-search-fts";
 
 // ─── Database Initialization ─────────────────────────────────
@@ -275,6 +276,91 @@ export const POOL_RETAIL_SHOP_GATE_SQL =
   `(COALESCE(a.business_type,'') != 'retail_shop'` +
   ` OR (COALESCE(a.retail_focus,'') IN (${RETAIL_SHOP_FOCUS_ALLOWED.map((f) => `'${f}'`).join(",")})` +
   ` AND ${POOL_RETAIL_SHOP_PROFILE_READY_SQL}))`;
+
+// ─── outreach_ready_pool WHERE (shared) ──────────────────────────────────────
+// dev-request 2026-11-29-rfb-uten-egen-nettside-trinn-1-bondens-marked-og-
+// hanen, slice 4: the VIEW's WHERE clause, moved out of initSchema verbatim so
+// the read-only listing preview (GET /admin/outreach-candidates/listing-
+// source-preview) applies EXACTLY the same gates. `linkFreshnessSql` is the
+// one part that varies: the VIEW passes poolLinkFreshnessSql() (the URL-probe
+// clause, verbatim as before, unless RFB_OUTREACH_LISTING_SOURCE_ENABLED is
+// "true" at boot); the preview passes listingPoolBranchSql(). The comments
+// below are the VIEW's own. `a`/`k` alias agents/agent_knowledge.
+export function outreachReadyPoolWhereSql(linkFreshnessSql: string): string {
+  return `
+        k.email IS NOT NULL
+        AND k.email != ''
+        AND a.umbrella_type IS NULL  /* Phase 5.11 A4.1: exclude umbrella agents from marketing outreach */
+        /* dev-request 2026-09-09-outreach-profilkvalitet: a row could be
+           'verified' with a fresh outreach-eligible URL probe and STILL have
+           no actually-published /produsent/:slug page — nothing here checked
+           that before. Reuses the SAME WO-17/role-gate predicate seo.ts's
+           sitemap.xml generator and the /produsent/:slug route itself already
+           enforce (routes/seo.ts's passesRoleGate + the is_active=1 filter
+           marketplaceRegistry.getAgentBySlugIncludingUmbrellas applies)
+           rather than inventing a new mechanism: is_active must be true, and
+           — for a non-umbrella agent, which every row here already is per
+           the umbrella_type filter above — either no role is set or it is
+           explicitly 'producer', and the agent must not be sitting in
+           first-line quarantine (is_vetted defaults to 1; NULL/1 both mean
+           vetted, exactly as passesRoleGate treats it). A row failing any of
+           these would 404 or render a "not found" page if a producer clicked
+           through the outreach email. */
+        AND a.is_active = 1
+        AND (a.role IS NULL OR a.role = 'producer')
+        AND (a.is_vetted IS NULL OR a.is_vetted = 1)
+        /* dev-request 2026-10-01-rfb-skjult-testprodusent-for-ordreflyt: the
+           shared public-listability predicate (services/agent-visibility.ts) —
+           the hidden test fixture is never an outreach target, and neither is
+           a dental/experiences row that sits in agents (this is the RFB
+           pool). catalog_hidden is added further down this function; SQLite
+           resolves VIEW columns at query time, so the order is harmless. */
+        AND ${publicListableSql("a", { ownerChoices: false })}
+        AND k.verification_status = 'verified'
+        AND k.enrichment_status IN ('rich','partial')
+        AND ${POOL_CONTENT_THRESHOLD_SQL}
+        /* dev-request 2026-09-22-telefon-css-js-identifikator-falske-positiver,
+           point 4: an agent whose "homepage" is actually our OWN platform
+           domain (rettfrabonden.com) is a data bug, never a real producer's
+           site — never eligible for marketing outreach. See
+           POOL_OWN_PLATFORM_DOMAIN_EXCLUSION_SQL's own comment above. */
+        AND ${POOL_OWN_PLATFORM_DOMAIN_EXCLUSION_SQL}
+        /* dev-request 2026-10-01-rfb-butikker-i-outreach-poolen: a row marked
+           business_type='retail_shop' is out unless it is a fruit/veg, fish
+           or meat shop (RETAIL_SHOP_FOCUS_ALLOWED) with an enriched,
+           shop-describing profile. Producers and
+           producer-run farm shops (business_type NULL/'producer'/'farm_shop')
+           are untouched. See POOL_RETAIL_SHOP_GATE_SQL's comment above. */
+        AND ${POOL_RETAIL_SHOP_GATE_SQL}
+        AND 1=1  /* TODO Phase 5.10: AND a.removed_at IS NULL */
+        /* PR-21 / WO-19 link freshness (URL probe), or — dev-request
+           2026-11-29-rfb-uten-egen-nettside-trinn-1-bondens-marked-og-hanen
+           slice 4, only with RFB_OUTREACH_LISTING_SOURCE_ENABLED=true — the
+           listing branch (services/rfb-outreach-listing-pool.ts). */
+        AND ${linkFreshnessSql}
+        /* P0-2026-07-11: email-keyed OR agent_id-keyed exclusion. Matching on
+           recipient_email (the immutable address we emailed) makes suppression
+           survive agent_id churn / duplicate producer rows — the same robust
+           key the blocklist uses. agent_id kept for legacy rows lacking a
+           recipient_email backfill. */
+        AND NOT EXISTS (
+          SELECT 1 FROM outreach_sent_log o
+          /* Platform scope (dev-request 2026-07-27-crm-plattformadskillelse, steg 3
+             precondition). This pool is the RFB outreach pool — its rows are agents
+             in the RFB catalogue. An Opplevagent send resolves to the same producer
+             by EMAIL, so without this line it would drop them out of RFB outreach
+             for good: a silent under-send, where nothing errors and the producer
+             simply stops being contacted.
+             The 60-day cooldown in routes/crm.ts is deliberately NOT scoped this
+             way — see the comment on outreach_sent_log.vertical_id. Suppressing a
+             POOL is per-platform bookkeeping; not cold-mailing the same human twice
+             is a courtesy that does not care which brand is on the envelope. */
+          WHERE o.vertical_id = 'rfb'
+            AND (o.agent_id = a.id
+                 OR (o.recipient_email IS NOT NULL AND o.recipient_email = LOWER(k.email)))
+        )
+  `;
+}
 
 function provenanceHasHomepageSource(raw: unknown, field: string): boolean {
   let parsed: unknown = raw;
@@ -3293,6 +3379,12 @@ function initSchema(db: Database.Database): void {
     // Together: an agent whose URL has not been probed in 30d, OR whose last
     // probe returned 4xx/5xx/0, is silently dropped from the marketing pool
     // until lokal-agent-verifier re-probes successfully.
+    // dev-request 2026-11-29-rfb-uten-egen-nettside-trinn-1-bondens-marked-
+    // og-hanen, slice 4: with RFB_OUTREACH_LISTING_SOURCE_ENABLED=true (read
+    // HERE, once per boot — a flag change needs a restart) a website-less
+    // listing-sourced, second-line-verified row may pass on "listing seen
+    // within 30 days" instead (services/rfb-outreach-listing-pool.ts). Flag
+    // off (default): the freshness clause is the URL probe alone, as before.
     db.exec(`
       CREATE VIEW outreach_ready_pool AS
       SELECT
@@ -3310,78 +3402,7 @@ function initSchema(db: Database.Database): void {
         k.url_last_status
       FROM agents a
       INNER JOIN agent_knowledge k ON k.agent_id = a.id
-      WHERE
-        k.email IS NOT NULL
-        AND k.email != ''
-        AND a.umbrella_type IS NULL  /* Phase 5.11 A4.1: exclude umbrella agents from marketing outreach */
-        /* dev-request 2026-09-09-outreach-profilkvalitet: a row could be
-           'verified' with a fresh outreach-eligible URL probe and STILL have
-           no actually-published /produsent/:slug page — nothing here checked
-           that before. Reuses the SAME WO-17/role-gate predicate seo.ts's
-           sitemap.xml generator and the /produsent/:slug route itself already
-           enforce (routes/seo.ts's passesRoleGate + the is_active=1 filter
-           marketplaceRegistry.getAgentBySlugIncludingUmbrellas applies)
-           rather than inventing a new mechanism: is_active must be true, and
-           — for a non-umbrella agent, which every row here already is per
-           the umbrella_type filter above — either no role is set or it is
-           explicitly 'producer', and the agent must not be sitting in
-           first-line quarantine (is_vetted defaults to 1; NULL/1 both mean
-           vetted, exactly as passesRoleGate treats it). A row failing any of
-           these would 404 or render a "not found" page if a producer clicked
-           through the outreach email. */
-        AND a.is_active = 1
-        AND (a.role IS NULL OR a.role = 'producer')
-        AND (a.is_vetted IS NULL OR a.is_vetted = 1)
-        /* dev-request 2026-10-01-rfb-skjult-testprodusent-for-ordreflyt: the
-           shared public-listability predicate (services/agent-visibility.ts) —
-           the hidden test fixture is never an outreach target, and neither is
-           a dental/experiences row that sits in agents (this is the RFB
-           pool). catalog_hidden is added further down this function; SQLite
-           resolves VIEW columns at query time, so the order is harmless. */
-        AND ${publicListableSql("a", { ownerChoices: false })}
-        AND k.verification_status = 'verified'
-        AND k.enrichment_status IN ('rich','partial')
-        AND ${POOL_CONTENT_THRESHOLD_SQL}
-        /* dev-request 2026-09-22-telefon-css-js-identifikator-falske-positiver,
-           point 4: an agent whose "homepage" is actually our OWN platform
-           domain (rettfrabonden.com) is a data bug, never a real producer's
-           site — never eligible for marketing outreach. See
-           POOL_OWN_PLATFORM_DOMAIN_EXCLUSION_SQL's own comment above. */
-        AND ${POOL_OWN_PLATFORM_DOMAIN_EXCLUSION_SQL}
-        /* dev-request 2026-10-01-rfb-butikker-i-outreach-poolen: a row marked
-           business_type='retail_shop' is out unless it is a fruit/veg, fish
-           or meat shop (RETAIL_SHOP_FOCUS_ALLOWED) with an enriched,
-           shop-describing profile. Producers and
-           producer-run farm shops (business_type NULL/'producer'/'farm_shop')
-           are untouched. See POOL_RETAIL_SHOP_GATE_SQL's comment above. */
-        AND ${POOL_RETAIL_SHOP_GATE_SQL}
-        AND 1=1  /* TODO Phase 5.10: AND a.removed_at IS NULL */
-        AND k.url_last_status IS NOT NULL
-        AND k.url_last_status >= 200
-        AND k.url_last_status < 400
-        AND k.url_last_probed IS NOT NULL
-        AND k.url_last_probed > datetime('now', '-30 days')
-        /* P0-2026-07-11: email-keyed OR agent_id-keyed exclusion. Matching on
-           recipient_email (the immutable address we emailed) makes suppression
-           survive agent_id churn / duplicate producer rows — the same robust
-           key the blocklist uses. agent_id kept for legacy rows lacking a
-           recipient_email backfill. */
-        AND NOT EXISTS (
-          SELECT 1 FROM outreach_sent_log o
-          /* Platform scope (dev-request 2026-07-27-crm-plattformadskillelse, steg 3
-             precondition). This pool is the RFB outreach pool — its rows are agents
-             in the RFB catalogue. An Opplevagent send resolves to the same producer
-             by EMAIL, so without this line it would drop them out of RFB outreach
-             for good: a silent under-send, where nothing errors and the producer
-             simply stops being contacted.
-             The 60-day cooldown in routes/crm.ts is deliberately NOT scoped this
-             way — see the comment on outreach_sent_log.vertical_id. Suppressing a
-             POOL is per-platform bookkeeping; not cold-mailing the same human twice
-             is a courtesy that does not care which brand is on the envelope. */
-          WHERE o.vertical_id = 'rfb'
-            AND (o.agent_id = a.id
-                 OR (o.recipient_email IS NOT NULL AND o.recipient_email = LOWER(k.email)))
-        )
+      WHERE ${outreachReadyPoolWhereSql(poolLinkFreshnessSql())}
     `);
   } catch (err) {
     console.error("Migration outreach_ready_pool VIEW failed:", err);
@@ -4921,6 +4942,17 @@ function initSchema(db: Database.Database): void {
     try { db.exec(stmt); } catch { /* already exists — expected */ }
   }
 
+  // A2A dev-request 2026-11-21-rfb-kjop-i-nettbutikken-for-produsenter-med-
+  // egen-butikk, skive 2: the «Mine valg» switch orders.webshop («Send kunden
+  // til nettbutikken min») — one truth, written only through the registry's
+  // storage adapter (services/webshop-link.ts WEBSHOP_LINK_ADAPTER). 0 (default)
+  // = off for every existing and new row. Read only while
+  // RFB_WEBSHOP_LINK_ENABLED is on; with the flag off it stands without effect
+  // (the rollback). Same try/catch-duplicate-column guard as above.
+  try {
+    db.exec(`ALTER TABLE agents ADD COLUMN webshop_link_opt_in INTEGER NOT NULL DEFAULT 0`);
+  } catch { /* already exists — expected */ }
+
   // confirm_token is now a lookup key (the /produsent/ordre/:token page), so
   // index it. UNIQUE preferred (it's a capability token, 16 random bytes) —
   // but this must NEVER be able to break boot on an existing prod DB, so a
@@ -5353,6 +5385,43 @@ function initSchema(db: Database.Database): void {
     )
   `);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_profile_link_clicks_platform_created ON profile_link_clicks(platform, created_at)`);
+
+  // A2A dev-request 2026-11-21-rfb-kjop-i-nettbutikken-for-produsenter-med-
+  // egen-butikk, skive 3 (spec §5.4): counting «Kjøp i nettbutikken».
+  // webshop_link_clicks — one row per click on GET /ut/:agentId/vare/:productId
+  // that was sent on to the product page in the producer's own shop
+  // (routes/contact-tracking.ts). A sibling of contact_clicks with the same
+  // session_id / is_bot / utm_source / ai_source columns, so no reader of
+  // contact_clicks (owner stats, partner report, admin) changes its numbers.
+  // Never a URL. Robots are stored with is_bot = 1 and are not counted on the
+  // owner page (skive 5).
+  // webshop_link_shows — one increment per producer per tool answer or page
+  // that showed at least one link, per UTC day and surface ('mcp' | 'a2a' |
+  // 'api' | 'web'); only countable traffic (search-tracking.ts
+  // searchCountable). Brand-new tables → CREATE IF NOT EXISTS is the whole
+  // migration; with RFB_WEBSHOP_LINK_ENABLED off nothing writes them (rollback).
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS webshop_link_clicks (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      agent_id    TEXT NOT NULL,
+      product_id  TEXT NOT NULL,
+      session_id  TEXT,
+      is_bot      INTEGER NOT NULL DEFAULT 0,
+      utm_source  TEXT,
+      ai_source   TEXT,
+      created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+  `);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_webshop_link_clicks_agent_created ON webshop_link_clicks(agent_id, created_at)`);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS webshop_link_shows (
+      agent_id  TEXT NOT NULL,
+      day       TEXT NOT NULL,
+      surface   TEXT NOT NULL,
+      shows     INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (agent_id, day, surface)
+    )
+  `);
 
   // dev-request 2026-10-23-admin-ordre-og-henvisningsdashbord, slice S5:
   // admin_order_daily_sums — frozen per-day sums for the admin order /
@@ -7388,6 +7457,35 @@ function initSchema(db: Database.Database): void {
     console.error("Migration search_console_weekly failed:", err);
   }
 
+  // ─── ai_citation_results (A2A dev-request 2026-10-16-siteringspanel, S5a) ───
+  // One row per ISO week (e.g. 2026-W43), engine and panel question: the cited
+  // URLs and domains (JSON arrays), whether one is ours (hit_self), a ≤ 300-char
+  // answer snippet and the cost; status ok | error | skipped_cost_cap. Written
+  // by services/ai-citation/panel-runner.ts (behind AI_CITATION_PANEL_ENABLED).
+  // No personal data, no secrets. Same DDL as AI_CITATION_RESULTS_DDL there (a
+  // test compares them). Additive.
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS ai_citation_results (
+        week TEXT NOT NULL,
+        engine TEXT NOT NULL,
+        prompt_id TEXT NOT NULL,
+        vertical TEXT NOT NULL,
+        status TEXT NOT NULL,
+        reason TEXT,
+        cited_urls TEXT NOT NULL,
+        cited_domains TEXT NOT NULL,
+        hit_self INTEGER NOT NULL DEFAULT 0,
+        answer_snippet TEXT,
+        cost_usd REAL NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        UNIQUE (week, engine, prompt_id)
+      )
+    `);
+  } catch (err) {
+    console.error("Migration ai_citation_results failed:", err);
+  }
+
   // ─── order_activation_links (dev-request 2026-10-21 live-go handlevogn-pilot,
   // skive 2 — aktiveringslenke) ─────────────────────────────────────────────
   // One row per admin-generated, HMAC-signed one-time activation link
@@ -7604,6 +7702,18 @@ function initSchema(db: Database.Database): void {
     console.error("Migration product_import_candidates.stock_status failed:", err);
   }
 
+  // ─── product_import_candidates.variant_names_json ───────────────────────
+  // Same dev-request, point 2: the shop's variant names of a staged
+  // candidate as a JSON array (≥ 2 names; NULL = none), shown on the
+  // product as «Finnes i: …» once the owner publishes it. Additive,
+  // nullable, idempotent.
+  try {
+    const have = new Set((db.prepare(`PRAGMA table_info(product_import_candidates)`).all() as Array<{ name: string }>).map((c) => c.name));
+    if (!have.has("variant_names_json")) db.exec(`ALTER TABLE product_import_candidates ADD COLUMN variant_names_json TEXT`);
+  } catch (err) {
+    console.error("Migration product_import_candidates.variant_names_json failed:", err);
+  }
+
   // ─── product_import_ready_card_dismissed ─────────────────────────────────
   // dev-request 2026-11-29-rfb-varer-klare-ved-forste-innlogging, slice 2: «Ikke nå» on the
   // «Varene dine er hentet» card. One row per profile; run_id = the run the card showed, so a
@@ -7738,6 +7848,22 @@ function initSchema(db: Database.Database): void {
     console.error("Migration product_import_offer_dismissed failed:", err);
   }
 
+  // ─── owner_get_started (dev-request 2026-11-29-eiersider-enklere-kom-i-gang-og-innstillinger, skive 1+2) ──
+  // The «Kom i gang» card's own state per profile: dismissed_at («Lukk dette kortet») and ready_shown_at
+  // («Du er klar» shown once). Written only by owner-ui/get-started.ts behind OWNER_SIMPLE_PAGES_ENABLED.
+  // Additive, brand-new table; CREATE IF NOT EXISTS keeps it idempotent. Times are ISO-8601.
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS owner_get_started (
+        agent_id TEXT PRIMARY KEY,
+        dismissed_at TEXT,
+        ready_shown_at TEXT
+      )
+    `);
+  } catch (err) {
+    console.error("Migration owner_get_started failed:", err);
+  }
+
   // ─── rfb_stock_field_checks (dev-request 2026-11-30-rfb-gammelt-lager-om-oss-og-telefon-repareres, point 1) ──
   // The read-only stock count: one row per (RFB profile, field) the field
   // spot-check judged — outcome match | mismatch (+ mismatch_kind) |
@@ -7787,6 +7913,29 @@ function initSchema(db: Database.Database): void {
     console.error("Migration rfb_stock_field_checks failed:", err);
   }
 
+  // ─── rfb_stock_about_names_person (dev-request 2026-12-04-rfb-om-oss-tekst-uten-privatpersoners-navn, point 5) ──
+  // Read-only stock count: one row per RFB profile — does the STORED about
+  // name a private person (the about_names_person rule of
+  // services/about-text-guard.ts)? outcome names_person | clean | empty;
+  // source = the about text's recorded source; matched_names = how many
+  // distinct names (the names themselves are never stored). Written only by
+  // services/rfb-stock-about-names-person.ts, which never writes a profile.
+  // Additive, brand-new table, idempotent.
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS rfb_stock_about_names_person (
+        agent_id TEXT PRIMARY KEY,
+        outcome TEXT NOT NULL CHECK (outcome IN ('names_person','clean','empty')),
+        source TEXT NOT NULL,
+        matched_names INTEGER NOT NULL DEFAULT 0,
+        run_id TEXT NOT NULL,
+        checked_at TEXT NOT NULL
+      )
+    `);
+  } catch (err) {
+    console.error("Migration rfb_stock_about_names_person failed:", err);
+  }
+
   // ─── enrichment_write_pause_exceptions (dev-request "stikkprøven leser kildesiden og pause på ferske skrivinger", B5) ──
   // One row per write that passed a live RFB enrichment write pause as the
   // one narrow exception: an `about` in the stock count's repair queue
@@ -7811,6 +7960,51 @@ function initSchema(db: Database.Database): void {
     db.exec(`CREATE INDEX IF NOT EXISTS idx_enrichment_write_pause_exceptions_agent ON enrichment_write_pause_exceptions(agent_id)`);
   } catch (err) {
     console.error("Migration enrichment_write_pause_exceptions failed:", err);
+  }
+
+  // ─── contact_form_survey_runs / contact_form_survey_results (dev-request
+  // 2026-10-03-rfb-kontaktskjema-henvendelser, slice 2: kartlegging) ───────
+  // The contact-form survey (POST /admin/contact-form-survey, switch
+  // RFB_CONTACT_FORM_SURVEY_ENABLED, services/contact-form-survey.ts) stores
+  // its runs and one row per checked producer here — and NOWHERE else: agents,
+  // agent_knowledge and the CRM are only read. No column holds an e-mail
+  // address (every stored string is redacted). Additive; brand-new tables.
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS contact_form_survey_runs (
+        id TEXT PRIMARY KEY,
+        status TEXT NOT NULL DEFAULT 'running',
+        params_json TEXT NOT NULL DEFAULT '{}',
+        candidates_total INTEGER NOT NULL DEFAULT 0,
+        candidates_done INTEGER NOT NULL DEFAULT 0,
+        summary_json TEXT,
+        error TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        finished_at TEXT
+      )
+    `);
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS contact_form_survey_results (
+        run_id TEXT NOT NULL,
+        agent_id TEXT NOT NULL,
+        agent_name TEXT,
+        website TEXT,
+        outcome TEXT NOT NULL,
+        own_host TEXT,
+        pages_fetched INTEGER NOT NULL DEFAULT 0,
+        forms_found INTEGER NOT NULL DEFAULT 0,
+        own_site_forms INTEGER NOT NULL DEFAULT 0,
+        captcha INTEGER NOT NULL DEFAULT 0,
+        usable INTEGER NOT NULL DEFAULT 0,
+        duration_ms INTEGER NOT NULL DEFAULT 0,
+        result_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        PRIMARY KEY (run_id, agent_id)
+      )
+    `);
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_contact_form_survey_results_agent ON contact_form_survey_results(agent_id)`);
+  } catch (err) {
+    console.error("Migration contact_form_survey failed:", err);
   }
 
   // ─── S3 of 2026-10-09-rfb-grunnmur-wal-backup-fts-spillbok ──────────────

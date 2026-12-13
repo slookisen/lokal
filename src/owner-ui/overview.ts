@@ -25,7 +25,8 @@
 // consent text, OWNER_NEWS_CONSENT_TEXT).
 
 import { OWNER_NEWS_CONSENT_TEXT, OWNER_NEWS_PLACEMENT_OVERVIEW } from "../owner-features/news-consent";
-import { OWNER_SHELL_TEXTS, ownerShellLinks, type OwnerActionCounts } from "./shell";
+import { OWNER_SHELL_TEXTS, ownerShellLinks, type OwnerActionCounts, type OwnerShellLinks } from "./shell";
+import { OWNER_GET_STARTED_CSS, renderOwnerGetStarted, type OwnerGetStartedView } from "./get-started";
 
 export type { OwnerActionCounts } from "./shell";
 
@@ -76,6 +77,10 @@ export const OWNER_OVERVIEW_TEXTS = {
   helpBefore: "Trenger du hjelp? Skriv til ",
   helpEmail: "kontakt@rettfrabonden.com",
   helpAfter: ".",
+  /** Enklere eiersider skive 2 (tekstpakke section 2): the link at the bottom of «Oversikt» to «Profil». */
+  editProfile: "Endre profilen din",
+  /** Enklere eiersider skive 2: the stats card's link to the «Statistikk» page. */
+  statsLink: OWNER_SHELL_TEXTS.stats,
 } as const;
 
 /** The block's anchors (ids on the portal page, only with the dashboard on). */
@@ -133,6 +138,23 @@ export interface OwnerOverviewModel {
   itemsPage?: boolean;
   /** T15d: the Statistikk page exists — «Statistikk» goes to /eier/:id/statistikk (else to the /selger tab). */
   statsPage?: boolean;
+  /**
+   * Enklere eiersider skive 1+2 (OWNER_SIMPLE_PAGES_ENABLED on for the owner):
+   * «Kom i gang» on top, no «Alt i eierportalen», one stats card with a link,
+   * «Alt er i orden» and the news question only when allowed, and «Endre
+   * profilen din» at the bottom. Absent = the block exactly as before.
+   */
+  simple?: OwnerOverviewSimple;
+}
+
+export interface OwnerOverviewSimple {
+  getStarted: OwnerGetStartedView;
+  /** «Alt er i orden…» may be said (get-started.ts ownerAllClearAllowed, AK2). */
+  allClearAllowed: boolean;
+  /** The news question may be asked here (the owner is ready or chose contact-only). */
+  newsAllowed: boolean;
+  /** The «Profil» page (/eier/:id/profil). */
+  profileHref: string;
 }
 
 function esc(v: unknown): string {
@@ -187,6 +209,17 @@ export const OWNER_OVERVIEW_CSS = `
   .ow-ov-help a { display: inline-flex; align-items: center; min-height: 44px; color: var(--ow-accent); }
 `;
 
+/** «Alt i eierportalen» — one link per part that exists today (`profileHref` null = no Profil link, as on the Profil page itself). */
+export function renderOwnerPortalParts(L: OwnerShellLinks, itemsHref: string, profileHref: string | null): string {
+  const T = OWNER_OVERVIEW_TEXTS;
+  const part = (href: string, label: string, key: string) =>
+    `<li data-part="${key}"><a class="ow-ov-row" href="${esc(href)}"><strong>${esc(label)}</strong></a></li>`;
+  return `<section class="ep-card" aria-labelledby="ow-ov-parts-h" data-ov="parts">
+        <h2 id="ow-ov-parts-h">${esc(T.partsTitle)}</h2>
+        <ul class="ow-ov-list">${part(L.ordrer, T.partOrders, "ordrer")}${part(itemsHref, T.partItems, "varer")}${part(L.valg, T.partFeatures, "valg")}${profileHref ? part(profileHref, T.partProfile, "profil") : ""}${part(L.statistikk, T.partStats, "statistikk")}</ul>
+      </section>`;
+}
+
 /** The «Oversikt» block (sections 1–8), placed right under the card with the page's <h1>. */
 export function renderOwnerOverview(m: OwnerOverviewModel): string {
   const T = OWNER_OVERVIEW_TEXTS;
@@ -221,7 +254,9 @@ export function renderOwnerOverview(m: OwnerOverviewModel): string {
   if (counts.itemsToConfirm >= 1) {
     todoRows.push(`<li data-todo="items" data-count="${counts.itemsToConfirm}"><a class="ow-ov-row" href="${esc(itemsHref)}"><strong>${esc(ownerOverviewItemsLine(counts.itemsToConfirm))}</strong><span>${esc(T.todoItemsHint)}</span></a></li>`);
   }
-  const todo = `<section class="ep-card" id="${OWNER_OVERVIEW_TODO_ANCHOR}" aria-labelledby="ow-ov-todo-h" data-ov="todo">
+  const simple = m.simple;
+  // Enklere eiersider (AK2): with nothing waiting and «Alt er i orden» not allowed, the block is left out.
+  const todo = simple && !todoRows.length && !simple.allClearAllowed ? "" : `<section class="ep-card" id="${OWNER_OVERVIEW_TODO_ANCHOR}" aria-labelledby="ow-ov-todo-h" data-ov="todo">
         <h2 id="ow-ov-todo-h">${esc(T.todoTitle)}</h2>
         ${todoRows.length ? `<ul class="ow-ov-list">${todoRows.join("")}</ul>` : `<p class="ow-ov-ok" data-todo="none">${esc(T.todoNone)}</p>`}
       </section>`;
@@ -232,13 +267,15 @@ export function renderOwnerOverview(m: OwnerOverviewModel): string {
   const st = m.stats;
   const stats = `<section class="ep-card" aria-labelledby="ow-ov-stats-h" data-ov="stats">
         <h2 id="ow-ov-stats-h">${esc(T.statsTitle)}</h2>
-        <div class="ep-stats">${stat(T.statsHumanViews, st ? st.humanViews : null, "humanViews")}${stat(T.statsAiViews, st ? st.aiViews : null, "aiViews")}${stat(T.statsAiDeliveries, st ? st.aiDeliveries : null, "aiDeliveries")}</div>
+        <div class="ep-stats">${stat(T.statsHumanViews, st ? st.humanViews : null, "humanViews")}${stat(T.statsAiViews, st ? st.aiViews : null, "aiViews")}${stat(T.statsAiDeliveries, st ? st.aiDeliveries : null, "aiDeliveries")}</div>${simple ? `
+        <p class="ow-ov-line" data-ov="stats-link"><a class="ow-ov-link" href="${esc(L.statistikk)}">${esc(T.statsLink)}</a></p>` : ""}
       </section>`;
 
   // 6. «Alt i eierportalen».
   const part = (href: string, label: string, key: string) =>
     `<li data-part="${key}"><a class="ow-ov-row" href="${esc(href)}"><strong>${esc(label)}</strong></a></li>`;
-  const parts = `<section class="ep-card" aria-labelledby="ow-ov-parts-h" data-ov="parts">
+  // Enklere eiersider skive 2: the part links move to «Profil».
+  const parts = simple ? "" : `<section class="ep-card" aria-labelledby="ow-ov-parts-h" data-ov="parts">
         <h2 id="ow-ov-parts-h">${esc(T.partsTitle)}</h2>
         <ul class="ow-ov-list">${part(L.ordrer, T.partOrders, "ordrer")}${part(itemsHref, T.partItems, "varer")}${part(L.valg, T.partFeatures, "valg")}${part("#profil", T.partProfile, "profil")}${part(L.statistikk, T.partStats, "statistikk")}</ul>
       </section>`;
@@ -247,11 +284,13 @@ export function renderOwnerOverview(m: OwnerOverviewModel): string {
   let news = "";
   const msg = m.newsResult ? T.newsAnswer[m.newsResult] : "";
   const msgHtml = msg ? `<p class="ow-ov-msg" role="${m.newsResult === "error" ? "alert" : "status"}" data-ok="${m.newsResult === "error" ? "0" : "1"}" data-news-result="${esc(m.newsResult)}">${esc(msg)}</p>` : "";
-  if (m.showNewsQuestion || msgHtml) {
+  // Enklere eiersider: the question is asked only once the owner is ready (or chose contact-only).
+  const askNews = m.showNewsQuestion && (!simple || simple.newsAllowed);
+  if (askNews || msgHtml) {
     const c = OWNER_NEWS_CONSENT_TEXT;
     const form = (answer: "yes" | "later" | "never", label: string, cls: string, formCls = "") =>
       `<form method="post" action="/eier/${id}/valg/intro"${formCls ? ` class="${formCls}"` : ""}><input type="hidden" name="answer" value="${answer}"><input type="hidden" name="placement" value="${esc(OWNER_NEWS_PLACEMENT_OVERVIEW)}"><button type="submit" class="${cls}">${esc(label)}</button></form>`;
-    const question = m.showNewsQuestion
+    const question = askNews
       ? `<div class="ow-ov-news" data-news-question="oversikt" role="group" aria-labelledby="ow-ov-news-q">
           <h3 id="ow-ov-news-q">${esc(c.question)}</h3>
           <p>${esc(c.body)}</p>
@@ -270,6 +309,23 @@ export function renderOwnerOverview(m: OwnerOverviewModel): string {
 
   // 8. Help.
   const help = `<p class="ow-ov-help" data-ov="help">${esc(T.helpBefore)}<a href="mailto:${esc(T.helpEmail)}">${esc(T.helpEmail)}</a>${esc(T.helpAfter)}</p>`;
+
+  if (simple) {
+    const getStarted = renderOwnerGetStarted(m.agentId, simple.getStarted);
+    const editProfile = `<p class="ow-ov-help" data-ov="edit-profile"><a href="${esc(simple.profileHref)}">${esc(T.editProfile)}</a></p>`;
+    return `
+      <style>${OWNER_OVERVIEW_CSS}${OWNER_GET_STARTED_CSS}</style>${getStarted}
+      <section class="ep-card" id="${OWNER_OVERVIEW_ANCHOR}" aria-labelledby="ow-ov-h" data-ov="overview">
+        <h2 id="ow-ov-h">${esc(T.title)}</h2>
+        ${badges}
+        ${profile}
+        ${level}
+      </section>
+      ${todo}
+      ${stats}${news}
+      ${help}
+      ${editProfile}`;
+  }
 
   return `
       <style>${OWNER_OVERVIEW_CSS}</style>

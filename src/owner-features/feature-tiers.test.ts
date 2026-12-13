@@ -32,6 +32,7 @@ import {
   OWNER_PILOT_FLAG_FEATURE,
   __resetFeatureTierLogForTesting,
   __setBetaEnrollmentLookupForTesting,
+  __setRfbAgentLookupForTesting,
   isOwnerFeatureKey,
   ownerFeatureAccess,
   ownerFeatureTier,
@@ -109,10 +110,13 @@ export async function runFeatureTiersTests(opts: { log?: boolean } = {}): Promis
   console.error = () => { /* fail-closed paths log; keep the run quiet */ };
   __resetFeatureTierLogForTesting();
   __setBetaEnrollmentLookupForTesting(null);
+  // Pure suite: the ga grant's own-vertical lookup (B1) is stubbed to «rfb agent»;
+  // the real agents-table lookup is covered in feature-tiers-ga-vertical.test.ts.
+  __setRfbAgentLookupForTesting(() => true);
   try {
     // ── Registry + default ──────────────────────────────────────────────
     check("registry: every key defaults to pilot", OWNER_FEATURE_KEYS.every((k) => OWNER_FEATURE_TIER_REGISTRY[k].defaultTier === "pilot"));
-    for (const k of ["dashboard", "mine_valg", "orders", "product_import", "product_import_outreach", "order_email", "unified_session", "stock_check", "stock_soft_expiry"]) {
+    for (const k of ["dashboard", "mine_valg", "orders", "product_import", "product_import_outreach", "order_email", "unified_session", "stock_check", "stock_soft_expiry", "webshop_link"]) {
       check(`registry: has ${k}`, isOwnerFeatureKey(k));
     }
     check("registry: every pilot-capable owner flag maps to a key",
@@ -336,6 +340,7 @@ export async function runFeatureTiersTests(opts: { log?: boolean } = {}): Promis
     console.warn = origWarn;
     console.error = origError;
     __setBetaEnrollmentLookupForTesting(null);
+    __setRfbAgentLookupForTesting(null);
     __resetFeatureTierLogForTesting();
   }
   return { passed, failed, failures };

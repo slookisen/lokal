@@ -79,11 +79,11 @@ const ENV_KEYS = [
 ] as const;
 
 const OLD_ABOUT =
-  "Vi er et bakeri i Bergen som lager surdeigsbrød og kanelboller hver dag, og selger kaffe i kafeen vår ved torget.";
+  "Bakeriet i Bergen lager surdeigsbrød og kanelboller hver dag, og selger kaffe i kafeen ved torget.";
 const REAL3 = JSON.stringify([{ name: "Lammepølse" }, { name: "Spekeskinke" }, { name: "Eplemost" }]);
 const PAGE =
   `<html><head><title>Grønt Gård</title></head><body><h1>Grønt Gård</h1>` +
-  `<p>Vi selger grønnsaker, honning og lammekjøtt rett fra gården.</p></body></html>`;
+  `<p>Gården selger grønnsaker, honning og lammekjøtt rett fra gården.</p></body></html>`;
 const DESC = "Gammel beskrivelse fra Google.";
 
 export async function runEnrichmentWritePauseRepairExceptionTests(opts: { log?: boolean } = {}): Promise<TestSummary> {

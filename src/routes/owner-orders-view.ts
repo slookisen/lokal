@@ -18,12 +18,12 @@ import { randomUUID } from "crypto";
 import { soldOutChoices, stockSoftExpiryActiveFor } from "../services/stock-soft-expiry";
 import { isOrderMessagesEnabled, listOrderMessages, orderTakesMessages, ORDER_MESSAGE_MAX_CHARS, type OrderMessageRow } from "../services/order-messages";
 import { OWNER_ORDERS_THEME_CSS, ownerThemeHtml } from "../owner-ui/tokens";
-import { OWNER_SHELL_MAIN_ID } from "../owner-ui/shell";
+import { OWNER_SHELL_MAIN_ID, OWNER_SHELL_TEXTS } from "../owner-ui/shell";
 import { isBuyerReceiptsEnabled } from "../services/order-receipt-service";
 import { osloDay, osloDayStartUtc } from "../services/order-cap-notice";
 import {
-  OWNER_CANCEL_SUMMARY, OWNER_ORDER_ACTION_LABELS, OWNER_ORDER_OVERVIEW_EMPTY, OWNER_ORDER_OVERVIEW_HEADING,
-  ownerCancelChooseLine, ownerCancelledBanner, ownerNoShowFromLine, ownerOverviewMonthLine, ownerOverviewTotalLine,
+  OWNER_CANCEL_SUMMARY, OWNER_ORDER_ACTION_LABELS, OWNER_ORDER_OVERVIEW_EMPTY, OWNER_ORDER_OVERVIEW_HEADING, OWNER_ORDERS_OFF_LINE,
+  ownerCancelChooseLine, ownerOrdersOffHowTo, ownerCancelledBanner, ownerNoShowFromLine, ownerOverviewMonthLine, ownerOverviewTotalLine,
 } from "../owner-features/order-texts";
 
 export type OwnerOrdersTab = "venter" | "kommende" | "avsluttet";
@@ -409,6 +409,11 @@ export interface OwnerOrderOverview {
   month: { received: number; pickedUp: number };
   /** The same since the producer's first order. */
   total: { received: number; pickedUp: number };
+  /**
+   * Småfeil punkt 4 (styret T9): the owner has orders switched off — the
+   * block says so, with a link to where they are switched on. Absent = on.
+   */
+  ordersOff?: boolean;
 }
 
 /** The UTC bounds [start, end) of the Oslo calendar month of `now`, as «YYYY-MM-DD HH:MM:SS». */
@@ -451,11 +456,17 @@ export function getOwnerOrderOverview(agentId: string, now: Date = new Date(), d
 }
 
 /** T12: the overview block at the top of «Mine ordrer». */
-export function ownerOrderOverviewHtml(ov: OwnerOrderOverview): string {
+export function ownerOrderOverviewHtml(ov: OwnerOrderOverview, agentId?: string): string {
+  // Småfeil punkt 4: with orders off the empty text is replaced by «Du tar ikke
+  // imot bestillinger …», linking to «Mine valg» by the menu's own name.
+  const how = ownerOrdersOffHowTo(OWNER_SHELL_TEXTS.features);
+  const off = ov.ordersOff && agentId
+    ? `<p class="mo-hint" data-orders-off="1">${esc(OWNER_ORDERS_OFF_LINE)} ${esc(how.before)}<a href="/eier/${encodeURIComponent(agentId)}/valg">${esc(how.menu)}</a>${esc(how.after)}</p>`
+    : "";
   const lines = ov.total.received === 0
-    ? `<p class="mo-hint">${esc(OWNER_ORDER_OVERVIEW_EMPTY)}</p>`
+    ? off || `<p class="mo-hint">${esc(OWNER_ORDER_OVERVIEW_EMPTY)}</p>`
     : `<p>${esc(ownerOverviewMonthLine(ov.monthName, ov.month.received, ov.month.pickedUp))}</p>` +
-      `<p>${esc(ownerOverviewTotalLine(ov.total.received, ov.total.pickedUp))}</p>`;
+      `<p>${esc(ownerOverviewTotalLine(ov.total.received, ov.total.pickedUp))}</p>` + off;
   return `<section class="mo-block" id="mo-oversikt" aria-labelledby="mo-oversikt-h"><h2 id="mo-oversikt-h" style="font-size:1rem;margin:0 0 4px">${esc(OWNER_ORDER_OVERVIEW_HEADING)}</h2>${lines}</section>`;
 }
 
@@ -692,7 +703,7 @@ export function renderOrdersPage(opts: {
   const body = `
 ${backLink}<h1>Mine ordrer</h1>
 <p class="mo-sub">${esc(opts.producerName)}</p>
-${opts.t12 ? `${ownerOrderOverviewHtml(opts.t12.overview)}\n` : ""}${bannerHtml(opts.done, opts.error, !!opts.t12)}
+${opts.t12 ? `${ownerOrderOverviewHtml(opts.t12.overview, opts.agentId)}\n` : ""}${bannerHtml(opts.done, opts.error, !!opts.t12)}
 <nav class="mo-tabs" aria-label="Ordrer">${tabs}</nav>
 ${rows}${empty}`;
   return ordersShellWith(`Mine ordrer · ${opts.producerName}`,

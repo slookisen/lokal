@@ -97,7 +97,7 @@ const PROFILE_LINK: Record<string, RegExp> = {
   [DENTAL_HOST]: /href="(\/klinikk\/(?:id\/)?[a-z0-9-]+)"/g,
 };
 
-const RFB_OWNER_TAILS = ["", "/portal", "/ordrer", "/varer", "/statistikk", "/valg"];
+const RFB_OWNER_TAILS = ["", "/portal", "/ordrer", "/varer", "/statistikk", "/valg", "/profil"];
 const GARDSSALG_TABS = ["/portal", "/besok", "/valg", "/statistikk"];
 
 /**

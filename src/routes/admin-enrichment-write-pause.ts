@@ -33,6 +33,7 @@ import {
   EnrichmentWritePauseError,
   getEnrichmentWritePause,
   isEnrichmentVertical,
+  logEnrichmentWritePauseDefaultRead,
   setEnrichmentWritePause,
   type EnrichmentVertical,
 } from "../services/enrichment-write-pause";
@@ -120,6 +121,9 @@ router.get("/", (req: Request, res: Response) => {
 
   try {
     const status = getEnrichmentWritePause(resolveDb(), vertical);
+    // Trace only (dev-request 2026-12-03-skrivepause-tjenerflagg-faller-uten-
+    // spor): a missing row answered as the default. Response is unchanged.
+    logEnrichmentWritePauseDefaultRead(status, "GET /admin/enrichment-write-pause");
     res.json({ success: true, status });
   } catch (err) {
     // Deliberately a 500, NOT a synthesized "not paused". A read that cannot
@@ -181,6 +185,7 @@ router.post("/", (req: Request, res: Response) => {
         cleared_by: typeof body.cleared_by === "string" ? body.cleared_by.slice(0, 200) : null,
       },
       "admin",
+      "POST /admin/enrichment-write-pause",
     );
     res.json({ success: true, status });
   } catch (err) {

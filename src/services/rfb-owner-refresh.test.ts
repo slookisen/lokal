@@ -103,10 +103,10 @@ type EnvKey = (typeof ENV_KEYS)[number];
 
 /** A homepage the real extractor turns into an about candidate and categories. */
 const ABOUT_TEXT =
-  "Vi driver en liten gård i Valdres med sau og bier, og selger lammekjøtt, honning og ull direkte fra gården hele året.";
+  "Gården driver en liten gård i Valdres med sau og bier, og selger lammekjøtt, honning og ull direkte fra gården hele året.";
 const PAGE =
   `<html><head><title>Eier Gård</title><meta name="description" content="${ABOUT_TEXT}"></head>` +
-  `<body><h1>Eier Gård</h1><p>${ABOUT_TEXT}</p><p>Vi selger grønnsaker, honning og lammekjøtt rett fra gården.</p></body></html>`;
+  `<body><h1>Eier Gård</h1><p>${ABOUT_TEXT}</p><p>Gården selger grønnsaker, honning og lammekjøtt rett fra gården.</p></body></html>`;
 
 export async function runRfbOwnerRefreshTests(opts: { log?: boolean } = {}): Promise<TestSummary> {
   const log = opts.log ?? false;

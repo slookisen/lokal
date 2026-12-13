@@ -533,7 +533,9 @@ export async function runOwnerFeaturesS2eTests(opts: { log?: boolean } = {}): Pr
 
       // 0 orderable items.
       const e0 = row(await pageHtml(EMPTY_ID), "orders.enabled");
-      assertTrue(e0.includes("Du har ingen varer som kan bestilles ennå. Legg inn varer eller hent dem fra nettsiden din.") && e0.includes(`href="/selger?agent=${EMPTY_ID}"`),
+      // Småfeil punkt 2 (styret T9): «Dette mangler:» + «Du har ingen varer …» with the «Gå til varene» button.
+      assertTrue(e0.includes("Du kan ikke ta imot bestillinger ennå. Dette mangler:") && e0.includes("Du har ingen varer som kan bestilles ennå.")
+        && e0.includes(`href="/selger?agent=${EMPTY_ID}">Gå til varene</a>`),
         "AC28: 0 items → «Du har ingen varer som kan bestilles ennå …» + the link to the items");
       assertTrue(e0.includes(`name="value" value="true"`) && e0.includes("Slå på"), "AC28: the switch can still be switched on with 0 items");
       assertTrue(e0.indexOf("Du har ingen varer") < e0.indexOf(`<div class="mv-item-ctl">`), "AC28: the check stands above the switch");

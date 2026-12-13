@@ -68,6 +68,7 @@ import {
   EIERE_VINDU_DAGER,
   computeRfbOwnerCounts,
   computeGardssalgOwnerCounts,
+  computeOutreachReplies7d,
   type Periode,
   type Plattform,
   type Opplosning,
@@ -190,14 +191,25 @@ function computeEiere(plattform: Plattform): Eiere {
     forklaring: "Eiertall kunne ikke leses.",
     merknader: [`Lesing feilet: ${err instanceof Error ? err.message : String(err)}`],
   });
+  // S2b: CRM lives in lokal.db for both platforms; a CRM read failure only nulls this one number.
+  const withReplies = <T extends { utsendingssvar_7d?: number | null; utsendingssvar_merknad?: string }>(
+    counts: T, vertical: "rfb" | "experiences",
+  ): T => {
+    try { counts.utsendingssvar_7d = computeOutreachReplies7d(rfbDb(), vertical, now()); }
+    catch (err) {
+      counts.utsendingssvar_7d = null;
+      counts.utsendingssvar_merknad = `Svar på utsending kunne ikke leses: ${err instanceof Error ? err.message : String(err)}`;
+    }
+    return counts;
+  };
   if (plattform === "rfb" || plattform === "alle") {
-    try { out.rfb = computeRfbOwnerCounts(rfbDb(), now()); } catch (err) { out.rfb = unavailable(err); }
+    try { out.rfb = withReplies(computeRfbOwnerCounts(rfbDb(), now()), "rfb"); } catch (err) { out.rfb = unavailable(err); }
   }
   if (plattform === "gardssalg" || plattform === "alle") {
     const e = expDb();
     if ("error" in e) out.gardssalg = gardssalgUnavailable(e.error);
     else {
-      try { out.gardssalg = computeGardssalgOwnerCounts(e.db, now()); } catch (err) { out.gardssalg = unavailable(err); }
+      try { out.gardssalg = withReplies(computeGardssalgOwnerCounts(e.db, now()), "experiences"); } catch (err) { out.gardssalg = unavailable(err); }
     }
   }
   return out;

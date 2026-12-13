@@ -46,7 +46,7 @@ const SAVED_ENV = [
   "OWNER_FEATURES_SWITCH_PROBE_ENABLED", "ADMIN_KEY", "ANALYTICS_ADMIN_KEY", "OWNER_FEATURES_ALLOWED_SUBJECTS",
   "OWNER_FEATURES_ENFORCE", "OWNER_PAUSE_ENABLED", "OWNER_VISIBILITY_ENFORCE_BY_ID", "OWNER_LOCK_ENFORCE_WRITES",
   "OUTREACH_UNSUBSCRIBE_ENABLED", "STOCK_CHECK_EMAIL_ENABLED", "OWNER_ORDERABILITY_PORTAL_ENABLED", "OWNER_ORDER_EMAIL_ENABLED", "RFB_DISABLE_ORDER_FOLLOWUPS", "UNSUBSCRIBE_TOKEN_SECRET",
-  "OWNER_AUTO_UPDATES_ENABLED", "PRODUCT_AUTO_SYNC_ENABLED",
+  "OWNER_AUTO_UPDATES_ENABLED", "PRODUCT_AUTO_SYNC_ENABLED", "RFB_WEBSHOP_LINK_ENABLED",
 ];
 const KEY = "switch-probe-admin-key-for-tests";
 const FIX = "sp-fixture";
@@ -141,6 +141,12 @@ export async function runAdminOwnerFeaturesSwitchProbeTests(opts: { log?: boolea
       }
     };
     seed(FIX, FIX_NAME, { origin: "test_fixture", hidden: 1, email: FIX_EMAIL });
+    // «Kjøp i nettbutikken» skive 2: one product the owner approved from the fixture's own website
+    // (orders.webshop's hasWebshopLinks), so the probe can switch the choice on.
+    db.prepare(
+      `INSERT INTO products (id, agent_id, name, name_norm, unit, price_nok, availability, category, source, source_url, fetched_at, owner_confirmed_at)
+       VALUES (?, ?, 'Probehonning', 'probehonning', 'glass', 120, 'in_stock', 'honey', 'owner_import', ?, '2026-11-20T15:42:01Z', '2026-11-21T08:00:00Z')`,
+    ).run(`prodw-${FIX}`, FIX, `https://${FIX}.example.no/produkt/probehonning`);
     seed(REAL, "Bryterprobe Ekte Gard", { origin: "discovery", hidden: 0, email: "post@sp-real.example.no" });
     // T14a: the fixture's verified claim, so it gets a top front-page card (the only list card that shows product names).
     db.prepare("INSERT INTO agent_claims (id, agent_id, claimant_email, claimant_name, status, verified_at) VALUES ('claim-sp-fixture', ?, ?, 'Eier', 'verified', '2026-10-01T00:00:00.000Z')").run(FIX, FIX_EMAIL);
@@ -173,6 +179,8 @@ export async function runAdminOwnerFeaturesSwitchProbeTests(opts: { log?: boolea
       process.env.OWNER_AUTO_UPDATES_ENABLED = "1";
       // Produktimport skive 4-2b: products.weekly_sync (liveFlag) and the weekly job.
       process.env.PRODUCT_AUTO_SYNC_ENABLED = "1";
+      // «Kjøp i nettbutikken» skive 2: orders.webshop (liveFlag); the fixture is on the pilot list.
+      process.env.RFB_WEBSHOP_LINK_ENABLED = "1";
     };
     setBaseEnv();
 

@@ -63,6 +63,12 @@
 //                                     would_change rows: id, name, addresses
 //                                     (source, address, postcode); no e-mail,
 //                                     no phone
+//   rows                            — EVERY would_change row, uncapped, same
+//                                     shape as an example (rows.length ===
+//                                     would_change), so a reviewer can see all
+//                                     of them (dev-request 2026-11-15-rfb-
+//                                     adressekonflikt-smal-regel-torrkjoring,
+//                                     slice G2b)
 // Nothing is written; no stored verdict changes.
 //
 // Kommune by NUMBER (dev-request 2026-11-29-rfb-adresseregel-vid-adressen-
@@ -299,7 +305,7 @@ router.get("/", (req: Request, res: Response) => {
   const byReason = { address_conflict: 0, address_uncorroborated: 0 };
   const pair = { count: 0, by_group: emptyCounts(), examples: [] as unknown[] };
   let total = 0;
-  const g2 = { would_change: 0, same_postcode_group_unchanged: 0, examples: [] as unknown[] };
+  const g2 = { would_change: 0, same_postcode_group_unchanged: 0, examples: [] as unknown[], rows: [] as unknown[] };
   const nowMs = Date.now();
   const wide = {} as Record<WideRuleCategory, { count: number; otherwise_pool_ready: number; examples: unknown[] }>;
   for (const c of WIDE_RULE_CATEGORIES) wide[c] = { count: 0, otherwise_pool_ready: 0, examples: [] };
@@ -361,15 +367,15 @@ router.get("/", (req: Request, res: Response) => {
     const wouldChange = storedConflict && underRule.same_postcode_rule === true;
     if (wouldChange) {
       g2.would_change++;
-      if (g2.examples.length < ADDRESS_BREAKDOWN_EXAMPLES_PER_GROUP) {
-        g2.examples.push({
-          id: row.id,
-          name: row.name,
-          addresses: provenanceAddressValues(row.field_provenance)
-            .filter((v) => !isInferenceSource(v.source))
-            .map((v) => ({ source: v.source, address: v.value, postcode: extractPostcodeForSamePostcodeRule(v.value) })),
-        });
-      }
+      const g2Row = {
+        id: row.id,
+        name: row.name,
+        addresses: provenanceAddressValues(row.field_provenance)
+          .filter((v) => !isInferenceSource(v.source))
+          .map((v) => ({ source: v.source, address: v.value, postcode: extractPostcodeForSamePostcodeRule(v.value) })),
+      };
+      g2.rows.push(g2Row);
+      if (g2.examples.length < ADDRESS_BREAKDOWN_EXAMPLES_PER_GROUP) g2.examples.push(g2Row);
     } else if (group === "same_postcode") {
       g2.same_postcode_group_unchanged++;
     }
@@ -477,11 +483,13 @@ router.get("/", (req: Request, res: Response) => {
         "same_postcode group whose conflict comes from the Tier-C branch (fewer than two Tier-A/B " +
         "sources) are NOT changed by G2; same_postcode_group_unchanged counts them (with any other " +
         "same_postcode row G2 does not clear). Postcodes here use the G2 extractor (last 4-digit token " +
-        "followed by a place name), not the G1 groups' parser.",
+        "followed by a place name), not the G1 groups' parser. examples is capped at examples_per_group; " +
+        "rows lists ALL would_change rows, uncapped (rows.length === would_change).",
       flag_enabled: isSamePostcodeRuleEnabled(),
       would_change: g2.would_change,
       same_postcode_group_unchanged: g2.same_postcode_group_unchanged,
       examples: g2.examples,
+      rows: g2.rows,
     },
     address_uncertain_marked: {
       note:

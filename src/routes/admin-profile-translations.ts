@@ -11,9 +11,14 @@
  * (database/init getDb() vs db-factory getDb("experiences")).
  *
  *   GET  /status?platform=          counts per lang × status + the flags
- *   GET  /queue?platform=&lang=&status=&limit=&entity_id=
+ *   GET  /queue?platform=&lang=&status=&limit=&offset=&owner_claimed=&entity_id=
  *                                   rows for review (source + translation +
- *                                   review/verify JSON + reason)
+ *                                   review/verify JSON + reason). Ordered
+ *                                   updated_at DESC, id DESC; `offset` (integer
+ *                                   >= 0, default 0) pages with `limit` (max 500);
+ *                                   owner_claimed=true|false filters BEFORE
+ *                                   limit/offset; bad values -> 400. Echoes
+ *                                   offset + limit; count = rows in this page.
  *   GET  /preview?platform=&entity_type=&entity_id=&lang=
  *                                   side-by-side for one entity (verified +
  *                                   published, ignores the serve flag)
@@ -222,16 +227,33 @@ router.get("/queue", (req: Request, res: Response) => {
   const statusRaw = req.query.status ? String(req.query.status) : undefined;
   const validStatus: TranslationStatus[] = ["draft", "reviewed", "verified", "published", "rejected"];
   if (statusRaw && !(validStatus as string[]).includes(statusRaw)) return res.status(400).json({ error: `status må være en av ${validStatus.join(", ")}` });
+  let offset = 0;
+  if (req.query.offset !== undefined) {
+    const offRaw = String(req.query.offset);
+    if (!/^\d{1,9}$/.test(offRaw)) return res.status(400).json({ error: "offset må være et heltall >= 0" });
+    offset = Number(offRaw);
+  }
+  let ownerClaimed: boolean | undefined;
+  if (req.query.owner_claimed !== undefined) {
+    const oc = String(req.query.owner_claimed);
+    if (oc !== "true" && oc !== "false") return res.status(400).json({ error: "owner_claimed må være true eller false" });
+    ownerClaimed = oc === "true";
+  }
+  const limit = Math.max(1, Math.min(500, Number(req.query.limit) || 50));
   try {
     const rows = listTranslationQueueWithClaims(dbFor(platform), platform, {
       lang: lang || undefined,
       status: statusRaw as TranslationStatus | undefined,
-      limit: Number(req.query.limit) || 50,
+      limit,
+      offset,
+      ownerClaimed,
       entityId: req.query.entity_id ? String(req.query.entity_id) : undefined,
     });
     return res.json({
       platform,
       count: rows.length,
+      offset,
+      limit,
       rows: rows.map((r) => ({
         id: r.id,
         entity_type: r.entity_type,

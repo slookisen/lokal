@@ -354,9 +354,20 @@ export function selectionFromForm(
   return sel;
 }
 
-/** «kr 289 / kg» or «kr 289 (uten enhet)», with from-price / ex-VAT marks. */
+/**
+ * K17 punkt 7: a product the website shows without a price is still offered
+ * and, when published without one, shown as «Pris ikke oppgitt» (the producer
+ * page shows the same words). It cannot be ordered: the owner cannot confirm
+ * an unpriced row in stock (owner-orderability isConfirmable, missing_price),
+ * so the row stays unconfirmed and the real-order gate refuses it.
+ */
+export const PRICE_NOT_GIVEN_NB = "Pris ikke oppgitt";
+export const PRICE_NOT_GIVEN_NOTE_NB =
+  "Pris mangler på nettsiden. Legg inn en pris, eller la feltet stå tomt. Da vises varen med «Pris ikke oppgitt», og den kan ikke bestilles før den har en pris.";
+
+/** «kr 289 / kg» or «kr 289 (uten enhet)», with from-price / ex-VAT marks; no price → «Pris ikke oppgitt». */
 function publishedPriceText(price: number | null, unit: string, isFrom: boolean, exclVat: boolean): string {
-  if (price === null) return "uten pris";
+  if (price === null) return PRICE_NOT_GIVEN_NB;
   return `${isFrom ? "fra " : ""}kr ${formatNok(price)}${unit ? ` / ${unit}` : " (uten enhet)"}${exclVat ? " ekskl. mva." : ""}`;
 }
 
@@ -467,11 +478,16 @@ function candidateRowHtml(
     ? `<div data-old-new="1">Før: <strong>${escapeHtml(old.price ?? "uten pris")}</strong> → Nå: <strong>${escapeHtml(publishedPriceText(c.price_nok, pre.unit, c.price_is_from, c.price_excl_vat))}</strong></div>`
     : "";
   const notes: string[] = [];
+  // Published as it stands, the row has no price: the site gives none and no stored price is kept.
+  const publishesUnpriced = c.price_missing_on_site && !(keepStored && old?.price);
+  if (publishesUnpriced) notes.push(`<div class="ep-audit-meta" data-price-not-given="1"><strong>${PRICE_NOT_GIVEN_NB}</strong></div>`);
   if (c.price_missing_on_site) {
-    notes.push(`<div class="ep-lock" data-price-missing="1">Pris mangler på nettsiden. ${kind === "changed" ? "Prisen du har i dag beholdes hvis du lar prisfeltet stå tomt." : "Legg inn en pris, ellers blir varen lagt inn uten pris."}</div>`);
+    notes.push(`<div class="ep-lock" data-price-missing="1">${kind === "changed" ? "Pris mangler på nettsiden. Prisen du har i dag beholdes hvis du lar prisfeltet stå tomt." : escapeHtml(PRICE_NOT_GIVEN_NOTE_NB)}</div>`);
   }
   if (c.price_excl_vat) notes.push(`<div class="ep-lock" data-excl-vat="1">Prisen på nettsiden er oppgitt ekskl. mva. Sjekk at det er prisen kundene skal betale.</div>`);
   if (c.price_is_from) notes.push(`<div class="ep-audit-meta" data-from-price="1">Nettsiden oppgir en «fra»-pris.</div>`);
+  // Variant names (point 2): listed on the product, never separate products.
+  if (c.variant_list_text) notes.push(`<div class="ep-audit-meta" data-variant-list="1">${escapeHtml(c.variant_list_text)}</div>`);
   if (c.llm) notes.push(`<div class="ep-audit-meta" data-llm-badge="1"><strong>${LLM_BADGE_NB}</strong></div>`);
   if (c.llm) notes.push(`<div class="ep-audit-meta" data-llm="1">Funnet ved å lese teksten på siden. Sjekk navn og pris ekstra nøye.</div>`);
   if (c.publish_blocked_text) notes.push(`<div class="ep-alert ep-alert-error" role="note" data-blocked="${escapeHtml(String(c.publish_blocked))}">${escapeHtml(c.publish_blocked_text)}</div>`);
@@ -670,6 +686,7 @@ export function weeklySyncBoxHtml(a: { mode: ProductSyncMode; checked?: boolean;
             <label><input type="checkbox" name="${WEEKLY_SYNC_FIELD}" value="1"${checked ? " checked" : ""}> <strong>Hold prisene oppdatert automatisk hver uke</strong></label>
             <ul class="ep-audit-meta" data-weekly-sync-rules="1">
               <li>Varer du har bekreftet, får ny pris automatisk når prisen endres på nettsiden.</li>
+              <li>Varianter, som størrelser, listes på varen og oppdateres hver uke.</li>
               <li>Nye varer vi finner, legges ikke inn før du har godkjent dem.</li>
               <li>Store avvik, for eksempel en pris som endres mye eller mange varer som mangler, stopper oppdateringen.</li>
             </ul>${a.statusHtml ? `\n            ${a.statusHtml}` : ""}

@@ -149,9 +149,13 @@
  * Brreg calls and page fetches are served from one consistent fixture set.
  *
  * Standalone-runnable: `npx tsx src/routes/admin-rfb-brreg-selfsufficiency.test.ts`
- * — deliberately NOT wired into tests/test.ts, matching the established
- * "many newer route-level suites are deliberately standalone" convention
- * (see admin-rfb-website-discovery.test.ts's own file header).
+ * — and wired into tests/test.ts (dev-request
+ * 2026-12-04-rfb-brreg-selvforsyning-test-inn-i-ci) as a runSerial() block
+ * placed AFTER _adHocFamilyBarrier, since it pins its own getDb() DB and
+ * swaps globalThis.fetch. The finally below restores the DB pin and
+ * globalThis.fetch and clears both injectable seams
+ * (__setRfbBrregSelfSufficiencyFetchForTesting /
+ * __setLocalOrgnrCandidatesForTesting) so nothing leaks into later blocks.
  */
 
 import Database from "better-sqlite3";
@@ -259,6 +263,10 @@ export async function runAdminRfbBrregSelfSufficiencyTests(opts: { log?: boolean
   // globalThis.fetch at, matching admin-rfb-contact-extraction.test.ts's own
   // convention of parsing the candidate back out of the prompt text.
   const prevAnthropicKey = process.env.ANTHROPIC_API_KEY;
+  // Seam clear-ers, captured once the (freshly required) modules are loaded,
+  // so the finally can reset them and they never leak into later blocks.
+  let clearBssFetchSeam: (() => void) | undefined;
+  let clearLocalOrgnrSeam: (() => void) | undefined;
 
   const testDb = new Database(":memory:");
   testDb.pragma("journal_mode = DELETE");
@@ -360,6 +368,7 @@ export async function runAdminRfbBrregSelfSufficiencyTests(opts: { log?: boolean
       resolveEmailForTarget,
       __setRfbBrregSelfSufficiencyFetchForTesting,
     } = routeModule;
+    clearBssFetchSeam = () => __setRfbBrregSelfSufficiencyFetchForTesting(undefined);
     __setRfbBrregSelfSufficiencyFetchForTesting(combinedStub);
 
     const websiteDiscoveryModule = require("../routes/admin-rfb-website-discovery") as
@@ -369,6 +378,7 @@ export async function runAdminRfbBrregSelfSufficiencyTests(opts: { log?: boolean
 
     const localCandidates = require("../services/local-orgnr-candidates") as
       typeof import("../services/local-orgnr-candidates");
+    clearLocalOrgnrSeam = () => localCandidates.__setLocalOrgnrCandidatesForTesting(null);
 
     ensureRfbWebsiteReviewQueueTable(testDb as any);
 
@@ -654,7 +664,7 @@ export async function runAdminRfbBrregSelfSufficiencyTests(opts: { log?: boolean
     });
     pageFixtures.set(
       "https://mobil-evidence-test.no",
-      htmlResponse(`<html><body>Velkommen. Ring oss: 912 34 567. Vi holder til i Solør.</body></html>`, "https://mobil-evidence-test.no"),
+      htmlResponse(`<html><body>Velkommen til mobil-evidence-test.no. Ring oss: 912 34 567. Vi holder til i Solør.</body></html>`, "https://mobil-evidence-test.no"),
     );
     {
       const target = readAgent("evidence-agent");
@@ -710,7 +720,7 @@ export async function runAdminRfbBrregSelfSufficiencyTests(opts: { log?: boolean
     insertAgent({ id: "reason-regress", name: "Reason Regress AS", createdAt: "2026-02-01 00:00:00" });
     pageFixtures.set(
       "https://reason-regress.no",
-      htmlResponse(`<html><body>Reason Regress AS. Org.nr 911000555.</body></html>`, "https://reason-regress.no"),
+      htmlResponse(`<html><body>Reason Regress AS (reason-regress.no). Org.nr 911000555.</body></html>`, "https://reason-regress.no"),
     );
     testDb.prepare(`UPDATE agents SET org_nr = '911000555' WHERE id = 'reason-regress'`).run();
     {
@@ -742,7 +752,7 @@ export async function runAdminRfbBrregSelfSufficiencyTests(opts: { log?: boolean
     );
     pageFixtures.set(
       "https://route-dryrun-web.no",
-      htmlResponse(`<html><body>Route Dryrun Web AS. Org.nr 911000666.</body></html>`, "https://route-dryrun-web.no"),
+      htmlResponse(`<html><body>Route Dryrun Web AS (route-dryrun-web.no). Org.nr 911000666.</body></html>`, "https://route-dryrun-web.no"),
     );
     {
       const res = await callRoute({ agentIds: ["route-dryrun-web"], apply: false });
@@ -1112,6 +1122,8 @@ export async function runAdminRfbBrregSelfSufficiencyTests(opts: { log?: boolean
     failures.push("admin-rfb-brreg-selfsufficiency: unexpected error: " + String(err?.stack || err?.message || err));
   } finally {
     globalThis.fetch = prevFetch;
+    try { clearBssFetchSeam?.(); } catch { /* best-effort reset */ }
+    try { clearLocalOrgnrSeam?.(); } catch { /* best-effort reset */ }
     if (prevAdminKey === undefined) delete process.env.ADMIN_KEY;
     else process.env.ADMIN_KEY = prevAdminKey;
     if (prevAnalyticsAdminKey === undefined) delete process.env.ANALYTICS_ADMIN_KEY;

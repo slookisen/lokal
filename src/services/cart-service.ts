@@ -229,6 +229,34 @@ export function isEligibleForRealOrder(agentId: string, dbOverride?: any): boole
   return !isBlocked({ email }).blocked;
 }
 
+function webshopActive(agentId: string, db: any): boolean {
+  const svc = require("./webshop-link") as typeof import("./webshop-link");
+  return svc.webshopLinkActiveFor(agentId, { db });
+}
+
+/**
+ * «Kjøp i nettbutikken» skive 3 (spec §4): the 422 text for a product of a
+ * producer with the choice in effect — T11 with the product's own counting
+ * link when it passes the link rule, else T12 with the producer's website
+ * link (or profile, when it has no website). null when the choice is not in
+ * effect (flag off, not on the pilot list, switch off): today's path.
+ */
+function webshopCartRefusal(db: any, agentId: string, productId: string): string | null {
+  if (!webshopActive(agentId, db)) return null;
+  const svc = require("./webshop-link") as typeof import("./webshop-link");
+  const producer = db
+    .prepare("SELECT a.name AS name, k.website AS website FROM agents a LEFT JOIN agent_knowledge k ON k.agent_id = a.id WHERE a.id = ?")
+    .get(agentId) as { name: string | null; website: string | null } | undefined;
+  const name = producer?.name ?? "";
+  let linked = null;
+  try { linked = svc.webshopProductLink(db, agentId, productId); } catch { /* no link: T12 */ }
+  if (linked) return svc.webshopCartRefusalWithLink(name, svc.webshopProductRedirectUrl(agentId, productId));
+  const link = svc.webshopShopDomain(producer?.website)
+    ? svc.webshopWebsiteRedirectUrl(agentId)
+    : `${HANDOFF_BASE_URL}/produsent/${slugify(name)}`;
+  return svc.webshopCartRefusalWithoutLink(name, link);
+}
+
 // ─── Create cart ─────────────────────────────────────────────────────────────
 
 export interface CreateCartOptions {
@@ -758,6 +786,10 @@ export function addCartItem(
   // F9: alcohol and services/experiences can never be ordered (fail-closed).
   const banned = bannedItemError(db, product);
   if (banned) return { success: false, status: 422, error: banned.error };
+  // «Kjøp i nettbutikken» skive 3 (spec §4): a producer with the choice in
+  // effect sells in its own shop — refused before the stock check (T11 / T12).
+  const webshop = webshopCartRefusal(db, product.agent_id, product.id);
+  if (webshop) return { success: false, status: 422, error: webshop };
 
   // dev-request 2026-07-13-supply-graph-v1 (salvage slice): gate on the
   // EFFECTIVE availability (staleness-checked), not the raw column — a
@@ -1016,6 +1048,9 @@ export function chooseCartWishOffer(
     // Skive 4: same refusal for a scraped row of an eligible producer.
     const chosenUnconfirmed = chosen ? unconfirmedItemError(db, chosen) : null;
     if (chosenUnconfirmed) return { success: false, status: 422, error: chosenUnconfirmed };
+    // «Kjøp i nettbutikken» skive 3: same refusal before the clean-up (T11 / T12).
+    const chosenWebshop = chosen ? webshopCartRefusal(db, chosen.agent_id, productId) : null;
+    if (chosenWebshop) return { success: false, status: 422, error: chosenWebshop };
 
     // Reject if a DIFFERENT wish (or a directly-added, non-wish item)
     // already owns the cart_items row for this exact product in this cart —
@@ -1491,6 +1526,16 @@ export function submitCart(cartId: string, contact?: SubmitContactInput, opts?: 
     | { id: string; status: string }
     | undefined;
   if (!cart) return { success: false, status: 404, error: "Cart not found" };
+  // dev-request 2026-12-05-chatgpt-verktoy-gjentatte-kall-og-nytt-siden-filter,
+  // S1: a repeated submit of a cart that is already submitted answers with the
+  // first submission's result, rebuilt from the DB (same order ids), instead
+  // of a 409. No new order, no e-mail, no write. The callers (MCP tool, REST
+  // route) check the buyer token and the expiry first, so a wrong buyer_ref
+  // still gets 403 and an expired cart 410. Unreadable → the old 409.
+  if (cart.status === "submitted") {
+    const replay = replaySubmittedCart(cartId);
+    if (replay) return replay;
+  }
   if (cart.status !== "open") {
     return { success: false, status: 409, error: `Cart is already ${cart.status}` };
   }
@@ -1956,6 +2001,79 @@ export function submitCart(cartId: string, contact?: SubmitContactInput, opts?: 
 
   const orders = orderSummaries.map((o) => ({ ...o, producer_contact: producerContact(o.agent_id, o.producer_name) }));
   return { success: true, orders, contact_handoffs, terms_url: TERMS_OF_PURCHASE_URL };
+}
+
+// ─── Repeated submit (dev-request 2026-12-05, S1) ────────────────────────────
+/**
+ * The success result of an already submitted cart, rebuilt read-only from
+ * what submitCart() wrote: orders[] from `orders` (insertion order, current
+ * status), contact_handoffs[] from `cart_handoffs` (insertion order) with
+ * their lines from the cart's items and contact wishes, and the cap fields
+ * from `order_cap_events` when ORDER_CAP_NOTICE_ENABLED is on — the same
+ * shape as the first response. null when the cart is not submitted or the
+ * rows cannot be read (the caller then answers 409 as before). Never writes,
+ * never sends anything.
+ */
+export function replaySubmittedCart(cartId: string): Extract<SubmitResult, { success: true }> | null {
+  const db = _cartTestDb ?? getDb();
+  try {
+    const cart = db.prepare("SELECT status FROM carts WHERE id = ?").get(cartId) as { status: string } | undefined;
+    if (!cart || cart.status !== "submitted") return null;
+
+    const orderRows = db.prepare(`
+      SELECT o.id, o.agent_id, o.total_nok, o.status, COALESCE(a.name, '') AS producer_name
+      FROM orders o LEFT JOIN agents a ON a.id = o.agent_id
+      WHERE o.cart_id = ?
+      ORDER BY o.rowid
+    `).all(cartId) as Array<{ id: string; agent_id: string; total_nok: number; status: string; producer_name: string }>;
+    const orders: OrderSummary[] = orderRows.map((o) => {
+      const lines = db.prepare("SELECT line_total FROM order_items WHERE order_id = ? ORDER BY rowid").all(o.id) as Array<{ line_total: number | null }>;
+      return {
+        order_id: o.id,
+        agent_id: o.agent_id,
+        producer_name: o.producer_name,
+        total_nok: o.total_nok,
+        total_is_partial: summarizePricing(lines).is_partial,
+        status: o.status,
+        producer_contact: producerContact(o.agent_id, o.producer_name),
+      };
+    });
+
+    const handoffAgents = db.prepare("SELECT agent_id FROM cart_handoffs WHERE cart_id = ? ORDER BY rowid").all(cartId) as Array<{ agent_id: string }>;
+    const capNoticeOn = isOrderCapNoticeEnabled();
+    const contact_handoffs: ContactHandoff[] = [];
+    for (const { agent_id } of handoffAgents) {
+      const agentRow = db.prepare("SELECT name FROM agents WHERE id = ?").get(agent_id) as { name: string } | undefined;
+      if (!agentRow) continue;
+      const itemLines = db.prepare(`
+        SELECT p.name AS name, ci.qty AS qty, p.unit AS unit
+        FROM cart_items ci INNER JOIN products p ON p.id = ci.product_id
+        WHERE ci.cart_id = ? AND ci.agent_id = ?
+        ORDER BY ci.rowid
+      `).all(cartId, agent_id) as Array<{ name: string; qty: number; unit: string | null }>;
+      const wishLines = db.prepare(`
+        SELECT term AS name, qty, unit_hint AS unit FROM cart_wishes
+        WHERE cart_id = ? AND mode = 'contact' AND chosen_agent_id = ?
+        ORDER BY rowid
+      `).all(cartId, agent_id) as Array<{ name: string; qty: number; unit: string | null }>;
+      const h = buildContactHandoff(agent_id, agentRow.name, [...itemLines, ...wishLines]);
+      if (!capNoticeOn) { contact_handoffs.push(h); continue; }
+      let hit: { reason: OrderCapReason; cap: number; reason_detail: OrderCapDetail | null } | undefined;
+      try {
+        hit = db.prepare(
+          "SELECT reason, cap, reason_detail FROM order_cap_events WHERE cart_id = ? AND agent_id = ? ORDER BY rowid LIMIT 1"
+        ).get(cartId, agent_id) as typeof hit;
+      } catch { hit = undefined; }
+      if (!hit) { contact_handoffs.push(h); continue; }
+      contact_handoffs.push(hit.reason_detail
+        ? { ...h, ...orderCapHandoffFieldsV2(hit.reason_detail, hit.cap) }
+        : { ...h, ...orderCapHandoffFields(hit.reason, hit.cap) });
+    }
+
+    return { success: true, orders, contact_handoffs, terms_url: TERMS_OF_PURCHASE_URL };
+  } catch {
+    return null;
+  }
 }
 
 // ─── Notification input rebuilt from the order (prepayment, skive 2) ────────

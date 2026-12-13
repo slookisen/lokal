@@ -240,8 +240,10 @@ export async function runOwnerProductImportReadyCardTests(opts: { log?: boolean 
       const fixed = Date.parse(card.fetched_at.replace(" ", "T") + "Z") + 2 * DAY;
       const { productImportReadyCardHtml } = require("./owner-portal") as typeof import("./owner-portal");
       const h = productImportReadyCardHtml("rc-one", { valid: true, agentId: "rc-one" }, 1, fixed);
-      const d = new Date(fixed - 2 * DAY);
-      assertTrue(new RegExp(`fra rc-one\\.no ${d.getUTCDate()}\\. [a-zæøå]+\\.`).test(h), "date: two days later the card names day and month");
+      // The card writes the Oslo calendar day (readyCardDateText), so the expected day is the Oslo day too —
+      // getUTCDate() is one day behind Oslo between 23:00 and 24:00 UTC (22:00–24:00 in summer), lokal main red 2026-12-07.
+      const osloDay = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Oslo", day: "numeric" }).format(new Date(fixed - 2 * DAY));
+      assertTrue(new RegExp(`fra rc-one\\.no ${osloDay}\\. [a-zæøå]+\\.`).test(h), "date: two days later the card names day and month");
     }
 
     // ─── Dismissal ──────────────────────────────────────────────────────────

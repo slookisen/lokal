@@ -404,6 +404,15 @@ export async function runRfbProfileEmailRevealTests(opts: { log?: boolean } = {}
       ok(en.status === 200, "R16: unprefixed reveal works for a fresh IP");
       const enOver = await get(`/en/produsent/${slugs[1]}/epost`, ip);
       ok(enOver.status === 429 && enOver.text.includes("try again later") && !leaks(enOver.text, emails[1]!), "R17: /en reveal over the limit -> 429 in English, no address");
+      // S-A6b: a trap-blocked client gets the 429 with the block's remaining time and neutral text
+      const tip = "203.0.113.75";
+      eq((await get("/kontakt-arkiv", tip)).status, 200, "R18: the trap answers (switch on)");
+      const tNo = await reveal(slugs[0]!, tip);
+      const tEn = await get(`/en/produsent/${slugs[0]}/epost`, tip);
+      const ra = Number(tNo.headers["retry-after"]);
+      ok(tNo.status === 429 && !leaks(tNo.text, emails[0]!) && ra > 3600 && ra <= 86_400, `R19: trap-blocked -> 429 with Retry-After = remaining block time (got ${tNo.headers["retry-after"]})`);
+      ok(tNo.text.includes("E-postadressen kan ikke vises herfra akkurat nå") && !tNo.text.includes("Grensen for"), "R20: ... Norwegian neutral text, no «grensen er nådd»");
+      ok(tEn.status === 429 && tEn.text.includes("cannot be shown from here right now") && !tEn.text.includes("limit") && !leaks(tEn.text, emails[0]!), "R21: ... /en: English neutral text");
     }
 
     // ── P: owner-paused / owner-hidden profile ────────────────────────────
@@ -450,7 +459,7 @@ export async function runRfbProfileEmailRevealTests(opts: { log?: boolean } = {}
       const joined = logLines.join("\n");
       ok(![...allEmails, "visprove-gard", "massevis-gard"].some((e) => joined.includes(e)), "G2: no log line carries an e-mail address");
       ok(!/203\.0\.113\./.test(joined), "G3: no log line carries an IP");
-      ok(logLines.every((l) => { try { const o = JSON.parse(l); return o.evt === "email_reveal_withheld" && o.host === "rfb"; } catch { return false; } }), "G4: every line is the guard's JSON line for rfb");
+      ok(logLines.every((l) => { try { const o = JSON.parse(l); return (o.evt === "email_reveal_withheld" || o.evt === "email_reveal_trap_hit") && o.host === "rfb"; } catch { return false; } }), "G4: every line is the guard's JSON line for rfb (withheld, or the R18 trap hit)");
     }
   } catch (err: any) {
     failed++;

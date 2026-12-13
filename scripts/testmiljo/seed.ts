@@ -349,13 +349,17 @@ function seedRfb(db: BetterSqlite3.Database): void {
   }
 
   // Varer — only on «Testgården Varebod» (3) and «Testgården Nettside» (4).
-  const products: Array<{ agent: number; n: number; name: string; unit: string; price: number; category: string; availability?: string }> = [
+  // «Kjøp i nettbutikken» skive 2 (dev-request 2026-11-21-rfb-kjop-i-nettbutikken-for-produsenter-med-egen-butikk):
+  // «Testepler» was approved from the owner's own website (source owner_import, a product page on the
+  // website's host), so «Send kunden til nettbutikken min» can be switched on for «Testgården Nettside»
+  // in «Mine valg» (RFB_WEBSHOP_LINK_ENABLED in the UNDER TEST block of testmiljo.env).
+  const products: Array<{ agent: number; n: number; name: string; unit: string; price: number; category: string; availability?: string; fromWebsite?: string }> = [
     { agent: 3, n: 1, name: "Testpoteter", unit: "kg", price: 30, category: "vegetables" },
     { agent: 3, n: 2, name: "Testgulrøtter", unit: "kg", price: 35, category: "vegetables" },
     { agent: 3, n: 3, name: "Testlammelår", unit: "stk", price: 420, category: "meat" },
     { agent: 3, n: 4, name: "Testhonning", unit: "glass", price: 120, category: "honey", availability: "out_of_stock" },
     { agent: 4, n: 5, name: "Testeplemost", unit: "liter", price: 60, category: "juice" },
-    { agent: 4, n: 6, name: "Testepler", unit: "kg", price: 40, category: "fruit" },
+    { agent: 4, n: 6, name: "Testepler", unit: "kg", price: 40, category: "fruit", fromWebsite: "http://localhost/eksempel/testepler" },
   ];
   for (const p of products) {
     insert(db, "products", {
@@ -368,7 +372,8 @@ function seedRfb(db: BetterSqlite3.Database): void {
       price_nok: p.price,
       availability: p.availability ?? "in_stock",
       category: p.category,
-      source: "owner",
+      source: p.fromWebsite ? "owner_import" : "owner",
+      ...(p.fromWebsite ? { source_url: p.fromWebsite, fetched_at: baseMinus(10) } : {}),
       // As the owner portal writes an owner's own row (owner-orderability.ts
       // addOwnerProduct / «Bekreft at varen er på lager»): producer-stated and
       // fresh, so the real-order gate counts it (punkt 7 / AK7). The stamp is
@@ -383,8 +388,9 @@ function seedRfb(db: BetterSqlite3.Database): void {
 
   // Ubehandlede forslag til «Testgården Nettside» (4): «Varene dine er hentet»-kortet i eierportalen
   // (dev-request 2026-11-29-rfb-varer-klare-ved-forste-innlogging). En henting ved overtakelse
-  // (kampanje 'owner-prefetch') i går, tre forslag med status 'pending', ett lest av språkmodell-laget
-  // (tier 'llm' = «Sjekk prisen»). Ingen varer er lagt inn av dem; products er urørt.
+  // (kampanje 'owner-prefetch') i går, fire forslag med status 'pending', ett lest av språkmodell-laget
+  // (tier 'llm' = «Sjekk prisen») og ett uten pris på nettsiden («Pris ikke oppgitt», K17 punkt 7).
+  // Ingen varer er lagt inn av dem; products er urørt.
   {
     const fetchedAt = new Date(Date.now() - 86400000).toISOString().slice(0, 19).replace("T", " ");
     const runId = "testmiljo-forslag-1";
@@ -400,14 +406,17 @@ function seedRfb(db: BetterSqlite3.Database): void {
       campaign: "owner-prefetch",
       outcome: "ok",
       tier: "llm",
-      count_new: 3,
+      count_new: 4,
       created_at: fetchedAt,
       finished_at: fetchedAt,
     });
-    const suggestions: Array<{ n: number; name: string; price: number; unit: string; tier: string }> = [
-      { n: 1, name: "Testsyltetøy", price: 65, unit: "glass", tier: "structured" },
+    // «Testsyltetøy» has variants in the shop (dev-request 2026-11-21-rfb-produktimport-lagerstatus-og-
+    // fullstendighet, punkt 2): the suggestion shows «Finnes i: Jordbær, Bringebær, Solbær».
+    const suggestions: Array<{ n: number; name: string; price: number | null; unit: string | null; tier: string; variants?: string[] }> = [
+      { n: 1, name: "Testsyltetøy", price: 65, unit: "glass", tier: "structured", variants: ["Jordbær", "Bringebær", "Solbær"] },
       { n: 2, name: "Testeplesaft", price: 45, unit: "liter", tier: "structured" },
       { n: 3, name: "Testkvede", price: 38, unit: "kg", tier: "llm" },
+      { n: 4, name: "Testrømme", price: null, unit: null, tier: "structured" },
     ];
     for (const c of suggestions) {
       insert(db, "product_import_candidates", {
@@ -418,7 +427,7 @@ function seedRfb(db: BetterSqlite3.Database): void {
         name: c.name,
         name_norm: c.name.toLowerCase(),
         price_nok: c.price,
-        price_text: `${c.price} kr`,
+        price_text: c.price === null ? "" : `${c.price} kr`,
         unit: c.unit,
         price_is_from: 0,
         price_excl_vat: 0,
@@ -428,6 +437,7 @@ function seedRfb(db: BetterSqlite3.Database): void {
         fetched_at: fetchedAt,
         status: "pending",
         created_at: fetchedAt,
+        variant_names_json: c.variants ? JSON.stringify(c.variants) : null,
       });
     }
   }
@@ -591,6 +601,56 @@ function seedExperiences(db: BetterSqlite3.Database): void {
         updated_at: baseMinus(15),
       });
     }
+  }
+
+  // To opplevelser (E3 slice S4: /en-sider er indekserbare bare med publisert
+  // oversettelse): «Oversatt» har publisert engelsk tittel og beskrivelse,
+  // «Uoversatt» har ingen. Produsent 1 har publisert engelsk about_text,
+  // produsent 2 og 3 har ingen. Sees på /en/opplevelse/<slug> og
+  // /en/kategori/gardssalg/produsent/<slug> bare med OPPLEVAGENT_LANG_SWITCHER_ENABLED
+  // på. Bryteren står 'false' i fly.toml, så testmiljo.env kan ikke slå den på i
+  // «UNDER TEST»-blokken (protokoll testmiljo.md regel 5). Å teste med den på krever
+  // en ucommittet lokal endring, som føres i kjøringsloggen.
+  const expRows = [
+    { n: 1, slug: "testopplevelse-oversatt", title: "Testopplevelse oversatt", description: "Oppdiktet guidet tur i Hardanger med smaking av eple og sider, laget for testmiljøet." },
+    { n: 2, slug: "testopplevelse-uoversatt", title: "Testopplevelse uoversatt", description: "Oppdiktet guidet tur på Voss med bryggerismaking, laget for testmiljøet." },
+  ];
+  for (const e of expRows) {
+    insert(db, "experiences", {
+      id: tid(10, e.n),
+      provider_id: tid(6, 1),
+      provider_match_status: "matched",
+      title: e.title,
+      slug: e.slug,
+      description: e.description,
+      category: "mat_drikke",
+      fylke: "Vestland",
+      kommune: "Ullensvang",
+      confidence: "high",
+      enrichment_state: "enriched",
+      verification_status: "verified",
+      created_at: baseMinus(30),
+      updated_at: SEED_BASE,
+    });
+  }
+  const translations: Array<{ type: string; id: string; field: string; src: string; text: string }> = [
+    { type: "experience", id: tid(10, 1), field: "title", src: expRows[0].title, text: "Test experience translated" },
+    { type: "experience", id: tid(10, 1), field: "description", src: expRows[0].description, text: "Made-up guided tour in Hardanger with tastings of apples and cider, made for the test environment." },
+    { type: "provider", id: tid(6, 1), field: "about_text", src: "Testsideriet Uteneier er en oppdiktet drikkeprodusent i testmiljøet.", text: "Testsideriet Uteneier is a made-up drink producer in the test environment." },
+  ];
+  for (const t of translations) {
+    insert(db, "profile_translations", {
+      platform: "opplevagent",
+      entity_type: t.type,
+      entity_id: t.id,
+      field: t.field,
+      lang: "en",
+      source_text: t.src,
+      source_hash: `testmiljo-${t.field}`,
+      translated_text: t.text,
+      status: "published",
+      published_at: SEED_BASE,
+    });
   }
 
   // Besøksforespørsler på «Testmjøderiet Travelt» (3), én per tilstand koden kjenner:

@@ -166,6 +166,9 @@ import {
   HCR_PRODUCTS_EXTRACTION_SKIPPED,
   HCR_PRODUCTS_NOT_SUPPORTED,
   HCR_THEME_SPAM_CANDIDATE_REASON,
+  HCR_ABOUT_FIRST_PERSON,
+  HCR_ABOUT_NAMES_PERSON,
+  HCR_ABOUT_ADMIN_CORRECTED,
   HCR_THEME_SPAM_PAGE_ERROR,
   refreshHomepageContent,
   selectHomepageContentRefreshTargetsByIds,
@@ -1047,7 +1050,10 @@ export type RfbHomepageRefreshFn = (
  * refresh_timeout | hijacked | write_failed | homepage_fetch_failed (the
  * refresh reported an error for the agent) | about_write_refused (judges
  * approved, the gate or a changed stored text
- * refused) | about_candidate_rejected (a deterministic guard dropped the
+ * refused) | about_first_person (V30: candidate written in first person) |
+ * about_names_person (candidate names a private person, dev-request
+ * 2026-12-04-rfb-om-oss-tekst-uten-privatpersoners-navn) | admin_corrected (the stored about
+ * is an admin content-correction, slice 2) | about_candidate_rejected (a deterministic guard dropped the
  * page's text) | no_about_candidate (no usable text on the page, the page's
  * text is the stored one, or the gate refused before any judge).
  */
@@ -1069,6 +1075,11 @@ export function rfbAboutRepairReason(
   if (raced.skipped_curated.some((c) => c.agent_id === agentId && c.fields.includes("about"))) {
     return { written: false, reason: "about_curated_locked" };
   }
+  // Slice 2 (dev-request 2026-12-04-rfb-om-oss-tekst-uten-privatpersoners-navn):
+  // the stored about is an admin content-correction — never replaced automatically.
+  if (raced.skipped_unsubstantiated.some((c) => c.agent_id === agentId && c.reason === HCR_ABOUT_ADMIN_CORRECTED)) {
+    return { written: false, reason: HCR_ABOUT_ADMIN_CORRECTED };
+  }
   const reviews = (raced.about_reviews ?? []).filter((r) => r.agent_id === agentId);
   const last = reviews.length > 0 ? reviews[reviews.length - 1].about_review : null;
   if (last) {
@@ -1077,6 +1088,14 @@ export function rfbAboutRepairReason(
     if (last.facts && !last.facts.supported) return { written: false, reason: "about_not_supported" };
     if (last.comparison && last.comparison.verdict !== "BEDRE") return { written: false, reason: "about_not_better" };
     return { written: false, reason: "about_write_refused" };
+  }
+  // V30: first-person candidate stopped by the deterministic guard: its own code.
+  if (raced.skipped_unsubstantiated.some((c) => c.agent_id === agentId && c.reason === HCR_ABOUT_FIRST_PERSON)) {
+    return { written: false, reason: "about_first_person" };
+  }
+  // A candidate naming a private person, stopped by the same guard: its own code.
+  if (raced.skipped_unsubstantiated.some((c) => c.agent_id === agentId && c.reason === HCR_ABOUT_NAMES_PERSON)) {
+    return { written: false, reason: "about_names_person" };
   }
   const aboutReason = raced.skipped_unsubstantiated.some(
     (c) =>
@@ -1696,6 +1715,13 @@ export interface RfbMarketingGateSummary {
    * RFB_OUTREACH_SIBLING_DOMAIN_HOLD_ENABLED enforces it.
    */
   sibling_domain_shadow: unknown;
+  /**
+   * dev-request 2026-12-05-rfb-holder-igjen-ved-negativt-svar-paa-opplevagent:
+   * the gate's other-platform reply shadow report (counts + up to 20 names and
+   * reasons, no addresses), whether or not RFB_GATE_HOLD_NEGATIVE_OTHER_PLATFORM
+   * enforces it.
+   */
+  other_platform_reply_shadow: unknown;
 }
 
 export interface RfbMarketingHeldEntry {
@@ -1857,6 +1883,7 @@ function summarizeGate(r: OutreachCandidatesResult): RfbMarketingGateSummary {
     dedupe_suppressed_count: r.dedupe_suppressed_count ?? null,
     gate_integrity_violations: r.gate_integrity_violations ?? null,
     sibling_domain_shadow: r.sibling_domain_shadow ?? null,
+    other_platform_reply_shadow: r.other_platform_reply_shadow ?? null,
   };
 }
 

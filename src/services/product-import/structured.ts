@@ -65,6 +65,25 @@ export interface ProductCandidate {
    * it with the flag off).
    */
   stock_status?: StockStatus;
+  /**
+   * The shop's variant names, listed on the product as «Finnes i: …»
+   * (dev-request 2026-11-21-rfb-produktimport-lagerstatus-og-fullstendighet,
+   * point 2). Variants are never separate products. Set only with ≥ 2 names;
+   * with the stock read on, sold-out variants are left out. Shopify only.
+   */
+  variant_names?: string[];
+  /**
+   * Parse-time only: each variant's name and stated availability, turned
+   * into `variant_names` by the extractor once the stock-read flag is known
+   * (`applyVariantNames`) and then dropped. Never stored.
+   */
+  variant_options?: VariantOption[];
+}
+
+/** One shop variant as parsed: its display name and `available` (null = not stated). */
+export interface VariantOption {
+  name: string;
+  available: boolean | null;
 }
 
 /** A Store API product excluded before it became a candidate. */
@@ -133,6 +152,50 @@ export function shopifyStockStatus(variants: unknown[]): StockStatus {
     else allFalse = false;
   }
   return allFalse && anyFalse ? "out_of_stock" : "unknown";
+}
+
+// ── Variant names (PURE) ────────────────────────────────────────────────────
+
+/** Shopify: each variant's title (trimmed, whitespace collapsed, HTML-decoded) and `available`; «Default Title» and empty left out. */
+export function shopifyVariantOptions(variants: unknown[]): VariantOption[] {
+  const out: VariantOption[] = [];
+  for (const v of variants) {
+    if (!v || typeof v !== "object") continue;
+    const raw = (v as { title?: unknown }).title;
+    if (typeof raw !== "string") continue;
+    const name = decodeHtmlEntities(raw).replace(/\s+/g, " ").trim();
+    if (!name || name.toLowerCase() === "default title") continue;
+    const a = (v as { available?: unknown }).available;
+    out.push({ name, available: a === true ? true : a === false ? false : null });
+  }
+  return out;
+}
+
+/**
+ * The variant names to list: deduped in source order; with the stock read on,
+ * a variant the shop states is sold out (available === false) is left out.
+ * undefined when fewer than 2 names remain (a single variant is not a list).
+ */
+export function variantNamesFrom(options: readonly VariantOption[] | undefined, stockRead: boolean): string[] | undefined {
+  if (!options || options.length === 0) return undefined;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const o of options) {
+    if (stockRead && o.available === false) continue;
+    const k = o.name.toLowerCase();
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(o.name);
+  }
+  return out.length >= 2 ? out : undefined;
+}
+
+/** Turn a candidate's parse-time `variant_options` into `variant_names` (or none) and drop the options. */
+export function applyVariantNames(c: ProductCandidate, stockRead: boolean): void {
+  const names = variantNamesFrom(c.variant_options, stockRead);
+  delete c.variant_options;
+  if (names) c.variant_names = names;
+  else delete c.variant_names;
 }
 
 /** WooCommerce Store API: `is_in_stock` boolean; anything else → unknown. */
@@ -280,6 +343,8 @@ export function parseShopifyProductsJson(
       rules: unit.rule ? [unit.rule] : [],
       stock_status: shopifyStockStatus(variants),
     };
+    const variantOptions = shopifyVariantOptions(variants);
+    if (variantOptions.length > 0) c.variant_options = variantOptions;
     // Subscriptions and gift cards by the shop's own product_type / tags and
     // marks (gift_card, sold only with a selling plan); the name alone is
     // checked for every tier in applyCandidateRules.

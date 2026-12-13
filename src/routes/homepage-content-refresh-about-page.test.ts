@@ -102,11 +102,11 @@ export interface TestSummary {
 const HOME_META =
   "Tverås Gårdsmat er en liten gård i Hallingdal som selger lammekjøtt og spekemat direkte fra gården.";
 const P1 =
-  "Tverås er en familiegård som har vært drevet av samme slekt siden 1850. Vi driver med sau og storfe på utmarksbeite i fjellet om sommeren.";
+  "Tverås er en familiegård som har vært drevet av samme slekt siden 1850. Gården driver med sau og storfe på utmarksbeite i fjellet om sommeren.";
 const P2 =
-  "Kjøttet foredler vi selv i vårt eget slakteri og pølsemakeri på gården, og vi selger spekemat, pølser og ferskt lammekjøtt direkte til kundene våre.";
+  "Kjøttet foredles i gårdens eget slakteri og pølsemakeri, og gården selger spekemat, pølser og ferskt lammekjøtt direkte til kundene.";
 const P3 =
-  "Du finner oss på REKO-ringen i Gol og på bondens marked i Oslo, og vi tar gjerne imot bestillinger til selskap og høytider.";
+  "Gården finnes på REKO-ringen i Gol og på bondens marked i Oslo, og tar gjerne imot bestillinger til selskap og høytider.";
 const ABOUT_TEXT = `${P1} ${P2} ${P3}`;
 
 const NAV_3_CONTACT_1_ABOUT =
@@ -132,8 +132,8 @@ const SPAM_ABOUT =
   "<html><head><title>Beste casino på nett i 2026</title></head><body><main><p>Spill på nettcasino med gratisspinn og velkomstbonus hos de beste norske casinoene. Vi har testet alle casino uten innskudd.</p><p>" +
   P1 + "</p><p>" + P2 + "</p></main></body></html>";
 const UMBRELLA_ABOUT = aboutPage([
-  "Hallingdal Matforum er et samarbeid mellom lokale produsenter i regionen. Våre medlemmer leverer kjøtt, ost og grønnsaker til butikker og restauranter.",
-  "Vi arrangerer markeder og kurs for medlemmene våre gjennom hele året, og hjelper nye produsenter i gang med salg.",
+  "Hallingdal Matforum er et samarbeid mellom lokale produsenter i regionen. Medlemmene leverer kjøtt, ost og grønnsaker til butikker og restauranter.",
+  "Foreningen arrangerer markeder og kurs for medlemmene gjennom hele året, og hjelper nye produsenter i gang med salg.",
 ]);
 
 /** host -> path -> html. Anything else is a 404. */
@@ -151,7 +151,7 @@ const SITES: Record<string, Record<string, string>> = {
   "okohjem.no": {
     "/": homepage(
       NAV_3_CONTACT_1_ABOUT,
-      "Økologisk gårdsbruk i Hallingdal som selger lammekjøtt og spekemat fra egne dyr rett fra gården vår.",
+      "Økologisk gårdsbruk i Hallingdal som selger lammekjøtt og spekemat fra egne dyr rett fra gården.",
     ),
     "/om-oss": aboutPage([P1, P2, P3], "Tverås Økohjem"),
   },
@@ -159,7 +159,7 @@ const SITES: Record<string, Record<string, string>> = {
     "/": homepage(NAV_3_CONTACT_1_ABOUT),
     "/om-oss": aboutPage(
       [
-        "Okogard er en familiegård som har vært drevet av samme slekt siden 1850. Vi driver økologisk med sau og storfe på utmarksbeite i fjellet om sommeren.",
+        "Okogard er en familiegård som har vært drevet av samme slekt siden 1850. Gården driver økologisk med sau og storfe på utmarksbeite i fjellet om sommeren.",
         P2,
         P3,
       ],
@@ -214,7 +214,7 @@ const SITES: Record<string, Record<string, string>> = {
       "Portalen drives av en ideell stiftelse og finansieres av medlemskontingenter og annonser fra samarbeidspartnere i bransjen.",
     ], "Fellessiden"),
     "/medlem/gard-x/om-oss": aboutPage([
-      "Fjellgard ligger øverst i dalen og har vært drevet av samme familie i fem generasjoner. Vi holder sau og geit på fjellbeite hele sommeren.",
+      "Fjellgard ligger øverst i dalen og har vært drevet av samme familie i fem generasjoner. Gården holder sau og geit på fjellbeite hele sommeren.",
       P2,
     ], "Fjellgard"),
   },
@@ -245,7 +245,7 @@ const SITES: Record<string, Record<string, string>> = {
 // fallback /om-oss is the homepage again, prose and all.
 const SOFT_404_HOME =
   `<html><head><meta name="description" content="${HOME_META}"></head><body><main>` +
-  `<p>Softgard er en familiegård som har vært drevet av samme slekt siden 1850. Vi driver med sau og storfe på utmarksbeite i fjellet om sommeren.</p>` +
+  `<p>Softgard er en familiegård som har vært drevet av samme slekt siden 1850. Gården driver med sau og storfe på utmarksbeite i fjellet om sommeren.</p>` +
   `<p>${P2}</p></main></body></html>`;
 
 function makeFetch(log: string[]): typeof fetch {

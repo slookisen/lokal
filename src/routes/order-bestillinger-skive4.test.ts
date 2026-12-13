@@ -406,7 +406,7 @@ export async function runOrderBestillingerSkive4Tests(opts: { log?: boolean } = 
       assertEq(byProd("p-off-food")?.food_info, { ingredients: XSS + "Frukt, sukker", allergens: ["gluten", XSS], net_weight: "200 g" }, "s4-100: an offer carries ingredients, allergens and net weight (hostile text stays raw data)");
       assertEq(byProd("p-off-food")?.producer_confirmed, true, "s4-101: …and producer_confirmed");
       assertEq(byProd("p-off-food")?.price_nok, 55, "s4-102: …and the price");
-      assertTrue(!!byProd("p-off-bare") && !("food_info" in byProd("p-off-bare")!) && !("producer_confirmed" in byProd("p-off-bare")!), "s4-103: an item without food information carries neither field (the answer is what it was)");
+      assertTrue(!!byProd("p-off-bare") && !("food_info" in byProd("p-off-bare")!) && byProd("p-off-bare")!.producer_confirmed === true, "s4-103: an item without food information carries no food_info; producer_confirmed is on every offer since slice D (dev-request 2026-11-06-…, AC9)");
       assertEq(byProd("p-off-scr")?.food_info?.net_weight, "100 g", "s4-104: a scraped row with food information still shows it…");
       assertEq(byProd("p-off-scr")?.producer_confirmed, false, "s4-105: …and is not producer_confirmed");
       db.prepare("UPDATE products SET allergens = '{kaputt' WHERE id = 'p-off-food'").run();

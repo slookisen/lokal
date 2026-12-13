@@ -1879,34 +1879,48 @@ export function translationStatusCounts(db: Database.Database, platform: Transla
   return out;
 }
 
-/** Queue rows annotated with owner-claim status (publish gate + spot-check picking). */
+/** Queue rows annotated with owner-claim status (publish gate + spot-check picking).
+ *  `ownerClaimed` (true|false) filters on the claim flag BEFORE limit/offset, so a
+ *  page is always taken from the matching set; the claim flag is computed in JS
+ *  (per entity, cached), so that path reads the whole ordered set and slices. */
 export function listTranslationQueueWithClaims(
   db: Database.Database,
   platform: TranslationPlatform,
-  opts: { lang?: TranslationTargetLang; status?: TranslationStatus; limit?: number; entityId?: string } = {},
+  opts: { lang?: TranslationTargetLang; status?: TranslationStatus; limit?: number; offset?: number; entityId?: string; ownerClaimed?: boolean } = {},
 ): Array<TranslationRow & { owner_claimed: boolean }> {
   const claimed = new Map<string, boolean>();
-  return listTranslationQueue(db, platform, opts).map((r) => {
+  const annotate = (r: TranslationRow) => {
     const key = [r.entity_type, r.entity_id].join(" | ");
     if (!claimed.has(key)) claimed.set(key, isEntityOwnerClaimed(db, platform, r.entity_type, r.entity_id));
     return { ...r, owner_claimed: claimed.get(key)! };
-  });
+  };
+  if (opts.ownerClaimed === undefined) {
+    return listTranslationQueue(db, platform, opts).map(annotate);
+  }
+  const limit = Math.max(1, Math.min(500, Number(opts.limit) || 50));
+  const offset = Math.max(0, Math.floor(Number(opts.offset) || 0));
+  const all = listTranslationQueue(db, platform, { ...opts, limit: Number.MAX_SAFE_INTEGER, offset: 0 }).map(annotate);
+  return all.filter((r) => r.owner_claimed === opts.ownerClaimed).slice(offset, offset + limit);
 }
 
 export function listTranslationQueue(
   db: Database.Database,
   platform: TranslationPlatform,
-  opts: { lang?: TranslationTargetLang; status?: TranslationStatus; limit?: number; entityId?: string } = {},
+  opts: { lang?: TranslationTargetLang; status?: TranslationStatus; limit?: number; offset?: number; entityId?: string } = {},
 ): TranslationRow[] {
   const where: string[] = ["platform = ?"];
   const vals: unknown[] = [platform];
   if (opts.lang) { where.push("lang = ?"); vals.push(opts.lang); }
   if (opts.status) { where.push("status = ?"); vals.push(opts.status); }
   if (opts.entityId) { where.push("entity_id = ?"); vals.push(opts.entityId); }
-  const limit = Math.max(1, Math.min(500, Number(opts.limit) || 50));
+  // Internal callers (the owner_claimed filter) may ask for the whole set with
+  // limit = MAX_SAFE_INTEGER; every external caller stays clamped to 1..500.
+  const unbounded = opts.limit === Number.MAX_SAFE_INTEGER;
+  const limit = unbounded ? -1 : Math.max(1, Math.min(500, Number(opts.limit) || 50));
+  const offset = Math.max(0, Math.floor(Number(opts.offset) || 0));
   return db
-    .prepare(`SELECT * FROM profile_translations WHERE ${where.join(" AND ")} ORDER BY updated_at DESC, id DESC LIMIT ${limit}`)
-    .all(...(vals as any[])) as TranslationRow[];
+    .prepare(`SELECT * FROM profile_translations WHERE ${where.join(" AND ")} ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?`)
+    .all(...(vals as any[]), limit, offset) as TranslationRow[];
 }
 
 export function listTranslationAudit(db: Database.Database, translationId: number, limit = 50): Array<Record<string, unknown>> {

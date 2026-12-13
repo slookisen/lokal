@@ -34,8 +34,9 @@ import { slugify } from "../utils/slug";
 import { evaluateStockFreshness, type StockFreshness } from "../services/supply-graph";
 import { stockSoftExpiryActiveFor, stockSoftExpiryBuyerTextNb } from "../services/stock-soft-expiry";
 import { runProductCatalogSync, normalizeName } from "../services/product-catalog-sync";
-import { findOffers, resolveOffersRadiusKm, resolveOffersLimit } from "../services/catalog-offers";
-import { contactFormEnabled, withContactFormOnlyProducerEmailNull } from "../services/contact-form-only";
+import { findOffers, resolveOffersRadiusKm, resolveOffersLimit, offerProducerIdsWithEmail, withOfferEmailsWithheld, webshopShownProducerIds } from "../services/catalog-offers";
+import { recordWebshopLinkShows } from "../services/webshop-link";
+import { rfbEmailHiddenIds } from "../services/contact-form-only";
 import { isValidLatLng } from "../utils/geo-query";
 import { capFreeText, capName } from "../utils/free-text";
 // dev-request 2026-10-01-rfb-skjult-testprodusent-for-ordreflyt: the ONE shared
@@ -711,17 +712,27 @@ catalogRouter.get("/offers", async (req: Request, res: Response) => {
     });
     // S-D2 (dev-request 2026-09-09-…, «Kontaktskjema som valg per profil»):
     // with CONTACT_FORM_RFB on, a contact-form-only producer's e-mail is
-    // null in this answer, as for a producer without one. Applied here, not
-    // in findOffers (shared with MCP lokal_find_offers). Switch off: as before.
-    if (contactFormEnabled("rfb")) {
-      const offers = withContactFormOnlyProducerEmailNull(result.offers);
-      const categoryMatches = result.category_matches ? withContactFormOnlyProducerEmailNull(result.category_matches) : undefined;
-      if (offers !== result.offers || categoryMatches !== result.category_matches) {
-        res.json({ ...result, offers, ...(categoryMatches ? { category_matches: categoryMatches } : {}) });
-        return;
-      }
+    // null in this answer, as for a producer without one. S-A5b: with
+    // EMAIL_REVEAL_GUARD_RFB on, producer.email also follows the rfb per-IP
+    // limit (the counter of the profile page, REST, A2A and MCP), each
+    // producer with an e-mail once, offers before category matches; a
+    // flagged producer spends no budget (rfbEmailHiddenIds). Applied here, not
+    // in findOffers (shared with MCP lokal_find_offers). Both switches off:
+    // as before, headers included.
+    // «Kjøp i nettbutikken» skive 3 (spec §5.4): one show per producer whose
+    // offer carries buy_online — 'api' for an AI assistant's request
+    // (ai_search), 'web' otherwise (the /handleliste page) — countable
+    // traffic only. With the flag off no offer has buy_online.
+    const webshopShown = webshopShownProducerIds([result]);
+    // Loaded only when a link was shown (flag on): this module's import graph stays as it was.
+    const { searchCountable } = require("../services/search-tracking") as typeof import("../services/search-tracking");
+    const { buildRequestMeta } = require("../services/conversation-service") as typeof import("../services/conversation-service");
+    const { classifyUA } = require("../services/traffic-classifier") as typeof import("../services/traffic-classifier");
+    if (webshopShown.length > 0 && searchCountable({ meta: buildRequestMeta(req), text: q })) {
+      const surface = classifyUA(String(req.headers["user-agent"] || "")) === "ai_search" ? "api" : "web";
+      recordWebshopLinkShows(getDb(), webshopShown, surface);
     }
-    res.json(result);
+    res.json(withOfferEmailsWithheld(result, rfbEmailHiddenIds(req, res, offerProducerIdsWithEmail([result]))));
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     res.status(500).json({ success: false, error: msg });

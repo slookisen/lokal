@@ -76,7 +76,10 @@ import { OWNER_TOKEN_CSS } from "../owner-ui/tokens";
 import { OWNER_ENHANCE_SCRIPT, OWNER_STATUS_CSS, OWNER_STATUS_HTML } from "../owner-ui/enhance";
 import { OWNER_COMMS_GROUP_NOTE, OWNER_NEWS_CONSENT_TEXT, OWNER_NEWS_PLACEMENT_QUESTION, OWNER_NOTIFY_GROUP_NOTE } from "./news-consent";
 import { stockSoftExpiryActiveFor } from "../services/stock-soft-expiry";
-import { OWNER_ORDER_LIMITS_HEADING, ownerAutocancelLine, ownerOrderLimitLines, type OrderLimitsConfig } from "./order-texts";
+import {
+  OWNER_ORDER_LIMITS_HEADING, OWNER_ORDERS_GO_TO_ITEMS, OWNER_ORDERS_NO_ITEMS, OWNER_ORDERS_NOT_READY_LEAD,
+  ownerAutocancelLine, ownerOrderLimitLines, type OrderLimitsConfig,
+} from "./order-texts";
 import { safeTodayFacts, safeTodayText } from "./today-facts";
 
 /** Entries that need this key on are shown only when it is on (spec «Grensesnitt»). */
@@ -173,6 +176,8 @@ export interface OwnerPageNotice {
   text: string;
   /** Set when «Angre» applies to this change. */
   undoBatchId?: number | null;
+  /** Småfeil punkt 2: one line per reason under `text` (absent = the text alone). */
+  lines?: readonly string[];
 }
 
 export interface OwnerPageOrderable {
@@ -180,6 +185,12 @@ export interface OwnerPageOrderable {
   count: number;
   /** Where the owner edits the items. */
   itemsHref: string;
+  /**
+   * Småfeil punkt 2: what is missing before the owner can take orders
+   * (cart-service orderReadiness, ORDER_REQUIREMENT_TEXTS, NO), profile
+   * first. Absent or [] = nothing on the profile is missing.
+   */
+  missing?: readonly string[];
 }
 
 export interface OwnerPageOrderEmail {
@@ -672,14 +683,26 @@ function bookingExplainHtml(m: OwnerPageModel): string {
           </details>`;
 }
 
-/** v2 principle 4: the prerequisite check stands above the orders switch. */
+/**
+ * v2 principle 4: the prerequisite check stands above the orders switch.
+ * Småfeil punkt 2–3 (styret T9): when something is missing, «Du kan ikke ta
+ * imot bestillinger ennå. Dette mangler:» and one line per reason — the
+ * profile first (ORDER_REQUIREMENT_TEXTS, unchanged), then the products; the
+ * products line and its button to the items only when products are missing.
+ */
 function ordersCheckHtml(m: OwnerPageModel): string {
   const o = m.orderable;
   if (!o) return "";
-  const link = `<a href="${esc(o.itemsHref)}">Gå til varene dine</a>`;
-  if (o.count <= 0) {
-    return `<p class="mv-check mv-check-missing" data-orderable="0">Du har ingen varer som kan bestilles ennå. Legg inn varer eller hent dem fra nettsiden din. ${link}</p>`;
+  const missing = o.missing ?? [];
+  const noItems = o.count <= 0;
+  if (missing.length || noItems) {
+    const lines = missing.map((t) => `<li>${esc(t)}</li>`);
+    if (noItems) {
+      lines.push(`<li data-orderable="0">${esc(OWNER_ORDERS_NO_ITEMS)} <a class="ep-btn ep-btn-secondary" href="${esc(o.itemsHref)}">${esc(OWNER_ORDERS_GO_TO_ITEMS)}</a></li>`);
+    }
+    return `<div class="mv-check mv-check-missing" data-order-missing="${missing.length + (noItems ? 1 : 0)}"><p>${esc(OWNER_ORDERS_NOT_READY_LEAD)}</p><ul>${lines.join("")}</ul></div>`;
   }
+  const link = `<a href="${esc(o.itemsHref)}">Gå til varene dine</a>`;
   const n = Math.floor(o.count);
   return `<p class="mv-check" data-orderable="${n}">Du har ${n} ${n === 1 ? "vare" : "varer"} som kan bestilles. ${link}</p>`;
 }
@@ -1177,7 +1200,10 @@ function noticeHtml(m: OwnerPageModel, inline = false): string {
   const undo = n.undoBatchId
     ? `<form method="post" action="${esc(actionPath(m, "/angre"))}" class="mv-ctl-form" data-mv="angre"><input type="hidden" name="batch" value="${esc(n.undoBatchId)}"><button type="submit" class="ep-btn ep-btn-secondary">Angre</button></form>`
     : "";
-  return `<div class="mv-toast${inline ? " mv-toast-inline" : ""} ${n.ok ? "mv-toast-ok" : "mv-toast-error"}" role="${n.ok ? "status" : "alert"}"><span>${esc(n.text)}</span>${undo}</div>`;
+  const lines = n.lines && n.lines.length
+    ? `<ul class="mv-toast-lines">${n.lines.map((l) => `<li>${esc(l)}</li>`).join("")}</ul>`
+    : "";
+  return `<div class="mv-toast${inline ? " mv-toast-inline" : ""} ${n.ok ? "mv-toast-ok" : "mv-toast-error"}" role="${n.ok ? "status" : "alert"}"><span>${esc(n.text)}</span>${lines}${undo}</div>`;
 }
 
 const nbNum = (n: number) => n.toLocaleString("nb-NO");

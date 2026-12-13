@@ -18,7 +18,10 @@
  *     (discoverSameSiteLinks), with side-effect / file / system links left out,
  *   - rank and filter those pages by the distinctive words of the claims the
  *     about judge found unsupported (claimTokens, rankLinksByClaims,
- *     pageHitsClaims).
+ *     pageHitsClaims),
+ *   - rank them by page type so the capped search reaches contact / job /
+ *     about / blog pages before shop and catalogue pages
+ *     (contactSearchTier, rankLinksForContactSearch).
  *
  * Every function here is PURE (no network, no DB). Fetching stays in the
  * route, through fetchPage (SSRF guard, timeouts, size handling unchanged).
@@ -201,7 +204,7 @@ export function fieldSourceTypes(
 const PAGE_FILE_EXTENSION_RE = /\.(?:html?|php|aspx?|jsp)$/i;
 const ANY_FILE_EXTENSION_RE = /\.[a-z0-9]{1,5}$/i;
 const SYSTEM_OR_SIDE_EFFECT_SEGMENT_RE =
-  /^(?:wp-(?:content|includes|json|admin|login\.php)|xmlrpc\.php|feed|cart|checkout|handlekurv|handlevogn|kasse|kassen|login|logg-inn|logout|logg-ut|my-account|min-konto|account|konto|cdn-cgi|search|sok|søk)$/i;
+  /^(?:\.well-known|wp-(?:content|includes|json|admin|login\.php)|xmlrpc\.php|feed|cart|checkout|handlekurv|handlevogn|kasse|kassen|login|logg-inn|logout|logg-ut|my-account|min-konto|account|konto|cdn-cgi|search|sok|søk)$/i;
 // Only an empty query or a WordPress plain permalink (?page_id=12 / ?p=34)
 // is followed: query strings are where add-to-cart / logout / search
 // actions live on shop sites.
@@ -218,7 +221,7 @@ export interface SameSiteLink {
  * order), excluding every URL in `exclude` (urlIdentity form). Only http(s)
  * links on one of `siteKeys`' hosts; no in-page anchors, no credentials, no
  * file links (.pdf/.jpg/…; page extensions like .html are fine), no
- * WordPress system / cart / checkout / login / search paths, and no query
+ * /.well-known/ paths, no WordPress system / cart / checkout / login / search paths, and no query
  * strings except a plain WordPress permalink. Duplicates collapsed. PURE.
  */
 export function discoverSameSiteLinks(
@@ -273,6 +276,94 @@ export function discoverSameSiteLinks(
   return out;
 }
 
+// ── page-type ranking for the capped same-site search ───────────────────────
+//
+// The extra-page search fetches at most FIELD_SPOT_CHECK_MAX_EXTRA_PAGES
+// links. In plain discovery order a shop homepage spends that cap on product
+// and collection cards (PlanBi, W49/AK6: the number is only on a blog post —
+// a job ad — linked far down the homepage, after ~30 product links, language
+// variants and ~20 /pages/ links). These helpers order the links by page type
+// instead; discovery order is kept within a tier.
+
+/** Path/anchor words that hint at contact / job / about / visit pages.
+ *  Matched as substrings of the lowercased, accent-kept path + anchor text,
+ *  so Norwegian compounds hit ("produksjonsmedarbeider", "ledige-stillinger"). */
+const CONTACT_HINT_SUBSTRINGS = [
+  "kontakt", "contact", "jobb", "ledig", "stilling", "medarbeider", "rekrutter", "karriere", "career",
+  "about", "besøk", "besok", "åpningstid", "apningstid", "opening-hours", "finn-oss", "finn oss",
+  "hvor-er-vi", "hvor er vi", "om-oss", "om oss", "omoss", "om-meg", "om meg",
+];
+/** Path segments that are a blog / news section; a deeper path under one is
+ *  a single post. */
+const EDITORIAL_SEGMENTS = new Set([
+  "blogs", "blog", "blogg", "nyheter", "news", "aktuelt", "artikler", "artikkel", "innlegg", "posts", "post",
+]);
+/** Path segments of shop / catalogue pages. */
+const SHOP_SEGMENTS = new Set([
+  "products", "product", "produkt", "produkter", "collections", "collection", "kategori", "kategorier",
+  "category", "categories", "product-category", "shop", "butikk", "nettbutikk", "vare", "varer", "tag", "tags",
+  "product-tag",
+]);
+/** A language-variant root: "/en", "/de/", "/nb-no" — one segment only. */
+const LANGUAGE_ROOT_RE = /^(?:en|de|fr|nl|sv|da|nb|nn|no|fi|is|es|it|pl|pt|ru|zh|ja|se)(?:-[a-z]{2})?$/i;
+
+/**
+ * Page-type tier of one same-site link for the capped contact search (phone):
+ *   0 — path or anchor text hints at contact / jobs / about / visit,
+ *   1 — a single blog / news post (deeper path under a blog segment) or a
+ *       WordPress ?p= post permalink,
+ *   2 — other info pages: Shopify /pages/…, a blog / news index,
+ *       WordPress ?page_id= permalink,
+ *   3 — everything else,
+ *   4 — shop / catalogue pages (products, collections, categories, tags …)
+ *       and pure language-variant roots (/en, /de, …).
+ * A shop / language-root link is tier 4 whatever its anchor text says. PURE.
+ */
+export function contactSearchTier(link: SameSiteLink): number {
+  let u: URL;
+  try {
+    u = new URL(withScheme(link.url));
+  } catch {
+    return 3;
+  }
+  const segments = u.pathname
+    .split("/")
+    .filter(Boolean)
+    .map((s) => {
+      try {
+        return decodeURIComponent(s).toLowerCase();
+      } catch {
+        return s.toLowerCase();
+      }
+    });
+  if (segments.some((s) => SHOP_SEGMENTS.has(s))) return 4;
+  if (segments.length === 1 && LANGUAGE_ROOT_RE.test(segments[0]!) && !u.search) return 4;
+  const hay = `${segments.join("/")} ${link.text}`.toLowerCase().normalize("NFC");
+  if (CONTACT_HINT_SUBSTRINGS.some((h) => hay.includes(h))) return 0;
+  const blogAt = segments.findIndex((s) => EDITORIAL_SEGMENTS.has(s));
+  // "/blogs/<blog>/<post>" (Shopify) or "/blogg/<post>": a post is at least
+  // one segment below the section; Shopify's "/blogs/<blog>" is still the index.
+  if (blogAt >= 0) {
+    const below = segments.length - blogAt - 1;
+    const isShopifyBlogs = segments[blogAt] === "blogs";
+    if (below >= (isShopifyBlogs ? 2 : 1)) return 1;
+    return 2;
+  }
+  if (/^\?p=\d+$/.test(u.search)) return 1;
+  if (/^\?page_id=\d+$/.test(u.search)) return 2;
+  if (segments[0] === "pages") return 2;
+  return 3;
+}
+
+/** Order links by contactSearchTier (lower first), discovery order kept
+ *  within a tier. Stable. PURE. */
+export function rankLinksForContactSearch(links: readonly SameSiteLink[]): SameSiteLink[] {
+  return links
+    .map((l, i) => ({ l, i, tier: contactSearchTier(l) }))
+    .sort((a, b) => a.tier - b.tier || a.i - b.i)
+    .map((s) => s.l);
+}
+
 // ── claims: distinctive tokens, ranking, page hits ───────────────────────────
 
 // Common Norwegian (bokmål + nynorsk) and English function words of 4+
@@ -301,11 +392,12 @@ export function claimTokens(claim: string): string[] {
 }
 
 /** Order candidate links so the ones whose path or anchor text mention a
- *  claim token come first (more distinct token hits first), the rest in
- *  discovery order. Stable. PURE. */
+ *  claim token come first (more distinct token hits first); equal scores
+ *  are ordered by contactSearchTier (shop / catalogue pages and language
+ *  roots last), then discovery order. Stable. PURE. */
 export function rankLinksByClaims(links: readonly SameSiteLink[], claims: readonly string[]): SameSiteLink[] {
   const tokens = [...new Set(claims.flatMap(claimTokens))];
-  if (tokens.length === 0) return links.slice();
+  if (tokens.length === 0) return rankLinksForContactSearch(links);
   const scored = links.map((l, i) => {
     let path = l.url;
     try {
@@ -315,9 +407,9 @@ export function rankLinksByClaims(links: readonly SameSiteLink[], claims: readon
     }
     const hay = `${path} ${l.text}`.toLowerCase().normalize("NFC");
     const score = tokens.filter((t) => hay.includes(t)).length;
-    return { l, i, score };
+    return { l, i, score, tier: contactSearchTier(l) };
   });
-  scored.sort((a, b) => b.score - a.score || a.i - b.i);
+  scored.sort((a, b) => b.score - a.score || a.tier - b.tier || a.i - b.i);
   return scored.map((s) => s.l);
 }
 

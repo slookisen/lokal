@@ -68,6 +68,7 @@ import {
   latestFieldSourceUrl,
   pageHitsClaims,
   rankLinksByClaims,
+  rankLinksForContactSearch,
   sameSiteHostKey,
   urlIdentity,
 } from "../services/field-spot-check-site-search";
@@ -503,9 +504,10 @@ export async function expandAboutMismatch(
 }
 
 /** phone, mismatch: search the number (normalized national digits, via the
- *  same check as every page) on further same-site pages; the first page
- *  carrying it gives `match` with matched_page_kind "other". Exported for
- *  tests. */
+ *  same check as every page) on further same-site pages, contact / job /
+ *  blog pages first and shop / catalogue pages last
+ *  (rankLinksForContactSearch); the first page carrying it gives `match`
+ *  with matched_page_kind "other". Exported for tests. */
 export async function expandPhoneMismatch(
   phone: string | null,
   first: AboutSpotCheckOutcome,
@@ -514,7 +516,9 @@ export async function expandPhoneMismatch(
 ): Promise<AboutSpotCheckOutcome> {
   const urlsTried = [...first.urls_tried];
   const exclude = new Set([...urlsTried, ...pages.map((p) => p.url)].map(urlIdentity));
-  const links = discoverSameSiteLinks(pages, ctx.siteKeys, exclude);
+  // Contact / job / blog pages before shop and catalogue pages (AK6: PlanBi's
+  // number is only on a blog post linked after ~30 product links).
+  const links = rankLinksForContactSearch(discoverSameSiteLinks(pages, ctx.siteKeys, exclude));
   let found: { url: string; reason: string } | null = null;
   const { pages: extra, notChecked } = await fetchExtraSameSitePages(links, {
     siteKeys: ctx.siteKeys,

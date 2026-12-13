@@ -38,21 +38,77 @@ interface DbLike {
   prepare(sql: string): { get(...params: unknown[]): unknown };
 }
 
+/**
+ * The agent_knowledge text columns content-correction writes with an audit row
+ * of the same field_name (address: dev-request 2026-11-08; about: dev-request
+ * 2026-12-04-rfb-om-oss-tekst-uten-privatpersoners-navn, slice 2). A fixed
+ * list, so the column name is never taken from input.
+ */
+export type AdminCorrectableField = "address" | "about";
+
 // changed_at is written both as "YYYY-MM-DD HH:MM:SS" (datetime('now')) and as
 // ISO text; datetime() reads both, so the two formats order correctly against
 // each other. Rows in the same second keep insertion order (rowid).
-const LATEST_ADDRESS_CHANGE_SQL = `
+const LATEST_CHANGE_SQL = `
   SELECT changed_by, new_value, notes
     FROM agent_knowledge_audit
-   WHERE agent_id = ? AND field_name = 'address' AND old_value IS NOT new_value
+   WHERE agent_id = ? AND field_name = ? AND old_value IS NOT new_value
    ORDER BY COALESCE(datetime(changed_at), changed_at) DESC, rowid DESC
    LIMIT 1`;
 
-function currentAddress(db: DbLike, agentId: string): string | null {
-  const row = db.prepare(`SELECT address FROM agent_knowledge WHERE agent_id = ?`).get(agentId) as
-    | { address?: string | null }
-    | undefined;
-  return row?.address ?? null;
+const CURRENT_VALUE_SQL: Record<AdminCorrectableField, string> = {
+  address: `SELECT address AS value FROM agent_knowledge WHERE agent_id = ?`,
+  about: `SELECT about AS value FROM agent_knowledge WHERE agent_id = ?`,
+};
+
+function currentValue(db: DbLike, agentId: string, field: AdminCorrectableField): string | null {
+  const row = db.prepare(CURRENT_VALUE_SQL[field]).get(agentId) as { value?: string | null } | undefined;
+  return row?.value ?? null;
+}
+
+/**
+ * True when the agent's `field` is protected: the latest audited change of
+ * that field is an admin content-correction and its value is still in the
+ * column. Fails open (false) on any read error, so a guard bug never blocks a
+ * write path outright.
+ */
+export function isAdminCorrectedField(db: DbLike, agentId: string, field: AdminCorrectableField): boolean {
+  try {
+    const latest = db.prepare(LATEST_CHANGE_SQL).get(agentId, field) as
+      | { changed_by?: string | null; new_value?: string | null; notes?: string | null }
+      | undefined;
+    if (!latest) return false;
+    if (latest.changed_by !== "admin") return false;
+    if (!String(latest.notes ?? "").startsWith(CONTENT_CORRECTION_NOTES_PREFIX)) return false;
+    const current = currentValue(db, agentId, field);
+    return current !== null && latest.new_value === current;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Should an automatic (non-owner) write of `incoming` to `field` be refused?
+ * True only when the field is admin-corrected and `incoming` is a different
+ * value (compared trimmed). `undefined` (field not in the write) and the same
+ * value are never refused.
+ */
+export function adminCorrectedFieldBlocks(
+  db: DbLike,
+  agentId: string,
+  field: AdminCorrectableField,
+  incoming: unknown,
+): boolean {
+  if (incoming === undefined) return false;
+  const next = incoming === null ? "" : String(incoming).trim();
+  let current: string | null;
+  try {
+    current = currentValue(db, agentId, field);
+  } catch {
+    return false;
+  }
+  if (next === (current ?? "").trim()) return false;
+  return isAdminCorrectedField(db, agentId, field);
 }
 
 /**
@@ -62,18 +118,7 @@ function currentAddress(db: DbLike, agentId: string): string | null {
  * path outright.
  */
 export function isAdminCorrectedAddress(db: DbLike, agentId: string): boolean {
-  try {
-    const latest = db.prepare(LATEST_ADDRESS_CHANGE_SQL).get(agentId) as
-      | { changed_by?: string | null; new_value?: string | null; notes?: string | null }
-      | undefined;
-    if (!latest) return false;
-    if (latest.changed_by !== "admin") return false;
-    if (!String(latest.notes ?? "").startsWith(CONTENT_CORRECTION_NOTES_PREFIX)) return false;
-    const current = currentAddress(db, agentId);
-    return current !== null && latest.new_value === current;
-  } catch {
-    return false;
-  }
+  return isAdminCorrectedField(db, agentId, "address");
 }
 
 /**
@@ -83,14 +128,5 @@ export function isAdminCorrectedAddress(db: DbLike, agentId: string): boolean {
  * and the same value are never refused.
  */
 export function adminCorrectedAddressBlocks(db: DbLike, agentId: string, incoming: unknown): boolean {
-  if (incoming === undefined) return false;
-  const next = incoming === null ? "" : String(incoming).trim();
-  let current: string | null;
-  try {
-    current = currentAddress(db, agentId);
-  } catch {
-    return false;
-  }
-  if (next === (current ?? "").trim()) return false;
-  return isAdminCorrectedAddress(db, agentId);
+  return adminCorrectedFieldBlocks(db, agentId, "address", incoming);
 }

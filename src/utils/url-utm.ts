@@ -227,6 +227,25 @@ const OWN_PROFILE_HOSTS = ["rettfrabonden.com", "finn-tannlege.com", "opplevagen
 // Sub-pages (/produsent/<slug>/vcard …) are not profile pages.
 const PROFILE_PATH_RE = /^(?:\/(?:en|sv))?\/(?:produsent\/[^/]+|klinikk\/(?:id\/)?[^/]+|opplevelse\/[^/]+|tilbyder\/[^/]+|kategori\/gardssalg\/produsent\/[^/]+)\/?$/;
 
+// «Kjøp i nettbutikken» skive 3 (A2A dev-request 2026-11-21-rfb-kjop-i-
+// nettbutikken-for-produsenter-med-egen-butikk, spec §5.3): the counting link
+// to a product in a producer's own shop, GET /ut/<agentId>/vare/<productId>
+// (routes/contact-tracking.ts), is tagged for AI too, so the click's AI source
+// is classified as for a contact click. Its own narrow pattern beside
+// PROFILE_PATH_RE, not a wider PROFILE_PATH_RE: only that redirect, no
+// other /ut/ link (website, external:<type>).
+const WEBSHOP_PRODUCT_PATH_RE = /^\/ut\/[A-Za-z0-9_-]{1,128}\/vare\/[A-Za-z0-9_-]{1,128}\/?$/;
+
+/** True when `url` is the counting link to a product in a producer's own shop, on one of our own hosts. */
+export function isOwnWebshopProductUrl(url: string, hosts: string[] = ownProfileHosts()): boolean {
+  if (!/^https?:\/\//i.test(url)) return false;
+  let parsed: URL;
+  try { parsed = new URL(url); } catch { return false; }
+  const host = parsed.hostname.toLowerCase();
+  if (!hosts.some((h) => host === h || host.endsWith(`.${h}`))) return false;
+  return WEBSHOP_PRODUCT_PATH_RE.test(parsed.pathname);
+}
+
 function ownProfileHosts(): string[] {
   const hosts = [...OWN_PROFILE_HOSTS];
   for (const v of [process.env.BASE_URL, process.env.DENTAL_BASE_URL, process.env.APP_URL]) {
@@ -254,7 +273,7 @@ function tagProfileLinksInString(s: string, clientIdentity: string | undefined, 
   return s.replace(URL_IN_TEXT_RE, (match) => {
     const tail = TRAILING_PUNCT_RE.exec(match)?.[0] ?? "";
     const url = tail ? match.slice(0, -tail.length) : match;
-    if (!isOwnProfileUrl(url, hosts)) return match;
+    if (!isOwnProfileUrl(url, hosts) && !isOwnWebshopProductUrl(url, hosts)) return match;
     return addAiUtmParams(url, clientIdentity, medium) + tail;
   });
 }

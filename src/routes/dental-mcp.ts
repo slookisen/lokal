@@ -57,6 +57,7 @@ import { BRAND_ENTITIES, brandMcpIcons } from "../config/brand-entities";
 import { mcpInternalErrorText, mcpToolInternalErrorResult } from "../utils/internal-error";
 import { MCP_MAX_TOOL_INPUT_ELEMENTS } from "../services/mcp-input-limits";
 import { emailRevealGuardEnabled, revealEmailFor } from "../services/email-reveal-guard";
+import { withEmailsRedactedIn } from "../services/email-text-redact";
 import { dentalContactFormOnlyIds } from "../services/dental-contact-form-only";
 
 const router = Router();
@@ -409,7 +410,8 @@ export function registerDentalTools(server: McpServer): void {
         const card = toDentalClinicCard(agent, "detail", { specialists: listSpecialistsForClinic(agent.id) });
         // S-D3a: a contact-form-only clinic (CONTACT_FORM_DENTAL on) has epost
         // null, as a clinic without e-mail, and is not counted by the guard.
-        const result = card.epost && (dentalContactFormOnlyIds([agent.id])?.has(agent.id) === true || !dentalMcpEmailAllowed(agent.id)) ? { ...card, epost: null } : card;
+        // S-A6a («fritekst»): withheld, an address in om_oss goes too.
+        const result = card.epost && (dentalContactFormOnlyIds([agent.id])?.has(agent.id) === true || !dentalMcpEmailAllowed(agent.id)) ? withEmailsRedactedIn({ ...card, epost: null }, ["om_oss"]) : card;
 
         deliver("tannlege_info", { org_nr, id }, extra, [agent.id]);
         return {

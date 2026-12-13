@@ -1602,6 +1602,26 @@ export async function sendPrevisitReminderToProducer(booking: GardssalgBooking):
   }));
 }
 
+// dev-request 2026-11-24-opplevagent-eierdashbord-lyst-tema-og-testfunn,
+// slice 3: the owner dashboard is on for this producer — the same gate the
+// dashboard itself uses (routes/gardssalg-owner-features.ts
+// gardssalgOwnerDashboardOnForSession) without the session part: the flag
+// gate (owner-features/gardssalg.ts gardssalgOwnerDashboardFlagOnFor, which
+// gardssalgOwnerDashboardActiveFor wraps) AND a live verified claim
+// (services/gardssalg-claim.ts isGardssalgProviderClaimed). Loaded lazily
+// (gardssalg-claim → gardssalg-booking-gate → this module). Never throws:
+// any failure counts as off, so the e-mail keeps today's sentence.
+function producerOwnerDashboardOn(providerId: string): boolean {
+  try {
+    const flag = (require("../owner-features/gardssalg") as typeof import("../owner-features/gardssalg"))
+      .gardssalgOwnerDashboardFlagOnFor(providerId);
+    if (!flag) return false;
+    return (require("./gardssalg-claim") as typeof import("./gardssalg-claim")).isGardssalgProviderClaimed(providerId);
+  } catch {
+    return false;
+  }
+}
+
 // Producer: outcome of the guest's decision on a suggested time.
 export async function sendGuestDecisionToProducer(
   booking: GardssalgBooking,
@@ -1615,7 +1635,7 @@ export async function sendGuestDecisionToProducer(
 <p>${nbText("greeting.producer")}</p>
 <p>${nbText("producer.guestAccepted.body", { gjest: escEmailHtml(booking.guest_name), ref: booking.booking_ref })}</p>
 <p>${nbText("producer.guestAccepted.time", { tid: `<strong>${slotFormatted}</strong>` })}</p>
-<p>${nbText("producer.guestAccepted.attendance")}</p>
+<p>${nbText(producerOwnerDashboardOn(booking.provider_id) ? "producer.guestAccepted.attendanceDashboard" : "producer.guestAccepted.attendance")}</p>
 <p>${signoffHtml()}</p>`.trim()
       : `
 <p>${nbText("greeting.producer")}</p>

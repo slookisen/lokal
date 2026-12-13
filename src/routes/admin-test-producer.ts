@@ -42,6 +42,21 @@
 //     the link through the normal owner flow. The page also needs
 //     OWNER_FEATURES_ALLOWED_SUBJECTS=rfb:<id> (an env change, not done here).
 //     Without `owner_email` the behaviour and response are unchanged.
+//   * mode "webshop_product" (A2A dev-request 2026-11-21-rfb-kjop-i-nettbutikken-
+//     for-produsenter-med-egen-butikk, AK5) — needs NO e-mail and touches only
+//     an EXISTING fixture (none → 409 no_test_fixture: arm one first). Upserts
+//     the product «Testvare med nettbutikklenke (kun test)» as an owner-approved
+//     import row (source 'owner_import', owner_confirmed_at, fetched_at, 49 kr,
+//     in_stock) whose source_url is a page on the fixture's OWN website, so the
+//     row passes the link rule (services/webshop-link.ts) and the owner can
+//     switch «Send kunden til nettbutikken min» on. Optional `website` (an
+//     http(s) address) first sets agent_knowledge.website on the fixture; without
+//     it the stored website is used (none → 409 no_website). The link rule itself
+//     is NOT touched: the write is checked with webshopProductLink() inside the
+//     transaction and rolled back if the row does not pass. `email` and
+//     `owner_email` are not read (owner_email → 400, as for retire). The response
+//     carries `webshop` { product_id, source_url, website, has_webshop_links }.
+//     Mode "retire" leaves this product as it is (the fixture is inactive then).
 //   * mode "retire" — is_active=0 and the product out_of_stock. A later "arm"
 //     re-arms it (idempotent both ways). Retire leaves the owner login as is.
 //
@@ -73,6 +88,7 @@ import { isEligibleForRealOrder } from "../services/cart-service";
 import { invalidateSitemapCache } from "./seo";
 import { customerRuleSql } from "../services/customer-rule";
 import { isSubjectAllowedForOwnerFeatures } from "../owner-features/allowlist";
+import { hasWebshopLinks, webshopProductLink } from "../services/webshop-link";
 
 const router = Router();
 
@@ -124,7 +140,12 @@ function fixturePin(alias?: string): string {
 }
 const FIXTURE_PIN = fixturePin();
 
-type Mode = "arm" | "retire";
+/** «Kjøp i nettbutikken» AK5: the fixture's one product with a link to its own web shop. */
+export const TEST_FIXTURE_WEBSHOP_PRODUCT_NAME = "Testvare med nettbutikklenke (kun test)";
+const TEST_FIXTURE_WEBSHOP_PRODUCT_NAME_NORM = TEST_FIXTURE_WEBSHOP_PRODUCT_NAME.toLowerCase().trim().replace(/\s+/g, " ");
+export const TEST_FIXTURE_WEBSHOP_PRODUCT_PATH = "/kun-test/testvare-med-nettbutikklenke";
+
+type Mode = "arm" | "retire" | "webshop_product";
 type Target = "existing" | "adopt_legacy" | "create";
 
 interface FixtureRow {
@@ -378,6 +399,141 @@ function applyPlan(
   return tx();
 }
 
+/** An http(s) website as a URL (a bare «gard.no» gets https://), or null. */
+function parseFixtureWebsite(raw: string | null | undefined): URL | null {
+  const s = typeof raw === "string" ? raw.trim() : "";
+  if (!s || s.length > 500 || /[\x00-\x20\x7f]/.test(s)) return null;
+  let u: URL;
+  try {
+    u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(s) ? s : `https://${s}`);
+  } catch {
+    return null;
+  }
+  if ((u.protocol !== "http:" && u.protocol !== "https:") || u.username || u.password) return null;
+  // A domain name only: no IP literal, no internal host, no trailing dot.
+  if (!/^([a-z0-9-]+\.)+[a-z][a-z0-9-]*$/i.test(u.hostname)) return null;
+  return u;
+}
+
+interface WebshopProductRow {
+  id: string;
+  source: string | null;
+  source_url: string | null;
+  owner_confirmed_at: string | null;
+  availability: string | null;
+}
+
+function readWebshopProduct(db: ReturnType<typeof getDb>, agentId: string): WebshopProductRow | undefined {
+  return db
+    .prepare(`SELECT id, source, source_url, owner_confirmed_at, availability FROM products WHERE agent_id = ? AND name_norm = ?`)
+    .get(agentId, TEST_FIXTURE_WEBSHOP_PRODUCT_NAME_NORM) as WebshopProductRow | undefined;
+}
+
+function readWebsite(db: ReturnType<typeof getDb>, agentId: string): string | null {
+  const k = db.prepare(`SELECT website FROM agent_knowledge WHERE agent_id = ?`).get(agentId) as { website: string | null } | undefined;
+  return k?.website ?? null;
+}
+
+/** Per-field changes of mode "webshop_product" (or what it would change). Pure. */
+function planWebshopChanges(
+  storedWebsite: string | null,
+  newWebsite: string | null,
+  product: WebshopProductRow | undefined,
+  sourceUrl: string,
+  nowIso: string,
+): Change[] {
+  const changes: Change[] = [];
+  const push = (field: string, oldV: unknown, newV: unknown) => {
+    if (str(oldV) !== str(newV)) changes.push({ field, old: str(oldV), new: str(newV) });
+  };
+  const n = TEST_FIXTURE_WEBSHOP_PRODUCT_NAME;
+  if (newWebsite !== null) push("agent_knowledge.website", storedWebsite, newWebsite);
+  push(`product_source:${n}`, product?.source ?? null, "owner_import");
+  push(`product_source_url:${n}`, product?.source_url ?? null, sourceUrl);
+  push(`product_owner_confirmed_at:${n}`, product?.owner_confirmed_at ?? null, product?.owner_confirmed_at ?? nowIso);
+  push(`product_availability:${n}`, product?.availability ?? null, "in_stock");
+  return changes;
+}
+
+type WebshopPlan =
+  | { ok: true; website: string; sourceUrl: string; changes: Change[] }
+  | { ok: false; status: number; body: Record<string, unknown> };
+
+/** The website the link goes to and the product page on it. Read-only. */
+function planWebshopProduct(db: ReturnType<typeof getDb>, agentId: string, newWebsite: string | null, nowIso: string): WebshopPlan {
+  const stored = readWebsite(db, agentId);
+  const site = parseFixtureWebsite(newWebsite ?? stored);
+  if (!site) {
+    return {
+      ok: false,
+      status: 409,
+      body: { error: "no_website", detail: "Testprodusenten har ikke et brukbart nettsted. Oppgi { website } — ingenting er endret." },
+    };
+  }
+  const sourceUrl = `${site.origin}${TEST_FIXTURE_WEBSHOP_PRODUCT_PATH}`;
+  return {
+    ok: true,
+    website: newWebsite ?? (stored as string),
+    sourceUrl,
+    changes: planWebshopChanges(stored, newWebsite, readWebshopProduct(db, agentId), sourceUrl, nowIso),
+  };
+}
+
+/**
+ * Mode "webshop_product" in ONE transaction: optional website, the product
+ * upsert, the link-rule check and one audit row per changed field. Every
+ * write repeats the fixture pin. Throws (nothing committed) on a guard miss
+ * or when the written row does not pass the link rule.
+ */
+function applyWebshopProduct(
+  db: ReturnType<typeof getDb>,
+  id: string,
+  newWebsite: string | null,
+): { changes: Change[]; productId: string; sourceUrl: string; website: string } {
+  const tx = db.transaction(() => {
+    if (!isTestFixtureRow(readRow(db, id))) throw new FixtureGuardError("row is no longer a test fixture");
+    const nowIso = new Date().toISOString();
+    const plan = planWebshopProduct(db, id, newWebsite, nowIso);
+    if (!plan.ok) throw new FixtureGuardError("the fixture has no usable website");
+    if (newWebsite !== null) {
+      db.prepare(`INSERT OR IGNORE INTO agent_knowledge (agent_id) SELECT id FROM agents WHERE id = ? AND ${FIXTURE_PIN}`).run(id);
+      const w = db
+        .prepare(`UPDATE agent_knowledge SET website = ? WHERE agent_id = ? AND agent_id IN (SELECT id FROM agents WHERE ${FIXTURE_PIN})`)
+        .run(newWebsite, id);
+      if (w.changes !== 1) throw new FixtureGuardError("fixture pin matched no agent_knowledge row");
+    }
+    db.prepare(
+      `INSERT INTO products (id, agent_id, name, name_norm, unit, price_nok, currency, availability, category,
+                             source, source_url, owner_confirmed_at, fetched_at,
+                             availability_updated_at, availability_source, created_at, updated_at)
+       SELECT ?, a.id, ?, ?, 'stk', 49, 'NOK', 'in_stock', 'Grønnsaker', 'owner_import', ?, ?, ?, ?, 'admin_producer_confirmed', datetime('now'), datetime('now')
+         FROM agents a WHERE a.id = ? AND ${fixturePin("a")}
+       ON CONFLICT(agent_id, name_norm) DO UPDATE SET
+         source = 'owner_import',
+         source_url = excluded.source_url,
+         owner_confirmed_at = COALESCE(products.owner_confirmed_at, excluded.owner_confirmed_at),
+         fetched_at = excluded.fetched_at,
+         price_nok = COALESCE(products.price_nok, 49),
+         availability = 'in_stock',
+         availability_updated_at = excluded.availability_updated_at,
+         availability_source = 'admin_producer_confirmed',
+         updated_at = datetime('now')`,
+    ).run(randomUUID(), TEST_FIXTURE_WEBSHOP_PRODUCT_NAME, TEST_FIXTURE_WEBSHOP_PRODUCT_NAME_NORM, plan.sourceUrl, nowIso, nowIso, nowIso, id);
+    const after = readWebshopProduct(db, id);
+    if (!after) throw new FixtureGuardError("fixture pin matched no row");
+    // The link rule is the judge, not this route: no link → nothing is committed.
+    if (!webshopProductLink(db, id, after.id)) throw new FixtureGuardError("the product does not pass the link rule");
+    const audit = db.prepare(
+      `INSERT INTO agent_knowledge_audit
+         (id, agent_id, field_name, old_value, new_value, changed_by, changed_by_email, changed_at, notes)
+       VALUES (?, ?, ?, ?, ?, 'admin', NULL, datetime('now'), 'admin/test-producer webshop_product (existing)')`,
+    );
+    for (const c of plan.changes) audit.run(randomUUID(), id, c.field, c.old, c.new);
+    return { changes: plan.changes, productId: after.id, sourceUrl: plan.sourceUrl, website: plan.website };
+  });
+  return tx();
+}
+
 function isValidEmailShape(v: string): boolean {
   return !!v && v.length <= 254 && EMAIL_SHAPE_RE.test(v) && !/[\x00-\x1f\x7f]/.test(v);
 }
@@ -408,12 +564,16 @@ function parseApply(req: Request): boolean {
 
 router.post("/", (req: Request, res: Response) => {
   if (!requireAdmin(req, res)) return;
-  const body = (req.body ?? {}) as { mode?: unknown; email?: unknown; agent_id?: unknown; owner_email?: unknown };
+  const body = (req.body ?? {}) as { mode?: unknown; email?: unknown; agent_id?: unknown; owner_email?: unknown; website?: unknown };
   const apply = parseApply(req);
 
-  const mode: Mode | null = body.mode === undefined || body.mode === "arm" ? "arm" : body.mode === "retire" ? "retire" : null;
+  const mode: Mode | null =
+    body.mode === undefined || body.mode === "arm" ? "arm"
+    : body.mode === "retire" ? "retire"
+    : body.mode === "webshop_product" ? "webshop_product"
+    : null;
   if (!mode) {
-    res.status(400).json({ error: "mode må være 'arm' (standard) eller 'retire'" });
+    res.status(400).json({ error: "mode må være 'arm' (standard), 'retire' eller 'webshop_product'" });
     return;
   }
   if (body.agent_id !== undefined && (typeof body.agent_id !== "string" || !body.agent_id.trim())) {
@@ -428,6 +588,11 @@ router.post("/", (req: Request, res: Response) => {
   const resolved = resolveTarget(db, agentId, mode);
   if (!resolved.ok) {
     res.status(resolved.status).json({ success: false, dry_run: !apply, ...resolved.body });
+    return;
+  }
+
+  if (body.website !== undefined && mode !== "webshop_product") {
+    res.status(400).json({ error: "website er bare gyldig med mode 'webshop_product'" });
     return;
   }
 
@@ -454,6 +619,59 @@ router.post("/", (req: Request, res: Response) => {
   }
 
   const { target, row } = resolved;
+
+  if (mode === "webshop_product") {
+    let newWebsite: string | null = null;
+    if (body.website !== undefined) {
+      const site = parseFixtureWebsite(typeof body.website === "string" ? body.website : "");
+      if (!site) {
+        res.status(400).json({ error: "website må være en gyldig http(s)-adresse" });
+        return;
+      }
+      newWebsite = site.origin;
+    }
+    if (target !== "existing" || !row) {
+      res.status(409).json({
+        success: false,
+        dry_run: !apply,
+        error: "no_test_fixture",
+        detail: "mode 'webshop_product' krever en eksisterende testprodusent (kjør mode 'arm' først) — ingenting er endret.",
+      });
+      return;
+    }
+    const plan = planWebshopProduct(db, row.id, newWebsite, new Date().toISOString());
+    if (!plan.ok) {
+      res.status(plan.status).json({ success: false, dry_run: !apply, ...plan.body });
+      return;
+    }
+    if (!apply) {
+      res.json({ success: true, dry_run: true, mode, target, agent_id: row.id, changes: plan.changes });
+      return;
+    }
+    try {
+      const out = applyWebshopProduct(db, row.id, newWebsite);
+      res.json({
+        success: true,
+        dry_run: false,
+        mode,
+        target,
+        agent_id: row.id,
+        changes: out.changes,
+        audit_rows: out.changes.length,
+        webshop: {
+          product_id: out.productId,
+          name: TEST_FIXTURE_WEBSHOP_PRODUCT_NAME,
+          source_url: out.sourceUrl,
+          website: out.website,
+          has_webshop_links: hasWebshopLinks(db, row.id),
+        },
+      });
+    } catch (e: any) {
+      const guard = e instanceof FixtureGuardError;
+      res.status(guard ? 409 : 500).json({ success: false, dry_run: false, error: guard ? "fixture_guard_refused" : "write_failed", detail: e?.message ?? String(e) });
+    }
+    return;
+  }
 
   if (!apply) {
     const changes = planChanges(target, mode, row, row ? readProduct(db, row.id) : undefined, email, ownerEmail);

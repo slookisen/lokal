@@ -11138,7 +11138,9 @@ router.post("/admin/gardssalg-claim-revoke", requireAdmin, (req: Request, res: R
 //   POST /admin/gardssalg-self-registered-review-queue-approve { providerId }
 //   POST /admin/gardssalg-self-registered-review-queue-reject  { providerId, note? }
 //        404 provider_not_found · 409 not_pending_review / already_approved /
-//        already_rejected / registration_not_found · 400 bad body.
+//        already_rejected / registration_not_found · 409 email_not_confirmed
+//        (approve only: the submitter never confirmed the e-mail code;
+//        nothing changes) · 400 bad body.
 //        The decision is stored first; the mail after it (loginLinkSent /
 //        mailSent false on a failed send) never turns into a 500 to retry
 //        into a 409 — the RFB approve's rule.
@@ -19913,11 +19915,11 @@ export type GardssalgOutreachEligibility =
       // and the template GARDSSALG_OUTREACH_TEMPLATE_BY_ROUND names for that round.
       touch_round: number;
       template: GardssalgOutreachTemplate;
-      // Grep 7 (dev-request 2026-08-19-kursjustering-drikkefunnel-llm-og-supply,
-      // Daniel 2026-08-20): the cross-platform 60-day cooldown no longer BLOCKS —
-      // a recent RFB send to the same address is reported here instead, so
-      // daily-prep/reports keep the pattern observable (both platforms share the
-      // literal From address, so complaints/bounces pool on one domain).
+      // Grep 7 (Daniel 2026-08-20) used these to surface a recent RFB send to the
+      // same address on an eligible row. Since dev-request 2026-12-04-kryssplattform-
+      // lik-epost-sperrer-begge-veier (V4-A) such a send BLOCKS instead, so
+      // computeGardssalgOutreachSendEligibility no longer sets them; the optional
+      // fields stay for readers that still reference them.
       cross_platform_recent?: true;
       cross_platform_last_sent_at?: string;
       cross_platform_by?: string;
@@ -20784,51 +20786,45 @@ export function computeGardssalgOutreachSendEligibility(
     }
 
     // ── Cross-platform history: read-only, existing RFB outreach_sent_log.
-    // Grep 7 (dev-request 2026-08-19-kursjustering-drikkefunnel-llm-og-supply,
-    // Daniels beslutning 2026-08-20, ordrett i daniel-responses/2026-08-20-go-
-    // kryssplattform-og-discovery-sloyfe.md): this used to be a BLOCKING
-    // 60-day cooldown keyed on the recipient address; Daniel removed it — the
-    // two platforms are distinct products and may both mail a producer.
-    // Blocklist and each lane's OWN cooldown (the experience_outreach_sent_log
-    // check just above) apply unchanged. The residual risk named in that
-    // dev-request (both platforms share the literal From address
-    // kontakt@rettfrabonden.com, so one recipient can get two cold emails that
-    // read as one sender, and bounces/complaints pool on one domain's
-    // reputation) is deliberately kept OBSERVABLE rather than enforced: the
-    // lookup stays, and a recent cross-platform send is surfaced on the
-    // ELIGIBLE row as cross_platform_recent so daily-prep and run reports can
-    // show the overlap if reply/complaint rates ever diverge.
+    // dev-request 2026-12-04-kryssplattform-lik-epost-sperrer-begge-veier
+    // (Daniel 2026-12-04, V4-A, daniel-responses/2026-12-04-live-svar-
+    // holdelisten-k1-v1-v8-rester-o1.md): if another platform (RFB) has cold-
+    // mailed this producer within the cooldown window, Opplevagent does NOT
+    // send during that window. This replaces the 2026-08-20 decision (Grep 7,
+    // daniel-responses/2026-08-20-go-kryssplattform-og-discovery-sloyfe.md)
+    // that an exact-address hit was informational only (cross_platform_recent
+    // on an eligible row); that same-row exception is gone.
     //
-    // dev-request 2026-10-08-kryssplattform-karantene-produsent-og-domene:
-    // the lookup now recognises the same PRODUCER, not only the same address
-    // (cross-platform-match.ts: e-mail domain unless free-mail, website, org.nr).
-    // The exact-address hit keeps its informational behaviour above (Daniel
-    // 2026-08-20); a hit on domain / website / org_nr is the Druehagen case —
-    // two addresses, one producer — and BLOCKS, reported with `match`.
-    if (!rfbSendIndex) rfbSendIndex = getRfbSendIndexForOpplevagent(getRfbDb(), cooldownCutoff);
-    const crossIdentity = buildCrossPlatformIdentity({ email, website: providerRow?.hjemmeside, orgNr: providerRow?.org_nr });
-    const crossFound = rfbSendIndex.find(crossIdentity);
-    // The producer-level lookup skips the exact-address key, so a same-address row (e.g. our own
-    // mirrored send) cannot shadow a domain / website / org.nr hit from a different row.
-    const crossBlock = rfbSendIndex.findProducerMatch(crossIdentity);
-    // A producer hit from the SAME row as the exact-address hit is still just the informational
-    // address overlap (Daniel 2026-08-20); only a different row proves a second address.
-    if (crossBlock && !(crossFound && crossFound.match === "email" && crossBlock.hit === crossFound.hit)) {
+    // Every match rule BLOCKS (cross-platform-match.ts, dev-request 2026-10-08-
+    // kryssplattform-karantene-produsent-og-domene): exact e-mail, e-mail
+    // domain unless free-mail, website, org.nr. Precedence is the fixed order
+    // of CrossPlatformIndex.find — email, then domain, website, org_nr — and
+    // `match` reports the first rule that hits (so an exact-address hit is
+    // always reported as "email", even when a domain hit also exists).
+    //
+    // Opplevagent's own sends are mirrored into outreach_sent_log with vertical
+    // 'experiences'; those rows are excluded from this index, so a row's own
+    // earlier send never becomes a cross-platform block. Opplevagent's own
+    // history is the own-table cooldown just above.
+    if (!rfbSendIndex) {
+      rfbSendIndex = getRfbSendIndexForOpplevagent(getRfbDb(), cooldownCutoff, { excludeVerticals: ["experiences"] });
+    }
+    const crossHit = rfbSendIndex.find(
+      buildCrossPlatformIdentity({ email, website: providerRow?.hjemmeside, orgNr: providerRow?.org_nr }),
+    );
+    if (crossHit) {
       out.push({
         provider_id: providerId,
         eligible: false,
         status: "skipped",
         reason: "cooldown_suppressed",
-        last_sent_at: crossBlock.hit.last_sent_at,
-        suppressed_by: crossBlock.hit.vertical_id,
+        last_sent_at: crossHit.hit.last_sent_at,
+        suppressed_by: crossHit.hit.vertical_id,
         cross_platform: true,
-        match: crossBlock.match,
+        match: crossHit.match,
       });
       continue;
     }
-    const crossPrior = crossFound
-      ? { sent_at: crossFound.hit.last_sent_at, vertical_id: crossFound.hit.vertical_id }
-      : undefined;
 
     // Flag OFF: eligible today, but the full suppression would hold it back.
     recordGardssalgFullSuppressionShadow(opts?.fullSuppressionShadow, providerId, providerRow?.navn ?? null, pendingShadow);
@@ -20842,13 +20838,6 @@ export function computeGardssalgOutreachSendEligibility(
       epost: email,
       touch_round: touchRound,
       template,
-      ...(crossPrior
-        ? {
-            cross_platform_recent: true as const,
-            cross_platform_last_sent_at: crossPrior.sent_at,
-            cross_platform_by: crossPrior.vertical_id,
-          }
-        : {}),
     });
   }
 
@@ -21616,10 +21605,11 @@ export type GardssalgOutreachSendResultRow = {
   // on `blocklisted` / `replied_cross_platform` skips, the key / verticals that matched.
   blocklist_matched_on?: GardssalgBlocklistMatchedOn;
   reply_verticals?: string[];
-  // Grep 7 (2026-08-19-kursjustering-drikkefunnel-llm-og-supply): the
-  // cross-platform cooldown no longer blocks; on ELIGIBLE rows a recent
-  // RFB send to the same address is surfaced through these informational
-  // fields instead (see the eligibility function's own doc comment).
+  // Grep 7 (2026-08-19-kursjustering-drikkefunnel-llm-og-supply) surfaced a
+  // recent same-address RFB send here on would_send rows. Since dev-request
+  // 2026-12-04-kryssplattform-lik-epost-sperrer-begge-veier (Daniel V4-A) that
+  // send blocks (cooldown_suppressed, cross_platform, match), so these
+  // optional fields are no longer populated; kept for compatibility.
   cross_platform_recent?: true;
   cross_platform_last_sent_at?: string;
   cross_platform_by?: string;

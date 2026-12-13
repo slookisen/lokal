@@ -837,9 +837,9 @@ export async function runAdminOrderStatsTests(opts: { log?: boolean } = {}): Pro
         const before = (await req("GET", `/admin/api/ordre/oversikt?plattform=alle&${P}`, K)).body;
         const eAlle = before.eiere;
         assertEq(eAlle.vindu_dager, 7, "eiere: vindu_dager = 7");
-        assertEq(eAlle.rfb, { tatt_over: 7, nye_7d: 3, bestilling_paa: 3, test: { tatt_over: 2, bestilling_paa: 1 } },
+        assertEq(eAlle.rfb, { tatt_over: 7, nye_7d: 3, bestilling_paa: 3, test: { tatt_over: 2, bestilling_paa: 1 }, utsendingssvar_7d: 0 },
           "eiere rfb: tatt_over/nye_7d/bestilling_paa/test (inactive excluded, 8 days not in nye_7d, both timestamp formats)");
-        assertEq(eAlle.gardssalg, { tatt_over: 7, nye_7d: 3, bookbare: 1, test: { tatt_over: 1 } },
+        assertEq(eAlle.gardssalg, { tatt_over: 7, nye_7d: 3, bookbare: 1, test: { tatt_over: 1 }, utsendingssvar_7d: 0 },
           "eiere gardssalg: tatt_over/nye_7d/bookbare/test");
         // Same numbers regardless of periode (they do not follow it).
         const other = (await req("GET", `/admin/api/ordre/oversikt?plattform=alle&fra=2026-01-01&til=2026-01-05`, K)).body;
@@ -872,6 +872,69 @@ export async function runAdminOrderStatsTests(opts: { log?: boolean } = {}): Pro
         routeMod.__setAdminOrderStatsTestDbs(db, exp);
         try { db3.close(); } catch { /* best-effort */ }
         try { exp3.close(); } catch { /* best-effort */ }
+      }
+    }
+
+    // ── Utfall S2b: utsendingssvar_7d («replies to our outreach, last 7 days») ──
+    {
+      const db4 = new Database(":memory:");
+      const exp4 = new Database(":memory:");
+      try {
+        initMod.__initSchemaForTesting(db4 as any);
+        expInit.initExperiencesSchema(exp4);
+        // NOW = 2026-11-08T12:00Z → the 7-day cutoff is 2026-11-01 12:00:00.
+        db4.prepare(`INSERT INTO crm_contacts (id, type, email) VALUES ('c-s2b', 'marketing', 'kontakt@produsent-eksempel.no')`).run();
+        let mid = 0;
+        type M = [dir: "in" | "out", ts: string, raw?: string];
+        const thread = (id: string, category: string, vertical: string, msgs: M[]) => {
+          db4.prepare(`INSERT INTO crm_threads (id, contact_id, category, vertical_id) VALUES (?, 'c-s2b', ?, ?)`).run(id, category, vertical);
+          for (const [dir, ts, raw] of msgs) {
+            // Outbound rows carry sent_at; inbound rows only received_at (as in production).
+            db4.prepare(`INSERT INTO crm_messages (id, thread_id, direction, from_email, sent_at, received_at, raw_metadata) VALUES (?, ?, ?, 'x@produsent-eksempel.no', ?, ?, ?)`)
+              .run("m" + (++mid), id, dir, dir === "out" ? ts : null, ts, raw ?? "{}");
+          }
+        };
+        const OUT: M = ["out", "2026-10-20T08:00:00.000Z"];
+        thread("s-ok", "marketing", "rfb", [OUT, ["in", "2026-11-07T10:00:00.000Z"]]);                       // counts
+        thread("s-old", "marketing", "rfb", [OUT, ["in", "2026-10-25 10:00:00"]]);                           // reply older than 7 d
+        thread("s-auto1", "marketing", "rfb", [OUT, ["in", "2026-11-07 10:00:00", '{"automated": true}']]);  // auto-reply
+        thread("s-auto2", "marketing", "rfb", [OUT, ["in", "2026-11-07 10:00:00", '{"automated": 1}']]);     // auto-reply
+        thread("s-mixed", "marketing", "rfb", [OUT, ["in", "2026-10-22 10:00:00"], ["in", "2026-11-07 10:00:00", '{"automated": 1}']]); // recent one is auto, human one is old
+        thread("s-pitch", "marketing", "rfb", [["in", "2026-11-06 10:00:00"], ["out", "2026-11-06 11:00:00"]]); // inbound sales pitch
+        thread("s-innk", "innkommende", "rfb", [OUT, ["in", "2026-11-07 10:00:00"]]);                       // not marketing
+        thread("s-dup", "marketing", "rfb", [OUT, ["in", "2026-11-06 10:00:00"], ["in", "2026-11-07T10:00:00Z"]]); // two replies, counts once
+        thread("s-b-at", "marketing", "rfb", [OUT, ["in", "2026-11-01 12:00:00"]]);                          // exactly at the cutoff: counts
+        thread("s-b-in", "marketing", "rfb", [OUT, ["in", "2026-11-01T12:00:01Z"]]);                         // 1 s inside, ISO: counts
+        thread("s-b-out-iso", "marketing", "rfb", [OUT, ["in", "2026-11-01T11:59:59Z"]]);                    // 1 s outside, ISO: no (a text compare against ' ' would say yes)
+        thread("s-b-out-sql", "marketing", "rfb", [OUT, ["in", "2026-11-01 11:59:59"]]);                     // 1 s outside, SQLite format: no
+        thread("x-ok1", "marketing", "experiences", [OUT, ["in", "2026-11-07 10:00:00"]]);                   // counts for gardssalg only
+        thread("x-ok2", "marketing", "experiences", [OUT, ["in", "2026-11-05T10:00:00Z"]]);
+        thread("x-old", "marketing", "experiences", [OUT, ["in", "2026-10-25 10:00:00"]]);
+        routeMod.__setAdminOrderStatsTestDbs(db4, exp4);
+
+        const body = (await req("GET", `/admin/api/ordre/oversikt?plattform=alle&${P}`, K)).body;
+        assertEq(body.eiere.rfb.utsendingssvar_7d, 4, "S2b rfb: counts outreach threads with a human reply in 7 d (not old / auto / pitch / non-marketing / other vertical; duplicates once; cutoff inclusive, mixed formats)");
+        assertEq(body.eiere.gardssalg.utsendingssvar_7d, 2, "S2b gardssalg: only vertical_id experiences threads count");
+        assertTrue(!("utsendingssvar_merknad" in body.eiere.rfb) && !("utsendingssvar_merknad" in body.eiere.gardssalg), "S2b: no merknad when the read works");
+        // Does not follow periode.
+        const other = (await req("GET", `/admin/api/ordre/oversikt?plattform=alle&fra=2026-01-01&til=2026-01-05`, K)).body;
+        assertEq(other.eiere, body.eiere, "S2b: independent of periode");
+        const rfbOnly = (await req("GET", `/admin/api/ordre/oversikt?plattform=rfb&${P}`, K)).body;
+        assertTrue(rfbOnly.eiere.rfb.utsendingssvar_7d === 4 && !("gardssalg" in rfbOnly.eiere), "S2b: plattform=rfb has no gardssalg key");
+        assertTrue(!/@|thread|s-ok|x-ok/i.test(JSON.stringify(body.eiere)), "S2b: output holds only the integers (no address, name or thread id)");
+        assertEq(svc.computeOutreachReplies7d(db4 as any, "rfb", NOW), 4, "S2b service: rfb");
+        assertEq(svc.computeOutreachReplies7d(db4 as any, "experiences", NOW), 2, "S2b service: experiences");
+
+        // CRM read failure: only the new number turns null, owner counts stay numbers.
+        db4.exec("DROP TABLE crm_messages");
+        const fail = (await req("GET", `/admin/api/ordre/oversikt?plattform=alle&${P}`, K)).body.eiere;
+        assertTrue(fail.rfb.utsendingssvar_7d === null && typeof fail.rfb.utsendingssvar_merknad === "string" && fail.rfb.utsendingssvar_merknad.length > 0, "S2b: CRM failure -> rfb utsendingssvar_7d null + merknad");
+        assertTrue(fail.gardssalg.utsendingssvar_7d === null && typeof fail.gardssalg.utsendingssvar_merknad === "string", "S2b: CRM failure -> gardssalg utsendingssvar_7d null + merknad");
+        assertTrue(typeof fail.rfb.tatt_over === "number" && typeof fail.rfb.nye_7d === "number" && typeof fail.gardssalg.tatt_over === "number" && typeof fail.gardssalg.bookbare === "number", "S2b: CRM failure leaves the owner counts as numbers");
+      } finally {
+        routeMod.__setAdminOrderStatsTestDbs(db, exp);
+        try { db4.close(); } catch { /* best-effort */ }
+        try { exp4.close(); } catch { /* best-effort */ }
       }
     }
 

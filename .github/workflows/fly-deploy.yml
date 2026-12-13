@@ -24,6 +24,12 @@ on:
   pull_request:
     branches:
       - main                 # build-check runs on PRs to main; deploy is gated below
+  schedule:
+    # Deploy windows for the fleet's merges (dev-request 2026-10-08-deployvinduer-
+    # for-flaatens-merger): every 3 hours around the clock (Daniel 2026-11-13),
+    # except 09:00 UTC, which falls inside the 06:30-09:30 UTC send window; the
+    # decision script enforces that window too. Deploys only if main HEAD != prod.
+    - cron: "0 0,3,6,12,15,18,21 * * *"
   workflow_dispatch:       # lets you trigger manually from Actions tab
     inputs:
       force:
@@ -128,6 +134,9 @@ jobs:
     needs: [build-check]
     # Only deploy on push to main / manual dispatch — PR runs only the gate.
     if: github.event_name != 'pull_request'
+    permissions:
+      contents: read
+      pull-requests: read      # PR lookup for the deploy-window decision
     concurrency:
       group: fly-deploy-main
       cancel-in-progress: false   # don't abort a running deploy if a new push arrives
@@ -136,6 +145,54 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0   # the freshness check below needs the history to compare commits
+          # push/dispatch: the triggering commit. schedule: default branch HEAD
+          # (github.sha is main HEAD there, so freshness compares main HEAD).
+
+      # Deploy-window decision. Deploy NOW only for: PR merged by Daniel
+      # (slookisen), PR label deploy-nå, a Revert commit, manual dispatch by a
+      # human. Otherwise wait for the next 3-hourly schedule run (00/03/06/12/15/18/21 UTC). The fleet gate
+      # (fleet-auto-approve.yml) merges under GITHUB_TOKEN (no push event) and
+      # then dispatches this workflow; that dispatch has actor
+      # github-actions[bot] and is NOT manual: the PR lookup runs for it too and
+      # it is judged like a push of the same commit, so fleet merges wait for
+      # the window. PR lookup failure fails OPEN (deploys, with a warning), like
+      # the freshness check. Logic: scripts/deploy-window-decision.sh
+      # (tested by scripts/test-deploy-window-decision.sh).
+      - name: Decide deploy now or wait for window
+        id: decide
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT: ${{ github.event_name }}
+          ACTOR: ${{ github.actor }}
+          THIS_SHA: ${{ github.sha }}
+        run: |
+          set -u
+          SUBJECT=$(git log -1 --format=%s "$THIS_SHA" 2>/dev/null || true)
+          PR_LOOKUP=ok; PR_COUNT=0; PR_MERGED_BY=""; PR_LABELS=""
+          if [ "$EVENT" = "push" ] || { [ "$EVENT" = "workflow_dispatch" ] && [ "$ACTOR" = "github-actions[bot]" ]; }; then
+            if PRS=$(gh api "repos/${{ github.repository }}/commits/${THIS_SHA}/pulls" 2>/dev/null) \
+               && PR_DETAIL=$(for n in $(echo "$PRS" | jq -r '.[].number'); do gh api "repos/${{ github.repository }}/pulls/$n"; done | jq -s '.'); then
+              PR_COUNT=$(echo "$PR_DETAIL" | jq 'length')
+              PR_MERGED_BY=$(echo "$PR_DETAIL" | jq -r '.[].merged_by.login // empty')
+              PR_LABELS=$(echo "$PR_DETAIL" | jq -r '.[].labels[].name')
+            else
+              PR_LOOKUP=failed
+            fi
+          fi
+          LIVE_SHA=$(curl -sf --max-time 10 https://rettfrabonden.com/health | jq -r '.git_sha // empty' 2>/dev/null || true)
+          RESULT=$(EVENT="$EVENT" ACTOR="$ACTOR" SUBJECT="$SUBJECT" PR_LOOKUP="$PR_LOOKUP" \
+            PR_COUNT="$PR_COUNT" PR_MERGED_BY="$PR_MERGED_BY" PR_LABELS="$PR_LABELS" \
+            NOW_HHMM="$(date -u +%H%M)" LIVE_SHA="$LIVE_SHA" THIS_SHA="$THIS_SHA" \
+            bash scripts/deploy-window-decision.sh)
+          echo "$RESULT"
+          DEPLOY=$(echo "$RESULT" | sed -E 's/^deploy=([a-z]+).*/\1/')
+          echo "deploy=$DEPLOY" >> "$GITHUB_OUTPUT"
+          if [ "$PR_LOOKUP" = "failed" ]; then
+            echo "::warning::PR lookup via GitHub API failed; deploy decision fell back to fail-open."
+          fi
+          if [ "$DEPLOY" != "true" ]; then
+            echo "Deploy: venter på deployvindu (${RESULT#*reason=}). Neste vindu: hver 3. time (00, 03, 06, 12, 15, 18, 21 UTC; 09 UTC hoppes over pga. utsendingsvinduet)." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       # Serverheng skive 6 (A2A dev-request 2026-10-08-serverheng-hovedtraad-
       # oppstart-statistikk-samtaler). The concurrency group above runs one
@@ -153,6 +210,7 @@ jobs:
       # workflow dispatched on the older ref with force=true.
       - name: Skip if prod already runs a newer commit that contains this one
         id: freshness
+        if: steps.decide.outputs.deploy == 'true'
         run: |
           set -u
           THIS="${{ github.sha }}"
@@ -174,11 +232,12 @@ jobs:
           fi
 
       - name: Setup flyctl
-        if: steps.freshness.outputs.stale != 'true'
+        if: steps.decide.outputs.deploy == 'true' && steps.freshness.outputs.stale != 'true'
         uses: superfly/flyctl-actions/setup-flyctl@master
 
       - name: Deploy
-        if: steps.freshness.outputs.stale != 'true'
+        id: deploy
+        if: steps.decide.outputs.deploy == 'true' && steps.freshness.outputs.stale != 'true'
         # Pass --build-arg BUILD_REV so the Dockerfile's ARG/LABEL/RUN cache-bust
         # block actually invalidates the COPY src/ layer per commit. Without
         # this, Fly's remote builder reuses the cached layer indefinitely
@@ -188,11 +247,94 @@ jobs:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
 
       - name: Smoke test
-        if: steps.freshness.outputs.stale != 'true'
+        if: steps.decide.outputs.deploy == 'true' && steps.freshness.outputs.stale != 'true'
         run: |
           sleep 10
           curl -sf -o /dev/null -w "%{http_code}\n" https://rettfrabonden.com/healthz || \
             curl -sf -o /dev/null -w "%{http_code}\n" https://rettfrabonden.com/
+
+      # Post-deploy check, S1 of A2A dev-request
+      # 2026-12-03-deploy-roktest-med-automatisk-tilbakerulling: REPORT ONLY.
+      # This step never fails the job (continue-on-error + exit 0); S2 of the
+      # same dev-request adds the rollback on failure. Runs whenever the Deploy
+      # step itself succeeded, also if the smoke test above failed.
+      # 1. /health.git_sha on each of the three hosts must equal github.sha.
+      # 2. One fixed read-only GET probe per site must answer 200 with a full
+      #    HTML page (</html>). Routes: rettfrabonden.com /sok (src/routes/seo.ts),
+      #    opplevagent.no /kategori/:category (src/routes/experiences-seo.ts),
+      #    finn-tannlege.com /sok (src/routes/dental-seo.ts). GET only, no admin
+      #    key, no writes. The User-Agent starts with «RFB-», which
+      #    src/services/internal-traffic.ts counts as our own traffic.
+      # Up to 3 attempts, 60 s apart (about 3 min with curl time); a check that
+      # passes is not repeated.
+      - name: Post-deploy check (report only) — git_sha and read probes on all three hosts
+        if: always() && steps.deploy.outcome == 'success'
+        continue-on-error: true
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+        run: |
+          set +e
+          set -u
+          UA="RFB-PostDeployCheck/1.0 (read-only; fly-deploy.yml)"
+          HOSTS="rettfrabonden.com opplevagent.no finn-tannlege.com"
+          PROBES="https://rettfrabonden.com/sok?q=honning https://opplevagent.no/kategori/natur_friluft https://finn-tannlege.com/sok?q=oslo"
+          ATTEMPTS=3
+          declare -A SHA_OF SHA_OK PROBE_CODE PROBE_OK
+          for h in $HOSTS; do SHA_OF[$h]="none"; SHA_OK[$h]=0; done
+          for u in $PROBES; do PROBE_CODE[$u]="none"; PROBE_OK[$u]=0; done
+
+          attempt=0
+          while [ "$attempt" -lt "$ATTEMPTS" ]; do
+            attempt=$((attempt + 1))
+            pending=0
+            for h in $HOSTS; do
+              [ "${SHA_OK[$h]}" = "1" ] && continue
+              got=$(curl -s -A "$UA" --max-time 15 "https://$h/health" | jq -r '.git_sha // empty' 2>/dev/null)
+              SHA_OF[$h]="${got:-none}"
+              if [ "$got" = "$EXPECTED_SHA" ]; then SHA_OK[$h]=1; else pending=1; fi
+            done
+            for u in $PROBES; do
+              [ "${PROBE_OK[$u]}" = "1" ] && continue
+              body=$(mktemp)
+              code=$(curl -s -A "$UA" --max-time 30 -o "$body" -w "%{http_code}" "$u")
+              PROBE_CODE[$u]="${code:-000}"
+              if [ "$code" = "200" ] && grep -qi '</html>' "$body"; then PROBE_OK[$u]=1; else pending=1; fi
+              rm -f "$body"
+            done
+            echo "attempt $attempt/$ATTEMPTS: pending=$pending"
+            if [ "$pending" = "0" ]; then break; fi
+            if [ "$attempt" -lt "$ATTEMPTS" ]; then sleep 60; fi
+          done
+
+          failed=0
+          {
+            echo "### Post-deploy check (report only, roktest S1)"
+            echo ""
+            echo "Expected \`$EXPECTED_SHA\`, attempts used: $attempt/$ATTEMPTS"
+            echo ""
+            echo "| check | target | observed | result |"
+            echo "|---|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for h in $HOSTS; do
+            if [ "${SHA_OK[$h]}" = "1" ]; then r=pass; else r=fail; failed=1; fi
+            echo "post-deploy-check host=$h git_sha=${SHA_OF[$h]} expected=$EXPECTED_SHA result=$r"
+            echo "| git_sha | $h | \`${SHA_OF[$h]}\` | $r |" >> "$GITHUB_STEP_SUMMARY"
+          done
+          for u in $PROBES; do
+            if [ "${PROBE_OK[$u]}" = "1" ]; then r=pass; else r=fail; failed=1; fi
+            echo "post-deploy-check probe=$u http=${PROBE_CODE[$u]} result=$r"
+            echo "| probe | $u | HTTP ${PROBE_CODE[$u]} | $r |" >> "$GITHUB_STEP_SUMMARY"
+          done
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$failed" = "1" ]; then
+            echo "::warning::Post-deploy check found failures (report only in S1; nothing is rolled back)."
+            echo "post-deploy-check overall=fail"
+            echo "**Result: fail** (report only, nothing is rolled back)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "post-deploy-check overall=pass"
+            echo "**Result: pass**" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit 0
 
       - name: Notify platform — deploy.completed trigger
         # Posts to /platform/triggers/deploy.completed so platform-verifier
@@ -203,7 +345,7 @@ jobs:
         # (still recorded — dev mode).
         # Failure of this step does NOT fail the deploy — the deploy already
         # succeeded; this is just observability glue.
-        if: success() && steps.freshness.outputs.stale != 'true'
+        if: success() && steps.decide.outputs.deploy == 'true' && steps.freshness.outputs.stale != 'true'
         continue-on-error: true
         env:
           TRIGGER_HMAC_SECRET: ${{ secrets.TRIGGER_HMAC_SECRET }}

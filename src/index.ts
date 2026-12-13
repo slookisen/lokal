@@ -17,6 +17,7 @@ import { runWalCheckpoints, getWalSizes } from "./services/wal-maintenance";
 import { isNameFtsEnabled, syncAgentsNameFts } from "./services/name-search-fts";
 import { createOffsiteBackupTick, getOffsiteBackupHealth, OFFSITE_TICK_MS } from "./services/offsite-backup";
 import { getSearchConsolesHealth, startSearchConsoleScheduler } from "./services/search-console-fetch";
+import { startAiCitationPanelScheduler } from "./services/ai-citation/panel-job";
 import { loadConfigsAtBoot } from "./config/vertical-config";
 import {
   securityHeaders,
@@ -87,6 +88,7 @@ import adminRunsRoutes from "./routes/admin-runs";
 import adminDbTableSizesRoutes from "./routes/admin-db-table-sizes";
 import adminDbBackupRoutes, { diskUsage, createBackupAgeSweepTick, BACKUP_AGE_SWEEP_TICK_MS } from "./routes/admin-db-backup";
 import adminSearchConsolesRoutes from "./routes/admin-search-consoles";
+import adminAiCitationsRoutes from "./routes/admin-ai-citations";
 import adminConversationsTrafficClassRoutes from "./routes/admin-conversations-traffic-class";
 import adminCrossVerticalContactLookupRoutes from "./routes/admin-cross-vertical-contact-lookup";
 import adminCsChangeRequestsRoutes from "./routes/admin-cs-change-requests";
@@ -102,6 +104,7 @@ import { csAutosendEnabled, runCsAutosend } from "./services/cs-reply-proposals"
 import { csChangeRequestsEnabled, runCsChangeRequests } from "./services/cs-change-requests";
 import { rfbEnrichmentNightlyRouter } from "./routes/admin-rfb-enrichment-nightly";
 import { rfbStockFieldCheckRouter } from "./routes/admin-rfb-stock-field-check";
+import { rfbAboutNamesPersonRouter } from "./routes/admin-rfb-about-names-person";
 import {
   isRfbEnrichmentNightlyEnabled,
   tickRfbEnrichmentNightly,
@@ -159,6 +162,7 @@ import adminAgentsThemeSpamSweepRoutes from "./routes/admin-agents-theme-spam-sw
 import adminAgentsCategoryDescriptionProvenanceAuditRoutes from "./routes/admin-agents-category-description-provenance-audit";
 import adminAgentsFylkeContradictionAuditRoutes from "./routes/admin-agents-fylke-contradiction-audit";
 import adminAgentsFacebookTierShadowRoutes from "./routes/admin-agents-facebook-tier-shadow";
+import adminAgentsLocationCoherenceRoutes from "./routes/admin-agents-location-coherence";
 import adminDrinkCoverageRoutes from "./routes/admin-drink-coverage";
 import adminEnrichmentWritePauseRoutes from "./routes/admin-enrichment-write-pause";
 import adminAgentsDuplicateMergeRoutes from "./routes/admin-agents-duplicate-merge";
@@ -183,6 +187,7 @@ import adminAgentsClaimBackfillRoutes from "./routes/admin-agents-claim-backfill
 import adminAgentsTerminalReparkRoutes from "./routes/admin-agents-terminal-repark";
 import adminAgentsDuplicateSlugsRoutes from "./routes/admin-agents-duplicate-slugs";
 import adminOwnerGateImpactRoutes from "./routes/admin-owner-gate-impact";
+import adminCrossPlatformOverlapRoutes from "./routes/admin-cross-platform-overlap";
 import adminRfbWebsiteDiscoveryRoutes from "./routes/admin-rfb-website-discovery";
 import adminRfbBrregSelfSufficiencyRoutes from "./routes/admin-rfb-brreg-selfsufficiency";
 import adminPoolBlockerExplainRoutes from "./routes/admin-pool-blocker-explain";
@@ -220,6 +225,7 @@ import adminDebioCrossCheckRoutes from "./routes/admin-debio-cross-check";
 import adminSalgskanalRoutes from "./routes/admin-salgskanal";
 import adminJobsRoutes from "./routes/admin-jobs";
 import adminProductImportRoutes from "./routes/admin-product-import";
+import adminContactFormSurveyRoutes from "./routes/admin-contact-form-survey";
 import { productImportDryRunEnabled, resumeProductImportDryRunOnBoot } from "./services/product-import/dry-run";
 import { productAutoSyncEnabled } from "./services/product-import/auto-sync";
 import platformTriggersRoutes, { adminRouter as adminTriggersRoutes } from "./routes/platform-triggers";
@@ -1006,6 +1012,9 @@ app.get("/health", (req, res) => {
 // (A2A 2026-10-16-gsc-bing-ai-rapporter, S6c). Own router, mounted before the
 // analytics router below.
 app.use("/admin/analytics/search-consoles", adminLimiter, adminSearchConsolesRoutes);
+// GET /admin/analytics/ai-citations[/status] — the weekly AI citation panel
+// (A2A 2026-10-16-siteringspanel, S5a/S5b). Own router, before the analytics router.
+app.use("/admin/analytics/ai-citations", adminLimiter, adminAiCitationsRoutes);
 // Analytics admin endpoints
 app.use("/admin/analytics", analyticsRoutes);
 app.use("/admin/runs", adminLimiter, adminRunsRoutes);
@@ -1073,6 +1082,11 @@ app.use("/admin/agents/fylke-contradiction-audit", adminLimiter, adminAgentsFylk
 // RFB profiles that would lose address/phone agreement if facebook_official_page stopped
 // corroborating those fields. After S1b that rule is live, so it always reports would_lose=0. Mount BEFORE /admin/agents like the siblings above.
 app.use("/admin/agents/facebook-tier-shadow", adminLimiter, adminAgentsFacebookTierShadowRoutes);
+// GET /admin/agents/location-coherence (dev-request 2026-12-04-rfb-gamle-feil-i-sted-og-avstand,
+// S1): read-only counts + id list of active RFB producers whose address postnummer, stored
+// postnummer and city disagree, plus rows with coordinates but no geo_precision. No network,
+// no writes, no contact data. Mount BEFORE /admin/agents like the siblings above.
+app.use("/admin/agents/location-coherence", adminLimiter, adminAgentsLocationCoherenceRoutes);
 app.use("/admin/agents/drink-coverage", adminLimiter, adminDrinkCoverageRoutes);
 // GET/POST /admin/enrichment-write-pause (dev-request 2026-08-20-enrichment-
 // write-pause-mekanisk-gjerde, P1) — the per-vertical enrichment write-pause
@@ -1170,6 +1184,10 @@ app.use("/admin/outreach-ready-pool", adminLimiter, adminOutreachPoolRoutes);
 // orch-pr-20260614-3: suppression-gate candidates endpoint + sent-log backfill import
 app.use("/admin/outreach-candidates", adminLimiter, adminOutreachCandidatesRoutes);
 app.use("/admin/outreach-sent-log", adminLimiter, adminOutreachCandidatesRoutes);
+// GET /admin/cross-platform-overlap — READ-ONLY pairing of RFB and Opplevagent
+// cold sends to the same producer (dev-request 2026-12-04-kryssplattform-lik-
+// epost-sperrer-begge-veier, S2 / AK3). Ids, match kind and dates only.
+app.use("/admin/cross-platform-overlap", adminLimiter, adminCrossPlatformOverlapRoutes);
 // GET/POST /admin/outreach-max-touch-vern (dev-request 2026-08-29-outreach-
 // max-touch-vern) — the L1 knob (enabled/threshold) behind max-touch-vern,
 // read by BOTH the mode=second exclusion above (admin-outreach-candidates.ts)
@@ -1194,6 +1212,7 @@ app.use("/admin/rfb-enrichment-nightly", adminLimiter, rfbEnrichmentNightlyRoute
 // 2026-11-30-rfb-gammelt-lager-om-oss-og-telefon-repareres, points 1 and 3):
 // GET summary, POST /run (dry run unless apply:true), GET /last.
 app.use("/admin/rfb-stock-field-check", adminLimiter, rfbStockFieldCheckRouter);
+app.use("/admin/rfb-about-names-person", adminLimiter, rfbAboutNamesPersonRouter);
 app.use("/admin/run-verifier", adminLimiter, adminRunVerifierRoutes);
 // dev-request 2026-10-23-rfb-flere-forstehenvendelser-dommer-bevis-og-kontaktuttrekk
 // (skive 1): read-only shadow preview of the second-line judge WITH own-website evidence.
@@ -1466,6 +1485,11 @@ app.use("/admin/salgskanal", adminLimiter, adminSalgskanalRoutes);
 // product extractor — POST/GET /admin/product-import/dry-run[/:id]. Flag PRODUCT_IMPORT_DRYRUN_ENABLED
 // (default off → 404); writes only product_import_runs/_results, never agent_knowledge/products.
 app.use("/admin/product-import", adminLimiter, adminProductImportRoutes);
+// dev-request 2026-10-03-rfb-kontaktskjema-henvendelser, slice 2 (kartlegging, tørrkjøring): contact-form
+// survey of producers without a traceable e-mail — POST/GET /admin/contact-form-survey[/runs/:id]. Switch
+// RFB_CONTACT_FORM_SURVEY_ENABLED (default off → 404); GET only on producers' own sites, nothing submitted;
+// writes only contact_form_survey_runs/_results.
+app.use("/admin/contact-form-survey", adminLimiter, adminContactFormSurveyRoutes);
 // PR-65 (2026-05-17): in-memory job tracker for ?async=1 admin endpoints — GET /admin/jobs[/:id]
 app.use("/admin", adminLimiter, adminJobsRoutes);
 // Phase 0: admin product backfill endpoint
@@ -1831,6 +1855,14 @@ app.listen(Number(PORT), HOST, async (listenErr?: Error) => {
   // BING_WEBMASTER_API_KEY is set; SEARCH_CONSOLE_FETCH_ENABLED=0 turns it off.
   // Status in /health (searchConsoles), numbers at /admin/analytics/search-consoles.
   startSearchConsoleScheduler({ getDb: () => getDb() });
+
+  // ─── AI citation panel (A2A dev-request 2026-10-16-siteringspanel, S5b)
+  // Weekly: ~50 Norwegian questions to the AI engines whose key is set, cited
+  // URLs stored in ai_citation_results. OFF unless AI_CITATION_PANEL_ENABLED=1;
+  // first check 15 min after boot, then hourly, never 00–01Z / 06:30–09:30Z,
+  // capped by AI_CITATION_MAX_USD_PER_RUN / _PER_MONTH. Read at
+  // /admin/analytics/ai-citations (+ /status).
+  startAiCitationPanelScheduler({ getDb: () => getDb() });
 
   // «Med i AI-svar» (dev-request 2026-10-14-med-i-ai-svar-per-profil): the
   // in-memory delivery counts are written as daily sums every minute and on
@@ -2337,7 +2369,8 @@ if (shouldRunDentalVerifierScheduler()) {
 // DENTAL_TRIAGE_JOB_ENABLED === "true" AND ENABLE_DENTAL=1, and runDentalTriage
 // itself re-checks the flag and the dental write-pause before writing. Wakes
 // every 6 h; runs when the persisted boot_job_state stamp is >= 7 days old, so
-// a restart does not run it twice in a week. Nothing in fly.toml sets the flag.
+// a restart does not run it twice in a week. fly.toml sets the flag to 'true'
+// (påslag av 3c); testmiljo.env keeps it false.
 if (process.env.ENABLE_DENTAL === "1" && process.env.DENTAL_TRIAGE_JOB_ENABLED === "true") {
   const dentalTriageTick = trackJob("dental-triage", async () => {
     try {
@@ -2364,7 +2397,8 @@ if (process.env.ENABLE_DENTAL === "1" && process.env.DENTAL_TRIAGE_JOB_ENABLED =
 // write-pause, still needs_review in the 3c state) in one transaction per row.
 // Never calls an LLM, sends nothing. OFF by default:
 // DENTAL_TRIAGE_JUDGEMENT_JOB_ENABLED === "true" turns it on; flipping it back
-// is the rollback. First tick 13 minutes after boot, hourly after that; an
+// is the rollback. fly.toml sets it to 'true' (påslag av 3c); testmiljo.env
+// keeps it false. First tick 13 minutes after boot, hourly after that; an
 // overlapping tick is skipped.
 if (process.env.ENABLE_DENTAL === "1") {
   let dentalTriageJudgementsRunning = false;

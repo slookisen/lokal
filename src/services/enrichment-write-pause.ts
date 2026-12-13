@@ -232,6 +232,7 @@ export function setEnrichmentWritePause(
   db: Database.Database,
   patch: EnrichmentWritePausePatch,
   actor: string,
+  codePath: string = "setEnrichmentWritePause",
 ): EnrichmentWritePauseStatus {
   const vertical = patch.vertical;
 
@@ -247,6 +248,7 @@ export function setEnrichmentWritePause(
     // The CASEs read the row as it stood BEFORE this statement (SQLite
     // evaluates every SET expression against the old row): a pause that is
     // already on, with a start time, keeps its triggered_at/triggered_by.
+    const before = readPauseForChangeLog(db, vertical);
     db.prepare(
       `INSERT INTO enrichment_write_pause
          (vertical, enabled, reason, triggered_at, triggered_by, cleared_at, cleared_by)
@@ -265,7 +267,9 @@ export function setEnrichmentWritePause(
          cleared_at = NULL,
          cleared_by = NULL`,
     ).run({ vertical, reason, triggered_by: triggeredBy });
-    return getEnrichmentWritePause(db, vertical);
+    const after = getEnrichmentWritePause(db, vertical);
+    logEnrichmentWritePauseChange({ actor: triggeredBy, caller: actor, vertical, before, after, codePath });
+    return after;
   }
 
   const clearedBy = trimmedOrNull(patch.cleared_by);
@@ -275,6 +279,7 @@ export function setEnrichmentWritePause(
       "cleared_by kreves eksplisitt når skrivepausen oppheves — den settes aldri automatisk",
     );
   }
+  const before = readPauseForChangeLog(db, vertical);
   db.prepare(
     `INSERT INTO enrichment_write_pause
        (vertical, enabled, reason, triggered_at, triggered_by, cleared_at, cleared_by)
@@ -284,7 +289,90 @@ export function setEnrichmentWritePause(
        cleared_at = excluded.cleared_at,
        cleared_by = excluded.cleared_by`,
   ).run({ vertical, cleared_by: clearedBy });
-  return getEnrichmentWritePause(db, vertical);
+  const after = getEnrichmentWritePause(db, vertical);
+  logEnrichmentWritePauseChange({ actor: clearedBy, caller: actor, vertical, before, after, codePath });
+  return after;
+}
+
+// ─── Change trace (structured log lines) ───────────────────────────────────
+//
+// dev-request 2026-12-03-skrivepause-tjenerflagg-faller-uten-spor (variant B,
+// simplest form: log lines, no new table). The `dental` pause was found
+// `enabled: false` twice without cleared_at/cleared_by. These two greppable
+// lines let the next occurrence be traced from the app log alone:
+//
+//   [enrichment-write-pause] change {...}        — every write to the pause
+//       row (setEnrichmentWritePause is the ONLY code that writes it).
+//   [enrichment-write-pause] default-read {...}  — the admin GET answered
+//       `is_default: true` because no row exists for that vertical.
+//
+// Logging never changes the outcome: both helpers swallow their own errors.
+
+/** Best-effort pre-write read for the change line; never throws. */
+function readPauseForChangeLog(
+  db: Database.Database,
+  vertical: EnrichmentVertical,
+): EnrichmentWritePauseStatus | null {
+  try {
+    return getEnrichmentWritePause(db, vertical);
+  } catch {
+    return null;
+  }
+}
+
+export const ENRICHMENT_WRITE_PAUSE_CHANGE_LOG_PREFIX = "[enrichment-write-pause] change";
+export const ENRICHMENT_WRITE_PAUSE_DEFAULT_READ_LOG_PREFIX = "[enrichment-write-pause] default-read";
+
+function logEnrichmentWritePauseChange(args: {
+  actor: string | null;
+  caller: string | null;
+  vertical: EnrichmentVertical;
+  before: EnrichmentWritePauseStatus | null;
+  after: EnrichmentWritePauseStatus;
+  codePath: string;
+}): void {
+  try {
+    const line = {
+      ts: new Date().toISOString(),
+      actor: trimmedOrNull(args.actor) ?? "unknown",
+      caller: trimmedOrNull(args.caller) ?? "unknown",
+      vertical: args.vertical,
+      // null = the pre-write read failed; is_default tells "no row" apart.
+      old_enabled: args.before ? args.before.enabled : null,
+      old_is_default: args.before ? args.before.is_default : null,
+      new_enabled: args.after.enabled,
+      cleared_at: args.after.cleared_at,
+      cleared_by: args.after.cleared_by,
+      path: args.codePath,
+    };
+    console.log(`${ENRICHMENT_WRITE_PAUSE_CHANGE_LOG_PREFIX} ${JSON.stringify(line)}`);
+  } catch {
+    /* logging must never affect the write */
+  }
+}
+
+/**
+ * Log one `default-read` line when a status read answered the synthesized
+ * default (no row). Called by the admin GET only — NOT from
+ * getEnrichmentWritePause itself, which every guarded write calls on every
+ * request; logging there would bury the signal in guard noise.
+ */
+export function logEnrichmentWritePauseDefaultRead(
+  status: EnrichmentWritePauseStatus,
+  codePath: string,
+): void {
+  if (!status.is_default) return;
+  try {
+    console.log(
+      `${ENRICHMENT_WRITE_PAUSE_DEFAULT_READ_LOG_PREFIX} ${JSON.stringify({
+        ts: new Date().toISOString(),
+        vertical: status.vertical,
+        path: codePath,
+      })}`,
+    );
+  } catch {
+    /* logging must never affect the read */
+  }
 }
 
 // ─── The guard ─────────────────────────────────────────────────────────────

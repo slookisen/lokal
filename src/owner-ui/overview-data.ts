@@ -32,11 +32,16 @@
 import { getDb } from "../database/init";
 import { readOwnerItems, ownerItemView } from "../services/owner-items-view";
 import { ownerOrderabilityPortalEnabledFor } from "../services/owner-orderability";
-import { countOrderableProducts } from "../services/cart-service";
+import { countOrderableProducts, isEligibleForRealOrder } from "../services/cart-service";
 import { hasProducerPage, isProfileOwnerHidden } from "../services/agent-visibility";
 import { resolveOwnerFeatures, type ResolvedOwnerFeatures } from "../owner-features/resolve";
-import { readOwnerLevelChoiceFor, readOwnerNewsState } from "../owner-features/changes";
+import { OWNER_LEVEL_DEFAULT_KEY, readOwnerLevelChoiceFor, readOwnerNewsState } from "../owner-features/changes";
+import {
+  ownerAllClearAllowed, ownerCanTakeOrders, ownerChoseContactOnly, ownerGetStartedView, readOwnerGetStarted,
+  type OwnerGetStartedFacts, type OwnerGetStartedStep1,
+} from "./get-started";
 import { ownerDashboardActiveFor, type OwnerActionCounts } from "./shell";
+import { ownerRowAnchor } from "../owner-features/anchors";
 import type {
   OwnerOverviewModel, OwnerOverviewNewsResult, OwnerOverviewOrders, OwnerOverviewVisibility,
 } from "./overview";
@@ -135,7 +140,40 @@ export interface OwnerOverviewInput {
   itemsPage?: boolean;
   /** T15d: the Statistikk page exists (ownerStatsPageActiveFor). */
   statsPage?: boolean;
+  /**
+   * Enklere eiersider skive 1+2: OWNER_SIMPLE_PAGES_ENABLED is on for the
+   * owner. The route passes step 1 (from the existing cards' own conditions)
+   * and the Profil page. Absent = the model exactly as before.
+   */
+  simple?: { step1: OwnerGetStartedStep1; profileHref: string };
   db?: any;
+}
+
+/**
+ * Enklere eiersider: the «Kom i gang» facts from the existing reads —
+ * orders.enabled (resolved), countOrderableProducts and isEligibleForRealOrder
+ * (the order port), the explicit level choice, and the card's own state.
+ * Every read fails closed («cannot take orders»).
+ */
+export function ownerGetStartedFacts(
+  db: any, agentId: string, resolved: ResolvedOwnerFeatures | null, step1: OwnerGetStartedStep1,
+): OwnerGetStartedFacts {
+  const ordersEnabled = resolved?.byKey["orders.enabled"]?.value === true;
+  let orderableCount = 0;
+  try { orderableCount = countOrderableProducts(agentId, db); } catch { orderableCount = 0; }
+  let orderPortReady = false;
+  try { orderPortReady = isEligibleForRealOrder(agentId, db); } catch { orderPortReady = false; }
+  let hasItems = false;
+  try { hasItems = Number((db.prepare("SELECT COUNT(*) AS n FROM products WHERE agent_id = ?").get(agentId) as any)?.n) > 0; } catch { hasItems = false; }
+  let contactOnlyChosen = false;
+  try { contactOnlyChosen = readOwnerLevelChoiceFor(VERTICAL, agentId, { db })?.level.key === OWNER_LEVEL_DEFAULT_KEY; } catch { contactOnlyChosen = false; }
+  const stored = readOwnerGetStarted(agentId, db);
+  return {
+    ordersEnabled, orderableCount, orderPortReady, hasItems, contactOnlyChosen,
+    dismissed: stored.dismissed, readyShown: stored.readyShown, step1,
+    // The «Ta imot bestillinger» row in «Mine valg» (page.ts OWNER_PAGE_ORDERS_KEY) until «Slik vil du selge» exists (skive 3).
+    step2Href: `/eier/${encodeURIComponent(agentId)}/valg#${ownerRowAnchor("orders.enabled")}`,
+  };
 }
 
 /** The «Oversikt» model from the existing sources (never throws: a failed part reads as «nothing to say»). */
@@ -180,5 +218,18 @@ export function buildOwnerOverviewModel(input: OwnerOverviewInput): OwnerOvervie
     newsResult: input.newsResult,
     ...(input.itemsPage ? { itemsPage: true } : {}),
     ...(input.statsPage ? { statsPage: true } : {}),
+    ...(input.simple ? { simple: overviewSimple(db, agentId, resolved, input.simple) } : {}),
+  };
+}
+
+function overviewSimple(
+  db: any, agentId: string, resolved: ResolvedOwnerFeatures | null, s: { step1: OwnerGetStartedStep1; profileHref: string },
+): NonNullable<OwnerOverviewModel["simple"]> {
+  const f = ownerGetStartedFacts(db, agentId, resolved, s.step1);
+  return {
+    getStarted: ownerGetStartedView(f),
+    allClearAllowed: ownerAllClearAllowed(f),
+    newsAllowed: ownerCanTakeOrders(f) || ownerChoseContactOnly(f),
+    profileHref: s.profileHref,
   };
 }
