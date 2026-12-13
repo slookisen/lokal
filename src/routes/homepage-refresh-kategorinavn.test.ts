@@ -943,10 +943,11 @@ export async function runHomepageRefreshKategorinavnTests(opts: { log?: boolean 
     );
     assertEq(gate.data_quality_held?.count, 2, "AC4: data_quality_held.count");
     const keys = Object.keys(gate);
-    // sibling_domain_shadow (dev-request 2026-11-22 point 4) was appended after it on 2026-11-24.
+    // sibling_domain_shadow (dev-request 2026-11-22 point 4) was appended after it on 2026-11-24,
+    // other_platform_reply_shadow (dev-request 2026-12-05-rfb-holder-igjen-ved-negativt-svar-paa-opplevagent) after that.
     assertEq(
       keys.slice(keys.indexOf("recipient_address_types")),
-      ["recipient_address_types", "data_quality_held", "sibling_domain_shadow"],
+      ["recipient_address_types", "data_quality_held", "sibling_domain_shadow", "other_platform_reply_shadow"],
       "AC4: the new field follows recipient_address_types (existing order unchanged; only later fields appended)",
     );
     assertEq(

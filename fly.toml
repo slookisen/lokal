@@ -310,6 +310,25 @@ primary_region = 'arn'
   # services/webshop-link.ts ('1' or 'true'). A Fly secret with the same name
   # overrides this line. Rollback: set it to '0' or remove the line.
   RFB_WEBSHOP_LINK_ENABLED = '1'
+  # Gårdssalg/experiences server jobs (A2A dev-request 2026-10-06-experiences-
+  # enrichment-plattformjobb-og-felles-serverjobbramme, K13, board decision
+  # 2026-12-06). Three daily in-process jobs, none of them calls an LLM:
+  #   EXPERIENCE_ORGNR_JOB_ENABLED  step 3n, org.nr lookup, 04:00 UTC window
+  #     (services/experience-orgnr-job.ts).
+  #   GARDSSALG_WEBSITE_VERIFICATION_JOB_ENABLED  step 3f, website
+  #     verification sweep, 05:00 UTC window
+  #     (services/gardssalg-website-verification-job.ts).
+  #   GARDSSALG_WEBSITE_REVIEW_QUEUE_PARK_JOB_ENABLED  step 3m, parks terminal
+  #     review-queue rows, 06:00 UTC window
+  #     (services/gardssalg-website-review-queue-park-job.ts).
+  # Each is on only for the exact string 'true' and skips its tick while the
+  # experiences enrichment write-pause is set. Step 3j
+  # (GARDSSALG_WEBSITE_JUDGEMENT_JOB_ENABLED) and step 3k stay off. A Fly
+  # secret with the same name overrides a line here. Rollback: set the line to
+  # 'false' or remove it; rows already written stay.
+  EXPERIENCE_ORGNR_JOB_ENABLED = 'true'
+  GARDSSALG_WEBSITE_VERIFICATION_JOB_ENABLED = 'true'
+  GARDSSALG_WEBSITE_REVIEW_QUEUE_PARK_JOB_ENABLED = 'true'
 
 [[mounts]]
   source = 'lokal_data'

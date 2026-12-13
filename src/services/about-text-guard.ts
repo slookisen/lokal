@@ -85,15 +85,26 @@ function isSentenceStart(text: string, index: number): boolean {
  * null.
  */
 export function findPersonName(text: string, producerName?: string | null): string | null {
+  return findPersonNames(text, producerName, 1)[0] ?? null;
+}
+
+/**
+ * Pure: every distinct common Norwegian given name in the text, by the same
+ * rule as findPersonName (whose answer is the first of these), in order of
+ * appearance. `max` stops early.
+ */
+export function findPersonNames(text: string, producerName?: string | null, max = Infinity): string[] {
   const own = new Set((producerName ?? "").toLowerCase().match(WORD_RE) ?? []);
+  const found: string[] = [];
   for (const m of text.matchAll(TITLE_WORD_RE)) {
+    if (found.length >= max) break;
     const word = m[0];
     if (!NORWEGIAN_GIVEN_NAMES.has(word)) continue;
     if (own.has(word.toLowerCase())) continue;
     if (AMBIGUOUS_GIVEN_NAMES.has(word) && isSentenceStart(text, m.index ?? 0)) continue;
-    return word;
+    if (!found.includes(word)) found.push(word);
   }
-  return null;
+  return found;
 }
 
 /** Pure write-control for an automatic about candidate. */

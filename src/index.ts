@@ -104,6 +104,7 @@ import { csAutosendEnabled, runCsAutosend } from "./services/cs-reply-proposals"
 import { csChangeRequestsEnabled, runCsChangeRequests } from "./services/cs-change-requests";
 import { rfbEnrichmentNightlyRouter } from "./routes/admin-rfb-enrichment-nightly";
 import { rfbStockFieldCheckRouter } from "./routes/admin-rfb-stock-field-check";
+import { rfbAboutNamesPersonRouter } from "./routes/admin-rfb-about-names-person";
 import {
   isRfbEnrichmentNightlyEnabled,
   tickRfbEnrichmentNightly,
@@ -1211,6 +1212,7 @@ app.use("/admin/rfb-enrichment-nightly", adminLimiter, rfbEnrichmentNightlyRoute
 // 2026-11-30-rfb-gammelt-lager-om-oss-og-telefon-repareres, points 1 and 3):
 // GET summary, POST /run (dry run unless apply:true), GET /last.
 app.use("/admin/rfb-stock-field-check", adminLimiter, rfbStockFieldCheckRouter);
+app.use("/admin/rfb-about-names-person", adminLimiter, rfbAboutNamesPersonRouter);
 app.use("/admin/run-verifier", adminLimiter, adminRunVerifierRoutes);
 // dev-request 2026-10-23-rfb-flere-forstehenvendelser-dommer-bevis-og-kontaktuttrekk
 // (skive 1): read-only shadow preview of the second-line judge WITH own-website evidence.

@@ -1585,6 +1585,21 @@ console.log("── admin-outreach-candidates (sibling-domain hold + shadow) ─
   console.log(`  admin-outreach-candidates-sibling-domain: ${r.passed} passed, ${r.failed} failed`);
 }
 
+// ── dev-request 2026-12-05-rfb-holder-igjen-ved-negativt-svar-paa-opplevagent: the
+// RFB gate holds a profile with a negative / unclassified Opplevagent reply, behind
+// RFB_GATE_HOLD_NEGATIVE_OTHER_PLATFORM, with the other_platform_reply_shadow report.
+console.log("── admin-outreach-candidates (other-platform reply hold + shadow) ──");
+{
+  const { runAdminOutreachCandidatesOtherPlatformReplyTests } =
+    require("../src/routes/admin-outreach-candidates-other-platform-reply.test") as
+      typeof import("../src/routes/admin-outreach-candidates-other-platform-reply.test");
+  const r = runAdminOutreachCandidatesOtherPlatformReplyTests({ log: false });
+  passed += r.passed;
+  failed += r.failed;
+  for (const f of r.failures) failures.push("admin-outreach-candidates-other-platform-reply: " + f);
+  console.log(`  admin-outreach-candidates-other-platform-reply: ${r.passed} passed, ${r.failed} failed`);
+}
+
 // ── dev-request 2026-08-29-outreach-max-touch-vern: send-time invariant on
 // /threads/:id/send and /compose (Part B). Async (the routes under test are
 // `async` handlers) — registered via runSerial() so it is automatically
@@ -52036,6 +52051,26 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-12-04-rfb-om-oss-tekst-uten-privatpersoners-navn (point 5, AK4):
+// read-only stock count of stored about texts that name a private person, per source.
+// Own in-memory DB, restored in finally — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-12-04-rfb-om-oss-tekst-uten-privatpersoners-navn (punkt 5): stock count about_names_person ──");
+  try {
+    const { runRfbStockAboutNamesPersonTests } =
+      require("../src/services/rfb-stock-about-names-person.test") as
+        typeof import("../src/services/rfb-stock-about-names-person.test");
+    const r = await runRfbStockAboutNamesPersonTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-stock-about-names-person: " + f);
+    console.log(`  rfb-stock-about-names-person: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-stock-about-names-person: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-10-10-rfb-homepage-refresh-kategorinavn-som-produkter: the
 // refresh writes categories only, category-name products are known-bad, the
 // auto-select takes uncorroborated rows, the gate names the stopped rows.
@@ -54739,6 +54774,27 @@ runSerial(async () => {
   }
 });
 
+// A2A dev-request 2026-11-21-rfb-kjop-i-nettbutikken-for-produsenter-med-egen-
+// butikk (AK5): POST /admin/test-producer mode "webshop_product" gives the
+// hidden test producer one owner-approved import product with a link on its
+// own website, so orders.webshop can be switched on. Swaps getDb() and env —
+// runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-21-rfb-kjop-i-nettbutikken AK5: testprodusentens vare med nettbutikklenke ──");
+  try {
+    const { runAdminTestProducerWebshopProductTests } = require("../src/routes/admin-test-producer-webshop-product.test") as
+      typeof import("../src/routes/admin-test-producer-webshop-product.test");
+    const r = await runAdminTestProducerWebshopProductTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("admin-test-producer-webshop-product: " + f);
+    console.log(`  admin-test-producer-webshop-product: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("admin-test-producer-webshop-product: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-11-12-f1-felles-for-ai-kanalene, slice F1-5: the hidden,
 // bookable gårdssalg test producer — reviewer-state dry-run/apply (AK3), a
 // walk over every public surface (AK1) and book_gardssalg by id (AK2).
@@ -57300,5 +57356,24 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("rfb-discover-added-since: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// POST /admin/runs (2026-12-13): validateEnvelope() rejects an empty or
+// prefix-only run_id ("experiences-harvest-") and a present-but-empty
+// started_at; a missing started_at stays accepted. Pure, no DB.
+runSerial(async () => {
+  console.log("\n── admin-runs validateEnvelope: run_id / started_at shape ──");
+  try {
+    const { runAdminRunsValidateEnvelopeTests } = require("../src/routes/admin-runs-validate-envelope.test") as
+      typeof import("../src/routes/admin-runs-validate-envelope.test");
+    const r = await runAdminRunsValidateEnvelopeTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("admin-runs-validate-envelope: " + f);
+    console.log(`  admin-runs-validate-envelope: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("admin-runs-validate-envelope: unexpected error: " + String(err?.message || err));
   }
 });

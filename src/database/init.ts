@@ -7913,6 +7913,29 @@ function initSchema(db: Database.Database): void {
     console.error("Migration rfb_stock_field_checks failed:", err);
   }
 
+  // ─── rfb_stock_about_names_person (dev-request 2026-12-04-rfb-om-oss-tekst-uten-privatpersoners-navn, point 5) ──
+  // Read-only stock count: one row per RFB profile — does the STORED about
+  // name a private person (the about_names_person rule of
+  // services/about-text-guard.ts)? outcome names_person | clean | empty;
+  // source = the about text's recorded source; matched_names = how many
+  // distinct names (the names themselves are never stored). Written only by
+  // services/rfb-stock-about-names-person.ts, which never writes a profile.
+  // Additive, brand-new table, idempotent.
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS rfb_stock_about_names_person (
+        agent_id TEXT PRIMARY KEY,
+        outcome TEXT NOT NULL CHECK (outcome IN ('names_person','clean','empty')),
+        source TEXT NOT NULL,
+        matched_names INTEGER NOT NULL DEFAULT 0,
+        run_id TEXT NOT NULL,
+        checked_at TEXT NOT NULL
+      )
+    `);
+  } catch (err) {
+    console.error("Migration rfb_stock_about_names_person failed:", err);
+  }
+
   // ─── enrichment_write_pause_exceptions (dev-request "stikkprøven leser kildesiden og pause på ferske skrivinger", B5) ──
   // One row per write that passed a live RFB enrichment write pause as the
   // one narrow exception: an `about` in the stock count's repair queue
