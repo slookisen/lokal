@@ -52051,6 +52051,26 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-12-04-rfb-om-oss-tekst-uten-privatpersoners-navn (point 5, AK4):
+// read-only stock count of stored about texts that name a private person, per source.
+// Own in-memory DB, restored in finally — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-12-04-rfb-om-oss-tekst-uten-privatpersoners-navn (punkt 5): stock count about_names_person ──");
+  try {
+    const { runRfbStockAboutNamesPersonTests } =
+      require("../src/services/rfb-stock-about-names-person.test") as
+        typeof import("../src/services/rfb-stock-about-names-person.test");
+    const r = await runRfbStockAboutNamesPersonTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-stock-about-names-person: " + f);
+    console.log(`  rfb-stock-about-names-person: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-stock-about-names-person: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-10-10-rfb-homepage-refresh-kategorinavn-som-produkter: the
 // refresh writes categories only, category-name products are known-bad, the
 // auto-select takes uncorroborated rows, the gate names the stopped rows.
