@@ -57281,3 +57281,22 @@ runSerial(async () => {
     failures.push("admin-cross-platform-overlap: unexpected error: " + String(err?.message || err));
   }
 });
+
+// POST /admin/runs (2026-12-13): validateEnvelope() rejects an empty or
+// prefix-only run_id ("experiences-harvest-") and a present-but-empty
+// started_at; a missing started_at stays accepted. Pure, no DB.
+runSerial(async () => {
+  console.log("\n── admin-runs validateEnvelope: run_id / started_at shape ──");
+  try {
+    const { runAdminRunsValidateEnvelopeTests } = require("../src/routes/admin-runs-validate-envelope.test") as
+      typeof import("../src/routes/admin-runs-validate-envelope.test");
+    const r = await runAdminRunsValidateEnvelopeTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("admin-runs-validate-envelope: " + f);
+    console.log(`  admin-runs-validate-envelope: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("admin-runs-validate-envelope: unexpected error: " + String(err?.message || err));
+  }
+});
