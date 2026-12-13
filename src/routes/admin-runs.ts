@@ -67,6 +67,16 @@ function requireAdmin(req: Request, res: Response): boolean {
 // are intentionally NOT defaulted here: normalizeEnvelopeTimes() (called
 // right after validation in the POST handler) already treats a missing
 // value as unparseable and clamps it to ingest-time.
+//
+// run_id / started_at shape (2026-12-13): an envelope with
+// run_id "experiences-harvest-" and started_at "" was accepted with 200 — a
+// caller whose run-id template lost its value (nothing after the last
+// hyphen) and whose start time came out as an empty string. Such a POST is
+// now a 400: run_id must be a non-empty string that does not end with "-",
+// and started_at, when PRESENT, must not be an empty or whitespace-only
+// string (that is a broken caller, not a deliberate omission). A MISSING
+// (undefined) started_at stays allowed: some callers omit it on purpose and
+// rely on normalizeEnvelopeTimes() to clamp it to ingest-time, as above.
 export function validateEnvelope(body: unknown): { ok: true; envelope: RunEnvelope } | { ok: false; reason: string } {
   if (!body || typeof body !== "object") {
     return { ok: false, reason: "body must be an object" };
@@ -75,6 +85,15 @@ export function validateEnvelope(body: unknown): { ok: true; envelope: RunEnvelo
   const required = ["run_id", "agent", "status", "claims"];
   for (const k of required) {
     if (e[k] === undefined) return { ok: false, reason: `missing field: ${k}` };
+  }
+  if (typeof e.run_id !== "string" || e.run_id.trim() === "") {
+    return { ok: false, reason: "run_id must be a non-empty string" };
+  }
+  if (e.run_id.trim().endsWith("-")) {
+    return { ok: false, reason: `run_id has no value after its prefix: ${JSON.stringify(e.run_id.slice(0, 60))}` };
+  }
+  if (typeof e.started_at === "string" && e.started_at.trim() === "") {
+    return { ok: false, reason: "started_at must not be empty" };
   }
   if (!Array.isArray(e.claims)) return { ok: false, reason: "claims must be array" };
 
