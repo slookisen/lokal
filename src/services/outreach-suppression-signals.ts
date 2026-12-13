@@ -187,10 +187,18 @@ export interface RfbSendForOpplevagent {
 //     same-domain block against Opplevagent itself. Website and org number
 //     of an 'rfb' send are resolved through its agent row
 //     (agents.org_nr, COALESCE(agent_knowledge.website, agents.url)).
+//   • opts.excludeVerticals (dev-request 2026-12-04-kryssplattform-lik-epost-
+//     sperrer-begge-veier): rows of these verticals are left out entirely.
+//     The Opplevagent send check passes ['experiences'] so Opplevagent's own
+//     sends mirrored into this table never count as a CROSS-platform hit (its
+//     own history is handled by the experience_outreach_sent_log cooldown).
+//     Default: no exclusion — other callers keep the behaviour above.
 export function getRfbSendIndexForOpplevagent(
   rfbDb: any,
   cutoffIso: string,
+  opts?: { excludeVerticals?: ReadonlyArray<string> },
 ): CrossPlatformIndex<RfbSendForOpplevagent> {
+  const excluded = new Set(opts?.excludeVerticals ?? []);
   const index = new CrossPlatformIndex<RfbSendForOpplevagent>();
   const rows = rfbDb
     .prepare(
@@ -212,6 +220,7 @@ export function getRfbSendIndexForOpplevagent(
   }>;
   for (const r of rows) {
     const payload = { last_sent_at: r.sent_at, vertical_id: r.vertical_id ?? "rfb" };
+    if (excluded.has(payload.vertical_id)) continue;
     if (payload.vertical_id === "experiences") {
       index.add(buildCrossPlatformIdentity({ email: r.email }), payload, ["email"]);
     } else if (payload.vertical_id === "rfb") {
