@@ -176,7 +176,7 @@ export interface BrregVerdict {
   matched_navn?: string | null;
   naeringskode?: string | null;
   match_confidence?: "high" | "medium" | null;
-  /** True when >=2 Brreg candidates share the provider's (normalized) name AND the best-scoring one's kommune doesn't match the provider's — accept was refused rather than risk matching the WRONG entity (see the name_collision branch in classifyProvider()). */
+  /** True when >=2 Brreg candidates share the provider's (normalized) name AND kommune could not disambiguate the best-scoring one — either its kommune doesn't match the provider's (reason `name_collision_kommune_mismatch`) or the kommune is missing on the provider row or on that entity, so it is UNKNOWN rather than a match (reason `name_collision_kommune_unknown`). Accept was refused rather than risk matching the WRONG entity (see the name_collision branch in classifyProvider()). A single name hit never sets this. */
   name_collision: boolean;
   reason: string;
 }
@@ -221,8 +221,16 @@ export async function classifyProvider(
   // provider's — kommune failed to disambiguate, so accepting the top hit
   // risks attaching data (phone/email/description) from the WRONG entity.
   // Refuse to guess: fall through to `unverified` instead of force-matching.
+  //
+  // A MISSING kommune (on the provider row, or on the best-scoring entity)
+  // is UNKNOWN, not a match, once there are >=2 name hits: `kommuneOk` is
+  // lenient (true when either side lacks kommune) so it can't disambiguate
+  // anything, and the first name hit would otherwise win silently
+  // (dev-request 2026-12-04-opplevagent-navnekollisjon-rader-uten-kommune).
+  // A single name hit is unaffected.
   const collisionCandidates = candidates.filter((c) => nameSimilarity(provider.name, c.navn || "") >= BRREG_NAME_SIMILARITY_MIN);
-  if (collisionCandidates.length >= 2 && best && best.kommuneOk === false) {
+  const kommuneUnknown = !!best && (!provider.kommune || !best.e.forretningsadresse?.kommune);
+  if (collisionCandidates.length >= 2 && best && (best.kommuneOk === false || kommuneUnknown)) {
     return {
       provider_name: provider.name,
       classification: "unverified",
@@ -233,7 +241,7 @@ export async function classifyProvider(
       naeringskode: null,
       match_confidence: null,
       name_collision: true,
-      reason: "name_collision_kommune_mismatch",
+      reason: best.kommuneOk === false ? "name_collision_kommune_mismatch" : "name_collision_kommune_unknown",
     };
   }
 

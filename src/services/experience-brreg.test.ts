@@ -172,6 +172,90 @@ export function runExperienceBrregTests(opts: { log?: boolean } = {}): Promise<T
         assertEq(v.match_confidence, "high", "c5: kommune match -> high confidence");
       }
 
+      // ── (e) dev-request 2026-12-04-opplevagent-navnekollisjon-rader-uten-
+      // kommune (S1): with >=2 name hits a MISSING kommune is UNKNOWN, not a
+      // match — refuse instead of letting the first name hit win. ──────────
+      {
+        // AK1: two name hits, provider row WITHOUT kommune.
+        __setBrregFetchForTesting(
+          stubWith([
+            {
+              organisasjonsnummer: "981111111",
+              navn: "LIEN GÅRD AS",
+              naeringskode1: { kode: "93.291" },
+              forretningsadresse: { kommune: "Kristiansand" },
+              konkurs: false, underAvvikling: false, underTvangsavviklingEllerTvangsopplosning: false, slettedato: null,
+            },
+            {
+              organisasjonsnummer: "982222222",
+              navn: "LIEN GÅRD DA",
+              naeringskode1: { kode: "93.291" },
+              forretningsadresse: { kommune: "Trondheim" },
+              konkurs: false, underAvvikling: false, underTvangsavviklingEllerTvangsopplosning: false, slettedato: null,
+            },
+          ]),
+        );
+        const v = await classifyProvider({ name: "Lien Gård AS", kommune: null });
+        assertEq(v.name_collision, true, "e1: AK1 two name hits, provider without kommune -> name_collision:true");
+        assertEq(v.org_nr, null, "e2: AK1 -> org_nr null");
+        assertEq(v.classification, "unverified", "e3: AK1 -> classification unverified");
+        assertEq(v.brreg_verified, 0, "e4: AK1 -> brreg_verified 0");
+        assertEq(v.matched_navn, null, "e5: AK1 -> matched_navn null");
+        assertEq(v.reason, "name_collision_kommune_unknown", "e6: AK1 -> reason name_collision_kommune_unknown");
+        const v2 = await classifyProvider({ name: "Lien Gård AS" });
+        assertEq(v2.reason, "name_collision_kommune_unknown", "e7: AK1 kommune omitted (undefined) -> same verdict");
+      }
+      {
+        // AK2: two name hits, provider HAS kommune, best-scoring entity lacks
+        // kommune (the other one is a mismatch, scored ×0.7, so the
+        // kommune-less one wins on score).
+        __setBrregFetchForTesting(
+          stubWith([
+            {
+              organisasjonsnummer: "983333333",
+              navn: "HAUGE GÅRD DA",
+              naeringskode1: { kode: "93.291" },
+              forretningsadresse: { kommune: "Oslo" },
+              konkurs: false, underAvvikling: false, underTvangsavviklingEllerTvangsopplosning: false, slettedato: null,
+            },
+            {
+              organisasjonsnummer: "984444444",
+              navn: "HAUGE GÅRD AS",
+              naeringskode1: { kode: "93.291" },
+              forretningsadresse: {},
+              konkurs: false, underAvvikling: false, underTvangsavviklingEllerTvangsopplosning: false, slettedato: null,
+            },
+          ]),
+        );
+        const v = await classifyProvider({ name: "Hauge Gård AS", kommune: "Bergen" });
+        assertEq(v.name_collision, true, "e8: AK2 best entity without kommune -> name_collision:true");
+        assertEq(v.org_nr, null, "e9: AK2 -> org_nr null");
+        assertEq(v.classification, "unverified", "e10: AK2 -> classification unverified");
+        assertEq(v.reason, "name_collision_kommune_unknown", "e11: AK2 -> reason name_collision_kommune_unknown");
+      }
+      {
+        // AK3: ONE name hit, provider without kommune -> unchanged verdict.
+        __setBrregFetchForTesting(
+          stubWith([
+            {
+              organisasjonsnummer: "985555555",
+              navn: "SOLBAKKEN GÅRD AS",
+              naeringskode1: { kode: "93.291" },
+              forretningsadresse: { kommune: "Voss" },
+              konkurs: false, underAvvikling: false, underTvangsavviklingEllerTvangsopplosning: false, slettedato: null,
+            },
+          ]),
+        );
+        const v = await classifyProvider({ name: "Solbakken Gård AS", kommune: null });
+        assertEq(v.name_collision, false, "e12: AK3 single name hit -> name_collision:false");
+        assertEq(v.classification, "verified_active", "e13: AK3 -> verified_active (unchanged)");
+        assertEq(v.org_nr, "985555555", "e14: AK3 -> org_nr attached (unchanged)");
+        assertEq(v.brreg_verified, 1, "e15: AK3 -> brreg_verified 1");
+        assertEq(v.brreg_active, 1, "e16: AK3 -> brreg_active 1");
+        assertEq(v.match_confidence, "high", "e17: AK3 -> high confidence (unchanged: kommuneOk lenient on single hit)");
+        assertEq(v.reason, "ok", "e18: AK3 -> reason ok");
+      }
+
       // ── (d) NACE_ALLOW farm/food/drink families (B19, 2026-09-29 — see
       // the NACE_ALLOW block comment in experience-brreg.ts). Each case is a
       // SINGLE active candidate with an exact name + kommune match, so the
