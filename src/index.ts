@@ -185,6 +185,7 @@ import adminAgentsClaimBackfillRoutes from "./routes/admin-agents-claim-backfill
 import adminAgentsTerminalReparkRoutes from "./routes/admin-agents-terminal-repark";
 import adminAgentsDuplicateSlugsRoutes from "./routes/admin-agents-duplicate-slugs";
 import adminOwnerGateImpactRoutes from "./routes/admin-owner-gate-impact";
+import adminCrossPlatformOverlapRoutes from "./routes/admin-cross-platform-overlap";
 import adminRfbWebsiteDiscoveryRoutes from "./routes/admin-rfb-website-discovery";
 import adminRfbBrregSelfSufficiencyRoutes from "./routes/admin-rfb-brreg-selfsufficiency";
 import adminPoolBlockerExplainRoutes from "./routes/admin-pool-blocker-explain";
@@ -1176,6 +1177,10 @@ app.use("/admin/outreach-ready-pool", adminLimiter, adminOutreachPoolRoutes);
 // orch-pr-20260614-3: suppression-gate candidates endpoint + sent-log backfill import
 app.use("/admin/outreach-candidates", adminLimiter, adminOutreachCandidatesRoutes);
 app.use("/admin/outreach-sent-log", adminLimiter, adminOutreachCandidatesRoutes);
+// GET /admin/cross-platform-overlap — READ-ONLY pairing of RFB and Opplevagent
+// cold sends to the same producer (dev-request 2026-12-04-kryssplattform-lik-
+// epost-sperrer-begge-veier, S2 / AK3). Ids, match kind and dates only.
+app.use("/admin/cross-platform-overlap", adminLimiter, adminCrossPlatformOverlapRoutes);
 // GET/POST /admin/outreach-max-touch-vern (dev-request 2026-08-29-outreach-
 // max-touch-vern) — the L1 knob (enabled/threshold) behind max-touch-vern,
 // read by BOTH the mode=second exclusion above (admin-outreach-candidates.ts)

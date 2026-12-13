@@ -57181,3 +57181,23 @@ runSerial(async () => {
     failures.push("owner-smaafeil-eiersider: unexpected error: " + String(err?.message || err));
   }
 });
+
+// A2A dev-request 2026-12-04-kryssplattform-lik-epost-sperrer-begge-veier, S2
+// (AK3): GET /admin/cross-platform-overlap — READ-ONLY pairing of RFB and
+// Opplevagent cold sends to the same producer (ids, match kind, dates only).
+// Own in-memory main + experiences DBs via its seam — runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── admin-cross-platform-overlap: RFB ↔ Opplevagent utsendingspar ──");
+  try {
+    const { runAdminCrossPlatformOverlapTests } = require("../src/routes/admin-cross-platform-overlap.test") as
+      typeof import("../src/routes/admin-cross-platform-overlap.test");
+    const r = await runAdminCrossPlatformOverlapTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("admin-cross-platform-overlap: " + f);
+    console.log(`  admin-cross-platform-overlap: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("admin-cross-platform-overlap: unexpected error: " + String(err?.message || err));
+  }
+});
