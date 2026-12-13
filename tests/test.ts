@@ -47072,6 +47072,25 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-12-04-rfb-gamle-feil-i-sted-og-avstand S1 (AK1): GET
+// /admin/agents/location-coherence (read-only sted-koherens revisjon).
+runSerial(async () => {
+  console.log("\n── dev-request 2026-12-04-rfb-gamle-feil-i-sted-og-avstand (S1) ──");
+  try {
+    const { runAdminAgentsLocationCoherenceTests } =
+      require("../src/routes/admin-agents-location-coherence.test") as
+        typeof import("../src/routes/admin-agents-location-coherence.test");
+    const lc = await runAdminAgentsLocationCoherenceTests({ log: false });
+    passed += lc.passed;
+    failed += lc.failed;
+    for (const f of lc.failures) failures.push("location-coherence: " + f);
+    console.log(`  location-coherence: ${lc.passed} passed, ${lc.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("location-coherence: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-07-19-field-provenance-legacy-shape-audit: GET
 // /admin/agent-audit/field-provenance-legacy-shape (src/routes/admin-agent-audit.ts) —
 // read-only audit finding agent_knowledge/dental_agents rows still holding a
