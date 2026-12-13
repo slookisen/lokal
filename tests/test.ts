@@ -922,6 +922,28 @@ runSerial(() => {
   }
 });
 
+// ── dev-request 2026-12-04-rfb-brreg-selvforsyning-test-inn-i-ci (S1): the
+// nightly Brreg self-sufficiency job (admin-rfb-brreg-selfsufficiency.ts,
+// writes org_nr/website/contact_email only into EMPTY fields) had a test file
+// that was never registered here, so it had no CI coverage. Own in-memory DB
+// + stubbed fetch, restored in the file's own finally — runSerial() so it
+// never races the shared db-factory/RFB-db singletons other blocks touch.
+runSerial(async () => {
+  console.log("\n── rfb-brreg-selfsufficiency (c3a–c3g) ──");
+  try {
+    const { runAdminRfbBrregSelfSufficiencyTests } = require("../src/routes/admin-rfb-brreg-selfsufficiency.test") as
+      typeof import("../src/routes/admin-rfb-brreg-selfsufficiency.test");
+    const r = await runAdminRfbBrregSelfSufficiencyTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-brreg-selfsufficiency: " + f);
+    console.log(`  rfb-brreg-selfsufficiency: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-brreg-selfsufficiency: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // ── dev-request 2026-09-14-svarteliste-navnematch-bommer-pa-listenavn-
 // varianter: bulk-load's resolve-or-create logic gained a THIRD fallback
 // (getProviderByDomain, after org_nr/name both miss) so a harvested listing

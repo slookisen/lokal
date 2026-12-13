@@ -654,7 +654,7 @@ export async function runAdminRfbBrregSelfSufficiencyTests(opts: { log?: boolean
     });
     pageFixtures.set(
       "https://mobil-evidence-test.no",
-      htmlResponse(`<html><body>Velkommen. Ring oss: 912 34 567. Vi holder til i Solør.</body></html>`, "https://mobil-evidence-test.no"),
+      htmlResponse(`<html><body>Velkommen til mobil-evidence-test.no. Ring oss: 912 34 567. Vi holder til i Solør.</body></html>`, "https://mobil-evidence-test.no"),
     );
     {
       const target = readAgent("evidence-agent");
@@ -710,7 +710,7 @@ export async function runAdminRfbBrregSelfSufficiencyTests(opts: { log?: boolean
     insertAgent({ id: "reason-regress", name: "Reason Regress AS", createdAt: "2026-02-01 00:00:00" });
     pageFixtures.set(
       "https://reason-regress.no",
-      htmlResponse(`<html><body>Reason Regress AS. Org.nr 911000555.</body></html>`, "https://reason-regress.no"),
+      htmlResponse(`<html><body>Reason Regress AS (reason-regress.no). Org.nr 911000555.</body></html>`, "https://reason-regress.no"),
     );
     testDb.prepare(`UPDATE agents SET org_nr = '911000555' WHERE id = 'reason-regress'`).run();
     {
@@ -742,7 +742,7 @@ export async function runAdminRfbBrregSelfSufficiencyTests(opts: { log?: boolean
     );
     pageFixtures.set(
       "https://route-dryrun-web.no",
-      htmlResponse(`<html><body>Route Dryrun Web AS. Org.nr 911000666.</body></html>`, "https://route-dryrun-web.no"),
+      htmlResponse(`<html><body>Route Dryrun Web AS (route-dryrun-web.no). Org.nr 911000666.</body></html>`, "https://route-dryrun-web.no"),
     );
     {
       const res = await callRoute({ agentIds: ["route-dryrun-web"], apply: false });
