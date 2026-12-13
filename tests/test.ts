@@ -55772,6 +55772,26 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-12-04-rfb-om-oss-tekst-uten-privatpersoners-navn (slice 2):
+// an about text corrected with content-correction is not replaced by the
+// homepage refresh, PUT /admin/knowledge or the admin-key marketplace PUT.
+// Global DB handle and ADMIN_KEY are swapped and restored in finally — runSerial.
+runSerial(async () => {
+  console.log("\n── admin-corrected about guard ──");
+  try {
+    const { runAdminCorrectedAboutGuardTests } = require("../src/routes/admin-corrected-about-guard.test") as
+      typeof import("../src/routes/admin-corrected-about-guard.test");
+    const r = await runAdminCorrectedAboutGuardTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("admin-corrected-about-guard: " + f);
+    console.log(`  admin-corrected-about-guard: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("admin-corrected-about-guard: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // POST /admin/rfb-website-discovery + the review queue, approve and judge
 // routes (incl. dev-request 2026-10-31 S2: a real judge AVVIS closes the row
 // as 'rejected', an infrastructure failure keeps it 'pending', and a rejection

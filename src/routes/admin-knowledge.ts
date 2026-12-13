@@ -184,6 +184,7 @@ import { readDebioVerified } from "../services/debio-approval";
 // corrections + the phone-must-be-on-its-source-page gate for the PUT below.
 import { parseStoredStreetAddress, streetAddressBeatsRoadDesignation } from "../services/street-address-parse";
 import { ADMIN_CORRECTED, adminCorrectedAddressBlocks } from "../services/admin-corrected-address";
+import { adminCorrectedAboutBlocks } from "../services/admin-corrected-about";
 import { stockValueHash } from "../services/rfb-stock-about-repair";
 import { ABOUT_FIRST_PERSON, ABOUT_NAMES_PERSON, aboutTextGuard } from "../services/about-text-guard";
 import {
@@ -1064,6 +1065,7 @@ router.put("/", async (req: Request, res: Response) => {
   // of the existing knowledge-service.upsertKnowledge merge — `undefined`
   // preserves, explicit value overwrites).
   const columnUpdates: { col: string; val: unknown }[] = [];
+  let aboutRejectedReason: string | undefined;
   if (typeof body.about === "string") {
     // dev-request 2026-08-25-agent-knowledge-about-code-artifact-gap:
     // `agent_knowledge.about` is `agents.description`'s sibling field (same
@@ -1091,7 +1093,18 @@ router.put("/", async (req: Request, res: Response) => {
       res.status(400).json({ error: "about looks like gambling/theme spam (hijacked domain) — rejected" });
       return;
     }
-    columnUpdates.push({ col: "about", val: body.about });
+    // dev-request 2026-12-04-rfb-om-oss-tekst-uten-privatpersoners-navn
+    // (slice 2): an about text corrected with POST
+    // /admin/agents/content-correction is not replaced by a different value
+    // here (with or without allow_correct — the shared admin key is never the
+    // owner). Same handling as the address below: the rest of the call is
+    // written, the response carries about_rejected_reason.
+    if (adminCorrectedAboutBlocks(db, agentId, body.about)) {
+      aboutRejectedReason = ADMIN_CORRECTED;
+      console.log(`[admin-knowledge] about write REFUSED for agent ${agentId} — ${ADMIN_CORRECTED}; not written`);
+    } else {
+      columnUpdates.push({ col: "about", val: body.about });
+    }
   }
   // dev-request 2026-09-09-outreach-profilkvalitet: strip a trailing ", Norge"
   // / ", NORGE" (case-insensitive, any run of trailing whitespace) from every
@@ -1570,6 +1583,9 @@ router.put("/", async (req: Request, res: Response) => {
   if (allowCorrect && addressRejectedReason) {
     corrections.push({ field: "address", action: "refused", reason: addressRejectedReason });
   }
+  if (allowCorrect && aboutRejectedReason) {
+    corrections.push({ field: "about", action: "refused", reason: aboutRejectedReason });
+  }
 
   // Merge in the city write decided above — AFTER the generic allow_correct-
   // gated loop, which has no "city" entry in its own existingColVal map and
@@ -1719,6 +1735,8 @@ router.put("/", async (req: Request, res: Response) => {
     ...(cityRejectedReason ? { city_rejected_reason: cityRejectedReason } : {}),
     // Present only when an admin-corrected address was left alone ("admin_corrected").
     ...(addressRejectedReason ? { address_rejected_reason: addressRejectedReason } : {}),
+    // Present only when an admin-corrected about was left alone ("admin_corrected").
+    ...(aboutRejectedReason ? { about_rejected_reason: aboutRejectedReason } : {}),
     // W40 write guards: present only when the call carried a `phone` — the
     // guard's verdict (outcome: verified / unchanged / cleared / owner_relay /
     // rejected_no_source_url / rejected_source_url_invalid /
@@ -2948,6 +2966,12 @@ export const HCR_ABOUT_FIRST_PERSON = ABOUT_FIRST_PERSON;
  * person (dev-request 2026-12-04-rfb-om-oss-tekst-uten-privatpersoners-navn), nothing written.
  */
 export const HCR_ABOUT_NAMES_PERSON = ABOUT_NAMES_PERSON;
+/**
+ * skipped_unsubstantiated reason: the stored about is an admin content-correction
+ * (dev-request 2026-12-04-rfb-om-oss-tekst-uten-privatpersoners-navn, slice 2) and
+ * the candidate differs from it — neither about nor description is written.
+ */
+export const HCR_ABOUT_ADMIN_CORRECTED = ADMIN_CORRECTED;
 /** skipped_unsubstantiated reason for an about/description candidate that reads as gambling/theme spam. */
 export const HCR_THEME_SPAM_CANDIDATE_REASON =
   "about/description candidate looks like gambling/theme spam (hijacked or lapsed domain)";
@@ -3710,6 +3734,15 @@ export async function refreshHomepageContent(
         const storedNorm = hcrNormalizeAbout(storedAbout);
         if (storedNorm !== "" && storedNorm === hcrNormalizeAbout(candidateText)) {
           dropAboutCandidates(); // the stored text already: no judge, no write
+        } else if (adminCorrectedAboutBlocks(db, agentId, candidateText)) {
+          // dev-request 2026-12-04-rfb-om-oss-tekst-uten-privatpersoners-navn
+          // (slice 2): a person corrected this about with content-correction;
+          // an automatic candidate never replaces it (no judge call). Both
+          // candidates go (they share one value), like the stored-text case.
+          dropAboutCandidates();
+          if (aboutReport) aboutReport.about_gate_reason = HCR_ABOUT_ADMIN_CORRECTED;
+          skippedUnsubstantiated.push({ agent_id: agentId, reason: HCR_ABOUT_ADMIN_CORRECTED });
+          console.log(`[homepage-content-refresh] ${agentId} about/description candidate NOT written — ${HCR_ABOUT_ADMIN_CORRECTED}`);
         } else if (
           hcrAboutGateMayWrite(
             pre?.field_provenance,
@@ -4015,6 +4048,19 @@ export async function refreshHomepageContent(
         if (candidates[i].field === "about" || candidates[i].field === "description") candidates.splice(i, 1);
       }
       skippedUnsubstantiated.push({ agent_id: agentId, reason: HCR_ABOUT_REASON_STORED_CHANGED });
+    }
+    // Admin-corrected about (slice 2), re-checked in this synchronous stretch:
+    // a content-correction that landed while the judges ran, or a candidate
+    // that never went through the judges, is not written over it.
+    {
+      const aboutCand = candidates.find((c) => c.field === "about");
+      if (aboutCand && adminCorrectedAboutBlocks(db, agentId, aboutCand.columnVal)) {
+        for (let i = candidates.length - 1; i >= 0; i--) {
+          if (candidates[i].field === "about" || candidates[i].field === "description") candidates.splice(i, 1);
+        }
+        if (aboutReport) aboutReport.about_gate_reason = HCR_ABOUT_ADMIN_CORRECTED;
+        skippedUnsubstantiated.push({ agent_id: agentId, reason: HCR_ABOUT_ADMIN_CORRECTED });
+      }
     }
 
     // Decide each field through the gate. Build the write set + provenance.

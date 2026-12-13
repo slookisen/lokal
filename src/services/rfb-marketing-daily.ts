@@ -168,6 +168,7 @@ import {
   HCR_THEME_SPAM_CANDIDATE_REASON,
   HCR_ABOUT_FIRST_PERSON,
   HCR_ABOUT_NAMES_PERSON,
+  HCR_ABOUT_ADMIN_CORRECTED,
   HCR_THEME_SPAM_PAGE_ERROR,
   refreshHomepageContent,
   selectHomepageContentRefreshTargetsByIds,
@@ -1051,7 +1052,8 @@ export type RfbHomepageRefreshFn = (
  * approved, the gate or a changed stored text
  * refused) | about_first_person (V30: candidate written in first person) |
  * about_names_person (candidate names a private person, dev-request
- * 2026-12-04-rfb-om-oss-tekst-uten-privatpersoners-navn) | about_candidate_rejected (a deterministic guard dropped the
+ * 2026-12-04-rfb-om-oss-tekst-uten-privatpersoners-navn) | admin_corrected (the stored about
+ * is an admin content-correction, slice 2) | about_candidate_rejected (a deterministic guard dropped the
  * page's text) | no_about_candidate (no usable text on the page, the page's
  * text is the stored one, or the gate refused before any judge).
  */
@@ -1072,6 +1074,11 @@ export function rfbAboutRepairReason(
   }
   if (raced.skipped_curated.some((c) => c.agent_id === agentId && c.fields.includes("about"))) {
     return { written: false, reason: "about_curated_locked" };
+  }
+  // Slice 2 (dev-request 2026-12-04-rfb-om-oss-tekst-uten-privatpersoners-navn):
+  // the stored about is an admin content-correction — never replaced automatically.
+  if (raced.skipped_unsubstantiated.some((c) => c.agent_id === agentId && c.reason === HCR_ABOUT_ADMIN_CORRECTED)) {
+    return { written: false, reason: HCR_ABOUT_ADMIN_CORRECTED };
   }
   const reviews = (raced.about_reviews ?? []).filter((r) => r.agent_id === agentId);
   const last = reviews.length > 0 ? reviews[reviews.length - 1].about_review : null;
