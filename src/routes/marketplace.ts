@@ -46,6 +46,7 @@ import {
   canCorrectRoadOnlyAddress,
 } from "../services/street-address-parse";
 import { ADMIN_CORRECTED, adminCorrectedAddressBlocks } from "../services/admin-corrected-address";
+import { adminCorrectedAboutBlocks } from "../services/admin-corrected-about";
 import { adminRemovedPhoneBlocks } from "../services/admin-removed-phone";
 import { randomUUID } from "crypto";
 import {
@@ -2847,6 +2848,19 @@ router.put("/agents/:id/knowledge", async (req: Request, res: Response) => {
     const { address: _droppedAddress, ...restBody } = body;
     body = restBody;
   }
+  // dev-request 2026-12-04-rfb-om-oss-tekst-uten-privatpersoners-navn (slice
+  // 2): same rule for an about text corrected with content-correction
+  // (incident 2026-12-11 — the enrichment routine's admin-key call through
+  // this route replaced one). Dropped, the rest is written as before, and the
+  // response carries about_rejected_reason. null is not a write here
+  // (upsertKnowledge keeps the stored about), so it is left alone.
+  let aboutRejectedReason: string | undefined;
+  if (isAdmin && body.about !== undefined && body.about !== null && adminCorrectedAboutBlocks(getDb(), agentId, body.about)) {
+    aboutRejectedReason = ADMIN_CORRECTED;
+    console.log(`[knowledge PUT] admin about write REFUSED for agent ${agentId} — ${ADMIN_CORRECTED}; not written`);
+    const { about: _droppedAbout, ...restBody } = body;
+    body = restBody;
+  }
   let phoneWrite: PhoneWriteVerdict | undefined;
   let phoneBefore: string | null = null;
   if (isAdmin && typeof body.phone === "string") {
@@ -2879,6 +2893,7 @@ router.put("/agents/:id/knowledge", async (req: Request, res: Response) => {
           phone_write: phoneWrite,
           phone_rejected_reason: phoneWrite.outcome,
           ...(addressRejectedReason ? { address_rejected_reason: addressRejectedReason } : {}),
+          ...(aboutRejectedReason ? { about_rejected_reason: aboutRejectedReason } : {}),
         });
         return;
       }
@@ -2937,6 +2952,8 @@ router.put("/agents/:id/knowledge", async (req: Request, res: Response) => {
       ...(phoneWrite && !phoneWrite.allowed ? { phone_rejected_reason: phoneWrite.outcome } : {}),
       // Present only when an admin-corrected address was left alone ("admin_corrected").
       ...(addressRejectedReason ? { address_rejected_reason: addressRejectedReason } : {}),
+      // Present only when an admin-corrected about was left alone ("admin_corrected").
+      ...(aboutRejectedReason ? { about_rejected_reason: aboutRejectedReason } : {}),
     });
   } catch (err: any) {
     res.status(400).json({ success: false, error: err.message });
