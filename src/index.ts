@@ -161,6 +161,7 @@ import adminAgentsThemeSpamSweepRoutes from "./routes/admin-agents-theme-spam-sw
 import adminAgentsCategoryDescriptionProvenanceAuditRoutes from "./routes/admin-agents-category-description-provenance-audit";
 import adminAgentsFylkeContradictionAuditRoutes from "./routes/admin-agents-fylke-contradiction-audit";
 import adminAgentsFacebookTierShadowRoutes from "./routes/admin-agents-facebook-tier-shadow";
+import adminAgentsLocationCoherenceRoutes from "./routes/admin-agents-location-coherence";
 import adminDrinkCoverageRoutes from "./routes/admin-drink-coverage";
 import adminEnrichmentWritePauseRoutes from "./routes/admin-enrichment-write-pause";
 import adminAgentsDuplicateMergeRoutes from "./routes/admin-agents-duplicate-merge";
@@ -1080,6 +1081,11 @@ app.use("/admin/agents/fylke-contradiction-audit", adminLimiter, adminAgentsFylk
 // RFB profiles that would lose address/phone agreement if facebook_official_page stopped
 // corroborating those fields. After S1b that rule is live, so it always reports would_lose=0. Mount BEFORE /admin/agents like the siblings above.
 app.use("/admin/agents/facebook-tier-shadow", adminLimiter, adminAgentsFacebookTierShadowRoutes);
+// GET /admin/agents/location-coherence (dev-request 2026-12-04-rfb-gamle-feil-i-sted-og-avstand,
+// S1): read-only counts + id list of active RFB producers whose address postnummer, stored
+// postnummer and city disagree, plus rows with coordinates but no geo_precision. No network,
+// no writes, no contact data. Mount BEFORE /admin/agents like the siblings above.
+app.use("/admin/agents/location-coherence", adminLimiter, adminAgentsLocationCoherenceRoutes);
 app.use("/admin/agents/drink-coverage", adminLimiter, adminDrinkCoverageRoutes);
 // GET/POST /admin/enrichment-write-pause (dev-request 2026-08-20-enrichment-
 // write-pause-mekanisk-gjerde, P1) — the per-vertical enrichment write-pause
