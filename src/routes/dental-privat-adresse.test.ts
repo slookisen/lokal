@@ -197,7 +197,7 @@ export async function runDentalPrivatAdresseTests(opts: { log?: boolean } = {}):
       ]) {
         ok(enk(adresse), `U1: ENK, ${JSON.stringify(adresse)} -> private`);
       }
-      for (const adresse of ["Prøvegata 1", "Abc/o-gata 1", "c/oslo 1", "Prøvegata 1 c/0 Ola", "co Ola Testmann, Prøvegata 1", "Bruksenhet H0101, Prøvegata 1", "", null]) {
+      for (const adresse of ["Prøvegata 1", "Abc/o-gata 1", "c/oslo 1", "Prøvegata 1 c/0 Ola", "co Ola Testmann, Prøvegata 1", "Bruksenhet 0101, Prøvegata 1", "", null]) {
         ok(!enk(adresse), `U2: ENK, ${JSON.stringify(adresse)} -> not private (no «c/o» word, no «Bruksenhetsnummer»)`);
       }
       const coAddress = "c/o Ola Testmann, Bruksenhetsnummer H0101, Prøvegata 1";
@@ -244,8 +244,8 @@ export async function runDentalPrivatAdresseTests(opts: { log?: boolean } = {}):
         "U12: a business «c/o» with «Bruksenhetsnummer» -> private");
       eq([enk("c/o Ola Testmann, c/o Testby Tannklinikk AS, Prøvegata 1"), enk("c/o Testby Tannklinikk AS, c/o Ola Testmann")], [true, true],
         "U13: one «c/o» naming a person among business ones -> private");
-      eq([enk("c/o Testby Tannklinikk, c/o Testby Tannlegesenter AS, Prøvegata 1"), enk("v/Ola Testmann, c/o Testby Tannlegesenter, Prøvegata 1")], [false, false],
-        "U14: every «c/o» names a business («v/» is outside the rule) -> not private");
+      eq([enk("c/o Testby Tannklinikk, c/o Testby Tannlegesenter AS, Prøvegata 1"), enk("v/Testby Tannlegesenter, c/o Testby Tannlegesenter, Prøvegata 1")], [false, false],
+        "U14: every «c/o» and «v/» names a business -> not private");
       for (const organisasjonsform of ["AS", null]) {
         ok(!display.isPrivateEnkAddress({ organisasjonsform, adresse: "c/o Tannlege Kari Nordmann, Prøvegata 1" }), `U15: ${organisasjonsform}: still only ENK`);
       }
@@ -281,6 +281,46 @@ export async function runDentalPrivatAdresseTests(opts: { log?: boolean } = {}):
       }
       for (const adresse of ["C/O KARI AS, PRØVEGATA 1", "C/O TESTBY HOLDING ASA, PRØVEGATA 1", "c/o Kari AS, Prøvegata 1"]) {
         ok(!enk(adresse), `U17b: ${JSON.stringify(adresse)} (AS/ASA in capitals, the accepted ambiguity) -> not private`);
+      }
+
+      // Dev-request 2026-12-04-dental-privat-adresse-v-og-bruksenhetskode (S1, AK1):
+      // «v/» as a word of its own is read as «c/o»; a bare unit code
+      // [HKLU]\d{4} as a word of its own hides the address.
+      for (const adresse of [
+        "v/ Kari Nordmann, Prøvegata 1", "V/Ola Testmann, Prøvegata 1", "Prøvegata 1, v/ Ola Testmann", "V/ KARI NORDMANN",
+        "v/ Tannlege Kari Nordmann, Prøvegata 1", "Testby Tannklinikk v/ Ola Testmann, Prøvegata 1",
+        "v/ Testby Tannklinikk, v/ Ola Testmann, Prøvegata 1", "c/o Testby Tannklinikk, v/ Ola Testmann, Prøvegata 1",
+      ]) {
+        ok(enk(adresse), `U18: ENK, ${JSON.stringify(adresse)} («v/» before a person) -> private`);
+      }
+      for (const adresse of [
+        "v/ Testby Tannklinikk, Prøvegata 1", "V/TESTBY TANNLEGESENTER AS, PRØVEGATA 1", "v/ Testby Holding AS", "Prøvegata 1, v/ Testby Dental",
+        "v/ Testby Tannklinikk, c/o Testby Tannlegesenter AS, Prøvegata 1",
+      ]) {
+        ok(!enk(adresse), `U18b: ENK, ${JSON.stringify(adresse)} («v/» before a business) -> not private`);
+      }
+      for (const adresse of ["Prøvegata 1 tv/ 2", "Prøvegata 1 v/2", "Prøvegata 1 av/ Ola"]) {
+        ok(!enk(adresse), `U18c: ENK, ${JSON.stringify(adresse)} (not «v/» as a word of its own) -> not private`);
+      }
+      for (const adresse of [
+        "Prøvegata 5 H0101", "H0101 Prøvegata 5", "Prøvegata 5, H0101, 0123 Oslo", "Prøvegata 5 K0203", "Prøvegata 5 L1234", "Prøvegata 5 U9999", "(H0101) Prøvegata 5",
+        "Prøvegata 5 h0101", "Prøvegata 5 u0101",
+      ]) {
+        ok(enk(adresse), `U19: ENK, ${JSON.stringify(adresse)} (bare unit code) -> private`);
+      }
+      for (const adresse of [
+        "Prøvegata 1101", "Prøvegata 5, 0101 Oslo", "Prøvegata 5 H01012", "Prøvegata 5 AH0101", "Prøvegata 5 AH01012", "Prøvegata 5 H010", "Hovedveien 12B",
+        "Prøvegata 5 H-0101", "Prøvegata 5 A0101", "Prøvegata 5 H 0101", "Prøvegata 5 H0101B", "Prøvegata 5 H0101æ", "Prøvegata 5 1H0101",
+      ]) {
+        ok(!enk(adresse), `U19b: ENK, ${JSON.stringify(adresse)} (not a unit code as a word of its own) -> not private`);
+      }
+      ok(enk("c/o Testby Tannklinikk, Prøvegata 5 H0101"), "U19c: a business «c/o» with a bare unit code -> private");
+      eq([display.UNIT_CODE.test("Prøvegata 5 H0101"), display.CARE_OF.test("v/ Ola"), display.CARE_OF.test("c/o Ola"), display.CARE_OF.test("tv/ 2")], [true, true, true, false],
+        "U20: the exported patterns (a probe reads them)");
+      for (const adresse of ["v/ Kari Nordmann, Prøvegata 1", "Prøvegata 5 H0101", "Prøvegata 5 K0203, v/ Ola Testmann"]) {
+        for (const organisasjonsform of ["AS", "NUF", "ANS", "", null]) {
+          ok(!display.isPrivateEnkAddress({ organisasjonsform, adresse }), `U21: ${JSON.stringify(organisasjonsform)}, ${JSON.stringify(adresse)} -> not private (ENK only)`);
+        }
       }
     }
 

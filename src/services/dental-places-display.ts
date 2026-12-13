@@ -92,12 +92,26 @@ export type DentalPlacesRow = Pick<DentalAgent, DentalPlacesColumn | "field_prov
 /** «Bruksenhetsnummer», a dwelling's unit number; any case. */
 const UNIT_NUMBER = /bruksenhetsnummer/i;
 
-/** «c/o» with no letter or digit next to it; any case. */
-const CARE_OF = /(?<![\p{L}\p{N}])c\/o(?![\p{L}\p{N}])/iu;
+/**
+ * «c/o» or «v/» (by, on behalf of) with no letter or digit next to it; any
+ * case. «v/ <person>» names the addressee as «c/o» does; «v/» may be followed
+ * by a letter («V/Ola») but not a digit («1 v/2»). Exported so a probe
+ * script reads the same pattern as the rule.
+ */
+export const CARE_OF = /(?<![\p{L}\p{N}])(?:c\/o(?![\p{L}\p{N}])|v\/(?!\p{N}))/iu;
 
 /**
- * The addressee of each «c/o»: the text after it up to the next comma or the
- * next «c/o», so «c/o <clinic> c/o <person>, <street>» has two (round 3).
+ * A bare unit code (bruksenhetskode): H, K, L or U and four digits, as a word
+ * of its own with no letter or digit next to it; any case. «H0101» in «Storgata
+ * 5 H0101» counts; «Storgata 1101», «0101 Oslo», «H01012» and «AH0101» do not.
+ * Exported so a probe script reads the same pattern as the rule.
+ */
+export const UNIT_CODE = /(?<![\p{L}\p{N}])[HKLU]\d{4}(?![\p{L}\p{N}])/iu;
+
+/**
+ * The addressee of each «c/o» or «v/»: the text after it up to the next comma
+ * or the next «c/o» or «v/», so «c/o <clinic> c/o <person>, <street>» has two
+ * (round 3).
  */
 function careOfAddressees(adresse: string): string[] {
   return adresse.split(CARE_OF).slice(1).map((after) => after.split(",")[0]!);
@@ -124,7 +138,7 @@ const BUSINESS_WORD =
  */
 const COMPANY_FORM_LAST = /(?<![\p{L}\p{N}])ASA?[^\p{L}\p{N}]*$/u;
 
-/** Whether a «c/o» addressee is a business rather than a person. */
+/** Whether a «c/o» or «v/» addressee is a business rather than a person. */
 function isBusinessAddressee(addressee: string): boolean {
   return BUSINESS_WORD.test(addressee) || COMPANY_FORM_LAST.test(addressee);
 }
@@ -132,14 +146,15 @@ function isBusinessAddressee(addressee: string): boolean {
 /**
  * Whether the clinic's stored address is its owner's home: the clinic is a
  * sole proprietorship (organisasjonsform ENK, the Brreg code) and the address
- * has «Bruksenhetsnummer», or a «c/o» (as a word of its own, any case) whose
- * addressee is not a business. An address whose every «c/o» names a business
- * is that business's, and is not private.
+ * has «Bruksenhetsnummer» or a bare unit code (H0101), or a «c/o» or «v/» (as
+ * a word of its own, any case) whose addressee is not a business. An address
+ * whose every «c/o» and «v/» names a business is that business's, and is not
+ * private.
  */
 export function isPrivateEnkAddress(agent: PrivateAddressRow): boolean {
   if ((agent.organisasjonsform ?? "").trim().toUpperCase() !== "ENK") return false;
   const adresse = agent.adresse ?? "";
-  if (UNIT_NUMBER.test(adresse)) return true;
+  if (UNIT_NUMBER.test(adresse) || UNIT_CODE.test(adresse)) return true;
   return careOfAddressees(adresse).some((addressee) => !isBusinessAddressee(addressee));
 }
 
