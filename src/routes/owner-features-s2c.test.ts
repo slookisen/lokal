@@ -173,11 +173,18 @@ export async function runOwnerFeaturesS2cTests(opts: { log?: boolean } = {}): Pr
   }
 
   const { marketplaceRegistry } = require("../services/marketplace-registry") as typeof import("../services/marketplace-registry");
+  // The home page's traffic block reads traffic-stats' module-level cache
+  // (120 s TTL, keyed on vertical only, not on the DB). Without the reset a
+  // snapshot could reuse numbers an earlier suite cached from its own DB, and
+  // whether the 120 s ran out between two snapshots depended on wall-clock
+  // time, so the home byte-identity checks failed intermittently.
+  const { __resetTrafficStatsCacheForTesting } = require("../services/traffic-stats") as typeof import("../services/traffic-stats");
   const clearRegistryCaches = () => {
     marketplaceRegistry._agentsCache = null;
     marketplaceRegistry._statsCache = null;
     marketplaceRegistry._agentsCacheTime = 0;
     marketplaceRegistry._statsCacheTime = 0;
+    __resetTrafficStatsCacheForTesting();
   };
   const routeModules = ["./marketplace", "./marketplace-catalog", "./seo", "./mcp", "./a2a"];
 
