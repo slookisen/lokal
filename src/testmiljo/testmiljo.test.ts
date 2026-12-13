@@ -98,6 +98,9 @@ export const FLAG_FILE_PROD_EXCEPTIONS: Record<string, string> = {
   GS_SECOND_LINE_VERIFICATION_ENABLED: "the gårdssalg second-line check calls an LLM",
   CLAIM_AUTO_ASSESSMENT_ENABLED: "each new claim fetches the farm's website, Brreg, RDAP and DNS",
   RFB_DEBIO_CERT_DETAIL_SYNC: "calls Debio's register and certificate API on a 6-hour timer",
+  EXPERIENCE_ORGNR_JOB_ENABLED: "the org.nr job (step 3n) looks providers up in Brreg on a daily timer",
+  GARDSSALG_WEBSITE_VERIFICATION_JOB_ENABLED: "the website verification job (step 3f) fetches providers' websites on a daily timer",
+  GARDSSALG_WEBSITE_REVIEW_QUEUE_PARK_JOB_ENABLED: "the review-queue park job (step 3m) writes on a daily timer",
 };
 
 /**
