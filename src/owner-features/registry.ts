@@ -473,7 +473,9 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
     // enforced through owner-features/visibility.ts OWNER_VISIBILITY_KEYS (services/agent-visibility.ts).
     status: "live",
     since: "2026-11-22",
-    surfaces: ["mcp_search", "mcp_info", "llms", "a2a"],
+    // dev-request 2026-12-05-rfb-produsentkort-foelger-ki-bryteren: + rest_card
+    // (GET /agents/:id/card, the per-producer data card for AI agents).
+    surfaces: ["mcp_search", "mcp_info", "llms", "a2a", "rest_card"],
   }),
   entry({
     key: "visibility.search_engines", group: "visibility", type: "switch",

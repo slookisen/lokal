@@ -329,6 +329,9 @@ export async function runOwnerFeaturesS2c2Tests(opts: { log?: boolean } = {}): P
     // Per key: its declared surfaces, probed with the key's own meaning where
     // it differs from "present" (search engines: indexable; english: the EN page).
     const SPECIAL: Record<string, Record<string, Record<string, EndpointCase>>> = {
+      // dev-request 2026-12-05-rfb-produsentkort-foelger-ki-bryteren: the AI switch hides
+      // the data card only; /info is the /selger lookup (people) and stays.
+      "visibility.ai_assistants": { rest_card: { card: PRESENCE.rest_card.card } },
       "visibility.search_engines": {
         profile_html: {
           produsent: {

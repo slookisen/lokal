@@ -869,6 +869,9 @@ export function countRfbProducersForSocialProof(db: Db): number {
 export function resolveRfbCanonicalProfileUrl(
   agentId: string,
 ): { ok: true; url: string } | { ok: false; reason: "quarantined" | "agent_not_found" | "profile_url_invalid"; url?: string } {
+  // No audience "ai" (dev-request 2026-12-05-rfb-produsentkort-foelger-ki-bryteren):
+  // this resolves the human profile page URL for the marketing lane, not the
+  // AI card — only the profile's own visibility applies.
   if (marketplaceRegistry.isQuarantinedFromPublicView(agentId)) return { ok: false, reason: "quarantined" };
   const info = knowledgeService.getAgentInfo(agentId);
   if (!info) return { ok: false, reason: "agent_not_found" };

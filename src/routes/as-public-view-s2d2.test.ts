@@ -483,7 +483,8 @@ export async function runAsPublicViewS2d2Tests(opts: { log?: boolean } = {}): Pr
       const CASES: Array<{ key: string; hides: string[]; keeps: string[] }> = [
         { key: "visibility.profile", hides: Object.keys(PROBES), keeps: [] },
         { key: "visibility.shopping_feeds", hides: ["acp_feed", "acp_csv"], keeps: ["profile_html", "card", "rest_search", "sitemap"] },
-        { key: "visibility.ai_assistants", hides: ["rest_search", "rest_discover", "llms_txt", "llms_full", "a2a_search"], keeps: ["profile_html", "card", "acp_feed"] },
+        // card: dev-request 2026-12-05-rfb-produsentkort-foelger-ki-bryteren (the data card follows the AI switch).
+        { key: "visibility.ai_assistants", hides: ["rest_search", "rest_discover", "llms_txt", "llms_full", "a2a_search", "card"], keeps: ["profile_html", "acp_feed"] },
         { key: "visibility.search_engines", hides: ["sitemap"], keeps: ["profile_html", "card", "acp_feed", "llms_txt"] },
         { key: "visibility.leaderboard", hides: ["leaderboard"], keeps: ["profile_html", "card", "acp_feed"] },
       ];

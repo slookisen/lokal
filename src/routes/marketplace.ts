@@ -17,7 +17,7 @@ import { trustScoreService } from "../services/trust-score-service";
 import { conversationService, buildRequestMeta } from "../services/conversation-service";
 import { slugify } from "../utils/slug";
 import { normalizeBmEventTime } from "../utils/bm-event-time";
-import { publicListableSql, hasProducerPage, failsProducerRoleGate, ownerPauseEnabled, ownerVisibilityEnforced } from "../services/agent-visibility";
+import { publicListableSql, hasProducerPage, failsProducerRoleGate, ownerPauseEnabled, ownerVisibilityEnforced, isAsPublicView } from "../services/agent-visibility";
 import {
   SALGSKANAL_CATEGORY_SLUGS,
   SALGSKANAL_CATEGORY_NAMES,
@@ -1190,6 +1190,9 @@ router.get("/agents/:id/vcard", (req: Request, res: Response) => {
   // dev-request 2026-08-03-mikhailo-quarantine-gates (Gate 1 extension):
   // 404 exactly like an unknown id for a not-yet-vetted self-registered
   // agent — see isQuarantinedFromPublicView's own comment for the reasoning.
+  // No audience "ai" (dev-request 2026-12-05-rfb-produsentkort-foelger-ki-bryteren):
+  // the vCard is the "add to contacts" file a person saves on their phone,
+  // not an AI read surface; visibility.profile still applies.
   if (marketplaceRegistry.isQuarantinedFromPublicView(agentId)) {
     res.status(404).json({ success: false, error: "Agent ikke funnet" });
     return;
@@ -1234,7 +1237,16 @@ router.get("/agents/:id/card", (req: Request, res: Response) => {
   // this is "the main endpoint AI agents use to learn about a producer" —
   // 404 exactly like an unknown id for a not-yet-vetted self-registered
   // agent, same as /produsent/:slug.
-  if (marketplaceRegistry.isQuarantinedFromPublicView(agentId)) {
+  // dev-request 2026-12-05-rfb-produsentkort-foelger-ki-bryteren: the owner's
+  // visibility.ai_assistants choice applies too (audience "ai", like the
+  // per-agent A2A card route in a2a.ts). The one exception is the platform's own
+  // admin-key read (cs-change-requests confirming a change): it skips only the
+  // AI audience — quarantine, pause and visibility.profile still apply. An
+  // admin's «Vis som offentlig» view (?as_public=1, the switch probe) is a
+  // public read and keeps the AI audience.
+  const adminKey = getAdminKey();
+  const adminRead = !!adminKey && req.headers["x-admin-key"] === adminKey && !isAsPublicView();
+  if (marketplaceRegistry.isQuarantinedFromPublicView(agentId, adminRead ? {} : { audience: "ai" })) {
     res.status(404).json({ error: "Agent ikke funnet" });
     return;
   }
@@ -1815,6 +1827,9 @@ router.get("/agents/:id/info", (req: Request, res: Response) => {
   // option A): the ONE exception for the armed claim-test fixture — this
   // route (selger.html's /selger?agent=<id> lookup and the owner dashboard)
   // serves it; card/vcard/trust and every list keep it hidden.
+  // No audience "ai" (dev-request 2026-12-05-rfb-produsentkort-foelger-ki-bryteren):
+  // /info is the /selger lookup and the owner dashboard (people), not an AI
+  // surface — AI agents read lokal_info (MCP, audience "ai") or /card.
   const INFO_VIEW = { claimTestFixtureInfo: true } as const;
   if (marketplaceRegistry.isQuarantinedFromPublicView(agentId, INFO_VIEW)) {
     // S1b punkt 6 (OWNER_PAUSE_ENABLED): the owner of a paused profile still
@@ -4977,6 +4992,8 @@ router.get("/agents/:id/trust", (req: Request, res: Response) => {
   // agent, same rule as card/info/vcard/produsent above. This is an
   // unauthenticated public GET (no claim-token/API-key check today), so
   // it's gated the same way rather than treated as an owner-only dashboard.
+  // No audience "ai" (dev-request 2026-12-05-rfb-produsentkort-foelger-ki-bryteren):
+  // the sellers' trust breakdown («incentive dashboard»), not an AI surface.
   if (marketplaceRegistry.isQuarantinedFromPublicView(agentId)) {
     res.status(404).json({ success: false, error: "Agent ikke funnet" });
     return;

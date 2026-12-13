@@ -153,7 +153,7 @@ export const SWITCH_PROBE_ENV_FLAGS = [
  */
 /** T14a (dev-request 2026-10-30-rfb-eierportal-testrunde-1, punkt 8 (1)): key × surface of the eleven choices. */
 const T14A_PROBE_CASES: readonly string[] = [
-  ...["mcp_search", "mcp_info", "llms", "a2a"].map((s) => `visibility.ai_assistants × ${s}`),
+  ...["mcp_search", "mcp_info", "llms", "a2a", "rest_card"].map((s) => `visibility.ai_assistants × ${s}`),
   ...["profile_html", "sitemap"].map((s) => `visibility.search_engines × ${s}`),
   "visibility.shopping_feeds × acp_feed",
   ...["profile_html", "json_ld", "sitemap"].map((s) => `visibility.english × ${s}`),
@@ -824,7 +824,7 @@ const htmlEscape = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;")
 const jsonInner = (s: string) => JSON.stringify(s).slice(1, -1);
 
 /** «Is the fixture there?» per endpoint of one visibility surface, run as-public. */
-function visibilityReader(surface: string): SurfaceReader {
+function visibilityReader(surface: string, onlyEndpoints?: readonly string[]): SurfaceReader {
   return async (ctx) => {
     const { runAsPublicView } = require("../services/agent-visibility") as typeof import("../services/agent-visibility");
     return runAsPublicView(async () => {
@@ -920,7 +920,7 @@ function visibilityReader(surface: string): SurfaceReader {
           throw new Error(`no visibility reader for ${surface}`);
       }
       const endpoints: Record<string, boolean> = {};
-      for (const [name, fn] of Object.entries(eps)) endpoints[name] = await fn();
+      for (const [name, fn] of Object.entries(eps)) if (!onlyEndpoints || onlyEndpoints.includes(name)) endpoints[name] = await fn();
       const hint = Object.values(endpoints).some((v) => v) ? undefined : visibilityUnobservableHint(ctx, surface);
       return { endpoints, requireAll: !LIST_SURFACES.has(surface), ...(hint ? { unobservableHint: hint } : {}) };
     });
@@ -1294,6 +1294,8 @@ function t14aReaders(): Record<string, SurfaceReaderDef> {
   for (const [key, surfaces] of presence) {
     for (const s of surfaces) out[caseId(key, s)] = { read: visibilityReader(s), observe: `${s} som offentlig: testprodusenten vist / borte`, ...heavy(s) };
   }
+  // The AI switch hides only the data card (/card); /info is the /selger lookup and stays.
+  out[caseId("visibility.ai_assistants", "rest_card")] = { read: visibilityReader("rest_card", ["card"]), observe: "/agents/:id/card som offentlig: testprodusenten vist / borte" };
   for (const s of ["profile_html", "sitemap"]) {
     out[caseId("visibility.search_engines", s)] = {
       read: t14aVisibilityReader("visibility.search_engines", s),
