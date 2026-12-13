@@ -21,6 +21,8 @@ import { getOpenDbHandles } from "../database/db-factory";
 import {
   CrossPlatformIndex,
   buildCrossPlatformIdentity,
+  type CrossPlatformIdentity,
+  type CrossPlatformMatch,
 } from "./cross-platform-match";
 
 export interface CrossPlatformSuppressor {
@@ -198,11 +200,38 @@ export function getRfbSendIndexForOpplevagent(
   cutoffIso: string,
   opts?: { excludeVerticals?: ReadonlyArray<string> },
 ): CrossPlatformIndex<RfbSendForOpplevagent> {
-  const excluded = new Set(opts?.excludeVerticals ?? []);
   const index = new CrossPlatformIndex<RfbSendForOpplevagent>();
+  for (const r of listRfbSendsForOpplevagent(rfbDb, cutoffIso, opts)) {
+    index.add(r.identity, { last_sent_at: r.sent_at, vertical_id: r.vertical_id }, r.keys);
+  }
+  return index;
+}
+
+export interface RfbSendRowForOpplevagent {
+  /** outreach_sent_log.id */
+  id: number;
+  agent_id: string | null;
+  vertical_id: string;
+  sent_at: string;
+  identity: CrossPlatformIdentity;
+  /** Identity keys the send is indexed under; undefined = all keys. */
+  keys?: ReadonlyArray<CrossPlatformMatch>;
+}
+
+// The rows behind getRfbSendIndexForOpplevagent, with the identity and the
+// index keys each row feeds (see the rules on that function). Shared so the
+// read-only GET /admin/cross-platform-overlap pairs sends by EXACTLY the
+// identities the Opplevagent send check uses.
+export function listRfbSendsForOpplevagent(
+  rfbDb: any,
+  cutoffIso: string,
+  opts?: { excludeVerticals?: ReadonlyArray<string> },
+): RfbSendRowForOpplevagent[] {
+  const excluded = new Set(opts?.excludeVerticals ?? []);
   const rows = rfbDb
     .prepare(
-      `SELECT LOWER(o.recipient_email) AS email, o.vertical_id AS vertical_id, o.sent_at AS sent_at,
+      `SELECT o.id AS id, o.agent_id AS agent_id,
+              LOWER(o.recipient_email) AS email, o.vertical_id AS vertical_id, o.sent_at AS sent_at,
               ${agentsHasOrgNrColumn(rfbDb) ? "a.org_nr" : "NULL"} AS org_nr,
               COALESCE(NULLIF(TRIM(k.website), ''), NULLIF(TRIM(a.url), '')) AS website
          FROM outreach_sent_log o
@@ -212,22 +241,26 @@ export function getRfbSendIndexForOpplevagent(
           AND o.sent_at >= ?`,
     )
     .all(cutoffIso) as Array<{
+    id: number;
+    agent_id: string | null;
     email: string;
     vertical_id: string | null;
     sent_at: string;
     org_nr: string | null;
     website: string | null;
   }>;
+  const out: RfbSendRowForOpplevagent[] = [];
   for (const r of rows) {
-    const payload = { last_sent_at: r.sent_at, vertical_id: r.vertical_id ?? "rfb" };
-    if (excluded.has(payload.vertical_id)) continue;
-    if (payload.vertical_id === "experiences") {
-      index.add(buildCrossPlatformIdentity({ email: r.email }), payload, ["email"]);
-    } else if (payload.vertical_id === "rfb") {
-      index.add(buildCrossPlatformIdentity({ email: r.email, website: r.website, orgNr: r.org_nr }), payload);
+    const vertical = r.vertical_id ?? "rfb";
+    if (excluded.has(vertical)) continue;
+    const base = { id: r.id, agent_id: r.agent_id, vertical_id: vertical, sent_at: r.sent_at };
+    if (vertical === "experiences") {
+      out.push({ ...base, identity: buildCrossPlatformIdentity({ email: r.email }), keys: ["email"] });
+    } else if (vertical === "rfb") {
+      out.push({ ...base, identity: buildCrossPlatformIdentity({ email: r.email, website: r.website, orgNr: r.org_nr }) });
     } else {
-      index.add(buildCrossPlatformIdentity({ email: r.email }), payload);
+      out.push({ ...base, identity: buildCrossPlatformIdentity({ email: r.email }) });
     }
   }
-  return index;
+  return out;
 }
