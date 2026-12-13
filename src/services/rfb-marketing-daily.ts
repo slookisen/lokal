@@ -1715,6 +1715,13 @@ export interface RfbMarketingGateSummary {
    * RFB_OUTREACH_SIBLING_DOMAIN_HOLD_ENABLED enforces it.
    */
   sibling_domain_shadow: unknown;
+  /**
+   * dev-request 2026-12-05-rfb-holder-igjen-ved-negativt-svar-paa-opplevagent:
+   * the gate's other-platform reply shadow report (counts + up to 20 names and
+   * reasons, no addresses), whether or not RFB_GATE_HOLD_NEGATIVE_OTHER_PLATFORM
+   * enforces it.
+   */
+  other_platform_reply_shadow: unknown;
 }
 
 export interface RfbMarketingHeldEntry {
@@ -1876,6 +1883,7 @@ function summarizeGate(r: OutreachCandidatesResult): RfbMarketingGateSummary {
     dedupe_suppressed_count: r.dedupe_suppressed_count ?? null,
     gate_integrity_violations: r.gate_integrity_violations ?? null,
     sibling_domain_shadow: r.sibling_domain_shadow ?? null,
+    other_platform_reply_shadow: r.other_platform_reply_shadow ?? null,
   };
 }
 

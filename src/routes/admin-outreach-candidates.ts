@@ -72,6 +72,15 @@ import {
 import { loadRfbPromiseGivenEmails } from "../services/rfb-outreach-promise";
 import { loadExpiredHoldEmails } from "../services/expired-address-hold";
 import {
+  buildOtherPlatformReplyIndex,
+  createOtherPlatformReplyShadow,
+  otherPlatformHoldReason,
+  recordOtherPlatformReplyShadow,
+  rfbGateHoldNegativeOtherPlatformEnabled,
+  type OtherPlatformReplyHoldReason,
+  type OtherPlatformReplyIndex,
+} from "../services/rfb-other-platform-replies";
+import {
   buildRfbSiblingDomainIndex,
   createSiblingDomainShadow,
   recordSiblingDomainShadow,
@@ -350,6 +359,13 @@ export interface OutreachCandidatesParams {
    * never does, so its body is unchanged.
    */
   admitDataQualityOnly?: boolean;
+  /**
+   * dev-request 2026-12-05-rfb-holder-igjen-ved-negativt-svar-paa-opplevagent:
+   * the experiences (Opplevagent) database for the other-platform reply rule.
+   * Omitted = the handle the server already opened (getOpenExperiencesDb());
+   * null = unavailable (the rule holds nobody and the shadow says so).
+   */
+  experiencesDb?: any | null;
 }
 
 export interface OutreachCandidate {
@@ -900,6 +916,37 @@ export function computeOutreachCandidates(
       recently_sent: 0,
     };
 
+    // ── dev-request 2026-12-05-rfb-holder-igjen-ved-negativt-svar-paa-
+    // opplevagent: a NEGATIVE (or unclassified) reply in an Opplevagent
+    // outreach thread from the same address, or from the same producer
+    // (e-mail domain / website / org.nr — cross-platform-match.ts), holds the
+    // RFB profile. A positive reply does not; the timed cross-platform
+    // cooldown is unchanged. Classification only from what exists
+    // (services/rfb-other-platform-replies.ts).
+    //
+    // SHADOW FIRST: enforcement behind RFB_GATE_HOLD_NEGATIVE_OTHER_PLATFORM
+    // (default OFF, read per call). other_platform_reply_shadow (always
+    // returned) counts the profiles that pass every OTHER suppression and this
+    // rule holds / would hold, with names + reasons, never an address. It can
+    // only REMOVE candidates. Without the experiences database, or if the index
+    // fails, nobody is held and the shadow says `unavailable: true`.
+    const otherPlatformHoldEnabled = rfbGateHoldNegativeOtherPlatformEnabled();
+    let otherPlatformIndex: OtherPlatformReplyIndex | null = null;
+    try {
+      otherPlatformIndex = buildOtherPlatformReplyIndex(
+        db,
+        params.experiencesDb === undefined ? getOpenExperiencesDb() : params.experiencesDb,
+        { removalEmails: removalEmailsForSiblings },
+      );
+    } catch (err) {
+      console.error("[outreach-candidates] other-platform reply index failed (gate continues without it):", err);
+    }
+    const otherPlatformShadow = createOtherPlatformReplyShadow(otherPlatformHoldEnabled, otherPlatformIndex);
+    const otherPlatformCounts: Record<OtherPlatformReplyHoldReason, number> = {
+      replied_negative_other_platform: 0,
+      replied_unsorted_other_platform: 0,
+    };
+
     // ── Step 3: separate candidates from suppressed ───────────────────────────
     // Internal working shape carries the dedupe tiebreak fields (views_count,
     // google_rating, google_review_count) through dedupe + ordering + capping.
@@ -1093,6 +1140,21 @@ export function computeOutreachCandidates(
       const suppressedForSiblingDomain = siblingHoldEnabled && siblingHit !== null;
       if (suppressedForSiblingDomain && siblingHit) siblingDomainCounts[siblingHit.reason]++;
 
+      // Other-platform (Opplevagent) reply — see the index construction above.
+      const otherPlatformHit =
+        otherPlatformIndex && !otherPlatformIndex.unavailable
+          ? otherPlatformIndex.find(
+              buildCrossPlatformIdentity({
+                email: row.email,
+                website: (row.website ?? "").trim() || row.agent_url,
+                orgNr: row.org_nr,
+              }),
+            ) ?? null
+          : null;
+      const otherPlatformReason = otherPlatformHit ? otherPlatformHoldReason(otherPlatformHit.hit.verdict) : null;
+      const suppressedForOtherPlatformReply = otherPlatformHoldEnabled && otherPlatformReason !== null;
+      if (suppressedForOtherPlatformReply && otherPlatformReason) otherPlatformCounts[otherPlatformReason]++;
+
       if (suppressedForContacted) contactedOrCooldownCount++;
       if (suppressedForReplied) repliedCount++;
       if (suppressedForOptOut) optedOutCount++;
@@ -1129,7 +1191,8 @@ export function computeOutreachCandidates(
           suppressedForPromiseGiven ||
           suppressedForExpiredHold ||
           suppressedForPersonalAddress ||
-          suppressedForSiblingDomain;
+          suppressedForSiblingDomain ||
+          suppressedForOtherPlatformReply;
         if (!otherReason) {
           const reasons: string[] = [];
           if (suppressedForGenericProducts) reasons.push("generic_products_only");
@@ -1143,6 +1206,7 @@ export function computeOutreachCandidates(
         // Held only by data quality (and not by an enforced sibling hold —
         // that is in otherReason above). The sibling shadow still records it.
         if (siblingHit) recordSiblingDomainShadow(siblingShadow, row, siblingHit);
+        if (otherPlatformHit) recordOtherPlatformReplyShadow(otherPlatformShadow, row, otherPlatformHit);
         candidates.push({
           agent_id: row.agent_id,
           name: row.name,
@@ -1174,6 +1238,11 @@ export function computeOutreachCandidates(
           // Otherwise a candidate: this is exactly what the sibling hold changes.
           recordSiblingDomainShadow(siblingShadow, row, siblingHit);
           if (suppressedForSiblingDomain) continue;
+        }
+        if (otherPlatformHit) {
+          // Same for the other-platform reply rule (a positive reply is only counted).
+          recordOtherPlatformReplyShadow(otherPlatformShadow, row, otherPlatformHit);
+          if (suppressedForOtherPlatformReply) continue;
         }
         candidates.push({
           agent_id: row.agent_id,
@@ -1345,6 +1414,12 @@ export function computeOutreachCandidates(
         sibling_domain_opted_out: siblingDomainCounts.opted_out,
         sibling_domain_blocklisted: siblingDomainCounts.blocklisted,
         sibling_domain_recently_sent: siblingDomainCounts.recently_sent,
+        // dev-request 2026-12-05-rfb-holder-igjen-ved-negativt-svar-paa-opplevagent:
+        // a negative / unclassified Opplevagent reply from the same producer.
+        // Counted only while RFB_GATE_HOLD_NEGATIVE_OTHER_PLATFORM is on (it
+        // suppresses nothing otherwise — see other_platform_reply_shadow).
+        replied_negative_other_platform: otherPlatformCounts.replied_negative_other_platform,
+        replied_unsorted_other_platform: otherPlatformCounts.replied_unsorted_other_platform,
       },
       // 4e proper: the count alone would still leave "hvorfor" unanswered, so
       // the suppressing platform is named per producer. Bounded at 100 so a wide
@@ -1419,6 +1494,10 @@ export function computeOutreachCandidates(
       // dev-request 2026-11-22 point 4: shadow report of the sibling hold,
       // returned regardless of the flag. Appended last — existing key order unchanged.
       sibling_domain_shadow: siblingShadow,
+      // dev-request 2026-12-05-rfb-holder-igjen-ved-negativt-svar-paa-opplevagent:
+      // shadow report of the other-platform reply rule, returned regardless of
+      // the flag (names + reasons, no addresses). Appended last.
+      other_platform_reply_shadow: otherPlatformShadow,
     };
 }
 
