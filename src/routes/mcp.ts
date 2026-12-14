@@ -43,6 +43,7 @@ import { WEBSHOP_T7_NB, webshopLinkActiveFor, webshopLinkedProducts, webshopFetc
 import { splitQueryQuantity } from "../utils/query-quantity";
 import { formatAddressLine } from "../utils/address-format";
 import { preferNamedAssistant } from "../utils/url-utm";
+import { setMcpSessionAssistant } from "../services/mcp-usage-logger";
 import { DRINK_SUBCATEGORIES } from "../services/drink-taxonomy";
 import {
   createCart as svcCreateCart,
@@ -2722,6 +2723,11 @@ router.post("/", async (req: Request, res: Response) => {
       sendMcpSessionNotFound(res);
       return;
     }
+    // Usage log (dev-request 2026-12-06-brukslogg-chatgpt-kall-uten-klientnavn):
+    // the session's assistant, the same value the tools' getClientIdentity
+    // (UTM source, source_client) builds on.
+    const { session } = result;
+    setMcpSessionAssistant(res, () => preferNamedAssistant(session.clientIdentity, session.server.server?.getClientVersion?.()?.name));
     // S-A5 RFB-MCP: the tool handlers read req.ip / User-Agent from here.
     await withRfbMcpRequest(req, () => result.session.transport.handleRequest(req, res, req.body));
   } catch (err: any) {

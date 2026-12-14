@@ -17,6 +17,7 @@ import { Request, Response, NextFunction } from "express";
 import { getDb } from "../database/init";
 import { parseUserAgent, isOwnerRequest, hashIP, type VerticalId } from "./analytics-service";
 import { buildRequestMeta, isInternalTraffic } from "./conversation-service";
+import { isGenericSdkClient } from "../utils/url-utm";
 
 export type McpUsageProtocol = "mcp" | "a2a" | "agent_card";
 
@@ -61,7 +62,8 @@ function toolNameFor(entry: JsonRpcLikeEntry): string | null {
 
 // clientInfo is only ever present on an MCP `initialize` call — every later
 // tools/call in the same session carries no client identity of its own, so
-// callers fall back to the UA-derived name (see mcpUsageLogger below).
+// callers fall back to the UA-derived name, then to the session's recognised
+// assistant (see mcpUsageLogger below).
 function clientInfoFor(entry: JsonRpcLikeEntry): { name: string | null; version: string | null } {
   const params = entry.params as { clientInfo?: { name?: unknown; version?: unknown } } | undefined;
   const info = params?.clientInfo;
@@ -69,6 +71,31 @@ function clientInfoFor(entry: JsonRpcLikeEntry): { name: string | null; version:
     name: typeof info?.name === "string" ? info.name : null,
     version: typeof info?.version === "string" ? info.version : null,
   };
+}
+
+// dev-request 2026-12-06-brukslogg-chatgpt-kall-uten-klientnavn (S1): a later
+// tools/call carries neither clientInfo nor (for ChatGPT) a telling UA, so it
+// was stored as unknown although the session is recognised as ChatGPT. The
+// MCP routers (mcp.ts, experiences-mcp.ts, dental-mcp.ts) leave the session's
+// recognised assistant here as a resolver, read once the response is done.
+const SESSION_ASSISTANT_LOCAL = "mcpSessionAssistant";
+
+/**
+ * Called by an MCP router before it hands the request to its transport:
+ * `resolve` gives the assistant the session is recognised as ("ChatGPT",
+ * "Claude", …), the same value its source_client / UTM label builds on.
+ */
+export function setMcpSessionAssistant(res: Response, resolve: () => string | undefined): void {
+  if (res.locals) res.locals[SESSION_ASSISTANT_LOCAL] = resolve;
+}
+
+// The session's recognised assistant, or null. A generic SDK name ("Python
+// SDK", "Node SDK") is no assistant: such calls stay unnamed.
+function sessionAssistantFor(res: Response): string | null {
+  const resolve = res.locals?.[SESSION_ASSISTANT_LOCAL];
+  if (typeof resolve !== "function") return null;
+  const name = (resolve as () => unknown)();
+  return typeof name === "string" && name && !isGenericSdkClient(name) ? name : null;
 }
 
 // Whether analytics_mcp_calls has the countable column (added 2026-10-14);
@@ -140,6 +167,8 @@ export function mcpUsageLogger(protocol: "mcp" | "a2a", vertical: VerticalId) {
         const uaClientName = parseUserAgent(userAgent).clientName || null;
         // Set by the A2A routers (a2a.ts, dental-a2a.ts, experiences-a2a.ts) once they have answered.
         const a2aCountable = protocol === "a2a" && typeof res.locals?.a2aCountable === "boolean" ? res.locals.a2aCountable as boolean : undefined;
+        // Last resort, after the initialize client name and the UA name.
+        const sessionAssistant = sessionAssistantFor(res);
 
         for (const entry of requestEntries) {
           const initInfo = clientInfoFor(entry);
@@ -147,7 +176,7 @@ export function mcpUsageLogger(protocol: "mcp" | "a2a", vertical: VerticalId) {
             protocol,
             vertical,
             toolName: toolNameFor(entry),
-            clientName: initInfo.name || uaClientName,
+            clientName: initInfo.name || uaClientName || sessionAssistant,
             clientVersion: initInfo.version,
             userAgent,
             ipHash,

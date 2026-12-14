@@ -53,6 +53,8 @@ import { createMcpRateLimiters, MCP_RATE_LIMIT_PROFILES } from "../middleware/mc
 import { isMcpInitializeRequestBody, sendMcpSessionNotFound } from "../services/mcp-session-protocol";
 import { serveMcpRequestWithoutSession, shouldServeUnknownMcpIdStateless, TerminatedMcpIds } from "../services/mcp-stale-id-recovery";
 import { companyFooterLineHtml } from "../services/company-legal";
+import { setMcpSessionAssistant } from "../services/mcp-usage-logger";
+import { aiClientFromHeaders } from "../utils/url-utm";
 import { BRAND_ENTITIES, brandMcpIcons } from "../config/brand-entities";
 import { mcpInternalErrorText, mcpToolInternalErrorResult } from "../utils/internal-error";
 import { MCP_MAX_TOOL_INPUT_ELEMENTS } from "../services/mcp-input-limits";
@@ -702,6 +704,11 @@ router.post(["/", "/mcp"], async (req: Request, res: Response) => {
       sendMcpSessionNotFound(res);
       return;
     }
+    // Usage log (dev-request 2026-12-06-brukslogg-chatgpt-kall-uten-klientnavn):
+    // the assistant from this request's headers and the session's initialize
+    // client name (dental keeps no session identity of its own).
+    const { session } = result;
+    setMcpSessionAssistant(res, () => aiClientFromHeaders(req.headers, session.server.server?.getClientVersion?.()?.name ?? null));
     await dentalMcpRequestStore.run(req, () => result.session.transport.handleRequest(req, res, req.body));
   } catch (err: any) {
     console.error("[dental-mcp] POST error:", err.message);

@@ -43732,6 +43732,26 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-12-06-brukslogg-chatgpt-kall-uten-klientnavn S1 (AK2): a
+// tools/call is named by the session's recognised assistant (ChatGPT) over the
+// real rfb / experiences / dental MCP routers; unknown and generic-SDK
+// sessions stay unnamed. Swaps getDb() (restored in finally) — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-12-06-brukslogg-chatgpt-kall-uten-klientnavn: S1 (klientnavn fra sesjonen) ──");
+  try {
+    const { runMcpUsageSessionClientTests } = require("../src/services/mcp-usage-session-client.test") as
+      typeof import("../src/services/mcp-usage-session-client.test");
+    const r = await runMcpUsageSessionClientTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("mcp-usage-session-client: " + f);
+    console.log(`  mcp-usage-session-client: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("mcp-usage-session-client: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // ── dev-request 2026-07-12-opplevagent-serp-innholdsberikelse (item 3):
 // per-page branded og:image — renderExperienceOgImageSvg()/resolveOgAccentColor()
 // (src/services/experience-og-image.ts) + GET /og-image.svg (src/routes/
