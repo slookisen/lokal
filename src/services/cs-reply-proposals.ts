@@ -34,7 +34,7 @@ import { getDb } from "../database/init";
 import { threadingHeadersFor } from "./provider-message-id";
 import { crmService, isCrmVertical, CrmVertical } from "./crm-service";
 import { crmFromHeader, resolveCrmIdentity, lintOutboundBodyForForeignBranding } from "./crm-platform-identity";
-import { emailService } from "./email-service";
+import { emailService, GARDSSALG_OUTREACH_FROM_NAME } from "./email-service";
 import { plainTextToEmailHtml } from "../utils/plain-text-to-html";
 import { containsMojibake } from "./search-enrich";
 import { classifyForwardCopy, forwardCopyMarker, forwardOriginalSender, forwardSuffix, inboundLogAutomatedKind, isOurPlatformAddress, readInboundHeaders } from "./cs-inbound";
@@ -847,6 +847,45 @@ export interface ProcessResult {
  * concurrently: the lease UPDATE only succeeds for one caller, and nothing
  * awaits between the evaluation and the lease.
  */
+/**
+ * dev-request 2026-10-22-rfb-utsending-v4, endring 4: the thank-you reply J
+ * (`takk`, `rettelse_bekreftet`) on an RFB thread that STARTED with an RFB
+ * outreach send (H or I) goes out in Daniel's name, like the outreach itself.
+ * Every other reply keeps the platform's own name.
+ */
+export const RFB_J_REPLY_KINDS: readonly ReplyKind[] = ["takk", "rettelse_bekreftet"];
+export const RFB_OUTREACH_TEMPLATE_PREFIX = "rfb-outreach-";
+
+/**
+ * True when the thread's first message (insertion order — the outreach is
+ * always the message that creates its thread via composeNewThread) is ours
+ * and its raw_metadata.template starts with `rfb-outreach-`.
+ */
+export function threadStartedWithRfbOutreach(threadId: string): boolean {
+  const first = getDb()
+    .prepare(`SELECT direction, raw_metadata FROM crm_messages WHERE thread_id = ? ORDER BY rowid ASC LIMIT 1`)
+    .get(threadId) as { direction: string; raw_metadata: string | null } | undefined;
+  if (!first || first.direction !== "out") return false;
+  let meta: unknown;
+  try {
+    meta = JSON.parse(first.raw_metadata || "{}");
+  } catch {
+    return false;
+  }
+  const template = (meta as { template?: unknown } | null)?.template;
+  return typeof template === "string" && template.startsWith(RFB_OUTREACH_TEMPLATE_PREFIX);
+}
+
+/**
+ * The From display-name override for a CS reply, or undefined for the
+ * platform default. Only the display name changes; address and Reply-To stay.
+ */
+export function jReplyFromDisplayName(thread: { id: string; vertical_id: string }, proposal: { kind: string }): string | undefined {
+  if (thread.vertical_id !== "rfb") return undefined;
+  if (!RFB_J_REPLY_KINDS.includes(proposal.kind as ReplyKind)) return undefined;
+  return threadStartedWithRfbOutreach(thread.id) ? GARDSSALG_OUTREACH_FROM_NAME : undefined;
+}
+
 export async function processProposal(
   id: string,
   deps: { now?: Date; env?: NodeJS.ProcessEnv; sendRaw?: SendRawFn; liveTransport?: boolean; acknowledgeNewerInbound?: boolean } = {},
@@ -911,6 +950,7 @@ export async function processProposal(
 
   const thread = db.prepare("SELECT contact_id, vertical_id FROM crm_threads WHERE id = ?").get(p.thread_id) as { contact_id: string; vertical_id: CrmVertical };
   const createdBy: "claude" | "daniel" = mode === "approved" ? "daniel" : "claude";
+  const fromDisplayName = jReplyFromDisplayName({ id: p.thread_id, vertical_id: thread.vertical_id }, p);
 
   // Outbox + message rows: created on the first attempt, reused on a retry so
   // the thread does not collect one failed copy per attempt.
@@ -985,7 +1025,7 @@ export async function processProposal(
       htmlContent: p.body_html ?? plainTextToEmailHtml(p.body_text),
       // Point 10: the recipient-visible id when p.in_reply_to is one of our own sends.
       ...(p.in_reply_to ? threadingHeadersFor(p.in_reply_to) : { inReplyToMessageId: undefined }),
-      from: crmFromHeader(thread.vertical_id),
+      from: crmFromHeader(thread.vertical_id, fromDisplayName),
       replyTo: identity.replyTo,
     });
   } catch (e: any) {
@@ -1002,7 +1042,7 @@ export async function processProposal(
         contactId: thread.contact_id,
         type: "sent",
         actor: createdBy,
-        payload: { outboxId, messageId: result.messageId, channel: "resend_smtp", internalMessageId: messageId, proposalId: id, kind: p.kind, mode },
+        payload: { outboxId, messageId: result.messageId, channel: "resend_smtp", internalMessageId: messageId, proposalId: id, kind: p.kind, mode, ...(fromDisplayName !== undefined ? { fromDisplayName } : {}) },
       });
     } catch (e) {
       console.error("[cs-autosend] bookkeeping after an accepted send failed:", e);

@@ -714,6 +714,91 @@ export function runCsReplyProposalsTests(opts: { log?: boolean } = {}): Promise<
         const d = cw.buildDailyDigest(new Date());
         ok(d.text.includes("GODKJENNINGSKØ") && /svar sendt automatisk/.test(d.text) && d.text.includes("SVAR SOM IKKE KOM UT"), "cr52: the digest shows auto-sent vs Daniel, the approval queue and failed replies");
       }
+
+      // ── dev-request 2026-10-22-rfb-utsending-v4, endring 4: J in Daniel's name ──
+      {
+        const HI = { ...ON, CS_AUTOSEND_MAX_PER_DAY: "1000" } as unknown as NodeJS.ProcessEnv;
+        // A thread created by an RFB outreach send (H), then the producer's answer.
+        const mkOutreachThread = (vertical: "rfb" | "experiences", template: string | null) => {
+          n++;
+          const id = `rp-j${n}`;
+          const email = `produsent${n}@x.no`;
+          crm.crmService.ingestThread(
+            {
+              threadId: id,
+              subject: "Stemmer varene?",
+              category: "marketing",
+              messages: [
+                {
+                  messageId: `${id}-out1`, direction: "out", fromEmail: "kontakt@rettfrabonden.com", toEmails: [email],
+                  subject: "Stemmer varene?", bodyText: "Hei, jeg har ett spørsmål.", sentAt: ago(5),
+                  rawMetadata: template === null ? { source: "crm-compose" } : { source: "crm-compose", template, subject_arm: "a" },
+                },
+                {
+                  messageId: `${id}-in1`, direction: "in", fromEmail: email, toEmails: ["kontakt@rettfrabonden.com"],
+                  subject: "SV: Stemmer varene?", bodyText: "Ja, det stemmer.", sentAt: ago(2),
+                  rawMetadata: { source: "resend_inbound", rfc_message_id: `<in-j${n}@mail.x.no>` },
+                },
+              ],
+            },
+            email,
+            vertical,
+          );
+          return { id, email };
+        };
+        const sendJ = async (t: { id: string }, extra: Partial<Parameters<typeof rp.createReplyProposal>[0]> = {}) => {
+          const c = create(t.id, { bodyText: `Takk for svaret! Vi ser på det (${t.id}).`, ...extra });
+          if (!c.ok) return { outcome: "create_failed", send: null as any };
+          sends.length = 0;
+          const r = await rp.processProposal(c.proposal.id, deps({ env: HI }));
+          return { outcome: r.outcome, send: sends[0], proposalId: c.proposal.id };
+        };
+        const DANIEL_FROM = `"Daniel Fredriksen" <kontakt@rettfrabonden.com>`;
+        const RFB_FROM = `"Rett fra Bonden" <kontakt@rettfrabonden.com>`;
+        const rfbReplyTo = require("./crm-platform-identity").resolveCrmIdentity("rfb").replyTo;
+
+        const ta = mkOutreachThread("rfb", "rfb-outreach-v4");
+        const ja = await sendJ(ta, { kind: "takk" });
+        eq([ja.outcome, ja.send?.from], ["sent", DANIEL_FROM], "jv1: RFB outreach thread + «takk» → From is Daniel Fredriksen at the platform address");
+        eq(ja.send?.replyTo, rfbReplyTo, "jv2: …Reply-To unchanged");
+        ok(!!db.prepare(`SELECT 1 FROM crm_actions WHERE thread_id = ? AND type = 'sent' AND payload LIKE ?`).get(ta.id, `%"fromDisplayName":"Daniel Fredriksen"%`), "jv3: …and the «sent» action records fromDisplayName");
+
+        const tb = mkOutreachThread("rfb", "rfb-outreach-v4-followup");
+        const tsJ = new Date().toISOString();
+        db.prepare(
+          `INSERT INTO cs_change_requests (id, vertical, target_id, requester_email, kind, authority, status, created_by, created_at, updated_at, thread_id)
+           VALUES ('chg-jv', 'rfb', 'ag-x', ?, 'profile_update', 'registered_email', 'verified', 'claude', ?, ?, ?)`,
+        ).run(tb.email, tsJ, tsJ, tb.id);
+        const jb = await sendJ(tb, { kind: "rettelse_bekreftet", changeRequestIds: ["chg-jv"], bodyText: "Vi har rettet telefonnummeret." });
+        eq([jb.outcome, jb.send?.from], ["sent", DANIEL_FROM], "jv4: RFB outreach thread (follow-up I) + «rettelse_bekreftet» → Daniel Fredriksen");
+
+        const tc = mkThread("rfb");
+        const jc = await sendJ(tc, { kind: "takk" });
+        eq([jc.outcome, jc.send?.from], ["sent", RFB_FROM], "jv5: RFB thread started by the customer (inbound) → «Rett fra Bonden» unchanged");
+        ok(!db.prepare(`SELECT 1 FROM crm_actions WHERE thread_id = ? AND payload LIKE '%fromDisplayName%'`).get(tc.id), "jv5b: …and no fromDisplayName in the action");
+
+        const tc2 = mkOutreachThread("rfb", null);
+        eq((await sendJ(tc2, { kind: "takk" })).send?.from, RFB_FROM, "jv6: RFB thread started by an outbound mail WITHOUT an outreach template → unchanged");
+
+        const td = mkOutreachThread("rfb", "rfb-outreach-v4");
+        const jd = await sendJ(td, { kind: "faq" });
+        eq([jd.outcome, jd.send?.from], ["sent", RFB_FROM], "jv7: RFB outreach thread + a non-J kind («faq») → unchanged");
+
+        const te = mkOutreachThread("experiences", "rfb-outreach-v4");
+        const je = await sendJ(te, { kind: "takk", bodyText: "Takk for svaret! Vi ser på det." });
+        ok(je.outcome === "sent" && String(je.send?.from).startsWith(`"Opplevagent"`), `jv8: non-RFB vertical (experiences) → its own name unchanged (got ${je.send?.from})`);
+
+        eq(
+          [
+            rp.jReplyFromDisplayName({ id: ta.id, vertical_id: "rfb" }, { kind: "takk" }),
+            rp.jReplyFromDisplayName({ id: ta.id, vertical_id: "rfb" }, { kind: "fjernet" }),
+            rp.jReplyFromDisplayName({ id: ta.id, vertical_id: "experiences" }, { kind: "takk" }),
+            rp.jReplyFromDisplayName({ id: tc.id, vertical_id: "rfb" }, { kind: "takk" }),
+          ],
+          ["Daniel Fredriksen", null, null, null],
+          "jv9: jReplyFromDisplayName — only rfb + J kind + outreach-started thread",
+        );
+      }
     } catch (err: any) {
       failed++;
       failures.push("unexpected error: " + String(err?.stack || err));
