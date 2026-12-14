@@ -147,6 +147,12 @@ export async function runDentalPrivacyTruthTests(opts: { log?: boolean } = {}): 
   assertTrue(/Tigris/.test(text) && /beholdes i 7 dager, og én kopi per uke i 4 uker til/.test(text),
     "the page discloses the Tigris backups with the real 7-day + 4-week retention");
 
+  // 8. Contact-form forwarding paragraph (Daniel-approved wording 2026-12-14).
+  const plain = (h: string) => h.replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/\s+/g, " ");
+  assertTrue(plain(html).includes('Meldinger via kontaktskjema på en profil: Når du sender en melding via skjemaet på en klinikks profil, videresender vi navnet ditt, e-postadressen din og meldingen til klinikkens e-postadresse via Resend (USA). Vi lagrer ikke meldingen selv. Vi fører en teknisk logg uten navn, e-postadresse eller meldingstekst. Grunnlaget er vår berettigede interesse i å formidle henvendelsen du ber oss sende.'),
+    "the page carries the approved contact-form forwarding paragraph (klinikk)");
+  assertTrue(/<strong>Meldinger via kontaktskjema på en profil:<\/strong>/.test(html), "the paragraph lead-in is bold");
+
   return { passed, failed, failures };
 }
 

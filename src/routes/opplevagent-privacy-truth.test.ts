@@ -329,6 +329,12 @@ export async function runOpplevagentPrivacyTruthTests(opts: { log?: boolean } = 
   assertTrue(count(no, /<tr>/g) === count(en, /<tr>/g) && count(no, /<tr>/g) >= 10,
     `NO and EN have the same number of tr (${count(no, /<tr>/g)} vs ${count(en, /<tr>/g)})`);
 
+  // Contact-form forwarding paragraph (Daniel-approved wording 2026-12-14), Norwegian section only.
+  const plain = (h: string) => h.replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/\s+/g, " ");
+  assertTrue(plain(html.slice(0, split)).includes('Meldinger via kontaktskjema på en profil: Når du sender en melding via skjemaet på en tilbyders profil, videresender vi navnet ditt, e-postadressen din og meldingen til tilbyderens e-postadresse via Resend (USA). Vi lagrer ikke meldingen selv. Vi fører en teknisk logg uten navn, e-postadresse eller meldingstekst. Grunnlaget er vår berettigede interesse i å formidle henvendelsen du ber oss sende.'),
+    "the Norwegian section carries the approved contact-form forwarding paragraph (tilbyder)");
+  assertTrue(/<strong>Meldinger via kontaktskjema på en profil:<\/strong>/.test(html.slice(0, split)), "the paragraph lead-in is bold");
+
   return { passed, failed, failures };
 }
 
