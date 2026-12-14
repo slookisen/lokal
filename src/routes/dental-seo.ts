@@ -3007,7 +3007,9 @@ Filterparametre (query string):
 
 Feltene helfo_agreement og acute_vakt i svaret påstår Helfo-avtale og akuttvakt
 bare med kilde, som klinikkortet: "true" uten kilde gis som "unknown", og 1 uten
-kilde som null. Filtrene gir bare klinikker der feltet i svaret har verdien.
+kilde som null. verification_status følger samme regel som «Verifisert»-merket:
+"verified" bare når regelen er oppfylt, ellers "pending_verify". Filtrene gir
+bare klinikker der feltet i svaret har verdien.
 - enrichment_state  "raw" | "enriched"
 - limit         maks antall resultater (standard 50, maks 500)
 - offset        sidebladering

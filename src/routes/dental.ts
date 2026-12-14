@@ -52,7 +52,7 @@ import { shownVerificationStatus } from "../services/dental-verified-claim";
 import { placesDisplayPolicyEnabled } from "../services/places-display-policy";
 // A2A dev-request 2026-10-16-finn-tannlege-tillit-kilder-metode-ikon (F2-S7):
 // the raw REST answers give acute_vakt and helfo_agreement as the card does.
-import { restClaimsRequireSource, withRestClaims } from "../services/dental-rest-claims";
+import { restClaimsRequireSource, withRestClaims, withRestVerificationStatus } from "../services/dental-rest-claims";
 import { getDb } from "../database/db-factory";
 import { isDisplayablePhone } from "../services/contact-normalizer";
 import { isTestFingerprintPayload, DENTAL_SYNTHETIC_PROBE_IDS, isDentalSyntheticProbeId } from "../services/dental-contamination";
@@ -167,15 +167,18 @@ function withoutGoogleRating<T extends { rating?: unknown; rating_count?: unknow
 // field_provenance, less that address's entries.
 // A2A dev-request 2026-10-16-finn-tannlege-tillit-kilder-metode-ikon (F2-S8):
 // the side values the «Verifisert» claim reads are left out of both as well,
-// and verification_status stays the stored value here (the raw REST answer
-// is F2-S7's), so both answers are as before.
+// so both answers are as before.
 // F2-S7 (same dev-request): without the admin key, acute_vakt and
 // helfo_agreement are the card's (withRestClaims: «Akuttvakt» and the Helfo
-// claim only with a source); switch REST_CLAIMS_REQUIRE_SOURCE.
+// claim only with a source); switch REST_CLAIMS_REQUIRE_SOURCE. Under the same
+// switch (board decision V12, 2026-12-06), verification_status is the one A2A
+// and /api/tannlege/discover give (withRestVerificationStatus:
+// shownVerificationStatus, 'verified' only when the «Verifisert» rule passes,
+// else 'pending_verify'). With the key: the stored values.
 function restDentalAgent(agent: DentalAgentRow, adminView: boolean) {
   const base = withoutDentalSideColumns(withoutGoogleRating(adminView ? agent : shownDentalAgent(agent)));
   if (adminView) return base;
-  const row = restClaimsRequireSource() ? withRestClaims(base, agent) : base;
+  const row = restClaimsRequireSource() ? withRestVerificationStatus(withRestClaims(base, agent), agent) : base;
   if (!placesDisplayPolicyEnabled()) return { ...row, field_provenance: shownDentalFieldProvenance(agent) };
   const { field_provenance: _provenance, ...shown } = row;
   return shown;
@@ -335,8 +338,8 @@ router.get("/agents", (req: Request, res: Response) => {
     // routine's candidate listing. Absent param = unchanged behavior.
     const excludeParked = req.query.exclude_parked === "1" || req.query.exclude_parked === "true";
     // F2-S7: the key is read before the query, because without it the
-    // acute_vakt and helfo_agreement filters list only rows whose answer has
-    // the value asked for (sourcedClaims). With the switch off, or with the
+    // acute_vakt, helfo_agreement and verification_status filters list only
+    // rows whose answer has the value asked for (sourcedClaims). With the switch off, or with the
     // key, the options are as before.
     const sourcedClaims = restClaimsRequireSource() && !hasAdminKey(req);
     // F2-S10 (same dev-request, Daniel's choice B on question 32): without

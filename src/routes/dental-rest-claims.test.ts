@@ -23,7 +23,14 @@
  *   O   the switch off: every answer and filter is the stored one, as on
  *       main (the admin-key answer, less field_provenance), and the admin
  *       answer is the same with the switch on or off;
- *   N   no row is written.
+ *   N   no row is written;
+ *   V   F2-S7 addendum (board decision V12, 2026-12-06): verification_status
+ *       without the key is shownVerificationStatus (a stored 'verified' that
+ *       fails the «Verifisert» rule is 'pending_verify', as in A2A and
+ *       /api/tannlege/discover) on both routes, and the verification_status
+ *       filter lists exactly the rows whose field has the value asked for
+ *       (DENTAL_VERIFIED_CLAIM_SQL); with the key, or with the switch off,
+ *       the stored value and the column filter, as on main.
  *
  * Standalone: npx tsx src/routes/dental-rest-claims.test.ts
  * Wired into tests/test.ts via runDentalRestClaimsTests().
@@ -271,6 +278,103 @@ export async function runDentalRestClaimsTests(opts: { log?: boolean } = {}): Pr
 
     // ── N: nothing written ──────────────────────────────────────────────
     eq(columns() === before, true, "N1: no acute_vakt, helfo_agreement, field_provenance or patient_focus value was written");
+
+    // ── V: verification_status follows the «Verifisert» rule ───────────
+    {
+      const { resolveVerifiedClaim, shownVerificationStatus } = require("../services/dental-verified-claim") as typeof import("../services/dental-verified-claim");
+      const vmk = (navn: string, org: string, status: string, brreg: string | null, inactive: 0 | 1 = 0) => {
+        const id = store.createDentalAgent({ navn, org_nr: org, poststed: "VERIFYBY", fylke: "Oslo", adresse: "Storgata 2", telefon: "22110098" } as any);
+        db.prepare("UPDATE dental_agents SET catalog_class='klinikk', verification_status=?, brreg_status=?, website_ownership='verified', is_inactive=?, " +
+          "om_oss='Om klinikken.', payment_options='[\"kort\"]', social_media='{\"facebook\":\"https://example.test\"}' WHERE id=?")
+          .run(status, brreg, inactive, id);
+        return { id, navn };
+      };
+      const VP = vmk("Verifisert Bestaar Tannklinikk AS", "918990101", "verified", "active");
+      const VF = vmk("Verifisert Uten Brreg Tannklinikk AS", "918990102", "verified", null);
+      const VI = vmk("Verifisert Nedlagt Tannklinikk AS", "918990103", "verified", "active", 1);
+      const PV = vmk("Venter Tannklinikk AS", "918990104", "pending_verify", "active");
+      const NR = vmk("Til Vurdering Tannklinikk AS", "918990105", "needs_review", "active");
+      const RJ = vmk("Avvist Tannklinikk AS", "918990106", "rejected", "active");
+      const vfix = [VP, VF, VI, PV, NR, RJ];
+      const statuses = ["verified", "pending_verify", "needs_review", "rejected"] as const;
+      const storedStatus = (id: string) => store.getDentalAgentById(id)!.verification_status;
+      const vbefore = JSON.stringify(db.prepare("SELECT id, verification_status FROM dental_agents ORDER BY id").all());
+      const vlist = async (query: Record<string, string> = {}, headers: Record<string, string> = {}) =>
+        (await callRoute(dentalRouter, "/agents", { poststed: "VERIFYBY", limit: "500", ...query }, headers)).body;
+      const vexpected: Record<string, string> = {
+        [VP.id]: "verified", [VF.id]: "pending_verify", [VI.id]: "pending_verify",
+        [PV.id]: "pending_verify", [NR.id]: "needs_review", [RJ.id]: "rejected",
+      };
+      ok(resolveVerifiedClaim(store.getDentalAgentById(VP.id)!) && !resolveVerifiedClaim(store.getDentalAgentById(VF.id)!) && !resolveVerifiedClaim(store.getDentalAgentById(VI.id)!),
+        "V0: the fixture: one stored 'verified' passes the rule, two fail it");
+
+      const pub = await vlist();
+      const adm = await vlist({}, key);
+      eq(Object.keys(pub), ["count", "agents"], "V1: envelope {count, agents} unchanged");
+      eq(sorted(pub.agents.map((a: any) => a.id)), sorted(vfix.map((c) => c.id)), "V1b: the same rows as with the key (no row left out)");
+      const vpub = byId(pub.agents);
+      const vadm = byId(adm.agents);
+      for (const c of vfix) {
+        eq(vpub[c.id].verification_status, vexpected[c.id], `V2 list ${c.navn}: verification_status without the key`);
+        const r = await one(c.id);
+        eq(Object.keys(r.body), ["agent"], `V3 /:id ${c.navn}: envelope {agent} unchanged`);
+        eq(r.body.agent.verification_status, vexpected[c.id], `V3b /:id ${c.navn}: the same value`);
+        eq(vadm[c.id].verification_status, storedStatus(c.id), `V4 list ${c.navn}: the stored value with the key`);
+        eq((await one(c.id, key)).body.agent.verification_status, storedStatus(c.id), `V4b /:id ${c.navn}: the stored value with the key`);
+        eq((await one(c.id, { "x-admin-key": "wrong" })).body.agent.verification_status, vexpected[c.id], `V4c /:id ${c.navn}: a wrong key gets the public value`);
+        const stored = store.getDentalAgentById(c.id)!;
+        eq(vpub[c.id].verification_status, shownVerificationStatus(stored), `V5 ${c.navn}: REST says what shownVerificationStatus says`);
+        eq(vpub[c.id].verification_status, card.toDentalA2aClinic(stored).verification_status, `V5b ${c.navn}: REST says what A2A says`);
+        ok((vpub[c.id].verification_status === "verified") === card.toDentalClinicCard(stored, "search").badges.includes("Verifisert"),
+          `V5c ${c.navn}: "verified" exactly when the card shows «Verifisert»`);
+      }
+      eq(Object.keys(vpub[VF.id]), Object.keys(vadm[VF.id]).filter((k) => k !== "field_provenance"), "V6: every key in the same place as in the stored answer (less field_provenance)");
+
+      for (const status of statuses) {
+        const hits = (await vlist({ verification_status: status })).agents;
+        const ids = hits.map((a: any) => a.id);
+        ok(hits.every((a: any) => a.verification_status === status), `V7 verification_status=${status}: every listed clinic has ${status} in the answer`);
+        eq(sorted(ids), sorted(pub.agents.filter((a: any) => a.verification_status === status).map((a: any) => a.id)),
+          `V8 verification_status=${status}: exactly the clinics whose field is ${status}`);
+        const column = sorted(vfix.filter((c) => storedStatus(c.id) === status).map((c) => c.id));
+        eq(sorted((await vlist({ verification_status: status }, key)).agents.map((a: any) => a.id)), column, `V9 verification_status=${status}: with the key the stored column`);
+      }
+      {
+        const verified = (await vlist({ verification_status: "verified" })).agents.map((a: any) => a.id);
+        eq(verified, [VP.id], "V10: verification_status=verified without the key: only the clinic that passes the rule");
+        ok(!verified.includes(VF.id) && !verified.includes(VI.id), "V10b: a stored 'verified' that fails the rule is not in the verified hits");
+        const pending = (await vlist({ verification_status: "pending_verify" })).agents.map((a: any) => a.id);
+        eq(sorted(pending), sorted([VF.id, VI.id, PV.id]), "V11: verification_status=pending_verify without the key: the stored pending_verify plus the failing 'verified'");
+      }
+      {
+        // /api/tannlege/discover gives the same status for the same clinics.
+        const disc = await callRoute(dentalRouter, "/discover", { poststed: "VERIFYBY", limit: "50" });
+        const discById = byId(disc.body?.results ?? []);
+        const both = vfix.filter((c) => discById[c.id]);
+        ok(disc.status === 200 && both.length >= 3, `V12: /discover lists the public fixture clinics (${both.length})`);
+        for (const c of both) eq(vpub[c.id].verification_status, discById[c.id].verification_status, `V12b ${c.navn}: REST and /discover say the same`);
+      }
+
+      restClaims.__setRestClaimsRequireSourceForTesting(false);
+      try {
+        const off = await vlist();
+        for (const c of vfix) {
+          eq(byId(off.agents)[c.id].verification_status, storedStatus(c.id), `V13 list ${c.navn}: switch off -> the stored value`);
+          eq((await one(c.id)).body.agent.verification_status, storedStatus(c.id), `V13b /:id ${c.navn}: switch off -> the stored value`);
+        }
+        for (const status of statuses) {
+          const column = sorted(vfix.filter((c) => storedStatus(c.id) === status).map((c) => c.id));
+          eq(sorted((await vlist({ verification_status: status })).agents.map((a: any) => a.id)), column, `V14 verification_status=${status}: switch off -> the stored column filter`);
+        }
+        const withoutProv = (a: any) => { const { field_provenance: _p, ...rest } = a; return rest; };
+        eq(JSON.stringify(off), JSON.stringify({ count: adm.count, agents: adm.agents.map(withoutProv) }),
+          "V15: switch off -> the answer is the stored one less field_provenance (as on main)");
+      } finally {
+        restClaims.__setRestClaimsRequireSourceForTesting(null);
+      }
+      eq(JSON.stringify(await vlist({}, key)), JSON.stringify(adm), "V16: the admin answer is the same with the switch on and off");
+      eq(JSON.stringify(db.prepare("SELECT id, verification_status FROM dental_agents ORDER BY id").all()), vbefore, "V17: no verification_status was written");
+    }
   } catch (err: any) {
     failed++;
     failures.push("dental rest claims: unexpected error: " + String(err?.stack || err?.message || err));

@@ -699,8 +699,11 @@ function pushFreeTextClause(
 //                     whose answer has the value asked for
 //                     (dental-rest-claims.ts): acute_vakt 1 is «Akuttvakt»
 //                     (DENTAL_ACUTE_VAKT_SQL, publicAcuteVakt), helfo as for
-//                     publicOnly. Rows are otherwise as without it (no
-//                     rejected/closed/non-clinic exclusion).
+//                     publicOnly; verification_status 'verified' and
+//                     'pending_verify' as for publicOnly (the «Verifisert»
+//                     claim, shownVerificationStatus). Rows are otherwise as
+//                     without it (no rejected/closed/non-clinic exclusion;
+//                     a 'rejected' filter is not ignored).
 //   excludeParked     GET /agents?exclude_parked=1 (enrichment candidates).
 //   excludeNonClinic  GET /discover's opt-in catalog_class filter.
 // The synthetic probe row is skipped for every caller.
@@ -812,11 +815,15 @@ function pushFieldClauses(
     // F2-S8: on a public surface the filter lists the clinics whose answer
     // has the status asked for (shownVerificationStatus): «verified» is the
     // claim, and a stored 'verified' the claim hides answers
-    // 'pending_verify'. GET /agents (admin, enrichment) keeps the column.
+    // 'pending_verify'. GET /agents without the admin key answers the same
+    // status (F2-S7 addendum, sourcedClaims), so its filter follows it too.
+    // GET /agents with the key (admin, enrichment) keeps the column, as does
+    // every other status value.
     const claim = dentalVerifiedClaimSql();
-    if (opts.publicOnly && f.verification_status === "verified") {
+    const shownStatus = opts.publicOnly || opts.sourcedClaims;
+    if (shownStatus && f.verification_status === "verified") {
       where.push(claim);
-    } else if (opts.publicOnly && f.verification_status === "pending_verify") {
+    } else if (shownStatus && f.verification_status === "pending_verify") {
       where.push(`(verification_status = @${p}verification_status OR (verification_status = 'verified' AND NOT ${claim}))`);
       params[`${p}verification_status`] = f.verification_status;
     } else {
@@ -1598,7 +1605,8 @@ export function listDentalAgents(
   // agents, an admin/enrichment listing, not one of slice 1b's named public
   // surfaces) stays byte-identical.
   // F2-S7: sourcedClaims (GET /agents without the admin key) makes the
-  // acute_vakt and helfo_agreement filters follow the answer's values.
+  // acute_vakt, helfo_agreement and verification_status filters follow the
+  // answer's values.
   opts: { excludeParked?: boolean; excludeNonClinic?: boolean; sourcedClaims?: boolean } = {}
 ): DentalAgentRow[] {
   const parsed = ListFilterSchema.parse(filter);
