@@ -45057,6 +45057,26 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-12-06-rfb-varesok-egg-treffer-egge-gard: «egg» offered
+// «Egge Gård Liersider» from «Egge Gård — Lier». findOffers drops a word-start
+// match in a word that repeats the producer's own name (offerNameMatch).
+// Own in-memory DB (restored in finally), runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-12-06-rfb-varesok-egg-treffer-egge-gard (no offer from the producer's own name) ──");
+  try {
+    const { runRfbVaresokProdusentnavnTests } = require("../src/routes/rfb-varesok-produsentnavn.test") as
+      typeof import("../src/routes/rfb-varesok-produsentnavn.test");
+    const r = await runRfbVaresokProdusentnavnTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-varesok-produsentnavn: " + f);
+    console.log(`  rfb-varesok-produsentnavn: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-varesok-produsentnavn: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-10-17-integrasjonstest-oppfolging, slice I-W (found live
 // 2026-10-17): a word outside the category map («kransekake») is looked up in
 // the product names (the offers' catalog and word rule), and lokal_search says
