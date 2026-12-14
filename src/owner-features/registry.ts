@@ -750,6 +750,8 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
     default: { owner: false, unclaimed: null },
     requires: ["orders.enabled"],
     surfaces: ["order_gate"],
+    // T14c: approved «I dag» text (marketing-drafts/2026-11-25-rfb-eierportal-tekstpakke-t14c-i-dag.md).
+    today: () => t("Det finnes ingen egen ferieknapp. Slår du av «Ta imot bestillinger», får kunden kontaktinformasjonen din i stedet, og profilen er fortsatt synlig. Slå den på igjen når du er tilbake.", "There is no separate holiday switch. If you switch off “Accept orders”, the customer gets your contact details instead, and your profile stays visible. Switch it back on when you are back."),
   }),
   entry({
     key: "orders.pickup_times", group: "orders", type: "choice",
@@ -763,6 +765,8 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
     requires: ["orders.enabled"],
     devRequest: "2026-10-21-rfb-mine-ordrer-ett-klikk-og-kjoperagent",
     surfaces: ["order_gate", "email:order_notification"],
+    // T14c: approved «I dag» text (marketing-drafts/2026-11-25-rfb-eierportal-tekstpakke-t14c-i-dag.md).
+    today: () => t("Du og kunden avtaler hentetiden for hver bestilling. Når du bekrefter, kan du legge inn et tidspunkt som kunden kan se. Faste hentetider finnes ikke.", "You and the customer agree the pickup time for each order. When you confirm, you can enter a time the customer can see. There are no fixed pickup times."),
   }),
   entry({
     key: "orders.buyer_ai", group: "orders", type: "switch",
@@ -772,6 +776,13 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
     requires: ["orders.enabled"],
     devRequest: "2026-10-21-rfb-mine-ordrer-ett-klikk-og-kjoperagent",
     surfaces: ["order_gate"],
+    // T14c: approved «I dag» text (marketing-drafts/2026-11-25-rfb-eierportal-tekstpakke-t14c-i-dag.md).
+    today: (f) =>
+      f.buyerReceiptsOn && f.agentActionsOn ? t("Kunden kan avbestille bestillingen selv, fra lenken i e-postkvitteringen eller med en AI-assistent. Du får e-post når det skjer. Kunden kan ikke endre varene i bestillingen.", "The customer can cancel the order themselves, from the link in the e-mail receipt or with an AI assistant. You get an e-mail when it happens. The customer cannot change the items in the order.")
+      : f.buyerReceiptsOn ? t("Kunden kan avbestille fra bestillingssiden, som kunden får lenke til på e-post, og du får e-post når det skjer. En AI-assistent kan ikke avbestille for kunden. Varene kan ikke endres i bestillingen.", "The customer can cancel from the order page, which the customer gets a link to by e-mail, and you get an e-mail when it happens. An AI assistant cannot cancel for the customer. The items cannot be changed in the order.")
+      : f.agentActionsOn ? t("Kunden kan avbestille bestillingen med en AI-assistent, og du får e-post når det skjer. Kunden kan ikke endre varene i bestillingen.", "The customer can cancel the order with an AI assistant, and you get an e-mail when it happens. The customer cannot change the items in the order.")
+      : !f.messagesOn ? t("Kunden kan ikke avbestille eller endre bestillingen gjennom Rett fra Bonden, heller ikke med en AI-assistent.", "The customer cannot cancel or change the order through Rett fra Bonden, not even with an AI assistant.")
+      : t("Kunden kan ikke avbestille eller endre bestillingen selv, heller ikke med en AI-assistent. Unntak: skriver du til kunden i «Mine ordrer», får kunden e-post med lenke til bestillingssiden og kan avbestille der.", "The customer cannot cancel or change the order themselves, not even with an AI assistant. Exception: if you write to the customer in “Mine ordrer”, the customer gets an e-mail with a link to the order page and can cancel there."),
   }),
   entry({
     key: "orders.messages", group: "orders", type: "switch",
@@ -782,6 +793,13 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
     outward: true,
     devRequest: "2026-10-21-rfb-mine-ordrer-ett-klikk-og-kjoperagent",
     surfaces: ["email:order_message"],
+    // T14c: approved «I dag» text (marketing-drafts/2026-11-25-rfb-eierportal-tekstpakke-t14c-i-dag.md).
+    today: (f) =>
+      !f.messagesOn ? t("Kunden kan ikke sende deg meldinger etter at bestillingen er sendt. Kundens kontaktinformasjon står i e-posten om bestillingen. Har kunden oppgitt e-post, går svaret ditt til kunden når du svarer på e-posten.", "The customer cannot send you messages after the order is sent. The customer's contact details are in the order e-mail. If the customer gave an e-mail address, your reply goes to the customer when you reply to that e-mail.")
+      : f.buyerReceiptsOn && f.agentActionsOn ? t("Kunden kan sende deg meldinger om en bestilling, via lenken i e-postkvitteringen eller med en AI-assistent. Du får dem på e-post og svarer i «Mine ordrer».", "The customer can send you messages about an order, via the link in the e-mail receipt or with an AI assistant. You get them by e-mail and reply in “Mine ordrer”.")
+      : f.buyerReceiptsOn ? t("Kunden kan sende deg meldinger om en bestilling fra bestillingssiden, som kunden får lenke til på e-post. Du får dem på e-post og svarer i «Mine ordrer».", "The customer can send you messages about an order from the order page, which the customer gets a link to by e-mail. You get them by e-mail and reply in “Mine ordrer”.")
+      : f.agentActionsOn ? t("Kunden kan sende deg meldinger om en bestilling med en AI-assistent. Du får dem på e-post og svarer i «Mine ordrer».", "The customer can send you messages about an order with an AI assistant. You get them by e-mail and reply in “Mine ordrer”.")
+      : t("Kunden kan ikke skrive til deg først. Skriver du til kunden i «Mine ordrer», får kunden e-post med lenke til bestillingssiden og kan svare der, hvis kunden har oppgitt e-post. Svaret får du på e-post.", "The customer cannot write to you first. If you write to the customer in “Mine ordrer”, the customer gets an e-mail with a link to the order page and can reply there, if they gave an e-mail address. You get the reply by e-mail."),
   }),
   entry({
     key: "orders.auto_close", group: "orders", type: "switch",
@@ -791,6 +809,10 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
     requires: ["orders.enabled"],
     devRequest: "2026-10-21-rfb-mine-ordrer-ett-klikk-og-kjoperagent",
     surfaces: ["job:order_auto_close"],
+    // T14c: approved «I dag» text (marketing-drafts/2026-11-25-rfb-eierportal-tekstpakke-t14c-i-dag.md).
+    today: (f) =>
+      f.autocompleteOn ? t(`En bekreftet bestilling lukkes av seg selv ${f.autocompleteGraceHours} timer etter hentetiden du la inn. Uten hentetid lukkes den ${f.autocompleteDefaultDays} dager etter bekreftelsen. Du kan lukke den før med «Hentet».`, `A confirmed order closes by itself ${f.autocompleteGraceHours} hours after the pickup time you entered. Without a pickup time it closes ${f.autocompleteDefaultDays} days after confirmation. You can close it earlier with “Hentet”.`)
+      : t("Bekreftede bestillinger lukkes ikke av seg selv. Når kunden har hentet, trykker du «Hentet».", "Confirmed orders do not close by themselves. When the customer has picked up, you press “Hentet”."),
   }),
   entry({
     key: "orders.reminder", group: "orders", type: "locked",
@@ -821,6 +843,10 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
     requires: ["orders.enabled"],
     advanced: true,
     surfaces: ["order_gate"],
+    // T14c: approved «I dag» text (marketing-drafts/2026-11-25-rfb-eierportal-tekstpakke-t14c-i-dag.md).
+    today: (f) =>
+      f.orderCapV2On ? t(`Får du flere enn ${f.orderLimits.producerCeilingPerDay} bestillinger på én dag, tar vi ikke imot flere til deg resten av dagen. Kundene får da kontaktinformasjonen din i stedet. Grensen kan du ikke endre.`, `If you get more than ${f.orderLimits.producerCeilingPerDay} orders in one day, we do not accept more for you for the rest of the day. The customers then get your contact details instead. You cannot change the limit.`)
+      : t(`Du kan få inntil ${f.dailyCap} bestillinger de siste 24 timene. Kommer det flere, får kunden kontaktinformasjonen din i stedet. Grensen kan du ikke endre.`, `You can get up to ${f.dailyCap} orders in the last 24 hours. If more come, the customer gets your contact details instead. You cannot change the limit.`),
   }),
   entry({
     key: "orders.min_value", group: "orders", type: "number",
@@ -831,6 +857,8 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
     requires: ["orders.enabled"],
     advanced: true,
     surfaces: ["order_gate"],
+    // T14c: approved «I dag» text (marketing-drafts/2026-11-25-rfb-eierportal-tekstpakke-t14c-i-dag.md).
+    today: () => t("Det er ikke noe minstebeløp for bestillinger.", "There is no minimum amount for orders."),
   }),
   entry({
     key: "orders.lead_time", group: "orders", type: "choice",
@@ -845,6 +873,8 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
     requires: ["orders.enabled"],
     advanced: true,
     surfaces: ["order_gate"],
+    // T14c: approved «I dag» text (marketing-drafts/2026-11-25-rfb-eierportal-tekstpakke-t14c-i-dag.md).
+    today: () => t("Kunden kan bestille når som helst. Dere avtaler hentetiden for hver bestilling.", "The customer can order at any time. You agree the pickup time for each order."),
   }),
   entry({
     key: "orders.delivery", group: "orders", type: "switch",
@@ -854,6 +884,8 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
     requires: ["orders.enabled"],
     advanced: true,
     surfaces: ["order_gate"],
+    // T14c: approved «I dag» text (marketing-drafts/2026-11-25-rfb-eierportal-tekstpakke-t14c-i-dag.md).
+    today: () => t("Kunden henter alltid varene hos deg. Levering er ikke mulig.", "The customer always picks up the goods from you. Delivery is not possible."),
   }),
   entry({
     key: "orders.auto_confirm", group: "orders", type: "switch",
@@ -866,6 +898,8 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
     outward: true,
     confirmOn: t("Kunden får bekreftelse med en gang. Du må kunne levere det som bestilles.", "The customer gets a confirmation right away. You must be able to supply what is ordered."),
     surfaces: ["order_gate", "email:order_confirmation"],
+    // T14c: approved «I dag» text (marketing-drafts/2026-11-25-rfb-eierportal-tekstpakke-t14c-i-dag.md).
+    today: (f) => t(`Du bekrefter eller avslår hver bestilling selv. Svarer du ikke, får du en påminnelse etter ${f.reminderHours} timer, og etter ${f.autocancelHours} timer blir bestillingen kansellert.`, `You confirm or decline each order yourself. If you do not answer, you get a reminder after ${f.reminderHours} hours, and after ${f.autocancelHours} hours the order is cancelled.`),
   }),
 
   // ── Betaling ────────────────────────────────────────────────────────────
@@ -889,6 +923,8 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
     requires: ["orders.enabled"],
     lockOnUnless: "payments.prepay",
     surfaces: ["order_gate"],
+    // T14c: approved «I dag» text (marketing-drafts/2026-11-25-rfb-eierportal-tekstpakke-t14c-i-dag.md).
+    today: () => t("Kunden kan alltid velge å betale deg når varene hentes. Betalingen skjer mellom deg og kunden.", "The customer can always choose to pay you when the goods are picked up. The payment is between you and the customer."),
   }),
 
   // ── Varsler til deg ─────────────────────────────────────────────────────
@@ -912,6 +948,8 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
     outward: true,
     devRequest: "2026-07-13-pilot-ordre-loop",
     surfaces: ["job:order_sms"],
+    // T14c: approved «I dag» text (marketing-drafts/2026-11-25-rfb-eierportal-tekstpakke-t14c-i-dag.md).
+    today: () => t("Du får beskjed om nye bestillinger på e-post, ikke på SMS. Vi sender ikke SMS til produsenter.", "You are told about new orders by e-mail, not by text message. We do not send text messages to producers."),
   }),
   entry({
     key: "notify.report", group: "notify", type: "choice",
@@ -928,6 +966,8 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
     surfaces: ["email:owner_monthly_report"],
     // S5-4: the report's one-click unsubscribe (/rapport-avmeld/:token).
     recipientOptOut: "off",
+    // T14c: approved «I dag» text (marketing-drafts/2026-11-25-rfb-eierportal-tekstpakke-t14c-i-dag.md).
+    today: () => t("Vi sender ingen rapport på e-post. Tallene ser du i eierportalen.", "We do not send a report by e-mail. You can see the numbers in the owner portal."),
   }),
   entry({
     key: "notify.milestones", group: "notify", type: "switch",
@@ -938,6 +978,8 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
     surfaces: ["email:owner_milestone"],
     // S5-5: the milestone e-mail's one-click unsubscribe (/milepael-avmeld/:token).
     recipientOptOut: false,
+    // T14c: approved «I dag» text (marketing-drafts/2026-11-25-rfb-eierportal-tekstpakke-t14c-i-dag.md).
+    today: () => t("Vi sender ingen e-post når profilen når 100, 500 eller 1000 visninger. Tallene ser du i eierportalen.", "We do not send an e-mail when your profile reaches 100, 500 or 1000 views. You can see the numbers in the owner portal."),
   }),
   entry({
     key: "notify.changes", group: "notify", type: "switch",
@@ -948,6 +990,8 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
     surfaces: ["email:owner_changes"],
     // S5-6: the daily change digest's one-click unsubscribe (/endring-avmeld/:token).
     recipientOptOut: false,
+    // T14c: approved «I dag» text (marketing-drafts/2026-11-25-rfb-eierportal-tekstpakke-t14c-i-dag.md).
+    today: () => t("Vi sender ingen e-post når noe endres på profilen din. Endringene ser du i endringsloggen i eierportalen.", "We do not send an e-mail when something changes on your profile. You can see the changes in the change log in the owner portal."),
   }),
 
   // ── Hjelp med å holde profilen oppdatert ────────────────────────────────
@@ -1018,6 +1062,8 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
     description: t("Vi plasserer profilen i relevante salgskanaler.", "We place your profile in relevant sales channels."),
     default: { owner: true, unclaimed: true },
     surfaces: ["job:salgskanal_matcher", "profile_html"],
+    // T14c: approved «I dag» text (marketing-drafts/2026-11-25-rfb-eierportal-tekstpakke-t14c-i-dag.md).
+    today: () => t("Vi plasserer profilen din i salgskanaler som Gårdsbutikk og Selvplukk, ut fra teksten på profilen. Det skjer hver dag. Valget her endrer ikke det.", "We place your profile in sales channels such as Farm shop and Pick-your-own, based on your profile text. This happens every day. This choice does not change that."),
   }),
   entry({
     key: "auto.affiliations", group: "auto", type: "switch",
@@ -1025,6 +1071,8 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
     description: t("Profilen viser markeder, andelslag og nettverk du er med i.", "Your profile shows markets, cooperatives and networks you belong to."),
     default: { owner: true, unclaimed: true },
     surfaces: ["profile_html", "json_ld"],
+    // T14c: approved «I dag» text (marketing-drafts/2026-11-25-rfb-eierportal-tekstpakke-t14c-i-dag.md).
+    today: () => t("Profilen din viser markeder, andelslag og nettverk du er koblet til. Du kan ikke skjule dem her.", "Your profile shows markets, cooperatives and networks you are linked to. You cannot hide them here."),
   }),
   entry({
     key: "auto.photos", group: "auto", type: "switch",
@@ -1035,6 +1083,8 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
     consent: true,
     devRequest: "2026-07-04-bilder-strategi",
     surfaces: ["job:photo_import", "profile_html"],
+    // T14c: approved «I dag» text (marketing-drafts/2026-11-25-rfb-eierportal-tekstpakke-t14c-i-dag.md).
+    today: () => t("Vi henter ikke bilder fra nettsiden din. Valget her endrer ikke det.", "We do not fetch photos from your website. This choice does not change that."),
   }),
 
   // ── Statistikk og offentlige tall ───────────────────────────────────────
@@ -1153,6 +1203,8 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
     requires: ["orders.enabled"],
     devRequest: "2026-10-21-rfb-mine-ordrer-ett-klikk-og-kjoperagent",
     surfaces: ["order_gate"],
+    // T14c: approved «I dag» text (marketing-drafts/2026-11-25-rfb-eierportal-tekstpakke-t14c-i-dag.md).
+    today: () => t("Din egen AI-assistent kan ikke kobles til eierportalen. Du svarer på bestillinger i e-posten eller i «Mine ordrer».", "Your own AI assistant cannot be connected to the owner portal. You answer orders in the e-mail or in “Mine ordrer”."),
   }),
 ];
 
