@@ -184,6 +184,8 @@ router.get("/a2a", (_req: Request, res: Response) => {
       defaultInputModes: ["text/plain", "application/json"],
       defaultOutputModes: ["application/json"],
       capabilities: { streaming: false, pushNotifications: false, stateTransitionHistory: true },
+      // dev-request 2026-12-07-a2a-registry-metodekonformans-feiler: agent/getAuthenticatedExtendedCard answers -32601 here.
+      supportsAuthenticatedExtendedCard: false,
       authentication: { schemes: ["apiKey"], credentials: null },
       securitySchemes: {
         apiKey: {

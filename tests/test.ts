@@ -50115,6 +50115,15 @@ runSerial(async () => {
     for (const f of apv.failures) failures.push("a2a-protocol-version (F1-4): " + f);
     console.log(`  a2a-protocol-version (F1-4): ${apv.passed} passed, ${apv.failed} failed`);
 
+    // dev-request 2026-12-07-a2a-registry-metodekonformans-feiler.
+    const { runA2aKortMetodekonformansTests } = require("../src/routes/a2a-kort-metodekonformans.test") as
+      typeof import("../src/routes/a2a-kort-metodekonformans.test");
+    const akm = await runA2aKortMetodekonformansTests({ log: false });
+    passed += akm.passed;
+    failed += akm.failed;
+    for (const f of akm.failures) failures.push("a2a-kort-metodekonformans: " + f);
+    console.log(`  a2a-kort-metodekonformans: ${akm.passed} passed, ${akm.failed} failed`);
+
     // dev-request 2026-11-06-rfb-svar-til-kjoperagenter-tredje-person.
     const { runRfbTredjepersonSvarTests } = require("../src/routes/rfb-tredjeperson-svar.test") as
       typeof import("../src/routes/rfb-tredjeperson-svar.test");

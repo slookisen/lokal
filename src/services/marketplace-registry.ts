@@ -1524,6 +1524,8 @@ class MarketplaceRegistry {
         pushNotifications: false,
         stateTransitionHistory: true,
       },
+      // dev-request 2026-12-07-a2a-registry-metodekonformans-feiler: agent/getAuthenticatedExtendedCard answers -32601 here.
+      supportsAuthenticatedExtendedCard: false,
 
       // ─── Authentication (legacy 0.3.0 field, kept for back-compat) ─────
       authentication: {

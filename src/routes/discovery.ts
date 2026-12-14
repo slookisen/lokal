@@ -14,6 +14,7 @@
 import { Router, Request, Response } from "express";
 import { RFB_CHATGPT_APP_URL, RFB_CLAUDE_CONNECTOR_URL } from "../config/distribution-channels";
 import { marketplaceRegistry } from "../services/marketplace-registry";
+import { rfbJsonRpcMethods } from "../services/order-a2a-card";
 import { knowledgeService, publicOwnerAboutText } from "../services/knowledge-service";
 import { slugify } from "../utils/slug";
 import { failsProducerRoleGate, withoutOwnerHidden } from "../services/agent-visibility";
@@ -751,7 +752,17 @@ router.get("/.well-known/agents.json", (_req: Request, res: Response) => {
 // our REST API structure. This is the gold standard for API docs.
 // ═══════════════════════════════════════════════════════════════
 
+export function rfbOpenApiA2aMethods(): string[] {
+  return [...rfbJsonRpcMethods(), "agent/info"];
+}
+
+export function rfbOpenApiA2aDescription(methods: string[] = rfbOpenApiA2aMethods()): string {
+  return `Agent-to-agent communication. Supports methods: ${methods.join(", ")}. ` +
+    "message/stream, tasks/pushNotificationConfig/* and agent/getAuthenticatedExtendedCard are not supported (capabilities.streaming and pushNotifications are false).";
+}
+
 router.get("/openapi.json", (_req: Request, res: Response) => {
+  const a2aMethods = rfbOpenApiA2aMethods();
   res.header("Content-Type", "application/json");
   res.header("Cache-Control", "public, max-age=86400");
   res.json({
@@ -860,7 +871,7 @@ router.get("/openapi.json", (_req: Request, res: Response) => {
         post: {
           summary: "A2A JSON-RPC 2.0 endpoint",
           operationId: "a2aJsonRpc",
-          description: "Agent-to-agent communication. Supports methods: message/send, tasks/get, tasks/list, agent/info",
+          description: rfbOpenApiA2aDescription(a2aMethods),
           requestBody: {
             content: {
               "application/json": {
@@ -869,7 +880,7 @@ router.get("/openapi.json", (_req: Request, res: Response) => {
                   required: ["jsonrpc", "method", "id"],
                   properties: {
                     jsonrpc: { type: "string", const: "2.0" },
-                    method: { type: "string", enum: ["message/send", "tasks/get", "tasks/list", "agent/info"] },
+                    method: { type: "string", enum: a2aMethods },
                     params: { type: "object" },
                     id: { type: "string" },
                   },
