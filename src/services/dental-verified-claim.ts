@@ -187,7 +187,9 @@ export function resolveVerifiedClaim(row: VerifiedClaimInput, requiresRule: bool
  * The verification_status a public answer gives (A2A message/send, GET
  * /api/tannlege/discover): 'pending_verify' (the column's default, no new
  * value) where the claim hides a stored 'verified', otherwise the stored
- * value. Admin views and the raw REST list keep the stored value.
+ * value. GET /api/tannlege/agents and /:id without the admin key give the
+ * same (F2-S7 addendum, withRestVerificationStatus); admin views keep the
+ * stored value.
  */
 export function shownVerificationStatus<T extends string | null | undefined>(
   row: VerifiedClaimInput & { verification_status?: T },

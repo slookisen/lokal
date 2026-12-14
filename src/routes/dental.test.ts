@@ -560,7 +560,7 @@ export function runDentalTests(
         delete process.env.DENTAL_PUBLIC_CATALOG_CLASS_FILTER;
       }
 
-      // ── (j) F2-S8: «verified» on /discover is the badge; REST keeps the stored status ──
+      // ── (j) F2-S8: «verified» on /discover is the badge; keyless REST follows it (F2-S7 addendum) ──
       {
         const insert = dentalDb.prepare(
           "INSERT INTO dental_agents (id, navn, catalog_class, verification_status, brreg_status, website_ownership, om_oss, payment_options, social_media)" +
@@ -580,10 +580,12 @@ export function runDentalTests(
         const pending = await discover({ verification_status: "pending_verify", limit: "100" });
         assertTrue((pending?.results ?? []).some((r: any) => r.id === "verified-nobasis") &&
           (pending?.results ?? []).every((r: any) => r.verification_status === "pending_verify"), "j5: ?verification_status=pending_verify lists it too, and every result says 'pending_verify'");
-        for (const [label, headers] of [["public", {}], ["admin", { "x-admin-key": testKey }]] as const) {
+        // F2-S7 addendum (V12): without the key GET /agents/:id gives the
+        // status /discover gives; with the key the stored one.
+        for (const [label, headers, status] of [["public", {}, "pending_verify"], ["admin", { "x-admin-key": testKey }, "verified"]] as const) {
           const agent = (await callRoute(dentalRouter, { method: "GET", path: "/agents/verified-nobasis", headers })).body?.agent ?? {};
-          assertEq([agent.verification_status, ["brreg_status", "website_ownership", "rich_field_count"].filter((k) => k in agent)], ["verified", []],
-            `j6 ${label}: GET /agents/:id keeps the stored status (F2-S7 decides it) and gets none of the claim's side values`);
+          assertEq([agent.verification_status, ["brreg_status", "website_ownership", "rich_field_count"].filter((k) => k in agent)], [status, []],
+            `j6 ${label}: GET /agents/:id gives ${status} (public: the badge's rule, admin: stored) and none of the claim's side values`);
         }
       }
     } catch (err: any) {
