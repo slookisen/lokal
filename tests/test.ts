@@ -6641,6 +6641,9 @@ const _m2Promise = (async function runOwnerPortalTests() {
       (emailSvcMod2.emailService as any).sendEmail = async () => ({ success: true, messageId: "mock-rl" });
       try {
         const rlHeaders = { "Content-Type": "application/json" };
+        // Punkt 5 A: start from an empty attempt limit (10 per IP an hour) so
+        // these requests test the issued-link limit only.
+        (require("../src/services/owner-login-attempts") as typeof import("../src/services/owner-login-attempts")).__resetOwnerLoginAttemptsForTesting();
 
         // m2-rl-1/2/3 (AC1 + AC2): three real requests, each should succeed
         // because the only existing rows are 2 hours old and must not count.
@@ -6759,6 +6762,7 @@ const _m2Promise = (async function runOwnerPortalTests() {
       let emailLogs = "";
       try {
         const hdrs = { "Content-Type": "application/json" };
+        (require("../src/services/owner-login-attempts") as typeof import("../src/services/owner-login-attempts")).__resetOwnerLoginAttemptsForTesting();
         emailLogs = await captureLogs(async () => {
           statuses.push((await req("POST", `/api/agents/${T1_AGENT_ID}/request-magic-link`, { headers: hdrs, body: JSON.stringify({ email: T1_EMAIL }), expectOk: true })).status);
           statuses.push((await req("POST", `/api/agents/${T1_AGENT_ID}/request-magic-link`, { headers: hdrs, body: JSON.stringify({ email: wrongEmail }) })).status);
@@ -6768,7 +6772,8 @@ const _m2Promise = (async function runOwnerPortalTests() {
       } finally {
         (emailSvcT1.emailService as any).sendEmail = origSendT1;
       }
-      assertEq(statuses.join(","), "200,404,500", "m2-t1-4: request-magic-link success/mismatch/send-fail statuses unchanged");
+      // Punkt 5 A: a mismatch and a failed send answer like a match.
+      assertEq(statuses.join(","), "200,200,200", "m2-t1-4: request-magic-link success/mismatch/send-fail all answer 200 (punkt 5 A)");
       const lowerLogs = emailLogs.toLowerCase();
       assertTrue(
         !lowerLogs.includes(T1_EMAIL.toLowerCase()) && !lowerLogs.includes(wrongEmail.toLowerCase()),
@@ -54472,6 +54477,26 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("order-activation-link: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// Punkt 5 A: the /eier login form gives the same answer for every address,
+// limits attempts per IP and per profile, and the no-JS route makes no HTTP
+// call to itself. Swaps the getDb() singleton, the email transporter and
+// global fetch (restored in finally) — runSerial.
+runSerial(async () => {
+  console.log("\n── punkt 5 A: /eier login — same answer for every address, attempt limits ──");
+  try {
+    const { runOwnerLoginLiktSvarTests } = require("../src/routes/owner-login-likt-svar.test") as
+      typeof import("../src/routes/owner-login-likt-svar.test");
+    const r = await runOwnerLoginLiktSvarTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("owner-login-likt-svar: " + f);
+    console.log(`  owner-login-likt-svar: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-login-likt-svar: unexpected error: " + String(err?.message || err));
   }
 });
 

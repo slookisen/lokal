@@ -233,6 +233,8 @@ export async function runRfbOwnerAccessRevocationTests(opts: { log?: boolean } =
 
       // New owner logs in: request a link for the confirmed address, open it.
       sentLinks.length = 0;
+      // Punkt 5 A: an empty per-IP attempt limit, so this tests the link logic only.
+      (require("../services/owner-login-attempts") as typeof import("../services/owner-login-attempts")).__resetOwnerLoginAttemptsForTesting();
       const rq = await req("POST", "/api/agents/ag-e/request-magic-link", { json: { email: "ny@e.example.test" } });
       eq([rq.status, sentLinks.length, sentLinks[0]?.to], [200, 1, "ny@e.example.test"], "shift: the new owner gets a fresh login link");
       const newToken = new URL(sentLinks[0]!.verifyUrl).searchParams.get("token") || "";
