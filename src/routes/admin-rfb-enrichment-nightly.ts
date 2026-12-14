@@ -8,7 +8,9 @@
 //                   cohort's exclusion counts, caps, the BM cursor, whether
 //                   the verifier tick lock is held right now. Read-only: no
 //                   fetch, no write, no lock, no envelope. Works with the
-//                   flag off (the spec's AC2 dry run).
+//                   flag off (the spec's AC2 dry run). With
+//                   RFB_ENRICHMENT_CAP_NEW_WEBSITE > 0 also `new_website`:
+//                   tonight's new-website chain rows (ids + applied_at).
 //   POST /run     — {apply?: boolean, force?: boolean}. Absent/false = the same dry run.
 //                   apply:true runs the job once, now, behind the same guards
 //                   as the night tick (flag, never 08:00–08:59Z, the verifier

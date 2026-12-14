@@ -8517,15 +8517,50 @@ export function __setRenderPageImplForTesting(impl: typeof renderPage | null): v
   renderPageImplForTesting = impl;
 }
 
-router.post("/admin/homepage-provenance-batch", async (req: Request, res: Response) => {
-  const adminKey = req.headers["x-admin-key"] as string;
-  const expectedKey = getAdminKey();
-  if (!expectedKey || !adminKey || adminKey !== expectedKey) {
-    res.status(403).json({ error: "Krever X-Admin-Key header" });
-    return;
-  }
+/**
+ * One per-agent outcome of the homepage-provenance batch. Exported for
+ * runHomepageProvenanceBatch's in-process callers (the RFB nightly job's
+ * homepage_provenance sub-step); the HTTP response is built from these and
+ * never echoes them whole.
+ */
+export type HomepageProvenanceAgentOutcome =
+  // dev-request 2026-07-13-enrichment-tynne-profiler-trust-score (item 2):
+  // emailReplaced is additive/optional — true only when a JUNK stored email
+  // was replaced by a newly extracted guarded value under low_quality mode
+  // (see processAgent's write transaction below); absent/false for every
+  // other outcome, including the pre-existing fill-if-empty path.
+  // addressConflict (dev-request 2026-12-14 new-website chain): the page's
+  // address differs from the stored one and was left as stored.
+  | { agentId: string; status: "enriched"; fieldsFound: string[]; provenanceWritten: boolean; emailReplaced?: boolean; addressCorrected?: boolean; addressAdminCorrected?: boolean; addressConflict?: boolean }
+  | { agentId: string; status: "no_data" }
+  | { agentId: string; status: "ownership_unverified" }
+  | { agentId: string; status: "fetch_error"; error: string }
+  | { agentId: string; status: "not_found" };
 
-  const { agentIds: bodyAgentIds, limit: limitRaw, select: selectRaw } = req.body as {
+export interface HomepageProvenanceBatchResult {
+  /** The HTTP status POST /admin/homepage-provenance-batch answers with. */
+  status: number;
+  /** The exact JSON body the route sends. */
+  body: any;
+  /** Per-agent outcomes (empty on a 400 / write-pause answer). */
+  outcomes: HomepageProvenanceAgentOutcome[];
+}
+
+/** Address comparison key for the conflict marker: case, spacing and punctuation ignored. */
+function homepageAddressKey(v: string): string {
+  return v.toLowerCase().replace(/[^0-9a-zæøå]+/g, "");
+}
+
+/**
+ * The body of POST /admin/homepage-provenance-batch (moved out of the route
+ * unchanged, dev-request 2026-12-14-rfb-nattjobb-ny-nettside-kjede): the
+ * route (after its admin-key check) and the RFB nightly job's
+ * homepage_provenance sub-step both call this. `reqBody` is the request body
+ * ({ agentIds?, limit?, select? }). Every guard — selection, the enrichment
+ * write-pause gate, ownership check, contact gate, write guards — is here.
+ */
+export async function runHomepageProvenanceBatch(reqBody: unknown): Promise<HomepageProvenanceBatchResult> {
+  const { agentIds: bodyAgentIds, limit: limitRaw, select: selectRaw } = reqBody as {
     agentIds?: unknown;
     limit?: unknown;
     select?: unknown;
@@ -8587,10 +8622,13 @@ router.post("/admin/homepage-provenance-batch", async (req: Request, res: Respon
     // An admin endpoint driven by autonomous routines must not silently run
     // the wrong cohort on a typo'd select value — reject instead of falling
     // through to the default auto-select (PR #248 review finding).
-    res.status(400).json({
-      error: `Ukjent select-verdi: ${String(selectRaw)}. Gyldige: "verified_no_email", "low_quality" (eller utelat feltet for standard auto-select).`,
-    });
-    return;
+    return {
+      status: 400,
+      body: {
+        error: `Ukjent select-verdi: ${String(selectRaw)}. Gyldige: "verified_no_email", "low_quality" (eller utelat feltet for standard auto-select).`,
+      },
+      outcomes: [],
+    };
   } else if (selectRaw === "verified_no_email") {
     // select:"verified_no_email" — verified agents the default auto-select can
     // never reach (it only targets pre-verification statuses): email column
@@ -8789,8 +8827,7 @@ router.post("/admin/homepage-provenance-batch", async (req: Request, res: Respon
   {
     const pauseBlock = enrichmentWritePauseBlockForAgents(getDb, targetIds);
     if (pauseBlock) {
-      res.status(ENRICHMENT_WRITE_PAUSE_HTTP_STATUS).json(pauseBlock);
-      return;
+      return { status: ENRICHMENT_WRITE_PAUSE_HTTP_STATUS, body: pauseBlock, outcomes: [] };
     }
   }
 
@@ -8835,17 +8872,7 @@ router.post("/admin/homepage-provenance-batch", async (req: Request, res: Respon
   const CONCURRENCY = 3;
   const FETCH_TIMEOUT_MS = 10_000;
 
-  type AgentOutcome =
-    // dev-request 2026-07-13-enrichment-tynne-profiler-trust-score (item 2):
-    // emailReplaced is additive/optional — true only when a JUNK stored email
-    // was replaced by a newly extracted guarded value under low_quality mode
-    // (see processAgent's write transaction below); absent/false for every
-    // other outcome, including the pre-existing fill-if-empty path.
-    | { agentId: string; status: "enriched"; fieldsFound: string[]; provenanceWritten: boolean; emailReplaced?: boolean; addressCorrected?: boolean; addressAdminCorrected?: boolean }
-    | { agentId: string; status: "no_data" }
-    | { agentId: string; status: "ownership_unverified" }
-    | { agentId: string; status: "fetch_error"; error: string }
-    | { agentId: string; status: "not_found" };
+  type AgentOutcome = HomepageProvenanceAgentOutcome;
 
   // dev-request 2026-07-12-rfb-enrichment-pool-refill-and-waste-reduction:
   // dead-cohort parking. Every fetch failure increments
@@ -9168,6 +9195,10 @@ router.post("/admin/homepage-provenance-batch", async (req: Request, res: Respon
     let emailReplaced = false;
     let addressCorrected = false;
     let addressAdminCorrected = false;
+    // RFB nightly new-website chain (dev-request 2026-12-14): the page's
+    // address differs from a stored one and was NOT written (not a road-only
+    // correction). Internal only — never part of the HTTP response.
+    let addressConflict = false;
 
     // dev-request 2026-09-01-rfb-pending-verify-unpark-lever (Daniel Alternativ B,
     // write-site (g)): mirrors write-site (f)'s already-fixed provenanceChanged
@@ -9232,6 +9263,9 @@ router.post("/admin/homepage-provenance-batch", async (req: Request, res: Respon
             addressCorrected = true;
             invalidateAgentGeocode(db, agentId);
           }
+        }
+        if (!addressCorrected && homepageAddressKey(currAddr) !== homepageAddressKey(extractedAddress)) {
+          addressConflict = true;
         }
       }
       // orch-pr-<N> (2026-07-05): mirrors the phone/address backfill above.
@@ -9318,6 +9352,7 @@ router.post("/admin/homepage-provenance-batch", async (req: Request, res: Respon
       ...(addressCorrected ? { addressCorrected: true } : {}),
       // Admin-corrected address left alone (see processAgent's write block).
       ...(addressAdminCorrected ? { addressAdminCorrected: true } : {}),
+      ...(addressConflict ? { addressConflict: true } : {}),
     };
   }
 
@@ -9407,7 +9442,7 @@ router.post("/admin/homepage-provenance-batch", async (req: Request, res: Respon
     .filter((o): o is Extract<AgentOutcome, { status: "fetch_error" }> => o.status === "fetch_error")
     .map((o) => ({ agentId: o.agentId, error: o.error }));
 
-  res.json({
+  const responseBody = {
     success: true,
     data: {
       processed,
@@ -9430,7 +9465,19 @@ router.post("/admin/homepage-provenance-batch", async (req: Request, res: Respon
       headless_fallback_attempted: fallbackCounters.attempted,
       headless_fallback_verified: fallbackCounters.verified,
     },
-  });
+  };
+  return { status: 200, body: responseBody, outcomes };
+}
+
+router.post("/admin/homepage-provenance-batch", async (req: Request, res: Response) => {
+  const adminKey = req.headers["x-admin-key"] as string;
+  const expectedKey = getAdminKey();
+  if (!expectedKey || !adminKey || adminKey !== expectedKey) {
+    res.status(403).json({ error: "Krever X-Admin-Key header" });
+    return;
+  }
+  const result = await runHomepageProvenanceBatch(req.body);
+  res.status(result.status).json(result.body);
 });
 
 // ─── POST /admin/agents/geocode-batch ────────────────────────────────

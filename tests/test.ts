@@ -53408,6 +53408,27 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-12-14-rfb-nattjobb-ny-nettside-kjede: a profile whose
+// website was applied from the review queue goes through the rest of the
+// nightly chain (ranked first in steps 1/3/4/5, homepage_provenance between
+// 3 and 4, report + stamp) — AK-C2-1..3. Pins a fresh in-memory DB per block
+// (restored in finally) — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-12-14-rfb-nattjobb-ny-nettside-kjede: rfb-enrichment-new-website-chain ──");
+  try {
+    const { runRfbEnrichmentNewWebsiteChainTests } = require("../src/services/rfb-enrichment-new-website-chain.test") as
+      typeof import("../src/services/rfb-enrichment-new-website-chain.test");
+    const rnw = await runRfbEnrichmentNewWebsiteChainTests({ log: false });
+    passed += rnw.passed;
+    failed += rnw.failed;
+    for (const f of rnw.failures) failures.push("rfb-enrichment-new-website-chain: " + f);
+    console.log(`  rfb-enrichment-new-website-chain: ${rnw.passed} passed, ${rnw.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-enrichment-new-website-chain: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-11-15-rfb-nattjobb-hull-kontaktuttrekk-bm-og-koer, slice
 // B1 step 1: the nightly enrichment preview's read-only
 // contact_email_not_in_knowledge count (DNS buckets, website split, counts
