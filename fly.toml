@@ -329,6 +329,15 @@ primary_region = 'arn'
   EXPERIENCE_ORGNR_JOB_ENABLED = 'true'
   GARDSSALG_WEBSITE_VERIFICATION_JOB_ENABLED = 'true'
   GARDSSALG_WEBSITE_REVIEW_QUEUE_PARK_JOB_ENABLED = 'true'
+  # /mat/<kategori>/<sted> landing pages for Rett fra Bonden (A2A dev-request
+  # 2026-09-24-ai-sok-bli-svaret-rfb, slice B6, lokal#1355; Daniel live
+  # 2026-12-14, register item 74: turn it on). Pure page render, no network,
+  # LLM or timer: on, the route serves combinations with at least
+  # MAT_LANDING_MIN_PRODUCERS visible producers and the sitemap lists them.
+  # Read per call in services/rfb-mat-landing.ts ('1' or 'true'). A Fly secret
+  # with the same name overrides this line. Rollback: set it to '0' or remove
+  # the line (the route falls back to 404, the sitemap drops /mat/).
+  RFB_MAT_LANDING_ENABLED = '1'
 
 [[mounts]]
   source = 'lokal_data'
