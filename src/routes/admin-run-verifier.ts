@@ -139,6 +139,12 @@ export type VerifierTickResult =
       // truncated=true; without a deadline these are always false / 0.
       truncated: boolean;
       not_processed: number;
+      // F4: wall-clock ms per tick phase, and the longest synchronous stretch
+      // of any single agent. Internal observability only: the POST route does
+      // not expose them.
+      phasesMs?: { batch: number; aggregate: number; snapshot: number; record: number };
+      syncMaxMs?: number;
+      syncMaxAgentId?: string | null;
     };
 
 /** Default time budget (ms) for one synchronous POST /admin/run-verifier call. */
@@ -287,6 +293,7 @@ export async function runVerifierTick(opts: {
   // verifier.ts. Additive only: candidates pickFn already returned are
   // never duplicated (runVerifierBatch dedupes by agent id).
   const deadlineOpts = opts.deadlineAt !== undefined ? { deadlineAt: opts.deadlineAt, nowMs: opts.nowMs } : {};
+  const tickPhaseStart = performance.now();
   const batchResult = await runVerifierBatch(
     reprocessReviewQueue
       ? { batchSize, pickFn: pickReviewQueueBatch, brregLookup: resolveBrregLookup, agentIds: opts.agentIds, ...deadlineOpts }
@@ -294,6 +301,7 @@ export async function runVerifierTick(opts: {
         ? { batchSize, pickFn: pickBatchBiased, brregLookup: resolveBrregLookup, includeStaleReviewRequired: true, agentIds: opts.agentIds, ...deadlineOpts }
         : { batchSize, brregLookup: resolveBrregLookup, includeStaleReviewRequired: true, agentIds: opts.agentIds, ...deadlineOpts }
   );
+  const batchDoneAt = performance.now();
   const results = batchResult.results;
 
   const passed = results.filter((r) => r.passed).length;
@@ -388,7 +396,12 @@ export async function runVerifierTick(opts: {
   // dev-request 2026-10-09-lokal-agent-verifier-batch-claim-vs-snapshot-probe-
   // mismatch: claim DB-wide current-state counts for the snapshot-semantic
   // kinds. Fail-open to the legacy batch tally if the count query throws.
+  const aggregateDoneAt = performance.now();
+  // F4: hand the thread back before the DB-wide count.
+  await new Promise<void>((r) => setImmediate(r));
+  const snapshotStartAt = performance.now();
   const { snapshotCounts, snapshotReadAt } = readSnapshotClaimCounts(getDb());
+  const snapshotDoneAt = performance.now();
   const envelope: any = buildRunEnvelope({
     run_id: batchResult.run_id,
     started_at: batchResult.started_at,
@@ -400,12 +413,16 @@ export async function runVerifierTick(opts: {
   if (!envelope.evidence) envelope.evidence = [];
 
   let envelopeRecorded = false;
+  // F4: hand the thread back before the envelope write.
+  await new Promise<void>((r) => setImmediate(r));
+  const recordStartAt = performance.now();
   try {
     recordRun(envelope);
     envelopeRecorded = true;
   } catch (e: any) {
     console.error(`[admin/run-verifier] envelope record failed:`, e?.message || e);
   }
+  const recordDoneAt = performance.now();
 
   return {
     success: true,
@@ -436,6 +453,14 @@ export async function runVerifierTick(opts: {
     bias_growth: biasGrowth,
     truncated: batchResult.truncated ?? false,
     not_processed: batchResult.not_processed ?? 0,
+    phasesMs: {
+      batch: Math.round(batchDoneAt - tickPhaseStart),
+      aggregate: Math.round(aggregateDoneAt - batchDoneAt),
+      snapshot: Math.round(snapshotDoneAt - snapshotStartAt),
+      record: Math.round(recordDoneAt - recordStartAt),
+    },
+    syncMaxMs: batchResult.syncMaxMs ?? 0,
+    syncMaxAgentId: batchResult.syncMaxAgentId ?? null,
   };
 }
 
