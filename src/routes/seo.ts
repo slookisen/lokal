@@ -60,7 +60,7 @@ import { renderProdusentvilkarContent } from "./rfb-produsentvilkar";
 import { PRODUSENTVILKAR_PATH } from "../config/producer-terms";
 import { generalLimiter } from "../middleware/security";
 import { geocodingService } from "../services/geocoding-service";
-import { analyticsService, parseUserAgent } from "../services/analytics-service";
+import { analyticsService, parseUserAgent, getVerticalFromHost } from "../services/analytics-service";
 import { readSearchText, geocodeSearchPlace, discoveryQueryOf, outsideNorwayText, noProductMatchText } from "../services/rfb-search-reading";
 import { isValidLatLng, resolveSearchRadiusKm, formatPlaceLabel } from "../utils/geo-query";
 import { capFreeText } from "../utils/free-text";
@@ -1485,11 +1485,16 @@ function formatConvTime(iso: string): string {
 // GET /api/traffic-stats — Public traffic stats
 // ═══════════════════════════════════════════════════════════════
 
-router.get("/api/traffic-stats", (_req: Request, res: Response) => {
+router.get("/api/traffic-stats", (req: Request, res: Response) => {
+  // dev-request 2026-12-06-api-traffic-stats-ikke-host-isolert: the finn-tannlege
+  // and opplevagent host gates pass /api/* through to this router, so the
+  // vertical must come from the host (same rule as /api/stats and /health);
+  // every other host (rettfrabonden.com, lokal.fly.dev, localhost) stays rfb.
+  const vertical = getVerticalFromHost(req.hostname);
   // ready=false: the numbers are placeholder zeros while the first off-thread
   // computation after boot is still running (dev-request
   // 2026-09-19-prod-event-loop-stall-mcp-unhealthy) — do not read them as a drop.
-  const { stats: s, ready } = getTrafficStatsSnapshot("rfb");
+  const { stats: s, ready } = getTrafficStatsSnapshot(vertical);
   if (!ready) res.set("Cache-Control", "no-store");
   res.json({
     ready,
