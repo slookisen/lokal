@@ -187,7 +187,7 @@ export async function runAdminYearSameNumbersTests(opts: { log?: boolean } = {})
     const yearSrc = fs.readFileSync(path.join(root, "src/services/traffic-year-compute.ts"), "utf8");
     assertTrue(/export function adminTrafficYearBody[\s\S]{0,900}year: publicTrafficYearBlock\(/.test(yearSrc), "(AC2) …and builds the block with publicTrafficYearBlock, like /api/traffic-stats");
     const seoSrc = fs.readFileSync(path.join(root, "src/routes/seo.ts"), "utf8");
-    assertTrue(seoSrc.includes('getTrafficStatsSnapshot("rfb")') && seoSrc.includes("year: publicTrafficYearBlock(s.year)"), "(AC2) /api/traffic-stats (rfb) reads the same snapshot and block function");
+    assertTrue(seoSrc.includes("getTrafficStatsSnapshot(vertical)") && seoSrc.includes("year: publicTrafficYearBlock(s.year)"), "(AC2) /api/traffic-stats (rfb) reads the same snapshot and block function");
     const apply = dashFn("applyYearCards");
     for (const k of ["humanVisits", "humanViews", "aiSearch", "aiCrawlerViews", "aiDeliveries"]) {
       assertTrue(apply.includes(`y.${k}.value`), `(AC2) dashboard: card from year.${k}`);
