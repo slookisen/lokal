@@ -9,21 +9,27 @@
 // to and lists the rows where at least two signals disagree:
 //   - name_suffix: the trailing place in the name ("Snill Bie — Bømlo")
 //   - city:        agents.city
+//   - postal:      agent_knowledge.postal_code -> kommune -> fylke
+//                  (resolveKommuneFromPostnummer(); invalid or unknown codes
+//                  give no fylke)
+// A row is a contradiction when at least two signals resolve and any two
+// resolved ones differ; "agree" when at least two resolve and all match.
 // Each flagged row carries the sources that delivered the address
 // (agent_knowledge.auto_sources + field_provenance keys for address/postal
-// code), the org.nr, and the postal code, so a human can decide per row.
-// Signals that cannot be resolved to a fylke are never counted as a
-// contradiction; such rows are only counted (`unresolved_signal_rows`).
+// code), the org.nr, the postal code, and which signals disagree, so a human
+// can decide per row. Signals that cannot be resolved to a fylke are never
+// counted as a contradiction; rows with fewer than two resolved signals are
+// only counted (`unresolved_signal_rows`).
 //
 // Read-only: no writes anywhere. Fixing rows is Mål 2 and stays a separate,
-// per-row, sourced step. Postal-code and geocoded-point signals, and the Brreg
-// kommune for rows with an org.nr, are not part of this slice (no postnr→fylke
-// table exists yet — see the dev-request's FUNN block).
+// per-row, sourced step. Geocoded-point signals and the Brreg kommune for rows
+// with an org.nr are not part of this slice.
 
 import { Router, Request, Response } from "express";
 import { getDb } from "../database/init";
 import { cityToFylke, fylkerMatch, normaliseFylke } from "../services/norway-fylke";
 import { parseNameLocationSuffix } from "../services/location-suffix-parser";
+import { resolveKommuneFromPostnummer } from "../services/norway-postnummer";
 
 const router = Router();
 
@@ -43,13 +49,29 @@ function requireAdmin(req: Request, res: Response): boolean {
 export interface FylkeSignals {
   name: string | null;
   city: string | null;
+  postal_code?: string | null;
 }
+
+export type FylkeSignalName = "name_suffix" | "city" | "postal";
 
 export interface FylkeVerdict {
   nameSuffixFylke: string | null;
   cityFylke: string | null;
-  /** "contradiction" only when both signals resolve and the fylker differ. */
+  postalFylke: string | null;
+  /**
+   * "contradiction" when at least two signals resolve and any two resolved
+   * ones differ; "agree" when at least two resolve and all match.
+   */
   status: "contradiction" | "agree" | "unresolved";
+  /** Resolved signals that disagree with at least one other resolved signal. */
+  disagreeing: FylkeSignalName[];
+}
+
+function fylkeForPostal(postal: string | null | undefined): string | null {
+  const v = (postal || "").trim();
+  if (!/^\d{4}$/.test(v)) return null;
+  const r = resolveKommuneFromPostnummer(v);
+  return "fylke" in r ? r.fylke : null;
 }
 
 /** PURE: resolve each place signal to a fylke and compare. */
@@ -57,14 +79,29 @@ export function classifyFylkeSignals(s: FylkeSignals): FylkeVerdict {
   const hint = parseNameLocationSuffix(s.name).location_hint;
   const nameSuffixFylke = hint ? (cityToFylke(hint) ?? normaliseFylke(hint)) : null;
   const cityFylke = cityToFylke(s.city);
-  if (nameSuffixFylke && cityFylke) {
-    return {
-      nameSuffixFylke,
-      cityFylke,
-      status: fylkerMatch(nameSuffixFylke, cityFylke) ? "agree" : "contradiction",
-    };
+  const postalFylke = fylkeForPostal(s.postal_code);
+  const resolved = ([
+    ["name_suffix", nameSuffixFylke],
+    ["city", cityFylke],
+    ["postal", postalFylke],
+  ] as Array<[FylkeSignalName, string | null]>).filter((e): e is [FylkeSignalName, string] => !!e[1]);
+  const disagreeing = new Set<FylkeSignalName>();
+  for (let a = 0; a < resolved.length; a++) {
+    for (let b = a + 1; b < resolved.length; b++) {
+      if (!fylkerMatch(resolved[a][1], resolved[b][1])) {
+        disagreeing.add(resolved[a][0]);
+        disagreeing.add(resolved[b][0]);
+      }
+    }
   }
-  return { nameSuffixFylke, cityFylke, status: "unresolved" };
+  const status = resolved.length < 2 ? "unresolved" : disagreeing.size > 0 ? "contradiction" : "agree";
+  return {
+    nameSuffixFylke,
+    cityFylke,
+    postalFylke,
+    status,
+    disagreeing: resolved.map((e) => e[0]).filter((n) => disagreeing.has(n)),
+  };
 }
 
 interface Row {
@@ -120,7 +157,7 @@ router.get("/", (req: Request, res: Response) => {
     const flagged: Array<Record<string, unknown>> = [];
     let contradictionCount = 0;
     for (const r of rows) {
-      const v = classifyFylkeSignals({ name: r.name, city: r.city });
+      const v = classifyFylkeSignals({ name: r.name, city: r.city, postal_code: r.postal_code });
       if (v.status === "agree") agree++;
       else if (v.status === "unresolved") unresolved++;
       else {
@@ -137,6 +174,8 @@ router.get("/", (req: Request, res: Response) => {
             address: r.address,
             name_suffix_fylke: v.nameSuffixFylke,
             city_fylke: v.cityFylke,
+            postal_fylke: v.postalFylke,
+            disagreeing: v.disagreeing,
             auto_sources: autoSources,
             address_provenance: provenanceSources(r.field_provenance, "address"),
             postal_code_provenance: provenanceSources(r.field_provenance, "postal_code"),

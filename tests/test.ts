@@ -1806,8 +1806,33 @@ console.log("── brreg-address-guard: checkBrregNameHitAddress unit tests ─
     producerPostal: "5430", producerCity: "Bergen", hitPostal: "5003", hitPoststed: "Bergen",
   }).accept, true, "brreg-guard: same fylke (different postal) is accepted");
   assertEq(checkBrregNameHitAddress({
+    producerPostal: "9999", producerCity: "Xyzzyville", hitPostal: "2635", hitPoststed: "Tretten",
+  }).reason, "unverifiable", "brreg-guard: unknown producer place and unknown postal is rejected as unverifiable");
+  // postnr→fylke fallback: when cityToFylke() does not know the place, the
+  // fylke of the postal code is used (5430/5420 Bømlo + 5414 Stord = Vestland,
+  // 2625 Fåberg + 2635 Tretten = Innlandet).
+  const postalSame = checkBrregNameHitAddress({
+    producerPostal: "5420", producerCity: null, hitPostal: "5414", hitPoststed: "Stord",
+  });
+  assertEq(postalSame.accept, true, "brreg-guard: postal-only producer in same fylke as hit is accepted");
+  assertEq(postalSame.reason, "same_fylke", "brreg-guard: postal-only same fylke reason is same_fylke");
+  const postalOther = checkBrregNameHitAddress({
     producerPostal: "5430", producerCity: null, hitPostal: "2635", hitPoststed: "Tretten",
-  }).reason, "unverifiable", "brreg-guard: unknown producer place is rejected as unverifiable");
+  });
+  assertEq(postalOther.accept, false, "brreg-guard: postal-only producer in other fylke is rejected");
+  assertEq(postalOther.reason, "fylke_mismatch", "brreg-guard: postal-only other fylke reason is fylke_mismatch");
+  const snillPostal = checkBrregNameHitAddress({
+    producerOrgNr: null, producerPostal: "5430", producerCity: "Bremnes",
+    hitOrgNr: "920331076", hitPostal: "2625", hitPoststed: "Fåberg",
+  });
+  assertEq(snillPostal.accept, false, "brreg-guard: Snill Bie (5430 Bømlo vs SNILLE AATEIGEN 2625 Fåberg) still rejected");
+  assertEq(snillPostal.reason, "fylke_mismatch", "brreg-guard: Snill Bie postal case reason is fylke_mismatch");
+  assertEq(checkBrregNameHitAddress({
+    producerPostal: "54x0", producerCity: "Xyzzyville", hitPostal: "2625", hitPoststed: "Fåberg",
+  }).reason, "unverifiable", "brreg-guard: invalid producer postal gives no fylke -> unverifiable");
+  assertEq(checkBrregNameHitAddress({
+    producerPostal: "5430", producerCity: null, hitPostal: "9999", hitPoststed: "Xyzzyville",
+  }).reason, "unverifiable", "brreg-guard: unknown hit postal (needs_review) gives no fylke -> unverifiable");
   assertEq(checkBrregNameHitAddress({
     producerOrgNr: "123", hitOrgNr: "123", producerCity: "Bergen", hitPostal: "2609", hitPoststed: "Lillehammer",
   }).accept, false, "brreg-guard: a short/invalid org.nr never counts as a link");

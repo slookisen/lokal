@@ -50,6 +50,24 @@ export async function runAdminAgentsFylkeContradictionAuditTests(
     eq(classifyFylkeSignals({ name: "Gard — Xyzzyville", city: "Bømlo" }).status, "unresolved",
       "pure: unknown suffix place -> unresolved");
 
+    // Postal signal (postnummer -> kommune -> fylke).
+    const pc = classifyFylkeSignals({ name: "Plain Gard", city: "Fåberg", postal_code: "5430" });
+    eq(pc.status, "contradiction", "pure: no suffix, postal (Bømlo) vs city (Fåberg) -> contradiction");
+    eq(pc.postalFylke, "Vestland", "pure: postal 5430 resolves to Vestland");
+    eq(pc.disagreeing, ["city", "postal"], "pure: disagreeing lists city and postal");
+    const unknownSuffix = classifyFylkeSignals({ name: "Gard — Xyzzyville", city: "Lillehammer", postal_code: "5430" });
+    eq([unknownSuffix.nameSuffixFylke, unknownSuffix.status], [null, "contradiction"],
+      "pure: unresolved suffix, postal and city disagree -> contradiction");
+    const all3 = classifyFylkeSignals({ name: "Snill Bie — Bømlo", city: "Bømlo", postal_code: "5430" });
+    eq([all3.status, all3.disagreeing], ["agree", []], "pure: all three signals agree -> agree");
+    const sp = classifyFylkeSignals({ name: "Snill Bie — Bømlo", city: "Bømlo", postal_code: "2625" });
+    eq([sp.status, sp.disagreeing], ["contradiction", ["name_suffix", "city", "postal"]],
+      "pure: postal disagreeing with both suffix and city -> all listed");
+    eq(classifyFylkeSignals({ name: "Plain Gard", city: null, postal_code: "5430" }).status, "unresolved",
+      "pure: only the postal signal resolves -> unresolved");
+    eq(classifyFylkeSignals({ name: "Plain Gard", city: "Bømlo", postal_code: "9999" }).status, "unresolved",
+      "pure: unknown postal code gives no signal -> unresolved");
+
     __setDbForTesting(db as any);
     __initSchemaForTesting(db as any);
     const ins = (id: string, name: string, city: string | null, active = 1) =>
@@ -86,6 +104,9 @@ export async function runAdminAgentsFylkeContradictionAuditTests(
     eq(r.body.contradictions[0].id, "snill-bie", "AC1 method: finds the Snill Bie shape");
     eq(r.body.contradictions[0].address_provenance, ["brreg"], "route: address provenance sources listed");
     eq(r.body.contradictions[0].auto_sources, ["brreg"], "route: auto_sources listed");
+    eq(r.body.contradictions[0].postal_fylke, "Innlandet", "route: postal_fylke listed (2634 -> Innlandet)");
+    eq(r.body.contradictions[0].disagreeing, ["name_suffix", "city", "postal"],
+      "route: disagreeing lists the signals that differ (Bømlo suffix vs Fåberg city + 2634 postal)");
   } catch (err) {
     failed++;
     failures.push(`fylke-contradiction-audit: unexpected error: ${err instanceof Error ? (err.stack || err.message) : String(err)}`);
