@@ -27,7 +27,12 @@ import { ownerAutoUpdatesEnabled } from "./registry";
 import type { OrderLimitsConfig } from "./order-texts";
 import { orderReminderHours, orderAutocancelHours } from "../services/order-followups";
 import { orderCapNewPerDay, orderCapOpenPerBuyer, orderCapNewPerBuyerPerDay, orderCapProducerCeilingPerDay } from "../services/cart-service";
-import { isOrderAutocompleteEnabled } from "../services/order-lifecycle";
+import { isOrderAutocompleteEnabled, orderAutocompleteGraceHours, orderAutocompleteDefaultDays } from "../services/order-lifecycle";
+import { isOrderAgentActionsEnabled } from "../services/order-agent-actions-flag";
+// order-messages.ts pulls in order-notify-service.ts; every other module it loads is
+// already loaded by the imports above, and nothing there imports today-facts or
+// registry at load time, so this adds no import cycle (T14c).
+import { isOrderMessagesEnabled } from "../services/order-messages";
 import { publicStatsMinViews } from "../services/public-stats-threshold";
 import { getSupplyGraphStaleDays, getSupplyGraphHardStaleDays } from "../services/supply-graph";
 import { isBuyerReceiptsEnabled } from "../services/order-receipt-service";
@@ -111,6 +116,14 @@ export interface ForProdusenterFacts {
   /** The T11 limits (cart-service ORDER_CAP_* readers), quoted only while orderCapV2On. */
   orderLimits: OrderLimitsConfig;
   autocompleteOn: boolean;
+  /** T14c: ORDER_AUTOCOMPLETE_GRACE_HOURS — hours after the pickup time until the automatic close ({g}). */
+  autocompleteGraceHours: number;
+  /** T14c: ORDER_AUTOCOMPLETE_DEFAULT_DAYS — days after confirmation without a pickup time until the automatic close ({d}). */
+  autocompleteDefaultDays: number;
+  /** T14c: ORDER_AGENT_ACTIONS_ENABLED — the buyer's AI assistant can cancel / message (MCP + A2A). */
+  agentActionsOn: boolean;
+  /** T14c: ORDER_MESSAGES_ENABLED — the per-order message thread exists. */
+  messagesOn: boolean;
   publicStatsMinViews: number;
   stockValidDays: number;
   /** SUPPLY_GRAPH_HARD_STALE_DAYS: how long a stale stock status stays orderable with soft expiry. */
@@ -137,6 +150,10 @@ export function currentForProdusenterFacts(env: NodeJS.ProcessEnv = process.env)
       producerCeilingPerDay: orderCapProducerCeilingPerDay(),
     },
     autocompleteOn: isOrderAutocompleteEnabled(),
+    autocompleteGraceHours: orderAutocompleteGraceHours(env),
+    autocompleteDefaultDays: orderAutocompleteDefaultDays(env),
+    agentActionsOn: isOrderAgentActionsEnabled(env),
+    messagesOn: isOrderMessagesEnabled(env),
     publicStatsMinViews: publicStatsMinViews(),
     stockValidDays: getSupplyGraphStaleDays(),
     stockHardDays: getSupplyGraphHardStaleDays(),

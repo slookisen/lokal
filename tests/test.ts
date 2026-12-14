@@ -38236,6 +38236,19 @@ const _orderActionsA1Promise: Promise<void> = new Promise<void>(r => {
     failed++;
     failures.push("owner-today-field: unexpected error: " + String(err?.message || err));
   }
+  // Slice T14c: the approved «I dag» texts on the 19 RFB owner-feature entries (exact NO/EN per variant).
+  try {
+    const { runOwnerTodayT14cTests } = require("../src/owner-features/owner-today-t14c.test") as
+      typeof import("../src/owner-features/owner-today-t14c.test");
+    const t14c = await runOwnerTodayT14cTests({ log: false });
+    passed += t14c.passed;
+    failed += t14c.failed;
+    for (const f of t14c.failures) failures.push("owner-today-t14c: " + f);
+    console.log(`  owner-today-t14c: ${t14c.passed} passed, ${t14c.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-today-t14c: unexpected error: " + String(err?.message || err));
+  }
   // Owner pages style fixes F-a, F-c, F-d, F-e, F-f (375 px browser test, CSS only) — pure renders.
   try {
     const { runOwnerStyleFixesFTests } = require("../src/routes/owner-style-fixes-f.test") as
