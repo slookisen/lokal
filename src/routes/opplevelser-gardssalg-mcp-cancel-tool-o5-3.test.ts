@@ -37,7 +37,7 @@ export interface TestSummary {
 }
 
 // Same golden as the O5-1 and O5-2 suites: tools/list before O5-1 (unchanged since).
-const TOOLS_LIST_GOLDEN_SHA256 = "ca0b5c861ae68df2121db9fa96187301f5c5884546f6db579f0231d97b7544c3";
+const TOOLS_LIST_GOLDEN_SHA256 = "5070fac0c17c55463114078f22d75d5bed1ef1691f2ec486288923faa8be3a38"; // discover_experiences added_since (S2, 2026-12-14)
 
 // OA-2 §C5, copied verbatim from the approved text package.
 const OA2_TITLE = "Cancel a visit request or a confirmed visit";

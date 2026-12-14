@@ -30,7 +30,7 @@ export interface TestSummary {
 }
 
 // sha256 of the tools/list `result` JSON before O5-4 (same golden as O5-1..O5-3).
-const TOOLS_LIST_GOLDEN_SHA256 = "ca0b5c861ae68df2121db9fa96187301f5c5884546f6db579f0231d97b7544c3";
+const TOOLS_LIST_GOLDEN_SHA256 = "5070fac0c17c55463114078f22d75d5bed1ef1691f2ec486288923faa8be3a38"; // discover_experiences added_since (S2, 2026-12-14)
 
 function parseJsonRpcBody(text: string, contentType: string | null): any {
   if (contentType && contentType.includes("text/event-stream")) {
