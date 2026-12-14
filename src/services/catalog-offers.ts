@@ -62,6 +62,10 @@
 //   (meat), and «ost» «Brunost» (dairy), not «Eplemost» (beverages). A term
 //   the map does not know («is») only starts a word. The SQL LIKE stays as a
 //   pre-filter only.
+//   Dev-request 2026-12-06-rfb-varesok-egg-treffer-egge-gard: a word start
+//   (level 1) in a word that repeats the producer's own name is no match
+//   (offerNameMatch), so «egg» no longer offers «Egge Gård Liersider» from
+//   «Egge Gård — Lier». Levels 2 and 3 count as before.
 // - Limit: `limit` counts producers, as the tool says («up to 5 nearby
 //   producers»): one offer per producer, its best row (best match, then in
 //   stock, then with a price, then by name (nb) and id). Producers are ordered
@@ -312,6 +316,28 @@ export function platformCategoriesOf(word: string): readonly string[] {
 function rowInCategories(r: RawOfferRow, categories: readonly string[]): boolean {
   const values = r.product_category ? [r.product_category] : producerCategories(r.agent_categories);
   return values.some((v) => platformCategoriesOf(v).some((c) => categories.includes(c)));
+}
+
+const NAME_WORD = /[\p{L}\p{N}_]+/gu;
+
+/**
+ * Dev-request 2026-12-06-rfb-varesok-egg-treffer-egge-gard: the match of
+ * `term` in `productName` once the words that repeat the producer's own name
+ * no longer count for a word start. A level-1 match (the term only starts a
+ * word) is kept only when it still starts a word that is not a word of the
+ * producer's name: «egg» in «Egge Gård Liersider» from «Egge Gård — Lier»
+ * gives 0, «Eggekartong» from «Fana Egg Fixture» keeps its 1. Levels 2 and 3
+ * are returned as they are, so «Egge Gård egg» still offers egg.
+ * productNameMatch itself is unchanged (lokal_search shares it).
+ */
+export function offerNameMatch(productName: string, term: string, producerName: string, sameCategory = false): ProductNameMatch {
+  const match = productNameMatch(productName, term, sameCategory);
+  if (match !== 1) return match;
+  const producerWords = new Set((producerName.toLowerCase().match(NAME_WORD) ?? []));
+  if (producerWords.size === 0) return match;
+  // Each word of the producer's name becomes a space, so the other words keep their boundaries.
+  const rest = productName.replace(NAME_WORD, (w) => (producerWords.has(w.toLowerCase()) ? " ".repeat(w.length) : w));
+  return productNameMatch(rest, term, sameCategory) === 1 ? 1 : 0;
 }
 
 /** agents.categories (a JSON array) as strings; none when it is not one. */
@@ -569,7 +595,7 @@ export async function findOffers(params: FindOffersParams, deps: FindOffersDeps 
   const bestOffer = new Map<string, OfferCandidate>();
   const firstLabel = new Map<string, OfferCandidate>();
   for (const r of rows) {
-    const match = productNameMatch(r.product_name, product, termCategories.length > 0 && rowInCategories(r, termCategories));
+    const match = offerNameMatch(r.product_name, product, r.agent_name, termCategories.length > 0 && rowInCategories(r, termCategories));
     if (!match) continue;
     const dist = haversineDistanceKm(position.lat, position.lng, r.lat, r.lng);
     if (dist > radiusKm) continue;
