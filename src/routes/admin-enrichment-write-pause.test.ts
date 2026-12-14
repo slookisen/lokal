@@ -782,6 +782,10 @@ export async function runAdminEnrichmentWritePauseTests(
         // the pause via the service to prove the writing steps stop.
         "services/rfb-enrichment-nightly.test.ts",
         "services/rfb-enrichment-nightly.ts",
+        // dev-request 2026-12-14-rfb-nattjobb-ny-nettside-kjede: the new-
+        // website chain's test file sets the pause via the service to prove
+        // homepage_provenance writes nothing and stamps nothing under it.
+        "services/rfb-enrichment-new-website-chain.test.ts",
         // dev-request 2026-11-01-rfb-hold-profilen-oppdatert: the owner refresh
         // (step 6 of the nightly run, which checks the pause) — its test file
         // sets the pause via the service to prove the owner step stops.
