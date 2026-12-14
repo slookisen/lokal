@@ -465,6 +465,17 @@ export async function runRfbPrivacyTermsTruthTests(opts: { log?: boolean } = {})
       "code: a contact click stores producer, button, visit ID and source (as the page says)");
   }
 
+  // ── Contact-form forwarding paragraph (Daniel-approved wording 2026-12-14), Norwegian page only ──
+  {
+    const r = invokeGet(seoRouter, "/personvern", "no");
+    const plainNo = r.body.replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/\s+/g, " ");
+    assertTrue(plainNo.includes('Meldinger via kontaktskjema på en profil: Når du sender en melding via skjemaet på en produsents profil, videresender vi navnet ditt, e-postadressen din og meldingen til produsentens e-postadresse via Resend (USA). Vi lagrer ikke meldingen selv. Vi fører en teknisk logg uten navn, e-postadresse eller meldingstekst. Grunnlaget er vår berettigede interesse i å formidle henvendelsen du ber oss sende.'),
+      "/personvern (no): carries the approved contact-form forwarding paragraph (produsent)");
+    assertTrue(/<strong>Meldinger via kontaktskjema på en profil:<\/strong>/.test(r.body), "/personvern (no): the paragraph lead-in is bold");
+    const en = invokeGet(seoRouter, "/personvern", "en");
+    assertTrue(!en.body.includes("Meldinger via kontaktskjema"), "/personvern (en): unchanged, no Norwegian paragraph");
+  }
+
   return { passed, failed, failures };
 }
 
