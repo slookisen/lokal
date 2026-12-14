@@ -45,13 +45,13 @@ export interface TestSummary {
 // before hashing; see normalise().
 const GOLDEN = {
   off: {
-    "tools/list": "ca0b5c861ae68df2121db9fa96187301f5c5884546f6db579f0231d97b7544c3",
+    "tools/list": "5070fac0c17c55463114078f22d75d5bed1ef1691f2ec486288923faa8be3a38", // discover_experiences added_since (S2, 2026-12-14)
     "resources/list": "8599eaf7ef5f585ed3ac456f014a5a73359507078927969aa35f4c3e4fa972a2",
     discover: "c8f1d6760d64df400bf6f7a9b35d0748af932554aa401ddcd0d7534c4ab750d6",
     book: "e8eef3abaf535007c434a86dafd3e3e6733aad2995b8cb628f78bb4c93dee7ab",
   },
   others_on: {
-    "tools/list": "3978a42bd39504fb7446e5c0a93a7ed30d118acba404aece6e097ba3bf1d1b18",
+    "tools/list": "f1b72ebbb837821f1a020df4ed8ec5da331f140142f1e5b80c9426adc0db0e09", // discover_experiences added_since (S2, 2026-12-14)
     "resources/list": "8599eaf7ef5f585ed3ac456f014a5a73359507078927969aa35f4c3e4fa972a2",
     discover: "da7ebdda2839d4d4f4d383128152b105de81bb8a4ddab4b7eaf5672a342031cb",
     book: "75102e18943b209b67ef1ef7725cac5e356485b4b839754a929bf30cf7373119",

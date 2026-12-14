@@ -313,6 +313,17 @@ const DiscoverFilterBaseSchema = z.object({
   // fewer of the terms before none (discoverExperiencesRelaxed). Additive:
   // omitted, the query is byte-identical to before.
   text_terms: z.array(z.string().min(1).max(MAX_TEXT_TERM_LENGTH)).max(MAX_TEXT_TERMS).optional(),
+  // dev-request 2026-12-05-chatgpt-verktoy-gjentatte-kall-og-nytt-siden-
+  // filter, S2 (Opplevagent): discover_experiences' `added_since`, already
+  // validated by parseMcpAddedSince() and passed as an ISO instant
+  // (toISOString()). Set → only rows whose experiences.created_at is at or
+  // after it, newest first (the usual ranking breaks ties). created_at is when
+  // the row became public for the main insert path: POST /admin/bulk-load
+  // decides verification_status at INSERT (verified, or needs_review). A row
+  // promoted out of quarantine later has no visible-since column, so it can
+  // only be left out, never wrongly shown — the publish gate is unchanged.
+  // Never relaxed (not in RELAX_ORDER). Omitted → byte-identical query.
+  added_since: z.string().optional(),
 });
 export const DiscoverFilterSchema = DiscoverFilterBaseSchema.refine(
   (f) => (f.lat === undefined) === (f.lng === undefined),
@@ -1833,8 +1844,10 @@ function buildDiscoverWhere(f: DiscoverFilter, textTermsAny = false): {
   hasGeo: boolean;
   originLat: number | undefined;
   originLng: number | undefined;
-  /** ORDER BY prefix for text_terms (rows with more of the terms, then more in the title, first); "" without text_terms. */
+  /** ORDER BY prefix for text_terms (rows with more of the terms, then more in the title, first), and for added_since (newest first); "" without either. */
   textOrderSql: string;
+  /** True with added_since: the ORDER BY puts the newest created_at first (after the matched-term count with textTermsAny). */
+  newestFirst: boolean;
   /** With textTermsAny: the SQL expression for how many of f.text_terms a row has. */
   textMatchedSql?: string;
 } {
@@ -1956,7 +1969,23 @@ function buildDiscoverWhere(f: DiscoverFilter, textTermsAny = false): {
     }
   }
 
-  return { where, params, hasGeo, originLat, originLng, textOrderSql, textMatchedSql };
+  // added_since (S2, see DiscoverFilterBaseSchema): an inclusive lower bound
+  // on created_at. julianday() reads both stored forms (SQLite datetime('now')
+  // "YYYY-MM-DD HH:MM:SS" UTC, and ISO with `Z`); a NULL or unreadable
+  // created_at gives NULL and the row is left out. Only narrows: the publish
+  // gate above is untouched.
+  // Newest first; with textTermsAny the matched-term count still comes first,
+  // so the SQL LIMIT keeps the rows with the most terms (the top count is the
+  // only one kept, so the answer is newest first all the same).
+  const newestFirst = !!f.added_since;
+  if (newestFirst) {
+    where.push("julianday(e.created_at) >= julianday(@addedSince)");
+    params.addedSince = f.added_since;
+    const recency = "julianday(e.created_at) DESC, ";
+    textOrderSql = textMatchedSql ? `${textMatchedSql} DESC, ${recency}${textOrderSql.slice(`${textMatchedSql} DESC, `.length)}` : `${recency}${textOrderSql}`;
+  }
+
+  return { where, params, hasGeo, originLat, originLng, textOrderSql, newestFirst, textMatchedSql };
 }
 
 /**
@@ -2104,6 +2133,19 @@ const DISCOVER_DATA_COMPLETE_ORDER =
   "((e.price_from IS NOT NULL) + (NULLIF(TRIM(e.booking_url), '') IS NOT NULL)) DESC";
 
 /**
+ * experiences.created_at as epoch ms, read the way julianday() reads it in
+ * buildDiscoverWhere (SQLite "YYYY-MM-DD HH:MM:SS" is UTC; ISO with `Z` or an
+ * offset as given). NaN when missing or unreadable. Used only to order the
+ * geo branch of an added_since search.
+ */
+function createdAtJulianMs(createdAt: unknown): number {
+  if (typeof createdAt !== "string" || !createdAt.trim()) return NaN;
+  const s = createdAt.trim();
+  const hasZone = s.length > 10 && /(?:Z|[+-]\d{2}:?\d{2})$/i.test(s);
+  return Date.parse(hasZone ? s : (s.length === 10 ? `${s}T00:00:00Z` : `${s.replace(" ", "T")}Z`));
+}
+
+/**
  * discoverExperiences(), plus the text_terms step of
  * discoverExperiencesRelaxed() with `textTermsAny`: the rows with the most
  * of several f.text_terms (at least one), and how many that is. One query,
@@ -2117,7 +2159,7 @@ function queryDiscoverExperiences(
   const f = DiscoverFilterSchema.parse(filter);
   const db = getDb(VERTICAL);
 
-  const { where, params, hasGeo, originLat, originLng, textOrderSql, textMatchedSql } = buildDiscoverWhere(f, textTermsAny);
+  const { where, params, hasGeo, originLat, originLng, textOrderSql, newestFirst, textMatchedSql } = buildDiscoverWhere(f, textTermsAny);
 
   // When a geo origin is given, the true top-N-by-distance can't be decided
   // in SQL (no haversine there), so the SQL LIMIT is widened to a generous
@@ -2163,6 +2205,14 @@ function queryDiscoverExperiences(
   }
   const { results, textTermsMatched } = withMostTerms(withDistance);
   results.sort((a, b) => a.distance_km - b.distance_km);
+  // added_since: newest first here too (stable: nearer first on equal created_at).
+  if (newestFirst) {
+    const createdDay = new Map(rows.map((r) => {
+      const ms = createdAtJulianMs(r.created_at);
+      return [r.id as string, Number.isFinite(ms) ? ms : 0];
+    }));
+    results.sort((a, b) => (createdDay.get(b.id) ?? 0) - (createdDay.get(a.id) ?? 0));
+  }
   return { results: results.slice(0, Math.max(1, Math.min(100, limit))), textTermsMatched };
 }
 
@@ -2235,6 +2285,7 @@ const FILTER_LABELS: Record<keyof DiscoverFilter, string> = {
   radius_km: "søkeradius",
   sort: "sortering",
   text_terms: "fritekst",
+  added_since: "nye siden",
 };
 
 /**

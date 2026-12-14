@@ -57379,6 +57379,28 @@ runSerial(async () => {
   }
 });
 
+// A2A dev-request 2026-12-05-chatgpt-verktoy-gjentatte-kall-og-nytt-siden-filter,
+// S2 (Opplevagent): discover_experiences' optional `added_since` — only
+// experiences published at or after it, newest first, behind the same publish
+// gate; without it the answer is as before; malformed dates are refused.
+// discover_gardssalg gets no field (no visible-since column). Own in-memory
+// experiences DB (module cache restored in finally) — runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── discover_experiences added_since (nye siden-filter) ──");
+  try {
+    const { runOpplevagentDiscoverAddedSinceTests } = require("../src/routes/opplevagent-discover-added-since.test") as
+      typeof import("../src/routes/opplevagent-discover-added-since.test");
+    const r = await runOpplevagentDiscoverAddedSinceTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("opplevagent-discover-added-since: " + f);
+    console.log(`  opplevagent-discover-added-since: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("opplevagent-discover-added-since: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // POST /admin/runs (2026-12-13): validateEnvelope() rejects an empty or
 // prefix-only run_id ("experiences-harvest-") and a present-but-empty
 // started_at; a missing started_at stays accepted. Pure, no DB.

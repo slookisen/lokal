@@ -196,7 +196,7 @@ import { classifyBookGardssalgResult, recordGardssalgFunnelEvent, type Gardssalg
 import { isAsPublicView } from "../services/agent-visibility";
 import { capName } from "../utils/free-text";
 import { mcpInternalErrorText, mcpToolInternalErrorResult } from "../utils/internal-error";
-import { MCP_MAX_TOOL_INPUT_ELEMENTS } from "../services/mcp-input-limits";
+import { MCP_MAX_TOOL_INPUT_ELEMENTS, parseMcpAddedSince, mcpInvalidAddedSinceResult } from "../services/mcp-input-limits";
 import { BRAND_ENTITIES, brandMcpIcons } from "../config/brand-entities";
 // dev-request 2026-10-16-opplevagent-mcp-fritekst-query: the category aliases
 // (S1, moved from this file) and the free-text `query` interpreter (S2).
@@ -426,6 +426,12 @@ export const DiscoverExperiencesInputSchema = {
   ),
   limit: z.number().min(1).max(50).default(20).describe(
     "Max results (default 20, max 50)"
+  ),
+  // dev-request 2026-12-05-chatgpt-verktoy-gjentatte-kall-og-nytt-siden-
+  // filter, S2 (Opplevagent): optional; a call without it answers exactly as before.
+  added_since: z.string().optional().describe(
+    "Only experiences published on Opplevagent on or after this ISO date (YYYY-MM-DD) or date-time " +
+    "(UTC unless an offset is given), newest first. Leave out for the normal ranking."
   ),
 };
 
@@ -1695,7 +1701,15 @@ export function registerExperienceTools(
         "openai/toolInvocation/invoked": "Found experiences",
       },
     },
-    async ({ query, fylke: fylkeAsSent, kommune: kommuneAsSent, category, weather, season, indoor_outdoor, group_size, age, max_price, duration_max, language, lat, lng, radius_km, sort, limit }, extra) => {
+    async ({ query, fylke: fylkeAsSent, kommune: kommuneAsSent, category, weather, season, indoor_outdoor, group_size, age, max_price, duration_max, language, lat, lng, radius_km, sort, limit, added_since }, extra) => {
+      // S2 (2026-12-05): `added_since` is refused, like lokal_discover's,
+      // before anything is read (services/mcp-input-limits.ts).
+      let addedSinceIso: string | undefined;
+      if (added_since !== undefined) {
+        const parsed = parseMcpAddedSince(added_since);
+        if (parsed === null) return mcpInvalidAddedSinceResult();
+        addedSinceIso = new Date(parsed).toISOString();
+      }
       // dev-request 2026-10-17-integrasjonstest-oppfolging, slice I-Y2 (FUNN
       // strukturerte-stedsfelt-uten-lengdetak): `fylke` and `kommune` are place
       // names, cut to MAX_NAME_CHARS at a word boundary (utils/free-text.ts)
@@ -1827,6 +1841,10 @@ export function registerExperienceTools(
         // kommune without hits is widened once to its fylke, then it is zero.
         // Search words are relaxed gradually before they are dropped
         // (discoverExperiencesRelaxed), so this zero means no row has any of them.
+        // S2: `added_since` only narrows the search. It is set here, after the
+        // explicit-key count and the query reading, so it never counts as a
+        // search criterion of its own and is never relaxed away.
+        if (addedSinceIso) filter.added_since = addedSinceIso;
         let zeroHitReason: "unrecognized_query" | "place_no_match" | "relaxation_exhausted" | undefined =
           queryHasContent && fromQuery.length === 0 && explicitKeyCount === 0 ? "unrecognized_query" : undefined;
         let termsMatchedNothing = false;
@@ -1838,7 +1856,7 @@ export function registerExperienceTools(
         const relaxedKeys = relaxed?.relaxedKeys ?? [];
         if (relaxed && results.length === 0 && placeKeys.length > 0) {
           zeroHitReason = "place_no_match";
-        } else if (relaxed && fromQuery.length > 0 && relaxedKeys.length > 0 && Object.values(relaxed.appliedFilter).every((v) => v === undefined)) {
+        } else if (relaxed && fromQuery.length > 0 && relaxedKeys.length > 0 && Object.entries(relaxed.appliedFilter).every(([k, v]) => k === "added_since" || v === undefined)) {
           termsMatchedNothing = fromQuery.every((k) => k === "text_terms") && explicitKeyCount === 0;
           zeroHitReason = termsMatchedNothing ? "unrecognized_query" : "relaxation_exhausted";
         }
@@ -1896,6 +1914,9 @@ export function registerExperienceTools(
             ? "Ingen opplevelser funnet med de angitte filtrene. / No experiences found matching the given filters."
             : `Fant ${results.length} opplevelse(r). / Found ${results.length} experience(s).`;
         if (relaxationNote) summary += ` ${relaxationNote}`;
+        if (addedSinceIso && results.length > 0) {
+          summary += ` Nye siden ${added_since}, nyeste først. / Published since ${added_since}, newest first.`;
+        }
         if (relaxed?.textTermsMatched !== undefined) {
           const termCount = filter.text_terms?.length ?? 0;
           summary +=
