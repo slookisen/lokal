@@ -1839,6 +1839,38 @@ console.log("── brreg-address-guard: checkBrregNameHitAddress unit tests ─
   assertEq(checkBrregNameHitAddress({
     hitOrgNr: "920331076", hitPostal: "2609", hitPoststed: "Lillehammer",
   }).reason, "no_producer_location", "brreg-guard: producer with no place on record has nothing to contradict");
+  {
+    const { fylkerStrictlyEqual } = require("../src/services/norway-fylke") as
+      typeof import("../src/services/norway-fylke");
+    assertEq(fylkerStrictlyEqual("Vestland", "Hordaland"), true, "fylkerStrictlyEqual: 1:1 alias equals canonical");
+    assertEq(fylkerStrictlyEqual("Buskerud", "Østfold"), false, "fylkerStrictlyEqual: Viken siblings differ");
+    assertEq(fylkerStrictlyEqual("Akershus", "Viken"), false, "fylkerStrictlyEqual: legacy merged name is not a 2024 fylke");
+    assertEq(fylkerStrictlyEqual("Viken", "Viken"), false, "fylkerStrictlyEqual: legacy merged name never proves same fylke");
+    assertEq(fylkerStrictlyEqual("Troms", null), false, "fylkerStrictlyEqual: null side -> false");
+  }
+  // Strict fylke comparison: sibling fylker of the 2020-2023 merged fylker
+  // (Viken, Vestfold og Telemark, Troms og Finnmark) are different fylker.
+  for (const [pp, hp, label] of [
+    ["3015", "1706", "3015 Drammen (Buskerud) vs 1706 Sarpsborg (Østfold)"],
+    ["3110", "3800", "3110 Tønsberg (Vestfold) vs 3800 Midt-Telemark (Telemark)"],
+    ["9008", "9600", "9008 Tromsø (Troms) vs 9600 Hammerfest (Finnmark)"],
+  ] as const) {
+    const v = checkBrregNameHitAddress({ producerPostal: pp, producerCity: null, hitPostal: hp, hitPoststed: null });
+    assertEq(v.accept, false, `brreg-guard: sibling fylker are not the same fylke (${label})`);
+    assertEq(v.reason, "fylke_mismatch", `brreg-guard: sibling fylker reason is fylke_mismatch (${label})`);
+  }
+  const strictSame = checkBrregNameHitAddress({ producerPostal: "3015", producerCity: null, hitPostal: "3300", hitPoststed: null });
+  assertEq(strictSame.accept, true,
+    "brreg-guard: postal-only same fylke (3015 Drammen vs 3300 Hokksund, both Buskerud) still accepted");
+  assertEq(strictSame.reason, "same_fylke", "brreg-guard: strict same fylke reason is same_fylke");
+  // Producer's own city and postal code point to different fylker: the
+  // producer location contradicts itself -> unverifiable (city does not win).
+  const selfContra = checkBrregNameHitAddress({
+    producerPostal: "2625", producerCity: "Bergen", hitPostal: "5003", hitPoststed: "Bergen",
+  });
+  assertEq(selfContra.accept, false,
+    "brreg-guard: producer city (Bergen) vs own postal (2625 Fåberg) contradict -> rejected");
+  assertEq(selfContra.reason, "unverifiable", "brreg-guard: self-contradicting producer location reason is unverifiable");
 }
 
 // ── dev-request 2026-07-06-rfb-salgskanal-kategorier (datamodel + ────────

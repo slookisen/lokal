@@ -67,6 +67,13 @@ export async function runAdminAgentsFylkeContradictionAuditTests(
       "pure: only the postal signal resolves -> unresolved");
     eq(classifyFylkeSignals({ name: "Plain Gard", city: "Bømlo", postal_code: "9999" }).status, "unresolved",
       "pure: unknown postal code gives no signal -> unresolved");
+    // Strict comparison: sibling fylker of a 2020-2023 merged fylke differ.
+    const sib = classifyFylkeSignals({ name: "Plain Gard", city: "Sarpsborg", postal_code: "3015" });
+    eq([sib.cityFylke, sib.postalFylke, sib.status, sib.disagreeing],
+      ["Østfold", "Buskerud", "contradiction", ["city", "postal"]],
+      "pure: sibling fylker (Østfold city vs Buskerud postal) -> contradiction, not agree");
+    eq(classifyFylkeSignals({ name: "Plain Gard", city: "Drammen", postal_code: "3015" }).status, "agree",
+      "pure: same canonical fylke (Drammen + 3015, Buskerud) -> agree");
 
     __setDbForTesting(db as any);
     __initSchemaForTesting(db as any);

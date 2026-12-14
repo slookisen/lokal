@@ -14,6 +14,10 @@
 //                  give no fylke)
 // A row is a contradiction when at least two signals resolve and any two
 // resolved ones differ; "agree" when at least two resolve and all match.
+// Signals are compared strictly (fylkerStrictlyEqual(): same canonical 2024
+// fylke), so sibling fylker of the 2020-2023 merged fylker (Buskerud vs
+// Østfold, Vestfold vs Telemark, Troms vs Finnmark) count as a
+// contradiction, and a merged legacy suffix ("— Viken") never agrees.
 // Each flagged row carries the sources that delivered the address
 // (agent_knowledge.auto_sources + field_provenance keys for address/postal
 // code), the org.nr, the postal code, and which signals disagree, so a human
@@ -27,7 +31,7 @@
 
 import { Router, Request, Response } from "express";
 import { getDb } from "../database/init";
-import { cityToFylke, fylkerMatch, normaliseFylke } from "../services/norway-fylke";
+import { cityToFylke, fylkerStrictlyEqual, normaliseFylke } from "../services/norway-fylke";
 import { parseNameLocationSuffix } from "../services/location-suffix-parser";
 import { resolveKommuneFromPostnummer } from "../services/norway-postnummer";
 
@@ -88,7 +92,7 @@ export function classifyFylkeSignals(s: FylkeSignals): FylkeVerdict {
   const disagreeing = new Set<FylkeSignalName>();
   for (let a = 0; a < resolved.length; a++) {
     for (let b = a + 1; b < resolved.length; b++) {
-      if (!fylkerMatch(resolved[a][1], resolved[b][1])) {
+      if (!fylkerStrictlyEqual(resolved[a][1], resolved[b][1])) {
         disagreeing.add(resolved[a][0]);
         disagreeing.add(resolved[b][0]);
       }

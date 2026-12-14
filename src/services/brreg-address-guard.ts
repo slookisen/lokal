@@ -7,20 +7,27 @@
 // producer's own:
 //   1. the hit's org.nr equals the producer's stored org.nr (linked), or
 //   2. the postal codes are identical, or
-//   3. the company's fylke equals the producer's fylke, or
+//   3. the company's fylke is exactly the producer's fylke (strict: one of
+//      the 15 canonical 2024 fylker on both sides, fylkerStrictlyEqual() —
+//      sibling fylker of the 2020-2023 merged fylker such as Buskerud vs
+//      Østfold, Vestfold vs Telemark or Troms vs Finnmark do NOT count), or
 //   4. the producer has no postal code and no place on record (nothing to
 //      contradict).
 // Fylke per side (rule 3): the place name via cityToFylke() first; when that
 // table does not know the place, the fylke of that side's postal code
 // (postnummer -> kommune -> fylke, resolveKommuneFromPostnummer()). Only a
 // valid 4-digit code that resolves counts; needs_review gives no fylke.
+// When the producer has BOTH a place and a postal code that resolve to
+// different fylker, the producer's own location contradicts itself and
+// nothing can be verified against it: rejected as "unverifiable" (the place
+// does not silently win).
 // Anything else — including "could not tell" — is rejected and the caller logs
 // the reason. A rejected hit costs nothing: the caller falls back to the
 // Google address exactly as if Brreg had no hit.
 //
 // PURE: no I/O. The caller passes already-loaded values.
 
-import { cityToFylke, fylkerMatch } from "./norway-fylke";
+import { cityToFylke, fylkerStrictlyEqual } from "./norway-fylke";
 import { resolveKommuneFromPostnummer } from "./norway-postnummer";
 
 export interface BrregAddressGuardInput {
@@ -65,10 +72,15 @@ export function checkBrregNameHitAddress(i: BrregAddressGuardInput): BrregAddres
     return { accept: true, reason: "no_producer_location" };
   }
 
-  const pFylke = cityToFylke(i.producerCity) ?? postalFylke(pPostal);
+  const pCityFylke = cityToFylke(i.producerCity);
+  const pPostalFylke = postalFylke(pPostal);
+  if (pCityFylke && pPostalFylke && !fylkerStrictlyEqual(pCityFylke, pPostalFylke)) {
+    return { accept: false, reason: "unverifiable" };
+  }
+  const pFylke = pCityFylke ?? pPostalFylke;
   const hFylke = cityToFylke(i.hitPoststed) ?? postalFylke(hPostal);
   if (pFylke && hFylke) {
-    return fylkerMatch(pFylke, hFylke)
+    return fylkerStrictlyEqual(pFylke, hFylke)
       ? { accept: true, reason: "same_fylke" }
       : { accept: false, reason: "fylke_mismatch" };
   }
