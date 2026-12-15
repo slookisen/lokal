@@ -57687,3 +57687,25 @@ runSerial(async () => {
     failures.push("admin-runs-validate-envelope: unexpected error: " + String(err?.message || err));
   }
 });
+
+// A2A dev-request 2026-12-04-rfb-epostkilde-porttester-i-ci-og-foreldet-1b-tekst,
+// S1: the e-mail source-gate suite for POST /admin/rfb-contact-extraction
+// (rejected_not_on_site, source_url provenance, backfill_from_contact_email,
+// fill-only, locks) now runs in CI. Swaps the shared DB singleton for its own
+// in-memory DB, mocks globalThis.fetch and ADMIN_KEY/ANTHROPIC_API_KEY, and
+// restores all of them in its finally — runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── admin-rfb-contact-extraction (e-postkilde-port) ──");
+  try {
+    const { runAdminRfbContactExtractionTests } = require("../src/routes/admin-rfb-contact-extraction.test") as
+      typeof import("../src/routes/admin-rfb-contact-extraction.test");
+    const r = await runAdminRfbContactExtractionTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("admin-rfb-contact-extraction: " + f);
+    console.log(`  admin-rfb-contact-extraction: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("admin-rfb-contact-extraction: unexpected error: " + String(err?.message || err));
+  }
+});
