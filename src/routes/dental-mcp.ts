@@ -455,7 +455,7 @@ export function registerDentalTools(server: McpServer): void {
             acute_count:
               "Antall klinikker som viser akuttpåstand på kortet: «Akuttvakt» (med lagret sitat) eller «Tar imot akuttpasienter». " +
               "Samme tall som tannlege_akutt.count og /sok?akutt=1.",
-            specialist_clinic_count: "Antall klinikker der minst én spesialist er registrert.",
+            specialist_clinic_count: "Antall klinikker som viser minst én spesialitet på kortet.",
             per_fylke: "Fordeling per norsk fylke, sortert etter antall.",
           },
         };
