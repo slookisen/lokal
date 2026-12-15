@@ -6,14 +6,22 @@
 // further cold RFB e-mail. A third RFB touch needs new text and a new choice
 // by Daniel, not a change here.
 //
-// The rule reads the TEMPLATE NAME, never the text, from two sources:
+// The v5 second-contact texts (2026-12-13) drop the sentence; they are NOT in
+// RFB_PROMISE_TEMPLATE_IDS. The rule reads the TEMPLATE NAME, never the text,
+// from two sources:
 //   1. outreach_sent_log → crm_messages.raw_metadata.template (the RFB job
 //      files `template` on every compose since the v4 deploy, 2026-10-25).
 //   2. rfb_marketing_send_ledger rows with touch='second' and status
-//      'sent'/'unknown'. Since v4 the job renders the second touch only from
-//      rfb-outreach-v4-followup (or, for a thin profile, rfb-outreach-v4-thin-
-//      followup — same promise), so the touch stands for a promise template. This
-//      also covers sends whose CRM row has no template (filed before the
+//      'sent'/'unknown' whose `template` is a promise template OR is NULL.
+//      The job writes the rendered template id on the row since dev-request
+//      2026-12-13-oppfolgingstekster-uten-loftet-rfb-og-opplevagent-runde-2-3,
+//      which switched every NEW second touch to the v5 texts (rfb-outreach-
+//      v5-followup / rfb-outreach-v5-thin-followup) — those carry no promise,
+//      so a v5 row is NOT counted here. A row with no template is from before
+//      that switch, when the job rendered the second touch only from
+//      rfb-outreach-v4-followup or rfb-outreach-v4-thin-followup (text I / L,
+//      both promise templates): it is counted as promise given. This also
+//      covers sends whose CRM row has no template (filed before the
 //      template was recorded, or not yet confirmed into outreach_sent_log):
 //      such rows are counted as promise given — conservative, it can only
 //      hold an address back, never admit one. 'reserved' is NOT counted: it
@@ -47,14 +55,26 @@ export const RFB_PROMISE_TEMPLATE_IDS: ReadonlySet<string> = new Set([
 // The ledger is created by init.ts on every booted database; a database that
 // lacks it (hand-built test schema) must not take the whole gate down, so the
 // ledger leg is probed, not assumed — same reasoning as the cross-platform
-// vertical_id probe in admin-outreach-candidates.ts.
-function hasLedger(db: Database.Database): boolean {
-  return !!db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'rfb_marketing_send_ledger'`).get();
+// vertical_id probe in admin-outreach-candidates.ts. A ledger without the
+// `template` column (from before the migration) has only pre-switch rows, so
+// every second touch on it counts — the same as a NULL template.
+type LedgerShape = "none" | "no_template" | "with_template";
+
+function ledgerShape(db: Database.Database): LedgerShape {
+  const has = !!db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'rfb_marketing_send_ledger'`).get();
+  if (!has) return "none";
+  const cols = (db.prepare(`PRAGMA table_info(rfb_marketing_send_ledger)`).all() as Array<{ name: string }>).map((c) => c.name);
+  return cols.includes("template") ? "with_template" : "no_template";
 }
 
-function promiseSql(emailFilter: string, withLedger: boolean): string {
-  const placeholders = [...RFB_PROMISE_TEMPLATE_IDS].map(() => "?").join(", ");
-  return `
+/** SQL + its positional params, in the order the placeholders appear. */
+function promiseQuery(shape: LedgerShape, email: string | null): { sql: string; params: string[] } {
+  const ids = [...RFB_PROMISE_TEMPLATE_IDS];
+  const placeholders = ids.map(() => "?").join(", ");
+  const filter = (col: string) => (email !== null ? `AND LOWER(${col}) = ?` : "");
+  const emailParam = email !== null ? [email] : [];
+  const params: string[] = [...ids, ...emailParam];
+  let sql = `
     SELECT LOWER(o.recipient_email) AS email
       FROM outreach_sent_log o
       JOIN crm_messages m ON m.id = o.message_id
@@ -62,18 +82,27 @@ function promiseSql(emailFilter: string, withLedger: boolean): string {
        AND m.direction = 'out'
        AND (CASE WHEN json_valid(m.raw_metadata)
                  THEN json_extract(m.raw_metadata, '$.template') END) IN (${placeholders})
-       ${emailFilter.replace("$COL", "o.recipient_email")}
-    ${withLedger ? `UNION
+       ${filter("o.recipient_email")}`;
+  if (shape !== "none") {
+    const templateClause =
+      shape === "with_template" ? `AND (l.template IS NULL OR l.template IN (${placeholders}))` : "";
+    sql += `
+    UNION
     SELECT LOWER(l.recipient_email) AS email
       FROM rfb_marketing_send_ledger l
      WHERE l.touch = 'second' AND l.status IN ('sent', 'unknown')
-       ${emailFilter.replace("$COL", "l.recipient_email")}` : ""}
-  `;
+       ${templateClause}
+       ${filter("l.recipient_email")}`;
+    if (shape === "with_template") params.push(...ids);
+    params.push(...emailParam);
+  }
+  return { sql, params };
 }
 
 /** Every address (lower-cased) that has been given the promise. One pass, for the gate. */
 export function loadRfbPromiseGivenEmails(db: Database.Database): Set<string> {
-  const rows = db.prepare(promiseSql("", hasLedger(db))).all(...RFB_PROMISE_TEMPLATE_IDS) as Array<{ email: string }>;
+  const q = promiseQuery(ledgerShape(db), null);
+  const rows = db.prepare(q.sql).all(...q.params) as Array<{ email: string }>;
   return new Set(rows.map((r) => r.email));
 }
 
@@ -81,11 +110,7 @@ export function loadRfbPromiseGivenEmails(db: Database.Database): Set<string> {
 export function hasRfbPromiseGiven(db: Database.Database, email: string): boolean {
   const normalized = String(email ?? "").trim().toLowerCase();
   if (!normalized) return false;
-  const filter = "AND LOWER($COL) = ?";
-  const withLedger = hasLedger(db);
-  const params = withLedger ? [normalized, normalized] : [normalized];
-  const row = db
-    .prepare(`SELECT 1 AS hit FROM (${promiseSql(filter, withLedger)}) LIMIT 1`)
-    .get(...RFB_PROMISE_TEMPLATE_IDS, ...params) as { hit: number } | undefined;
+  const q = promiseQuery(ledgerShape(db), normalized);
+  const row = db.prepare(`SELECT 1 AS hit FROM (${q.sql}) LIMIT 1`).get(...q.params) as { hit: number } | undefined;
   return !!row;
 }

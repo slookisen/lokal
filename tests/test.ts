@@ -52341,6 +52341,26 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-12-13-oppfolgingstekster-uten-loftet-rfb-og-opplevagent-
+// runde-2-3, skive 1: the v5 RFB second contact (no promise), the ledger's
+// template column in the promise rule, and the two-touch limit. Pins the DB
+// singleton on fresh in-memory DBs (restored in finally) — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-12-13-oppfolgingstekster-uten-loftet: RFB v5 second contact ──");
+  try {
+    const { runRfbOutreachV5FollowupTests } = require("../src/services/rfb-outreach-v5-followup.test") as
+      typeof import("../src/services/rfb-outreach-v5-followup.test");
+    const rv5 = await runRfbOutreachV5FollowupTests({ log: false });
+    passed += rv5.passed;
+    failed += rv5.failed;
+    for (const f of rv5.failures) failures.push("rfb-outreach-v5-followup: " + f);
+    console.log(`  rfb-outreach-v5-followup: ${rv5.passed} passed, ${rv5.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-outreach-v5-followup: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // Incident 2026-09-28: GET /admin/crm/sent-log filtered contact_email in
 // memory AFTER listSentMessages()'s platform-wide LIMIT (default 500), so
 // `?since_hours=all&contact_email=x` returned count 0 for producers whose

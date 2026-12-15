@@ -7311,6 +7311,7 @@ function initSchema(db: Database.Database): void {
         recipient_email TEXT NOT NULL,
         touch TEXT NOT NULL,
         subject_variant TEXT,
+        template TEXT,
         status TEXT NOT NULL DEFAULT 'reserved'
           CHECK (status IN ('reserved', 'sent', 'unknown', 'refused', 'failed')),
         reserved_at TEXT NOT NULL,
@@ -7323,6 +7324,15 @@ function initSchema(db: Database.Database): void {
         UNIQUE (day, recipient_email)
       )
     `);
+    // template (dev-request 2026-12-13-oppfolgingstekster-uten-loftet-rfb-og-
+    // opplevagent-runde-2-3): the template id the job rendered for this row,
+    // written at reservation. NULL on every row from before the column existed
+    // — services/rfb-outreach-promise.ts counts such a second touch as a
+    // promise template (texts I/L were the only second touch then). Idempotent ALTER.
+    const rfbLedgerCols = (db.prepare(`PRAGMA table_info(rfb_marketing_send_ledger)`).all() as Array<{ name: string }>).map((c) => c.name);
+    if (!rfbLedgerCols.includes("template")) {
+      db.exec(`ALTER TABLE rfb_marketing_send_ledger ADD COLUMN template TEXT`);
+    }
     db.exec(`CREATE INDEX IF NOT EXISTS idx_rfb_marketing_send_ledger_recipient ON rfb_marketing_send_ledger(recipient_email)`);
     db.exec(`CREATE INDEX IF NOT EXISTS idx_rfb_marketing_send_ledger_agent ON rfb_marketing_send_ledger(agent_id)`);
     db.exec(`CREATE INDEX IF NOT EXISTS idx_rfb_marketing_send_ledger_day_status ON rfb_marketing_send_ledger(day, status)`);

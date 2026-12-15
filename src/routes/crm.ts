@@ -25,6 +25,7 @@ import { isOutreachPaused } from "./admin-outreach-candidates";
 import { unsubscribeHeaderValues } from "../services/avmeld-service";
 import { getOutreachMaxTouchVernConfig, getMaxTouchStatusForEmail } from "../services/outreach-max-touch-vern";
 import { hasRfbPromiseGiven, PROMISE_GIVEN_REASON } from "../services/rfb-outreach-promise";
+import { RFB_MAX_TWO_TOUCHES_REASON, rfbAlreadyHadTwoTouches } from "../services/rfb-outreach-two-touch";
 import {
   classifyAutomated,
   classifyForwardCopy,
@@ -844,6 +845,30 @@ export function executeCompose(rawBody: unknown, deps: ComposeDeps = {}): Compos
         reason:
           "refusing to send: this address has received an RFB template that promises not to write again " +
           "(services/rfb-outreach-promise.ts). force/createdBy do not override it.",
+      });
+    }
+
+    // ─── max_two_touches (dev-request 2026-12-13-oppfolgingstekster-uten-
+    // loftet-rfb-og-opplevagent-runde-2-3) ─────────────────────────────────
+    // The v5 second touch carries no promise, so promise_given above no longer
+    // stops a third cold RFB e-mail. Send-path twin of the gate's
+    // max_two_touches: a cold RFB send (createdBy=claude — the automated path;
+    // force does not override it) to an address that already had its second
+    // touch is refused. 'reserved' ledger rows are not counted here: the daily
+    // job reserves its own row before calling compose. Before the daily-cap
+    // reservation below, so nothing is reserved on refusal.
+    if (
+      vertical === "rfb" &&
+      intent === "resend_send" &&
+      createdBy === "claude" &&
+      rfbAlreadyHadTwoTouches(getDb(), to, null, { countReserved: false })
+    ) {
+      return notSent(409, {
+        success: false,
+        error: RFB_MAX_TWO_TOUCHES_REASON,
+        reason:
+          "refusing to send: this address has already had two cold RFB e-mails " +
+          "(services/rfb-outreach-two-touch.ts). force does not override it.",
       });
     }
 
