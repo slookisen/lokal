@@ -38,6 +38,7 @@ import type Database from "better-sqlite3";
 import {
   buildOwnerMonthlyReport,
   defaultReportMonth,
+  osloMonthOf,
   parseReportMonth,
   renderOwnerMonthlyReport,
   type OwnerMonthlyReport,
@@ -53,6 +54,8 @@ import { ensureOwnerReportSendsSchema, reserveOwnerReportSend } from "./owner-re
 type Db = Database.Database;
 
 export const OWNER_REPORT_JOB = "owner-monthly-report";
+/** Thrown by a send (apply) for the current month. */
+export const OWNER_REPORT_MONTH_NOT_FINISHED = "month_not_finished";
 export const OWNER_REPORT_REPLY_TO = "kontakt@rettfrabonden.com";
 /** The tick sends on these days of the month after the report month (Europe/Oslo). */
 export const OWNER_REPORT_SEND_FROM_DAY = 2;
@@ -175,7 +178,8 @@ export interface OwnerReportMail {
 }
 export type OwnerReportSender = (mail: OwnerReportMail) => Promise<{ success: boolean; messageId?: string; error?: string }>;
 
-const defaultSender: OwnerReportSender = async (mail) => {
+/** The real send path: the e-mail service, with the report's own reply address, list-unsubscribe headers and a hidden recipient in the log. */
+export const ownerReportDefaultSender: OwnerReportSender = async (mail) => {
   const { emailService } = await import("./email-service");
   return emailService.sendEmail({
     to: mail.to,
@@ -191,7 +195,8 @@ const defaultSender: OwnerReportSender = async (mail) => {
   });
 };
 
-function microsoftHoldOn(db: Db): boolean {
+/** The lane's Microsoft hold. A state that cannot be read counts as held. */
+export function ownerReportMicrosoftHoldOn(db: Db): boolean {
   try {
     const { getRfbMarketingLaneState } = require("./rfb-marketing-daily") as typeof import("./rfb-marketing-daily");
     return getRfbMarketingLaneState(db).microsoft_hold;
@@ -246,11 +251,15 @@ export async function runOwnerMonthlyReport(opts: {
   const month: ReportMonth | null = parseReportMonth(opts.month ?? defaultReportMonth(nowMs), nowMs);
   if (!month) throw new Error("invalid month");
   if (apply && !enabled) throw new Error(`${OWNER_MONTHLY_REPORT_SEND_FLAG} is off`);
+  // A send uses up the month for the owner, so it takes a finished month only
+  // (the admin route answers 400 before it gets here; the tick asks for the
+  // previous month). The dry run still accepts the current month.
+  if (apply && month.month >= osloMonthOf(nowMs)) throw new Error(OWNER_REPORT_MONTH_NOT_FINISHED);
   const limit = Math.max(1, Math.min(opts.limit ?? OWNER_REPORT_RUN_LIMIT_DEFAULT, 5000));
-  const send = opts.send ?? defaultSender;
+  const send = opts.send ?? ownerReportDefaultSender;
   if (apply) ensureOwnerReportSendsSchema(db);
 
-  const holdOn = microsoftHoldOn(db);
+  const holdOn = ownerReportMicrosoftHoldOn(db);
   const hold: MicrosoftHoldCheck | null = holdOn ? createMicrosoftHoldCheck({ db, persist: apply, now: () => now, ...(opts.mxResolver ? { resolver: opts.mxResolver } : {}) }) : null;
 
   const out: OwnerReportRunResult = {
@@ -476,10 +485,13 @@ export interface OwnerReportMonthStatus {
 
 /** How long after the send a delivery to the owner's address is read as this report's delivery. */
 export const OWNER_REPORT_DELIVERY_WINDOW_HOURS = 24;
+/** `sent_at` is written when the send call returns; a delivery stamped up to this long before it still belongs to the send. */
+export const OWNER_REPORT_DELIVERY_SLACK_MINUTES = 2;
 
 export const OWNER_REPORT_DELIVERED_NOTE =
   `Telt når e-posttjenesten meldte en levering til eierens adresse innen ${OWNER_REPORT_DELIVERY_WINDOW_HOURS} timer etter sendingen. ` +
   "Leveringen kan ikke kobles til rapporten med en ID, så en annen e-post til samme adresse i det tidsrommet telles også. " +
+  "En adresse med en retur i samme tidsrom telles ikke, heller ikke når en annen e-post til den kom fram. " +
   "Har eieren byttet adresse etter sendingen, telles den ikke.";
 
 export const OWNER_REPORT_LOGGED_IN_NOTE =
@@ -500,13 +512,27 @@ function countDeliveredReports(db: Db, month: string): number {
     const hit = db.prepare(
       `SELECT 1 FROM email_delivery_events
         WHERE LOWER(email) = ?
-          AND datetime(delivered_at) >= datetime(?, '-5 minutes')
+          AND datetime(delivered_at) >= datetime(?, '-${OWNER_REPORT_DELIVERY_SLACK_MINUTES} minutes')
           AND datetime(delivered_at) <= datetime(?, '+${OWNER_REPORT_DELIVERY_WINDOW_HOURS} hours')
         LIMIT 1`);
+    // A bounce for the address in the same window: the report may be the mail
+    // that bounced, so the address is not counted as delivered even when
+    // another mail to it got through.
+    const bounced = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'email_bounces'").get()
+      ? db.prepare(
+        `SELECT 1 FROM email_bounces
+          WHERE LOWER(email) = ?
+            AND datetime(bounced_at) >= datetime(?, '-${OWNER_REPORT_DELIVERY_SLACK_MINUTES} minutes')
+            AND datetime(bounced_at) <= datetime(?, '+${OWNER_REPORT_DELIVERY_WINDOW_HOURS} hours')
+          LIMIT 1`)
+      : null;
     let n = 0;
     for (const r of sent) {
       const rcpt = resolveOwnerReportRecipient(db, r.agent_id);
-      if (rcpt && hit.get(rcpt.email.toLowerCase(), r.sent_at, r.sent_at)) n++;
+      if (!rcpt) continue;
+      const address = rcpt.email.toLowerCase();
+      if (bounced && bounced.get(address, r.sent_at, r.sent_at)) continue;
+      if (hit.get(address, r.sent_at, r.sent_at)) n++;
     }
     return n;
   } catch {

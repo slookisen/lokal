@@ -15,13 +15,16 @@
 //        A run outside the tick (for example a first send to one owner).
 //        `apply: true` is required, and OWNER_MONTHLY_REPORT_SEND_ENABLED
 //        must be on (409 otherwise). Without `apply` it answers 400 and
-//        points to the dry run.
+//        points to the dry run. A send takes a finished month only.
+//   POST /admin/owner-monthly-report/resubscribe   {"agent_id": "<id>"}
+//        Takes an owner's unsubscribe back when they write in and ask for
+//        the report again. One row in the owner's change log.
 //
 // Addresses appear in the admin answer only; nothing here logs them.
 
 import { Router, Request, Response } from "express";
 import { getDb } from "../database/init";
-import { defaultReportMonth, osloMonthOf, parseReportMonth } from "../services/owner-monthly-report";
+import { defaultReportMonth, osloMonthOf, parseReportMonth, undoOwnerReportUnsubscribe } from "../services/owner-monthly-report";
 import {
   ownerReportMonthStatus,
   ownerReportRunMarkdown,
@@ -159,6 +162,32 @@ router.post("/run", async (req: Request, res: Response) => {
   } catch (err) {
     console.error("[owner-report] run failed:", err instanceof Error ? err.message : "error");
     res.status(500).json({ error: "owner report run failed" });
+  }
+});
+
+// POST /admin/owner-monthly-report/resubscribe  { agent_id }
+// The owner wrote in and asked for the report again. «Mine valg» cannot switch
+// it back on while choosing how often is not built, so this takes the
+// unsubscribe back (one row in the owner's change log). It removes an
+// unsubscribe and nothing else, and works with the send flag on or off.
+router.post("/resubscribe", (req: Request, res: Response) => {
+  if (!requireAdmin(req, res)) return;
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("X-Robots-Tag", "noindex");
+  const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
+  const agentId = typeof body.agent_id === "string" ? body.agent_id.trim() : "";
+  if (!agentId || agentId.length > 200) {
+    res.status(400).json({ error: "invalid agent_id" });
+    return;
+  }
+  try {
+    const result = undoOwnerReportUnsubscribe(resolveDb(), agentId, "admin: owner asked for the report again");
+    if (result === "not_found") { res.status(404).json({ error: "agent not found" }); return; }
+    if (result === "locked") { res.status(409).json({ error: "admin_locked" }); return; }
+    res.json({ agent_id: agentId, resubscribed: result === "resubscribed", result });
+  } catch (err) {
+    console.error("[owner-report] resubscribe failed:", err instanceof Error ? err.message : "error");
+    res.status(500).json({ error: "owner report resubscribe failed" });
   }
 });
 

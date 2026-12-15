@@ -196,6 +196,36 @@ export function recordOwnerReportUnsubscribe(db: Db, agentId: string): SetOwnerF
   );
 }
 
+export type OwnerReportResubscribeResult = "resubscribed" | "not_unsubscribed" | "locked" | "not_found";
+
+/**
+ * Takes a recipient's unsubscribe back, for an owner who writes in and asks
+ * for the report again («Mine valg» cannot do it while notify.report is not
+ * live, and setOwnerFeatureValue then accepts nothing but "off"). Removes the
+ * stored "off", so the entry answers its default again, and writes one
+ * owner_feature_audit row (actor cs). Removes the unsubscribe value and
+ * nothing else; a row locked by admin is left alone.
+ */
+export function undoOwnerReportUnsubscribe(db: Db, agentId: string, detail: string | null): OwnerReportResubscribeResult {
+  return db.transaction((): OwnerReportResubscribeResult => {
+    if (!db.prepare("SELECT 1 FROM agents WHERE id = ?").get(agentId)) return "not_found";
+    const row = db.prepare(
+      "SELECT value_json, admin_locked FROM owner_feature_settings WHERE vertical = 'rfb' AND subject_id = ? AND key = 'notify.report'",
+    ).get(agentId) as { value_json: string; admin_locked: number } | undefined;
+    let stored: unknown = null;
+    try { stored = row ? JSON.parse(row.value_json) : null; } catch { stored = null; }
+    if (!row || stored !== OWNER_REPORT_OFF_VALUE) return "not_unsubscribed";
+    if (row.admin_locked) return "locked";
+    db.prepare("DELETE FROM owner_feature_settings WHERE vertical = 'rfb' AND subject_id = ? AND key = 'notify.report'").run(agentId);
+    const after = featureValue("rfb", agentId, "notify.report", { db });
+    db.prepare(
+      `INSERT INTO owner_feature_audit (vertical, subject_id, key, old_json, new_json, actor, actor_detail, at)
+       VALUES ('rfb', ?, 'notify.report', ?, ?, 'cs', ?, ?)`,
+    ).run(agentId, JSON.stringify(OWNER_REPORT_OFF_VALUE), JSON.stringify(after ?? null), detail, new Date().toISOString());
+    return "resubscribed";
+  })();
+}
+
 // ── Metrics ─────────────────────────────────────────────────────────────────
 export interface MonthMetric {
   value: number;
@@ -627,7 +657,9 @@ export function buildOwnerMonthlyReport(
     partialMonth: month.month === osloMonthOf(nowMs),
     metrics,
     previous,
-    mineValgUrl,
+    // The link the e-mail above carries, so a copy rendered from this object
+    // (the control copy) and the admin preview's `links` show the same one.
+    mineValgUrl: linkUrl,
     unsubscribeUrl,
     extras,
     notifyReport,

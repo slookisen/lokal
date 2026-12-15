@@ -69,8 +69,8 @@ export function reportTodayOn(holdOn: boolean = reportMicrosoftHoldOn()): { no: 
  * names it («Med i treffene til AI-assistenter»).
  */
 export const REPORT_ANSWER_ON = {
-  no: "Ja, hvis du har tatt over profilen og ikke har meldt deg av. Én gang i måneden får du en e-post med besøk på profilen, hvor ofte den var med i treffene til AI-assistenter, og trykk på telefon, e-post eller nettside. Måneder uten besøk og uten AI-treff får du ingen e-post. Du melder deg av med ett klikk nederst i e-posten.",
-  en: "Yes, if you have taken over the profile and have not unsubscribed. Once a month you get an e-mail with visits to your profile, how often it was among the results AI assistants got, and taps on phone, e-mail or website. In months with no visits and no AI results you get no e-mail. You unsubscribe with one click at the bottom of the e-mail.",
+  no: "Ja, hvis du har tatt over profilen og ikke har meldt deg av. Én gang i måneden får du en e-post med besøk på profilen, hvor ofte den var med i treffene til AI-assistenter, og trykk på telefon, e-post eller nettside. Måneder uten besøk og uten AI-treff får du ingen e-post. Du melder deg av nederst i e-posten.",
+  en: "Yes, if you have taken over the profile and have not unsubscribed. Once a month you get an e-mail with visits to your profile, how often it was among the results AI assistants got, and taps on phone, e-mail or website. In months with no visits and no AI results you get no e-mail. You unsubscribe at the bottom of the e-mail.",
 } as const;
 
 /** The answer with the reservation for Microsoft addresses while the hold is on. */
