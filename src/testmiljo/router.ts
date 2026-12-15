@@ -2,12 +2,12 @@
  * Testmiljø: the /testmiljo pages.
  *
  *   GET  /testmiljo                 start page: log in as an owner, links, outbound calls
+ *   GET  /testmiljo/foresporsler    the queue of profile requests and tips («Produsentløftet» P4)
+ *   POST /testmiljo/foresporsler/:id/lukk   close one row (with the reply e-mail when asked)
  *   POST /testmiljo/logg-inn        issue a login link for the chosen owner and follow it
  *   GET  /testmiljo/epost           the outbox: e-mail the app would have sent
  *   GET  /testmiljo/epost/:id       one e-mail
  *   POST /testmiljo/epost/tom       empty the outbox
- *   GET  /testmiljo/foresporsler    the queue of profile requests and tips («Produsentløftet» P4)
- *   POST /testmiljo/foresporsler/:id/lukk   close one row (with the reply e-mail when asked)
  *
  * Logging in does not write a session itself. It calls the same exported
  * helpers the app uses to mail a login link (createOwnerLoginLink for Rett fra

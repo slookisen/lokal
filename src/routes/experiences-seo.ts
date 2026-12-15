@@ -10782,7 +10782,11 @@ const FOR_TILBYDERE_CSS = `
 
 // GET search form shared by both pages — plain form, no JS, mirrors the
 // searchBox() markup/classes so BROWSE_CSS styles it for free.
-function forTilbydereSearchForm(currentQ: string): string {
+// `waysIn` («Produsentløftet» P4-4): under the form on «For tilbydere», the
+// links «Registrer bedriften» (while its switch is on), «La oss lage profilen
+// for deg» and «Tips oss». "" while OPPLEVAGENT_PROFILE_REQUESTS_ENABLED is
+// off. /for-tilbydere/finn passes false and places its own links by the hits.
+function forTilbydereSearchForm(currentQ: string, waysIn: boolean = true): string {
   return `<div class="searchbar">
     <form action="/for-tilbydere/finn" method="GET" role="search" aria-label="Finn bedriften din">
       <span class="field">${SEARCH_SVG}
@@ -10791,7 +10795,7 @@ function forTilbydereSearchForm(currentQ: string): string {
       </span>
       <button type="submit">Finn bedriften</button>
     </form>
-  </div>`;
+  </div>${waysIn ? opplevagentEntryLinksHtml({ selfRegisterPath: isGardssalgSelfRegisterEnabled() ? GARDSSALG_SELF_REGISTER_PATH : null }) : ""}`;
 }
 
 // The three ownership steps and the e-mail-verification note under them.
@@ -10901,7 +10905,7 @@ function forTilbydereFaqSectionHtml(s: ForTilbydereSection, faqLd: object): stri
     .join("");
   let extra = "";
   if (s.id === "ta-over") {
-    extra = `${forTilbydereSearchForm("")}${opplevagentEntryLinksHtml({ selfRegisterPath: isGardssalgSelfRegisterEnabled() ? GARDSSALG_SELF_REGISTER_PATH : null })}
+    extra = `${forTilbydereSearchForm("")}
     ${FOR_TILBYDERE_STEPS_HTML}
     ${FOR_TILBYDERE_STEPS_NOTE_HTML}`;
   } else if (s.id === "sporsmal") {
@@ -11003,7 +11007,7 @@ router.get("/for-tilbydere", (_req: Request, res: Response) => {
   <section class="ft-section" aria-labelledby="ft-finn-h">
     <h2 id="ft-finn-h">Finn bedriften din</h2>
     <p>Søk på bedriftsnavn eller sted, eller bla i <a href="/kategori/gardssalg">katalogen over gårdssalg og smaking</a>.</p>
-    ${forTilbydereSearchForm("")}${opplevagentEntryLinksHtml({ selfRegisterPath: isGardssalgSelfRegisterEnabled() ? GARDSSALG_SELF_REGISTER_PATH : null })}
+    ${forTilbydereSearchForm("")}
   </section>
 
   <section class="ft-section" aria-labelledby="ft-steg-h">
@@ -11246,7 +11250,7 @@ ${hitCards}
     <h1>Finn bedriften din</h1>
     <p class="lede">Søk opp bedriften din og ta eierskap til profilen — <a href="/for-tilbydere">slik funker det</a>.</p>
   </header>
-  ${forTilbydereSearchForm(q)}
+  ${forTilbydereSearchForm(q, false)}
   ${resultBlock}`;
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.send(forTilbyderePage({
