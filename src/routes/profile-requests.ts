@@ -15,8 +15,9 @@
  *                     POST /admin/profile-requests/:id/close    close a row, optionally with the reply
  *
  * The forms are plain HTML forms (no script needed to send). The protection
- * is the contact form's and the registration's: the general limiter and a
- * limiter of their own, the one same-origin check (middleware/
+ * is the contact form's and the registration's: a rate limit of their own
+ * (profileRequestLimiter, ten submissions an hour per address; stricter than
+ * the general limiter, which is not mounted here), the one same-origin check (middleware/
  * same-origin-write.ts), the honeypot field, field limits, the junk-text
  * checks of the registration, the blocklist for the submitter's address, and
  * Turnstile (routes/contact.ts verifyTurnstile). A tip stores a name and a
@@ -29,7 +30,7 @@
 import express, { Router, Request, Response, NextFunction } from "express";
 import { getDb } from "../database/init";
 import { checkSameOriginWrite, writeGuardRefusedBody, WRITE_GUARD_CONTACT_OPPLEVAGENT, WRITE_GUARD_CONTACT_RFB, WRITE_GUARD_REFUSED_TITLE } from "../middleware/same-origin-write";
-import { generalLimiter, profileRequestLimiter } from "../middleware/security";
+import { profileRequestLimiter } from "../middleware/security";
 import { CONTACT_FORM_HONEYPOT_FIELD } from "../services/contact-form-only";
 import { crmFromHeader, resolveCrmIdentity } from "../services/crm-platform-identity";
 import { emailService } from "../services/email-service";
@@ -149,7 +150,7 @@ export function createProfileRequestsRouter(platform: ProfileRequestPlatform, re
       send(res, 200, page(lang, profileRequestFormHtml(platform, kind, lang, { name: pre("navn", PROFILE_REQUEST_LIMITS.name), place: pre("sted", PROFILE_REQUEST_LIMITS.place) })));
     });
 
-    router.post(path, flagGate, generalLimiter, profileRequestLimiter, express.urlencoded({ extended: false, limit: "8kb" }), async (req: Request, res: Response) => {
+    router.post(path, flagGate, profileRequestLimiter, express.urlencoded({ extended: false, limit: "8kb" }), async (req: Request, res: Response) => {
       const lang = langOf(req, kind);
       const t = requestFormText(platform, kind, lang);
       const done = () => res.redirect(303, `${(lang === "en" ? "/en" : "") + path}?sendt=1`);

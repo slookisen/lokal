@@ -359,12 +359,13 @@ export const gardssalgSelfRegisterLimiter = rateLimit({
 
 // «Produsentløftet» P4 (A2A dev-request 2026-12-15-produsentloftet-p4-sjekk-
 // og-lavere-terskel-inn). Two public surfaces for people, each with its own
-// counter, mounted after generalLimiter:
+// counter:
 //  - aiSjekkLimiter: GET /api/marketplace/agents/:id/ai-sjekk, the card shown
-//    by the check on /selger. A person checks a handful of names.
+//    by the check on /selger. A person checks a handful of names. The route is
+//    under /api, so generalLimiter counts it too.
 //  - profileRequestLimiter: the POST of «Vi lager profilen for deg» and «Tips
 //    oss om en produsent» (both sites). Same ceiling as the gårdssalg
-//    self-registration form above.
+//    self-registration form above. The only limiter on those routes.
 export const aiSjekkLimiter = rateLimit({
   windowMs: 60 * 60 * 1000, // 1 hour
   max: 60,
