@@ -1,6 +1,7 @@
 import Database from "better-sqlite3";
 import path from "path";
 import { ensureProfileTranslationsSchema } from "../services/profile-translations";
+import { ensureClaimBannerClicksSchema } from "../services/claim-banner-clicks";
 import { publicListableSql } from "../services/agent-visibility";
 import { poolLinkFreshnessSql } from "../services/rfb-outreach-listing-pool";
 import { ensureAgentsNameFts } from "../services/name-search-fts";
@@ -7002,6 +7003,16 @@ function initSchema(db: Database.Database): void {
     `);
   } catch (err) {
     console.error("Migration boot_job_state failed:", err);
+  }
+
+  // A2A dev-request 2026-12-15-produsentloftet-p1-loftet-og-tekstene (P1-3):
+  // clicks on the profile banner's button, one count per day, site and
+  // profile (services/claim-banner-clicks.ts). Additive, and nothing is
+  // written while PRODUSENTLOFTET_ENABLED is off.
+  try {
+    ensureClaimBannerClicksSchema(db);
+  } catch (err) {
+    console.error("Migration claim_banner_clicks failed:", err);
   }
 
   // dev-request 2026-10-16-indexnow-alle-verter (S2): state for the IndexNow sitemap-diff job

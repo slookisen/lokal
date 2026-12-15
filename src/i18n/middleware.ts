@@ -92,6 +92,7 @@ export const LANG_SESSION_COOKIE = "rfb_lang_session";
 const RFB_LOCALIZED_EXACT: ReadonlySet<string> = new Set([
   "/", "/sok", "/om", "/teknologi", "/reise", "/guide-mat-ai", "/personvern",
   "/kjopsvilkar", "/proveniens", "/kategori", "/verifisert-av-eier", "/kontakt",
+  "/slik-rangerer-vi",
 ]);
 const RFB_LOCALIZED_PREFIXES: readonly string[] = ["/produsent/", "/kategori/"];
 

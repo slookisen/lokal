@@ -60,6 +60,7 @@ import conversationUiRoutes from "./routes/conversation-ui";
 import agentReadinessRoutes from "./routes/agent-readiness";
 import { linkHeaders, markdownNegotiation } from "./middleware/agent-discovery";
 import { trackSelgerHtmlOpen } from "./middleware/analytics";
+import { claimBannerClickMiddleware } from "./services/claim-banner-clicks";
 import { langMiddleware } from "./i18n/middleware";
 import { asPublicViewMiddleware } from "./middleware/as-public-view";
 import { analyticsService, shouldRunAutoPrune } from "./services/analytics-service";
@@ -699,6 +700,13 @@ app.use("/", claimActionLinkRoutes);
 // src/middleware/analytics.ts for why this is a separate function from
 // trackPageView() rather than a change to it.
 app.get("/selger.html", trackSelgerHtmlOpen);
+
+// «Produsentløftet» (A2A dev-request 2026-12-15-produsentloftet-p1, P1-3): the
+// profile banner's button opens /selger?agent=<id>&ref=profilbanner. The click
+// is counted (day and profile, nothing else) before the static file is served;
+// the middleware always calls next() and does nothing while
+// PRODUSENTLOFTET_ENABLED is off. See services/claim-banner-clicks.ts.
+app.get(["/selger", "/selger.html"], claimBannerClickMiddleware(getDb));
 
 // Serve the marketplace dashboard
 // redirect:false — serve-static's directory redirect builds its Location from

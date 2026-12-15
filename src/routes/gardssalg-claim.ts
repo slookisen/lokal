@@ -46,6 +46,8 @@ import { poststedForPostnummer } from "../services/norway-postnummer";
 import { isCrossSiteWrite, writeGuardRefusedBody, WRITE_GUARD_REFUSED_TITLE, WRITE_GUARD_CONTACT_OPPLEVAGENT } from "../middleware/same-origin-write";
 import { SlidingWindowCap } from "../services/a2a-traffic-classifier";
 import { getDb as getVerticalDb } from "../database/db-factory";
+import { getDb as getMainDb } from "../database/init";
+import { isClaimBannerClick, recordClaimBannerClick } from "../services/claim-banner-clicks";
 import crypto from "crypto";
 
 // ─────────────────────────────────────────────────────────────────
@@ -628,6 +630,15 @@ router.get("/kategori/gardssalg/eier/:providerSlug", generalLimiter, async (req:
     const slug = String((req.params as any).providerSlug || "");
     const provider = getClaimProviderBySlug(slug);
     if (!provider) return res.status(404).send(notFoundPage());
+
+    // «Produsentløftet» (A2A dev-request 2026-12-15-produsentloftet-p1, P1-3):
+    // the profile banner's button comes here with ?ref=profilbanner. The click
+    // is counted (day and profile, nothing else); never while the flag is off.
+    try {
+      if (isClaimBannerClick(req.query.ref, req.headers["user-agent"])) {
+        recordClaimBannerClick(getMainDb(), "experiences", String(provider.id));
+      }
+    } catch { /* counting must never break the page */ }
 
     // Slice 5 (dev-request 2026-11-24-opplevagent-eierdashbord-lyst-tema-og-
     // testfunn): the logged-in owner of THIS profile, with the owner dashboard
