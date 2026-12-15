@@ -23920,6 +23920,27 @@ withFreshModules([
     dbFactory109.getDb("dental").prepare("DELETE FROM dental_agents WHERE id = ?").run(flagOnly);
   }
 
+  // ── pr109-09i: specialist_clinic_count counts clinics that SHOW a specialty
+  // (clinicSpecialties), same rule as computeDentalAreaFacts' specialist_clinics.
+  {
+    const dbSp = dbFactory109.getDb("dental");
+    const before = getDentalStats().specialist_clinic_count;
+    const onlyTannlege = createDentalAgent({ navn: "Spes Kun Tannlege", poststed: "Oslo", fylke: "Oslo", org_nr: "100000021" });
+    store109.updateDentalAgent(onlyTannlege, { specialists: [{ name: "Ola Nordmann", title: "Tannlege" }] });
+    const withAvail = createDentalAgent({ navn: "Spes Tilgjengelig", poststed: "Oslo", fylke: "Oslo", org_nr: "100000022",
+      available_specialties: ["oral kirurgi og oral medisin"] });
+    const withTitle = createDentalAgent({ navn: "Spes Tittel", poststed: "Oslo", fylke: "Oslo", org_nr: "100000023" });
+    store109.updateDentalAgent(withTitle, { specialists: [{ name: "Kari Kirurg", title: "Kjeveortoped" }] });
+    const after = getDentalStats().specialist_clinic_count;
+    assertEq(after - before, 2, "pr109-09i: staff list with only «Tannlege» not counted; available_specialties and specialist title counted");
+    const areaFacts = (require("../src/services/dental-area-facts") as typeof import("../src/services/dental-area-facts"))
+      .computeDentalAreaFacts(dbSp as never);
+    let sum = 0;
+    for (const c of areaFacts.byFylke.values()) sum += c.specialist_clinics;
+    assertEq(after, sum, "pr109-09j: specialist_clinic_count equals sum of area-facts specialist_clinics over fylker");
+    for (const id of [onlyTannlege, withAvail, withTitle]) dbSp.prepare("DELETE FROM dental_agents WHERE id = ?").run(id);
+  }
+
   // ── pr109-10: slugifyClinic / parseClinicSlug roundtrip incl. æøå
   {
     // dental-seo is a fresh require here (no HTTP setup needed — we only use its exports)
