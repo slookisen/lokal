@@ -192,6 +192,7 @@ import { companyFooterLineHtml } from "../services/company-legal";
 import { recordMcpDelivery } from "../services/profile-ai-deliveries";
 import { tagMcpToolResults } from "../middleware/ai-profile-links";
 import { aiClientFromHeaders, sourceClientLabel } from "../utils/url-utm";
+import { setMcpSessionAssistant } from "../services/mcp-usage-logger";
 import { classifyBookGardssalgResult, recordGardssalgFunnelEvent, type GardssalgFunnelOutcome } from "../services/gardssalg-mcp-funnel";
 import { isAsPublicView } from "../services/agent-visibility";
 import { capName } from "../utils/free-text";
@@ -2666,6 +2667,12 @@ router.post(["/", "/mcp"], async (req: Request, res: Response) => {
       sendMcpSessionNotFound(res);
       return;
     }
+    // Usage log (dev-request 2026-12-06-brukslogg-chatgpt-kall-uten-klientnavn):
+    // the session's assistant by the same rule as sessionSourceClient in
+    // registerExperienceTools (session identity, else headers + initialize name).
+    const { session } = result;
+    setMcpSessionAssistant(res, () => session.clientIdentity
+      ?? aiClientFromHeaders(req.headers, session.server.server?.getClientVersion?.()?.name ?? null));
     await result.session.transport.handleRequest(req, res, req.body);
   } catch (err: any) {
     console.error("[experiences-mcp] POST error:", err.message);
