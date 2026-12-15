@@ -32380,6 +32380,17 @@ Promise.allSettled(_oaHomeCountersDeps).then(async () => {
     for (const f of gora2.failures) failures.push("opplevelser-gardssalg-outreach-rounds-a2: " + f);
     console.log(`  opplevelser-gardssalg-outreach-rounds-a2: ${gora2.passed} passed, ${gora2.failed} failed`);
 
+    // dev-request 2026-12-13-oppfolgingstekster-uten-loftet..., S2: Opplevagent round 2/3
+    // texts without the promise (golden), job picks only the new templates.
+    console.log("\n── opplevelser-gardssalg-outreach-s2-v8: round 2/3 texts without the promise ──");
+    const { runOpplevelserGardssalgOutreachS2V8Tests } = require("../src/routes/opplevelser-gardssalg-outreach-s2-v8.test") as
+      typeof import("../src/routes/opplevelser-gardssalg-outreach-s2-v8.test");
+    const gos2v8 = await runOpplevelserGardssalgOutreachS2V8Tests({ log: false });
+    passed += gos2v8.passed;
+    failed += gos2v8.failed;
+    for (const f of gos2v8.failures) failures.push("opplevelser-gardssalg-outreach-s2-v8: " + f);
+    console.log(`  opplevelser-gardssalg-outreach-s2-v8: ${gos2v8.passed} passed, ${gos2v8.failed} failed`);
+
     // dev-request 2026-11-15-opplevagent-fem-henvendelser, A3: round-4 text (golden),
     // {type_flertall} from producer_type, round 4 is the last (cap 4).
     console.log("\n── opplevelser-gardssalg-outreach-round4-a3: round-4 text + {type_flertall} ──");

@@ -17,6 +17,8 @@
  * npx tsx src/routes/opplevelser-gardssalg-outreach-rounds-a2.test.ts
  */
 
+import { APPROVED_V8_ROUND3 } from "./opplevelser-gardssalg-outreach-s2-v8.test";
+
 export interface TestSummary {
   passed: number;
   failed: number;
@@ -165,7 +167,7 @@ export function runOpplevelserGardssalgOutreachRoundsA2Tests(opts: { log?: boole
       assertEq(m.GARDSSALG_OUTREACH_MAX_TOUCHES, 4, "c1: cap is 4 (A3: round 4 is the last)");
       assertEq(
         [1, 2, 3, 4, 5].map((r) => m.GARDSSALG_OUTREACH_TEMPLATE_BY_ROUND[r] ?? null),
-        ["personal-v7-synlighet", "personal-v5-round2", "personal-v5-round3", "personal-v6-round4", null],
+        ["personal-v7-synlighet", "personal-v8-round2", "personal-v8-round3", "personal-v6-round4", null],
         "c2: round -> template (round 4 since A3; no round 5)",
       );
       assertEq(
@@ -268,7 +270,7 @@ export function runOpplevelserGardssalgOutreachRoundsA2Tests(opts: { log?: boole
       const elig = m.computeGardssalgOutreachSendEligibility(expDb, ids, { skipRecipientDedupe: true });
       assertEq(elig.map(reasonOf), ["eligible", "eligible", "max_touch_reached", "max_touch_reached"], "AK4a: rounds 3 and 4 eligible; 4 and 5 sends max_touch_reached (cap 4)");
       const r3Elig: any = elig[0];
-      assertEq([r3Elig.touch_round, r3Elig.template], [3, "personal-v5-round3"], "AK4b: round 3 uses the round-3 template");
+      assertEq([r3Elig.touch_round, r3Elig.template], [3, "personal-v8-round3"], "AK4b: round 3 uses the round-3 template");
       assertEq(sentLogCount(), beforeElig, "AK4c: eligibility writes nothing");
 
       const prep = m.computeGardssalgOutreachDailyPrep(expDb);
@@ -285,22 +287,22 @@ export function runOpplevelserGardssalgOutreachRoundsA2Tests(opts: { log?: boole
 
       // Round-3 send (dry-run transport): reserves with the round-3 name, files the exact text, threads on the first mail.
       const sent = await m.sendGardssalgOutreachToEligibleProvider(expDb, r3Elig, { template: r3Elig.template, isTest: false, source: "rounds-a2-test" });
-      assertEq([sent.status, sent.template, sent.threaded], ["sent", "personal-v5-round3", true], "AK4h: round-3 send is sent and threaded");
+      assertEq([sent.status, sent.template, sent.threaded], ["sent", "personal-v8-round3", true], "AK4h: round-3 send is sent and threaded");
       const logRow = expDb
         .prepare(`SELECT template FROM experience_outreach_sent_log WHERE provider_id = ? AND is_test = 0 ORDER BY id DESC LIMIT 1`)
         .get("a2-r3") as { template: string };
-      assertEq(logRow.template, "personal-v5-round3", "AK4i: sent log carries personal-v5-round3");
+      assertEq(logRow.template, "personal-v8-round3", "AK4i: sent log carries personal-v8-round3");
       const filed = rfbDb
-        .prepare(`SELECT subject, body_text, raw_metadata FROM crm_messages WHERE thread_id = ? AND direction = 'out' AND raw_metadata LIKE '%personal-v5-round3%'`)
+        .prepare(`SELECT subject, body_text, raw_metadata FROM crm_messages WHERE thread_id = ? AND direction = 'out' AND raw_metadata LIKE '%personal-v8-round3%'`)
         .get("opplevagent-outreach-a2-r3") as { subject: string; body_text: string; raw_metadata: string };
       assertEq(
         filed?.body_text,
-        fill(APPROVED_ROUND3, {
+        fill(APPROVED_V8_ROUND3, {
           navn: "a2-r3",
           profileUrl: "https://opplevagent.no/kategori/gardssalg/produsent/a2-r3",
           eier_url: "https://opplevagent.no/kategori/gardssalg/eier/a2-r3",
         }),
-        "AK4j: the filed round-3 body is the approved text, fields filled",
+        "AK4j: the filed round-3 body is the approved (v8) text, fields filled",
       );
       const filedMeta = JSON.parse(filed?.raw_metadata ?? "{}");
       assertEq([filed?.subject, filedMeta.touch_round, filedMeta.in_reply_to], ["Re: Har vi riktig info om a2-r3?", 3, "<first-a2-r3@resend.dev>"], "AK4k: Re: <first subject>, touch_round 3, In-Reply-To the first mail");
@@ -313,7 +315,7 @@ export function runOpplevelserGardssalgOutreachRoundsA2Tests(opts: { log?: boole
       const eR2 = mk("a2-r2");
       addLog("a2-r2", eR2, 60, "personal-v4");
       const r2Elig: any = m.computeGardssalgOutreachSendEligibility(expDb, ["a2-r2"], { skipRecipientDedupe: true })[0];
-      assertEq([r2Elig.eligible, r2Elig.touch_round, r2Elig.template], [true, 2, "personal-v5-round2"], "AK4l: round 2 maps to personal-v5-round2");
+      assertEq([r2Elig.eligible, r2Elig.touch_round, r2Elig.template], [true, 2, "personal-v8-round2"], "AK4l: round 2 maps to personal-v8-round2");
       const sent2 = await m.sendGardssalgOutreachToEligibleProvider(expDb, r2Elig, { template: r2Elig.template, isTest: false, source: "rounds-a2-test" });
       assertEq([sent2.status, sent2.threaded], ["sent", false], "AK4m: round 2 without a usable first mail goes out as a new mail");
       const filed2 = rfbDb
