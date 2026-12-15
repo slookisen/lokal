@@ -870,6 +870,7 @@ import {
   GARDSSALG_OUTREACH_REPLY_TO,
   isGardssalgOutreachTemplate,
   GARDSSALG_OUTREACH_FOLLOWUP_TEMPLATES,
+  GARDSSALG_OUTREACH_FIRST_TEMPLATES,
   GardssalgOutreachSeedModel,
 } from "../services/email-service";
 import { resolveOutreachSeedRecipients, sendOutreachSeedCopies, type OutreachSeedCopyResult } from "../services/outreach-seed-copies";
@@ -20446,7 +20447,10 @@ export const GARDSSALG_OUTREACH_MAX_TOUCHES = 4;
  * `standard`.
  */
 export const GARDSSALG_OUTREACH_TEMPLATE_BY_ROUND: Readonly<Record<number, GardssalgOutreachTemplate>> = {
-  1: "personal-v4",
+  // dev-request 2026-12-08-opplevagent-ny-forste-henvendelse-synlighet: round 1 is the
+  // approved «Første henvendelse, versjon 3» (was E, `personal-v4`). Rollback: back to
+  // "personal-v4". Producers who got E have a real send and are never at round 1.
+  1: "personal-v7-synlighet",
   // A2: round 2 is the new text without the promise sentence (replaces F for new sends);
   // round 3 is its own text. A3: round 4 approved by Daniel 2026-12-05 and is the last
   // round (cap 4); there is no round 5.
@@ -21754,18 +21758,36 @@ export function normaliseGardssalgMessageIdHeader(raw: string | null | undefined
 }
 
 /**
- * Subject arm for the NEXT v4 first mail: A and B alternate, starting at A,
- * counted over the v4 first mails already filed in the CRM (the closing quote
- * keeps `personal-v4-followup` out of the count).
+ * Subject arm for the NEXT first mail: A and B alternate, starting at A,
+ * counted over the first mails already filed in the CRM (E and, since
+ * dev-request 2026-12-08-…-synlighet, personal-v7-synlighet; one sequence, so the
+ * alternation simply continues). The closing quote keeps `personal-v4-followup`
+ * out of the count.
  */
 export function nextGardssalgOutreachSubjectArm(rfbDb: ReturnType<typeof getRfbDb>): GardssalgOutreachSubjectArm {
   const row = rfbDb
     .prepare(
       `SELECT COUNT(*) AS n FROM crm_messages
-        WHERE direction = 'out' AND raw_metadata LIKE '%"template":"personal-v4"%'`,
+        WHERE direction = 'out'
+          AND (raw_metadata LIKE '%"template":"personal-v4"%' OR raw_metadata LIKE '%"template":"personal-v7-synlighet"%')`,
     )
     .get() as { n: number };
   return row.n % 2 === 0 ? "A" : "B";
+}
+
+/** The provider's `producer_type` for `{type_flertall}` (round 4 and personal-v7-synlighet). Read-only. */
+function readGardssalgOutreachProducerType(
+  expDb: ReturnType<typeof getExpDb>,
+  providerId: string,
+): { ok: true; value: string | null } | { ok: false; error: string } {
+  try {
+    const typeRow = expDb
+      .prepare(`SELECT producer_type FROM experience_providers WHERE id = ?`)
+      .get(providerId) as { producer_type: string | null } | undefined;
+    return { ok: true, value: typeRow?.producer_type ?? null };
+  } catch (lookupErr) {
+    return { ok: false, error: lookupErr instanceof Error ? lookupErr.message : String(lookupErr) };
+  }
 }
 
 function parseSentLogTimestamp(raw: string): Date {
@@ -21899,16 +21921,27 @@ export async function sendGardssalgOutreachToEligibleProvider(
   let inReplyToMessageId: string | undefined;
   let threading: ThreadingHeaders | undefined;
   let subjectArm: GardssalgOutreachSubjectArm | undefined;
-  if (template === "personal-v4") {
+  if (GARDSSALG_OUTREACH_FIRST_TEMPLATES.has(template)) {
     subjectArm = nextGardssalgOutreachSubjectArm(getRfbDb());
     renderCtx = {
       arm: subjectArm,
       eierUrl: `https://opplevagent.no/kategori/gardssalg/eier/${elig.slug ?? ""}`,
     };
+    // dev-request 2026-12-08-…-synlighet: {type_flertall} from producer_type, read as for
+    // round 4. Read-only; a failed read is a skip with nothing written.
+    if (template === "personal-v7-synlighet") {
+      const producerType = readGardssalgOutreachProducerType(expDb, providerId);
+      if (!producerType.ok) {
+        console.error(`[${opts.source}] producer_type lookup failed — NOT sending`, { providerId, error: producerType.error });
+        return { provider_id: providerId, status: "skipped", reason: `producer_type_lookup_failed: ${producerType.error}` };
+      }
+      renderCtx.producerType = producerType.value;
+    }
   } else if (GARDSSALG_OUTREACH_FOLLOWUP_TEMPLATES.has(template)) {
     // Every round after the first (F, rounds 2 and 3 — A2, round 4 — A3): reply in the first mail's thread.
     let first: ReturnType<typeof findGardssalgOutreachFirstMessage> = null;
     let firstSentAt: Date | null = null;
+    let firstTemplate: string | null = null;
     try {
       first = findGardssalgOutreachFirstMessage(getRfbDb(), providerId);
       const sentLogRow = expDb
@@ -21916,6 +21949,14 @@ export async function sendGardssalgOutreachToEligibleProvider(
         .get(providerId) as { first_at: string | null } | undefined;
       const raw = first?.sent_at ?? sentLogRow?.first_at ?? null;
       firstSentAt = raw ? parseSentLogTimestamp(raw) : null;
+      // dev-request 2026-12-08-…-synlighet: which text the producer got first, only for the
+      // subject a follow-up falls back to without a usable first mail (E threads: unchanged).
+      const firstTemplateRow = expDb
+        .prepare(
+          `SELECT template FROM experience_outreach_sent_log WHERE provider_id = ? AND is_test = 0 ORDER BY datetime(sent_at) ASC, id ASC LIMIT 1`,
+        )
+        .get(providerId) as { template: string | null } | undefined;
+      firstTemplate = firstTemplateRow?.template ?? null;
     } catch (lookupErr) {
       console.error(`[${opts.source}] first-send lookup failed — NOT sending`, { providerId, error: errMsg(lookupErr) });
       return { provider_id: providerId, status: "skipped", reason: `first_send_lookup_failed: ${errMsg(lookupErr)}` };
@@ -21934,21 +21975,20 @@ export async function sendGardssalgOutreachToEligibleProvider(
     renderCtx = {
       eierUrl: `https://opplevagent.no/kategori/gardssalg/eier/${elig.slug ?? ""}`,
       monthPhrase: gardssalgOutreachMonthPhrase(firstSentAt, new Date()),
-      // No usable first message: a new mail with subject A (spec endring 7).
+      // No usable first message: a new mail with subject A (spec endring 7) — the subject A
+      // of the text the producer got first (personal-v7-synlighet or E).
       firstSubject: inReplyToMessageId ? firstSubject : null,
+      firstTemplate,
     };
     // A3 (dev-request 2026-11-15-opplevagent-fem-henvendelser): round 4's {type_flertall}
     // comes from the provider's producer_type. Read-only; a failed read is a skip.
     if (template === "personal-v6-round4") {
-      try {
-        const typeRow = expDb
-          .prepare(`SELECT producer_type FROM experience_providers WHERE id = ?`)
-          .get(providerId) as { producer_type: string | null } | undefined;
-        renderCtx.producerType = typeRow?.producer_type ?? null;
-      } catch (lookupErr) {
-        console.error(`[${opts.source}] producer_type lookup failed — NOT sending`, { providerId, error: errMsg(lookupErr) });
-        return { provider_id: providerId, status: "skipped", reason: `producer_type_lookup_failed: ${errMsg(lookupErr)}` };
+      const producerType = readGardssalgOutreachProducerType(expDb, providerId);
+      if (!producerType.ok) {
+        console.error(`[${opts.source}] producer_type lookup failed — NOT sending`, { providerId, error: producerType.error });
+        return { provider_id: providerId, status: "skipped", reason: `producer_type_lookup_failed: ${producerType.error}` };
       }
+      renderCtx.producerType = producerType.value;
     }
   }
 
@@ -23202,6 +23242,14 @@ const GARDSSALG_V4_MEASUREMENT_MAX_DAYS = 60;
 const GARDSSALG_V4_LEGACY_ROUND_BY_TEMPLATE: ReadonlyMap<string, number> = new Map([
   ["personal-v4", 1],
   ["personal-v4-followup", 2],
+  // Always filed with touch_round; listed so a row without it still counts as round 1.
+  ["personal-v7-synlighet", 1],
+]);
+/** Templates in `sends`/`summary`: texts E and F, and the first contact personal-v7-synlighet. */
+const GARDSSALG_V4_MEASUREMENT_TEMPLATES: ReadonlySet<string> = new Set([
+  "personal-v4",
+  "personal-v4-followup",
+  "personal-v7-synlighet",
 ]);
 
 /** `YYYY-MM-DD HH:MM:SS` (UTC) — the format SQLite's datetime('now') columns hold. */
@@ -23301,7 +23349,8 @@ export function computeGardssalgV4Measurement(
   const msgs = rfbDb
     .prepare(
       `SELECT id, sent_at, to_emails, raw_metadata FROM crm_messages
-        WHERE direction = 'out' AND (raw_metadata LIKE '%"template"%personal-v4%' OR raw_metadata LIKE '%"touch_round"%')
+        WHERE direction = 'out'
+          AND (raw_metadata LIKE '%"template"%personal-v4%' OR raw_metadata LIKE '%"template"%personal-v7-synlighet%' OR raw_metadata LIKE '%"touch_round"%')
           AND datetime(sent_at) >= datetime(?)
         ORDER BY sent_at ASC, rowid ASC`,
     )
@@ -23333,7 +23382,7 @@ export function computeGardssalgV4Measurement(
     try { meta = JSON.parse(m.raw_metadata || "{}"); } catch { /* skipped below */ }
     const template = typeof meta.template === "string" ? meta.template : null;
     const providerId = typeof meta.provider_id === "string" ? meta.provider_id : null;
-    const isV4 = template === "personal-v4" || template === "personal-v4-followup";
+    const isV4 = template !== null && GARDSSALG_V4_MEASUREMENT_TEMPLATES.has(template);
     const round =
       typeof meta.touch_round === "number" && Number.isInteger(meta.touch_round) && meta.touch_round > 0
         ? meta.touch_round
@@ -23397,7 +23446,21 @@ export function computeGardssalgV4Measurement(
     success: true,
     window_hours: GARDSSALG_V4_MEASUREMENT_WINDOW_HOURS,
     days: opts.days,
-    summary: { first: summarise("personal-v4"), followup: summarise("personal-v4-followup"), total_sends: sends.length },
+    summary: {
+      first: summarise("personal-v4"),
+      followup: summarise("personal-v4-followup"),
+      // dev-request 2026-12-08-…-synlighet: the new first contact, apart from E (`first`).
+      first_synlighet: summarise("personal-v7-synlighet"),
+      // Both first-contact texts per subject arm (A/B; `none` for a row without an arm).
+      first_by_arm: Object.fromEntries(
+        Array.from(GARDSSALG_OUTREACH_FIRST_TEMPLATES).map((t) => {
+          const rows = sends.filter((s) => s.template === t);
+          const arms = Array.from(new Set(["A", "B", ...rows.map((s) => s.arm ?? "none")]));
+          return [t, Object.fromEntries(arms.map((a) => [a, summariseRows(rows.filter((s) => (s.arm ?? "none") === a))]))];
+        }),
+      ) as Record<string, Record<string, ReturnType<typeof summariseRows>>>,
+      total_sends: sends.length,
+    },
     sends,
     by_round: byRound,
   };
@@ -24032,6 +24095,16 @@ async function runGardssalgOutreachDailyOnce(
       const sentRows = results.filter((r) => r.status === "sent");
       const templatesSent = Array.from(new Set(sentRows.map((r) => r.template).filter((t): t is GardssalgOutreachTemplate => !!t)));
       const templateLabel = templatesSent.length === 0 ? "personal-v4" : templatesSent.length === 1 ? templatesSent[0] : "mixed";
+      // dev-request 2026-12-08-…-synlighet: first contacts sent this run per template and
+      // subject arm, so the new text reads apart from E in the ledger.
+      const firstTouchIds = new Set(report.candidates.filter((c) => c.touch === "first").map((c) => c.provider_id));
+      const firstTouchByTemplateArm: Record<string, Record<string, number>> = {};
+      for (const r of sentRows) {
+        if (!firstTouchIds.has(r.provider_id)) continue;
+        const byArm = (firstTouchByTemplateArm[r.template ?? "unknown"] ??= {});
+        const arm = r.subject_arm ?? "none";
+        byArm[arm] = (byArm[arm] ?? 0) + 1;
+      }
       const sendsMeta = sentRows.map((r) => ({
         provider_id: r.provider_id,
         template: r.template ?? null,
@@ -24082,7 +24155,11 @@ async function runGardssalgOutreachDailyOnce(
                 provider_ids: sentIds,
               },
             },
-            { type: "custom", value: firstTouchSent, meta: { kind: "gardssalg_outreach_first_touch_sent", metric: true } },
+            {
+              type: "custom",
+              value: firstTouchSent,
+              meta: { kind: "gardssalg_outreach_first_touch_sent", metric: true, by_template_arm: firstTouchByTemplateArm },
+            },
             { type: "custom", value: secondTouchSent, meta: { kind: "gardssalg_outreach_second_touch_sent", metric: true } },
             {
               type: "custom",
