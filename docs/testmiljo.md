@@ -85,7 +85,8 @@ av repoet. Prod leser den aldri, og testmiljøet leser ikke prod.
 - **«UNDER TEST»-blokken** nederst slår på det som prøves ut. Nå er det
   eierdashbordene for de oppdiktede eierne: Rett fra Bonden-eierportalen og
   gårdssalg-dashbordet med adresseskjemaet, med
-  `OWNER_FEATURES_ALLOWED_SUBJECTS` satt til eiernes faste id-er fra seedingen.
+  `OWNER_FEATURES_ALLOWED_SUBJECTS` satt til eiernes faste id-er fra seedingen
+  (unntatt «Testgården Gratispost», se under).
   Du trenger ikke sette noe selv for å se dem.
 - **Navn som testen finner:** testen finner bare flagg med de vanlige navnemønstrene
   (`FLAG_NAME_RE` i `src/testmiljo/testmiljo.test.ts`: blant annet `*_ENABLED`,
@@ -120,7 +121,10 @@ forblir kommende).
   åpningstider låst av kundeservice i `curated_fields`) · eier uten
   «Verifisert»-merke («Testgården Gratispost»: koden gikk til en gratis
   e-postadresse, kravet har `recommendation = 'farm_email_free_mail'`), som står
-  i admin-køen `claim-review-queue` som «Manuell vurdering av merket».
+  i admin-køen `claim-review-queue` som «Manuell vurdering av merket». Denne
+  eieren står med vilje ikke i `OWNER_FEATURES_ALLOWED_SUBJECTS`: uten «Mine valg»
+  viser `/eier/<id>/portal` kortet «Bestillinger» med teksten om at merket kommer
+  når gården er bekreftet.
 - **Opplevagent gårdssalg** (`experiences.db`): produsent uten eier · eier uten
   forespørsler · eier med besøksforespørsler i alle tilstander koden kjenner
   (venter, bekreftet kommende, bekreftet passert, nytt tidspunkt foreslått,

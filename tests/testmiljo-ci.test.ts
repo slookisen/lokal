@@ -27,7 +27,8 @@
  * the OWNER_FEATURES_ALLOWED_SUBJECTS allowlist) that testmiljo.env turns on
  * in its «UNDER TEST» block. The app gets them from the file as it is (so the
  * flag file itself is what is tested), and tmci-2b checks that the file's
- * allowlist names exactly the owners read from the seeded files.
+ * allowlist names exactly the owners read from the seeded files, except the
+ * owner with a withheld badge (tmci-8b).
  *
  * Nothing touches this process's DB singletons: the seed and the app are
  * child processes; the seeded files are only read here. The child (its whole
@@ -46,6 +47,7 @@ import * as os from "os";
 import * as path from "path";
 import Database from "better-sqlite3";
 import { ENV_FILE, buildAppEnv, parseEnvFile, tsxCli } from "../scripts/testmiljo/launch";
+import { OWNER_BADGE_WITHHELD_TEXT } from "../src/routes/owner-portal";
 
 export interface TestSummary {
   passed: number;
@@ -98,6 +100,8 @@ const PROFILE_LINK: Record<string, RegExp> = {
 };
 
 const RFB_OWNER_TAILS = ["", "/portal", "/ordrer", "/varer", "/statistikk", "/valg", "/profil"];
+/** The owner pages an owner off OWNER_FEATURES_ALLOWED_SUBJECTS has. */
+const RFB_UNLISTED_OWNER_TAILS = ["", "/portal", "/ordrer"];
 const GARDSSALG_TABS = ["/portal", "/besok", "/valg", "/statistikk"];
 
 /**
@@ -472,11 +476,21 @@ export async function runTestmiljoCiTests(opts: { log?: boolean } = {}): Promise
     const fileEnv = parseEnvFile(fs.readFileSync(ENV_FILE, "utf8"));
     // The owner dashboards are on through testmiljo.env's «UNDER TEST» block,
     // whose allowlist must name exactly the seeded owners (fixed ids).
-    const seededSubjects = [...owners.rfb.map((o) => `rfb:${o.id}`), ...owners.gardssalg.map((o) => `gardssalg:${o.id}`)].sort();
+    // The owner with a withheld badge (3b below) is left off the list on purpose:
+    // without «Mine valg» its portal page keeps the «Bestillinger» card, which is
+    // where the text about the withheld badge is shown (tmci-8b).
+    const withheldSql = `SELECT a.id AS v FROM agents a JOIN agent_claims c ON c.agent_id = a.id
+      WHERE a.id = ? AND c.status = 'verified' AND c.recommendation = 'farm_email_free_mail'
+        AND COALESCE(a.is_verified, 0) = 0 AND COALESCE(a.order_notifications_opt_in, 0) = 0`;
+    const withheldOwner = owners.rfb.find((o) => readRfbValue(dir, withheldSql, o.id) === o.id);
+    const seededSubjects = [
+      ...owners.rfb.filter((o) => o.id !== withheldOwner?.id).map((o) => `rfb:${o.id}`),
+      ...owners.gardssalg.map((o) => `gardssalg:${o.id}`),
+    ].sort();
     const fileSubjects = (fileEnv.OWNER_FEATURES_ALLOWED_SUBJECTS || "").split(",").map((s) => s.trim()).filter(Boolean).sort();
     check(
       JSON.stringify(fileSubjects) === JSON.stringify(seededSubjects),
-      "tmci-2b: testmiljo.env's OWNER_FEATURES_ALLOWED_SUBJECTS lists exactly the seeded owners",
+      "tmci-2b: testmiljo.env's OWNER_FEATURES_ALLOWED_SUBJECTS lists exactly the seeded owners, except the one with a withheld badge",
       `file ${fileSubjects.join(",")} — seed ${seededSubjects.join(",")}`,
     );
     Object.assign(fileEnv, {
@@ -597,6 +611,13 @@ export async function runTestmiljoCiTests(opts: { log?: boolean } = {}): Promise
       if (!cookie) continue;
       rfbCookies.set(owner.id, cookie);
       const base = `/eier/${encodeURIComponent(owner.id)}`;
+      if (owner.id === withheldOwner?.id) {
+        // Off the pilot list (tmci-2b), like an owner in production today: the
+        // pages every owner has. The pilot pages («Mine valg», «Varer»,
+        // «Statistikk», «Profil») are covered by the listed owners.
+        for (const t of RFB_UNLISTED_OWNER_TAILS) await expect200(RFB_HOST, base + t, cookie);
+        continue;
+      }
       for (const t of RFB_OWNER_TAILS) {
         // The owner shell's menu (OWNER_DASHBOARD_ENABLED on) links to every page.
         await expect200(RFB_HOST, base + t, cookie, t === "" ? [] : [`${base}/ordrer`, `${base}/statistikk`, `${base}/valg`]);
@@ -619,13 +640,20 @@ export async function runTestmiljoCiTests(opts: { log?: boolean } = {}): Promise
     // slice 6: one seeded owner took over with a rule-1 code to a free-mail
     // address — a verified claim with recommendation farm_email_free_mail, no
     // «Verifisert» badge — and its owner pages answered 200 in the loop above.
-    const withheldSql = `SELECT a.id AS v FROM agents a JOIN agent_claims c ON c.agent_id = a.id
-      WHERE a.id = ? AND c.status = 'verified' AND c.recommendation = 'farm_email_free_mail'
-        AND COALESCE(a.is_verified, 0) = 0 AND COALESCE(a.order_notifications_opt_in, 0) = 0`;
-    const withheldOwner = owners.rfb.find((o) => readRfbValue(dir, withheldSql, o.id) === o.id);
     check(!!withheldOwner && rfbCookies.has(withheldOwner.id),
       "tmci-8: the seed has a logged-in RFB owner with a withheld badge (farm_email_free_mail, is_verified 0, orders off)",
       JSON.stringify(owners.rfb));
+    // The text an owner with a withheld badge reads on the «Bestillinger» card
+    // is on its portal page, so it can be read in the test environment.
+    const withheldCookie = withheldOwner ? rfbCookies.get(withheldOwner.id) : undefined;
+    if (withheldOwner && withheldCookie) {
+      const page = await request(port, RFB_HOST, `/eier/${encodeURIComponent(withheldOwner.id)}/portal`, { cookie: withheldCookie });
+      check(
+        page.status === 200 && page.body.includes(OWNER_BADGE_WITHHELD_TEXT),
+        "tmci-8b: the owner with a withheld badge reads the text about it on the «Bestillinger» card (/portal)",
+        `status ${page.status}`,
+      );
+    }
 
     // ── 3c. Orders: switch on and accept one (punkt 7 / AK7) ────────────
     // dev-request 2026-11-29-rfb-smaafeil-fra-testen-av-eiersidene: with the
