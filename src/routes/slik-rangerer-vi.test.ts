@@ -226,7 +226,7 @@ function fingerprint(text: string): string {
  * text, and send the new wording to Daniel.
  */
 const EQUAL_TEXT_FINGERPRINTS = { no: "7478be6d925922b6", en: "9541498c76917c6f", oa: "1d94929c4639a879" };
-const ORDERING_TEXT_FINGERPRINTS = { no: "fe288fd674a3e742", en: "7605601ddcf1b586", oa: "62d4f69e9c643bdc" };
+const ORDERING_TEXT_FINGERPRINTS = { no: "81b89ab1d0ed2ab1", en: "249a41730d1df6be", oa: "62d4f69e9c643bdc" };
 
 function invokeGet(router: any, routePath: string, lang: "no" | "en" = "no"): { found: boolean; status: number; body: string; nextCalled: boolean } {
   const layer = (router.stack as any[]).find((l: any) => l.route && l.route.methods?.get &&
@@ -601,9 +601,11 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
         const { server, tools } = toolCatcher();
         (require("./mcp") as typeof import("./mcp")).registerTools(server, () => "test-client", () => undefined);
         const returned: string[][] = [];
+        const asked: any[] = [];
         (marketplaceRegistry as any).discover = function (...args: unknown[]) {
           const r = (realDiscover as any).apply(marketplaceRegistry, args);
           returned.push(r.map((x: any) => x.agent.name as string));
+          asked.push(args[0]);
           return r;
         };
         const everyone = ["Berg Gård", "Solberg Gårdsmat", "Nordberg Gårdsbutikk", "Honninghuset", "Bergtun Gårdsysteri"];
@@ -622,6 +624,33 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
             `s-30: ${tool} ${JSON.stringify(args)}: the answer lists the producers in the order discover() returned them (answer ${JSON.stringify(shown)}, function ${JSON.stringify(fromFunction)})`);
         }
         ok(orderNo.includes("får den treffene sortert på samme måte som søket på nettsiden"), "s-30b: the page says that AI assistants get the order of the website's search");
+
+        // A word of the name that is also a place: both the website's reading
+        // (services/rfb-search-reading.ts, used by /sok and the agent-to-agent
+        // search) and lokal_search read it as a place. No network: the place
+        // lookup's fetch fails here, so only the built-in list of towns answers.
+        const geo = require("../services/geocoding-service") as typeof import("../services/geocoding-service");
+        const reading = require("../services/rfb-search-reading") as typeof import("../services/rfb-search-reading");
+        geo.__setGeocodingFetchForTesting((async () => { throw new Error("no network in this test"); }) as unknown as typeof fetch);
+        geo.__clearGeocodeCacheForTesting();
+        try {
+          const text = "Bergen Gårdsysteri";
+          const read = reading.readSearchText(text);
+          await reading.geocodeSearchPlace(read.parsed, text);
+          const site = read.parsed as any;
+          asked.length = 0;
+          await tools.get("lokal_search")!({ query: text }, {});
+          const tool = asked.find((q) => q && q._nameQuery) ?? {};
+          const nearBergen = (l: any) => !!l && Math.abs(l.lat - 60.39) < 0.3 && Math.abs(l.lng - 5.32) < 0.3;
+          ok(typeof site._nameQuery === "string" && nearBergen(site.location) && nearBergen(tool.location),
+            `s-12h: «${text}» is a name search, and «Bergen» in it is read as the place, on the website and in lokal_search (website ${JSON.stringify(site.location)}, tool ${JSON.stringify(tool.location)})`);
+          ok(orderNo.includes("Er et av ordene i navnet også et stedsnavn, kan søket lese det som et sted, og da regnes avstanden derfra.")
+            && orderEn.includes("If one of the words in the name is also the name of a place, the search can read it as a place, and distance is then counted from there."),
+            "s-12i: the page says so, in both languages");
+        } finally {
+          geo.__setGeocodingFetchForTesting();
+          geo.__clearGeocodeCacheForTesting();
+        }
       } finally {
         (marketplaceRegistry as any).discover = realDiscover;
         initMod.__setDbForTesting(prevMainDb as any);
