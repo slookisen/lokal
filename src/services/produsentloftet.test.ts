@@ -372,6 +372,7 @@ export async function runProdusentloftetTests(opts: { log?: boolean } = {}): Pro
     const seoSrc = read("routes/seo.ts");
     const oaSrc = read("routes/experiences-seo.ts");
     ok(seoSrc.includes("? isProdusentloftetEnabled() ? rfbClaimBannerLoftetHtml(agent.id, String(agent.name || \"\"), lang, publicCountsOn) : `<div class=\"claim-hero\">"), "w-00: the RFB profile shows the new banner only while the flag is on, with the profile's own public-counts gate");
+    ok(seoSrc.includes("const heroClaimHtml = !isClaimed\n      ? isProdusentloftetEnabled() ? rfbClaimBannerLoftetHtml("), "w-00b: a profile with an owner gets no banner (AK1)");
     ok(count(seoSrc, "${rfbClaimBannerCountJs(lang)}") === 1 && seoSrc.includes("var partial = !!(d && d.since && lb.aiDeliveries && lb.aiDeliveriesFrom);${rfbClaimBannerCountJs(lang)}"), "w-01: the number is filled in by the statistics script, right where the tile's value is read");
     ok(oaSrc.includes(": isProdusentloftetEnabled() ? gardssalgClaimBannerLoftetHtml(String(provider.id), String(provider.navn || \"\"), slug, uiLang === \"en\" ? \"en\" : \"no\") : `<div class=\"aside-card\">\n        <h2>Driver du dette stedet?</h2>"), "w-02: the gårdssalg profile shows the new card only while the flag is on");
     ok(oaSrc.includes('aiDeliveriesCountFor("experiences", providerId,') && oaSrc.includes("?ref=${CLAIM_BANNER_REF}"), "w-03: the gårdssalg card reads the tile's own count and carries ref=profilbanner");
