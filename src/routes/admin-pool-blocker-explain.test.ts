@@ -260,7 +260,11 @@ export async function runAdminPoolBlockerExplainTests(opts: { log?: boolean } = 
         id: "pbe-pool",
         name: "Klar Gard",
         website: "https://klargard.no",
-        about: "Ferdig beriket gard.",
+        // >= 80 chars: since dev-request 2026-09-02-rfb-pool-view-rich-vs-
+        // partial the VIEW applies POOL_CONTENT_THRESHOLD_SQL (about>=80 OR
+        // products>=3) to 'rich' rows too, so a short about kept this
+        // "fully pool-eligible" fixture out of the VIEW and g2 failed.
+        about: "Ferdig beriket gard med egen gårdsbutikk, grønnsaker, egg og kjøtt fra egne dyr i Testbygda.",
         verificationStatus: "verified",
         enrichmentStatus: "rich",
         email: "post@klargard.no",
@@ -910,7 +914,7 @@ export async function runAdminPoolBlockerExplainTests(opts: { log?: boolean } = 
       assertEq(sl.second_line.infra_failure, false, "c5-11: real judge verdict -> second_line.infra_failure false");
       assertEq(slinfra.second_line.infra_failure, true, "c5-12: stored judge infra failure -> second_line.infra_failure true");
       assertTrue(/status 400/.test(slinfra.second_line.judge_reason), "c5-13: judge_reason shown next to infra_failure");
-      assertEq(nosl.terminal_reason, null, "c5-11: verified row without verdict -> terminal_reason null");
+      assertEq(nosl.terminal_reason, null, "c5-14: verified row without verdict -> terminal_reason null");
     }
   } catch (err: any) {
     failed++;

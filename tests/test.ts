@@ -1516,6 +1516,28 @@ console.log("── admin-pool-blocker-explain (gate field: blocklisted / recent
   console.log(`  admin-pool-blocker-explain-gate: ${r.passed} passed, ${r.failed} failed`);
 }
 
+// ── dev-request 2026-12-04-rfb-kontrollagent-tester-i-ci-og-vekstfelt-i-
+// morgenrapport (S1): the main GET /admin/pool-blocker-explain suite (incl. the
+// c5 second_line / terminal_reason checks) was exported but never called.
+// Async runner — registered via runSerial(), same convention as the
+// crm-max-touch-vern-send-guard block below.
+runSerial(async () => {
+  console.log("── admin-pool-blocker-explain (route: per-producer blocker explanation) ──");
+  try {
+    const { runAdminPoolBlockerExplainTests } =
+      require("../src/routes/admin-pool-blocker-explain.test") as
+        typeof import("../src/routes/admin-pool-blocker-explain.test");
+    const r = await runAdminPoolBlockerExplainTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("admin-pool-blocker-explain: " + f);
+    console.log(`  admin-pool-blocker-explain: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("admin-pool-blocker-explain: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // ── mode=second "eldst-kontaktet-først" ordering (2026-07-12, Daniel) ──
 console.log("── admin-outreach-candidates (mode=second oldest-contacted-first ordering) ──");
 {
