@@ -103,7 +103,10 @@ forblir kommende).
   «Sjekk prisen», ett uten pris merket «Pris ikke oppgitt»), så kortet «Varene dine er hentet» vises (flaggene
   `PRODUCT_IMPORT_ENABLED=pilot` og `PRODUCT_PREFETCH_OWNER_ENABLED=1` i «UNDER TEST»-blokken)
   · to profiler i en dublettgruppe (samme org.nr.) · låst profil (om-tekst og
-  åpningstider låst av kundeservice i `curated_fields`).
+  åpningstider låst av kundeservice i `curated_fields`) · eier uten
+  «Verifisert»-merke («Testgården Gratispost»: koden gikk til en gratis
+  e-postadresse, kravet har `recommendation = 'farm_email_free_mail'`), som står
+  i admin-køen `claim-review-queue` som «Manuell vurdering av merket».
 - **Opplevagent gårdssalg** (`experiences.db`): produsent uten eier · eier uten
   forespørsler · eier med besøksforespørsler i alle tilstander koden kjenner
   (venter, bekreftet kommende, bekreftet passert, nytt tidspunkt foreslått,

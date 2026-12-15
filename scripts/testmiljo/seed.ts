@@ -219,6 +219,14 @@ interface RfbAgentSpec {
    * «Ta imot bestillinger» cannot be switched on. Absent = 'unverified'.
    */
   checked?: boolean;
+  /**
+   * Slice 6 (punkt 4 A, dev-request 2026-11-06-rfb-krav-for-portal-og-okter-
+   * ved-eierskifte): the owner took over with a rule-1 code that went to a
+   * free-mail farm address — the claim carries recommendation
+   * 'farm_email_free_mail' and the profile has no «Verifisert» badge
+   * (is_verified 0) until an admin has reviewed it.
+   */
+  badgeWithheld?: boolean;
 }
 
 function seedRfb(db: BetterSqlite3.Database): void {
@@ -275,6 +283,16 @@ function seedRfb(db: BetterSqlite3.Database): void {
         opening_hours: { locked_at: baseMinus(5), by: "rfb-customer-service", thread_id: "testmiljo-thread-7", request_summary: "Testlås (oppdiktet)" },
       },
     },
+    {
+      // 8. Eier uten «Verifisert»-merke: tok over med kode til gårdens kjente
+      // gratis-e-postadresse (punkt 4 A). Merket venter på manuell vurdering
+      // (admin claim-review-queue, «Manuell vurdering av merket»).
+      n: 8, name: "Testgården Gratispost", city: "Brumunddal", lat: 60.8810, lng: 10.9390,
+      categories: ["eggs"],
+      about: "Oppdiktet gård der eieren tok over med koden til en gratis e-postadresse, så merket «Verifisert» venter på vurdering.",
+      owner: { name: "Gro Gratispost (test)", email: "gratispost@testgard-gratispost.invalid", claimedAt: baseMinus(2) },
+      badgeWithheld: true,
+    },
   ];
 
   for (const a of agents) {
@@ -299,7 +317,7 @@ function seedRfb(db: BetterSqlite3.Database): void {
       capabilities: {},
       languages: ["no"],
       is_active: 1,
-      is_verified: a.owner ? 1 : 0,
+      is_verified: a.owner && !a.badgeWithheld ? 1 : 0,
       created_at: baseMinus(60 - a.n),
       last_seen_at: SEED_BASE,
       vertical_id: "rfb",
@@ -344,6 +362,9 @@ function seedRfb(db: BetterSqlite3.Database): void {
         verified_at: a.owner.claimedAt,
         code_sent_to: a.owner.email,
         vertical_id: "rfb",
+        // The seeded address is .invalid (no real mailbox); the recommendation
+        // records the free-mail rule-1 route the owner took (punkt 4 A).
+        ...(a.badgeWithheld ? { recommendation: "farm_email_free_mail" } : {}),
       });
     }
   }

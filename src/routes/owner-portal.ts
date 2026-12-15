@@ -1,5 +1,6 @@
 import express, { Router, Request, Response, NextFunction } from "express";
 import { getDb } from "../database/init";
+import { badgeWithheldClaimSql } from "../services/claim-domain-rule";
 import { emailService } from "../services/email-service";
 import { slugify } from "../utils/slug";
 import { getOwnerStats } from "../services/owner-stats-service";
@@ -1595,6 +1596,26 @@ router.post("/eier/:agentId/request", express.urlencoded({ extended: false }), a
 });
 
 
+/** Slice 6 (punkt 4 A): what an owner with a withheld badge reads instead of
+ *  «Bekreft først at du eier profilen…». */
+export const OWNER_BADGE_WITHHELD_TEXT =
+  "Profilen er din. Merket «Verifisert» kommer når vi har bekreftet gården (telefon, egen nettside, Brreg eller Bondens marked).";
+
+/**
+ * Slice 6 (punkt 4 A): the profile's badge is withheld for its owner — not
+ * verified (is_verified !== 1) while the current owner's claim (the latest
+ * verified one) came in by a route that withholds the badge (P2 or a rule-1
+ * code to a free-mail address; knowledge-service badgeWithheldClaimSql).
+ */
+export function claimBadgeWithheld(db: ReturnType<typeof getDb>, agentId: string): boolean {
+  if (!agentId) return false;
+  const row = db.prepare(
+    `SELECT 1 AS hit FROM agent_claims c JOIN agents a ON a.id = c.agent_id
+      WHERE c.agent_id = ? AND ${badgeWithheldClaimSql("c", "a")} LIMIT 1`
+  ).get(agentId) as { hit?: number } | undefined;
+  return !!row && row.hit === 1;
+}
+
 // F1 (dev-request 2026-10-21-rfb-bestillinger-klar-for-forste-ekte-handel):
 // the «Bestillinger» card. The opt-in switch needs an owner-verified profile
 // (agents.is_verified = 1): the real-order gate (cart-service
@@ -1604,10 +1625,26 @@ router.post("/eier/:agentId/request", express.urlencoded({ extended: false }), a
 // already has the opt-in on keeps its «turn off» button.
 // `extraHtml` (S1b punkt 7, only non-empty with OWNER_ORDER_EMAIL_ENABLED on)
 // is appended inside the card; "" keeps the card byte-identical.
-export function ordersCardHtml(agent: { id: string; order_notifications_opt_in?: number; is_verified?: number }, extraHtml = ""): string {
+// `badgeWithheld` (slice 6, punkt 4 A, dev-request 2026-11-06-rfb-krav-for-
+// portal-og-okter-ved-eierskifte): the owner's claim is verified but the badge
+// was withheld (claimBadgeWithheld), so the card says the profile is theirs
+// and the badge comes after the farm is confirmed, instead of asking them to
+// claim it again. Omitted/false keeps the card byte-identical.
+export function ordersCardHtml(
+  agent: { id: string; order_notifications_opt_in?: number; is_verified?: number },
+  extraHtml = "",
+  badgeWithheld = false,
+): string {
   const optIn = agent.order_notifications_opt_in ? 1 : 0;
   const verified = agent.is_verified === 1;
   const id = encodeURIComponent(agent.id);
+  if (!verified && !optIn && badgeWithheld) {
+    return `<div class="ep-card" id="bestillinger">
+        <h2>Bestillinger</h2>
+        <p>Motta bestillinger på e-post: <strong>Av</strong></p>
+        <p style="margin-bottom:12px;color:#737373;font-size:0.88rem;">${OWNER_BADGE_WITHHELD_TEXT}</p>${extraHtml}
+      </div>`;
+  }
   if (!verified && !optIn) {
     return `<div class="ep-card" id="bestillinger">
         <h2>Bestillinger</h2>
@@ -2481,7 +2518,19 @@ function renderOwnerPortalPage(
     }
     // S2e: with «Mine valg», the «Bestillinger» card (and its order-address
     // section) is replaced by a link there; otherwise unchanged.
-    const ordersOrMovedCardHtml = hasOwnerFeatures ? ownerFeaturesMovedCardHtml(agentId) : ordersCardHtml(agent, orderEmailHtml);
+    // Slice 6 (punkt 4 A): a verified owner whose badge was withheld reads why
+    // on the card instead of being asked to claim the profile. Read only when
+    // the card would otherwise ask for the claim; a read failure keeps the old card.
+    let badgeWithheld = false;
+    if (!hasOwnerFeatures && agent.is_verified !== 1 && !agent.order_notifications_opt_in) {
+      try {
+        badgeWithheld = isVerifiedOwner(agentId, session) && claimBadgeWithheld(db, agentId);
+      } catch (e) {
+        console.error("[owner-portal] badge-withheld read failed:", e instanceof Error ? e.message : "error");
+        badgeWithheld = false;
+      }
+    }
+    const ordersOrMovedCardHtml = hasOwnerFeatures ? ownerFeaturesMovedCardHtml(agentId) : ordersCardHtml(agent, orderEmailHtml, badgeWithheld);
 
     // Fase A2: number of orders waiting for an answer (tolerant: a DB without orders shows 0).
     // T15b: the same read as the menu badge and «Dette bør du gjøre nå» (owner-ui/overview-data.ts).
