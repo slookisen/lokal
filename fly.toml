@@ -338,6 +338,18 @@ primary_region = 'arn'
   # with the same name overrides this line. Rollback: set it to '0' or remove
   # the line (the route falls back to 404, the sitemap drops /mat/).
   RFB_MAT_LANDING_ENABLED = '1'
+  # Opplevagent catalogue facts proposals job (A2A dev-request
+  # 2026-10-16-opplevagent-katalogfakta-alder-og-title-no, slice S3b,
+  # lokal#1453; Daniel GO 2026-10-17, decision 8=A). Hourly, in-process, no
+  # LLM: reads experiences-facts-proposals/ files in slookisen/A2A and stores
+  # them through applyExperienceFactsProposals() (S3a gates: in-scope published
+  # rows, owner locks, fill-only, verbatim excerpt on a page the server fetches
+  # itself). Until a routine writes such files (S3c-ii), a tick lists nothing.
+  # Skips while the experiences write-pause is set or A2A_READ_PAT is missing.
+  # On only for the exact string 'true' (services/experience-facts-proposals-
+  # job.ts). A Fly secret with the same name overrides this line. Rollback: set
+  # it to 'false' or remove the line; facts already written stay.
+  EXPERIENCE_FACTS_PROPOSALS_JOB_ENABLED = 'true'
 
 [[mounts]]
   source = 'lokal_data'
