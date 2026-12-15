@@ -150,6 +150,23 @@ export function runRfbProducerEnSeoTests(opts: { log?: boolean } = {}): TestSumm
     assertEq(formatCatEn(""), "", "d3: formatCatEn on empty string returns empty string, no throw");
   }
 
+  // ── (s1) freshness suffix follows page language (dev-request 2026-12-04) ──
+  {
+    const fixedNow = new Date("2026-12-10T12:00:00Z");
+    const fresh = new Date("2026-11-20T00:00:00Z");
+    const stale = new Date("2026-09-01T00:00:00Z");
+    const enFresh = buildProducerPageTitle("Hommelstad Gård", "Hamar", "en", fresh, fixedNow);
+    assertTrue(enFresh.endsWith(" (updated November 2026)"), "s1: AK1 EN title within 30d gets English suffix");
+    assertTrue(!enFresh.includes("oppdatert"), "s2: AK1 EN title does not contain 'oppdatert'");
+    const noFresh = buildProducerPageTitle("Hommelstad Gård", "Hamar", "no", fresh, fixedNow);
+    assertTrue(noFresh.endsWith(" (oppdatert november 2026)"), "s3: AK2 NB title keeps '(oppdatert november 2026)'");
+    assertEq(
+      buildProducerPageTitle("Hommelstad Gård", "Hamar", "en", stale, fixedNow),
+      buildProducerPageTitle("Hommelstad Gård", "Hamar", "en", null, fixedNow),
+      "s4: EN title outside 30d window has no suffix"
+    );
+  }
+
   return { passed, failed, failures };
 }
 

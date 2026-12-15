@@ -9322,8 +9322,8 @@ console.log("\n── PR-30: source-presence checks on seo.ts ──");
     "pr30: <time class=\"updated-at\"> rendered for the freshness badge"
   );
   assertTrue(
-    seoSrc.includes('titleFreshnessSuffix(updatedAtDate)'),
-    "pr30: <title> appends titleFreshnessSuffix(updatedAtDate)"
+    seoSrc.includes('titleFreshnessSuffix(updatedAtDate, now, 30, lang)'),
+    "pr30: <title> appends titleFreshnessSuffix(updatedAtDate, now, 30, lang)"
   );
   assertTrue(
     seoSrc.includes('SELECT updated_at, created_at FROM agent_knowledge'),
