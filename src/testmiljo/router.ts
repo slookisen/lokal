@@ -151,6 +151,21 @@ const STYLE = `
 
 type QueueRow = import("../services/profile-requests").ProfileRequestListEntry;
 
+// The queue's two tables: long addresses wrap, and on a narrow screen each row
+// is a block with all its cells (the shared rule above hides the third column).
+const QUEUE_STYLE = `
+  table.q td { overflow-wrap: anywhere; }
+  table.q select, table.q input[type=text] { font: inherit; min-height: 40px; max-width: 100%; margin: 0 6px 6px 0; }
+  table.q label { display: inline-block; margin: 0 6px 6px 0; }
+  @media (max-width: 640px) {
+    table.q, table.q tbody, table.q tr, table.q td { display: block; width: 100%; }
+    table.q thead { display: none; }
+    table.q td:nth-child(3) { display: block; }
+    table.q td { border-top: 0; padding: 2px 0; }
+    table.q tr { border-top: 1px solid #ece6d9; padding: 10px 0; }
+  }
+`;
+
 /** The queue of «Vi lager profilen for deg» and «Tips oss om en produsent» (both sites). */
 function profileRequestsPage(open: QueueRow[], closed: QueueRow[]): string {
   const kind = (r: QueueRow) => (r.kind === "tips" ? "Tips" : "Lag profilen");
@@ -175,15 +190,16 @@ ${r.kind === "lag_profil" ? `<label><input type="checkbox" name="notify" value="
 </form></td>
 </tr>`).join("\n");
   const closedRows = closed.map((r) => `<tr><td>${esc(site(r))} · ${esc(kind(r))}</td><td>${esc(r.name)}, ${esc(r.place)}</td><td>${esc(r.outcome || "")}</td><td>${esc(String(r.closed_at || "").slice(0, 10))}</td><td>${r.reply_email ? "e-post lagret" : "ingen e-post lagret"}</td></tr>`).join("\n");
-  return page("Forespørsler", `<section>
+  return page("Forespørsler", `<style>${QUEUE_STYLE}</style>
+<section>
 <h1>Forespørsler og tips</h1>
 <p>Køen bak «Vi lager profilen for deg» og «Tips oss om en produsent». Ingen profil lages herfra. Et tips har ingen opplysninger om den som sendte det. E-postadressen i en forespørsel slettes når raden lukkes.</p>
 <h2>Åpne (${open.length})</h2>
-${open.length ? `<table><thead><tr><th>Hvor</th><th>Hva</th><th>Mottatt</th><th>Lukk</th></tr></thead><tbody>
+${open.length ? `<table class="q"><thead><tr><th>Hvor</th><th>Hva</th><th>Mottatt</th><th>Lukk</th></tr></thead><tbody>
 ${openRows}
 </tbody></table>` : `<p class="muted">Køen er tom.</p>`}
 <h2>Sist lukket</h2>
-${closed.length ? `<table><thead><tr><th>Hvor</th><th>Hva</th><th>Utfall</th><th>Lukket</th><th>Adresse</th></tr></thead><tbody>
+${closed.length ? `<table class="q"><thead><tr><th>Hvor</th><th>Hva</th><th>Utfall</th><th>Lukket</th><th>Adresse</th></tr></thead><tbody>
 ${closedRows}
 </tbody></table>` : `<p class="muted">Ingen lukkede rader.</p>`}
 </section>`);
