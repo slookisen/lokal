@@ -3,7 +3,8 @@
 // dev-request 2026-10-22-rfb-utsending-v4, skive 2 (endring 1-6). The text is
 // taken VERBATIM from A2A marketing-drafts/2026-10-22-utsendingstekster-v4-rfb.md
 // (approved by Daniel 2026-10-22): H = first contact (`rfb-outreach-v4`),
-// I = follow-up (`rfb-outreach-v4-followup`), J = thank-you reply (CS lane,
+// I = follow-up (`rfb-outreach-v4-followup`; no longer sent — every new second
+// touch uses the v5 texts at the end of this file), J = thank-you reply (CS lane,
 // rendered by renderRfbThankYouV4 so the exact text lives in code and is
 // tested; the CS routine's SKILL uses it from A2A). Only the fields in the
 // draft's field table are substituted.
@@ -41,11 +42,21 @@ export const RFB_OUTREACH_FOLLOWUP_TEMPLATE_ID = "rfb-outreach-v4-followup";
  */
 export const RFB_OUTREACH_THIN_TEMPLATE_ID = "rfb-outreach-v4-thin";
 export const RFB_OUTREACH_THIN_FOLLOWUP_TEMPLATE_ID = "rfb-outreach-v4-thin-followup";
+/**
+ * Second contact without the promise (dev-request 2026-12-13-oppfolgingstekster-
+ * uten-loftet-rfb-og-opplevagent-runde-2-3, skive 1): replace texts I and L for
+ * every NEW second touch. NOT promise templates (services/rfb-outreach-promise.ts).
+ * I and L keep their ids above for history (sent before the switch).
+ */
+export const RFB_OUTREACH_V5_FOLLOWUP_TEMPLATE_ID = "rfb-outreach-v5-followup";
+export const RFB_OUTREACH_V5_THIN_FOLLOWUP_TEMPLATE_ID = "rfb-outreach-v5-thin-followup";
 export type RfbOutreachTemplateId =
   | typeof RFB_OUTREACH_TEMPLATE_ID
   | typeof RFB_OUTREACH_FOLLOWUP_TEMPLATE_ID
   | typeof RFB_OUTREACH_THIN_TEMPLATE_ID
-  | typeof RFB_OUTREACH_THIN_FOLLOWUP_TEMPLATE_ID;
+  | typeof RFB_OUTREACH_THIN_FOLLOWUP_TEMPLATE_ID
+  | typeof RFB_OUTREACH_V5_FOLLOWUP_TEMPLATE_ID
+  | typeof RFB_OUTREACH_V5_THIN_FOLLOWUP_TEMPLATE_ID;
 
 /** Daniel's mobile number (fixed value, same constant as Opplevagent v4). */
 export const RFB_OUTREACH_SIGNATURE_PHONE = GARDSSALG_OUTREACH_SIGNATURE_PHONE;
@@ -294,6 +305,54 @@ export function renderRfbOutreachThinFollowup(input: RfbOutreachRenderInput): Rf
     subject: first ? `Re: ${first}` : rfbOutreachSubject("A", input.producerName),
     text: paragraphs.join("\n\n"),
   };
+}
+
+// ─── Second contact v5 — no promise (dev-request 2026-12-13-oppfolgingstekster-
+// uten-loftet-rfb-og-opplevagent-runde-2-3, skive 1) ──────────────────────────
+//
+// VERBATIM from A2A marketing-drafts/2026-12-13-oppfolgingstekster-rfb-andre-
+// henvendelse-og-opplevagent-runde-2-3.md (both RFB blocks approved by Daniel
+// 2026-12-13). Subject, threading, sender, {måned} and privacy line as texts
+// I/L; the signature gets «Rett fra Bonden» on its own line; no phone number.
+// The two texts differ only in their third paragraph. Neither carries «Jeg
+// skriver ikke igjen om dette», so neither is a promise template.
+
+function renderRfbOutreachV5Second(input: RfbOutreachRenderInput, thin: boolean): RfbOutreachRendered {
+  const navn = requireName(input);
+  requireProfileUrl(input);
+  const monthPhrase = String(input.monthPhrase ?? "").trim();
+  if (!monthPhrase) throw new RfbOutreachRenderError("month phrase is missing for the follow-up");
+  const variant = rfbOutreachSubjectVariant(input.agentId);
+
+  const paragraphs = [
+    `Hei igjen,`,
+    `Jeg skrev til dere ${monthPhrase} om ${navn} på Rett fra Bonden. Siden er gratis markedsføring for dere. Jeg har bygget oversikten som en kunnskapsbase, så små produsenter kan bli funnet når folk søker på Google eller spør ChatGPT og lignende tjenester om lokal mat. Sidene våre vises flere tusen ganger i Google-søk hver uke. Siden deres ligger her:`,
+    input.profileUrl,
+    thin
+      ? `Vi har lite om varene deres der. Skriv gjerne et par linjer om hva dere selger, så fører jeg det inn. Ønsker dere noe annet endret, tar jeg det også.`
+      : `Gi gjerne en tilbakemelding om dere ønsker noe endret, eller om det ser bra ut slik det står nå. Det er varene vi oftest tar feil av. Et kort svar på denne e-posten er nok, så retter jeg det.`,
+    `Det koster ingenting å stå der. Vil dere ikke være med, svarer dere «fjern», så tar jeg siden ned innen et døgn.`,
+    `Vennlig hilsen\nDaniel Fredriksen\nRett fra Bonden`,
+    RFB_OUTREACH_PRIVACY_LINE,
+  ];
+
+  const first = typeof input.firstSubject === "string" ? input.firstSubject.trim() : "";
+  return {
+    template: thin ? RFB_OUTREACH_V5_THIN_FOLLOWUP_TEMPLATE_ID : RFB_OUTREACH_V5_FOLLOWUP_TEMPLATE_ID,
+    variant,
+    subject: first ? `Re: ${first}` : rfbOutreachSubject("A", input.producerName),
+    text: paragraphs.join("\n\n"),
+  };
+}
+
+/** Second contact v5 (replaces text I). `Re: <first subject>` when the first mail is known; else a new mail with subject A. */
+export function renderRfbOutreachV5Followup(input: RfbOutreachRenderInput): RfbOutreachRendered {
+  return renderRfbOutreachV5Second(input, false);
+}
+
+/** Second contact v5, thin profile (replaces text L). Same subject/threading rules as renderRfbOutreachV5Followup. */
+export function renderRfbOutreachV5ThinFollowup(input: RfbOutreachRenderInput): RfbOutreachRendered {
+  return renderRfbOutreachV5Second(input, true);
 }
 
 /**
