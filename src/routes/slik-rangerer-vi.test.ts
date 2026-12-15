@@ -169,6 +169,18 @@ function paymentWordsIn(code: string): string[] {
 const HANDLER_START = /^(?:router\.(?:get|post|use|all)\(|\s*(?:server\.)?registerTool\(|(?:export )?(?:async )?function \w+\()/;
 
 /**
+ * What a handler is called in RANKING_CODE_DOCUMENTED: its first line, and for
+ * a route only the method and the path (`router.get("/sok")`). The rest of a
+ * route's first line names its middleware, and other tests count the lines of
+ * the source that name a rate limiter.
+ */
+function handlerKey(line: string): string {
+  const t = line.trim();
+  const route = /^(router\.\w+\("[^"]*")/.exec(t);
+  return route ? `${route[1]})` : t;
+}
+
+/**
  * The handlers and functions of a file that call one of `calls`: each from
  * its first line to the line before the next handler or function starts.
  * These are the places a search result passes through on its way out, so a
@@ -183,7 +195,7 @@ function handlersCalling(src: string, calls: string[]): Array<{ start: string; c
   for (let k = 0; k < starts.length; k++) {
     const code = lines.slice(starts[k], starts[k + 1] ?? lines.length).join("\n");
     const bare = withoutComments(code);
-    if (calls.some((c) => bare.includes(c))) out.push({ start: lines[starts[k]].trim(), code });
+    if (calls.some((c) => bare.includes(c))) out.push({ start: handlerKey(lines[starts[k]]), code });
   }
   return out;
 }
@@ -263,16 +275,41 @@ function withMemoryExperiencesDb<T>(fn: () => T): T {
 }
 
 /** The same, for a block that awaits (a tool handler is async). */
-async function withMemoryExperiencesDbAsync<T>(fn: () => Promise<T>): Promise<T> {
+interface FreshExperienceModules {
+  dbFactory: typeof import("../database/db-factory");
+  store: typeof import("../services/experience-store");
+  mcp: typeof import("./experiences-mcp");
+}
+
+/**
+ * Runs `fn` against an empty in-memory experiences database, with its own
+ * copies of db-factory, the store and the tool file. In the full suite other
+ * blocks have swapped these modules in and out of require.cache, so the copy
+ * this file imported at the top and the copy the tool file is bound to need
+ * not be the same one; a database filled through one is then empty through
+ * the other. The copies required here are bound to each other
+ * (tests/module-cache.ts, the pattern of opplevagent-discover-added-since.test.ts).
+ */
+async function withMemoryExperiencesDbAsync<T>(fn: (m: FreshExperienceModules) => Promise<T>): Promise<T> {
   const prev = process.env.EXPERIENCES_DB_PATH;
   process.env.EXPERIENCES_DB_PATH = ":memory:";
-  const dbFactory = require("../database/db-factory") as typeof import("../database/db-factory");
-  dbFactory.__resetDbFactoryForTesting();
+  const restoreModuleCache = (require("../../tests/module-cache") as typeof import("../../tests/module-cache")).swapOutModules([
+    require.resolve("../database/db-factory"),
+    require.resolve("../services/experience-store"),
+    require.resolve("../services/experiences-query-intent"),
+    require.resolve("./experiences-mcp"),
+  ]);
+  let dbFactory: typeof import("../database/db-factory") | undefined;
   try {
-    return await fn();
+    dbFactory = require("../database/db-factory") as typeof import("../database/db-factory");
+    dbFactory.__resetDbFactoryForTesting();
+    const store = require("../services/experience-store") as typeof import("../services/experience-store");
+    const mcp = require("./experiences-mcp") as typeof import("./experiences-mcp");
+    return await fn({ dbFactory, store, mcp });
   } finally {
     if (prev === undefined) delete process.env.EXPERIENCES_DB_PATH; else process.env.EXPERIENCES_DB_PATH = prev;
-    dbFactory.__resetDbFactoryForTesting();
+    try { dbFactory?.__resetDbFactoryForTesting(); } catch { /* best-effort cleanup */ }
+    restoreModuleCache();
   }
 }
 
@@ -700,8 +737,8 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
       "s-24: the two choices the page names («Nærmest deg først», sorting by distance in the search) are on the website");
 
     // Opplevagent, AI assistants: a place given as a name and as a position, and the tools against the search functions.
-    await withMemoryExperiencesDbAsync(async () => {
-      const db = (require("../database/db-factory") as typeof import("../database/db-factory")).getDb("experiences");
+    await withMemoryExperiencesDbAsync(async (fresh) => {
+      const db = fresh.dbFactory.getDb("experiences");
       const ins = (table: string, row: Record<string, unknown>) => {
         const cols = Object.keys(row);
         db.prepare(`INSERT INTO ${table} (${cols.join(", ")}) VALUES (${cols.map((c) => "@" + c).join(", ")})`).run(row);
@@ -717,8 +754,8 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
       ins("experience_providers", { ...prov, id: "p2", navn: "Midt Sideri", slug: "midt-sideri", org_nr: "918300002", epost: "post@midt-sideri.example.no", lat: 60.472, lon: 5.3221 });
       ins("experience_providers", { ...prov, id: "p3", navn: "Zulu Sideri", slug: "zulu-sideri", org_nr: "918300003", epost: "post@zulu-sideri.example.no", lat: 60.4, lon: 5.3221 });
       const position = { lat: centre.lat, lng: centre.lng, radius_km: 50 };
-      const titles = (filter: Record<string, unknown>) => (storeMod.discoverExperiences(filter as any, 20) as any[]).map((r) => r.title as string);
-      const producers = (filter: Record<string, unknown>) => (storeMod.searchGardssalgProviders(filter as any, 20, { surface: "mcp" }) as any[]).map((r) => r.navn as string);
+      const titles = (filter: Record<string, unknown>) => (fresh.store.discoverExperiences(filter as any, 20) as any[]).map((r) => r.title as string);
+      const producers = (filter: Record<string, unknown>) => (fresh.store.searchGardssalgProviders(filter as any, 20, { surface: "mcp" }) as any[]).map((r) => r.navn as string);
       const fn = {
         kommune: titles({ kommune: "Bergen" }), fylke: titles({ fylke: "Vestland" }), position: titles(position),
         gsKommune: producers({ kommune: "Bergen" }), gsFylke: producers({ fylke: "Vestland" }), gsPosition: producers(position),
@@ -735,7 +772,7 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
 
       // The tools AI assistants call give the same order as the search functions.
       const { server, tools } = toolCatcher();
-      (require("./experiences-mcp") as typeof import("./experiences-mcp")).registerExperienceTools(server, () => "test-client", () => undefined);
+      fresh.mcp.registerExperienceTools(server, () => "test-client", () => undefined);
       const allTitles = ["Alfa tur", "Midt tur", "Zulu tur"];
       const allProducers = ["Alfa Sideri", "Midt Sideri", "Zulu Sideri"];
       const toolCases: Array<[string, Record<string, unknown>, string[], string[]]> = [
@@ -745,8 +782,9 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
         ["discover_gardssalg", position, allProducers, fn.gsPosition],
       ];
       for (const [tool, args, names, fromFunction] of toolCases) {
-        const shown = namesInOrder(toolText(await tools.get(tool)!(args, {})), names);
-        same(shown, fromFunction, `s-31: ${tool} ${JSON.stringify(args)}: the answer lists the hits in the order the search function returns them`);
+        const answer = toolText(await tools.get(tool)!(args, {}));
+        const shown = namesInOrder(answer, names);
+        same(shown, fromFunction, `s-31: ${tool} ${JSON.stringify(args)}: the answer lists the hits in the order the search function returns them${shown.length ? "" : ` (the answer began: ${answer.slice(0, 400).replace(/\s+/g, " ")})`}`);
       }
     });
 
