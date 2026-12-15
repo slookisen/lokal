@@ -1,9 +1,10 @@
 # syntax=docker/dockerfile:1.6
 # Lokal Render Worker — multi-stage build on the official Playwright image.
 # The base image already includes Chromium and all required system libs.
+# NOTE: the npm `playwright` version in package.json MUST equal this image tag (1.66.0).
 
 # ── Stage 1: build TypeScript ────────────────────────────────
-FROM mcr.microsoft.com/playwright:v1.60.0-jammy AS builder
+FROM mcr.microsoft.com/playwright:v1.66.0-jammy AS builder
 
 WORKDIR /app
 
@@ -20,7 +21,7 @@ RUN npm run build
 RUN npm prune --omit=dev
 
 # ── Stage 2: runtime ─────────────────────────────────────────
-FROM mcr.microsoft.com/playwright:v1.60.0-jammy AS runtime
+FROM mcr.microsoft.com/playwright:v1.66.0-jammy AS runtime
 
 ENV NODE_ENV=production
 ENV PORT=8080
