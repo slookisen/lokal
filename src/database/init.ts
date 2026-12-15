@@ -4,6 +4,7 @@ import { ensureProfileTranslationsSchema } from "../services/profile-translation
 import { publicListableSql } from "../services/agent-visibility";
 import { poolLinkFreshnessSql } from "../services/rfb-outreach-listing-pool";
 import { ensureAgentsNameFts } from "../services/name-search-fts";
+import { ensureOwnerReportSendsSchema } from "../services/owner-report-ledger";
 
 // ─── Database Initialization ─────────────────────────────────
 // SQLite is the right call for phase 1-3:
@@ -6365,6 +6366,12 @@ function initSchema(db: Database.Database): void {
     )
   `);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_stock_check_notices_agent ON stock_check_notices(agent_id, created_at)`);
+
+  // owner_report_sends (Produsentløftet P3): the monthly owner report's
+  //   ledger, one row per producer and month, reserved before the send
+  //   (services/owner-report-ledger.ts). Holds no address. Nothing writes to
+  //   it while OWNER_MONTHLY_REPORT_SEND_ENABLED is off.
+  ensureOwnerReportSendsSchema(db);
 
   // producer_terms_acceptances (prerequisites 4 + 5): a producer accepted
   //   /produsentvilkar (terms_version) and declared whether they sell as a
