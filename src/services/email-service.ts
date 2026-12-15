@@ -285,6 +285,13 @@ function isEmailForceDryRun(): boolean {
   return process.env.NODE_ENV === 'test' && process.env.EMAIL_FORCE_DRY_RUN === 'true';
 }
 
+
+/** Slice 6 (punkt 4 A, dev-request 2026-11-06-rfb-krav-for-portal-og-okter-ved-
+ *  eierskifte): the line in «Ny verifisert produsent» when the owner's badge was
+ *  withheld (P2 / rule-1 code to a free-mail address). */
+export const ADMIN_CLAIM_BADGE_WITHHELD_LINE =
+  "Merket «Verifisert» er holdt tilbake og venter på manuell vurdering (claim-review-queue, «Manuell vurdering av merket»).";
+
 export class EmailService {
   private transporter!: Transporter;
   private isConfigured: boolean;
@@ -1622,7 +1629,8 @@ ${this.brand} | ${getConfig().domain}`;
     agentId: string,
     claimantName: string,
     claimantEmail: string,
-    source: string
+    source: string,
+    badgeWithheld = false,
   ): Promise<{ success: boolean; messageId?: string; error?: string }> {
     const adminEmail = process.env.ADMIN_NOTIFICATION_EMAIL;
     if (!adminEmail) {
@@ -1646,12 +1654,13 @@ ${this.brand} | ${getConfig().domain}`;
             <tr><td style="padding: 8px; border-bottom: 1px solid #eee; font-weight: bold;">E-post:</td><td style="padding: 8px; border-bottom: 1px solid #eee;">${this.escapeHtml(claimantEmail)}</td></tr>
             <tr><td style="padding: 8px; border-bottom: 1px solid #eee; font-weight: bold;">Kilde:</td><td style="padding: 8px; border-bottom: 1px solid #eee;">${this.escapeHtml(source || 'organic')}</td></tr>
             <tr><td style="padding: 8px; font-weight: bold;">Tidspunkt:</td><td style="padding: 8px;">${new Date().toLocaleString('nb-NO', { timeZone: 'Europe/Oslo' })}</td></tr>
-          </table>
+          </table>${badgeWithheld ? `
+          <p><strong>${ADMIN_CLAIM_BADGE_WITHHELD_LINE}</strong></p>` : ''}
           <p><a href="${profileUrl}" style="color: #2d5016;">Se produsentprofil →</a></p>
           <p style="color: #888; font-size: 12px;">Automatisk varsling fra ${this.brand}</p>
         </div>`;
 
-      const textContent = `Ny verifisert produsent på ${this.brand}\n\nProdusent: ${agentName}\nEier: ${claimantName}\nE-post: ${claimantEmail}\nKilde: ${source || 'organic'}\nTidspunkt: ${new Date().toISOString()}\n\nProfil: ${profileUrl}`;
+      const textContent = `Ny verifisert produsent på ${this.brand}\n\nProdusent: ${agentName}\nEier: ${claimantName}\nE-post: ${claimantEmail}\nKilde: ${source || 'organic'}\nTidspunkt: ${new Date().toISOString()}\n${badgeWithheld ? `${ADMIN_CLAIM_BADGE_WITHHELD_LINE}\n` : ''}\nProfil: ${profileUrl}`;
 
       return await this.sendEmail({
         to: adminEmail,

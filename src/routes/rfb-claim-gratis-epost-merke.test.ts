@@ -64,7 +64,7 @@ export async function runRfbClaimGratisEpostMerkeTests(opts: { log?: boolean } =
 
   const ENV_KEYS = ["CLAIM_DOMAIN_RULE_ENABLED", "CLAIM_CODE_MAX_FAILED_ATTEMPTS", "CLAIM_CODE_PROFILE_WINDOW_HOURS",
     "CLAIM_CODE_SENDS_PER_HOUR_MAX", "CLAIM_REVIEW_OPEN_PER_PROFILE_MAX", "CLAIM_REVIEW_INSERTS_PER_HOUR_MAX",
-    "ADMIN_KEY", "ADMIN_NOTIFICATION_EMAIL", "NODE_ENV", "FLY_APP_NAME"] as const;
+    "ADMIN_KEY", "ADMIN_NOTIFICATION_EMAIL", "NODE_ENV", "FLY_APP_NAME", "OWNER_FEATURES_ALLOWED_SUBJECTS"] as const;
   const savedEnv: Record<string, string | undefined> = {};
   for (const k of ENV_KEYS) savedEnv[k] = process.env[k];
   for (const k of ENV_KEYS.slice(0, 6)) delete process.env[k];
@@ -74,6 +74,7 @@ export async function runRfbClaimGratisEpostMerkeTests(opts: { log?: boolean } =
   const ADMIN = process.env.ADMIN_KEY || process.env.ANALYTICS_ADMIN_KEY || "rfb-claim-gratis-epost-merke-standalone-key";
   if (!process.env.ADMIN_KEY && !process.env.ANALYTICS_ADMIN_KEY) process.env.ADMIN_KEY = ADMIN;
   delete process.env.ADMIN_NOTIFICATION_EMAIL;
+  delete process.env.OWNER_FEATURES_ALLOWED_SUBJECTS;
 
   const emailSvc = (require("../services/email-service") as typeof import("../services/email-service")).emailService as any;
   const origConfigured = emailSvc.isConfigured;
@@ -132,13 +133,18 @@ export async function runRfbClaimGratisEpostMerkeTests(opts: { log?: boolean } =
     try { (require("../config/vertical-config") as typeof import("../config/vertical-config")).loadConfigsAtBoot(); } catch { /* already loaded */ }
 
     delete require.cache[require.resolve("./marketplace")];
+    delete require.cache[require.resolve("./admin-agents")];
     const marketplaceRouter = require("./marketplace").default as any;
+    const adminAgentsRouter = require("./admin-agents").default as any;
     const { knowledgeService } = require("../services/knowledge-service") as typeof import("../services/knowledge-service");
     const { marketplaceRegistry } = require("../services/marketplace-registry") as typeof import("../services/marketplace-registry");
     const { maskEmail } = require("../services/gardssalg-claim") as typeof import("../services/gardssalg-claim");
 
     const claimH = handlerOf(marketplaceRouter, "/agents/:id/claim", "post");
     const verifyH = handlerOf(marketplaceRouter, "/agents/:id/claim/verify", "post");
+    const queueH = handlerOf(adminAgentsRouter, "/claim-review-queue", "get");
+    const approveH = handlerOf(adminAgentsRouter, "/claim-review-approve", "post");
+    const admin = { "x-admin-key": ADMIN };
 
     // ── fixtures ────────────────────────────────────────────────────────
     const insAgent = db.prepare(
@@ -220,6 +226,101 @@ export async function runRfbClaimGratisEpostMerkeTests(opts: { log?: boolean } =
           "AK6c: approveClaimReview gives the badge (the free-mail gate is only for the code path)");
       }
 
+      // ══ (AK6c, fix-up r1) a code-verified owner without the badge is in the
+      //    admin queue as «Manuell vurdering av merket»; approval sets only the badge
+      {
+        const ks = require("../services/knowledge-service") as typeof import("../services/knowledge-service");
+        const queue = () => knowledgeService.listClaimReviewQueue();
+        const entryOf = (claimId: string) => queue().entries.find((e) => e.claim_id === claimId);
+
+        // A rule-1 claim to gmail, verified with the code.
+        agent("bq-gmail", "bq.gard@gmail.com");
+        const r = await claim("bq-gmail", { name: "Bo", email: "bo@z.no" });
+        const id = r.body.data.claimId;
+        eq((await verify("bq-gmail", id, codeIn(mails[mails.length - 1]))).status, 200, "AK6c-q: setup — gmail rule-1 claim verified with the code");
+        const before = claimRow(id);
+        const e = entryOf(id);
+        eq([e?.kind, e?.reason, e?.label, e?.recommendation, e?.has_owner], ["badge_review", "badge_withheld", "Manuell vurdering av merket", "farm_email_free_mail", 1],
+          "AK6c-q: the owner is in listClaimReviewQueue, marked «Manuell vurdering av merket»");
+        const q = await invoke(queueH, makeReq({ headers: admin }));
+        ok((q.body?.entries ?? []).some((x: any) => x.claim_id === id && x.kind === "badge_review"), "AK6c-q: … also in GET /admin/agents/claim-review-queue");
+        eq(q.body?.count, queue().total, "AK6c-q: … and counted");
+        ok((q.body?.entries ?? []).filter((x: any) => x.kind !== "badge_review").every((x: any) => x.kind === "claim"), "AK6c-q: queued claims are kind 'claim'");
+
+        eq(knowledgeService.approveClaimReview(id, undefined, "auto_assessment").ok, false, "AK6c-q: the green auto-approval never sets the badge");
+        const m0 = mails.length;
+        const ap = await invoke(approveH, makeReq({ headers: admin, body: { claimId: id } }));
+        eq([ap.status, ap.body?.isVerified, ap.body?.badgeOnly, ap.body?.loginLinkSent], [200, true, true, false],
+          "AK6c-q: claim-review-approve on it → 200, badge set, badge only");
+        await new Promise<void>((res) => setTimeout(res, 20));
+        eq(mails.length, m0, "AK6c-q: … no login mail (the owner already has access)");
+        eq(agentRow("bq-gmail").is_verified, 1, "AK6c-q: is_verified = 1 after the admin approval");
+        const after = claimRow(id);
+        eq([after.status, after.claim_token, after.verified_at, after.claimant_email, agentRow("bq-gmail").claimed_via],
+          [before.status, before.claim_token, before.verified_at, before.claimant_email, "claim"],
+          "AK6c-q: no new grant: same claim token, verified_at, owner address, claimed_via");
+        eq(entryOf(id), undefined, "AK6c-q: … and it leaves the queue");
+        eq(knowledgeService.approveClaimReview(id).ok, false, "AK6c-q: a second approval → refused (badge already set)");
+
+        // P2 (domain_code_sent) the same.
+        agent("bq-p2", "");
+        db.prepare(`INSERT INTO agent_claims (id, agent_id, claimant_name, claimant_email, verification_method, status, recommendation, created_at, verified_at, code_sent_to)
+                    VALUES ('bq-p2c', 'bq-p2', 'P', 'p@bq-p2.no', 'email', 'verified', 'domain_code_sent', ?, ?, 'p@bq-p2.no')`).run(new Date().toISOString(), new Date().toISOString());
+        db.prepare("UPDATE agents SET claimed_at = ?, claimed_via = 'claim' WHERE id = 'bq-p2'").run(new Date().toISOString());
+        eq(entryOf("bq-p2c")?.kind, "badge_review", "AK6c-q: a P2 owner without the badge is in the queue too");
+        const ap2 = knowledgeService.approveClaimReview("bq-p2c");
+        eq([ap2.ok, ap2.ok && ap2.isVerified, ap2.ok && ap2.badgeOnly, agentRow("bq-p2").is_verified], [true, true, true, 1], "AK6c-q: approving the P2 owner sets the badge");
+
+        // self_registered: the quarantine gate holds.
+        db.prepare(`INSERT INTO agents (id, name, description, provider, contact_email, url, role, api_key, origin, is_vetted)
+                    VALUES ('bq-self', 'Gård bq-self', 'x', 'test', 'r@bq-self.example.test', 'https://bq-self.example.test', 'producer', 'key-bq-self', 'self_registered', 0)`).run();
+        db.prepare(`INSERT INTO agent_claims (id, agent_id, claimant_name, claimant_email, verification_method, status, recommendation, created_at, verified_at)
+                    VALUES ('bq-selfc', 'bq-self', 'S', 's@bq-self.no', 'email', 'verified', 'domain_code_sent', ?, ?)`).run(new Date().toISOString(), new Date().toISOString());
+        eq(entryOf("bq-selfc"), undefined, "AK6c-q: a self_registered owner is not listed (an approval never gives it the badge)");
+        const aps = knowledgeService.approveClaimReview("bq-selfc");
+        eq([aps.ok, aps.ok && aps.isVerified, agentRow("bq-self").is_verified], [true, false, 0], "AK6c-q: approving it anyway → is_verified stays 0 (quarantine gate)");
+
+        // An ordinary verified claim with the badge already set → unchanged.
+        const ownClaim = (db.prepare("SELECT id FROM agent_claims WHERE agent_id = 'fm-own' AND status = 'verified'").get() as any).id;
+        eq(knowledgeService.approveClaimReview(ownClaim), { ok: false, error: "not_pending_review" }, "AK6c-q: an ordinary verified claim (badge on) → not_pending_review, as before");
+        eq(entryOf(ownClaim), undefined, "AK6c-q: … and it is not in the queue");
+
+        // N1: only the current owner's claim counts.
+        agent("bq-n1", "");
+        db.prepare(`INSERT INTO agent_claims (id, agent_id, claimant_name, claimant_email, verification_method, status, recommendation, created_at, verified_at)
+                    VALUES ('bq-n1-old', 'bq-n1', 'O', 'o@bq-n1.no', 'email', 'verified', 'domain_code_sent', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
+                           ('bq-n1-new', 'bq-n1', 'N', 'n@bq-n1.no', 'email', 'verified', NULL, '2026-02-01T00:00:00.000Z', '2026-02-01T00:00:00.000Z')`).run();
+        const portalN1 = require("./owner-portal") as typeof import("./owner-portal");
+        eq([portalN1.claimBadgeWithheld(db as any, "bq-n1"), entryOf("bq-n1-old")], [false, undefined],
+          "AK6c-q (N1): an older P2 claim does not count when the current owner's claim is an ordinary one");
+        eq(knowledgeService.approveClaimReview("bq-n1-old").ok, false, "AK6c-q (N1): … and it cannot be badge-approved");
+        ok(ks.CLAIM_REVIEW_QUEUE_LIST_MAX > 0, "AK6c-q: queue cap unchanged");
+      }
+
+      // ══ (AK6c, fix-up r1) the «Ny verifisert produsent» admin notice ══════
+      {
+        process.env.ADMIN_NOTIFICATION_EMAIL = "admin@plattform.example.test";
+        try {
+          const lastAdminMail = () => mails.filter((m) => m.to === "admin@plattform.example.test").pop();
+          agent("an-gmail", "an.gard@gmail.com");
+          const r = await claim("an-gmail", { name: "A", email: "a@an.no" });
+          await verify("an-gmail", r.body.data.claimId, codeIn(mails.filter((m) => m.to === "an.gard@gmail.com").pop()));
+          await new Promise<void>((res) => setTimeout(res, 20));
+          const n1 = lastAdminMail();
+          ok(!!n1 && n1.text.startsWith("Ny verifisert produsent") && n1.text.includes("Merket «Verifisert» er holdt tilbake og venter på manuell vurdering"),
+            "AK6c-n: the notice says the badge is withheld and awaits manual review");
+          agent("an-own", "post@an-own-gard.no");
+          const r2 = await claim("an-own", { name: "B", email: "b@an-own-gard.no" });
+          await verify("an-own", r2.body.data.claimId, codeIn(mails.filter((m) => m.to === "post@an-own-gard.no").pop()));
+          await new Promise<void>((res) => setTimeout(res, 20));
+          const n2 = lastAdminMail();
+          ok(!!n2 && n2 !== n1 && !n2.text.includes("holdt tilbake"), "AK6c-n: an owner with the badge gets the notice without that line");
+          ok(!!n2 && /\nTidspunkt: [^\n]+\n\nProfil: /.test(n2.text), "AK6c-n: … whose text layout is as before");
+        } finally {
+          delete process.env.ADMIN_NOTIFICATION_EMAIL;
+        }
+      }
+
       // ══ (AK6d) the «Bestillinger» card ═══════════════════════════════════
       {
         const portal = require("./owner-portal") as typeof import("./owner-portal");
@@ -261,6 +362,50 @@ export async function runRfbClaimGratisEpostMerkeTests(opts: { log?: boolean } =
           eq(portal.ordersCardHtml(o, "", true), portal.ordersCardHtml(o), `AK6d: verified/opt-in card unchanged even if flagged (${JSON.stringify(o)})`);
         }
       }
+
+      // ══ (AK6d) the portal page computes badgeWithheld (renderOwnerPortalPage) ══
+      {
+        const http = require("http") as typeof import("http");
+        const express = require("express") as typeof import("express");
+        const portal = require("./owner-portal") as typeof import("./owner-portal");
+        // ctl-own: an owner (verified claim, recommendation NULL) whose profile has
+        // no badge for another reason — must keep the old «Bekreft først…» card.
+        agent("ctl-own", "post@ctl-own-gard.no");
+        db.prepare(`INSERT INTO agent_claims (id, agent_id, claimant_name, claimant_email, verification_method, status, created_at, verified_at)
+                    VALUES ('ctl-c', 'ctl-own', 'C', 'post@ctl-own-gard.no', 'email', 'verified', ?, ?)`).run(new Date().toISOString(), new Date().toISOString());
+        db.prepare("UPDATE agents SET claimed_at = ?, claimed_via = 'claim', is_verified = 0 WHERE id = 'ctl-own'").run(new Date().toISOString());
+        db.exec(`INSERT INTO magic_links (id, email, token, agent_id, used, expires_at) VALUES
+          ('ml-fm', 'gard.fmgmail@gmail.com', 'tok-fm', 'fm-gmail', 1, datetime('now', '+1 day')),
+          ('ml-ctl', 'post@ctl-own-gard.no', 'tok-ctl', 'ctl-own', 1, datetime('now', '+1 day'))`);
+        const app = express();
+        app.use(express.json());
+        app.use("/", portal.default);
+        const server = http.createServer(app);
+        await new Promise<void>((res) => server.listen(0, "127.0.0.1", () => res()));
+        try {
+          const port = (server.address() as any).port;
+          const get = (p: string, tok: string): Promise<{ status: number; text: string }> => new Promise((resolve, reject) => {
+            initMod.__setDbForTesting(db);
+            const rq = http.request({ method: "GET", host: "127.0.0.1", port, path: p, headers: { Cookie: `rfb_owner_session=${tok}` } }, (resp) => {
+              const chunks: Buffer[] = [];
+              resp.on("data", (c) => chunks.push(c as Buffer));
+              resp.on("end", () => resolve({ status: resp.statusCode || 0, text: Buffer.concat(chunks).toString("utf8") }));
+            });
+            rq.on("error", reject);
+            rq.end();
+          });
+          const fm = await get("/eier/fm-gmail/portal", "tok-fm");
+          eq(fm.status, 200, "AK6d-p: the portal renders for the free-mail owner");
+          ok(fm.text.includes('id="bestillinger"') && fm.text.includes(portal.OWNER_BADGE_WITHHELD_TEXT) && !fm.text.includes("Bekreft først at du eier profilen"),
+            "AK6d-p: … with the withheld-badge text on the Bestillinger card");
+          const ctl = await get("/eier/ctl-own/portal", "tok-ctl");
+          eq(ctl.status, 200, "AK6d-p: the portal renders for the control owner");
+          ok(ctl.text.includes('id="bestillinger"') && ctl.text.includes("Bekreft først at du eier profilen") && !ctl.text.includes(portal.OWNER_BADGE_WITHHELD_TEXT),
+            "AK6d-p: an owner without the badge for another reason keeps «Bekreft først…»");
+        } finally {
+          await new Promise<void>((res) => server.close(() => res()));
+        }
+      }
     } finally {
       console.log = origLog;
     }
@@ -275,6 +420,7 @@ export async function runRfbClaimGratisEpostMerkeTests(opts: { log?: boolean } =
     }
     if (prevDb) initMod.__setDbForTesting(prevDb);
     try { delete require.cache[require.resolve("./marketplace")]; } catch { /* ignore */ }
+    try { delete require.cache[require.resolve("./admin-agents")]; } catch { /* ignore */ }
   }
 
   return { passed, failed, failures };

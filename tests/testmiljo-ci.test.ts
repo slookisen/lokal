@@ -614,6 +614,19 @@ export async function runTestmiljoCiTests(opts: { log?: boolean } = {}): Promise
       }
     }
 
+    // ── 3b. Owner with a withheld badge (punkt 4 A) ─────────────────────
+    // dev-request 2026-11-06-rfb-krav-for-portal-og-okter-ved-eierskifte,
+    // slice 6: one seeded owner took over with a rule-1 code to a free-mail
+    // address — a verified claim with recommendation farm_email_free_mail, no
+    // «Verifisert» badge — and its owner pages answered 200 in the loop above.
+    const withheldSql = `SELECT a.id AS v FROM agents a JOIN agent_claims c ON c.agent_id = a.id
+      WHERE a.id = ? AND c.status = 'verified' AND c.recommendation = 'farm_email_free_mail'
+        AND COALESCE(a.is_verified, 0) = 0 AND COALESCE(a.order_notifications_opt_in, 0) = 0`;
+    const withheldOwner = owners.rfb.find((o) => readRfbValue(dir, withheldSql, o.id) === o.id);
+    check(!!withheldOwner && rfbCookies.has(withheldOwner.id),
+      "tmci-8: the seed has a logged-in RFB owner with a withheld badge (farm_email_free_mail, is_verified 0, orders off)",
+      JSON.stringify(owners.rfb));
+
     // ── 3c. Orders: switch on and accept one (punkt 7 / AK7) ────────────
     // dev-request 2026-11-29-rfb-smaafeil-fra-testen-av-eiersidene: with the
     // seed as it is, a test owner with a checked profile can switch «Ta imot

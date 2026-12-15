@@ -70,6 +70,27 @@ export const CLAIM_RECOMMENDATION_LABELS: Record<ClaimRecommendation, string> = 
     "Regel 1 med gratis e-post: koden gikk til gårdens kjente adresse, men den er en gratis e-postadresse. Eierskapet gis med koden; merket «Verifisert» holdes tilbake til gården er bekreftet (telefon, egen nettside, Brreg eller Bondens marked).",
 };
 
+/** Claim recommendations whose code-verified owner gets no badge
+ *  (grantClaimOwnership): P2 and, slice 6 (punkt 4 A), a rule-1 code to a
+ *  free-mail farm address. Such an owner waits in the admin queue for a
+ *  manual review of the badge (listClaimReviewQueue, approveClaimReview). */
+export const BADGE_WITHHELD_RECOMMENDATIONS = ["domain_code_sent", "farm_email_free_mail"] as const;
+
+/** Queue entry reason for an owner whose badge is withheld (slice 6). It is a
+ *  queue-listing reason only, never stored on agent_claims.review_reason. */
+export const BADGE_REVIEW_REASON = "badge_withheld" as const;
+export const BADGE_REVIEW_LABEL = "Manuell vurdering av merket";
+
+/** SQL: the claim `c` is the current owner's claim (the latest verified claim
+ *  on its profile) and it came in by a route that withholds the badge, and
+ *  the profile `a` has no badge. */
+export function badgeWithheldClaimSql(c: string, a: string): string {
+  return `${c}.status = 'verified' AND ${c}.recommendation IN (${BADGE_WITHHELD_RECOMMENDATIONS.map((r) => `'${r}'`).join(", ")})
+     AND COALESCE(${a}.is_verified, 0) <> 1
+     AND ${c}.id = (SELECT l.id FROM agent_claims l WHERE l.agent_id = ${c}.agent_id AND l.status = 'verified'
+                     ORDER BY l.verified_at DESC, l.id DESC LIMIT 1)`;
+}
+
 /**
  * Free-mail / ISP mail domains: an address here proves nothing about which
  * business it belongs to, so it never qualifies for P1 or P2 (→ P3). Compared

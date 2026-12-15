@@ -59,7 +59,7 @@ import { isJunkEmail } from "../services/gardssalg-rfb-enrich";
 // Decision 11=A: the claim response shows the farm address masked, the same
 // helper the Opplevagent claim page uses; per-IP limit on claim requests.
 import { maskEmail } from "../services/gardssalg-claim";
-import { CLAIM_RECOMMENDATION_LABELS, isHostedPlatformHost, type ClaimRecommendation } from "../services/claim-domain-rule";
+import { BADGE_WITHHELD_RECOMMENDATIONS, CLAIM_RECOMMENDATION_LABELS, isHostedPlatformHost, type ClaimRecommendation } from "../services/claim-domain-rule";
 import { createClaimActionLinks, isClaimActionLinksEnabled, isClaimRequestMoreEnabled, isClaimMergeApproveEnabled, type ClaimAction } from "../services/claim-action-link";
 import { mergeApproveCandidates } from "../services/claim-merge-approve";
 import { claimAssessmentEnabled, waitForClaimAssessmentOutcome, type ClaimAssessment } from "../services/claim-assessment";
@@ -2471,16 +2471,20 @@ router.post("/agents/:id/claim/verify", (req: Request, res: Response) => {
   try {
     const db = getDb();
     const claim = db.prepare(
-      "SELECT claimant_name, claimant_email, source FROM agent_claims WHERE id = ?"
+      "SELECT claimant_name, claimant_email, source, recommendation FROM agent_claims WHERE id = ?"
     ).get(claimId) as any;
-    const agent = db.prepare("SELECT name FROM agents WHERE id = ?").get(agentId) as any;
+    const agent = db.prepare("SELECT name, is_verified FROM agents WHERE id = ?").get(agentId) as any;
     if (claim && agent) {
+      // Slice 6 (punkt 4 A): one extra line when the badge was withheld.
+      const badgeWithheld = agent.is_verified !== 1 &&
+        (BADGE_WITHHELD_RECOMMENDATIONS as readonly string[]).includes(String(claim.recommendation ?? ""));
       emailService.sendAdminClaimNotification(
         agent.name,
         agentId,
         claim.claimant_name,
         claim.claimant_email,
-        claim.source || "organic"
+        claim.source || "organic",
+        badgeWithheld,
       ).catch((err: any) => console.error("[Admin notify] Failed:", err.message));
     }
   } catch (err: any) {

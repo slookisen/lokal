@@ -11,7 +11,7 @@ import { normalizeEmail } from "./blocklist-service";
 import { customerRuleSql } from "./customer-rule";
 import { revokeOwnerAccessExceptVerifiedOwners } from "./owner-access-revocation";
 import {
-  type ClaimRecommendation, type DomainHttpsCheck, claimDomainRuleEnabled, emailDomain, emailDomainMatchesWebsite,
+  type ClaimRecommendation, type DomainHttpsCheck, BADGE_REVIEW_LABEL, BADGE_REVIEW_REASON, badgeWithheldClaimSql, claimDomainRuleEnabled, emailDomain, emailDomainMatchesWebsite,
   getDomainHttpsCheck, isFreeMailDomain, isHostedPlatformHost, isRootWebsite, registrableDomain, websiteHost,
 } from "./claim-domain-rule";
 import {
@@ -821,6 +821,12 @@ function claimResendAvailableAt(row: { created_at: unknown; resend_count?: unkno
 }
 
 export interface ClaimReviewEntry {
+  /** "claim": a queued claim (pending_review). "badge_review" (slice 6): a
+   *  verified owner whose «Verifisert» badge was withheld (P2 / free-mail
+   *  rule 1); approving it only sets the badge. */
+  kind: "claim" | "badge_review";
+  /** Only on a badge_review entry: «Manuell vurdering av merket». */
+  label?: string;
   claim_id: string;
   agent_id: string;
   agent_name: string | null;
@@ -829,7 +835,7 @@ export interface ClaimReviewEntry {
   claimant_name: string;
   claimant_email: string;
   claimant_phone: string | null;
-  reason: ClaimReviewReason;
+  reason: ClaimReviewReason | typeof BADGE_REVIEW_REASON;
   /** The claim domain rule's advice (claim-domain-rule.ts); null on rows
    *  queued before the rule existed. */
   recommendation: ClaimRecommendation | null;
@@ -2291,27 +2297,46 @@ class KnowledgeService {
   // /admin/agents/claim-review-approve|-reject (routes/admin-agents.ts).
 
   /** Claims waiting for Daniel, oldest first: at most `limit` entries, and
-   *  `total` waiting in all. */
+   *  `total` waiting in all. Slice 6 (punkt 4 A): also every verified owner
+   *  whose badge was withheld (kind "badge_review", reason "badge_withheld",
+   *  label «Manuell vurdering av merket») — not a self_registered profile,
+   *  whose badge an approval never sets (quarantine gate). */
   listClaimReviewQueue(limit: number = CLAIM_REVIEW_QUEUE_LIST_MAX): { total: number; entries: ClaimReviewEntry[] } {
     const db = getDb();
+    const badgeWhere = `${badgeWithheldClaimSql("c", "a")} AND COALESCE(a.origin, '') <> 'self_registered'`;
     const total = (db.prepare(
-      "SELECT COUNT(*) AS n FROM agent_claims c JOIN agents a ON a.id = c.agent_id WHERE c.status = 'pending_review'"
+      `SELECT (SELECT COUNT(*) FROM agent_claims c JOIN agents a ON a.id = c.agent_id WHERE c.status = 'pending_review')
+            + (SELECT COUNT(*) FROM agent_claims c JOIN agents a ON a.id = c.agent_id WHERE ${badgeWhere}) AS n`
     ).get() as { n: number }).n;
     const entries = db.prepare(`
-      SELECT c.id AS claim_id, c.agent_id, a.name AS agent_name, k.email AS listed_email,
-             c.claimant_name, c.claimant_email, c.claimant_phone, c.review_reason AS reason,
-             c.recommendation, c.code_sent_to AS proven_email, ${customerRuleSql("a")} AS has_owner,
-             c.source, c.created_at, c.claim_assessment
-        FROM agent_claims c
-        JOIN agents a ON a.id = c.agent_id
-        LEFT JOIN agent_knowledge k ON k.agent_id = c.agent_id
-       WHERE c.status = 'pending_review'
-       ORDER BY c.created_at ASC, c.id ASC
+      SELECT * FROM (
+        SELECT 'claim' AS kind, c.id AS claim_id, c.agent_id, a.name AS agent_name, k.email AS listed_email,
+               c.claimant_name, c.claimant_email, c.claimant_phone, c.review_reason AS reason,
+               c.recommendation, c.code_sent_to AS proven_email, ${customerRuleSql("a")} AS has_owner,
+               c.source, c.created_at, c.claim_assessment
+          FROM agent_claims c
+          JOIN agents a ON a.id = c.agent_id
+          LEFT JOIN agent_knowledge k ON k.agent_id = c.agent_id
+         WHERE c.status = 'pending_review'
+        UNION ALL
+        SELECT 'badge_review' AS kind, c.id AS claim_id, c.agent_id, a.name AS agent_name, k.email AS listed_email,
+               c.claimant_name, c.claimant_email, c.claimant_phone, '${BADGE_REVIEW_REASON}' AS reason,
+               c.recommendation, c.code_sent_to AS proven_email, ${customerRuleSql("a")} AS has_owner,
+               c.source, c.created_at, c.claim_assessment
+          FROM agent_claims c
+          JOIN agents a ON a.id = c.agent_id
+          LEFT JOIN agent_knowledge k ON k.agent_id = c.agent_id
+         WHERE ${badgeWhere}
+      )
+       ORDER BY created_at ASC, claim_id ASC
        LIMIT ?
     `).all(limit) as Array<Omit<ClaimReviewEntry, "assessment"> & { claim_assessment: string | null }>;
     return {
       total,
-      entries: entries.map(({ claim_assessment, ...e }) => ({ ...e, assessment: parseStoredClaimAssessment(claim_assessment) })),
+      entries: entries.map(({ claim_assessment, ...e }) => ({
+        ...e, ...(e.kind === "badge_review" ? { label: BADGE_REVIEW_LABEL } : {}),
+        assessment: parseStoredClaimAssessment(claim_assessment),
+      })),
     };
   }
 
@@ -2332,12 +2357,34 @@ class KnowledgeService {
    * ('admin_approval') is the admin path, unchanged.
    */
   approveClaimReview(claimId: string, approvedEmail?: string, via: ClaimApprovalVia = "admin_approval"):
-    | { ok: true; agentId: string; email: string; isVerified: boolean }
+    | { ok: true; agentId: string; email: string; isVerified: boolean; badgeOnly?: true }
     | { ok: false; error: "not_found" | "not_pending_review" | "invalid_email" | "has_owner" } {
     const db = getDb();
     const claim = db.prepare("SELECT id, agent_id, status, claimant_email, code_sent_to FROM agent_claims WHERE id = ?").get(claimId) as
       { id: string; agent_id: string; status: string; claimant_email: string; code_sent_to: string | null } | undefined;
     if (!claim || !db.prepare("SELECT 1 FROM agents WHERE id = ?").get(claim.agent_id)) return { ok: false, error: "not_found" };
+    // Slice 6 (punkt 4 A): a verified owner whose badge was withheld (P2 or a
+    // rule-1 code to a free-mail address; listed as kind "badge_review").
+    // An admin approval only sets the badge — no new grant, token, owner
+    // stamp or session change, no approval mail (badgeOnly). The quarantine
+    // gate still holds: a self_registered profile never gets it. Only by an
+    // admin (never the green auto-approval).
+    if (claim.status === "verified" && via === "admin_approval") {
+      const badge = db.transaction((): { isVerified: boolean } | null => {
+        const row = db.prepare(
+          `SELECT a.origin FROM agent_claims c JOIN agents a ON a.id = c.agent_id WHERE c.id = ? AND ${badgeWithheldClaimSql("c", "a")}`
+        ).get(claimId) as { origin: string | null } | undefined;
+        if (!row) return null;
+        if (row.origin === "self_registered") {
+          console.log(`[claim-review:badge] withheld is_verified badge for self_registered agent ${claim.agent_id} (claim ${claimId}): quarantine gate`);
+          return { isVerified: false };
+        }
+        db.prepare("UPDATE agents SET is_verified = 1 WHERE id = ?").run(claim.agent_id);
+        console.log(`[claim-review:badge] is_verified badge set for ${claim.agent_id} by admin review of claim ${claimId}`);
+        return { isVerified: true };
+      })();
+      if (badge) return { ok: true, agentId: claim.agent_id, email: normalizeEmail(claim.claimant_email), isVerified: badge.isVerified, badgeOnly: true };
+    }
     if (claim.status !== "pending_review") return { ok: false, error: "not_pending_review" };
     const email = normalizeEmail(approvedEmail ?? claim.code_sent_to ?? claim.claimant_email);
     if (!isSingleEmailAddress(email)) return { ok: false, error: "invalid_email" };

@@ -1,5 +1,6 @@
 import express, { Router, Request, Response, NextFunction } from "express";
 import { getDb } from "../database/init";
+import { badgeWithheldClaimSql } from "../services/claim-domain-rule";
 import { emailService } from "../services/email-service";
 import { slugify } from "../utils/slug";
 import { getOwnerStats } from "../services/owner-stats-service";
@@ -1600,24 +1601,18 @@ router.post("/eier/:agentId/request", express.urlencoded({ extended: false }), a
 export const OWNER_BADGE_WITHHELD_TEXT =
   "Profilen er din. Merket «Verifisert» kommer når vi har bekreftet gården (telefon, egen nettside, Brreg eller Bondens marked).";
 
-/** Claim recommendations whose verified owner gets no badge from the code
- *  (grantClaimOwnership): P2 and a rule-1 code to a free-mail farm address. */
-const BADGE_WITHHELD_RECOMMENDATIONS = ["domain_code_sent", "farm_email_free_mail"] as const;
-
 /**
  * Slice 6 (punkt 4 A): the profile's badge is withheld for its owner — not
- * verified (is_verified !== 1) while a verified claim on it came in by a route
- * that withholds the badge (P2 or a rule-1 code to a free-mail address).
+ * verified (is_verified !== 1) while the current owner's claim (the latest
+ * verified one) came in by a route that withholds the badge (P2 or a rule-1
+ * code to a free-mail address; knowledge-service badgeWithheldClaimSql).
  */
 export function claimBadgeWithheld(db: ReturnType<typeof getDb>, agentId: string): boolean {
   if (!agentId) return false;
   const row = db.prepare(
-    `SELECT 1 AS hit FROM agents a
-      WHERE a.id = ? AND COALESCE(a.is_verified, 0) <> 1
-        AND EXISTS (SELECT 1 FROM agent_claims c
-                     WHERE c.agent_id = a.id AND c.status = 'verified'
-                       AND c.recommendation IN (${BADGE_WITHHELD_RECOMMENDATIONS.map(() => "?").join(", ")}))`
-  ).get(agentId, ...BADGE_WITHHELD_RECOMMENDATIONS) as { hit?: number } | undefined;
+    `SELECT 1 AS hit FROM agent_claims c JOIN agents a ON a.id = c.agent_id
+      WHERE c.agent_id = ? AND ${badgeWithheldClaimSql("c", "a")} LIMIT 1`
+  ).get(agentId) as { hit?: number } | undefined;
   return !!row && row.hit === 1;
 }
 

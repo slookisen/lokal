@@ -2866,6 +2866,13 @@ router.post("/claim-review-approve", async (req: Request, res: Response) => {
   // checks none). The approval is already stored, so a failure here only
   // means no mail (loginLinkSent false), never a 500 to retry into a 409.
   // Shared with the signed claim-action links (services/claim-review-actions.ts).
+  // Slice 6 (punkt 4 A): a "badge_review" entry (a verified owner whose badge
+  // was withheld) only gets the badge — the owner already has access, so no
+  // login mail is sent.
+  if (approved.badgeOnly) {
+    res.json({ success: true, claimId, agentId: approved.agentId, isVerified: approved.isVerified, badgeOnly: true, loginLinkSent: false });
+    return;
+  }
   const loginLinkSent = await sendClaimApprovedLoginMail(claimId, approved, "[admin-agents] claim-review-approve");
 
   res.json({
