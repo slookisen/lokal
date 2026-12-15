@@ -59,6 +59,7 @@ import { OWNER_STATS_PAGE_TEXTS, renderOwnerStatsPageBody } from "../owner-ui/st
 import { ownerPauseEnabled, isOwnerPaused, readOwnerPauseRow } from "../services/agent-visibility";
 import { isBlocked, normalizeEmail } from "../services/blocklist-service";
 import { rateLimit } from "express-rate-limit";
+import { takeOwnerLoginAttempt } from "../services/owner-login-attempts";
 import {
   isCrossSiteWrite, writeGuardRefusedBody, WRITE_GUARD_REFUSED_TITLE, WRITE_GUARD_CONTACT_RFB,
 } from "../middleware/same-origin-write";
@@ -155,35 +156,77 @@ interface SessionData {
 }
 
 // ─────────────────────────────────────────────────────────────────
-// POST /api/agents/:id/request-magic-link
+// Owner login request — shared by the JSON route and the no-JS form route
 // ─────────────────────────────────────────────────────────────────
-// 1. Rate-limit: max 3 requests per hour, before the address is looked at
-// 2. Validate email matches agent's registered email (case-insensitive), or
-//    the confirmed address of this agent's verified owner (K5, below)
-// 3. Generate secure token
-// 4. Store in magic_links table
-// 5. Send email with verify link
-// 6. Return success message
+// Punkt 5 A: the answer must not tell a visitor whether an address belongs
+// to the profile. A matching and a non-matching address get the SAME 200 body
+// (OWNER_LOGIN_REQUEST_ACCEPTED_BODY); only a matching one gets a magic_links
+// row and a mail. Order:
+// 1. Validate input (400 invalid_email reveals nothing about the profile)
+// 2. Attempt limit — every attempt, right or wrong, per IP and per profile
+//    (services/owner-login-attempts.ts), before the address is looked at
+// 3. Issued-link limit: max 3 links per hour per profile, before the address
+//    is looked at
+// 4. Match against agent_knowledge.email (case-insensitive), or the confirmed
+//    address of this agent's verified owner (K5, below)
+// 5. On a match: create the link, send the mail (a failed send is logged and
+//    answered the same way)
 
-router.post("/api/agents/:id/request-magic-link", async (req: Request, res: Response) => {
+export const OWNER_LOGIN_REQUEST_ACCEPTED_MESSAGE =
+  "Hvis adressen er registrert for denne produsenten, har vi sendt en lenke.";
+// The /eier/:agentId?status=sent text (no-JS and JS path alike).
+export const OWNER_LOGIN_SENT_PAGE_TEXT =
+  "Hvis adressen er registrert for denne produsenten, har vi sendt en innloggingslenke. Sjekk e-posten din (også søppelpost). Lenken er gyldig i 7 dager.";
+export const OWNER_LOGIN_REQUEST_ACCEPTED_BODY = Object.freeze({
+  success: true,
+  message: OWNER_LOGIN_REQUEST_ACCEPTED_MESSAGE,
+});
+const OWNER_LOGIN_RATE_LIMITED_BODY = Object.freeze({
+  success: false,
+  error: "rate_limited",
+  message: "For mange innloggingsforsøk. Prøv igjen senere.",
+});
+const OWNER_LOGIN_INVALID_EMAIL_BODY = Object.freeze({
+  success: false,
+  error: "invalid_email",
+  message: "Vennligst oppgi en gyldig e-postadresse.",
+});
+const OWNER_LOGIN_INTERNAL_ERROR_BODY = Object.freeze({
+  success: false,
+  error: "internal_error",
+  message: "En feil oppstod. Prøv igjen senere.",
+});
+
+export interface OwnerLoginRequestResult {
+  status: number;
+  body: { success: boolean; error?: string; message: string };
+}
+
+export async function requestOwnerLoginLink(input: {
+  agentId: string;
+  email: unknown;
+  ip: string | undefined | null;
+}): Promise<OwnerLoginRequestResult> {
+  const id = String(input.agentId || "");
+  const email = input.email;
   try {
-    const { id } = req.params;
-    const { email } = req.body;
+    console.log(`[owner-portal] request-magic-link for agent ${id}, email: ${emailLogLabel(email)}`);
 
-    console.log(`[owner-portal] POST request-magic-link for agent ${id}, email: ${emailLogLabel(email)}`);
-
-    // Validate input
+    // 1. Validate input
     if (!email || typeof email !== "string" || !email.includes("@")) {
-      return res.status(400).json({
-        success: false,
-        error: "invalid_email",
-        message: "Vennligst oppgi en gyldig e-postadresse.",
-      });
+      return { status: 400, body: { ...OWNER_LOGIN_INVALID_EMAIL_BODY } };
+    }
+
+    // 2. Attempt limit (all attempts, right and wrong), before the address is
+    // looked at: over either limit, every address gets the same 429.
+    if (!takeOwnerLoginAttempt(input.ip, id)) {
+      console.log(`[owner-portal] Attempt limit reached for ${id}`);
+      return { status: 429, body: { ...OWNER_LOGIN_RATE_LIMITED_BODY } };
     }
 
     const db = getDb();
 
-    // 1. Rate-limit check, BEFORE the address is looked at: over the limit,
+    // 3. Issued-link limit, BEFORE the address is looked at: over the limit,
     // every address gets the same 429, so the limit itself does not tell a
     // visitor which address belongs to the profile.
     // created_at is stored as an ISO-8601 string (now.toISOString(), e.g.
@@ -212,14 +255,10 @@ router.post("/api/agents/:id/request-magic-link", async (req: Request, res: Resp
       console.log(
         `[owner-portal] Rate limited for ${id}: ${recentCount.count} requests in last hour`
       );
-      return res.status(429).json({
-        success: false,
-        error: "rate_limited",
-        message: "For mange innloggingsforsøk. Prøv igjen senere.",
-      });
+      return { status: 429, body: { ...OWNER_LOGIN_RATE_LIMITED_BODY } };
     }
 
-    // 2. Check if email matches agent's registered email + load agent name
+    // 4. Check if email matches agent's registered email + load agent name
     const agentKnowledge = db
       .prepare("SELECT email FROM agent_knowledge WHERE agent_id = ?")
       .get(id) as any;
@@ -232,34 +271,31 @@ router.post("/api/agents/:id/request-magic-link", async (req: Request, res: Resp
     // (agent_claims.claimant_email, status 'verified'), often because the one
     // on the profile was wrong — and approval never touches
     // agent_knowledge.email. That confirmed address logs in too, for THIS
-    // agent only. Any other address gets the same 404 as before. The link goes
-    // to the confirmed address (normalized), not to the typed variant of it.
+    // agent only. The link goes to the confirmed address (normalized), not to
+    // the typed variant of it.
     const knowledgeMatch =
       !!agentKnowledge &&
       !!agentKnowledge.email &&
       agentKnowledge.email.toLowerCase() === email.toLowerCase();
-    const claimantEmail = knowledgeMatch ? null : verifiedClaimantEmailFor(String(id), email);
+    const claimantEmail = knowledgeMatch ? null : verifiedClaimantEmailFor(id, email);
 
     if (!knowledgeMatch && !claimantEmail) {
+      // Punkt 5 A: no row, no mail — and the same answer as a match.
       console.log(
         `[owner-portal] Email mismatch for ${id}: provided=${emailLogLabel(email)}, registered=${emailLogLabel(agentKnowledge?.email)}`
       );
-      return res.status(404).json({
-        success: false,
-        error: "email_not_associated",
-        message: "Den e-posten er ikke registrert for denne produsenten.",
-      });
+      return { status: 200, body: { ...OWNER_LOGIN_REQUEST_ACCEPTED_BODY } };
     }
 
     const agentName: string = (agentRow && agentRow.name) ? String(agentRow.name) : "din profil";
 
-    // 3 + 4. Generate secure token, insert into magic_links (shared helper)
+    // 5. Generate secure token, insert into magic_links (shared helper)
     const recipient = claimantEmail ?? email;
-    const { linkId, verifyUrl } = createOwnerLoginLink(String(id), recipient, "request");
+    const { linkId, verifyUrl } = createOwnerLoginLink(id, recipient, "request");
 
     console.log(`[owner-portal] Created magic link ${linkId} for ${id}`);
 
-    // 5. Send email — agent-name aware template per Phase 5.4a M2 spec B2
+    // Send email — agent-name aware template per Phase 5.4a M2 spec B2
     const emailResult = await emailService.sendOwnerMagicLink({
       to: recipient,
       agentName,
@@ -267,28 +303,30 @@ router.post("/api/agents/:id/request-magic-link", async (req: Request, res: Resp
     });
 
     if (!emailResult.success) {
+      // Logged, but answered like every other address (punkt 5 A).
       console.error(`[owner-portal] Failed to send magic link email to ${emailLogLabel(email)}`);
-      return res.status(500).json({
-        success: false,
-        error: "email_send_failed",
-        message: "Kunne ikke sende e-post. Prøv igjen senere.",
-      });
+    } else {
+      console.log(`[owner-portal] Magic link sent to ${emailLogLabel(email)}`);
     }
-
-    // 6. Success
-    console.log(`[owner-portal] Magic link sent to ${emailLogLabel(email)}`);
-    return res.json({
-      success: true,
-      message: "Sjekk e-posten din for innloggings-link.",
-    });
+    return { status: 200, body: { ...OWNER_LOGIN_REQUEST_ACCEPTED_BODY } };
   } catch (error) {
     console.error("[owner-portal] Error in request-magic-link:", error);
-    return res.status(500).json({
-      success: false,
-      error: "internal_error",
-      message: "En feil oppstod. Prøv igjen senere.",
-    });
+    return { status: 500, body: { ...OWNER_LOGIN_INTERNAL_ERROR_BODY } };
   }
+}
+
+// ─────────────────────────────────────────────────────────────────
+// POST /api/agents/:id/request-magic-link
+// ─────────────────────────────────────────────────────────────────
+// See requestOwnerLoginLink above. Same 200 body for every valid address.
+
+router.post("/api/agents/:id/request-magic-link", async (req: Request, res: Response) => {
+  const out = await requestOwnerLoginLink({
+    agentId: String(req.params.id || ""),
+    email: req.body ? (req.body as any).email : undefined,
+    ip: req.ip,
+  });
+  return res.status(out.status).json(out.body);
 });
 
 // ─────────────────────────────────────────────────────────────────
@@ -1446,10 +1484,12 @@ router.get("/eier/:agentId", (req: Request, res: Response) => {
     const reason = String(req.query.reason || "");
     let alert = "";
     if (status === "sent") {
-      alert = `<div class="ep-alert ep-alert-ok" role="status">Vi har sendt deg en innloggingslenke. Sjekk e-posten din (også søppelpost). Lenken er gyldig i 7 dager.</div>`;
+      // Punkt 5 A: neutral — the same text whether or not the address matched.
+      alert = `<div class="ep-alert ep-alert-ok" role="status">${escapeHtml(OWNER_LOGIN_SENT_PAGE_TEXT)}</div>`;
     } else if (status === "error") {
       const msg = reason === "rate_limited"
         ? "For mange innloggingsforsøk. Prøv igjen om en time."
+        // Old URLs only: request-magic-link no longer answers email_not_associated (punkt 5 A).
         : reason === "email_not_associated"
           ? "Den e-posten er ikke registrert for denne produsenten. Kontakt kontakt@rettfrabonden.com hvis du tror dette er feil."
           : reason === "invalid_email"
@@ -1529,9 +1569,10 @@ router.get("/eier/:agentId", (req: Request, res: Response) => {
 });
 
 // ─────────────────────────────────────────────────────────────────
-// POST /eier/:agentId/request — graceful-degradation fallback that calls
-// the JSON request-magic-link endpoint and re-renders the form with
-// status feedback. Lets the form work for users without JS.
+// POST /eier/:agentId/request — graceful-degradation fallback for users
+// without JS. Calls requestOwnerLoginLink directly (no HTTP call to the app's
+// own public URL) with the visitor's IP, and redirects back to the form with
+// status feedback: ?status=sent for every accepted address, matching or not.
 // ─────────────────────────────────────────────────────────────────
 router.post("/eier/:agentId/request", express.urlencoded({ extended: false }), async (req: Request, res: Response) => {
   const agentId = String((req.params as any).agentId || "");
@@ -1541,17 +1582,11 @@ router.post("/eier/:agentId/request", express.urlencoded({ extended: false }), a
     return res.redirect(303, `${base}?status=error&reason=invalid_email`);
   }
   try {
-    const url = `${req.protocol}://${req.get("host")}/api/agents/${encodeURIComponent(agentId)}/request-magic-link`;
-    const resp = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email }),
-    });
-    const body: any = await resp.json().catch(() => ({}));
-    if (resp.ok && body && body.success) {
+    const out = await requestOwnerLoginLink({ agentId, email, ip: req.ip });
+    if (out.status === 200 && out.body.success) {
       return res.redirect(303, `${base}?status=sent`);
     }
-    const reason = (body && body.error) || "internal_error";
+    const reason = out.body.error || "internal_error";
     return res.redirect(303, `${base}?status=error&reason=${encodeURIComponent(reason)}`);
   } catch (err) {
     console.error("[owner-portal] POST /eier/:agentId/request error:", err);

@@ -28,7 +28,8 @@
  *   (login)  request-magic-link accepts the verified claimant's address
  *            (normalized) and still agent_knowledge.email; refuses an unrelated
  *            address, a pending_review / code_sent / rejected claim's address
- *            and a verified claimant of ANOTHER agent with the same 404 body.
+ *            and a verified claimant of ANOTHER agent with no mail and no
+ *            link — and the same 200 body as a match (punkt 5 A).
  *   (rate)   the approval is not held by the visitor limit; its link counts
  *            toward that limit, which still holds for visitors.
  *   (owner)  an existing owner is not mailed and keeps its claim and login.
@@ -112,6 +113,11 @@ export async function runRfbClaimK5GratulererTests(opts: { log?: boolean } = {})
     delete require.cache[require.resolve("./admin-agents")];
     const adminAgentsRouter = require("./admin-agents").default as any;
     const ownerPortal = require("./owner-portal") as typeof import("./owner-portal");
+    // Punkt 5 A: the per-IP attempt limit (10 an hour) counts every request
+    // this suite sends from 127.0.0.1 — clear it per block so the suite tests
+    // the link logic, not that limit (owner-login-likt-svar.test.ts does).
+    const { __resetOwnerLoginAttemptsForTesting: resetAttempts } =
+      require("../services/owner-login-attempts") as typeof import("../services/owner-login-attempts");
     const { maskEmail } = require("../services/gardssalg-claim") as typeof import("../services/gardssalg-claim");
     {
       const express = require("express");
@@ -403,7 +409,8 @@ export async function runRfbClaimK5GratulererTests(opts: { log?: boolean } = {})
 
     // ══ (login) the /eier login accepts the confirmed address ═════════════
     {
-      const NOT_ASSOCIATED = { success: false, error: "email_not_associated", message: "Den e-posten er ikke registrert for denne produsenten." };
+      const ACCEPTED = { success: true, message: "Hvis adressen er registrert for denne produsenten, har vi sendt en lenke." };
+      resetAttempts();
       db.prepare("DELETE FROM magic_links WHERE agent_id = 'k5-a' AND id NOT LIKE 'mlsess_%'").run(); // a clean rate-limit window
 
       let before = mails.length;
@@ -421,7 +428,8 @@ export async function runRfbClaimK5GratulererTests(opts: { log?: boolean } = {})
       const k = await requestLink("k5-a", "post@k5-a.example.test");
       eq([k.status, mails.length, mails[mails.length - 1]?.to], [200, before + 1, "post@k5-a.example.test"], "login: agent_knowledge.email still works");
 
-      // Refused: same 404 body for each, no mail, no row.
+      // Refused: no mail, no row — and the same 200 body as a match (punkt 5 A).
+      resetAttempts();
       agent("k5-other", "Annen Gård", "post@k5-other.example.test");
       claim("k5-other", "eier@k5-other.example.test", "verified", { token: "claim_k5_other" });
       claim("k5-a", "venter@k5.example.test", "pending_review", { reason: "no_known_email" });
@@ -440,20 +448,24 @@ export async function runRfbClaimK5GratulererTests(opts: { log?: boolean } = {})
         const mBefore = mails.length;
         const rows = linkCount("k5-a");
         const r = await requestLink("k5-a", addr);
-        eq([r.status, r.json], [404, NOT_ASSOCIATED], `login: ${label} → 404 email_not_associated, same body`);
+        eq([r.status, r.json], [200, ACCEPTED], `login: ${label} → 200, the same body as a match`);
         ok(mails.length === mBefore && linkCount("k5-a") === rows, `login: ${label} → no mail, no link`);
       }
       eq((await requestLink("k5-other", "eier@k5-other.example.test")).status, 200, "login: … that other agent's owner still logs in on their own profile");
 
       // A profile with no agent_knowledge row (no farm e-mail): its approved owner can log in.
+      resetAttempts();
       agent("k5-noknow", "Gård uten e-post", null);
       claim("k5-noknow", "eier@k5-noknow.example.test", "verified", { token: "claim_k5_noknow" });
       eq((await requestLink("k5-noknow", "eier@k5-noknow.example.test")).status, 200, "login: no agent_knowledge row — the verified owner's address → 200");
-      eq((await requestLink("k5-noknow", "fremmed@example.test")).json, NOT_ASSOCIATED, "login: … any other address → the same 404");
+      const noknowBefore = mails.length;
+      eq((await requestLink("k5-noknow", "fremmed@example.test")).json, ACCEPTED, "login: … any other address → the same 200 body");
+      eq([mails.length, linkCount("k5-noknow")], [noknowBefore, 1], "login: … and no mail, no new link");
     }
 
     // ══ (rate) the visitor limit vs the admin approval ════════════════════
     {
+      resetAttempts();
       const iso = new Date().toISOString();
       const insLink = db.prepare("INSERT INTO magic_links (id, email, token, agent_id, used, created_at, expires_at) VALUES (?, ?, ?, ?, 0, ?, ?)");
       agent("k5-b", "Gård B", "post@k5-b.example.test");
@@ -479,6 +491,7 @@ export async function runRfbClaimK5GratulererTests(opts: { log?: boolean } = {})
 
     // ══ (owner) an existing owner is not mailed ════════════════════════════
     {
+      resetAttempts();
       agent("k5-own", "Gård Eid", "post@k5-own.example.test", { claimedAt: "2026-05-01T08:00:00.000Z" });
       const ownerClaim = claim("k5-own", "eier@k5-own.example.test", "verified", { token: "claim_k5_own" });
       const ownerBefore = JSON.stringify(db.prepare("SELECT * FROM agent_claims WHERE id = ?").get(ownerClaim));
@@ -497,6 +510,7 @@ export async function runRfbClaimK5GratulererTests(opts: { log?: boolean } = {})
     failures.push(`rfb-claim-k5-gratulerer: unexpected error: ${err instanceof Error ? (err.stack || err.message) : String(err)}`);
   } finally {
     if (server) await new Promise<void>((resolve) => server!.close(() => resolve()));
+    try { (require("../services/owner-login-attempts") as typeof import("../services/owner-login-attempts")).__resetOwnerLoginAttemptsForTesting(); } catch { /* ignore */ }
     emailSvc.isConfigured = origConfigured;
     emailSvc.transporter = origTransporter;
     for (const [k, v] of Object.entries(savedEnv)) {

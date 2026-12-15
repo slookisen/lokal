@@ -305,6 +305,8 @@ export async function runOwnerUnifiedSessionS1b5Tests(opts: { log?: boolean } = 
       db.prepare("DELETE FROM magic_links WHERE agent_id = 'ag-self' AND id NOT LIKE 'mlsess_%' AND token != 'tok-self'").run();
       const sess = db.prepare("SELECT COUNT(*) AS n FROM magic_links WHERE agent_id = 'ag-self' AND id LIKE 'mlsess_%'").get() as any;
       assertEq(sess.n, 3, "one-50: three /selger logins opened three session rows");
+      // Punkt 5 A: an empty per-IP attempt limit, so this tests the link logic only.
+      (require("../services/owner-login-attempts") as typeof import("../services/owner-login-attempts")).__resetOwnerLoginAttemptsForTesting();
       const rl = await req("POST", "/api/agents/ag-self/request-magic-link", { json: { email: "self@self.no" } });
       assertEq(rl.status, 200, "one-51: session rows are not counted by the request-magic-link rate limit");
       delete process.env.OWNER_UNIFIED_SESSION_ENABLED;
