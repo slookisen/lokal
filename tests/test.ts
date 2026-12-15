@@ -52530,6 +52530,27 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-11-06-rfb-krav-for-portal-og-okter-ved-eierskifte, slice 6
+// (punkt 4 A): a rule-1 code to a free-mail farm address gives ownership but
+// withholds the «Verifisert» badge (like P2); the owner's «Bestillinger» card
+// says why. Pins getDb() to its own in-memory DB and stubs the e-mail
+// transporter (restored in finally) — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-06 slice 6: rule-1 free-mail claim withholds the badge ──");
+  try {
+    const { runRfbClaimGratisEpostMerkeTests } = require("../src/routes/rfb-claim-gratis-epost-merke.test") as
+      typeof import("../src/routes/rfb-claim-gratis-epost-merke.test");
+    const gm = await runRfbClaimGratisEpostMerkeTests({ log: false });
+    passed += gm.passed;
+    failed += gm.failed;
+    for (const f of gm.failures) failures.push("rfb-claim-gratis-epost-merke: " + f);
+    console.log(`  rfb-claim-gratis-epost-merke: ${gm.passed} passed, ${gm.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-claim-gratis-epost-merke: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-10-30-rfb-eierkrav-automatisk-vurdering-og-ettklikk, slice A
 // (record-only): the owner-claim auto-assessment (claim-assessment.ts) behind
 // CLAIM_AUTO_ASSESSMENT_ENABLED. Unit block: all network/clock stubbed, pure.

@@ -44,7 +44,12 @@ export type ClaimRecommendation =
   | "needs_review"
   /** Slice 1b: the address the code would go to is the known e-mail of more
    *  than one RFB profile (KnowledgeService.isSharedKnownEmail) → no code. */
-  | "shared_address";
+  | "shared_address"
+  /** Slice 6 (punkt 4 A, dev-request 2026-11-06-rfb-krav-for-portal-og-okter-
+   *  ved-eierskifte): a rule-1 code went to the profile's known farm address,
+   *  and that address is on a free-mail domain → ownership with the code, but
+   *  no «Verifisert» badge until an admin has confirmed the farm. */
+  | "farm_email_free_mail";
 
 /** Norwegian text for the admin notice and the queue: the rule, and what
  *  Daniel can do about it. */
@@ -61,6 +66,8 @@ export const CLAIM_RECOMMENDATION_LABELS: Record<ClaimRecommendation, string> = 
     "Ingen regel slo til. Vurder manuelt mot uavhengige kilder (nettside, Brreg, Bondens marked, telefon).",
   shared_address:
     "Delt adresse: e-postadressen koden ville gått til, er kjent e-post på flere RFB-profiler. Ingen kode er sendt. Bekreft hvilken gård kravet gjelder (telefon, egen nettside, Brreg) før du godkjenner.",
+  farm_email_free_mail:
+    "Regel 1 med gratis e-post: koden gikk til gårdens kjente adresse, men den er en gratis e-postadresse. Eierskapet gis med koden; merket «Verifisert» holdes tilbake til gården er bekreftet (telefon, egen nettside, Brreg eller Bondens marked).",
 };
 
 /**

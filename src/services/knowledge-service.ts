@@ -1951,13 +1951,20 @@ class KnowledgeService {
       // whoever enters the code proves that mailbox (recommendation records
       // which rule sent it; grantClaimOwnership reads it for P2).
       const recipient = domainRoute ? claimantEmail : farmEmail!;
+      // Slice 6 (punkt 4 A): a rule-1 code to a known farm address on a
+      // free-mail domain proves that mailbox, not the farm — recorded so
+      // grantClaimOwnership withholds the badge (claimCodeRouteOf still maps
+      // it to "farm_email", so the claimant's response and e-mail are as before).
+      const recipientDomain = domainRoute ? null : emailDomain(recipient);
+      const recommendation: ClaimRecommendation | null = domainRoute
+        ?? (recipientDomain && isFreeMailDomain(recipientDomain) ? "farm_email_free_mail" : null);
       const id = uuid();
       const code = this.generateVerificationCode();
       const expiresAt = new Date(Date.now() + CLAIM_CODE_VALID_HOURS * 60 * 60 * 1000).toISOString();
       db.prepare(`
         INSERT INTO agent_claims (id, agent_id, claimant_name, claimant_email, claimant_phone, verification_method, verification_code, status, source, expires_at, created_at, code_sent_to, failed_attempts, recommendation)
         VALUES (?, ?, ?, ?, ?, 'email', ?, 'code_sent', ?, ?, ?, ?, 0, ?)
-      `).run(id, agentId, opts.claimantName, claimantEmail, opts.claimantPhone || null, code, opts.source || 'organic', expiresAt, now, recipient, domainRoute);
+      `).run(id, agentId, opts.claimantName, claimantEmail, opts.claimantPhone || null, code, opts.source || 'organic', expiresAt, now, recipient, recommendation);
       return {
         kind: "code_sent", claimId: id, verificationCode: code, recipient, via: domainRoute ?? "farm_email",
         expiresAt, resendAvailableAt: claimResendAvailableAt({ created_at: now, resend_count: 0 }),
@@ -2229,8 +2236,15 @@ class KnowledgeService {
     const viaRow = db.prepare("SELECT recommendation FROM agent_claims WHERE id = ?").get(claimId) as
       { recommendation: string | null } | undefined;
     const domainCodeOnly = claimedVia === "claim" && viaRow?.recommendation === "domain_code_sent";
+    // Slice 6 (punkt 4 A, dev-request 2026-11-06-rfb-krav-for-portal-og-okter-
+    // ved-eierskifte): the same for a rule-1 code that went to a known farm
+    // address on a free-mail domain — ownership yes, badge only after an
+    // admin has confirmed the farm. An admin approval is not touched.
+    const freeMailFarmCode = claimedVia === "claim" && viaRow?.recommendation === "farm_email_free_mail";
     if (domainCodeOnly) {
       console.log(`[claim-verify:domain-rule] withheld is_verified badge for ${claim.agent_id}: P2 claim ${claimId} (domain answers on HTTPS, not tied to the profile)`);
+    } else if (freeMailFarmCode) {
+      console.log(`[claim-verify:free-mail-rule] withheld is_verified badge for ${claim.agent_id}: claim ${claimId} (rule 1 code went to a free-mail address)`);
     } else if (claimedAgent?.origin !== "self_registered") {
       db.prepare("UPDATE agents SET is_verified = 1 WHERE id = ?").run(claim.agent_id);
     } else {
