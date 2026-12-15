@@ -5675,7 +5675,8 @@ export function buildProducerPageTitle(
   agentName: string,
   cityName: string,
   lang: Lang,
-  updatedAtDate: Date | null
+  updatedAtDate: Date | null,
+  now: Date = new Date()
 ): string {
   let suffix: string;
   if (cityName) {
@@ -5689,7 +5690,7 @@ export function buildProducerPageTitle(
   // — Lokal matprodusent i Malm» → «Tverås Gårdsmat — Lokal matprodusent i
   // Malm». Only when the city suffix is actually added; otherwise unchanged.
   const titleName = cityName ? nameForPlaceSentence(agentName, cityName) : agentName;
-  return `${titleName}${suffix}${titleFreshnessSuffix(updatedAtDate)}`;
+  return `${titleName}${suffix}${titleFreshnessSuffix(updatedAtDate, now, 30, lang)}`;
 }
 
 /**

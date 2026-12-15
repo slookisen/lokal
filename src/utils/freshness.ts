@@ -90,6 +90,11 @@ export function formatMonthYearNo(d: Date): string {
   return `${NB_MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
 }
 
+/** English month-year for the <title> freshness suffix, e.g. "May 2026" (UTC). */
+export function formatMonthYearEn(d: Date): string {
+  return `${EN_MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+}
+
 /**
  * If updatedAt is within `windowDays` (default 30) of `now`, return the
  * "(oppdatert <month> <year>)" suffix for the page <title>. Otherwise "".
@@ -100,11 +105,13 @@ export function formatMonthYearNo(d: Date): string {
 export function titleFreshnessSuffix(
   updatedAt: Date | null,
   now: Date = new Date(),
-  windowDays: number = 30
+  windowDays: number = 30,
+  lang: string = "no"
 ): string {
   if (!updatedAt) return "";
   const diffDays = (now.getTime() - updatedAt.getTime()) / 86400000;
   if (diffDays < 0 || diffDays > windowDays) return "";
+  if (lang === "en") return ` (updated ${formatMonthYearEn(updatedAt)})`;
   return ` (oppdatert ${formatMonthYearNo(updatedAt)})`;
 }
 
