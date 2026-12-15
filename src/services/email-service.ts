@@ -2469,6 +2469,9 @@ export type GardssalgOutreachTemplate =
   // dev-request 2026-11-15-opplevagent-fem-henvendelser (A2): round 2 and round 3.
   | "personal-v5-round2"
   | "personal-v5-round3"
+  // dev-request 2026-12-13-oppfolgingstekster-uten-loftet-rfb-og-opplevagent-runde-2-3 (S2): rounds 2 and 3 for new sends.
+  | "personal-v8-round2"
+  | "personal-v8-round3"
   // dev-request 2026-11-15-opplevagent-fem-henvendelser (A3): round 4.
   | "personal-v6-round4"
   // dev-request 2026-12-08-opplevagent-ny-forste-henvendelse-synlighet: round 1 (replaces E for new sends).
@@ -2684,6 +2687,8 @@ export const GARDSSALG_OUTREACH_FOLLOWUP_TEMPLATES: ReadonlySet<string> = new Se
   "personal-v4-followup",
   "personal-v5-round2",
   "personal-v5-round3",
+  "personal-v8-round2",
+  "personal-v8-round3",
   "personal-v6-round4",
 ]);
 
@@ -2734,6 +2739,85 @@ export function renderGardssalgOutreachRound3(
     `Slik behandler jeg opplysningene: https://opplevagent.no/personvern`,
   ];
   return { subject: gardssalgOutreachFollowupSubject(providerName, ctx), text: paragraphs.join("\n\n") };
+}
+
+// ─── Gårdssalg outreach rounds 2 and 3 without the promise (dev-request
+// 2026-12-13-oppfolgingstekster-uten-loftet-rfb-og-opplevagent-runde-2-3, S2) ──
+//
+// Texts «Opplevagent, runde 2» and «Opplevagent, runde 3» from marketing-drafts/
+// 2026-12-13-oppfolgingstekster-rfb-andre-henvendelse-og-opplevagent-runde-2-3.md, approved by
+// Daniel 2026-12-13 and used VERBATIM: only {måned}, {navn}, {profileUrl} and {eier_url}
+// are substituted. They replace personal-v5-round2/-round3 for new sends (those stay in the
+// types and the measurement for history). Sent like every follow-up: plain text,
+// `Re: <first subject>` in the first mail's thread when it exists. Neither text contains a
+// promise sentence, so neither is in GARDSSALG_OUTREACH_PROMISE_TEMPLATES.
+
+/** Approved round-2 text with its placeholders, character for character as in the markdown fence. */
+export const GARDSSALG_OUTREACH_V8_ROUND2_TEXT = `Hei igjen,
+
+Jeg skrev til dere {måned} om {navn} på Opplevagent. Siden er gratis markedsføring for dere. Jeg har bygget Opplevagent som en kunnskapsbase, så folk som leter etter et sted å besøke, kan finne dere når de søker på Google eller spør ChatGPT og lignende tjenester. Siden deres ligger her:
+
+{profileUrl}
+
+Gi gjerne en tilbakemelding om dere ønsker noe endret, eller om det ser bra ut slik det står nå. Skriv også gjerne om dere tar imot besøk, så fører jeg det inn.
+
+Det koster ingenting å stå der. Vil dere ikke være med, svarer dere «fjern», så tar jeg siden ned innen et døgn.
+
+Vennlig hilsen
+Daniel Fredriksen
+Opplevagent
+
+Slik behandler jeg opplysningene: https://opplevagent.no/personvern`;
+
+/** Approved round-3 text with its placeholders, character for character as in the markdown fence. */
+export const GARDSSALG_OUTREACH_V8_ROUND3_TEXT = `Hei igjen,
+
+Jeg har skrevet til dere før om {navn} på Opplevagent. Siden er gratis markedsføring for dere. Jeg har bygget Opplevagent som en kunnskapsbase, så folk som leter etter et sted å besøke, kan finne dere når de søker på Google eller spør ChatGPT og lignende tjenester. Siden deres ligger her:
+
+{profileUrl}
+
+Gi gjerne en tilbakemelding om dere ønsker noe endret, eller om det ser bra ut slik det står nå. Et kort svar på denne e-posten er nok. Dere kan også rette alt selv, uten passord: {eier_url}
+
+Det koster ingenting å stå der. Vil dere ikke være med, svarer dere «fjern», så tar jeg siden ned innen et døgn.
+
+Vennlig hilsen
+Daniel Fredriksen
+Opplevagent
+
+Slik behandler jeg opplysningene: https://opplevagent.no/personvern`;
+
+function fillGardssalgOutreachV8(text: string, fields: Record<string, string>): string {
+  // One pass: a substituted value is never scanned for placeholders again.
+  return text.replace(/\{(måned|navn|profileUrl|eier_url)\}/g, (m, k: string) => (k in fields ? fields[k] : m));
+}
+
+/** personal-v8-round2 — second contact without the promise; no owner link. */
+export function renderGardssalgOutreachV8Round2(
+  providerName: string,
+  profileUrl: string,
+  ctx: GardssalgOutreachRenderCtx = {},
+): { subject: string; text: string; html?: string } {
+  if (!ctx.monthPhrase) throw new Error("renderGardssalgOutreachV8Round2: monthPhrase is required");
+  const text = fillGardssalgOutreachV8(GARDSSALG_OUTREACH_V8_ROUND2_TEXT, {
+    "måned": ctx.monthPhrase,
+    navn: cleanOutreachProviderName(providerName),
+    profileUrl,
+  });
+  return { subject: gardssalgOutreachFollowupSubject(providerName, ctx), text };
+}
+
+/** personal-v8-round3 — third contact without the promise; with the owner link. */
+export function renderGardssalgOutreachV8Round3(
+  providerName: string,
+  profileUrl: string,
+  ctx: GardssalgOutreachRenderCtx = {},
+): { subject: string; text: string; html?: string } {
+  const text = fillGardssalgOutreachV8(GARDSSALG_OUTREACH_V8_ROUND3_TEXT, {
+    navn: cleanOutreachProviderName(providerName),
+    profileUrl,
+    eier_url: ctx.eierUrl ?? profileUrl.replace("/kategori/gardssalg/produsent/", "/kategori/gardssalg/eier/"),
+  });
+  return { subject: gardssalgOutreachFollowupSubject(providerName, ctx), text };
 }
 
 // ─── Gårdssalg outreach round 4 (dev-request 2026-11-15-opplevagent-fem-henvendelser, A3) ──
@@ -2875,6 +2959,8 @@ export function renderGardssalgOutreachVariant(
   if (template === "personal-v4-followup") return renderGardssalgOutreachV4Followup(providerName, profileUrl, ctx);
   if (template === "personal-v5-round2") return renderGardssalgOutreachRound2(providerName, profileUrl, ctx);
   if (template === "personal-v5-round3") return renderGardssalgOutreachRound3(providerName, profileUrl, ctx);
+  if (template === "personal-v8-round2") return renderGardssalgOutreachV8Round2(providerName, profileUrl, ctx);
+  if (template === "personal-v8-round3") return renderGardssalgOutreachV8Round3(providerName, profileUrl, ctx);
   if (template === "personal-v6-round4") return renderGardssalgOutreachRound4(providerName, profileUrl, ctx);
   if (template === "personal-v7-synlighet") return renderGardssalgOutreachSynlighetFirst(providerName, profileUrl, ctx);
   if (template === "personal") return renderGardssalgOutreachPersonal(providerName, profileUrl);
@@ -2898,6 +2984,8 @@ const GARDSSALG_OUTREACH_TEMPLATE_NAMES: ReadonlySet<string> = new Set<Gardssalg
   "personal-v4-followup",
   "personal-v5-round2",
   "personal-v5-round3",
+  "personal-v8-round2",
+  "personal-v8-round3",
   "personal-v6-round4",
   "personal-v7-synlighet",
 ]);

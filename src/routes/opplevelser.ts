@@ -20454,8 +20454,10 @@ export const GARDSSALG_OUTREACH_TEMPLATE_BY_ROUND: Readonly<Record<number, Gards
   // A2: round 2 is the new text without the promise sentence (replaces F for new sends);
   // round 3 is its own text. A3: round 4 approved by Daniel 2026-12-05 and is the last
   // round (cap 4); there is no round 5.
-  2: "personal-v5-round2",
-  3: "personal-v5-round3",
+  // 2026-12-13-oppfolgingstekster-uten-loftet (S2): rounds 2 and 3 are the new texts
+  // (personal-v8-*); personal-v5-round2/-round3 are no longer sent. Rollback: back to them.
+  2: "personal-v8-round2",
+  3: "personal-v8-round3",
   4: "personal-v6-round4",
 };
 

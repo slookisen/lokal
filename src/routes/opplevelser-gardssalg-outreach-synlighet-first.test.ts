@@ -201,7 +201,7 @@ export function runOpplevelserGardssalgOutreachSynlighetFirstTests(opts: { log?:
       // Rounds 2–4: same text whatever the first template; subject = Re: <first subject>,
       // and without a usable first mail the subject A of the text the producer got first.
       const followCtx = { monthPhrase: "i desember", eierUrl, producerType: "sideri" };
-      for (const t of ["personal-v5-round2", "personal-v5-round3", "personal-v6-round4"] as const) {
+      for (const t of ["personal-v5-round2", "personal-v5-round3", "personal-v8-round2", "personal-v8-round3", "personal-v6-round4"] as const) {
         const base = email.renderGardssalgOutreachVariant(t, "Testgård AS", profileUrl, { ...followCtx, firstSubject: null });
         const afterNew = email.renderGardssalgOutreachVariant(t, "Testgård AS", profileUrl, { ...followCtx, firstSubject: null, firstTemplate: "personal-v7-synlighet" });
         const afterE = email.renderGardssalgOutreachVariant(t, "Testgård AS", profileUrl, { ...followCtx, firstSubject: null, firstTemplate: "personal-v4" });
@@ -226,7 +226,7 @@ export function runOpplevelserGardssalgOutreachSynlighetFirstTests(opts: { log?:
       }
       assertEq(
         [1, 2, 3, 4, 5].map((r) => m.GARDSSALG_OUTREACH_TEMPLATE_BY_ROUND[r] ?? null),
-        ["personal-v7-synlighet", "personal-v5-round2", "personal-v5-round3", "personal-v6-round4", null],
+        ["personal-v7-synlighet", "personal-v8-round2", "personal-v8-round3", "personal-v6-round4", null],
         "AK2-5: round 1 -> personal-v7-synlighet; rounds 2–4 unchanged; no round 5",
       );
       assertEq(
@@ -319,8 +319,8 @@ export function runOpplevelserGardssalgOutreachSynlighetFirstTests(opts: { log?:
       assertEq(
         elig.map((e) => [e.provider_id, e.eligible ? e.touch_round : e.reason, e.template ?? null]),
         [
-          ["syn-e", 2, "personal-v5-round2"],
-          ["syn-e-nothread", 2, "personal-v5-round2"],
+          ["syn-e", 2, "personal-v8-round2"],
+          ["syn-e-nothread", 2, "personal-v8-round2"],
           ["syn-fresh-a", 1, "personal-v7-synlighet"],
           ["syn-fresh-b", 1, "personal-v7-synlighet"],
         ],
@@ -330,8 +330,8 @@ export function runOpplevelserGardssalgOutreachSynlighetFirstTests(opts: { log?:
       assertEq(
         prep.selected.filter((s) => ids.includes(s.provider_id)).map((s) => [s.provider_id, s.template]).sort(),
         [
-          ["syn-e", "personal-v5-round2"],
-          ["syn-e-nothread", "personal-v5-round2"],
+          ["syn-e", "personal-v8-round2"],
+          ["syn-e-nothread", "personal-v8-round2"],
           ["syn-fresh-a", "personal-v7-synlighet"],
           ["syn-fresh-b", "personal-v7-synlighet"],
         ],
@@ -387,7 +387,7 @@ export function runOpplevelserGardssalgOutreachSynlighetFirstTests(opts: { log?:
       const eNoRows = filedOut("syn-e-nothread");
       assertEq(
         [r2E.status, r2E.template, r2E.threaded, eRows[1]?.subject, JSON.parse(eRows[1]?.raw_metadata ?? "{}").in_reply_to],
-        ["sent", "personal-v5-round2", true, "Re: Har vi riktig info om syn-e?", "<first-syn-e@resend.dev>"],
+        ["sent", "personal-v8-round2", true, "Re: Har vi riktig info om syn-e?", "<first-syn-e@resend.dev>"],
         "AK2-12: an E producer's round 2 threads on E's subject (unchanged)",
       );
       assertEq(
@@ -399,7 +399,7 @@ export function runOpplevelserGardssalgOutreachSynlighetFirstTests(opts: { log?:
       // Move the new first contacts past the cooldown: round 2 for them.
       expDb.prepare(`UPDATE experience_outreach_sent_log SET sent_at = ? WHERE provider_id IN ('syn-fresh-a', 'syn-fresh-b')`).run(daysAgoIso(45));
       const elig2: any[] = m.computeGardssalgOutreachSendEligibility(expDb, ["syn-fresh-a", "syn-fresh-b"], { skipRecipientDedupe: true });
-      assertEq(elig2.map((e) => [e.touch_round, e.template]), [[2, "personal-v5-round2"], [2, "personal-v5-round2"]], "AK2-14: after the new first contact, round 2 is personal-v5-round2");
+      assertEq(elig2.map((e) => [e.touch_round, e.template]), [[2, "personal-v8-round2"], [2, "personal-v8-round2"]], "AK2-14: after the new first contact, round 2 is personal-v8-round2");
       const r2A = await m.sendGardssalgOutreachToEligibleProvider(expDb, elig2[0], { template: elig2[0].template, isTest: false, source: "synlighet-first-test" });
       renameDryRun("dry-run-syn-fresh-a-r2");
       const r2B = await m.sendGardssalgOutreachToEligibleProvider(expDb, elig2[1], { template: elig2[1].template, isTest: false, source: "synlighet-first-test" });
@@ -407,7 +407,7 @@ export function runOpplevelserGardssalgOutreachSynlighetFirstTests(opts: { log?:
       const aRows = filedOut("syn-fresh-a");
       const bRows = filedOut("syn-fresh-b");
       const round2Expected = (slug: string) =>
-        email.renderGardssalgOutreachVariant("personal-v5-round2", slug, pUrl(slug), { monthPhrase: "tidligere denne måneden", firstSubject: null }).text;
+        email.renderGardssalgOutreachVariant("personal-v8-round2", slug, pUrl(slug), { monthPhrase: "tidligere denne måneden", firstSubject: null }).text;
       assertEq(
         [r2A.threaded, aRows[1]?.subject, JSON.parse(aRows[1]?.raw_metadata ?? "{}").in_reply_to],
         [true, "Re: Spørsmål om besøk hos syn-fresh-a", "<first-syn-fresh-a@resend.dev>"],
@@ -448,7 +448,7 @@ export function runOpplevelserGardssalgOutreachSynlighetFirstTests(opts: { log?:
       );
       assertEq(
         [meas.by_round["1"]?.sends, meas.by_round["1"]?.templates, meas.by_round["2"]?.templates],
-        [3, ["personal-v4", "personal-v7-synlighet"], ["personal-v5-round2"]],
+        [3, ["personal-v4", "personal-v7-synlighet"], ["personal-v8-round2"]],
         "AK3-6: by_round[1] counts the new template as a first contact next to E",
       );
     } catch (err) {
