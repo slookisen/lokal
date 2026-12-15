@@ -663,7 +663,7 @@ function sectionsNo(f: ForProdusenterFacts, registry: OwnerFeatureEntry[] = OWNE
       id: "pris", menu: "Pris", title: "Hva koster det?",
       intro: "",
       qa: [
-        { q: "Hva koster det?", a: pl ? rfbPriceAnswer("no", env) : "Det koster ingenting i dag. Rett fra Bonden tar ingen avgift for profilen eller for bestillinger. Hvis vi vil innføre eller endre en avgift, varsler vi deg minst 30 dager før, og den gjelder bare hvis du godtar den." },
+        { q: "Hva koster det?", a: pl ? rfbPriceAnswer("no") : "Det koster ingenting i dag. Rett fra Bonden tar ingen avgift for profilen eller for bestillinger. Hvis vi vil innføre eller endre en avgift, varsler vi deg minst 30 dager før, og den gjelder bare hvis du godtar den." },
         { q: "Binder jeg meg til noe?", a: "Nei. Du kan slå av bestillinger når som helst, og du kan be oss slette profilen." },
       ],
     },
@@ -853,7 +853,7 @@ function sectionsEn(f: ForProdusenterFacts, registry: OwnerFeatureEntry[] = OWNE
       id: "pris", menu: "Price", title: "What does it cost?",
       intro: "",
       qa: [
-        { q: "What does it cost?", a: pl ? rfbPriceAnswer("en", env) : "It costs nothing today. Rett fra Bonden charges no fee for your profile or for orders. If we want to introduce or change a fee, we will notify you at least 30 days in advance, and it only applies if you accept it." },
+        { q: "What does it cost?", a: pl ? rfbPriceAnswer("en") : "It costs nothing today. Rett fra Bonden charges no fee for your profile or for orders. If we want to introduce or change a fee, we will notify you at least 30 days in advance, and it only applies if you accept it." },
         { q: "Am I tied to anything?", a: "No. You can switch off orders at any time, and you can ask us to delete your profile." },
       ],
     },
@@ -1138,7 +1138,7 @@ export function renderForProdusenterPage(lang: Lang, canonicalUrl: string, facts
   </section>`;
   // T2 (P1-5): the greeting, at the bottom of the page.
   const greeting = loftet ? `
-    ${loftetGreetingHtml("rfb", en ? "en" : "no", opts.env, "fp-h-hilsen")}` : "";
+    ${loftetGreetingHtml("rfb", en ? "en" : "no", "fp-h-hilsen")}` : "";
   const content = `${hero}${menu}
   <main class="fp-main">${body}${closing}${greeting}
   </main>

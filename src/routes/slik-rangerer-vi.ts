@@ -16,27 +16,53 @@
 //   - discover() orders by calculateRelevance(): category 0.25, product 0.25,
 //     tags 0.15, skills 0.10, distance 0.15 (only with a place), then
 //     0.05 × trust score and 0.05 for «Verifisert av eier». The last two are
-//     at most 0.10 of a score capped at 1.0: «inntil en tidel».
+//     at most 0.10, but real scores are low (one matching category gives
+//     0.25), and producers that match equally differ ONLY by those two. So
+//     the page gives the profile no size: it says that the profile decides
+//     between equal matches and can outweigh some kilometres (0.10 is the
+//     distance term's value for about 13 km at the default 20 km radius).
 //   - A producer whose product list names the product asked for comes before
-//     one that only carries the category. A name match comes first, the
-//     nearest first when a place is given.
-//   - Lists without a search (getActiveAgents) are ordered by trust_score,
-//     then newest first. The trust score (trust-score-service.ts) is the
-//     weighted sum TRUST_SCORE_WEIGHTS; the page prints those weights from the
-//     constant itself.
+//     one that only carries the category.
+//   - A name search answers with the name matches alone. When only part of
+//     the name matches: at most ten, chosen by the number of name words
+//     matched and then trust_score; with a place the nearest first.
+//   - Lists without a search (getActiveAgents: the city and county pages,
+//     «Verifisert av eier», the API's producer list) are ordered by
+//     trust_score, then newest first. The trust score
+//     (trust-score-service.ts) is the weighted sum TRUST_SCORE_WEIGHTS; the
+//     page prints those weights from the constant itself.
+//   - Lists with their own order (routes/seo.ts): the front page's selection
+//     (trust score 0.35 or more; a verified claim first, then «Verifisert av
+//     eier», then trust score), the sales-channel pages («Verifisert av
+//     eier» first, trust score, name), the two «other producers» sections at
+//     the bottom of a profile (our own cross-check of the data,
+//     agent_knowledge.verification_status, first; then how much data we hold,
+//     enrichment_status; then RANDOM(); the category section puts other
+//     places before the profile's own), and network pages (name; trust score
+//     then name).
 //   - The shopping list and the offers search order by distance
-//     (catalog-offers.ts), as /kjopsvilkar already says.
+//     (catalog-offers.ts), as /kjopsvilkar already says; producers with the
+//     product come before producers that only match the category.
 //
-//   Opplevagent
-//   - Experiences (queryDiscoverExperiences): the text match first (more of
-//     the words, then a match in the title), then the data confidence, then
-//     whether the row has a price and a booking link, then the title. With a
-//     place: the nearest first. The category lists (CARD_ORDER): confidence,
-//     then the title.
-//   - Producers with farm sale (listGardssalgProviders /
-//     searchGardssalgProviders): by name; an exact name first when searching;
-//     the nearest first with a place. Whether the owner has taken over the
-//     profile does not move it.
+//   Opplevagent — the website and the AI surfaces order DIFFERENTLY, and the
+//   page says so:
+//   - The website's search (/sok: searchPublishedExperiences) and every list
+//     (CARD_ORDER): data confidence, then the title. Not by how well the text
+//     matches. Distance only when the visitor picks it («Avstand», «Nærmest
+//     deg først»), or searches by place alone. A search started from a
+//     category or county page shows the hits from there as a group of their
+//     own, first (splitBoostedRows in routes/experiences-seo.ts).
+//   - AI assistants (REST/MCP/A2A: queryDiscoverExperiences): the text match
+//     first (more of the words, then a match in the title), then the data
+//     confidence, then price and booking link, then the title. With a place:
+//     the nearest first. With added_since: the newest first.
+//   - Producers with farm sale: the website's list and search are by name
+//     (listGardssalgProviders, searchGardssalgProvidersByQuery). AI
+//     assistants (searchGardssalgProviders): an exact name first, then a name
+//     that starts with the query, then by name; the nearest first with a
+//     place. Whether the owner has taken over the profile does not move it.
+//   - Titles and names are compared as stored (SQLite's default collation),
+//     so the page says «etter tittel» / «etter navn», not «alfabetisk».
 //
 //   Both: no payment value is read by any of this code, and the platform sells
 //   no advertising.
@@ -64,7 +90,7 @@ export function slikRangererViMeta(site: "rfb" | "opplevagent", lang: Lang): { t
   if (site === "opplevagent") {
     return {
       title: "Slik rangerer vi",
-      description: "Slik sorterer Opplevagent treffene: etter hva du søker på og hvor du er. Ingen kan betale for plass, og vi selger ikke annonser.",
+      description: "Slik sorterer Opplevagent opplevelser og produsenter, på nettsiden og for AI-assistenter. Ingen kan betale for plass, og vi selger ikke annonser.",
     };
   }
   return lang === "en"
@@ -116,21 +142,29 @@ export function renderSlikRangererViRfb(lang: Lang, env: NodeJS.ProcessEnv = pro
   <section class="pv-sec" data-page="slik-rangerer-vi">
     <h2 id="search">When you search</h2>
     <p>Results are ordered by how well they match what you wrote: category, products and keywords. If you give a place, distance counts.</p>
-    <p>Producers who have listed the product you ask for come before those who are only in the right category. If you search for a producer by name, that producer comes first.</p>
-    <p>A small part of the order, up to one tenth, comes from the profile itself: whether the owner has taken it over, and how complete and active it is.</p>
+    <p>Producers whose product list has the product you ask for come before those who are only in the right category.</p>
+    <p>The profile counts too. If the owner has taken over the profile, and it is filled in and active, the producer comes higher. Between producers that match your search equally well, this decides the order, and it can outweigh a difference of some kilometres in distance.</p>
+    <p>If you search for a producer by name, that producer comes first. If only part of the name matches, we show up to ten producers: those with the most words of the name, and among those with equally many, the ones weighted highest (see the weights below). If you have given a place, the nearest come first.</p>
 
     <h2 id="lists">In lists without a search</h2>
-    <p>Profiles that the owner has taken over, filled in and keeps up to date come first. It also counts how often the profile is found, contacted and chosen, and whether orders have been picked up. If two profiles are otherwise equal, the newest comes first.</p>
+    <p>In the overviews of producers, for a town or a county for example, profiles come first when the owner has taken them over, they are filled in, and something has happened on them recently. It also counts how often the profile is found, contacted and chosen, and whether orders have been picked up. If two profiles are otherwise equal, the newest comes first.</p>
     <p>This is how the order in the lists is weighted:</p>
     <ul>
       ${trustWeightItems("en")}
     </ul>
+    <p>Some lists have their own rules:</p>
+    <ul>
+      <li>The selection on the front page shows profiles with a certain weighting or more. Profiles the owner has taken over come first there, and then the weighting decides.</li>
+      <li>In the list for each sales channel, profiles the owner has taken over come first. Then the weighting decides, and last the name.</li>
+      <li>At the bottom of a profile page we suggest other producers, from the same place and from the same category. Profiles whose details we have checked come first there, and then those we have the most details about. Between equal profiles the order is drawn at random each time. In the suggestions from the same category, producers from other places come before those from the same place.</li>
+      <li>On the pages of networks and markets, local branches are listed by name, and affiliated producers by weighting and then name.</li>
+    </ul>
 
     <h2 id="offers">Shopping list and offers</h2>
-    <p>In the shopping list and the offers search, offers are ordered by distance from the place you give. See the <a href="${terms}">terms of purchase</a>.</p>
+    <p>In the shopping list and the offers search, offers are ordered by distance from the place you give. Producers that have the product come before producers that are only in the right category. See the <a href="${terms}">terms of purchase</a>.</p>
 
     <h2 id="ai">AI assistants</h2>
-    <p>AI assistants get the results ordered in the same way as the website. What the assistant chooses to show you, it decides itself.</p>
+    <p>When an AI assistant searches for you, it gets the results ordered in the same way as the search on the website. If the assistant asks for producers that are new since a date, the newest come first. What the assistant chooses to show you, it decides itself.</p>
 
     <h2 id="equal">The same for everyone</h2>
     <p>All producers get the same tools, whatever their size. We try new tools with a few producers first, before everyone gets them. Taking over your profile is free. <a href="${producers}">For producers</a>.</p>
@@ -147,21 +181,29 @@ export function renderSlikRangererViRfb(lang: Lang, env: NodeJS.ProcessEnv = pro
   <section class="pv-sec" data-page="slik-rangerer-vi">
     <h2 id="sok">Når du søker</h2>
     <p>Treffene sorteres etter hvor godt de passer til det du skrev: kategori, varer og stikkord. Oppgir du et sted, teller avstanden.</p>
-    <p>Produsenter som har lagt inn varen du spør om, kommer foran dem som bare står i riktig kategori. Søker du på navnet til en produsent, kommer den først.</p>
-    <p>En liten del av rekkefølgen, inntil en tidel, kommer fra profilen selv: om eieren har tatt den over, og hvor utfylt og aktiv den er.</p>
+    <p>Produsenter som har varen du spør om i varelista si, kommer foran dem som bare står i riktig kategori.</p>
+    <p>Profilen teller også. Har eieren tatt over profilen, og er den utfylt og aktiv, kommer produsenten høyere. Mellom produsenter som passer like godt til søket, er det dette som avgjør rekkefølgen, og det kan veie tyngre enn noen kilometers forskjell i avstand.</p>
+    <p>Søker du på navnet til en produsent, kommer den først. Passer bare deler av navnet, viser vi inntil ti produsenter: dem med flest av ordene i navnet, og blant dem med like mange ord dem som er vektet høyest (se vektene under). Har du oppgitt et sted, kommer de nærmeste først.</p>
 
     <h2 id="lister">I lister uten søk</h2>
-    <p>Profiler som eieren har tatt over, fylt ut og holder oppdatert, kommer først. Det teller også hvor ofte profilen blir funnet, kontaktet og valgt, og om bestillinger er hentet. Er to profiler ellers like, kommer den nyeste først.</p>
+    <p>I oversiktene over produsenter, for eksempel for en by eller et fylke, kommer profiler først når eieren har tatt dem over, de er fylt ut, og det nylig har skjedd noe på dem. Det teller også hvor ofte profilen blir funnet, kontaktet og valgt, og om bestillinger er hentet. Er to profiler ellers like, kommer den nyeste først.</p>
     <p>Slik er rekkefølgen i listene vektet:</p>
     <ul>
       ${trustWeightItems("no")}
     </ul>
+    <p>Noen lister har egne regler:</p>
+    <ul>
+      <li>Utvalget på forsiden viser profiler med en viss vekting eller mer. Der kommer profiler som eieren har tatt over, først, og deretter avgjør vektingen.</li>
+      <li>I lista for hver salgskanal kommer profiler som eieren har tatt over, først. Deretter avgjør vektingen, og til slutt navnet.</li>
+      <li>Nederst på en profilside foreslår vi andre produsenter, fra samme sted og fra samme kategori. Der kommer profiler der vi har kontrollert opplysningene, først, og deretter dem vi har mest opplysninger om. Mellom like profiler trekkes rekkefølgen tilfeldig hver gang. I forslagene fra samme kategori står produsenter fra andre steder foran dem fra samme sted.</li>
+      <li>På sidene til nettverk og markeder står lokallag etter navn, og tilknyttede produsenter etter vekting og deretter navn.</li>
+    </ul>
 
     <h2 id="tilbud">Handleliste og tilbud</h2>
-    <p>I handlelisten og tilbudssøket sorteres tilbudene etter avstand fra stedet du oppgir. Se <a href="${terms}">kjøpsvilkårene</a>.</p>
+    <p>I handlelisten og tilbudssøket sorteres tilbudene etter avstand fra stedet du oppgir. Produsenter som har varen, kommer foran produsenter som bare står i riktig kategori. Se <a href="${terms}">kjøpsvilkårene</a>.</p>
 
     <h2 id="ai">AI-assistenter</h2>
-    <p>AI-assistenter får treffene sortert på samme måte som nettsiden. Hva assistenten velger å vise deg, bestemmer den selv.</p>
+    <p>Når en AI-assistent søker for deg, får den treffene sortert på samme måte som søket på nettsiden. Ber assistenten om produsenter som er nye siden en dato, kommer de nyeste først. Hva assistenten velger å vise deg, bestemmer den selv.</p>
 
     <h2 id="likt">Likt for alle</h2>
     <p>Alle produsenter får de samme verktøyene, uansett størrelse. Nye verktøy prøver vi først ut med noen få produsenter, før alle får dem. Det er gratis å ta over profilen. <a href="${producers}">For produsenter</a>.</p>
@@ -175,15 +217,19 @@ export function renderSlikRangererViOpplevagent(): string {
   return `<div data-page="slik-rangerer-vi">
 <h1>Slik rangerer vi</h1>
 <p>Ingen kan betale for plass. Vi selger ikke annonser, og vi tar ikke betalt for å stå oppført.</p>
-<h2 id="sok">Når du søker etter opplevelser</h2>
-<p>Treffene sorteres etter hvor godt de passer til det du skrev, og treff i tittelen kommer først. Oppgir du et sted, kommer de nærmeste først.</p>
-<p>Er treffene ellers like, kommer de vi er sikrest på opplysningene til, først, og deretter de som har både pris og lenke til bestilling. Til slutt sorteres de alfabetisk.</p>
+<h2 id="sok">Når du søker på nettsiden</h2>
+<p>Søket finner opplevelser der ordene dine står i tittelen, beskrivelsen, kategorien eller stedet. Treffene sorteres ikke etter hvor godt de passer. Opplevelsene vi er sikrest på opplysningene til, kommer først, og deretter sorteres de etter tittel.</p>
+<p>Har du oppgitt et sted, kan du velge å sortere etter avstand. Da kommer de nærmeste først. Søker du bare på et sted, uten ord, kommer også de nærmeste først.</p>
+<p>Søker du fra siden til en kategori eller et fylke, står treffene derfra for seg, foran de andre.</p>
 <h2 id="lister">I lister uten søk</h2>
-<p>Opplevelsene vi er sikrest på opplysningene til, kommer først. Deretter sorteres de alfabetisk.</p>
+<p>Opplevelsene vi er sikrest på opplysningene til, kommer først. Deretter sorteres de etter tittel. På sidene for fylke og kommune kan du velge «Nærmest deg først». Da sorteres de etter avstand.</p>
 <h2 id="gardssalg">Gårdssalg og besøk hos produsenter</h2>
-<p>Lista er alfabetisk. Søker du på et navn, kommer den som heter akkurat det, først. Oppgir du et sted, kommer de nærmeste først.</p>
+<p>Lista er sortert etter navn. Det samme gjelder når du søker etter en produsent på nettsiden.</p>
 <h2 id="ai">AI-assistenter</h2>
-<p>AI-assistenter får treffene sortert på samme måte som nettsiden. Hva assistenten velger å vise deg, bestemmer den selv.</p>
+<p>AI-assistenter som søker etter opplevelser, får treffene i en annen rekkefølge enn søket på nettsiden. Først kommer treffene som har flest av ordene, og treff i tittelen kommer foran treff i beskrivelsen. Er treffene ellers like, kommer de vi er sikrest på opplysningene til, først. Deretter kommer de som har både pris og lenke til bestilling, så de som har én av delene, og til slutt sorteres de etter tittel.</p>
+<p>Oppgir assistenten et sted, kommer de nærmeste først. Ber den om det som er nytt siden en dato, kommer det nyeste først.</p>
+<p>Søker assistenten etter produsenter med gårdssalg, kommer den som heter akkurat det den søkte på, først, og deretter de som har et navn som begynner slik. Resten står etter navn. Oppgir assistenten et sted, kommer de nærmeste først.</p>
+<p>Hva assistenten velger å vise deg, bestemmer den selv.</p>
 <h2 id="likt">Likt for alle</h2>
 <p>Produsenter med gårdssalg og besøk kan ta over profilen sin gratis, og de får de samme verktøyene uansett størrelse. <a href="/for-tilbydere">For tilbydere</a>.</p>
 <p><strong>Sist oppdatert:</strong> ${SLIK_RANGERER_VI_LAST_UPDATED.no}</p>
@@ -209,22 +255,34 @@ export const RANKING_CODE_DOCUMENTED = {
     "score += 0.05 * agent.trustScore;",
     "score += 0.05;",
   ],
-  /** services/marketplace-registry.ts discover(): every sort (a multi-line comparator by its first line). */
-  rfbDiscoverSorts: [
-    "fuzzyRows.sort((a, b) => {",
-    "results.sort((a, b) => b.relevanceScore - a.relevanceScore);",
-    "results.sort((a, b) => documented(b) - documented(a));",
-    "results.sort((a, b) => Number(m(b).listed) - Number(m(a).listed) || m(b).terms - m(a).terms || m(b).best - m(a).best);",
-    "results.sort((a, b) => (createdMs.get(b.agent.id) ?? 0) - (createdMs.get(a.agent.id) ?? 0));",
+  /** calculateRelevance(): the scale the distance term is measured on (20 km unless the search says otherwise), and the cap. */
+  rfbRelevanceScale: [
+    "const maxDist = query.maxDistanceKm || 20;",
+    "const distScore = Math.max(0, 1 - dist / maxDist);",
+    "return { score: Math.min(1, score), reasons };",
   ],
-  /** services/marketplace-registry.ts buildNameMatchResults(): the comparator for name matches (score, then nearest). */
-  rfbNameMatchSort: [
-    "results.sort((a, b) => {",
-    "if (b.relevanceScore !== a.relevanceScore) return b.relevanceScore - a.relevanceScore;",
-    "const da = rankDistance.get(a.agent.id) ?? Infinity;",
-    "const db = rankDistance.get(b.agent.id) ?? Infinity;",
-    "return da - db;",
-    "});",
+  /** services/marketplace-registry.ts discover(): every sort, with its whole comparator. The first is the name search when only part of the name matches. */
+  rfbDiscoverSorts: [
+    "fuzzyRows.sort((a, b) => { if (b.matchedCount !== a.matchedCount) return b.matchedCount - a.matchedCount; return (b.row.trust_score || 0) - (a.row.trust_score || 0); })",
+    "results.sort((a, b) => b.relevanceScore - a.relevanceScore)",
+    "results.sort((a, b) => documented(b) - documented(a))",
+    "results.sort((a, b) => Number(m(b).listed) - Number(m(a).listed) || m(b).terms - m(a).terms || m(b).best - m(a).best)",
+    "results.sort((a, b) => (createdMs.get(b.agent.id) ?? 0) - (createdMs.get(a.agent.id) ?? 0))",
+  ],
+  /** discover(): the name search's base order for ties, the base score of a whole and a partial name match, and the cut at ten for partial matches. */
+  rfbNameSearch: [
+    "const nameOrderSql = \"ORDER BY lat, lng, rowid\";",
+    "geoFiltered, query, 0.9, `Navnematch: \"${nameQuery}\"`,",
+    "fuzzyCandidates = this.filterNameCandidatesByGeo(fuzzyCandidates, query, meta).slice(0, 10);",
+    "fuzzyCandidates, query, 0.75, `Mulig navnematch: \"${nameQuery}\"`, 10,",
+  ],
+  /** services/marketplace-registry.ts buildNameMatchResults(): the sort for name matches (score, then nearest). */
+  rfbNameMatchSorts: [
+    "results.sort((a, b) => { if (b.relevanceScore !== a.relevanceScore) return b.relevanceScore - a.relevanceScore; const da = rankDistance.get(a.agent.id) ?? Infinity; const db = rankDistance.get(b.agent.id) ?? Infinity; return da - db; })",
+  ],
+  /** buildNameMatchResults(): the score of a name match (the base score, less for distance when a place is given). */
+  rfbNameMatchScore: [
+    "relevanceScore: Math.max(score, baseScore) - penalty,",
   ],
   /** services/marketplace-registry.ts getActiveAgents(): the ORDER BY of every list query. */
   rfbListOrderBy: [
@@ -232,14 +290,37 @@ export const RANKING_CODE_DOCUMENTED = {
     "ORDER BY trust_score DESC, created_at DESC, rowid ASC",
     "ORDER BY trust_score DESC, created_at DESC, rowid ASC",
   ],
-  /** services/catalog-offers.ts: every sort (offers by distance; the product index by name). */
+  /** services/catalog-offers.ts: every sort (offers and category matches by distance; a producer's own product list by name). */
   rfbOfferSorts: [
-    "const offerRows = [...bestOffer.values()].sort(byDistance).slice(0, limit);",
+    "const offerRows = [...bestOffer.values()].sort(byDistance)",
     ".sort(byDistance)",
     ".sort((a, b) => a.product_name.trim().localeCompare(b.product_name.trim(), \"nb\") || a.product_id.localeCompare(b.product_id))",
   ],
+  /** services/catalog-offers.ts byDistance(): nearest first, the producer's id for equal distances. */
+  rfbOfferByDistance: [
+    "function byDistance(a: OfferCandidate, b: OfferCandidate): number {",
+    "return a.dist - b.dist || a.r.agent_id.localeCompare(b.r.agent_id);",
+    "}",
+  ],
   /** services/trust-score-service.ts WEIGHTS. */
   trustWeights: { verification: 0.30, completeness: 0.20, freshness: 0.20, interaction: 0.20, community: 0.10 },
+  /** services/trust-score-service.ts calculate(): the whole sum. Five signals, each times its weight, and nothing else. */
+  rfbTrustCalculate: [
+    "calculate(agentId: string): number {",
+    "const verification = this.verificationSignal(agentId);",
+    "const completeness = this.completenessSignal(agentId);",
+    "const freshness    = this.freshnessSignal(agentId);",
+    "const interaction  = this.interactionSignal(agentId);",
+    "const community    = this.communitySignal();",
+    "const score =",
+    "verification * WEIGHTS.verification +",
+    "completeness * WEIGHTS.completeness +",
+    "freshness    * WEIGHTS.freshness +",
+    "interaction  * WEIGHTS.interaction +",
+    "community    * WEIGHTS.community;",
+    "return Math.round(Math.min(1, Math.max(0, score)) * 1000) / 1000;",
+    "}",
+  ],
   /**
    * services/marketplace-registry.ts recalculateTrustScore(): an older writer
    * of the same trust_score column, still called when a conversation is
@@ -252,22 +333,146 @@ export const RANKING_CODE_DOCUMENTED = {
     "score += 0.10 * volumeScore;",
     "score += 0.10 * loyaltyScore;",
   ],
+  /**
+   * routes/seo.ts: every sort on the Rett fra Bonden pages. In order: the
+   * sales-channel lists (owner-verified, trust score, name); the sales-channel
+   * cards by their count; the front page's selection (claimed, owner-verified,
+   * trust score); the radius choices; the sales-channel index by count; the
+   * /mat landing pages for the sitemap; a place page's most common categories;
+   * «Mente du»-suggestions (trust score; name likeness then trust score); and
+   * «Andre i <sted>» on a profile (trust score).
+   */
+  rfbPageSorts: [
+    "list.sort((x: any, y: any) => { if (x.isVerified && !y.isVerified) return -1; if (!x.isVerified && y.isVerified) return 1; const dt = (y.trustScore || 0) - (x.trustScore || 0); if (dt !== 0) return dt; return String(x.name || \"\").localeCompare(String(y.name || \"\"), \"nb\"); })",
+    ".sort((a, b) => (counts[b] || 0) - (counts[a] || 0))",
+    ".sort((a: any, b: any) => { if (a.isClaimed && !b.isClaimed) return -1; if (!a.isClaimed && b.isClaimed) return 1; if (a.isVerified && !b.isVerified) return -1; if (!a.isVerified && b.isVerified) return 1; return (b.trustScore || 0) - (a.trustScore || 0); })",
+    ".sort((a, b) => a - b)",
+    "const ordered = [...SALGSKANAL_CATEGORY_SLUGS].sort( (a, b) => (counts[b] || 0) - (counts[a] || 0), )",
+    "return out.sort((x, y) => matLandingPath(x.category.slug, x.placeSlug).localeCompare(matLandingPath(y.category.slug, y.placeSlug)))",
+    ".sort((a, b) => b[1] - a[1])",
+    ".sort((a, b) => (b.trustScore || 0) - (a.trustScore || 0))",
+    "scored.sort( (a, b) => b.score - a.score || (b.agent.trustScore || 0) - (a.agent.trustScore || 0) )",
+    "}).sort((a: any, b: any) => (b.trustScore || 0) - (a.trustScore || 0))",
+  ],
+  /**
+   * routes/seo.ts: every ORDER BY on the Rett fra Bonden pages. In order: the
+   * networks on the front page (member count, name); «Andre lokale
+   * matprodusenter i <sted>» and «Andre <kategori>-produsenter i Norge» at the
+   * bottom of a profile (our own check of the data, then how much data we
+   * hold, then RANDOM(); the second puts other places first); a network's
+   * local branches (name) and affiliated producers (trust score, name); and
+   * three lists of market days by date.
+   */
+  rfbPageOrderBys: [
+    "ORDER BY COALESCE(umbrella_member_count, 0) DESC, name ASC",
+    "ORDER BY CASE WHEN k.verification_status = 'verified' THEN 0 ELSE 1 END, CASE WHEN k.enrichment_status = 'rich' THEN 0 WHEN k.enrichment_status = 'partial' THEN 1 ELSE 2 END, RANDOM()",
+    "ORDER BY CASE WHEN ? IS NOT NULL AND a.city = ? THEN 1 ELSE 0 END, CASE WHEN k.verification_status = 'verified' THEN 0 ELSE 1 END, CASE WHEN k.enrichment_status = 'rich' THEN 0 WHEN k.enrichment_status = 'partial' THEN 1 ELSE 2 END, RANDOM()",
+    "ORDER BY name ASC",
+    "ORDER BY a.trust_score DESC, a.name ASC",
+    "ORDER BY e.start_at ASC",
+    "ORDER BY e.start_at ASC",
+    "ORDER BY e.start_at ASC",
+  ],
+  /** routes/seo.ts: the front page's selection takes profiles with a trust score of 0.35 or more. */
+  rfbFeaturedFilter: [
+    "const featuredCandidates = agents.filter((a: any) => a.trustScore >= 0.35);",
+  ],
   /** services/experience-store.ts: the ordering constants and the discover query's ORDER BY. */
   oaOrder: {
     cardOrder: "ORDER BY CASE e.confidence WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, e.title ASC",
     dataCompleteOrder: "((e.price_from IS NOT NULL) + (NULLIF(TRIM(e.booking_url), '') IS NOT NULL)) DESC",
     discoverOrderBy: "ORDER BY ${textOrderSql}CASE e.confidence WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, ${DISCOVER_DATA_COMPLETE_ORDER}, e.title ASC",
   },
-  /** services/experience-store.ts queryDiscoverExperiences(): the sorts after the SQL. */
+  /** services/experience-store.ts buildDiscoverWhere(): what the discover ORDER BY starts with: the number of words matched, the number matched in the title, and with added_since the newest first. */
+  oaTextOrder: [
+    "let textOrderSql = \"\";",
+    "const titleRank = `(${titleHits.join(\" + \")}) DESC, `;",
+    "textOrderSql = `${textMatchedSql} DESC, ${titleRank}`;",
+    "textOrderSql = titleRank;",
+    "const recency = \"julianday(e.created_at) DESC, \";",
+    "textOrderSql = textMatchedSql ? `${textMatchedSql} DESC, ${recency}${textOrderSql.slice(`${textMatchedSql} DESC, `.length)}` : `${recency}${textOrderSql}`;",
+  ],
+  /** services/experience-store.ts queryDiscoverExperiences(): the sorts after the SQL (with a place: nearest first; with added_since: newest first). */
   oaDiscoverSorts: [
-    "results.sort((a, b) => a.distance_km - b.distance_km);",
-    "results.sort((a, b) => (createdDay.get(b.id) ?? 0) - (createdDay.get(a.id) ?? 0));",
+    "results.sort((a, b) => a.distance_km - b.distance_km)",
+    "results.sort((a, b) => (createdDay.get(b.id) ?? 0) - (createdDay.get(a.id) ?? 0))",
   ],
   /** services/experience-store.ts listGardssalgProviders() + searchGardssalgProviders(): ORDER BY and sorts. */
   oaGardssalgOrder: [
     "ORDER BY navn",
     "ORDER BY navn",
-    ".sort((a, b) => a.rank - b.rank || a.i - b.i);",
-    "withDistance.sort((a, b) => a.distance_km - b.distance_km);",
+    ".sort((a, b) => a.rank - b.rank || a.i - b.i)",
+    "withDistance.sort((a, b) => a.distance_km - b.distance_km)",
   ],
+  /** services/experience-store.ts gardssalgQueryRank(): 0 = the name is exactly what was searched for, 1 = the name starts with it, 2 = every other match. */
+  oaGardssalgRank: [
+    "export function gardssalgQueryRank(",
+    "row: { navn: string; slug: string | null; poststed: string | null; kommune: string | null; producer_type?: string | null },",
+    "qTerms: string[],",
+    "termProducerTypes: ReadonlyArray<readonly string[] | null> = [],",
+    "): number | null {",
+    "if (qTerms.length === 0) return 2;",
+    "const navn = (row.navn ?? \"\").toLocaleLowerCase(\"nb-NO\");",
+    "const hay = [navn, row.slug ?? \"\", row.poststed ?? \"\", row.kommune ?? \"\"]",
+    ".map((v) => String(v).toLocaleLowerCase(\"nb-NO\"));",
+    "for (const [i, t] of qTerms.entries()) {",
+    "if (hay.some((h) => h.includes(t))) continue;",
+    "if (row.producer_type && termProducerTypes[i]?.includes(row.producer_type)) continue;",
+    "return null;",
+    "}",
+    "const whole = qTerms.join(\" \");",
+    "if (navn === whole) return 0;",
+    "if (navn.startsWith(whole)) return 1;",
+    "return 2;",
+    "}",
+  ],
+  /**
+   * The Opplevagent website. `storeOrder`: searchPublishedExperiences() (the
+   * /sok page) orders with CARD_ORDER, as the lists do (`cardOrderUses` = the
+   * three queries that use it). `relatedOrder`: «lignende opplevelser».
+   * `producerOrder`: the website's search for producers. `pageCalls` and
+   * `pageSorts`: routes/experiences-seo.ts, where distance is used only when
+   * the visitor asks for it (`sort=distance`); the first sort is the
+   * drink-type chips on the front page (by count). `boostGroups`: a search
+   * started from a category or county page shows the hits from there first,
+   * as a group of their own.
+   */
+  oaWebsite: {
+    boostGroups: [
+      "function splitBoostedRows(",
+      "rows: ExperienceCardRow[],",
+      "boost: SearchBoostContext | undefined",
+      "): { boosted: ExperienceCardRow[]; rest: ExperienceCardRow[] } {",
+      "if (!boost || (!boost.category && !boost.fylke)) return { boosted: [], rest: rows };",
+      "const boosted: ExperienceCardRow[] = [];",
+      "const rest: ExperienceCardRow[] = [];",
+      "for (const r of rows) {",
+      "const inBoost =",
+      "(!!boost.category && r.category === boost.category) ||",
+      "(!!boost.fylke && r.fylke === boost.fylke);",
+      "(inBoost ? boosted : rest).push(r);",
+      "}",
+      "return { boosted, rest };",
+      "}",
+    ],
+    storeOrder: [
+      "${CARD_ORDER}",
+    ],
+    cardOrderUses: 3,
+    relatedOrder: [
+      "ORDER BY CASE e.confidence WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, e.title ASC",
+    ],
+    producerOrder: [
+      "ORDER BY navn",
+    ],
+    pageCalls: [
+      "const sortDistance = hasGeo && String(req.query.sort ?? \"\") === \"distance\";",
+      "rows = searchPublishedExperiences(q, 60);",
+      "rows = listPublishedExperiences({}, 60, 0);",
+    ],
+    pageSorts: [
+      ".sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, \"nb\"))",
+      "rows = [...rows].sort((a, b) => { const da = distanceMap.get(a.slug)?.distance_km; const db = distanceMap.get(b.slug)?.distance_km; if (da == null && db == null) return 0; if (da == null) return 1; if (db == null) return -1; return da - db; })",
+    ],
+  },
 } as const;

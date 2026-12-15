@@ -929,7 +929,8 @@ export function rfbClaimBannerCountJs(lang: Lang, env: NodeJS.ProcessEnv = proce
             var bn = document.querySelector("[data-claim-banner-count]");
             if (bn && d && d.value > 0 && lb.aiDeliveries) {
               var per = lb.aiDeliveries;${lang === "en" ? `
-              if (per.indexOf("last") === 0) per = "in the " + per;` : ""}
+              if (per.indexOf("last") === 0) per = "in the " + per;` : `
+              per = per.replace(/^siste (\\d+) måneder$/, "de siste $1 månedene");`}
               var one = bn.getAttribute("data-claim-banner-one"), many = bn.getAttribute("data-claim-banner-many");
               bn.textContent = bn.getAttribute("data-claim-banner-count")
                 .replace("{n}", function () { return fmt(d.value); })
@@ -2567,7 +2568,7 @@ router.get("/om", (req: Request, res: Response) => {
   // «protokoll» (rule 7). Off: the page is byte-identical to before.
   const pl = isProdusentloftetEnabled();
   const hilsen = pl ? `
-    ${loftetGreetingHtml("rfb", en ? "en" : "no", process.env, "om-h-hilsen")}` : "";
+    ${loftetGreetingHtml("rfb", en ? "en" : "no", "om-h-hilsen")}` : "";
   const content = en ? `
   <section class="om-hero">
     <h1>Food deserves to be <em>found</em></h1>

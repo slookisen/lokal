@@ -10531,11 +10531,11 @@ const LEGAL_CSS = `@import url('https://fonts.googleapis.com/css2?family=Outfit:
 // I-P (MCP2-05), by /personvern and /vilkar: those answer on several paths
 // (/privacy, /terms, /tos …) and are linked from both languages, so every
 // alias names the one URL the connector packs and the footer use.
-function legalPage(title: string, bodyHtml: string, seo?: { canonicalPath: string; metaDesc: string }): string {
+function legalPage(title: string, bodyHtml: string, seo?: { canonicalPath: string; metaDesc: string; plainFooter?: boolean }): string {
   const seoTags = seo
     ? `<meta name="description" content="${escapeHtml(seo.metaDesc)}"><link rel="canonical" href="${escapeHtml(`${baseUrl()}${seo.canonicalPath}`)}">`
     : "";
-  return `<!DOCTYPE html><html lang="no"><head><meta charset="utf-8"><title>${title} — Opplevagent</title><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="index, follow">${seoTags}<link rel="icon" type="image/svg+xml" href="/favicon.svg">${pwaHeadTags()}<style>${LEGAL_CSS}</style></head><body>${bodyHtml}<footer>Opplevagent &middot; <a href="/">opplevagent.no</a> &middot; <a href="/personvern">Personvern</a> &middot; <a href="/vilkar">Vilkår</a> &middot; <a href="/.well-known/agent-card.json">Agent Card</a><div class="legal-company">${companyFooterLineHtml("nb", { contactHref: "/kontakt" })}</div></footer></body></html>`;
+  return `<!DOCTYPE html><html lang="no"><head><meta charset="utf-8"><title>${title} — Opplevagent</title><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="index, follow">${seoTags}<link rel="icon" type="image/svg+xml" href="/favicon.svg">${pwaHeadTags()}<style>${LEGAL_CSS}</style></head><body>${bodyHtml}<footer>Opplevagent &middot; <a href="/">opplevagent.no</a> &middot; <a href="/personvern">Personvern</a> &middot; <a href="/vilkar">Vilkår</a>${seo?.plainFooter ? "" : ` &middot; <a href="/.well-known/agent-card.json">Agent Card</a>`}<div class="legal-company">${companyFooterLineHtml("nb", { contactHref: "/kontakt" })}</div></footer></body></html>`;
 }
 
 router.get(["/privacy", "/privacy-policy", "/personvern"], (_req: Request, res: Response) => {
@@ -10805,7 +10805,11 @@ function forTilbydereSearchForm(currentQ: string): string {
 // FOR_TILBYDERE_FAQ_ENABLED (#ta-over), so the strings live in one place.
 // Interpolated at the same indentation as before, so the old page's HTML is
 // byte-identical.
-const FOR_TILBYDERE_STEPS_HTML = `<div class="ft-steps">
+const forTilbydereStepsHtml = (): string => {
+  // While «Produsentløftet» is on, the button on the profile reads «Ta over
+  // profilen» (gardssalgClaimBannerLoftetCard), so step 2 names that button.
+  const button = isProdusentloftetEnabled() ? "Ta over profilen" : "Er dette din bedrift?";
+  return `<div class="ft-steps">
       <div class="ft-step">
         <span class="n" aria-hidden="true">1</span>
         <h3>Finn profilen din</h3>
@@ -10813,8 +10817,8 @@ const FOR_TILBYDERE_STEPS_HTML = `<div class="ft-steps">
       </div>
       <div class="ft-step">
         <span class="n" aria-hidden="true">2</span>
-        <h3>Klikk «Er dette din bedrift?»</h3>
-        <p>På profilsiden finner du knappen «Er dette din bedrift?». Den starter overtakelsen — ingen registrering eller passord.</p>
+        <h3>Klikk «${button}»</h3>
+        <p>På profilsiden finner du knappen «${button}». Den starter overtakelsen — ingen registrering eller passord.</p>
       </div>
       <div class="ft-step">
         <span class="n" aria-hidden="true">3</span>
@@ -10822,6 +10826,7 @@ const FOR_TILBYDERE_STEPS_HTML = `<div class="ft-steps">
         <p>Vi sender en magisk innloggingslenke til adressen som er registrert for bedriften hos Brønnøysundregistrene eller på bedriftens egen nettside. Klikk lenken — ferdig verifisert.</p>
       </div>
     </div>`;
+};
 const FOR_TILBYDERE_STEPS_NOTE_HTML = `<p style="font-size:.86rem;color:var(--mist);max-width:64ch">E-postverifiseringen er hele sikkerheten: bare den som har tilgang til bedriftens registrerte adresse kan ta eierskap. Har du ikke tilgang til den adressen, hjelper vi deg manuelt på <a href="mailto:kontakt@opplevagent.no">kontakt@opplevagent.no</a>.</p>`;
 
 // ─── «Produsentløftet» on Opplevagent (A2A dev-request 2026-12-15-
@@ -10840,8 +10845,12 @@ const FOR_TILBYDERE_STEPS_NOTE_HTML = `<p style="font-size:.86rem;color:var(--mi
  * so the click is counted (services/claim-banner-clicks.ts).
  */
 function gardssalgClaimBannerLoftetHtml(providerId: string, navn: string, slug: string, lang: "no" | "en"): string {
+  return gardssalgClaimBannerLoftetCard(navn, slug, lang, aiDeliveriesCountFor("experiences", providerId, lang === "en" ? "en" : "nb"));
+}
+
+/** The card itself, from the count the tile shows (`null` = no number to show: the headline without one). */
+export function gardssalgClaimBannerLoftetCard(navn: string, slug: string, lang: "no" | "en", d: { total: number; period: string } | null): string {
   const tx = claimBannerText(lang, navn);
-  const d = aiDeliveriesCountFor("experiences", providerId, lang === "en" ? "en" : "nb");
   const headline = d
     ? fillClaimBannerCount(tx, d.total, d.total.toLocaleString(lang === "en" ? "en-GB" : "nb"), claimBannerPeriod(lang, d.period))
     : tx.plain;
@@ -10891,7 +10900,7 @@ function forTilbydereLoftetTop(): string {
 /** T2 (P1-5): the greeting at the bottom of «For tilbydere». */
 function forTilbydereLoftetGreeting(): string {
   return isProdusentloftetEnabled() ? `
-  ${loftetGreetingHtml("opplevagent", "no", process.env, "ft-hilsen-h")}` : "";
+  ${loftetGreetingHtml("opplevagent", "no", "ft-hilsen-h")}` : "";
 }
 
 /** The look of the two blocks above; "" while the flag is off. */
@@ -10998,7 +11007,7 @@ function forTilbydereFaqSectionHtml(s: ForTilbydereSection, faqLd: object): stri
   let extra = "";
   if (s.id === "ta-over") {
     extra = `${forTilbydereSearchForm("")}
-    ${FOR_TILBYDERE_STEPS_HTML}
+    ${forTilbydereStepsHtml()}
     ${FOR_TILBYDERE_STEPS_NOTE_HTML}`;
   } else if (s.id === "sporsmal") {
     extra = renderForTilbydereFaqAccordion(faqPairsFromJsonLd(faqLd));
@@ -11109,7 +11118,7 @@ router.get("/for-tilbydere", (_req: Request, res: Response) => {
 
   <section class="ft-section" aria-labelledby="ft-steg-h">
     <h2 id="ft-steg-h">Slik tar du eierskap — tre steg</h2>
-    ${FOR_TILBYDERE_STEPS_HTML}
+    ${forTilbydereStepsHtml()}
     ${FOR_TILBYDERE_STEPS_NOTE_HTML}
   </section>
 
@@ -11158,7 +11167,7 @@ router.get(SLIK_RANGERER_VI_PATH, (_req: Request, res: Response, next: NextFunct
   const meta = slikRangererViMeta("opplevagent", "no");
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Cache-Control", "public, max-age=3600");
-  res.send(legalPage(escapeHtml(meta.title), renderSlikRangererViOpplevagent(), { canonicalPath: SLIK_RANGERER_VI_PATH, metaDesc: meta.description }));
+  res.send(legalPage(escapeHtml(meta.title), renderSlikRangererViOpplevagent(), { canonicalPath: SLIK_RANGERER_VI_PATH, metaDesc: meta.description, plainFooter: true }));
 });
 
 // ═══════════════════════════════════════════════════════════

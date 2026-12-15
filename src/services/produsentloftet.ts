@@ -33,34 +33,22 @@ export const SLIK_RANGERER_VI_PATH = "/slik-rangerer-vi";
 
 export type LoftetLang = "no" | "en";
 export type LoftetBrand = "rfb" | "opplevagent";
-export type LoftetVariant = "A" | "B";
-
 /**
- * T1 has two variants and Daniel chooses: A is his own sentence, B is the
- * recommended one (it only promises what the platform controls).
- * PRODUSENTLOFTET_VARIANT=A shows A; anything else shows B. The variable
- * exists so both can be read in the test environment before he decides; the
- * variant he does not choose is deleted afterwards.
+ * T1 — the promise, short form. The ONE key every surface uses.
+ * Daniel chose this wording (the draft's variant B) on 2026-12-15, and the
+ * other variant is deleted. The Norwegian sentence is approved word for word
+ * (A2A daniel-responses/2026-12-15-live-produsentloftet-t1-variant-b-valgt.md;
+ * produsentloftet.test.ts holds its sha256). The English one is a translation
+ * he reads in the test environment before the flag is turned on.
  */
-export function produsentloftetVariant(env: NodeJS.ProcessEnv = process.env): LoftetVariant {
-  return (env.PRODUSENTLOFTET_VARIANT || "").trim().toUpperCase() === "A" ? "A" : "B";
-}
-
-/** T1 — the promise, short form. The ONE key every surface uses. */
-export const LOFTET_T1: Record<LoftetVariant, Record<LoftetLang, string>> = {
-  A: {
-    no: "Å bli funnet hos oss koster ingenting. AI finner de beste treffene, ikke dem som betaler mest.",
-    en: "Being found with us costs nothing. AI finds the best matches, not those who pay the most.",
-  },
-  B: {
-    no: "Å bli funnet hos oss koster ingenting, og ingen kan betale for å komme foran. Du kommer med i svaret når du passer til det kunden spør om.",
-    en: "Being found with us costs nothing, and nobody can pay to get ahead. You are part of the answer when you match what the customer asks for.",
-  },
+export const LOFTET_T1: Record<LoftetLang, string> = {
+  no: "Å bli funnet hos oss koster ingenting, og ingen kan betale for å komme foran. Du kommer med i svaret når du passer til det kunden spør om.",
+  en: "Being found with us costs nothing, and nobody can pay to get ahead. You are part of the answer when you match what the customer asks for.",
 };
 
-/** The promise in the chosen variant. */
-export function loftetText(lang: LoftetLang, env: NodeJS.ProcessEnv = process.env): string {
-  return LOFTET_T1[produsentloftetVariant(env)][lang];
+/** The promise. */
+export function loftetText(lang: LoftetLang): string {
+  return LOFTET_T1[lang];
 }
 
 // ─── T2: the greeting «Hvorfor er dette gratis?» ────────────────────────────
@@ -68,25 +56,25 @@ export function loftetText(lang: LoftetLang, env: NodeJS.ProcessEnv = process.en
 export interface LoftetGreeting {
   heading: string;
   paragraphs: [string, string];
-  /** «Daniel, Rett fra Bonden» unless PRODUSENTLOFTET_SIGNATUR says otherwise. */
+  /** «Daniel, Rett fra Bonden» / «Daniel, Opplevagent». */
   signature: string;
 }
 
 const BRAND_NAME: Record<LoftetBrand, string> = { rfb: "Rett fra Bonden", opplevagent: "Opplevagent" };
 
 /**
- * The signature is Daniel's choice (first name, full name or the company
- * only; A2A dev-request 2026-12-04-rfb-om-oss-tekst-uten-privatpersoners-navn
- * is the rule it meets). PRODUSENTLOFTET_SIGNATUR unset = the draft's
- * «Daniel, <brand>»; "selskap" = the brand alone; any other text = that name
- * before the brand. At most 60 characters; the caller escapes it.
+ * The signature. Daniel approved «Daniel, Rett fra Bonden» and «Daniel,
+ * Opplevagent» with the two greetings on 2026-12-15 (A2A daniel-responses/
+ * 2026-12-15-live-produsentloftet-t2-hilsenen-godkjent.md and
+ * …-t2-opplevagent-hilsenen-godkjent.md).
  */
-export function loftetSignature(brand: LoftetBrand, env: NodeJS.ProcessEnv = process.env): string {
-  const raw = (env.PRODUSENTLOFTET_SIGNATUR || "").trim().slice(0, 60);
-  if (raw.toLowerCase() === "selskap") return BRAND_NAME[brand];
-  return `${raw || "Daniel"}, ${BRAND_NAME[brand]}`;
+export function loftetSignature(brand: LoftetBrand): string {
+  return `Daniel, ${BRAND_NAME[brand]}`;
 }
 
+// The two Norwegian greetings are approved word for word, with their
+// signatures (produsentloftet.test.ts holds the sha256 of each). The English
+// texts are translations and are not approved.
 const HILSEN: Record<LoftetBrand, Record<LoftetLang, { heading: string; paragraphs: [string, string] }>> = {
   rfb: {
     no: {
@@ -108,23 +96,23 @@ const HILSEN: Record<LoftetBrand, Record<LoftetLang, { heading: string; paragrap
     no: {
       heading: "Hvorfor er dette gratis?",
       paragraphs: [
-        "Jeg har bygget Opplevagent fordi jeg vil at folk flest skal finne lokale opplevelser og besøk hos produsenter like lett som de finner kjedene. Jeg tar ikke betalt for at du står her, og det skal ikke koste deg noe ekstra å bli funnet.",
-        "Stadig flere spør en AI-assistent før de handler. Da skal stedet ditt kunne være med i svaret fordi du passer til spørsmålet, ikke fordi noen har betalt for plassen.",
+        "Jeg har bygget Opplevagent fordi jeg vil at folk flest skal finne lokale opplevelser og besøk hos produsenter like lett som de finner de store aktørene. Jeg tar ikke betalt for at du står her, og det skal ikke koste deg noe ekstra å bli funnet.",
+        "Stadig flere spør en AI-assistent før de bestemmer seg for hva de skal finne på. Da skal stedet ditt kunne være med i svaret fordi du passer til spørsmålet, ikke fordi noen har betalt for plassen.",
       ],
     },
     // Opplevagent's provider pages are Norwegian only; the English text is here for the day they are not.
     en: {
       heading: "Why is this free?",
       paragraphs: [
-        "I built Opplevagent because I want most people to find local experiences and visits to producers as easily as they find the chains. I do not charge you for being listed here, and being found should not cost you anything extra.",
-        "More and more people ask an AI assistant before they shop. Then your place should be able to be part of the answer because you match the question, not because someone has paid for the place.",
+        "I built Opplevagent because I want most people to find local experiences and visits to producers as easily as they find the big operators. I do not charge you for being listed here, and being found should not cost you anything extra.",
+        "More and more people ask an AI assistant before they decide what to do. Then your place should be able to be part of the answer because you match the question, not because someone has paid for the place.",
       ],
     },
   },
 };
 
-export function loftetGreeting(brand: LoftetBrand, lang: LoftetLang, env: NodeJS.ProcessEnv = process.env): LoftetGreeting {
-  return { ...HILSEN[brand][lang], signature: loftetSignature(brand, env) };
+export function loftetGreeting(brand: LoftetBrand, lang: LoftetLang): LoftetGreeting {
+  return { ...HILSEN[brand][lang], signature: loftetSignature(brand) };
 }
 
 function escHtml(s: string): string {
@@ -137,8 +125,8 @@ function escHtml(s: string): string {
  * an `<h2>`, the two paragraphs and the signature. Every text is escaped.
  * `headingId` makes the heading the section's label.
  */
-export function loftetGreetingHtml(brand: LoftetBrand, lang: LoftetLang, env: NodeJS.ProcessEnv = process.env, headingId = "pl-hilsen-h"): string {
-  const g = loftetGreeting(brand, lang, env);
+export function loftetGreetingHtml(brand: LoftetBrand, lang: LoftetLang, headingId = "pl-hilsen-h"): string {
+  const g = loftetGreeting(brand, lang);
   return `<section class="pl-hilsen" data-loftet="hilsen" aria-labelledby="${escHtml(headingId)}">
       <h2 id="${escHtml(headingId)}">${escHtml(g.heading)}</h2>
       <p>${escHtml(g.paragraphs[0])}</p>
@@ -175,12 +163,23 @@ export interface ClaimBannerText {
   times: { one: string; many: string };
 }
 
+/**
+ * A name as it goes into the number template. A name that itself spells one
+ * of the template's placeholders («Gård {n}») would be filled in as if it
+ * were one, so a word joiner (U+2060, no width, never shown) is put after its
+ * `{`. Every other name is returned as it is.
+ */
+function nameInTemplate(name: string): string {
+  return name.replace(/\{(?=(?:n|ganger|periode)\})/g, "{\u2060");
+}
+
 /** T3 (Rett fra Bonden) and T4 (Opplevagent): the same two variants on both platforms. `name` is plain text; the caller escapes the result. */
 export function claimBannerText(lang: LoftetLang, name: string): ClaimBannerText {
+  const inTemplate = nameInTemplate(name);
   if (lang === "en") {
     return {
       plain: `Customers and AI assistants find ${name} here.`,
-      countTemplate: `AI assistants have fetched ${name} {n} {ganger} {periode}.`,
+      countTemplate: `AI assistants have fetched ${inTemplate} {n} {ganger} {periode}.`,
       body: "Take over the profile for free, and decide for yourself what they learn.",
       button: "Take over the profile",
       times: { one: "time", many: "times" },
@@ -188,7 +187,7 @@ export function claimBannerText(lang: LoftetLang, name: string): ClaimBannerText
   }
   return {
     plain: `Kunder og AI-assistenter finner ${name} her.`,
-    countTemplate: `AI-assistenter har hentet ${name} {n} {ganger} {periode}.`,
+    countTemplate: `AI-assistenter har hentet ${inTemplate} {n} {ganger} {periode}.`,
     body: "Ta over profilen gratis, og bestem selv hva de får vite.",
     button: "Ta over profilen",
     times: { one: "gang", many: "ganger" },
@@ -196,12 +195,15 @@ export function claimBannerText(lang: LoftetLang, name: string): ClaimBannerText
 }
 
 /**
- * The tile's period label as it reads at the end of the banner's sentence.
- * Norwegian labels fit as they are («siden 26. okt. 2026», «siste 12
- * måneder»); English «last 12 months» needs «in the» before it.
+ * The tile's period label as it reads inside a sentence. «siden 26. okt.
+ * 2026» / «since 26 Oct 2026» fit as they are. The rolling window does not:
+ * the tile's «siste 12 måneder» becomes «de siste 12 månedene», and «last 12
+ * months» becomes «in the last 12 months». rfbClaimBannerCountJs() in
+ * routes/seo.ts does the same in the browser.
  */
 export function claimBannerPeriod(lang: LoftetLang, label: string): string {
-  return lang === "en" && label.startsWith("last") ? `in the ${label}` : label;
+  if (lang === "en") return label.startsWith("last") ? `in the ${label}` : label;
+  return label.replace(/^siste (\d+) måneder$/, "de siste $1 månedene");
 }
 
 /** Fills a banner headline template. `countText` is the formatted number, `period` the tile's own period label (through claimBannerPeriod). */
@@ -308,7 +310,8 @@ export function loftetTopText(brand: LoftetBrand, lang: LoftetLang): LoftetTopTe
  * the sentence, so its first letter is capitalised.
  */
 export function fillLoftetStats(text: LoftetTopText, count: number, countText: string, period: string): string {
-  const p = period.charAt(0).toLocaleUpperCase("nb-NO") + period.slice(1);
+  const inSentence = period.replace(/^siste (\d+) måneder$/, "de siste $1 månedene").replace(/^last (\d+) months$/, "in the last $1 months");
+  const p = inSentence.charAt(0).toLocaleUpperCase("nb-NO") + inSentence.slice(1);
   return text.statsTemplate
     .replace("{periode}", p)
     .replace("{n}", countText)
@@ -323,8 +326,8 @@ export function fillLoftetStats(text: LoftetTopText, count: number, countText: s
  * innføre eller endre en avgift, varsler vi deg minst 30 dager før, og den
  * gjelder bare hvis du godtar den.»).
  */
-export function rfbPriceAnswer(lang: LoftetLang, env: NodeJS.ProcessEnv = process.env): string {
+export function rfbPriceAnswer(lang: LoftetLang): string {
   return lang === "en"
-    ? `${loftetText("en", env)} Orders are free today. If we want to introduce or change a fee for orders, we will notify you at least 30 days in advance, and it only applies if you accept it.`
-    : `${loftetText("no", env)} Bestillinger er gratis i dag. Hvis vi vil innføre eller endre en avgift for bestillinger, varsler vi deg minst 30 dager før, og den gjelder bare hvis du godtar den.`;
+    ? `${loftetText("en")} Orders are free today. If we want to introduce or change a fee for orders, we will notify you at least 30 days in advance, and it only applies if you accept it.`
+    : `${loftetText("no")} Bestillinger er gratis i dag. Hvis vi vil innføre eller endre en avgift for bestillinger, varsler vi deg minst 30 dager før, og den gjelder bare hvis du godtar den.`;
 }

@@ -25,6 +25,7 @@
  * tests/test.ts.
  */
 
+import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import vm from "vm";
@@ -106,7 +107,7 @@ export async function runProdusentloftetTests(opts: { log?: boolean } = {}): Pro
   };
 
   const saved: Record<string, string | undefined> = {};
-  for (const k of [FLAG, PAGE_FLAG, FAQ_FLAG, "PRODUSENTLOFTET_VARIANT", "PRODUSENTLOFTET_SIGNATUR"]) saved[k] = process.env[k];
+  for (const k of [FLAG, PAGE_FLAG, FAQ_FLAG]) saved[k] = process.env[k];
   try {
     const pl = require("./produsentloftet") as typeof import("./produsentloftet");
     const clicks = require("./claim-banner-clicks") as typeof import("./claim-banner-clicks");
@@ -115,23 +116,33 @@ export async function runProdusentloftetTests(opts: { log?: boolean } = {}): Pro
     for (const v of ["", "0", "false", "yes", "on", "2"]) ok(!pl.isProdusentloftetEnabled({ [FLAG]: v } as any), `f-00: flag value «${v}» = off`);
     ok(!pl.isProdusentloftetEnabled(OFF), "f-01: flag unset = off");
     for (const v of ["1", "true", "TRUE", " true "]) ok(pl.isProdusentloftetEnabled({ [FLAG]: v } as any), `f-02: flag value «${v}» = on`);
-    ok(pl.produsentloftetVariant(OFF) === "B" && pl.produsentloftetVariant({ PRODUSENTLOFTET_VARIANT: "a" } as any) === "A"
-      && pl.produsentloftetVariant({ PRODUSENTLOFTET_VARIANT: "x" } as any) === "B", "f-03: variant B unless PRODUSENTLOFTET_VARIANT=A");
-    ok(pl.loftetText("no", OFF) === pl.LOFTET_T1.B.no && pl.loftetText("no", { PRODUSENTLOFTET_VARIANT: "A" } as any) === pl.LOFTET_T1.A.no, "f-04: loftetText follows the variant");
-    ok(pl.loftetSignature("rfb", OFF) === "Daniel, Rett fra Bonden" && pl.loftetSignature("opplevagent", OFF) === "Daniel, Opplevagent", "f-05: signature default = the draft's");
-    ok(pl.loftetSignature("rfb", { PRODUSENTLOFTET_SIGNATUR: "selskap" } as any) === "Rett fra Bonden"
-      && pl.loftetSignature("rfb", { PRODUSENTLOFTET_SIGNATUR: " Kari Nordmann " } as any) === "Kari Nordmann, Rett fra Bonden", "f-06: signature: «selskap» = the brand alone, other text = that name");
-    ok(pl.loftetSignature("rfb", { PRODUSENTLOFTET_SIGNATUR: "x".repeat(200) } as any).length === 60 + ", Rett fra Bonden".length, "f-07: signature is cut at 60 characters");
-    ok(pl.rfbPriceAnswer("no", OFF).startsWith(pl.LOFTET_T1.B.no) && pl.rfbPriceAnswer("no", OFF).includes("minst 30 dager før") && pl.rfbPriceAnswer("no", OFF).includes("bare hvis du godtar den")
-      && !pl.rfbPriceAnswer("no", OFF).includes("Det koster ingenting i dag"), "f-08: the price answer: the promise first, the 30-day reservation for orders kept");
-    ok(pl.rfbPriceAnswer("en", OFF).startsWith(pl.LOFTET_T1.B.en) && pl.rfbPriceAnswer("en", OFF).includes("at least 30 days in advance"), "f-09: the price answer in English");
+    const sha256 = (text: string) => crypto.createHash("sha256").update(text, "utf8").digest("hex");
+    // The texts Daniel has approved word for word (A2A marketing-drafts/2026-12-15-produsentloftet-tekstutkast.md gives these sums).
+    ok(Buffer.byteLength(pl.loftetText("no"), "utf8") === 142 && sha256(pl.loftetText("no")) === "a3674aa485c102c3efb4a709548f4fec453039ede44e0e391d44a647eb7beb16",
+      "f-03: T1 is the sentence Daniel approved on 2026-12-15 (sha256)");
+    ok(pl.loftetText("no") === pl.LOFTET_T1.no && pl.loftetText("en") === pl.LOFTET_T1.en && Object.keys(pl.LOFTET_T1).sort().join() === "en,no" && !/betaler mest/.test(JSON.stringify(pl.LOFTET_T1)),
+      "f-04: one promise per language; the variant that was not chosen is gone");
+    const hilsenRfb = pl.loftetGreeting("rfb", "no");
+    const hilsenRfbText = [hilsenRfb.heading, "", hilsenRfb.paragraphs[0], "", hilsenRfb.paragraphs[1], "", hilsenRfb.signature].join("\n");
+    ok(Buffer.byteLength(hilsenRfbText, "utf8") === 429 && sha256(hilsenRfbText) === "7e3b8db23dc4105acc2ac607a85ebf6a6741f4825cda4e36d37cb7e486a1c107",
+      "f-05: T2 for Rett fra Bonden is the text Daniel approved on 2026-12-15, signature included (sha256)");
+    ok(pl.loftetSignature("rfb") === "Daniel, Rett fra Bonden" && pl.loftetSignature("opplevagent") === "Daniel, Opplevagent", "f-06: the two signatures");
+    const hilsenOa = pl.loftetGreeting("opplevagent", "no");
+    const hilsenOaText = [hilsenOa.heading, "", hilsenOa.paragraphs[0], "", hilsenOa.paragraphs[1], "", hilsenOa.signature].join("\n");
+    ok(Buffer.byteLength(hilsenOaText, "utf8") === 499 && sha256(hilsenOaText) === "66cf36821d0f6307557441c22bb7e31c9bf282e35801fe640780899fcab67a79",
+      "f-07: T2 for Opplevagent is the text Daniel approved on 2026-12-15, signature included (sha256)");
+    ok(!/PRODUSENTLOFTET_VARIANT|PRODUSENTLOFTET_SIGNATUR/.test(read("services/produsentloftet.ts") + read("../testmiljo.env")),
+      "f-07b: no environment variable can change an approved text");
+    ok(pl.rfbPriceAnswer("no").startsWith(pl.LOFTET_T1.no) && pl.rfbPriceAnswer("no").includes("minst 30 dager før") && pl.rfbPriceAnswer("no").includes("bare hvis du godtar den")
+      && !pl.rfbPriceAnswer("no").includes("Det koster ingenting i dag"), "f-08: the price answer: the promise first, the 30-day reservation for orders kept");
+    ok(pl.rfbPriceAnswer("en").startsWith(pl.LOFTET_T1.en) && pl.rfbPriceAnswer("en").includes("at least 30 days in advance"), "f-09: the price answer in English");
 
     // ── x: the texts ─────────────────────────────────────────────────────
     const allTexts: string[] = [];
     for (const lang of ["no", "en"] as const) {
-      allTexts.push(pl.LOFTET_T1.A[lang], pl.LOFTET_T1.B[lang], pl.rfbPriceAnswer(lang, OFF));
+      allTexts.push(pl.LOFTET_T1[lang], pl.rfbPriceAnswer(lang));
       for (const brand of ["rfb", "opplevagent"] as const) {
-        const g = pl.loftetGreeting(brand, lang, OFF);
+        const g = pl.loftetGreeting(brand, lang);
         const t = pl.loftetTopText(brand, lang);
         allTexts.push(g.heading, ...g.paragraphs, t.lead, t.body, t.price, t.checkButton, t.loginButton, t.statsTemplate, ...t.steps.flatMap((s) => [s.title, s.text]));
       }
@@ -146,17 +157,27 @@ export async function runProdusentloftetTests(opts: { log?: boolean } = {}): Pro
     ok(!allTexts.some((t) => /anbefalt|recommended|\bvist\b|\bshown\b/i.test(t)), "x-03: «hentet», never «anbefalt» or «vist»");
     ok(pl.loftetTopText("rfb", "no").price === "Pris: 0 kr. Ingen binding." && pl.loftetTopText("opplevagent", "no").price === "Pris: 0 kr. Ingen binding.", "x-04: the price line");
     ok(pl.fillLoftetStats(pl.loftetTopText("rfb", "no"), 30637, "30 637", "siden 26. okt. 2026") === "Siden 26. okt. 2026 har AI-assistenter hentet produsentene våre 30 637 ganger.", "x-05: the count line, as in the draft");
-    ok(pl.fillLoftetStats(pl.loftetTopText("rfb", "no"), 1, "1", "siste 12 måneder") === "Siste 12 måneder har AI-assistenter hentet produsentene våre 1 gang.", "x-06: the count line: 1 is singular");
-    const gh = pl.loftetGreetingHtml("rfb", "no", { PRODUSENTLOFTET_SIGNATUR: "<b>x</b>" } as any, "h-1");
-    ok(gh.includes('data-loftet="hilsen"') && gh.includes('<h2 id="h-1">Hvorfor er dette gratis?</h2>') && gh.includes("&lt;b&gt;x&lt;/b&gt;, Rett fra Bonden") && !gh.includes("<b>x</b>"), "x-07: the greeting block: heading, and the signature is escaped");
-    ok(pl.loftetGreeting("opplevagent", "no", OFF).paragraphs[0].includes("lokale opplevelser og besøk hos produsenter") && pl.loftetGreeting("opplevagent", "no", OFF).paragraphs[1].includes("stedet ditt"), "x-08: Opplevagent's greeting has its three substitutions");
+    ok(pl.fillLoftetStats(pl.loftetTopText("rfb", "no"), 1, "1", "siste 12 måneder") === "De siste 12 månedene har AI-assistenter hentet produsentene våre 1 gang.", "x-06: the count line: 1 is singular");
+    const gh = pl.loftetGreetingHtml("rfb", "no", "h-1");
+    ok(gh.includes('data-loftet="hilsen"') && gh.includes('aria-labelledby="h-1"') && gh.includes('<h2 id="h-1">Hvorfor er dette gratis?</h2>') && gh.includes('<p class="pl-hilsen-sign">Daniel, Rett fra Bonden</p>')
+      && (gh.match(/<p[ >]/g) || []).length === 3, "x-07: the greeting block: heading, two paragraphs and the signature");
+    ok(pl.loftetGreeting("opplevagent", "no").paragraphs[0].includes("lokale opplevelser og besøk hos produsenter") && pl.loftetGreeting("opplevagent", "no").paragraphs[1].includes("stedet ditt"), "x-08: Opplevagent's greeting has its three substitutions");
 
     // ── b: the profile banner ────────────────────────────────────────────
     const tx = pl.claimBannerText("no", "Testgården");
     ok(tx.plain === "Kunder og AI-assistenter finner Testgården her." && tx.body === "Ta over profilen gratis, og bestem selv hva de får vite." && tx.button === "Ta over profilen", "b-00: T3 without a number, word for word");
     ok(pl.fillClaimBannerCount(tx, 12, "12", "siden 26. okt. 2026") === "AI-assistenter har hentet Testgården 12 ganger siden 26. okt. 2026.", "b-01: T3 with a number, word for word");
     ok(pl.fillClaimBannerCount(tx, 1, "1", "siden 26. okt. 2026") === "AI-assistenter har hentet Testgården 1 gang siden 26. okt. 2026.", "b-02: 1 is singular");
-    ok(pl.claimBannerPeriod("en", "last 12 months") === "in the last 12 months" && pl.claimBannerPeriod("en", "since 26 Oct 2026") === "since 26 Oct 2026" && pl.claimBannerPeriod("no", "siste 12 måneder") === "siste 12 måneder", "b-03: the period wording");
+    ok(pl.claimBannerPeriod("en", "last 12 months") === "in the last 12 months" && pl.claimBannerPeriod("en", "since 26 Oct 2026") === "since 26 Oct 2026" && pl.claimBannerPeriod("no", "siste 12 måneder") === "de siste 12 månedene" && pl.claimBannerPeriod("no", "siden 26. okt. 2026") === "siden 26. okt. 2026", "b-03: the period wording inside a sentence");
+    ok(pl.fillClaimBannerCount(tx, 12, "12", pl.claimBannerPeriod("no", "siste 12 måneder")) === "AI-assistenter har hentet Testgården 12 ganger de siste 12 månedene.", "b-03b: after a year: «de siste 12 månedene»");
+    ok(pl.fillLoftetStats(pl.loftetTopText("rfb", "no"), 5, "5", "siste 12 måneder") === "De siste 12 månedene har AI-assistenter hentet produsentene våre 5 ganger."
+      && pl.fillLoftetStats(pl.loftetTopText("rfb", "en"), 5, "5", "last 12 months") === "In the last 12 months, AI assistants have fetched our producers 5 times.", "b-03c: the count line on «For produsenter» after a year, NO and EN");
+    const strip = (s: string) => s.replace(/\u2060/g, "");
+    for (const odd of ["Gård {n}", "{ganger} & {periode}", "{n}{n} {ganger}"]) {
+      const filled = pl.fillClaimBannerCount(pl.claimBannerText("no", odd), 3, "3", "siden 1. jan. 2026");
+      ok(strip(filled) === `AI-assistenter har hentet ${odd} 3 ganger siden 1. jan. 2026.`, `b-05: a name that spells a placeholder («${odd}») is printed as it is`);
+    }
+    ok(pl.claimBannerText("no", "Vanlig Gård").countTemplate === "AI-assistenter har hentet Vanlig Gård {n} {ganger} {periode}." && !pl.claimBannerText("no", "Gård {x}").countTemplate.includes("\u2060"), "b-06: every other name is untouched");
     ok(pl.fillClaimBannerCount(pl.claimBannerText("no", "A$&B"), 2, "2", "p") === "AI-assistenter har hentet A$&B 2 ganger p.", "b-04: a name with «$&» is left alone");
 
     const { loadConfigsAtBoot } = require("../config/vertical-config") as typeof import("../config/vertical-config");
@@ -171,6 +192,18 @@ export async function runProdusentloftetTests(opts: { log?: boolean } = {}): Pro
     const bannerEn = seo.rfbClaimBannerLoftetHtml("agent-1", "The Farm", "en", true) as string;
     ok(bannerEn.includes("Customers and AI assistants find The Farm here.") && bannerEn.includes(">Take over the profile</a>"), "b-14: English banner");
     ok(seo.rfbClaimBannerCountJs("no", OFF) === "" && seo.rfbClaimBannerCountJs("en", OFF) === "", "b-15: flag off: no script lines (the page is byte-identical)");
+
+    // The gårdssalg card (Opplevagent), from the count its own tile shows.
+    const oaSeo = require("../routes/experiences-seo") as any;
+    const card = oaSeo.gardssalgClaimBannerLoftetCard("Bryggeri <Nord> & \"Sør\"", "bryggeri-nord", "no", { total: 1234, period: "siden 26. okt. 2026" }) as string;
+    ok(card.includes(`<h2>AI-assistenter har hentet Bryggeri &lt;Nord&gt; &amp; &quot;Sør&quot; ${(1234).toLocaleString("nb")} ganger siden 26. okt. 2026.</h2>`) && !card.includes("<Nord>"),
+      "b-16: gårdssalg card: the tile's own number and period, name escaped");
+    ok(card.includes('data-loftet="banner"') && card.includes('href="/kategori/gardssalg/eier/bryggeri-nord?ref=profilbanner"') && card.includes(">Ta over profilen</a>") && card.includes("Ta over profilen gratis, og bestem selv hva de får vite."),
+      "b-17: gårdssalg card: the line under, and the button with ref=profilbanner");
+    const cardPlain = oaSeo.gardssalgClaimBannerLoftetCard("Gården", "garden", "no", null) as string;
+    ok(cardPlain.includes("<h2>Kunder og AI-assistenter finner Gården her.</h2>") && !/\d/.test(cardPlain.match(/<h2>([^<]*)<\/h2>/)![1]), "b-18: gårdssalg card without a number: the plain headline");
+    ok((oaSeo.gardssalgClaimBannerLoftetCard("Gården", "garden", "no", { total: 1, period: "siste 12 måneder" }) as string).includes("<h2>AI-assistenter har hentet Gården 1 gang de siste 12 månedene.</h2>"), "b-19: gårdssalg card: 1 is singular, and the rolling year reads «de siste 12 månedene»");
+    ok((oaSeo.gardssalgClaimBannerLoftetCard("The Farm", "farm", "en", { total: 7, period: "last 12 months" }) as string).includes("<h2>AI assistants have fetched The Farm 7 times in the last 12 months.</h2>"), "b-19b: gårdssalg card, English");
 
     // The script lines, run with the values the tile gets.
     const runBannerJs = (lang: "no" | "en", html: string, value: number, label: string | undefined, fmtLocale: string): string => {
@@ -194,6 +227,10 @@ export async function runProdusentloftetTests(opts: { log?: boolean } = {}): Pro
     ok(runBannerJs("no", banner, 5, undefined, "nb-NO") === "PLAIN", "b-23: script: no period label (counts withheld) = the headline is left as it is");
     ok(runBannerJs("no", bannerHidden, 5, "siden 26. okt. 2026", "nb-NO") === "NO-ELEMENT", "b-24: script: without the template attribute nothing is touched");
     ok(runBannerJs("en", bannerEn, 7, "last 12 months", "en-GB") === "AI assistants have fetched The Farm 7 times in the last 12 months.", "b-25: script, English: «in the last 12 months»");
+    ok(runBannerJs("no", banner, 12, "siste 12 måneder", "nb-NO")
+      === pl.fillClaimBannerCount(pl.claimBannerText("no", "Gård <Øst> & \"Vest\""), 12, "12", pl.claimBannerPeriod("no", "siste 12 måneder")), "b-27: script and server agree on «de siste 12 månedene»");
+    const oddBanner = seo.rfbClaimBannerLoftetHtml("agent-1", "Gård {n}", "no", true) as string;
+    ok(runBannerJs("no", oddBanner, 4, "siden 26. okt. 2026", "nb-NO").replace(/\u2060/g, "") === "AI-assistenter har hentet Gård {n} 4 ganger siden 26. okt. 2026.", "b-28: script: a name that spells a placeholder is printed as it is");
     ok(runBannerJs("en", bannerEn, 7, "last 12 months", "en-GB")
       === pl.fillClaimBannerCount(pl.claimBannerText("en", "The Farm"), 7, "7", pl.claimBannerPeriod("en", "last 12 months")), "b-26: script and server agree in English");
 
@@ -292,7 +329,7 @@ export async function runProdusentloftetTests(opts: { log?: boolean } = {}): Pro
       const rank = lang === "en" ? "/en/slik-rangerer-vi" : "/slik-rangerer-vi";
       ok(new RegExp(`<summary>${lang === "en" ? "Can I pay to rank higher\\?" : "Kan jeg betale for å komme høyere opp\\?"}</summary><p>[^<]*</p><p>[^<]*<a href="${rank}">`).test(c), `p-19 ${lang}: the answer about paid placement links to «Slik rangerer vi»`);
       ok(count(c, `href="${rank}"`) === 2 && !ld.includes("slik-rangerer-vi"), `p-20 ${lang}: two links on the page (section and answer); the JSON-LD answer stays plain`);
-      const greeting = pl.loftetGreeting("rfb", lang, ON);
+      const greeting = pl.loftetGreeting("rfb", lang);
       const closingAt = c.indexOf('class="fp-closing"');
       const hilsenAt = c.indexOf('data-loftet="hilsen"');
       ok(hilsenAt > closingAt && closingAt > 0 && c.includes(`<h2 id="fp-h-hilsen">${greeting.heading}</h2>`) && c.includes(`<p class="pl-hilsen-sign">Daniel, Rett fra Bonden</p>`), `p-21 ${lang}: the greeting is at the bottom, signed`);
@@ -302,8 +339,6 @@ export async function runProdusentloftetTests(opts: { log?: boolean } = {}): Pro
     }
     ok(fp.forProdusenterPageCss(OFF) === fp.FOR_PRODUSENTER_CSS && fp.forProdusenterPageCss(ON) === fp.FOR_PRODUSENTER_CSS + fp.FOR_PRODUSENTER_LOFTET_CSS, "p-30: the CSS for the top is added only while the flag is on");
     ok(!/(?:^|[^-])width:\s*\d{3,}px/.test(fp.FOR_PRODUSENTER_LOFTET_CSS), "p-31: the added CSS has no fixed pixel widths ≥100px (no sideways scroll at 375px)");
-    const variantA = fp.renderForProdusenterPage("no", url("no"), facts, { env: { ...ON, PRODUSENTLOFTET_VARIANT: "A" } as any });
-    ok(JSON.stringify(variantA.jsonLd).includes("ikke dem som betaler mest"), "p-32: PRODUSENTLOFTET_VARIANT=A shows Daniel's own sentence in the price answer");
     const escQa = fp.renderForProdusenterQa([{ q: "a<b", a: "c&d" }], () => "<p>X</p>");
     ok(escQa.includes("<summary>a&lt;b</summary><p>c&amp;d</p><p>X</p></details>") && fp.renderForProdusenterQa([{ q: "q", a: "a" }]).includes("<p>a</p></details>"), "p-33: renderForProdusenterQa: escaped as before, the extra HTML only when asked for");
 
@@ -333,9 +368,6 @@ export async function runProdusentloftetTests(opts: { log?: boolean } = {}): Pro
       const hit = visibleText(mainOf(html) || html.replace(/<footer[\s\S]*<\/footer>/, "").replace(/<header[\s\S]*?<\/header>/, "")).match(RULE_7);
       ok(!hit, `o-13 ${name}: no word from rule 7 in the page's own text${hit ? ` (found «${hit[0]}»)` : ""}`);
     }
-    process.env.PRODUSENTLOFTET_SIGNATUR = "selskap";
-    ok(invokeGet(seoRouter, "/om", "no").body.includes('<p class="pl-hilsen-sign">Rett fra Bonden</p>'), "o-14: PRODUSENTLOFTET_SIGNATUR=selskap signs with the brand alone");
-    delete process.env.PRODUSENTLOFTET_SIGNATUR;
 
     // ── t: «For tilbydere» (Opplevagent) ─────────────────────────────────
     const oaRouter = (require("../routes/experiences-seo") as any).default;

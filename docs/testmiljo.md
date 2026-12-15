@@ -75,8 +75,7 @@ av repoet. Prod leser den aldri, og testmiljøet leser ikke prod.
   Du trenger ikke sette noe selv for å se dem. Blokken slår også på
   «Produsentløftet» (`PRODUSENTLOFTET_ENABLED=1`): siden «Slik rangerer vi»,
   banneret på profiler uten eier, toppen av «For produsenter» og «For tilbydere»
-  og hilsenen «Hvorfor er dette gratis?». De to valgene `PRODUSENTLOFTET_VARIANT`
-  og `PRODUSENTLOFTET_SIGNATUR` står utkommentert rett under.
+  og hilsenen «Hvorfor er dette gratis?».
 - **Navn som testen finner:** testen finner bare flagg med de vanlige navnemønstrene
   (`FLAG_NAME_RE` i `src/testmiljo/testmiljo.test.ts`: blant annet `*_ENABLED`,
   `*_DISABLED`, `*_LIVE`, `*_MODE`, `*_SYNC`, `ENABLE_*`, `DISABLE_*`, `SKIP_*`),
