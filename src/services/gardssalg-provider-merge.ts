@@ -343,6 +343,13 @@ export function applyGardssalgProviderMergePair(
       db.prepare(`UPDATE experience_providers SET merged_into = ?, updated_at = datetime('now') WHERE id = ?`).run(keep.id, remove.id);
       insertAuditRow(db, { provider_id: remove.id, field_name: "merged_into", old_value: null, new_value: keep.id, batchId, notes: note });
 
+      // dev-request 2026-12-05-gardssalg-orgnr-ko-rader-paa-sammenslaatte-
+      // profiler, S1: the removed profile can never resolve in the org.nr
+      // review queue (its org_nr lives on keep now) — drop its row in the
+      // same transaction. Only reached on a real apply; dry-run/preview never
+      // calls this function.
+      db.prepare(`DELETE FROM gardssalg_orgnr_review_queue WHERE provider_id = ?`).run(remove.id);
+
       return {
         remove_id: removeId,
         keep_id: keepId,

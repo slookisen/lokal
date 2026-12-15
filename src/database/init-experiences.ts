@@ -25,6 +25,24 @@ import { ensureProfileTranslationsSchema } from "../services/profile-translation
 // is_test_provider migration below). Exported for tests.
 export const KNOWN_TEST_PROVIDER_ID = "0d11485a-c774-4f75-8bca-fd6e6fe19f8c";
 
+/**
+ * dev-request 2026-12-05-gardssalg-orgnr-ko-rader-paa-sammenslaatte-profiler,
+ * S1: delete gardssalg_orgnr_review_queue rows whose profile is merged away
+ * (merged_into set). Idempotent by condition (a second run matches nothing),
+ * safe on every boot. Returns the number of rows removed.
+ */
+export function purgeMergedGardssalgOrgnrReviewQueueRows(db: Database.Database): number {
+  return db
+    .prepare(
+      `DELETE FROM gardssalg_orgnr_review_queue
+        WHERE provider_id IN (
+          SELECT id FROM experience_providers
+           WHERE merged_into IS NOT NULL AND merged_into != ''
+        )`
+    )
+    .run().changes;
+}
+
 export function initExperiencesSchema(db: Database.Database): void {
   // experience_providers — one row per provider (organisasjon), Brreg-verified
   try {
@@ -1485,6 +1503,19 @@ export function initExperiencesSchema(db: Database.Database): void {
     db.exec("ALTER TABLE experience_providers ADD COLUMN merged_into TEXT");
     db.exec("CREATE INDEX IF NOT EXISTS idx_experience_providers_merged_into ON experience_providers(merged_into)");
   } catch { /* already present */ }
+
+  // ─── gardssalg_orgnr_review_queue: drop rows of merged-away profiles
+  // (dev-request 2026-12-05-gardssalg-orgnr-ko-rader-paa-sammenslaatte-
+  // profiler, S1). Runs after merged_into exists; idempotent by condition,
+  // same idiom as the stale-reason reset above.
+  try {
+    const purged = purgeMergedGardssalgOrgnrReviewQueueRows(db);
+    if (purged > 0) {
+      console.log(`[experiences] gardssalg_orgnr_review_queue: removed ${purged} row(s) for merged profiles`);
+    }
+  } catch (err) {
+    console.error("Migration gardssalg_orgnr_review_queue_purge_merged failed:", err);
+  }
 
   // ─── experience_provider_conflict_audit (dev-request 2026-08-01-gardssalg-
   // profilkomplett-og-soekbar-foer-outreach, Steg 2) ─────────────────────────

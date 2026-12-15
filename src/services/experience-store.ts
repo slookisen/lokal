@@ -8158,6 +8158,7 @@ const GARDSSALG_ORGNR_BACKFILL_ELIGIBLE_WHERE = `
     AND (org_nr IS NULL OR TRIM(org_nr) = '')
     AND (content_source IS NULL OR content_source NOT IN ('manual','claim'))
     AND (catalog_hidden IS NULL OR catalog_hidden != 1)
+    AND merged_into IS NULL
 `;
 
 /**
@@ -8885,6 +8886,18 @@ export type GardssalgOrgnrReviewQueueEntry = {
  */
 export function upsertGardssalgOrgnrReviewQueue(entry: GardssalgOrgnrReviewQueueEntry): void {
   const db = getDb(VERTICAL);
+  // dev-request 2026-12-05-gardssalg-orgnr-ko-rader-paa-sammenslaatte-profiler,
+  // S1: a merged-away profile (merged_into set) can never be resolved — its
+  // org_nr already lives on the survivor — so it must never sit in the queue.
+  // Every queue write (backfill, providerIds override, NACE discovery) goes
+  // through this function, so the guard lives here. Any stale row is dropped.
+  const mergedRow = db
+    .prepare(`SELECT merged_into FROM experience_providers WHERE id = ?`)
+    .get(entry.provider_id) as { merged_into: string | null } | undefined;
+  if (mergedRow && mergedRow.merged_into) {
+    db.prepare(`DELETE FROM gardssalg_orgnr_review_queue WHERE provider_id = ?`).run(entry.provider_id);
+    return;
+  }
   db.prepare(
     `INSERT INTO gardssalg_orgnr_review_queue
        (id, provider_id, provider_name, candidate_orgnr, candidate_name, candidate_confidence,

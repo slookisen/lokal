@@ -33753,6 +33753,18 @@ Promise.allSettled(_oaHomeCountersDeps).then(async () => {
     for (const f of gob.failures) failures.push("opplevelser-gardssalg-orgnr-backfill: " + f);
     console.log(`  opplevelser-gardssalg-orgnr-backfill: ${gob.passed} passed, ${gob.failed} failed`);
 
+    // dev-request 2026-12-05-gardssalg-orgnr-ko-rader-paa-sammenslaatte-profiler, S1:
+    // merged-away profiles never sit in the org.nr review queue (upsert guard,
+    // backfill eligibility, merge-time delete, one-time cleanup).
+    console.log("\n── opplevelser-gardssalg-orgnr-queue-merged: no org.nr queue rows on merged profiles ──");
+    const { runOpplevelserGardssalgOrgnrQueueMergedTests } = require("../src/routes/opplevelser-gardssalg-orgnr-queue-merged.test") as
+      typeof import("../src/routes/opplevelser-gardssalg-orgnr-queue-merged.test");
+    const gqm = await runOpplevelserGardssalgOrgnrQueueMergedTests({ log: false });
+    passed += gqm.passed;
+    failed += gqm.failed;
+    for (const f of gqm.failures) failures.push("opplevelser-gardssalg-orgnr-queue-merged: " + f);
+    console.log(`  opplevelser-gardssalg-orgnr-queue-merged: ${gqm.passed} passed, ${gqm.failed} failed`);
+
     // dev-request 2026-08-2x-gardssalg-orgnr-review-approve-uten-koe-rad:
     // POST /admin/gardssalg-orgnr-review-approve's manual_verified path no
     // longer requires a pre-existing gardssalg_orgnr_review_queue row — a
