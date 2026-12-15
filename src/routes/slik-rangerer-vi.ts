@@ -143,8 +143,9 @@ export function renderSlikRangererViRfb(lang: Lang, env: NodeJS.ProcessEnv = pro
     <h2 id="search">When you search</h2>
     <p>Results are ordered by how well they match what you wrote: category, products and keywords. If you give a place, distance counts.</p>
     <p>Producers whose product list has the product you ask for come before those who are only in the right category.</p>
-    <p>The profile counts too. If the owner has taken over the profile, and it is filled in and active, the producer comes higher. Between producers that match your search equally well, this decides the order, and it can outweigh a difference of some kilometres in distance.</p>
-    <p>If you search for a producer by name, that producer comes first. If only part of the name matches, we show up to ten producers: those with the most words of the name, and among those with equally many, the ones weighted highest (see the weights below). If you have given a place, the nearest come first.</p>
+    <p>The profile counts too. If the owner has taken over the profile, and it is filled in and active, the producer comes higher. Between producers that match your search equally well, this decides the order. It can also outweigh distance: the difference between two profiles can equal up to two thirds of the distance you search within.</p>
+    <p>If you search for a producer by name, we show only the producers that have every word you wrote in their name. Several can have that, and the one whose name is exactly what you wrote does not come before the others for that reason. If you have given a place, the nearest come first, and producers outside the distance you chose are included only when we have no other name matches to show. If you have not given a place, they are listed by where in the country they are, from south to north, with those we have no position for first.</p>
+    <p>If only part of the name matches, we show up to ten producers: those with the most words of the name, and among those with equally many, the ones weighted highest (see the weights below). If you have given a place, the nearest come first.</p>
 
     <h2 id="lists">In lists without a search</h2>
     <p>In the overviews of producers, for a town or a county for example, profiles come first when the owner has taken them over, they are filled in, and something has happened on them recently. It also counts how often the profile is found, contacted and chosen, and whether orders have been picked up. If two profiles are otherwise equal, the newest comes first.</p>
@@ -182,8 +183,9 @@ export function renderSlikRangererViRfb(lang: Lang, env: NodeJS.ProcessEnv = pro
     <h2 id="sok">Når du søker</h2>
     <p>Treffene sorteres etter hvor godt de passer til det du skrev: kategori, varer og stikkord. Oppgir du et sted, teller avstanden.</p>
     <p>Produsenter som har varen du spør om i varelista si, kommer foran dem som bare står i riktig kategori.</p>
-    <p>Profilen teller også. Har eieren tatt over profilen, og er den utfylt og aktiv, kommer produsenten høyere. Mellom produsenter som passer like godt til søket, er det dette som avgjør rekkefølgen, og det kan veie tyngre enn noen kilometers forskjell i avstand.</p>
-    <p>Søker du på navnet til en produsent, kommer den først. Passer bare deler av navnet, viser vi inntil ti produsenter: dem med flest av ordene i navnet, og blant dem med like mange ord dem som er vektet høyest (se vektene under). Har du oppgitt et sted, kommer de nærmeste først.</p>
+    <p>Profilen teller også. Har eieren tatt over profilen, og er den utfylt og aktiv, kommer produsenten høyere. Mellom produsenter som passer like godt til søket, er det dette som avgjør rekkefølgen. Det kan også veie tyngre enn avstanden: forskjellen mellom to profiler kan tilsvare inntil to tredeler av avstanden du søker innenfor.</p>
+    <p>Søker du på navnet til en produsent, viser vi bare produsentene som har alle ordene du skrev, i navnet sitt. Flere kan ha det, og den som heter akkurat det du skrev, kommer ikke foran de andre av den grunn. Har du oppgitt et sted, kommer de nærmeste først, og produsenter utenfor avstanden du har valgt, tar vi bare med når vi ikke har andre navnetreff å vise. Har du ikke oppgitt et sted, står de etter hvor i landet de ligger, fra sør mot nord, med dem vi ikke har posisjon for, først.</p>
+    <p>Passer bare deler av navnet, viser vi inntil ti produsenter: dem med flest av ordene i navnet, og blant dem med like mange ord dem som er vektet høyest (se vektene under). Har du oppgitt et sted, kommer de nærmeste først.</p>
 
     <h2 id="lister">I lister uten søk</h2>
     <p>I oversiktene over produsenter, for eksempel for en by eller et fylke, kommer profiler først når eieren har tatt dem over, de er fylt ut, og det nylig har skjedd noe på dem. Det teller også hvor ofte profilen blir funnet, kontaktet og valgt, og om bestillinger er hentet. Er to profiler ellers like, kommer den nyeste først.</p>
@@ -227,8 +229,8 @@ export function renderSlikRangererViOpplevagent(): string {
 <p>Lista er sortert etter navn. Det samme gjelder når du søker etter en produsent på nettsiden.</p>
 <h2 id="ai">AI-assistenter</h2>
 <p>AI-assistenter som søker etter opplevelser, får treffene i en annen rekkefølge enn søket på nettsiden. Først kommer treffene som har flest av ordene, og treff i tittelen kommer foran treff i beskrivelsen. Er treffene ellers like, kommer de vi er sikrest på opplysningene til, først. Deretter kommer de som har både pris og lenke til bestilling, så de som har én av delene, og til slutt sorteres de etter tittel.</p>
-<p>Oppgir assistenten et sted, kommer de nærmeste først. Ber den om det som er nytt siden en dato, kommer det nyeste først.</p>
-<p>Søker assistenten etter produsenter med gårdssalg, kommer den som heter akkurat det den søkte på, først, og deretter de som har et navn som begynner slik. Resten står etter navn. Oppgir assistenten et sted, kommer de nærmeste først.</p>
+<p>Oppgir assistenten en posisjon (koordinater), kommer de nærmeste først. Oppgir den bare navnet på en kommune eller et fylke, får den treffene derfra i rekkefølgen over. Ber den om det som er nytt siden en dato, kommer det nyeste først.</p>
+<p>Søker assistenten etter produsenter med gårdssalg, kommer den som heter akkurat det den søkte på, først, og deretter de som har et navn som begynner slik. Resten står etter navn. Oppgir assistenten en posisjon (koordinater), kommer de nærmeste først. Oppgir den bare navnet på en kommune eller et fylke, får den produsentene derfra i rekkefølgen over.</p>
 <p>Hva assistenten velger å vise deg, bestemmer den selv.</p>
 <h2 id="likt">Likt for alle</h2>
 <p>Produsenter med gårdssalg og besøk kan ta over profilen sin gratis, og de får de samme verktøyene uansett størrelse. <a href="/for-tilbydere">For tilbydere</a>.</p>
@@ -475,4 +477,85 @@ export const RANKING_CODE_DOCUMENTED = {
       "rows = [...rows].sort((a, b) => { const da = distanceMap.get(a.slug)?.distance_km; const db = distanceMap.get(b.slug)?.distance_km; if (da == null && db == null) return 0; if (da == null) return 1; if (db == null) return -1; return da - db; })",
     ],
   },
+  /**
+   * The entry files AI assistants and other programs search through (routes/mcp.ts, a2a.ts, marketplace.ts,
+   * experiences-mcp.ts, experiences-a2a.ts): every `.sort(`, `.toSorted(`, `.reverse(` and `.toReversed(` in them.
+   * None of them reorders a search result.
+   */
+  entryFileSorts: {
+    "routes/mcp.ts": [
+      "const topCities = [...cities.entries()].sort((a, b) => b[1] - a[1])",
+    ],
+    "routes/a2a.ts": [],
+    "routes/marketplace.ts": [
+      "matches.sort((a, b) => b.similarity - a.similarity)",
+      ".sort((a, b) => a[0].localeCompare(b[0]))",
+      ".sort((a, b) => { if (a.trust_score !== b.trust_score) return a.trust_score - b.trust_score; if (a.junkSignalCount !== b.junkSignalCount) return b.junkSignalCount - a.junkSignalCount; const aAt = a.last_enrichment_attempt_at; const bAt = b.last_enrichment_attempt_at; if (aAt === null || bAt === null) { if (aAt === bAt) return 0; return aAt === null ? -1 : 1; } return aAt < bAt ? -1 : aAt > bAt ? 1 : 0; })",
+    ],
+    "routes/experiences-mcp.ts": [],
+    "routes/experiences-a2a.ts": [],
+  },
+  /** The same files, every ORDER BY (routes/marketplace.ts is read handler by handler below). None of them orders producers or experiences in a search. */
+  entryFileOrderBys: {
+    "routes/mcp.ts": [
+      "ORDER BY COALESCE(umbrella_member_count, 0) DESC, name ASC",
+      "ORDER BY p.name ASC",
+      "ORDER BY u.name ASC",
+      "ORDER BY e.start_at ASC",
+    ],
+    "routes/a2a.ts": [],
+    "routes/experiences-mcp.ts": [],
+    "routes/experiences-a2a.ts": [],
+  },
+  /**
+   * Every handler and function that calls a search function of the page, in file order: what it reorders
+   * after the call, its ORDER BYs, and the payment words in its code. «betaling» is the line of a search hit
+   * that says how a buyer can pay the producer; «boost» is the name of the page a search started on (the
+   * category or county whose hits are shown first, see oaWebsite.boostGroups).
+   */
+  searchHandlers: [
+    { file: "routes/mcp.ts", start: "server.registerTool(", reorders: [], orderBys: [], paymentWords: ["betaling"] },
+    { file: "routes/mcp.ts", start: "server.registerTool(", reorders: [], orderBys: [], paymentWords: [] },
+    { file: "routes/a2a.ts", start: "async function handleMessageSend(params: any, id: any, req: Request, res: Response) {", reorders: [], orderBys: [], paymentWords: [] },
+    { file: "routes/marketplace.ts", start: "router.post(\"/discover\", (req: Request, res: Response) => {", reorders: [], orderBys: [], paymentWords: [] },
+    { file: "routes/marketplace.ts", start: "router.get(\"/search\", async (req: Request, res: Response) => {", reorders: [], orderBys: [], paymentWords: [] },
+    { file: "routes/seo.ts", start: "router.get(\"/sok\", generalLimiter, async (req: Request, res: Response) => {", reorders: [".sort((a, b) => a - b)"], orderBys: [], paymentWords: [] },
+    { file: "routes/experiences-mcp.ts", start: "server.registerTool(", reorders: [], orderBys: [], paymentWords: [] },
+    { file: "routes/experiences-mcp.ts", start: "server.registerTool(", reorders: [], orderBys: [], paymentWords: [] },
+    { file: "routes/experiences-a2a.ts", start: "export function handleExperiencesMessageSend(", reorders: [], orderBys: [], paymentWords: [] },
+    { file: "routes/opplevelser.ts", start: "function discoverFromFreeText(filter: DiscoverFilter, queryText: string, limit: number): Record<string, unknown> {", reorders: [], orderBys: [], paymentWords: [] },
+    { file: "routes/opplevelser.ts", start: "router.get(\"/discover\", (req: Request, res: Response) => {", reorders: [], orderBys: [], paymentWords: [] },
+    { file: "routes/experiences-seo.ts", start: "function buildExperiencesSitemapXml(): string {", reorders: [], orderBys: [], paymentWords: [] },
+    { file: "routes/experiences-seo.ts", start: "router.get(\"/opplevelser\", (req: Request, res: Response) => {", reorders: [], orderBys: [], paymentWords: [] },
+    { file: "routes/experiences-seo.ts", start: "function renderGardssalgCatalogPage(opts: { typeSlug?: string | null; page: number; ids?: string[] }): string | null {", reorders: [], orderBys: [], paymentWords: [] },
+    { file: "routes/experiences-seo.ts", start: "router.get(\"/kategori/:category\", (req: Request, res: Response, next: NextFunction) => {", reorders: [], orderBys: [], paymentWords: ["boost"] },
+    { file: "routes/experiences-seo.ts", start: "router.get(\"/fylke/:fylke\", (req: Request, res: Response, next: NextFunction) => {", reorders: [], orderBys: [], paymentWords: ["boost"] },
+    { file: "routes/experiences-seo.ts", start: "router.get(\"/kommune/:kommune\", (req: Request, res: Response, next: NextFunction) => {", reorders: [], orderBys: [], paymentWords: [] },
+    { file: "routes/experiences-seo.ts", start: "router.get(\"/kategori/:category/:kommune\", (req: Request, res: Response, next: NextFunction) => {", reorders: [], orderBys: [], paymentWords: [] },
+    { file: "routes/experiences-seo.ts", start: "router.get(\"/tilbyder/:providerSlugOrId\", (req: Request, res: Response, next: NextFunction) => {", reorders: [], orderBys: [], paymentWords: [] },
+    { file: "routes/experiences-seo.ts", start: "function resolvePlaceGeoSort(", reorders: [], orderBys: [], paymentWords: [] },
+    { file: "routes/experiences-seo.ts", start: "router.get(\"/sok\", generalLimiter, async (req: Request, res: Response) => {", reorders: ["rows = [...rows].sort((a, b) => { const da = distanceMap.get(a.slug)?.distance_km; const db = distanceMap.get(b.slug)?.distance_km; if (da == null && db == null) return 0; if (da == null) return 1; if (db == null) return -1; return da - db; })"], orderBys: [], paymentWords: ["boost","boosted"] },
+    { file: "routes/experiences-seo.ts", start: "router.get(\"/for-tilbydere/finn\", generalLimiter, (req: Request, res: Response) => {", reorders: [], orderBys: [], paymentWords: [] },
+  ],
+  /**
+   * The functions that rank, each as a fingerprint of its code (comments removed, white space collapsed).
+   * The lists above name the sorts, the ORDER BYs and the score terms; this catches a change on any other line.
+   */
+  rankingBodies: {
+    "marketplace-registry.ts calculateRelevance()": "6d20fbdb4c54cfe2",
+    "marketplace-registry.ts buildNameMatchResults()": "d138613bb8ce7dc7",
+    "marketplace-registry.ts filterNameCandidatesByGeo()": "9c2cb6b836cb979f",
+    "trust-score-service.ts verificationSignal()": "43d1d327a8e4272b",
+    "trust-score-service.ts completenessSignal()": "4bff211445ded4f2",
+    "trust-score-service.ts freshnessSignal()": "46d9238b1303539f",
+    "trust-score-service.ts interactionSignal()": "b316e91617506d5c",
+    "trust-score-service.ts communitySignal()": "d494f152d0065ea0",
+    "experience-store.ts searchGardssalgProviders(), from the query to the end": "e92caa9ced0abe13",
+    "experiences-seo.ts renderBoostedResultsHtml()": "c60c9241be6b28e1",
+  },
+  /** discover(): the product match behind «varen i varelista», and how the words of a name are counted. */
+  rfbDiscoverRankLines: [
+    "const matchedCount = distinctiveWords.filter(w => agentName.includes(w)).length;",
+    "const documented = (r: DiscoveryResult) => (productMatchMap.has(r.agent.id) ? 1 : 0);",
+  ],
 } as const;

@@ -2,8 +2,9 @@
  * produsentloftet.test.ts — «Produsentløftet», slice P1 (A2A dev-request
  * 2026-12-15-produsentloftet-p1-loftet-og-tekstene).
  *
- *   f-*  the flag and the two choices (variant A/B of the promise, the
- *        signature under the greeting).
+ *   f-*  the flag, and the approved texts (the promise T1 and the two
+ *        greetings T2, each held to the checksum of the wording Daniel
+ *        approved).
  *   x-*  the texts: no promise of a placement, no word from rule 7.
  *   b-*  the profile banner (T3/T4): the variant without a number, the
  *        variant with the profile's own number filled in by the page's

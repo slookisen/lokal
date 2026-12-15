@@ -11,9 +11,19 @@
  *        and the Opplevagent website search (routes/experiences-seo.ts). A new
  *        factor, a changed weight or a new sort fails here until the page and
  *        the snapshot are updated (changed wording goes to Daniel).
+ *        `.toSorted(`, `.reverse(` and `.toReversed(` count as sorts. The
+ *        functions that rank are also held whole, by fingerprint (c-20), and
+ *        so are the ways out: the files AI assistants search through (c-17)
+ *        and every handler that calls a search function (c-18), so a
+ *        reordering or a split added after the search returned fails too.
  *   p-*  NO PAYMENT VALUE IN ANY ORDERING. The same code, with comments
  *        removed and identifiers split into words (is_paid, isPaid), names
- *        nothing that is paid for.
+ *        nothing that is paid for. p-04: nor does the code of the handlers
+ *        the results pass through.
+ *        What this cannot see: a reordering in a helper the handlers call
+ *        in another file, and a paid value under a name that is not on the
+ *        word list. s-30 and s-31 run the AI tools and compare their answer
+ *        with what the search function returned.
  *   s-*  THE TEXT AND THE CODE SAY THE SAME. The ordering sections of the
  *        three pages are frozen by a fingerprint (a changed sentence fails
  *        until Daniel has approved it), and the sentences that could be wrong
@@ -69,22 +79,25 @@ function one(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
 
-/** Every statement that calls `.sort(`, whole: from the start of its line to the parenthesis that closes the call, so the comparator's body is part of it. */
+/**
+ * Every statement that reorders a list: `.sort(`, `.toSorted(`, `.reverse(`
+ * and `.toReversed(`. Whole: from the start of its line to the parenthesis
+ * that closes the call, so a comparator's body is part of it.
+ */
 function sortStatements(code: string): string[] {
   const c = withoutComments(code);
   const out: string[] = [];
-  let at = 0;
-  for (;;) {
-    const i = c.indexOf(".sort(", at);
-    if (i < 0) break;
+  const re = /\.(?:sort|toSorted|reverse|toReversed)\(/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(c))) {
     let depth = 0;
-    let j = i + 5;
+    let j = m.index + m[0].length - 1;
     for (; j < c.length; j++) {
       if (c[j] === "(") depth++;
       else if (c[j] === ")" && --depth === 0) break;
     }
-    out.push(one(c.slice(c.lastIndexOf("\n", i) + 1, j + 1)));
-    at = j + 1;
+    out.push(one(c.slice(c.lastIndexOf("\n", m.index) + 1, j + 1)));
+    re.lastIndex = j + 1;
   }
   return out;
 }
@@ -137,10 +150,68 @@ function paymentWordIn(code: string): string | null {
   return hit ? hit[0] : null;
 }
 
+/**
+ * Every payment word in a piece of code, lower-cased and sorted. Text inside
+ * double quotes on one line is left out first (tool descriptions and page
+ * texts say «pay at pickup»); template literals are kept, because they hold
+ * SQL and `${code}`.
+ */
+function paymentWordsIn(code: string): string[] {
+  const words = new Set<string>();
+  const all = new RegExp(PAYMENT.source, "gi");
+  for (const line of withoutComments(code).split("\n")) {
+    for (const m of codeWords(line.replace(/"(?:[^"\\]|\\.)*"/g, '""')).matchAll(all)) words.add(m[0].toLowerCase());
+  }
+  return [...words].sort();
+}
+
+/** Where a route handler, a tool registration or a top-level function starts. */
+const HANDLER_START = /^(?:router\.(?:get|post|use|all)\(|\s*(?:server\.)?registerTool\(|(?:export )?(?:async )?function \w+\()/;
+
+/**
+ * The handlers and functions of a file that call one of `calls`: each from
+ * its first line to the line before the next handler or function starts.
+ * These are the places a search result passes through on its way out, so a
+ * reordering or a split added after the search function returned is in one
+ * of them.
+ */
+function handlersCalling(src: string, calls: string[]): Array<{ start: string; code: string }> {
+  const lines = src.split("\n");
+  const starts = [0];
+  lines.forEach((l, i) => { if (i > 0 && HANDLER_START.test(l)) starts.push(i); });
+  const out: Array<{ start: string; code: string }> = [];
+  for (let k = 0; k < starts.length; k++) {
+    const code = lines.slice(starts[k], starts[k + 1] ?? lines.length).join("\n");
+    const bare = withoutComments(code);
+    if (calls.some((c) => bare.includes(c))) out.push({ start: lines[starts[k]].trim(), code });
+  }
+  return out;
+}
+
+/** The files AI assistants and other programs search through. */
+const ENTRY_FILES = ["routes/mcp.ts", "routes/a2a.ts", "routes/marketplace.ts", "routes/experiences-mcp.ts", "routes/experiences-a2a.ts"];
+const RFB_SEARCH = ["marketplaceRegistry.discover("];
+const OA_SEARCH = ["discoverExperiences(", "discoverExperiencesRelaxed(", "searchGardssalgProviders("];
+const OA_WEB_SEARCH = ["discoverExperiences(", "searchPublishedExperiences(", "searchGardssalgProvidersByQuery(", "listGardssalgProviders(", "listPublishedExperiences("];
+/** Every file where a search function of the page is called, with the functions it is called by name. */
+const SEARCH_CALLERS: Array<[string, string[]]> = [
+  ["routes/mcp.ts", RFB_SEARCH], ["routes/a2a.ts", RFB_SEARCH], ["routes/marketplace.ts", RFB_SEARCH], ["routes/seo.ts", RFB_SEARCH],
+  ["routes/experiences-mcp.ts", OA_SEARCH], ["routes/experiences-a2a.ts", OA_SEARCH], ["routes/opplevelser.ts", OA_SEARCH],
+  ["routes/experiences-seo.ts", OA_WEB_SEARCH],
+];
+
 /** The text of the ordering sections of a page: from its first `<h2` to the heading with id `stopId` (the section about tools, which is not about order). */
 function orderingText(html: string, stopId: string): string {
   const from = html.indexOf("<h2");
   const to = html.indexOf(`<h2 id="${stopId}"`);
+  return from < 0 || to < 0 ? "" : one(visibleText(html.slice(from, to)).replace(/&nbsp;/g, " "));
+}
+
+/** The text of the last section of a page (the tools, «Likt for alle»): from the heading with id `fromId` to the line with the date. */
+function equalText(html: string, fromId: string): string {
+  const from = html.indexOf(`<h2 id="${fromId}"`);
+  const end = from < 0 ? null : /<p class="pv-updated">|<p><strong>Sist oppdatert/.exec(html.slice(from));
+  const to = end ? from + end.index : -1;
   return from < 0 || to < 0 ? "" : one(visibleText(html.slice(from, to)).replace(/&nbsp;/g, " "));
 }
 
@@ -154,7 +225,8 @@ function fingerprint(text: string): string {
  * fingerprint and fails s-00. Update a value here only together with the
  * text, and send the new wording to Daniel.
  */
-const ORDERING_TEXT_FINGERPRINTS = { no: "5ba02c7b470a2b26", en: "e4ce932212c4a6d5", oa: "849de314d53d3a04" };
+const EQUAL_TEXT_FINGERPRINTS = { no: "7478be6d925922b6", en: "9541498c76917c6f", oa: "1d94929c4639a879" };
+const ORDERING_TEXT_FINGERPRINTS = { no: "fe288fd674a3e742", en: "7605601ddcf1b586", oa: "62d4f69e9c643bdc" };
 
 function invokeGet(router: any, routePath: string, lang: "no" | "en" = "no"): { found: boolean; status: number; body: string; nextCalled: boolean } {
   const layer = (router.stack as any[]).find((l: any) => l.route && l.route.methods?.get &&
@@ -188,6 +260,43 @@ function withMemoryExperiencesDb<T>(fn: () => T): T {
     if (prev === undefined) delete process.env.EXPERIENCES_DB_PATH; else process.env.EXPERIENCES_DB_PATH = prev;
     dbFactory.__resetDbFactoryForTesting();
   }
+}
+
+/** The same, for a block that awaits (a tool handler is async). */
+async function withMemoryExperiencesDbAsync<T>(fn: () => Promise<T>): Promise<T> {
+  const prev = process.env.EXPERIENCES_DB_PATH;
+  process.env.EXPERIENCES_DB_PATH = ":memory:";
+  const dbFactory = require("../database/db-factory") as typeof import("../database/db-factory");
+  dbFactory.__resetDbFactoryForTesting();
+  try {
+    return await fn();
+  } finally {
+    if (prev === undefined) delete process.env.EXPERIENCES_DB_PATH; else process.env.EXPERIENCES_DB_PATH = prev;
+    dbFactory.__resetDbFactoryForTesting();
+  }
+}
+
+/** The names of `names` that stand in `text`, in the order they first appear there. */
+function namesInOrder(text: string, names: string[]): string[] {
+  return names
+    .map((n) => [n, text.search(new RegExp(`(^|[^A-Za-zÆØÅæøå])${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![a-zæøå])`))] as [string, number])
+    .filter(([, at]) => at >= 0)
+    .sort((a, b) => a[1] - b[1])
+    .map(([n]) => n);
+}
+
+/** A stand-in for the MCP server: keeps the handler of every tool that is registered on it. */
+function toolCatcher(): { server: any; tools: Map<string, (args: any, extra?: any) => Promise<any>> } {
+  const tools = new Map<string, (args: any, extra?: any) => Promise<any>>();
+  const server = {
+    registerTool(name: string, _config: unknown, handler: any) { tools.set(name, handler); },
+    resource() { /* not read */ }, prompt() { /* not read */ }, registerResource() { /* not read */ }, registerPrompt() { /* not read */ },
+  };
+  return { server, tools };
+}
+
+function toolText(out: any): string {
+  return ((out?.content as Array<{ text?: string }> | undefined) ?? []).map((c) => c.text ?? "").join("\n");
 }
 
 export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Promise<TestSummary> {
@@ -282,6 +391,61 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
     }, doc.oaWebsite, "c-16: the Opplevagent website's search and lists: order, calls and sorts are documented");
     ok(orderByClauses(oaSrc).length === 0 && !/RANDOM\(/.test(withoutComments(oaSrc)), "c-16b: routes/experiences-seo.ts has no ORDER BY and no RANDOM() of its own");
 
+    // The functions that rank, whole. A change inside one of them that is not a
+    // new sort, ORDER BY or `score +=` (a value read from another field, a
+    // bonus added on another line) is caught here: the function's code, without
+    // comments and with white space collapsed, has a fingerprint.
+    const signal = (name: string) => methodBody(trustService, `  private ${name}(`);
+    const rankingBodies: Record<string, string> = {
+      "marketplace-registry.ts calculateRelevance()": relevance,
+      "marketplace-registry.ts buildNameMatchResults()": nameMatch,
+      "marketplace-registry.ts filterNameCandidatesByGeo()": methodBody(registry, "  private filterNameCandidatesByGeo("),
+      "trust-score-service.ts verificationSignal()": signal("verificationSignal"),
+      "trust-score-service.ts completenessSignal()": signal("completenessSignal"),
+      "trust-score-service.ts freshnessSignal()": signal("freshnessSignal"),
+      "trust-score-service.ts interactionSignal()": signal("interactionSignal"),
+      "trust-score-service.ts communitySignal()": signal("communitySignal"),
+      "experience-store.ts searchGardssalgProviders(), from the query to the end": gsSearch.slice(Math.max(0, gsSearch.indexOf("  let rows = db"))),
+      "experiences-seo.ts renderBoostedResultsHtml()": functionBody(oaSrc, "function renderBoostedResultsHtml("),
+    };
+    ok(Object.values(rankingBodies).every((b) => b.length > 100), "c-20a: the ten ranking functions are found");
+    for (const [name, body] of Object.entries(rankingBodies)) {
+      same(fingerprint(one(withoutComments(body))), (doc.rankingBodies as Record<string, string>)[name],
+        `c-20: ${name} is as it was when the page was written (read the change against the page, then update the fingerprint)`);
+    }
+    same(linesWith(discover, /const documented =|const matchedCount =/), doc.rfbDiscoverRankLines,
+      "c-20b: discover(): what counts as «has the product» and as a word of the name is documented");
+
+    // The entries AI assistants and other programs search through, and every
+    // handler a search result passes through on its way out. The page says
+    // they get the order of the search functions above; a reordering added
+    // after the function returned would make that untrue.
+    const entryCode = Object.fromEntries(ENTRY_FILES.map((f) => [f, read(f)]));
+    same(Object.fromEntries(ENTRY_FILES.map((f) => [f, sortStatements(entryCode[f])])), doc.entryFileSorts,
+      "c-17: the entry files (routes/mcp.ts, a2a.ts, marketplace.ts, experiences-mcp.ts, experiences-a2a.ts): every reordering in them is documented");
+    same(Object.fromEntries(ENTRY_FILES.filter((f) => f !== "routes/marketplace.ts").map((f) => [f, orderByClauses(entryCode[f])])), doc.entryFileOrderBys,
+      "c-17b: the entry files: every ORDER BY is documented (routes/marketplace.ts is read handler by handler in c-18)");
+    const searchHandlers = SEARCH_CALLERS.flatMap(([file, calls]) => handlersCalling(read(file), calls).map((h) => ({
+      file, start: h.start, reorders: sortStatements(h.code), orderBys: orderByClauses(h.code), paymentWords: paymentWordsIn(h.code),
+    })));
+    same(searchHandlers.map((h) => `${h.file}: ${h.start}`), doc.searchHandlers.map((h) => `${h.file}: ${h.start}`),
+      "c-18: every handler and function that calls a search function of the page is documented (a new caller is a new way out for the results)");
+    for (const [i, h] of searchHandlers.entries()) {
+      const d = doc.searchHandlers[i];
+      if (!d || d.file !== h.file || d.start !== h.start) continue; // c-18 has failed and says which
+      same({ reorders: h.reorders, orderBys: h.orderBys }, { reorders: d.reorders, orderBys: d.orderBys },
+        `c-18b: ${h.file} «${h.start.slice(0, 60)}»: the handler reorders nothing that is not documented`);
+      same(h.paymentWords, d.paymentWords, `p-04: ${h.file} «${h.start.slice(0, 60)}»: the handler names nothing paid for that is not documented`);
+    }
+    ok(searchHandlers.every((h) => h.paymentWords.every((w) => w === "betaling" || w.startsWith("boost"))),
+      "p-04b: in those handlers the only such words are «Betaling» (how a buyer can pay the producer, printed in a search hit) and «boost» (the page a search started on)");
+    ok(JSON.stringify(paymentWordsIn("const first = rows.filter((r) => r.is_paid);\nconst top = list.toSorted((a, b) => b.sponsoredRank - a.sponsoredRank);")) === JSON.stringify(["paid", "sponsored"])
+      && paymentWordsIn('describe("pay at pickup, no prepayment")').length === 0,
+      "p-04c: the handler check finds «is_paid» and «sponsoredRank» in code, and leaves a quoted text alone");
+    ok(JSON.stringify(sortStatements("const a = list.toSorted((x, y) => y.n - x.n);\nconst b = rows.reverse();\nconst c = rows.toReversed();\nrows.sort(byName);"))
+      === JSON.stringify(["const a = list.toSorted((x, y) => y.n - x.n)", "const b = rows.reverse()", "const c = rows.toReversed()", "rows.sort(byName)"]),
+      "c-19: `.toSorted(`, `.reverse(` and `.toReversed(` are read as reorderings, like `.sort(`");
+
     // ── p: no payment value in any ordering ──────────────────────────────
     const orderingCode: Array<[string, string]> = [
       ["calculateRelevance()", relevance], ["discover()", discover], ["buildNameMatchResults()", nameMatch], ["getActiveAgents()", active],
@@ -292,6 +456,8 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
       ["getRelatedPublishedExperiences()", oaRelated], ["listGardssalgProviders()", gsList], ["searchGardssalgProviders()", gsSearch],
       ["searchGardssalgProvidersByQuery()", gsWebSearch], ["gardssalgQueryRank()", gsRank],
       ["the sorts of routes/experiences-seo.ts", sortStatements(oaSrc).join("\n")],
+      ["the reorderings and ORDER BYs of the entry files", ENTRY_FILES.flatMap((f) => [...sortStatements(entryCode[f]), ...orderByClauses(entryCode[f])]).join("\n")],
+      ["the reorderings and ORDER BYs of the handlers that pass a search on", searchHandlers.flatMap((h) => [...h.reorders, ...h.orderBys]).join("\n")],
     ];
     for (const [name, code] of orderingCode) {
       const hit = paymentWordIn(code);
@@ -338,6 +504,9 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
     ok(orderNo.length > 1500 && orderEn.length > 1500 && orderOa.length > 1000, "s-00a: the ordering sections are found on all three pages");
     same({ no: fingerprint(orderNo), en: fingerprint(orderEn), oa: fingerprint(orderOa) }, ORDERING_TEXT_FINGERPRINTS,
       "s-00: the ordering text is the wording sent to Daniel (a changed sentence needs his approval, then a new fingerprint)");
+    same({ no: fingerprint(equalText(no, "likt")), en: fingerprint(equalText(en, "equal")), oa: fingerprint(equalText(oa, "likt")) }, EQUAL_TEXT_FINGERPRINTS,
+      "s-00b: the section «Likt for alle» is the wording sent to Daniel (it says that everyone gets the same tools)");
+    ok(equalText(no, "likt").length > 80 && equalText(en, "equal").length > 80 && equalText(oa, "likt").length > 80, "s-00c: the section «Likt for alle» is found on all three pages");
     ok(!/tidel|halvpart|liten del|prosent av rekkefølgen/i.test(orderNo.replace(/\d+ %:/g, "")) && !/one tenth|one half|small part|per cent of the order/i.test(orderEn),
       "s-01: the text gives the profile's share of a search no size (the share depends on the search)");
 
@@ -357,14 +526,108 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
       && rel(producer({ isVerified: true }), honey) > rel(producer({}), honey)
       && rel(producer({ trustScore: 0.8 }), honey) > rel(producer({}), honey),
       "s-10: «mellom produsenter som passer like godt, avgjør profilen»: with the same match, an owner and a higher weighting each put the producer first");
-    ok(orderNo.includes("det kan veie tyngre enn noen kilometers forskjell i avstand") && orderEn.includes("it can outweigh a difference of some kilometres in distance")
-      && rel(producer({ trustScore: 0.95, isVerified: true, location: kmNorth(12) }), honeyNearOslo) > rel(producer({ location: kmNorth(2) }), honeyNearOslo),
-      "s-11: «kan veie tyngre enn noen kilometer»: an owner's well-kept profile 12 km away comes before a bare one 2 km away");
+    const honeyWithin90 = { categories: ["honey"], location: oslo, maxDistanceKm: 90 };
+    const best = (km: number) => producer({ trustScore: 1, isVerified: true, location: kmNorth(km) });
+    const bare = (km: number) => producer({ trustScore: 0, location: kmNorth(km) });
+    ok(orderNo.includes("forskjellen mellom to profiler kan tilsvare inntil to tredeler av avstanden du søker innenfor")
+      && orderEn.includes("the difference between two profiles can equal up to two thirds of the distance you search within")
+      && rel(best(59), honeyWithin90) > rel(bare(0), honeyWithin90) && rel(best(61), honeyWithin90) < rel(bare(0), honeyWithin90)
+      && rel(best(13), honeyNearOslo) > rel(bare(0), honeyNearOslo) && rel(best(14), honeyNearOslo) < rel(bare(0), honeyNearOslo),
+      "s-11: «inntil to tredeler av avstanden du søker innenfor»: the best profile beats a bare one up to 60 of 90 km away (and 13.3 of the 20 km a search has by default), not further");
+    ok(rel(producer({ trustScore: 0.95, isVerified: true, location: kmNorth(12) }), honeyNearOslo) > rel(producer({ location: kmNorth(2) }), honeyNearOslo),
+      "s-11a: an owner's well-kept profile 12 km away comes before a bare one 2 km away");
+    const tomato = { categories: ["vegetables"] };
+    const withProduct = (marketplaceRegistry as any).calculateRelevance(producer({ id: "has", categories: ["vegetables"] }), tomato, ["tomat"], new Map([["has", ["tomat"]]])).score;
+    const categoryOnly = (marketplaceRegistry as any).calculateRelevance(producer({ id: "hasnot", categories: ["vegetables"] }), tomato, ["tomat"], new Map([["has", ["tomat"]]])).score;
+    ok(orderNo.includes("Produsenter som har varen du spør om i varelista si, kommer foran dem som bare står i riktig kategori.") && withProduct > categoryOnly,
+      "s-11c: «varen i varelista foran dem som bare står i riktig kategori»: the producer with the product scores higher than one in the same category without it");
     ok(rel(producer({ trustScore: 0.95, isVerified: true, location: kmNorth(19) }), honeyNearOslo) < rel(producer({ location: kmNorth(1) }), honeyNearOslo)
       && rel(producer({ location: kmNorth(2) }), honeyNearOslo) > rel(producer({ location: kmNorth(12) }), honeyNearOslo),
       "s-11b: «oppgir du et sted, teller avstanden»: the nearer of two equal profiles comes first, and 18 km outweighs the profile");
     ok(orderNo.includes("viser vi inntil ti produsenter") && orderEn.includes("we show up to ten producers") && doc.rfbNameSearch.some((l) => l.includes(".slice(0, 10)")),
       "s-12: «inntil ti» is the cut in the name search");
+
+    // The name search and the AI entry, run on producers in a database of their own.
+    {
+      const initMod = require("../database/init") as typeof import("../database/init");
+      const Database = require("better-sqlite3");
+      const prevMainDb = initMod.__peekDbForTesting();
+      const memDb = new Database(":memory:");
+      const realDiscover = marketplaceRegistry.discover;
+      initMod.__setDbForTesting(memDb);
+      initMod.__initSchemaForTesting(memDb);
+      try {
+        try { (require("../config/vertical-config") as any).loadConfigsAtBoot(); } catch { /* loaded already */ }
+        const mk = (name: string, lat: number, lng: number, city: string, over: { trust?: number; verified?: boolean } = {}): string => {
+          const slug = name.replace(/[^a-zA-Z]/g, "").toLowerCase();
+          const a = (marketplaceRegistry as any).register({
+            name, description: "Lokal mat fra egen gård, solgt direkte.", provider: name, contactEmail: `${slug}@example.invalid`,
+            url: `https://${slug}.example.invalid`, role: "producer",
+            location: { lat, lng, city }, categories: ["honey"], tags: [], skills: [{ id: "sell", name: "Selger", description: "x", tags: [] }],
+          });
+          memDb.prepare("UPDATE agents SET trust_score = ?, is_verified = ? WHERE id = ?").run(over.trust ?? 0.2, over.verified ? 1 : 0, a.id);
+          return a.id;
+        };
+        // The producer the search names: far north, the owner has taken over the profile, weighted high.
+        mk("Berg Gård", 63.43, 10.39, "Trondheim", { trust: 0.95, verified: true });
+        // Two whose names only contain the words: further south, no owner, weighted low.
+        mk("Solberg Gårdsmat", 58.15, 8.0, "Kristiansand");
+        mk("Nordberg Gårdsbutikk", 59.91, 10.75, "Oslo", { trust: 0.25 });
+        // One that matches the category, but not the name.
+        mk("Honninghuset", 59.92, 10.76, "Oslo", { trust: 0.9, verified: true });
+        const nameSearch = (extra: Record<string, unknown> = {}): string[] =>
+          marketplaceRegistry.discover({ ...(marketplaceRegistry as any).parseNaturalQuery("Berg Gård"), ...extra, limit: 20, offset: 0 } as any, {}, { trackDiscovery: false })
+            .map((r: any) => r.agent.name as string);
+        same(nameSearch({ location: { lat: 69.65, lng: 18.96 }, maxDistanceKm: 20 }), ["Berg Gård", "Nordberg Gårdsbutikk", "Solberg Gårdsmat"],
+          "s-12b: name search near Tromsø, 20 km: no name hit is within the distance, so all are shown, the nearest first");
+        const noPosition = mk("Bergtun Gårdsysteri", 60.0, 10.0, "Ukjent");
+        memDb.prepare("UPDATE agents SET lat = NULL, lng = NULL WHERE id = ?").run(noPosition);
+        const noPlace = nameSearch();
+        same(noPlace, ["Bergtun Gårdsysteri", "Solberg Gårdsmat", "Nordberg Gårdsbutikk", "Berg Gård"],
+          "s-12c: name search without a place: only producers with every word in the name, the one without a position first, then from south to north");
+        ok(orderNo.includes("den som heter akkurat det du skrev, kommer ikke foran de andre av den grunn") && orderEn.includes("the one whose name is exactly what you wrote does not come before the others for that reason")
+          && noPlace.indexOf("Berg Gård") === noPlace.length - 1 && !orderNo.includes("kommer den først") && !orderEn.includes("that producer comes first"),
+          "s-12d: «kommer ikke foran de andre av den grunn»: the producer named exactly, with an owner and the highest weighting, is last here, and the page promises it no place");
+        ok(orderNo.includes("viser vi bare produsentene som har alle ordene du skrev, i navnet sitt") && orderEn.includes("we show only the producers that have every word you wrote in their name")
+          && !noPlace.includes("Honninghuset"), "s-12e: «bare produsentene som har alle ordene i navnet»: a producer that only matches the category is not shown");
+        same(nameSearch({ location: oslo, maxDistanceKm: 20 }), ["Nordberg Gårdsbutikk", "Bergtun Gårdsysteri"],
+          "s-12f: name search near Oslo, 20 km: the nearest first, the one without a position last, and those outside the distance are left out while there are other name hits");
+        ok(orderNo.includes("produsenter utenfor avstanden du har valgt, tar vi bare med når vi ikke har andre navnetreff å vise")
+          && orderNo.includes("fra sør mot nord, med dem vi ikke har posisjon for, først")
+          && orderEn.includes("producers outside the distance you chose are included only when we have no other name matches to show")
+          && orderEn.includes("from south to north, with those we have no position for first"), "s-12g: the page says what s-12b, s-12c and s-12f show");
+
+        // AI assistants: the tools give the producers in the order the search function returned them.
+        const { server, tools } = toolCatcher();
+        (require("./mcp") as typeof import("./mcp")).registerTools(server, () => "test-client", () => undefined);
+        const returned: string[][] = [];
+        (marketplaceRegistry as any).discover = function (...args: unknown[]) {
+          const r = (realDiscover as any).apply(marketplaceRegistry, args);
+          returned.push(r.map((x: any) => x.agent.name as string));
+          return r;
+        };
+        const everyone = ["Berg Gård", "Solberg Gårdsmat", "Nordberg Gårdsbutikk", "Honninghuset", "Bergtun Gårdsysteri"];
+        const cases: Array<[string, Record<string, unknown>]> = [
+          // Lower case, so the search text the answer repeats is not read as a producer's name.
+          ["lokal_search", { query: "berg gård", lat: oslo.lat, lng: oslo.lng, radius_km: 2000 }],
+          ["lokal_search", { query: "honning", lat: oslo.lat, lng: oslo.lng, radius_km: 2000 }],
+          ["lokal_discover", { categories: ["honey"], lat: oslo.lat, lng: oslo.lng, maxDistanceKm: 2000 }],
+        ];
+        for (const [tool, args] of cases) {
+          returned.length = 0;
+          const out = await tools.get(tool)!(args, {});
+          const fromFunction = [...returned].reverse().find((l) => l.length > 0) ?? [];
+          const shown = namesInOrder(toolText(out), everyone);
+          ok(fromFunction.length >= 3 && JSON.stringify(shown) === JSON.stringify(fromFunction.slice(0, shown.length)) && shown.length >= 3,
+            `s-30: ${tool} ${JSON.stringify(args)}: the answer lists the producers in the order discover() returned them (answer ${JSON.stringify(shown)}, function ${JSON.stringify(fromFunction)})`);
+        }
+        ok(orderNo.includes("får den treffene sortert på samme måte som søket på nettsiden"), "s-30b: the page says that AI assistants get the order of the website's search");
+      } finally {
+        (marketplaceRegistry as any).discover = realDiscover;
+        initMod.__setDbForTesting(prevMainDb as any);
+        try { memDb.close(); } catch { /* closed */ }
+      }
+    }
     ok(orderNo.includes("trekkes rekkefølgen tilfeldig hver gang") && orderEn.includes("the order is drawn at random each time") && doc.rfbPageOrderBys.filter((o) => o.endsWith("RANDOM()")).length === 2,
       "s-13: «trekkes tilfeldig»: the two suggestion lists on a profile end in RANDOM()");
     ok(orderNo.includes("profiler med en viss vekting eller mer") && doc.rfbFeaturedFilter.length === 1 && doc.rfbFeaturedFilter[0].includes("a.trustScore >= 0.35"),
@@ -406,6 +669,57 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
     ok(orderOa.includes("På sidene for fylke og kommune kan du velge «Nærmest deg først».") && oaSrc.includes("Nærmest deg først</button>")
       && /href="\$\{buildSortToggleUrl\(sokQueryForToggle, true\)\}"[^>]*>Avstand<\/a>/.test(oaSrc),
       "s-24: the two choices the page names («Nærmest deg først», sorting by distance in the search) are on the website");
+
+    // Opplevagent, AI assistants: a place given as a name and as a position, and the tools against the search functions.
+    await withMemoryExperiencesDbAsync(async () => {
+      const db = (require("../database/db-factory") as typeof import("../database/db-factory")).getDb("experiences");
+      const ins = (table: string, row: Record<string, unknown>) => {
+        const cols = Object.keys(row);
+        db.prepare(`INSERT INTO ${table} (${cols.join(", ")}) VALUES (${cols.map((c) => "@" + c).join(", ")})`).run(row);
+      };
+      // Three experiences and three producers in Bergen, 18, 9 and 1 km north of the centre (60.3913, 5.3221).
+      const centre = { lat: 60.3913, lng: 5.3221 };
+      const exp = { category: "aktivitet", fylke: "Vestland", kommune: "Bergen", enrichment_state: "enriched", verification_status: "verified", confidence: "high", geo_precision: "address", description: "Tur.", created_at: "2026-11-01 10:00:00", updated_at: "2026-11-01 10:00:00" };
+      ins("experiences", { ...exp, id: "e1", slug: "alfa-tur", title: "Alfa tur", loc_lat: 60.553, loc_lon: 5.3221 });
+      ins("experiences", { ...exp, id: "e2", slug: "midt-tur", title: "Midt tur", loc_lat: 60.472, loc_lon: 5.3221 });
+      ins("experiences", { ...exp, id: "e3", slug: "zulu-tur", title: "Zulu tur", loc_lat: 60.4, loc_lon: 5.3221 });
+      const prov = { vertical: "experiences", brreg_verified: 1, brreg_active: 1, products: '["Eplesider"]', producer_type: "cideri", enrichment_state: "raw", verification_status: "verified", source: "test-fixture", confidence: "medium", booking_live: 0, fylke: "Vestland", kommune: "Bergen", poststed: "Bergen", geocode_confidence: "high", created_at: "2026-10-01 08:00:00" };
+      ins("experience_providers", { ...prov, id: "p1", navn: "Alfa Sideri", slug: "alfa-sideri", org_nr: "918300001", epost: "post@alfa-sideri.example.no", lat: 60.553, lon: 5.3221 });
+      ins("experience_providers", { ...prov, id: "p2", navn: "Midt Sideri", slug: "midt-sideri", org_nr: "918300002", epost: "post@midt-sideri.example.no", lat: 60.472, lon: 5.3221 });
+      ins("experience_providers", { ...prov, id: "p3", navn: "Zulu Sideri", slug: "zulu-sideri", org_nr: "918300003", epost: "post@zulu-sideri.example.no", lat: 60.4, lon: 5.3221 });
+      const position = { lat: centre.lat, lng: centre.lng, radius_km: 50 };
+      const titles = (filter: Record<string, unknown>) => (storeMod.discoverExperiences(filter as any, 20) as any[]).map((r) => r.title as string);
+      const producers = (filter: Record<string, unknown>) => (storeMod.searchGardssalgProviders(filter as any, 20, { surface: "mcp" }) as any[]).map((r) => r.navn as string);
+      const fn = {
+        kommune: titles({ kommune: "Bergen" }), fylke: titles({ fylke: "Vestland" }), position: titles(position),
+        gsKommune: producers({ kommune: "Bergen" }), gsFylke: producers({ fylke: "Vestland" }), gsPosition: producers(position),
+      };
+      same([fn.kommune, fn.fylke], [["Alfa tur", "Midt tur", "Zulu tur"], ["Alfa tur", "Midt tur", "Zulu tur"]],
+        "s-25: experiences, the place given as the name of a municipality or a county: the order «over» (here by title), the nearest is last");
+      same(fn.position, ["Zulu tur", "Midt tur", "Alfa tur"], "s-25b: experiences, the place given as a position: the nearest first");
+      ok(orderOa.includes("Oppgir assistenten en posisjon (koordinater), kommer de nærmeste først. Oppgir den bare navnet på en kommune eller et fylke, får den treffene derfra i rekkefølgen over.")
+        && !orderOa.includes("Oppgir assistenten et sted, kommer de nærmeste først"), "s-25c: the page says both, and no longer «oppgir assistenten et sted»");
+      same([fn.gsKommune, fn.gsFylke], [["Alfa Sideri", "Midt Sideri", "Zulu Sideri"], ["Alfa Sideri", "Midt Sideri", "Zulu Sideri"]],
+        "s-26: gårdssalg, the place given as a name: by name, the nearest is last");
+      same(fn.gsPosition, ["Zulu Sideri", "Midt Sideri", "Alfa Sideri"], "s-26b: gårdssalg, the place given as a position: the nearest first");
+      ok(orderOa.includes("Oppgir den bare navnet på en kommune eller et fylke, får den produsentene derfra i rekkefølgen over."), "s-26c: the page says so for gårdssalg too");
+
+      // The tools AI assistants call give the same order as the search functions.
+      const { server, tools } = toolCatcher();
+      (require("./experiences-mcp") as typeof import("./experiences-mcp")).registerExperienceTools(server, () => "test-client", () => undefined);
+      const allTitles = ["Alfa tur", "Midt tur", "Zulu tur"];
+      const allProducers = ["Alfa Sideri", "Midt Sideri", "Zulu Sideri"];
+      const toolCases: Array<[string, Record<string, unknown>, string[], string[]]> = [
+        ["discover_experiences", { kommune: "Bergen" }, allTitles, fn.kommune],
+        ["discover_experiences", position, allTitles, fn.position],
+        ["discover_gardssalg", { kommune: "Bergen" }, allProducers, fn.gsKommune],
+        ["discover_gardssalg", position, allProducers, fn.gsPosition],
+      ];
+      for (const [tool, args, names, fromFunction] of toolCases) {
+        const shown = namesInOrder(toolText(await tools.get(tool)!(args, {})), names);
+        same(shown, fromFunction, `s-31: ${tool} ${JSON.stringify(args)}: the answer lists the hits in the order the search function returns them`);
+      }
+    });
 
     // ── r: routes, links and sitemap follow the flag ─────────────────────
     ok(/if \(isProdusentloftetEnabled\(\)\) addEntry\(SLIK_RANGERER_VI_PATH,/.test(seoSrc), "r-01: RFB sitemap: the entry is added only while the flag is on");
