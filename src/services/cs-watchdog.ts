@@ -28,6 +28,7 @@ import { failedReplyDeliveries } from "./crm-delivery-status";
 import { contactRejectionsSince } from "./contact-form-cs";
 import { dmarcDigestLine, dmarcFailuresLast24h } from "./dmarc-reports";
 import { resendPulseDigestLine, resendWebhookPulse, type ResendWebhookPulse } from "./resend-webhook-pulse";
+import { profileRequestDigestLines, profileRequestQueueAges } from "./profile-requests";
 
 export const CS_WATCHDOG_FLAG = "CS_WATCHDOG_ENABLED";
 export const CS_DAILY_DIGEST_FLAG = "CS_DAILY_DIGEST_ENABLED";
@@ -847,7 +848,14 @@ export function buildDailyDigest(now: Date = new Date()): { subject: string; tex
   lines.push("");
   lines.push("GJENNOMGANGSKØER (nattjobben)");
   lines.push(...queueDigest.lines);
+  // «Produsentløftet» P4: the queue of profile requests and tips, per platform
+  // whose forms are switched on (no line while both switches are off). A row
+  // older than three working days is a finding.
+  const requestAges = profileRequestQueueAges(getDb(), now);
+  const requestDigest = requestAges !== null && requestAges.length === 0 ? { lines: [], findings: [] } : profileRequestDigestLines(requestAges);
+  lines.push(...requestDigest.lines);
   lines.push(...queueDigest.findings);
+  lines.push(...requestDigest.findings);
   lines.push("");
   lines.push(`TRENGER SVAR: ${report.counts.threads} (${report.counts.p0} over 24 t, ${report.counts.p1} over 12 t)`);
   for (const t of report.threads.slice().sort((a, b) => b.age_hours - a.age_hours).slice(0, 25)) {
@@ -900,7 +908,9 @@ export function buildDailyDigest(now: Date = new Date()): { subject: string; tex
     text: lines.join("\n"),
     counts: { inbound, forms, contact_form_rejected: rejected, outbound, needs_reply: report.counts, proposals: proposalCounts,
       kjoper_svar_sent: buyer?.sent ?? 0, kjoper_svar_shown: buyer?.shown ?? 0, kjoper_svar_omitted: buyer?.omitted ?? 0,
-      review_queues: { ...queueAges, findings: queueDigest.findings }, dmarc_fail: dmarcFail,
+      review_queues: { ...queueAges, findings: queueDigest.findings },
+      ...(requestAges !== null && requestAges.length === 0 ? {} : { profile_requests: { queues: requestAges, findings: requestDigest.findings } }),
+      dmarc_fail: dmarcFail,
       resend_pulse: resendPulse
         ? { total: resendPulse.total, by_type_outcome: resendPulse.by_type_outcome, soft_bounces: resendPulse.soft_bounces, sent: resendPulse.sent, silent: resendPulse.silent }
         : null },

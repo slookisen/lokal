@@ -357,6 +357,32 @@ export const gardssalgSelfRegisterLimiter = rateLimit({
   message: { success: false, error: "For mange registreringer fra denne adressen. Prøv igjen om en time." },
 });
 
+// «Produsentløftet» P4 (A2A dev-request 2026-12-15-produsentloftet-p4-sjekk-
+// og-lavere-terskel-inn). Two public surfaces for people, each with its own
+// counter, mounted after generalLimiter:
+//  - aiSjekkLimiter: GET /api/marketplace/agents/:id/ai-sjekk, the card shown
+//    by the check on /selger. A person checks a handful of names.
+//  - profileRequestLimiter: the POST of «Vi lager profilen for deg» and «Tips
+//    oss om en produsent» (both sites). Same ceiling as the gårdssalg
+//    self-registration form above.
+export const aiSjekkLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000, // 1 hour
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  validate: sharedValidate,
+  message: { success: false, error: "For mange oppslag fra denne adressen. Prøv igjen om en time." },
+});
+
+export const profileRequestLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000, // 1 hour
+  max: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  validate: sharedValidate,
+  message: { success: false, error: "For mange innsendinger fra denne adressen. Prøv igjen om en time." },
+});
+
 // Consumer API-key issuance limiter — dev-request
 // 2026-07-13-agent-identity-usage-ledger, slice 1. Same generous shape as
 // registrationLimiter above (anti-spam on a free, self-service, unauthenticated

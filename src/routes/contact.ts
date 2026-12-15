@@ -87,7 +87,7 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 // ─── Turnstile verification ──────────────────────────────────
 
-async function verifyTurnstile(token: string): Promise<boolean> {
+export async function verifyTurnstile(token: string): Promise<boolean> {
   // Skip in test / local-dev environments
   if (
     process.env.NODE_ENV === "test" ||

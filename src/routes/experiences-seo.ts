@@ -331,6 +331,8 @@ import {
 import { FRONT_PAGE_FAQ_ANCHOR, FRONT_PAGE_FAQ_LABELS, OA_FRONT_FAQ_QUESTIONS, OA_FRONT_FAQ_CSS, pickFaqPairs, renderFrontPageFaqColumns } from "./front-page-faq";
 import { createGardssalgSelfRegisterRouter, GARDSSALG_SELF_REGISTER_PATH } from "./gardssalg-self-register";
 import { isGardssalgSelfRegisterEnabled } from "../services/gardssalg-self-register";
+import { createProfileRequestsRouter } from "./profile-requests";
+import { opplevagentEntryLinksHtml } from "../services/profile-request-links";
 import { faqPairsFromJsonLd, type FaqPair } from "../services/faq-section";
 
 const router = Router();
@@ -10899,7 +10901,7 @@ function forTilbydereFaqSectionHtml(s: ForTilbydereSection, faqLd: object): stri
     .join("");
   let extra = "";
   if (s.id === "ta-over") {
-    extra = `${forTilbydereSearchForm("")}
+    extra = `${forTilbydereSearchForm("")}${opplevagentEntryLinksHtml({ selfRegisterPath: isGardssalgSelfRegisterEnabled() ? GARDSSALG_SELF_REGISTER_PATH : null })}
     ${FOR_TILBYDERE_STEPS_HTML}
     ${FOR_TILBYDERE_STEPS_NOTE_HTML}`;
   } else if (s.id === "sporsmal") {
@@ -11001,7 +11003,7 @@ router.get("/for-tilbydere", (_req: Request, res: Response) => {
   <section class="ft-section" aria-labelledby="ft-finn-h">
     <h2 id="ft-finn-h">Finn bedriften din</h2>
     <p>Søk på bedriftsnavn eller sted, eller bla i <a href="/kategori/gardssalg">katalogen over gårdssalg og smaking</a>.</p>
-    ${forTilbydereSearchForm("")}
+    ${forTilbydereSearchForm("")}${opplevagentEntryLinksHtml({ selfRegisterPath: isGardssalgSelfRegisterEnabled() ? GARDSSALG_SELF_REGISTER_PATH : null })}
   </section>
 
   <section class="ft-section" aria-labelledby="ft-steg-h">
@@ -11229,6 +11231,10 @@ router.get("/for-tilbydere/finn", generalLimiter, (req: Request, res: Response) 
         isGardssalgSelfRegisterEnabled()
           ? `<p class="ft-register"><strong>Finner du ikke bedriften?</strong> <a href="${GARDSSALG_SELF_REGISTER_PATH}?navn=${encodeURIComponent(q)}">Registrer den</a>.</p>`
           : ""
+      }${
+        // «Produsentløftet» P4-4: «Vi lager profilen for deg» and «Tips oss»,
+        // for every kind of provider. "" while OPPLEVAGENT_PROFILE_REQUESTS_ENABLED is off.
+        opplevagentEntryLinksHtml({ selfRegisterPath: null, q })
       }</div>`
     : `<p class="count">${hits.length} treff — klikk «Er dette din bedrift?» på din egen oppføring for å ta eierskap.</p>
   <ul class="ft-hits">
@@ -11258,6 +11264,21 @@ ${hitCards}
 // module; mounted here so it shares this router's host gate, page chrome and
 // 404. Flag off → both routes fall through to the 404 below (AC1).
 router.use(createGardssalgSelfRegisterRouter(forTilbyderePage));
+
+// «Produsentløftet» P4-4 (A2A dev-request 2026-12-15-produsentloftet-p4-sjekk-
+// og-lavere-terskel-inn): GET/POST /for-tilbydere/lag-profilen and
+// /for-tilbydere/tips, for every kind of provider. Mounted here for the same
+// reason as the registration above. OPPLEVAGENT_PROFILE_REQUESTS_ENABLED off
+// → both fall through to the 404 below.
+router.use(createProfileRequestsRouter("opplevagent", (o) => forTilbyderePage({
+  title: `${o.title} | Opplevagent`,
+  metaDesc: o.title,
+  robotsMeta: `<meta name="robots" content="noindex, nofollow">`,
+  canonical: "",
+  jsonLd: "",
+  main: `<nav class="breadcrumb" aria-label="Brødsmulesti"><a href="/">Forsiden</a> · <a href="/for-tilbydere">For tilbydere</a></nav>\n${o.main}`,
+  extraCss: o.css,
+})));
 
 // ═══════════════════════════════════════════════════════════
 // GET /kontakt — public contact form (opplevagent.no)

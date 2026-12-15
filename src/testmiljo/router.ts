@@ -6,6 +6,8 @@
  *   GET  /testmiljo/epost           the outbox: e-mail the app would have sent
  *   GET  /testmiljo/epost/:id       one e-mail
  *   POST /testmiljo/epost/tom       empty the outbox
+ *   GET  /testmiljo/foresporsler    the queue of profile requests and tips («Produsentløftet» P4)
+ *   POST /testmiljo/foresporsler/:id/lukk   close one row (with the reply e-mail when asked)
  *
  * Logging in does not write a session itself. It calls the same exported
  * helpers the app uses to mail a login link (createOwnerLoginLink for Rett fra
@@ -147,6 +149,46 @@ const STYLE = `
   @media (max-width: 640px) { th:nth-child(3), td:nth-child(3) { display: none; } }
 `;
 
+type QueueRow = import("../services/profile-requests").ProfileRequestListEntry;
+
+/** The queue of «Vi lager profilen for deg» and «Tips oss om en produsent» (both sites). */
+function profileRequestsPage(open: QueueRow[], closed: QueueRow[]): string {
+  const kind = (r: QueueRow) => (r.kind === "tips" ? "Tips" : "Lag profilen");
+  const site = (r: QueueRow) => (r.platform === "rfb" ? "Rett fra Bonden" : "Opplevagent");
+  const openRows = open.map((r) => `<tr>
+<td>${esc(site(r))}<br><span class="muted">${esc(kind(r))}</span></td>
+<td><strong>${esc(r.name)}</strong><br>${esc(r.place)}${r.link_or_phone ? `<br><span class="muted">${esc(r.link_or_phone)}</span>` : ""}${r.reply_email ? `<br><span class="muted">Svar til: ${esc(r.reply_email)}</span>` : ""}</td>
+<td>${esc(String(r.created_at).slice(0, 10))}<br><span class="muted">${r.age_business_days ?? "?"} virkedager${r.overdue ? " · over fristen" : ""}</span></td>
+<td><form method="post" action="/testmiljo/foresporsler/${encodeURIComponent(r.id)}/lukk">
+<select name="outcome" aria-label="Utfall">
+<option value="profile_ready">Profilen er klar</option>
+<option value="already_listed">Står oppført fra før</option>
+<option value="not_eligible">Kan ikke stå her</option>
+<option value="spam">Søppel</option>
+<option value="no_action">Ingen handling</option>
+</select>
+${r.platform === "rfb"
+    ? `<input type="text" name="agentId" placeholder="Profilens id (valgfritt)" aria-label="Profilens id">`
+    : `<input type="text" name="profilePath" placeholder="/sti-til-profilen (valgfritt)" aria-label="Sti til profilen">`}
+${r.kind === "lag_profil" ? `<label><input type="checkbox" name="notify" value="1"> Send svaret på e-post</label>` : ""}
+<button type="submit">Lukk</button>
+</form></td>
+</tr>`).join("\n");
+  const closedRows = closed.map((r) => `<tr><td>${esc(site(r))} · ${esc(kind(r))}</td><td>${esc(r.name)}, ${esc(r.place)}</td><td>${esc(r.outcome || "")}</td><td>${esc(String(r.closed_at || "").slice(0, 10))}</td><td>${r.reply_email ? "e-post lagret" : "ingen e-post lagret"}</td></tr>`).join("\n");
+  return page("Forespørsler", `<section>
+<h1>Forespørsler og tips</h1>
+<p>Køen bak «Vi lager profilen for deg» og «Tips oss om en produsent». Ingen profil lages herfra. Et tips har ingen opplysninger om den som sendte det. E-postadressen i en forespørsel slettes når raden lukkes.</p>
+<h2>Åpne (${open.length})</h2>
+${open.length ? `<table><thead><tr><th>Hvor</th><th>Hva</th><th>Mottatt</th><th>Lukk</th></tr></thead><tbody>
+${openRows}
+</tbody></table>` : `<p class="muted">Køen er tom.</p>`}
+<h2>Sist lukket</h2>
+${closed.length ? `<table><thead><tr><th>Hvor</th><th>Hva</th><th>Utfall</th><th>Lukket</th><th>Adresse</th></tr></thead><tbody>
+${closedRows}
+</tbody></table>` : `<p class="muted">Ingen lukkede rader.</p>`}
+</section>`);
+}
+
 function page(title: string, body: string): string {
   return `<!doctype html>
 <html lang="nb">
@@ -158,7 +200,7 @@ function page(title: string, body: string): string {
 <style>${STYLE}</style>
 </head>
 <body>
-<header>Testmiljø <a href="/testmiljo">Start</a><a href="/testmiljo/epost">E-post</a><a href="/">Forsiden</a></header>
+<header>Testmiljø <a href="/testmiljo">Start</a><a href="/testmiljo/epost">E-post</a><a href="/testmiljo/foresporsler">Forespørsler</a><a href="/">Forsiden</a></header>
 <main>
 ${body}
 </main>
@@ -345,6 +387,33 @@ export function createTestmiljoRouter(deps: TestmiljoDeps = defaultTestmiljoDeps
     next();
   });
   router.use(express.urlencoded({ extended: false }));
+
+  // «Produsentløftet» P4: the queue of profile requests and tips, readable and
+  // closable here without the admin key. The same service and the same close
+  // action as /admin/profile-requests (routes/profile-requests.ts), required
+  // lazily like the rest of the app's modules in this file.
+  router.get("/foresporsler", (_req: Request, res: Response) => {
+    const { getDb } = require("../database/init") as typeof import("../database/init");
+    const { listProfileRequests } = require("../services/profile-requests") as typeof import("../services/profile-requests");
+    const db = getDb();
+    res.send(profileRequestsPage(listProfileRequests(db, { status: "open" }), listProfileRequests(db, { status: "closed", limit: 20 })));
+  });
+
+  router.post("/foresporsler/:id/lukk", async (req: Request, res: Response) => {
+    const { closeProfileRequestAction } = require("../routes/profile-requests") as typeof import("../routes/profile-requests");
+    const b = (req.body || {}) as Record<string, string>;
+    const r = await closeProfileRequestAction(String(req.params.id), {
+      outcome: b.outcome,
+      agentId: b.agentId,
+      profilePath: b.profilePath,
+      note: b.note,
+      notify: b.notify === "1",
+    });
+    if (r.status !== 200) {
+      return res.status(r.status).send(page("Forespørsler", `<section><h1>Raden ble ikke lukket</h1><p>Svar fra tjenesten: <code>${esc(JSON.stringify(r.body))}</code></p><p><a href="/testmiljo/foresporsler">Tilbake til køen</a></p></section>`));
+    }
+    res.redirect(303, "/testmiljo/foresporsler");
+  });
 
   router.get("/", (req: Request, res: Response) => {
     const { hostname, port } = splitHostPort(req.headers.host);

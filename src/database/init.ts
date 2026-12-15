@@ -8017,6 +8017,20 @@ function initSchema(db: Database.Database): void {
     console.error("Migration contact_form_survey failed:", err);
   }
 
+  // ─── profile_requests («Produsentløftet» P4, A2A dev-request 2026-12-15-
+  // produsentloftet-p4-sjekk-og-lavere-terskel-inn) ──────────────────────
+  // The queue behind «Vi lager profilen for deg» and «Tips oss om en
+  // produsent» (services/profile-requests.ts). Additive; a brand-new table.
+  // A tip has no column about the person who sent it, and a request's
+  // reply_email is NULL once the row is closed (both are CHECK constraints).
+  try {
+    (require("../services/profile-requests") as typeof import("../services/profile-requests")).ensureProfileRequestsTable(db);
+    // P4-1: one number per day for the check on /selger (AK7). Nothing about who checked.
+    db.exec(`CREATE TABLE IF NOT EXISTS ai_sjekk_daily (day TEXT PRIMARY KEY, checks INTEGER NOT NULL DEFAULT 0)`);
+  } catch (err) {
+    console.error("Migration profile_requests failed:", err);
+  }
+
   // ─── S3 of 2026-10-09-rfb-grunnmur-wal-backup-fts-spillbok ──────────────
   // agents_name_fts (FTS5 trigram over agents.name) + its three sync triggers,
   // populated here only when empty or out of step with agents (one INSERT …
