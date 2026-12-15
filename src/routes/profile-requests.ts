@@ -157,14 +157,14 @@ export function createProfileRequestsRouter(platform: ProfileRequestPlatform, re
         if (checkSameOriginWrite(req, path).refused) {
           return send(res, 403, render({
             title: WRITE_GUARD_REFUSED_TITLE,
-            main: `<div class="pr-wrap">${writeGuardRefusedBody({ contact: platform === "rfb" ? WRITE_GUARD_CONTACT_RFB : WRITE_GUARD_CONTACT_OPPLEVAGENT, backHref: path, backLabel: "Tilbake til skjemaet" })}</div>`,
+            main: `<div class="pr-wrap">${writeGuardRefusedBody({ contact: platform === "rfb" ? WRITE_GUARD_CONTACT_RFB : WRITE_GUARD_CONTACT_OPPLEVAGENT, backHref: (lang === "en" ? "/en" : "") + path, backLabel: lang === "en" ? "Back to the form" : "Tilbake til skjemaet" })}</div>`,
             css: PROFILE_REQUEST_CSS, lang, path,
           }));
         }
         const body = (req.body || {}) as Record<string, unknown>;
         // A filled honeypot is a bot: it gets the same answer as a person and nothing is stored.
         if (typeof body[CONTACT_FORM_HONEYPOT_FIELD] === "string" && String(body[CONTACT_FORM_HONEYPOT_FIELD]).trim() !== "") return done();
-        const parsed = parseProfileRequestForm(kind, body);
+        const parsed = parseProfileRequestForm(kind, body, lang);
         if (!parsed.ok) return send(res, 422, page(lang, profileRequestFormHtml(platform, kind, lang, parsed.values, parsed.errors)));
         const values = { name: parsed.input.name, place: parsed.input.place, link_or_phone: parsed.input.linkOrPhone ?? "", email: parsed.input.email ?? "" };
         if (!(await verifyTurnstile(typeof body["cf-turnstile-response"] === "string" ? String(body["cf-turnstile-response"]) : ""))) {

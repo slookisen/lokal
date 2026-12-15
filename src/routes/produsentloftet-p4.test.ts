@@ -143,7 +143,13 @@ export async function runProdusentloftetP4Tests(opts: { log?: boolean } = {}): P
     const stored = reqs.submitProfileRequest(db as any, "rfb", "lag_profil", parsed.input, thu);
     ok(stored.status === "stored", "q-10: a request is stored");
     same(reqs.submitProfileRequest(db as any, "rfb", "lag_profil", { ...parsed.input, name: "NYGÅRDEN TESTBRUK", place: "lom" }, thu), { status: "duplicate" },
-      "q-11: the same name and place again, while the first is open, is not stored twice");
+      "q-11: the same name and place from the same address again, while the first is open, is not stored twice");
+    const other = reqs.submitProfileRequest(db as any, "rfb", "lag_profil", { ...parsed.input, email: "en-annen@nygarden.example.no" }, thu);
+    ok(other.status === "stored", "q-11b: the same name and place from another address is stored: that person is promised an answer too");
+    if (other.status === "stored") db.prepare("DELETE FROM profile_requests WHERE id = ?").run(other.id);
+    const tipTwice = [reqs.submitProfileRequest(db as any, "opplevagent", "tips", { ...tip.input, name: "Åsen Østre" }, thu).status, reqs.submitProfileRequest(db as any, "opplevagent", "tips", { ...tip.input, name: "åsen østre" }, thu).status];
+    same(tipTwice, ["stored", "duplicate"], "q-11c: a tip with the same name and place is stored once, also when only Å and Ø differ in case");
+    db.prepare("DELETE FROM profile_requests WHERE platform = 'opplevagent' AND kind = 'tips'").run();
     ok(reqs.submitProfileRequest(db as any, "opplevagent", "lag_profil", parsed.input, thu).status === "stored" && reqs.submitProfileRequest(db as any, "rfb", "tips", tip.input, thu).status === "stored",
       "q-12: the other site and the other kind have their own rows");
     db.prepare("INSERT INTO agent_blocklist (identifier_type, identifier_value, reason) VALUES ('email', 'sperret@example.no', 'test')").run();
@@ -286,7 +292,7 @@ export async function runProdusentloftetP4Tests(opts: { log?: boolean } = {}): P
     ok(okPost.status === 303 && okPost.location === "/lag-profilen?sendt=1" && count() === before + 1 && count("name = 'Http Gård' AND platform = 'rfb' AND kind = 'lag_profil' AND reply_email = 'http@example.no'") === 1,
       "r-10 (AK3): a request sent through the form is in the queue, and the browser is sent to the receipt");
     ok(visibleText((await call("GET", okPost.location)).text).includes("Vi har fått forespørselen. Vi svarer deg på e-post når profilen er klar."), "r-11: the receipt");
-    const again = await call("POST", "/lag-profilen", { form: { name: "http gård", place: "LOM", link_or_phone: "91234567", email: "annen@example.no" } });
+    const again = await call("POST", "/lag-profilen", { form: { name: "http gård", place: "LOM", link_or_phone: "91234567", email: "HTTP@example.no" } });
     ok(again.status === 303 && count() === before + 1, "r-12: the same request again gets the same answer and is not stored twice");
     const invalid = await call("POST", "/lag-profilen", { form: { name: "Feil Gård", place: "Lom", link_or_phone: "ring meg", email: "x" } });
     ok(invalid.status === 422 && /value="Feil Gård"/.test(invalid.text) && count("name = 'Feil Gård'") === 0, "r-13: a form with errors comes back with what was written, and nothing is stored");
@@ -294,14 +300,17 @@ export async function runProdusentloftetP4Tests(opts: { log?: boolean } = {}): P
     ok(cross.status === 403 && count("name = 'Fremmed Gård'") === 0, "r-14: a POST from another site is refused by the shared origin check");
     const bot = await call("POST", "/tips-oss", { form: { name: "Robot Gård", place: "Lom", [(require("../services/contact-form-only") as typeof import("../services/contact-form-only")).CONTACT_FORM_HONEYPOT_FIELD]: "x" } });
     ok(bot.status === 303 && count("name = 'Robot Gård'") === 0, "r-15: a filled honeypot gets the same answer as a person, and nothing is stored");
+    const enInvalid = await call("POST", "/tips-oss", { form: { name: "", place: "" }, headers: { "x-test-lang": "en" } });
+    ok(enInvalid.status === 422 && enInvalid.text.includes("Write the name.") && enInvalid.text.includes("Write the place.") && !/Skriv (navnet|stedet)/.test(enInvalid.text) && enInvalid.text.includes('action="/en/tips-oss"'),
+      "r-15b: the English tip form answers a form with errors in English");
     const tipPost = await call("POST", "/tips-oss", { form: { name: "Http Tips", place: "Skjåk" }, headers: { "x-test-lang": "en" } });
     ok(tipPost.status === 303 && tipPost.location === "/en/tips-oss?sendt=1" && count("name = 'Http Tips' AND kind = 'tips' AND reply_email IS NULL") === 1, "r-16 (AK4): a tip is in the queue; the English form goes to the English receipt");
     const oaPost = await call("POST", "/for-tilbydere/lag-profilen", { form: { name: "Http Opplevelser", place: "Lom", link_or_phone: "opplev.example.no", email: "oa@example.no" } });
     const oaTipPost = await call("POST", "/for-tilbydere/tips", { form: { name: "Http Tilbyder", place: "Lom" } });
     ok(oaPost.status === 303 && oaTipPost.status === 303 && count("platform = 'opplevagent' AND name IN ('Http Opplevelser', 'Http Tilbyder')") === 2, "r-17 (AK3, AK4): Opplevagent's two forms store in Opplevagent's queue");
-    // Eight POSTs so far passed the limiter (the first, sent while the switch was off, never reached it).
-    const more = [await call("POST", "/tips-oss", { form: { name: "Grense 9", place: "Lom" } }), await call("POST", "/tips-oss", { form: { name: "Grense 10", place: "Lom" } }), await call("POST", "/tips-oss", { form: { name: "Grense 11", place: "Lom" } })];
-    same([more.map((r) => r.status), count("name = 'Grense 11'")], [[303, 303, 429], 0], "r-18: the eleventh submission from one address within the hour is refused");
+    // Nine POSTs so far passed the limiter (the first, sent while the switch was off, never reached it).
+    const more = [await call("POST", "/tips-oss", { form: { name: "Grense 10", place: "Lom" } }), await call("POST", "/tips-oss", { form: { name: "Grense 11", place: "Lom" } })];
+    same([more.map((r) => r.status), count("name = 'Grense 11'")], [[303, 429], 0], "r-18: the eleventh submission from one address within the hour is refused");
 
     // The admin queue.
     const noKey = await call("GET", "/admin/profile-requests");

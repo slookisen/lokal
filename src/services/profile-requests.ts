@@ -120,12 +120,14 @@ export function isLinkOrPhone(text: string): boolean {
 }
 
 /**
- * Validates one submitted form. Field errors are in Norwegian and shown
- * beside the field. `kind` decides which fields exist: a tip has a name and a
- * place only, and anything else in the body is ignored.
+ * Validates one submitted form. Field errors are shown beside the field, in
+ * the language of the page (English exists for the tip form on Rett fra
+ * Bonden). `kind` decides which fields exist: a tip has a name and a place
+ * only, and anything else in the body is ignored.
  */
-export function parseProfileRequestForm(kind: ProfileRequestKind, body: Record<string, unknown> | null | undefined): ProfileRequestParse {
+export function parseProfileRequestForm(kind: ProfileRequestKind, body: Record<string, unknown> | null | undefined, lang: "no" | "en" = "no"): ProfileRequestParse {
   const b = body || {};
+  const en = lang === "en";
   const values: Record<ProfileRequestField, string> = {
     name: oneLine(b.name),
     place: oneLine(b.place),
@@ -133,12 +135,12 @@ export function parseProfileRequestForm(kind: ProfileRequestKind, body: Record<s
     email: kind === "lag_profil" ? oneLine(b.email).toLowerCase() : "",
   };
   const errors: Partial<Record<ProfileRequestField, string>> = {};
-  if (values.name.length < 2) errors.name = "Skriv navnet.";
-  else if (values.name.length > PROFILE_REQUEST_LIMITS.name) errors.name = `Navnet kan ha inntil ${PROFILE_REQUEST_LIMITS.name} tegn.`;
-  else if (looksLikeJunk(values.name)) errors.name = "Skriv bare navnet.";
-  if (values.place.length < 2) errors.place = "Skriv stedet.";
-  else if (values.place.length > PROFILE_REQUEST_LIMITS.place) errors.place = `Stedet kan ha inntil ${PROFILE_REQUEST_LIMITS.place} tegn.`;
-  else if (looksLikeJunk(values.place)) errors.place = "Skriv bare stedet.";
+  if (values.name.length < 2) errors.name = en ? "Write the name." : "Skriv navnet.";
+  else if (values.name.length > PROFILE_REQUEST_LIMITS.name) errors.name = en ? `The name can have up to ${PROFILE_REQUEST_LIMITS.name} characters.` : `Navnet kan ha inntil ${PROFILE_REQUEST_LIMITS.name} tegn.`;
+  else if (looksLikeJunk(values.name)) errors.name = en ? "Write only the name." : "Skriv bare navnet.";
+  if (values.place.length < 2) errors.place = en ? "Write the place." : "Skriv stedet.";
+  else if (values.place.length > PROFILE_REQUEST_LIMITS.place) errors.place = en ? `The place can have up to ${PROFILE_REQUEST_LIMITS.place} characters.` : `Stedet kan ha inntil ${PROFILE_REQUEST_LIMITS.place} tegn.`;
+  else if (looksLikeJunk(values.place)) errors.place = en ? "Write only the place." : "Skriv bare stedet.";
   if (kind === "lag_profil") {
     if (!values.link_or_phone) errors.link_or_phone = "Skriv en lenke eller et telefonnummer.";
     else if (values.link_or_phone.length > PROFILE_REQUEST_LIMITS.linkOrPhone) errors.link_or_phone = `Feltet kan ha inntil ${PROFILE_REQUEST_LIMITS.linkOrPhone} tegn.`;
@@ -162,7 +164,7 @@ export function parseProfileRequestForm(kind: ProfileRequestKind, body: Record<s
 
 export type ProfileRequestSubmitResult =
   | { status: "stored"; id: string }
-  /** The same name and place is already waiting in the queue: nothing new is stored. */
+  /** The same name and place (for a request: from the same address) is already waiting in the queue: nothing new is stored. */
   | { status: "duplicate" }
   /** The submitter's e-mail address is on the blocklist: nothing is stored, and the answer is the same as for a stored row. */
   | { status: "blocked" }
@@ -183,11 +185,15 @@ export function submitProfileRequest(
   return db.transaction((): ProfileRequestSubmitResult => {
     const open = (db.prepare(`SELECT COUNT(*) AS n FROM profile_requests WHERE platform = ? AND status = 'open'`).get(platform) as { n: number }).n;
     if (open >= PROFILE_REQUESTS_MAX_OPEN) return { status: "queue_full" };
-    // Compared here and not in SQL: SQLite's LOWER() leaves Æ, Ø and Å alone. At most PROFILE_REQUESTS_MAX_OPEN rows.
-    const key = (name: string, place: string) => `${name.toLocaleLowerCase("nb")}\u0000${place.toLocaleLowerCase("nb")}`;
-    const wanted = key(input.name, input.place);
-    const openRows = db.prepare(`SELECT name, place FROM profile_requests WHERE platform = ? AND kind = ? AND status = 'open'`).all(platform, kind) as Array<{ name: string; place: string }>;
-    if (openRows.some((r) => key(r.name, r.place) === wanted)) return { status: "duplicate" };
+    // The same thing sent twice. A request is the same only when it comes from the
+    // same address: another person asking about the same producer is promised an
+    // answer too, so that row is stored. Compared here and not in SQL: SQLite's
+    // LOWER() leaves Æ, Ø and Å alone. At most PROFILE_REQUESTS_MAX_OPEN rows.
+    const key = (name: string, place: string, email: string | null) =>
+      `${name.toLocaleLowerCase("nb")}\u0000${place.toLocaleLowerCase("nb")}\u0000${kind === "lag_profil" ? (email || "").toLowerCase() : ""}`;
+    const wanted = key(input.name, input.place, input.email);
+    const openRows = db.prepare(`SELECT name, place, reply_email FROM profile_requests WHERE platform = ? AND kind = ? AND status = 'open'`).all(platform, kind) as Array<{ name: string; place: string; reply_email: string | null }>;
+    if (openRows.some((r) => key(r.name, r.place, r.reply_email) === wanted)) return { status: "duplicate" };
     const id = randomUUID();
     db.prepare(
       `INSERT INTO profile_requests (id, platform, kind, name, place, link_or_phone, reply_email, status, created_at)
