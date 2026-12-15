@@ -48,6 +48,7 @@ import { LEGACY_AGENT_VIEW_SOURCE } from "../database/analytics-sql";
 import { getOwnerFeature, ownerFeatureRegistryFor, ownerFeatureStatus, type OwnerFeatureEntry, type OwnerFeatureStatus } from "../owner-features/registry";
 import { featureValue, setOwnerFeatureValue, type SetOwnerFeatureResult } from "../owner-features/resolve";
 import { ownerPlannedAnchor, ownerRowAnchor } from "../owner-features/anchors";
+import { ownerProfileFieldBlank } from "../owner-features/blank-field";
 import { slugify } from "../utils/slug";
 import { getTopQueryTermsInRange } from "./profile-activity-service";
 import { containsOrganicClaim } from "./organic-claims";
@@ -348,26 +349,19 @@ export interface OwnerReportExtras {
   frequencyChoice: boolean;
 }
 
-function jsonArrayFilled(raw: unknown): boolean {
-  try {
-    const v = JSON.parse(String(raw ?? "[]"));
-    return Array.isArray(v) && v.length > 0;
-  } catch {
-    return false;
-  }
-}
-
 /** The fields the profile lacks, in suggestion order. Read only. */
 export function ownerReportMissingFields(db: Db, agentId: string): OwnerReportSuggestionField[] {
   const k = db.prepare("SELECT opening_hours, products, phone, about FROM agent_knowledge WHERE agent_id = ?").get(agentId) as
     { opening_hours: string | null; products: string | null; phone: string | null; about: string | null } | undefined;
   const text = (v: unknown) => String(v ?? "").trim().length > 0;
-  let hasProducts = jsonArrayFilled(k?.products);
+  // The owner portal's own check (owner-features/blank-field.ts): opening
+  // hours written in the portal are a JSON string or, in older rows, raw text.
+  let hasProducts = !ownerProfileFieldBlank(k?.products);
   if (!hasProducts && tableExists(db, "products")) {
     hasProducts = !!db.prepare("SELECT 1 FROM products WHERE agent_id = ? LIMIT 1").get(agentId);
   }
   const missing: OwnerReportSuggestionField[] = [];
-  if (!jsonArrayFilled(k?.opening_hours)) missing.push("opening_hours");
+  if (ownerProfileFieldBlank(k?.opening_hours)) missing.push("opening_hours");
   if (!hasProducts) missing.push("products");
   if (!text(k?.phone)) missing.push("phone");
   if (!text(k?.about)) missing.push("about");
@@ -390,9 +384,8 @@ export function readOwnerReportExtras(db: Db, agentId: string, m: ReportMonth, o
   try {
     const agent = db.prepare("SELECT id, debio_verified FROM agents WHERE id = ?").get(agentId) as { id?: unknown; debio_verified?: unknown } | undefined;
     const organicShown = debioStatusShown(agent, db);
-    searches = getTopQueryTermsInRange(db, agentId, { from: m.from, to: m.to })
-      .map((t) => t.term)
-      .filter((term) => organicShown || !containsOrganicClaim(term));
+    searches = getTopQueryTermsInRange(db, agentId, { from: m.from, to: m.to }, (term) => organicShown || !containsOrganicClaim(term))
+      .map((t) => t.term);
   } catch {
     searches = [];
   }
@@ -620,7 +613,12 @@ export function buildOwnerMonthlyReport(
   // for it (admin preview ?tillegg=1, the job's dry run).
   const withExtras = opts.extras ?? isOwnerMonthlyReportSendEnabled();
   const extras = withExtras ? readOwnerReportExtras(db, agentId, month, { frequencyChoice: notifyReportStatus === "live" }) : null;
-  const email = renderOwnerMonthlyReport({ producerName, month, metrics, previous, mineValgUrl, unsubscribeUrl, extras });
+  // The send edition links to the top of «Mine valg» while the frequency
+  // choice is not built: its row then stands in the box «Planlagt» («Dette er
+  // ikke bygget ennå»), which is the wrong place to land from a report that
+  // has just arrived. Without the additions the link is as before.
+  const linkUrl = extras && !extras.frequencyChoice ? mineValgUrl.replace(/#.*$/, "") : mineValgUrl;
+  const email = renderOwnerMonthlyReport({ producerName, month, metrics, previous, mineValgUrl: linkUrl, unsubscribeUrl, extras });
   return {
     ...email,
     agentId,

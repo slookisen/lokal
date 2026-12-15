@@ -21,7 +21,7 @@
 
 import { Router, Request, Response } from "express";
 import { getDb } from "../database/init";
-import { defaultReportMonth, parseReportMonth } from "../services/owner-monthly-report";
+import { defaultReportMonth, osloMonthOf, parseReportMonth } from "../services/owner-monthly-report";
 import {
   ownerReportMonthStatus,
   ownerReportRunMarkdown,
@@ -131,6 +131,13 @@ router.post("/run", async (req: Request, res: Response) => {
   const month = monthFrom(body.month, nowMs);
   if (!month) {
     res.status(400).json({ error: "invalid month", expected: "YYYY-MM, not in the future" });
+    return;
+  }
+  // A send uses up the month for the owner (one report per owner and month),
+  // so it takes a finished month only. The dry run and the preview still
+  // accept the current month.
+  if (month >= osloMonthOf(nowMs)) {
+    res.status(400).json({ error: "month_not_finished", message: "A send takes a finished month. Use the dry run for the current month." });
     return;
   }
   let agentIds: string[] | undefined;

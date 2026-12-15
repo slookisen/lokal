@@ -141,11 +141,17 @@ function getTopQueryTerms(db: Database.Database, agentId: string): ProfileActivi
  * same public allow-list as the profile's panel, so the e-mail never shows a
  * term the profile would not. Read only.
  */
-export function getTopQueryTermsInRange(db: Database.Database, agentId: string, range: { from: string; to: string }): ProfileActivityQueryTerm[] {
-  return topQueryTerms(db, agentId, range);
+export function getTopQueryTermsInRange(
+  db: Database.Database,
+  agentId: string,
+  range: { from: string; to: string },
+  /** A further rule a term must pass, applied before the cut to three (a term it drops gives its place to the next). */
+  accept?: (term: string) => boolean,
+): ProfileActivityQueryTerm[] {
+  return topQueryTerms(db, agentId, range, accept);
 }
 
-function topQueryTerms(db: Database.Database, agentId: string, range: { from: string; to: string } | null): ProfileActivityQueryTerm[] {
+function topQueryTerms(db: Database.Database, agentId: string, range: { from: string; to: string } | null, accept?: (term: string) => boolean): ProfileActivityQueryTerm[] {
   const rows = db.prepare(`
     SELECT query_text as term, COUNT(*) as cnt
     FROM conversations
@@ -160,7 +166,7 @@ function topQueryTerms(db: Database.Database, agentId: string, range: { from: st
   `).all(...(range ? [agentId, range.from, range.to] : [agentId])) as Array<{ term: string; cnt: number }>;
 
   return rows
-    .filter((r) => isPublicQueryTerm(r.term))
+    .filter((r) => isPublicQueryTerm(r.term) && (!accept || accept(r.term)))
     .slice(0, 3)
     .map((r) => ({ term: r.term, count: r.cnt }));
 }

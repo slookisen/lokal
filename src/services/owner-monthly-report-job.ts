@@ -362,7 +362,15 @@ export async function runOwnerMonthlyReport(opts: {
         to: rcpt.email, subject: report.subject, textContent: report.text, htmlContent: report.html,
         unsubscribeUrl: report.unsubscribeUrl,
       });
-      if (res && res.success) {
+      if (res && res.success && res.messageId === "DRY_RUN") {
+        // The e-mail service has no transport (SMTP not configured) and only
+        // logged the mail. Nothing left the server: the reservation is given
+        // back, so the owner gets the report when a transport exists.
+        db.prepare(`DELETE FROM owner_report_sends WHERE agent_id = ? AND month = ? AND status = 'reserved'`).run(id, month.month);
+        row.outcome = "failed";
+        row.reason = "no_transport";
+        out.failed++;
+      } else if (res && res.success) {
         db.prepare(`UPDATE owner_report_sends SET status = 'sent', message_id = ?, sent_at = ? WHERE agent_id = ? AND month = ?`)
           .run(res.messageId ?? null, new Date().toISOString(), id, month.month);
         row.outcome = "sent";
@@ -454,19 +462,64 @@ export interface OwnerReportMonthStatus {
   sent: number;
   failed: number;
   reserved: number;
-  /** Sent reports the transport later reported as delivered. */
+  /** Sent reports with a delivery reported to the owner's address within OWNER_REPORT_DELIVERY_WINDOW_HOURS after the send. */
   delivered: number;
+  delivered_note: string;
   /** Owners who used the report's one-click unsubscribe after their report went out. */
   unsubscribed: number;
   /** Owners who logged in to the owner pages within seven days after their report. */
   logged_in_within_7_days: number;
+  logged_in_note: string;
   opened: null;
   opened_note: string;
 }
 
+/** How long after the send a delivery to the owner's address is read as this report's delivery. */
+export const OWNER_REPORT_DELIVERY_WINDOW_HOURS = 24;
+
+export const OWNER_REPORT_DELIVERED_NOTE =
+  `Telt når e-posttjenesten meldte en levering til eierens adresse innen ${OWNER_REPORT_DELIVERY_WINDOW_HOURS} timer etter sendingen. ` +
+  "Leveringen kan ikke kobles til rapporten med en ID, så en annen e-post til samme adresse i det tidsrommet telles også. " +
+  "Har eieren byttet adresse etter sendingen, telles den ikke.";
+
+export const OWNER_REPORT_LOGGED_IN_NOTE =
+  "Teller eiere som logget inn på nytt innen sju dager. En eier som alt var innlogget og åpnet sidene uten ny innlogging, telles ikke.";
+
+/**
+ * Sent reports of `month` whose owner's address got a delivery in the window
+ * after the send. The ledger keeps our own Message-ID, and the delivery event
+ * keeps the provider's e-mail id (services/provider-message-id.ts explains
+ * why they differ), so the two cannot be joined on an id. The ledger holds no
+ * address either: the owner's address is resolved the way the job resolves it.
+ */
+function countDeliveredReports(db: Db, month: string): number {
+  try {
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'email_delivery_events'").get()) return 0;
+    const sent = db.prepare("SELECT agent_id, sent_at FROM owner_report_sends WHERE month = ? AND status = 'sent' AND sent_at IS NOT NULL")
+      .all(month) as Array<{ agent_id: string; sent_at: string }>;
+    const hit = db.prepare(
+      `SELECT 1 FROM email_delivery_events
+        WHERE LOWER(email) = ?
+          AND datetime(delivered_at) >= datetime(?, '-5 minutes')
+          AND datetime(delivered_at) <= datetime(?, '+${OWNER_REPORT_DELIVERY_WINDOW_HOURS} hours')
+        LIMIT 1`);
+    let n = 0;
+    for (const r of sent) {
+      const rcpt = resolveOwnerReportRecipient(db, r.agent_id);
+      if (rcpt && hit.get(rcpt.email.toLowerCase(), r.sent_at, r.sent_at)) n++;
+    }
+    return n;
+  } catch {
+    return 0;
+  }
+}
+
 export function ownerReportMonthStatus(db: Db, month: string): OwnerReportMonthStatus {
   const out: OwnerReportMonthStatus = {
-    month, sent: 0, failed: 0, reserved: 0, delivered: 0, unsubscribed: 0, logged_in_within_7_days: 0,
+    month, sent: 0, failed: 0, reserved: 0,
+    delivered: 0, delivered_note: OWNER_REPORT_DELIVERED_NOTE,
+    unsubscribed: 0,
+    logged_in_within_7_days: 0, logged_in_note: OWNER_REPORT_LOGGED_IN_NOTE,
     opened: null, opened_note: "Åpninger måles ikke for denne e-posten.",
   };
   if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'owner_report_sends'").get()) return out;
@@ -482,10 +535,7 @@ export function ownerReportMonthStatus(db: Db, month: string): OwnerReportMonthS
       return 0;
     }
   };
-  out.delivered = one(
-    `SELECT COUNT(DISTINCT s.agent_id) AS n FROM owner_report_sends s
-       JOIN email_delivery_events d ON d.resend_email_id = s.message_id
-      WHERE s.month = ? AND s.status = 'sent' AND s.message_id IS NOT NULL`, month);
+  out.delivered = countDeliveredReports(db, month);
   out.unsubscribed = one(
     `SELECT COUNT(DISTINCT s.agent_id) AS n FROM owner_report_sends s
        JOIN owner_feature_audit f ON f.vertical = 'rfb' AND f.subject_id = s.agent_id AND f.key = 'notify.report'

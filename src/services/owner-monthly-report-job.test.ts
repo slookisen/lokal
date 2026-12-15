@@ -41,7 +41,14 @@ import {
   type OwnerReportMail,
 } from "./owner-monthly-report-job";
 import { reserveOwnerReportSend } from "./owner-report-ledger";
-import { OWNER_MONTHLY_REPORT_SEND_FLAG, isOwnerMonthlyReportSendEnabled } from "./owner-report-flag";
+import { OWNER_MONTHLY_REPORT_SEND_FLAG, isOwnerMonthlyReportSendEnabled, REPORT_MICROSOFT_NOTE, REPORT_TODAY_ON, REPORT_TODAY_UNSUBSCRIBED, reportAnswerOn, reportMicrosoftHoldOn, reportTodayOn } from "./owner-report-flag";
+import { ownerReportMissingFields, renderOwnerMonthlyReport } from "./owner-monthly-report";
+import { ownerProfileFieldBlank } from "../owner-features/blank-field";
+import { ownerProfileTip, renderOwnerFeaturesPageBody } from "../owner-features/page";
+import { resolveOwnerFeatures } from "../owner-features/resolve";
+import { processResendWebhookEvent } from "./resend-webhook";
+import { OWNER_REPORT_DELIVERY_WINDOW_HOURS } from "./owner-monthly-report-job";
+import { renderForProdusenterPage } from "../routes/rfb-for-produsenter";
 import { countContactClicksByKind, getOwnerStats } from "./owner-stats-service";
 import { ownerFeatureRegistryFor } from "../owner-features/registry";
 import { REPORT_ANSWER_ON } from "./owner-report-flag";
@@ -95,7 +102,11 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
 
   const db = new Database(":memory:");
   let server: http.Server | null = null;
+  // The delivery webhook and the texts' Microsoft reservation read the app's
+  // own database handle; it points at this test's database until the end.
+  const prevGlobalDb = initMod.__peekDbForTesting();
   try {
+    initMod.__setDbForTesting(db as any);
     initMod.__initSchemaForTesting(db as any);
     __setOwnerReportPreviewDbForTesting(db as any);
     __setRapportAvmeldDbForTesting(db as any);
@@ -227,11 +238,104 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
     const sentMails: OwnerReportMail[] = [];
     const send = async (mail: OwnerReportMail) => {
       sentMails.push(mail);
-      return { success: true, messageId: `msg-${sentMails.length}` };
+      return { success: true, messageId: `<msg-${sentMails.length}@rettfrabonden.com>` };
     };
     const changes = () => (db.prepare("SELECT total_changes() AS n").get() as any).n as number;
     const now = new Date(NOW);
     const nov = parseReportMonth(MONTH, NOW)!;
+
+    // ── B1 (review of lokal#1827): «filled» is the owner portal's own answer ──
+    {
+      const forms: Array<[string, unknown, boolean]> = [
+        ["a JSON string (the owner portal today)", JSON.stringify("Lørdag 10–14"), false],
+        ["raw text (the owner portal before T0d)", "Lørdag 10–14", false],
+        ["a one-item list (a CS change request)", JSON.stringify(["Lørdag 10–14"]), false],
+        ["a structured list", JSON.stringify([{ day: "sat", open: "10:00", close: "14:00" }]), false],
+        ["an empty list", "[]", true],
+        ["an empty JSON string", JSON.stringify(""), true],
+        ["an empty string", "", true],
+        ["null", null, true],
+      ];
+      agent("j-hours", "Åpningstid Gård");
+      db.prepare("INSERT INTO agent_knowledge (agent_id, email, phone, about, opening_hours, products) VALUES ('j-hours', 'post@hours.example', '+47 000 00 009', 'Om gården.', '[]', ?)").run(PRODUCTS);
+      for (const [label, stored, blank] of forms) {
+        db.prepare("UPDATE agent_knowledge SET opening_hours = ? WHERE agent_id = 'j-hours'").run(stored);
+        const missing = ownerReportMissingFields(db as any, "j-hours");
+        ok(missing.includes("opening_hours") === blank, `B1: opening hours stored as ${label} → ${blank ? "missing" : "filled"} (got ${JSON.stringify(missing)})`);
+        ok(ownerProfileFieldBlank(stored) === blank, `B1: the shared check agrees for ${label}`);
+        const tipSaysMissing = ownerProfileTip({ opening_hours: stored, products: PRODUCTS, about: "x", phone: "1", website: "w" }).startsWith("Legg til åpningstider");
+        ok(tipSaysMissing === blank, `B1: the owner portal's tip and the report's suggestion agree for ${label}`);
+      }
+      db.prepare("UPDATE agent_knowledge SET opening_hours = ?, products = ? WHERE agent_id = 'j-hours'").run(JSON.stringify("Lørdag 10–14"), JSON.stringify("Egg og honning"));
+      ok(!ownerReportMissingFields(db as any, "j-hours").includes("products"), "B1: products written as text count as filled too");
+      db.prepare("DELETE FROM agent_knowledge WHERE agent_id = 'j-hours'").run();
+      db.prepare("DELETE FROM agents WHERE id = 'j-hours'").run();
+    }
+
+    // ── The address guard, rule by rule (review N12: M07b, M08b, M08c, M08d) ──
+    {
+      const { ownerReportAddressSuppressed } = require("./owner-monthly-report-job") as typeof import("./owner-monthly-report-job");
+      const bounce = db.prepare("INSERT INTO email_bounces (email, bounced_at, bounce_type) VALUES (?, '2026-10-01T00:00:00Z', ?)");
+      bounce.run("klage@guard.example", "complaint");
+      bounce.run("Avmeldt@Guard.example", "unsubscribe");
+      bounce.run("myk@guard.example", "soft");
+      db.prepare("INSERT INTO agent_blocklist (identifier_type, identifier_value, reason) VALUES ('agent_id', 'g-blocked-agent', 'test')").run();
+      ok(ownerReportAddressSuppressed(db as any, "g-1", "klage@guard.example") === "suppressed", "guard: a complaint on the address stops the report");
+      ok(ownerReportAddressSuppressed(db as any, "g-1", "avmeldt@guard.example") === "suppressed", "guard: an address that unsubscribed from our outreach gets no report (any casing)");
+      ok(ownerReportAddressSuppressed(db as any, "g-1", "myk@guard.example") === null, "guard: a soft bounce alone does not stop it");
+      ok(ownerReportAddressSuppressed(db as any, "G-Blocked-Agent", "fri@guard.example") === "blocklisted", "guard: a blocklisted profile stops the report whatever the address");
+      ok(ownerReportAddressSuppressed(db as any, "g-1", "fri@guard.example") === null, "guard: a clean address passes");
+      const broken = { prepare() { throw new Error("db down"); } };
+      ok(ownerReportAddressSuppressed(broken as any, "g-1", "fri@guard.example") === "suppressed", "guard: when the check cannot be read, the address counts as suppressed (fails closed)");
+      db.prepare("DELETE FROM email_bounces WHERE email LIKE '%guard.example'").run();
+      db.prepare("DELETE FROM agent_blocklist WHERE identifier_value = 'g-blocked-agent'").run();
+    }
+
+    // ── The searches in the e-mail: each rule on its own (review N12, M20–M20e) ──
+    // Every term a rule must stop is asked MORE often than the terms that may
+    // be shown, so a rule that is taken away puts its term first in the list.
+    {
+      agent("j-sok", "Søk Gård");
+      claim.run("cl-sok", "j-sok", "eier@sok.example", "verified", "2026-02-01T00:00:00Z", "2026-02-01T00:00:00Z");
+      active("j-sok");
+      let n = 0;
+      const ask = (term: string, day: string, times: number, extra: { traffic_class?: string; is_internal?: number } = {}) => {
+        for (let i = 0; i < times; i++) {
+          db.prepare("INSERT INTO conversations (id, seller_agent_id, query_text, created_at, traffic_class, is_internal) VALUES (?, 'j-sok', ?, ?, ?, ?)")
+            .run(`sok-${++n}`, term, `${day} 10:00:00`, extra.traffic_class ?? "external", extra.is_internal ?? 0);
+        }
+      };
+      ask("ring ola 91234567", "2026-11-03", 6);                       // a phone number
+      ask("ola@example.no honning", "2026-11-03", 6);                  // an e-mail address
+      ask("poteter", "2026-10-20", 6);                                 // the month before
+      ask("jordbær", "2026-12-01", 6);                                 // the month after
+      ask("økologiske egg", "2026-11-04", 6);                          // an organic claim, no Debio status shown
+      ask("billig lån", "2026-11-05", 6, { traffic_class: "spam" });   // a conversation classified as spam
+      ask("intern test", "2026-11-05", 6, { is_internal: 1 });         // an internal conversation
+      ask("gulrot", "2026-11-06", 3);
+      ask("rå honning", "2026-11-07", 2);
+      ask("løk", "2026-11-30", 1);                                     // the last day of the month
+      ask("egg", "2026-11-01", 1);                                     // the first day; a fourth term
+      const sok = buildOwnerMonthlyReport(db as any, "j-sok", nov, { nowMs: NOW, extras: true })!;
+      const listed = (/Dette spurte folk om da de fant deg[^\n]*\n((?:- [^\n]*\n)+)/.exec(sok.text)?.[1] ?? "").trim().split("\n");
+      ok(JSON.stringify(listed) === JSON.stringify(["- gulrot", "- rå honning", "- egg"]) || JSON.stringify(listed) === JSON.stringify(["- gulrot", "- rå honning", "- løk"]),
+        `searches: exactly the three most asked terms that pass every rule (got ${JSON.stringify(listed)})`);
+      for (const [bad, why] of [["91234567", "a phone number"], ["ola@example.no", "an e-mail address"], ["poteter", "the month before"], ["jordbær", "the month after"],
+        ["økologiske egg", "an organic claim"], ["billig lån", "a spam conversation"], ["intern test", "an internal conversation"]] as const) {
+        ok(!sok.text.includes(bad) && !sok.html.includes(bad), `searches: ${why} is not in the e-mail, though it was asked most`);
+      }
+      ok(listed.length === 3, "searches: a term a rule drops gives its place to the next (three are still shown)");
+      for (const t of ["sok-"]) db.prepare("DELETE FROM conversations WHERE id LIKE ?").run(`${t}%`);
+      db.prepare("DELETE FROM agent_claims WHERE agent_id = 'j-sok'").run();
+      db.prepare("DELETE FROM profile_ai_deliveries WHERE profile_id = 'j-sok'").run();
+      db.prepare("DELETE FROM agents WHERE id = 'j-sok'").run();
+      // The HTML version escapes a term (the reader's own rule refuses markup, so the template is tried directly).
+      const escd = renderOwnerMonthlyReport({
+        producerName: "Søk Gård", month: nov, metrics: sok.metrics, previous: sok.previous, mineValgUrl: "https://x.test/valg", unsubscribeUrl: null,
+        extras: { searches: ["egg <b>&</b> \"ost\""], suggestion: null, frequencyChoice: false },
+      } as any);
+      ok(escd.html.includes("<li>egg &lt;b&gt;&amp;&lt;/b&gt; &quot;ost&quot;</li>") && !escd.html.includes("<b>&</b>"), "searches: a term is escaped in the HTML version");
+    }
 
     // ── The flag ─────────────────────────────────────────────────────────
     ok(!isOwnerMonthlyReportSendEnabled({}), "flag: unset = off");
@@ -253,6 +357,9 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
     ok(withA.html.includes(OWNER_REPORT_SEARCHES_HEADING) && withA.html.includes("<li>rå honning</li>") && withA.html.includes(`href="https://report.example.test/eier/j-a"`), "AK1: the same in the HTML version");
     ok(withA.text.indexOf(OWNER_REPORT_PROMISE) > withA.text.indexOf(OWNER_REPORT_SUGGESTION_HEADING) && withA.text.indexOf("Hilsen") > withA.text.indexOf(OWNER_REPORT_PROMISE), "AK1: the promise stands at the bottom, before the greeting");
     ok(OWNER_REPORT_PROMISE === "Å stå oppført er gratis, og ingen kan betale for plass.", "T9: the promise line is the draft's");
+    ok(withA.text.includes("\nhttps://report.example.test/eier/j-a/valg\n") && !withA.text.includes("/valg#") && !withA.html.includes("/valg#"),
+      "B2: the send edition links to the top of «Mine valg», not into the box «Planlagt», while the frequency choice is not built");
+    ok(plain.text.includes("/eier/j-a/valg#planlagt-notify.report"), "B2: without the additions the link is as before");
     ok(!withA.text.includes("Endre hvor ofte") && !withA.html.includes("Endre hvor ofte"), "send edition: no «Endre hvor ofte» link while the choice is not open in «Mine valg»");
     ok(withA.text.includes("/rapport-avmeld/") && withA.html.includes("/rapport-avmeld/"), "send edition: the one-click unsubscribe link is there");
     const withFull = buildOwnerMonthlyReport(db as any, "j-full", nov, { nowMs: NOW, extras: true })!;
@@ -350,7 +457,7 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
     ok(!copy.textContent.includes("/rapport-avmeld/") && !copy.htmlContent.includes("/rapport-avmeld/"), "control copy: the owner's unsubscribe link is taken out");
     ok(copy.textContent.startsWith("Kontrollkopi av rapporten til Bakken Gård."), "control copy: says what it is on the first line");
     const ledgerA = db.prepare("SELECT status, message_id, sent_at FROM owner_report_sends WHERE agent_id = 'j-a' AND month = ?").get(MONTH) as any;
-    ok(ledgerA?.status === "sent" && ledgerA.message_id === "msg-1" && !!ledgerA.sent_at, "ledger: the send is recorded with the transport's id");
+    ok(ledgerA?.status === "sent" && ledgerA.message_id === "<msg-1@rettfrabonden.com>" && !!ledgerA.sent_at, "ledger: the send is recorded with the transport's id");
     const cols = (db.prepare("PRAGMA table_info(owner_report_sends)").all() as Array<{ name: string }>).map((c) => c.name).join(",");
     ok(!/mail|recipient|address/.test(cols), "ledger: holds no address column");
     ok(OWNER_REPORT_REPLY_TO === "kontakt@rettfrabonden.com", "reply-to: the contact address");
@@ -374,6 +481,38 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
       send: async () => { throw new Error("transport down"); },
     });
     ok(failing.failed === 1 && (db.prepare("SELECT status FROM owner_report_sends WHERE agent_id = 'j-profile'").get() as any)?.status === "failed", "a send that throws is recorded as failed");
+    // A send the transport refuses (success: false) is recorded as failed, and is not tried again by the tick (M16b, M16c).
+    {
+      agent("j-refused", "Avvist Gård");
+      claim.run("cl-refused", "j-refused", "eier@avvist.example", "verified", "2026-02-01T00:00:00Z", "2026-02-01T00:00:00Z");
+      active("j-refused");
+      const refusedRun = await runOwnerMonthlyReport({
+        trigger: "admin", apply: true, month: MONTH, db: db as any, now, mxResolver, env: ON, agentIds: ["j-refused"],
+        send: async () => ({ success: false, error: "refused" }),
+      });
+      const led = db.prepare("SELECT status, error, sent_at FROM owner_report_sends WHERE agent_id = 'j-refused'").get() as any;
+      ok(refusedRun.sent === 0 && refusedRun.failed === 1 && led?.status === "failed" && led.error === "send_refused" && !led.sent_at, `a refused send is recorded as failed, not as sent (got ${JSON.stringify(led)})`);
+      const again = await runOwnerMonthlyReport({ trigger: "admin", apply: true, month: MONTH, db: db as any, now, mxResolver, env: ON, agentIds: ["j-refused"], send });
+      ok(again.sent === 0 && again.already === 1, "a refused send stays in the ledger: no second try on an unclear failure");
+      db.prepare("DELETE FROM owner_report_sends WHERE agent_id = 'j-refused'").run();
+      db.prepare("DELETE FROM agent_claims WHERE agent_id = 'j-refused'").run();
+      db.prepare("DELETE FROM profile_ai_deliveries WHERE profile_id = 'j-refused'").run();
+      db.prepare("DELETE FROM agents WHERE id = 'j-refused'").run();
+    }
+    // N1: an e-mail service without a transport only logs the mail. That is not a send.
+    {
+      agent("j-dry", "Tørr Gård");
+      claim.run("cl-dry", "j-dry", "eier@torr.example", "verified", "2026-02-01T00:00:00Z", "2026-02-01T00:00:00Z");
+      active("j-dry");
+      const dry1 = await runOwnerMonthlyReport({
+        trigger: "admin", apply: true, month: MONTH, db: db as any, now, mxResolver, env: ON, agentIds: ["j-dry"],
+        send: async () => ({ success: true, messageId: "DRY_RUN" }),
+      });
+      ok(dry1.sent === 0 && dry1.failed === 1 && dry1.rows[0]?.reason === "no_transport", `N1: a dry transport is not counted as sent (got sent=${dry1.sent} failed=${dry1.failed} ${dry1.rows[0]?.reason})`);
+      ok(!db.prepare("SELECT 1 FROM owner_report_sends WHERE agent_id = 'j-dry'").get(), "N1: the month is not used up: no ledger row is left");
+      db.prepare("DELETE FROM agent_claims WHERE agent_id = 'j-dry'").run();
+      db.prepare("DELETE FROM agents WHERE id = 'j-dry'").run();
+    }
     const afterFail = await tickOwnerMonthlyReport({ db: db as any, now, env: ON, send, mxResolver });
     ok(afterFail?.sent === 0 && sentMails.length === 6, "a failed send is not sent again by the tick (no double send on an unclear failure)");
 
@@ -449,6 +588,9 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
     ok(off.status === 409 && off.body.error === "send_flag_off" && sentMails.length === 6, "run route: flag off → 409, nothing sent");
     setEnv(OWNER_MONTHLY_REPORT_SEND_FLAG, "1");
     ok((await call("POST", "/admin/owner-monthly-report/run", KEY, { apply: true, agent_ids: "j-a" })).status === 400, "run route: agent_ids must be a list");
+    const current = await call("POST", "/admin/owner-monthly-report/run", KEY, { apply: true, month: "2026-12", agent_ids: ["j-a"] });
+    ok(current.status === 400 && current.body.error === "month_not_finished" && sentMails.length === 6 && !db.prepare("SELECT 1 FROM owner_report_sends WHERE month = '2026-12'").get(),
+      `N3: a send for the month that is not finished is refused, nothing sent or reserved (got ${current.status} ${current.body?.error})`);
     const onRun = await call("POST", "/admin/owner-monthly-report/run", KEY, { apply: true, month: MONTH, agent_ids: ["j-a"] });
     ok(onRun.status === 200 && onRun.body.sent === 0 && onRun.body.already === 1 && sentMails.length === 6, "run route: flag on, already sent → nothing sent twice");
     setEnv(OWNER_MONTHLY_REPORT_SEND_FLAG, undefined);
@@ -472,8 +614,27 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
     ok(decA.rows[0]?.reason === "notify_report_off", "AK4: the unsubscribed owner is left out of the next run");
 
     // ── AK5: what the month's send-out led to ────────────────────────────
-    db.prepare("INSERT INTO email_delivery_events (svix_id, resend_email_id, email, delivered_at) VALUES ('sv1', 'msg-1', 'x', '2026-12-05T10:01:00Z')").run();
     const sentAt = (db.prepare("SELECT sent_at FROM owner_report_sends WHERE agent_id = 'j-a'").get() as any).sent_at as string;
+    const ledgerId = (db.prepare("SELECT message_id FROM owner_report_sends WHERE agent_id = 'j-a'").get() as any).message_id as string;
+    ok(/^<msg-\d+@rettfrabonden\.com>$/.test(ledgerId), "B3 fixture: the ledger keeps our own Message-ID");
+    const at = (ms: number) => new Date(Date.parse(sentAt) + ms).toISOString();
+    const delivered = (svix: string, to: string, when: string) => processResendWebhookEvent(svix, {
+      type: "email.delivered", created_at: when,
+      data: {
+        email_id: "4ef9a417-02e9-4d39-ad75-9611e0fcc33c", message_id: "<0102019a5c1d2e3f-aaaa-bbbb@eu-west-1.amazonses.com>",
+        from: "Rett fra Bonden <kontakt@rettfrabonden.com>", to: [to], subject: "Profilen din i november 2026 – Rett fra Bonden", created_at: when,
+      },
+    });
+    ok(ownerReportMonthStatus(db as any, MONTH).delivered === 0, "B3: no delivery event yet → delivered 0");
+    // A delivery to another address, and one to an owner's address after the window: neither counts.
+    delivered("sv-other", "noen@andre.example", at(60_000));
+    delivered("sv-late", "eier@fullfort.example", at((OWNER_REPORT_DELIVERY_WINDOW_HOURS + 1) * 3600_000));
+    ok(ownerReportMonthStatus(db as any, MONTH).delivered === 0, "B3: a delivery to another address or after the window is not counted");
+    // The provider's event for j-a's report: its own e-mail id, no id of ours, the owner's address in another case.
+    delivered("sv-a", "Eier@Bakken.example", at(60_000));
+    delivered("sv-a2", "eier@bakken.example", at(120_000)); // a second event for the same owner counts once
+    const dRow = db.prepare("SELECT resend_email_id FROM email_delivery_events WHERE svix_id = 'sv-a'").get() as { resend_email_id: string } | undefined;
+    ok(!!dRow && dRow.resend_email_id !== ledgerId.replace(/[<>]/g, ""), "B3 fixture: the webhook stored the provider's id, which is not the ledger's");
     const plusDays = (d: number) => new Date(Date.parse(sentAt) + d * 86400000).toISOString().slice(0, 19).replace("T", " ");
     const link = db.prepare("INSERT INTO magic_links (id, email, token, agent_id, used, created_at, expires_at) VALUES (?, 'x', ?, ?, 1, ?, '2099-01-01')");
     link.run("mlsess_1", "t1", "j-a", plusDays(2));
@@ -483,6 +644,7 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
     const st = ownerReportMonthStatus(db as any, MONTH);
     ok(st.sent === 4 && st.failed === 1 && st.reserved === 0, `AK5: sent 4, failed 1 (got ${st.sent}/${st.failed})`);
     ok(st.delivered === 1 && st.unsubscribed === 1 && st.logged_in_within_7_days === 1, `AK5: delivered 1, unsubscribed 1, logged in within 7 days 1 (got ${st.delivered}/${st.unsubscribed}/${st.logged_in_within_7_days})`);
+    ok(st.delivered_note.includes(`${OWNER_REPORT_DELIVERY_WINDOW_HOURS} timer`) && st.logged_in_note.length > 0, "AK5: the answer says how «levert» and «innlogget» are counted");
     ok(st.opened === null && st.opened_note.length > 0, "AK5: opens are not measured, and the answer says so");
     const stRoute = await call("GET", "/admin/owner-monthly-report/status?month=2026-11");
     ok(stRoute.status === 200 && stRoute.body.sent === 4 && stRoute.body.send_enabled === false, "status route: the same numbers");
@@ -496,10 +658,46 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
     };
     ok(todayOf().includes("Vi sender ingen rapport på e-post."), "«I dag»: flag off → the approved text, unchanged");
     setEnv(OWNER_MONTHLY_REPORT_SEND_FLAG, "1");
-    ok(todayOf().includes("Du får en rapport på e-post én gang i måneden.") && !todayOf().includes("Vi sender ingen rapport"), "«I dag»: flag on → says the report is sent");
+    db.prepare("INSERT INTO rfb_marketing_lane_state (id, paused, microsoft_hold) VALUES (1, 0, 1) ON CONFLICT(id) DO UPDATE SET microsoft_hold = 1").run();
+    ok(reportMicrosoftHoldOn() === true, "B2: the texts read the same hold as the job (on)");
+    ok(todayOf().includes(REPORT_TODAY_ON.no) && todayOf().includes(REPORT_MICROSOFT_NOTE.no) && !todayOf().includes("Vi sender ingen rapport"),
+      "«I dag»: flag on, hold on → the report is sent, the frequency choice is not built, Microsoft addresses do not get it yet");
+    ok(!/Du får en rapport/.test(todayOf()), "B2: the general text does not tell every owner «du får»");
+    ok(reportAnswerOn("no").endsWith(REPORT_MICROSOFT_NOTE.no) && reportAnswerOn("en").endsWith(REPORT_MICROSOFT_NOTE.en), "B2: the answer on «For produsenter» carries the reservation while the hold is on");
+    db.prepare("UPDATE rfb_marketing_lane_state SET microsoft_hold = 0").run();
+    ok(reportMicrosoftHoldOn() === false && !todayOf().includes("Microsoft") && !reportAnswerOn("no").includes("Microsoft") && reportAnswerOn("no") === REPORT_ANSWER_ON.no,
+      "B2: hold lifted → no reservation in either text");
+    ok(reportTodayOn(true).no !== reportTodayOn(false).no, "B2: the reservation follows the hold");
+    db.prepare("UPDATE rfb_marketing_lane_state SET microsoft_hold = 1").run();
+
+    const faqPages = () => ({
+      no: renderForProdusenterPage("no", "https://report.example.test/for-produsenter").content,
+      en: renderForProdusenterPage("en", "https://report.example.test/en/for-produsenter").content,
+    });
+    // «Mine valg» for the owner who unsubscribed above (j-a) and for one who has not (j-full).
+    const reportRow = (id: string): string => {
+      const html = renderOwnerFeaturesPageBody({
+        agent: { id, name: id }, resolved: resolveOwnerFeatures("rfb", id, { db: db as any }), level: null, showIntro: false, notice: null, confirm: null, levelPreview: null,
+        log: { rows: [], page: 1, pages: 1, total: 0 }, statsHref: `/selger?agent=${id}#statistikk`, interest: new Set<string>(),
+      } as any);
+      const i = html.indexOf('data-planned-key="notify.report"');
+      return i < 0 ? "" : html.slice(i, html.indexOf("</li>", i));
+    };
+    ok(reportRow("j-a").includes(`<strong>I dag:</strong> ${REPORT_TODAY_UNSUBSCRIBED.no}`) && !reportRow("j-a").includes("Vi sender rapporten"),
+      "B2: «Mine valg» tells the unsubscribed owner that they do not get the report, and how to get it again");
+    ok(reportRow("j-full").includes(REPORT_TODAY_ON.no) && !reportRow("j-full").includes("meldt deg av rapporten"), "B2: an owner who has not unsubscribed reads the general text");
+    // The page itself («For produsenter», Norwegian and English) gives the flag-on answer.
+    const faqOn = faqPages();
+    ok(faqOn.no.includes(reportAnswerOn("no")) && faqOn.en.includes(reportAnswerOn("en")), "P3-5: «For produsenter» answers with the flag-on text in both languages");
     setEnv(OWNER_MONTHLY_REPORT_SEND_FLAG, undefined);
-    ok(REPORT_ANSWER_ON.no.startsWith("Ja, hvis du har tatt over profilen.") && REPORT_ANSWER_ON.en.startsWith("Yes, if you have taken over the profile."), "FAQ: the flag-on answer exists in both languages");
-    for (const t of [REPORT_ANSWER_ON.no, REPORT_ANSWER_ON.en, ...OWNER_REPORT_SUGGESTIONS.map((x) => x.text), OWNER_REPORT_PROMISE, REPORT_AGAIN_BY_CONTACT]) {
+    ok(reportRow("j-a").includes("Vi sender ingen rapport på e-post.") && !reportRow("j-a").includes("meldt deg av rapporten"), "B2: flag off → «Mine valg» is as before for every owner");
+    const faqOff = faqPages();
+    ok(faqOff.no.includes("Ikke ennå. En rapport på e-post er planlagt.") && faqOff.en.includes("Not yet. A report by e-mail is planned.") && !faqOff.no.includes("Én gang i måneden får du"),
+      "P3-5: flag off → the answer on «For produsenter» is as before");
+    ok(REPORT_ANSWER_ON.no.startsWith("Ja, hvis du har tatt over profilen og ikke har meldt deg av.") && REPORT_ANSWER_ON.en.startsWith("Yes, if you have taken over the profile and have not unsubscribed."), "FAQ: the flag-on answer exists in both languages");
+    ok(REPORT_ANSWER_ON.no.includes("med i treffene til AI-assistenter") && !REPORT_ANSWER_ON.no.includes("hentet den"), "FAQ: the AI number is named as the e-mail names it");
+    for (const t of [REPORT_ANSWER_ON.no, REPORT_ANSWER_ON.en, REPORT_TODAY_ON.no, REPORT_TODAY_ON.en, REPORT_TODAY_UNSUBSCRIBED.no, REPORT_TODAY_UNSUBSCRIBED.en, REPORT_MICROSOFT_NOTE.no, REPORT_MICROSOFT_NOTE.en,
+      ...OWNER_REPORT_SUGGESTIONS.map((x) => x.text), OWNER_REPORT_PROMISE, REPORT_AGAIN_BY_CONTACT]) {
       ok(!/\b(MCP|A2A|protokoll|protocol|agent-kort)\b/i.test(t) && !/[—–]/.test(t), `text rule: no forbidden word and no dash in «${t.slice(0, 40)}…»`);
     }
   } catch (err) {
@@ -510,6 +708,7 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
     __setOwnerReportPreviewDbForTesting(null);
     __setOwnerMonthlyReportAdminForTesting(null, null);
     __setRapportAvmeldDbForTesting(null);
+    initMod.__setDbForTesting(prevGlobalDb as any);
     for (const k of Object.keys(saved)) {
       if (saved[k] === undefined) delete process.env[k];
       else process.env[k] = saved[k];
