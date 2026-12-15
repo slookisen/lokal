@@ -17,6 +17,12 @@
  *        two touches. The ledger leg's template clause is pinned: the old
  *        (pre-fix) ledger query is run as a mutant and must disagree with the
  *        rule on the v5 address.
+ *   B1:  the two-touch limit is applied in the candidate gate (mode=second)
+ *        BEFORE the limit cut: >100 held addresses (oldest contact, sorted
+ *        first) do not crowd out real second touches; the job's fetch limit
+ *        still reaches them.
+ *   N1:  compose refuses a cold (claude) RFB send to a held address
+ *        (409 max_two_touches); the job's own reserved row does not block it.
  *
  * Two ways to run:
  *   1. Standalone:  npx tsx src/services/rfb-outreach-v5-followup.test.ts
@@ -117,6 +123,8 @@ export async function runRfbOutreachV5FollowupTests(opts: { log?: boolean } = {}
   const tmpl = require("./rfb-outreach-template") as typeof import("./rfb-outreach-template");
   const promise = require("./rfb-outreach-promise") as typeof import("./rfb-outreach-promise");
   const aoc = require("../routes/admin-outreach-candidates") as typeof import("../routes/admin-outreach-candidates");
+  const twoTouch = require("./rfb-outreach-two-touch") as typeof import("./rfb-outreach-two-touch");
+  const crm = require("../routes/crm") as typeof import("../routes/crm");
 
   const prevDb = initMod.__peekDbForTesting();
   const prevEnv: Record<string, string | undefined> = {};
@@ -366,16 +374,29 @@ export async function runRfbOutreachV5FollowupTests(opts: { log?: boolean } = {}
           WHERE touch = 'second'`,
       );
       const later = new Date();
+      const gateLater = aoc.computeOutreachCandidates(db, { mode: "second", cooldownDays: 60, limit: 100 }) as any;
+      assertEq(
+        [gateLater.count, gateLater.suppressed_counts?.max_two_touches, gateLater.suppressed_counts?.promise_given],
+        [0, 2, 0],
+        "AK3/B1: the gate holds both v5 addresses as max_two_touches (not promise_given)",
+      );
       const t3 = makeTransport();
       const third = await run(true, { now: later, transport: t3 });
       assertEq(t3.calls.length, 0, "AK3: no third RFB e-mail after the v5 second touch");
       assertEq(
-        third.results.filter((x) => x.touch === "second").map((x) => [x.agent_id, x.status, x.reason]).sort(),
+        third.results.filter((x) => x.touch === "second" && x.status !== "skipped").length,
+        0,
+        "AK3: the job builds no third touch",
+      );
+      // Defence in depth: the job's own per-candidate check holds them too.
+      assertEq(
         [
-          ["v-0000-0002", "skipped", "max_two_touches"],
-          ["v-0000-0004", "skipped", "max_two_touches"],
+          daily.rfbAlreadyHadTwoTouches(db, "post@ordinaer.gard-test.no", "v-0000-0002"),
+          daily.rfbAlreadyHadTwoTouches(db, "post@tynn.gard-test.no", "v-0000-0004"),
+          daily.RFB_MAX_TWO_TOUCHES_REASON,
         ],
-        "AK3: held by the two-touch limit (max_two_touches), not by promise_given",
+        [true, true, "max_two_touches"],
+        "AK3: the job-side check (shared helper) holds both addresses",
       );
     }
 
@@ -439,6 +460,61 @@ export async function runRfbOutreachV5FollowupTests(opts: { log?: boolean } = {}
         "AK3: v5 addresses are held by the two-touch limit; a first-touch-only address is not",
       );
 
+      // N1: compose refuses a cold (claude) RFB send to a held address —
+      // v5 (ledger second 'sent' + two RFB sent-log rows) and v5Thin (ledger
+      // second 'unknown' only). Daniel's manual send is not held by this rule.
+      const wire: unknown[] = [];
+      const sendRaw = async (o: any) => {
+        wire.push(o);
+        return { success: true, messageId: `stub-n1-${wire.length}` };
+      };
+      const composeBase = {
+        to: addrs.v5,
+        contactName: "Gard",
+        subject: "Hei",
+        bodyText: "Hei.",
+        intent: "resend_send",
+        category: "marketing",
+        createdBy: "claude",
+        vertical: "rfb",
+      };
+      setEnv({ OUTREACH_COOLDOWN_DAYS: "60", OUTREACH_MAX_PER_DAY: "50" });
+      const capBefore = (db.prepare(`SELECT COUNT(*) AS n FROM outreach_daily_send_cap`).get() as { n: number }).n;
+      const n1a = await crm.executeCompose(composeBase, { sendRaw });
+      const n1b = await crm.executeCompose({ ...composeBase, to: addrs.v5Thin, force: true }, { sendRaw });
+      assertEq(
+        [n1a.httpStatus, n1a.body.error, n1a.delivery, n1b.httpStatus, n1b.body.error],
+        [409, "max_two_touches", "not_sent", 409, "max_two_touches"],
+        "N1: claude compose to a two-touch address -> 409 max_two_touches (force does not override)",
+      );
+      assertEq(
+        [wire.length, (db.prepare(`SELECT COUNT(*) AS n FROM outreach_daily_send_cap`).get() as { n: number }).n],
+        [0, capBefore],
+        "N1: nothing on the wire, no daily-cap slot reserved",
+      );
+      const n1c = await crm.executeCompose({ ...composeBase, to: addrs.first }, { sendRaw });
+      const n1d = await crm.executeCompose({ ...composeBase, createdBy: "daniel", force: true }, { sendRaw });
+      assertEq(
+        [n1c.body?.error === "max_two_touches", n1d.body?.error === "max_two_touches"],
+        [false, false],
+        "N1: a first-touch-only address, and Daniel's manual send, are not held by max_two_touches",
+      );
+      // A 'reserved' second-touch row (the job's own in-flight reservation)
+      // does not make compose refuse; the job/gate form does count it.
+      const reservedAddr = "post@reserved.pg-test.no";
+      seed("pg-reserved", "Gard reserved", reservedAddr);
+      templatedSend("pg-reserved", reservedAddr, tmpl.RFB_OUTREACH_TEMPLATE_ID, 100);
+      ledgerSecond("pg-reserved", reservedAddr, "reserved", tmpl.RFB_OUTREACH_V5_FOLLOWUP_TEMPLATE_ID, 0);
+      assertEq(
+        [
+          twoTouch.rfbAlreadyHadTwoTouches(db, reservedAddr, "pg-reserved"),
+          twoTouch.rfbAlreadyHadTwoTouches(db, reservedAddr, null, { countReserved: false }),
+        ],
+        [true, false],
+        "N1: 'reserved' counts for the job/gate, not for compose (the job reserves before compose)",
+      );
+      setEnv({});
+
       // Mutant: the ledger leg as it was before this change (no template
       // clause). It must count the v5 addresses as promised — so the
       // assertions above (v5 → false) fail on that mutant.
@@ -471,6 +547,73 @@ export async function runRfbOutreachV5FollowupTests(opts: { log?: boolean } = {}
         "AK3: a ledger without the template column counts every second touch (pre-switch)",
       );
       legacy.close();
+    }
+
+    // ── B1: held addresses do not crowd out real second touches ────────────
+    // 105 producers that already had their v5 second touch (ledger only —
+    // one sent-log row each, from the first touch 200 days ago) sort FIRST
+    // (oldest contact) and outnumber the job's fetch limit (100). Three real
+    // second-touch candidates (first touch 70 days ago) must still be returned
+    // within the limit, and the job must reach them.
+    {
+      freshDb();
+      const HELD = 105;
+      const insHeld = () => {
+        for (let i = 0; i < HELD; i++) {
+          const id = `held-${String(i).padStart(4, "0")}`;
+          const email = `post@${id}.gard-test.no`;
+          seed(id, `Holdt Gård ${i}`, email);
+          firstTouch(id, email, `Har vi riktig info om Holdt Gård ${i}?`, "2026-05-01T08:20:00.000Z");
+          db.prepare(`UPDATE outreach_sent_log SET sent_at = datetime('now', '-200 days') WHERE agent_id = ?`).run(id);
+          ledgerSecond(id, email, "sent", tmpl.RFB_OUTREACH_V5_FOLLOWUP_TEMPLATE_ID, 100);
+        }
+      };
+      db.transaction(insHeld)();
+      const legit = ["ok-0000-0002", "ok-0000-0004", "ok-0000-0006"];
+      for (const id of legit) {
+        const email = `post@${id}.gard-test.no`;
+        seed(id, `Ekte Gård ${id}`, email);
+        firstTouch(id, email, `Har vi riktig info om Ekte Gård ${id}?`, "2026-10-01T08:20:00.000Z");
+        db.prepare(`UPDATE outreach_sent_log SET sent_at = datetime('now', '-70 days') WHERE agent_id = ?`).run(id);
+      }
+      const limit = daily.RFB_MARKETING_CANDIDATE_FETCH_LIMIT;
+      const gate = aoc.computeOutreachCandidates(db, { mode: "second", cooldownDays: 60, limit }) as any;
+      assertEq(
+        [gate.count, (gate.candidates as Array<{ agent_id: string }>).map((c) => c.agent_id).sort(), gate.suppressed_counts?.max_two_touches],
+        [3, legit, HELD],
+        `B1: gate mode=second (limit ${limit}) returns the 3 real second touches; ${HELD} held as max_two_touches`,
+      );
+      assertEq(gate.suppressed_counts?.promise_given, 0, "B1: the held v5 addresses are not promise_given");
+      const firstMode = aoc.computeOutreachCandidates(db, { mode: "first", cooldownDays: 60, limit }) as any;
+      assertEq(firstMode.suppressed_counts?.max_two_touches, 0, "B1: mode=first never counts max_two_touches");
+
+      // Sent-log leg alone: two RFB rows for an address, no ledger row.
+      const oslOnly = "post@osl-only.gard-test.no";
+      seed("osl-only", "OSL Gård", oslOnly);
+      db.prepare(
+        `INSERT INTO outreach_sent_log (agent_id, recipient_email, sent_at, channel, notes, vertical_id)
+         VALUES ('osl-only', ?, datetime('now', '-300 days'), 'email', 'manual', 'rfb'),
+                ('osl-only', ?, datetime('now', '-200 days'), 'email', 'manual', 'rfb')`,
+      ).run(oslOnly, oslOnly.toUpperCase());
+      const gate2 = aoc.computeOutreachCandidates(db, { mode: "second", cooldownDays: 60, limit }) as any;
+      assertEq(
+        [gate2.count, gate2.suppressed_counts?.max_two_touches, twoTouch.loadRfbTwoTouchHeld(db).has(` ${oslOnly.toUpperCase()} `, "x")],
+        [3, HELD + 1, true],
+        "B1: two RFB sent-log rows (case-insensitive) hold the address in the gate",
+      );
+
+      // The job: its fetch limit reaches the real second touches.
+      setEnv({ RFB_MARKETING_PLATFORM_ENABLED: "1", RFB_MARKETING_DAILY_CAP: "20" });
+      const dry = await run(false, { now: new Date() });
+      assertEq(
+        dry.results
+          .filter((r) => r.touch === "second" && r.status === "would_send")
+          .map((r) => r.agent_id)
+          .sort(),
+        legit,
+        "B1: the job (dry run) would send the 3 real second touches despite 106 held addresses",
+      );
+      setEnv({});
     }
 
     // ── migration: the column is added to an existing ledger ───────────────

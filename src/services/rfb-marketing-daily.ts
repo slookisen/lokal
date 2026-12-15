@@ -179,6 +179,7 @@ import {
 import { slugify } from "../utils/slug";
 import { RFB_VERIFIER_SCOPE_SQL } from "../agents/lokal-agent-verifier";
 import { isColdRecipientAllowed, PERSONAL_ADDRESS_REASON } from "./recipient-policy";
+import { RFB_MAX_TWO_TOUCHES_REASON, rfbAlreadyHadTwoTouches } from "./rfb-outreach-two-touch";
 import {
   createOutreachDnsCheck,
   DNS_HOLD_REASON_PREFIX,
@@ -1293,34 +1294,14 @@ function ledgerBlocksRecipient(
 
 /**
  * At most two cold RFB e-mails per producer (dev-request 2026-12-13-
- * oppfolgingstekster-uten-loftet-rfb-og-opplevagent-runde-2-3). Until then
- * every second touch carried the promise (texts I/L), so promise_given alone
- * kept a third touch from being built. The v5 second contact carries no
- * promise, and the gate's max-touch-vern only holds from its threshold (3 by
- * default), so the job holds the limit itself: a candidate for a second touch
- * whose address OR agent already has a second touch in this job's ledger
- * (reserved/sent/unknown, any template), or two or more RFB rows in
- * outreach_sent_log, is not mailed. Read-only; holding is the safe side.
+ * oppfolgingstekster-uten-loftet-rfb-og-opplevagent-runde-2-3). The rule lives
+ * in services/rfb-outreach-two-touch.ts, shared with the candidate gate
+ * (mode=second drops held rows before the limit cut). The job re-checks each
+ * second-touch candidate with it as defence in depth. Note: two or more RFB
+ * rows in outreach_sent_log (e.g. an old manual mail + the job's first touch)
+ * also hold the address — intentionally on the safe side of «høyst to».
  */
-export const RFB_MAX_TWO_TOUCHES_REASON = "max_two_touches";
-
-export function rfbAlreadyHadTwoTouches(db: Db, email: string, agentId: string): boolean {
-  const ledger = db
-    .prepare(
-      `SELECT 1 AS hit FROM rfb_marketing_send_ledger
-        WHERE touch = 'second' AND status IN ('reserved', 'sent', 'unknown')
-          AND (LOWER(recipient_email) = LOWER(?) OR agent_id = ?) LIMIT 1`,
-    )
-    .get(email, agentId);
-  if (ledger) return true;
-  const osl = db
-    .prepare(
-      `SELECT COUNT(*) AS n FROM outreach_sent_log
-        WHERE vertical_id = 'rfb' AND LOWER(TRIM(recipient_email)) = LOWER(?)`,
-    )
-    .get(email) as { n: number } | undefined;
-  return (osl?.n ?? 0) >= 2;
-}
+export { RFB_MAX_TWO_TOUCHES_REASON, rfbAlreadyHadTwoTouches };
 
 // ─── The ledger: reserve before send ───────────────────────────────────────
 

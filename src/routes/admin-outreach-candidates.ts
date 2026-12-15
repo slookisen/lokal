@@ -70,6 +70,7 @@ import {
   OUTREACH_MAX_TOUCH_VERN_DEFAULT_THRESHOLD,
 } from "../services/outreach-max-touch-vern";
 import { loadRfbPromiseGivenEmails } from "../services/rfb-outreach-promise";
+import { loadRfbTwoTouchHeld } from "../services/rfb-outreach-two-touch";
 import { loadExpiredHoldEmails } from "../services/expired-address-hold";
 import {
   buildOtherPlatformReplyIndex,
@@ -983,6 +984,15 @@ export function computeOutreachCandidates(
     // dev-request 2026-11-15-rfb-utsending-loftesetning-holdes (mode=second only)
     let promiseGivenCount = 0;
     const promiseGivenEmails = mode === "second" ? loadRfbPromiseGivenEmails(db) : null;
+    // dev-request 2026-12-13-oppfolgingstekster-uten-loftet-rfb-og-opplevagent-
+    // runde-2-3 (mode=second only): at most two cold RFB e-mails. The v5 second
+    // touch is not promise_given and max_touch_suppressed holds only from its
+    // threshold (3), so an address/agent that already had its second touch is
+    // dropped HERE, before the limit cut — otherwise those rows (oldest contact
+    // first) would fill the job's fetch limit and crowd out real second
+    // touches. Same rule as the job's own re-check (services/rfb-outreach-two-touch.ts).
+    let maxTwoTouchesCount = 0;
+    const twoTouchHeld = mode === "second" ? loadRfbTwoTouchHeld(db) : null;
     // dev-request 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad, point 8:
     // addresses whose mail expired undelivered («Message expired»), read once per
     // pass. Keyed on the exact address — a new address for the producer passes.
@@ -1130,6 +1140,7 @@ export function computeOutreachCandidates(
       // got a template that promises not to write again (services/rfb-outreach-promise.ts).
       const suppressedForPromiseGiven =
         promiseGivenEmails !== null && promiseGivenEmails.has(row.email.trim().toLowerCase());
+      const suppressedForMaxTwoTouches = twoTouchHeld !== null && twoTouchHeld.has(row.email, row.agent_id);
       // Point 8: «Message expired» on this exact address (both modes).
       const suppressedForExpiredHold = expiredHoldEmails.has(row.email.trim().toLowerCase());
 
@@ -1169,6 +1180,7 @@ export function computeOutreachCandidates(
       if (suppressedForPersonalAddress) personalAddressCount++;
       if (suppressedForGenericProducts) genericProductsOnlyCount++;
       if (suppressedForPromiseGiven) promiseGivenCount++;
+      if (suppressedForMaxTwoTouches) maxTwoTouchesCount++;
       if (suppressedForExpiredHold) expiredHoldCount++;
 
       // dev-request 2026-11-29-rfb-tynn-profil-egen-tekst-i-stedet-for-hold:
@@ -1189,6 +1201,7 @@ export function computeOutreachCandidates(
           suppressedForCrossPlatform ||
           suppressedForMaxTouch ||
           suppressedForPromiseGiven ||
+          suppressedForMaxTwoTouches ||
           suppressedForExpiredHold ||
           suppressedForPersonalAddress ||
           suppressedForSiblingDomain ||
@@ -1230,6 +1243,7 @@ export function computeOutreachCandidates(
         !suppressedForCrossPlatform &&
         !suppressedForMaxTouch &&
         !suppressedForPromiseGiven &&
+        !suppressedForMaxTwoTouches &&
         !suppressedForExpiredHold &&
         !suppressedForPersonalAddress &&
         !suppressedForGenericProducts
@@ -1392,6 +1406,9 @@ export function computeOutreachCandidates(
         max_touch_suppressed: maxTouchSuppressedCount,
         // dev-request 2026-11-15-rfb-utsending-loftesetning-holdes (mode=second; 0 in mode=first)
         promise_given: promiseGivenCount,
+        // dev-request 2026-12-13-oppfolgingstekster-uten-loftet-rfb-og-opplevagent-
+        // runde-2-3 (mode=second; 0 in mode=first): already had the second touch.
+        max_two_touches: maxTwoTouchesCount,
         // dev-request 2026-11-29-resend-hendelsespuls-og-dmarc-kilde-per-rad, point 8:
         // the address's last mail expired undelivered («Message expired»).
         expired_hold: expiredHoldCount,

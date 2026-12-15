@@ -931,8 +931,11 @@ export async function runAnalyticsRollupSlice2Tests(opts: { log?: boolean } = {}
       // ONLY query that can return it.
       insertPoolAgent("cs2-target", "Aa Rollup Target 2", "post@cand-second.prod-test.no");
       insertPoolAgent("cs2-probe", "Zz Probe 2", "post@cand-second.prod-test.no");
+      // One prior contact for the shared address: mode=second matches a contact
+      // by agent_id OR e-mail, so both agents count as contacted. Two RFB rows
+      // for one address would hold it under max_two_touches (dev-request
+      // 2026-12-13-oppfolgingstekster-uten-loftet-rfb-og-opplevagent-runde-2-3).
       insertPriorContact("cs2-target", "post@cand-second.prod-test.no", 120);
-      insertPriorContact("cs2-probe", "post@cand-second.prod-test.no", 120);
       insertViews("cs2-target", "Aa Rollup Target 2", 5, oldCreated);
       insertViews("cs2-target", "Aa Rollup Target 2", 2, newCreated);
 

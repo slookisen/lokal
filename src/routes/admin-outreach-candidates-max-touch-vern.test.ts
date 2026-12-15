@@ -230,10 +230,18 @@ export function runAdminOutreachCandidatesMaxTouchVernTests(opts: { log?: boolea
       true,
       "2b: suppressed_counts.replied reflects the post@replied.mtv-test.no catch (the actual, unrelated reason)",
     );
+    // dev-request 2026-12-13-oppfolgingstekster-uten-loftet-rfb-og-opplevagent-
+    // runde-2-3: two RFB sent-log rows now hold an address under the separate
+    // max_two_touches rule (services/rfb-outreach-two-touch.ts). Max-touch-vern
+    // itself still does not fire below its threshold.
     assertEq(
-      emails1.includes("post@below.mtv-test.no"),
-      true,
-      "3a: 2 prior sends (below threshold 3) -> NOT suppressed, stays a candidate",
+      [
+        (res1.body?.max_touch_suppressed?.producers || []).some((p: any) => p.email === "post@below.mtv-test.no"),
+        emails1.includes("post@below.mtv-test.no"),
+        res1.body?.suppressed_counts?.max_two_touches >= 1,
+      ],
+      [false, false, true],
+      "3a: 2 prior sends (below threshold 3) -> NOT max_touch_suppressed; held by max_two_touches instead",
     );
 
     // Never silently dropped — visible reason in the response.
@@ -303,10 +311,17 @@ export function runAdminOutreachCandidatesMaxTouchVernTests(opts: { log?: boolea
       headers: auth,
     });
     const emails3 = (res3.body?.candidates || []).map((c: any) => c.email.toLowerCase());
+    // The max-touch-vern switch does not turn off max_two_touches (a separate
+    // RFB rule, dev-request 2026-12-13-oppfolgingstekster-uten-loftet-rfb-og-
+    // opplevagent-runde-2-3), which holds this 3-RFB-send address.
     assertEq(
-      emails3.includes("post@suppressed.mtv-test.no"),
-      true,
-      "6c: with the gate disabled, even the 3-prior-sends/0-inbound address stays a candidate",
+      [
+        (res3.body?.max_touch_suppressed?.producers || []).some((p: any) => p.email === "post@suppressed.mtv-test.no"),
+        emails3.includes("post@suppressed.mtv-test.no"),
+        res3.body?.suppressed_counts?.max_two_touches >= 1,
+      ],
+      [false, false, true],
+      "6c: with the gate disabled, the 3-prior-sends/0-inbound address is no longer max_touch_suppressed (held by max_two_touches)",
     );
     assertEq(
       res3.body?.suppressed_counts?.max_touch_suppressed,
