@@ -32334,6 +32334,18 @@ Promise.allSettled(_oaHomeCountersDeps).then(async () => {
     for (const f of gora3.failures) failures.push("opplevelser-gardssalg-outreach-round4-a3: " + f);
     console.log(`  opplevelser-gardssalg-outreach-round4-a3: ${gora3.passed} passed, ${gora3.failed} failed`);
 
+    // dev-request 2026-12-08-opplevagent-ny-forste-henvendelse-synlighet: round 1 is the
+    // approved «Første henvendelse, versjon 3» (golden), new arm-A subject, rounds 2–4 and
+    // their threading unchanged, measured apart from personal-v4.
+    console.log("\n── opplevelser-gardssalg-outreach-synlighet-first: new first contact (personal-v7-synlighet) ──");
+    const { runOpplevelserGardssalgOutreachSynlighetFirstTests } = require("../src/routes/opplevelser-gardssalg-outreach-synlighet-first.test") as
+      typeof import("../src/routes/opplevelser-gardssalg-outreach-synlighet-first.test");
+    const gosyn = await runOpplevelserGardssalgOutreachSynlighetFirstTests({ log: false });
+    passed += gosyn.passed;
+    failed += gosyn.failed;
+    for (const f of gosyn.failures) failures.push("opplevelser-gardssalg-outreach-synlighet-first: " + f);
+    console.log(`  opplevelser-gardssalg-outreach-synlighet-first: ${gosyn.passed} passed, ${gosyn.failed} failed`);
+
     // dev-request 2026-08-09-daglig-outreach-klargjoering-og-stoerrelsesgate,
     // Skive 1: antall_ansatte size signal + hard exclusion gate layered onto
     // the readiness/preflight/pilot-send trio above, plus the new DB-backed

@@ -191,8 +191,8 @@ export function runOpplevelserGardssalgOutreachRound4A3Tests(opts: { log?: boole
       // ── AK-c: constants and no fallback ──
       assertEq(
         [1, 2, 3, 4, 5].map((r) => m.GARDSSALG_OUTREACH_TEMPLATE_BY_ROUND[r] ?? null),
-        ["personal-v4", "personal-v5-round2", "personal-v5-round3", "personal-v6-round4", null],
-        "AKc1: round 4 -> personal-v6-round4; no round 5",
+        ["personal-v7-synlighet", "personal-v5-round2", "personal-v5-round3", "personal-v6-round4", null],
+        "AKc1: round 4 -> personal-v6-round4; no round 5 (round 1 personal-v7-synlighet since 2026-12-08)",
       );
       assertEq(m.GARDSSALG_OUTREACH_MAX_TOUCHES, 4, "AKc1b: cap is 4 (round 4 is the last)");
       assertEq(m.GARDSSALG_OUTREACH_PROMISE_TEMPLATES.has("personal-v6-round4"), false, "AKc2: round 4 is not a promise template");

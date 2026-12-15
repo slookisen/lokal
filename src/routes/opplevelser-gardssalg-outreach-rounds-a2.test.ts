@@ -165,7 +165,7 @@ export function runOpplevelserGardssalgOutreachRoundsA2Tests(opts: { log?: boole
       assertEq(m.GARDSSALG_OUTREACH_MAX_TOUCHES, 4, "c1: cap is 4 (A3: round 4 is the last)");
       assertEq(
         [1, 2, 3, 4, 5].map((r) => m.GARDSSALG_OUTREACH_TEMPLATE_BY_ROUND[r] ?? null),
-        ["personal-v4", "personal-v5-round2", "personal-v5-round3", "personal-v6-round4", null],
+        ["personal-v7-synlighet", "personal-v5-round2", "personal-v5-round3", "personal-v6-round4", null],
         "c2: round -> template (round 4 since A3; no round 5)",
       );
       assertEq(

@@ -184,7 +184,8 @@ export function runOpplevelserGardssalgOutreachRoundsA1Tests(opts: { log?: boole
       assertEq([...candIds].sort(), fasitSet, "AK1a: daily-prep candidate set equals the pre-A1 fasit");
       assertEq(candIds, ["a1-p2-fresh", "a1-p4-fresh", "a1-p1-follow", "a1-p3-follow"], "AK1b: first touches before follow-ups, id order within a round");
       assertEq(prep.response.candidates.map((c: any) => c.touch_round), [1, 1, 2, 2], "AK1c: daily-prep shows touch_round per candidate");
-      assertEq(prep.selected.map((s) => s.template), ["personal-v4", "personal-v4", "personal-v5-round2", "personal-v5-round2"], "AK1d: template from the round table (E, then round 2 since A2)");
+      // dev-request 2026-12-08-…-synlighet: round 1 is personal-v7-synlighet (was E).
+      assertEq(prep.selected.map((s) => s.template), ["personal-v7-synlighet", "personal-v7-synlighet", "personal-v5-round2", "personal-v5-round2"], "AK1d: template from the round table (round 1 since 2026-12-08, then round 2 since A2)");
       const reasons = new Map(prep.response.excluded.map((x: any) => [x.provider_id, x.reason]));
       // A2: cap 5 (4 since A3), so E + F is not max_touch_reached; F's promise stops it instead.
       assertEq([reasons.get("a1-p5-max"), reasons.get("a1-p6-cooldown")], ["promise_given", "cooldown_suppressed"], "AK1e: E then F -> promise_given (cap 5); cooldown unchanged");
@@ -226,7 +227,7 @@ export function runOpplevelserGardssalgOutreachRoundsA1Tests(opts: { log?: boole
       const stored = expDb
         .prepare(`SELECT template FROM experience_outreach_sent_log WHERE provider_id = ? AND is_test = 0`)
         .get("a1-p2-fresh") as { template: string | null } | undefined;
-      assertEq([sentRow.status, stored?.template], ["sent", "personal-v4"], "t1: the sent-log row carries the template name");
+      assertEq([sentRow.status, stored?.template], ["sent", "personal-v7-synlighet"], "t1: the sent-log row carries the template name");
       const crmMeta = rfbDb
         .prepare(`SELECT raw_metadata FROM crm_messages WHERE thread_id = ? AND direction = 'out'`)
         .get("opplevagent-outreach-a1-p2-fresh") as { raw_metadata: string } | undefined;
@@ -278,10 +279,16 @@ export function runOpplevelserGardssalgOutreachRoundsA1Tests(opts: { log?: boole
       addCrm("opplevagent-outreach-mC", "out", "kontakt@opplevagent.no", "c@m.no", ago(100), "R3", { template: "personal-v5-runde3", provider_id: "mC", touch_round: 3 });
       addCrm("opplevagent-outreach-mC", "in", "c@m.no", "kontakt@opplevagent.no", ago(90), "Ja, vi tar imot besøk", {});
       const meas = m.computeGardssalgV4Measurement(expDb, rfbDb as any, { days: 28 });
-      // The t1 dry-run send above was filed in the CRM too (personal-v4, touch_round 1).
-      assertEq([meas.summary.first.sends, meas.summary.followup.sends, meas.summary.total_sends], [2, 1, 3], "m1: existing v4 summary unchanged (new template names stay out of it)");
-      assertEq(meas.sends.map((s) => s.template).sort(), ["personal-v4", "personal-v4", "personal-v4-followup"], "m2: existing sends list unchanged");
-      assertEq([meas.by_round["1"].sends, meas.by_round["1"].templates], [2, ["personal-v4"]], "m2b: round 1 = the t1 send (touch_round in CRM metadata) + a legacy E send");
+      // The t1 dry-run send above was filed in the CRM too (personal-v7-synlighet since
+      // dev-request 2026-12-08-…-synlighet, touch_round 1): a first contact of its own,
+      // apart from E (`first`); round-3 names stay out of the summary.
+      assertEq(
+        [meas.summary.first.sends, meas.summary.first_synlighet.sends, meas.summary.followup.sends, meas.summary.total_sends],
+        [1, 1, 1, 3],
+        "m1: v4 summary: E, the new first contact and F apart (round-3 names stay out of it)",
+      );
+      assertEq(meas.sends.map((s) => s.template).sort(), ["personal-v4", "personal-v4-followup", "personal-v7-synlighet"], "m2: sends list: E, F and the new first contact");
+      assertEq([meas.by_round["1"].sends, meas.by_round["1"].templates], [2, ["personal-v4", "personal-v7-synlighet"]], "m2b: round 1 = the t1 send (touch_round in CRM metadata) + a legacy E send");
       assertEq(Object.keys(meas.by_round), ["1", "2", "3"], "m3: by_round has one entry per round");
       assertEq([meas.by_round["2"].sends, meas.by_round["2"].replied, meas.by_round["2"].fjern, meas.by_round["2"].unsubscribed], [1, 1, 1, 1], "m4: round 2 counts reply and «fjern»");
       assertEq([meas.by_round["3"].sends, meas.by_round["3"].replied, meas.by_round["3"].fjern, meas.by_round["3"].templates], [1, 1, 0, ["personal-v5-runde3"]], "m5: a new template name is counted in its round");
