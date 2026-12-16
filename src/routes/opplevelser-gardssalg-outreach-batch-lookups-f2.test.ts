@@ -547,6 +547,12 @@ export function runOpplevelserGardssalgOutreachBatchLookupsF2Tests(opts: { log?:
  */
 export function snapshotF2(first: any, second: any, prep: any): unknown {
   const ts = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(\.\d+)?Z?$/;
+  // The fixture's fixed dates are all midnight in early November 2026 and
+  // stay in the snapshot. They were told apart by the date alone, so the
+  // snapshot broke on the days «now minus 45 days» falls in 1–9 November
+  // 2026 (16–24 December 2026): a timestamp written relative to now carries
+  // the run's time of day, a fixed one is midnight.
+  const fixed = /^2026-11-0\d[ T]00:00:00(\.0+)?Z?$/;
   const scrub = (v: any): any => {
     if (Array.isArray(v)) return v.map(scrub);
     if (v && typeof v === "object") {
@@ -557,7 +563,7 @@ export function snapshotF2(first: any, second: any, prep: any): unknown {
       }
       return o;
     }
-    if (typeof v === "string" && ts.test(v) && !v.startsWith("2026-11-0")) return "<ts>";
+    if (typeof v === "string" && ts.test(v) && !fixed.test(v)) return "<ts>";
     return v;
   };
   return scrub({ first, second, prep });
