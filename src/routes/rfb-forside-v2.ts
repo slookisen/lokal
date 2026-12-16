@@ -153,9 +153,9 @@ export const V2_FOOTER_TAGLINE: Record<V2Lang, string> = {
   en: "We make Norwegian food producers visible to AI assistants and to people who search themselves, so customers find you when they ask.",
 };
 
-export const V2_FOOTER_LABELS: Record<V2Lang, { technology: string; aiConnection: string; networks: string; allNetworks: string }> = {
-  no: { technology: "Teknologi", aiConnection: "Kobling for AI-assistenter", networks: "Markedsnettverk", allNetworks: "Se alle markedsnettverk" },
-  en: { technology: "Technology", aiConnection: "Connection for AI assistants", networks: "Market networks", allNetworks: "See all market networks" },
+export const V2_FOOTER_LABELS: Record<V2Lang, { technology: string; aiConnection: string; networks: string; allNetworks: string; channels: string; browse: string }> = {
+  no: { technology: "Teknologi", aiConnection: "Kobling for AI-assistenter", networks: "Markedsnettverk", allNetworks: "Se alle markedsnettverk", channels: "Salgskanaler", browse: "Bla videre:" },
+  en: { technology: "Technology", aiConnection: "Connection for AI assistants", networks: "Market networks", allNetworks: "See all market networks", channels: "Sales channels", browse: "Browse on:" },
 };
 
 /**
@@ -455,6 +455,8 @@ export function renderRfbForsideV2(i: RfbForsideV2Input): string {
 
 /** The sales channels and the market networks where they stand outside the front page. */
 export const V2_BROWSE_CSS = `
+  .v2-browse-links { max-width: 1100px; margin: 0 auto; padding: 8px 24px 32px; font-size: 0.9rem; color: var(--g600); }
+  .v2-browse-links a { color: var(--green-700); font-weight: 600; }
   .cats-section { background: var(--g50); padding: 40px 24px; }
   .cats-grid { max-width: 1100px; margin: 0 auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
   .cat-card { background: var(--white); border-radius: var(--r-lg); padding: 22px 14px; text-align: center; border: 1px solid var(--g100); display: block; text-decoration: none; color: var(--charcoal); }

@@ -1567,7 +1567,12 @@ function rfbBrowseSectionsHtml(lang: Lang, agents?: any[]): string {
   const networks = section
     ? section.replace('<section class="sec umb-section">', `<section class="sec umb-section" id="${MARKEDSNETTVERK_ANCHOR}">`).replace(/<\/section>$/, more)
     : "";
-  return channels + networks;
+  // Always there, also when the catalogue has no channel or network to show:
+  // the two index pages must be reachable from the search page (AK3).
+  const L = V2_FOOTER_LABELS[lang === "en" ? "en" : "no"];
+  const links = `
+    <p class="v2-browse-links" data-v2="bla-videre">${escapeHtml(L.browse)} <a href="${localizedPath("/kategori", lang)}">${escapeHtml(L.channels)}</a> &middot; <a href="${localizedPath(MARKEDSNETTVERK_PATH, lang)}">${escapeHtml(L.networks)}</a></p>`;
+  return channels + networks + links;
 }
 
 /**

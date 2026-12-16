@@ -523,6 +523,18 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
       ok(start.body.includes(`id="${v2.MARKEDSNETTVERK_ANCHOR}"`) && start.body.includes('class="umb-card"') && start.body.includes(`<a href="${prefix}/markedsnettverk">${v2.V2_FOOTER_LABELS[lang].allNetworks} &rarr;</a>`),
         `s-02 (${lang}): it shows the market networks and links to all of them`);
       ok(!TRADE.test(visibleText(start.body)), `s-03 (${lang}): the search page has no trade words`);
+      const linksLine = `<p class="v2-browse-links" data-v2="bla-videre">${v2.V2_FOOTER_LABELS[lang].browse} <a href="${prefix}/kategori">${v2.V2_FOOTER_LABELS[lang].channels}</a> &middot; <a href="${prefix}/markedsnettverk">${v2.V2_FOOTER_LABELS[lang].networks}</a></p>`;
+      const beforeFooter = (html: string) => html.slice(0, html.lastIndexOf('<footer class="ft">'));
+      ok(count(beforeFooter(start.body), linksLine) === 1, `s-04 (${lang}): the search page links to the sales channels page and the market networks page (AK3)`);
+      // A search is stored (the old front page counts them), so this one is undone again.
+      memDb.exec("SAVEPOINT p2_search");
+      const hits = await invokeGet(seoRouter, "/sok", lang, { q: "vegetables" });
+      memDb.exec("ROLLBACK TO p2_search; RELEASE p2_search");
+      ok(hits.status === 200 && count(beforeFooter(hits.body), linksLine) === 1 && hits.body.includes(`id="${v2.MARKEDSNETTVERK_ANCHOR}"`), `s-05 (${lang}): …and so does the page with search results`);
+      memDb.prepare("UPDATE agents SET umbrella_type = NULL WHERE id = ?").run(networkId);
+      const bare = await invokeGet(seoRouter, "/sok", lang);
+      ok(!bare.body.includes('class="umb-card"') && count(beforeFooter(bare.body), linksLine) === 1, `s-06 (${lang}): with no network and no channel to show, the two links are still there`);
+      memDb.prepare("UPDATE agents SET umbrella_type = 'market_network' WHERE id = ?").run(networkId);
     }
     ok(on.verifisert.includes("Vi dyrker grønnsaker på friland og lager ost av melk fra egne kyr. &lt;i&gt;Velkommen&lt;/i&gt; til gårdsbutikken på lørdager.") && !on.verifisert.includes("A farm shop with fresh vegetables"),
       "k-01: on the Norwegian page the card shows the profile's Norwegian text, escaped, when it has one");
