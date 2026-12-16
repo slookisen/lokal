@@ -332,6 +332,11 @@ import { FRONT_PAGE_FAQ_ANCHOR, FRONT_PAGE_FAQ_LABELS, OA_FRONT_FAQ_QUESTIONS, O
 import { createGardssalgSelfRegisterRouter, GARDSSALG_SELF_REGISTER_PATH } from "./gardssalg-self-register";
 import { isGardssalgSelfRegisterEnabled } from "../services/gardssalg-self-register";
 import { faqPairsFromJsonLd, type FaqPair } from "../services/faq-section";
+import { opplevagentProviderLlmsSection } from "../services/produsent-ai-flater";
+import { isProdusentguiderEnabled } from "../services/produsent-ai-flater";
+import {
+  guideByPath, guideCss, guideFaqJsonLd, guideLinksBlock, guideLlmsLines, guidePaths, guideSitemapPaths, renderGuideContent,
+} from "./produsentguider";
 
 const router = Router();
 
@@ -2939,6 +2944,8 @@ function buildExperiencesSitemapXml(): string {
     { p: "/for-tilbydere", freq: "monthly", pri: "0.6" },
     { p: "/slik-fungerer-det", freq: "monthly", pri: "0.6" },
     { p: "/guide-opplevelser-mcp", freq: "monthly", pri: "0.6" },
+    // The guide for providers, while PRODUSENTGUIDER_ENABLED is on.
+    ...guideSitemapPaths("opplevagent").map((p) => ({ p, freq: "monthly", pri: "0.6" })),
     { p: "/proveniens", freq: "monthly", pri: "0.5" },
     { p: "/llms.txt", freq: "weekly", pri: "0.8" },
     { p: "/openapi.json", freq: "weekly", pri: "0.7" },
@@ -3188,6 +3195,14 @@ export function oaFaqLlmsSection(url: string): string {
 `;
 }
 
+// «Produsentløftet» P5-1 (A2A dev-request 2026-12-15-produsentloftet-p5): the
+// section an assistant reads when a PROVIDER asks how to be found, and under
+// it the guide (P5-4). "" while PRODUSENT_AI_SVAR_ENABLED is off, so llms.txt
+// is byte-identical. Exported for tests.
+export function oaProviderLlmsBlock(url: string, env: NodeJS.ProcessEnv = process.env): string {
+  return opplevagentProviderLlmsSection(url, { guideLines: guideLlmsLines("opplevagent", url, env) }, env);
+}
+
 router.get("/llms.txt", (_req: Request, res: Response) => {
   const url = baseUrl();
   // ONE catalog number (services/honest-count.ts): published experiences — the same
@@ -3370,7 +3385,7 @@ bookingstatus (se discover_gardssalgs \`booking.live\`) avvises med en
 tydelig melding, aldri en stille feil. Ingen betaling — pickup/oppmøte, som
 i dag.
 
-${oaFaqLlmsSection(url)}## Lisens
+${oaProviderLlmsBlock(url)}${oaFaqLlmsSection(url)}## Lisens
 
 Provider-data verifiseres mot Brønnøysundregistrene (CC0). Innhold gjengis
 som faktaoppsummering med kildehenvisning.
@@ -10950,7 +10965,7 @@ export function renderForTilbydereFaqPage(): string {
     <p class="lede">${escapeHtml(M.lede)}</p>
   </header>
   ${menu}
-  ${FOR_TILBYDERE_SECTIONS.map((s) => forTilbydereFaqSectionHtml(s, faqLd)).join("\n  ")}`;
+  ${FOR_TILBYDERE_SECTIONS.map((s) => forTilbydereFaqSectionHtml(s, faqLd)).join("\n  ")}${guideLinksBlock("opplevagent", { className: "ft-section pg-links" })}`;
   return forTilbyderePage({
     title: M.title,
     metaDesc: M.metaDesc,
@@ -11030,7 +11045,7 @@ router.get("/for-tilbydere", (_req: Request, res: Response) => {
   <section class="ft-section" aria-labelledby="ft-login-h">
     <h2 id="ft-login-h">Allerede tatt eierskap? Logg inn</h2>
     <p>Gå til profilsiden din (søk den opp over) og bruk «Logg inn»-knappen i «Bekreftet av eier»-kortet — så sender vi deg en ny innloggingslenke på e-post. Ingen passord å huske.</p>
-  </section>`;
+  </section>${guideLinksBlock("opplevagent", { className: "ft-section pg-links" })}`;
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Cache-Control", "public, max-age=3600");
   res.send(forTilbyderePage({
@@ -11604,6 +11619,30 @@ export function buildOpplevagentMcpGuideFaqJsonLd(lang: Lang, url: string, tools
     })),
   };
 }
+
+// GET /guide-bli-funnet-av-ai — the guide for providers («Produsentløftet»
+// P5-4, A2A dev-request 2026-12-15-produsentloftet-p5-ai-flatene-svarer-
+// produsenter). Behind PRODUSENTGUIDER_ENABLED: off (default) => next(), so
+// the address gets the site's 404 as before the guide existed. Norwegian only.
+// Text: produsentguider-tekster.ts. In the «For tilbydere» page shell.
+router.get(guidePaths("opplevagent"), (req: Request, res: Response, next: NextFunction) => {
+  if (!isProdusentguiderEnabled()) return next();
+  const guide = guideByPath("opplevagent", req.path);
+  if (!guide) return next();
+  if (req.lang === "en") return res.redirect(302, guide.path);
+  const canonical = `${baseUrl()}${guide.path}`;
+  res.setHeader("Content-Type", "text/html; charset=utf-8");
+  res.setHeader("Cache-Control", "public, max-age=3600");
+  res.send(forTilbyderePage({
+    title: `${guide.title} | Opplevagent`,
+    metaDesc: guide.metaDescription,
+    robotsMeta: `<meta name="robots" content="index, follow">`,
+    canonical: `<link rel="canonical" href="${escapeHtml(canonical)}">`,
+    jsonLd: jsonLdScriptTag(guideFaqJsonLd(guide, canonical)),
+    main: renderGuideContent(guide, { layout: "ft", aboutPage: true }),
+    extraCss: guideCss("ft"),
+  }));
+});
 
 router.get("/guide-opplevelser-mcp", (req: Request, res: Response) => {
   const url = baseUrl();

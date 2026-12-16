@@ -88,6 +88,27 @@ av repoet. Prod leser den aldri, og testmiljøet leser ikke prod.
   `src/testmiljo/testmiljo.test.ts`, med en grunn). En PR som legger til et
   flagg, legger det også inn i `testmiljo.env`.
 
+## AI-flatene og guidene («Produsentløftet» P5)
+
+Tre flagg står på i «UNDER TEST»-blokken. Alle tre er av i prod, og tekstene er
+ikke godkjent ennå.
+
+- **`PRODUSENTGUIDER_ENABLED`:** fire guider. På Rett fra Bonden:
+  <http://rettfrabonden.localhost:3100/guide-bli-funnet-av-ai>,
+  `/guide-sju-opplysninger` og `/guide-reko-uten-nettside`. På Opplevagent:
+  <http://opplevagent.localhost:3100/guide-bli-funnet-av-ai>. Guidene står i
+  `sitemap.xml` og `llms.txt`, og lenkes fra «For tilbydere» (og fra «For
+  produsenter» når `FOR_PRODUSENTER_PAGE_ENABLED` står på). Lenken «Sjekk om du
+  står oppført» bærer `utm_source=produsentguide`, så besøkene kan telles.
+- **`PRODUSENT_AI_SVAR_ENABLED`:** avsnittet «For produsenter» i
+  <http://rettfrabonden.localhost:3100/llms.txt> og «For tilbydere» i
+  <http://opplevagent.localhost:3100/llms.txt>, og beskrivelsen av
+  `register-food-agent` i `/.well-known/agent-card.json`.
+- **`PRODUSENT_INSTRUKS_ENABLED`:** tillegget i instruksen AI-assistenter får
+  når de kobler seg til (`initialize` på `/mcp`). Resten av instruksen er som
+  før. I prod skal dette flagget ikke på før portalene til ChatGPT og Claude er
+  sjekket (akseptkriterium 5 i saken).
+
 ## Hva som ligger i testdataene
 
 Alle e-postadresser er på `.invalid`-domener, alle navn er oppdiktet

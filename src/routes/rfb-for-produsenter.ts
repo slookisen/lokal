@@ -63,6 +63,9 @@ import { OWNER_LEVELS } from "../owner-features/changes";
 import { ownerOrderLimitLines, type OrderLimitsConfig } from "../owner-features/order-texts";
 import { currentForProdusenterFacts, type ForProdusenterFacts, type PilotFeatureKey, type PilotState } from "../owner-features/today-facts";
 import { FRONT_PAGE_FAQ_ANCHOR } from "./front-page-faq";
+// «Produsentløftet» P5-4: the guides for producers, linked above «Kom i gang»
+// while PRODUSENTGUIDER_ENABLED is on ("" while it is off).
+import { guideLinksBlock } from "./produsentguider";
 import { FOR_PRODUSENTER_PATH, forProdusenterSectionHref, isForProdusenterDemoEnabled, isForProdusenterPageEnabled, type ForProdusenterAnchor } from "./rfb-for-produsenter-anchors";
 
 // F2a: the facts module lives in owner-features/today-facts.ts; re-exported
@@ -1061,7 +1064,7 @@ export function renderForProdusenterPage(lang: Lang, canonicalUrl: string, facts
       <a class="fp-btn" href="${SELGER_LOGIN}">${esc(en ? "Log in" : "Logg inn")}</a>
     </div>
   </section>${menu}
-  <main class="fp-main">${body}${closing}
+  <main class="fp-main">${body}${guideLinksBlock("rfb", { lang: en ? "en" : "no", className: "fp-sec pg-links" }, opts.env)}${closing}
   </main>
   ${MENU_JS}`;
   return {
