@@ -234,7 +234,18 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
     .every((f) => !oa2.isDissolvedCounty(f)) && !oa2.isDissolvedCounty(null), "b-04: the fifteen counties of today (and Svalbard) are not dissolved");
 
   // ── The pages, on databases of their own ─────────────────────────────────
+  // In the full suite the Opplevagent page module can hold a copy of
+  // db-factory that has left require.cache (an earlier block's swap), so rows
+  // written through a fresh require() would land in another database than the
+  // one the page reads. The three are taken out together and loaded anew
+  // against each other, and put back in the finally.
+  const prevExperiencesDbPath = process.env.EXPERIENCES_DB_PATH;
   process.env.EXPERIENCES_DB_PATH = ":memory:";
+  const restoreModuleCache = (require("../../tests/module-cache") as typeof import("../../tests/module-cache")).swapOutModules([
+    require.resolve("../database/db-factory"),
+    require.resolve("../services/experience-store"),
+    require.resolve("./experiences-seo"),
+  ]);
   const dbFactory = require("../database/db-factory") as typeof import("../database/db-factory");
   dbFactory.__resetDbFactoryForTesting();
   const initMod = require("../database/init") as typeof import("../database/init");
@@ -615,6 +626,9 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
     try { initMod.__setDbForTesting(prevMainDb as any); } catch { /* best-effort */ }
     try { memDb.close(); } catch { /* best-effort */ }
     try { dbFactory.__resetDbFactoryForTesting(); } catch { /* best-effort */ }
+    if (prevExperiencesDbPath === undefined) delete process.env.EXPERIENCES_DB_PATH;
+    else process.env.EXPERIENCES_DB_PATH = prevExperiencesDbPath;
+    restoreModuleCache();
   }
 
   return { passed, failed, failures };
