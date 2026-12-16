@@ -144,7 +144,7 @@ export function renderSlikRangererViRfb(lang: Lang, env: NodeJS.ProcessEnv = pro
     <p>Results are ordered by how well they match what you wrote: category, products and keywords. If you give a place, distance counts.</p>
     <p>Producers whose product list has the product you ask for come before those who are only in the right category.</p>
     <p>The profile counts too. If the owner has taken over the profile, and it is filled in and active, the producer comes higher. Between producers that match your search equally well, this decides the order. It can also outweigh distance: the difference between two profiles can equal up to two thirds of the distance you search within.</p>
-    <p>If you search for a producer by name, we show only the producers that have every word you wrote in their name. Several can have that, and the one whose name is exactly what you wrote does not come before the others for that reason. If you have given a place, the nearest come first, and producers outside the distance you chose are included only when we have no other name matches to show. If you have not given a place, they are listed by where in the country they are, from south to north, with those we have no position for first. If one of the words in the name is also the name of a place, the search can read it as a place, and distance is then counted from there.</p>
+    <p>The exception is a search we read as a search for a producer's name. That is the case when you write a name, and also when the search has a word that is common in names, such as «gård», «butikk», «ysteri» or «marked». Small words such as «med» and «fra», and words for products and categories, such as «egg», are then not counted as part of the name. If there are producers that have the rest of the words in their name, we show only them, and then neither category, products nor profile count. If you search for «gård med egg», you get the producers with «gård» in their name, whether they have eggs or not. Several can have the same words in their name, and the one whose name is exactly what you wrote does not come before the others for that reason. If you have given a place, the nearest come first, and producers outside the distance you chose are included only when we have no other name matches to show. If you have not given a place, they are listed by where in the country they are, from south to north, with those we have no position for first. If one of the words in the name is also the name of a place, the search can read it as a place, and distance is then counted from there.</p>
     <p>If only part of the name matches, we show up to ten producers: those with the most words of the name, and among those with equally many, the ones weighted highest (see the weights below). If you have given a place, the nearest come first.</p>
 
     <h2 id="lists">In lists without a search</h2>
@@ -184,7 +184,7 @@ export function renderSlikRangererViRfb(lang: Lang, env: NodeJS.ProcessEnv = pro
     <p>Treffene sorteres etter hvor godt de passer til det du skrev: kategori, varer og stikkord. Oppgir du et sted, teller avstanden.</p>
     <p>Produsenter som har varen du spør om i varelista si, kommer foran dem som bare står i riktig kategori.</p>
     <p>Profilen teller også. Har eieren tatt over profilen, og er den utfylt og aktiv, kommer produsenten høyere. Mellom produsenter som passer like godt til søket, er det dette som avgjør rekkefølgen. Det kan også veie tyngre enn avstanden: forskjellen mellom to profiler kan tilsvare inntil to tredeler av avstanden du søker innenfor.</p>
-    <p>Søker du på navnet til en produsent, viser vi bare produsentene som har alle ordene du skrev, i navnet sitt. Flere kan ha det, og den som heter akkurat det du skrev, kommer ikke foran de andre av den grunn. Har du oppgitt et sted, kommer de nærmeste først, og produsenter utenfor avstanden du har valgt, tar vi bare med når vi ikke har andre navnetreff å vise. Har du ikke oppgitt et sted, står de etter hvor i landet de ligger, fra sør mot nord, med dem vi ikke har posisjon for, først. Er et av ordene i navnet også et stedsnavn, kan søket lese det som et sted, og da regnes avstanden derfra.</p>
+    <p>Unntaket er søk vi leser som søk etter navnet til en produsent. Det gjelder når du skriver et navn, og også når søket har et ord som ofte står i navn, som «gård», «butikk», «ysteri» eller «marked». Småord som «med» og «fra», og ord for varer og kategorier, som «egg», regner vi da ikke som del av navnet. Finnes det produsenter som har resten av ordene i navnet sitt, viser vi bare dem, og da teller verken kategori, varer eller profil. Søker du etter «gård med egg», får du produsentene med «gård» i navnet, enten de har egg eller ikke. Flere kan ha de samme ordene i navnet, og den som heter akkurat det du skrev, kommer ikke foran de andre av den grunn. Har du oppgitt et sted, kommer de nærmeste først, og produsenter utenfor avstanden du har valgt, tar vi bare med når vi ikke har andre navnetreff å vise. Har du ikke oppgitt et sted, står de etter hvor i landet de ligger, fra sør mot nord, med dem vi ikke har posisjon for, først. Er et av ordene i navnet også et stedsnavn, kan søket lese det som et sted, og da regnes avstanden derfra.</p>
     <p>Passer bare deler av navnet, viser vi inntil ti produsenter: dem med flest av ordene i navnet, og blant dem med like mange ord dem som er vektet høyest (se vektene under). Har du oppgitt et sted, kommer de nærmeste først.</p>
 
     <h2 id="lister">I lister uten søk</h2>
@@ -233,7 +233,7 @@ export function renderSlikRangererViOpplevagent(): string {
 <p>Søker assistenten etter produsenter med gårdssalg, kommer den som heter akkurat det den søkte på, først, og deretter de som har et navn som begynner slik. Resten står etter navn. Oppgir assistenten en posisjon (koordinater), kommer de nærmeste først. Oppgir den bare navnet på en kommune eller et fylke, får den produsentene derfra i rekkefølgen over.</p>
 <p>Hva assistenten velger å vise deg, bestemmer den selv.</p>
 <h2 id="likt">Likt for alle</h2>
-<p>Produsenter med gårdssalg og besøk kan ta over profilen sin gratis, og de får de samme verktøyene uansett størrelse. <a href="/for-tilbydere">For tilbydere</a>.</p>
+<p>Produsenter med gårdssalg og besøk kan ta over profilen sin gratis, og de får de samme verktøyene uansett størrelse. Nye verktøy prøver vi først ut med noen få produsenter, før alle får dem. <a href="/for-tilbydere">For tilbydere</a>.</p>
 <p><strong>Sist oppdatert:</strong> ${SLIK_RANGERER_VI_LAST_UPDATED.no}</p>
 </div>`;
 }
@@ -552,6 +552,155 @@ export const RANKING_CODE_DOCUMENTED = {
     "trust-score-service.ts communitySignal()": "d494f152d0065ea0",
     "experience-store.ts searchGardssalgProviders(), from the query to the end": "e92caa9ced0abe13",
     "experiences-seo.ts renderBoostedResultsHtml()": "c60c9241be6b28e1",
+  },
+  /**
+   * parseNaturalQuery(): what makes a search a name search without a name
+   * being written: the words that are common in names, and where they count
+   * (as a whole word; as the end of a word only when the search is one word
+   * or the word stands in a producer's name).
+   */
+  rfbNameSearchTrigger: [
+    "const nameIndicators = [\"gård\", \"gard\", \"farm\", \"mat\", \"ysteri\", \"bakeri\", \"bryggeri\", \"marked\", \"butikk\", \"kooperativ\", \"meieri\", \"slakteri\", \"gardsmat\", \"gardsutsalg\"];",
+    "const indicatorIndex = queryWords.findIndex(w => { const low = w.toLowerCase().replace(/[.,!?]/g, \"\"); return nameIndicators.includes(low) || (nameIndicators.some(ind => low.endsWith(ind)) && (oneWord || isNameWord(low))); });"
+  ],
+  /** The functions every producer and every experience passes through on its way into a list or a search, as fingerprints. */
+  listingBodies: {
+    "marketplace-registry.ts rowToAgent()": "aec3a38e0bc6fed3",
+    "experience-store.ts listPublishedExperiences()": "9613b962201ff53d",
+    "experience-store.ts discoverExperiences()": "aafa75c7e0bea543",
+    "experience-store.ts discoverExperiencesRelaxed()": "4b2f56901fb08ba8",
+    "experience-store.ts queryDiscoverExperiences()": "4710a3d23f064d24"
+  },
+  /** The routes behind the offers search and the shopping list: every sort and ORDER BY in them. */
+  offerRouteOrder: {
+    "routes/marketplace-catalog.ts": [
+      "ORDER BY p.updated_at DESC, p.id",
+      "ORDER BY p.updated_at DESC, p.id",
+      "ORDER BY name_norm"
+    ],
+    "routes/handleliste-page.ts": []
+  },
+  /**
+   * Every source file that calls a search or list function of the page, or
+   * names the trust score. A file that starts doing so is new here and fails
+   * p-10, so somebody reads it.
+   */
+  rankingPathFiles: [
+    "_seeds/seed-expansion-v2.ts",
+    "_seeds/seed-expansion-v3.ts",
+    "_seeds/seed-expansion-v4.ts",
+    "_seeds/seed-expansion-v5.ts",
+    "_seeds/seed-expansion-v6.ts",
+    "_seeds/seed-expansion-v7.ts",
+    "_seeds/seed-expansion-v8.ts",
+    "_seeds/seed-norway-expansion.ts",
+    "_seeds/seed-oslo-real.ts",
+    "database/init.ts",
+    "routes/a2a.ts",
+    "routes/admin-agents-duplicate-slugs.ts",
+    "routes/admin-agents.ts",
+    "routes/admin-hanen.ts",
+    "routes/admin-outreach-pool.ts",
+    "routes/discovery.ts",
+    "routes/experiences-a2a.ts",
+    "routes/experiences-mcp.ts",
+    "routes/experiences-seo.ts",
+    "routes/marketplace-catalog.ts",
+    "routes/marketplace.ts",
+    "routes/mcp.ts",
+    "routes/opplevelser.ts",
+    "routes/seo.ts",
+    "services/bm-events-scraper.ts",
+    "services/catalog-offers.ts",
+    "services/conversation-service.ts",
+    "services/experience-store.ts",
+    "services/gardssalg-booking-resolve.ts",
+    "services/knowledge-service.ts",
+    "services/marketplace-registry.ts",
+    "services/trust-score-service.ts"
+  ],
+  /**
+   * In those files: every name (a field, a variable, a function) made of a
+   * word for something paid for, or «featured». None of them is read by a
+   * sort, a filter or a score. A new name fails p-11: read what it does
+   * before it is listed here.
+   */
+  paidNames: {
+    "database/init.ts": [
+      "application_fee_ore",
+      "billing_entitlements",
+      "billing_subscriptions",
+      "billing_webhook_events",
+      "blocklist_plan",
+      "idx_billing_entitlements_agent_id",
+      "idx_billing_subscriptions_agent_id",
+      "idx_billing_subscriptions_stripe_subscription_id",
+      "produsent_premium_199",
+      "produsent_premium_499",
+      "stripe_account_id",
+      "stripe_customer_id",
+      "stripe_event_id",
+      "stripe_fee_ore",
+      "stripe_subscription_id"
+    ],
+    "routes/admin-hanen.ts": [
+      "promoted"
+    ],
+    "routes/experiences-seo.ts": [
+      "SearchBoostContext",
+      "boostContext",
+      "boostQ",
+      "categoryBoostRaw",
+      "fylkeBoostRaw",
+      "hasBoost",
+      "renderApproxPlacementCard",
+      "renderBoostedResultsHtml",
+      "splitBoostedRows"
+    ],
+    "routes/mcp.ts": [
+      "pay_at_pickup",
+      "resolvePaymentsStripeClient"
+    ],
+    "routes/opplevelser.ts": [
+      "GardssalgQualityPlanItem",
+      "GardssalgRollbackPlanItem",
+      "GsExpConflictPlanItem",
+      "GsExpConflictRollbackPlanItem",
+      "commission_rate",
+      "getCommissionStatement",
+      "ownerClaimPromoted",
+      "planExperienceConflictRollback",
+      "planGardssalgBookingActivation",
+      "planGardssalgContentRollback",
+      "planGardssalgExperienceConflictRemediation",
+      "planGardssalgFieldReplacement",
+      "planGardssalgRollbackVetoOverride",
+      "planGardssalgWebsiteVerificationRemediation",
+      "planOne",
+      "promoted",
+      "promoted_at"
+    ],
+    "routes/seo.ts": [
+      "BETALING_PATH",
+      "featuredCandidates",
+      "featuredCards",
+      "featuredChoices",
+      "featuredDebioOff",
+      "featuredInfo",
+      "featuredKnowledge",
+      "featuredOrganicAllowed",
+      "renderBetalingContent"
+    ],
+    "services/experience-store.ts": [
+      "GardssalgRollbackPlanItem",
+      "planGardssalgContentRollback",
+      "planGardssalgRollbackVetoOverride"
+    ]
+  },
+  /** Every line in src/ that writes agents.trust_score, counted per file. */
+  trustScoreWriters: {
+    "services/marketplace-registry.ts": 1,
+    "services/trust-score-service.ts": 3
   },
   /** discover(): the product match behind «varen i varelista», and how the words of a name are counted. */
   rfbDiscoverRankLines: [

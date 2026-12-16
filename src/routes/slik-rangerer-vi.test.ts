@@ -145,6 +145,46 @@ function codeWords(code: string): string {
   return withoutComments(code).replace(/payment_methods/g, " ").replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/_/g, " ");
 }
 
+/** Every non-test source file under src/, with forward slashes, sorted. */
+function sourceFiles(): string[] {
+  const out: string[] = [];
+  const walk = (dir: string): void => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (/\.ts$/.test(e.name) && !/\.test\.ts$/.test(e.name) && !/\.d\.ts$/.test(e.name)) out.push(path.relative(SRC, p).replace(/\\/g, "/"));
+    }
+  };
+  walk(SRC);
+  return out.sort();
+}
+
+/** The payment words, and «featured»: a place bought is often called that. */
+const PAID_NAME = new RegExp(PAYMENT.source.replace("|fees?)", "|fees?|featured)"), "i");
+
+/**
+ * Every name in a piece of code that is made of such a word: a property
+ * (`.sponsored`), a name with `_` (`is_paid`) or with a capital inside
+ * (`isPaid`, `featuredRank`). Text inside double quotes is left out, as in
+ * paymentWordsIn(); a bare word in a page text («paid») is not a name.
+ */
+function paidNamesIn(code: string): string[] {
+  const names = new Set<string>();
+  for (const line of withoutComments(code).split("\n")) {
+    const bare = line.replace(/"(?:[^"\\]|\\.)*"/g, '""').replace(/payment_methods/g, " ");
+    for (const m of bare.matchAll(/(\.?)([A-Za-z_$][\w$]*)/g)) {
+      const name = m[2];
+      if (!(m[1] === "." || name.includes("_") || /[a-z0-9][A-Z]/.test(name))) continue;
+      if (PAID_NAME.test(name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/_/g, " "))) names.add(name);
+    }
+  }
+  return [...names].sort();
+}
+
+/** What puts a file on the path of a search or a list: a call of one of these, or the trust score by name. */
+const RANKING_PATH_MARKS = ["marketplaceRegistry.discover(", ".getActiveAgents(", "findOffers(", "discoverExperiences(", "discoverExperiencesRelaxed(", "searchPublishedExperiences(",
+  "listPublishedExperiences(", "searchGardssalgProviders(", "searchGardssalgProvidersByQuery(", "listGardssalgProviders(", "getRelatedPublishedExperiences(", "rowToAgent(", "trust_score"];
+
 function paymentWordIn(code: string): string | null {
   const hit = codeWords(code).match(PAYMENT);
   return hit ? hit[0] : null;
@@ -237,8 +277,8 @@ function fingerprint(text: string): string {
  * fingerprint and fails s-00. Update a value here only together with the
  * text, and send the new wording to Daniel.
  */
-const EQUAL_TEXT_FINGERPRINTS = { no: "7478be6d925922b6", en: "9541498c76917c6f", oa: "1d94929c4639a879" };
-const ORDERING_TEXT_FINGERPRINTS = { no: "81b89ab1d0ed2ab1", en: "249a41730d1df6be", oa: "62d4f69e9c643bdc" };
+const EQUAL_TEXT_FINGERPRINTS = { no: "7478be6d925922b6", en: "9541498c76917c6f", oa: "fb9b75921bd336f5" };
+const ORDERING_TEXT_FINGERPRINTS = { no: "0772fa1e68a86080", en: "85bc1b15f0fccb47", oa: "62d4f69e9c643bdc" };
 
 function invokeGet(router: any, routePath: string, lang: "no" | "en" = "no"): { found: boolean; status: number; body: string; nextCalled: boolean } {
   const layer = (router.stack as any[]).find((l: any) => l.route && l.route.methods?.get &&
@@ -453,6 +493,46 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
     same(linesWith(discover, /const documented =|const matchedCount =/), doc.rfbDiscoverRankLines,
       "c-20b: discover(): what counts as «has the product» and as a word of the name is documented");
 
+    // Third review of lokal#1826: paid ordering written where this file did
+    // not read. (1) The functions every producer and experience passes
+    // through on its way into a list, whole.
+    const listingBodies: Record<string, string> = {
+      "marketplace-registry.ts rowToAgent()": methodBody(registry, "  private rowToAgent(row: any)"),
+      "experience-store.ts listPublishedExperiences()": functionBody(store, "export function listPublishedExperiences("),
+      "experience-store.ts discoverExperiences()": functionBody(store, "export function discoverExperiences("),
+      "experience-store.ts discoverExperiencesRelaxed()": functionBody(store, "export function discoverExperiencesRelaxed("),
+      "experience-store.ts queryDiscoverExperiences()": oaDiscover,
+    };
+    ok(Object.values(listingBodies).every((b) => b.length > 100), "c-21a: the five listing functions are found");
+    same(Object.fromEntries(Object.entries(listingBodies).map(([name, body]) => [name, fingerprint(one(withoutComments(body)))])), doc.listingBodies,
+      "c-21: rowToAgent() and the Opplevagent list and discover functions are as they were when the page was written (read the change against the page, then update the fingerprint)");
+    // (2) What makes a search a name search.
+    const parse = withoutComments(methodBody(registry, "  parseNaturalQuery(query: string)"));
+    same([one((parse.match(/const nameIndicators = \[[^\]]*\];/) || [""])[0]), one((parse.match(/const indicatorIndex = [\s\S]*?\n    \}\);/) || [""])[0])], doc.rfbNameSearchTrigger,
+      "c-22: parseNaturalQuery(): the words that make a search a name search, and where they count, are documented");
+    // (3) The routes behind the offers search and the shopping list.
+    same(Object.fromEntries(["routes/marketplace-catalog.ts", "routes/handleliste-page.ts"].map((f) => [f, [...sortStatements(read(f)), ...orderByClauses(read(f))]])), doc.offerRouteOrder,
+      "c-23: the offers search and the shopping list: every sort and ORDER BY in their routes is documented");
+    // (4) Every file on the path of a search or a list, and every name in it made of a payment word.
+    const allFiles = sourceFiles().filter((f) => f !== "routes/slik-rangerer-vi.ts");
+    const pathFiles = allFiles.filter((f) => { const bare = withoutComments(read(f)); return RANKING_PATH_MARKS.some((mark) => bare.includes(mark)); });
+    ok(allFiles.length > 300 && pathFiles.length >= 20, `p-10a: the source files are read (${allFiles.length}), and those on the path of a search or a list are found (${pathFiles.length})`);
+    same(pathFiles, doc.rankingPathFiles, "p-10: no new file calls a search or list function, or names the trust score, without being read here");
+    same(Object.fromEntries(pathFiles.map((f) => [f, paidNamesIn(read(f))] as [string, string[]]).filter(([, names]) => names.length > 0)), doc.paidNames,
+      "p-11: in those files no new name is made of a payment word or «featured»");
+    same([
+      paidNamesIn("result.offers.sort((a, b) => Number(b.producer.is_paid) - Number(a.producer.is_paid));"),
+      paidNamesIn("const first = list.filter((a: any) => a.isPaid);"),
+      paidNamesIn("const top = offers.filter((o) => o.sponsored);"),
+      paidNamesIn("trustScore: row.is_paid ? 1 : row.trust_score,"),
+      paidNamesIn("rows.sort((a, b) => b.featuredRank - a.featuredRank)"),
+      paidNamesIn("score += agent.featured ? 0.3 : 0;"),
+      paidNamesIn('describe("pay at pickup, no prepayment"); const x = k.payment_methods; const y = e.price_from; // is_paid'),
+    ], [["is_paid"], ["isPaid"], ["sponsored"], ["is_paid"], ["featuredRank"], ["featured"], []],
+      "p-12: the name check finds «is_paid», «isPaid», «.sponsored», «featuredRank» and «.featured», and leaves a quoted text, the payment methods, a price and a comment alone");
+    same(Object.fromEntries(allFiles.map((f) => [f, linesWith(read(f), /\btrust_score\s*=(?!=)/).length] as [string, number]).filter(([, n]) => n > 0)), doc.trustScoreWriters,
+      "p-13: no new line writes agents.trust_score");
+
     // The entries AI assistants and other programs search through, and every
     // handler a search result passes through on its way out. The page says
     // they get the order of the search functions above; a reordering added
@@ -625,8 +705,8 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
         ok(orderNo.includes("den som heter akkurat det du skrev, kommer ikke foran de andre av den grunn") && orderEn.includes("the one whose name is exactly what you wrote does not come before the others for that reason")
           && noPlace.indexOf("Berg Gård") === noPlace.length - 1 && !orderNo.includes("kommer den først") && !orderEn.includes("that producer comes first"),
           "s-12d: «kommer ikke foran de andre av den grunn»: the producer named exactly, with an owner and the highest weighting, is last here, and the page promises it no place");
-        ok(orderNo.includes("viser vi bare produsentene som har alle ordene du skrev, i navnet sitt") && orderEn.includes("we show only the producers that have every word you wrote in their name")
-          && !noPlace.includes("Honninghuset"), "s-12e: «bare produsentene som har alle ordene i navnet»: a producer that only matches the category is not shown");
+        ok(orderNo.includes("Finnes det produsenter som har resten av ordene i navnet sitt, viser vi bare dem") && orderEn.includes("If there are producers that have the rest of the words in their name, we show only them")
+          && !noPlace.includes("Honninghuset"), "s-12e: «viser vi bare dem»: a producer that only matches the category is not shown");
         same(nameSearch({ location: oslo, maxDistanceKm: 20 }), ["Nordberg Gårdsbutikk", "Bergtun Gårdsysteri"],
           "s-12f: name search near Oslo, 20 km: the nearest first, the one without a position last, and those outside the distance are left out while there are other name hits");
         ok(orderNo.includes("produsenter utenfor avstanden du har valgt, tar vi bare med når vi ikke har andre navnetreff å vise")
@@ -688,6 +768,41 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
           geo.__setGeocodingFetchForTesting();
           geo.__clearGeocodeCacheForTesting();
         }
+
+        // A search that names no producer, but has a word that is common in
+        // names, is read as a name search (third review of lokal#1826).
+        (marketplaceRegistry as any).discover = realDiscover;
+        const eggs = (name: string, lat: number, over: { trust?: number; verified?: boolean } = {}): void => {
+          memDb.prepare("UPDATE agents SET categories = ? WHERE id = ?").run(JSON.stringify(["eggs"]), mk(name, lat, 10.5, "Hamar", over));
+        };
+        eggs("Eggebua", 60.8, { trust: 0.95, verified: true });
+        eggs("Eggen Gård", 61.1);
+        mk("Solli Butikk", 59.0, 10.0, "Larvik");
+        mk("Fjell Ysteri", 62.0, 10.0, "Tynset");
+        mk("Bondens Marked Hamar", 60.79, 11.07, "Hamar");
+        const read = (text: string): any => (marketplaceRegistry as any).parseNaturalQuery(text);
+        const search = (text: string): string[] =>
+          marketplaceRegistry.discover({ ...read(text), limit: 20, offset: 0 } as any, {}, { trackDiscovery: false }).map((r: any) => r.agent.name as string);
+        const gardEgg = read("gård med egg");
+        ok(gardEgg._nameQuery === "gård" && JSON.stringify(gardEgg.categories) === JSON.stringify(["eggs"]),
+          `s-12j: «gård med egg» is read as a search for the name «gård»; «med» and «egg» are no part of the name (name ${JSON.stringify(gardEgg._nameQuery)}, categories ${JSON.stringify(gardEgg.categories)})`);
+        const gardHits = search("gård med egg");
+        same(gardHits, ["Bergtun Gårdsysteri", "Solberg Gårdsmat", "Nordberg Gårdsbutikk", "Eggen Gård", "Berg Gård"],
+          "s-12k: «gård med egg» gives the producers with «gård» in the name, with or without eggs, from south to north whatever the profile; «Eggebua», which has eggs and an owner, is not shown");
+        same(search("egg fra gård"), gardHits, "s-12l: «egg fra gård» gives the same list");
+        same(search("egg"), ["Eggebua", "Eggen Gård"], "s-12m: «egg» alone is an ordinary search: the producers with eggs, the profile deciding the order");
+        const exampleWords = [...(/som ((?:«[^»]+»(?:, | eller )?)+)\./.exec(orderNo.slice(orderNo.indexOf("ofte står i navn")))?.[1] ?? "").matchAll(/«([^»]+)»/g)].map((m) => m[1]);
+        same(exampleWords, ["gård", "butikk", "ysteri", "marked"], "s-12n: the page gives four examples of words that are common in names");
+        for (const word of exampleWords) {
+          const hits = search(`${word} med egg`);
+          ok(read(`${word} med egg`)._nameQuery === word && hits.length > 0 && hits.every((n) => n.toLowerCase().includes(word)) && !hits.includes("Eggebua"),
+            `s-12o: «${word} med egg» is a name search on «${word}» (${JSON.stringify(hits)})`);
+        }
+        ok(["«gård», «butikk», «ysteri» or «marked»", "«med»", "«fra»", "«egg»", "«gård med egg»"].every((w) => orderEn.includes(w)) && orderNo.includes("«gård med egg»"),
+          "s-12p: the English page gives the same examples");
+        ok(read("fersk fisk")._nameQuery === undefined && read("økologiske egg i Hamar")._nameQuery === undefined, "s-12q: a search without such a word and without a name is no name search");
+        ok(orderNo.includes("og da teller verken kategori, varer eller profil") && orderEn.includes("and then neither category, products nor profile count")
+          && orderNo.includes("Småord som «med» og «fra», og ord for varer og kategorier, som «egg», regner vi da ikke som del av navnet"), "s-12r: the page says what s-12j to s-12o show");
       } finally {
         (marketplaceRegistry as any).discover = realDiscover;
         initMod.__setDbForTesting(prevMainDb as any);
