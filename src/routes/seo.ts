@@ -18,7 +18,7 @@
  */
 
 import { resolveSitemapCacheTtlMs, logSlowSitemap } from "./sitemap-cache-util";
-import express, { Router, Request, Response } from "express";
+import express, { Router, Request, Response, NextFunction } from "express";
 import { RFB_CHATGPT_APP_URL, RFB_CLAUDE_CONNECTOR_URL } from "../config/distribution-channels";
 import { marketplaceRegistry, type DiscoverMeta } from "../services/marketplace-registry";
 import { safeHonestCatalogCount } from "../services/honest-count";
@@ -67,6 +67,7 @@ import { capFreeText } from "../utils/free-text";
 import { getDb } from "../database/init";
 import { conversationService, buildRequestMeta, thirdPersonAutoReply, AUTO_REPLY_MARKER, AUTO_REPLY_MARKER_LINE } from "../services/conversation-service";
 import { withoutSellerEmailAlways } from "../services/conversation-email-guard";
+import { isPublicQueryTerm } from "../services/a2a-traffic-classifier";
 import { getTrafficStats, getTrafficStatsSnapshot } from "../services/traffic-stats";
 import { publicTrafficYearBlock, TRAFFIC_YEAR_KEYS, trafficYearCell, trafficYearLangOf, type TrafficYearKey } from "../services/traffic-year-compute";
 import { aiDeliveriesYearPeriodLabel } from "../services/profile-year-compute";
@@ -133,6 +134,12 @@ import { INDEXNOW_KEY } from "../services/indexnow-service";
 import { t, htmlLangAttr, ogLocale, localizedPath, isSvLocaleEnabled, type Lang, isLangCookieRedirectEnabled } from "../i18n/t";
 import { rfbLangSessionMiddleware } from "../i18n/middleware";
 import { translateProductName, translateDeliveryTerm, type TranslateProductNameOptions } from "../i18n/product-glossary";
+import {
+  HVORDAN_DET_FUNGERER_PATH, MARKEDSNETTVERK_ANCHOR, MARKEDSNETTVERK_PATH, RFB_FORSIDE_V2_CSS, SALGSKANAL_ANCHOR, SLIK_TELLER_VI_PATH, V2_BROWSE_CSS, V2_CATEGORY_EMOJI,
+  V2_FOOTER_LABELS, V2_FOOTER_TAGLINE, V2_PAGE_CSS, applyV2FooterLinks, dailySelection, hasTradeWords, hvordanDescription, isRfbForsideV2Enabled, markedsnettverkMeta, osloDayIndex,
+  renderHvordanDetFungerer, renderMarkedsnettverk, renderRfbForsideV2, renderSlikTellerVi, renderSokStart, slikTellerViMeta, slikTellerViSumLine, sokStartHeading, v2PeriodText,
+  type V2Lang, type V2Producer, type V2Question,
+} from "./rfb-forside-v2";
 import { getPublishedProfileTranslationsBulk } from "../services/profile-translations";
 import { fieldHasOnlyInferenceSources } from "../services/cross-source-validator";
 import { getPublishedProfileTranslations } from "../services/profile-translations";
@@ -433,6 +440,74 @@ function loadSalgskanalMembers(preloadedAgents?: any[]): {
   return { byCategory, counts };
 }
 
+/**
+ * «Markedsnettverk i Norge»: the national networks, largest first. "" when
+ * there are none or the query fails. On the front page; with
+ * RFB_FORSIDE_V2_ENABLED on the search page instead, and all of them
+ * (`wrap` false: the cards alone) on /markedsnettverk.
+ */
+function buildUmbrellaHomeSection(lang: Lang, limit: number = 6, wrap: boolean = true): string {
+    // Phase 5.11 A6: Top-level umbrella shortcut (national-level only).
+    // parent_umbrella_id IS NULL filters out lokallag/venues — those are
+    // reachable via drilldown from the national umbrella profile.
+    // Render-gated: if there are zero rows, the section is omitted.
+    let umbrellaCards = "";
+    let umbrellaSectionHtml = "";
+    try {
+      const umbDb = getDb();
+      const umbRows = umbDb.prepare(`
+        SELECT id, name, umbrella_type, umbrella_member_count
+        FROM agents
+        WHERE umbrella_type IS NOT NULL
+          AND umbrella_type != 'venue'
+          AND is_active = 1
+          AND parent_umbrella_id IS NULL
+        ORDER BY COALESCE(umbrella_member_count, 0) DESC, name ASC
+        LIMIT ?
+      `).all(limit) as Array<{ id: string; name: string; umbrella_type: string; umbrella_member_count: number | null }>;
+
+      if (umbRows.length > 0) {
+        const umbBadgeLabel = lang === "en" ? "Market network" : "Marked-nettverk";
+        const umbCountSuffix = lang === "en" ? "local chapters" : "lokallag";
+        umbrellaCards = umbRows.map((u) => {
+          const slug = slugify(u.name);
+          const memberCount = u.umbrella_member_count || 0;
+          const metaLine = memberCount > 0
+            ? `${memberCount} ${escapeHtml(umbCountSuffix)}`
+            : (lang === "en" ? "National network" : "Nasjonalt nettverk");
+          return `<a href="${localizedPath("/produsent/" + slug, lang)}" class="umb-card">
+            <span class="umb-card-badge">${escapeHtml(umbBadgeLabel)}</span>
+            <div class="umb-card-name">${escapeHtml(u.name)}</div>
+            <div class="umb-card-meta">${metaLine}</div>
+          </a>`;
+        }).join("");
+        if (!wrap) return `<div class="umb-grid">${umbrellaCards}</div>`;
+
+        const umbLabel = lang === "en" ? "Markets & Networks" : "Markeder og paraplyer";
+        const umbTitle = lang === "en" ? "Norwegian market networks" : "Markedsnettverk i Norge";
+        const umbSub = lang === "en"
+          ? "Discover food networks like Bondens marked — local farmers' markets nationwide."
+          : "Oppdag matnettverk som Bondens marked — lokale bondemarkeder over hele landet.";
+
+        umbrellaSectionHtml = `
+    <section class="sec umb-section">
+      <div class="sh">
+        <div class="sh-label">${escapeHtml(umbLabel)}</div>
+        <div class="sh-title">${escapeHtml(umbTitle)}</div>
+        <div class="sh-sub">${escapeHtml(umbSub)}</div>
+      </div>
+      <div class="umb-grid">${umbrellaCards}</div>
+    </section>`;
+      }
+    } catch (umbErr) {
+      // Defensive: if the umbrella query fails (e.g. column missing in dev
+      // DB pre-migration), skip the section entirely rather than crash the
+      // homepage. Logged at warn-level.
+      console.warn("[seo /] umbrella discovery query failed:", umbErr);
+    }
+    return umbrellaSectionHtml;
+}
+
 /** Homepage "browse by sales channel" section. Render-gated: categories with
  *  zero live members are dropped, and the whole section disappears if none
  *  have members (so a thin cohort never shows a dead card — dev-request risk
@@ -449,7 +524,7 @@ function buildSalgskanalHomeSection(
       return `<a href="${localizedPath("/kategori/" + slug, lang)}" class="cat-card">
           <span class="cat-emoji">${SALGSKANAL_DISPLAY[slug].emoji}</span>
           <div class="cat-name">${escapeHtml(SALGSKANAL_CATEGORY_NAMES[slug])}</div>
-          <div class="cat-count">${n} ${escapeHtml(t(lang, "home.cats_count_suffix"))}</div>
+          <div class="cat-count">${n} ${escapeHtml(isRfbForsideV2Enabled() && n === 1 ? (lang === "en" ? "producer" : "produsent") : t(lang, "home.cats_count_suffix"))}</div>
         </a>`;
     })
     .join("");
@@ -650,6 +725,8 @@ export function splitNamePrice(rawName: string, lang: Lang, opts: TranslateProdu
 }
 
 function catEmoji(cat: string): string {
+  // P2-4: bread wore a pot and bakery, drinks and preserves a seedling.
+  if (isRfbForsideV2Enabled() && V2_CATEGORY_EMOJI[cat]) return V2_CATEGORY_EMOJI[cat];
   return CATEGORY_MAP[cat]?.emoji || "&#127793;";
 }
 
@@ -985,7 +1062,7 @@ export function shell(
   })();
   </script>`;
 
-  return `<!DOCTYPE html>
+  const page = `<!DOCTYPE html>
 <html lang="${htmlLangAttr(lang)}">
 <head>
   <meta charset="UTF-8">
@@ -1035,7 +1112,7 @@ export function shell(
     <div class="nav-links" id="navLinks">
       <a href="/samtaler">${escapeHtml(t(lang, "nav.conversations"))}</a>
       <a href="${localizedPath("/sok", lang)}">${escapeHtml(t(lang, "nav.search"))}</a>
-      <a href="${localizedPath("/teknologi", lang)}">${escapeHtml(t(lang, "nav.how_it_works"))}</a>
+      <a href="${localizedPath(isRfbForsideV2Enabled() ? HVORDAN_DET_FUNGERER_PATH : "/teknologi", lang)}">${escapeHtml(t(lang, "nav.how_it_works"))}</a>
       <a href="${localizedPath("/om", lang)}">${escapeHtml(t(lang, "nav.about"))}</a>${rfbFrontFaqNavLink(lang)}
       ${langSwitcher}
       <a href="${forProducersNavHref(lang)}" class="nav-cta">${escapeHtml(t(lang, "nav.for_producers"))}</a>
@@ -1046,7 +1123,7 @@ export function shell(
     <div class="ft-inner">
       <div>
         <div class="ft-brand"><span translate="no">${getConfig().display_name}</span></div>
-        <div class="ft-desc">${escapeHtml(t(lang, "footer.tagline"))}</div>
+        <div class="ft-desc">${escapeHtml(isRfbForsideV2Enabled() ? V2_FOOTER_TAGLINE[lang === "en" ? "en" : "no"] : t(lang, "footer.tagline"))}</div>
       </div>
       <div class="ft-col">
         <h4>${escapeHtml(t(lang, "footer.platform"))}</h4>
@@ -1058,7 +1135,7 @@ export function shell(
       </div>
       <div class="ft-col">
         <h4>${escapeHtml(t(lang, "footer.for_developers"))}</h4>
-        <a href="/api/marketplace/search?q=mat">${escapeHtml(t(lang, "footer.api"))}</a><a href="https://github.com/slookisen/lokal">${escapeHtml(t(lang, "footer.github"))}</a><a href="https://www.npmjs.com/package/lokal-mcp">${escapeHtml(t(lang, "footer.mcp_server"))}</a>
+        ${isRfbForsideV2Enabled() ? `<a href="${localizedPath("/teknologi", lang)}">${escapeHtml(V2_FOOTER_LABELS[lang === "en" ? "en" : "no"].technology)}</a>` : ""}<a href="/api/marketplace/search?q=mat">${escapeHtml(t(lang, "footer.api"))}</a><a href="https://github.com/slookisen/lokal">${escapeHtml(t(lang, "footer.github"))}</a><a href="https://www.npmjs.com/package/lokal-mcp">${escapeHtml(isRfbForsideV2Enabled() ? V2_FOOTER_LABELS[lang === "en" ? "en" : "no"].aiConnection : t(lang, "footer.mcp_server"))}</a>
       </div>
     </div>
     <div class="ft-bottom">${escapeHtml(t(lang, "footer.copyright", { year: new Date().getFullYear() }))}</div>
@@ -1068,6 +1145,17 @@ export function shell(
   ${NAV_MENU_JS}
 </body>
 </html>`;
+  // P2: in the footer «Hvordan det fungerer» goes to the page for buyers, and
+  // the market networks get a link beside the sales channels. Done on the
+  // finished footer so the column's own line stays as it is.
+  if (!isRfbForsideV2Enabled()) return page;
+  const v2L: V2Lang = lang === "en" ? "en" : "no";
+  return applyV2FooterLinks(page, {
+    howFrom: `<a href="${localizedPath("/teknologi", lang)}">${escapeHtml(t(lang, "footer.how_it_works"))}</a>`,
+    howTo: `<a href="${localizedPath(HVORDAN_DET_FUNGERER_PATH, lang)}">${escapeHtml(t(lang, "footer.how_it_works"))}</a>`,
+    channels: `<a href="${localizedPath("/kategori", lang)}">${lang === "en" ? "Sales channels" : "Salgskanaler"}</a>`,
+    networks: `<a href="${localizedPath(MARKEDSNETTVERK_PATH, lang)}">${escapeHtml(V2_FOOTER_LABELS[v2L].networks)}</a>`,
+  });
 }
 
 // ─── Producer card HTML (reused across pages) ───────────────
@@ -1094,11 +1182,30 @@ function cardLocationText(a: any, suffix: string = ""): string {
   return base;
 }
 
+/**
+ * P2-4: the profile's own «om oss» text for a card on a Norwegian page, so a
+ * profile whose short description is stored in English shows its Norwegian
+ * text where it has one. "" while RFB_FORSIDE_V2_ENABLED is off, on other
+ * languages, and when the profile has no such text. Read as the public pages
+ * read it (publicOwnerAboutText), and cut to card length.
+ */
+function norwegianCardAbout(agentId: unknown, lang: Lang): string {
+  if (lang !== "no" || typeof agentId !== "string" || !agentId || !isRfbForsideV2Enabled()) return "";
+  try {
+    const row = getDb().prepare("SELECT about FROM agent_knowledge WHERE agent_id = ?").get(agentId) as { about: string | null } | undefined;
+    const about = publicOwnerAboutText(agentId, typeof row?.about === "string" ? row.about.trim() : "");
+    if (!about || about.length <= 20 || isJunkDescription(about)) return "";
+    return about.length > 180 ? `${about.slice(0, 177).trimEnd()}…` : about;
+  } catch {
+    return "";
+  }
+}
+
 function producerCard(a: any, _matchReasons?: string[], lang: Lang = "no"): string {
   const cityText = cardLocationText(a);
   const slug = slugify(a.name);
   const cats = (a.categories || []).slice(0, 3).map((c: string) => `<span class="tag">${catEmoji(c)} ${escapeHtml(catLabel(c, lang))}</span>`).join("");
-  let desc = a.description || "";
+  let desc = norwegianCardAbout(a.id, lang) || a.description || "";
   if (isJunkDescription(desc)) {
     console.log(`[description-guard] suppressed junk description (producerCard) for ${a.id} (${a.name})`);
     desc = "";
@@ -1394,6 +1501,102 @@ function producerCardMediumRich(a: any, knowledge: any, lang: Lang = "no"): stri
       <span class="pc-link">${escapeHtml(t(lang, "common.see_profile"))}</span>
     </div>
   </a>`;
+}
+
+// ─── The front page in five parts (RFB_FORSIDE_V2_ENABLED) ──
+// A2A dev-request 2026-12-15-produsentloftet-p2-forsidene-ryddes. The texts,
+// the daily selection and the markup are in routes/rfb-forside-v2.ts.
+
+/**
+ * Part 2: the newest conversation whose question may be shown (no phone
+ * number, e-mail address or national identity number, no machine text, at
+ * most four digits) and that got an automatic answer. null when there is none.
+ */
+export function pickFrontPageQuestion(): V2Question | null {
+  try {
+    const convs = withoutSellerEmailAlways(conversationService.listConversations({ limit: 8 }));
+    for (const conv of convs) {
+      const question = (conv.queryText || "").trim();
+      if (!isPublicQueryTerm(question, { maxLen: 140, maxWords: 24 })) continue;
+      // A question about food has few digits (a postal code has four). More
+      // than that may be a phone number written in a way the check above does
+      // not know, and this is the front page: pass it over.
+      if ((question.match(/\d/g) || []).length > 4) continue;
+      const last = conv.messages[conv.messages.length - 1];
+      if (conv.messages.length < 2 || !last || last.senderRole !== "seller" || !last.metadata?.autoGenerated) continue;
+      const third = thirdPersonAutoReply(last.content, conv.sellerAgentName);
+      const body = third.startsWith(`${AUTO_REPLY_MARKER_LINE}\n`) ? third.slice(AUTO_REPLY_MARKER_LINE.length + 1) : third;
+      // The answer is written for a chat: drop its bold and italic marks and line breaks.
+      const answer = body.replace(/\*\*|(^|\s)_|_(\s|$)/g, "$1$2").replace(/\s+/g, " ").trim();
+      if (!answer) continue;
+      return {
+        question,
+        answer: answer.length > 240 ? `${answer.slice(0, 240).trimEnd()}…` : answer,
+        href: `/samtale/${conv.id}`,
+      };
+    }
+  } catch { /* the front page never fails on the feed */ }
+  return null;
+}
+
+/** Part 3: today's six among the producers verified by their owner (the list on /verifisert-av-eier). */
+export function pickFrontPageProducers(agents: any[], lang: Lang, nowMs: number = Date.now()): V2Producer[] {
+  const verified = agents.filter((a: any) => a.isVerified === true && typeof a.id === "string" && typeof a.name === "string");
+  return dailySelection(verified, osloDayIndex(nowMs)).map((a: any) => {
+    const cat = Array.isArray(a.categories) && typeof a.categories[0] === "string" ? a.categories[0] : "";
+    return {
+      id: a.id,
+      name: a.name,
+      href: localizedPath("/produsent/" + slugify(a.name), lang),
+      city: String(a.city || a.location?.city || ""),
+      categoryEmoji: cat ? catEmoji(cat) : "",
+      categoryLabel: cat ? catLabel(cat, lang) : "",
+    };
+  });
+}
+
+/** The two sections the front page no longer carries, for the search page and the sales-channel index. */
+function rfbBrowseSectionsHtml(lang: Lang, agents?: any[]): string {
+  let channels = "";
+  try {
+    channels = buildSalgskanalHomeSection(loadSalgskanalMembers(agents).counts, lang)
+      .replace('<section class="cats-section"', `<section class="cats-section" id="${SALGSKANAL_ANCHOR}"`);
+  } catch { channels = ""; }
+  const more = `<div class="umb-section-more"><a href="${localizedPath(MARKEDSNETTVERK_PATH, lang)}">${escapeHtml(V2_FOOTER_LABELS[lang === "en" ? "en" : "no"].allNetworks)} &rarr;</a></div>\n    </section>`;
+  const section = buildUmbrellaHomeSection(lang);
+  const networks = section
+    ? section.replace('<section class="sec umb-section">', `<section class="sec umb-section" id="${MARKEDSNETTVERK_ANCHOR}">`).replace(/<\/section>$/, more)
+    : "";
+  return channels + networks;
+}
+
+/**
+ * Part 5 with the flag on: «Spørsmål og svar» without the questions and
+ * answers that use trade words (AK1). A column left without questions is not
+ * shown. "" while FOR_PRODUSENTER_PAGE_ENABLED is off, as before.
+ */
+export function renderRfbFrontPageFaqV2(lang: Lang): string {
+  if (!isForProdusenterPageEnabled()) return "";
+  const columns = rfbFrontPageFaqColumns(lang)
+    .map((c) => ({ ...c, pairs: c.pairs.filter((p) => !hasTradeWords(`${p.q} ${p.a}`)) }))
+    .filter((c) => c.pairs.length > 0);
+  if (columns.length === 0) return "";
+  const L = rfbFrontFaqLabels(lang);
+  const grid = renderFrontPageFaqColumns(columns);
+  return `<section class="sec fq-sec" id="${FRONT_PAGE_FAQ_ANCHOR}" aria-labelledby="fq-title">
+      <div class="sh">
+        <h2 class="sh-title" id="fq-title">${escapeHtml(L.heading)}</h2>
+      </div>
+      ${columns.length === 1 ? grid.replace('<div class="fq-grid">', '<div class="fq-grid fq-one">') : grid}
+    </section>`;
+}
+
+/** The front page's «Med i AI-søk» number for the number line and the producer band; null at 0 or while it is not available. */
+export function frontPageAiNumber(year: ReturnType<typeof getTrafficStats>["year"], yearLang: ReturnType<typeof trafficYearLangOf>, numFmt: string): { valueText: string; since: string | null; sinceLabel: string } | null {
+  const c = year?.aiDeliveries;
+  if (!year || !c || !(c.value > 0)) return null;
+  const cell = trafficYearCell(year, "aiDeliveries", yearLang, numFmt);
+  return { valueText: cell.value, since: c.since ?? null, sinceLabel: c.since ? cell.period : "" };
 }
 
 // ─── Live conversation showcase for landing page ────────────
@@ -1753,63 +1956,7 @@ router.get("/", (req: Request, res: Response) => {
       return producerCard(a, undefined, lang);
     }).join("");
 
-    // Phase 5.11 A6: Top-level umbrella shortcut (national-level only).
-    // parent_umbrella_id IS NULL filters out lokallag/venues — those are
-    // reachable via drilldown from the national umbrella profile.
-    // Render-gated: if there are zero rows, the section is omitted.
-    let umbrellaCards = "";
-    let umbrellaSectionHtml = "";
-    try {
-      const umbDb = getDb();
-      const umbRows = umbDb.prepare(`
-        SELECT id, name, umbrella_type, umbrella_member_count
-        FROM agents
-        WHERE umbrella_type IS NOT NULL
-          AND umbrella_type != 'venue'
-          AND is_active = 1
-          AND parent_umbrella_id IS NULL
-        ORDER BY COALESCE(umbrella_member_count, 0) DESC, name ASC
-        LIMIT 6
-      `).all() as Array<{ id: string; name: string; umbrella_type: string; umbrella_member_count: number | null }>;
-
-      if (umbRows.length > 0) {
-        const umbBadgeLabel = lang === "en" ? "Market network" : "Marked-nettverk";
-        const umbCountSuffix = lang === "en" ? "local chapters" : "lokallag";
-        umbrellaCards = umbRows.map((u) => {
-          const slug = slugify(u.name);
-          const memberCount = u.umbrella_member_count || 0;
-          const metaLine = memberCount > 0
-            ? `${memberCount} ${escapeHtml(umbCountSuffix)}`
-            : (lang === "en" ? "National network" : "Nasjonalt nettverk");
-          return `<a href="${localizedPath("/produsent/" + slug, lang)}" class="umb-card">
-            <span class="umb-card-badge">${escapeHtml(umbBadgeLabel)}</span>
-            <div class="umb-card-name">${escapeHtml(u.name)}</div>
-            <div class="umb-card-meta">${metaLine}</div>
-          </a>`;
-        }).join("");
-
-        const umbLabel = lang === "en" ? "Markets & Networks" : "Markeder og paraplyer";
-        const umbTitle = lang === "en" ? "Norwegian market networks" : "Markedsnettverk i Norge";
-        const umbSub = lang === "en"
-          ? "Discover food networks like Bondens marked — local farmers' markets nationwide."
-          : "Oppdag matnettverk som Bondens marked — lokale bondemarkeder over hele landet.";
-
-        umbrellaSectionHtml = `
-    <section class="sec umb-section">
-      <div class="sh">
-        <div class="sh-label">${escapeHtml(umbLabel)}</div>
-        <div class="sh-title">${escapeHtml(umbTitle)}</div>
-        <div class="sh-sub">${escapeHtml(umbSub)}</div>
-      </div>
-      <div class="umb-grid">${umbrellaCards}</div>
-    </section>`;
-      }
-    } catch (umbErr) {
-      // Defensive: if the umbrella query fails (e.g. column missing in dev
-      // DB pre-migration), skip the section entirely rather than crash the
-      // homepage. Logged at warn-level.
-      console.warn("[seo /] umbrella discovery query failed:", umbErr);
-    }
+    const umbrellaSectionHtml = buildUmbrellaHomeSection(lang);
 
     // dev-request 2026-07-06-rfb-salgskanal-kategorier (public slice): homepage
     // "browse by sales channel" section. Reuses the already-loaded `agents` so
@@ -1870,6 +2017,44 @@ router.get("/", (req: Request, res: Response) => {
     // «Spørsmål og svar» (dev-request 2026-11-06-faq-fra-forsiden-begge-plattformer):
     // "" while FOR_PRODUSENTER_PAGE_ENABLED is off, so the page is unchanged.
     const frontFaqHtml = renderRfbFrontPageFaq(lang);
+
+    if (isRfbForsideV2Enabled()) {
+      const v2Lang: V2Lang = lang === "en" ? "en" : "no";
+      const v2Chips = Object.entries(CATEGORY_MAP)
+        .map(([key, val]) => `<a href="${localizedPath("/sok", lang)}?q=${encodeURIComponent(val.name.toLowerCase())}" class="chip">${catEmoji(key)} ${escapeHtml(catLabel(key, lang))} (${categoryCounts[key] || 0})</a>`)
+        .join("");
+      const v2FaqHtml = renderRfbFrontPageFaqV2(lang);
+      const v2Content = renderRfbForsideV2({
+        lang: v2Lang,
+        heroTitleHtml: t(lang, "home.hero_title"),
+        heroSub: t(lang, "home.hero_sub"),
+        searchAction: localizedPath("/sok", lang),
+        searchPlaceholder: t(lang, "home.search_placeholder"),
+        searchAria: t(lang, "home.search_aria"),
+        searchButton: t(lang, "home.search_btn"),
+        categoryChipsHtml: v2Chips,
+        producers: totalAgents,
+        places: uniqueCities,
+        ai: frontPageAiNumber(trafficYear, yearLang, numFmt),
+        numberFormat: numFmt,
+        chatgptUrl: RFB_CHATGPT_APP_URL,
+        claudeUrl: RFB_CLAUDE_CONNECTOR_URL,
+        slikTellerViHref: localizedPath(SLIK_TELLER_VI_PATH, lang),
+        question: pickFrontPageQuestion(),
+        samtalerHref: "/samtaler",
+        featured: pickFrontPageProducers(agents, lang),
+        verifiedHref: localizedPath("/verifisert-av-eier", lang),
+        selgerHref: "/selger",
+        faqHtml: v2FaqHtml,
+      });
+      res.send(shell(
+        t(lang, "home.title"),
+        t(lang, "home.description", { count: totalAgents }),
+        v2Content,
+        { canonical: BASE_URL + (lang === "en" ? "/en" : ""), jsonLd: [jsonLd, orgJsonLd], extraCss: LANDING_CSS + (v2FaqHtml ? RFB_FRONT_FAQ_CSS : "") + RFB_FORSIDE_V2_CSS, lang, pathForAlternate: "/" }
+      ));
+      return;
+    }
 
     const content = `
     <section class="hero">
@@ -2023,6 +2208,89 @@ ${umbrellaSectionHtml}
 });
 
 // ═══════════════════════════════════════════════════════════════
+// GET /slik-teller-vi, GET /hvordan-det-fungerer — RFB_FORSIDE_V2_ENABLED
+// ═══════════════════════════════════════════════════════════════
+// The long explanation of the front page's numbers, and the three steps for
+// buyers the menu's «Hvordan det fungerer» goes to. Flag off: no such pages.
+
+router.get(SLIK_TELLER_VI_PATH, (req: Request, res: Response, next: NextFunction) => {
+  if (!isRfbForsideV2Enabled()) return next();
+  const lang = req.lang;
+  const v2Lang: V2Lang = lang === "en" ? "en" : "no";
+  try {
+    const agents = marketplaceRegistry.getActiveAgents();
+    const totalAgents = safeHonestCatalogCount("rfb") ?? agents.length;
+    const places = new Set(agents.map((a: any) => a.city || a.location?.city).filter(Boolean)).size;
+    const year = getTrafficStats("rfb").year;
+    const yearLang = trafficYearLangOf(lang);
+    const numFmt = lang === "en" ? "en-US" : "nb-NO";
+    const labels: Record<TrafficYearKey, string> = {
+      humanVisits: t(lang, "home.proof_human_visits"),
+      humanViews: t(lang, "home.proof_human_views"),
+      aiSearch: t(lang, "home.proof_ai_search"),
+      aiCrawlerViews: t(lang, "home.proof_ai_crawlers"),
+      aiDeliveries: t(lang, "home.proof_ai_deliveries"),
+    };
+    const rows = TRAFFIC_YEAR_KEYS.map((key) => {
+      const c = trafficYearCell(year, key, yearLang, numFmt);
+      return { label: labels[key], value: c.value, period: year ? v2PeriodText(v2Lang, year[key].since ?? null, year[key].since ? c.period : "") : "" };
+    });
+    const n = (v: number | undefined) => (v === undefined ? "–" : v.toLocaleString(numFmt));
+    const sumLine = year
+      ? slikTellerViSumLine(v2Lang, {
+          period: v2PeriodText(v2Lang, year.humanViews.since ?? null, year.humanViews.since ? trafficYearCell(year, "humanViews", yearLang, numFmt).period : ""),
+          total: n(year.pageViews.value), human: n(year.humanViews.value), ai: n(year.aiSearchViews.value),
+          crawlers: n(year.aiCrawlerViews.value), other: n(year.otherBotViews.value),
+        })
+      : "";
+    const meta = slikTellerViMeta(v2Lang);
+    res.send(shell(
+      `${meta.title} | ${getConfig().display_name}`,
+      meta.description,
+      renderSlikTellerVi({ lang: v2Lang, rows, sumLine, producers: totalAgents, places, numberFormat: numFmt, homeHref: localizedPath("/", lang) }),
+      { canonical: BASE_URL + localizedPath(SLIK_TELLER_VI_PATH, lang), extraCss: V2_PAGE_CSS, lang, pathForAlternate: SLIK_TELLER_VI_PATH },
+    ));
+  } catch (err) {
+    console.error("SEO /slik-teller-vi error:", err);
+    res.status(500).send(lang === "en" ? "Internal error" : "Intern feil");
+  }
+});
+
+router.get(HVORDAN_DET_FUNGERER_PATH, (req: Request, res: Response, next: NextFunction) => {
+  if (!isRfbForsideV2Enabled()) return next();
+  const lang = req.lang;
+  const v2Lang: V2Lang = lang === "en" ? "en" : "no";
+  const heading = t(lang, "nav.how_it_works");
+  res.send(shell(
+    `${heading} | ${getConfig().display_name}`,
+    hvordanDescription(v2Lang),
+    renderHvordanDetFungerer({
+      lang: v2Lang,
+      heading,
+      steps: [1, 2, 3].map((i) => ({ title: t(lang, `home.how_step${i}_title`), body: t(lang, `home.how_step${i}_body`) })),
+      homeHref: localizedPath("/", lang),
+      chatgptUrl: RFB_CHATGPT_APP_URL,
+      claudeUrl: RFB_CLAUDE_CONNECTOR_URL,
+      technologyHref: localizedPath("/teknologi", lang),
+    }),
+    { canonical: BASE_URL + localizedPath(HVORDAN_DET_FUNGERER_PATH, lang), extraCss: V2_PAGE_CSS, lang, pathForAlternate: HVORDAN_DET_FUNGERER_PATH },
+  ));
+});
+
+router.get(MARKEDSNETTVERK_PATH, (req: Request, res: Response, next: NextFunction) => {
+  if (!isRfbForsideV2Enabled()) return next();
+  const lang = req.lang;
+  const v2Lang: V2Lang = lang === "en" ? "en" : "no";
+  const meta = markedsnettverkMeta(v2Lang);
+  res.send(shell(
+    `${meta.title} | ${getConfig().display_name}`,
+    meta.description,
+    renderMarkedsnettverk({ lang: v2Lang, cardsHtml: buildUmbrellaHomeSection(lang, 200, false), searchHref: localizedPath("/sok", lang) }),
+    { canonical: BASE_URL + localizedPath(MARKEDSNETTVERK_PATH, lang), extraCss: V2_PAGE_CSS + V2_BROWSE_CSS, lang, pathForAlternate: MARKEDSNETTVERK_PATH },
+  ));
+});
+
+// ═══════════════════════════════════════════════════════════════
 // GET /sok?q=... — Search results
 // ═══════════════════════════════════════════════════════════════
 
@@ -2051,7 +2319,30 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
   // /sok used to bounce straight back to the homepage without ?q=, so the
   // "Nær meg" button could only ever re-run an existing text query and there
   // was no way to search purely by position.
-  if (!q && !hasBrowserCoords) { res.redirect(localizedPath("/", lang)); return; }
+  if (!q && !hasBrowserCoords) {
+    // P2: the search page stands on its own, with the sales channels and the
+    // market networks the front page no longer carries.
+    if (isRfbForsideV2Enabled()) {
+      const v2L: V2Lang = lang === "en" ? "en" : "no";
+      res.send(shell(
+        `${sokStartHeading(v2L)} | ${getConfig().display_name}`,
+        t(lang, "home.description", { count: safeHonestCatalogCount("rfb") ?? marketplaceRegistry.getActiveAgents().length }),
+        renderSokStart({
+          lang: v2L,
+          homeHref: localizedPath("/", lang),
+          action: localizedPath("/sok", lang),
+          placeholder: t(lang, "home.search_placeholder"),
+          aria: t(lang, "home.search_aria"),
+          button: t(lang, "home.search_btn"),
+          browseHtml: rfbBrowseSectionsHtml(lang),
+        }),
+        { canonical: BASE_URL + localizedPath("/sok", lang), extraCss: SEARCH_CSS + V2_BROWSE_CSS, lang, pathForAlternate: "/sok" },
+      ));
+      return;
+    }
+    res.redirect(localizedPath("/", lang));
+    return;
+  }
   const searchRadiusKm = resolveSearchRadiusKm(req.query.radius);
 
   // ── Fase 3a: route intent in the ONE search box ───────────────────
@@ -2447,6 +2738,7 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
     </script>`;
 
     recordAiPageDelivery(req, res, "ai_page_list", results.map((r: any) => r.agent.id));
+    const v2BrowseHtml = isRfbForsideV2Enabled() ? rfbBrowseSectionsHtml(lang) : "";
     res.send(shell(
       q ? `${q} \u2014 ${t(lang, "search.title")}` : pageHeading,
       // B3: the meta description must not claim proximity either when the geo
@@ -2465,11 +2757,11 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
               ? "Local food producers across Norway."
               : "Lokale matprodusenter i hele Norge.")
           : (lang === "en" ? "Local food producers near your location." : "Lokale matprodusenter n\u00e6r posisjonen din."),
-      content,
+      content + v2BrowseHtml,
       // noindex: /sok?q= is an unbounded query space — GSC 2026-07 showed ~1k
       // of these stuck in "crawled, not indexed". follow keeps link equity
       // flowing to the producer pages listed in the results.
-      { canonical: `${BASE_URL}${localizedPath("/sok", lang)}?q=${encodeURIComponent(q)}`, extraCss: SEARCH_CSS, lang, pathForAlternate: `/sok?q=${encodeURIComponent(q)}`, robots: "noindex, follow" }
+      { canonical: `${BASE_URL}${localizedPath("/sok", lang)}?q=${encodeURIComponent(q)}`, extraCss: SEARCH_CSS + (v2BrowseHtml ? V2_BROWSE_CSS : ""), lang, pathForAlternate: `/sok?q=${encodeURIComponent(q)}`, robots: "noindex, follow" }
     ));
   } catch (err) {
     console.error("SEO /sok error:", err);

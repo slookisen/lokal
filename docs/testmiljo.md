@@ -116,6 +116,18 @@ forblir kommende).
   (venter, bekreftet kommende, bekreftet passert, nytt tidspunkt foreslått,
   avslått, utløpt, kansellert, møtt, ikke møtt).
 - **Finn-tannlege** (`dental.db`): fire klinikker.
+- **Forsidene («Produsentløftet» P2):** i `lokal.db` ligger én samtale der en
+  kjøper spurte etter poteter nær Gjøvik og fikk det automatiske svaret om
+  «Testgården Varebod» (del 2 på forsiden, og `/samtaler`), og ett
+  markedsnettverk, «Testmarkedet» (søkesiden og `/markedsnettverk`). Med
+  `RFB_FORSIDE_V2_ENABLED=1` (i «UNDER TEST»-blokken) viser forsiden søk og én
+  tallinje, spørsmålet, de tre eierverifiserte testgårdene og produsentbåndet.
+  Byttet fra dag til dag ses først med flere enn seks verifiserte, og er prøvd
+  med fast klokke i `src/routes/produsentloftet-p2.test.ts`. Tallet for AI-treff
+  i tallinja og båndet vises når databasen har AI-treff. «Spørsmål og svar»
+  nederst vises når `FOR_PRODUSENTER_PAGE_ENABLED` også er på.
+  `OPPLEVAGENT_FORSIDE_V2_ENABLED=1` gir tilbyderbåndet og blokken for
+  AI-assistenter uten kode på Opplevagents forside.
 
 ## Sikkerhet
 
