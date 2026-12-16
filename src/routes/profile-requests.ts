@@ -150,7 +150,16 @@ export function createProfileRequestsRouter(platform: ProfileRequestPlatform, re
       send(res, 200, page(lang, profileRequestFormHtml(platform, kind, lang, { name: pre("navn", PROFILE_REQUEST_LIMITS.name), place: pre("sted", PROFILE_REQUEST_LIMITS.place) })));
     });
 
-    router.post(path, flagGate, profileRequestLimiter, express.urlencoded({ extended: false, limit: "8kb" }), async (req: Request, res: Response) => {
+    // The limiter's refusal as a page (the limiter runs before the body is read, so what was written cannot be shown again).
+    const limitPage = (req: Request, res: Response, next: NextFunction) => {
+      const lang = langOf(req, kind);
+      const t = requestFormText(platform, kind, lang);
+      res.locals.profileRequestLimitPage = (status: number) => send(res, status, page(lang,
+        `<div class="pr-wrap" data-profile-request="${kind}-grense"><h1>${esc(t.title)}</h1><div class="pr-alert" role="alert">${esc(t.limit)}</div><p class="pr-back"><a href="${esc(t.back.href)}">${esc(t.back.label)}</a></p></div>`));
+      next();
+    };
+
+    router.post(path, flagGate, limitPage, profileRequestLimiter, express.urlencoded({ extended: false, limit: "8kb" }), async (req: Request, res: Response) => {
       const lang = langOf(req, kind);
       const t = requestFormText(platform, kind, lang);
       const done = () => res.redirect(303, `${(lang === "en" ? "/en" : "") + path}?sendt=1`);
@@ -195,6 +204,26 @@ function requireAdmin(req: Request, res: Response): boolean {
 
 const RFB_BASE = () => (process.env.BASE_URL || "https://rettfrabonden.com").replace(/\/$/, "");
 const OA_BASE = () => (process.env.OPPLEVAGENT_BASE_URL || "https://opplevagent.no").replace(/\/$/, "");
+
+/**
+ * Whether a path on Opplevagent is a profile page that is public today. Read
+ * with the same lookups the three pages themselves use, so a page that
+ * answers 404 to a visitor is «not_public» here. The store is required when
+ * asked for: this file is also loaded where only Rett fra Bonden runs.
+ */
+export function opplevagentPublicPage(p: string): "public" | "not_public" | "not_a_profile_page" {
+  const m = /^\/(opplevelse|tilbyder|kategori\/gardssalg\/produsent)\/([a-z0-9_-]{1,160})$/.exec(p);
+  if (!m) return "not_a_profile_page";
+  try {
+    const store = require("../services/experience-store") as typeof import("../services/experience-store");
+    const hit = m[1] === "opplevelse" ? store.getPublishedExperienceBySlug(m[2])
+      : m[1] === "tilbyder" ? store.getPublishedProviderBySlug(m[2])
+      : store.getGardssalgProviderBySlug(m[2]);
+    return hit ? "public" : "not_public";
+  } catch {
+    return "not_public";
+  }
+}
 
 export const adminProfileRequestsRouter = Router();
 
@@ -248,6 +277,8 @@ export const AI_SJEKK_CLAIM_SOURCE = "ai_sjekk";
 /**
  * Closes one open row, with the reply to the submitter when `notify` is true.
  * Input: { outcome, agentId? (Rett fra Bonden) | profilePath? (Opplevagent), note?, notify? }.
+ * With notify, profilePath must be /opplevelse/<slug>, /tilbyder/<slug> or
+ * /kategori/gardssalg/produsent/<slug> and the page must be public today.
  * Used by the admin route below and by the test environment's queue page.
  */
 export async function closeProfileRequestAction(id: string, input: unknown): Promise<{ status: number; body: Record<string, unknown> }> {
@@ -277,6 +308,12 @@ export async function closeProfileRequestAction(id: string, input: unknown): Pro
   } else if (row.platform === "opplevagent" && typeof b.profilePath === "string" && b.profilePath.trim()) {
     const p = b.profilePath.trim();
     if (!/^\/[a-z0-9/_-]{1,200}$/.test(p) || p.includes("//")) return { status: 400, body: { success: false, error: "profile_path" } };
+    // The reply links only to a page that is public today, as on Rett fra Bonden: an experience, a provider or a farm-sale producer.
+    if (notify) {
+      const shown = opplevagentPublicPage(p);
+      if (shown === "not_a_profile_page") return { status: 400, body: { success: false, error: "profile_path_not_a_profile_page" } };
+      if (shown === "not_public") return { status: 409, body: { success: false, error: "profile_not_public" } };
+    }
     profileRef = p;
     profileUrl = `${OA_BASE()}${p}`;
     takeOverUrl = `${OA_BASE()}/for-tilbydere`;

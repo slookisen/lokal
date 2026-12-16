@@ -382,6 +382,14 @@ export const profileRequestLimiter = rateLimit({
   legacyHeaders: false,
   validate: sharedValidate,
   message: { success: false, error: "For mange innsendinger fra denne adressen. Prøv igjen om en time." },
+  // The forms are sent by people: the route sets res.locals.profileRequestLimitPage
+  // so the refusal is a page in the form's language with a way back. Anything
+  // else that meets the limit gets the JSON message as before.
+  handler: (_req, res, _next, options) => {
+    const page = (res.locals as { profileRequestLimitPage?: unknown }).profileRequestLimitPage;
+    if (typeof page === "function") { (page as (status: number) => void)(options.statusCode); return; }
+    res.status(options.statusCode).json(options.message);
+  },
 });
 
 // Consumer API-key issuance limiter — dev-request

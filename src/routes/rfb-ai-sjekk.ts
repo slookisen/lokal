@@ -11,7 +11,10 @@
  *      profile's public numbers when it shows them.
  *  GET /selger, /selger.html
  *      The static page with one line added in <head> that tells its script
- *      which of the P4 switches are on. Only while at least one is on.
+ *      which of the P4 switches are on, and gives it the texts they show.
+ *      Only while at least one is on: the file itself holds none of those
+ *      texts, so what is served with the switches off has no text that is
+ *      not approved.
  *
  * What the check shows is what an AI assistant is given, no more: a profile
  * hidden from AI assistants answers 404 here too, contact details the owner
@@ -83,10 +86,41 @@ export function recordAiSjekk(db: Database.Database, now: Date = new Date()): vo
 
 export const SELGER_FLAGS_MARK = "window.__SELGER_FLAGS";
 
-/** The line added in <head>. Only literal true/false: nothing from the request is written. */
+/**
+ * The texts of the check on /selger (text draft T10) and of the link to the
+ * form (T11). They are sent with the switches and are not in selger.html.
+ * «{navn}» is replaced by the page, as text.
+ */
+export const SELGER_AI_SJEKK_TEXTS = {
+  title: "Se hva AI-assistenter får vite om gården din",
+  lede: "Skriv navnet på gården, butikken eller bedriften.",
+  button: "Sjekk",
+  showCard: "Se kortet",
+  loading: "Henter …",
+  cardLead: "Dette får en AI-assistent når noen spør om {navn}:",
+  cardFailed: "Vi fikk ikke hentet kortet akkurat nå. Prøv igjen om litt.",
+  views: "Sidevisninger",
+  aiSearch: "Med i AI-søk",
+  missingLead: "Dette mangler:",
+  missing: { opening_hours: "åpningstider", products: "varer", phone: "telefon", description: "beskrivelse" } as Record<AiSjekkMissing, string>,
+  takeOver: "Ta over profilen",
+  free: "Det er gratis og tar to minutter.",
+  notFound: "Vi fant ikke {navn}. Da står du ikke oppført ennå.",
+  selfRegister: "Registrer deg selv",
+} as const;
+
+export const SELGER_PROFILE_REQUEST_TEXTS = { makeProfile: "La oss lage profilen for deg" } as const;
+
+/** What the page's script is given: the switches, and the texts of those that are on. */
+export function selgerFlags(env: NodeJS.ProcessEnv = process.env): { aiSjekk: boolean; profileRequests: boolean; texts: Record<string, unknown> } {
+  const aiSjekk = isRfbAiSjekkEnabled(env);
+  const profileRequests = isRfbProfileRequestsEnabled(env);
+  return { aiSjekk, profileRequests, texts: { ...(aiSjekk ? SELGER_AI_SJEKK_TEXTS : {}), ...(profileRequests ? SELGER_PROFILE_REQUEST_TEXTS : {}) } };
+}
+
+/** The line added in <head>. Only the switches and fixed texts: nothing from the request is written. «<» is written as \u003c, so no text can end the script. */
 export function selgerFlagsScript(env: NodeJS.ProcessEnv = process.env): string {
-  const flags = { aiSjekk: isRfbAiSjekkEnabled(env), profileRequests: isRfbProfileRequestsEnabled(env) };
-  return `<script>${SELGER_FLAGS_MARK}=${JSON.stringify(flags)};</script>`;
+  return `<script>${SELGER_FLAGS_MARK}=${JSON.stringify(selgerFlags(env)).replace(/</g, "\\u003c")};</script>`;
 }
 
 /** selger.html with the line added before </head>. The file itself is not changed. */

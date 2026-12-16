@@ -122,6 +122,13 @@ export async function runProdusentloftetP4Tests(opts: { log?: boolean } = {}): P
       "q-03: a phone number or a link passes; markup and a short number do not");
     const junk = reqs.parseProfileRequestForm("tips", { name: "Kjøp nå https://spam.example", place: "Oslo" });
     ok(!junk.ok && !!junk.errors.name, "q-04: a name with a link in it is refused");
+    {
+      const atLimit = reqs.parseProfileRequestForm("tips", { name: "N" + "a".repeat(119), place: "S" + "a".repeat(79) }, "no");
+      const over = reqs.parseProfileRequestForm("tips", { name: "N" + "a".repeat(120), place: "S" + "a".repeat(80) }, "no");
+      const overEn = reqs.parseProfileRequestForm("tips", { name: "N" + "a".repeat(120), place: "Lom" }, "en");
+      same([atLimit.ok, !over.ok && over.errors, !overEn.ok && overEn.errors.name],
+        [true, { name: "Navnet kan ha inntil 120 tegn.", place: "Stedet kan ha inntil 80 tegn." }, "The name can have up to 120 characters."], "q-04b: a name of 120 and a place of 80 characters pass; one more is refused with the limit in the message");
+    }
     const tip = reqs.parseProfileRequestForm("tips", { name: "Tipsgården", place: "Skjåk", email: "noen@example.no", link_or_phone: "91234567" });
     same(tip, { ok: true, input: { name: "Tipsgården", place: "Skjåk", linkOrPhone: null, email: null } }, "q-05: a tip keeps the name and the place only; an address sent along is dropped");
 
@@ -166,7 +173,17 @@ export async function runProdusentloftetP4Tests(opts: { log?: boolean } = {}): P
     const wed = new Date("2026-11-18T07:00:00Z");
     same([open(tue).age_business_days, open(tue).overdue, open(wed).age_business_days, open(wed).overdue], [3, false, 4, true],
       "d-01: sent Thursday: three working days on Tuesday (the weekend is not counted) is within the limit, four on Wednesday is over");
-    ok(reqs.profileRequestQueueAges(db as any, wed, {})?.length === 0, "d-02: with both form switches off the morning report reads no queue");
+    const emptyDb = new Database(":memory:");
+    initMod.__initSchemaForTesting(emptyDb as any);
+    same([reqs.profileRequestQueueAges(emptyDb as any, wed, {}), reqs.profileRequestQueueAges(new Database(":memory:") as any, wed, {}), reqs.profileRequestQueueAges(new Database(":memory:") as any, wed, { RFB_PROFILE_REQUESTS_ENABLED: "1" })],
+      [[], [], null], "d-02: with both form switches off and no open row the morning report has no queue (also where the table does not exist); with a switch on and no table it is unknown");
+    emptyDb.close();
+    const offWed = reqs.profileRequestDigestLines(reqs.profileRequestQueueAges(db as any, wed, {}));
+    ok(offWed.lines.length === 2 && offWed.lines.every((l) => l.includes("⚠")) && offWed.findings.length === 2
+      && offWed.findings[0].startsWith("FUNN: Forespørsler og tips, Rett fra Bonden har en rad som har ventet 4 virkedager (over 3)"),
+      `d-02b (rollback): the forms switched off while rows wait: the lines and the findings stay (${JSON.stringify(offWed)})`);
+    const oneOff = reqs.profileRequestQueueAges(db as any, tue, { OPPLEVAGENT_PROFILE_REQUESTS_ENABLED: "1" })!;
+    same(oneOff.map((a) => [a.platform, a.open, a.overdue]), [["rfb", 2, false], ["opplevagent", 1, false]], "d-02c: one site switched off: its open rows are still counted");
     const both = { RFB_PROFILE_REQUESTS_ENABLED: "1", OPPLEVAGENT_PROFILE_REQUESTS_ENABLED: "1" };
     const onTue = reqs.profileRequestDigestLines(reqs.profileRequestQueueAges(db as any, tue, both));
     const onWed = reqs.profileRequestDigestLines(reqs.profileRequestQueueAges(db as any, wed, both));
@@ -178,9 +195,25 @@ export async function runProdusentloftetP4Tests(opts: { log?: boolean } = {}): P
     const digestOff = watchdog.buildDailyDigest(wed).text;
     setFlags({ RFB_PROFILE_REQUESTS_ENABLED: true, OPPLEVAGENT_PROFILE_REQUESTS_ENABLED: true });
     const digestOn = watchdog.buildDailyDigest(wed).text;
-    ok(!digestOff.includes("Forespørsler og tips") && digestOn.includes("Forespørsler og tips, Rett fra Bonden: 2 åpne, eldste 4 virkedager (2026-11-12) ⚠")
+    ok(digestOn.includes("Forespørsler og tips, Rett fra Bonden: 2 åpne, eldste 4 virkedager (2026-11-12) ⚠")
       && digestOn.includes("FUNN: Forespørsler og tips, Opplevagent har en rad som har ventet 4 virkedager"),
-      "d-05: the morning report itself: nothing about the queue while the switches are off; the lines and the findings while they are on");
+      "d-05: the morning report itself: the lines and the findings while the switches are on");
+    ok(digestOff.includes("Forespørsler og tips, Rett fra Bonden: 2 åpne, eldste 4 virkedager (2026-11-12) ⚠")
+      && digestOff.includes("FUNN: Forespørsler og tips, Rett fra Bonden har en rad som har ventet 4 virkedager")
+      && digestOff.includes("FUNN: Forespørsler og tips, Opplevagent har en rad som har ventet 4 virkedager"),
+      "d-05b (rollback): the morning report with the switches off: the rows that wait are still reported, with the finding");
+    {
+      // Before the forms have been used: the report is as it was.
+      const held = db.prepare("SELECT id FROM profile_requests WHERE status = 'open'").all() as Array<{ id: string }>;
+      db.exec("SAVEPOINT p4_empty_queue");
+      db.prepare("UPDATE profile_requests SET status = 'closed', outcome = 'no_action', closed_at = ?, reply_email = NULL WHERE status = 'open'").run(wed.toISOString());
+      setFlags({});
+      const before = watchdog.buildDailyDigest(wed).text;
+      db.exec("ROLLBACK TO p4_empty_queue");
+      db.exec("RELEASE p4_empty_queue");
+      ok(held.length === 3 && !before.includes("Forespørsler og tips"), "d-05c: switches off and no open row: nothing about the queue in the morning report");
+      setFlags({ RFB_PROFILE_REQUESTS_ENABLED: true, OPPLEVAGENT_PROFILE_REQUESTS_ENABLED: true });
+    }
 
     // ── a: closing, the admin queue and the reply ────────────────────────
     const sent: Array<{ to: string; subject: string; textContent: string }> = [];
@@ -309,8 +342,32 @@ export async function runProdusentloftetP4Tests(opts: { log?: boolean } = {}): P
     const oaTipPost = await call("POST", "/for-tilbydere/tips", { form: { name: "Http Tilbyder", place: "Lom" } });
     ok(oaPost.status === 303 && oaTipPost.status === 303 && count("platform = 'opplevagent' AND name IN ('Http Opplevelser', 'Http Tilbyder')") === 2, "r-17 (AK3, AK4): Opplevagent's two forms store in Opplevagent's queue");
     // Nine POSTs so far passed the limiter (the first, sent while the switch was off, never reached it).
-    const more = [await call("POST", "/tips-oss", { form: { name: "Grense 10", place: "Lom" } }), await call("POST", "/tips-oss", { form: { name: "Grense 11", place: "Lom" } })];
-    same([more.map((r) => r.status), count("name = 'Grense 11'")], [[303, 429], 0], "r-18: the eleventh submission from one address within the hour is refused");
+    // The tenth: the human check says no (review, M22). Without the test bypass and without a secret the check fails closed.
+    const humanEnv = { SKIP_TURNSTILE: process.env.SKIP_TURNSTILE, NODE_ENV: process.env.NODE_ENV, TURNSTILE_SECRET_KEY: process.env.TURNSTILE_SECRET_KEY };
+    for (const k of Object.keys(humanEnv)) delete process.env[k];
+    const realError = console.error;
+    console.error = () => {};
+    let noHuman: Awaited<ReturnType<typeof call>>;
+    try {
+      noHuman = await call("POST", "/lag-profilen", { form: { name: "Uten Menneske", place: "Lom", link_or_phone: "91234567", email: "um@example.no" } });
+    } finally {
+      console.error = realError;
+      for (const [k, v] of Object.entries(humanEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    }
+    ok(noHuman.status === 403 && visibleText(noHuman.text).includes(t11.captcha) && noHuman.text.includes('value="Uten Menneske"') && noHuman.text.includes('value="um@example.no"') && count("name = 'Uten Menneske'") === 0,
+      "r-17b: a failed human check: the form comes back with what was written and the message, and nothing is stored");
+    const over = await call("POST", "/tips-oss", { form: { name: "Grense 11", place: "Lom" } });
+    const overEn = await call("POST", "/tips-oss", { form: { name: "Grense 12", place: "Lom" }, headers: { "x-test-lang": "en" } });
+    const overOa = await call("POST", "/for-tilbydere/lag-profilen", { form: { name: "Grense 13", place: "Lom", link_or_phone: "x.example.no", email: "g@example.no" } });
+    same([over.status, overEn.status, overOa.status, count("name LIKE 'Grense 1%'")], [429, 429, 429, 0], "r-18: the eleventh submission from one address within the hour is refused, on every form");
+    ok(over.json === undefined && /<h1>/.test(over.text) && visibleText(over.text).includes(t12.limit) && over.text.includes(`href="${t12.back.href}"`)
+      && visibleText(overEn.text).includes(texts.requestFormText("rfb", "tips", "en").limit) && visibleText(overOa.text).includes(texts.requestFormText("opplevagent", "lag_profil").limit)
+      && !/Grense 1/.test(over.text), `r-18b (review note 1): the refusal is a page with the message and a way back, in the form's language (${visibleText(over.text).slice(0, 120)})`);
+    {
+      // Something that is not a form page (no page set by the route) still gets the JSON message.
+      const lim = (require("../middleware/security") as typeof import("../middleware/security")).profileRequestLimiter as any;
+      ok(typeof lim === "function", "r-18c: the limiter is the shared one from middleware/security");
+    }
 
     // The admin queue.
     const noKey = await call("GET", "/admin/profile-requests");
@@ -323,7 +380,56 @@ export async function runProdusentloftetP4Tests(opts: { log?: boolean } = {}): P
     ok(closeHttp.status === 200 && closeHttp.json.emailed === false && closeNoKey.status === 403 && count(`id = '${httpRow.id}' AND status = 'closed' AND reply_email IS NULL`) === 1 && sent.length === 1,
       "a-21: closing over the admin route without a reply: closed, the address deleted, no e-mail");
     const stats = await call("GET", "/admin/profile-requests/stats?weeks=2", { headers: { "x-admin-key": KEY } });
-    ok(stats.status === 200 && stats.json.weeks.length === 2 && stats.json.weeks.reduce((n: number, w: any) => n + w.requests + w.tips, 0) >= 6, "a-22 (AK7): requests and tips are counted per week");
+    const inWeeks = (kind: string) => count(`kind = '${kind}' AND substr(created_at, 1, 10) >= '${stats.json?.weeks?.[0]?.week_start}'`);
+    same([stats.status, stats.json.weeks.length, stats.json.weeks.reduce((n: number, w: any) => n + w.requests, 0), stats.json.weeks.reduce((n: number, w: any) => n + w.tips, 0)],
+      [200, 2, inWeeks("lag_profil"), inWeeks("tips")], "a-22 (AK7): requests and tips are counted per week");
+    ok(inWeeks("lag_profil") >= 2 && inWeeks("tips") >= 2, "a-22b: there are requests and tips in those weeks to count");
+
+    // ── Opplevagent: a reply links only to a profile page that is public today (review note 3, M39, M40) ──
+    {
+      const prevExpPath = process.env.EXPERIENCES_DB_PATH;
+      process.env.EXPERIENCES_DB_PATH = ":memory:";
+      // The store and db-factory are taken out and loaded anew against each other (and put back below), so the rows land in the database the lookups read.
+      const restoreModuleCache = (require("../../tests/module-cache") as typeof import("../../tests/module-cache")).swapOutModules([
+        require.resolve("../database/db-factory"), require.resolve("../services/experience-store"),
+      ]);
+      const dbFactory = require("../database/db-factory") as typeof import("../database/db-factory");
+      dbFactory.__resetDbFactoryForTesting();
+      try {
+        const expDb = dbFactory.getDb("experiences") as any;
+        const ins = (r: Record<string, unknown>) => { const cols = Object.keys(r); expDb.prepare(`INSERT INTO experiences (${cols.join(", ")}) VALUES (${cols.map((c) => "@" + c).join(", ")})`).run(r); };
+        const base = { confidence: "high", created_at: "2026-11-01 10:00:00", updated_at: "2026-11-01 10:00:00", category: "natur-friluft", fylke: "Vestland", kommune: "Ullensvang" };
+        ins({ ...base, id: "e-pub", slug: "fjordtur", title: "Fjordtur", description: "Guidet tur på fjorden med kajakk og lunsj.", enrichment_state: "enriched", verification_status: "verified" });
+        ins({ ...base, id: "e-raw", slug: "utkast", title: "Utkast", description: "Ikke gjennomgått ennå, og derfor ikke vist.", enrichment_state: "raw", verification_status: "unverified" });
+        same([routes.opplevagentPublicPage("/opplevelse/fjordtur"), routes.opplevagentPublicPage("/opplevelse/utkast"), routes.opplevagentPublicPage("/opplevelse/finnes-ikke"), routes.opplevagentPublicPage("/tilbyder/finnes-ikke"),
+          routes.opplevagentPublicPage("/kategori/gardssalg/produsent/finnes-ikke"), routes.opplevagentPublicPage("/for-tilbydere"), routes.opplevagentPublicPage("/opplevelse/fjordtur/x")],
+          ["public", "not_public", "not_public", "not_public", "not_public", "not_a_profile_page", "not_a_profile_page"],
+          "a-30: an Opplevagent path is public only when it is a profile page that is shown today");
+        const oaStored = reqs.submitProfileRequest(db as any, "opplevagent", "lag_profil", { name: "Fjordtur Testdrift", place: "Odda", linkOrPhone: "https://fjordtur.example.no", email: "eier@fjordtur.example.no" }) as any;
+        const oaRow = () => db.prepare("SELECT * FROM profile_requests WHERE id = ?").get(oaStored.id) as any;
+        const sentBefore = sent.length;
+        const tryClose = async (profilePath: unknown) => { const r = await routes.closeProfileRequestAction(oaStored.id, { outcome: "profile_ready", notify: true, profilePath }); return [r.status, r.body.error]; };
+        same([oaStored.status, await tryClose("/Opplevelse/fjordtur"), await tryClose("/opplevelse//fjordtur"), await tryClose("https://evil.example/opplevelse/fjordtur"), await tryClose("/opplevelse/fjordtur?x=1")],
+          ["stored", [400, "profile_path"], [400, "profile_path"], [400, "profile_path"], [400, "profile_path"]], "a-31: a path that is not a plain path on the site is refused");
+        same([await tryClose("/for-tilbydere"), await tryClose("/opplevelse/utkast"), await tryClose("/opplevelse/finnes-ikke"), await tryClose(undefined), sent.length - sentBefore, oaRow().status, oaRow().reply_email],
+          [[400, "profile_path_not_a_profile_page"], [409, "profile_not_public"], [409, "profile_not_public"], [400, "profilePath_required"], 0, "open", "eier@fjordtur.example.no"],
+          "a-32: no reply is sent to a page that is not a profile page or is not public; the row stays open with its address");
+        const oaClosed = await routes.closeProfileRequestAction(oaStored.id, { outcome: "profile_ready", notify: true, profilePath: "/opplevelse/fjordtur" });
+        const oaMail = sent[sent.length - 1];
+        same([oaClosed.status, oaClosed.body.emailed, sent.length - sentBefore, oaMail?.to, oaRow().status, oaRow().reply_email, oaRow().profile_ref],
+          [200, true, 1, "eier@fjordtur.example.no", "closed", null, "/opplevelse/fjordtur"], "a-33: a public page: one reply to the submitter, the row is closed and the address deleted");
+        ok(/https:\/\/[^\s]+\/opplevelse\/fjordtur(\s|$)/.test(oaMail.textContent) && !rule7.test(oaMail.textContent), `a-34: the reply links to the page (${oaMail.textContent.slice(0, 200)})`);
+        const oaTip = reqs.submitProfileRequest(db as any, "opplevagent", "tips", { name: "Tipset Tilbyder", place: "Odda", linkOrPhone: null, email: null }) as any;
+        const tipTry = await routes.closeProfileRequestAction(oaTip.id, { outcome: "profile_ready", notify: true, profilePath: "/opplevelse/fjordtur" });
+        const noReply = await routes.closeProfileRequestAction(oaTip.id, { outcome: "no_action", profilePath: "/for-tilbydere" });
+        same([tipTry.status, tipTry.body.error, sent.length - sentBefore, noReply.status, (db.prepare("SELECT profile_ref FROM profile_requests WHERE id = ?").get(oaTip.id) as any).profile_ref],
+          [400, "no_reply_address", 1, 200, "/for-tilbydere"], "a-35: a tip has nobody to reply to; closed without a reply, any path on the site can be noted");
+      } finally {
+        try { dbFactory.__resetDbFactoryForTesting(); } catch { /* best-effort */ }
+        if (prevExpPath === undefined) delete process.env.EXPERIENCES_DB_PATH; else process.env.EXPERIENCES_DB_PATH = prevExpPath;
+        restoreModuleCache();
+      }
+    }
 
     // ── c: the check ─────────────────────────────────────────────────────
     setFlags({});
@@ -369,16 +475,56 @@ export async function runProdusentloftetP4Tests(opts: { log?: boolean } = {}): P
     const day = new Date().toISOString().slice(0, 10);
     ok((db.prepare("SELECT checks FROM ai_sjekk_daily WHERE day = ?").get(day) as any)?.checks >= 5 && Object.keys(db.prepare("SELECT * FROM ai_sjekk_daily").get() as object).join() === "day,checks",
       "c-07 (AK7): the checks are counted per day, and nothing else about them is stored");
-    same(sjekk.aiSjekkStats({ publicCounts: false, year: {} }), null, "c-08: no numbers for a profile that does not show public numbers");
+    const fullYear = { humanViews: { value: 120 }, aiDeliveries: { value: 34 }, labels: { nb: { humanViews: "siden januar", aiDeliveries: "siden januar" } } };
+    same([sjekk.aiSjekkStats({ publicCounts: false, year: fullYear }), sjekk.aiSjekkStats({ publicCounts: true, year: fullYear })?.humanViews, sjekk.aiSjekkStats({ year: { ...fullYear, humanViews: undefined } }), sjekk.aiSjekkStats(null)],
+      [null, 120, null, null], "c-08: no numbers for a profile that does not show public numbers, even when the numbers are there; none when a number is missing");
     same(sjekk.aiSjekkStats({ year: { humanViews: { value: 120 }, aiDeliveries: { value: 34 }, labels: { nb: { humanViews: "siden januar", aiDeliveries: "siden januar" } } } }),
       { humanViews: 120, humanViewsPeriod: "siden januar", aiDeliveries: 34, aiDeliveriesPeriod: "siden januar" }, "c-09: the numbers are the profile's public numbers, with their period");
-    same(snapshot.length, agentsBefore().length, "k-03 (AK6): the check changes no profile either");
+    same(agentsBefore(), snapshot, "k-03 (AK6): the check changes no profile either (every row is as it was)");
+    {
+      // The check's own limit (review, M25): sixty lookups an hour from one address.
+      let n = 0;
+      let last = 200;
+      while (n < 70 && last !== 429) { last = (await call("GET", `/api/marketplace/agents/${bare}/ai-sjekk`)).status; n++; }
+      ok(last === 429 && n > 1 && n <= 61, `c-10: the check refuses the lookups after the sixtieth from one address within the hour (refused at call ${n} here, after the ones above)`);
+    }
+    {
+      // The real wiring (review, M36–M38): this file builds its own app, so the lines that mount the routes and place the links are read from the source.
+      const indexSrc = fs.readFileSync(path.join(__dirname, "..", "index.ts"), "utf8");
+      const seoSrc = fs.readFileSync(path.join(__dirname, "seo.ts"), "utf8");
+      const oaSrc = fs.readFileSync(path.join(__dirname, "experiences-seo.ts"), "utf8");
+      const at = (needle: string) => indexSrc.indexOf(needle);
+      ok(at('app.get(["/selger", "/selger.html"], serveSelgerWithFlags);') > 0 && at('app.get(["/selger", "/selger.html"], serveSelgerWithFlags);') < at("app.use(express.static(path.join(__dirname, \"public\")"),
+        "w-01: index.ts serves /selger with the switches, before the static files");
+      ok(at('app.use("/api/marketplace", rfbAiSjekkRoutes);') > 0 && at('app.use("/api/marketplace", rfbAiSjekkRoutes);') < at('app.use("/api/marketplace", marketplaceRoutes);'), "w-02: index.ts mounts the check's route, before the marketplace routes");
+      ok(at('app.use("/", createProfileRequestsRouter("rfb", rfbProfileRequestPage));') > 0 && at('app.use("/admin/profile-requests", adminLimiter, adminProfileRequestsRouter);') > 0
+        && oaSrc.includes('router.use(createProfileRequestsRouter("opplevagent", '), "w-03: the forms of both sites and the admin queue are mounted");
+      ok(seoSrc.includes("${rfbFooterTipsLinkHtml(lang") && seoSrc.includes('${rfbSearchTipsHtml(lang === "en" ? "en" : "no", q)}')
+        && (oaSrc.match(/opplevagentEntryLinksHtml\(/g) || []).length === 2 && oaSrc.includes("opplevagentEntryLinksHtml({ selfRegisterPath: null, q })"),
+        "w-04: the footer link, the link under an empty search (with the search text) and Opplevagent's two link lines are placed in the pages");
+    }
 
     // ── s: /selger ───────────────────────────────────────────────────────
     const raw = fs.readFileSync(path.join(__dirname, "..", "public", "selger.html"), "utf8");
     setFlags({});
     same((await call("GET", "/selger")).text, "FELL THROUGH", "s-01: off: /selger is passed on to the file as it is");
-    ok(sjekk.selgerHtmlWithFlags(raw, {}) === raw || !sjekk.selgerHtmlWithFlags(raw, {}).includes('"aiSjekk":true'), "s-02: off: no switch is written into the page");
+    const sjekkOn = { RFB_AI_SJEKK_ENABLED: "1" };
+    const formsOn = { RFB_PROFILE_REQUESTS_ENABLED: "1" };
+    const bothOn = { ...sjekkOn, ...formsOn };
+    same([sjekk.selgerFlags({}), Object.keys(sjekk.selgerFlags(formsOn).texts), "makeProfile" in sjekk.selgerFlags(sjekkOn).texts, "title" in sjekk.selgerFlags(sjekkOn).texts],
+      [{ aiSjekk: false, profileRequests: false, texts: {} }, ["makeProfile"], false, true], "s-02: the page is given the texts of the switches that are on, and no others");
+    // Review finding S1: the file that is served while the switches are off holds none of the texts.
+    const flat = (v: unknown): string[] => (typeof v === "string" ? [v] : v && typeof v === "object" ? Object.values(v as object).flatMap(flat) : []);
+    const newTexts = flat(sjekk.selgerFlags(bothOn).texts);
+    const phrases = newTexts.flatMap((t) => t.split("{navn}")).map((t) => t.replace(/^[\s.:]+|[\s.:]+$/g, "")).filter((t) => t.includes(" "));
+    const alreadyThere = ["Med i AI-søk", "Vi fant ikke"]; // on main: a label in the owner's dashboard, and the start of another sentence («Vi fant ikke noe å fylle ut automatisk»)
+    same([newTexts.length, phrases.filter((t) => !alreadyThere.includes(t)).filter((t) => raw.includes(t)), ["Sidevisninger", "Se kortet", "Henter …", "Ta over profilen", "Registrer deg selv", "tar to minutter"].filter((t) => raw.includes(t))],
+      [19, [], []], "s-02b (review S1): selger.html itself holds none of the texts of the check or of the link to the form");
+    ok(phrases.includes("Se hva AI-assistenter får vite om gården din") && phrases.includes("Dette får en AI-assistent når noen spør om") && phrases.includes("Da står du ikke oppført ennå")
+      && phrases.includes("La oss lage profilen for deg") && phrases.includes("Det er gratis og tar to minutter"), "s-02c: the texts that are looked for are the draft's");
+    const line = sjekk.selgerFlagsScript({ ...bothOn });
+    ok(line.startsWith(`<script>${sjekk.SELGER_FLAGS_MARK}={`) && line.endsWith("};</script>") && !line.slice(8, -9).includes("<") && JSON.stringify(JSON.parse(line.slice(`<script>${sjekk.SELGER_FLAGS_MARK}=`.length, -10))) === JSON.stringify(sjekk.selgerFlags(bothOn)),
+      "s-02d: the line is the switches and the texts as JSON, with no «<» inside the script");
     setFlags({ RFB_AI_SJEKK_ENABLED: true });
     const served = await call("GET", "/selger");
     ok(served.status === 200 && served.text.includes(sjekk.SELGER_FLAGS_MARK) && /"aiSjekk":true/.test(served.text) && /"profileRequests":false/.test(served.text)
@@ -394,7 +540,7 @@ export async function runProdusentloftetP4Tests(opts: { log?: boolean } = {}): P
       return jsonResponse({ success: false }, 404);
     };
     const cardBody = { success: true, agentId: bare, name: "Testgården <i>Uteneier</i>", city: "Lom", claimed: false, card: "# Testgården <b>Uteneier</b>\n📍 Lom", missing: ["products", "phone"], stats: { humanViews: 1200, humanViewsPeriod: "siden januar", aiDeliveries: 340, aiDeliveriesPeriod: "siden januar" } };
-    const flagsOn = "var __SELGER_FLAGS = { aiSjekk: true, profileRequests: true };\n";
+    const flagsOn = `var __SELGER_FLAGS = ${JSON.stringify(sjekk.selgerFlags(bothOn))};\n`;
     {
       const page = runPage(flagsOn + script, pageFetch(matches, cardBody), { pathname: "/selger" });
       same([page.el("findTitle").textContent, page.el("findLede").textContent, page.el("btnFind").textContent],
@@ -405,6 +551,7 @@ export async function runProdusentloftetP4Tests(opts: { log?: boolean } = {}): P
       const panel = page.el("aiSjekkSlot").innerHTML;
       ok(fetched.some((u) => u.endsWith(`/agents/${bare}/ai-sjekk`)), "s-11: one hit: the page fetches the card for it at once");
       ok(panel.includes("# Testgården &lt;b&gt;Uteneier&lt;/b&gt;") && !panel.includes("<b>Uteneier</b>"), "s-12: the card is shown as text (markup in it is escaped)");
+      ok(panel.includes("Dette får en AI-assistent når noen spør om Testgården &lt;i&gt;Uteneier&lt;/i&gt;:") && !panel.includes("<i>Uteneier</i>"), "s-12b: the name in the line above the card is text");
       const panelText = visibleText(panel);
       ok(panelText.includes("Dette mangler: varer, telefon") && panelText.includes("Det er gratis og tar to minutter.") && panel.includes('id="btnAiSjekkClaim">Ta over profilen</button>'),
         `s-13 (T10): «Dette mangler», the button «Ta over profilen» and «Det er gratis og tar to minutter.» (${panelText.slice(-160)})`);
@@ -414,6 +561,8 @@ export async function runProdusentloftetP4Tests(opts: { log?: boolean } = {}): P
       ok(list.includes("Testgården &lt;i&gt;Uteneier&lt;/i&gt;") && !list.includes("<i>Uteneier</i>") && list.includes(`data-sjekk-id="${bare}"`) && list.includes("Se kortet"), "s-16: the hit is listed as text, with «Se kortet»");
       ok(/href="\/lag-profilen\?navn=Testg%C3%A5rden&amp;sted="[^>]*>La oss lage profilen for deg<\/a>/.test(list), "s-17: under the hits: «La oss lage profilen for deg», with the search filled in");
       same(page.context.claimSource, "organic", "s-18: before the button: the source of a take-over is the ordinary one");
+      same([page.context.aiSjekkClaimSource(bare, "organic"), page.context.aiSjekkClaimSource("another-id", "organic")], ["ai_sjekk", "organic"],
+        "s-18b (AK7): the ordinary button in the list also counts as the check for a profile whose card was shown, and not for another");
       page.el("btnAiSjekkClaim").click();
       await settle();
       same(page.context.claimSource, "ai_sjekk", "s-19 (AK7): a take-over started from the check is marked as such");
@@ -432,7 +581,36 @@ export async function runProdusentloftetP4Tests(opts: { log?: boolean } = {}): P
         `s-22: the second choice, «La oss lage profilen for deg», carries the name and the place, escaped (${extra.slice(0, 200)})`);
     }
     {
-      const page = runPage("var __SELGER_FLAGS = { aiSjekk: true, profileRequests: false };\n" + script, pageFetch([], cardBody), { pathname: "/selger" });
+      // Review finding S3: the card an assistant gets ends with a link whose address has «utm_medium=mcp». The page shows the link by its label.
+      const real = mcp.buildLokalInfoCard(bare)!.text;
+      ok(/\[[^\]]+\]\(https?:\/\/[^)]*utm_medium=mcp[^)]*\)/.test(real), "s-26a: the tool answer has a link with «utm_medium=mcp» in its address (what the page must not show as text)");
+      const evil = "\n[klikk](https://a.example/x?y=1\"onmouseover=\"z) [js](javascript:alert(1)) [<img src=x>](https://b.example/p)";
+      const page = runPage(flagsOn + script, pageFetch(matches, { ...cardBody, card: real + evil }), { pathname: "/selger" });
+      page.el("findName").value = "Testgården";
+      page.el("btnFind").click();
+      await settle();
+      const panel = page.el("aiSjekkSlot").innerHTML;
+      const shown = visibleText(panel);
+      ok(!rule7.test(shown), `s-26 (review S3): nothing from rule 7 in what the producer reads in the check (${(shown.match(rule7) || [""])[0]})`);
+      const vcard = /<a href="(https?:\/\/[^"?]+\/vcard)" target="_blank" rel="noopener">([^<]+)<\/a>/.exec(panel);
+      ok(!!vcard && /vCard/.test(vcard[2]) && !/utm_|mcp/i.test(vcard[1]), `s-27: the contact-card link is shown by its label and leads to the address without the tracking part (${vcard?.[1]})`);
+      ok(panel.includes('<a href="https://a.example/x" target="_blank" rel="noopener">klikk</a>') && !panel.includes("onmouseover=\"") && panel.includes("[js](javascript:alert(1))")
+        && panel.includes("&lt;img src=x&gt;") && !panel.includes("<img"), "s-28: a link in a card cannot add an attribute or markup, and only http(s) addresses become links");
+      same(mcp.buildLokalInfoCard(bare)!.text, real, "s-29: the tool answer itself is not changed by the page");
+    }
+    {
+      // Review note 2: the check says no (the hourly limit, an error): the page says so.
+      for (const [label, respond] of [["429", async () => jsonResponse({ success: false, error: "For mange oppslag" }, 429)], ["a broken answer", async () => { throw new Error("offline"); }]] as Array<[string, () => Promise<unknown>]>) {
+        const page = runPage(flagsOn + script, async (url: string) => (String(url).includes("/find-match") ? jsonResponse({ success: true, matches }) : respond()), { pathname: "/selger" });
+        page.el("findName").value = "Testgården";
+        page.el("btnFind").click();
+        await settle();
+        same(visibleText(page.el("aiSjekkSlot").innerHTML), "Vi fikk ikke hentet kortet akkurat nå. Prøv igjen om litt.", `s-30: ${label} from the check: a line says the card could not be fetched`);
+        same(page.context.aiSjekkClaimSource(bare, "organic"), "organic", `s-30b: ${label}: no card was shown, so a take-over is not counted as the check`);
+      }
+    }
+    {
+      const page = runPage(`var __SELGER_FLAGS = ${JSON.stringify(sjekk.selgerFlags(sjekkOn))};\n` + script, pageFetch([], cardBody), { pathname: "/selger" });
       page.el("findName").value = "Ingen Gård";
       page.el("btnFind").click();
       await settle();

@@ -267,26 +267,37 @@ const QUEUE_LABEL: Record<ProfileRequestPlatform, string> = {
   opplevagent: "Forespørsler og tips, Opplevagent",
 };
 
-/** One entry per platform whose forms are switched on. null when the table is missing in this database. */
+/**
+ * One entry per platform whose forms are switched on, and one per platform
+ * that still has open rows although its forms are switched off: the people
+ * who sent them were told they would get an answer, and switching the forms
+ * off (the rollback) does not answer them. A platform with the switch off and
+ * no open rows gives no entry, so the report is as before until the forms
+ * have been used. null when the table is missing in this database while a
+ * form is switched on.
+ */
 export function profileRequestQueueAges(db: Database.Database, now: Date = new Date(), env: NodeJS.ProcessEnv = process.env): ProfileRequestQueueAge[] | null {
-  const platforms = (["rfb", "opplevagent"] as const).filter((p) => profileRequestsEnabled(p, env));
   try {
-    return platforms.map((platform) => {
+    const out: ProfileRequestQueueAge[] = [];
+    for (const platform of ["rfb", "opplevagent"] as const) {
       const row = db.prepare(`SELECT COUNT(*) AS n, MIN(created_at) AS oldest FROM profile_requests WHERE platform = ? AND status = 'open'`).get(platform) as { n: number; oldest: string | null };
       const open = Number(row?.n ?? 0);
+      if (open === 0 && !profileRequestsEnabled(platform, env)) continue;
       const oldest = open > 0 ? row?.oldest ?? null : null;
       const days = oldest ? businessDaysSince(oldest, now) : null;
-      return { platform, open, oldest_created_at: oldest, oldest_business_days: days, overdue: isProfileRequestOverdue(days) };
-    });
+      out.push({ platform, open, oldest_created_at: oldest, oldest_business_days: days, overdue: isProfileRequestOverdue(days) });
+    }
+    return out;
   } catch {
-    return null;
+    // No table: unknown while a form is switched on; nothing to report while both are off (as before the forms existed).
+    return (["rfb", "opplevagent"] as const).some((p) => profileRequestsEnabled(p, env)) ? null : [];
   }
 }
 
 /**
  * The queue's lines in the morning report, in the form the two review queues
  * have there, and one finding per platform with a row older than the limit.
- * No lines at all while both switches are off.
+ * No lines at all while both switches are off and no row is open.
  */
 export function profileRequestDigestLines(ages: ProfileRequestQueueAge[] | null): { lines: string[]; findings: string[] } {
   const lines: string[] = [];

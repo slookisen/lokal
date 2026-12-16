@@ -2420,7 +2420,7 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
         ? `<div class="results-grid">${resultCards}</div>`
         : `<div style="text-align:center;padding:48px 0;color:var(--g500);">
             ${emptyLine}
-            <p style="margin-top:8px;"><a href="${localizedPath("/", lang)}">${lang === "en" ? "Try a different search" : "Pr\u00f8v et annet s\u00f8k"}</a></p>${rfbSearchTipsHtml(lang === "en" ? "en" : "no")}
+            <p style="margin-top:8px;"><a href="${localizedPath("/", lang)}">${lang === "en" ? "Try a different search" : "Pr\u00f8v et annet s\u00f8k"}</a></p>${rfbSearchTipsHtml(lang === "en" ? "en" : "no", q)}
           </div>`
       }
     </section>

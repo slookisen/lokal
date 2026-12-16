@@ -849,8 +849,9 @@ export function buildDailyDigest(now: Date = new Date()): { subject: string; tex
   lines.push("GJENNOMGANGSKØER (nattjobben)");
   lines.push(...queueDigest.lines);
   // «Produsentløftet» P4: the queue of profile requests and tips, per platform
-  // whose forms are switched on (no line while both switches are off). A row
-  // older than three working days is a finding.
+  // whose forms are switched on or that still has open rows (no line while
+  // both switches are off and nothing is open). A row older than three
+  // working days is a finding, also after the forms are switched off.
   const requestAges = profileRequestQueueAges(getDb(), now);
   const requestDigest = requestAges !== null && requestAges.length === 0 ? { lines: [], findings: [] } : profileRequestDigestLines(requestAges);
   lines.push(...requestDigest.lines);

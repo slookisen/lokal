@@ -3072,22 +3072,43 @@
     // ═══════════ «Produsentløftet» P4: the check and the two easier ways in ═══════════
     // window.__SELGER_FLAGS is written by the server (routes/rfb-ai-sjekk.ts)
     // only while RFB_AI_SJEKK_ENABLED or RFB_PROFILE_REQUESTS_ENABLED is on.
-    // Without it every branch below is skipped and the page is as before.
+    // It carries the switches AND every text the branches below show: this
+    // file holds none of them, so the page that is served while the switches
+    // are off has no text that is not approved. Without the object every
+    // branch below is skipped and the page is as before.
     var SELGER_FLAGS = window.__SELGER_FLAGS || {};
-    var FIND_BTN_TEXT = SELGER_FLAGS.aiSjekk ? 'Sjekk' : 'Sjekk registeret';
-    var AI_SJEKK_MISSING = { opening_hours: 'åpningstider', products: 'varer', phone: 'telefon', description: 'beskrivelse' };
+    var SELGER_T = SELGER_FLAGS.texts || {};
+    var FIND_BTN_TEXT = SELGER_FLAGS.aiSjekk ? SELGER_T.button : 'Sjekk registeret';
+    // The profiles whose card has been shown: a take-over of one of them comes from the check.
+    var aiSjekkShown = {};
 
     if (SELGER_FLAGS.aiSjekk) {
-      document.getElementById('findTitle').textContent = 'Se hva AI-assistenter får vite om gården din';
-      document.getElementById('findLede').textContent = 'Skriv navnet på gården, butikken eller bedriften.';
+      document.getElementById('findTitle').textContent = SELGER_T.title;
+      document.getElementById('findLede').textContent = SELGER_T.lede;
       document.getElementById('btnFind').textContent = FIND_BTN_TEXT;
     }
 
-    // «La oss lage profilen for deg»: the form gets the name and the place the visitor searched for.
+    // The link to the form: it gets the name and the place the visitor searched for.
     function lagProfilLinkHtml(name, city) {
       if (!SELGER_FLAGS.profileRequests) return '';
       var href = '/lag-profilen?navn=' + encodeURIComponent(name || '') + '&sted=' + encodeURIComponent(city || '');
-      return '<a class="btn btn-secondary" data-lag-profil="1" href="' + escHtml(href) + '" style="font-size:0.9rem;margin-left:0.5rem;">La oss lage profilen for deg</a>';
+      return '<a class="btn btn-secondary" data-lag-profil="1" href="' + escHtml(href) + '" style="font-size:0.9rem;margin-left:0.5rem;">' + escHtml(SELGER_T.makeProfile) + '</a>';
+    }
+
+    // AK7: a take-over of a profile whose card was shown comes from the check,
+    // also when the visitor uses the ordinary button in the list.
+    function aiSjekkClaimSource(agentId, current) {
+      return aiSjekkShown[agentId] ? 'ai_sjekk' : current;
+    }
+
+    // The card as the page shows it: the text an assistant gets, escaped. A
+    // link written as [label](address) is shown by its label, the way an
+    // assistant shows it, and leads to the address without its tracking part
+    // (a person who opens it from here is not an assistant).
+    function aiSjekkCardHtml(text) {
+      return escHtml(text).replace(/\[([^\[\]\n]{1,120})\]\((https?:\/\/[^\s()<>]+)\)/g, function(_all, label, url) {
+        return '<a href="' + url.split('?')[0].split('#')[0] + '" target="_blank" rel="noopener">' + label + '</a>';
+      });
     }
 
     function aiSjekkNumber(n) {
@@ -3097,22 +3118,22 @@
     // The panel under the hits: the card an AI assistant gets, what it lacks, and the way to take the profile over.
     function aiSjekkPanelHtml(d) {
       var html = '<div id="aiSjekkPanel" data-agent-id="' + escHtml(d.agentId) + '" style="margin-top:1rem;padding:1rem;background:#fff;border:2px solid var(--forest);border-radius:12px;">'
-        + '<p style="font-weight:600;color:var(--forest);margin-bottom:0.5rem;">Dette får en AI-assistent når noen spør om ' + escHtml(d.name) + ':</p>'
-        + '<pre id="aiSjekkCard" style="white-space:pre-wrap;overflow-wrap:anywhere;font-family:inherit;font-size:0.9rem;line-height:1.5;background:var(--gray-50);border:1px solid var(--gray-200);border-radius:8px;padding:0.75rem;margin:0 0 0.75rem;max-height:24rem;overflow:auto;">' + escHtml(d.card) + '</pre>';
+        + '<p id="aiSjekkLead" style="font-weight:600;color:var(--forest);margin-bottom:0.5rem;">' + escHtml(String(SELGER_T.cardLead).replace('{navn}', d.name || '')) + '</p>'
+        + '<pre id="aiSjekkCard" style="white-space:pre-wrap;overflow-wrap:anywhere;font-family:inherit;font-size:0.9rem;line-height:1.5;background:var(--gray-50);border:1px solid var(--gray-200);border-radius:8px;padding:0.75rem;margin:0 0 0.75rem;max-height:24rem;overflow:auto;">' + aiSjekkCardHtml(d.card) + '</pre>';
       if (d.stats) {
         html += '<p id="aiSjekkStats" style="color:var(--gray-500);font-size:0.85rem;margin-bottom:0.75rem;">'
-          + 'Sidevisninger: ' + escHtml(aiSjekkNumber(d.stats.humanViews)) + (d.stats.humanViewsPeriod ? ' (' + escHtml(d.stats.humanViewsPeriod) + ')' : '')
-          + ' · Med i AI-søk: ' + escHtml(aiSjekkNumber(d.stats.aiDeliveries)) + (d.stats.aiDeliveriesPeriod ? ' (' + escHtml(d.stats.aiDeliveriesPeriod) + ')' : '')
+          + escHtml(SELGER_T.views) + ': ' + escHtml(aiSjekkNumber(d.stats.humanViews)) + (d.stats.humanViewsPeriod ? ' (' + escHtml(d.stats.humanViewsPeriod) + ')' : '')
+          + ' · ' + escHtml(SELGER_T.aiSearch) + ': ' + escHtml(aiSjekkNumber(d.stats.aiDeliveries)) + (d.stats.aiDeliveriesPeriod ? ' (' + escHtml(d.stats.aiDeliveriesPeriod) + ')' : '')
           + '</p>';
       }
-      var missing = (d.missing || []).map(function(k) { return AI_SJEKK_MISSING[k]; }).filter(Boolean);
+      var missing = (d.missing || []).map(function(k) { return (SELGER_T.missing || {})[k]; }).filter(Boolean);
       if (missing.length) {
-        html += '<p id="aiSjekkMissing" style="margin-bottom:0.75rem;"><strong>Dette mangler:</strong> ' + escHtml(missing.join(', ')) + '</p>';
+        html += '<p id="aiSjekkMissing" style="margin-bottom:0.75rem;"><strong>' + escHtml(SELGER_T.missingLead) + '</strong> ' + escHtml(missing.join(', ')) + '</p>';
       }
       if (!d.claimed) {
         html += '<div style="display:flex;align-items:center;gap:0.75rem;flex-wrap:wrap;">'
-          + '<button class="btn btn-primary" id="btnAiSjekkClaim">Ta over profilen</button>'
-          + '<span style="color:var(--gray-500);font-size:0.9rem;">Det er gratis og tar to minutter.</span>'
+          + '<button class="btn btn-primary" id="btnAiSjekkClaim">' + escHtml(SELGER_T.takeOver) + '</button>'
+          + '<span style="color:var(--gray-500);font-size:0.9rem;">' + escHtml(SELGER_T.free) + '</span>'
           + '</div>';
       }
       return html + '</div>';
@@ -3121,11 +3142,15 @@
     async function showAiSjekk(agentId, isClaimed) {
       var slot = document.getElementById('aiSjekkSlot');
       if (!slot) return;
-      slot.innerHTML = '<p style="color:var(--gray-500);font-size:0.9rem;margin-top:1rem;">Henter …</p>';
+      var failed = '<p id="aiSjekkFailed" role="status" style="color:var(--gray-500);font-size:0.9rem;margin-top:1rem;">' + escHtml(SELGER_T.cardFailed) + '</p>';
+      slot.innerHTML = '<p style="color:var(--gray-500);font-size:0.9rem;margin-top:1rem;">' + escHtml(SELGER_T.loading) + '</p>';
       try {
         var resp = await fetch(API + '/agents/' + encodeURIComponent(agentId) + '/ai-sjekk');
-        var d = await resp.json();
-        if (!resp.ok || !d || !d.success) { slot.innerHTML = ''; return; }
+        var d = null;
+        try { d = await resp.json(); } catch (e) { d = null; }
+        // The check answered no (the hourly limit, a profile that is not shown, an error): say so instead of an empty space.
+        if (!resp.ok || !d || !d.success) { slot.innerHTML = failed; return; }
+        aiSjekkShown[d.agentId] = true;
         // «Eid» in the list means somebody has taken the profile over: no take-over button then.
         if (isClaimed) d.claimed = true;
         slot.innerHTML = aiSjekkPanelHtml(d);
@@ -3138,7 +3163,7 @@
           });
         }
       } catch (err) {
-        slot.innerHTML = '';
+        slot.innerHTML = failed;
       }
     }
 
@@ -3175,9 +3200,9 @@
             var claimBtn = m.isClaimed
               ? '<span style="color:var(--gray-500);font-size:0.85rem;">Denne er allerede eid av noen</span>'
               : '<button class="btn btn-primary" style="padding:6px 16px;font-size:0.85rem;" data-claim-id="' + escHtml(m.id) + '" data-claim-name="' + escHtml(m.name || '') + '">Dette er min butikk</button>';
-            // P4: «Se kortet» opens the check for this profile (only while the check is switched on).
+            // P4: a button that opens the check for this profile (only while the check is switched on).
             if (SELGER_FLAGS.aiSjekk) {
-              claimBtn += '<button class="btn btn-secondary" style="padding:6px 16px;font-size:0.85rem;margin-top:6px;display:block;" data-sjekk-id="' + escHtml(m.id) + '" data-sjekk-claimed="' + (m.isClaimed ? '1' : '') + '">Se kortet</button>';
+              claimBtn += '<button class="btn btn-secondary" style="padding:6px 16px;font-size:0.85rem;margin-top:6px;display:block;" data-sjekk-id="' + escHtml(m.id) + '" data-sjekk-claimed="' + (m.isClaimed ? '1' : '') + '">' + escHtml(SELGER_T.showCard) + '</button>';
             }
 
             matchList.innerHTML += '<div style="display:flex;align-items:center;justify-content:space-between;padding:1rem;background:var(--gray-50);border-radius:12px;margin-bottom:0.5rem;border:1px solid var(--gray-200);">'
@@ -3211,6 +3236,7 @@
             btn.addEventListener('click', function() {
               var agentId = this.getAttribute('data-claim-id');
               var agentName = this.getAttribute('data-claim-name');
+              claimSource = aiSjekkClaimSource(agentId, claimSource);
               startClaimFlow(agentId, agentName);
             });
           });
@@ -3228,9 +3254,9 @@
           noMatch.classList.remove('hidden');
           // P4 (T10 without a hit): the two ways in.
           if (SELGER_FLAGS.aiSjekk) {
-            document.getElementById('findNoMatchTitle').textContent = 'Vi fant ikke ' + name + '. Da står du ikke oppført ennå.';
+            document.getElementById('findNoMatchTitle').textContent = String(SELGER_T.notFound).replace('{navn}', name);
             document.getElementById('findNoMatchText').classList.add('hidden');
-            document.getElementById('btnShowRegForm').textContent = 'Registrer deg selv';
+            document.getElementById('btnShowRegForm').textContent = SELGER_T.selfRegister;
           }
           document.getElementById('findNoMatchExtra').innerHTML = lagProfilLinkHtml(name, city);
         }

@@ -31,6 +31,8 @@ export interface RequestFormText {
   full: string;
   /** The Turnstile check failed. */
   captcha: string;
+  /** More submissions from one address within the hour than the form takes. */
+  limit: string;
   back: { href: string; label: string };
 }
 
@@ -48,6 +50,7 @@ const T11_RFB: RequestFormText = {
   thanksBody: "Vi har fått forespørselen. Vi svarer deg på e-post når profilen er klar.",
   full: "Vi har mange forespørsler akkurat nå. Prøv igjen om noen dager, eller registrer deg selv.",
   captcha: "Vi klarte ikke å bekrefte at du er et menneske. Prøv igjen.",
+  limit: "Du har sendt mange skjemaer på kort tid. Prøv igjen om en time.",
   back: { href: "/selger", label: "Tilbake" },
 };
 
@@ -61,6 +64,7 @@ const T12_RFB: Record<RequestLang, RequestFormText> = {
     thanksBody: "Vi sjekker om produsenten kan stå her.",
     full: "Vi har mange tips akkurat nå. Prøv igjen om noen dager.",
     captcha: "Vi klarte ikke å bekrefte at du er et menneske. Prøv igjen.",
+    limit: "Du har sendt mange skjemaer på kort tid. Prøv igjen om en time.",
     back: { href: "/sok", label: "Tilbake til søket" },
   },
   en: {
@@ -72,6 +76,7 @@ const T12_RFB: Record<RequestLang, RequestFormText> = {
     thanksBody: "We will check whether the producer can be listed here.",
     full: "We have many tips right now. Please try again in a few days.",
     captcha: "We could not confirm that you are a person. Please try again.",
+    limit: "You have sent many forms in a short time. Please try again in an hour.",
     back: { href: "/en/sok", label: "Back to the search" },
   },
 };
