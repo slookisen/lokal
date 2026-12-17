@@ -23,6 +23,7 @@ import { parseUserAgent, MIN_HUMAN_REFERRAL_COUNT } from "../services/analytics-
 import { readHumanReferralStrip, samtalerHtmlCacheFor } from "../services/samtaler-strip";
 import type { HumanReferralPattern } from "../services/analytics-service";
 import { companyFooterLineHtml } from "../services/company-legal";
+import { isRfbForsideV2Enabled, HVORDAN_DET_FUNGERER_PATH, V2_FOOTER_TAGLINE } from "./rfb-forside-v2";
 
 const router = Router();
 
@@ -727,14 +728,14 @@ function chatShell(
     <div class="nav-links">
       <a href="/samtaler">Samtaler</a>
       <a href="/sok">S&oslash;k</a>
-      <a href="/teknologi">Hvordan det fungerer</a>
+      <a href="${isRfbForsideV2Enabled() ? HVORDAN_DET_FUNGERER_PATH : "/teknologi"}">Hvordan det fungerer</a>
     </div>
   </nav>
   ${content}
   <footer class="ft">
     <div class="ft-inner">
       <div class="ft-brand">Rett fra Bonden</div>
-      <div class="ft-desc">Agent-til-agent samtaler &mdash; AI som snakker med AI for &aring; finne lokal mat.</div>
+      <div class="ft-desc">${isRfbForsideV2Enabled() ? escapeHtml(V2_FOOTER_TAGLINE.no) : "Agent-til-agent samtaler &mdash; AI som snakker med AI for &aring; finne lokal mat."}</div>
       <div class="ft-company">${companyFooterLineHtml("nb", { contactHref: "/kontakt" })}</div>
     </div>
   </footer>

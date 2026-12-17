@@ -27,6 +27,7 @@ import { companyFooterLineHtml, companyOperatorSentence } from "../services/comp
 import { debioProcessText } from "../services/debio-approval";
 import { isForProdusenterPageEnabled } from "./rfb-for-produsenter";
 import { FRONT_PAGE_FAQ_ANCHOR } from "./front-page-faq";
+import { isRfbForsideV2Enabled } from "./rfb-forside-v2";
 
 /** ONE catalog number for every RFB discovery document (services/honest-count.ts); falls back to the list the handler already holds. */
 function rfbCatalogCount(fallback: number): number {
@@ -59,7 +60,7 @@ const BASE_URL = process.env.BASE_URL || "https://rettfrabonden.com";
 export function rfbFaqLlmsLines(): string {
   if (!isForProdusenterPageEnabled()) return "";
   return `
-- [Spørsmål og svar](${BASE_URL}/#${FRONT_PAGE_FAQ_ANCHOR}): Spørsmål og svar for kjøpere og produsenter på forsiden
+- [Spørsmål og svar](${BASE_URL}/#${FRONT_PAGE_FAQ_ANCHOR}): ${isRfbForsideV2Enabled() ? "Spørsmål og svar på forsiden" : "Spørsmål og svar for kjøpere og produsenter på forsiden"}
 - [For produsenter](${BASE_URL}/for-produsenter): Slik fungerer Rett fra Bonden for produsenter, med spørsmål og svar`;
 }
 

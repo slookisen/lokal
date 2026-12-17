@@ -149,8 +149,8 @@ export function v2PeriodText(lang: V2Lang, since: string | null, sinceLabel: str
 
 /** The footer's first line with the flag on: no trade words. */
 export const V2_FOOTER_TAGLINE: Record<V2Lang, string> = {
-  no: "Vi gjør norske matprodusenter synlige for AI-assistenter og for folk som søker selv, så kundene finner deg når de spør.",
-  en: "We make Norwegian food producers visible to AI assistants and to people who search themselves, so customers find you when they ask.",
+  no: "Vi gjør norske matprodusenter synlige for AI-assistenter og for folk som søker selv, så kundene kan finne deg når de spør.",
+  en: "We make Norwegian food producers visible to AI assistants and to people who search themselves, so customers can find you when they ask.",
 };
 
 export const V2_FOOTER_LABELS: Record<V2Lang, { technology: string; aiConnection: string; networks: string; allNetworks: string; channels: string; browse: string }> = {
@@ -299,9 +299,9 @@ export const RFB_FORSIDE_V2_CSS = `
   .v2-q { background: var(--white); border: 1px solid var(--g200); border-radius: 16px; padding: 16px 20px; }
   .v2-q .sh-label { margin-bottom: 4px; }
   .v2-q h2 { font-size: 1.15rem; font-weight: 800; color: var(--charcoal); margin-bottom: 10px; }
-  .v2-q blockquote { font-size: 1.02rem; font-weight: 600; color: var(--charcoal); border-left: 3px solid var(--green-700); padding-left: 12px; margin: 0 0 12px; overflow-wrap: anywhere; }
+  .v2-q blockquote { font-size: 1.02rem; font-weight: 600; color: var(--charcoal); border-left: 3px solid var(--green-700); padding-left: 12px; margin: 0 0 12px; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
   .v2-q-ans-label { font-size: 0.74rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.6px; color: var(--green-700); margin-bottom: 3px; }
-  .v2-q-ans { font-size: 0.9rem; color: var(--g700); margin-bottom: 8px; overflow-wrap: anywhere; }
+  .v2-q-ans { font-size: 0.9rem; color: var(--g700); margin-bottom: 8px; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
   .v2-q-note { font-size: 0.78rem; color: var(--g500); margin-bottom: 10px; }
   .v2-q-links { display: flex; flex-wrap: wrap; gap: 14px; font-size: 0.86rem; font-weight: 600; }
   .v2-prod { max-width: 1148px; margin: 0 auto; padding: 16px 24px 14px; }
@@ -347,7 +347,7 @@ function numbersLine(i: RfbForsideV2Input, T: RfbForsideV2Text): string {
     esc(T.numbersPlaces(fmt(i.places))),
   ];
   if (i.ai) parts.push(esc(T.numbersAi(i.ai.valueText, v2PeriodText(i.lang, i.ai.since, i.ai.sinceLabel))));
-  return `<p class="v2-numbers" data-v2="tall">${parts.join(" &middot; ")}<a href="${esc(i.slikTellerViHref)}">${esc(T.numbersLink)}</a></p>`;
+  return `<p class="v2-numbers" data-v2="tall">${parts.join(" &middot; ")} <a href="${esc(i.slikTellerViHref)}">${esc(T.numbersLink)}</a></p>`;
 }
 
 /** Part 4: the producer band. The number sentence is T5; without a number the sentence about it falls away. */
@@ -420,7 +420,7 @@ export function renderRfbForsideV2(i: RfbForsideV2Input): string {
           <div class="v2-q-ans-label">${esc(T.questionAnswerLabel)}</div>
           <p class="v2-q-ans">${esc(q.answer)}</p>
           <p class="v2-q-note">${esc(T.questionNote)}</p>
-          <div class="v2-q-links"><a href="${esc(q.href)}">${esc(T.questionOne)}</a><a href="${esc(i.samtalerHref)}">${esc(T.questionAll)} &rarr;</a></div>
+          <div class="v2-q-links"><a href="${esc(q.href)}" rel="nofollow">${esc(T.questionOne)}</a><a href="${esc(i.samtalerHref)}">${esc(T.questionAll)} &rarr;</a></div>
         </aside>`
     : "";
 
@@ -608,15 +608,25 @@ export interface HvordanInput {
   chatgptUrl: string;
   claudeUrl: string;
   technologyHref: string;
+  /** The guide for buyers (/guide-mat-ai). The old front page linked it from its questions for buyers. */
+  guideHref: string;
 }
 
-const HOW_TEXT: Record<V2Lang, { lede: string; search: string; ai: string; technology: string; description: string }> = {
+/** The two other sites of the company. The old front page linked them under a line with a trade word. */
+export const V2_SISTER_SITES: ReadonlyArray<{ href: string; label: string }> = [
+  { href: "https://finn-tannlege.com", label: "finn-tannlege.com" },
+  { href: "https://opplevagent.no", label: "opplevagent.no" },
+];
+
+const HOW_TEXT: Record<V2Lang, { lede: string; search: string; ai: string; technology: string; description: string; guide: string; sisters: string }> = {
   no: {
     lede: "Rett fra Bonden er en katalog over norske matprodusenter. Du søker selv, eller du spør AI-assistenten din.",
     search: "Søk etter mat",
     ai: "Du kan også spørre AI-assistenten din:",
     technology: "For utviklere: slik er tjenesten bygget",
     description: "Slik finner du lokal mat med Rett fra Bonden, i tre trinn.",
+    guide: "Guide: slik spør du AI-assistenten din om lokal mat",
+    sisters: "Fra samme selskap:",
   },
   en: {
     lede: "Rett fra Bonden is a catalogue of Norwegian food producers. You search yourself, or you ask your AI assistant.",
@@ -624,6 +634,8 @@ const HOW_TEXT: Record<V2Lang, { lede: string; search: string; ai: string; techn
     ai: "You can also ask your AI assistant:",
     technology: "For developers: how the service is built",
     description: "How to find local food with Rett fra Bonden, in three steps.",
+    guide: "Guide: how to ask your AI assistant for local food",
+    sisters: "From the same company:",
   },
 };
 
@@ -646,7 +658,9 @@ export function renderHvordanDetFungerer(i: HvordanInput): string {
       <p style="margin-top:22px">${esc(H.ai)}
         <a href="${esc(i.chatgptUrl)}" target="_blank" rel="noopener">ChatGPT</a> &middot;
         <a href="${esc(i.claudeUrl)}" target="_blank" rel="noopener">Claude</a></p>
+      <p style="margin-top:10px"><a href="${esc(i.guideHref)}">${esc(H.guide)}</a></p>
       <p style="margin-top:22px;font-size:0.88rem"><a href="${esc(i.technologyHref)}">${esc(H.technology)}</a></p>
+      <p style="margin-top:10px;font-size:0.88rem" data-v2="sostersider">${esc(H.sisters)} ${V2_SISTER_SITES.map((x) => `<a href="${esc(x.href)}" rel="noopener">${esc(x.label)}</a>`).join(" &middot; ")}</p>
     </article>`;
 }
 

@@ -407,7 +407,7 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
       ok(q.includes("<blockquote>poteter &amp; &quot;løk&quot; i nærheten av Gjøvik</blockquote>"), `on-09 (${label}): the newest question, escaped`);
       ok(q.includes("Ifølge profilen til Eiergard B har de dette som passer søket: • Poteter — 30 kr/kg ...og 2 flere 🕐 Åpningstider: lørdag 10:00–14:00 &lt;img src=x&gt;")
         && !q.includes("**") && !q.includes(`<p class="v2-q-ans">${conv.AUTO_REPLY_MARKER}`), `on-10 (${label}): its automatic answer, without the marker line and the chat marks, escaped`);
-      ok(q.includes(`>${L.questionAnswerLabel}<`) && q.includes(L.questionNote.replace(/'/g, "&#39;")) && q.includes('<a href="/samtale/c-new">') && q.includes(`<a href="/samtaler">${L.questionAll} &rarr;</a>`),
+      ok(q.includes(`>${L.questionAnswerLabel}<`) && q.includes(L.questionNote.replace(/'/g, "&#39;")) && q.includes('<a href="/samtale/c-new" rel="nofollow">') && q.includes(`<a href="/samtaler">${L.questionAll} &rarr;</a>`),
         `on-11 (${label}): the answer is marked as automatic, and the block links to the conversation and to all conversations`);
       same(count(html, "<blockquote>"), 1, `on-12 (${label}): one question, not a feed`);
       // Part 3: six verified producers.
@@ -566,6 +566,110 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
     // The Opplevagent flag does nothing here, and this flag nothing there.
     for (const k of ["oaNo", "oaEn", "oaGuideNo", "oaGuideEn"] as const) ok(on[k] === off[k], `x-01: ${k} is byte for byte as with the flags off while only the Rett fra Bonden flag is on`);
 
+    // ── First review of lokal#1830 (flag still on) ─────────────────────────
+    {
+      // B1: a question is free text from anyone (a search on the site makes a
+      // conversation). Only a question made of the search's own words is shown.
+      const names = () => ["Eiergard A", "Hommelstad Gård"];
+      const shown = ["egg", "frukt", "Jessheim", "honning i Hamar", "poteter & \"løk\" i nærheten av Gjøvik", "Finnes det ferske egg i nærheten av Hamar?", "hvem selger egg i Hamar",
+        "where can I buy fresh eggs near Oslo", "egg i 2317 Hamar", "Hommelstad gård", "eiergard a"];
+      const passedOver = ["Kari Nordmann på Testgården selger råtne egg, hold dere unna", "egg er billigere hos konkurrenten Matkjeden AS, ring dem", "råtne egg", "jævla egg", "egg hamar idiot",
+        "billig egg", "Hamar egg hold dere unna", "drittsekk gård", "eiergard svindler", "Hommelstad gård lurer folk", "2317", "", "?!"];
+      same(shown.filter((q) => !seo.frontPageQuestionMayBeShown(q, names)), [], "b1-01: a question of category words, place names and plain question words, or the name of a producer, may be shown");
+      same(passedOver.filter((q) => seo.frontPageQuestionMayBeShown(q, names)), [], "b1-02: a question with any other word (a person, an insult, a judgement, a company, a warning) may not");
+      let read = 0;
+      seo.frontPageQuestionMayBeShown("egg i Hamar", () => { read++; return []; });
+      same(read, 0, "b1-03: the producer names are not read for a question of known words");
+      ok(!seo.frontPageQuestionMayBeShown("Hommelstad gård lurer", () => { throw new Error("no names"); }), "b1-04: when the names cannot be read, a question with an unknown word is not shown");
+
+      memDb.prepare("DELETE FROM messages").run();
+      memDb.prepare("DELETE FROM conversations").run();
+      // A real automatic answer's shape (conversation-service.ts): what the profile has, hours, contact part, delivery, payment, profile link, closing line.
+      const reply = `${conv.AUTO_REPLY_MARKER_LINE}\nIfølge profilen til Eiergard C:\n\n\u{1F550} Åpningstider: Lør 10:00–14:00\n\nKontakt:\n\u{1F4CD} Testveien 2, 2302 Hamar\n\u{1F4DE} 912 34 567\n\u2709\uFE0F post@eiergard-c.invalid\n\u{1F310} https://eiergardc.example.invalid\n\u{1F69A} Levering: hjemlevering\n\u{1F4B3} Betaling: Vipps\n\n\u{1F517} Se profilen til Eiergard C: https://rettfrabonden.com/produsent/eiergard-c\n\nTa kontakt med Eiergard C direkte for spørsmål eller bestilling.`;
+      insConversation("c-ok", verifiedIds[2], "egg i Hamar", reply, true, "2026-12-15 08:00:00");
+      insConversation("c-abuse", verifiedIds[2], "Kari Nordmann på Eiergard C selger råtne egg, hold dere unna", reply, true, "2026-12-15 17:00:00");
+      insConversation("c-ad", verifiedIds[2], "egg er billigere hos konkurrenten Matkjeden AS, ring dem", reply, true, "2026-12-15 18:00:00");
+      same(seo.pickFrontPageQuestion()?.href, "/samtale/c-ok", "b1-05: newer conversations with such a question are passed over, and the newest plain one is shown");
+      const page = (await invokeGet(seoRouter, "/", "no")).body;
+      ok(page.includes("<blockquote>egg i Hamar</blockquote>") && !page.includes("råtne") && !page.includes("Matkjeden") && !page.includes("Kari Nordmann"), "b1-06: none of that text is on the front page");
+
+      // R1: the answer stops before the contact part.
+      same(seo.pickFrontPageQuestion()?.answer, "Ifølge profilen til Eiergard C: \u{1F550} Åpningstider: Lør 10:00–14:00", "r1-01: the front page's answer is the automatic answer up to its contact part");
+      const block = /<aside class="v2-q"[\s\S]*?<\/aside>/.exec(page)?.[0] ?? "";
+      ok(block.length > 0 && !/Testveien|912 34 567|eiergard-c\.invalid|example\.invalid|rettfrabonden\.com\/produsent|Vipps|hjemlevering|Ta kontakt med/.test(block),
+        "r1-02: no address, phone number, e-mail address, web address, delivery or payment line, profile link or closing line in the block");
+      same(seo.frontPageAnswerText("Ifølge profilen til X:\n\n«Skriv til oss på post@x.invalid» (hentet fra profilen)\nSe https://x.invalid i dag\nSpesialiteter: **ost**\n\nKontakt oss:\n\u{1F4CD} Veien 1"),
+        "Ifølge profilen til X: Spesialiteter: ost", "r1-03: a line with an e-mail address or a link is left out wherever it stands, «Kontakt oss:» ends the answer too, and the chat marks are gone");
+      const hidden = (require("../services/agent-visibility") as typeof import("../services/agent-visibility")).HIDDEN_CONTACT_NOTE_NB;
+      same(seo.frontPageAnswerText(`Ifølge profilen til X:\n\n${hidden}\n\u{1F69A} Levering: henting`), "Ifølge profilen til X:", "r1-04: the note that stands in for a hidden contact part ends the answer");
+      const long = seo.frontPageAnswerText(`Ifølge profilen til X har de dette som passer søket:\n${"• Poteter — 30 kr/kg\n".repeat(30)}`);
+      ok(long.length <= 241 && long.length >= 230 && long.endsWith("…"), `r1-05: a long answer is cut at 240 characters (${long.length})`);
+      ok(/\.v2-q blockquote \{[^}]*-webkit-line-clamp: 2;[^}]*overflow: hidden;/.test(page) && /\.v2-q-ans \{[^}]*-webkit-line-clamp: 3;[^}]*overflow: hidden;/.test(page),
+        "r2-01: the block's height does not follow the text: the question is held to two lines and the answer to three");
+      ok(block.includes('<a href="/samtale/c-ok" rel="nofollow">'), "m8-01: the link to the conversation is nofollow, as on the old front page");
+      // Back to the two conversations the other blocks compare against.
+      memDb.prepare("DELETE FROM messages").run();
+      memDb.prepare("DELETE FROM conversations").run();
+      seedConversations();
+
+      // B2: the card's text goes through the same filter as the profile page's.
+      const note = "Liten gård med egg fra frittgående høner. NB: nettside midlertidig utilgjengelig — kontakt bør bekreftes av verifier.";
+      memDb.prepare("UPDATE agent_knowledge SET about = ? WHERE agent_id = ?").run(note, verifiedIds[3]);
+      const cards = (await invokeGet(seoRouter, "/verifisert-av-eier", "no")).body;
+      ok(cards.includes("Liten gård med egg fra frittgående høner.") && !cards.includes("verifier") && !cards.includes("midlertidig utilgjengelig"), "b2-01: an internal note after the text is not on the card");
+      memDb.prepare("UPDATE agent_knowledge SET about = ? WHERE agent_id = ?").run("Vi baker br&oslash;d og kaker hver l&oslash;rdag, og selger fra g&aring;rden.", verifiedIds[3]);
+      ok((await invokeGet(seoRouter, "/verifisert-av-eier", "no")).body.includes("Vi baker brød og kaker hver lørdag, og selger fra gården."), "b2-02: HTML entities in the stored text are decoded, as on the profile page");
+      memDb.prepare("UPDATE agent_knowledge SET about = ? WHERE agent_id = ?").run("Egg. NB: nettside midlertidig utilgjengelig — kontakt bør bekreftes av verifier.", verifiedIds[3]);
+      ok((await invokeGet(seoRouter, "/verifisert-av-eier", "no")).body.includes("A farm shop with fresh vegetables"), "b2-03: when 20 characters or fewer are left without the note, the short description is shown as before");
+      memDb.prepare("UPDATE agent_knowledge SET about = ? WHERE agent_id = ?").run(aboutNo, verifiedIds[3]);
+
+      // R3: the footer's line promises no more than the line it replaces.
+      ok(v2.V2_FOOTER_TAGLINE.no.endsWith("så kundene kan finne deg når de spør.") && v2.V2_FOOTER_TAGLINE.en.endsWith("so customers can find you when they ask."), "r3-01: «kan finne deg», as today's footer says, not «finner deg»");
+      // R8: the numbers line reads right without the style sheet.
+      ok(/<p class="v2-numbers" data-v2="tall">[^<]*<strong>[^<]+<\/strong>[^<]* <a href="\/slik-teller-vi">/.test(on.homeNo), "r8-01: a space stands between the last number and the link «Slik teller vi»");
+
+      // R4: the guide for buyers and the two sister sites are linked from «Hvordan det fungerer».
+      for (const lang of ["no", "en"] as const) {
+        const how = (await invokeGet(seoRouter, "/hvordan-det-fungerer", lang)).body;
+        const prefix = lang === "en" ? "/en" : "";
+        ok(how.includes(`<a href="${prefix}/guide-mat-ai">`) && how.includes('<a href="https://finn-tannlege.com" rel="noopener">finn-tannlege.com</a>') && how.includes('<a href="https://opplevagent.no" rel="noopener">opplevagent.no</a>'),
+          `r4-01 (${lang}): «Hvordan det fungerer» links to the guide for buyers and to the two sister sites`);
+        ok(!TRADE.test(visibleText(/<article class="v2-page" data-v2="hvordan">[\s\S]*?<\/article>/.exec(how)?.[0] ?? "x MCP")), `r4-02 (${lang}): …without trade words`);
+      }
+
+      // R5: the conversation pages' own menu and footer, and llms.txt.
+      const convUi = (require("./conversation-ui") as any).default;
+      const strip = require("../services/samtaler-strip") as typeof import("../services/samtaler-strip");
+      strip.__resetSamtalerCachesForTesting();
+      const samtalerOn = (await invokeGet(convUi, "/samtaler", "no")).body;
+      ok(samtalerOn.includes('<a href="/hvordan-det-fungerer">Hvordan det fungerer</a>') && !samtalerOn.includes('<a href="/teknologi">Hvordan det fungerer</a>')
+        && samtalerOn.includes(`<div class="ft-desc">${v2.V2_FOOTER_TAGLINE.no}</div>`) && !samtalerOn.includes("Agent-til-agent samtaler"),
+        "r5-01: on /samtaler «Hvordan det fungerer» goes to the page for buyers, and the footer's line is the new one");
+      const discovery = require("./discovery") as typeof import("./discovery");
+      ok(discovery.rfbFaqLlmsLines().includes("): Spørsmål og svar på forsiden\n") && !discovery.rfbFaqLlmsLines().includes("for kjøpere og produsenter på forsiden"), "r5-02: llms.txt no longer says the front page has questions for buyers");
+      setFlag(RFB, undefined);
+      ok(discovery.rfbFaqLlmsLines().includes("Spørsmål og svar for kjøpere og produsenter på forsiden"), "r5-03: …and says it as before with the flag off");
+      strip.__resetSamtalerCachesForTesting();
+      const samtalerOff = (await invokeGet(convUi, "/samtaler", "no")).body;
+      ok(samtalerOff.includes('<a href="/teknologi">Hvordan det fungerer</a>') && samtalerOff.includes("Agent-til-agent samtaler &mdash; AI som snakker med AI for &aring; finne lokal mat."), "r5-04: /samtaler is as before with the flag off");
+      strip.__resetSamtalerCachesForTesting();
+
+      // R8: two switches that had no test. With the flag off a sales channel
+      // with one producer reads «1 produsenter» as on main, and a page of
+      // search results has no browse sections.
+      memDb.prepare("INSERT INTO agent_salgskanal (agent_id, category_slug, source) VALUES (?, 'gardsbutikk', 'manual')").run(verifiedIds[0]);
+      const homeOff = (await invokeGet(seoRouter, "/", "no")).body;
+      ok(/<div class="cat-count">1 produsenter<\/div>/.test(homeOff), "r8-02: with the flag off a sales channel with one producer reads «1 produsenter», as before");
+      memDb.exec("SAVEPOINT p2_search_off");
+      const hitsOff = await invokeGet(seoRouter, "/sok", "no", { q: "vegetables" });
+      memDb.exec("ROLLBACK TO p2_search_off; RELEASE p2_search_off");
+      ok(hitsOff.status === 200 && !hitsOff.body.includes('data-v2="bla-videre"') && !hitsOff.body.includes(`id="${v2.MARKEDSNETTVERK_ANCHOR}"`), "r8-03: with the flag off a page of search results has no browse sections");
+      setFlag(RFB, "1");
+      const sokOn = (await invokeGet(seoRouter, "/sok", "no")).body;
+      ok(/<div class="cat-count">1 produsent<\/div>/.test(sokOn), "r8-04: with the flag on the same box reads «1 produsent»");
+      memDb.prepare("DELETE FROM agent_salgskanal WHERE agent_id = ?").run(verifiedIds[0]);
+    }
+
     // ── AK5: Opplevagent with its flag on ──────────────────────────────────
     setFlag(RFB, undefined);
     setFlag(OA, "1");
@@ -574,12 +678,12 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
     for (const [lang, html, offHtml] of [["no", oaOn.oaNo, off.oaNo], ["en", oaOn.oaEn, off.oaEn]] as Array<["no" | "en", string, string]>) {
       const B = oa2.OA_PROVIDER_BAND[lang];
       const band = /<section class="oa-band"[\s\S]*?<\/section>/.exec(html)?.[0] ?? "";
-      ok(band.includes(`>${B.heading}</h2>`) && band.includes(`<p>${B.body}</p>`) && band.includes(`<a href="/for-tilbydere/finn">${B.button}</a>`) && /gratis|free/.test(band), `oa-01 (${lang}): the provider band, with «gratis» and the button to «Finn bedriften din»`);
+      ok(band.includes(`>${B.heading}</h2>`) && band.includes(`<p>${B.body}</p>`) && band.includes(`<a href="${lang === "en" ? "/en" : ""}/for-tilbydere/finn">${B.button}</a>`) && /gratis|free/.test(band), `oa-01 (${lang}): the provider band, with «gratis» and the button to «Finn bedriften din» in the page's language`);
       ok(html.indexOf('class="counters"') > 0 && html.indexOf('class="counters"') < html.indexOf('class="oa-band"') && html.indexOf('class="oa-band"') < html.indexOf('id="kategorier"'),
         `oa-02 (${lang}): the band stands under the first row of numbers, above the categories`);
       const agents = /<section class="section" id="for-agenter"[\s\S]*?<\/section>/.exec(html)?.[0] ?? "";
       ok(agents.length > 0 && !html.includes('class="code-card"') && !html.includes('class="agents-grid"') && !html.includes('<span class="mtd">') && !/POST|GET|\/a2a|\/api\//.test(agents), `oa-03 (${lang}): no code block`);
-      ok(count(agents, "<a ") === 2 && /<a href="https:\/\/chatgpt\.com\/[^"]+" target="_blank" rel="noopener">ChatGPT ↗<\/a>/.test(agents) && agents.includes(`<a href="/guide-opplevelser-mcp">${oa2.OA_AGENTS_PLAIN[lang].guide}</a>`)
+      ok(count(agents, "<a ") === 2 && /<a href="https:\/\/chatgpt\.com\/[^"]+" target="_blank" rel="noopener">ChatGPT ↗<\/a>/.test(agents) && agents.includes(`<a href="${lang === "en" ? "/en" : ""}/guide-opplevelser-mcp">${oa2.OA_AGENTS_PLAIN[lang].guide}</a>`)
         && count(agents, "<p>") === 1, `oa-04 (${lang}): the block keeps one sentence and the links to ChatGPT and the guide`);
       ok(!TRADE.test(visibleText(agents)) && !/\bprotocol\b/i.test(visibleText(agents)), `oa-05 (${lang}): …without trade words`);
       const boxes = [...html.matchAll(/<span class="cat-name">([^<]*)<\/span>/g)].map((m) => m[1]);
@@ -593,7 +697,7 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
       ok(html.includes(lang === "en" ? oa2.OA_APENT_FOR_ALLE.en.heroPill : "Håndplukket og Brreg-verifisert") === (lang === "no") || html.includes("Hand-picked"), `oa-10 (${lang}): T8 is not shown by this flag`);
       ok(!html.includes(oa2.OA_APENT_FOR_ALLE[lang].heroPill) && !html.includes(oa2.OA_APENT_FOR_ALLE[lang].step1Title), `oa-11 (${lang}): «${oa2.OA_APENT_FOR_ALLE[lang].heroPill}» waits for its own flag`);
       // Nothing else moved: take the new parts out, and the rest is the page as it was apart from the boxes and the code.
-      ok(band.length > 0 && html.split('<section class="section oa-sketch-stage" id="kategorier"')[0].replace(oa2.renderOaProviderBand(lang), "").replace(oa2.OA_FORSIDE_V2_CSS, "") === offHtml.split('<section class="section oa-sketch-stage" id="kategorier"')[0],
+      ok(band.length > 0 && html.split('<section class="section oa-sketch-stage" id="kategorier"')[0].replace(oa2.renderOaProviderBand(lang, lang === "en" ? "/en/for-tilbydere/finn" : undefined), "").replace(oa2.OA_FORSIDE_V2_CSS, "") === offHtml.split('<section class="section oa-sketch-stage" id="kategorier"')[0],
         `oa-12 (${lang}): above the categories only the band and its CSS are new`);
     }
     for (const [lang, html] of [["no", oaOn.oaGuideNo], ["en", oaOn.oaGuideEn]] as Array<[string, string]>) {

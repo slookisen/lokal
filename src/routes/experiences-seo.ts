@@ -317,7 +317,7 @@ import { parseNameLocationSuffix, normaliseHint } from "../services/location-suf
 import { capFreeText, capName } from "../utils/free-text";
 import { OPPLEVAGENT_PRICE_MESSAGE } from "../owner-features/price-message";
 import {
-  OA_APENT_FOR_ALLE, OA_FORSIDE_V2_CSS, experiencesWord, isDissolvedCounty, isMergedCategory, isOpplevagentApentForAlleEnabled, isOpplevagentForsideV2Enabled,
+  OA_APENT_FOR_ALLE, OA_FINN_BEDRIFTEN_PATH, OA_FORSIDE_V2_CSS, OA_GUIDE_PATH, experiencesWord, isDissolvedCounty, isMergedCategory, isOpplevagentApentForAlleEnabled, isOpplevagentForsideV2Enabled,
   renderOaAgentsPlain, renderOaGuideDirectCalls, renderOaProviderBand,
 } from "./opplevagent-forside-v2";
 // dev-request O4 (= G4), slice O4a: «For tilbydere» with sections and FAQ,
@@ -2741,7 +2741,7 @@ ${oaSiteNav({ active: "hjem", lang, switcher: isOpplevagentLangSwitcherEnabled()
       <span class="trust-item"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3 9 H21 M8 14 H13" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg> ${S.trustMachine}</span>
     </div>
   </div>
-  ${counterStripHtml}${forsideV2 ? renderOaProviderBand(lang) : ""}
+  ${counterStripHtml}${forsideV2 ? renderOaProviderBand(lang, lang === "en" ? localizedPath(OA_FINN_BEDRIFTEN_PATH, "en") : OA_FINN_BEDRIFTEN_PATH) : ""}
   ${drikkestedSectionHtml}
 
   <section class="section oa-sketch-stage" id="kategorier" aria-labelledby="kat-title">
@@ -2793,7 +2793,7 @@ ${oaSiteNav({ active: "hjem", lang, switcher: isOpplevagentLangSwitcherEnabled()
   <section class="section" id="for-agenter" aria-labelledby="agent-title">
     <div class="container">
       <div class="agents">${forsideV2 ? `
-        ${renderOaAgentsPlain({ lang, title: S.agentsTitle, chatgptUrl: OPPLEVAGENT_CHATGPT_APP_URL })}
+        ${renderOaAgentsPlain({ lang, title: S.agentsTitle, chatgptUrl: OPPLEVAGENT_CHATGPT_APP_URL, guideHref: lang === "en" ? localizedPath(OA_GUIDE_PATH, "en") : OA_GUIDE_PATH })}
       ` : `
         <div class="agents-grid">
           <div>

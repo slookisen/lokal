@@ -20,7 +20,7 @@
 import { resolveSitemapCacheTtlMs, logSlowSitemap } from "./sitemap-cache-util";
 import express, { Router, Request, Response, NextFunction } from "express";
 import { RFB_CHATGPT_APP_URL, RFB_CLAUDE_CONNECTOR_URL } from "../config/distribution-channels";
-import { marketplaceRegistry, type DiscoverMeta } from "../services/marketplace-registry";
+import { marketplaceRegistry, PRODUCT_CATEGORY_KEYWORDS, isPlaceWord, type DiscoverMeta } from "../services/marketplace-registry";
 import { safeHonestCatalogCount } from "../services/honest-count";
 import { resolveRouteIntent } from "../services/route-intent";
 import { productAutoSyncEnabled } from "../services/product-import/auto-sync";
@@ -86,7 +86,7 @@ import { slugify } from "../utils/slug";
 import { normalizeBmEventTime } from "../utils/bm-event-time";
 // dev-request 2026-10-01-rfb-skjult-testprodusent-for-ordreflyt: ONE shared
 // public-listability predicate (catalog_hidden fixture + RFB vertical).
-import { publicListableSql, isPubliclyListable, isAsPublicView, failsProducerRoleGate, isAgentIdPubliclyVisible, ownerPauseEnabled, ownerVisibilityEnforced, isProfileOwnerHidden, ownerHiddenChoices, ownerHiddenAgentIds, isAwaitingSelfRegisteredReview } from "../services/agent-visibility";
+import { HIDDEN_CONTACT_NOTE_NB, publicListableSql, isPubliclyListable, isAsPublicView, failsProducerRoleGate, isAgentIdPubliclyVisible, ownerPauseEnabled, ownerVisibilityEnforced, isProfileOwnerHidden, ownerHiddenChoices, ownerHiddenAgentIds, isAwaitingSelfRegisteredReview } from "../services/agent-visibility";
 import { verifyOwnerSession, isVerifiedOwner } from "./owner-portal";
 import { ownerShellLinks } from "../owner-ui/shell";
 import { umbrellaHasContent, indexableUmbrellas } from "../services/umbrella-indexability";
@@ -1186,15 +1186,19 @@ function cardLocationText(a: any, suffix: string = ""): string {
  * P2-4: the profile's own «om oss» text for a card on a Norwegian page, so a
  * profile whose short description is stored in English shows its Norwegian
  * text where it has one. "" while RFB_FORSIDE_V2_ENABLED is off, on other
- * languages, and when the profile has no such text. Read as the public pages
- * read it (publicOwnerAboutText), and cut to card length.
+ * languages, and when the profile has no such text. Read as the profile page
+ * reads it: publicOwnerAboutText, then normalizeProse, which takes out the
+ * enrichment job's internal notes («NB: …», «kontakt bør bekreftes av
+ * verifier») and decodes HTML entities; then cut to card length.
  */
 function norwegianCardAbout(agentId: unknown, lang: Lang): string {
   if (lang !== "no" || typeof agentId !== "string" || !agentId || !isRfbForsideV2Enabled()) return "";
   try {
     const row = getDb().prepare("SELECT about FROM agent_knowledge WHERE agent_id = ?").get(agentId) as { about: string | null } | undefined;
-    const about = publicOwnerAboutText(agentId, typeof row?.about === "string" ? row.about.trim() : "");
-    if (!about || about.length <= 20 || isJunkDescription(about)) return "";
+    const raw = publicOwnerAboutText(agentId, typeof row?.about === "string" ? row.about.trim() : "");
+    if (!raw || isJunkDescription(raw)) return "";
+    const about = normalizeProse(raw).replace(/\s+/g, " ").trim();
+    if (about.length <= 20) return "";
     return about.length > 180 ? `${about.slice(0, 177).trimEnd()}…` : about;
   } catch {
     return "";
@@ -1508,16 +1512,102 @@ function producerCardMediumRich(a: any, knowledge: any, lang: Lang = "no"): stri
 // the daily selection and the markup are in routes/rfb-forside-v2.ts.
 
 /**
+ * The words a question on the front page may be made of, next to the search's
+ * own words for categories and its place names: question words and plain
+ * words about finding and buying food, in Norwegian and English. No word that
+ * judges something («dårlig», «billig», «best»), no negation, no word for
+ * calling, warning or competing. First review of lokal#1830 (B1): a search on
+ * the site makes a conversation, so the question is free text from anyone,
+ * and part 2 shows it under our name, right above an answer about a named
+ * producer.
+ */
+const FRONT_PAGE_QUESTION_WORDS = new Set([
+  "finnes", "fins", "det", "har", "dere", "noen", "noe", "hvor", "hvem", "hva", "hvilke", "kan", "jeg", "vi", "man", "du",
+  "få", "tak", "kjøpe", "kjøper", "handle", "bestille", "selger", "selges", "som", "i", "på", "ved", "nær", "nærheten", "av",
+  "fra", "til", "med", "og", "eller", "en", "et", "er", "for", "om", "lokal", "lokalt", "lokale", "lokalmat", "fersk", "ferske",
+  "ferskt", "økologisk", "økologiske", "kortreist", "kortreiste", "gård", "gården", "gårder", "gårdsbutikk", "gårdsbutikker",
+  "gårdsutsalg", "gårdsmat", "produsent", "produsenter", "bonde", "bonden", "bønder", "mat", "direkte", "rett", "området",
+  "rundt", "her", "nå", "åpent", "åpen", "dag", "helgen", "leter", "etter", "ønsker", "trenger", "vil", "ha", "finne", "finner",
+  "søker", "reko", "rekoring", "marked", "bondens", "selvplukk", "hjemlevering", "levering", "hente", "henting",
+  "where", "can", "buy", "find", "fresh", "local", "organic", "farm", "farms", "near", "in", "from", "the", "a", "who", "sells",
+  "sell", "is", "are", "there", "any", "to", "and", "or", "me", "shop", "food", "produce", "looking", "do", "you", "have",
+]);
+
+let frontPageCategoryWords: Set<string> | null = null;
+/** Every word of the search's category keywords («egg», «poteter», «honning», «rå melk» as «rå» and «melk»). */
+function categoryWordsOfSearch(): Set<string> {
+  if (!frontPageCategoryWords) {
+    const words = new Set<string>();
+    for (const [category, keywords] of Object.entries(PRODUCT_CATEGORY_KEYWORDS)) {
+      for (const keyword of [category, ...keywords]) for (const w of keyword.toLowerCase().match(/\p{L}+/gu) || []) words.add(w);
+    }
+    frontPageCategoryWords = words;
+  }
+  return frontPageCategoryWords;
+}
+
+/**
+ * Whether a question may stand on the front page as «Et ekte spørsmål»: every
+ * word of it is a category word of the search, a place name or one of
+ * FRONT_PAGE_QUESTION_WORDS, or the whole question is the name of a producer
+ * in the catalog. A question with any other word (a person's name, an
+ * adjective, a company, an insult) is passed over; it still stands on
+ * /samtaler as before. `producerNames` is read only when a word is unknown.
+ */
+export function frontPageQuestionMayBeShown(question: string, producerNames: () => string[]): boolean {
+  const wordsOf = (text: string): string[] => String(text ?? "").toLowerCase().normalize("NFC").match(/\p{L}+/gu) || [];
+  const words = wordsOf(question);
+  if (words.length === 0) return false;
+  const categoryWords = categoryWordsOfSearch();
+  if (words.every((w) => FRONT_PAGE_QUESTION_WORDS.has(w) || categoryWords.has(w) || isPlaceWord(w))) return true;
+  const asked = words.join(" ");
+  try {
+    return producerNames().some((name) => wordsOf(name).join(" ") === asked);
+  } catch {
+    return false;
+  }
+}
+
+/** A line of an automatic answer that starts its contact part or what follows it (address, phone, e-mail, web, profile link, delivery, payment). */
+const AUTO_REPLY_CONTACT_LINE = /^(?:Kontakt(?: oss)?:|\u{1F4CD}|\u{1F4DE}|\u2709|\u{1F310}|\u{1F517}|\u{1F69A}|\u{1F4B3}|Ta kontakt med )/u;
+
+/**
+ * The part of an automatic answer the front page shows: its lines up to the
+ * contact part (what the profile says it has, and the opening hours), as one
+ * line of at most 240 characters. A line with an e-mail address or a link is
+ * left out wherever it stands (the owner's own text can hold one). First
+ * review of lokal#1830 (R1): the whole answer, flattened, put the address,
+ * the e-mail address and a raw link on the front page.
+ */
+export function frontPageAnswerText(body: string): string {
+  const kept: string[] = [];
+  for (const raw of String(body ?? "").split("\n")) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (AUTO_REPLY_CONTACT_LINE.test(line) || line === HIDDEN_CONTACT_NOTE_NB) break;
+    if (/@|https?:\/\/|www\./i.test(line)) continue;
+    kept.push(line);
+  }
+  // The answer is written for a chat: drop its bold and italic marks and line breaks.
+  const answer = kept.join(" ").replace(/\*\*|(^|\s)_|_(\s|$)/g, "$1$2").replace(/\s+/g, " ").trim();
+  return answer.length > 240 ? `${answer.slice(0, 240).trimEnd()}…` : answer;
+}
+
+/**
  * Part 2: the newest conversation whose question may be shown (no phone
  * number, e-mail address or national identity number, no machine text, at
- * most four digits) and that got an automatic answer. null when there is none.
+ * most four digits, and only words frontPageQuestionMayBeShown accepts) and
+ * that got an automatic answer. null when there is none.
  */
 export function pickFrontPageQuestion(): V2Question | null {
   try {
     const convs = withoutSellerEmailAlways(conversationService.listConversations({ limit: 8 }));
+    let names: string[] | null = null;
+    const producerNames = (): string[] => (names ??= marketplaceRegistry.getActiveAgents().map((a: any) => String(a?.name ?? "")).filter(Boolean));
     for (const conv of convs) {
       const question = (conv.queryText || "").trim();
       if (!isPublicQueryTerm(question, { maxLen: 140, maxWords: 24 })) continue;
+      if (!frontPageQuestionMayBeShown(question, producerNames)) continue;
       // A question about food has few digits (a postal code has four). More
       // than that may be a phone number written in a way the check above does
       // not know, and this is the front page: pass it over.
@@ -1526,14 +1616,9 @@ export function pickFrontPageQuestion(): V2Question | null {
       if (conv.messages.length < 2 || !last || last.senderRole !== "seller" || !last.metadata?.autoGenerated) continue;
       const third = thirdPersonAutoReply(last.content, conv.sellerAgentName);
       const body = third.startsWith(`${AUTO_REPLY_MARKER_LINE}\n`) ? third.slice(AUTO_REPLY_MARKER_LINE.length + 1) : third;
-      // The answer is written for a chat: drop its bold and italic marks and line breaks.
-      const answer = body.replace(/\*\*|(^|\s)_|_(\s|$)/g, "$1$2").replace(/\s+/g, " ").trim();
+      const answer = frontPageAnswerText(body);
       if (!answer) continue;
-      return {
-        question,
-        answer: answer.length > 240 ? `${answer.slice(0, 240).trimEnd()}…` : answer,
-        href: `/samtale/${conv.id}`,
-      };
+      return { question, answer, href: `/samtale/${conv.id}` };
     }
   } catch { /* the front page never fails on the feed */ }
   return null;
@@ -2277,6 +2362,7 @@ router.get(HVORDAN_DET_FUNGERER_PATH, (req: Request, res: Response, next: NextFu
       chatgptUrl: RFB_CHATGPT_APP_URL,
       claudeUrl: RFB_CLAUDE_CONNECTOR_URL,
       technologyHref: localizedPath("/teknologi", lang),
+      guideHref: localizedPath("/guide-mat-ai", lang),
     }),
     { canonical: BASE_URL + localizedPath(HVORDAN_DET_FUNGERER_PATH, lang), extraCss: V2_PAGE_CSS, lang, pathForAlternate: HVORDAN_DET_FUNGERER_PATH },
   ));

@@ -119,7 +119,13 @@ forblir kommende).
 - **Forsidene («Produsentløftet» P2):** i `lokal.db` ligger én samtale der en
   kjøper spurte etter poteter nær Gjøvik og fikk det automatiske svaret om
   «Testgården Varebod» (del 2 på forsiden, og `/samtaler`), og ett
-  markedsnettverk, «Testmarkedet» (søkesiden og `/markedsnettverk`). Med
+  markedsnettverk, «Testmarkedet» (søkesiden og `/markedsnettverk`). Svaret har
+  samme form som et ekte automatisk svar, med kontaktdel og profillenke;
+  forsiden viser det fram til kontaktdelen. To av testgårdene står i
+  salgskanalen «Gårdsbutikk» og én i «Hjemlevering», så «Bla etter salgskanal»
+  på `/sok` viser «2 produsenter» og «1 produsent». Et søk du selv gjør, blir
+  en samtale: består spørsmålet bare av ord søket kjenner (vare, kategori,
+  sted, navnet på en produsent), kan det bli det som står på forsiden. Med
   `RFB_FORSIDE_V2_ENABLED=1` (i «UNDER TEST»-blokken) viser forsiden søk og én
   tallinje, spørsmålet, de tre eierverifiserte testgårdene og produsentbåndet.
   Byttet fra dag til dag ses først med flere enn seks verifiserte, og er prøvd
