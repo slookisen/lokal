@@ -446,7 +446,8 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
       insConversation("c-phone", verifiedIds[2], "ring meg på 91 23 45 67 om egg", okReply, true, "2026-12-15 09:30:00");
       insConversation("c-phone2", verifiedIds[2], "ring meg på 912 34 567 om egg", okReply, true, "2026-12-15 10:00:00");
       insConversation("c-mail", verifiedIds[2], "send tilbud til kari@example.invalid", okReply, true, "2026-12-15 11:00:00");
-      insConversation("c-human", verifiedIds[2], "har dere egg i dag", "Ja, vi har egg i dag. Hilsen Kari", false, "2026-12-15 12:00:00");
+      // A question of a shape that may be shown, so it is the answer from a person that stops it.
+      insConversation("c-human", verifiedIds[2], "egg i Hamar", "Ja, vi har egg i dag. Hilsen Kari", false, "2026-12-15 12:00:00");
       insConversation("c-long", verifiedIds[2], "egg ".repeat(50), okReply, true, "2026-12-15 13:00:00");
       insConversation("c-machine", verifiedIds[2], "egg <script>alert(1)</script>", okReply, true, "2026-12-15 14:00:00");
       insConversation("c-empty", verifiedIds[2], "egg i Hamar", `${conv.AUTO_REPLY_MARKER_LINE}\n`, true, "2026-12-15 15:00:00");
@@ -590,6 +591,12 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
         // …web addresses, an advertisement, and half a question.
         "kjøpe egg på egg.shop", "mat.farm", "egg.is", "mat.to", "jeg selger egg i Hamar", "hvem selger", "finnes det", "egg i", "i Hamar", "egg og", "ferske", "hvor kan jeg kjøpe Hamar",
         "egg og honning og ost og brød og melk", `egg i ${"Hamar ".repeat(20)}`.trim(), "og egg", "hvem selger og egg", "eller honning i Hamar",
+        // Third review (R-1): a word after «i» that is no place, a sign right next to a place word (the place lookup
+        // drops signs, so only the sign check stops these), and a dot inside or after a word.
+        "egg i idiot", "kjøtt i Kari", "svin i regjeringen", "egg på Rema", "Hell🖕", "egg i Hamar🖕", "egg i Hamar.", "egg i Hamar!", "egg i Hamar_ⓚⓐⓡⓘ", "egg i Hamar·🅺🅰🆁🅸",
+        "run.de", "ha.us", "egg i run.de", "kylling er svin", "egg fra Hamar",
+        // Third review (R-2): place names that are everyday words are not shown, alone or after goods.
+        "pølser i hennes", "Hvor finner jeg pølser i hennes?", "meat in his", "who sells meat in hell", "svin i Hell", "hennes", "his", "herre", "son", "ler", "tro", "fall", "drag", "hole", "hell",
         // …and a question of the right shape that is longer than 80 characters.
         `hvor kan jeg kjøpe ${"ferske økologiske ".repeat(4)}egg i nærheten av Hamar`];
       same(shown.filter((q) => !seo.frontPageQuestionMayBeShown(q, names)), [], "b1-01: goods, goods in a place, a place alone, with or without one of the fixed openings, or the name of a producer, may be shown");

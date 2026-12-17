@@ -1551,6 +1551,16 @@ const FRONT_PAGE_GOODS = new Set(["lokalmat", "gårdsmat", "gårdsbutikk", "går
 const FRONT_PAGE_JOINS = new Set(["og", "eller", "and", "or"]);
 /** What may stand between the goods and the place, the longest first. */
 const FRONT_PAGE_PLACE_LINKS: string[][] = ["i nærheten av", "i", "på", "ved", "nær", "rundt", "near", "in", "around"].map((phrase) => phrase.split(" "));
+/**
+ * Place names that are also everyday words, some of them pronouns or verbs
+ * («hennes» is a postal town in Hadsel, «his» one in Arendal). The search
+ * knows them as places as before; the front page shows no question with one
+ * of them, since «pølser i hennes» reads as something else than a search
+ * (third review of lokal#1830, R-2).
+ */
+const FRONT_PAGE_PLACE_WORDS_NOT_SHOWN = new Set(["hennes", "his", "son", "herre", "ler", "tro", "fall", "drag", "hole", "hell"]);
+/** A word the front page may show as a place. */
+const isFrontPagePlace = (w: string): boolean => !FRONT_PAGE_PLACE_WORDS_NOT_SHOWN.has(w) && isPlaceWord(w);
 /** Plain letters in words, one space or hyphen between them, and at most one question mark at the end. Nothing else: no digit, no sign, no dot. */
 const FRONT_PAGE_QUESTION_TEXT = /^[a-zæøåéèêóòôüöä]+(?:[ -][a-zæøåéèêóòôüöä]+)*\??$/;
 const FRONT_PAGE_QUESTION_MAX_LENGTH = 80;
@@ -1585,10 +1595,14 @@ function categoryWordsOfSearch(): Set<string> {
  *      «i nærheten av», …) and one place word. Or one place word alone.
  *
  * Everything else is passed over: a digit, an emoji, a letter-like sign, a
- * dot, a verb, a pronoun, a person's name next to goods. The question still
- * stands on /samtaler as before. What is left: a place name that is also
- * another word («Hell»), and goods that are also words for people («svin»),
- * can be shown as what they are in a search, alone or as «goods in place».
+ * dot, a word outside the lists, a person's name next to goods. The
+ * question still stands on /samtaler as before. The sign check is the only
+ * lock against signs next to a place word: isPlaceWord() looks a place up
+ * with every sign removed, so «Hamar🖕» is «hamar» to it. What is left:
+ * goods that are also words for people («svin»), and the place names that
+ * are also other words and do not stand in
+ * FRONT_PAGE_PLACE_WORDS_NOT_SHOWN, can be shown as what they are in a
+ * search, alone or as «goods in place».
  * `producerNames` is read only when the shape does not fit.
  */
 export function frontPageQuestionText(question: string, producerNames: () => string[]): string | null {
@@ -1629,10 +1643,10 @@ function frontPageQuestionHasShape(tokens: string[]): boolean {
   if (i === tokens.length) return goods > 0;
   // What is left is a place: after goods it needs its link word, alone it is one word and nothing else.
   const link = startsAt(FRONT_PAGE_PLACE_LINKS, i);
-  if (goods === 0) return !opening && !link && tokens.length === 1 && isPlaceWord(tokens[0]!);
+  if (goods === 0) return !opening && !link && tokens.length === 1 && isFrontPagePlace(tokens[0]!);
   if (!link) return false;
   const place = tokens.slice(i + link.length);
-  return place.length === 1 && isPlaceWord(place[0]!);
+  return place.length === 1 && isFrontPagePlace(place[0]!);
 }
 
 /** A line of an automatic answer that starts its contact part or what follows it (address, phone, e-mail, web, profile link, delivery, payment). */
