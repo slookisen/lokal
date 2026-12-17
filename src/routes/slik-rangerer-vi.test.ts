@@ -257,6 +257,8 @@ const SEARCH_CALLERS: Array<[string, string[]]> = [
  * (c-18d): the city and county pages, and the list other programs fetch. Other
  * handlers that call getActiveAgents() (the front page, the sitemap, a profile
  * page's neighbours) are not held line by line; getActiveAgents() itself is (c-20).
+ * s-32 runs these two, «Verifisert av eier» and the two lists for a sales
+ * channel as they are served, and compares the order of the answer.
  */
 const LIST_HANDLERS: Array<[string, string]> = [["routes/seo.ts", 'router.get("/:city")'], ["routes/marketplace.ts", 'router.get("/agents")']];
 
@@ -287,7 +289,13 @@ function fingerprint(text: string): string {
  */
 const EQUAL_TEXT_FINGERPRINTS = { no: "7478be6d925922b6", en: "9541498c76917c6f", oa: "fb9b75921bd336f5" };
 const META_DESCRIPTION_FINGERPRINTS = { no: "3d200b2347e80eb9", en: "1daef23a29976097", oa: "1198fd160aaf2b5f" };
-const ORDERING_TEXT_FINGERPRINTS = { no: "0ec1bae91eaf7d55", en: "77d4a352babf29c3", oa: "62d4f69e9c643bdc" };
+const ORDERING_TEXT_FINGERPRINTS = { no: "eaa5eb1617caddc5", en: "9a0e2ba3c0a9d5a6", oa: "62d4f69e9c643bdc" };
+/**
+ * Sixth review (2): the whole visible text of each page, from the heading to
+ * the date line. The three above hold parts of it; a sentence put anywhere
+ * else (in the heading, after the date) changes only this one.
+ */
+const WHOLE_TEXT_FINGERPRINTS = { no: "4a5c7baab6fc9569", en: "ee680e2dd4060976", oa: "448ad470fcd71c50" };
 
 function invokeGet(router: any, routePath: string, lang: "no" | "en" = "no"): { found: boolean; status: number; body: string; nextCalled: boolean } {
   const layer = (router.stack as any[]).find((l: any) => l.route && l.route.methods?.get &&
@@ -673,6 +681,12 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
       en: "Nobody can pay for a place. We sell no advertising, and we do not charge for being listed.",
       oa: "Ingen kan betale for plass. Vi selger ikke annonser, og vi tar ikke betalt for å stå oppført.",
     }, "s-00d: under the heading stands the promise and nothing else, on all three pages");
+    const wholeText = (html: string): string => one(visibleText(html).replace(/&nbsp;/g, " "));
+    same({ no: fingerprint(wholeText(no)), en: fingerprint(wholeText(en)), oa: fingerprint(wholeText(oa)) }, WHOLE_TEXT_FINGERPRINTS,
+      "s-00e: the whole visible text of each page, the heading and the date line included, is the wording sent to Daniel (a changed or added sentence anywhere needs his approval, then a new fingerprint)");
+    ok(wholeText(no).startsWith("Slik rangerer vi Ingen kan betale for plass.") && wholeText(en).startsWith("How we rank Nobody can pay for a place.") && wholeText(oa).startsWith("Slik rangerer vi Ingen kan betale for plass.")
+      && /Sist oppdatert: \d{1,2}\. \p{L}+ \d{4}$/u.test(wholeText(no)) && /Last updated: \d{1,2} \p{L}+ \d{4}$/u.test(wholeText(en)) && /Sist oppdatert: \d{1,2}\. \p{L}+ \d{4}$/u.test(wholeText(oa)),
+      "s-00f: each page starts with its heading and the promise and ends with the date line, with nothing after it");
     ok(!/tidel|halvpart|liten del|prosent av rekkefølgen/i.test(orderNo.replace(/\d+ %:/g, "")) && !/one tenth|one half|small part|per cent of the order/i.test(orderEn),
       "s-01: the text gives the profile's share of a search no size (the share depends on the search)");
 
