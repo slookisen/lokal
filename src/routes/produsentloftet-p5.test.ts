@@ -582,6 +582,16 @@ export async function runProdusentloftetP5Tests(opts: { log?: boolean } = {}): P
       const expSrc = src("routes/experiences-seo.ts");
       ok(expSrc.includes("Er dette din bedrift?") && guideText("opplevagent", "ai").includes("«Er dette din bedrift?»"), "t-08 the button the Opplevagent guide names is on the profile pages");
       const claim = require("../services/gardssalg-claim") as typeof import("../services/gardssalg-claim");
+      // Second review of lokal#1835 (S1): the guide says what happens when no address is found, in the step and in the
+      // answer, and names the address the take-over page itself gives for confirming by hand.
+      {
+        const oaGuide = guideText("opplevagent", "ai");
+        const sentence = `Har vi ikke funnet noen adresse, bekrefter vi eierskapet for hånd: skriv til ${claim.CLAIM_MANUAL_FALLBACK_EMAIL}.`;
+        const claimPage = src("routes/gardssalg-claim.ts");
+        ok(oaGuide.split(sentence).length - 1 === 2 && oaGuide.split("Vi sender en innloggingslenke til en adresse vi har funnet for bedriften").length - 1 === 2
+          && claimPage.includes("så verifiserer vi eierskapet manuelt") && claimPage.includes("mailto:${CLAIM_MANUAL_FALLBACK_EMAIL}"),
+          "t-08b the Opplevagent guide says, both places it promises a login link, what happens when no address is found, with the address the take-over page gives");
+      }
       same([...claim.CLAIM_EDITABLE_FIELDS].sort(), ["about_text", "booking_live", "hjemmeside", "opening_hours_text", "products", "visit_text"],
         "t-09 an owner on Opplevagent can change what the guide lists: description, visit text, opening hours, products, website, and whether visits can be requested");
       const price = (require("../owner-features/price-message") as typeof import("../owner-features/price-message")).OPPLEVAGENT_PRICE_MESSAGE;

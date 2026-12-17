@@ -1115,7 +1115,9 @@ export function buildLokalInfoCard(agentId: string, opts: { clientIdentity?: str
       about: aboutShown,
       phone: !contactHidden && isDisplayablePhone(k.phone),
       openingHours: !!hoursSection,
-      products: !!productSection,
+      // Listed products only. Category names alone («Kategorier: …», which the card itself
+      // says are not listed products) do not count: the check then lists «varer» as missing.
+      products: /(^|\n)## Produkter \(/.test(productSection),
     },
     phoneHidden: isDisplayablePhone(rawKnowledge?.phone) && (contactHidden || !isDisplayablePhone(k.phone)),
   };
