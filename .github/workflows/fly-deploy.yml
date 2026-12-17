@@ -36,6 +36,10 @@ on:
         description: "Deploy even if prod already runs a newer commit (deliberate rollback to an older ref)"
         type: boolean
         default: false
+      drill_expected_sha:
+        description: "Rollback drill: the post-deploy check expects this sha instead of the deployed one, so it fails on purpose, rolls Fly back, opens no revert PR, then restores the deployed release and dispatches main with force=true. Leave empty for a normal deploy."
+        type: string
+        default: ""
 
 jobs:
   build-check:
@@ -134,9 +138,16 @@ jobs:
     needs: [build-check]
     # Only deploy on push to main / manual dispatch — PR runs only the gate.
     if: github.event_name != 'pull_request'
+    # Worst case (N1 from the S1 review): remote build + deploy (~15 min),
+    # post-deploy check (3 attempts, <= 10 min), Fly rollback deploy + wait for
+    # the old sha (<= 16 min), revert PR + envelope (~1 min); a drill adds the
+    # restore deploy + wait (<= 16 min). Bounded so a hung step cannot hold the
+    # fly-deploy-main concurrency group for the default 6 h.
+    timeout-minutes: 60
     permissions:
       contents: read
       pull-requests: read      # PR lookup for the deploy-window decision
+      actions: write           # rollback drill: dispatch fly-deploy.yml on main afterwards
     concurrency:
       group: fly-deploy-main
       cancel-in-progress: false   # don't abort a running deploy if a new push arrives
@@ -235,6 +246,39 @@ jobs:
         if: steps.decide.outputs.deploy == 'true' && steps.freshness.outputs.stale != 'true'
         uses: superfly/flyctl-actions/setup-flyctl@master
 
+      # Post-deploy rollback (S2 of A2A dev-request
+      # 2026-12-03-deploy-roktest-med-automatisk-tilbakerulling): record what is
+      # live BEFORE this deploy, so a failed post-deploy check can roll Fly back
+      # to exactly that image. Read-only (GET /health, `flyctl releases`), never
+      # fails the job; the rollback step falls back to the release list after
+      # the deploy when this step found nothing. Skipped while the emergency
+      # stop POST_DEPLOY_ROLLBACK_DISABLED=true is set (repo variable).
+      - name: Record live release before deploy (rollback target)
+        id: predeploy
+        if: steps.decide.outputs.deploy == 'true' && steps.freshness.outputs.stale != 'true' && vars.POST_DEPLOY_ROLLBACK_DISABLED != 'true'
+        continue-on-error: true
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          set +e
+          set -u
+          PREV_SHA=$(curl -s --max-time 10 https://rettfrabonden.com/health | jq -r '.git_sha // empty' 2>/dev/null | tr -cd '0-9a-f')
+          REL=$(flyctl releases -a lokal --image --json 2>/dev/null)
+          # fly-go's Release struct has no json tags (Version, Status, ImageRef);
+          # lower-case keys are accepted too. Prefer the newest "complete"
+          # release; else the newest one with an image that did not fail.
+          PICK='[.[] | {v: (.Version // .version // 0), s: ((.Status // .status // "") | ascii_downcase), i: (.ImageRef // .imageRef // "")} | select(.i != "")] | sort_by(-.v) | ((map(select(.s == "complete")) | .[0]) // (map(select(.s != "failed" and .s != "interrupted")) | .[0]) // empty) | "\(.v) \(.i)"'
+          LINE=$(printf '%s' "$REL" | jq -r "$PICK" 2>/dev/null | head -n 1)
+          PREV_VERSION="${LINE%% *}"
+          PREV_IMAGE="${LINE#* }"
+          [ -n "$LINE" ] || { PREV_VERSION=""; PREV_IMAGE=""; }
+          {
+            echo "prev_sha=$PREV_SHA"
+            echo "prev_version=$PREV_VERSION"
+            echo "prev_image=$PREV_IMAGE"
+          } >> "$GITHUB_OUTPUT"
+          echo "rollback-target before deploy: git_sha=${PREV_SHA:-unknown} release=v${PREV_VERSION:-?} image=${PREV_IMAGE:-unknown}"
+
       - name: Deploy
         id: deploy
         if: steps.decide.outputs.deploy == 'true' && steps.freshness.outputs.stale != 'true'
@@ -253,35 +297,64 @@ jobs:
           curl -sf -o /dev/null -w "%{http_code}\n" https://rettfrabonden.com/healthz || \
             curl -sf -o /dev/null -w "%{http_code}\n" https://rettfrabonden.com/
 
-      # Post-deploy check, S1 of A2A dev-request
-      # 2026-12-03-deploy-roktest-med-automatisk-tilbakerulling: REPORT ONLY.
-      # This step never fails the job (continue-on-error + exit 0); S2 of the
-      # same dev-request adds the rollback on failure. Runs whenever the Deploy
-      # step itself succeeded, also if the smoke test above failed.
-      # 1. /health.git_sha on each of the three hosts must equal github.sha.
+      # Post-deploy check with automatic rollback: S1 (report only, lokal#1779)
+      # and S2 of A2A dev-request
+      # 2026-12-03-deploy-roktest-med-automatisk-tilbakerulling.
+      # Runs only when the Deploy step itself succeeded (also if the smoke test
+      # above failed; not when the run was cancelled).
+      # 1. /health.git_sha on each of the three hosts must equal the expected
+      #    sha (github.sha; in a drill, inputs.drill_expected_sha).
       # 2. One fixed read-only GET probe per site must answer 200 with a full
-      #    HTML page (</html>). Routes: rettfrabonden.com /sok (src/routes/seo.ts),
-      #    opplevagent.no /kategori/:category (src/routes/experiences-seo.ts),
-      #    finn-tannlege.com /sok (src/routes/dental-seo.ts). GET only, no admin
-      #    key, no writes. The User-Agent starts with «RFB-», which
+      #    HTML page (</html>) that contains the page's own absolute URL (its
+      #    canonical / og:url), so a wrong host or an error page does not pass.
+      #    Routes: rettfrabonden.com /sok (src/routes/seo.ts), opplevagent.no
+      #    /kategori/:category (src/routes/experiences-seo.ts), finn-tannlege.com
+      #    /sok (src/routes/dental-seo.ts). GET only, no admin key, no writes.
+      #    The User-Agent starts with «RFB-», which
       #    src/services/internal-traffic.ts counts as our own traffic.
-      # Up to 3 attempts, 60 s apart (about 3 min with curl time); a check that
-      # passes is not repeated.
-      - name: Post-deploy check (report only) — git_sha and read probes on all three hosts
-        if: always() && steps.deploy.outcome == 'success'
-        continue-on-error: true
+      # Up to 3 attempts, 60 s apart (about 3 min with curl time, at most
+      # ~9 min); a check that passes is not repeated, so a transient 502
+      # does not trigger a rollback.
+      # Modes (output `mode`): enforce (default) → a failure rolls Fly back in
+      # the steps below and fails the job; drill → same, against
+      # drill_expected_sha, without a revert PR, and restores the deployed
+      # release afterwards; report → repo variable
+      # POST_DEPLOY_ROLLBACK_DISABLED == 'true' (emergency stop): report only,
+      # exactly as S1 (no rollback, no envelope, no PR, job not failed by the
+      # check). The step itself always exits 0; the decision is its `result`
+      # output.
+      - name: Post-deploy check — git_sha and read probes on all three hosts
+        id: check
+        if: ${{ !cancelled() && steps.deploy.outcome == 'success' }}
+        timeout-minutes: 12
+        continue-on-error: ${{ vars.POST_DEPLOY_ROLLBACK_DISABLED == 'true' }}
         env:
-          EXPECTED_SHA: ${{ github.sha }}
+          DEPLOYED_SHA: ${{ github.sha }}
+          DRILL_SHA_RAW: ${{ github.event_name == 'workflow_dispatch' && inputs.drill_expected_sha || '' }}
+          ROLLBACK_DISABLED: ${{ vars.POST_DEPLOY_ROLLBACK_DISABLED }}
         run: |
           set +e
           set -u
+          echo "started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+          DRILL_SHA=$(printf '%s' "${DRILL_SHA_RAW:-}" | tr -cd '0-9a-zA-Z' | cut -c1-40)
+          if [ "${ROLLBACK_DISABLED:-}" = "true" ]; then
+            MODE=report; EXPECTED_SHA="$DEPLOYED_SHA"
+          elif [ -n "$DRILL_SHA" ]; then
+            MODE=drill; EXPECTED_SHA="$DRILL_SHA"
+          else
+            MODE=enforce; EXPECTED_SHA="$DEPLOYED_SHA"
+          fi
+          echo "mode=$MODE" >> "$GITHUB_OUTPUT"
+          echo "expected=$EXPECTED_SHA" >> "$GITHUB_OUTPUT"
+          echo "post-deploy-check mode=$MODE"
           UA="RFB-PostDeployCheck/1.0 (read-only; fly-deploy.yml)"
           HOSTS="rettfrabonden.com opplevagent.no finn-tannlege.com"
-          PROBES="https://rettfrabonden.com/sok?q=honning https://opplevagent.no/kategori/natur_friluft https://finn-tannlege.com/sok?q=oslo"
+          # Each probe: <url>|<fixed string the body must contain>.
+          PROBES="https://rettfrabonden.com/sok?q=honning|https://rettfrabonden.com/sok https://opplevagent.no/kategori/natur_friluft|https://opplevagent.no/kategori/natur_friluft https://finn-tannlege.com/sok?q=oslo|https://finn-tannlege.com/sok"
           ATTEMPTS=3
-          declare -A SHA_OF SHA_OK PROBE_CODE PROBE_OK
+          declare -A SHA_OF SHA_OK PROBE_CODE PROBE_OK PROBE_MARK
           for h in $HOSTS; do SHA_OF[$h]="none"; SHA_OK[$h]=0; done
-          for u in $PROBES; do PROBE_CODE[$u]="none"; PROBE_OK[$u]=0; done
+          for p in $PROBES; do PROBE_CODE[$p]="none"; PROBE_OK[$p]=0; PROBE_MARK[$p]="no"; done
 
           attempt=0
           while [ "$attempt" -lt "$ATTEMPTS" ]; do
@@ -293,12 +366,14 @@ jobs:
               SHA_OF[$h]="${got:-none}"
               if [ "$got" = "$EXPECTED_SHA" ]; then SHA_OK[$h]=1; else pending=1; fi
             done
-            for u in $PROBES; do
-              [ "${PROBE_OK[$u]}" = "1" ] && continue
+            for p in $PROBES; do
+              [ "${PROBE_OK[$p]}" = "1" ] && continue
+              u="${p%%|*}"; marker="${p#*|}"
               body=$(mktemp)
               code=$(curl -s -A "$UA" --max-time 30 -o "$body" -w "%{http_code}" "$u")
-              PROBE_CODE[$u]="${code:-000}"
-              if [ "$code" = "200" ] && grep -qi '</html>' "$body"; then PROBE_OK[$u]=1; else pending=1; fi
+              PROBE_CODE[$p]="${code:-000}"
+              if grep -qF -- "$marker" "$body"; then PROBE_MARK[$p]=yes; else PROBE_MARK[$p]=no; fi
+              if [ "$code" = "200" ] && grep -qi '</html>' "$body" && [ "${PROBE_MARK[$p]}" = "yes" ]; then PROBE_OK[$p]=1; else pending=1; fi
               rm -f "$body"
             done
             echo "attempt $attempt/$ATTEMPTS: pending=$pending"
@@ -308,9 +383,17 @@ jobs:
 
           failed=0
           {
-            echo "### Post-deploy check (report only, roktest S1)"
+            case "$MODE" in
+              report) echo "### Post-deploy check (report only: POST_DEPLOY_ROLLBACK_DISABLED=true)" ;;
+              drill)  echo "### Post-deploy check (ØVELSE: drill_expected_sha)" ;;
+              *)      echo "### Post-deploy check (rollback on failure)" ;;
+            esac
             echo ""
-            echo "Expected \`$EXPECTED_SHA\`, attempts used: $attempt/$ATTEMPTS"
+            if [ "$MODE" = "report" ] && [ -n "$DRILL_SHA" ]; then
+              echo "drill_expected_sha is ignored while the emergency stop is set."
+              echo ""
+            fi
+            echo "Expected \`$EXPECTED_SHA\` (deployed \`$DEPLOYED_SHA\`), attempts used: $attempt/$ATTEMPTS"
             echo ""
             echo "| check | target | observed | result |"
             echo "|---|---|---|---|"
@@ -320,21 +403,326 @@ jobs:
             echo "post-deploy-check host=$h git_sha=${SHA_OF[$h]} expected=$EXPECTED_SHA result=$r"
             echo "| git_sha | $h | \`${SHA_OF[$h]}\` | $r |" >> "$GITHUB_STEP_SUMMARY"
           done
-          for u in $PROBES; do
-            if [ "${PROBE_OK[$u]}" = "1" ]; then r=pass; else r=fail; failed=1; fi
-            echo "post-deploy-check probe=$u http=${PROBE_CODE[$u]} result=$r"
-            echo "| probe | $u | HTTP ${PROBE_CODE[$u]} | $r |" >> "$GITHUB_STEP_SUMMARY"
+          for p in $PROBES; do
+            u="${p%%|*}"
+            if [ "${PROBE_OK[$p]}" = "1" ]; then r=pass; else r=fail; failed=1; fi
+            echo "post-deploy-check probe=$u http=${PROBE_CODE[$p]} marker=${PROBE_MARK[$p]} result=$r"
+            echo "| probe | $u | HTTP ${PROBE_CODE[$p]}, marker ${PROBE_MARK[$p]} | $r |" >> "$GITHUB_STEP_SUMMARY"
           done
           echo "" >> "$GITHUB_STEP_SUMMARY"
           if [ "$failed" = "1" ]; then
-            echo "::warning::Post-deploy check found failures (report only in S1; nothing is rolled back)."
+            echo "result=fail" >> "$GITHUB_OUTPUT"
             echo "post-deploy-check overall=fail"
-            echo "**Result: fail** (report only, nothing is rolled back)" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$MODE" = "report" ]; then
+              echo "::warning::Post-deploy check found failures (report only: POST_DEPLOY_ROLLBACK_DISABLED=true; nothing is rolled back)."
+              echo "**Result: fail** (report only, nothing is rolled back)" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::error::Post-deploy check failed (mode $MODE); rolling Fly back to the previous release."
+              echo "**Result: fail** — Fly rulles tilbake til forrige release (se stegene under)." >> "$GITHUB_STEP_SUMMARY"
+            fi
           else
+            echo "result=pass" >> "$GITHUB_OUTPUT"
             echo "post-deploy-check overall=pass"
             echo "**Result: pass**" >> "$GITHUB_STEP_SUMMARY"
           fi
           exit 0
+
+      # Fly-level rollback to the release that was live before this deploy
+      # (image from the predeploy step; else the newest earlier release with a
+      # different image). `flyctl deploy --image` with fly.toml from this
+      # checkout; flyctl 0.5.x has no `releases rollback` subcommand. NOT
+      # verified that the deploy token may do this: when the command fails, the
+      # step says so in the job summary and fails (the steps below still run).
+      # Then waits (<= 6 min) until all three hosts report the previous sha.
+      - name: Roll Fly back to the previous release
+        id: rollback
+        if: ${{ !cancelled() && steps.check.outputs.result == 'fail' && steps.check.outputs.mode != 'report' }}
+        timeout-minutes: 20
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          PREV_SHA: ${{ steps.predeploy.outputs.prev_sha }}
+          PREV_IMAGE_IN: ${{ steps.predeploy.outputs.prev_image }}
+          DEPLOYED_SHA: ${{ github.sha }}
+        run: |
+          set +e
+          set -u
+          HOSTS="rettfrabonden.com opplevagent.no finn-tannlege.com"
+          REL=$(flyctl releases -a lokal --image --json 2>/dev/null)
+          ROWS=$(printf '%s' "$REL" | jq -r '[.[] | {v: (.Version // .version // 0), s: ((.Status // .status // "") | ascii_downcase), i: (.ImageRef // .imageRef // "")} | select(.i != "")] | sort_by(-.v) | .[] | "\(.v) \(.s) \(.i)"' 2>/dev/null)
+          NEW_IMAGE=$(printf '%s\n' "$ROWS" | head -n 1 | awk '{print $3}')
+          NEW_VERSION=$(printf '%s\n' "$ROWS" | head -n 1 | awk '{print $1}')
+          echo "new_image=$NEW_IMAGE" >> "$GITHUB_OUTPUT"
+          PREV_IMAGE="$PREV_IMAGE_IN"
+          if [ -z "$PREV_IMAGE" ] && [ -n "$NEW_IMAGE" ]; then
+            # Fallback: newest earlier release with another image that did not fail.
+            PREV_IMAGE=$(printf '%s\n' "$ROWS" | awk -v nv="$NEW_VERSION" -v ni="$NEW_IMAGE" '$1 < nv && $3 != ni && $2 != "failed" && $2 != "interrupted" {print $3; exit}')
+          fi
+          echo "prev_image=$PREV_IMAGE" >> "$GITHUB_OUTPUT"
+          echo "rollback: deployed=$DEPLOYED_SHA new_image=${NEW_IMAGE:-unknown} target_image=${PREV_IMAGE:-none} target_sha=${PREV_SHA:-unknown}"
+          fail() {
+            echo "status=$1" >> "$GITHUB_OUTPUT"
+            echo "::error::$2"
+            echo "**TILBAKERULLING FEILET:** $2" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
+          if [ -z "$PREV_IMAGE" ]; then
+            fail no_target "fant ingen forrige Fly-release å rulle tilbake til (flyctl releases ga ikke et brukbart image). Prod kjører fortsatt \`$DEPLOYED_SHA\`; et menneske må rulle tilbake."
+          fi
+          if [ -n "$NEW_IMAGE" ] && [ "$PREV_IMAGE" = "$NEW_IMAGE" ]; then
+            fail no_target "forrige release har samme image som den nye (\`$PREV_IMAGE\`); ingenting å rulle tilbake til. Prod kjører fortsatt \`$DEPLOYED_SHA\`."
+          fi
+          if ! flyctl deploy -a lokal --image "$PREV_IMAGE" --yes --wait-timeout 10m; then
+            fail command_failed "\`flyctl deploy --image $PREV_IMAGE -a lokal\` feilet (deploy-tokenet har kanskje ikke lov). Prod kjører trolig fortsatt \`$DEPLOYED_SHA\`; et menneske må rulle tilbake."
+          fi
+          if [ -z "$PREV_SHA" ]; then
+            echo "status=sha_unknown" >> "$GITHUB_OUTPUT"
+            echo "::warning::Rolled back to $PREV_IMAGE, but the previous git_sha was not recorded before the deploy; cannot confirm it on /health."
+            echo "Fly rullet tilbake til \`$PREV_IMAGE\`; forrige git_sha var ukjent, så den er ikke bekreftet på /health." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          deadline=$(( $(date +%s) + 360 ))
+          while :; do
+            ok=1; seen=""
+            for h in $HOSTS; do
+              got=$(curl -s --max-time 10 "https://$h/health" | jq -r '.git_sha // empty' 2>/dev/null)
+              seen="$seen $h=${got:-none}"
+              [ "$got" = "$PREV_SHA" ] || ok=0
+            done
+            echo "rollback wait:$seen"
+            [ "$ok" = "1" ] && break
+            [ "$(date +%s)" -ge "$deadline" ] && break
+            sleep 15
+          done
+          echo "restored_sha_seen=$seen" >> "$GITHUB_OUTPUT"
+          if [ "$ok" != "1" ]; then
+            fail sha_not_restored "Fly-tilbakerullingen til \`$PREV_IMAGE\` ble kjørt, men alle tre verter viste ikke \`$PREV_SHA\` innen 6 min (sist:$seen)."
+          fi
+          echo "status=ok" >> "$GITHUB_OUTPUT"
+          echo "post-deploy-rollback from=$DEPLOYED_SHA to=$PREV_SHA image=$PREV_IMAGE result=ok"
+          echo "**Fly rullet tilbake:** prod \`/health.git_sha\` er \`$PREV_SHA\` igjen på alle tre verter (image \`$PREV_IMAGE\`)." >> "$GITHUB_STEP_SUMMARY"
+
+      # Revert PR of the rolled-back commit(s) PREV_SHA..github.sha in the
+      # normal flow (CI + the fleet gate), under REVERT_PR_TOKEN — a token that
+      # triggers workflows, unlike GITHUB_TOKEN; it should belong to a fleet
+      # identity the gate trusts. Optional secret: without it no PR is opened
+      # and the summary/envelope say so. The PR's commit is built through the
+      # Git data API (tree = PREV_SHA's tree, parent = github.sha), so no push
+      # credentials are needed. Never in a drill, never a second open
+      # revert/post-deploy-* PR.
+      - name: Open revert PR (normal flow, REVERT_PR_TOKEN)
+        id: revert
+        if: ${{ !cancelled() && steps.check.outputs.result == 'fail' && steps.check.outputs.mode == 'enforce' }}
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ secrets.REVERT_PR_TOKEN }}
+          PREV_SHA: ${{ steps.predeploy.outputs.prev_sha }}
+          THIS_SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set +e
+          set -u
+          out() { echo "pr_state=$1" >> "$GITHUB_OUTPUT"; echo "pr_url=${2:-}" >> "$GITHUB_OUTPUT"; echo "revert-pr state=$1 url=${2:-none}"; }
+          if [ -z "${GH_TOKEN:-}" ]; then
+            out missing_token
+            echo "::warning::No revert PR opened: secret REVERT_PR_TOKEN is missing (Daniel must add it)."
+            echo "**Ingen revert-PR åpnet:** secret \`REVERT_PR_TOKEN\` mangler (Daniel må legge den inn). Revert \`${PREV_SHA:-?}..$THIS_SHA\` for hånd." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ -z "$PREV_SHA" ] || [ "$PREV_SHA" = "$THIS_SHA" ] \
+             || ! git cat-file -e "${PREV_SHA}^{commit}" 2>/dev/null \
+             || ! git merge-base --is-ancestor "$PREV_SHA" "$THIS_SHA"; then
+            out skipped_no_range
+            echo "**Ingen revert-PR åpnet:** forrige sha (\`${PREV_SHA:-ukjent}\`) er ukjent, lik eller ikke en forgjenger av \`$THIS_SHA\`, så det finnes ikke et entydig sett commits å reverte." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          BRANCH="revert/post-deploy-$THIS_SHA"
+          if ! OPEN=$(gh api "repos/$REPO/pulls?state=open&base=main&per_page=100" \
+            --jq '[.[] | select(.head.ref | startswith("revert/post-deploy-"))] | sort_by(.head.ref != "'"$BRANCH"'") | .[0].html_url // empty'); then
+            out api_failed
+            echo "::error::Revert PR: listing open PRs failed."
+            echo "**Revert-PR ikke åpnet:** GitHub-API-et svarte ikke (liste over åpne PR-er)." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          if [ -n "$OPEN" ]; then
+            out exists "$OPEN"
+            echo "**Revert-PR finnes allerede:** $OPEN (ingen ny åpnet)." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          COUNT=$(git rev-list --count "$PREV_SHA..$THIS_SHA")
+          if [ "$COUNT" = "1" ]; then
+            TITLE="Revert \"$(git log -1 --format=%s "$THIS_SHA")\""
+          else
+            TITLE="Revert \"$COUNT commits ${PREV_SHA:0:7}..${THIS_SHA:0:7}\" (post-deploy rollback)"
+          fi
+          LIST=$(git log --format='- %h %s' "$PREV_SHA..$THIS_SHA")
+          MSG=$(printf '%s\n\nSets the tree back to %s; Fly was rolled back to that release by the\npost-deploy check in %s.\n\nReverted:\n%s\n' "$TITLE" "$PREV_SHA" "$RUN_URL" "$LIST")
+          TREE=$(git rev-parse "${PREV_SHA}^{tree}")
+          COMMIT=$(jq -n --arg m "$MSG" --arg t "$TREE" --arg p "$THIS_SHA" '{message: $m, tree: $t, parents: [$p]}' \
+            | gh api "repos/$REPO/git/commits" --input - --jq .sha)
+          if [ -z "$COMMIT" ]; then
+            out api_failed
+            echo "::error::Revert PR: creating the revert commit failed."
+            echo "**Revert-PR ikke åpnet:** revert-commiten kunne ikke lages via GitHub-API-et." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          if ! gh api "repos/$REPO/git/refs" -f ref="refs/heads/$BRANCH" -f sha="$COMMIT" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/$REPO/git/refs/heads/$BRANCH" -f sha="$COMMIT" -F force=true >/dev/null
+          fi
+          BODY=$(printf '%s\n\n%s\n\n%s\n\n%s\n\n%s\n\n%s\n' \
+            '**MERGE: GATEN** · ingen handling fra Daniel' \
+            'Dev-request: `2026-12-03-deploy-roktest-med-automatisk-tilbakerulling`' \
+            "Etter-deploy-sjekken i Fly Deploy feilet for \`$THIS_SHA\`, og jobben rullet Fly tilbake til forrige release (\`$PREV_SHA\`). Denne PR-en setter main tilbake til treet i \`$PREV_SHA\`, altså reverterer:" \
+            "$LIST" \
+            "Kjøring: $RUN_URL" \
+            'Til denne PR-en er merget, blir nye deployer av main rullet tilbake av den samme sjekken.')
+          PR_URL=$(jq -n --arg t "$TITLE" --arg h "$BRANCH" --arg b "$BODY" '{title: $t, head: $h, base: "main", body: $b}' \
+            | gh api "repos/$REPO/pulls" --input - --jq .html_url)
+          if [ -z "$PR_URL" ]; then
+            out api_failed
+            echo "::error::Revert PR: opening the pull request failed (branch $BRANCH exists)."
+            echo "**Revert-PR ikke åpnet:** grenen \`$BRANCH\` er laget, men PR-en kunne ikke åpnes." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          out opened "$PR_URL"
+          echo "**Revert-PR åpnet:** $PR_URL" >> "$GITHUB_STEP_SUMMARY"
+
+      # Drill only: put the release this run deployed back (its image, no
+      # rebuild) and confirm it on /health, then dispatch fly-deploy.yml on
+      # main with force=true. The dispatch arrives with actor
+      # github-actions[bot], so the deploy-window rules decide when it deploys;
+      # the in-job restore is what returns prod right away.
+      - name: Drill — restore the deployed release and dispatch main
+        id: drill_restore
+        if: ${{ !cancelled() && steps.check.outputs.result == 'fail' && steps.check.outputs.mode == 'drill' }}
+        timeout-minutes: 20
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NEW_IMAGE: ${{ steps.rollback.outputs.new_image }}
+          DEPLOYED_SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          set +e
+          set -u
+          HOSTS="rettfrabonden.com opplevagent.no finn-tannlege.com"
+          restored=no
+          if [ -n "$NEW_IMAGE" ] && flyctl deploy -a lokal --image "$NEW_IMAGE" --yes --wait-timeout 10m; then
+            deadline=$(( $(date +%s) + 360 ))
+            while :; do
+              ok=1; seen=""
+              for h in $HOSTS; do
+                got=$(curl -s --max-time 10 "https://$h/health" | jq -r '.git_sha // empty' 2>/dev/null)
+                seen="$seen $h=${got:-none}"
+                [ "$got" = "$DEPLOYED_SHA" ] || ok=0
+              done
+              echo "drill restore wait:$seen"
+              [ "$ok" = "1" ] && { restored=yes; break; }
+              [ "$(date +%s)" -ge "$deadline" ] && break
+              sleep 15
+            done
+          fi
+          echo "restored=$restored" >> "$GITHUB_OUTPUT"
+          if [ "$restored" = "yes" ]; then
+            echo "**Øvelse:** prod er tilbake på \`$DEPLOYED_SHA\` (image \`$NEW_IMAGE\`)." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::error::Drill: restoring $DEPLOYED_SHA failed."
+            echo "**Øvelse: gjenoppretting feilet** — prod er ikke bekreftet på \`$DEPLOYED_SHA\`; dispatch av main under skal rette det." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if gh workflow run fly-deploy.yml -R "$REPO" --ref main -f force=true; then
+            echo "dispatched=yes" >> "$GITHUB_OUTPUT"
+            echo "**Øvelse avsluttet:** fly-deploy.yml er dispatchet på main med \`force=true\` (actor github-actions[bot]; deployvindu-reglene avgjør når den deployer)." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "dispatched=no" >> "$GITHUB_OUTPUT"
+            echo "::error::Drill: dispatching fly-deploy.yml on main failed."
+            echo "**Øvelse: dispatch av main feilet** — kjør Fly Deploy på main for hånd." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          [ "$restored" = "yes" ] || exit 1
+
+      # Run envelope to the run ledger (AK4): agent fly-deploy, status failed,
+      # one rollback claim. Best effort: a failed POST is logged and does not
+      # change the outcome (the next step fails the job either way).
+      - name: Post run envelope (rollback) to /admin/runs
+        if: ${{ !cancelled() && steps.check.outputs.result == 'fail' && steps.check.outputs.mode != 'report' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          ADMIN_KEY: ${{ secrets.ADMIN_KEY }}
+          EVENT: ${{ github.event_name }}
+          MODE: ${{ steps.check.outputs.mode }}
+          STARTED_AT: ${{ steps.check.outputs.started_at }}
+          DEPLOYED_SHA: ${{ github.sha }}
+          PREV_SHA: ${{ steps.predeploy.outputs.prev_sha }}
+          PREV_IMAGE: ${{ steps.rollback.outputs.prev_image }}
+          RB_STATUS: ${{ steps.rollback.outputs.status }}
+          PR_STATE: ${{ steps.revert.outputs.pr_state }}
+          PR_URL: ${{ steps.revert.outputs.pr_url }}
+          DRILL_RESTORED: ${{ steps.drill_restore.outputs.restored }}
+          DRILL_DISPATCHED: ${{ steps.drill_restore.outputs.dispatched }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set +e
+          set -u
+          if [ -z "${ADMIN_KEY:-}" ]; then
+            echo "::warning::ADMIN_KEY secret is not set; run envelope not posted."
+            exit 0
+          fi
+          case "$EVENT" in
+            push) TS=webhook ;;
+            schedule) TS=cron ;;
+            *) TS=manual ;;
+          esac
+          NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          RUN_ID="run-$(date -u +%Y-%m-%dT%H%M%S)-$(openssl rand -hex 3)-fly-deploy-rfb"
+          RB="${RB_STATUS:-unknown}"
+          case "$RB" in ok|sha_unknown|sha_not_restored) DONE=1 ;; *) DONE=0 ;; esac
+          if [ "$MODE" = "drill" ]; then
+            NOTES="ØVELSE (drill_expected_sha): etter-deploy-sjekken feilet med vilje for ${DEPLOYED_SHA:0:7}; Fly-tilbakerulling til ${PREV_SHA:0:7}: $RB. Ingen revert-PR i øvelse. Gjenopprettet til ${DEPLOYED_SHA:0:7}: ${DRILL_RESTORED:-no}; main dispatchet med force=true: ${DRILL_DISPATCHED:-no}. $RUN_URL"
+          else
+            case "${PR_STATE:-}" in
+              opened|exists) PRTXT="revert-PR: $PR_URL" ;;
+              missing_token) PRTXT="ingen revert-PR åpnet fordi REVERT_PR_TOKEN mangler (Daniel må legge den inn)" ;;
+              *) PRTXT="ingen revert-PR åpnet (${PR_STATE:-ukjent})" ;;
+            esac
+            NOTES="Etter-deploy-sjekken feilet for ${DEPLOYED_SHA:0:7}; Fly-tilbakerulling til ${PREV_SHA:0:7}: $RB; $PRTXT. Til revert-PR-en er merget, blir nye deployer av main rullet tilbake. $RUN_URL"
+          fi
+          F=$(mktemp)
+          jq -n --arg run_id "$RUN_ID" --arg ts "$TS" --arg started "${STARTED_AT:-$NOW}" --arg finished "$NOW" \
+            --arg from "$DEPLOYED_SHA" --arg to "${PREV_SHA:-}" --arg image "${PREV_IMAGE:-}" --arg result "$RB" \
+            --arg mode "$MODE" --arg url "$RUN_URL" --arg pr "${PR_URL:-}" --arg notes "$NOTES" --argjson rbdone "$DONE" \
+            '{run_id: $run_id, vertical: "rfb", agent: "fly-deploy", trigger_source: $ts,
+              started_at: $started, finished_at: $finished, status: "failed",
+              claims: [{type: "db_state_change", value: $rbdone,
+                        meta: {kind: "rollback", from_sha: $from, to_sha: $to, image: $image,
+                               result: $result, drill: ($mode == "drill"), revert_pr: $pr}}],
+              evidence: [{claim_idx: 0, url: $url}],
+              errors: (if $result == "ok" then [] else [{message: ("rollback " + $result)}] end),
+              notes: ($notes | .[0:499])}' > "$F"
+          CODE=$(curl -s -o /tmp/envelope-resp.json -w "%{http_code}" --max-time 20 -X POST \
+            -H "Content-Type: application/json" -H "X-Admin-Key: ${ADMIN_KEY}" \
+            --data-binary @"$F" https://rettfrabonden.com/admin/runs)
+          echo "envelope run_id=$RUN_ID HTTP ${CODE:-000}"
+          cat /tmp/envelope-resp.json 2>/dev/null; echo ""
+          if [ "$CODE" != "200" ]; then
+            echo "::warning::Run envelope POST returned HTTP ${CODE:-000} (best effort; the job still fails)."
+            echo "Konvolutt til /admin/runs feilet (HTTP ${CODE:-000}); run_id \`$RUN_ID\`." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Konvolutt postet til /admin/runs: \`$RUN_ID\`." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          rm -f "$F"
+
+      - name: Fail the job (post-deploy check failed)
+        if: ${{ !cancelled() && steps.check.outputs.result == 'fail' && steps.check.outputs.mode != 'report' }}
+        env:
+          MODE: ${{ steps.check.outputs.mode }}
+        run: |
+          if [ "$MODE" = "drill" ]; then
+            echo "**Øvelse ferdig.** Jobben markeres som feilet, slik en ekte tilbakerulling gjør." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "**Til revert-PR-en er merget, blir nye deployer av main rullet tilbake** (den samme sjekken feiler igjen). Nødstopp: repo-variabel \`POST_DEPLOY_ROLLBACK_DISABLED=true\`." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "::error::Post-deploy check failed (mode $MODE); Fly rollback ran — see the job summary for its result."
+          exit 1
 
       - name: Notify platform — deploy.completed trigger
         # Posts to /platform/triggers/deploy.completed so platform-verifier
