@@ -333,6 +333,8 @@ export async function closeProfileRequestAction(id: string, input: unknown): Pro
       htmlContent: plainTextToEmailHtml(mail.text),
       from: crmFromHeader(vertical),
       replyTo: resolveCrmIdentity(vertical).replyTo,
+      // The submitter's address is deleted from the row when it is closed; it is not kept in the program log either.
+      redactRecipientInLogs: true,
     });
     // Not sent: the row stays open with its address, so the reply can be tried again.
     // An e-mail service without a transport only logs the mail (messageId "DRY_RUN"); that is not a send either.

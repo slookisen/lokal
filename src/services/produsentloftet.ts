@@ -194,6 +194,19 @@ export function claimBannerText(lang: LoftetLang, name: string): ClaimBannerText
   };
 }
 
+/** What the link to the take-over flow on an Opplevagent producer's profile reads while the promise is off. */
+export const OPPLEVAGENT_TAKE_OVER_BUTTON_BEFORE = "Er dette din bedrift?";
+
+/**
+ * The name of the button on an Opplevagent producer's profile, for Norwegian
+ * texts that tell an owner which button to choose («For tilbydere», the
+ * guide): the banner's button while the promise is on, the old link text
+ * otherwise (seventh review of lokal#1826).
+ */
+export function opplevagentTakeOverButtonName(env: NodeJS.ProcessEnv = process.env): string {
+  return isProdusentloftetEnabled(env) ? claimBannerText("no", "").button : OPPLEVAGENT_TAKE_OVER_BUTTON_BEFORE;
+}
+
 /**
  * The tile's period label as it reads inside a sentence. «siden 26. okt.
  * 2026» / «since 26 Oct 2026» fit as they are. The rolling window does not:

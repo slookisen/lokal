@@ -236,6 +236,47 @@ export async function runProdusentloftetP4Tests(opts: { log?: boolean } = {}): P
     const dry = await routes.closeProfileRequestAction(id, { outcome: "profile_ready", notify: true, agentId: bare });
     same([refused.status, refused.body.error, dry.status, dry.body.detail, row().status, row().reply_email], [502, "send_failed", 502, "no_transport", "open", "eier@nygarden.example.no"],
       "a-06: a reply that is refused, or that only would be logged, leaves the row open with its address");
+    // Review of lokal#1828 (B2), and of lokal#1836 (4): the e-mail service itself writes one log line per reply, «Raw
+    // email sent» or «Failed to send raw email». Neither names the submitter's address, and neither does the error an
+    // admin gets back. The service runs here with a transport of the test's own, so nothing can leave the machine.
+    {
+      const svc = emailMod.emailService as any;
+      const stub = svc.sendRaw, wasConfigured = svc.isConfigured, wasTransporter = svc.transporter;
+      const second = reqs.submitProfileRequest(db as any, "rfb", "lag_profil", { ...parsed.input, email: "en-annen@nygarden.example.no" }, thu) as any;
+      const delivered: string[] = [];
+      let refuse = true;
+      svc.isConfigured = true;
+      svc.transporter = {
+        sendMail: async (m: Record<string, any>) => {
+          if (refuse) throw new Error(`550 5.1.1 <${m.to}>: Recipient address rejected`);
+          delivered.push(String(m.to));
+          return { messageId: "<a06b@rettfrabonden.test>" };
+        },
+      };
+      svc.sendRaw = realSendRaw;
+      const logged: string[] = [];
+      const orig = { log: console.log, info: console.info, warn: console.warn, error: console.error };
+      const capture = (...a: any[]) => { logged.push(a.map((x) => (typeof x === "string" ? x : JSON.stringify(x))).join(" ")); };
+      console.log = capture; console.info = capture; console.warn = capture; console.error = capture;
+      let failed: any, gone: any;
+      try {
+        failed = await routes.closeProfileRequestAction(second.id, { outcome: "profile_ready", notify: true, agentId: bare });
+        refuse = false;
+        gone = await routes.closeProfileRequestAction(second.id, { outcome: "profile_ready", notify: true, agentId: bare });
+      } finally {
+        Object.assign(console, orig);
+        svc.sendRaw = stub; svc.isConfigured = wasConfigured; svc.transporter = wasTransporter;
+      }
+      const sentLine = logged.filter((l) => l.includes("Raw email sent"));
+      const failedLine = logged.filter((l) => l.includes("Failed to send raw email"));
+      ok(second.status === "stored" && failed.status === 502 && failed.body.error === "send_failed" && String(failed.body.detail).includes("550 5.1.1") && !JSON.stringify(failed.body).includes("nygarden.example.no")
+        && failedLine.length === 1 && failedLine[0].includes('"to":"[redacted]"'),
+        `a-06b: a refused reply: the log line and the error the admin gets back name no address (${JSON.stringify(failed.body.detail)})`);
+      ok(gone.status === 200 && gone.body.emailed === true && JSON.stringify(delivered) === JSON.stringify(["en-annen@nygarden.example.no"]) && sentLine.length === 1 && sentLine[0].includes('"to":"[redacted]"'),
+        `a-06c: a sent reply goes to the submitter, and «Raw email sent» is logged without the address (${sentLine[0] || "no line"})`);
+      ok(logged.length >= 2 && !logged.some((l) => l.includes("nygarden.example.no")), "a-06d: no log line of the two replies carries the address");
+      db.prepare("DELETE FROM profile_requests WHERE id = ?").run(second.id);
+    }
     transport = "ok";
     db.prepare("UPDATE agents SET catalog_hidden = 1 WHERE id = ?").run(bare);
     same((await routes.closeProfileRequestAction(id, { outcome: "profile_ready", notify: true, agentId: bare })).body.error, "profile_not_public",
@@ -450,6 +491,26 @@ export async function runProdusentloftetP4Tests(opts: { log?: boolean } = {}): P
     ok(shown.card.includes("912 34 567") && !shown.missing.includes("phone") && shown.missing.includes("products") && shown.missing.includes("opening_hours"),
       `c-03: a stored phone number is in the card, and «mangler» lists what the card lacks (${JSON.stringify(shown.missing)})`);
     same((await call("GET", `/api/marketplace/agents/${bare}/ai-sjekk`)).json.missing.includes("phone"), true, "c-04: a profile without a phone number: «telefon» is listed as missing");
+    // Review of lokal#1828 (B1): category names alone are not listed products, so «varer» is still missing; one real product is enough.
+    {
+      const setProducts = (list: unknown[]) => {
+        db.prepare("UPDATE agent_knowledge SET products = ? WHERE agent_id = ?").run(JSON.stringify(list), withPhone).changes
+          || db.prepare("INSERT INTO agent_knowledge (agent_id, products) VALUES (?, ?)").run(withPhone, JSON.stringify(list));
+        marketplaceRegistry.invalidateCache();
+      };
+      const check = async () => (await call("GET", `/api/marketplace/agents/${withPhone}/ai-sjekk`)).json;
+      setProducts([{ name: "Honning" }, { name: "Egg" }]);
+      const onlyCategories = await check();
+      setProducts([{ name: "Honning" }, { name: "Lynghonning 500 g", price: "120 kr" }]);
+      const withProduct = await check();
+      setProducts([]);
+      const none = await check();
+      ok(onlyCategories.card.includes("**Kategorier:**") && !onlyCategories.card.includes("## Produkter (") && onlyCategories.missing.includes("products"),
+        `c-04b: a card with category names only still lists «varer» as missing (${JSON.stringify(onlyCategories.missing)})`);
+      ok(withProduct.card.includes("## Produkter (1 stk)") && withProduct.card.includes("Lynghonning 500 g") && !withProduct.missing.includes("products"),
+        `c-04c: one listed product, and «varer» is not missing (${JSON.stringify(withProduct.missing)})`);
+      ok(!none.card.includes("## Produkter (") && none.missing.includes("products"), "c-04d: no products at all: «varer» is missing, as before");
+    }
     process.env.OWNER_FEATURES_ENFORCE = "1";
     process.env.OWNER_FEATURES_ALLOWED_SUBJECTS = `rfb:${withPhone}`;
     db.prepare("INSERT INTO owner_feature_settings (vertical, subject_id, key, value_json, set_by, admin_locked, set_at) VALUES ('rfb', ?, 'contact.phone', 'false', 'admin', 1, ?)").run(withPhone, new Date().toISOString());

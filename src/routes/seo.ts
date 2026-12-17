@@ -1614,8 +1614,12 @@ const FRONT_PAGE_PLACE_LINKS: string[][] = ["i nærheten av", "i", "på", "ved",
  * (third review of lokal#1830, R-2).
  */
 const FRONT_PAGE_PLACE_WORDS_NOT_SHOWN = new Set(["hennes", "his", "son", "herre", "ler", "tro", "fall", "drag", "hole", "hell"]);
-/** A word the front page may show as a place. */
-const isFrontPagePlace = (w: string): boolean => !FRONT_PAGE_PLACE_WORDS_NOT_SHOWN.has(w) && isPlaceWord(w);
+/**
+ * A word the front page may show as a place. The list is read without
+ * hyphens, as isPlaceWord() reads the word: «hen-nes» is «hennes» to both
+ * (fourth review of lokal#1830, R-1).
+ */
+const isFrontPagePlace = (w: string): boolean => !FRONT_PAGE_PLACE_WORDS_NOT_SHOWN.has(w.replace(/-/g, "")) && isPlaceWord(w);
 /** Plain letters in words, one space or hyphen between them, and at most one question mark at the end. Nothing else: no digit, no sign, no dot. */
 const FRONT_PAGE_QUESTION_TEXT = /^[a-zæøåéèêóòôüöä]+(?:[ -][a-zæøåéèêóòôüöä]+)*\??$/;
 const FRONT_PAGE_QUESTION_MAX_LENGTH = 80;

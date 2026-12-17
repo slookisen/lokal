@@ -40,7 +40,7 @@ import { recordAiPageDelivery } from "../services/profile-ai-deliveries";
 import { recordAiProfileClick } from "../services/profile-ai-clicks";
 import { aiDeliveriesCountFor, aiDeliveriesTileFor } from "../services/profile-ai-deliveries-tile";
 import {
-  CLAIM_BANNER_REF, claimBannerPeriod, claimBannerText, fillClaimBannerCount, fillLoftetStats, isProdusentloftetEnabled,
+  CLAIM_BANNER_REF, claimBannerPeriod, claimBannerText, fillClaimBannerCount, fillLoftetStats, isProdusentloftetEnabled, opplevagentTakeOverButtonName,
   LOFTET_GREETING_CSS, loftetGreetingHtml, loftetText, loftetTopText, SLIK_RANGERER_VI_PATH,
 } from "../services/produsentloftet";
 import { renderSlikRangererViOpplevagent, slikRangererViMeta } from "./slik-rangerer-vi";
@@ -10838,7 +10838,7 @@ function forTilbydereSearchForm(currentQ: string, waysIn: boolean = true): strin
 const forTilbydereStepsHtml = (): string => {
   // While «Produsentløftet» is on, the button on the profile reads «Ta over
   // profilen» (gardssalgClaimBannerLoftetCard), so step 2 names that button.
-  const button = isProdusentloftetEnabled() ? "Ta over profilen" : "Er dette din bedrift?";
+  const button = opplevagentTakeOverButtonName();
   return `<div class="ft-steps">
       <div class="ft-step">
         <span class="n" aria-hidden="true">1</span>
