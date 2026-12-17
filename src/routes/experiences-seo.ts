@@ -321,6 +321,10 @@ import { CATEGORY_COLORS, CATEGORY_COLOR_FALLBACK } from "../services/category-p
 import { parseNameLocationSuffix, normaliseHint } from "../services/location-suffix-parser";
 import { capFreeText, capName } from "../utils/free-text";
 import { OPPLEVAGENT_PRICE_MESSAGE } from "../owner-features/price-message";
+import {
+  OA_APENT_FOR_ALLE, OA_FINN_BEDRIFTEN_PATH, OA_FORSIDE_V2_CSS, OA_GUIDE_PATH, experiencesWord, isDissolvedCounty, isMergedCategory, isOpplevagentApentForAlleEnabled, isOpplevagentForsideV2Enabled,
+  renderOaAgentsPlain, renderOaGuideDirectCalls, renderOaProviderBand,
+} from "./opplevagent-forside-v2";
 // dev-request O4 (= G4), slice O4a: «For tilbydere» with sections and FAQ,
 // behind FOR_TILBYDERE_FAQ_ENABLED. The text is data in its own module.
 import {
@@ -2210,6 +2214,9 @@ router.get("/", (req: Request, res: Response) => {
   const lang: Lang = req.lang === "en" ? "en" : "no";
   const S = homeStrings(lang);
   const canonical = lang === "en" ? `${url}/en` : url;
+  // «Produsentløftet» P2-3/P2-4 (routes/opplevagent-forside-v2.ts). Both off = the page as before.
+  const forsideV2 = isOpplevagentForsideV2Enabled();
+  const apentForAlle = isOpplevagentApentForAlleEnabled() ? OA_APENT_FOR_ALLE[lang] : null;
 
   // Categories are read defensively — the page must render perfectly with 0
   // Counter strip: live, host-scoped (opplevagent.no only) social-proof
@@ -2281,7 +2288,7 @@ ${yearItemsHtml}
   // of example categories so the grid never looks broken pre-data.
   // gårdssalg is filtered out here defensively (see isGardssalgCategorySlug()'s
   // doc comment above) — the grid must show ONLY real experience categories.
-  const cats = safeCategories().filter((c) => !isGardssalgCategorySlug(c.category));
+  const cats = safeCategories().filter((c) => !isGardssalgCategorySlug(c.category) && !(forsideV2 && isMergedCategory(c.category)));
   const fallbackCats: Array<{ category: string; count: number }> = [
     { category: "Natur & friluft", count: 0 },
     { category: "Mat & drikke", count: 0 },
@@ -2308,7 +2315,7 @@ ${yearItemsHtml}
     .map((c) => {
       const count =
         !usingFallbackCats && Number.isFinite(c.count) && c.count > 0
-          ? `<span class="cat-count">${c.count} ${S.catCount}</span>`
+          ? `<span class="cat-count">${c.count} ${forsideV2 ? experiencesWord(c.count, lang) : S.catCount}</span>`
           : `<span class="cat-count cat-count-soon">${S.catSoon}</span>`;
       // Phase 2: human-facing category cards link to the server-rendered
       // /kategori/<x> HTML page (not the raw discover JSON). Pre-data fallback
@@ -2342,7 +2349,7 @@ ${yearItemsHtml}
   // PUBLISH_GATE_SQL and are ordered by count DESC, so the count > 0 filter
   // below is just a defensive belt-and-braces check, not a real-world case.
   let fylkerForGrid: Array<{ fylke: string; count: number }> = [];
-  try { fylkerForGrid = listPublishedFylker().filter((f) => f.fylke && f.count > 0); } catch { /* DB not open */ }
+  try { fylkerForGrid = listPublishedFylker().filter((f) => f.fylke && f.count > 0 && !(forsideV2 && isDissolvedCounty(f.fylke))); } catch { /* DB not open */ }
   let kommunerForChips: Array<{ kommune: string; fylke: string | null; count: number }> = [];
   try { kommunerForChips = listPublishedKommuner().filter((k) => k.kommune && k.count > 0).slice(0, 10); } catch { /* DB not open */ }
 
@@ -2351,7 +2358,7 @@ ${yearItemsHtml}
       (f) =>
         `<a class="fylke-card" href="/fylke/${encodeURIComponent(f.fylke)}">
           <span class="fylke-card-name">${escapeHtml(f.fylke)}</span>
-          <span class="fylke-card-count">${f.count} ${S.catCount}</span>
+          <span class="fylke-card-count">${f.count} ${forsideV2 ? experiencesWord(f.count, lang) : S.catCount}</span>
         </a>`
     )
     .join("");
@@ -2651,7 +2658,7 @@ ${ldScripts}
      loft-kategorimotiver): discreet line-drawn backdrop for the #kategorier
      section ONLY — never the hero, which keeps its own untouched illustrated
      scene above. */
-  ${stillSketchCss("hjem")}${oaFrontFaqHtml ? OA_FRONT_FAQ_CSS : ""}
+  ${stillSketchCss("hjem")}${oaFrontFaqHtml ? OA_FRONT_FAQ_CSS : ""}${forsideV2 ? OA_FORSIDE_V2_CSS : ""}
 </style>
 </head>
 <body>
@@ -2663,7 +2670,7 @@ ${oaSiteNav({ active: "hjem", lang, switcher: isOpplevagentLangSwitcherEnabled()
   <section class="hero" aria-labelledby="hero-title">
     ${heroSceneSvg("forside")}
     <div class="hero-inner">
-      <span class="eyebrow"><span class="dot"></span> ${S.heroPill}</span>
+      <span class="eyebrow"><span class="dot"></span> ${apentForAlle ? escapeHtml(apentForAlle.heroPill) : S.heroPill}</span>
       <h1 id="hero-title">${S.heroH1}<span class="accent">${S.heroAccent}</span></h1>
       <p class="hero-sub">${S.heroSub}</p>
 
@@ -2747,7 +2754,7 @@ ${oaSiteNav({ active: "hjem", lang, switcher: isOpplevagentLangSwitcherEnabled()
       <span class="trust-item"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3 9 H21 M8 14 H13" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg> ${S.trustMachine}</span>
     </div>
   </div>
-  ${counterStripHtml}
+  ${counterStripHtml}${forsideV2 ? renderOaProviderBand(lang, lang === "en" ? localizedPath(OA_FINN_BEDRIFTEN_PATH, "en") : OA_FINN_BEDRIFTEN_PATH) : ""}
   ${drikkestedSectionHtml}
 
   <section class="section oa-sketch-stage" id="kategorier" aria-labelledby="kat-title">
@@ -2776,9 +2783,9 @@ ${oaSiteNav({ active: "hjem", lang, switcher: isOpplevagentLangSwitcherEnabled()
       <div class="steps">
         <div class="step">
           <div class="step-num" aria-hidden="true">1</div>
-          <h3>${S.s1t}</h3>
-          <p>${S.s1b}</p>
-          <p class="src">${S.srcLabel} <strong>${S.s1src}</strong></p>
+          <h3>${apentForAlle ? escapeHtml(apentForAlle.step1Title) : S.s1t}</h3>
+          <p>${apentForAlle ? escapeHtml(apentForAlle.step1Body) : S.s1b}</p>${apentForAlle ? "" : `
+          <p class="src">${S.srcLabel} <strong>${S.s1src}</strong></p>`}
         </div>
         <div class="step">
           <div class="step-num" aria-hidden="true">2</div>
@@ -2798,7 +2805,9 @@ ${oaSiteNav({ active: "hjem", lang, switcher: isOpplevagentLangSwitcherEnabled()
 
   <section class="section" id="for-agenter" aria-labelledby="agent-title">
     <div class="container">
-      <div class="agents">
+      <div class="agents">${forsideV2 ? `
+        ${renderOaAgentsPlain({ lang, title: S.agentsTitle, chatgptUrl: OPPLEVAGENT_CHATGPT_APP_URL, guideHref: lang === "en" ? localizedPath(OA_GUIDE_PATH, "en") : OA_GUIDE_PATH })}
+      ` : `
         <div class="agents-grid">
           <div>
             <span class="kicker" style="color:var(--teal-400)">${S.agentsKicker}</span>
@@ -2825,7 +2834,7 @@ ${oaSiteNav({ active: "hjem", lang, switcher: isOpplevagentLangSwitcherEnabled()
             <div><span class="pth">&nbsp;&nbsp;&amp;</span><span class="prm">season</span>=summer<span class="cmt">&amp;</span><span class="prm">group_size</span>=4</div>
           </div>
         </div>
-      </div>
+      `}</div>
     </div>
   </section>
 </main>
@@ -11800,6 +11809,8 @@ router.get("/guide-opplevelser-mcp", (req: Request, res: Response) => {
   const url = baseUrl();
   const lang: Lang = req.lang === "en" ? "en" : "no";
   const en = lang === "en";
+  // P2-3: the calls the front page showed as code stand here while the front page is without them.
+  const directCallsHtml = isOpplevagentForsideV2Enabled() ? renderOaGuideDirectCalls(lang) : "";
   const canonical = en ? `${url}/en/guide-opplevelser-mcp` : `${url}/guide-opplevelser-mcp`;
   const tools = registeredMcpTools("experiences");
   const faqJsonLd = buildOpplevagentMcpGuideFaqJsonLd(lang, canonical, tools);
@@ -11848,7 +11859,7 @@ router.get("/guide-opplevelser-mcp", (req: Request, res: Response) => {
     </div>
     <p>Source and README: <a href="https://github.com/slookisen/lokal/tree/main/mcp-server-opplevagent">opplevagent-mcp on GitHub</a>. More AI-discovery details: <a href="/llms.txt">llms.txt</a>.</p>
     <p><a class="gom-cta" href="https://opplevagent.no/mcp">Connect https://opplevagent.no/mcp →</a></p>
-  </section>
+  </section>${directCallsHtml}
   <section class="gom-sec">
     <h2>Frequently asked questions</h2>
     ${faqHtml}
@@ -11891,7 +11902,7 @@ router.get("/guide-opplevelser-mcp", (req: Request, res: Response) => {
     </div>
     <p>Kildekode og README: <a href="https://github.com/slookisen/lokal/tree/main/mcp-server-opplevagent">opplevagent-mcp på GitHub</a>. Flere AI-discovery-detaljer: <a href="/llms.txt">llms.txt</a>.</p>
     <p><a class="gom-cta" href="https://opplevagent.no/mcp">Koble til https://opplevagent.no/mcp →</a></p>
-  </section>
+  </section>${directCallsHtml}
   <section class="gom-sec">
     <h2>Ofte stilte spørsmål</h2>
     ${faqHtml}

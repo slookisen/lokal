@@ -14,6 +14,7 @@
 
 import type { Request, Response, NextFunction } from "express";
 import { type Lang, detectLangFromPath, stripLangPrefix, enabledLangs, isLangCookieRedirectEnabled, localizedPath } from "./t";
+import { HVORDAN_DET_FUNGERER_PATH, MARKEDSNETTVERK_PATH, SLIK_TELLER_VI_PATH, isRfbForsideV2Enabled } from "../routes/rfb-forside-v2";
 
 declare global {
   namespace Express {
@@ -98,8 +99,12 @@ const RFB_LOCALIZED_PREFIXES: readonly string[] = ["/produsent/", "/kategori/"];
 
 export function isRfbLocalizedPath(path: string): boolean {
   if (RFB_LOCALIZED_EXACT.has(path)) return true;
+  if (RFB_FORSIDE_V2_PATHS.has(path) && isRfbForsideV2Enabled()) return true;
   return RFB_LOCALIZED_PREFIXES.some((p) => path.startsWith(p) && path.length > p.length);
 }
+
+/** The pages that exist only while RFB_FORSIDE_V2_ENABLED is on (routes/rfb-forside-v2.ts). */
+const RFB_FORSIDE_V2_PATHS: ReadonlySet<string> = new Set([SLIK_TELLER_VI_PATH, HVORDAN_DET_FUNGERER_PATH, MARKEDSNETTVERK_PATH]);
 
 /** Minimal cookie-header parse — the app does not use cookie-parser. */
 function readCookie(req: Request, name: string): string | null {

@@ -57689,6 +57689,31 @@ runSerial(async () => {
   }
 });
 
+// A2A dev-request 2026-12-15-produsentloftet-p2-forsidene-ryddes («Produsentløftet»
+// P2): the front pages tidied behind RFB_FORSIDE_V2_ENABLED,
+// OPPLEVAGENT_FORSIDE_V2_ENABLED and OPPLEVAGENT_APENT_FOR_ALLE_TEKST_ENABLED.
+// Five parts in order and no trade words (AK1), the pages for sales channels
+// and market networks linked from the search page and the footer (AK3), the
+// daily six with a fixed clock (AK4), Opplevagent's band, no code block and no
+// box for a merged category or a dissolved county (AK5), flags off = as before
+// (AK6). Swaps the shared DB singleton and Date.now for its own and restores
+// them in its finally — runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── Produsentløftet P2: forsidene ryddet ──");
+  try {
+    const { runProdusentloftetP2Tests } = require("../src/routes/produsentloftet-p2.test") as
+      typeof import("../src/routes/produsentloftet-p2.test");
+    const r = await runProdusentloftetP2Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("produsentloftet-p2: " + f);
+    console.log(`  produsentloftet-p2: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("produsentloftet-p2: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // A2A dev-request 2026-12-05-chatgpt-verktoy-gjentatte-kall-og-nytt-siden-filter,
 // S2 (Opplevagent): discover_experiences' optional `added_since` — only
 // experiences published at or after it, newest first, behind the same publish
