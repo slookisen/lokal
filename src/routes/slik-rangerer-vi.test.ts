@@ -252,6 +252,14 @@ const SEARCH_CALLERS: Array<[string, string[]]> = [
   ["routes/experiences-seo.ts", OA_WEB_SEARCH],
 ];
 
+/**
+ * The handlers behind the lists the page describes under «I lister uten søk»
+ * (c-18d): the city and county pages, and the list other programs fetch. Other
+ * handlers that call getActiveAgents() (the front page, the sitemap, a profile
+ * page's neighbours) are not held line by line; getActiveAgents() itself is (c-20).
+ */
+const LIST_HANDLERS: Array<[string, string]> = [["routes/seo.ts", 'router.get("/:city")'], ["routes/marketplace.ts", 'router.get("/agents")']];
+
 /** The text of the ordering sections of a page: from its first `<h2` to the heading with id `stopId` (the section about tools, which is not about order). */
 function orderingText(html: string, stopId: string): string {
   const from = html.indexOf("<h2");
@@ -279,7 +287,7 @@ function fingerprint(text: string): string {
  */
 const EQUAL_TEXT_FINGERPRINTS = { no: "7478be6d925922b6", en: "9541498c76917c6f", oa: "fb9b75921bd336f5" };
 const META_DESCRIPTION_FINGERPRINTS = { no: "3d200b2347e80eb9", en: "1daef23a29976097", oa: "1198fd160aaf2b5f" };
-const ORDERING_TEXT_FINGERPRINTS = { no: "e0f6ab5213f9aa6c", en: "51661178902d8b68", oa: "62d4f69e9c643bdc" };
+const ORDERING_TEXT_FINGERPRINTS = { no: "0ec1bae91eaf7d55", en: "77d4a352babf29c3", oa: "62d4f69e9c643bdc" };
 
 function invokeGet(router: any, routePath: string, lang: "no" | "en" = "no"): { found: boolean; status: number; body: string; nextCalled: boolean } {
   const layer = (router.stack as any[]).find((l: any) => l.route && l.route.methods?.get &&
@@ -487,8 +495,11 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
       // Fourth review: the offers search computes the distance it sorts on in findOffers(), so the whole function is held.
       "catalog-offers.ts findOffers()": functionBody(offers, "export async function findOffers("),
       "experiences-seo.ts renderBoostedResultsHtml()": functionBody(oaSrc, "function renderBoostedResultsHtml("),
+      // Fifth review: a reordering written without a sort (a list split with filter, a loop that pushes) inside the search or the list itself.
+      "marketplace-registry.ts discover()": discover,
+      "marketplace-registry.ts getActiveAgents()": active,
     };
-    ok(Object.values(rankingBodies).every((b) => b.length > 100), "c-20a: the eleven ranking functions are found");
+    ok(Object.values(rankingBodies).every((b) => b.length > 100), "c-20a: the thirteen ranking functions are found");
     for (const [name, body] of Object.entries(rankingBodies)) {
       same(fingerprint(one(withoutComments(body))), (doc.rankingBodies as Record<string, string>)[name],
         `c-20: ${name} is as it was when the page was written (read the change against the page, then update the fingerprint)`);
@@ -543,6 +554,9 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
       "p-12b: the word list finds «checkEntitlement»");
     same(allFiles.filter((f) => /["']\.{1,2}\/(?:[\w-]+\/)*billing-service["']/.test(read(f))), doc.billingServiceImporters,
       "p-14: no new file imports the billing service (a ranking that asks what a producer has paid for would start there)");
+    // Fifth review: a payment table read with SQL of the file's own («SELECT agent_id FROM billing_subscriptions …») has its payment word inside a string, where p-11 does not read.
+    same(Object.fromEntries(pathFiles.map((f) => [f, (withoutComments(read(f)).match(/billing_/gi) || []).length] as [string, number]).filter(([, n]) => n > 0)), doc.billingTableMentions,
+      "p-15: in the files on the path of a search or a list, «billing_» stands only where it is documented, also inside SQL and other strings (read the new line against the page, then update the count)");
     same(Object.fromEntries(allFiles.map((f) => [f, linesWith(read(f), /\btrust_score\s*=(?!=)/).length] as [string, number]).filter(([, n]) => n > 0)), doc.trustScoreWriters,
       "p-13: no new line writes agents.trust_score");
 
@@ -574,6 +588,11 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
       `${file}: ${h.start.slice(0, 60)}: ${fingerprint(linesWith(withoutComments(h.code), /\.(?:filter|slice|splice)\(/).map(one).join("\n"))}`));
     same(handlerCuts, doc.searchHandlerCuts,
       "c-18c: in the handlers that pass a search on, every line that filters or cuts a list is as it was when the page was written (read the change against the page, then update the fingerprint)");
+    // Fifth review: the same for the handlers that build a list without a search (the city and county pages, GET /api/marketplace/agents).
+    const listCuts = LIST_HANDLERS.flatMap(([file, start]) => handlersCalling(read(file), [".getActiveAgents("]).filter((h) => h.start === start).map((h) =>
+      `${file}: ${h.start}: ${fingerprint(linesWith(withoutComments(h.code), /\.(?:filter|slice|splice)\(/).map(one).join("\n"))}`));
+    same(listCuts, doc.listHandlerCuts,
+      "c-18d: in the handlers that build a list from getActiveAgents(), every line that filters or cuts the list is as it was when the page was written (read the change against the page, then update the fingerprint)");
     ok(searchHandlers.every((h) => h.paymentWords.every((w) => w === "betaling" || w.startsWith("boost"))),
       "p-04b: in those handlers the only such words are «Betaling» (how a buyer can pay the producer, printed in a search hit) and «boost» (the page a search started on)");
     ok(JSON.stringify(paymentWordsIn("const first = rows.filter((r) => r.is_paid);\nconst top = list.toSorted((a, b) => b.sponsoredRank - a.sponsoredRank);")) === JSON.stringify(["paid", "sponsored"])
@@ -646,6 +665,13 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
     same({ no: fingerprint(equalText(no, "likt")), en: fingerprint(equalText(en, "equal")), oa: fingerprint(equalText(oa, "likt")) }, EQUAL_TEXT_FINGERPRINTS,
       "s-00b: the section «Likt for alle» is the wording sent to Daniel (it says that everyone gets the same tools)");
     ok(equalText(no, "likt").length > 80 && equalText(en, "equal").length > 80 && equalText(oa, "likt").length > 80, "s-00c: the section «Likt for alle» is found on all three pages");
+    // Fifth review: the paragraph under the heading (the promise) stands before the first <h2>, outside the fingerprints above.
+    const lede = (html: string): string => { const a = html.indexOf("</h1>"); const b = html.indexOf("<h2"); return a < 0 || b < a ? "" : one(visibleText(html.slice(a + 5, b)).replace(/&nbsp;/g, " ")); };
+    same({ no: lede(no), en: lede(en), oa: lede(oa) }, {
+      no: "Ingen kan betale for plass. Vi selger ikke annonser, og vi tar ikke betalt for å stå oppført.",
+      en: "Nobody can pay for a place. We sell no advertising, and we do not charge for being listed.",
+      oa: "Ingen kan betale for plass. Vi selger ikke annonser, og vi tar ikke betalt for å stå oppført.",
+    }, "s-00d: under the heading stands the promise and nothing else, on all three pages");
     ok(!/tidel|halvpart|liten del|prosent av rekkefølgen/i.test(orderNo.replace(/\d+ %:/g, "")) && !/one tenth|one half|small part|per cent of the order/i.test(orderEn),
       "s-01: the text gives the profile's share of a search no size (the share depends on the search)");
 
@@ -697,12 +723,12 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
       initMod.__initSchemaForTesting(memDb);
       try {
         try { (require("../config/vertical-config") as any).loadConfigsAtBoot(); } catch { /* loaded already */ }
-        const mk = (name: string, lat: number, lng: number, city: string, over: { trust?: number; verified?: boolean } = {}): string => {
+        const mk = (name: string, lat: number, lng: number, city: string, over: { trust?: number; verified?: boolean; tags?: string[] } = {}): string => {
           const slug = name.replace(/[^a-zA-Z]/g, "").toLowerCase();
           const a = (marketplaceRegistry as any).register({
             name, description: "Lokal mat fra egen gård, solgt direkte.", provider: name, contactEmail: `${slug}@example.invalid`,
             url: `https://${slug}.example.invalid`, role: "producer",
-            location: { lat, lng, city }, categories: ["honey"], tags: [], skills: [{ id: "sell", name: "Selger", description: "x", tags: [] }],
+            location: { lat, lng, city }, categories: ["honey"], tags: over.tags ?? [], skills: [{ id: "sell", name: "Selger", description: "x", tags: [] }],
           });
           memDb.prepare("UPDATE agents SET trust_score = ?, is_verified = ? WHERE id = ?").run(over.trust ?? 0.2, over.verified ? 1 : 0, a.id);
           return a.id;
@@ -876,16 +902,43 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
         ok(read("gård og marked")._nameQuery === "gård marked" && JSON.stringify(sorted(gardMarked)) === JSON.stringify(sorted(everyoneNow)) && byProfile(gardMarked),
           `s-12z: «gård og marked»: both words are common in names, no producer has both, and neither counts in a partial match: every producer, by profile (${JSON.stringify(gardMarked)})`);
         same(search("gård og butikk"), ["Nordberg Gårdsbutikk"], "s-12z2: «gård og butikk»: one producer has both words in its name, and only that one is shown");
-        ok(orderNo.includes("Finner vi ingen på den måten heller, er det ikke lenger et navnesøk. Da sorterer vi som i et vanlig søk: etter kategorien om søket har en, og ellers bare etter profilen og avstanden.")
+        ok(orderNo.includes("Finner vi ingen på den måten heller, er det ikke lenger et navnesøk. Da går søket som et vanlig søk: etter kategorien og stikkordene om søket har slike, og ellers bare etter profilen og avstanden.")
           && orderNo.includes("Søker du etter «gård med biff», og ingen produsent har «biff» i navnet, får du derfor produsentene sortert etter profilen, uansett hvilke ord du skrev.")
-          && orderEn.includes("If we find nobody that way either, it is no longer a search for a name. We then order as in an ordinary search: by the category if the search has one, and otherwise by profile and distance only.")
+          && orderEn.includes("If we find nobody that way either, it is no longer a search for a name. The search then runs as an ordinary search: by the category and the keywords if the search has any, and otherwise by profile and distance only.")
           && orderEn.includes("If you search for «gård med biff», and no producer has «biff» in its name, you therefore get the producers ordered by profile, whatever words you wrote."),
           "s-12aa: the page says what s-12w to s-12z show, in both languages");
-        // The same search with a category the search knows: the category answers.
+        // Fifth review: a name search that finds nobody keeps the search's keywords. Two producers are marked «fresh».
+        mk("Dagens Fangst", 59.3, 10.4, "Tønsberg", { tags: ["fresh"] });
+        mk("Morgenhøst", 60.4, 5.3, "Bergen", { tags: ["fresh"], trust: 0.6, verified: true });
+        const ferskBiff = read("gård med fersk biff");
+        ok(typeof ferskBiff._nameQuery === "string" && /gård/.test(ferskBiff._nameQuery) && /biff/.test(ferskBiff._nameQuery) && JSON.stringify(ferskBiff.tags) === JSON.stringify(["fresh"]) && !ferskBiff.categories,
+          `s-12al: «gård med fersk biff» is read as a name search with the keyword «fersk» and no category (name ${JSON.stringify(ferskBiff._nameQuery)}, tags ${JSON.stringify(ferskBiff.tags)})`);
+        same(sorted(search("gård med fersk biff")), ["Dagens Fangst", "Morgenhøst"],
+          "s-12am: «gård med fersk biff»: nobody has «fersk» or «biff» in its name, so the search runs as an ordinary one, and only the producers marked with the keyword are shown");
+        same(search("gård med fersk biff"), ["Morgenhøst", "Dagens Fangst"], "s-12an: and among them the profile decides the order");
+        const billigBiff = search("gård med billig biff");
+        ok(JSON.stringify(read("gård med billig biff").tags) === JSON.stringify(["budget"]) && billigBiff.length === 12 && JSON.stringify(sorted(billigBiff)) === JSON.stringify(sorted(all())),
+          `s-12ao: «finnes det ingen, ser vi bort fra stikkordet»: no producer is marked «billig», and «gård med billig biff» gives every producer (${billigBiff.length})`);
+        same(search("gård med biff").length, 12, "s-12ap: and «gård med biff», with no keyword, still gives every producer, also those marked «fresh»");
+        ok(orderNo.includes("Stikkord er ord som «økologisk», «fersk» og «billig». Finnes det produsenter som er merket med stikkordet, får du bare dem; finnes det ingen, ser vi bort fra stikkordet.")
+          && orderNo.includes("Skriver du «gård med fersk biff», og ingen har «fersk» eller «biff» i navnet, får du produsentene som er merket med stikkordet «fersk».")
+          && orderEn.includes("Keywords are words such as «økologisk» (organic), «fersk» (fresh) and «billig» (cheap). If there are producers marked with the keyword, you get only them; if there are none, we disregard the keyword.")
+          && orderEn.includes("If you write «gård med fersk biff», and nobody has «fersk» or «biff» in their name, you get the producers marked with the keyword «fersk»."),
+          "s-12aq: the page says what s-12am to s-12ao show, in both languages");
+        for (const [word, tag] of [["økologisk", "organic"], ["fersk", "fresh"], ["billig", "budget"]] as const) {
+          same(read(`${word} honning`).tags, [tag], `s-12ar: «${word}» is a keyword the search knows`);
+        }
+        // «etter kategorien om søket har slike»: a name search («gård» and «kransekake») that finds nobody, with a category word beside it.
+        const kransekake = read("gård med kransekake og egg");
+        ok(typeof kransekake._nameQuery === "string" && /kransekake/.test(kransekake._nameQuery) && JSON.stringify(kransekake.categories) === JSON.stringify(["eggs"]),
+          `s-12as: «gård med kransekake og egg» is read as a name search with the category eggs (name ${JSON.stringify(kransekake._nameQuery)}, categories ${JSON.stringify(kransekake.categories)})`);
+        same(sorted(search("gård med kransekake og egg")), ["Eggebua", "Eggen Gård"],
+          "s-12at: no producer has «kransekake» in its name and «gård» does not count, so the category answers: the two producers with eggs, not every producer");
+        // With no producer named «gård» the search is not read as a name search at all, and the category answers.
         mk("Zzgård Uten Egg", 59.5, 10.5, "Moss");
         memDb.prepare("DELETE FROM agents WHERE name LIKE '%gård%' OR name LIKE '%Gård%'").run();
         const noGard = search("gård med egg");
-        same(sorted(noGard), ["Eggebua"], "s-12ab: «etter kategorien om søket har en»: with no producer named «gård», «gård med egg» gives the producers with eggs");
+        same(sorted(noGard), ["Eggebua"], "s-12ab: with no producer named «gård», «gård med egg» is an ordinary search for the category, and gives the producers with eggs");
 
         // A partial match: which words count.
         mk("Berg Gård", 63.43, 10.39, "Trondheim", { trust: 0.95, verified: true });
@@ -894,6 +947,7 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
         same(search("gård med asparges"), ["Aspargesbonden"],
           "s-12ac: «gård med asparges»: nobody has both words, «gård» does not count, so the producers with «asparges» in their name are shown, and «Berg Gård» and «Lia Gård» are not");
         same(search("solli gård"), ["Solli Butikk"], "s-12ad: «vanlige ord teller ikke»: «solli gård» gives «Solli Butikk», and no producer for having «gård» in its name");
+        same(search("lia butikk"), ["Lia Gård"], "s-12ad2: and «butikk» does not count either: «lia butikk» gives «Lia Gård», and not «Solli Butikk»");
         mk("Ku Meieri", 60.2, 10.2, "Hønefoss");
         const two = marketplaceRegistry.discover({ _nameQuery: "ku xyzq", limit: 50, offset: 0 } as any, {}, { trackDiscovery: false }).map((r: any) => r.agent.name as string);
         const three = marketplaceRegistry.discover({ _nameQuery: "lia xyzq", limit: 50, offset: 0 } as any, {}, { trackDiscovery: false }).map((r: any) => r.agent.name as string);
@@ -904,9 +958,9 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
         same(marketplaceRegistry.discover({ _nameQuery: "grini bærum", limit: 50, offset: 0 } as any, {}, { trackDiscovery: false }).map((r: any) => r.agent.name as string), ["Grini Mølle"],
           "s-12af: «stedsnavn teller ikke så lenge andre ord gir treff»: the name «grini bærum» gives «Grini Mølle», not «Bærum Bakeri», which has an owner and a higher weighting");
         ok(orderNo.includes("Da teller ikke ord på under tre bokstaver, og heller ikke ord som er vanlige i navn, som «gård» og «butikk». Stedsnavn teller ikke så lenge andre ord gir treff.")
-          && orderNo.includes("Søker du etter «gård med asparges», og ingen har begge ordene i navnet, får du produsentene med «asparges» i navnet.")
+          && orderNo.includes("Søker du etter «gård med asparges», og ingen har begge ordene i navnet, får du produsentene med «asparges» i navnet, om det finnes noen.")
           && orderEn.includes("Words of fewer than three letters do not count then, and neither do words that are common in names, such as «gård» and «butikk». Names of places do not count as long as other words give matches.")
-          && orderEn.includes("If you search for «gård med asparges», and nobody has both words in their name, you get the producers with «asparges» in their name."),
+          && orderEn.includes("If you search for «gård med asparges», and nobody has both words in their name, you get the producers with «asparges» in their name, if there are any."),
           "s-12ag: the page says what s-12ac to s-12af show, in both languages");
 
         // A word that stands in a producer's name makes a search of one word a name search.
