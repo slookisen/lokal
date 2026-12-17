@@ -48,7 +48,12 @@ import { LEGACY_AGENT_VIEW_SOURCE } from "../database/analytics-sql";
 import { getOwnerFeature, ownerFeatureRegistryFor, ownerFeatureStatus, type OwnerFeatureEntry, type OwnerFeatureStatus } from "../owner-features/registry";
 import { featureValue, setOwnerFeatureValue, type SetOwnerFeatureResult } from "../owner-features/resolve";
 import { ownerPlannedAnchor, ownerRowAnchor } from "../owner-features/anchors";
+import { ownerProfileFieldBlank } from "../owner-features/blank-field";
 import { slugify } from "../utils/slug";
+import { getTopQueryTermsInRange } from "./profile-activity-service";
+import { containsOrganicClaim } from "./organic-claims";
+import { debioStatusShown } from "./debio-approval";
+import { isOwnerMonthlyReportSendEnabled } from "./owner-report-flag";
 
 type Db = Database.Database;
 
@@ -191,6 +196,36 @@ export function recordOwnerReportUnsubscribe(db: Db, agentId: string): SetOwnerF
   );
 }
 
+export type OwnerReportResubscribeResult = "resubscribed" | "not_unsubscribed" | "locked" | "not_found";
+
+/**
+ * Takes a recipient's unsubscribe back, for an owner who writes in and asks
+ * for the report again («Mine valg» cannot do it while notify.report is not
+ * live, and setOwnerFeatureValue then accepts nothing but "off"). Removes the
+ * stored "off", so the entry answers its default again, and writes one
+ * owner_feature_audit row (actor cs). Removes the unsubscribe value and
+ * nothing else; a row locked by admin is left alone.
+ */
+export function undoOwnerReportUnsubscribe(db: Db, agentId: string, detail: string | null): OwnerReportResubscribeResult {
+  return db.transaction((): OwnerReportResubscribeResult => {
+    if (!db.prepare("SELECT 1 FROM agents WHERE id = ?").get(agentId)) return "not_found";
+    const row = db.prepare(
+      "SELECT value_json, admin_locked FROM owner_feature_settings WHERE vertical = 'rfb' AND subject_id = ? AND key = 'notify.report'",
+    ).get(agentId) as { value_json: string; admin_locked: number } | undefined;
+    let stored: unknown = null;
+    try { stored = row ? JSON.parse(row.value_json) : null; } catch { stored = null; }
+    if (!row || stored !== OWNER_REPORT_OFF_VALUE) return "not_unsubscribed";
+    if (row.admin_locked) return "locked";
+    db.prepare("DELETE FROM owner_feature_settings WHERE vertical = 'rfb' AND subject_id = ? AND key = 'notify.report'").run(agentId);
+    const after = featureValue("rfb", agentId, "notify.report", { db });
+    db.prepare(
+      `INSERT INTO owner_feature_audit (vertical, subject_id, key, old_json, new_json, actor, actor_detail, at)
+       VALUES ('rfb', ?, 'notify.report', ?, ?, 'cs', ?, ?)`,
+    ).run(agentId, JSON.stringify(OWNER_REPORT_OFF_VALUE), JSON.stringify(after ?? null), detail, new Date().toISOString());
+    return "resubscribed";
+  })();
+}
+
 // ── Metrics ─────────────────────────────────────────────────────────────────
 export interface MonthMetric {
   value: number;
@@ -258,16 +293,30 @@ function readAiSearches(db: Db, agentId: string, m: ReportMonth): MonthMetric | 
   return { value: r.n, countedFrom: start > m.from ? start : null };
 }
 
+/**
+ * The first UTC day contact_clicks holds a row for anyone: the day the click
+ * tracking started in this database. null = the table has never recorded a
+ * click, so no month is covered. (FUNN s5-3-klikk-nedre-grense: without this
+ * bound a month before the tracking started read as «0 trykk».)
+ */
+export function contactClicksCountingSince(db: Db): string | null {
+  const r = db.prepare("SELECT MIN(created_at) AS d FROM contact_clicks").get() as { d: string | null } | undefined;
+  const day = String(r?.d ?? "").slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : null;
+}
+
 function readClicks(db: Db, agentId: string, m: ReportMonth): MonthMetrics["clicks"] {
   if (!tableExists(db, "contact_clicks")) return null;
-  const rows = countContactClicksByKind(db, agentId, { from: m.from, to: m.to });
+  const since = contactClicksCountingSince(db);
+  if (since === null || since > m.to) return null;
+  const rows = countContactClicksByKind(db, agentId, { from: m.from > since ? m.from : since, to: m.to });
   const byKind: Record<string, number> = {};
   let value = 0;
   for (const r of rows) {
     byKind[r.kind] = r.count;
     value += r.count;
   }
-  return { value, countedFrom: null, byKind };
+  return { value, countedFrom: since > m.from ? since : null, byKind };
 }
 
 /** All three numbers for one producer and one month. Read only. */
@@ -295,6 +344,88 @@ export interface OwnerMonthlyReportInput {
   mineValgUrl: string;
   /** null when no signing secret is configured (no one-click link). */
   unsubscribeUrl: string | null;
+  /**
+   * The send edition (Produsentløftet P3, T9): the two additions and the
+   * promise line. Absent/null = the S5-3 template exactly as before.
+   */
+  extras?: OwnerReportExtras | null;
+}
+
+// ── T9: the two additions and the promise (the send edition) ────────────────
+export const OWNER_REPORT_SEARCHES_HEADING = "Dette spurte folk om da de fant deg";
+export const OWNER_REPORT_SUGGESTION_HEADING = "Én ting du kan gjøre";
+export const OWNER_REPORT_PROMISE = "Å stå oppført er gratis, og ingen kan betale for plass.";
+
+export type OwnerReportSuggestionField = "opening_hours" | "products" | "phone" | "about";
+
+/** One suggestion per missing field, in the order they are tried. */
+export const OWNER_REPORT_SUGGESTIONS: ReadonlyArray<{ field: OwnerReportSuggestionField; text: string }> = [
+  { field: "opening_hours", text: "Legg inn åpningstidene, så kan assistentene svare på om du har åpent." },
+  { field: "products", text: "Legg inn varene dine, så kan assistentene svare på hva du selger." },
+  { field: "phone", text: "Legg inn telefonnummeret ditt, så kan kundene ringe deg." },
+  { field: "about", text: "Skriv noen setninger om deg selv, så har assistentene mer å fortelle." },
+];
+
+export interface OwnerReportExtras {
+  /** Up to three things people searched for when they found the profile this month. */
+  searches: string[];
+  /** One suggestion from a field the profile lacks; null when none is missing. */
+  suggestion: { field: OwnerReportSuggestionField; text: string; url: string } | null;
+  /**
+   * false while the owner cannot yet choose how often in «Mine valg»
+   * (notify.report coming_soon): the footer then offers the one-click
+   * unsubscribe only, not «Endre hvor ofte».
+   */
+  frequencyChoice: boolean;
+}
+
+/** The fields the profile lacks, in suggestion order. Read only. */
+export function ownerReportMissingFields(db: Db, agentId: string): OwnerReportSuggestionField[] {
+  const k = db.prepare("SELECT opening_hours, products, phone, about FROM agent_knowledge WHERE agent_id = ?").get(agentId) as
+    { opening_hours: string | null; products: string | null; phone: string | null; about: string | null } | undefined;
+  const text = (v: unknown) => String(v ?? "").trim().length > 0;
+  // The owner portal's own check (owner-features/blank-field.ts): opening
+  // hours written in the portal are a JSON string or, in older rows, raw text.
+  let hasProducts = !ownerProfileFieldBlank(k?.products);
+  if (!hasProducts && tableExists(db, "products")) {
+    hasProducts = !!db.prepare("SELECT 1 FROM products WHERE agent_id = ? LIMIT 1").get(agentId);
+  }
+  const missing: OwnerReportSuggestionField[] = [];
+  if (ownerProfileFieldBlank(k?.opening_hours)) missing.push("opening_hours");
+  if (!hasProducts) missing.push("products");
+  if (!text(k?.phone)) missing.push("phone");
+  if (!text(k?.about)) missing.push("about");
+  return missing;
+}
+
+/** The owner's own pages (login first when there is no session). */
+export function ownerPortalUrl(agentId: string): string {
+  return `${ownerEmailPublicBase()}/eier/${encodeURIComponent(agentId)}`;
+}
+
+/**
+ * Reads the two additions for one producer and month. The searches are the
+ * profile panel's own (same table, same public allow-list), cut to the month;
+ * a term with an organic claim is shown only where the profile shows it
+ * (Debio status shown). Read only.
+ */
+export function readOwnerReportExtras(db: Db, agentId: string, m: ReportMonth, opts: { frequencyChoice: boolean }): OwnerReportExtras {
+  let searches: string[] = [];
+  try {
+    const agent = db.prepare("SELECT id, debio_verified FROM agents WHERE id = ?").get(agentId) as { id?: unknown; debio_verified?: unknown } | undefined;
+    const organicShown = debioStatusShown(agent, db);
+    searches = getTopQueryTermsInRange(db, agentId, { from: m.from, to: m.to }, (term) => organicShown || !containsOrganicClaim(term))
+      .map((t) => t.term);
+  } catch {
+    searches = [];
+  }
+  const first = ownerReportMissingFields(db, agentId)[0];
+  const hit = first ? OWNER_REPORT_SUGGESTIONS.find((s) => s.field === first) : undefined;
+  return {
+    searches,
+    suggestion: hit ? { field: hit.field, text: hit.text, url: ownerPortalUrl(agentId) } : null,
+    frequencyChoice: opts.frequencyChoice,
+  };
 }
 
 export function esc(s: unknown): string {
@@ -357,16 +488,21 @@ export function renderOwnerMonthlyReport(input: OwnerMonthlyReportInput): OwnerM
   if (lines.length === 0) textLines.push(noData);
   for (const l of lines) textLines.push(`- ${l.label}: ${nbNum(l.value)}${l.note ? ` (${l.note})` : ""}`);
   if (allZero) textLines.push("", zeroNote);
+  const extras = input.extras ?? null;
+  const searches = extras ? extras.searches.map((s) => headerSafe(String(s))).filter((s) => s.length > 0).slice(0, 3) : [];
+  if (searches.length) textLines.push("", OWNER_REPORT_SEARCHES_HEADING, ...searches.map((s) => `- ${s}`));
+  if (extras?.suggestion) textLines.push("", OWNER_REPORT_SUGGESTION_HEADING, extras.suggestion.text, extras.suggestion.url);
   textLines.push(
     "",
     "Se mer og bestem selv hva profilen din viser i «Mine valg»:",
     input.mineValgUrl,
     "",
+    ...(extras ? [OWNER_REPORT_PROMISE, ""] : []),
     "Hilsen Rett fra Bonden",
     "",
     "--",
     `Du får denne e-posten fordi du eier profilen ${name} på Rett fra Bonden.`,
-    `Endre hvor ofte du får rapporten: ${input.mineValgUrl}`,
+    ...(extras && !extras.frequencyChoice ? [] : [`Endre hvor ofte du får rapporten: ${input.mineValgUrl}`]),
   );
   if (input.unsubscribeUrl) textLines.push(`Ikke send flere rapporter: ${input.unsubscribeUrl}`);
   const text = textLines.join("\n") + "\n";
@@ -377,7 +513,16 @@ export function renderOwnerMonthlyReport(input: OwnerMonthlyReportInput): OwnerM
       + (l.note ? `<tr><td colspan="2" style="padding:0 0 6px;color:#555;font-size:13px">${esc(l.note)}</td></tr>` : ""))
     .join("");
   const table = lines.length ? `<table role="presentation" style="border-collapse:collapse;margin:12px 0">${rows}</table>` : `<p>${esc(noData)}</p>`;
-  const unsub = input.unsubscribeUrl ? ` · <a href="${esc(input.unsubscribeUrl)}" style="color:#555">Ikke send flere rapporter</a>` : "";
+  const frequencyLink = extras && !extras.frequencyChoice ? "" : `<a href="${esc(input.mineValgUrl)}" style="color:#555">Endre hvor ofte du får rapporten</a>`;
+  const unsubLink = input.unsubscribeUrl ? `<a href="${esc(input.unsubscribeUrl)}" style="color:#555">Ikke send flere rapporter</a>` : "";
+  const unsub = input.unsubscribeUrl ? ` · ${unsubLink}` : "";
+  const searchesHtml = searches.length
+    ? `<h2 style="font-size:16px;margin:20px 0 6px">${esc(OWNER_REPORT_SEARCHES_HEADING)}</h2>\n<ul style="margin:0 0 12px;padding-left:20px">${searches.map((s) => `<li>${esc(s)}</li>`).join("")}</ul>\n`
+    : "";
+  const suggestionHtml = extras?.suggestion
+    ? `<h2 style="font-size:16px;margin:20px 0 6px">${esc(OWNER_REPORT_SUGGESTION_HEADING)}</h2>\n<p style="margin:0 0 12px"><a href="${esc(extras.suggestion.url)}" style="color:#2D5016">${esc(extras.suggestion.text)}</a></p>\n`
+    : "";
+  const promiseHtml = extras ? `<p>${esc(OWNER_REPORT_PROMISE)}</p>\n` : "";
   const html = `<!doctype html><html lang="nb"><head><meta charset="utf-8"><title>${esc(subject)}</title></head>
 <body style="margin:0;background:#ffffff;color:#1a1a1a;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;line-height:1.5">
 <div style="max-width:560px;margin:0 auto;padding:24px 16px">
@@ -385,11 +530,11 @@ export function renderOwnerMonthlyReport(input: OwnerMonthlyReportInput): OwnerM
 <p>${esc(intro)}</p>
 ${table}
 ${allZero ? `<p>${esc(zeroNote)}</p>` : ""}
-<p><a href="${esc(input.mineValgUrl)}" style="color:#2D5016">Se mer og bestem selv i «Mine valg»</a></p>
-<p>Hilsen Rett fra Bonden</p>
+${searchesHtml}${suggestionHtml}<p><a href="${esc(input.mineValgUrl)}" style="color:#2D5016">Se mer og bestem selv i «Mine valg»</a></p>
+${promiseHtml}<p>Hilsen Rett fra Bonden</p>
 <hr style="border:none;border-top:1px solid #ddd;margin:24px 0 12px">
 <p style="color:#555;font-size:13px">Du får denne e-posten fordi du eier profilen ${esc(name)} på Rett fra Bonden.<br>
-<a href="${esc(input.mineValgUrl)}" style="color:#555">Endre hvor ofte du får rapporten</a>${unsub}</p>
+${frequencyLink ? `${frequencyLink}${unsub}` : unsubLink}</p>
 </div></body></html>`;
 
   return { subject, text, html };
@@ -415,6 +560,8 @@ export interface OwnerMonthlyReport extends OwnerMonthlyReportEmail {
   previous: MonthMetrics;
   mineValgUrl: string;
   unsubscribeUrl: string | null;
+  /** The two additions when this is the send edition; null = the S5-3 template. */
+  extras: OwnerReportExtras | null;
   notifyReport: string | null;
   /** The entry's run-time status (coming_soon = owners cannot change it yet; the default applies, except a recipient's unsubscribe). */
   notifyReportStatus: OwnerFeatureStatus;
@@ -456,7 +603,7 @@ export function buildOwnerMonthlyReport(
   db: Db,
   agentId: string,
   month: ReportMonth,
-  opts: { nowMs?: number; registry?: OwnerFeatureEntry[] } = {},
+  opts: { nowMs?: number; registry?: OwnerFeatureEntry[]; extras?: boolean } = {},
 ): OwnerMonthlyReport | null {
   const nowMs = opts.nowMs ?? Date.now();
   const row = db.prepare(
@@ -491,7 +638,17 @@ export function buildOwnerMonthlyReport(
   else if (notifyReport === "quarterly" && !quarterEnd) wouldSendReason = "quarterly_not_due";
   else if (!unsubscribeUrl) wouldSendReason = "no_signing_secret";
 
-  const email = renderOwnerMonthlyReport({ producerName, month, metrics, previous, mineValgUrl, unsubscribeUrl });
+  const notifyReportStatus = ownerFeatureStatus(getOwnerFeature("notify.report", opts.registry ?? ownerFeatureRegistryFor("rfb")));
+  // The send edition (T9): when the send flag is on, or when the caller asks
+  // for it (admin preview ?tillegg=1, the job's dry run).
+  const withExtras = opts.extras ?? isOwnerMonthlyReportSendEnabled();
+  const extras = withExtras ? readOwnerReportExtras(db, agentId, month, { frequencyChoice: notifyReportStatus === "live" }) : null;
+  // The send edition links to the top of «Mine valg» while the frequency
+  // choice is not built: its row then stands in the box «Planlagt» («Dette er
+  // ikke bygget ennå»), which is the wrong place to land from a report that
+  // has just arrived. Without the additions the link is as before.
+  const linkUrl = extras && !extras.frequencyChoice ? mineValgUrl.replace(/#.*$/, "") : mineValgUrl;
+  const email = renderOwnerMonthlyReport({ producerName, month, metrics, previous, mineValgUrl: linkUrl, unsubscribeUrl, extras });
   return {
     ...email,
     agentId,
@@ -500,10 +657,13 @@ export function buildOwnerMonthlyReport(
     partialMonth: month.month === osloMonthOf(nowMs),
     metrics,
     previous,
-    mineValgUrl,
+    // The link the e-mail above carries, so a copy rendered from this object
+    // (the control copy) and the admin preview's `links` show the same one.
+    mineValgUrl: linkUrl,
     unsubscribeUrl,
+    extras,
     notifyReport,
-    notifyReportStatus: ownerFeatureStatus(getOwnerFeature("notify.report", opts.registry ?? ownerFeatureRegistryFor("rfb"))),
+    notifyReportStatus,
     isOwner,
     wouldSend: wouldSendReason === "would_send_if_sending_existed",
     wouldSendReason,

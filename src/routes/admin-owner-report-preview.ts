@@ -3,11 +3,15 @@
 // of the monthly owner report e-mail (services/owner-monthly-report.ts), so
 // Daniel can read the first edition before anything that sends is built.
 //
-//   GET /admin/agents/:id/owner-report-preview?month=YYYY-MM&format=json|html|text
+//   GET /admin/agents/:id/owner-report-preview?month=YYYY-MM&format=json|html|text&tillegg=1|0
 //     month   default: the previous calendar month (Europe/Oslo). 400 when
 //             malformed or in the future.
 //     format  default json (subject, text, html, numbers, would_send); html
 //             serves the e-mail body as a page; text serves the plain part.
+//     tillegg 1 = the send edition (Produsentløftet P3, T9): «Dette spurte folk
+//             om da de fant deg», «Én ting du kan gjøre» and the promise line;
+//             0 = the S5-3 template. Default: follows
+//             OWNER_MONTHLY_REPORT_SEND_ENABLED (off = the S5-3 template).
 //   403 without X-Admin-Key, 404 unknown agent.
 //
 // Read only: no INSERT/UPDATE/DELETE, no e-mail, no page-view row (/admin/ is
@@ -76,9 +80,15 @@ router.get("/", (req: Request, res: Response) => {
     return;
   }
 
+  const rawExtras = req.query.tillegg;
+  if (rawExtras !== undefined && rawExtras !== "1" && rawExtras !== "0") {
+    res.status(400).json({ error: "invalid tillegg", allowed: ["1", "0"] });
+    return;
+  }
+
   let report: ReturnType<typeof buildOwnerMonthlyReport>;
   try {
-    report = buildOwnerMonthlyReport(resolveDb(), id, month, { nowMs });
+    report = buildOwnerMonthlyReport(resolveDb(), id, month, { nowMs, ...(rawExtras !== undefined ? { extras: rawExtras === "1" } : {}) });
   } catch (err) {
     console.error("[owner-report-preview] build failed:", err instanceof Error ? err.message : "error");
     res.status(500).json({ error: "owner report preview failed" });
@@ -117,6 +127,7 @@ router.get("/", (req: Request, res: Response) => {
       route_live: true,
       note: "GET /rapport-avmeld/:token confirms; POST (or the RFC 8058 one-click body) sets notify.report = off.",
     },
+    ...(report.extras ? { additions: { searches: report.extras.searches, suggestion: report.extras.suggestion ? report.extras.suggestion.field : null } } : {}),
     notify_report: report.notifyReport,
     notify_report_status: report.notifyReportStatus,
     is_owner: report.isOwner,

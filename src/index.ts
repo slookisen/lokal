@@ -173,6 +173,7 @@ import adminAgentsProductsTabCleanupRoutes from "./routes/admin-agents-products-
 import adminAgentsDeactivateRoutes from "./routes/admin-agents-deactivate";
 import ownerPreviewRoutes, { ownerPreviewAdminRouter } from "./routes/owner-preview";
 import adminOwnerReportPreviewRoutes from "./routes/admin-owner-report-preview";
+import adminOwnerMonthlyReportRoutes from "./routes/admin-owner-monthly-report";
 import adminOwnerMilestonePreviewRoutes from "./routes/admin-owner-milestone-preview";
 import adminOwnerChangesPreviewRoutes from "./routes/admin-owner-changes-preview";
 import adminOwnerInterestRoutes, { ownerInterestListRouter as adminOwnerInterestListRoutes } from "./routes/admin-owner-interest";
@@ -1180,6 +1181,10 @@ app.use("/admin/agents/:id/preview-link", adminLimiter, ownerPreviewAdminRouter)
 // GET /admin/agents/:id/owner-report-preview — S5-3 monthly owner report e-mail
 // template preview (read only, sends nothing). Mount BEFORE /admin/agents.
 app.use("/admin/agents/:id/owner-report-preview", adminLimiter, adminOwnerReportPreviewRoutes);
+// /admin/owner-monthly-report — Produsentløftet P3: the report's send job.
+// GET dry-run and status read only; POST run sends and needs
+// OWNER_MONTHLY_REPORT_SEND_ENABLED (routes/admin-owner-monthly-report.ts).
+app.use("/admin/owner-monthly-report", adminLimiter, adminOwnerMonthlyReportRoutes);
 // GET /admin/agents/:id/owner-milestone-preview — S5-5 milestone e-mail template
 // preview (read only, sends nothing). Mount BEFORE /admin/agents.
 app.use("/admin/agents/:id/owner-milestone-preview", adminLimiter, adminOwnerMilestonePreviewRoutes);
@@ -3396,6 +3401,25 @@ if (process.env.RFB_DISABLE_ORDER_FOLLOWUPS !== "1") {
   });
   setTimeout(() => { void stockCheckTick(); }, 7 * 60_000);
   setInterval(stockCheckTick, 60 * 60_000);
+}
+
+// ─── Produsentløftet P3: the monthly owner report ───────────────────────────
+// A2A dev-request 2026-12-15-produsentloftet-p3-synlighetsrapporten-ut. Hourly
+// tick, registered only while OWNER_MONTHLY_REPORT_SEND_ENABLED is on (default
+// off: no timer, nothing sent). The tick itself sends only on days 2–10 of
+// the month, 08–18 Oslo time, the previous month's report, to owners not yet
+// in the ledger for that month (services/owner-monthly-report-job.ts).
+if (process.env.OWNER_MONTHLY_REPORT_SEND_ENABLED === "1" || process.env.OWNER_MONTHLY_REPORT_SEND_ENABLED === "true") {
+  const ownerReportTick = trackJob("owner-monthly-report", async () => {
+    try {
+      const { tickOwnerMonthlyReport } = await import("./services/owner-monthly-report-job");
+      await tickOwnerMonthlyReport();
+    } catch (err) {
+      console.error("[owner-report] tick failed:", err instanceof Error ? err.message : "error");
+    }
+  });
+  setTimeout(() => { void ownerReportTick(); }, 9 * 60_000);
+  setInterval(ownerReportTick, 60 * 60_000);
 }
 
 // ─── dev-request 2026-07-09-loop-dispatch-self-tick: dispatcher self-tick ───

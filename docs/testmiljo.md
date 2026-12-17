@@ -49,6 +49,20 @@ Ingen e-post sendes. Alt appen ville sendt, ligger på `/testmiljo/epost`, nyest
 først, med emne, mottaker, innhold og tekstversjon. Lenkene i e-posten peker til
 testmiljøet. Listen ligger i `.testmiljo/outbox.jsonl` og tømmes ved nullstilling.
 
+### Månedsrapporten til eiere
+
+`/testmiljo/rapport` viser hvem som får månedsrapporten for forrige måned, med
+tallene hver eier får se, og hvorfor de andre ikke får den. Det er samme
+tørrkjøring som admin-ruten `GET /admin/owner-monthly-report/dry-run` gir i prod
+(admin-sidene svarer ikke i testmiljøet). «Se e-posten» viser e-posten for én
+produsent uten å sende den. Knappen «Send rapportene til e-postkassen» kjører
+sendejobben; e-postene havner på `/testmiljo/epost`, sammen med én kontrollkopi
+første gang. Avmeldingslenken i e-posten virker (testmiljøet lager en egen
+signeringsverdi ved hver oppstart, så en lenke fra forrige oppstart virker ikke).
+Seedingen gir «Testgården Nyeier» tall, søk og manglende varer, «Testgården
+Varebod» tall uten søk og uten mangler, og «Testgården Nettside» ingen tall.
+Flagget er `OWNER_MONTHLY_REPORT_SEND_ENABLED` (på i `testmiljo.env`, av i prod).
+
 ## Utgående kall
 
 Tjeneren får ikke koble til noe utenfor maskinen. Forsøk vises nederst på

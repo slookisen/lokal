@@ -57707,6 +57707,27 @@ runSerial(async () => {
   }
 });
 
+// A2A dev-request 2026-12-15-produsentloftet-p3-synlighetsrapporten-ut: the
+// monthly owner report's send job (dry run, guards, ledger, control copy,
+// one-click unsubscribe, the two additions in the template). Own in-memory
+// DB behind the routes' seams, injected sender and MX lookup, env restored in
+// its finally — runSerial.
+runSerial(async () => {
+  console.log("\n── owner-monthly-report-job (Produsentløftet P3) ──");
+  try {
+    const { runOwnerMonthlyReportJobTests } = require("../src/services/owner-monthly-report-job.test") as
+      typeof import("../src/services/owner-monthly-report-job.test");
+    const r = await runOwnerMonthlyReportJobTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("owner-monthly-report-job: " + f);
+    console.log(`  owner-monthly-report-job: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-monthly-report-job: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // A2A dev-request 2026-12-04-rfb-epostkilde-porttester-i-ci-og-foreldet-1b-tekst,
 // S1: the e-mail source-gate suite for POST /admin/rfb-contact-extraction
 // (rejected_not_on_site, source_url provenance, backfill_from_contact_email,

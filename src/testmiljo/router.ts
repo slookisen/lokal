@@ -6,6 +6,9 @@
  *   GET  /testmiljo/epost           the outbox: e-mail the app would have sent
  *   GET  /testmiljo/epost/:id       one e-mail
  *   POST /testmiljo/epost/tom       empty the outbox
+ *   GET  /testmiljo/rapport         the monthly owner report: who would get it, with numbers
+ *   GET  /testmiljo/rapport/:id     the report e-mail for one producer (nothing is sent)
+ *   POST /testmiljo/rapport/send    run the send job; the e-mails land in the outbox
  *
  * Logging in does not write a session itself. It calls the same exported
  * helpers the app uses to mail a login link (createOwnerLoginLink for Rett fra
@@ -238,6 +241,10 @@ ${ownerSection(deps, requestSite(hostname), port)}
 <p><a href="/testmiljo/epost">Se e-postene som ville blitt sendt</a> (${mails.length})</p>
 </section>
 <section>
+<h2>Månedsrapporten til eiere</h2>
+<p><a href="/testmiljo/rapport">Se hvem som får rapporten, og hva som står i den</a></p>
+</section>
+<section>
 <h2>Utgående kall</h2>
 <p class="muted">Tjeneren får ikke koble til noe utenfor denne maskinen. Slipp en vert gjennom med <code>TESTMILJO_ALLOW_OUTBOUND</code>.</p>
 ${outbound}
@@ -318,6 +325,89 @@ ${mail.text ? `<section><h2>Tekstversjonen</h2><pre>${esc(mail.text)}</pre></sec
   );
 }
 
+// ── The monthly owner report (Produsentløftet P3) ───────────────────────────
+// Admin routes answer «Admin not configured» here (no admin key), so these
+// pages show the same things: the send job's dry run, the e-mail for one
+// producer, and a button that runs the job. Every e-mail lands in the outbox.
+
+const REPORT_OUTCOME: Record<string, string> = {
+  would_send: "Får rapporten",
+  sent: "Sendt",
+  already: "Har fått den for måneden",
+  skipped: "Får den ikke",
+  held: "Holdt tilbake",
+  failed: "Feilet",
+};
+const REPORT_REASON: Record<string, string> = {
+  notify_report_off: "har meldt seg av",
+  quarterly_not_due: "har valgt hvert kvartal",
+  no_activity: "ingen besøk og ingen AI-treff i måneden",
+  no_owner_address: "ingen adresse som hører til eieren",
+  no_signing_secret: "ingen signeringsnøkkel, så avmeldingslenken kan ikke lages",
+  quarantined: "profilen vises ikke offentlig",
+  inactive: "profilen er ikke aktiv",
+  blocklisted: "adressen står på sperrelista",
+  suppressed: "adressen har retur, klage eller avmelding",
+  setting_unreadable: "valget kunne ikke leses",
+  "ledger:sent": "sendt",
+  "ledger:failed": "sendingen feilet",
+  "ledger:reserved": "under sending",
+};
+
+function reportNumber(n: number | null): string {
+  return n === null ? "–" : String(n);
+}
+
+async function reportListPage(): Promise<string> {
+  const job = require("../services/owner-monthly-report-job") as typeof import("../services/owner-monthly-report-job");
+  const flag = require("../services/owner-report-flag") as typeof import("../services/owner-report-flag");
+  const run = await job.runOwnerMonthlyReport({ trigger: "admin", apply: false });
+  const rows = run.rows
+    .map((r) => `<tr>
+  <td>${esc(r.producer_name)}</td>
+  <td>${esc(REPORT_OUTCOME[r.outcome] ?? r.outcome)}${r.reason ? `<br><span class="muted">${esc(REPORT_REASON[r.reason] ?? r.reason)}</span>` : ""}</td>
+  <td>${esc(r.recipient ?? "")}</td>
+  <td>${reportNumber(r.views)}</td>
+  <td>${reportNumber(r.ai_deliveries)}</td>
+  <td>${reportNumber(r.clicks)}</td>
+  <td><a href="/testmiljo/rapport/${esc(encodeURIComponent(r.agent_id))}">Se e-posten</a></td>
+</tr>`)
+    .join("\n");
+  const on = flag.isOwnerMonthlyReportSendEnabled();
+  return page(
+    "Månedsrapporten",
+    `<section>
+<h1>Månedsrapporten til eiere</h1>
+<p>Måned: ${esc(run.month)}. ${run.would_send} får rapporten, ${run.already} har fått den, ${run.held} er holdt tilbake og ${run.skipped} får den ikke.</p>
+<p class="muted">Dette er tørrkjøringen: ingenting er sendt. Flagget <code>${esc(flag.OWNER_MONTHLY_REPORT_SEND_FLAG)}</code> er ${on ? "på" : "av"} her.</p>
+${run.rows.length ? `<div style="overflow-x:auto"><table><thead><tr><th>Produsent</th><th>Utfall</th><th>Mottaker</th><th>Besøk</th><th>Med i AI-søk</th><th>Trykk</th><th></th></tr></thead><tbody>
+${rows}
+</tbody></table></div>` : `<p>Ingen profiler har eier.</p>`}
+<form method="post" action="/testmiljo/rapport/send" style="margin-top:12px"><button type="submit">Send rapportene til e-postkassen</button></form>
+<p class="muted">E-postene havner i <a href="/testmiljo/epost">e-postkassen</a>, sammen med én kontrollkopi første gang. Hver produsent får rapporten for en måned bare én gang. Start på nytt med <code>npm run testmiljo:nullstill</code>.</p>
+</section>`,
+  );
+}
+
+function reportMailPage(agentId: string): string | null {
+  const tpl = require("../services/owner-monthly-report") as typeof import("../services/owner-monthly-report");
+  const { getDb } = require("../database/init") as typeof import("../database/init");
+  const month = tpl.parseReportMonth(tpl.defaultReportMonth());
+  if (!month) return null;
+  const report = tpl.buildOwnerMonthlyReport(getDb(), agentId, month, { extras: true });
+  if (!report) return null;
+  return page(
+    report.subject,
+    `<section>
+<p><a href="/testmiljo/rapport">Tilbake til listen</a></p>
+<h1>${esc(report.subject)}</h1>
+<p class="muted">Slik blir e-posten til ${esc(report.producerName)} for ${esc(report.month.label)}. Ingenting er sendt.</p>
+${mailFrame({ html: report.html, text: report.text } as OutboxMail)}
+</section>
+<section><h2>Tekstversjonen</h2><pre>${esc(report.text)}</pre></section>`,
+  );
+}
+
 export function createTestmiljoRouter(deps: TestmiljoDeps = defaultTestmiljoDeps()): Router {
   const router = Router();
 
@@ -384,6 +474,37 @@ export function createTestmiljoRouter(deps: TestmiljoDeps = defaultTestmiljoDeps
   router.post("/epost/tom", (_req: Request, res: Response) => {
     clearOutbox();
     res.redirect(303, "/testmiljo/epost");
+  });
+
+  router.get("/rapport", async (_req: Request, res: Response) => {
+    try {
+      res.send(await reportListPage());
+    } catch (err) {
+      console.error("[testmiljo] report page failed:", err instanceof Error ? err.message : "error");
+      res.status(500).send(page("Feil", `<section><h1>Kunne ikke lese rapporten</h1><p><a href="/testmiljo">Tilbake</a></p></section>`));
+    }
+  });
+
+  router.post("/rapport/send", async (_req: Request, res: Response) => {
+    const job = require("../services/owner-monthly-report-job") as typeof import("../services/owner-monthly-report-job");
+    const flag = require("../services/owner-report-flag") as typeof import("../services/owner-report-flag");
+    if (!flag.isOwnerMonthlyReportSendEnabled()) {
+      return res.status(409).send(page("Månedsrapporten", `<section><h1>Flagget er av</h1><p>Sett <code>${esc(flag.OWNER_MONTHLY_REPORT_SEND_FLAG)}=1</code> i <code>testmiljo.env</code> og start på nytt.</p><p><a href="/testmiljo/rapport">Tilbake</a></p></section>`));
+    }
+    try {
+      // The control copy goes to an invented address: it lands in the outbox like everything else.
+      await job.runOwnerMonthlyReport({ trigger: "admin", apply: true, controlRecipients: ["kontrollkopi@testmiljo.invalid"] });
+      return res.redirect(303, "/testmiljo/epost");
+    } catch (err) {
+      console.error("[testmiljo] report send failed:", err instanceof Error ? err.message : "error");
+      return res.status(500).send(page("Feil", `<section><h1>Kunne ikke sende rapportene</h1><p><a href="/testmiljo/rapport">Tilbake</a></p></section>`));
+    }
+  });
+
+  router.get("/rapport/:id", (req: Request, res: Response) => {
+    const html = reportMailPage(String(req.params.id));
+    if (!html) return res.status(404).send(page("Månedsrapporten", `<section><h1>Fant ikke produsenten</h1><p><a href="/testmiljo/rapport">Tilbake til listen</a></p></section>`));
+    res.send(html);
   });
 
   router.get("/epost/:id", (req: Request, res: Response) => {

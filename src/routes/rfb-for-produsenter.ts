@@ -58,6 +58,7 @@
 
 import { localizedPath, type Lang } from "../i18n/t";
 import { faqPairsFromJsonLd, type FaqPair } from "../services/faq-section";
+import { isOwnerMonthlyReportSendEnabled, reportAnswerOn } from "../services/owner-report-flag";
 import { OWNER_FEATURE_REGISTRY, ownerFeatureEntryForEnv, ownerFeatureStatus, type OwnerFeatureEntry, type OwnerFeatureValue } from "../owner-features/registry";
 import { OWNER_LEVELS } from "../owner-features/changes";
 import { ownerOrderLimitLines, type OrderLimitsConfig } from "../owner-features/order-texts";
@@ -609,7 +610,7 @@ function sectionsNo(f: ForProdusenterFacts, registry: OwnerFeatureEntry[] = OWNE
         { q: "Hvilke tall ser jeg?", a: "Hvor mange som har sett profilen din, og «Med i AI-søk»: hvor mange ganger profilen var blant resultatene en AI-assistent hentet." },
         { q: "Er tallene offentlige?", a: `Profilen viser tall først når den har hatt minst ${f.publicStatsMinViews} sidevisninger fra mennesker de siste 12 månedene. Under det viser vi ingen tall. Du ser alltid dine egne tall.` },
         { q: "Kan jeg skjule tallene på profilen?", a: "Et valg for å skjule tallene er planlagt." },
-        { q: "Får jeg en rapport på e-post?", a: "Ikke ennå. En rapport på e-post er planlagt." },
+        { q: "Får jeg en rapport på e-post?", a: isOwnerMonthlyReportSendEnabled() ? reportAnswerOn("no") : "Ikke ennå. En rapport på e-post er planlagt." },
       ],
     },
     {
@@ -796,7 +797,7 @@ function sectionsEn(f: ForProdusenterFacts, registry: OwnerFeatureEntry[] = OWNE
         { q: "Which numbers do I see?", a: "How many people have seen your profile, and «Med i AI-søk» (in AI search): how many times your profile was among the results an AI assistant fetched." },
         { q: "Are the numbers public?", a: `Your profile only shows numbers once it has had at least ${f.publicStatsMinViews} page views from people in the last 12 months. Below that we show no numbers. You always see your own numbers.` },
         { q: "Can I hide the numbers on my profile?", a: "A choice to hide the numbers is planned." },
-        { q: "Do I get a report by e-mail?", a: "Not yet. A report by e-mail is planned." },
+        { q: "Do I get a report by e-mail?", a: isOwnerMonthlyReportSendEnabled() ? reportAnswerOn("en") : "Not yet. A report by e-mail is planned." },
       ],
     },
     {
