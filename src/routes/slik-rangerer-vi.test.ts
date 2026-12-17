@@ -996,6 +996,11 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
             "s-32a: getActiveAgents() gives the five by weighting, whoever has an owner or a website");
           const city = serve(seoR, "/:city", { city: "lom" });
           same([city.status, cardNames(city.body)], [200, inLom], "s-32b: the city page lists the producers of the place in the order getActiveAgents() gives");
+          // Review of lokal#1836 (2): the county page is the same handler with a county's name.
+          const county = serve(seoR, "/:city", { city: "innlandet" });
+          const inCounty = cardNames(county.body);
+          ok(county.status === 200 && inLom.every((n) => inCounty.includes(n)) && inCounty.length > inLom.length && JSON.stringify(inCounty) === JSON.stringify(activeNames.filter((n) => inCounty.includes(n))),
+            `s-32b2: the county page lists the producers of the county, the five and others, in the order getActiveAgents() gives (${JSON.stringify(inCounty)})`);
           const owners = serve(seoR, "/verifisert-av-eier");
           same([owners.status, cardNames(owners.body)], [200, active.filter((a) => a.isVerified === true).map((a) => a.name as string)],
             "s-32c: «Verifisert av eier» lists the producers with an owner in the order getActiveAgents() gives");

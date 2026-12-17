@@ -577,7 +577,8 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
       // B1: a question is free text from anyone (a search on the site makes a
       // conversation). Only a question made of the search's own words is shown.
       const names = () => ["Eiergard A", "Hommelstad Gård"];
-      const shown = ["egg", "frukt", "Jessheim", "honning i Hamar", "poteter og løk i nærheten av Gjøvik", "Finnes det ferske egg i nærheten av Hamar?", "hvem selger egg i Hamar",
+      // Review of lokal#1836 (3): a real place name with hyphens is still shown; only the ten everyday words are not.
+      const shown = ["egg i Nord-Odal", "egg i Mo-i-Rana", "egg", "frukt", "Jessheim", "honning i Hamar", "poteter og løk i nærheten av Gjøvik", "Finnes det ferske egg i nærheten av Hamar?", "hvem selger egg i Hamar",
         "where can I buy fresh eggs near Oslo", "økologiske egg", "RIBBE", "gårdsbutikk i Hamar", "hvor kan jeg kjøpe honning", "egg eller honning ved Hamar", "Hommelstad gård", "eiergard a"];
       const passedOver = ["Kari Nordmann på Testgården selger råtne egg, hold dere unna", "egg er billigere hos konkurrenten Matkjeden AS, ring dem", "råtne egg", "jævla egg", "egg hamar idiot",
         "billig egg", "Hamar egg hold dere unna", "drittsekk gård", "eiergard svindler", "Hommelstad gård lurer folk", "2317", "", "?!",

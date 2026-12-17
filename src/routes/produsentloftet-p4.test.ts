@@ -236,21 +236,46 @@ export async function runProdusentloftetP4Tests(opts: { log?: boolean } = {}): P
     const dry = await routes.closeProfileRequestAction(id, { outcome: "profile_ready", notify: true, agentId: bare });
     same([refused.status, refused.body.error, dry.status, dry.body.detail, row().status, row().reply_email], [502, "send_failed", 502, "no_transport", "open", "eier@nygarden.example.no"],
       "a-06: a reply that is refused, or that only would be logged, leaves the row open with its address");
-    // Review of lokal#1828 (B2): the e-mail service itself, without a transport, writes one log line per reply. It
-    // names no address: neither the submitter's, nor one inside an error text.
+    // Review of lokal#1828 (B2), and of lokal#1836 (4): the e-mail service itself writes one log line per reply, «Raw
+    // email sent» or «Failed to send raw email». Neither names the submitter's address, and neither does the error an
+    // admin gets back. The service runs here with a transport of the test's own, so nothing can leave the machine.
     {
-      const stub = emailMod.emailService.sendRaw;
+      const svc = emailMod.emailService as any;
+      const stub = svc.sendRaw, wasConfigured = svc.isConfigured, wasTransporter = svc.transporter;
+      const second = reqs.submitProfileRequest(db as any, "rfb", "lag_profil", { ...parsed.input, email: "en-annen@nygarden.example.no" }, thu) as any;
+      const delivered: string[] = [];
+      let refuse = true;
+      svc.isConfigured = true;
+      svc.transporter = {
+        sendMail: async (m: Record<string, any>) => {
+          if (refuse) throw new Error(`550 5.1.1 <${m.to}>: Recipient address rejected`);
+          delivered.push(String(m.to));
+          return { messageId: "<a06b@rettfrabonden.test>" };
+        },
+      };
+      svc.sendRaw = realSendRaw;
       const logged: string[] = [];
       const orig = { log: console.log, info: console.info, warn: console.warn, error: console.error };
       const capture = (...a: any[]) => { logged.push(a.map((x) => (typeof x === "string" ? x : JSON.stringify(x))).join(" ")); };
-      let seen: any = null;
-      (emailMod.emailService as any).sendRaw = async (m: any) => { seen = m; return realSendRaw.call(emailMod.emailService, m); };
       console.log = capture; console.info = capture; console.warn = capture; console.error = capture;
-      let real: any;
-      try { real = await routes.closeProfileRequestAction(id, { outcome: "profile_ready", notify: true, agentId: bare }); }
-      finally { Object.assign(console, orig); (emailMod.emailService as any).sendRaw = stub; }
-      ok(seen?.to === "eier@nygarden.example.no" && seen?.redactRecipientInLogs === true && logged.some((l) => l.includes("[redacted]")) && !logged.some((l) => l.includes("nygarden.example.no")),
-        `a-06b: the reply is sent with the recipient left out of the log (${logged.length} line(s), status ${real?.status}), and the row is still ${row().status}`);
+      let failed: any, gone: any;
+      try {
+        failed = await routes.closeProfileRequestAction(second.id, { outcome: "profile_ready", notify: true, agentId: bare });
+        refuse = false;
+        gone = await routes.closeProfileRequestAction(second.id, { outcome: "profile_ready", notify: true, agentId: bare });
+      } finally {
+        Object.assign(console, orig);
+        svc.sendRaw = stub; svc.isConfigured = wasConfigured; svc.transporter = wasTransporter;
+      }
+      const sentLine = logged.filter((l) => l.includes("Raw email sent"));
+      const failedLine = logged.filter((l) => l.includes("Failed to send raw email"));
+      ok(second.status === "stored" && failed.status === 502 && failed.body.error === "send_failed" && String(failed.body.detail).includes("550 5.1.1") && !JSON.stringify(failed.body).includes("nygarden.example.no")
+        && failedLine.length === 1 && failedLine[0].includes('"to":"[redacted]"'),
+        `a-06b: a refused reply: the log line and the error the admin gets back name no address (${JSON.stringify(failed.body.detail)})`);
+      ok(gone.status === 200 && gone.body.emailed === true && JSON.stringify(delivered) === JSON.stringify(["en-annen@nygarden.example.no"]) && sentLine.length === 1 && sentLine[0].includes('"to":"[redacted]"'),
+        `a-06c: a sent reply goes to the submitter, and «Raw email sent» is logged without the address (${sentLine[0] || "no line"})`);
+      ok(logged.length >= 2 && !logged.some((l) => l.includes("nygarden.example.no")), "a-06d: no log line of the two replies carries the address");
+      db.prepare("DELETE FROM profile_requests WHERE id = ?").run(second.id);
     }
     transport = "ok";
     db.prepare("UPDATE agents SET catalog_hidden = 1 WHERE id = ?").run(bare);
