@@ -144,8 +144,11 @@ export function renderSlikRangererViRfb(lang: Lang, env: NodeJS.ProcessEnv = pro
     <p>Results are ordered by how well they match what you wrote: category, products and keywords. If you give a place, distance counts.</p>
     <p>Producers whose product list has the product you ask for come before those who are only in the right category.</p>
     <p>The profile counts too. If the owner has taken over the profile, and it is filled in and active, the producer comes higher. Between producers that match your search equally well, this decides the order. It can also outweigh distance: the difference between two profiles can equal up to two thirds of the distance you search within.</p>
-    <p>The exception is a search we read as a search for a producer's name. That is the case when you write a name, and also when the search has a word that is common in names, such as «gård», «butikk», «ysteri» or «marked». Small words such as «med» and «fra», and words for products and categories, such as «egg», are then not counted as part of the name. If there are producers that have the rest of the words in their name, we show only them, and then neither category, products nor profile count. If you search for «gård med egg», you get the producers with «gård» in their name, whether they have eggs or not. Several can have the same words in their name, and the one whose name is exactly what you wrote does not come before the others for that reason. If you have given a place, the nearest come first, and producers outside the distance you chose are included only when we have no other name matches to show. If you have not given a place, they are listed by where in the country they are, from south to north, with those we have no position for first. If one of the words in the name is also the name of a place, the search can read it as a place, and distance is then counted from there.</p>
-    <p>If only part of the name matches, we show up to ten producers: those with the most words of the name, and among those with equally many, the ones weighted highest (see the weights below). If you have given a place, the nearest come first.</p>
+    <p>The exception is a search we read as a search for a producer's name. That is the case when you write a name, and also when the search has a word that is common in names, such as «gård», «butikk», «ysteri» or «marked». It can also be the case when a word you write is in the name of a producer: if you search for «sjokolade» only, and a producer has that word in its name, you get the producers with «sjokolade» in their name, and not everyone who sells chocolate. If the search also has a word for a category, as in «sjokolade egg», it is an ordinary search by the category.</p>
+    <p>Small words such as «med» and «fra» are not counted as part of the name. Neither are words the search recognises as a category, such as «egg». Other words for products, such as «biff» and «asparges», are counted as part of the name.</p>
+    <p>If there are producers that have all the words that are left in their name, we show only them, and then neither category, products nor profile count. If you search for «gård med egg», you get the producers with «gård» in their name, whether they have eggs or not. Several can have the same words in their name, and the one whose name is exactly what you wrote does not come before the others for that reason. If you have given a place, the nearest come first, and producers outside the distance you chose are included only when we have no other name matches to show. If you have not given a place, they are listed by where in the country they are, from south to north, with those we have no position for first. If one of the words in the name is also the name of a place, the search can read it as a place, and distance is then counted from there.</p>
+    <p>If no producer has all the words in its name, we look for those that have some of them. Words of fewer than three letters do not count then, and neither do words that are common in names, such as «gård» and «butikk». Names of places do not count as long as other words give matches. We show up to ten producers: those with the most of the words in their name, and among those with equally many, the ones weighted highest (see the weights below). If you have given a place, the nearest come first. If you search for «gård med asparges», and nobody has both words in their name, you get the producers with «asparges» in their name.</p>
+    <p>If we find nobody that way either, it is no longer a search for a name. We then order as in an ordinary search: by the category if the search has one, and otherwise by profile and distance only. If you search for «gård med biff», and no producer has «biff» in its name, you therefore get the producers ordered by profile, whatever words you wrote.</p>
 
     <h2 id="lists">In lists without a search</h2>
     <p>In the overviews of producers, for a town or a county for example, profiles come first when the owner has taken them over, they are filled in, and something has happened on them recently. It also counts how often the profile is found, contacted and chosen, and whether orders have been picked up. If two profiles are otherwise equal, the newest comes first.</p>
@@ -184,8 +187,11 @@ export function renderSlikRangererViRfb(lang: Lang, env: NodeJS.ProcessEnv = pro
     <p>Treffene sorteres etter hvor godt de passer til det du skrev: kategori, varer og stikkord. Oppgir du et sted, teller avstanden.</p>
     <p>Produsenter som har varen du spør om i varelista si, kommer foran dem som bare står i riktig kategori.</p>
     <p>Profilen teller også. Har eieren tatt over profilen, og er den utfylt og aktiv, kommer produsenten høyere. Mellom produsenter som passer like godt til søket, er det dette som avgjør rekkefølgen. Det kan også veie tyngre enn avstanden: forskjellen mellom to profiler kan tilsvare inntil to tredeler av avstanden du søker innenfor.</p>
-    <p>Unntaket er søk vi leser som søk etter navnet til en produsent. Det gjelder når du skriver et navn, og også når søket har et ord som ofte står i navn, som «gård», «butikk», «ysteri» eller «marked». Småord som «med» og «fra», og ord for varer og kategorier, som «egg», regner vi da ikke som del av navnet. Finnes det produsenter som har resten av ordene i navnet sitt, viser vi bare dem, og da teller verken kategori, varer eller profil. Søker du etter «gård med egg», får du produsentene med «gård» i navnet, enten de har egg eller ikke. Flere kan ha de samme ordene i navnet, og den som heter akkurat det du skrev, kommer ikke foran de andre av den grunn. Har du oppgitt et sted, kommer de nærmeste først, og produsenter utenfor avstanden du har valgt, tar vi bare med når vi ikke har andre navnetreff å vise. Har du ikke oppgitt et sted, står de etter hvor i landet de ligger, fra sør mot nord, med dem vi ikke har posisjon for, først. Er et av ordene i navnet også et stedsnavn, kan søket lese det som et sted, og da regnes avstanden derfra.</p>
-    <p>Passer bare deler av navnet, viser vi inntil ti produsenter: dem med flest av ordene i navnet, og blant dem med like mange ord dem som er vektet høyest (se vektene under). Har du oppgitt et sted, kommer de nærmeste først.</p>
+    <p>Unntaket er søk vi leser som søk etter navnet til en produsent. Det gjelder når du skriver et navn, og også når søket har et ord som ofte står i navn, som «gård», «butikk», «ysteri» eller «marked». Det kan også gjelde når et ord du skriver, står i navnet til en produsent: Søker du bare etter «sjokolade», og en produsent har det ordet i navnet, får du produsentene med «sjokolade» i navnet, og ikke alle som selger sjokolade. Har søket også et ord for en kategori, som i «sjokolade egg», er det et vanlig søk etter kategorien.</p>
+    <p>Småord som «med» og «fra» regner vi ikke som del av navnet. Det gjør vi heller ikke med ord søket kjenner igjen som en kategori, som «egg». Andre ord for varer, som «biff» og «asparges», regner vi som del av navnet.</p>
+    <p>Finnes det produsenter som har alle ordene som er igjen, i navnet sitt, viser vi bare dem, og da teller verken kategori, varer eller profil. Søker du etter «gård med egg», får du produsentene med «gård» i navnet, enten de har egg eller ikke. Flere kan ha de samme ordene i navnet, og den som heter akkurat det du skrev, kommer ikke foran de andre av den grunn. Har du oppgitt et sted, kommer de nærmeste først, og produsenter utenfor avstanden du har valgt, tar vi bare med når vi ikke har andre navnetreff å vise. Har du ikke oppgitt et sted, står de etter hvor i landet de ligger, fra sør mot nord, med dem vi ikke har posisjon for, først. Er et av ordene i navnet også et stedsnavn, kan søket lese det som et sted, og da regnes avstanden derfra.</p>
+    <p>Har ingen produsent alle ordene i navnet, ser vi etter dem som har noen av ordene. Da teller ikke ord på under tre bokstaver, og heller ikke ord som er vanlige i navn, som «gård» og «butikk». Stedsnavn teller ikke så lenge andre ord gir treff. Vi viser inntil ti produsenter: dem med flest av ordene i navnet, og blant dem med like mange ord dem som er vektet høyest (se vektene under). Har du oppgitt et sted, kommer de nærmeste først. Søker du etter «gård med asparges», og ingen har begge ordene i navnet, får du produsentene med «asparges» i navnet.</p>
+    <p>Finner vi ingen på den måten heller, er det ikke lenger et navnesøk. Da sorterer vi som i et vanlig søk: etter kategorien om søket har en, og ellers bare etter profilen og avstanden. Søker du etter «gård med biff», og ingen produsent har «biff» i navnet, får du derfor produsentene sortert etter profilen, uansett hvilke ord du skrev.</p>
 
     <h2 id="lister">I lister uten søk</h2>
     <p>I oversiktene over produsenter, for eksempel for en by eller et fylke, kommer profiler først når eieren har tatt dem over, de er fylt ut, og det nylig har skjedd noe på dem. Det teller også hvor ofte profilen blir funnet, kontaktet og valgt, og om bestillinger er hentet. Er to profiler ellers like, kommer den nyeste først.</p>
@@ -552,6 +558,7 @@ export const RANKING_CODE_DOCUMENTED = {
     "trust-score-service.ts communitySignal()": "d494f152d0065ea0",
     "experience-store.ts searchGardssalgProviders(), from the query to the end": "e92caa9ced0abe13",
     "experiences-seo.ts renderBoostedResultsHtml()": "c60c9241be6b28e1",
+    "catalog-offers.ts findOffers()": "031f5b6c5f5bf22a",
   },
   /**
    * parseNaturalQuery(): what makes a search a name search without a name
@@ -569,8 +576,36 @@ export const RANKING_CODE_DOCUMENTED = {
     "experience-store.ts listPublishedExperiences()": "9613b962201ff53d",
     "experience-store.ts discoverExperiences()": "aafa75c7e0bea543",
     "experience-store.ts discoverExperiencesRelaxed()": "4b2f56901fb08ba8",
-    "experience-store.ts queryDiscoverExperiences()": "4710a3d23f064d24"
+    "experience-store.ts queryDiscoverExperiences()": "4710a3d23f064d24",
+    "experience-store.ts listGardssalgProviders()": "2f93bf2f35d2fac1"
   },
+  /** Per handler that passes a search on: a fingerprint of its lines that filter or cut a list (slik-rangerer-vi.test.ts c-18c). */
+  searchHandlerCuts: [
+    "routes/mcp.ts: server.registerTool(: 2dbdb5a0a3e21df3",
+    "routes/mcp.ts: server.registerTool(: 592a688936d6a757",
+    "routes/a2a.ts: async function handleMessageSend(params: any, id: any, req: : bb89322d12bb4258",
+    "routes/marketplace.ts: router.post(\"/discover\"): c43361daae9dbb68",
+    "routes/marketplace.ts: router.get(\"/search\"): daced34b67fb0061",
+    "routes/seo.ts: router.get(\"/sok\"): bb834039e085efe0",
+    "routes/experiences-mcp.ts: server.registerTool(: c4a97d6dbe1d7b30",
+    "routes/experiences-mcp.ts: server.registerTool(: e3b0c44298fc1c14",
+    "routes/experiences-a2a.ts: export function handleExperiencesMessageSend(: e3b0c44298fc1c14",
+    "routes/opplevelser.ts: function discoverFromFreeText(filter: DiscoverFilter, queryT: 45daf832626b4967",
+    "routes/opplevelser.ts: router.get(\"/discover\"): 332e321ceede82fb",
+    "routes/experiences-seo.ts: function buildExperiencesSitemapXml(): string {: fc0b69edf3223cfe",
+    "routes/experiences-seo.ts: router.get(\"/opplevelser\"): e3b0c44298fc1c14",
+    "routes/experiences-seo.ts: function renderGardssalgCatalogPage(opts: { typeSlug?: strin: e3b0c44298fc1c14",
+    "routes/experiences-seo.ts: router.get(\"/kategori/:category\"): 6d9b40dac76c93d8",
+    "routes/experiences-seo.ts: router.get(\"/fylke/:fylke\"): f2552dde149a9e6f",
+    "routes/experiences-seo.ts: router.get(\"/kommune/:kommune\"): f821d18f4d349430",
+    "routes/experiences-seo.ts: router.get(\"/kategori/:category/:kommune\"): 6d9b40dac76c93d8",
+    "routes/experiences-seo.ts: router.get(\"/tilbyder/:providerSlugOrId\"): 6d9b40dac76c93d8",
+    "routes/experiences-seo.ts: function resolvePlaceGeoSort(: e3b0c44298fc1c14",
+    "routes/experiences-seo.ts: router.get(\"/sok\"): 1d578f0d94aa3490",
+    "routes/experiences-seo.ts: router.get(\"/for-tilbydere/finn\"): 70f2ff150c71410b",
+  ],
+  /** The files that import services/billing-service.ts (p-14). */
+  billingServiceImporters: ["routes/admin-billing.ts"],
   /** The routes behind the offers search and the shopping list: every sort and ORDER BY in them. */
   offerRouteOrder: {
     "routes/marketplace-catalog.ts": [
