@@ -339,7 +339,7 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
     setFlag(FAQ, "1");
     const seedConversations = (): void => {
       insConversation("c-old", verifiedIds[0], "honning i Hamar", `${conv.AUTO_REPLY_MARKER_LINE}\nIfølge profilen til Eiergard A:\n\n🕐 Åpningstider: lørdag 10–14`, true, "2026-12-10 09:00:00");
-      insConversation("c-new", verifiedIds[1], "poteter & \"løk\" i nærheten av Gjøvik",
+      insConversation("c-new", verifiedIds[1], "poteter og løk i nærheten av Gjøvik",
         `${conv.AUTO_REPLY_MARKER_LINE}\nIfølge profilen til Eiergard B har de dette som passer søket:\n• **Poteter** — 30 kr/kg\n  _...og 2 flere_\n\n🕐 Åpningstider: lørdag 10:00–14:00 <img src=x>`, true, "2026-12-15 09:00:00");
     };
     seedConversations();
@@ -404,7 +404,7 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
       ok(count(html, 'class="chip"') === 10 && html.includes("&#127838; "), `on-08 (${label}): the ten category buttons, bread with a loaf`);
       // Part 2: one real question.
       const q = /<aside class="v2-q"[\s\S]*?<\/aside>/.exec(html)?.[0] ?? "";
-      ok(q.includes("<blockquote>poteter &amp; &quot;løk&quot; i nærheten av Gjøvik</blockquote>"), `on-09 (${label}): the newest question, escaped`);
+      ok(q.includes("<blockquote>poteter og løk i nærheten av Gjøvik</blockquote>"), `on-09 (${label}): the newest question (b1-12 shows it is escaped)`);
       ok(q.includes("Ifølge profilen til Eiergard B har de dette som passer søket: • Poteter — 30 kr/kg ...og 2 flere 🕐 Åpningstider: lørdag 10:00–14:00 &lt;img src=x&gt;")
         && !q.includes("**") && !q.includes(`<p class="v2-q-ans">${conv.AUTO_REPLY_MARKER}`), `on-10 (${label}): its automatic answer, without the marker line and the chat marks, escaped`);
       ok(q.includes(`>${L.questionAnswerLabel}<`) && q.includes(L.questionNote.replace(/'/g, "&#39;")) && q.includes('<a href="/samtale/c-new" rel="nofollow">') && q.includes(`<a href="/samtaler">${L.questionAll} &rarr;</a>`),
@@ -442,18 +442,23 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
     // The question block's rules.
     {
       same(seo.pickFrontPageQuestion()?.href, "/samtale/c-new", "q-01: the newest conversation with a public question and an automatic answer is the one shown");
-      insConversation("c-phone", verifiedIds[2], "ring meg på 91 23 45 67 om egg", `${conv.AUTO_REPLY_MARKER_LINE}\nIfølge profilen til Eiergard C:`, true, "2026-12-15 09:30:00");
-      insConversation("c-phone2", verifiedIds[2], "ring meg på 912 34 567 om egg", `${conv.AUTO_REPLY_MARKER_LINE}\nIfølge profilen til Eiergard C:`, true, "2026-12-15 10:00:00");
-      insConversation("c-mail", verifiedIds[2], "send tilbud til kari@example.invalid", `${conv.AUTO_REPLY_MARKER_LINE}\nIfølge profilen til Eiergard C:`, true, "2026-12-15 11:00:00");
+      const okReply = `${conv.AUTO_REPLY_MARKER_LINE}\nIfølge profilen til Eiergard C:\n\n\u{1F550} Åpningstider: Lør 10:00–14:00`;
+      insConversation("c-phone", verifiedIds[2], "ring meg på 91 23 45 67 om egg", okReply, true, "2026-12-15 09:30:00");
+      insConversation("c-phone2", verifiedIds[2], "ring meg på 912 34 567 om egg", okReply, true, "2026-12-15 10:00:00");
+      insConversation("c-mail", verifiedIds[2], "send tilbud til kari@example.invalid", okReply, true, "2026-12-15 11:00:00");
       insConversation("c-human", verifiedIds[2], "har dere egg i dag", "Ja, vi har egg i dag. Hilsen Kari", false, "2026-12-15 12:00:00");
-      insConversation("c-long", verifiedIds[2], "egg ".repeat(50), `${conv.AUTO_REPLY_MARKER_LINE}\nIfølge profilen til Eiergard C:`, true, "2026-12-15 13:00:00");
-      insConversation("c-machine", verifiedIds[2], "egg <script>alert(1)</script>", `${conv.AUTO_REPLY_MARKER_LINE}\nIfølge profilen til Eiergard C:`, true, "2026-12-15 14:00:00");
+      insConversation("c-long", verifiedIds[2], "egg ".repeat(50), okReply, true, "2026-12-15 13:00:00");
+      insConversation("c-machine", verifiedIds[2], "egg <script>alert(1)</script>", okReply, true, "2026-12-15 14:00:00");
       insConversation("c-empty", verifiedIds[2], "egg i Hamar", `${conv.AUTO_REPLY_MARKER_LINE}\n`, true, "2026-12-15 15:00:00");
       same(seo.pickFrontPageQuestion()?.href, "/samtale/c-new", "q-02: a question with a phone number (written 2-2-2-2 or 3-2-3) or an e-mail address, a long one, machine text, one a person answered and one with an empty answer are passed over");
       const page = (await invokeGet(seoRouter, "/", "no")).body;
       ok(!page.includes("912 34 567") && !page.includes("91 23 45 67") && !page.includes("kari@example.invalid") && !page.includes("Hilsen Kari") && !page.includes("alert(1)"), "q-03: none of them is on the front page");
-      insConversation("c-postal", verifiedIds[2], "egg i 2317 Hamar", `${conv.AUTO_REPLY_MARKER_LINE}\nIfølge profilen til Eiergard C:`, true, "2026-12-15 16:00:00");
-      same(seo.pickFrontPageQuestion()?.href, "/samtale/c-postal", "q-03b: a question with a postal code is shown");
+      insConversation("c-postal", verifiedIds[2], "egg i 2317 Hamar", okReply, true, "2026-12-15 16:00:00");
+      same(seo.pickFrontPageQuestion()?.href, "/samtale/c-new", "q-03b: a question with a digit in it (a postal code too) is passed over");
+      insConversation("c-thin", verifiedIds[2], "egg i Hamar", `${conv.AUTO_REPLY_MARKER_LINE}\nIfølge profilen til Eiergard C:\n\nKontakt:\n\u{1F4CD} Testveien 2, 2302 Hamar`, true, "2026-12-15 16:30:00");
+      same(seo.pickFrontPageQuestion()?.href, "/samtale/c-new", "q-03c: an answer with nothing but its heading before the contact part is passed over (second review, R-3)");
+      insConversation("c-plain", verifiedIds[2], "Hvor kan jeg kjøpe ferske egg i nærheten av Hamar?", okReply, true, "2026-12-15 17:00:00");
+      same(seo.pickFrontPageQuestion()?.question, "Hvor kan jeg kjøpe ferske egg i nærheten av Hamar?", "q-03d: a plain question about goods in a place, newer than them all, is the one shown, as it was written");
       memDb.prepare("DELETE FROM messages").run();
       memDb.prepare("DELETE FROM conversations").run();
       same(seo.pickFrontPageQuestion(), null, "q-04: no conversation: no question");
@@ -571,16 +576,37 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
       // B1: a question is free text from anyone (a search on the site makes a
       // conversation). Only a question made of the search's own words is shown.
       const names = () => ["Eiergard A", "Hommelstad Gård"];
-      const shown = ["egg", "frukt", "Jessheim", "honning i Hamar", "poteter & \"løk\" i nærheten av Gjøvik", "Finnes det ferske egg i nærheten av Hamar?", "hvem selger egg i Hamar",
-        "where can I buy fresh eggs near Oslo", "egg i 2317 Hamar", "Hommelstad gård", "eiergard a"];
+      const shown = ["egg", "frukt", "Jessheim", "honning i Hamar", "poteter og løk i nærheten av Gjøvik", "Finnes det ferske egg i nærheten av Hamar?", "hvem selger egg i Hamar",
+        "where can I buy fresh eggs near Oslo", "økologiske egg", "RIBBE", "gårdsbutikk i Hamar", "hvor kan jeg kjøpe honning", "egg eller honning ved Hamar", "Hommelstad gård", "eiergard a"];
       const passedOver = ["Kari Nordmann på Testgården selger råtne egg, hold dere unna", "egg er billigere hos konkurrenten Matkjeden AS, ring dem", "råtne egg", "jævla egg", "egg hamar idiot",
-        "billig egg", "Hamar egg hold dere unna", "drittsekk gård", "eiergard svindler", "Hommelstad gård lurer folk", "2317", "", "?!"];
-      same(shown.filter((q) => !seo.frontPageQuestionMayBeShown(q, names)), [], "b1-01: a question of category words, place names and plain question words, or the name of a producer, may be shown");
-      same(passedOver.filter((q) => seo.frontPageQuestionMayBeShown(q, names)), [], "b1-02: a question with any other word (a person, an insult, a judgement, a company, a warning) may not");
+        "billig egg", "Hamar egg hold dere unna", "drittsekk gård", "eiergard svindler", "Hommelstad gård lurer folk", "2317", "", "?!",
+        // Second review (B1): signs that look like letters, digits that are no plain digits, emoji and other signs.
+        "poteter ⓣⓔⓢⓣⓖⓐⓡⓓⓔⓝ ⓥⓐⓡⓔⓑⓞⓓ ⓢⓔⓛⓖⓔⓡ ⓡⓐⓣⓝⓔ ⓟⓞⓣⓔⓣⓔⓡ ☎ ９１２ ３４ ５６７ 🖕", "egg ⓚⓐⓡⓘ ⓝⓞⓡⓓⓜⓐⓝⓝ ⓔⓡ ⓔⓝ ⓣⓨⓥ", "egg 🅺🅰🆁🅸 🅴🆁 🆃🆈🆅",
+        "egg ☎ ９１２ ３４ ５６７", "egg ☎ ⑨①② ③④ ⑤⑥⑦", "egg ⁹¹² ³⁴ ⁵⁶⁷", "bonden i Gjøvik 🔪🔪🔪 💩", "Hommelstad gård 🖕", "egg 🖕", "egg ࿕ 1488", "egg 1488", "egg i 2317 Hamar",
+        `egg${"\u0337".repeat(40)}`, "e\u200bgg", "egg \u5350", "poteter & løk", "egg, honning", "egg!", "egg??", "-egg", "egg-", "egg  ?",
+        // …a sentence about someone, made of goods, places and small words.
+        "Rett fra Bonden er svin", "bonden i Gjøvik er et svin", "Lena Lund er et svin", "Moen gård i Gjøvik er svin", "du er en torsk", "du er en nepe", "svin er", "the farm from hell", "go to hell",
+        "Lena Lund", "svin Lund", "svin i Lena Lund", "egg Hamar", "Hamar egg", "egg i Hamar og Lund",
+        // …web addresses, an advertisement, and half a question.
+        "kjøpe egg på egg.shop", "mat.farm", "egg.is", "mat.to", "jeg selger egg i Hamar", "hvem selger", "finnes det", "egg i", "i Hamar", "egg og", "ferske", "hvor kan jeg kjøpe Hamar",
+        "egg og honning og ost og brød og melk", `egg i ${"Hamar ".repeat(20)}`.trim(), "og egg", "hvem selger og egg", "eller honning i Hamar",
+        // …and a question of the right shape that is longer than 80 characters.
+        `hvor kan jeg kjøpe ${"ferske økologiske ".repeat(4)}egg i nærheten av Hamar`];
+      same(shown.filter((q) => !seo.frontPageQuestionMayBeShown(q, names)), [], "b1-01: goods, goods in a place, a place alone, with or without one of the fixed openings, or the name of a producer, may be shown");
+      same(passedOver.filter((q) => seo.frontPageQuestionMayBeShown(q, names)), [], "b1-02: anything else may not: another word, a digit, a sign that is no plain letter, a dot, a sentence made of goods and places");
       let read = 0;
       seo.frontPageQuestionMayBeShown("egg i Hamar", () => { read++; return []; });
       same(read, 0, "b1-03: the producer names are not read for a question of known words");
       ok(!seo.frontPageQuestionMayBeShown("Hommelstad gård lurer", () => { throw new Error("no names"); }), "b1-04: when the names cannot be read, a question with an unknown word is not shown");
+      // Second review of lokal#1830.
+      const odd = () => ["Xyzzygard Økomat & Søn", "Eiergard A"];
+      same(seo.frontPageQuestionText("  xyzzygard   økomat & søn ", odd), "Xyzzygard Økomat & Søn", "b1-07: a question that is a producer's name is shown as the catalog writes the name");
+      same(["xyzzygard", "xyzzygard økomat", "xyzzygard økomat & søn as", "økomat & søn", "xyzzygard økomat & søn 🖕", "xyzzygard økomat og søn"].filter((q) => seo.frontPageQuestionMayBeShown(q, odd)), [],
+        "b1-08: part of a name, a name with more after it, and a name written another way are not the name");
+      same(seo.frontPageQuestionText("Finnes det  ferske egg i nærheten av Hamar?", names), "Finnes det ferske egg i nærheten av Hamar?", "b1-09: a question of the fixed shape is shown as written, runs of spaces aside");
+      same([seo.frontPageQuestionText("egg", names), seo.frontPageQuestionText("egg 🖕", names), seo.frontPageQuestionText("", names)], ["egg", null, null], "b1-10: null when it may not be shown");
+      ok(seo.frontPageQuestionMayBeShown("egg i nærheten av Hamar", names) && !seo.frontPageQuestionMayBeShown("egg i nærheten Hamar", names) && !seo.frontPageQuestionMayBeShown("egg nærheten av Hamar", names),
+        "b1-11: the words between goods and place are held as whole phrases");
 
       memDb.prepare("DELETE FROM messages").run();
       memDb.prepare("DELETE FROM conversations").run();
@@ -592,6 +618,33 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
       same(seo.pickFrontPageQuestion()?.href, "/samtale/c-ok", "b1-05: newer conversations with such a question are passed over, and the newest plain one is shown");
       const page = (await invokeGet(seoRouter, "/", "no")).body;
       ok(page.includes("<blockquote>egg i Hamar</blockquote>") && !page.includes("råtne") && !page.includes("Matkjeden") && !page.includes("Kari Nordmann"), "b1-06: none of that text is on the front page");
+      // The texts the second review put on the front page with one search each: all newer than «c-ok», none shown.
+      const second = ["poteter ⓣⓔⓢⓣⓖⓐⓡⓓⓔⓝ ⓥⓐⓡⓔⓑⓞⓓ ⓢⓔⓛⓖⓔⓡ ⓡⓐⓣⓝⓔ ⓟⓞⓣⓔⓣⓔⓡ ☎ ９１２ ３４ ５６７ 🖕", "Rett fra Bonden er svin", "bonden i Hamar er et svin", "Eiergard C 🖕", "kjøpe egg på egg.shop", "jeg selger egg i Hamar", "the farm from hell"];
+      second.forEach((text, k) => insConversation(`c-second-${k}`, verifiedIds[2], text, reply, true, `2026-12-15 19:0${k}:00`));
+      same(seo.pickFrontPageQuestion()?.href, "/samtale/c-ok", "b1-05b: seven newer conversations with the second review's texts are passed over");
+      const page2 = (await invokeGet(seoRouter, "/", "no")).body;
+      const block2 = /<aside class="v2-q"[\s\S]*?<\/aside>/.exec(page2)?.[0] ?? "";
+      ok(block2.includes("<blockquote>egg i Hamar</blockquote>") && !/ⓣ|９|🖕|svin|egg\.shop|selger|hell/.test(block2), "b1-06b: none of that text is in the block");
+      // The page looks a fixed number of conversations back, and no further.
+      for (let k = 0; k < seo.FRONT_PAGE_QUESTION_LOOKBACK - second.length - 3; k++) insConversation(`c-fill-${k}`, verifiedIds[2], "egg 🖕", reply, true, `2026-12-15 20:${String(k).padStart(2, "0")}:00`);
+      same(seo.pickFrontPageQuestion()?.href, "/samtale/c-ok", "b1-05c: the plain question is found as the last of the conversations the page looks through");
+      insConversation("c-fill-last", verifiedIds[2], "egg 🖕", reply, true, "2026-12-15 21:00:00");
+      same(seo.pickFrontPageQuestion(), null, "b1-05d: …and one conversation further back it is not, and part 2 falls away");
+      memDb.prepare("DELETE FROM messages WHERE conversation_id LIKE 'c-fill-%' OR conversation_id LIKE 'c-second-%'").run();
+      memDb.prepare("DELETE FROM conversations WHERE id LIKE 'c-fill-%' OR id LIKE 'c-second-%'").run();
+      // A producer's name with a sign in it: the text shown is the catalog's, and the block escapes it.
+      const realName = (memDb.prepare("SELECT name FROM agents WHERE id = ?").get(verifiedIds[2]) as any).name as string;
+      const registryNow = (require("../services/marketplace-registry") as typeof import("../services/marketplace-registry")).marketplaceRegistry as any;
+      memDb.prepare("UPDATE agents SET name = ? WHERE id = ?").run("Ost & Vin", verifiedIds[2]);
+      registryNow.invalidateCache();
+      insConversation("c-name", verifiedIds[2], "ost & vin", reply, true, "2026-12-15 22:00:00");
+      same(seo.pickFrontPageQuestion()?.question, "Ost & Vin", "b1-12a: a search for a producer's name is shown as the catalog writes the name");
+      ok((await invokeGet(seoRouter, "/", "no")).body.includes("<blockquote>Ost &amp; Vin</blockquote>"), "b1-12b: …escaped");
+      memDb.prepare("UPDATE agents SET name = ? WHERE id = ?").run(realName, verifiedIds[2]);
+      registryNow.invalidateCache();
+      same(seo.pickFrontPageQuestion()?.href, "/samtale/c-ok", "b1-12c: when no producer has that name, the same search is passed over");
+      memDb.prepare("DELETE FROM messages WHERE conversation_id = 'c-name'").run();
+      memDb.prepare("DELETE FROM conversations WHERE id = 'c-name'").run();
 
       // R1: the answer stops before the contact part.
       same(seo.pickFrontPageQuestion()?.answer, "Ifølge profilen til Eiergard C: \u{1F550} Åpningstider: Lør 10:00–14:00", "r1-01: the front page's answer is the automatic answer up to its contact part");
@@ -601,11 +654,18 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
       same(seo.frontPageAnswerText("Ifølge profilen til X:\n\n«Skriv til oss på post@x.invalid» (hentet fra profilen)\nSe https://x.invalid i dag\nSpesialiteter: **ost**\n\nKontakt oss:\n\u{1F4CD} Veien 1"),
         "Ifølge profilen til X: Spesialiteter: ost", "r1-03: a line with an e-mail address or a link is left out wherever it stands, «Kontakt oss:» ends the answer too, and the chat marks are gone");
       const hidden = (require("../services/agent-visibility") as typeof import("../services/agent-visibility")).HIDDEN_CONTACT_NOTE_NB;
-      same(seo.frontPageAnswerText(`Ifølge profilen til X:\n\n${hidden}\n\u{1F69A} Levering: henting`), "Ifølge profilen til X:", "r1-04: the note that stands in for a hidden contact part ends the answer");
+      same(seo.frontPageAnswerText(`Ifølge profilen til X:\n\n${hidden}\n\u{1F69A} Levering: henting`), "", "r1-04: the note that stands in for a hidden contact part ends the answer; with only the heading left there is no answer (second review, R-3)");
+      same(seo.frontPageAnswerText(`Ifølge profilen til X:\n\n\u{1F550} Åpningstider: Lør 10–14\n${hidden}\n\u{1F69A} Levering: henting`), "Ifølge profilen til X: \u{1F550} Åpningstider: Lør 10–14", "r1-04b: …and with something before the note, that is the answer");
+      same(seo.frontPageAnswerText("Ifølge profilen til X:\n\n\u{1F550} Åpningstider: Lør 10–14\n\u{1F69A} Levering: henting på gården\n\u{1F4B3} Betaling: Vipps\n\u2705 Sertifiseringer: Debio"), "Ifølge profilen til X: \u{1F550} Åpningstider: Lør 10–14",
+        "r1-04c: a delivery line ends the answer also when no contact part stands before it, and nothing after it is shown");
+      same(seo.frontPageAnswerText("Ifølge profilen til X:\n\nSpesialiteter: ost\n\u{1F4B3} Betaling: Vipps\nSpesialiteter: ost igjen"), "Ifølge profilen til X: Spesialiteter: ost", "r1-04d: so does a payment line");
+      same(seo.frontPageAnswerText("Ifølge profilen til X:\n\nSpesialiteter: ost\n\u{1F4DE} 912 34 567\nSpesialiteter: mer ost"), "Ifølge profilen til X: Spesialiteter: ost", "r1-04e: …and a phone line");
+      same([seo.frontPageAnswerText("Ifølge profilen til X:"), seo.frontPageAnswerText("Ifølge profilen til X:\n\nKontakt:\n\u{1F4CD} Veien 1"), seo.frontPageAnswerText("")], ["", "", ""], "r3-02: a heading with nothing after it is no answer");
       const long = seo.frontPageAnswerText(`Ifølge profilen til X har de dette som passer søket:\n${"• Poteter — 30 kr/kg\n".repeat(30)}`);
       ok(long.length <= 241 && long.length >= 230 && long.endsWith("…"), `r1-05: a long answer is cut at 240 characters (${long.length})`);
       ok(/\.v2-q blockquote \{[^}]*-webkit-line-clamp: 2;[^}]*overflow: hidden;/.test(page) && /\.v2-q-ans \{[^}]*-webkit-line-clamp: 3;[^}]*overflow: hidden;/.test(page),
         "r2-01: the block's height does not follow the text: the question is held to two lines and the answer to three");
+      ok(/\.v2-tile-name \{[^}]*-webkit-line-clamp: 2;[^}]*overflow: hidden;/.test(page), "r2-02: a producer's name on a card is held to two lines, so one long name does not push the band down (second review, R-2)");
       ok(block.includes('<a href="/samtale/c-ok" rel="nofollow">'), "m8-01: the link to the conversation is nofollow, as on the old front page");
       // Back to the two conversations the other blocks compare against.
       memDb.prepare("DELETE FROM messages").run();

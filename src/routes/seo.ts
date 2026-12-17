@@ -1512,26 +1512,31 @@ function producerCardMediumRich(a: any, knowledge: any, lang: Lang = "no"): stri
 // the daily selection and the markup are in routes/rfb-forside-v2.ts.
 
 /**
- * The words a question on the front page may be made of, next to the search's
- * own words for categories and its place names: question words and plain
- * words about finding and buying food, in Norwegian and English. No word that
- * judges something («dårlig», «billig», «best»), no negation, no word for
- * calling, warning or competing. First review of lokal#1830 (B1): a search on
- * the site makes a conversation, so the question is free text from anyone,
- * and part 2 shows it under our name, right above an answer about a named
- * producer.
+ * What a question on the front page may be made of, next to the search's own
+ * words for goods and its place names. A search on the site makes a
+ * conversation, so the question is free text from anyone, and part 2 shows it
+ * under our name, right above an answer about a named producer (first and
+ * second review of lokal#1830, B1). A list of allowed words was not enough:
+ * «er», «et» and a category word make a sentence about someone («… er et
+ * svin»), and signs that are not letters were never read. So a question is
+ * shown only when it has one of a few fixed shapes (frontPageQuestionText).
  */
-const FRONT_PAGE_QUESTION_WORDS = new Set([
-  "finnes", "fins", "det", "har", "dere", "noen", "noe", "hvor", "hvem", "hva", "hvilke", "kan", "jeg", "vi", "man", "du",
-  "få", "tak", "kjøpe", "kjøper", "handle", "bestille", "selger", "selges", "som", "i", "på", "ved", "nær", "nærheten", "av",
-  "fra", "til", "med", "og", "eller", "en", "et", "er", "for", "om", "lokal", "lokalt", "lokale", "lokalmat", "fersk", "ferske",
-  "ferskt", "økologisk", "økologiske", "kortreist", "kortreiste", "gård", "gården", "gårder", "gårdsbutikk", "gårdsbutikker",
-  "gårdsutsalg", "gårdsmat", "produsent", "produsenter", "bonde", "bonden", "bønder", "mat", "direkte", "rett", "området",
-  "rundt", "her", "nå", "åpent", "åpen", "dag", "helgen", "leter", "etter", "ønsker", "trenger", "vil", "ha", "finne", "finner",
-  "søker", "reko", "rekoring", "marked", "bondens", "selvplukk", "hjemlevering", "levering", "hente", "henting",
-  "where", "can", "buy", "find", "fresh", "local", "organic", "farm", "farms", "near", "in", "from", "the", "a", "who", "sells",
-  "sell", "is", "are", "there", "any", "to", "and", "or", "me", "shop", "food", "produce", "looking", "do", "you", "have",
-]);
+const FRONT_PAGE_OPENINGS: string[][] = [
+  "hvor kan jeg kjøpe", "hvor kan man kjøpe", "hvor kan jeg finne", "hvor finner jeg", "hvor får jeg kjøpt", "hvor får jeg tak i",
+  "hvem selger", "finnes det", "fins det", "where can i buy", "where can i find", "where to buy", "who sells",
+].map((phrase) => phrase.split(" "));
+/** Words that may stand in front of the goods. They describe the goods; none of them judges. */
+const FRONT_PAGE_MODIFIERS = new Set(["fersk", "ferske", "ferskt", "økologisk", "økologiske", "lokal", "lokale", "lokalt", "kortreist", "kortreiste", "fresh", "local", "organic"]);
+/** Goods and ways of selling that are no category keyword of the search. */
+const FRONT_PAGE_GOODS = new Set(["lokalmat", "gårdsmat", "gårdsbutikk", "gårdsbutikker", "gårdsutsalg", "selvplukk", "reko", "rekoring"]);
+const FRONT_PAGE_JOINS = new Set(["og", "eller", "and", "or"]);
+/** What may stand between the goods and the place, the longest first. */
+const FRONT_PAGE_PLACE_LINKS: string[][] = ["i nærheten av", "i", "på", "ved", "nær", "rundt", "near", "in", "around"].map((phrase) => phrase.split(" "));
+/** Plain letters in words, one space or hyphen between them, and at most one question mark at the end. Nothing else: no digit, no sign, no dot. */
+const FRONT_PAGE_QUESTION_TEXT = /^[a-zæøåéèêóòôüöä]+(?:[ -][a-zæøåéèêóòôüöä]+)*\??$/;
+const FRONT_PAGE_QUESTION_MAX_LENGTH = 80;
+/** How many of the newest conversations part 2 looks through for one it may show. */
+export const FRONT_PAGE_QUESTION_LOOKBACK = 24;
 
 let frontPageCategoryWords: Set<string> | null = null;
 /** Every word of the search's category keywords («egg», «poteter», «honning», «rå melk» as «rå» and «melk»). */
@@ -1547,25 +1552,68 @@ function categoryWordsOfSearch(): Set<string> {
 }
 
 /**
- * Whether a question may stand on the front page as «Et ekte spørsmål»: every
- * word of it is a category word of the search, a place name or one of
- * FRONT_PAGE_QUESTION_WORDS, or the whole question is the name of a producer
- * in the catalog. A question with any other word (a person's name, an
- * adjective, a company, an insult) is passed over; it still stands on
- * /samtaler as before. `producerNames` is read only when a word is unknown.
+ * The text of a question as the front page may show it, or null when it may
+ * not be shown. Two ways in:
+ *
+ *   1. The whole question is the name of a producer in the catalog, letter
+ *      for letter (case and runs of spaces aside). The text shown is the
+ *      name as the catalog has it.
+ *   2. The question is written with plain letters only
+ *      (FRONT_PAGE_QUESTION_TEXT) and has this shape: an optional opening
+ *      («hvor kan jeg kjøpe», «finnes det», …), then goods (category
+ *      keywords of the search, joined by «og»/«eller», each with optional
+ *      words like «ferske» in front), then optionally a link word («i»,
+ *      «i nærheten av», …) and one place word. Or one place word alone.
+ *
+ * Everything else is passed over: a digit, an emoji, a letter-like sign, a
+ * dot, a verb, a pronoun, a person's name next to goods. The question still
+ * stands on /samtaler as before. What is left: a place name that is also
+ * another word («Hell»), and goods that are also words for people («svin»),
+ * can be shown as what they are in a search, alone or as «goods in place».
+ * `producerNames` is read only when the shape does not fit.
  */
-export function frontPageQuestionMayBeShown(question: string, producerNames: () => string[]): boolean {
-  const wordsOf = (text: string): string[] => String(text ?? "").toLowerCase().normalize("NFC").match(/\p{L}+/gu) || [];
-  const words = wordsOf(question);
-  if (words.length === 0) return false;
-  const categoryWords = categoryWordsOfSearch();
-  if (words.every((w) => FRONT_PAGE_QUESTION_WORDS.has(w) || categoryWords.has(w) || isPlaceWord(w))) return true;
-  const asked = words.join(" ");
+export function frontPageQuestionText(question: string, producerNames: () => string[]): string | null {
+  const raw = String(question ?? "").normalize("NFC").replace(/ +/g, " ").trim();
+  if (!raw || raw.length > FRONT_PAGE_QUESTION_MAX_LENGTH) return null;
+  const lower = raw.toLowerCase();
+  if (FRONT_PAGE_QUESTION_TEXT.test(lower) && frontPageQuestionHasShape(lower.replace(/\?$/, "").split(" "))) return raw;
   try {
-    return producerNames().some((name) => wordsOf(name).join(" ") === asked);
+    const fold = (text: string): string => String(text ?? "").normalize("NFC").replace(/\s+/g, " ").trim().toLowerCase();
+    const name = producerNames().find((n) => fold(n) === lower);
+    return name ? String(name).replace(/\s+/g, " ").trim() : null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+/** Whether a question may stand on the front page as «Et ekte spørsmål» (frontPageQuestionText says what is shown). */
+export function frontPageQuestionMayBeShown(question: string, producerNames: () => string[]): boolean {
+  return frontPageQuestionText(question, producerNames) !== null;
+}
+
+/** The second way in of frontPageQuestionText: [opening] goods [link place] | place. `tokens` are lower-case words. */
+function frontPageQuestionHasShape(tokens: string[]): boolean {
+  const categoryWords = categoryWordsOfSearch();
+  const isGoods = (w: string | undefined): boolean => !!w && (categoryWords.has(w) || FRONT_PAGE_GOODS.has(w));
+  const startsAt = (phrases: string[][], at: number): string[] | undefined => phrases.find((ph) => ph.every((w, k) => tokens[at + k] === w));
+  const opening = startsAt(FRONT_PAGE_OPENINGS, 0);
+  let i = opening ? opening.length : 0;
+  let goods = 0;
+  while (i < tokens.length && goods < 4) {
+    let j = i;
+    if (goods > 0 && FRONT_PAGE_JOINS.has(tokens[j]!)) j++;
+    while (j < tokens.length && FRONT_PAGE_MODIFIERS.has(tokens[j]!)) j++;
+    if (!isGoods(tokens[j])) break;
+    goods++;
+    i = j + 1;
+  }
+  if (i === tokens.length) return goods > 0;
+  // What is left is a place: after goods it needs its link word, alone it is one word and nothing else.
+  const link = startsAt(FRONT_PAGE_PLACE_LINKS, i);
+  if (goods === 0) return !opening && !link && tokens.length === 1 && isPlaceWord(tokens[0]!);
+  if (!link) return false;
+  const place = tokens.slice(i + link.length);
+  return place.length === 1 && isPlaceWord(place[0]!);
 }
 
 /** A line of an automatic answer that starts its contact part or what follows it (address, phone, e-mail, web, profile link, delivery, payment). */
@@ -1590,35 +1638,35 @@ export function frontPageAnswerText(body: string): string {
   }
   // The answer is written for a chat: drop its bold and italic marks and line breaks.
   const answer = kept.join(" ").replace(/\*\*|(^|\s)_|_(\s|$)/g, "$1$2").replace(/\s+/g, " ").trim();
+  // Second review (R-3): a thin profile leaves only the heading («Ifølge profilen til X:»). That is no answer.
+  if (answer.endsWith(":")) return "";
   return answer.length > 240 ? `${answer.slice(0, 240).trimEnd()}…` : answer;
 }
 
 /**
  * Part 2: the newest conversation whose question may be shown (no phone
- * number, e-mail address or national identity number, no machine text, at
- * most four digits, and only words frontPageQuestionMayBeShown accepts) and
- * that got an automatic answer. null when there is none.
+ * number, e-mail address or national identity number, no machine text, and
+ * one of the shapes frontPageQuestionText accepts) and that got an automatic
+ * answer with something in it. null when there is none.
  */
 export function pickFrontPageQuestion(): V2Question | null {
   try {
-    const convs = withoutSellerEmailAlways(conversationService.listConversations({ limit: 8 }));
+    // The shapes are strict, so many real questions are passed over: read further back than the newest few.
+    const convs = withoutSellerEmailAlways(conversationService.listConversations({ limit: FRONT_PAGE_QUESTION_LOOKBACK }));
     let names: string[] | null = null;
     const producerNames = (): string[] => (names ??= marketplaceRegistry.getActiveAgents().map((a: any) => String(a?.name ?? "")).filter(Boolean));
     for (const conv of convs) {
       const question = (conv.queryText || "").trim();
       if (!isPublicQueryTerm(question, { maxLen: 140, maxWords: 24 })) continue;
-      if (!frontPageQuestionMayBeShown(question, producerNames)) continue;
-      // A question about food has few digits (a postal code has four). More
-      // than that may be a phone number written in a way the check above does
-      // not know, and this is the front page: pass it over.
-      if ((question.match(/\d/g) || []).length > 4) continue;
+      const shown = frontPageQuestionText(question, producerNames);
+      if (!shown) continue;
       const last = conv.messages[conv.messages.length - 1];
       if (conv.messages.length < 2 || !last || last.senderRole !== "seller" || !last.metadata?.autoGenerated) continue;
       const third = thirdPersonAutoReply(last.content, conv.sellerAgentName);
       const body = third.startsWith(`${AUTO_REPLY_MARKER_LINE}\n`) ? third.slice(AUTO_REPLY_MARKER_LINE.length + 1) : third;
       const answer = frontPageAnswerText(body);
       if (!answer) continue;
-      return { question, answer, href: `/samtale/${conv.id}` };
+      return { question: shown, answer, href: `/samtale/${conv.id}` };
     }
   } catch { /* the front page never fails on the feed */ }
   return null;

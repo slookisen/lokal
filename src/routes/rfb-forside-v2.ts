@@ -276,21 +276,21 @@ export interface RfbForsideV2Input {
 }
 
 export const RFB_FORSIDE_V2_CSS = `
-  .v2-top { background: var(--green-50); padding: 22px 24px 16px; }
+  .v2-top { background: var(--green-50); padding: 16px 24px 10px; }
   .v2-top-inner { max-width: 1100px; margin: 0 auto; display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 36px; align-items: start; }
   .v2-search h1 { font-size: 2.2rem; font-weight: 800; letter-spacing: -1px; line-height: 1.1; color: var(--charcoal); margin-bottom: 6px; }
   .v2-search h1 em { font-style: normal; color: var(--green-700); }
-  .v2-sub { font-size: 0.98rem; color: var(--g500); margin-bottom: 12px; max-width: 560px; }
+  .v2-sub { font-size: 0.98rem; color: var(--g500); margin-bottom: 8px; max-width: 560px; }
   .v2-form { display: flex; max-width: 560px; margin-bottom: 8px; }
   .v2-form input { flex: 1; min-width: 0; padding: 12px 18px; border: 2px solid var(--g200); border-right: none; border-radius: 12px 0 0 12px; font-size: 1rem; outline: none; background: var(--white); }
   .v2-form input:focus { border-color: var(--green-700); }
   .v2-form button { padding: 12px 24px; background: var(--green-700); color: var(--white); border: 2px solid var(--green-700); border-radius: 0 12px 12px 0; font-weight: 700; font-size: 0.95rem; cursor: pointer; }
   .v2-form button:hover { background: var(--green-900); border-color: var(--green-900); }
-  .v2-near { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; font-size: 0.82rem; color: var(--g500); }
+  .v2-near { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 0.82rem; color: var(--g500); }
   .v2-near button { padding: 7px 14px; background: var(--white); color: var(--green-700); border: 1.5px solid var(--green-700); border-radius: 9px; font-weight: 700; font-size: 0.82rem; cursor: pointer; }
   .v2-near select { padding: 6px; border: 1.5px solid var(--g200); border-radius: 8px; font-size: 0.82rem; background: var(--white); }
-  .v2-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
-  .v2-ai { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; font-size: 0.85rem; color: var(--g700); }
+  .v2-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+  .v2-ai { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 0.85rem; color: var(--g700); }
   .v2-ai a { padding: 6px 14px; border-radius: 9px; font-weight: 700; font-size: 0.82rem; text-decoration: none; color: var(--white); background: var(--charcoal); }
   .v2-ai a:hover { background: var(--green-900); text-decoration: none; }
   .v2-numbers { font-size: 0.88rem; color: var(--g700); }
@@ -304,18 +304,18 @@ export const RFB_FORSIDE_V2_CSS = `
   .v2-q-ans { font-size: 0.9rem; color: var(--g700); margin-bottom: 8px; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
   .v2-q-note { font-size: 0.78rem; color: var(--g500); margin-bottom: 10px; }
   .v2-q-links { display: flex; flex-wrap: wrap; gap: 14px; font-size: 0.86rem; font-weight: 600; }
-  .v2-prod { max-width: 1148px; margin: 0 auto; padding: 16px 24px 14px; }
-  .v2-prod-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 16px; margin-bottom: 10px; }
+  .v2-prod { max-width: 1148px; margin: 0 auto; padding: 10px 24px 10px; }
+  .v2-prod-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 16px; margin-bottom: 8px; }
   .v2-prod-head h2 { font-size: 1.15rem; font-weight: 800; color: var(--charcoal); }
   .v2-prod-head p { font-size: 0.86rem; color: var(--g500); flex: 1 1 320px; }
   .v2-prod-head a { font-size: 0.86rem; font-weight: 600; white-space: nowrap; }
   .v2-tiles { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; }
   .v2-tile { display: block; padding: 10px 12px 8px; background: var(--white); border: 1px solid var(--g200); border-radius: 12px; text-decoration: none; color: inherit; min-width: 0; }
   .v2-tile:hover { border-color: var(--green-700); text-decoration: none; }
-  .v2-tile-name { font-size: 0.9rem; font-weight: 700; color: var(--charcoal); line-height: 1.25; overflow-wrap: anywhere; }
+  .v2-tile-name { font-size: 0.9rem; font-weight: 700; color: var(--charcoal); line-height: 1.25; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
   .v2-tile-city { font-size: 0.78rem; color: var(--g500); margin-top: 2px; }
   .v2-tile-cat { font-size: 0.76rem; color: var(--g700); margin-top: 6px; }
-  .v2-band { background: linear-gradient(135deg, var(--green-700) 0%, var(--green-900) 100%); color: var(--white); padding: 18px 24px; }
+  .v2-band { background: linear-gradient(135deg, var(--green-700) 0%, var(--green-900) 100%); color: var(--white); padding: 12px 24px; }
   .v2-band-inner { max-width: 1100px; margin: 0 auto; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px 28px; }
   .v2-band h2 { font-size: 1.35rem; font-weight: 800; margin-bottom: 4px; }
   .v2-band p { font-size: 0.98rem; opacity: 0.92; max-width: 720px; }
