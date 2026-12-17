@@ -48943,6 +48943,25 @@ runSerial(async () => {
   }
 });
 
+// RFB utsending v4, AC7: read-only per-send measurement of the RFB daily
+// outreach (GET /api/marketplace/admin/rfb-outreach-measurement). Swaps the
+// shared DB singleton for its own in-memory DB (restored in finally) — runSerial.
+runSerial(async () => {
+  console.log("\n── RFB utsending v4 AC7: måling per RFB-sending ──");
+  try {
+    const { runAdminRfbOutreachMeasurementTests } = require("../src/routes/admin-rfb-outreach-measurement.test") as
+      typeof import("../src/routes/admin-rfb-outreach-measurement.test");
+    const m = await runAdminRfbOutreachMeasurementTests({ log: false });
+    passed += m.passed;
+    failed += m.failed;
+    for (const f of m.failures) failures.push("admin-rfb-outreach-measurement: " + f);
+    console.log(`  admin-rfb-outreach-measurement: ${m.passed} passed, ${m.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("admin-rfb-outreach-measurement: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-07-19-opplevagent-forside-seksjoner-design, arbeidspunkt 1
 // (slice 6): the homepage .cat-grid no longer shows a gårdssalg entry from
 // ANY source (synthetic injection removed + a defensive filter on a genuine

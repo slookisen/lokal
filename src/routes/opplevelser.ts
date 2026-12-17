@@ -875,7 +875,6 @@ import {
 } from "../services/email-service";
 import { resolveOutreachSeedRecipients, sendOutreachSeedCopies, type OutreachSeedCopyResult } from "../services/outreach-seed-copies";
 import { crmService } from "../services/crm-service";
-import { replyOwnText } from "../services/cs-inbound";
 import { renderGardssalgClaimMagicLink } from "../services/email-service";
 import { archiveGardssalgClaimMail, isGardssalgClaimWelcomeEmailEnabled, GARDSSALG_CLAIM_CRM_LINK_PLACEHOLDER } from "../services/gardssalg-claim-crm-archive";
 import { crmSenderAddress } from "../services/crm-platform-identity";
@@ -16686,7 +16685,7 @@ router.post("/admin/gardssalg-mojibake-backfill", requireAdmin, async (req: Requ
 
 import { getDb as getRfbDb } from "../database/init";
 import { threadingHeadersFor, type ThreadingHeaders } from "../services/provider-message-id";
-import { storedClientClass } from "../services/traffic-classifier";
+import { countHumanPageViews, makeOutreachReplyClassifier, toSqliteUtc } from "../services/outreach-measurement";
 import { restSourceClient } from "../middleware/ai-profile-links";
 import { getDb as getExpDb } from "../database/db-factory";
 import { GARDSSALG_FUNNEL_OUTCOMES, GARDSSALG_FUNNEL_RETENTION_DAYS, getGardssalgBookingFunnel } from "../services/gardssalg-mcp-funnel";
@@ -23254,31 +23253,9 @@ const GARDSSALG_V4_MEASUREMENT_TEMPLATES: ReadonlySet<string> = new Set([
   "personal-v7-synlighet",
 ]);
 
-/** `YYYY-MM-DD HH:MM:SS` (UTC) — the format SQLite's datetime('now') columns hold. */
-function toSqliteUtc(d: Date): string {
-  return d.toISOString().replace("T", " ").replace(/\.\d{3}Z$/, "");
-}
-
-/** Human page views (shared definition, see profile-activity-service getViews30) of one exact path in [from, to). */
-function countGardssalgHumanViews(rfbDb: ReturnType<typeof getRfbDb>, path: string, from: Date, to: Date): number {
-  const sessions = rfbDb
-    .prepare(
-      `SELECT session_id, MAX(client_class) AS client_class, COUNT(*) AS views
-         FROM analytics_page_views
-        WHERE path = ?
-          AND (is_owner IS NULL OR is_owner = 0)
-          AND created_at >= ? AND created_at < ?
-          AND (status_code IS NULL OR (status_code >= 200 AND status_code < 300) OR status_code = 304)
-          AND session_id IS NOT NULL
-        GROUP BY session_id`,
-    )
-    .all(path, toSqliteUtc(from), toSqliteUtc(to)) as Array<{ session_id: string; client_class: string | null; views: number }>;
-  let human = 0;
-  for (const s of sessions) {
-    if (storedClientClass(s.session_id, s.client_class) === "human") human += s.views;
-  }
-  return human;
-}
+// toSqliteUtc and countHumanPageViews (the human page-view count) live in
+// services/outreach-measurement.ts, shared with the RFB per-send measurement
+// (routes/admin-rfb-outreach-measurement.ts).
 
 interface GardssalgV4MeasurementRow {
   slug: string | null;
@@ -23309,34 +23286,14 @@ interface GardssalgV4MeasurementRow {
  * recipient to answer «fjern» and must not count.
  */
 export function makeGardssalgOutreachOptoutClassifier(rfbDb: ReturnType<typeof getRfbDb>) {
-  // Two statements instead of one OR: thread_id is indexed (idx_crm_messages_thread);
-  // from_email has no index on crm_messages, so that lookup is a scan, run once per
-  // send (a handful of v4 sends per week). datetime() normalises ISO ('T…Z') and
-  // space-format timestamps so same-day replies compare correctly.
-  const replyByThreadStmt = rfbDb.prepare(
-    `SELECT id, body_text FROM crm_messages
-      WHERE direction = 'in' AND thread_id = ?
-        AND datetime(COALESCE(sent_at, received_at)) >= datetime(?)`,
-  );
-  const replyByAddressStmt = rfbDb.prepare(
-    `SELECT id, body_text FROM crm_messages
-      WHERE direction = 'in' AND LOWER(from_email) = ?
-        AND datetime(COALESCE(sent_at, received_at)) >= datetime(?)`,
-  );
-  const unsubStmt = rfbDb.prepare(
-    `SELECT COUNT(*) AS n FROM email_bounces WHERE LOWER(TRIM(email)) = ? AND bounce_type = 'unsubscribe' AND datetime(bounced_at) >= datetime(?)`,
-  );
+  // The lookups (thread + address, «fjern» in replyOwnText, email_bounces
+  // 'unsubscribe') are services/outreach-measurement.ts makeOutreachReplyClassifier,
+  // shared with the RFB per-send measurement.
+  const classify = makeOutreachReplyClassifier(rfbDb);
   return (providerId: string, toEmails: string | null, sentAt: string): { replied: boolean; fjern: boolean; unsubscribed: boolean } => {
     let recipient = "";
     try { recipient = String((JSON.parse(toEmails || "[]") as unknown[])[0] ?? "").trim().toLowerCase(); } catch { /* none */ }
-    const replyRows = [
-      ...(replyByThreadStmt.all(gardssalgOutreachThreadId(providerId), sentAt) as Array<{ id: string; body_text: string | null }>),
-      ...(recipient ? (replyByAddressStmt.all(recipient, sentAt) as Array<{ id: string; body_text: string | null }>) : []),
-    ];
-    const replies = replyRows.filter((r, i) => replyRows.findIndex((x) => x.id === r.id) === i);
-    const fjern = replies.some((r) => /\bfjern\b/i.test(replyOwnText(r.body_text)));
-    const unsubscribed = fjern || (recipient !== "" && (unsubStmt.get(recipient, sentAt) as { n: number }).n > 0);
-    return { replied: replies.length > 0, fjern, unsubscribed };
+    return classify(gardssalgOutreachThreadId(providerId), recipient, sentAt);
   };
 }
 
@@ -23404,8 +23361,8 @@ export function computeGardssalgV4Measurement(
       arm: typeof meta.subject_arm === "string" ? meta.subject_arm : null,
       template,
       window_complete: windowEnd.getTime() <= now.getTime(),
-      views_profile_72h: slug ? countGardssalgHumanViews(rfbDb, `/kategori/gardssalg/produsent/${slug}`, sentAt, windowEnd) : null,
-      views_eier_72h: slug ? countGardssalgHumanViews(rfbDb, `/kategori/gardssalg/eier/${slug}`, sentAt, windowEnd) : null,
+      views_profile_72h: slug ? countHumanPageViews(rfbDb, `/kategori/gardssalg/produsent/${slug}`, sentAt, windowEnd) : null,
+      views_eier_72h: slug ? countHumanPageViews(rfbDb, `/kategori/gardssalg/eier/${slug}`, sentAt, windowEnd) : null,
       claim_link_requested: (claimStmt.get(providerId, sinceSql) as { n: number }).n > 0,
       claimed: !!provider?.claimed_at,
       replied,
