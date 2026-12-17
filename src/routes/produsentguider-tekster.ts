@@ -131,7 +131,7 @@ export const PRODUSENT_GUIDE_TEXTS: readonly ProdusentGuide[] = [
       },
       {
         heading: "Er du økologisk?",
-        html: () => `<p>Økologisk merking viser vi bare når godkjenningen står i Debios register. Skriver du «økologisk» eller «Debio» selv uten at godkjenningen står der, viser vi det ikke.</p>`,
+        html: () => `<p>Økologisk merking viser vi bare når godkjenningen står i Debios register. Krysser du av for Debio eller økologisk selv uten at godkjenningen står der, viser vi ikke merkingen.</p>`,
       },
       { heading: "Det vi ikke kan love", html: () => NO_PROMISE_RFB },
     ],
@@ -225,7 +225,7 @@ export const PRODUSENT_GUIDE_TEXTS: readonly ProdusentGuide[] = [
         heading: "Gjør dette",
         html: (l) => `<ol>
       <li><strong>Sjekk om du står oppført.</strong> ${check(l, "Søk på navnet til bedriften")}. Profilen finnes ofte allerede. Den er bygget på offentlige kilder: Brønnøysundregistrene og bedriftens egen nettside.</li>
-      <li><strong>Ta over profilen.</strong> På profilsiden velger du «Er dette din bedrift?». Vi sender en innloggingslenke til adressen som er registrert for bedriften hos Brønnøysundregistrene eller på bedriftens egen nettside.</li>
+      <li><strong>Ta over profilen.</strong> På profilsiden velger du «Er dette din bedrift?». Vi sender en innloggingslenke til en adresse vi har funnet for bedriften, som regel på bedriftens egen nettside.</li>
       <li><strong>Rett opplysningene.</strong> Du kan endre beskrivelsen, teksten om besøket, åpningstidene, produktene og nettadressen.</li>
       <li><strong>Bestem om gjester skal kunne be om besøk.</strong> Det er slått av til du slår det på, og ingenting er avtalt før du har sagt ja.</li>
     </ol>
@@ -252,7 +252,7 @@ export const PRODUSENT_GUIDE_TEXTS: readonly ProdusentGuide[] = [
       },
       {
         q: "Hvordan bekrefter jeg at profilen er min?",
-        a: "Vi sender en innloggingslenke til adressen som er registrert for bedriften hos Brønnøysundregistrene eller på bedriftens egen nettside. Du trenger ikke passord.",
+        a: "Vi sender en innloggingslenke til en adresse vi har funnet for bedriften, som regel på bedriftens egen nettside. Du trenger ikke passord.",
       },
       {
         q: "Kan dere love at assistenten nevner stedet mitt?",

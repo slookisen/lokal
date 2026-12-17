@@ -20,9 +20,10 @@
  * The test (produsentloftet-p5.test.ts) holds each rule, and holds the facts
  * the guides state against the code they describe.
  *
- * Norwegian only. The readers are Norwegian producers, and the pages the
- * guides send them to (/selger, /for-tilbydere) are Norwegian. An English
- * address (/en/<guide>) answers with a redirect to the Norwegian one.
+ * Norwegian only for now (the texts are not approved yet; English for the
+ * Rett fra Bonden guides is Daniel's choice). The readers are Norwegian
+ * producers. An English address (/en/<guide>) answers with a redirect to the
+ * Norwegian one.
  */
 
 import { isProdusentguiderEnabled } from "../services/produsent-ai-flater";
@@ -250,6 +251,6 @@ export function guideLinksBlock(
   return `
     <aside class="${esc(opts.className || "pg-links")}" data-produsentguider="${site}" aria-labelledby="pg-links-h">
       <${tag} id="pg-links-h">${en ? "Guides (in Norwegian)" : "Guider"}</${tag}>
-      <ul>${items}</ul>
+      <ul style="margin:0 0 24px 22px;padding:0;list-style:disc">${items}</ul>
     </aside>`;
 }

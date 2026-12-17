@@ -298,6 +298,13 @@ export async function runProdusentloftetP5Tests(opts: { log?: boolean } = {}): P
       const block = discovery.rfbProducerLlmsBlock();
       ok(block.includes("## For produsenter") && block.includes("Guider:") && on.body.split(block).length === 2 && on.body.includes(`${block}## ChatGPT-app`),
         "l-13 /llms.txt, switches on: the section stands once, before «ChatGPT-app»");
+      delete process.env.FOR_PRODUSENTER_PAGE_ENABLED;
+      const onNoPage = await invokeGet(discovery.default, "/llms.txt");
+      const blockNoPage = discovery.rfbProducerLlmsBlock();
+      process.env.FOR_PRODUSENTER_PAGE_ENABLED = "1";
+      ok(block.includes(`${RFB_URL}/for-produsenter`) && !blockNoPage.includes("/for-produsenter") && blockNoPage.includes(`${RFB_URL}/selger`)
+        && onNoPage.body.split(blockNoPage).length === 2 && !onNoPage.body.includes(block),
+        "l-13b /llms.txt, «For produsenter» switched off: the section in the file does not link to that page, and still links to /selger");
       // The file carries the time it was made in a comment; that line is left out of the comparison.
       const noStamp = (t: string): string => t.replace(/<!-- generated-at: [^>]* -->/, "<!-- generated-at -->");
       same(noStamp(on.body.replace(block, "")), noStamp(off.body), "l-14 the section is the only thing that differs from the file with the switches off");
@@ -340,6 +347,23 @@ export async function runProdusentloftetP5Tests(opts: { log?: boolean } = {}): P
       same({ ...cardOn, description: "" }, { ...cardOff, description: "" }, "a-05 only the description changes: id, name, tags and the rest of the skill are as before");
       same(flater.registerSkillTableLine("Onboard a new farm, shop, or cooperative", {}), "Onboard a new farm, shop, or cooperative", "a-06 the skills table keeps its line while the switch is off");
       ok(/free of charge/.test(flater.registerSkillTableLine("x", { PRODUSENT_AI_SVAR_ENABLED: "1" })), "a-07 the skills table says free of charge while it is on");
+      const agentDiscovery = require("../middleware/agent-discovery") as typeof import("../middleware/agent-discovery");
+      const homepageMarkdown = (): string => {
+        let sent = "";
+        const res: any = { header() { return this; }, send(b: unknown) { sent = String(b); return this; } };
+        agentDiscovery.markdownNegotiation({ method: "GET", hostname: "rettfrabonden.com", path: "/", query: { format: "md" }, headers: {} } as any, res, () => { sent = "(next)"; });
+        return sent;
+      };
+      setFlags({});
+      const mdOff = homepageMarkdown();
+      setFlags({ PRODUSENT_AI_SVAR_ENABLED: true });
+      const mdOn = homepageMarkdown();
+      ok(mdOff.includes("| `register-food-agent` | Onboard a new farm, shop, or cooperative |")
+        && mdOn.includes("| `register-food-agent` | For producers: get listed or take over your profile, free of charge |")
+        && mdOn.replace("For producers: get listed or take over your profile, free of charge", "Onboard a new farm, shop, or cooperative") === mdOff,
+        "a-08 the served Markdown homepage: the row of the skills table is the only thing the switch changes");
+      ok(/Many producers are listed already/.test(cardOn.description) && !/Most producers/.test(cardOn.description),
+        "a-09 the agent card says «many», not «most», producers are listed (we cannot show «most»)");
       setFlags({});
     }
 
@@ -371,6 +395,17 @@ export async function runProdusentloftetP5Tests(opts: { log?: boolean } = {}): P
 
         const href = guider.guideCheckHref(g);
         ok(on.body.split(`href="${href}"`).length >= 3 && text.includes("Sjekk om du står oppført"), `g-14 ${id}: links to «Sjekk om du står oppført» (the button, above and below the text)`);
+        const button = `<a class="pg-btn" href="${href}">`;
+        const firstHeading = on.body.indexOf(`>${g.sections[0]!.heading.replace(/&/g, "&amp;")}</h2>`);
+        ok(on.body.split(button).length === 3 && firstHeading > 0 && on.body.indexOf(button) < firstHeading && on.body.lastIndexOf(button) > firstHeading,
+          `g-14b ${id}: the button itself stands twice, once before the first section and once after it`);
+        if (g.site === "rfb") {
+          delete process.env.FOR_PRODUSENTER_PAGE_ENABLED;
+          const pageOff = await invokeGet(router, g.path);
+          process.env.FOR_PRODUSENTER_PAGE_ENABLED = "1";
+          ok(pageOff.status === 200 && !pageOff.body.includes('href="/for-produsenter"') && on.body.includes('href="/for-produsenter"'),
+            `g-14c ${id}: the served guide links to «For produsenter» only while that page is switched on`);
+        }
         ok(href.startsWith(g.site === "rfb" ? "/selger?" : "/for-tilbydere/finn?"), `g-15 ${id}: the check page is the site's own`);
         const utm = (require("../utils/utm-capture") as typeof import("../utils/utm-capture")).extractUtmFromQuery(
           Object.fromEntries(new URLSearchParams(href.replace(/&amp;/g, "&").split("?")[1]!.split("#")[0]!)));
@@ -479,8 +514,9 @@ export async function runProdusentloftetP5Tests(opts: { log?: boolean } = {}): P
         const block = guider.guideLinksBlock("rfb", { lang, className: "fp-sec pg-links" }, { PRODUSENTGUIDER_ENABLED: "1" });
         ok(block !== "" && paths.produsentGuidePaths("rfb").every((p) => block.includes(`href="${p}"`)) && T15.rfb.every((t) => block.includes(t)),
           `g-40 «For produsenter» (${lang}): the block links to the three guides by their titles`);
+        ok(pageOn.split(block).length === 2 && !pageOff.includes("pg-links"), `g-41a «For produsenter» (${lang}): the block stands on the page once with the switch on, and not at all with it off`);
         same(pageOn.replace(block, ""), pageOff, `g-41 «For produsenter» (${lang}): the block is the only thing that differs from the page with the switch off`);
-        ok(pageOn.indexOf(block) < pageOn.indexOf('class="fp-closing"'), `g-42 «For produsenter» (${lang}): the guides stand above «Kom i gang»`);
+        ok(pageOn.indexOf(block) >= 0 && pageOn.indexOf(block) < pageOn.indexOf('class="fp-closing"'), `g-42 «For produsenter» (${lang}): the guides stand above «Kom i gang»`);
       }
       ok(/Guides \(in Norwegian\)/.test(guider.guideLinksBlock("rfb", { lang: "en" }, { PRODUSENTGUIDER_ENABLED: "1" })), "g-43 the English page says that the guides are in Norwegian");
       for (const faqFlag of [false, true]) {
@@ -491,11 +527,14 @@ export async function runProdusentloftetP5Tests(opts: { log?: boolean } = {}): P
         const ftOn = (await invokeGet(expSeo.default, "/for-tilbydere")).body;
         const block = guider.guideLinksBlock("opplevagent", { className: "ft-section pg-links" }, { PRODUSENTGUIDER_ENABLED: "1" });
         ok(ftOff.length > 1000 && !ftOff.includes("/guide-bli-funnet-av-ai"), `g-44 «For tilbydere» (${faqFlag ? "with" : "without"} the FAQ page), switch off: no link to the guide`);
+        ok(ftOn.split(block).length === 2 && !ftOff.includes("pg-links"), `g-45a «For tilbydere» (${faqFlag ? "with" : "without"} the FAQ page), switch on: the block stands on the page once`);
         same(ftOn.replace(block, ""), ftOff, `g-45 «For tilbydere» (${faqFlag ? "with" : "without"} the FAQ page), switch on: the block with the link is the only difference`);
         ok(block.includes('href="/guide-bli-funnet-av-ai"') && block.includes(T15.opplevagent[0]!), `g-46 «For tilbydere» (${faqFlag ? "with" : "without"} the FAQ page): the block links to the guide by its title`);
       }
       delete process.env.FOR_TILBYDERE_FAQ_ENABLED;
       same(guider.guideLinksBlock("rfb", {}, {}), "", "g-47 no block while the switch is off");
+      ok(/<ul style="[^"]*margin:[^"]*22px[^"]*list-style:disc[^"]*">/.test(guider.guideLinksBlock("rfb", {}, { PRODUSENTGUIDER_ENABLED: "1" })),
+        "g-48 the list carries its own indent and bullets (the two pages have no list styles of their own)");
       setFlags({});
     }
 
@@ -521,10 +560,24 @@ export async function runProdusentloftetP5Tests(opts: { log?: boolean } = {}): P
         "t-06 the guide lists seven, as its title says");
       // «Økologisk merking viser vi bare når godkjenningen står i Debios register».
       const ks = require("../services/knowledge-service") as typeof import("../services/knowledge-service");
-      const unverified = ks.relabelCertifications(["Debio", "Økologisk", "Nyt Norge"], false);
+      const unverified = ks.relabelCertifications(["Debio", "Økologisk", "Økologisk EU", "Nyt Norge"], false);
       const verified = ks.relabelCertifications(["Debio", "Nyt Norge"], true);
       ok(!unverified.some((c) => /debio|økologisk/i.test(c)) && unverified.includes("Nyt Norge") && verified.some((c) => /debio/i.test(c)),
-        "t-07 a self-entered «Debio» or «Økologisk» is shown only when the register has the approval, as the guide says");
+        "t-07 a ticked «Debio» or «Økologisk» is shown only when the register has the approval, as the guide says");
+      // The guide speaks of the boxes an owner ticks and of nothing else: a
+      // product NAME with «økologisk» is shown as written (organic-claims.ts,
+      // choice A), and the owner's own description is filtered only behind two
+      // switches. So the sentence must not say «skriver du … viser vi det ikke».
+      const organicClaims = require("../services/organic-claims") as typeof import("../services/organic-claims");
+      const named = organicClaims.productsWithoutOrganicFlag([{ name: "Økologiske egg", organic: true }]);
+      const organicSection = guideText("rfb", "opplysninger");
+      ok(named[0]!.name === "Økologiske egg" && (named[0] as any).organic === false, "t-07b control: a product name with «økologisk» is left as written (only the mark is taken away)");
+      ok(organicSection.includes("Krysser du av for Debio eller økologisk selv uten at godkjenningen står der, viser vi ikke merkingen.")
+        && !/Skriver du «økologisk»|viser vi det ikke/.test(organicSection),
+        "t-07c the guide promises only what holds without any switch: the ticked mark is not shown");
+      const profileSel = src("public/selger.html");
+      ok(/id="profileCertifications"[\s\S]{0,200}value="Debio"/.test(profileSel) && /value="&Oslash;kologisk EU"/.test(profileSel),
+        "t-07d the boxes the sentence speaks of («Debio», «Økologisk EU») are the ones an owner can tick");
       // Opplevagent: the button, what an owner can change, and the price message.
       const expSrc = src("routes/experiences-seo.ts");
       ok(expSrc.includes("Er dette din bedrift?") && guideText("opplevagent", "ai").includes("«Er dette din bedrift?»"), "t-08 the button the Opplevagent guide names is on the profile pages");
@@ -539,6 +592,11 @@ export async function runProdusentloftetP5Tests(opts: { log?: boolean } = {}): P
       const channels = require("../config/distribution-channels") as typeof import("../config/distribution-channels");
       ok(/^https:\/\/chatgpt\.com\//.test(channels.RFB_CHATGPT_APP_URL) && /^https:\/\/chatgpt\.com\//.test(channels.OPPLEVAGENT_CHATGPT_APP_URL), "t-12 both services have a ChatGPT app address, as the guides say");
       ok(expSrc.includes("kontakt@opplevagent.no"), "t-13 the address the Opplevagent guide gives for help is the one the site uses");
+      const claimSrc = src("services/gardssalg-claim.ts");
+      const oaAll = guideText("opplevagent", "ai"); // the steps and the questions and answers, as the page shows them
+      ok(/DORMANT/.test(claimSrc) && !/registrert for bedriften hos Brønnøysund/.test(oaAll)
+        && (oaAll.match(/til en adresse vi har funnet for bedriften, som regel på bedriftens egen nettside/g) || []).length === 2,
+        "t-14 the Opplevagent guide does not say that the login link goes to an address from Brønnøysundregistrene (that path is dormant in the code)");
     }
 
     // ── s: the weekly search report (P5-5) ─────────────────────────────────

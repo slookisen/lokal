@@ -181,7 +181,7 @@ export function registerSkillDescription(
   if (!isProdusentAiSvarEnabled(env)) return current;
   return (
     "For farms, farm shops and other small food producers in Norway. Being listed on Rett fra Bonden is free, " +
-    "and no producer can pay for placement. Most producers are listed already: check whether you are, take over " +
+    "and no producer can pay for placement. Many producers are listed already: check whether you are, take over " +
     `your profile or register a new one at ${baseUrl}/selger. ` +
     "For gårder, gårdsbutikker og andre små matprodusenter i Norge: det er gratis å stå oppført, og du tar over " +
     `eller registrerer profilen på ${baseUrl}/selger.`
