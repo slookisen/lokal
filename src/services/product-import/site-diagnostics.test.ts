@@ -281,17 +281,22 @@ export function runSiteDiagnosticsTests(opts: { log?: boolean } = {}): Promise<T
 
     // ── D5: ReDoS hardening (linear time) + link-scanner parity ────────────
     const HOSTILE = 200_000;
-    // Best-of-3 wall-clock timing: stop early once one run is under the limit,
-    // report the fastest. A super-linear scanner is far slower on these inputs
-    // and still fails every attempt; one slow run on a shared CI runner no longer does.
-    const fast = (label: string, f: () => unknown, attempts = 3) => {
+    // Best-of-N wall-clock timing: stop early once one run is under the limit,
+    // report the fastest. Locally these inputs take 1-11 ms, but on a shared CI
+    // runner late in a very large single-process run, 3 attempts were all >= 200 ms
+    // (observed 269 ms). A quadratic/ReDoS scanner measured 700-1350 ms per attempt,
+    // so 5 attempts with a 500 ms limit absorbs CI noise and still fails a
+    // super-linear scanner on every attempt.
+    const D5_ATTEMPTS = 5;
+    const D5_LIMIT_MS = 500;
+    const fast = (label: string, f: () => unknown, attempts = D5_ATTEMPTS) => {
       let ms = Infinity;
-      for (let i = 0; i < attempts && ms >= 200; i++) {
+      for (let i = 0; i < attempts && ms >= D5_LIMIT_MS; i++) {
         const t0 = Date.now();
         f();
         ms = Math.min(ms, Date.now() - t0);
       }
-      assertEq(ms < 200 ? "fast" : `${ms} ms`, "fast", `D5 < 200 ms on ~200 KB: ${label}`);
+      assertEq(ms < D5_LIMIT_MS ? "fast" : `${ms} ms`, "fast", `D5 < ${D5_LIMIT_MS} ms on ~200 KB: ${label}`);
     };
     const hostAllowed = ex.allowedHostsFor("garden.no");
     const rep = (unit: string) => unit.repeat(Math.ceil(HOSTILE / unit.length));
