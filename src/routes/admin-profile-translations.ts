@@ -373,6 +373,8 @@ router.post("/run", async (req: Request, res: Response) => {
         planned_count: planned.length,
         remaining_after_this_batch: plan.remaining_actionable,
         skipped: plan.skipped,
+        source_junk_items: plan.source_junk_items,
+        source_junk_items_total: plan.source_junk_items_total,
         pairs_total: plan.total_pairs,
         planned,
       });
@@ -418,6 +420,8 @@ router.post("/run", async (req: Request, res: Response) => {
       planned_count: plan.actionable.length,
       remaining_after_this_batch: plan.remaining_actionable + (plan.actionable.length - results.length),
       skipped: plan.skipped,
+      source_junk_items: plan.source_junk_items,
+      source_junk_items_total: plan.source_junk_items_total,
       pairs_total: plan.total_pairs,
       outcomes,
       usage,
@@ -463,7 +467,7 @@ router.get("/collect", (req: Request, res: Response) => {
   try {
     const batchId = batchIdFor(`col-${platform}`);
     const r = collectForSession(dbFor(platform), platform, langs, limit, { entityIds, batchId, actor: String(req.query.actor || "session").slice(0, 80) });
-    return res.json({ platform, langs, limit, batch_id: batchId, flags: flagsSnapshot(), items_count: r.items.length, remaining_after_this_batch: r.remaining_actionable, skipped: r.skipped, pairs_total: r.total_pairs, instructions: r.instructions, items: r.items });
+    return res.json({ platform, langs, limit, batch_id: batchId, flags: flagsSnapshot(), items_count: r.items.length, remaining_after_this_batch: r.remaining_actionable, skipped: r.skipped, source_junk_items: r.source_junk_items, source_junk_items_total: r.source_junk_items_total, pairs_total: r.total_pairs, instructions: r.instructions, items: r.items });
   } catch (e: any) {
     return res.status(500).json({ error: String(e?.message || e) });
   } finally {

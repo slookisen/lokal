@@ -99,6 +99,7 @@ import adminOutreachPoolRoutes from "./routes/admin-outreach-pool";
 import adminOutreachCandidatesRoutes from "./routes/admin-outreach-candidates";
 import adminOutreachMaxTouchVernRoutes from "./routes/admin-outreach-max-touch-vern";
 import { rfbMarketingLaneRouter, rfbMarketingDailyRunRouter } from "./routes/admin-rfb-marketing";
+import adminRfbOutreachMeasurementRoutes from "./routes/admin-rfb-outreach-measurement";
 import { tickRfbMarketingDaily } from "./services/rfb-marketing-daily";
 import { tickCsWatchdog, type CsTickState } from "./services/cs-watchdog";
 import { tickFleetSilenceWatch } from "./services/fleet-silence";
@@ -799,6 +800,12 @@ app.use("/api", consumerRoutes);
 // generalLimiter below.
 app.use("/api", consumerKeysRoutes);
 app.use("/api/reservations", reservationRoutes);
+// GET /api/marketplace/admin/rfb-outreach-measurement — READ-ONLY per-send
+// measurement of the RFB daily outreach (RFB utsending v4, AC7): 72 h profile
+// views, claim request, takeover, reply, «fjern», unsubscribe, Resend verdict.
+// Ids and counts only. adminLimiter applies via the /api/marketplace/admin
+// mount above; mounted before the marketplace router.
+app.use("/api/marketplace/admin/rfb-outreach-measurement", adminRfbOutreachMeasurementRoutes);
 // «Produsentløftet» P4-1: GET /api/marketplace/agents/:id/ai-sjekk (the card of
 // the check on /selger). Before marketplaceRoutes; RFB_AI_SJEKK_ENABLED off →
 // the request falls through and is answered as before (404).
