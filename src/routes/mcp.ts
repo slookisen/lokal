@@ -14,6 +14,7 @@
  */
 
 import { mcpPackageVersion } from "../config/mcp-versions";
+import { withProducerInstructions } from "../services/produsent-ai-flater";
 import { Router, Request, Response } from "express";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "crypto";
@@ -2675,9 +2676,14 @@ export const RFB_MCP_INSTRUCTIONS_PREPAY = RFB_MCP_INSTRUCTIONS.replace(
   "only charged when the producer confirms. Every other pickup order is paid to the producer at pickup. ",
 );
 
-/** The instructions for a new MCP server: unchanged unless PAYMENTS_ENABLED=1. */
+/**
+ * The instructions for a new MCP server: unchanged unless PAYMENTS_ENABLED=1.
+ * «Produsentløftet» P5-2: with PRODUSENT_INSTRUKS_ENABLED on, the answer to a
+ * producer who asks how to be found (T14) follows after them; off (default)
+ * => the same string as before (services/produsent-ai-flater.ts).
+ */
 export function rfbMcpInstructions(): string {
-  return isPaymentsEnabled() ? RFB_MCP_INSTRUCTIONS_PREPAY : RFB_MCP_INSTRUCTIONS;
+  return withProducerInstructions(isPaymentsEnabled() ? RFB_MCP_INSTRUCTIONS_PREPAY : RFB_MCP_INSTRUCTIONS, "rfb");
 }
 
 /**

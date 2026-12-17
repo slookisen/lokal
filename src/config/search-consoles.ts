@@ -81,7 +81,7 @@ export interface GscBreakdown {
   /** Stored in search_console_weekly.dimension. */
   dimension: string;
   /** Optional Search Analytics filter (dimensionFilterGroups[].filters[] with operator "equals"). */
-  filter?: { dimension: "country" | "device" | "searchAppearance"; expression: string };
+  filter?: { dimension: "country" | "device" | "searchAppearance" | "page"; expression: string };
 }
 
 /** One Search Analytics query per breakdown per domain per week (type "web", final data). */

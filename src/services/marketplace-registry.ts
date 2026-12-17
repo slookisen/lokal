@@ -72,6 +72,7 @@ import { agentCardProvider } from "./company-legal";
 import { distributionFor } from "../config/distribution-channels";
 // A2A dev-request F1-4: the ONE A2A protocol version (zero imports, PURE, same isolation rule).
 import { A2A_PROTOCOL_VERSION } from "./a2a-protocol-version";
+import { registerSkillDescription } from "./produsent-ai-flater";
 
 // ─── Marketplace Registry Service (SQLite-backed) ────────────
 // This is the CORE of what makes Lokal unique: the agent registry.
@@ -1586,10 +1587,15 @@ class MarketplaceRegistry {
         {
           id: "register-food-agent",
           name: "Register Food Producer Agent / Registrer matagent",
-          description: "Register a new food producer, farm, shop, or cooperative as an agent in the Rett fra Bonden marketplace. " +
+          // «Produsentløftet» P5-3: plain language while PRODUSENT_AI_SVAR_ENABLED
+          // is on; today's text while it is off (services/produsent-ai-flater.ts).
+          description: registerSkillDescription(
+            "Register a new food producer, farm, shop, or cooperative as an agent in the Rett fra Bonden marketplace. " +
             "Once registered, your agent gets an A2A Agent Card, becomes discoverable by consumer agents, " +
             "and can be found and contacted through the marketplace. " +
             "Registrer en ny matprodusent som agent i Rett fra Bonden-markedsplassen.",
+            baseUrl,
+          ),
           tags: [
             "register", "onboard", "producer", "farm", "shop", "cooperative",
             "registrering", "produsent", "gård", "butikk", "andelslag",

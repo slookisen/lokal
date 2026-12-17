@@ -57625,6 +57625,29 @@ runSerial(async () => {
   }
 });
 
+// «Produsentløftet» P5 (dev-request 2026-12-15-produsentloftet-p5-ai-flatene-svarer-produsenter):
+// the section for producers in /llms.txt on both sites (AK1), the addition to
+// the server instructions over a real MCP session and against the stored
+// contract (AK2), the agent card's register skill, the four guides (AK4) and
+// the weekly search report's row per guide. Swaps the shared DB singleton and
+// the experiences modules for its own, sets its flags, and restores all of
+// them in its finally.
+runSerial(async () => {
+  console.log("\n── produsentloftet-p5 (AI-flatene svarer produsenter) ──");
+  try {
+    const { runProdusentloftetP5Tests } = require("../src/routes/produsentloftet-p5.test") as
+      typeof import("../src/routes/produsentloftet-p5.test");
+    const r = await runProdusentloftetP5Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("produsentloftet-p5: " + f);
+    console.log(`  produsentloftet-p5: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("produsentloftet-p5: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // A2A dev-request 2026-12-04-kryssplattform-lik-epost-sperrer-begge-veier, S2
 // (AK3): GET /admin/cross-platform-overlap — READ-ONLY pairing of RFB and
 // Opplevagent cold sends to the same producer (ids, match kind, dates only).

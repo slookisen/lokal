@@ -17,6 +17,7 @@
 import { Request, Response, NextFunction } from "express";
 import { catalogVerticalForHost, safeHonestCatalogCount, type CatalogVertical } from "../services/honest-count";
 import { A2A_PROTOCOL_VERSION } from "../services/a2a-protocol-version";
+import { registerSkillTableLine } from "../services/produsent-ai-flater";
 
 const BASE_URL = process.env.BASE_URL || "https://rettfrabonden.com";
 const OPPLEVAGENT_BASE_URL = (process.env.OPPLEVAGENT_BASE_URL || "https://opplevagent.no").replace(/\/$/, "");
@@ -146,7 +147,7 @@ vegetables, meat, fish, dairy, honey, bread, and more — all farm-direct.
 | Skill | Description |
 |---|---|
 | \`discover-local-food-agents\` | Search ${count}+ producers by category, region, certification |
-| \`register-food-agent\` | Onboard a new farm, shop, or cooperative |
+| \`register-food-agent\` | ${registerSkillTableLine("Onboard a new farm, shop, or cooperative")} |
 | \`search-compare-food\` | Natural-language search; compare delivery options, certifications |
 | \`producer-profile-answer\` | Automated third-person answer from a producer's public profile, marked «Automatisk svar fra Rett fra Bonden» |
 
