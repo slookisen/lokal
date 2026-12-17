@@ -21,6 +21,7 @@
 
 import { OPPLEVAGENT_PRICE_MESSAGE } from "../owner-features/price-message";
 import { PRODUSENT_GUIDE_PATHS } from "../config/produsentguide-paths";
+import { opplevagentTakeOverButtonName } from "../services/produsentloftet";
 import type { GuideLinks, ProdusentGuide } from "./produsentguider";
 
 const CHECK_LABEL = "Sjekk om du står oppført";
@@ -225,7 +226,7 @@ export const PRODUSENT_GUIDE_TEXTS: readonly ProdusentGuide[] = [
         heading: "Gjør dette",
         html: (l) => `<ol>
       <li><strong>Sjekk om du står oppført.</strong> ${check(l, "Søk på navnet til bedriften")}. Profilen finnes ofte allerede. Den er bygget på offentlige kilder: Brønnøysundregistrene og bedriftens egen nettside.</li>
-      <li><strong>Ta over profilen.</strong> På profilsiden velger du «Er dette din bedrift?». Vi sender en innloggingslenke til en adresse vi har funnet for bedriften, som regel på bedriftens egen nettside. Har vi ikke funnet noen adresse, bekrefter vi eierskapet for hånd: skriv til kontakt@opplevagent.no.</li>
+      <li><strong>Ta over profilen.</strong> På profilsiden velger du «${opplevagentTakeOverButtonName()}». Vi sender en innloggingslenke til en adresse vi har funnet for bedriften, som regel på bedriftens egen nettside. Har vi ikke funnet noen adresse, bekrefter vi eierskapet for hånd: skriv til kontakt@opplevagent.no.</li>
       <li><strong>Rett opplysningene.</strong> Du kan endre beskrivelsen, teksten om besøket, åpningstidene, produktene og nettadressen.</li>
       <li><strong>Bestem om gjester skal kunne be om besøk.</strong> Det er slått av til du slår det på, og ingenting er avtalt før du har sagt ja.</li>
     </ol>

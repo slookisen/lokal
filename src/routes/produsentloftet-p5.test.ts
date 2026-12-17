@@ -581,6 +581,29 @@ export async function runProdusentloftetP5Tests(opts: { log?: boolean } = {}): P
       // Opplevagent: the button, what an owner can change, and the price message.
       const expSrc = src("routes/experiences-seo.ts");
       ok(expSrc.includes("Er dette din bedrift?") && guideText("opplevagent", "ai").includes("«Er dette din bedrift?»"), "t-08 the button the Opplevagent guide names is on the profile pages");
+      // Seventh review of lokal#1826: while the promise is on, the profile's button is the banner's, and the guide
+      // names that one. The banner is rendered here, so the name is read off the page an owner sees.
+      {
+        const loftet = require("../services/produsentloftet") as typeof import("../services/produsentloftet");
+        const buttonOf = (html: string): string => visibleText((html.match(/<a class="gc-claim-cta"[^>]*>([\s\S]*?)<\/a>/) || [])[1] || "");
+        const before = process.env.PRODUSENTLOFTET_ENABLED;
+        delete process.env.PRODUSENTLOFTET_ENABLED;
+        const offGuide = guideText("opplevagent", "ai");
+        process.env.PRODUSENTLOFTET_ENABLED = "1";
+        let onGuide = "", onButton = "", onSteps = "";
+        try {
+          onGuide = guideText("opplevagent", "ai");
+          onButton = buttonOf(expSeo.gardssalgClaimBannerLoftetCard("Testsideriet", "testsideriet", "no", null));
+          onSteps = loftet.opplevagentTakeOverButtonName();
+        } finally {
+          if (before === undefined) delete process.env.PRODUSENTLOFTET_ENABLED; else process.env.PRODUSENTLOFTET_ENABLED = before;
+        }
+        ok(offGuide.includes("På profilsiden velger du «Er dette din bedrift?».") && !offGuide.includes("«Ta over profilen»"),
+          "t-08c the promise off: the guide names the link as the profile reads today");
+        ok(onButton === "Ta over profilen" && onSteps === onButton && onGuide.includes(`På profilsiden velger du «${onButton}».`) && !onGuide.includes("Er dette din bedrift?"),
+          `t-08d the promise on: the guide names the button the profile's banner shows («${onButton}»), and not the old link`);
+        same(offGuide.replace("«Er dette din bedrift?»", "«Ta over profilen»"), onGuide, "t-08e nothing else in the guide follows the promise");
+      }
       const claim = require("../services/gardssalg-claim") as typeof import("../services/gardssalg-claim");
       // Second review of lokal#1835 (S1): the guide says what happens when no address is found, in the step and in the
       // answer, and names the address the take-over page itself gives for confirming by hand.
