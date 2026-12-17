@@ -14,6 +14,7 @@
  */
 
 import { mcpPackageVersion } from "../config/mcp-versions";
+import { withProducerInstructions } from "../services/produsent-ai-flater";
 import { Router, Request, Response } from "express";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "crypto";
@@ -972,6 +973,154 @@ function rfbToolStepMeta(tool: string): Record<string, string> {
   return { "openai/toolInvocation/invoking": t.invoking, "openai/toolInvocation/invoked": t.invoked };
 }
 
+/**
+ * The card lokal_info answers with for one producer, and what it holds.
+ * «Produsentløftet» P4 (A2A dev-request 2026-12-15-produsentloftet-p4-sjekk-
+ * og-lavere-terskel-inn): the check on /selger («Se hva AI-assistenter får
+ * vite om gården din») shows this same card, so the text is built in ONE
+ * place: here. The tool handler adds only what belongs to an answer given to
+ * an assistant (the delivery count and the webshop-link count).
+ */
+export interface LokalInfoCard {
+  agentId: string;
+  name: string;
+  city: string | null;
+  /** agents.is_verified: an owner has taken the profile over. */
+  claimed: boolean;
+  /** The answer's text, exactly as lokal_info returns it. */
+  text: string;
+  /** At least one webshop link is in the product list. */
+  webshopLinkShown: boolean;
+  /** Which parts the card shows. */
+  shows: { about: boolean; phone: boolean; openingHours: boolean; products: boolean };
+  /** The profile has a phone number stored that is not in the card (the owner hides it, or the row's contact is hidden). */
+  phoneHidden: boolean;
+}
+
+/**
+ * Builds lokal_info's card. null when there is no such producer or it is not
+ * visible to AI assistants (the tool then answers «Fant ingen produsent …»).
+ * The e-mail line follows the reveal guard (rfbMcpEmailWithheldIds), which
+ * reads the request set with withRfbMcpRequest: every caller runs inside it.
+ */
+export function buildLokalInfoCard(agentId: string, opts: { clientIdentity?: string } = {}): LokalInfoCard | null {
+  const info = knowledgeService.getAgentInfo(agentId);
+  // Shared by-id visibility predicate (agent-visibility.ts; flag-gated —
+  // off = served as before). allowCatalogHidden: the hidden test fixture
+  // stays orderable by id.
+  // S2c-2: audience "ai" — the owner's visibility.profile / ai_assistants.
+  if (!info || !isAgentIdPubliclyVisible(getDb(), agentId, { surface: "ungated", allowCatalogHidden: true, audience: "ai" })) {
+    return null;
+  }
+
+  const { agent, knowledge: rawKnowledge = {} as any, meta = {} as any } = info;
+  // S2c-1: the owner's contact / price choices (null = not enforced).
+  const ownerChoices = publicFieldChoices(agent.id);
+  // A catalog_hidden row (the hidden test fixture): contact text in its
+  // free-text fields (description, specialties, payment, delivery,
+  // opening hours) is redacted as in `about` below.
+  const contactHidden = isContactHiddenAgentId(getDb(), agent.id);
+  const choiceKnowledge = withoutHiddenContact(rawKnowledge, ownerChoices);
+  const k = contactHidden ? redactKnowledgeFreeText(choiceKnowledge) : choiceKnowledge;
+  // S-A5 RFB-MCP: asked once, here, so S-A6a («fritekst») can replace an
+  // address in `about` below when the ✉️ line is withheld. Same condition
+  // as before (shown contact, stored e-mail), so the same count.
+  const emailWithheld = !contactHidden && !!k.email && rfbMcpEmailWithheldIds([agent.id])?.has(agent.id) === true;
+  const BASE_URL = process.env.BASE_URL || "https://rettfrabonden.com";
+  const sections: string[] = [`# ${agent.name}`];
+
+  if (agent.city) {
+    sections.push(`📍 ${agent.city}${agent.isVerified ? "  ·  ✔ Verifisert av eier" : ""}`);
+  }
+
+  let aboutShown = false;
+  if (k.about) {
+    if (isJunkDescription(k.about)) {
+      console.log(`[description-guard] suppressed junk knowledge.about (lokal_info) for ${agent.id} (${agent.name})`);
+    } else {
+      // Strip an appended internal pipeline note (Daniel 2026-09-03) —
+      // an AI agent must not relay the fleet's own working notes either.
+      // I-N (AI2-08): scraped HTML tags («<br />») are no text either.
+      // I-S (F1): an about of only tags gives no section.
+      const aboutRaw = mcpProse(k.about);
+      // A hidden row's free text may carry a website, e-mail or phone number.
+      const about = aboutRaw && contactHidden ? redactContactText(aboutRaw) : emailWithheld ? redactEmailsInText(aboutRaw) : aboutRaw;
+      if (about) { sections.push(`\n${about}`); aboutShown = true; }
+    }
+  }
+
+  if (contactHidden) {
+    // A catalog_hidden row (the hidden test fixture) is still described by
+    // id so it stays orderable, but its contact details and vCard link
+    // are a real person's and appear in no public answer (agent-visibility.ts).
+    sections.push(`\n${HIDDEN_CONTACT_NOTE_NB}`);
+  } else {
+    // Contact
+    const contact: string[] = [];
+    if (k.address) contact.push(`📍 ${formatAddressLine(k.address, k.postalCode, agent.city)}`);
+    if (isDisplayablePhone(k.phone)) contact.push(`📞 ${k.phone}`);
+    // S-A5 RFB-MCP: withheld, the ✉️ line is left out as for a producer without an e-mail.
+    if (k.email && !emailWithheld) contact.push(`✉️ ${k.email}`);
+    if (k.website) contact.push(`🌐 ${k.website}`);
+    if (contact.length) sections.push(`\n## Kontakt\n${contact.join("\n")}`);
+
+    // vCard
+    sections.push(`\n🪪 [Last ned kontaktkort (vCard)](${addAiUtmParams(`${BASE_URL}/api/marketplace/agents/${agent.id}/vcard`, opts.clientIdentity)})`);
+  }
+
+  // Opening hours (an array, or free text — see formatOpeningHoursForMcp)
+  const hoursSection = formatOpeningHoursForMcp(k.openingHours);
+  if (hoursSection) sections.push(hoursSection);
+
+  // Products — structured with parsed prices.
+  // orch-pr-14: attach catalog product_id (products.id) to each in-stock
+  // product so an MCP-only agent can pass it straight to lokal_cart_add_item.
+  // «Kjøp i nettbutikken» skive 3 (spec §3.1): for a producer with the
+  // choice in effect, T9 above the list and «· kjøp: <url>  · pris hentet:
+  // <dato>» on each product with a link. Every other producer: as before.
+  const webshopDomain = webshopDomainForMcp(agent.id, rawKnowledge?.website ?? null);
+  const webshopLinks = webshopDomain ? webshopLinksForMcp(agent.id) : undefined;
+  if (webshopDomain) sections.push(`\n${webshopInfoHeader(webshopDomain)}`);
+  let webshopLinkShown = false;
+  let productSection = "";
+  if (k.products?.length) {
+    productSection = formatProductsForMcp(k.products, getCatalogProductIdMap(agent.id), getCatalogAvailabilityMap(agent.id),
+      { hidePrices: hidesPrices(ownerChoices), webshopLinks: webshopLinks?.size ? webshopLinks : undefined });
+    if (productSection) sections.push(productSection);
+    webshopLinkShown = !!webshopLinks && [...webshopLinks.values()].some((l) => productSection.includes(l.url));
+  }
+  const specialties = textEntries(k.specialties);
+  const certifications = textEntries(k.certifications);
+  const paymentMethods = textEntries(k.paymentMethods);
+  const deliveryOptions = textEntries(k.deliveryOptions);
+  if (specialties.length) sections.push(`\n## Spesialiteter\n${specialties.map((s) => `- ${s}`).join("\n")}`);
+  if (certifications.length) sections.push(`\n## Sertifiseringer\n${certifications.map((c) => `- ${c}`).join("\n")}`);
+  if (paymentMethods.length) sections.push(`\n💳 **Betaling:** ${paymentMethods.join(", ")}`);
+  if (deliveryOptions.length) sections.push(`🚚 **Levering:** ${deliveryOptions.join(", ")}`);
+
+  if (meta.disclaimer) {
+    const autoSources = textEntries(meta.autoSources);
+    const src = autoSources.length ? ` (kilder: ${autoSources.join(", ")})` : "";
+    sections.push(`\n---\n_${meta.disclaimer}${src}_`);
+  }
+
+  return {
+    agentId: agent.id,
+    name: agent.name,
+    city: agent.city || null,
+    claimed: !!agent.isVerified,
+    text: sections.join("\n"),
+    webshopLinkShown,
+    shows: {
+      about: aboutShown,
+      phone: !contactHidden && isDisplayablePhone(k.phone),
+      openingHours: !!hoursSection,
+      products: !!productSection,
+    },
+    phoneHidden: isDisplayablePhone(rawKnowledge?.phone) && (contactHidden || !isDisplayablePhone(k.phone)),
+  };
+}
+
 export function registerTools(
   server: McpServer,
   getClientIdentity?: () => string | undefined,
@@ -1469,109 +1618,16 @@ export function registerTools(
       },
     },
     guardToolHandler("lokal_info", async ({ agentId }, extra) => {
-      const info = knowledgeService.getAgentInfo(agentId);
-      // Shared by-id visibility predicate (agent-visibility.ts; flag-gated —
-      // off = served as before). allowCatalogHidden: the hidden test fixture
-      // stays orderable by id.
-      // S2c-2: audience "ai" — the owner's visibility.profile / ai_assistants.
-      if (!info || !isAgentIdPubliclyVisible(getDb(), agentId, { surface: "ungated", allowCatalogHidden: true, audience: "ai" })) {
+      // The card is built in buildLokalInfoCard (above), which the check on /selger uses too.
+      const card = buildLokalInfoCard(agentId, { clientIdentity: getClientIdentity?.() });
+      if (!card) {
         return { content: [{ type: "text" as const, text: `Fant ingen produsent med ID ${agentId}.` }] };
       }
-
-      const { agent, knowledge: rawKnowledge = {} as any, meta = {} as any } = info;
-      // S2c-1: the owner's contact / price choices (null = not enforced).
-      const ownerChoices = publicFieldChoices(agent.id);
-      // A catalog_hidden row (the hidden test fixture): contact text in its
-      // free-text fields (description, specialties, payment, delivery,
-      // opening hours) is redacted as in `about` below.
-      const contactHidden = isContactHiddenAgentId(getDb(), agent.id);
-      const choiceKnowledge = withoutHiddenContact(rawKnowledge, ownerChoices);
-      const k = contactHidden ? redactKnowledgeFreeText(choiceKnowledge) : choiceKnowledge;
-      // S-A5 RFB-MCP: asked once, here, so S-A6a («fritekst») can replace an
-      // address in `about` below when the ✉️ line is withheld. Same condition
-      // as before (shown contact, stored e-mail), so the same count.
-      const emailWithheld = !contactHidden && !!k.email && rfbMcpEmailWithheldIds([agent.id])?.has(agent.id) === true;
-      const BASE_URL = process.env.BASE_URL || "https://rettfrabonden.com";
-      const sections: string[] = [`# ${agent.name}`];
-
-      if (agent.city) {
-        sections.push(`📍 ${agent.city}${agent.isVerified ? "  ·  ✔ Verifisert av eier" : ""}`);
-      }
-
-      if (k.about) {
-        if (isJunkDescription(k.about)) {
-          console.log(`[description-guard] suppressed junk knowledge.about (lokal_info) for ${agent.id} (${agent.name})`);
-        } else {
-          // Strip an appended internal pipeline note (Daniel 2026-09-03) —
-          // an AI agent must not relay the fleet's own working notes either.
-          // I-N (AI2-08): scraped HTML tags («<br />») are no text either.
-          // I-S (F1): an about of only tags gives no section.
-          const aboutRaw = mcpProse(k.about);
-          // A hidden row's free text may carry a website, e-mail or phone number.
-          const about = aboutRaw && contactHidden ? redactContactText(aboutRaw) : emailWithheld ? redactEmailsInText(aboutRaw) : aboutRaw;
-          if (about) sections.push(`\n${about}`);
-        }
-      }
-
-      if (contactHidden) {
-        // A catalog_hidden row (the hidden test fixture) is still described by
-        // id so it stays orderable, but its contact details and vCard link
-        // are a real person's and appear in no public answer (agent-visibility.ts).
-        sections.push(`\n${HIDDEN_CONTACT_NOTE_NB}`);
-      } else {
-        // Contact
-        const contact: string[] = [];
-        if (k.address) contact.push(`📍 ${formatAddressLine(k.address, k.postalCode, agent.city)}`);
-        if (isDisplayablePhone(k.phone)) contact.push(`📞 ${k.phone}`);
-        // S-A5 RFB-MCP: withheld, the ✉️ line is left out as for a producer without an e-mail.
-        if (k.email && !emailWithheld) contact.push(`✉️ ${k.email}`);
-        if (k.website) contact.push(`🌐 ${k.website}`);
-        if (contact.length) sections.push(`\n## Kontakt\n${contact.join("\n")}`);
-
-        // vCard
-        sections.push(`\n🪪 [Last ned kontaktkort (vCard)](${addAiUtmParams(`${BASE_URL}/api/marketplace/agents/${agent.id}/vcard`, getClientIdentity?.())})`);
-      }
-
-      // Opening hours (an array, or free text — see formatOpeningHoursForMcp)
-      const hoursSection = formatOpeningHoursForMcp(k.openingHours);
-      if (hoursSection) sections.push(hoursSection);
-
-      // Products — structured with parsed prices.
-      // orch-pr-14: attach catalog product_id (products.id) to each in-stock
-      // product so an MCP-only agent can pass it straight to lokal_cart_add_item.
-      // «Kjøp i nettbutikken» skive 3 (spec §3.1): for a producer with the
-      // choice in effect, T9 above the list and «· kjøp: <url>  · pris hentet:
-      // <dato>» on each product with a link. Every other producer: as before.
-      const webshopDomain = webshopDomainForMcp(agent.id, rawKnowledge?.website ?? null);
-      const webshopLinks = webshopDomain ? webshopLinksForMcp(agent.id) : undefined;
-      if (webshopDomain) sections.push(`\n${webshopInfoHeader(webshopDomain)}`);
-      let webshopLinkShown = false;
-      if (k.products?.length) {
-        const productSection = formatProductsForMcp(k.products, getCatalogProductIdMap(agent.id), getCatalogAvailabilityMap(agent.id),
-          { hidePrices: hidesPrices(ownerChoices), webshopLinks: webshopLinks?.size ? webshopLinks : undefined });
-        if (productSection) sections.push(productSection);
-        webshopLinkShown = !!webshopLinks && [...webshopLinks.values()].some((l) => productSection.includes(l.url));
-      }
       // Spec §5.4: one show per answer that showed at least one link, countable traffic only.
-      if (webshopLinkShown && countable(extra, agentId, true)) recordWebshopLinkShows(getDb(), [agent.id], "mcp");
+      if (card.webshopLinkShown && countable(extra, agentId, true)) recordWebshopLinkShows(getDb(), [card.agentId], "mcp");
 
-      const specialties = textEntries(k.specialties);
-      const certifications = textEntries(k.certifications);
-      const paymentMethods = textEntries(k.paymentMethods);
-      const deliveryOptions = textEntries(k.deliveryOptions);
-      if (specialties.length) sections.push(`\n## Spesialiteter\n${specialties.map((s) => `- ${s}`).join("\n")}`);
-      if (certifications.length) sections.push(`\n## Sertifiseringer\n${certifications.map((c) => `- ${c}`).join("\n")}`);
-      if (paymentMethods.length) sections.push(`\n💳 **Betaling:** ${paymentMethods.join(", ")}`);
-      if (deliveryOptions.length) sections.push(`🚚 **Levering:** ${deliveryOptions.join(", ")}`);
-
-      if (meta.disclaimer) {
-        const autoSources = textEntries(meta.autoSources);
-        const src = autoSources.length ? ` (kilder: ${autoSources.join(", ")})` : "";
-        sections.push(`\n---\n_${meta.disclaimer}${src}_`);
-      }
-
-      deliver("lokal_info", { agentId }, extra, [agent.id]);
-      return { content: [{ type: "text" as const, text: sections.join("\n") }] };
+      deliver("lokal_info", { agentId }, extra, [card.agentId]);
+      return { content: [{ type: "text" as const, text: card.text }] };
     })
   );
 
@@ -2620,9 +2676,14 @@ export const RFB_MCP_INSTRUCTIONS_PREPAY = RFB_MCP_INSTRUCTIONS.replace(
   "only charged when the producer confirms. Every other pickup order is paid to the producer at pickup. ",
 );
 
-/** The instructions for a new MCP server: unchanged unless PAYMENTS_ENABLED=1. */
+/**
+ * The instructions for a new MCP server: unchanged unless PAYMENTS_ENABLED=1.
+ * «Produsentløftet» P5-2: with PRODUSENT_INSTRUKS_ENABLED on, the answer to a
+ * producer who asks how to be found (T14) follows after them; off (default)
+ * => the same string as before (services/produsent-ai-flater.ts).
+ */
 export function rfbMcpInstructions(): string {
-  return isPaymentsEnabled() ? RFB_MCP_INSTRUCTIONS_PREPAY : RFB_MCP_INSTRUCTIONS;
+  return withProducerInstructions(isPaymentsEnabled() ? RFB_MCP_INSTRUCTIONS_PREPAY : RFB_MCP_INSTRUCTIONS, "rfb");
 }
 
 /**

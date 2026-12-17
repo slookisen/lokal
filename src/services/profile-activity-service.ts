@@ -131,20 +131,42 @@ function getViews30(db: Database.Database, path: string): ProfileActivityViews {
  * window than the 3 shown so rejected terms don't leave the panel short.
  */
 function getTopQueryTerms(db: Database.Database, agentId: string): ProfileActivityQueryTerm[] {
+  return topQueryTerms(db, agentId, null);
+}
+
+/**
+ * The same three terms, counted only over the UTC days range.from..range.to
+ * (conversations.created_at). For the monthly owner report («Dette spurte
+ * folk om da de fant deg»): same table, same countable-conversation rule and
+ * same public allow-list as the profile's panel, so the e-mail never shows a
+ * term the profile would not. Read only.
+ */
+export function getTopQueryTermsInRange(
+  db: Database.Database,
+  agentId: string,
+  range: { from: string; to: string },
+  /** A further rule a term must pass, applied before the cut to three (a term it drops gives its place to the next). */
+  accept?: (term: string) => boolean,
+): ProfileActivityQueryTerm[] {
+  return topQueryTerms(db, agentId, range, accept);
+}
+
+function topQueryTerms(db: Database.Database, agentId: string, range: { from: string; to: string } | null, accept?: (term: string) => boolean): ProfileActivityQueryTerm[] {
   const rows = db.prepare(`
     SELECT query_text as term, COUNT(*) as cnt
     FROM conversations
     WHERE seller_agent_id = ?
       AND ${COUNTABLE_CONV_SQL}
       AND query_text IS NOT NULL
-      AND LENGTH(TRIM(query_text)) BETWEEN 2 AND 40
+      AND LENGTH(TRIM(query_text)) BETWEEN 2 AND 40${range ? `
+      AND datetime(created_at) >= datetime(?) AND datetime(created_at) < datetime(?, '+1 day')` : ""}
     GROUP BY query_text
     ORDER BY cnt DESC, term ASC
     LIMIT 30
-  `).all(agentId) as Array<{ term: string; cnt: number }>;
+  `).all(...(range ? [agentId, range.from, range.to] : [agentId])) as Array<{ term: string; cnt: number }>;
 
   return rows
-    .filter((r) => isPublicQueryTerm(r.term))
+    .filter((r) => isPublicQueryTerm(r.term) && (!accept || accept(r.term)))
     .slice(0, 3)
     .map((r) => ({ term: r.term, count: r.cnt }));
 }

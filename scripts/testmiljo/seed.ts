@@ -171,6 +171,13 @@ function isoFromToday(days: number, hour = 12): string {
   return new Date(dayAnchor() + days * 86400000 + hour * 3600000).toISOString();
 }
 
+/** YYYY-MM-DD on `day` of the previous calendar month (Europe/Oslo): the month the monthly owner report covers. */
+function reportMonthDay(day: number): string {
+  const [y, m] = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Oslo", year: "numeric", month: "2-digit" })
+    .format(new Date()).split("-").map((v) => parseInt(v, 10));
+  return new Date(Date.UTC(y, m - 2, day)).toISOString().slice(0, 10);
+}
+
 // ── Helpers ─────────────────────────────────────────────────────────────
 /** Deterministic UUID-shaped id: group (1 hex digit) + running number. */
 function tid(group: number, n: number): string {
@@ -463,6 +470,41 @@ function seedRfb(db: BetterSqlite3.Database): void {
     }
   }
 
+  // «Produsentløftet» P3 (A2A dev-request 2026-12-15-produsentloftet-p3-
+  // synlighetsrapporten-ut): numbers for the monthly owner report, all dated in
+  // the previous calendar month (the month the report covers today).
+  //   «Testgården Nyeier» (2): 14 visits, 9 AI fetches, 3 clicks, three
+  //     searches (one of them twice), and no products → the report shows
+  //     «Dette spurte folk om da de fant deg» and «Én ting du kan gjøre».
+  //   «Testgården Varebod» (3): 6 visits and 4 AI fetches, no searches and
+  //     nothing missing → the report shows neither section.
+  //   «Testgården Nettside» (4): nothing → no report (a month of zeros).
+  // The first click row is on the month's first day, so the click line covers
+  // the whole month. The MX cache rows answer the Microsoft hold's lookup for
+  // the seeded owners' .invalid domains (nothing is looked up from here).
+  insert(db, "agent_view_daily", { day: reportMonthDay(8), agent_id: tid(1, 2), view_source: "direct", city: "", view_count: 9 });
+  insert(db, "agent_view_daily", { day: reportMonthDay(21), agent_id: tid(1, 2), view_source: "google", city: "", view_count: 5 });
+  insert(db, "agent_view_daily", { day: reportMonthDay(12), agent_id: tid(1, 3), view_source: "direct", city: "", view_count: 6 });
+  insert(db, "profile_ai_deliveries", { vertical_id: "rfb", profile_id: tid(1, 2), day: reportMonthDay(9), channel: "mcp", ai_vendor: "chatgpt", count: 6 });
+  insert(db, "profile_ai_deliveries", { vertical_id: "rfb", profile_id: tid(1, 2), day: reportMonthDay(19), channel: "ai_page_profile", ai_vendor: "claude", count: 3 });
+  insert(db, "profile_ai_deliveries", { vertical_id: "rfb", profile_id: tid(1, 3), day: reportMonthDay(14), channel: "mcp", ai_vendor: "claude", count: 4 });
+  [["phone", 1, "00:10:00"], ["website", 9, "11:00:00"], ["email", 20, "15:30:00"]].forEach(([kind, day, time], i) => {
+    insert(db, "contact_clicks", { agent_id: tid(1, 2), kind, session_id: `testmiljo-rapport-${i}`, is_bot: 0, created_at: `${reportMonthDay(day as number)} ${time}` });
+  });
+  [["ost fra geit", 6], ["ost fra geit", 13], ["melk lillehammer", 16], ["rømme", 22]].forEach(([query, day], i) => {
+    insert(db, "conversations", {
+      id: `testmiljo-rapport-conv-${i}`,
+      seller_agent_id: tid(1, 2),
+      status: "open",
+      query_text: query,
+      created_at: `${reportMonthDay(day as number)} 12:00:00`,
+      updated_at: `${reportMonthDay(day as number)} 12:00:00`,
+    });
+  });
+  for (const domain of ["testgard-nyeier.invalid", "testgard-varebod.invalid", "testgard-nettside.invalid", "testgard-gratispost.invalid"]) {
+    insert(db, "outreach_mx_provider_cache", { domain, provider: "other", checked_at: isoFromToday(0) });
+  }
+
   // Bestillinger på «Testgården Varebod» (3), én per tilstand.
   const orderStatuses = ["pending", "confirmed", "ready", "completed", "declined", "cancelled"] as const;
   orderStatuses.forEach((status, i) => {
@@ -746,6 +788,22 @@ function seedExperiences(db: BetterSqlite3.Database): void {
   });
 }
 
+// ── Forespørsler og tips («Produsentløftet» P4) ─────────────────────────
+// The queue behind «Vi lager profilen for deg» and «Tips oss»: one request
+// that has waited longer than three working days (so the queue page and the
+// morning report show a row over the limit), one fresh tip, one request on
+// Opplevagent, and one closed row (its reply address is gone, as after a
+// real closing). Read at /testmiljo/foresporsler.
+function seedProfileRequests(db: BetterSqlite3.Database): void {
+  const rows: Array<Record<string, unknown>> = [
+    { id: tid(9, 1), platform: "rfb", kind: "lag_profil", name: "Testgården Ventetid", place: "Lom", link_or_phone: "ventetid.testmiljo.invalid", reply_email: "eier@ventetid.testmiljo.invalid", status: "open", created_at: isoFromToday(-8, 9) },
+    { id: tid(9, 2), platform: "rfb", kind: "tips", name: "Testgården Tipset", place: "Skjåk", link_or_phone: null, reply_email: null, status: "open", created_at: isoFromToday(-1, 10) },
+    { id: tid(9, 3), platform: "opplevagent", kind: "lag_profil", name: "Testopplevelser Ventetid", place: "Vågå", link_or_phone: "+47 400 00 000", reply_email: "eier@testopplevelser.testmiljo.invalid", status: "open", created_at: isoFromToday(-2, 11) },
+    { id: tid(9, 4), platform: "rfb", kind: "lag_profil", name: "Testgården Lukket", place: "Lom", link_or_phone: "lukket.testmiljo.invalid", reply_email: null, status: "closed", outcome: "already_listed", note: "Sto oppført fra før", closed_at: isoFromToday(-3, 14), created_at: isoFromToday(-6, 9) },
+  ];
+  for (const row of rows) insert(db, "profile_requests", row);
+}
+
 // ── Finn-tannlege ───────────────────────────────────────────────────────
 function seedDental(db: BetterSqlite3.Database): void {
   const clinics = [
@@ -828,7 +886,7 @@ export function seedTestmiljo(target: SeedPaths): SeedSummary {
 
   const counts = {} as SeedSummary["counts"];
   const steps: Array<[keyof SeedPaths, (db: BetterSqlite3.Database) => void, (db: BetterSqlite3.Database) => void]> = [
-    ["rfb", __initSchemaForTesting, seedRfb],
+    ["rfb", __initSchemaForTesting, (db) => { seedRfb(db); seedProfileRequests(db); }],
     ["dental", initDentalSchema, seedDental],
     ["experiences", initExperiencesSchema, seedExperiences],
   ];

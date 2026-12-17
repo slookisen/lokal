@@ -81,6 +81,8 @@ import {
   ownerAutocancelLine, ownerOrderLimitLines, type OrderLimitsConfig,
 } from "./order-texts";
 import { safeTodayFacts, safeTodayText } from "./today-facts";
+import { ownerProfileFieldBlank } from "./blank-field";
+import { isOwnerMonthlyReportSendEnabled, REPORT_TODAY_UNSUBSCRIBED } from "../services/owner-report-flag";
 
 /** Entries that need this key on are shown only when it is on (spec «Grensesnitt»). */
 export const OWNER_PAGE_REVEAL_KEY = "orders.enabled";
@@ -316,19 +318,8 @@ export interface OwnerProfileGaps {
   website?: unknown;
 }
 
-function blankJson(v: unknown): boolean {
-  if (v === null || v === undefined) return true;
-  if (Array.isArray(v)) return v.length === 0;
-  if (typeof v === "object") return Object.keys(v as object).length === 0;
-  const t = String(v).trim();
-  if (t === "" || t === "[]" || t === "{}" || t === "null") return true;
-  try {
-    const p = JSON.parse(t);
-    if (Array.isArray(p)) return p.length === 0;
-    if (p && typeof p === "object") return Object.keys(p).length === 0;
-  } catch { /* free text: not blank */ }
-  return false;
-}
+// The check lives in ./blank-field so the monthly report's suggestion asks the same question.
+const blankJson = ownerProfileFieldBlank;
 
 /** ONE tip, from the first thing the profile is missing (else: share the link). */
 export function ownerProfileTip(k: OwnerProfileGaps | null | undefined): string {
@@ -875,7 +866,10 @@ function plannedHtml(ctx: RenderCtx, registry: OwnerFeatureEntry[]): string {
   // T14b: facts are computed once per render, and only when some planned entry has a `today`.
   const todayFacts = planned.some((e) => e.today) ? safeTodayFacts() : null;
   const rows = planned.map((e) => {
-    const todayText = safeTodayText(e, todayFacts);
+    // Produsentløftet P3: an owner who has unsubscribed from the monthly report
+    // reads that, not the general «we send it» line (they do not get it).
+    const reportOff = e.key === "notify.report" && isOwnerMonthlyReportSendEnabled() && m.resolved.byKey[e.key]?.value === "off";
+    const todayText = reportOff ? REPORT_TODAY_UNSUBSCRIBED : safeTodayText(e, todayFacts);
     const asked = interest.has(e.key);
     const ctl = asked
       ? `<span class="mv-state mv-asked">Du har sagt fra</span>`

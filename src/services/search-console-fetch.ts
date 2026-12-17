@@ -38,6 +38,8 @@
 
 import * as crypto from "crypto";
 import type Database from "better-sqlite3";
+import { produsentGuidePaths } from "../config/produsentguide-paths";
+import { isProdusentguiderEnabled } from "./produsent-ai-flater";
 import {
   GSC_BREAKDOWNS,
   GSC_METRICS,
@@ -48,6 +50,7 @@ import {
   SEARCH_CONSOLE_UI_ONLY_METRICS,
   SEARCH_CONSOLE_WEEK_LAG_DAYS,
   SEARCH_CONSOLE_WEEK_SETTLED_DAYS,
+  type GscBreakdown,
   type SearchConsoleDomain,
   type SearchConsoleFailure,
   type SearchConsoleMetricRow,
@@ -295,6 +298,32 @@ export async function checkGsc(
   };
 }
 
+/**
+ * The breakdowns for one property: GSC_BREAKDOWNS, and while
+ * PRODUSENTGUIDER_ENABLED is on one more per guide for producers on that
+ * site, stored as dimension "page:<path>" («Produsentløftet» P5-5, A2A
+ * dev-request 2026-12-15-produsentloftet-p5: impressions and clicks per
+ * guide). The flag off, or a property with no guides: GSC_BREAKDOWNS itself.
+ * `siteUrl` is the property as GSC names it: "sc-domain:rettfrabonden.com" or
+ * "https://rettfrabonden.com/".
+ */
+export function gscBreakdownsFor(siteUrl: string, env: NodeJS.ProcessEnv = process.env): readonly GscBreakdown[] {
+  if (!isProdusentguiderEnabled(env)) return GSC_BREAKDOWNS;
+  const host = siteUrl.startsWith("sc-domain:")
+    ? siteUrl.slice("sc-domain:".length)
+    : (() => { try { return new URL(siteUrl).hostname; } catch { return ""; } })();
+  const domain = SEARCH_CONSOLE_DOMAINS.find((d) => d.domain === host.replace(/^www\./, ""));
+  const site = domain?.brand === "rfb" ? "rfb" : domain?.brand === "experiences" ? "opplevagent" : null;
+  if (!domain || !site) return GSC_BREAKDOWNS;
+  return [
+    ...GSC_BREAKDOWNS,
+    ...produsentGuidePaths(site).map((p): GscBreakdown => ({
+      dimension: `page:${p}`,
+      filter: { dimension: "page", expression: `https://${domain.domain}${p}` },
+    })),
+  ];
+}
+
 // No row back means no impressions that week: these are 0, ctr and position have no value.
 const GSC_ZERO_WHEN_EMPTY: ReadonlySet<string> = new Set(["clicks", "impressions"]);
 
@@ -308,9 +337,10 @@ export async function fetchGscWeek(
   siteUrl: string,
   week: SearchConsoleWeekRange,
   deps: GscDeps = {},
+  breakdowns: readonly GscBreakdown[] = GSC_BREAKDOWNS,
 ): Promise<{ ok: true; rows: SearchConsoleMetricRow[] } | { ok: false; failure: SearchConsoleFailure }> {
   const rows: SearchConsoleMetricRow[] = [];
-  for (const b of GSC_BREAKDOWNS) {
+  for (const b of breakdowns) {
     const query: Record<string, unknown> = { startDate: week.start, endDate: week.end, type: "web", dataState: "final", rowLimit: 1 };
     if (b.filter) {
       query.dimensionFilterGroups = [
@@ -600,7 +630,7 @@ function gscCheck(creds: GscCredentialsResult, deps: GscDeps, domains: readonly 
       out[domain] = { property: m?.siteUrl ?? null, permissionLevel: m?.permissionLevel ?? null, access: gscHasAccess(m) };
     }
     const token = r.accessToken;
-    return { ok: true, status: r.status, count: r.properties, domains: out, fetchWeek: (p, w) => fetchGscWeek(token, p, w, deps) };
+    return { ok: true, status: r.status, count: r.properties, domains: out, fetchWeek: (p, w) => fetchGscWeek(token, p, w, deps, gscBreakdownsFor(p)) };
   };
 }
 

@@ -33,6 +33,7 @@ import { PRODUCT_WEEKLY_SYNC_ADAPTER, PRODUCT_WEEKLY_SYNC_FLAG } from "./product
 import { WEBSHOP_LINK_ADAPTER, WEBSHOP_LINK_FLAG } from "../services/webshop-link";
 import type { ForProdusenterAnchor } from "../routes/rfb-for-produsenter-anchors";
 import type { ForProdusenterFacts } from "./today-facts";
+import { isOwnerMonthlyReportSendEnabled, reportTodayOn } from "../services/owner-report-flag";
 
 export const OWNER_FEATURE_KEYS = [
   // Hvem kan finne deg
@@ -967,7 +968,12 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
     // S5-4: the report's one-click unsubscribe (/rapport-avmeld/:token).
     recipientOptOut: "off",
     // T14c: approved «I dag» text (marketing-drafts/2026-11-25-rfb-eierportal-tekstpakke-t14c-i-dag.md).
-    today: () => t("Vi sender ingen rapport på e-post. Tallene ser du i eierportalen.", "We do not send a report by e-mail. You can see the numbers in the owner portal."),
+    // Produsentløftet P3: while the send job is on (OWNER_MONTHLY_REPORT_SEND_ENABLED),
+    // the text says what happens; flag off = the approved T14c text, unchanged.
+    // An owner who has unsubscribed reads REPORT_TODAY_UNSUBSCRIBED instead (page.ts plannedHtml).
+    today: () => isOwnerMonthlyReportSendEnabled()
+      ? reportTodayOn()
+      : t("Vi sender ingen rapport på e-post. Tallene ser du i eierportalen.", "We do not send a report by e-mail. You can see the numbers in the owner portal."),
   }),
   entry({
     key: "notify.milestones", group: "notify", type: "switch",
