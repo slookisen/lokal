@@ -179,6 +179,27 @@ forblir kommende).
   `testmiljo-svar-<tilstand>`. De er oppdiktede og finnes bare i den lokale databasen. De
   er ikke gyldige i prod. Bruk dem aldri andre steder.
 
+## Sjekken, forespørsler og tips («Produsentløftet» P4)
+
+Tre flagg står på i «UNDER TEST»-blokken (`RFB_AI_SJEKK_ENABLED`,
+`RFB_PROFILE_REQUESTS_ENABLED`, `OPPLEVAGENT_PROFILE_REQUESTS_ENABLED`). Alle
+tre er av i prod, og tekstene er ikke godkjent ennå.
+
+- **Sjekken:** <http://rettfrabonden.localhost:3100/selger>. Søk på
+  «Testgården». Hvert treff har «Se kortet», som viser det AI-assistenter får
+  vite om profilen, hva som mangler, og «Ta over profilen». Et søk uten treff
+  gir de to veiene inn: «Registrer deg selv» og «La oss lage profilen for deg».
+- **Skjemaene:** `/lag-profilen` og `/tips-oss` på Rett fra Bonden,
+  `/for-tilbydere/lag-profilen` og `/for-tilbydere/tips` på Opplevagent.
+  Lenkene står nederst på sidene, under et tomt søk og på «For tilbydere».
+- **Køen:** <http://rettfrabonden.localhost:3100/testmiljo/foresporsler> viser
+  åpne og lukkede rader for begge plattformene. Der lukker du en rad, med eller
+  uten svar på e-post. Svaret havner i e-postkassen (`/testmiljo/epost`). Ingen
+  profil lages av køen: profilen lager du for hånd, og oppgir den når du lukker.
+- **Testdata:** fire rader ligger i køen fra start: en forespørsel som har
+  ventet over tre virkedager («Testgården Ventetid»), et ferskt tips, en
+  forespørsel på Opplevagent og en lukket rad.
+
 ## Øyeblikksbilder
 
 Et øyeblikksbilde er en lagret kopi av de tre databasene, slik at du kan komme

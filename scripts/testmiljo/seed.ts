@@ -773,6 +773,22 @@ function seedExperiences(db: BetterSqlite3.Database): void {
   });
 }
 
+// ── Forespørsler og tips («Produsentløftet» P4) ─────────────────────────
+// The queue behind «Vi lager profilen for deg» and «Tips oss»: one request
+// that has waited longer than three working days (so the queue page and the
+// morning report show a row over the limit), one fresh tip, one request on
+// Opplevagent, and one closed row (its reply address is gone, as after a
+// real closing). Read at /testmiljo/foresporsler.
+function seedProfileRequests(db: BetterSqlite3.Database): void {
+  const rows: Array<Record<string, unknown>> = [
+    { id: tid(9, 1), platform: "rfb", kind: "lag_profil", name: "Testgården Ventetid", place: "Lom", link_or_phone: "ventetid.testmiljo.invalid", reply_email: "eier@ventetid.testmiljo.invalid", status: "open", created_at: isoFromToday(-8, 9) },
+    { id: tid(9, 2), platform: "rfb", kind: "tips", name: "Testgården Tipset", place: "Skjåk", link_or_phone: null, reply_email: null, status: "open", created_at: isoFromToday(-1, 10) },
+    { id: tid(9, 3), platform: "opplevagent", kind: "lag_profil", name: "Testopplevelser Ventetid", place: "Vågå", link_or_phone: "+47 400 00 000", reply_email: "eier@testopplevelser.testmiljo.invalid", status: "open", created_at: isoFromToday(-2, 11) },
+    { id: tid(9, 4), platform: "rfb", kind: "lag_profil", name: "Testgården Lukket", place: "Lom", link_or_phone: "lukket.testmiljo.invalid", reply_email: null, status: "closed", outcome: "already_listed", note: "Sto oppført fra før", closed_at: isoFromToday(-3, 14), created_at: isoFromToday(-6, 9) },
+  ];
+  for (const row of rows) insert(db, "profile_requests", row);
+}
+
 // ── Finn-tannlege ───────────────────────────────────────────────────────
 function seedDental(db: BetterSqlite3.Database): void {
   const clinics = [
@@ -855,7 +871,7 @@ export function seedTestmiljo(target: SeedPaths): SeedSummary {
 
   const counts = {} as SeedSummary["counts"];
   const steps: Array<[keyof SeedPaths, (db: BetterSqlite3.Database) => void, (db: BetterSqlite3.Database) => void]> = [
-    ["rfb", __initSchemaForTesting, seedRfb],
+    ["rfb", __initSchemaForTesting, (db) => { seedRfb(db); seedProfileRequests(db); }],
     ["dental", initDentalSchema, seedDental],
     ["experiences", initExperiencesSchema, seedExperiences],
   ];

@@ -331,6 +331,8 @@ import {
 import { FRONT_PAGE_FAQ_ANCHOR, FRONT_PAGE_FAQ_LABELS, OA_FRONT_FAQ_QUESTIONS, OA_FRONT_FAQ_CSS, pickFaqPairs, renderFrontPageFaqColumns } from "./front-page-faq";
 import { createGardssalgSelfRegisterRouter, GARDSSALG_SELF_REGISTER_PATH } from "./gardssalg-self-register";
 import { isGardssalgSelfRegisterEnabled } from "../services/gardssalg-self-register";
+import { createProfileRequestsRouter } from "./profile-requests";
+import { opplevagentEntryLinksHtml } from "../services/profile-request-links";
 import { faqPairsFromJsonLd, type FaqPair } from "../services/faq-section";
 
 const router = Router();
@@ -10780,7 +10782,11 @@ const FOR_TILBYDERE_CSS = `
 
 // GET search form shared by both pages — plain form, no JS, mirrors the
 // searchBox() markup/classes so BROWSE_CSS styles it for free.
-function forTilbydereSearchForm(currentQ: string): string {
+// `waysIn` («Produsentløftet» P4-4): under the form on «For tilbydere», the
+// links «Registrer bedriften» (while its switch is on), «La oss lage profilen
+// for deg» and «Tips oss». "" while OPPLEVAGENT_PROFILE_REQUESTS_ENABLED is
+// off. /for-tilbydere/finn passes false and places its own links by the hits.
+function forTilbydereSearchForm(currentQ: string, waysIn: boolean = true): string {
   return `<div class="searchbar">
     <form action="/for-tilbydere/finn" method="GET" role="search" aria-label="Finn bedriften din">
       <span class="field">${SEARCH_SVG}
@@ -10789,7 +10795,7 @@ function forTilbydereSearchForm(currentQ: string): string {
       </span>
       <button type="submit">Finn bedriften</button>
     </form>
-  </div>`;
+  </div>${waysIn ? opplevagentEntryLinksHtml({ selfRegisterPath: isGardssalgSelfRegisterEnabled() ? GARDSSALG_SELF_REGISTER_PATH : null }) : ""}`;
 }
 
 // The three ownership steps and the e-mail-verification note under them.
@@ -11229,6 +11235,10 @@ router.get("/for-tilbydere/finn", generalLimiter, (req: Request, res: Response) 
         isGardssalgSelfRegisterEnabled()
           ? `<p class="ft-register"><strong>Finner du ikke bedriften?</strong> <a href="${GARDSSALG_SELF_REGISTER_PATH}?navn=${encodeURIComponent(q)}">Registrer den</a>.</p>`
           : ""
+      }${
+        // «Produsentløftet» P4-4: «Vi lager profilen for deg» and «Tips oss»,
+        // for every kind of provider. "" while OPPLEVAGENT_PROFILE_REQUESTS_ENABLED is off.
+        opplevagentEntryLinksHtml({ selfRegisterPath: null, q })
       }</div>`
     : `<p class="count">${hits.length} treff — klikk «Er dette din bedrift?» på din egen oppføring for å ta eierskap.</p>
   <ul class="ft-hits">
@@ -11240,7 +11250,7 @@ ${hitCards}
     <h1>Finn bedriften din</h1>
     <p class="lede">Søk opp bedriften din og ta eierskap til profilen — <a href="/for-tilbydere">slik funker det</a>.</p>
   </header>
-  ${forTilbydereSearchForm(q)}
+  ${forTilbydereSearchForm(q, false)}
   ${resultBlock}`;
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.send(forTilbyderePage({
@@ -11258,6 +11268,21 @@ ${hitCards}
 // module; mounted here so it shares this router's host gate, page chrome and
 // 404. Flag off → both routes fall through to the 404 below (AC1).
 router.use(createGardssalgSelfRegisterRouter(forTilbyderePage));
+
+// «Produsentløftet» P4-4 (A2A dev-request 2026-12-15-produsentloftet-p4-sjekk-
+// og-lavere-terskel-inn): GET/POST /for-tilbydere/lag-profilen and
+// /for-tilbydere/tips, for every kind of provider. Mounted here for the same
+// reason as the registration above. OPPLEVAGENT_PROFILE_REQUESTS_ENABLED off
+// → both fall through to the 404 below.
+router.use(createProfileRequestsRouter("opplevagent", (o) => forTilbyderePage({
+  title: `${o.title} | Opplevagent`,
+  metaDesc: o.title,
+  robotsMeta: `<meta name="robots" content="noindex, nofollow">`,
+  canonical: "",
+  jsonLd: "",
+  main: `<nav class="breadcrumb" aria-label="Brødsmulesti"><a href="/">Forsiden</a> · <a href="/for-tilbydere">For tilbydere</a></nav>\n${o.main}`,
+  extraCss: o.css,
+})));
 
 // ═══════════════════════════════════════════════════════════
 // GET /kontakt — public contact form (opplevagent.no)

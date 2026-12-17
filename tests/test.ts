@@ -57688,6 +57688,28 @@ runSerial(async () => {
   }
 });
 
+// «Produsentløftet» P4 (dev-request 2026-12-15-produsentloftet-p4-sjekk-og-lavere-terskel-inn):
+// the check on /selger (the card is lokal_info's answer, AK1/AK2), the two
+// forms on both sites over real HTTP, the queue and its age in the morning
+// report (AK3–AK6), and selger.html's script against a fake page. Swaps the
+// shared DB singleton for its own in-memory DB, sets its flags, ADMIN_KEY and
+// the e-mail service's sendRaw, and restores all of them in its finally.
+runSerial(async () => {
+  console.log("\n── produsentloftet-p4 (sjekken og veiene inn) ──");
+  try {
+    const { runProdusentloftetP4Tests } = require("../src/routes/produsentloftet-p4.test") as
+      typeof import("../src/routes/produsentloftet-p4.test");
+    const r = await runProdusentloftetP4Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("produsentloftet-p4: " + f);
+    console.log(`  produsentloftet-p4: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("produsentloftet-p4: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // POST /admin/runs (2026-12-13): validateEnvelope() rejects an empty or
 // prefix-only run_id ("experiences-harvest-") and a present-but-empty
 // started_at; a missing started_at stays accepted. Pure, no DB.

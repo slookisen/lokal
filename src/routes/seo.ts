@@ -82,6 +82,8 @@ import {
   AI_DELIVERIES_LABEL, AI_DELIVERIES_SUBTITLE, aiDeliveriesCountingSince,
 } from "../services/profile-ai-deliveries-compute";
 import { slugify } from "../utils/slug";
+import { rfbFooterTipsLinkHtml, rfbSearchTipsHtml } from "../services/profile-request-links";
+import type { RequestPageRenderer } from "./profile-requests";
 import { normalizeBmEventTime } from "../utils/bm-event-time";
 // dev-request 2026-10-01-rfb-skjult-testprodusent-for-ordreflyt: ONE shared
 // public-listability predicate (catalog_hidden fixture + RFB vertical).
@@ -893,6 +895,21 @@ export function claimHeroHowItWorksLink(lang: Lang): string {
 
 // ─── Page shell ─────────────────────────────────────────────
 
+/**
+ * «Produsentløftet» P4: the shell around «Vi lager profilen for deg» and
+ * «Tips oss om en produsent» (routes/profile-requests.ts gets it injected
+ * from index.ts, so that file does not import this one). The pages are
+ * forms: noindex.
+ */
+export const rfbProfileRequestPage: RequestPageRenderer = (o) =>
+  shell(`${o.title} | Rett fra Bonden`, o.title, o.main, {
+    canonical: BASE_URL + (o.lang === "en" ? "/en" : "") + o.path,
+    pathForAlternate: o.path,
+    extraCss: o.css,
+    lang: o.lang,
+    robots: "noindex, nofollow",
+  });
+
 export function shell(
   title: string,
   description: string,
@@ -1054,7 +1071,7 @@ export function shell(
       </div>
       <div class="ft-col">
         <h4>${escapeHtml(t(lang, "footer.for_producers"))}</h4>
-        ${isForProdusenterPageEnabled() ? `<a href="${localizedPath(FOR_PRODUSENTER_PATH, lang)}">${lang === "en" ? "How it works for producers" : "Slik fungerer det"}</a>` : ""}<a href="/selger">${escapeHtml(t(lang, "footer.register"))}</a><a href="/selger">${escapeHtml(t(lang, "footer.login"))}</a>
+        ${isForProdusenterPageEnabled() ? `<a href="${localizedPath(FOR_PRODUSENTER_PATH, lang)}">${lang === "en" ? "How it works for producers" : "Slik fungerer det"}</a>` : ""}<a href="/selger">${escapeHtml(t(lang, "footer.register"))}</a><a href="/selger">${escapeHtml(t(lang, "footer.login"))}</a>${rfbFooterTipsLinkHtml(lang === "en" ? "en" : "no")}
       </div>
       <div class="ft-col">
         <h4>${escapeHtml(t(lang, "footer.for_developers"))}</h4>
@@ -2403,7 +2420,7 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
         ? `<div class="results-grid">${resultCards}</div>`
         : `<div style="text-align:center;padding:48px 0;color:var(--g500);">
             ${emptyLine}
-            <p style="margin-top:8px;"><a href="${localizedPath("/", lang)}">${lang === "en" ? "Try a different search" : "Pr\u00f8v et annet s\u00f8k"}</a></p>
+            <p style="margin-top:8px;"><a href="${localizedPath("/", lang)}">${lang === "en" ? "Try a different search" : "Pr\u00f8v et annet s\u00f8k"}</a></p>${rfbSearchTipsHtml(lang === "en" ? "en" : "no", q)}
           </div>`
       }
     </section>
