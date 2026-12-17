@@ -329,6 +329,11 @@ jobs:
       # an empty Opplevagent category) is not this deploy's fault, so the
       # check below does not count it (shown in the summary, no rollback). If
       # this step produced no baseline, every probe counts.
+      # Host baseline (fix-up 2, B1): /health on each of the three hosts (2
+      # tries). A host that gives no git_sha here (e.g. DNS/cert down) is
+      # listed in `baseline_hosts_failed`; if it still gives none after the
+      # deploy, it is not counted in the check or in the rollback wait (at
+      # least one host must always confirm the sha).
       - name: Record live release before deploy (rollback target)
         id: predeploy
         if: steps.decide.outputs.deploy == 'true' && steps.freshness.outputs.stale != 'true' && vars.POST_DEPLOY_ROLLBACK_DISABLED != 'true'
@@ -339,7 +344,22 @@ jobs:
         run: |
           set +e
           set -u
-          PREV_SHA=$(curl -s --max-time 10 https://rettfrabonden.com/health | jq -r '.git_sha // empty' 2>/dev/null | tr -cd '0-9a-f')
+          PREV_SHA=""
+          BASE_HOSTS_FAILED=""
+          for h in $PDC_HOSTS; do
+            got=""
+            for try in 1 2; do
+              got=$(curl -s -A "$PDC_UA" --max-time 10 "https://$h/health" | jq -r '.git_sha // empty' 2>/dev/null | tr -cd '0-9a-f')
+              [ -n "$got" ] && break
+              [ "$try" = "1" ] && sleep 5
+            done
+            echo "predeploy host=$h git_sha=${got:-none}"
+            if [ -z "$got" ]; then
+              BASE_HOSTS_FAILED="$BASE_HOSTS_FAILED $h"
+            elif [ -z "$PREV_SHA" ] || [ "$h" = "rettfrabonden.com" ]; then
+              PREV_SHA="$got"
+            fi
+          done
           REL=$(timeout 90 flyctl releases -a lokal --image --json 2>/dev/null)
           # fly-go's Release struct has no json tags (Version, Status, ImageRef);
           # lower-case keys are accepted too. Prefer the newest "complete"
@@ -371,6 +391,7 @@ jobs:
           {
             echo "baseline=done"
             echo "baseline_failed=${BASE_FAILED# }"
+            echo "baseline_hosts_failed=${BASE_HOSTS_FAILED# }"
           } >> "$GITHUB_OUTPUT"
 
       - name: Deploy
@@ -397,7 +418,9 @@ jobs:
       # Runs only when the Deploy step itself succeeded (also if the smoke test
       # above failed; not when the run was cancelled).
       # 1. /health.git_sha on each of the three hosts must equal the expected
-      #    sha (github.sha; in a drill, inputs.drill_expected_sha).
+      #    sha (github.sha; in a drill, inputs.drill_expected_sha). A host with
+      #    no git_sha both before (predeploy) and after the deploy is not
+      #    counted, but at least one host must confirm (fix-up 2, B1).
       # 2. One fixed read-only GET probe per site must answer 200 with a full
       #    HTML page (</html>) that contains the page's own absolute URL (its
       #    canonical / og:url), so a wrong host or an error page does not pass.
@@ -428,6 +451,7 @@ jobs:
           ROLLBACK_DISABLED: ${{ vars.POST_DEPLOY_ROLLBACK_DISABLED }}
           BASELINE: ${{ steps.predeploy.outputs.baseline }}
           BASELINE_FAILED: ${{ steps.predeploy.outputs.baseline_failed }}
+          BASELINE_HOSTS_FAILED: ${{ steps.predeploy.outputs.baseline_hosts_failed }}
         run: |
           set +e
           set -u
@@ -493,11 +517,41 @@ jobs:
             echo "| check | target | observed | result |"
             echo "|---|---|---|---|"
           } >> "$GITHUB_STEP_SUMMARY"
+          # real_ok (fix-up 2, B2): counted hosts show DEPLOYED_SHA (github.sha,
+          # also in a drill) and counted probes pass. The drill restore runs
+          # only when real_ok=true.
+          real_ok=1
+          confirmed=0
+          real_confirmed=0
+          host_failed=0
+          host_pre=0
           for h in $HOSTS; do
-            if [ "${SHA_OK[$h]}" = "1" ]; then r=pass; else r=fail; failed=1; fi
+            pre=0
+            if [ "${BASELINE:-}" = "done" ] && [ "${SHA_OF[$h]}" = "none" ] \
+               && case " ${BASELINE_HOSTS_FAILED:-} " in *" $h "*) true ;; *) false ;; esac; then
+              pre=1
+            fi
+            if [ "$pre" = "1" ]; then
+              # No git_sha before the deploy and still none: not this deploy's fault.
+              r="fail (no /health before deploy either; not counted)"; host_pre=1
+            else
+              if [ "${SHA_OF[$h]}" = "$DEPLOYED_SHA" ]; then real_confirmed=1; else real_ok=0; fi
+              if [ "${SHA_OK[$h]}" = "1" ]; then r=pass; confirmed=1; else r=fail; failed=1; host_failed=1; fi
+            fi
             echo "post-deploy-check host=$h git_sha=${SHA_OF[$h]} expected=$EXPECTED_SHA result=$r"
             echo "| git_sha | $h | \`${SHA_OF[$h]}\` | $r |" >> "$GITHUB_STEP_SUMMARY"
           done
+          ONLY_PRE=false
+          if [ "$confirmed" = "0" ]; then
+            failed=1
+            if [ "$host_failed" = "0" ] && [ "$host_pre" = "1" ]; then ONLY_PRE=true; fi
+            echo "::error::No host confirmed the expected git_sha on /health."
+            echo "Ingen vert bekreftet forventet git_sha på /health (minst én må)." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ "$host_pre" = "1" ]; then
+            echo "::warning::A host gave no /health git_sha before the deploy and still gives none; not counted."
+            echo "En vert svarte ikke med git_sha på /health før deployen og gjør det fortsatt ikke; den teller ikke." >> "$GITHUB_STEP_SUMMARY"
+          fi
           excused=0
           for p in $PROBES; do
             u="${p%%|*}"
@@ -507,12 +561,18 @@ jobs:
               # Failed before the deploy too (baseline): not this deploy's fault.
               r="fail (also before deploy; not counted)"; excused=1
             else
-              r=fail; failed=1
+              r=fail; failed=1; real_ok=0; ONLY_PRE=false
             fi
             echo "post-deploy-check probe=$u http=${PROBE_CODE[$p]} marker=${PROBE_MARK[$p]} result=$r"
             echo "| probe | $u | HTTP ${PROBE_CODE[$p]}, marker ${PROBE_MARK[$p]} | $r |" >> "$GITHUB_STEP_SUMMARY"
           done
           echo "" >> "$GITHUB_STEP_SUMMARY"
+          [ "$real_confirmed" = "1" ] || real_ok=0
+          if [ "$real_ok" = "1" ]; then echo "real_ok=true" >> "$GITHUB_OUTPUT"; else echo "real_ok=false" >> "$GITHUB_OUTPUT"; fi
+          # only_preexisting: the check failed only because no host answered
+          # /health, and every such host was already down before the deploy.
+          echo "only_preexisting=$ONLY_PRE" >> "$GITHUB_OUTPUT"
+          echo "post-deploy-check real_ok=$real_ok only_preexisting=$ONLY_PRE"
           if [ "$excused" = "1" ]; then
             echo "::warning::A read probe failed, but it also failed against the previous release before this deploy; not counted."
             echo "En lesende probe feilet, men den feilet også mot forrige release før deployen, så den teller ikke (ingen tilbakerulling for den)." >> "$GITHUB_STEP_SUMMARY"
@@ -553,7 +613,9 @@ jobs:
       - name: Roll Fly back to the previous release
         id: rollback
         if: ${{ !cancelled() && steps.check.outputs.result == 'fail' && steps.check.outputs.mode != 'report' }}
-        timeout-minutes: 25
+        # Worst case: releases ~1 min + fetch 2 min + deploy 10 min + wait
+        # 6 min + probes ~4 min (fix-up 2, N3).
+        timeout-minutes: 35
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
           PREV_SHA: ${{ steps.predeploy.outputs.prev_sha }}
@@ -561,11 +623,12 @@ jobs:
           DEPLOYED_SHA: ${{ github.sha }}
           BASELINE: ${{ steps.predeploy.outputs.baseline }}
           BASELINE_FAILED: ${{ steps.predeploy.outputs.baseline_failed }}
+          BASELINE_HOSTS_FAILED: ${{ steps.predeploy.outputs.baseline_hosts_failed }}
         run: |
           set +e
           set -u
           HOSTS="$PDC_HOSTS"
-          REL=$(flyctl releases -a lokal --image --json 2>/dev/null)
+          REL=$(timeout 90 flyctl releases -a lokal --image --json 2>/dev/null)
           ROWS=$(printf '%s' "$REL" | jq -r '[.[] | {v: (.Version // .version // 0), s: ((.Status // .status // "") | ascii_downcase), i: (.ImageRef // .imageRef // "")} | select(.i != "")] | sort_by(-.v) | .[] | "\(.v) \(.s) \(.i)"' 2>/dev/null)
           NEW_IMAGE=$(printf '%s\n' "$ROWS" | head -n 1 | awk '{print $3}')
           NEW_VERSION=$(printf '%s\n' "$ROWS" | head -n 1 | awk '{print $1}')
@@ -609,6 +672,9 @@ jobs:
           if ! flyctl deploy -a lokal -c "$CFG" --image "$PREV_IMAGE" --yes --wait-timeout 10m; then
             fail command_failed "\`flyctl deploy --image $PREV_IMAGE -a lokal\` feilet (deploy-tokenet har kanskje ikke lov). Prod kjører trolig fortsatt \`$DEPLOYED_SHA\`; et menneske må rulle tilbake."
           fi
+          # The rollback deploy ran; the envelope reports that even if the
+          # waiting below is cut off by the step timeout (N3).
+          echo "deployed=yes" >> "$GITHUB_OUTPUT"
           FINAL=ok
           if [ -z "$PREV_SHA" ]; then
             FINAL=sha_unknown
@@ -617,12 +683,17 @@ jobs:
           else
             deadline=$(( $(date +%s) + 360 ))
             while :; do
-              ok=1; seen=""
+              ok=1; seen=""; confirmed=0
               for h in $HOSTS; do
                 got=$(curl -s --max-time 10 "https://$h/health" | jq -r '.git_sha // empty' 2>/dev/null)
                 seen="$seen $h=${got:-none}"
-                [ "$got" = "$PREV_SHA" ] || ok=0
+                if [ -z "$got" ] && [ "${BASELINE:-}" = "done" ] \
+                   && case " ${BASELINE_HOSTS_FAILED:-} " in *" $h "*) true ;; *) false ;; esac; then
+                  continue  # no /health before the deploy either (B1): not counted
+                fi
+                if [ "$got" = "$PREV_SHA" ]; then confirmed=1; else ok=0; fi
               done
+              [ "$confirmed" = "1" ] || ok=0
               echo "rollback wait:$seen"
               [ "$ok" = "1" ] && break
               [ "$(date +%s)" -ge "$deadline" ] && break
@@ -630,7 +701,7 @@ jobs:
             done
             echo "restored_sha_seen=$seen" >> "$GITHUB_OUTPUT"
             if [ "$ok" != "1" ]; then
-              fail sha_not_restored "Fly-tilbakerullingen til \`$PREV_IMAGE\` ble kjørt, men alle tre verter viste ikke \`$PREV_SHA\` innen 6 min (sist:$seen)."
+              fail sha_not_restored "Fly-tilbakerullingen til \`$PREV_IMAGE\` ble kjørt, men vertene som telles viste ikke \`$PREV_SHA\` innen 6 min (minst én må; verter uten /health også før deployen telles ikke; sist:$seen)."
             fi
           fi
           # Same read probes as the check (B2): up to 3 attempts, 45 s apart.
@@ -665,7 +736,7 @@ jobs:
           echo "status=$FINAL" >> "$GITHUB_OUTPUT"
           echo "post-deploy-rollback from=$DEPLOYED_SHA to=${PREV_SHA:-unknown} image=$PREV_IMAGE config=$CFG result=$FINAL"
           if [ "$FINAL" = "ok" ]; then
-            echo "**Fly rullet tilbake:** prod \`/health.git_sha\` er \`$PREV_SHA\` igjen på alle tre verter (image \`$PREV_IMAGE\`, config \`$CFG\`), og de lesende probene består." >> "$GITHUB_STEP_SUMMARY"
+            echo "**Fly rullet tilbake:** prod \`/health.git_sha\` er \`$PREV_SHA\` igjen på alle verter som telles (image \`$PREV_IMAGE\`, config \`$CFG\`), og de lesende probene består." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "**Fly rullet tilbake** til image \`$PREV_IMAGE\` (config \`$CFG\`); de lesende probene består, men forrige sha er ikke bekreftet på /health." >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -678,6 +749,12 @@ jobs:
       # Git data API (tree = PREV_SHA's tree, parent = github.sha), so no push
       # credentials are needed. Never in a drill, never a second open
       # revert/post-deploy-* PR.
+      # Fix-up 2 (B1): no PR when the rollback did not end `ok` (the commit
+      # may be fine, prod state unknown), or when the check failed only
+      # because hosts that were already down before the deploy still are.
+      # N4: a revert that touches .github/workflows/ needs REVERT_PR_TOKEN
+      # with `workflow` scope (classic PAT) / Workflows: write (fine-grained),
+      # else creating the commit/branch is refused.
       - name: Open revert PR (normal flow, REVERT_PR_TOKEN)
         id: revert
         if: ${{ !cancelled() && steps.check.outputs.result == 'fail' && steps.check.outputs.mode == 'enforce' }}
@@ -686,12 +763,24 @@ jobs:
           GH_TOKEN: ${{ secrets.REVERT_PR_TOKEN }}
           PREV_SHA: ${{ steps.predeploy.outputs.prev_sha }}
           THIS_SHA: ${{ github.sha }}
+          RB_STATUS: ${{ steps.rollback.outputs.status }}
+          ONLY_PRE: ${{ steps.check.outputs.only_preexisting }}
           REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set +e
           set -u
           out() { echo "pr_state=$1" >> "$GITHUB_OUTPUT"; echo "pr_url=${2:-}" >> "$GITHUB_OUTPUT"; echo "revert-pr state=$1 url=${2:-none}"; }
+          if [ "${ONLY_PRE:-}" = "true" ]; then
+            out skipped_preexisting
+            echo "**Ingen revert-PR åpnet:** sjekken feilet bare fordi verter som heller ikke svarte på /health før deployen fortsatt ikke svarer; det peker ikke på koden i \`$THIS_SHA\`." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ "${RB_STATUS:-}" != "ok" ]; then
+            out skipped_rollback_not_ok
+            echo "**Ingen revert-PR åpnet:** tilbakerullingen endte ikke ok (status \`${RB_STATUS:-ukjent}\`), så det er ikke bekreftet at forrige release er frisk; et menneske må vurdere \`${PREV_SHA:-?}..$THIS_SHA\`." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           if [ -z "${GH_TOKEN:-}" ]; then
             out missing_token
             echo "::warning::No revert PR opened: secret REVERT_PR_TOKEN is missing (Daniel must add it)."
@@ -766,6 +855,10 @@ jobs:
       # main with force=true. The dispatch arrives with actor
       # github-actions[bot], so the deploy-window rules decide when it deploys;
       # the in-job restore is what returns prod right away.
+      # Fix-up 2 (B2): only when the check's real_ok=true (the deployed
+      # release itself was healthy against github.sha). Otherwise prod stays
+      # on the previous release: no restore, no dispatch; summary and
+      # envelope say so.
       - name: Drill — restore the deployed release and dispatch main
         id: drill_restore
         if: ${{ !cancelled() && steps.check.outputs.result == 'fail' && steps.check.outputs.mode == 'drill' }}
@@ -775,21 +868,41 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NEW_IMAGE: ${{ steps.rollback.outputs.new_image }}
           DEPLOYED_SHA: ${{ github.sha }}
+          PREV_SHA: ${{ steps.predeploy.outputs.prev_sha }}
+          REAL_OK: ${{ steps.check.outputs.real_ok }}
+          BASELINE: ${{ steps.predeploy.outputs.baseline }}
+          BASELINE_HOSTS_FAILED: ${{ steps.predeploy.outputs.baseline_hosts_failed }}
           REPO: ${{ github.repository }}
         run: |
           set +e
           set -u
           HOSTS="$PDC_HOSTS"
+          if [ -n "${PREV_SHA:-}" ] && [ "$PREV_SHA" = "$DEPLOYED_SHA" ]; then
+            echo "same_sha=yes" >> "$GITHUB_OUTPUT"
+            echo "**Merk (øvelse):** prod kjørte allerede \`$DEPLOYED_SHA\` før øvelsen, så AK3 viser her bare et image-bytte, ikke at en annen sha kom tilbake." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ "${REAL_OK:-}" != "true" ]; then
+            echo "restored=skipped_unhealthy" >> "$GITHUB_OUTPUT"
+            echo "dispatched=no" >> "$GITHUB_OUTPUT"
+            echo "::error::Drill: the deployed release was not healthy (real_ok=false); prod stays on the previous release."
+            echo "**Øvelse: ikke gjenopprettet** — den deployede releasen (\`$DEPLOYED_SHA\`) besto ikke den ekte sjekken (sha/prober mot github.sha), så prod blir stående på forrige release (\`${PREV_SHA:-ukjent}\`). Ingen dispatch av main." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
           restored=no
           if [ -n "$NEW_IMAGE" ] && flyctl deploy -a lokal --image "$NEW_IMAGE" --yes --wait-timeout 10m; then
             deadline=$(( $(date +%s) + 360 ))
             while :; do
-              ok=1; seen=""
+              ok=1; seen=""; confirmed=0
               for h in $HOSTS; do
                 got=$(curl -s --max-time 10 "https://$h/health" | jq -r '.git_sha // empty' 2>/dev/null)
                 seen="$seen $h=${got:-none}"
-                [ "$got" = "$DEPLOYED_SHA" ] || ok=0
+                if [ -z "$got" ] && [ "${BASELINE:-}" = "done" ] \
+                   && case " ${BASELINE_HOSTS_FAILED:-} " in *" $h "*) true ;; *) false ;; esac; then
+                  continue
+                fi
+                if [ "$got" = "$DEPLOYED_SHA" ]; then confirmed=1; else ok=0; fi
               done
+              [ "$confirmed" = "1" ] || ok=0
               echo "drill restore wait:$seen"
               [ "$ok" = "1" ] && { restored=yes; break; }
               [ "$(date +%s)" -ge "$deadline" ] && break
@@ -832,6 +945,8 @@ jobs:
           PREV_SHA: ${{ steps.predeploy.outputs.prev_sha }}
           PREV_IMAGE: ${{ steps.rollback.outputs.prev_image }}
           RB_STATUS: ${{ steps.rollback.outputs.status }}
+          RB_DEPLOYED: ${{ steps.rollback.outputs.deployed }}
+          DRILL_SAME_SHA: ${{ steps.drill_restore.outputs.same_sha }}
           PR_STATE: ${{ steps.revert.outputs.pr_state }}
           PR_URL: ${{ steps.revert.outputs.pr_url }}
           DRILL_RESTORED: ${{ steps.drill_restore.outputs.restored }}
@@ -851,15 +966,27 @@ jobs:
           esac
           NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           RUN_ID="run-$(date -u +%Y-%m-%dT%H%M%S)-$(openssl rand -hex 3)-fly-deploy-rfb"
-          RB="${RB_STATUS:-unknown}"
+          RB="${RB_STATUS:-}"
+          # Deploy ran but the step ended (timeout) before writing a status (N3).
+          if [ -z "$RB" ] && [ "${RB_DEPLOYED:-}" = "yes" ]; then RB=deployed_unconfirmed; fi
+          RB="${RB:-unknown}"
           # Fly rollback deploy executed (whatever the confirmation said).
-          case "$RB" in ok|sha_unknown|sha_not_restored|probes_failed) DONE=true ;; *) DONE=false ;; esac
+          case "$RB" in ok|sha_unknown|sha_not_restored|probes_failed|deployed_unconfirmed) DONE=true ;; *) DONE=false ;; esac
+          [ "${RB_DEPLOYED:-}" = "yes" ] && DONE=true
           if [ "$MODE" = "drill" ]; then
-            NOTES="ØVELSE (drill_expected_sha): etter-deploy-sjekken feilet med vilje for ${DEPLOYED_SHA:0:7}; Fly-tilbakerulling til ${PREV_SHA:0:7}: $RB. Ingen revert-PR i øvelse. Gjenopprettet til ${DEPLOYED_SHA:0:7}: ${DRILL_RESTORED:-no}; main dispatchet med force=true: ${DRILL_DISPATCHED:-no}. $RUN_URL"
+            case "${DRILL_RESTORED:-no}" in
+              skipped_unhealthy) RESTXT="ikke gjenopprettet: ${DEPLOYED_SHA:0:7} besto ikke den ekte sjekken, prod blir på forrige release ${PREV_SHA:0:7}" ;;
+              *) RESTXT="gjenopprettet til ${DEPLOYED_SHA:0:7}: ${DRILL_RESTORED:-no}" ;;
+            esac
+            SAMETXT=""
+            [ "${DRILL_SAME_SHA:-}" = "yes" ] && SAMETXT=" Prod kjørte allerede denne sha-en; AK3 viser bare et image-bytte."
+            NOTES="ØVELSE (drill_expected_sha): etter-deploy-sjekken feilet med vilje for ${DEPLOYED_SHA:0:7}; Fly-tilbakerulling til ${PREV_SHA:0:7}: $RB. Ingen revert-PR i øvelse. $RESTXT; main dispatchet med force=true: ${DRILL_DISPATCHED:-no}.$SAMETXT $RUN_URL"
           else
             case "${PR_STATE:-}" in
               opened|exists) PRTXT="revert-PR: $PR_URL" ;;
               missing_token) PRTXT="ingen revert-PR åpnet fordi REVERT_PR_TOKEN mangler (Daniel må legge den inn)" ;;
+              skipped_preexisting) PRTXT="ingen revert-PR: bare verter som var nede også før deployen feilet" ;;
+              skipped_rollback_not_ok) PRTXT="ingen revert-PR fordi tilbakerullingen ikke endte ok" ;;
               *) PRTXT="ingen revert-PR åpnet (${PR_STATE:-ukjent})" ;;
             esac
             NOTES="Etter-deploy-sjekken feilet for ${DEPLOYED_SHA:0:7}; Fly-tilbakerulling til ${PREV_SHA:0:7}: $RB; $PRTXT. Til revert-PR-en er merget, blir nye deployer av main rullet tilbake. $RUN_URL"
