@@ -57,6 +57,8 @@ import { renderForProdusenterPage, FOR_PRODUSENTER_PATH, forProdusenterPageCss, 
 // svar» on the front page + menu/footer link, behind FOR_PRODUSENTER_PAGE_ENABLED.
 import { FRONT_PAGE_FAQ_ANCHOR, FRONT_PAGE_FAQ_LABELS, RFB_FRONT_FAQ_QUESTIONS, RFB_FRONT_FAQ_CSS, pickFaqPairs, renderFrontPageFaqColumns } from "./front-page-faq";
 import { renderProdusentvilkarContent } from "./rfb-produsentvilkar";
+import { guideByPath, guideCss, guideFaqJsonLd, guidePaths, guideSitemapPaths, renderGuideContent } from "./produsentguider";
+import { isProdusentguiderEnabled } from "../services/produsent-ai-flater";
 import { PRODUSENTVILKAR_PATH } from "../config/producer-terms";
 import { generalLimiter } from "../middleware/security";
 import { geocodingService } from "../services/geocoding-service";
@@ -83,6 +85,8 @@ import {
   AI_DELIVERIES_LABEL, AI_DELIVERIES_SUBTITLE, aiDeliveriesCountingSince,
 } from "../services/profile-ai-deliveries-compute";
 import { slugify } from "../utils/slug";
+import { rfbFooterTipsLinkHtml, rfbSearchTipsHtml } from "../services/profile-request-links";
+import type { RequestPageRenderer } from "./profile-requests";
 import { normalizeBmEventTime } from "../utils/bm-event-time";
 // dev-request 2026-10-01-rfb-skjult-testprodusent-for-ordreflyt: ONE shared
 // public-listability predicate (catalog_hidden fixture + RFB vertical).
@@ -970,6 +974,21 @@ export function claimHeroHowItWorksLink(lang: Lang): string {
 
 // ─── Page shell ─────────────────────────────────────────────
 
+/**
+ * «Produsentløftet» P4: the shell around «Vi lager profilen for deg» and
+ * «Tips oss om en produsent» (routes/profile-requests.ts gets it injected
+ * from index.ts, so that file does not import this one). The pages are
+ * forms: noindex.
+ */
+export const rfbProfileRequestPage: RequestPageRenderer = (o) =>
+  shell(`${o.title} | Rett fra Bonden`, o.title, o.main, {
+    canonical: BASE_URL + (o.lang === "en" ? "/en" : "") + o.path,
+    pathForAlternate: o.path,
+    extraCss: o.css,
+    lang: o.lang,
+    robots: "noindex, nofollow",
+  });
+
 export function shell(
   title: string,
   description: string,
@@ -1131,7 +1150,7 @@ export function shell(
       </div>
       <div class="ft-col">
         <h4>${escapeHtml(t(lang, "footer.for_producers"))}</h4>
-        ${isForProdusenterPageEnabled() ? `<a href="${localizedPath(FOR_PRODUSENTER_PATH, lang)}">${lang === "en" ? "How it works for producers" : "Slik fungerer det"}</a>` : ""}<a href="/selger">${escapeHtml(t(lang, "footer.register"))}</a><a href="/selger">${escapeHtml(t(lang, "footer.login"))}</a>
+        ${isForProdusenterPageEnabled() ? `<a href="${localizedPath(FOR_PRODUSENTER_PATH, lang)}">${lang === "en" ? "How it works for producers" : "Slik fungerer det"}</a>` : ""}<a href="/selger">${escapeHtml(t(lang, "footer.register"))}</a><a href="/selger">${escapeHtml(t(lang, "footer.login"))}</a>${rfbFooterTipsLinkHtml(lang === "en" ? "en" : "no")}
       </div>
       <div class="ft-col">
         <h4>${escapeHtml(t(lang, "footer.for_developers"))}</h4>
@@ -2833,7 +2852,7 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
         ? `<div class="results-grid">${resultCards}</div>`
         : `<div style="text-align:center;padding:48px 0;color:var(--g500);">
             ${emptyLine}
-            <p style="margin-top:8px;"><a href="${localizedPath("/", lang)}">${lang === "en" ? "Try a different search" : "Pr\u00f8v et annet s\u00f8k"}</a></p>
+            <p style="margin-top:8px;"><a href="${localizedPath("/", lang)}">${lang === "en" ? "Try a different search" : "Pr\u00f8v et annet s\u00f8k"}</a></p>${rfbSearchTipsHtml(lang === "en" ? "en" : "no", q)}
           </div>`
       }
     </section>
@@ -3664,6 +3683,34 @@ router.get("/reise", async (req: Request, res: Response) => {
     // pages are the indexable surface.
     robots: "noindex, follow",
   }));
+});
+
+// GET /guide-bli-funnet-av-ai, /guide-sju-opplysninger, /guide-reko-uten-nettside
+// — the guides for producers («Produsentløftet» P5-4, A2A dev-request
+// 2026-12-15-produsentloftet-p5-ai-flatene-svarer-produsenter). Behind
+// PRODUSENTGUIDER_ENABLED: off (default) => next(), so the address is answered
+// by router.get("/:city") below exactly as before the guides existed.
+// Norwegian only: /en/<guide> redirects to the Norwegian address.
+// Text: produsentguider-tekster.ts. Registered above router.get("/:city").
+router.get(guidePaths("rfb"), (req: Request, res: Response, next: express.NextFunction) => {
+  if (!isProdusentguiderEnabled()) return next();
+  const guide = guideByPath("rfb", req.path);
+  if (!guide) return next();
+  if (req.lang === "en") return res.redirect(302, guide.path);
+  const canonical = `${BASE_URL}${guide.path}`;
+  res.send(shell(
+    `${guide.title} | Rett fra Bonden`,
+    guide.metaDescription,
+    renderGuideContent(guide, { layout: "gma", aboutPage: isForProdusenterPageEnabled() }),
+    {
+      canonical,
+      extraCss: GUIDE_MAT_AI_CSS + guideCss("gma"),
+      lang: "no",
+      pathForAlternate: guide.path,
+      noEnglish: true,
+      jsonLd: [guideFaqJsonLd(guide, canonical)],
+    }
+  ));
 });
 
 router.get("/guide-mat-ai", (req: Request, res: Response) => {
@@ -8486,6 +8533,8 @@ export function buildSitemapXml(): string {
     for (const p of corePaths) addEntry(p, coreFreq[p] || "monthly", corePriorities[p]!, today);
     // /for-produsenter (NO + EN), only while FOR_PRODUSENTER_PAGE_ENABLED is on.
     for (const p of forProdusenterSitemapPaths()) addEntry(p, "monthly", "0.7", today);
+    // The guides for producers (Norwegian only), while PRODUSENTGUIDER_ENABLED is on.
+    for (const p of guideSitemapPaths("rfb")) addEntry(p, "monthly", "0.6", today, true);
 
     // dev-request 2026-07-06-rfb-salgskanal-kategorier (public slice): the
     // sales-channel index + one page per category that currently has live

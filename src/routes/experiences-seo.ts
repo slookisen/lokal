@@ -335,7 +335,14 @@ import {
 import { FRONT_PAGE_FAQ_ANCHOR, FRONT_PAGE_FAQ_LABELS, OA_FRONT_FAQ_QUESTIONS, OA_FRONT_FAQ_CSS, pickFaqPairs, renderFrontPageFaqColumns } from "./front-page-faq";
 import { createGardssalgSelfRegisterRouter, GARDSSALG_SELF_REGISTER_PATH } from "./gardssalg-self-register";
 import { isGardssalgSelfRegisterEnabled } from "../services/gardssalg-self-register";
+import { createProfileRequestsRouter } from "./profile-requests";
+import { opplevagentEntryLinksHtml } from "../services/profile-request-links";
 import { faqPairsFromJsonLd, type FaqPair } from "../services/faq-section";
+import { opplevagentProviderLlmsSection } from "../services/produsent-ai-flater";
+import { isProdusentguiderEnabled } from "../services/produsent-ai-flater";
+import {
+  guideByPath, guideCss, guideFaqJsonLd, guideLinksBlock, guideLlmsLines, guidePaths, guideSitemapPaths, renderGuideContent,
+} from "./produsentguider";
 
 const router = Router();
 
@@ -2948,6 +2955,8 @@ function buildExperiencesSitemapXml(): string {
     { p: "/for-tilbydere", freq: "monthly", pri: "0.6" },
     { p: "/slik-fungerer-det", freq: "monthly", pri: "0.6" },
     { p: "/guide-opplevelser-mcp", freq: "monthly", pri: "0.6" },
+    // The guide for providers, while PRODUSENTGUIDER_ENABLED is on.
+    ...guideSitemapPaths("opplevagent").map((p) => ({ p, freq: "monthly", pri: "0.6" })),
     { p: "/proveniens", freq: "monthly", pri: "0.5" },
     { p: "/llms.txt", freq: "weekly", pri: "0.8" },
     { p: "/openapi.json", freq: "weekly", pri: "0.7" },
@@ -3197,6 +3206,14 @@ export function oaFaqLlmsSection(url: string): string {
 `;
 }
 
+// «Produsentløftet» P5-1 (A2A dev-request 2026-12-15-produsentloftet-p5): the
+// section an assistant reads when a PROVIDER asks how to be found, and under
+// it the guide (P5-4). "" while PRODUSENT_AI_SVAR_ENABLED is off, so llms.txt
+// is byte-identical. Exported for tests.
+export function oaProviderLlmsBlock(url: string, env: NodeJS.ProcessEnv = process.env): string {
+  return opplevagentProviderLlmsSection(url, { guideLines: guideLlmsLines("opplevagent", url, env) }, env);
+}
+
 router.get("/llms.txt", (_req: Request, res: Response) => {
   const url = baseUrl();
   // ONE catalog number (services/honest-count.ts): published experiences — the same
@@ -3379,7 +3396,7 @@ bookingstatus (se discover_gardssalgs \`booking.live\`) avvises med en
 tydelig melding, aldri en stille feil. Ingen betaling — pickup/oppmøte, som
 i dag.
 
-${oaFaqLlmsSection(url)}## Lisens
+${oaProviderLlmsBlock(url)}${oaFaqLlmsSection(url)}## Lisens
 
 Provider-data verifiseres mot Brønnøysundregistrene (CC0). Innhold gjengis
 som faktaoppsummering med kildehenvisning.
@@ -10789,7 +10806,11 @@ const FOR_TILBYDERE_CSS = `
 
 // GET search form shared by both pages — plain form, no JS, mirrors the
 // searchBox() markup/classes so BROWSE_CSS styles it for free.
-function forTilbydereSearchForm(currentQ: string): string {
+// `waysIn` («Produsentløftet» P4-4): under the form on «For tilbydere», the
+// links «Registrer bedriften» (while its switch is on), «La oss lage profilen
+// for deg» and «Tips oss». "" while OPPLEVAGENT_PROFILE_REQUESTS_ENABLED is
+// off. /for-tilbydere/finn passes false and places its own links by the hits.
+function forTilbydereSearchForm(currentQ: string, waysIn: boolean = true): string {
   return `<div class="searchbar">
     <form action="/for-tilbydere/finn" method="GET" role="search" aria-label="Finn bedriften din">
       <span class="field">${SEARCH_SVG}
@@ -10798,7 +10819,7 @@ function forTilbydereSearchForm(currentQ: string): string {
       </span>
       <button type="submit">Finn bedriften</button>
     </form>
-  </div>`;
+  </div>${waysIn ? opplevagentEntryLinksHtml({ selfRegisterPath: isGardssalgSelfRegisterEnabled() ? GARDSSALG_SELF_REGISTER_PATH : null }) : ""}`;
 }
 
 // The three ownership steps and the e-mail-verification note under them.
@@ -10959,7 +10980,7 @@ export function renderForTilbydereFaqPage(): string {
     <p class="lede">${escapeHtml(M.lede)}</p>
   </header>
   ${menu}
-  ${FOR_TILBYDERE_SECTIONS.map((s) => forTilbydereFaqSectionHtml(s, faqLd)).join("\n  ")}`;
+  ${FOR_TILBYDERE_SECTIONS.map((s) => forTilbydereFaqSectionHtml(s, faqLd)).join("\n  ")}${guideLinksBlock("opplevagent", { className: "ft-section pg-links" })}`;
   return forTilbyderePage({
     title: M.title,
     metaDesc: M.metaDesc,
@@ -11039,7 +11060,7 @@ router.get("/for-tilbydere", (_req: Request, res: Response) => {
   <section class="ft-section" aria-labelledby="ft-login-h">
     <h2 id="ft-login-h">Allerede tatt eierskap? Logg inn</h2>
     <p>Gå til profilsiden din (søk den opp over) og bruk «Logg inn»-knappen i «Bekreftet av eier»-kortet — så sender vi deg en ny innloggingslenke på e-post. Ingen passord å huske.</p>
-  </section>`;
+  </section>${guideLinksBlock("opplevagent", { className: "ft-section pg-links" })}`;
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Cache-Control", "public, max-age=3600");
   res.send(forTilbyderePage({
@@ -11238,6 +11259,10 @@ router.get("/for-tilbydere/finn", generalLimiter, (req: Request, res: Response) 
         isGardssalgSelfRegisterEnabled()
           ? `<p class="ft-register"><strong>Finner du ikke bedriften?</strong> <a href="${GARDSSALG_SELF_REGISTER_PATH}?navn=${encodeURIComponent(q)}">Registrer den</a>.</p>`
           : ""
+      }${
+        // «Produsentløftet» P4-4: «Vi lager profilen for deg» and «Tips oss»,
+        // for every kind of provider. "" while OPPLEVAGENT_PROFILE_REQUESTS_ENABLED is off.
+        opplevagentEntryLinksHtml({ selfRegisterPath: null, q })
       }</div>`
     : `<p class="count">${hits.length} treff — klikk «Er dette din bedrift?» på din egen oppføring for å ta eierskap.</p>
   <ul class="ft-hits">
@@ -11249,7 +11274,7 @@ ${hitCards}
     <h1>Finn bedriften din</h1>
     <p class="lede">Søk opp bedriften din og ta eierskap til profilen — <a href="/for-tilbydere">slik funker det</a>.</p>
   </header>
-  ${forTilbydereSearchForm(q)}
+  ${forTilbydereSearchForm(q, false)}
   ${resultBlock}`;
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.send(forTilbyderePage({
@@ -11267,6 +11292,21 @@ ${hitCards}
 // module; mounted here so it shares this router's host gate, page chrome and
 // 404. Flag off → both routes fall through to the 404 below (AC1).
 router.use(createGardssalgSelfRegisterRouter(forTilbyderePage));
+
+// «Produsentløftet» P4-4 (A2A dev-request 2026-12-15-produsentloftet-p4-sjekk-
+// og-lavere-terskel-inn): GET/POST /for-tilbydere/lag-profilen and
+// /for-tilbydere/tips, for every kind of provider. Mounted here for the same
+// reason as the registration above. OPPLEVAGENT_PROFILE_REQUESTS_ENABLED off
+// → both fall through to the 404 below.
+router.use(createProfileRequestsRouter("opplevagent", (o) => forTilbyderePage({
+  title: `${o.title} | Opplevagent`,
+  metaDesc: o.title,
+  robotsMeta: `<meta name="robots" content="noindex, nofollow">`,
+  canonical: "",
+  jsonLd: "",
+  main: `<nav class="breadcrumb" aria-label="Brødsmulesti"><a href="/">Forsiden</a> · <a href="/for-tilbydere">For tilbydere</a></nav>\n${o.main}`,
+  extraCss: o.css,
+})));
 
 // ═══════════════════════════════════════════════════════════
 // GET /kontakt — public contact form (opplevagent.no)
@@ -11613,6 +11653,30 @@ export function buildOpplevagentMcpGuideFaqJsonLd(lang: Lang, url: string, tools
     })),
   };
 }
+
+// GET /guide-bli-funnet-av-ai — the guide for providers («Produsentløftet»
+// P5-4, A2A dev-request 2026-12-15-produsentloftet-p5-ai-flatene-svarer-
+// produsenter). Behind PRODUSENTGUIDER_ENABLED: off (default) => next(), so
+// the address gets the site's 404 as before the guide existed. Norwegian only.
+// Text: produsentguider-tekster.ts. In the «For tilbydere» page shell.
+router.get(guidePaths("opplevagent"), (req: Request, res: Response, next: NextFunction) => {
+  if (!isProdusentguiderEnabled()) return next();
+  const guide = guideByPath("opplevagent", req.path);
+  if (!guide) return next();
+  if (req.lang === "en") return res.redirect(302, guide.path);
+  const canonical = `${baseUrl()}${guide.path}`;
+  res.setHeader("Content-Type", "text/html; charset=utf-8");
+  res.setHeader("Cache-Control", "public, max-age=3600");
+  res.send(forTilbyderePage({
+    title: `${guide.title} | Opplevagent`,
+    metaDesc: guide.metaDescription,
+    robotsMeta: `<meta name="robots" content="index, follow">`,
+    canonical: `<link rel="canonical" href="${escapeHtml(canonical)}">`,
+    jsonLd: jsonLdScriptTag(guideFaqJsonLd(guide, canonical)),
+    main: renderGuideContent(guide, { layout: "ft", aboutPage: true }),
+    extraCss: guideCss("ft"),
+  }));
+});
 
 router.get("/guide-opplevelser-mcp", (req: Request, res: Response) => {
   const url = baseUrl();

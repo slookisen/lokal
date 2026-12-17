@@ -57625,6 +57625,29 @@ runSerial(async () => {
   }
 });
 
+// «Produsentløftet» P5 (dev-request 2026-12-15-produsentloftet-p5-ai-flatene-svarer-produsenter):
+// the section for producers in /llms.txt on both sites (AK1), the addition to
+// the server instructions over a real MCP session and against the stored
+// contract (AK2), the agent card's register skill, the four guides (AK4) and
+// the weekly search report's row per guide. Swaps the shared DB singleton and
+// the experiences modules for its own, sets its flags, and restores all of
+// them in its finally.
+runSerial(async () => {
+  console.log("\n── produsentloftet-p5 (AI-flatene svarer produsenter) ──");
+  try {
+    const { runProdusentloftetP5Tests } = require("../src/routes/produsentloftet-p5.test") as
+      typeof import("../src/routes/produsentloftet-p5.test");
+    const r = await runProdusentloftetP5Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("produsentloftet-p5: " + f);
+    console.log(`  produsentloftet-p5: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("produsentloftet-p5: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // A2A dev-request 2026-12-04-kryssplattform-lik-epost-sperrer-begge-veier, S2
 // (AK3): GET /admin/cross-platform-overlap — READ-ONLY pairing of RFB and
 // Opplevagent cold sends to the same producer (ids, match kind, dates only).
@@ -57713,6 +57736,28 @@ runSerial(async () => {
   }
 });
 
+// «Produsentløftet» P4 (dev-request 2026-12-15-produsentloftet-p4-sjekk-og-lavere-terskel-inn):
+// the check on /selger (the card is lokal_info's answer, AK1/AK2), the two
+// forms on both sites over real HTTP, the queue and its age in the morning
+// report (AK3–AK6), and selger.html's script against a fake page. Swaps the
+// shared DB singleton for its own in-memory DB, sets its flags, ADMIN_KEY and
+// the e-mail service's sendRaw, and restores all of them in its finally.
+runSerial(async () => {
+  console.log("\n── produsentloftet-p4 (sjekken og veiene inn) ──");
+  try {
+    const { runProdusentloftetP4Tests } = require("../src/routes/produsentloftet-p4.test") as
+      typeof import("../src/routes/produsentloftet-p4.test");
+    const r = await runProdusentloftetP4Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("produsentloftet-p4: " + f);
+    console.log(`  produsentloftet-p4: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("produsentloftet-p4: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // POST /admin/runs (2026-12-13): validateEnvelope() rejects an empty or
 // prefix-only run_id ("experiences-harvest-") and a present-but-empty
 // started_at; a missing started_at stays accepted. Pure, no DB.
@@ -57729,6 +57774,27 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("admin-runs-validate-envelope: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// A2A dev-request 2026-12-15-produsentloftet-p3-synlighetsrapporten-ut: the
+// monthly owner report's send job (dry run, guards, ledger, control copy,
+// one-click unsubscribe, the two additions in the template). Own in-memory
+// DB behind the routes' seams, injected sender and MX lookup, env restored in
+// its finally — runSerial.
+runSerial(async () => {
+  console.log("\n── owner-monthly-report-job (Produsentløftet P3) ──");
+  try {
+    const { runOwnerMonthlyReportJobTests } = require("../src/services/owner-monthly-report-job.test") as
+      typeof import("../src/services/owner-monthly-report-job.test");
+    const r = await runOwnerMonthlyReportJobTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("owner-monthly-report-job: " + f);
+    console.log(`  owner-monthly-report-job: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-monthly-report-job: unexpected error: " + String(err?.message || err));
   }
 });
 

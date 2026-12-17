@@ -54,7 +54,9 @@ import mcpRoutes from "./routes/mcp";
 import { mcpIpEmergencyBrakeLimiter, mcpPrimaryLimiter, mcpCartToolLimiter } from "./middleware/mcp-rate-limit";
 import { installClientIp, resolveClientIpConfig } from "./middleware/client-ip";
 import { installClientHeaders, resolveClientHeadersConfig } from "./middleware/client-headers";
-import seoRoutes from "./routes/seo";
+import seoRoutes, { rfbProfileRequestPage } from "./routes/seo";
+import rfbAiSjekkRoutes, { serveSelgerWithFlags } from "./routes/rfb-ai-sjekk";
+import { adminProfileRequestsRouter, createProfileRequestsRouter } from "./routes/profile-requests";
 import discoveryRoutes from "./routes/discovery";
 import conversationUiRoutes from "./routes/conversation-ui";
 import agentReadinessRoutes from "./routes/agent-readiness";
@@ -173,6 +175,7 @@ import adminAgentsProductsTabCleanupRoutes from "./routes/admin-agents-products-
 import adminAgentsDeactivateRoutes from "./routes/admin-agents-deactivate";
 import ownerPreviewRoutes, { ownerPreviewAdminRouter } from "./routes/owner-preview";
 import adminOwnerReportPreviewRoutes from "./routes/admin-owner-report-preview";
+import adminOwnerMonthlyReportRoutes from "./routes/admin-owner-monthly-report";
 import adminOwnerMilestonePreviewRoutes from "./routes/admin-owner-milestone-preview";
 import adminOwnerChangesPreviewRoutes from "./routes/admin-owner-changes-preview";
 import adminOwnerInterestRoutes, { ownerInterestListRouter as adminOwnerInterestListRoutes } from "./routes/admin-owner-interest";
@@ -707,6 +710,12 @@ app.get("/selger.html", trackSelgerHtmlOpen);
 // static root itself) got 301'd to /en/ … which the trailing-slash middleware
 // above bounces straight back: an infinite /en ⇄ /en/ loop. public/ is flat,
 // so directory redirects are never wanted here.
+// «Produsentløftet» P4 (A2A dev-request 2026-12-15-produsentloftet-p4-sjekk-
+// og-lavere-terskel-inn): while RFB_AI_SJEKK_ENABLED or
+// RFB_PROFILE_REQUESTS_ENABLED is on, /selger is the same file with one line
+// in <head> that tells its script which of the two is on. Both off (default):
+// the handler calls next() and express.static below serves the file as before.
+app.get(["/selger", "/selger.html"], serveSelgerWithFlags);
 app.use(express.static(path.join(__dirname, "public"), { extensions: ["html"], redirect: false }));
 
 // ─── Rate-limited routes ─────────────────────────────────────
@@ -798,6 +807,10 @@ app.use("/api/reservations", reservationRoutes);
 // Ids and counts only. adminLimiter applies via the /api/marketplace/admin
 // mount above; mounted before the marketplace router.
 app.use("/api/marketplace/admin/rfb-outreach-measurement", adminRfbOutreachMeasurementRoutes);
+// «Produsentløftet» P4-1: GET /api/marketplace/agents/:id/ai-sjekk (the card of
+// the check on /selger). Before marketplaceRoutes; RFB_AI_SJEKK_ENABLED off →
+// the request falls through and is answered as before (404).
+app.use("/api/marketplace", rfbAiSjekkRoutes);
 app.use("/api/marketplace", marketplaceRoutes);
 // Phase 0: product catalog feed + per-agent products (public) + backfill (admin)
 app.use("/api/marketplace/catalog", marketplaceCatalogRouter);
@@ -1180,6 +1193,10 @@ app.use("/admin/agents/:id/preview-link", adminLimiter, ownerPreviewAdminRouter)
 // GET /admin/agents/:id/owner-report-preview — S5-3 monthly owner report e-mail
 // template preview (read only, sends nothing). Mount BEFORE /admin/agents.
 app.use("/admin/agents/:id/owner-report-preview", adminLimiter, adminOwnerReportPreviewRoutes);
+// /admin/owner-monthly-report — Produsentløftet P3: the report's send job.
+// GET dry-run and status read only; POST run sends and needs
+// OWNER_MONTHLY_REPORT_SEND_ENABLED (routes/admin-owner-monthly-report.ts).
+app.use("/admin/owner-monthly-report", adminLimiter, adminOwnerMonthlyReportRoutes);
 // GET /admin/agents/:id/owner-milestone-preview — S5-5 milestone e-mail template
 // preview (read only, sends nothing). Mount BEFORE /admin/agents.
 app.use("/admin/agents/:id/owner-milestone-preview", adminLimiter, adminOwnerMilestonePreviewRoutes);
@@ -1187,6 +1204,9 @@ app.use("/admin/agents/:id/owner-milestone-preview", adminLimiter, adminOwnerMil
 // preview (read only, sends nothing). Mount BEFORE /admin/agents.
 app.use("/admin/agents/:id/owner-changes-preview", adminLimiter, adminOwnerChangesPreviewRoutes);
 app.use("/admin/agents", adminLimiter, adminAgentsRoutes);
+// «Produsentløftet» P4: the queue of profile requests and tips (list, close,
+// weekly numbers). X-Admin-Key; see routes/profile-requests.ts.
+app.use("/admin/profile-requests", adminLimiter, adminProfileRequestsRouter);
 app.use("/admin/outreach-ready-pool", adminLimiter, adminOutreachPoolRoutes);
 // orch-pr-20260614-3: suppression-gate candidates endpoint + sent-log backfill import
 app.use("/admin/outreach-candidates", adminLimiter, adminOutreachCandidatesRoutes);
@@ -1673,6 +1693,10 @@ app.use("/", conversationUiRoutes);
 
 // Public per-agent stats (powers visibility tiles + AI-conversation card on /produsent/<slug>)
 app.use("/", agentStatsRoutes);
+
+// «Produsentløftet» P4-2 / P4-3: GET/POST /lag-profilen and /tips-oss (Rett fra
+// Bonden). RFB_PROFILE_REQUESTS_ENABLED off → both fall through to the routes below.
+app.use("/", createProfileRequestsRouter("rfb", rfbProfileRequestPage));
 
 // SEO pages LAST — /:city is a catch-all wildcard
 app.use("/", discoveryRoutes);  // llms.txt, MCP server-card, agents.txt, openapi.json
@@ -3396,6 +3420,25 @@ if (process.env.RFB_DISABLE_ORDER_FOLLOWUPS !== "1") {
   });
   setTimeout(() => { void stockCheckTick(); }, 7 * 60_000);
   setInterval(stockCheckTick, 60 * 60_000);
+}
+
+// ─── Produsentløftet P3: the monthly owner report ───────────────────────────
+// A2A dev-request 2026-12-15-produsentloftet-p3-synlighetsrapporten-ut. Hourly
+// tick, registered only while OWNER_MONTHLY_REPORT_SEND_ENABLED is on (default
+// off: no timer, nothing sent). The tick itself sends only on days 2–10 of
+// the month, 08–18 Oslo time, the previous month's report, to owners not yet
+// in the ledger for that month (services/owner-monthly-report-job.ts).
+if (process.env.OWNER_MONTHLY_REPORT_SEND_ENABLED === "1" || process.env.OWNER_MONTHLY_REPORT_SEND_ENABLED === "true") {
+  const ownerReportTick = trackJob("owner-monthly-report", async () => {
+    try {
+      const { tickOwnerMonthlyReport } = await import("./services/owner-monthly-report-job");
+      await tickOwnerMonthlyReport();
+    } catch (err) {
+      console.error("[owner-report] tick failed:", err instanceof Error ? err.message : "error");
+    }
+  });
+  setTimeout(() => { void ownerReportTick(); }, 9 * 60_000);
+  setInterval(ownerReportTick, 60 * 60_000);
 }
 
 // ─── dev-request 2026-07-09-loop-dispatch-self-tick: dispatcher self-tick ───

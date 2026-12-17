@@ -47,6 +47,7 @@
  */
 
 import { mcpPackageVersion } from "../config/mcp-versions";
+import { withProducerInstructions } from "../services/produsent-ai-flater";
 import { isPlausibleNorwayCoord } from "../services/geo-distance";
 import { fylkeEquivalents, normaliseFylke } from "../services/norway-fylke";
 import { outsideNorwayPlace } from "../services/outside-norway";
@@ -468,6 +469,16 @@ export const OPPLEVAGENT_MCP_INSTRUCTIONS =
   "Opplevagent never takes payment: experiences are booked and paid with the provider, and a gårdssalg visit is " +
   "paid on arrival. It cannot confirm a booking: book_gardssalg sends a visit request that stays pending until " +
   "the producer answers by e-mail.";
+
+/**
+ * The instructions for a new MCP server. «Produsentløftet» P5-2: with
+ * PRODUSENT_INSTRUKS_ENABLED on, the answer to a provider who asks how to be
+ * found (T14) follows after them; off (default) => OPPLEVAGENT_MCP_INSTRUCTIONS
+ * itself (services/produsent-ai-flater.ts).
+ */
+export function opplevagentMcpInstructions(): string {
+  return withProducerInstructions(OPPLEVAGENT_MCP_INSTRUCTIONS, "opplevagent");
+}
 
 /** "kenya" -> "Kenya", "south africa" -> "South Africa"; coordinates pass through. */
 function displayPlace(place: string): string {
@@ -2576,7 +2587,7 @@ function buildOpplevagentMcpServer(): McpServer {
       "AI-discoverable marketplace of Norwegian experiences — curated, Brreg-verified activities " +
       "searchable by county, category, weather, season, and group size. / " +
       "Kuratert markedsplass for norske opplevelser, sokbar for AI-agenter.",
-  }, { instructions: OPPLEVAGENT_MCP_INSTRUCTIONS, maxToolInputElements: MCP_MAX_TOOL_INPUT_ELEMENTS });
+  }, { instructions: opplevagentMcpInstructions(), maxToolInputElements: MCP_MAX_TOOL_INPUT_ELEMENTS });
 }
 
 async function getOrCreateExperiencesSession(

@@ -49,6 +49,20 @@ Ingen e-post sendes. Alt appen ville sendt, ligger på `/testmiljo/epost`, nyest
 først, med emne, mottaker, innhold og tekstversjon. Lenkene i e-posten peker til
 testmiljøet. Listen ligger i `.testmiljo/outbox.jsonl` og tømmes ved nullstilling.
 
+### Månedsrapporten til eiere
+
+`/testmiljo/rapport` viser hvem som får månedsrapporten for forrige måned, med
+tallene hver eier får se, og hvorfor de andre ikke får den. Det er samme
+tørrkjøring som admin-ruten `GET /admin/owner-monthly-report/dry-run` gir i prod
+(admin-sidene svarer ikke i testmiljøet). «Se e-posten» viser e-posten for én
+produsent uten å sende den. Knappen «Send rapportene til e-postkassen» kjører
+sendejobben; e-postene havner på `/testmiljo/epost`, sammen med én kontrollkopi
+første gang. Avmeldingslenken i e-posten virker (testmiljøet lager en egen
+signeringsverdi ved hver oppstart, så en lenke fra forrige oppstart virker ikke).
+Seedingen gir «Testgården Nyeier» tall, søk og manglende varer, «Testgården
+Varebod» tall uten søk og uten mangler, og «Testgården Nettside» ingen tall.
+Flagget er `OWNER_MONTHLY_REPORT_SEND_ENABLED` (på i `testmiljo.env`, av i prod).
+
 ## Utgående kall
 
 Tjeneren får ikke koble til noe utenfor maskinen. Forsøk vises nederst på
@@ -87,6 +101,27 @@ av repoet. Prod leser den aldri, og testmiljøet leser ikke prod.
   der uten å stå på unntakslisten i testen (`FLAG_FILE_PROD_EXCEPTIONS` i
   `src/testmiljo/testmiljo.test.ts`, med en grunn). En PR som legger til et
   flagg, legger det også inn i `testmiljo.env`.
+
+## AI-flatene og guidene («Produsentløftet» P5)
+
+Tre flagg står på i «UNDER TEST»-blokken. Alle tre er av i prod, og tekstene er
+ikke godkjent ennå.
+
+- **`PRODUSENTGUIDER_ENABLED`:** fire guider. På Rett fra Bonden:
+  <http://rettfrabonden.localhost:3100/guide-bli-funnet-av-ai>,
+  `/guide-sju-opplysninger` og `/guide-reko-uten-nettside`. På Opplevagent:
+  <http://opplevagent.localhost:3100/guide-bli-funnet-av-ai>. Guidene står i
+  `sitemap.xml` og `llms.txt`, og lenkes fra «For tilbydere» (og fra «For
+  produsenter» når `FOR_PRODUSENTER_PAGE_ENABLED` står på). Lenken «Sjekk om du
+  står oppført» bærer `utm_source=produsentguide`, så besøkene kan telles.
+- **`PRODUSENT_AI_SVAR_ENABLED`:** avsnittet «For produsenter» i
+  <http://rettfrabonden.localhost:3100/llms.txt> og «For tilbydere» i
+  <http://opplevagent.localhost:3100/llms.txt>, og beskrivelsen av
+  `register-food-agent` i `/.well-known/agent-card.json`.
+- **`PRODUSENT_INSTRUKS_ENABLED`:** tillegget i instruksen AI-assistenter får
+  når de kobler seg til (`initialize` på `/mcp`). Resten av instruksen er som
+  før. I prod skal dette flagget ikke på før portalene til ChatGPT og Claude er
+  sjekket (akseptkriterium 5 i saken).
 
 ## Hva som ligger i testdataene
 
@@ -182,6 +217,27 @@ forblir kommende).
   eksempel `testmiljo-agent-<n>`, `testmiljo-ordre-<n>`, `testmiljo-claim-<n>` og
   `testmiljo-svar-<tilstand>`. De er oppdiktede og finnes bare i den lokale databasen. De
   er ikke gyldige i prod. Bruk dem aldri andre steder.
+
+## Sjekken, forespørsler og tips («Produsentløftet» P4)
+
+Tre flagg står på i «UNDER TEST»-blokken (`RFB_AI_SJEKK_ENABLED`,
+`RFB_PROFILE_REQUESTS_ENABLED`, `OPPLEVAGENT_PROFILE_REQUESTS_ENABLED`). Alle
+tre er av i prod, og tekstene er ikke godkjent ennå.
+
+- **Sjekken:** <http://rettfrabonden.localhost:3100/selger>. Søk på
+  «Testgården». Hvert treff har «Se kortet», som viser det AI-assistenter får
+  vite om profilen, hva som mangler, og «Ta over profilen». Et søk uten treff
+  gir de to veiene inn: «Registrer deg selv» og «La oss lage profilen for deg».
+- **Skjemaene:** `/lag-profilen` og `/tips-oss` på Rett fra Bonden,
+  `/for-tilbydere/lag-profilen` og `/for-tilbydere/tips` på Opplevagent.
+  Lenkene står nederst på sidene, under et tomt søk og på «For tilbydere».
+- **Køen:** <http://rettfrabonden.localhost:3100/testmiljo/foresporsler> viser
+  åpne og lukkede rader for begge plattformene. Der lukker du en rad, med eller
+  uten svar på e-post. Svaret havner i e-postkassen (`/testmiljo/epost`). Ingen
+  profil lages av køen: profilen lager du for hånd, og oppgir den når du lukker.
+- **Testdata:** fire rader ligger i køen fra start: en forespørsel som har
+  ventet over tre virkedager («Testgården Ventetid»), et ferskt tips, en
+  forespørsel på Opplevagent og en lukket rad.
 
 ## Øyeblikksbilder
 

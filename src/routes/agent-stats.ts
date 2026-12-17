@@ -75,7 +75,7 @@ export const PUBLIC_STATS_COUNT_FIELDS = ["humanViews", "aiViews", "aiBreakdown"
  * threshold.ts) and stats.public_counts not off. Otherwise the count fields
  * are left out and `publicCounts: false` says why; conversations stay.
  */
-function publicStatsPayload(payload: any, agentId: string, path: string): any {
+export function publicStatsPayload(payload: any, agentId: string, path: string): any {
   if (!payload || typeof payload !== "object") return payload;
   const choices = publicFieldChoices(agentId);
   // The gate counts the owner's «Sett» (no scraper/velocity filter); this
