@@ -46,3 +46,20 @@ export function aiDeliveriesTileFor(vertical: "dental" | "experiences", profileI
     return "";
   }
 }
+
+/**
+ * The count and the period the tile above shows, for the profile banner
+ * («Produsentløftet» P1-3): the same computation, so the banner and the tile
+ * cannot show different numbers. null at 0 or on any failure.
+ */
+export function aiDeliveriesCountFor(
+  vertical: "dental" | "experiences", profileId: string, lang: "nb" | "en" = "nb", nowMs: number = Date.now(),
+): { total: number; period: string } | null {
+  try {
+    const d = computeAiDeliveries(getDb(), vertical, profileId, TRAFFIC_YEAR_DAYS, nowMs);
+    if (!d || !(d.total > 0)) return null;
+    return { total: d.total, period: aiDeliveriesYearPeriodLabel(d.countingSince, nowMs, lang) };
+  } catch {
+    return null;
+  }
+}

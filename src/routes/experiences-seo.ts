@@ -38,7 +38,12 @@ import * as path from "path";
 import { analyticsService } from "../services/analytics-service";
 import { recordAiPageDelivery } from "../services/profile-ai-deliveries";
 import { recordAiProfileClick } from "../services/profile-ai-clicks";
-import { aiDeliveriesTileFor } from "../services/profile-ai-deliveries-tile";
+import { aiDeliveriesCountFor, aiDeliveriesTileFor } from "../services/profile-ai-deliveries-tile";
+import {
+  CLAIM_BANNER_REF, claimBannerPeriod, claimBannerText, fillClaimBannerCount, fillLoftetStats, isProdusentloftetEnabled,
+  LOFTET_GREETING_CSS, loftetGreetingHtml, loftetText, loftetTopText, SLIK_RANGERER_VI_PATH,
+} from "../services/produsentloftet";
+import { renderSlikRangererViOpplevagent, slikRangererViMeta } from "./slik-rangerer-vi";
 import { aiClicksTileFor } from "../services/profile-ai-clicks-tile";
 import { TRAFFIC_YEAR_KEYS, trafficYearCell, trafficYearLangOf, type TrafficYear, type TrafficYearKey } from "../services/traffic-year-compute";
 import { filterQueryText } from "../services/search-tracking";
@@ -725,7 +730,8 @@ function oaSiteFooter(opts: { lang?: Lang } = {}): string {
            the page itself is Norwegian, so an EN footer link would promise a
            translation that does not exist (same honesty rule the rest of this
            file follows for language). -->
-      ${lang !== "no" ? "" : `<a href="/slik-fungerer-det">Slik fungerer det</a>`}
+      ${lang !== "no" ? "" : `<a href="/slik-fungerer-det">Slik fungerer det</a>`}${lang === "no" && isProdusentloftetEnabled() ? `
+      <a href="${SLIK_RANGERER_VI_PATH}">Slik rangerer vi</a>` : ""}
       <a href="/kontakt">${lang === "en" ? "Contact us" : lang === "sv" ? "Kontakta oss" : "Kontakt oss"}</a>
     </div>
     <div class="footer-col">
@@ -2945,6 +2951,8 @@ function buildExperiencesSitemapXml(): string {
     // noindex,follow (its own meta tag) and deliberately NOT listed here.
     { p: "/for-tilbydere", freq: "monthly", pri: "0.6" },
     { p: "/slik-fungerer-det", freq: "monthly", pri: "0.6" },
+    // «Slik rangerer vi» («Produsentløftet» P1-2): only while the page exists.
+    ...(isProdusentloftetEnabled() ? [{ p: SLIK_RANGERER_VI_PATH, freq: "monthly", pri: "0.5" }] : []),
     { p: "/guide-opplevelser-mcp", freq: "monthly", pri: "0.6" },
     // The guide for providers, while PRODUSENTGUIDER_ENABLED is on.
     ...guideSitemapPaths("opplevagent").map((p) => ({ p, freq: "monthly", pri: "0.6" })),
@@ -7086,7 +7094,7 @@ ${switcherOn ? oaSiteNav({ active: "gardssalg", lang, path: noPath, switcher: tr
         <a class="gc-claim-cta" href="/kategori/gardssalg/eier/${encodeURIComponent(slug)}/portal" style="display:block;text-align:center;background:transparent;color:#0f5a50;font-weight:600;padding:8px 14px;border:1px solid #0f5a50;border-radius:var(--r-pill);font-size:.86rem">Logg inn</a>`
           : `<p style="font-size:.86rem;color:var(--ink-soft);margin:0 0 10px">Eieren har bekreftet informasjonen på e-post.</p>
         <a class="gc-claim-cta" href="/kategori/gardssalg/eier/${encodeURIComponent(slug)}" style="display:block;text-align:center;background:#fff;color:#0f5a50;font-weight:700;padding:10px 14px;border:1px solid #0f5a50;border-radius:var(--r-pill);font-size:.9rem">Ta over profilen</a>`}
-      </div>` : `<div class="aside-card">
+      </div>` : isProdusentloftetEnabled() ? gardssalgClaimBannerLoftetHtml(String(provider.id), String(provider.navn || ""), slug, uiLang === "en" ? "en" : "no") : `<div class="aside-card">
         <h2>Driver du dette stedet?</h2>
         <p style="font-size:.86rem;color:var(--ink-soft);margin:0 0 10px">Ta over profilen og rediger informasjon, produkter og reservasjoner selv.</p>
         <a class="gc-claim-cta" href="/kategori/gardssalg/eier/${encodeURIComponent(slug)}" style="display:block;text-align:center;background:#fff;color:#0f5a50;font-weight:700;padding:10px 14px;border:1px solid #0f5a50;border-radius:var(--r-pill);font-size:.9rem">Er dette din bedrift?</a>
@@ -10540,11 +10548,11 @@ const LEGAL_CSS = `@import url('https://fonts.googleapis.com/css2?family=Outfit:
 // I-P (MCP2-05), by /personvern and /vilkar: those answer on several paths
 // (/privacy, /terms, /tos …) and are linked from both languages, so every
 // alias names the one URL the connector packs and the footer use.
-function legalPage(title: string, bodyHtml: string, seo?: { canonicalPath: string; metaDesc: string }): string {
+function legalPage(title: string, bodyHtml: string, seo?: { canonicalPath: string; metaDesc: string; plainFooter?: boolean }): string {
   const seoTags = seo
     ? `<meta name="description" content="${escapeHtml(seo.metaDesc)}"><link rel="canonical" href="${escapeHtml(`${baseUrl()}${seo.canonicalPath}`)}">`
     : "";
-  return `<!DOCTYPE html><html lang="no"><head><meta charset="utf-8"><title>${title} — Opplevagent</title><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="index, follow">${seoTags}<link rel="icon" type="image/svg+xml" href="/favicon.svg">${pwaHeadTags()}<style>${LEGAL_CSS}</style></head><body>${bodyHtml}<footer>Opplevagent &middot; <a href="/">opplevagent.no</a> &middot; <a href="/personvern">Personvern</a> &middot; <a href="/vilkar">Vilkår</a> &middot; <a href="/.well-known/agent-card.json">Agent Card</a><div class="legal-company">${companyFooterLineHtml("nb", { contactHref: "/kontakt" })}</div></footer></body></html>`;
+  return `<!DOCTYPE html><html lang="no"><head><meta charset="utf-8"><title>${title} — Opplevagent</title><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="index, follow">${seoTags}<link rel="icon" type="image/svg+xml" href="/favicon.svg">${pwaHeadTags()}<style>${LEGAL_CSS}</style></head><body>${bodyHtml}<footer>Opplevagent &middot; <a href="/">opplevagent.no</a> &middot; <a href="/personvern">Personvern</a> &middot; <a href="/vilkar">Vilkår</a>${seo?.plainFooter ? "" : ` &middot; <a href="/.well-known/agent-card.json">Agent Card</a>`}<div class="legal-company">${companyFooterLineHtml("nb", { contactHref: "/kontakt" })}</div></footer></body></html>`;
 }
 
 router.get(["/privacy", "/privacy-policy", "/personvern"], (_req: Request, res: Response) => {
@@ -10818,7 +10826,11 @@ function forTilbydereSearchForm(currentQ: string, waysIn: boolean = true): strin
 // FOR_TILBYDERE_FAQ_ENABLED (#ta-over), so the strings live in one place.
 // Interpolated at the same indentation as before, so the old page's HTML is
 // byte-identical.
-const FOR_TILBYDERE_STEPS_HTML = `<div class="ft-steps">
+const forTilbydereStepsHtml = (): string => {
+  // While «Produsentløftet» is on, the button on the profile reads «Ta over
+  // profilen» (gardssalgClaimBannerLoftetCard), so step 2 names that button.
+  const button = isProdusentloftetEnabled() ? "Ta over profilen" : "Er dette din bedrift?";
+  return `<div class="ft-steps">
       <div class="ft-step">
         <span class="n" aria-hidden="true">1</span>
         <h3>Finn profilen din</h3>
@@ -10826,8 +10838,8 @@ const FOR_TILBYDERE_STEPS_HTML = `<div class="ft-steps">
       </div>
       <div class="ft-step">
         <span class="n" aria-hidden="true">2</span>
-        <h3>Klikk «Er dette din bedrift?»</h3>
-        <p>På profilsiden finner du knappen «Er dette din bedrift?». Den starter overtakelsen — ingen registrering eller passord.</p>
+        <h3>Klikk «${button}»</h3>
+        <p>På profilsiden finner du knappen «${button}». Den starter overtakelsen — ingen registrering eller passord.</p>
       </div>
       <div class="ft-step">
         <span class="n" aria-hidden="true">3</span>
@@ -10835,7 +10847,102 @@ const FOR_TILBYDERE_STEPS_HTML = `<div class="ft-steps">
         <p>Vi sender en magisk innloggingslenke til adressen som er registrert for bedriften hos Brønnøysundregistrene eller på bedriftens egen nettside. Klikk lenken — ferdig verifisert.</p>
       </div>
     </div>`;
+};
 const FOR_TILBYDERE_STEPS_NOTE_HTML = `<p style="font-size:.86rem;color:var(--mist);max-width:64ch">E-postverifiseringen er hele sikkerheten: bare den som har tilgang til bedriftens registrerte adresse kan ta eierskap. Har du ikke tilgang til den adressen, hjelper vi deg manuelt på <a href="mailto:kontakt@opplevagent.no">kontakt@opplevagent.no</a>.</p>`;
+
+// ─── «Produsentløftet» on Opplevagent (A2A dev-request 2026-12-15-
+// produsentloftet-p1-loftet-og-tekstene) ────────────────────────────────────
+// Everything below is shown only while PRODUSENTLOFTET_ENABLED is on; each
+// helper returns "" (or the old value) while it is off, so both «For
+// tilbydere» pages and the gårdssalg profile are byte-identical to before.
+// The texts are in services/produsentloftet.ts and are not approved until
+// Daniel has approved them.
+
+/**
+ * T4 (P1-3): the card on a gårdssalg profile nobody has taken over. With the
+ * profile's own «Med i AI-søk» number when it has at least one, read by the
+ * same computation as the tile higher up on the page (aiDeliveriesCountFor),
+ * so number and period are the same. The button carries `ref=profilbanner`,
+ * so the click is counted (services/claim-banner-clicks.ts).
+ */
+function gardssalgClaimBannerLoftetHtml(providerId: string, navn: string, slug: string, lang: "no" | "en"): string {
+  return gardssalgClaimBannerLoftetCard(navn, slug, lang, aiDeliveriesCountFor("experiences", providerId, lang === "en" ? "en" : "nb"));
+}
+
+/** The card itself, from the count the tile shows (`null` = no number to show: the headline without one). */
+export function gardssalgClaimBannerLoftetCard(navn: string, slug: string, lang: "no" | "en", d: { total: number; period: string } | null): string {
+  const tx = claimBannerText(lang, navn);
+  const headline = d
+    ? fillClaimBannerCount(tx, d.total, d.total.toLocaleString(lang === "en" ? "en-GB" : "nb"), claimBannerPeriod(lang, d.period))
+    : tx.plain;
+  return `<div class="aside-card" data-loftet="banner">
+        <h2>${escapeHtml(headline)}</h2>
+        <p style="font-size:.86rem;color:var(--ink-soft);margin:0 0 10px">${escapeHtml(tx.body)}</p>
+        <a class="gc-claim-cta" href="/kategori/gardssalg/eier/${encodeURIComponent(slug)}?ref=${CLAIM_BANNER_REF}" style="display:block;text-align:center;background:#fff;color:#0f5a50;font-weight:700;padding:10px 14px;border:1px solid #0f5a50;border-radius:var(--r-pill);font-size:.9rem">${escapeHtml(tx.button)}</a>
+      </div>`;
+}
+
+/** The page heading's tag on «For tilbydere»: the T6 top takes the `<h1>` while the flag is on. */
+function forTilbydereTitleTag(): "h1" | "h2" {
+  return isProdusentloftetEnabled() ? "h2" : "h1";
+}
+
+/**
+ * T6 (P1-4): the top of «For tilbydere», above today's content. Opplevagent
+ * has no separate log-in page (the owner logs in from the profile), so there
+ * is one button: to the search for your own business. The count line is the
+ * front page's own «Med i AI-søk» number, and is left out at 0 or when the
+ * number cannot be read.
+ */
+function forTilbydereLoftetTop(): string {
+  if (!isProdusentloftetEnabled()) return "";
+  const top = loftetTopText("opplevagent", "no");
+  let stats = "";
+  try {
+    const year = getOaHomeCounters().year;
+    if (year && year.aiDeliveries.value > 0) {
+      const cell = trafficYearCell(year, "aiDeliveries", "nb", "nb-NO");
+      stats = `
+    <p class="pl-topp-stats" data-loftet="tall">${escapeHtml(fillLoftetStats(top, year.aiDeliveries.value, cell.value, cell.period))}</p>`;
+    }
+  } catch { /* the line is left out */ }
+  return `
+  <header class="head pl-topp" data-loftet="topp">
+    <h1>${escapeHtml(top.lead)}</h1>
+    <p class="lede">${escapeHtml(top.body)}</p>
+    <ol class="pl-topp-steps">${top.steps.map((st) => `
+      <li><b>${escapeHtml(st.title)}</b> ${escapeHtml(st.text)}</li>`).join("")}
+    </ol>
+    <p class="pl-topp-price" data-loftet="pris">${escapeHtml(top.price)}</p>
+    <p class="pl-topp-cta"><a class="pl-topp-btn" href="/for-tilbydere/finn">${escapeHtml(top.checkButton)}</a></p>${stats}
+  </header>`;
+}
+
+/** T2 (P1-5): the greeting at the bottom of «For tilbydere». */
+function forTilbydereLoftetGreeting(): string {
+  return isProdusentloftetEnabled() ? `
+  ${loftetGreetingHtml("opplevagent", "no", "ft-hilsen-h")}` : "";
+}
+
+/** The look of the two blocks above; "" while the flag is off. */
+function forTilbydereLoftetCss(): string {
+  if (!isProdusentloftetEnabled()) return "";
+  return `
+  .pl-topp{padding:10px 0 4px}
+  .pl-topp-steps{list-style:none;counter-reset:pl;display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin:18px 0 6px}
+  .pl-topp-steps li{counter-increment:pl;background:var(--surface);border:1px solid var(--line);border-radius:var(--r-md);padding:16px;font-size:.93rem;color:var(--ink-soft);box-shadow:var(--sh-sm)}
+  .pl-topp-steps li::before{content:counter(pl);display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;margin-right:8px;border-radius:50%;background:var(--fjord-800);color:#fff;font-weight:800;font-size:.85rem}
+  .pl-topp-steps li b{color:var(--fjord-900)}
+  .pl-topp-price{font-size:1.15rem;font-weight:800;color:var(--fjord-900);margin:16px 0 0}
+  .pl-topp-cta{margin:14px 0 0}
+  .pl-topp-btn{display:inline-flex;align-items:center;min-height:44px;background:var(--fjord-800);color:#fff;font-weight:700;padding:10px 20px;border-radius:var(--r-pill)}
+  .pl-topp-btn:hover{background:var(--fjord-700);text-decoration:none}
+  .pl-topp-stats{font-size:.9rem;color:var(--mist);margin:12px 0 0}
+  .ft-hero h2{font-size:1.5rem;font-weight:800;letter-spacing:-.015em;color:var(--fjord-900);margin-bottom:8px}
+  @media (max-width:640px){.pl-topp-steps{gap:8px;margin-top:12px}.pl-topp-steps li{padding:10px 12px}}
+${LOFTET_GREETING_CSS}  .pl-hilsen{margin-left:0;border-color:var(--line);background:var(--surface)}
+`;
+}
 
 // Shared head/body shell for the two pages — S1 chrome composition, same
 // BROWSE_CSS-then-OA_CHROME_CSS order as renderGardssalgCatalogPage().
@@ -10921,13 +11028,18 @@ function forTilbydereFaqSectionHtml(s: ForTilbydereSection, faqLd: object): stri
   let extra = "";
   if (s.id === "ta-over") {
     extra = `${forTilbydereSearchForm("")}
-    ${FOR_TILBYDERE_STEPS_HTML}
+    ${forTilbydereStepsHtml()}
     ${FOR_TILBYDERE_STEPS_NOTE_HTML}`;
   } else if (s.id === "sporsmal") {
     extra = renderForTilbydereFaqAccordion(faqPairsFromJsonLd(faqLd));
   }
   // Daniel's «Prisbudskapet», verbatim from owner-features/price-message.ts.
-  const price = s.id === "pris" ? `<p class="ftf-price" data-price-message="1">${escapeHtml(OPPLEVAGENT_PRICE_MESSAGE)}</p>` : "";
+  // «Produsentløftet» P1-1: the promise (T1) for the profile and for being
+  // found comes first while the flag is on; the price message for visits
+  // follows, unchanged.
+  const loftet = s.id === "pris" && isProdusentloftetEnabled()
+    ? `<p class="ftf-price" data-loftet="loftet">${escapeHtml(loftetText("no"))}</p>\n    ` : "";
+  const price = s.id === "pris" ? `${loftet}<p class="ftf-price" data-price-message="1">${escapeHtml(OPPLEVAGENT_PRICE_MESSAGE)}</p>` : "";
   const body = [price, paras, bullets, extra, links].filter((x) => x !== "").join("\n    ");
   return `<section class="ft-section ftf-sec" id="${escapeHtml(s.id)}" aria-labelledby="${escapeHtml(h)}">
     <h2 id="${escapeHtml(h)}">${escapeHtml(s.title)}</h2>
@@ -10965,13 +11077,13 @@ export function renderForTilbydereFaqPage(): string {
     .map((s) => `<li><a href="#${escapeHtml(s.id)}">${escapeHtml(s.menu)}</a></li>`)
     .join("")}</ul></nav>`;
   const main = `
-  <nav class="breadcrumb" aria-label="Brødsmulesti"><a href="/">Forsiden</a> · For tilbydere</nav>
+  <nav class="breadcrumb" aria-label="Brødsmulesti"><a href="/">Forsiden</a> · For tilbydere</nav>${forTilbydereLoftetTop()}
   <header class="head ft-hero">
-    <h1>${escapeHtml(M.h1)}</h1>
+    <${forTilbydereTitleTag()}>${escapeHtml(M.h1)}</${forTilbydereTitleTag()}>
     <p class="lede">${escapeHtml(M.lede)}</p>
   </header>
   ${menu}
-  ${FOR_TILBYDERE_SECTIONS.map((s) => forTilbydereFaqSectionHtml(s, faqLd)).join("\n  ")}${guideLinksBlock("opplevagent", { className: "ft-section pg-links" })}`;
+  ${FOR_TILBYDERE_SECTIONS.map((s) => forTilbydereFaqSectionHtml(s, faqLd)).join("\n  ")}${guideLinksBlock("opplevagent", { className: "ft-section pg-links" })}${forTilbydereLoftetGreeting()}`;
   return forTilbyderePage({
     title: M.title,
     metaDesc: M.metaDesc,
@@ -10979,7 +11091,7 @@ export function renderForTilbydereFaqPage(): string {
     canonical: `<link rel="canonical" href="${canonical}">`,
     jsonLd,
     main,
-    extraCss: FOR_TILBYDERE_FAQ_CSS,
+    extraCss: FOR_TILBYDERE_FAQ_CSS + forTilbydereLoftetCss(),
   });
 }
 
@@ -11012,9 +11124,9 @@ router.get("/for-tilbydere", (_req: Request, res: Response) => {
     .map((o) => jsonLdScriptTag(o))
     .join("\n");
   const main = `
-  <nav class="breadcrumb" aria-label="Brødsmulesti"><a href="/">Forsiden</a> · For tilbydere</nav>
+  <nav class="breadcrumb" aria-label="Brødsmulesti"><a href="/">Forsiden</a> · For tilbydere</nav>${forTilbydereLoftetTop()}
   <header class="head ft-hero">
-    <h1>For tilbydere</h1>
+    <${forTilbydereTitleTag()}>For tilbydere</${forTilbydereTitleTag()}>
     <p class="lede">Driver du et gårdsutsalg, bryggeri, sideri eller annet besøkssted som allerede står på Opplevagent? Profilen din er trolig her — ta eierskap til den, gratis, og hold informasjonen oppdatert selv.</p>
     <p style="font-size:.9rem;color:var(--ink-soft)">Lurer du på hva Opplevagent er og hvordan AI-assistenter bruker profilen din? Les <a href="/slik-fungerer-det">slik fungerer det</a>.</p>
   </header>
@@ -11027,7 +11139,7 @@ router.get("/for-tilbydere", (_req: Request, res: Response) => {
 
   <section class="ft-section" aria-labelledby="ft-steg-h">
     <h2 id="ft-steg-h">Slik tar du eierskap — tre steg</h2>
-    ${FOR_TILBYDERE_STEPS_HTML}
+    ${forTilbydereStepsHtml()}
     ${FOR_TILBYDERE_STEPS_NOTE_HTML}
   </section>
 
@@ -11051,7 +11163,7 @@ router.get("/for-tilbydere", (_req: Request, res: Response) => {
   <section class="ft-section" aria-labelledby="ft-login-h">
     <h2 id="ft-login-h">Allerede tatt eierskap? Logg inn</h2>
     <p>Gå til profilsiden din (søk den opp over) og bruk «Logg inn»-knappen i «Bekreftet av eier»-kortet — så sender vi deg en ny innloggingslenke på e-post. Ingen passord å huske.</p>
-  </section>${guideLinksBlock("opplevagent", { className: "ft-section pg-links" })}`;
+  </section>${guideLinksBlock("opplevagent", { className: "ft-section pg-links" })}${forTilbydereLoftetGreeting()}`;
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Cache-Control", "public, max-age=3600");
   res.send(forTilbyderePage({
@@ -11061,7 +11173,22 @@ router.get("/for-tilbydere", (_req: Request, res: Response) => {
     canonical: `<link rel="canonical" href="${canonical}">`,
     jsonLd,
     main,
+    extraCss: forTilbydereLoftetCss(),
   }));
+});
+
+// GET /slik-rangerer-vi — «Slik rangerer vi» («Produsentløftet» P1-2): how
+// search hits and lists are ordered on Opplevagent, written from the code
+// (routes/slik-rangerer-vi.ts, with a test that fails when the ordering gets
+// a new factor). Norwegian, like the other provider pages. While
+// PRODUSENTLOFTET_ENABLED is off the route passes on, and the site's own 404
+// answers as before.
+router.get(SLIK_RANGERER_VI_PATH, (_req: Request, res: Response, next: NextFunction) => {
+  if (!isProdusentloftetEnabled()) return next();
+  const meta = slikRangererViMeta("opplevagent", "no");
+  res.setHeader("Content-Type", "text/html; charset=utf-8");
+  res.setHeader("Cache-Control", "public, max-age=3600");
+  res.send(legalPage(escapeHtml(meta.title), renderSlikRangererViOpplevagent(), { canonicalPath: SLIK_RANGERER_VI_PATH, metaDesc: meta.description, plainFooter: true }));
 });
 
 // ═══════════════════════════════════════════════════════════

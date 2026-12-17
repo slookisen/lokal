@@ -572,6 +572,21 @@ function seedRfb(db: BetterSqlite3.Database): void {
     });
   }
 
+  // «Produsentløftet» P1-3 (A2A dev-request 2026-12-15-produsentloftet-p1-
+  // loftet-og-tekstene): the banner on a profile nobody has taken over shows
+  // the profile's own «Med i AI-søk» number when the profile shows public
+  // counts (20 views from people or more) and has at least one AI hit.
+  // «Testgården Uteneier» gets both: 37 views from people and 12 AI hits, ten
+  // days ago. The other profiles without an owner («Testgården Dublett»,
+  // «Testgården Låst») have neither, and show the banner without a number.
+  // «Testsideriet Uteneier» on Opplevagent gets 5 AI hits (the counts for all
+  // sites are in this database).
+  const statsDay = isoFromToday(-10).slice(0, 10);
+  insert(db, "agent_view_daily", { day: statsDay, agent_id: tid(1, 1), view_source: "direct", city: "", view_count: 37 });
+  insert(db, "profile_ai_deliveries", { vertical_id: "rfb", profile_id: tid(1, 1), day: statsDay, channel: "mcp", ai_vendor: "chatgpt", count: 9 });
+  insert(db, "profile_ai_deliveries", { vertical_id: "rfb", profile_id: tid(1, 1), day: statsDay, channel: "ai_page_profile", ai_vendor: "claude", count: 3 });
+  insert(db, "profile_ai_deliveries", { vertical_id: "experiences", profile_id: tid(6, 1), day: statsDay, channel: "mcp", ai_vendor: "chatgpt", count: 5 });
+
   // Resend webhook ledger (dev-request 2026-11-29-resend-hendelsespuls): a few
   // invented events from the last days, so GET /admin/resend-webhook/summary and
   // the digest's RESEND-PULS line have something to count in the test environment.

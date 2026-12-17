@@ -87,7 +87,10 @@ av repoet. Prod leser den aldri, og testmiljøet leser ikke prod.
   gårdssalg-dashbordet med adresseskjemaet, med
   `OWNER_FEATURES_ALLOWED_SUBJECTS` satt til eiernes faste id-er fra seedingen
   (unntatt «Testgården Gratispost», se under).
-  Du trenger ikke sette noe selv for å se dem.
+  Du trenger ikke sette noe selv for å se dem. Blokken slår også på
+  «Produsentløftet» (`PRODUSENTLOFTET_ENABLED=1`): siden «Slik rangerer vi»,
+  banneret på profiler uten eier, toppen av «For produsenter» og «For tilbydere»
+  og hilsenen «Hvorfor er dette gratis?».
 - **Navn som testen finner:** testen finner bare flagg med de vanlige navnemønstrene
   (`FLAG_NAME_RE` i `src/testmiljo/testmiljo.test.ts`: blant annet `*_ENABLED`,
   `*_DISABLED`, `*_LIVE`, `*_MODE`, `*_SYNC`, `ENABLE_*`, `DISABLE_*`, `SKIP_*`),
@@ -130,7 +133,10 @@ Alle e-postadresser er på `.invalid`-domener, alle navn er oppdiktet
 mens besøks- og hentetider regnes fra dagen seedingen kjører (så «kommende»
 forblir kommende).
 
-- **Rett fra Bonden** (`lokal.db`): profil uten eier · profil med ny eier og
+- **Rett fra Bonden** (`lokal.db`): profil uten eier («Testgården Uteneier», med 37
+  sidevisninger fra mennesker og 12 AI-treff, så banneret «Ta over profilen» viser
+  profilens eget tall når `PRODUSENTLOFTET_ENABLED` er på; de andre profilene uten
+  eier har ingen tall og viser banneret uten) · profil med ny eier og
   ingen varer · eier med varer og bestillinger (pending, confirmed, ready,
   completed, declined, cancelled) og sjekket profil (`verification_status =
   'verified'`), så «Ta imot bestillinger» kan slås på og bestillinger tas imot ·
@@ -146,7 +152,8 @@ forblir kommende).
   eieren står med vilje ikke i `OWNER_FEATURES_ALLOWED_SUBJECTS`: uten «Mine valg»
   viser `/eier/<id>/portal` kortet «Bestillinger» med teksten om at merket kommer
   når gården er bekreftet.
-- **Opplevagent gårdssalg** (`experiences.db`): produsent uten eier · eier uten
+- **Opplevagent gårdssalg** (`experiences.db`): produsent uten eier («Testsideriet
+  Uteneier», med 5 AI-treff i `lokal.db`, der tallene for alle sidene ligger) · eier uten
   forespørsler · eier med besøksforespørsler i alle tilstander koden kjenner
   (venter, bekreftet kommende, bekreftet passert, nytt tidspunkt foreslått,
   avslått, utløpt, kansellert, møtt, ikke møtt).

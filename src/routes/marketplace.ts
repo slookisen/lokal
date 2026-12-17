@@ -8,6 +8,7 @@ import { isDebioVerifiedValue, isOrganicClaimUmbrella, stripOrganicCategories } 
 import { textEntries } from "../utils/text-entries";
 import { geocodingService } from "../services/geocoding-service";
 import { getDb } from "../database/init";
+import { claimBannerWeeklyReport, type ClaimBannerWeek } from "../services/claim-banner-clicks";
 import { emailService } from "../services/email-service";
 import { deleteAgentProfileTranslations } from "../services/profile-translations";
 import { handleInboundEmailWebhook } from "../services/inbound-email-webhook";
@@ -5416,6 +5417,14 @@ router.get("/admin/claim-funnel", (req: Request, res: Response) => {
       verified_rate: rate(counts.verified, counts.started),
     }));
 
+  // «Produsentløftet» P1-3 / AK6: the profile banner week by week (clicks on
+  // its button, and claims started and verified with source 'profilbanner').
+  // Read-only; an empty list if the read fails.
+  let profile_banner: ClaimBannerWeek[] = [];
+  try {
+    profile_banner = claimBannerWeeklyReport(db);
+  } catch { /* empty */ }
+
   res.json({
     success: true,
     data: {
@@ -5430,6 +5439,7 @@ router.get("/admin/claim-funnel", (req: Request, res: Response) => {
         invited_to_opened_rate: rate(opened, invited),
       },
       by_source,
+      profile_banner,
       // "opened" only reflects /selger.html page-views recorded from the
       // orch-pr-20260714-claim-opened-instrumentation deploy forward — there
       // is no retroactive page-view data, so a low number early on is NOT

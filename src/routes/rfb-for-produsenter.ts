@@ -68,6 +68,7 @@ import { FRONT_PAGE_FAQ_ANCHOR } from "./front-page-faq";
 // while PRODUSENTGUIDER_ENABLED is on ("" while it is off).
 import { guideLinksBlock } from "./produsentguider";
 import { FOR_PRODUSENTER_PATH, forProdusenterSectionHref, isForProdusenterDemoEnabled, isForProdusenterPageEnabled, type ForProdusenterAnchor } from "./rfb-for-produsenter-anchors";
+import { fillLoftetStats, isProdusentloftetEnabled, LOFTET_GREETING_CSS, loftetGreetingHtml, loftetTopText, rfbPriceAnswer, SLIK_RANGERER_VI_PATH } from "../services/produsentloftet";
 
 // F2a: the facts module lives in owner-features/today-facts.ts; re-exported
 // so existing callers (tests, rfb-owner-refresh) keep importing it from here.
@@ -394,8 +395,34 @@ export const FOR_PRODUSENTER_DEMO_CSS = `
 
 /** The page's CSS: FOR_PRODUSENTER_CSS, plus the demo's only while FOR_PRODUSENTER_DEMO_ENABLED is on. */
 export function forProdusenterPageCss(env: NodeJS.ProcessEnv = process.env): string {
-  return isForProdusenterDemoEnabled(env) ? FOR_PRODUSENTER_CSS + FOR_PRODUSENTER_DEMO_CSS : FOR_PRODUSENTER_CSS;
+  const base = isForProdusenterDemoEnabled(env) ? FOR_PRODUSENTER_CSS + FOR_PRODUSENTER_DEMO_CSS : FOR_PRODUSENTER_CSS;
+  return isProdusentloftetEnabled(env) ? base + FOR_PRODUSENTER_LOFTET_CSS : base;
 }
+
+/**
+ * «Produsentløftet» (A2A dev-request 2026-12-15-produsentloftet-p1, P1-4 and
+ * P1-5): the look of the top (T6) and the greeting (T2). Added to the page's
+ * CSS only while PRODUSENTLOFTET_ENABLED is on. On a phone the three steps are
+ * a plain numbered list, so the price is not pushed far down the page.
+ */
+export const FOR_PRODUSENTER_LOFTET_CSS = `
+  .fp-loftet .fp-loftet-steps { max-width: 860px; margin: 24px auto 0; text-align: left; }
+  .fp-hero .fp-loftet-price { margin-top: 20px; font-size: 1.2rem; font-weight: 800; color: var(--charcoal); }
+  .fp-hero .fp-loftet-stats { margin-top: 16px; font-size: 0.92rem; }
+  .fp-loftet-intro { max-width: calc(70ch + 32px); margin: 0 auto; padding: 32px 16px 0; }
+  .fp-loftet-intro h2 { font-size: 1.4rem; font-weight: 800; color: var(--charcoal); margin-bottom: 6px; }
+  .fp-loftet-intro p { color: var(--g500); line-height: 1.7; }
+  @media (max-width: 768px) {
+    .fp-loftet .fp-loftet-steps { display: block; margin-top: 16px; }
+    .fp-loftet .fp-loftet-steps li { padding: 8px 0 8px 40px; border: 0; background: none; box-shadow: none; border-radius: 0; }
+    .fp-loftet .fp-loftet-steps li::before { top: 8px; left: 0; }
+    .fp-loftet .fp-loftet-steps li strong { display: inline; }
+  }
+${LOFTET_GREETING_CSS}  .fp-main .pl-hilsen { border-color: var(--g200); background: var(--white); }
+`;
+
+/** The question whose answer links to «Slik rangerer vi» while PRODUSENTLOFTET_ENABLED is on. */
+const PAID_PLACEMENT_Q = { no: "Kan jeg betale for å komme høyere opp?", en: "Can I pay to rank higher?" } as const;
 
 /** T11 limit sentences in English (the NO lines come from order-texts.ts ownerOrderLimitLines). */
 function orderLimitLinesEn(cfg: OrderLimitsConfig): string[] {
@@ -462,7 +489,10 @@ function levelsAnswer(lang: "no" | "en"): string {
     : `Det er to nivåer. ${parts.join(" ")}`;
 }
 
-function sectionsNo(f: ForProdusenterFacts, registry: OwnerFeatureEntry[] = OWNER_FEATURE_REGISTRY, demo = ""): Section[] {
+function sectionsNo(f: ForProdusenterFacts, registry: OwnerFeatureEntry[] = OWNER_FEATURE_REGISTRY, demo = "", env: NodeJS.ProcessEnv = process.env): Section[] {
+  // «Produsentløftet» (P1): three texts change while PRODUSENTLOFTET_ENABLED is on.
+  const pl = isProdusentloftetEnabled(env);
+  const ranking = localizedPath(SLIK_RANGERER_VI_PATH, "no");
   const tech = localizedPath("/teknologi", "no");
   const owners = localizedPath("/verifisert-av-eier", "no");
   const privacy = localizedPath("/personvern", "no");
@@ -504,11 +534,12 @@ function sectionsNo(f: ForProdusenterFacts, registry: OwnerFeatureEntry[] = OWNE
     {
       id: "synlighet", menu: "Synlighet", title: "Slik finner kundene deg",
       intro: `
-      <p>Profilen din vises på rettfrabonden.com, i søket og på sidene for stedet ditt. AI-assistenter kan også lese den. De tekniske detaljene står på <a href="${tech}">Hvordan det fungerer</a>.</p>`,
+      <p>Profilen din vises på rettfrabonden.com, i søket og på sidene for stedet ditt. AI-assistenter kan også lese den. De tekniske detaljene står på <a href="${tech}">Hvordan det fungerer</a>.</p>${pl ? `
+      <p>Rekkefølgen i søk og lister er forklart på <a href="${ranking}">Slik rangerer vi</a>.</p>` : ""}`,
       qa: [
-        { q: "Hvordan finner AI-assistenter meg?", a: "Vi har åpne grensesnitt (MCP, A2A og et API) som AI-assistenter som ChatGPT og Claude kan bruke når noen spør etter lokal mat. Profilsiden har også strukturerte data som søkemotorer og AI-tjenester kan lese." },
+        { q: "Hvordan finner AI-assistenter meg?", a: `Vi har åpne grensesnitt ${pl ? "" : "(MCP, A2A og et API) "}som AI-assistenter som ChatGPT og Claude kan bruke når noen spør etter lokal mat. Profilsiden har også strukturerte data som søkemotorer og AI-tjenester kan lese.` },
         { q: "Vises profilen på engelsk?", a: "Ja. Profilsiden finnes også på engelsk, og beskrivelsen kan være oversatt fra norsk." },
-        { q: "Kan jeg betale for å komme høyere opp?", a: "Nei. Ingen produsent betaler for plassering hos oss." },
+        { q: PAID_PLACEMENT_Q.no, a: "Nei. Ingen produsent betaler for plassering hos oss." },
       ],
     },
     {
@@ -636,7 +667,7 @@ function sectionsNo(f: ForProdusenterFacts, registry: OwnerFeatureEntry[] = OWNE
       id: "pris", menu: "Pris", title: "Hva koster det?",
       intro: "",
       qa: [
-        { q: "Hva koster det?", a: "Det koster ingenting i dag. Rett fra Bonden tar ingen avgift for profilen eller for bestillinger. Hvis vi vil innføre eller endre en avgift, varsler vi deg minst 30 dager før, og den gjelder bare hvis du godtar den." },
+        { q: "Hva koster det?", a: pl ? rfbPriceAnswer("no") : "Det koster ingenting i dag. Rett fra Bonden tar ingen avgift for profilen eller for bestillinger. Hvis vi vil innføre eller endre en avgift, varsler vi deg minst 30 dager før, og den gjelder bare hvis du godtar den." },
         { q: "Binder jeg meg til noe?", a: "Nei. Du kan slå av bestillinger når som helst, og du kan be oss slette profilen." },
       ],
     },
@@ -649,7 +680,9 @@ function sectionsNo(f: ForProdusenterFacts, registry: OwnerFeatureEntry[] = OWNE
   ];
 }
 
-function sectionsEn(f: ForProdusenterFacts, registry: OwnerFeatureEntry[] = OWNER_FEATURE_REGISTRY, demo = ""): Section[] {
+function sectionsEn(f: ForProdusenterFacts, registry: OwnerFeatureEntry[] = OWNER_FEATURE_REGISTRY, demo = "", env: NodeJS.ProcessEnv = process.env): Section[] {
+  const pl = isProdusentloftetEnabled(env);
+  const ranking = localizedPath(SLIK_RANGERER_VI_PATH, "en");
   const tech = localizedPath("/teknologi", "en");
   const owners = localizedPath("/verifisert-av-eier", "en");
   const privacy = localizedPath("/personvern", "en");
@@ -691,11 +724,12 @@ function sectionsEn(f: ForProdusenterFacts, registry: OwnerFeatureEntry[] = OWNE
     {
       id: "synlighet", menu: "Visibility", title: "How customers find you",
       intro: `
-      <p>Your profile is shown on rettfrabonden.com, in search and on the pages for your area. AI assistants can read it too. The technical details are on <a href="${tech}">How it works</a>.</p>`,
+      <p>Your profile is shown on rettfrabonden.com, in search and on the pages for your area. AI assistants can read it too. The technical details are on <a href="${tech}">How it works</a>.</p>${pl ? `
+      <p>The order in search and lists is explained on <a href="${ranking}">How we rank</a>.</p>` : ""}`,
       qa: [
-        { q: "How do AI assistants find me?", a: "We have open interfaces (MCP, A2A and an API) that AI assistants such as ChatGPT and Claude can use when someone asks for local food. The profile page also has structured data that search engines and AI services can read." },
+        { q: "How do AI assistants find me?", a: `We have open interfaces ${pl ? "" : "(MCP, A2A and an API) "}that AI assistants such as ChatGPT and Claude can use when someone asks for local food. The profile page also has structured data that search engines and AI services can read.` },
         { q: "Is my profile shown in English?", a: "Yes. The profile page is also available in English, and the description may be translated from Norwegian." },
-        { q: "Can I pay to rank higher?", a: "No. No producer pays for placement with us." },
+        { q: PAID_PLACEMENT_Q.en, a: "No. No producer pays for placement with us." },
       ],
     },
     {
@@ -823,7 +857,7 @@ function sectionsEn(f: ForProdusenterFacts, registry: OwnerFeatureEntry[] = OWNE
       id: "pris", menu: "Price", title: "What does it cost?",
       intro: "",
       qa: [
-        { q: "What does it cost?", a: "It costs nothing today. Rett fra Bonden charges no fee for your profile or for orders. If we want to introduce or change a fee, we will notify you at least 30 days in advance, and it only applies if you accept it." },
+        { q: "What does it cost?", a: pl ? rfbPriceAnswer("en") : "It costs nothing today. Rett fra Bonden charges no fee for your profile or for orders. If we want to introduce or change a fee, we will notify you at least 30 days in advance, and it only applies if you accept it." },
         { q: "Am I tied to anything?", a: "No. You can switch off orders at any time, and you can ask us to delete your profile." },
       ],
     },
@@ -836,14 +870,14 @@ function sectionsEn(f: ForProdusenterFacts, registry: OwnerFeatureEntry[] = OWNE
   ];
 }
 
-function sectionsFor(lang: Lang, facts: ForProdusenterFacts, registry: OwnerFeatureEntry[] = OWNER_FEATURE_REGISTRY, demo = ""): Section[] {
-  return lang === "en" ? sectionsEn(facts, registry, demo) : sectionsNo(facts, registry, demo);
+function sectionsFor(lang: Lang, facts: ForProdusenterFacts, registry: OwnerFeatureEntry[] = OWNER_FEATURE_REGISTRY, demo = "", env: NodeJS.ProcessEnv = process.env): Section[] {
+  return lang === "en" ? sectionsEn(facts, registry, demo, env) : sectionsNo(facts, registry, demo, env);
 }
 
 /** The one FAQPage node for the page: every section's Q/A, in page order. */
-export function buildForProdusenterFaqLd(lang: Lang, canonicalUrl: string, facts: ForProdusenterFacts = currentForProdusenterFacts(), registry: OwnerFeatureEntry[] = OWNER_FEATURE_REGISTRY): object {
+export function buildForProdusenterFaqLd(lang: Lang, canonicalUrl: string, facts: ForProdusenterFacts = currentForProdusenterFacts(), registry: OwnerFeatureEntry[] = OWNER_FEATURE_REGISTRY, env: NodeJS.ProcessEnv = process.env): object {
   // The demo (F2c-2) is not a Q/A and never goes into the JSON-LD.
-  const pairs = sectionsFor(lang, facts, registry).flatMap((s) => s.qa);
+  const pairs = sectionsFor(lang, facts, registry, "", env).flatMap((s) => s.qa);
   return {
     "@context": "https://schema.org",
     "@type": "FAQPage",
@@ -858,11 +892,16 @@ export function buildForProdusenterFaqLd(lang: Lang, canonicalUrl: string, facts
   };
 }
 
-/** Visible Q/A for one section; every question and answer is escaped. Exported for the escaping test. */
-export function renderForProdusenterQa(pairs: FaqPair[]): string {
+/**
+ * Visible Q/A for one section; every question and answer is escaped. Exported
+ * for the escaping test. `after` (optional) returns trusted HTML placed after
+ * an answer, inside the same `<details>`: the link to «Slik rangerer vi» under
+ * the answer about paid placement. The JSON-LD answer stays plain text.
+ */
+export function renderForProdusenterQa(pairs: FaqPair[], after?: (pair: FaqPair) => string): string {
   if (pairs.length === 0) return "";
   return `<div class="fp-faq">${pairs.map((p) =>
-    `<details class="fp-qa"><summary>${esc(p.q)}</summary><p>${esc(p.a)}</p></details>`).join("")}</div>`;
+    `<details class="fp-qa"><summary>${esc(p.q)}</summary><p>${esc(p.a)}</p>${after ? after(p) : ""}</details>`).join("")}</div>`;
 }
 
 // F2b: the section menu follows the reader. The current section is the last
@@ -1016,6 +1055,12 @@ export interface ForProdusenterPage {
 export interface ForProdusenterRenderOptions {
   registry?: OwnerFeatureEntry[];
   env?: NodeJS.ProcessEnv;
+  /**
+   * «Produsentløftet» T6: the site's own «Med i AI-søk» count for the line
+   * under the buttons, read by the route from the same snapshot as the front
+   * page's counter. Left out (or count 0): the line is not shown.
+   */
+  loftetStats?: { count: number; countText: string; period: string };
 }
 
 /** Pure render: the page body and its FAQPage JSON-LD (visible Q/A read back from that object). */
@@ -1025,8 +1070,13 @@ export function renderForProdusenterPage(lang: Lang, canonicalUrl: string, facts
   // F2c-2: the «Mine valg» demo, only while FOR_PRODUSENTER_DEMO_ENABLED is on
   // ("" otherwise, so the page is byte-identical to the page without it).
   const demo = isForProdusenterDemoEnabled(opts.env) ? renderForProdusenterDemo(en ? "en" : "no", facts, registry) : "";
-  const sections = sectionsFor(lang, facts, registry, demo);
-  const faqLd = buildForProdusenterFaqLd(lang, canonicalUrl, facts, registry);
+  // «Produsentløftet» (P1-4, P1-5): off = the page is byte-identical to before.
+  const loftet = isProdusentloftetEnabled(opts.env);
+  const sections = sectionsFor(lang, facts, registry, demo, opts.env);
+  const faqLd = buildForProdusenterFaqLd(lang, canonicalUrl, facts, registry, opts.env);
+  const rankingLink = (p: FaqPair): string => p.q === PAID_PLACEMENT_Q[en ? "en" : "no"]
+    ? `<p>${en ? "Read more in" : "Les mer i"} <a href="${localizedPath(SLIK_RANGERER_VI_PATH, lang)}">${en ? "How we rank" : "Slik rangerer vi"}</a>.</p>`
+    : "";
   // AC4: the visible Q/A come from the JSON-LD object itself, in order.
   const fromLd = faqPairsFromJsonLd(faqLd);
   let at = 0;
@@ -1036,7 +1086,7 @@ export function renderForProdusenterPage(lang: Lang, canonicalUrl: string, facts
     return `
     <section class="fp-sec" id="${s.id}" aria-labelledby="fp-h-${s.id}">
       <h2 id="fp-h-${s.id}">${esc(s.title)}</h2>${s.intro}
-      ${renderForProdusenterQa(pairs)}
+      ${loftet ? renderForProdusenterQa(pairs, rankingLink) : renderForProdusenterQa(pairs)}
     </section>`;
   }).join("");
   const menu = `
@@ -1054,18 +1104,47 @@ export function renderForProdusenterPage(lang: Lang, canonicalUrl: string, facts
         <a class="fp-btn" href="${SELGER_LOGIN}">${esc(en ? "Log in" : "Logg inn")}</a>
       </div>${pilotInvite("avslutning", en ? "en" : "no", facts)}
     </aside>`;
-  const content = `
+  const heroLead = en
+    ? "Your profile, ownership, your choices, orders, payment, statistics and privacy, explained for producers."
+    : "Profilen din, eierskap, valgene dine, bestillinger, betaling, statistikk og personvern, forklart for produsenter.";
+  // T6 (P1-4): the promise, three steps, the price and the two buttons above
+  // today's content; the page's own heading and lead follow as the start of
+  // the content. The count line is shown only with a count above 0.
+  const top = loftetTopText("rfb", en ? "en" : "no");
+  const stats = opts.loftetStats && opts.loftetStats.count > 0
+    ? `
+    <p class="fp-loftet-stats" data-loftet="tall">${esc(fillLoftetStats(top, opts.loftetStats.count, opts.loftetStats.countText, opts.loftetStats.period))}</p>`
+    : "";
+  const hero = loftet ? `
+  <section class="fp-hero fp-loftet" data-loftet="topp">
+    <h1>${esc(top.lead)}</h1>
+    <p>${esc(top.body)}</p>
+    <ol class="fp-steps fp-loftet-steps">${top.steps.map((st) => `
+      <li><strong>${esc(st.title)}</strong> ${esc(st.text)}</li>`).join("")}
+    </ol>
+    <p class="fp-loftet-price" data-loftet="pris">${esc(top.price)}</p>
+    <div class="fp-hero-ctas">
+      <a class="fp-btn fp-btn-primary" href="${SELGER_FIND}">${esc(top.checkButton)}</a>
+      <a class="fp-btn" href="${SELGER_LOGIN}">${esc(top.loginButton)}</a>
+    </div>${stats}
+  </section>
+  <div class="fp-loftet-intro">
+    <h2>${esc(title)}</h2>
+    <p>${heroLead}</p>
+  </div>` : `
   <section class="fp-hero">
     <h1>${esc(title)}</h1>
-    <p>${en
-      ? "Your profile, ownership, your choices, orders, payment, statistics and privacy, explained for producers."
-      : "Profilen din, eierskap, valgene dine, bestillinger, betaling, statistikk og personvern, forklart for produsenter."}</p>
+    <p>${heroLead}</p>
     <div class="fp-hero-ctas">
       <a class="fp-btn fp-btn-primary" href="${SELGER_FIND}">${esc(en ? "Find your profile and take it over" : "Finn profilen din og ta den over")}</a>
       <a class="fp-btn" href="${SELGER_LOGIN}">${esc(en ? "Log in" : "Logg inn")}</a>
     </div>
-  </section>${menu}
-  <main class="fp-main">${body}${guideLinksBlock("rfb", { lang: en ? "en" : "no", className: "fp-sec pg-links" }, opts.env)}${closing}
+  </section>`;
+  // T2 (P1-5): the greeting, at the bottom of the page.
+  const greeting = loftet ? `
+    ${loftetGreetingHtml("rfb", en ? "en" : "no", "fp-h-hilsen")}` : "";
+  const content = `${hero}${menu}
+  <main class="fp-main">${body}${guideLinksBlock("rfb", { lang: en ? "en" : "no", className: "fp-sec pg-links" }, opts.env)}${closing}${greeting}
   </main>
   ${MENU_JS}`;
   return {

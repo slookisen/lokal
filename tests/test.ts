@@ -57794,3 +57794,45 @@ runSerial(async () => {
     failures.push("admin-rfb-contact-extraction: unexpected error: " + String(err?.message || err));
   }
 });
+
+// «Produsentløftet» P1 (A2A dev-request 2026-12-15-produsentloftet-p1-loftet-
+// og-tekstene), behind PRODUSENTLOFTET_ENABLED. The page «Slik rangerer vi»:
+// the ordering code is read from the source and compared with the snapshot
+// the page is written from (a new factor fails here), and none of that code
+// names anything that is paid for. Routes, footer, terms of purchase and
+// sitemap follow the flag. The route blocks set process.env and restore it;
+// «For tilbydere» runs with its own :memory: experiences database.
+runSerial(async () => {
+  console.log("\n── Slik rangerer vi: the page matches the ordering code, no payment in any sort ──");
+  try {
+    const { runSlikRangererViTests } = require("../src/routes/slik-rangerer-vi.test") as
+      typeof import("../src/routes/slik-rangerer-vi.test");
+    const r = await runSlikRangererViTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("slik-rangerer-vi: " + f);
+    console.log(`  slik-rangerer-vi: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("slik-rangerer-vi: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// The promise and its texts, the profile banner with the profile's own
+// number, the click counter (its own :memory: database), the top of «For
+// produsenter» and «For tilbydere», the greeting, and flag off = as before.
+runSerial(async () => {
+  console.log("\n── Produsentløftet P1: texts, profile banner, click counter, For produsenter / For tilbydere ──");
+  try {
+    const { runProdusentloftetTests } = require("../src/services/produsentloftet.test") as
+      typeof import("../src/services/produsentloftet.test");
+    const r = await runProdusentloftetTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("produsentloftet: " + f);
+    console.log(`  produsentloftet: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("produsentloftet: unexpected error: " + String(err?.message || err));
+  }
+});

@@ -52,6 +52,8 @@ import { textEntries } from "../utils/text-entries";
 import { serializeJsonForScript } from "../services/safe-script-json";
 import { getConfig } from "../config/vertical-config";
 import { renderKjopsvilkarContent, KJOPSVILKAR_PATH } from "./rfb-kjopsvilkar";
+import { renderSlikRangererViRfb, slikRangererViMeta, SLIK_RANGERER_VI_PATH } from "./slik-rangerer-vi";
+import { CLAIM_BANNER_REF, claimBannerText, isProdusentloftetEnabled, LOFTET_GREETING_CSS, loftetGreetingHtml } from "../services/produsentloftet";
 import { renderForProdusenterPage, FOR_PRODUSENTER_PATH, forProdusenterPageCss, isForProdusenterPageEnabled, forProdusenterSitemapPaths, forProducersNavHref, buildForProdusenterFaqLd } from "./rfb-for-produsenter";
 // A2A dev-request 2026-11-06-faq-fra-forsiden-begge-plattformer: «Spørsmål og
 // svar» on the front page + menu/footer link, behind FOR_PRODUSENTER_PAGE_ENABLED.
@@ -887,7 +889,60 @@ export function renderTeknologiProducerBox(lang: Lang): string {
   </section>`;
 }
 
+/** Footer link to «Slik rangerer vi» (Produsentløftet P1-2); "" while PRODUSENTLOFTET_ENABLED is off, so the footer is byte-identical. Exported for tests. */
+export function slikRangererViFooterLink(lang: Lang): string {
+  if (!isProdusentloftetEnabled()) return "";
+  return `<a href="${localizedPath(SLIK_RANGERER_VI_PATH, lang)}">${lang === "en" ? "How we rank" : "Slik rangerer vi"}</a>`;
+}
+
 /** Extra «Les hvordan det fungerer» line in the «Eier denne butikken?» banner; "" while the flag is off. Exported for tests. */
+/**
+ * «Produsentløftet» T3 (A2A dev-request 2026-12-15-produsentloftet-p1, P1-3):
+ * the banner on a profile nobody has taken over, while PRODUSENTLOFTET_ENABLED
+ * is on. The headline is the variant without a number. When the profile shows
+ * public counts, it also carries the variant with a number as a template
+ * (data-claim-banner-count), and the page's own statistics script fills it in
+ * from the very value and period the «Med i AI-søk» tile gets
+ * (rfbClaimBannerCountJs), and only with at least one. The button carries
+ * `ref=profilbanner`, so the click and the claim can be counted.
+ */
+export function rfbClaimBannerLoftetHtml(agentId: string, name: string, lang: Lang, publicCountsOn: boolean): string {
+  const tx = claimBannerText(lang === "en" ? "en" : "no", name);
+  const countAttrs = publicCountsOn
+    ? ` data-claim-banner-count="${escapeHtml(tx.countTemplate)}" data-claim-banner-one="${escapeHtml(tx.times.one)}" data-claim-banner-many="${escapeHtml(tx.times.many)}"`
+    : "";
+  return `<div class="claim-hero" data-loftet="banner">
+           <div>
+             <h2${countAttrs}>${escapeHtml(tx.plain)}</h2>
+             <p>${escapeHtml(tx.body)}</p>${claimHeroHowItWorksLink(lang)}
+           </div>
+           <a href="/selger?agent=${encodeURIComponent(agentId)}&amp;ref=${CLAIM_BANNER_REF}" class="claim-hero-btn">${escapeHtml(tx.button)}</a>
+         </div>`;
+}
+
+/**
+ * The lines of the profile's statistics script that put the number into the
+ * banner's headline: `d` is the year's «Med i AI-søk» count, `lb` the period
+ * labels and `fmt` the number format, all three the tile's own. "" while the
+ * flag is off, so the page is byte-identical to before. The period wording
+ * mirrors claimBannerPeriod() in services/produsentloftet.ts.
+ */
+export function rfbClaimBannerCountJs(lang: Lang, env: NodeJS.ProcessEnv = process.env): string {
+  if (!isProdusentloftetEnabled(env)) return "";
+  return `
+            var bn = document.querySelector("[data-claim-banner-count]");
+            if (bn && d && d.value > 0 && lb.aiDeliveries) {
+              var per = lb.aiDeliveries;${lang === "en" ? `
+              if (per.indexOf("last") === 0) per = "in the " + per;` : `
+              per = per.replace(/^siste (\\d+) måneder$/, "de siste $1 månedene");`}
+              var one = bn.getAttribute("data-claim-banner-one"), many = bn.getAttribute("data-claim-banner-many");
+              bn.textContent = bn.getAttribute("data-claim-banner-count")
+                .replace("{n}", function () { return fmt(d.value); })
+                .replace("{ganger}", function () { return d.value === 1 ? one : many; })
+                .replace("{periode}", function () { return per; });
+            }`;
+}
+
 export function claimHeroHowItWorksLink(lang: Lang): string {
   if (!isForProdusenterPageEnabled()) return "";
   const en = lang === "en";
@@ -1069,7 +1124,7 @@ export function shell(
       </div>
       <div class="ft-col">
         <h4>${escapeHtml(t(lang, "footer.platform"))}</h4>
-        <a href="${localizedPath("/sok", lang)}">${escapeHtml(t(lang, "footer.search_producers"))}</a><a href="${localizedPath("/reise", lang)}">${lang === "en" ? "Along your route" : "Langs ruten"}</a><a href="${localizedPath("/kategori", lang)}">${lang === "en" ? "Sales channels" : "Salgskanaler"}</a><a href="${localizedPath("/teknologi", lang)}">${escapeHtml(t(lang, "footer.how_it_works"))}</a><a href="${localizedPath("/om", lang)}">${escapeHtml(t(lang, "footer.about_link"))}</a><a href="${localizedPath("/personvern", lang)}">${escapeHtml(t(lang, "footer.privacy"))}</a><a href="${localizedPath(KJOPSVILKAR_PATH, lang)}">${escapeHtml(t(lang, "footer.terms_of_purchase"))}</a><a href="${localizedPath("/kontakt", lang)}">${lang === "en" ? "Contact us" : "Kontakt oss"}</a>${rfbFrontFaqFooterLink(lang)}
+        <a href="${localizedPath("/sok", lang)}">${escapeHtml(t(lang, "footer.search_producers"))}</a><a href="${localizedPath("/reise", lang)}">${lang === "en" ? "Along your route" : "Langs ruten"}</a><a href="${localizedPath("/kategori", lang)}">${lang === "en" ? "Sales channels" : "Salgskanaler"}</a><a href="${localizedPath("/teknologi", lang)}">${escapeHtml(t(lang, "footer.how_it_works"))}</a><a href="${localizedPath("/om", lang)}">${escapeHtml(t(lang, "footer.about_link"))}</a><a href="${localizedPath("/personvern", lang)}">${escapeHtml(t(lang, "footer.privacy"))}</a><a href="${localizedPath(KJOPSVILKAR_PATH, lang)}">${escapeHtml(t(lang, "footer.terms_of_purchase"))}</a>${slikRangererViFooterLink(lang)}<a href="${localizedPath("/kontakt", lang)}">${lang === "en" ? "Contact us" : "Kontakt oss"}</a>${rfbFrontFaqFooterLink(lang)}
       </div>
       <div class="ft-col">
         <h4>${escapeHtml(t(lang, "footer.for_producers"))}</h4>
@@ -2526,6 +2581,13 @@ router.get("/om", (req: Request, res: Response) => {
   const lang = req.lang;
   const brand = `<span translate="no">${getConfig().display_name}</span>`;
   const en = lang === "en";
+  // «Produsentløftet» (A2A dev-request 2026-12-15-produsentloftet-p1): while
+  // the flag is on the page gets the greeting «Hvorfor er dette gratis?» (T2,
+  // P1-5), says «gratis» without «i dag» (P1-1) and does not use the word
+  // «protokoll» (rule 7). Off: the page is byte-identical to before.
+  const pl = isProdusentloftetEnabled();
+  const hilsen = pl ? `
+    ${loftetGreetingHtml("rfb", en ? "en" : "no", "om-h-hilsen")}` : "";
   const content = en ? `
   <section class="om-hero">
     <h1>Food deserves to be <em>found</em></h1>
@@ -2543,7 +2605,7 @@ router.get("/om", (req: Request, res: Response) => {
     </div>
 
     <h2>What we do</h2>
-    <p>${brand} is an open catalogue that automatically collects information about local ${getConfig().domain_dictionary.entity_plural_long} \u2014 products, opening hours, contact info, certifications \u2014 and makes it all available through standard protocols that AI systems understand.</p>
+    <p>${brand} is an open catalogue that automatically collects information about local ${getConfig().domain_dictionary.entity_plural_long} \u2014 products, opening hours, contact info, certifications \u2014 and makes it all available ${pl ? "in a format AI systems understand" : "through standard protocols that AI systems understand"}.</p>
     <p>When someone asks ChatGPT, Claude or another AI assistant about local food in Norway, they find the answers here.</p>
 
     <div class="om-values">
@@ -2571,7 +2633,7 @@ router.get("/om", (req: Request, res: Response) => {
 
     <h2>Our vision</h2>
     <p>We believe the future of commerce is about visibility. Whoever gets found, gets the customer. We're building the infrastructure that lets local producers compete on equal terms with the big chains \u2014 in a world where more and more shopping happens through AI.</p>
-    <p>Free to join today. Run by AGENTPLATFORM.NO AS. The code is open source.</p>
+    <p>${pl ? "Free to join. Run by AGENTPLATFORM.NO AS." : "Free to join today. Run by AGENTPLATFORM.NO AS."} The code is open source.</p>${hilsen}
   </section>` : `
   <section class="om-hero">
     <h1>Maten fortjener \u00e5 bli <em>funnet</em></h1>
@@ -2589,7 +2651,7 @@ router.get("/om", (req: Request, res: Response) => {
     </div>
 
     <h2>Hva vi gj\u00f8r</h2>
-    <p>${brand} er en \u00e5pen katalog som automatisk samler informasjon om lokale ${getConfig().domain_dictionary.entity_plural_long} \u2014 produkter, \u00e5pningstider, kontaktinfo, sertifiseringer \u2014 og gj\u00f8r alt tilgjengelig via standardprotokoller som AI-systemer forst\u00e5r.</p>
+    <p>${brand} er en \u00e5pen katalog som automatisk samler informasjon om lokale ${getConfig().domain_dictionary.entity_plural_long} \u2014 produkter, \u00e5pningstider, kontaktinfo, sertifiseringer \u2014 og gj\u00f8r alt tilgjengelig ${pl ? "i et format AI-systemer forst\u00e5r" : "via standardprotokoller som AI-systemer forst\u00e5r"}.</p>
     <p>N\u00e5r noen sp\u00f8r ChatGPT, Claude eller en annen AI-assistent om lokal mat i Norge, finner de svarene her.</p>
 
     <div class="om-values">
@@ -2617,14 +2679,14 @@ router.get("/om", (req: Request, res: Response) => {
 
     <h2>Visjonen v\u00e5r</h2>
     <p>Vi tror at fremtidens handel handler om synlighet. Den som blir funnet, f\u00e5r kunden. Vi bygger infrastrukturen som gj\u00f8r at lokale produsenter konkurrerer p\u00e5 like vilk\u00e5r med de store kjedene \u2014 i en verden der stadig flere handler gjennom AI.</p>
-    <p>Gratis \u00e5 v\u00e6re med i dag. Drevet av AGENTPLATFORM.NO AS. Koden er \u00e5pen kildekode.</p>
+    <p>${pl ? "Gratis \u00e5 v\u00e6re med. Drevet av AGENTPLATFORM.NO AS." : "Gratis \u00e5 v\u00e6re med i dag. Drevet av AGENTPLATFORM.NO AS."} Koden er \u00e5pen kildekode.</p>${hilsen}
   </section>`;
 
   res.send(shell(
     t(lang, "about.title"),
     t(lang, "about.description"),
     content,
-    { canonical: `${BASE_URL}${localizedPath("/om", lang)}`, extraCss: OM_CSS, lang, pathForAlternate: "/om" }
+    { canonical: `${BASE_URL}${localizedPath("/om", lang)}`, extraCss: pl ? `${OM_CSS}${LOFTET_GREETING_CSS}  .om-sec .pl-hilsen { border-color: var(--g200); background: var(--white); }\n` : OM_CSS, lang, pathForAlternate: "/om" }
   ));
 });
 
@@ -3882,25 +3944,43 @@ router.get(BETALING_PATH, (req: Request, res: Response, next: any) => {
 // below; not in the sitemap; the header «For produsenter» keeps pointing at
 // /selger). Content and the facts it must
 // stay true to live in rfb-for-produsenter.ts.
-router.get(FOR_PRODUSENTER_PATH, (req: Request, res: Response) => {
-  const lang = req.lang;
-  // Flag off: the site's own 404 page (noindex, self-canonical), not
-  // Express's raw «Cannot GET» (dev-request 2026-11-06-faq-fra-forsiden-
-  // begge-plattformer, AC3). Nothing about the page is revealed.
-  if (!isForProdusenterPageEnabled()) {
-    const en = lang === "en";
-    return res.status(404).send(shell(
-      en ? "Page not found" : "Fant ikke siden",
-      en ? "The page does not exist." : "Siden finnes ikke.",
-      `<div class="sec" style="text-align:center;padding:80px 24px;">
+/**
+ * The site's own 404 page (noindex, self-canonical) for a page whose flag is
+ * off, not Express's raw «Cannot GET» (dev-request 2026-11-06-faq-fra-
+ * forsiden-begge-plattformer, AC3). Nothing about the page is revealed.
+ */
+function sendFlagOffNotFound(res: Response, lang: Lang, path: string): void {
+  const en = lang === "en";
+  res.status(404).send(shell(
+    en ? "Page not found" : "Fant ikke siden",
+    en ? "The page does not exist." : "Siden finnes ikke.",
+    `<div class="sec" style="text-align:center;padding:80px 24px;">
           <h1 style="font-size:1.8rem;margin-bottom:12px;">${en ? "Page not found" : "Fant ikke siden"}</h1>
           <p style="color:var(--g500);"><a href="${localizedPath("/", lang)}">${escapeHtml(t(lang, "nav.back_home"))}</a></p>
         </div>`,
-      { robots: "noindex, follow", lang, canonical: `${BASE_URL}${localizedPath(FOR_PRODUSENTER_PATH, lang)}` },
-    ));
-  }
+    { robots: "noindex, follow", lang, canonical: `${BASE_URL}${localizedPath(path, lang)}` },
+  ));
+}
+
+router.get(FOR_PRODUSENTER_PATH, (req: Request, res: Response) => {
+  const lang = req.lang;
+  // Flag off: the site's own 404 page, see sendFlagOffNotFound().
+  if (!isForProdusenterPageEnabled()) return sendFlagOffNotFound(res, lang, FOR_PRODUSENTER_PATH);
   const canonical = `${BASE_URL}${localizedPath(FOR_PRODUSENTER_PATH, lang)}`;
-  const page = renderForProdusenterPage(lang, canonical);
+  // «Produsentløftet» T6: the count under the buttons is the front page's own
+  // «Med i AI-søk» number (same snapshot, same period label). Read only while
+  // the flag is on; a failed read leaves the line out.
+  let loftetStats: { count: number; countText: string; period: string } | undefined;
+  if (isProdusentloftetEnabled()) {
+    try {
+      const year = getTrafficStats("rfb").year;
+      if (year) {
+        const cell = trafficYearCell(year, "aiDeliveries", trafficYearLangOf(lang), lang === "en" ? "en-US" : "nb-NO");
+        loftetStats = { count: year.aiDeliveries.value, countText: cell.value, period: cell.period };
+      }
+    } catch { /* the line is left out */ }
+  }
+  const page = renderForProdusenterPage(lang, canonical, undefined, { loftetStats });
   res.send(shell(page.title, page.description, page.content,
     { canonical, jsonLd: page.jsonLd, extraCss: forProdusenterPageCss(), lang, pathForAlternate: FOR_PRODUSENTER_PATH }));
 });
@@ -3912,6 +3992,23 @@ router.get(KJOPSVILKAR_PATH, (req: Request, res: Response) => {
     t(lang, "terms_of_purchase.description"),
     renderKjopsvilkarContent(lang),
     { canonical: `${BASE_URL}${localizedPath(KJOPSVILKAR_PATH, lang)}`, extraCss: PERSONVERN_CSS, lang, pathForAlternate: KJOPSVILKAR_PATH }
+  ));
+});
+
+// GET /slik-rangerer-vi (+ /en/slik-rangerer-vi) — «Slik rangerer vi» (A2A
+// dev-request 2026-12-15-produsentloftet-p1-loftet-og-tekstene, P1-2). Behind
+// PRODUSENTLOFTET_ENABLED (default off => the site's 404 page; not in the
+// sitemap or the footer). Content and the facts it must stay true to live in
+// slik-rangerer-vi.ts. Registered above router.get("/:city").
+router.get(SLIK_RANGERER_VI_PATH, (req: Request, res: Response) => {
+  const lang = req.lang;
+  if (!isProdusentloftetEnabled()) return sendFlagOffNotFound(res, lang, SLIK_RANGERER_VI_PATH);
+  const meta = slikRangererViMeta("rfb", lang);
+  res.send(shell(
+    meta.title,
+    meta.description,
+    renderSlikRangererViRfb(lang),
+    { canonical: `${BASE_URL}${localizedPath(SLIK_RANGERER_VI_PATH, lang)}`, extraCss: PERSONVERN_CSS, lang, pathForAlternate: SLIK_RANGERER_VI_PATH }
   ));
 });
 
@@ -4785,6 +4882,8 @@ router.get("/:city", (req: Request, res: Response, next: any) => {
       // /for-produsenter: registered above behind FOR_PRODUSENTER_PAGE_ENABLED;
       // reserved regardless of the flag so a city slug never shadows it.
       || citySlug === "for-produsenter"
+      // /slik-rangerer-vi: registered above behind PRODUSENTLOFTET_ENABLED.
+      || citySlug === "slik-rangerer-vi"
       || citySlug === "produsentvilkar"
       || citySlug === "betaling"
       || citySlug === "proveniens"
@@ -7389,7 +7488,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
     // Phase 5.4a M2 — Variant A hero claim banner for unclaimed agents.
     // Renders above the fold, server-rendered so AI bots see it (A3).
     const heroClaimHtml = !isClaimed
-      ? `<div class="claim-hero">
+      ? isProdusentloftetEnabled() ? rfbClaimBannerLoftetHtml(agent.id, String(agent.name || ""), lang, publicCountsOn) : `<div class="claim-hero">
            <div>
              <h2>${lang === "en" ? "Do you own this shop?" : "Eier denne butikken?"}</h2>
              <p>${lang === "en" ? "Take ownership of " + escapeHtml(agent.name) + " and manage your own profile." : "Ta eierskap over " + escapeHtml(agent.name) + " og styr din egen profil."}</p>${claimHeroHowItWorksLink(lang)}
@@ -7740,7 +7839,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
             // shows «Fra <dato>» instead of 0 (Daniel 2026-10-15; «Fra», as «Klikk fra
             // AI-svar» at 0). lb.aiDeliveriesFrom comes from the server (profile-year-compute.ts).
             var d = y.aiDeliveries;
-            var partial = !!(d && d.since && lb.aiDeliveries && lb.aiDeliveriesFrom);
+            var partial = !!(d && d.since && lb.aiDeliveries && lb.aiDeliveriesFrom);${rfbClaimBannerCountJs(lang)}
             // Shown with deliveries, or at 0 while the counting is younger than the window;
             // a 0 over a full window stays hidden, as before.
             if (d && (d.value > 0 || partial)) {
@@ -8102,6 +8201,8 @@ export function buildSitemapXml(): string {
     for (const p of corePaths) addEntry(p, coreFreq[p] || "monthly", corePriorities[p]!, today);
     // /for-produsenter (NO + EN), only while FOR_PRODUSENTER_PAGE_ENABLED is on.
     for (const p of forProdusenterSitemapPaths()) addEntry(p, "monthly", "0.7", today);
+    // /slik-rangerer-vi (NO + EN), only while PRODUSENTLOFTET_ENABLED is on.
+    if (isProdusentloftetEnabled()) addEntry(SLIK_RANGERER_VI_PATH, "monthly", "0.5", today);
     // The guides for producers (Norwegian only), while PRODUSENTGUIDER_ENABLED is on.
     for (const p of guideSitemapPaths("rfb")) addEntry(p, "monthly", "0.6", today, true);
 
