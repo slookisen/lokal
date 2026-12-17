@@ -597,6 +597,8 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
         "run.de", "ha.us", "egg i run.de", "kylling er svin", "egg fra Hamar",
         // Third review (R-2): place names that are everyday words are not shown, alone or after goods.
         "pølser i hennes", "Hvor finner jeg pølser i hennes?", "meat in his", "who sells meat in hell", "svin i Hell", "hennes", "his", "herre", "son", "ler", "tro", "fall", "drag", "hole", "hell",
+        // Fourth review (R-1): the same words with a hyphen in them, which the place lookup reads as the word without.
+        "pølser i hen-nes", "svin i He-ll", "who sells meat in he-ll", "meat in h-is", "hen-nes", "h-e-l-l", "he-rre", "egg i s-on",
         // …and a question of the right shape that is longer than 80 characters.
         `hvor kan jeg kjøpe ${"ferske økologiske ".repeat(4)}egg i nærheten av Hamar`];
       same(shown.filter((q) => !seo.frontPageQuestionMayBeShown(q, names)), [], "b1-01: goods, goods in a place, a place alone, with or without one of the fixed openings, or the name of a producer, may be shown");
