@@ -131,7 +131,8 @@ import { readDebioVerified } from "../services/debio-approval";
 import { knowledgeService, findRegisterSiblingMatch } from "../services/knowledge-service";
 import { findRegisterDomainEmailMatch, RFB_PLACEHOLDER_CONTACT_EMAIL } from "../services/rfb-domain-siblings";
 import {
-  PROFILE_REQUEST_REGISTER_SOURCE, isProfileRequestOrgNr, judgeProfileRequestUnit, profileRequestDefaultDescription,
+  PROFILE_REQUEST_REGISTER_SOURCE, isProfileRequestOrgNr, isProfileRequestSourceNearMiss, judgeProfileRequestUnit,
+  profileRequestDefaultDescription, profileRequestUnitFitsProfile,
 } from "../services/profile-request-register";
 import {
   findProfileByListingUrl, getListingFetch, judgeListingEmail, LISTING_SOURCE_TYPE, listingDedupKeys, listingShowsPhone,
@@ -461,12 +462,17 @@ router.get("/", (req: Request, res: Response) => {
 //
 // source = PROFILE_REQUEST_REGISTER_SOURCE (a profile its producer asked for
 // through «Vi lager profilen for deg»; services/profile-request-register.ts):
-//   - rfb only, and `org_nr` must be nine digits (400 otherwise);
+//   - rfb only, and `org_nr` must be nine digits (400 `profile_request_rfb_only`
+//     / `org_nr_required`, answered before the generic missing-fields 400, so
+//     the caller is told what is wrong). The source written slightly wrong
+//     (stray space, other case) is refused too (400);
 //   - after the duplicate checks and before anything is written, the unit is
-//     looked up in Enhetsregisteret: it must exist, be active and carry one
-//     of the harvested food codes (422 `registry_check_failed` + `reason`
-//     otherwise; 502 `registry_unavailable` when the register does not
-//     answer). The `nace:` tag is the unit's own food code, not the body's;
+//     looked up in Enhetsregisteret: it must exist, be active, carry one of
+//     the harvested food codes, and fit the body's `name` and `city` (a word
+//     of the name in common, and the unit's poststed or kommune). Otherwise
+//     422 `registry_check_failed` + `reason`; 502 `registry_unavailable` when
+//     the register does not answer. The `nace:` tag is the unit's own food
+//     code, not the body's;
 //   - `url` may be absent (no `listing_url` either): the business has no
 //     website. agents.url = "", and no e-mail or phone is stored, since
 //     without the business's own website there is no evidence for either.
@@ -712,16 +718,15 @@ router.post("/register", async (req: Request, res: Response) => {
   const listingRequested =
     !url && vertical_id === "rfb" && listing_url !== undefined && listing_url !== null && listing_url !== "";
 
-  // A profile its producer asked for: see the header comment. Registry mode
-  // (no website) only when neither `url` nor `listing_url` is given.
+  // A profile its producer asked for: see the header comment. Its own 400s
+  // come before the generic one: a caller told «url is required» for a
+  // malformed org_nr would mend the wrong field. Registry mode (no website)
+  // only when neither `url` nor `listing_url` is given.
   const profileRequest = source === PROFILE_REQUEST_REGISTER_SOURCE;
-  const registryRequested =
-    profileRequest && !url && !listingRequested && vertical_id === "rfb" && isProfileRequestOrgNr(org_nr);
-
-  if (!name || !(url || listingRequested || registryRequested) || !city || !vertical_id) {
+  if (isProfileRequestSourceNearMiss(source)) {
     res.status(400).json({
-      error: "Missing required fields",
-      detail: "name, url, city, vertical_id are all required",
+      error: "profile_request_source_malformed",
+      detail: `source must be exactly ${PROFILE_REQUEST_REGISTER_SOURCE}`,
     });
     return;
   }
@@ -736,6 +741,15 @@ router.post("/register", async (req: Request, res: Response) => {
     res.status(400).json({
       error: "org_nr_required",
       detail: `source ${PROFILE_REQUEST_REGISTER_SOURCE} needs org_nr: the nine digits of the unit in Enhetsregisteret, as a string`,
+    });
+    return;
+  }
+  const registryRequested = profileRequest && !url && !listingRequested;
+
+  if (!name || !(url || listingRequested || registryRequested) || !city || !vertical_id) {
+    res.status(400).json({
+      error: "Missing required fields",
+      detail: "name, url, city, vertical_id are all required",
     });
     return;
   }
@@ -819,8 +833,9 @@ router.post("/register", async (req: Request, res: Response) => {
   const duplicateFillOn = registerDuplicateFillEnabled() && vertical_id === "rfb";
   const duplicateFillExtra = (db: ReturnType<typeof getDb>, existingId: string): { filled?: string[] } => {
     // Listing mode: the body e-mail has not passed the e-mail rule yet, so it
-    // is never filled into an existing profile.
-    if (!duplicateFillOn || listing) return {};
+    // is never filled into an existing profile. Registry mode: without a
+    // website there is no evidence for a contact address at all.
+    if (!duplicateFillOn || listing || registryRequested) return {};
     try {
       return { filled: fillRegisterDuplicateContact(db, existingId, buildRegisterDuplicateFillInput(req.body ?? {})) };
     } catch (err: any) {
@@ -1020,7 +1035,8 @@ router.post("/register", async (req: Request, res: Response) => {
     // ── A profile its producer asked for: the unit in Enhetsregisteret ──
     // After every duplicate check (a duplicate needs no lookup) and before the
     // INSERT: a unit that is not found, not active or without a food code is
-    // refused, and so is a register that does not answer. Nothing is written.
+    // refused, and so is a register that does not answer, and a unit whose
+    // name and place are not the profile's (a wrong org.nr). Nothing is written.
     let profileRequestFoodCode: string | null = null;
     if (profileRequest) {
       const unit = await judgeProfileRequestUnit(String(org_nr));
@@ -1030,6 +1046,15 @@ router.post("/register", async (req: Request, res: Response) => {
             ? { error: "registry_unavailable", detail: "Enhetsregisteret did not answer; nothing was registered" }
             : { error: "registry_check_failed", reason: unit.reason, nace: unit.nace, detail: "the unit is not an active food business in Enhetsregisteret; nothing was registered" },
         );
+        return;
+      }
+      if (!profileRequestUnitFitsProfile(unit, name, city)) {
+        res.status(422).json({
+          error: "registry_check_failed",
+          reason: "name_or_place_mismatch",
+          nace: unit.nace,
+          detail: "name and city do not fit the unit with this org_nr in Enhetsregisteret; nothing was registered",
+        });
         return;
       }
       profileRequestFoodCode = unit.foodCode;

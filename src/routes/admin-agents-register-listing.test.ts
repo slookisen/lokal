@@ -313,11 +313,13 @@ export async function runAdminAgentsRegisterListingTests(opts: { log?: boolean }
       });
       const units = new Map<string, any>([
         ["911111111", unit()],
-        ["922222222", unit({ orgNr: "922222222", nace: ["10.510"], naeringskode1: "10.510" })],
-        ["944444444", unit({ orgNr: "944444444", nace: ["01.451"], naeringskode1: "01.451" })],
+        ["922222222", unit({ orgNr: "922222222", navn: "KONTAKTLØS GARD ENK", nace: ["10.510"], naeringskode1: "10.510" })],
+        ["944444444", unit({ orgNr: "944444444", navn: "MED NETTSIDE AS", nace: ["01.451"], naeringskode1: "01.451" })],
         ["955555555", unit({ orgNr: "955555555", konkurs: true, active: false })],
         ["966666666", unit({ orgNr: "966666666", underAvvikling: true, active: false })],
         ["977777777", unit({ orgNr: "977777777", nace: ["01.130", "55.200"], naeringskode1: "01.130" })],
+        ["933333333", unit({ orgNr: "933333333", navn: "SOLBAKKEN YSTERI AS", poststed: "LOM", kommune: "LOM", nace: ["10.510"], naeringskode1: "10.510" })],
+        ["912345678", unit({ orgNr: "912345678", navn: "LIA GARD ENK", nace: ["10.510"], naeringskode1: "10.510" })],
         ["988888888", { kind: "error" }],
       ]);
       const lookedUp: string[] = [];
@@ -357,16 +359,25 @@ export async function runAdminAgentsRegisterListingTests(opts: { log?: boolean }
       const before = count();
       const lookupsBefore = lookedUp.length;
       const orgNr = { error: "org_nr_required", detail: `source ${SRC} needs org_nr: the nine digits of the unit in Enhetsregisteret, as a string` };
+      const rfbOnly = { error: "profile_request_rfb_only", detail: `source ${SRC} registers profiles on Rett fra Bonden only` };
+      const nearMiss = { error: "profile_request_source_malformed", detail: `source must be exactly ${SRC}` };
+      const knowledgeCount = (): number => (db.prepare("SELECT COUNT(*) AS n FROM agent_knowledge").get() as { n: number }).n;
+      const knowledgeBefore = knowledgeCount();
       const refused: Array<[string, Record<string, unknown>, unknown]> = [
         ["another source, no url", req({ name: "Annen Kilde", org_nr: "911111111", source: "lokal-agent-discovery" }), missing],
         ["no source, no url", { city: "Bø", vertical_id: "rfb", name: "Uten Kilde", org_nr: "911111111" }, missing],
-        ["no org.nr, no url", req({ name: "Uten Orgnr" }), missing],
-        ["eight digits, no url", req({ name: "Åtte Siffer", org_nr: "91111111" }), missing],
-        ["org.nr with spaces, no url", req({ name: "Med Mellomrom", org_nr: "911 111 111" }), missing],
-        ["org.nr as a number, no url", req({ name: "Tall", org_nr: 911111111 }), missing],
-        ["another vertical, no url", req({ name: "Opplevelse", org_nr: "911111111", vertical_id: "experiences" }), missing],
-        ["another vertical, with url", req({ name: "Opplevelse", org_nr: "911111111", vertical_id: "experiences", url: "https://opplevelse.no" }),
-          { error: "profile_request_rfb_only", detail: `source ${SRC} registers profiles on Rett fra Bonden only` }],
+        // This source's own 400s come before the generic one: the caller is told which field is wrong.
+        ["no org.nr, no url", req({ name: "Uten Orgnr" }), orgNr],
+        ["eight digits, no url", req({ name: "Åtte Siffer", org_nr: "91111111" }), orgNr],
+        ["org.nr with spaces, no url", req({ name: "Med Mellomrom", org_nr: "911 111 111" }), orgNr],
+        ["org.nr as a number, no url", req({ name: "Tall", org_nr: 911111111 }), orgNr],
+        ["another vertical, no url", req({ name: "Opplevelse", org_nr: "911111111", vertical_id: "experiences" }), rfbOnly],
+        ["another vertical, with url", req({ name: "Opplevelse", org_nr: "911111111", vertical_id: "experiences", url: "https://opplevelse.no" }), rfbOnly],
+        ["no vertical, no url", { city: "Bø", source: SRC, name: "Uten Vertikal", org_nr: "911111111" }, rfbOnly],
+        ["no name, no url", req({ org_nr: "911111111" }), missing],
+        ["no city, no url", { vertical_id: "rfb", source: SRC, name: "Uten Sted", org_nr: "911111111" }, missing],
+        ["the source with a trailing space, with url", req({ name: "Nesten Kilde", org_nr: "911111111", url: "https://nestenkilde.no", source: `${SRC} ` }), nearMiss],
+        ["the source in capitals, no url", req({ name: "Nesten Kilde", org_nr: "911111111", source: SRC.toUpperCase() }), nearMiss],
         ["with url, no org.nr", req({ name: "Uten Orgnr", url: "https://utenorgnr.no" }), orgNr],
         ["with url, eight digits", req({ name: "Åtte", url: "https://atte.no", org_nr: "91111111" }), orgNr],
         ["with listing_url, no org.nr", req({ name: "Solbakken Ost To", listing_url: BM("solbakken-ost") }), orgNr],
@@ -375,10 +386,11 @@ export async function runAdminAgentsRegisterListingTests(opts: { log?: boolean }
         const rr = await register(body);
         eq([rr.status, rr.body], [400, expected], `R3: ${label} → 400`);
       }
-      eq([count(), lookedUp.length], [before, lookupsBefore], "R3: a 400 writes nothing and looks nothing up");
+      eq([count(), knowledgeCount(), lookedUp.length], [before, knowledgeBefore, lookupsBefore], "R3: a 400 writes nothing and looks nothing up");
 
       // R4: the registry check, with and without a website.
       const failed422 = (reason: string, nace: string[]) => ({ error: "registry_check_failed", reason, nace, detail: "the unit is not an active food business in Enhetsregisteret; nothing was registered" });
+      const mismatch = (nace: string[]) => ({ error: "registry_check_failed", reason: "name_or_place_mismatch", nace, detail: "name and city do not fit the unit with this org_nr in Enhetsregisteret; nothing was registered" });
       const checks: Array<[string, Record<string, unknown>, number, unknown]> = [
         ["unknown org.nr", req({ name: "Finnes Ikke", org_nr: "900000000" }), 422, failed422("not_found", [])],
         ["bankrupt", req({ name: "Konkurs Gard", org_nr: "955555555" }), 422, failed422("not_active", ["01.130", "47.220"])],
@@ -387,12 +399,17 @@ export async function runAdminAgentsRegisterListingTests(opts: { log?: boolean }
         ["no food code, with url", req({ name: "Kennel Gard", org_nr: "977777777", url: "https://kennelgard.no" }), 422, failed422("not_a_food_code", ["01.130", "55.200"])],
         ["the register does not answer", req({ name: "Nede Gard", org_nr: "988888888" }), 502, { error: "registry_unavailable", detail: "Enhetsregisteret did not answer; nothing was registered" }],
         ["the lookup throws", req({ name: "Kast Gard", org_nr: "999999990" }), 502, { error: "registry_unavailable", detail: "Enhetsregisteret did not answer; nothing was registered" }],
+        // A wrong org.nr that is another active food business: name and place must both fit the unit.
+        ["another unit's org.nr (name and place differ)", req({ name: "Registergarden To", org_nr: "933333333" }), 422, mismatch(["10.510"])],
+        ["the unit's name, another place", req({ name: "Solbakken Ysteri", city: "Bø", org_nr: "933333333" }), 422, mismatch(["10.510"])],
+        ["the unit's place, another name, with url", req({ name: "Nordre Li", city: "Lom", org_nr: "933333333", url: "https://nordreli.no" }), 422, mismatch(["10.510"])],
+        ["only «gård» in common", req({ name: "Gården", org_nr: "912345678" }), 422, mismatch(["10.510"])],
       ];
       for (const [label, body, status, expected] of checks) {
         const rr = await register(body);
         eq([rr.status, rr.body], [status, expected], `R4: ${label} → ${status}`);
       }
-      eq(count(), before, "R4: a failed registry check writes nothing");
+      eq([count(), knowledgeCount()], [before, knowledgeBefore], "R4: a failed registry check writes nothing");
 
       // R5: with a website the e-mail is stored as on the website path, after the same check.
       const rw = await register(req({ name: "Med Nettside", org_nr: "944444444", url: "https://mednettside.no", email: "post@mednettside.no" }));
@@ -405,6 +422,16 @@ export async function runAdminAgentsRegisterListingTests(opts: { log?: boolean }
       const rd = await register(req({ name: "Registergarden Igjen", org_nr: "911111111" }));
       eq([rd.status, rd.body?.duplicate, rd.body?.existing_id], [200, true, r.body.agent_id], "R6: the same org.nr again → duplicate");
       eq([count(), lookedUp.length], [before + 1, lookupsBeforeDup], "R6: nothing written, nothing looked up");
+      // With the duplicate fill on, a body e-mail is still never filled into the existing profile without a website.
+      const fillWas = process.env.REGISTER_DUPLICATE_FILL_ENABLED;
+      process.env.REGISTER_DUPLICATE_FILL_ENABLED = "true";
+      try {
+        const rf = await register(req({ name: "Registergarden", org_nr: "911111111", email: "eier@gmail.com", source_url: "https://eksempel.no/kontakt" }));
+        eq([rf.status, rf.body?.duplicate, "filled" in (rf.body ?? {}), knowledgeRow(r.body.agent_id) ?? null, agentRow(r.body.agent_id)?.contact_email],
+          [200, true, false, null, "kontakt@rettfrabonden.com"], "R6: duplicate fill on → nothing filled from a request without a website");
+      } finally {
+        if (fillWas === undefined) delete process.env.REGISTER_DUPLICATE_FILL_ENABLED; else process.env.REGISTER_DUPLICATE_FILL_ENABLED = fillWas;
+      }
 
       // R7: other sources are untouched: no lookup, «Oppdaget via …» as before.
       const ro = await register(base({ name: "Vanlig Kilde", url: "https://vanligkilde.no", org_nr: "900000001" }));
@@ -416,6 +443,13 @@ export async function runAdminAgentsRegisterListingTests(opts: { log?: boolean }
       // R8: the verdict function itself, and the food codes it reads.
       const j = await regMod.judgeProfileRequestUnit("922222222");
       eq([j.ok, j.ok && j.foodCode, j.ok && j.poststed], [true, "10.510", "BØ I TELEMARK"], "R8: ok verdict carries the food code and the place");
+      const fits = regMod.profileRequestUnitFitsProfile;
+      const u = { navn: "SOLBAKKEN YSTERI AS", poststed: "BØ I TELEMARK", kommune: "MIDT-TELEMARK" };
+      eq([fits(u, "Solbakken Ysteri", "Bø"), fits(u, "Solbakken gardsost", "Midt-Telemark"), fits(u, "Solbakken", "Bø i Telemark"), fits(u, "Solbakken", "Bøverdalen"),
+          fits(u, "Nordre Li", "Bø"), fits(u, "AS", "Bø"), fits(u, "Solbakken", ""), fits({ navn: "SOLBAKKEN", poststed: null, kommune: null }, "Solbakken", "Bø")],
+        [true, true, true, false, false, false, false, false], "R8: name shares a word and the place is the unit's poststed or kommune; both must hold");
+      eq([regMod.isProfileRequestSourceNearMiss(`${SRC} `), regMod.isProfileRequestSourceNearMiss(SRC), regMod.isProfileRequestSourceNearMiss("lokal-agent-discovery"), regMod.isProfileRequestSourceNearMiss(undefined)],
+        [true, false, false, false], "R8: only a miswritten form of this source is a near miss");
       eq(regMod.isProfileRequestOrgNr("911111111") && !regMod.isProfileRequestOrgNr("91111111a") && !regMod.isProfileRequestOrgNr(911111111) && !regMod.isProfileRequestOrgNr(" 911111111"), true, "R8: nine digits as a string, nothing else");
       eq((require("../services/brreg-discovery-candidates") as typeof import("../services/brreg-discovery-candidates")).BRREG_DISCOVERY_NACE_CODES.length, 13, "R8: the thirteen harvested food codes");
     }
