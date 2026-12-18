@@ -131,6 +131,9 @@ import { readDebioVerified } from "../services/debio-approval";
 import { knowledgeService, findRegisterSiblingMatch } from "../services/knowledge-service";
 import { findRegisterDomainEmailMatch, RFB_PLACEHOLDER_CONTACT_EMAIL } from "../services/rfb-domain-siblings";
 import {
+  PROFILE_REQUEST_REGISTER_SOURCE, isProfileRequestOrgNr, judgeProfileRequestUnit, profileRequestDefaultDescription,
+} from "../services/profile-request-register";
+import {
   findProfileByListingUrl, getListingFetch, judgeListingEmail, LISTING_SOURCE_TYPE, listingDedupKeys, listingShowsPhone,
   listingShowsProducer, listingUrlTag, parseListingUrl,
 } from "../services/rfb-listing-source";
@@ -455,6 +458,21 @@ router.get("/", (req: Request, res: Response) => {
 // producer page or Hanen /bedrift/ page. agents.url = "", the listing is the
 // source (tags source:<kind> + listing_url:<url>, field_provenance
 // .listing_source); see services/rfb-listing-source.ts for the e-mail rule.
+//
+// source = PROFILE_REQUEST_REGISTER_SOURCE (a profile its producer asked for
+// through «Vi lager profilen for deg»; services/profile-request-register.ts):
+//   - rfb only, and `org_nr` must be nine digits (400 otherwise);
+//   - after the duplicate checks and before anything is written, the unit is
+//     looked up in Enhetsregisteret: it must exist, be active and carry one
+//     of the harvested food codes (422 `registry_check_failed` + `reason`
+//     otherwise; 502 `registry_unavailable` when the register does not
+//     answer). The `nace:` tag is the unit's own food code, not the body's;
+//   - `url` may be absent (no `listing_url` either): the business has no
+//     website. agents.url = "", and no e-mail or phone is stored, since
+//     without the business's own website there is no evidence for either.
+//     The response then has `registry_only: true`;
+//   - an omitted `description` becomes a plain sentence, not «Oppdaget via …».
+// Every other request without `url` is refused (400) as before.
 // ─── D3b: fill empty email/website on the existing profile on a duplicate ──
 // dev-request 2026-10-30-rfb-eierkrav-automatisk-vurdering-og-ettklikk, slice
 // D3b. Behind REGISTER_DUPLICATE_FILL_ENABLED (read per request, only "true"),
@@ -694,10 +712,30 @@ router.post("/register", async (req: Request, res: Response) => {
   const listingRequested =
     !url && vertical_id === "rfb" && listing_url !== undefined && listing_url !== null && listing_url !== "";
 
-  if (!name || !(url || listingRequested) || !city || !vertical_id) {
+  // A profile its producer asked for: see the header comment. Registry mode
+  // (no website) only when neither `url` nor `listing_url` is given.
+  const profileRequest = source === PROFILE_REQUEST_REGISTER_SOURCE;
+  const registryRequested =
+    profileRequest && !url && !listingRequested && vertical_id === "rfb" && isProfileRequestOrgNr(org_nr);
+
+  if (!name || !(url || listingRequested || registryRequested) || !city || !vertical_id) {
     res.status(400).json({
       error: "Missing required fields",
       detail: "name, url, city, vertical_id are all required",
+    });
+    return;
+  }
+  if (profileRequest && vertical_id !== "rfb") {
+    res.status(400).json({
+      error: "profile_request_rfb_only",
+      detail: `source ${PROFILE_REQUEST_REGISTER_SOURCE} registers profiles on Rett fra Bonden only`,
+    });
+    return;
+  }
+  if (profileRequest && !isProfileRequestOrgNr(org_nr)) {
+    res.status(400).json({
+      error: "org_nr_required",
+      detail: `source ${PROFILE_REQUEST_REGISTER_SOURCE} needs org_nr: the nine digits of the unit in Enhetsregisteret, as a string`,
     });
     return;
   }
@@ -881,6 +919,15 @@ router.post("/register", async (req: Request, res: Response) => {
     let effectivePhone = trimmedPhone;
     let dedupUrl: unknown = url;
     let dedupEmail = trimmedEmail;
+    // Registry mode: an e-mail or phone in the body is never stored (it still
+    // takes part in the duplicate check below). The response says so.
+    let registryContactOutcome: Record<string, unknown> = {};
+    if (registryRequested) {
+      if (trimmedEmail) registryContactOutcome = { ...registryContactOutcome, email_stored: false, email_rejected_reason: "no_website" };
+      if (trimmedPhone) registryContactOutcome = { ...registryContactOutcome, phone_stored: false, phone_rejected_reason: "no_website" };
+      effectiveEmail = "";
+      effectivePhone = "";
+    }
     if (listing) {
       const existingByListing = findProfileByListingUrl(db, listing.url);
       if (existingByListing) {
@@ -970,13 +1017,32 @@ router.post("/register", async (req: Request, res: Response) => {
       }
     }
 
+    // ── A profile its producer asked for: the unit in Enhetsregisteret ──
+    // After every duplicate check (a duplicate needs no lookup) and before the
+    // INSERT: a unit that is not found, not active or without a food code is
+    // refused, and so is a register that does not answer. Nothing is written.
+    let profileRequestFoodCode: string | null = null;
+    if (profileRequest) {
+      const unit = await judgeProfileRequestUnit(String(org_nr));
+      if (!unit.ok) {
+        res.status(unit.status).json(
+          unit.status === 502
+            ? { error: "registry_unavailable", detail: "Enhetsregisteret did not answer; nothing was registered" }
+            : { error: "registry_check_failed", reason: unit.reason, nace: unit.nace, detail: "the unit is not an active food business in Enhetsregisteret; nothing was registered" },
+        );
+        return;
+      }
+      profileRequestFoodCode = unit.foodCode;
+    }
+
     // ── Build tags array ─────────────────────────────────────
     // org_nr / source are now optional (see header comment) — only tag
     // whichever of the two was actually supplied.
     const builtTags: string[] = [];
     if (org_nr) builtTags.push(`org_nr:${org_nr}`);
     if (source) builtTags.push(`source:${source}`);
-    if (nace_code) builtTags.push(`nace:${nace_code}`);
+    if (profileRequestFoodCode) builtTags.push(`nace:${profileRequestFoodCode}`);
+    else if (nace_code) builtTags.push(`nace:${nace_code}`);
     if (listing) builtTags.push(`source:${listing.kind}`, listingUrlTag(listing.url));
     const organicStripped: string[] = [];
     if (extraTags && Array.isArray(extraTags)) {
@@ -1018,7 +1084,9 @@ router.post("/register", async (req: Request, res: Response) => {
     const api_key = `brreg_${require("crypto").randomBytes(20).toString("hex")}`;
     const agentDescription =
       (description ?? "").trim() ||
-      (source ? `Oppdaget via ${source}` : "Oppdaget via automatisk registrering");
+      (profileRequest
+        ? profileRequestDefaultDescription(String(name), String(city))
+        : source ? `Oppdaget via ${source}` : "Oppdaget via automatisk registrering");
 
     // contact_email is A2A-protocol-required (NOT NULL) — historically a
     // placeholder, "updated when agent claims profile". When the caller
@@ -1051,7 +1119,7 @@ router.post("/register", async (req: Request, res: Response) => {
       agentDescription,
       name,                           // provider = business name
       contactEmailValue,
-      listing ? "" : url,             // listing mode: no website — the listing is the source, never agents.url
+      listing || registryRequested ? "" : url, // listing and registry mode: no website (the listing is the source, never agents.url)
       api_key,
       city,
       lat ?? null,
@@ -1140,6 +1208,8 @@ router.post("/register", async (req: Request, res: Response) => {
       ...(listing
         ? { listing_source: { kind: listing.kind, url: listing.url, fetched_at: listingFetchedAt }, ...listingEmailOutcome, ...listingPhoneOutcome }
         : {}),
+      ...(profileRequest ? { food_code: profileRequestFoodCode } : {}),
+      ...(registryRequested ? { registry_only: true, ...registryContactOutcome } : {}),
     });
   } catch (err: any) {
     res.status(500).json({ error: "Registration failed", detail: err.message });
