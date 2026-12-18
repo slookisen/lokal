@@ -17,8 +17,9 @@
  * Enhetsregisteret not answering is not «no such unit»: nothing is registered
  * then either, and the answer says which of the two it was.
  *
- * Without a website the unit must also carry a production code, not only a
- * shop-trade one (47.x): nothing else shows that it makes food.
+ * Without a website the unit must also carry a production code, not only
+ * shop trade (47.x) or 01.489 (livestock not named elsewhere): nothing else
+ * shows that it makes food.
  *
  * A wrong org.nr that happens to be another active food business is caught by
  * a coarse guard: the profile's name must share a word with the unit's name,
@@ -80,22 +81,32 @@ export async function judgeProfileRequestUnit(orgNr: string): Promise<ProfileReq
   if (!unit.active) return { ok: false, status: 422, reason: "not_active", nace: unit.nace };
   const foodCodes = unit.nace.filter((c) => BRREG_DISCOVERY_NACE_CODES.includes(c));
   if (!foodCodes.length) return { ok: false, status: 422, reason: "not_a_food_code", nace: unit.nace };
-  // A production code before a shop-trade one, when the unit has both.
-  const producer = foodCodes.find((c) => !isShopTradeCode(c));
+  // A production code before a shop-trade or 01.489 one, when the unit has both.
+  const producer = foodCodes.find((c) => !isCodeWithoutProductionEvidence(c));
   return {
     ok: true, orgNr: unit.orgNr, foodCode: producer ?? foodCodes[0], producerCode: producer !== undefined,
     nace: unit.nace, navn: unit.navn, poststed: unit.poststed, kommune: unit.kommune,
   };
 }
 
+/** «Husdyrhold ikke nevnt annet sted»: kennels and the like carry it too. */
+export const UNSPECIFIED_LIVESTOCK_CODE = "01.489";
+
 /**
- * 47.x is shop trade (47.220 meat shops, 47.270 other food shops). Such a code
- * says the unit sells food, not that it makes it. With a website the routine's
- * content check settles that; without one nothing does, so the route refuses a
- * unit whose only food code is shop trade when there is no website.
+ * The accepted food codes that do not by themselves show that the unit makes
+ * food: 47.x is shop trade (47.220 meat shops, 47.270 other food shops; the
+ * unit sells food), and 01.489 is livestock not named elsewhere (it need not
+ * be food at all). With a website the routine's content check settles the
+ * question; without one nothing does, so the route refuses a unit whose only
+ * food codes are of this kind when there is no website.
  */
-export function isShopTradeCode(code: string): boolean {
-  return code.startsWith("47.");
+export function isCodeWithoutProductionEvidence(code: string): boolean {
+  return code.startsWith("47.") || code === UNSPECIFIED_LIVESTOCK_CODE;
+}
+
+/** The refusal's `reason` for such a unit: 01.489 is named when the unit has it. */
+export function noProducerCodeReason(nace: string[]): "livestock_code_without_website" | "shop_code_without_website" {
+  return nace.includes(UNSPECIFIED_LIVESTOCK_CODE) ? "livestock_code_without_website" : "shop_code_without_website";
 }
 
 const NAME_NOISE = new Set(["as", "asa", "enk", "da", "ans", "sa", "ba", "nuf", "og", "ved", "gård", "gard", "gården", "garden"]);
@@ -133,7 +144,8 @@ export function profileRequestUnitFitsProfile(
  * Wording approved by Daniel 2026-12-18. «fra» on purpose: «i» or «på»
  * depends on the place name (i Lom, på Lesja) and cannot be worked out here.
  * «matprodusent»: without a website of its own (a listing page is not one) the
- * unit has a production code (the route refuses a shop-trade-only unit there);
+ * unit has a production code (the route refuses a unit with only shop-trade
+ * codes or 01.489 there);
  * with a website the routine's content check requires food the business makes
  * itself before it registers.
  */

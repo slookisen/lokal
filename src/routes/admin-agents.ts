@@ -132,7 +132,7 @@ import { knowledgeService, findRegisterSiblingMatch } from "../services/knowledg
 import { findRegisterDomainEmailMatch, RFB_PLACEHOLDER_CONTACT_EMAIL } from "../services/rfb-domain-siblings";
 import {
   PROFILE_REQUEST_REGISTER_SOURCE, isProfileRequestOrgNr, isProfileRequestSourceNearMiss, judgeProfileRequestUnit,
-  profileRequestDefaultDescription, profileRequestUnitFitsProfile,
+  noProducerCodeReason, profileRequestDefaultDescription, profileRequestUnitFitsProfile,
 } from "../services/profile-request-register";
 import {
   findProfileByListingUrl, getListingFetch, judgeListingEmail, LISTING_SOURCE_TYPE, listingDedupKeys, listingShowsPhone,
@@ -471,7 +471,7 @@ router.get("/", (req: Request, res: Response) => {
 //     the harvested food codes, and fit the body's `name` and `city` (a word
 //     of the name in common, and the unit's poststed or kommune). Without a
 //     website its food code must be a production code, not only shop trade
-//     (47.x). Otherwise
+//     (47.x) or 01.489 (livestock not named elsewhere). Otherwise
 //     422 `registry_check_failed` + `reason`; 502 `registry_unavailable` when
 //     the register does not answer. The `nace:` tag is the unit's own food
 //     code, not the body's;
@@ -1054,9 +1054,9 @@ router.post("/register", async (req: Request, res: Response) => {
       if (!url && !unit.producerCode) {
         res.status(422).json({
           error: "registry_check_failed",
-          reason: "shop_code_without_website",
+          reason: noProducerCodeReason(unit.nace),
           nace: unit.nace,
-          detail: "the unit's only food code is shop trade (47.x) and no website was given, so nothing shows that it makes food; nothing was registered",
+          detail: "the unit's only food codes are shop trade (47.x) or 01.489 (livestock not named elsewhere) and no website was given, so nothing shows that it makes food; nothing was registered",
         });
         return;
       }

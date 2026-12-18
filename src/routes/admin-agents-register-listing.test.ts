@@ -322,6 +322,9 @@ export async function runAdminAgentsRegisterListingTests(opts: { log?: boolean }
         ["912345678", unit({ orgNr: "912345678", navn: "LIA GARD ENK", nace: ["10.510"], naeringskode1: "10.510" })],
         ["923456789", unit({ orgNr: "923456789", navn: "KJØTTBUA AS", nace: ["47.220"], naeringskode1: "47.220" })],
         ["934567890", unit({ orgNr: "934567890", navn: "MATBUA AS", nace: ["47.270", "47.220"], naeringskode1: "47.270" })],
+        ["945678901", unit({ orgNr: "945678901", navn: "DYREHAGEN ENK", nace: ["01.489"], naeringskode1: "01.489" })],
+        ["956789012", unit({ orgNr: "956789012", navn: "DYR OG KJØTT AS", nace: ["47.220", "01.489", "55.200"], naeringskode1: "47.220" })],
+        ["967890123", unit({ orgNr: "967890123", navn: "VILTGARDEN ENK", nace: ["01.489", "10.130"], naeringskode1: "01.489" })],
         ["988888888", { kind: "error" }],
       ]);
       const lookedUp: string[] = [];
@@ -392,7 +395,9 @@ export async function runAdminAgentsRegisterListingTests(opts: { log?: boolean }
 
       // R4: the registry check, with and without a website.
       const failed422 = (reason: string, nace: string[]) => ({ error: "registry_check_failed", reason, nace, detail: "the unit is not an active food business in Enhetsregisteret; nothing was registered" });
-      const shopOnly = (nace: string[]) => ({ error: "registry_check_failed", reason: "shop_code_without_website", nace, detail: "the unit's only food code is shop trade (47.x) and no website was given, so nothing shows that it makes food; nothing was registered" });
+      const noProducer = (reason: string, nace: string[]) => ({ error: "registry_check_failed", reason, nace, detail: "the unit's only food codes are shop trade (47.x) or 01.489 (livestock not named elsewhere) and no website was given, so nothing shows that it makes food; nothing was registered" });
+      const shopOnly = (nace: string[]) => noProducer("shop_code_without_website", nace);
+      const livestockOnly = (nace: string[]) => noProducer("livestock_code_without_website", nace);
       const mismatch = (nace: string[]) => ({ error: "registry_check_failed", reason: "name_or_place_mismatch", nace, detail: "name and city do not fit the unit with this org_nr in Enhetsregisteret; nothing was registered" });
       const checks: Array<[string, Record<string, unknown>, number, unknown]> = [
         ["unknown org.nr", req({ name: "Finnes Ikke", org_nr: "900000000" }), 422, failed422("not_found", [])],
@@ -410,6 +415,9 @@ export async function runAdminAgentsRegisterListingTests(opts: { log?: boolean }
         // Shop trade only (47.x) and no website: nothing shows that the unit makes food.
         ["a meat shop without a website", req({ name: "Kjøttbua", org_nr: "923456789" }), 422, shopOnly(["47.220"])],
         ["two shop-trade codes, no website", req({ name: "Matbua", org_nr: "934567890" }), 422, shopOnly(["47.270", "47.220"])],
+        // 01.489 (livestock not named elsewhere) alone does not show it either; the reason names it when the unit has it.
+        ["only 01.489, no website", req({ name: "Dyrehagen", org_nr: "945678901" }), 422, livestockOnly(["01.489"])],
+        ["shop trade and 01.489, no website", req({ name: "Dyr og Kjøtt", org_nr: "956789012" }), 422, livestockOnly(["47.220", "01.489", "55.200"])],
       ];
       for (const [label, body, status, expected] of checks) {
         const rr = await register(body);
@@ -427,16 +435,23 @@ export async function runAdminAgentsRegisterListingTests(opts: { log?: boolean }
       const rs = await register(req({ name: "Kjøttbua", org_nr: "923456789", url: "https://kjottbua.no" }));
       eq([rs.status, rs.body?.food_code, rs.body?.registry_only ?? null], [201, "47.220", null], "R5: shop-trade code with a website → registered on the website path");
 
+      // 01.489 and a production code, no website: the production code carries it.
+      const rv = await register(req({ name: "Viltgarden", org_nr: "967890123" }));
+      eq([rv.status, rv.body?.food_code, rv.body?.registry_only], [201, "10.130", true], "R5: 01.489 with a production code → registered without a website");
+      // Only 01.489 with a website: registered on the website path, as for a shop-trade-only unit.
+      const rk = await register(req({ name: "Dyrehagen", org_nr: "945678901", url: "https://dyrehagen.no" }));
+      eq([rk.status, rk.body?.food_code, rk.body?.registry_only ?? null], [201, "01.489", null], "R5: only 01.489 with a website → registered on the website path");
+
       // A listing page is not the unit's own website: the same refusal with `listing_url`.
       pages.set(BM("matbua"), page(`<h1>Matbua</h1><p>Butikk i Bø.</p>`));
       const rl = await register(req({ name: "Matbua", org_nr: "934567890", listing_url: BM("matbua") }));
-      eq([rl.status, rl.body?.reason, count()], [422, "shop_code_without_website", before + 2], "R5: shop-trade code with only a listing page → refused, nothing written");
+      eq([rl.status, rl.body?.reason, count()], [422, "shop_code_without_website", before + 4], "R5: shop-trade code with only a listing page → refused, nothing written");
 
       // R6: a duplicate is answered before the lookup.
       const lookupsBeforeDup = lookedUp.length;
       const rd = await register(req({ name: "Registergarden Igjen", org_nr: "911111111" }));
       eq([rd.status, rd.body?.duplicate, rd.body?.existing_id], [200, true, r.body.agent_id], "R6: the same org.nr again → duplicate");
-      eq([count(), lookedUp.length], [before + 2, lookupsBeforeDup], "R6: nothing written, nothing looked up");
+      eq([count(), lookedUp.length], [before + 4, lookupsBeforeDup], "R6: nothing written, nothing looked up");
       // With the duplicate fill on, a body e-mail is still never filled into the existing profile without a website.
       const fillWas = process.env.REGISTER_DUPLICATE_FILL_ENABLED;
       process.env.REGISTER_DUPLICATE_FILL_ENABLED = "true";
@@ -461,6 +476,10 @@ export async function runAdminAgentsRegisterListingTests(opts: { log?: boolean }
       const js = await regMod.judgeProfileRequestUnit("934567890");
       const jb = await regMod.judgeProfileRequestUnit("911111111");
       eq([js.ok && js.foodCode, js.ok && js.producerCode, jb.ok && jb.foodCode, jb.ok && jb.producerCode], ["47.270", false, "10.130", true], "R8: shop trade only → no production code; both kinds → the production code");
+      const jl = await regMod.judgeProfileRequestUnit("945678901");
+      const jv = await regMod.judgeProfileRequestUnit("967890123");
+      eq([jl.ok && jl.foodCode, jl.ok && jl.producerCode, jv.ok && jv.foodCode, jv.ok && jv.producerCode], ["01.489", false, "10.130", true], "R8: only 01.489 → no production code; 01.489 and a production code → the production code");
+      eq([regMod.noProducerCodeReason(["47.220"]), regMod.noProducerCodeReason(["47.220", "01.489"])], ["shop_code_without_website", "livestock_code_without_website"], "R8: the reason names 01.489 when the unit has it");
       const fits = regMod.profileRequestUnitFitsProfile;
       const u = { navn: "SOLBAKKEN YSTERI AS", poststed: "BØ I TELEMARK", kommune: "MIDT-TELEMARK" };
       eq([fits(u, "Solbakken Ysteri", "Bø"), fits(u, "Solbakken gardsost", "Midt-Telemark"), fits(u, "Solbakken", "Bø i Telemark"), fits(u, "Solbakken", "Bøverdalen"),
