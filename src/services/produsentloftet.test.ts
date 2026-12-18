@@ -132,6 +132,24 @@ export async function runProdusentloftetTests(opts: { log?: boolean } = {}): Pro
     const hilsenOaText = [hilsenOa.heading, "", hilsenOa.paragraphs[0], "", hilsenOa.paragraphs[1], "", hilsenOa.signature].join("\n");
     ok(Buffer.byteLength(hilsenOaText, "utf8") === 499 && sha256(hilsenOaText) === "66cf36821d0f6307557441c22bb7e31c9bf282e35801fe640780899fcab67a79",
       "f-07: T2 for Opplevagent is the text Daniel approved on 2026-12-15, signature included (sha256)");
+    // The wording Daniel approved on 2026-12-18 («Godkjenn som anbefalt»; A2A
+    // marketing-drafts/2026-12-18-produsentloftet-godkjente-tekster.json holds these checksums).
+    const hilsenRfbEn = pl.loftetGreeting("rfb", "en");
+    const hilsenRfbEnText = [hilsenRfbEn.heading, "", hilsenRfbEn.paragraphs[0], "", hilsenRfbEn.paragraphs[1], "", hilsenRfbEn.signature].join("\n");
+    ok(Buffer.byteLength(hilsenRfbEnText, "utf8") === 451 && sha256(hilsenRfbEnText) === "2fae58fff374de65a42c74d99e48f275493f57447bc4a540c9347fbe5c0d2417",
+      "f-07c: the English greeting for Rett fra Bonden is the text approved on 2026-12-18 (P1-08, sha256)");
+    const prisOa = [pl.OPPLEVAGENT_PRICE_ANSWER_WITH_LOFTET.loftet, "", pl.OPPLEVAGENT_PRICE_ANSWER_WITH_LOFTET.price, "", "Opplevagent tar ikke imot betaling fra gjestene. Et besøk betales hos deg."].join("\n");
+    ok(Buffer.byteLength(prisOa, "utf8") === 365 && sha256(prisOa) === "4d932551914a4b61a8ce713a138363a4e236a8b928fbd167cbcd2174546c4737",
+      "f-07d: Opplevagent's answer to «Hva koster det?» with the promise on is the text approved on 2026-12-18 (P1-39, sha256)");
+    ok(pl.OPPLEVAGENT_PRICE_ANSWER_WITH_LOFTET.loftet === pl.loftetText("no").replace("det kunden spør om", "det gjesten spør om")
+      && pl.OPPLEVAGENT_PRICE_ANSWER_WITH_LOFTET.price === (require("../owner-features/price-message") as typeof import("../owner-features/price-message")).OPPLEVAGENT_PRICE_MESSAGE.replace(/^Det koster ingenting i dag\./, "Besøk koster ingenting i dag."),
+      "f-07e: …and it is the promise with «gjesten» and the price message with «Besøk» first, nothing else changed");
+    ok(JSON.stringify([pl.loftetTopText("rfb", "no").steps[0].text, pl.loftetTopText("rfb", "no").steps[1].text]) === JSON.stringify(["Mange står oppført allerede, uten å ha gjort noe selv.", "Ta over profilen på et par minutter. Da bestemmer du hva som står der: varer, åpningstider og kontaktinfo."]),
+      "f-07f: the first two steps at the top of «For produsenter» (P1-01)");
+    ok(JSON.stringify([pl.loftetTopText("rfb", "en").steps[0].text, pl.loftetTopText("rfb", "en").steps[1].text]) === JSON.stringify(["Many are listed already, without having done anything themselves.", "Take over the profile in a couple of minutes. Then you decide what it says: products, opening hours and contact details."]),
+      "f-07g: …and in English (P1-05)");
+    ok(JSON.stringify([pl.loftetTopText("opplevagent", "no").steps[0].text, pl.loftetTopText("opplevagent", "no").steps[1].text]) === JSON.stringify(["Mange bryggerier, siderier og gårdsutsalg står oppført allerede, uten å ha gjort noe selv.", "Ta over profilen på et par minutter. Da bestemmer du hva som står der: produkter, åpningstider og praktisk informasjon."]),
+      "f-07h: the first two steps at the top of «For tilbydere» (P1-36)");
     ok(!/PRODUSENTLOFTET_VARIANT|PRODUSENTLOFTET_SIGNATUR/.test(read("services/produsentloftet.ts") + read("../testmiljo.env")),
       "f-07b: no environment variable can change an approved text");
     ok(pl.rfbPriceAnswer("no").startsWith(pl.LOFTET_T1.no) && pl.rfbPriceAnswer("no").includes("minst 30 dager før") && pl.rfbPriceAnswer("no").includes("bare hvis du godtar den")
@@ -364,7 +382,9 @@ export async function runProdusentloftetTests(opts: { log?: boolean } = {}): Pro
     const omOnEn = invokeGet(seoRouter, "/om", "en").body;
     ok(omOnNo.includes('<h2 id="om-h-hilsen">Hvorfor er dette gratis?</h2>') && omOnNo.includes("Daniel, Rett fra Bonden") && omOnNo.includes(".pl-hilsen {"), "o-10: NO, flag on: the greeting and its CSS");
     ok(omOnEn.includes('<h2 id="om-h-hilsen">Why is this free?</h2>'), "o-11: EN, flag on: the greeting in English");
-    ok(omOnNo.includes("i et format AI-systemer forstår") && omOnNo.includes("Gratis å være med. Drevet av") && omOnEn.includes("in a format AI systems understand") && omOnEn.includes("Free to join. Run by"), "o-12: flag on: «gratis» without «i dag», and no «protokoll»");
+    ok(omOnNo.includes("i et format AI-systemer forstår") && omOnNo.includes("Gratis å stå oppført. Drevet av") && omOnEn.includes("in a format AI systems understand") && omOnEn.includes("Free to be listed. Run by"), "o-12: flag on: «gratis å stå oppført» without «i dag», and no «protokoll» (P1-10, P1-12)");
+    ok(omOnEn.includes("collects information about local food producers \u2014 products") && !/local matprodusenter/.test(omOnEn.slice(omOnEn.indexOf("What we do")))
+      && omOffEn.includes("collects information about local matprodusenter"), "o-12b: flag on: the English «What we do» says «food producers» (P1-11); flag off: as before");
     for (const [name, html] of [["NO", omOnNo], ["EN", omOnEn]] as const) {
       const hit = visibleText(mainOf(html) || html.replace(/<footer[\s\S]*<\/footer>/, "").replace(/<header[\s\S]*?<\/header>/, "")).match(RULE_7);
       ok(!hit, `o-13 ${name}: no word from rule 7 in the page's own text${hit ? ` (found «${hit[0]}»)` : ""}`);
@@ -397,7 +417,16 @@ export async function runProdusentloftetTests(opts: { log?: boolean } = {}): Pro
       const hit = visibleText(m).match(RULE_7);
       ok(!hit, `t-18 ${tag}: no word from rule 7 in the page's own text${hit ? ` (found «${hit[0]}»)` : ""}`);
       if (faq) {
-        ok(m.includes(`<p class="ftf-price" data-loftet="loftet">${pl.loftetText("no")}</p>\n    <p class="ftf-price" data-price-message="1">${OPPLEVAGENT_PRICE_MESSAGE}</p>`), "t-19: «Hva koster det?»: the promise first, then the price message for visits, unchanged");
+        ok(m.includes(`<p class="ftf-price" data-loftet="loftet">${pl.OPPLEVAGENT_PRICE_ANSWER_WITH_LOFTET.loftet}</p>\n    <p class="ftf-price" data-price-message="1">${pl.OPPLEVAGENT_PRICE_ANSWER_WITH_LOFTET.price}</p>`)
+          && m.includes("<p>Opplevagent tar ikke imot betaling fra gjestene. Et besøk betales hos deg.</p>"), "t-19: «Hva koster det?»: the promise with «gjesten» first, then «Besøk koster ingenting i dag. …», then the sentence about payment (P1-39)");
+        ok(off.includes(`<p class="ftf-price" data-price-message="1">${OPPLEVAGENT_PRICE_MESSAGE}</p>`) && !off.includes('data-loftet="loftet"'), "t-19b: flag off: the price message as before, without the promise");
+        // The answer that tells the owner which button to press names the button the profile has (part 3 point 6).
+        const faqOf = (html: string): string => html.slice(html.indexOf('id="sporsmal"'));
+        ok(faqOf(off).includes("Finn profilen din og trykk «Er dette din bedrift?».") && off.includes('"text":"Finn profilen din og trykk «Er dette din bedrift?».'),
+          "t-19c: flag off: the answer and its structured data say «Er dette din bedrift?», as before");
+        ok(faqOf(on).includes("Finn profilen din og trykk «Ta over profilen». Vi sender en innloggingslenke til e-postadressen som er registrert for bedriften. Klikk lenken, så er profilen din. Det er gratis.")
+          && on.includes('"text":"Finn profilen din og trykk «Ta over profilen».') && !on.includes("Er dette din bedrift?"),
+          "t-19d: flag on: the answer and its structured data say «Ta over profilen», and «Er dette din bedrift?» is nowhere on the page");
       }
     }
 

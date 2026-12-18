@@ -3628,7 +3628,7 @@ export async function refreshHomepageContent(
             // organic words for a producer without a valid Debio status (a
             // name left empty is dropped) — the deterministic list rule.
             if (kept.length > 0 && organicClaimGateEnabled() && !hasValidDebioStatus(readDebioVerified(db, agentId))) {
-              const sg = stripOrganicListForWrite(kept);
+              const sg = stripOrganicListForWrite(kept, "name");
               if (sg.changed) {
                 kept = sg.list;
                 logOrganicClaimGate("homepage-content-refresh", STRIPPED_ORGANIC_CLAIM_UNVERIFIED, agentId, "products");

@@ -49,6 +49,7 @@ function isOrganicToken(token: string): boolean {
     /^øko/.test(t) ||                 // økologisk/økologiske/økologi, øko, økogård, økomerket …
     /øko$/.test(t) ||                 // «Halvøko», «Heløko»
     /økolog/.test(t) ||               // «landbruksøkologisk», «Halvøkologisk»
+    /o(?:e)?kolog/.test(t) ||         // written without ø: «Okologisk», «oekologisk» (no other meaning)
     /ømerk/.test(t) ||                // Ø-merket, Ø-merke (joined above)
     /organic/.test(t) ||              // organic, organically, «localorganic»
     /organisk/.test(t) ||             // organisk, organiske
@@ -71,9 +72,41 @@ function splitWords(text: string): string[] {
   return joinOrganicHyphens(text).split(SEPARATORS);
 }
 
-/** Is word i of `parts` an organic claim (and not «økologisk mangfold» etc.)? */
-function isClaimAt(parts: string[], i: number): boolean {
+/**
+ * «Bio» and «Eco» in front of these are farm inputs, fuel, packaging or a way
+ * of travelling («bio-gjødsel», «biogass» written with a hyphen, «Bio-olje»,
+ * «Eco-pose», «Eco Lodge», «eco-friendly»), no claim that the goods are
+ * organic. The first words are the ones rfb-owner-refresh.ts leaves alone.
+ */
+const BIO_ECO_INPUT_NEXT = new RegExp("^(" + [
+  "gjødsel", "gjodsel", "gass", "brensel", "diesel", "drivstoff", "avfall", "kull", "energi", "varme", "rest",
+  "olje", "ved", "pellets", "pellet", "briketter", "brikett", "etanol", "fyring", "fuel", "masse",
+  "plast", "pose", "poser", "emballasje", "nedbrytbar", "nedbrytbare", "bag", "bags",
+  "lodge", "turisme", "tourism", "friendly", "vennlig", "vennlige",
+].join("|") + ")$", "i");
+
+/**
+ * Is word i of `parts` an organic claim (and not «økologisk mangfold» etc.)?
+ *
+ * Only when `listEntry` is set (an entry of a label list: certifications,
+ * specialties, tags, categories; never the name of a product), two kinds of
+ * words are claims besides the list in isOrganicToken:
+ *
+ *   - «KRAV» in capitals, the Swedish organic mark, alone or in «KRAV-merket»
+ *     / «KRAV-godkjent». The ordinary word «krav» (a requirement) is not a
+ *     hit.
+ *   - «Bio» and «Eco» as words of their own, also in «Bio-egg» / «Eco-farm».
+ *     In a list they are the organic label in German, French or English.
+ *
+ * In running text none of them is looked for here: a sentence in capitals
+ * («VI STILLER STRENGE KRAV») is no claim, and free text is covered by its
+ * own rules (rfb-owner-refresh.ts refuses «KRAV-godkjent» as a certification
+ * mark, as before).
+ */
+function isClaimAt(parts: string[], i: number, listEntry = false): boolean {
   const t = cleanToken(parts[i]);
+  if (listEntry && t === "KRAV") return true;
+  if (listEntry && /^(bio|eco)$/i.test(t)) return !BIO_ECO_INPUT_NEXT.test(cleanToken(parts[i + 2] || ""));
   if (!isOrganicToken(t)) return false;
   // The next WORD is two steps on (a separator sits between).
   if (/økolog/i.test(t) && OTHER_MEANING_NEXT.test(cleanToken(parts[i + 2] || ""))) return false;
@@ -99,6 +132,18 @@ export function containsOrganicClaim(text: unknown): boolean {
 }
 
 /**
+ * Is this entry of a list field (a certification, a specialty, a tag, a
+ * category) an organic claim? As containsOrganicClaim, and also the label
+ * words that are claims only in a list («Bio», «Eco»: see isClaimAt).
+ */
+export function isOrganicListEntry(entry: unknown): boolean {
+  if (typeof entry !== "string" || !entry) return false;
+  const parts = splitWords(entry);
+  for (let i = 0; i < parts.length; i += 2) if (isClaimAt(parts, i, true)) return true;
+  return false;
+}
+
+/**
  * Words that carry no meaning of their own once the organic word is gone
  * («Økologisk produksjon» → «produksjon»): an entry left with only these is
  * dropped rather than shown as a stub.
@@ -111,6 +156,8 @@ const LEFTOVER_FILLER = new Set([
   "merket", "merke", "label", "labelled", "labeled", "kontrollert", "verified", "verifisert",
   "gård", "gard", "mat", "food", "kvalitet", "quality", "prinsipper", "principles", "metoder", "methods",
   "hevder", "claims",
+  // «Økologisk EU», «EU-økologisk», «EU organic»: what is left of the EU's organic logo says nothing alone.
+  "eu",
 ]);
 
 const isFillerWord = (w: string) => { const c = cleanToken(w).toLowerCase(); return !c || LEFTOVER_FILLER.has(c); };
@@ -123,14 +170,18 @@ const isFillerWord = (w: string) => { const c = cleanToken(w).toLowerCase(); ret
  * the original entry («Kortreist/økologisk» → «Kortreist»). An entry without
  * organic words is returned unchanged (same string).
  */
-export function stripOrganicFromEntry(entry: string): string | null {
+export function stripOrganicFromEntry(entry: string, kind: "label" | "name" = "label"): string | null {
+  // "label": an entry of a label list (certifications, specialties, tags), where «KRAV», «Bio» and «Eco»
+  // are label words. "name": the name of a product, which is running text to this filter: «Bio-olje»,
+  // «Bio ved» and «Eco-pose» are goods, and a product name is cut by the words it was cut by before.
+  const listEntry = kind === "label";
   const parts = splitWords(entry);
   let hit = false;
   // Kept words, each with the separator that stood before it.
   const kept: Array<{ sep: string; word: string }> = [];
   for (let i = 0; i < parts.length; i += 2) {
     if (!parts[i]) continue;
-    if (isClaimAt(parts, i)) { hit = true; continue; }
+    if (isClaimAt(parts, i, listEntry)) { hit = true; continue; }
     kept.push({ sep: i > 0 ? parts[i - 1] : "", word: parts[i] });
   }
   if (!hit) return entry;
@@ -204,7 +255,7 @@ export function stripOrganicTags(tags: readonly unknown[] | null | undefined): s
  * order.
  */
 export function stripOrganicCategories(categories: readonly string[]): string[] {
-  return categories.filter((c) => !containsOrganicClaim(c));
+  return categories.filter((c) => !isOrganicListEntry(c));
 }
 
 /**

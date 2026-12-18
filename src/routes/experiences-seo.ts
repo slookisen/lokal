@@ -41,7 +41,7 @@ import { recordAiProfileClick } from "../services/profile-ai-clicks";
 import { aiDeliveriesCountFor, aiDeliveriesTileFor } from "../services/profile-ai-deliveries-tile";
 import {
   CLAIM_BANNER_REF, claimBannerPeriod, claimBannerText, fillClaimBannerCount, fillLoftetStats, isProdusentloftetEnabled, opplevagentTakeOverButtonName,
-  LOFTET_GREETING_CSS, loftetGreetingHtml, loftetText, loftetTopText, SLIK_RANGERER_VI_PATH,
+  LOFTET_GREETING_CSS, loftetGreetingHtml, loftetTopText, OPPLEVAGENT_PRICE_ANSWER_WITH_LOFTET, SLIK_RANGERER_VI_PATH,
 } from "../services/produsentloftet";
 import { renderSlikRangererViOpplevagent, slikRangererViMeta } from "./slik-rangerer-vi";
 import { aiClicksTileFor } from "../services/profile-ai-clicks-tile";
@@ -323,7 +323,7 @@ import { capFreeText, capName } from "../utils/free-text";
 import { OPPLEVAGENT_PRICE_MESSAGE } from "../owner-features/price-message";
 import {
   OA_APENT_FOR_ALLE, OA_FINN_BEDRIFTEN_PATH, OA_FORSIDE_V2_CSS, OA_GUIDE_PATH, experiencesWord, isDissolvedCounty, isMergedCategory, isOpplevagentApentForAlleEnabled, isOpplevagentForsideV2Enabled,
-  renderOaAgentsPlain, renderOaGuideDirectCalls, renderOaProviderBand,
+  OA_AGENTS_TITLE_EN, OA_NUMBERS_EXPLAIN_PLAIN, renderOaAgentsPlain, renderOaGuideDirectCalls, renderOaProviderBand,
 } from "./opplevagent-forside-v2";
 // dev-request O4 (= G4), slice O4a: «For tilbydere» with sections and FAQ,
 // behind FOR_TILBYDERE_FAQ_ENABLED. The text is data in its own module.
@@ -2248,9 +2248,13 @@ router.get("/", (req: Request, res: Response) => {
     aiCrawlerViews: S.counterCrawlers,
     aiDeliveries: Y.deliveries,
   };
+  // P2-3: the new front page names no protocols: not in the explanations under the pointer, and not in the note under the row.
+  const numbersPlain = forsideV2 ? OA_NUMBERS_EXPLAIN_PLAIN[lang] : null;
   const yearItemsHtml = TRAFFIC_YEAR_KEYS.map((key) => {
     const c = yearCell(key);
-    const title = key === "aiDeliveries" ? Y.deliveriesExplain : key === "aiSearch" || key === "aiCrawlerViews" ? S.counterAiExplain : "";
+    const plain = numbersPlain;
+    const title = key === "aiDeliveries" ? (plain?.deliveries ?? Y.deliveriesExplain)
+      : key === "aiSearch" || key === "aiCrawlerViews" ? (plain?.aiSearch ?? S.counterAiExplain) : "";
     return `      <div class="counter-item" data-stat="${key}"${title ? ` title="${title}"` : ""}><div class="counter-val${key === "aiSearch" ? " counter-val-accent" : ""}">${c.value}</div><div class="counter-lbl">${yearLabels[key]}</div>${c.period ? `<div class="counter-period">${c.period}</div>` : ""}</div>
       <div class="counter-sep" aria-hidden="true"></div>`;
   }).join("\n");
@@ -2264,7 +2268,7 @@ ${yearItemsHtml}
       <div class="counter-sep" aria-hidden="true"></div>
       <div class="counter-item"><div class="counter-val">${counters.kommuner.toLocaleString(numFmt)}</div><div class="counter-lbl">${S.counterMunicipalities}</div></div>
     </div>
-    ${year ? `<div class="counter-note">${Y.pageViews} ${yearCell("humanViews").period}: ${yearNum(year?.pageViews.value)} = ${S.counterPeople} ${yearNum(year?.humanViews.value)} + ${S.counterAiPages} ${yearNum(year?.aiSearchViews.value)} + ${S.counterAiCrawlersLc} ${yearNum(year?.aiCrawlerViews.value)} + ${S.counterOtherBots} ${yearNum(year?.otherBotViews.value)}. ${S.counterAiSearch} ${yearCell("aiSearch").period} = ${yearNum(year?.aiSearch.pages)} ${S.counterAiPagesNote} + ${yearNum(year?.aiSearch.lookups)} ${S.counterAiLookupsNote}. ${Y.deliveries} ${yearCell("aiDeliveries").period}: ${Y.deliveriesNote}. ${S.counterVisitDef} ${Y.dailySums} ${S.counterAiExplain}</div>` : ""}
+    ${year ? `<div class="counter-note">${Y.pageViews} ${yearCell("humanViews").period}: ${yearNum(year?.pageViews.value)} = ${S.counterPeople} ${yearNum(year?.humanViews.value)} + ${S.counterAiPages} ${yearNum(year?.aiSearchViews.value)} + ${S.counterAiCrawlersLc} ${yearNum(year?.aiCrawlerViews.value)} + ${S.counterOtherBots} ${yearNum(year?.otherBotViews.value)}. ${S.counterAiSearch} ${yearCell("aiSearch").period} = ${yearNum(year?.aiSearch.pages)} ${S.counterAiPagesNote} + ${yearNum(year?.aiSearch.lookups)} ${numbersPlain?.lookupsNote ?? S.counterAiLookupsNote}. ${Y.deliveries} ${yearCell("aiDeliveries").period}: ${Y.deliveriesNote}. ${S.counterVisitDef} ${Y.dailySums} ${numbersPlain?.aiSearch ?? S.counterAiExplain}</div>` : ""}
     <div class="network-strip">${S.networkLabel}
       <a href="https://rettfrabonden.com" rel="noopener">rettfrabonden.com</a> &middot;
       <a href="https://finn-tannlege.com" rel="noopener">finn-tannlege.com</a>
@@ -2806,7 +2810,7 @@ ${oaSiteNav({ active: "hjem", lang, switcher: isOpplevagentLangSwitcherEnabled()
   <section class="section" id="for-agenter" aria-labelledby="agent-title">
     <div class="container">
       <div class="agents">${forsideV2 ? `
-        ${renderOaAgentsPlain({ lang, title: S.agentsTitle, chatgptUrl: OPPLEVAGENT_CHATGPT_APP_URL, guideHref: lang === "en" ? localizedPath(OA_GUIDE_PATH, "en") : OA_GUIDE_PATH })}
+        ${renderOaAgentsPlain({ lang, title: lang === "en" ? OA_AGENTS_TITLE_EN : S.agentsTitle, chatgptUrl: OPPLEVAGENT_CHATGPT_APP_URL, guideHref: lang === "en" ? localizedPath(OA_GUIDE_PATH, "en") : OA_GUIDE_PATH })}
       ` : `
         <div class="agents-grid">
           <div>
@@ -11046,9 +11050,11 @@ function forTilbydereFaqSectionHtml(s: ForTilbydereSection, faqLd: object): stri
   // «Produsentløftet» P1-1: the promise (T1) for the profile and for being
   // found comes first while the flag is on; the price message for visits
   // follows, unchanged.
-  const loftet = s.id === "pris" && isProdusentloftetEnabled()
-    ? `<p class="ftf-price" data-loftet="loftet">${escapeHtml(loftetText("no"))}</p>\n    ` : "";
-  const price = s.id === "pris" ? `${loftet}<p class="ftf-price" data-price-message="1">${escapeHtml(OPPLEVAGENT_PRICE_MESSAGE)}</p>` : "";
+  const withLoftet = s.id === "pris" && isProdusentloftetEnabled();
+  const loftet = withLoftet
+    ? `<p class="ftf-price" data-loftet="loftet">${escapeHtml(OPPLEVAGENT_PRICE_ANSWER_WITH_LOFTET.loftet)}</p>\n    ` : "";
+  const priceLine = withLoftet ? OPPLEVAGENT_PRICE_ANSWER_WITH_LOFTET.price : OPPLEVAGENT_PRICE_MESSAGE;
+  const price = s.id === "pris" ? `${loftet}<p class="ftf-price" data-price-message="1">${escapeHtml(priceLine)}</p>` : "";
   const body = [price, paras, bullets, extra, links].filter((x) => x !== "").join("\n    ");
   return `<section class="ft-section ftf-sec" id="${escapeHtml(s.id)}" aria-labelledby="${escapeHtml(h)}">
     <h2 id="${escapeHtml(h)}">${escapeHtml(s.title)}</h2>
@@ -11364,13 +11370,17 @@ router.get("/for-tilbydere/finn", generalLimiter, (req: Request, res: Response) 
       hits = []; // DB unavailable — degrade to the empty state, never crash
     }
   }
+  // While «Produsentløftet» is on, the button reads «Ta over profilen» on the
+  // profile and in the steps above, so the hits and the line over them name
+  // that button too. With the promise off: the texts as before.
+  const takeOverButton = escapeHtml(opplevagentTakeOverButtonName());
   const hitCards = hits
     .map((h) => {
       const sted = [h.poststed || h.kommune, h.fylke].filter(Boolean).join(", ");
       return `<li class="ft-hit">
       <span class="name">${escapeHtml(h.navn)}</span>
       ${sted ? `<span class="place">${escapeHtml(sted)}</span>` : ""}
-      <span class="claim"><a href="/kategori/gardssalg/eier/${encodeURIComponent(h.slug)}">Er dette din bedrift?</a></span>
+      <span class="claim"><a href="/kategori/gardssalg/eier/${encodeURIComponent(h.slug)}">${takeOverButton}</a></span>
       <a href="/kategori/gardssalg/produsent/${encodeURIComponent(h.slug)}" style="font-size:.84rem">Se profilen →</a>
     </li>`;
     })
@@ -11391,7 +11401,7 @@ router.get("/for-tilbydere/finn", generalLimiter, (req: Request, res: Response) 
         // for every kind of provider. "" while OPPLEVAGENT_PROFILE_REQUESTS_ENABLED is off.
         opplevagentEntryLinksHtml({ selfRegisterPath: null, q })
       }</div>`
-    : `<p class="count">${hits.length} treff — klikk «Er dette din bedrift?» på din egen oppføring for å ta eierskap.</p>
+    : `<p class="count">${hits.length} treff — klikk «${takeOverButton}» på din egen oppføring for å ta eierskap.</p>
   <ul class="ft-hits">
 ${hitCards}
   </ul>`;

@@ -276,6 +276,24 @@ export function runForTilbydereTests(opts: { log?: boolean } = {}): Promise<Test
       assertTrue(!finnHit.body.includes("Eplelund Sideri"), "d5: non-matching providers don't render for q=bryggeri");
       assertTrue(finnHit.body.includes('<meta name="robots" content="noindex, follow">'), "d6: /for-tilbydere/finn is noindex,follow");
       assertTrue(!finnHit.body.includes('<link rel="canonical"'), "d7: the noindex /finn page carries no canonical");
+      // Approval list 2026-12-18, part 3 point 6: while «Produsentløftet» is on, the button on the
+      // profile reads «Ta over profilen», so the hits and the line over them name that button.
+      {
+        const hitLinks = (html: string): string[] => [...html.matchAll(/<span class="claim"><a href="[^"]+">([^<]*)<\/a><\/span>/g)].map((m) => m[1]);
+        assertTrue(hitLinks(finnHit.body).length === 2 && hitLinks(finnHit.body).every((t) => t === "Er dette din bedrift?")
+          && finnHit.body.includes("2 treff — klikk «Er dette din bedrift?» på din egen oppføring for å ta eierskap."), "d7b: promise off: the hits and the line over them say «Er dette din bedrift?», as before");
+        const prevLoftet = process.env.PRODUSENTLOFTET_ENABLED;
+        process.env.PRODUSENTLOFTET_ENABLED = "1";
+        try {
+          const finnOn = invokeRoute(router, "/for-tilbydere/finn", {}, "/for-tilbydere/finn", { q: "bryggeri" });
+          assertTrue(hitLinks(finnOn.body).length === 2 && hitLinks(finnOn.body).every((t) => t === "Ta over profilen")
+            && finnOn.body.includes("2 treff — klikk «Ta over profilen» på din egen oppføring for å ta eierskap.") && !finnOn.body.includes("Er dette din bedrift?"),
+            "d7c: promise on: the hits and the line over them say «Ta over profilen», and «Er dette din bedrift?» is nowhere on the page");
+          assertTrue(finnOn.body.includes('href="/kategori/gardssalg/eier/ft-brygg-1"') && finnOn.body.includes('href="/kategori/gardssalg/eier/ft-brygg-2"'), "d7d: …and they link to the same claim entry");
+        } finally {
+          if (prevLoftet === undefined) delete process.env.PRODUSENTLOFTET_ENABLED; else process.env.PRODUSENTLOFTET_ENABLED = prevLoftet;
+        }
+      }
       const finnEmpty = invokeRoute(router, "/for-tilbydere/finn", {}, "/for-tilbydere/finn");
       assertTrue(finnEmpty.handled && finnEmpty.status === 200, `d8: missing q renders 200 (no crash — got ${finnEmpty.status})`);
       assertTrue(

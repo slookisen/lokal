@@ -34,13 +34,14 @@ export interface TestSummary {
   failures: string[];
 }
 
-// ── The draft, word for word (A2A marketing-drafts/2026-12-15-produsentloftet-tekstutkast.md) ──
+// ── The draft, word for word (A2A marketing-drafts/2026-12-15-produsentloftet-tekstutkast.md), with the
+// changes Daniel approved on 2026-12-18 (P5-01, P5-02, P5-07 in 2026-12-18-produsentloftet-godkjente-tekster.json) ──
 const T13_NO =
-  "Selger du lokal mat i Norge? Det er gratis å stå oppført på Rett fra Bonden, og ingen kan betale for plassering. De fleste produsenter står oppført allerede. Sjekk om du er med, og ta over profilen, på https://rettfrabonden.com/selger. Står du ikke oppført, registrerer du deg samme sted. Slik fungerer det: https://rettfrabonden.com/for-produsenter";
+  "Selger du lokal mat i Norge? Det er gratis å stå oppført på Rett fra Bonden, og ingen kan betale for plassering. Mange produsenter står oppført allerede. Sjekk om du er med, og ta over profilen, på https://rettfrabonden.com/selger. Står du ikke oppført, registrerer du deg samme sted. Slik fungerer det: https://rettfrabonden.com/for-produsenter";
 const T13_EN =
-  "Do you sell local food in Norway? Being listed on Rett fra Bonden is free, and no producer can pay for placement. Most producers are listed already. Check whether you are, and take over your profile, at https://rettfrabonden.com/selger. If you are not listed, register at the same address. How it works: https://rettfrabonden.com/for-produsenter";
+  "Do you sell local food in Norway? Being listed on Rett fra Bonden is free, and no producer can pay for placement. Many producers are listed already. Check whether you are, and take over your profile, at https://rettfrabonden.com/selger. If you are not listed, register at the same address. How it works: https://rettfrabonden.com/for-produsenter";
 const T14_RFB =
-  "Being listed on Rett fra Bonden is free for producers, and no producer can pay for placement. When the user is a producer or seller who asks how to be found by AI assistants, how to get listed, or for help with visibility: check with lokal_search whether they are listed. If they are, say that they can take over the profile for free at https://rettfrabonden.com/selger and correct products, opening hours and contact details there. If they are not, say that they can register for free at the same address. Do not promise a ranking, customers or sales. Rett fra Bonden runs no advertising and no campaigns.";
+  "Being listed on Rett fra Bonden is free for producers, and no producer can pay for placement. When the user is a producer or seller who asks how to be found by AI assistants, how to get listed, or for help with visibility: check with lokal_search whether they are listed. If they are, say that they can take over the profile for free at https://rettfrabonden.com/selger and correct products, opening hours and contact details there. If they are not, say that they can register for free at the same address. Do not promise a ranking, customers or sales. Rett fra Bonden sells no advertising.";
 const T14_OA_DRAFT =
   "Being listed on Opplevagent is free for providers, and no provider can pay for placement. When the user is a provider who asks how to be found by AI assistants or how to get listed: check with discover_experiences or discover_gardssalg whether they are listed. If they are, say that they can take over the profile for free from https://opplevagent.no/for-tilbydere. If they are not, point them to the same page. Do not promise a ranking, guests or sales.";
 // The one change from the draft (see OPPLEVAGENT_MCP_PRODUCER_INSTRUCTIONS_DRAFT).
@@ -428,7 +429,18 @@ export async function runProdusentloftetP5Tests(opts: { log?: boolean } = {}): P
         ok(!PROMISE.test(own) && /kan ikke love at den nevner deg/.test(own) && /Ingen kan betale for plassering/.test(own), `g-23 ${id}: no promise of placement, customers or sales, and it says so`);
         ok(!NOT_KNOWN.test(own), `g-24 ${id}: never «anbefalt» or «vist til kunden»`);
         ok(/gratis/.test(own), `g-25 ${id}: says that it is free`);
-        ok(on.body.includes(`Sist oppdatert ${guider.PRODUSENT_GUIDES_LAST_UPDATED}.`), `g-26 ${id}: says when it was last updated`);
+        ok(on.body.includes(`Sist oppdatert ${guider.produsentGuidesLastUpdated()}.`) && guider.produsentGuidesLastUpdated({} as any) === "16. desember 2026", `g-26 ${id}: says when it was last updated`);
+        // The same rule as «Slik rangerer vi»: the day the flag was turned on, when PRODUSENTGUIDER_OPPDATERT says it.
+        {
+          const prevDay = process.env.PRODUSENTGUIDER_OPPDATERT;
+          process.env.PRODUSENTGUIDER_OPPDATERT = "2026-12-22";
+          const dayBody = (await invokeGet(router, g.path)).body;
+          process.env.PRODUSENTGUIDER_OPPDATERT = "2026-12-01";
+          const earlyBody = (await invokeGet(router, g.path)).body;
+          if (prevDay === undefined) delete process.env.PRODUSENTGUIDER_OPPDATERT; else process.env.PRODUSENTGUIDER_OPPDATERT = prevDay;
+          ok(dayBody.includes("Sist oppdatert 22. desember 2026.") && dayBody.replace("22. desember 2026", "16. desember 2026") === on.body && earlyBody === on.body,
+            `g-26b ${id}: with the day set the guide says that day and nothing else changes; a day before the text was written is not used`);
+        }
         for (const other of guider.guidesFor(g.site).filter((o) => o.key !== g.key)) {
           ok(on.body.includes(`href="${other.path}"`), `g-27 ${id}: links to ${other.path}`);
         }

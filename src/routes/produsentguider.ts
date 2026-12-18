@@ -27,6 +27,7 @@
  */
 
 import { isProdusentguiderEnabled } from "../services/produsent-ai-flater";
+import { publishedDateText, PRODUSENTGUIDER_OPPDATERT_ENV } from "../services/produsentloftet";
 import { PRODUSENT_GUIDE_UTM } from "../config/produsentguide-paths";
 import { PRODUSENT_GUIDE_TEXTS } from "./produsentguider-tekster";
 
@@ -68,7 +69,12 @@ export interface ProdusentGuide {
 }
 
 export const PRODUSENT_GUIDES: readonly ProdusentGuide[] = PRODUSENT_GUIDE_TEXTS;
-export const PRODUSENT_GUIDES_LAST_UPDATED = "16. desember 2026";
+/** The day the text of the guides was last changed. */
+export const PRODUSENT_GUIDES_TEXT_DATE = "2026-12-16";
+/** «Sist oppdatert»: the day the flag was turned on when PRODUSENTGUIDER_OPPDATERT says it, else the day the text was last changed. Same rule as «Slik rangerer vi». */
+export function produsentGuidesLastUpdated(env: NodeJS.ProcessEnv = process.env): string {
+  return publishedDateText(PRODUSENTGUIDER_OPPDATERT_ENV, PRODUSENT_GUIDES_TEXT_DATE, env).no;
+}
 
 export function guidesFor(site: GuideSite): ProdusentGuide[] {
   return PRODUSENT_GUIDES.filter((g) => g.site === site);
@@ -198,7 +204,7 @@ export function renderGuideContent(
 
     <h2>Spørsmål og svar</h2>
     <div class="pg-faq">${faq}</div>${more}${about}
-    <p class="pg-updated">Sist oppdatert ${PRODUSENT_GUIDES_LAST_UPDATED}.</p>
+    <p class="pg-updated">Sist oppdatert ${produsentGuidesLastUpdated()}.</p>
   </section>`;
 }
 

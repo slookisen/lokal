@@ -108,7 +108,7 @@ const TEXT: Record<V2Lang, RfbForsideV2Text> = {
   en: {
     numbersProducers: (n) => `${n} producers`,
     numbersPlaces: (n) => `${n} places`,
-    numbersAi: (n, period) => `in AI search ${n} times ${period}`,
+    numbersAi: (n, period) => `in AI searches ${n} times ${period}`,
     numbersLink: "How we count",
     nearMe: "Find near me",
     within: "within",
@@ -528,11 +528,11 @@ const COUNT_TEXT: Record<V2Lang, {
     catalogue: (p, s) => `The catalogue has ${p} producers in ${s} places.`,
     explainHeading: "What the numbers mean",
     explain: [
-      "Visits from people: a run of page views from one visitor with no pause longer than 30 minutes.",
-      "Page views from people: pages opened in a browser by a person.",
+      "Visits by people: a run of page views from one visitor with no pause longer than 30 minutes.",
+      "Page views by people: pages opened in a browser by a person.",
       "AI search: pages an AI assistant (ChatGPT, Claude, Perplexity and others) fetched from the site while someone was asking it, plus lookups the assistants made directly in our data.",
       "AI crawlers: AI services that read the pages so they know them later. Nobody has asked them anything at that moment.",
-      "In AI search: the number of times a producer was among the results an AI assistant fetched for someone who asked, summed over all producers. The number does not show how many people saw the answer.",
+      "In AI searches: the number of times a producer was among the results an AI assistant fetched for someone who asked, summed over all producers. The number does not show how many people saw the answer.",
       "Other robots and scripts are counted on their own. They are not part of the numbers for people or AI.",
       "The numbers are daily sums over the last 12 months. Where we have counted for a shorter time, the date we started stands by the number.",
     ],
@@ -694,14 +694,14 @@ export function renderSokStart(i: { lang: V2Lang; homeHref: string; action: stri
 const NETWORK_TEXT: Record<V2Lang, { title: string; description: string; lede: string; none: string; search: string }> = {
   no: {
     title: "Markedsnettverk i Norge",
-    description: "Matnettverk som Bondens marked og REKO: finn lokallagene og markedene i hele landet.",
+    description: "Matnettverk som Bondens marked: finn lokallagene og markedene i hele landet.",
     lede: "Matnettverk som samler flere produsenter, som Bondens marked. Velg et nettverk for å se lokallagene og markedene.",
     none: "Ingen markedsnettverk er registrert ennå.",
     search: "Søk etter mat",
   },
   en: {
     title: "Norwegian market networks",
-    description: "Food networks such as Bondens marked and REKO: find the local chapters and markets across Norway.",
+    description: "Food networks such as Bondens marked: find the local chapters and markets across Norway.",
     lede: "Food networks that gather several producers, such as Bondens marked. Choose a network to see its local chapters and markets.",
     none: "No market networks are registered yet.",
     search: "Search for food",

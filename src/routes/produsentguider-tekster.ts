@@ -180,8 +180,8 @@ export const PRODUSENT_GUIDE_TEXTS: readonly ProdusentGuide[] = [
     <p>Vi ser over nye profiler før de vises.</p>`,
       },
       {
-        heading: "Hvorfor holder det ikke med REKO-gruppa?",
-        html: () => `<p>REKO-ringene bruker som regel Facebook-grupper. Det som står i en lukket gruppe, kan verken søkemotorer eller AI-assistenter lese. Profilen din hos oss er åpen, og den forteller hvor kunden finner deg.</p>`,
+        heading: "Hva med REKO-gruppa på Facebook?",
+        html: () => `<p>REKO-ringene bruker som regel Facebook-grupper. Det som står i en lukket gruppe, kan verken søkemotorer eller AI-assistenter lese. Profilen din hos oss er åpen, og den forteller hvor kunden finner deg. Den erstatter ikke REKO-ringen, men hjelper flere å finne veien dit.</p>`,
       },
       {
         heading: "Hva bør stå på profilen?",

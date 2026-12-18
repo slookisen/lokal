@@ -90,7 +90,10 @@ av repoet. Prod leser den aldri, og testmiljøet leser ikke prod.
   Du trenger ikke sette noe selv for å se dem. Blokken slår også på
   «Produsentløftet» (`PRODUSENTLOFTET_ENABLED=1`): siden «Slik rangerer vi»,
   banneret på profiler uten eier, toppen av «For produsenter» og «For tilbydere»
-  og hilsenen «Hvorfor er dette gratis?».
+  og hilsenen «Hvorfor er dette gratis?». «Sist oppdatert» på «Slik rangerer vi»
+  og i guidene er dagen flagget ble slått på: `SLIK_RANGERER_VI_OPPDATERT` og
+  `PRODUSENTGUIDER_OPPDATERT` (ISO-dato, f.eks. `2026-12-20`) settes sammen med
+  flagget. Uten verdi står dagen teksten sist ble endret.
 - **Navn som testen finner:** testen finner bare flagg med de vanlige navnemønstrene
   (`FLAG_NAME_RE` i `src/testmiljo/testmiljo.test.ts`: blant annet `*_ENABLED`,
   `*_DISABLED`, `*_LIVE`, `*_MODE`, `*_SYNC`, `ENABLE_*`, `DISABLE_*`, `SKIP_*`),
@@ -165,11 +168,13 @@ forblir kommende).
   samme form som et ekte automatisk svar, med kontaktdel og profillenke;
   forsiden viser det fram til kontaktdelen. To av testgårdene står i
   salgskanalen «Gårdsbutikk» og én i «Hjemlevering», så «Bla etter salgskanal»
-  på `/sok` viser «2 produsenter» og «1 produsent». Et søk du selv gjør, blir
-  en samtale: har spørsmålet en av de faste formene («egg», «egg i Hamar»,
-  «Hvor kan jeg kjøpe ferske egg i nærheten av Hamar?», ett stedsnavn, eller
-  nøyaktig navnet på en produsent), kan det bli det som står på forsiden.
-  «egg Hamar» uten «i», tall og andre tegn går forbi. Med
+  på `/sok` viser «2 produsenter» og «1 produsent». Del 2 viser bare spørsmål
+  som står på lista i `src/config/forside-ekte-sporsmal.ts` (Daniel 18.12.2026:
+  bare spørsmål som er sett over på forhånd). Lista er tom, og i testmiljøet
+  står spørsmålet fra den seedede samtalen på den, så delen kan ses her. Et søk
+  du selv gjør, blir en samtale, men kommer ikke på forsiden uten å stå på
+  lista. Den engelske forsiden (`/en`) har ikke del 2: spørsmål og svar er på
+  norsk. Med
   `RFB_FORSIDE_V2_ENABLED=1` (i «UNDER TEST»-blokken) viser forsiden søk og én
   tallinje, spørsmålet, de tre eierverifiserte testgårdene og produsentbåndet.
   Byttet fra dag til dag ses først med flere enn seks verifiserte, og er prøvd
