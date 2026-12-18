@@ -30,7 +30,7 @@
 // signal, or several weaker nav-word signals *clustered together*) rather
 // than penalizing any single normal-sounding word in isolation.
 
-import { containsOrganicClaim, isDebioVerifiedValue, stripOrganicFromEntry } from "./organic-claims";
+import { containsOrganicClaim, isDebioVerifiedValue, isOrganicListEntry, stripOrganicFromEntry } from "./organic-claims";
 
 // Strong, near-unambiguous nav/menu tokens that legitimately show up on
 // scraped nav bars and skip-links, but essentially never as ordinary words
@@ -982,7 +982,7 @@ export function stripOrganicListForWrite<T>(list: readonly T[]): { list: T[]; ch
  * word is dropped whole (S0b's stripOrganicCategories rule), others kept.
  */
 export function stripOrganicCategoriesForWrite<T>(list: readonly T[]): { list: T[]; changed: boolean } {
-  const out = list.filter((c) => !(typeof c === "string" && containsOrganicClaim(c)));
+  const out = list.filter((c) => !(typeof c === "string" && isOrganicListEntry(c)));
   return { list: out, changed: out.length !== list.length };
 }
 

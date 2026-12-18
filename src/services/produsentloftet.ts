@@ -51,6 +51,57 @@ export function loftetText(lang: LoftetLang): string {
   return LOFTET_T1[lang];
 }
 
+/**
+ * Opplevagent's answer to «Hva koster det?» on «For tilbydere» while the
+ * promise is on, word for word as Daniel approved it on 2026-12-18 (post 16;
+ * A2A marketing-drafts/2026-12-18-produsentloftet-godkjente-tekster.json,
+ * P1-39). The promise says «gjesten» there, as the rest of that page does,
+ * and the price line says what costs nothing («Besøk»), since it follows a
+ * sentence that already says being found is free. The rest of the price line
+ * is «Prisbudskapet» (owner-features/price-message.ts), and a test holds the
+ * two together.
+ */
+export const OPPLEVAGENT_PRICE_ANSWER_WITH_LOFTET = {
+  loftet: "Å bli funnet hos oss koster ingenting, og ingen kan betale for å komme foran. Du kommer med i svaret når du passer til det gjesten spør om.",
+  price: "Besøk koster ingenting i dag. Innfører vi provisjon på besøk, får du beskjed minst 30 dager før, og du kan slå av besøk når som helst.",
+} as const;
+
+// ─── «Sist oppdatert» on pages that go public with a flag ──────────────────
+
+const MONTHS_NO = ["januar", "februar", "mars", "april", "mai", "juni", "juli", "august", "september", "oktober", "november", "desember"];
+const MONTHS_EN = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+/** The environment values that carry the day a page went public: an ISO date (2026-12-20), set together with the page's flag. */
+export const SLIK_RANGERER_VI_OPPDATERT_ENV = "SLIK_RANGERER_VI_OPPDATERT";
+export const PRODUSENTGUIDER_OPPDATERT_ENV = "PRODUSENTGUIDER_OPPDATERT";
+
+/**
+ * The date under «Sist oppdatert» on a page that first goes public when its
+ * flag is turned on. Daniel decided on 2026-12-18 (post 11 and 17 of the
+ * approval list) that «Slik rangerer vi» says the day the flag was turned
+ * on, and the guides follow the same rule. That day is not known when the
+ * code is written, so it is read from an environment value set together
+ * with the flag. `textDate` is the day the text was last changed (ISO): it
+ * stands when the value is missing, is no real date, or is earlier than the
+ * text itself (a typing error must not date the page before it was
+ * written). The page never fails on the value.
+ */
+export function publishedDateText(envName: string, textDate: string, env: NodeJS.ProcessEnv = process.env): { no: string; en: string } {
+  const read = (value: string | undefined): [number, number, number] | null => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value ?? "").trim());
+    if (!m) return null;
+    const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+    const t = new Date(Date.UTC(y, mo - 1, d));
+    return t.getUTCFullYear() === y && t.getUTCMonth() === mo - 1 && t.getUTCDate() === d ? [y, mo, d] : null;
+  };
+  const text = read(textDate);
+  if (!text) throw new Error(`publishedDateText: «${textDate}» is no ISO date`);
+  const given = read(env[envName]);
+  const iso = (p: [number, number, number]): number => p[0] * 10000 + p[1] * 100 + p[2];
+  const [y, mo, d] = given && iso(given) >= iso(text) ? given : text;
+  return { no: `${d}. ${MONTHS_NO[mo - 1]} ${y}`, en: `${d} ${MONTHS_EN[mo - 1]} ${y}` };
+}
+
 // ─── T2: the greeting «Hvorfor er dette gratis?» ────────────────────────────
 
 export interface LoftetGreeting {
@@ -87,8 +138,8 @@ const HILSEN: Record<LoftetBrand, Record<LoftetLang, { heading: string; paragrap
     en: {
       heading: "Why is this free?",
       paragraphs: [
-        "I built Rett fra Bonden because I want most people to find local food as easily as they find the chains. I do not charge you for being listed here, and being found should not cost you anything extra.",
-        "More and more people ask an AI assistant before they shop. Then your farm should be able to be part of the answer because you match the question, not because someone has paid for the place.",
+        "I built Rett fra Bonden because I want everyone to find local food as easily as they find the supermarket chains. I do not charge you for being listed here, and being found should not cost you anything extra.",
+        "More and more people ask an AI assistant before they shop. When they do, your farm should be able to be part of the answer because you match the question, not because someone has paid for the spot.",
       ],
     },
   },
@@ -255,8 +306,8 @@ const TOPP: Record<LoftetBrand, Record<LoftetLang, LoftetTopText>> = {
       lead: "Når kunden spør en AI-assistent om lokal mat, skal gården din kunne være med i svaret.",
       body: "Rett fra Bonden gjør deg synlig for ChatGPT, Claude og andre assistenter, og for folk som søker selv. Det koster ingenting, og ingen kan betale for å komme foran deg.",
       steps: [
-        { title: "Synlig.", text: "Du står trolig oppført allerede. Du trenger ikke gjøre noe." },
-        { title: "Riktig.", text: "Ta over profilen på to minutter. Da bestemmer du hva som står der: varer, åpningstider og kontaktinfo." },
+        { title: "Synlig.", text: "Mange står oppført allerede, uten å ha gjort noe selv." },
+        { title: "Riktig.", text: "Ta over profilen på et par minutter. Da bestemmer du hva som står der: varer, åpningstider og kontaktinfo." },
         { title: "Solgt.", text: "Vil du, kan kunder bestille for henting eller bli sendt til nettbutikken din. Du slår det av og på selv." },
       ],
       price: "Pris: 0 kr. Ingen binding.",
@@ -269,8 +320,8 @@ const TOPP: Record<LoftetBrand, Record<LoftetLang, LoftetTopText>> = {
       lead: "When a customer asks an AI assistant about local food, your farm should be able to be part of the answer.",
       body: "Rett fra Bonden makes you visible to ChatGPT, Claude and other assistants, and to people who search themselves. It costs nothing, and nobody can pay to get ahead of you.",
       steps: [
-        { title: "Visible.", text: "You are probably listed already. You do not need to do anything." },
-        { title: "Correct.", text: "Take over the profile in two minutes. Then you decide what it says: products, opening hours and contact details." },
+        { title: "Visible.", text: "Many are listed already, without having done anything themselves." },
+        { title: "Correct.", text: "Take over the profile in a couple of minutes. Then you decide what it says: products, opening hours and contact details." },
         { title: "Sold.", text: "If you want, customers can order for pickup or be sent to your online shop. You switch it on and off yourself." },
       ],
       price: "Price: NOK 0. No lock-in.",
@@ -285,8 +336,8 @@ const TOPP: Record<LoftetBrand, Record<LoftetLang, LoftetTopText>> = {
       lead: "Når gjesten spør en AI-assistent hva de kan finne på, skal stedet ditt kunne være med i svaret.",
       body: "Opplevagent gjør deg synlig for ChatGPT, Claude og andre assistenter, og for folk som søker selv. Det koster ingenting, og ingen kan betale for å komme foran deg.",
       steps: [
-        { title: "Synlig.", text: "Du står trolig oppført allerede. Du trenger ikke gjøre noe." },
-        { title: "Riktig.", text: "Ta over profilen på to minutter. Da bestemmer du hva som står der: produkter, åpningstider og praktisk informasjon." },
+        { title: "Synlig.", text: "Mange bryggerier, siderier og gårdsutsalg står oppført allerede, uten å ha gjort noe selv." },
+        { title: "Riktig.", text: "Ta over profilen på et par minutter. Da bestemmer du hva som står der: produkter, åpningstider og praktisk informasjon." },
         { title: "Besøk.", text: "Vil du, kan gjester sende en forespørsel om besøk. Du bekrefter selv." },
       ],
       price: "Pris: 0 kr. Ingen binding.",
@@ -299,8 +350,8 @@ const TOPP: Record<LoftetBrand, Record<LoftetLang, LoftetTopText>> = {
       lead: "When a guest asks an AI assistant what to do, your place should be able to be part of the answer.",
       body: "Opplevagent makes you visible to ChatGPT, Claude and other assistants, and to people who search themselves. It costs nothing, and nobody can pay to get ahead of you.",
       steps: [
-        { title: "Visible.", text: "You are probably listed already. You do not need to do anything." },
-        { title: "Correct.", text: "Take over the profile in two minutes. Then you decide what it says: products, opening hours and practical information." },
+        { title: "Visible.", text: "Many breweries, cideries and farm shops are listed already, without having done anything themselves." },
+        { title: "Correct.", text: "Take over the profile in a couple of minutes. Then you decide what it says: products, opening hours and practical information." },
         { title: "Visits.", text: "If you want, guests can send a request to visit. You confirm it yourself." },
       ],
       price: "Price: NOK 0. No lock-in.",

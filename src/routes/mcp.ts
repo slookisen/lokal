@@ -15,6 +15,7 @@
 
 import { mcpPackageVersion } from "../config/mcp-versions";
 import { withProducerInstructions } from "../services/produsent-ai-flater";
+import { isRfbAiSjekkEnabled } from "../services/veier-inn-flags";
 import { Router, Request, Response } from "express";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "crypto";
@@ -115,6 +116,54 @@ export function getCatalogProductIdMap(agentId: string, db?: any): Map<string, s
     // Never let a catalog lookup break discovery output — degrade to name-only.
   }
   return map;
+}
+
+/**
+ * The products a producer's card lists: the profile's own list, and, while
+ * RFB_AI_SJEKK_ENABLED is on, in front of it the goods the producer has
+ * stated in the catalog that the profile's list does not have.
+ *
+ * «Ny vare» in the owner portal (source 'owner') and a list the producer
+ * confirmed and an admin entered (source 'admin') are written to the catalog
+ * only, so the card did not have them: an assistant was not told about goods
+ * the owner had entered, and the check on «For produsenter» (rfb-ai-sjekk.ts),
+ * which shows this card, said «Dette mangler: varer» to that owner. The
+ * check says «Dette får en AI-assistent vite om deg», so the card and the
+ * check go together: with the flag off (the default) the card is as before,
+ * byte for byte.
+ *
+ * The stated goods come first: an entry that follows a heading in the
+ * profile's list would be read as part of that heading's group. A row whose
+ * name the profile's list already has is not repeated (the catalog's id and
+ * availability are attached to that line as before).
+ */
+export function productsForCard(agentId: string, knowledgeProducts: unknown, db?: any): unknown {
+  if (!isRfbAiSjekkEnabled()) return knowledgeProducts;
+  try {
+    const own = Array.isArray(knowledgeProducts) ? knowledgeProducts : [];
+    const known = new Set<string>();
+    for (const p of own) {
+      if (!productNameOf(p)) continue;
+      known.add(normalizeProductName(parseProductPrice(p as any).cleanName));
+    }
+    const rows = (db ?? getDb()).prepare(
+      "SELECT name, name_norm, unit, price_nok, category FROM products WHERE agent_id = ? AND source IN ('owner', 'admin') ORDER BY name COLLATE NOCASE, id"
+    ).all(agentId) as Array<{ name: string; name_norm: string; unit: string | null; price_nok: number | null; category: string | null }>;
+    const stated: Array<{ name: string; price?: string; category?: string }> = [];
+    for (const r of rows) {
+      const name = typeof r.name === "string" ? r.name.trim() : "";
+      if (!name || known.has(r.name_norm) || known.has(normalizeProductName(name))) continue;
+      known.add(normalizeProductName(name));
+      const amount = typeof r.price_nok === "number" && Number.isFinite(r.price_nok) && r.price_nok > 0 ? r.price_nok : null;
+      const price = amount === null ? undefined
+        : `kr ${Number.isInteger(amount) ? String(amount) : amount.toFixed(2).replace(".", ",")}${r.unit ? `/${r.unit}` : ""}`;
+      stated.push({ name, ...(price ? { price } : {}), ...(r.category ? { category: r.category } : {}) });
+    }
+    return stated.length ? [...stated, ...own] : knowledgeProducts;
+  } catch {
+    // Never let a catalog lookup break the card: the profile's own list, as before.
+    return knowledgeProducts;
+  }
 }
 
 /** One catalog row's availability, as lokal_info annotates a product with it. */
@@ -1083,8 +1132,9 @@ export function buildLokalInfoCard(agentId: string, opts: { clientIdentity?: str
   if (webshopDomain) sections.push(`\n${webshopInfoHeader(webshopDomain)}`);
   let webshopLinkShown = false;
   let productSection = "";
-  if (k.products?.length) {
-    productSection = formatProductsForMcp(k.products, getCatalogProductIdMap(agent.id), getCatalogAvailabilityMap(agent.id),
+  const cardProducts = productsForCard(agent.id, k.products);
+  if (Array.isArray(cardProducts) && cardProducts.length) {
+    productSection = formatProductsForMcp(cardProducts, getCatalogProductIdMap(agent.id), getCatalogAvailabilityMap(agent.id),
       { hidePrices: hidesPrices(ownerChoices), webshopLinks: webshopLinks?.size ? webshopLinks : undefined });
     if (productSection) sections.push(productSection);
     webshopLinkShown = !!webshopLinks && [...webshopLinks.values()].some((l) => productSection.includes(l.url));
@@ -1409,8 +1459,9 @@ export function registerTools(
 
             // Full product list — orch-pr-14: pass catalog id map so each
             // priced/in-stock product line carries its product_id for cart use.
-            if (k.products?.length) {
-              const productSection = formatProductsForMcp(k.products, getCatalogProductIdMap(agent.id), getCatalogAvailabilityMap(agent.id),
+            const cardProducts = productsForCard(agent.id, k.products);
+            if (Array.isArray(cardProducts) && cardProducts.length) {
+              const productSection = formatProductsForMcp(cardProducts, getCatalogProductIdMap(agent.id), getCatalogAvailabilityMap(agent.id),
                 { hidePrices: hidesPrices(ownerChoices.get(agent.id)) });
               if (productSection) details.push(productSection);
             }

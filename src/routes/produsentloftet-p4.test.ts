@@ -346,8 +346,10 @@ export async function runProdusentloftetP4Tests(opts: { log?: boolean } = {}): P
     const lag = await call("GET", "/lag-profilen?navn=" + encodeURIComponent("Ola's <b>Gård</b>") + "&sted=Lom");
     const lagText = visibleText(lag.text);
     ok(lag.status === 200 && lagText.includes("Har du ikke tid? Vi lager profilen for deg.")
-      && lagText.includes("Send oss navnet på gården og én lenke (nettside eller Facebook) eller et telefonnummer. Vi lager profilen og sender den til deg, slik at du kan se over og godkjenne. Det er gratis.")
-      && t11.submit === "Send", "r-03 (T11): the heading and the text are the draft's, word for word");
+      && lagText.includes("Send oss navnet på gården og én lenke (nettside eller Facebook) eller et telefonnummer. Vi lager profilen og sender deg lenken når den ligger ute. Da kan du se over den og ta den over. Det er gratis.")
+      && !lagText.includes("slik at du kan se over og godkjenne")
+      && texts.requestFormText("opplevagent", "lag_profil").lede === "Send oss navnet på bedriften og én lenke (nettside eller Facebook) eller et telefonnummer. Vi lager profilen og sender deg lenken når den ligger ute. Da kan du se over den og ta den over. Det er gratis."
+      && t11.submit === "Send", "r-03 (T11): the heading and the text are the approved ones, word for word (P4-05, P4-15: approved 2026-12-18)");
     ok(!lag.text.includes("<b>Gård</b>") && lag.text.includes("Ola&#39;s &lt;b&gt;Gård&lt;/b&gt;") && /name="place"[^>]*value="Lom"/.test(lag.text),
       "r-04: the name and place from the search fill the form, escaped");
     const tipsNo = visibleText((await call("GET", "/tips-oss")).text);
@@ -510,6 +512,49 @@ export async function runProdusentloftetP4Tests(opts: { log?: boolean } = {}): P
       ok(withProduct.card.includes("## Produkter (1 stk)") && withProduct.card.includes("Lynghonning 500 g") && !withProduct.missing.includes("products"),
         `c-04c: one listed product, and «varer» is not missing (${JSON.stringify(withProduct.missing)})`);
       ok(!none.card.includes("## Produkter (") && none.missing.includes("products"), "c-04d: no products at all: «varer» is missing, as before");
+      // Approval list 2026-12-18, part 3 point 3: goods the owner has entered in the owner portal
+      // («Ny vare») are in the catalog only. The card now lists them, so the check does not say
+      // «Dette mangler: varer» to an owner who has entered goods.
+      {
+        const orderability = require("../services/owner-orderability") as typeof import("../services/owner-orderability");
+        const added = orderability.addOwnerProduct(withPhone, { name: "Potetlefse", price: "45", unit: "pk" }, { db });
+        ok(added.ok === true, `c-04e: «Ny vare» in the owner portal writes the product (${JSON.stringify(added)})`);
+        const one = await check();
+        ok(one.card.includes("## Produkter (1 stk)") && /\n- Potetlefse — kr 45\/pk {2}· id: [0-9a-f-]{36} {2}· availability: in_stock/.test(one.card) && !one.missing.includes("products"),
+          `c-04f: the card lists the product with its price, id and availability, and «varer» is not missing (${JSON.stringify(one.missing)})`);
+        same(one.card, await lokalInfo(withPhone), "c-04g: the card of the check is still what lokal_info answers");
+        setFlags({});
+        const flagOff = await lokalInfo(withPhone);
+        ok(!flagOff.includes("Potetlefse") && !flagOff.includes("## Produkter ("), "c-04h: with RFB_AI_SJEKK_ENABLED off, lokal_info is as before: the catalog-only product is not in the card");
+        setFlags({ RFB_AI_SJEKK_ENABLED: true });
+        // Not in stock, a decimal price, a product the profile's own list has too, and rows the producer did not state.
+        orderability.addOwnerProduct(withPhone, { name: "Flatbrød", price: "39,50", in_stock: false }, { db });
+        orderability.addOwnerProduct(withPhone, { name: "Lynghonning 500 g", price: "130" }, { db });
+        db.prepare("INSERT INTO products (id, agent_id, name, name_norm, price_nok, source) VALUES ('p-enr', ?, 'Syltetøy fra nettsiden', 'syltetøy fra nettsiden', 60, 'enrichment')").run(withPhone);
+        db.prepare("INSERT INTO products (id, agent_id, name, name_norm, price_nok, unit, source, availability_source) VALUES ('p-adm', ?, 'Rømme', 'rømme', 55, 'boks', 'admin', 'admin_producer_confirmed')").run(withPhone);
+        setProducts([{ name: "🧀 OST" }, { name: "Lynghonning 500 g", price: "120 kr" }]);
+        const mixed = await check();
+        const lines = String(mixed.card).split("\n").filter((l: string) => l.startsWith("- ") || l.startsWith("**"));
+        ok(mixed.card.includes("## Produkter (4 stk)") && lines.length >= 5 && lines[0].startsWith("- Flatbrød — kr 39,50") && lines[0].includes("availability: out_of_stock")
+          && lines[1].startsWith("- Potetlefse — kr 45/pk") && lines[2].startsWith("- Rømme — kr 55/boks"),
+          `c-04i: the stated goods come first, by name: one that is not in stock says so, a list an admin entered for the producer counts too (${JSON.stringify(lines.slice(0, 5))})`);
+        ok(lines.indexOf("**OST**") === 3 && lines[4].startsWith("- Lynghonning 500 g — 120 kr") && (String(mixed.card).match(/Lynghonning 500 g/g) || []).length === 1,
+          "c-04j: then the profile's own list with its heading; a product both have stands once, as the profile writes it");
+        ok(!mixed.card.includes("Syltetøy fra nettsiden"), "c-04k: a catalog row the producer did not state is not added to the card");
+        same(mixed.card, await lokalInfo(withPhone), "c-04l: the card of the check is still what lokal_info answers");
+        db.prepare("INSERT INTO owner_feature_settings (vertical, subject_id, key, value_json, set_by, admin_locked, set_at) VALUES ('rfb', ?, 'products.show_prices', 'false', 'owner', 0, ?)").run(withPhone, new Date().toISOString());
+        const prevEnforce = process.env.OWNER_FEATURES_ENFORCE, prevSubjects = process.env.OWNER_FEATURES_ALLOWED_SUBJECTS;
+        process.env.OWNER_FEATURES_ENFORCE = "1";
+        process.env.OWNER_FEATURES_ALLOWED_SUBJECTS = `rfb:${withPhone}`;
+        const noPrices = await check();
+        ok(noPrices.card.includes("- Potetlefse") && !noPrices.card.includes("kr 45") && !noPrices.card.includes("kr 39,50"), "c-04m: an owner who hides prices hides them on the stated goods too");
+        if (prevEnforce === undefined) delete process.env.OWNER_FEATURES_ENFORCE; else process.env.OWNER_FEATURES_ENFORCE = prevEnforce;
+        if (prevSubjects === undefined) delete process.env.OWNER_FEATURES_ALLOWED_SUBJECTS; else process.env.OWNER_FEATURES_ALLOWED_SUBJECTS = prevSubjects;
+        db.prepare("DELETE FROM owner_feature_settings WHERE subject_id = ? AND key = 'products.show_prices'").run(withPhone);
+        db.prepare("DELETE FROM products WHERE agent_id = ?").run(withPhone);
+        setProducts([]);
+        ok((await check()).missing.includes("products"), "c-04n: the goods taken away again: «varer» is missing");
+      }
     }
     process.env.OWNER_FEATURES_ENFORCE = "1";
     process.env.OWNER_FEATURES_ALLOWED_SUBJECTS = `rfb:${withPhone}`;
@@ -579,10 +624,10 @@ export async function runProdusentloftetP4Tests(opts: { log?: boolean } = {}): P
     const newTexts = flat(sjekk.selgerFlags(bothOn).texts);
     const phrases = newTexts.flatMap((t) => t.split("{navn}")).map((t) => t.replace(/^[\s.:]+|[\s.:]+$/g, "")).filter((t) => t.includes(" "));
     const alreadyThere = ["Med i AI-søk", "Vi fant ikke"]; // on main: a label in the owner's dashboard, and the start of another sentence («Vi fant ikke noe å fylle ut automatisk»)
-    same([newTexts.length, phrases.filter((t) => !alreadyThere.includes(t)).filter((t) => raw.includes(t)), ["Sidevisninger", "Se kortet", "Henter …", "Ta over profilen", "Registrer deg selv", "tar to minutter"].filter((t) => raw.includes(t))],
+    same([newTexts.length, phrases.filter((t) => !alreadyThere.includes(t)).filter((t) => raw.includes(t)), ["Sidevisninger", "Se kortet", "Henter …", "Ta over profilen", "Registrer deg selv", "tar to minutter", "tar et par minutter", "Prøv en annen skrivemåte"].filter((t) => raw.includes(t))],
       [19, [], []], "s-02b (review S1): selger.html itself holds none of the texts of the check or of the link to the form");
-    ok(phrases.includes("Se hva AI-assistenter får vite om gården din") && phrases.includes("Dette får en AI-assistent når noen spør om") && phrases.includes("Da står du ikke oppført ennå")
-      && phrases.includes("La oss lage profilen for deg") && phrases.includes("Det er gratis og tar to minutter"), "s-02c: the texts that are looked for are the draft's");
+    ok(phrases.includes("Se hva AI-assistenter får vite om gården din") && phrases.includes("Dette får en AI-assistent når noen spør om") && phrases.includes("Prøv en annen skrivemåte. Finner vi deg ikke da heller, står du trolig ikke oppført ennå")
+      && phrases.includes("La oss lage profilen for deg") && phrases.includes("Det er gratis og tar et par minutter"), "s-02c: the texts that are looked for are the approved ones (P4-02, P4-03: approved 2026-12-18)");
     const line = sjekk.selgerFlagsScript({ ...bothOn });
     ok(line.startsWith(`<script>${sjekk.SELGER_FLAGS_MARK}={`) && line.endsWith("};</script>") && !line.slice(8, -9).includes("<") && JSON.stringify(JSON.parse(line.slice(`<script>${sjekk.SELGER_FLAGS_MARK}=`.length, -10))) === JSON.stringify(sjekk.selgerFlags(bothOn)),
       "s-02d: the line is the switches and the texts as JSON, with no «<» inside the script");
@@ -614,8 +659,8 @@ export async function runProdusentloftetP4Tests(opts: { log?: boolean } = {}): P
       ok(panel.includes("# Testgården &lt;b&gt;Uteneier&lt;/b&gt;") && !panel.includes("<b>Uteneier</b>"), "s-12: the card is shown as text (markup in it is escaped)");
       ok(panel.includes("Dette får en AI-assistent når noen spør om Testgården &lt;i&gt;Uteneier&lt;/i&gt;:") && !panel.includes("<i>Uteneier</i>"), "s-12b: the name in the line above the card is text");
       const panelText = visibleText(panel);
-      ok(panelText.includes("Dette mangler: varer, telefon") && panelText.includes("Det er gratis og tar to minutter.") && panel.includes('id="btnAiSjekkClaim">Ta over profilen</button>'),
-        `s-13 (T10): «Dette mangler», the button «Ta over profilen» and «Det er gratis og tar to minutter.» (${panelText.slice(-160)})`);
+      ok(panelText.includes("Dette mangler: varer, telefon") && panelText.includes("Det er gratis og tar et par minutter.") && panel.includes('id="btnAiSjekkClaim">Ta over profilen</button>'),
+        `s-13 (T10): «Dette mangler», the button «Ta over profilen» and «Det er gratis og tar et par minutter.» (${panelText.slice(-160)})`);
       ok(panelText.includes("Sidevisninger: 1 200 (siden januar)") && panelText.includes("Med i AI-søk: 340 (siden januar)"), "s-14: the profile's public numbers, with their period");
       ok(!/øverst|først i|flere kunder|garanter/i.test(panelText), "s-15: the panel promises no placement and no sales");
       const list = page.el("findMatchList").innerHTML;
@@ -634,8 +679,8 @@ export async function runProdusentloftetP4Tests(opts: { log?: boolean } = {}): P
       page.el("findCity").value = "Lom";
       page.el("btnFind").click();
       await settle();
-      same([page.el("findNoMatchTitle").textContent, page.el("btnShowRegForm").textContent], ["Vi fant ikke Ola's <b>Gård</b>. Da står du ikke oppført ennå.", "Registrer deg selv"],
-        "s-20 (T10): no hit: «Vi fant ikke {navn}. Da står du ikke oppført ennå.» and «Registrer deg selv»");
+      same([page.el("findNoMatchTitle").textContent, page.el("btnShowRegForm").textContent], ["Vi fant ikke Ola's <b>Gård</b>. Prøv en annen skrivemåte. Finner vi deg ikke da heller, står du trolig ikke oppført ennå.", "Registrer deg selv"],
+        "s-20 (T10): no hit: «Vi fant ikke {navn}. Prøv en annen skrivemåte. Finner vi deg ikke da heller, står du trolig ikke oppført ennå.» and «Registrer deg selv»");
       ok(!page.el("findNoMatchTitle").innerHTML.includes("<b>"), "s-21: the name in that sentence is text");
       const extra = page.el("findNoMatchExtra").innerHTML;
       ok(extra.includes(">La oss lage profilen for deg</a>") && extra.includes("navn=Ola's%20%3Cb%3EG%C3%A5rd%3C%2Fb%3E&amp;sted=Lom".replace("'", "&#39;")) && !extra.includes("<b>"),

@@ -104,8 +104,8 @@ export const SELGER_AI_SJEKK_TEXTS = {
   missingLead: "Dette mangler:",
   missing: { opening_hours: "åpningstider", products: "varer", phone: "telefon", description: "beskrivelse" } as Record<AiSjekkMissing, string>,
   takeOver: "Ta over profilen",
-  free: "Det er gratis og tar to minutter.",
-  notFound: "Vi fant ikke {navn}. Da står du ikke oppført ennå.",
+  free: "Det er gratis og tar et par minutter.",
+  notFound: "Vi fant ikke {navn}. Prøv en annen skrivemåte. Finner vi deg ikke da heller, står du trolig ikke oppført ennå.",
   selfRegister: "Registrer deg selv",
 } as const;
 

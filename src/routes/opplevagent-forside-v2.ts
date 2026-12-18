@@ -54,13 +54,13 @@ function esc(s: unknown): string {
 export const OA_PROVIDER_BAND: Record<OaV2Lang, { heading: string; body: string; button: string }> = {
   // T5, word for word.
   no: {
-    heading: "Driver du et besøkssted, et bryggeri eller et gårdsutsalg?",
-    body: "Du står trolig oppført allerede. Ta over profilen gratis, og bestem selv hva gjestene og AI-assistentene får vite.",
+    heading: "Driver du bryggeri, sideri eller gårdsutsalg?",
+    body: "Mange står oppført allerede. Ta over profilen gratis, og bestem selv hva gjestene og AI-assistentene får vite.",
     button: "Finn bedriften din",
   },
   en: {
-    heading: "Do you run a place to visit, a brewery or a farm shop?",
-    body: "You are probably listed already. Take over the profile for free, and decide for yourself what guests and AI assistants learn.",
+    heading: "Do you run a brewery, a cidery or a farm shop?",
+    body: "Many are listed already. Take over the profile for free, and decide for yourself what guests and AI assistants learn.",
     button: "Find your business",
   },
 };
@@ -97,6 +97,28 @@ export const OA_AGENTS_PLAIN: Record<OaV2Lang, { kicker: string; body: string; g
 };
 
 /** The block's inner markup: heading, one sentence and two links. No code, and none of the trade words. */
+/**
+ * The explanations of the number row (shown when the pointer rests on a
+ * number), for the new front page. The page's own explanations name «MCP»
+ * and «A2A», and the new front page has no trade words on it. Each is the
+ * page's own sentence with that part taken out or said plainly (the wording
+ * «slik teller vi» on Rett fra Bonden uses); opplevagent-forside-v2 tests
+ * hold them against the originals.
+ */
+export const OA_NUMBERS_EXPLAIN_PLAIN: Record<OaV2Lang, { aiSearch: string; deliveries: string }> = {
+  no: {
+    aiSearch: "AI-søk: sider en AI-assistent (ChatGPT, Claude, Perplexity …) hentet fra nettsiden i sanntid fordi noen spurte den, pluss oppslag assistentene gjorde direkte i dataene våre. AI-crawlere: AI-tjenester som leser og indekserer sidene.",
+    deliveries: "Med i AI-søk: ganger en tilbyder var blant treffene en AI-assistent (ChatGPT, Claude …) hentet for noen som spurte, summert over alle tilbydere. Tallet viser ikke hvor mange som så det.",
+  },
+  en: {
+    aiSearch: "AI search: pages an AI assistant (ChatGPT, Claude, Perplexity …) fetched from the website in real time because someone asked it, plus lookups the assistants made directly in our data. AI crawlers: AI services that read and index the pages.",
+    deliveries: "In AI searches: times a provider was among the results an AI assistant (ChatGPT, Claude …) fetched for someone who asked, summed over all providers. It does not show how many people saw it.",
+  },
+};
+
+/** The English heading of the part, word for word as approved 2026-12-18 (post 29). The Norwegian one is the page's own. */
+export const OA_AGENTS_TITLE_EN = "Ask your AI assistant about farm sales and tastings";
+
 export function renderOaAgentsPlain(i: { lang: OaV2Lang; title: string; chatgptUrl: string; guideHref?: string }): string {
   const T = OA_AGENTS_PLAIN[i.lang];
   return `<div class="oa-agents-plain" data-v2="ai-uten-kode">

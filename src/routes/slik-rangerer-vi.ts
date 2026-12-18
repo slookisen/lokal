@@ -76,8 +76,15 @@ import { localizedPath, Lang } from "../i18n/t";
 import { TRUST_SCORE_WEIGHTS } from "../services/trust-score-service";
 import { FOR_PRODUSENTER_PATH, isForProdusenterPageEnabled } from "./rfb-for-produsenter-anchors";
 
+import { publishedDateText, SLIK_RANGERER_VI_OPPDATERT_ENV } from "../services/produsentloftet";
+
 export { SLIK_RANGERER_VI_PATH } from "../services/produsentloftet";
-export const SLIK_RANGERER_VI_LAST_UPDATED = { no: "15. desember 2026", en: "15 December 2026" } as const;
+/** The day the text of the page was last changed. */
+export const SLIK_RANGERER_VI_TEXT_DATE = "2026-12-15";
+/** «Sist oppdatert»: the day the flag was turned on when SLIK_RANGERER_VI_OPPDATERT says it, else the day the text was last changed. */
+export function slikRangererViLastUpdated(env: NodeJS.ProcessEnv = process.env): { no: string; en: string } {
+  return publishedDateText(SLIK_RANGERER_VI_OPPDATERT_ENV, SLIK_RANGERER_VI_TEXT_DATE, env);
+}
 
 function esc(text: string | number): string {
   return String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -173,7 +180,7 @@ export function renderSlikRangererViRfb(lang: Lang, env: NodeJS.ProcessEnv = pro
     <h2 id="equal">The same for everyone</h2>
     <p>All producers get the same tools, whatever their size. We try new tools with a few producers first, before everyone gets them. Taking over your profile is free. <a href="${producers}">For producers</a>.</p>
 
-    <p class="pv-updated">Last updated: ${SLIK_RANGERER_VI_LAST_UPDATED.en}</p>
+    <p class="pv-updated">Last updated: ${slikRangererViLastUpdated(env).en}</p>
   </section>`;
   }
   return `
@@ -216,12 +223,12 @@ export function renderSlikRangererViRfb(lang: Lang, env: NodeJS.ProcessEnv = pro
     <h2 id="likt">Likt for alle</h2>
     <p>Alle produsenter får de samme verktøyene, uansett størrelse. Nye verktøy prøver vi først ut med noen få produsenter, før alle får dem. Det er gratis å ta over profilen. <a href="${producers}">For produsenter</a>.</p>
 
-    <p class="pv-updated">Sist oppdatert: ${SLIK_RANGERER_VI_LAST_UPDATED.no}</p>
+    <p class="pv-updated">Sist oppdatert: ${slikRangererViLastUpdated(env).no}</p>
   </section>`;
 }
 
 /** Opplevagent's page body (inside experiences-seo.ts's legalPage()). Norwegian only, like /for-tilbydere. */
-export function renderSlikRangererViOpplevagent(): string {
+export function renderSlikRangererViOpplevagent(env: NodeJS.ProcessEnv = process.env): string {
   return `<div data-page="slik-rangerer-vi">
 <h1>Slik rangerer vi</h1>
 <p>Ingen kan betale for plass. Vi selger ikke annonser, og vi tar ikke betalt for å stå oppført.</p>
@@ -240,7 +247,7 @@ export function renderSlikRangererViOpplevagent(): string {
 <p>Hva assistenten velger å vise deg, bestemmer den selv.</p>
 <h2 id="likt">Likt for alle</h2>
 <p>Produsenter med gårdssalg og besøk kan ta over profilen sin gratis, og de får de samme verktøyene uansett størrelse. Nye verktøy prøver vi først ut med noen få produsenter, før alle får dem. <a href="/for-tilbydere">For tilbydere</a>.</p>
-<p><strong>Sist oppdatert:</strong> ${SLIK_RANGERER_VI_LAST_UPDATED.no}</p>
+<p><strong>Sist oppdatert:</strong> ${slikRangererViLastUpdated(env).no}</p>
 </div>`;
 }
 
@@ -504,6 +511,8 @@ export const RANKING_CODE_DOCUMENTED = {
   /** The same files, every ORDER BY (routes/marketplace.ts is read handler by handler below). None of them orders producers or experiences in a search. */
   entryFileOrderBys: {
     "routes/mcp.ts": [
+      // The goods one producer has entered in the owner portal, by name, inside that producer's own card (productsForCard).
+      "ORDER BY name COLLATE NOCASE, id",
       "ORDER BY COALESCE(umbrella_member_count, 0) DESC, name ASC",
       "ORDER BY p.name ASC",
       "ORDER BY u.name ASC",

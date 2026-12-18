@@ -45,7 +45,7 @@
 import Database from "better-sqlite3";
 import { slugify } from "../utils/slug";
 import {
-  containsOrganicClaim, isOrganicWord, stripOrganicEntries, stripOrganicFromEntry, stripOrganicTags,
+  containsOrganicClaim, isOrganicListEntry, isOrganicWord, stripOrganicCategories, stripOrganicEntries, stripOrganicFromEntry, stripOrganicTags,
 } from "../services/organic-claims";
 
 export interface TestSummary {
@@ -193,6 +193,35 @@ export async function runOrganicClaimsS0Tests(opts: { log?: boolean } = {}): Pro
   for (const w of ["sjøkort", "Samfunnsøkonomi", "kystøkosystem", "organisasjon"]) {
     assertTrue(!containsOrganicClaim(w), `glued-miss: «${w}» is not a claim`);
   }
+  // Approval list 2026-12-18, part 3 point 4: the spellings the filter let through.
+  // The guide says organic labelling is shown only when Debio's register has the approval.
+  for (const [input, expected] of [
+    ["Økologisk EU", null], ["EU-økologisk", null], ["EU organic", null], ["Økologisk EU-merke", null], ["EU-økologisk honning", "Honning"],
+    ["Okologisk", null], ["okologisk drift", null], ["Okologiske grønnsaker", "Grønnsaker"], ["Oekologisk", null], ["oekologisk landbruk", null],
+    ["KRAV", null], ["KRAV-merket", null], ["KRAV-godkjent", null], ["KRAV-sertifisert ost", "Ost"],
+    ["Bio", null], ["bio", null], ["Bio-egg", "Egg"], ["Bio honning", "Honning"], ["BIO", null],
+    ["Eco", null], ["eco", null], ["Eco-farm", null], ["Eco honey", "Honey"],
+  ] as Array<[string, string | null]>) {
+    assertEq(stripOrganicFromEntry(input), expected, `spelling: list entry «${input}» → ${JSON.stringify(expected)}`);
+    assertTrue(isOrganicListEntry(input), `spelling: «${input}» is an organic claim as a list entry`);
+  }
+  assertEq(stripOrganicEntries(["Økologisk EU", "Okologisk", "KRAV", "Bio", "Eco", "Nyt Norge", "Gårdsutsalg"]), ["Nyt Norge", "Gårdsutsalg"], "spelling: a list of certifications loses the five and keeps the rest");
+  assertEq(stripOrganicTags(["bio", "eco", "KRAV", "okologisk", "honning"]), ["honning"], "spelling: tags likewise");
+  assertEq(stripOrganicCategories(["vegetables", "bio", "eco", "okologisk", "honey"]), ["vegetables", "honey"], "spelling: categories likewise");
+  for (const text of ["Okologisk drift siden 1998.", "Vi er KRAV-godkjent.", "Oekologisk dyrket."])
+    assertTrue(containsOrganicClaim(text), `spelling: in running text «${text}» is a claim`);
+  // What must not be hit: the ordinary word «krav», words that only begin with «bio» or «eco»,
+  // farm inputs written with a hyphen, and «EU» in an entry with no organic word.
+  for (const [input, expected] of [
+    ["Strenge krav til dyrevelferd", "Strenge krav til dyrevelferd"], ["Krav til kvalitet", "Krav til kvalitet"], ["Biologisk mangfold", "Biologisk mangfold"],
+    ["Biogass", "Biogass"], ["Bio-gjødsel", "Bio-gjødsel"], ["Bio-gass", "Bio-gass"], ["Eco-diesel", "Eco-diesel"], ["Biff", "Biff"], ["Ecuador-kaffe", "Ecuador-kaffe"],
+    ["EU-godkjent slakteri", "EU-godkjent slakteri"], ["Kokosolje", "Kokosolje"], ["Sjokolade", "Sjokolade"], ["Økologisk mangfold", "Økologisk mangfold"],
+  ] as Array<[string, string]>) {
+    assertEq(stripOrganicFromEntry(input), expected, `spelling-miss: list entry «${input}» is left as it is`);
+    assertTrue(!isOrganicListEntry(input), `spelling-miss: «${input}» is no organic claim`);
+  }
+  for (const text of ["Vi stiller strenge krav til dyrevelferd.", "Gården har biogassanlegg og eget bioanlegg.", "Vi leverer til en bio-butikk i Tyskland.", "Kokosboller og sjokolade.", "Besøk Eco-senteret i bygda."])
+    assertTrue(!containsOrganicClaim(text), `spelling-miss: running text «${text}» is not read as a claim here («Bio» and «Eco» are looked for in list fields only)`);
 
   // ── route harness ─────────────────────────────────────────────────────────
   const initMod = require("../database/init") as typeof import("../database/init");

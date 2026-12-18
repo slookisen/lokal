@@ -137,10 +137,27 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
   ok(T.bandWithoutNumber === "Se hva AI-assistenter får vite om deg. Det er gratis." && T.bandWithoutNumber.includes("gratis"),
     "t-04: without a number the sentence about the number falls away, and «gratis» stays");
   same(oa2.OA_PROVIDER_BAND.no, {
-    heading: "Driver du et besøkssted, et bryggeri eller et gårdsutsalg?",
-    body: "Du står trolig oppført allerede. Ta over profilen gratis, og bestem selv hva gjestene og AI-assistentene får vite.",
+    heading: "Driver du bryggeri, sideri eller gårdsutsalg?",
+    body: "Mange står oppført allerede. Ta over profilen gratis, og bestem selv hva gjestene og AI-assistentene får vite.",
     button: "Finn bedriften din",
   }, "t-05: T5 (Opplevagent), word for word");
+  // The wording Daniel approved on 2026-12-18 (A2A marketing-drafts/2026-12-18-produsentloftet-godkjente-tekster.json).
+  same(oa2.OA_PROVIDER_BAND.en, {
+    heading: "Do you run a brewery, a cidery or a farm shop?",
+    body: "Many are listed already. Take over the profile for free, and decide for yourself what guests and AI assistants learn.",
+    button: oa2.OA_PROVIDER_BAND.en.button,
+  }, "t-05b: T5 (Opplevagent) in English, word for word (P2-32)");
+  same(oa2.OA_AGENTS_TITLE_EN, "Ask your AI assistant about farm sales and tastings", "t-05c: the English heading of the part for AI assistants (post 29)");
+  same(v2.rfbForsideV2Text("en").numbersAi("1,234", "since 25 Oct 2026"), "in AI searches 1,234 times since 25 Oct 2026", "t-05d: the English number line says «in AI searches» (P2-05)");
+  same([v2.markedsnettverkMeta("no").description, v2.markedsnettverkMeta("en").description],
+    ["Matnettverk som Bondens marked: finn lokallagene og markedene i hele landet.", "Food networks such as Bondens marked: find the local chapters and markets across Norway."],
+    "t-05e: the description of «Markedsnettverk» names Bondens marked only (P2-21, P2-22)");
+  {
+    const page = v2.renderSlikTellerVi({ lang: "en", producers: "1", places: "1", rows: [], sumLine: "", homeHref: "/en" } as any);
+    ok(page.includes("Visits by people: ") && page.includes("Page views by people: ") && page.includes("In AI searches: ") && page.includes("AI search: pages an AI assistant")
+      && !page.includes("Visits from people") && !page.includes("Page views from people") && !page.includes("In AI search: "),
+      "t-05f: «Slik teller vi» in English says «by people» and «In AI searches» (P2-18)");
+  }
   same(oa2.OA_APENT_FOR_ALLE.no, {
     heroPill: "Kontrollert mot Brønnøysund",
     step1Title: "Åpent for alle ekte tilbydere",
@@ -297,7 +314,14 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
       if (cats.length === 0) throw new Error("no rows");
     } catch { /* the helper below reads what the schema has */ }
 
-    const insConversation = (id: string, sellerId: string, query: string, reply: string, auto: boolean, at: string): void => {
+    // Post 20 (Daniel 2026-12-18): part 2 shows only questions on a list read through in advance.
+    // Every question this test writes is put on a list of its own, so the checks below still
+    // show what the rules on top of the list let through; `unlisted` leaves one off it.
+    const reviewedMod = require("../config/forside-ekte-sporsmal") as typeof import("../config/forside-ekte-sporsmal");
+    const listed: Array<{ question: string; reviewed: string }> = [];
+    reviewedMod.__setReviewedFrontPageQuestionsForTesting(listed);
+    const insConversation = (id: string, sellerId: string, query: string, reply: string, auto: boolean, at: string, opts: { unlisted?: boolean } = {}): void => {
+      if (!opts.unlisted) listed.push({ question: query, reviewed: "2026-12-18" });
       memDb.prepare("INSERT INTO conversations (id, buyer_agent_id, seller_agent_id, status, query_text, created_at, updated_at) VALUES (?, NULL, ?, 'open', ?, ?, ?)").run(id, sellerId, query, at, at);
       memDb.prepare("INSERT INTO messages (id, conversation_id, sender_role, sender_agent_id, content, message_type, metadata, created_at) VALUES (?, ?, 'buyer', NULL, ?, 'text', '{}', ?)").run(`${id}-m1`, id, query, at);
       memDb.prepare("INSERT INTO messages (id, conversation_id, sender_role, sender_agent_id, content, message_type, metadata, created_at) VALUES (?, ?, 'seller', ?, ?, 'info', ?, ?)")
@@ -386,10 +410,11 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
     for (const [label, html, lang] of [["no", on.homeNo, "no"], ["en", on.homeEn, "en"]] as Array<[string, string, "no" | "en"]>) {
       const L = v2.rfbForsideV2Text(lang);
       const at = (needle: string) => html.indexOf(needle);
-      const order = [at('data-v2="sok"'), at('data-v2="tall"'), at('data-v2="sporsmal"'), at('data-v2="produsenter"'), at('data-v2="produsentband"'), at('id="sporsmal-og-svar"')];
-      ok(order.every((p) => p > 0) && order.every((p, i) => i === 0 || p > order[i - 1]), `on-01 (${label}): the five parts stand in the order search, question, producers, band, questions and answers (${order.join(", ")})`);
-      for (const marker of ['data-v2="sok"', 'data-v2="tall"', 'data-v2="sporsmal"', 'data-v2="produsenter"', 'data-v2="produsentband"', 'id="sporsmal-og-svar"'])
-        same(count(html, marker), 1, `on-02 (${label}): ${marker} once`);
+      // The question and its answer are Norwegian as written, so the English page has no part 2.
+      const parts = ['data-v2="sok"', 'data-v2="tall"', ...(lang === "no" ? ['data-v2="sporsmal"'] : []), 'data-v2="produsenter"', 'data-v2="produsentband"', 'id="sporsmal-og-svar"'];
+      const order = parts.map(at);
+      ok(order.every((p) => p > 0) && order.every((p, i) => i === 0 || p > order[i - 1]), `on-01 (${label}): the parts stand in the order search, question (Norwegian page), producers, band, questions and answers (${order.join(", ")})`);
+      for (const marker of parts) same(count(html, marker), 1, `on-02 (${label}): ${marker} once`);
       const text = visibleText(html);
       ok(!TRADE.test(text) && !/\bprotocol\b|agent card/i.test(text), `on-03 (${label}): the visible text has none of «MCP», «A2A», «protokoll», «agent-kort»`);
       ok(!html.includes('<section class="hero"') && !html.includes('<section class="cats-section"') && !html.includes('<section class="sec umb-section"') && !html.includes('class="seller-cta"')
@@ -404,12 +429,17 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
       ok(count(html, 'class="chip"') === 10 && html.includes("&#127838; "), `on-08 (${label}): the ten category buttons, bread with a loaf`);
       // Part 2: one real question.
       const q = /<aside class="v2-q"[\s\S]*?<\/aside>/.exec(html)?.[0] ?? "";
-      ok(q.includes("<blockquote>poteter og løk i nærheten av Gjøvik</blockquote>"), `on-09 (${label}): the newest question (b1-12 shows it is escaped)`);
-      ok(q.includes("Ifølge profilen til Eiergard B har de dette som passer søket: • Poteter — 30 kr/kg ...og 2 flere 🕐 Åpningstider: lørdag 10:00–14:00 &lt;img src=x&gt;")
-        && !q.includes("**") && !q.includes(`<p class="v2-q-ans">${conv.AUTO_REPLY_MARKER}`), `on-10 (${label}): its automatic answer, without the marker line and the chat marks, escaped`);
-      ok(q.includes(`>${L.questionAnswerLabel}<`) && q.includes(L.questionNote.replace(/'/g, "&#39;")) && q.includes('<a href="/samtale/c-new" rel="nofollow">') && q.includes(`<a href="/samtaler">${L.questionAll} &rarr;</a>`),
-        `on-11 (${label}): the answer is marked as automatic, and the block links to the conversation and to all conversations`);
-      same(count(html, "<blockquote>"), 1, `on-12 (${label}): one question, not a feed`);
+      if (lang === "no") {
+        ok(q.includes("<blockquote>poteter og løk i nærheten av Gjøvik</blockquote>"), `on-09 (${label}): the newest question (b1-12 shows it is escaped)`);
+        ok(q.includes("Ifølge profilen til Eiergard B har de dette som passer søket: • Poteter — 30 kr/kg ...og 2 flere 🕐 Åpningstider: lørdag 10:00–14:00 &lt;img src=x&gt;")
+          && !q.includes("**") && !q.includes(`<p class="v2-q-ans">${conv.AUTO_REPLY_MARKER}`), `on-10 (${label}): its automatic answer, without the marker line and the chat marks, escaped`);
+        ok(q.includes(`>${L.questionAnswerLabel}<`) && q.includes(L.questionNote.replace(/'/g, "&#39;")) && q.includes('<a href="/samtale/c-new" rel="nofollow">') && q.includes(`<a href="/samtaler">${L.questionAll} &rarr;</a>`),
+          `on-11 (${label}): the answer is marked as automatic, and the block links to the conversation and to all conversations`);
+        same(count(html, "<blockquote>"), 1, `on-12 (${label}): one question, not a feed`);
+      } else {
+        ok(q === "" && count(html, "<blockquote>") === 0 && !html.includes("poteter og løk") && !html.includes("Ifølge profilen til") && !html.includes('data-v2="sporsmal"'),
+          `on-09 (${label}): no Norwegian question or answer on the English front page: part 2 is left out`);
+      }
       // Part 3: six verified producers.
       const tiles = [...html.matchAll(/<a class="v2-tile" href="([^"]+)">\s*<div class="v2-tile-name" translate="no">([^<]+)<\/div>/g)].map((m) => m[2]);
       same(tiles.length, 6, `on-13 (${label}): six producers`);
@@ -466,6 +496,89 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
       const none = (await invokeGet(seoRouter, "/", "no")).body;
       ok(!none.includes('data-v2="sporsmal"') && none.indexOf('data-v2="sok"') < none.indexOf('data-v2="produsenter"') && none.indexOf('data-v2="produsenter"') < none.indexOf('data-v2="produsentband"'),
         "q-05: without a question the other parts stand in the same order");
+
+      // ── Post 20: only questions on the list that has been read through ──
+      {
+        const okReply20 = `${conv.AUTO_REPLY_MARKER_LINE}\nIfølge profilen til Eiergard C:\n\n\u{1F550} Åpningstider: Lør 10:00–14:00`;
+        const front = async () => (await invokeGet(seoRouter, "/", "no")).body;
+        insConversation("p20-listed", verifiedIds[2], "Gulrøtter i  Hamar?", okReply20, true, "2026-12-14 09:00:00", { unlisted: true });
+        listed.push({ question: "gulrøtter i hamar", reviewed: "2026-12-18" });
+        same(seo.pickFrontPageQuestion()?.href, "/samtale/p20-listed", "p20-01: a question on the list is shown; capitals, runs of spaces and the question mark at the end do not matter to the list");
+        same(seo.pickFrontPageQuestion()?.question, "Gulrøtter i Hamar?", "p20-02: …and it is shown as it was written, not as the list writes it");
+        insConversation("p20-unlisted", verifiedIds[2], "honning i Gjøvik", okReply20, true, "2026-12-15 09:00:00", { unlisted: true });
+        ok(seo.frontPageQuestionMayBeShown("honning i Gjøvik", () => []), "p20-03a: a newer question of a shape the rules accept…");
+        same(seo.pickFrontPageQuestion()?.href, "/samtale/p20-listed", "p20-03: …is passed over when it is not on the list");
+        ok(!(await front()).includes("<blockquote>honning i Gjøvik</blockquote>"), "p20-04: …and is not on the front page");
+        // An empty list: no part 2, and no automatic choice instead.
+        reviewedMod.__setReviewedFrontPageQuestionsForTesting([]);
+        same(seo.pickFrontPageQuestion(), null, "p20-05: an empty list gives no question, though conversations that could be shown are there");
+        const empty = await front();
+        ok(!empty.includes('data-v2="sporsmal"') && !empty.includes("<blockquote>"), "p20-06: …and the front page has no part 2");
+        same(seo.pickFrontPageQuestion(new Set()), null, "p20-07: the same when the empty list is handed in");
+        // The list that ships: none of this test's questions is on it.
+        reviewedMod.__setReviewedFrontPageQuestionsForTesting(null);
+        same(seo.pickFrontPageQuestion(), null, "p20-08: with the list that ships, a question that is not on it is not shown");
+        reviewedMod.__setReviewedFrontPageQuestionsForTesting(listed);
+        same(seo.pickFrontPageQuestion()?.href, "/samtale/p20-listed", "p20-09: the test's own list is back");
+        // The list holds questions that could be shown at all: the rules run on top of it.
+        const real = reviewedMod.REVIEWED_FRONT_PAGE_QUESTIONS;
+        same(real.filter((e) => !seo.frontPageQuestionMayBeShown(e.question, () => [])).map((e) => e.question), [], "p20-10: every question on the list that ships has a shape the rules accept, without the name of any producer");
+        const pub = require("../services/a2a-traffic-classifier") as typeof import("../services/a2a-traffic-classifier");
+        same(real.filter((e) => !pub.isPublicQueryTerm(e.question, { maxLen: 140, maxWords: 24 })).map((e) => e.question), [], "p20-11: …and none holds personal data or machine text");
+        same(real.filter((e) => !/^\d{4}-\d{2}-\d{2}$/.test(e.reviewed)).length, 0, "p20-12: each says the day it was read through");
+        same(new Set(real.map((e) => reviewedMod.reviewedQuestionKey(e.question))).size, real.length, "p20-13: no question stands twice on the list");
+        same([reviewedMod.reviewedQuestionKey("  Egg  i   HAMAR ? "), reviewedMod.reviewedQuestionKey("egg i hamar"), reviewedMod.reviewedQuestionKey("egg? i hamar")], ["egg i hamar", "egg i hamar", "egg? i hamar"],
+          "p20-14: the list compares without capitals, runs of spaces and a question mark at the end, and nothing else");
+        // The list starts empty, and the local test environment alone adds the question its seeded conversation asks.
+        same(real.length, 0, "p20-14b: the list that ships is empty until a first list has been read through and merged");
+        const tq = reviewedMod.TESTMILJO_FRONT_PAGE_QUESTION;
+        same([[...reviewedMod.reviewedQuestionKeys(undefined, {} as NodeJS.ProcessEnv)], [...reviewedMod.reviewedQuestionKeys(undefined, { TESTMILJO: "1" } as NodeJS.ProcessEnv)]],
+          [[...listed.map((e) => reviewedMod.reviewedQuestionKey(e.question)).filter((k, i, all) => all.indexOf(k) === i)], [...listed.map((e) => reviewedMod.reviewedQuestionKey(e.question)).filter((k, i, all) => all.indexOf(k) === i)]],
+          "p20-14c: a list set by a test is read as it is, in the test environment too");
+        reviewedMod.__setReviewedFrontPageQuestionsForTesting(null);
+        same([[...reviewedMod.reviewedQuestionKeys(undefined, {} as NodeJS.ProcessEnv)], [...reviewedMod.reviewedQuestionKeys(undefined, { TESTMILJO: "1" } as NodeJS.ProcessEnv)]], [[], [reviewedMod.reviewedQuestionKey(tq)]],
+          "p20-14d: the list that ships: empty, and in the local test environment the seeded question alone");
+        for (const env of [{ TESTMILJO: "1", NODE_ENV: "production" }, { TESTMILJO: "1", FLY_APP_NAME: "lokal" }, { TESTMILJO: "1", FLY_MACHINE_ID: "m" }, { TESTMILJO: "true" }, { TESTMILJO: "0" }])
+          same([...reviewedMod.reviewedQuestionKeys(undefined, env as any)], [], `p20-14e: ${JSON.stringify(env)}: no test question (production never gets it, whatever the variable says)`);
+        same([...reviewedMod.reviewedQuestionKeys([{ question: "egg", reviewed: "2026-12-18" }], { TESTMILJO: "1" } as NodeJS.ProcessEnv)], ["egg"], "p20-14f: a list handed in is read as it is");
+        reviewedMod.__setReviewedFrontPageQuestionsForTesting(listed);
+        ok(seo.frontPageQuestionMayBeShown(tq, () => []) && pub.isPublicQueryTerm(tq, { maxLen: 140, maxWords: 24 })
+          && require("fs").readFileSync(require("path").join(__dirname, "../../scripts/testmiljo/seed.ts"), "utf8").includes(`query_text: ${JSON.stringify(tq)}`),
+          "p20-14g: the test environment's question has a shape the rules accept, and it is the one the seed asks");
+        // The producer in the answer must be on the public lists today.
+        const registry20 = (require("../services/marketplace-registry") as typeof import("../services/marketplace-registry")).marketplaceRegistry as any;
+        memDb.prepare("UPDATE agents SET is_active = 0 WHERE id = ?").run(verifiedIds[2]);
+        registry20.invalidateCache();
+        same(seo.pickFrontPageQuestion(), null, "p20-15: when the producer in the answer is no longer active, the question is not shown");
+        ok(!(await front()).includes("Eiergard C:"), "p20-16: …and the old answer with the producer's name is not on the front page");
+        memDb.prepare("UPDATE agents SET is_active = 1 WHERE id = ?").run(verifiedIds[2]);
+        registry20.invalidateCache();
+        same(seo.pickFrontPageQuestion()?.href, "/samtale/p20-listed", "p20-17: active again: shown again");
+        const prevPause = process.env.OWNER_PAUSE_ENABLED;
+        const pauseStore = require("../services/owner-pause-store") as typeof import("../services/owner-pause-store");
+        process.env.OWNER_PAUSE_ENABLED = "1";
+        try {
+          pauseStore.writeOwnerProfileVisible(memDb, verifiedIds[2], false);
+          registry20.invalidateCache();
+          same(seo.pickFrontPageQuestion(), null, "p20-18: when the owner has paused the profile, the question is not shown");
+          pauseStore.writeOwnerProfileVisible(memDb, verifiedIds[2], true);
+          registry20.invalidateCache();
+          same(seo.pickFrontPageQuestion()?.href, "/samtale/p20-listed", "p20-19: visible again: shown again");
+        } finally {
+          if (prevPause === undefined) delete process.env.OWNER_PAUSE_ENABLED; else process.env.OWNER_PAUSE_ENABLED = prevPause;
+          registry20.invalidateCache();
+        }
+        memDb.prepare("UPDATE agents SET catalog_hidden = 1 WHERE id = ?").run(verifiedIds[2]);
+        registry20.invalidateCache();
+        same(seo.pickFrontPageQuestion(), null, "p20-20: a hidden profile: not shown");
+        memDb.prepare("UPDATE agents SET catalog_hidden = 0 WHERE id = ?").run(verifiedIds[2]);
+        registry20.invalidateCache();
+        // A conversation without a producer has no profile behind its answer.
+        memDb.prepare("UPDATE conversations SET seller_agent_id = NULL WHERE id = 'p20-listed'").run();
+        same(seo.pickFrontPageQuestion(), null, "p20-21: a conversation without a producer: not shown");
+        memDb.prepare("DELETE FROM messages").run();
+        memDb.prepare("DELETE FROM conversations").run();
+      }
       // Back to the two conversations the pages were first read with.
       seedConversations();
     }
@@ -767,8 +880,26 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
       ok(html.includes(lang === "en" ? oa2.OA_APENT_FOR_ALLE.en.heroPill : "Håndplukket og Brreg-verifisert") === (lang === "no") || html.includes("Hand-picked"), `oa-10 (${lang}): T8 is not shown by this flag`);
       ok(!html.includes(oa2.OA_APENT_FOR_ALLE[lang].heroPill) && !html.includes(oa2.OA_APENT_FOR_ALLE[lang].step1Title), `oa-11 (${lang}): «${oa2.OA_APENT_FOR_ALLE[lang].heroPill}» waits for its own flag`);
       // Nothing else moved: take the new parts out, and the rest is the page as it was apart from the boxes and the code.
-      ok(band.length > 0 && html.split('<section class="section oa-sketch-stage" id="kategorier"')[0].replace(oa2.renderOaProviderBand(lang, lang === "en" ? "/en/for-tilbydere/finn" : undefined), "").replace(oa2.OA_FORSIDE_V2_CSS, "") === offHtml.split('<section class="section oa-sketch-stage" id="kategorier"')[0],
-        `oa-12 (${lang}): above the categories only the band and its CSS are new`);
+      // The explanations of the number row (under the pointer) name no protocols on the new page.
+      const titleOf = (page: string, stat: string): string => new RegExp(`data-stat="${stat}" title="([^"]*)"`).exec(page)?.[1] ?? "";
+      const before = { aiSearch: titleOf(offHtml, "aiSearch"), aiCrawlerViews: titleOf(offHtml, "aiCrawlerViews"), deliveries: titleOf(offHtml, "aiDeliveries") };
+      const plain = oa2.OA_NUMBERS_EXPLAIN_PLAIN[lang];
+      ok(/MCP\/A2A/.test(before.aiSearch) && before.aiCrawlerViews === before.aiSearch && /MCP (eller|or) A2A/.test(before.deliveries), `oa-12a (${lang}): with the flag off the explanations are the page's own, as before`);
+      same([titleOf(html, "aiSearch"), titleOf(html, "aiCrawlerViews"), titleOf(html, "aiDeliveries")], [plain.aiSearch, plain.aiSearch, plain.deliveries], `oa-12b (${lang}): with the flag on they are the plain ones`);
+      const head = html.split('<section class="section oa-sketch-stage" id="kategorier"')[0];
+      ok(!TRADE.test([...head.matchAll(/ title="([^"]*)"/g)].map((m) => m[1]).join(" ")), `oa-12c (${lang}): no explanation above the categories names «MCP», «A2A» or a protocol`);
+      same([plain.aiSearch, plain.deliveries], lang === "en"
+        ? [before.aiSearch.replace("plus lookups AI agents made in our data over MCP/A2A.", "plus lookups the assistants made directly in our data."), before.deliveries.replace(" (a search, a place, a category, the profile page, MCP or A2A)", "")]
+        : [before.aiSearch.replace("pluss oppslag AI-agenter gjorde i dataene våre via MCP/A2A.", "pluss oppslag assistentene gjorde direkte i dataene våre."), before.deliveries.replace(" (søk, sted, kategori, profilsiden, MCP eller A2A)", "")],
+        `oa-12d (${lang}): each plain explanation is the page's own sentence with only that part changed`);
+      // Nothing else moved: take the new parts out, and the rest is the page as it was apart from the boxes and the code.
+      const headAsBefore = head.replace(oa2.renderOaProviderBand(lang, lang === "en" ? "/en/for-tilbydere/finn" : undefined), "").replace(oa2.OA_FORSIDE_V2_CSS, "")
+        .split(`title="${plain.aiSearch}"`).join(`title="${before.aiSearch}"`).split(`title="${plain.deliveries}"`).join(`title="${before.deliveries}"`);
+      ok(band.length > 0 && headAsBefore === offHtml.split('<section class="section oa-sketch-stage" id="kategorier"')[0],
+        `oa-12 (${lang}): above the categories only the band, its CSS and the three explanations are new`);
+      // Post 29 (Daniel 2026-12-18): the English heading of the part for AI assistants.
+      same(/<h2 id="agent-title">([^<]*)<\/h2>/.exec(agents)?.[1], lang === "en" ? "Ask your AI assistant about farm sales and tastings" : "Spør AI-assistenten din om gårdssalg og smaking",
+        `oa-12e (${lang}): the heading of the part for AI assistants`);
     }
     for (const [lang, html] of [["no", oaOn.oaGuideNo], ["en", oaOn.oaGuideEn]] as Array<[string, string]>) {
       ok(count(html, 'id="direkte-kall"') === 1 && html.includes("POST /a2a") && html.includes("GET /api/opplevelser/discover") && html.includes('href="/.well-known/agent-card.json"') && html.includes('href="/openapi.json"'),
@@ -796,6 +927,7 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
     failures.push(`✗ unexpected error: ${String(err?.stack || err?.message || err)}`);
   } finally {
     Date.now = realNow;
+    try { (require("../config/forside-ekte-sporsmal") as typeof import("../config/forside-ekte-sporsmal")).__setReviewedFrontPageQuestionsForTesting(null); } catch { /* best-effort */ }
     for (const [k, v] of Object.entries(prevEnv)) setFlag(k, v);
     try { initMod.__setDbForTesting(prevMainDb as any); } catch { /* best-effort */ }
     try { memDb.close(); } catch { /* best-effort */ }

@@ -38,7 +38,7 @@ export interface RequestFormText {
 
 const T11_RFB: RequestFormText = {
   title: "Har du ikke tid? Vi lager profilen for deg.",
-  lede: "Send oss navnet på gården og én lenke (nettside eller Facebook) eller et telefonnummer. Vi lager profilen og sender den til deg, slik at du kan se over og godkjenne. Det er gratis.",
+  lede: "Send oss navnet på gården og én lenke (nettside eller Facebook) eller et telefonnummer. Vi lager profilen og sender deg lenken når den ligger ute. Da kan du se over den og ta den over. Det er gratis.",
   labels: {
     name: "Navn på gården eller bedriften",
     place: "Sted",
@@ -83,7 +83,7 @@ const T12_RFB: Record<RequestLang, RequestFormText> = {
 
 const T11_OA: RequestFormText = {
   ...T11_RFB,
-  lede: "Send oss navnet på bedriften og én lenke (nettside eller Facebook) eller et telefonnummer. Vi lager profilen og sender den til deg, slik at du kan se over og godkjenne. Det er gratis.",
+  lede: "Send oss navnet på bedriften og én lenke (nettside eller Facebook) eller et telefonnummer. Vi lager profilen og sender deg lenken når den ligger ute. Da kan du se over den og ta den over. Det er gratis.",
   labels: { ...T11_RFB.labels, name: "Navn på bedriften" },
   full: "Vi har mange forespørsler akkurat nå. Prøv igjen om noen dager.",
   back: { href: "/for-tilbydere", label: "Tilbake" },

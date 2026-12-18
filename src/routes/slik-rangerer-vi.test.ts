@@ -640,7 +640,7 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
     // ── t: the page text ─────────────────────────────────────────────────
     const no = mod.renderSlikRangererViRfb("no", {} as NodeJS.ProcessEnv);
     const en = mod.renderSlikRangererViRfb("en", {} as NodeJS.ProcessEnv);
-    const oa = mod.renderSlikRangererViOpplevagent();
+    const oa = mod.renderSlikRangererViOpplevagent({} as NodeJS.ProcessEnv);
     for (const [key, w] of Object.entries(TRUST_SCORE_WEIGHTS)) {
       const pct = String(Math.round(w * 100));
       ok(no.includes(`data-trust-weight="${pct}"`) && en.includes(`data-trust-weight="${pct}"`), `t-01: the weight for ${key} (${pct}) is printed from the constant, NO and EN`);
@@ -687,6 +687,27 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
     ok(wholeText(no).startsWith("Slik rangerer vi Ingen kan betale for plass.") && wholeText(en).startsWith("How we rank Nobody can pay for a place.") && wholeText(oa).startsWith("Slik rangerer vi Ingen kan betale for plass.")
       && /Sist oppdatert: \d{1,2}\. \p{L}+ \d{4}$/u.test(wholeText(no)) && /Last updated: \d{1,2} \p{L}+ \d{4}$/u.test(wholeText(en)) && /Sist oppdatert: \d{1,2}\. \p{L}+ \d{4}$/u.test(wholeText(oa)),
       "s-00f: each page starts with its heading and the promise and ends with the date line, with nothing after it");
+    // «Sist oppdatert» is the day the flag was turned on (Daniel 2026-12-18, post 11 and 17 of the approval list):
+    // SLIK_RANGERER_VI_OPPDATERT, set together with the flag. Without it: the day the text was last changed.
+    {
+      const pl = require("../services/produsentloftet") as typeof import("../services/produsentloftet");
+      const day = { [pl.SLIK_RANGERER_VI_OPPDATERT_ENV]: "2026-12-21" } as NodeJS.ProcessEnv;
+      const noDay = mod.renderSlikRangererViRfb("no", day), enDay = mod.renderSlikRangererViRfb("en", day), oaDay = mod.renderSlikRangererViOpplevagent(day);
+      ok(wholeText(noDay).endsWith("Sist oppdatert: 21. desember 2026") && wholeText(enDay).endsWith("Last updated: 21 December 2026") && wholeText(oaDay).endsWith("Sist oppdatert: 21. desember 2026"),
+        "s-00g: with the day set, each page says that day");
+      same([noDay.replace("21. desember 2026", "15. desember 2026"), enDay.replace("21 December 2026", "15 December 2026"), oaDay.replace("21. desember 2026", "15. desember 2026")], [no, en, oa],
+        "s-00h: …and nothing else on the page changes");
+      same([wholeText(no).slice(-33), wholeText(en).slice(-30)], ["Sist oppdatert: 15. desember 2026", "Last updated: 15 December 2026"], "s-00i: without the day: the day the text was last changed");
+      const d = (value: string | undefined, text = "2026-12-15") => pl.publishedDateText("X_OPPDATERT", text, (value === undefined ? {} : { X_OPPDATERT: value }) as NodeJS.ProcessEnv);
+      same([d("2026-12-21"), d(" 2027-01-02 "), d("2026-12-15")], [{ no: "21. desember 2026", en: "21 December 2026" }, { no: "2. januar 2027", en: "2 January 2027" }, { no: "15. desember 2026", en: "15 December 2026" }],
+        "s-00j: an ISO date on or after the text's day is written out in Norwegian and English");
+      for (const bad of [undefined, "", "1", "true", "21.12.2026", "2026-13-01", "2026-02-30", "2026-12-14", "2025-12-31", "2026-12-21T10:00:00Z", "<b>2026-12-21</b>"])
+        same(d(bad), { no: "15. desember 2026", en: "15 December 2026" }, `s-00k: «${bad}» (missing, no real date, or a day before the text was written) leaves the text's own day`);
+      let threw = false;
+      try { pl.publishedDateText("X_OPPDATERT", "15.12.2026", {} as NodeJS.ProcessEnv); } catch { threw = true; }
+      ok(threw, "s-00l: the text's own day must be an ISO date in the code");
+      same(mod.slikRangererViLastUpdated({} as NodeJS.ProcessEnv), { no: "15. desember 2026", en: "15 December 2026" }, "s-00m: the page's text is from 15 December 2026");
+    }
     ok(!/tidel|halvpart|liten del|prosent av rekkefølgen/i.test(orderNo.replace(/\d+ %:/g, "")) && !/one tenth|one half|small part|per cent of the order/i.test(orderEn),
       "s-01: the text gives the profile's share of a search no size (the share depends on the search)");
 

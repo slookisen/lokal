@@ -62,7 +62,7 @@ export const RFB_MCP_PRODUCER_INSTRUCTIONS =
   "check with lokal_search whether they are listed. If they are, say that they can take over the profile for free " +
   "at https://rettfrabonden.com/selger and correct products, opening hours and contact details there. If they are " +
   "not, say that they can register for free at the same address. Do not promise a ranking, customers or sales. " +
-  "Rett fra Bonden runs no advertising and no campaigns.";
+  "Rett fra Bonden sells no advertising.";
 
 /**
  * The draft's text for Opplevagent, word for word. NOT used: it tells every
@@ -133,11 +133,11 @@ export function rfbProducerLlmsSection(
   const howEn = opts.forProdusenterPage ? ` How it works: ${baseUrl}/for-produsenter` : "";
   return `## For produsenter
 
-Selger du lokal mat i Norge? Det er gratis å stå oppført på Rett fra Bonden, og ingen kan betale for plassering. De fleste produsenter står oppført allerede. Sjekk om du er med, og ta over profilen, på ${baseUrl}/selger. Står du ikke oppført, registrerer du deg samme sted.${howNo}
+Selger du lokal mat i Norge? Det er gratis å stå oppført på Rett fra Bonden, og ingen kan betale for plassering. Mange produsenter står oppført allerede. Sjekk om du er med, og ta over profilen, på ${baseUrl}/selger. Står du ikke oppført, registrerer du deg samme sted.${howNo}
 ${guideListUnderSection(opts.guideLines)}
 ## For producers
 
-Do you sell local food in Norway? Being listed on Rett fra Bonden is free, and no producer can pay for placement. Most producers are listed already. Check whether you are, and take over your profile, at ${baseUrl}/selger. If you are not listed, register at the same address.${howEn}
+Do you sell local food in Norway? Being listed on Rett fra Bonden is free, and no producer can pay for placement. Many producers are listed already. Check whether you are, and take over your profile, at ${baseUrl}/selger. If you are not listed, register at the same address.${howEn}
 
 `;
 }
