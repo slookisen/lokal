@@ -1050,7 +1050,8 @@ router.post("/register", async (req: Request, res: Response) => {
         );
         return;
       }
-      if (registryRequested && !unit.producerCode) {
+      // `!url`, not `registryRequested`: a listing page is not the unit's own website either.
+      if (!url && !unit.producerCode) {
         res.status(422).json({
           error: "registry_check_failed",
           reason: "shop_code_without_website",

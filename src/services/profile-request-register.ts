@@ -132,9 +132,10 @@ export function profileRequestUnitFitsProfile(
  *
  * Wording approved by Daniel 2026-12-18. «fra» on purpose: «i» or «på»
  * depends on the place name (i Lom, på Lesja) and cannot be worked out here.
- * «matprodusent»: without a website the unit has a production code (the route
- * refuses a shop-trade-only unit there); with a website the routine's content
- * check requires food the business makes itself before it registers.
+ * «matprodusent»: without a website of its own (a listing page is not one) the
+ * unit has a production code (the route refuses a shop-trade-only unit there);
+ * with a website the routine's content check requires food the business makes
+ * itself before it registers.
  */
 export function profileRequestDefaultDescription(name: string, city: string): string {
   return `${String(name).trim()} er en matprodusent fra ${String(city).trim()}.`;

@@ -427,6 +427,11 @@ export async function runAdminAgentsRegisterListingTests(opts: { log?: boolean }
       const rs = await register(req({ name: "Kjøttbua", org_nr: "923456789", url: "https://kjottbua.no" }));
       eq([rs.status, rs.body?.food_code, rs.body?.registry_only ?? null], [201, "47.220", null], "R5: shop-trade code with a website → registered on the website path");
 
+      // A listing page is not the unit's own website: the same refusal with `listing_url`.
+      pages.set(BM("matbua"), page(`<h1>Matbua</h1><p>Butikk i Bø.</p>`));
+      const rl = await register(req({ name: "Matbua", org_nr: "934567890", listing_url: BM("matbua") }));
+      eq([rl.status, rl.body?.reason, count()], [422, "shop_code_without_website", before + 2], "R5: shop-trade code with only a listing page → refused, nothing written");
+
       // R6: a duplicate is answered before the lookup.
       const lookupsBeforeDup = lookedUp.length;
       const rd = await register(req({ name: "Registergarden Igjen", org_nr: "911111111" }));
@@ -448,7 +453,7 @@ export async function runAdminAgentsRegisterListingTests(opts: { log?: boolean }
       eq([ro.status, lookedUp.length, (db.prepare("SELECT description FROM agents WHERE id = ?").get(ro.body.agent_id) as any)?.description],
         [201, lookupsBeforeDup, "Oppdaget via lokal-agent-discovery"], "R7: another source → no lookup, default text as before");
       eq(Object.keys(ro.body).sort(), ["agent_id", "contact_email", "id", "message", "slug", "success"], "R7: response shape as before");
-      eq(fetched.length, fetchesBefore, "R: no listing page is fetched");
+      eq(fetched.length, fetchesBefore + 1, "R: no listing page is fetched, apart from the one listing call above");
 
       // R8: the verdict function itself, and the food codes it reads.
       const j = await regMod.judgeProfileRequestUnit("922222222");
