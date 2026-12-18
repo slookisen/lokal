@@ -558,7 +558,7 @@ export const RANKING_CODE_DOCUMENTED = {
     "trust-score-service.ts communitySignal()": "d494f152d0065ea0",
     "experience-store.ts searchGardssalgProviders(), from the query to the end": "e92caa9ced0abe13",
     "experiences-seo.ts renderBoostedResultsHtml()": "c60c9241be6b28e1",
-    "marketplace-registry.ts discover()": "e34883f1c80600e5",
+    "marketplace-registry.ts discover()": "e50224509ca16934",
     "marketplace-registry.ts getActiveAgents()": "d1d887c2a436bf0e",
     "catalog-offers.ts findOffers()": "031f5b6c5f5bf22a",
   },

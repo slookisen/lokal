@@ -528,6 +528,20 @@ class MarketplaceRegistry {
       }
     }
 
+    // 6. Precise distance filter (Haversine on the bounding-box survivors).
+    // dev-request 2026-12-17-rfb-sok-stikkord-proves-innenfor-avstanden: runs
+    // BEFORE the soft tag step (4), so the tag is tried among the producers
+    // inside the radius. Run after it, a tagged producer in a corner of the
+    // step-2 box (inside the square, outside the circle) kept the tag, was
+    // then removed here, and the result was empty without `tagsRelaxed`.
+    if (query.location && query.maxDistanceKm) {
+      candidates = candidates.filter(a => {
+        if (!a.location) return false;
+        const dist = haversine(query.location!.lat, query.location!.lng, a.location.lat, a.location.lng);
+        return dist <= query.maxDistanceKm!;
+      });
+    }
+
     // 4. Filter by tags — SOFT: dropped (not applied) when it would otherwise
     // empty an already-narrowed candidate set.
     //
@@ -541,7 +555,7 @@ class MarketplaceRegistry {
     // in particular has real, structured coverage — Debio certification — so
     // it keeps its selective effect whenever it doesn't wipe the set), and
     // dropping it — never silently — only when it would return nothing.
-    // Every downstream filter (skills/distance/product terms) still applies
+    // Every other filter (distance before it; skills/product terms after) still applies
     // to the un-tag-filtered set; only this one step is skipped.
     //
     // Guarded on `candidates.length > 0` BEFORE this step: without it, a query
@@ -570,15 +584,6 @@ class MarketplaceRegistry {
           a.skills.some(s => s.id === skillId || s.tags.some(t => t.toLowerCase().includes(skillId.toLowerCase())))
         )
       );
-    }
-
-    // 6. Precise distance filter (Haversine on the bounding-box survivors)
-    if (query.location && query.maxDistanceKm) {
-      candidates = candidates.filter(a => {
-        if (!a.location) return false;
-        const dist = haversine(query.location!.lat, query.location!.lng, a.location.lat, a.location.lng);
-        return dist <= query.maxDistanceKm!;
-      });
     }
 
     // 6b. Product-level filtering — if user searched for specific products (e.g. "tomat"),

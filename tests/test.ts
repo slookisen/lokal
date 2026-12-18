@@ -57843,6 +57843,25 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-12-17-rfb-sok-stikkord-proves-innenfor-avstanden: discover()
+// tries the soft tag filter among the producers inside the exact radius, not
+// among the bounding box's rows. Own in-memory DB.
+runSerial(async () => {
+  console.log("\n── discover(): the keyword is tried within the distance ──");
+  try {
+    const { runTagsWithinDistanceTests } = require("../src/services/marketplace-tags-within-distance.test") as
+      typeof import("../src/services/marketplace-tags-within-distance.test");
+    const r = await runTagsWithinDistanceTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("tags-within-distance: " + f);
+    console.log(`  tags-within-distance: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("tags-within-distance: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // The promise and its texts, the profile banner with the profile's own
 // number, the click counter (its own :memory: database), the top of «For
 // produsenter» and «For tilbydere», the greeting, and flag off = as before.
