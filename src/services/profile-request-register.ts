@@ -111,7 +111,11 @@ export function profileRequestUnitFitsProfile(
  * The profile's text when the caller sends none. Every other source gets
  * «Oppdaget via <source>» there; a producer who asked for the profile gets a
  * link to it, so this one is a plain sentence.
+ *
+ * Wording approved by Daniel 2026-12-18. «fra» on purpose: «i» or «på»
+ * depends on the place name (i Lom, på Lesja) and cannot be worked out here.
+ * «matprodusent» holds because the unit has passed the food-code check.
  */
 export function profileRequestDefaultDescription(name: string, city: string): string {
-  return `${String(name).trim()} holder til i ${String(city).trim()}.`;
+  return `${String(name).trim()} er en matprodusent fra ${String(city).trim()}.`;
 }

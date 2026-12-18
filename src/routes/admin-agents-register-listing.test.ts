@@ -344,7 +344,7 @@ export async function runAdminAgentsRegisterListingTests(opts: { log?: boolean }
       eq([tags.includes(`source:${SRC}`), tags.includes("org_nr:911111111"), tags.includes("nace:47.220"), tags.some((t) => t === "nace:99.999")], [true, true, true, false],
         "R1: tags source and org_nr; nace is the unit's food code, never the body's");
       eq(db.prepare("SELECT org_nr, is_active, is_verified, description FROM agents WHERE id = ?").get(r.body.agent_id),
-        { org_nr: "911111111", is_active: 1, is_verified: 0, description: "Registergarden holder til i Bø." }, "R1: org.nr column, active, not verified, and a plain sentence instead of «Oppdaget via …»");
+        { org_nr: "911111111", is_active: 1, is_verified: 0, description: "Registergarden er en matprodusent fra Bø." }, "R1: org.nr column, active, not verified, and a plain sentence instead of «Oppdaget via …»");
       eq(knowledgeRow(r.body.agent_id) ?? null, null, "R1: no agent_knowledge row (no contact data)");
 
       // R2: e-mail and phone are never stored without a website.
@@ -415,7 +415,7 @@ export async function runAdminAgentsRegisterListingTests(opts: { log?: boolean }
       const rw = await register(req({ name: "Med Nettside", org_nr: "944444444", url: "https://mednettside.no", email: "post@mednettside.no" }));
       eq([rw.status, rw.body?.registry_only ?? null, rw.body?.food_code, agentRow(rw.body.agent_id)?.url, agentRow(rw.body.agent_id)?.contact_email],
         [201, null, "01.451", "https://mednettside.no", "post@mednettside.no"], "R5: with url → the website path (e-mail stored, no registry_only), food code from the register");
-      eq((db.prepare("SELECT description FROM agents WHERE id = ?").get(rw.body.agent_id) as any)?.description, "Med Nettside holder til i Bø.", "R5: the default text on the website path too");
+      eq((db.prepare("SELECT description FROM agents WHERE id = ?").get(rw.body.agent_id) as any)?.description, "Med Nettside er en matprodusent fra Bø.", "R5: the default text on the website path too");
 
       // R6: a duplicate is answered before the lookup.
       const lookupsBeforeDup = lookedUp.length;
