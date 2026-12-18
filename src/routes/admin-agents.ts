@@ -469,7 +469,9 @@ router.get("/", (req: Request, res: Response) => {
 //   - after the duplicate checks and before anything is written, the unit is
 //     looked up in Enhetsregisteret: it must exist, be active, carry one of
 //     the harvested food codes, and fit the body's `name` and `city` (a word
-//     of the name in common, and the unit's poststed or kommune). Otherwise
+//     of the name in common, and the unit's poststed or kommune). Without a
+//     website its food code must be a production code, not only shop trade
+//     (47.x). Otherwise
 //     422 `registry_check_failed` + `reason`; 502 `registry_unavailable` when
 //     the register does not answer. The `nace:` tag is the unit's own food
 //     code, not the body's;
@@ -1046,6 +1048,15 @@ router.post("/register", async (req: Request, res: Response) => {
             ? { error: "registry_unavailable", detail: "Enhetsregisteret did not answer; nothing was registered" }
             : { error: "registry_check_failed", reason: unit.reason, nace: unit.nace, detail: "the unit is not an active food business in Enhetsregisteret; nothing was registered" },
         );
+        return;
+      }
+      if (registryRequested && !unit.producerCode) {
+        res.status(422).json({
+          error: "registry_check_failed",
+          reason: "shop_code_without_website",
+          nace: unit.nace,
+          detail: "the unit's only food code is shop trade (47.x) and no website was given, so nothing shows that it makes food; nothing was registered",
+        });
         return;
       }
       if (!profileRequestUnitFitsProfile(unit, name, city)) {
