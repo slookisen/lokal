@@ -1004,7 +1004,7 @@ export function gateOrganicProductsForWrite<T>(products: readonly T[]): OrganicP
   for (let i = 0; i < products.length; i++) {
     const p = products[i] as unknown;
     if (typeof p === "string") {
-      const cleaned = stripOrganicFromEntry(p);
+      const cleaned = stripOrganicFromEntry(p, "name");
       if (cleaned === null) { changed = true; continue; }
       if (cleaned !== p) changed = true;
       out.push(cleaned as unknown as T);
@@ -1017,7 +1017,7 @@ export function gateOrganicProductsForWrite<T>(products: readonly T[]): OrganicP
     }
     let next: Record<string, unknown> = obj;
     if (typeof obj.name === "string") {
-      const cleaned = stripOrganicFromEntry(obj.name);
+      const cleaned = stripOrganicFromEntry(obj.name, "name");
       if (cleaned === null) { changed = true; continue; }
       if (cleaned !== obj.name) { next = { ...next, name: cleaned }; changed = true; }
     }

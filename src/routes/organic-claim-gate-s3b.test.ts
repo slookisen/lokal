@@ -129,6 +129,9 @@ export async function runOrganicClaimGateS3bTests(opts: { log?: boolean } = {}):
       "prod-1: names stripped, an organic-only product dropped, organic:true → false, plain string entry stripped",
     );
     assertEq(gateOrganicProductsForWrite([{ name: "Egg", note: "Fra økologisk drift" }]), { ok: false, field: "products[0].note" }, "prod-2: organic claim in a note → refused (prose not cut)");
+    // Independent review 2026-12-18 (S2): «Bio», «Eco» and «KRAV» are label words in a label list, not in the name of a product.
+    const fuelAndBags = [{ name: "Bio-olje" }, { name: "Bio ved" }, { name: "Eco-pose" }, { name: "Bio-egg" }, "Bio-pellets", { name: "KRAV-merket ost" }];
+    assertEq(gateOrganicProductsForWrite(fuelAndBags), { ok: true, products: fuelAndBags, changed: false }, "prod-2b: product names with «Bio», «Eco» or «KRAV» are written as they are");
     const cleanProducts = [{ name: "Poteter", category: "vegetables", organic: false }];
     assertEq(gateOrganicProductsForWrite(cleanProducts), { ok: true, products: cleanProducts, changed: false }, "prod-3: clean products unchanged");
 

@@ -27488,7 +27488,11 @@ console.log("\n── orch-pr-14: MCP discovery product_id surfacing ──");
     const fs = require("fs");
     const mcpSrc = fs.readFileSync("src/routes/mcp.ts", "utf8");
     // S2c-1 (owner choices) adds an optional trailing { hidePrices } argument.
-    const wiredCalls = (mcpSrc.match(/formatProductsForMcp\(k\.products, getCatalogProductIdMap\(agent\.id\), getCatalogAvailabilityMap\(agent\.id\)(,\s*\{ hidePrices: [^}]+\})?\)/g) || []).length;
+    // «Produsentløftet» P4 (2026-12-18): the list handed in is productsForCard(agent.id, k.products),
+    // which is k.products itself unless RFB_AI_SJEKK_ENABLED is on; the two maps are wired as before.
+    const cardLists = (mcpSrc.match(/const cardProducts = productsForCard\(agent\.id, k\.products\);/g) || []).length;
+    assertEq(cardLists, 2, `pid-17: both call sites build the list from k.products (got ${cardLists})`);
+    const wiredCalls = (mcpSrc.match(/formatProductsForMcp\(cardProducts, getCatalogProductIdMap\(agent\.id\), getCatalogAvailabilityMap\(agent\.id\)(,\s*\{ hidePrices: [^}]+\})?\)/g) || []).length;
     assertEq(wiredCalls, 2, `pid-17: both MCP product call sites (lokal_info + lokal_search) wire the catalog id map AND the supply-graph availability map (got ${wiredCalls})`);
   } catch (err) {
     failed++;

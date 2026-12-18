@@ -73,29 +73,39 @@ function splitWords(text: string): string[] {
 }
 
 /**
- * «Bio» and «Eco» in front of these are farm inputs or energy («bio-gjødsel»,
- * «biogass» written with a hyphen), no claim about the goods. The same words
- * as rfb-owner-refresh.ts leaves alone.
+ * «Bio» and «Eco» in front of these are farm inputs, fuel, packaging or a way
+ * of travelling («bio-gjødsel», «biogass» written with a hyphen, «Bio-olje»,
+ * «Eco-pose», «Eco Lodge», «eco-friendly»), no claim that the goods are
+ * organic. The first words are the ones rfb-owner-refresh.ts leaves alone.
  */
-const BIO_ECO_INPUT_NEXT = /^(gjødsel|gjodsel|gass|brensel|diesel|drivstoff|avfall|kull|energi|varme|rest)$/i;
+const BIO_ECO_INPUT_NEXT = new RegExp("^(" + [
+  "gjødsel", "gjodsel", "gass", "brensel", "diesel", "drivstoff", "avfall", "kull", "energi", "varme", "rest",
+  "olje", "ved", "pellets", "pellet", "briketter", "brikett", "etanol", "fyring", "fuel", "masse",
+  "plast", "pose", "poser", "emballasje", "nedbrytbar", "nedbrytbare", "bag", "bags",
+  "lodge", "turisme", "tourism", "friendly", "vennlig", "vennlige",
+].join("|") + ")$", "i");
 
 /**
  * Is word i of `parts` an organic claim (and not «økologisk mangfold» etc.)?
  *
- * Two kinds of words are claims besides the list in isOrganicToken:
+ * Only when `listEntry` is set (an entry of a label list: certifications,
+ * specialties, tags, categories; never the name of a product), two kinds of
+ * words are claims besides the list in isOrganicToken:
  *
  *   - «KRAV» in capitals, the Swedish organic mark, alone or in «KRAV-merket»
- *     / «KRAV-godkjent». The ordinary word «krav» (a requirement) is never
- *     written so inside a sentence, and it is not a hit.
- *   - only when `listEntry` is set (an entry of a list field: certifications,
- *     specialties, tags, categories): «Bio» and «Eco» as words of their own,
- *     also in «Bio-egg» / «Eco-farm». In a list they are the organic label in
- *     German, French or English. In running text they are not looked for
- *     here: free text is covered by its own rules.
+ *     / «KRAV-godkjent». The ordinary word «krav» (a requirement) is not a
+ *     hit.
+ *   - «Bio» and «Eco» as words of their own, also in «Bio-egg» / «Eco-farm».
+ *     In a list they are the organic label in German, French or English.
+ *
+ * In running text none of them is looked for here: a sentence in capitals
+ * («VI STILLER STRENGE KRAV») is no claim, and free text is covered by its
+ * own rules (rfb-owner-refresh.ts refuses «KRAV-godkjent» as a certification
+ * mark, as before).
  */
 function isClaimAt(parts: string[], i: number, listEntry = false): boolean {
   const t = cleanToken(parts[i]);
-  if (t === "KRAV") return true;
+  if (listEntry && t === "KRAV") return true;
   if (listEntry && /^(bio|eco)$/i.test(t)) return !BIO_ECO_INPUT_NEXT.test(cleanToken(parts[i + 2] || ""));
   if (!isOrganicToken(t)) return false;
   // The next WORD is two steps on (a separator sits between).
@@ -160,14 +170,18 @@ const isFillerWord = (w: string) => { const c = cleanToken(w).toLowerCase(); ret
  * the original entry («Kortreist/økologisk» → «Kortreist»). An entry without
  * organic words is returned unchanged (same string).
  */
-export function stripOrganicFromEntry(entry: string): string | null {
+export function stripOrganicFromEntry(entry: string, kind: "label" | "name" = "label"): string | null {
+  // "label": an entry of a label list (certifications, specialties, tags), where «KRAV», «Bio» and «Eco»
+  // are label words. "name": the name of a product, which is running text to this filter: «Bio-olje»,
+  // «Bio ved» and «Eco-pose» are goods, and a product name is cut by the words it was cut by before.
+  const listEntry = kind === "label";
   const parts = splitWords(entry);
   let hit = false;
   // Kept words, each with the separator that stood before it.
   const kept: Array<{ sep: string; word: string }> = [];
   for (let i = 0; i < parts.length; i += 2) {
     if (!parts[i]) continue;
-    if (isClaimAt(parts, i, true)) { hit = true; continue; }
+    if (isClaimAt(parts, i, listEntry)) { hit = true; continue; }
     kept.push({ sep: i > 0 ? parts[i - 1] : "", word: parts[i] });
   }
   if (!hit) return entry;

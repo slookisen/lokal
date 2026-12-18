@@ -208,8 +208,12 @@ export async function runOrganicClaimsS0Tests(opts: { log?: boolean } = {}): Pro
   assertEq(stripOrganicEntries(["Økologisk EU", "Okologisk", "KRAV", "Bio", "Eco", "Nyt Norge", "Gårdsutsalg"]), ["Nyt Norge", "Gårdsutsalg"], "spelling: a list of certifications loses the five and keeps the rest");
   assertEq(stripOrganicTags(["bio", "eco", "KRAV", "okologisk", "honning"]), ["honning"], "spelling: tags likewise");
   assertEq(stripOrganicCategories(["vegetables", "bio", "eco", "okologisk", "honey"]), ["vegetables", "honey"], "spelling: categories likewise");
-  for (const text of ["Okologisk drift siden 1998.", "Vi er KRAV-godkjent.", "Oekologisk dyrket."])
+  for (const text of ["Okologisk drift siden 1998.", "Oekologisk dyrket."])
     assertTrue(containsOrganicClaim(text), `spelling: in running text «${text}» is a claim`);
+  // «KRAV», «Bio» and «Eco» are label words in a list only. Running text is judged as before:
+  // a sentence in capitals is no claim, and the owner refresh keeps refusing «KRAV-godkjent» as a certification mark.
+  for (const text of ["Vi er KRAV-godkjent.", "VI STILLER STRENGE KRAV TIL DYREVELFERD.", "Vi bruker bio i fjøset.", "Eco er navnet på hunden."])
+    assertTrue(!containsOrganicClaim(text), `spelling-miss: in running text «${text}» is not taken as an organic claim by this filter`);
   // What must not be hit: the ordinary word «krav», words that only begin with «bio» or «eco»,
   // farm inputs written with a hyphen, and «EU» in an entry with no organic word.
   for (const [input, expected] of [
@@ -220,6 +224,17 @@ export async function runOrganicClaimsS0Tests(opts: { log?: boolean } = {}): Pro
     assertEq(stripOrganicFromEntry(input), expected, `spelling-miss: list entry «${input}» is left as it is`);
     assertTrue(!isOrganicListEntry(input), `spelling-miss: «${input}» is no organic claim`);
   }
+  // Independent review 2026-12-18 (S2): fuel, packaging and a way of travelling are no organic claims in a label list…
+  for (const input of ["Bio-olje", "Bio ved", "Bio-pellets", "Bio-plast emballasje", "Eco-pose", "Eco Lodge", "Eco-friendly", "Bio-etanol", "Eco bags"]) {
+    assertEq(stripOrganicFromEntry(input), input, `spelling-miss: list entry «${input}» is left as it is`);
+    assertTrue(!isOrganicListEntry(input), `spelling-miss: «${input}» is no organic claim`);
+  }
+  // …and the name of a product is cut by the words it was cut by before this change: «KRAV», «Bio» and «Eco» are
+  // label words in a label list only. A product name with an organic word in it is cut as before.
+  for (const input of ["Bio-egg", "Bio honning", "Eco honey", "Bio", "Eco", "KRAV", "KRAV-merket ost", "Bio-olje", "Eco-pose"])
+    assertEq(stripOrganicFromEntry(input, "name"), input, `product name: «${input}» is left as it is`);
+  for (const [input, expected] of [["Økologiske egg", "Egg"], ["Okologisk honning", "Honning"], ["Økologisk", null], ["Organic honey", "Honey"]] as Array<[string, string | null]>)
+    assertEq(stripOrganicFromEntry(input, "name"), expected, `product name: «${input}» → ${JSON.stringify(expected)}, as a list entry`);
   for (const text of ["Vi stiller strenge krav til dyrevelferd.", "Gården har biogassanlegg og eget bioanlegg.", "Vi leverer til en bio-butikk i Tyskland.", "Kokosboller og sjokolade.", "Besøk Eco-senteret i bygda."])
     assertTrue(!containsOrganicClaim(text), `spelling-miss: running text «${text}» is not read as a claim here («Bio» and «Eco» are looked for in list fields only)`);
 

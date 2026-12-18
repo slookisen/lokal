@@ -136,6 +136,15 @@ export function getCatalogProductIdMap(agentId: string, db?: any): Map<string, s
  * profile's list would be read as part of that heading's group. A row whose
  * name the profile's list already has is not repeated (the catalog's id and
  * availability are attached to that line as before).
+ *
+ * The profile's list uses a name in capitals as a heading («🐑 LAM») and
+ * some names as notes (isProductHeader, isProductNoise), and the card
+ * prints a heading without looking at the owner's choice to hide prices. A
+ * catalog row is always one of the producer's goods, so a name in capitals
+ * («HONNING») is handed on with only its first letter in capitals
+ * («Honning»): the same good, the same catalog id (ids go by the name in
+ * lower case), and a line like every other. A name the card would drop as a
+ * note is left out here, so it is not counted as a good the card shows.
  */
 export function productsForCard(agentId: string, knowledgeProducts: unknown, db?: any): unknown {
   if (!isRfbAiSjekkEnabled()) return knowledgeProducts;
@@ -143,7 +152,9 @@ export function productsForCard(agentId: string, knowledgeProducts: unknown, db?
     const own = Array.isArray(knowledgeProducts) ? knowledgeProducts : [];
     const known = new Set<string>();
     for (const p of own) {
-      if (!productNameOf(p)) continue;
+      const ownName = productNameOf(p);
+      // A heading or a note in the profile's list is no good: «HONNING» as a heading does not stand in for the good «Honning».
+      if (!ownName || isProductHeader(ownName) || isProductNoise(ownName)) continue;
       known.add(normalizeProductName(parseProductPrice(p as any).cleanName));
     }
     const rows = (db ?? getDb()).prepare(
@@ -151,8 +162,12 @@ export function productsForCard(agentId: string, knowledgeProducts: unknown, db?
     ).all(agentId) as Array<{ name: string; name_norm: string; unit: string | null; price_nok: number | null; category: string | null }>;
     const stated: Array<{ name: string; price?: string; category?: string }> = [];
     for (const r of rows) {
-      const name = typeof r.name === "string" ? r.name.trim() : "";
-      if (!name || known.has(r.name_norm) || known.has(normalizeProductName(name))) continue;
+      const written = typeof r.name === "string" ? r.name.trim() : "";
+      if (!written || isProductNoise(written)) continue;
+      const name = isProductHeader(written)
+        ? written.toLocaleLowerCase("nb").replace(/\p{L}/u, (c) => c.toLocaleUpperCase("nb"))
+        : written;
+      if (isProductHeader(name) || known.has(r.name_norm) || known.has(normalizeProductName(name))) continue;
       known.add(normalizeProductName(name));
       const amount = typeof r.price_nok === "number" && Number.isFinite(r.price_nok) && r.price_nok > 0 ? r.price_nok : null;
       const price = amount === null ? undefined

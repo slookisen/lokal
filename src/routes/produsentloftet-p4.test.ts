@@ -542,12 +542,26 @@ export async function runProdusentloftetP4Tests(opts: { log?: boolean } = {}): P
           "c-04j: then the profile's own list with its heading; a product both have stands once, as the profile writes it");
         ok(!mixed.card.includes("Syltetøy fra nettsiden"), "c-04k: a catalog row the producer did not state is not added to the card");
         same(mixed.card, await lokalInfo(withPhone), "c-04l: the card of the check is still what lokal_info answers");
+        // Independent review 2026-12-18 (S1): the profile's list uses a name in capitals as a heading, and a heading
+        // is printed whatever the owner's choice about prices. A catalog good written in capitals is still a good:
+        // one line, with its id, and no heading made of its price. A heading in the profile's list («🧀 OST») does
+        // not stand in for the good «Ost».
+        orderability.addOwnerProduct(withPhone, { name: "HONNING", price: "120", unit: "kg" }, { db });
+        orderability.addOwnerProduct(withPhone, { name: "Ost", price: "89" }, { db });
+        const caps = await check();
+        const capLines = String(caps.card).split("\n").filter((l: string) => l.startsWith("- ") || l.startsWith("**") || l.startsWith("_kr"));
+        ok(caps.card.includes("## Produkter (6 stk)") && capLines.some((l: string) => /^- Honning — kr 120\/kg {2}· id: [0-9a-f-]{36}/.test(l)) && capLines.some((l: string) => l.startsWith("- Ost — kr 89"))
+          && !caps.card.includes("HONNING") && capLines.filter((l: string) => l.startsWith("**")).join("|") === "**OST**" && !capLines.some((l: string) => l.startsWith("_kr")),
+          `c-04o: a catalog good written in capitals is a product line with its id, not a heading (${JSON.stringify(capLines)})`);
+        same(caps.card, await lokalInfo(withPhone), "c-04p: the card of the check is still what lokal_info answers");
         db.prepare("INSERT INTO owner_feature_settings (vertical, subject_id, key, value_json, set_by, admin_locked, set_at) VALUES ('rfb', ?, 'products.show_prices', 'false', 'owner', 0, ?)").run(withPhone, new Date().toISOString());
         const prevEnforce = process.env.OWNER_FEATURES_ENFORCE, prevSubjects = process.env.OWNER_FEATURES_ALLOWED_SUBJECTS;
         process.env.OWNER_FEATURES_ENFORCE = "1";
         process.env.OWNER_FEATURES_ALLOWED_SUBJECTS = `rfb:${withPhone}`;
         const noPrices = await check();
         ok(noPrices.card.includes("- Potetlefse") && !noPrices.card.includes("kr 45") && !noPrices.card.includes("kr 39,50"), "c-04m: an owner who hides prices hides them on the stated goods too");
+        ok(noPrices.card.includes("- Honning") && noPrices.card.includes("- Ost") && !/kr 120|120 kr|kr 89|kr 55|\*\*kr|_kr/.test(noPrices.card),
+          "c-04q: …also on a good written in capitals: no price anywhere in the card, as a line or as a heading");
         if (prevEnforce === undefined) delete process.env.OWNER_FEATURES_ENFORCE; else process.env.OWNER_FEATURES_ENFORCE = prevEnforce;
         if (prevSubjects === undefined) delete process.env.OWNER_FEATURES_ALLOWED_SUBJECTS; else process.env.OWNER_FEATURES_ALLOWED_SUBJECTS = prevSubjects;
         db.prepare("DELETE FROM owner_feature_settings WHERE subject_id = ? AND key = 'products.show_prices'").run(withPhone);
