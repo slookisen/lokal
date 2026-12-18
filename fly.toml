@@ -350,6 +350,21 @@ primary_region = 'arn'
   # job.ts). A Fly secret with the same name overrides this line. Rollback: set
   # it to 'false' or remove the line; facts already written stay.
   EXPERIENCE_FACTS_PROPOSALS_JOB_ENABLED = 'true'
+  # «Vi lager profilen for deg» and «Tips oss om en produsent» on Rett fra
+  # Bonden (A2A dev-requests 2026-12-15-produsentloftet-p4-sjekk-og-lavere-
+  # terskel-inn and 2026-12-18-cs-profilforesporsler-rutinen-lager-profilen).
+  # Turns on the two forms (/lag-profilen, /tips-oss, /en/tips-oss), the links
+  # into them (footer, search without hits, «La oss lage profilen for deg» on
+  # /selger) and with them the queue the customer-service routine works: it
+  # makes the public profile itself when the business is an active food
+  # producer in Enhetsregisteret (Daniel 2026-12-18, «Rutinen lager selv»);
+  # everything else goes to Daniel. The Opplevagent forms have their own
+  # switch (OPPLEVAGENT_PROFILE_REQUESTS_ENABLED), which stays off.
+  # On for '1' or 'true' (services/veier-inn-flags.ts). A Fly secret with the
+  # same name overrides this line. Rollback: set it to 'false' or remove the
+  # line; the forms and links are gone on the next deploy, open rows stay in
+  # the queue and profiles already made stay (tag source:cs-profilforesporsel).
+  RFB_PROFILE_REQUESTS_ENABLED = '1'
 
 [[mounts]]
   source = 'lokal_data'
