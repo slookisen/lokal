@@ -360,6 +360,8 @@ primary_region = 'arn'
   # producer in Enhetsregisteret (Daniel 2026-12-18, «Rutinen lager selv»);
   # everything else goes to Daniel. The Opplevagent forms have their own
   # switch (OPPLEVAGENT_PROFILE_REQUESTS_ENABLED), which stays off.
+  # The morning report then always carries a line for this queue («… 0 åpne»
+  # when it is empty) and a finding when a row is overdue.
   # On for '1' or 'true' (services/veier-inn-flags.ts). A Fly secret with the
   # same name overrides this line. Rollback: set it to 'false' or remove the
   # line; the forms and links are gone on the next deploy, open rows stay in
