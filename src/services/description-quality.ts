@@ -963,13 +963,17 @@ export function organicClaimGateApplies(
  * other entry — and every non-string element — is kept in place, unchanged.
  * No de-duplication (a list without organic words comes back equal).
  * `changed` = something was stripped.
+ *
+ * `kind` is "name" for a list of product names: «KRAV», «Bio» and «Eco» are
+ * label words in a label list only (organic-claims.ts), and a product name
+ * is cut by the words it was cut by before («Bio-egg» stays).
  */
-export function stripOrganicListForWrite<T>(list: readonly T[]): { list: T[]; changed: boolean } {
+export function stripOrganicListForWrite<T>(list: readonly T[], kind: "label" | "name" = "label"): { list: T[]; changed: boolean } {
   const out: T[] = [];
   let changed = false;
   for (const item of list) {
     if (typeof item !== "string") { out.push(item); continue; }
-    const cleaned = stripOrganicFromEntry(item);
+    const cleaned = stripOrganicFromEntry(item, kind);
     if (cleaned === null) { changed = true; continue; }
     if (cleaned !== item) changed = true;
     out.push(cleaned as unknown as T);
