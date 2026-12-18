@@ -105,14 +105,16 @@ export const OA_AGENTS_PLAIN: Record<OaV2Lang, { kicker: string; body: string; g
  * «slik teller vi» on Rett fra Bonden uses); opplevagent-forside-v2 tests
  * hold them against the originals.
  */
-export const OA_NUMBERS_EXPLAIN_PLAIN: Record<OaV2Lang, { aiSearch: string; deliveries: string }> = {
+export const OA_NUMBERS_EXPLAIN_PLAIN: Record<OaV2Lang, { aiSearch: string; deliveries: string; lookupsNote: string }> = {
   no: {
     aiSearch: "AI-søk: sider en AI-assistent (ChatGPT, Claude, Perplexity …) hentet fra nettsiden i sanntid fordi noen spurte den, pluss oppslag assistentene gjorde direkte i dataene våre. AI-crawlere: AI-tjenester som leser og indekserer sidene.",
     deliveries: "Med i AI-søk: ganger en tilbyder var blant treffene en AI-assistent (ChatGPT, Claude …) hentet for noen som spurte, summert over alle tilbydere. Tallet viser ikke hvor mange som så det.",
+    lookupsNote: "oppslag direkte i dataene våre",
   },
   en: {
     aiSearch: "AI search: pages an AI assistant (ChatGPT, Claude, Perplexity …) fetched from the website in real time because someone asked it, plus lookups the assistants made directly in our data. AI crawlers: AI services that read and index the pages.",
     deliveries: "In AI searches: times a provider was among the results an AI assistant (ChatGPT, Claude …) fetched for someone who asked, summed over all providers. It does not show how many people saw it.",
+    lookupsNote: "lookups made directly in our data",
   },
 };
 

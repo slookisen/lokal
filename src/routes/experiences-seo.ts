@@ -2248,10 +2248,11 @@ router.get("/", (req: Request, res: Response) => {
     aiCrawlerViews: S.counterCrawlers,
     aiDeliveries: Y.deliveries,
   };
+  // P2-3: the new front page names no protocols: not in the explanations under the pointer, and not in the note under the row.
+  const numbersPlain = forsideV2 ? OA_NUMBERS_EXPLAIN_PLAIN[lang] : null;
   const yearItemsHtml = TRAFFIC_YEAR_KEYS.map((key) => {
     const c = yearCell(key);
-    // P2-3: the new front page names no protocols, in the explanations under the pointer either.
-    const plain = forsideV2 ? OA_NUMBERS_EXPLAIN_PLAIN[lang] : null;
+    const plain = numbersPlain;
     const title = key === "aiDeliveries" ? (plain?.deliveries ?? Y.deliveriesExplain)
       : key === "aiSearch" || key === "aiCrawlerViews" ? (plain?.aiSearch ?? S.counterAiExplain) : "";
     return `      <div class="counter-item" data-stat="${key}"${title ? ` title="${title}"` : ""}><div class="counter-val${key === "aiSearch" ? " counter-val-accent" : ""}">${c.value}</div><div class="counter-lbl">${yearLabels[key]}</div>${c.period ? `<div class="counter-period">${c.period}</div>` : ""}</div>
@@ -2267,7 +2268,7 @@ ${yearItemsHtml}
       <div class="counter-sep" aria-hidden="true"></div>
       <div class="counter-item"><div class="counter-val">${counters.kommuner.toLocaleString(numFmt)}</div><div class="counter-lbl">${S.counterMunicipalities}</div></div>
     </div>
-    ${year ? `<div class="counter-note">${Y.pageViews} ${yearCell("humanViews").period}: ${yearNum(year?.pageViews.value)} = ${S.counterPeople} ${yearNum(year?.humanViews.value)} + ${S.counterAiPages} ${yearNum(year?.aiSearchViews.value)} + ${S.counterAiCrawlersLc} ${yearNum(year?.aiCrawlerViews.value)} + ${S.counterOtherBots} ${yearNum(year?.otherBotViews.value)}. ${S.counterAiSearch} ${yearCell("aiSearch").period} = ${yearNum(year?.aiSearch.pages)} ${S.counterAiPagesNote} + ${yearNum(year?.aiSearch.lookups)} ${S.counterAiLookupsNote}. ${Y.deliveries} ${yearCell("aiDeliveries").period}: ${Y.deliveriesNote}. ${S.counterVisitDef} ${Y.dailySums} ${S.counterAiExplain}</div>` : ""}
+    ${year ? `<div class="counter-note">${Y.pageViews} ${yearCell("humanViews").period}: ${yearNum(year?.pageViews.value)} = ${S.counterPeople} ${yearNum(year?.humanViews.value)} + ${S.counterAiPages} ${yearNum(year?.aiSearchViews.value)} + ${S.counterAiCrawlersLc} ${yearNum(year?.aiCrawlerViews.value)} + ${S.counterOtherBots} ${yearNum(year?.otherBotViews.value)}. ${S.counterAiSearch} ${yearCell("aiSearch").period} = ${yearNum(year?.aiSearch.pages)} ${S.counterAiPagesNote} + ${yearNum(year?.aiSearch.lookups)} ${numbersPlain?.lookupsNote ?? S.counterAiLookupsNote}. ${Y.deliveries} ${yearCell("aiDeliveries").period}: ${Y.deliveriesNote}. ${S.counterVisitDef} ${Y.dailySums} ${numbersPlain?.aiSearch ?? S.counterAiExplain}</div>` : ""}
     <div class="network-strip">${S.networkLabel}
       <a href="https://rettfrabonden.com" rel="noopener">rettfrabonden.com</a> &middot;
       <a href="https://finn-tannlege.com" rel="noopener">finn-tannlege.com</a>

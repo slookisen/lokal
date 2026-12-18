@@ -884,6 +884,8 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
       const titleOf = (page: string, stat: string): string => new RegExp(`data-stat="${stat}" title="([^"]*)"`).exec(page)?.[1] ?? "";
       const before = { aiSearch: titleOf(offHtml, "aiSearch"), aiCrawlerViews: titleOf(offHtml, "aiCrawlerViews"), deliveries: titleOf(offHtml, "aiDeliveries") };
       const plain = oa2.OA_NUMBERS_EXPLAIN_PLAIN[lang];
+      const noteOf = (page: string): string => /<div class="counter-note">([\s\S]*?)<\/div>/.exec(page)?.[1] ?? "";
+      const lookupsBefore = lang === "en" ? "lookups over MCP/A2A" : "oppslag via MCP/A2A";
       ok(/MCP\/A2A/.test(before.aiSearch) && before.aiCrawlerViews === before.aiSearch && /MCP (eller|or) A2A/.test(before.deliveries), `oa-12a (${lang}): with the flag off the explanations are the page's own, as before`);
       same([titleOf(html, "aiSearch"), titleOf(html, "aiCrawlerViews"), titleOf(html, "aiDeliveries")], [plain.aiSearch, plain.aiSearch, plain.deliveries], `oa-12b (${lang}): with the flag on they are the plain ones`);
       const head = html.split('<section class="section oa-sketch-stage" id="kategorier"')[0];
@@ -894,9 +896,14 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
         `oa-12d (${lang}): each plain explanation is the page's own sentence with only that part changed`);
       // Nothing else moved: take the new parts out, and the rest is the page as it was apart from the boxes and the code.
       const headAsBefore = head.replace(oa2.renderOaProviderBand(lang, lang === "en" ? "/en/for-tilbydere/finn" : undefined), "").replace(oa2.OA_FORSIDE_V2_CSS, "")
-        .split(`title="${plain.aiSearch}"`).join(`title="${before.aiSearch}"`).split(`title="${plain.deliveries}"`).join(`title="${before.deliveries}"`);
+        .split(plain.aiSearch).join(before.aiSearch).split(`title="${plain.deliveries}"`).join(`title="${before.deliveries}"`)
+        .split(` ${plain.lookupsNote}. `).join(` ${lookupsBefore}. `);
       ok(band.length > 0 && headAsBefore === offHtml.split('<section class="section oa-sketch-stage" id="kategorier"')[0],
-        `oa-12 (${lang}): above the categories only the band, its CSS and the three explanations are new`);
+        `oa-12 (${lang}): above the categories only the band, its CSS, the three explanations and the note under the row are new`);
+      // The note under the row is read by everyone, pointer or not: it names no protocols either.
+      ok(noteOf(offHtml).includes(` ${lookupsBefore}. `) && noteOf(offHtml).endsWith(before.aiSearch), `oa-12f (${lang}): with the flag off the note under the row is the page's own, as before`);
+      ok(noteOf(html).includes(` ${plain.lookupsNote}. `) && noteOf(html).endsWith(plain.aiSearch) && !TRADE.test(noteOf(html)), `oa-12g (${lang}): with the flag on the note names no «MCP», «A2A» or protocol`);
+      same(plain.lookupsNote, lang === "en" ? "lookups made directly in our data" : "oppslag direkte i dataene våre", `oa-12h (${lang}): the plain words for the lookups in the note`);
       // Post 29 (Daniel 2026-12-18): the English heading of the part for AI assistants.
       same(/<h2 id="agent-title">([^<]*)<\/h2>/.exec(agents)?.[1], lang === "en" ? "Ask your AI assistant about farm sales and tastings" : "Spør AI-assistenten din om gårdssalg og smaking",
         `oa-12e (${lang}): the heading of the part for AI assistants`);
