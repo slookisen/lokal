@@ -709,13 +709,24 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
       same(mod.slikRangererViLastUpdated({} as NodeJS.ProcessEnv), { no: "15. desember 2026", en: "15 December 2026" }, "s-00m: the page's text is from 15 December 2026");
       // fly.toml [env]: when the promise is on in production, the day stands with it (Daniel 2026-12-18: «Sist oppdatert»
       // is the day the switch was turned on), and it is a day the page takes: a real ISO date, not before the text's own.
-      // A line that names the switch or the day in a form this cannot read fails, so the check is never skipped unseen.
+      // Only the [env] table is read, and every line in it must have the one form this reads: a bare key and a string
+      // without escapes, on one line. A quoted or escaped key, a value in another form, a key set twice, or the two
+      // names in another table could set or hide the switch without this seeing it, so each of those fails here.
       {
-        const fly = fs.readFileSync(path.join(SRC, "..", "fly.toml"), "utf8").replace(/\r\n/g, "\n").replace(/#.*$/gm, "");
-        const flySets = (f: string): string | undefined => (fly.match(new RegExp(`^[ \\t]*${f}[ \\t]*=[ \\t]*(['"])([^'"\\n]*)\\1[ \\t]*$`, "m")) || [])[2];
-        const flyFlag = flySets(FLAG), flyDay = flySets(pl.SLIK_RANGERER_VI_OPPDATERT_ENV);
-        same([flyFlag === undefined && fly.includes(FLAG), flyDay === undefined && fly.includes(pl.SLIK_RANGERER_VI_OPPDATERT_ENV)], [false, false],
-          "s-00n: fly.toml names the switch and its day only as plain `KEY = 'value'` lines");
+        const lines = fs.readFileSync(path.join(SRC, "..", "fly.toml"), "utf8").split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+        const PLAIN = /^([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*(?:'([^']*)'|"([^"\\]*)")[ \t]*(?:#.*)?$/;
+        const env = new Map<string, string[]>(), unread: string[] = [], elsewhere: string[] = [];
+        let table = "", envTables = 0;
+        for (const line of lines) {
+          if (line.startsWith("[")) { table = line.replace(/[ \t]*#.*$/, ""); if (table === "[env]") envTables++; continue; }
+          const m = table === "[env]" ? PLAIN.exec(line) : null;
+          if (m) env.set(m[1], [...(env.get(m[1]) || []), m[2] ?? m[3]]);
+          else if (table === "[env]") unread.push(line);
+          else if (line.includes(FLAG) || line.includes(pl.SLIK_RANGERER_VI_OPPDATERT_ENV)) elsewhere.push(line);
+        }
+        same([envTables, unread, Array.from(env.entries()).filter(([, v]) => v.length > 1).map(([k]) => k), elsewhere], [1, [], [], []],
+          "s-00n: fly.toml has one [env] table, every line in it is `KEY = 'value'` (bare key, no escapes, one line), no key is set twice, and no other table names the switch or its day");
+        const flyFlag = (env.get(FLAG) || [])[0], flyDay = (env.get(pl.SLIK_RANGERER_VI_OPPDATERT_ENV) || [])[0];
         if (pl.isProdusentloftetEnabled({ [FLAG]: flyFlag } as NodeJS.ProcessEnv)) {
           const written = /^\d{4}-\d{2}-\d{2}$/.test(flyDay ?? "") ? pl.publishedDateText("X_OPPDATERT", "2000-01-01", { X_OPPDATERT: flyDay } as NodeJS.ProcessEnv) : null;
           same(mod.slikRangererViLastUpdated({ [pl.SLIK_RANGERER_VI_OPPDATERT_ENV]: flyDay } as NodeJS.ProcessEnv), written,
