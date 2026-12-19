@@ -432,9 +432,10 @@ primary_region = 'arn'
   #   - on Rett fra Bonden, «For produsenter» (Norwegian and English): the new
   #     top, the greeting «Hvorfor er dette gratis?», a new answer to «Hva
   #     koster det?», the answer to «Hvordan finner AI-assistenter meg?»
-  #     without «(MCP, A2A og et API)», and a link to «Slik rangerer vi» under
-  #     the answer to «Kan jeg betale for å komme høyere opp?». The two changed
-  #     answers change in the page's FAQPage data as well;
+  #     without «(MCP, A2A og et API)», a sentence with a link to «Slik
+  #     rangerer vi» in the section «Slik finner kundene deg», and a link to
+  #     it under the answer to «Kan jeg betale for å komme høyere opp?». The
+  #     two changed answers change in the page's FAQPage data as well;
   #   - on Rett fra Bonden, /om and /en/om: the greeting, «Gratis å stå
   #     oppført» in place of «Gratis å være med i dag», and under «Hva vi gjør»
   #     «i et format AI-systemer forstår» in place of «via standardprotokoller

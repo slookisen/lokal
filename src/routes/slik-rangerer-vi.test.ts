@@ -710,22 +710,28 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
       // fly.toml [env]: when the promise is on in production, the day stands with it (Daniel 2026-12-18: «Sist oppdatert»
       // is the day the switch was turned on), and it is a day the page takes: a real ISO date, not before the text's own.
       // Only the [env] table is read, and every line in it must have the one form this reads: a bare key and a string
-      // without escapes, on one line. A quoted or escaped key, a value in another form, a key set twice, or the two
-      // names in another table could set or hide the switch without this seeing it, so each of those fails here.
+      // without escapes, on one line. A quoted or escaped key, a value in another form, a key set twice, a table header
+      // written with spaces or quotes, or the two names in another table could set or hide the switch without this
+      // seeing it, so each of those fails here.
       {
         const lines = fs.readFileSync(path.join(SRC, "..", "fly.toml"), "utf8").split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
         const PLAIN = /^([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*(?:'([^']*)'|"([^"\\]*)")[ \t]*(?:#.*)?$/;
         const env = new Map<string, string[]>(), unread: string[] = [], elsewhere: string[] = [];
         let table = "", envTables = 0;
         for (const line of lines) {
-          if (line.startsWith("[")) { table = line.replace(/[ \t]*#.*$/, ""); if (table === "[env]") envTables++; continue; }
+          if (line.startsWith("[")) {
+            table = line.replace(/[ \t]*#.*$/, "");
+            if (!/^(\[[A-Za-z0-9_.-]+\]|\[\[[A-Za-z0-9_.-]+\]\])$/.test(table)) unread.push(line);
+            if (table === "[env]") envTables++;
+            continue;
+          }
           const m = table === "[env]" ? PLAIN.exec(line) : null;
           if (m) env.set(m[1], [...(env.get(m[1]) || []), m[2] ?? m[3]]);
           else if (table === "[env]") unread.push(line);
           else if (line.includes(FLAG) || line.includes(pl.SLIK_RANGERER_VI_OPPDATERT_ENV)) elsewhere.push(line);
         }
         same([envTables, unread, Array.from(env.entries()).filter(([, v]) => v.length > 1).map(([k]) => k), elsewhere], [1, [], [], []],
-          "s-00n: fly.toml has one [env] table, every line in it is `KEY = 'value'` (bare key, no escapes, one line), no key is set twice, and no other table names the switch or its day");
+          "s-00n: fly.toml has one [env] table, every table header is plain (`[name]`, no spaces or quotes), every line in [env] is `KEY = 'value'` (bare key, no escapes, one line), no key is set twice, and no other table names the switch or its day");
         const flyFlag = (env.get(FLAG) || [])[0], flyDay = (env.get(pl.SLIK_RANGERER_VI_OPPDATERT_ENV) || [])[0];
         if (pl.isProdusentloftetEnabled({ [FLAG]: flyFlag } as NodeJS.ProcessEnv)) {
           const written = /^\d{4}-\d{2}-\d{2}$/.test(flyDay ?? "") ? pl.publishedDateText("X_OPPDATERT", "2000-01-01", { X_OPPDATERT: flyDay } as NodeJS.ProcessEnv) : null;
