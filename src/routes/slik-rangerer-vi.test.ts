@@ -707,6 +707,21 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
       try { pl.publishedDateText("X_OPPDATERT", "15.12.2026", {} as NodeJS.ProcessEnv); } catch { threw = true; }
       ok(threw, "s-00l: the text's own day must be an ISO date in the code");
       same(mod.slikRangererViLastUpdated({} as NodeJS.ProcessEnv), { no: "15. desember 2026", en: "15 December 2026" }, "s-00m: the page's text is from 15 December 2026");
+      // fly.toml [env]: when the promise is on in production, the day stands with it (Daniel 2026-12-18: «Sist oppdatert»
+      // is the day the switch was turned on), and it is a day the page takes: a real ISO date, not before the text's own.
+      // A line that names the switch or the day in a form this cannot read fails, so the check is never skipped unseen.
+      {
+        const fly = fs.readFileSync(path.join(SRC, "..", "fly.toml"), "utf8").replace(/\r\n/g, "\n").replace(/#.*$/gm, "");
+        const flySets = (f: string): string | undefined => (fly.match(new RegExp(`^[ \\t]*${f}[ \\t]*=[ \\t]*(['"])([^'"\\n]*)\\1[ \\t]*$`, "m")) || [])[2];
+        const flyFlag = flySets(FLAG), flyDay = flySets(pl.SLIK_RANGERER_VI_OPPDATERT_ENV);
+        same([flyFlag === undefined && fly.includes(FLAG), flyDay === undefined && fly.includes(pl.SLIK_RANGERER_VI_OPPDATERT_ENV)], [false, false],
+          "s-00n: fly.toml names the switch and its day only as plain `KEY = 'value'` lines");
+        if (pl.isProdusentloftetEnabled({ [FLAG]: flyFlag } as NodeJS.ProcessEnv)) {
+          const written = /^\d{4}-\d{2}-\d{2}$/.test(flyDay ?? "") ? pl.publishedDateText("X_OPPDATERT", "2000-01-01", { X_OPPDATERT: flyDay } as NodeJS.ProcessEnv) : null;
+          same(mod.slikRangererViLastUpdated({ [pl.SLIK_RANGERER_VI_OPPDATERT_ENV]: flyDay } as NodeJS.ProcessEnv), written,
+            "s-00o: with the switch on in fly.toml, SLIK_RANGERER_VI_OPPDATERT stands with it and is the day the page says");
+        }
+      }
     }
     ok(!/tidel|halvpart|liten del|prosent av rekkefølgen/i.test(orderNo.replace(/\d+ %:/g, "")) && !/one tenth|one half|small part|per cent of the order/i.test(orderEn),
       "s-01: the text gives the profile's share of a search no size (the share depends on the search)");

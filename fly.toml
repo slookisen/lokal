@@ -410,6 +410,39 @@ primary_region = 'arn'
   # section and the description, or the guide pages, are gone on the next
   # deploy. The IndexNow sync then reports the guide addresses as removed, and
   # rows already stored (IndexNow submissions, Search Console) stay.
+  # «Produsentløftet» (A2A dev-request 2026-12-15-produsentloftet-p1-loftet-og-
+  # tekstene): being found is free, and nobody can pay to come first. Turns on,
+  # on both sites:
+  #   - the page «Slik rangerer vi» (/slik-rangerer-vi and /en/slik-rangerer-vi
+  #     on Rett fra Bonden, /slik-rangerer-vi on Opplevagent), the footer link to
+  #     it, and on Rett fra Bonden the link to it from the terms of purchase
+  #     (/kjopsvilkar). The page is in the sitemaps, so the IndexNow sync
+  #     (INDEXNOW_SYNC_ENABLED) sends the new addresses to IndexNow;
+  #   - the banner «Ta over profilen» on a profile nobody has taken over
+  #     (/produsent/<slug> on Rett fra Bonden, the gårdssalg profiles on
+  #     Opplevagent), with the profile's own number where it has one. The
+  #     banner's button carries ref=profilbanner: a click from an ordinary
+  #     browser adds one to that day's count for the profile (table
+  #     claim_banner_clicks: day, site, profile and count, nothing about who
+  #     clicked). On Rett fra Bonden an ownership claim started from the banner
+  #     is stored with source 'profilbanner', as for every ref;
+  #   - the new top of «For produsenter» and «For tilbydere», the price answer
+  #     on both, and the greeting «Hvorfor er dette gratis?» there and on /om
+  #     (where «gratis» then stands without «i dag»);
+  #   - on Opplevagent the texts that name the button on a profile («For
+  #     tilbydere», /for-tilbydere/finn and the guide) say «Ta over profilen»
+  #     instead of «Er dette din bedrift?».
+  # The tool definitions and the server instructions are not changed.
+  # SLIK_RANGERER_VI_OPPDATERT is the day «Slik rangerer vi» shows as «Sist
+  # oppdatert»: the day this switch is turned on (Daniel 2026-12-18). Change it
+  # to the merge day if this is merged on another day.
+  # On for '1' or 'true' (services/produsentloftet.ts). A Fly secret with the
+  # same name overrides the line. Rollback: set it to 'false' or remove the
+  # line; every page is as before on the next deploy. The IndexNow sync then
+  # reports the «Slik rangerer vi» addresses as removed, and the click counts
+  # stay.
+  PRODUSENTLOFTET_ENABLED = '1'
+  SLIK_RANGERER_VI_OPPDATERT = '2026-12-19'
 
 [[mounts]]
   source = 'lokal_data'

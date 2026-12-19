@@ -90,10 +90,11 @@ av repoet. Prod leser den aldri, og testmiljøet leser ikke prod.
   Du trenger ikke sette noe selv for å se dem. Blokken slår også på
   «Produsentløftet» (`PRODUSENTLOFTET_ENABLED=1`): siden «Slik rangerer vi»,
   banneret på profiler uten eier, toppen av «For produsenter» og «For tilbydere»
-  og hilsenen «Hvorfor er dette gratis?». «Sist oppdatert» på «Slik rangerer vi»
+  og hilsenen «Hvorfor er dette gratis?». Flagget er på i prod fra 19.12.2026, og
+  ordlyden er godkjent av Daniel 18.12.2026. «Sist oppdatert» på «Slik rangerer vi»
   og i guidene er dagen flagget ble slått på: `SLIK_RANGERER_VI_OPPDATERT` og
   `PRODUSENTGUIDER_OPPDATERT` (ISO-dato, f.eks. `2026-12-20`) settes sammen med
-  flagget. Uten verdi står dagen teksten sist ble endret.
+  flagget, og begge står i `fly.toml`. Uten verdi står dagen teksten sist ble endret.
 - **Navn som testen finner:** testen finner bare flagg med de vanlige navnemønstrene
   (`FLAG_NAME_RE` i `src/testmiljo/testmiljo.test.ts`: blant annet `*_ENABLED`,
   `*_DISABLED`, `*_LIVE`, `*_MODE`, `*_SYNC`, `ENABLE_*`, `DISABLE_*`, `SKIP_*`),
