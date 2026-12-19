@@ -692,10 +692,11 @@ export async function runProdusentloftetP5Tests(opts: { log?: boolean } = {}): P
       for (const f of FLAGS) same((envFile.match(new RegExp(`^${f}=`, "gm")) || []).length, 1, `w-01 ${f} stands once in testmiljo.env`);
       const fly = fs.readFileSync(path.join(root, "fly.toml"), "utf8");
       // fly.toml [env] from 2026-12-19 (Daniel): the /llms.txt section with the agent-card description, and the guides, are
-      // on in production. The addition to the server instructions is not set there: it waits for the portal check (AK5).
+      // on in production. The addition to the server instructions waits for the portal check (AK5): no line may set that
+      // switch, whatever the value and however it is quoted.
       const flySets = (f: string): string | null => (fly.match(new RegExp(`^[ \\t]*${f}[ \\t]*=[ \\t]*'([^']*)'`, "m")) || [])[1] ?? null;
-      same(FLAGS.map((f) => flySets(f)), ["1", null, "1"],
-        "w-02 fly.toml sets the /llms.txt section and the guides to on, and does not set the switch for the server instructions");
+      same([flySets("PRODUSENT_AI_SVAR_ENABLED"), flySets("PRODUSENTGUIDER_ENABLED"), /^[ \t]*PRODUSENT_INSTRUKS_ENABLED[ \t]*=/m.test(fly)], ["1", "1", false],
+        "w-02 fly.toml sets the /llms.txt section and the guides to on, and has no line that sets the switch for the server instructions");
       ok(fs.readFileSync(path.join(root, "tests", "test.ts"), "utf8").includes("produsentloftet-p5.test"), "w-03 this file is in the list in tests/test.ts");
       const mcpSrc = fs.readFileSync(path.join(__dirname, "mcp.ts"), "utf8");
       const expMcpSrc = fs.readFileSync(path.join(__dirname, "experiences-mcp.ts"), "utf8");
