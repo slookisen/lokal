@@ -110,8 +110,9 @@ av repoet. Prod leser den aldri, og testmiljøet leser ikke prod.
 
 ## AI-flatene og guidene («Produsentløftet» P5)
 
-Tre flagg står på i «UNDER TEST»-blokken. Alle tre er av i prod, og tekstene er
-ikke godkjent ennå.
+Tre flagg står på i «UNDER TEST»-blokken. `PRODUSENT_AI_SVAR_ENABLED` og
+`PRODUSENTGUIDER_ENABLED` er på i prod. `PRODUSENT_INSTRUKS_ENABLED` er av i
+prod til portalene er sjekket. Ordlyden er godkjent av Daniel 18.12.2026.
 
 - **`PRODUSENTGUIDER_ENABLED`:** fire guider. På Rett fra Bonden:
   <http://rettfrabonden.localhost:3100/guide-bli-funnet-av-ai>,
@@ -235,8 +236,8 @@ forblir kommende).
 ## Sjekken, forespørsler og tips («Produsentløftet» P4)
 
 Tre flagg står på i «UNDER TEST»-blokken (`RFB_AI_SJEKK_ENABLED`,
-`RFB_PROFILE_REQUESTS_ENABLED`, `OPPLEVAGENT_PROFILE_REQUESTS_ENABLED`). Alle
-tre er av i prod, og tekstene er ikke godkjent ennå.
+`RFB_PROFILE_REQUESTS_ENABLED`, `OPPLEVAGENT_PROFILE_REQUESTS_ENABLED`). De to
+første er på i prod, den siste er av. Ordlyden er godkjent av Daniel 18.12.2026.
 
 - **Sjekken:** <http://rettfrabonden.localhost:3100/selger>. Søk på
   «Testgården». Hvert treff har «Se kortet», som viser det AI-assistenter får

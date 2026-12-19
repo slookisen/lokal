@@ -367,6 +367,49 @@ primary_region = 'arn'
   # line; the forms and links are gone on the next deploy, open rows stay in
   # the queue and profiles already made stay (tag source:cs-profilforesporsel).
   RFB_PROFILE_REQUESTS_ENABLED = '1'
+  # «Se hva AI-assistenter får vite om gården din» on /selger (A2A dev-request
+  # 2026-12-15-produsentloftet-p4-sjekk-og-lavere-terskel-inn). Turns on the
+  # check in step 1 of /selger and GET /api/marketplace/agents/:id/ai-sjekk,
+  # which shows the card lokal_info answers with and what it lacks. With it,
+  # that card (lokal_info, and the detail view in lokal_search) also lists the
+  # goods an owner has entered in the owner portal (products rows with source
+  # 'owner' or 'admin'), so ChatGPT and Claude are told about them too. The
+  # tool definitions and the server instructions are not changed. Each check
+  # adds one to that day's count (table ai_sjekk_daily); nothing about who
+  # checked is stored.
+  # On for '1' or 'true' (services/veier-inn-flags.ts). A Fly secret with the
+  # same name overrides this line. Rollback: set it to 'false' or remove the
+  # line; the check is gone and the card is as before on the next deploy. The
+  # daily counts stay.
+  RFB_AI_SJEKK_ENABLED = '1'
+  # What an AI assistant can read when a producer asks how to be found (A2A
+  # dev-request 2026-12-15-produsentloftet-p5-ai-flatene-svarer-produsenter).
+  # Two of the three switches in services/produsent-ai-flater.ts. The first:
+  # the section for producers in /llms.txt on both sites, and the plain-language
+  # description of the agent card's register-food-agent skill (also in the
+  # skills table of the Markdown front page).
+  PRODUSENT_AI_SVAR_ENABLED = '1'
+  # The second: the guide pages (routes/produsentguider.ts). They are
+  # /guide-bli-funnet-av-ai, /guide-sju-opplysninger and
+  # /guide-reko-uten-nettside on Rett fra Bonden and /guide-bli-funnet-av-ai on
+  # Opplevagent, with the «Guider» section on «For produsenter» and «For
+  # tilbydere» and the guides in the sitemaps. From the sitemaps the IndexNow
+  # sync (INDEXNOW_SYNC_ENABLED) sends the new addresses to IndexNow, and the
+  # Search Console fetch asks for each guide by its address (rows «page:<path>»).
+  # PRODUSENTGUIDER_OPPDATERT is the day the guides show as «Sist oppdatert»:
+  # the day this switch is turned on (Daniel 2026-12-18). Change it to the
+  # merge day if this is merged on another day.
+  PRODUSENTGUIDER_ENABLED = '1'
+  PRODUSENTGUIDER_OPPDATERT = '2026-12-19'
+  # The third switch (PRODUSENT_INSTRUKS_ENABLED, the addition to the server
+  # instructions an assistant gets from `initialize`) is not set here: it stays
+  # off until the ChatGPT portal and the Claude directory have been checked
+  # (AK5 in the dev-request).
+  # Both switches above: on for '1' or 'true'. A Fly secret with the same name
+  # overrides the line. Rollback: set the line to 'false' or remove it; the
+  # section and the description, or the guide pages, are gone on the next
+  # deploy. The IndexNow sync then reports the guide addresses as removed, and
+  # rows already stored (IndexNow submissions, Search Console) stay.
 
 [[mounts]]
   source = 'lokal_data'
