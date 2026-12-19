@@ -450,16 +450,16 @@ primary_region = 'arn'
   #     instead of «Er dette din bedrift?».
   # The tool definitions and the server instructions are not changed.
   # SLIK_RANGERER_VI_OPPDATERT is the day «Slik rangerer vi» shows as «Sist
-  # oppdatert»: the day this switch is turned on (Daniel 2026-12-18). Change it
-  # to the merge day if this is merged on another day; no other file names
-  # the day.
+  # oppdatert»: the day this switch was turned on (Daniel 2026-12-18), in
+  # Norwegian time. The switch was merged 2026-12-19T23:52Z, which is
+  # 20 December 00:52 in Norway. No other file names the day.
   # On for '1' or 'true' (services/produsentloftet.ts). A Fly secret with the
   # same name overrides the line. Rollback: set it to 'false' or remove the
   # line; every page is as before on the next deploy. The IndexNow sync then
   # reports the «Slik rangerer vi» addresses as removed, and the click counts
   # stay.
   PRODUSENTLOFTET_ENABLED = '1'
-  SLIK_RANGERER_VI_OPPDATERT = '2026-12-19'
+  SLIK_RANGERER_VI_OPPDATERT = '2026-12-20'
 
 [[mounts]]
   source = 'lokal_data'
