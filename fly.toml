@@ -410,6 +410,55 @@ primary_region = 'arn'
   # section and the description, or the guide pages, are gone on the next
   # deploy. The IndexNow sync then reports the guide addresses as removed, and
   # rows already stored (IndexNow submissions, Search Console) stay.
+  # «Produsentløftet» (A2A dev-request 2026-12-15-produsentloftet-p1-loftet-og-
+  # tekstene): being found is free, and nobody can pay to come first. Turns on:
+  #   - the page «Slik rangerer vi» (/slik-rangerer-vi and /en/slik-rangerer-vi
+  #     on Rett fra Bonden, /slik-rangerer-vi on Opplevagent), the footer link to
+  #     it, and on Rett fra Bonden the link to it from the terms of purchase
+  #     (/kjopsvilkar). The page is in the sitemaps, so the IndexNow sync
+  #     (INDEXNOW_SYNC_ENABLED) sends the new addresses to IndexNow;
+  #   - the banner «Ta over profilen» on a profile nobody has taken over
+  #     (/produsent/<slug> on Rett fra Bonden, the gårdssalg profiles on
+  #     Opplevagent). The headline has the profile's own number where it has
+  #     one. A profile without a number gets the headline «Kunder og
+  #     AI-assistenter finner <navn> her.», on both sites. The banner's button
+  #     carries ref=profilbanner: a click from an ordinary browser adds one to
+  #     that day's count for the profile (table claim_banner_clicks: day, site,
+  #     profile and count, nothing about who clicked). On Rett fra Bonden an
+  #     ownership claim started from the banner is stored with source
+  #     'profilbanner', as for every ref. On Opplevagent the page the button
+  #     opens (/kategori/gardssalg/eier/<slug>) keeps its own heading «Er dette
+  #     din bedrift?»;
+  #   - on Rett fra Bonden, «For produsenter» (Norwegian and English): the new
+  #     top, the greeting «Hvorfor er dette gratis?», a new answer to «Hva
+  #     koster det?», the answer to «Hvordan finner AI-assistenter meg?»
+  #     without «(MCP, A2A og et API)», and a link to «Slik rangerer vi» under
+  #     the answer to «Kan jeg betale for å komme høyere opp?». The two changed
+  #     answers change in the page's FAQPage data as well;
+  #   - on Rett fra Bonden, /om and /en/om: the greeting, «Gratis å stå
+  #     oppført» in place of «Gratis å være med i dag», and under «Hva vi gjør»
+  #     «i et format AI-systemer forstår» in place of «via standardprotokoller
+  #     som AI-systemer forstår» (the English sentence also gets «food
+  #     producers» where it had the Norwegian word);
+  #   - on Opplevagent, «For tilbydere»: the new top (the page's old heading
+  #     becomes an <h2> under it) and the greeting at the bottom. The price
+  #     answer there is not changed by this switch alone: it is in a section
+  #     that also needs FOR_TILBYDERE_FAQ_ENABLED, which is not set here;
+  #   - on Opplevagent the texts that name the button on a profile («For
+  #     tilbydere», /for-tilbydere/finn and the guide) say «Ta over profilen»
+  #     instead of «Er dette din bedrift?».
+  # The tool definitions and the server instructions are not changed.
+  # SLIK_RANGERER_VI_OPPDATERT is the day «Slik rangerer vi» shows as «Sist
+  # oppdatert»: the day this switch is turned on (Daniel 2026-12-18). Change it
+  # to the merge day if this is merged on another day; no other file names
+  # the day.
+  # On for '1' or 'true' (services/produsentloftet.ts). A Fly secret with the
+  # same name overrides the line. Rollback: set it to 'false' or remove the
+  # line; every page is as before on the next deploy. The IndexNow sync then
+  # reports the «Slik rangerer vi» addresses as removed, and the click counts
+  # stay.
+  PRODUSENTLOFTET_ENABLED = '1'
+  SLIK_RANGERER_VI_OPPDATERT = '2026-12-19'
 
 [[mounts]]
   source = 'lokal_data'
