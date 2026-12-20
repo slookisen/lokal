@@ -2625,6 +2625,12 @@ export function initExperiencesSchema(db: Database.Database): void {
   //                           ever merged automatically.
   try { db.exec("ALTER TABLE experience_providers ADD COLUMN origin TEXT"); } catch { /* already present */ }
   try { db.exec("ALTER TABLE experience_providers ADD COLUMN possible_duplicate_of TEXT"); } catch { /* already present */ }
+  // Skive 5: visit_address_confirmed_at — when the owner confirmed «Dette er
+  // besøksadressen vår» (or saved a new address through the owner address
+  // writer). Until then a self-registered sole proprietorship (ENK) shows no
+  // street address, postnummer or map point publicly
+  // (services/gardssalg-enk-address.ts). NULL on every other row; no backfill.
+  try { db.exec("ALTER TABLE experience_providers ADD COLUMN visit_address_confirmed_at TEXT"); } catch { /* already present */ }
 
   // gardssalg_self_registrations — one row per accepted submission of the
   // self-registration form. Holds what the submitter typed (their name,

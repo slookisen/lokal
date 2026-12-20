@@ -26,8 +26,10 @@ import {
   SELF_REGISTER_DRAFT_COOKIE,
   SELF_REGISTER_DRAFT_COOKIE_PATH,
   notifyAdminSelfRegisterConfirmed,
+  confirmGardssalgVisitAddress,
   type SelfRegisterDraftProfile,
 } from "../services/gardssalg-self-register";
+import { gardssalgEnkAddressHidden, gardssalgEnkSelfRegistered } from "../services/gardssalg-enk-address";
 import { updateClaimedProviderProfile } from "../services/gardssalg-claim";
 import { OWNER_BOOKING_PENDING_REVIEW_MSG } from "../services/gardssalg-booking-gate";
 import { emailService } from "../services/email-service";
@@ -76,6 +78,8 @@ import { emailService } from "../services/email-service";
 export const GARDSSALG_SELF_REGISTER_PATH = "/for-tilbydere/registrer";
 export const GARDSSALG_SELF_REGISTER_CONFIRM_PATH = "/for-tilbydere/registrer/bekreft";
 export const GARDSSALG_SELF_REGISTER_DRAFT_PATH = "/for-tilbydere/registrer/utkast";
+/** Skive 5: POST only — the draft owner confirms the Brreg address is the visiting address. */
+export const GARDSSALG_SELF_REGISTER_VISIT_ADDRESS_PATH = "/for-tilbydere/registrer/utkast/besoksadresse";
 const OPPLEVAGENT_BASE_URL = (process.env.OPPLEVAGENT_BASE_URL || "https://opplevagent.no").replace(/\/$/, "");
 export const SELF_REGISTER_CONTACT = "kontakt@opplevagent.no";
 const ROBOTS_NOINDEX = `<meta name="robots" content="noindex, nofollow">`;
@@ -505,6 +509,33 @@ export function createGardssalgSelfRegisterRouter(render: SelfRegisterPageRender
     },
   );
 
+  // ── Skive 5: confirm the visiting address (POST only) ───────────────────
+  // A self-registered sole proprietorship (ENK) shows no street address,
+  // postnummer or map point publicly until the owner confirms the Brreg
+  // address is where visitors come (services/gardssalg-enk-address.ts). Same
+  // chain as the draft save: the flag, the limiter, the same-origin write
+  // guard, then the draft session for this provider. There is no GET route
+  // on this path, so opening it changes nothing (the ordinary 404).
+  router.post(
+    GARDSSALG_SELF_REGISTER_VISIT_ADDRESS_PATH,
+    flagGate,
+    generalLimiter,
+    express.urlencoded({ extended: false, limit: "4kb" }),
+    (req: Request, res: Response) => {
+      if (checkSameOriginWrite(req, GARDSSALG_SELF_REGISTER_VISIT_ADDRESS_PATH).refused) return refused(res, GARDSSALG_SELF_REGISTER_DRAFT_PATH);
+      const session = verifySelfRegisterDraftSession(readDraftSessionCookie(req));
+      if (!session.valid || !session.providerId) return noDraftSession(res);
+      try {
+        const out = confirmGardssalgVisitAddress(session.providerId, "draft");
+        if (!out.ok) return res.redirect(303, `${GARDSSALG_SELF_REGISTER_DRAFT_PATH}?status=error`);
+      } catch (err) {
+        console.error("[gardssalg-self-register] visit address confirm error:", err);
+        return res.redirect(303, `${GARDSSALG_SELF_REGISTER_DRAFT_PATH}?status=error`);
+      }
+      return res.redirect(303, `${GARDSSALG_SELF_REGISTER_DRAFT_PATH}?status=address_confirmed#besoksadresse`);
+    },
+  );
+
   function refused(res: Response, backHref: string): void {
     send(res, 403, page(render, WRITE_GUARD_REFUSED_TITLE, writeGuardRefusedBody({
       contact: WRITE_GUARD_CONTACT_OPPLEVAGENT,
@@ -579,7 +610,47 @@ const DRAFT_STATUS_MESSAGES: Record<string, { cls: string; text: string }> = {
   saved: { cls: "", text: "Utkastet er lagret. Det blir synlig når registreringen er godkjent." },
   error: { cls: " err", text: "Klarte ikke å lagre. Prøv igjen." },
   booking_blocked: { cls: " err", text: OWNER_BOOKING_PENDING_REVIEW_MSG },
+  address_confirmed: { cls: "", text: "Takk! Adressen er bekreftet som besøksadresse. Den vises på profilen når registreringen er godkjent." },
 };
+
+/** «a, nnnn sted» from the stored address parts; "" when none is on file. */
+export function visitAddressLine(p: { adresse: string | null; postnummer: string | null; poststed: string | null }): string {
+  const place = [p.postnummer ?? "", p.poststed ?? ""].map((x) => x.trim()).filter(Boolean).join(" ");
+  return [(p.adresse ?? "").trim(), place].filter(Boolean).join(", ");
+}
+
+/**
+ * Skive 5: the «Besøksadresse» card of a self-registered sole proprietorship
+ * (ENK). Hidden address → the text, the Brreg address and the POST form
+ * «Dette er besøksadressen vår»; confirmed → one line saying so. Not ENK or
+ * not self-registered → "". Shared with the owner portal
+ * (routes/gardssalg-claim.ts), which passes its own action and classes.
+ */
+export function visitAddressConfirmCardHtml(
+  p: { adresse: string | null; postnummer: string | null; poststed: string | null; origin: string | null; organisasjonsform: string | null; visit_address_confirmed_at: string | null },
+  opts: { action: string; wrapClass: string; buttonClass: string; showConfirmed: boolean },
+): string {
+  if (!gardssalgEnkSelfRegistered(p)) return "";
+  const line = visitAddressLine(p);
+  if (!gardssalgEnkAddressHidden(p)) {
+    if (!opts.showConfirmed) return "";
+    return `<div class="${opts.wrapClass}" id="besoksadresse" data-visit-address="confirmed">
+    <h2>Besøksadresse</h2>
+    <p>Du har bekreftet at ${line ? `<strong>${escapeHtml(line)}</strong>` : "adressen"} er besøksadressen. Den vises på den offentlige profilen.</p>
+  </div>`;
+  }
+  const form = line
+    ? `<p>Adressen i Brønnøysundregistrene: <strong>${escapeHtml(line)}</strong></p>
+    <form method="post" action="${escapeHtml(opts.action)}">
+      <button type="submit" class="${opts.buttonClass}">Dette er besøksadressen vår</button>
+    </form>`
+    : `<p>Vi har ingen gateadresse fra Brønnøysundregistrene for denne bedriften.</p>`;
+  return `<div class="${opts.wrapClass}" id="besoksadresse" data-visit-address="hidden">
+    <h2>Besøksadresse</h2>
+    <p>Et enkeltpersonforetak er ofte registrert på eierens hjemmeadresse. Derfor viser vi ikke gateadressen, postnummeret eller kartnålen på profilen før du har bekreftet at adressen er der besøkende skal komme. Poststedet vises.</p>
+    ${form}
+  </div>`;
+}
 
 function draftEditorHtml(p: SelfRegisterDraftProfile, status: string): string {
   let products = "";
@@ -600,6 +671,7 @@ function draftEditorHtml(p: SelfRegisterDraftProfile, status: string): string {
     <p><strong>Utkastmodus.</strong> Du kan fylle ut profilen nå. Du kan ikke publisere den eller slå på booking før registreringen er godkjent.</p>
   </div>
   ${alert}
+  ${visitAddressConfirmCardHtml(p, { action: GARDSSALG_SELF_REGISTER_VISIT_ADDRESS_PATH, wrapClass: "sr-alert", buttonClass: "sr-btn", showConfirmed: true })}
   <form class="sr-form" method="post" action="${GARDSSALG_SELF_REGISTER_DRAFT_PATH}">
     ${text("about_text", "Om gården", p.about_text, 2000)}
     ${text("visit_text", "Besøk og gårdssalg", p.visit_text, 2000)}

@@ -1369,13 +1369,16 @@ export const GARDSSALG_OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
   // coming_soon: it flips to live only after the probe is 100 % PASS in
   // prod (protocols/owner-feature-registry.md rule 5). While coming_soon the
   // resolver gives the owner default (on) and an owner write is refused.
-  // No outward send. Unclaimed: «Gjelder ikke».
+  // No outward send. Unclaimed: «Gjelder ikke». Skive 5 of the self-
+  // registration dev-request: a self-registered sole proprietorship (ENK)
+  // shows its address only after the owner confirmed it is the visiting
+  // address (services/gardssalg-enk-address.ts); a save here confirms it too.
   gsEntry({
     key: "contact.address_edit", group: "contact", type: "switch",
     label: t("Endre adressen selv", "Change the address yourself"),
     description: t(
-      "Du kan rette gateadresse, postnummer og poststed på eiersiden. Kartpunktet flyttes samtidig.",
-      "You can correct the street address, postcode and town on the owner page. The map point moves with it.",
+      "Du kan rette gateadresse, postnummer og poststed på eiersiden. Kartpunktet flyttes samtidig. Har du registrert et enkeltpersonforetak selv, vises adressen først når du har bekreftet at den er besøksadressen.",
+      "You can correct the street address, postcode and town on the owner page. The map point moves with it. If you registered a sole proprietorship yourself, the address is shown only after you have confirmed it is the visiting address.",
     ),
     default: { owner: true, unclaimed: null },
     since: "2026-11-26",

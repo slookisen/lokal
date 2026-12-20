@@ -76,6 +76,7 @@ import { publicListableSql } from "./agent-visibility";
 import { isDebioVerifiedValue, stripOrganicCategories } from "./organic-claims";
 import { textEntries } from "../utils/text-entries";
 import { gardssalgVisibleSql } from "./gardssalg-visibility";
+import { gardssalgEnkAddressHiddenSql } from "./gardssalg-enk-address";
 import {
   prepareRoute,
   corridorBoundingBox,
@@ -777,6 +778,7 @@ export function loadGardssalgCandidates(
          FROM experience_providers
         WHERE ${gardssalgVisibleSql("map")}
           AND lat IS NOT NULL AND lon IS NOT NULL
+          AND NOT ${gardssalgEnkAddressHiddenSql()}
           AND lat BETWEEN ? AND ?
           AND lon BETWEEN ? AND ?`,
     )

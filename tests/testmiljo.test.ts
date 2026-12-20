@@ -194,7 +194,7 @@ export async function runTestmiljoTests(opts: { log?: boolean } = {}): Promise<T
     const exp = filesSecond?.experiences ?? {};
     const dental = filesSecond?.dental ?? {};
     check(rfb.agents === 9 && rfb.products === 6 && rfb.orders === 6 && rfb.agent_claims === 4, "tm-a5: rfb fixture sizes (9 agents: 8 producers and one market network; 6 products, 6 orders, 4 owners)", JSON.stringify({ a: rfb.agents, p: rfb.products, o: rfb.orders, c: rfb.agent_claims }));
-    check(exp.experience_providers === 3 && exp.gardssalg_bookings === 9, "tm-a6: gårdssalg fixture sizes (3 providers, 9 visit requests)");
+    check(exp.experience_providers === 4 && exp.gardssalg_bookings === 9, "tm-a6: gårdssalg fixture sizes (4 providers — one a self-registered ENK with a hidden address — 9 visit requests)");
     check((dental.dental_agents ?? 0) >= 3, "tm-a7: dental has a small set of clinics");
 
     if (filesSecond) {

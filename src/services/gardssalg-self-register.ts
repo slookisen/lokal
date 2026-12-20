@@ -56,6 +56,7 @@ import {
 import { findRegisterSiblingMatch, isSingleEmailAddress, EMAIL_ADDRESS_MAX_LENGTH } from "./knowledge-service";
 import { createProvider, brregDisplayName, providerSlugFor } from "./experience-store";
 import { isGardssalgVisibleOnSurface } from "./gardssalg-visibility";
+import { gardssalgEnkAddressHidden, gardssalgEnkAddressHiddenSql, gardssalgEnkSelfRegistered } from "./gardssalg-enk-address";
 import { GARDSSALG_NACE_PRODUCER_TYPE } from "./gardssalg-nace-producer-type";
 import { SELF_REGISTERED_PENDING_REVIEW_REASON, SELF_REGISTERED_REJECTED_REASON } from "./gardssalg-booking-gate";
 import crypto, { randomUUID } from "crypto";
@@ -820,6 +821,13 @@ export interface SelfRegisterDraftProfile {
   booking_admin_brake_at: string | null;
   booking_admin_brake_note: string | null;
   catalog_hidden_reason: string | null;
+  /** Skive 5: the stored (Brreg) address and what the ENK rule reads. */
+  adresse: string | null;
+  postnummer: string | null;
+  poststed: string | null;
+  organisasjonsform: string | null;
+  origin: string | null;
+  visit_address_confirmed_at: string | null;
 }
 
 export function getSelfRegisterDraftProfile(providerId: string): SelfRegisterDraftProfile | null {
@@ -827,7 +835,8 @@ export function getSelfRegisterDraftProfile(providerId: string): SelfRegisterDra
   const row = db
     .prepare(
       `SELECT id, navn, kommune, about_text, visit_text, opening_hours_text, products, hjemmeside, booking_live,
-              epost, booking_admin_brake_at, booking_admin_brake_note, catalog_hidden_reason
+              epost, booking_admin_brake_at, booking_admin_brake_note, catalog_hidden_reason,
+              adresse, postnummer, poststed, organisasjonsform, origin, visit_address_confirmed_at
          FROM experience_providers WHERE id = ?`,
     )
     .get(providerId) as SelfRegisterDraftProfile | undefined;
@@ -1032,6 +1041,10 @@ export interface SelfRegisterQueueEntry {
     confirmed_at: string | null;
   };
   draft_session_active: boolean;
+  /** Skive 5: true = a self-registered ENK whose owner has not confirmed the
+   *  visiting address; street address, postnummer and map point are not
+   *  shown publicly (gardssalg-enk-address.ts). false without a provider row. */
+  address_hidden: boolean;
   created_at: string;
   age_days: number | null;
   /** O6-2: whole hours since created_at (null when unreadable). */
@@ -1063,6 +1076,8 @@ export function listSelfRegisterReviewQueue(now: Date = new Date()): { total: nu
               r.brreg_status, r.brreg_checked_at, r.duplicate_signals, r.possible_duplicate_of, r.claim_assessment,
               r.email_code_sent_at, r.email_code_expires_at, r.email_code_used_at, r.email_confirmed_at, r.created_at,
               p.navn AS provider_name, p.slug AS provider_slug, p.catalog_hidden, p.catalog_hidden_reason,
+              p.id AS provider_row_id, p.origin AS provider_origin, p.organisasjonsform AS provider_organisasjonsform,
+              p.visit_address_confirmed_at AS provider_visit_address_confirmed_at,
               (SELECT COUNT(*) FROM gardssalg_claims c
                 WHERE c.provider_id = r.provider_id AND c.draft_mode = 1 AND c.used = 0 AND c.revoked_at IS NULL
                   AND c.expires_at > ?) AS draft_sessions
@@ -1105,6 +1120,11 @@ export function listSelfRegisterReviewQueue(now: Date = new Date()): { total: nu
       confirmed_at: r.email_confirmed_at ?? null,
     },
     draft_session_active: Number(r.draft_sessions) > 0,
+    address_hidden: !!r.provider_row_id && gardssalgEnkAddressHidden({
+      origin: r.provider_origin,
+      organisasjonsform: r.provider_organisasjonsform,
+      visit_address_confirmed_at: r.provider_visit_address_confirmed_at,
+    }),
     created_at: r.created_at,
     age_days: wholeDaysSince(r.created_at, nowMs),
     ...selfRegisterQueueAge(r.created_at, now),
@@ -1560,4 +1580,58 @@ export function notifyAdminSelfRegisterConfirmed(registrationId: string): boolea
     console.error("[gardssalg-self-register] admin notice error:", err instanceof Error ? err.message : err);
     return false;
   }
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// Skive 5 — the owner confirms the visiting address
+// ═════════════════════════════════════════════════════════════════════════════
+//
+// A self-registered sole proprietorship (ENK) shows no street address,
+// postnummer or map point publicly until the owner has confirmed «Dette er
+// besøksadressen vår» (services/gardssalg-enk-address.ts). The two POST
+// routes (the draft page, routes/gardssalg-self-register.ts, and the owner
+// portal, routes/gardssalg-claim.ts) authenticate the session for this
+// provider and call this. Approval never touches the timestamp; the owner
+// address writer (applyGardssalgSetAddressUnit with an owner context) sets
+// it too.
+
+export type ConfirmVisitAddressResult =
+  | { ok: true; changed: boolean; confirmedAt: string }
+  | { ok: false; error: "provider_not_found" | "not_applicable" };
+
+export function confirmGardssalgVisitAddress(
+  providerId: string,
+  actor: "draft" | "owner",
+  now: Date = new Date(),
+): ConfirmVisitAddressResult {
+  const db = getDb(VERTICAL);
+  const row = db
+    .prepare(
+      `SELECT id, origin, organisasjonsform, visit_address_confirmed_at FROM experience_providers WHERE id = ?`,
+    )
+    .get(providerId) as
+    | { id: string; origin: string | null; organisasjonsform: string | null; visit_address_confirmed_at: string | null }
+    | undefined;
+  if (!row) return { ok: false, error: "provider_not_found" };
+  if (!gardssalgEnkSelfRegistered(row)) return { ok: false, error: "not_applicable" };
+  if (!gardssalgEnkAddressHidden(row)) {
+    return { ok: true, changed: false, confirmedAt: String(row.visit_address_confirmed_at) };
+  }
+  const at = now.toISOString();
+  db.transaction(() => {
+    const upd = db
+      .prepare(
+        `UPDATE experience_providers
+            SET visit_address_confirmed_at = ?, updated_at = datetime('now')
+          WHERE id = ? AND ${gardssalgEnkAddressHiddenSql()}`,
+      )
+      .run(at, providerId);
+    if (upd.changes !== 1) return;
+    db.prepare(
+      `INSERT INTO gardssalg_content_audit (id, provider_id, field_name, old_value, new_value, source_url, batch_id, changed_by, changed_at)
+       VALUES (?, ?, 'visit_address_confirmed_at', NULL, ?, NULL, ?, 'owner', datetime('now'))`,
+    ).run(randomUUID(), providerId, at, actor === "draft" ? "self-register-draft" : "owner-portal");
+    console.log(`[gardssalg-self-register] owner confirmed the visiting address for provider ${providerId} (${actor})`);
+  })();
+  return { ok: true, changed: true, confirmedAt: at };
 }

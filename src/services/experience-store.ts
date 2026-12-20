@@ -21,6 +21,7 @@ import { fylkeEquivalents, normaliseFylke } from "./norway-fylke";
 import { drinkWordProducerTypes } from "./drink-taxonomy";
 import { fillFylkeFromKommune } from "./gardssalg-fylke-from-kommune";
 import { gardssalgVisibleSql, type GardssalgSurface } from "./gardssalg-visibility";
+import { gardssalgEnkAddressHiddenSql, gardssalgPublicAddressColumnSql, maskGardssalgEnkAddress } from "./gardssalg-enk-address";
 // dev-request 2026-08-18-gardssalg-set-contact-phone: reuse the SAME write-time
 // phone guard the rfb `agent_knowledge` write path already uses (dev-request
 // 2026-07-28-rfb-kontaktekstraksjon-orgnr-som-telefon) instead of inventing a
@@ -1542,7 +1543,8 @@ export function getPublishedProviderById(id: string): Record<string, unknown> | 
        )`
     )
     .get({ id }) as Record<string, unknown> | undefined;
-  return row ?? null;
+  // Skive 5: the /tilbyder/ page reads this row; see gardssalg-enk-address.ts.
+  return maskGardssalgEnkAddress(row ?? null);
 }
 
 /** Look up a provider by its generated slug — for the /tilbyder/<slug> URL. */
@@ -1558,7 +1560,8 @@ export function getPublishedProviderBySlug(slug: string): Record<string, unknown
        )`
     )
     .get({ slug }) as Record<string, unknown> | undefined;
-  return row ?? null;
+  // Skive 5: the /tilbyder/ page reads this row; see gardssalg-enk-address.ts.
+  return maskGardssalgEnkAddress(row ?? null);
 }
 
 /**
@@ -4169,8 +4172,16 @@ export type GardssalgProviderRow = {
   field_provenance: string | null;
 };
 
+// Skive 5 of the self-registration dev-request: adresse, lat, lon and
+// geocode_confidence are read through gardssalgPublicAddressColumnSql, so a
+// self-registered sole proprietorship whose owner has not confirmed the
+// visiting address comes back with them NULL on every public read that uses
+// this list (services/gardssalg-enk-address.ts).
 const GARDSSALG_PROVIDER_COLUMNS =
-  "id, navn, hjemmeside, fylke, kommune, poststed, producer_type, enrichment_state, slug, adresse, lat, lon, geocode_confidence, epost, telefon, about_text, visit_text, opening_hours_text, products, booking_live, catalog_hidden, is_test_provider, updated_at, claimed_at, owner_email_confirmed_at, field_provenance";
+  "id, navn, hjemmeside, fylke, kommune, poststed, producer_type, enrichment_state, slug, " +
+  `${gardssalgPublicAddressColumnSql("adresse")}, ${gardssalgPublicAddressColumnSql("lat")}, ` +
+  `${gardssalgPublicAddressColumnSql("lon")}, ${gardssalgPublicAddressColumnSql("geocode_confidence")}, ` +
+  "epost, telefon, about_text, visit_text, opening_hours_text, products, booking_live, catalog_hidden, is_test_provider, updated_at, claimed_at, owner_email_confirmed_at, field_provenance";
 
 /** The public "Bekreftet av eier" badge shows when the profile has been taken
  *  over (claimed_at) OR the owner confirmed it by e-mail
@@ -4266,6 +4277,7 @@ export function listGardssalgProviderMapPoints(filter?: GardssalgProviderTypeFil
          FROM experience_providers
         WHERE ${gardssalgVisibleSql("map")}
           AND lat IS NOT NULL AND lon IS NOT NULL
+          AND NOT ${gardssalgEnkAddressHiddenSql()}
           ${NORWAY_BBOX_SQL("lat", "lon")}
           AND slug IS NOT NULL AND slug != ''${typeFilter.sql}
         ORDER BY navn`
@@ -4534,6 +4546,10 @@ export function searchGardssalgProviders(
     // Never fabricate a distance: a row with no lat/lon at all is excluded
     // outright rather than surfaced without a distance_km.
     where.push("lat IS NOT NULL AND lon IS NOT NULL");
+    // Skive 5: a self-registered ENK row whose visiting address is not
+    // confirmed has no public position, so it is never in a near-me result
+    // (a distance from a known origin would give the position away).
+    where.push(`NOT ${gardssalgEnkAddressHiddenSql()}`);
     if (typeof filter.radius_km === "number") {
       // Bounding-box pre-filter (cheap, SQL-level) — mirrors
       // discoverExperiences()'s own pattern: a coarse degrees-based box
@@ -7564,18 +7580,23 @@ export function applyGardssalgSetAddressUnit(
   // Gate 1 — owner lock (or the verified owner's own request / own save).
   let changedBy: "admin" | "owner" = "admin";
   let batchId: string | null = null;
+  // Skive 5 (self-registration): a verified owner's own address write also
+  // confirms it is the visiting address (visit_address_confirmed_at).
+  let ownerConfirmsVisitAddress = false;
   if (opts.ownerRequest && opts.ownerPortal) {
     return { ok: false, reason: "owner_portal_invalid", detail: "two_owner_contexts" };
   } else if (opts.ownerRequest) {
     const check = verifyOwnerRequest(opts.ownerRequest, providerId, { field: "address", unit: { street, postnummer, poststed } });
     if (!check.ok) return { ok: false, reason: "owner_request_invalid", detail: check.reason };
     source = check.source;
+    ownerConfirmsVisitAddress = true;
   } else if (opts.ownerPortal) {
     const check = verifyOwnerPortalWrite(opts.ownerPortal, providerId);
     if (!check.ok) return { ok: false, reason: "owner_portal_invalid", detail: check.reason };
     source = check.source;
     changedBy = "owner";
     batchId = "owner-portal";
+    ownerConfirmsVisitAddress = true;
   } else {
     for (const col of ["adresse", "postnummer", "poststed"]) {
       if (isGardssalgFieldOwnerLocked(row, col)) return { ok: false, reason: "owner_locked", field: col };
@@ -7624,6 +7645,9 @@ export function applyGardssalgSetAddressUnit(
       confidence: unit.confidence ?? "high",
       field_provenance: JSON.stringify(provenance),
     });
+    if (ownerConfirmsVisitAddress) {
+      db.prepare(`UPDATE experience_providers SET visit_address_confirmed_at = ? WHERE id = ?`).run(at, providerId);
+    }
     for (const [col, oldV, newV] of [
       ["adresse", row.adresse, street],
       ["postnummer", row.postnummer, postnummer],
