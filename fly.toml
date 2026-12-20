@@ -312,9 +312,10 @@ primary_region = 'arn'
   #     calls that stood there, and the part's five links to the
   #     machine-readable files (Agent Card, MCP, OpenAPI, llms.txt and
   #     agents.txt), are shown on the guide instead (/guide-opplevelser-mcp,
-  #     also under /en, «Direkte kall»); the footer keeps its own links to
-  #     those files. On the English page the part's heading becomes «Ask your
-  #     AI assistant about farm sales and tastings»;
+  #     also under /en, «Direkte kall» / «Direct calls»). The footer keeps its
+  #     own links to four of them; agents.txt is then linked from the guide
+  #     only. On the English page the part's heading becomes «Ask your AI
+  #     assistant about farm sales and tastings»;
   #   - the row of numbers on one line on a wide screen. Its explanations (the
   #     text under the row, and the text shown when the pointer rests on
   #     «AI-søk», «AI-crawlere» and «Med i AI-søk») no longer name «MCP» and
