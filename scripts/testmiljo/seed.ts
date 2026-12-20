@@ -702,7 +702,13 @@ function seedExperiences(db: BetterSqlite3.Database): void {
     { n: 1, navn: "Testsideriet Uteneier", slug: "testsideriet-uteneier", type: "sideri", kommune: "Ullensvang", fylke: "Vestland", lat: 60.3196, lon: 6.6530, owner: null as string | null },
     { n: 2, navn: "Testbryggeriet Stille", slug: "testbryggeriet-stille", type: "bryggeri", kommune: "Voss", fylke: "Vestland", lat: 60.6280, lon: 6.4180, owner: "eier@testbryggeriet-stille.invalid" },
     { n: 3, navn: "Testmjøderiet Travelt", slug: "testmjoderiet-travelt", type: "mjøderi", kommune: "Lier", fylke: "Buskerud", lat: 59.7860, lon: 10.2440, owner: "eier@testmjoderiet-travelt.invalid" },
-  ];
+    // Selvregistrering skive 5: a self-registered sole proprietorship (ENK),
+    // approved and public, whose owner has not confirmed the visiting
+    // address — its profile shows the poststed only, no street address,
+    // postnummer or map pin (services/gardssalg-enk-address.ts). No owner
+    // login, so the seeded owner list is unchanged.
+    { n: 4, navn: "Testsideriet Heimeadresse", slug: "testsideriet-heimeadresse", type: "sideri", kommune: "Ulvik", fylke: "Vestland", lat: 60.5680, lon: 6.9150, owner: null as string | null, selfRegisteredEnk: true },
+  ] as Array<{ n: number; navn: string; slug: string; type: string; kommune: string; fylke: string; lat: number; lon: number; owner: string | null; selfRegisteredEnk?: boolean }>;
 
   for (const p of providers) {
     const id = tid(6, p.n);
@@ -722,7 +728,8 @@ function seedExperiences(db: BetterSqlite3.Database): void {
       geocode_confidence: "exact",
       telefon: `+47 000 22 00${p.n}`,
       epost: `post@${p.slug}.invalid`,
-      organisasjonsform: "AS",
+      organisasjonsform: p.selfRegisteredEnk ? "ENK" : "AS",
+      ...(p.selfRegisteredEnk ? { origin: "self_registered" } : {}),
       provider_type: "gardssalg",
       brreg_verified: 1,
       brreg_active: 1,

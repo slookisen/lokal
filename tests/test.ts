@@ -54321,6 +54321,27 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-11-01-opplevagent-drikkeprodusent-selvregistrering, skive 5:
+// a self-registered sole proprietorship (ENK) shows no street address,
+// postnummer or map point on any public surface until the owner confirms the
+// visiting address (draft page / owner portal / owner address save).
+// Swaps getDb() + env — runSerial.
+runSerial(async () => {
+  console.log("\n── selvregistrering skive 5: ENK-adressen vises først når eieren har bekreftet den ──");
+  try {
+    const { runGardssalgEnkAddressTests } = require("../src/routes/gardssalg-enk-address.test") as
+      typeof import("../src/routes/gardssalg-enk-address.test");
+    const r = await runGardssalgEnkAddressTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("gardssalg-enk-address: " + f);
+    console.log(`  gardssalg-enk-address: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("gardssalg-enk-address: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-10-22-opplevagent-mine-valg-gardssalg, O2a: owner login on
 // the gårdssalg test producer (POST /admin/gardssalg/test-provider
 // owner_email), its fixture hidden state (catalog_hidden_reason='test_fixture')
