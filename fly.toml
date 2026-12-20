@@ -470,7 +470,12 @@ primary_region = 'arn'
   #     shown only for a question on the reviewed list in
   #     src/config/forside-ekte-sporsmal.ts. That list is empty, so the part
   #     is hidden and the top stands in one centred column. The lines with
-  #     «MCP» and «A2A» are gone from the front page;
+  #     «MCP» and «A2A» are gone from the front page, and so is every question
+  #     under «Spørsmål og svar» that uses such a word. Today that is all
+  #     three questions for buyers, so the column «For kjøpere» and its link
+  #     «Flere spørsmål for kjøpere» leave the front page, and the questions
+  #     for producers stand alone. The link to that guide (/guide-mat-ai)
+  #     stands on /hvordan-det-fungerer;
   #   - three new pages, each also under /en: /slik-teller-vi (what the
   #     numbers mean), /hvordan-det-fungerer (three steps for buyers) and
   #     /markedsnettverk;
@@ -482,8 +487,9 @@ primary_region = 'arn'
   #     «For utviklere» the link «Teknologi», and «Kobling for AI-assistenter»
   #     in place of «MCP Server»;
   #   - the search page: /sok without a search is a page of its own with the
-  #     sales channels and the market networks (today it sends the visitor to
-  #     the front page), a search shows the same two sections under the hits,
+  #     sales channels and the market networks, and one search engines may
+  #     index (today it sends the visitor to the front page). A search shows
+  #     the same two sections under the hits,
   #     the hits stand in the page's column, and on a phone the search field
   #     has its own row;
   #   - on cards and category marks: bread, bakery, drinks and preserves get
