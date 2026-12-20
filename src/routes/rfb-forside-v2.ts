@@ -13,6 +13,13 @@
 // steps for buyers to «Hvordan det fungerer», and the sales channels and
 // market networks to the search page and the footer.
 //
+// The layout on wide screens (the site's owner, 2026-12-19: the page looked
+// lopsided at about 2500 px): everything stands in one 1100 px column. The menu is held
+// to that column (V2_NAV_CSS), the top is one centred column when part 2 is
+// left out (.v2-top-one; that is every page while the list of questions is
+// empty, and always the English page), fewer than six producers share their
+// row, and the search page holds its hits in the column (V2_SEARCH_CSS).
+//
 // This file holds the texts, the daily selection and the markup. It reads no
 // database and no request: routes/seo.ts collects the data and calls in.
 //
@@ -278,6 +285,7 @@ export interface RfbForsideV2Input {
 export const RFB_FORSIDE_V2_CSS = `
   .v2-top { background: var(--green-50); padding: 16px 24px 10px; }
   .v2-top-inner { max-width: 1100px; margin: 0 auto; display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 36px; align-items: start; }
+  .v2-top-one { grid-template-columns: minmax(0, 1fr); }
   .v2-search h1 { font-size: 2.2rem; font-weight: 800; letter-spacing: -1px; line-height: 1.1; color: var(--charcoal); margin-bottom: 6px; }
   .v2-search h1 em { font-style: normal; color: var(--green-700); }
   .v2-sub { font-size: 0.98rem; color: var(--g500); margin-bottom: 8px; max-width: 560px; }
@@ -309,7 +317,7 @@ export const RFB_FORSIDE_V2_CSS = `
   .v2-prod-head h2 { font-size: 1.15rem; font-weight: 800; color: var(--charcoal); }
   .v2-prod-head p { font-size: 0.86rem; color: var(--g500); flex: 1 1 320px; }
   .v2-prod-head a { font-size: 0.86rem; font-weight: 600; white-space: nowrap; }
-  .v2-tiles { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; }
+  .v2-tiles { display: grid; grid-template-columns: repeat(var(--v2-n, 6), minmax(0, 1fr)); gap: 10px; }
   .v2-tile { display: block; padding: 10px 12px 8px; background: var(--white); border: 1px solid var(--g200); border-radius: 12px; text-decoration: none; color: inherit; min-width: 0; }
   .v2-tile:hover { border-color: var(--green-700); text-decoration: none; }
   .v2-tile-name { font-size: 0.9rem; font-weight: 700; color: var(--charcoal); line-height: 1.25; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
@@ -322,6 +330,11 @@ export const RFB_FORSIDE_V2_CSS = `
   .v2-band a { display: inline-block; padding: 12px 24px; background: var(--white); color: var(--green-900); border-radius: 12px; font-weight: 800; font-size: 0.95rem; text-decoration: none; white-space: nowrap; }
   .v2-band a:hover { background: var(--green-50); text-decoration: none; }
   .fq-grid.fq-one { grid-template-columns: minmax(0, 720px); justify-content: center; }
+  @media (min-width: 601px) {
+    .v2-top-one .v2-search { max-width: 760px; margin: 0 auto; text-align: center; }
+    .v2-top-one .v2-sub, .v2-top-one .v2-form { margin-left: auto; margin-right: auto; }
+    .v2-top-one .v2-near, .v2-top-one .v2-chips, .v2-top-one .v2-ai { justify-content: center; }
+  }
   @media (max-width: 1000px) {
     .v2-top-inner { grid-template-columns: 1fr; gap: 22px; }
     .v2-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -337,6 +350,48 @@ export const RFB_FORSIDE_V2_CSS = `
     .v2-tile { padding: 10px; }
     .v2-band { padding: 18px 16px; }
     .v2-band a { width: 100%; text-align: center; }
+  }
+`;
+
+/**
+ * The menu inside the page's column on wide screens, on every page while the
+ * flag is on (shell() in routes/seo.ts adds it). Up to 1164 px the menu keeps
+ * its own 32 px at the sides, so nothing changes there. From 1165 px its two
+ * ends stand at the edges of the 1100 px column the front page and the footer
+ * use, and no longer at the edges of the window.
+ */
+export const V2_NAV_CSS = `
+  @media (min-width: 1165px) { .nav { padding-left: calc((100% - 1100px) / 2); padding-right: calc((100% - 1100px) / 2); } }
+`;
+
+/**
+ * The search page while the flag is on, added after SEARCH_CSS and
+ * V2_BROWSE_CSS (it adjusts both). The section with the hits has no rule of
+ * its own on this page (`.sec` is styled on the front page only), so the
+ * cards ran from edge to edge of the window, with no margin on a phone
+ * either. Here the hits, the search field above them and the sections below
+ * them all start at the left edge of the same 1100 px column.
+ *
+ * On a phone the row with the text field, the radius, «Nær meg» and the
+ * button was wider than the screen, so the page scrolled sideways and the
+ * button stood outside it. The text field may now shrink (it had the
+ * browser's least width), and where the browser knows :has() the field gets
+ * a row of its own above the other three. The form without a radius (the
+ * search page before a search) fits in one row and is left as it is.
+ */
+export const V2_SEARCH_CSS = `
+  .search-hero .container { padding: 0; }
+  .search-form input { min-width: 0; }
+  .search-hero + .sec { max-width: 1148px; margin: 0 auto; padding: 24px 24px 40px; }
+  .umb-section, .v2-browse-links { max-width: 1148px; }
+  @media (max-width: 600px) {
+    .search-hero { padding: 24px 16px; }
+    .search-hero + .sec { padding: 16px 16px 32px; }
+    .v2-browse-links { padding-left: 16px; padding-right: 16px; }
+    .search-form:has(select) { flex-wrap: wrap; row-gap: 8px; }
+    .search-form:has(select) input { flex: 1 1 100%; border-right: 2px solid var(--g200); border-radius: 10px; }
+    .search-form:has(select) select { border-left: 2px solid var(--g200) !important; border-radius: 10px 0 0 10px; }
+    .search-form:has(select) button[type="submit"] { flex: 1 1 auto; }
   }
 `;
 
@@ -429,6 +484,9 @@ export function renderRfbForsideV2(i: RfbForsideV2Input): string {
           ${p.city ? `<div class="v2-tile-city" translate="no">${esc(p.city)}</div>` : ""}
           ${p.categoryLabel ? `<div class="v2-tile-cat">${p.categoryEmoji} ${esc(p.categoryLabel)}</div>` : ""}
         </a>`).join("\n        ");
+  // Six stand six across. Fewer (a small catalogue) share the row instead of
+  // leaving its right half empty; one or two keep the width of a third.
+  const tileColumns = i.featured.length < V2_FEATURED_COUNT ? ` style="--v2-n:${Math.max(3, i.featured.length)}"` : "";
   const producers = i.featured.length > 0
     ? `<section class="v2-prod" data-v2="produsenter" aria-labelledby="v2-prod-h">
       <div class="v2-prod-head">
@@ -436,7 +494,7 @@ export function renderRfbForsideV2(i: RfbForsideV2Input): string {
         <p>${esc(T.producersSub)}</p>
         <a href="${esc(i.verifiedHref)}">${esc(T.producersAll)} &rarr;</a>
       </div>
-      <div class="v2-tiles">
+      <div class="v2-tiles"${tileColumns}>
         ${tiles}
       </div>
     </section>`
@@ -444,7 +502,7 @@ export function renderRfbForsideV2(i: RfbForsideV2Input): string {
 
   return `
     <section class="v2-top">
-      <div class="v2-top-inner">
+      <div class="v2-top-inner${question ? "" : " v2-top-one"}">
         ${search}
         ${question}
       </div>
