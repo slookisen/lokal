@@ -301,6 +301,34 @@ primary_region = 'arn'
   # ('1' or 'true'). A Fly secret with the same name overrides this line.
   # Rollback: set it to 'false' or remove the line.
   OPPLEVAGENT_SENDER_DOMAIN_ENABLED = 'true'
+  # The new front page of Opplevagent («Produsentløftet» P2, A2A dev-request
+  # 2026-12-15-produsentloftet-p2-forsidene-ryddes, slices P2-3 and P2-4).
+  # Turns on, on opplevagent.no:
+  #   - on the front page (/ and /en), a band for providers under the row of
+  #     numbers: «Driver du bryggeri, sideri eller gårdsutsalg?» with the
+  #     button «Finn bedriften din» (/for-tilbydere/finn);
+  #   - the part for AI assistants at the bottom of the front page without
+  #     code: one sentence and the links to ChatGPT and to the guide. The two
+  #     calls that stood there are shown on the guide instead
+  #     (/guide-opplevelser-mcp, «Direkte kall»);
+  #   - the row of numbers on one line on a wide screen. Its explanations (the
+  #     text under the row, and the text shown when the pointer rests on
+  #     «AI-søk», «AI-crawlere» and «Med i AI-søk») no longer name «MCP» and
+  #     «A2A»; Daniel approved the three new wordings 2026-12-20;
+  #   - in the boxes for categories and counties on the front page, «1
+  #     opplevelse» in place of «1 opplevelser», and no box for a category
+  #     that is several categories joined («mat drikke,kultur historie») or
+  #     for a county that no longer exists («Viken», «Vestfold og Telemark»).
+  # Not changed by this switch: the texts with «Håndplukket» (they have their
+  # own switch, OPPLEVAGENT_APENT_FOR_ALLE_TEKST_ENABLED, which is not set
+  # here), the line «En del av A2A-nettverket …» under the numbers, and the
+  # footer.
+  # Texts and markup only: no database change. The tool definitions and the
+  # server instructions are not changed.
+  # On for '1' or 'true' (routes/opplevagent-forside-v2.ts). A Fly secret with
+  # the same name overrides this line. Rollback: set it to 'false' or remove
+  # the line; the front page and the guide are as before on the next deploy.
+  OPPLEVAGENT_FORSIDE_V2_ENABLED = '1'
   # «Kjøp i nettbutikken» (A2A dev-request 2026-11-21-rfb-kjop-i-nettbutikken-
   # for-produsenter-med-egen-butikk, T8, slices 2+3). Turned on for AK5 (the
   # test in prod). The switch «Send kunden til nettbutikken min» then applies
