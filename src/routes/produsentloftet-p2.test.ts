@@ -271,6 +271,15 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
   const memDb = new Database(":memory:");
   initMod.__setDbForTesting(memDb);
   initMod.__initSchemaForTesting(memDb);
+  // The front page's number row reads traffic-stats' cache, which lives for
+  // 120 s and is keyed on the vertical, not on the database. Left alone, the
+  // first snapshot below can carry numbers an earlier suite cached from its
+  // own database, and when those 120 s run out in the middle of this run the
+  // later snapshots are computed anew and the byte-for-byte checks (off-15,
+  // x-02, z-01) fail. Emptied here, the numbers are this run's own from the
+  // first page on; emptied again in the finally, they do not outlive memDb.
+  const { __resetTrafficStatsCacheForTesting } = require("../services/traffic-stats") as typeof import("../services/traffic-stats");
+  __resetTrafficStatsCacheForTesting();
 
   try {
     try { (require("../config/vertical-config") as any).loadConfigsAtBoot(); } catch { /* loaded already */ }
@@ -934,6 +943,7 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
     failures.push(`✗ unexpected error: ${String(err?.stack || err?.message || err)}`);
   } finally {
     Date.now = realNow;
+    try { __resetTrafficStatsCacheForTesting(); } catch { /* best-effort */ }
     try { (require("../config/forside-ekte-sporsmal") as typeof import("../config/forside-ekte-sporsmal")).__setReviewedFrontPageQuestionsForTesting(null); } catch { /* best-effort */ }
     for (const [k, v] of Object.entries(prevEnv)) setFlag(k, v);
     try { initMod.__setDbForTesting(prevMainDb as any); } catch { /* best-effort */ }
