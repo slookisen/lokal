@@ -414,6 +414,9 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
       for (const [k, html] of Object.entries(again)) ok(html === (off as any)[k], `off-15: ${k} is byte for byte the same with the flags set to ${JSON.stringify(v)} as with the flags unset`);
     }
 
+    ok(Object.values(off).every((html) => !html.includes(v2.V2_NAV_CSS) && !html.includes("v2-top-one") && !html.includes("--v2-n")),
+      "off-16: no page carries the menu's wide-screen rule, the one-column top or the tile row's column count");
+
     // ── AK1: Rett fra Bonden with the flag on ──────────────────────────────
     for (const k of [OA, T8]) setFlag(k, undefined);
     setFlag(RFB, "1");
@@ -463,6 +466,10 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
       // Part 5: questions and answers without trade words.
       const faq = /<section class="sec fq-sec"[\s\S]*?<\/section>/.exec(html)?.[0] ?? "";
       ok(count(faq, 'class="fq-col"') === 1 && faq.includes("fq-grid fq-one") && count(faq, "<details") >= 3, `on-18 (${label}): «Spørsmål og svar» shows the column whose questions have no trade words`);
+      // The layout on wide screens.
+      ok(html.includes(lang === "no" ? '<div class="v2-top-inner">' : '<div class="v2-top-inner v2-top-one">'),
+        `on-18b (${label}): the top has two columns where the question stands beside the search, and one column where part 2 is left out`);
+      same(count(html, '<div class="v2-tiles">'), 1, `on-18c (${label}): six producers stand six across`);
     }
     {
       const a = [...on.homeNo.matchAll(/<div class="v2-tile-name" translate="no">([^<]+)<\/div>/g)].map((m) => m[1]);
@@ -618,6 +625,35 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
         question: { question: "<q>", answer: "<a>", href: '/"><x>' }, featured: [{ id: "1", name: "<n>", href: '/"><x>', city: "<c>", categoryEmoji: "&#127838;", categoryLabel: "<l>" }],
       });
       ok(!/<b>1<\/b>|<i>siden|<u>sub|<x>|<q>|<a>\s*<|<n>|<c>|<l>/.test(hostile), "n-09: every value is escaped");
+
+      // The layout (the site's owner, 2026-12-19: the page looked lopsided on a wide screen).
+      const oneCol = v2.renderRfbForsideV2({ ...base, ai: null });
+      ok(oneCol.includes('<div class="v2-top-inner v2-top-one">') && !oneCol.includes('<aside class="v2-q"'), "lay-01: without a question the top is one column, so no empty half stands beside the search");
+      const twoCol = v2.renderRfbForsideV2({ ...base, ai: null, question: { question: "egg i Hamar", answer: "svar", href: "/samtale/x" } });
+      ok(twoCol.includes('<div class="v2-top-inner">') && !twoCol.includes("v2-top-one") && twoCol.includes('<aside class="v2-q"'), "lay-02: with a question the top keeps its two columns");
+      const tile = (k: number) => ({ id: `t${k}`, name: `Gard ${k}`, href: `/produsent/gard-${k}`, city: "Hamar", categoryEmoji: "", categoryLabel: "" });
+      const rowOf = (n: number) => /<div class="v2-tiles"[^>]*>/.exec(v2.renderRfbForsideV2({ ...base, ai: null, featured: Array.from({ length: n }, (_, k) => tile(k)) }))?.[0] ?? "";
+      same([rowOf(6), rowOf(5), rowOf(3), rowOf(2), rowOf(1), rowOf(0)],
+        ['<div class="v2-tiles">', '<div class="v2-tiles" style="--v2-n:5">', '<div class="v2-tiles" style="--v2-n:3">', '<div class="v2-tiles" style="--v2-n:3">', '<div class="v2-tiles" style="--v2-n:3">', ""],
+        "lay-03: fewer than six producers share the row (never fewer than three columns), and none gives no row");
+      const css = v2.RFB_FORSIDE_V2_CSS;
+      ok(/\.v2-tiles \{[^}]*grid-template-columns: repeat\(var\(--v2-n, 6\), minmax\(0, 1fr\)\);/.test(css), "lay-04: the row reads the number of columns it is given, six when it is given none");
+      const narrow = css.slice(css.indexOf("@media (max-width: 1000px)"));
+      ok(css.indexOf("@media (max-width: 1000px)") > css.indexOf("repeat(var(--v2-n, 6)") && /\.v2-tiles \{ grid-template-columns: repeat\(3, minmax\(0, 1fr\)\); \}/.test(narrow) && /\.v2-tiles \{ grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);/.test(narrow),
+        "lay-05: on narrow screens the row keeps its own three and two columns, whatever number it was given");
+      ok(/@media \(min-width: 601px\) \{\s*\.v2-top-one \.v2-search \{[^}]*margin: 0 auto;[^}]*text-align: center;/.test(css) && /\.v2-top-one \{ grid-template-columns: minmax\(0, 1fr\); \}/.test(css),
+        "lay-06: the one-column top is centred from 601 px up, and a phone keeps the search as it was");
+      ok(/^\s*@media \(min-width: 1165px\) \{ \.nav \{ padding-left: max\(32px, calc\(\(100% - 1100px\) \/ 2\)\); padding-right: max\(32px, calc\(\(100% - 1100px\) \/ 2\)\); \} \}\s*$/.test(v2.V2_NAV_CSS),
+        "lay-07: the menu's rule starts where the column's edge passes the menu's own 32 px (1165 px), so narrower screens are untouched");
+      ok(!/padding-(left|right): calc\(/.test(v2.V2_NAV_CSS) && count(v2.V2_NAV_CSS, "max(32px, calc((100% - 1100px) / 2))") === 2,
+        "lay-07b: the menu never gets less than its own 32 px at either side, so it does not step inward at the threshold in a window with a scrollbar");
+      ok(/\.search-hero \+ \.sec:not\(\.umb-section\) \{ max-width: 1148px; margin: 0 auto; padding: 24px 24px 40px; \}/.test(v2.V2_SEARCH_CSS), "lay-08: the hits on the search page stand in the column, with a margin");
+      ok(count(v2.V2_SEARCH_CSS, ".search-hero + .sec:not(.umb-section) {") === 2 && !/\.search-hero \+ \.sec(?!:not\(\.umb-section\))/.test(v2.V2_SEARCH_CSS),
+        "lay-08b: the rule for the hits never takes the market networks' section, which stands first after the field when no sales channel has a producer");
+      const phone = v2.V2_SEARCH_CSS.slice(v2.V2_SEARCH_CSS.indexOf("@media (max-width: 600px)"));
+      ok(/\.search-form input \{ min-width: 0; \}/.test(v2.V2_SEARCH_CSS.slice(0, v2.V2_SEARCH_CSS.indexOf("@media"))) && /\.search-form:has\(select\) \{ flex-wrap: wrap;/.test(phone) && /\.search-form:has\(select\) input \{ flex: 1 1 100%;/.test(phone)
+        && !/\.search-form (input|select|button)[^{]*\{[^}]*\}/.test(phone.replace(/\.search-form:has\(select\)[^{]*\{[^}]*\}/g, "")),
+        "lay-09: the search field may shrink on every screen, and on a phone it gets its own row in the form that has a radius, and only there");
     }
 
     // ── The new pages ───────────────────────────────────────────────────────
@@ -651,6 +687,7 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
         ok(foot.includes(`<a href="${prefix}/hvordan-det-fungerer">`) && foot.includes(`<a href="${prefix}/teknologi">${v2.V2_FOOTER_LABELS[lang].technology}</a>`) && foot.indexOf("/teknologi") > foot.indexOf("/api/marketplace") - 200,
           `m-03 (${lang}, ${name}): in the footer «Hvordan det fungerer» goes to the page for buyers, and /teknologi stands under «For utviklere»`);
         ok(!TRADE.test(visibleText(foot)) && foot.includes(v2.V2_FOOTER_TAGLINE[lang].replace(/&/g, "&amp;")), `m-04 (${lang}, ${name}): the footer's first line and links have no trade words`);
+        ok(count(html, `<style>${v2.V2_NAV_CSS}</style>`) === 1 && html.indexOf(v2.V2_NAV_CSS) < html.indexOf("</head>"), `m-04b (${lang}, ${name}): the menu stands in the page's column on wide screens`);
       }
       {
         const foot = footerOf(lang === "en" ? on.homeEn : on.homeNo);
@@ -672,6 +709,13 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
       const hits = await invokeGet(seoRouter, "/sok", lang, { q: "vegetables" });
       memDb.exec("ROLLBACK TO p2_search; RELEASE p2_search");
       ok(hits.status === 200 && count(beforeFooter(hits.body), linksLine) === 1 && hits.body.includes(`id="${v2.MARKEDSNETTVERK_ANCHOR}"`), `s-05 (${lang}): …and so does the page with search results`);
+      for (const [name, html] of [["without a search", start.body], ["with hits", hits.body]] as Array<[string, string]>) {
+        ok(count(html, v2.V2_SEARCH_CSS) === 1 && html.indexOf(v2.V2_SEARCH_CSS) > html.indexOf(v2.V2_BROWSE_CSS) && html.indexOf(v2.V2_BROWSE_CSS) > 0,
+          `s-05b (${lang}, ${name}): the search page carries the rule that holds the hits in the page's column, after the rules it adjusts`);
+      }
+      ok(hits.body.includes('<section class="search-hero">') && /<\/section>\s*<section class="sec">\s*<div class="results-grid">/.test(hits.body), `s-05c (${lang}): the hits are the section right after the search field, which is what that rule points at`);
+      ok(/<form class="search-form"[^>]*>\s*<input type="text" name="q"[^>]*>\s*<select name="radius"/.test(hits.body) && !/<form class="search-form"[\s\S]*?<select/.test(start.body.slice(0, start.body.indexOf("</form>"))),
+        `s-05d (${lang}): the form with hits has the radius right after the text field (what the phone rule reads), and the form before a search has none`);
       memDb.prepare("UPDATE agents SET umbrella_type = NULL WHERE id = ?").run(networkId);
       const bare = await invokeGet(seoRouter, "/sok", lang);
       ok(!bare.body.includes('class="umb-card"') && count(beforeFooter(bare.body), linksLine) === 1, `s-06 (${lang}): with no network and no channel to show, the two links are still there`);
@@ -839,6 +883,8 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
       ok(samtalerOn.includes('<a href="/hvordan-det-fungerer">Hvordan det fungerer</a>') && !samtalerOn.includes('<a href="/teknologi">Hvordan det fungerer</a>')
         && samtalerOn.includes(`<div class="ft-desc">${v2.V2_FOOTER_TAGLINE.no}</div>`) && !samtalerOn.includes("Agent-til-agent samtaler"),
         "r5-01: on /samtaler «Hvordan det fungerer» goes to the page for buyers, and the footer's line is the new one");
+      ok(count(samtalerOn, `<style>${v2.V2_NAV_CSS}</style>`) === 1 && samtalerOn.indexOf(v2.V2_NAV_CSS) < samtalerOn.indexOf("</head>") && samtalerOn.indexOf(v2.V2_NAV_CSS) > samtalerOn.indexOf(".nav { position: sticky;"),
+        "r5-01b: the menu on /samtaler stands in the same column as on the other pages, so it does not move when one goes there from the search page");
       const discovery = require("./discovery") as typeof import("./discovery");
       ok(discovery.rfbFaqLlmsLines().includes("): Spørsmål og svar på forsiden\n") && !discovery.rfbFaqLlmsLines().includes("for kjøpere og produsenter på forsiden"), "r5-02: llms.txt no longer says the front page has questions for buyers");
       setFlag(RFB, undefined);
@@ -846,6 +892,7 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
       strip.__resetSamtalerCachesForTesting();
       const samtalerOff = (await invokeGet(convUi, "/samtaler", "no")).body;
       ok(samtalerOff.includes('<a href="/teknologi">Hvordan det fungerer</a>') && samtalerOff.includes("Agent-til-agent samtaler &mdash; AI som snakker med AI for &aring; finne lokal mat."), "r5-04: /samtaler is as before with the flag off");
+      ok(!samtalerOff.includes(v2.V2_NAV_CSS) && !samtalerOff.includes("1165px") && samtalerOff.includes("</style>\n</head>"), "r5-04b: …and its head ends as before, without the menu's wide-screen rule");
       strip.__resetSamtalerCachesForTesting();
 
       // R8: two switches that had no test. With the flag off a sales channel
@@ -858,6 +905,7 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
       const hitsOff = await invokeGet(seoRouter, "/sok", "no", { q: "vegetables" });
       memDb.exec("ROLLBACK TO p2_search_off; RELEASE p2_search_off");
       ok(hitsOff.status === 200 && !hitsOff.body.includes('data-v2="bla-videre"') && !hitsOff.body.includes(`id="${v2.MARKEDSNETTVERK_ANCHOR}"`), "r8-03: with the flag off a page of search results has no browse sections");
+      ok(!hitsOff.body.includes(v2.V2_SEARCH_CSS) && !hitsOff.body.includes(v2.V2_NAV_CSS) && !hitsOff.body.includes(".search-hero + .sec"), "r8-03b: …and none of the wide-screen rules");
       setFlag(RFB, "1");
       const sokOn = (await invokeGet(seoRouter, "/sok", "no")).body;
       ok(/<div class="cat-count">1 produsent<\/div>/.test(sokOn), "r8-04: with the flag on the same box reads «1 produsent»");
