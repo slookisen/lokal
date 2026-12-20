@@ -142,7 +142,7 @@ import { rfbLangSessionMiddleware } from "../i18n/middleware";
 import { translateProductName, translateDeliveryTerm, type TranslateProductNameOptions } from "../i18n/product-glossary";
 import {
   HVORDAN_DET_FUNGERER_PATH, MARKEDSNETTVERK_ANCHOR, MARKEDSNETTVERK_PATH, RFB_FORSIDE_V2_CSS, SALGSKANAL_ANCHOR, SLIK_TELLER_VI_PATH, V2_BROWSE_CSS, V2_CATEGORY_EMOJI,
-  V2_FOOTER_LABELS, V2_FOOTER_TAGLINE, V2_PAGE_CSS, applyV2FooterLinks, dailySelection, hasTradeWords, hvordanDescription, isRfbForsideV2Enabled, markedsnettverkMeta, osloDayIndex,
+  V2_FOOTER_LABELS, V2_FOOTER_TAGLINE, V2_NAV_CSS, V2_PAGE_CSS, V2_SEARCH_CSS, applyV2FooterLinks, dailySelection, hasTradeWords, hvordanDescription, isRfbForsideV2Enabled, markedsnettverkMeta, osloDayIndex,
   renderHvordanDetFungerer, renderMarkedsnettverk, renderRfbForsideV2, renderSlikTellerVi, renderSokStart, slikTellerViMeta, slikTellerViSumLine, sokStartHeading, v2PeriodText,
   type V2Lang, type V2Producer, type V2Question,
 } from "./rfb-forside-v2";
@@ -1178,7 +1178,7 @@ export function shell(
   ${CSS}
   <style>${langSwitcherCss}</style>
   <noscript><style>@media (max-width: 768px) { .nav-menu-btn { display: none !important; } .nav { height: auto; min-height: 56px; flex-wrap: wrap; padding: 8px 16px; } .nav-links { display: flex; flex-wrap: wrap; gap: 8px 16px; width: 100%; padding: 4px 0 8px; } }</style></noscript>
-  ${extra?.extraCss ? `<style>${extra.extraCss}</style>` : ""}
+  ${extra?.extraCss ? `<style>${extra.extraCss}</style>` : ""}${isRfbForsideV2Enabled() ? `<style>${V2_NAV_CSS}</style>` : ""}
 </head>
 <body>
   <nav class="nav">
@@ -2590,7 +2590,7 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
           button: t(lang, "home.search_btn"),
           browseHtml: rfbBrowseSectionsHtml(lang),
         }),
-        { canonical: BASE_URL + localizedPath("/sok", lang), extraCss: SEARCH_CSS + V2_BROWSE_CSS, lang, pathForAlternate: "/sok" },
+        { canonical: BASE_URL + localizedPath("/sok", lang), extraCss: SEARCH_CSS + V2_BROWSE_CSS + V2_SEARCH_CSS, lang, pathForAlternate: "/sok" },
       ));
       return;
     }
@@ -3015,7 +3015,7 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
       // noindex: /sok?q= is an unbounded query space — GSC 2026-07 showed ~1k
       // of these stuck in "crawled, not indexed". follow keeps link equity
       // flowing to the producer pages listed in the results.
-      { canonical: `${BASE_URL}${localizedPath("/sok", lang)}?q=${encodeURIComponent(q)}`, extraCss: SEARCH_CSS + (v2BrowseHtml ? V2_BROWSE_CSS : ""), lang, pathForAlternate: `/sok?q=${encodeURIComponent(q)}`, robots: "noindex, follow" }
+      { canonical: `${BASE_URL}${localizedPath("/sok", lang)}?q=${encodeURIComponent(q)}`, extraCss: SEARCH_CSS + (v2BrowseHtml ? V2_BROWSE_CSS + V2_SEARCH_CSS : ""), lang, pathForAlternate: `/sok?q=${encodeURIComponent(q)}`, robots: "noindex, follow" }
     ));
   } catch (err) {
     console.error("SEO /sok error:", err);
