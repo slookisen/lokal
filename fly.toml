@@ -471,11 +471,13 @@ primary_region = 'arn'
   #     src/config/forside-ekte-sporsmal.ts. That list is empty, so the part
   #     is hidden and the top stands in one centred column. The lines with
   #     «MCP» and «A2A» are gone from the front page, and so is every question
-  #     under «Spørsmål og svar» that uses such a word. Today that is all
-  #     three questions for buyers, so the column «For kjøpere» and its link
-  #     «Flere spørsmål for kjøpere» leave the front page, and the questions
-  #     for producers stand alone. The link to that guide (/guide-mat-ai)
-  #     stands on /hvordan-det-fungerer;
+  #     under «Spørsmål og svar» whose question or answer uses «MCP», «A2A»,
+  #     «protokoll», «protocol», «agent-kort» or «agent card»
+  #     (V2_TRADE_WORDS in routes/rfb-forside-v2.ts). Today that is all three
+  #     questions for buyers, so the column «For kjøpere» and its link «Flere
+  #     spørsmål for kjøpere» leave the front page, and the questions for
+  #     producers stand alone. The link to that guide (/guide-mat-ai) stands
+  #     on /hvordan-det-fungerer;
   #   - three new pages, each also under /en: /slik-teller-vi (what the
   #     numbers mean), /hvordan-det-fungerer (three steps for buyers) and
   #     /markedsnettverk;
