@@ -271,6 +271,16 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
   const memDb = new Database(":memory:");
   initMod.__setDbForTesting(memDb);
   initMod.__initSchemaForTesting(memDb);
+  // The front page's number row reads traffic-stats' cache, which lives for
+  // 120 s and is keyed on the vertical, not on the database. Left alone, a
+  // snapshot below can carry numbers an earlier suite cached from its own
+  // database, or numbers computed while this run had other rows in its
+  // tables, and the byte-for-byte checks (off-15, x-02, z-01) then fail when
+  // those 120 s happen to run out in the middle of the run. snapshot()
+  // therefore empties the cache first, so every snapshot is computed from the
+  // database as it is at that moment, whatever the clock says. Emptied again
+  // in the finally, the numbers do not outlive memDb.
+  const { __resetTrafficStatsCacheForTesting } = require("../services/traffic-stats") as typeof import("../services/traffic-stats");
 
   try {
     try { (require("../config/vertical-config") as any).loadConfigsAtBoot(); } catch { /* loaded already */ }
@@ -331,7 +341,7 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
     const fixedDay = Date.UTC(2026, 11, 16, 12);
     Date.now = () => fixedDay;
 
-    const snapshot = async () => ({
+    const fetchPages = async () => ({
       homeNo: (await invokeGet(seoRouter, "/", "no")).body,
       homeEn: (await invokeGet(seoRouter, "/", "en")).body,
       om: (await invokeGet(seoRouter, "/om", "no")).body,
@@ -342,6 +352,7 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
       oaGuideNo: (await invokeGet(expRouter, "/guide-opplevelser-mcp", "no")).body,
       oaGuideEn: (await invokeGet(expRouter, "/guide-opplevelser-mcp", "en")).body,
     });
+    const snapshot = async () => { __resetTrafficStatsCacheForTesting(); return fetchPages(); };
 
     // Experiences: one ordinary category and county, one merged category, two dissolved counties.
     {
@@ -934,6 +945,7 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
     failures.push(`✗ unexpected error: ${String(err?.stack || err?.message || err)}`);
   } finally {
     Date.now = realNow;
+    try { __resetTrafficStatsCacheForTesting(); } catch { /* best-effort */ }
     try { (require("../config/forside-ekte-sporsmal") as typeof import("../config/forside-ekte-sporsmal")).__setReviewedFrontPageQuestionsForTesting(null); } catch { /* best-effort */ }
     for (const [k, v] of Object.entries(prevEnv)) setFlag(k, v);
     try { initMod.__setDbForTesting(prevMainDb as any); } catch { /* best-effort */ }
