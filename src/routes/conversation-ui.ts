@@ -23,7 +23,7 @@ import { parseUserAgent, MIN_HUMAN_REFERRAL_COUNT } from "../services/analytics-
 import { readHumanReferralStrip, samtalerHtmlCacheFor } from "../services/samtaler-strip";
 import type { HumanReferralPattern } from "../services/analytics-service";
 import { companyFooterLineHtml } from "../services/company-legal";
-import { isRfbForsideV2Enabled, HVORDAN_DET_FUNGERER_PATH, V2_FOOTER_TAGLINE } from "./rfb-forside-v2";
+import { isRfbForsideV2Enabled, HVORDAN_DET_FUNGERER_PATH, V2_FOOTER_TAGLINE, V2_NAV_CSS } from "./rfb-forside-v2";
 
 const router = Router();
 
@@ -720,7 +720,7 @@ function chatShell(
   <title>${escapeHtml(title)} — Rett fra Bonden</title>
   <meta name="description" content="${escapeHtml(description)}">
   ${robotsAndCanonical}
-  ${CHAT_CSS}
+  ${CHAT_CSS}${isRfbForsideV2Enabled() ? `<style>${V2_NAV_CSS}</style>` : ""}
 </head>
 <body>
   <nav class="nav">

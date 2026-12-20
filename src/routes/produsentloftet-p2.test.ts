@@ -643,9 +643,13 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
         "lay-05: on narrow screens the row keeps its own three and two columns, whatever number it was given");
       ok(/@media \(min-width: 601px\) \{\s*\.v2-top-one \.v2-search \{[^}]*margin: 0 auto;[^}]*text-align: center;/.test(css) && /\.v2-top-one \{ grid-template-columns: minmax\(0, 1fr\); \}/.test(css),
         "lay-06: the one-column top is centred from 601 px up, and a phone keeps the search as it was");
-      ok(/^\s*@media \(min-width: 1165px\) \{ \.nav \{ padding-left: calc\(\(100% - 1100px\) \/ 2\); padding-right: calc\(\(100% - 1100px\) \/ 2\); \} \}\s*$/.test(v2.V2_NAV_CSS),
+      ok(/^\s*@media \(min-width: 1165px\) \{ \.nav \{ padding-left: max\(32px, calc\(\(100% - 1100px\) \/ 2\)\); padding-right: max\(32px, calc\(\(100% - 1100px\) \/ 2\)\); \} \}\s*$/.test(v2.V2_NAV_CSS),
         "lay-07: the menu's rule starts where the column's edge passes the menu's own 32 px (1165 px), so narrower screens are untouched");
-      ok(/\.search-hero \+ \.sec \{ max-width: 1148px; margin: 0 auto; padding: 24px 24px 40px; \}/.test(v2.V2_SEARCH_CSS), "lay-08: the hits on the search page stand in the column, with a margin");
+      ok(!/padding-(left|right): calc\(/.test(v2.V2_NAV_CSS) && count(v2.V2_NAV_CSS, "max(32px, calc((100% - 1100px) / 2))") === 2,
+        "lay-07b: the menu never gets less than its own 32 px at either side, so it does not step inward at the threshold in a window with a scrollbar");
+      ok(/\.search-hero \+ \.sec:not\(\.umb-section\) \{ max-width: 1148px; margin: 0 auto; padding: 24px 24px 40px; \}/.test(v2.V2_SEARCH_CSS), "lay-08: the hits on the search page stand in the column, with a margin");
+      ok(count(v2.V2_SEARCH_CSS, ".search-hero + .sec:not(.umb-section) {") === 2 && !/\.search-hero \+ \.sec(?!:not\(\.umb-section\))/.test(v2.V2_SEARCH_CSS),
+        "lay-08b: the rule for the hits never takes the market networks' section, which stands first after the field when no sales channel has a producer");
       const phone = v2.V2_SEARCH_CSS.slice(v2.V2_SEARCH_CSS.indexOf("@media (max-width: 600px)"));
       ok(/\.search-form input \{ min-width: 0; \}/.test(v2.V2_SEARCH_CSS.slice(0, v2.V2_SEARCH_CSS.indexOf("@media"))) && /\.search-form:has\(select\) \{ flex-wrap: wrap;/.test(phone) && /\.search-form:has\(select\) input \{ flex: 1 1 100%;/.test(phone)
         && !/\.search-form (input|select|button)[^{]*\{[^}]*\}/.test(phone.replace(/\.search-form:has\(select\)[^{]*\{[^}]*\}/g, "")),
@@ -879,6 +883,8 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
       ok(samtalerOn.includes('<a href="/hvordan-det-fungerer">Hvordan det fungerer</a>') && !samtalerOn.includes('<a href="/teknologi">Hvordan det fungerer</a>')
         && samtalerOn.includes(`<div class="ft-desc">${v2.V2_FOOTER_TAGLINE.no}</div>`) && !samtalerOn.includes("Agent-til-agent samtaler"),
         "r5-01: on /samtaler «Hvordan det fungerer» goes to the page for buyers, and the footer's line is the new one");
+      ok(count(samtalerOn, `<style>${v2.V2_NAV_CSS}</style>`) === 1 && samtalerOn.indexOf(v2.V2_NAV_CSS) < samtalerOn.indexOf("</head>") && samtalerOn.indexOf(v2.V2_NAV_CSS) > samtalerOn.indexOf(".nav { position: sticky;"),
+        "r5-01b: the menu on /samtaler stands in the same column as on the other pages, so it does not move when one goes there from the search page");
       const discovery = require("./discovery") as typeof import("./discovery");
       ok(discovery.rfbFaqLlmsLines().includes("): Spørsmål og svar på forsiden\n") && !discovery.rfbFaqLlmsLines().includes("for kjøpere og produsenter på forsiden"), "r5-02: llms.txt no longer says the front page has questions for buyers");
       setFlag(RFB, undefined);
@@ -886,6 +892,7 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
       strip.__resetSamtalerCachesForTesting();
       const samtalerOff = (await invokeGet(convUi, "/samtaler", "no")).body;
       ok(samtalerOff.includes('<a href="/teknologi">Hvordan det fungerer</a>') && samtalerOff.includes("Agent-til-agent samtaler &mdash; AI som snakker med AI for &aring; finne lokal mat."), "r5-04: /samtaler is as before with the flag off");
+      ok(!samtalerOff.includes(v2.V2_NAV_CSS) && !samtalerOff.includes("1165px") && samtalerOff.includes("</style>\n</head>"), "r5-04b: …and its head ends as before, without the menu's wide-screen rule");
       strip.__resetSamtalerCachesForTesting();
 
       // R8: two switches that had no test. With the flag off a sales channel

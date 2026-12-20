@@ -355,13 +355,18 @@ export const RFB_FORSIDE_V2_CSS = `
 
 /**
  * The menu inside the page's column on wide screens, on every page while the
- * flag is on (shell() in routes/seo.ts adds it). Up to 1164 px the menu keeps
- * its own 32 px at the sides, so nothing changes there. From 1165 px its two
- * ends stand at the edges of the 1100 px column the front page and the footer
- * use, and no longer at the edges of the window.
+ * flag is on (shell() in routes/seo.ts adds it, and so does the head of the
+ * conversation pages in routes/conversation-ui.ts, which draw their own
+ * menu). Up to 1164 px the menu keeps its own 32 px at the sides, so nothing
+ * changes there. From 1165 px its two ends stand at the edges of the 1100 px
+ * column the front page and the footer use, and no longer at the edges of
+ * the window. The rule never gives less than those 32 px: the media query
+ * reads the window with its scrollbar and the percentage reads it without,
+ * so at the threshold the plain calc() pulled the menu 7 px inward of where
+ * it stood one pixel narrower.
  */
 export const V2_NAV_CSS = `
-  @media (min-width: 1165px) { .nav { padding-left: calc((100% - 1100px) / 2); padding-right: calc((100% - 1100px) / 2); } }
+  @media (min-width: 1165px) { .nav { padding-left: max(32px, calc((100% - 1100px) / 2)); padding-right: max(32px, calc((100% - 1100px) / 2)); } }
 `;
 
 /**
@@ -370,7 +375,10 @@ export const V2_NAV_CSS = `
  * its own on this page (`.sec` is styled on the front page only), so the
  * cards ran from edge to edge of the window, with no margin on a phone
  * either. Here the hits, the search field above them and the sections below
- * them all start at the left edge of the same 1100 px column.
+ * them all start at the left edge of the same 1100 px column. The rule names
+ * the hits only: before a search the first section after the field can be
+ * the market networks (`.sec.umb-section`, when no sales channel has a
+ * producer), and that section keeps its own padding.
  *
  * On a phone the row with the text field, the radius, «Nær meg» and the
  * button was wider than the screen, so the page scrolled sideways and the
@@ -382,11 +390,11 @@ export const V2_NAV_CSS = `
 export const V2_SEARCH_CSS = `
   .search-hero .container { padding: 0; }
   .search-form input { min-width: 0; }
-  .search-hero + .sec { max-width: 1148px; margin: 0 auto; padding: 24px 24px 40px; }
+  .search-hero + .sec:not(.umb-section) { max-width: 1148px; margin: 0 auto; padding: 24px 24px 40px; }
   .umb-section, .v2-browse-links { max-width: 1148px; }
   @media (max-width: 600px) {
     .search-hero { padding: 24px 16px; }
-    .search-hero + .sec { padding: 16px 16px 32px; }
+    .search-hero + .sec:not(.umb-section) { padding: 16px 16px 32px; }
     .v2-browse-links { padding-left: 16px; padding-right: 16px; }
     .search-form:has(select) { flex-wrap: wrap; row-gap: 8px; }
     .search-form:has(select) input { flex: 1 1 100%; border-right: 2px solid var(--g200); border-radius: 10px; }
