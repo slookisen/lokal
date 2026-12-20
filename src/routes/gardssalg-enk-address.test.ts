@@ -25,6 +25,12 @@
  *   d-*     (d) a self-registered AS and a non-self-registered ENK are shown
  *           as before.
  *   reg-*   (S5.5) the contact.address_edit registry text.
+ *   x-*     review r1 B1: the provider's experiences — the geocode worker
+ *           copies no hidden position onto them (Steps B and E), the
+ *           /opplevelse page and its JSON-LD fall back to no provider point,
+ *           the /tilbyder page has no street; after confirming, all of it is
+ *           back. Also a near-me search without a radius, a CS owner request
+ *           confirming the address, and TS/SQL agreement on whitespace.
  *
  * Own in-memory experiences and RFB databases; the map lookup is stubbed.
  * Exported runGardssalgEnkAddressTests({log}) -> TestSummary; wired into
@@ -79,6 +85,7 @@ export function runGardssalgEnkAddressTests(opts: { log?: boolean } = {}): Promi
       "../services/gardssalg-owner-address",
       "../services/gardssalg-honest-receipt",
       "../services/route-corridor-service",
+      "../services/experiences-geocode-worker",
       "./experiences-seo",
       "./gardssalg-self-register",
       "./gardssalg-claim",
@@ -111,6 +118,7 @@ export function runGardssalgEnkAddressTests(opts: { log?: boolean } = {}): Promi
       const rule = require("../services/gardssalg-enk-address") as typeof import("../services/gardssalg-enk-address");
       const receipt = require("../services/gardssalg-honest-receipt") as typeof import("../services/gardssalg-honest-receipt");
       const corridor = require("../services/route-corridor-service") as typeof import("../services/route-corridor-service");
+      const geoWorker = require("../services/experiences-geocode-worker") as typeof import("../services/experiences-geocode-worker");
       addrMod = require("../services/gardssalg-owner-address") as typeof import("../services/gardssalg-owner-address");
       addrMod.__setOwnerAddressGeocoderForTesting(async () => ({ lat: 60.6522, lon: 6.4399, confidence: "exact" }));
 
@@ -138,6 +146,9 @@ export function runGardssalgEnkAddressTests(opts: { log?: boolean } = {}): Promi
       mk({ id: "enk-flytt", navn: "Flytte Sideri", org: "930000002", form: "ENK", origin: "self_registered", adresse: "Gamlestova 7", pn: "5702", lat: 60.6322, lon: 6.4222, claimed: true });
       mk({ id: "as-sideri", navn: "Aksje Sideri", org: "930000003", form: "AS", origin: "self_registered", adresse: "Fabrikkvegen 5", pn: "5703", lat: 60.6333, lon: 6.4233 });
       mk({ id: "plain-enk", navn: "Vanleg Enk Sideri", org: "930000004", form: "ENK", origin: null, adresse: "Tunvegen 9", pn: "5704", lat: 60.6344, lon: 6.4244 });
+      // Review r1: a hidden ENK with experiences (x-*), and one for the CS owner-request path.
+      mk({ id: "enk-opplev", navn: "Opplev Sideri", org: "930000007", form: "ENK", origin: "self_registered", adresse: "Opplevvegen 8", pn: "5707", lat: 60.6388, lon: 6.4288 });
+      mk({ id: "enk-cs", navn: "Kunde Sideri", org: "930000008", form: "ENK", origin: "self_registered", adresse: "Kravvegen 4", pn: "5708", lat: 60.6399, lon: 6.4299 });
       mk({ id: "filler-1", navn: "Fyll Sideri", org: "930000005", form: "AS", origin: null, adresse: "Fyllvegen 1", pn: "5705", lat: 60.6355, lon: 6.4255 });
       // A pending self-registration (hidden) for the draft page and the queue.
       mk({ id: "enk-draft", navn: "Utkast Sideri", org: "930000006", form: "ENK", origin: "self_registered", adresse: "Utkastvegen 2", pn: "5706", lat: 60.6366, lon: 6.4266,
@@ -262,6 +273,11 @@ export function runGardssalgEnkAddressTests(opts: { log?: boolean } = {}): Promi
           [{ origin: "self_registered", organisasjonsform: "AS", visit_address_confirmed_at: null }, false],
           [{ origin: null, organisasjonsform: "ENK", visit_address_confirmed_at: null }, false],
           [{ origin: "self_registered", organisasjonsform: null, visit_address_confirmed_at: null }, false],
+          // N2: tab / newline / CR / no-break space count as blank on both sides.
+          [{ origin: "self_registered", organisasjonsform: "\tENK\r\n", visit_address_confirmed_at: "\t\n" }, true],
+          [{ origin: "self_registered", organisasjonsform: "\u00a0enk\u00a0", visit_address_confirmed_at: "\r\n\u00a0" }, true],
+          [{ origin: "self_registered", organisasjonsform: "\tENK", visit_address_confirmed_at: "\t2026-12-20T10:00:00.000Z\n" }, false],
+          [{ origin: "self_registered", organisasjonsform: "E NK", visit_address_confirmed_at: null }, false],
         ];
         for (const [i, [row, want]] of cases.entries()) {
           const sql = (db.prepare(`SELECT ${rule.gardssalgEnkAddressHiddenSql()} AS h FROM (SELECT ? AS origin, ? AS organisasjonsform, ? AS visit_address_confirmed_at)`)
@@ -298,6 +314,78 @@ export function runGardssalgEnkAddressTests(opts: { log?: boolean } = {}): Promi
         const nearMcp = await discoverGardssalgMcp({ lat: 60.63, lng: 6.42, radius_km: 20 });
         assertTrue(!(nearMcp?.gardssalg_producers || []).some((r: any) => r.id === "enk-sideri") && (nearMcp?.gardssalg_producers || []).some((r: any) => r.id === "as-sideri"),
           "a-16: MCP near-me search leaves the row out (others found)");
+      }
+
+      // ══ review r1: experiences, /tilbyder, near-me without radius, CS path ══
+      {
+        const HID_LAT = "60.6388";
+        const HID_LON = "6.4288";
+        const expRow = (id: string) => db.prepare("SELECT loc_lat, loc_lon, geo_precision, slug FROM experiences WHERE id = ?").get(id) as
+          { loc_lat: number | null; loc_lon: number | null; geo_precision: string | null; slug: string };
+        const mkExp = (title: string) => store.createExperience({
+          title, provider_id: "enk-opplev", provider_match_status: "matched", kommune: "Voss", fylke: "Vestland",
+          verification_status: "verified", confidence: "high",
+        } as any);
+        // Step B's subject: no location yet. Step E's subject: at kommune precision.
+        const expB = mkExp("Omvisning i sideriet");
+        const expE = mkExp("Smaking i kjellaren");
+        db.prepare("UPDATE experiences SET loc_lat = 60.6280, loc_lon = 6.4100, geo_precision = 'kommune' WHERE id = ?").run(expE);
+        const noGeo = (body: string) => !body.includes(HID_LAT) && !body.includes(HID_LON) && !body.includes("Opplevvegen") && !body.includes("5707");
+
+        const pageB = await req("GET", `/opplevelse/${expRow(expB).slug}`);
+        assertEq(pageB.status, 200, "x-1: the experience page of the hidden ENK's experience renders");
+        assertTrue(noGeo(pageB.body), "x-2: no provider point or street on the /opplevelse page (map + JSON-LD fallback)");
+        const ldB = [...pageB.body.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].map((m) => m[1]).join("\n");
+        assertTrue(!ldB.includes(HID_LAT) && !/"geo"/.test(ldB), "x-3: the /opplevelse JSON-LD has no geo from the provider");
+
+        const tilbyder = await req("GET", "/tilbyder/enk-opplev");
+        assertTrue(tilbyder.status === 200 && tilbyder.body.includes("Opplev Sideri") && noGeo(tilbyder.body), "x-4: /tilbyder/<slug>: listed, no street, postnummer or coordinates");
+        const bySlug = store.getPublishedProviderBySlug("enk-opplev");
+        const byId = store.getPublishedProviderById("enk-opplev");
+        assertEq([bySlug?.adresse, bySlug?.postnummer, bySlug?.lat, bySlug?.lon, bySlug?.poststed], [null, null, null, null, "Voss"], "x-5: getPublishedProviderBySlug masks the row");
+        assertEq([byId?.adresse, byId?.postnummer, byId?.lat, byId?.lon, byId?.poststed], [null, null, null, null, "Voss"], "x-6: getPublishedProviderById masks the row");
+
+        const nearNoRadius = store.searchGardssalgProviders({ lat: 60.63, lng: 6.42 }, 50);
+        assertTrue(!nearNoRadius.some((r) => r.id === "enk-opplev" || r.id === "enk-sideri") && nearNoRadius.some((r) => r.id === "as-sideri"),
+          "x-7: a near-me search without a radius leaves hidden rows out (others found)");
+
+        const fetchNothing = (async () => ({ ok: true, status: 200, json: async () => ({ adresser: [] }) })) as unknown as typeof fetch;
+        const deps = { sleep: async () => {}, fetchImpl: fetchNothing };
+        await geoWorker.experiencesGeocodeTick(50, deps);
+        const b1 = expRow(expB);
+        const e1 = expRow(expE);
+        assertTrue(b1.geo_precision !== "address" && b1.loc_lat !== 60.6388, "x-8: Step B copies no hidden provider point onto the experience");
+        assertEq([e1.geo_precision, e1.loc_lat], ["kommune", 60.628], "x-9: Step E does not upgrade to the hidden provider point");
+        const discover = await req("GET", "/api/opplevelser/discover?kommune=Voss&limit=50");
+        assertTrue(discover.status === 200 && noGeo(discover.body), "x-10: REST experience discover carries no hidden provider point");
+
+        const conf = svc.confirmGardssalgVisitAddress("enk-opplev", "owner");
+        assertTrue(conf.ok, "x-11: the owner confirms the visiting address");
+        const expC = mkExp("Gardsbesøk med smaking");
+        const pageC = await req("GET", `/opplevelse/${expRow(expC).slug}`);
+        assertTrue(pageC.body.includes(HID_LAT) && pageC.body.includes(HID_LON), "x-12: after confirming, the /opplevelse page falls back to the provider point");
+        const tilbyder2 = await req("GET", "/tilbyder/enk-opplev");
+        assertTrue(tilbyder2.body.includes("Opplevvegen 8"), "x-13: after confirming, /tilbyder shows the street");
+        await geoWorker.experiencesGeocodeTick(50, deps);
+        const b2 = expRow(expB);
+        const e2 = expRow(expE);
+        assertEq([b2.geo_precision, b2.loc_lat, e2.geo_precision, e2.loc_lat], ["address", 60.6388, "address", 60.6388],
+          "x-14: after confirming, the worker propagates the provider point (Steps B/E)");
+        assertTrue(store.searchGardssalgProviders({ lat: 60.63, lng: 6.42 }, 50).some((r) => r.id === "enk-opplev"), "x-15: after confirming, the near-me search finds it");
+
+        // M15: the owner's CS change request (cs-owner-request) confirms the address too.
+        const rfb = initMod.getDb();
+        const nowIso = new Date().toISOString();
+        rfb.prepare(
+          `INSERT INTO cs_change_requests (id, vertical, target_id, requester_email, kind, changes, authority, status, created_by, created_at, updated_at)
+           VALUES ('cr-enk-cs', 'experiences', 'enk-cs', 'eier@kunde.no', 'profile_update', ?, 'registered_email', 'executing', 'test', ?, ?)`,
+        ).run(JSON.stringify({ address: "Nyvegen 1, 5700 Voss" }), nowIso, nowIso);
+        assertEq(confirmedAt("enk-cs"), null, "x-16: enk-cs starts unconfirmed");
+        const w = store.applyGardssalgSetAddressUnit("enk-cs", { street: "Nyvegen 1", postnummer: "5700", poststed: "Voss", lat: 60.6295, lon: 6.4195 }, "cs-test",
+          { ownerRequest: { changeRequestId: "cr-enk-cs" } });
+        assertTrue(w.ok, `x-17: the CS owner-request address write succeeds (${JSON.stringify(w)})`);
+        assertTrue(!!confirmedAt("enk-cs"), "x-18: the CS owner-request write sets visit_address_confirmed_at");
+        assertEq(store.listGardssalgProviders(100).find((p) => p.id === "enk-cs")?.adresse, "Nyvegen 1", "x-19: … and the new address is public");
       }
 
       // ══ (e) flag off ══════════════════════════════════════════════════════

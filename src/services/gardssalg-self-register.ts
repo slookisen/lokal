@@ -56,7 +56,7 @@ import {
 import { findRegisterSiblingMatch, isSingleEmailAddress, EMAIL_ADDRESS_MAX_LENGTH } from "./knowledge-service";
 import { createProvider, brregDisplayName, providerSlugFor } from "./experience-store";
 import { isGardssalgVisibleOnSurface } from "./gardssalg-visibility";
-import { gardssalgEnkAddressHidden, gardssalgEnkSelfRegistered } from "./gardssalg-enk-address";
+import { gardssalgEnkAddressHidden, gardssalgEnkAddressHiddenSql, gardssalgEnkSelfRegistered } from "./gardssalg-enk-address";
 import { GARDSSALG_NACE_PRODUCER_TYPE } from "./gardssalg-nace-producer-type";
 import { SELF_REGISTERED_PENDING_REVIEW_REASON, SELF_REGISTERED_REJECTED_REASON } from "./gardssalg-booking-gate";
 import crypto, { randomUUID } from "crypto";
@@ -1623,7 +1623,7 @@ export function confirmGardssalgVisitAddress(
       .prepare(
         `UPDATE experience_providers
             SET visit_address_confirmed_at = ?, updated_at = datetime('now')
-          WHERE id = ? AND TRIM(COALESCE(visit_address_confirmed_at, '')) = ''`,
+          WHERE id = ? AND ${gardssalgEnkAddressHiddenSql()}`,
       )
       .run(at, providerId);
     if (upd.changes !== 1) return;

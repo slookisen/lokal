@@ -39,19 +39,44 @@ export interface GardssalgEnkAddressRow {
   visit_address_confirmed_at?: string | null;
 }
 
+// The whitespace both sides strip, so the TS rule and the SQL predicate
+// agree on every value (String.prototype.trim strips more than SQLite's
+// one-argument TRIM, which strips spaces only): space, tab, LF, VT, FF, CR,
+// no-break space and the byte-order mark.
+const RULE_WS_CODES = [32, 9, 10, 11, 12, 13, 160, 65279] as const;
+const RULE_WS = new Set<string>(RULE_WS_CODES.map((c) => String.fromCharCode(c)));
+const RULE_WS_SQL = `char(${RULE_WS_CODES.join(", ")})`;
+
+function ruleTrim(v: unknown): string {
+  const s = String(v ?? "");
+  let a = 0;
+  let b = s.length;
+  while (a < b && RULE_WS.has(s[a])) a++;
+  while (b > a && RULE_WS.has(s[b - 1])) b--;
+  return s.slice(a, b);
+}
+
+/** ASCII-only upper case, like SQLite's UPPER without ICU. */
+function asciiUpper(s: string): string {
+  return s.replace(/[a-z]/g, (c) => c.toUpperCase());
+}
+
+function isEnk(form: unknown): boolean {
+  return asciiUpper(ruleTrim(form)) === "ENK";
+}
+
 /** True when the row's street address, postnummer and map point must not be shown publicly. */
 export function gardssalgEnkAddressHidden(row: GardssalgEnkAddressRow | null | undefined): boolean {
   if (!row) return false;
   if ((row.origin ?? "") !== GARDSSALG_SELF_REGISTERED_ORIGIN) return false;
-  if (String(row.organisasjonsform ?? "").trim().toUpperCase() !== "ENK") return false;
-  return String(row.visit_address_confirmed_at ?? "").trim() === "";
+  if (!isEnk(row.organisasjonsform)) return false;
+  return ruleTrim(row.visit_address_confirmed_at) === "";
 }
 
 /** A self-registered ENK row: the confirm form applies to it (confirmed or not). */
 export function gardssalgEnkSelfRegistered(row: GardssalgEnkAddressRow | null | undefined): boolean {
   if (!row) return false;
-  return (row.origin ?? "") === GARDSSALG_SELF_REGISTERED_ORIGIN
-    && String(row.organisasjonsform ?? "").trim().toUpperCase() === "ENK";
+  return (row.origin ?? "") === GARDSSALG_SELF_REGISTERED_ORIGIN && isEnk(row.organisasjonsform);
 }
 
 function col(alias: string, name: string): string {
@@ -61,12 +86,12 @@ function col(alias: string, name: string): string {
 /**
  * The same rule as gardssalgEnkAddressHidden, as an SQL predicate on
  * experience_providers (no parameters; `alias` = the table alias, if any).
- * SQLite's TRIM strips spaces only; Brreg codes carry none in practice.
+ * TRIM strips the same characters as ruleTrim (RULE_WS_SQL).
  */
 export function gardssalgEnkAddressHiddenSql(alias = ""): string {
   return `(COALESCE(${col(alias, "origin")}, '') = '${GARDSSALG_SELF_REGISTERED_ORIGIN}'`
-    + ` AND UPPER(TRIM(COALESCE(${col(alias, "organisasjonsform")}, ''))) = 'ENK'`
-    + ` AND TRIM(COALESCE(${col(alias, "visit_address_confirmed_at")}, '')) = '')`;
+    + ` AND UPPER(TRIM(COALESCE(${col(alias, "organisasjonsform")}, ''), ${RULE_WS_SQL})) = 'ENK'`
+    + ` AND TRIM(COALESCE(${col(alias, "visit_address_confirmed_at")}, ''), ${RULE_WS_SQL}) = '')`;
 }
 
 /** The address columns a public read must never give out for a hidden row. */

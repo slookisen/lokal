@@ -27,6 +27,7 @@ import { mcpPackageVersion } from "../config/mcp-versions";
 import express, { Router, Request, Response, NextFunction } from "express";
 import { createSitemapCache, resolveSitemapCacheTtlMs, logSlowSitemap } from "./sitemap-cache-util";
 import { isAsPublicView } from "../services/agent-visibility";
+import { maskGardssalgEnkAddress } from "../services/gardssalg-enk-address";
 import * as QRCode from "qrcode";
 // dev-request 2026-07-19-opplevagent-kart-fylke-gardssalg, slice 1: reads the
 // vendored Leaflet assets (src/public/leaflet/) off disk for the
@@ -10307,7 +10308,9 @@ router.get("/opplevelse/:slug", (req: Request, res: Response, next: NextFunction
 
   let provider: Record<string, unknown> | null = null;
   try {
-    if (exp.provider_id) provider = getProviderById(exp.provider_id);
+    // Skive 5: the page falls back to the provider's lat/lon for its map and
+    // JSON-LD geo, so read the public (masked) copy of the row.
+    if (exp.provider_id) provider = maskGardssalgEnkAddress(getProviderById(exp.provider_id));
   } catch {
     provider = null;
   }
