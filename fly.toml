@@ -460,6 +460,44 @@ primary_region = 'arn'
   # stay.
   PRODUSENTLOFTET_ENABLED = '1'
   SLIK_RANGERER_VI_OPPDATERT = '2026-12-20'
+  # The new front page of Rett fra Bonden («Produsentløftet» P2, A2A
+  # dev-request 2026-12-15-produsentloftet-p2-forsidene-ryddes, slices P2-1,
+  # P2-2 and P2-4). Turns on, on rettfrabonden.com:
+  #   - the front page (/ and /en) in five parts: search with the category
+  #     buttons and one line of numbers; «Et ekte spørsmål»; six producers
+  #     verified by their owner, a new six every day; the producer band
+  #     «Selger du lokal mat?»; questions and answers. «Et ekte spørsmål» is
+  #     shown only for a question on the reviewed list in
+  #     src/config/forside-ekte-sporsmal.ts. That list is empty, so the part
+  #     is hidden and the top stands in one centred column. The lines with
+  #     «MCP» and «A2A» are gone from the front page;
+  #   - three new pages, each also under /en: /slik-teller-vi (what the
+  #     numbers mean), /hvordan-det-fungerer (three steps for buyers) and
+  #     /markedsnettverk;
+  #   - the menu on every page, /samtaler included: «Hvordan det fungerer»
+  #     goes to the new page for buyers instead of /teknologi, and on a wide
+  #     screen the menu stands in the same 1100 px column as the page;
+  #   - the footer on every page: a new first sentence, the link
+  #     «Markedsnettverk», «Hvordan det fungerer» to the new page, and under
+  #     «For utviklere» the link «Teknologi», and «Kobling for AI-assistenter»
+  #     in place of «MCP Server»;
+  #   - the search page: /sok without a search is a page of its own with the
+  #     sales channels and the market networks (today it sends the visitor to
+  #     the front page), a search shows the same two sections under the hits,
+  #     the hits stand in the page's column, and on a phone the search field
+  #     has its own row;
+  #   - on cards and category marks: bread, bakery, drinks and preserves get
+  #     their own signs, a card on a Norwegian page shows the profile's
+  #     Norwegian text where it has one, and a sales channel with one producer
+  #     says «1 produsent»;
+  #   - in /llms.txt, the line about questions and answers on the front page.
+  # Texts, markup and the daily selection only: no database change. The tool
+  # definitions and the server instructions are not changed.
+  # On for '1' or 'true' (routes/rfb-forside-v2.ts). A Fly secret with the same
+  # name overrides this line. Rollback: set it to 'false' or remove the line;
+  # every page is as before on the next deploy, and the three new pages
+  # answer 404 again.
+  RFB_FORSIDE_V2_ENABLED = '1'
 
 [[mounts]]
   source = 'lokal_data'
