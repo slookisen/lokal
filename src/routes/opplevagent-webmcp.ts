@@ -37,6 +37,7 @@ import {
   isOpplevagentWebMcpEnabled, webMcpScript, WEBMCP_MODULE_SRC, OPPLEVAGENT_WEBMCP_TOOL_SRC, type WebMcpScriptName,
 } from "../services/webmcp-flags";
 import { capFreeText } from "../utils/free-text";
+import { generalLimiter } from "../middleware/security";
 import { cardDisplayTitle, catLabel, placeOf } from "./experiences-seo";
 
 export const OPPLEVAGENT_WEBMCP_SEARCH_PATH = "/api/webmcp/opplevagent/sok";
@@ -159,7 +160,10 @@ function serveScript(fileName: WebMcpScriptName) {
 }
 
 const router = Router();
-router.get(OPPLEVAGENT_WEBMCP_SEARCH_PATH, opplevagentWebMcpSearch);
+// generalLimiter on the route itself: Opplevagent's host gate in src/index.ts answers
+// this path before `app.use("/api", generalLimiter)`, so without it /sok-equivalent
+// searches here would be unlimited (review B1). Same limiter as Opplevagent's /sok.
+router.get(OPPLEVAGENT_WEBMCP_SEARCH_PATH, generalLimiter, opplevagentWebMcpSearch);
 router.get(WEBMCP_MODULE_SRC, serveScript("webmcp.js"));
 router.get(OPPLEVAGENT_WEBMCP_TOOL_SRC, serveScript("opplevagent-webmcp-sok.js"));
 export default router;

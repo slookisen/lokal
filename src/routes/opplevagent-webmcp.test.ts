@@ -212,6 +212,10 @@ export async function runOpplevagentWebMcpTests(opts: { log?: boolean } = {}): P
       description: "Museum om livet langs fjorden.", confidence: "high" });
     ins({ ...base, id: "x4", slug: "skjult-fjordtur", title: "Skjult fjordtur", category: "natur_friluft", fylke: "Vestland", kommune: "Voss",
       description: "Tatt av lista.", confidence: "high", catalog_hidden: 1 });
+    ins({ ...base, id: "x6", slug: "lofoten-havorn", title: "Lofoten sea eagle safari", title_no: "Havørnsafari i Lofoten", category: "dyreliv_safari", fylke: "Nordland", kommune: "Vågan",
+      description: "Havørn fra båt.", confidence: "high" });
+    ins({ ...base, id: "x7", slug: "lofoten-fisketur", title: "Lofoten fiskeritur", category: "natur_friluft", fylke: "Nordland", kommune: "Vestvågøy",
+      description: "Fisketur.", confidence: "high" });
     ins({ ...base, id: "x5", slug: "hvalsafari", title: "Hvalsafari", category: "dyreliv_safari", fylke: "Troms", kommune: "Tromsø",
       description: "Hval i Nord-Norge.", confidence: "high", price_from: 1500, price_unit: "per_adult" });
     // A gårdssalg drink producer whose name has the same word: on /sok's «Produsenter» part, not in the tool.
@@ -224,6 +228,7 @@ export async function runOpplevagentWebMcpTests(opts: { log?: boolean } = {}): P
     const oaWebMcp = require("./opplevagent-webmcp") as typeof import("./opplevagent-webmcp");
     const rfbWebMcpRouter = (require("./rfb-webmcp") as typeof import("./rfb-webmcp")).default as any;
     const app = express();
+    app.set("trust proxy", true); // the rate-limit test gives each run its own X-Forwarded-For key
     app.use(analyticsService.middleware());
     app.use((req: any, _res, next) => {
       if (req.url.startsWith("/en/") || req.url === "/en") { req.lang = "en"; req.url = req.url.slice(3) || "/"; }
@@ -243,12 +248,14 @@ export async function runOpplevagentWebMcpTests(opts: { log?: boolean } = {}): P
       return seoRouter(req, res, next);
     });
     // The routes mounted later in src/index.ts that see the same paths on other hosts.
+    // The webmcp router itself reaches a non-Opplevagent host here, so the route's own host check is exercised.
+    app.use((req: any, res: any, next: any) => (req.hostname === OA_HOST ? next() : oaWebMcp.default(req, res, next)));
     app.use(rfbWebMcpRouter);
     app.use((_req, res) => { res.status(404).send("not found"); });
     server = await new Promise<http.Server>((resolve) => { const s = app.listen(0, "127.0.0.1", () => resolve(s)); });
     const port = (server.address() as AddressInfo).port;
-    const get = (path: string, host = OA_HOST) => new Promise<{ status: number; body: string; type: string }>((resolve) => {
-      const req = http.request({ host: "127.0.0.1", port, path, method: "GET", headers: { "User-Agent": CHROME, Host: host, Accept: "application/json, text/html" } }, (res) => {
+    const get = (path: string, host = OA_HOST, extraHeaders: Record<string, string> = {}) => new Promise<{ status: number; body: string; type: string }>((resolve) => {
+      const req = http.request({ host: "127.0.0.1", port, path, method: "GET", headers: { "User-Agent": CHROME, Host: host, Accept: "application/json, text/html", ...extraHeaders } }, (res) => {
         let body = "";
         res.setEncoding("utf8");
         res.on("data", (c) => { body += c; });
@@ -385,6 +392,31 @@ export async function runOpplevagentWebMcpTests(opts: { log?: boolean } = {}): P
     const convEnd = (db.prepare("SELECT COUNT(*) AS n FROM conversations").get() as { n: number }).n;
     ok(convEnd === convBefore && emailsSent === emailsBefore && conversationsStarted === startedBefore && visitCount() === visitsBefore,
       "ak5b: over all the calls, no conversation, no visit request and no e-mail", { convBefore, convEnd });
+
+    // N1: the route's own host check (the router is reached on a non-Opplevagent host, switch on).
+    const foreign = await get("/api/webmcp/opplevagent/sok?q=fjord", "rettfrabonden.com");
+    ok(foreign.status === 404 && foreign.body === "not found",
+      "ak7a: the route itself answers 404 (falls through) on a non-Opplevagent host, switch on", foreign);
+
+    // N2: lang=en uses the original title; lang=no (default) uses title_no when present, else the title.
+    const noL = JSON.parse((await get("/api/webmcp/opplevagent/sok?q=lofoten")).body);
+    const enL = JSON.parse((await get("/api/webmcp/opplevagent/sok?q=lofoten&lang=en")).body);
+    const noNames: string[] = noL.experiences.map((e: any) => e.name).sort();
+    const enNames: string[] = enL.experiences.map((e: any) => e.name).sort();
+    ok(JSON.stringify(noNames) === JSON.stringify(["Havørnsafari i Lofoten", "Lofoten fiskeritur"]) &&
+       JSON.stringify(enNames) === JSON.stringify(["Lofoten fiskeritur", "Lofoten sea eagle safari"]),
+      "ak7b: lang=no shows title_no (falling back to title); lang=en shows the original title", { noNames, enNames });
+
+    // B1: the route carries generalLimiter. Structural check, then the real 429 on a private key.
+    const { generalLimiter } = require("../middleware/security") as typeof import("../middleware/security");
+    const layer = (oaWebMcp.default as any).stack.find((l: any) => l.route?.path === oaWebMcp.OPPLEVAGENT_WEBMCP_SEARCH_PATH);
+    ok(!!layer && layer.route.stack.some((l: any) => l.handle === generalLimiter),
+      "ak8a: generalLimiter is mounted on /api/webmcp/opplevagent/sok");
+    const rlHeaders = { "X-Forwarded-For": "203.0.113.77" }; // own limiter key; no other test shares it
+    const statuses: number[] = [];
+    for (let i = 0; i < 301; i++) statuses.push((await get("/api/webmcp/opplevagent/sok?q=fjord", OA_HOST, rlHeaders)).status);
+    ok(statuses.slice(0, 300).every((s) => s === 200) && statuses[300] === 429,
+      "ak8b: the 301st call from one caller within the window answers 429", { first: statuses[0], last: statuses[300], non200: statuses.filter((s) => s !== 200).length });
   } catch (e) {
     ok(false, "pages/endpoint: tests threw", (e as Error).stack);
   } finally {

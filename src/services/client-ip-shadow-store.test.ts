@@ -1063,6 +1063,7 @@ export async function runClientIpShadowStoreTests(opts: { log?: boolean } = {}):
           'routes/gardssalg-claim.ts: router.post("/api/opplevelser/gardssalg-claim/:providerId/update-profile", generalLimiter, express.json(), (req: Request, res: Response) => {',
           'routes/gardssalg-claim.ts: router.post("/kategori/gardssalg/eier/:providerId/manuelt-krav", generalLimiter, express.json(), express.urlencoded({ extended: false }),',
           'routes/gardssalg-claim.ts: router.post("/kategori/gardssalg/eier/:providerSlug/logout", generalLimiter, (req: Request, res: Response) => {',
+          'routes/opplevagent-webmcp.ts: router.get(OPPLEVAGENT_WEBMCP_SEARCH_PATH, generalLimiter, opplevagentWebMcpSearch);',
           'routes/seo.ts: router.get("/sok", generalLimiter, async (req: Request, res: Response) => {',
           // POST /kategori/gardssalg/book/:providerSlug (experiences-seo.ts) and POST
           // /kategori/gardssalg/eier/:providerId/request, …/:providerSlug/save and …/:providerSlug/release-field (gardssalg-claim.ts) carry
