@@ -234,6 +234,13 @@ interface RfbAgentSpec {
    * (is_verified 0) until an admin has reviewed it.
    */
   badgeWithheld?: boolean;
+  /**
+   * The withheld badge (badgeWithheld) was declined by an admin
+   * (claim-review-reject on the badge_review entry): the claim carries
+   * badge_declined_at, and the owner's «Bestillinger» card reads
+   * OWNER_BADGE_DECLINED_TEXT. Implies badgeWithheld.
+   */
+  badgeDeclined?: boolean;
 }
 
 /**
@@ -371,6 +378,17 @@ function seedRfb(db: BetterSqlite3.Database): void {
       owner: { name: "Gro Gratispost (test)", email: "gratispost@testgard-gratispost.invalid", claimedAt: baseMinus(2) },
       badgeWithheld: true,
     },
+    {
+      // 9. Eier med avslått «Verifisert»-merke: som 8, men en admin har avslått
+      // merket (claim-review-reject). Kortet «Bestillinger» ber om lenke til
+      // nettsiden eller org.nr.
+      n: 9, name: "Testgården Avslått", city: "Moelv", lat: 60.9330, lng: 10.6990,
+      categories: ["honey"],
+      about: "Oppdiktet gård der eieren tok over med koden til en gratis e-postadresse, og merket «Verifisert» er avslått inntil gården er bekreftet.",
+      owner: { name: "Aslak Avslått (test)", email: "avslatt@testgard-avslatt.invalid", claimedAt: baseMinus(3) },
+      badgeWithheld: true,
+      badgeDeclined: true,
+    },
   ];
 
   for (const a of agents) {
@@ -443,6 +461,7 @@ function seedRfb(db: BetterSqlite3.Database): void {
         // The seeded address is .invalid (no real mailbox); the recommendation
         // records the free-mail rule-1 route the owner took (punkt 4 A).
         ...(a.badgeWithheld ? { recommendation: "farm_email_free_mail" } : {}),
+        ...(a.badgeWithheld && a.badgeDeclined ? { badge_declined_at: baseMinus(1), badge_decline_note: "Testavslag (oppdiktet)" } : {}),
       });
     }
   }

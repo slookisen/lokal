@@ -86,7 +86,7 @@ av repoet. Prod leser den aldri, og testmiljøet leser ikke prod.
   eierdashbordene for de oppdiktede eierne: Rett fra Bonden-eierportalen og
   gårdssalg-dashbordet med adresseskjemaet, med
   `OWNER_FEATURES_ALLOWED_SUBJECTS` satt til eiernes faste id-er fra seedingen
-  (unntatt «Testgården Gratispost», se under).
+  (unntatt «Testgården Gratispost» og «Testgården Avslått», se under).
   Du trenger ikke sette noe selv for å se dem. Blokken slår også på
   «Produsentløftet» (`PRODUSENTLOFTET_ENABLED=1`): siden «Slik rangerer vi»,
   banneret på profiler uten eier, toppen av «For produsenter» og «For tilbydere»
@@ -192,7 +192,10 @@ forblir kommende).
   i admin-køen `claim-review-queue` som «Manuell vurdering av merket». Denne
   eieren står med vilje ikke i `OWNER_FEATURES_ALLOWED_SUBJECTS`: uten «Mine valg»
   viser `/eier/<id>/portal` kortet «Bestillinger» med teksten om at merket kommer
-  når gården er bekreftet.
+  når gården er bekreftet · eier med avslått merke («Testgården Avslått»: som
+  over, men en admin har avslått merket, `badge_declined_at` satt, så den står ikke
+  lenger i admin-køen), heller ikke i `OWNER_FEATURES_ALLOWED_SUBJECTS`; kortet «Bestillinger» ber om lenke til
+  nettsiden eller org.nr.
 - **Opplevagent gårdssalg** (`experiences.db`): produsent uten eier («Testsideriet
   Uteneier», med 5 AI-treff i `lokal.db`, der tallene for alle sidene ligger) · eier uten
   forespørsler · eier med besøksforespørsler i alle tilstander koden kjenner
