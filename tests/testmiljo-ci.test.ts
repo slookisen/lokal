@@ -28,7 +28,7 @@
  * in its «UNDER TEST» block. The app gets them from the file as it is (so the
  * flag file itself is what is tested), and tmci-2b checks that the file's
  * allowlist names exactly the owners read from the seeded files, except the
- * owner with a withheld badge (tmci-8b).
+ * owners with a withheld or declined badge (tmci-8b, tmci-8c).
  *
  * Nothing touches this process's DB singletons: the seed and the app are
  * child processes; the seeded files are only read here. The child (its whole
@@ -47,7 +47,7 @@ import * as os from "os";
 import * as path from "path";
 import Database from "better-sqlite3";
 import { ENV_FILE, buildAppEnv, parseEnvFile, tsxCli } from "../scripts/testmiljo/launch";
-import { OWNER_BADGE_WITHHELD_TEXT } from "../src/routes/owner-portal";
+import { OWNER_BADGE_DECLINED_TEXT, OWNER_BADGE_WITHHELD_TEXT } from "../src/routes/owner-portal";
 
 export interface TestSummary {
   passed: number;
@@ -482,15 +482,20 @@ export async function runTestmiljoCiTests(opts: { log?: boolean } = {}): Promise
     const withheldSql = `SELECT a.id AS v FROM agents a JOIN agent_claims c ON c.agent_id = a.id
       WHERE a.id = ? AND c.status = 'verified' AND c.recommendation = 'farm_email_free_mail'
         AND COALESCE(a.is_verified, 0) = 0 AND COALESCE(a.order_notifications_opt_in, 0) = 0`;
-    const withheldOwner = owners.rfb.find((o) => readRfbValue(dir, withheldSql, o.id) === o.id);
+    const declinedSql = `SELECT c.badge_declined_at AS v FROM agent_claims c WHERE c.agent_id = ? AND c.status = 'verified'`;
+    const withheldOwners = owners.rfb.filter((o) => readRfbValue(dir, withheldSql, o.id) === o.id);
+    const isDeclined = (id: string) => readRfbValue(dir, declinedSql, id) != null;
+    const withheldOwner = withheldOwners.find((o) => !isDeclined(o.id));
+    const declinedOwner = withheldOwners.find((o) => isDeclined(o.id));
+    const unlistedIds = new Set(withheldOwners.map((o) => o.id));
     const seededSubjects = [
-      ...owners.rfb.filter((o) => o.id !== withheldOwner?.id).map((o) => `rfb:${o.id}`),
+      ...owners.rfb.filter((o) => !unlistedIds.has(o.id)).map((o) => `rfb:${o.id}`),
       ...owners.gardssalg.map((o) => `gardssalg:${o.id}`),
     ].sort();
     const fileSubjects = (fileEnv.OWNER_FEATURES_ALLOWED_SUBJECTS || "").split(",").map((s) => s.trim()).filter(Boolean).sort();
     check(
       JSON.stringify(fileSubjects) === JSON.stringify(seededSubjects),
-      "tmci-2b: testmiljo.env's OWNER_FEATURES_ALLOWED_SUBJECTS lists exactly the seeded owners, except the one with a withheld badge",
+      "tmci-2b: testmiljo.env's OWNER_FEATURES_ALLOWED_SUBJECTS lists exactly the seeded owners, except those with a withheld or declined badge",
       `file ${fileSubjects.join(",")} — seed ${seededSubjects.join(",")}`,
     );
     Object.assign(fileEnv, {
@@ -611,7 +616,7 @@ export async function runTestmiljoCiTests(opts: { log?: boolean } = {}): Promise
       if (!cookie) continue;
       rfbCookies.set(owner.id, cookie);
       const base = `/eier/${encodeURIComponent(owner.id)}`;
-      if (owner.id === withheldOwner?.id) {
+      if (unlistedIds.has(owner.id)) {
         // Off the pilot list (tmci-2b), like an owner in production today: the
         // pages every owner has. The pilot pages («Mine valg», «Varer»,
         // «Statistikk», «Profil») are covered by the listed owners.
@@ -651,6 +656,18 @@ export async function runTestmiljoCiTests(opts: { log?: boolean } = {}): Promise
       check(
         page.status === 200 && page.body.includes(OWNER_BADGE_WITHHELD_TEXT),
         "tmci-8b: the owner with a withheld badge reads the text about it on the «Bestillinger» card (/portal)",
+        `status ${page.status}`,
+      );
+    }
+    // An owner whose withheld badge an admin declined reads Daniel's text
+    // (OWNER_BADGE_DECLINED_TEXT) on the same card, not the «kommer»-text.
+    const declinedCookie = declinedOwner ? rfbCookies.get(declinedOwner.id) : undefined;
+    check(!!declinedOwner && !!declinedCookie, "tmci-8c: the seed has a logged-in RFB owner whose withheld badge was declined", JSON.stringify(owners.rfb));
+    if (declinedOwner && declinedCookie) {
+      const page = await request(port, RFB_HOST, `/eier/${encodeURIComponent(declinedOwner.id)}/portal`, { cookie: declinedCookie });
+      check(
+        page.status === 200 && page.body.includes(OWNER_BADGE_DECLINED_TEXT) && !page.body.includes(OWNER_BADGE_WITHHELD_TEXT),
+        "tmci-8c: … and reads the declined text on the «Bestillinger» card (/portal)",
         `status ${page.status}`,
       );
     }

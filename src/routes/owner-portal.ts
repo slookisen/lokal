@@ -1601,6 +1601,13 @@ router.post("/eier/:agentId/request", express.urlencoded({ extended: false }), a
 export const OWNER_BADGE_WITHHELD_TEXT =
   "Profilen er din. Merket «Verifisert» kommer når vi har bekreftet gården (telefon, egen nettside, Brreg eller Bondens marked).";
 
+/** What an owner reads once an admin has declined the withheld badge
+ *  (claim-review-reject on a badge_review entry, agent_claims.badge_declined_at).
+ *  Wording approved by Daniel 2026-12-21 (A2A daniel-responses/
+ *  2026-12-21-live-merkeavslag-rett-det-og-eiertekst.md). */
+export const OWNER_BADGE_DECLINED_TEXT =
+  "Vi har ikke kunnet bekrefte gården ennå. Send oss lenke til nettsiden eller org.nr., så ser vi på det igjen.";
+
 /**
  * Slice 6 (punkt 4 A): the profile's badge is withheld for its owner — not
  * verified (is_verified !== 1) while the current owner's claim (the latest
@@ -1612,6 +1619,17 @@ export function claimBadgeWithheld(db: ReturnType<typeof getDb>, agentId: string
   const row = db.prepare(
     `SELECT 1 AS hit FROM agent_claims c JOIN agents a ON a.id = c.agent_id
       WHERE c.agent_id = ? AND ${badgeWithheldClaimSql("c", "a")} LIMIT 1`
+  ).get(agentId) as { hit?: number } | undefined;
+  return !!row && row.hit === 1;
+}
+
+/** The withheld badge (claimBadgeWithheld) was declined by an admin: the
+ *  current owner's claim carries badge_declined_at. */
+export function claimBadgeDeclined(db: ReturnType<typeof getDb>, agentId: string): boolean {
+  if (!agentId) return false;
+  const row = db.prepare(
+    `SELECT 1 AS hit FROM agent_claims c JOIN agents a ON a.id = c.agent_id
+      WHERE c.agent_id = ? AND ${badgeWithheldClaimSql("c", "a")} AND c.badge_declined_at IS NOT NULL LIMIT 1`
   ).get(agentId) as { hit?: number } | undefined;
   return !!row && row.hit === 1;
 }
@@ -1630,19 +1648,23 @@ export function claimBadgeWithheld(db: ReturnType<typeof getDb>, agentId: string
 // was withheld (claimBadgeWithheld), so the card says the profile is theirs
 // and the badge comes after the farm is confirmed, instead of asking them to
 // claim it again. Omitted/false keeps the card byte-identical.
+// "declined" (an admin declined the withheld badge, claimBadgeDeclined): the
+// card says the farm could not be confirmed yet and asks for a website link
+// or org.nr. (OWNER_BADGE_DECLINED_TEXT).
 export function ordersCardHtml(
   agent: { id: string; order_notifications_opt_in?: number; is_verified?: number },
   extraHtml = "",
-  badgeWithheld = false,
+  badgeWithheld: boolean | "declined" = false,
 ): string {
   const optIn = agent.order_notifications_opt_in ? 1 : 0;
   const verified = agent.is_verified === 1;
   const id = encodeURIComponent(agent.id);
   if (!verified && !optIn && badgeWithheld) {
+    const badgeText = badgeWithheld === "declined" ? OWNER_BADGE_DECLINED_TEXT : OWNER_BADGE_WITHHELD_TEXT;
     return `<div class="ep-card" id="bestillinger">
         <h2>Bestillinger</h2>
         <p>Motta bestillinger på e-post: <strong>Av</strong></p>
-        <p style="margin-bottom:12px;color:#737373;font-size:0.88rem;">${OWNER_BADGE_WITHHELD_TEXT}</p>${extraHtml}
+        <p style="margin-bottom:12px;color:#737373;font-size:0.88rem;">${badgeText}</p>${extraHtml}
       </div>`;
   }
   if (!verified && !optIn) {
@@ -2521,10 +2543,12 @@ function renderOwnerPortalPage(
     // Slice 6 (punkt 4 A): a verified owner whose badge was withheld reads why
     // on the card instead of being asked to claim the profile. Read only when
     // the card would otherwise ask for the claim; a read failure keeps the old card.
-    let badgeWithheld = false;
+    // An admin-declined badge reads OWNER_BADGE_DECLINED_TEXT ("declined").
+    let badgeWithheld: boolean | "declined" = false;
     if (!hasOwnerFeatures && agent.is_verified !== 1 && !agent.order_notifications_opt_in) {
       try {
         badgeWithheld = isVerifiedOwner(agentId, session) && claimBadgeWithheld(db, agentId);
+        if (badgeWithheld && claimBadgeDeclined(db, agentId)) badgeWithheld = "declined";
       } catch (e) {
         console.error("[owner-portal] badge-withheld read failed:", e instanceof Error ? e.message : "error");
         badgeWithheld = false;

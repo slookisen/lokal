@@ -15,7 +15,8 @@
  *   (AK6e) finding merke-vurdering-uten-avslag: claim-review-reject on a
  *          badge_review entry declines the badge — the owner keeps the
  *          profile and access, the entry leaves the queue, and an approval
- *          can still give the badge later.
+ *          can still give the badge later; the owner's card then reads
+ *          OWNER_BADGE_DECLINED_TEXT (wording approved by Daniel 2026-12-21).
  *
  * Same harness as rfb-claim-domeneregel.test.ts: the real handlers off the
  * routers' stacks, fake req/res, an in-memory DB and a stub mail transporter.
@@ -335,7 +336,8 @@ export async function runRfbClaimGratisEpostMerkeTests(opts: { log?: boolean } =
         eq([entryOf(id), queue().total], [undefined, total0 - 1], "AK6e: the entry leaves the queue and the count drops by one");
         const q = await invoke(queueH, makeReq({ headers: admin }));
         ok(!(q.body?.entries ?? []).some((x: any) => x.claim_id === id), "AK6e: … also gone from GET /admin/agents/claim-review-queue");
-        eq(portal.claimBadgeWithheld(db as any, "bd-gmail"), true, "AK6e: the owner portal still says the badge comes when the farm is confirmed");
+        eq([portal.claimBadgeWithheld(db as any, "bd-gmail"), portal.claimBadgeDeclined(db as any, "bd-gmail")], [true, true],
+          "AK6e: the badge is still withheld, and now declined (the owner's card says so)");
         ok(logs.some((l) => l.includes(`[claim-review:badge] badge declined for bd-gmail by admin review of claim ${id}; ownership kept`)), "AK6e: the decline is logged");
 
         const again = await invoke(rejectH, makeReq({ headers: admin, body: { claimId: id } }));
@@ -345,6 +347,8 @@ export async function runRfbClaimGratisEpostMerkeTests(opts: { log?: boolean } =
         const ap = await invoke(approveH, makeReq({ headers: admin, body: { claimId: id } }));
         eq([ap.status, ap.body?.isVerified, ap.body?.badgeOnly, agentRow("bd-gmail").is_verified], [200, true, true, 1],
           "AK6e: the admin can still give the badge after a decline");
+        eq([portal.claimBadgeWithheld(db as any, "bd-gmail"), portal.claimBadgeDeclined(db as any, "bd-gmail")], [false, false],
+          "AK6e: … after which the badge is neither withheld nor declined");
 
         // A decline with no note stores NULL.
         agent("bd-p2", "");
@@ -451,6 +455,9 @@ export async function runRfbClaimGratisEpostMerkeTests(opts: { log?: boolean } =
         const unverified = { id: "fm-gmail", order_notifications_opt_in: 0, is_verified: 0 };
         const card = portal.ordersCardHtml(unverified, "", true);
         ok(card.includes(portal.OWNER_BADGE_WITHHELD_TEXT), "AK6d: the withheld owner's card says the profile is theirs and when the badge comes");
+        const dcard = portal.ordersCardHtml(unverified, "<p>x</p>", "declined");
+        ok(dcard.includes(portal.OWNER_BADGE_DECLINED_TEXT) && !dcard.includes(portal.OWNER_BADGE_WITHHELD_TEXT) && dcard.endsWith("<p>x</p>\n      </div>"),
+          "AK6d: a declined owner's card has the declined text instead, extraHtml still inside");
         ok(card.includes("Profilen er din. Merket «Verifisert» kommer når vi har bekreftet gården (telefon, egen nettside, Brreg eller Bondens marked)."),
           "AK6d: … with the agreed text");
         ok(!card.includes("Bekreft først at du eier profilen") && !card.includes("/selger?agent="), "AK6d: … no «Bekreft først» text, no claim link");
@@ -472,6 +479,7 @@ export async function runRfbClaimGratisEpostMerkeTests(opts: { log?: boolean } =
         // badgeWithheld never overrides a verified or opted-in card.
         for (const o of others.slice(1, 4)) {
           eq(portal.ordersCardHtml(o, "", true), portal.ordersCardHtml(o), `AK6d: verified/opt-in card unchanged even if flagged (${JSON.stringify(o)})`);
+          eq(portal.ordersCardHtml(o, "", "declined"), portal.ordersCardHtml(o), `AK6d: verified/opt-in card unchanged even if declined (${JSON.stringify(o)})`);
         }
       }
 
@@ -488,7 +496,9 @@ export async function runRfbClaimGratisEpostMerkeTests(opts: { log?: boolean } =
         db.prepare("UPDATE agents SET claimed_at = ?, claimed_via = 'claim', is_verified = 0 WHERE id = 'ctl-own'").run(new Date().toISOString());
         db.exec(`INSERT INTO magic_links (id, email, token, agent_id, used, expires_at) VALUES
           ('ml-fm', 'gard.fmgmail@gmail.com', 'tok-fm', 'fm-gmail', 1, datetime('now', '+1 day')),
-          ('ml-ctl', 'post@ctl-own-gard.no', 'tok-ctl', 'ctl-own', 1, datetime('now', '+1 day'))`);
+          ('ml-ctl', 'post@ctl-own-gard.no', 'tok-ctl', 'ctl-own', 1, datetime('now', '+1 day')),
+          ('ml-bd', 'p@bd-p2.no', 'tok-bd', 'bd-p2', 1, datetime('now', '+1 day'))`);
+        db.prepare("UPDATE agents SET claimed_at = ?, claimed_via = 'claim' WHERE id = 'bd-p2'").run(new Date().toISOString());
         const app = express();
         app.use(express.json());
         app.use("/", portal.default);
@@ -514,6 +524,14 @@ export async function runRfbClaimGratisEpostMerkeTests(opts: { log?: boolean } =
           eq(ctl.status, 200, "AK6d-p: the portal renders for the control owner");
           ok(ctl.text.includes('id="bestillinger"') && ctl.text.includes("Bekreft først at du eier profilen") && !ctl.text.includes(portal.OWNER_BADGE_WITHHELD_TEXT),
             "AK6d-p: an owner without the badge for another reason keeps «Bekreft først…»");
+          eq(claimRow("bd-p2c").badge_declined_at !== null, true, "AK6d-p: setup — bd-p2's badge was declined (AK6e)");
+          const bd = await get("/eier/bd-p2/portal", "tok-bd");
+          eq(bd.status, 200, "AK6d-p: the portal renders for the owner whose badge was declined");
+          ok(bd.text.includes('id="bestillinger"') && bd.text.includes(portal.OWNER_BADGE_DECLINED_TEXT)
+              && !bd.text.includes(portal.OWNER_BADGE_WITHHELD_TEXT) && !bd.text.includes("Bekreft først at du eier profilen"),
+            "AK6d-p: … with the declined text (Daniel's wording) on the Bestillinger card, not the withheld one");
+          eq(portal.OWNER_BADGE_DECLINED_TEXT, "Vi har ikke kunnet bekrefte gården ennå. Send oss lenke til nettsiden eller org.nr., så ser vi på det igjen.",
+            "AK6d-p: the declined text is the approved wording");
         } finally {
           await new Promise<void>((res) => server.close(() => res()));
         }
