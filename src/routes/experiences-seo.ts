@@ -140,7 +140,10 @@ import {
   getPublishedProviderBySlug,
   getGardssalgProviderBySlug,
   backfillProviderSlugs,
-  searchPublishedExperiences,
+  // A2A dev-request 2026-12-21-webmcp-forsok-leseverktoy-for-sok-paa-nettsidene, S3:
+  // /sok's free-text experience search, shared with the WebMCP tool's endpoint
+  // (routes/opplevagent-webmcp.ts).
+  runOpplevagentSokTextSearch,
   listGardssalgProviders,
   // dev-request 2026-08-01-gardssalg-profilkomplett-og-soekbar-foer-outreach,
   // Steg 1: free-text producer search for /sok (distinct from
@@ -173,6 +176,9 @@ import {
   gardssalgHasOwnerBadge,
 } from "../services/experience-store";
 import { EXPERIENCE_TAGS, type ExperienceTag } from "../services/experience-tags";
+// A2A dev-request 2026-12-21-webmcp-forsok-leseverktoy-for-sok-paa-nettsidene, S3:
+// the WebMCP tool's two script tags on the front page and /sok ("" with the switch off).
+import { opplevagentWebMcpScriptTags } from "../services/webmcp-flags";
 // dev-request 2026-08-17-kontaktadresse-feilkilde-og-override, Skive C(b) /
 // AC4: an epost whose registrable domain deviates from the producer's own
 // homepage domain is under review and must not be published — neither in the
@@ -1405,7 +1411,7 @@ export const CATEGORY_LABELS: Record<string, string> = {
   mat_drikke: "Mat & drikke",
   gardssalg: "Gårdssalg & smaking",
 };
-function catLabel(c: string | null | undefined): string {
+export function catLabel(c: string | null | undefined): string {
   if (!c) return "Opplevelse";
   return CATEGORY_LABELS[c] || c.replace(/_/g, " ");
 }
@@ -2455,7 +2461,7 @@ ${isOpplevagentLangSwitcherEnabled() ? `<link rel="alternate" hreflang="nb" href
 <link rel="alternate" hreflang="en" href="${url}/en">
 <link rel="alternate" hreflang="x-default" href="${url}">` : ""}
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-${pwaHeadTags({ includeThemeColor: false })}
+${pwaHeadTags({ includeThemeColor: false })}${opplevagentWebMcpScriptTags()}
 <meta property="og:title" content="${escapeHtml(S.ogTitle)}">
 <meta property="og:description" content="${escapeHtml(desc)}">
 <meta property="og:type" content="website">
@@ -4853,7 +4859,7 @@ function browseFooter(): string {
 </div></footer>`;
 }
 
-function placeOf(row: { kommune?: string | null; fylke?: string | null }): string {
+export function placeOf(row: { kommune?: string | null; fylke?: string | null }): string {
   return [row.kommune, row.fylke].filter(Boolean).join(", ");
 }
 
@@ -4867,7 +4873,7 @@ const PIN_SVG =
 // original title, unchanged. dev-request 2026-10-17-integrasjonstest-
 // oppfolging, SD-09: the browse pages' ItemList JSON-LD names its items with
 // this too, so the structured data and the cards say the same thing.
-function cardDisplayTitle(row: { title: string; title_no?: string | null }, lang: Lang): string {
+export function cardDisplayTitle(row: { title: string; title_no?: string | null }, lang: Lang): string {
   return lang === "no" ? (row.title_no || row.title) : row.title;
 }
 
@@ -10014,7 +10020,7 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
 
   try {
     if (q) {
-      rows = searchPublishedExperiences(q, 60);
+      rows = runOpplevagentSokTextSearch(q);
     } else if (activeTags.length > 0) {
       rows = listPublishedExperiences({}, 60, 0);
     }
@@ -10235,7 +10241,7 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
 <meta name="theme-color" content="#0e3c36">
 <link rel="canonical" href="${canonical}">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-${pwaHeadTags({ includeThemeColor: false })}
+${pwaHeadTags({ includeThemeColor: false })}${opplevagentWebMcpScriptTags()}
 <meta property="og:title" content="${escapeHtml(h1)}">
 <meta property="og:description" content="${escapeHtml(metaDesc)}">
 <meta property="og:type" content="website">

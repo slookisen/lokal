@@ -88,6 +88,9 @@ const MAIN_PAGES: Record<string, string[]> = {
     "/slik-fungerer-det",
     "/personvern",
     "/testmiljo",
+    // The WebMCP trial's tool (OPPLEVAGENT_WEBMCP_ENABLED=1 in «UNDER TEST»): its script and its endpoint.
+    "/opplevagent-webmcp-sok.js",
+    "/api/webmcp/opplevagent/sok?q=testopplevelse",
   ],
   [DENTAL_HOST]: ["/", "/sok", "/sok?q=Oslo", "/om", "/hvordan-det-fungerer", "/personvern", "/fylke/oslo"],
 };

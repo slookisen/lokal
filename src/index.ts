@@ -593,6 +593,13 @@ if (process.env.ENABLE_EXPERIENCES === "1") {
   const experiencesSeoRouter = require("./routes/experiences-seo").default;
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const experiencesA2aRouter = require("./routes/experiences-a2a").default;
+  // WebMCP trial, S3 (A2A dev-request 2026-12-21-webmcp-forsok-leseverktoy-
+  // for-sok-paa-nettsidene): GET /api/webmcp/opplevagent/sok and the scripts
+  // /webmcp.js + /opplevagent-webmcp-sok.js. OPPLEVAGENT_WEBMCP_ENABLED off
+  // (default) → each path goes on exactly as before (the /api/ pass-through,
+  // or experiences-seo's 404). See routes/opplevagent-webmcp.ts.
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const oaWebMcp = require("./routes/opplevagent-webmcp") as typeof import("./routes/opplevagent-webmcp");
 
   app.use((req: any, res: any, next: any) => {
     const host = req.hostname;
@@ -601,6 +608,13 @@ if (process.env.ENABLE_EXPERIENCES === "1") {
     // www → apex canonical redirect
     if (host === "www.opplevagent.no") {
       return res.redirect(301, `https://opplevagent.no${req.originalUrl}`);
+    }
+
+    if (oaWebMcp.OPPLEVAGENT_WEBMCP_PATHS.includes(req.path)) {
+      return oaWebMcp.default(req, res, (err?: unknown) => {
+        if (err) return next(err);
+        return req.path.startsWith("/api/") ? next() : experiencesSeoRouter(req, res, next);
+      });
     }
 
     // Pass API and health through to existing routes (incl. /api/opplevelser/*).

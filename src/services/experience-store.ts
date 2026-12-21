@@ -1712,6 +1712,29 @@ export function searchPublishedExperiences(query: string, limit = 30): Experienc
   return rows.map(hydrateCardRow);
 }
 
+/** How many experiences Opplevagent's GET /sok reads for a free-text query (the page shows them all). */
+export const OPPLEVAGENT_SOK_TEXT_LIMIT = 60;
+
+/**
+ * The experience search of Opplevagent's GET /sok for a free-text query
+ * (routes/experiences-seo.ts), in one place so the WebMCP search tool's
+ * endpoint (routes/opplevagent-webmcp.ts, A2A dev-request
+ * 2026-12-21-webmcp-forsok-leseverktoy-for-sok-paa-nettsidene, S3) gives the
+ * same experiences in the same order as the page for the same words: one door
+ * to the same search, not a ranking of its own («Slik rangerer vi» applies
+ * unchanged). Moved out of the /sok handler unchanged (it called
+ * searchPublishedExperiences(q, 60)). The page's other steps (tag filters,
+ * «Nær meg», the category/county grouping, the distance sort and the separate
+ * «Produsenter» part of gårdssalg producers) only run with parameters the
+ * tool never sends, or are not part of the experience list, and stay in the
+ * handler. Lives in this module (not a module of its own) so a test that
+ * swaps the store out of require.cache gets the page and the endpoint bound
+ * to the same database.
+ */
+export function runOpplevagentSokTextSearch(q: string): ExperienceCardRow[] {
+  return searchPublishedExperiences(q, OPPLEVAGENT_SOK_TEXT_LIMIT);
+}
+
 
 /**
  * Builds a `<column> IN (@p0, @p1, ...)` fragment + bound params for a fylke

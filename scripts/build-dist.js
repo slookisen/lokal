@@ -105,6 +105,7 @@ const REQUIRED = [
   "i18n/locales/no.json",
   "webmcp/webmcp.js",
   "webmcp/rfb-webmcp-sok.js",
+  "webmcp/opplevagent-webmcp-sok.js",
   "services/offthread-stats-worker.js",
   "services/offsite-backup-worker.js",
 ];

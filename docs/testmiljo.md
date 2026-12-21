@@ -144,17 +144,28 @@ som kan åpnes rett i nettleseren. Kallene logges som egen kilde `webmcp` i
 `analytics_queries`. Med flagget av svarer ruten og de to skriptene 404, og sidene
 er som før.
 
+`OPPLEVAGENT_WEBMCP_ENABLED=1` står ved siden av (også av i prod, egen flagg-PR).
+Da tilbyr forsiden og `/sok` på Opplevagent ett leseverktøy, `search_experiences`.
+Det gir de samme opplevelsene, i samme rekkefølge, som søkesiden gir for de samme
+ordene (navn, sted, kategori, pris fra med enhet når den finnes, og lenke til
+opplevelsens side), uten e-post, telefon eller adresse. Gårdssalg-produsentene i
+søkesidens «Produsenter»-del er ikke med i denne runden. Svaret kommer fra
+<http://opplevagent.localhost:3100/api/webmcp/opplevagent/sok?q=testopplevelse>. Kallene
+logges som kilde `webmcp` med `vertical_id` `experiences`. Med flagget av svarer
+ruten og de to skriptene 404 på Opplevagent, og sidene er som før.
+
 Slik ses verktøyet:
 
-- **ChatGPTs skrivebordsapp:** åpne <http://rettfrabonden.localhost:3100/sok> i
-  appens innebygde nettleser. Verktøyet skal stå under «Site tools». Før hvilket
+- **ChatGPTs skrivebordsapp:** åpne <http://rettfrabonden.localhost:3100/sok> eller
+  <http://opplevagent.localhost:3100/sok> i appens innebygde nettleser. Verktøyet skal stå under «Site tools». Før hvilket
   grensesnitt som virket (`document.modelContext` eller `window.toolManager`). Kan
   appen ikke åpne den lokale adressen, eller har kontoen ikke site tools, føres
   det som resultat (AK8 i saken).
 - **Chrome:** slå på `chrome://flags/#enable-webmcp-testing`, start Chrome på nytt,
   og installer utvidelsen «Model Context Tool Inspector». Åpne forsiden eller
   `/sok`; utvidelsen viser verktøyet og kan kalle det (for eksempel med
-  `{"query": "honning"}`).
+  `{"query": "honning"}` på Rett fra Bonden eller `{"query": "testopplevelse"}` på
+  Opplevagent).
 
 ## Hva som ligger i testdataene
 
