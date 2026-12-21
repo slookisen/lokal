@@ -57926,3 +57926,25 @@ runSerial(async () => {
     failures.push("rfb-webmcp: unexpected error: " + String(err?.message || err));
   }
 });
+
+// WebMCP trial, Opplevagent (A2A dev-request 2026-12-21-webmcp-forsok-
+// leseverktoy-for-sok-paa-nettsidene, S3 + S4), behind OPPLEVAGENT_WEBMCP_ENABLED:
+// the shared module with Opplevagent's tool, the pages with the switch off and
+// on, the endpoint against /sok for «fjord», no conversation, the 'webmcp'
+// channel for experiences. Own :memory: databases and loopback server; sets
+// and restores the switch.
+runSerial(async () => {
+  console.log("\n── WebMCP (Opplevagent): one read-only search tool, same experiences as /sok ──");
+  try {
+    const { runOpplevagentWebMcpTests } = require("../src/routes/opplevagent-webmcp.test") as
+      typeof import("../src/routes/opplevagent-webmcp.test");
+    const r = await runOpplevagentWebMcpTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("opplevagent-webmcp: " + f);
+    console.log(`  opplevagent-webmcp: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("opplevagent-webmcp: unexpected error: " + String(err?.message || err));
+  }
+});

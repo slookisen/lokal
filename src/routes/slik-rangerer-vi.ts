@@ -482,8 +482,12 @@ export const RANKING_CODE_DOCUMENTED = {
     ],
     pageCalls: [
       "const sortDistance = hasGeo && String(req.query.sort ?? \"\") === \"distance\";",
-      "rows = searchPublishedExperiences(q, 60);",
+      "rows = runOpplevagentSokTextSearch(q);",
       "rows = listPublishedExperiences({}, 60, 0);",
+      // runOpplevagentSokTextSearch() (services/experience-store.ts): /sok's free-text search, moved out of the handler
+      // unchanged and also called by the WebMCP tool's endpoint (A2A dev-request 2026-12-21-webmcp-forsok-…, S3).
+      "return searchPublishedExperiences(q, OPPLEVAGENT_SOK_TEXT_LIMIT);",
+      "export const OPPLEVAGENT_SOK_TEXT_LIMIT = 60;",
     ],
     pageSorts: [
       ".sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, \"nb\"))",
@@ -555,6 +559,9 @@ export const RANKING_CODE_DOCUMENTED = {
     { file: "routes/experiences-seo.ts", start: "function resolvePlaceGeoSort(", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/experiences-seo.ts", start: "router.get(\"/sok\")", reorders: ["rows = [...rows].sort((a, b) => { const da = distanceMap.get(a.slug)?.distance_km; const db = distanceMap.get(b.slug)?.distance_km; if (da == null && db == null) return 0; if (da == null) return 1; if (db == null) return -1; return da - db; })"], orderBys: [], paymentWords: ["boost","boosted"] },
     { file: "routes/experiences-seo.ts", start: "router.get(\"/for-tilbydere/finn\")", reorders: [], orderBys: [], paymentWords: [] },
+    // The WebMCP tool's endpoint: calls runOpplevagentSokTextSearch() (services/experience-store.ts, the free-text search of
+    // Opplevagent's GET /sok) and only cuts the list to the tool's `limit` (A2A dev-request 2026-12-21-webmcp-forsok-…, S3).
+    { file: "routes/opplevagent-webmcp.ts", start: "export async function opplevagentWebMcpSearch(req: Request, res: Response, next: NextFunction): Promise<void> {", reorders: [], orderBys: [], paymentWords: [] },
   ],
   /**
    * The functions that rank, each as a fingerprint of its code (comments removed, white space collapsed).
@@ -620,6 +627,7 @@ export const RANKING_CODE_DOCUMENTED = {
     "routes/experiences-seo.ts: function resolvePlaceGeoSort(: e3b0c44298fc1c14",
     "routes/experiences-seo.ts: router.get(\"/sok\"): 1d578f0d94aa3490",
     "routes/experiences-seo.ts: router.get(\"/for-tilbydere/finn\"): 70f2ff150c71410b",
+    "routes/opplevagent-webmcp.ts: export async function opplevagentWebMcpSearch(req: Request, : 82887440d93ba538",
   ],
   /** The files that import services/billing-service.ts (p-14). */
   billingServiceImporters: ["routes/admin-billing.ts"],
@@ -673,6 +681,7 @@ export const RANKING_CODE_DOCUMENTED = {
     "routes/marketplace-catalog.ts",
     "routes/marketplace.ts",
     "routes/mcp.ts",
+    "routes/opplevagent-webmcp.ts",
     "routes/opplevelser.ts",
     "routes/rfb-webmcp.ts",
     "routes/seo.ts",
