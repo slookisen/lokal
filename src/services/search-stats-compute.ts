@@ -29,6 +29,12 @@ export interface QueryStats {
    */
   byChannel?: { web: number; api: number; mcp: number; a2a: number; ai: number };
   botQueries?: number;
+  /**
+   * Calls from the sites' WebMCP search tools (protocol 'webmcp', A2A
+   * dev-request 2026-12-21-webmcp-forsok-…, S4), owner and bots excluded.
+   * Counted apart: not in byChannel, totalQueries or topSearchTerms. Absent when 0.
+   */
+  webmcpQueries?: number;
   /** AI agents' lookups over MCP data tools and countable A2A requests (computeAiLookups, S7). */
   aiLookups?: AiLookups;
 }
@@ -110,7 +116,12 @@ export function computeQueryStats(
     WHERE ${timeSql}${V}
     GROUP BY 1, is_owner, bot, assistant
   `).all(...tp, ...vp) as Array<{ protocol: string; is_owner: number | null; bot: number; assistant: number; n: number }>;
+  let webmcpQueries = 0;
   for (const r of rows) {
+    if (r.protocol === "webmcp") {
+      if (r.is_owner !== 1 && !r.bot) webmcpQueries += r.n;
+      continue;
+    }
     if (r.is_owner === 1) { ownerQueries += r.n; continue; }
     if (r.bot) { botQueries += r.n; continue; }
     if (r.assistant) { byChannel.ai += r.n; continue; }
@@ -153,6 +164,7 @@ export function computeQueryStats(
       AND (is_owner IS NULL OR is_owner = 0)
       AND NOT ${isBot}
       AND query IS NOT NULL AND LENGTH(TRIM(query)) >= 2 AND TRIM(query) NOT LIKE '[%'
+      AND ${proto} != 'webmcp'
     GROUP BY trim(query)
   `).all(...tp, ...vp) as Array<{ query: string; count: number }>) {
     const k = r.query.toLocaleLowerCase("nb-NO");
@@ -170,6 +182,7 @@ export function computeQueryStats(
     topSearchTerms,
     byChannel,
     botQueries,
+    ...(webmcpQueries ? { webmcpQueries } : {}),
     aiLookups: computeAiLookups(db, hoursBack, vertical, nowMs, opts),
   };
 }

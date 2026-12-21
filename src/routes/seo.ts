@@ -66,6 +66,8 @@ import { generalLimiter } from "../middleware/security";
 import { geocodingService } from "../services/geocoding-service";
 import { analyticsService, parseUserAgent, getVerticalFromHost } from "../services/analytics-service";
 import { readSearchText, geocodeSearchPlace, discoveryQueryOf, outsideNorwayText, noProductMatchText } from "../services/rfb-search-reading";
+import { runSokSearch } from "../services/rfb-sok-search";
+import { rfbWebMcpScriptTags } from "../services/webmcp-flags";
 import { isValidLatLng, resolveSearchRadiusKm, formatPlaceLabel } from "../utils/geo-query";
 import { capFreeText } from "../utils/free-text";
 import { getDb } from "../database/init";
@@ -1051,7 +1053,13 @@ export function shell(
   content: string,
   extra?: { canonical?: string; jsonLd?: object | object[]; extraCss?: string; lang?: Lang; pathForAlternate?: string; robots?: string; alternateUrls?: { no: string; en: string };
     /** S2c-2 (visibility.english off): no EN hreflang alternate and no EN switcher link. */
-    noEnglish?: boolean }
+    noEnglish?: boolean;
+    /**
+     * The WebMCP producer search tool (A2A dev-request 2026-12-21-webmcp-forsok-…):
+     * the front page and /sok pass true. Adds the two script tags only while
+     * RFB_WEBMCP_ENABLED is on; off, the page is byte for byte as before.
+     */
+    webmcp?: boolean }
 ): string {
   const lang: Lang = extra?.lang || "no";
   const canonicalUrl = extra?.canonical || BASE_URL;
@@ -1150,7 +1158,7 @@ export function shell(
   <link rel="manifest" href="/manifest.json">
   <meta name="theme-color" content="#2D5016">
   <script>if('serviceWorker' in navigator&&!/finn-tannlege\.com|opplevagent\.no/.test(location.hostname)){window.addEventListener('load',function(){navigator.serviceWorker.register('/sw.js').catch(function(){});});}</script>
-  <script defer src="/install-prompt.js"></script>
+  <script defer src="/install-prompt.js"></script>${extra?.webmcp ? rfbWebMcpScriptTags() : ""}
   <title>${escapeHtml(title)}</title>
   <meta name="description" content="${escapeHtml(description)}">
   <link rel="canonical" href="${canonicalUrl}">
@@ -2304,7 +2312,7 @@ router.get("/", (req: Request, res: Response) => {
         t(lang, "home.title"),
         t(lang, "home.description", { count: totalAgents }),
         v2Content,
-        { canonical: BASE_URL + (lang === "en" ? "/en" : ""), jsonLd: [jsonLd, orgJsonLd], extraCss: LANDING_CSS + (v2FaqHtml ? RFB_FRONT_FAQ_CSS : "") + RFB_FORSIDE_V2_CSS, lang, pathForAlternate: "/" }
+        { canonical: BASE_URL + (lang === "en" ? "/en" : ""), jsonLd: [jsonLd, orgJsonLd], extraCss: LANDING_CSS + (v2FaqHtml ? RFB_FRONT_FAQ_CSS : "") + RFB_FORSIDE_V2_CSS, lang, pathForAlternate: "/", webmcp: true }
       ));
       return;
     }
@@ -2452,7 +2460,7 @@ ${umbrellaSectionHtml}
       t(lang, "home.title"),
       t(lang, "home.description", { count: totalAgents }),
       content,
-      { canonical: BASE_URL + (lang === "en" ? "/en" : ""), jsonLd: [jsonLd, orgJsonLd], extraCss: frontFaqHtml ? LANDING_CSS + RFB_FRONT_FAQ_CSS : LANDING_CSS, lang, pathForAlternate: "/" }
+      { canonical: BASE_URL + (lang === "en" ? "/en" : ""), jsonLd: [jsonLd, orgJsonLd], extraCss: frontFaqHtml ? LANDING_CSS + RFB_FRONT_FAQ_CSS : LANDING_CSS, lang, pathForAlternate: "/", webmcp: true }
     ));
   } catch (err) {
     console.error("SEO / error:", err);
@@ -2590,7 +2598,7 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
           button: t(lang, "home.search_btn"),
           browseHtml: rfbBrowseSectionsHtml(lang),
         }),
-        { canonical: BASE_URL + localizedPath("/sok", lang), extraCss: SEARCH_CSS + V2_BROWSE_CSS + V2_SEARCH_CSS, lang, pathForAlternate: "/sok" },
+        { canonical: BASE_URL + localizedPath("/sok", lang), extraCss: SEARCH_CSS + V2_BROWSE_CSS + V2_SEARCH_CSS, lang, pathForAlternate: "/sok", webmcp: true },
       ));
       return;
     }
@@ -2631,107 +2639,35 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
 
   try {
     const heleNorge = req.query.heleNorge === "true";
-    // Slice I-AA (dev-request 2026-10-17-integrasjonstest-oppfolging): read as
-    // MCP lokal_search reads it (services/rfb-search-reading.ts): a place
-    // outside Norway gets no producers («cheese in Stockholm» listed Norwegian
-    // dairies), and the place in the text is geocoded as before (e.g.
-    // "honning oslo" → Oslo coords), unless the visitor's position or «hele
-    // Norge» decides the area.
-    const { outsideNorway, parsed } = readSearchText(q);
-    const proximityIntent = !outsideNorway && !!(parsed as any)._proximityIntent;
-    let geoPlaceLabel: string | undefined;
-
-    if (!outsideNorway && !heleNorge) {
-      if (hasBrowserCoords) {
-        parsed.location = { lat: frontendLat, lng: frontendLng };
-        parsed.maxDistanceKm = searchRadiusKm;
-        geoPlaceLabel = lang === "en" ? "your location" : "din posisjon";
-      } else if (q) {
-        const place = await geocodeSearchPlace(parsed, q);
-        if (place) geoPlaceLabel = formatPlaceLabel(place.name);
-      }
-    }
-
-    // fix 0e — the user asked for "near me" but gave us no position. The page
-    // triggers the browser geolocation prompt instead of quietly answering a
-    // different question with a nationwide trust-ranked list.
-    const needsLocation = proximityIntent && !parsed.location && !heleNorge;
-
-    // Preserve internal fields through Zod parsing (Zod strips unknown keys):
-    // discoveryQueryOf puts the parser's words back on every query below.
-    // _nameQuery is critical: when present, discover() returns name-matched
-    // agents anywhere in Norway and skips geo. Without this re-attach, /sok
-    // silently fell back to geo-rank fallback and surfaced unrelated nearby
-    // producers when the user typed a producer name not present locally.
-    // Slice I-AA: _unknownTerms too, so discover() step 3c looks the words
-    // up in the product names: «kransekake» showed the standard list.
-    const nameQuery = (parsed as any)._nameQuery as string | undefined;
-    const query = discoveryQueryOf(parsed, { limit: 30, offset: 0 });
-
-    // REVIEW FOLLOW-UP B1: same out-param as /api/marketplace/search —
-    // discover() can widen a NAME search past our radius by itself, and the
-    // ladder below never runs in that case (wasNameMatch short-circuits it).
-    const discoverMeta: DiscoverMeta = {};
     // Slice I-Z: our own traffic, probes and spam see the same page but raise
     // no discovery counter, and the conversation below is stored as theirs
     // (search-tracking.ts searchTrafficClass).
     const requestMeta = buildRequestMeta(req);
     const trafficClass = searchTrafficClass({ meta: requestMeta, text: q });
     const trackDiscovery = trafficClass === "external";
-    // Slice I-AA: a page whose unknown words match no product name
-    // (meta.unmatchedTerms) is the producers near the place, not results: it
-    // is shown as none, so the ladder below widens as for an empty page, and
-    // it is not counted as discovered. unmatchedTerms is the last step's.
-    const search = (stepQuery: typeof query, meta: DiscoverMeta) => {
-      const found = marketplaceRegistry.discover(stepQuery, meta, { trackDiscovery, countUnmatched: false });
-      return meta.unmatchedTerms ? [] : found;
-    };
-    let results = outsideNorway ? [] : search(query, discoverMeta);
-    let unmatchedTerms = discoverMeta.unmatchedTerms;
-
-    // If discover returned name-matched results (relevanceScore≥0.9 +
-    // matchReasons starts with "Navnematch"), don't run the geo-fallback —
-    // we already have the user's actual target. Mirrors /api/marketplace/search.
-    const wasNameMatch = !!nameQuery && results.length > 0 &&
-      results[0]?.matchReasons?.some((r: string) => r.startsWith("Navnematch"));
-
-    // Auto-expanding radius if too few results.
-    // Skip entirely when the first pass was a name match — name matches are
-    // exact targets the user typed; widening geo would dilute them with
-    // unrelated nearby producers (the bug Daniel hit on 2026-04-30 with
-    // "Erga Gårdsutsalg": 7 random Trondheim hits instead of the 1 in Kleppe).
-    const MIN_RESULTS = 3;
-    let geoDropped = !!discoverMeta.geoRelaxed;
-    // dev-request 2026-09-06-rfb-sok-adjektiv-tags-er-hardt-filter: seeded
-    // from the first call, but RE-CAPTURED at every ladder step below — see
-    // the matching comment in /api/marketplace/search (marketplace.ts) for
-    // why a stale first-call flag is wrong once the ladder actually widens.
-    // Slice I-AA: a tag dropped for a page shown as none is no news.
-    let tagsDropped = !unmatchedTerms && !!discoverMeta.tagsRelaxed;
-    let appliedRadiusKm = parsed.maxDistanceKm;
-    if (parsed.location && results.length < MIN_RESULTS && !heleNorge && !wasNameMatch) {
-      // REVIEW FOLLOW-UP item 6: only ever WIDEN. This ladder is fixed at
-      // [50,100,200], so a user who picked 100 km in the new radius control was
-      // silently narrowed to 50 km on the first step. /api/marketplace/search
-      // already got this guard; /sok is where the control actually lives.
-      const steps = [50, 100, 200].filter((r) => r > (parsed.maxDistanceKm ?? 0));
-      for (const radius of steps) {
-        if (results.length >= MIN_RESULTS) break;
-        const expandedMeta: DiscoverMeta = {};
-        results = search(discoveryQueryOf(parsed, { maxDistanceKm: radius, limit: 30, offset: 0 }), expandedMeta);
-        unmatchedTerms = expandedMeta.unmatchedTerms;
-        appliedRadiusKm = radius;
-        tagsDropped = !unmatchedTerms && !!expandedMeta.tagsRelaxed;
-      }
-      if (results.length < MIN_RESULTS) {
-        const noGeoMeta: DiscoverMeta = {};
-        results = search(discoveryQueryOf(parsed, { location: undefined, maxDistanceKm: undefined, limit: 30, offset: 0 }), noGeoMeta);
-        unmatchedTerms = noGeoMeta.unmatchedTerms;
-        geoDropped = true;
-        tagsDropped = !unmatchedTerms && !!noGeoMeta.tagsRelaxed;
-      }
+    // The search itself (reading, place, discover() and the widening ladder)
+    // is runSokSearch() (services/rfb-sok-search.ts), shared with the WebMCP
+    // search tool's endpoint (routes/rfb-webmcp.ts) so both give the same
+    // producers in the same order.
+    const sok = await runSokSearch({
+      q,
+      coords: hasBrowserCoords ? { lat: frontendLat, lng: frontendLng } : null,
+      radiusKm: searchRadiusKm,
+      heleNorge,
+      trackDiscovery,
+    });
+    const { outsideNorway, parsed, proximityIntent, nameQuery, unmatchedTerms, geoDropped, tagsDropped, appliedRadiusKm } = sok;
+    const results = sok.results;
+    let geoPlaceLabel: string | undefined;
+    if (!outsideNorway && !heleNorge) {
+      if (hasBrowserCoords) geoPlaceLabel = lang === "en" ? "your location" : "din posisjon";
+      else if (sok.place) geoPlaceLabel = formatPlaceLabel(sok.place.name);
     }
-    if (geoDropped) appliedRadiusKm = undefined;
+
+    // fix 0e — the user asked for "near me" but gave us no position. The page
+    // triggers the browser geolocation prompt instead of quietly answering a
+    // different question with a nationwide trust-ranked list.
+    const needsLocation = proximityIntent && !parsed.location && !heleNorge;
 
     // dev-request 2026-07-25 fix 0b: once the geo filter has been dropped, the
     // page may not keep claiming «Resultater filtrert etter sted» — it says
@@ -3015,7 +2951,7 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
       // noindex: /sok?q= is an unbounded query space — GSC 2026-07 showed ~1k
       // of these stuck in "crawled, not indexed". follow keeps link equity
       // flowing to the producer pages listed in the results.
-      { canonical: `${BASE_URL}${localizedPath("/sok", lang)}?q=${encodeURIComponent(q)}`, extraCss: SEARCH_CSS + (v2BrowseHtml ? V2_BROWSE_CSS + V2_SEARCH_CSS : ""), lang, pathForAlternate: `/sok?q=${encodeURIComponent(q)}`, robots: "noindex, follow" }
+      { canonical: `${BASE_URL}${localizedPath("/sok", lang)}?q=${encodeURIComponent(q)}`, extraCss: SEARCH_CSS + (v2BrowseHtml ? V2_BROWSE_CSS + V2_SEARCH_CSS : ""), lang, pathForAlternate: `/sok?q=${encodeURIComponent(q)}`, robots: "noindex, follow", webmcp: true }
     ));
   } catch (err) {
     console.error("SEO /sok error:", err);

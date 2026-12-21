@@ -55,6 +55,7 @@ import { mcpIpEmergencyBrakeLimiter, mcpPrimaryLimiter, mcpCartToolLimiter } fro
 import { installClientIp, resolveClientIpConfig } from "./middleware/client-ip";
 import { installClientHeaders, resolveClientHeadersConfig } from "./middleware/client-headers";
 import seoRoutes, { rfbProfileRequestPage } from "./routes/seo";
+import rfbWebMcpRoutes from "./routes/rfb-webmcp";
 import rfbAiSjekkRoutes, { serveSelgerWithFlags } from "./routes/rfb-ai-sjekk";
 import { adminProfileRequestsRouter, createProfileRequestsRouter } from "./routes/profile-requests";
 import discoveryRoutes from "./routes/discovery";
@@ -824,6 +825,11 @@ app.use("/api/marketplace", marketplaceRoutes);
 app.use("/api/marketplace/catalog", marketplaceCatalogRouter);
 // Phase 1: cart + order REST routes
 app.use("/api/marketplace", cartRouter);
+// WebMCP trial (A2A dev-request 2026-12-21-webmcp-forsok-leseverktoy-for-sok-
+// paa-nettsidene): GET /api/webmcp/rfb/sok, the JSON of the producer search
+// tool on the front page and /sok. RFB_WEBMCP_ENABLED off (default), or
+// another site's host → falls through to 404. See routes/rfb-webmcp.ts.
+app.use("/", rfbWebMcpRoutes);
 // dev-request 2026-07-13-pilot-ordre-loop: tokenized producer order confirm
 // page (PRG). The confirm_token arrives only in the seller-notification
 // email — GET renders, POST transitions.

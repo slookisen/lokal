@@ -182,7 +182,7 @@ function paidNamesIn(code: string): string[] {
 }
 
 /** What puts a file on the path of a search or a list: a call of one of these, or the trust score by name. */
-const RANKING_PATH_MARKS = ["marketplaceRegistry.discover(", ".getActiveAgents(", "findOffers(", "discoverExperiences(", "discoverExperiencesRelaxed(", "searchPublishedExperiences(",
+const RANKING_PATH_MARKS = ["marketplaceRegistry.discover(", "runSokSearch(", ".getActiveAgents(", "findOffers(", "discoverExperiences(", "discoverExperiencesRelaxed(", "searchPublishedExperiences(",
   "listPublishedExperiences(", "searchGardssalgProviders(", "searchGardssalgProvidersByQuery(", "listGardssalgProviders(", "getRelatedPublishedExperiences(", "rowToAgent(", "trust_score"];
 
 function paymentWordIn(code: string): string | null {
@@ -242,12 +242,14 @@ function handlersCalling(src: string, calls: string[]): Array<{ start: string; c
 
 /** The files AI assistants and other programs search through. */
 const ENTRY_FILES = ["routes/mcp.ts", "routes/a2a.ts", "routes/marketplace.ts", "routes/experiences-mcp.ts", "routes/experiences-a2a.ts"];
-const RFB_SEARCH = ["marketplaceRegistry.discover("];
+// runSokSearch() (services/rfb-sok-search.ts) is the search of GET /sok, also called by the WebMCP tool's endpoint.
+const RFB_SEARCH = ["marketplaceRegistry.discover(", "runSokSearch("];
 const OA_SEARCH = ["discoverExperiences(", "discoverExperiencesRelaxed(", "searchGardssalgProviders("];
 const OA_WEB_SEARCH = ["discoverExperiences(", "searchPublishedExperiences(", "searchGardssalgProvidersByQuery(", "listGardssalgProviders(", "listPublishedExperiences("];
 /** Every file where a search function of the page is called, with the functions it is called by name. */
 const SEARCH_CALLERS: Array<[string, string[]]> = [
   ["routes/mcp.ts", RFB_SEARCH], ["routes/a2a.ts", RFB_SEARCH], ["routes/marketplace.ts", RFB_SEARCH], ["routes/seo.ts", RFB_SEARCH],
+  ["services/rfb-sok-search.ts", RFB_SEARCH], ["routes/rfb-webmcp.ts", RFB_SEARCH],
   ["routes/experiences-mcp.ts", OA_SEARCH], ["routes/experiences-a2a.ts", OA_SEARCH], ["routes/opplevelser.ts", OA_SEARCH],
   ["routes/experiences-seo.ts", OA_WEB_SEARCH],
 ];

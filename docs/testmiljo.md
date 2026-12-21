@@ -132,6 +132,30 @@ prod til portalene er sjekket. Ordlyden er godkjent av Daniel 18.12.2026.
   før. I prod skal dette flagget ikke på før portalene til ChatGPT og Claude er
   sjekket (akseptkriterium 5 i saken).
 
+## WebMCP-forsøket (søkeverktøy på nettsiden)
+
+`RFB_WEBMCP_ENABLED=1` står i «UNDER TEST»-blokken (av i prod; Daniel slår det
+på med en egen flagg-PR). Da tilbyr forsiden og `/sok` på Rett fra Bonden (norsk
+og `/en`) ett leseverktøy, `search_producers`, til en KI-assistent i nettleseren.
+Verktøyet gir de samme produsentene, i samme rekkefølge, som søkesiden gir for de
+samme ordene, uten e-post, telefon eller adresse, og det åpner ingen samtale.
+Svaret kommer fra <http://rettfrabonden.localhost:3100/api/webmcp/rfb/sok?q=honning>,
+som kan åpnes rett i nettleseren. Kallene logges som egen kilde `webmcp` i
+`analytics_queries`. Med flagget av svarer ruten og de to skriptene 404, og sidene
+er som før.
+
+Slik ses verktøyet:
+
+- **ChatGPTs skrivebordsapp:** åpne <http://rettfrabonden.localhost:3100/sok> i
+  appens innebygde nettleser. Verktøyet skal stå under «Site tools». Før hvilket
+  grensesnitt som virket (`document.modelContext` eller `window.toolManager`). Kan
+  appen ikke åpne den lokale adressen, eller har kontoen ikke site tools, føres
+  det som resultat (AK8 i saken).
+- **Chrome:** slå på `chrome://flags/#enable-webmcp-testing`, start Chrome på nytt,
+  og installer utvidelsen «Model Context Tool Inspector». Åpne forsiden eller
+  `/sok`; utvidelsen viser verktøyet og kan kalle det (for eksempel med
+  `{"query": "honning"}`).
+
 ## Hva som ligger i testdataene
 
 Alle e-postadresser er på `.invalid`-domener, alle navn er oppdiktet
