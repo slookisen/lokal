@@ -177,8 +177,10 @@ forblir kommende).
   (honning, brød, kjøtt, egg, grønnsaker, urter, fenalår), og i testmiljøet står
   i tillegg spørsmålet fra den seedede samtalen på den, så delen kan ses her. Et
   søk du selv gjør, blir en samtale, men kommer ikke på forsiden uten å stå på
-  lista. Søker du på ett av de sju ordene, viser forsiden søket ditt. Den engelske forsiden (`/en`) har ikke del 2: spørsmål og svar er på
-  norsk. Med
+  lista. Søker du på ett av de sju ordene, viser forsiden søket ditt når søket
+  gir treff og du ikke er logget inn som eier (da telles søket som internt).
+  Testdataene har ingen produsent med urter. Den engelske forsiden (`/en`) har
+  ikke del 2: spørsmål og svar er på norsk. Med
   `RFB_FORSIDE_V2_ENABLED=1` (i «UNDER TEST»-blokken) viser forsiden søk og én
   tallinje, spørsmålet, de tre eierverifiserte testgårdene og produsentbåndet.
   Byttet fra dag til dag ses først med flere enn seks verifiserte, og er prøvd
