@@ -476,9 +476,10 @@ export async function runTestmiljoCiTests(opts: { log?: boolean } = {}): Promise
     const fileEnv = parseEnvFile(fs.readFileSync(ENV_FILE, "utf8"));
     // The owner dashboards are on through testmiljo.env's «UNDER TEST» block,
     // whose allowlist must name exactly the seeded owners (fixed ids).
-    // The owner with a withheld badge (3b below) is left off the list on purpose:
-    // without «Mine valg» its portal page keeps the «Bestillinger» card, which is
-    // where the text about the withheld badge is shown (tmci-8b).
+    // The owners with a withheld or declined badge (3b below) are left off the
+    // list on purpose: without «Mine valg» their portal page keeps the
+    // «Bestillinger» card, which is where the text about the badge is shown
+    // (tmci-8b, tmci-8c).
     const withheldSql = `SELECT a.id AS v FROM agents a JOIN agent_claims c ON c.agent_id = a.id
       WHERE a.id = ? AND c.status = 'verified' AND c.recommendation = 'farm_email_free_mail'
         AND COALESCE(a.is_verified, 0) = 0 AND COALESCE(a.order_notifications_opt_in, 0) = 0`;

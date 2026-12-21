@@ -461,7 +461,7 @@ function seedRfb(db: BetterSqlite3.Database): void {
         // The seeded address is .invalid (no real mailbox); the recommendation
         // records the free-mail rule-1 route the owner took (punkt 4 A).
         ...(a.badgeWithheld ? { recommendation: "farm_email_free_mail" } : {}),
-        ...(a.badgeDeclined ? { badge_declined_at: baseMinus(1), badge_decline_note: "Testavslag (oppdiktet)" } : {}),
+        ...(a.badgeWithheld && a.badgeDeclined ? { badge_declined_at: baseMinus(1), badge_decline_note: "Testavslag (oppdiktet)" } : {}),
       });
     }
   }

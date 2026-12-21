@@ -182,8 +182,8 @@ forblir kommende).
   eieren står med vilje ikke i `OWNER_FEATURES_ALLOWED_SUBJECTS`: uten «Mine valg»
   viser `/eier/<id>/portal` kortet «Bestillinger» med teksten om at merket kommer
   når gården er bekreftet · eier med avslått merke («Testgården Avslått»: som
-  over, men en admin har avslått merket, `badge_declined_at` satt), heller ikke i
-  `OWNER_FEATURES_ALLOWED_SUBJECTS`; kortet «Bestillinger» ber om lenke til
+  over, men en admin har avslått merket, `badge_declined_at` satt, så den står ikke
+  lenger i admin-køen), heller ikke i `OWNER_FEATURES_ALLOWED_SUBJECTS`; kortet «Bestillinger» ber om lenke til
   nettsiden eller org.nr.
 - **Opplevagent gårdssalg** (`experiences.db`): produsent uten eier («Testsideriet
   Uteneier», med 5 AI-treff i `lokal.db`, der tallene for alle sidene ligger) · eier uten
