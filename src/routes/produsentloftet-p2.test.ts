@@ -547,17 +547,20 @@ export async function runProdusentloftetP2Tests(opts: { log?: boolean } = {}): P
         same(new Set(real.map((e) => reviewedMod.reviewedQuestionKey(e.question))).size, real.length, "p20-13: no question stands twice on the list");
         same([reviewedMod.reviewedQuestionKey("  Egg  i   HAMAR ? "), reviewedMod.reviewedQuestionKey("egg i hamar"), reviewedMod.reviewedQuestionKey("egg? i hamar")], ["egg i hamar", "egg i hamar", "egg? i hamar"],
           "p20-14: the list compares without capitals, runs of spaces and a question mark at the end, and nothing else");
-        // The list starts empty, and the local test environment alone adds the question its seeded conversation asks.
-        same(real.length, 0, "p20-14b: the list that ships is empty until a first list has been read through and merged");
+        // The list that ships: the seven questions Daniel read word for word on 2026-12-21. A new entry is
+        // written here too, in the pull request that shows it. The local test environment alone adds the
+        // question its seeded conversation asks.
+        const shipped = ["honning", "brød", "kjøtt", "egg", "grønnsaker", "urter", "fenalår"];
+        same(real.map((e) => reviewedMod.reviewedQuestionKey(e.question)), shipped, "p20-14b: the list that ships holds the questions that have been read through, and no other (seven, 2026-12-21)");
         const tq = reviewedMod.TESTMILJO_FRONT_PAGE_QUESTION;
         same([[...reviewedMod.reviewedQuestionKeys(undefined, {} as NodeJS.ProcessEnv)], [...reviewedMod.reviewedQuestionKeys(undefined, { TESTMILJO: "1" } as NodeJS.ProcessEnv)]],
           [[...listed.map((e) => reviewedMod.reviewedQuestionKey(e.question)).filter((k, i, all) => all.indexOf(k) === i)], [...listed.map((e) => reviewedMod.reviewedQuestionKey(e.question)).filter((k, i, all) => all.indexOf(k) === i)]],
           "p20-14c: a list set by a test is read as it is, in the test environment too");
         reviewedMod.__setReviewedFrontPageQuestionsForTesting(null);
-        same([[...reviewedMod.reviewedQuestionKeys(undefined, {} as NodeJS.ProcessEnv)], [...reviewedMod.reviewedQuestionKeys(undefined, { TESTMILJO: "1" } as NodeJS.ProcessEnv)]], [[], [reviewedMod.reviewedQuestionKey(tq)]],
-          "p20-14d: the list that ships: empty, and in the local test environment the seeded question alone");
+        same([[...reviewedMod.reviewedQuestionKeys(undefined, {} as NodeJS.ProcessEnv)], [...reviewedMod.reviewedQuestionKeys(undefined, { TESTMILJO: "1" } as NodeJS.ProcessEnv)]], [shipped, [...shipped, reviewedMod.reviewedQuestionKey(tq)]],
+          "p20-14d: the list that ships is read as it is, and the local test environment adds the seeded question alone");
         for (const env of [{ TESTMILJO: "1", NODE_ENV: "production" }, { TESTMILJO: "1", FLY_APP_NAME: "lokal" }, { TESTMILJO: "1", FLY_MACHINE_ID: "m" }, { TESTMILJO: "true" }, { TESTMILJO: "0" }])
-          same([...reviewedMod.reviewedQuestionKeys(undefined, env as any)], [], `p20-14e: ${JSON.stringify(env)}: no test question (production never gets it, whatever the variable says)`);
+          same([...reviewedMod.reviewedQuestionKeys(undefined, env as any)], shipped, `p20-14e: ${JSON.stringify(env)}: no test question (production never gets it, whatever the variable says)`);
         same([...reviewedMod.reviewedQuestionKeys([{ question: "egg", reviewed: "2026-12-18" }], { TESTMILJO: "1" } as NodeJS.ProcessEnv)], ["egg"], "p20-14f: a list handed in is read as it is");
         reviewedMod.__setReviewedFrontPageQuestionsForTesting(listed);
         ok(seo.frontPageQuestionMayBeShown(tq, () => []) && pub.isPublicQueryTerm(tq, { maxLen: 140, maxWords: 24 })

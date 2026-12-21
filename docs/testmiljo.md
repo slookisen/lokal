@@ -197,10 +197,15 @@ forblir kommende).
   salgskanalen «Gårdsbutikk» og én i «Hjemlevering», så «Bla etter salgskanal»
   på `/sok` viser «2 produsenter» og «1 produsent». Del 2 viser bare spørsmål
   som står på lista i `src/config/forside-ekte-sporsmal.ts` (Daniel 18.12.2026:
-  bare spørsmål som er sett over på forhånd). Lista er tom, og i testmiljøet
-  står spørsmålet fra den seedede samtalen på den, så delen kan ses her. Et søk
-  du selv gjør, blir en samtale, men kommer ikke på forsiden uten å stå på
-  lista. Den engelske forsiden (`/en`) har ikke del 2: spørsmål og svar er på
+  bare spørsmål som er sett over på forhånd). Lista har sju ord fra 21.12.2026
+  (honning, brød, kjøtt, egg, grønnsaker, urter, fenalår), og i testmiljøet står
+  i tillegg spørsmålet fra den seedede samtalen på den, så delen kan ses her. Et
+  søk du selv gjør, blir en samtale, men kommer ikke på forsiden uten å stå på
+  lista. Søker du på ett av de sju ordene, viser forsiden søket ditt når søket
+  gir treff og nettleseren ikke er merket som vår egen (cookien fra
+  `/admin/analytics/mark-owner`; da telles søket som internt). Innlogging som
+  eier av en testgård endrer ikke dette. Testdataene har ingen produsent med
+  urter. Den engelske forsiden (`/en`) har ikke del 2: spørsmål og svar er på
   norsk. Med
   `RFB_FORSIDE_V2_ENABLED=1` (i «UNDER TEST»-blokken) viser forsiden søk og én
   tallinje, spørsmålet, de tre eierverifiserte testgårdene og produsentbåndet.

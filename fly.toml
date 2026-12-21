@@ -501,8 +501,9 @@ primary_region = 'arn'
   #     verified by their owner, a new six every day; the producer band
   #     «Selger du lokal mat?»; questions and answers. «Et ekte spørsmål» is
   #     shown only for a question on the reviewed list in
-  #     src/config/forside-ekte-sporsmal.ts. That list is empty, so the part
-  #     is hidden and the top stands in one centred column. The lines with
+  #     src/config/forside-ekte-sporsmal.ts (seven questions from 2026-12-21).
+  #     While none of them is among the newest conversations the part is
+  #     hidden and the top stands in one centred column. The lines with
   #     «MCP» and «A2A» are gone from the front page, and so is every question
   #     under «Spørsmål og svar» whose question or answer uses «MCP», «A2A»,
   #     «protokoll», «protocol», «agent-kort» or «agent card»
