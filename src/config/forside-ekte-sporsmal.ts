@@ -27,8 +27,19 @@
 // question belongs here when it is plain goods, a place or both, written as
 // a search, and says nothing about a person or a named producer.
 //
-// The list starts empty: nobody but the one who built this has read a first
-// list, so the part is hidden until one is merged.
+// The first list (2026-12-21): seven questions Daniel read word for word that
+// day and said yes to (A2A daniel-responses/2026-12-21-live-produsentloftet-
+// forste-liste-ekte-sporsmal-ja-ga-videre.md; what was read and why, in A2A
+// marketing-drafts/2026-12-21-produsentloftet-forste-liste-ekte-sporsmal.md).
+// They come from the open conversation pages on rettfrabonden.com. Six of
+// them are the words of the front page's own category buttons, so most of
+// the time the part shows a click on one of those; «Fenalår» was typed by a
+// visitor. «frukt», «bær», «fisk» and «meieri» pass the checks too and were
+// left out: the answer the search gave them that day read badly.
+//
+// produsentloftet-p2.test.ts (p20-14b) names the questions on the list, so a
+// new entry is written twice, here and there, in the pull request that shows
+// it.
 
 import { isTestmiljo } from "../testmiljo/guard";
 
@@ -39,13 +50,22 @@ export interface ReviewedFrontPageQuestion {
   reviewed: string;
 }
 
-export const REVIEWED_FRONT_PAGE_QUESTIONS: readonly ReviewedFrontPageQuestion[] = [];
+export const REVIEWED_FRONT_PAGE_QUESTIONS: readonly ReviewedFrontPageQuestion[] = [
+  { question: "honning", reviewed: "2026-12-21" },
+  { question: "brød", reviewed: "2026-12-21" },
+  { question: "kjøtt", reviewed: "2026-12-21" },
+  { question: "egg", reviewed: "2026-12-21" },
+  { question: "grønnsaker", reviewed: "2026-12-21" },
+  { question: "urter", reviewed: "2026-12-21" },
+  { question: "Fenalår", reviewed: "2026-12-21" },
+];
 
 /**
  * The question of the one conversation the local test environment is seeded
  * with (scripts/testmiljo/seed.ts). It is on the list in the test environment
  * only (isTestmiljo() is false in production whatever the environment says),
- * so part 2 can be looked at there while the real list is empty.
+ * so part 2 can be looked at there before anyone has asked one of the real
+ * list's questions.
  */
 export const TESTMILJO_FRONT_PAGE_QUESTION = "poteter i nærheten av Gjøvik";
 
