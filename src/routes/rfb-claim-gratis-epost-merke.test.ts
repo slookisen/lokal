@@ -11,7 +11,11 @@
  *   (AK6b) rule-1 code to the farm's own (non-free-mail) domain → badge 1;
  *   (AK6c) an admin approval (approveClaimReview) of such a claim gives the badge;
  *   (AK6d) owner portal «Bestillinger» card: an owner with a withheld badge
- *          reads why, every other owner's card is byte-identical.
+ *          reads why, every other owner's card is byte-identical;
+ *   (AK6e) finding merke-vurdering-uten-avslag: claim-review-reject on a
+ *          badge_review entry declines the badge — the owner keeps the
+ *          profile and access, the entry leaves the queue, and an approval
+ *          can still give the badge later.
  *
  * Same harness as rfb-claim-domeneregel.test.ts: the real handlers off the
  * routers' stacks, fake req/res, an in-memory DB and a stub mail transporter.
@@ -144,6 +148,7 @@ export async function runRfbClaimGratisEpostMerkeTests(opts: { log?: boolean } =
     const verifyH = handlerOf(marketplaceRouter, "/agents/:id/claim/verify", "post");
     const queueH = handlerOf(adminAgentsRouter, "/claim-review-queue", "get");
     const approveH = handlerOf(adminAgentsRouter, "/claim-review-approve", "post");
+    const rejectH = handlerOf(adminAgentsRouter, "/claim-review-reject", "post");
     const admin = { "x-admin-key": ADMIN };
 
     // ── fixtures ────────────────────────────────────────────────────────
@@ -295,6 +300,113 @@ export async function runRfbClaimGratisEpostMerkeTests(opts: { log?: boolean } =
           "AK6c-q (N1): an older P2 claim does not count when the current owner's claim is an ordinary one");
         eq(knowledgeService.approveClaimReview("bq-n1-old").ok, false, "AK6c-q (N1): … and it cannot be badge-approved");
         ok(ks.CLAIM_REVIEW_QUEUE_LIST_MAX > 0, "AK6c-q: queue cap unchanged");
+      }
+
+      // ══ (AK6e) claim-review-reject on a badge_review entry declines the
+      //    badge: ownership and access kept, entry leaves the queue ═════════
+      {
+        const queue = () => knowledgeService.listClaimReviewQueue();
+        const entryOf = (claimId: string) => queue().entries.find((e) => e.claim_id === claimId);
+        const portal = require("./owner-portal") as typeof import("./owner-portal");
+
+        agent("bd-gmail", "bd.gard@gmail.com");
+        const r = await claim("bd-gmail", { name: "Dina", email: "dina@w.no" });
+        const id = r.body.data.claimId;
+        eq((await verify("bd-gmail", id, codeIn(mails[mails.length - 1]))).status, 200, "AK6e: setup — gmail rule-1 claim verified with the code");
+        eq(entryOf(id)?.kind, "badge_review", "AK6e: setup — the owner is a badge_review entry");
+        const before = claimRow(id);
+        const agentBefore = agentRow("bd-gmail");
+        const total0 = queue().total;
+
+        const m0 = mails.length;
+        const rj = await invoke(rejectH, makeReq({ headers: admin, body: { claimId: id, note: "ikke bekreftet mot Brreg" } }));
+        eq([rj.status, rj.body?.status, rj.body?.badgeOnly, rj.body?.agentId], [200, "badge_declined", true, "bd-gmail"],
+          "AK6e: claim-review-reject on it → 200, status badge_declined, badge only");
+        await new Promise<void>((res) => setTimeout(res, 20));
+        eq(mails.length, m0, "AK6e: … no mail");
+        const after = claimRow(id);
+        eq([after.status, after.claim_token, after.verified_at, after.claimant_email, after.notes],
+          [before.status, before.claim_token, before.verified_at, before.claimant_email, before.notes],
+          "AK6e: the claim stays verified: same token, verified_at, owner address, notes");
+        ok(!!after.badge_declined_at && !Number.isNaN(Date.parse(after.badge_declined_at)), "AK6e: badge_declined_at stamped (ISO)");
+        eq(after.badge_decline_note, "ikke bekreftet mot Brreg", "AK6e: the note is kept in badge_decline_note");
+        eq(agentRow("bd-gmail"), agentBefore, "AK6e: the profile is untouched (is_verified 0, claimed_at, claimed_via, is_vetted)");
+        eq(knowledgeService.createMagicLink("bd.gard@gmail.com").agentId, "bd-gmail", "AK6e: the owner can still log in");
+        eq([entryOf(id), queue().total], [undefined, total0 - 1], "AK6e: the entry leaves the queue and the count drops by one");
+        const q = await invoke(queueH, makeReq({ headers: admin }));
+        ok(!(q.body?.entries ?? []).some((x: any) => x.claim_id === id), "AK6e: … also gone from GET /admin/agents/claim-review-queue");
+        eq(portal.claimBadgeWithheld(db as any, "bd-gmail"), true, "AK6e: the owner portal still says the badge comes when the farm is confirmed");
+        ok(logs.some((l) => l.includes(`[claim-review:badge] badge declined for bd-gmail by admin review of claim ${id}; ownership kept`)), "AK6e: the decline is logged");
+
+        const again = await invoke(rejectH, makeReq({ headers: admin, body: { claimId: id } }));
+        eq([again.status, again.body?.error], [409, "not_pending_review"], "AK6e: a second decline → 409 not_pending_review");
+        eq(claimRow(id).badge_decline_note, "ikke bekreftet mot Brreg", "AK6e: … and the first note is kept");
+
+        const ap = await invoke(approveH, makeReq({ headers: admin, body: { claimId: id } }));
+        eq([ap.status, ap.body?.isVerified, ap.body?.badgeOnly, agentRow("bd-gmail").is_verified], [200, true, true, 1],
+          "AK6e: the admin can still give the badge after a decline");
+
+        // A decline with no note stores NULL.
+        agent("bd-p2", "");
+        db.prepare(`INSERT INTO agent_claims (id, agent_id, claimant_name, claimant_email, verification_method, status, recommendation, created_at, verified_at, code_sent_to)
+                    VALUES ('bd-p2c', 'bd-p2', 'P', 'p@bd-p2.no', 'email', 'verified', 'domain_code_sent', ?, ?, 'p@bd-p2.no')`).run(new Date().toISOString(), new Date().toISOString());
+        const r2 = knowledgeService.rejectClaimReview("bd-p2c");
+        eq([r2.ok, r2.ok && r2.badgeOnly, claimRow("bd-p2c").badge_decline_note, claimRow("bd-p2c").status, agentRow("bd-p2").is_verified],
+          [true, true, null, "verified", 0], "AK6e: a P2 owner's badge can be declined too, without a note");
+
+        // Not a badge_review entry → refused, nothing written.
+        db.prepare(`INSERT INTO agents (id, name, description, provider, contact_email, url, role, api_key, origin, is_vetted)
+                    VALUES ('bd-self', 'Gård bd-self', 'x', 'test', 'r@bd-self.example.test', 'https://bd-self.example.test', 'producer', 'key-bd-self', 'self_registered', 0)`).run();
+        db.prepare(`INSERT INTO agent_claims (id, agent_id, claimant_name, claimant_email, verification_method, status, recommendation, created_at, verified_at)
+                    VALUES ('bd-selfc', 'bd-self', 'S', 's@bd-self.no', 'email', 'verified', 'farm_email_free_mail', ?, ?)`).run(new Date().toISOString(), new Date().toISOString());
+        eq([knowledgeService.rejectClaimReview("bd-selfc"), claimRow("bd-selfc").badge_declined_at, claimRow("bd-selfc").status],
+          [{ ok: false, error: "not_pending_review" }, null, "verified"], "AK6e: a self_registered owner (not listed) → not_pending_review, nothing stamped");
+        const ownClaim = (db.prepare("SELECT id FROM agent_claims WHERE agent_id = 'fm-own' AND status = 'verified'").get() as any).id;
+        const own = await invoke(rejectH, makeReq({ headers: admin, body: { claimId: ownClaim } }));
+        eq([own.status, own.body?.error, claimRow(ownClaim).status, claimRow(ownClaim).badge_declined_at, agentRow("fm-own").is_verified],
+          [409, "not_pending_review", "verified", null, 1], "AK6e: an ordinary verified owner (badge on) → 409, unchanged");
+        eq([knowledgeService.rejectClaimReview("bq-n1-old"), claimRow("bq-n1-old").badge_declined_at],
+          [{ ok: false, error: "not_pending_review" }, null], "AK6e: an older P2 claim behind a newer ordinary owner → not_pending_review");
+
+        // A queued claim (pending_review) is still rejected as before.
+        agent("bd-queued", "");
+        const rq = await claim("bd-queued", { name: "Q", email: "q@bd-queued.no" });
+        const qid = rq.body?.data?.claimId ?? (db.prepare("SELECT id FROM agent_claims WHERE agent_id = 'bd-queued' ORDER BY created_at DESC LIMIT 1").get() as any)?.id;
+        eq(claimRow(qid)?.status, "pending_review", "AK6e: setup — a claim on a profile without a known address is queued");
+        const rqj = await invoke(rejectH, makeReq({ headers: admin, body: { claimId: qid, note: "nei" } }));
+        eq([rqj.status, rqj.body?.status, rqj.body?.badgeOnly, claimRow(qid).status, claimRow(qid).notes, claimRow(qid).badge_declined_at],
+          [200, "rejected", undefined, "rejected", "nei", null], "AK6e: a queued claim is still rejected as before (status rejected, note in notes)");
+
+        // Signed one-click links never decline a badge (reject needs pending_review).
+        const LINK_ENV = ["CLAIM_ACTION_LINK_SECRET", "CLAIM_ACTION_LINKS_ENABLED"] as const;
+        const savedLinkEnv = LINK_ENV.map((k) => process.env[k]);
+        process.env.CLAIM_ACTION_LINK_SECRET = "rfb-claim-gratis-epost-merke-link-secret-0123456789";
+        process.env.CLAIM_ACTION_LINKS_ENABLED = "true";
+        try {
+          const cal = require("../services/claim-action-link") as typeof import("../services/claim-action-link");
+          agent("bd-link", "bd.link@gmail.com");
+          const now = new Date().toISOString();
+          db.prepare(`INSERT INTO agent_claims (id, agent_id, claimant_name, claimant_email, verification_method, status, recommendation, created_at, verified_at)
+                      VALUES ('bd-linkc', 'bd-link', 'L', 'bd.link@gmail.com', 'email', 'verified', 'farm_email_free_mail', ?, ?)`).run(now, now);
+          eq(entryOf("bd-linkc")?.kind, "badge_review", "AK6e-link: setup — a badge_review entry");
+          const m = cal.createClaimActionLinks("bd-linkc", ["reject"]);
+          eq([m.ok, !m.ok && m.reason], [false, "action_not_valid_for_status"], "AK6e-link: no reject link can be minted for it");
+
+          agent("bd-link2", "bd.link2@gmail.com");
+          db.prepare(`INSERT INTO agent_claims (id, agent_id, claimant_name, claimant_email, verification_method, status, recommendation, created_at)
+                      VALUES ('bd-link2c', 'bd-link2', 'L', 'bd.link2@gmail.com', 'email', 'pending_review', 'farm_email_free_mail', ?)`).run(now);
+          const m2 = cal.createClaimActionLinks("bd-link2c", ["reject"]);
+          ok(m2.ok, "AK6e-link: setup — a reject link minted while the claim was queued");
+          db.prepare("UPDATE agent_claims SET status = 'verified', verified_at = ? WHERE id = 'bd-link2c'").run(now);
+          eq(entryOf("bd-link2c")?.kind, "badge_review", "AK6e-link: setup — the claim is now a badge_review entry");
+          const token = m2.ok ? decodeURIComponent(String(m2.links[0].url).split("?t=")[1]) : "";
+          const red = cal.redeemClaimActionLink(token);
+          const used = db.prepare("SELECT used_at FROM claim_action_links WHERE claim_id = 'bd-link2c'").get() as any;
+          eq([red.state, claimRow("bd-link2c").status, claimRow("bd-link2c").badge_declined_at, used?.used_at ?? null],
+            ["wrong_state", "verified", null, null], "AK6e-link: the old reject link cannot decline the badge, and is not used up");
+        } finally {
+          LINK_ENV.forEach((k, i) => { if (savedLinkEnv[i] === undefined) delete process.env[k]; else process.env[k] = savedLinkEnv[i]; });
+        }
       }
 
       // ══ (AK6c, fix-up r1) the «Ny verifisert produsent» admin notice ══════

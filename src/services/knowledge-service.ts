@@ -2300,10 +2300,11 @@ class KnowledgeService {
    *  `total` waiting in all. Slice 6 (punkt 4 A): also every verified owner
    *  whose badge was withheld (kind "badge_review", reason "badge_withheld",
    *  label «Manuell vurdering av merket») — not a self_registered profile,
-   *  whose badge an approval never sets (quarantine gate). */
+   *  whose badge an approval never sets (quarantine gate), and not one whose
+   *  badge an admin has declined (badge_declined_at, rejectClaimReview). */
   listClaimReviewQueue(limit: number = CLAIM_REVIEW_QUEUE_LIST_MAX): { total: number; entries: ClaimReviewEntry[] } {
     const db = getDb();
-    const badgeWhere = `${badgeWithheldClaimSql("c", "a")} AND COALESCE(a.origin, '') <> 'self_registered'`;
+    const badgeWhere = `${badgeWithheldClaimSql("c", "a")} AND COALESCE(a.origin, '') <> 'self_registered' AND c.badge_declined_at IS NULL`;
     const total = (db.prepare(
       `SELECT (SELECT COUNT(*) FROM agent_claims c JOIN agents a ON a.id = c.agent_id WHERE c.status = 'pending_review')
             + (SELECT COUNT(*) FROM agent_claims c JOIN agents a ON a.id = c.agent_id WHERE ${badgeWhere}) AS n`
@@ -2407,14 +2408,34 @@ class KnowledgeService {
   }
 
   /** Rejects a queued claim: status 'rejected' (with Daniel's note); the
-   *  profile is not touched. */
+   *  profile is not touched.
+   *
+   *  A "badge_review" entry (a verified owner whose «Verifisert» badge was
+   *  withheld, listClaimReviewQueue) is declined instead: the claim stays
+   *  'verified' and the owner keeps the profile, access and sessions; only
+   *  badge_declined_at (+ the note in badge_decline_note) is stamped, so the
+   *  entry leaves the queue (badgeOnly). is_verified is not touched, and an
+   *  admin can still give the badge later (approveClaimReview; the stamp is
+   *  then kept as history). A claim already declined is not_pending_review. */
   rejectClaimReview(claimId: string, note?: string):
-    | { ok: true; agentId: string }
+    | { ok: true; agentId: string; badgeOnly?: true }
     | { ok: false; error: "not_found" | "not_pending_review" } {
     const db = getDb();
     const claim = db.prepare("SELECT agent_id, status FROM agent_claims WHERE id = ?").get(claimId) as
       { agent_id: string; status: string } | undefined;
     if (!claim) return { ok: false, error: "not_found" };
+    if (claim.status === "verified") {
+      const declined = db.prepare(
+        `UPDATE agent_claims SET badge_declined_at = ?, badge_decline_note = ?
+          WHERE id = ? AND badge_declined_at IS NULL
+            AND id IN (SELECT c.id FROM agent_claims c JOIN agents a ON a.id = c.agent_id
+                        WHERE c.id = ? AND ${badgeWithheldClaimSql("c", "a")} AND COALESCE(a.origin, '') <> 'self_registered')`
+      ).run(new Date().toISOString(), note ?? null, claimId, claimId);
+      if (declined.changes === 1) {
+        console.log(`[claim-review:badge] badge declined for ${claim.agent_id} by admin review of claim ${claimId}; ownership kept`);
+        return { ok: true, agentId: claim.agent_id, badgeOnly: true };
+      }
+    }
     if (claim.status !== "pending_review") return { ok: false, error: "not_pending_review" };
     db.prepare("UPDATE agent_claims SET status = 'rejected', notes = COALESCE(?, notes) WHERE id = ? AND status = 'pending_review'")
       .run(note ?? null, claimId);
