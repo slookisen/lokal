@@ -2994,6 +2994,10 @@ router.post("/claim-review-approve", async (req: Request, res: Response) => {
 
 // Reject: the claim gets status 'rejected' (optional `note` kept in notes);
 // the profile is not changed. Body: { claimId, note? }.
+// A "badge_review" entry (a verified owner whose badge was withheld) is
+// declined instead: the owner keeps the profile and access, the badge stays
+// off, and the entry leaves the queue (`badgeOnly: true`, status
+// "badge_declined"). claim-review-approve can still give the badge later.
 router.post("/claim-review-reject", (req: Request, res: Response) => {
   if (!requireAdmin(req, res)) return;
   const body = (req.body ?? {}) as { claimId?: unknown; note?: unknown };
@@ -3005,6 +3009,10 @@ router.post("/claim-review-reject", (req: Request, res: Response) => {
   const rejected = applyClaimReject(claimId, body.note as string | undefined);
   if (!rejected.ok) {
     res.status(rejected.error === "not_found" ? 404 : 409).json({ error: rejected.error });
+    return;
+  }
+  if (rejected.badgeOnly) {
+    res.json({ success: true, claimId, agentId: rejected.agentId, status: "badge_declined", badgeOnly: true });
     return;
   }
   res.json({ success: true, claimId, agentId: rejected.agentId, status: "rejected" });

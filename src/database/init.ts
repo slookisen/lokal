@@ -684,7 +684,9 @@ function initSchema(db: Database.Database): void {
       revoke_note TEXT,                           -- The admin's note on the revoke
       request_more_at TEXT,                       -- Eierkrav B3a: when «Be om mer bekreftelse» was last sent to the claimant (ISO-8601; at most once per 24 h)
       request_more_via TEXT,                      -- Eierkrav B3a: 'action_link' | 'admin'
-      request_more_note TEXT                      -- Eierkrav B3a: the admin's optional note (never mailed)
+      request_more_note TEXT,                     -- Eierkrav B3a: the admin's optional note (never mailed)
+      badge_declined_at TEXT,                     -- Withheld badge (slice 6): when an admin declined the «Verifisert» badge for this verified owner (POST /admin/agents/claim-review-reject on a badge_review entry), ISO-8601; ownership is kept
+      badge_decline_note TEXT                     -- The admin's optional note on that decline
     );
 
     -- ════════════════════════════════════════════════════════════
@@ -1799,6 +1801,19 @@ function initSchema(db: Database.Database): void {
   // Additive and idempotent; existing rows keep NULL. A rollback leaves them
   // in place.
   for (const col of ["request_more_at TEXT", "request_more_via TEXT", "request_more_note TEXT"]) {
+    try {
+      db.exec(`ALTER TABLE agent_claims ADD COLUMN ${col}`);
+    } catch {
+      // Column already exists — expected after first migration
+    }
+  }
+  // Withheld badge, decline (dev-request 2026-11-06-rfb-krav-for-portal-og-
+  // okter-ved-eierskifte, finding merke-vurdering-uten-avslag): when an admin
+  // declined the «Verifisert» badge for a verified owner whose badge was
+  // withheld, and the note. The owner keeps the profile; the entry leaves the
+  // admin queue. Additive and idempotent; existing rows keep NULL. A rollback
+  // leaves them in place.
+  for (const col of ["badge_declined_at TEXT", "badge_decline_note TEXT"]) {
     try {
       db.exec(`ALTER TABLE agent_claims ADD COLUMN ${col}`);
     } catch {
