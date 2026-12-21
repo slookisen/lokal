@@ -390,7 +390,7 @@ function errorKindAndSite(err: unknown): string {
  * to tell a listed product from a category label); it is absent when the
  * summary could not be built (no such agent, or a knowledge row that fails).
  */
-interface AgentKnowledgeSummary {
+export interface AgentKnowledgeSummary {
   contact?: any;
   productSummary?: string;
   productsCount: number;
@@ -401,7 +401,7 @@ interface AgentKnowledgeSummary {
 
 // Build contact + product summary for a given agent ID, used by search results.
 // I-F: one row's error leaves its summary out (knowledgeRowOrSkip).
-function getAgentKnowledgeSummary(tool: string, agentId: string, choices?: PublicFieldChoices | null): AgentKnowledgeSummary {
+export function getAgentKnowledgeSummary(tool: string, agentId: string, choices?: PublicFieldChoices | null): AgentKnowledgeSummary {
   return knowledgeRowOrSkip(tool, agentId, { productsCount: 0 }, () => buildAgentKnowledgeSummary(agentId, choices));
 }
 
@@ -801,11 +801,72 @@ export function categoryWordEvidence(
 }
 
 /**
+ * The words a lokal_search result is labelled against (ChatGPT app re-review
+ * 2026-10-03, slices I-W, I-W2 and I-N): the product terms, or — with none —
+ * the category words of the text. Moved out of lokal_search unchanged so the
+ * WebMCP search tool (routes/rfb-webmcp.ts, A2A dev-request
+ * 2026-12-21-webmcp-forsok-leseverktoy-for-sok-paa-nettsidene) labels its
+ * rows by the same rule. `unmatched`: discover() found no product name for
+ * the unknown words (DiscoverMeta.unmatchedTerms).
+ */
+export function searchMatchWords(input: {
+  q: string;
+  parsed: { categories?: string[] } & Record<string, unknown>;
+  discoverMeta: DiscoverMeta;
+  isSpecificQuery: boolean;
+  unmatched: boolean;
+}): { productTerms: string[]; labelWords: string[] } {
+  const { q, parsed, discoverMeta, isSpecificQuery, unmatched } = input;
+  const unknownTerms = (parsed as any)._unknownTerms as string[] | undefined;
+  // I-W: the words step 3c matched in product names count as product terms.
+  // I-W2: next to a category word the words only rank its producers, so
+  // they count only when a product name matched them («Which bakeries
+  // make kransekake»); otherwise the category words label as before.
+  const unknownTermsCount = !!unknownTerms && !unmatched
+    && (!parsed.categories?.length || !!discoverMeta.productMatches?.size);
+  const productTerms = ((parsed as any)._productTerms as string[] | undefined)
+    ?? (unknownTermsCount ? unknownTerms : undefined) ?? [];
+  // Slice I-N (AI-3a): a search with no product term, only category words
+  // («egg i Bergen», «meat»), is labelled against those words. A product
+  // term («honning», «reinsdyr») is the more specific evidence and keeps
+  // I-A's rule alone.
+  const labelWords = isSpecificQuery || productTerms.length ? [] : categoryLabelWordsOf(q, parsed.categories);
+  return { productTerms, labelWords };
+}
+
+/**
+ * Whether one lokal_search result is a documented (listed-product) match or a
+ * category match only (ChatGPT app re-review 2026-10-03, integration test
+ * 2026-10-17 AI-3, slice I-N). Moved out of lokal_search unchanged, shared
+ * with the WebMCP search tool (routes/rfb-webmcp.ts).
+ */
+export function searchMatchKind(input: {
+  matchedNames: readonly string[];
+  products: readonly unknown[] | undefined;
+  productTerms: readonly string[];
+  labelWords: readonly string[];
+  matchReasons: readonly string[];
+}): { documented: boolean; categoryOnly: boolean; categoryLabelOnly: boolean } {
+  const { matchedNames, products, productTerms, labelWords, matchReasons } = input;
+  const wordEvidence = labelWords.length ? categoryWordEvidence(products, labelWords) : null;
+  const documented = matchedListedProduct(matchedNames, products) || wordEvidence === "listed";
+  // Name matches bypass product scoring; absent product evidence in
+  // that branch must not turn a named lookup into a category match.
+  const nameMatch = matchReasons.some((m) => m.startsWith("Navnematch:") || m.startsWith("Mulig navnematch:"));
+  // I-N: unknown evidence for category words (a product without a
+  // category of its own, such as «Poteter» for «grønnsaker») is no
+  // ground for a label.
+  const categoryOnly = (productTerms.length > 0 || wordEvidence !== null) && !documented && !nameMatch;
+  const categoryLabelOnly = matchedNames.length > 0 || wordEvidence === "label";
+  return { documented, categoryOnly, categoryLabelOnly };
+}
+
+/**
  * The products a search matched, among the producer's products (slice I-N):
  * a product term match is a name discover() matched (DiscoverMeta.productMatches),
  * a category word match is productBelongsToWord. Category labels never count.
  */
-function isListedMatch(p: unknown, matchedNames: ReadonlySet<string>, words: readonly string[]): boolean {
+export function isListedMatch(p: unknown, matchedNames: ReadonlySet<string>, words: readonly string[]): boolean {
   if (isCategoryLabelProduct(p)) return false;
   return matchedNames.has(productNameOf(p).toLowerCase()) || words.some((w) => productBelongsToWord(p, w));
 }
@@ -817,7 +878,7 @@ function isListedMatch(p: unknown, matchedNames: ReadonlySet<string>, words: rea
  * so the product that made the match is shown (Bønes Gårdsmat's «Ferske egg
  * fra Fana» was its 7th product).
  */
-function productsWithMatchesShown(products: readonly unknown[], isMatch: (p: unknown) => boolean): readonly unknown[] {
+export function productsWithMatchesShown(products: readonly unknown[], isMatch: (p: unknown) => boolean): readonly unknown[] {
   if (!products.filter((p) => !isCategoryLabelProduct(p)).slice(5).some(isMatch)) return products;
   return [...products.filter(isMatch), ...products.filter((p) => !isMatch(p))];
 }
@@ -1390,19 +1451,9 @@ export function registerTools(
       // Compact view for broader searches. ChatGPT app re-review 2026-10-03:
       // a producer kept only for its broad category (`meat` for "lamb") says
       // so, instead of reading like a documented match.
-      // I-W: the words step 3c matched in product names count as product terms.
-      // I-W2: next to a category word the words only rank its producers, so
-      // they count only when a product name matched them («Which bakeries
-      // make kransekake»); otherwise the category words label as before.
-      const unknownTermsCount = !!unknownTerms && !unmatched
-        && (!parsed.categories?.length || !!discoverMeta.productMatches?.size);
-      const productTerms = ((parsed as any)._productTerms as string[] | undefined)
-        ?? (unknownTermsCount ? unknownTerms : undefined) ?? [];
-      // Slice I-N (AI-3a): a search with no product term, only category words
-      // («egg i Bergen», «meat»), is labelled against those words. A product
-      // term («honning», «reinsdyr») is the more specific evidence and keeps
-      // I-A's rule alone.
-      const labelWords = isSpecificQuery || productTerms.length ? [] : categoryLabelWordsOf(q, parsed.categories);
+      // The words: searchMatchWords() (I-W, I-W2, I-N), shared with the
+      // WebMCP search tool, routes/rfb-webmcp.ts.)
+      const { productTerms, labelWords } = searchMatchWords({ q, parsed, discoverMeta, isSpecificQuery: !!isSpecificQuery, unmatched: !!unmatched });
       const terms = [...productTerms, ...labelWords].join("/");
       const compactMatch = (r: any, summary: AgentKnowledgeSummary) => {
         const reasons = (r.matchReasons as string[] | undefined) ?? [];
@@ -1411,16 +1462,7 @@ export function registerTools(
         // has no listed product. discover() hands over every matched name;
         // its «Produkter: …» reason names at most three.
         const matchedNames = discoverMeta.productMatches?.get(r.agent.id) ?? [];
-        const wordEvidence = labelWords.length ? categoryWordEvidence(summary.products, labelWords) : null;
-        const documented = matchedListedProduct(matchedNames, summary.products) || wordEvidence === "listed";
-        // Name matches bypass product scoring; absent product evidence in
-        // that branch must not turn a named lookup into a category match.
-        const nameMatch = reasons.some((m) => m.startsWith("Navnematch:") || m.startsWith("Mulig navnematch:"));
-        // I-N: unknown evidence for category words (a product without a
-        // category of its own, such as «Poteter» for «grønnsaker») is no
-        // ground for a label.
-        const categoryOnly = (productTerms.length > 0 || wordEvidence !== null) && !documented && !nameMatch;
-        const categoryLabelOnly = matchedNames.length > 0 || wordEvidence === "label";
+        const { documented, categoryOnly, categoryLabelOnly } = searchMatchKind({ matchedNames, products: summary.products, productTerms, labelWords, matchReasons: reasons });
         // I-N: the summary shows the product that made a listed match.
         let productSummary = summary.productSummary;
         let summaryProducts = summary.products;

@@ -20,6 +20,8 @@
 //      src/data/*.json      -> dist/data/    (fylke-2024-migration.ts, norway-postnummer.ts,
 //                                             local-orgnr-candidates.ts, dental-import-display.ts)
 //      src/**/*.json        -> dist/**       (other required .json, e.g. i18n/locales/*.json)
+//      src/webmcp/          -> dist/webmcp/  (the WebMCP browser scripts, served by their routes
+//                                             only while a site's switch is on: services/webmcp-flags.ts)
 // 3. Fails if a file the running app needs is missing.
 
 "use strict";
@@ -90,6 +92,8 @@ copyJson(src);
 
 // src/public -> dist/public (whole tree: the same files express.static serves under tsx today).
 fs.cpSync(publicSrc, path.join(dist, "public"), { recursive: true });
+// src/webmcp -> dist/webmcp: not under public/, so express.static never serves them.
+fs.cpSync(path.join(src, "webmcp"), path.join(dist, "webmcp"), { recursive: true });
 
 const REQUIRED = [
   "index.js",
@@ -99,6 +103,8 @@ const REQUIRED = [
   "data/postnummer-kommune-2026.json",
   "data/dental-import-2026-05.json",
   "i18n/locales/no.json",
+  "webmcp/webmcp.js",
+  "webmcp/rfb-webmcp-sok.js",
   "services/offthread-stats-worker.js",
   "services/offsite-backup-worker.js",
 ];

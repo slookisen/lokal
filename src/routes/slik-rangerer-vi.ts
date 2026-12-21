@@ -535,6 +535,10 @@ export const RANKING_CODE_DOCUMENTED = {
     { file: "routes/marketplace.ts", start: "router.post(\"/discover\")", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/marketplace.ts", start: "router.get(\"/search\")", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/seo.ts", start: "router.get(\"/sok\")", reorders: [".sort((a, b) => a - b)"], orderBys: [], paymentWords: [] },
+    // The search of GET /sok, moved out of the handler unchanged (its cut lines keep /sok's old fingerprint), and the
+    // WebMCP tool's endpoint, which calls it and only cuts the list to the tool's `limit` (A2A dev-request 2026-12-21-webmcp-forsok-…).
+    { file: "services/rfb-sok-search.ts", start: "export async function runSokSearch(input: SokSearchInput): Promise<SokSearchResult> {", reorders: [], orderBys: [], paymentWords: [] },
+    { file: "routes/rfb-webmcp.ts", start: "export async function rfbWebMcpSearch(req: Request, res: Response, next: NextFunction): Promise<void> {", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/experiences-mcp.ts", start: "server.registerTool(", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/experiences-mcp.ts", start: "server.registerTool(", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/experiences-a2a.ts", start: "export function handleExperiencesMessageSend(", reorders: [], orderBys: [], paymentWords: [] },
@@ -597,7 +601,9 @@ export const RANKING_CODE_DOCUMENTED = {
     "routes/a2a.ts: async function handleMessageSend(params: any, id: any, req: : bb89322d12bb4258",
     "routes/marketplace.ts: router.post(\"/discover\"): c43361daae9dbb68",
     "routes/marketplace.ts: router.get(\"/search\"): daced34b67fb0061",
-    "routes/seo.ts: router.get(\"/sok\"): bb834039e085efe0",
+    "routes/seo.ts: router.get(\"/sok\"): e3b0c44298fc1c14",
+    "services/rfb-sok-search.ts: export async function runSokSearch(input: SokSearchInput): P: bb834039e085efe0",
+    "routes/rfb-webmcp.ts: export async function rfbWebMcpSearch(req: Request, res: Res: e0ea7ee9733d61a2",
     "routes/experiences-mcp.ts: server.registerTool(: c4a97d6dbe1d7b30",
     "routes/experiences-mcp.ts: server.registerTool(: e3b0c44298fc1c14",
     "routes/experiences-a2a.ts: export function handleExperiencesMessageSend(: e3b0c44298fc1c14",
@@ -668,6 +674,7 @@ export const RANKING_CODE_DOCUMENTED = {
     "routes/marketplace.ts",
     "routes/mcp.ts",
     "routes/opplevelser.ts",
+    "routes/rfb-webmcp.ts",
     "routes/seo.ts",
     "services/bm-events-scraper.ts",
     "services/catalog-offers.ts",
@@ -676,6 +683,7 @@ export const RANKING_CODE_DOCUMENTED = {
     "services/gardssalg-booking-resolve.ts",
     "services/knowledge-service.ts",
     "services/marketplace-registry.ts",
+    "services/rfb-sok-search.ts",
     "services/trust-score-service.ts"
   ],
   /**

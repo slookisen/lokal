@@ -57905,3 +57905,24 @@ runSerial(async () => {
     failures.push("produsentloftet: unexpected error: " + String(err?.message || err));
   }
 });
+
+// WebMCP trial, Rett fra Bonden (A2A dev-request 2026-12-21-webmcp-forsok-
+// leseverktoy-for-sok-paa-nettsidene, S1 + S2 + S4), behind RFB_WEBMCP_ENABLED:
+// the shared module's two shapes, the pages with the switch off and on, the
+// endpoint against /sok for «honning», no conversation, the 'webmcp' channel.
+// Own :memory: database and loopback server; sets and restores the switch.
+runSerial(async () => {
+  console.log("\n── WebMCP (Rett fra Bonden): one read-only search tool, same producers as /sok ──");
+  try {
+    const { runRfbWebMcpTests } = require("../src/routes/rfb-webmcp.test") as
+      typeof import("../src/routes/rfb-webmcp.test");
+    const r = await runRfbWebMcpTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-webmcp: " + f);
+    console.log(`  rfb-webmcp: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-webmcp: unexpected error: " + String(err?.message || err));
+  }
+});

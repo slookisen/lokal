@@ -580,6 +580,22 @@ export class AnalyticsService {
   }
 
   /**
+   * A call from a site's WebMCP search tool (protocol 'webmcp'; A2A
+   * dev-request 2026-12-21-webmcp-forsok-leseverktoy-for-sok-paa-nettsidene,
+   * S4): its own channel, so the calls are counted apart from the search page
+   * ('web'), the API and the MCP plugins; vertical_id from the host, as for
+   * every row. GET only, like logWebSearch. Never throws.
+   */
+  logWebMcpSearch(req: Request, responseTimeMs: number, result: { query: string; resultCount?: number }): void {
+    if (req.method !== "GET") return;
+    try {
+      this.trackSearchQuery(req, responseTimeMs, result, isOwnerRequest(req), { protocol: "webmcp" });
+    } catch (err) {
+      console.error("[analytics] Failed to log WebMCP search:", err);
+    }
+  }
+
+  /**
    * Track a producer/agent PROFILE view. Call ONLY from the profile page
    * itself (/produsent/:slug) — never from a page that merely lists agents
    * (city pages, search, maps): that books a "view" on whichever agent
