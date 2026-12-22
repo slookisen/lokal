@@ -1043,6 +1043,12 @@ function applyCorrection(item: ValidItem, reason: string, batchTag: string): App
           }
         }
         audited = p.location!;
+        // A removal on a profile whose street address is already empty changes
+        // no column, but it is still a decision: '' -> NULL marks the column as
+        // deliberately empty, so the re-fill guard holds there too.
+        if (item.remove && !audited.some((c) => c.column === "address")) {
+          audited = [...audited, { column: "address", from: "", to: null }];
+        }
         // plan() only reaches here on a real change: move the map pin too.
         db.prepare(
           `UPDATE agents SET geo_precision = NULL, lat = NULL, lng = NULL, geocode_source = NULL,

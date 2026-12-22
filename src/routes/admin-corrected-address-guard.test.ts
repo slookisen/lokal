@@ -357,6 +357,7 @@ export async function runAdminCorrectedAddressGuardTests(opts: { log?: boolean }
     (require("../services/places-match") as typeof import("../services/places-match")).__setPlacesAddressFetchForTesting(true);
     let brregAdresse: string[] | null = ["Reisetevegen 83"];
     let brregNavn: string | null = null;
+    let brregTvilling = false; // the same name on a second company
     const homepages: Record<string, string> = {};
     (globalThis as any).fetch = async (url: string) => {
       const u = String(url);
@@ -385,18 +386,15 @@ export async function runAdminCorrectedAddressGuardTests(opts: { log?: boolean }
       }
       if (u.includes("brreg.no") && brregAdresse) {
         const navn = decodeURIComponent((/navn=([^&]+)/.exec(u) || [])[1] || "");
+        const enhet = (organisasjonsnummer: string) => ({
+          organisasjonsnummer,
+          navn: brregNavn ?? navn.toUpperCase(),
+          forretningsadresse: { adresse: brregAdresse, postnummer: "5776", poststed: "NÅ" },
+        });
         return {
           ok: true,
           status: 200,
-          json: async () => ({
-            _embedded: {
-              enheter: [{
-                organisasjonsnummer: "999888777",
-                navn: brregNavn ?? navn.toUpperCase(),
-                forretningsadresse: { adresse: brregAdresse, postnummer: "5776", poststed: "NÅ" },
-              }],
-            },
-          }),
+          json: async () => ({ _embedded: { enheter: [enhet("999888777"), ...(brregTvilling ? [enhet("999888778")] : [])] } }),
         } as any;
       }
       for (const [host, html] of Object.entries(homepages)) {
@@ -446,6 +444,13 @@ export async function runAdminCorrectedAddressGuardTests(opts: { log?: boolean }
     r = await runPlaces("g-name");
     assertTrue(know("g-name")?.address !== "Reisetevegen 83, 5776 NÅ", "F06: first word + same postal code never supplies the Brreg address");
     brregNavn = null;
+    // Two companies with exactly the producer's name in the same answer.
+    brregTvilling = true;
+    insertAgent("g-tie", "Kvestad Sideri Tvilling");
+    insertKnowledge("g-tie", null, {}, { postal: "5776" });
+    r = await runPlaces("g-tie");
+    assertTrue(know("g-tie")?.address !== "Reisetevegen 83, 5776 NÅ", "F07: two companies with the exact name never supply the Brreg address");
+    brregTvilling = false;
     brregAdresse = null;
 
     // ═══ P4c. Homepage batch (POST /admin/homepage-provenance-batch) ═══════

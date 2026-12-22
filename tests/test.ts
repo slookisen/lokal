@@ -1843,16 +1843,18 @@ console.log("── brreg-address-guard: checkBrregNameHitAddress unit tests ─
   // dev-request 2026-12-22-rfb-feil-adresser-fra-navnesok: a name is not enough
   // on its own, and only the exact, unique name counts at all.
   const noPlace = checkBrregNameHitAddress({ hitOrgNr: "920331076", hitPostal: "2609", hitPoststed: "Lillehammer" });
-  assertEq([noPlace.accept, noPlace.reason], [false, "no_producer_location"],
-    "brreg-guard: producer with no place on record -> nothing to check against -> rejected");
+  assertEq(noPlace.accept, false, "brreg-guard: producer with no place on record -> nothing to check against -> rejected");
+  assertEq(noPlace.reason, "no_producer_location", "brreg-guard: no place on record reason is no_producer_location");
   const samePlace = { producerPostal: "5430", producerCity: "Bremnes", hitPostal: "5430", hitPoststed: "Bremnes" };
   for (const [extra, reason, label] of [
     [{ hitNameConfidence: 0.95 }, "name_not_exact", "same first word + same postal code is another company"],
     [{ hitNameConfidence: undefined }, "name_not_exact", "a caller that does not say how well the name matched"],
     [{ hitExactTies: 2 }, "name_ambiguous", "two companies with the exact name"],
+    [{ hitExactTies: undefined }, "name_ambiguous", "a caller that does not say whether the name is unique"],
   ] as const) {
     const v = checkBrregNameHitAddress({ ...samePlace, ...extra });
-    assertEq([v.accept, v.reason], [false, reason], `brreg-guard: rejected — ${label}`);
+    assertEq(v.accept, false, `brreg-guard: rejected — ${label}`);
+    assertEq(v.reason, reason, `brreg-guard: rejection reason is ${reason} — ${label}`);
   }
   assertEq(checkBrregNameHitAddress(samePlace).accept, true, "brreg-guard: control — exact, unique name and same postal code is accepted");
   assertEq(checkBrregNameHitAddress({

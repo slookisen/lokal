@@ -325,6 +325,17 @@ export function runAdminAgentsContentCorrectionAddressTests(opts: { log?: boolea
       r = await post([item("ad-norow", { text: "Totakvegen 181", postal_code: "3864", city: "Rauland" })], true);
       assertEq([first(r)?.outcome, loc("ad-norow")], ["written", ["Totakvegen 181", "3864", "Rauland"]], "ad-53: address, postal code and city in one item");
 
+      // The address is already empty (somebody emptied it before): the removal
+      // still marks it, so no automatic writer fills it in afterwards.
+      agent("ad-rm-empty", { address: null as unknown as string, fp: FP_FULL });
+      place("ad-rm-empty", null, "Sveio");
+      const { isAdminCorrectedAddress } = require("../services/admin-corrected-address") as typeof import("../services/admin-corrected-address");
+      assertEq(isAdminCorrectedAddress(db as any, "ad-rm-empty"), false, "ad-58: an empty address nobody decided on is not protected");
+      r = await post([rm("ad-rm-empty", { postal_code: "5550", city: "Sveio" })], true);
+      assertEq([first(r)?.outcome, loc("ad-rm-empty"), audit("ad-rm-empty").map((x) => [x.field_name, x.old_value, x.new_value])],
+        ["written", [null, "5550", "Sveio"], [["postal_code", null, "5550"], ["address", "", null]]], "ad-59: removal on an empty address -> postal code written, address marked as deliberately empty");
+      assertEq(isAdminCorrectedAddress(db as any, "ad-rm-empty"), true, "ad-60: and the re-fill guard holds for it");
+
       agent("ad-lockcity", { address: OLD_ADDR, fp: FP_FULL, curated: JSON.stringify({ city: true }) });
       place("ad-lockcity", "0150", "Oslo");
       r = await post([rm("ad-lockcity", { city: "Erfjord" }), rm("ad-claimed", { city: "Erfjord" })], true);

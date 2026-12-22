@@ -50,7 +50,7 @@ export interface BrregAddressGuardInput {
   hitPoststed?: string | null;
   /** BrregHit.confidence — 1.0 is the producer's exact name. Absent = not exact. */
   hitNameConfidence?: number | null;
-  /** BrregHit.exact_ties — hits in the same answer with the exact name. */
+  /** BrregHit.exact_ties — hits in the same answer with the exact name. Absent = not known to be unique. */
   hitExactTies?: number | null;
 }
 
@@ -84,7 +84,7 @@ export function checkBrregNameHitAddress(i: BrregAddressGuardInput): BrregAddres
   // Not linked by org.nr: the name itself must be the producer's, and only one
   // company may carry it.
   if (i.hitNameConfidence !== 1) return { accept: false, reason: "name_not_exact" };
-  if ((i.hitExactTies ?? 1) > 1) return { accept: false, reason: "name_ambiguous" };
+  if (i.hitExactTies !== 1) return { accept: false, reason: "name_ambiguous" };
 
   const pPostal = (i.producerPostal || "").trim();
   const hPostal = (i.hitPostal || "").trim();
