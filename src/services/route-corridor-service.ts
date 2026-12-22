@@ -73,6 +73,7 @@ import { formatRfbDistanceLabel } from "./geo-precision";
 import { formatDistanceLabel } from "./experience-store";
 import { slugify } from "../utils/slug";
 import { publicListableSql } from "./agent-visibility";
+import { publicRowsInBox } from "../owner-features/hidden-position";
 import { isDebioVerifiedValue, stripOrganicCategories } from "./organic-claims";
 import { textEntries } from "../utils/text-entries";
 import { gardssalgVisibleSql } from "./gardssalg-visibility";
@@ -668,7 +669,8 @@ export function loadRfbCandidates(
   box: { minLat: number; maxLat: number; minLng: number; maxLng: number },
   db: any = getDb(),
 ): CorridorCandidate[] {
-  const rows = db
+  // A producer that hides its address gets a coarse position and a centroid tier, so it lands in the approximate groups.
+  const inBox = db
     .prepare(
       `SELECT id, name, description, city, lat, lng, geo_precision, categories, url, debio_verified
          FROM agents
@@ -680,8 +682,8 @@ export function loadRfbCandidates(
           AND lat IS NOT NULL AND lng IS NOT NULL
           AND lat BETWEEN ? AND ?
           AND lng BETWEEN ? AND ?`,
-    )
-    .all(box.minLat, box.maxLat, box.minLng, box.maxLng) as any[];
+    );
+  const rows = publicRowsInBox(box, (b) => inBox.all(b.minLat, b.maxLat, b.minLng, b.maxLng) as any[], (r) => String(r.id), { db });
 
   return rows.map((r) => {
     let categories: string[] = [];

@@ -11,6 +11,7 @@
 // Free, no API key, no rate limit issues at our scale.
 
 import { getDb } from "../database/init";
+import { publicPositionsOn, withPublicPositions } from "../owner-features/hidden-position";
 import { MAX_NAME_CHARS } from "../utils/free-text";
 import { isFillerNoPlaceAt } from "./search-intent/rfb-filler-words";
 
@@ -553,7 +554,8 @@ class GeocodingService {
     // 3. Agent database lookup (any city where we have agents)
     const dbResult = this.lookupInDatabase(key);
     if (dbResult) {
-      this.cacheResult(key, dbResult);
+      // Not kept while owner choices apply: the producer may hide its address later, and the cache has no expiry.
+      if (!publicPositionsOn()) this.cacheResult(key, dbResult);
       return dbResult;
     }
 
@@ -902,9 +904,10 @@ class GeocodingService {
   private lookupInDatabase(key: string): GeoResult | null {
     try {
       const db = getDb();
-      const row = db.prepare(
-        "SELECT lat, lng, city FROM agents WHERE LOWER(city) = ? AND lat IS NOT NULL AND lng IS NOT NULL LIMIT 1"
-      ).get(key) as { lat: number; lng: number; city: string } | undefined;
+      // The answer is one producer's position (GET /api/marketplace/geocode shows it): coarse when that producer hides its address.
+      const [row] = withPublicPositions(db.prepare(
+        "SELECT id, lat, lng, city FROM agents WHERE LOWER(city) = ? AND lat IS NOT NULL AND lng IS NOT NULL LIMIT 1"
+      ).all(key) as Array<{ id: string; lat: number; lng: number; city: string }>, (r) => r.id);
 
       if (row) {
         return {
