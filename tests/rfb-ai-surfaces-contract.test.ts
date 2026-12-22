@@ -92,13 +92,13 @@ async function healthy(app: App): Promise<void> {
   const deadline = Date.now() + BOOT_TIMEOUT_MS;
   while (Date.now() < deadline) {
     if (spawnError) throw spawnError;
-    if (app.child.exitCode !== null) break;
+    if (app.child.exitCode !== null || app.child.signalCode !== null) break;
     try {
       if ((await request(app.port, RFB_HOST, "/health")).status === 200) return;
     } catch { /* not listening yet */ }
     await new Promise((r) => setTimeout(r, 150));
   }
-  throw new Error(`app ${app.name} did not become healthy (exit ${app.child.exitCode}): ${app.output.join("").slice(-1500)}`);
+  throw new Error(`app ${app.name} did not become healthy (exit ${app.child.exitCode ?? app.child.signalCode}): ${app.output.join("").slice(-1500)}`);
 }
 
 export async function runRfbAiSurfacesContractTests(opts: { log?: boolean; update?: boolean } = {}): Promise<TestSummary> {
@@ -126,8 +126,17 @@ export async function runRfbAiSurfacesContractTests(opts: { log?: boolean; updat
   check(
     normalise("33 008 ganger, 14 km, 00000000-0000-4000-8001-000000000003", 1) === "33 008 ganger, 14 km, 00000000-0000-4000-8001-000000000003" &&
       normalise('"protocolVersion":"2025-06-18"', 1, { keepDates: true }) === '"protocolVersion":"2025-06-18"',
-    "ais-0b: numbers, the seeded ids and (for the MCP handshake) dates are left alone",
+    "ais-0b: numbers, the seeded ids and (for MCP's protocol versions) dates are left alone",
   );
+  {
+    const long = "x".repeat(500);
+    check(
+      diffLines([`${long} old end`], [`${long} new end`]) === `- … ${"x".repeat(99)} old end\n+ … ${"x".repeat(99)} new end` &&
+        diffLines(["a", "b"], ["b", "a"]) === "the same lines in another order or number" && diffLines(["a"], ["a"]) === "",
+      "ais-0c: the failure message shows where in a long line the change is",
+      diffLines([`${long} old end`], [`${long} new end`]),
+    );
+  }
 
   // The seed's and the launcher's path guard want <tmpdir>/<mkdtemp>/.testmiljo, so one temp dir per app.
   const tmpRoots = ["a", "b"].map((x) => fs.mkdtempSync(path.join(os.tmpdir(), `rfb-ai-surfaces-${x}-`)));
@@ -148,8 +157,12 @@ export async function runRfbAiSurfacesContractTests(opts: { log?: boolean; updat
     fs.cpSync(dirA, dirB, { recursive: true });
 
     const all = (value: string) => Object.fromEntries(NEW_PAGE_FLAGS.map((f) => [f, value]));
-    apps.push(startApp("A (new pages off)", dirA, await freePort(), all("0")));
-    apps.push(startApp("B (new pages on)", dirB, await freePort(), all("1")));
+    // Two ports for sure: B's questions answered by A would make every comparison pass.
+    const portA = await freePort();
+    let portB = await freePort();
+    while (portB === portA) portB = await freePort();
+    apps.push(startApp("A (new pages off)", dirA, portA, all("0")));
+    apps.push(startApp("B (new pages on)", dirB, portB, all("1")));
     await Promise.all(apps.map(healthy));
 
     // ── 2. The same questions to both ──
@@ -168,6 +181,11 @@ export async function runRfbAiSurfacesContractTests(opts: { log?: boolean; updat
     }
     check(/lokal/i.test(of("MCP initialize")) && of("MCP initialize").includes("protocolVersion"), "ais-2: MCP answers initialize");
     check(of('MCP tools/call lokal_search {"query":"poteter"}').includes("Testgården Varebod"), "ais-2: lokal_search finds the producer who sells potatoes");
+    const offers = of('MCP tools/call lokal_find_offers {"items":["poteter","honning"],"near":"Hamar"}');
+    check(offers.includes("Testpoteter") && offers.includes("Testgården Varebod"), "ais-2: lokal_find_offers finds potatoes for sale near Hamar", offers.slice(0, 400));
+    check(of("GET /api/marketplace/agents/00000000-0000-4000-8001-000000000003/card").includes("status 200"), "ais-2: the producer card that search answers point at is there");
+    const linked = of("The front page's sections that the files for assistants link to");
+    check(linked.includes("on the page") && !linked.includes("MISSING"), "ais-3: every section of the front page that llms.txt and the agent card link to is on the page", linked);
     const front = of("GET / (text/html): headers and head");
     check(/^link: .*llms\.txt/m.test(front) || /^link: .*agent/m.test(front), "ais-3: the front page has the Link header for agents");
     check(front.includes("JSON-LD WebSite:") && front.includes('"@type":"SearchAction"') && front.includes("/sok?q={search_term_string}"), "ais-3: the front page has WebSite with SearchAction to /sok");

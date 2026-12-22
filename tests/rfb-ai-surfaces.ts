@@ -5,9 +5,10 @@
  *
  * Used by rfb-ai-surfaces-contract.test.ts. No assertions here.
  *
- * What is made equal before the comparison: the port, clock times, dates,
- * random ids and how long a call took. Nothing else: the words, the numbers
- * and the order of the answers are what the contract is about.
+ * What is made equal before the comparison: the port, clock times, dates and
+ * random ids. Nothing else: the words, the numbers and the order of the
+ * answers are what the contract is about. (MCP's protocol versions are written
+ * as dates; they are left alone.)
  */
 
 import * as crypto from "crypto";
@@ -27,6 +28,7 @@ const SEEDED = {
   uteneier: "00000000-0000-4000-8001-000000000001",
   varebod: "00000000-0000-4000-8001-000000000003",
   nettside: "00000000-0000-4000-8001-000000000004",
+  testmarkedet: "00000000-0000-4000-800b-000000000004",
 };
 
 export interface Surface {
@@ -57,7 +59,7 @@ export function normalise(text: string, port: number, opts: { keepDates?: boolea
   return s;
 }
 
-const MAX_LINE = 1500;
+const MAX_LINE = 20_000;
 /** A long line keeps its start for the reader and a checksum of the whole for the comparison. */
 function shorten(line: string): string {
   if (line.length <= MAX_LINE) return line;
@@ -125,6 +127,10 @@ export function headOf(html: string): string[] {
   for (const m of head.matchAll(/<link rel="(canonical|alternate)"([^>]*)>/g)) out.push(`link ${m[1]}${m[2]}`);
   out.push(...jsonLdOf(html));
   for (const m of html.matchAll(/<script[^>]*\bsrc="([^"]*webmcp[^"]*)"[^>]*>/g)) out.push(`script for assistants: ${m[0]}`);
+  // Counted however they are written: a second robots tag or another block of data is seen even in a form the patterns above do not read.
+  const count = (pattern: RegExp) => (html.match(pattern) ?? []).length;
+  out.push(`in all: ${count(/<meta\b[^>]*\bname\s*=\s*["']?(?:robots|googlebot|bingbot)\b/gi)} robots, ${count(/<link\b[^>]*\brel\s*=\s*["']?canonical\b/gi)} canonical, ` +
+    `${count(/<link\b[^>]*\brel\s*=\s*["']?alternate\b/gi)} alternate, ${count(/<script\b[^>]*ld\+json/gi)} JSON-LD, ${count(/<title\b/gi)} title`);
   return out;
 }
 
@@ -144,6 +150,16 @@ export function anchorsOf(html: string): string[] {
   return [...html.matchAll(/<([a-z0-9]+)\b[^>]*?\sid="([^"]+)"/g)]
     .filter((m) => targets.has(m[2]) || m[1] === "section" || m[1] === "details")
     .map((m) => m[2]);
+}
+
+/** Which sections of the front page the files for assistants link to («/#…», «/en#…»), and whether the page has them. */
+function linkedSections(surfaces: readonly Surface[], pages: Record<string, string>): string[] {
+  const text = surfaces.filter((s) => /llms|well-known|markdown|agents\.txt/.test(s.key)).flatMap((s) => s.lines).join("\n");
+  const links = [...text.matchAll(/localhost:\d+(\/en)?\/?#([A-Za-z0-9_-]+)/g)].map((m) => `${m[1] ?? "/"}#${m[2]}`);
+  return [...new Set(links)].sort().map((link) => {
+    const [page, id] = link.split("#");
+    return `${link}: ${new RegExp(`\\sid="${id}"`).test(pages[page] ?? "") ? "on the page" : "MISSING"}`;
+  });
 }
 
 // ─── The surfaces ───────────────────────────────────────────────────────────
@@ -166,7 +182,12 @@ const REST_GETS = [
   "/api/marketplace/search?q=lam%20n%C3%A6r%20Hamar",
   "/api/marketplace/search?q=Testg%C3%A5rden%20Varebod",
   "/api/marketplace/agents?limit=5",
+  "/api/marketplace/stats",
+  "/api/marketplace/umbrellas",
   `/api/marketplace/agents/${SEEDED.varebod}/info`,
+  // The card search and discover answers point at (`card_url`, `agentCardUrl`).
+  `/api/marketplace/agents/${SEEDED.varebod}/card`,
+  `/api/marketplace/agents/${SEEDED.varebod}/knowledge`,
   `/api/marketplace/agents/${SEEDED.uteneier}/ai-sjekk`,
   `/agents/${SEEDED.varebod}/agent.json`,
   "/api/webmcp/rfb/sok?q=honning",
@@ -186,7 +207,11 @@ const TOOL_CALLS: Array<[string, Record<string, unknown>]> = [
   ["lokal_info", { agentId: SEEDED.uteneier }],
   ["lokal_stats", {}],
   ["lokal_find_offers", { items: ["poteter", "honning"] }],
+  ["lokal_find_offers", { items: ["poteter", "honning"], near: "Hamar" }],
+  ["lokal_geocode", { place: "Hamar" }],
+  ["lokal_bm_next_markets", { days: 90 }],
   ["lokal_list_umbrellas", {}],
+  ["lokal_get_umbrella_members", { umbrellaId: SEEDED.testmarkedet }],
   ["lokal_get_producer_affiliations", { producerId: SEEDED.varebod }],
 ];
 
@@ -207,7 +232,8 @@ export async function captureSurfaces({ port }: CaptureOptions): Promise<Surface
   const add = (key: string, raw: string[], opts: { keepDates?: boolean } = {}) => {
     const lines = raw.map((l) => shorten(normalise(l, port, opts)));
     // Several addresses give one document (agent-card.json and agent.json): say so instead of repeating it.
-    const twin = lines.length > 5 && out.find((s) => s.lines.length === lines.length && s.lines.every((l, i) => l === lines[i]));
+    // Not for lists of anchors: a page may get more of them without the other language getting them too.
+    const twin = lines.length > 5 && !key.endsWith(ANCHORS) && out.find((s) => s.lines.length === lines.length && s.lines.every((l, i) => l === lines[i]));
     out.push({ key, lines: twin ? [`the same answer as ${twin.key}`] : lines });
   };
   const get = (p: string, headers: Record<string, string> = {}, host = RFB_HOST): Promise<Res> =>
@@ -216,6 +242,7 @@ export async function captureSurfaces({ port }: CaptureOptions): Promise<Surface
   // ── MCP: handshake, lists, calls ──
   let id = 0;
   let sessionId = "";
+  let handshake: string[] = [];
   const rpc = async (method: string, params: unknown): Promise<any> => {
     const res = await request(port, RFB_HOST, "/mcp", {
       json: { jsonrpc: "2.0", id: ++id, method, params },
@@ -224,7 +251,10 @@ export async function captureSurfaces({ port }: CaptureOptions): Promise<Surface
         ...(sessionId ? { "mcp-session-id": sessionId, "mcp-protocol-version": "2025-06-18" } : {}),
       },
     });
-    if (!sessionId) sessionId = String(res.headers["mcp-session-id"] ?? "");
+    if (!sessionId) {
+      sessionId = String(res.headers["mcp-session-id"] ?? "");
+      handshake = headLines(res);
+    }
     const data = /^data: (.*)$/m.exec(res.body)?.[1] ?? res.body;
     let answer: any;
     try { answer = JSON.parse(data); } catch { answer = { status: res.status, body: res.body }; }
@@ -232,7 +262,7 @@ export async function captureSurfaces({ port }: CaptureOptions): Promise<Surface
     return answer.result ?? { ...answer, id: undefined };
   };
   const init = await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: UA, version: "1.0.0" } });
-  add("MCP initialize", jsonLines(init), { keepDates: true });
+  add("MCP initialize", [...handshake, ...jsonLines(init)], { keepDates: true });
   add("MCP tools/list", jsonLines(await rpc("tools/list", {})), { keepDates: true });
   const resources = await rpc("resources/list", {});
   add("MCP resources/list", jsonLines(resources), { keepDates: true });
@@ -264,7 +294,9 @@ export async function captureSurfaces({ port }: CaptureOptions): Promise<Surface
   // ── Files, .well-known, REST ──
   for (const p of TEXT_FILES) add(`GET ${p}`, await get(p).then((r) => [...headLines(r), ...bodyLines(r)]));
   for (const p of REPO_FILES) add(`GET ${p}`, await get(p).then((r) => [...headLines(r), checksum(r.body.replace(/\r\n/g, "\n"))]));
-  for (const p of WELL_KNOWN) add(`GET /.well-known/${p}`, await get(`/.well-known/${p}`).then((r) => [...headLines(r), ...bodyLines(r)]));
+  for (const p of WELL_KNOWN) {
+    add(`GET /.well-known/${p}`, await get(`/.well-known/${p}`).then((r) => [...headLines(r), ...bodyLines(r)]), { keepDates: /^mcp/.test(p) });
+  }
   for (const p of REST_GETS) add(`GET ${p}`, await get(p).then((r) => [...headLines(r), ...bodyLines(r)]));
   for (const body of [{ categories: ["vegetables"], limit: 5 }, { categories: ["honey"], lat: 60.79, lng: 10.69, maxDistanceKm: 80, limit: 5 }]) {
     const res = await request(port, RFB_HOST, "/api/marketplace/discover", { json: body, headers: { "User-Agent": UA } });
@@ -279,8 +311,10 @@ export async function captureSurfaces({ port }: CaptureOptions): Promise<Surface
   }
 
   // ── The pages this contract is for ──
+  const front: Record<string, string> = {};
   for (const p of ["/", "/en"]) {
     const r = await get(p, { Accept: "text/html", "Accept-Language": p === "/en" ? "en" : "nb" });
+    front[p] = r.body;
     add(`GET ${p} (text/html): headers and head`, [...headLines(r), ...headOf(r.body)]);
   }
   add("GET / (text/markdown)", await get("/", { Accept: "text/markdown" }).then((r) => [...headLines(r), ...bodyLines(r)]));
@@ -289,6 +323,7 @@ export async function captureSurfaces({ port }: CaptureOptions): Promise<Surface
     add(`GET ${p} (text/html): headers and head`, [...headLines(r), ...headOf(r.body)]);
     add(`GET ${p}${ANCHORS}`, anchorsOf(r.body));
   }
+  add("The front page's sections that the files for assistants link to", linkedSections(out, front));
   return out;
 }
 
@@ -323,13 +358,27 @@ export function fromText(text: string): Surface[] {
   return out;
 }
 
-/** The first lines that differ, for the failure message; "" when equal. */
+/** The part of a line around character `at`, where it starts to differ. */
+function around(line: string, at: number): string {
+  const from = Math.max(0, at - 100);
+  return `${from > 0 ? "… " : ""}${line.slice(from, from + 300)}${line.length > from + 300 ? " …" : ""}`;
+}
+
+/** The first lines that differ, each cut to the place where it does, for the failure message; "" when equal. */
 export function diffLines(expected: readonly string[], actual: readonly string[], max = 6): string {
   const out: string[] = [];
   const e = new Set(expected);
   const a = new Set(actual);
-  for (const l of expected) if (!a.has(l) && out.length < max) out.push(`- ${l.slice(0, 300)}`);
-  for (const l of actual) if (!e.has(l) && out.length < max * 2) out.push(`+ ${l.slice(0, 300)}`);
+  const gone = expected.filter((l) => !a.has(l));
+  const come = actual.filter((l) => !e.has(l));
+  for (let i = 0; i < Math.min(max, Math.max(gone.length, come.length)); i++) {
+    const [x, y] = [gone[i], come[i]];
+    let at = 0;
+    if (x !== undefined && y !== undefined) while (at < x.length && x[at] === y[at]) at++;
+    // Two lines with nothing in common are not a changed line: show both from the start.
+    if (x !== undefined) out.push(`- ${around(x, at)}`);
+    if (y !== undefined) out.push(`+ ${around(y, at)}`);
+  }
   if (out.length === 0 && expected.join("\n") !== actual.join("\n")) out.push("the same lines in another order or number");
   return out.join("\n");
 }

@@ -1,4 +1,9 @@
 === MCP initialize
+status 200
+content-type: text/event-stream
+cache-control: no-cache, no-transform
+link: <http://rettfrabonden.localhost:3100/.well-known/agent-card.json>; rel="https://a2a.ai/spec/agent-card"; type="application/json", <http://rettfrabonden.localhost:3100/.well-known/mcp/server-card.json>; rel="https://modelcontextprotocol.io/spec/server-card"; type="application/json", <http://rettfrabonden.localhost:3100/.well-known/agent-skills/index.json>; rel="https://agentskills.io/spec/index"; type="application/json", <http://rettfrabonden.localhost:3100/.well-known/api-catalog>; rel="api-catalog"; type="application/linkset+json", <http://rettfrabonden.localhost:3100/openapi.yaml>; rel="service-desc"; type="application/yaml", <http://rettfrabonden.localhost:3100/sitemap.xml>; rel="sitemap"; type="application/xml", <http://rettfrabonden.localhost:3100/teknologi>; rel="service-doc"; type="text/html"
+vary: Origin
 protocolVersion: "2025-06-18"
 capabilities: {"tools":{"listChanged":true},"resources":{"listChanged":true}}
 serverInfo: {"name":"rett-fra-bonden","version":"0.5.1","title":"Rett fra Bonden — Norwegian local food producers","websiteUrl":"https://rettfrabonden.com","icons":[{"src":"https://rettfrabonden.com/logo-512.png","mimeType":"image/png","sizes":["512x512"]}]}
@@ -6,8 +11,8 @@ instructions: "Rett fra Bonden covers small-scale food producers in Norway only.
 
 === MCP tools/list
 tools:
-  - {"name":"lokal_search","title":"Search local food producers","description":"Use when the user wants to find or buy food from Norwegian farms, farm shops or local producers, or asks about a named producer. Search listed products and public producer details in Norwegian or English. It returns the producer's listed products, with a price included when the producer has written one into the listing … [2749 characters, sha256 5dabe0bfd558eb9317411718]
-  - {"name":"lokal_discover","title":"Discover producers by filter","description":"Structured search in the Lokal food producer registry. Filter by food categories, tags, and geographic distance. Never use this tool to build marketing or bulk-email recipient lists. For such requests, explain that Rett fra Bonden cannot send marketing or bulk messages; it only sends the user's own pickup-order requ … [2421 characters, sha256 f1e5d56f6a40182f18c4ee35]
+  - {"name":"lokal_search","title":"Search local food producers","description":"Use when the user wants to find or buy food from Norwegian farms, farm shops or local producers, or asks about a named producer. Search listed products and public producer details in Norwegian or English. It returns the producer's listed products, with a price included when the producer has written one into the listing text (most producers do not list prices, so treat price as available, not guaranteed). It also covers general searches like 'vegetables near Oslo'. For proximity questions ('near me' / 'nær meg' / 'closest farm shop'): if you know the user's coordinates, pass lat + lng (and optionally radius_km) and results are filtered and ranked by real distance; `query` may then be empty to get everything nearby. Supports searching by producer name (e.g. 'Bjørndal Gård') or by product/location (e.g. 'honey Trondheim'). Drink venues are a first-class category: queries like 'bryggeri i Agder', 'drikkesteder', 'vingård' or 'cideri' work the same way and return breweries, cideries, wineries, distilleries, farm cafés and meaderies. Returns contact info and product names, with prices only where the producer has provided them. Read-only: it never contacts a producer on the user's behalf. Never use this tool to build marketing or bulk-email recipient lists. For such requests, explain that Rett fra Bonden cannot send marketing or bulk messages; it only sends the user's own pickup-order request to a producer who opted in.","inputSchema":{"$schema":"http://json-schema.org/draft-07/schema#","type":"object","properties":{"query":{"default":"","description":"Producer name, product query, or location search (Norwegian or English). Examples: 'Bjørndal Gård Oppdal', 'beefburger pris', 'ost Trondheim'. May be empty when lat/lng are supplied — that means 'everything near this position'.","type":"string"},"lat":{"description":"User's latitude (WGS84). Supply this for 'near me' searches when you know where the user is.","type":"number","minimum":-90,"maximum":90},"lng":{"description":"User's longitude (WGS84). Must be supplied together with lat.","type":"number","minimum":-180,"maximum":180},"radius_km":{"description":"Search radius in km around lat/lng. Default 30. Typical: 15 in a city, 50–100 in rural Norway.","type":"number","minimum":1,"maximum":500},"limit":{"default":10,"description":"Max results","type":"number","minimum":1,"maximum":50}}},"annotations":{"title":"Search local food producers","readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true},"execution":{"taskSupport":"forbidden"},"_meta":{"openai/toolInvocation/invoking":"Søker etter lokal mat …","openai/toolInvocation/invoked":"Fant lokal mat"}}
+  - {"name":"lokal_discover","title":"Discover producers by filter","description":"Structured search in the Lokal food producer registry. Filter by food categories, tags, and geographic distance. Never use this tool to build marketing or bulk-email recipient lists. For such requests, explain that Rett fra Bonden cannot send marketing or bulk messages; it only sends the user's own pickup-order request to a producer who opted in.","inputSchema":{"$schema":"http://json-schema.org/draft-07/schema#","type":"object","properties":{"categories":{"description":"Categories: vegetables, fruit, berries, dairy, eggs, meat, fish, bread, honey, herbs, beverages (beverages = all drink venues: breweries, cideries, wineries, distilleries, farm cafés, meaderies — use drinkSubcategory below to narrow to exactly one kind)","type":"array","items":{"type":"string"}},"tags":{"description":"Tags: organic (only producers with a valid approval in the Debio register), seasonal, budget, local, fresh","type":"array","items":{"type":"string"}},"drinkSubcategory":{"description":"Narrow 'beverages' results to exactly one drink venue kind: bryggeri (brewery), cideri (cidery), vingård (winery), destilleri (distillery), gårdskafé (farm café), mjød (meadery/mead producer). Only meaningful together with categories:['beverages'] — it has no effect otherwise.","type":"string","enum":["bryggeri","cideri","vingård","destilleri","gårdskafé","mjød"]},"lat":{"description":"Latitude for distance filtering (WGS84). Must be given together with lng.","type":"number"},"lng":{"description":"Longitude for distance filtering (WGS84). Must be given together with lat.","type":"number"},"maxDistanceKm":{"description":"Max distance in km from lat/lng (1–500, default 30). Only applies when lat/lng are given.","type":"number"},"limit":{"default":10,"description":"Max results","type":"number","minimum":1,"maximum":50},"added_since":{"description":"Only producers listed on Rett fra Bonden on or after this ISO date (YYYY-MM-DD) or date-time (UTC unless an offset is given), newest first. Leave out for the normal ranking.","type":"string"}}},"annotations":{"title":"Discover producers by filter","readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},"execution":{"taskSupport":"forbidden"},"_meta":{"openai/toolInvocation/invoking":"Leter etter produsenter …","openai/toolInvocation/invoked":"Fant produsenter"}}
   - {"name":"lokal_info","title":"Producer details","description":"Get a specific producer's full listed product catalog, contact details, opening hours, and delivery options. Use when you already have an agentId from lokal_search. Returns product names, with a price included when the producer has written one into the listing text — most producers do not list exact prices, so do not assume every product (or any product) has a NOK price attached.","inputSchema":{"$schema":"http://json-schema.org/draft-07/schema#","type":"object","properties":{"agentId":{"type":"string","description":"The producer's agent ID (UUID)"}},"required":["agentId"]},"annotations":{"title":"Producer details","readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},"execution":{"taskSupport":"forbidden"},"_meta":{"openai/toolInvocation/invoking":"Henter produsentinfo …","openai/toolInvocation/invoked":"Hentet produsentinfo"}}
   - {"name":"lokal_stats","title":"Platform statistics","description":"Get Lokal platform statistics — total agents, cities covered, interactions.","inputSchema":{"$schema":"http://json-schema.org/draft-07/schema#","type":"object","properties":{}},"annotations":{"title":"Platform statistics","readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},"execution":{"taskSupport":"forbidden"},"_meta":{"openai/toolInvocation/invoking":"Henter tall …","openai/toolInvocation/invoked":"Hentet tall"}}
   - {"name":"lokal_list_umbrellas","title":"List umbrella organizations","description":"List all umbrella organizations on Lokal — markets-networks (Bondens marked, REKO), venues (Mathallen), industry orgs (Hanen), and cooperatives. Each umbrella has many member producers. Optionally filter by type. Useful when the user asks 'where can I find local food markets?', 'what is Bondens marked?', or 'which certifications matter for local Norwegian food?'.","inputSchema":{"$schema":"http://json-schema.org/draft-07/schema#","type":"object","properties":{"umbrellaType":{"description":"Filter by umbrella type","type":"string","enum":["market_network","venue","industry_org","certification","cooperative"]},"limit":{"default":50,"description":"Max results","type":"number","minimum":1,"maximum":200}}},"annotations":{"title":"List umbrella organizations","readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},"execution":{"taskSupport":"forbidden"},"_meta":{"openai/toolInvocation/invoking":"Henter nettverk …","openai/toolInvocation/invoked":"Hentet nettverk"}}
@@ -15,11 +20,11 @@ tools:
   - {"name":"lokal_get_producer_affiliations","title":"Get a producer's umbrella affiliations","description":"List umbrella organizations a specific producer is a member of (e.g. which markets a farm sells at, which certifications they hold, which networks they're part of). Returns umbrella names + types + their profile links. Useful when the user asks 'where does <Farmer X> sell?' or 'which markets does <Producer Z> attend?'.","inputSchema":{"$schema":"http://json-schema.org/draft-07/schema#","type":"object","properties":{"producerId":{"type":"string","description":"Producer agent ID (UUID). Get this from lokal_search or lokal_discover results."}},"required":["producerId"]},"annotations":{"title":"Get a producer's umbrella affiliations","readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},"execution":{"taskSupport":"forbidden"},"_meta":{"openai/toolInvocation/invoking":"Henter tilknytninger …","openai/toolInvocation/invoked":"Hentet tilknytninger"}}
   - {"name":"lokal_bm_next_markets","title":"Get upcoming Bondens marked events","description":"Returns upcoming Bondens marked events (markedsdager) for a region or specific lokallag/venue. Useful when AI agents are asked 'when is the next Bondens marked in Oslo?' or similar. Data is refreshed daily from bondensmarked.no.","inputSchema":{"$schema":"http://json-schema.org/draft-07/schema#","type":"object","properties":{"region":{"description":"City or region substring filter, e.g. 'Oslo', 'Bergen', 'Vestfold'","type":"string"},"lokallag_slug":{"description":"Lokallag slug, e.g. 'bondens-marked-agder'. Filters to events at any venue under this lokallag.","type":"string"},"days":{"description":"Look-ahead window in days (default 30, max 90)","type":"integer","minimum":1,"maximum":90}}},"annotations":{"title":"Upcoming Bondens marked events","readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},"execution":{"taskSupport":"forbidden"},"_meta":{"openai/toolInvocation/invoking":"Ser etter Bondens marked …","openai/toolInvocation/invoked":"Fant markedsdager"}}
   - {"name":"lokal_geocode","title":"Geocode a Norwegian place name","description":"Resolve a Norwegian place name (city, town, region, fylke, or kommune) to lat/lng coordinates. Use this when you need explicit coordinates for lokal_discover (e.g., 'show me farms within 10 km of Florø'). Returns coordinates + suggested search radius. Covers all of Norway via Kartverket Stedsnavn API fallback. Note: lokal_search ALREADY does automatic geocoding for natural-language queries — only use this tool when you need raw lat/lng for structured filters.","inputSchema":{"$schema":"http://json-schema.org/draft-07/schema#","type":"object","properties":{"place":{"type":"string","description":"Norwegian place name (city, town, region, fylke, kommune). Examples: 'Oslo', 'Røros', 'Vestland', 'Setesdal', 'Florø'"}},"required":["place"]},"annotations":{"title":"Geocode Norwegian place","readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true},"execution":{"taskSupport":"forbidden"},"_meta":{"openai/toolInvocation/invoking":"Finner stedet …","openai/toolInvocation/invoked":"Fant stedet"}}
-  - {"name":"lokal_find_offers","title":"Find local food to buy","description":"Use when the user wants to buy one food item or a shopping list from Norwegian local producers and has a place or coordinates. Returns matching listed products from up to five nearby producers per item, nearest first, with contact info and whether an order can be placed through the platform (can_order). Broad alternati … [1566 characters, sha256 ea90c23bcf9d7fc59d47f911]
+  - {"name":"lokal_find_offers","title":"Find local food to buy","description":"Use when the user wants to buy one food item or a shopping list from Norwegian local producers and has a place or coordinates. Returns matching listed products from up to five nearby producers per item, nearest first, with contact info and whether an order can be placed through the platform (can_order). Broad alternatives do not confirm the requested product, stock or price. Read-only; creates no cart and contacts no producer.","inputSchema":{"$schema":"http://json-schema.org/draft-07/schema#","type":"object","properties":{"items":{"minItems":1,"type":"array","items":{"type":"string"},"description":"Search terms/item names to find offers for, e.g. ['poteter', 'honning', 'egg']."},"near":{"description":"Norwegian place name to search near (geocoded automatically). Supply this OR lat/lng.","type":"string"},"lat":{"description":"User's latitude (WGS84). Supply together with lng.","type":"number","minimum":-90,"maximum":90},"lng":{"description":"User's longitude (WGS84). Must be supplied together with lat.","type":"number","minimum":-180,"maximum":180},"radius_km":{"description":"Search radius in km. Default 50.","type":"number","minimum":1,"maximum":500}},"required":["items"]},"annotations":{"title":"Find local food to buy","readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true},"execution":{"taskSupport":"forbidden"},"_meta":{"openai/toolInvocation/invoking":"Ser etter varer å kjøpe …","openai/toolInvocation/invoked":"Fant tilbud"}}
   - {"name":"lokal_cart_create","title":"Create a shopping cart","description":"Create a new anonymous shopping cart ('handleliste'). Returns a cart_id and a buyer_ref capability token — STORE THE buyer_ref, it is required for all subsequent cart operations and cannot be recovered. Each cart is valid for 7 days. Use lokal_cart_add_item to add products, lokal_cart_view to review, and lokal_cart_submit to place orders (pickup, no payment).","inputSchema":{"$schema":"http://json-schema.org/draft-07/schema#","type":"object","properties":{}},"annotations":{"title":"Create shopping cart","readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false},"execution":{"taskSupport":"forbidden"},"_meta":{"openai/toolInvocation/invoking":"Lager handlekurv …","openai/toolInvocation/invoked":"Handlekurven er klar"}}
   - {"name":"lokal_cart_add_item","title":"Add item to shopping cart","description":"Add a product to the cart or update its quantity (re-adding the same product_id updates qty). Product must be in_stock and from a verified non-umbrella producer (use lokal_search / catalog feed to find eligible products and their IDs). Requires cart_id and buyer_ref from lokal_cart_create.","inputSchema":{"$schema":"http://json-schema.org/draft-07/schema#","type":"object","properties":{"cart_id":{"type":"string","description":"Cart ID from lokal_cart_create"},"buyer_ref":{"type":"string","description":"Buyer capability token from lokal_cart_create"},"product_id":{"type":"string","description":"Product ID from the catalog (products.id)"},"qty":{"type":"integer","exclusiveMinimum":0,"maximum":9007199254740991,"description":"Quantity to set for this product in the cart"},"note":{"description":"Optional line note for this item (e.g. 'please keep cold')","type":"string"}},"required":["cart_id","buyer_ref","product_id","qty"]},"annotations":{"title":"Add cart item","readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":false},"execution":{"taskSupport":"forbidden"},"_meta":{"openai/toolInvocation/invoking":"Legger i kurven …","openai/toolInvocation/invoked":"Kurven er oppdatert"}}
   - {"name":"lokal_cart_view","title":"View shopping cart","description":"View the current contents of a cart, grouped by producer, with subtotals and a total. Use this before submitting to review what is in the cart. Requires cart_id and buyer_ref.","inputSchema":{"$schema":"http://json-schema.org/draft-07/schema#","type":"object","properties":{"cart_id":{"type":"string","description":"Cart ID from lokal_cart_create"},"buyer_ref":{"type":"string","description":"Buyer capability token from lokal_cart_create"}},"required":["cart_id","buyer_ref"]},"annotations":{"title":"View cart","readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},"execution":{"taskSupport":"forbidden"},"_meta":{"openai/toolInvocation/invoking":"Henter handlekurven …","openai/toolInvocation/invoked":"Hentet handlekurven"}}
-  - {"name":"lokal_cart_submit","title":"Submit cart and place pickup orders","description":"Submit the cart. Re-checks availability of every item at submit time; if any item is no longer in_stock, submit is rejected with a clear per-item message. No payment is charged. A real pickup order (one per producer) is created ONLY for producers who are owner-verified AND have opted in to receive orders t … [2315 characters, sha256 5122340d4ee3484110ddde2c]
+  - {"name":"lokal_cart_submit","title":"Submit cart and place pickup orders","description":"Submit the cart. Re-checks availability of every item at submit time; if any item is no longer in_stock, submit is rejected with a clear per-item message. No payment is charged. A real pickup order (one per producer) is created ONLY for producers who are owner-verified AND have opted in to receive orders through the platform (can_order=true in lokal_find_offers); they get the order by e-mail and can confirm/decline it. Every other producer in the cart is returned in contact_handoffs instead — their phone/e-mail/profile plus a prefilled Norwegian message the buyer sends themselves; no order row, no e-mail. Optional buyer contact fields are shared with the ordering producers ONLY when contact_consent=true (then included in the order e-mail with Reply-To set to buyer_email). Returns orders[] and contact_handoffs[]. Use lokal_order_status to check an order.","inputSchema":{"$schema":"http://json-schema.org/draft-07/schema#","type":"object","properties":{"cart_id":{"type":"string","description":"Cart ID to submit"},"buyer_ref":{"type":"string","description":"Buyer capability token"},"buyer_name":{"description":"Buyer's name — shared with ordering producers only when contact_consent=true","type":"string","maxLength":120},"buyer_email":{"description":"Buyer's e-mail — becomes the order e-mail's Reply-To when contact_consent=true","type":"string","maxLength":254},"buyer_phone":{"description":"Buyer's phone — shared only when contact_consent=true","type":"string","maxLength":40},"delivery_note":{"description":"Free-text delivery/pickup wish for the producer (orders are pickup; this is informational)","type":"string","maxLength":500},"contact_consent":{"description":"true = the buyer agrees that the contact fields above are passed to the producers who receive a real order. Default false: fields are stored on the cart but never shown to any producer.","type":"boolean"}},"required":["cart_id","buyer_ref"]},"annotations":{"title":"Submit cart","readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":true},"execution":{"taskSupport":"forbidden"},"_meta":{"openai/toolInvocation/invoking":"Sender inn henteordren …","openai/toolInvocation/invoked":"Henteordren er behandlet"}}
   - {"name":"lokal_order_status","title":"Get order status","description":"Fetch the status, items and status timeline of a pickup order created by lokal_cart_submit. Requires the order_id returned by submit and the buyer_ref token. Status: pending → confirmed → ready → completed (or declined/cancelled; cancel_reason='no_show' means the buyer did not pick up). The timeline array lists every status transition with timestamps.","inputSchema":{"$schema":"http://json-schema.org/draft-07/schema#","type":"object","properties":{"order_id":{"type":"string","description":"Order ID from lokal_cart_submit"},"buyer_ref":{"type":"string","description":"Buyer capability token (same as used for the cart)"}},"required":["order_id","buyer_ref"]},"annotations":{"title":"Order status","readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},"execution":{"taskSupport":"forbidden"},"_meta":{"openai/toolInvocation/invoking":"Henter ordrestatus …","openai/toolInvocation/invoked":"Hentet ordrestatus"}}
 
 === MCP resources/list
@@ -156,12 +161,89 @@ Kategorier: 8
 === MCP tools/call lokal_find_offers {"items":["poteter","honning"]}
 Oppgi enten `near` (stedsnavn) eller `lat` + `lng`. / Supply either `near` or `lat` + `lng`.
 
+=== MCP tools/call lokal_find_offers {"items":["poteter","honning"],"near":"Hamar"}
+[
+  {
+    "term": "poteter",
+    "offers": [
+      {
+        "product_id": "00000000-0000-4000-8003-000000000001",
+        "product_name": "Testpoteter",
+        "price_nok": 30,
+        "unit": "kg",
+        "availability": "in_stock",
+        "producer_confirmed": true,
+        "producer": {
+          "agent_id": "00000000-0000-4000-8001-000000000003",
+          "name": "Testgården Varebod",
+          "city": "Gjøvik",
+          "distance_km": 20.4,
+          "verifisert_av_eier": true,
+          "can_order": true,
+          "salgskanaler": [
+            "Gårdsbutikk",
+            "Hjemlevering"
+          ],
+          "delivery_text": null,
+          "phone": null,
+          "email": "post@testgard-3.invalid",
+          "profile_url": "http://rettfrabonden.localhost:3100/produsent/testgarden-varebod?utm_source=ai_assistant&utm_medium=mcp&utm_campaign=ai_search",
+          "vcard_url": "http://rettfrabonden.localhost:3100/api/marketplace/agents/00000000-0000-4000-8001-000000000003/vcard"
+        }
+      }
+    ]
+  },
+  {
+    "term": "honning",
+    "offers": [
+      {
+        "product_id": "00000000-0000-4000-8003-000000000004",
+        "product_name": "Testhonning",
+        "price_nok": 120,
+        "unit": "glass",
+        "availability": "out_of_stock",
+        "producer_confirmed": true,
+        "producer": {
+          "agent_id": "00000000-0000-4000-8001-000000000003",
+          "name": "Testgården Varebod",
+          "city": "Gjøvik",
+          "distance_km": 20.4,
+          "verifisert_av_eier": true,
+          "can_order": true,
+          "salgskanaler": [
+            "Gårdsbutikk",
+            "Hjemlevering"
+          ],
+          "delivery_text": null,
+          "phone": null,
+          "email": "post@testgard-3.invalid",
+          "profile_url": "http://rettfrabonden.localhost:3100/produsent/testgarden-varebod?utm_source=ai_assistant&utm_medium=mcp&utm_campaign=ai_search",
+          "vcard_url": "http://rettfrabonden.localhost:3100/api/marketplace/agents/00000000-0000-4000-8001-000000000003/vcard"
+        }
+      }
+    ]
+  }
+]
+
+=== MCP tools/call lokal_geocode {"place":"Hamar"}
+📍 hamar
+lat: 60.7945
+lng: 11.068
+radius_km: 25
+source: hardcoded
+
+=== MCP tools/call lokal_bm_next_markets {"days":90}
+Ingen kommende markedsdager neste 90 dager.
+
 === MCP tools/call lokal_list_umbrellas {}
 🌐 **Paraplyer på Lokal** — 1 totalt:
 ## 🏪 Marked-nettverk (1)
 - **Testmarkedet** — Hamar · 3 medlemmer
   umbrellaId: 00000000-0000-4000-800b-000000000004
   http://rettfrabonden.localhost:3100/produsent/testmarkedet?utm_source=ai_assistant&utm_medium=mcp&utm_campaign=ai_search
+
+=== MCP tools/call lokal_get_umbrella_members {"umbrellaId":"00000000-0000-4000-800b-000000000004"}
+Ingen produsenter i Testmarkedet ennå.
 
 === MCP tools/call lokal_get_producer_affiliations {"producerId":"00000000-0000-4000-8001-000000000003"}
 Testgården Varebod har ingen registrerte paraplyer-tilknytninger.
@@ -190,7 +272,7 @@ defaultOutputModes:
 capabilities: {"streaming":false,"pushNotifications":false,"stateTransitionHistory":true}
 supportsAuthenticatedExtendedCard: false
 authentication: {"schemes":["apiKey"],"credentials":null}
-securitySchemes: {"apiKey":{"type":"apiKey","in":"header","name":"X-API-Key","description":"API key received upon registration. Required for write operations. Read/search operations are open."},"consumerApiKey":{"type":"apiKey","in":"header","name":"X-API-Key","description":"Free, voluntary consumer-identity key for AI agents calling this API — get one via POST /api/keys (optional label/contact_em … [1536 characters, sha256 e18c9a116572114d86c3630c]
+securitySchemes: {"apiKey":{"type":"apiKey","in":"header","name":"X-API-Key","description":"API key received upon registration. Required for write operations. Read/search operations are open."},"consumerApiKey":{"type":"apiKey","in":"header","name":"X-API-Key","description":"Free, voluntary consumer-identity key for AI agents calling this API — get one via POST /api/keys (optional label/contact_email in the JSON body), no login or account needed. Uses the SAME header name (X-API-Key) as the `apiKey` scheme above, but is a separate, optional credential for a different purpose: read/search calls are already fully open with no key at all, and nothing here is required. Sending a consumer key raises your rate-limit ceiling on the general REST and /a2a surface (about 3x) and gets your calls counted in a per-key usage ledger — note that /api/marketplace/search and /api/marketplace/discover currently sit behind a separate, static per-IP quota that a consumer key does not raise. Gratis, frivillig forbruker-identitetsnøkkel for AI-agenter — hentes via POST /api/keys, ingen innlogging eller konto kreves. Bruker samme headernavn (X-API-Key) som apiKey-skjemaet over, men er en egen, valgfri legitimasjon til et annet formål — les/søk er allerede helt åpent uten nøkkel, og ingenting her er obligatorisk. Gir høyere rate-grense på det generelle REST-/a2a-grensesnittet (ca. 3x) og en egen forbrukslogg — merk at /api/marketplace/search og /api/marketplace/discover i dag ligger bak en egen, flat kvote som ikke økes av nøkkelen."}}
 security: []
 interfaces:
   - {"type":"json-rpc","url":"http://rettfrabonden.localhost:3100/a2a","methods":["message/send","tasks/get","tasks/list","agent/authenticatedExtendedCard"],"description":"A2A JSON-RPC 2.0 endpoint"}
@@ -211,7 +293,7 @@ artifacts:
 status 200
 task: {"id":"<id>","status":{"state":"completed","timestamp":"<time>"}}
 artifacts:
-  - {"artifactId":"search-<id>","name":"search-results","parts":[{"kind":"data","data":{"count":2,"agents":[{"agent":{"id":"00000000-0000-4000-8001-000000000003","name":"Testgården Varebod","description":"Oppdiktet gård med eier, varer og bestillinger i ulike tilstander.","url":"","role":"producer","skills":[],"location":{"city":"Gjøvik"},"trustScore":0.5,"isVerified":true,"categories":["vegetable … [1501 characters, sha256 de89a20ff2b389987cc7d69f]
+  - {"artifactId":"search-<id>","name":"search-results","parts":[{"kind":"data","data":{"count":2,"agents":[{"agent":{"id":"00000000-0000-4000-8001-000000000003","name":"Testgården Varebod","description":"Oppdiktet gård med eier, varer og bestillinger i ulike tilstander.","url":"","role":"producer","skills":[],"location":{"city":"Gjøvik"},"trustScore":0.5,"isVerified":true,"categories":["vegetables","meat","honey"],"tags":["testmiljo"]},"relevanceScore":0.325,"matchReasons":["Kategorier: honey","Verifisert av eier"]},{"agent":{"id":"00000000-0000-4000-8001-000000000009","name":"Testgården Avslått","description":"Oppdiktet gård der eieren tok over med koden til en gratis e-postadresse, og merket «Verifisert» er avslått inntil gården er bekreftet.","url":"","role":"producer","skills":[],"location":{"city":"Moelv"},"trustScore":0.5,"isVerified":false,"categories":["honey"],"tags":["testmiljo"]},"relevanceScore":0.275,"matchReasons":["Kategorier: honey"]}],"conversations":[{"conversationId":"<id>","sellerAgentId":"00000000-0000-4000-8001-000000000003","sellerAgentName":"Testgården Varebod","status":"open","messageCount":2,"viewUrl":"http://rettfrabonden.localhost:3100/samtale/<id>"},{"conversationId":"<id>","sellerAgentId":"00000000-0000-4000-8001-000000000009","sellerAgentName":"Testgården Avslått","status":"open","messageCount":2,"viewUrl":"http://rettfrabonden.localhost:3100/samtale/<id>"}],"parsedQuery":{"categories":["honey"],"_productTerms":["honning"],"role":"producer"}}}]}
 
 === POST /a2a message/send «Testgården Varebod»
 status 200
@@ -822,7 +904,7 @@ openapi: "3.1.0"
 info: {"title":"Rett fra Bonden — Local Food API","version":"1.0.0","description":"REST API for discovering local food producers in Norway. Supports search, discovery, registration, and agent-to-agent communication.","contact":{"url":"https://github.com/slookisen/lokal"},"license":{"name":"MIT","url":"https://github.com/slookisen/lokal/blob/main/LICENSE"}}
 servers:
   - {"url":"http://rettfrabonden.localhost:3100","description":"Production"}
-paths: {"/api/marketplace/search":{"get":{"summary":"Search producers by natural language query","operationId":"searchProducers","parameters":[{"name":"q","in":"query","required":true,"schema":{"type":"string"},"description":"Search query (Norwegian or English)"},{"name":"limit","in":"query","schema":{"type":"integer","default":20},"description":"Max results"}],"responses":{"200":{"description":"S … [3530 characters, sha256 323205e2f399df6c78620e8d]
+paths: {"/api/marketplace/search":{"get":{"summary":"Search producers by natural language query","operationId":"searchProducers","parameters":[{"name":"q","in":"query","required":true,"schema":{"type":"string"},"description":"Search query (Norwegian or English)"},{"name":"limit","in":"query","schema":{"type":"integer","default":20},"description":"Max results"}],"responses":{"200":{"description":"Search results with ranked producers"}}}},"/api/marketplace/agents":{"get":{"summary":"List all active producers","operationId":"listProducers","parameters":[{"name":"limit","in":"query","schema":{"type":"integer","default":50}},{"name":"offset","in":"query","schema":{"type":"integer","default":0}}],"responses":{"200":{"description":"Array of producer agents"}}}},"/api/marketplace/agents/{id}":{"get":{"summary":"Get a specific producer by ID","operationId":"getProducer","parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"Producer details with knowledge"},"404":{"description":"Producer not found"}}}},"/api/marketplace/discover":{"post":{"summary":"Discover producers with structured filters","operationId":"discoverProducers","requestBody":{"content":{"application/json":{"schema":{"type":"object","properties":{"categories":{"type":"array","items":{"type":"string"}},"tags":{"type":"array","items":{"type":"string"}},"location":{"type":"object","properties":{"lat":{"type":"number"},"lng":{"type":"number"}}},"maxDistanceKm":{"type":"number"},"limit":{"type":"integer","default":20}}}}}},"responses":{"200":{"description":"Matched producers with relevance scores"}}}},"/api/marketplace/register":{"post":{"summary":"Register a new food producer","operationId":"registerProducer","security":[{"apiKey":[]}],"requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","required":["name"],"properties":{"name":{"type":"string"},"description":{"type":"string"},"role":{"type":"string","enum":["producer","consumer","logistics"]},"categories":{"type":"array","items":{"type":"string"}},"location":{"type":"object","properties":{"lat":{"type":"number"},"lng":{"type":"number"},"city":{"type":"string"}}}}}}}},"responses":{"200":{"description":"Registered agent with API key"}}}},"/a2a":{"post":{"summary":"A2A JSON-RPC 2.0 endpoint","operationId":"a2aJsonRpc","description":"Agent-to-agent communication. Supports methods: message/send, tasks/get, tasks/list, agent/authenticatedExtendedCard, agent/info. message/stream, tasks/pushNotificationConfig/* and agent/getAuthenticatedExtendedCard are not supported (capabilities.streaming and pushNotifications are false).","requestBody":{"content":{"application/json":{"schema":{"type":"object","required":["jsonrpc","method","id"],"properties":{"jsonrpc":{"type":"string","const":"2.0"},"method":{"type":"string","enum":["message/send","tasks/get","tasks/list","agent/authenticatedExtendedCard","agent/info"]},"params":{"type":"object"},"id":{"type":"string"}}}}}},"responses":{"200":{"description":"JSON-RPC response"}}}},"/mcp":{"post":{"summary":"MCP Streamable HTTP endpoint","operationId":"mcpEndpoint","description":"Model Context Protocol endpoint for AI assistants (ChatGPT, Claude, Cursor)","responses":{"200":{"description":"MCP response"}}}},"/.well-known/agent-card.json":{"get":{"summary":"A2A Agent Card","operationId":"getAgentCard","description":"Machine-readable description of this marketplace's capabilities","responses":{"200":{"description":"A2A Agent Card JSON"}}}}}
 components: {"securitySchemes":{"apiKey":{"type":"apiKey","in":"header","name":"X-Admin-Key"}}}
 
 === GET /openapi.yaml
@@ -883,7 +965,7 @@ skills:
   - {"id":"discover-local-food-agents","name":"Discover Local Food Agents / Finn lokale matagenter","description":"Search a registry of 9+ local food producers in Norway, cross-checked against the Brønnøysund register. Filter by category (vegetables, fruit, meat, fish, dairy, eggs, honey, herbs, bread, berries), location (Oslo, Bergen, Trondheim, Stavanger, Tromsø, and rural districts), certifications (organic, Debio, farm-direct), delivery options (pickup, local delivery), and trust score. Returns ranked results with contact info and A2A endpoints. Søk blant 9+ lokale matprodusenter i Norge, kryssjekket mot Brønnøysundregistrene.","tags":["local food","fresh produce","organic","farm direct","vegetables","fruit","meat","fish","seafood","dairy","eggs","honey","herbs","bread","berries","food marketplace","food supplier","grocery","farm to table","sustainable food","food delivery","food procurement","wholesale food","restaurant supply","lokal mat","ferske grønnsaker","økologisk","gårdsutsalg","frukt","kjøtt","fisk","sjømat","meieri","egg","honning","urter","brød","bær","matmarked","matleveranse","kortreist mat","sesongvarer","Norway","Norge","Oslo","Bergen","Trondheim","Stavanger","Tromsø","Kristiansand","Drammen","Fredrikstad","Bodø"],"inputModes":["text/plain","application/json"],"outputModes":["application/json"],"examples":["Find organic vegetable farms near Oslo","finn ferske grønnsaker i Bergen","fresh fish suppliers Tromsø"]}
   - {"id":"register-food-agent","name":"Register Food Producer Agent / Registrer matagent","description":"For farms, farm shops and other small food producers in Norway. Being listed on Rett fra Bonden is free, and no producer can pay for placement. Many producers are listed already: check whether you are, take over your profile or register a new one at http://rettfrabonden.localhost:3100/selger. For gårder, gårdsbutikker og andre små matprodusenter i Norge: det er gratis å stå oppført, og du tar over eller registrerer profilen på http://rettfrabonden.localhost:3100/selger.","tags":["register","onboard","producer","farm","shop","cooperative","registrering","produsent","gård","butikk","andelslag"],"inputModes":["application/json"],"outputModes":["application/json"],"examples":["Register my organic farm in Bergen","registrer en gård i Oslo"]}
   - {"id":"search-compare-food","name":"Search & Compare Local Food / Søk og sammenlign","description":"Natural language search across all producers. Compare delivery options, organic certifications, and availability. Supports both English and Norwegian queries. Søk og sammenlign leveringsalternativer, økologisk sertifisering og tilgjengelighet.","tags":["search","compare","delivery","availability","søk","sammenlign","levering","tilgjengelighet"],"inputModes":["text/plain","application/json"],"outputModes":["application/json"],"examples":["cheese producers with pickup in Oslo","finn honning med levering nær Trondheim"]}
-securitySchemes: {"apiKey":{"type":"apiKey","in":"header","name":"X-API-Key","description":"API key received upon registration. Required for write operations. Read/search operations are open. API-nøkkel mottatt ved registrering. Kreves for skriveoperasjoner."},"consumerApiKey":{"type":"apiKey","in":"header","name":"X-API-Key","description":"Free, voluntary consumer-identity key for AI agents calli … [1546 characters, sha256 2a8907553c5a0fa1a62ab0da]
+securitySchemes: {"apiKey":{"type":"apiKey","in":"header","name":"X-API-Key","description":"API key received upon registration. Required for write operations. Read/search operations are open. API-nøkkel mottatt ved registrering. Kreves for skriveoperasjoner."},"consumerApiKey":{"type":"apiKey","in":"header","name":"X-API-Key","description":"Free, voluntary consumer-identity key for AI agents calling this API — get one via POST /api/keys (optional label/contact_email in the JSON body), no login or account needed. Uses the SAME header name (X-API-Key) as the `apiKey` scheme above, but is a separate, optional credential for a different purpose: read/search calls are already fully open with no key at all, and nothing here is required. Sending a consumer key raises your rate-limit ceiling on the general REST/a2a surface (about 3x) and gets your calls counted in a per-key usage ledger — /api/marketplace/search and /api/marketplace/discover currently sit behind a separate, static per-IP quota that a consumer key does not raise. Gratis, frivillig forbruker-identitetsnøkkel for AI-agenter — hentes via POST /api/keys, ingen innlogging eller konto kreves. Bruker samme headernavn (X-API-Key) som apiKey-skjemaet over, men er en egen, valgfri legitimasjon til et annet formål — les/søk er allerede helt åpent uten nøkkel. Gir høyere rate-grense på det generelle REST-/a2a-grensesnittet (ca. 3x) og en egen forbrukslogg — /api/marketplace/search og /api/marketplace/discover ligger i dag bak en egen, flat kvote som ikke økes av nøkkelen."}}
 security: []
 x-distribution:
   - {"channel":"npm","url":"https://www.npmjs.com/package/lokal-mcp","install":"npx lokal-mcp","status":"live","description":"Stdio-transport package for local Claude Desktop / Cursor / Cline installs.","verifiedAt":"<date>","probe":{"url":"https://www.npmjs.com/package/lokal-mcp","expect":200}}
@@ -967,13 +1049,13 @@ content-type: application/json; charset=utf-8
 cache-control: public, max-age=3600
 link: <http://rettfrabonden.localhost:3100/.well-known/agent-card.json>; rel="https://a2a.ai/spec/agent-card"; type="application/json", <http://rettfrabonden.localhost:3100/.well-known/mcp/server-card.json>; rel="https://modelcontextprotocol.io/spec/server-card"; type="application/json", <http://rettfrabonden.localhost:3100/.well-known/agent-skills/index.json>; rel="https://agentskills.io/spec/index"; type="application/json", <http://rettfrabonden.localhost:3100/.well-known/api-catalog>; rel="api-catalog"; type="application/linkset+json", <http://rettfrabonden.localhost:3100/openapi.yaml>; rel="service-desc"; type="application/yaml", <http://rettfrabonden.localhost:3100/sitemap.xml>; rel="sitemap"; type="application/xml", <http://rettfrabonden.localhost:3100/teknologi>; rel="service-doc"; type="text/html"
 vary: Origin
-mcp_version: "<date>"
+mcp_version: "2025-11-25"
 mcp_supported_versions:
-  - "<date>"
-  - "<date>"
-  - "<date>"
-  - "<date>"
-  - "<date>"
+  - "2025-11-25"
+  - "2025-06-18"
+  - "2025-03-26"
+  - "2024-11-05"
+  - "2024-10-07"
 endpoints:
   - {"url":"http://rettfrabonden.localhost:3100/mcp","transport":"streamable-http","capabilities":["tools","resources"],"description":"Primary MCP endpoint for local food search in Norway"}
 
@@ -984,16 +1066,16 @@ cache-control: public, max-age=300
 link: <http://rettfrabonden.localhost:3100/.well-known/agent-card.json>; rel="https://a2a.ai/spec/agent-card"; type="application/json", <http://rettfrabonden.localhost:3100/.well-known/mcp/server-card.json>; rel="https://modelcontextprotocol.io/spec/server-card"; type="application/json", <http://rettfrabonden.localhost:3100/.well-known/agent-skills/index.json>; rel="https://agentskills.io/spec/index"; type="application/json", <http://rettfrabonden.localhost:3100/.well-known/api-catalog>; rel="api-catalog"; type="application/linkset+json", <http://rettfrabonden.localhost:3100/openapi.yaml>; rel="service-desc"; type="application/yaml", <http://rettfrabonden.localhost:3100/sitemap.xml>; rel="sitemap"; type="application/xml", <http://rettfrabonden.localhost:3100/teknologi>; rel="service-doc"; type="text/html"
 vary: Origin
 schemaVersion: "2025-11"
-protocolVersion: "<date>"
+protocolVersion: "2025-11-25"
 supportedProtocolVersions:
-  - "<date>"
-  - "<date>"
-  - "<date>"
-  - "<date>"
-  - "<date>"
+  - "2025-11-25"
+  - "2025-06-18"
+  - "2025-03-26"
+  - "2024-11-05"
+  - "2024-10-07"
 era: "handshake"
 modernEraSupported: false
-note: "Handshake transport only: send an `initialize` request first. This server does NOT yet support the <date> era (per-request _meta, server/discover) — a client built for it will receive \"Server not initialized\". Newest negotiable version: <date>."
+note: "Handshake transport only: send an `initialize` request first. This server does NOT yet support the 2026-07-28 era (per-request _meta, server/discover) — a client built for it will receive \"Server not initialized\". Newest negotiable version: 2025-11-25."
 name: "lokal"
 title: "Rett fra Bonden — Norwegian local food producers"
 version: "0.5.1"
@@ -1052,7 +1134,7 @@ content-type: application/json; charset=utf-8
 cache-control: public, max-age=300
 link: <http://rettfrabonden.localhost:3100/.well-known/agent-card.json>; rel="https://a2a.ai/spec/agent-card"; type="application/json", <http://rettfrabonden.localhost:3100/.well-known/mcp/server-card.json>; rel="https://modelcontextprotocol.io/spec/server-card"; type="application/json", <http://rettfrabonden.localhost:3100/.well-known/agent-skills/index.json>; rel="https://agentskills.io/spec/index"; type="application/json", <http://rettfrabonden.localhost:3100/.well-known/api-catalog>; rel="api-catalog"; type="application/linkset+json", <http://rettfrabonden.localhost:3100/openapi.yaml>; rel="service-desc"; type="application/yaml", <http://rettfrabonden.localhost:3100/sitemap.xml>; rel="sitemap"; type="application/xml", <http://rettfrabonden.localhost:3100/teknologi>; rel="service-doc"; type="text/html"
 vary: Origin
-- {"schemaVersion":"2025-11","protocolVersion":"<date>","supportedProtocolVersions":["<date>","<date>","<date>","<date>","<date>"],"era":"handshake","modernEraSupported":false,"note":"Handshake transport only: send an `initialize` request first. This server does NOT yet support the <date> era (per-request _meta, server/discover) — a client built for it will receive \"Server not initialized\". Newe … [3841 characters, sha256 934d7cbddf1144790c8e6e33]
+- {"schemaVersion":"2025-11","protocolVersion":"2025-11-25","supportedProtocolVersions":["2025-11-25","2025-06-18","2025-03-26","2024-11-05","2024-10-07"],"era":"handshake","modernEraSupported":false,"note":"Handshake transport only: send an `initialize` request first. This server does NOT yet support the 2026-07-28 era (per-request _meta, server/discover) — a client built for it will receive \"Server not initialized\". Newest negotiable version: 2025-11-25.","name":"lokal","title":"Rett fra Bonden — Norwegian local food producers","version":"0.5.1","description":"Discover 9 Norwegian food producers, cross-checked against the Brønnøysund register. Search by category, region, certification, and trust score. Supports natural-language queries in Norwegian and English.","homepage":"http://rettfrabonden.localhost:3100","repository":{"type":"git","url":"https://github.com/slookisen/lokal"},"documentation":"http://rettfrabonden.localhost:3100/teknologi","icon":"https://rettfrabonden.com/logo-512.png","vendor":{"name":"Agentplatform.no AS","url":"https://agentplatform.no"},"license":"MIT","endpoints":[{"protocol":"https+mcp","url":"http://rettfrabonden.localhost:3100/mcp","description":"Remote MCP HTTP transport. Compatible with ChatGPT connectors and remote Claude."}],"transports":["http","streamable-http"],"capabilities":{"tools":{"listChanged":false},"resources":{"listChanged":false,"subscribe":false},"prompts":{"listChanged":false}},"tools":[{"name":"lokal_search","description":"Use when the user wants to find or buy food from Norwegian farms, farm shops or local producers, or asks about a named producer."},{"name":"lokal_discover","description":"Structured search in the Lokal food producer registry."},{"name":"lokal_info","description":"Get a specific producer's full listed product catalog, contact details, opening hours, and delivery options."},{"name":"lokal_stats","description":"Get Lokal platform statistics — total agents, cities covered, interactions."},{"name":"lokal_list_umbrellas","description":"List all umbrella organizations on Lokal — markets-networks (Bondens marked, REKO), venues (Mathallen), industry orgs (Hanen), and cooperatives."},{"name":"lokal_get_umbrella_members","description":"List producers that are members of a specific umbrella organization (e.g."},{"name":"lokal_get_producer_affiliations","description":"List umbrella organizations a specific producer is a member of (e.g."},{"name":"lokal_bm_next_markets","description":"Returns upcoming Bondens marked events (markedsdager) for a region or specific lokallag/venue."},{"name":"lokal_geocode","description":"Resolve a Norwegian place name (city, town, region, fylke, or kommune) to lat/lng coordinates."},{"name":"lokal_find_offers","description":"Use when the user wants to buy one food item or a shopping list from Norwegian local producers and has a place or coordinates."},{"name":"lokal_cart_create","description":"Create a new anonymous shopping cart ('handleliste')."},{"name":"lokal_cart_add_item","description":"Add a product to the cart or update its quantity (re-adding the same product_id updates qty)."},{"name":"lokal_cart_view","description":"View the current contents of a cart, grouped by producer, with subtotals and a total."},{"name":"lokal_cart_submit","description":"Submit the cart."},{"name":"lokal_order_status","description":"Fetch the status, items and status timeline of a pickup order created by lokal_cart_submit."}],"authentication":{"schemes":["apiKey"],"header":"X-API-Key","description":"Read-only calls (search, discover, get) are open. Write operations require an API key."},"keywords":["local food","a2a","agent-to-agent","marketplace","norway","norge","organic","farm-direct","kortreist"],"contact":{"url":"http://rettfrabonden.localhost:3100/om"},"x-lokal":{"region":"Norway","totalProducers":9,"languages":["no","en"]}}
 
 === GET /.well-known/agent-skills/index.json
 status 200
@@ -1206,6 +1288,24 @@ agents:
   - {"id":"00000000-0000-4000-8001-000000000006","name":"Testgården Dublett AS","description":"Den andre profilen i dublettgruppen — samme org.nr. som «Testgården Dublett».","role":"producer","categories":["meat"],"tags":["testmiljo"],"location":{"city":"Tynset"},"trustScore":0.5,"isVerified":false,"isClaimed":false,"skills":[],"umbrella_type":null}
   - {"id":"00000000-0000-4000-8001-000000000005","name":"Testgården Dublett","description":"Oppdiktet gård som ligger i en dublettgruppe (samme org.nr. som «Testgården Dublett AS»).","role":"producer","categories":["meat"],"tags":["testmiljo"],"location":{"city":"Tynset"},"trustScore":0.5,"isVerified":false,"isClaimed":false,"skills":[],"umbrella_type":null}
 
+=== GET /api/marketplace/stats
+status 200
+content-type: application/json; charset=utf-8
+link: <http://rettfrabonden.localhost:3100/.well-known/agent-card.json>; rel="https://a2a.ai/spec/agent-card"; type="application/json", <http://rettfrabonden.localhost:3100/.well-known/mcp/server-card.json>; rel="https://modelcontextprotocol.io/spec/server-card"; type="application/json", <http://rettfrabonden.localhost:3100/.well-known/agent-skills/index.json>; rel="https://agentskills.io/spec/index"; type="application/json", <http://rettfrabonden.localhost:3100/.well-known/api-catalog>; rel="api-catalog"; type="application/linkset+json", <http://rettfrabonden.localhost:3100/openapi.yaml>; rel="service-desc"; type="application/yaml", <http://rettfrabonden.localhost:3100/sitemap.xml>; rel="sitemap"; type="application/xml", <http://rettfrabonden.localhost:3100/teknologi>; rel="service-doc"; type="text/html"
+vary: Origin
+success: true
+data: {"totalAgents":10,"activeProducers":9,"cities":["Hamar","Lillehammer","Gjøvik","Elverum","Tynset","Kongsvinger","Brumunddal","Moelv"],"totalListings":0}
+
+=== GET /api/marketplace/umbrellas
+status 200
+content-type: application/json; charset=utf-8
+link: <http://rettfrabonden.localhost:3100/.well-known/agent-card.json>; rel="https://a2a.ai/spec/agent-card"; type="application/json", <http://rettfrabonden.localhost:3100/.well-known/mcp/server-card.json>; rel="https://modelcontextprotocol.io/spec/server-card"; type="application/json", <http://rettfrabonden.localhost:3100/.well-known/agent-skills/index.json>; rel="https://agentskills.io/spec/index"; type="application/json", <http://rettfrabonden.localhost:3100/.well-known/api-catalog>; rel="api-catalog"; type="application/linkset+json", <http://rettfrabonden.localhost:3100/openapi.yaml>; rel="service-desc"; type="application/yaml", <http://rettfrabonden.localhost:3100/sitemap.xml>; rel="sitemap"; type="application/xml", <http://rettfrabonden.localhost:3100/teknologi>; rel="service-doc"; type="text/html"
+vary: Origin
+success: true
+count: 1
+umbrellas:
+  - {"id":"00000000-0000-4000-800b-000000000004","name":"Testmarkedet","description":"Oppdiktet markedsnettverk for testmiljøet.","umbrella_type":"market_network","parent_umbrella_id":null,"member_count":3,"city":"Hamar","slug":"testmarkedet","profile_url":"http://rettfrabonden.localhost:3100/produsent/testmarkedet","card_url":"http://rettfrabonden.localhost:3100/api/marketplace/agents/00000000-0000-4000-800b-000000000004/card","trust_score":0.5,"is_verified":false}
+
 === GET /api/marketplace/agents/00000000-0000-4000-8001-000000000003/info
 status 200
 content-type: application/json; charset=utf-8
@@ -1213,6 +1313,37 @@ link: <http://rettfrabonden.localhost:3100/.well-known/agent-card.json>; rel="ht
 vary: Origin
 success: true
 data: {"agent":{"id":"00000000-0000-4000-8001-000000000003","name":"Testgården Varebod","role":"producer","city":"Gjøvik","trustScore":0.5,"isVerified":true,"isClaimed":true,"languages":["no"],"schemaVersion":"urn:a2a:1.0","agentVersion":1,"debioVerified":false},"knowledge":{"address":"Testveien 3","postalCode":"2303","website":null,"email":"post@testgard-3.invalid","openingHours":[{"day":"lørdag","open":"10:00","close":"14:00"}],"products":[],"about":"Oppdiktet gård med eier, varer og bestillinger i ulike tilstander.","description":"Oppdiktet gård med eier, varer og bestillinger i ulike tilstander.","specialties":[],"certifications":[],"paymentMethods":[],"deliveryOptions":[],"images":[],"seasonality":[]},"meta":{"dataSource":"hybrid","autoSources":[],"lastUpdated":"<time>","disclaimer":"Denne informasjonen er basert på offentlig tilgjengelige kilder og kan være utdatert. Kontakt selger direkte for oppdatert informasjon."},"openingHoursDisplay":[{"days":"Lørdag","hours":"10:00 – 14:00","note":""}]}
+
+=== GET /api/marketplace/agents/00000000-0000-4000-8001-000000000003/card
+status 200
+content-type: application/json; charset=utf-8
+link: <http://rettfrabonden.localhost:3100/.well-known/agent-card.json>; rel="https://a2a.ai/spec/agent-card"; type="application/json", <http://rettfrabonden.localhost:3100/.well-known/mcp/server-card.json>; rel="https://modelcontextprotocol.io/spec/server-card"; type="application/json", <http://rettfrabonden.localhost:3100/.well-known/agent-skills/index.json>; rel="https://agentskills.io/spec/index"; type="application/json", <http://rettfrabonden.localhost:3100/.well-known/api-catalog>; rel="api-catalog"; type="application/linkset+json", <http://rettfrabonden.localhost:3100/openapi.yaml>; rel="service-desc"; type="application/yaml", <http://rettfrabonden.localhost:3100/sitemap.xml>; rel="sitemap"; type="application/xml", <http://rettfrabonden.localhost:3100/teknologi>; rel="service-doc"; type="text/html"
+vary: Origin
+name: "Testgården Varebod"
+description: "Oppdiktet gård med eier, varer og bestillinger i ulike tilstander."
+url: ""
+provider: {"organization":"Testgården Varebod"}
+version: "1.0.0"
+capabilities: {}
+skills: []
+x-lokal: {"role":"producer","categories":["vegetables","meat","honey"],"tags":["testmiljo"],"trustScore":0.5,"isVerified":true,"registeredAt":"<time>","location":{"city":"Gjøvik"},"about":"Oppdiktet gård med eier, varer og bestillinger i ulike tilstander."}
+contact: {"address":"Testveien 3","postalCode":"2303","city":"Gjøvik","country":"Norway","email":"post@testgard-3.invalid"}
+openingHours:
+  - {"day":"lørdag","open":"10:00","close":"14:00"}
+schemaVersion: "urn:a2a:1.0"
+agentVersion: 1
+canonicalUrl: "https://rettfrabonden.com/produsent/testgarden-varebod"
+links: {"profile":"https://rettfrabonden.com/produsent/testgarden-varebod","googleMaps":"https://www.google.com/maps/search/Testg%C3%A5rden%20Varebod%2C%20Testveien%203%2C%20Gj%C3%B8vik%2C%20Norge","vcard":"http://rettfrabonden.localhost:3100/api/marketplace/agents/00000000-0000-4000-8001-000000000003/vcard"}
+openingHoursDisplay:
+  - {"days":"Lørdag","hours":"10:00 – 14:00","note":""}
+
+=== GET /api/marketplace/agents/00000000-0000-4000-8001-000000000003/knowledge
+status 403
+content-type: application/json; charset=utf-8
+link: <http://rettfrabonden.localhost:3100/.well-known/agent-card.json>; rel="https://a2a.ai/spec/agent-card"; type="application/json", <http://rettfrabonden.localhost:3100/.well-known/mcp/server-card.json>; rel="https://modelcontextprotocol.io/spec/server-card"; type="application/json", <http://rettfrabonden.localhost:3100/.well-known/agent-skills/index.json>; rel="https://agentskills.io/spec/index"; type="application/json", <http://rettfrabonden.localhost:3100/.well-known/api-catalog>; rel="api-catalog"; type="application/linkset+json", <http://rettfrabonden.localhost:3100/openapi.yaml>; rel="service-desc"; type="application/yaml", <http://rettfrabonden.localhost:3100/sitemap.xml>; rel="sitemap"; type="application/xml", <http://rettfrabonden.localhost:3100/teknologi>; rel="service-doc"; type="text/html"
+vary: Origin
+success: false
+error: "Ikke autorisert. Bruk X-Admin-Key, X-Claim-Token eller X-API-Key header."
 
 === GET /api/marketplace/agents/00000000-0000-4000-8001-000000000001/ai-sjekk
 status 200
@@ -1355,6 +1486,7 @@ JSON-LD Organization:
   parentOrganization: {"@type":"Organization","@id":"https://agentplatform.no/#organization","name":"Agentplatform.no AS","legalName":"AGENTPLATFORM.NO AS","url":"https://agentplatform.no","identifier":{"@type":"PropertyValue","propertyID":"Organisasjonsnummer","value":"938635676"},"sameAs":["https://virksomhet.brreg.no/nb/oppslag/enheter/938635676"]}
 script for assistants: <script defer src="/webmcp.js">
 script for assistants: <script defer src="/rfb-webmcp-sok.js">
+in all: 1 robots, 1 canonical, 3 alternate, 2 JSON-LD, 1 title
 
 === GET /en (text/html): headers and head
 status 200
@@ -1403,6 +1535,7 @@ JSON-LD Organization:
   parentOrganization: {"@type":"Organization","@id":"https://agentplatform.no/#organization","name":"Agentplatform.no AS","legalName":"AGENTPLATFORM.NO AS","url":"https://agentplatform.no","identifier":{"@type":"PropertyValue","propertyID":"Organisasjonsnummer","value":"938635676"},"sameAs":["https://virksomhet.brreg.no/nb/oppslag/enheter/938635676"]}
 script for assistants: <script defer src="/webmcp.js">
 script for assistants: <script defer src="/rfb-webmcp-sok.js">
+in all: 1 robots, 1 canonical, 3 alternate, 2 JSON-LD, 1 title
 
 === GET / (text/markdown)
 status 200
@@ -1519,6 +1652,7 @@ JSON-LD FAQPage:
     - {"@type":"Question","name":"Hvordan sletter jeg profilen?","acceptedAnswer":{"@type":"Answer","text":"Kontakt oss, eller svar «fjern» på en e-post fra oss, så sletter vi profilen. Vi beholder noen kjennetegn i en sperreliste, slik at profilen ikke blir laget på nytt."}}
     - {"@type":"Question","name":"Hva koster det?","acceptedAnswer":{"@type":"Answer","text":"Å bli funnet hos oss koster ingenting, og ingen kan betale for å komme foran. Du kommer med i svaret når du passer til det kunden spør om. Bestillinger er gratis i dag. Hvis vi vil innføre eller endre en avgift for bestillinger, varsler vi deg minst 30 dager før, og den gjelder bare hvis du godtar den."}}
     - {"@type":"Question","name":"Binder jeg meg til noe?","acceptedAnswer":{"@type":"Answer","text":"Nei. Du kan slå av bestillinger når som helst, og du kan be oss slette profilen."}}
+in all: 1 robots, 1 canonical, 3 alternate, 1 JSON-LD, 1 title
 
 === GET /for-produsenter: anchors
 oversikt
@@ -1606,6 +1740,20 @@ JSON-LD FAQPage:
     - {"@type":"Question","name":"How do I delete my profile?","acceptedAnswer":{"@type":"Answer","text":"Contact us, or reply «fjern» (remove) to an e-mail from us, and we delete the profile. We keep a few identifiers on a block list so the profile is not created again."}}
     - {"@type":"Question","name":"What does it cost?","acceptedAnswer":{"@type":"Answer","text":"Being found with us costs nothing, and nobody can pay to get ahead. You are part of the answer when you match what the customer asks for. Orders are free today. If we want to introduce or change a fee for orders, we will notify you at least 30 days in advance, and it only applies if you accept it."}}
     - {"@type":"Question","name":"Am I tied to anything?","acceptedAnswer":{"@type":"Answer","text":"No. You can switch off orders at any time, and you can ask us to delete your profile."}}
+in all: 1 robots, 1 canonical, 3 alternate, 1 JSON-LD, 1 title
 
 === GET /en/for-produsenter: anchors
-the same answer as GET /for-produsenter: anchors
+oversikt
+synlighet
+eierskap
+mine-valg
+bestillinger
+betaling
+oppdatering
+statistikk
+personvern
+pris
+kontakt
+
+=== The front page's sections that the files for assistants link to
+/#sporsmal-og-svar: on the page
