@@ -15,6 +15,7 @@ import { isPlausibleNorwayCoord } from "../services/geo-distance";
 import { capFreeText } from "../utils/free-text";
 import { hasContactRetentionMarkers } from "../services/privacy-retention";
 import { loadCrmRepliedEmailVerticals } from "../services/crm-replied-emails";
+import { isOutreachBlackout } from "../services/outreach-blackout";
 // The gårdssalg product-name extractor (moved to its own service, behaviour
 // unchanged — see the re-export next to gardssalgProductSourceText below).
 import {
@@ -23716,6 +23717,7 @@ export function shouldRunGardssalgOutreachDaily(opts: {
   // so the Oslo date equals the UTC date; going through Intl keeps it right
   // across the 25.10.2026 switch to winter time). Manual admin runs bypass this.
   if (!GARDSSALG_OUTREACH_SEND_WEEKDAYS.includes(osloWeekdayShort(opts.now))) return false;
+  if (isOutreachBlackout(opts.now)) return false;
   if (opts.lastRunAt) {
     const deltaMs = opts.now.getTime() - opts.lastRunAt.getTime();
     if (deltaMs < minHoursBetween * 3600_000) return false;
