@@ -25,8 +25,10 @@
 
 import Database from "better-sqlite3";
 import express from "express";
+import fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
+import path from "node:path";
 import { __initSchemaForTesting, __peekDbForTesting, __setDbForTesting } from "../database/init";
 
 export interface TestSummary {
@@ -68,7 +70,8 @@ export async function runRfbAndelOgMaalingTests(opts: { log?: boolean } = {}): P
   const andel = require("../services/rfb-andel") as typeof import("../services/rfb-andel");
   const maaling = require("../services/rfb-sidemaaling") as typeof import("../services/rfb-sidemaaling");
   const analytics = require("../services/analytics-service") as typeof import("../services/analytics-service");
-  const globals = ["document", "navigator", "setTimeout"].map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)] as const);
+  const globals = ["document", "navigator", "setTimeout", "performance", "addEventListener"].map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)] as const);
+  const restoreGlobals = () => { for (const [k, d] of globals) if (d) Object.defineProperty(globalThis, k, d); else delete (globalThis as any)[k]; };
   let server: http.Server | null = null;
   try {
     if (!env.DENTAL_DB_PATH) env.DENTAL_DB_PATH = ":memory:";
@@ -145,7 +148,7 @@ export async function runRfbAndelOgMaalingTests(opts: { log?: boolean } = {}): P
     }
     const lucky = inAt(10)[0];
     ok(isNew(await get("/", lucky)) && isNew(await get("/", lucky, { "User-Agent": IPHONE })), "a3g: the same visitor gets the same page again, on the phone too");
-    for (const ua of ["Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)", "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; ChatGPT-User/1.0; +https://openai.com/bot)", "Claude-User/1.0", "curl/8.5.0", "RFB-ContactVerifier/1.0", ""]) {
+    for (const ua of ["Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)", "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; ChatGPT-User/1.0; +https://openai.com/bot)", "Claude-User/1.0", "curl/8.5.0", "RFB-ContactVerifier/1.0", "session-lane-verify/1.0 (read-only)", "loop-dispatcher", "lokal-agent-verifier", ""]) {
       const a = await get("/", lucky, { "User-Agent": ua });
       ok(!isNew(a) && a.body === today.body, `a3h: «${ua.slice(0, 40)}» gets today's page while it is a share`);
     }
@@ -163,19 +166,40 @@ export async function runRfbAndelOgMaalingTests(opts: { log?: boolean } = {}): P
     setEnv(FRONT, "50");
     await Promise.all(people.map((ip) => get("/", ip)));
     await Promise.all(people.slice(0, 5).map((ip) => get("/", ip)));
-    await get("/", lucky, { "User-Agent": "Googlebot/2.1" });
+    // Not among the visitors: a robot, ourselves, another page, another site, and somebody who got no page.
+    await get("/", "192.0.2.1", { "User-Agent": "Googlebot/2.1" });
+    await get("/", "192.0.2.2", { Cookie: "_rfb_owner=1" });
+    await get("/om", "192.0.2.3");
+    await get("/", "192.0.2.4", { Host: "opplevagent.no" });
+    const visit = (ip: string, status: number | null) => db.prepare("INSERT INTO analytics_page_views (path, session_id, status_code, vertical_id, client_class) VALUES ('/', ?, ?, 'rfb', 'human')").run(`${analytics.hashIP(ip)}:x`, status);
+    visit("192.0.2.5", 500);
     const [first, second] = [inAt(50)[0], unlucky];
     const search = (ip: string, query: string, protocol: string) => analytics.analyticsService.trackSearchQuery({ get: (h: string) => (h.toLowerCase() === "user-agent" ? CHROME : undefined), ip, hostname: "rettfrabonden.com", query: {}, path: "/sok", headers: {} } as any, 5, { query, resultCount: 1 }, false, { protocol: protocol as any });
     search(first, "ost i Voss", "kart"); // on the map,
     search(first, "Ost i Voss ", "web"); // then «Se alle treffene»: one search
-    search(first, "honning", "kart");
+    search(first, "Østers", "kart");
+    search(first, "østers", "kart");
     search(second, "egg", "web");
     search("192.0.2.77", "egg", "web"); // never on the front page
     const [from, to] = [new Date(Date.now() - 86_400_000).toISOString().slice(0, 10), new Date(Date.now() + 86_400_000).toISOString().slice(0, 10)];
     same(andel.compareGroups(db, 50, from, to), { ny: { visitors: inAt(50).length, searched: 1, searches: 2 }, dagens: { visitors: 60 - inAt(50).length, searched: 1, searches: 1 } },
       "a4a: the stored visits give the same groups as the pages did; a person counts once a day, and so do the same words");
+    const back = ["192.0.2.6", "192.0.2.7", "192.0.2.8"]; // the browser had the page already (304): a visit too
+    back.forEach((ip) => visit(ip, 304));
+    const withThem = andel.compareGroups(db, 50, from, to);
+    same(withThem.ny.visitors + withThem.dagens.visitors, 63, "a4a: a page the browser had from before is a visit too");
+    db.prepare("DELETE FROM analytics_page_views WHERE status_code = 304").run();
     same(andel.compareGroups(db, 10, from, to).ny.visitors, inAt(10).length, "a4b: the same days can be read for another share");
     same(andel.compareGroups(db, 50, "2020-01-01", "2020-01-08"), { ny: { visitors: 0, searched: 0, searches: 0 }, dagens: { visitors: 0, searched: 0, searches: 0 } }, "a4c: days without visits are zero");
+
+    const logged = () => (db.prepare("SELECT query FROM analytics_queries WHERE protocol = 'kart' ORDER BY id").all() as any[]).map((r) => r.query);
+    const before = logged().length;
+    await get("/api/kart/rfb/sok?q=romfart+i+Voss", first, { Accept: "application/json" });
+    await get("/api/kart/rfb/sok?q=Voss&videre=1", first, { Accept: "application/json" });
+    same(logged().slice(before), ["romfart i Voss"], "a4d: the page's second question for the same search is not a search of its own");
+    const front = fs.readFileSync(path.join(process.cwd(), "src/kart3d/forside.js"), "utf8");
+    ok([...front.matchAll(/await ask\(([^;]*), mine\);/g)].map((m) => m[1]).join(" | ") === 'search | { ...(own ? { ...search, q: "" } : { q: answer.place.name }), videre: 1 }', "a4e: and the page says so when it asks");
+    db.prepare("DELETE FROM analytics_queries WHERE query = 'romfart i Voss'").run();
 
     // ── a5: the report ──
     const POST = "/api/kart/rfb/maaling";
@@ -183,6 +207,7 @@ export async function runRfbAndelOgMaalingTests(opts: { log?: boolean } = {}): P
     const send = (body: unknown, headers: Record<string, string> = {}, ip = "203.0.113.9") => ask("POST", POST, ip, { "Content-Type": "application/json", ...headers }, typeof body === "string" ? body : JSON.stringify(body));
     const rows = () => db.prepare("SELECT * FROM rfb_sidemaaling_daily ORDER BY page, picture, browser").all() as any[];
     ok((await send(good)).status === 404 && rows().length === 0, "a5a: off: a 404, and nothing is stored");
+    ok(!flags.isRfbSidemaalingEnabled({} as any) && flags.isRfbSidemaalingEnabled({ [REPORTS]: "1" } as any) && !flags.runNyeForsiderPreview(() => flags.isRfbSidemaalingEnabled({ [REPORTS]: "1" } as any)), "a5b: off by default, and always off in the secret preview");
     ok(!(await get("/", first)).body.includes(POST), "a5b: off: the page gives its script no address to report to");
     setEnv(REPORTS, "1");
     ok((await get("/", first)).body.includes(`"maaling":"${POST}"`), "a5c: on: it does");
@@ -213,11 +238,21 @@ export async function runRfbAndelOgMaalingTests(opts: { log?: boolean } = {}): P
     maaling.ensureSidemaalingTable(other);
     const noon = Date.UTC(2027, 0, 10, 12);
     maaling.recordReport(other, good as any, CHROME, new Date(noon));
-    maaling.recordReport(other, good as any, CHROME, new Date(noon + maaling.KEEP_DAYS * DAYS));
-    same((other.prepare("SELECT COUNT(*) AS n FROM rfb_sidemaaling_daily").get() as any).n, 2, `a5n: kept for ${maaling.KEEP_DAYS} days`);
-    maaling.recordReport(other, good as any, CHROME, new Date(noon + (maaling.KEEP_DAYS + 1) * DAYS));
-    same((other.prepare("SELECT MIN(day) AS d, COUNT(*) AS n FROM rfb_sidemaaling_daily").get()), { d: new Date(noon + maaling.KEEP_DAYS * DAYS).toISOString().slice(0, 10), n: 2 }, "a5o: and then deleted");
+    const left = () => (other.prepare("SELECT COUNT(*) AS n FROM rfb_sidemaaling_daily").get() as any).n;
+    maaling.deleteOldReports(other, new Date(noon + maaling.KEEP_DAYS * DAYS));
+    ok(left() === 1, `a5n: kept for ${maaling.KEEP_DAYS} days`);
+    maaling.deleteOldReports(other, new Date(noon + (maaling.KEEP_DAYS + 1) * DAYS));
+    ok(left() === 0, "a5n: and then deleted");
     other.close();
+    const old = () => db.prepare("INSERT OR REPLACE INTO rfb_sidemaaling_daily VALUES ('2020-01-01', 'kjopere', '3d', '1', 'chrome', 1)").run();
+    const gone = () => (db.prepare("SELECT COUNT(*) AS n FROM rfb_sidemaaling_daily WHERE day = '2020-01-01'").get() as any).n === 0;
+    const counts = rows().length;
+    old();
+    await analytics.analyticsService.runAutoPruneAsync({ daysToKeep: 60 });
+    const nightly = gone();
+    old();
+    analytics.analyticsService.runAutoPrune({ daysToKeep: 60 });
+    ok(nightly && gone() && rows().length === counts, "a5o: by the nightly job, and by the same job started by hand; newer numbers stay");
     const kinds: Array<[string, string]> = [
       [IPHONE, "ios"], [IPHONE.replace("Version/18.1", "CriOS/131.0"), "ios"], ["Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15", "safari"],
       ["Mozilla/5.0 (Linux; Android 14; SM-A546B) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/27.0 Chrome/125.0.0.0 Mobile Safari/537.36", "samsung"],
@@ -225,44 +260,73 @@ export async function runRfbAndelOgMaalingTests(opts: { log?: boolean } = {}): P
       ["Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0", "firefox"], ["Mozilla/5.0 (X11)", "other"],
     ];
     same(kinds.map(([ua]) => maaling.browserKind(ua)), kinds.map(([, kind]) => kind), "a5p: the kinds of browser");
+    // What the 3D code says became of the picture: every word is one the server takes.
+    const words = new Set<string>();
+    for (const f of fs.readdirSync(path.join(process.cwd(), "src/kart3d")).filter((f) => f.endsWith(".js"))) {
+      const code = fs.readFileSync(path.join(process.cwd(), "src/kart3d", f), "utf8");
+      for (const m of code.matchAll(/(?:\bfail|\btoStill|\bonFail)\("([^"]+)"\)|dataset\.bilde (?:\|\|)?= "([^"]+)"/g)) words.add(m[1] ?? m[2]);
+    }
+    same([...words].sort(), ["3d", "feil", "lost", "slow", "still"], "a5q: the words the pages use for the picture");
+    ok([...words].every((w) => w === "feil" || (maaling.PICTURES as readonly string[]).includes(w)), "a5q: the server takes them all («feil» is sent as «error»)");
+    for (const [file, page] of [["forside.js", "kjopere"], ["produsenter.js", "produsenter"]]) {
+      ok(fs.readFileSync(path.join(process.cwd(), "src/kart3d", file), "utf8").includes(`\nreport(adresser.maaling, "${page}", () => stage.dataset.bilde);\n`), `a5r: ${file} reports as «${page}»`);
+    }
 
     // ── a6: the browser's half ──
     const { report } = require("../kart3d/maaling.js") as { report: (address: string | null, page: string, picture: () => string | undefined) => void };
-    type Run = { sent: Array<{ address: string; body: any }>; timers: Array<{ fn: () => void; ms: number }>; hide: () => void };
-    const run = async (address: string | null, picture: () => string | undefined, nav: Record<string, unknown> = {}, visible = "visible"): Promise<Run> => {
-      const r: Run = { sent: [], timers: [], hide: () => {} };
-      const listeners: Array<() => void> = [];
-      const doc = { visibilityState: visible, addEventListener: (_: string, fn: () => void) => { listeners.push(fn); } };
-      r.hide = () => { doc.visibilityState = "hidden"; listeners.forEach((fn) => fn()); };
+    type Run = { sent: Array<{ address: string; body: any }>; timers: Array<{ fn: () => void; ms: number }>; fire: (event: string, state?: string) => void };
+    const run = async (address: string | null, picture: () => string | undefined, { nav = {}, doc: more = {}, now = 1700, activated = 0 }: { nav?: object; doc?: Record<string, unknown>; now?: number; activated?: number } = {}): Promise<Run> => {
+      const r: Run = { sent: [], timers: [], fire: () => {} };
+      const listeners: Array<[string, () => void]> = [];
+      const listen = (event: string, fn: () => void) => { listeners.push([event, fn]); };
+      const doc: Record<string, unknown> = { visibilityState: "visible", ...more, addEventListener: listen };
       const put = (k: string, value: unknown) => Object.defineProperty(globalThis, k, { value, configurable: true, writable: true });
-      put("document", doc);
-      put("navigator", { ...nav, sendBeacon: (a: string, body: Blob) => { r.sent.push({ address: a, body }); return true; } });
-      put("setTimeout", (fn: () => void, ms: number) => { r.timers.push({ fn, ms }); return 0; });
-      try { report(address, "kjopere", picture); } finally {
-        const real = globals.find(([k]) => k === "setTimeout")![1]!;
-        Object.defineProperty(globalThis, "setTimeout", real);
-      }
+      const within = (fn: () => void) => {
+        put("document", doc);
+        put("addEventListener", listen);
+        put("navigator", { ...nav, sendBeacon: (a: string, body: Blob) => { r.sent.push({ address: a, body }); return true; } });
+        put("performance", { now: () => now, getEntriesByType: () => [{ activationStart: activated }] });
+        put("setTimeout", (f: () => void, ms: number) => { r.timers.push({ fn: () => within(f), ms }); return 0; });
+        try { fn(); } finally { restoreGlobals(); }
+      };
+      r.fire = (event, state) => within(() => {
+        if (state) doc.visibilityState = state;
+        doc.prerendering = false;
+        for (const [name, fn] of [...listeners]) if (name === event) fn();
+      });
+      within(() => report(address, "kjopere", picture));
       return r;
     };
     const texts = async (r: Run) => Promise.all(r.sent.map(async (s) => ({ address: s.address, body: JSON.parse(await (s.body as Blob).text()), type: (s.body as Blob).type })));
     let shown: string | undefined;
     const one = await run(POST, () => shown);
-    ok(one.sent.length === 0 && one.timers.length === 1 && one.timers[0].ms === 20_000, "a6a: nothing is sent at once: a slow phone may still give up the 3D picture");
+    one.fire("visibilitychange", "visible");
+    ok(one.sent.length === 0 && one.timers.length === 1 && one.timers[0].ms === 20_000, "a6a: nothing is sent at once, nor when the page comes into view: a slow phone may still give up the 3D picture");
     shown = "3d";
     one.timers[0].fn();
-    one.hide();
+    one.fire("visibilitychange", "hidden");
+    one.fire("pagehide");
     const [sent, ...more] = await texts(one);
-    ok(more.length === 0 && sent.address === POST && sent.type === "application/json" && maaling.readReport(sent.body) !== null && Object.keys(sent.body).join() === "page,picture,ready" && sent.body.picture === "3d", "a6b: one report, which the server takes, with three words in it", sent);
+    ok(more.length === 0 && sent.address === POST && sent.type === "application/json" && maaling.readReport(sent.body) !== null, "a6b: one report, which the server takes", sent);
+    same(sent.body, { page: "kjopere", picture: "3d", ready: "2" }, "a6b: with three words in it: ready 1.7 seconds after the visit began is «2»");
     const early = await run(POST, () => undefined);
-    early.hide();
+    early.fire("pagehide");
     same((await texts(early)).map((x) => x.body.picture), ["waiting"], "a6c: gone before the picture was decided: the report says so");
     const broken = await run(POST, () => "feil");
-    broken.hide();
+    broken.fire("visibilitychange", "hidden");
     same((await texts(broken)).map((x) => maaling.readReport(x.body)?.picture), ["error"], "a6d: a picture that failed is told");
-    for (const [why, r] of [["no address", await run(null, () => "3d")], ["Global Privacy Control", await run(POST, () => "3d", { globalPrivacyControl: true })], ["Do Not Track", await run(POST, () => "3d", { doNotTrack: "1" })], ["opened behind another tab", await run(POST, () => "3d", {}, "hidden")]] as const) {
-      r.hide();
-      ok(r.sent.length === 0 && r.timers.length === 0, `a6e: ${why}: nothing is sent`);
+    const ready: string[] = [];
+    for (const now of [0, 1000, 1001, 3000, 4999, 10_000, 10_001]) { const r = await run(POST, () => "3d", { now }); r.fire("pagehide"); ready.push((await texts(r))[0].body.ready); }
+    same(ready, ["1", "1", "2", "3", "5", "10", "over"], "a6e: seconds are rounded up to the next step");
+    for (const [why, r] of [["no address", await run(null, () => "3d")], ["Global Privacy Control", await run(POST, () => "3d", { nav: { globalPrivacyControl: true } })], ["Do Not Track", await run(POST, () => "3d", { nav: { doNotTrack: "1" } })], ["opened behind another tab", await run(POST, () => "3d", { doc: { visibilityState: "hidden" } })]] as const) {
+      r.fire("visibilitychange", "hidden");
+      ok(r.sent.length === 0 && r.timers.length === 0, `a6f: ${why}: nothing is sent`);
     }
+    const ahead = await run(POST, () => "3d", { doc: { prerendering: true, visibilityState: "hidden" }, now: 9000, activated: 8900 });
+    const waited = ahead.timers.length === 0;
+    ahead.fire("prerenderingchange", "visible");
+    ahead.fire("pagehide");
+    same([waited, (await texts(ahead)).map((x) => x.body.ready)], [true, ["1"]], "a6g: drawn ahead of the visit: it waits for the visit, and counts from there");
 
     // ── a7: the reading ──
     db.prepare("UPDATE rfb_sidemaaling_daily SET day = date('now', '-1 day')").run();
@@ -272,6 +336,8 @@ export async function runRfbAndelOgMaalingTests(opts: { log?: boolean } = {}): P
     setEnv("ADMIN_KEY", KEY);
     const closed = await get("/admin/analytics/rfb-nye-forsider");
     ok([401, 403].includes(closed.status) && !/visitors|reports/.test(closed.body), "a7: without the admin key there is nothing to read", closed.status);
+    await send(good);
+    await get("/", "192.0.2.9"); // today: not in the reading
     const read = async (q = "") => JSON.parse((await get(`/admin/analytics/rfb-nye-forsider${q}`, "203.0.113.1", { "X-Admin-Key": KEY })).body);
     const full = await read();
     same(full.brytere_naa, { forside: 50, for_produsenter: 0, maaling: true }, "a7a: where the switches stand");
@@ -282,7 +348,7 @@ export async function runRfbAndelOgMaalingTests(opts: { log?: boolean } = {}): P
   } catch (e) {
     ok(false, "the share and report tests threw", (e as Error).stack);
   } finally {
-    for (const [k, d] of globals) if (d) Object.defineProperty(globalThis, k, d); else delete (globalThis as any)[k];
+    restoreGlobals();
     console.log = prevLog;
     if (server) await new Promise((resolve) => server!.close(resolve));
     for (const k of ENV_KEYS) setEnv(k, prevEnv[k]);

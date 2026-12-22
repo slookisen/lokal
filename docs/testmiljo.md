@@ -175,7 +175,7 @@ Menyen, spørsmålene og svarene under er som før. Sett 0 for å se dagens side
 ### Åpen for en andel av de besøkende
 
 De to bryterne kan også settes til `10`, `50` eller `100` prosent. Alt annet enn det, `1` og
-`true` er av. Samme besøkende får samme side hver gang, uten informasjonskapsel. Roboter og
+`true` er av. Samme adresse får samme side hver gang, uten informasjonskapsel. Kjente roboter og
 AI-assistenter får dagens side til den er åpen for alle.
 
 På din egen maskin er du alltid én og samme besøkende, så du får enten den ene eller den andre.

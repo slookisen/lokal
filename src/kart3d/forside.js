@@ -64,7 +64,7 @@ async function find(search, { restore = false } = {}) {
     const place = own ? T.deg : answer.place?.name;
     if (answer.unmatched_terms.length && place) {
       // Unknown goods near a known place: say so, and show who is there.
-      const there = await ask(own ? { ...search, q: "" } : { q: answer.place.name }, mine);
+      const there = await ask({ ...(own ? { ...search, q: "" } : { q: answer.place.name }), videre: 1 }, mine);
       if (!there) return;
       if (there.count) {
         words = fill(T.K20, { ord: answer.unmatched_terms.join(" "), sted: place });
@@ -364,7 +364,7 @@ async function loadMap() {
     ]);
     canvas.hidden = false;
     scene = await openScene(canvas, { points: points.points, small: narrow.matches, shots, step, onFrame: () => scene && onFrame(), onFail: toStill });
-    if (!scene) { canvas.hidden = true; stage.dataset.bilde = "still"; return; }
+    if (!scene) { canvas.hidden = true; stage.dataset.bilde ||= "still"; return; }
     stage.classList.add("v3-3d");
     stage.dataset.bilde = "3d";
     onMap();

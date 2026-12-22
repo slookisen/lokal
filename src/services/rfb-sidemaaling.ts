@@ -6,7 +6,8 @@
  *
  * What is stored is a number: how many reports this day said exactly this. No
  * id, no IP address (not a hash of it either), no address of a page, no time
- * of day and no browser string. The numbers are deleted after KEEP_DAYS.
+ * of day and no browser string. The nightly job that deletes old visits
+ * (AnalyticsService.runAutoPruneAsync) deletes the numbers after KEEP_DAYS.
  */
 import type Database from "better-sqlite3";
 
@@ -52,16 +53,14 @@ export function ensureSidemaalingTable(db: Database.Database): void {
   ) WITHOUT ROWID`);
 }
 
-let cleanedOn = "";
+/** Also while the switch is off: what was counted before still has its last day. */
+export function deleteOldReports(db: Database.Database, now: Date = new Date()): void {
+  db.prepare(`DELETE FROM rfb_sidemaaling_daily WHERE day < ?`).run(new Date(now.getTime() - KEEP_DAYS * 86_400_000).toISOString().slice(0, 10));
+}
 
 export function recordReport(db: Database.Database, report: PageReport, userAgent: string, now: Date = new Date()): void {
-  const day = now.toISOString().slice(0, 10);
-  if (cleanedOn !== day) {
-    db.prepare(`DELETE FROM rfb_sidemaaling_daily WHERE day < ?`).run(new Date(now.getTime() - KEEP_DAYS * 86_400_000).toISOString().slice(0, 10));
-    cleanedOn = day;
-  }
   db.prepare(`INSERT INTO rfb_sidemaaling_daily (day, page, picture, ready, browser, reports) VALUES (?, ?, ?, ?, ?, 1)
-    ON CONFLICT DO UPDATE SET reports = reports + 1`).run(day, report.page, report.picture, report.ready, browserKind(userAgent));
+    ON CONFLICT DO UPDATE SET reports = reports + 1`).run(now.toISOString().slice(0, 10), report.page, report.picture, report.ready, browserKind(userAgent));
 }
 
 export interface BrowserSummary {

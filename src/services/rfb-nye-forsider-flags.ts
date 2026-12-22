@@ -1,8 +1,7 @@
 /**
  * The two new pages of Rett fra Bonden (A2A dev-request
  * 2026-12-22-rfb-nye-forsider-kjopere-og-produsenter), each behind its own
- * switch, off unless the environment says "1" or "true"; read fresh on every
- * call.
+ * switch, off by default and read fresh on every call.
  *
  *  RFB_FORSIDE_V3_ENABLED          the front page for buyers, «/» (Norwegian only)
  *  RFB_FOR_PRODUSENTER_V2_ENABLED  the page for producers, «/for-produsenter»

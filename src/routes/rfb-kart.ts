@@ -181,7 +181,8 @@ export async function rfbKartSearch(req: Request, res: Response, next: NextFunct
       };
     });
 
-    analyticsService.logMapSearch(req, Date.now() - started, { query: q.trim() || "[nær meg]", resultCount: results.length });
+    // «videre»: the page asks once more for the same search, for who is near the place when nobody lists the goods.
+    if (req.query.videre !== "1") analyticsService.logMapSearch(req, Date.now() - started, { query: q.trim() || "[nær meg]", resultCount: results.length });
     const askedRadius = parsed.location && !heleNorge ? parsed.maxDistanceKm : undefined;
     res.json({
       query: q.trim(),

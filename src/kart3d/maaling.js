@@ -5,6 +5,8 @@ const WAIT_MS = 20_000; // long enough for a slow phone to have given up the 3D 
 const LIMITS = [1, 2, 3, 5, 10];
 
 export function report(address, page, picture) {
+  // Drawn ahead of the visit, which may never come: wait for it.
+  if (document.prerendering) { document.addEventListener("prerenderingchange", () => report(address, page, picture), { once: true }); return; }
   if (!address || navigator.globalPrivacyControl || navigator.doNotTrack === "1") return;
   if (document.visibilityState === "hidden") return; // opened behind another tab: it waits, and the time says nothing
   const began = performance.getEntriesByType("navigation")[0]?.activationStart ?? 0;
@@ -20,4 +22,5 @@ export function report(address, page, picture) {
   };
   setTimeout(send, WAIT_MS);
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") send(); });
+  addEventListener("pagehide", send); // older Safari leaves a page without the event above
 }
