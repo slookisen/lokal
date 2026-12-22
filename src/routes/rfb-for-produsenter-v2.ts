@@ -19,6 +19,7 @@ import type { DailyConversation } from "../services/rfb-samtale";
 import { serializeJsonForScript } from "../services/safe-script-json";
 import { SELGER_AI_SJEKK_TEXTS as SJEKK, SELGER_PROFILE_REQUEST_TEXTS } from "./rfb-ai-sjekk";
 import { RFB_KART_POINTS_PATH } from "./rfb-kart";
+import { filmCss, filmSection } from "./rfb-forklaringsfilm";
 import { sidemaalingAddress } from "./rfb-sidemaaling";
 import { esc, fill, nyeForsiderCss, picture } from "./rfb-nye-forsider-grunn";
 import { I_DRIFT, KJOPER_TEKST, PRODUSENT_TEKST as B } from "./rfb-nye-forsider-tekster";
@@ -42,7 +43,7 @@ const sources = (): string => `<p><strong>${esc(B.B13.sporsmal)}</strong> ${esc(
 const erase = (contactHref: string): string =>
   `<p><strong>${esc(B.B14.sporsmal)}</strong> <a href="${esc(contactHref)}">${esc(B.B14.lenke)}</a>${esc(B.B14.rest)}</p>`;
 
-/** The top of the page: the check on the picture, the three cards, the price. */
+/** The top of the page: the check on the picture, the three cards, the film (behind its own switch), the price. */
 export function renderForProdusenterV2Top(i: ForProdusenterV2Input): string {
   const top = loftetTopText("rfb", "no");
   const [seen, right] = top.steps;
@@ -152,6 +153,7 @@ export function renderForProdusenterV2Top(i: ForProdusenterV2Input): string {
       ${check}
       ${cards}
     </div>
+    ${filmSection("produsenter")}
     <section class="p2-pris" data-p2="pris">
       <div>
         <h2>${esc(I_DRIFT.nullKroner)}</h2>
@@ -176,7 +178,7 @@ export const forProdusenterV2Credit = (): string => `
     <p class="p2-bildene">${esc(KJOPER_TEKST.K19)} ${esc(KJOPER_TEKST.K25)}.</p>`;
 
 /** Added after the page's own styles, while the new top is on. */
-export const forProdusenterV2Css = (): string => nyeForsiderCss() + P2_CSS;
+export const forProdusenterV2Css = (): string => nyeForsiderCss() + P2_CSS + filmCss();
 
 const P2_CSS = `
   .p2 { --glod: #ffd08a; --korn: #fbf4e2; --brun: #2b2110; }

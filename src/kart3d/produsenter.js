@@ -2,6 +2,7 @@
 // the same search, and every text is in the HTML. This makes the check answer on the page, sets the corn in motion over
 // the still picture, and flies to the farm on the map. It holds no words: they come from the page's #p2-tekst.
 import { calm, fit, later, narrow, storePause, storedPause } from "./felles.js";
+import { setUpFilm } from "./film.js";
 import { readCard } from "./kortet.js";
 import { report } from "./maaling.js";
 import { choose } from "./navn.js";
@@ -331,6 +332,7 @@ async function openTheField() {
 
 let begin;
 const started = new Promise((resolve) => { begin = resolve; });
+setUpFilm();
 later(() => begin(openTheField()));
 report(adresser.maaling, "produsenter", () => stage.dataset.bilde);
 if (adresser.sjekk) {

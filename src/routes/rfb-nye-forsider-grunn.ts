@@ -14,7 +14,7 @@ export const fill = (text: string, values: Record<string, string | number>): str
 export const num = (n: number): string => n.toLocaleString("nb-NO");
 
 /** The browser needs the picture that fits: tall on a phone held upright, wide otherwise. */
-const TALL = "(max-aspect-ratio: 4/5)";
+export const TALL = "(max-aspect-ratio: 4/5)";
 
 export function picture(wide: string, tall: string, attributes: string): string {
   const [b, h] = [kart3dEntryUrl(wide), kart3dEntryUrl(tall)];

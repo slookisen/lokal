@@ -42,7 +42,7 @@ export interface TestSummary {
 
 const CHROME = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const ENV_KEYS = [
-  "RFB_FORSIDE_V3_ENABLED", "RFB_FOR_PRODUSENTER_V2_ENABLED", "RFB_FORSIDE_V2_ENABLED", "RFB_WEBMCP_ENABLED", "FOR_PRODUSENTER_PAGE_ENABLED",
+  "RFB_FORSIDE_V3_ENABLED", "RFB_FOR_PRODUSENTER_V2_ENABLED", "RFB_FORKLARINGSFILM_ENABLED", "RFB_FORSIDE_V2_ENABLED", "RFB_WEBMCP_ENABLED", "FOR_PRODUSENTER_PAGE_ENABLED",
   "PRODUSENTLOFTET_ENABLED", "OWNER_FEATURES_ENFORCE", "OWNER_FEATURES_ALLOWED_SUBJECTS", "DENTAL_DB_PATH", "EXPERIENCES_DB_PATH",
 ];
 const DAY = 86_400_000;
@@ -93,7 +93,7 @@ export async function runRfbForsideV3Tests(opts: { log?: boolean } = {}): Promis
   try {
     if (!env.DENTAL_DB_PATH) env.DENTAL_DB_PATH = ":memory:";
     if (!env.EXPERIENCES_DB_PATH) env.EXPERIENCES_DB_PATH = ":memory:";
-    for (const k of ["OWNER_FEATURES_ENFORCE", "RFB_FORSIDE_V3_ENABLED", "RFB_FOR_PRODUSENTER_V2_ENABLED"]) setEnv(k, null);
+    for (const k of ["OWNER_FEATURES_ENFORCE", "RFB_FORSIDE_V3_ENABLED", "RFB_FOR_PRODUSENTER_V2_ENABLED", "RFB_FORKLARINGSFILM_ENABLED"]) setEnv(k, null);
     for (const k of ["RFB_FORSIDE_V2_ENABLED", "RFB_WEBMCP_ENABLED", "FOR_PRODUSENTER_PAGE_ENABLED", "PRODUSENTLOFTET_ENABLED"]) setEnv(k, "1");
     __setDbForTesting(db as any);
     if (!log) console.log = () => { /* silence registry chatter */ };

@@ -7,6 +7,7 @@
  *  RFB_FOR_PRODUSENTER_V2_ENABLED  the page for producers, «/for-produsenter»
  *  RFB_SIDEMAALING_ENABLED         the two pages tell, without saying who, whether the 3D picture was shown
  *                                  and how soon the page could be used (S5 part 3, routes/rfb-sidemaaling.ts)
+ *  RFB_FORKLARINGSFILM_ENABLED     the short film on each of the two pages (S4); shows nothing by itself
  *
  * The first two may hold a share of the visitors (S5 part 2): «10», «50» or
  * «100» per cent. «1» and «true» are everybody, as for every other switch;
@@ -17,8 +18,8 @@
  * least one of the pages is on; with both off it is 404, as if it did not exist.
  *
  * A request inside runNyeForsiderPreview() (middleware/rfb-forhandsvisning.ts:
- * a browser with the secret preview link) gets both pages while the switches
- * are off for everybody else.
+ * a browser with the secret preview link) gets both pages, films included,
+ * while the switches are off for everybody else.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 
@@ -43,6 +44,7 @@ export function isNyeForsiderPreview(): boolean {
 export const RFB_FORSIDE_V3_FLAG = "RFB_FORSIDE_V3_ENABLED";
 export const RFB_FOR_PRODUSENTER_V2_FLAG = "RFB_FOR_PRODUSENTER_V2_ENABLED";
 export const RFB_SIDEMAALING_FLAG = "RFB_SIDEMAALING_ENABLED";
+export const RFB_FORKLARINGSFILM_FLAG = "RFB_FORKLARINGSFILM_ENABLED";
 
 function on(env: NodeJS.ProcessEnv, name: string): boolean {
   const v = (env[name] || "").trim().toLowerCase();
@@ -57,6 +59,11 @@ export function newPageShare(flag: NewPageFlag, env: NodeJS.ProcessEnv = process
   if (on(env, flag)) return 100;
   const v = (env[flag] || "").trim();
   return v === "10" ? 10 : v === "50" ? 50 : v === "100" ? 100 : 0;
+}
+
+/** The films on the two pages. The film's file is a 404 while this is off. */
+export function isRfbForklaringsfilmEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return on(env, RFB_FORKLARINGSFILM_FLAG) || isNyeForsiderPreview();
 }
 
 /** The map's routes and files: on while a page that draws the map is on for anybody. */

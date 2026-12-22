@@ -288,8 +288,9 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
     const dir = path.join(out, "ut");
     const manifest = buildKart3d(dir);
     const names = Object.keys(manifest.files);
-    const PAGE_FILES = ["norge-bred.webp", "norge-hoy.webp", "bord-bred.webp", "bord-hoy.webp", "aker-bred.webp", "aker-hoy.webp", "familjen.woff2"];
-    ok(names.every((n) => /^[a-z0-9-]+-[A-Za-z0-9]{8}\.(js|bin|webp|woff2)$/.test(n)) && ["forside", "produsenter", "tre", ...PAGE_FILES].every((e) => !!manifest.files[manifest.entries[e]]),
+    const PAGE_FILES = ["norge-bred.webp", "norge-hoy.webp", "bord-bred.webp", "bord-hoy.webp", "aker-bred.webp", "aker-hoy.webp", "familjen.woff2",
+      ...["kjopere", "produsenter"].flatMap((film) => ["bred", "hoy"].flatMap((shape) => [`film-${film}-${shape}.webp`, `film-${film}-${shape}.mp4`]))];
+    ok(names.every((n) => /^[a-z0-9-]+-[A-Za-z0-9]{8}\.(js|bin|webp|woff2|mp4)$/.test(n)) && ["forside", "produsenter", "tre", ...PAGE_FILES].every((e) => !!manifest.files[manifest.entries[e]]),
       "m5a: every file has a hash in its name, and the entries (the pages' scripts, the pictures, the typeface) are among them", { names, entries: manifest.entries });
     const onDisk = fs.readdirSync(dir).filter((f) => f !== "manifest.json").sort();
     const expected = names.flatMap((n) => [n, ...(manifest.files[n].br ? [`${n}.br`, `${n}.gz`] : [])]).sort();
@@ -305,10 +306,11 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
       "m5e: the scripts load nothing from another site");
     ok(scripts.some((n) => bytes(n).includes("SPDX-License-Identifier: MIT")), "m5f: three.js keeps its licence notice");
     const sent = (n: string) => manifest.files[n].br ?? manifest.files[n].bytes;
-    const weigh = (skip: RegExp) => names.filter((n) => !skip.test(n)).reduce((sum, n) => sum + sent(n), 0);
-    const onPhone = "hoyde-2048|normal-4096|maske-2048|tre-|[a-z]+-bred";
-    const onComputer = "hoyde-1024|normal-2048|maske-1024|tre-|[a-z]+-hoy";
-    for (const [page, others] of [["front page", "produsenter|aker"], ["producers' page", "forside|norge|bord"]]) {
+    // The films are fetched only when somebody starts them (rfb-forklaringsfilm.test.ts holds their size).
+    const weigh = (skip: RegExp) => names.filter((n) => !skip.test(n) && !n.endsWith(".mp4")).reduce((sum, n) => sum + sent(n), 0);
+    const onPhone = "hoyde-2048|normal-4096|maske-2048|tre-|[a-z]+-bred|film-[a-z]+-bred";
+    const onComputer = "hoyde-1024|normal-2048|maske-1024|tre-|[a-z]+-hoy|film-[a-z]+-hoy";
+    for (const [page, others] of [["front page", "produsenter|aker|film-produsenter"], ["producers' page", "forside|norge|bord|film-kjopere"]]) {
       const small = weigh(new RegExp(`^(${onPhone}|${others})`));
       const large = weigh(new RegExp(`^(${onComputer}|${others})`));
       ok(small < SMALL_LIMIT && large < LARGE_LIMIT, `m5g: the ${page}'s 3D drawings and pictures weigh ${Math.round(small / 1000)} kB on a phone and ${Math.round(large / 1000)} kB on a computer, within the limits`, { small, large });

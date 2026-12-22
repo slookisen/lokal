@@ -9,8 +9,10 @@
  *   o2  nothing in that file is outside the list: every single string is
  *       accounted for, by its place in the file, also inside the entries that
  *       are several lines. A new text fails here until it is approved.
- *   o3  what is on the list and not in the code is the films' own words.
+ *   o3  every approved text is in the code.
  *   o4  the texts that are on the site today are the ones that were read there.
+ *   o5  the films say «Et ysteri i Aurland» and «En bigård i Melhus»: no
+ *       producer is named without having said yes.
  *
  * That the pages show texts from this file and today's, and no others, is
  * tested where the pages are (rfb-forside-v3.test.ts,
@@ -27,7 +29,7 @@
 import * as crypto from "node:crypto";
 import * as texts from "./rfb-nye-forsider-tekster";
 
-const { I_DRIFT, KJOPER_TEKST: K, PRODUSENT_TEKST: B } = texts;
+const { FILM_SVAR, FILM_TEKST, I_DRIFT, KJOPER_TEKST: K, PRODUSENT_TEKST: B } = texts;
 
 export interface TestSummary {
   passed: number;
@@ -89,8 +91,6 @@ const APPROVED: Record<string, string> = {
   "K25": "dd0128cc03b54cc8663f87928544792e2408efdfe8bf975cb5073e017ecc4fd1",
   "B17": "7b1b037399fd31d1c989cccd2fbf9b1c08d03ee8ec2e67d25975cfbf8343b6d2",
 };
-/** Approved, and not on a page yet: they come with the films (S4). */
-const WAITS_FOR_THE_FILMS = ["K12", "K13", "B5", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11"];
 /** Taken off the list before it was approved. */
 const TAKEN_OFF = ["K15", "K18", "B6"];
 
@@ -121,22 +121,19 @@ const places = (value: unknown, at = ""): string[] =>
 /** A line of its own starts with a capital letter; in the list's sentence it does not. */
 const inSentence = (line: string): string => line.charAt(0).toLowerCase() + line.slice(1);
 
-/** The code's texts, written as the list writes them. */
-function entriesInCode(): Record<string, string> {
+/** The code's texts, written as the list writes them. A list, so that no text can be written over by another of the same name. */
+function entriesInCode(): [string, string][] {
   const { K3_uten_vare, K3_uten_sted, deg, ...buyers } = K;
   const { B3, B4, B12, B13, B14, steg, ...producers } = B;
-  const steps = Object.fromEntries(steg.map((s) => [s.nr, `${s.tittel} ${s.tekst}`]));
-  return {
-    ...buyers,
+  const steps = steg.map((s): [string, string] => [s.nr, `${s.tittel} ${s.tekst}`]);
+  return [...Object.entries(buyers), ...Object.entries(producers), ...steps, ...Object.entries(FILM_TEKST), ...Object.entries({
     "K3-tillegg": `«${K3_uten_vare}» og «${K3_uten_sted}» Søker noen med «Finn i nærheten», står det «${deg}» der stedsnavnet ellers står.`,
-    ...producers,
-    ...steps,
     B3: `${B3.eksempel}: ${B3.hva}, ${inSentence(B3.fra)}, ${B3.rettet} ${inSentence(B3.til)}`,
     B4: `${B4.eksempel}: ${B4.hva}. ${B4.varer.map((v) => `${v.join(", ")}.`).join(" ")} ${B4.hentes}. ${B4.knapp}`,
     B12: `${B12.sporsmal} ${B12.svar}`,
     B13: `${B13.sporsmal} ${B13.svar}`,
     B14: `${B14.sporsmal} ${B14.lenke}${B14.rest}`,
-  };
+  })];
 }
 
 export async function runRfbNyeForsiderTeksterTests(opts: { log?: boolean } = {}): Promise<TestSummary> {
@@ -149,22 +146,24 @@ export async function runRfbNyeForsiderTeksterTests(opts: { log?: boolean } = {}
     else { failed++; failures.push(name); if (log) console.info(`  ✗ ${name}`); }
   };
 
-  const inCode = entriesInCode();
-  for (const [id, text] of Object.entries(inCode)) {
+  const entries = entriesInCode();
+  const inCode = Object.fromEntries(entries);
+  for (const [id, text] of entries) {
     const approved = Object.prototype.hasOwnProperty.call(APPROVED, id) ? APPROVED[id] : null;
     if (approved === null) { ok(false, `o2: ${id} is not among the approved texts: «${text}»`); continue; }
     ok(crypto.createHash("sha256").update(String(text), "utf8").digest("hex") === approved, `o1: ${id} is the approved text: «${text}»`);
   }
-  const all = [...places(K), ...places(B)];
+  const all = [...places(K), ...places(B), ...places(FILM_TEKST)];
   const strays = all.filter((at) => !PARTS.includes(at) && !Object.prototype.hasOwnProperty.call(APPROVED, at));
   ok(strays.length === 0, `o2: every string in the file belongs to an approved entry (${strays.join(", ")})`);
   ok(PARTS.every((at) => all.includes(at)) && B.steg.map((s) => s.nr).join() === "B8,B9,B10", "o2: the three steps are B8, B9 and B10, in that order");
   const exported = Object.entries(texts).filter(([, value]) => typeof value !== "function").map(([name]) => name).sort().join();
-  ok(exported === "I_DRIFT,KJOPER_TEKST,PRODUSENT_TEKST", `o2: the file has no list of texts that this test does not read (${exported})`);
+  ok(exported === "FILM_SVAR,FILM_TEKST,I_DRIFT,KJOPER_TEKST,PRODUSENT_TEKST", `o2: the file has no list of texts that this test does not read (${exported})`);
   ok(TAKEN_OFF.every((id) => !(id in inCode)), "o2: none of the texts that were taken off the list");
   const missing = Object.keys(APPROVED).filter((id) => !(id in inCode));
-  ok(missing.sort().join() === [...WAITS_FOR_THE_FILMS].sort().join(), `o3: only the films' texts are not on the pages yet (${missing.join(", ")})`);
+  ok(missing.length === 0, `o3: every approved text is in the code${missing.length ? ` (not ${missing.join(", ")})` : ""}`);
   ok(JSON.stringify(I_DRIFT) === JSON.stringify(ON_THE_SITE), "o4: the texts from the site today are unchanged, and none is added");
+  ok(JSON.stringify(FILM_SVAR) === JSON.stringify({ kjopere: "Et ysteri i Aurland", produsenter: "En bigård i Melhus" }), "o5: the films name no producer: the two names from the terms of the approval");
 
   return { passed, failed, failures };
 }
