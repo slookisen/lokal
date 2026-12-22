@@ -3,7 +3,7 @@
 // It holds no words: they come from the page's #v3-tekst.
 import { calm, fit, later, narrow, storePause, storedPause } from "./felles.js";
 import { spread } from "./naaler.js";
-import { areaOf, stepBack } from "./omraade.js";
+import { areaOf, areaShot, countryShot } from "./omraade.js";
 import { fill, sentenceFor } from "./ord.js";
 import { oneAtATime, whenInView } from "./vente.js";
 
@@ -118,7 +118,7 @@ function show(answer, words, search, own) {
   answerBox.hidden = false;
   near.classList.toggle("v3-trengs", answer.needs_position);
   hits = producers.filter((p) => p.position).map((p) => p.id);
-  flight = areaOf(answer, own ? { lat: Number(search.lat), lng: Number(search.lng) } : null);
+  flight = areaOf(answer, numbered, own ? { lat: Number(search.lat), lng: Number(search.lng) } : null);
   pins = numbered.map((hit, i) => ({ id: hit.id, number: i + 1 }));
   onMap();
 }
@@ -213,24 +213,9 @@ function step() {
 
 /** Upright, what the camera aims at stands between the field and the list; the beams need the most room above it. */
 function gapInAnswer() {
+  if (!upright.matches) return null;
   const above = near.getBoundingClientRect().bottom;
-  return scrollY + above + (answerBox.getBoundingClientRect().top - above) * 0.62;
-}
-
-function searchShot(at) {
-  const [x, , z] = at(flight.aim.lat, flight.aim.lng);
-  const far = stepBack(flight.km);
-  return upright.matches
-    ? { p: [x - 0.75 * far, 1.9 * far, z + 2.6 * far], l: [x, 0, z], f: 40, o: [0, 0.5 - gapInAnswer() / scene.height] }
-    : { p: [x - 1.0 * far, 1.35 * far, z + 2.05 * far], l: [x, 0, z], f: 32, o: [-0.17, 0] };
-}
-
-/** For hits from the whole country: from high up and with the south in view, where most are. The overview cuts it off. */
-function countryShot(at) {
-  const [x, , z] = at(59.1, upright.matches ? 8.5 : 6.9);
-  return upright.matches
-    ? { p: [x - 1.4, 10.6, z + 9.4], l: [x, 0, z], f: 40, o: [0, 0.5 - gapInAnswer() / scene.height] }
-    : { p: [x - 1.4, 7.4, z + 7.4], l: [x, 0, z], f: 34, o: [-0.17, -0.2] };
+  return (scrollY + above + (answerBox.getBoundingClientRect().top - above) * 0.62) / scene.height;
 }
 
 let talking = false;
@@ -239,8 +224,7 @@ let talking = false;
 function onMap() {
   if (!scene) return;
   scene.select(hits.length ? hits : null);
-  if (flight) scene.fly(searchShot(scene.at));
-  else scene.fly(hits.length ? countryShot(scene.at) : null);
+  scene.fly(hits.length ? () => (flight ? areaShot(flight, gapInAnswer()) : countryShot(gapInAnswer())) : null);
   if (flight) scene.ring(0, scene.at(flight.lat, flight.lng), { radius: Math.min(1, flight.km / 100), power: 1.2 });
   pinBox.replaceChildren(...pins.map((pin) => { pin.element = document.createElement("b"); pin.element.textContent = pin.number; return pin.element; }));
 }

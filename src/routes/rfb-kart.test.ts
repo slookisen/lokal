@@ -316,7 +316,8 @@ export async function runRfbKartTests(opts: { log?: boolean } = {}): Promise<Tes
     const wider = await json("/api/kart/rfb/sok?q=honning&lat=60.79&lng=11.07&radius=10");
     ok(hamar.widened === false && hamar.radius_km === 30 && hamar.count >= 3 && wider.widened === true && wider.radius_km > 10 && voss.widened === true && voss.radius_km === null,
       "k5b: three or more within the radius: as asked; fewer: the answer says how far it had to go, or that it is the whole country", [hamar.count, hamar.radius_km, wider.radius_km, wider.widened, voss.widened]);
-    const { areaOf } = require("../kart3d/omraade.js") as { areaOf: (a: any, own?: any) => any };
+    const omraade = require("../kart3d/omraade.js") as { areaOf: (a: any, numbered: any[], own?: any) => any };
+    const areaOf = (a: any, own?: any) => omraade.areaOf(a, a.producers.filter((p: any) => p.position).slice(0, 3), own);
     const grown = await json(`/api/kart/rfb/sok?q=${encodeURIComponent("honning i Lillehammer")}`);
     const here = { lat: 60.79, lng: 11.07 };
     ok(grown.widened === true && grown.radius_km > 30 && areaOf(grown)?.lat === grown.place?.lat && areaOf(hamar, here)?.lat === here.lat && voss.widened === true && areaOf(voss) === null && areaOf(answers[8]) === null,

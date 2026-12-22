@@ -265,7 +265,7 @@ async function flyTo(id, name) {
   const at = scene.positionOf(id);
   if (!at) return; // not on the map: the card stands on the field
   scene.select([id], { hit: 2.2, rest: 0.42 });
-  scene.fly(farmShot(at));
+  scene.fly(() => farmShot(at));
   scene.ring(0, at, { radius: 0.42, power: 1.1 });
   label.replaceChildren(name.split(" — ")[0], ...(points.get(id).exact ? [] : [make("small", T.B16)]));
   label.hidden = false;
