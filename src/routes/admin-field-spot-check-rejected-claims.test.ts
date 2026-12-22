@@ -159,6 +159,58 @@ const NEGATIVES: Case[] = [
     claims: [["Per Berg grunnla klinikken", says("Per Berg grunnla klinikken i 2003.")], ["Årets Tannklinikk i Paris", says("Per Berg grunnla klinikken i 2003.")]] },
 ];
 
+// Review of 9afadb9 (B1, B2, N1-N3): each has its own page.
+const FARM = "Vi selger poteter og gulrøtter. Vi har gårdsbutikk ved veien. Vi brygger kaffe til gjestene.";
+const REVIEW_NEGATIVES: Case[] = [
+  // B1: short words count, and no word may be missing.
+  { name: "short nouns: egg og lam", about: "Gården selger egg og lam.", page: FARM,
+    claims: [["selger egg og lam", says("Vi selger poteter og gulrøtter.")]] },
+  { name: "short nouns: egg og ost", about: "Gårdsbutikk med egg og ost.", page: FARM,
+    claims: [["gårdsbutikk med egg og ost", says("Vi har gårdsbutikk ved veien.")]] },
+  { name: "short noun: øl", about: "Gården brygger eget øl.", page: FARM,
+    claims: [["brygger eget øl", says("Vi brygger kaffe til gjestene.")]] },
+  { name: "one of four services missing", about: "Klinikken tilbyr kjeveortopedi, narkose, bleking og implantater.",
+    page: "Vi tilbyr kjeveortopedi, bleking og implantater.",
+    claims: [["tilbyr kjeveortopedi, narkose, bleking og implantater", says("Vi tilbyr kjeveortopedi, bleking og implantater.")]] },
+  { name: "short noun: lån", about: "Klinikken tilbyr lån til tannbehandling.", page: "Vi tilbyr tannbehandling.",
+    claims: [["tilbyr lån til tannbehandling", says("Vi tilbyr tannbehandling.")]] },
+  { name: "trace of a short noun: egg", about: "Egg rett fra høna.", page: FARM, claims: [["selger egg", NOT_STORED]] },
+  { name: "trace of a short noun: øl", about: "Øl på fat.", page: FARM, claims: [["servering av øl", NOT_STORED]] },
+  // B2 and the head count's exactness.
+  { name: "page states another total", about: "Klinikken i Molde har tre tannleger.",
+    page: "Klinikken i Molde. Vi er fem tannleger. Tannlege Per Berg. Tannlege Ola Hansen. Tannlege Mia Strand.",
+    claims: [["tre tannleger", says("Tannlege Per Berg. Tannlege Ola Hansen. Tannlege Mia Strand.")]] },
+  { name: "page states another total, digits and an adjective", about: "Klinikken i Molde har tre tannleger.",
+    page: "Klinikken i Molde. Hos oss jobber 5 erfarne tannleger. Tannlege Per Berg. Tannlege Ola Hansen. Tannlege Mia Strand.",
+    claims: [["tre tannleger", says("Tannlege Per Berg. Tannlege Ola Hansen. Tannlege Mia Strand.")]] },
+  { name: "fewer than the page lists", about: "Klinikken i Molde har to tannleger.",
+    page: "Klinikken i Molde. Tannlege Per Berg. Tannlege Ola Hansen. Tannlege Mia Strand.",
+    claims: [["to tannleger", says("Tannlege Per Berg. Tannlege Ola Hansen. Tannlege Mia Strand.")]] },
+  // N1/N2: third party, status words, block boundaries, cut-off negation.
+  { name: "samarbeider med", about: "Klinikken i Molde har kjeveortoped.", page: "Vi samarbeider med kjeveortoped i Molde.",
+    claims: [["kjeveortoped i Molde", says("Vi samarbeider med kjeveortoped i Molde.")]] },
+  { name: "sluttet", about: "Kjeveortoped Ola Ness jobber i Molde.", page: "Kjeveortoped Ola Ness sluttet i Molde.",
+    claims: [["kjeveortoped Ola Ness i Molde", says("Kjeveortoped Ola Ness sluttet i Molde.")]] },
+  { name: "tidligere", about: "Klinikken i Molde tilbyr narkose.", page: "Tidligere hadde vi narkose i Molde.",
+    claims: [["narkose i Molde", says("Tidligere hadde vi narkose i Molde.")]] },
+  { name: "nesten", about: "Mia Strand i Molde har 30 års erfaring.", page: "Mia Strand i Molde har nesten 30 års erfaring.",
+    claims: [["30 års erfaring", says("Mia Strand i Molde har nesten 30 års erfaring.")]] },
+  { name: "two blocks without a full stop", about: "Ola Hansen grunnla klinikken i Molde.",
+    page: "Per Berg grunnla klinikken i Molde</p><p>Ola Hansen",
+    claims: [["Ola Hansen grunnla klinikken", says("Per Berg grunnla klinikken i Molde Ola Hansen")]] },
+  { name: "negation left out of the quote", about: "Klinikken i Molde tilbyr narkose.", page: "Vi har dessverre ikke mulighet til narkose i Molde.",
+    claims: [["narkose i Molde", says("narkose i Molde.")]] },
+  // N3: guards nothing else pinned.
+  { name: "similar surname", about: "Kari Berge er tannlege i Molde.", page: "Kari Berg er tannlege i Molde.",
+    claims: [["Kari Berge er tannlege", says("Kari Berg er tannlege i Molde.")]] },
+  { name: "age outside the decade", about: "Mia Strand i Molde har over 30 års erfaring.", page: "Mia Strand i Molde har 45 års erfaring.",
+    claims: [["over 30 års erfaring", says("Mia Strand i Molde har 45 års erfaring.")]] },
+  { name: "number cut out of a longer one", about: "Klinikken i Molde har 30 års historie.", page: "Molde. Huset har 130 års historie.",
+    claims: [["30 års historie", says("30 års historie.")]] },
+  { name: "claim of function words only", about: "Du finner den hos oss i Molde.", page: "Den er hos oss i Molde.",
+    claims: [["hos oss", says("Den er hos oss i Molde.")]] },
+];
+
 // Neutral prose past FIELD_SPOT_CHECK_MIN_VISIBLE_CHARS; no stored word in it.
 const FILLER = "<p>" + "Velkommen innom når det passer deg. Vi svarer på spørsmål så raskt vi kan, og setter pris på besøk. ".repeat(16) + "</p>";
 const html = (body: string, nav = ""): string => `<html><body><nav>${nav}</nav><p>${body}</p>${FILLER}</body></html>`;
@@ -275,6 +327,7 @@ export async function runAdminFieldSpotCheckRejectedClaimsTests(opts: { log?: bo
     // ── AC1 ────────────────────────────────────────────────────────────────
     for (const c of FALSE_REJECTIONS) {
       const b = await runCase(c);
+      assertEq(prompts[0]?.includes('"33 år" støtter "over 30 år"'), true, `ac1 ${c.name}: the first look gets the measurement rules`);
       assertEq(prompts.length, 2, `ac1 ${c.name}: first look + second reading (the deterministic check does not settle it)`);
       assertEq([b.status, b.judge, b.judge_failure, b.second_reading, b.mismatch_kind, b.unsupported_claims],
         [c.expected, "llm", null, "answered", null, []], `ac1 ${c.name}: -> ${c.expected}`, b.reason);
@@ -292,7 +345,7 @@ export async function runAdminFieldSpotCheckRejectedClaimsTests(opts: { log?: bo
     }
 
     // ── AC2 ────────────────────────────────────────────────────────────────
-    for (const c of NEGATIVES) {
+    for (const c of [...NEGATIVES, ...REVIEW_NEGATIVES]) {
       const b = await runCase({ ...c, about: c.about + TAIL });
       assertEq([b.status, b.second_reading], ["mismatch", "answered"], `ac2 ${c.name}: stays mismatch`, b.reason);
     }
@@ -305,6 +358,8 @@ export async function runAdminFieldSpotCheckRejectedClaimsTests(opts: { log?: bo
       ["not JSON", "SUPPORTED"],
       ["empty list", '{"claims": []}'],
       ["one claim left out", answersJson(kipervika.claims.slice(0, 3).map(([, a]) => a))],
+      ["one claim answered twice",
+        JSON.stringify({ claims: [1, 1, 2, 3, 4].map((nr) => ({ nr, ...kipervika.claims[nr - 1]![1] })) })],
       ["supported without a quote", answersJson(kipervika.claims.map(() => ({ in_stored_text: true, supported: true, page_quote: null })))],
       ["quote cut out of a longer word", answersJson(kipervika.claims.map(() => says("annpleieren Mona Lie")))],
     ] as const) {
@@ -347,6 +402,8 @@ export async function runAdminFieldSpotCheckRejectedClaimsTests(opts: { log?: bo
       assertEq([at("hvemervi") > 0, at("omoss") > 0], [true, true], "ac3-01: /hvemervi and /omoss are fetched", JSON.stringify(fetched));
       assertEq(["cookies", "jobb-hos-oss", "kurs"].filter((p) => at(p) >= 0), [], "ac3-02: cookie, job and course pages do not use the cap", JSON.stringify(fetched));
       assertEq([b.status, b.checked_url], ["match", `${site}hvemervi`], "ac3-03: the founder is found there", b.reason);
+      assertEq(prompts.map((p) => [p.includes("<pastander>"), p.includes('"33 år" støtter')]), [[false, true], [false, true], [true, false]],
+        "ac3-04: first look, look with the further pages (both with the measurement rules), second reading");
     }
 
     // ── spec 4: value_provenance ───────────────────────────────────────────
@@ -382,6 +439,34 @@ export async function runAdminFieldSpotCheckRejectedClaimsTests(opts: { log?: bo
       assertEq(prompts[1]!.includes('"33 år" støtter "over 30 år"'), true, "write-04: the spot-check's prompt has them");
     }
 
+    // ── the RFB stock count: same first look, no second reading ───────────
+    {
+      const stockDb = new Database(":memory:");
+      initMod.__setDbForTesting(stockDb as any);
+      initMod.__initSchemaForTesting(stockDb as any);
+      const c = FALSE_REJECTIONS[3]!;
+      const site = "https://stock.example/";
+      pages[site] = html(c.page);
+      stockDb.prepare(
+        `INSERT INTO agents (id, name, description, provider, contact_email, url, role, api_key, claimed_at)
+         VALUES ('stock-1', 'Klinikken', 't', 't', 'x@example.com', ?, 'producer', 'key-stock-1', NULL)`,
+      ).run(site);
+      stockDb.prepare(
+        `INSERT INTO agent_knowledge (agent_id, website, about, verification_status, curated_fields, field_provenance)
+         VALUES ('stock-1', ?, ?, 'verified', '{}', '{}')`,
+      ).run(site, c.about);
+      firstClaims = c.claims.map(([claim]) => claim);
+      secondReply = { status: 200, text: answersJson(c.claims.map(([, a]) => a)) };
+      prompts = [];
+      judgeMod.__clearAboutJudgeCacheForTesting();
+      const stock = require("../services/rfb-stock-field-check") as typeof import("../services/rfb-stock-field-check");
+      const report = await stock.runStockFieldCheckBatch({ dryRun: false, db: stockDb });
+      assertEq([report.judge_calls, prompts.length, report.stored.mismatch], [1, 1, 1], "stock-01: one judge call, its verdict stored as before");
+      assertEq([prompts[0]!.includes('"33 år" støtter'), prompts[0]!.includes("<pastander>")], [true, false],
+        "stock-02: with the measurement rules, without a second reading");
+      initMod.__setDbForTesting(db as any);
+    }
+
     // ── pure helpers ───────────────────────────────────────────────────────
     const rc = require("../services/about-claim-recheck") as typeof import("../services/about-claim-recheck");
     const traces: [string, string, boolean][] = [
@@ -393,10 +478,26 @@ export async function runAdminFieldSpotCheckRejectedClaimsTests(opts: { log?: bo
       ["åpent 24 timer", "Akutt hjelp hele døgnet.", false],
       ["grunnlagt av Kari Vik", "Kari startet klinikken.", false],
       ["kjevekirurgi", "Vi har egen kirurg.", false],
+      ["selger egg", "Egg rett fra høna.", false],
+      ["servering av øl", "Ølet er vårt eget.", false],
+      ["servering av øl", "Vi baker brød.", true],
       ["airflow", "Vi behandler tannkjøttet.", true],
     ];
     for (const [claim, stored, expected] of traces) {
       assertEq(rc.claimHasNoTraceInStoredText(claim, stored), expected, `trace: "${claim}" vs "${stored}" -> ${expected}`);
+    }
+    {
+      // N4: the head count reads the pages once per noun, not once per sentence.
+      const big = `${"Vi har tid til deg og gleder oss til besøk. ".repeat(50_000)}Tannlege Per Berg. Tannlege Ola Hansen.`;
+      const clear = rc.makeClaimChecker("To tannleger.", [big]);
+      const started = Date.now();
+      const cleared = clear("to tannleger", { inStoredText: true, supported: true, quote: "Tannlege Per Berg. Tannlege Ola Hansen." });
+      assertEq([cleared?.because, Date.now() - started < 5_000], ["quoted_on_page", true], "big page: head count on 2.2 MB", `${Date.now() - started} ms`);
+      if (opts.log) console.log(`  (2.2 MB page: ${Date.now() - started} ms)`);
+      const html2 = "<h2>Per Berg</h2><p>Mj&oslash;lk<br>og ost</p>";
+      assertEq(judgeMod.judgePageTextFromHtml(html2), "Per Berg Mjølk og ost", "block marks: the model's text has none");
+      assertEq(judgeMod.judgePageTextFromHtml(html2, "|").split("|").map((x) => x.trim()).filter(Boolean), ["Per Berg", "Mjølk", "og ost"],
+        "block marks: heading, paragraph and line break are separate");
     }
     const ss = require("../services/field-spot-check-site-search") as typeof import("../services/field-spot-check-site-search");
     const tier = (path: string, text = "") => ss.aboutSearchTier({ url: `https://k.no${path}`, text });
@@ -428,6 +529,7 @@ export async function runAdminFieldSpotCheckRejectedClaimsTests(opts: { log?: bo
 if (require.main === module) {
   runAdminFieldSpotCheckRejectedClaimsTests({ log: true }).then((s) => {
     console.log(`\n${s.passed} passed, ${s.failed} failed`);
-    if (s.failed > 0) process.exit(1);
+    // Explicit: a module the stock count loads keeps a timer running.
+    process.exit(s.failed > 0 ? 1 : 0);
   });
 }

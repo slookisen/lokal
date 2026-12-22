@@ -63,7 +63,7 @@ import {
   type AboutJudgeVerdict,
   type AboutRereadVerdict,
 } from "../services/about-spot-check-judge";
-import { clearClaim, type ClearedClaim } from "../services/about-claim-recheck";
+import { PAGE_BLOCK_MARK, makeClaimChecker, type ClearedClaim } from "../services/about-claim-recheck";
 import { DEFAULT_FETCH_TIMEOUT_MS, fetchPage, visibleTextOf } from "../services/fetch-page";
 import {
   FIELD_SPOT_CHECK_MAX_EXTRA_PAGES,
@@ -559,12 +559,12 @@ export async function recheckRejectedClaims(
     };
   }
 
-  const pageTexts = judgePages.map((p) => p.text);
+  const clearClaim = makeClaimChecker(about, pages.map((p) => judgePageTextFromHtml(p.html, PAGE_BLOCK_MARK)));
   const cleared: ClearedClaim[] = [];
   const left: string[] = [];
   claims.forEach((claim, i) => {
     const a = answer.answers[i];
-    const c = a ? clearClaim(claim, a, about, pageTexts) : null;
+    const c = a ? clearClaim(claim, a) : null;
     if (c) cleared.push(c);
     else left.push(claim);
   });

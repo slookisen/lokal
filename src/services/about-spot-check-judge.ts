@@ -57,10 +57,12 @@
  * 2026-12-22 (A2A dev-request dental-stikkprove-dommer-falske-avslag): the
  * prompt no longer assumes a food producer (it also reads dental clinics).
  * Two callers with different needs share it: homepage-content-refresh uses it
- * as a WRITE gate, the spot-check as a measurement. Only the spot-check sets
- * `measurement` (examples of what counts as the same fact, and "list only
- * claims the stored text makes") and only it asks for the second reading
- * (rereadUnsupportedClaims), so the write gate gets no more lenient rules.
+ * as a WRITE gate, the spot-check as a measurement. Only the
+ * spot-check code sets `measurement` (examples of what counts as the same
+ * fact, and "list only claims the stored text makes") — for the POST route and
+ * for the read-only RFB stock count that shares it — and only the POST route
+ * asks for the second reading (rereadUnsupportedClaims). The write gate gets
+ * neither, so no more lenient rules.
  * No Anthropic key was available where this was written: the effect of the
  * wording on real replies is unmeasured until it is checked in prod.
  */
@@ -126,12 +128,18 @@ export interface AboutJudgeVerdictFailed {
 
 export type AboutJudgeVerdict = AboutJudgeVerdictOk | AboutJudgeVerdictFailed;
 
+const BLOCK_BOUNDARY_TAG_RE =
+  /<\/?(?:p|div|br|hr|li|ul|ol|dl|dt|dd|table|tr|td|th|h[1-6]|header|footer|nav|main|aside|section|article|figure|figcaption|blockquote|address|form|button|option)\b[^>]*>/gi;
+
 /** Plain text of a fetched page for the judge: the page's meta/og
  *  description (a common primary source for stored about texts, invisible
  *  to visible-text extraction), then the visible body text with HTML
  *  entities DECODED (fetch-page.ts's visibleTextOf drops entities, which
- *  would turn "mj&oslash;lk" into "mj lk" — unreadable for a model). PURE. */
-export function judgePageTextFromHtml(html: string): string {
+ *  would turn "mj&oslash;lk" into "mj lk" — unreadable for a model).
+ *  `blockMark` (the spot-check's quote check only) is put where a block
+ *  element or a line break starts or ends; without it the text is what the
+ *  model reads. PURE. */
+export function judgePageTextFromHtml(html: string, blockMark = ""): string {
   const meta = extractMetaDescriptions(html || "");
   const body = (html || "")
     .replace(/<script[\s\S]*?<\/script>/gi, " ")
@@ -139,9 +147,10 @@ export function judgePageTextFromHtml(html: string): string {
     .replace(/<noscript[\s\S]*?<\/noscript>/gi, " ")
     .replace(/<svg[\s\S]*?<\/svg>/gi, " ")
     .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(BLOCK_BOUNDARY_TAG_RE, blockMark ? ` ${blockMark} ` : " ")
     .replace(/<[^>]+>/g, " ");
   const text = decodeHtmlEntities(body).replace(/\s+/g, " ").trim();
-  return (meta.length > 0 ? `[Meta-beskrivelse: ${meta.join(" — ")}] ` : "") + text;
+  return (meta.length > 0 ? `[Meta-beskrivelse: ${meta.join(" — ")}] ${blockMark}` : "") + text;
 }
 
 /** Fair split of `total` chars across pages: every page gets an equal
@@ -325,7 +334,8 @@ export async function judgeAboutAgainstPages(
   params: {
     about: string;
     pages: AboutJudgePage[];
-    /** Set by the read-only spot-check only; adds MEASUREMENT_RULES. */
+    /** Set by the spot-check code (POST route and stock count), never by a
+     *  write path; adds MEASUREMENT_RULES. */
     measurement?: boolean;
   },
   // Optional extra abort signal (refreshHomepageContent bounds the call by

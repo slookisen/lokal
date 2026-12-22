@@ -382,7 +382,7 @@ export function rankLinksForContactSearch(links: readonly SameSiteLink[]): SameS
 
 // Common Norwegian (bokmål + nynorsk) and English function words of 4+
 // letters, which say nothing about which page a claim lives on.
-export const FIELD_SPOT_CHECK_STOPWORDS: ReadonlySet<string> = new Set([
+const STOPWORDS = new Set([
   "også", "ogso", "eller", "etter", "fra", "frå", "har", "hadde", "have", "here", "ikke", "ikkje", "inn",
   "mellom", "med", "mens", "noen", "nokre", "nokon", "over", "samme", "same", "seg", "sine", "sitt", "sin",
   "skal", "slik", "som", "til", "under", "uten", "utan", "vårt", "vår", "våre", "vert", "blir", "vart",
@@ -399,7 +399,7 @@ export function claimTokens(claim: string): string[] {
   for (const m of (claim || "").toLowerCase().normalize("NFC").matchAll(/[\p{L}\p{N}]+/gu)) {
     const t = m[0];
     const isNumber = /^\p{N}+$/u.test(t);
-    if (isNumber ? t.length < 3 : t.length < 4 || FIELD_SPOT_CHECK_STOPWORDS.has(t)) continue;
+    if (isNumber ? t.length < 3 : t.length < 4 || STOPWORDS.has(t)) continue;
     if (!out.includes(t)) out.push(t);
   }
   return out;
