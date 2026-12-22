@@ -21,10 +21,13 @@ export function setUpFilm(box = document.querySelector("#v3-lerret")) {
     shape("path", { d: "M39 31.500v33a2.500 2.500 0 0 0 3.800 2.100l26-16.500a2.500 2.500 0 0 0 0-4.200l-26-16.500a2.500 2.500 0 0 0-3.800 2.100z", fill: "#1a3d0a" })));
   // Until it is started the player is out of sight: some browsers draw its first, black picture over the still one.
   const waiting = (yes) => { button.hidden = !yes; video.controls = !yes; video.className = yes ? "v3-venter" : "v3-gar"; };
+  // The focus moves with the picture, so the space bar pauses the film. Safari would draw its ring for that after a tap too.
+  let keys = false;
   button.addEventListener("click", (event) => {
+    keys = event.detail === 0;
     waiting(false);
     video.play().catch(() => { /* the player's own buttons are there, and it tells what is wrong */ });
-    video.focus({ focusVisible: event.detail === 0 }); // so the space bar pauses it; no ring round the film after a tap (Safari)
+    video.focus({ focusVisible: keys });
   });
   // The film ends in the dark: the still picture and the button come back.
   video.addEventListener("ended", async () => {
@@ -33,7 +36,7 @@ export function setUpFilm(box = document.querySelector("#v3-lerret")) {
     else if (video.webkitDisplayingFullscreen) video.webkitExitFullscreen(); // an iPhone's own full screen
     waiting(true);
     video.load();
-    if (here) button.focus();
+    if (here) button.focus({ focusVisible: keys });
   });
   waiting(true);
   box.append(button);

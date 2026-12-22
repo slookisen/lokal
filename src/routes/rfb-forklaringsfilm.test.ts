@@ -235,10 +235,13 @@ export async function runRfbForklaringsfilmTests(opts: { log?: boolean } = {}): 
     await button.fire("click");
     ok(button.hidden && video.controls && video.className === "v3-gar" && video.calls.join() === "play" && globals.document.activeElement === video && video.ring === true, "s5d: a press starts the film and gives the player's own buttons, also when it cannot be played");
     await video.fire("ended");
-    ok(!button.hidden && !video.controls && video.className === "v3-venter" && video.calls.join() === "play,load" && globals.document.activeElement === button, "s5e: over: the picture and the button are back");
+    ok(!button.hidden && !video.controls && video.className === "v3-venter" && video.calls.join() === "play,load" && globals.document.activeElement === button && (button as any).ring === true, "s5e: over: the picture and the button are back");
     globals.document.activeElement = null;
     await button.fire("click", 1);
     ok(globals.document.activeElement === video && video.ring === false && button.hidden, "s5f: a tap or a mouse press gives the film the keys too, without a ring round it");
+    await video.fire("ended");
+    ok(globals.document.activeElement === button && (button as any).ring === false, "s5f: nor round the picture when it is over");
+    await button.fire("click", 1);
     globals.document.activeElement = null;
     await video.fire("ended");
     ok(globals.document.activeElement === null, "s5f: somebody who has moved on is not pulled back");
