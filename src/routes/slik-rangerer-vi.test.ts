@@ -290,16 +290,17 @@ function fingerprint(text: string): string {
  * The wording is Daniel's to approve: a changed sentence changes the
  * fingerprint and fails s-00. Update a value here only together with the
  * text, and send the new wording to Daniel.
+ * Last: 2026-12-23, the sentence about the front page on Rett fra Bonden (his yes to both languages).
  */
 const EQUAL_TEXT_FINGERPRINTS = { no: "7478be6d925922b6", en: "9541498c76917c6f", oa: "fb9b75921bd336f5" };
 const META_DESCRIPTION_FINGERPRINTS = { no: "3d200b2347e80eb9", en: "1daef23a29976097", oa: "1198fd160aaf2b5f" };
-const ORDERING_TEXT_FINGERPRINTS = { no: "eaa5eb1617caddc5", en: "9a0e2ba3c0a9d5a6", oa: "62d4f69e9c643bdc" };
+const ORDERING_TEXT_FINGERPRINTS = { no: "660347f7a2e594ac", en: "d05188807f7bdb72", oa: "62d4f69e9c643bdc" };
 /**
  * Sixth review (2): the whole visible text of each page, from the heading to
  * the date line. The three above hold parts of it; a sentence put anywhere
  * else (in the heading, after the date) changes only this one.
  */
-const WHOLE_TEXT_FINGERPRINTS = { no: "4a5c7baab6fc9569", en: "ee680e2dd4060976", oa: "448ad470fcd71c50" };
+const WHOLE_TEXT_FINGERPRINTS = { no: "2baeb17b1676fc43", en: "d8337fabe9385ba4", oa: "448ad470fcd71c50" };
 
 function invokeGet(router: any, routePath: string, lang: "no" | "en" = "no"): { found: boolean; status: number; body: string; nextCalled: boolean } {
   const layer = (router.stack as any[]).find((l: any) => l.route && l.route.methods?.get &&
@@ -700,13 +701,13 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
     // SLIK_RANGERER_VI_OPPDATERT, set together with the flag. Without it: the day the text was last changed.
     {
       const pl = require("../services/produsentloftet") as typeof import("../services/produsentloftet");
-      const day = { [pl.SLIK_RANGERER_VI_OPPDATERT_ENV]: "2026-12-21" } as NodeJS.ProcessEnv;
+      const day = { [pl.SLIK_RANGERER_VI_OPPDATERT_ENV]: "2026-12-24" } as NodeJS.ProcessEnv;
       const noDay = mod.renderSlikRangererViRfb("no", day), enDay = mod.renderSlikRangererViRfb("en", day), oaDay = mod.renderSlikRangererViOpplevagent(day);
-      ok(wholeText(noDay).endsWith("Sist oppdatert: 21. desember 2026") && wholeText(enDay).endsWith("Last updated: 21 December 2026") && wholeText(oaDay).endsWith("Sist oppdatert: 21. desember 2026"),
+      ok(wholeText(noDay).endsWith("Sist oppdatert: 24. desember 2026") && wholeText(enDay).endsWith("Last updated: 24 December 2026") && wholeText(oaDay).endsWith("Sist oppdatert: 24. desember 2026"),
         "s-00g: with the day set, each page says that day");
-      same([noDay.replace("21. desember 2026", "15. desember 2026"), enDay.replace("21 December 2026", "15 December 2026"), oaDay.replace("21. desember 2026", "15. desember 2026")], [no, en, oa],
+      same([noDay.replace("24. desember 2026", "23. desember 2026"), enDay.replace("24 December 2026", "23 December 2026"), oaDay.replace("24. desember 2026", "15. desember 2026")], [no, en, oa],
         "s-00h: …and nothing else on the page changes");
-      same([wholeText(no).slice(-33), wholeText(en).slice(-30)], ["Sist oppdatert: 15. desember 2026", "Last updated: 15 December 2026"], "s-00i: without the day: the day the text was last changed");
+      same([wholeText(no).slice(-33), wholeText(en).slice(-30), wholeText(oa).slice(-33)], ["Sist oppdatert: 23. desember 2026", "Last updated: 23 December 2026", "Sist oppdatert: 15. desember 2026"], "s-00i: without the day: the day the text of that page was last changed");
       const d = (value: string | undefined, text = "2026-12-15") => pl.publishedDateText("X_OPPDATERT", text, (value === undefined ? {} : { X_OPPDATERT: value }) as NodeJS.ProcessEnv);
       same([d("2026-12-21"), d(" 2027-01-02 "), d("2026-12-15")], [{ no: "21. desember 2026", en: "21 December 2026" }, { no: "2. januar 2027", en: "2 January 2027" }, { no: "15. desember 2026", en: "15 December 2026" }],
         "s-00j: an ISO date on or after the text's day is written out in Norwegian and English");
@@ -715,7 +716,8 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
       let threw = false;
       try { pl.publishedDateText("X_OPPDATERT", "15.12.2026", {} as NodeJS.ProcessEnv); } catch { threw = true; }
       ok(threw, "s-00l: the text's own day must be an ISO date in the code");
-      same(mod.slikRangererViLastUpdated({} as NodeJS.ProcessEnv), { no: "15. desember 2026", en: "15 December 2026" }, "s-00m: the page's text is from 15 December 2026");
+      same([mod.slikRangererViLastUpdated("rfb", {} as NodeJS.ProcessEnv), mod.slikRangererViLastUpdated("opplevagent", {} as NodeJS.ProcessEnv)],
+        [{ no: "23. desember 2026", en: "23 December 2026" }, { no: "15. desember 2026", en: "15 December 2026" }], "s-00m: the text is from 23 December 2026 on Rett fra Bonden and from 15 December 2026 on Opplevagent");
       // fly.toml [env]: when the promise is on in production, the day stands with it (Daniel 2026-12-18: «Sist oppdatert»
       // is the day the switch was turned on), and it is a day the page takes: a real ISO date, not before the text's own.
       // Only the [env] table is read, and every line in it must have the one form this reads: a bare key and a string
@@ -744,8 +746,11 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
         const flyFlag = (env.get(FLAG) || [])[0], flyDay = (env.get(pl.SLIK_RANGERER_VI_OPPDATERT_ENV) || [])[0];
         if (pl.isProdusentloftetEnabled({ [FLAG]: flyFlag } as NodeJS.ProcessEnv)) {
           const written = /^\d{4}-\d{2}-\d{2}$/.test(flyDay ?? "") ? pl.publishedDateText("X_OPPDATERT", "2000-01-01", { X_OPPDATERT: flyDay } as NodeJS.ProcessEnv) : null;
-          same(mod.slikRangererViLastUpdated({ [pl.SLIK_RANGERER_VI_OPPDATERT_ENV]: flyDay } as NodeJS.ProcessEnv), written,
+          same(mod.slikRangererViLastUpdated("opplevagent", { [pl.SLIK_RANGERER_VI_OPPDATERT_ENV]: flyDay } as NodeJS.ProcessEnv), written,
             "s-00o: with the switch on in fly.toml, SLIK_RANGERER_VI_OPPDATERT stands with it and is the day the page says");
+          const later = String(flyDay) > mod.SLIK_RANGERER_VI_TEXT_DATE.rfb ? written : { no: "23. desember 2026", en: "23 December 2026" };
+          same(mod.slikRangererViLastUpdated("rfb", { [pl.SLIK_RANGERER_VI_OPPDATERT_ENV]: flyDay } as NodeJS.ProcessEnv), later,
+            "s-00o2: …and on Rett fra Bonden, where a sentence was changed after that day, the day of the change");
         }
       }
     }
@@ -1146,8 +1151,22 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
     }
     ok(orderNo.includes("trekkes rekkefølgen tilfeldig hver gang") && orderEn.includes("the order is drawn at random each time") && doc.rfbPageOrderBys.filter((o) => o.endsWith("RANDOM()")).length === 2,
       "s-13: «trekkes tilfeldig»: the two suggestion lists on a profile end in RANDOM()");
-    ok(orderNo.includes("profiler med en viss vekting eller mer") && doc.rfbFeaturedFilter.length === 1 && doc.rfbFeaturedFilter[0].includes("a.trustScore >= 0.35"),
-      "s-14: «en viss vekting eller mer»: the front page's selection has a threshold");
+    // «På forsiden viser vi seks produsenter som er verifisert av eieren. Vi bytter dem ut hver dag, så alle får sin tur.»
+    {
+      ok(orderNo.includes("På forsiden viser vi seks produsenter som er verifisert av eieren. Vi bytter dem ut hver dag, så alle får sin tur.")
+        && orderEn.includes("On the front page we show six producers verified by their owner. We change them every day, so everyone gets a turn.")
+        && !/viss vekting|certain weighting/.test(orderNo + orderEn), "s-14: the page says how the front page chooses, in both languages");
+      const { pickFrontPageProducers } = require("./seo") as typeof import("./seo");
+      const producers = Array.from({ length: 20 }, (_, n) => ({ id: `eier-${n}`, name: `Gård ${n}`, isVerified: true, trustScore: n / 20, categories: [], location: {} }));
+      const others = Array.from({ length: 20 }, (_, n) => ({ id: `andre-${n}`, name: `Annen ${n}`, isVerified: false, trustScore: 0.99, categories: [], location: {} }));
+      const day = (n: number): string[] => pickFrontPageProducers([...others, ...producers], "no", Date.UTC(2026, 11, 23 + n, 11)).map((x) => x.id);
+      const week = Array.from({ length: 7 }, (_, n) => day(n));
+      ok(week.every((ids) => ids.length === 6 && new Set(ids).size === 6 && ids.every((id) => id.startsWith("eier-"))), "s-14b: «seks … verifisert av eieren»: six each day, and nobody the owner has not verified, whatever the trust score");
+      ok(week.every((ids, n) => n === 0 || ids.join() !== week[n - 1].join()) && new Set(week.slice(0, 4).flat()).size === 20, "s-14c: «hver dag … alle får sin tur»: a new six each day, and all twenty within four days");
+      same(day(0), pickFrontPageProducers([...others, ...producers].reverse(), "no", Date.UTC(2026, 11, 23, 20)).map((x) => x.id), "s-14d: the same six the whole day");
+      const fly = fs.readFileSync(path.join(SRC, "..", "fly.toml"), "utf8");
+      ok(/^\s*RFB_FORSIDE_V2_ENABLED = '1'/m.test(fly), "s-14e: the switch that makes the sentence true is on in production");
+    }
 
     // Opplevagent: the website's search and the AI assistants' search, run on the same three experiences.
     const storeMod = require("../services/experience-store") as typeof import("../services/experience-store");

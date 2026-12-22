@@ -35,8 +35,10 @@
 //     (trust-score-service.ts) is the weighted sum TRUST_SCORE_WEIGHTS; the
 //     page prints those weights from the constant itself.
 //   - Lists with their own order (routes/seo.ts): the front page's selection
-//     (trust score 0.35 or more; a verified claim first, then «Verifisert av
-//     eier», then trust score), the sales-channel pages («Verifisert av
+//     (pickFrontPageProducers(): six of the producers verified by their owner,
+//     a new six every day, in a fixed round; the front page from before
+//     RFB_FORSIDE_V2_ENABLED chose by trust score, 0.35 or more, and that code
+//     still stands for the switch off), the sales-channel pages («Verifisert av
 //     eier» first, trust score, name), the two «other producers» sections at
 //     the bottom of a profile (our own cross-check of the data,
 //     agent_knowledge.verification_status, first; then how much data we hold,
@@ -82,11 +84,11 @@ import { FOR_PRODUSENTER_PATH, isForProdusenterPageEnabled } from "./rfb-for-pro
 import { publishedDateText, SLIK_RANGERER_VI_OPPDATERT_ENV } from "../services/produsentloftet";
 
 export { SLIK_RANGERER_VI_PATH } from "../services/produsentloftet";
-/** The day the text of the page was last changed. */
-export const SLIK_RANGERER_VI_TEXT_DATE = "2026-12-15";
-/** «Sist oppdatert»: the day the flag was turned on when SLIK_RANGERER_VI_OPPDATERT says it, else the day the text was last changed. */
-export function slikRangererViLastUpdated(env: NodeJS.ProcessEnv = process.env): { no: string; en: string } {
-  return publishedDateText(SLIK_RANGERER_VI_OPPDATERT_ENV, SLIK_RANGERER_VI_TEXT_DATE, env);
+/** The day the text of each page was last changed (Rett fra Bonden: the sentence about the front page, approved by Daniel 2026-12-23). */
+export const SLIK_RANGERER_VI_TEXT_DATE = { rfb: "2026-12-23", opplevagent: "2026-12-15" } as const;
+/** «Sist oppdatert»: the day the flag was turned on when SLIK_RANGERER_VI_OPPDATERT says it, else the day the text was last changed. The later of the two stands. */
+export function slikRangererViLastUpdated(site: keyof typeof SLIK_RANGERER_VI_TEXT_DATE, env: NodeJS.ProcessEnv = process.env): { no: string; en: string } {
+  return publishedDateText(SLIK_RANGERER_VI_OPPDATERT_ENV, SLIK_RANGERER_VI_TEXT_DATE[site], env);
 }
 
 function esc(text: string | number): string {
@@ -168,7 +170,7 @@ export function renderSlikRangererViRfb(lang: Lang, env: NodeJS.ProcessEnv = pro
     </ul>
     <p>Some lists have their own rules:</p>
     <ul>
-      <li>The selection on the front page shows profiles with a certain weighting or more. Profiles the owner has taken over come first there, and then the weighting decides.</li>
+      <li>On the front page we show six producers verified by their owner. We change them every day, so everyone gets a turn.</li>
       <li>In the list for each sales channel, profiles the owner has taken over come first. Then the weighting decides, and last the name.</li>
       <li>At the bottom of a profile page we suggest other producers, from the same place and from the same category. Profiles whose details we have checked come first there, and then those we have the most details about. Between equal profiles the order is drawn at random each time. In the suggestions from the same category, producers from other places come before those from the same place.</li>
       <li>On the pages of networks and markets, local branches are listed by name, and affiliated producers by weighting and then name.</li>
@@ -183,7 +185,7 @@ export function renderSlikRangererViRfb(lang: Lang, env: NodeJS.ProcessEnv = pro
     <h2 id="equal">The same for everyone</h2>
     <p>All producers get the same tools, whatever their size. We try new tools with a few producers first, before everyone gets them. Taking over your profile is free. <a href="${producers}">For producers</a>.</p>
 
-    <p class="pv-updated">Last updated: ${slikRangererViLastUpdated(env).en}</p>
+    <p class="pv-updated">Last updated: ${slikRangererViLastUpdated("rfb", env).en}</p>
   </section>`;
   }
   return `
@@ -211,7 +213,7 @@ export function renderSlikRangererViRfb(lang: Lang, env: NodeJS.ProcessEnv = pro
     </ul>
     <p>Noen lister har egne regler:</p>
     <ul>
-      <li>Utvalget på forsiden viser profiler med en viss vekting eller mer. Der kommer profiler som eieren har tatt over, først, og deretter avgjør vektingen.</li>
+      <li>På forsiden viser vi seks produsenter som er verifisert av eieren. Vi bytter dem ut hver dag, så alle får sin tur.</li>
       <li>I lista for hver salgskanal kommer profiler som eieren har tatt over, først. Deretter avgjør vektingen, og til slutt navnet.</li>
       <li>Nederst på en profilside foreslår vi andre produsenter, fra samme sted og fra samme kategori. Der kommer profiler der vi har kontrollert opplysningene, først, og deretter dem vi har mest opplysninger om. Mellom like profiler trekkes rekkefølgen tilfeldig hver gang. I forslagene fra samme kategori står produsenter fra andre steder foran dem fra samme sted.</li>
       <li>På sidene til nettverk og markeder står lokallag etter navn, og tilknyttede produsenter etter vekting og deretter navn.</li>
@@ -226,7 +228,7 @@ export function renderSlikRangererViRfb(lang: Lang, env: NodeJS.ProcessEnv = pro
     <h2 id="likt">Likt for alle</h2>
     <p>Alle produsenter får de samme verktøyene, uansett størrelse. Nye verktøy prøver vi først ut med noen få produsenter, før alle får dem. Det er gratis å ta over profilen. <a href="${producers}">For produsenter</a>.</p>
 
-    <p class="pv-updated">Sist oppdatert: ${slikRangererViLastUpdated(env).no}</p>
+    <p class="pv-updated">Sist oppdatert: ${slikRangererViLastUpdated("rfb", env).no}</p>
   </section>`;
 }
 
@@ -250,7 +252,7 @@ export function renderSlikRangererViOpplevagent(env: NodeJS.ProcessEnv = process
 <p>Hva assistenten velger å vise deg, bestemmer den selv.</p>
 <h2 id="likt">Likt for alle</h2>
 <p>Produsenter med gårdssalg og besøk kan ta over profilen sin gratis, og de får de samme verktøyene uansett størrelse. Nye verktøy prøver vi først ut med noen få produsenter, før alle får dem. <a href="/for-tilbydere">For tilbydere</a>.</p>
-<p><strong>Sist oppdatert:</strong> ${slikRangererViLastUpdated(env).no}</p>
+<p><strong>Sist oppdatert:</strong> ${slikRangererViLastUpdated("opplevagent", env).no}</p>
 </div>`;
 }
 
@@ -391,7 +393,7 @@ export const RANKING_CODE_DOCUMENTED = {
     "ORDER BY e.start_at ASC",
     "ORDER BY e.start_at ASC",
   ],
-  /** routes/seo.ts: the front page's selection takes profiles with a trust score of 0.35 or more. */
+  /** routes/seo.ts: with RFB_FORSIDE_V2_ENABLED off, the front page's selection takes profiles with a trust score of 0.35 or more. */
   rfbFeaturedFilter: [
     "const featuredCandidates = agents.filter((a: any) => a.trustScore >= 0.35);",
   ],
