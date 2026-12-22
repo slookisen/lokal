@@ -9,6 +9,8 @@
  * stands (i18n/locales, rfb-forside-v2.ts, services/rfb-search-reading.ts).
  * {n}, {vare}, {sted}, {km}, {dato} and {ord} are filled in as the page is shown.
  */
+import { COMPANY_INFO } from "../config/company-info";
+
 export const KJOPER_TEKST = {
   K1: "Hvert lys er en produsent, en butikk eller et marked.",
   K2: "Hva har du lyst på?",
@@ -38,6 +40,35 @@ export const KJOPER_TEKST = {
   K25: "Høydedata: U.S. Geological Survey og NOAA, via Terrain Tiles. Kyst og grenser: Natural Earth",
 } as const;
 
+/**
+ * The producers' page. B2-B4 are examples; {vare} and {sted} in B2 are the day's own (services/rfb-samtale.ts).
+ * B5, the film's heading, comes with the film.
+ */
+export const PRODUSENT_TEKST = {
+  B1: "Se om gården din er med",
+  B2: "Hvem selger {vare} nær {sted}?",
+  B3: { eksempel: "Eksempel", hva: "Åpningstid", fra: "Lørdag 10–14", rettet: "rettet til", til: "Lørdag 10–16" },
+  B4: {
+    eksempel: "Eksempel", hva: "Ny bestilling",
+    varer: [["Honning, 500 g", "2 glass"], ["Egg, 12 stk.", "1 brett"]],
+    hentes: "Hentes lørdag mellom 11 og 13", knapp: "Bekreft bestillingen",
+  },
+  B7: "Slik tar du over profilen",
+  steg: [
+    { nr: "B8", tittel: "Finn den.", tekst: "Søk etter navnet ditt. Finnes ikke profilen, kan du registrere en ny." },
+    { nr: "B9", tittel: "Bekreft at det er deg.", tekst: "Normalt sender vi en 6-sifret kode til e-postadressen som står på profilen." },
+    { nr: "B10", tittel: "Bestem selv.", tekst: "Rett varer, åpningstider og kontaktinfo. Det du skriver selv, overskrives aldri." },
+  ],
+  B11: "Hvilken er din?",
+  B12: { sporsmal: "Hvem står bak?", svar: `${COMPANY_INFO.legalName}, org.nr. ${COMPANY_INFO.orgNrDisplay}.` },
+  B13: { sporsmal: "Hvor er opplysningene fra?", svar: "Offentlig tilgjengelige kilder, for eksempel nettsider og offentlige registre." },
+  B14: { sporsmal: "Vil du ikke stå her?", lenke: "Kontakt oss", rest: ", så sletter vi profilen." },
+  B15: "Vil du, kan kunder bestille for henting. Du slår det av og på selv.",
+  B16: "Omtrentlig plassering",
+  // Added while building:
+  B17: "Søk på nytt",
+} as const;
+
 /** On the site today, but written inside other pages' markup. */
 export const I_DRIFT = {
   ingenKanBetale: "Ingen kan betale for å komme foran.",
@@ -45,4 +76,6 @@ export const I_DRIFT = {
   tilBordet: "Direkte fra bonden til bordet ditt.",
   trengerPosisjon: "For å vise hva som er nær deg trenger vi posisjonen din — tillat den i nettleseren, eller skriv inn et stedsnavn.",
   ingenResultater: "Ingen resultater for «{ord}»",
+  verifisertAvEier: "Verifisert av eier",
+  nullKroner: "0 kr",
 } as const;

@@ -1,6 +1,7 @@
 // The front page for buyers. The page works without this file: the search is a plain form to /sok, and every text is
 // in the HTML. This makes the search answer on the page, and lays the map over the still picture once the page is ready.
 // It holds no words: they come from the page's #v3-tekst.
+import { calm, fit, later, narrow, storePause, storedPause } from "./felles.js";
 import { spread } from "./naaler.js";
 import { fill, sentenceFor } from "./ord.js";
 import { oneAtATime, whenInView } from "./vente.js";
@@ -19,8 +20,6 @@ const sentence = $("#v3-setning");
 const aloud = $("#v3-lyd"); // for a screen reader: it is there before the answer, so the answer is read out
 const list = $("#v3-treff");
 const all = $("#v3-alle");
-const calm = matchMedia("(prefers-reduced-motion: reduce)");
-const narrow = matchMedia("(max-width: 899px)"); // the size for phones
 const upright = matchMedia("(max-width: 899px) and (max-aspect-ratio: 1/1)"); // the words over the map, not beside it
 const ROWS = 5;
 const NUMBERED = 3;
@@ -349,16 +348,6 @@ function playConversation() {
 
 // ── Loading ─────────────────────────────────────────────────────────────────
 
-/** A machine and a connection fit for the map. Everybody else keeps the still picture, and downloads none of it. */
-function fit() {
-  const link = navigator.connection;
-  if (calm.matches || link?.saveData || /2g/.test(link?.effectiveType ?? "")) return false;
-  if ((navigator.deviceMemory ?? 8) < 2 || (navigator.hardwareConcurrency ?? 8) < 3) return false;
-  const gl = document.createElement("canvas").getContext("webgl2", { failIfMajorPerformanceCaveat: true });
-  gl?.getExtension("WEBGL_lose_context")?.loseContext();
-  return !!gl;
-}
-
 function toStill(why) {
   scene?.stop();
   scene = null;
@@ -369,14 +358,12 @@ function toStill(why) {
   pause.hidden = true;
 }
 
-const PAUSE_KEY = "rfb-bevegelse";
-const stored = () => { try { return localStorage.getItem(PAUSE_KEY); } catch { return null; } };
 function setPaused(paused) {
   scene.paused = paused;
   page.classList.toggle("v3-rolig", paused);
   $("span", pause).textContent = paused ? T.K24 : T.K23;
   pause.classList.toggle("v3-stanset", paused);
-  try { localStorage.setItem(PAUSE_KEY, paused ? "av" : "paa"); } catch { /* private window */ }
+  storePause(paused);
 }
 
 async function loadMap() {
@@ -396,7 +383,7 @@ async function loadMap() {
     playConversation();
     pause.hidden = false;
     pause.addEventListener("click", () => setPaused(!scene.paused));
-    if (stored() === "av") setPaused(true);
+    if (storedPause()) setPaused(true);
     calm.addEventListener("change", () => { if (calm.matches && scene) toStill("still"); });
   } catch (err) {
     canvas.hidden = true;
@@ -405,8 +392,4 @@ async function loadMap() {
   }
 }
 
-// The first second belongs to the page: asked at once, a browser still busy with the page's first picture makes
-// everything wait a quarter of a second for the graphics card; a second later it answers in a few milliseconds.
-const idle = () => (window.requestIdleCallback ? requestIdleCallback(loadMap, { timeout: 1500 }) : loadMap());
-const later = () => setTimeout(idle, 1000);
-if (document.readyState === "complete") later(); else addEventListener("load", later, { once: true });
+later(loadMap);

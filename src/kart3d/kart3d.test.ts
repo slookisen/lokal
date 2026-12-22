@@ -15,6 +15,9 @@
  *       the manifest, the compressed copies are the same file, the same names
  *       from the same sources, and the small set stays under its weight limit.
  *
+ *   m6  the cornfield is the same every visit, and its straws are whole.
+ *   m7  when it draws: every frame while it moves, and not at all while it is
+ *       stopped, off the screen or in a hidden tab.
  *   m8  one search at a time, and a cleared one never comes back; what waits
  *       for a part of the page to be seen asks for no share of its height.
  *
@@ -163,7 +166,77 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
     for (const judged of [0.01, 1, 0.01]) for (const gap of [1, 1, 1, 1, 1, 1, 1, judged]) blinking.frame(gap);
     ok(gaveUp === 0, "m4k: a sign that the browser holds back wipes out an earlier sign of a slow machine", gaveUp);
 
-    // ── m5 ──
+    // ── m6 ──
+    const { randomFrom, straw } = require("./aker.js");
+    const row = (seed: number) => { const r = randomFrom(seed); return Array.from({ length: 500 }, r); };
+    ok(JSON.stringify(row(11)) === JSON.stringify(row(11)) && JSON.stringify(row(11)) !== JSON.stringify(row(12)) && row(11).every((x) => x > 0 && x < 1) && new Set(row(11)).size === 500,
+      "m6a: the same field on every visit");
+    const [near, far] = [straw(randomFrom(11), true), straw(randomFrom(11), false)];
+    for (const [name, s] of [["near", near], ["far", far]] as const) {
+      const points = s.position.length / 3;
+      const highest = Math.max(...Array.from({ length: points }, (_, i) => s.position[i * 3 + 1]));
+      ok(s.part.length === s.position.length && s.index.length % 3 === 0 && s.index.every((i: number) => i >= 0 && i < points) && new Set(s.index).size === points && s.position.every(Number.isFinite) && highest > 0.9 && highest < 1.2,
+        `m6b: a straw ${name} the camera: whole triangles, every point used, about a metre high`, { points, triangles: s.index.length / 3, highest });
+    }
+    ok(far.index.length * 4 < near.index.length, "m6c: a straw far away has less than a quarter of the triangles", [near.index.length / 3, far.index.length / 3]);
+
+    // ── m7 ──
+    const { openLoop, toward } = require("./sloyfe.js");
+    ok(toward(0, 1, 0.35, 0.35) === 0.5 && Math.abs(toward(toward(0, 1, 0.1, 0.35), 1, 0.1, 0.35) - toward(0, 1, 0.2, 0.35)) < 1e-12, "m7a: halfway in the time given, whatever the frame rate");
+    const g = globalThis as any;
+    const HOST = ["requestAnimationFrame", "cancelAnimationFrame", "IntersectionObserver", "ResizeObserver", "addEventListener", "removeEventListener", "document", "innerWidth", "innerHeight"];
+    const real = HOST.map((k) => Object.getOwnPropertyDescriptor(g, k));
+    try {
+      let next: ((now: number) => void) | null = null;
+      let seen: (v: unknown) => void = () => undefined;
+      const heard = new Map<string, () => void>();
+      const put = (k: string, value: unknown) => Object.defineProperty(g, k, { value, configurable: true, writable: true });
+      const hear = (what: string, f: () => void) => { heard.set(what, f); };
+      put("requestAnimationFrame", (f: (now: number) => void) => { next = f; return 1; });
+      put("cancelAnimationFrame", () => { next = null; });
+      put("IntersectionObserver", class { constructor(f: (v: unknown) => void) { seen = f; } observe() { /* fake */ } disconnect() { /* fake */ } });
+      put("ResizeObserver", class { observe() { /* fake */ } disconnect() { /* fake */ } });
+      put("addEventListener", hear);
+      put("removeEventListener", (what: string) => { heard.delete(what); });
+      put("document", { hidden: false, addEventListener: hear, removeEventListener: (what: string) => { heard.delete(what); } });
+      put("innerWidth", 1000);
+      put("innerHeight", 800);
+      let drawn = 0;
+      let now = performance.now();
+      const run = (seconds: number) => { const before = drawn; for (let i = 0; i < seconds * 60 && next; i++) { const f = next as (now: number) => void; next = null; f(now += 1000 / 60); } return drawn - before; };
+      const loop = openLoop({}, { draw: () => { drawn++; }, resize: () => undefined });
+      loop.start();
+      ok(drawn === 1 && run(5) >= 299, "m7b: the first picture at once, and then one for every frame");
+      loop.paused = true;
+      const coming = run(10);
+      ok(coming > 100 && coming < 200 && run(10) === 0, "m7c: stopped by the visitor, it comes to rest and draws nothing more", coming);
+      heard.get("scroll")!();
+      const scrolled = run(10);
+      ok(scrolled > 100 && scrolled < 200 && run(10) === 0, "m7d: a scroll draws it for a while, and it rests again", scrolled);
+      loop.paused = false;
+      run(1);
+      seen([{ isIntersecting: false }]);
+      run(1);
+      ok(run(5) === 0, "m7e: nothing is drawn while the picture is off the screen");
+      seen([{ isIntersecting: true }]);
+      ok(run(1) >= 59, "m7f: and it goes on when it is back");
+      g.document.hidden = true;
+      run(1);
+      ok(run(5) === 0, "m7g: nor in a tab that is hidden");
+      g.document.hidden = false;
+      heard.get("visibilitychange")!();
+      loop.asleep = true;
+      run(1);
+      heard.get("scroll")!();
+      ok(run(5) === 0, "m7i: nor when another picture is on top of it, though the page is scrolled");
+      loop.asleep = false;
+      ok(run(1) >= 59, "m7j: and it goes on when it is on top again");
+      loop.stop();
+      ok(heard.size === 0 && next === null, "m7h: stop() lets go of the page", [...heard.keys()]);
+    } finally {
+      HOST.forEach((k, i) => { if (real[i]) Object.defineProperty(g, k, real[i]!); else delete g[k]; });
+    }
+
     // ── m8: the waits ──
     {
       const { oneAtATime, whenInView } = require("./vente.js");
@@ -201,14 +274,23 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
       } finally { (globalThis as any).IntersectionObserver = real; }
     }
 
+    // ── m9: the rules at the top of the shader files ──
+    for (const file of ["glsl.js", "aker-glsl.js"]) {
+      const code = fs.readFileSync(path.join(__dirname, file), "utf8").replace(/\/\/[^\n]*/g, "");
+      const wrong = [...code.matchAll(/smoothstep\(\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*,/g)].filter((e) => Number(e[1]) >= Number(e[2])).map((e) => e[0]);
+      const open = [...code.matchAll(/pow\(\s*(?:-|dot\(|sin\(|cos\(|normalize\()[^;]{0,40}/g)].map((e) => e[0]);
+      ok(wrong.length === 0 && open.length === 0 && /smoothstep\(/.test(code) && /pow\(/.test(code), `m9: ${file}: no edges the wrong way round, and no power of what can be negative`, { wrong, open });
+    }
+
+    // ── m5 ──
     const { buildKart3d } = require("./build.js") as { buildKart3d: (dir: string) => any };
     const { KART3D_URL_PREFIX } = require("../services/rfb-kart-filer") as typeof import("../services/rfb-kart-filer");
     const dir = path.join(out, "ut");
     const manifest = buildKart3d(dir);
     const names = Object.keys(manifest.files);
-    const PAGE_FILES = ["norge-bred.webp", "norge-hoy.webp", "bord-bred.webp", "bord-hoy.webp", "familjen.woff2"];
-    ok(names.every((n) => /^[a-z0-9-]+-[A-Za-z0-9]{8}\.(js|bin|webp|woff2)$/.test(n)) && ["forside", "tre", ...PAGE_FILES].every((e) => !!manifest.files[manifest.entries[e]]),
-      "m5a: every file has a hash in its name, and the entries (the page's script, the pictures, the typeface) are among them", { names, entries: manifest.entries });
+    const PAGE_FILES = ["norge-bred.webp", "norge-hoy.webp", "bord-bred.webp", "bord-hoy.webp", "aker-bred.webp", "aker-hoy.webp", "familjen.woff2"];
+    ok(names.every((n) => /^[a-z0-9-]+-[A-Za-z0-9]{8}\.(js|bin|webp|woff2)$/.test(n)) && ["forside", "produsenter", "tre", ...PAGE_FILES].every((e) => !!manifest.files[manifest.entries[e]]),
+      "m5a: every file has a hash in its name, and the entries (the pages' scripts, the pictures, the typeface) are among them", { names, entries: manifest.entries });
     const onDisk = fs.readdirSync(dir).filter((f) => f !== "manifest.json").sort();
     const expected = names.flatMap((n) => [n, ...(manifest.files[n].br ? [`${n}.br`, `${n}.gz`] : [])]).sort();
     ok(JSON.stringify(onDisk) === JSON.stringify(expected), "m5b: the folder holds the files of the manifest and nothing else", onDisk);
@@ -224,9 +306,20 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
     ok(scripts.some((n) => bytes(n).includes("SPDX-License-Identifier: MIT")), "m5f: three.js keeps its licence notice");
     const sent = (n: string) => manifest.files[n].br ?? manifest.files[n].bytes;
     const weigh = (skip: RegExp) => names.filter((n) => !skip.test(n)).reduce((sum, n) => sum + sent(n), 0);
-    const small = weigh(/^(hoyde-2048|normal-4096|maske-2048|tre-|norge-bred|bord-bred)/);
-    const large = weigh(/^(hoyde-1024|normal-2048|maske-1024|tre-|norge-hoy|bord-hoy)/);
-    ok(small < SMALL_LIMIT && large < LARGE_LIMIT, `m5g: the map and the front page's pictures weigh ${Math.round(small / 1000)} kB on a phone and ${Math.round(large / 1000)} kB on a computer, within the limits`, { small, large });
+    const onPhone = "hoyde-2048|normal-4096|maske-2048|tre-|[a-z]+-bred";
+    const onComputer = "hoyde-1024|normal-2048|maske-1024|tre-|[a-z]+-hoy";
+    for (const [page, others] of [["front page", "produsenter|aker"], ["producers' page", "forside|norge|bord"]]) {
+      const small = weigh(new RegExp(`^(${onPhone}|${others})`));
+      const large = weigh(new RegExp(`^(${onComputer}|${others})`));
+      ok(small < SMALL_LIMIT && large < LARGE_LIMIT, `m5g: the ${page}'s 3D drawings and pictures weigh ${Math.round(small / 1000)} kB on a phone and ${Math.round(large / 1000)} kB on a computer, within the limits`, { small, large });
+    }
+    // The producers' page fetches the map only when somebody is about to use the field.
+    const asks = (n: string, how: string) => [...bytes(n).toString("utf8").matchAll(new RegExp(`${how}"(?:\\./|${KART3D_URL_PREFIX})([^"]+)"`, "g"))].map((m) => m[1]);
+    const atOnce = (n: string): string[] => [n, ...asks(n, "(?:from|import)\\s*").flatMap(atOnce)];
+    const first = new Set(atOnce(manifest.entries.produsenter));
+    const later = asks(manifest.entries.produsenter, "import\\(").map((n) => n.split("-")[0]);
+    ok(first.size > 1 && [...first].reduce((sum, n) => sum + sent(n), 0) < 10_000 && ["aker", "scene"].every((n) => later.includes(n)),
+      "m5i: the producers' script comes without the drawing code, which it asks for later", { first: [...first], later });
     const asked = /for \(const page of (\[[^\]]+\])\) if \(!map\.entries/.exec(fs.readFileSync(path.join(__dirname, "../../scripts/build-dist.js"), "utf8"))?.[1] ?? "[]";
     ok(JSON.parse(asked).length > 0 && JSON.parse(asked).every((page: string) => /\.js$/.test(manifest.entries[page] ?? "")), "m5j: the pages the production build asks for are packed", asked);
     const second = buildKart3d(path.join(out, "igjen"));

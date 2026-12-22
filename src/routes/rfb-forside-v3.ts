@@ -19,6 +19,7 @@ import { serializeJsonForScript } from "../services/safe-script-json";
 import { noProductMatchText, outsideNorwayText } from "../services/rfb-search-reading";
 import { rfbForsideV2Text, v2PeriodText, type RfbForsideV2Input, type V2Producer } from "./rfb-forside-v2";
 import { RFB_KART_POINTS_PATH, RFB_KART_SEARCH_PATH } from "./rfb-kart";
+import { esc, fill, num, nyeForsiderCss, picture } from "./rfb-nye-forsider-grunn";
 import { I_DRIFT, KJOPER_TEKST as K } from "./rfb-nye-forsider-tekster";
 
 export interface GoodsCount {
@@ -51,12 +52,6 @@ export interface RfbForsideV3Input {
   faqHtml: string;
 }
 
-const esc = (s: unknown): string =>
-  String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
-const fill = (text: string, values: Record<string, string | number>): string =>
-  text.replace(/\{(\w+)\}/g, (all, key: string) => (key in values ? String(values[key]) : all));
-const num = (n: number): string => n.toLocaleString("nb-NO");
-
 /**
  * Where the goods lie in the two pictures of the table, as shares of the picture's width and height. `at`: how far
  * along the label its point is (0.5 is the middle). `under`: the label hangs under the point. The rest stand in a row.
@@ -73,21 +68,6 @@ const ON_THE_TABLE: Readonly<Record<string, { wide: Spot; tall: Spot }>> = {
 };
 const spotStyle = ({ wide, tall }: { wide: Spot; tall: Spot }): string =>
   [["b", wide], ["h", tall]].map(([k, v]) => { const p = v as Spot; return `--${k}x:${p.x};--${k}y:${p.y};--${k}a:${p.at ?? 0.5};--${k}o:${p.under ? 0 : 1}`; }).join(";");
-
-/** The browser needs the picture that fits: tall on a phone held upright, wide otherwise. */
-const TALL = "(max-aspect-ratio: 4/5)";
-
-function picture(wide: string, tall: string, attributes: string): string {
-  const [b, h] = [kart3dEntryUrl(wide), kart3dEntryUrl(tall)];
-  if (!b || !h) return "";
-  return `<picture><source media="${TALL}" srcset="${h}"><img src="${b}" alt="" ${attributes}></picture>`;
-}
-
-/** For <head>: the typeface. The first picture stands at the top of the page, so the browser finds it at once itself. */
-export function rfbForsideV3Preloads(): string {
-  const font = kart3dEntryUrl("familjen.woff2");
-  return font ? `<link rel="preload" href="${font}" as="font" type="font/woff2" crossorigin>\n  ` : "";
-}
 
 function goodsLink(g: GoodsCount): string {
   return `<a href="/sok?q=${encodeURIComponent(g.query)}" data-sok="${esc(g.query)}"><span>${esc(g.label)} <small>(${num(g.count)})</small></span></a>`;
@@ -225,57 +205,11 @@ export function renderRfbForsideV3(i: RfbForsideV3Input): string {
 }
 
 /** Added after the shell's own styles, on this page only. */
-export function rfbForsideV3Css(): string {
-  const font = kart3dEntryUrl("familjen.woff2");
-  return (font ? `
-  @font-face { font-family: Familjen; src: url(${font}) format("woff2"); font-weight: 400 700; font-display: swap; }` : "") + V3_CSS;
-}
+export const rfbForsideV3Css = (): string => nyeForsiderCss() + V3_CSS;
 
 const V3_CSS = `
-  .nav, .ft, .v3 { --kant: max(24px, calc((100% - 1280px) / 2)); }
-  .v3 { --natt: #061a21; --kveld: rgba(6,26,33,.78); --papir: #f6f3ea; --glod: #ffb45e; --eng: #f2f5ea; --gran: #1a3d0a; --skrift: Familjen, system-ui, -apple-system, "Segoe UI", sans-serif;
-    display: block; font-family: var(--skrift); font-size: 17px; line-height: 1.5; color: var(--papir); background: var(--natt); }
-  .v3 *, .v3 *::before, .v3 *::after { box-sizing: border-box; }
-  .v3 h1, .v3 h2 { font-weight: 600; letter-spacing: -.03em; line-height: 1.02; text-wrap: balance; margin: 0; }
-  .v3 p { margin: 0; text-wrap: pretty; }
-  .v3 ul, .v3 ol { list-style: none; margin: 0; padding: 0; }
-  .v3 a { color: inherit; }
-  .v3 button, .v3 input, .v3 select { font: inherit; }
-  .v3 :focus-visible { outline: 3px solid var(--glod); outline-offset: 3px; border-radius: 8px; }
-  .v3-knapp { display: inline-flex; align-items: center; justify-content: center; min-height: 52px; padding: 0 26px; border-radius: 14px; background: #0d2b33; color: #fff !important; font-weight: 600; text-decoration: none; }
-  .v3-knapp:hover { background: #154451; text-decoration: none; }
-
-  /* The menu lies on the picture. */
-  nav.nav { background: rgba(6,26,33,.8); border-bottom: 0; padding-inline: var(--kant); }
-  .ft { padding-inline: var(--kant); } .ft-inner { max-width: none; } .ft .ft-col h4, .ft .ft-bottom { color: #a8a8a8; opacity: 1; }
-  .nav-logo, .nav-logo:hover { color: #f6f3ea; }
-  @media (min-width: 769px) {
-    .nav-links > a:not(.nav-cta), .lang-switch > button { color: #f6f3ea; }
-    .nav-links > a:not(.nav-cta):hover { color: #ffb45e; }
-    .lang-switch > button { border-color: rgba(246,243,234,.4); }
-    .lang-switch > button:hover { background: rgba(246,243,234,.14); }
-  }
-  /* Without script the phone menu stands open on the dark bar. */
-  @media (max-width: 768px) and (scripting: none) { nav.nav .nav-links > a:not(.nav-cta), nav.nav .lang-switch > button { color: #f6f3ea; } }
-  .nav-logo, .nav-links > a { white-space: nowrap; }
-  @media (min-width: 769px) and (max-width: 960px) {
-    nav.nav { padding-inline: 16px; } .nav-logo { font-size: 1.05rem; } .nav-links { gap: 10px; } .nav-links > a { font-size: .8rem; } .nav-links > a.nav-cta { padding-inline: 12px; }
-  }
-  .nav a:focus-visible, .nav button:focus-visible { outline: 3px solid #ffb45e; outline-offset: 2px; }
-
-  /* One picture of Norway behind the first three parts. */
-  .v3-film { position: relative; margin-top: -56px; isolation: isolate; }
-  .v3-scene { position: sticky; top: 0; height: 100vh; height: 100lvh; margin-bottom: -100vh; margin-bottom: -100lvh; overflow: hidden; z-index: -1; background: linear-gradient(#2b4a59, #b0705f 46%, #e3b98f 52%, #22333a 60%, #10242b); }
-  .v3-scene img, .v3-scene canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-  .v3-scene canvas { opacity: 0; transition: opacity 1.2s; }
-  .v3-3d canvas { opacity: 1; }
-  .v3-3d picture { visibility: hidden; transition: visibility 0s 1.3s; } /* once the map covers it */
   #v3-merker b { position: absolute; left: -14px; top: -44px; width: 28px; height: 28px; border-radius: 50% 50% 50% 4px; background: var(--glod); color: #2a1804; font-weight: 700; font-size: 15px; line-height: 28px; text-align: center; opacity: 0; transition: opacity .4s; }
   #v3-merker b.v3-paa { opacity: 1; }
-  .v3-navn { position: absolute; z-index: 2; left: 0; top: 0; }
-  .v3 .v3-navn { margin: -58px 0 0 0; padding: 9px 14px; min-height: 44px; border-radius: 12px; background: rgba(6,26,33,.9); color: #fff; font-weight: 600; line-height: 1.25; text-decoration: none; translate: -50% 0; white-space: nowrap; max-width: calc(100vw - 16px); overflow: hidden; text-overflow: ellipsis; }
-  .v3-navn small { display: block; font-weight: 400; font-size: 14px; }
-  .v3-navn[hidden] { display: none; }
   .v3-peker { cursor: pointer; }
 
   /* 1. The search */
@@ -285,14 +219,6 @@ const V3_CSS = `
   .v3-sok h1 { font-size: clamp(38px, min(6vw, 11.5vh), 92px); letter-spacing: -.042em; line-height: .96; }
   .v3-sok h1 em { font-style: normal; color: var(--glod); }
   .v3-under { font-size: clamp(17px, 1.4vw, 21px); margin-top: 18px !important; max-width: 520px; }
-  .v3-form { display: flex; gap: 8px; margin-top: 28px; padding: 7px; border-radius: 19px; background: var(--papir); max-width: 560px; box-shadow: 0 24px 60px -22px rgba(0,12,18,.7); }
-  .v3-form input { flex: 1; min-width: 0; min-height: 50px; border: 0; background: none; padding: 0 14px; font-size: 19px; color: #16280f; outline: 0; -webkit-appearance: none; appearance: none; }
-  .v3 .v3-form input:focus-visible { outline: 0; } /* the whole field has the ring */
-  .v3-form input::placeholder { color: #55634f; opacity: 1; }
-  .v3-form input::-webkit-search-cancel-button { display: none; }
-  .v3-form:focus-within { outline: 3px solid var(--glod); outline-offset: 3px; }
-  .v3-form button { min-height: 50px; padding: 0 26px; border: 0; border-radius: 13px; background: #2D5016; color: #fff; font-weight: 600; cursor: pointer; }
-  .v3-form button:hover { background: #1a3d0a; }
   [aria-busy=true] .v3-form button { opacity: .6; }
   .v3-naer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-top: 14px; }
   .v3-naer[hidden] { display: none; }
@@ -304,11 +230,6 @@ const V3_CSS = `
   .v3-tall { margin-top: 26px; font-size: 16px; }
   .v3-tall p + p { margin-top: 6px; }
   .v3-tall a { font-weight: 600; text-decoration: underline; text-underline-offset: 4px; }
-  .v3-stans { position: absolute; right: var(--kant); bottom: 24px; display: inline-flex; align-items: center; gap: 9px; min-height: 44px; padding: 0 15px; border: 0; border-radius: 12px; background: rgba(6,26,33,.78); color: var(--papir); font-size: 15px !important; cursor: pointer; }
-  .v3-stans[hidden] { display: none; }
-  .v3-stans i { width: 11px; height: 13px; border: solid currentColor; border-width: 0 4px; }
-  .v3-stanset i { width: 0; height: 0; border-width: 7px 0 7px 12px; border-color: transparent transparent transparent currentColor; }
-
   /* After a search the heading gives way to the hits. */
   .v3-svar { margin-top: 18px; padding: 18px 20px 8px; border-radius: 20px; background: rgba(6,26,33,.86); max-width: 560px; }
   .v3-svar[hidden] { display: none; }
@@ -412,7 +333,6 @@ const V3_CSS = `
     }
   }
   .v3-rolig .v3-leter i { animation: none; }
-  @media (prefers-reduced-motion: reduce) { .v3 *, .v3 *::before, .v3 *::after { animation: none !important; transition: none !important; } }
 
   @media (max-width: 899px) {
     .v3 { font-size: 16.5px; }
@@ -423,7 +343,6 @@ const V3_CSS = `
     .v3-form { margin-top: 18px; } .v3-form button { padding: 0 20px; }
     .v3-naer { gap: 8px; } .v3-naer button { padding: 0 14px 0 12px; gap: 6px; }
     .v3-tall { margin-top: 16px; font-size: 15.5px; }
-    .v3-stans { right: 16px; bottom: 16px; }
     .v3-loftet, .v3-samtale { padding-inline: 20px; }
     .v3-loftet { min-height: 78vh; min-height: 78svh; padding-block: 90px; }
     .v3-samtale { justify-content: flex-start; padding-block: 72px 44px; gap: 18px; }
@@ -435,7 +354,6 @@ const V3_CSS = `
     .v3-hvem ul { grid-template-columns: minmax(0, 1fr); }
     .v3-hvem li a { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 14px; align-items: baseline; padding: 13px 0; border-top-width: 1px; }
     .v3-hvem li b { font-size: 17px; } .v3-hvem li span { font-size: 15px; text-align: right; }
-    nav.nav { padding-inline: 20px; }
     .v3-har-svar .v3-sok { padding-bottom: 76px; }
     .v3-har-svar .v3-sok h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
     .v3-har-svar .v3-form { margin-top: 0; }
