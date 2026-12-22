@@ -183,7 +183,7 @@ Hvem som får hva, prøves i `src/routes/rfb-andel-og-maaling.test.ts`.
 
 ### Den anonyme målingen
 
-`RFB_SIDEMAALING_ENABLED=1` (av her og i drift) lar hver av de to sidene sende én melding per besøk:
+`RFB_SIDEMAALING_ENABLED` (på her, av i drift) lar hver av de to sidene sende én melding per besøk:
 om 3D-bildet eller stillbildet ble vist, og hvor raskt siden kunne brukes. Det som lagres, er
 et tall per dag og type nettleser i `rfb_sidemaaling_daily`. Ingen id, ingen IP-adresse.
 Tallene, og sammenligningen av de to gruppene, leses på
