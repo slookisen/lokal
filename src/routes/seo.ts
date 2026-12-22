@@ -148,6 +148,9 @@ import {
   renderHvordanDetFungerer, renderMarkedsnettverk, renderRfbForsideV2, renderSlikTellerVi, renderSokStart, slikTellerViMeta, slikTellerViSumLine, sokStartHeading, v2PeriodText,
   type V2Lang, type V2Producer, type V2Question,
 } from "./rfb-forside-v2";
+import { renderRfbForsideV3, rfbForsideV3Css, rfbForsideV3Preloads } from "./rfb-forside-v3";
+import { conversationOfTheDay } from "../services/rfb-samtale";
+import { isRfbForsideV3Enabled } from "../services/rfb-nye-forsider-flags";
 import { reviewedQuestionKey, reviewedQuestionKeys } from "../config/forside-ekte-sporsmal";
 import { getPublishedProfileTranslationsBulk } from "../services/profile-translations";
 import { fieldHasOnlyInferenceSources } from "../services/cross-source-validator";
@@ -1059,7 +1062,9 @@ export function shell(
      * the front page and /sok pass true. Adds the two script tags only while
      * RFB_WEBMCP_ENABLED is on; off, the page is byte for byte as before.
      */
-    webmcp?: boolean }
+    webmcp?: boolean;
+    /** Preload links, first in <head> so they are asked for before the styles are read. */
+    preloads?: string }
 ): string {
   const lang: Lang = extra?.lang || "no";
   const canonicalUrl = extra?.canonical || BASE_URL;
@@ -1159,7 +1164,7 @@ export function shell(
   <meta name="theme-color" content="#2D5016">
   <script>if('serviceWorker' in navigator&&!/finn-tannlege\.com|opplevagent\.no/.test(location.hostname)){window.addEventListener('load',function(){navigator.serviceWorker.register('/sw.js').catch(function(){});});}</script>
   <script defer src="/install-prompt.js"></script>${extra?.webmcp ? rfbWebMcpScriptTags() : ""}
-  <title>${escapeHtml(title)}</title>
+  ${extra?.preloads ?? ""}<title>${escapeHtml(title)}</title>
   <meta name="description" content="${escapeHtml(description)}">
   <link rel="canonical" href="${canonicalUrl}">
   <meta property="og:title" content="${escapeHtml(title)}">
@@ -2135,7 +2140,7 @@ const LANDING_CSS = `
   .umb-section-more a:hover { text-decoration: underline; }
 `;
 
-router.get("/", (req: Request, res: Response) => {
+router.get("/", async (req: Request, res: Response) => {
   const lang = req.lang;
   try {
     const agents = marketplaceRegistry.getActiveAgents();
@@ -2277,6 +2282,40 @@ router.get("/", (req: Request, res: Response) => {
     // «Spørsmål og svar» (dev-request 2026-11-06-faq-fra-forsiden-begge-plattformer):
     // "" while FOR_PRODUSENTER_PAGE_ENABLED is off, so the page is unchanged.
     const frontFaqHtml = renderRfbFrontPageFaq(lang);
+
+    // The front page for buyers (A2A dev-request 2026-12-22-rfb-nye-forsider-kjopere-og-produsenter, S2),
+    // Norwegian only: same title, description, canonical, JSON-LD and assistant tool as below.
+    if (isRfbForsideV3Enabled() && lang === "no") {
+      const v3FaqHtml = renderRfbFrontPageFaqV2(lang);
+      const v3Content = renderRfbForsideV3({
+        heroTitleHtml: t(lang, "home.hero_title"),
+        heroSub: t(lang, "home.hero_sub"),
+        searchAction: localizedPath("/sok", lang),
+        searchAria: t(lang, "home.search_aria"),
+        searchButton: t(lang, "home.search_btn"),
+        producers: totalAgents,
+        places: uniqueCities,
+        ai: frontPageAiNumber(trafficYear, yearLang, numFmt),
+        slikTellerViHref: localizedPath(SLIK_TELLER_VI_PATH, lang),
+        slikRangererViHref: localizedPath(SLIK_RANGERER_VI_PATH, lang),
+        conversation: await conversationOfTheDay(),
+        samtalerHref: "/samtaler",
+        chatgptUrl: RFB_CHATGPT_APP_URL,
+        claudeUrl: RFB_CLAUDE_CONNECTOR_URL,
+        goods: Object.entries(CATEGORY_MAP).map(([key, val]) => ({ key, label: catLabel(key, lang), query: val.name.toLowerCase(), count: categoryCounts[key] || 0 })),
+        featured: pickFrontPageProducers(agents, lang),
+        verifiedHref: localizedPath("/verifisert-av-eier", lang),
+        selgerHref: "/selger",
+        faqHtml: v3FaqHtml,
+      });
+      res.send(shell(
+        t(lang, "home.title"),
+        t(lang, "home.description", { count: totalAgents }),
+        v3Content,
+        { canonical: BASE_URL, jsonLd: [jsonLd, orgJsonLd], extraCss: (v3FaqHtml ? RFB_FRONT_FAQ_CSS : "") + rfbForsideV3Css(), preloads: rfbForsideV3Preloads(), lang, pathForAlternate: "/", webmcp: true }
+      ));
+      return;
+    }
 
     if (isRfbForsideV2Enabled()) {
       const v2Lang: V2Lang = lang === "en" ? "en" : "no";

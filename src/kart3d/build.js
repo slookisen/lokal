@@ -6,13 +6,16 @@
 // The app does not compress its answers, so JavaScript and heights also get a .br and a .gz copy beside them here.
 "use strict";
 
+const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const zlib = require("zlib");
 const esbuild = require("esbuild");
 
 const URL_PREFIX = "/kart3d/"; // KART3D_URL_PREFIX in services/rfb-kart-filer.ts
-const TYPES = { ".js": "text/javascript; charset=utf-8", ".bin": "application/octet-stream", ".webp": "image/webp" };
+const TYPES = { ".js": "text/javascript; charset=utf-8", ".bin": "application/octet-stream", ".webp": "image/webp", ".woff2": "font/woff2" };
+/** Pictures and the page's typeface: hashed like the rest, found in the manifest by their own name. */
+const LOOSE = [["bilder", ".webp"], ["font", ".woff2"]];
 const COMPRESSED = new Set([".js", ".bin"]);
 
 function buildKart3d(outdir = path.join(__dirname, "ut")) {
@@ -28,7 +31,7 @@ function buildKart3d(outdir = path.join(__dirname, "ut")) {
   const workerName = path.basename(worker.outputFiles[0].path);
   const map = esbuild.buildSync({
     ...common, splitting: true, metafile: true,
-    entryPoints: { kart: at("kart.js"), tre: at("tre.js") },
+    entryPoints: { forside: at("forside.js"), tre: at("tre.js") },
     define: { KART3D_WORKER_URL: JSON.stringify(URL_PREFIX + workerName) },
   });
 
@@ -54,6 +57,16 @@ function buildKart3d(outdir = path.join(__dirname, "ut")) {
   const entries = {};
   for (const [file, output] of Object.entries(map.metafile.outputs)) {
     if (output.entryPoint) entries[path.basename(output.entryPoint, ".js")] = path.basename(file);
+  }
+  for (const [folder, ext] of LOOSE) {
+    for (const file of fs.readdirSync(at(folder)).filter((f) => f.endsWith(ext)).sort()) {
+      const body = fs.readFileSync(path.join(at(folder), file));
+      const hash = crypto.createHash("sha256").update(body).digest("hex").slice(0, 8);
+      const name = `${path.basename(file, ext)}-${hash}${ext}`;
+      fs.writeFileSync(path.join(outdir, name), body);
+      files[name] = { type: TYPES[ext], bytes: body.length };
+      entries[file] = name;
+    }
   }
   const manifest = { entries, files };
   fs.writeFileSync(path.join(outdir, "manifest.json"), JSON.stringify(manifest, null, 1) + "\n");

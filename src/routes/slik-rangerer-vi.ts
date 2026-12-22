@@ -544,6 +544,8 @@ export const RANKING_CODE_DOCUMENTED = {
     { file: "services/rfb-sok-search.ts", start: "export async function runSokSearch(input: SokSearchInput): Promise<SokSearchResult> {", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/rfb-webmcp.ts", start: "export async function rfbWebMcpSearch(req: Request, res: Response, next: NextFunction): Promise<void> {", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/rfb-kart.ts", start: "export async function rfbKartSearch(req: Request, res: Response, next: NextFunction): Promise<void> {", reorders: [], orderBys: [], paymentWords: [] },
+    // Today's conversation on the front page: only producers who list the goods, and two of them by turns, so nobody has a fixed place.
+    { file: "services/rfb-samtale.ts", start: "async function hitsFor(example: ConversationExample, turn: number): Promise<ConversationHit[]> {", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/experiences-mcp.ts", start: "server.registerTool(", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/experiences-mcp.ts", start: "server.registerTool(", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/experiences-a2a.ts", start: "export function handleExperiencesMessageSend(", reorders: [], orderBys: [], paymentWords: [] },
@@ -580,7 +582,7 @@ export const RANKING_CODE_DOCUMENTED = {
     "experience-store.ts searchGardssalgProviders(), from the query to the end": "e92caa9ced0abe13",
     "experiences-seo.ts renderBoostedResultsHtml()": "c60c9241be6b28e1",
     "marketplace-registry.ts discover()": "e50224509ca16934",
-    "marketplace-registry.ts getActiveAgents()": "d1d887c2a436bf0e",
+    "marketplace-registry.ts getActiveAgents()": "13caba68acd50f95",
     "catalog-offers.ts findOffers()": "031f5b6c5f5bf22a",
   },
   /**
@@ -613,6 +615,7 @@ export const RANKING_CODE_DOCUMENTED = {
     "services/rfb-sok-search.ts: export async function runSokSearch(input: SokSearchInput): P: bb834039e085efe0",
     "routes/rfb-webmcp.ts: export async function rfbWebMcpSearch(req: Request, res: Res: e0ea7ee9733d61a2",
     "routes/rfb-kart.ts: export async function rfbKartSearch(req: Request, res: Respo: e3b0c44298fc1c14",
+    "services/rfb-samtale.ts: async function hitsFor(example: ConversationExample, turn: n: d32e339735e8efa9",
     "routes/experiences-mcp.ts: server.registerTool(: c4a97d6dbe1d7b30",
     "routes/experiences-mcp.ts: server.registerTool(: e3b0c44298fc1c14",
     "routes/experiences-a2a.ts: export function handleExperiencesMessageSend(: e3b0c44298fc1c14",
@@ -696,6 +699,7 @@ export const RANKING_CODE_DOCUMENTED = {
     "services/knowledge-service.ts",
     "services/marketplace-registry.ts",
     "services/rfb-kart.ts",
+    "services/rfb-samtale.ts",
     "services/rfb-sok-search.ts",
     "services/trust-score-service.ts"
   ],

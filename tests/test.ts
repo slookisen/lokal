@@ -57951,6 +57951,24 @@ runSerial(async () => {
   }
 });
 
+// The new front page for buyers (same A2A dev-request, S2), behind RFB_FORSIDE_V3_ENABLED: today's page and head with
+// the switch off, everything in the HTML without script, the daily conversation, the words over the hits, where every
+// text comes from. Own :memory: database and loopback server; sets and restores the switches.
+runSerial(async () => {
+  console.log("\n── The new front page for buyers (Rett fra Bonden) ──");
+  try {
+    const { runRfbForsideV3Tests } = require("../src/routes/rfb-forside-v3.test") as typeof import("../src/routes/rfb-forside-v3.test");
+    const r = await runRfbForsideV3Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-forside-v3: " + f);
+    console.log(`  rfb-forside-v3: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-forside-v3: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // WebMCP trial, Opplevagent (A2A dev-request 2026-12-21-webmcp-forsok-
 // leseverktoy-for-sok-paa-nettsidene, S3 + S4), behind OPPLEVAGENT_WEBMCP_ENABLED:
 // the shared module with Opplevagent's tool, the pages with the switch off and

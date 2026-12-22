@@ -182,6 +182,8 @@ class MarketplaceRegistry {
   // Public so ops agent can clear them via /ops/clear-cache.
   _agentsCache: RegisteredAgent[] | null = null;
   _agentsCacheTime = 0;
+  /** The database the list was read from. The app has one; a test that puts in another never gets the first one's producers. */
+  _agentsCacheDb: unknown = null;
   _statsCache: { totalAgents: number; activeProducers: number; cities: string[]; totalListings: number } | null = null;
   _statsCacheTime = 0;
   private static CACHE_TTL = 60_000; // 60 seconds
@@ -1912,7 +1914,7 @@ class MarketplaceRegistry {
         .map(r => this.rowToAgent(r)!);
     }
     const now = Date.now();
-    if (this._agentsCache && (now - this._agentsCacheTime) < MarketplaceRegistry.CACHE_TTL) {
+    if (this._agentsCache && this._agentsCacheDb === db && (now - this._agentsCacheTime) < MarketplaceRegistry.CACHE_TTL) {
       return this._agentsCache;
     }
     // Phase 5.11 A4.1: getActiveAgents powers producer-discovery surfaces; exclude umbrellas
@@ -1935,6 +1937,7 @@ class MarketplaceRegistry {
     // Økologi S0: a delisted id (agent-visibility.ts) is on no public list.
     this._agentsCache = rows.filter(r => !isDelistedAgentId(r.id)).map(r => this.rowToAgent(r)!);
     this._agentsCacheTime = now;
+    this._agentsCacheDb = db;
     return this._agentsCache;
   }
 

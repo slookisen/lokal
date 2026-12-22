@@ -99,7 +99,7 @@ fs.cpSync(publicSrc, path.join(dist, "public"), { recursive: true });
 fs.cpSync(path.join(src, "webmcp"), path.join(dist, "webmcp"), { recursive: true });
 // The 3D map: packed here, so a copy an earlier run left in src/kart3d/ut never reaches the image.
 const map = buildKart3d(path.join(dist, "kart3d", "ut"));
-if (!map.entries.kart) fail("the 3D map has no entry file");
+for (const page of ["forside"]) if (!map.entries[page]) fail(`the 3D map has no file for the page «${page}»`);
 
 const REQUIRED = [
   "index.js",

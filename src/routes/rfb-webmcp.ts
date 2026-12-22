@@ -87,7 +87,7 @@ function productNameOf(p: unknown): string {
 }
 
 /** A product name safe to show: no e-mail address and no phone number in it. */
-function showableProductName(p: unknown): string {
+export function showableProductName(p: unknown): string {
   const raw = productNameOf(p);
   if (!raw) return "";
   const { cleanName } = parseProductPrice(p as any);

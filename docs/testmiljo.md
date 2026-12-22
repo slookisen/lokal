@@ -151,6 +151,16 @@ Rett fra Bonden:
 
 Uten skjermkort, eller når maskinen er for treg, blir stillbildet stående.
 
+### Den nye forsiden for kjøpere
+
+`RFB_FORSIDE_V3_ENABLED=1` står i `testmiljo.env`, så <http://rettfrabonden.localhost:3100/>
+viser den nye forsiden (bare norsk; `/en` er som før). Sett 0 for å se dagens forside.
+
+- Tekstene som ikke er godkjent ennå, ligger samlet i `src/routes/rfb-nye-forsider-tekster.ts`.
+- Samtalen på siden bytter spørsmål hver dag (`src/config/rfb-samtale-eksempler.ts`).
+- Prøv også med «reduser bevegelse» slått på i systemet, og uten JavaScript: da står
+  stillbildet, og søket går til `/sok`.
+
 ## WebMCP-forsøket (søkeverktøy på nettsiden)
 
 `RFB_WEBMCP_ENABLED=1` står i «UNDER TEST»-blokken (av i prod; Daniel slår det
