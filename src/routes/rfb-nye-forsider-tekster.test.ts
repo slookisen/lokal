@@ -6,12 +6,16 @@
  *
  *   o1  every text in rfb-nye-forsider-tekster.ts has the checksum of its
  *       approved entry.
- *   o2  nothing in that file is outside the list, and nothing that was taken
- *       off the list is there. A new text fails here until it is approved.
+ *   o2  nothing in that file is outside the list: every single string is
+ *       accounted for, by its place in the file, also inside the entries that
+ *       are several lines. A new text fails here until it is approved.
  *   o3  what is on the list and not in the code is the films' own words.
+ *   o4  the texts that are on the site today are the ones that were read there.
  *
- * That the pages show nothing but these texts and today's is tested where the
- * pages are (rfb-forside-v3.test.ts, rfb-for-produsenter-v2.test.ts).
+ * That the pages show texts from this file and today's, and no others, is
+ * tested where the pages are (rfb-forside-v3.test.ts,
+ * rfb-for-produsenter-v2.test.ts). Neither reads the browser scripts, which
+ * are to hold no words, nor whether a text stands in the right place.
  *
  * The checksums are sha256 of the entry's text as UTF-8. An entry that is
  * several short lines on the page is joined the way the list writes it.
@@ -21,7 +25,9 @@
  */
 
 import * as crypto from "node:crypto";
-import { KJOPER_TEKST as K, PRODUSENT_TEKST as B } from "./rfb-nye-forsider-tekster";
+import * as texts from "./rfb-nye-forsider-tekster";
+
+const { I_DRIFT, KJOPER_TEKST: K, PRODUSENT_TEKST: B } = texts;
 
 export interface TestSummary {
   passed: number;
@@ -88,6 +94,30 @@ const WAITS_FOR_THE_FILMS = ["K12", "K13", "B5", "F1", "F2", "F3", "F4", "F5", "
 /** Taken off the list before it was approved. */
 const TAKEN_OFF = ["K15", "K18", "B6"];
 
+/** The strings that together are one approved entry. entriesInCode() joins every one of them. */
+const PARTS = [
+  "K3_uten_vare", "K3_uten_sted", "deg",
+  "B3.eksempel", "B3.hva", "B3.fra", "B3.rettet", "B3.til",
+  "B4.eksempel", "B4.hva", "B4.varer.0.0", "B4.varer.0.1", "B4.varer.1.0", "B4.varer.1.1", "B4.hentes", "B4.knapp",
+  ...[0, 1, 2].flatMap((n) => [`steg.${n}.nr`, `steg.${n}.tittel`, `steg.${n}.tekst`]),
+  "B12.sporsmal", "B12.svar", "B13.sporsmal", "B13.svar", "B14.sporsmal", "B14.lenke", "B14.rest",
+];
+
+/** On the site before the new pages, or approved in another entry (F4), so not on the list by their own names. */
+const ON_THE_SITE = {
+  ingenKanBetale: "Ingen kan betale for å komme foran.",
+  slikRangererVi: "Slik rangerer vi",
+  tilBordet: "Direkte fra bonden til bordet ditt.",
+  trengerPosisjon: "For å vise hva som er nær deg trenger vi posisjonen din — tillat den i nettleseren, eller skriv inn et stedsnavn.",
+  ingenResultater: "Ingen resultater for «{ord}»",
+  verifisertAvEier: "Verifisert av eier",
+  nullKroner: "0 kr",
+};
+
+/** Where every value in the file stands: «B4.varer.0.1». */
+const places = (value: unknown, at = ""): string[] =>
+  value !== null && typeof value === "object" ? Object.entries(value).flatMap(([key, inner]) => places(inner, at ? `${at}.${key}` : key)) : [at];
+
 /** A line of its own starts with a capital letter; in the list's sentence it does not. */
 const inSentence = (line: string): string => line.charAt(0).toLowerCase() + line.slice(1);
 
@@ -125,9 +155,16 @@ export async function runRfbNyeForsiderTeksterTests(opts: { log?: boolean } = {}
     if (approved === null) { ok(false, `o2: ${id} is not among the approved texts: «${text}»`); continue; }
     ok(crypto.createHash("sha256").update(String(text), "utf8").digest("hex") === approved, `o1: ${id} is the approved text: «${text}»`);
   }
+  const all = [...places(K), ...places(B)];
+  const strays = all.filter((at) => !PARTS.includes(at) && !Object.prototype.hasOwnProperty.call(APPROVED, at));
+  ok(strays.length === 0, `o2: every string in the file belongs to an approved entry (${strays.join(", ")})`);
+  ok(PARTS.every((at) => all.includes(at)) && B.steg.map((s) => s.nr).join() === "B8,B9,B10", "o2: the three steps are B8, B9 and B10, in that order");
+  const exported = Object.entries(texts).filter(([, value]) => typeof value !== "function").map(([name]) => name).sort().join();
+  ok(exported === "I_DRIFT,KJOPER_TEKST,PRODUSENT_TEKST", `o2: the file has no list of texts that this test does not read (${exported})`);
   ok(TAKEN_OFF.every((id) => !(id in inCode)), "o2: none of the texts that were taken off the list");
   const missing = Object.keys(APPROVED).filter((id) => !(id in inCode));
   ok(missing.sort().join() === [...WAITS_FOR_THE_FILMS].sort().join(), `o3: only the films' texts are not on the pages yet (${missing.join(", ")})`);
+  ok(JSON.stringify(I_DRIFT) === JSON.stringify(ON_THE_SITE), "o4: the texts from the site today are unchanged, and none is added");
 
   return { passed, failed, failures };
 }

@@ -71,7 +71,7 @@ export const PRODUSENT_TEKST = {
   B17: "Søk på nytt",
 } as const;
 
-/** On the site today, but written inside other pages' markup. */
+/** On the site today, but written inside other pages' markup. `ingenKanBetale` is there as part of a sentence; alone it is approved as F4. */
 export const I_DRIFT = {
   ingenKanBetale: "Ingen kan betale for å komme foran.",
   slikRangererVi: "Slik rangerer vi",
