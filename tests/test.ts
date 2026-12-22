@@ -57951,6 +57951,24 @@ runSerial(async () => {
   }
 });
 
+// A producer that shows only the place cannot be located through the search (A2A dev-request
+// 2026-12-22-rfb-sok-avstand-for-skjult-adresse): no distance on /sok, REST, MCP, A2A, the offers and /reise, and no
+// score, radius or order that depends on the exact position. Own :memory: database and loopback server.
+runSerial(async () => {
+  console.log("\n── A hidden address is not given away by a distance (Rett fra Bonden) ──");
+  try {
+    const { runRfbSkjultAdresseAvstandTests } = require("../src/routes/rfb-skjult-adresse-avstand.test") as typeof import("../src/routes/rfb-skjult-adresse-avstand.test");
+    const r = await runRfbSkjultAdresseAvstandTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-skjult-adresse-avstand: " + f);
+    console.log(`  rfb-skjult-adresse-avstand: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-skjult-adresse-avstand: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // The new front page for buyers (same A2A dev-request, S2), behind RFB_FORSIDE_V3_ENABLED: today's page and head with
 // the switch off, everything in the HTML without script, the daily conversation, the words over the hits, where every
 // text comes from. Own :memory: database and loopback server; sets and restores the switches.

@@ -11,6 +11,7 @@ import {
 import { slugify } from "../utils/slug";
 import { isJunkDescription, normalizeProse, readableProse, storableName, storableProse } from "./description-quality";
 import { normalizeCityLabel } from "./city-normalizer";
+import { publicRowsInBox, withPublicPositions } from "../owner-features/hidden-position";
 import { formatRfbDistanceLabel, shouldSuppressDistance } from "./geo-precision";
 // dev-request 2026-07-25-reisesok…, Fase 2a: this file used to carry its own
 // private, byte-identical copy of the great-circle formula (plus a `toRad`).
@@ -348,11 +349,12 @@ class MarketplaceRegistry {
       const allRows = strictFts ?? fullScan();
       console.log(`[name-search] query="${nameQuery}", words=${JSON.stringify(nameWords)}, ${strictFts ? "ftsCandidates" : "totalAgents"}=${allRows.length}`);
 
-      const nameRows = allRows.filter(row => {
+      // A producer that hides its address is read with a coarse position from here on (owner-features/hidden-position.ts).
+      const nameRows = withPublicPositions(allRows.filter(row => {
         const agentName = (row.name || "").toLowerCase();
         // All name words must appear somewhere in the agent name
         return nameWords.every(word => agentName.includes(word));
-      });
+      }), r => r.id);
 
       console.log(`[name-search] matched=${nameRows.length}${nameRows.length > 0 ? ` → ${nameRows.map((r: any) => r.name).join(", ")}` : ""}`);
 
@@ -396,7 +398,10 @@ class MarketplaceRegistry {
       for (const distinctiveWords of tiers) if (distinctiveWords.length > 0) {
         // Same pool as before: every public row (a full scan already loaded is
         // reused), or the FTS rows whose name has at least one distinctive word.
-        const fuzzyPool = scanRows ?? ftsRows(nameFtsAnyWordMatch(distinctiveWords)) ?? fullScan();
+        const fuzzyPool = withPublicPositions(
+          (scanRows ?? ftsRows(nameFtsAnyWordMatch(distinctiveWords)) ?? fullScan())
+            .filter(row => distinctiveWords.some(w => (row.name || "").toLowerCase().includes(w))),
+          r => r.id);
         const fuzzyRows = fuzzyPool
           .map(row => {
             const agentName = (row.name || "").toLowerCase();
@@ -450,19 +455,24 @@ class MarketplaceRegistry {
     }
 
     // 2. Geo bounding-box pre-filter (much faster than full Haversine on all rows)
+    // Both reads give a producer that hides its address a coarse position, so
+    // the radius, the score, the order and the label below never use the true
+    // one (owner-features/hidden-position.ts).
+    let rows: any[];
     if (query.location && query.maxDistanceKm) {
       const latDelta = query.maxDistanceKm / 111.0; // ~111km per degree lat
       const lngDelta = query.maxDistanceKm / (111.0 * Math.cos(toRad(query.location.lat)));
       sql += " AND lat BETWEEN ? AND ? AND lng BETWEEN ? AND ?";
-      params.push(
-        query.location.lat - latDelta,
-        query.location.lat + latDelta,
-        query.location.lng - lngDelta,
-        query.location.lng + lngDelta,
-      );
+      const inBox = db.prepare(sql);
+      rows = publicRowsInBox({
+        minLat: query.location.lat - latDelta,
+        maxLat: query.location.lat + latDelta,
+        minLng: query.location.lng - lngDelta,
+        maxLng: query.location.lng + lngDelta,
+      }, b => inBox.all(...params, b.minLat, b.maxLat, b.minLng, b.maxLng) as any[], r => r.id);
+    } else {
+      rows = withPublicPositions(db.prepare(sql).all(...params) as any[], r => r.id);
     }
-
-    const rows = db.prepare(sql).all(...params) as any[];
     let candidates = rows.filter(r => !isDelistedAgentId(r.id)).map(r => this.rowToAgent(r)!);
 
     // 2b. S2 (2026-12-05): `added_since` — only rows created at or after it.
@@ -748,6 +758,9 @@ class MarketplaceRegistry {
   // Ranking is untouched: callers keep sorting/filtering on the true
   // haversine (a centroid is still our best position estimate) — this governs
   // what we SAY, not what we compute.
+  // A producer that hides its address arrives here with a coarse position and
+  // a centroid tier (discover() reads its rows through owner-features/
+  // hidden-position.ts), so it never gets a number either.
   private resultLocation(
     agent: RegisteredAgent,
     origin?: { lat: number; lng: number },

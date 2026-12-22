@@ -21,6 +21,9 @@
 //     the page gives the profile no size: it says that the profile decides
 //     between equal matches and can outweigh some kilometres (0.10 is the
 //     distance term's value for about 13 km at the default 20 km radius).
+//   - A producer that hides its address («Bare sted») is measured from a
+//     coarse position in every search with a place, the offers included
+//     (owner-features/hidden-position.ts). Distance still counts.
 //   - A producer whose product list names the product asked for comes before
 //     one that only carries the category.
 //   - A name search answers with the name matches alone. When only part of
@@ -581,9 +584,9 @@ export const RANKING_CODE_DOCUMENTED = {
     "trust-score-service.ts communitySignal()": "d494f152d0065ea0",
     "experience-store.ts searchGardssalgProviders(), from the query to the end": "e92caa9ced0abe13",
     "experiences-seo.ts renderBoostedResultsHtml()": "c60c9241be6b28e1",
-    "marketplace-registry.ts discover()": "e50224509ca16934",
+    "marketplace-registry.ts discover()": "1a9a739ef3b1103a",
     "marketplace-registry.ts getActiveAgents()": "13caba68acd50f95",
-    "catalog-offers.ts findOffers()": "031f5b6c5f5bf22a",
+    "catalog-offers.ts findOffers()": "011b2f2bb1b42a46",
   },
   /**
    * parseNaturalQuery(): what makes a search a name search without a name
