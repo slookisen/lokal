@@ -24,7 +24,7 @@ export function setUpFilm(box = document.querySelector("#v3-lerret")) {
   button.addEventListener("click", (event) => {
     waiting(false);
     video.play().catch(() => { /* the player's own buttons are there, and it tells what is wrong */ });
-    if (event.detail === 0) video.focus(); // from the keyboard; after a tap Safari would draw a ring round the film
+    video.focus({ focusVisible: event.detail === 0 }); // so the space bar pauses it; no ring round the film after a tap (Safari)
   });
   // The film ends in the dark: the still picture and the button come back.
   video.addEventListener("ended", async () => {

@@ -282,6 +282,26 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
       ok(wrong.length === 0 && open.length === 0 && /smoothstep\(/.test(code) && /pow\(/.test(code), `m9: ${file}: no edges the wrong way round, and no power of what can be negative`, { wrong, open });
     }
 
+    {
+      // The map is lost while it opens: the page hears why, and no map comes back (openMap gives null then).
+      const kart = require.resolve("./kart.js");
+      const before = require.cache[kart];
+      const told: string[] = [];
+      try {
+        for (const view of [null, { close: () => told.push("closed") }]) {
+          const exports = { mixMoods: () => ({}), toPlane: () => ({ u: 0, v: 0 }), openMap: async (_: unknown, { onFail }: { onFail: (why: string) => void }) => { onFail("lost"); return view; } };
+          require.cache[kart] = { id: kart, filename: kart, loaded: true, exports } as unknown as NodeModule;
+          delete require.cache[require.resolve("./scene.js")];
+          const { openScene } = require("./scene.js");
+          told.push(String(await openScene({}, { points: [], small: false, shots: () => [], step: () => 0, onFrame: () => {}, onFail: (why: string) => told.push(why) })));
+        }
+      } finally {
+        if (before) require.cache[kart] = before; else delete require.cache[kart];
+        delete require.cache[require.resolve("./scene.js")];
+      }
+      ok(told.join() === "lost,null,closed,lost,null", "m4l: a map that is lost while it opens says so", told);
+    }
+
     // ── m5 ──
     const { buildKart3d } = require("./build.js") as { buildKart3d: (dir: string) => any };
     const { KART3D_URL_PREFIX } = require("../services/rfb-kart-filer") as typeof import("../services/rfb-kart-filer");

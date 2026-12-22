@@ -214,7 +214,8 @@ export async function runRfbForklaringsfilmTests(opts: { log?: boolean } = {}): 
       addEventListener(k: string, fn: (event?: unknown) => unknown) { (this.listeners[k] ??= []).push(fn); }
       querySelector(sel: string): El | null { return this.children.find((c) => c.tag === sel) ?? null; }
       contains(x: El | null): boolean { return x === this || this.children.some((c) => c.contains(x)); }
-      focus() { globals.document.activeElement = this; }
+      ring: unknown;
+      focus(how?: { focusVisible?: boolean }) { globals.document.activeElement = this; this.ring = how?.focusVisible; }
       play() { this.calls.push("play"); return Promise.reject(new Error("no such file")); }
       load() { this.calls.push("load"); }
       async fire(k: string, detail = 0) { for (const fn of this.listeners[k] ?? []) await fn({ detail }); }
@@ -232,12 +233,13 @@ export async function runRfbForklaringsfilmTests(opts: { log?: boolean } = {}): 
     ok(!!button && button.type === "button" && !button.hidden && !video.controls && video.className === "v3-venter" && video.calls.length === 0, "s5b: one button on the picture, the player out of sight, and nothing is started");
     same(button.getAttribute("aria-labelledby"), "v3-kino-tittel", "s5c: the button's name is the section's heading");
     await button.fire("click");
-    ok(button.hidden && video.controls && video.className === "v3-gar" && video.calls.join() === "play" && globals.document.activeElement === video, "s5d: a press starts the film and gives the player's own buttons, also when it cannot be played");
+    ok(button.hidden && video.controls && video.className === "v3-gar" && video.calls.join() === "play" && globals.document.activeElement === video && video.ring === true, "s5d: a press starts the film and gives the player's own buttons, also when it cannot be played");
     await video.fire("ended");
     ok(!button.hidden && !video.controls && video.className === "v3-venter" && video.calls.join() === "play,load" && globals.document.activeElement === button, "s5e: over: the picture and the button are back");
     globals.document.activeElement = null;
     await button.fire("click", 1);
-    ok(globals.document.activeElement === null && button.hidden, "s5f: a tap or a mouse press starts it without moving the focus");
+    ok(globals.document.activeElement === video && video.ring === false && button.hidden, "s5f: a tap or a mouse press gives the film the keys too, without a ring round it");
+    globals.document.activeElement = null;
     await video.fire("ended");
     ok(globals.document.activeElement === null, "s5f: somebody who has moved on is not pulled back");
     let left = "";

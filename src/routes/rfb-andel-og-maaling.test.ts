@@ -342,7 +342,7 @@ export async function runRfbAndelOgMaalingTests(opts: { log?: boolean } = {}): P
     const full = await read();
     same(full.brytere_naa, { forside: 50, for_produsenter: 0, maaling: true }, "a7a: where the switches stand");
     same(full.meldinger, { kjopere: { chrome: { reports: 3, picture: { "3d": 3 }, ready: { "2": 3 } } }, produsenter: { ios: { reports: 1, picture: { slow: 1 }, ready: { over: 1 } } } }, "a7b: the reports, by page and browser");
-    ok(full.grupper.andel === 50 && full.grupper.ny.visitors === inAt(50).length && full.grupper.ny.searches === 2, "a7c: the two groups", full.grupper);
+    ok(full.grupper.andel === 50 && full.grupper.ny.visitors === inAt(50).length && full.grupper.dagens.visitors === 60 - inAt(50).length && full.grupper.ny.searches === 2, "a7c: the two groups, without today", full.grupper);
     ok((await read("?andel=10")).grupper.ny.visitors === inAt(10).length && (await read("?andel=7")).grupper === null, "a7d: for another share, and none for a share that cannot be");
     ok((await read("?dager=1")).fra === full.til_og_med && (await read("?dager=9999")).fra >= new Date(Date.now() - 61 * DAYS).toISOString().slice(0, 10), "a7e: one day, and never more days than raw visits are kept");
   } catch (e) {

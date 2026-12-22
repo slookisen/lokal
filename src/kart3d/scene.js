@@ -37,8 +37,8 @@ export async function openScene(canvas, { points, small, shots, step, onFrame, o
   let ready = false;
   let early = null; // gave up while it was opening
   const view = await openMap(canvas, { points, small, onFail: (why) => { if (!ready) { early = why; return; } stop(); onFail(why); } });
+  if (early) { view?.close(); onFail(early); return null; }
   if (!view) return null;
-  if (early) { view.close(); onFail(early); return null; }
   const { map } = view;
   const at = (lat, lng, metres = 0) => { const { u, v } = toPlane(lat, lng); return map.at(u, v, metres); };
   let list = shots(at);
