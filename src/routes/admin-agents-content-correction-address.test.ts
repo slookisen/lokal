@@ -284,6 +284,62 @@ export function runAdminAgentsContentCorrectionAddressTests(opts: { log?: boolea
       db.prepare(`UPDATE agent_knowledge SET address = ? WHERE agent_id = 'ad-same'`).run(NEW_ADDR + " ");
       r = await post([item("ad-same")], true);
       assertEq([first(r)?.outcome, know("ad-same")?.address, geo("ad-same")], ["written", NEW_ADDR, GEO_RESET], "ad-42: stored trailing space -> written, trimmed, geocode reset");
+
+      // ── Removal, and the postal code / city that belong to the correction
+      //    (dev-request 2026-12-22-rfb-feil-adresser-fra-navnesok) ──
+      const loc = (id: string) =>
+        Object.values(db.prepare(`SELECT k.address, k.postal_code, a.city FROM agents a LEFT JOIN agent_knowledge k ON k.agent_id = a.id WHERE a.id = ?`).get(id) as Record<string, unknown>);
+      const place = (id: string, postal: string | null, city: string | null) => {
+        db.prepare(`UPDATE agent_knowledge SET postal_code = ? WHERE agent_id = ?`).run(postal, id);
+        db.prepare(`UPDATE agents SET city = ? WHERE id = ?`).run(city, id);
+      };
+      const rm = (agent_id: string, extra: Record<string, unknown> = {}) => ({ agent_id, field: "address", remove: true, ...extra });
+      agent("ad-rm", { address: OLD_ADDR, fp: FP_FULL });
+      place("ad-rm", "0150", "Oslo");
+      r = await post([rm("ad-rm", { postal_code: "4233", city: " Erfjord " })]);
+      assertEq([first(r)?.outcome, first(r)?.old_value_preview, first(r)?.new_value_preview], ["would_write", OLD_ADDR, ""], "ad-43: removal dry-run -> would_write, new value empty");
+      assertEq(first(r)?.location, [
+        { column: "address", from: OLD_ADDR, to: null },
+        { column: "postal_code", from: "0150", to: "4233" },
+        { column: "city", from: "Oslo", to: "Erfjord" },
+      ], "ad-44: dry-run lists every column it would change");
+      assertEq([loc("ad-rm"), geo("ad-rm"), audit("ad-rm").length], [[OLD_ADDR, "0150", "Oslo"], GEO_SET, 0], "ad-45: dry-run wrote nothing");
+      r = await post([rm("ad-rm", { postal_code: "4233", city: "Erfjord", source_url: SRC })], true);
+      assertEq([first(r)?.outcome, loc("ad-rm")], ["written", [null, "4233", "Erfjord"]], "ad-46: address emptied (NULL), postal code and city written");
+      assertEq([geo("ad-rm"), know("ad-rm")?.field_provenance], [GEO_RESET, FP_FULL], "ad-47: geocode reset once, field_provenance untouched");
+      const rmAudit = audit("ad-rm");
+      assertEq(rmAudit.map((x) => [x.field_name, x.old_value, x.new_value, x.changed_by]), [
+        ["address", OLD_ADDR, null, "admin"], ["postal_code", "0150", "4233", "admin"], ["city", "Oslo", "Erfjord", "admin"],
+      ], "ad-48: one audit row per changed column");
+      assertTrue(rmAudit.every((x) => String(x.notes).startsWith(r.body?.batch_tag) && String(x.notes).includes("[address removed] [geocode reset]")), "ad-49: every audit row carries batch tag and removal note");
+      r = await post([rm("ad-rm", { postal_code: "4233", city: "Erfjord" })], true);
+      assertEq([first(r)?.outcome, audit("ad-rm").length], ["skipped_unchanged", 3], "ad-50: same removal again -> skipped_unchanged, no audit row");
+
+      agent("ad-part", { address: NEW_ADDR, fp: FP_FULL });
+      place("ad-part", "0150", "Rauland");
+      r = await post([item("ad-part", { postal_code: "3864", city: "Rauland" })], true);
+      assertEq([first(r)?.outcome, loc("ad-part"), audit("ad-part").map((x) => x.field_name), geo("ad-part")],
+        ["written", [NEW_ADDR, "3864", "Rauland"], ["postal_code"], GEO_RESET], "ad-51: right address, wrong postal code -> only the postal code is written and audited");
+      r = await post([rm("ad-part", { postal_code: "" })], true);
+      assertEq([first(r)?.outcome, loc("ad-part")], ["written", [null, null, "Rauland"]], 'ad-52: postal_code "" clears a wrong one; city not named -> kept');
+      r = await post([item("ad-norow", { text: "Totakvegen 181", postal_code: "3864", city: "Rauland" })], true);
+      assertEq([first(r)?.outcome, loc("ad-norow")], ["written", ["Totakvegen 181", "3864", "Rauland"]], "ad-53: address, postal code and city in one item");
+
+      agent("ad-lockcity", { address: OLD_ADDR, fp: FP_FULL, curated: JSON.stringify({ city: true }) });
+      place("ad-lockcity", "0150", "Oslo");
+      r = await post([rm("ad-lockcity", { city: "Erfjord" }), rm("ad-claimed", { city: "Erfjord" })], true);
+      assertEq(r.body?.results?.map((x: any) => x.outcome), ["skipped_curated", "skipped_claimed"], "ad-54: a lock on one named column, or the owner lock, stops the whole item");
+      assertEq([loc("ad-lockcity"), audit("ad-lockcity").length], [[OLD_ADDR, "0150", "Oslo"], 0], "ad-55: … and nothing of it is written");
+      r = await post([rm("ad-lockcity")]);
+      assertEq(first(r)?.outcome, "would_write", "ad-56: a lock on a column the item does not name does not stop it");
+
+      r = await post([
+        rm("ad-a", { text: NEW_ADDR }), rm("ad-a", { remove: "true" }), rm("ad-a", { remove: false }), item("ad-a", { remove: true }),
+        rm("ad-a", { postal_code: "423" }), rm("ad-a", { postal_code: 4233 }), rm("ad-a", { postal_code: null }),
+        rm("ad-a", { city: "" }), rm("ad-a", { city: "Erf\njord" }), rm("ad-a", { city: "x".repeat(101) }), rm("ad-a", { city: null }),
+        rm("ad-a", { city: "casino bonus spill" }),
+      ]);
+      assertEq(r.body?.results?.map((x: any) => x.outcome), [...Array(11).fill("invalid_item"), "refused_junk_text"], "ad-57: remove with text / not exactly true, bad postal code or city -> refused");
     } finally {
       try { require("./admin-agents-content-correction").__setContentCorrectionDbForTesting(null); } catch { /* ignore */ }
       try { db.close(); } catch { /* ignore */ }

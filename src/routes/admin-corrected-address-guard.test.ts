@@ -24,6 +24,10 @@
  *   O.  owner lane (API key) passes; afterwards the guard no longer applies
  *   N.  a new content-correction passes; the guard then protects the new value
  *   F.  empty-field fills and the ", Norge" sweep are unchanged
+ *   R.  a REMOVED address (dev-request 2026-12-22-rfb-feil-adresser-fra-
+ *       navnesok): no automatic path fills it again, with any street address;
+ *       the postal code and city corrected with it are kept; the owner and a
+ *       new correction still go through
  *
  * Harness: better-sqlite3 ":memory:" + __setDbForTesting/__initSchemaForTesting,
  * routers driven through router.handle() with a fake req/res, global fetch
@@ -189,6 +193,17 @@ export async function runAdminCorrectedAddressGuardTests(opts: { log?: boolean }
       assertEq([r.status, r.body?.results?.[0]?.outcome, know(id)?.address], [200, "written", to], `fixture ${id}: content-correction written`);
     };
 
+    /** Fixture: agent with OLD stored, removed via the real route (with the place that is kept). */
+    const removedAgent = async (id: string, name: string, kept: { postal_code?: string; city?: string }, extra: { website?: string; url?: string } = {}) => {
+      insertAgent(id, name, extra.url ?? "");
+      insertKnowledge(id, OLD, {}, { website: extra.website, postal: "0150" });
+      const r = await callRoute(ccRouter, {
+        method: "POST", url: "/", headers: adminHeaders, query: { apply: "1" },
+        body: { reason: "Test: adressen tilhører et annet foretak", items: [{ agent_id: id, field: "address", remove: true, ...kept }] },
+      });
+      assertEq([r.status, r.body?.results?.[0]?.outcome, know(id)?.address], [200, "written", null], `fixture ${id}: address removed`);
+    };
+
     // ═══ U. the shared check ═══════════════════════════════════════════════
     insertAgent("u-none", "U Ingen");
     insertKnowledge("u-none", OLD);
@@ -341,6 +356,7 @@ export async function runAdminCorrectedAddressGuardTests(opts: { log?: boolean }
     // ═══ P4b. Places batch (POST /admin/google-rating-batch, Brreg address) ═
     (require("../services/places-match") as typeof import("../services/places-match")).__setPlacesAddressFetchForTesting(true);
     let brregAdresse: string[] | null = ["Reisetevegen 83"];
+    let brregNavn: string | null = null;
     const homepages: Record<string, string> = {};
     (globalThis as any).fetch = async (url: string) => {
       const u = String(url);
@@ -376,7 +392,7 @@ export async function runAdminCorrectedAddressGuardTests(opts: { log?: boolean }
             _embedded: {
               enheter: [{
                 organisasjonsnummer: "999888777",
-                navn: navn.toUpperCase(),
+                navn: brregNavn ?? navn.toUpperCase(),
                 forretningsadresse: { adresse: brregAdresse, postnummer: "5776", poststed: "NÅ" },
               }],
             },
@@ -410,11 +426,26 @@ export async function runAdminCorrectedAddressGuardTests(opts: { log?: boolean }
     assertEq(know("g1")?.phone, "+4755555555", "P4b-03: phone filled in the same call (fill-only unchanged)");
     assertTrue(JSON.parse(know("g1")?.field_provenance || "{}").address?.some((x: any) => x.source_type === "brreg"), "P4b-04: Brreg address provenance still merged");
 
-    // Empty column: the Places fill is unchanged (an empty column is never admin-corrected).
+    // Empty column that nobody removed: the Places fill is unchanged.
     insertAgent("g-empty", "Kvestad Sideri Tom");
     insertKnowledge("g-empty", null, {}, { postal: "5776" });
     r = await runPlaces("g-empty");
     assertEq([r.body?.data?.results?.[0]?.addressWritten, know("g-empty")?.address], [true, "Reisetevegen 83, 5776 NÅ"], "F01: Places fill of an empty address unchanged");
+
+    // R. a removed address is not filled again, not even with another street.
+    await removedAgent("r-places", "Kvestad Sideri Fjernet", { postal_code: "5776" });
+    r = await runPlaces("r-places");
+    row0 = r.body?.data?.results?.[0];
+    assertEq([know("r-places")?.address, row0?.addressWritten, row0?.addressSkippedReason], [null, false, "admin_corrected"],
+      "R-places: the Brreg/Places batch does not fill a removed address");
+    assertEq(know("r-places")?.phone, "+4755555555", "R-places: phone filled in the same call");
+    // The batch asks Brreg by name: a hit with only the first word in common is not the producer.
+    brregNavn = "KVESTAD NABOGÅRD AS";
+    insertAgent("g-name", "Kvestad Sideri Navn");
+    insertKnowledge("g-name", null, {}, { postal: "5776" });
+    r = await runPlaces("g-name");
+    assertTrue(know("g-name")?.address !== "Reisetevegen 83, 5776 NÅ", "F06: first word + same postal code never supplies the Brreg address");
+    brregNavn = null;
     brregAdresse = null;
 
     // ═══ P4c. Homepage batch (POST /admin/homepage-provenance-batch) ═══════
@@ -452,6 +483,74 @@ export async function runAdminCorrectedAddressGuardTests(opts: { log?: boolean }
     insertKnowledge("h-empty", null, {}, { website: "https://hptom.no" });
     r = await runHomepage("h-empty");
     assertEq([know("h-empty")?.address, r.body?.data?.address_skipped_admin_corrected_ids], [STREET, undefined], "F02: homepage fill of an empty address unchanged");
+
+    homepages["hpfjernet.no"] = page("Hpfjernet Gard", "hpfjernet.no");
+    await removedAgent("r-home", "Hpfjernet Gard", {}, { website: "https://hpfjernet.no", url: "https://hpfjernet.no" });
+    r = await runHomepage("r-home");
+    assertEq([know("r-home")?.address, r.body?.data?.address_skipped_admin_corrected_ids], [null, ["r-home"]],
+      "R-home: the homepage batch does not fill a removed address");
+    assertEq(know("r-home")?.email, "post@hpfjernet.no", "R-home: email filled in the same call");
+
+    // ═══ R. removed address: the other writers ═════════════════════════════
+    const place = (id: string) =>
+      db.prepare(`SELECT k.address AS address, k.postal_code AS postal_code, a.city AS city
+                    FROM agents a LEFT JOIN agent_knowledge k ON k.agent_id = a.id WHERE a.id = ?`).get(id) as any;
+    await removedAgent("r1", "R1 Gård", { postal_code: "4233", city: "Erfjord" });
+    assertEq(place("r1"), { address: null, postal_code: "4233", city: "Erfjord" }, "R01: removal keeps only postal code and city");
+    assertEq(guard.isAdminCorrectedAddress(db as any, "r1"), true, "R02: a removed address is protected while the column is empty");
+    assertEq([guard.adminCorrectedAddressBlocks(db as any, "r1", OLD), guard.adminCorrectedAddressBlocks(db as any, "r1", "Helt Ny Vei 9")], [true, true],
+      "R03: the removed value and any other street address are blocked");
+    assertEq([guard.adminCorrectedAddressBlocks(db as any, "r1", ""), guard.adminCorrectedAddressBlocks(db as any, "r1", null)], [false, false],
+      "R04: writing nothing into the empty column is no change");
+
+    r = await putAdminKnowledge({ agent_id: "r1", address: "Helt Ny Vei 9", postalCode: "0150", city: "Oslo", about: "R1 Gård har honning." });
+    assertEq([r.status, place("r1")], [200, { address: null, postal_code: "4233", city: "Erfjord" }], "R05: PUT /admin/knowledge writes none of the three");
+    assertEq([r.body?.address_rejected_reason, r.body?.postal_code_rejected_reason, r.body?.city_rejected_reason],
+      ["admin_corrected", "admin_corrected", "admin_corrected"], "R06: the response says why, per field");
+    assertEq(know("r1")?.about, "R1 Gård har honning.", "R07: about written in the same call");
+    r = await putAdminKnowledge(
+      { agent_id: "r1", address: OLD, city: "Oslo", field_provenance: { ...INCOMING_2A, city: [REC("Oslo", "homepage"), REC("Oslo", "google_places")] } },
+      { allow_correct: "1" },
+    );
+    assertEq(place("r1"), { address: null, postal_code: "4233", city: "Erfjord" }, "R08: the same with allow_correct and two sources");
+    assertEq((r.body?.corrections ?? []).filter((c: any) => c.field === "city" || c.field === "address").map((c: any) => [c.field, c.action, c.reason]).sort(),
+      [["address", "refused", "admin_corrected"], ["city", "refused", "admin_corrected"]], "R09: corrections[] lists both as refused");
+
+    r = await putMarketplaceKnowledge("r1", { address: OLD, postalCode: "0150", about: "R1 Gård har honning og egg." });
+    assertEq([r.status, place("r1"), r.body?.address_rejected_reason, r.body?.postal_code_rejected_reason],
+      [200, { address: null, postal_code: "4233", city: "Erfjord" }, "admin_corrected", "admin_corrected"], "R10: PUT /agents/:id/knowledge, admin lane");
+    assertEq(know("r1")?.about, "R1 Gård har honning og egg.", "R11: about written in the same call");
+
+    insertAgent("r-ctl", "R Kontroll");
+    insertKnowledge("r-ctl", null);
+    r = await callRoute(mpRouter, {
+      method: "POST", url: "/admin/bulk-enrich", headers: adminHeaders,
+      body: { agents: ["r1", "r-ctl"].map((agentId) => ({ agentId, data: { address: OLD, postalCode: "0150", specialties: ["honning"] } })) },
+    });
+    assertEq(r.status, 200, "R12: bulk-enrich -> 200");
+    assertEq([place("r1"), place("r-ctl")?.address], [{ address: null, postal_code: "4233", city: "Erfjord" }, OLD],
+      "R13: bulk-enrich leaves the removed address, and still fills one nobody removed");
+    assertEq((r.body?.data?.addressRejections ?? []).map((x: any) => [x.agentId, x.field, x.outcome]),
+      [["r1", "address", "admin_corrected"], ["r1", "postal_code", "admin_corrected"]], "R14: bulk-enrich reports what it left alone");
+
+    insertAgent("r-ctl2", "R Kontroll 2");
+    insertKnowledge("r-ctl2", null);
+    adminAgents.applyAgentBrregContact(db as any, "r-ctl2", { address: STREET }, "https://data.brreg.no/r");
+    assertEq(know("r-ctl2")?.address, STREET, "R15: control — the Brreg backfill fills an empty address");
+    const rRep: { addressSkippedReason?: string } = {};
+    const rTouched = adminAgents.applyAgentBrregContact(db as any, "r1", { address: STREET, phone: "+4755123456" }, "https://data.brreg.no/r", { report: rRep });
+    assertEq([know("r1")?.address, know("r1")?.phone, rRep.addressSkippedReason, rTouched.includes("phone")], [null, "+4755123456", "admin_corrected", true],
+      "R16: the Brreg backfill does not fill a removed address; the phone is written");
+    assertEq(guard.isAdminCorrectedAddress(db as any, "r1"), true, "R17: Brreg's provenance-only audit row does not lift the removal");
+
+    r = await correct("r1", "Rett Vei 1");
+    assertEq([r.body?.results?.[0]?.outcome, know("r1")?.address], ["written", "Rett Vei 1"], "R18: a new content-correction can set an address again");
+    r = await putAdminKnowledge({ agent_id: "r1", address: OLD });
+    assertEq(know("r1")?.address, "Rett Vei 1", "R19: … which is then protected as usual");
+    await removedAgent("r2", "R2 Gård", { postal_code: "4233" });
+    r = await putMarketplaceKnowledge("r2", { address: "Eiervegen 7", postalCode: "4234" }, { "x-api-key": "key-r2" });
+    assertEq([r.status, place("r2")?.address, place("r2")?.postal_code], [200, "Eiervegen 7", "4234"], "R20: the owner can put an address and a postal code in");
+    assertEq(guard.isAdminCorrectedAddress(db as any, "r2"), false, "R21: after the owner's change the removal no longer applies");
 
     // ═══ F. formatting sweep unchanged ════════════════════════════════════
     await correctedAgent("f-norge", "Norge Gård", OLD, `${FIXED}, Norge`);

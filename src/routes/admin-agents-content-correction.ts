@@ -38,7 +38,9 @@
 //
 // Body: { apply?: boolean, reason: string, items: [ItemSpec] }, ItemSpec one of
 //   { agent_id, field: "description"|"about", text }
-//   { agent_id, field: "address", text, source_url? }  — see «address» below.
+//   { agent_id, field: "address", text, postal_code?, city?, source_url? }
+//   { agent_id, field: "address", remove: true, postal_code?, city?, source_url? }
+//       — see «address» below.
 //   { agent_id, field: "phone", remove: true }  — removal only, see «phone» below.
 //   { agent_id, field: "product_name", old_name, text }  — renames the ONE
 //       agent_knowledge.products entry whose name === old_name (0 or >1
@@ -159,12 +161,26 @@
 // eligibility and the inference-only outreach flag) without any new evidence,
 // and a homepage-typed record would be provenance we did not fetch. The audit
 // row (field_name address, changed_by admin, reason, source_url) is the record.
-// Residual risk: other writers can put the old value back — PUT
-// /admin/knowledge without allow_correct, and with allow_correct when the
-// stored provenance is inference-only or website ownership is unverified;
-// PUT /api/marketplace/agents/:id/knowledge; and the road-designation upgrade
-// paths. None of them knows about an admin correction. Follow-up dev-request:
-// those writers respect it.
+// The automatic address writers respect the audit row: see
+// services/admin-corrected-address.ts (dev-request 2026-11-08-rfb-adresse-
+// skriveveier-respekterer-admin-retting).
+//
+// Removal, postal code and city (dev-request 2026-12-22-rfb-feil-adresser-fra-
+// navnesok; Daniel approved a list where 21 producers keep only a postal code
+// and a place). `remove: true` (exactly true, and no `text`) empties the
+// address when the stored one belongs to somebody else and the right one is
+// not public. Optional on both shapes, for the place that belongs to the
+// correction: `postal_code` (four digits, or "" to clear a wrong one) writes
+// agent_knowledge.postal_code, `city` (non-empty) writes agents.city. Address,
+// postal code and city are ONE correction: planned together, written in one
+// transaction with one geocode reset, one audit row per column that changed
+// (new_value NULL for a removal), all listed in the item's `location`. A
+// curated_fields lock on any column named in the item stops the whole item.
+// With no street address the geocode worker places the producer at its town.
+// Re-fill guard: while a removed address is still empty, every automatic
+// address writer is refused ANY street address (not only the removed one), and
+// a corrected postal code / city is protected like a corrected address. The
+// owner, and a new correction here, still go through.
 //
 // ── phone (dev-request 2026-11-30-rfb-gammelt-lager-om-oss-og-telefon-…, 6) ──
 // { agent_id, field: "phone", remove: true } empties agent_knowledge.phone
@@ -248,6 +264,7 @@ type Field = TextField | "address" | "phone" | "product_name" | "products_organi
 const LIST_FIELDS: readonly ListField[] = ["specialties", "certifications", "tags"];
 export const CONTENT_CORRECTION_MAX_PRODUCT_NAME = 200;
 export const CONTENT_CORRECTION_MAX_ADDRESS = 200;
+export const CONTENT_CORRECTION_MAX_CITY = 100;
 export const CONTENT_CORRECTION_MAX_SOURCE_URL = 500;
 export const CONTENT_CORRECTION_MAX_REMOVE = 100;
 export const CONTENT_CORRECTION_MAX_CONSENT_ID = 200;
@@ -309,6 +326,15 @@ interface ResultItem {
   not_found_elements?: string[];
   changed_count?: number;
   catalog?: CatalogEffect;
+  /** address: every column the correction changes, old and new value. */
+  location?: LocationChange[];
+}
+
+/** One column of an address correction. to = null: emptied. */
+interface LocationChange {
+  column: "address" | "postal_code" | "city";
+  from: string | null;
+  to: string | null;
 }
 
 interface LockSnapshot {
@@ -317,6 +343,8 @@ interface LockSnapshot {
   description: string;
   about: string | null;
   address: string | null;
+  postal_code: string | null;
+  city: string | null;
   phone: string | null;
   field_provenance: string | null;
   products: string | null;
@@ -333,8 +361,10 @@ const LOCK_SNAPSHOT_SQL = `
          a.claimed_at   AS claimed_at,
          a.description  AS description,
          a.tags         AS tags,
+         a.city         AS city,
          k.about        AS about,
          k.address      AS address,
+         k.postal_code  AS postal_code,
          k.phone        AS phone,
          k.field_provenance AS field_provenance,
          k.products     AS products,
@@ -389,7 +419,8 @@ interface OwnerConsent {
 
 type ValidItem = (
   | { agent_id: string; field: TextField; text: string }
-  | { agent_id: string; field: "address"; text: string; source_url?: string }
+  // remove: text is "" (validateItemFields), so the stored address is emptied.
+  | { agent_id: string; field: "address"; text: string; remove?: true; postal_code?: string; city?: string; source_url?: string }
   | { agent_id: string; field: "phone"; remove: true }
   | { agent_id: string; field: "product_name"; old_name: string; text: string }
   | { agent_id: string; field: "products_organic_flag" }
@@ -515,8 +546,12 @@ function validateItemFields(raw: unknown): { ok: true; item: ValidItem } | Inval
   }
 
   if (f === "address") {
+    const remove = r.remove === true;
+    if (r.remove !== undefined && (!remove || r.text !== undefined)) {
+      return { ok: false, outcome: "invalid_item", detail: "address removal is { remove: true } without text", agent_id: agentId };
+    }
     const text = typeof r.text === "string" ? r.text.trim() : "";
-    if (!text) return { ok: false, outcome: "invalid_item", detail: "text required (non-empty)", agent_id: agentId };
+    if (!text && !remove) return { ok: false, outcome: "invalid_item", detail: "text required (non-empty)", agent_id: agentId };
     if (text.length > CONTENT_CORRECTION_MAX_ADDRESS) {
       return { ok: false, outcome: "invalid_item", detail: `text exceeds ${CONTENT_CORRECTION_MAX_ADDRESS} chars`, agent_id: agentId };
     }
@@ -534,9 +569,32 @@ function validateItemFields(raw: unknown): { ok: true; item: ValidItem } | Inval
       }
       sourceUrl = s;
     }
-    const junk = junkGate(text, agentId);
+    if (r.postal_code !== undefined && !(typeof r.postal_code === "string" && /^(?:\d{4})?$/.test(r.postal_code))) {
+      return { ok: false, outcome: "invalid_item", detail: 'postal_code must be four digits, or "" to clear it', agent_id: agentId };
+    }
+    const city = typeof r.city === "string" ? r.city.trim() : "";
+    if (r.city !== undefined && (!city || city.length > CONTENT_CORRECTION_MAX_CITY || /[\r\n]/.test(city))) {
+      return {
+        ok: false,
+        outcome: "invalid_item",
+        detail: `city must be one non-empty line of at most ${CONTENT_CORRECTION_MAX_CITY} chars`,
+        agent_id: agentId,
+      };
+    }
+    const junk = junkGate(`${text} ${city}`, agentId);
     if (junk) return junk;
-    return { ok: true, item: { agent_id: agentId, field: "address", text, ...(sourceUrl ? { source_url: sourceUrl } : {}) } };
+    return {
+      ok: true,
+      item: {
+        agent_id: agentId,
+        field: "address",
+        text,
+        ...(remove ? { remove: true as const } : {}),
+        ...(typeof r.postal_code === "string" ? { postal_code: r.postal_code } : {}),
+        ...(city ? { city } : {}),
+        ...(sourceUrl ? { source_url: sourceUrl } : {}),
+      },
+    };
   }
 
   if (f === "phone") {
@@ -660,6 +718,8 @@ interface Plan {
   renamedEntry?: Record<string, unknown>;
   /** product_name: the renamed entry is a plain string (not in the catalog). */
   renamedStringEntry?: boolean;
+  /** address: the columns that change (address, postal_code, city). */
+  location?: LocationChange[];
   /** S2e: the owner lock was passed on valid owner consent (thread/contact for crm_actions). */
   viaOwnerConsent?: { crm_message_id: string; thread_id: string; contact_id: string; basis_outbound_id: string };
 }
@@ -794,9 +854,18 @@ function plan(
     const oldValue = cur.address;
     const base: Plan = { outcome: "would_write", column, oldValue, oldPreview: oldValue, newPreview: item.text, viaOwnerConsent };
     if (stop) return { ...base, outcome: stop.stop, detail: stop.detail, viaOwnerConsent: undefined };
-    if (isFieldCurated(cur.curated_fields, "address")) return { ...base, outcome: "skipped_curated" };
-    if ((oldValue ?? "") === item.text) return { ...base, outcome: "skipped_unchanged" };
-    return { ...base, outcome: "would_write", newValue: item.text };
+    const wanted: LocationChange[] = [
+      { column: "address", from: oldValue, to: item.text || null },
+      ...(item.postal_code !== undefined ? [{ column: "postal_code" as const, from: cur.postal_code, to: item.postal_code || null }] : []),
+      ...(item.city !== undefined ? [{ column: "city" as const, from: cur.city, to: item.city }] : []),
+    ];
+    const curated = wanted.filter((c) => isFieldCurated(cur.curated_fields, c.column)).map((c) => c.column);
+    if (curated.length > 0) {
+      return { ...base, outcome: "skipped_curated", ...(curated[0] === "address" ? {} : { detail: `locked: ${curated.join(", ")}` }) };
+    }
+    const location = wanted.filter((c) => (c.from ?? "") !== (c.to ?? ""));
+    if (location.length === 0) return { ...base, outcome: "skipped_unchanged" };
+    return { ...base, outcome: "would_write", newValue: item.text, location };
   }
 
   if (item.field === "phone") {
@@ -952,24 +1021,34 @@ function applyCorrection(item: ValidItem, reason: string, batchTag: string): App
       const col = p.column!;
       const newValue = p.newValue!;
       let addressNote = "";
-      let auditNewValue: string | null = newValue;
+      // One audit row per stored column that changes.
+      let audited: Array<{ column: string; from: string | null; to: string | null }> = [
+        { column: col, from: p.oldValue ?? null, to: newValue },
+      ];
       if (item.field === "phone") {
         // plan() only reaches here when a number is stored (so the row exists).
         db.prepare(`UPDATE agent_knowledge SET phone = NULL, updated_at = ? WHERE agent_id = ?`).run(nowIso, item.agent_id);
-        auditNewValue = null;
+        audited[0].to = null;
         addressNote = ` [phone removed; sources: ${removedPhoneSources(cur!.field_provenance, p.oldValue ?? "")}]`;
       } else if (item.field === "address") {
-        if (cur!.has_knowledge_row) {
-          db.prepare(`UPDATE agent_knowledge SET address = ?, updated_at = ? WHERE agent_id = ?`).run(newValue, nowIso, item.agent_id);
-        } else {
-          db.prepare(`INSERT INTO agent_knowledge (agent_id, address, updated_at) VALUES (?, ?, ?)`).run(item.agent_id, newValue, nowIso);
+        if (!cur!.has_knowledge_row) {
+          db.prepare(`INSERT INTO agent_knowledge (agent_id, updated_at) VALUES (?, ?)`).run(item.agent_id, nowIso);
         }
+        for (const c of p.location!) {
+          if (c.column === "city") {
+            db.prepare(`UPDATE agents SET city = ? WHERE id = ?`).run(c.to, item.agent_id);
+          } else {
+            const column = c.column === "address" ? "address" : "postal_code";
+            db.prepare(`UPDATE agent_knowledge SET ${column} = ?, updated_at = ? WHERE agent_id = ?`).run(c.to, nowIso, item.agent_id);
+          }
+        }
+        audited = p.location!;
         // plan() only reaches here on a real change: move the map pin too.
         db.prepare(
           `UPDATE agents SET geo_precision = NULL, lat = NULL, lng = NULL, geocode_source = NULL,
              geocode_outcome = NULL, geocode_attempts = 0, geocode_attempted_at = NULL WHERE id = ?`,
         ).run(item.agent_id);
-        addressNote = ` [geocode reset]${item.source_url ? ` [source_url: ${item.source_url}]` : ""}`;
+        addressNote = `${item.remove ? " [address removed]" : ""} [geocode reset]${item.source_url ? ` [source_url: ${item.source_url}]` : ""}`;
       } else if (col === "description") {
         db.prepare(`UPDATE agents SET description = ? WHERE id = ?`).run(newValue, item.agent_id);
       } else if (col === "tags") {
@@ -994,11 +1073,12 @@ function applyCorrection(item: ValidItem, reason: string, batchTag: string): App
       }
       if (catalog) notes += ` [catalog: ${JSON.stringify(catalog)}]`;
       notes += addressNote;
-      db.prepare(
+      const audit = db.prepare(
         `INSERT INTO agent_knowledge_audit
            (id, agent_id, field_name, old_value, new_value, changed_by, changed_by_email, changed_at, notes)
          VALUES (?, ?, ?, ?, ?, 'admin', NULL, datetime('now'), ?)`,
-      ).run(randomUUID(), item.agent_id, col, p.oldValue ?? null, auditNewValue, notes);
+      );
+      for (const a of audited) audit.run(randomUUID(), item.agent_id, a.column, a.from, a.to, notes);
       if (consent) {
         db.prepare(
           `INSERT INTO crm_actions (id, thread_id, contact_id, type, actor, payload)
@@ -1042,6 +1122,7 @@ function toResult(item: ValidItem, p: ApplyResult): ResultItem {
   if (p.not_found_elements) r.not_found_elements = p.not_found_elements;
   if (p.changed_count !== undefined) r.changed_count = p.changed_count;
   if (p.catalog) r.catalog = p.catalog;
+  if (p.location) r.location = p.location;
   return r;
 }
 
