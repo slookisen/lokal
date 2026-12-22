@@ -51624,6 +51624,26 @@ runSerial(async () => {
   }
 });
 
+// A2A dev-request 2026-12-22-dental-stikkprove-dommer-falske-avslag: second
+// reading of the about judge's rejected claims (code-verified), about-page
+// ranking and value_provenance. Own in-memory DB + globalThis.fetch stub —
+// tail position.
+runSerial(async () => {
+  console.log("\n── field spot-check: second reading of rejected about claims ──");
+  try {
+    const { runAdminFieldSpotCheckRejectedClaimsTests } = require("../src/routes/admin-field-spot-check-rejected-claims.test") as
+      typeof import("../src/routes/admin-field-spot-check-rejected-claims.test");
+    const rc = await runAdminFieldSpotCheckRejectedClaimsTests({ log: false });
+    passed += rc.passed;
+    failed += rc.failed;
+    for (const f of rc.failures) failures.push("admin-field-spot-check-rejected-claims: " + f);
+    console.log(`  admin-field-spot-check-rejected-claims: ${rc.passed} passed, ${rc.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("admin-field-spot-check-rejected-claims: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // A2A dev-request 2026-11-30-rfb-gammelt-lager-om-oss-og-telefon-repareres,
 // points 1 and 3 (AK1): the read-only stock count of old about texts / phone
 // numbers and its admin GET. Own in-memory DB + globalThis.fetch stub — tail

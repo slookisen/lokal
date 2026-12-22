@@ -56,15 +56,20 @@ import {
   type FieldSpotCheckVerdict,
 } from "../agents/lokal-agent-verifier";
 import {
+  ABOUT_JUDGE_MAX_CLAIMS,
   judgeAboutAgainstPages,
   judgePageTextFromHtml,
+  rereadUnsupportedClaims,
   type AboutJudgeVerdict,
+  type AboutRereadVerdict,
 } from "../services/about-spot-check-judge";
+import { clearClaim, type ClearedClaim } from "../services/about-claim-recheck";
 import { DEFAULT_FETCH_TIMEOUT_MS, fetchPage, visibleTextOf } from "../services/fetch-page";
 import {
   FIELD_SPOT_CHECK_MAX_EXTRA_PAGES,
   discoverSameSiteLinks,
   isSameSiteUrl,
+  fieldSourceValues,
   latestFieldSourceUrl,
   pageHitsClaims,
   rankLinksByClaims,
@@ -198,6 +203,11 @@ export interface AboutSpotCheckOutcome extends FieldSpotCheckResult {
    *  timeout, network/HTTP/parse error); null otherwise — so a judge
    *  outage is machine-visible in the weekly report, not silent. */
   judge_failure: "unavailable" | "timeout" | "error" | null;
+  /** Claims the first look rejected and the second reading cleared, with the
+   *  evidence (recheckRejectedClaims). Absent when no second reading ran. */
+  cleared_claims?: ClearedClaim[];
+  /** Did the second reading answer? Absent when it was not asked. */
+  second_reading?: "answered" | "failed";
 }
 
 /** Was the deterministic about failure on PARAPHRASE grounds only? Precisely:
@@ -269,7 +279,7 @@ export async function resolveAboutSpotCheck(
   const judgePages = pages.map((p) => ({ url: p.url, text: judgePageTextFromHtml(p.html) }));
   let verdict: AboutJudgeVerdict;
   try {
-    verdict = await (deps.judge ?? judgeAboutAgainstPages)({ about: text, pages: judgePages });
+    verdict = await (deps.judge ?? judgeAboutAgainstPages)({ about: text, pages: judgePages, measurement: true });
   } catch (err: any) {
     verdict = { ok: false, failure: "error", reason: `judge threw: ${String(err?.message || err)}` };
   }
@@ -341,7 +351,10 @@ export async function resolveAboutSpotCheck(
 //      and the judge is asked ONE more time (at most two judge calls);
 //   3. phone: before a mismatch stands, the number is searched for on the
 //      same kind of further pages (kind "other" on a hit);
-//   4. a mismatch carries mismatch_kind (see MismatchKind).
+//   4. a mismatch carries mismatch_kind (see MismatchKind);
+//   5. about (2026-12-22, POST route only): before a judge-confirmed mismatch
+//      stands, the rejected claims get a second reading whose evidence is
+//      checked in code (recheckRejectedClaims).
 // Further pages: at most FIELD_SPOT_CHECK_MAX_EXTRA_PAGES per call, fetched
 // only while the call's FIELD_SPOT_CHECK_BUDGET_MS (counted from the start
 // of the request's walk) lasts; each through fetchPage (SSRF guard, its own
@@ -426,6 +439,8 @@ export async function expandAboutMismatch(
     deadline: number;
     judge: typeof judgeAboutAgainstPages;
     maxPages?: number;
+    /** Observer: the further pages this search fetched, hit or not. */
+    onExtraPages?: (pages: readonly SpotCheckFetchedPage[]) => void;
   },
 ): Promise<AboutSpotCheckOutcome> {
   const claims = first.unsupported_claims;
@@ -438,6 +453,7 @@ export async function expandAboutMismatch(
     maxPages: ctx.maxPages ?? FIELD_SPOT_CHECK_MAX_EXTRA_PAGES,
     urlsTried,
   });
+  ctx.onExtraPages?.(extra);
   const hits = extra.filter((p) => pageHitsClaims(judgePageTextFromHtml(p.html), claims));
   const note = extraSearchNote(extra.length, notChecked, `${hits.length} with a claim hit`);
   if (hits.length === 0) return { ...first, urls_tried: urlsTried, reason: `${first.reason}${note}` };
@@ -463,7 +479,7 @@ export async function expandAboutMismatch(
   const judgePages = all.map((p) => ({ url: p.url, text: judgePageTextFromHtml(p.html) }));
   let verdict: AboutJudgeVerdict;
   try {
-    verdict = await ctx.judge({ about, pages: judgePages });
+    verdict = await ctx.judge({ about, pages: judgePages, measurement: true });
   } catch (err: any) {
     verdict = { ok: false, failure: "error", reason: `judge threw: ${String(err?.message || err)}` };
   }
@@ -500,6 +516,100 @@ export async function expandAboutMismatch(
       `llm_judge (second look, with ${hits.length} further same-site page(s)): not supported — unsupported claim(s): ` +
       `${verdict.unsupportedClaims.map((c) => `"${c}"`).join("; ")}${verdict.reason ? ` — ${verdict.reason}` : ""}${note}` +
       ` | first look: ${first.reason}`,
+  };
+}
+
+/**
+ * about, judge-confirmed mismatch, last step: every rejected claim gets a
+ * second reading, and what that reading says is verified in code
+ * (about-claim-recheck.ts) before a claim is cleared. Outcome:
+ *   - a claim is left                       -> `mismatch`, listing those left;
+ *   - second reading failed                 -> the first verdict stands;
+ *   - a year in the stored text is on none of the pages -> `mismatch`, even
+ *     though the first look did not name it;
+ *   - every claim cleared by a verified page quote -> `match`;
+ *   - every claim cleared, but at least one because the stored text never
+ *     makes it -> "not decided" = `unverifiable`, never `match`: the first
+ *     look judged something else than the stored text, so nothing it said
+ *     counts for or against it. The same when its claim list was full (it may
+ *     be cut) or another fact of the text is on none of the pages.
+ * `unverifiable` keeps its existing meaning: never a mismatch, and the weekly
+ * report leaves it out of `checked`. judge_failure stays null (it means "the
+ * first look could not answer").
+ */
+export async function recheckRejectedClaims(
+  about: string,
+  first: AboutSpotCheckOutcome,
+  pages: readonly SpotCheckFetchedPage[],
+  reread: typeof rereadUnsupportedClaims,
+): Promise<AboutSpotCheckOutcome> {
+  const claims = first.unsupported_claims;
+  const judgePages = pages.map((p) => ({ url: p.url, text: judgePageTextFromHtml(p.html) }));
+  let answer: AboutRereadVerdict;
+  try {
+    answer = await reread({ about, claims, pages: judgePages });
+  } catch (err: any) {
+    answer = { ok: false, failure: "error", reason: `second reading threw: ${String(err?.message || err)}` };
+  }
+  if (!answer.ok) {
+    return {
+      ...first,
+      second_reading: "failed",
+      reason: `${first.reason} | second reading failed (${answer.failure}: ${answer.reason}) — first verdict kept`,
+    };
+  }
+
+  const pageTexts = judgePages.map((p) => p.text);
+  const cleared: ClearedClaim[] = [];
+  const left: string[] = [];
+  claims.forEach((claim, i) => {
+    const a = answer.answers[i];
+    const c = a ? clearClaim(claim, a, about, pageTexts) : null;
+    if (c) cleared.push(c);
+    else left.push(claim);
+  });
+  const { absent } = isAboutFailureParaphraseOnly(about, pages);
+  if (left.length === 0) left.push(...absent.filter((f) => /^(?:1[5-9]|20)\d\d$/.test(f)));
+
+  const clearedNote =
+    cleared.length > 0
+      ? `cleared: ${cleared.map((c) => `"${c.claim}" (${c.because}${c.quote ? `: "${c.quote}"` : ""})`).join("; ")}`
+      : "no claim cleared";
+  const common = { ...first, second_reading: "answered" as const, cleared_claims: cleared };
+  if (left.length > 0) {
+    return {
+      ...common,
+      unsupported_claims: left,
+      reason:
+        `llm_judge (second reading): not supported — unsupported claim(s): ${left.map((c) => `"${c}"`).join("; ")}; ` +
+        `${clearedNote} | first verdict: ${first.reason}`,
+    };
+  }
+
+  const undecided =
+    cleared.some((c) => c.because === "not_in_stored_text")
+      ? "the first look rejected claims the stored text does not make"
+      : claims.length >= ABOUT_JUDGE_MAX_CLAIMS
+        ? "the first look's claim list was full and may be cut"
+        : absent.length > 0
+          ? `fact(s) ${absent.join(", ")} appear on none of the fetched pages`
+          : null;
+  if (undecided) {
+    return {
+      ...common,
+      status: "unverifiable",
+      unsupported_claims: [],
+      reason: `not decided: ${undecided}; no rejected claim is left; ${clearedNote} | first verdict: ${first.reason}`,
+    };
+  }
+  const page = pages[cleared[0]!.page!]!;
+  return {
+    ...common,
+    status: "match",
+    unsupported_claims: [],
+    checked_url: page.url,
+    matched_page_kind: page.kind,
+    reason: `llm_judge (second reading): every rejected claim is quoted on the pages; ${clearedNote} | first verdict: ${first.reason}`,
   };
 }
 
@@ -916,6 +1026,32 @@ function parseProvenance(raw: string | null | undefined): Record<string, unknown
   }
 }
 
+/**
+ * address / phone: does field_provenance (what the enrichment jobs record)
+ * have an entry for the stored value?
+ *   "for_value"     — an entry records this value;
+ *   "not_for_value" — the field has entries, none recording this value;
+ *   "none"          — no entry for the field: the value was not written by a
+ *                     job that records its source (e.g. the catalogue import).
+ * null for about. Informational only: the verdict does not depend on it. The
+ * weekly report can count values without an entry separately. Phone numbers
+ * are compared as national digits, addresses as the address check reads them.
+ */
+export type ValueProvenance = "for_value" | "not_for_value" | "none";
+
+export function valueProvenance(
+  fieldName: SpotCheckFieldName,
+  storedValue: string | null,
+  provenance: Record<string, unknown> | null,
+): ValueProvenance | null {
+  if (fieldName === "about") return null;
+  const values = fieldSourceValues(provenance, PROVENANCE_KEYS[fieldName]!);
+  if (values.length === 0) return "none";
+  const norm = (v: string): string =>
+    (fieldName === "phone" ? normalizePhoneToNationalDigits(v) : null) ?? normalizeSourceForAddress(v);
+  return storedValue && values.some((v) => v !== null && norm(v) === norm(storedValue)) ? "for_value" : "not_for_value";
+}
+
 export type SpotCheckFieldName = "phone" | "address" | "about";
 
 /** Input of spotCheckStoredField: everything the route resolves from the DB. */
@@ -930,6 +1066,10 @@ export interface SpotCheckStoredFieldInput {
   provenance: Record<string, unknown> | null;
   /** about LLM judge; defaults to the route's (test-seam aware) judge. */
   judge?: typeof judgeAboutAgainstPages;
+  /** about second reading of rejected claims (recheckRejectedClaims). Opt-in:
+   *  only POST /admin/field-spot-check passes it. The stock count does not —
+   *  its judge-call cap counts at most two calls per check. */
+  reread?: typeof rereadUnsupportedClaims;
 }
 
 export interface SpotCheckStoredFieldOutput {
@@ -1014,7 +1154,14 @@ export async function spotCheckStoredField(input: SpotCheckStoredFieldInput): Pr
       : { ...deterministic, judge: "deterministic", unsupported_claims: [], judge_failure: null };
   if (result.status === "mismatch" && fetchedPages.length > 0) {
     if (fieldName === "about" && result.judge === "llm" && result.unsupported_claims.length > 0) {
-      result = await expandAboutMismatch(String(fieldValue ?? "").trim(), result, fetchedPages, { siteKeys, deadline, judge });
+      const about = String(fieldValue ?? "").trim();
+      const extraPages: SpotCheckFetchedPage[] = [];
+      result = await expandAboutMismatch(about, result, fetchedPages, {
+        siteKeys, deadline, judge, onExtraPages: (p) => extraPages.push(...p),
+      });
+      if (result.status === "mismatch" && input.reread) {
+        result = await recheckRejectedClaims(about, result, [...fetchedPages, ...extraPages], input.reread);
+      }
     } else if (fieldName === "phone") {
       result = await expandPhoneMismatch(fieldValue, result, fetchedPages, { siteKeys, deadline });
     }
@@ -1115,13 +1262,15 @@ router.post("/", async (req: Request, res: Response) => {
     }
 
     const fieldValue = candidateOverride ?? (knowledge as any)?.[column] ?? null;
+    const provenance = parseProvenance(knowledge?.field_provenance);
     const { result, mismatchKind, sourceUrl } = await spotCheckStoredField({
       fieldName: fieldName as SpotCheckFieldName,
       fieldValue,
       storedValue: (knowledge as any)?.[column] ?? null,
       rootUrl,
       ownName: agent.name,
-      provenance: parseProvenance(knowledge?.field_provenance),
+      provenance,
+      reread: rereadUnsupportedClaims,
     });
 
     res.json({
@@ -1147,6 +1296,10 @@ router.post("/", async (req: Request, res: Response) => {
       mismatch_kind: mismatchKind,
       // The field's latest recorded source URL (field_provenance), or null.
       source_url: sourceUrl,
+      // phone/address: does field_provenance record the STORED value?
+      // "for_value" | "not_for_value" | "none" (see valueProvenance); null
+      // for about. Does not affect `status`.
+      value_provenance: valueProvenance(fieldName as SpotCheckFieldName, (knowledge as any)?.[column] ?? null, provenance),
       // "llm" when the about LLM judge rendered the verdict, else
       // "deterministic" (every phone/address check; about matches and
       // judge-unavailable fallbacks).
@@ -1156,6 +1309,11 @@ router.post("/", async (req: Request, res: Response) => {
       // about only: "unavailable" | "timeout" | "error" when the judge was
       // asked but could not answer; null otherwise.
       judge_failure: result.judge_failure,
+      // about: second reading of the rejected claims — "answered" | "failed",
+      // null when it was not asked — and the claims it cleared, each with the
+      // verified page quote or the fact that the stored text never makes it.
+      second_reading: result.second_reading ?? null,
+      cleared_claims: (result.cleared_claims ?? []).map((c) => ({ claim: c.claim, because: c.because, quote: c.quote })),
     });
   } catch (err: any) {
     res.status(500).json({ success: false, error: String(err?.message || err) });
