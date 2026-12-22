@@ -225,13 +225,22 @@ function searchShot(at) {
     : { p: [x - 1.0 * far, 1.35 * far, z + 2.05 * far], l: [x, 0, z], f: 32, o: [-0.17, 0] };
 }
 
+/** For hits from the whole country: from high up and with the south in view, where most are. The overview cuts it off. */
+function countryShot(at) {
+  const [x, , z] = at(59.1, upright.matches ? 8.5 : 6.9);
+  return upright.matches
+    ? { p: [x - 1.4, 10.6, z + 9.4], l: [x, 0, z], f: 40, o: [0, 0.5 - gapInAnswer() / scene.height] }
+    : { p: [x - 1.4, 7.4, z + 7.4], l: [x, 0, z], f: 34, o: [-0.17, -0.2] };
+}
+
 let talking = false;
 
 /** Shows the search, or the producers in the conversation, on the map. */
 function onMap() {
   if (!scene) return;
   scene.select(hits.length ? hits : null);
-  scene.fly(flight ? searchShot(scene.at) : null);
+  if (flight) scene.fly(searchShot(scene.at));
+  else scene.fly(hits.length ? countryShot(scene.at) : null);
   if (flight) scene.ring(0, scene.at(flight.lat, flight.lng), { radius: Math.min(1, flight.km / 100), power: 1.2 });
   pinBox.replaceChildren(...pins.map((pin) => { pin.element = document.createElement("b"); pin.element.textContent = pin.number; return pin.element; }));
 }
@@ -258,7 +267,7 @@ function onFrame() {
 
 const PIN_ROOM = 31;
 function placePins() {
-  const show = !talking && (!flight || scene.flown > 0.8);
+  const show = !talking && scene.flown > 0.8;
   const seen = [];
   for (const pin of pins) {
     const at = scene.positionOf(pin.id);
