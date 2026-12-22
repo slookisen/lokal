@@ -78,7 +78,7 @@ import { getTrafficStats, getTrafficStatsSnapshot } from "../services/traffic-st
 import { publicTrafficYearBlock, TRAFFIC_YEAR_KEYS, trafficYearCell, trafficYearLangOf, type TrafficYearKey } from "../services/traffic-year-compute";
 import { aiDeliveriesYearPeriodLabel } from "../services/profile-year-compute";
 import { isDisplayablePhone } from "../services/contact-normalizer";
-import { isJunkDescription, stripInternalNotes, normalizeProse, organicOwnerGateActive } from "../services/description-quality";
+import { isJunkDescription, stripInternalNotes, normalizeProse, organicOwnerGateActive, readableProse } from "../services/description-quality";
 import { getProfileActivity } from "../services/profile-activity-service";
 import { recordAiPageDelivery } from "../services/profile-ai-deliveries";
 import { recordAiProfileClick } from "../services/profile-ai-clicks";
@@ -1280,7 +1280,9 @@ function norwegianCardAbout(agentId: unknown, lang: Lang): string {
     const row = getDb().prepare("SELECT about FROM agent_knowledge WHERE agent_id = ?").get(agentId) as { about: string | null } | undefined;
     const raw = publicOwnerAboutText(agentId, typeof row?.about === "string" ? row.about.trim() : "");
     if (!raw || isJunkDescription(raw)) return "";
-    const about = normalizeProse(raw).replace(/\s+/g, " ").trim();
+    // readableProse: read straight from the table, so codes for tags and a tag
+    // the scrape cut off are taken away here, as getKnowledge() does elsewhere.
+    const about = normalizeProse(readableProse(raw)).replace(/\s+/g, " ").trim();
     if (about.length <= 20) return "";
     return about.length > 180 ? `${about.slice(0, 177).trimEnd()}…` : about;
   } catch {
@@ -5855,7 +5857,9 @@ export function renderRelatedSection(
     const slug = slugify(r.name);
     // Økologi S3c-2: the about preview (only when there is no description)
     // gets the owner-text read step (gate off = r.about unchanged).
-    let previewSource = r.description || publicOwnerAboutText(r.id, r.about) || "";
+    // readableProse: these rows are read straight from the tables, so HTML
+    // codes in the stored text are decoded here (escaped again below).
+    let previewSource = readableProse(r.description || publicOwnerAboutText(r.id, r.about)) || "";
     if (previewSource && isJunkDescription(previewSource)) {
       console.log(`[description-guard] suppressed junk description (related-producer preview) for ${r.id} (${r.name})`);
       previewSource = "";

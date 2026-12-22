@@ -191,7 +191,7 @@ import { Router, Request, Response } from "express";
 import { randomUUID } from "crypto";
 import { getDb } from "../database/init";
 import {
-  hasInternalNote, looksLikeCodeArtifact, looksLikeThemeSpam,
+  hasInternalNote, looksLikeCodeArtifact, looksLikeThemeSpam, storableProse,
   organicClaimGateEnabled, hasUnverifiedOrganicClaim, logOrganicClaimGate,
   REFUSED_ORGANIC_CLAIM_UNVERIFIED, type OrganicGateAgent,
 } from "../services/description-quality";
@@ -501,7 +501,9 @@ function validateItemFields(raw: unknown): { ok: true; item: ValidItem } | Inval
   const f = r.field;
 
   if (f === "description" || f === "about") {
-    const text = typeof r.text === "string" ? r.text.trim() : "";
+    // HTML codes are decoded first: the gates here and the organic one in
+    // plan() judge the text that is stored («&#248;kologisk» is «økologisk»).
+    const text = typeof r.text === "string" ? storableProse(r.text.trim()) : "";
     if (!text) return { ok: false, outcome: "invalid_item", detail: "text required (non-empty)", agent_id: agentId };
     if (text.length > CONTENT_CORRECTION_MAX_TEXT) {
       return { ok: false, outcome: "invalid_item", detail: `text exceeds ${CONTENT_CORRECTION_MAX_TEXT} chars`, agent_id: agentId };

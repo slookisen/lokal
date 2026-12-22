@@ -51,7 +51,7 @@ import { adminCorrectedAboutBlocks } from "../services/admin-corrected-about";
 import { adminRemovedPhoneBlocks } from "../services/admin-removed-phone";
 import { randomUUID } from "crypto";
 import {
-  isJunkDescription, looksLikeCodeArtifact, hasInternalNote, looksLikeThemeSpam,
+  isJunkDescription, looksLikeCodeArtifact, hasInternalNote, looksLikeThemeSpam, readableProse, storableName, storableProse,
   organicClaimGateEnabled, hasValidDebioStatus, gateOrganicFieldsForWrite, logOrganicClaimGate,
   REFUSED_ORGANIC_CLAIM_UNVERIFIED, STRIPPED_ORGANIC_CLAIM_UNVERIFIED, type OrganicFieldsGate,
 } from "../services/description-quality";
@@ -564,6 +564,10 @@ router.post("/register", (req: Request, res: Response) => {
     }
 
     const registration = AgentRegistrationSchema.parse(req.body);
+    // register() stores name and text with their HTML codes decoded: judge
+    // those, in the text gates and in the blocklist lookup further down.
+    registration.name = storableName(registration.name);
+    registration.description = storableProse(registration.description);
 
     // dev-request 2026-08-24-produsentbeskrivelser-skrapt-js-opprydding
     // (round-3 repo-wide re-search finding): marketplaceRegistry.register()
@@ -1500,6 +1504,9 @@ function descriptionWriteGuardError(description: unknown): { status: number; bod
   if (description === null) {
     return { status: 400, body: { error: "description cannot be null — agents.description is NOT NULL" } };
   }
+  // updateAgent() stores the text with its HTML codes decoded, so that is the
+  // text the checks below judge.
+  if (typeof description === "string") description = storableProse(description);
   if (looksLikeCodeArtifact(description as string | null | undefined)) {
     return { status: 400, body: { error: "description contains code/script artifacts — rejected" } };
   }
@@ -1632,7 +1639,10 @@ router.patch("/agents/:id", (req: Request, res: Response) => {
   // Økologi S3b: admin lane only (the agent's own API key is S3c).
   let patchBody = req.body;
   if (adminLane && req.body && typeof req.body === "object") {
-    const og = adminOrganicGate(agentId, req.body as Record<string, unknown>);
+    // Judged as updateAgent() stores it: «&#248;kologisk» is «økologisk».
+    const asStored = typeof req.body.description === "string"
+      ? { ...req.body, description: storableProse(req.body.description) } : req.body;
+    const og = adminOrganicGate(agentId, asStored as Record<string, unknown>);
     if (og && og.refused.length > 0) {
       logOrganicClaimGate("PATCH /agents/:id", REFUSED_ORGANIC_CLAIM_UNVERIFIED, agentId, og.refused[0].field);
       res.status(400).json(organicRefusalBody(og.refused[0].field, agentId));
@@ -2799,6 +2809,9 @@ router.put("/agents/:id/knowledge", async (req: Request, res: Response) => {
   // producer pasting scraped page text into their own profile is exactly as
   // real a path as the automated enrichment one (see the sibling
   // `/agents/:id/description` gate's own comment for that precedent).
+  // upsertKnowledge() stores about with its HTML codes decoded: every check
+  // from here on, the organic one included, judges that text.
+  if (typeof req.body?.about === "string") req.body.about = storableProse(req.body.about);
   if (typeof req.body?.about === "string" && looksLikeCodeArtifact(req.body.about)) {
     res.status(400).json({ success: false, error: "about contains code/script artifacts — rejected" });
     return;
@@ -3064,7 +3077,8 @@ router.put("/agents/:id/description", (req: Request, res: Response) => {
   }
 
   if (typeof body.description === "string") {
-    const trimmed = body.description.trim();
+    // storableProse: the text updateAgent() stores is the one judged here.
+    const trimmed = storableProse(body.description.trim());
     if (trimmed.length < 1 || trimmed.length > 500) {
       res.status(400).json({ success: false, error: "description må være 1-500 tegn etter trim." });
       return;
@@ -3234,6 +3248,10 @@ router.post("/admin/register", (req: Request, res: Response) => {
 
   try {
     const registration = AdminRegistrationSchema.parse(req.body);
+    // register() stores name and text with their HTML codes decoded: judge
+    // those, in the text gates and in the blocklist lookup further down.
+    registration.name = storableName(registration.name);
+    registration.description = storableProse(registration.description);
 
     // dev-request 2026-08-24-produsentbeskrivelser-skrapt-js-opprydding
     // (round-3 repo-wide re-search finding): this is the endpoint
@@ -3388,6 +3406,8 @@ router.post("/admin/bulk-enrich", async (req: Request, res: Response) => {
     // whole batch) over one bad field.
     let aboutRejected = 0;
     for (const e of enrichments) {
+      // Judged as upsertKnowledge() stores it, here and in the organic gate below.
+      if (typeof e.data?.about === "string") e.data = { ...e.data, about: storableProse(e.data.about) };
       if (typeof e.data?.about === "string" && looksLikeCodeArtifact(e.data.about)) {
         console.log(
           `[admin/bulk-enrich] ${e.agentId} about candidate REJECTED by code-artifact detector — not written`,
@@ -5189,7 +5209,7 @@ router.get("/find-match", (req: Request, res: Response) => {
 
     // ── Lenient threshold: 0.35 lets partial matches through ──
     if (score >= 0.35) {
-      let matchDescription = agent.description || "";
+      let matchDescription = readableProse(agent.description as string | null) || "";
       if (isJunkDescription(matchDescription)) {
         console.log(`[description-guard] suppressed junk description (name-match) for ${agent.id} (${agent.name})`);
         matchDescription = "";
@@ -6414,7 +6434,7 @@ router.get("/umbrellas", (req: Request, res: Response) => {
     `).all(...params) as any[];
 
     const umbrellas = rows.map(r => {
-      let description = r.description;
+      let description = readableProse(r.description as string | null);
       if (description && isJunkDescription(description)) {
         console.log(`[description-guard] suppressed junk description (GET /umbrellas) for ${r.id} (${r.name})`);
         description = "";
@@ -6716,9 +6736,10 @@ router.post("/admin/umbrellas", (req: Request, res: Response) => {
 
   try {
     const body = req.body || {};
-    const name = typeof body.name === "string" ? body.name.trim() : "";
+    // Decoded before the checks below, which then judge the stored text.
+    const name = typeof body.name === "string" ? storableName(body.name.trim()) : "";
     const umbrellaType = typeof body.umbrella_type === "string" ? body.umbrella_type.trim() : "";
-    const description = typeof body.description === "string" ? body.description.trim() : "";
+    const description = typeof body.description === "string" ? storableProse(body.description.trim()) : "";
     const contactEmail = typeof body.contact_email === "string" ? body.contact_email.trim() : "";
     const url = typeof body.url === "string" ? body.url.trim() : "";
     const city = typeof body.city === "string" ? body.city.trim() : null;
@@ -6886,6 +6907,9 @@ router.patch("/admin/agents/:id/umbrella-meta", (req: Request, res: Response) =>
       }
     }
 
+    // Decoded before the checks below, which then judge the stored text.
+    if (typeof body.name === "string") body.name = storableName(body.name);
+    if (typeof body.description === "string") body.description = storableProse(body.description);
     // Length bounds for text fields
     if (typeof body.name === "string" && (body.name.length < 1 || body.name.length > 200)) {
       res.status(400).json({ success: false, error: "name length 1-200" });

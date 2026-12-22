@@ -33,7 +33,7 @@ import { addAiUtmParams, aiClientFromHeaders, detectAiClient, sourceClientLabel 
 import { tagMcpToolResults } from "../middleware/ai-profile-links";
 import { getDb } from "../database/init";
 import { isDisplayablePhone } from "../services/contact-normalizer";
-import { isJunkDescription, normalizeProse } from "../services/description-quality";
+import { isJunkDescription, normalizeProse, stripHtmlTags } from "../services/description-quality";
 import { geocodingService } from "../services/geocoding-service";
 import { isValidLatLng, resolveSearchRadiusKm } from "../utils/geo-query";
 import { capFreeText, capName, capNameList } from "../utils/free-text";
@@ -938,32 +938,11 @@ function summaryShownNames(products: readonly unknown[] | undefined): Set<string
 /**
  * Slice I-N (AI2-08): stored prose for MCP text. normalizeProse (entities
  * decoded, internal notes dropped), then the HTML tags scraped text can carry
- * («Liamyrane 6<br />5132 Nyborg»): a line break tag and the end of a block
- * (</p>, </div>, </li>, </h1>…) become `lineBreak`, other tags are removed,
- * and the lines are trimmed, with empty ones dropped. Only tag-shaped text
- * counts as a tag («<b>», «</p>», «<a href=…>»), so «a < b» and «<3» stay;
- * each pattern is linear in the text. Text without a tag is returned exactly
- * as normalizeProse gives it.
- * Slice I-V: a stored description can end inside a tag, cut off before its
- * «>» («<div data-…», «<link rel='stylesheet' …»). A «<» (or «</») and a
- * letter with no «<» or «>» after it, to the end of the text, is such a
- * fragment and is removed too. The trade-off: a tag left unclosed in the
- * middle of the text looks the same, so the text after it goes with it
- * («Velkommen <img src="x" Vi selger lam» keeps «Velkommen»). Showing less is
- * the safer side; a tag's attributes never reach the text.
+ * (stripHtmlTags, which holds the rules and their trade-offs, slices I-N and
+ * I-V). Text without a tag is returned exactly as normalizeProse gives it.
  */
 export function mcpProse(text: string | null | undefined, lineBreak = "\n"): string {
-  const prose = normalizeProse(text);
-  const withBreaks = prose
-    .replace(/<br\s*\/?>|<\/(?:p|div|li|h[1-6]|tr)\s*>/gi, "\n")
-    .replace(/<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s[^<>]*)?\/?>/g, "")
-    .replace(/<\/?[a-zA-Z][^<>]*$/, "");
-  if (withBreaks === prose) return prose;
-  return withBreaks
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .join(lineBreak);
+  return stripHtmlTags(normalizeProse(text), lineBreak);
 }
 
 // ─── Tool definitions (shared logic) ────────────────────────

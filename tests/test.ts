@@ -57948,3 +57948,41 @@ runSerial(async () => {
     failures.push("opplevagent-webmcp: unexpected error: " + String(err?.message || err));
   }
 });
+
+// HTML codes («G&#229;rd») in producer descriptions: the shared decoding in
+// description-quality, the write doors, every public reader, and that decoded
+// text never becomes markup on a page. Own :memory: database and loopback
+// server.
+runSerial(async () => {
+  console.log("\n── HTML codes in descriptions: decoded where text is stored and where it is read ──");
+  try {
+    const { runHtmlEntityDescriptionsTests } = require("../src/routes/html-entity-descriptions.test") as
+      typeof import("../src/routes/html-entity-descriptions.test");
+    const r = await runHtmlEntityDescriptionsTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("html-entity-descriptions: " + f);
+    console.log(`  html-entity-descriptions: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("html-entity-descriptions: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// POST /admin/agents/html-entity-sweep, the one-off cleanup of the stored
+// codes: dry run, locks, audit rows, write pause, cap. Own :memory: databases.
+runSerial(async () => {
+  console.log("\n── POST /admin/agents/html-entity-sweep ──");
+  try {
+    const { runAdminAgentsHtmlEntitySweepTests } = require("../src/routes/admin-agents-html-entity-sweep.test") as
+      typeof import("../src/routes/admin-agents-html-entity-sweep.test");
+    const r = await runAdminAgentsHtmlEntitySweepTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("html-entity-sweep: " + f);
+    console.log(`  html-entity-sweep: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("html-entity-sweep: unexpected error: " + String(err?.message || err));
+  }
+});

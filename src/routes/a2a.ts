@@ -536,6 +536,11 @@ async function handleMessageSend(params: any, id: any, req: Request, res: Respon
       : [];
     const unmatchedTerms = discoverMeta.unmatchedTerms;
     const results = unmatchedTerms ? [] : found;
+    // The answer's copy of the rows: page code and scraped menus in a stored
+    // description are left out, as /search and /discover do. A copy, because
+    // the rows are shared with other requests.
+    const answerAgents = results.map((r) =>
+      isJunkDescription(r.agent.description) ? { ...r, agent: { ...r.agent, description: "" } } : r);
     const tagsRelaxed = !unmatchedTerms && !!discoverMeta.tagsRelaxed;
     res.locals.a2aCountable = countable && results.length > 0;
     // «Med i AI-svar»: the producers in a countable answer, once per profile.
@@ -546,7 +551,7 @@ async function handleMessageSend(params: any, id: any, req: Request, res: Respon
     const completedTask = marketplaceRegistry.updateTask(task.id, "completed", {
       type: "discovery",
       count: results.length,
-      agents: results,
+      agents: answerAgents,
     });
 
     // Log the interaction (this powers the live dashboard) — countable only.
@@ -631,7 +636,7 @@ async function handleMessageSend(params: any, id: any, req: Request, res: Respon
             name: "search-results",
             data: {
               count: results.length,
-              agents: results,
+              agents: answerAgents,
               conversations,
               parsedQuery: loggedQuery,
               relaxed_filters: relaxedFilters,

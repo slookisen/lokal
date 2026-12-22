@@ -594,7 +594,7 @@ export const RANKING_CODE_DOCUMENTED = {
   ],
   /** The functions every producer and every experience passes through on its way into a list or a search, as fingerprints. */
   listingBodies: {
-    "marketplace-registry.ts rowToAgent()": "aec3a38e0bc6fed3",
+    "marketplace-registry.ts rowToAgent()": "6d5219ab91993a92",
     "experience-store.ts listPublishedExperiences()": "9613b962201ff53d",
     "experience-store.ts discoverExperiences()": "aafa75c7e0bea543",
     "experience-store.ts discoverExperiencesRelaxed()": "4b2f56901fb08ba8",

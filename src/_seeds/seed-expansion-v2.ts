@@ -157,22 +157,23 @@ export function seedExpansionV2() {
     tags: ["reko", "direct-sale", "haugalandet", "community"],
   });
 
+  // In Flåm, not Haugesund: Brekkevegen 51, 5743 Flåm (Aurland), per Kartverket.
   marketplaceRegistry.register({
     name: "Haugen Gardsmat",
-    description: "Gårdsmatprodusent på Haugalandet. Selger via Bondens marked og REKO-ringer. Kjøtt og lokale råvarer.",
+    description: "Gårdsmatprodusent i Flåm. Selger via Bondens marked og REKO-ringer. Kjøtt og lokale råvarer.",
     provider: "Haugen Gardsmat",
     contactEmail: "post@haugengardsmat.no",
     url: "https://www.haugengardsmat.no",
     skills: [{
       id: "sell-farm-food",
-      name: "Gardsmat fra Haugalandet",
+      name: "Gardsmat fra Flåm",
       description: "Kjøtt og lokale råvarer fra gården. Selger via Bondens marked og REKO.",
-      tags: ["gardsmat", "kjøtt", "haugalandet", "gård", "reko", "bondens marked"],
+      tags: ["gardsmat", "kjøtt", "flåm", "gård", "reko", "bondens marked"],
     }],
     role: "producer",
-    location: { lat: 59.4200, lng: 5.2800, city: "Haugesund", radiusKm: 30 },
+    location: { lat: 60.8500, lng: 7.1116, city: "Flåm", radiusKm: 30 },
     categories: ["meat", "vegetables"],
-    tags: ["farm-direct", "bondens-marked", "reko", "haugalandet"],
+    tags: ["farm-direct", "bondens-marked", "reko", "flåm"],
   });
 
   // ════════════════════════════════════════════════════════════
