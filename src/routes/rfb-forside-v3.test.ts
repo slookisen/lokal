@@ -305,6 +305,24 @@ export async function runRfbForsideV3Tests(opts: { log?: boolean } = {}): Promis
     const wide = [{ x: 0, y: 0 }, { x: 40, y: 0 }, { x: 5, y: 80 }];
     same([spread(wide, 31), spread([], 31)], [wide, []], "f5f: pins with room enough stay where they are");
 
+    // ── f5g: where the camera goes ──
+    const { areaOf, stepBack } = require("../kart3d/omraade.js") as { areaOf: (a: any, own?: any) => any; stepBack: (km: number) => number };
+    const hit = (lat: number | null, lng = 6.4, distance_km: number | null = null) => ({ position: lat === null ? null : { lat, lng }, distance_km });
+    const voss = { name: "Voss", lat: 60.6, lng: 6.4 };
+    const around = [hit(60.4), hit(null), hit(60.2), hit(60.3), hit(62)];
+    same(areaOf(answer({ place: voss, radius_km: 30, producers: around })), { lat: 60.6, lng: 6.4, km: 30, aim: { lat: 60.6, lng: 6.4 } }, "f5g: hits within the radius asked for: to the place");
+    const grown = areaOf(answer({ place: voss, radius_km: 50, widened: true, producers: around }));
+    ok(grown?.lat === 60.6 && grown.km === 50 && Math.abs(grown.aim.lat - 60.45) < 1e-9 && Math.abs(grown.aim.lng - 6.4) < 1e-9,
+      "f5h: the area grew («ost i Voss», 50 km): still there, midway between the place and the three numbered hits", grown);
+    same([
+      areaOf(answer({ place: voss, radius_km: null, widened: true, producers: around })),
+      areaOf(answer({ producers: around })),
+      areaOf(answer({ place: voss, radius_km: 50, widened: true, producers: [hit(null)] })),
+      areaOf(answer({ place: voss, radius_km: 30, producers: [] })),
+    ], [null, null, null, null], "f5i: the place was given up, no place, no light or no hits: the whole country stays in view");
+    same(areaOf(answer({ radius_km: 10, producers: [hit(59.9, 10.7, 3), hit(59.95, 10.7, 8), hit(null, 0, 5)] }), { lat: 59.9, lng: 10.7 }), { lat: 59.9, lng: 10.7, km: 8, aim: { lat: 59.9, lng: 10.7 } }, "f5j: from the visitor's own position, as far as the hits reach");
+    ok(stepBack(0) === stepBack(10) && stepBack(50) < stepBack(100) && stepBack(100) < stepBack(200) && stepBack(200) === stepBack(900), "f5k: the camera stands further back for a wider area, up to the widest the search tries", [10, 50, 100, 200].map(stepBack));
+
     // ── f6: where the texts come from ──
     const V2 = rfbForsideV2Text("no");
     const known: string[] = [
