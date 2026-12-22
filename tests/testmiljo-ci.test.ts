@@ -136,7 +136,7 @@ export function isErrorLine(line: string, stream: "stdout" | "stderr"): boolean 
  */
 const BASE_ENV_KEYS = ["PATH", "Path", "HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP", "SystemRoot", "SYSTEMROOT", "windir", "WINDIR", "ComSpec", "PATHEXT", "LANG", "LC_ALL"];
 
-function baseEnv(parent: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+export function baseEnv(parent: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const k of BASE_ENV_KEYS) if (parent[k] !== undefined) env[k] = parent[k];
   return env;
@@ -165,9 +165,9 @@ const NODE_WARNING_RE = /^\(node:\d+\) (?:\[[A-Z0-9]+\] )?\w*Warning:/;
 
 const SEED_TIMEOUT_MS = 120_000;
 
-interface RunResult { code: number | null; stdout: string; stderr: string; spawnError?: NodeJS.ErrnoException }
+export interface RunResult { code: number | null; stdout: string; stderr: string; spawnError?: NodeJS.ErrnoException }
 
-function runSeed(dir: string, env: NodeJS.ProcessEnv): Promise<RunResult> {
+export function runSeed(dir: string, env: NodeJS.ProcessEnv): Promise<RunResult> {
   return new Promise((resolve) => {
     let child: ChildProcess;
     try {
@@ -189,7 +189,7 @@ function runSeed(dir: string, env: NodeJS.ProcessEnv): Promise<RunResult> {
   });
 }
 
-function freePort(): Promise<number> {
+export function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const srv = net.createServer();
     srv.unref();
@@ -201,10 +201,10 @@ function freePort(): Promise<number> {
   });
 }
 
-interface Res { status: number; headers: http.IncomingHttpHeaders; body: string }
+export interface Res { status: number; headers: http.IncomingHttpHeaders; body: string }
 
 /** One HTTP request to 127.0.0.1:port with the given Host (fetch() cannot set Host). No redirects followed. */
-function request(
+export function request(
   port: number,
   host: string,
   p: string,
@@ -358,7 +358,7 @@ function killTree(child: ChildProcess, sig: NodeJS.Signals): void {
  * signal. These handlers kill the group and remove the dir synchronously.
  * Returns the function that removes them again (called in `finally`).
  */
-function installEmergencyCleanup(tmpRoot: string, getChild: () => ChildProcess | null): () => void {
+export function installEmergencyCleanup(tmpRoot: string, getChild: () => ChildProcess | null): () => void {
   const cleanup = () => {
     const child = getChild();
     if (child && child.exitCode === null && child.signalCode === null) killTree(child, "SIGKILL");
@@ -384,7 +384,7 @@ function installEmergencyCleanup(tmpRoot: string, getChild: () => ChildProcess |
   return remove;
 }
 
-function stopChild(child: ChildProcess): Promise<void> {
+export function stopChild(child: ChildProcess): Promise<void> {
   return new Promise((resolve) => {
     if (child.exitCode !== null || child.signalCode !== null) return resolve();
     const kill = (sig: NodeJS.Signals) => killTree(child, sig);

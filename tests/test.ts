@@ -57986,3 +57986,24 @@ runSerial(async () => {
     failures.push("html-entity-sweep: unexpected error: " + String(err?.message || err));
   }
 });
+
+// The new pages of Rett fra Bonden, S0 (A2A dev-request 2026-12-22-rfb-nye-
+// forsider-kjopere-og-produsenter, AK2): what AI assistants get (MCP, A2A, the
+// API, llms.txt, the agent card, the front page's head and Markdown version …)
+// against rfb-ai-surfaces.golden.txt, and the same with the new pages' flags
+// on. Two child processes of the real app on their own copies of the test data.
+runSerial(async () => {
+  console.log("\n── AI surfaces (Rett fra Bonden): the same answers with the new pages off and on ──");
+  try {
+    const { runRfbAiSurfacesContractTests } = require("./rfb-ai-surfaces-contract.test") as
+      typeof import("./rfb-ai-surfaces-contract.test");
+    const r = await runRfbAiSurfacesContractTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-ai-surfaces: " + f);
+    console.log(`  rfb-ai-surfaces: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-ai-surfaces: unexpected error: " + String(err?.message || err));
+  }
+});
