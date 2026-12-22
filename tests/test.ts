@@ -58005,6 +58005,22 @@ runSerial(async () => {
   }
 });
 
+// The words on the two new pages (same A2A dev-request, AK12) are the approved ones, letter for letter. No database.
+runSerial(async () => {
+  console.log("\n── The approved words on the two new pages (Rett fra Bonden) ──");
+  try {
+    const { runRfbNyeForsiderTeksterTests } = require("../src/routes/rfb-nye-forsider-tekster.test") as typeof import("../src/routes/rfb-nye-forsider-tekster.test");
+    const r = await runRfbNyeForsiderTeksterTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-nye-forsider-tekster: " + f);
+    console.log(`  rfb-nye-forsider-tekster: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-nye-forsider-tekster: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // The secret preview of the two new pages (same A2A dev-request, S5): no key, the link, the cookie, what the preview
 // shows while others get today's pages, and the end. Own :memory: database and loopback server; restores the switches.
 runSerial(async () => {

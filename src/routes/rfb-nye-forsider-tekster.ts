@@ -2,8 +2,10 @@
  * The new words on Rett fra Bonden's two new pages (A2A dev-request
  * 2026-12-22-rfb-nye-forsider-kjopere-og-produsenter), in one place so they can
  * be swapped without touching the pages. The code (K1, K2 …) is the text's
- * number in the case's list. The pages are off until the list is approved;
- * nothing here is in the packed browser files: the page hands them over.
+ * number in the case's list. The list was approved word for word on 2026-12-22,
+ * and rfb-nye-forsider-tekster.test.ts holds the texts to it: a new or changed
+ * text must be approved first. Nothing here is in the packed browser files:
+ * the page hands them over.
  *
  * Every other text on the pages is on the site today and is read from where it
  * stands (i18n/locales, rfb-forside-v2.ts, services/rfb-search-reading.ts).
@@ -69,7 +71,7 @@ export const PRODUSENT_TEKST = {
   B17: "Søk på nytt",
 } as const;
 
-/** On the site today, but written inside other pages' markup. */
+/** On the site today, but written inside other pages' markup. `ingenKanBetale` is there as part of a sentence; alone it is approved as F4. */
 export const I_DRIFT = {
   ingenKanBetale: "Ingen kan betale for å komme foran.",
   slikRangererVi: "Slik rangerer vi",

@@ -224,12 +224,16 @@ export async function runRfbForProdusenterV2Tests(opts: { log?: boolean } = {}):
     const producers = [...ids.keys()];
     const patterns = [...isNew, ...isApproved, ...producers].map((s) => s.replace(/\s+/g, " ").trim()).filter((s) => s.length > 1).map((s) => new RegExp(`^${s.replace(/[.*+?^$()|[\]\\]/g, "\\$&").replace(/\{\w+\}/g, ".+?")}$`));
     const lines = [...top.matchAll(/<\/b><span>([^<]*)<\/span>/g)].map((m) => decode(m[1]));
-    same(textsOf(top).filter((s) => !patterns.some((p) => p.test(s)) && !lines.includes(s)), [], "g5a: every text in the new top is on the list, approved, or on the site today");
+    const credit = /<p class="p2-bildene">[\s\S]*?<\/p>/.exec(html)?.[0] ?? "";
+    const changed = top + section(html, "oversikt") + credit;
+    const before = [...textsOf(section(off, "oversikt")), `${KJOPER_TEKST.K19} ${KJOPER_TEKST.K25}.`];
+    same(textsOf(changed).filter((s) => !patterns.some((p) => p.test(s)) && !lines.includes(s) && !before.includes(s)), [], "g5a: every text in the new top, «Oversikt» and the last line is on the list, approved, or on the site today");
+    const labels = [...changed.matchAll(/\s(?:aria-label|placeholder|title|alt)="([^"]+)"/g)].map((m) => decode(m[1]));
+    same(labels.filter((s) => !patterns.some((p) => p.test(s))), [], "g5a: so are the labels for screen readers");
     ok(lines.length === 2 && lines.every((s) => /^[\p{L} ,]*ost[\p{L} ,]* · (Trondheim|Kandal)$/iu.test(s)), "g5b: the line under a name is its goods and its place", lines);
     same(flat(dataOf(html).tekst).filter((s) => !isNew.includes(s) && !isApproved.includes(s)), [], "g5c: so are the texts handed to the script");
     same([...textsOf(top), ...flat(dataOf(html).tekst)].filter(hasTradeWords), [], "g5d: no trade words");
     ok(!/undefined|null|NaN|\{\w+\}/.test(textsOf(top).join("\n")), "g5e: nothing is left unfilled");
-    const credit = /<p class="p2-bildene">[\s\S]*?<\/p>/.exec(html)?.[0] ?? "";
     ok(credit.includes(KJOPER_TEKST.K19) && credit.includes(KJOPER_TEKST.K25), "g5f: what the pictures are, and whose heights they are drawn from");
 
     // ── g6: the files, and markup in a name ──
