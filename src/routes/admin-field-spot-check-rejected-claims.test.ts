@@ -209,6 +209,69 @@ const REVIEW_NEGATIVES: Case[] = [
     claims: [["30 års historie", says("30 års historie.")]] },
   { name: "claim of function words only", about: "Du finner den hos oss i Molde.", page: "Den er hos oss i Molde.",
     claims: [["hos oss", says("Den er hos oss i Molde.")]] },
+  // Second review of ecccef2, B1: nouns spelled like a small word.
+  { name: "is (ice cream)", about: "Gården i Molde: serverer kaffe og is.", page: "Vi serverer kaffe i låven i Molde.",
+    claims: [["serverer kaffe og is", says("Vi serverer kaffe i låven i Molde.")]] },
+  { name: "ved (firewood)", about: "Gården i Molde: selger poteter og ved.", page: "Vi selger poteter i Molde.",
+    claims: [["selger poteter og ved", says("Vi selger poteter i Molde.")]] },
+  { name: "ved, page has the preposition", about: "Gården i Molde: selger poteter og ved.", page: "Vi selger poteter ved veien i Molde.",
+    claims: [["selger poteter og ved", says("Vi selger poteter ved veien i Molde.")]] },
+  { name: "and (duck)", about: "Gården i Molde: selger kylling og and.", page: "Vi selger kylling i Molde.",
+    claims: [["selger kylling og and", says("Vi selger kylling i Molde.")]] },
+  { name: "is after an adjective", about: "Gården i Molde: hjemmelaget is.", page: "Vi har hjemmelaget saft i Molde.",
+    claims: [["hjemmelaget is", says("Vi har hjemmelaget saft i Molde.")]] },
+  { name: "får (sheep)", about: "Gården i Molde: selger poteter og får.", page: "Du får kjøpt poteter hos oss i Molde, vi selger dem selv.",
+    claims: [["selger poteter og får", says("Du får kjøpt poteter hos oss i Molde, vi selger dem selv.")]] },
+  { name: "for (feed)", about: "Gården i Molde: selger høy og for.", page: "Vi selger høy for hest i Molde.",
+    claims: [["selger høy og for", says("Vi selger høy for hest i Molde.")]] },
+  { name: "vår (spring)", about: "Gården i Molde: åpent sommer og vår.", page: "Det er åpent hele sommer'n: vår butikk i Molde har åpent i sommer.",
+    claims: [["åpent sommer og vår", says("Det er åpent hele sommer'n: vår butikk i Molde har åpent i sommer.")]] },
+  { name: "bade, not både", about: "Gården i Molde: bade i Molde.", page: "Vi har både kafé og butikk i Molde.",
+    claims: [["bade i Molde", says("Vi har både kafé og butikk i Molde.")]] },
+  { name: "Hans as a name", about: "Gården i Molde: tannlege Hans Moe.", page: "Tannlege Per Moe holder til i Molde.",
+    claims: [["tannlege Hans Moe", says("Tannlege Per Moe holder til i Molde.")]] },
+  // B2: a number does not hide the words around it.
+  { name: "specialists stored without a number", about: "Klinikken i Molde har spesialister i kjeveortopedi.", page: "Vi er tre tannleger i Molde.",
+    claims: [["tre spesialister i kjeveortopedi", NOT_STORED]] },
+  { name: "stored service, year added", about: "Klinikken i Molde har kjevekirurg.", page: "Vi er tannleger i Molde.",
+    claims: [["kjevekirurg siden 2010", NOT_STORED]] },
+  { name: "stored prize, year added", about: "Klinikken i Molde er vinner av Årets Klinikk.", page: "Vi er tannleger i Molde.",
+    claims: [["Årets Klinikk 2019", NOT_STORED]] },
+  { name: "one of a stored profession", about: "Klinikken i Molde har kjevekirurg.", page: "Vi er tannleger i Molde.",
+    claims: [["én kjevekirurg", NOT_STORED]] },
+  // B3: lists that state nothing.
+  { name: "tag list", about: "Gården i Molde: økologisk gårdsbutikk.", page: "Tagger: økologisk kortreist gårdsbutikk marked",
+    claims: [["økologisk gårdsbutikk", says("Tagger: økologisk kortreist gårdsbutikk marked")]] },
+  { name: "menu item", about: "Gården i Molde har økologisk gårdsbutikk.", page: "Velkommen til Molde.</p><nav><ul><li>Økologisk gårdsbutikk</li></ul></nav><p>Hei",
+    claims: [["økologisk gårdsbutikk", says("Økologisk gårdsbutikk")]] },
+  // N1, N2: closed, over, or only planned.
+  { name: "closed that day", about: "Gården i Molde: åpent lørdag.", page: "Åpent mandag til fredag, stengt lørdag i Molde.",
+    claims: [["åpent lørdag", says("Åpent mandag til fredag, stengt lørdag i Molde.")]] },
+  { name: "closed, nynorsk", about: "Gården i Molde: ope laurdag.", page: "Ope måndag til fredag, stengd laurdag i Molde.",
+    claims: [["ope laurdag", says("Ope måndag til fredag, stengd laurdag i Molde.")]] },
+  { name: "drev fram til", about: "Gården i Molde: Per Berg driver klinikken.", page: "Per Berg drev klinikken i Molde fram til 2019.",
+    claims: [["Per Berg driver klinikken", says("Per Berg drev klinikken i Molde fram til 2019.")]] },
+  { name: "drev", about: "Gården i Molde: Per Berg driver klinikken.", page: "Per Berg drev klinikken i Molde i mange år.",
+    claims: [["Per Berg driver klinikken", says("Per Berg drev klinikken i Molde i mange år.")]] },
+  { name: "var", about: "Gården i Molde: Per Berg er daglig leder.", page: "Per Berg var daglig leder i Molde.",
+    claims: [["Per Berg er daglig leder", says("Per Berg var daglig leder i Molde.")]] },
+  { name: "hadde", about: "Gården i Molde: narkose i Molde.", page: "Vi hadde narkose i Molde.",
+    claims: [["narkose i Molde", says("Vi hadde narkose i Molde.")]] },
+  { name: "period that ended", about: "Gården i Molde: Per Berg ansatt siden 2004.", page: "Per Berg ansatt 2004-2019 i Molde.",
+    claims: [["Per Berg ansatt siden 2004", says("Per Berg ansatt 2004-2019 i Molde.")]] },
+  { name: "planned", about: "Gården i Molde: tilbyr narkose.", page: "Vi planlegger å tilby narkose fra 2027 i Molde.",
+    claims: [["tilbyr narkose", says("Vi planlegger å tilby narkose fra 2027 i Molde.")]] },
+  { name: "will", about: "Gården i Molde: tilbyr narkose.", page: "Fra 2027 vil vi tilby narkose i Molde.",
+    claims: [["tilbyr narkose", says("Fra 2027 vil vi tilby narkose i Molde.")]] },
+  { name: "vacant position", about: "Gården i Molde: tannpleier i Molde.", page: "Vi søker tannpleier i Molde.",
+    claims: [["tannpleier i Molde", says("Vi søker tannpleier i Molde.")]] },
+  // Guards nothing else pinned.
+  { name: "only the model's yes keeps it stored", about: "Tannklinikk i Molde med erfarne tannleger.", page: "Velkommen til Molde.",
+    claims: [["tre tannleger", { in_stored_text: true, supported: false, page_quote: null }]] },
+  { name: "stored name that is a word on the page", about: "Tannlege Kari Berg i Molde.", page: "Kari Berge er tannlege i Molde. Vi ligger mellom fjell og berg.",
+    claims: [["Kari Berg er tannlege", says("Kari Berge er tannlege i Molde.")]] },
+  { name: "quote of more than 400 characters", about: "Klinikken i Molde tilbyr narkose.", page: "Vi tilbyr narkose i Molde og svarer gjerne på det du lurer på når du ringer oss og svarer gjerne på det du lurer på når du ringer oss og svarer gjerne på det du lurer på når du ringer oss og svarer gjerne på det du lurer på når du ringer oss og svarer gjerne på det du lurer på når du ringer oss og svarer gjerne på det du lurer på når du ringer oss og svarer gjerne på det du lurer på når du ringer oss og svarer gjerne på det du lurer på når du ringer oss.",
+    claims: [["tilbyr narkose", says("Vi tilbyr narkose i Molde og svarer gjerne på det du lurer på når du ringer oss og svarer gjerne på det du lurer på når du ringer oss og svarer gjerne på det du lurer på når du ringer oss og svarer gjerne på det du lurer på når du ringer oss og svarer gjerne på det du lurer på når du ringer oss og svarer gjerne på det du lurer på når du ringer oss og svarer gjerne på det du lurer på når du ringer oss og svarer gjerne på det du lurer på når du ringer oss.")]] },
 ];
 
 // Neutral prose past FIELD_SPOT_CHECK_MIN_VISIBLE_CHARS; no stored word in it.
@@ -406,6 +469,12 @@ export async function runAdminFieldSpotCheckRejectedClaimsTests(opts: { log?: bo
         "ac3-04: first look, look with the further pages (both with the measurement rules), second reading");
     }
 
+    {
+      const second = await runCase(FALSE_REJECTIONS[0]!).then(() => prompts[1]!);
+      assertEq(["et dyr", "tagg-sky, partnerlogoer, menypunkter", "en annen hendelse eller et annet år", "slutt eller bare planlagt"].filter((x) => !second.includes(x)), [],
+        "second-prompt: carries the first look's rule on facts about something else and on lists");
+    }
+
     // ── spec 4: value_provenance ───────────────────────────────────────────
     {
       const site = "https://proveniens.example/";
@@ -469,6 +538,33 @@ export async function runAdminFieldSpotCheckRejectedClaimsTests(opts: { log?: bo
 
     // ── pure helpers ───────────────────────────────────────────────────────
     const rc = require("../services/about-claim-recheck") as typeof import("../services/about-claim-recheck");
+    // Words the page may say more specifically, never less.
+    const supported: [string, string, boolean][] = [
+      ["bleking", "Vi utfører tannbleking.", true],
+      ["selger poteter og ved", "Hos oss selger vi ved og poteter.", true],
+      ["selger is", "Vi selger is, kaffe og vafler.", true],
+      ["over 30 års erfaring", "Hun har jobbet her i 33 år.", true],
+      ["grunnlagt i 1979 av Kari Vik", "Det var Kari Vik som startet klinikken i 1979.", true],
+      ["driver gården", "Kari Vik driver gården.", true],
+      ["har jobbet her siden 2004", "Kari har jobbet her siden 2004.", true],
+      ["Per Berg er tannlege", "Per Berg var tannlege og er nå pensjonist.", false],
+      ["narkose", "Vi hadde narkose, men har nå lystgass.", false],
+      ["leverer til Meny", "Vi leverte til Meny i mange år.", false],
+      ["narkose", "Narkose fra 2099.", false],
+      ["åpent lørdag", "Åpent alle dager unntatt lørdag.", false],
+      ["narkose", "Vi bruker lystgass i stedet for narkose.", false],
+      ["økologisk gårdsbutikk", "#økologisk #gårdsbutikk", false],
+      ["tannlege Han Li", "Tannlege Per Li.", false],
+      // A function word that ends the claim is read as a noun we do not know.
+      ["selger kaffe og sine", "Vi selger kaffe.", false],
+      ["kjevekirurg", "Vi har kirurg.", false],
+      ["lege", "Vi har tannlege.", false],
+      ["økologisk", "Vi dyrker uøkologisk.", false],
+    ];
+    for (const [claim, sentence, expected] of supported) {
+      const got = rc.makeClaimChecker(claim, [sentence])(claim, { inStoredText: true, supported: true, quote: sentence });
+      assertEq(got !== null, expected, `words: "${claim}" by "${sentence}" -> ${expected}`);
+    }
     const traces: [string, string, boolean][] = [
       ["tre tannleger", "Erfarne tannleger i Askim siden 1998.", true],
       ["tre tannleger", "Fire tannleger i Askim.", false],
@@ -488,11 +584,16 @@ export async function runAdminFieldSpotCheckRejectedClaimsTests(opts: { log?: bo
     }
     {
       // N4: the head count reads the pages once per noun, not once per sentence.
-      const big = `${"Vi har tid til deg og gleder oss til besøk. ".repeat(50_000)}Tannlege Per Berg. Tannlege Ola Hansen.`;
+      const big = `Tannlege Per Berg. Tannlege Ola Hansen. ${"Vi har tid til deg og gleder oss til besøk. ".repeat(50_000)}`;
       const clear = rc.makeClaimChecker("To tannleger.", [big]);
       const started = Date.now();
       const cleared = clear("to tannleger", { inStoredText: true, supported: true, quote: "Tannlege Per Berg. Tannlege Ola Hansen." });
       assertEq([cleared?.because, Date.now() - started < 5_000], ["quoted_on_page", true], "big page: head count on 2.2 MB", `${Date.now() - started} ms`);
+      // Twelve huge pages: the text read per page is capped.
+      const began = Date.now();
+      rc.makeClaimChecker("To tannleger.", Array.from({ length: 12 }, () => big))("to tannleger", { inStoredText: true, supported: true, quote: "finnes ikke" });
+      assertEq(Date.now() - began < 5_000, true, "big pages: 12 x 2.2 MB", `${Date.now() - began} ms`);
+      if (opts.log) console.log(`  (12 pages: ${Date.now() - began} ms)`);
       if (opts.log) console.log(`  (2.2 MB page: ${Date.now() - started} ms)`);
       const html2 = "<h2>Per Berg</h2><p>Mj&oslash;lk<br>og ost</p>";
       assertEq(judgeMod.judgePageTextFromHtml(html2), "Per Berg Mjølk og ost", "block marks: the model's text has none");

@@ -27,7 +27,10 @@
  * passes unless the sentence names a partner/supplier. Telling those apart is
  * the model's job; both readings are told to. So a wrong claim gets through
  * here only when the second reading is wrong AND its real quote has the
- * claim's words.
+ * claim's words. Also not seen: a staff total in other words ("et team på
+ * fem", "tannleger: 5"), a tag list without a label or outside <nav>, a stored
+ * text that names its people where the claim counts them, and page text after
+ * MAX_PAGE_CHARS.
  */
 
 import { foldLetters as fold } from "./field-spot-check-site-search";
@@ -51,17 +54,25 @@ export interface ClearedClaim {
 
 // ── words and numbers ────────────────────────────────────────────────────────
 
-/** The only words of a claim that may be missing from the quote (folded).
- *  Everything else counts, however short: "egg", "øl", "lån". Words that
- *  change a claim ("før", "eneste", "gratis", "egen", "alle") are not here. */
+/** The only words of a claim that may be missing from the quote. Everything
+ *  else counts, however short: "egg", "øl", "lån". Lowercase but NOT folded
+ *  ("både" is one, "bade" is not). A word that is also a noun does not belong
+ *  here: "is", "ved" (firewood), "and" (duck), "vår" (spring), "man", "vert",
+ *  "ha" (hectare); nor does one that changes a claim ("før", "egen", "alle"). */
 const FUNCTION_WORDS = new Set(
   (
-    "i pa av til for fra med ved hos om og eller samt bade som at saa sa der her en ei et ein eit den det de dei " +
-    "denne dette disse er var vaere vere vaert vore blir ble blitt vart vert bli har hadde ha kan man vi me oss var vart vare " +
-    "seg sin sitt sine hun han ho hennar hennes hans dere deres deira du deg din ditt dine ogsa ogso siden sidan " +
-    "ar ars year years over minst mer meir enn tilbyr tilby the of and in is a an our we"
+    "i på av til for fra frå med hos om og eller samt både også som at en ei et ein eit den det de dei " +
+    "er var ble blir blitt vart vært vore har hadde kan vi me oss seg sin sitt sine han hun ho tilbyr tilby"
   ).split(" "),
 );
+/** Function words only in front of a number ("siden 2004", "over 30 år"):
+ *  otherwise "siden" can be a page, "minst" a superlative. */
+const NUMBER_LEAD_WORDS = new Set(["over", "minst", "mer", "meir", "enn", "siden", "sidan"]);
+/** Nouns that are spelled like a small word. When a claim uses one as a noun
+ *  ("poteter og ved"), the page must too ("poteter ved veien" does not count). */
+const HOMOGRAPHS = new Set(["ved", "vår", "for", "får", "and", "man", "vert", "ha", "rett"]);
+const CONJUNCTIONS = new Set(["og", "eller", "samt"]);
+const PREPOSITIONS = new Set(["i", "på", "av", "til", "for", "fra", "frå", "med", "hos", "om", "som"]);
 
 const NUMBER_WORDS: Readonly<Record<string, number>> = {
   "én": 1, "éin": 1, to: 2, tre: 3, fire: 4, fem: 5, seks: 6, sju: 7, syv: 7, atte: 8, ni: 9, ti: 10, elleve: 11, tolv: 12,
@@ -75,15 +86,19 @@ interface Token {
   number: number | null;
   start: number;
   end: number;
+  /** Punctuation (or the end of the text) follows. */
+  pause: boolean;
 }
 
 function tokenize(text: string): Token[] {
-  return [...text.normalize("NFC").matchAll(/[\p{L}\p{N}]+/gu)].map((m) => {
+  const nfc = text.normalize("NFC");
+  return [...nfc.matchAll(/[\p{L}\p{N}]+/gu)].map((m) => {
     const word = fold(m[0]);
     const number = /^\d+$/.test(word)
       ? Number(word)
       : Object.prototype.hasOwnProperty.call(NUMBER_WORDS, word) ? NUMBER_WORDS[word]! : null;
-    return { raw: m[0], word, number, start: m.index!, end: m.index! + m[0].length };
+    const end = m.index! + m[0].length;
+    return { raw: m[0], word, number, start: m.index!, end, pause: end === nfc.length || /[,.;:!?()/&+]/.test(nfc[end]!) };
   });
 }
 
@@ -91,8 +106,31 @@ const isCapitalized = (raw: string): boolean => /^\p{Lu}/u.test(raw);
 const isYearUnit = (t: Token | undefined): boolean => !!t && /^(?:ar|ars|years?)$/.test(t.word);
 const isYear = (t: Token): boolean => t.number !== null && t.number >= 1500 && t.number <= 2099;
 
-/** Every word that is neither a number nor a function word. */
-const isContentWord = (t: Token): boolean => t.number === null && !FUNCTION_WORDS.has(t.word);
+const lower = (t: Token | undefined): string => t?.raw.toLowerCase() ?? "";
+
+/** Is token `i` a homograph used as a noun? Read from what follows it. */
+function isHomographNoun(tokens: readonly Token[], i: number): boolean {
+  const next = lower(tokens[i + 1]);
+  return HOMOGRAPHS.has(lower(tokens[i])) && (tokens[i]!.pause || !next || CONJUNCTIONS.has(next) || PREPOSITIONS.has(next));
+}
+
+/** Must token `i` of a claim be found on the page as a word? Not numbers
+ *  (checked on their own) and not function words. A "function word" that ends
+ *  the claim, stands before "og", or is capitalized inside it is something
+ *  else: a noun or a name. */
+function isContentAt(tokens: readonly Token[], i: number): boolean {
+  const t = tokens[i]!;
+  if (t.number !== null) return false;
+  if (i > 0 && isCapitalized(t.raw)) return true;
+  if (isHomographNoun(tokens, i)) return true;
+  const next = lower(tokens[i + 1]);
+  if (isYearUnit(t)) return i === 0 || tokens[i - 1]!.number === null;
+  if (NUMBER_LEAD_WORDS.has(lower(t))) return !tokens.slice(i + 1, i + 3).some((x) => x.number !== null);
+  if (!FUNCTION_WORDS.has(lower(t))) return true;
+  return !CONJUNCTIONS.has(lower(t)) && (!next || CONJUNCTIONS.has(next));
+}
+
+const contentWords = (tokens: readonly Token[]): Token[] => tokens.filter((_, i) => isContentAt(tokens, i));
 
 const ENDING_RE =
   /^(?:|e|a|n|r|s|t|en|et|er|ar|es|te|de|ene|ane|ens|ets|ers|enes|ende|ing|inga|ingen|inger|ning|ninga|ningen|ninger|else|elsen|elser)$/;
@@ -133,20 +171,57 @@ function supportsWord(claimWord: string, pageWord: string): boolean {
   );
 }
 
+/** Alike only because å/ø/æ are folded ("bade"/"både", "lave"/"låve"), or the
+ *  page's word is a function word. */
+const isOtherWordFolded = (claimWord: Token, pageWord: Token): boolean =>
+  lower(claimWord) !== lower(pageWord) && (claimWord.word === pageWord.word || FUNCTION_WORDS.has(lower(pageWord)));
+
 const NEGATION_RE = /(?<![\p{L}\p{N}])(?:ikke|ikkje|aldri|ingen|inga|uten|utan|verken|hverken|not|never|without)(?![\p{L}\p{N}])/iu;
 /** The sentence is about somebody the business works with, not the business. */
 const THIRD_PARTY_RE = /samarbeid|(?<!\p{L})partner|forhandler|leverandør|nabo(?:klinikk|gård|gard)|henvis(?:er|es|ning)?\s+(?:deg\s+|pasienter\s+)?til/iu;
 
-/** Words that turn a sentence into "no longer" or "not quite". */
-const STATUS_WORDS = ["slutta", "sluttet", "tidligere", "tidlegare", "forhenværende", "nedlagt", "nesten"].map(fold);
+/** Words that turn a sentence into "no longer", "not yet", "closed", "except"
+ *  or "not quite". Each must be in the claim too, or the sentence does not count. */
+const STATUS_RE =
+  /(?<!\p{L})(?:slutta|sluttet|tidligere|tidlegare|forhenværende|nedlagt|avvikl\p{L}*|opphørt?e?|utgått|nesten|stengt|stengte|stengd|stengde|lukket|lukka|avlyst|unntatt|untatt|unntak|bortsett|utanom|i ?st[ae]den?|istedenfor|i stedet|mangl(?:er|ar)|fraråd\p{L}*|inntil|under (?:bygging|oppføring|planlegging)|(?:fram|frem) til|planlegg\p{L}*|planer|snart|skal|håper|håpar|vurderer|søker|søkjer|(?:vi|klinikken|gården|garden) vil|vil (?:vi|klinikken|gården|garden))(?!\p{L})/giu;
+/** An end year: "til 2019", "før 2019", "2004-2019". */
+const END_YEAR_RE = /(?<!\p{L})(?:til|før|innen|innan)\s+(?:og\s+med\s+)?(?:19|20)\d\d(?!\d)|(?<!\d)(?:19|20)\d\d\s?[-–—]\s?(?:19|20)?\d\d(?!\d)/iu;
+/** A labelled list of keywords, links or partners, or a hashtag, says nothing by itself. */
+const LIST_LABEL_RE =
+  /^\s*(?:(?:våre|vår|populære|relaterte?)\s+)?(?:tags?|tagger|stikkord|emneord|emneknagger|emner|nøkkelord|kategori(?:er|ar)?|meny|partnere?|partnarar|lenker|lenkjer|les også|les òg|relaterte?)(?!\p{L})|#\p{L}/iu;
 
-/** Does the page's sentence say something that undoes the claim? Negation, a
- *  third party or a status word, unless the claim says it too. */
+const PRESENT_WORDS = ["er", "har", "driver", "driv", "tilbyr", "jobber", "jobbar", "arbeider", "arbeidar"];
+const PAST_WORDS = ["var", "hadde", "drev", "dreiv", "tilbød", "tilbaud"];
+/** Past only without "har" ("har jobbet her siden 2004" still holds). */
+const PAST_OR_PERFECT_WORDS = ["jobbet", "jobba", "arbeidet", "arbeidde"];
+
+/** The sentence tells of the past or of a coming year, the claim does not:
+ *  "driver"/"drev", "leverer"/"leverte", "narkose"/"vi hadde narkose". A dated
+ *  claim without a verb in the present ("grunnlagt 1979") may be told in the
+ *  past. */
+function sentenceIsAnotherTime(c: readonly Token[], s: readonly Token[]): boolean {
+  const has = (tokens: readonly Token[], words: readonly string[]): boolean => tokens.some((t) => words.includes(lower(t)));
+  const thisYear = new Date().getFullYear();
+  const isComing = (t: Token): boolean => isYear(t) && t.number! > thisYear;
+  if (s.some(isComing) && !c.some(isComing)) return true;
+  const perfect = has(s, ["har"]);
+  const present = c.map(lower).filter((w) => /.{3,}er$/.test(w));
+  if (!perfect && present.some((w) => has(s, [`${w.slice(0, -2)}te`, `${w.slice(0, -2)}de`]))) return true;
+  if (!has(s, PAST_WORDS) && (perfect || !has(s, PAST_OR_PERFECT_WORDS))) return false;
+  if (has(c, [...PAST_WORDS, ...PAST_OR_PERFECT_WORDS])) return false;
+  return has(c, PRESENT_WORDS) || !c.some(isYear);
+}
+
+/** Does the page's sentence say something that undoes the claim, or say it
+ *  about something else? Unless the claim says that too. */
 function sentenceUndoesClaim(claim: string, sentence: string): boolean {
   if (NEGATION_RE.test(claim) !== NEGATION_RE.test(sentence)) return true;
   if (THIRD_PARTY_RE.test(sentence) && !THIRD_PARTY_RE.test(claim)) return true;
-  const said = new Set(tokenize(claim).map((t) => t.word));
-  return tokenize(sentence).some((t) => STATUS_WORDS.includes(t.word) && !said.has(t.word));
+  if (END_YEAR_RE.test(sentence) && !END_YEAR_RE.test(claim)) return true;
+  if (LIST_LABEL_RE.test(sentence)) return true;
+  const said = claim.toLowerCase();
+  if ((sentence.match(STATUS_RE) ?? []).some((w) => !said.includes(w.toLowerCase()))) return true;
+  return sentenceIsAnotherTime(tokenize(claim), tokenize(sentence));
 }
 
 /** Every folded word written in lowercase somewhere in `tokens`. */
@@ -165,14 +240,29 @@ function splitSentences(text: string): string[] {
 const VAGUE_QUANTITY_RE =
   /(?<!\p{L})(?:par|begge|duo|trio|dusin|dusinvis|én|éin|ett|eneste|single)(?!\p{L})|paret(?!\p{L})|døgn|tiår|århundre|generasjon/iu;
 
+/** Is this claim word in the stored text in any form (inflection, compound
+ *  part, synonym)? Generous: a doubtful trace counts as one. */
+function hasTrace(w: Token, stored: readonly Token[]): boolean {
+  return stored.some((t) => {
+    if (supportsWord(w.word, t.word) || supportsWord(t.word, w.word)) return true;
+    const [short, long] = w.word.length <= t.word.length ? [w.word, t.word] : [t.word, w.word];
+    return (
+      (short.length >= 2 && long.startsWith(short)) ||
+      (short.length >= 3 && long.includes(short)) ||
+      (short.length >= 5 && long.startsWith(short.slice(0, 5)))
+    );
+  });
+}
+
 /**
- * Is there NO trace of `claim` in the stored text? True only when
- *   - the claim gives a number and the stored text gives no number or
- *     quantity it could be a rewording of ("tre tannleger" when no head
- *     count is stored at all; another count or year there = a possible
- *     misquote -> false), or
- *   - it gives no number, and not one of its content words (inflection,
- *     compound part, synonym) is in the stored text.
+ * Is there NO trace of `claim` in the stored text? True only when none of its
+ * numbers is there and
+ *   - none of its content words has a trace there either, or
+ *   - it is a bare head count, a number and one counted noun ("tre
+ *     tannleger"), and the stored text has no number or quantity it could be
+ *     a rewording of. The noun alone may be there. With anything more in the
+ *     claim ("tre spesialister i kjeveortopedi", "kjevekirurg siden 2010") a
+ *     word found in the stored text is a trace.
  * This is a veto, not a verdict: the model may shorten or reword the stored
  * text beyond recognition, so the caller also needs the second reading to
  * say the claim is not there.
@@ -180,6 +270,8 @@ const VAGUE_QUANTITY_RE =
 export function claimHasNoTraceInStoredText(claim: string, storedText: string): boolean {
   const c = tokenize(claim);
   const s = tokenize(storedText);
+  const words = contentWords(c);
+  if (words.length === 0) return false;
   const numbers = c.filter((t) => t.number !== null);
   if (numbers.some((n) => s.some((t) => t.number === n.number))) return false;
   if (numbers.length > 0) {
@@ -187,22 +279,11 @@ export function claimHasNoTraceInStoredText(claim: string, storedText: string): 
     // "siden 1995" and "30 års erfaring" can be rewordings of each other; a
     // head count cannot be one of a year or an age.
     const aboutTime = c.some((t) => isYear(t) || isYearUnit(t));
-    const comparable = s.filter((t, i) => t.number !== null && (aboutTime || (!isYear(t) && !isYearUnit(s[i + 1]))));
-    return comparable.length === 0;
+    if (s.some((t, i) => t.number !== null && (aboutTime || (!isYear(t) && !isYearUnit(s[i + 1]))))) return false;
+    const n = numbers[0]!;
+    if (!aboutTime && numbers.length === 1 && n.number! >= 2 && words.length === 1 && c[c.indexOf(n) + 1] === words[0]) return true;
   }
-  const words = c.filter(isContentWord);
-  if (words.length === 0) return false;
-  return !words.some((w) =>
-    s.some((t) => {
-      if (supportsWord(w.word, t.word) || supportsWord(t.word, w.word)) return true;
-      const [short, long] = w.word.length <= t.word.length ? [w.word, t.word] : [t.word, w.word];
-      return (
-        (short.length >= 2 && long.startsWith(short)) ||
-        (short.length >= 3 && long.includes(short)) ||
-        (short.length >= 5 && long.startsWith(short.slice(0, 5)))
-      );
-    }),
-  );
+  return !words.some((w) => hasTrace(w, s));
 }
 
 // ── does the quote support the claim? ────────────────────────────────────────
@@ -212,6 +293,9 @@ export function claimHasNoTraceInStoredText(claim: string, storedText: string): 
  *  character; an icon font's own use of it only adds a boundary. */
 export const PAGE_BLOCK_MARK = "\uE000";
 
+/** Text read per page. Far beyond what the model is shown; bounds the
+ *  synchronous work on a huge page. A quote after it is not found. */
+const MAX_PAGE_CHARS = 300_000;
 /** Longest quote accepted: one or two sentences, not a whole page. */
 const MAX_QUOTE_CHARS = 400;
 
@@ -237,7 +321,7 @@ interface PreparedPage {
 }
 
 function preparePage(marked: string): PreparedPage {
-  const blocks = marked.split(PAGE_BLOCK_MARK).map(normalizeText).filter(Boolean);
+  const blocks = marked.slice(0, MAX_PAGE_CHARS).split(PAGE_BLOCK_MARK).map(normalizeText).filter(Boolean);
   const sentences: PreparedPage["sentences"] = [];
   let at = 0;
   for (const block of blocks) {
@@ -369,10 +453,11 @@ export function makeClaimChecker(storedText: string, markedPageTexts: readonly s
     const { lowercase, storedNames } = prepare();
     const c = tokenize(claim);
     const s = tokenize(sentence);
-    const words = c.filter(isContentWord);
+    const words = contentWords(c);
     // A claim of function words only cannot be checked by its words.
-    if (words.length === 0) return false;
+    if (words.every((t) => FUNCTION_WORDS.has(lower(t)) && !isCapitalized(t.raw))) return false;
     const wordsSupported = words.every((t) => {
+      if (isHomographNoun(c, c.indexOf(t))) return s.some((x, i) => lower(x) === lower(t) && isHomographNoun(s, i));
       const name =
         /\p{N}/u.test(t.raw) || (t.raw.match(/\p{Lu}/gu) ?? []).length >= 2 || storedNames.has(t.word) ||
         // A capital at the start of the claim counts too ("Hansen grunnla …").
@@ -380,7 +465,7 @@ export function makeClaimChecker(storedText: string, markedPageTexts: readonly s
       // A name matches only itself (or its genitive).
       return name
         ? s.some((x) => x.word === t.word || x.word === `${t.word}s` || t.word === `${x.word}s`)
-        : s.some((x) => supportsWord(t.word, x.word));
+        : s.some((x) => supportsWord(t.word, x.word) && !isOtherWordFolded(t, x));
     });
     if (!wordsSupported) return false;
     return c.every((t, i) => {
