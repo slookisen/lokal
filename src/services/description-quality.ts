@@ -365,6 +365,21 @@ export function looksLikeCodeArtifact(text: string | null | undefined): boolean 
     trimmed.includes("Static.SQUARESPACE_CONTEXT");
   if (providerSignatureSignal) return true;
 
+  // Class 1c — unambiguous alone: page code that is not a script tag. Found
+  // live 2026-12-22 in 11 of 1721 descriptions, where the scrape took the
+  // page title and then the first inline style, script or template («Fokhol
+  // Gård – … :root{--wp--preset--aspect-ratio--square»). Each pattern is
+  // syntax, never a word: a CSS rule body («{font-size: 16px;»), a CSS root or
+  // font block, an unfilled template field («{{product.name}}»), a strict-mode
+  // directive, or a named function with its body.
+  const pageCodeSignal =
+    /\{\s*-{0,2}[a-zA-Z]+(?:-+[a-zA-Z0-9]+)*\s*:\s*[^{};]{1,300};/.test(trimmed) ||
+    /:root\s*\{|--wp--|@font-face\s*\{|@media\s*(?:screen|print|only|all)?\s*(?:and\s*)?\(/i.test(trimmed) ||
+    /\{\{\s*[A-Za-z_$][\w$.]*\s*(?:\|[^{}]*)?\}\}/.test(trimmed) ||
+    /["']use strict["']\s*;/.test(trimmed) ||
+    /\bfunction\s+[A-Za-z_$][\w$]*\s*\([\w$,\s]*\)\s*\{/.test(trimmed);
+  if (pageCodeSignal) return true;
+
   // Class 2 — CMS/framework bootstrap tokens. `document.` is anchored the
   // same way `window.` already was — the identifier right after the dot
   // must itself be immediately followed by `.`/`(` (an actual member-
@@ -845,17 +860,32 @@ export function hasHtmlEntity(text: string | null | undefined): boolean {
 }
 
 /**
+ * A known tag with an attribute, cut off before its «>» at the end of the text
+ * («Findal Gård | Et godt sted å være <link rel='stylesheet' id=…»): a scrape
+ * that stopped inside the page's markup. Stricter than stripHtmlTags's own
+ * fragment rule on purpose, because it decides on text that has no HTML code:
+ * «Pris <kr 100 per kilo» is not one.
+ */
+const CUT_OFF_TAG =
+  /<(?:a|article|aside|button|div|figure|footer|form|h[1-6]|header|iframe|img|input|li|link|meta|nav|noscript|p|path|picture|section|source|span|svg|table|td|tr|ul|video)\s+[a-zA-Z][\w:-]*\s*=[^<>]*$/i;
+
+function hasCutOffTag(text: string | null | undefined): boolean {
+  return typeof text === "string" && text.includes("<") && CUT_OFF_TAG.test(text);
+}
+
+/**
  * A stored producer text as every reader should get it: HTML codes decoded,
- * and the tags that were written as codes («&lt;p&gt;Vi selger…») removed.
- * Text without a code is returned exactly as it is, so this is safe around
- * any value. The result is plain text and can contain «<»: a page escapes it,
- * as it does with every other text.
+ * and the tags that were written as codes («&lt;p&gt;Vi selger…») removed, as
+ * is a tag the scrape cut off at the end (CUT_OFF_TAG). Text with neither is
+ * returned exactly as it is, so this is safe around any value. The result is
+ * plain text and can contain «<»: a page escapes it, as it does with every
+ * other text.
  *
  * Used where rows become the agent every surface reads (marketplace-registry
  * rowToAgent), because rows an owner has locked keep their stored text.
  */
 export function readableProse<T extends string | null | undefined>(text: T): T | string {
-  if (!hasHtmlEntity(text)) return text;
+  if (!hasHtmlEntity(text) && !hasCutOffTag(text)) return text;
   let plain = decodeEntitiesFully(text);
   // Again while it changes: «<scr<b>ipt>» is a tag only once «<b>» is gone.
   for (let i = 0; i < 4; i++) {
@@ -870,10 +900,11 @@ export function readableProse<T extends string | null | undefined>(text: T): T |
  * readableProse for a value about to be STORED. The one difference: a «<» that
  * could open a tag is kept as «&lt;», so decoding on the way in can never put
  * markup in the database that was not there before. (readableProse shows it as
- * «<» again.) Idempotent; text without a code is stored exactly as given.
+ * «<» again.) Idempotent; text readableProse would leave alone is stored exactly
+ * as given.
  */
 export function storableProse<T extends string | null | undefined>(text: T): T | string {
-  if (!hasHtmlEntity(text)) return text;
+  if (!hasHtmlEntity(text) && !hasCutOffTag(text)) return text;
   return (readableProse(text) as string).replace(/<(?=[a-zA-Z/!?])/g, "&lt;");
 }
 

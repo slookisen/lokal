@@ -14,6 +14,10 @@
  *       /agents list, /search, /discover, /find-match, /umbrellas, /info,
  *       /card, A2A, agent.json, llms-full.txt, page cards, the profile page
  *   x   decoded text never becomes markup on a page
+ *   c   page code in a description (the other half of the same scrape error,
+ *       17 rows live on 2026-12-22): CSS, scripts and unfilled templates are
+ *       a code artifact, hidden by readers and refused by the write doors; a
+ *       tag cut off at the end is taken away and the text before it is kept
  *
  * Own :memory: database (__setDbForTesting) and loopback server. No network.
  *
@@ -26,7 +30,7 @@ import express from "express";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { __setDbForTesting, __initSchemaForTesting, __peekDbForTesting } from "../database/init";
-import { decodeHtmlEntities, hasHtmlEntity, isJunkDescription, normalizeProse, readableProse, storableProse, stripHtmlTags } from "../services/description-quality";
+import { decodeHtmlEntities, hasHtmlEntity, isJunkDescription, looksLikeCodeArtifact, normalizeProse, readableProse, storableProse, stripHtmlTags } from "../services/description-quality";
 import { decodeHtmlEntities as decodeHomepageText } from "../services/search-enrich";
 import { slugify } from "../utils/slug";
 
@@ -46,6 +50,27 @@ const HAMMER_ABOUT = "Overnatting og opplevelser p&#xE5; g&#xE5;rd &#8211; tett 
 const HAMMER_ABOUT_PLAIN = "Overnatting og opplevelser på gård – tett på dyr og natur ved Hammervatnet i Levanger.";
 /** Codes that spell markup, and one («<o&k>») that is no tag to the tag rule but is to a browser. */
 const HOSTILE = "Vi selger lam &lt;script&gt;alert(1)&lt;/script&gt; &lt;img src=x onerror=alert(2)&gt; og &lt;o&amp;k&gt; honning fra egen g&#229;rd.";
+
+/** Page code as it was stored: what the scrape found after the page title. */
+const FOKHOL = "Fokhol Gård &#8211; Biologisk Dynamisk Jordbruk :root{--wp--preset--aspect-ratio--square";
+const FINDAL = "Findal Gård | Et godt sted å være <link rel='stylesheet' id='wp-mediaelement-css' href='https://findal.test/wp-includes/js/mediaelement/wp-mediaelement.min.css";
+const FINDAL_PLAIN = "Findal Gård | Et godt sted å være";
+const PAGE_CODE: Array<[string, string]> = [
+  ["Fokhol", FOKHOL],
+  ["Hemlaga på Næs", "Hemlaga på Næs – Historiske Hadeland @font-face {font-family: 'entypo-fontello'; font-weight: normal; font-style: normal; src: url('https://x.test/entypo-fontello.eot'); src:"],
+  ["Jæder", "Forside - Jæder :root {--min-viewport: 360;--max-viewport: 1600;--base-font: 10;}.hero-section {min-height: 640px; height: 85vh"],
+  ["Litlvea", "Litlvea Gård .textnormal{font-family: \"Crete Round\", \"Open Sans\", \"sans-serif\"; font-style: normal; font-size: 16px"],
+  ["Småbruket", "Livet på et sjøbruk i havgapet utenfor Mandal .wp-block-cover,.wp-block-cover-image{align-items:center;background-position:50%;box-sizing:"],
+  ["Christensen", "Kaker Brød Lunsj Vår café-meny KONTAKT OSS 0}\"> 0\" v-cloak> {{product.name}} 0 NETTBUTIKK"],
+  ["Nøring", "Nøring – Hugleik frå Hardanger \"use strict\";var avia_is_mobile=!1;/Android|webOS/i.test(navigator.userAgent)"],
+  ["Spesialgrossisten", "Sør – Godt Lokalt function setREVStartSize(e){ //window.requestAnimationFrame(function() { window.RSIW = window.RSIW===undefined ?"],
+];
+/** Ordinary text that uses the same signs or words. */
+const NOT_PAGE_CODE = [
+  "Vi baker cookies, kjeks og granola etter sesong.", "Åpent man-fre {etter avtale}. Følg oss på @media-huset.",
+  "Egg: 40 kr; honning: 120 kr; kort: ja.", "Priser {egg: 40 kr} finner du i boden.", "Funksjon (e) og root: hagen er åpen hele året.",
+  "Vi bruker moderne teknologi og JavaScript-baserte verktøy i gårdsdriften vår.",
+];
 
 export async function runHtmlEntityDescriptionsTests(opts: { log?: boolean } = {}): Promise<TestSummary> {
   const log = opts.log ?? false;
@@ -93,6 +118,16 @@ export async function runHtmlEntityDescriptionsTests(opts: { log?: boolean } = {
   const t0 = Date.now();
   for (const unit of ["&amp;", "&lt;", "&lt;a ", "&#60;&#47;", "&amp;amp;#60;"]) readableProse(unit.repeat(Math.ceil(200_000 / unit.length)));
   ok(Date.now() - t0 < 4000, "u23: 200 kB of codes is read in well under a second each", Date.now() - t0);
+
+  // ── c: page code, the pure functions ──────────────────────────────────────
+  for (const [name, t] of PAGE_CODE) ok(looksLikeCodeArtifact(t) && isJunkDescription(readableProse(t) as string), `c01: page code is a code artifact, before and after decoding (${name})`);
+  for (const t of NOT_PAGE_CODE) ok(!looksLikeCodeArtifact(t) && readableProse(t) === t, `c02: ordinary text is not («${t.slice(0, 40)}»)`);
+  eq([readableProse(FINDAL), storableProse(FINDAL), looksLikeCodeArtifact(FINDAL)], [FINDAL_PLAIN, FINDAL_PLAIN, false], "c03: a tag cut off at the end is taken away, the text before it is kept");
+  eq(readableProse("Skreppa – Heimebakst frå Morgedal <svg xmlns=\"http://www.w3.org/2000/svg\" style=\"visibility: hidden; overfl"), "Skreppa – Heimebakst frå Morgedal", "c04: … also with a CSS value inside the tag");
+  for (const t of ["Pris <kr 100 per kilo", "Under 5 <a b> eller mer", "x <p", "<b>Egg</b> og honning"]) ok(readableProse(t) === t && storableProse(t) === t, `c05: not a cut-off tag, left exactly as given («${t}»)`);
+  const t1 = Date.now();
+  for (const unit of ["{a:", "<a b=", "@media ", "function a(", "{{a", "{a-", "<a b"]) { const t = unit.repeat(Math.ceil(200_000 / unit.length)); looksLikeCodeArtifact(t); readableProse(t); }
+  ok(Date.now() - t1 < 4000, "c06: 200 kB of each worst case is read in well under a second", Date.now() - t1);
 
   // ── e: the homepage reader stores the same letters ────────────────────────
   eq(decodeHomepageText("Caf&eacute; &laquo;S&oslash;r&raquo; Athena&acute;s"), "Café «Sør» Athena´s", "e1: search-enrich decodes the names it used to leave as codes");
@@ -155,6 +190,8 @@ export async function runHtmlEntityDescriptionsTests(opts: { log?: boolean } = {
     const hevd = raw("Hevd Håndverksbakeri", HEVD, HAMMER_ABOUT);
     const hostile = raw("Fiendtlig Gård", HOSTILE, HOSTILE);
     const umbrella = raw("Bakernes Paraply", HEVD, null);
+    const fokhol = raw("Fokhol Gård", FOKHOL, null);
+    const findal = raw("Findal Gård", FINDAL, FINDAL);
     db.prepare("UPDATE agents SET umbrella_type = 'market_network' WHERE id = ?").run(umbrella);
     registry.invalidateCache?.();
 
@@ -240,6 +277,17 @@ export async function runHtmlEntityDescriptionsTests(opts: { log?: boolean } = {
       if (i === 0) ok(p.text.includes("&lt;o&amp;k&gt;"), "x3: the profile page shows it as text", p.status);
     }
     eq(stored(hostile).description, HOSTILE, "x4: reading changed nothing in the database");
+
+    // ── c: page code, the readers and the write doors ──
+    const CODE_SEEN = /--wp--preset|wp-mediaelement/;
+    const descOf = (id: string) => list.json?.agents?.find((a: any) => a.id === id)?.description;
+    eq([descOf(fokhol), descOf(findal)], ["", FINDAL_PLAIN], "c10: GET /agents hides the CSS row and keeps the text before the cut-off tag");
+    const surfaces: Array<[string, { status: number; text: string }]> = [["llms-full.txt", llms]];
+    for (const path of [`/produsent/${slugify("Fokhol Gård")}`, `/produsent/${slugify("Findal Gård")}`, "/stavanger", `/sok?q=${encodeURIComponent("Fokhol Gård")}`, `/sok?q=${encodeURIComponent("brød i Stavanger")}`, `/api/marketplace/agents/${fokhol}/info`, `/api/marketplace/agents/${fokhol}/card`, `/api/marketplace/agents/${findal}/info`, `/api/marketplace/search?q=${encodeURIComponent("Fokhol Gård")}`]) surfaces.push([path, await call("GET", path)]);
+    for (const [path, r] of surfaces) ok(r.status === 200 && !CODE_SEEN.test(r.text), `c11: no page code on ${decodeURIComponent(path).replace(fokhol, ":fokhol").replace(findal, ":findal")}`, { status: r.status, hit: r.text.match(/.{0,80}(?:--wp--preset|wp-mediaelement).{0,20}/)?.[0] });
+    const patched = await call("PATCH", `/api/marketplace/agents/${w1}`, { description: FOKHOL }, { "X-Admin-Key": adminKey });
+    const putCode = await call("PUT", "/admin/knowledge", { agent_id: w1, about: PAGE_CODE[2][1] }, { "X-Admin-Key": adminKey });
+    eq([patched.status, putCode.status, stored(w1).description, stored(w1).about], [400, 400, HEVD_PLAIN, "Vi baker brød – hver dag, i vedfyrt ovn ved sjøen."], "c12: PATCH and PUT refuse page code, nothing is written");
   } catch (e) {
     ok(false, "w/r/x: threw", (e as Error).stack);
   } finally {

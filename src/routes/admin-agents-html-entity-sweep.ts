@@ -3,7 +3,10 @@
 // One-off cleanup of HTML codes («G&#229;rd», «&lt;p&gt;Vi selger…») stored in
 // `agents.description` and `agent_knowledge.about`. They came from scraped
 // pages whose codes an older decoder did not know. 2026-12-22: 39 of 1721
-// descriptions in GET /api/marketplace/agents.
+// descriptions in GET /api/marketplace/agents. Six more end inside a tag the
+// scrape cut off («… <link rel='stylesheet' id=…»); that tail goes too. Text
+// that is page code (CSS, scripts, templates) is not for this route:
+// POST /admin/agents/description-code-artifact-sweep empties it.
 //
 // Readers no longer depend on this: readableProse decodes where rows are read
 // (marketplace-registry rowToAgent, knowledge-service getKnowledge), and

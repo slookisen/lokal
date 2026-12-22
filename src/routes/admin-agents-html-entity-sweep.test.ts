@@ -115,6 +115,7 @@ export async function runAdminAgentsHtmlEntitySweepTests(opts: { log?: boolean }
       add("j-corrected", { about: CODED });
       add("k-clean", { description: "Egg & honning, 5 < 10 kg.", about: "Vi &unknownthing; selger." });
       add("l-name", { name: "Selma Kafe &amp; Konditori" });
+      add("m-cut-tag", { description: "Findal Gård | Et godt sted å være <link rel='stylesheet' id='wp-mediaelement-css' href='https://x" });
       db.prepare(
         `INSERT INTO agent_knowledge_audit (id, agent_id, field_name, old_value, new_value, changed_by, changed_at, notes)
          VALUES ('audit-1', 'j-corrected', 'about', 'x', ?, 'admin', datetime('now'), 'content-correction-20261201: rettet')`,
@@ -128,20 +129,21 @@ export async function runAdminAgentsHtmlEntitySweepTests(opts: { log?: boolean }
       const before = dump(db);
       const dry = await post(router, {}, key);
       eq([dry.status, dry.body.dry_run, dump(db) === before], [200, true, true], "b1: dry run by default, nothing written");
-      eq(dry.body.description.counts, { would_write: 5, skipped_claimed: 2, skipped_curated: 2 }, "b2: description counts");
+      eq(dry.body.description.counts, { would_write: 6, skipped_claimed: 2, skipped_curated: 2 }, "b2: description counts");
       eq(dry.body.about.counts, { would_write: 3, skipped_claimed: 2, skipped_curated: 3 }, "b3: about counts");
       const item = dry.body.description.results.find((r: any) => r.agent_id === "a-both");
       eq([item.outcome, item.old_value_preview.includes("&#229;"), item.new_value_preview.includes("på Torget")], ["would_write", true, true], "b4: the preview shows the change");
       eq(dry.body.names_with_codes, [{ agent_id: "l-name", name: "Selma Kafe &amp; Konditori", decoded: "Selma Kafe & Konditori" }], "f1: a name with a code is reported");
-      eq([dry.body.scanned, dry.body.description.candidates, dry.body.about.candidates], [12, 9, 8], "b5: scan size and candidates");
+      eq([dry.body.scanned, dry.body.description.candidates, dry.body.about.candidates], [13, 10, 8], "b5: scan size and candidates");
 
       // c, d, e: apply
       const run = await post(router, { apply: true, reason: "test" }, key);
       eq([run.status, run.body.dry_run], [200, false], "c1: apply");
-      eq(run.body.description.counts, { written: 5, skipped_claimed: 2, skipped_curated: 2 }, "c2: description outcomes");
+      eq(run.body.description.counts, { written: 6, skipped_claimed: 2, skipped_curated: 2 }, "c2: description outcomes");
       eq(run.body.about.counts, { written: 3, skipped_claimed: 2, skipped_curated: 3 }, "c3: about outcomes");
       eq(values(db, "a-both"), [DECODED, "Liamyrane 6\n5132 Nyborg\n&lt;o&k>"], "c4: codes decoded, coded tags removed, no «<» that opens a tag is stored");
       eq(values(db, "b-no-knowledge"), [DECODED, null], "c5: a row without agent_knowledge");
+      eq(values(db, "m-cut-tag"), ["Findal Gård | Et godt sted å være", null], "c5b: a tag cut off at the end is removed, the text before it stays");
       eq(values(db, "c-only-code"), ["", null], "e1: nothing but codes → description '' and about NULL");
       eq([values(db, "d-claimed"), values(db, "e-verified")], [[CODED, CODED], [CODED, CODED]], "d1: a claimed profile is never written (claimed_at, verified claim)");
       eq(values(db, "f-pending"), [DECODED, null], "d2: a pending claim is no lock");
@@ -154,7 +156,7 @@ export async function runAdminAgentsHtmlEntitySweepTests(opts: { log?: boolean }
       const audit = db.prepare("SELECT field_name, old_value, new_value, changed_by, notes FROM agent_knowledge_audit WHERE agent_id = 'a-both' ORDER BY field_name DESC").all();
       eq(audit.map((r: any) => [r.field_name, r.old_value, r.new_value, r.changed_by]), [["description", CODED, DECODED, "system"], ["about", CODED_TAGS, "Liamyrane 6\n5132 Nyborg\n&lt;o&k>", "system"]], "c6: one audit row per field, with the full old value");
       eq(audit.every((r: any) => r.notes === `${run.body.batch_tag}: test`), true, "c7: … tagged with the batch and the reason");
-      eq(db.prepare("SELECT COUNT(*) AS n FROM agent_knowledge_audit").get().n, 1 + 8, "c8: no audit row for a row that was not written");
+      eq(db.prepare("SELECT COUNT(*) AS n FROM agent_knowledge_audit").get().n, 1 + 9, "c8: no audit row for a row that was not written");
 
       // g: second run
       const after = dump(db);
