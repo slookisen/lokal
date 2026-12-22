@@ -3507,12 +3507,15 @@ export function applyAgentBrregContact(
       isCurated: addressCuratedLocked,
     });
   // dev-request 2026-11-08-rfb-adresse-skriveveier-respekterer-admin-retting:
-  // never upgrade an address a person corrected with content-correction (the
-  // fill of an EMPTY column below is unchanged; provenance is still added).
-  const roadOnlyAdminCorrected = roadOnlyEligible && adminCorrectedAddressBlocks(db, agentId, addressVal);
-  if (roadOnlyAdminCorrected && opts.report) opts.report.addressSkippedReason = ADMIN_CORRECTED;
-  const roadOnlyCorrectFrom = roadOnlyEligible && !roadOnlyAdminCorrected ? kRow!.address! : null;
-  const addressWouldFillColumn = !!addressVal && (addressColumnBlank || roadOnlyCorrectFrom !== null);
+  // never upgrade an address a person corrected with content-correction, and
+  // (dev-request 2026-12-22-rfb-feil-adresser-fra-navnesok) never fill one that
+  // was removed there. Provenance is still added in both cases.
+  const addressAdminCorrected =
+    !!addressVal && (addressColumnBlank || roadOnlyEligible) && adminCorrectedAddressBlocks(db, agentId, addressVal);
+  if (addressAdminCorrected && opts.report) opts.report.addressSkippedReason = ADMIN_CORRECTED;
+  const roadOnlyCorrectFrom = roadOnlyEligible && !addressAdminCorrected ? kRow!.address! : null;
+  const addressWouldFillColumn =
+    !!addressVal && !addressAdminCorrected && (addressColumnBlank || roadOnlyCorrectFrom !== null);
   // dev-request 2026-11-30 (point 6): never re-fill the number an admin
   // removed with content-correction (provenance is still added).
   const phoneAdminRemoved = !!phoneVal && adminRemovedPhoneBlocks(db, agentId, phoneVal);
@@ -3581,7 +3584,8 @@ export function applyAgentBrregContact(
     // never stamped on a no-op call — same @now already bound to updated_at.
     let addressColumnWritten = false;
     let phoneColumnWritten = false;
-    if (addressVal) {
+    // Checked again inside the transaction, like the owner lock above.
+    if (addressVal && !addressAdminCorrected && !adminCorrectedAddressBlocks(db, agentId, addressVal)) {
       // W40 write guards: also matches the exact road-designation-only value
       // decided above (re-checked here, so a concurrent change is never
       // overwritten).

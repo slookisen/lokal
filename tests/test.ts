@@ -1788,8 +1788,12 @@ const _brregVerifySlice1Promise: Promise<void> = (async () => {
 // accepted when the company is demonstrably the producer's own.
 console.log("── brreg-address-guard: checkBrregNameHitAddress unit tests ──");
 {
-  const { checkBrregNameHitAddress } = require("../src/services/brreg-address-guard") as
+  const guardMod = require("../src/services/brreg-address-guard") as
     typeof import("../src/services/brreg-address-guard");
+  // The place rules are tested on a hit with the producer's exact, unique name;
+  // the name rules have their own cases below.
+  const checkBrregNameHitAddress = (i: import("../src/services/brreg-address-guard").BrregAddressGuardInput) =>
+    guardMod.checkBrregNameHitAddress({ hitNameConfidence: 1, hitExactTies: 1, ...i });
   const snill = checkBrregNameHitAddress({
     producerOrgNr: null, producerPostal: "5430", producerCity: "Bergen",
     hitOrgNr: "920331076", hitPostal: "2609", hitPoststed: "Lillehammer",
@@ -1836,9 +1840,26 @@ console.log("── brreg-address-guard: checkBrregNameHitAddress unit tests ─
   assertEq(checkBrregNameHitAddress({
     producerOrgNr: "123", hitOrgNr: "123", producerCity: "Bergen", hitPostal: "2609", hitPoststed: "Lillehammer",
   }).accept, false, "brreg-guard: a short/invalid org.nr never counts as a link");
+  // dev-request 2026-12-22-rfb-feil-adresser-fra-navnesok: a name is not enough
+  // on its own, and only the exact, unique name counts at all.
+  const noPlace = checkBrregNameHitAddress({ hitOrgNr: "920331076", hitPostal: "2609", hitPoststed: "Lillehammer" });
+  assertEq(noPlace.accept, false, "brreg-guard: producer with no place on record -> nothing to check against -> rejected");
+  assertEq(noPlace.reason, "no_producer_location", "brreg-guard: no place on record reason is no_producer_location");
+  const samePlace = { producerPostal: "5430", producerCity: "Bremnes", hitPostal: "5430", hitPoststed: "Bremnes" };
+  for (const [extra, reason, label] of [
+    [{ hitNameConfidence: 0.95 }, "name_not_exact", "same first word + same postal code is another company"],
+    [{ hitNameConfidence: undefined }, "name_not_exact", "a caller that does not say how well the name matched"],
+    [{ hitExactTies: 2 }, "name_ambiguous", "two companies with the exact name"],
+    [{ hitExactTies: undefined }, "name_ambiguous", "a caller that does not say whether the name is unique"],
+  ] as const) {
+    const v = checkBrregNameHitAddress({ ...samePlace, ...extra });
+    assertEq(v.accept, false, `brreg-guard: rejected — ${label}`);
+    assertEq(v.reason, reason, `brreg-guard: rejection reason is ${reason} — ${label}`);
+  }
+  assertEq(checkBrregNameHitAddress(samePlace).accept, true, "brreg-guard: control — exact, unique name and same postal code is accepted");
   assertEq(checkBrregNameHitAddress({
-    hitOrgNr: "920331076", hitPostal: "2609", hitPoststed: "Lillehammer",
-  }).reason, "no_producer_location", "brreg-guard: producer with no place on record has nothing to contradict");
+    producerOrgNr: "920331076", hitOrgNr: "920331076", hitNameConfidence: 0.95, hitExactTies: 3,
+  }).reason, "org_nr_linked", "brreg-guard: linked org.nr is accepted whatever the name score");
   {
     const { fylkerStrictlyEqual } = require("../src/services/norway-fylke") as
       typeof import("../src/services/norway-fylke");
