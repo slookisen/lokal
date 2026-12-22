@@ -15,6 +15,9 @@
  *       the manifest, the compressed copies are the same file, the same names
  *       from the same sources, and the small set stays under its weight limit.
  *
+ *   m8  one search at a time, and a cleared one never comes back; what waits
+ *       for a part of the page to be seen asks for no share of its height.
+ *
  * Exported runKart3dTests({log}) -> TestSummary; wired into tests/test.ts.
  * Standalone: npx tsx src/kart3d/kart3d.test.ts
  */
@@ -35,8 +38,8 @@ export interface TestSummary {
  * budget is 600 kB before it can be used and 1.5 MB in all (AK4), and the map
  * comes after the first and within the second.
  */
-const SMALL_LIMIT = 450_000;
-const LARGE_LIMIT = 1_050_000;
+const SMALL_LIMIT = 600_000;
+const LARGE_LIMIT = 1_200_000;
 
 export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<TestSummary> {
   const log = opts.log ?? false;
@@ -144,6 +147,8 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
     let undrawn = 0; // how many frames in a row had nothing to draw
     const queue = drive(2, 1, 60, (_r, _t, drawn) => { undrawn = drawn ? 0 : undrawn + 1; return undrawn === 0 || undrawn === 2 ? 0.42 : 0.01; });
     ok(queue.slow === 1, "m4i: a slow graphics card that still finishes older drawings while nothing is drawn is not taken for a browser", queue);
+    const longQueue = drive(2, 1, 60, (_r, _t, drawn) => { undrawn = drawn ? 0 : undrawn + 1; return undrawn === 0 || undrawn === 1 || undrawn === 3 ? 0.42 : 0.01; });
+    ok(longQueue.slow === 1, "m4l: nor when the queue is so long that the third gap is still long", longQueue);
     // However many frames it holds back, also when it lets go in the middle of the test for it.
     const held = Array.from({ length: 60 }, (_, n) => { let left = n + 1; return drive(2, 1, n + 40, (_r, t) => (t > 5 && left-- > 0 ? 1 : 1 / 60)); });
     ok(held.every((d) => d.slow === 0 && d.end === 2), "m4h: a browser that holds the page to one frame a second (behind another window) is waited for", held.map((d, n) => [n + 1, d.slow, d.end]).filter(([, slow, end]) => slow || end !== 2));
@@ -159,13 +164,51 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
     ok(gaveUp === 0, "m4k: a sign that the browser holds back wipes out an earlier sign of a slow machine", gaveUp);
 
     // ── m5 ──
+    // ── m8: the waits ──
+    {
+      const { oneAtATime, whenInView } = require("./vente.js");
+      const said: boolean[] = [];
+      const asking = oneAtATime((busy: boolean) => said.push(busy));
+      const first = asking.start();
+      const second = asking.start();
+      ok(first.signal.aborted && !second.signal.aborted && !asking.is(first) && asking.is(second), "m8a: a new search drops the one under way");
+      asking.done(first);
+      ok(said.at(-1) === true && asking.is(second), "m8b: the dropped one's end changes nothing");
+      asking.stop();
+      ok(second.signal.aborted && !asking.is(second) && said.at(-1) === false, "m8c: cleared: the answer under way is dropped, and nothing is waited for");
+      const third = asking.start();
+      asking.done(third);
+      ok(!third.signal.aborted && !asking.is(third) && said.at(-1) === false, "m8d: an answered search is done");
+      ok(/function reset\(\) \{\s*asking\.stop\(\);/.test(fs.readFileSync(path.join(__dirname, "forside.js"), "utf8")), "m8g: the front page drops the search under way when it is cleared");
+      const real = (globalThis as any).IntersectionObserver;
+      let made: any = null;
+      (globalThis as any).IntersectionObserver = class {
+        gone = false; element: unknown;
+        constructor(public seen: (entries: any[], watcher: any) => void, public options: any = {}) { made = this; }
+        observe(element: unknown) { this.element = element; }
+        disconnect() { this.gone = true; }
+      };
+      try {
+        let ran = 0;
+        const element = {};
+        whenInView(element, () => ran++);
+        const margins = String(made.options.rootMargin ?? "0px").match(/-?\d+(?=%|px)/g)!.map(Number);
+        ok(made.element === element && !made.options.threshold && margins.every((m: number) => m <= 0 && m > -50), "m8e: any part of it, in the inner half of the window or more", made.options);
+        made.seen([{ isIntersecting: false }], made);
+        const early = ran;
+        made.seen([{ isIntersecting: true }], made);
+        ok(early === 0 && ran === 1 && made.gone, "m8f: runs once, when it is seen", { early, ran });
+      } finally { (globalThis as any).IntersectionObserver = real; }
+    }
+
     const { buildKart3d } = require("./build.js") as { buildKart3d: (dir: string) => any };
     const { KART3D_URL_PREFIX } = require("../services/rfb-kart-filer") as typeof import("../services/rfb-kart-filer");
     const dir = path.join(out, "ut");
     const manifest = buildKart3d(dir);
     const names = Object.keys(manifest.files);
-    ok(names.length === 10 && names.every((n) => /^[a-z0-9-]+-[A-Z0-9]{8}\.(js|bin|webp)$/.test(n)) && !!manifest.files[manifest.entries.kart] && !!manifest.files[manifest.entries.tre],
-      "m5a: ten files, each with a hash in its name, and the entry is one of them", names);
+    const PAGE_FILES = ["norge-bred.webp", "norge-hoy.webp", "bord-bred.webp", "bord-hoy.webp", "familjen.woff2"];
+    ok(names.every((n) => /^[a-z0-9-]+-[A-Za-z0-9]{8}\.(js|bin|webp|woff2)$/.test(n)) && ["forside", "tre", ...PAGE_FILES].every((e) => !!manifest.files[manifest.entries[e]]),
+      "m5a: every file has a hash in its name, and the entries (the page's script, the pictures, the typeface) are among them", { names, entries: manifest.entries });
     const onDisk = fs.readdirSync(dir).filter((f) => f !== "manifest.json").sort();
     const expected = names.flatMap((n) => [n, ...(manifest.files[n].br ? [`${n}.br`, `${n}.gz`] : [])]).sort();
     ok(JSON.stringify(onDisk) === JSON.stringify(expected), "m5b: the folder holds the files of the manifest and nothing else", onDisk);
@@ -181,9 +224,11 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
     ok(scripts.some((n) => bytes(n).includes("SPDX-License-Identifier: MIT")), "m5f: three.js keeps its licence notice");
     const sent = (n: string) => manifest.files[n].br ?? manifest.files[n].bytes;
     const weigh = (skip: RegExp) => names.filter((n) => !skip.test(n)).reduce((sum, n) => sum + sent(n), 0);
-    const small = weigh(/^(hoyde-2048|normal-4096|maske-2048|tre-)/);
-    const large = weigh(/^(hoyde-1024|normal-2048|maske-1024|tre-)/);
-    ok(small < SMALL_LIMIT && large < LARGE_LIMIT, `m5g: the map weighs ${Math.round(small / 1000)} kB on a phone and ${Math.round(large / 1000)} kB on a computer, within the limits`, { small, large });
+    const small = weigh(/^(hoyde-2048|normal-4096|maske-2048|tre-|norge-bred|bord-bred)/);
+    const large = weigh(/^(hoyde-1024|normal-2048|maske-1024|tre-|norge-hoy|bord-hoy)/);
+    ok(small < SMALL_LIMIT && large < LARGE_LIMIT, `m5g: the map and the front page's pictures weigh ${Math.round(small / 1000)} kB on a phone and ${Math.round(large / 1000)} kB on a computer, within the limits`, { small, large });
+    const asked = /for \(const page of (\[[^\]]+\])\) if \(!map\.entries/.exec(fs.readFileSync(path.join(__dirname, "../../scripts/build-dist.js"), "utf8"))?.[1] ?? "[]";
+    ok(JSON.parse(asked).length > 0 && JSON.parse(asked).every((page: string) => /\.js$/.test(manifest.entries[page] ?? "")), "m5j: the pages the production build asks for are packed", asked);
     const second = buildKart3d(path.join(out, "igjen"));
     ok(JSON.stringify(second) === JSON.stringify(manifest), "m5h: the same sources give the same names, so an unchanged file is never fetched again");
   } catch (e) {

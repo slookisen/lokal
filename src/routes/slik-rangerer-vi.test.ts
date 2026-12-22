@@ -250,7 +250,7 @@ const OA_WEB_SEARCH = ["discoverExperiences(", "searchPublishedExperiences(", "r
 /** Every file where a search function of the page is called, with the functions it is called by name. */
 const SEARCH_CALLERS: Array<[string, string[]]> = [
   ["routes/mcp.ts", RFB_SEARCH], ["routes/a2a.ts", RFB_SEARCH], ["routes/marketplace.ts", RFB_SEARCH], ["routes/seo.ts", RFB_SEARCH],
-  ["services/rfb-sok-search.ts", RFB_SEARCH], ["routes/rfb-webmcp.ts", RFB_SEARCH], ["routes/rfb-kart.ts", RFB_SEARCH],
+  ["services/rfb-sok-search.ts", RFB_SEARCH], ["routes/rfb-webmcp.ts", RFB_SEARCH], ["routes/rfb-kart.ts", RFB_SEARCH], ["services/rfb-samtale.ts", RFB_SEARCH],
   ["routes/experiences-mcp.ts", OA_SEARCH], ["routes/experiences-a2a.ts", OA_SEARCH], ["routes/opplevelser.ts", OA_SEARCH],
   ["routes/experiences-seo.ts", OA_WEB_SEARCH],
   ["routes/opplevagent-webmcp.ts", OA_WEB_SEARCH],

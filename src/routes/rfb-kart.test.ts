@@ -257,7 +257,9 @@ export async function runRfbKartTests(opts: { log?: boolean } = {}): Promise<Tes
       __setDbForTesting(db2 as any);
       __initSchemaForTesting(db2 as any);
       (marketplaceRegistry as any).invalidateCache?.();
-      ok(kart.mapPointsAnswer(now) !== before && JSON.parse(kart.mapPointsAnswer(now).json.toString("utf8")).count === 0, "k3d: another database never gets the first one's points");
+      const other = kart.mapPointsAnswer(now);
+      const text = other.json.toString("utf8");
+      ok(other !== before && JSON.parse(text).count === 0, "k3d: another database never gets the first one's points", { rebuilt: other !== before, answer: text.slice(0, 300) });
     } finally {
       __setDbForTesting(db as any);
       (marketplaceRegistry as any).invalidateCache?.();
