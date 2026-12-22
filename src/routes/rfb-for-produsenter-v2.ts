@@ -19,6 +19,7 @@ import type { DailyConversation } from "../services/rfb-samtale";
 import { serializeJsonForScript } from "../services/safe-script-json";
 import { SELGER_AI_SJEKK_TEXTS as SJEKK, SELGER_PROFILE_REQUEST_TEXTS } from "./rfb-ai-sjekk";
 import { RFB_KART_POINTS_PATH } from "./rfb-kart";
+import { sidemaalingAddress } from "./rfb-sidemaaling";
 import { esc, fill, nyeForsiderCss, picture } from "./rfb-nye-forsider-grunn";
 import { I_DRIFT, KJOPER_TEKST, PRODUSENT_TEKST as B } from "./rfb-nye-forsider-tekster";
 
@@ -52,7 +53,7 @@ export function renderForProdusenterV2Top(i: ForProdusenterV2Input): string {
       missingLead: SJEKK.missingLead, missing: SJEKK.missing, notFound: SJEKK.notFound,
       B16: B.B16, K23: KJOPER_TEKST.K23, K24: KJOPER_TEKST.K24,
     },
-    adresser: { finn: FIND_MATCH_PATH, sjekk: i.aiSjekk ? AI_SJEKK_PATH : null, punkter: RFB_KART_POINTS_PATH, tredje: script !== null },
+    adresser: { finn: FIND_MATCH_PATH, sjekk: i.aiSjekk ? AI_SJEKK_PATH : null, punkter: RFB_KART_POINTS_PATH, tredje: script !== null, maaling: sidemaalingAddress() },
   };
   const c = i.conversation;
   const check = `<section class="p2-topp" id="gard" data-p2="sjekk">

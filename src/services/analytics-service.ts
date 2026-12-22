@@ -32,6 +32,7 @@ import {
   type HumanReferralRow,
   type HumanReferralPattern,
 } from "./human-referrals";
+import { deleteOldReports } from "./rfb-sidemaaling";
 
 // Moved to human-referrals.ts (pure, worker-safe); re-exported so every
 // existing import from analytics-service keeps working.
@@ -963,6 +964,7 @@ export class AnalyticsService {
     // as page views — delete-only (no rollup table for this one, see
     // pruneAnalyticsMcpCalls's own doc comment).
     const mcpCallsResult = pruneAnalyticsMcpCalls(ctx.daysKept, false);
+    try { deleteOldReports(getDb()); } catch (err) { console.error("[analytics] old page reports not deleted:", err); }
 
     // Reclaim WAL space — mirrors the /ops/prune route.
     try { getDb().pragma("wal_checkpoint(TRUNCATE)"); } catch { /* non-fatal */ }
@@ -998,6 +1000,7 @@ export class AnalyticsService {
     const avResult = await rollupAndPruneAgentViewsAsync(ctx.daysKept, 7, false);
     await new Promise<void>((resolve) => setImmediate(resolve));
     const mcpCallsResult = pruneAnalyticsMcpCalls(ctx.daysKept, false);
+    try { deleteOldReports(getDb()); } catch (err) { console.error("[analytics] old page reports not deleted:", err); }
 
     try { getDb().pragma("wal_checkpoint(PASSIVE)"); } catch { /* non-fatal */ }
 

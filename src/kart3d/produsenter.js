@@ -3,6 +3,7 @@
 // the still picture, and flies to the farm on the map. It holds no words: they come from the page's #p2-tekst.
 import { calm, fit, later, narrow, storePause, storedPause } from "./felles.js";
 import { readCard } from "./kortet.js";
+import { report } from "./maaling.js";
 import { choose } from "./navn.js";
 import { oneAtATime } from "./vente.js";
 import { fill } from "./ord.js";
@@ -331,6 +332,7 @@ async function openTheField() {
 let begin;
 const started = new Promise((resolve) => { begin = resolve; });
 later(() => begin(openTheField()));
+report(adresser.maaling, "produsenter", () => stage.dataset.bilde);
 if (adresser.sjekk) {
   input.addEventListener("focus", openMap, { once: true });
   // Back from the seller page: the card stands where it was.

@@ -172,6 +172,23 @@ Menyen, spørsmålene og svarene under er som før. Sett 0 for å se dagens side
 - Toppen følger «Produsentløftet» (`PRODUSENTLOFTET_ENABLED`) og sjekken på `/selger`
   (`RFB_AI_SJEKK_ENABLED`). Er sjekken av, går feltet til `/selger`.
 
+### Åpen for en andel av de besøkende
+
+De to bryterne kan også settes til `10`, `50` eller `100` prosent. Alt annet enn det, `1` og
+`true` er av. Samme adresse får samme side hver gang, uten informasjonskapsel. Kjente roboter og
+AI-assistenter får dagens side til den er åpen for alle.
+
+På din egen maskin er du alltid én og samme besøkende, så du får enten den ene eller den andre.
+Hvem som får hva, prøves i `src/routes/rfb-andel-og-maaling.test.ts`.
+
+### Den anonyme målingen
+
+`RFB_SIDEMAALING_ENABLED` (på her, av i drift) lar hver av de to sidene sende én melding per besøk:
+om 3D-bildet eller stillbildet ble vist, og hvor raskt siden kunne brukes. Det som lagres, er
+et tall per dag og type nettleser i `rfb_sidemaaling_daily`. Ingen id, ingen IP-adresse.
+Tallene, og sammenligningen av de to gruppene, leses på
+`/admin/analytics/rfb-nye-forsider?dager=14` med admin-nøkkelen.
+
 ## WebMCP-forsøket (søkeverktøy på nettsiden)
 
 `RFB_WEBMCP_ENABLED=1` står i «UNDER TEST»-blokken (av i prod; Daniel slår det

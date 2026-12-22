@@ -1,11 +1,16 @@
 /**
  * The two new pages of Rett fra Bonden (A2A dev-request
  * 2026-12-22-rfb-nye-forsider-kjopere-og-produsenter), each behind its own
- * switch, off unless the environment says "1" or "true"; read fresh on every
- * call.
+ * switch, off by default and read fresh on every call.
  *
  *  RFB_FORSIDE_V3_ENABLED          the front page for buyers, «/» (Norwegian only)
  *  RFB_FOR_PRODUSENTER_V2_ENABLED  the page for producers, «/for-produsenter»
+ *  RFB_SIDEMAALING_ENABLED         the two pages tell, without saying who, whether the 3D picture was shown
+ *                                  and how soon the page could be used (S5 part 3, routes/rfb-sidemaaling.ts)
+ *
+ * The first two may hold a share of the visitors (S5 part 2): «10», «50» or
+ * «100» per cent. «1» and «true» are everybody, as for every other switch;
+ * anything else is nobody. Who is in the share: rfb-andel.ts.
  *
  * Both pages draw the same map of Norway. What the map needs (routes/rfb-kart.ts:
  * the points, the map search and the packed 3D files) answers only while at
@@ -37,21 +42,29 @@ export function isNyeForsiderPreview(): boolean {
 
 export const RFB_FORSIDE_V3_FLAG = "RFB_FORSIDE_V3_ENABLED";
 export const RFB_FOR_PRODUSENTER_V2_FLAG = "RFB_FOR_PRODUSENTER_V2_ENABLED";
+export const RFB_SIDEMAALING_FLAG = "RFB_SIDEMAALING_ENABLED";
 
 function on(env: NodeJS.ProcessEnv, name: string): boolean {
   const v = (env[name] || "").trim().toLowerCase();
   return v === "1" || v === "true";
 }
 
-export function isRfbForsideV3Enabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return on(env, RFB_FORSIDE_V3_FLAG) || isNyeForsiderPreview();
+export type NewPageFlag = typeof RFB_FORSIDE_V3_FLAG | typeof RFB_FOR_PRODUSENTER_V2_FLAG;
+export type Share = 0 | 10 | 50 | 100;
+
+/** How many of a hundred visitors the page is open to. A value nobody has agreed on opens it to nobody. */
+export function newPageShare(flag: NewPageFlag, env: NodeJS.ProcessEnv = process.env): Share {
+  if (on(env, flag)) return 100;
+  const v = (env[flag] || "").trim();
+  return v === "10" ? 10 : v === "50" ? 50 : v === "100" ? 100 : 0;
 }
 
-export function isRfbForProdusenterV2Enabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return on(env, RFB_FOR_PRODUSENTER_V2_FLAG) || isNyeForsiderPreview();
-}
-
-/** The map's routes and files: on while a page that draws the map is on. */
+/** The map's routes and files: on while a page that draws the map is on for anybody. */
 export function isRfbKartEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return isRfbForsideV3Enabled(env) || isRfbForProdusenterV2Enabled(env);
+  return newPageShare(RFB_FORSIDE_V3_FLAG, env) > 0 || newPageShare(RFB_FOR_PRODUSENTER_V2_FLAG, env) > 0 || isNyeForsiderPreview();
+}
+
+/** The pages' own report. Not in the preview: those visits are ours. */
+export function isRfbSidemaalingEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return on(env, RFB_SIDEMAALING_FLAG) && !isNyeForsiderPreview();
 }
