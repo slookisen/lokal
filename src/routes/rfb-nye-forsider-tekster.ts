@@ -77,7 +77,7 @@ export const FILM_TEKST = {
   F2: "Hvem lager ost nær Undredal?",
   F3: "AI-assistenten din spør Rett fra Bonden.",
   F4: "Ingen kan betale for å komme foran.",
-  F5: "Så tar du kontakt rett med gården.",
+  F5: "Så tar du kontakt med gården.",
   F6: "Gratis å bruke. Ingen konto.",
   F7: "Du lager maten. Men blir du funnet når kunden spør en AI-assistent?",
   F8: "Hvem selger honning nær Melhus?",
