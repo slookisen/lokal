@@ -1197,6 +1197,32 @@ function okStatus(s: number): boolean {
   return s >= 200 && s < 300;
 }
 
+/**
+ * The owner's own address / postal code, when PUT /agents/:id/knowledge dropped
+ * it because an admin had corrected or removed the stored one
+ * (services/admin-corrected-address.ts). That route sees the shared admin key,
+ * not the owner; content-correction is the way in for an owner's new address,
+ * and its audit row takes over the protection. Returns "" when the value is
+ * stored, else the reason — the caller then fails the request and locks
+ * nothing (dev-request 2026-12-22-rfb-feil-adresser-fra-navnesok).
+ */
+async function writeOwnerPlace(call: AdminCall, r: ChangeRequestRow, changes: Record<string, string>, now: Date): Promise<string> {
+  const address = (changes.address ?? dbValue("rfb", r.target_id, "address") ?? "").trim();
+  const res = await call("POST", "/admin/agents/content-correction?apply=1", {
+    reason: `cs-change-request ${r.id}: eierens egen endring`,
+    items: [{
+      agent_id: r.target_id,
+      field: "address",
+      ...(address ? { text: address } : { remove: true }),
+      ...(changes.postalCode !== undefined ? { postal_code: changes.postalCode.trim() } : {}),
+    }],
+  }).catch(FAILED_CALL);
+  const outcome = res.json?.results?.[0]?.outcome;
+  const stored = okStatus(res.status) && (outcome === "written" || outcome === "skipped_unchanged");
+  addStep(r.id, "write_owner_place", stored, { status: res.status, outcome: outcome ?? null, detail: res.json?.results?.[0]?.detail ?? null }, now);
+  return stored ? "" : ` adresse avvist (${outcome ?? `HTTP ${res.status}`})`;
+}
+
 const FAILED_CALL = (e: any): HttpResult => ({ status: 0, body: String(e?.message ?? e), json: null, location: null });
 
 /**
@@ -1337,9 +1363,14 @@ async function executeProfileUpdate(r: ChangeRequestRow, deps: ExecDeps): Promis
       ).catch(FAILED_CALL);
       const skipped = res.json?.skipped;
       const phoneRefused = route === "knowledge" && changes.phone !== undefined && res.json?.phone_write && res.json.phone_write.allowed === false;
-      const ok = okStatus(res.status) && !(Array.isArray(skipped) && skipped.length > 0) && !phoneRefused;
+      let ok = okStatus(res.status) && !(Array.isArray(skipped) && skipped.length > 0) && !phoneRefused;
+      let placeRefused = "";
+      if (ok && route === "knowledge" && (res.json?.address_rejected_reason || res.json?.postal_code_rejected_reason)) {
+        placeRefused = await writeOwnerPlace(call, r, changes, now);
+        ok = !placeRefused;
+      }
       addStep(r.id, `write_${route}`, ok, { status: res.status, fields: Object.keys(body), skipped: skipped ?? null, phone_write: res.json?.phone_write ?? null }, now);
-      if (!ok) failures.push(`${route}: HTTP ${res.status}${skipped ? ` skipped=${JSON.stringify(skipped)}` : ""}${phoneRefused ? " telefon avvist" : ""}`);
+      if (!ok) failures.push(`${route}: HTTP ${res.status}${skipped ? ` skipped=${JSON.stringify(skipped)}` : ""}${phoneRefused ? " telefon avvist" : ""}${placeRefused}`);
     }
     if (failures.length === 0) {
       for (const f of Object.keys(changes)) {

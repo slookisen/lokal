@@ -404,6 +404,67 @@ export function runCsChangeRequestsTests(opts: { log?: boolean } = {}): Promise<
         eq(R(ru.id).status, "verified", "cqr7: …verified once the surfaces answer and show the value");
       }
 
+      // ── the owner's own address after an admin removed or corrected one ─
+      // (dev-request 2026-12-22-rfb-feil-adresser-fra-navnesok), through the
+      // REAL knowledge, content-correction and curated-fields routes.
+      {
+        const prevKey = process.env.ADMIN_KEY;
+        process.env.ADMIN_KEY = "test-admin-key";
+        const mp = (require("../routes/marketplace") as any).default;
+        const cc = (require("../routes/admin-agents-content-correction") as any).default;
+        let ccDown = false;
+        const realCall: import("./cs-change-requests").AdminCall = (method, path, body) =>
+          new Promise((resolve) => {
+            const isCc = path.startsWith("/admin/agents/content-correction");
+            if (isCc && ccDown) return resolve({ status: 503, body: "", json: null, location: null });
+            const [sub, qs] = path.slice(isCc ? "/admin/agents/content-correction".length : "/api/marketplace".length).split("?");
+            const headers: Record<string, string> = { "x-admin-key": "test-admin-key", host: "rettfrabonden.com", "content-type": "application/json" };
+            const req: any = { method, url: sub || "/", originalUrl: path, path: sub || "/", query: Object.fromEntries(new URLSearchParams(qs ?? "")), body: body ?? {}, headers, params: {}, ip: "127.0.0.1", get: (n: string) => headers[n.toLowerCase()], header: (n: string) => headers[n.toLowerCase()] };
+            const res: any = { statusCode: 200, setHeader() {}, getHeader() {}, set() { return this; }, header() { return this; },
+              status(c: number) { this.statusCode = c; return this; },
+              json(b: any) { resolve({ status: this.statusCode, body: JSON.stringify(b), json: b, location: null }); return this; },
+              send(b: any) { resolve({ status: this.statusCode, body: String(b), json: null, location: null }); return this; } };
+            (isCc ? cc : mp).handle(req, res, (e: any) => resolve({ status: e ? 500 : 404, body: String(e ?? "fell through"), json: null, location: null }));
+          });
+        const place = (id: string) => db.prepare("SELECT address, postal_code, curated_fields FROM agent_knowledge WHERE agent_id = ?").get(id) as any;
+        const correct = (id: string, item: Record<string, unknown>) =>
+          realCall("POST", "/admin/agents/content-correction?apply=1", { reason: "test", items: [{ agent_id: id, field: "address", ...item }] });
+        const ask = async (id: string, changes: Record<string, string>) => {
+          const th = mkThread("rfb", `post@${id}.no`);
+          const c = create({ targetId: id, threadId: th, requesterEmail: `post@${id}.no`, changes });
+          await cq.runCsChangeRequests({ adminCall: realCall, publicFetch });
+          return R(c.ok && !c.dryRun ? c.request.id : "");
+        };
+        const locked = (id: string) => Object.keys(JSON.parse(place(id).curated_fields || "{}")).sort();
+        try {
+          for (const id of ["eieradr-a", "eieradr-b", "eieradr-c", "eieradr-d"]) {
+            insAgent.run(id, `Gård ${id}`, `post@${id}.no`, `https://${id}.no`, `key-${id}`);
+            db.prepare("INSERT INTO agent_knowledge (agent_id, address, postal_code, email) VALUES (?, 'Feilgata 1', '0150', ?)").run(id, `post@${id}.no`);
+          }
+          await correct("eieradr-a", { remove: true, postal_code: "4233" });
+          const auto = await realCall("PUT", "/api/marketplace/agents/eieradr-a/knowledge", { address: "Gjettgata 2", dataSource: "auto" });
+          eq([auto.json?.address_rejected_reason, place("eieradr-a").address], ["admin_corrected", null], "cqa1: control — an automatic writer is still refused");
+          let row = await ask("eieradr-a", { address: "Eiervegen 7", postalCode: "4234" });
+          eq([["executed", "verified"].includes(row.status), place("eieradr-a").address, place("eieradr-a").postal_code, locked("eieradr-a")],
+            [true, "Eiervegen 7", "4234", ["address", "postal_code"]], "cqa2: removed address — the owner's own address and postal code are stored, then locked");
+          await correct("eieradr-b", { text: "Rettgata 3", postal_code: "4233" });
+          row = await ask("eieradr-b", { address: "Eiervegen 8" });
+          eq([["executed", "verified"].includes(row.status), place("eieradr-b").address, place("eieradr-b").postal_code], [true, "Eiervegen 8", "4233"], "cqa3: corrected address — the owner's own address replaces it");
+          await correct("eieradr-c", { remove: true, postal_code: "4233" });
+          row = await ask("eieradr-c", { postalCode: "4235" });
+          eq([["executed", "verified"].includes(row.status), place("eieradr-c").address, place("eieradr-c").postal_code], [true, null, "4235"], "cqa4: only the postal code asked for — written, the removed address stays empty");
+          await correct("eieradr-d", { remove: true, postal_code: "4233" });
+          ccDown = true;
+          row = await ask("eieradr-d", { address: "Eiervegen 9" });
+          ccDown = false;
+          eq([row.status, String(row.status_reason).includes("adresse avvist"), place("eieradr-d").address, locked("eieradr-d")], ["failed", true, null, []],
+            "cqa5: the value could not be stored → the request fails with the reason and nothing is locked");
+        } finally {
+          ccDown = false;
+          if (prevKey === undefined) delete process.env.ADMIN_KEY; else process.env.ADMIN_KEY = prevKey;
+        }
+      }
+
       // ── second re-review ─────────────────────────────────────────────
       {
         // B1, through the REAL Opplevagent visibility route: a provider that

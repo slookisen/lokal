@@ -46,7 +46,7 @@ import {
   isStreetAddressPreferredSource,
   canCorrectRoadOnlyAddress,
 } from "../services/street-address-parse";
-import { ADMIN_CORRECTED, adminCorrectedAddressBlocks } from "../services/admin-corrected-address";
+import { ADMIN_CORRECTED, adminCorrectedAddressBlocks, adminCorrectedFieldBlocks } from "../services/admin-corrected-address";
 import { adminCorrectedAboutBlocks } from "../services/admin-corrected-about";
 import { adminRemovedPhoneBlocks } from "../services/admin-removed-phone";
 import { randomUUID } from "crypto";
@@ -2881,6 +2881,15 @@ router.put("/agents/:id/knowledge", async (req: Request, res: Response) => {
     const { address: _droppedAddress, ...restBody } = body;
     body = restBody;
   }
+  // dev-request 2026-12-22-rfb-feil-adresser-fra-navnesok: same rule for the
+  // postal code that was corrected together with the address.
+  let postalCodeRejectedReason: string | undefined;
+  if (isAdmin && body.postalCode !== undefined && body.postalCode !== null && adminCorrectedFieldBlocks(getDb(), agentId, "postal_code", body.postalCode)) {
+    postalCodeRejectedReason = ADMIN_CORRECTED;
+    console.log(`[knowledge PUT] admin postal code write REFUSED for agent ${agentId} — ${ADMIN_CORRECTED}; not written`);
+    const { postalCode: _droppedPostalCode, ...restBody } = body;
+    body = restBody;
+  }
   // dev-request 2026-12-04-rfb-om-oss-tekst-uten-privatpersoners-navn (slice
   // 2): same rule for an about text corrected with content-correction
   // (incident 2026-12-11 — the enrichment routine's admin-key call through
@@ -2926,6 +2935,7 @@ router.put("/agents/:id/knowledge", async (req: Request, res: Response) => {
           phone_write: phoneWrite,
           phone_rejected_reason: phoneWrite.outcome,
           ...(addressRejectedReason ? { address_rejected_reason: addressRejectedReason } : {}),
+          ...(postalCodeRejectedReason ? { postal_code_rejected_reason: postalCodeRejectedReason } : {}),
           ...(aboutRejectedReason ? { about_rejected_reason: aboutRejectedReason } : {}),
         });
         return;
@@ -2985,6 +2995,7 @@ router.put("/agents/:id/knowledge", async (req: Request, res: Response) => {
       ...(phoneWrite && !phoneWrite.allowed ? { phone_rejected_reason: phoneWrite.outcome } : {}),
       // Present only when an admin-corrected address was left alone ("admin_corrected").
       ...(addressRejectedReason ? { address_rejected_reason: addressRejectedReason } : {}),
+      ...(postalCodeRejectedReason ? { postal_code_rejected_reason: postalCodeRejectedReason } : {}),
       // Present only when an admin-corrected about was left alone ("admin_corrected").
       ...(aboutRejectedReason ? { about_rejected_reason: aboutRejectedReason } : {}),
     });
@@ -3473,6 +3484,21 @@ router.post("/admin/bulk-enrich", async (req: Request, res: Response) => {
       Array.from({ length: Math.min(BULK_PHONE_CHECK_CONCURRENCY, phoneEntries.length) }, () => phoneWorker()),
     );
 
+    // dev-request 2026-12-22-rfb-feil-adresser-fra-navnesok: the address and
+    // postal code a person corrected or removed with content-correction are
+    // not replaced here either; the rest of the entry is written as before.
+    const addressRejections: Array<{ agentId: string; field: "address" | "postal_code"; outcome: string }> = [];
+    for (const e of enrichments) {
+      if (!e.data || typeof e.data !== "object" || typeof e.agentId !== "string") continue;
+      for (const [prop, field] of [["address", "address"], ["postalCode", "postal_code"]] as const) {
+        const value = (e.data as Record<string, unknown>)[prop];
+        if (value === undefined || value === null || !adminCorrectedFieldBlocks(getDb(), e.agentId, field, value)) continue;
+        e.data = { ...e.data, [prop]: undefined };
+        addressRejections.push({ agentId: e.agentId, field, outcome: ADMIN_CORRECTED });
+        console.log(`[admin/bulk-enrich] ${e.agentId} ${field} REFUSED — ${ADMIN_CORRECTED}; not written`);
+      }
+    }
+
     const count = knowledgeService.bulkEnrich(enrichments);
 
     // Recalculate trust scores for all enriched agents
@@ -3494,6 +3520,8 @@ router.post("/admin/bulk-enrich", async (req: Request, res: Response) => {
         aboutCodeArtifactRejected: aboutRejected,
         phoneRejected: phoneRejections.length,
         phoneRejections,
+        // Present only when an admin-corrected address/postal code was left alone.
+        ...(addressRejections.length ? { addressRejections } : {}),
         // Økologi S3b: present only when the organic-claim gate acted.
         ...(organicGateResults.length ? { organicClaimGate: organicGateResults } : {}),
       },
@@ -4110,6 +4138,8 @@ router.post("/admin/google-rating-batch", async (req: Request, res: Response) =>
                 hitOrgNr: brregHit.orgnumber,
                 hitPostal: brregHit.brreg_postal,
                 hitPoststed: brregHit.brreg_poststed,
+                hitNameConfidence: brregHit.confidence,
+                hitExactTies: brregHit.exact_ties,
               });
               if (verdict.accept) brregAddr = brregHit.address;
               else console.warn(`[brreg-address-guard] rejected name hit for agent ${agentId}: ${verdict.reason} (hit ${brregHit.orgnumber} "${brregHit.name}", ${brregHit.brreg_postal ?? "-"} ${brregHit.brreg_poststed ?? "-"})`);
@@ -4193,6 +4223,12 @@ router.post("/admin/google-rating-batch", async (req: Request, res: Response) =>
             // Decide which columns we're allowed to overwrite (empty only —
             // plus the W40 road-designation correction below).
             let writeAddr = !currAddr && !!gAddrRaw;
+            // dev-request 2026-12-22-rfb-feil-adresser-fra-navnesok: an address
+            // removed with content-correction is never filled again here.
+            if (writeAddr && adminCorrectedAddressBlocks(db, agentId, gAddrRaw)) {
+              writeAddr = false;
+              addressSkippedReason = ADMIN_CORRECTED;
+            }
             // dev-request 2026-11-30 (point 6): never re-fill the number an
             // admin removed with content-correction (provenance still merged).
             const writePhone = !currPhone && !!gPhone && !adminRemovedPhoneBlocks(db, agentId, gPhone);
@@ -4268,8 +4304,8 @@ router.post("/admin/google-rating-batch", async (req: Request, res: Response) =>
               ) {
                 // dev-request 2026-11-08-rfb-adresse-skriveveier-respekterer-
                 // admin-retting: never over an address a person corrected
-                // with content-correction (the empty-column fill above is
-                // unchanged — an empty column is never admin-corrected).
+                // with content-correction (the empty-column fill above has
+                // the same check, for an address that was removed there).
                 if (adminCorrectedAddressBlocks(db, agentId, gAddrRaw)) {
                   addressSkippedReason = ADMIN_CORRECTED;
                 } else {
@@ -9271,7 +9307,11 @@ export async function runHomepageProvenanceBatch(reqBody: unknown): Promise<Home
         params.push(gatedPhone);
         columnWritten = true;
       }
-      if (!currAddr && extractedAddress) {
+      if (!currAddr && extractedAddress && adminCorrectedAddressBlocks(db, agentId, extractedAddress)) {
+        // dev-request 2026-12-22-rfb-feil-adresser-fra-navnesok: removed with
+        // content-correction — not filled again (provenance is still merged).
+        addressAdminCorrected = true;
+      } else if (!currAddr && extractedAddress) {
         sets.push("address = ?");
         params.push(extractedAddress);
         columnWritten = true;
