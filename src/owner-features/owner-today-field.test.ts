@@ -19,7 +19,7 @@
  */
 
 import Database from "better-sqlite3";
-import { OWNER_FEATURE_REGISTRY, GARDSSALG_OWNER_FEATURE_REGISTRY, type OwnerFeatureEntry } from "./registry";
+import { OWNER_FEATURE_REGISTRY, GARDSSALG_OWNER_FEATURE_REGISTRY, ownerFeatureEntryForEnv, ownerFeatureStatus, type OwnerFeatureEntry } from "./registry";
 import type { ForProdusenterFacts } from "./today-facts";
 
 export interface TestSummary { passed: number; failed: number; failures: string[] }
@@ -103,8 +103,13 @@ export async function runOwnerTodayFieldTests(opts: { log?: boolean } = {}): Pro
     // ── a: baseline (today stripped) vs the real registry ───────────────────
     // T14c filled `today` on 19 real entries; the infrastructure checks below run
     // against a baseline with every `today` stripped.
-    const stripped = OWNER_FEATURE_REGISTRY.map((e) => ({ ...e, today: undefined }) as OwnerFeatureEntry);
-    const realWithToday = OWNER_FEATURE_REGISTRY.filter((e) => e.today);
+    // T17: the entries as they apply with every flag off (orders.daily_cap is `live`
+    // behind two flags and keeps its `today` in whileFlagOff).
+    const flagsOff = OWNER_FEATURE_REGISTRY.map((e) => ({ ...ownerFeatureEntryForEnv(e, {}), status: ownerFeatureStatus(e, {}) }) as OwnerFeatureEntry);
+    const stripped = OWNER_FEATURE_REGISTRY.map((e) => ({
+      ...e, today: undefined, ...(e.whileFlagOff ? { whileFlagOff: { ...e.whileFlagOff, today: undefined } } : {}),
+    }) as OwnerFeatureEntry);
+    const realWithToday = flagsOff.filter((e) => e.today);
     ok(realWithToday.length > 0 && realWithToday.every((e) => e.status === "coming_soon"), "a-01: real entries with `today` are all coming_soon (T14c)");
     const realHtml = pg.renderOwnerFeaturesPageBody(model(stripped));
     ok(realHtml.includes("mv-item-planned"), "a-02: the fixture renders planned rows");
@@ -138,7 +143,7 @@ export async function runOwnerTodayFieldTests(opts: { log?: boolean } = {}): Pro
 
     // ── c: governance ───────────────────────────────────────────────────────
     const facts = tf.currentForProdusenterFacts({} as NodeJS.ProcessEnv);
-    const realProblems = checkTodayGovernance(OWNER_FEATURE_REGISTRY, facts);
+    const realProblems = [...checkTodayGovernance(OWNER_FEATURE_REGISTRY, facts), ...checkTodayGovernance(flagsOff, facts)];
     ok(realProblems.length === 0, `c-01: real registry obeys the today rules ${realProblems.join("; ")}`);
     ok(todayFactVariants(facts).length >= 5, "c-02: several fact combinations are exercised");
     const good = { ...planned, key: "fx.good", today: () => ({ no: "Vi sender en påminnelse etter 24 timer.", en: "We send a reminder after 24 hours." }) } as OwnerFeatureEntry;

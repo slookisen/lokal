@@ -77,6 +77,7 @@ import { OWNER_ENHANCE_SCRIPT, OWNER_STATUS_CSS, OWNER_STATUS_HTML } from "../ow
 import { OWNER_COMMS_GROUP_NOTE, OWNER_NEWS_CONSENT_TEXT, OWNER_NEWS_PLACEMENT_QUESTION, OWNER_NOTIFY_GROUP_NOTE } from "./news-consent";
 import { stockSoftExpiryActiveFor } from "../services/stock-soft-expiry";
 import {
+  OWNER_DAILY_CAP_DRAFT_TEXTS,
   OWNER_ORDER_LIMITS_HEADING, OWNER_ORDERS_GO_TO_ITEMS, OWNER_ORDERS_NO_ITEMS, OWNER_ORDERS_NOT_READY_LEAD,
   ownerAutocancelLine, ownerOrderLimitLines, type OrderLimitsConfig,
 } from "./order-texts";
@@ -95,6 +96,8 @@ export const OWNER_PAGE_STATUS_KEYS = [
 ];
 /** The key whose row carries the order explanation and the prerequisite check. */
 export const OWNER_PAGE_ORDERS_KEY = "orders.enabled";
+/** T17: the owner's own daily cap. */
+const OWNER_PAGE_DAILY_CAP_KEY = "orders.daily_cap";
 /** The pause row (the old /eier «Pause og sletting» card). */
 export const OWNER_PAGE_PAUSE_KEY = "visibility.profile";
 /** The order-address row (the old form inside the /eier «Bestillinger» card). */
@@ -382,7 +385,7 @@ export function formatOwnerFeatureValue(e: OwnerFeatureEntry | undefined, v: Own
   if (v === true) return e && e.type === "locked" ? "Låst på" : "På";
   if (v === false) return "Av";
   if (v === null || v === undefined) {
-    if (e && e.type === "number") return "Ingen";
+    if (e && e.type === "number") return e.nullLabel?.no ?? "Ingen";
     if (e && e.type === "email") return "Profilens e-post";
     return "Ikke valgt";
   }
@@ -524,9 +527,15 @@ function controlHtml(ctx: RenderCtx, e: OwnerFeatureEntry, r: ResolvedOwnerFeatu
       const extra = e.type === "number"
         ? `${e.min !== undefined ? ` min="${esc(e.min)}"` : ""}${e.max !== undefined ? ` max="${esc(e.max)}"` : ""} inputmode="numeric"`
         : "";
+      // T17: an empty field says what empty means, and the suggestions come with the field.
+      const listId = `${fieldId}-forslag`;
+      const placeholder = e.type === "number" && e.nullable && e.nullLabel ? ` placeholder="${esc(e.nullLabel.no)}"` : "";
+      const list = e.type === "number" && e.suggestions?.length
+        ? { attr: ` list="${esc(listId)}"`, html: `<datalist id="${esc(listId)}">${e.suggestions.map((n) => `<option value="${esc(n)}"></option>`).join("")}</datalist>` }
+        : { attr: "", html: "" };
       return form(
         `<label class="mv-sr" for="${esc(fieldId)}">${esc(e.label.no)}</label>` +
-        `<input id="${esc(fieldId)}" name="value" type="${type}" value="${esc(r.value ?? "")}"${extra}>` +
+        `<input id="${esc(fieldId)}" name="value" type="${type}" value="${esc(r.value ?? "")}"${extra}${placeholder}${list.attr}>${list.html}` +
         `<button type="submit" class="ep-btn ep-btn-secondary">Lagre</button>`,
       );
     }
@@ -556,6 +565,8 @@ function orderEmailControlHtml(ctx: RenderCtx, e: OwnerFeatureEntry, r: Resolved
 function rowExtraHtml(ctx: RenderCtx, e: OwnerFeatureEntry, r: ResolvedOwnerFeature): string {
   const m = ctx.m;
   if (!m.variant && e.key === OWNER_PAGE_ORDERS_KEY) return ordersCheckHtml(m) + ordersExplainHtml(m);
+  // T17: what an empty field means (only while the owner can change the cap).
+  if (!m.variant && e.key === OWNER_PAGE_DAILY_CAP_KEY) return r.changeable ? `<p class="mv-desc">${esc(OWNER_DAILY_CAP_DRAFT_TEXTS.fieldHelp)}</p>` : "";
   if (m.variant?.vertical === "gardssalg" && e.key === OWNER_PAGE_BOOKING_KEY) return bookingCheckHtml(m) + bookingExplainHtml(m);
   if (e.key === OWNER_PAGE_PAUSE_KEY) {
     const paused = r.value === false;
@@ -698,6 +709,14 @@ function ordersCheckHtml(m: OwnerPageModel): string {
   return `<p class="mv-check" data-orderable="${n}">Du har ${n} ${n === 1 ? "vare" : "varer"} som kan bestilles. ${link}</p>`;
 }
 
+/** T17: the owner's own cap in the limits list; nothing while the entry is planned (flag off). */
+function ownDailyCapLines(m: OwnerPageModel): string[] {
+  const e = findOwnerFeature(OWNER_PAGE_DAILY_CAP_KEY, m.registry ?? OWNER_FEATURE_REGISTRY);
+  if (!e || !isOwnerFeatureBuilt(e)) return [];
+  const v = m.resolved.byKey[e.key]?.value;
+  return [typeof v === "number" ? OWNER_DAILY_CAP_DRAFT_TEXTS.explainSet(v) : OWNER_DAILY_CAP_DRAFT_TEXTS.explainUnset];
+}
+
 /** v2 principle 4: the fold-out explanation, from the flow as it is built. */
 function ordersExplainHtml(m: OwnerPageModel): string {
   const t = m.orderTimings ?? { reminderHours: 24, autocancelHours: 72 };
@@ -711,7 +730,7 @@ function ordersExplainHtml(m: OwnerPageModel): string {
   const limitsBlock = limits
     ? `\n            <h3>${esc(OWNER_ORDER_LIMITS_HEADING)}</h3>` +
       `\n            <ul data-order-limits="${esc(limits.openPerBuyer)}/${esc(limits.perBuyerPerDay)}/${esc(limits.producerCeilingPerDay)}">` +
-      ownerOrderLimitLines(limits).map((l) => `\n              <li>${esc(l)}</li>`).join("") +
+      [...ownerOrderLimitLines(limits), ...ownDailyCapLines(m)].map((l) => `\n              <li>${esc(l)}</li>`).join("") +
       `\n            </ul>`
     : "";
   const autocancelLine = limits
@@ -859,7 +878,8 @@ function groupRegions(ctx: RenderCtx, registry: OwnerFeatureEntry[]): OwnerPageR
 /** v2 principle 2: every planned entry, closed by default, «Gi meg beskjed» per row, no value. */
 function plannedHtml(ctx: RenderCtx, registry: OwnerFeatureEntry[]): string {
   const m = ctx.m;
-  const planned = registry.filter((e) => !isOwnerFeatureBuilt(e) && m.resolved.byKey[e.key]);
+  // The entry as it applies now: a planned entry's texts are the ones from before its flag.
+  const planned = registry.filter((e) => !isOwnerFeatureBuilt(e) && m.resolved.byKey[e.key]).map((e) => ownerFeatureEntryForEnv(e));
   if (planned.length === 0) return "";
   const groupLabel = new Map(pageGroups(m).map((g) => [g.key as string, g.label.no] as const));
   const interest = m.interest ?? new Set<string>();

@@ -146,6 +146,14 @@ export const FOR_PRODUSENTER_PUBLIC_LIST_PENDING: readonly string[] = [
 ];
 
 /**
+ * T17 (same dev-request, punkt 5): live choices whose new texts are a draft
+ * until Daniel has approved them. This public page keeps showing them as
+ * before their flag (under «Planlagt» in the demo, with the old text), also
+ * with the flag on. Remove a key when its text is approved.
+ */
+export const FOR_PRODUSENTER_DRAFT_TEXT_KEYS: readonly string[] = ["orders.daily_cap"];
+
+/**
  * The «Mine valg» entries an RFB owner can use (live/beta), in registry
  * order — minus a live entry whose effect is still planned for everyone
  * (products.stock_check while the stock-check reminder is «planlagt») and
@@ -154,7 +162,7 @@ export const FOR_PRODUSENTER_PUBLIC_LIST_PENDING: readonly string[] = [
 export function liveRfbOwnerChoices(facts?: ForProdusenterFacts, registry: OwnerFeatureEntry[] = OWNER_FEATURE_REGISTRY): OwnerFeatureEntry[] {
   return registry
     .filter((e) => e.verticals.includes("rfb") && ownerFeatureStatus(e) !== "coming_soon" && !(facts && flagGatedOff(e, facts))
-      && !FOR_PRODUSENTER_PUBLIC_LIST_PENDING.includes(e.key))
+      && !FOR_PRODUSENTER_PUBLIC_LIST_PENDING.includes(e.key) && !FOR_PRODUSENTER_DRAFT_TEXT_KEYS.includes(e.key))
     // The text as it applies now (auto.guarantee follows OWNER_AUTO_UPDATES_ENABLED).
     .map((e) => ownerFeatureEntryForEnv(e));
 }
@@ -306,7 +314,8 @@ export function renderForProdusenterDemo(lang: "no" | "en", facts: ForProdusente
   const rfb = registry.filter((e) => e.verticals.includes("rfb"));
   const live = liveRfbOwnerChoices(facts, rfb);
   const liveKeys = new Set(live.map((e) => e.key));
-  const planned = rfb.filter((e) => !liveKeys.has(e.key)).map((e) => ownerFeatureEntryForEnv(e));
+  const planned = rfb.filter((e) => !liveKeys.has(e.key))
+    .map((e) => (FOR_PRODUSENTER_DRAFT_TEXT_KEYS.includes(e.key) ? { ...e, ...e.whileFlagOff } : ownerFeatureEntryForEnv(e)));
   const byKey = new Map(rfb.map((e) => [e.key, e] as const));
   const rows = live.map((e) => {
     const v = demoValue(e, byKey);
