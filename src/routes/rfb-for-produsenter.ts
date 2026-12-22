@@ -72,6 +72,7 @@ import { fillLoftetStats, isProdusentloftetEnabled, LOFTET_GREETING_CSS, loftetG
 
 // F2a: the facts module lives in owner-features/today-facts.ts; re-exported
 // so existing callers (tests, rfb-owner-refresh) keep importing it from here.
+import { forProdusenterV2Credit, forProdusenterV2Steps, renderForProdusenterV2Top, type ForProdusenterV2Input } from "./rfb-for-produsenter-v2";
 export { currentForProdusenterFacts, type ForProdusenterFacts } from "../owner-features/today-facts";
 
 // F2c-1: the path, the flag and the anchors live in rfb-for-produsenter-
@@ -1061,6 +1062,11 @@ export interface ForProdusenterRenderOptions {
    * page's counter. Left out (or count 0): the line is not shown.
    */
   loftetStats?: { count: number; countText: string; period: string };
+  /**
+   * The new top (rfb-for-produsenter-v2.ts), Norwegian only. Given by the
+   * route while RFB_FOR_PRODUSENTER_V2_ENABLED is on; left out: the page is as before.
+   */
+  v2?: ForProdusenterV2Input;
 }
 
 /** Pure render: the page body and its FAQPage JSON-LD (visible Q/A read back from that object). */
@@ -1072,7 +1078,9 @@ export function renderForProdusenterPage(lang: Lang, canonicalUrl: string, facts
   const demo = isForProdusenterDemoEnabled(opts.env) ? renderForProdusenterDemo(en ? "en" : "no", facts, registry) : "";
   // «Produsentløftet» (P1-4, P1-5): off = the page is byte-identical to before.
   const loftet = isProdusentloftetEnabled(opts.env);
-  const sections = sectionsFor(lang, facts, registry, demo, opts.env);
+  const v2 = opts.v2;
+  const sections = sectionsFor(lang, facts, registry, demo, opts.env)
+    .map((s) => (v2 && s.id === "oversikt" ? { ...s, intro: forProdusenterV2Steps() } : s));
   const faqLd = buildForProdusenterFaqLd(lang, canonicalUrl, facts, registry, opts.env);
   const rankingLink = (p: FaqPair): string => p.q === PAID_PLACEMENT_Q[en ? "en" : "no"]
     ? `<p>${en ? "Read more in" : "Les mer i"} <a href="${localizedPath(SLIK_RANGERER_VI_PATH, lang)}">${en ? "How we rank" : "Slik rangerer vi"}</a>.</p>`
@@ -1094,6 +1102,12 @@ export function renderForProdusenterPage(lang: Lang, canonicalUrl: string, facts
     <ul>${sections.map((s) => `<li><a href="#${s.id}">${esc(s.menu)}</a></li>`).join("")}</ul>
   </nav>`;
   const title = en ? "How Rett fra Bonden works for producers" : "Slik fungerer Rett fra Bonden for produsenter";
+  const meta = {
+    title: `${title} | Rett fra Bonden`,
+    description: en
+      ? "How Rett fra Bonden works for food producers: take over your profile, choose how active you want to be, accept pickup orders, and what it costs."
+      : "Slik fungerer Rett fra Bonden for matprodusenter: ta over profilen, velg hvor aktiv du vil være, ta imot bestillinger på henting, og hva det koster.",
+  };
   // The closing box (F2a: take over the profile + the pilot invitation; F2b:
   // its look, plus «Logg inn» next to the take-over button as in the hero).
   const closing = `
@@ -1143,16 +1157,20 @@ export function renderForProdusenterPage(lang: Lang, canonicalUrl: string, facts
   // T2 (P1-5): the greeting, at the bottom of the page.
   const greeting = loftet ? `
     ${loftetGreetingHtml("rfb", en ? "en" : "no", "fp-h-hilsen")}` : "";
+  if (v2) {
+    return {
+      ...meta, jsonLd: faqLd,
+      content: `
+  <main class="p2-side">${renderForProdusenterV2Top(v2)}${menu}
+  <div class="fp-main">${body}${guideLinksBlock("rfb", { lang: "no", className: "fp-sec pg-links" }, opts.env)}${closing}${greeting}
+  </div>${forProdusenterV2Credit()}
+  </main>
+  ${MENU_JS}`,
+    };
+  }
   const content = `${hero}${menu}
   <main class="fp-main">${body}${guideLinksBlock("rfb", { lang: en ? "en" : "no", className: "fp-sec pg-links" }, opts.env)}${closing}${greeting}
   </main>
   ${MENU_JS}`;
-  return {
-    title: `${title} | Rett fra Bonden`,
-    description: en
-      ? "How Rett fra Bonden works for food producers: take over your profile, choose how active you want to be, accept pickup orders, and what it costs."
-      : "Slik fungerer Rett fra Bonden for matprodusenter: ta over profilen, velg hvor aktiv du vil være, ta imot bestillinger på henting, og hva det koster.",
-    content,
-    jsonLd: faqLd,
-  };
+  return { ...meta, content, jsonLd: faqLd };
 }

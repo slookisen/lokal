@@ -57969,6 +57969,24 @@ runSerial(async () => {
   }
 });
 
+// The new top of «For produsenter» (same A2A dev-request, S3), behind RFB_FOR_PRODUSENTER_V2_ENABLED: the page with the
+// switch off, the head, menu, anchors and questions unchanged with it on, the check with the real name search, and where
+// every text comes from. Own :memory: database and loopback server; sets and restores the switches.
+runSerial(async () => {
+  console.log("\n── The new top of «For produsenter» (Rett fra Bonden) ──");
+  try {
+    const { runRfbForProdusenterV2Tests } = require("../src/routes/rfb-for-produsenter-v2.test") as typeof import("../src/routes/rfb-for-produsenter-v2.test");
+    const r = await runRfbForProdusenterV2Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-for-produsenter-v2: " + f);
+    console.log(`  rfb-for-produsenter-v2: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-for-produsenter-v2: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // WebMCP trial, Opplevagent (A2A dev-request 2026-12-21-webmcp-forsok-
 // leseverktoy-for-sok-paa-nettsidene, S3 + S4), behind OPPLEVAGENT_WEBMCP_ENABLED:
 // the shared module with Opplevagent's tool, the pages with the switch off and

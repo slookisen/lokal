@@ -148,9 +148,12 @@ import {
   renderHvordanDetFungerer, renderMarkedsnettverk, renderRfbForsideV2, renderSlikTellerVi, renderSokStart, slikTellerViMeta, slikTellerViSumLine, sokStartHeading, v2PeriodText,
   type V2Lang, type V2Producer, type V2Question,
 } from "./rfb-forside-v2";
-import { renderRfbForsideV3, rfbForsideV3Css, rfbForsideV3Preloads } from "./rfb-forside-v3";
+import { renderRfbForsideV3, rfbForsideV3Css } from "./rfb-forside-v3";
+import { nyeForsiderPreloads } from "./rfb-nye-forsider-grunn";
 import { conversationOfTheDay } from "../services/rfb-samtale";
-import { isRfbForsideV3Enabled } from "../services/rfb-nye-forsider-flags";
+import { isRfbForProdusenterV2Enabled, isRfbForsideV3Enabled } from "../services/rfb-nye-forsider-flags";
+import { isRfbAiSjekkEnabled, isRfbProfileRequestsEnabled } from "../services/veier-inn-flags";
+import { forProdusenterV2Css, SELGER_LOGIN_HREF } from "./rfb-for-produsenter-v2";
 import { reviewedQuestionKey, reviewedQuestionKeys } from "../config/forside-ekte-sporsmal";
 import { getPublishedProfileTranslationsBulk } from "../services/profile-translations";
 import { fieldHasOnlyInferenceSources } from "../services/cross-source-validator";
@@ -1064,7 +1067,9 @@ export function shell(
      */
     webmcp?: boolean;
     /** Preload links, first in <head> so they are asked for before the styles are read. */
-    preloads?: string }
+    preloads?: string;
+    /** «Logg inn» in the menu bar itself, on phones too («For produsenter»). */
+    navLoginHref?: string }
 ): string {
   const lang: Lang = extra?.lang || "no";
   const canonicalUrl = extra?.canonical || BASE_URL;
@@ -1204,7 +1209,8 @@ export function shell(
       <a href="${localizedPath("/om", lang)}">${escapeHtml(t(lang, "nav.about"))}</a>${rfbFrontFaqNavLink(lang)}
       ${langSwitcher}
       <a href="${forProducersNavHref(lang)}" class="nav-cta">${escapeHtml(t(lang, "nav.for_producers"))}</a>
-    </div>
+    </div>${extra?.navLoginHref ? `
+    <a href="${extra.navLoginHref}" class="nav-login">${escapeHtml(t(lang, "footer.login"))}</a>` : ""}
   </nav>
   ${content}
   <footer class="ft">
@@ -2312,7 +2318,7 @@ router.get("/", async (req: Request, res: Response) => {
         t(lang, "home.title"),
         t(lang, "home.description", { count: totalAgents }),
         v3Content,
-        { canonical: BASE_URL, jsonLd: [jsonLd, orgJsonLd], extraCss: (v3FaqHtml ? RFB_FRONT_FAQ_CSS : "") + rfbForsideV3Css(), preloads: rfbForsideV3Preloads(), lang, pathForAlternate: "/", webmcp: true }
+        { canonical: BASE_URL, jsonLd: [jsonLd, orgJsonLd], extraCss: (v3FaqHtml ? RFB_FRONT_FAQ_CSS : "") + rfbForsideV3Css(), preloads: nyeForsiderPreloads(), lang, pathForAlternate: "/", webmcp: true }
       ));
       return;
     }
@@ -4411,7 +4417,7 @@ function sendFlagOffNotFound(res: Response, lang: Lang, path: string): void {
   ));
 }
 
-router.get(FOR_PRODUSENTER_PATH, (req: Request, res: Response) => {
+router.get(FOR_PRODUSENTER_PATH, async (req: Request, res: Response) => {
   const lang = req.lang;
   // Flag off: the site's own 404 page, see sendFlagOffNotFound().
   if (!isForProdusenterPageEnabled()) return sendFlagOffNotFound(res, lang, FOR_PRODUSENTER_PATH);
@@ -4429,9 +4435,16 @@ router.get(FOR_PRODUSENTER_PATH, (req: Request, res: Response) => {
       }
     } catch { /* the line is left out */ }
   }
-  const page = renderForProdusenterPage(lang, canonical, undefined, { loftetStats });
-  res.send(shell(page.title, page.description, page.content,
-    { canonical, jsonLd: page.jsonLd, extraCss: forProdusenterPageCss(), lang, pathForAlternate: FOR_PRODUSENTER_PATH }));
+  // The new top (dev-request 2026-12-22-rfb-nye-forsider-kjopere-og-produsenter, S3), Norwegian only. It says what
+  // «Produsentløftet» promises, so it goes away together with it.
+  const v2 = isRfbForProdusenterV2Enabled() && isProdusentloftetEnabled() && lang === "no"
+    ? { aiSjekk: isRfbAiSjekkEnabled(), profileRequests: isRfbProfileRequestsEnabled(), conversation: await conversationOfTheDay(), contactHref: localizedPath("/kontakt", lang) }
+    : undefined;
+  const page = renderForProdusenterPage(lang, canonical, undefined, { loftetStats, v2 });
+  res.send(shell(page.title, page.description, page.content, {
+    canonical, jsonLd: page.jsonLd, extraCss: forProdusenterPageCss() + (v2 ? forProdusenterV2Css() : ""), lang, pathForAlternate: FOR_PRODUSENTER_PATH,
+    ...(v2 ? { preloads: nyeForsiderPreloads(), navLoginHref: SELGER_LOGIN_HREF } : {}),
+  }));
 });
 
 router.get(KJOPSVILKAR_PATH, (req: Request, res: Response) => {

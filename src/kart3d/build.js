@@ -31,7 +31,7 @@ function buildKart3d(outdir = path.join(__dirname, "ut")) {
   const workerName = path.basename(worker.outputFiles[0].path);
   const map = esbuild.buildSync({
     ...common, splitting: true, metafile: true,
-    entryPoints: { forside: at("forside.js"), tre: at("tre.js") },
+    entryPoints: { forside: at("forside.js"), produsenter: at("produsenter.js"), tre: at("tre.js") },
     define: { KART3D_WORKER_URL: JSON.stringify(URL_PREFIX + workerName) },
   });
 

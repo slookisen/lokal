@@ -161,6 +161,17 @@ viser den nye forsiden (bare norsk; `/en` er som før). Sett 0 for å se dagens 
 - Prøv også med «reduser bevegelse» slått på i systemet, og uten JavaScript: da står
   stillbildet, og søket går til `/sok`.
 
+### Den nye toppen på siden for produsenter
+
+`RFB_FOR_PRODUSENTER_V2_ENABLED=1` står i `testmiljo.env`, så
+<http://rettfrabonden.localhost:3100/for-produsenter> har den nye toppen (bare norsk).
+Menyen, spørsmålene og svarene under er som før. Sett 0 for å se dagens side.
+
+- Skriv «Kandal»: siden spør hvilken det er. Skriv hele navnet på en produsent: kortet
+  AI-assistentene får, og gården på kartet. «Ta over profilen» går til `/selger`.
+- Toppen følger «Produsentløftet» (`PRODUSENTLOFTET_ENABLED`) og sjekken på `/selger`
+  (`RFB_AI_SJEKK_ENABLED`). Er sjekken av, går feltet til `/selger`.
+
 ## WebMCP-forsøket (søkeverktøy på nettsiden)
 
 `RFB_WEBMCP_ENABLED=1` står i «UNDER TEST»-blokken (av i prod; Daniel slår det

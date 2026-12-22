@@ -1,38 +1,12 @@
 // The entry the pages load (`import("/kart3d/kart-….js")`), after the page itself is ready to use. It draws nothing
 // until openMap() is called, and holds no words: every text the visitor reads belongs to the page.
-import { LinearSRGBColorSpace, NoToneMapping, WebGLRenderer } from "./tre.js";
 import { NorwayMap } from "./norge.js";
 import { loadTerrain } from "./terreng.js";
 import { Pace } from "./takt.js";
+import { createRenderer } from "./tegner.js";
 
 export { mixMoods, MOODS } from "./lys.js";
 export { toPlane } from "./projeksjon.js";
-
-/** A graphics card drawn by the processor: the still picture is better. */
-const SOFTWARE = /swiftshader|llvmpipe|softpipe|software|basic render/i;
-
-/** Null when this browser has no graphics card fit for the map. */
-function createRenderer(canvas) {
-  // Asked for here: three.js would write an error to the console where there is none.
-  const context = canvas.getContext("webgl2", {
-    alpha: false, antialias: true, powerPreference: "high-performance", failIfMajorPerformanceCaveat: true,
-  });
-  if (!context) return null;
-  // Chrome and Safari answer «WebKit WebGL» and give the card's name through an extension; Firefox gives it at once,
-  // and warns in its console when the extension is asked for.
-  let card = String(context.getParameter(context.RENDERER));
-  if (card.startsWith("WebKit")) {
-    const info = context.getExtension("WEBGL_debug_renderer_info");
-    if (info) card = String(context.getParameter(info.UNMASKED_RENDERER_WEBGL));
-  }
-  if (SOFTWARE.test(card)) return null;
-  const renderer = new WebGLRenderer({ canvas, context });
-  renderer.outputColorSpace = LinearSRGBColorSpace;
-  renderer.toneMapping = NoToneMapping;
-  renderer.autoClear = false;
-  renderer.setClearColor(0, 1);
-  return renderer;
-}
 
 const pause = () => new Promise((resolve) => setTimeout(resolve, 0));
 

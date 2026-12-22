@@ -1,13 +1,12 @@
 // The picture behind the top of the new pages: the map, the camera that follows the page down, and when to draw.
 // The page gives the shots; this file knows nothing about the page's sections or words.
 import { mixMoods, openMap, toPlane } from "./kart.js";
+import { openLoop, toward } from "./sloyfe.js";
 
 const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
 const mix = (a, b, t) => a + (b - a) * t;
 const mixAll = (a, b, t) => a.map((x, i) => mix(x, b[i], t));
 const ease = (t) => t * t * t * (t * (t * 6 - 15) + 10);
-/** Moves `from` towards `to`, halfway in `half` seconds, whatever the frame rate. */
-const toward = (from, to, seconds, half) => mix(to, from, 2 ** (-seconds / half));
 
 /**
  * A shot: { p: camera, l: looks at, f: lens in degrees, o: picture shifted by this share of its width and height,
@@ -25,8 +24,6 @@ export function shotAt(shots, step) {
   const i = Math.min(shots.length - 2, Math.floor(s));
   return shots.length === 1 ? shots[0] : mixShots(shots[i], shots[i + 1], ease(s - i));
 }
-
-const SETTLE_SECONDS = 2.5;
 
 /**
  * Opens the map in `canvas` and draws it. Resolves to null when this machine should keep the still picture.
@@ -50,18 +47,11 @@ export async function openScene(canvas, { points, small, shots, step, onFrame, o
   let shown = null; // that shot as drawn, on its way
   let weight = 0;
   let time = 0;
-  let last = 0;
-  let settle = SETTLE_SECONDS;
-  let frame = 0;
-  let paused = false;
-  let visible = true;
-  let stopped = false;
-  let pointer = [0, 0];
-  let lean = [0, 0];
   const rings = [];
 
   const place = (shot) => {
     const { camera } = map;
+    const { lean } = loop;
     const reach = Math.hypot(...shot.p.map((x, i) => x - shot.l[i])) * 0.022;
     camera.fov = shot.f;
     camera.position.set(
@@ -75,16 +65,9 @@ export async function openScene(canvas, { points, small, shots, step, onFrame, o
     map.setMood(shot.s);
   };
 
-  const draw = (now) => {
-    frame = 0;
-    if (stopped || !visible || document.hidden) return;
-    const elapsed = last ? (now - last) / 1000 : 1 / 60;
-    last = now;
-    const seconds = Math.min(elapsed, 0.05);
-    settle -= seconds;
-    if (!paused) time += seconds;
+  const draw = (seconds, elapsed) => {
+    if (!loop.paused) time += seconds;
     current = toward(current, clamp(step(), 0, list.length - 1), seconds, 0.12);
-    lean = lean.map((x, i) => toward(x, paused ? 0 : pointer[i], seconds, 0.35));
     weight = toward(weight, focus && current < 0.4 ? 1 : 0, seconds, 0.4);
     let shot = shotAt(list, current);
     if (focus) shown = shown ? { ...focus, p: shown.p.map((x, i) => toward(x, focus.p[i], seconds, 0.35)), l: shown.l.map((x, i) => toward(x, focus.l[i], seconds, 0.35)) } : focus;
@@ -104,37 +87,26 @@ export async function openScene(canvas, { points, small, shots, step, onFrame, o
       map.ring(r.slot, r.x, r.z, clamp(t) * r.radius, t < 1 ? Math.sin(clamp(t) * Math.PI) * r.power : 0);
       if (t >= 1) rings.splice(i, 1);
     }
-    view.draw(elapsed, { still: paused });
+    view.draw(elapsed, { still: loop.paused });
     onFrame?.(scene);
-    if (!paused || settle > 0) wake();
-    else last = 0;
   };
-  const wake = () => { if (!frame && !stopped && visible && !document.hidden) frame = requestAnimationFrame(draw); };
-  /** Something changed: draw, also while the motion is stopped, until it has come to rest. */
-  const touch = () => { settle = SETTLE_SECONDS; if (!frame) last = 0; wake(); };
-  const onShow = () => { last = 0; touch(); };
-  const onResize = () => { if (stopped) return; view.resize(canvas.clientWidth, canvas.clientHeight); list = shots(at); touch(); };
-  const onMove = (e) => { if (e.pointerType === "mouse") { pointer = [(e.clientX / innerWidth) * 2 - 1, (e.clientY / innerHeight) * 2 - 1]; } };
-  const watcher = new IntersectionObserver((seen) => { visible = seen[seen.length - 1].isIntersecting; if (visible) onShow(); });
-  const size = new ResizeObserver(onResize);
+  const loop = openLoop(canvas, { draw, resize: () => { view.resize(canvas.clientWidth, canvas.clientHeight); list = shots(at); } });
+  const { touch } = loop;
 
+  let stopped = false;
   function stop() {
     if (stopped) return;
     stopped = true;
-    cancelAnimationFrame(frame);
-    watcher.disconnect();
-    size.disconnect();
-    removeEventListener("scroll", touch);
-    removeEventListener("pointermove", onMove);
-    document.removeEventListener("visibilitychange", onShow);
+    loop.stop();
     // After the call that brought us here: the map may be in the middle of a frame.
     setTimeout(view.close, 0);
   }
 
   const scene = {
     map, at, touch, stop,
-    get paused() { return paused; },
-    set paused(value) { paused = value; touch(); },
+    get paused() { return loop.paused; },
+    set paused(value) { loop.paused = value; },
+    set asleep(value) { loop.asleep = value; },
     /** Lights these producers and dims the rest; null lights everyone. Returns how many are on the map. */
     select(ids, look) { const n = map.select(ids, look); touch(); return n; },
     /** Flies to a shot; null goes back to where the page is. */
@@ -150,12 +122,7 @@ export async function openScene(canvas, { points, small, shots, step, onFrame, o
     get height() { return view.height; },
     get resolution() { return view.pace.ratio; },
   };
-  watcher.observe(canvas);
-  size.observe(canvas);
-  addEventListener("scroll", touch, { passive: true });
-  addEventListener("pointermove", onMove, { passive: true });
-  document.addEventListener("visibilitychange", onShow);
   ready = true;
-  draw(performance.now()); // the first picture before the page shows the canvas
+  loop.start(); // the first picture before the page shows the canvas
   return scene;
 }
