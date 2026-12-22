@@ -339,9 +339,13 @@ export function looksLikeCodeArtifact(text: string | null | undefined): boolean 
   return hasHtmlEntity(text) && isCodeArtifactAsWritten(decodeEntitiesFully(text));
 }
 
-/** «{» and a CSS property (or a custom one, «--min-viewport») with its value, up to the «;». */
+/**
+ * «{» and a CSS property (or a custom one, «--min-viewport») with its value, up
+ * to the «;». Words a person could put in braces («{min: 10; maks: 40}») count
+ * only in their CSS form with a hyphen («min-width»).
+ */
 const CSS_RULE_BODY =
-  /\{\s*(?:--[a-z]|(?:align|background|border|bottom|box|clear|color|content|cursor|display|filter|flex|float|font|gap|grid|height|justify|left|letter|line|list|margin|max|min|object|opacity|order|outline|overflow|padding|position|right|text|top|transform|transition|vertical|visibility|white|width|word|z|-webkit|-moz|-ms)(?:-[a-z]|\s*:))[^{};]{0,300};/i;
+  /\{\s*(?:--[a-z]|(?:align|box|flex|grid|justify|letter|line|list|max|min|object|text|vertical|white|word|-webkit|-moz|-ms)-[a-z]|(?:background|border|bottom|clear|color|content|cursor|display|filter|flex|float|font|gap|grid|height|left|margin|opacity|outline|overflow|padding|position|right|top|transform|transition|visibility|width|z-index)(?:-[a-z]|\s*:))[^{};]{0,300};/i;
 
 function isCodeArtifactAsWritten(text: string): boolean {
   const trimmed = text.trim();
@@ -428,7 +432,9 @@ function isCodeArtifactAsWritten(text: string): boolean {
     (/\bconst\s+\w+\s*=/.test(trimmed) ? 1 : 0);
   const repeatedVarDeclarations = (trimmed.match(/\bvar\s+\w+\s*=/g) ?? []).length;
   // Paren-wrapped IIFE: `(function(...){ ... })(...)`.
-  const isParenIifeWrapper = /\(\s*function\s*\([^)]*\)\s*\{/.test(trimmed) && /\}\s*\)\s*\(/.test(trimmed);
+  // `[^()]*`, not `[^)]*`: a scan stops at the next «(», so «function(» written
+  // ten thousand times is read once and not once per repetition.
+  const isParenIifeWrapper = /\(\s*function\s*\([^()]*\)\s*\{/.test(trimmed) && /\}\s*\)\s*\(/.test(trimmed);
   // Unary-operator IIFE: `!function(...){ ... }(...)` (the classic Facebook
   // Pixel bootstrap shape) and its siblings `+function(`/`-function(`/
   // `~function(` — all four unary operators are used interchangeably in
@@ -443,7 +449,7 @@ function isCodeArtifactAsWritten(text: string): boolean {
   // check above (an unrelated `}(` substring could in principle exist
   // elsewhere in a very large string, but that shape essentially never
   // occurs in Norwegian prose).
-  const isUnaryIifeWrapper = /[!+\-~]\s*function\s*\([^)]*\)\s*\{/.test(trimmed) && /\}\s*\(/.test(trimmed);
+  const isUnaryIifeWrapper = /[!+\-~]\s*function\s*\([^()]*\)\s*\{/.test(trimmed) && /\}\s*\(/.test(trimmed);
   const isIifeWrapper = isParenIifeWrapper || isUnaryIifeWrapper;
   const hasAssignmentActivity =
     distinctAssignmentKeywords >= 2 || repeatedVarDeclarations >= 2 || isIifeWrapper;
@@ -869,9 +875,12 @@ export function stripHtmlTags(text: string, lineBreak = "\n"): string {
     .join(lineBreak);
 }
 
-/** Does the text carry an HTML code (entity) that decodes to something? */
+/** One code decodeHtmlEntities replaces: a number, or a name it knows. */
+const KNOWN_ENTITY = new RegExp(`&(?:#[xX][0-9a-fA-F]{1,6}|#\\d{1,7}|${Object.keys(NAMED_ENTITIES).join("|")});`);
+
+/** Does the text carry an HTML code (entity) that decodes to something? Stops at the first one. */
 export function hasHtmlEntity(text: string | null | undefined): boolean {
-  return typeof text === "string" && text.includes("&") && decodeHtmlEntities(text) !== text;
+  return typeof text === "string" && KNOWN_ENTITY.test(text);
 }
 
 const HTML_TAG_NAMES =
@@ -922,8 +931,16 @@ function stripKnownHtmlTags(text: string): string {
  * rowToAgent), because rows an owner has locked keep their stored text.
  */
 export function readableProse<T extends string | null | undefined>(text: T): T | string {
-  if (!needsReadableProse(text)) return text;
-  let plain = decodeEntitiesFully(text);
+  return cleanedProse(text) ?? text;
+}
+
+/** The text readableProse gives, or null when it is to be left exactly as it is. */
+function cleanedProse(text: string | null | undefined): string | null {
+  if (typeof text !== "string") return null;
+  const coded = hasHtmlEntity(text);
+  if (!coded && !hasCutOffTag(text)) return null;
+  let plain = coded ? decodeEntitiesFully(text) : text;
+  if (isCodeArtifactAsWritten(text) || (coded && isCodeArtifactAsWritten(plain))) return null;
   // Again while it changes: «<scr<b>ipt>» is a tag only once «<b>» is gone.
   for (let i = 0; i < 4; i++) {
     const next = stripKnownHtmlTags(plain);
@@ -931,10 +948,6 @@ export function readableProse<T extends string | null | undefined>(text: T): T |
     plain = next;
   }
   return plain.replace(/[ \t]{2,}/g, " ").trim();
-}
-
-function needsReadableProse(text: string | null | undefined): boolean {
-  return (hasHtmlEntity(text) || hasCutOffTag(text)) && !looksLikeCodeArtifact(text);
 }
 
 /**
@@ -945,8 +958,13 @@ function needsReadableProse(text: string | null | undefined): boolean {
  * as given, page code included: the write doors refuse that by its own check.
  */
 export function storableProse<T extends string | null | undefined>(text: T): T | string {
-  if (!needsReadableProse(text)) return text;
-  return (readableProse(text) as string).replace(/<(?=[a-zA-Z/!?])/g, "&lt;");
+  const cleaned = cleanedProse(text);
+  return cleaned === null ? text : cleaned.replace(/<(?=[a-zA-Z/!?])/g, "&lt;");
+}
+
+/** storableProse for a name. A name of nothing but icon codes is kept as given, never stored empty. */
+export function storableName(name: string): string {
+  return storableProse(name) || name;
 }
 
 /**

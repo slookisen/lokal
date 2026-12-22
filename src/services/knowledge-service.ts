@@ -263,7 +263,9 @@ export function debioStatusShownFor(agentId: string): boolean {
 export function publicOwnerAboutText<T extends string | null | undefined>(agentId: string, about: T): T | string {
   if (!about || !organicOwnerGateActive()) return about;
   if (!ownerWroteAbout(agentId)) return about;
-  return debioStatusShownFor(agentId) ? about : dropOrganicSentences(about);
+  // Decoded first: some callers read the table directly, and a claim written
+  // with HTML codes («&#216;kologiske …») is the same claim.
+  return debioStatusShownFor(agentId) ? about : dropOrganicSentences(readableProse(about) as string);
 }
 
 export interface SeasonalProduct {

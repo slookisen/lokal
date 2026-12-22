@@ -72,7 +72,7 @@ export async function runAdminAgentsHtmlEntitySweepTests(opts: { log?: boolean }
   const router = routeMod.default;
 
   /** A fresh database with the given rows, used for one block. */
-  async function withDb(fn: (db: any, add: (id: string, r: Partial<{ name: string; description: string; about: string | null; curated: unknown; claimedAt: string; claim: string; origin: string; dataSource: string }>) => void) => Promise<void>): Promise<void> {
+  async function withDb(fn: (db: any, add: (id: string, r: Partial<{ name: string; description: string; about: string | null; curated: unknown; claimedAt: string; claim: string; origin: string; dataSource: string; ownerUpdatedAt: string }>) => void) => Promise<void>): Promise<void> {
     const db = new Database(":memory:") as any;
     try {
       initMod.__initSchemaForTesting(db);
@@ -83,8 +83,8 @@ export async function runAdminAgentsHtmlEntitySweepTests(opts: { log?: boolean }
            VALUES (?, ?, ?, 'test', 'post@example.no', '', 'producer', ?, 'rfb', ?, ?)`,
         ).run(id, r.name ?? id, r.description ?? "Vanlig tekst.", `k-${id}`, r.claimedAt ?? null, r.origin ?? "discovery");
         if (r.about !== undefined || r.curated !== undefined || r.dataSource) {
-          db.prepare("INSERT INTO agent_knowledge (agent_id, curated_fields, about, data_source) VALUES (?, ?, ?, ?)").run(
-            id, typeof r.curated === "string" ? r.curated : JSON.stringify(r.curated ?? {}), r.about ?? null, r.dataSource ?? "auto");
+          db.prepare("INSERT INTO agent_knowledge (agent_id, curated_fields, about, data_source, owner_updated_at) VALUES (?, ?, ?, ?, ?)").run(
+            id, typeof r.curated === "string" ? r.curated : JSON.stringify(r.curated ?? {}), r.about ?? null, r.dataSource ?? "auto", r.ownerUpdatedAt ?? null);
         }
         if (r.claim) {
           db.prepare("INSERT INTO agent_claims (id, agent_id, claimant_name, claimant_email, status) VALUES (?, ?, 'Test', 't@example.no', ?)").run(`c-${id}`, id, r.claim);
@@ -123,6 +123,8 @@ export async function runAdminAgentsHtmlEntitySweepTests(opts: { log?: boolean }
       add("n-self-registered", { description: CODED, about: CODED, origin: "self_registered" });
       add("o-owner-data", { description: CODED, about: CODED, dataSource: "owner" });
       add("p-hybrid-data", { description: CODED, about: CODED, dataSource: "hybrid" });
+      // The producer wrote it with their own key; a later enrichment write set data_source back to auto.
+      add("p2-owner-then-auto", { description: CODED, about: CODED, ownerUpdatedAt: "2026-05-01T00:00:00Z" });
       add("q-page-code", { description: PAGE_CODE, about: PAGE_CODE });
       db.prepare(
         `INSERT INTO agent_knowledge_audit (id, agent_id, field_name, old_value, new_value, changed_by, changed_at, notes)
@@ -137,24 +139,24 @@ export async function runAdminAgentsHtmlEntitySweepTests(opts: { log?: boolean }
       const before = dump(db);
       const dry = await post(router, {}, key);
       eq([dry.status, dry.body.dry_run, dump(db) === before], [200, true, true], "b1: dry run by default, nothing written");
-      eq(dry.body.description.counts, { would_write: 6, skipped_claimed: 2, skipped_curated: 2, skipped_owner_text: 3 }, "b2: description counts");
-      eq(dry.body.about.counts, { would_write: 3, skipped_claimed: 2, skipped_curated: 3, skipped_owner_text: 3 }, "b3: about counts");
+      eq(dry.body.description.counts, { would_write: 6, skipped_claimed: 2, skipped_curated: 2, skipped_owner_text: 4 }, "b2: description counts");
+      eq(dry.body.about.counts, { would_write: 3, skipped_claimed: 2, skipped_curated: 3, skipped_owner_text: 4 }, "b3: about counts");
       const item = dry.body.description.results.find((r: any) => r.agent_id === "a-both");
       eq([item.outcome, item.old_value_preview.includes("&#229;"), item.new_value_preview.includes("på Torget")], ["would_write", true, true], "b4: the preview shows the change");
       eq(dry.body.names_with_codes, [{ agent_id: "l-name", name: "Selma Kafe &amp; Konditori", decoded: "Selma Kafe & Konditori" }], "f1: a name with a code is reported");
-      eq([dry.body.scanned, dry.body.description.candidates, dry.body.about.candidates], [17, 13, 11], "b5: scan size and candidates");
+      eq([dry.body.scanned, dry.body.description.candidates, dry.body.about.candidates], [18, 14, 12], "b5: scan size and candidates");
 
       // c, d, e: apply
       const run = await post(router, { apply: true, reason: "test" }, key);
       eq([run.status, run.body.dry_run], [200, false], "c1: apply");
-      eq(run.body.description.counts, { written: 6, skipped_claimed: 2, skipped_curated: 2, skipped_owner_text: 3 }, "c2: description outcomes");
-      eq(run.body.about.counts, { written: 3, skipped_claimed: 2, skipped_curated: 3, skipped_owner_text: 3 }, "c3: about outcomes");
+      eq(run.body.description.counts, { written: 6, skipped_claimed: 2, skipped_curated: 2, skipped_owner_text: 4 }, "c2: description outcomes");
+      eq(run.body.about.counts, { written: 3, skipped_claimed: 2, skipped_curated: 3, skipped_owner_text: 4 }, "c3: about outcomes");
       eq(values(db, "a-both"), [DECODED, "Liamyrane 6\n5132 Nyborg\n&lt;o&k>"], "c4: codes decoded, coded tags removed, no «<» that opens a tag is stored");
       eq(values(db, "b-no-knowledge"), [DECODED, null], "c5: a row without agent_knowledge");
       eq(values(db, "m-cut-tag"), ["Findal Gård | Et godt sted å være", null], "c5b: a tag cut off at the end is removed, the text before it stays");
       eq(values(db, "c-only-code"), ["", null], "e1: nothing but codes → description '' and about NULL");
       eq([values(db, "d-claimed"), values(db, "e-verified")], [[CODED, CODED], [CODED, CODED]], "d1: a claimed profile is never written (claimed_at, verified claim)");
-      eq(["n-self-registered", "o-owner-data", "p-hybrid-data"].map((id) => values(db, id)), [[CODED, CODED], [CODED, CODED], [CODED, CODED]], "d1b: text a producer wrote without claiming is never written");
+      eq(["n-self-registered", "o-owner-data", "p-hybrid-data", "p2-owner-then-auto"].map((id) => values(db, id)), Array(4).fill([CODED, CODED]), "d1b: text a producer wrote without claiming is never written");
       eq(values(db, "q-page-code"), [PAGE_CODE, PAGE_CODE], "d1c: page code is left whole, so the sweep for page code still finds it");
       eq(values(db, "f-pending"), [DECODED, null], "d2: a pending claim is no lock");
       eq(values(db, "g-curated-about"), [DECODED, CODED], "d3: a curated about is left, its description is cleaned");
@@ -171,7 +173,7 @@ export async function runAdminAgentsHtmlEntitySweepTests(opts: { log?: boolean }
       // g: second run
       const after = dump(db);
       const again = await post(router, { apply: "1" }, key);
-      eq([again.body.description.counts, again.body.about.counts, dump(db) === after], [{ skipped_claimed: 2, skipped_curated: 2, skipped_owner_text: 3 }, { skipped_claimed: 2, skipped_curated: 3, skipped_owner_text: 3 }, true], "g1: a second run writes nothing");
+      eq([again.body.description.counts, again.body.about.counts, dump(db) === after], [{ skipped_claimed: 2, skipped_curated: 2, skipped_owner_text: 4 }, { skipped_claimed: 2, skipped_curated: 3, skipped_owner_text: 4 }, true], "g1: a second run writes nothing");
     });
 
     // h: write pause

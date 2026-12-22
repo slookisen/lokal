@@ -51,7 +51,7 @@ import { adminCorrectedAboutBlocks } from "../services/admin-corrected-about";
 import { adminRemovedPhoneBlocks } from "../services/admin-removed-phone";
 import { randomUUID } from "crypto";
 import {
-  isJunkDescription, looksLikeCodeArtifact, hasInternalNote, looksLikeThemeSpam, readableProse, storableProse,
+  isJunkDescription, looksLikeCodeArtifact, hasInternalNote, looksLikeThemeSpam, readableProse, storableName, storableProse,
   organicClaimGateEnabled, hasValidDebioStatus, gateOrganicFieldsForWrite, logOrganicClaimGate,
   REFUSED_ORGANIC_CLAIM_UNVERIFIED, STRIPPED_ORGANIC_CLAIM_UNVERIFIED, type OrganicFieldsGate,
 } from "../services/description-quality";
@@ -566,7 +566,7 @@ router.post("/register", (req: Request, res: Response) => {
     const registration = AgentRegistrationSchema.parse(req.body);
     // register() stores name and text with their HTML codes decoded: judge
     // those, in the text gates and in the blocklist lookup further down.
-    registration.name = storableProse(registration.name);
+    registration.name = storableName(registration.name);
     registration.description = storableProse(registration.description);
 
     // dev-request 2026-08-24-produsentbeskrivelser-skrapt-js-opprydding
@@ -3250,7 +3250,7 @@ router.post("/admin/register", (req: Request, res: Response) => {
     const registration = AdminRegistrationSchema.parse(req.body);
     // register() stores name and text with their HTML codes decoded: judge
     // those, in the text gates and in the blocklist lookup further down.
-    registration.name = storableProse(registration.name);
+    registration.name = storableName(registration.name);
     registration.description = storableProse(registration.description);
 
     // dev-request 2026-08-24-produsentbeskrivelser-skrapt-js-opprydding
@@ -6736,9 +6736,10 @@ router.post("/admin/umbrellas", (req: Request, res: Response) => {
 
   try {
     const body = req.body || {};
-    const name = typeof body.name === "string" ? body.name.trim() : "";
+    // Decoded before the checks below, which then judge the stored text.
+    const name = typeof body.name === "string" ? storableName(body.name.trim()) : "";
     const umbrellaType = typeof body.umbrella_type === "string" ? body.umbrella_type.trim() : "";
-    const description = typeof body.description === "string" ? body.description.trim() : "";
+    const description = typeof body.description === "string" ? storableProse(body.description.trim()) : "";
     const contactEmail = typeof body.contact_email === "string" ? body.contact_email.trim() : "";
     const url = typeof body.url === "string" ? body.url.trim() : "";
     const city = typeof body.city === "string" ? body.city.trim() : null;
@@ -6906,6 +6907,9 @@ router.patch("/admin/agents/:id/umbrella-meta", (req: Request, res: Response) =>
       }
     }
 
+    // Decoded before the checks below, which then judge the stored text.
+    if (typeof body.name === "string") body.name = storableName(body.name);
+    if (typeof body.description === "string") body.description = storableProse(body.description);
     // Length bounds for text fields
     if (typeof body.name === "string" && (body.name.length < 1 || body.name.length > 200)) {
       res.status(400).json({ success: false, error: "name length 1-200" });

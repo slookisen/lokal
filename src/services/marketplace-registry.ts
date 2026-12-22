@@ -9,7 +9,7 @@ import {
   DiscoveryResult,
 } from "../models/marketplace";
 import { slugify } from "../utils/slug";
-import { isJunkDescription, normalizeProse, readableProse, storableProse } from "./description-quality";
+import { isJunkDescription, normalizeProse, readableProse, storableName, storableProse } from "./description-quality";
 import { normalizeCityLabel } from "./city-normalizer";
 import { formatRfbDistanceLabel, shouldSuppressDistance } from "./geo-precision";
 // dev-request 2026-07-25-reisesok…, Fase 2a: this file used to carry its own
@@ -266,7 +266,7 @@ class MarketplaceRegistry {
       id,
       // HTML codes from a scraped page («G&#229;rd») are decoded before the
       // text is stored (storableProse; text without a code is stored as given).
-      storableProse(registration.name),
+      storableName(registration.name),
       storableProse(registration.description),
       registration.provider,
       registration.contactEmail,
@@ -1794,9 +1794,10 @@ class MarketplaceRegistry {
     // as in register(). Before the slug comparison below, so the alias is
     // written for the name that is actually stored.
     for (const key of ["name", "description"] as const) {
-      if (typeof updates[key] === "string" && storableProse(updates[key]) !== updates[key]) {
-        updates = { ...updates, [key]: storableProse(updates[key]) };
-      }
+      const given = updates[key];
+      if (typeof given !== "string") continue;
+      const stored = key === "name" ? storableName(given) : storableProse(given);
+      if (stored !== given) updates = { ...updates, [key]: stored };
     }
 
     // Only update allowed fields

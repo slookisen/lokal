@@ -77,7 +77,7 @@ const NOT_PAGE_CODE = [
   "Vi baker cookies, kjeks og granola etter sesong.", "Åpent man-fre {etter avtale}. Følg oss på @media-huset.",
   "Egg: 40 kr; honning: 120 kr; kort: ja.", "Priser {egg: 40 kr} finner du i boden.", "Funksjon (e) og root: hagen er åpen hele året.",
   "Vi bruker moderne teknologi og JavaScript-baserte verktøy i gårdsdriften vår.",
-  "Åpningstider {man: 10-16; tir: 10-16}.", "Følg @media (Instagram) for nyheter.",
+  "Åpningstider {man: 10-16; tir: 10-16}.", "Bestilling {min: 10; maks: 40} egg.", "Levering {order: 3 dager før; pris: 50}.", "Prøv {text: gaver; list: bær}.", "Følg @media (Instagram) for nyheter.",
 ];
 
 export async function runHtmlEntityDescriptionsTests(opts: { log?: boolean } = {}): Promise<TestSummary> {
@@ -138,9 +138,9 @@ export async function runHtmlEntityDescriptionsTests(opts: { log?: boolean } = {
   eq([readableProse(OWN_WORDS), readableProse(storableProse(OWN_WORDS))], [OWN_WORDS_PLAIN, OWN_WORDS_PLAIN], "c09: a person's «<b år gratis» and «<Kari Hansen>» are kept, before and after storing");
   for (const t of ["Pris <kr 100 per kilo", "Under 5 <a b> eller mer", "x <p", "<b>Egg</b> og honning"]) ok(readableProse(t) === t && storableProse(t) === t, `c05: not a cut-off tag, left exactly as given («${t}»)`);
   const t1 = Date.now();
-  for (const unit of ["{a:", "{color:", "<a b=", "@media ", "function a(", "{{a", "{a-", "<a b", "<b "]) { const t = unit.repeat(Math.ceil(200_000 / unit.length)); looksLikeCodeArtifact(t); readableProse(t); }
+  for (const unit of ["{a:", "{color:", "<a b=", "@media ", "function a(", "!function(", "(function(", "(function(a,", "{{a", "{a-", "<a b", "<b "]) { const t = unit.repeat(Math.ceil(200_000 / unit.length)); looksLikeCodeArtifact(t); readableProse(t); }
   // … and one long run of spaces inside each pattern, where a quadratic one shows.
-  for (const head of ["@media", "@media screen", "{", "{color", "{color:", ":root", "@font-face", "{{a", "{{a|", "'use strict'", "function", "function a", "function a(", "<a", "<a b", "<br", "</p", "<b"]) { const t = `&#229; ${head}${" ".repeat(200_000)}x`; looksLikeCodeArtifact(t); readableProse(t); }
+  for (const head of ["@media", "@media screen", "{", "{color", "{color:", ":root", "@font-face", "{{a", "{{a|", "'use strict'", "function", "function a", "function a(", "!function(", "(function(", "(function(a", "!", "(", "<a", "<a b", "<br", "</p", "<b"]) { const t = `&#229; ${head}${" ".repeat(200_000)}x`; looksLikeCodeArtifact(t); readableProse(t); }
   ok(Date.now() - t1 < 4000, "c06: 200 kB of each worst case is read in well under a second", Date.now() - t1);
 
   // ── e: the homepage reader stores the same letters ────────────────────────
@@ -215,6 +215,9 @@ export async function runHtmlEntityDescriptionsTests(opts: { log?: boolean } = {
     app.use(express.json());
     app.use((req: any, _res, next) => { req.lang = "no"; next(); });
     app.use("/admin/knowledge", (require("./admin-knowledge") as any).default);
+    const correction = require("./admin-agents-content-correction") as any;
+    correction.__setContentCorrectionDbForTesting(db as any);
+    app.use("/admin/agents/content-correction", correction.default);
     app.use("/admin/agents", (require("./admin-agents") as any).default);
     app.use("/api/marketplace", (require("./marketplace") as any).default);
     app.use("/", (require("./a2a") as any).default);
@@ -323,7 +326,7 @@ export async function runHtmlEntityDescriptionsTests(opts: { log?: boolean } = {
     // ── g: every door judges the text it stores ──
     setEnv("RFB_ORGANIC_CLAIM_GATE", "1");
     const admin = { "X-Admin-Key": adminKey };
-    const NOTE = "Bakst hver dag i byen. Kontakt ikke verifisert &#8212; verifisering p&#229;g&#229;r.";
+    const NOTE = "Bakst hver dag i byen. Kontakt &#105;kke ver&#105;fisert &#8212; ver&#105;fiser&#105;ng p&#229;g&#229;r.";
     const ORGANIC = "Vi selger &#248;kologiske gr&#248;nnsaker og br&#248;d fra egen g&#229;rd.";
     const CSS = "Bakst hver dag &#123;font-size: 16px; color: red;&#125;";
     const before = JSON.stringify(stored(w1));
@@ -342,6 +345,35 @@ export async function runHtmlEntityDescriptionsTests(opts: { log?: boolean } = {
     }
     for (const t of [ORGANIC, CSS, SCRIPT_AND_CODE]) await call("POST", "/api/marketplace/admin/bulk-enrich", { agents: [{ agentId: w1, about: t }] }, admin);
     eq([JSON.stringify(stored(w1)) === before, (db.prepare("SELECT COUNT(*) AS n FROM agents WHERE name LIKE 'Dørprøve%'").get() as any).n], [true, 0], "g2: … nor does bulk-enrich: nothing was written and no profile was made");
+    const correct = async (field: string, text: string) => {
+      const r = await call("POST", "/admin/agents/content-correction", { apply: true, reason: "test", batch_tag: "test", items: [{ agent_id: w1, field, text }] }, admin);
+      return (r.json?.items ?? r.json?.results ?? [])[0]?.outcome ?? r.text.slice(0, 200);
+    };
+    const refusals = [];
+    for (const field of ["description", "about"]) for (const t of [NOTE, ORGANIC, CSS, SCRIPT_AND_CODE]) refusals.push(await correct(field, t));
+    eq([refusals, JSON.stringify(stored(w1)) === before], [Array(2).fill(["refused_junk_text", "refused_organic_claim_unverified", "refused_junk_text", "refused_junk_text"]).flat(), true], "g5: content-correction refuses the same four, in description and about");
+    eq([await correct("about", "Vi baker br&oslash;d hver dag."), stored(w1).about], ["written", "Vi baker brød hver dag."], "g6: … and stores an ordinary text decoded");
+    const mkUmbrella = (extra: object) => call("POST", "/api/marketplace/admin/umbrellas", { umbrella_type: "venue", contact_email: "post@paraply.test", url: "https://paraply.test", ...extra }, admin);
+    const uBad = await mkUmbrella({ name: "Dørprøve C", description: CSS });
+    const uOk = await mkUmbrella({ name: "Mathall N&#248;rd", description: "Mathall med br&oslash;d og ost." });
+    const uId = (db.prepare("SELECT id FROM agents WHERE name = 'Mathall Nørd'").get() as any)?.id;
+    const uPatchBad = await call("PATCH", `/api/marketplace/admin/agents/${uId}/umbrella-meta`, { description: CSS }, admin);
+    const uPatchOk = await call("PATCH", `/api/marketplace/admin/agents/${uId}/umbrella-meta`, { description: "Mathall med k&aring;l." }, admin);
+    eq([uBad.status, uOk.status < 300, uPatchBad.status, uPatchOk.status, stored(uId).description], [400, true, 400, 200, "Mathall med kål."], "g7: the umbrella doors refuse coded page code and store an ordinary text decoded");
+    // A producer who opted out does not come back under the coded name.
+    (require("../services/blocklist-service") as typeof import("../services/blocklist-service")).addManualEntry({ identifierType: "name_normalized", identifierValue: "Bjørkås Småbruk", reason: "test" });
+    const optedOut = "Bj&#248;rk&#229;s Sm&#229;bruk";
+    const outPublic = await call("POST", "/api/marketplace/register", { name: optedOut, description: "Vi baker brød hver dag.", provider: "x", contactEmail: "ny@ny.test", url: "https://ny.test", role: "producer", categories: ["bread"], tags: [], skills: [{ id: "s", name: "Selger", description: "Selger brød", tags: [] }], location: { lat: 58.97, lng: 5.73, city: "Stavanger" } });
+    const outAdmin = await call("POST", "/api/marketplace/admin/register", { name: optedOut, description: "Vi baker brød hver dag.", city: "Mandal" }, admin);
+    eq([outPublic.status, outAdmin.status], [403, 409], "g8: both register routes look the decoded name up in the blocklist");
+    const icon = await call("PATCH", `/api/marketplace/agents/${w1}`, { name: "&#xE145;&#xE146;" }, admin);
+    ok(icon.status === 200 && stored(w1).name.length > 0, "g9: a name of only icon codes is never stored empty", stored(w1).name);
+    // An owner's own organic claim is held back the same way with codes as without.
+    setEnv("RFB_ORGANIC_OWNER_GATE", "1");
+    db.prepare("UPDATE agent_knowledge SET curated_fields = ? WHERE agent_id = ?").run(JSON.stringify({ about: { locked_at: "2026-01-01", by: "owner" } }), w1);
+    const { publicOwnerAboutText } = require("../services/knowledge-service") as typeof import("../services/knowledge-service");
+    eq([publicOwnerAboutText(w1, `${ORGANIC} Vi har &#229;pent.`), publicOwnerAboutText(w1, "Vi selger &#248;l.")].map((t) => /økologisk/i.test(readableProse(t) as string)), [false, false], "g10: an owner's organic claim written with codes is held back too");
+    db.prepare("UPDATE agent_knowledge SET curated_fields = '{}' WHERE agent_id = ?").run(w1);
     const okBulk = await call("POST", "/api/marketplace/admin/bulk-enrich", { agents: [{ agentId: w1, about: "Vi baker br&oslash;d og kaker p&aring; bestilling hver dag." }] }, admin);
     eq([okBulk.status, stored(w1).about], [200, "Vi baker brød og kaker på bestilling hver dag."], "g3: bulk-enrich stores an ordinary text decoded");
     const own = await call("PUT", `/api/marketplace/agents/${w1}/description`, { description: OWN_WORDS }, admin);

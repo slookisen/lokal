@@ -94,6 +94,7 @@ interface Snapshot {
   curated_fields: string | null;
   origin: string | null;
   data_source: string | null;
+  owner_updated_at: string | null;
   verified_claims: number;
 }
 
@@ -101,6 +102,7 @@ const SNAPSHOT_SQL = `
   SELECT a.id AS id, a.name AS name, a.claimed_at AS claimed_at,
          a.description AS description, k.about AS about, k.curated_fields AS curated_fields,
          a.origin AS origin, k.data_source AS data_source,
+         k.owner_updated_at AS owner_updated_at,
          (SELECT COUNT(*) FROM agent_claims c
            WHERE c.agent_id = a.id AND c.status = 'verified') AS verified_claims
     FROM agents a
@@ -146,8 +148,12 @@ function isFieldCurated(curatedFieldsJson: string | null, field: Field): boolean
 function lockOutcome(db: ReturnType<typeof getDb>, row: Snapshot, field: Field, cleaned: string): ItemOutcome | null {
   if (isCustomerSnapshot(row)) return "skipped_claimed";
   // A producer can write text without having claimed the profile: at the
-  // public registration, or with the profile's own API key.
-  if (row.origin === "self_registered" || row.data_source === "owner" || row.data_source === "hybrid") return "skipped_owner_text";
+  // public registration, or with the profile's own API key. data_source goes
+  // back to «auto» at the next enrichment write; owner_updated_at stays.
+  if (
+    row.origin === "self_registered" || row.owner_updated_at ||
+    row.data_source === "owner" || row.data_source === "hybrid"
+  ) return "skipped_owner_text";
   if (isFieldCurated(row.curated_fields, field)) return "skipped_curated";
   // A text a person corrected with content-correction is locked by its audit row.
   if (field === "about" && adminCorrectedAboutBlocks(db, row.id, cleaned)) return "skipped_curated";
