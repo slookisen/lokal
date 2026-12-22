@@ -2296,35 +2296,41 @@ router.get("/", async (req: Request, res: Response) => {
     // While it is open to a share of the visitors, services/rfb-andel.ts says who gets it.
     if (lang === "no" && isPartlyOpen(RFB_FORSIDE_V3_FLAG)) res.set("Cache-Control", "private");
     if (lang === "no" && getsNewPage(req, RFB_FORSIDE_V3_FLAG)) {
-      const v3FaqHtml = renderRfbFrontPageFaqV2(lang);
-      const v3Content = renderRfbForsideV3({
-        heroTitleHtml: t(lang, "home.hero_title"),
-        heroSub: t(lang, "home.hero_sub"),
-        searchAction: localizedPath("/sok", lang),
-        searchAria: t(lang, "home.search_aria"),
-        searchButton: t(lang, "home.search_btn"),
-        producers: totalAgents,
-        places: uniqueCities,
-        ai: frontPageAiNumber(trafficYear, yearLang, numFmt),
-        slikTellerViHref: localizedPath(SLIK_TELLER_VI_PATH, lang),
-        slikRangererViHref: localizedPath(SLIK_RANGERER_VI_PATH, lang),
-        conversation: await conversationOfTheDay(),
-        samtalerHref: "/samtaler",
-        chatgptUrl: RFB_CHATGPT_APP_URL,
-        claudeUrl: RFB_CLAUDE_CONNECTOR_URL,
-        goods: Object.entries(CATEGORY_MAP).map(([key, val]) => ({ key, label: catLabel(key, lang), query: val.name.toLowerCase(), count: categoryCounts[key] || 0 })),
-        featured: pickFrontPageProducers(agents, lang),
-        verifiedHref: localizedPath("/verifisert-av-eier", lang),
-        selgerHref: "/selger",
-        faqHtml: v3FaqHtml,
-      });
-      res.send(shell(
-        t(lang, "home.title"),
-        t(lang, "home.description", { count: totalAgents }),
-        v3Content,
-        { canonical: BASE_URL, jsonLd: [jsonLd, orgJsonLd], extraCss: (v3FaqHtml ? RFB_FRONT_FAQ_CSS : "") + rfbForsideV3Css(), preloads: nyeForsiderPreloads(), lang, pathForAlternate: "/", webmcp: true }
-      ));
-      return;
+      try {
+        const v3FaqHtml = renderRfbFrontPageFaqV2(lang);
+        const v3Content = renderRfbForsideV3({
+          heroTitleHtml: t(lang, "home.hero_title"),
+          heroSub: t(lang, "home.hero_sub"),
+          searchAction: localizedPath("/sok", lang),
+          searchAria: t(lang, "home.search_aria"),
+          searchButton: t(lang, "home.search_btn"),
+          producers: totalAgents,
+          places: uniqueCities,
+          ai: frontPageAiNumber(trafficYear, yearLang, numFmt),
+          slikTellerViHref: localizedPath(SLIK_TELLER_VI_PATH, lang),
+          slikRangererViHref: localizedPath(SLIK_RANGERER_VI_PATH, lang),
+          conversation: await conversationOfTheDay(),
+          samtalerHref: "/samtaler",
+          chatgptUrl: RFB_CHATGPT_APP_URL,
+          claudeUrl: RFB_CLAUDE_CONNECTOR_URL,
+          goods: Object.entries(CATEGORY_MAP).map(([key, val]) => ({ key, label: catLabel(key, lang), query: val.name.toLowerCase(), count: categoryCounts[key] || 0 })),
+          featured: pickFrontPageProducers(agents, lang),
+          verifiedHref: localizedPath("/verifisert-av-eier", lang),
+          selgerHref: "/selger",
+          faqHtml: v3FaqHtml,
+        });
+        res.send(shell(
+          t(lang, "home.title"),
+          t(lang, "home.description", { count: totalAgents }),
+          v3Content,
+          { canonical: BASE_URL, jsonLd: [jsonLd, orgJsonLd], extraCss: (v3FaqHtml ? RFB_FRONT_FAQ_CSS : "") + rfbForsideV3Css(), preloads: nyeForsiderPreloads(), lang, pathForAlternate: "/", webmcp: true }
+        ));
+        return;
+      } catch (err) {
+        // The front page is never down because of the new one: the one before it is shown instead.
+        if (res.headersSent) throw err;
+        console.error("[forside] the new front page failed, showing the one before it:", err);
+      }
     }
 
     if (isRfbForsideV2Enabled()) {
@@ -4443,14 +4449,24 @@ router.get(FOR_PRODUSENTER_PATH, async (req: Request, res: Response) => {
   // «Produsentløftet» promises, so it goes away together with it.
   // While it is open to a share of the visitors, services/rfb-andel.ts says who gets it.
   if (lang === "no" && isPartlyOpen(RFB_FOR_PRODUSENTER_V2_FLAG)) res.set("Cache-Control", "private");
-  const v2 = lang === "no" && isProdusentloftetEnabled() && getsNewPage(req, RFB_FOR_PRODUSENTER_V2_FLAG)
-    ? { aiSjekk: isRfbAiSjekkEnabled(), profileRequests: isRfbProfileRequestsEnabled(), conversation: await conversationOfTheDay(), contactHref: localizedPath("/kontakt", lang) }
-    : undefined;
-  const page = renderForProdusenterPage(lang, canonical, undefined, { loftetStats, v2 });
-  res.send(shell(page.title, page.description, page.content, {
-    canonical, jsonLd: page.jsonLd, extraCss: forProdusenterPageCss() + (v2 ? forProdusenterV2Css() : ""), lang, pathForAlternate: FOR_PRODUSENTER_PATH,
-    ...(v2 ? { preloads: nyeForsiderPreloads(), navLoginHref: SELGER_LOGIN_HREF } : {}),
-  }));
+  const send = (v2?: NonNullable<Parameters<typeof renderForProdusenterPage>[3]>["v2"]): void => {
+    const page = renderForProdusenterPage(lang, canonical, undefined, { loftetStats, v2 });
+    res.send(shell(page.title, page.description, page.content, {
+      canonical, jsonLd: page.jsonLd, extraCss: forProdusenterPageCss() + (v2 ? forProdusenterV2Css() : ""), lang, pathForAlternate: FOR_PRODUSENTER_PATH,
+      ...(v2 ? { preloads: nyeForsiderPreloads(), navLoginHref: SELGER_LOGIN_HREF } : {}),
+    }));
+  };
+  if (lang === "no" && isProdusentloftetEnabled() && getsNewPage(req, RFB_FOR_PRODUSENTER_V2_FLAG)) {
+    try {
+      send({ aiSjekk: isRfbAiSjekkEnabled(), profileRequests: isRfbProfileRequestsEnabled(), conversation: await conversationOfTheDay(), contactHref: localizedPath("/kontakt", lang) });
+      return;
+    } catch (err) {
+      // As on the front page: the page as it was is shown instead.
+      if (res.headersSent) throw err;
+      console.error("[for-produsenter] the new top failed, showing the page without it:", err);
+    }
+  }
+  send();
 });
 
 router.get(KJOPSVILKAR_PATH, (req: Request, res: Response) => {

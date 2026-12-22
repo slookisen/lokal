@@ -266,6 +266,23 @@ export async function runRfbForsideV3Tests(opts: { log?: boolean } = {}): Promis
     const without = await samtale.conversationOfTheDay(day9 + 2000);
     ok(!!without && !without.hits.some((h) => h.id === cheese.hits[0].id), "f4p: a producer who is hidden is gone from it at once", without?.hits);
     db.prepare("UPDATE agents SET catalog_hidden = 0 WHERE id = ?").run(cheese.hits[0].id);
+    // The owner's «not to AI assistants»: the page shows what an assistant answers, so nobody who said no is in it.
+    const kept = [cheese.hits[0].id, ids.get("Lyngbigården")!];
+    setEnv("OWNER_FEATURES_ENFORCE", "1");
+    setEnv("OWNER_FEATURES_ALLOWED_SUBJECTS", kept.map((id) => `rfb:${id}`).join(","));
+    const { setOwnerFeatureValue } = require("../owner-features/resolve") as typeof import("../owner-features/resolve");
+    const choose = (on: boolean) => kept.map((id) => (setOwnerFeatureValue as any)("rfb", id, "visibility.ai_assistants", on, { actor: "owner" }, { db }).kind);
+    ok((await at(day9))!.hits.some((h) => h.id === kept[0]), "f4r: with the enforcement on and no choice made, the producer is in it");
+    choose(false);
+    const refused = await samtale.conversationOfTheDay(day9 + 3000);
+    ok(!!refused && !refused.hits.some((h) => kept.includes(h.id)), "f4s: a producer whose owner says no to AI assistants is gone from it at once", refused?.hits);
+    const later = [];
+    for (let i = 0; i < 2 * n; i++) later.push(await at(NOON + i * DAY));
+    ok(later.every((d) => !!d && !d.hits.some((h) => kept.includes(h.id))), "f4t: and is not in any other day's either", later.map((d) => d?.hits.map((h) => h.name)));
+    choose(true);
+    ok((await at(day9))!.hits.some((h) => h.id === kept[0]), "f4u: a yes brings the producer back");
+    setEnv("OWNER_FEATURES_ENFORCE", null);
+    setEnv("OWNER_FEATURES_ALLOWED_SUBJECTS", null);
     const { renderRfbForsideV3 } = require("./rfb-forside-v3") as typeof import("./rfb-forside-v3");
     const marked = section(renderRfbForsideV3({
       heroTitleHtml: "", heroSub: "", searchAction: "/sok", searchAria: "", searchButton: "", producers: 1, places: 1, ai: null, slikTellerViHref: "/", slikRangererViHref: "/",
@@ -412,6 +429,21 @@ export async function runRfbForsideV3Tests(opts: { log?: boolean } = {}): Promis
 
     // ── f7: not packed ──
     fs.mkdirSync(path.join(built, "tom"));
+    // ── f1 again: an error in the new page ──
+    const prepare = db.prepare, prevError = console.error, told: string[] = [];
+    setEnv("RFB_FORSIDE_V3_ENABLED", "0");
+    const asBefore = nonces((await get("/")).body);
+    setEnv("RFB_FORSIDE_V3_ENABLED", "1");
+    await samtale.conversationOfTheDay();
+    try {
+      console.error = (...a: unknown[]) => { told.push(String(a[0])); };
+      (db as any).prepare = function (sql: string) { if (/COUNT\(\*\) AS n FROM agents WHERE id IN/.test(sql)) throw new Error("the disk is gone"); return prepare.call(this, sql); };
+      const instead = await get("/");
+      ok(instead.status === 200 && nonces(instead.body) === asBefore && told.some((m) => m.startsWith("[forside]")),
+        "f1h: when the new page fails, the front page before it is shown, and the log says so", { status: instead.status, told });
+    } finally { (db as any).prepare = prepare; console.error = prevError; }
+    ok(/id="v3-form"/.test((await get("/")).body), "f1i: and the new page is back when the error is gone");
+
     files.__setKart3dDirForTesting(path.join(built, "tom"));
     const bare = (await get("/")).body;
     ok(!/\/kart3d\/|<img|<picture/.test(mainOf(bare)) && !/<script type="module"/.test(bare), "f7a: not packed: no picture and no script is asked for");

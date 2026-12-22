@@ -288,6 +288,21 @@ export async function runRfbForProdusenterV2Tests(opts: { log?: boolean } = {}):
     same(readCard("- en\n---\n_to_\n\n## tre").map((l: any) => [l.kind, l.parts[0].text]), [["item", "en"], ["note", "to"], ["heading", "tre"]], "g8f: an item, the last note and a heading");
     const missing = Object.keys(dataOf(html).tekst.missing);
     ok(answer.missing.every((k: string) => missing.includes(k)), "g8g: every thing that can be missing has a word on the page", { answer: answer.missing, missing });
+
+    // ── g9: an error in the new top ──
+    const prepare = db.prepare, prevError = console.error, told: string[] = [];
+    setEnv("RFB_FOR_PRODUSENTER_V2_ENABLED", "0");
+    const asBefore = (await get("/for-produsenter")).body;
+    setEnv("RFB_FOR_PRODUSENTER_V2_ENABLED", "1");
+    ok(!!(await samtale.conversationOfTheDay()) && !/id="p2-form"/.test(asBefore), "g9a: the conversation is there, and the page as it was is known");
+    try {
+      console.error = (...x: unknown[]) => { told.push(String(x[0])); };
+      (db as any).prepare = function (sql: string) { if (/COUNT\(\*\) AS n FROM agents WHERE id IN/.test(sql)) throw new Error("the disk is gone"); return prepare.call(this, sql); };
+      const instead = await get("/for-produsenter");
+      ok(instead.status === 200 && instead.body === asBefore && told.some((m) => m.startsWith("[for-produsenter]")),
+        "g9b: when the new top fails, the page as it was is shown, and the log says so", { status: instead.status, told });
+    } finally { (db as any).prepare = prepare; console.error = prevError; }
+    ok(/id="p2-form"/.test((await get("/for-produsenter")).body), "g9c: and the new top is back when the error is gone");
   } catch (e) {
     ok(false, "the producers' page tests threw", (e as Error).stack);
   } finally {
