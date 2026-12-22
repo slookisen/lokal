@@ -57,6 +57,7 @@ import { installClientHeaders, resolveClientHeadersConfig } from "./middleware/c
 import seoRoutes, { rfbProfileRequestPage } from "./routes/seo";
 import rfbWebMcpRoutes from "./routes/rfb-webmcp";
 import rfbKartRoutes from "./routes/rfb-kart";
+import rfbSidemaalingRoutes from "./routes/rfb-sidemaaling";
 import rfbAiSjekkRoutes, { serveSelgerWithFlags } from "./routes/rfb-ai-sjekk";
 import { adminProfileRequestsRouter, createProfileRequestsRouter } from "./routes/profile-requests";
 import discoveryRoutes from "./routes/discovery";
@@ -858,6 +859,8 @@ app.use("/", rfbWebMcpRoutes);
 // 3D files. RFB_FORSIDE_V3_ENABLED and RFB_FOR_PRODUSENTER_V2_ENABLED both off
 // (default), or another site's host → falls through to 404. See routes/rfb-kart.ts.
 app.use("/", rfbKartRoutes);
+// The two pages' anonymous report (same dev-request, S5 part 3). RFB_SIDEMAALING_ENABLED off (default) → 404.
+app.use("/", rfbSidemaalingRoutes);
 // dev-request 2026-07-13-pilot-ordre-loop: tokenized producer order confirm
 // page (PRG). The confirm_token arrives only in the seller-notification
 // email — GET renders, POST transitions.

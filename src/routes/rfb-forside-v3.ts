@@ -19,6 +19,7 @@ import { serializeJsonForScript } from "../services/safe-script-json";
 import { noProductMatchText, outsideNorwayText } from "../services/rfb-search-reading";
 import { rfbForsideV2Text, v2PeriodText, type RfbForsideV2Input, type V2Producer } from "./rfb-forside-v2";
 import { RFB_KART_POINTS_PATH, RFB_KART_SEARCH_PATH } from "./rfb-kart";
+import { sidemaalingAddress } from "./rfb-sidemaaling";
 import { esc, fill, num, nyeForsiderCss, picture } from "./rfb-nye-forsider-grunn";
 import { I_DRIFT, KJOPER_TEKST as K } from "./rfb-nye-forsider-tekster";
 
@@ -89,7 +90,7 @@ export function renderRfbForsideV3(i: RfbForsideV3Input): string {
       trengerPosisjon: I_DRIFT.trengerPosisjon, ingenResultater: I_DRIFT.ingenResultater,
       henter: T.locating, avslaatt: T.denied,
     },
-    adresser: { sok: RFB_KART_SEARCH_PATH, punkter: RFB_KART_POINTS_PATH, kart: script !== null },
+    adresser: { sok: RFB_KART_SEARCH_PATH, punkter: RFB_KART_POINTS_PATH, kart: script !== null, maaling: sidemaalingAddress() },
     samtale: c ? { lat: c.lat, lng: c.lng, ids: c.hits.map((h) => h.id) } : null,
   };
 

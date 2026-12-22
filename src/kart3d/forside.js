@@ -2,6 +2,7 @@
 // in the HTML. This makes the search answer on the page, and lays the map over the still picture once the page is ready.
 // It holds no words: they come from the page's #v3-tekst.
 import { calm, fit, later, narrow, storePause, storedPause } from "./felles.js";
+import { report } from "./maaling.js";
 import { spread } from "./naaler.js";
 import { areaOf, areaShot, countryShot } from "./omraade.js";
 import { fill, sentenceFor } from "./ord.js";
@@ -381,3 +382,4 @@ async function loadMap() {
 }
 
 later(loadMap);
+report(adresser.maaling, "kjopere", () => stage.dataset.bilde);

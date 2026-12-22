@@ -151,7 +151,8 @@ import {
 import { renderRfbForsideV3, rfbForsideV3Css } from "./rfb-forside-v3";
 import { nyeForsiderPreloads } from "./rfb-nye-forsider-grunn";
 import { conversationOfTheDay } from "../services/rfb-samtale";
-import { isNyeForsiderPreview, isRfbForProdusenterV2Enabled, isRfbForsideV3Enabled } from "../services/rfb-nye-forsider-flags";
+import { isNyeForsiderPreview, RFB_FOR_PRODUSENTER_V2_FLAG, RFB_FORSIDE_V3_FLAG } from "../services/rfb-nye-forsider-flags";
+import { getsNewPage, isPartlyOpen } from "../services/rfb-andel";
 import { RFB_PREVIEW_BADGE } from "../middleware/rfb-forhandsvisning";
 import { isRfbAiSjekkEnabled, isRfbProfileRequestsEnabled } from "../services/veier-inn-flags";
 import { forProdusenterV2Css, SELGER_LOGIN_HREF } from "./rfb-for-produsenter-v2";
@@ -2292,7 +2293,9 @@ router.get("/", async (req: Request, res: Response) => {
 
     // The front page for buyers (A2A dev-request 2026-12-22-rfb-nye-forsider-kjopere-og-produsenter, S2),
     // Norwegian only: same title, description, canonical, JSON-LD and assistant tool as below.
-    if (isRfbForsideV3Enabled() && lang === "no") {
+    // While it is open to a share of the visitors, services/rfb-andel.ts says who gets it.
+    if (lang === "no" && isPartlyOpen(RFB_FORSIDE_V3_FLAG)) res.set("Cache-Control", "private");
+    if (lang === "no" && getsNewPage(req, RFB_FORSIDE_V3_FLAG)) {
       const v3FaqHtml = renderRfbFrontPageFaqV2(lang);
       const v3Content = renderRfbForsideV3({
         heroTitleHtml: t(lang, "home.hero_title"),
@@ -4438,7 +4441,9 @@ router.get(FOR_PRODUSENTER_PATH, async (req: Request, res: Response) => {
   }
   // The new top (dev-request 2026-12-22-rfb-nye-forsider-kjopere-og-produsenter, S3), Norwegian only. It says what
   // «Produsentløftet» promises, so it goes away together with it.
-  const v2 = isRfbForProdusenterV2Enabled() && isProdusentloftetEnabled() && lang === "no"
+  // While it is open to a share of the visitors, services/rfb-andel.ts says who gets it.
+  if (lang === "no" && isPartlyOpen(RFB_FOR_PRODUSENTER_V2_FLAG)) res.set("Cache-Control", "private");
+  const v2 = lang === "no" && isProdusentloftetEnabled() && getsNewPage(req, RFB_FOR_PRODUSENTER_V2_FLAG)
     ? { aiSjekk: isRfbAiSjekkEnabled(), profileRequests: isRfbProfileRequestsEnabled(), conversation: await conversationOfTheDay(), contactHref: localizedPath("/kontakt", lang) }
     : undefined;
   const page = renderForProdusenterPage(lang, canonical, undefined, { loftetStats, v2 });

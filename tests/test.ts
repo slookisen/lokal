@@ -57987,6 +57987,24 @@ runSerial(async () => {
   }
 });
 
+// The two new pages open to a share of the visitors, and their anonymous report (same A2A dev-request, S5 parts 2 and
+// 3): who gets which page, robots get today's, the comparison from stored visits, what the report stores. Own :memory:
+// database and loopback server; sets and restores the switches.
+runSerial(async () => {
+  console.log("\n── A share of the visitors, and the pages' report (Rett fra Bonden) ──");
+  try {
+    const { runRfbAndelOgMaalingTests } = require("../src/routes/rfb-andel-og-maaling.test") as typeof import("../src/routes/rfb-andel-og-maaling.test");
+    const r = await runRfbAndelOgMaalingTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-andel-og-maaling: " + f);
+    console.log(`  rfb-andel-og-maaling: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-andel-og-maaling: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // The secret preview of the two new pages (same A2A dev-request, S5): no key, the link, the cookie, what the preview
 // shows while others get today's pages, and the end. Own :memory: database and loopback server; restores the switches.
 runSerial(async () => {

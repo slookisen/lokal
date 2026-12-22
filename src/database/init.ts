@@ -8064,6 +8064,16 @@ function initSchema(db: Database.Database): void {
     console.error("Migration profile_requests failed:", err);
   }
 
+  // ─── rfb_sidemaaling_daily (A2A dev-request 2026-12-22-rfb-nye-forsider-
+  // kjopere-og-produsenter, S5 part 3) ───────────────────────────────────
+  // Numbers per day from the two new pages: 3D or still picture, and how soon
+  // the page could be used. Additive; nothing about who visited.
+  try {
+    (require("../services/rfb-sidemaaling") as typeof import("../services/rfb-sidemaaling")).ensureSidemaalingTable(db);
+  } catch (err) {
+    console.error("Migration rfb_sidemaaling_daily failed:", err);
+  }
+
   // ─── S3 of 2026-10-09-rfb-grunnmur-wal-backup-fts-spillbok ──────────────
   // agents_name_fts (FTS5 trigram over agents.name) + its three sync triggers,
   // populated here only when empty or out of step with agents (one INSERT …

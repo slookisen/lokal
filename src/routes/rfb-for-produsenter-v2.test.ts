@@ -207,7 +207,7 @@ export async function runRfbForProdusenterV2Tests(opts: { log?: boolean } = {}):
 
     // ── g4: the other switches ──
     const dataOf = (s: string) => JSON.parse(/<script type="application\/json" id="p2-tekst">([\s\S]*?)<\/script>/.exec(s)![1]);
-    same(dataOf(html).adresser, { finn: "/api/marketplace/find-match", sjekk: "/api/marketplace/agents/{id}/ai-sjekk", punkter: "/api/kart/rfb", tredje: true }, "g4a: the addresses the script is given");
+    same(dataOf(html).adresser, { finn: "/api/marketplace/find-match", sjekk: "/api/marketplace/agents/{id}/ai-sjekk", punkter: "/api/kart/rfb", tredje: true, maaling: null }, "g4a: the addresses the script is given");
     ok(top.includes('<a href="/lag-profilen" data-lag>'), "g4b: «La oss lage profilen for deg» is offered");
     setEnv("RFB_AI_SJEKK_ENABLED", null);
     setEnv("RFB_PROFILE_REQUESTS_ENABLED", null);

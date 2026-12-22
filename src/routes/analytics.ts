@@ -25,6 +25,9 @@ import { computeHistoryView, type HistoryView } from "../services/traffic-histor
 import { computeTrafficAlertsFromDb } from "../services/traffic-alerts";
 import { getTrafficHistoryJobState } from "../services/traffic-history";
 import { getRetentionWindowDays } from "../services/traffic-stats-compute";
+import { compareGroups } from "../services/rfb-andel";
+import { isRfbSidemaalingEnabled, newPageShare, RFB_FOR_PRODUSENTER_V2_FLAG, RFB_FORSIDE_V3_FLAG } from "../services/rfb-nye-forsider-flags";
+import { summarizeReports } from "../services/rfb-sidemaaling";
 import { getTrafficStatsSnapshot } from "../services/traffic-stats";
 import { adminTrafficYearBody } from "../services/traffic-year-compute";
 import { computeAiLookupBreakdown, type AiLookupBreakdown } from "../services/search-stats-compute";
@@ -457,6 +460,36 @@ router.get("/ai-clicks", (req: Request, res: Response) => {
     });
   } catch (err) {
     console.error("[analytics] ai-clicks error:", err);
+    res.status(500).json({ error: "internal error" });
+  }
+});
+
+/**
+ * GET /admin/analytics/rfb-nye-forsider?dager=14&andel=10
+ * Rett fra Bonden's two new pages (A2A dev-request 2026-12-22-rfb-nye-
+ * forsider-kjopere-og-produsenter, S5): what they reported, by kind of
+ * browser, and the front page's two groups side by side (AK14). Whole days
+ * (UTC) up to and including yesterday; read-only.
+ * Query params:
+ *   dager=14 (default; 1 to the days raw visits are kept)
+ *   andel=10|50 (default: what the switch stands at now): the share that had
+ *     the new front page in those days. Without one there are no groups.
+ */
+router.get("/rfb-nye-forsider", (req: Request, res: Response) => {
+  try {
+    const days = Math.max(1, Math.min(getRetentionWindowDays(), parseInt(req.query.dager as string) || 14));
+    const day = (ago: number) => new Date(Date.now() - ago * 86_400_000).toISOString().slice(0, 10);
+    const now = { forside: newPageShare(RFB_FORSIDE_V3_FLAG), for_produsenter: newPageShare(RFB_FOR_PRODUSENTER_V2_FLAG), maaling: isRfbSidemaalingEnabled() };
+    const asked = req.query.andel === undefined ? now.forside : Number(req.query.andel);
+    const share = asked === 10 || asked === 50 ? asked : null;
+    const [from, to] = [day(days), day(0)];
+    res.json({
+      fra: from, til_og_med: day(1), brytere_naa: now,
+      meldinger: summarizeReports(getDb(), from, to),
+      grupper: share ? { andel: share, ...compareGroups(getDb(), share, from, to) } : null,
+    });
+  } catch (err) {
+    console.error("[analytics] rfb-nye-forsider error:", err);
     res.status(500).json({ error: "internal error" });
   }
 });
