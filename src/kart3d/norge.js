@@ -10,7 +10,7 @@ import { mixMoods } from "./lys.js";
 import { AREA, HEIGHT_SCALE, toMap, toScene } from "./projeksjon.js";
 import { placePoints } from "./plassering.js";
 
-const CURVE = 0.011;
+export const CURVE = 0.011;
 /** Metres a light floats over the ground. */
 const LIGHT_METRES = 40;
 const DETAIL = {

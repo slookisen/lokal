@@ -305,6 +305,62 @@ export async function runRfbForsideV3Tests(opts: { log?: boolean } = {}): Promis
     const wide = [{ x: 0, y: 0 }, { x: 40, y: 0 }, { x: 5, y: 80 }];
     same([spread(wide, 31), spread([], 31)], [wide, []], "f5f: pins with room enough stay where they are");
 
+    // ── f5g: where the camera goes ──
+    const { areaOf, areaShot, countryShot } = require("../kart3d/omraade.js") as { areaOf: (a: any, numbered: any[], own?: any) => any; areaShot: (area: any, gap: number | null) => any; countryShot: (gap: number | null) => any };
+    const hit = (lat: number | null, lng = 6.4, distance_km: number | null = null) => ({ position: lat === null ? null : { lat, lng }, distance_km });
+    const numbered = (hits: any[]) => hits.filter((h) => h.position).slice(0, 3);
+    const area = (o: any, own?: object) => areaOf(answer(o), numbered(o.producers), own);
+    const voss = { name: "Voss", lat: 60.6, lng: 6.4 };
+    const around = [hit(60.4), hit(null), hit(60.2), hit(60.3), hit(62)];
+    same(area({ place: voss, radius_km: 30, producers: around }), { lat: 60.6, lng: 6.4, km: 30, aim: { lat: 60.6, lng: 6.4 } }, "f5g: hits within the radius asked for: to the place");
+    const grown = area({ place: voss, radius_km: 50, widened: true, producers: around });
+    ok(grown?.lat === 60.6 && grown.km === 50 && Math.abs(grown.aim.lat - 60.375) < 1e-9 && Math.abs(grown.aim.lng - 6.4) < 1e-9,
+      "f5h: the area grew («ost i Voss», 50 km): still there, in the middle of the place and the numbered hits", grown);
+    same([
+      area({ place: voss, radius_km: null, widened: true, producers: around }),
+      area({ producers: around }),
+      area({ place: voss, radius_km: 50, widened: true, producers: [hit(null)] }),
+      area({ place: voss, radius_km: 30, producers: [] }),
+    ], [null, null, null, null], "f5i: the place was given up, no place, no light or no hits: no area");
+    const near3 = [hit(59.9, 10.7, 3), hit(59.95, 10.7, 8), hit(null, 0, 5)];
+    same([area({ radius_km: 10, producers: near3 }, { lat: 59.9, lng: 10.7 })?.km, area({ radius_km: 50, widened: true, producers: near3 }, { lat: 59.9, lng: 10.7 })?.km], [8, 50],
+      "f5j: from the visitor's own position: as far as the hits reach; in a grown area some may be further away than those that say how far");
+
+    // ── f5k: the numbered hits are in view ──
+    const { PerspectiveCamera, Vector3 } = require("../kart3d/tre.js");
+    const { CURVE } = require("../kart3d/norge.js");
+    const { toPlane, toScene } = require("../kart3d/projeksjon.js");
+    /** Where on a w × h picture lights at these places are, as toScreen() in norge.js has it. */
+    const onPicture = (shot: any, w: number, h: number, spots: number[][]) => {
+      const camera = new PerspectiveCamera(shot.f, w / h, 0.02, 90);
+      camera.position.set(...shot.p);
+      camera.lookAt(...shot.l);
+      camera.setViewOffset(w, h, shot.o[0] * w, shot.o[1] * h, w, h);
+      camera.updateMatrixWorld();
+      return spots.map(([lat, lng]) => {
+        const { u, v } = toPlane(lat, lng);
+        const p = new Vector3(...toScene(u, v, 60));
+        p.y -= ((p.x - shot.p[0]) ** 2 + (p.z - shot.p[2]) ** 2) * CURVE;
+        p.project(camera);
+        return { x: Math.round((p.x + 1) * w / 2), y: Math.round((1 - p.y) * h / 2) };
+      });
+    };
+    const PIN = 40; // the number stands over its light
+    // Upright: the bottom of the field, and the list a third of the height below it. Beside the list: its right edge.
+    const phones = [[390, 844], [390, 664], [360, 640], [768, 1024]].map(([w, h]) => ({ w, h, top: 198, bottom: 198 + h * 0.32 }));
+    const wides = [[1440, 900, 640], [1024, 700, 583], [1920, 1080, 880], [844, 390, 500]].map(([w, h, left]) => ({ w, h, left }));
+    const unseen = (shot: (gap: number | null) => any, spots: number[][]) => [
+      ...phones.flatMap(({ w, h, top, bottom }) => onPicture(shot((top + (bottom - top) * 0.62) / h), w, h, spots).filter((p) => p.x < 14 || p.x > w - 14 || p.y < top + PIN || p.y > bottom).map((p) => ({ w, h, ...p }))),
+      ...wides.flatMap(({ w, h, left }) => onPicture(shot(null), w, h, spots).filter((p) => p.x < left + 14 || p.x > w - 14 || p.y < 56 + PIN || p.y > h - 4).map((p) => ({ w, h, ...p }))),
+    ];
+    // Mandal, Varhaug, Halden, Solund, Trysil, Røst, Tromsø, Lakselv, Honningsvåg, Vardø, Kirkenes: the corners of the country.
+    const corners = [[58.03, 7.45], [58.61, 5.65], [59.13, 11.39], [61.07, 4.85], [61.31, 12.26], [67.52, 12.1], [69.65, 18.96], [70.05, 24.97], [70.98, 25.97], [70.37, 31.11], [69.73, 30.05]];
+    same(unseen(countryShot, corners), [], "f5k: hits from the whole country: every corner of it is in view, on phones and beside the list");
+    // «egg i Mosjøen»: 200 km, and the hits about 170 km to the south-west.
+    const farSouth = [[64.47, 11.5], [64.46, 11.52], [64.47, 11.45]];
+    const mosjoen = area({ place: { name: "Mosjøen", lat: 65.84, lng: 13.19 }, radius_km: 200, widened: true, producers: farSouth.map(([lat, lng]) => hit(lat, lng)) });
+    same(unseen((gap) => areaShot(mosjoen, gap), farSouth), [], "f5l: hits at the southern edge of a grown area are over the list, not behind it");
+
     // ── f6: where the texts come from ──
     const V2 = rfbForsideV2Text("no");
     const known: string[] = [

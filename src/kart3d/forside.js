@@ -3,6 +3,7 @@
 // It holds no words: they come from the page's #v3-tekst.
 import { calm, fit, later, narrow, storePause, storedPause } from "./felles.js";
 import { spread } from "./naaler.js";
+import { areaOf, areaShot, countryShot } from "./omraade.js";
 import { fill, sentenceFor } from "./ord.js";
 import { oneAtATime, whenInView } from "./vente.js";
 
@@ -101,6 +102,7 @@ function show(answer, words, search, own) {
   sentence.textContent = words;
   aloud.textContent = words;
   const place = own ? T.deg : answer.place?.name;
+  // «Treff nær Voss» only when they are as near as was asked for; else the sentence, which says how far.
   if (place && !answer.widened) list.setAttribute("aria-label", fill(T.K4, { sted: place }));
   else list.setAttribute("aria-label", words);
   const numbered = [];
@@ -116,17 +118,10 @@ function show(answer, words, search, own) {
   answerBox.hidden = false;
   near.classList.toggle("v3-trengs", answer.needs_position);
   hits = producers.filter((p) => p.position).map((p) => p.id);
-  const inArea = answer.radius_km !== null && !answer.widened;
-  const centre = own ? { lat: Number(search.lat), lng: Number(search.lng) } : answer.place;
-  flight = inArea && centre && hits.length ? { ...centre, km: farthest(producers) ?? answer.radius_km } : null;
+  flight = areaOf(answer, numbered, own ? { lat: Number(search.lat), lng: Number(search.lng) } : null);
   pins = numbered.map((hit, i) => ({ id: hit.id, number: i + 1 }));
   onMap();
 }
-
-const farthest = (producers) => {
-  const km = producers.slice(0, 12).map((p) => p.distance_km).filter((n) => n !== null);
-  return km.length > 2 ? Math.max(...km) : null;
-};
 
 function reset() {
   asking.stop();
@@ -216,18 +211,11 @@ function step() {
   return seen($("#loftet")) + seen(talk);
 }
 
-/** Upright, the place searched from stands between the field and the list; the beams need the most room above it. */
+/** Upright, what the camera aims at stands between the field and the list; the beams need the most room above it. */
 function gapInAnswer() {
+  if (!upright.matches) return null;
   const above = near.getBoundingClientRect().bottom;
-  return scrollY + above + (answerBox.getBoundingClientRect().top - above) * 0.62;
-}
-
-function searchShot(at) {
-  const [x, , z] = at(flight.lat, flight.lng);
-  const far = Math.min(2.6, Math.max(0.75, flight.km / 55));
-  return upright.matches
-    ? { p: [x - 0.75 * far, 1.9 * far, z + 2.6 * far], l: [x, 0, z], f: 40, o: [0, 0.5 - gapInAnswer() / scene.height] }
-    : { p: [x - 1.0 * far, 1.35 * far, z + 2.05 * far], l: [x, 0, z], f: 32, o: [-0.17, 0] };
+  return (scrollY + above + (answerBox.getBoundingClientRect().top - above) * 0.62) / scene.height;
 }
 
 let talking = false;
@@ -236,7 +224,7 @@ let talking = false;
 function onMap() {
   if (!scene) return;
   scene.select(hits.length ? hits : null);
-  scene.fly(flight ? searchShot(scene.at) : null);
+  scene.fly(hits.length ? () => (flight ? areaShot(flight, gapInAnswer()) : countryShot(gapInAnswer())) : null);
   if (flight) scene.ring(0, scene.at(flight.lat, flight.lng), { radius: Math.min(1, flight.km / 100), power: 1.2 });
   pinBox.replaceChildren(...pins.map((pin) => { pin.element = document.createElement("b"); pin.element.textContent = pin.number; return pin.element; }));
 }
@@ -263,7 +251,7 @@ function onFrame() {
 
 const PIN_ROOM = 31;
 function placePins() {
-  const show = !talking && (!flight || scene.flown > 0.8);
+  const show = !talking && scene.flown > 0.8;
   const seen = [];
   for (const pin of pins) {
     const at = scene.positionOf(pin.id);

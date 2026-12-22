@@ -43,7 +43,8 @@ export async function openScene(canvas, { points, small, shots, step, onFrame, o
   const at = (lat, lng, metres = 0) => { const { u, v } = toPlane(lat, lng); return map.at(u, v, metres); };
   let list = shots(at);
   let current = clamp(step(), 0, list.length - 1);
-  let focus = null; // the shot a search flies to
+  let goal = null; // gives the shot a search flies to
+  let focus = null; // that shot
   let shown = null; // that shot as drawn, on its way
   let weight = 0;
   let time = 0;
@@ -90,7 +91,7 @@ export async function openScene(canvas, { points, small, shots, step, onFrame, o
     view.draw(elapsed, { still: loop.paused });
     onFrame?.(scene);
   };
-  const loop = openLoop(canvas, { draw, resize: () => { view.resize(canvas.clientWidth, canvas.clientHeight); list = shots(at); } });
+  const loop = openLoop(canvas, { draw, resize: () => { view.resize(canvas.clientWidth, canvas.clientHeight); list = shots(at); focus = goal && goal(); } });
   const { touch } = loop;
 
   let stopped = false;
@@ -109,8 +110,8 @@ export async function openScene(canvas, { points, small, shots, step, onFrame, o
     set asleep(value) { loop.asleep = value; },
     /** Lights these producers and dims the rest; null lights everyone. Returns how many are on the map. */
     select(ids, look) { const n = map.select(ids, look); touch(); return n; },
-    /** Flies to a shot; null goes back to where the page is. */
-    fly(shot) { focus = shot; touch(); },
+    /** Flies to the shot this function gives, asked again when the size changes; null goes back to where the page is. */
+    fly(shot) { goal = shot; focus = goal && goal(); touch(); },
     /** A ring that spreads from a place in the scene. `slot` 0-3. */
     ring(slot, [x, , z], { radius = 0.5, power = 1.2, lasts = 2.4 } = {}) { rings.push({ slot, x, z, radius, power, lasts, age: 0 }); touch(); },
     /** How far the picture has flown to the shot from fly(), 0 to 1. */
