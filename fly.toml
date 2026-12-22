@@ -540,6 +540,33 @@ primary_region = 'arn'
   # every page is as before on the next deploy, and the three new pages
   # answer 404 again.
   RFB_FORSIDE_V2_ENABLED = '1'
+  # The two new pages of Rett fra Bonden, Norwegian only, open to everybody
+  # (A2A dev-request 2026-12-22-rfb-nye-forsider-kjopere-og-produsenter;
+  # Daniel 2026-12-22: tried in production first, then on for everyone, with
+  # no share of the visitors in between).
+  #   RFB_FORSIDE_V3_ENABLED          «/»: the search on a map of Norway in
+  #     3D over a still picture, the promise, a conversation with an assistant
+  #     (a new one every day), the goods, the film, six producers, the band
+  #     for producers, questions and answers. Replaces the front page of
+  #     RFB_FORSIDE_V2_ENABLED on «/»; that switch must stay on: /en, the
+  #     menu, the footer and the three pages it brought are still its.
+  #   RFB_FOR_PRODUSENTER_V2_ENABLED  /for-produsenter: a new top, where a
+  #     producer looks up the farm and sees what an AI assistant is told about
+  #     it. The menu and the sections below are as before, and so is
+  #     /en/for-produsenter.
+  #   RFB_FORKLARINGSFILM_ENABLED     a film of 40 seconds on each of the two,
+  #     fetched only when somebody presses it.
+  # With either page on, /api/kart/rfb, /api/kart/rfb/sok and /kart3d/<file>
+  # answer (404 before). A producer whose owner shows only the place has no
+  # point on the map. Address, canonical, hreflang and the structured data of
+  # the pages, the tool definitions and the server instructions are unchanged.
+  # RFB_SIDEMAALING_ENABLED (the pages' anonymous report) is not set: off.
+  # On for '1' or 'true' (services/rfb-nye-forsider-flags.ts). A Fly secret
+  # with the same name overrides the line. Rollback: set a line to 'false' or
+  # remove it; that page is as before on the next deploy. No database change.
+  RFB_FORSIDE_V3_ENABLED = '1'
+  RFB_FOR_PRODUSENTER_V2_ENABLED = '1'
+  RFB_FORKLARINGSFILM_ENABLED = '1'
 
 [[mounts]]
   source = 'lokal_data'
