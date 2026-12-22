@@ -43,7 +43,7 @@ export interface TestSummary {
 
 const CHROME = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const ON = ["FOR_PRODUSENTER_PAGE_ENABLED", "PRODUSENTLOFTET_ENABLED", "RFB_AI_SJEKK_ENABLED", "RFB_PROFILE_REQUESTS_ENABLED"];
-const ENV_KEYS = [...ON, "RFB_FOR_PRODUSENTER_V2_ENABLED", "RFB_FORSIDE_V3_ENABLED", "OWNER_FEATURES_ENFORCE", "DENTAL_DB_PATH", "EXPERIENCES_DB_PATH"];
+const ENV_KEYS = [...ON, "RFB_FOR_PRODUSENTER_V2_ENABLED", "RFB_FORSIDE_V3_ENABLED", "RFB_FORKLARINGSFILM_ENABLED", "OWNER_FEATURES_ENFORCE", "DENTAL_DB_PATH", "EXPERIENCES_DB_PATH"];
 
 const decode = (s: string) => s.replace(/&middot;/g, "·").replace(/&nbsp;/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&amp;/g, "&");
 const textsOf = (html: string): string[] =>
@@ -87,7 +87,7 @@ export async function runRfbForProdusenterV2Tests(opts: { log?: boolean } = {}):
   try {
     if (!env.DENTAL_DB_PATH) env.DENTAL_DB_PATH = ":memory:";
     if (!env.EXPERIENCES_DB_PATH) env.EXPERIENCES_DB_PATH = ":memory:";
-    for (const k of ["OWNER_FEATURES_ENFORCE", "RFB_FORSIDE_V3_ENABLED", "RFB_FOR_PRODUSENTER_V2_ENABLED"]) setEnv(k, null);
+    for (const k of ["OWNER_FEATURES_ENFORCE", "RFB_FORSIDE_V3_ENABLED", "RFB_FOR_PRODUSENTER_V2_ENABLED", "RFB_FORKLARINGSFILM_ENABLED"]) setEnv(k, null);
     for (const k of ON) setEnv(k, "1");
     __setDbForTesting(db as any);
     if (!log) console.log = () => { /* silence registry chatter */ };

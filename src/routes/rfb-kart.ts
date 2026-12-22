@@ -32,7 +32,7 @@ import { geocodingService } from "../services/geocoding-service";
 import { marketplaceRegistry } from "../services/marketplace-registry";
 import { mapPointsAnswer, mapPositionsFor, producerPath, MAP_POINTS_MAX_AGE_S, type MapPosition } from "../services/rfb-kart";
 import { kart3dDir, kart3dManifest, KART3D_URL_PREFIX } from "../services/rfb-kart-filer";
-import { isRfbKartEnabled } from "../services/rfb-nye-forsider-flags";
+import { isRfbForklaringsfilmEnabled, isRfbKartEnabled } from "../services/rfb-nye-forsider-flags";
 import { discoveryQueryOf } from "../services/rfb-search-reading";
 import { runSokSearch } from "../services/rfb-sok-search";
 import { resolveRouteIntent } from "../services/route-intent";
@@ -211,6 +211,8 @@ export function rfbKartFile(req: Request, res: Response, next: NextFunction): vo
   const files = kart3dManifest()?.files;
   if (!files || !Object.hasOwn(files, name)) return next();
   const file = files[name];
+  const film = file.type.startsWith("video/");
+  if (film && !isRfbForklaringsfilmEnabled()) return next();
   // Asked one at a time: with both offered, Express picks the first the browser lists, which is gzip.
   const encoding = file.br && req.acceptsEncodings("br") ? "br" : file.gz && req.acceptsEncodings("gzip") ? "gzip" : null;
   res.setHeader("Content-Type", file.type);
@@ -218,11 +220,13 @@ export function rfbKartFile(req: Request, res: Response, next: NextFunction): vo
   if (encoding) res.setHeader("Content-Encoding", encoding);
   const onDisk = encoding === "br" ? `${name}.br` : encoding === "gzip" ? `${name}.gz` : name;
   res.sendFile(path.join(kart3dDir(), onDisk), {
-    acceptRanges: false, etag: false, lastModified: false, dotfiles: "allow",
+    acceptRanges: film, etag: false, lastModified: false, dotfiles: "allow",
     cacheControl: true, maxAge: "365d", immutable: true,
   }, (err) => {
     if (err && !res.headersSent) {
       for (const h of ["Content-Type", "Content-Encoding", "Cache-Control"]) res.removeHeader(h);
+      // A part outside the film. The player asks again from the start; a 404 would tell it the film is gone.
+      if (film && (err as { status?: number }).status === 416) { res.status(416).setHeader("Content-Range", `bytes */${file.bytes}`); res.end(); return; }
       next();
     }
   });

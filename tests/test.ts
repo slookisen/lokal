@@ -58021,6 +58021,23 @@ runSerial(async () => {
   }
 });
 
+// The short film on each of the two new pages (same A2A dev-request, S4), behind RFB_FORKLARINGSFILM_ENABLED: nothing
+// while off, nothing fetched before it is started, sent in parts, and the four films as they are. Loopback server.
+runSerial(async () => {
+  console.log("\n── The films on the two new pages (Rett fra Bonden) ──");
+  try {
+    const { runRfbForklaringsfilmTests } = require("../src/routes/rfb-forklaringsfilm.test") as typeof import("../src/routes/rfb-forklaringsfilm.test");
+    const r = await runRfbForklaringsfilmTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-forklaringsfilm: " + f);
+    console.log(`  rfb-forklaringsfilm: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-forklaringsfilm: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // The secret preview of the two new pages (same A2A dev-request, S5): no key, the link, the cookie, what the preview
 // shows while others get today's pages, and the end. Own :memory: database and loopback server; restores the switches.
 runSerial(async () => {

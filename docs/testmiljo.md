@@ -156,7 +156,8 @@ Uten skjermkort, eller når maskinen er for treg, blir stillbildet stående.
 `RFB_FORSIDE_V3_ENABLED=1` står i `testmiljo.env`, så <http://rettfrabonden.localhost:3100/>
 viser den nye forsiden (bare norsk; `/en` er som før). Sett 0 for å se dagens forside.
 
-- Tekstene som ikke er godkjent ennå, ligger samlet i `src/routes/rfb-nye-forsider-tekster.ts`.
+- De nye tekstene ligger samlet i `src/routes/rfb-nye-forsider-tekster.ts`. En ny eller endret tekst må
+  godkjennes først; `rfb-nye-forsider-tekster.test.ts` feiler til den er det.
 - Samtalen på siden bytter spørsmål hver dag (`src/config/rfb-samtale-eksempler.ts`).
 - Prøv også med «reduser bevegelse» slått på i systemet, og uten JavaScript: da står
   stillbildet, og søket går til `/sok`.
@@ -188,6 +189,15 @@ om 3D-bildet eller stillbildet ble vist, og hvor raskt siden kunne brukes. Det s
 et tall per dag og type nettleser i `rfb_sidemaaling_daily`. Ingen id, ingen IP-adresse.
 Tallene, og sammenligningen av de to gruppene, leses på
 `/admin/analytics/rfb-nye-forsider?dager=14` med admin-nøkkelen.
+
+### Filmene
+
+`RFB_FORKLARINGSFILM_ENABLED=1` står i `testmiljo.env`, så hver av de to sidene har en film på 40 sekunder:
+på forsiden etter bordet, på siden for produsenter etter de tre kortene. Sett 0 for å se sidene uten.
+
+- Filmen hentes først når noen trykker på den. Alt den sier, står som tekst ved siden av.
+- Hold telefonen i høyden: da får du en egen film i høydeformat.
+- Filene ligger i `src/kart3d/film/`, og `LES-MEG.md` der forteller hvordan de er laget.
 
 ## WebMCP-forsøket (søkeverktøy på nettsiden)
 

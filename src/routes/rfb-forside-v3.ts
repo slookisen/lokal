@@ -4,8 +4,9 @@
  * behind RFB_FORSIDE_V3_ENABLED (services/rfb-nye-forsider-flags.ts).
  *
  * Top to bottom: the search on the map, the promise, the conversation with an
- * assistant, the table with the goods, six producers, the band for producers,
- * questions and answers. The first three stand on one picture of Norway: a
+ * assistant, the table with the goods, the film (behind its own switch,
+ * rfb-forklaringsfilm.ts), six producers, the band for producers, questions
+ * and answers. The first three stand on one picture of Norway: a
  * still picture from the server, and the 3D map over it once the page is ready
  * (src/kart3d/forside.js). Everything a visitor or a machine reads is in this
  * HTML and visible without script; the form then goes to /sok.
@@ -19,6 +20,7 @@ import { serializeJsonForScript } from "../services/safe-script-json";
 import { noProductMatchText, outsideNorwayText } from "../services/rfb-search-reading";
 import { rfbForsideV2Text, v2PeriodText, type RfbForsideV2Input, type V2Producer } from "./rfb-forside-v2";
 import { RFB_KART_POINTS_PATH, RFB_KART_SEARCH_PATH } from "./rfb-kart";
+import { filmCss, filmSection } from "./rfb-forklaringsfilm";
 import { sidemaalingAddress } from "./rfb-sidemaaling";
 import { esc, fill, num, nyeForsiderCss, picture } from "./rfb-nye-forsider-grunn";
 import { I_DRIFT, KJOPER_TEKST as K } from "./rfb-nye-forsider-tekster";
@@ -189,6 +191,7 @@ export function renderRfbForsideV3(i: RfbForsideV3Input): string {
       ${conversation}
     </div>
     ${table}
+    ${filmSection("kjopere")}
     <div class="v3-lyst">
       ${producers}
       <section class="v3-selger" data-v3="produsentband">
@@ -206,7 +209,7 @@ export function renderRfbForsideV3(i: RfbForsideV3Input): string {
 }
 
 /** Added after the shell's own styles, on this page only. */
-export const rfbForsideV3Css = (): string => nyeForsiderCss() + V3_CSS;
+export const rfbForsideV3Css = (): string => nyeForsiderCss() + V3_CSS + filmCss();
 
 const V3_CSS = `
   #v3-merker b { position: absolute; left: -14px; top: -44px; width: 28px; height: 28px; border-radius: 50% 50% 50% 4px; background: var(--glod); color: #2a1804; font-weight: 700; font-size: 15px; line-height: 28px; text-align: center; opacity: 0; transition: opacity .4s; }

@@ -27,6 +27,8 @@ export const KJOPER_TEKST = {
   K9: "Disse passer:",
   K10: "Samtalen er en illustrasjon. Treffene er ekte og hentet {dato}.",
   K11: "Å bli funnet hos oss koster ingenting. Produsenten kan komme med i svaret når den passer til det du spør om.",
+  K12: "Hele ideen på 40 sekunder",
+  K13: "Fra spørsmålet ditt til en gård som passer.",
   K14: "Bak hvert lys står noen",
   K16: "Legg til Rett fra Bonden, og spør som du pleier.",
   K17: "Koble til Rett fra Bonden, og spør som du pleier.",
@@ -42,10 +44,7 @@ export const KJOPER_TEKST = {
   K25: "Høydedata: U.S. Geological Survey og NOAA, via Terrain Tiles. Kyst og grenser: Natural Earth",
 } as const;
 
-/**
- * The producers' page. B2-B4 are examples; {vare} and {sted} in B2 are the day's own (services/rfb-samtale.ts).
- * B5, the film's heading, comes with the film.
- */
+/** The producers' page. B2-B4 are examples; {vare} and {sted} in B2 are the day's own (services/rfb-samtale.ts). */
 export const PRODUSENT_TEKST = {
   B1: "Se om gården din er med",
   B2: "Hvem selger {vare} nær {sted}?",
@@ -55,6 +54,7 @@ export const PRODUSENT_TEKST = {
     varer: [["Honning, 500 g", "2 glass"], ["Egg, 12 stk.", "1 brett"]],
     hentes: "Hentes lørdag mellom 11 og 13", knapp: "Bekreft bestillingen",
   },
+  B5: "Slik havner gården din i svaret",
   B7: "Slik tar du over profilen",
   steg: [
     { nr: "B8", tittel: "Finn den.", tekst: "Søk etter navnet ditt. Finnes ikke profilen, kan du registrere en ny." },
@@ -70,6 +70,23 @@ export const PRODUSENT_TEKST = {
   // Added while building:
   B17: "Søk på nytt",
 } as const;
+
+/** What the two films say, in the films and beside them on the page. No producer is named without having said yes. */
+export const FILM_TEKST = {
+  F1: "Hele Norge lager mat. Hvor finner du den?",
+  F2: "Hvem lager ost nær Undredal?",
+  F3: "AI-assistenten din spør Rett fra Bonden.",
+  F4: "Ingen kan betale for å komme foran.",
+  F5: "Så tar du kontakt med gården.",
+  F6: "Gratis å bruke. Ingen konto.",
+  F7: "Du lager maten. Men blir du funnet når kunden spør en AI-assistent?",
+  F8: "Hvem selger honning nær Melhus?",
+  F9: "Eksempel på en profil: Åpningstid, lørdag 10–14, rettet til lørdag 10–16",
+  F10: "Søk opp gården. Bekreft med koden. Rett profilen.",
+  F11: "Søk opp gården din på rettfrabonden.com.",
+} as const;
+/** The answer in each film, instead of the producer's name (the terms of the approval). */
+export const FILM_SVAR = { kjopere: "Et ysteri i Aurland", produsenter: "En bigård i Melhus" } as const;
 
 /** On the site today, but written inside other pages' markup. `ingenKanBetale` is there as part of a sentence; alone it is approved as F4. */
 export const I_DRIFT = {

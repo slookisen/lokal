@@ -13,9 +13,9 @@ const zlib = require("zlib");
 const esbuild = require("esbuild");
 
 const URL_PREFIX = "/kart3d/"; // KART3D_URL_PREFIX in services/rfb-kart-filer.ts
-const TYPES = { ".js": "text/javascript; charset=utf-8", ".bin": "application/octet-stream", ".webp": "image/webp", ".woff2": "font/woff2" };
-/** Pictures and the page's typeface: hashed like the rest, found in the manifest by their own name. */
-const LOOSE = [["bilder", ".webp"], ["font", ".woff2"]];
+const TYPES = { ".js": "text/javascript; charset=utf-8", ".bin": "application/octet-stream", ".webp": "image/webp", ".woff2": "font/woff2", ".mp4": "video/mp4" };
+/** Pictures, the films and the page's typeface: hashed like the rest, found in the manifest by their own name. */
+const LOOSE = [["bilder", ".webp"], ["film", ".webp"], ["film", ".mp4"], ["font", ".woff2"]];
 const COMPRESSED = new Set([".js", ".bin"]);
 
 function buildKart3d(outdir = path.join(__dirname, "ut")) {
