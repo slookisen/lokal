@@ -368,8 +368,10 @@ export function publicProductName(name: string, names: readonly unknown[] = []):
 }
 
 const AMOUNT_WORDS = /(?<![\p{L}])(kg|g|gram|hg|l|liter|dl|cl|ml|stk|pk|pakke|pose|boks|kr|x|ca)(?![\p{L}])\.?/giu;
-const NEGATION = /(?<![\p{L}])(ikke|ikkje|inte|uten|utan|not|non)(?![\p{L}])[\s-]*/iu;
-const DANGLING = "(?:fra|frå|på|av|hos|ikke|ikkje|med|og|til|from|of|and|with)";
+/** A negation and, optionally, «sertifisert»/«certified», up to the word it negates. */
+const NEGATION = /(?<![\p{L}])(?:ikke|ikkje|inte|uten|utan|not|non)(?![\p{L}])[\s-]*(?:(?:sertifisert|sertifiserte|certified)(?![\p{L}])[\s-]*)?/giu;
+/** Never a negation: cutting «ikke» from «Ikke pasteurisert …» would say the opposite. */
+const DANGLING = "(?:fra|frå|på|av|hos|med|og|til|from|of|and|with)";
 
 /** Separators and prepositions left at an end once the words after them are gone. */
 function trimDangling(text: string): string {
@@ -380,9 +382,11 @@ function trimDangling(text: string): string {
 /** One part of a product name without its organic words («» when nothing is left). */
 function cleanNamePart(part: string): string {
   let text = part;
-  const neg = NEGATION.exec(text);
-  if (neg && containsOrganicClaim(text.slice(neg.index + neg[0].length))) {
-    // «Jordbær ikke økologisk» → «Jordbær»; «Ikke-økologiske egg» → «egg».
+  // Only a negation of the organic word itself goes with it: «Jordbær ikke
+  // økologisk» → «Jordbær», «Ikke-økologiske egg» → «egg». Any other negation
+  // stays («Ikke pasteurisert økologisk eplemost»).
+  const neg = [...text.matchAll(NEGATION)].find((m) => containsOrganicClaim(text.slice(m.index + m[0].length).split(/\s/u)[0]));
+  if (neg) {
     const before = text.slice(0, neg.index).trim();
     text = /\p{L}/u.test(before) ? before : text.slice(neg.index + neg[0].length);
   }

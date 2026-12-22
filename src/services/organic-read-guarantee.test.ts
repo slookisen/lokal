@@ -42,6 +42,11 @@ export async function runOrganicReadGuaranteeTests(opts: { log?: boolean } = {})
   eq(["Kjøtt fra økologisk gård", "Jordbær – ikke økologisk", "Honning (ikke sertifisert økologisk)", "Ikke-økologiske egg",
     "Økologisk 5 kg", "Egg (6 stk) økologisk", "Poteter, økologiske"].map((n) => publicProductName(n)),
     ["Kjøtt", "Jordbær", "Honning", "Egg", "Produkt", "Egg (6 stk)", "Poteter"], "no broken or inverted names");
+  eq(["Ikke pasteurisert økologisk eplemost", "Ikke-homogenisert økologisk melk", "Non-alcoholic organic cider",
+    "Uten sprøytemidler og økologisk dyrket poteter", "Brød uten gluten med økologisk mel", "Saft uten tilsatt sukker av økologiske bær",
+    "Honning, ikke sertifisert økologisk"].map((n) => publicProductName(n)),
+    ["Ikke pasteurisert eplemost", "Ikke-homogenisert melk", "Non-alcoholic cider", "Uten sprøytemidler og dyrket poteter",
+      "Brød uten gluten med mel", "Saft uten tilsatt sukker av bær", "Honning"], "another negation stays; only the organic word goes");
   eq(dropOrganicSentences("Vi har økologiske egg. hjertelig velkommen."), "hjertelig velkommen.", "a lower-case start is still a new sentence");
   const stored = [{ name: "Egg" }, { name: "Økologiske egg", organic: true }, { name: "Økologisk mel", note: "Økologisk dyrket. Males her." }, "Debio-sertifisert"];
   const frozen = JSON.stringify(stored);
