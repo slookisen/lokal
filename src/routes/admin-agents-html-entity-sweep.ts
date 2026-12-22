@@ -14,12 +14,13 @@
 // same as the shown one, for everything that reads the tables directly.
 //
 // Same discipline as its siblings (admin-agents-internal-note-sweep.ts is the
-// model): dry run unless `apply`, owner-locked and curated fields are never
-// written, the row is re-read inside its own transaction, one
-// agent_knowledge_audit row per change with the FULL old value (that is the
-// way back), the enrichment write pause blocks the whole request, and at most
-// HTML_ENTITY_SWEEP_MAX_ITEMS changes per field and call. A second run finds
-// nothing: storableProse is idempotent.
+// model): dry run unless `apply`; owner-locked and curated fields, and text a
+// producer wrote (self-registered, or owner data), are never written; the row
+// is re-read inside its own transaction; one agent_knowledge_audit row per
+// change with the FULL old value (that is the way back); the enrichment write
+// pause blocks the whole request; and at most HTML_ENTITY_SWEEP_MAX_ITEMS
+// changes per field and call. A second run finds nothing: storableProse is
+// idempotent.
 //
 // Names are only reported (`names_with_codes`), never written: the profile's
 // address is computed from the name, so a rename goes through
@@ -69,6 +70,7 @@ type ItemOutcome =
   | "written"
   | "skipped_claimed"
   | "skipped_curated"
+  | "skipped_owner_text"
   | "skipped_unchanged"
   | "not_found"
   | "error";
@@ -90,12 +92,15 @@ interface Snapshot {
   description: string | null;
   about: string | null;
   curated_fields: string | null;
+  origin: string | null;
+  data_source: string | null;
   verified_claims: number;
 }
 
 const SNAPSHOT_SQL = `
   SELECT a.id AS id, a.name AS name, a.claimed_at AS claimed_at,
          a.description AS description, k.about AS about, k.curated_fields AS curated_fields,
+         a.origin AS origin, k.data_source AS data_source,
          (SELECT COUNT(*) FROM agent_claims c
            WHERE c.agent_id = a.id AND c.status = 'verified') AS verified_claims
     FROM agents a
@@ -114,7 +119,11 @@ function previewPair(before: string, after: string): { old_value_preview: string
   return { old_value_preview: cut(before), new_value_preview: cut(after) };
 }
 
-/** Stored value → cleaned value, or null when there is nothing to clean. */
+/**
+ * Stored value → cleaned value, or null when there is nothing to clean here.
+ * storableProse leaves page code as it is, so those rows stay whole for
+ * description-code-artifact-sweep, whichever of the two is run first.
+ */
 function cleanedValue(value: string | null): string | null {
   if (typeof value !== "string") return null;
   const cleaned = storableProse(value);
@@ -136,6 +145,9 @@ function isFieldCurated(curatedFieldsJson: string | null, field: Field): boolean
 /** Why this field may not be written, or null when it may. */
 function lockOutcome(db: ReturnType<typeof getDb>, row: Snapshot, field: Field, cleaned: string): ItemOutcome | null {
   if (isCustomerSnapshot(row)) return "skipped_claimed";
+  // A producer can write text without having claimed the profile: at the
+  // public registration, or with the profile's own API key.
+  if (row.origin === "self_registered" || row.data_source === "owner" || row.data_source === "hybrid") return "skipped_owner_text";
   if (isFieldCurated(row.curated_fields, field)) return "skipped_curated";
   // A text a person corrected with content-correction is locked by its audit row.
   if (field === "about" && adminCorrectedAboutBlocks(db, row.id, cleaned)) return "skipped_curated";

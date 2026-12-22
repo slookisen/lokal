@@ -564,7 +564,9 @@ router.post("/register", (req: Request, res: Response) => {
     }
 
     const registration = AgentRegistrationSchema.parse(req.body);
-    // register() stores the text with its HTML codes decoded: judge that text.
+    // register() stores name and text with their HTML codes decoded: judge
+    // those, in the text gates and in the blocklist lookup further down.
+    registration.name = storableProse(registration.name);
     registration.description = storableProse(registration.description);
 
     // dev-request 2026-08-24-produsentbeskrivelser-skrapt-js-opprydding
@@ -1637,7 +1639,10 @@ router.patch("/agents/:id", (req: Request, res: Response) => {
   // Økologi S3b: admin lane only (the agent's own API key is S3c).
   let patchBody = req.body;
   if (adminLane && req.body && typeof req.body === "object") {
-    const og = adminOrganicGate(agentId, req.body as Record<string, unknown>);
+    // Judged as updateAgent() stores it: «&#248;kologisk» is «økologisk».
+    const asStored = typeof req.body.description === "string"
+      ? { ...req.body, description: storableProse(req.body.description) } : req.body;
+    const og = adminOrganicGate(agentId, asStored as Record<string, unknown>);
     if (og && og.refused.length > 0) {
       logOrganicClaimGate("PATCH /agents/:id", REFUSED_ORGANIC_CLAIM_UNVERIFIED, agentId, og.refused[0].field);
       res.status(400).json(organicRefusalBody(og.refused[0].field, agentId));
@@ -2804,6 +2809,9 @@ router.put("/agents/:id/knowledge", async (req: Request, res: Response) => {
   // producer pasting scraped page text into their own profile is exactly as
   // real a path as the automated enrichment one (see the sibling
   // `/agents/:id/description` gate's own comment for that precedent).
+  // upsertKnowledge() stores about with its HTML codes decoded: every check
+  // from here on, the organic one included, judges that text.
+  if (typeof req.body?.about === "string") req.body.about = storableProse(req.body.about);
   if (typeof req.body?.about === "string" && looksLikeCodeArtifact(req.body.about)) {
     res.status(400).json({ success: false, error: "about contains code/script artifacts — rejected" });
     return;
@@ -3069,7 +3077,8 @@ router.put("/agents/:id/description", (req: Request, res: Response) => {
   }
 
   if (typeof body.description === "string") {
-    const trimmed = body.description.trim();
+    // storableProse: the text updateAgent() stores is the one judged here.
+    const trimmed = storableProse(body.description.trim());
     if (trimmed.length < 1 || trimmed.length > 500) {
       res.status(400).json({ success: false, error: "description må være 1-500 tegn etter trim." });
       return;
@@ -3239,7 +3248,9 @@ router.post("/admin/register", (req: Request, res: Response) => {
 
   try {
     const registration = AdminRegistrationSchema.parse(req.body);
-    // register() stores the text with its HTML codes decoded: judge that text.
+    // register() stores name and text with their HTML codes decoded: judge
+    // those, in the text gates and in the blocklist lookup further down.
+    registration.name = storableProse(registration.name);
     registration.description = storableProse(registration.description);
 
     // dev-request 2026-08-24-produsentbeskrivelser-skrapt-js-opprydding
@@ -3395,6 +3406,8 @@ router.post("/admin/bulk-enrich", async (req: Request, res: Response) => {
     // whole batch) over one bad field.
     let aboutRejected = 0;
     for (const e of enrichments) {
+      // Judged as upsertKnowledge() stores it, here and in the organic gate below.
+      if (typeof e.data?.about === "string") e.data = { ...e.data, about: storableProse(e.data.about) };
       if (typeof e.data?.about === "string" && looksLikeCodeArtifact(e.data.about)) {
         console.log(
           `[admin/bulk-enrich] ${e.agentId} about candidate REJECTED by code-artifact detector — not written`,

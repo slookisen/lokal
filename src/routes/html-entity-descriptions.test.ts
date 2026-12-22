@@ -49,7 +49,14 @@ const HEVD_PLAIN = "Hos Hevd bakeri på Torget finner du det beste av nordisk og
 const HAMMER_ABOUT = "Overnatting og opplevelser p&#xE5; g&#xE5;rd &#8211; tett p&aring; dyr og natur ved Hammervatnet i Levanger.";
 const HAMMER_ABOUT_PLAIN = "Overnatting og opplevelser på gård – tett på dyr og natur ved Hammervatnet i Levanger.";
 /** Codes that spell markup, and one («<o&k>») that is no tag to the tag rule but is to a browser. */
-const HOSTILE = "Vi selger lam &lt;script&gt;alert(1)&lt;/script&gt; &lt;img src=x onerror=alert(2)&gt; og &lt;o&amp;k&gt; honning fra egen g&#229;rd.";
+const HOSTILE = "Vi selger lam &lt;img src=x onerror=alert(2)&gt; og &lt;o&amp;k&gt; &lt;svg/onload=alert(3)&gt; honning fra egen g&#229;rd.";
+/** Codes that spell a script. Its tags must not be taken away, or the script is left as prose. */
+const HOSTILE_SCRIPT = "Vi selger lam &lt;script&gt;alert(1)&lt;/script&gt; fra egen g&#229;rd.";
+/** A real script tag next to a code: the shape a scrape of a page title and its first script gives. */
+const SCRIPT_AND_CODE = "Pikselgård &#8211; egg og honning fra gården <script>fbq('init','1234567890');fbq('track','PageView')</script>";
+/** A producer's own words with a code, a stray «<» and a name in angle brackets. */
+const OWN_WORDS = "Vi selger egg &amp; honning.\n\nInngang: barn <b år gratis. Åpent hver lørdag, ring <Kari Hansen> først.";
+const OWN_WORDS_PLAIN = "Vi selger egg & honning.\n\nInngang: barn <b år gratis. Åpent hver lørdag, ring <Kari Hansen> først.";
 
 /** Page code as it was stored: what the scrape found after the page title. */
 const FOKHOL = "Fokhol Gård &#8211; Biologisk Dynamisk Jordbruk :root{--wp--preset--aspect-ratio--square";
@@ -70,6 +77,7 @@ const NOT_PAGE_CODE = [
   "Vi baker cookies, kjeks og granola etter sesong.", "Åpent man-fre {etter avtale}. Følg oss på @media-huset.",
   "Egg: 40 kr; honning: 120 kr; kort: ja.", "Priser {egg: 40 kr} finner du i boden.", "Funksjon (e) og root: hagen er åpen hele året.",
   "Vi bruker moderne teknologi og JavaScript-baserte verktøy i gårdsdriften vår.",
+  "Åpningstider {man: 10-16; tir: 10-16}.", "Følg @media (Instagram) for nyheter.",
 ];
 
 export async function runHtmlEntityDescriptionsTests(opts: { log?: boolean } = {}): Promise<TestSummary> {
@@ -124,9 +132,15 @@ export async function runHtmlEntityDescriptionsTests(opts: { log?: boolean } = {
   for (const t of NOT_PAGE_CODE) ok(!looksLikeCodeArtifact(t) && readableProse(t) === t, `c02: ordinary text is not («${t.slice(0, 40)}»)`);
   eq([readableProse(FINDAL), storableProse(FINDAL), looksLikeCodeArtifact(FINDAL)], [FINDAL_PLAIN, FINDAL_PLAIN, false], "c03: a tag cut off at the end is taken away, the text before it is kept");
   eq(readableProse("Skreppa – Heimebakst frå Morgedal <svg xmlns=\"http://www.w3.org/2000/svg\" style=\"visibility: hidden; overfl"), "Skreppa – Heimebakst frå Morgedal", "c04: … also with a CSS value inside the tag");
+  for (const [i, t] of [HOSTILE_SCRIPT, SCRIPT_AND_CODE, "Gård &#8211; <style>.a{color:red}</style>"].entries())
+    eq([looksLikeCodeArtifact(t), isJunkDescription(readableProse(t) as string), looksLikeCodeArtifact(storableProse(t) as string), readableProse(t) === t, storableProse(t) === t], [true, true, true, true, true], `c07.${i}: a script or style next to a code is still page code after reading and storing`);
+  ok(looksLikeCodeArtifact("Gård &#123;font-size: 16px; color: red&#125;") && looksLikeCodeArtifact("&#123;&#123;product.name&#125;&#125;"), "c08: page code written as codes is page code");
+  eq([readableProse(OWN_WORDS), readableProse(storableProse(OWN_WORDS))], [OWN_WORDS_PLAIN, OWN_WORDS_PLAIN], "c09: a person's «<b år gratis» and «<Kari Hansen>» are kept, before and after storing");
   for (const t of ["Pris <kr 100 per kilo", "Under 5 <a b> eller mer", "x <p", "<b>Egg</b> og honning"]) ok(readableProse(t) === t && storableProse(t) === t, `c05: not a cut-off tag, left exactly as given («${t}»)`);
   const t1 = Date.now();
-  for (const unit of ["{a:", "<a b=", "@media ", "function a(", "{{a", "{a-", "<a b"]) { const t = unit.repeat(Math.ceil(200_000 / unit.length)); looksLikeCodeArtifact(t); readableProse(t); }
+  for (const unit of ["{a:", "{color:", "<a b=", "@media ", "function a(", "{{a", "{a-", "<a b", "<b "]) { const t = unit.repeat(Math.ceil(200_000 / unit.length)); looksLikeCodeArtifact(t); readableProse(t); }
+  // … and one long run of spaces inside each pattern, where a quadratic one shows.
+  for (const head of ["@media", "@media screen", "{", "{color", "{color:", ":root", "@font-face", "{{a", "{{a|", "'use strict'", "function", "function a", "function a(", "<a", "<a b", "<br", "</p", "<b"]) { const t = `&#229; ${head}${" ".repeat(200_000)}x`; looksLikeCodeArtifact(t); readableProse(t); }
   ok(Date.now() - t1 < 4000, "c06: 200 kB of each worst case is read in well under a second", Date.now() - t1);
 
   // ── e: the homepage reader stores the same letters ────────────────────────
@@ -192,6 +206,8 @@ export async function runHtmlEntityDescriptionsTests(opts: { log?: boolean } = {
     const umbrella = raw("Bakernes Paraply", HEVD, null);
     const fokhol = raw("Fokhol Gård", FOKHOL, null);
     const findal = raw("Findal Gård", FINDAL, FINDAL);
+    const scripted = raw("Pikselgård", SCRIPT_AND_CODE, SCRIPT_AND_CODE);
+    const coded = raw("Kodegård", HOSTILE_SCRIPT, HOSTILE_SCRIPT);
     db.prepare("UPDATE agents SET umbrella_type = 'market_network' WHERE id = ?").run(umbrella);
     registry.invalidateCache?.();
 
@@ -268,10 +284,10 @@ export async function runHtmlEntityDescriptionsTests(opts: { log?: boolean } = {
 
     // ── x: decoded text is never markup ──
     const hostilePlain = readableProse(HOSTILE) as string;
-    eq(hostilePlain, "Vi selger lam alert(1) og <o&k> honning fra egen gård.", "x0: the hostile text, as readers get it");
+    eq(hostilePlain, "Vi selger lam og <o&k> <svg/onload=alert(3)> honning fra egen gård.", "x0: the hostile text, as readers get it");
     for (const [i, path] of [`/produsent/${slugify("Fiendtlig Gård")}`, "/stavanger", "/sok?q=" + encodeURIComponent("lam i Stavanger"), "/", `/produsent/${slugify("Hevd Håndverksbakeri")}`].entries()) {
       const p = await call("GET", path);
-      ok(p.status === 200 && !p.text.includes("<script>alert(1)") && !/<img src=x/i.test(p.text) && !/onerror=alert/i.test(p.text), `x1.${i}: no markup from the text on ${path.slice(0, 30)}`);
+      ok(p.status === 200 && !/<svg\/onload/i.test(p.text) && !/<img src=x/i.test(p.text) && !/onerror=alert/i.test(p.text), `x1.${i}: no markup from the text on ${path.slice(0, 30)}`);
       // «<o&k>» raw in the HTML would be an element. JSON-LD writes «<» as \u003c.
       ok(!p.text.includes("<o&k>") && !p.text.includes("<o&amp;k>"), `x2.${i}: a «<» in the text is escaped there`, p.text.match(/.{0,60}<o&.{0,20}/)?.[0]);
       if (i === 0) ok(p.text.includes("&lt;o&amp;k&gt;"), "x3: the profile page shows it as text", p.status);
@@ -279,15 +295,57 @@ export async function runHtmlEntityDescriptionsTests(opts: { log?: boolean } = {
     eq(stored(hostile).description, HOSTILE, "x4: reading changed nothing in the database");
 
     // ── c: page code, the readers and the write doors ──
-    const CODE_SEEN = /--wp--preset|wp-mediaelement/;
+    const CODE_SEEN = /--wp--preset|wp-mediaelement|fbq\(|alert\(1\)/;
     const descOf = (id: string) => list.json?.agents?.find((a: any) => a.id === id)?.description;
-    eq([descOf(fokhol), descOf(findal)], ["", FINDAL_PLAIN], "c10: GET /agents hides the CSS row and keeps the text before the cut-off tag");
-    const surfaces: Array<[string, { status: number; text: string }]> = [["llms-full.txt", llms]];
-    for (const path of [`/produsent/${slugify("Fokhol Gård")}`, `/produsent/${slugify("Findal Gård")}`, "/stavanger", `/sok?q=${encodeURIComponent("Fokhol Gård")}`, `/sok?q=${encodeURIComponent("brød i Stavanger")}`, `/api/marketplace/agents/${fokhol}/info`, `/api/marketplace/agents/${fokhol}/card`, `/api/marketplace/agents/${findal}/info`, `/api/marketplace/search?q=${encodeURIComponent("Fokhol Gård")}`]) surfaces.push([path, await call("GET", path)]);
-    for (const [path, r] of surfaces) ok(r.status === 200 && !CODE_SEEN.test(r.text), `c11: no page code on ${decodeURIComponent(path).replace(fokhol, ":fokhol").replace(findal, ":findal")}`, { status: r.status, hit: r.text.match(/.{0,80}(?:--wp--preset|wp-mediaelement).{0,20}/)?.[0] });
+    eq([descOf(fokhol), descOf(findal), descOf(scripted), descOf(coded)], ["", FINDAL_PLAIN, "", ""], "c10: GET /agents hides the CSS and script rows and keeps the text before the cut-off tag");
+    // With and without the new front page's cards (RFB_FORSIDE_V2_ENABLED, on
+    // in production), which read `about` straight from the table.
+    for (const flag of ["0", "1"]) {
+      setEnv("RFB_FORSIDE_V2_ENABLED", flag);
+      const paths = ["/llms-full.txt", "/", "/stavanger", `/sok?q=${encodeURIComponent("brød i Stavanger")}`, `/api/marketplace/search?q=${encodeURIComponent("Fokhol Gård")}`];
+      for (const name of ["Fokhol Gård", "Findal Gård", "Pikselgård", "Kodegård"]) paths.push(`/produsent/${slugify(name)}`, `/sok?q=${encodeURIComponent(name)}`);
+      for (const id of [fokhol, findal, scripted, coded]) paths.push(`/api/marketplace/agents/${id}/info`, `/api/marketplace/agents/${id}/card`);
+      const pages = await Promise.all(paths.map(async (path) => [path, await call("GET", path)] as const));
+      const bad = pages.filter(([, r]) => r.status !== 200 || CODE_SEEN.test(r.text)).map(([path, r]) => ({ path: decodeURIComponent(path), status: r.status, hit: r.text.match(/.{0,60}(?:--wp--preset|wp-mediaelement|fbq\(|alert\(1\)).{0,20}/)?.[0] }));
+      eq(bad, [], `c11.${flag}: no page code on ${pages.length} pages and answers (new front page ${flag === "1" ? "on" : "off"})`);
+      if (flag === "1") ok(pages.some(([path, r]) => path === "/stavanger" && r.text.includes(FINDAL_PLAIN)), "c11b: … and the card does show the text before the cut-off tag");
+    }
+    const a2aHits = [];
+    for (const name of ["Fokhol Gård", "Findal Gård", "Pikselgård", "Kodegård"]) {
+      const r = await call("POST", "/a2a", { jsonrpc: "2.0", id: 1, method: "message/send", params: { message: { role: "user", messageId: `m-${slugify(name)}`, parts: [{ kind: "text", text: name }] } } });
+      a2aHits.push([r.text.includes(name), CODE_SEEN.test(r.text)]);
+    }
+    eq(a2aHits, [[true, false], [true, false], [true, false], [true, false]], "c11c: A2A message/send finds the four and shows no page code");
     const patched = await call("PATCH", `/api/marketplace/agents/${w1}`, { description: FOKHOL }, { "X-Admin-Key": adminKey });
     const putCode = await call("PUT", "/admin/knowledge", { agent_id: w1, about: PAGE_CODE[2][1] }, { "X-Admin-Key": adminKey });
     eq([patched.status, putCode.status, stored(w1).description, stored(w1).about], [400, 400, HEVD_PLAIN, "Vi baker brød – hver dag, i vedfyrt ovn ved sjøen."], "c12: PATCH and PUT refuse page code, nothing is written");
+
+    // ── g: every door judges the text it stores ──
+    setEnv("RFB_ORGANIC_CLAIM_GATE", "1");
+    const admin = { "X-Admin-Key": adminKey };
+    const NOTE = "Bakst hver dag i byen. Kontakt ikke verifisert &#8212; verifisering p&#229;g&#229;r.";
+    const ORGANIC = "Vi selger &#248;kologiske gr&#248;nnsaker og br&#248;d fra egen g&#229;rd.";
+    const CSS = "Bakst hver dag &#123;font-size: 16px; color: red;&#125;";
+    const before = JSON.stringify(stored(w1));
+    const doors: Array<[string, (t: string) => Promise<{ status: number; json: any }>, string[]]> = [
+      ["PATCH /agents/:id", (t) => call("PATCH", `/api/marketplace/agents/${w1}`, { description: t }, admin), [NOTE, ORGANIC, CSS, SCRIPT_AND_CODE]],
+      ["PUT /agents/:id/knowledge", (t) => call("PUT", `/api/marketplace/agents/${w1}/knowledge`, { about: t }, admin), [NOTE, ORGANIC, CSS, SCRIPT_AND_CODE]],
+      ["PUT /agents/:id/description", (t) => call("PUT", `/api/marketplace/agents/${w1}/description`, { description: t }, admin), [NOTE, ORGANIC, CSS, SCRIPT_AND_CODE]],
+      ["PUT /admin/knowledge", (t) => call("PUT", "/admin/knowledge", { agent_id: w1, about: t }, admin), [NOTE, ORGANIC, CSS, SCRIPT_AND_CODE]],
+      ["POST /admin/register", (t) => call("POST", "/api/marketplace/admin/register", { name: "Dørprøve A", description: t, city: "Mandal" }, admin), [NOTE, ORGANIC, CSS, SCRIPT_AND_CODE]],
+      ["POST /register", (t) => call("POST", "/api/marketplace/register", { name: "Dørprøve B", description: t, provider: "Dørprøve", contactEmail: "post@doerproeve.test", url: "https://doerproeve.test", role: "producer", categories: ["bread"], tags: [], skills: [{ id: "s", name: "Selger", description: "Selger brød", tags: [] }], location: { lat: 58.97, lng: 5.73, city: "Stavanger" } }), [NOTE, CSS, SCRIPT_AND_CODE]],
+    ];
+    for (const [door, send, texts] of doors) {
+      const answers = [];
+      for (const t of texts) { const r = await send(t); answers.push([r.status, /artifact|internal pipeline note|organic claim/.test(JSON.stringify(r.json))]); }
+      eq(answers, texts.map(() => [400, true]), `g1: ${door} refuses an internal note, an organic claim and page code written with codes`);
+    }
+    for (const t of [ORGANIC, CSS, SCRIPT_AND_CODE]) await call("POST", "/api/marketplace/admin/bulk-enrich", { agents: [{ agentId: w1, about: t }] }, admin);
+    eq([JSON.stringify(stored(w1)) === before, (db.prepare("SELECT COUNT(*) AS n FROM agents WHERE name LIKE 'Dørprøve%'").get() as any).n], [true, 0], "g2: … nor does bulk-enrich: nothing was written and no profile was made");
+    const okBulk = await call("POST", "/api/marketplace/admin/bulk-enrich", { agents: [{ agentId: w1, about: "Vi baker br&oslash;d og kaker p&aring; bestilling hver dag." }] }, admin);
+    eq([okBulk.status, stored(w1).about], [200, "Vi baker brød og kaker på bestilling hver dag."], "g3: bulk-enrich stores an ordinary text decoded");
+    const own = await call("PUT", `/api/marketplace/agents/${w1}/description`, { description: OWN_WORDS }, admin);
+    eq([own.status, readableProse(stored(w1).description)], [200, OWN_WORDS_PLAIN], "g4: a person's own words come through a door whole");
   } catch (e) {
     ok(false, "w/r/x: threw", (e as Error).stack);
   } finally {

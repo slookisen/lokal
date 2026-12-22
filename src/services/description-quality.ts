@@ -329,8 +329,21 @@ export function isJunkDescription(text: string | null | undefined): boolean {
 //   - "Vi bruker moderne verktøy og teknologi for å sikre kvalitet i alle
 //      ledd av produksjonen."                                  -> false
 //     (names "moderne verktøy"; no code syntax)
+//
+// Judges the text as given AND with its HTML codes decoded, so a gate or a
+// reader gives the same verdict whichever of the two it holds
+// («&lt;script&gt;…» is what a page would show as «<script>…»).
 export function looksLikeCodeArtifact(text: string | null | undefined): boolean {
   if (!text || typeof text !== "string") return false;
+  if (isCodeArtifactAsWritten(text)) return true;
+  return hasHtmlEntity(text) && isCodeArtifactAsWritten(decodeEntitiesFully(text));
+}
+
+/** «{» and a CSS property (or a custom one, «--min-viewport») with its value, up to the «;». */
+const CSS_RULE_BODY =
+  /\{\s*(?:--[a-z]|(?:align|background|border|bottom|box|clear|color|content|cursor|display|filter|flex|float|font|gap|grid|height|justify|left|letter|line|list|margin|max|min|object|opacity|order|outline|overflow|padding|position|right|text|top|transform|transition|vertical|visibility|white|width|word|z|-webkit|-moz|-ms)(?:-[a-z]|\s*:))[^{};]{0,300};/i;
+
+function isCodeArtifactAsWritten(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed) return false;
 
@@ -369,12 +382,14 @@ export function looksLikeCodeArtifact(text: string | null | undefined): boolean 
   // live 2026-12-22 in 11 of 1721 descriptions, where the scrape took the
   // page title and then the first inline style, script or template («Fokhol
   // Gård – … :root{--wp--preset--aspect-ratio--square»). Each pattern is
-  // syntax, never a word: a CSS rule body («{font-size: 16px;»), a CSS root or
-  // font block, an unfilled template field («{{product.name}}»), a strict-mode
-  // directive, or a named function with its body.
+  // syntax, never a word: a CSS rule body with a CSS property («{font-size:
+  // 16px;»), a CSS root, font or media block, an unfilled template field
+  // («{{product.name}}»), a strict-mode directive, or a named function with
+  // its body. Two neighbouring `\s*` around an optional word is quadratic on
+  // a long run of spaces; none of these has that.
   const pageCodeSignal =
-    /\{\s*-{0,2}[a-zA-Z]+(?:-+[a-zA-Z0-9]+)*\s*:\s*[^{};]{1,300};/.test(trimmed) ||
-    /:root\s*\{|--wp--|@font-face\s*\{|@media\s*(?:screen|print|only|all)?\s*(?:and\s*)?\(/i.test(trimmed) ||
+    CSS_RULE_BODY.test(trimmed) ||
+    /:root\s*\{|--wp--|@font-face\s*\{|@media[^{}()]{0,60}\(\s*(?:min-|max-|width|height|orientation|prefers-|hover|pointer)/i.test(trimmed) ||
     /\{\{\s*[A-Za-z_$][\w$.]*\s*(?:\|[^{}]*)?\}\}/.test(trimmed) ||
     /["']use strict["']\s*;/.test(trimmed) ||
     /\bfunction\s+[A-Za-z_$][\w$]*\s*\([\w$,\s]*\)\s*\{/.test(trimmed);
@@ -859,18 +874,36 @@ export function hasHtmlEntity(text: string | null | undefined): boolean {
   return typeof text === "string" && text.includes("&") && decodeHtmlEntities(text) !== text;
 }
 
+const HTML_TAG_NAMES =
+  "a|abbr|address|article|aside|audio|b|big|blockquote|body|br|button|canvas|center|cite|code|col|colgroup|dd|div|dl|dt|em|embed|fieldset|figcaption|figure|font|footer|form|h[1-6]|head|header|hr|html|i|iframe|img|input|ins|label|legend|li|link|main|mark|meta|nav|noscript|object|ol|option|p|path|picture|pre|q|s|script|section|select|small|source|span|strike|strong|style|sub|sup|svg|table|tbody|td|textarea|tfoot|th|thead|title|tr|u|ul|video|wbr";
+const HTML_TAG = new RegExp(`</?(?:${HTML_TAG_NAMES})(?:\\s[^<>]*)?/?>`, "gi");
+/** «<br», «</p» or «<div» as the last thing in the text. */
+const BARE_TAG_AT_END = new RegExp(`</?(?:${HTML_TAG_NAMES})\\s*/?$`, "i");
 /**
- * A known tag with an attribute, cut off before its «>» at the end of the text
+ * An HTML tag with an attribute, cut off before its «>» at the end of the text
  * («Findal Gård | Et godt sted å være <link rel='stylesheet' id=…»): a scrape
- * that stopped inside the page's markup. Stricter than stripHtmlTags's own
- * fragment rule on purpose, because it decides on text that has no HTML code:
- * «Pris <kr 100 per kilo» is not one.
+ * that stopped inside the page's markup.
  */
-const CUT_OFF_TAG =
-  /<(?:a|article|aside|button|div|figure|footer|form|h[1-6]|header|iframe|img|input|li|link|meta|nav|noscript|p|path|picture|section|source|span|svg|table|td|tr|ul|video)\s+[a-zA-Z][\w:-]*\s*=[^<>]*$/i;
+const CUT_OFF_TAG = new RegExp(`<(?:${HTML_TAG_NAMES})\\s+[a-zA-Z][\\w:-]*\\s*=[^<>]*$`, "i");
 
 function hasCutOffTag(text: string | null | undefined): boolean {
   return typeof text === "string" && text.includes("<") && CUT_OFF_TAG.test(text);
+}
+
+/**
+ * Takes away HTML tags, and only those. Stricter than stripHtmlTags (which MCP
+ * uses on the text of one answer) because the result is also stored: a name in
+ * angle brackets («<Kari Hansen>») and a stray «<» with words after it
+ * («barn <b år gratis. Åpent hver lørdag») are a person's text and stay.
+ */
+function stripKnownHtmlTags(text: string): string {
+  const withBreaks = text
+    .replace(/<br\s*\/?>|<\/(?:p|div|li|h[1-6]|tr)\s*>/gi, "\n")
+    .replace(HTML_TAG, "")
+    .replace(CUT_OFF_TAG, "")
+    .replace(BARE_TAG_AT_END, "");
+  if (withBreaks === text) return text;
+  return withBreaks.split("\n").map((line) => line.trim()).filter(Boolean).join("\n");
 }
 
 /**
@@ -881,19 +914,27 @@ function hasCutOffTag(text: string | null | undefined): boolean {
  * plain text and can contain «<»: a page escapes it, as it does with every
  * other text.
  *
+ * Page code is returned exactly as it is too. Taking the tags out of
+ * «<script>fbq('init')…</script>» would leave the script as prose, with
+ * nothing left for looksLikeCodeArtifact / isJunkDescription to recognise.
+ *
  * Used where rows become the agent every surface reads (marketplace-registry
  * rowToAgent), because rows an owner has locked keep their stored text.
  */
 export function readableProse<T extends string | null | undefined>(text: T): T | string {
-  if (!hasHtmlEntity(text) && !hasCutOffTag(text)) return text;
+  if (!needsReadableProse(text)) return text;
   let plain = decodeEntitiesFully(text);
   // Again while it changes: «<scr<b>ipt>» is a tag only once «<b>» is gone.
   for (let i = 0; i < 4; i++) {
-    const next = stripHtmlTags(plain);
+    const next = stripKnownHtmlTags(plain);
     if (next === plain) break;
     plain = next;
   }
   return plain.replace(/[ \t]{2,}/g, " ").trim();
+}
+
+function needsReadableProse(text: string | null | undefined): boolean {
+  return (hasHtmlEntity(text) || hasCutOffTag(text)) && !looksLikeCodeArtifact(text);
 }
 
 /**
@@ -901,10 +942,10 @@ export function readableProse<T extends string | null | undefined>(text: T): T |
  * could open a tag is kept as «&lt;», so decoding on the way in can never put
  * markup in the database that was not there before. (readableProse shows it as
  * «<» again.) Idempotent; text readableProse would leave alone is stored exactly
- * as given.
+ * as given, page code included: the write doors refuse that by its own check.
  */
 export function storableProse<T extends string | null | undefined>(text: T): T | string {
-  if (!hasHtmlEntity(text) && !hasCutOffTag(text)) return text;
+  if (!needsReadableProse(text)) return text;
   return (readableProse(text) as string).replace(/<(?=[a-zA-Z/!?])/g, "&lt;");
 }
 
