@@ -40,7 +40,8 @@ import { classifyDrinkSubcategoryFromText, type DrinkSubcategory } from "./drink
 // public-listability predicate (catalog_hidden + RFB vertical). PURE (no
 // project imports; only node:async_hooks for the S2d-2 as-public view), same
 // isolation rule as geo-distance.ts above.
-import { isDebioVerifiedValue, stripOrganicCategories, stripOrganicTags } from "./organic-claims";
+import { isDebioVerifiedValue, stripOrganicCategories, stripOrganicTags, dropOrganicSentences, publicProductName } from "./organic-claims";
+import { publicAgentProductName } from "./organic-public";
 import { textEntries } from "../utils/text-entries";
 import { isDelistedAgentId, publicListableSql, isAgentPubliclyVisible, activeVettedListableSql, isAsPublicView, ownerPauseEnabled, readOwnerPauseRow, notOwnerHiddenSql, ownerVisibilityEnforced, type OwnerVisibilityAudience } from "./agent-visibility";
 // S3 of 2026-10-09-rfb-grunnmur-wal-backup-fts-spillbok: FTS5 prefilter for the
@@ -615,7 +616,9 @@ class MarketplaceRegistry {
               // Integration test 2026-10-17 (I-F): an entry's name is DB JSON. A
               // name that is not text (a number) threw here, and the catch below
               // then dropped every product match of the producer.
-              const name: string = typeof p === "string" ? p : typeof p?.name === "string" ? p.name : "";
+              const stored: string = typeof p === "string" ? p : typeof p?.name === "string" ? p.name : "";
+              // Matched and shown as the public reads it (no organic word without a Debio status).
+              const name = publicAgentProductName(row.agent_id, stored);
               const pName = name.toLowerCase();
               for (const term of productTerms) {
                 if (pName.includes(term) || new RegExp(`\\b${term}\\b`).test(pName)) {
@@ -2319,7 +2322,11 @@ class MarketplaceRegistry {
       // discover, MCP, A2A, page cards, JSON-LD). Read-side only: a text an
       // owner has locked is never rewritten. `name` is left as stored, because
       // the profile's address (slug) is computed from it.
-      description: readableProse(row.description),
+      // Free text too: without a valid Debio status the sentences with an
+      // organic claim are not part of it (organic-claims.ts). Stored unchanged.
+      description: organicAllowed || !row.description
+        ? readableProse(row.description)
+        : dropOrganicSentences(readableProse(row.description), [row.name]),
       provider: row.provider,
       contactEmail: row.contact_email,
       url: row.url,
@@ -3071,7 +3078,7 @@ function catalogTermMatches(
   const byAgent = new Map<string, Entry>();
   for (const r of rows) {
     if (!agentIds.has(r.agent_id) || typeof r.name !== "string") continue;
-    const name = r.name.trim();
+    const name = publicAgentProductName(r.agent_id, r.name.trim());
     for (const t of terms) {
       const match = productNameMatch(name, t);
       if (!match) continue;

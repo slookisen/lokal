@@ -5,7 +5,8 @@ import { getDb } from "../database/init";
 import { isDisplayablePhone, validatePhoneForWrite, stripTrailingContactLabel, stripLeadingContactLabel } from "./contact-normalizer";
 import { isJunkDescription, normalizeProse, organicOwnerGateActive, readableProse, storableProse } from "./description-quality";
 import { textEntries } from "../utils/text-entries";
-import { productsWithoutOrganicFlag, stripOrganicEntries, dropOrganicSentences } from "./organic-claims";
+import { stripOrganicEntries, dropOrganicSentences, publicOrganicProducts, publicProductName } from "./organic-claims";
+import { publicAgentText } from "./organic-public";
 import { debioStatusShown } from "./debio-approval";
 import { normalizeEmail } from "./blocklist-service";
 import { customerRuleSql } from "./customer-rule";
@@ -214,13 +215,11 @@ export function ownerLockedFieldKeys(curatedFieldsJson: string | null | undefine
   return out;
 }
 
-// ─── Økologi S3c / S3c-2: the owner's own `about` on public reads ──────────
-// dev-request 2026-10-28-rfb-okologisk-merking-debio-register-og-
-// tekstrevisjon. With RFB_ORGANIC_CLAIM_GATE + RFB_ORGANIC_OWNER_GATE both on
-// (organicOwnerGateActive, default off), an OWNER-written about
-// (curated_fields.about.by === "owner") of a producer without a valid Debio
-// status loses every sentence with an organic claim (dropOrganicSentences)
-// on every public read. Read-side only; the stored text is unchanged.
+// ─── Økologi: free text on public reads ───────────────────────────────────
+// Every public read of a producer without a valid Debio status loses the
+// sentences with an organic claim, whoever wrote them (organic-public.ts).
+// Read-side only; the stored text is unchanged. The owner-written checks
+// below serve the owner portal's notice (S3c) and the chat reply.
 
 /** Parsed curated_fields says `about` is owner-written (`about.by === "owner"`). */
 export function aboutIsOwnerWritten(curatedFields: unknown): boolean {
@@ -254,18 +253,15 @@ export function debioStatusShownFor(agentId: string): boolean {
 }
 
 /**
- * Økologi S3c-2: `about` (agent_knowledge.about or a published translation
- * of it) as a public surface that does not read getAgentInfo may show it.
- * Gate off, empty text, non-owner text or a valid Debio status → `about`
- * unchanged (same value, no DB read while the gate is off); otherwise
- * dropOrganicSentences(about) ("" when nothing is left).
+ * `about` (agent_knowledge.about or a published translation of it) as a public
+ * surface that does not read getAgentInfo may show it: without a valid Debio
+ * status, no organic sentence («» when nothing is left).
  */
 export function publicOwnerAboutText<T extends string | null | undefined>(agentId: string, about: T): T | string {
-  if (!about || !organicOwnerGateActive()) return about;
-  if (!ownerWroteAbout(agentId)) return about;
+  if (!about) return about;
   // Decoded first: some callers read the table directly, and a claim written
   // with HTML codes («&#216;kologiske …») is the same claim.
-  return debioStatusShownFor(agentId) ? about : dropOrganicSentences(readableProse(about) as string);
+  return publicAgentText(agentId, readableProse(about) as string);
 }
 
 export interface SeasonalProduct {
@@ -995,6 +991,16 @@ export function findRegisterSiblingMatch(
   return null;
 }
 
+/** A season row of a producer without a valid Debio status (a copy). */
+export function publicSeason<T extends SeasonalProduct>(season: T, agentName: string): T {
+  // A stored entry may be plain text (the product), not an object.
+  if (typeof season === "string") return publicProductName(season, [agentName]) as unknown as T;
+  const out = { ...season };
+  if (typeof out.product === "string") out.product = publicProductName(out.product, [agentName]);
+  if (typeof out.note === "string") out.note = dropOrganicSentences(out.note, [agentName]);
+  return out;
+}
+
 class KnowledgeService {
 
   // ─── Get knowledge for an agent ──────────────────────────
@@ -1059,13 +1065,9 @@ class KnowledgeService {
     // (X-Claim-Token for this agent) reads the stored lists unchanged, so a
     // save from there never drops what the public view filters.
     const filterOrganic = !debioVerified && !opts.ownerView;
-    // Økologi S3c-2 (RFB_ORGANIC_CLAIM_GATE + RFB_ORGANIC_OWNER_GATE, both
-    // default off): the same read step as the profile page — an OWNER-written
-    // about of a producer without a valid Debio status loses every sentence
-    // with an organic claim on this public read (info API, MCP, A2A, cards).
-    // Not for the owner's own editor (ownerView). Stored text unchanged.
-    const ownerAboutOrganicFilter = organicOwnerGateActive() && debioVerified !== true && !opts.ownerView &&
-      aboutIsOwnerWritten(knowledge?.curatedFields);
+    // Free text (about, description, product names/notes, season notes): no
+    // organic claim either, whoever wrote it. Sentences are dropped whole.
+    const publicText = (text: string) => (filterOrganic ? dropOrganicSentences(text, [agent.name]) : text);
     const storedProducts = productEntries(knowledge?.products);
 
     return {
@@ -1093,24 +1095,22 @@ class KnowledgeService {
         // I-F: each JSON field in the shape its type declares — see
         // openingHoursField and the helpers above the class.
         openingHours: openingHoursField(knowledge?.openingHours),
-        products: filterOrganic ? productsWithoutOrganicFlag(storedProducts) : storedProducts,
+        products: filterOrganic ? publicOrganicProducts(storedProducts, [agent.name]) : storedProducts,
         // dev-request 2026-07-04-rfb-datakvalitet item 1 (description
         // sanitizer, render-guard-only slice): mirrors the isDisplayablePhone
         // guard above — this feeds the public buyer-facing "tell me about
         // this seller" endpoints (GET /agents/:id/info, MCP lokal_info),
         // so scraped nav/boilerplate junk (e.g. "Skip to content ... Meny")
         // must never be returned as if it were a real description/about text.
-        about: ownerAboutOrganicFilter
-          ? dropOrganicSentences(this.guardedDescriptionField(agentId, agent.name, "knowledge.about", knowledge?.about))
-          : this.guardedDescriptionField(agentId, agent.name, "knowledge.about", knowledge?.about),
-        description: this.guardedDescriptionField(agentId, agent.name, "agent.description", agent.description),
+        about: publicText(this.guardedDescriptionField(agentId, agent.name, "knowledge.about", knowledge?.about)),
+        description: publicText(this.guardedDescriptionField(agentId, agent.name, "agent.description", agent.description)),
         specialties: filterOrganic ? stripOrganicEntries(textEntries(knowledge?.specialties)) : textEntries(knowledge?.specialties),
         // PR-95: rewrite certifications to reflect debio_verified flag.
         certifications: opts.ownerView ? textEntries(knowledge?.certifications) : relabelCertifications(knowledge?.certifications, debioVerified),
         paymentMethods: textEntries(knowledge?.paymentMethods),
         deliveryOptions: textEntries(knowledge?.deliveryOptions),
         images: textEntries(knowledge?.images),
-        seasonality: recordEntries(knowledge?.seasonality) as SeasonalProduct[],
+        seasonality: (recordEntries(knowledge?.seasonality) as SeasonalProduct[]).map((s) => (filterOrganic ? publicSeason(s, agent.name) : s)),
         deliveryRadius: knowledge?.deliveryRadius,
         minOrderValue: knowledge?.minOrderValue,
         ratings: this.buildRatings(knowledge),

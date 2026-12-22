@@ -269,6 +269,9 @@ export function isOrganicClaimUmbrella(u: { umbrella_type?: unknown; name?: unkn
   return containsOrganicClaim(String(u.name ?? "")) || containsOrganicClaim(String(u.labels ?? ""));
 }
 
+/** Abbreviations whose period does not end a sentence. */
+const ABBREVIATION_END = /(?<![\p{L}.])(bl\.a|f\.eks|ca|dvs|inkl|evt|pga|nr|st)\.$/iu;
+
 /** Sentence-ending marks for dropOrganicSentences. */
 const SENTENCE_END = new Set([".", "!", "?", "…"]);
 
@@ -284,6 +287,14 @@ function splitSentencesVerbatim(text: string): Array<{ body: string; sep: string
   const isWs = (c: string | undefined) => c !== undefined && /\s/.test(c);
   let start = 0;
   let i = 0;
+  // «bl.a. økologiske egg» is one sentence: cutting it after «bl.a.» would
+  // leave a stub when the second half is dropped.
+  const isInnerPeriod = (j: number) => {
+    let k = j;
+    while (k < text.length && (text[k] === " " || text[k] === "\t")) k++;
+    if (/\p{Ll}/u.test(text[k] ?? "")) return true;
+    return ABBREVIATION_END.test(text.slice(Math.max(0, j - 8), j));
+  };
   const cut = (bodyEnd: number) => {
     let k = bodyEnd;
     while (k < text.length && isWs(text[k])) k++;
@@ -296,7 +307,7 @@ function splitSentencesVerbatim(text: string): Array<{ body: string; sep: string
     if (SENTENCE_END.has(c)) {
       let j = i;
       while (j < text.length && SENTENCE_END.has(text[j])) j++;
-      if (j === text.length || isWs(text[j])) { cut(j); continue; }
+      if (j === text.length || (isWs(text[j]) && !(c === "." && j === i + 1 && isInnerPeriod(j)))) { cut(j); continue; }
       i = j;
       continue;
     }
@@ -308,18 +319,108 @@ function splitSentencesVerbatim(text: string): Array<{ body: string; sep: string
 }
 
 /**
- * Økologi S3c (read step): `text` without the sentences that carry an organic
- * claim (see splitSentencesVerbatim for where a sentence ends). A sentence
- * where containsOrganicClaim() is true is dropped; every kept sentence comes
- * back byte-for-byte, each followed by its own original separator (space,
- * line break, blank line); the result is trimmed at both ends. Nothing left →
- * "". Text without an organic claim comes back unchanged (same string). Used
- * for owner-written prose on the public profile of a producer without a
- * valid Debio status.
+ * Proper names that carry an organic word and are not a claim about the
+ * producer (regelbok §2, category H).
  */
-export function dropOrganicSentences(text: unknown): string {
+const ORGANIC_PROPER_NAMES = ["Økologisk Norge", "Hurdal Økolandsby"];
+
+/**
+ * `text` with the names in `names` and ORGANIC_PROPER_NAMES blanked, for
+ * DETECTION only (regelbok § 1/§ 4: a producer's own name is kept as it is).
+ * A name counts only with two words or more, so a one-word name such as
+ * «Økogården» exempts nothing; the part before a « — place» tagline counts too.
+ */
+function withoutProperNames(text: string, names: readonly unknown[]): string {
+  const all = [...ORGANIC_PROPER_NAMES];
+  for (const n of names) {
+    if (typeof n !== "string") continue;
+    for (const candidate of [n.trim(), n.split(/\s[—–]\s/u)[0].trim()]) {
+      if (/\S\s+\S/u.test(candidate)) all.push(candidate);
+    }
+  }
+  return all.sort((a, b) => b.length - a.length).reduce((t, n) => t.split(n).join(" "), text);
+}
+
+/** containsOrganicClaim, not counting the producer's own name or another proper name. */
+export function containsOrganicClaimOutsideNames(text: unknown, names: readonly unknown[] = []): boolean {
+  return containsOrganicClaim(text) && containsOrganicClaim(withoutProperNames(text as string, names));
+}
+
+/**
+ * Økologi S3c (read step): `text` without the sentences that carry an organic
+ * claim (see splitSentencesVerbatim for where a sentence ends). Every kept
+ * sentence comes back byte-for-byte, each followed by its own original
+ * separator (space, line break, blank line); the result is trimmed at both
+ * ends. Nothing left → "". Text without an organic claim comes back unchanged
+ * (same string). A name in `names` (the producer's own) is not a claim.
+ * The read filter for every free text a public surface shows about a producer
+ * without a valid Debio status.
+ */
+export function dropOrganicSentences(text: unknown, names: readonly unknown[] = []): string {
   if (typeof text !== "string" || !text) return "";
-  if (!containsOrganicClaim(text)) return text;
-  const kept = splitSentencesVerbatim(text).filter((p) => p.body.trim() && !containsOrganicClaim(p.body));
+  if (!containsOrganicClaimOutsideNames(text, names)) return text;
+  const kept = splitSentencesVerbatim(text).filter((p) => p.body.trim() && !containsOrganicClaimOutsideNames(p.body, names));
   return kept.map((p) => p.body + p.sep).join("").trim();
+}
+
+/**
+ * A product name without organic words («Økologiske egg» → «Egg», regelbok
+ * § 4.8). «Produkt» when the name was nothing but the claim.
+ */
+export function publicProductName(name: string, names: readonly unknown[] = []): string {
+  if (!containsOrganicClaimOutsideNames(name, names)) return name;
+  return cleanProductName(name) ?? "Produkt";
+}
+
+/**
+ * stripOrganicFromEntry for a product name, keeping brackets whole: the parts
+ * outside and inside them are cleaned one by one, so «Egg (6 stk) økologisk»
+ * stays «Egg (6 stk)». Null when nothing outside the brackets is left.
+ */
+function cleanProductName(name: string): string | null {
+  const parts = name.split(/([()])/).map((part) => {
+    if (part === "(" || part === ")" || !containsOrganicClaim(part)) return part;
+    const cleaned = stripOrganicFromEntry(part.trim(), "name") ?? "";
+    return (/^\s/.test(part) ? " " : "") + cleaned + (/\s$/.test(part) ? " " : "");
+  });
+  const out = parts.join("").replace(/\(\s*\)/g, "").replace(/\(\s+/g, "(").replace(/\s+\)/g, ")")
+    .replace(/\s{2,}/g, " ").replace(/^[\s,;:/&+|–—-]+|[\s,;:/&+|–—-]+$/gu, "");
+  if (!/\p{L}/u.test(out.replace(/\([^()]*\)/g, ""))) return null;
+  return /^\p{Lu}/u.test(name.trim()) ? out.charAt(0).toUpperCase() + out.slice(1) : out;
+}
+
+/**
+ * The products of a producer without a valid Debio status, as public surfaces
+ * show them: copies with organic words out of the name, organic sentences out
+ * of note/description and `organic` false. An entry whose name was only the
+ * claim is left out, as is one that becomes a second copy of another entry
+ * («Økologiske egg» next to «Egg»). The caller's list is not mutated.
+ */
+export function publicOrganicProducts<T>(products: readonly T[], names: readonly unknown[] = []): T[] {
+  const nameOf = (p: unknown): string => {
+    if (typeof p === "string") return p;
+    const n = (p as { name?: unknown } | null)?.name;
+    return typeof n === "string" ? n : "";
+  };
+  const key = (n: string) => n.trim().toLowerCase();
+  const untouched = new Set(products.map(nameOf).filter((n) => !containsOrganicClaimOutsideNames(n, names)).map(key));
+  const out: T[] = [];
+  for (const p of productsWithoutOrganicFlag(products)) {
+    const name = nameOf(p);
+    let next: unknown = p;
+    if (containsOrganicClaimOutsideNames(name, names)) {
+      const cleaned = cleanProductName(name);
+      if (cleaned === null || untouched.has(key(cleaned))) continue;
+      untouched.add(key(cleaned));
+      next = typeof p === "string" ? cleaned : { ...(p as object), name: cleaned };
+    }
+    if (next && typeof next === "object") {
+      for (const field of ["note", "description"] as const) {
+        const v = (next as Record<string, unknown>)[field];
+        if (containsOrganicClaimOutsideNames(v, names)) next = { ...(next as object), [field]: dropOrganicSentences(v, names) };
+      }
+    }
+    out.push(next as T);
+  }
+  return out;
 }

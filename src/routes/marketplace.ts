@@ -4,7 +4,8 @@ import { getConfig } from "../config/vertical-config";
 import { AgentRegistrationSchema, AdminRegistrationSchema, DiscoveryQuerySchema } from "../models/marketplace";
 import { interactionLogger } from "../services/interaction-logger";
 import { knowledgeService, parseProductPrice, isProductHeader, isProductNoise, productPriceText, productsWriteError, isSingleEmailAddress, CLAIM_CODE_VALID_HOURS, EMAIL_ADDRESS_MAX_LENGTH, formatClaimTime, parseStoredClaimAssessment, type ClaimReviewReason, type SkippedKnowledgeField, type ClaimRateLimitScope, type ClaimCodeRoute, type ClaimResendRefusal } from "../services/knowledge-service";
-import { isDebioVerifiedValue, isOrganicClaimUmbrella, stripOrganicCategories } from "../services/organic-claims";
+import { isDebioVerifiedValue, isOrganicClaimUmbrella, stripOrganicCategories, dropOrganicSentences } from "../services/organic-claims";
+import { publicAgentText } from "../services/organic-public";
 import { textEntries } from "../utils/text-entries";
 import { geocodingService } from "../services/geocoding-service";
 import { getDb } from "../database/init";
@@ -5210,6 +5211,7 @@ router.get("/find-match", (req: Request, res: Response) => {
     // ── Lenient threshold: 0.35 lets partial matches through ──
     if (score >= 0.35) {
       let matchDescription = readableProse(agent.description as string | null) || "";
+      if (!isDebioVerifiedValue(agent.debio_verified)) matchDescription = dropOrganicSentences(matchDescription, [agent.name]);
       if (isJunkDescription(matchDescription)) {
         console.log(`[description-guard] suppressed junk description (name-match) for ${agent.id} (${agent.name})`);
         matchDescription = "";
@@ -6434,7 +6436,7 @@ router.get("/umbrellas", (req: Request, res: Response) => {
     `).all(...params) as any[];
 
     const umbrellas = rows.map(r => {
-      let description = readableProse(r.description as string | null);
+      let description = publicAgentText(r.id, readableProse(r.description as string | null));
       if (description && isJunkDescription(description)) {
         console.log(`[description-guard] suppressed junk description (GET /umbrellas) for ${r.id} (${r.name})`);
         description = "";

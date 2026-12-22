@@ -78,6 +78,7 @@
 //   km figure. An untagged (null) producer is unchanged and has no label.
 //   Ranking still uses the real haversine, as discover() does.
 
+import { publicAgentProductName } from "./organic-public";
 import { getDb } from "../database/init";
 import { publicFieldChoices, publicFieldChoicesForMany, withoutHiddenContact, type PublicFieldChoices } from "../owner-features/enforce";
 import { knowledgeService } from "./knowledge-service";
@@ -580,6 +581,9 @@ export async function findOffers(params: FindOffersParams, deps: FindOffersDeps 
     position.lng - lngDeltaDeg, position.lng + lngDeltaDeg,
     likeContaining(termLower), likeContaining(termLower.charAt(0).toUpperCase() + termLower.slice(1))
   ) as RawOfferRow[];
+  // Matched and shown as the public reads it: without a Debio status a row's
+  // organic word neither shows nor makes it an answer to an organic search.
+  for (const r of rows) r.product_name = publicAgentProductName(r.agent_id, r.product_name);
 
   // I-S: the labels are split off before the limit, so they do not shorten
   // the page. I-V: one row per producer, its best (compareOfferRows).
@@ -738,7 +742,7 @@ export function findProducerOrderables(
       const fresh = orderPathStockFreshness(r, now);
       return {
         product_id: r.product_id,
-        product_name: r.product_name,
+        product_name: publicAgentProductName(r.agent_id, r.product_name),
         price_nok: r.price_nok ?? null,
         unit: r.unit ?? null,
         availability: fresh.availability,

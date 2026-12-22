@@ -15,6 +15,7 @@
  *    and on submit (slice I-S2, see CATEGORY_LABEL_CART_ERROR).
  */
 
+import { publicAgentProductName } from "./organic-public";
 import { formatAddressLine } from "../utils/address-format";
 import { randomUUID, randomBytes } from "crypto";
 import { getDb } from "../database/init";
@@ -1220,7 +1221,7 @@ export function viewCart(cartId: string): CartView | null {
     group.items.push({
       id: r.id,
       product_id: r.product_id,
-      product_name: r.product_name,
+      product_name: publicAgentProductName(r.agent_id, r.product_name),
       unit: r.unit,
       qty: r.qty,
       unit_price_snapshot: r.unit_price_snapshot,
@@ -2056,7 +2057,9 @@ export function replaySubmittedCart(cartId: string): Extract<SubmitResult, { suc
         WHERE cart_id = ? AND mode = 'contact' AND chosen_agent_id = ?
         ORDER BY rowid
       `).all(cartId, agent_id) as Array<{ name: string; qty: number; unit: string | null }>;
-      const h = buildContactHandoff(agent_id, agentRow.name, [...itemLines, ...wishLines]);
+      const h = buildContactHandoff(agent_id, agentRow.name, [
+        ...itemLines.map((l) => ({ ...l, name: publicAgentProductName(agent_id, l.name) })), ...wishLines,
+      ]);
       if (!capNoticeOn) { contact_handoffs.push(h); continue; }
       let hit: { reason: OrderCapReason; cap: number; reason_detail: OrderCapDetail | null } | undefined;
       try {

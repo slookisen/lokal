@@ -73,7 +73,7 @@ import { formatRfbDistanceLabel } from "./geo-precision";
 import { formatDistanceLabel } from "./experience-store";
 import { slugify } from "../utils/slug";
 import { publicListableSql } from "./agent-visibility";
-import { isDebioVerifiedValue, stripOrganicCategories } from "./organic-claims";
+import { isDebioVerifiedValue, stripOrganicCategories, dropOrganicSentences } from "./organic-claims";
 import { textEntries } from "../utils/text-entries";
 import { gardssalgVisibleSql } from "./gardssalg-visibility";
 import { gardssalgEnkAddressHiddenSql } from "./gardssalg-enk-address";
@@ -704,7 +704,9 @@ export function loadRfbCandidates(
       precision: (r.geo_precision ?? null) as string | null,
       place: (r.city ?? null) as string | null,
       categories,
-      description: r.description ?? null,
+      description: isDebioVerifiedValue(r.debio_verified) || !r.description
+        ? r.description ?? null
+        : dropOrganicSentences(r.description, [r.name]),
       url: `${RFB_BASE_URL}/produsent/${slugify(String(r.name || ""))}`,
       isDrink: isDrinkRow("rfb", storedCategories),
     };

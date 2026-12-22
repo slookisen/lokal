@@ -365,6 +365,8 @@ export async function runProfileTranslationsTests(opts: { log?: boolean } = {}):
       insAgent.run("a1", "Solgården", "Vi selger økologiske grønnsaker og honning fra egen gård i Bø. Åpent lørdager 10–15.", "test", "a1@x.no", "https://a1.no", "producer", "k1", 1);
       insAgent.run("a2", "Inaktiv gård", "Skal ikke oversettes.", "test", "a2@x.no", "https://a2.no", "producer", "k2", 0);
       insAgent.run("a3", "Logistikk AS", "Ikke en produsent.", "test", "a3@x.no", "https://a3.no", "logistics", "k3", 1);
+      // With a valid Debio status: served translations of an unverified producer lose their organic sentences.
+      rfbDb.prepare("UPDATE agents SET debio_verified = 1 WHERE id = 'a1'").run();
       rfbDb.prepare(`INSERT INTO agent_knowledge (agent_id, about) VALUES (?, ?)`).run("a1", "Solgården har vært i familiens eie siden 1952. Vi dyrker gulrøtter, poteter og bær, og har bikuber på tunet.");
 
       const items = svc.collectSourceItems(rfbDb as any, "rfb");

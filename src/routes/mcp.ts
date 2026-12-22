@@ -13,6 +13,7 @@
  * ChatGPT Developer Mode: paste https://rettfrabonden.com/mcp as the MCP URL.
  */
 
+import { publicAgentProductName } from "../services/organic-public";
 import { mcpPackageVersion } from "../config/mcp-versions";
 import { withProducerInstructions } from "../services/produsent-ai-flater";
 import { isRfbAiSjekkEnabled } from "../services/veier-inn-flags";
@@ -101,6 +102,11 @@ export function normalizeProductName(name: string): string {
 // p.id = ?`). Only in_stock rows are included so we never advertise an id the
 // cart would reject. Returns an empty map if the catalog has no rows for this
 // agent (e.g. backfill not yet run) — callers then format products as before.
+function publicNameKeys(agentId: string, nameNorm: string): string[] {
+  const shown = publicAgentProductName(agentId, nameNorm);
+  return shown === nameNorm ? [nameNorm] : [nameNorm, normalizeProductName(shown)];
+}
+
 export function getCatalogProductIdMap(agentId: string, db?: any): Map<string, string> {
   const map = new Map<string, string>();
   try {
@@ -110,7 +116,7 @@ export function getCatalogProductIdMap(agentId: string, db?: any): Map<string, s
     ).all(agentId) as Array<{ id: string; name_norm: string }>;
     for (const r of rows) {
       // First write wins; UNIQUE(agent_id, name_norm) means at most one row anyway.
-      if (!map.has(r.name_norm)) map.set(r.name_norm, r.id);
+      for (const key of publicNameKeys(agentId, r.name_norm)) if (!map.has(key)) map.set(key, r.id);
     }
   } catch {
     // Never let a catalog lookup break discovery output — degrade to name-only.
@@ -167,12 +173,12 @@ export function productsForCard(agentId: string, knowledgeProducts: unknown, db?
       const name = isProductHeader(written)
         ? written.toLocaleLowerCase("nb").replace(/\p{L}/u, (c) => c.toLocaleUpperCase("nb"))
         : written;
-      if (isProductHeader(name) || known.has(r.name_norm) || known.has(normalizeProductName(name))) continue;
+      if (isProductHeader(name) || publicNameKeys(agentId, r.name_norm).some((k) => known.has(k)) || known.has(normalizeProductName(name))) continue;
       known.add(normalizeProductName(name));
       const amount = typeof r.price_nok === "number" && Number.isFinite(r.price_nok) && r.price_nok > 0 ? r.price_nok : null;
       const price = amount === null ? undefined
         : `kr ${Number.isInteger(amount) ? String(amount) : amount.toFixed(2).replace(".", ",")}${r.unit ? `/${r.unit}` : ""}`;
-      stated.push({ name, ...(price ? { price } : {}), ...(r.category ? { category: r.category } : {}) });
+      stated.push({ name: publicAgentProductName(agentId, name), ...(price ? { price } : {}), ...(r.category ? { category: r.category } : {}) });
     }
     return stated.length ? [...stated, ...own] : knowledgeProducts;
   } catch {
@@ -225,9 +231,9 @@ export function getCatalogAvailabilityMap(
     const softExpiry = stockSoftExpiryActiveFor(agentId);
     for (const r of rows) {
       // First write wins; UNIQUE(agent_id, name_norm) means at most one row anyway.
-      if (!map.has(r.name_norm)) {
+      for (const key of publicNameKeys(agentId, r.name_norm)) if (!map.has(key)) {
         const fresh = evaluateStockFreshness(r.availability, r.availability_updated_at, r.availability_source, now, softExpiry);
-        map.set(r.name_norm, {
+        map.set(key, {
           availability: fresh.availability,
           availabilityUpdatedAt: r.availability_updated_at ?? null,
           availabilitySource: r.availability_source,

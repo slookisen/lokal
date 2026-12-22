@@ -14,9 +14,9 @@ import {
 } from "../services/a2a-traffic-classifier";
 import { hashIP } from "../services/analytics-service";
 import { discoveryService } from "../services/discovery-service";
-import { knowledgeService, relabelCertifications, productEntries, parseProductPrice, publicOwnerAboutText } from "../services/knowledge-service";
+import { knowledgeService, relabelCertifications, productEntries, parseProductPrice, publicOwnerAboutText, publicSeason } from "../services/knowledge-service";
 import { catalogNameNorm, softStockByNameNorm, stockSoftExpiryBuyerTextNb } from "../services/stock-soft-expiry";
-import { stripOrganicEntries } from "../services/organic-claims";
+import { stripOrganicEntries, publicOrganicProducts } from "../services/organic-claims";
 import { textEntries } from "../utils/text-entries";
 import { redactPII } from "../utils/pii-redact";
 import { getDb } from "../database/init";
@@ -1008,7 +1008,7 @@ router.get("/agents/:id/agent.json", (req: Request, res: Response) => {
       // it is read in getAgentInfo's fixed shape (productEntries).
       // Økologi S0: no organic claim without a valid Debio status
       // (organic-claims.ts) — organic:false, organic words out of specialties.
-      products: productEntries(knowledge.products).map((p: any) => ({
+      products: (isDebioVerified ? productEntries(knowledge.products) : publicOrganicProducts(productEntries(knowledge.products), [card.name])).map((p: any) => ({
         name: p.name, category: p.category, seasonal: p.seasonal, months: p.months,
         organic: isDebioVerified ? p.organic : (p.organic === undefined ? undefined : false),
         price: p.price, priceUnit: p.priceUnit,
@@ -1022,7 +1022,9 @@ router.get("/agents/:id/agent.json", (req: Request, res: Response) => {
       // "reshare" under its Places terms (dev-request 2026-10-16-rfb-
       // strukturerte-data-tredjepartsrating-og-places-treffvakt, S4-A1a).
       externalLinks: knowledge.externalLinks,
-      seasonality: knowledge.seasonality,
+      seasonality: isDebioVerified || !Array.isArray(knowledge.seasonality)
+        ? knowledge.seasonality
+        : knowledge.seasonality.map((s) => publicSeason(s, String(card.name))),
       about: safeAbout,
       dataSource: knowledge.dataSource,
       lastEnrichedAt: knowledge.lastEnrichedAt,

@@ -27,6 +27,7 @@
 // filtering/geo/can_order logic lives in ../services/catalog-offers.ts, shared
 // with the lokal_find_offers MCP tool (src/routes/mcp.ts).
 
+import { publicAgentProductName, publicAgentText } from "../services/organic-public";
 import { Router, Request, Response } from "express";
 import { randomUUID } from "crypto";
 import { getDb } from "../database/init";
@@ -417,8 +418,8 @@ catalogRouter.get("/feed", (req: Request, res: Response) => {
     const fresh = rowStockFreshness(r.agent_id, r, now, softActive);
     return {
       id: r.id,
-      title: r.name,
-      description: r.description ?? null,
+      title: publicAgentProductName(r.agent_id, r.name),
+      description: publicAgentText(r.agent_id, r.description) || null,
       price: {
         amount: hidesPrices(ownerChoices.get(r.agent_id)) ? null : r.price_nok ?? null,
         currency: r.currency,
@@ -527,7 +528,8 @@ catalogRouter.get("/acp-feed.csv", (_req: Request, res: Response) => {
       continue;
     }
 
-    const title = r.name.slice(0, 150);
+    const title = publicAgentProductName(r.agent_id, r.name).slice(0, 150);
+    const ownDescription = publicAgentText(r.agent_id, r.description ?? "");
     // B2b-2: the ACP columns are fixed (no extension column), so a row in the
     // soft window states its confirmation date in `description` — the buyer
     // text, after the producer's own text, within the 5000-character limit.
@@ -537,8 +539,8 @@ catalogRouter.get("/acp-feed.csv", (_req: Request, res: Response) => {
       ? stockSoftExpiryBuyerTextNb(fresh.stock_confirmed_at)
       : "";
     const description = stockNote
-      ? [(r.description ?? "").slice(0, 5000 - stockNote.length - 1), stockNote].filter(Boolean).join(" ")
-      : (r.description ?? "").slice(0, 5000);
+      ? [ownDescription.slice(0, 5000 - stockNote.length - 1), stockNote].filter(Boolean).join(" ")
+      : ownDescription.slice(0, 5000);
     const brand = r.agent_name.slice(0, 70);
     const url = `${BASE_URL}/produsent/${slugify(r.agent_name)}`;
     const price = `${r.price_nok.toFixed(2)} ${r.currency}`;
@@ -634,8 +636,8 @@ INNER JOIN agent_knowledge k ON k.agent_id = a.id
     const fresh = rowStockFreshness(id as string, r, now, softActive);
     return {
       id: r.id,
-      name: r.name,
-      description: r.description,
+      name: publicAgentProductName(id as string, r.name),
+      description: publicAgentText(id as string, r.description),
       unit: r.unit,
       price_nok: r.price_nok,
       currency: r.currency,

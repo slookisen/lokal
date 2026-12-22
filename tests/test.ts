@@ -9688,7 +9688,7 @@ console.log("\n── vcard: CHARSET params + RFC 6266 Content-Disposition ─�
     // NOTE property is emitted — which is what these assertions catch.
     const vcIdBoth = vcRegister("Bjørnstad Gård", "Ås");
     vcKnowledge.upsertKnowledge(vcIdBoth, {
-      about: "Vi driver økologisk gård på Ås siden 1890.",
+      about: "Vi driver gård på Ås siden 1890.",
       email: "post@bjornstad.test.invalid",
       website: "https://bjornstad.test.invalid",
       address: "Gårdsveien 1",
@@ -9711,7 +9711,7 @@ console.log("\n── vcard: CHARSET params + RFC 6266 Content-Disposition ─�
       `vcard: the NOTE property carries CHARSET=UTF-8 (got ${JSON.stringify(noteLines(bodyBoth))})`,
     );
     assertTrue(
-      noteLines(bodyBoth)[0].includes("Vi driver økologisk gård på Ås siden 1890.") &&
+      noteLines(bodyBoth)[0].includes("Vi driver gård på Ås siden 1890.") &&
         noteLines(bodyBoth)[0].includes("Produkter: Brunost (89 kr)"),
       `vcard: the single NOTE carries BOTH the about text and the products appendix (got ${JSON.stringify(noteLines(bodyBoth)[0])})`,
     );
@@ -55588,6 +55588,24 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("organic-owner-gate-s3c2: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// Daniel 2026-12-22: no unverified «økologisk» on any public read (no flag).
+// Swaps the getDb() singleton, env vars and console.log — runSerial.
+runSerial(async () => {
+  console.log("\n── økologi: lesegaranti (ingen uverifisert «økologisk» offentlig) ──");
+  try {
+    const { runOrganicReadGuaranteeTests } = require("../src/services/organic-read-guarantee.test") as
+      typeof import("../src/services/organic-read-guarantee.test");
+    const r = await runOrganicReadGuaranteeTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("organic-read-guarantee: " + f);
+    console.log(`  organic-read-guarantee: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("organic-read-guarantee: unexpected error: " + String(err?.message || err));
   }
 });
 
