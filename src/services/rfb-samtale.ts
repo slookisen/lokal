@@ -9,6 +9,10 @@
  * producers that they have it; a bare category name, «Honning», is a guess), and dailySelection() picks today's two among
  * them, so nobody has a fixed place in the conversation. Nothing is stored and
  * no discovery counter is raised.
+ *
+ * It is shown as what an AI assistant answers, so a producer whose owner has
+ * switched visibility.ai_assistants off is never in it, as in the answers the
+ * assistants get for real.
  */
 import { CONVERSATION_EXAMPLES, type ConversationExample } from "../config/rfb-samtale-eksempler";
 import { getDb } from "../database/init";
@@ -16,7 +20,7 @@ import { publicFieldChoicesForMany } from "../owner-features/enforce";
 import { getAgentKnowledgeSummary, isCategoryLabelProduct } from "../routes/mcp";
 import { dailySelection, osloDayIndex } from "../routes/rfb-forside-v2";
 import { showableProductName } from "../routes/rfb-webmcp";
-import { activeVettedListableSql, isAsPublicView } from "./agent-visibility";
+import { activeVettedListableSql, isAsPublicView, notOwnerHiddenSql, ownerHiddenAgentIds } from "./agent-visibility";
 import { producerPath } from "./rfb-kart";
 import { runSokSearch } from "./rfb-sok-search";
 
@@ -63,9 +67,11 @@ async function hitsFor(example: ConversationExample, turn: number): Promise<Conv
   });
   if (sok.geoDropped || (sok.appliedRadiusKm ?? Infinity) > RADIUS_KM || sok.unmatchedTerms?.length) return [];
   const choices = publicFieldChoicesForMany(sok.results.map((r: any) => r.agent.id));
+  const notForAssistants = ownerHiddenAgentIds("ai_assistants");
   const hits: ConversationHit[] = [];
   for (const r of sok.results) {
     const agent = r.agent;
+    if (notForAssistants.has(agent.id)) continue;
     const { products = [] } = getAgentKnowledgeSummary("samtale", agent.id, choices.get(agent.id));
     const shown = products.filter((p) => !isCategoryLabelProduct(p)).map(showableProductName).filter((name) => name && namesGoods(name, example.goods));
     if (!shown.length) continue;
@@ -83,7 +89,7 @@ let cached: { db: unknown; day: number; builtAt: number; answer: DailyConversati
 function stillListed(db: ReturnType<typeof getDb>, answer: DailyConversation | null): boolean {
   if (!answer) return true;
   const ids = answer.hits.map((h) => h.id);
-  const row = db.prepare(`SELECT COUNT(*) AS n FROM agents WHERE id IN (${ids.map(() => "?").join(",")}) AND ${activeVettedListableSql()}`).get(...ids) as { n: number };
+  const row = db.prepare(`SELECT COUNT(*) AS n FROM agents WHERE id IN (${ids.map(() => "?").join(",")}) AND ${activeVettedListableSql()}${notOwnerHiddenSql("ai_assistants")}`).get(...ids) as { n: number };
   return row.n === ids.length;
 }
 
@@ -92,7 +98,7 @@ export async function conversationOfTheDay(nowMs: number = Date.now()): Promise<
   const db = getDb();
   const day = osloDayIndex(nowMs);
   const fresh = cached && cached.db === db && cached.day === day && nowMs >= cached.builtAt && nowMs - cached.builtAt < MAX_AGE_MS;
-  // Somebody in it who has been hidden or paused since is gone from here at once, as from the lists.
+  // Somebody in it who has been hidden, paused or kept from the assistants since is gone from here at once, as from the lists.
   if (fresh && !isAsPublicView() && stillListed(db, cached!.answer)) return cached!.answer;
 
   // The whole round, starting one step further each day. A question shown a day early (`i`), because the day's own had
