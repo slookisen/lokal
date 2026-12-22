@@ -206,18 +206,18 @@ export async function runRfbForklaringsfilmTests(opts: { log?: boolean } = {}): 
 
     // ── s5: the play button ──
     class El {
-      attributes: Record<string, string> = {}; children: El[] = []; listeners: Record<string, Array<() => unknown>> = {}; hidden = false; controls = true; calls: string[] = []; className = ""; type = "";
+      attributes: Record<string, string> = {}; children: El[] = []; listeners: Record<string, Array<(event?: unknown) => unknown>> = {}; hidden = false; controls = true; calls: string[] = []; className = ""; type = "";
       constructor(readonly tag: string) {}
       setAttribute(k: string, v: unknown) { this.attributes[k] = String(v); }
       getAttribute(k: string) { return this.attributes[k] ?? null; }
       append(...c: El[]) { this.children.push(...c); }
-      addEventListener(k: string, fn: () => unknown) { (this.listeners[k] ??= []).push(fn); }
+      addEventListener(k: string, fn: (event?: unknown) => unknown) { (this.listeners[k] ??= []).push(fn); }
       querySelector(sel: string): El | null { return this.children.find((c) => c.tag === sel) ?? null; }
       contains(x: El | null): boolean { return x === this || this.children.some((c) => c.contains(x)); }
       focus() { globals.document.activeElement = this; }
       play() { this.calls.push("play"); return Promise.reject(new Error("no such file")); }
       load() { this.calls.push("load"); }
-      async fire(k: string) { for (const fn of this.listeners[k] ?? []) await fn(); }
+      async fire(k: string, detail = 0) { for (const fn of this.listeners[k] ?? []) await fn({ detail }); }
     }
     const box = new El("div");
     const video = new El("video");
@@ -236,8 +236,8 @@ export async function runRfbForklaringsfilmTests(opts: { log?: boolean } = {}): 
     await video.fire("ended");
     ok(!button.hidden && !video.controls && video.className === "v3-venter" && video.calls.join() === "play,load" && globals.document.activeElement === button, "s5e: over: the picture and the button are back");
     globals.document.activeElement = null;
-    await button.fire("click");
-    globals.document.activeElement = null;
+    await button.fire("click", 1);
+    ok(globals.document.activeElement === null && button.hidden, "s5f: a tap or a mouse press starts it without moving the focus");
     await video.fire("ended");
     ok(globals.document.activeElement === null, "s5f: somebody who has moved on is not pulled back");
     let left = "";
@@ -249,6 +249,7 @@ export async function runRfbForklaringsfilmTests(opts: { log?: boolean } = {}): 
     await video.fire("ended");
     same(left, "whole page,iPhone,", "s5g: over: the full screen is left, on an iPhone too");
     ok(/\.v3-lerret \.v3-venter \{ visibility: hidden; \}/.test(styles), "s5h: out of sight means the still picture shows");
+    ok(/\.v3-lerret \{[^}]* width: min\(100%, calc\(\(100svh - 80px\) \* 16 \/ 9\)\);/.test(styles), "s5i: the film is never taller than a phone held sideways");
   } catch (e) {
     ok(false, "the film tests threw", (e as Error).stack);
   } finally {

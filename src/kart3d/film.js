@@ -21,10 +21,10 @@ export function setUpFilm(box = document.querySelector("#v3-lerret")) {
     shape("path", { d: "M39 31.500v33a2.500 2.500 0 0 0 3.800 2.100l26-16.500a2.500 2.500 0 0 0 0-4.200l-26-16.500a2.500 2.500 0 0 0-3.800 2.100z", fill: "#1a3d0a" })));
   // Until it is started the player is out of sight: some browsers draw its first, black picture over the still one.
   const waiting = (yes) => { button.hidden = !yes; video.controls = !yes; video.className = yes ? "v3-venter" : "v3-gar"; };
-  button.addEventListener("click", () => {
+  button.addEventListener("click", (event) => {
     waiting(false);
     video.play().catch(() => { /* the player's own buttons are there, and it tells what is wrong */ });
-    video.focus();
+    if (event.detail === 0) video.focus(); // from the keyboard; after a tap Safari would draw a ring round the film
   });
   // The film ends in the dark: the still picture and the button come back.
   video.addEventListener("ended", async () => {
