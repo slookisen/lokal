@@ -142,6 +142,10 @@ export async function runHtmlEntityDescriptionsTests(opts: { log?: boolean } = {
   // … and one long run of spaces inside each pattern, where a quadratic one shows.
   for (const head of ["@media", "@media screen", "{", "{color", "{color:", ":root", "@font-face", "{{a", "{{a|", "'use strict'", "function", "function a", "function a(", "!function(", "(function(", "(function(a", "!", "(", "<a", "<a b", "<br", "</p", "<b"]) { const t = `&#229; ${head}${" ".repeat(200_000)}x`; looksLikeCodeArtifact(t); readableProse(t); }
   ok(Date.now() - t1 < 4000, "c06: 200 kB of each worst case is read in well under a second", Date.now() - t1);
+  // «function(» was quadratic before: 800 kB took half a minute, and takes a few milliseconds now.
+  const t2 = Date.now();
+  for (const unit of ["!function(", "(function("]) looksLikeCodeArtifact(unit.repeat(80_000));
+  ok(Date.now() - t2 < 4000, "c06b: 800 kB of «function(» is read in well under a second", Date.now() - t2);
 
   // ── e: the homepage reader stores the same letters ────────────────────────
   eq(decodeHomepageText("Caf&eacute; &laquo;S&oslash;r&raquo; Athena&acute;s"), "Café «Sør» Athena´s", "e1: search-enrich decodes the names it used to leave as codes");
@@ -357,9 +361,10 @@ export async function runHtmlEntityDescriptionsTests(opts: { log?: boolean } = {
     const uBad = await mkUmbrella({ name: "Dørprøve C", description: CSS });
     const uOk = await mkUmbrella({ name: "Mathall N&#248;rd", description: "Mathall med br&oslash;d og ost." });
     const uId = (db.prepare("SELECT id FROM agents WHERE name = 'Mathall Nørd'").get() as any)?.id;
+    const uStored = stored(uId).description;
     const uPatchBad = await call("PATCH", `/api/marketplace/admin/agents/${uId}/umbrella-meta`, { description: CSS }, admin);
     const uPatchOk = await call("PATCH", `/api/marketplace/admin/agents/${uId}/umbrella-meta`, { description: "Mathall med k&aring;l." }, admin);
-    eq([uBad.status, uOk.status < 300, uPatchBad.status, uPatchOk.status, stored(uId).description], [400, true, 400, 200, "Mathall med kål."], "g7: the umbrella doors refuse coded page code and store an ordinary text decoded");
+    eq([uBad.status, uOk.status < 300, uStored, uPatchBad.status, uPatchOk.status, stored(uId).description], [400, true, "Mathall med brød og ost.", 400, 200, "Mathall med kål."], "g7: the umbrella doors refuse coded page code and store an ordinary text decoded");
     // A producer who opted out does not come back under the coded name.
     (require("../services/blocklist-service") as typeof import("../services/blocklist-service")).addManualEntry({ identifierType: "name_normalized", identifierValue: "Bjørkås Småbruk", reason: "test" });
     const optedOut = "Bj&#248;rk&#229;s Sm&#229;bruk";
