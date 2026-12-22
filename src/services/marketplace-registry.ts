@@ -9,7 +9,7 @@ import {
   DiscoveryResult,
 } from "../models/marketplace";
 import { slugify } from "../utils/slug";
-import { isJunkDescription, normalizeProse } from "./description-quality";
+import { isJunkDescription, normalizeProse, readableProse, storableProse } from "./description-quality";
 import { normalizeCityLabel } from "./city-normalizer";
 import { formatRfbDistanceLabel, shouldSuppressDistance } from "./geo-precision";
 // dev-request 2026-07-25-reisesok…, Fase 2a: this file used to carry its own
@@ -264,8 +264,10 @@ class MarketplaceRegistry {
 
     stmt.run(
       id,
-      registration.name,
-      registration.description,
+      // HTML codes from a scraped page («G&#229;rd») are decoded before the
+      // text is stored (storableProse; text without a code is stored as given).
+      storableProse(registration.name),
+      storableProse(registration.description),
       registration.provider,
       registration.contactEmail,
       registration.url,
@@ -1788,6 +1790,15 @@ class MarketplaceRegistry {
     const existing = this.getAgent(id);
     if (!existing) return undefined;
 
+    // HTML codes in a new name or description are decoded before it is stored,
+    // as in register(). Before the slug comparison below, so the alias is
+    // written for the name that is actually stored.
+    for (const key of ["name", "description"] as const) {
+      if (typeof updates[key] === "string" && storableProse(updates[key]) !== updates[key]) {
+        updates = { ...updates, [key]: storableProse(updates[key]) };
+      }
+    }
+
     // Only update allowed fields
     const allowedFields: Record<string, string> = {
       name: "name",
@@ -2299,7 +2310,12 @@ class MarketplaceRegistry {
     return {
       id: row.id,
       name: row.name,
-      description: row.description,
+      // HTML codes a scrape left in the stored text are decoded here, once for
+      // every surface that reads an agent (the /agents list, search and
+      // discover, MCP, A2A, page cards, JSON-LD). Read-side only: a text an
+      // owner has locked is never rewritten. `name` is left as stored, because
+      // the profile's address (slug) is computed from it.
+      description: readableProse(row.description),
       provider: row.provider,
       contactEmail: row.contact_email,
       url: row.url,

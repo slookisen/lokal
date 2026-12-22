@@ -1,0 +1,262 @@
+/**
+ * html-entity-descriptions.test.ts — HTML codes («G&#229;rd») in producer
+ * descriptions. On 2026-12-22 GET /api/marketplace/agents gave them raw for 39
+ * of 1721 producers (Hevd Håndverksbakeri, Hammer Gård, Koseverden, Noraker
+ * Gård …), while the profile page showed the same texts right.
+ *
+ *   u   the pure functions in services/description-quality.ts, on the codes
+ *       that were live (decimal, hex, named, icon-font glyphs, codes for tags)
+ *   e   the homepage reader (services/search-enrich.ts) knows the same letters
+ *   w   the write doors store decoded text: register(), updateAgent(),
+ *       upsertKnowledge(), PUT /admin/knowledge, POST /admin/agents/register;
+ *       a stored text is not rewritten by a write that does not touch it
+ *   r   every public reader decodes a row that still has the codes: the
+ *       /agents list, /search, /discover, /find-match, /umbrellas, /info,
+ *       /card, A2A, agent.json, llms-full.txt, page cards, the profile page
+ *   x   decoded text never becomes markup on a page
+ *
+ * Own :memory: database (__setDbForTesting) and loopback server. No network.
+ *
+ * Exported runHtmlEntityDescriptionsTests({log}) -> TestSummary; wired into
+ * tests/test.ts. Standalone: npx tsx src/routes/html-entity-descriptions.test.ts
+ */
+
+import Database from "better-sqlite3";
+import express from "express";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import { __setDbForTesting, __initSchemaForTesting, __peekDbForTesting } from "../database/init";
+import { decodeHtmlEntities, hasHtmlEntity, isJunkDescription, normalizeProse, readableProse, storableProse, stripHtmlTags } from "../services/description-quality";
+import { decodeHtmlEntities as decodeHomepageText } from "../services/search-enrich";
+import { slugify } from "../utils/slug";
+
+export interface TestSummary {
+  passed: number;
+  failed: number;
+  failures: string[];
+}
+
+/** A code a reader would see: «&#229;», «&#xE5;», «&oslash;», «&amp;». */
+const VISIBLE_CODE = /&(?:#[xX]?[0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]{1,31});/;
+
+// Texts as they were stored in production.
+const HEVD = "Hos Hevd bakeri p&#229; Torget finner du det beste av nordisk og italiensk bakerh&#229;ndverk.";
+const HEVD_PLAIN = "Hos Hevd bakeri på Torget finner du det beste av nordisk og italiensk bakerhåndverk.";
+const HAMMER_ABOUT = "Overnatting og opplevelser p&#xE5; g&#xE5;rd &#8211; tett p&aring; dyr og natur ved Hammervatnet i Levanger.";
+const HAMMER_ABOUT_PLAIN = "Overnatting og opplevelser på gård – tett på dyr og natur ved Hammervatnet i Levanger.";
+/** Codes that spell markup, and one («<o&k>») that is no tag to the tag rule but is to a browser. */
+const HOSTILE = "Vi selger lam &lt;script&gt;alert(1)&lt;/script&gt; &lt;img src=x onerror=alert(2)&gt; og &lt;o&amp;k&gt; honning fra egen g&#229;rd.";
+
+export async function runHtmlEntityDescriptionsTests(opts: { log?: boolean } = {}): Promise<TestSummary> {
+  const log = opts.log ?? false;
+  let passed = 0;
+  let failed = 0;
+  const failures: string[] = [];
+  const ok = (cond: boolean, label: string, detail?: unknown): void => {
+    if (cond) { passed++; if (log) process.stdout.write(`  ✓ ${label}\n`); return; }
+    failed++;
+    const msg = `✗ ${label}${detail === undefined ? "" : ` — ${JSON.stringify(detail)?.slice(0, 500)}`}`;
+    failures.push(msg);
+    if (log) process.stdout.write(`  ${msg}\n`);
+  };
+  const eq = (actual: unknown, expected: unknown, label: string): void =>
+    ok(JSON.stringify(actual) === JSON.stringify(expected), label, { expected, actual });
+
+  // ── u: the pure functions ─────────────────────────────────────────────────
+  eq(readableProse(HEVD), HEVD_PLAIN, "u01: decimal codes (Hevd Håndverksbakeri)");
+  eq(readableProse(HAMMER_ABOUT), HAMMER_ABOUT_PLAIN, "u02: hex, decimal dash and named codes in one text (Hammer Gård)");
+  eq(readableProse("Kaf&eacute; Athena&acute;s &hellip; 10&#x20AC;"), "Kafé Athena´s … 10€", "u03: named letters and signs");
+  eq(readableProse("&#xE145; Ring oss &#xE15B; 911 14 477"), "Ring oss 911 14 477", "u04: icon-font glyphs are dropped, without a double space");
+  eq(readableProse("a&#160;b&nbsp;c"), "a b c", "u05: non-breaking spaces, numeric and named, become plain spaces");
+  eq(readableProse("G&amp;#229;rd &amp;amp; sj&#38;oslash;"), "Gård & sjø", "u06: codes that were encoded twice are fully decoded");
+  eq(readableProse("&lt;p&gt;Liamyrane 6&lt;br /&gt;5132 Nyborg&lt;/p&gt;"), "Liamyrane 6\n5132 Nyborg", "u07: tags written as codes are removed (Bakst & Brygghuset)");
+  eq(readableProse("a &unknownthing; b & c &copy"), "a &unknownthing; b & c &copy", "u08: unknown names and a bare & are left alone");
+  eq([readableProse(null), readableProse(undefined), readableProse("")], [null, undefined, ""], "u09: null, undefined and '' come back as they are");
+  const plain = "Vi  selger egg & honning.\n\nÅpent <3 dager> i uka ";
+  ok(readableProse(plain) === plain && storableProse(plain) === plain, "u10: text without a code is returned exactly as given, spacing and «<» included");
+  eq(storableProse("Skriv til &lt;post@gard.no&gt; for bestilling"), "Skriv til &lt;post@gard.no> for bestilling", "u11: storableProse keeps a «<» that could open a tag as a code");
+  eq(readableProse(storableProse("Skriv til &lt;post@gard.no&gt; for bestilling")), "Skriv til <post@gard.no> for bestilling", "u12: … and readers show it as «<»");
+  eq(storableProse("Under 5 &lt; 10 kg"), "Under 5 < 10 kg", "u13: a «<» that opens nothing is decoded");
+  for (const [i, t] of [HEVD, HAMMER_ABOUT, HOSTILE, "&amp;lt;b&amp;gt;fet&amp;lt;/b&amp;gt;", "&lt;scr&lt;b&gt;ipt&gt;x", "&#xE145;", "&amp;amp;amp;amp;amp;amp; x"].entries()) {
+    const s = storableProse(t) as string;
+    eq(storableProse(s), s, `u14.${i}: storableProse is idempotent`);
+    ok(!/<[a-zA-Z/!?]/.test(s), `u15.${i}: storableProse never gives a «<» that opens a tag`, s);
+    eq(readableProse(s), readableProse(t), `u16.${i}: a reader gets the same text before and after the cleanup`);
+  }
+  eq([hasHtmlEntity("g&#229;rd"), hasHtmlEntity("&#xE145;"), hasHtmlEntity("gård & sjø"), hasHtmlEntity("&unknownthing;"), hasHtmlEntity(null)], [true, true, false, false, false], "u17: hasHtmlEntity");
+  eq(decodeHtmlEntities("x&#0;y&#127;z&#150;w&#xD800;"), "xyzw", "u18: control characters and lone surrogates are never emitted");
+  eq(decodeHtmlEntities("&constructor; &toString;"), "&constructor; &toString;", "u19: names of object members are not codes");
+  eq(normalizeProse("G&amp;#229;rd. Kontakt ikke verifisert — verifisering pågår."), "Gård.", "u20: normalizeProse decodes fully before it takes internal notes out");
+  eq(stripHtmlTags("a < b og <3 <b>fet</b> <div data-x"), "a < b og <3 fet", "u21: stripHtmlTags takes only what is shaped as a tag");
+  ok(isJunkDescription(readableProse(HEVD) as string) === isJunkDescription(HEVD), "u22: decoding does not change the junk verdict of an ordinary text");
+  // Linear time on hostile input: 200 kB of each worst case.
+  const t0 = Date.now();
+  for (const unit of ["&amp;", "&lt;", "&lt;a ", "&#60;&#47;", "&amp;amp;#60;"]) readableProse(unit.repeat(Math.ceil(200_000 / unit.length)));
+  ok(Date.now() - t0 < 4000, "u23: 200 kB of codes is read in well under a second each", Date.now() - t0);
+
+  // ── e: the homepage reader stores the same letters ────────────────────────
+  eq(decodeHomepageText("Caf&eacute; &laquo;S&oslash;r&raquo; Athena&acute;s"), "Café «Sør» Athena´s", "e1: search-enrich decodes the names it used to leave as codes");
+  eq(decodeHomepageText("&#xE145;Ring").trim(), "Ring", "e2: … and drops icon-font glyphs");
+  eq(decodeHomepageText("&lt;b&gt; &copy;"), "&lt;b&gt; &copy;", "e3: «<», «>» and unknown names are still left as codes there");
+
+  // ── w, r, x: own database and server ──────────────────────────────────────
+  const prevDb = __peekDbForTesting();
+  const db = new Database(":memory:");
+  const prevEnv: Record<string, string | undefined> = {};
+  const setEnv = (k: string, v: string) => { if (!(k in prevEnv)) prevEnv[k] = process.env[k]; process.env[k] = v; };
+  const prevLog = console.log;
+  let server: http.Server | null = null;
+  try {
+    __setDbForTesting(db as any);
+    if (!process.env.DENTAL_DB_PATH) setEnv("DENTAL_DB_PATH", ":memory:");
+    if (!process.env.EXPERIENCES_DB_PATH) setEnv("EXPERIENCES_DB_PATH", ":memory:");
+    if (!process.env.ADMIN_KEY) setEnv("ADMIN_KEY", "html-entity-test-key");
+    const adminKey = process.env.ADMIN_KEY as string;
+    console.log = () => { /* silence registry chatter */ };
+    __initSchemaForTesting(db as any);
+    const cfgMod = require("../config/vertical-config") as typeof import("../config/vertical-config");
+    try { cfgMod.loadConfigsAtBoot({ dir: "./verticals" }); } catch { /* loaded already */ }
+    const { marketplaceRegistry } = require("../services/marketplace-registry") as typeof import("../services/marketplace-registry");
+    const { knowledgeService } = require("../services/knowledge-service") as typeof import("../services/knowledge-service");
+    const registry = marketplaceRegistry as any;
+
+    const stored = (id: string) => db.prepare(
+      "SELECT a.name AS name, a.description AS description, k.about AS about FROM agents a LEFT JOIN agent_knowledge k ON k.agent_id = a.id WHERE a.id = ?",
+    ).get(id) as { name: string; description: string; about: string | null };
+    const mk = (name: string, description: string, extra: Record<string, unknown> = {}): string => registry.register({
+      name, description, provider: name, contactEmail: "post@example.invalid", url: "https://example.invalid", role: "producer",
+      location: { lat: 58.97, lng: 5.73, city: "Stavanger", radiusKm: 10 }, categories: ["bread"], tags: [],
+      skills: [{ id: "sell", name: "Selger", description: "x", tags: [] }], ...extra,
+    }).id;
+
+    // ── w: write doors ──
+    const w1 = mk("Selma Kafe &amp; Konditori", HEVD);
+    eq([stored(w1).name, stored(w1).description], ["Selma Kafe & Konditori", HEVD_PLAIN], "w1: register() stores name and description decoded");
+    registry.updateAgent(w1, { description: "Bakst p&aring; bestilling, hver dag.", name: "Selma Kaf&eacute;" });
+    eq([stored(w1).name, stored(w1).description], ["Selma Kafé", "Bakst på bestilling, hver dag."], "w2: updateAgent() stores them decoded");
+    eq(registry.resolveAgentSlugAlias(slugify("Selma Kafe & Konditori"))?.id, w1, "w3: … and the old address still finds the renamed profile");
+    knowledgeService.upsertKnowledge(w1, { about: HAMMER_ABOUT });
+    eq(stored(w1).about, HAMMER_ABOUT_PLAIN, "w4: upsertKnowledge() stores a new about decoded");
+    db.prepare("UPDATE agent_knowledge SET about = ? WHERE agent_id = ?").run(HAMMER_ABOUT, w1);
+    knowledgeService.upsertKnowledge(w1, { postalCode: "4005" });
+    eq(stored(w1).about, HAMMER_ABOUT, "w5: a write of another field leaves the stored about exactly as it is");
+    eq(knowledgeService.getKnowledge(w1)?.about, HAMMER_ABOUT_PLAIN, "w6: getKnowledge() reads it decoded");
+
+    // Rows with the codes still in them, as in production (written past the doors).
+    const raw = (name: string, description: string, about: string | null): string => {
+      const id = mk(name, "Midlertidig tekst til testen.");
+      db.prepare("UPDATE agents SET description = ? WHERE id = ?").run(description, id);
+      if (about !== null) {
+        knowledgeService.upsertKnowledge(id, { postalCode: "4005" });
+        db.prepare("UPDATE agent_knowledge SET about = ? WHERE agent_id = ?").run(about, id);
+      }
+      return id;
+    };
+    const hevd = raw("Hevd Håndverksbakeri", HEVD, HAMMER_ABOUT);
+    const hostile = raw("Fiendtlig Gård", HOSTILE, HOSTILE);
+    const umbrella = raw("Bakernes Paraply", HEVD, null);
+    db.prepare("UPDATE agents SET umbrella_type = 'market_network' WHERE id = ?").run(umbrella);
+    registry.invalidateCache?.();
+
+    const app = express();
+    app.use(express.json());
+    app.use((req: any, _res, next) => { req.lang = "no"; next(); });
+    app.use("/admin/knowledge", (require("./admin-knowledge") as any).default);
+    app.use("/admin/agents", (require("./admin-agents") as any).default);
+    app.use("/api/marketplace", (require("./marketplace") as any).default);
+    app.use("/", (require("./a2a") as any).default);
+    app.use("/", (require("./discovery") as any).default);
+    app.use("/", (require("./seo") as any).default);
+    server = await new Promise<http.Server>((resolve) => { const s = app.listen(0, "127.0.0.1", () => resolve(s)); });
+    const port = (server.address() as AddressInfo).port;
+    const call = (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) =>
+      new Promise<{ status: number; text: string; json: any }>((resolve) => {
+        const payload = body === undefined ? undefined : JSON.stringify(body);
+        const req = http.request({
+          host: "127.0.0.1", port, path, method,
+          headers: { Host: "rettfrabonden.com", Accept: "application/json, text/html", "User-Agent": "Mozilla/5.0 Chrome/131.0.0.0", ...(payload ? { "Content-Type": "application/json", "Content-Length": String(Buffer.byteLength(payload)) } : {}), ...headers },
+        }, (res) => {
+          let text = "";
+          res.setEncoding("utf8");
+          res.on("data", (c) => { text += c; });
+          res.on("end", () => { let json: any = null; try { json = JSON.parse(text); } catch { /* a page */ } resolve({ status: res.statusCode || 0, text, json }); });
+        });
+        req.on("error", (e) => resolve({ status: 0, text: String(e), json: null }));
+        if (payload) req.write(payload);
+        req.end();
+      });
+
+    // ── w: the two admin doors, over HTTP ──
+    const put = await call("PUT", "/admin/knowledge", { agent_id: w1, description: HEVD, about: "Vi baker br&oslash;d &#8211; hver dag, i vedfyrt ovn ved sj&oslash;en." }, { "X-Admin-Key": adminKey });
+    eq([put.status, stored(w1).description, stored(w1).about], [200, HEVD_PLAIN, "Vi baker brød – hver dag, i vedfyrt ovn ved sjøen."], "w7: PUT /admin/knowledge stores description and about decoded");
+    const note = await call("PUT", "/admin/knowledge", { agent_id: w1, about: "God mat. Kontakt ikke verifisert &#8212; verifisering p&#229;g&#229;r." }, { "X-Admin-Key": adminKey });
+    eq([note.status, stored(w1).about], [400, "Vi baker brød – hver dag, i vedfyrt ovn ved sjøen."], "w8: … and its text gates judge the decoded text");
+    const reg = await call("POST", "/admin/agents/register", { name: "Sm&aring;bruket &amp; Sj&oslash;en", url: "https://smabruket.test", city: "Mandal", vertical_id: "rfb", description: "Et lite sm&aring;bruk i havgapet utenfor Mandal." }, { "X-Admin-Key": adminKey });
+    const regRow = db.prepare("SELECT name, description FROM agents WHERE city = 'Mandal'").get() as any;
+    eq([reg.status < 300, regRow?.name, regRow?.description], [true, "Småbruket & Sjøen", "Et lite småbruk i havgapet utenfor Mandal."], "w9: POST /admin/agents/register stores name and description decoded");
+    if (reg.json?.slug !== undefined) eq(reg.json.slug, slugify("Småbruket & Sjøen"), "w10: … and gives the slug of the name it stored");
+
+    // ── r: every public reader, on the rows that still have the codes ──
+    eq(stored(hevd).description, HEVD, "r00: the stored row still has the codes (the readers below decode it)");
+    const list = await call("GET", "/api/marketplace/agents?limit=50");
+    const inList = list.json?.agents?.find((a: any) => a.id === hevd);
+    eq(inList?.description, HEVD_PLAIN, "r01: GET /agents");
+    ok(list.json?.agents?.length >= 4 && list.json.agents.every((a: any) => !VISIBLE_CODE.test(a.description)), "r02: … no description in the list has a code");
+    const fromResults = (j: any) => (j?.results ?? j?.data ?? j?.agents ?? []).map((r: any) => r.agent ?? r).find((a: any) => a.id === hevd)?.description;
+    const search = await call("GET", `/api/marketplace/search?q=${encodeURIComponent("Hevd Håndverksbakeri")}`);
+    eq(fromResults(search.json), HEVD_PLAIN, "r03: GET /search");
+    const discover = await call("POST", "/api/marketplace/discover", { categories: ["bread"], limit: 20 });
+    eq(fromResults(discover.json), HEVD_PLAIN, "r04: POST /discover");
+    const match = await call("GET", `/api/marketplace/find-match?name=${encodeURIComponent("Hevd Håndverksbakeri")}`);
+    eq((match.json?.matches ?? match.json?.data ?? []).find((m: any) => m.id === hevd)?.description, HEVD_PLAIN.substring(0, 120), "r05: GET /find-match");
+    const umbrellas = await call("GET", "/api/marketplace/umbrellas");
+    eq(umbrellas.json?.umbrellas?.find((u: any) => u.id === umbrella)?.description, HEVD_PLAIN, "r06: GET /umbrellas");
+    for (const [n, path] of [["r07", `/api/marketplace/agents/${hevd}/info`], ["r08", `/api/marketplace/agents/${hevd}/card`]] as const) {
+      const r = await call("GET", path);
+      ok(r.status === 200 && r.text.includes(HAMMER_ABOUT_PLAIN) && !VISIBLE_CODE.test(r.text), `${n}: ${path.replace(hevd, ":id")} has the decoded about and no code`, { status: r.status, text: r.text.slice(0, 300) });
+    }
+    const a2a = await call("POST", "/a2a", { jsonrpc: "2.0", id: 1, method: "message/send", params: { message: { role: "user", messageId: "m1", parts: [{ kind: "text", text: "brød i Stavanger" }] } } });
+    ok(a2a.status === 200 && a2a.text.includes(HEVD_PLAIN) && !VISIBLE_CODE.test(a2a.text), "r10: A2A message/send", a2a.text.slice(0, 300));
+    const llms = await call("GET", "/llms-full.txt");
+    ok(llms.text.includes(HAMMER_ABOUT_PLAIN.substring(0, 60)) && !VISIBLE_CODE.test(llms.text), "r11: llms-full.txt", llms.text.match(VISIBLE_CODE)?.[0]);
+
+    // On a page the text is escaped once: «&amp;#229;» is a code the visitor sees.
+    const DOUBLE = /&amp;(?:#[xX]?[0-9a-fA-F]+|aring|oslash|eacute|lt|gt|amp|ndash|hellip);/;
+    const pages: Array<[string, string]> = [["profile", `/produsent/${slugify("Hevd Håndverksbakeri")}`], ["search", `/sok?q=${encodeURIComponent("brød i Stavanger")}`], ["city", "/stavanger"], ["front", "/"]];
+    for (const [i, [label, path]] of pages.entries()) {
+      const p = await call("GET", path);
+      ok(p.status === 200 && !DOUBLE.test(p.text), `r12.${i}: the ${label} page shows no code`, { status: p.status, hit: p.text.match(new RegExp(`.{0,60}${DOUBLE.source}.{0,20}`))?.[0] });
+      if (label !== "front") ok(p.text.includes("bakerhåndverk") || p.text.includes("tett på dyr og natur"), `r13.${i}: … and does show Hevd's text`);
+    }
+
+    // ── x: decoded text is never markup ──
+    const hostilePlain = readableProse(HOSTILE) as string;
+    eq(hostilePlain, "Vi selger lam alert(1) og <o&k> honning fra egen gård.", "x0: the hostile text, as readers get it");
+    for (const [i, path] of [`/produsent/${slugify("Fiendtlig Gård")}`, "/stavanger", "/sok?q=" + encodeURIComponent("lam i Stavanger"), "/", `/produsent/${slugify("Hevd Håndverksbakeri")}`].entries()) {
+      const p = await call("GET", path);
+      ok(p.status === 200 && !p.text.includes("<script>alert(1)") && !/<img src=x/i.test(p.text) && !/onerror=alert/i.test(p.text), `x1.${i}: no markup from the text on ${path.slice(0, 30)}`);
+      // «<o&k>» raw in the HTML would be an element. JSON-LD writes «<» as \u003c.
+      ok(!p.text.includes("<o&k>") && !p.text.includes("<o&amp;k>"), `x2.${i}: a «<» in the text is escaped there`, p.text.match(/.{0,60}<o&.{0,20}/)?.[0]);
+      if (i === 0) ok(p.text.includes("&lt;o&amp;k&gt;"), "x3: the profile page shows it as text", p.status);
+    }
+    eq(stored(hostile).description, HOSTILE, "x4: reading changed nothing in the database");
+  } catch (e) {
+    ok(false, "w/r/x: threw", (e as Error).stack);
+  } finally {
+    console.log = prevLog;
+    if (server) await new Promise<void>((r) => server!.close(() => r()));
+    for (const [k, v] of Object.entries(prevEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    __setDbForTesting(prevDb as any);
+    db.close();
+  }
+
+  return { passed, failed, failures };
+}
+
+// Standalone runner: `npx tsx src/routes/html-entity-descriptions.test.ts`
+if (require.main === module) {
+  runHtmlEntityDescriptionsTests({ log: true }).then((summary) => {
+    console.log(`\n${summary.passed} passed, ${summary.failed} failed`);
+    process.exit(summary.failed > 0 ? 1 : 0);
+  });
+}

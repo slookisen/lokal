@@ -121,7 +121,7 @@ import { gateContactCandidates } from "../services/contact-candidate-judge";
 // text is LLM-generated, not raw scraped markup, so this is defense-in-depth
 // rather than the primary gate for this write path).
 import {
-  looksLikeCodeArtifact, looksLikeThemeSpam,
+  looksLikeCodeArtifact, looksLikeThemeSpam, storableProse,
   organicClaimGateEnabled, organicClaimGateApplies, hasUnverifiedOrganicClaim,
   stripOrganicListForWrite, stripOrganicCategoriesForWrite, logOrganicClaimGate,
   REFUSED_ORGANIC_CLAIM_UNVERIFIED, STRIPPED_ORGANIC_CLAIM_UNVERIFIED,
@@ -669,6 +669,17 @@ router.post("/register", async (req: Request, res: Response) => {
     if (pauseBlock) {
       res.status(ENRICHMENT_WRITE_PAUSE_HTTP_STATUS).json(pauseBlock);
       return;
+    }
+  }
+
+  // HTML codes from the producer's page («G&#229;rd») are decoded before
+  // anything below reads them: the duplicate checks and the text gates judge
+  // the name and text that are stored, and the slug is made from that name.
+  {
+    const incoming = req.body as Record<string, unknown> | undefined;
+    for (const f of ["name", "description"] as const) {
+      const value = incoming?.[f];
+      if (incoming && typeof value === "string") incoming[f] = storableProse(value);
     }
   }
 

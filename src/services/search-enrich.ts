@@ -29,7 +29,7 @@ import {
   BENIGN_BUSINESS_TOKENS,
 } from "./cross-source-validator";
 import { fetchPage, discoverContentLinks, type FetchPageResult } from "./fetch-page";
-import { looksLikeThemeSpam, countThemeSpamStrongHits } from "./description-quality";
+import { looksLikeThemeSpam, countThemeSpamStrongHits, isPrivateUse, TEXT_NAMED_ENTITIES } from "./description-quality";
 
 // ─── name stemming ───────────────────────────────────────────────────────────
 
@@ -676,10 +676,9 @@ const HTML_NAMED_ENTITIES: Readonly<Record<string, string>> = Object.freeze({
   nbsp: " ",
   quot: '"',
   apos: "'",
-  aelig: "æ", oslash: "ø", aring: "å",
-  AElig: "Æ", Oslash: "Ø", Aring: "Å",
-  ndash: "–", mdash: "—", hellip: "…",
-  rsquo: "’", lsquo: "‘", rdquo: "”", ldquo: "“",
+  // Letters and punctuation: the list the display decoder uses too, so a name
+  // this one lacks can no longer be stored as a code («Caf&eacute;»).
+  ...TEXT_NAMED_ENTITIES,
 });
 
 // One alternation covering hex-numeric, decimal-numeric and named references.
@@ -723,6 +722,10 @@ export function decodeHtmlEntities(input: string): string {
       // under any encoding.
       if (cp < 0x20 && cp !== 0x09 && cp !== 0x0a && cp !== 0x0d) return match;
       if (cp >= 0x7f && cp <= 0x9f) return match;
+      // Icon-font glyphs («&#xE145;» in front of a phone number) are not text:
+      // in any other font they are an empty box. Every call site collapses
+      // whitespace afterwards.
+      if (isPrivateUse(cp)) return " ";
       // NBSP: the numeric spellings (`&#160;` / `&#xA0;`) must decode
       // byte-identically to the named one (`&nbsp;`), which
       // HTML_NAMED_ENTITIES deliberately maps to a PLAIN space — every in-repo

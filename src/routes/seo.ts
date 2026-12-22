@@ -78,7 +78,7 @@ import { getTrafficStats, getTrafficStatsSnapshot } from "../services/traffic-st
 import { publicTrafficYearBlock, TRAFFIC_YEAR_KEYS, trafficYearCell, trafficYearLangOf, type TrafficYearKey } from "../services/traffic-year-compute";
 import { aiDeliveriesYearPeriodLabel } from "../services/profile-year-compute";
 import { isDisplayablePhone } from "../services/contact-normalizer";
-import { isJunkDescription, stripInternalNotes, normalizeProse, organicOwnerGateActive } from "../services/description-quality";
+import { isJunkDescription, stripInternalNotes, normalizeProse, organicOwnerGateActive, readableProse } from "../services/description-quality";
 import { getProfileActivity } from "../services/profile-activity-service";
 import { recordAiPageDelivery } from "../services/profile-ai-deliveries";
 import { recordAiProfileClick } from "../services/profile-ai-clicks";
@@ -5855,7 +5855,9 @@ export function renderRelatedSection(
     const slug = slugify(r.name);
     // Økologi S3c-2: the about preview (only when there is no description)
     // gets the owner-text read step (gate off = r.about unchanged).
-    let previewSource = r.description || publicOwnerAboutText(r.id, r.about) || "";
+    // readableProse: these rows are read straight from the tables, so HTML
+    // codes in the stored text are decoded here (escaped again below).
+    let previewSource = readableProse(r.description || publicOwnerAboutText(r.id, r.about)) || "";
     if (previewSource && isJunkDescription(previewSource)) {
       console.log(`[description-guard] suppressed junk description (related-producer preview) for ${r.id} (${r.name})`);
       previewSource = "";

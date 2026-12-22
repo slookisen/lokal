@@ -162,6 +162,7 @@ import adminAgentsContactEmailDnsCheckRoutes from "./routes/admin-agents-contact
 import adminAgentsUrlWriteRoutes from "./routes/admin-agents-url-write";
 import adminAgentsDescriptionCodeArtifactSweepRoutes from "./routes/admin-agents-description-code-artifact-sweep";
 import adminAgentsInternalNoteSweepRoutes from "./routes/admin-agents-internal-note-sweep";
+import adminAgentsHtmlEntitySweepRoutes from "./routes/admin-agents-html-entity-sweep";
 import adminAgentsContentCorrectionRoutes from "./routes/admin-agents-content-correction";
 import adminAgentsThemeSpamSweepRoutes from "./routes/admin-agents-theme-spam-sweep";
 import adminAgentsCategoryDescriptionProvenanceAuditRoutes from "./routes/admin-agents-category-description-provenance-audit";
@@ -1102,6 +1103,9 @@ app.use(
 // siblings above — mount BEFORE /admin/agents.
 app.use("/admin/agents/internal-note-sweep", adminLimiter, adminAgentsInternalNoteSweepRoutes);
 app.use("/admin/agents/content-correction", adminLimiter, adminAgentsContentCorrectionRoutes);
+// POST /admin/agents/html-entity-sweep: decodes HTML codes («G&#229;rd») that
+// older scrapes stored in description / about. Mounted BEFORE /admin/agents too.
+app.use("/admin/agents/html-entity-sweep", adminLimiter, adminAgentsHtmlEntitySweepRoutes);
 // POST /admin/agents/theme-spam-sweep (dev-request 2026-09-16-kaprede-
 // produsentdomener-kasino-spam-i-beskrivelser): clears gambling copy scraped
 // off hijacked/lapsed producer domains + the hijacked website itself. Same

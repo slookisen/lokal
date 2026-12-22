@@ -3,7 +3,7 @@ import { scheduleTakeoverPrefetch } from "./product-import/takeover-prefetch";
 import crypto from "crypto";
 import { getDb } from "../database/init";
 import { isDisplayablePhone, validatePhoneForWrite, stripTrailingContactLabel, stripLeadingContactLabel } from "./contact-normalizer";
-import { isJunkDescription, normalizeProse, organicOwnerGateActive } from "./description-quality";
+import { isJunkDescription, normalizeProse, organicOwnerGateActive, readableProse, storableProse } from "./description-quality";
 import { textEntries } from "../utils/text-entries";
 import { productsWithoutOrganicFlag, stripOrganicEntries, dropOrganicSentences } from "./organic-claims";
 import { debioStatusShown } from "./debio-approval";
@@ -1001,7 +1001,14 @@ class KnowledgeService {
   // of lokal_info, a whole lokal_search answer or llms-full.txt.
   getKnowledge(agentId: string): AgentKnowledge | null {
     const row = this.selectKnowledgeRow(agentId);
-    return row ? this.rowToKnowledge(row, "lenient") : null;
+    if (!row) return null;
+    // HTML codes a scrape left in the stored about are decoded for every
+    // reader (A2A card, llms-full.txt, page cards …). Read-side only, and not
+    // in rowToKnowledge: upsertKnowledge merges from that one and writes the
+    // result back, and a write that does not touch about must leave it as it is.
+    const knowledge = this.rowToKnowledge(row, "lenient");
+    knowledge.about = readableProse(knowledge.about);
+    return knowledge;
   }
 
   private selectKnowledgeRow(agentId: string): any {
@@ -1126,7 +1133,7 @@ class KnowledgeService {
   // diagnostic when it doesn't — never a silent catch-and-null, same
   // convention as every other suppression path in this codebase.
   private guardedDescriptionField(agentId: string, agentName: string, fieldLabel: string, raw: string | null | undefined): string {
-    const value = raw || "";
+    const value = readableProse(raw) || "";
     if (value && isJunkDescription(value)) {
       console.log(`[description-guard] suppressed junk ${fieldLabel} (getAgentInfo) for ${agentId} (${agentName})`);
       return "";
@@ -1211,6 +1218,10 @@ class KnowledgeService {
       // depends on the other's output shape.
       data = { ...data, address: stripTrailingContactLabel(stripLeadingContactLabel(data.address)) ?? undefined };
     }
+
+    // HTML codes in an incoming about («G&#229;rd») are decoded before it is
+    // stored. Only the incoming text: a stored one is never rewritten here.
+    if (typeof data.about === "string") data = { ...data, about: storableProse(data.about) };
 
     // Normalize products: extract prices from name field before storage
     if (data.products?.length) {

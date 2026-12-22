@@ -739,12 +739,28 @@ export function stripInternalNotes(text: string | null | undefined): string {
 // Only the entities a scrape realistically leaves behind. Idempotent, and a
 // no-op on text without entities, so it is safe to wrap around any prose.
 
-const NAMED_ENTITIES: Record<string, string> = {
-  amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ",
+/**
+ * Letters and punctuation scraped copy spells as named entities. Shared with
+ * search-enrich.ts's decoder (the homepage refresh that writes `about`), so a
+ * name added here is decoded where the text is stored as well as where it is
+ * shown. `amp`, `lt` and `gt` are NOT here: the two decoders treat them
+ * differently on purpose.
+ */
+export const TEXT_NAMED_ENTITIES: Readonly<Record<string, string>> = Object.freeze({
   aring: "å", Aring: "Å", oslash: "ø", Oslash: "Ø", aelig: "æ", AElig: "Æ",
-  eacute: "é", egrave: "è", uuml: "ü", ouml: "ö", auml: "ä", ndash: "–", mdash: "—",
-  hellip: "…", laquo: "«", raquo: "»", lsquo: "‘", rsquo: "’", ldquo: "“", rdquo: "”",
-};
+  aacute: "á", Aacute: "Á", agrave: "à", acirc: "â", auml: "ä", Auml: "Ä",
+  ccedil: "ç", eacute: "é", Eacute: "É", egrave: "è", Egrave: "È", ecirc: "ê", euml: "ë",
+  ntilde: "ñ", oacute: "ó", ograve: "ò", Ograve: "Ò", ocirc: "ô", Ocirc: "Ô", ouml: "ö", Ouml: "Ö",
+  uacute: "ú", uuml: "ü", Uuml: "Ü", yacute: "ý", eth: "ð", thorn: "þ", szlig: "ß",
+  ndash: "–", mdash: "—", hellip: "…", laquo: "«", raquo: "»",
+  lsquo: "‘", rsquo: "’", ldquo: "“", rdquo: "”",
+  acute: "´", middot: "·", bull: "•", deg: "°", frac12: "½", times: "×", euro: "€",
+});
+
+const NAMED_ENTITIES: Readonly<Record<string, string>> = Object.freeze({
+  amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ",
+  ...TEXT_NAMED_ENTITIES,
+});
 
 /** Decode numeric (&#39; &#039; &#x27;) and common named HTML entities. */
 export function decodeHtmlEntities(text: string | null | undefined): string {
@@ -753,13 +769,112 @@ export function decodeHtmlEntities(text: string | null | undefined): string {
   return text
     .replace(/&#x([0-9a-f]{1,6});/gi, (_, hex) => safeFromCodePoint(parseInt(hex, 16)))
     .replace(/&#(\d{1,7});/g, (_, dec) => safeFromCodePoint(parseInt(dec, 10)))
-    .replace(/&([a-zA-Z]{2,8});/g, (m, name) => (name in NAMED_ENTITIES ? NAMED_ENTITIES[name] : m));
+    .replace(/&([a-zA-Z]{2,8}|frac12);/g, (m, name) => (Object.hasOwn(NAMED_ENTITIES, name) ? NAMED_ENTITIES[name] : m));
 }
 
 function safeFromCodePoint(cp: number): string {
-  // Never decode into control characters or the surrogate range.
-  if (!Number.isFinite(cp) || cp < 0x20 || (cp >= 0xd800 && cp <= 0xdfff) || cp > 0x10ffff) return "";
+  // Never decode into control characters (C0, DEL, C1) or the surrogate range.
+  if (!Number.isFinite(cp) || cp < 0x20 || (cp >= 0x7f && cp <= 0x9f) || (cp >= 0xd800 && cp <= 0xdfff) || cp > 0x10ffff) return "";
+  // The private-use area is where icon fonts keep their glyphs («&#xE145;» in
+  // front of a phone number): an empty box in every other font, never text.
+  if (isPrivateUse(cp)) return "";
+  // A numeric non-breaking space reads as the named one does.
+  if (cp === 0xa0) return " ";
   return String.fromCodePoint(cp);
+}
+
+/** The BMP private-use area, U+E000–U+F8FF (icon fonts). */
+export function isPrivateUse(cp: number): boolean {
+  return cp >= 0xe000 && cp <= 0xf8ff;
+}
+
+/**
+ * decodeHtmlEntities until nothing more decodes. Text scraped twice carries
+ * its codes twice («&amp;#229;» is «å»), and prose can pass through more than
+ * one of the steps below, so the result must not depend on how many times it
+ * was decoded. A chain of encoded ampersands («&amp;amp;amp;») is taken in one
+ * step; the bound on the rounds is a stop for hostile input, not a limit real
+ * copy reaches.
+ */
+function decodeEntitiesFully(text: string | null | undefined): string {
+  if (!text || typeof text !== "string") return "";
+  let current = decodeHtmlEntities(text.replace(/&(?:(?:amp|#0{0,4}38|#[xX]0{0,4}26);)+/g, "&"));
+  for (let i = 0; i < 4 && current.includes("&"); i++) {
+    const next = decodeHtmlEntities(current);
+    if (next === current) break;
+    current = next;
+  }
+  return current;
+}
+
+/**
+ * Remove the HTML tags scraped text can carry («Liamyrane 6<br />5132
+ * Nyborg»): a line break tag and the end of a block (</p>, </div>, </li>,
+ * </h1>…) become `lineBreak`, other tags are removed, and the lines are
+ * trimmed, with empty ones dropped. Only tag-shaped text counts as a tag
+ * («<b>», «</p>», «<a href=…>»), so «a < b» and «<3» stay; each pattern is
+ * linear in the text. Text without a tag is returned exactly as given.
+ *
+ * A stored description can end inside a tag, cut off before its «>»
+ * («<div data-…», «<link rel='stylesheet' …»). A «<» (or «</») and a letter
+ * with no «<» or «>» after it, to the end of the text, is such a fragment and
+ * is removed too. The trade-off: a tag left unclosed in the middle of the text
+ * looks the same, so the text after it goes with it («Velkommen <img src="x"
+ * Vi selger lam» keeps «Velkommen»). Showing less is the safer side; a tag's
+ * attributes never reach the text.
+ *
+ * This makes text readable. It is not a sanitizer: whoever puts the text on a
+ * page still escapes it.
+ */
+export function stripHtmlTags(text: string, lineBreak = "\n"): string {
+  const withBreaks = text
+    .replace(/<br\s*\/?>|<\/(?:p|div|li|h[1-6]|tr)\s*>/gi, "\n")
+    .replace(/<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s[^<>]*)?\/?>/g, "")
+    .replace(/<\/?[a-zA-Z][^<>]*$/, "");
+  if (withBreaks === text) return text;
+  return withBreaks
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join(lineBreak);
+}
+
+/** Does the text carry an HTML code (entity) that decodes to something? */
+export function hasHtmlEntity(text: string | null | undefined): boolean {
+  return typeof text === "string" && text.includes("&") && decodeHtmlEntities(text) !== text;
+}
+
+/**
+ * A stored producer text as every reader should get it: HTML codes decoded,
+ * and the tags that were written as codes («&lt;p&gt;Vi selger…») removed.
+ * Text without a code is returned exactly as it is, so this is safe around
+ * any value. The result is plain text and can contain «<»: a page escapes it,
+ * as it does with every other text.
+ *
+ * Used where rows become the agent every surface reads (marketplace-registry
+ * rowToAgent), because rows an owner has locked keep their stored text.
+ */
+export function readableProse<T extends string | null | undefined>(text: T): T | string {
+  if (!hasHtmlEntity(text)) return text;
+  let plain = decodeEntitiesFully(text);
+  // Again while it changes: «<scr<b>ipt>» is a tag only once «<b>» is gone.
+  for (let i = 0; i < 4; i++) {
+    const next = stripHtmlTags(plain);
+    if (next === plain) break;
+    plain = next;
+  }
+  return plain.replace(/[ \t]{2,}/g, " ").trim();
+}
+
+/**
+ * readableProse for a value about to be STORED. The one difference: a «<» that
+ * could open a tag is kept as «&lt;», so decoding on the way in can never put
+ * markup in the database that was not there before. (readableProse shows it as
+ * «<» again.) Idempotent; text without a code is stored exactly as given.
+ */
+export function storableProse<T extends string | null | undefined>(text: T): T | string {
+  if (!hasHtmlEntity(text)) return text;
+  return (readableProse(text) as string).replace(/<(?=[a-zA-Z/!?])/g, "&lt;");
 }
 
 /**
@@ -768,7 +883,7 @@ function safeFromCodePoint(cp: number): string {
  * a note-only value, exactly like stripInternalNotes.
  */
 export function normalizeProse(text: string | null | undefined): string {
-  return stripInternalNotes(decodeHtmlEntities(text));
+  return stripInternalNotes(decodeEntitiesFully(text));
 }
 
 // ─── looksLikeThemeSpam — gambling/"theme spam" from a hijacked domain ───────

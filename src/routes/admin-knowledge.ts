@@ -174,7 +174,7 @@ import { judgeAboutBetterThanStored, type AboutComparisonVerdict } from "../serv
 // same rejection message shape as marketplace.ts's three gates; see the
 // write site below (agentColumnUpdates) for the call.
 import {
-  looksLikeCodeArtifact, hasInternalNote, looksLikeThemeSpam,
+  looksLikeCodeArtifact, hasInternalNote, looksLikeThemeSpam, storableProse,
   organicClaimGateEnabled, organicClaimGateApplies, hasUnverifiedOrganicClaim, hasValidDebioStatus, gateOrganicProductsForWrite,
   stripOrganicCategoriesForWrite, stripOrganicListForWrite, logOrganicClaimGate,
   REFUSED_ORGANIC_CLAIM_UNVERIFIED, STRIPPED_ORGANIC_CLAIM_UNVERIFIED,
@@ -984,6 +984,13 @@ router.put("/", async (req: Request, res: Response) => {
   if (!agentRow) {
     res.status(404).json({ error: "agent not found" });
     return;
+  }
+
+  // HTML codes from the producer's page («G&#229;rd», «&lt;p&gt;») are decoded
+  // before anything below reads the texts, so the gates judge what will be
+  // shown and the column never gets the codes.
+  for (const f of ["about", "description"] as const) {
+    if (typeof body[f] === "string") body[f] = storableProse(body[f]);
   }
 
   // ── Økologi S3b: organic-claim write gate (RFB_ORGANIC_CLAIM_GATE) ───────

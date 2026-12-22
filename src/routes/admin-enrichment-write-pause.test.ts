@@ -670,6 +670,10 @@ export async function runAdminEnrichmentWritePauseTests(
         "routes/admin-agents-content-quality.test.ts",
       "routes/admin-agents-description-code-artifact-sweep.test.ts",
         "routes/admin-agents-description-code-artifact-sweep.ts",
+      // The HTML-code cleanup of description/about, and its test file, which
+      // sets the pause via the service to prove the 423.
+      "routes/admin-agents-html-entity-sweep.test.ts",
+      "routes/admin-agents-html-entity-sweep.ts",
       "routes/admin-agents-internal-note-sweep.ts",
       "routes/admin-agents-theme-spam-sweep.test.ts",
       "routes/admin-agents-theme-spam-sweep.ts",

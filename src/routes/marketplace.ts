@@ -51,7 +51,7 @@ import { adminCorrectedAboutBlocks } from "../services/admin-corrected-about";
 import { adminRemovedPhoneBlocks } from "../services/admin-removed-phone";
 import { randomUUID } from "crypto";
 import {
-  isJunkDescription, looksLikeCodeArtifact, hasInternalNote, looksLikeThemeSpam,
+  isJunkDescription, looksLikeCodeArtifact, hasInternalNote, looksLikeThemeSpam, readableProse, storableProse,
   organicClaimGateEnabled, hasValidDebioStatus, gateOrganicFieldsForWrite, logOrganicClaimGate,
   REFUSED_ORGANIC_CLAIM_UNVERIFIED, STRIPPED_ORGANIC_CLAIM_UNVERIFIED, type OrganicFieldsGate,
 } from "../services/description-quality";
@@ -564,6 +564,8 @@ router.post("/register", (req: Request, res: Response) => {
     }
 
     const registration = AgentRegistrationSchema.parse(req.body);
+    // register() stores the text with its HTML codes decoded: judge that text.
+    registration.description = storableProse(registration.description);
 
     // dev-request 2026-08-24-produsentbeskrivelser-skrapt-js-opprydding
     // (round-3 repo-wide re-search finding): marketplaceRegistry.register()
@@ -1500,6 +1502,9 @@ function descriptionWriteGuardError(description: unknown): { status: number; bod
   if (description === null) {
     return { status: 400, body: { error: "description cannot be null — agents.description is NOT NULL" } };
   }
+  // updateAgent() stores the text with its HTML codes decoded, so that is the
+  // text the checks below judge.
+  if (typeof description === "string") description = storableProse(description);
   if (looksLikeCodeArtifact(description as string | null | undefined)) {
     return { status: 400, body: { error: "description contains code/script artifacts — rejected" } };
   }
@@ -3234,6 +3239,8 @@ router.post("/admin/register", (req: Request, res: Response) => {
 
   try {
     const registration = AdminRegistrationSchema.parse(req.body);
+    // register() stores the text with its HTML codes decoded: judge that text.
+    registration.description = storableProse(registration.description);
 
     // dev-request 2026-08-24-produsentbeskrivelser-skrapt-js-opprydding
     // (round-3 repo-wide re-search finding): this is the endpoint
@@ -5189,7 +5196,7 @@ router.get("/find-match", (req: Request, res: Response) => {
 
     // ── Lenient threshold: 0.35 lets partial matches through ──
     if (score >= 0.35) {
-      let matchDescription = agent.description || "";
+      let matchDescription = readableProse(agent.description as string | null) || "";
       if (isJunkDescription(matchDescription)) {
         console.log(`[description-guard] suppressed junk description (name-match) for ${agent.id} (${agent.name})`);
         matchDescription = "";
@@ -6414,7 +6421,7 @@ router.get("/umbrellas", (req: Request, res: Response) => {
     `).all(...params) as any[];
 
     const umbrellas = rows.map(r => {
-      let description = r.description;
+      let description = readableProse(r.description as string | null);
       if (description && isJunkDescription(description)) {
         console.log(`[description-guard] suppressed junk description (GET /umbrellas) for ${r.id} (${r.name})`);
         description = "";
