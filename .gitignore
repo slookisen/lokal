@@ -8,6 +8,8 @@ node_modules
 
 # Build output (compiled from src/)
 dist/
+# The packed files of the 3D map (npm run build:kart3d)
+src/kart3d/ut/
 
 # SQLite databases — production data lives in Fly volume,
 # never in the repo. (Historical leak: data/lokal.db was tracked

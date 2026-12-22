@@ -132,6 +132,25 @@ prod til portalene er sjekket. Ordlyden er godkjent av Daniel 18.12.2026.
   før. I prod skal dette flagget ikke på før portalene til ChatGPT og Claude er
   sjekket (akseptkriterium 5 i saken).
 
+## 3D-kartet til de nye sidene
+
+De to nye sidene på Rett fra Bonden (`RFB_FORSIDE_V3_ENABLED` for forsiden,
+`RFB_FOR_PRODUSENTER_V2_ENABLED` for `/for-produsenter`) får et kart over Norge i
+3D. Med begge bryterne av svarer rutene under 404. Er minst én på, finnes de på
+Rett fra Bonden:
+
+- <http://rettfrabonden.localhost:3100/api/kart/rfb>: ett punkt per produsent som
+  er synlig i listene og har en plassering. Ingen adresse, e-post eller telefon.
+  Har eieren valgt å vise bare stedet, har gården ikke noe punkt.
+- <http://rettfrabonden.localhost:3100/api/kart/rfb/sok?q=honning>: de samme
+  produsentene i samme rekkefølge som `/sok`. Søket åpner ingen samtale og logges
+  som egen kilde `kart` i `analytics_queries`.
+- `/kart3d/<fil>`: de pakkede filene. `npm run testmiljo` pakker dem ved start;
+  `npm run build:kart3d` gjør det alene. Kildene ligger i `src/kart3d/`, og
+  `src/kart3d/data/LES-MEG.md` forteller hvor høydedataene kommer fra.
+
+Uten skjermkort, eller når maskinen er for treg, blir stillbildet stående.
+
 ## WebMCP-forsøket (søkeverktøy på nettsiden)
 
 `RFB_WEBMCP_ENABLED=1` står i «UNDER TEST»-blokken (av i prod; Daniel slår det

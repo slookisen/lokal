@@ -543,6 +543,7 @@ export const RANKING_CODE_DOCUMENTED = {
     // WebMCP tool's endpoint, which calls it and only cuts the list to the tool's `limit` (A2A dev-request 2026-12-21-webmcp-forsok-…).
     { file: "services/rfb-sok-search.ts", start: "export async function runSokSearch(input: SokSearchInput): Promise<SokSearchResult> {", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/rfb-webmcp.ts", start: "export async function rfbWebMcpSearch(req: Request, res: Response, next: NextFunction): Promise<void> {", reorders: [], orderBys: [], paymentWords: [] },
+    { file: "routes/rfb-kart.ts", start: "export async function rfbKartSearch(req: Request, res: Response, next: NextFunction): Promise<void> {", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/experiences-mcp.ts", start: "server.registerTool(", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/experiences-mcp.ts", start: "server.registerTool(", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/experiences-a2a.ts", start: "export function handleExperiencesMessageSend(", reorders: [], orderBys: [], paymentWords: [] },
@@ -611,6 +612,7 @@ export const RANKING_CODE_DOCUMENTED = {
     "routes/seo.ts: router.get(\"/sok\"): e3b0c44298fc1c14",
     "services/rfb-sok-search.ts: export async function runSokSearch(input: SokSearchInput): P: bb834039e085efe0",
     "routes/rfb-webmcp.ts: export async function rfbWebMcpSearch(req: Request, res: Res: e0ea7ee9733d61a2",
+    "routes/rfb-kart.ts: export async function rfbKartSearch(req: Request, res: Respo: e3b0c44298fc1c14",
     "routes/experiences-mcp.ts: server.registerTool(: c4a97d6dbe1d7b30",
     "routes/experiences-mcp.ts: server.registerTool(: e3b0c44298fc1c14",
     "routes/experiences-a2a.ts: export function handleExperiencesMessageSend(: e3b0c44298fc1c14",
@@ -683,6 +685,7 @@ export const RANKING_CODE_DOCUMENTED = {
     "routes/mcp.ts",
     "routes/opplevagent-webmcp.ts",
     "routes/opplevelser.ts",
+    "routes/rfb-kart.ts",
     "routes/rfb-webmcp.ts",
     "routes/seo.ts",
     "services/bm-events-scraper.ts",
@@ -692,6 +695,7 @@ export const RANKING_CODE_DOCUMENTED = {
     "services/gardssalg-booking-resolve.ts",
     "services/knowledge-service.ts",
     "services/marketplace-registry.ts",
+    "services/rfb-kart.ts",
     "services/rfb-sok-search.ts",
     "services/trust-score-service.ts"
   ],

@@ -125,6 +125,17 @@ function runSeed(env: NodeJS.ProcessEnv): void {
   console.log(`[testmiljo] testdata bygd på ${Date.now() - started} ms`);
 }
 
+/** Packs the browser files of the 3D map (3 s). Without them the new pages show their still picture. */
+function buildMap(): void {
+  try {
+    const { buildKart3d } = require("../../src/kart3d/build.js") as { buildKart3d: () => unknown };
+    buildKart3d();
+    console.log("[testmiljo] 3D-kartet er pakket");
+  } catch (err) {
+    console.warn(`[testmiljo] 3D-kartet ble ikke pakket, sidene viser stillbildet: ${(err as Error).message}`);
+  }
+}
+
 function main(): void {
   const reason = refuseReason();
   if (reason) throw new Error(reason);
@@ -144,6 +155,7 @@ function main(): void {
     runSeed(env);
   }
 
+  buildMap();
   console.log(`[testmiljo] starter appen på ${env.BASE_URL || "http://localhost:" + env.PORT} (Ctrl+C stopper)`);
   const child = spawn(process.execPath, [tsxCli(), path.join(REPO_ROOT, "src", "index.ts")], {
     cwd: REPO_ROOT,

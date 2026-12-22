@@ -56,6 +56,7 @@ import { installClientIp, resolveClientIpConfig } from "./middleware/client-ip";
 import { installClientHeaders, resolveClientHeadersConfig } from "./middleware/client-headers";
 import seoRoutes, { rfbProfileRequestPage } from "./routes/seo";
 import rfbWebMcpRoutes from "./routes/rfb-webmcp";
+import rfbKartRoutes from "./routes/rfb-kart";
 import rfbAiSjekkRoutes, { serveSelgerWithFlags } from "./routes/rfb-ai-sjekk";
 import { adminProfileRequestsRouter, createProfileRequestsRouter } from "./routes/profile-requests";
 import discoveryRoutes from "./routes/discovery";
@@ -845,6 +846,11 @@ app.use("/api/marketplace", cartRouter);
 // tool on the front page and /sok. RFB_WEBMCP_ENABLED off (default), or
 // another site's host → falls through to 404. See routes/rfb-webmcp.ts.
 app.use("/", rfbWebMcpRoutes);
+// The map of Norway on the two new pages (A2A dev-request 2026-12-22-rfb-nye-
+// forsider-kjopere-og-produsenter, S1): its points, its search and the packed
+// 3D files. RFB_FORSIDE_V3_ENABLED and RFB_FOR_PRODUSENTER_V2_ENABLED both off
+// (default), or another site's host → falls through to 404. See routes/rfb-kart.ts.
+app.use("/", rfbKartRoutes);
 // dev-request 2026-07-13-pilot-ordre-loop: tokenized producer order confirm
 // page (PRG). The confirm_token arrives only in the seller-notification
 // email — GET renders, POST transitions.
