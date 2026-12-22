@@ -289,12 +289,7 @@ function splitSentencesVerbatim(text: string): Array<{ body: string; sep: string
   let i = 0;
   // «bl.a. økologiske egg» is one sentence: cutting it after «bl.a.» would
   // leave a stub when the second half is dropped.
-  const isInnerPeriod = (j: number) => {
-    let k = j;
-    while (k < text.length && (text[k] === " " || text[k] === "\t")) k++;
-    if (/\p{Ll}/u.test(text[k] ?? "")) return true;
-    return ABBREVIATION_END.test(text.slice(Math.max(0, j - 8), j));
-  };
+  const isInnerPeriod = (j: number) => ABBREVIATION_END.test(text.slice(Math.max(0, j - 8), j));
   const cut = (bodyEnd: number) => {
     let k = bodyEnd;
     while (k < text.length && isWs(text[k])) k++;
@@ -372,20 +367,45 @@ export function publicProductName(name: string, names: readonly unknown[] = []):
   return cleanProductName(name) ?? "Produkt";
 }
 
+const AMOUNT_WORDS = /(?<![\p{L}])(kg|g|gram|hg|l|liter|dl|cl|ml|stk|pk|pakke|pose|boks|kr|x|ca)(?![\p{L}])\.?/giu;
+const NEGATION = /(?<![\p{L}])(ikke|ikkje|inte|uten|utan|not|non)(?![\p{L}])[\s-]*/iu;
+const DANGLING = "(?:fra|frå|på|av|hos|ikke|ikkje|med|og|til|from|of|and|with)";
+
+/** Separators and prepositions left at an end once the words after them are gone. */
+function trimDangling(text: string): string {
+  const edge = new RegExp(`(?:^(?:[\\s,;:/&+|–—-]|${DANGLING}(?![\\p{L}]))+)|(?:(?:[\\s,;:/&+|–—-]|(?<![\\p{L}])${DANGLING})+$)`, "giu");
+  return text.replace(edge, "");
+}
+
+/** One part of a product name without its organic words («» when nothing is left). */
+function cleanNamePart(part: string): string {
+  let text = part;
+  const neg = NEGATION.exec(text);
+  if (neg && containsOrganicClaim(text.slice(neg.index + neg[0].length))) {
+    // «Jordbær ikke økologisk» → «Jordbær»; «Ikke-økologiske egg» → «egg».
+    const before = text.slice(0, neg.index).trim();
+    text = /\p{L}/u.test(before) ? before : text.slice(neg.index + neg[0].length);
+  }
+  if (!containsOrganicClaim(text)) return trimDangling(text);
+  return trimDangling(stripOrganicFromEntry(text, "name") ?? "");
+}
+
 /**
  * stripOrganicFromEntry for a product name, keeping brackets whole: the parts
  * outside and inside them are cleaned one by one, so «Egg (6 stk) økologisk»
  * stays «Egg (6 stk)». Null when nothing outside the brackets is left.
  */
 function cleanProductName(name: string): string | null {
-  const parts = name.split(/([()])/).map((part) => {
-    if (part === "(" || part === ")" || !containsOrganicClaim(part)) return part;
-    const cleaned = stripOrganicFromEntry(part.trim(), "name") ?? "";
+  // Brackets, «– …» and «, …» tails are cleaned one by one.
+  const parts = name.split(/([()]|\s[–—-]\s|,\s)/).map((part, i) => {
+    if (i % 2 === 1 || !containsOrganicClaim(part)) return part;
+    const cleaned = cleanNamePart(part.trim());
     return (/^\s/.test(part) ? " " : "") + cleaned + (/\s$/.test(part) ? " " : "");
   });
-  const out = parts.join("").replace(/\(\s*\)/g, "").replace(/\(\s+/g, "(").replace(/\s+\)/g, ")")
-    .replace(/\s{2,}/g, " ").replace(/^[\s,;:/&+|–—-]+|[\s,;:/&+|–—-]+$/gu, "");
-  if (!/\p{L}/u.test(out.replace(/\([^()]*\)/g, ""))) return null;
+  const out = trimDangling(parts.join("").replace(/\(\s*\)/g, "")).replace(/\(\s+/g, "(").replace(/\s+\)/g, ")")
+    .replace(/\s{2,}/g, " ");
+  // Nothing but an amount («5 kg») names no good.
+  if (!/\p{L}/u.test(out.replace(/\([^()]*\)/g, "").replace(AMOUNT_WORDS, ""))) return null;
   return /^\p{Lu}/u.test(name.trim()) ? out.charAt(0).toUpperCase() + out.slice(1) : out;
 }
 

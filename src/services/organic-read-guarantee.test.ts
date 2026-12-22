@@ -39,6 +39,10 @@ export async function runOrganicReadGuaranteeTests(opts: { log?: boolean } = {})
   eq(dropOrganicSentences("Økogården selger egg.", ["Økogården"]), "", "a one-word name exempts nothing");
   eq(publicProductName("Økologiske egg"), "Egg", "product name");
   eq(publicProductName("Økologisk"), "Produkt", "name that was only the claim");
+  eq(["Kjøtt fra økologisk gård", "Jordbær – ikke økologisk", "Honning (ikke sertifisert økologisk)", "Ikke-økologiske egg",
+    "Økologisk 5 kg", "Egg (6 stk) økologisk", "Poteter, økologiske"].map((n) => publicProductName(n)),
+    ["Kjøtt", "Jordbær", "Honning", "Egg", "Produkt", "Egg (6 stk)", "Poteter"], "no broken or inverted names");
+  eq(dropOrganicSentences("Vi har økologiske egg. hjertelig velkommen."), "hjertelig velkommen.", "a lower-case start is still a new sentence");
   const stored = [{ name: "Egg" }, { name: "Økologiske egg", organic: true }, { name: "Økologisk mel", note: "Økologisk dyrket. Males her." }, "Debio-sertifisert"];
   const frozen = JSON.stringify(stored);
   eq(publicOrganicProducts(stored as any[]), [{ name: "Egg" }, { name: "Mel", note: "Males her." }], "products");
@@ -47,7 +51,7 @@ export async function runOrganicReadGuaranteeTests(opts: { log?: boolean } = {})
   // ── public reads ──
   const initMod = require("../database/init") as typeof import("../database/init");
   const prevDb = initMod.__peekDbForTesting();
-  const ENV = ["RFB_ORGANIC_CLAIM_GATE", "RFB_ORGANIC_OWNER_GATE", "PROFILE_TRANSLATIONS_SERVE_ENABLED"];
+  const ENV = ["RFB_DEBIO_REGISTER_SYNC", "RFB_ORGANIC_CLAIM_GATE", "RFB_ORGANIC_OWNER_GATE", "PROFILE_TRANSLATIONS_SERVE_ENABLED"];
   const prevEnv = ENV.map((k) => process.env[k]);
   const prevLog = console.log;
   if (!opts.log) console.log = () => { /* quiet */ };
@@ -89,6 +93,51 @@ export async function runOrganicReadGuaranteeTests(opts: { log?: boolean } = {})
     eq(getPublishedProfileTranslationsBulk(db as any, "rfb", "agent", [U, V], "en").get(U)!.about, "It is in Hurdal.", "translation bulk");
     eq(getPublishedProfileTranslations(db as any, "rfb", "agent", V, "en").about, "We are an organic farm. It is in Hurdal.", "translation, verified");
     eq((db.prepare("SELECT about FROM agent_knowledge WHERE agent_id = ?").get(U) as any).about, ABOUT, "stored about unchanged");
+
+    // ── catalog, cart and orders (review of lokal#1864) ──
+    const mcp = require("../routes/mcp") as typeof import("../routes/mcp");
+    const cart = require("./cart-service") as typeof import("./cart-service");
+    const { withPublicNameKeys, withheldTextBlocksWrite } = require("./organic-public") as typeof import("./organic-public");
+    const addProduct = (id: string, agent: string, name: string) => db.prepare(
+      `INSERT INTO products (id, agent_id, name, name_norm, price_nok, availability, availability_source, availability_updated_at)
+       VALUES (?, ?, ?, ?, 50, 'in_stock', 'producer_dashboard', datetime('now'))`,
+    ).run(id, agent, name, name.toLowerCase());
+    // The organic row first: without the two passes it would take «egg».
+    addProduct("p-oko-egg", U, "Økologiske egg");
+    addProduct("p-egg", U, "Egg");
+    addProduct("p-honning", U, "Økologisk honning");
+    const ids = mcp.getCatalogProductIdMap(U, db);
+    eq([ids.get("egg"), ids.get("honning"), ids.get("økologiske egg")], ["p-egg", "p-honning", "p-oko-egg"], "catalog ids: exact name wins, alias only where free");
+    eq(mcp.getCatalogAvailabilityMap(U, db).get("honning")?.availability, "in_stock", "availability answers to the public name");
+    db.prepare("UPDATE products SET availability = 'out_of_stock' WHERE id = 'p-egg'").run();
+    eq(mcp.getCatalogProductIdMap(U, db).get("egg"), undefined, "no alias over a stored row, even one left out of the map");
+    db.prepare("UPDATE products SET availability = 'in_stock' WHERE id = 'p-egg'").run();
+    const norm = (n: string) => n.toLowerCase();
+    eq(withPublicNameKeys(V, new Map([["økologisk honning", 1]]), norm, db).has("honning"), false, "verified: no alias");
+
+    db.prepare("UPDATE agent_knowledge SET verification_status = 'verified'").run();
+    const c = cart.createCart({});
+    eq(cart.addCartItem(c.cart_id, "p-honning", 1).success, true, "cart setup");
+
+    eq(/[Øø]kologisk/.test(JSON.stringify(cart.viewCart(c.cart_id))), false, "cart view");
+    const sent = JSON.stringify(cart.submitCart(c.cart_id));
+    eq([sent.includes("Honning"), /[Øø]kologisk/.test(sent)], [true, false], "first submit: handoff lines and message");
+    db.prepare("INSERT INTO orders (id, agent_id, buyer_ref, confirm_token) VALUES ('o1', ?, 'ref1', 'tok1')").run(U);
+    db.prepare("INSERT INTO order_items (id, order_id, product_id, name_snapshot, qty) VALUES ('oi1', 'o1', 'p-honning', 'Økologisk honning', 1)").run();
+    const view = cart.getOrder("o1", "ref1");
+    eq(view.success && view.items[0]!.name_snapshot, "Honning", "getOrder");
+    eq(cart.getOrderByConfirmToken("tok1")!.items[0]!.name_snapshot, "Honning", "order by confirm token");
+    eq((db.prepare("SELECT name_snapshot FROM order_items WHERE id = 'oi1'").get() as any).name_snapshot, "Økologisk honning", "stored snapshot unchanged");
+
+    // ── admin writes over withheld text ──
+    eq([withheldTextBlocksWrite(db, U, "about", "Ny tekst."), withheldTextBlocksWrite(db, U, "about", ABOUT),
+      withheldTextBlocksWrite(db, V, "about", "Ny tekst."), withheldTextBlocksWrite(db, U, "description", "Ny tekst.")],
+      [true, false, false, true], "admin write over withheld text is refused");
+
+    // ── same status signal as /info: a register status that is not «okologisk» ──
+    db.prepare("INSERT INTO agent_debio_status (agent_id, debio_status, debio_checked_at) VALUES (?, 'annet', datetime('now'))").run(V);
+    process.env.RFB_DEBIO_REGISTER_SYNC = "1";
+    eq([info(V).description, marketplaceRegistry.getAgent(V)!.description], ["", ""], "registry and /info agree on a lapsed status");
   } catch (err: any) {
     failed++;
     failures.push("unexpected error: " + String(err?.stack || err));

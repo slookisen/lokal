@@ -1,4 +1,5 @@
 import { safeHonestCatalogCount } from "../services/honest-count";
+import { debioStatusShown } from "../services/debio-approval";
 import { Router, Request, Response } from "express";
 import { agentCardService, store } from "../services";
 import { marketplaceRegistry, type DiscoverMeta } from "../services/marketplace-registry";
@@ -972,7 +973,7 @@ router.get("/agents/:id/agent.json", (req: Request, res: Response) => {
     const debioRow = getDb()
       .prepare("SELECT debio_verified FROM agents WHERE id = ?")
       .get(req.params.id as string) as { debio_verified?: number } | undefined;
-    const isDebioVerified = debioRow?.debio_verified === 1;
+    const isDebioVerified = debioStatusShown({ id: req.params.id, debio_verified: debioRow?.debio_verified }, getDb());
     // dev-request 2026-07-04-rfb-datakvalitet item 1 (description sanitizer,
     // render-guard-only slice): x-knowledge.about is public, unauthenticated
     // A2A/MCP JSON output — never return scraped nav/boilerplate junk here.

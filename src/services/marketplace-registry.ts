@@ -1,4 +1,5 @@
 import { v4 as uuid } from "uuid";
+import { debioStatusShown } from "./debio-approval";
 import crypto from "crypto";
 import { getDb } from "../database/init";
 import { getConfig } from "../config/vertical-config";
@@ -40,7 +41,7 @@ import { classifyDrinkSubcategoryFromText, type DrinkSubcategory } from "./drink
 // public-listability predicate (catalog_hidden + RFB vertical). PURE (no
 // project imports; only node:async_hooks for the S2d-2 as-public view), same
 // isolation rule as geo-distance.ts above.
-import { isDebioVerifiedValue, stripOrganicCategories, stripOrganicTags, dropOrganicSentences, publicProductName } from "./organic-claims";
+import { stripOrganicCategories, stripOrganicTags, dropOrganicSentences, publicProductName } from "./organic-claims";
 import { publicAgentProductName } from "./organic-public";
 import { textEntries } from "../utils/text-entries";
 import { isDelistedAgentId, publicListableSql, isAgentPubliclyVisible, activeVettedListableSql, isAsPublicView, ownerPauseEnabled, readOwnerPauseRow, notOwnerHiddenSql, ownerVisibilityEnforced, type OwnerVisibilityAudience } from "./agent-visibility";
@@ -2309,7 +2310,8 @@ class MarketplaceRegistry {
     // any public reader sees — the /agents list, cards, MCP, A2A — and so the
     // «organic» tag family in discover() (tag filter + ranking) only matches
     // verified producers. Read-side only: agents.tags is unchanged.
-    const organicAllowed = isDebioVerifiedValue(row.debio_verified);
+    // The same signal as /agents/:id/info: a lapsed certificate or a stale register sync hides the claim here too.
+    const organicAllowed = debioStatusShown(row, getDb());
     const rawTags = row.tags ? JSON.parse(row.tags) : [];
     const rawSkills = row.skills ? JSON.parse(row.skills) : [];
     const rawCategories = row.categories ? JSON.parse(row.categories) : [];

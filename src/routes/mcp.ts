@@ -13,7 +13,7 @@
  * ChatGPT Developer Mode: paste https://rettfrabonden.com/mcp as the MCP URL.
  */
 
-import { publicAgentProductName } from "../services/organic-public";
+import { publicAgentProductName, withPublicNameKeys } from "../services/organic-public";
 import { mcpPackageVersion } from "../config/mcp-versions";
 import { withProducerInstructions } from "../services/produsent-ai-flater";
 import { isRfbAiSjekkEnabled } from "../services/veier-inn-flags";
@@ -102,11 +102,6 @@ export function normalizeProductName(name: string): string {
 // p.id = ?`). Only in_stock rows are included so we never advertise an id the
 // cart would reject. Returns an empty map if the catalog has no rows for this
 // agent (e.g. backfill not yet run) — callers then format products as before.
-function publicNameKeys(agentId: string, nameNorm: string): string[] {
-  const shown = publicAgentProductName(agentId, nameNorm);
-  return shown === nameNorm ? [nameNorm] : [nameNorm, normalizeProductName(shown)];
-}
-
 export function getCatalogProductIdMap(agentId: string, db?: any): Map<string, string> {
   const map = new Map<string, string>();
   try {
@@ -116,8 +111,9 @@ export function getCatalogProductIdMap(agentId: string, db?: any): Map<string, s
     ).all(agentId) as Array<{ id: string; name_norm: string }>;
     for (const r of rows) {
       // First write wins; UNIQUE(agent_id, name_norm) means at most one row anyway.
-      for (const key of publicNameKeys(agentId, r.name_norm)) if (!map.has(key)) map.set(key, r.id);
+      if (!map.has(r.name_norm)) map.set(r.name_norm, r.id);
     }
+    withPublicNameKeys(agentId, map, normalizeProductName, conn);
   } catch {
     // Never let a catalog lookup break discovery output — degrade to name-only.
   }
@@ -173,12 +169,16 @@ export function productsForCard(agentId: string, knowledgeProducts: unknown, db?
       const name = isProductHeader(written)
         ? written.toLocaleLowerCase("nb").replace(/\p{L}/u, (c) => c.toLocaleUpperCase("nb"))
         : written;
-      if (isProductHeader(name) || publicNameKeys(agentId, r.name_norm).some((k) => known.has(k)) || known.has(normalizeProductName(name))) continue;
+      // An organic row whose public name is another row's name is that good: the other row stands for it.
+      const shown = publicAgentProductName(agentId, name);
+      if (shown !== name && rows.some((o) => o !== r && o.name_norm === normalizeProductName(shown))) continue;
+      if (isProductHeader(name) || known.has(r.name_norm) || known.has(normalizeProductName(name)) || known.has(normalizeProductName(shown))) continue;
       known.add(normalizeProductName(name));
+      known.add(normalizeProductName(shown));
       const amount = typeof r.price_nok === "number" && Number.isFinite(r.price_nok) && r.price_nok > 0 ? r.price_nok : null;
       const price = amount === null ? undefined
         : `kr ${Number.isInteger(amount) ? String(amount) : amount.toFixed(2).replace(".", ",")}${r.unit ? `/${r.unit}` : ""}`;
-      stated.push({ name: publicAgentProductName(agentId, name), ...(price ? { price } : {}), ...(r.category ? { category: r.category } : {}) });
+      stated.push({ name: shown, ...(price ? { price } : {}), ...(r.category ? { category: r.category } : {}) });
     }
     return stated.length ? [...stated, ...own] : knowledgeProducts;
   } catch {
@@ -231,9 +231,9 @@ export function getCatalogAvailabilityMap(
     const softExpiry = stockSoftExpiryActiveFor(agentId);
     for (const r of rows) {
       // First write wins; UNIQUE(agent_id, name_norm) means at most one row anyway.
-      for (const key of publicNameKeys(agentId, r.name_norm)) if (!map.has(key)) {
+      if (!map.has(r.name_norm)) {
         const fresh = evaluateStockFreshness(r.availability, r.availability_updated_at, r.availability_source, now, softExpiry);
-        map.set(key, {
+        map.set(r.name_norm, {
           availability: fresh.availability,
           availabilityUpdatedAt: r.availability_updated_at ?? null,
           availabilitySource: r.availability_source,
@@ -243,6 +243,7 @@ export function getCatalogAvailabilityMap(
         });
       }
     }
+    withPublicNameKeys(agentId, map, normalizeProductName, conn);
   } catch {
     // Never let a catalog lookup break discovery output — degrade to no availability annotation.
   }
@@ -457,6 +458,7 @@ export function webshopLinksForMcp(agentId: string): Map<string, { url: string; 
       if (!p.nameNorm || !fetchedDate || map.has(p.nameNorm)) continue;
       map.set(p.nameNorm, { url: webshopProductRedirectUrl(agentId, p.productId), fetchedDate });
     }
+    withPublicNameKeys(agentId, map, normalizeProductName);
   } catch (e) {
     console.error(`[webshop-link] lokal_info link lookup failed for ${agentId}:`, e);
     map.clear();

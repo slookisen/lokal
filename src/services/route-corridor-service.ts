@@ -73,7 +73,8 @@ import { formatRfbDistanceLabel } from "./geo-precision";
 import { formatDistanceLabel } from "./experience-store";
 import { slugify } from "../utils/slug";
 import { publicListableSql } from "./agent-visibility";
-import { isDebioVerifiedValue, stripOrganicCategories, dropOrganicSentences } from "./organic-claims";
+import { stripOrganicCategories, dropOrganicSentences } from "./organic-claims";
+import { debioStatusShown } from "./debio-approval";
 import { textEntries } from "../utils/text-entries";
 import { gardssalgVisibleSql } from "./gardssalg-visibility";
 import { gardssalgEnkAddressHiddenSql } from "./gardssalg-enk-address";
@@ -694,7 +695,8 @@ export function loadRfbCandidates(
     // (organic-claims.ts) — /reise and GET /api/marketplace/reise show these.
     // isDrink reads the stored list, as before.
     const storedCategories = categories;
-    if (!isDebioVerifiedValue(r.debio_verified)) categories = stripOrganicCategories(textEntries(categories));
+    const organicShown = debioStatusShown(r, db);
+    if (!organicShown) categories = stripOrganicCategories(textEntries(categories));
     return {
       id: String(r.id),
       source: "rfb" as const,
@@ -704,7 +706,7 @@ export function loadRfbCandidates(
       precision: (r.geo_precision ?? null) as string | null,
       place: (r.city ?? null) as string | null,
       categories,
-      description: isDebioVerifiedValue(r.debio_verified) || !r.description
+      description: organicShown || !r.description
         ? r.description ?? null
         : dropOrganicSentences(r.description, [r.name]),
       url: `${RFB_BASE_URL}/produsent/${slugify(String(r.name || ""))}`,

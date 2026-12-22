@@ -1,11 +1,12 @@
 import { Router, Request, Response } from "express";
+import { debioStatusShown } from "../services/debio-approval";
 import { marketplaceRegistry, type DiscoverMeta } from "../services/marketplace-registry";
 import { getConfig } from "../config/vertical-config";
 import { AgentRegistrationSchema, AdminRegistrationSchema, DiscoveryQuerySchema } from "../models/marketplace";
 import { interactionLogger } from "../services/interaction-logger";
 import { knowledgeService, parseProductPrice, isProductHeader, isProductNoise, productPriceText, productsWriteError, isSingleEmailAddress, CLAIM_CODE_VALID_HOURS, EMAIL_ADDRESS_MAX_LENGTH, formatClaimTime, parseStoredClaimAssessment, type ClaimReviewReason, type SkippedKnowledgeField, type ClaimRateLimitScope, type ClaimCodeRoute, type ClaimResendRefusal } from "../services/knowledge-service";
 import { isDebioVerifiedValue, isOrganicClaimUmbrella, stripOrganicCategories, dropOrganicSentences } from "../services/organic-claims";
-import { publicAgentText } from "../services/organic-public";
+import { publicAgentText, withheldTextBlocksWrite } from "../services/organic-public";
 import { textEntries } from "../utils/text-entries";
 import { geocodingService } from "../services/geocoding-service";
 import { getDb } from "../database/init";
@@ -1549,6 +1550,19 @@ function organicRefusalBody(field: string, agentId: string | null): Record<strin
   };
 }
 
+const WITHHELD_ORGANIC_TEXT = "stored_organic_text_withheld";
+
+/** The 409 body of a write that would replace text the public reads withhold. */
+function withheldRefusalBody(field: string, agentId: string): Record<string, unknown> {
+  return {
+    success: false,
+    error: `the stored ${field} has an organic sentence that public reads leave out — not replaced from here; use POST /admin/agents/content-correction`,
+    outcome: WITHHELD_ORGANIC_TEXT,
+    field,
+    agent_id: agentId,
+  };
+}
+
 function logOrganicStripped(door: string, agentId: string, stripped: readonly string[]): void {
   for (const f of stripped) logOrganicClaimGate(door, STRIPPED_ORGANIC_CLAIM_UNVERIFIED, agentId, f);
 }
@@ -2895,6 +2909,14 @@ router.put("/agents/:id/knowledge", async (req: Request, res: Response) => {
     const { about: _droppedAbout, ...restBody } = body;
     body = restBody;
   }
+  // Økologi: the routine reads this about without its organic sentences (or as
+  // empty), so it does not replace it from here (organic-public.ts).
+  if (isAdmin && withheldTextBlocksWrite(getDb(), agentId, "about", body.about)) {
+    aboutRejectedReason = WITHHELD_ORGANIC_TEXT;
+    console.log(`[knowledge PUT] admin about write REFUSED for agent ${agentId} — ${WITHHELD_ORGANIC_TEXT}; not written`);
+    const { about: _withheldAbout, ...restBody } = body;
+    body = restBody;
+  }
   let phoneWrite: PhoneWriteVerdict | undefined;
   let phoneBefore: string | null = null;
   if (isAdmin && typeof body.phone === "string") {
@@ -3113,6 +3135,10 @@ router.put("/agents/:id/description", (req: Request, res: Response) => {
         res.status(400).json(organicRefusalBody("description", agentId));
         return;
       }
+    }
+    if (adminLane && withheldTextBlocksWrite(getDb(), agentId, "description", trimmed)) {
+      res.status(409).json(withheldRefusalBody("description", agentId));
+      return;
     }
     updates.description = trimmed;
   } else if (body.description !== undefined) {
@@ -3449,6 +3475,12 @@ router.post("/admin/bulk-enrich", async (req: Request, res: Response) => {
     // NO owner-relay exemption here at all (no owner_relay_evidence, no owner
     // provenance record) — a batch is never a CS relay. Page checks run at
     // most BULK_PHONE_CHECK_CONCURRENCY at a time.
+    for (const e of enrichments) {
+      if (typeof e.agentId === "string" && withheldTextBlocksWrite(getDb(), e.agentId, "about", e.data?.about)) {
+        organicGateResults.push({ agentId: e.agentId, field: "about", outcome: WITHHELD_ORGANIC_TEXT });
+        e.data = { ...e.data, about: undefined };
+      }
+    }
     const phoneRejections: Array<{ agentId: string; outcome: string; source_url: string | null }> = [];
     const phoneEntries = enrichments.filter((e: any) => typeof e.data?.phone === "string");
     let nextPhoneEntry = 0;
@@ -5211,7 +5243,8 @@ router.get("/find-match", (req: Request, res: Response) => {
     // ── Lenient threshold: 0.35 lets partial matches through ──
     if (score >= 0.35) {
       let matchDescription = readableProse(agent.description as string | null) || "";
-      if (!isDebioVerifiedValue(agent.debio_verified)) matchDescription = dropOrganicSentences(matchDescription, [agent.name]);
+      const organicShown = debioStatusShown(agent, db);
+      if (!organicShown) matchDescription = dropOrganicSentences(matchDescription, [agent.name]);
       if (isJunkDescription(matchDescription)) {
         console.log(`[description-guard] suppressed junk description (name-match) for ${agent.id} (${agent.name})`);
         matchDescription = "";
@@ -5222,7 +5255,7 @@ router.get("/find-match", (req: Request, res: Response) => {
         city: agent.city,
         description: matchDescription.substring(0, 120),
         // Økologi S0b: an organic category only with a valid Debio status.
-        categories: isDebioVerifiedValue(agent.debio_verified)
+        categories: organicShown
           ? JSON.parse(agent.categories || "[]")
           : stripOrganicCategories(textEntries(JSON.parse(agent.categories || "[]"))),
         trustScore: agent.trust_score,
