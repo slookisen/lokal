@@ -12,6 +12,7 @@ import {
   SessionVelocity,
 } from "./traffic-classifier";
 import { shouldRecordPageView } from "./page-view-definition";
+import { isPreviewPath } from "./rfb-nye-forsider-flags";
 import { apiSearchQueryText, clampQueryText, isApiSearchRequest, type SearchChannel } from "./search-tracking";
 import { readSessionVelocity } from "./agent-stats-compute";
 import { buildRequestMeta, isInternalTraffic } from "./internal-traffic";
@@ -405,7 +406,7 @@ export class AnalyticsService {
       const startTime = Date.now();
 
       // Skip health checks and internal endpoints
-      if (self.options.skipPaths?.some(p => req.path.startsWith(p))) {
+      if (self.options.skipPaths?.some(p => req.path.startsWith(p)) || isPreviewPath(req.path)) {
         return next();
       }
 

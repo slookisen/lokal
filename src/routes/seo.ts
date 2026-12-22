@@ -151,7 +151,8 @@ import {
 import { renderRfbForsideV3, rfbForsideV3Css } from "./rfb-forside-v3";
 import { nyeForsiderPreloads } from "./rfb-nye-forsider-grunn";
 import { conversationOfTheDay } from "../services/rfb-samtale";
-import { isRfbForProdusenterV2Enabled, isRfbForsideV3Enabled } from "../services/rfb-nye-forsider-flags";
+import { isNyeForsiderPreview, isRfbForProdusenterV2Enabled, isRfbForsideV3Enabled } from "../services/rfb-nye-forsider-flags";
+import { RFB_PREVIEW_BADGE } from "../middleware/rfb-forhandsvisning";
 import { isRfbAiSjekkEnabled, isRfbProfileRequestsEnabled } from "../services/veier-inn-flags";
 import { forProdusenterV2Css, SELGER_LOGIN_HREF } from "./rfb-for-produsenter-v2";
 import { reviewedQuestionKey, reviewedQuestionKeys } from "../config/forside-ekte-sporsmal";
@@ -1234,7 +1235,7 @@ export function shell(
     </div>
     <div class="ft-bottom">${escapeHtml(t(lang, "footer.copyright", { year: new Date().getFullYear() }))}</div>
     <div class="ft-company">${companyFooterLineHtml(toSiteLang(lang), { contactHref: localizedPath("/kontakt", lang) })}</div>
-  </footer>
+  </footer>${isNyeForsiderPreview() ? RFB_PREVIEW_BADGE : ""}
   ${langSwitcherJs}
   ${NAV_MENU_JS}
 </body>
