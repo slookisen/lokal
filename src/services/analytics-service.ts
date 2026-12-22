@@ -596,6 +596,22 @@ export class AnalyticsService {
   }
 
   /**
+   * A search on the map of the new front page or the page for producers
+   * (protocol 'kart'; A2A dev-request
+   * 2026-12-22-rfb-nye-forsider-kjopere-og-produsenter): a person searching on
+   * the site, like logWebSearch, with a channel of its own so the two can be
+   * told apart. GET only. Never throws.
+   */
+  logMapSearch(req: Request, responseTimeMs: number, result: { query: string; resultCount?: number }): void {
+    if (req.method !== "GET") return;
+    try {
+      this.trackSearchQuery(req, responseTimeMs, result, isOwnerRequest(req), { protocol: "kart" });
+    } catch (err) {
+      console.error("[analytics] Failed to log map search:", err);
+    }
+  }
+
+  /**
    * Track a producer/agent PROFILE view. Call ONLY from the profile page
    * itself (/produsent/:slug) — never from a page that merely lists agents
    * (city pages, search, maps): that books a "view" on whichever agent

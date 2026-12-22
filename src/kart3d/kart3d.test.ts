@@ -1,0 +1,203 @@
+/**
+ * kart3d.test.ts — A2A dev-request
+ * 2026-12-22-rfb-nye-forsider-kjopere-og-produsenter, S1: the parts of the 3D
+ * map that can be checked without a graphics card, and the build step.
+ *
+ *   m1  places land where they should, in both sizes of the height map.
+ *   m2  the height file is read as it was written, and the 16-bit floats for
+ *       the graphics card hold the height.
+ *   m3  producers known only by their town are spread, in the same way every
+ *       visit; one off the map is left out.
+ *   m4  the picture keeps pace: fewer pixels while that helps, never under the
+ *       floor, back to the still picture when even that is too slow, and no
+ *       change for a browser that holds 30 frames a second or a hidden tab.
+ *   m5  (AK4) the build: hashed names, every address in the files is a file in
+ *       the manifest, the compressed copies are the same file, the same names
+ *       from the same sources, and the small set stays under its weight limit.
+ *
+ * Exported runKart3dTests({log}) -> TestSummary; wired into tests/test.ts.
+ * Standalone: npx tsx src/kart3d/kart3d.test.ts
+ */
+
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import * as zlib from "node:zlib";
+
+export interface TestSummary {
+  passed: number;
+  failed: number;
+  failures: string[];
+}
+
+/**
+ * What the map may add to a page on a phone, as sent (brotli): the page's own
+ * budget is 600 kB before it can be used and 1.5 MB in all (AK4), and the map
+ * comes after the first and within the second.
+ */
+const SMALL_LIMIT = 450_000;
+const LARGE_LIMIT = 1_050_000;
+
+export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<TestSummary> {
+  const log = opts.log ?? false;
+  let passed = 0;
+  let failed = 0;
+  const failures: string[] = [];
+  const ok = (cond: boolean, label: string, detail?: unknown): void => {
+    if (cond) { passed++; if (log) console.log(`  ✓ ${label}`); }
+    else {
+      failed++;
+      const msg = `✗ ${label}${detail === undefined ? "" : ` — ${JSON.stringify(detail).slice(0, 600)}`}`;
+      failures.push(msg);
+      if (log) console.log(`  ${msg}`);
+    }
+  };
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), "kart3d-"));
+  try {
+    const { toPlane, toMap, toScene, HEIGHT_SCALE } = require("./projeksjon.js");
+    const { decodeHeights, metresOf, halfFloatBits, toHalfFloats, MAX_METRES } = require("./hoyde.js");
+    const { placePoints } = require("./plassering.js");
+    const { Pace } = require("./takt.js");
+
+    // ── m1 ──
+    // [name, latitude, longitude, km along the land, km across it]
+    const places: Array<[string, number, number, number, number]> = [
+      ["Oslo", 59.9139, 10.7522, -583.5, -120.5], ["Hamar", 60.7945, 11.068, -490.9, -84.2], ["Tromsø", 69.6492, 18.9553, 524, 181.2], ["Voss", 60.6278, 6.4183, -631.6, 127.2],
+    ];
+    for (const [name, lat, lng, u, v] of places) {
+      const p = toPlane(lat, lng);
+      ok(Math.hypot(p.u - u, p.v - v) < 1, `m1a: ${name} is within a kilometre of its place on the map`, p);
+    }
+    ok(JSON.stringify(toScene(-100, 50, 1000)) === JSON.stringify([-0.5, 1000 * HEIGHT_SCALE, 1]), "m1b: 1 in the scene is 100 km, north is away from the viewer", toScene(-100, 50, 1000));
+
+    // ── m2 ──
+    const maps = [[1024, 355], [2048, 710]].map(([w, h]) => {
+      const values = decodeHeights(new Uint8Array(fs.readFileSync(path.join(__dirname, "data", `hoyde-${w}.bin`))), w, h) as Uint16Array;
+      const at = (lat: number, lng: number, reach = 0): number => {
+        const p = toPlane(lat, lng);
+        const m = toMap(p.u, p.v);
+        const x = Math.round(m.x * w), y = Math.round(m.y * h);
+        let top = 0;
+        for (let j = -reach; j <= reach; j++) for (let i = -reach; i <= reach; i++) top = Math.max(top, metresOf(values[(y + j) * w + x + i]));
+        return top;
+      };
+      return { w, values, at };
+    });
+    for (const { w, values, at } of maps) {
+      ok(values.every((v) => v <= 1023), `m2a: hoyde-${w}: every value is a 10-bit number`);
+      const heights = { galdhopiggen: at(61.6365, 8.3125, 2), oslo: at(59.9139, 10.7522), nordsjoen: at(59.5, 3.8), vestfjorden: at(67.9, 14.0), finse: at(60.602, 7.504) };
+      ok(heights.galdhopiggen > 1700 && heights.oslo < 200 && heights.nordsjoen === 0 && heights.vestfjorden < 5 && heights.finse > 900 && heights.finse < 1600,
+        `m2b: hoyde-${w}: the highest mountain is high, the sea is flat, Oslo is low`, heights);
+    }
+    const bits = (b: number): number => { const e = b >>> 10, f = b & 1023; return e === 0 ? (f / 1024) * 2 ** -14 : (1 + f / 1024) * 2 ** (e - 15); };
+    let worst = 0;
+    for (let v = 0; v <= 1023; v++) worst = Math.max(worst, Math.abs(bits(halfFloatBits(metresOf(v))) - metresOf(v)));
+    ok(worst <= 1.01 && bits(toHalfFloats(Uint16Array.from([1023]))[0]) === MAX_METRES && halfFloatBits(0) === 0, "m2c: the numbers for the graphics card are within a metre of the height", worst);
+    let refused = "";
+    try { decodeHeights(new Uint8Array(10), 4, 4); } catch (e) { refused = String(e); }
+    ok(/expected 32/.test(refused), "m2d: a cut-off file is refused, not drawn as noise", refused);
+
+    // ── m3 ──
+    const town = (id: string, exact = false) => ({ id, lat: 60.79, lng: 11.07, exact });
+    const points = [town("c"), town("a"), town("b"), town("d", true), { id: "svalbard", lat: 78.22, lng: 15.65, exact: false }];
+    const placed = placePoints(points) as Array<{ point: any; u: number; v: number }>;
+    const spot = (id: string) => { const p = placed.find((x) => x.point.id === id)!; return [p.u, p.v]; };
+    const km = (a: number[], b: number[]) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+    const centre = toPlane(60.79, 11.07);
+    ok(placed.length === 4 && !placed.some((p) => p.point.id === "svalbard"), "m3a: a place off the map is left out, the others are there", placed.map((p) => p.point.id));
+    ok(km(spot("d"), [centre.u, centre.v]) === 0 && km(spot("a"), [centre.u, centre.v]) === 0 && km(spot("a"), spot("b")) > 1 && km(spot("b"), spot("c")) > 1 && km(spot("c"), [centre.u, centre.v]) < 3,
+      "m3b: producers known only by the town stand a kilometre or more apart, within three of the centre; an address is not moved", ["a", "b", "c", "d"].map(spot));
+    const again = placePoints([...points].reverse()) as typeof placed;
+    ok(placed.every((p) => { const q = again.find((x) => x.point.id === p.point.id)!; return q.u === p.u && q.v === p.v; }), "m3c: the same places whatever order the list comes in");
+    const crowd = placePoints(Array.from({ length: 60 }, (_, i) => town(`p${String(i).padStart(2, "0")}`))) as typeof placed;
+    let closest = Infinity, widest = 0;
+    for (const p of crowd) {
+      widest = Math.max(widest, km([p.u, p.v], [centre.u, centre.v]));
+      for (const q of crowd) if (p !== q) closest = Math.min(closest, km([p.u, p.v], [q.u, q.v]));
+    }
+    ok(closest > 1 && widest < 12, "m3d: sixty in one town: none closer than a kilometre, all within twelve", { closest, widest });
+
+    // ── m4 ──
+    /** Runs the map for `seconds`, each frame taking what `cost(ratio, t, drawn)` says; returns the ratios it was given. */
+    const drive = (max: number, floor: number, seconds: number, cost: (ratio: number, t: number, drawn: boolean) => number) => {
+      const ratios: number[] = [];
+      let slow = 0;
+      const pace = new Pace({ max, floor, apply: (r: number) => ratios.push(r), onSlow: () => { slow++; } });
+      let drawn = true;
+      for (let t = 0; t < seconds && !slow;) { const s = cost(pace.ratio, t, drawn); drawn = pace.frame(s); t += s; }
+      return { ratios, slow, end: pace.ratio as number };
+    };
+    const fast = drive(2, 1, 30, () => 1 / 60);
+    ok(fast.ratios.length === 1 && fast.end === 2 && fast.slow === 0, "m4a: a fast machine keeps the sharpest picture", fast);
+    const phone = drive(2, 1, 40, (r) => Math.max(1 / 60, 0.010 * r * r));
+    ok(phone.slow === 0 && phone.end < 2 && phone.end >= 1 && 0.010 * phone.end * phone.end < 0.025, "m4b: a phone that cannot fill the screen gets fewer pixels until it can", phone);
+    const weak = drive(2, 1, 60, (r, _t, drawn) => (drawn ? 0.09 * r * r : 1 / 60));
+    ok(weak.slow === 1 && Math.min(...weak.ratios) >= 1, "m4c: too slow with the fewest pixels too: the page is told once and goes back to the still picture", weak);
+    const saver = drive(2, 1, 60, () => 1 / 30);
+    ok(saver.slow === 0 && saver.end === 2, "m4d: a browser that holds 30 frames a second (power saving) keeps its sharp picture", saver);
+    const processor = drive(2, 1, 60, () => 0.08);
+    ok(processor.slow === 1, "m4e: slow whatever the resolution: back to the still picture", processor);
+    const hidden = drive(2, 1, 30, (_r, t) => (Math.abs(t - 10) < 0.02 ? 9 : 1 / 60));
+    ok(hidden.slow === 0 && hidden.end === 2, "m4f: a tab that was hidden for a while changes nothing", hidden);
+    const stuck = drive(2, 1, 60, (_r, _t, drawn) => (drawn ? 0.6 : 1 / 60));
+    ok(stuck.slow === 1, "m4g: a machine that draws two frames a second is not kept waiting", stuck);
+    let undrawn = 0; // how many frames in a row had nothing to draw
+    const queue = drive(2, 1, 60, (_r, _t, drawn) => { undrawn = drawn ? 0 : undrawn + 1; return undrawn === 0 || undrawn === 2 ? 0.42 : 0.01; });
+    ok(queue.slow === 1, "m4i: a slow graphics card that still finishes older drawings while nothing is drawn is not taken for a browser", queue);
+    // However many frames it holds back, also when it lets go in the middle of the test for it.
+    const held = Array.from({ length: 60 }, (_, n) => { let left = n + 1; return drive(2, 1, n + 40, (_r, t) => (t > 5 && left-- > 0 ? 1 : 1 / 60)); });
+    ok(held.every((d) => d.slow === 0 && d.end === 2), "m4h: a browser that holds the page to one frame a second (behind another window) is waited for", held.map((d, n) => [n + 1, d.slow, d.end]).filter(([, slow, end]) => slow || end !== 2));
+    const twice = Array.from({ length: 900 }, (_, n) => {
+      let [first, second] = [(n % 30) + 1, Math.floor(n / 30) + 1];
+      return drive(2, 1, 130, (_r, t) => (t > 5 && first-- > 0 ? 1 : t > 60 && second-- > 0 ? 1 : 1 / 60)).slow;
+    });
+    ok(twice.every((n) => n === 0), "m4j: also when it holds the page back twice, with good time in between", twice.filter(Boolean).length);
+    // Four long gaps start a test of four undrawn frames; only the last of those is judged: short, long, short.
+    let gaveUp = 0;
+    const blinking = new Pace({ max: 2, floor: 1, apply: () => {}, onSlow: () => { gaveUp++; } });
+    for (const judged of [0.01, 1, 0.01]) for (const gap of [1, 1, 1, 1, 1, 1, 1, judged]) blinking.frame(gap);
+    ok(gaveUp === 0, "m4k: a sign that the browser holds back wipes out an earlier sign of a slow machine", gaveUp);
+
+    // ── m5 ──
+    const { buildKart3d } = require("./build.js") as { buildKart3d: (dir: string) => any };
+    const { KART3D_URL_PREFIX } = require("../services/rfb-kart-filer") as typeof import("../services/rfb-kart-filer");
+    const dir = path.join(out, "ut");
+    const manifest = buildKart3d(dir);
+    const names = Object.keys(manifest.files);
+    ok(names.length === 10 && names.every((n) => /^[a-z0-9-]+-[A-Z0-9]{8}\.(js|bin|webp)$/.test(n)) && !!manifest.files[manifest.entries.kart] && !!manifest.files[manifest.entries.tre],
+      "m5a: ten files, each with a hash in its name, and the entry is one of them", names);
+    const onDisk = fs.readdirSync(dir).filter((f) => f !== "manifest.json").sort();
+    const expected = names.flatMap((n) => [n, ...(manifest.files[n].br ? [`${n}.br`, `${n}.gz`] : [])]).sort();
+    ok(JSON.stringify(onDisk) === JSON.stringify(expected), "m5b: the folder holds the files of the manifest and nothing else", onDisk);
+    const bytes = (n: string) => fs.readFileSync(path.join(dir, n));
+    ok(names.filter((n) => manifest.files[n].br).every((n) => zlib.brotliDecompressSync(bytes(`${n}.br`)).equals(bytes(n)) && zlib.gunzipSync(bytes(`${n}.gz`)).equals(bytes(n))),
+      "m5c: the compressed copies unpack to the same file");
+    const scripts = names.filter((n) => n.endsWith(".js"));
+    const addresses = new Set(scripts.flatMap((n) => [...bytes(n).toString("utf8").matchAll(new RegExp(`["']${KART3D_URL_PREFIX}([^"']+)["']`, "g"))].map((m) => m[1])));
+    ok([...addresses].every((a) => names.includes(a)) && names.every((n) => addresses.has(n) || Object.values(manifest.entries).includes(n)),
+      "m5d: every address in the scripts is a file that is served, and every file is used", [...addresses]);
+    ok(!scripts.some((n) => /https?:\/\/(?!threejs\.org|github\.com|www\.w3\.org|www\.khronos\.org|registry\.khronos\.org)[a-z0-9.-]+\.[a-z]{2,}\//i.test(bytes(n).toString("utf8").replace(/\/\*[\s\S]*?\*\//g, ""))),
+      "m5e: the scripts load nothing from another site");
+    ok(scripts.some((n) => bytes(n).includes("SPDX-License-Identifier: MIT")), "m5f: three.js keeps its licence notice");
+    const sent = (n: string) => manifest.files[n].br ?? manifest.files[n].bytes;
+    const weigh = (skip: RegExp) => names.filter((n) => !skip.test(n)).reduce((sum, n) => sum + sent(n), 0);
+    const small = weigh(/^(hoyde-2048|normal-4096|maske-2048|tre-)/);
+    const large = weigh(/^(hoyde-1024|normal-2048|maske-1024|tre-)/);
+    ok(small < SMALL_LIMIT && large < LARGE_LIMIT, `m5g: the map weighs ${Math.round(small / 1000)} kB on a phone and ${Math.round(large / 1000)} kB on a computer, within the limits`, { small, large });
+    const second = buildKart3d(path.join(out, "igjen"));
+    ok(JSON.stringify(second) === JSON.stringify(manifest), "m5h: the same sources give the same names, so an unchanged file is never fetched again");
+  } catch (e) {
+    ok(false, "the 3D map tests threw", (e as Error).stack);
+  } finally {
+    fs.rmSync(out, { recursive: true, force: true });
+  }
+  return { passed, failed, failures };
+}
+
+if (require.main === module) {
+  runKart3dTests({ log: process.argv.includes("--log") }).then((r) => {
+    for (const f of r.failures) console.log(f);
+    console.log(`kart3d: ${r.passed} passed, ${r.failed} failed`);
+    process.exit(r.failed > 0 ? 1 : 0);
+  });
+}

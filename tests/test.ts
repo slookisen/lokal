@@ -57927,6 +57927,30 @@ runSerial(async () => {
   }
 });
 
+// The map of Norway for Rett fra Bonden's new pages (A2A dev-request
+// 2026-12-22-rfb-nye-forsider-kjopere-og-produsenter, S1), behind
+// RFB_FORSIDE_V3_ENABLED and RFB_FOR_PRODUSENTER_V2_ENABLED: the points and the
+// search against /sok, no conversation, the 'kart' channel, the packed files;
+// and the 3D map's own arithmetic and build step. Own :memory: database,
+// loopback server and temp folder; sets and restores the switches.
+runSerial(async () => {
+  console.log("\n── The map of Norway (Rett fra Bonden): points, search and packed files ──");
+  try {
+    const { runRfbKartTests } = require("../src/routes/rfb-kart.test") as typeof import("../src/routes/rfb-kart.test");
+    const { runKart3dTests } = require("../src/kart3d/kart3d.test") as typeof import("../src/kart3d/kart3d.test");
+    for (const [name, run] of [["rfb-kart", runRfbKartTests], ["kart3d", runKart3dTests]] as const) {
+      const r = await run({ log: false });
+      passed += r.passed;
+      failed += r.failed;
+      for (const f of r.failures) failures.push(`${name}: ${f}`);
+      console.log(`  ${name}: ${r.passed} passed, ${r.failed} failed`);
+    }
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-kart: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // WebMCP trial, Opplevagent (A2A dev-request 2026-12-21-webmcp-forsok-
 // leseverktoy-for-sok-paa-nettsidene, S3 + S4), behind OPPLEVAGENT_WEBMCP_ENABLED:
 // the shared module with Opplevagent's tool, the pages with the switch off and

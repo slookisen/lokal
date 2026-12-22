@@ -21,7 +21,10 @@ export const DENTAL_HOST = "finn-tannlege.localhost";
 /** BASE_URL's port in the output, whatever port the app got. */
 const SHOWN_PORT = "3100";
 
-/** An assistant's own browser string would be counted as traffic; this one is nobody's. */
+/**
+ * Nobody's browser string: the page views are counted as nobody's. The MCP calls below are still counted as fetched by
+ * an assistant (services/profile-ai-deliveries.ts), and written to the database once a minute.
+ */
 const UA = "ai-surfaces-contract";
 
 const SEEDED = {
@@ -239,6 +242,10 @@ export async function captureSurfaces({ port }: CaptureOptions): Promise<Surface
   const get = (p: string, headers: Record<string, string> = {}, host = RFB_HOST): Promise<Res> =>
     request(port, host, p, { headers: { Accept: "*/*", "User-Agent": UA, "Accept-Language": "nb", ...headers } });
 
+  // «How often have assistants fetched me», asked before this run fetches anybody (see UA).
+  const counted = `/api/marketplace/agents/${SEEDED.uteneier}/ai-sjekk`;
+  const countedAnswer = await get(counted);
+
   // ── MCP: handshake, lists, calls ──
   let id = 0;
   let sessionId = "";
@@ -297,7 +304,10 @@ export async function captureSurfaces({ port }: CaptureOptions): Promise<Surface
   for (const p of WELL_KNOWN) {
     add(`GET /.well-known/${p}`, await get(`/.well-known/${p}`).then((r) => [...headLines(r), ...bodyLines(r)]), { keepDates: /^mcp/.test(p) });
   }
-  for (const p of REST_GETS) add(`GET ${p}`, await get(p).then((r) => [...headLines(r), ...bodyLines(r)]));
+  for (const p of REST_GETS) {
+    const r = p === counted ? countedAnswer : await get(p);
+    add(`GET ${p}`, [...headLines(r), ...bodyLines(r)]);
+  }
   for (const body of [{ categories: ["vegetables"], limit: 5 }, { categories: ["honey"], lat: 60.79, lng: 10.69, maxDistanceKm: 80, limit: 5 }]) {
     const res = await request(port, RFB_HOST, "/api/marketplace/discover", { json: body, headers: { "User-Agent": UA } });
     add(`POST /api/marketplace/discover ${JSON.stringify(body)}`, [...headLines(res), ...bodyLines(res)]);

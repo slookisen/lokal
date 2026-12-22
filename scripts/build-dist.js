@@ -22,7 +22,9 @@
 //      src/**/*.json        -> dist/**       (other required .json, e.g. i18n/locales/*.json)
 //      src/webmcp/          -> dist/webmcp/  (the WebMCP browser scripts, served by their routes
 //                                             only while a site's switch is on: services/webmcp-flags.ts)
-// 3. Fails if a file the running app needs is missing.
+// 3. The 3D map's browser files are packed into dist/kart3d/ut/ (src/kart3d/build.js), served by their
+//    route only while a new page is on (services/rfb-kart-filer.ts).
+// 4. Fails if a file the running app needs is missing.
 
 "use strict";
 
@@ -30,6 +32,7 @@ const fs = require("fs");
 const path = require("path");
 const ts = require("typescript");
 const esbuild = require("esbuild");
+const { buildKart3d } = require("../src/kart3d/build.js");
 
 const root = path.resolve(__dirname, "..");
 const src = path.join(root, "src");
@@ -94,6 +97,9 @@ copyJson(src);
 fs.cpSync(publicSrc, path.join(dist, "public"), { recursive: true });
 // src/webmcp -> dist/webmcp: not under public/, so express.static never serves them.
 fs.cpSync(path.join(src, "webmcp"), path.join(dist, "webmcp"), { recursive: true });
+// The 3D map: packed here, so a copy an earlier run left in src/kart3d/ut never reaches the image.
+const map = buildKart3d(path.join(dist, "kart3d", "ut"));
+if (!map.entries.kart) fail("the 3D map has no entry file");
 
 const REQUIRED = [
   "index.js",
@@ -106,6 +112,7 @@ const REQUIRED = [
   "webmcp/webmcp.js",
   "webmcp/rfb-webmcp-sok.js",
   "webmcp/opplevagent-webmcp-sok.js",
+  "kart3d/ut/manifest.json",
   "services/offthread-stats-worker.js",
   "services/offsite-backup-worker.js",
 ];
