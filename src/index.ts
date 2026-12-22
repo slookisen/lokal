@@ -146,6 +146,7 @@ import stockCheckRoutes from "./routes/stock-check";
 import gardssalgClaimRoutes, { GARDSSALG_CLAIM_PATH_PREFIXES, gardssalgClaimHostGate } from "./routes/gardssalg-claim";
 import resendWebhookRoutes from "./routes/resend-webhook";
 import { createAgentplatformHostGate } from "./routes/agentplatform-site";
+import { rfbForhandsvisning } from "./middleware/rfb-forhandsvisning";
 import { googleConnectedAppsVerification } from "./routes/google-connected-apps";
 import adminAgentAuditRoutes from "./routes/admin-agent-audit";
 import adminVerifierReviewQueueRoutes from "./routes/admin-verifier-review-queue";
@@ -409,6 +410,12 @@ app.use(googleConnectedAppsVerification);
 // this host: no /api, /mcp, /a2a or /.well-known passes through; unknown
 // paths get the site's own 404. Other hosts fall straight through.
 app.use(createAgentplatformHostGate());
+
+// The secret preview of Rett fra Bonden's two new pages (A2A dev-request
+// 2026-12-22-rfb-nye-forsider-kjopere-og-produsenter, S5). Before analytics:
+// the address of the link holds the key. RFB_FORHANDSVISNING_KEY unset
+// (default) → every request passes through untouched.
+app.use(rfbForhandsvisning);
 
 // Analytics middleware (before routes, after security)
 app.use(analyticsService.middleware());

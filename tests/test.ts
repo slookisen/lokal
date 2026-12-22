@@ -57987,6 +57987,23 @@ runSerial(async () => {
   }
 });
 
+// The secret preview of the two new pages (same A2A dev-request, S5): no key, the link, the cookie, what the preview
+// shows while others get today's pages, and the end. Own :memory: database and loopback server; restores the switches.
+runSerial(async () => {
+  console.log("\n── The preview of the two new pages (Rett fra Bonden) ──");
+  try {
+    const { runRfbForhandsvisningTests } = require("../src/middleware/rfb-forhandsvisning.test") as typeof import("../src/middleware/rfb-forhandsvisning.test");
+    const r = await runRfbForhandsvisningTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-forhandsvisning: " + f);
+    console.log(`  rfb-forhandsvisning: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-forhandsvisning: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // WebMCP trial, Opplevagent (A2A dev-request 2026-12-21-webmcp-forsok-
 // leseverktoy-for-sok-paa-nettsidene, S3 + S4), behind OPPLEVAGENT_WEBMCP_ENABLED:
 // the shared module with Opplevagent's tool, the pages with the switch off and
