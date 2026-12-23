@@ -175,6 +175,10 @@ export async function runMergedDuplicateVisibilityTests(opts: { log?: boolean } 
     const agentInfo = async (id: string) =>
       (await invoke(a2aRpc, id, {}, { jsonrpc: "2.0", id: 1, method: "agent/info", params: { agentId: id } })).body;
 
+    const conversations = findRouteHandler(a2aRouter, "/api/conversations", "post");
+    const startConversation = (id: string) =>
+      invoke(conversations, id, {}, { sellerAgentId: id, queryText: "Har dere poteter i Oslo?" });
+
     const status = (h: Function) => async (id: string) => (await invoke(h, id)).status;
     const surfaces: Record<string, (id: string) => Promise<number>> = {
       card: status(rest.card), info: status(rest.info), vcard: status(rest.vcard), trust: status(rest.trust),
@@ -185,11 +189,12 @@ export async function runMergedDuplicateVisibilityTests(opts: { log?: boolean } 
         (await resources.get("producer-detail")!(new URL(`lokal://producers/${id}`)))?.contents?.[0]?.mimeType === "application/json" ? 200 : 404,
     };
 
-    // These two never looked at the by-id flag: an inactive profile that was
+    // These three never looked at the by-id flag: an inactive profile that was
     // not merged is served in both states.
     const flagless: Record<string, (id: string) => Promise<number>> = {
       a2a_info: async (id) => { const b = await agentInfo(id); return b?.result ? 200 : b?.error?.code === -32602 ? 404 : 599; },
       products: status(products),
+      conversations: async (id) => (await startConversation(id)).status,
     };
 
     for (const on of [false, true]) {
@@ -222,6 +227,9 @@ export async function runMergedDuplicateVisibilityTests(opts: { log?: boolean } 
       JSON.stringify(await agentInfo("no-such-agent")).replaceAll("no-such-agent", "X"),
       "body: a2a_info: same error as an unknown id",
     );
+    const rowsBefore = (db.prepare("SELECT COUNT(*) AS c FROM conversations").get() as { c: number }).c;
+    assertEq((await startConversation(MERGED_ID)).body, { success: false, error: "Agent ikke funnet" }, "body: conversations: 404 without the profile");
+    assertEq((db.prepare("SELECT COUNT(*) AS c FROM conversations").get() as { c: number }).c, rowsBefore, "conversations: nothing stored for a merged profile");
     assertEq((await invoke(products, MERGED_ID)).body, (await invoke(products, "no-such-agent")).body, "body: products: same 404 as an unknown id");
     assertEq((await invoke(rest.trust, MERGED_ID)).body, { success: false, error: "Agent ikke funnet" }, "body: trust: the route's 404");
     assertEq((await invoke(a2aCard, MERGED_ID)).body, { error: "Agent not found" }, "body: a2a_card: the route's 404");

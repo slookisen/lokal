@@ -1220,6 +1220,12 @@ router.post("/api/conversations", (req: Request, res: Response) => {
     res.status(400).json({ success: false, error: "Forespørselen ble avvist." });
     return;
   }
+  // A merged-away duplicate never answers: the seller's auto-reply carries the
+  // profile's content (agent-visibility.ts, isMergedDuplicate).
+  if (isMergedDuplicateId(getDb(), String(sellerAgentId))) {
+    res.status(404).json({ success: false, error: "Agent ikke funnet" });
+    return;
+  }
   const conversation = conversationService.startConversation({
     buyerAgentId, sellerAgentId, queryText,
     requestMeta, // (item 3) internal-traffic classification

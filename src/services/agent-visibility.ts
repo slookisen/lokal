@@ -469,8 +469,8 @@ export function hasProducerPage(
 //
 // One rule holds whatever the flag says (dev-request 2026-12-22-rfb-
 // sammenslatt-dublett-svarer-paa-info-og-card): a merged-away duplicate
-// (isMergedDuplicate) is served on no public by-id surface. A2A agent/info and
-// the catalog's product list apply only that rule.
+// (isMergedDuplicate) is served on no public by-id surface. A2A agent/info,
+// POST /api/conversations and the catalog's product list apply only that rule.
 // S2c-2 adds the owner's visibility choice (see the end of this file).
 //
 // Deliberate deviation: lokal_info passes `allowCatalogHidden` because the
