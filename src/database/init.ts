@@ -5643,6 +5643,21 @@ function initSchema(db: Database.Database): void {
     console.error("Migration deactivate_debio_delete_norsk_gardsmat_v1 failed:", err);
   }
 
+  // ─── A2A dev-request 2026-12-22-rfb-nye-forsider-kjopere-og-produsenter ──
+  // The positions searches left in the log, the conversations and the tasks
+  // are cleared, once (services/stored-positions.ts). Nothing else in the rows
+  // changes. A failure is logged and tried again at the next start.
+  try {
+    if (!db.prepare("SELECT 1 FROM migrations WHERE name = 'clear_stored_search_positions_v1'").get()) {
+      const { clearStoredPositions } = require("../services/stored-positions") as typeof import("../services/stored-positions");
+      const changed = clearStoredPositions(db);
+      db.prepare("INSERT INTO migrations (name) VALUES ('clear_stored_search_positions_v1')").run();
+      if (Object.values(changed).some(Boolean)) console.log(`Migration clear_stored_search_positions_v1: rows changed ${JSON.stringify(changed)}`);
+    }
+  } catch (err) {
+    console.error("Migration clear_stored_search_positions_v1 failed:", err);
+  }
+
   // ─── dev-request 2026-07-06-rfb-salgskanal-kategorier (datamodel slice) ──
   // "Salgskanal" (sales-channel) grouping: browsable-by-how-you-buy, distinct
   // from product categories (vegetables/fruit/...) and umbrella orgs

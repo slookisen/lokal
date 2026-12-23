@@ -7,6 +7,7 @@
  *   p1  the functions alone
  *   p2  what is stored: no position in the log, whoever writes
  *   p3  what is shown of rows stored before: every open reader
+ *   p4  the one-time clean-up of what was stored before (services/stored-positions.ts)
  */
 import http from "http";
 import Database from "better-sqlite3";
@@ -120,6 +121,29 @@ export async function runPublicRecordTests(): Promise<Summary> {
       ok(status === 200 && text.includes(has), `p3: ${name}: answers with the row`, [status, text.slice(0, 300)]);
       ok(!leak, `p3: ${name}: nothing of the asker`, leak && text.slice(Math.max(0, leak.index - 160), leak.index + 60));
     }
+
+    // ── p4 ──
+    const { clearStoredPositions } = require("../services/stored-positions") as typeof import("../services/stored-positions");
+    const all = () => ["interactions", "conversations", "messages", "tasks"].map((table) => db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all() as Array<Record<string, unknown>>);
+    db.prepare("INSERT INTO interactions (id, type, query, metadata, created_at) VALUES ('old-2', 'search', 'ost i Voss', '{\"note\":\"latin\",\"latest\":1}', ?)").run(now);
+    db.prepare("INSERT INTO interactions (id, type, query, metadata, created_at) VALUES ('old-3', 'search', 'x', '{\"lat\":59.9', ?)").run(now);
+    db.prepare("UPDATE agents SET lat = ?, lng = ? WHERE id = 'pr-gard'").run(LAT, LNG);
+    const was = all();
+    const cleared = clearStoredPositions(db as any);
+    const is = all();
+    same(cleared, { interactions: 2, conversations: 1, messages: 1, tasks: 1 }, "p4a: only the rows that hold a position are changed");
+    ok(!/59\.9|10\.75/.test(JSON.stringify(is)), "p4b: no position is left, a cut row included", /.{120}(?:59\.9|10\.75)/.exec(JSON.stringify(is))?.[0]);
+    const without = (rows: typeof was, columns: string[]) => rows.map((table) => table.map((row) => Object.fromEntries(Object.entries(row).filter(([key]) => !columns.includes(key)))));
+    const touched = ["query", "metadata", "query_text", "content", "params"];
+    same(without(is, touched), without(was, touched), "p4c: no row is lost, and nothing else in them is changed");
+    ok(JSON.stringify(is[2]).includes("Secret/1.0") && JSON.stringify(is[3]).includes(MAIL) && JSON.stringify(is[1]).includes("honey"), "p4d: the words of a search and our own traffic class are as they were");
+    same(db.prepare("SELECT lat, lng FROM agents WHERE id = 'pr-gard'").get(), { lat: LAT, lng: LNG }, "p4e: a producer's own position is left alone");
+    same(clearStoredPositions(db as any), { interactions: 0, conversations: 0, messages: 0, tasks: 0 }, "p4f: a second run finds nothing");
+    ok(!!db.prepare("SELECT 1 FROM migrations WHERE name = 'clear_stored_search_positions_v1'").get(), "p4g: it is run once, when the database is opened");
+    const { marketplaceRegistry } = require("../services/marketplace-registry") as typeof import("../services/marketplace-registry");
+    const made = marketplaceRegistry.createTask("message/send", { message: { parts: [{ kind: "data", data: parsed }] } });
+    const params = (db.prepare("SELECT params FROM tasks WHERE id = ?").get(made.id) as { params: string }).params;
+    ok(params.includes("honey") && !/59\.9|10\.75/.test(params), "p4h: a new task is stored without the position", params);
   } catch (e) {
     ok(false, "the public-record tests threw", (e as Error).stack);
   } finally {

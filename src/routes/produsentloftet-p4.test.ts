@@ -737,7 +737,7 @@ export async function runProdusentloftetP4Tests(opts: { log?: boolean } = {}): P
       page.el("btnFind").click();
       await settle();
       const panel = page.el("aiSjekkSlot").innerHTML;
-      ok(panel.includes(">AI-assistenter får ikke vite noe om $&amp; &lt;b&gt;Gård&lt;/b&gt; nå. Er det din profil, kan du endre det under «Mine valg» når du er logget inn.</p>") && !panel.includes("Prøv igjen"),
+      ok(panel.includes(">AI-assistenter får ikke kortet til $&amp; &lt;b&gt;Gård&lt;/b&gt; fra oss nå. Enten er det slått av under «Mine valg», eller så er profilen ny og ikke gjennomgått ennå.</p>") && !panel.includes("Prøv igjen"),
         `s-31: 404 from the check: the page says so, with the name as text (${panel})`);
       same(page.context.aiSjekkClaimSource(bare, "organic"), "organic", "s-31b: 404: no card was shown, so a take-over is not counted as the check");
     }

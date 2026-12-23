@@ -3,7 +3,7 @@
 // the still picture, and flies to the farm on the map. It holds no words: they come from the page's #p2-tekst.
 import { calm, fit, later, narrow, storePause, storedPause } from "./felles.js";
 import { setUpFilm } from "./film.js";
-import { readCard } from "./kortet.js";
+import { noCardText, readCard } from "./kortet.js";
 import { report } from "./maaling.js";
 import { choose } from "./navn.js";
 import { oneAtATime } from "./vente.js";
@@ -83,8 +83,7 @@ function wayOn(name) {
 async function openCard({ id, name }, current, mine) {
   const { ok, status, json } = await ask(adresser.sjekk.replace("{id}", encodeURIComponent(id)), mine);
   if (!current()) return;
-  // 404: AI assistants get no card for this profile. Trying again would not help, so the page says what is so.
-  if (!ok) { message.textContent = status === 404 && name ? fill(T.noCard, { navn: name }) : T.cardFailed; return; }
+  if (!ok) { message.textContent = noCardText(T, status, name); return; }
   showCard(json);
 }
 const openMatch = (match) => busy((current, mine) => openCard(match, current, mine), () => { message.textContent = T.cardFailed; });
