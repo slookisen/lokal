@@ -19,13 +19,17 @@
  */
 import { redactPII } from "./pii-redact";
 
-const POSITION_KEY = /^(?:lat|lng|lon|long|latitude|longitude|coords|coordinates|position|geo)$/i;
+const POSITION_KEY = /^(?:(?:user_?)?(?:lat|lng|lon|long|latitude|longitude)|lat_?(?:lng|lon|long)|coords|coordinates|position|geo|center|centre|near)$/i;
+/** A number, or two of them, and nothing else. */
+const NUMBERS_ONLY = /^\s*-?\d+(?:[.,]\d+)?(?:\s*[,; ]\s*-?\d+(?:\.\d+)?)?\s*$/;
+/** «60.7912, 11.0634» in a sentence: two numbers in a row with three decimals or more, so no price. */
+const TYPED_POSITION = /-?\d{1,3}\.\d{3,}\s*[,; ]\s*-?\d{1,3}\.\d{3,}/g;
 
 const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 
-/** Keys that hold a number, a list of numbers, or an object: `position: "daglig leder"` is not a place on the map. */
+/** Such a key with a number, numbers as text, a list or an object: `position: "daglig leder"` and `near: "Voss"` are no place on the map. */
 const holdsPosition = (key: string, value: unknown): boolean =>
-  POSITION_KEY.test(key) && (typeof value === "number" || (typeof value === "string" && /^\s*-?\d+(?:[.,]\d+)?/.test(value)) || (!!value && typeof value === "object"));
+  POSITION_KEY.test(key) && (typeof value === "number" || (typeof value === "string" && NUMBERS_ONLY.test(value)) || (!!value && typeof value === "object"));
 
 /** `value` without any position, at every depth. An object with nothing else in it goes with it. The same value when there is none. */
 export function withoutPosition<T>(value: T): T {
@@ -62,7 +66,7 @@ export function withoutPositionText<T extends string | null | undefined>(text: T
 }
 
 /** A text the asker wrote, as everyone may read it. */
-export const publicText = (text: string): string => redactPII(withoutPositionText(text));
+export const publicText = (text: string): string => redactPII(withoutPositionText(text).replace(TYPED_POSITION, "[skjult posisjon]"));
 
 /** Every text in `value`, as everyone may read it, and no position. */
 function publicValue<T>(value: T): T {
@@ -74,9 +78,15 @@ function publicValue<T>(value: T): T {
 
 type Row = Record<string, any>;
 
+/** The keys of a log row's metadata that hold what the asker sent. The others are ours, ids among them. */
+const ASKED_KEYS = ["parsed", "parsedQuery", "query"];
+
 /** A row of the interaction log, as everyone may read it. */
 export function publicInteraction<T extends Row>(row: T): T {
-  const shown: Row = { ...row, metadata: withoutPosition(row.metadata) };
+  const metadata = withoutPosition(row.metadata);
+  const shown: Row = { ...row, metadata: isObject(metadata)
+    ? Object.fromEntries(Object.entries(metadata).map(([key, held]) => [key, ASKED_KEYS.includes(key) ? publicValue(held) : held]))
+    : metadata };
   if (typeof row.query === "string") shown.query = publicText(row.query);
   return shown as T;
 }
@@ -114,8 +124,25 @@ export function publicConversation<T extends Row>(conversation: T): T {
   return shown as T;
 }
 
-/** An A2A task, as anyone with its id may read it: `params` is what the asker sent; the result is our own answer. */
+/**
+ * An answer as it is stored: how far each producer is from the asker, and what
+ * follows from it (the score, the reasons), is for the asker alone. Three such
+ * distances give the position back. The producers and their order stay.
+ */
+export function withoutDistances<T>(result: T): T {
+  if (!isObject(result) || !Array.isArray(result.agents)) return result;
+  const agents = result.agents.map((row) => {
+    if (!isObject(row)) return row;
+    const { relevanceScore: _score, matchReasons: _reasons, ...rest } = row;
+    if (!isObject(rest.agent) || !isObject(rest.agent.location)) return rest;
+    const { distanceKm: _km, distanceLabel: _label, ...location } = rest.agent.location;
+    return { ...rest, agent: { ...rest.agent, location } };
+  });
+  return { ...result, agents } as T;
+}
+
+/** An A2A task, as anyone with its id may read it: `params` is what the asker sent, the result is our answer. */
 export function publicTask<T extends Row | null>(task: T): T {
-  if (!task || !("params" in task) || !task.params) return task;
-  return { ...task, params: publicValue(withoutPosition(task.params)) } as T;
+  if (!task || !("params" in task)) return task;
+  return { ...task, params: publicValue(withoutPosition(task.params)), result: withoutDistances(task.result) } as T;
 }
