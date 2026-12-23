@@ -8,7 +8,13 @@
 # The sweep compares main's head with prod's /health.git_sha and, when main is
 # strictly ahead (compare status `ahead`) for longer than the grace period in
 # scripts/deploy-drift.js (GRACE_MINUTES = 10), with no fly-deploy run underway
-# or already done for that sha, dispatches fly-deploy.yml on main.
+# and none for that sha, dispatches fly-deploy.yml on main.
+# A run that only waited for a deploy window is green too, so the sweep reads
+# the jobs of the runs: Deploy step skipped = waited; unknown = counts as done.
+# If main's head has only waited, a window is open (20 min after a window hour
+# until the next one, never 06:30-12:20 UTC) and since that hour there is no
+# scheduled run, no deploy and no earlier catch-up, it dispatches ONE catch-up
+# (input window_catchup=true), which fly-deploy.yml judges like a scheduled run.
 # workflow_dispatch is the documented exception that GITHUB_TOKEN may trigger.
 # Never deploys backwards: behind/diverged → no-op.
 #
@@ -23,7 +29,8 @@
 #     POLL_SECONDS (60 s), for at most MAX_WAIT_MINUTES (18), while main is
 #     ahead but within grace or (for ≤ AUTO_MERGE_WAIT_MINUTES = 7) while prod
 #     == main and an auto-merge PR is still open; it stops at the first
-#     `dispatch` (dispatched once, exactly as before) or any terminal no-op. So
+#     `dispatch` (dispatched once) or any terminal no-op. It also waits for a
+#     deploy window that opens within the same budget. So
 #     a merge that lands outside the gate window is dispatched ~GRACE + 1 min
 #     after it lands, without depending on cron. Logic: shouldKeepWaiting().
 #   - schedule (*/5) — backstop only; GitHub drops most scheduled runs (≈3/day
@@ -31,22 +38,25 @@
 #   - workflow_dispatch — manual, evaluates once.
 # No redeploy loop: a fly-deploy run the sweep dispatched completing triggers
 # the sweep again, which then sees prod == main (exit) or a completed deploy run
-# for main's head (terminal no-op, never redispatched). The sweep does not list
-# itself as a workflow_run source.
+# for main's head (terminal no-op, never redispatched). If that run only waited,
+# at most one catch-up follows per window; a catch-up that skipped its deploy is
+# not repeated until the next window. The sweep does not list itself as a
+# workflow_run source.
 # Concurrency: one group, no cancel-in-progress — GitHub keeps one running and
 # one pending run, extra events coalesce. A waiting run never blocks a needed
 # dispatch: it re-reads main each poll and dispatches itself once grace passes;
 # the pending run re-checks fresh state when it starts.
 #
-# Rollbacks: if main's head was ever deployed (push or workflow_dispatch run
-# of fly-deploy.yml, any conclusion) and prod still reports an older commit,
+# Rollbacks: if main's head was ever deployed (any run of fly-deploy.yml whose
+# Deploy step ran, any conclusion) and prod still reports an older commit,
 # the sweep assumes a failure or a Fly-level rollback (`fly releases rollback`
 # / `fly deploy --image`) and only warns — it never redeploys over it.
 # Pause switch: set repo variable DEPLOY_DRIFT_SWEEP_DISABLED=true (Settings →
 # Variables → Actions) and the sweep exits without calling any API, for every
 # trigger; delete the variable or set it to anything else to resume.
 # Decision logic + tests: scripts/deploy-drift.js, tests/deploy-drift.test.ts.
-# dev-request 2026-11-16-fleet-gate-dispatch-sen-automerge.
+# dev-requests 2026-11-16-fleet-gate-dispatch-sen-automerge,
+# 2026-12-22-deploy-drift-sweep-venter-leses-som-utfort.
 
 name: Deploy drift sweep
 
@@ -100,6 +110,7 @@ jobs:
             const path = require('path');
             const {
               decideDeployDrift, parseHealth, countPendingAutoMerge, shouldKeepWaiting,
+              deriveDeployState, runsCompleteSince, runsNeedingDeployState,
               GRACE_MINUTES, POLL_SECONDS,
             } = require(path.join(process.env.GITHUB_WORKSPACE, 'scripts', 'deploy-drift.js'));
             const { owner, repo } = context.repo;
@@ -154,31 +165,53 @@ jobs:
                 }
               }
 
+              const now = new Date();
               let runs = [];
+              let headRunsComplete = false;
+              let completeSince = Infinity;
               if (needsMore) {
                 const runsById = new Map();
                 const listRuns = async (params) => {
                   const { data } = await github.rest.actions.listWorkflowRuns({
-                    owner, repo, workflow_id: 'fly-deploy.yml', per_page: 50, ...params,
+                    owner, repo, workflow_id: 'fly-deploy.yml', per_page: 100, ...params,
                   });
                   for (const r of data.workflow_runs) runsById.set(r.id, r);
+                  return runsCompleteSince(data);
                 };
                 try {
-                  await listRuns({ branch: 'main' });
-                  await listRuns({ head_sha: mainSha });
+                  // Schedule and push deploys run on main; a dispatch may use another ref.
+                  completeSince = Math.max(
+                    await listRuns({ branch: 'main' }),
+                    await listRuns({ event: 'workflow_dispatch' }),
+                  );
+                  headRunsComplete = (await listRuns({ head_sha: mainSha })) === 0;
                 } catch (e) {
                   await bail('listWorkflowRuns(fly-deploy.yml)', e);
                   return { failed: true };
                 }
                 runs = [...runsById.values()].map((r) => ({
-                  event: r.event, status: r.status, conclusion: r.conclusion,
-                  head_sha: r.head_sha, updated_at: r.updated_at,
+                  id: r.id, event: r.event, status: r.status, conclusion: r.conclusion,
+                  head_sha: r.head_sha, display_title: r.display_title,
+                  created_at: r.created_at, run_started_at: r.run_started_at, updated_at: r.updated_at,
                 }));
+                // Waited or deployed? A failed lookup is 'unknown', which counts as deployed.
+                for (const r of runsNeedingDeployState(runs, mainSha, now)) {
+                  try {
+                    const { data } = await github.rest.actions.listJobsForWorkflowRun({
+                      owner, repo, run_id: r.id, filter: 'all', per_page: 100,
+                    });
+                    r.deploy_state = deriveDeployState(data);
+                  } catch (e) {
+                    r.deploy_state = 'unknown';
+                    core.warning(`jobs of fly-deploy run ${r.id} unavailable: ${e.message}`);
+                  }
+                }
               }
 
               return {
                 decision: decideDeployDrift({
-                  mainSha, mainCommittedAt, health, compareStatus, runs, now: new Date(),
+                  mainSha, mainCommittedAt, health, compareStatus, runs, now,
+                  headRunsComplete, runsCompleteSince: completeSince,
                 }),
               };
             };
@@ -214,6 +247,7 @@ jobs:
               try {
                 await github.rest.actions.createWorkflowDispatch({
                   owner, repo, workflow_id: 'fly-deploy.yml', ref: 'main',
+                  ...(decision.code === 'dispatch_catchup' ? { inputs: { window_catchup: 'true' } } : {}),
                 });
               } catch (e) {
                 const msg = `Deploy drift sweep: wanted to dispatch but createWorkflowDispatch failed: ${e.message}`;
