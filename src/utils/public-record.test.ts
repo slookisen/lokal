@@ -7,6 +7,7 @@
  *   p1  the functions alone
  *   p2  what is stored: no position in the log, whoever writes
  *   p3  what is shown of rows stored before: every open reader
+ *   p5  an A2A search near a position, all the way
  */
 import http from "http";
 import Database from "better-sqlite3";
@@ -17,7 +18,7 @@ const LAT = 59.91234, LNG = 10.75678;
 const BROWSER = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Secret/1.0";
 const MAIL = "kari@example.org", PHONE = "91234567";
 /** Nothing of the asker: the position to any precision that means a place, the browser, the e-mail address, the phone number. */
-const LEAK = /59\.9|10\.75|Mozilla|Secret\/|kari@example\.org|91234567/;
+const LEAK = /59\.9|10\.75|Mozilla|Secret\/|kari@example\.org|91234567(?!-)|77\.123456|near-gard/;
 
 export async function runPublicRecordTests(): Promise<Summary> {
   const failures: string[] = [];
@@ -49,6 +50,25 @@ export async function runPublicRecordTests(): Promise<Summary> {
     const seller = { senderRole: "seller", content: `Ring ${PHONE}`, metadata: { ua: "x" } };
     ok(record.publicMessage(seller) === seller, "p1g: a seller's message is the producer's own");
 
+    same(record.withoutPosition({ near: "59.91234,10.75678", user_lat: LAT, latlng: [LAT, LNG], location: [LAT, LNG], bbox: [[59, 10], [60, 11]], center: { x: 1, y: 2 }, radius: 30 }), { radius: 30 }, "p1h: the other ways to write one");
+    const words = { near: ["Voss", "Bergen"], center: { name: "sentrum" }, position: "3 dager i uka", location: { city: "Voss" } };
+    ok(record.withoutPosition(words) === words, "p1i: words under such a key are kept");
+    same(["honning nær 59.91234, 10.75678 i dag", "lat 59,91234 lng 10,75678", "59.91234 N, 10.75678 E"].map(record.publicText), ["honning nær [skjult posisjon] i dag", "lat [skjult posisjon]", "[skjult posisjon] E"], "p1j: typed in a sentence: hidden");
+    const prices = ["49.90, 59.90 eller 12.500, 15.000 kr", "0.750, 0.500 l", "12.2026, 01.2027", "org.nr. 938.635.676, 912.345.678", "60 kg, 11 kasser"];
+    same(prices.map(record.publicText), prices, "p1k: prices, volumes, dates and organisation numbers are not");
+    same(record.withoutPosition({ message: { text: JSON.stringify(parsed) } }), { message: { text: JSON.stringify({ categories: ["honey"], maxDistanceKm: 30 }) } }, "p1l: a structured query sent as text");
+    const ids = ["near-gard", "pr-gard"];
+    same(record.withoutAskersPlace({ query: "ost", metadata: { parsed }, matchedAgentIds: ids, resultCount: 2 }), { query: "ost", metadata: { parsed: { categories: ["honey"], maxDistanceKm: 30 } }, matchedAgentIds: [], resultCount: 2 }, "p1m: near a position: how many matched, not which, for they come nearest first");
+    same(record.withoutAskersPlace({ query: "ost", metadata: { parsed: {} }, matchedAgentIds: ids }).matchedAgentIds, ids, "p1n: any other search keeps them");
+    // The asker decides the length (1 MB in A2A): the work must grow with it, not with its square. Squared, each of these takes minutes.
+    const MB = 1_000_000;
+    for (const [name, text] of [["dots", "a.".repeat(MB / 2)], ["a number and spaces", `1${" ".repeat(MB)}x`], ["a latitude and spaces", `59.912${" ".repeat(MB)}`], ["digits", "9".repeat(MB)], ["latitudes", "59.912 ".repeat(MB / 7)], ["an address without an end", `a@${"a.".repeat(MB / 2)}1`], ["addresses", "a@a.".repeat(MB / 4)], ["broken JSON", `{"lat" ${" ".repeat(MB)}`], ["broken JSON, many keys", `{${"\"lat\"  ".repeat(MB / 7)}`]] as const) {
+      const from = Date.now();
+      record.publicText(text);
+      record.withoutPosition({ near: text, message: { text } });
+      ok(Date.now() - from < 4000, `p1o: 1 MB of ${name} is read at once`, Date.now() - from);
+    }
+
     // ── p2 ──
     const db = new Database(":memory:");
     db.pragma("foreign_keys = ON");
@@ -56,9 +76,10 @@ export async function runPublicRecordTests(): Promise<Summary> {
     __initSchemaForTesting(db as any);
     db.prepare("INSERT INTO agents (id, name, description, provider, contact_email, url, role, api_key, city, is_active) VALUES ('pr-gard', 'Test Gård', 'Honning', 'x', 'x@example.org', 'https://a.example', 'producer', 'pr-key', 'Voss', 1)").run();
     interactionLogger.on("interaction", hear);
-    interactionLogger.log("search", { query: `ost ${MAIL}`, metadata: { parsed, geoSource: "browser" } });
-    interactionLogger.log("discover", { query: JSON.stringify(parsed), metadata: { query: parsed } });
-    const rows = db.prepare("SELECT query, metadata FROM interactions ORDER BY rowid DESC LIMIT 2").all() as Array<{ query: string; metadata: string }>;
+    interactionLogger.log("search", { query: `ost ${MAIL}`, metadata: { parsed, geoSource: "browser" }, matchedAgentIds: ids, resultCount: 2 });
+    interactionLogger.log("discover", { query: JSON.stringify(parsed), metadata: { query: parsed }, matchedAgentIds: ids, resultCount: 2 });
+    const rows = db.prepare("SELECT query, metadata, matched_agent_ids AS ids, result_count AS n FROM interactions ORDER BY rowid DESC LIMIT 2").all() as Array<{ query: string; metadata: string; ids: string; n: number }>;
+    ok(rows.every((r) => r.ids === "[]" && r.n === 2), "p2d: how many producers matched near it, not which", rows);
     ok(rows.length === 2 && rows.every((r) => !/59\.9|10\.75/.test(r.query + r.metadata)) && rows.some((r) => r.metadata.includes('"geoSource":"browser"')), "p2a: the log keeps that a position was given, never the position", rows);
     ok(live.length === 2 && !live.some((line) => LEAK.test(line)), "p2b: nor does the live event", live);
     const started = conversationService.startConversation({ sellerAgentId: "pr-gard", queryText: JSON.stringify(parsed), source: "a2a", autoRespond: false });
@@ -69,15 +90,17 @@ export async function runPublicRecordTests(): Promise<Summary> {
     const structured = JSON.stringify(parsed);
     const task = "11111111-2222-4333-8444-555555555555", conv = "66666666-2222-4333-8444-555555555555", conv2 = "77777777-2222-4333-8444-555555555555";
     const now = new Date().toISOString();
-    db.prepare("INSERT INTO tasks (id, method, params, status, created_at, updated_at) VALUES (?, 'message/send', ?, 'completed', ?, ?)")
-      .run(task, JSON.stringify({ message: { parts: [{ kind: "text", text: `ost, svar til ${MAIL}` }, { kind: "data", data: parsed }] } }), now, now);
+    db.prepare("INSERT INTO tasks (id, method, result, params, status, created_at, updated_at) VALUES (?, 'message/send', ?, ?, 'completed', ?, ?)")
+      .run(task, JSON.stringify({ type: "discovery", count: 1, agents: [{ agent: { id: "near-gard", location: { distanceKm: 77.123456 } }, matchReasons: ["77.123456 km unna"] }] }), JSON.stringify({ message: { parts: [{ kind: "text", text: `ost, svar til ${MAIL}` }, { kind: "data", data: parsed }] } }), now, now);
     const addConv = db.prepare("INSERT INTO conversations (id, seller_agent_id, status, query_text, task_id, source, created_at, updated_at) VALUES (?, ?, 'open', ?, ?, 'web', ?, ?)");
     const addMsg = db.prepare("INSERT INTO messages (id, conversation_id, sender_role, content, message_type, metadata, created_at) VALUES (?, ?, 'system', ?, 'info', ?, ?)");
     for (const [id, asked] of [[conv, structured], [conv2, `ost, ring ${PHONE} eller ${MAIL}`]] as const) {
       addConv.run(id, "pr-gard", asked, task, now, now);
       addMsg.run(`m-${id}`, id, `Søk: "${asked}" → Match: Test Gård (Voss).`, JSON.stringify({ queryText: asked, source: "web", ua: BROWSER }), now);
     }
-    db.prepare("INSERT INTO interactions (id, type, query, metadata, created_at) VALUES ('old-1', 'search', ?, ?, ?)").run(structured, JSON.stringify({ parsedQuery: parsed, method: "message/send" }), now);
+    const oldLog = db.prepare("INSERT INTO interactions (id, type, query, metadata, matched_agent_ids, created_at) VALUES (?, 'search', ?, ?, ?, ?)");
+    oldLog.run("old-1", structured, JSON.stringify({ parsedQuery: { ...parsed, note: `ring ${PHONE} eller ${MAIL}` }, method: "message/send", taskId: "91234567-2222-4333-8444-555555555555" }), JSON.stringify(ids), now);
+    oldLog.run("old-2", "ost", JSON.stringify({ parsedQuery: { categories: ["cheese"] } }), JSON.stringify(["far-gard"]), now);
 
     const express = require("express") as typeof import("express");
     const app = express();
@@ -103,6 +126,8 @@ export async function runPublicRecordTests(): Promise<Summary> {
     });
     for (const [name, method, url, body, has] of [
       ["the log", "GET", "/api/interactions?limit=50", undefined, "old-1"],
+      ["the log, an id that looks like a phone number", "GET", "/api/interactions?limit=50", undefined, "91234567-2222-4333-8444-555555555555"],
+      ["the log, a search without a position", "GET", "/api/interactions?limit=50", undefined, "far-gard"],
       ["the log's numbers", "GET", "/api/interactions/stats", undefined, "topSearches"],
       ["the conversations", "GET", "/api/conversations?limit=50", undefined, conv],
       ["one conversation, structured", "GET", `/api/conversations/${conv}`, undefined, conv],
@@ -112,7 +137,7 @@ export async function runPublicRecordTests(): Promise<Summary> {
       ["a conversation's page, text", "GET", `/samtale/${conv2}`, undefined, "[skjult e-post]"],
       ["the replay, structured", "POST", `/api/ag-ui/conversation/${conv}/run`, {}, "StateSnapshot"],
       ["the replay, text", "POST", `/api/ag-ui/conversation/${conv2}/run`, {}, "StateSnapshot"],
-      ["a task by its id", "POST", "/a2a", { jsonrpc: "2.0", id: 1, method: "tasks/get", params: { taskId: task } }, "honey"],
+      ["a task by its id", "POST", "/a2a", { jsonrpc: "2.0", id: 1, method: "tasks/get", params: { taskId: task } }, '"result":{"type":"discovery","count":1}'],
       ["the tasks", "POST", "/a2a", { jsonrpc: "2.0", id: 1, method: "tasks/list", params: {} }, task],
     ] as Array<[string, string, string, unknown, string]>) {
       const { status, text } = await read(method, url, body);
@@ -120,6 +145,17 @@ export async function runPublicRecordTests(): Promise<Summary> {
       ok(status === 200 && text.includes(has), `p3: ${name}: answers with the row`, [status, text.slice(0, 300)]);
       ok(!leak, `p3: ${name}: nothing of the asker`, leak && text.slice(Math.max(0, leak.index - 160), leak.index + 60));
     }
+
+    // ── p5: a structured A2A search near a position, from the question to what a stranger reads ──
+    db.prepare("INSERT INTO agents (id, name, description, provider, contact_email, url, role, api_key, city, lat, lng, geo_precision, categories, is_active) VALUES ('near-gard', 'Nær Gård', 'Honning', 'x', 'y@example.org', 'https://b.example', 'producer', 'pr-key2', 'Oslo', 59.95, 10.70, 'address', '[\"honey\"]', 1)").run();
+    const send = { jsonrpc: "2.0", id: 1, method: "message/send", params: { message: { role: "user", parts: [{ kind: "data", data: parsed }] } } };
+    const reply = JSON.parse((await read("POST", "/a2a", send)).text).result;
+    const own = JSON.stringify(reply.artifacts);
+    ok(own.includes("near-gard") && own.includes("distanceKm"), "p5a: the asker gets the producers and how far they are", own.slice(0, 400));
+    const seen = JSON.parse((await read("POST", "/a2a", { jsonrpc: "2.0", id: 2, method: "tasks/get", params: { id: reply.task.id } })).text).result.task;
+    ok(seen.status?.state === "completed" && !("params" in seen) && JSON.stringify(seen.result) === '{"type":"discovery","count":1}', "p5b: a stranger with the task's id gets how it went and how many", seen);
+    const stored = JSON.stringify([db.prepare("SELECT * FROM tasks WHERE id = ?").get(reply.task.id), db.prepare("SELECT * FROM interactions WHERE type = 'search' AND metadata LIKE ?").all(`%${reply.task.id}%`)]);
+    ok(!/59\.9|10\.75|distanceKm|near-gard/.test(stored) && stored.includes("honey"), "p5c: and no more than that is stored", stored);
   } catch (e) {
     ok(false, "the public-record tests threw", (e as Error).stack);
   } finally {

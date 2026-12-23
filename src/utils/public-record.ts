@@ -6,11 +6,12 @@
  * asker's browser string for our own traffic classes. /api/interactions,
  * /api/live, /api/conversations, the AG-UI streams and tasks/get are open to
  * everyone, so neither belongs there, nor an e-mail address or a phone number
- * the asker wrote.
+ * the asker wrote. Nor do the producers a search near a position matched: they
+ * come nearest first, and that order alone gives the place back.
  *
  * Two uses:
- *  - when a search is stored: withoutPosition / withoutPositionText, so no
- *    position is written to the log;
+ *  - when a search is stored: withoutPosition / withoutPositionText /
+ *    withoutAskersPlace, so no position is written to the log;
  *  - when a row is shown: publicInteraction / publicMessage /
  *    publicConversation / publicTask, which also cover rows stored before.
  *
@@ -19,16 +20,28 @@
  */
 import { redactPII } from "./pii-redact";
 
-const POSITION_KEY = /^(?:lat|lng|lon|long|latitude|longitude|coords|coordinates|position|geo)$/i;
+const POSITION_KEY = /^(?:(?:user_?)?(?:lat|lng|lon|long|latitude|longitude)|lat_?(?:lng|lon|long)|coords|coordinates|position|location|origin|center|centre|near|point|geo|gps|bbox)$/i;
+/** A number as text, or two of them. Every repeat has a limit: the asker decides how long the text is. */
+const NUMBERS_ONLY = /^\s{0,3}-?\d{1,4}(?:[.,]\d{1,20})?(?:\s{0,3}[,; ]\s{0,3}-?\d{1,4}(?:\.\d{1,20})?)?\s{0,3}$/;
+/** «60.7912, 11.0634» in a sentence: a latitude and a longitude in Norway, with three decimals or more. */
+const TYPED_POSITION = /(?<![\d.,])(?:5[7-9]|6\d|7[01])[.,]\d{3,15}[^\d\n]{1,12}(?:[4-9]|[12]\d|3[01])[.,]\d{3,15}(?!\d)/g;
 
 const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 
-/** Keys that hold a number, a list of numbers, or an object: `position: "daglig leder"` is not a place on the map. */
-const holdsPosition = (key: string, value: unknown): boolean =>
-  POSITION_KEY.test(key) && (typeof value === "number" || (typeof value === "string" && /^\s*-?\d+(?:[.,]\d+)?/.test(value)) || (!!value && typeof value === "object"));
+/** A number, or a list or an object with nothing but numbers in it. */
+const onlyNumbers = (value: unknown): boolean => {
+  if (typeof value === "number") return true;
+  if (typeof value === "string") return NUMBERS_ONLY.test(value);
+  const held = value && typeof value === "object" ? Object.values(value) : [];
+  return held.length > 0 && held.every(onlyNumbers);
+};
+
+/** `position: "daglig leder"` and `near: "Voss"` are no place on the map. */
+const holdsPosition = (key: string, value: unknown): boolean => POSITION_KEY.test(key) && onlyNumbers(value);
 
 /** `value` without any position, at every depth. An object with nothing else in it goes with it. The same value when there is none. */
 export function withoutPosition<T>(value: T): T {
+  if (typeof value === "string") return withoutPositionText(value) as T;
   if (Array.isArray(value)) {
     const items = value.map((item) => withoutPosition(item));
     return (items.some((item, i) => item !== value[i]) ? items : value) as T;
@@ -61,10 +74,17 @@ export function withoutPositionText<T extends string | null | undefined>(text: T
   }
 }
 
-/** A text the asker wrote, as everyone may read it. */
-export const publicText = (text: string): string => redactPII(withoutPositionText(text));
+/** A log row without the asker's position. When there was one, only the number of producers that matched stays (`resultCount`). */
+export function withoutAskersPlace<T extends { query?: any; metadata?: any; matchedAgentIds?: string[] }>(row: T): T {
+  const query = withoutPositionText(row.query);
+  const metadata = withoutPosition(row.metadata);
+  return query === row.query && metadata === row.metadata ? row : { ...row, query, metadata, matchedAgentIds: [] };
+}
 
-/** Every text in `value`, as everyone may read it, and no position. */
+/** A text the asker wrote, as everyone may read it. */
+export const publicText = (text: string): string => redactPII(withoutPositionText(text).replace(TYPED_POSITION, "[skjult posisjon]"));
+
+/** Every text in `value`, as everyone may read it. */
 function publicValue<T>(value: T): T {
   if (typeof value === "string") return publicText(value) as T;
   if (Array.isArray(value)) return value.map((item) => publicValue(item)) as T;
@@ -74,10 +94,14 @@ function publicValue<T>(value: T): T {
 
 type Row = Record<string, any>;
 
+/** The keys of a log row's metadata that hold what the asker sent. The others are ours, ids among them. */
+const ASKED_KEYS = ["parsed", "parsedQuery", "query"];
+
 /** A row of the interaction log, as everyone may read it. */
 export function publicInteraction<T extends Row>(row: T): T {
-  const shown: Row = { ...row, metadata: withoutPosition(row.metadata) };
-  if (typeof row.query === "string") shown.query = publicText(row.query);
+  const shown: Row = { ...withoutAskersPlace(row) };
+  if (typeof shown.query === "string") shown.query = publicText(shown.query);
+  if (isObject(shown.metadata)) shown.metadata = Object.fromEntries(Object.entries(shown.metadata).map(([key, held]) => [key, ASKED_KEYS.includes(key) ? publicValue(held) : held]));
   return shown as T;
 }
 
@@ -114,8 +138,13 @@ export function publicConversation<T extends Row>(conversation: T): T {
   return shown as T;
 }
 
-/** An A2A task, as anyone with its id may read it: `params` is what the asker sent; the result is our own answer. */
+/** Our answer to a search near a position, as it is kept: how many producers, not which. The asker got them all in the reply. */
+export const answerWithoutPlace = (result: Row): Row => { const { agents: _agents, ...rest } = result; return rest; };
+
+/** An A2A task, as anyone with its id may read it: how it went and our answer, not what the asker sent (`params`). */
 export function publicTask<T extends Row | null>(task: T): T {
-  if (!task || !("params" in task) || !task.params) return task;
-  return { ...task, params: publicValue(withoutPosition(task.params)) } as T;
+  if (!task || !("params" in task)) return task;
+  const { params, ...shown } = task as Row;
+  if (isObject(shown.result) && withoutPosition(params) !== params) shown.result = answerWithoutPlace(shown.result);
+  return shown as T;
 }

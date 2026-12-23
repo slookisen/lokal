@@ -19,7 +19,7 @@ import { knowledgeService, relabelCertifications, productEntries, parseProductPr
 import { catalogNameNorm, softStockByNameNorm, stockSoftExpiryBuyerTextNb } from "../services/stock-soft-expiry";
 import { stripOrganicEntries, publicOrganicProducts } from "../services/organic-claims";
 import { textEntries } from "../utils/text-entries";
-import { publicConversation, publicMessage, publicTask } from "../utils/public-record";
+import { answerWithoutPlace, publicConversation, publicMessage, publicTask, withoutPosition } from "../utils/public-record";
 import { getDb } from "../database/init";
 import { isAgentIdPubliclyVisible, isDelistedAgentId, isMergedDuplicateId, ownerHidesAgent, isContactHiddenAgentId, withoutContactFields } from "../services/agent-visibility";
 import { isDisplayablePhone } from "../services/contact-normalizer";
@@ -549,11 +549,9 @@ async function handleMessageSend(params: any, id: any, req: Request, res: Respon
     const durationMs = Date.now() - startTime;
 
     // Complete the task with results
-    const completedTask = marketplaceRegistry.updateTask(task.id, "completed", {
-      type: "discovery",
-      count: results.length,
-      agents: answerAgents,
-    });
+    const answer = { type: "discovery", count: results.length, agents: answerAgents };
+    const nearPosition = withoutPosition(params) !== params;
+    marketplaceRegistry.updateTask(task.id, "completed", nearPosition ? answerWithoutPlace(answer) : answer);
 
     // Log the interaction (this powers the live dashboard) — countable only.
     if (countable) {
