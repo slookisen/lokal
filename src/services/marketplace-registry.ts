@@ -73,6 +73,7 @@ import { safeHonestCatalogCount } from "./honest-count";
 import { registeredMcpTools } from "./mcp-tool-manifest";
 import { agentCardProvider } from "./company-legal";
 import { distributionFor } from "../config/distribution-channels";
+import { withoutPosition } from "../utils/public-record";
 // A2A dev-request F1-4: the ONE A2A protocol version (zero imports, PURE, same isolation rule).
 import { A2A_PROTOCOL_VERSION } from "./a2a-protocol-version";
 import { registerSkillDescription } from "./produsent-ai-flater";
@@ -2146,7 +2147,7 @@ class MarketplaceRegistry {
     db.prepare(`
       INSERT INTO tasks (id, consumer_agent_id, method, params, status, created_at, updated_at)
       VALUES (?, ?, ?, ?, 'submitted', ?, ?)
-    `).run(id, consumerAgentId || null, method, JSON.stringify(params), now, now);
+    `).run(id, consumerAgentId || null, method, JSON.stringify(withoutPosition(params)), now, now); // the search has its position from the request
 
     return { id, status: "submitted", method, createdAt: now };
   }
