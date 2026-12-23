@@ -48,6 +48,11 @@
  *   cqr19-cqr21 cancel never exposes an earlier removal; a row someone else
  *              adds meanwhile is neither cleaned up nor removed by cancel;
  *              an old cs_change_requests table gets blocklist_plan.
+ *   s2-1-s2-32 dev-request 2026-12-22-rfb-feil-adresser-fra-navnesok, S2: the
+ *              owner's next request on a field this job locked, through the
+ *              real routes (AK1, AK3), every other lock and every forged or
+ *              foreign request refused (AK2), about (AK4), calls without the
+ *              new field unchanged (AK5).
  *   cse1-cse28 dev-request 2026-11-26-cs-endring-som-eier-opplevagent: the
  *              owner's own request on an owner-claimed Opplevagent profile
  *              (AK1), nothing written without the owner's authority, other
@@ -459,6 +464,204 @@ export function runCsChangeRequestsTests(opts: { log?: boolean } = {}): Promise<
           ccDown = false;
           eq([row.status, String(row.status_reason).includes("adresse avvist"), place("eieradr-d").address, locked("eieradr-d")], ["failed", true, null, []],
             "cqa5: the value could not be stored → the request fails with the reason and nothing is locked");
+
+          // ── S2: the owner's NEXT request on a field this job locked ─────
+          const mk = (id: string) => {
+            insAgent.run(id, `Gård ${id}`, `post@${id}.no`, `https://${id}.no`, `key-${id}`);
+            db.prepare("INSERT INTO agent_knowledge (agent_id, address, postal_code, email, about) VALUES (?, 'Feilgata 1', '0150', ?, 'Gammel om-tekst')").run(id, `post@${id}.no`);
+          };
+          const S2_IDS = ["s2-a", "s2-b", "s2-c", "s2-d", "s2-e", "s2-f", "s2-g", "s2-h", "s2-i", "s2-j", "s2-k", "s2-l", "s2-n"];
+          for (const id of S2_IDS) mk(id);
+          const lockOf = (id: string, f: string) => JSON.parse(place(id).curated_fields || "{}")[f]?.request_summary;
+          const setLock = (id: string, f: string, meta: unknown) =>
+            db.prepare("UPDATE agent_knowledge SET curated_fields = ? WHERE agent_id = ?").run(JSON.stringify({ ...JSON.parse(place(id).curated_fields || "{}"), [f]: meta }), id);
+          const done = (row: { status: string }) => ["executed", "verified"].includes(row.status);
+          const aboutOf = (id: string) => (db.prepare("SELECT about FROM agent_knowledge WHERE agent_id = ?").get(id) as any).about;
+          const correctAbout = (id: string) => realCall("POST", "/admin/agents/content-correction?apply=1", { reason: "test", items: [{ agent_id: id, field: "about", text: "Rettet tekst av admin" }] });
+          const step = (row: { steps: string }, name: string) => (JSON.parse(row.steps) as any[]).find((x) => x.step === name);
+
+          // AK1: address and postal code, removed and corrected.
+          await correct("s2-a", { remove: true, postal_code: "4233" });
+          await ask("s2-a", { address: "Eiervegen 1", postalCode: "4234" });
+          row = await ask("s2-a", { address: "Eiervegen 2", postalCode: "4235" });
+          eq([row.status_reason, done(row), place("s2-a").address, place("s2-a").postal_code, lockOf("s2-a", "address"), lockOf("s2-a", "postal_code")],
+            [null, true, "Eiervegen 2", "4235", `cs-change-request ${row.id}`, `cs-change-request ${row.id}`], "s2-1 (AK1): removed address — the owner's second request is stored and locked again");
+          const audit = db.prepare("SELECT notes FROM agent_knowledge_audit WHERE agent_id = 's2-a' AND field_name = 'address' ORDER BY rowid DESC LIMIT 1").get() as any;
+          ok(audit.notes.includes(`own_lock_passed=address,postal_code cs_change_request=${row.id}`), "s2-2: the audit row says whose lock was passed");
+          row = await ask("s2-a", { address: " Eiervegen 3 " });
+          eq([row.status, place("s2-a").address, place("s2-a").postal_code], ["verified", "Eiervegen 3", "4235"], "s2-3 (AK1): … and the third, address alone (stored trimmed, still verified)");
+          await correct("s2-b", { text: "Rettgata 3", postal_code: "4233" });
+          await ask("s2-b", { address: "Eiervegen 1" });
+          row = await ask("s2-b", { address: "Eiervegen 2" });
+          eq([done(row), place("s2-b").address, lockOf("s2-b", "address")], [true, "Eiervegen 2", `cs-change-request ${row.id}`], "s2-4 (AK1): corrected address — the second request is stored and locked again");
+          row = await ask("s2-b", { postalCode: "4236" });
+          eq([done(row), place("s2-b").address, place("s2-b").postal_code], [true, "Eiervegen 2", "4236"], "s2-5 (AK1): a postal code alone passes the job's own address lock and keeps the address");
+
+          // AK3: postal code alone, twice, on a removed address.
+          await correct("s2-c", { remove: true, postal_code: "4233" });
+          await ask("s2-c", { postalCode: "4234" });
+          row = await ask("s2-c", { postalCode: "4235" });
+          eq([done(row), place("s2-c").address, place("s2-c").postal_code, locked("s2-c")], [true, null, "4235", ["postal_code"]], "s2-6 (AK3): postal code alone, second time — stored; the removed address stays removed");
+          const auto2 = await realCall("PUT", "/api/marketplace/agents/s2-c/knowledge", { address: "Gjettgata 2", dataSource: "auto" });
+          eq([auto2.json?.address_rejected_reason, place("s2-c").address], ["admin_corrected", null], "s2-7 (AK3): … and an automatic writer is still refused");
+
+          // AK2 end to end: another sender (own domain, so queued), and other locks.
+          await correct("s2-d", { text: "Rettgata 3" });
+          const first = await ask("s2-d", { address: "Eiervegen 1" });
+          const askAs = async (id: string, from: string, changes: Record<string, string>) => {
+            const c = create({ targetId: id, threadId: mkThread("rfb", from), requesterEmail: from, changes });
+            await cq.runCsChangeRequests({ adminCall: realCall, publicFetch });
+            return R(c.ok && !c.dryRun ? c.request.id : "");
+          };
+          let before = JSON.stringify(place("s2-d"));
+          row = await askAs("s2-d", "kari@s2-d.no", { address: "Annenvegen 9" });
+          eq([row.authority, row.status, String(row.status_reason).includes("adresse avvist (skipped_curated)"), JSON.stringify(place("s2-d")) === before],
+            ["own_domain", "failed", true, true], "s2-8 (AK2): the job's lock for another sender still stops it, nothing changed");
+          const OTHER_LOCKS: Array<[string, unknown]> = [
+            ["owner", { locked_at: "2026-12-01T00:00:00Z", by: "owner", request_summary: `cs-change-request ${first.id}` }],
+            ["admin", { locked_at: "2026-12-01T00:00:00Z", by: "admin" }],
+            ["bare true", true],
+            ["customer service by hand", { locked_at: "2026-12-01T00:00:00Z", by: "rfb-customer-service", request_summary: "Kari ba om ny adresse" }],
+            ["id with text around it", { locked_at: "2026-12-01T00:00:00Z", by: "rfb-customer-service", request_summary: `se cs-change-request ${first.id} m.m.` }],
+            ["request that does not exist", { locked_at: "2026-12-01T00:00:00Z", by: "rfb-customer-service", request_summary: "cs-change-request chg-00000000-0000-4000-8000-000000000000" }],
+          ];
+          for (const [name, meta] of OTHER_LOCKS) {
+            setLock("s2-d", "address", meta);
+            before = JSON.stringify(place("s2-d"));
+            row = await ask("s2-d", { address: "Eiervegen 5" });
+            eq([row.status, String(row.status_reason).includes("skipped_curated"), JSON.stringify(place("s2-d")) === before], ["failed", true, true], `s2-9 (AK2): lock: ${name} → skipped_curated, nothing changed`);
+          }
+
+          // AK2/AK5 against the route itself.
+          await correct("s2-e", { text: "Rettgata 3", postal_code: "4233" });
+          const locker = await ask("s2-e", { address: "Eiervegen 1", postalCode: "4234" });
+          const caller = await ask("s2-e", { address: "Eiervegen 1", postalCode: "4234" }); // same values: nothing to pass
+          setLock("s2-e", "address", { locked_at: "x", by: "rfb-customer-service", request_summary: `cs-change-request ${locker.id}` });
+          setLock("s2-e", "postal_code", { locked_at: "x", by: "rfb-customer-service", request_summary: `cs-change-request ${locker.id}` });
+          const setReq = (id: string, cols: Record<string, unknown>) =>
+            db.prepare(`UPDATE cs_change_requests SET ${Object.keys(cols).map((k) => `${k} = ?`).join(", ")} WHERE id = ?`).run(...Object.values(cols), id);
+          setReq(caller.id, { status: "executing", changes: JSON.stringify({ address: "Eiervegen 2", postalCode: "4235" }) });
+          const send = async (item: Record<string, unknown>, apply: boolean) => {
+            const r = await realCall("POST", `/admin/agents/content-correction${apply ? "?apply=1" : ""}`, { reason: "test", items: [{ agent_id: "s2-e", field: "address", text: "Eiervegen 2", postal_code: "4235", cs_change_request_id: caller.id, ...item }] });
+            return r.json?.results?.[0];
+          };
+          const both = async (item: Record<string, unknown>) => [(await send(item, false))?.outcome, (await send(item, true))?.outcome];
+          const state = () => JSON.stringify([place("s2-e"), db.prepare("SELECT COUNT(*) n FROM agent_knowledge_audit WHERE agent_id = 's2-e'").get(), aboutOf("s2-e")]);
+          const was = state();
+          const CURATED = ["skipped_curated", "skipped_curated"];
+          eq((await send({}, false))?.outcome, "would_write", "s2-10: dry-run reads the same proof (control: the refusals below are not vacuous)");
+          eq(state(), was, "s2-11: … and writes nothing");
+          const plain = await send({ cs_change_request_id: undefined }, true);
+          eq([plain, (await send({ cs_change_request_id: null }, true))?.outcome],
+            [{ agent_id: "s2-e", field: "address", name: "Gård s2-e", outcome: "skipped_curated", old_value_preview: "Eiervegen 1", new_value_preview: "Eiervegen 2" }, "skipped_curated"], "s2-12 (AK5): without the field the answer is the one from before");
+          eq(await both({ cs_change_request_id: "chg-finnes-ikke" }), CURATED, "s2-13 (AK2): an id that does not exist → skipped_curated (dry-run and apply)");
+          eq(await both({ text: "Et annet sted 4" }), CURATED, "s2-14: a value the request did not ask for → skipped_curated");
+          eq(await both({ city: "Oslo" }), ["would_write", "written"], "s2-15: an unlocked column in the same item does not need a proof (written)");
+          // Back to the first state for the rest.
+          db.prepare("UPDATE agent_knowledge SET address = 'Eiervegen 1', postal_code = '4234' WHERE agent_id = 's2-e'").run();
+          const base = state();
+          for (const bad of [5, "", "  ", {}, "x".repeat(201)]) {
+            eq(await both({ cs_change_request_id: bad }), ["invalid_item", "invalid_item"], `s2-16: a malformed id (${JSON.stringify(bad).slice(0, 12)}) → invalid_item`);
+          }
+          const variants: Array<[string, string, Record<string, unknown>]> = [
+            ["the calling request is queued", caller.id, { status: "queued" }],
+            ["… has been executed", caller.id, { status: "executed" }],
+            ["… was approved by Daniel, not the owner's own", caller.id, { authority: "approved" }],
+            ["… is for another profile", caller.id, { target_id: "s2-f" }],
+            ["… is for the other platform", caller.id, { vertical: "experiences" }],
+            ["… is a removal", caller.id, { kind: "removal" }],
+            ["… has unreadable changes", caller.id, { changes: "{" }],
+            ["… did not ask for the postal code it changes", caller.id, { changes: JSON.stringify({ address: "Eiervegen 2" }) }],
+            ["both senders are empty", "*", { requester_email: " " }],
+            ["the lock's request came from another sender", locker.id, { requester_email: "kari@s2-e.no" }],
+            ["… is for another profile", locker.id, { target_id: "s2-f" }],
+            ["… had no owner authority", locker.id, { authority: "none" }],
+            ["… was never executed", locker.id, { executed_at: null }],
+            ["… was filed after the calling one", locker.id, { created_at: "2099-01-01T00:00:00.000Z" }],
+            ["… did not ask for the postal code", locker.id, { changes: JSON.stringify({ address: "Eiervegen 1" }) }],
+          ];
+          for (const [name, id, cols] of variants) {
+            const ids = id === "*" ? [caller.id, locker.id] : [id];
+            const saved = ids.map((i) => R(i) as unknown as Record<string, unknown>);
+            for (const i of ids) setReq(i, cols);
+            eq(await both({}), CURATED, `s2-17 (AK2): ${name} → skipped_curated`);
+            ids.forEach((i, n) => setReq(i, Object.fromEntries(Object.keys(cols).map((k) => [k, saved[n][k]]))));
+          }
+          setLock("s2-e", "postal_code", { locked_at: "x", by: "owner" });
+          const mixed = await send({}, true);
+          eq([mixed?.outcome, mixed?.detail], ["skipped_curated", "locked: postal_code"], "s2-18 (AK2): one foreign lock among the named columns stops the whole item");
+          setLock("s2-e", "postal_code", { locked_at: "x", by: "rfb-customer-service", request_summary: `cs-change-request ${locker.id}` });
+          setLock("s2-e", "description", { locked_at: "x", by: "rfb-customer-service", request_summary: `cs-change-request ${locker.id}` });
+          eq(await both({ field: "description", text: "Ny beskrivelse av gården", postal_code: undefined }), CURATED, "s2-19: a field the job never writes here has no exemption");
+          db.prepare("UPDATE agents SET claimed_at = '2026-01-01T00:00:00Z' WHERE id = 's2-e'").run();
+          eq(await both({}), ["skipped_claimed", "skipped_claimed"], "s2-20 (AK2): a claimed profile is still skipped_claimed");
+          db.prepare("UPDATE agents SET claimed_at = NULL WHERE id = 's2-e'").run();
+          const lockCols = place("s2-e").curated_fields;
+          const [w0, w1] = [JSON.parse(base) as any[], JSON.parse(state()) as any[]];
+          eq([w1[0].address, w1[0].postal_code, w1[1], w1[2]], [w0[0].address, w0[0].postal_code, w0[1], w0[2]], "s2-21 (AK2): none of the refused calls wrote a value or an audit row");
+          setReq(locker.id, { requester_email: " Post@S2-E.no " });
+          eq([(await send({}, true))?.outcome, place("s2-e").address, place("s2-e").curated_fields === lockCols], ["written", "Eiervegen 2", true], "s2-22: the same sender in other letter case is the same sender; the route itself never changes a lock");
+          setReq(caller.id, { status: "verified" });
+
+          // A re-run after a restart: this request's own lock on the field.
+          await correct("s2-f", { text: "Rettgata 3" });
+          const c1f = create({ targetId: "s2-f", threadId: mkThread("rfb", "post@s2-f.no"), requesterEmail: "post@s2-f.no", changes: { address: "Eiervegen 6" } }) as any;
+          setLock("s2-f", "address", { locked_at: "x", by: "rfb-customer-service", request_summary: `cs-change-request ${c1f.request.id}` });
+          await cq.runCsChangeRequests({ adminCall: realCall, publicFetch });
+          eq([done(R(c1f.request.id)), place("s2-f").address], [true, "Eiervegen 6"], "s2-23: the request's own lock from an interrupted attempt does not stop its re-run");
+
+          // AK4: about.
+          await correctAbout("s2-g");
+          row = await ask("s2-g", { about: "  Eierens egen tekst om g&#229;rden\n" });
+          eq([row.status, aboutOf("s2-g"), locked("s2-g"), step(row, "write_owner_about")?.ok], ["verified", "Eierens egen tekst om gården", ["about"], true], "s2-24 (AK4): corrected about — the owner's text is stored (decoded, trimmed), locked and verified");
+          row = await ask("s2-g", { about: "Eierens andre tekst" });
+          eq([row.status, aboutOf("s2-g"), lockOf("s2-g", "about")], ["verified", "Eierens andre tekst", `cs-change-request ${row.id}`], "s2-25 (AK4): … and the owner's second text");
+          await correctAbout("s2-h");
+          for (const [name, text, why] of [
+            ["gambling text", "Beste casino på nett med free spins og casino bonus", "refused_junk_text"],
+            ["empty text", "", "invalid_item"],
+          ] as const) {
+            row = await ask("s2-h", { about: text });
+            eq([row.status, String(row.status_reason).includes(`om-tekst avvist (${why})`), aboutOf("s2-h"), locked("s2-h")], ["failed", true, "Rettet tekst av admin", []], `s2-26 (AK4): ${name} → fails with the reason, nothing locked`);
+          }
+          const prevGate = process.env.RFB_ORGANIC_CLAIM_GATE;
+          process.env.RFB_ORGANIC_CLAIM_GATE = "1";
+          try {
+            row = await ask("s2-h", { about: "Vi dyrker økologiske grønnsaker" });
+            eq([row.status, !!row.status_reason, aboutOf("s2-h"), locked("s2-h")], ["failed", true, "Rettet tekst av admin", []], "s2-27 (AK4): an unverified organic claim → fails, nothing locked");
+          } finally {
+            if (prevGate === undefined) delete process.env.RFB_ORGANIC_CLAIM_GATE; else process.env.RFB_ORGANIC_CLAIM_GATE = prevGate;
+          }
+          await correctAbout("s2-i");
+          setLock("s2-i", "about", { locked_at: "x", by: "admin" });
+          row = await ask("s2-i", { about: "Eierens tekst", website: "https://ny.s2-i.no" });
+          const site = (db.prepare("SELECT website FROM agent_knowledge WHERE agent_id = 's2-i'").get() as any).website;
+          eq([row.status, String(row.status_reason).includes("om-tekst avvist (skipped_curated)"), aboutOf("s2-i"), site, locked("s2-i")],
+            ["failed", true, "Rettet tekst av admin", "https://ny.s2-i.no", ["about"]], "s2-28 (AK4): someone else's lock on about → fails; the other field was stored but is not locked");
+          await correct("s2-j", { remove: true, postal_code: "4233" });
+          await correctAbout("s2-j");
+          row = await ask("s2-j", { address: "Eiervegen 7", about: "Eierens tekst" });
+          eq([done(row), place("s2-j").address, aboutOf("s2-j"), locked("s2-j")], [true, "Eiervegen 7", "Eierens tekst", ["about", "address"]], "s2-29: address and about in one request — both stored and locked");
+          await correct("s2-k", { remove: true, postal_code: "4233" });
+          await correctAbout("s2-k");
+          row = await ask("s2-k", { address: "Eiervegen 7", about: "Beste casino på nett med free spins og casino bonus" });
+          eq([row.status, row.status_reason, step(row, "write_owner_place")?.ok, aboutOf("s2-k"), locked("s2-k")],
+            ["failed", "skriving_feilet: knowledge: HTTP 200 om-tekst avvist (refused_junk_text)", true, "Rettet tekst av admin", []], "s2-30: address stored but about refused → the request fails on the about, nothing locked");
+          await correctAbout("s2-l");
+          ccDown = true;
+          row = await ask("s2-l", { about: "Eierens tekst" });
+          ccDown = false;
+          eq([row.status, String(row.status_reason).includes("om-tekst avvist (HTTP 503)"), locked("s2-l")], ["failed", true, []], "s2-31 (AK4): content-correction down → fails, nothing locked");
+          row = await ask("s2-n", { about: "Tekst på en urørt profil" });
+          eq([row.status, aboutOf("s2-n"), step(row, "write_owner_about")], ["verified", "Tekst på en urørt profil", undefined], "s2-32 (AK5): a profile without a correction is written as before");
+          // These threads and (on purpose) failed requests would fill the watchdog's 40-line alert that cq26 reads.
+          const s2Threads = (db.prepare("SELECT DISTINCT thread_id FROM cs_change_requests WHERE target_id LIKE 's2-%'").all() as any[]).map((t) => t.thread_id);
+          db.prepare("DELETE FROM cs_change_requests WHERE target_id LIKE 's2-%'").run();
+          for (const t of s2Threads) {
+            db.prepare("DELETE FROM inbound_email_log WHERE crm_thread_id = ?").run(t);
+            db.prepare("DELETE FROM crm_messages WHERE thread_id = ?").run(t);
+            db.prepare("DELETE FROM crm_threads WHERE id = ?").run(t);
+          }
         } finally {
           ccDown = false;
           if (prevKey === undefined) delete process.env.ADMIN_KEY; else process.env.ADMIN_KEY = prevKey;
