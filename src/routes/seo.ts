@@ -2785,21 +2785,14 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
     });
 
     const searcherIsBot = parseUserAgent(req.get("user-agent") || "").isBot;
-    if (results.length > 0 && !searcherIsBot) {
+    // A search with the visitor's position («Nær meg») is no conversation:
+    // those are open to everyone, and the producer nearest to the visitor
+    // tells roughly where that is. logWebSearch above counts it.
+    if (results.length > 0 && !searcherIsBot && !hasBrowserCoords) {
       try {
         conversationService.startConversation({
           sellerAgentId: results[0].agent.id,
-          // REVIEW FOLLOW-UP B2 — PRIVACY. This used to log
-          // `nær <lat>, <lng>` at 3 decimals (~110 m, household level) for a
-          // coordinates-only search. conversations.query_text is rendered on
-          // the UNAUTHENTICATED /samtaler list and /samtale/<uuid> pages, which
-          // this file's own comments note Googlebot crawls, and redactPII()
-          // does not recognise coordinates. With the new homepage «Finn i
-          // nærheten» button this route is now the PRIMARY way a coordinates-
-          // only search happens. The dev-request's own §6d rule is "truncate to
-          // ~2 decimals if logged at all"; the simplest compliant choice — and
-          // the one taken here — is not to log a position at all.
-          queryText: q || "nærhetssøk",
+          queryText: q,
           source: "web",
           buyerAgentName: "Besøkende",
           requestMeta, // (item 3) internal-traffic classification

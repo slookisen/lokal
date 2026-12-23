@@ -1195,7 +1195,8 @@ router.get("/api/interactions/stats", (_req: Request, res: Response) => {
 
 // POST /api/conversations — Start a new conversation
 router.post("/api/conversations", (req: Request, res: Response) => {
-  const { buyerAgentId, sellerAgentId, queryText } = req.body;
+  const { buyerAgentId, sellerAgentId } = req.body;
+  const queryText = typeof req.body.queryText === "string" ? capFreeText(req.body.queryText) : undefined;
   if (!sellerAgentId) {
     res.status(400).json({ success: false, error: "sellerAgentId required" });
     return;
@@ -1205,7 +1206,7 @@ router.post("/api/conversations", (req: Request, res: Response) => {
   // broadcast on the public /api/live feed), like /:id/messages below.
   const requestMeta = buildRequestMeta(req);
   const trafficClass = classifyA2aTraffic({
-    text: typeof queryText === "string" ? queryText : undefined,
+    text: queryText,
     ua: requestMeta.userAgent,
     isInternal: isInternalTraffic(requestMeta),
   });
