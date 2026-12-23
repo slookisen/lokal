@@ -50,7 +50,7 @@ export async function runPublicRecordTests(): Promise<Summary> {
     const seller = { senderRole: "seller", content: `Ring ${PHONE}`, metadata: { ua: "x" } };
     ok(record.publicMessage(seller) === seller, "p1g: a seller's message is the producer's own");
 
-    same(record.withoutPosition({ near: "59.91234,10.75678", user_lat: LAT, latlng: [LAT, LNG], location: [LAT, LNG], bbox: [[59, 10], [60, 11]], center: { x: 1, y: 2 }, radius: 30 }), { radius: 30 }, "p1h: the other ways to write one");
+    same(record.withoutPosition({ near: "59.91234,10.75678", user_lat: LAT, latlng: [LAT, LNG], location: [LAT, LNG], bbox: [[59, 10], [60, 11]], area: { coordinates: [[[LNG, LAT], [LNG, LAT]]] }, my_location: [LAT, LNG], bounds: { north: 60, east: 11 }, center: { x: 1, y: 2 }, radius: 30 }), { radius: 30 }, "p1h: the other ways to write one");
     const words = { near: ["Voss", "Bergen"], center: { name: "sentrum" }, position: "3 dager i uka", location: { city: "Voss" } };
     ok(record.withoutPosition(words) === words, "p1i: words under such a key are kept");
     same(["honning nær 59.91234, 10.75678 i dag", "lat 59,91234 lng 10,75678", "59.91234 N, 10.75678 E"].map(record.publicText), ["honning nær [skjult posisjon] i dag", "lat [skjult posisjon]", "[skjult posisjon] E"], "p1j: typed in a sentence: hidden");
@@ -67,6 +67,13 @@ export async function runPublicRecordTests(): Promise<Summary> {
       record.publicText(text);
       record.withoutPosition({ near: text, message: { text } });
       ok(Date.now() - from < 4000, `p1o: 1 MB of ${name} is read at once`, Date.now() - from);
+    }
+    {
+      let nested: unknown = [...new Array(MB / 2).fill(1), "x"];
+      for (let i = 0; i < 2000; i++) nested = { near: nested };
+      const from = Date.now();
+      record.withoutPosition(nested);
+      ok(Date.now() - from < 2000, "p1p: 1 MB under 2000 position keys, one inside the other, is read at once", Date.now() - from);
     }
 
     // ── p2 ──
@@ -144,6 +151,12 @@ export async function runPublicRecordTests(): Promise<Summary> {
       const leak = LEAK.exec(text);
       ok(status === 200 && text.includes(has), `p3: ${name}: answers with the row`, [status, text.slice(0, 300)]);
       ok(!leak, `p3: ${name}: nothing of the asker`, leak && text.slice(Math.max(0, leak.index - 160), leak.index + 60));
+    }
+
+    {
+      const long = await read("POST", "/api/conversations", { sellerAgentId: "pr-gard", queryText: "honning ".repeat(5_000) });
+      const kept = (db.prepare("SELECT MAX(length(query_text)) AS n FROM conversations").get() as { n: number }).n;
+      ok(long.status === 200 && kept > 100 && kept <= 2000, "p3: a conversation's opening text has a limit", [long.status, kept]);
     }
 
     // ── p5: a structured A2A search near a position, from the question to what a stranger reads ──

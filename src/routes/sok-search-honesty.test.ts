@@ -166,15 +166,9 @@ export async function runSokSearchHonestyTests(opts: { log?: boolean } = {}): Pr
       assertEq(r.status, 200, "B2: coordinates-only /sok renders");
       assertTrue(/Gårdsmat/.test(r.body), "B2: …with real results (so the logging path really ran)");
 
-      const logged = queryTexts();
-      assertTrue(logged.length > 0, "B2: a conversation WAS logged (the path under test is live)");
-      // A coordinate-shaped string is two signed decimals separated by a comma.
-      const COORD = /-?\d{1,3}\.\d+\s*,\s*-?\d{1,3}\.\d+/;
-      assertTrue(!logged.some((t) => COORD.test(t)),
-        `B2: no coordinate-shaped string reached conversations.query_text (got ${JSON.stringify(logged)})`);
-      assertTrue(!logged.some((t) => t.includes("59.91") || t.includes("10.75")),
-        `B2: neither the latitude nor the longitude leaked (got ${JSON.stringify(logged)})`);
-      assertEq(logged, ["nærhetssøk"], "B2: the position is replaced by a neutral label");
+      assertEq(queryTexts(), [], "B2: a search with the visitor's position is no open conversation: the nearest producer tells roughly where that is");
+      await callHtml(router, `/sok?q=honning&lat=${OSLO.lat}&lng=${OSLO.lng}&radius=30`);
+      assertEq(queryTexts(), [], "B2: nor when there are words too");
     }
     {
       // A text search still logs its text — B2 must not blind the log entirely.

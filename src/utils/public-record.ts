@@ -20,7 +20,7 @@
  */
 import { redactPII } from "./pii-redact";
 
-const POSITION_KEY = /^(?:(?:user_?)?(?:lat|lng|lon|long|latitude|longitude)|lat_?(?:lng|lon|long)|coords|coordinates|position|location|origin|center|centre|near|point|geo|gps|bbox)$/i;
+const POSITION_KEY = /^(?:(?:user_?|my_?)?(?:lat|lng|lon|long|latitude|longitude|position|location)|lat_?(?:lng|lon|long)|coords|coordinates|origin|center|centre|near|point|geo|gps|bbox|bounds)$/i;
 /** A number as text, or two of them. Every repeat has a limit: the asker decides how long the text is. */
 const NUMBERS_ONLY = /^\s{0,3}-?\d{1,4}(?:[.,]\d{1,20})?(?:\s{0,3}[,; ]\s{0,3}-?\d{1,4}(?:\.\d{1,20})?)?\s{0,3}$/;
 /** «60.7912, 11.0634» in a sentence: a latitude and a longitude in Norway, with three decimals or more. */
@@ -28,12 +28,16 @@ const TYPED_POSITION = /(?<![\d.,])(?:5[7-9]|6\d|7[01])[.,]\d{3,15}[^\d\n]{1,12}
 
 const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 
-/** A number, or a list or an object with nothing but numbers in it. */
-const onlyNumbers = (value: unknown): boolean => {
+/**
+ * A number, or a list or an object with nothing but numbers in it. Not deeper
+ * than `levels` (a box is a list of points): withoutPosition asks again at every
+ * level, so without an end the work would be the size times the depth.
+ */
+const onlyNumbers = (value: unknown, levels = 4): boolean => {
   if (typeof value === "number") return true;
   if (typeof value === "string") return NUMBERS_ONLY.test(value);
-  const held = value && typeof value === "object" ? Object.values(value) : [];
-  return held.length > 0 && held.every(onlyNumbers);
+  const held = levels > 0 && value && typeof value === "object" ? Object.values(value) : [];
+  return held.length > 0 && held.every((item) => onlyNumbers(item, levels - 1));
 };
 
 /** `position: "daglig leder"` and `near: "Voss"` are no place on the map. */
@@ -74,7 +78,7 @@ export function withoutPositionText<T extends string | null | undefined>(text: T
   }
 }
 
-/** A log row without the asker's position. When there was one, only the number of producers that matched stays (`resultCount`). */
+/** A log row without the asker's position, or the place's when the search named one. Then only the number of producers that matched stays (`resultCount`). */
 export function withoutAskersPlace<T extends { query?: any; metadata?: any; matchedAgentIds?: string[] }>(row: T): T {
   const query = withoutPositionText(row.query);
   const metadata = withoutPosition(row.metadata);
