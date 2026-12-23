@@ -53180,6 +53180,26 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-12-22-rfb-sammenslatt-dublett-svarer-paa-info-og-card: a
+// merged-away duplicate is 404 on every public by-id surface. Swaps the getDb()
+// singleton and OWNER_VISIBILITY_ENFORCE_BY_ID (restored in finally) —
+// runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-12-22-rfb-sammenslatt-dublett: merged duplicate not public by id ──");
+  try {
+    const { runMergedDuplicateVisibilityTests } = require("../src/routes/merged-duplicate-visibility.test") as
+      typeof import("../src/routes/merged-duplicate-visibility.test");
+    const md = await runMergedDuplicateVisibilityTests({ log: false });
+    passed += md.passed;
+    failed += md.failed;
+    for (const f of md.failures) failures.push("merged-duplicate-visibility: " + f);
+    console.log(`  merged-duplicate-visibility: ${md.passed} passed, ${md.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("merged-duplicate-visibility: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-10-22-rfb-mine-valg-eierbrytere, S1a points 3+4: working
 // unsubscribe (/avmeld/:token, suppression, List-Unsubscribe headers; flag
 // OUTREACH_UNSUBSCRIBE_ENABLED) and the customer-service lock visible to the

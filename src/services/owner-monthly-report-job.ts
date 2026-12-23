@@ -207,14 +207,14 @@ export function ownerReportMicrosoftHoldOn(db: Db): boolean {
 
 /**
  * The quarantine rule of marketplaceRegistry.isQuarantinedFromPublicView
- * (delisted, not vetted, hidden, wrong vertical), read from the job's own
+ * (delisted, not vetted, hidden, wrong vertical, merged away), read from the job's own
  * database handle. The owner's own pause is not part of it.
  */
 function quarantined(db: Db, agentId: string): boolean {
   try {
     if (isDelistedAgentId(agentId)) return true;
-    const row = db.prepare("SELECT origin, is_vetted, is_active, catalog_hidden, vertical_id FROM agents WHERE id = ?").get(agentId) as
-      { origin: string | null; is_vetted: number | null; is_active: number | null; catalog_hidden: number | null; vertical_id: string | null } | undefined;
+    const row = db.prepare("SELECT origin, is_vetted, is_active, catalog_hidden, vertical_id, merged_into FROM agents WHERE id = ?").get(agentId) as
+      { origin: string | null; is_vetted: number | null; is_active: number | null; catalog_hidden: number | null; vertical_id: string | null; merged_into: string | null } | undefined;
     if (!row) return true;
     return !isAgentPubliclyVisible(row, { surface: "gated" });
   } catch {

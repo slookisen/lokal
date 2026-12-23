@@ -1775,12 +1775,15 @@ class MarketplaceRegistry {
   // 2026-11-01-rfb-kravflyt-tal-eiere-fra-e-post AC6, option A) — the armed
   // claim-test fixture is not quarantined there (agent-visibility.ts,
   // isArmedClaimTestFixtureRow). Every other caller leaves it unset.
-  isQuarantinedFromPublicView(agentId: string, opts: { ignoreOwnerPause?: boolean; audience?: OwnerVisibilityAudience; claimTestFixtureInfo?: boolean } = {}): boolean {
+  // A merged-away duplicate (is_active = 0 + merged_into) is quarantined too.
+  // allowMergedDuplicate skips only that: the platform's admin-key read and the
+  // owner's claim-token read of /info.
+  isQuarantinedFromPublicView(agentId: string, opts: { ignoreOwnerPause?: boolean; audience?: OwnerVisibilityAudience; claimTestFixtureInfo?: boolean; allowMergedDuplicate?: boolean } = {}): boolean {
     const db = getDb();
     // Økologi S0: a delisted id (agent-visibility.ts) is never a public view.
     if (isDelistedAgentId(agentId)) return true;
-    const found = db.prepare("SELECT origin, is_vetted, is_active, catalog_hidden, vertical_id FROM agents WHERE id = ?").get(agentId) as
-      { origin: string | null; is_vetted: number | null; is_active: number | null; catalog_hidden: number | null; vertical_id: string | null } | undefined;
+    const found = db.prepare("SELECT origin, is_vetted, is_active, catalog_hidden, vertical_id, merged_into FROM agents WHERE id = ?").get(agentId) as
+      { origin: string | null; is_vetted: number | null; is_active: number | null; catalog_hidden: number | null; vertical_id: string | null; merged_into: string | null } | undefined;
     if (!found) return false;
     // S1b punkt 6: the owner-pause table is read only with OWNER_PAUSE_ENABLED on.
     // ignoreOwnerPause: the owner's own authenticated read (/selger editor via
@@ -1788,10 +1791,12 @@ class MarketplaceRegistry {
     const row = ownerPauseEnabled() && !opts.ignoreOwnerPause ? { ...found, ...readOwnerPauseRow(db, agentId) } : found;
     // The rule itself lives in agent-visibility.ts (isAgentPubliclyVisible):
     // flag off = the quarantine rule this method has always applied; flag
-    // OWNER_VISIBILITY_ENFORCE_BY_ID on = also is_active.
+    // OWNER_VISIBILITY_ENFORCE_BY_ID on = also is_active. Merged-away
+    // duplicates are hidden in both.
     const ownerChoice = ownerVisibilityEnforced() && !opts.ignoreOwnerPause ? { agentId, audience: opts.audience } : {};
     const claimFixture = opts.claimTestFixtureInfo === true ? { claimTestFixtureInfo: true } : {};
-    return !isAgentPubliclyVisible(row, { surface: "gated", ...ownerChoice, ...claimFixture });
+    const merged = opts.allowMergedDuplicate === true ? { allowMergedDuplicate: true } : {};
+    return !isAgentPubliclyVisible(row, { surface: "gated", ...ownerChoice, ...claimFixture, ...merged });
   }
 
   getAgentByApiKey(apiKey: string): RegisteredAgent | undefined {

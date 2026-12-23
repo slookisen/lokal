@@ -456,17 +456,20 @@ export function hasProducerPage(
 //     publicly listable (catalog_hidden / non-RFB vertical) OR a
 //     self_registered agent that is not vetted. They do NOT look at is_active.
 //   - lokal_info, the MCP producer-detail resource and /api/agents/:id/metrics
-//     check nothing: any id that has a row is served, inactive or hidden.
+//     check no visibility rule: any id that has a row is served, inactive or
+//     hidden.
 //   - The list-shaped surfaces (llms.txt, llms-full.txt, sitemap.xml via
 //     getActiveAgents(); the ACP catalog feeds via publicListableSql) already
 //     filter in SQL; they get their fragment from here too so the rule lives
 //     in one file.
 //
-// The first release preserves today's behaviour. The only new rule —
+// The first release preserves today's behaviour. Its new rule —
 // `is_active = 0` is no longer served by id, and the ungated surfaces gain the
-// quarantine rule — sits behind OWNER_VISIBILITY_ENFORCE_BY_ID (default OFF:
-// with the flag unset every call below answers exactly as the surface did
-// before). S2c-2 adds the owner's visibility choice (see the end of this file).
+// quarantine rule — sits behind OWNER_VISIBILITY_ENFORCE_BY_ID (default OFF).
+//
+// One rule holds whatever the flag says (dev-request 2026-12-22-rfb-
+// sammenslatt-dublett-svarer-paa-info-og-card): a merged-away duplicate
+// (isMergedDuplicate) is served on no public by-id surface. S2c-2 adds the owner's visibility choice (see the end of this file).
 //
 // Deliberate deviation: lokal_info passes `allowCatalogHidden` because the
 // hidden RFB test fixture (catalog_hidden = 1) must stay orderable by id
@@ -478,7 +481,8 @@ export function hasProducerPage(
 // eiere-fra-e-post, AC6, option A): GET /agents/:id/info passes
 // `claimTestFixtureInfo`, so the ARMED claim-test fixture is served there and
 // on no other gated surface (see CLAIM_TEST_FIXTURE_ORIGIN above). With the
-// flag off the ungated surfaces still answer any existing id, as before.
+// flag off the ungated surfaces still answer any existing id, as before,
+// except a merged-away duplicate.
 
 /** Env flag (read at call time, "1" or "true" = on). Default OFF. */
 export const BY_ID_VISIBILITY_FLAG = "OWNER_VISIBILITY_ENFORCE_BY_ID";
@@ -495,6 +499,12 @@ export interface AgentVisibilityRow extends OwnerPauseRow {
   catalog_hidden?: number | null;
   vertical_id?: string | null;
   origin?: string | null;
+  merged_into?: string | null;
+}
+
+/** A duplicate that was merged into another profile: is_active = 0 AND merged_into set. */
+export function isMergedDuplicate(row: Pick<AgentVisibilityRow, "is_active" | "merged_into">): boolean {
+  return row.is_active != null && !row.is_active && !!row.merged_into;
 }
 
 export interface AgentVisibilityOptions {
@@ -503,6 +513,7 @@ export interface AgentVisibilityOptions {
    *             vcard, trust, agent stats): flag off = today's quarantine rule.
    * "ungated" — the surface serves any existing id today (lokal_info, MCP
    *             resource, /metrics): flag off = visible.
+   * A merged-away duplicate is hidden on both, flag on or off.
    */
   surface: "gated" | "ungated";
   /** Keep the catalog_hidden test fixture reachable (lokal_info only). */
@@ -513,6 +524,11 @@ export interface AgentVisibilityOptions {
    * top of this file. No other row and no other surface is affected.
    */
   claimTestFixtureInfo?: boolean;
+  /**
+   * Skips ONLY the merged-duplicate rule: the platform's admin-key read and the
+   * owner's claim-token read of /info.
+   */
+  allowMergedDuplicate?: boolean;
   /**
    * S2c-2: "ai" = an AI-facing surface (MCP, A2A): the owner's «Synlig for
    * AI-assistenter» (visibility.ai_assistants) applies on top of
@@ -562,13 +578,14 @@ function quarantinedToday(row: AgentVisibilityRow, allowCatalogHidden: boolean):
 
 /**
  * May this agent be served on a public by-id surface? `null`/`undefined` (no
- * such row) is false. With the flag off: gated surfaces answer with today's
+ * such row) is false, and so is a merged-away duplicate. With the flag off: gated surfaces answer with today's
  * quarantine rule, ungated ones with true. With the flag on every surface
  * requires is_active, the quarantine rule (catalog_hidden, vertical, vetted).
  */
 export function isAgentPubliclyVisible(row: AgentVisibilityRow | null | undefined, opts: AgentVisibilityOptions): boolean {
   if (!row) return false;
   if (opts.agentId && isDelistedAgentId(opts.agentId)) return false;
+  if (opts.allowMergedDuplicate !== true && isMergedDuplicate(row)) return false;
   // S1b punkt 6: an owner-paused profile is served on no by-id surface
   // (independent of OWNER_VISIBILITY_ENFORCE_BY_ID). Flag off = skipped.
   if (ownerPauseEnabled() && isOwnerPaused(row)) return false;
@@ -597,11 +614,10 @@ export function isAgentIdPubliclyVisible(
   // S2c-2: the owner's visibility choice first (no query unless
   // OWNER_FEATURES_ENFORCE is on and the id is allowlisted).
   if (ownerHidesAgent(agentId, audienceChoice(opts.audience))) return false;
-  // Flag off + ungated: today's answer is "yes" without reading anything.
   const pause = ownerPauseEnabled();
-  if (opts.surface === "ungated" && !byIdVisibilityEnforced() && !pause) return true;
+  // The row is always read: the merged-duplicate rule holds with every flag off.
   const found = db
-    .prepare("SELECT is_active, is_vetted, catalog_hidden, vertical_id, origin FROM agents WHERE id = ?")
+    .prepare("SELECT is_active, is_vetted, catalog_hidden, vertical_id, origin, merged_into FROM agents WHERE id = ?")
     .get(agentId) as AgentVisibilityRow | undefined;
   if (!found && opts.surface === "ungated" && !byIdVisibilityEnforced()) return true;
   // The pause table is only read with OWNER_PAUSE_ENABLED on.
