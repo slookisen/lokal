@@ -65,7 +65,7 @@ const FILM_CSS = `
   .v3-kino h2 { font-size: clamp(34px, min(5vw, 9vh), 76px); letter-spacing: -.038em; }
   .v3-kino-topp p { margin-top: 14px; font-size: clamp(17px, 1.5vw, 22px); }
   /* Never taller than the screen under the menu, so a phone held sideways shows the whole film. */
-  .v3-lerret { position: relative; aspect-ratio: 16 / 9; width: 100%; width: min(100%, calc((100svh - 80px) * 16 / 9)); margin-inline: auto; border-radius: clamp(14px, 1.6vw, 24px); overflow: hidden; background: #0b1c22; }
+  .v3-lerret { position: relative; aspect-ratio: 16 / 9; width: 100%; width: min(100%, calc((100svh - 80px) * 16 / 9)); margin-inline: auto; border-radius: clamp(14px, 1.6vw, 24px); overflow: hidden; background: #0b1c22; scroll-margin-top: 72px; /* under the menu, which stays */ }
   .v3-lerret img, .v3-lerret video { position: absolute; inset: 0; width: 100%; height: 100%; display: block; object-fit: cover; }
   .v3-lerret video { object-fit: contain; }
   .v3-lerret .v3-venter { visibility: hidden; }
