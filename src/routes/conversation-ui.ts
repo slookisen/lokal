@@ -18,7 +18,7 @@ import { randomUUID } from "crypto";
 import { conversationService, buildRequestMeta, thirdPersonAutoReply, AUTO_REPLY_MARKER } from "../services/conversation-service";
 import { interactionLogger } from "../services/interaction-logger";
 import { guardConversationEmails, messageForStream, conversationForStream, withoutSellerEmailAlways, liveStreamCacheControl } from "../services/conversation-email-guard";
-import { redactPII } from "../utils/pii-redact";
+import { publicConversation, publicMessage, publicText } from "../utils/public-record";
 import { parseUserAgent, MIN_HUMAN_REFERRAL_COUNT } from "../services/analytics-service";
 import { readHumanReferralStrip, samtalerHtmlCacheFor } from "../services/samtaler-strip";
 import type { HumanReferralPattern } from "../services/analytics-service";
@@ -343,7 +343,7 @@ export function renderTranscriptBody(conv: TranscriptConv): string {
   const buyerName = conv.buyerAgentName || "Anonym kjøper";
   const sellerName = conv.sellerAgentName || "Ukjent selger";
   // The opening natural-language question — user-typed, so redact PII.
-  const questionText = conv.queryText ? redactPII(conv.queryText).trim() : "";
+  const questionText = conv.queryText ? publicText(conv.queryText).trim() : "";
   const askerName = conv.buyerAgentName || "Spørsmål";
 
   let lastDate = "";
@@ -385,7 +385,7 @@ export function renderTranscriptBody(conv: TranscriptConv): string {
       // System messages often echo user text — redact PII.
       parts.push(`${dateSep}<div class="msg msg-system msg-${escapeHtml(type)}">`
         + `<div class="bubble bubble-system">`
-        + `${messageTypeIcon(type)} ${escapeHtml(redactPII(msg.content))}`
+        + `${messageTypeIcon(type)} ${escapeHtml(publicMessage(msg).content)}`
         + `<div class="bubble-footer"><span class="bubble-time">${formatTimeShort(msg.createdAt)}</span></div>`
         + `</div></div>`);
       continue;
@@ -406,7 +406,7 @@ export function renderTranscriptBody(conv: TranscriptConv): string {
     // controlled public info; pull its repeated boilerplate into the card.
     let displayContent: string;
     if (isBuyer) {
-      displayContent = redactPII(msg.content);
+      displayContent = publicMessage(msg).content;
     } else {
       const text = auto ? thirdPersonAutoReply(msg.content, msg.senderAgentName || sellerName) : msg.content;
       const split = splitSellerReply(text);
@@ -852,7 +852,7 @@ router.get("/samtaler", async (req: Request, res: Response) => {
         groupIdx++;
         const convs = group.conversations;
         // PII filter on user-typed search query text before public render
-        const queryDisplay = group.queryText ? escapeHtml(redactPII(group.queryText)) : "Direkte samtale";
+        const queryDisplay = group.queryText ? escapeHtml(publicText(group.queryText)) : "Direkte samtale";
         const source = group.source;
         const srcBadge = sourceBadge(source);
         const totalMsgs = group.totalMessages;
@@ -1009,7 +1009,7 @@ router.get("/samtale/:id", (req: Request, res: Response) => {
     const sellerInitial = sellerName.charAt(0).toUpperCase();
 
     // Redact PII from the query text before it appears in page title / meta
-    const safeQueryText = conv.queryText ? redactPII(conv.queryText) : "";
+    const safeQueryText = conv.queryText ? publicText(conv.queryText) : "";
     const html = chatShell(
       `${buyerName} ↔ ${sellerName}`,
       `A2A-samtale: ${safeQueryText || "agent-dialog"}`,
@@ -1173,7 +1173,7 @@ interactionLogger.on("message", (rawMsg: any) => {
   let shown: any;
   let shownSet = false;
   const view = (_clientReq: Request): any => {
-    if (!shownSet) { shown = messageForStream(rawMsg); shownSet = true; }
+    if (!shownSet) { shown = messageForStream(publicMessage(rawMsg)); shownSet = true; }
     return shown;
   };
   const msg = rawMsg;
@@ -1250,7 +1250,7 @@ router.post("/api/ag-ui/conversation/:id/run", (req: Request, res: Response) => 
   }
   // S-A6c: switch on → the replayed seller ✉️ line is always left out, no
   // per-IP counter (services/conversation-email-guard.ts); live updates below.
-  const conv = conversationForStream(req, res, stored);
+  const conv = publicConversation(conversationForStream(req, res, stored));
 
   // Set up SSE
   res.writeHead(200, {
