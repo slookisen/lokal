@@ -149,6 +149,8 @@ Oppdiktet gård uten eier. Brukes i testmiljøet for å vise en profil som ingen
 🪪 [Last ned kontaktkort (vCard)](http://rettfrabonden.localhost:3100/api/marketplace/agents/00000000-0000-4000-8001-000000000001/vcard?utm_source=ai_assistant&utm_medium=mcp&utm_campaign=ai_search)
 ## Åpningstider
 Lør 10:00–14:00
+## Sertifiseringer
+- Debio-godkjent
 ---
 _Denne informasjonen er basert på offentlig tilgjengelige kilder og kan være utdatert. Kontakt selger direkte for oppdatert informasjon._
 
@@ -1356,7 +1358,7 @@ agentId: "00000000-0000-4000-8001-000000000001"
 name: "Testgården Uteneier"
 city: "Hamar"
 claimed: false
-card: "# Testgården Uteneier\n📍 Hamar\n\nOppdiktet gård uten eier. Brukes i testmiljøet for å vise en profil som ingen har tatt over ennå.\n\n## Kontakt\n📍 Testveien 1, 2301 Hamar\n✉️ post@testgard-1.invalid\n\n🪪 [Last ned kontaktkort (vCard)](http://rettfrabonden.localhost:3100/api/marketplace/agents/00000000-0000-4000-8001-000000000001/vcard?utm_source=ai_assistant&utm_medium=mcp&utm_campaign=ai_search)\n\n## Åpningstider\nLør 10:00–14:00\n\n---\n_Denne informasjonen er basert på offentlig tilgjengelige kilder og kan være utdatert. Kontakt selger direkte for oppdatert informasjon._"
+card: "# Testgården Uteneier\n📍 Hamar\n\nOppdiktet gård uten eier. Brukes i testmiljøet for å vise en profil som ingen har tatt over ennå.\n\n## Kontakt\n📍 Testveien 1, 2301 Hamar\n✉️ post@testgard-1.invalid\n\n🪪 [Last ned kontaktkort (vCard)](http://rettfrabonden.localhost:3100/api/marketplace/agents/00000000-0000-4000-8001-000000000001/vcard?utm_source=ai_assistant&utm_medium=mcp&utm_campaign=ai_search)\n\n## Åpningstider\nLør 10:00–14:00\n\n## Sertifiseringer\n- Debio-godkjent\n\n---\n_Denne informasjonen er basert på offentlig tilgjengelige kilder og kan være utdatert. Kontakt selger direkte for oppdatert informasjon._"
 missing:
   - "products"
   - "phone"
