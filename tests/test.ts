@@ -58142,6 +58142,23 @@ runSerial(async () => {
   }
 });
 
+// What the open pages and streams show of a search or a conversation: no position, no browser string, no e-mail address
+// or phone number the asker wrote (src/utils/public-record.ts). Own :memory: database and loopback server.
+runSerial(async () => {
+  console.log("\n── What is open of a search or a conversation ──");
+  try {
+    const { runPublicRecordTests } = require("../src/utils/public-record.test") as typeof import("../src/utils/public-record.test");
+    const r = await runPublicRecordTests();
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("public-record: " + f);
+    console.log(`  public-record: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("public-record: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // The secret preview of the two new pages (same A2A dev-request, S5): no key, the link, the cookie, what the preview
 // shows while others get today's pages, and the end. Own :memory: database and loopback server; restores the switches.
 runSerial(async () => {

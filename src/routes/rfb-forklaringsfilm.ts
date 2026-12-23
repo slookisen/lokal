@@ -65,7 +65,7 @@ const FILM_CSS = `
   .v3-kino h2 { font-size: clamp(34px, min(5vw, 9vh), 76px); letter-spacing: -.038em; }
   .v3-kino-topp p { margin-top: 14px; font-size: clamp(17px, 1.5vw, 22px); }
   /* Never taller than the screen under the menu, so a phone held sideways shows the whole film. */
-  .v3-lerret { position: relative; aspect-ratio: 16 / 9; width: 100%; width: min(100%, calc((100svh - 80px) * 16 / 9)); margin-inline: auto; border-radius: clamp(14px, 1.6vw, 24px); overflow: hidden; background: #0b1c22; }
+  .v3-lerret { position: relative; aspect-ratio: 16 / 9; width: 100%; width: min(100%, calc((100svh - 80px) * 16 / 9)); margin-inline: auto; border-radius: clamp(14px, 1.6vw, 24px); overflow: hidden; background: #0b1c22; scroll-margin-top: 72px; /* under the menu, which stays */ }
   .v3-lerret img, .v3-lerret video { position: absolute; inset: 0; width: 100%; height: 100%; display: block; object-fit: cover; }
   .v3-lerret video { object-fit: contain; }
   .v3-lerret .v3-venter { visibility: hidden; }
@@ -84,5 +84,15 @@ const FILM_CSS = `
   @media ${TALL} {
     .v3-kino { grid-template-columns: minmax(0, 1fr); }
     .v3-lerret { aspect-ratio: 9 / 16; width: min(100%, 50vh); width: min(100%, 50svh); margin-inline: auto; }
+    /* What the film says, as running text: a list of lines took as much of a phone as half the film. */
+    .v3-kino-tekst { font-size: 16px; line-height: 1.5; }
+    .v3-kino-tekst li { display: inline; padding: 0; border: 0; }
+    .v3-kino-tekst li:not(:last-child)::after { content: " · "; content: " · " / ""; opacity: .6; }
+  }
+  @media (max-width: 899px) and ${TALL} { .v3-kino { gap: 18px; padding: 44px 20px 40px; } }
+  /* Until it is started: the middle of the still picture in the wide shape (AK10, a front page of at most seven phone
+     screens). The film opens upright on the press, and the box stays so (film.js). Without script the player needs all of it. */
+  @media ${TALL} and (scripting: enabled) {
+    .v3-lerret:not(.v3-apnet) { aspect-ratio: 16 / 9; width: 100%; }
   }
 `;

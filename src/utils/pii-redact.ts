@@ -29,7 +29,8 @@
  * redacting "oslo" would be worse than missing a rare phone number.
  */
 
-const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z]{2,}\b/g;
+// The lengths are an address's own limits. Without them a long text of dots takes minutes.
+const EMAIL_RE = /\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9][A-Za-z0-9.-]{0,253}\.[A-Za-z]{2,24}\b/g;
 
 // 11 digits, optionally split as 6+5 with a space or dash
 const NO_PERSONAL_ID_RE = /\b(\d{6})[ -]?(\d{5})\b/g;

@@ -19,7 +19,7 @@ import { knowledgeService, relabelCertifications, productEntries, parseProductPr
 import { catalogNameNorm, softStockByNameNorm, stockSoftExpiryBuyerTextNb } from "../services/stock-soft-expiry";
 import { stripOrganicEntries, publicOrganicProducts } from "../services/organic-claims";
 import { textEntries } from "../utils/text-entries";
-import { redactPII } from "../utils/pii-redact";
+import { answerWithoutPlace, publicConversation, publicMessage, publicTask, withoutPosition } from "../utils/public-record";
 import { getDb } from "../database/init";
 import { isAgentIdPubliclyVisible, isDelistedAgentId, isMergedDuplicateId, ownerHidesAgent, isContactHiddenAgentId, withoutContactFields } from "../services/agent-visibility";
 import { isDisplayablePhone } from "../services/contact-normalizer";
@@ -549,11 +549,9 @@ async function handleMessageSend(params: any, id: any, req: Request, res: Respon
     const durationMs = Date.now() - startTime;
 
     // Complete the task with results
-    const completedTask = marketplaceRegistry.updateTask(task.id, "completed", {
-      type: "discovery",
-      count: results.length,
-      agents: answerAgents,
-    });
+    const answer = { type: "discovery", count: results.length, agents: answerAgents };
+    const nearPosition = withoutPosition(params) !== params;
+    marketplaceRegistry.updateTask(task.id, "completed", nearPosition ? answerWithoutPlace(answer) : answer);
 
     // Log the interaction (this powers the live dashboard) — countable only.
     if (countable) {
@@ -722,7 +720,7 @@ function handleTasksGet(params: any, id: any, res: Response) {
 
   res.json({
     jsonrpc: "2.0",
-    result: { task: toA2ATask(task) },
+    result: { task: toA2ATask(publicTask(task)) }, // its id is in the open lists
     id,
   });
 }
@@ -1158,13 +1156,10 @@ interactionLogger.on("interaction", (event: InteractionEvent) => {
 });
 
 interactionLogger.on("message", (msg: any) => {
-  // Redact PII from buyer/system content before broadcasting live.
-  // Seller content is producer-controlled and passes through unchanged.
-  const safe = { ...msg };
-  if (msg && typeof msg.content === "string" &&
-      (msg.senderRole === "buyer" || msg.senderRole === "system")) {
-    safe.content = redactPII(msg.content);
-  }
+  // What the asker wrote without PII, position and browser string before it is
+  // broadcast live. Seller content is producer-controlled and passes through
+  // unchanged.
+  const safe = { ...publicMessage(msg) };
   const data = JSON.stringify({ type: "conversation_message", ...safe });
   // S-A6c: with the switch on a seller message's ✉️ line is always left out
   // on the stream (no per-IP counter); the same for every listener, so it is
@@ -1187,13 +1182,8 @@ interactionLogger.on("message", (msg: any) => {
 // GET /api/interactions — Recent interactions
 router.get("/api/interactions", (req: Request, res: Response) => {
   const limit = parseInt(req.query.limit as string) || 50;
-  const interactions = interactionLogger.getRecent(limit);
-  // Redact PII from user-typed query strings before public response
-  const safe = interactions.map((it: any) => (
-    it && typeof it.query === "string"
-      ? { ...it, query: redactPII(it.query) }
-      : it
-  ));
+  // Without PII and positions already (publicInteraction, in the logger).
+  const safe = interactionLogger.getRecent(limit);
   res.json({ success: true, data: safe, count: safe.length });
 });
 
@@ -1205,7 +1195,8 @@ router.get("/api/interactions/stats", (_req: Request, res: Response) => {
 
 // POST /api/conversations — Start a new conversation
 router.post("/api/conversations", (req: Request, res: Response) => {
-  const { buyerAgentId, sellerAgentId, queryText } = req.body;
+  const { buyerAgentId, sellerAgentId } = req.body;
+  const queryText = typeof req.body.queryText === "string" ? capFreeText(req.body.queryText) : undefined;
   if (!sellerAgentId) {
     res.status(400).json({ success: false, error: "sellerAgentId required" });
     return;
@@ -1215,7 +1206,7 @@ router.post("/api/conversations", (req: Request, res: Response) => {
   // broadcast on the public /api/live feed), like /:id/messages below.
   const requestMeta = buildRequestMeta(req);
   const trafficClass = classifyA2aTraffic({
-    text: typeof queryText === "string" ? queryText : undefined,
+    text: queryText,
     ua: requestMeta.userAgent,
     isInternal: isInternalTraffic(requestMeta),
   });
@@ -1239,24 +1230,6 @@ router.post("/api/conversations", (req: Request, res: Response) => {
   res.json({ success: true, data: guardConversationEmails(req, res, [conversation])[0] });
 });
 
-// Redact PII from a conversation's public-facing fields without touching
-// seller-role messages (producer-controlled content).
-function redactConversationForPublic(conv: any): any {
-  if (!conv || typeof conv !== "object") return conv;
-  const safe: any = { ...conv };
-  if (typeof conv.queryText === "string") safe.queryText = redactPII(conv.queryText);
-  if (Array.isArray(conv.messages)) {
-    safe.messages = conv.messages.map((m: any) => {
-      if (!m || typeof m.content !== "string") return m;
-      if (m.senderRole === "buyer" || m.senderRole === "system") {
-        return { ...m, content: redactPII(m.content) };
-      }
-      return m;
-    });
-  }
-  return safe;
-}
-
 // GET /api/conversations — List conversations
 router.get("/api/conversations", (req: Request, res: Response) => {
   const conversations = conversationService.listConversations({
@@ -1267,7 +1240,7 @@ router.get("/api/conversations", (req: Request, res: Response) => {
   });
   // S-A5: each seller whose reply carries an e-mail counts on the rfb per-IP
   // limit once, in list order (services/conversation-email-guard.ts).
-  const safe = guardConversationEmails(req, res, conversations).map(redactConversationForPublic);
+  const safe = guardConversationEmails(req, res, conversations).map(publicConversation);
   res.json({ success: true, data: safe, count: safe.length });
 });
 
@@ -1279,7 +1252,7 @@ router.get("/api/conversations/:id", (req: Request, res: Response) => {
     return;
   }
   // S-A5: the seller's ✉️ line follows the rfb per-IP limit (see the list above).
-  res.json({ success: true, data: redactConversationForPublic(guardConversationEmails(req, res, [conversation])[0]) });
+  res.json({ success: true, data: publicConversation(guardConversationEmails(req, res, [conversation])[0]) });
 });
 
 // POST /api/conversations/:id/messages — Add message to conversation
