@@ -197,8 +197,8 @@ export async function runRfbPrivacyTermsTruthTests(opts: { log?: boolean } = {})
   const seoSrc = fs.readFileSync(path.join(__dirname, "seo.ts"), "utf8");
   const conversationUiSrc = fs.readFileSync(path.join(__dirname, "conversation-ui.ts"), "utf8");
   assertTrue(
-    /query: q\.trim\(\) \|\| "\[nær meg\]"/.test(seoSrc) && /queryText: q \|\| "nærhetssøk"/.test(seoSrc),
-    "ground truth: a search by position alone is stored as words, never as a position"
+    /query: q\.trim\(\) \|\| "\[nær meg\]"/.test(seoSrc) && /if \(results\.length > 0 && !searcherIsBot && !hasBrowserCoords\) \{/.test(seoSrc),
+    "ground truth: a search with the visitor's position is counted as words, and is no open conversation"
   );
   {
     const { filterQueryText } = require("../services/search-tracking") as typeof import("../services/search-tracking");
