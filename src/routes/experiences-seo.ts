@@ -10315,6 +10315,8 @@ router.get("/opplevelse/:slug", (req: Request, res: Response, next: NextFunction
   // (services/experience-organic-public.ts); the old address leads there.
   if (exp.slug && exp.slug !== slug) {
     const to = localizedPath(`/opplevelse/${encodeURIComponent(exp.slug)}`, isOpplevagentLangSwitcherEnabled() ? req.lang : "no");
+    // It turns around when the provider gets a Debio status: never kept by a browser.
+    res.setHeader("Cache-Control", "no-cache");
     res.redirect(301, withRequestQuery(to, req.originalUrl));
     return;
   }

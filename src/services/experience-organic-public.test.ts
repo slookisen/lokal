@@ -86,6 +86,15 @@ export async function runExperienceOrganicPublicTests(opts: { log?: boolean } = 
     eq(pub.organicFreeSlug("besok-bergen-okologiske-landsby--x1", ["Bergen Økologiske Landsby"]), "besok-bergen-okologiske-landsby--x1", "slug: the provider's own name is kept");
     eq(pub.organicFreeSlug("okonomi-og-kultur--x1"), "okonomi-og-kultur--x1", "slug: another word is untouched");
 
+    eq(["debio-godkjent-syltetoy--x1", "ost-og-okologisk-og-brod--x1"].map((x) => pub.organicFreeSlug(x)), ["syltetoy--x1", "ost-og-brod--x1"], "slug: label word and double «og»");
+
+    // ── titles ──
+    const title = (t: string) => pub.publicExperienceRow({ provider_id: U, title: t }, db).title;
+    eq(["Ost og honning fra Debio-sertifiserte Skarsmoen Gård", "Egg (økologiske), grønnsaker", "Økologisk ost fra Skarsmoen Gård", "Økologisk", "Økologisk mat hos Holtens Gård",
+      "Musserende drikke av norsk frukt og bær og økologisk håndverksøl fra Holtens", "Øko-egg og most", "Debio godkjent gårdsbesøk", "Økologisk mangfold i fjæra", "Mellom Fange Gård – økologiske gårdsprodukter", "Gårdsbesøk, Ø-merket"].map(title),
+      ["Ost og honning fra Skarsmoen Gård", "Egg, grønnsaker", "Ost fra Skarsmoen Gård", "Opplevelse", "Mat hos Holtens Gård",
+        "Musserende drikke av norsk frukt og bær og håndverksøl fra Holtens", "Egg og most", "Gårdsbesøk", "Økologisk mangfold i fjæra", "Mellom Fange Gård – gårdsprodukter", "Gårdsbesøk"], "titles keep names and read whole");
+
     // ── experience reads ──
     for (const [id, label] of [[U, "no producer with the org number"], [L, "producer without a status"]] as const) {
       const e = store.getPublishedExperienceById(`e-${id}`)!;
@@ -132,6 +141,10 @@ export async function runExperienceOrganicPublicTests(opts: { log?: boolean } = 
       ["Gården ligger i Stavern.", "Gården ligger i Stavern."], "tilbyder page");
     const phrase = { id: U, about_text: "Deltakerne lærer om lokal økologi og kultur. They have grown organically.", visit_text: null, opening_hours_text: null, products: null };
     eq(pub.publicProviderRow(phrase, db).about_text, phrase.about_text, "another meaning of the word stays");
+    for (const t of ["Lokal økologi er tema.", "Fjordens økologi og dyreliv.", "Marin økologi og historie."]) {
+      eq(pub.publicExperienceRow({ provider_id: U, description: t }, db).description, t, `another meaning first in a sentence: ${t}`);
+    }
+    eq(pub.publicExperienceRow({ provider_id: U, description: "Lokal økologi er tema. Vi driver med økologi." }, db).description, "Lokal økologi er tema.", "the claim next to it still goes");
 
     // ── translations ──
     process.env.PROFILE_TRANSLATIONS_SERVE_ENABLED = "true";
@@ -164,6 +177,25 @@ export async function runExperienceOrganicPublicTests(opts: { log?: boolean } = 
     eq((await get(`/opplevelse/${slugOf(U)}`, "en")).to, `/en/opplevelse/${free(U)}`, "the English address too");
 
     eq(snapshot(), before, "stored rows unchanged");
+
+    // ── two rows that shorten to the same address, and one where it is stored ──
+    const tail = U.slice(0, 8);
+    const addExp = (id: string, slug: string, status = "verified") => db.prepare(
+      `INSERT INTO experiences (id, provider_id, title, slug, verification_status, confidence) VALUES (?, ?, 'Gårdsbesøk', ?, ?, 'high')`).run(id, U, slug, status);
+    addExp("c1", `okologisk-gardsbesok--${tail}`);
+    addExp("c2", `biodynamisk-gardsbesok--${tail}`);
+    addExp("c3", `okologisk-smaking--${tail}`);
+    addExp("c4", `smaking--${tail}`);
+    addExp("c5", `okologisk-tur--${tail}`);
+    addExp("c6", `tur--${tail}`, "needs_review");
+    addExp("c7", "okologisk-uten-hale");
+    const shown = new Map(store.listPublishedExperienceSlugs().map((r) => [r.id, r.slug]));
+    const mine = ["c1", "c2", "c3", "c4", "c5", "c7"];
+    eq(new Set(mine.map((i) => shown.get(i))).size, mine.length, "every experience has its own address");
+    eq(mine.filter((i) => /kologisk|biodynamisk/.test(shown.get(i)!)), [], "none of them holds the word");
+    eq(mine.map((i) => store.getPublishedExperienceBySlug(shown.get(i)!)?.id), mine, "each address leads to its own experience");
+    eq(["okologisk-gardsbesok", "biodynamisk-gardsbesok", "okologisk-smaking", "smaking", "okologisk-tur"].map((x) => store.getPublishedExperienceBySlug(`${x}--${tail}`)?.id), ["c1", "c2", "c3", "c4", "c5"], "each old address too");
+    eq(shown.get("c4"), `smaking--${tail}`, "the row that stores the shorter address keeps it");
 
     // A status that is no longer «okologisk» in the register counts here too.
     main.prepare("INSERT INTO agent_debio_status (agent_id, debio_status, debio_checked_at) VALUES ('rfb-v', 'annet', datetime('now'))").run();
