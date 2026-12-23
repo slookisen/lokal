@@ -19,7 +19,9 @@ const LAT = 59.91234, LNG = 10.75678;
 const BROWSER = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Secret/1.0";
 const MAIL = "kari@example.org", PHONE = "91234567";
 /** Nothing of the asker: the position to any precision that means a place, the browser, the e-mail address, the phone number. */
-const LEAK = /59\.9|10\.75|Mozilla|Secret\/|kari@example\.org|91234567(?!-)|77\.123456|near-gard/;
+// Not a clock: 15:59:10.756 is a time, "lng":10.75 is a position.
+const POSITION = /(?<!\d\d:\d\d:)(?:59\.9|10\.75)/;
+const LEAK = /(?<!\d\d:\d\d:)(?:59\.9|10\.75)|Mozilla|Secret\/|kari@example\.org|91234567(?!-)|77\.123456|near-gard/;
 
 export async function runPublicRecordTests(): Promise<Summary> {
   const failures: string[] = [];
@@ -88,11 +90,11 @@ export async function runPublicRecordTests(): Promise<Summary> {
     interactionLogger.log("discover", { query: JSON.stringify(parsed), metadata: { query: parsed }, matchedAgentIds: ids, resultCount: 2 });
     const rows = db.prepare("SELECT query, metadata, matched_agent_ids AS ids, result_count AS n FROM interactions ORDER BY rowid DESC LIMIT 2").all() as Array<{ query: string; metadata: string; ids: string; n: number }>;
     ok(rows.every((r) => r.ids === "[]" && r.n === 2), "p2d: how many producers matched near it, not which", rows);
-    ok(rows.length === 2 && rows.every((r) => !/59\.9|10\.75/.test(r.query + r.metadata)) && rows.some((r) => r.metadata.includes('"geoSource":"browser"')), "p2a: the log keeps that a position was given, never the position", rows);
+    ok(rows.length === 2 && rows.every((r) => !POSITION.test(r.query + r.metadata)) && rows.some((r) => r.metadata.includes('"geoSource":"browser"')), "p2a: the log keeps that a position was given, never the position", rows);
     ok(live.length === 2 && !live.some((line) => LEAK.test(line)), "p2b: nor does the live event", live);
     const started = conversationService.startConversation({ sellerAgentId: "pr-gard", queryText: JSON.stringify(parsed), source: "a2a", autoRespond: false });
     const kept = JSON.stringify([db.prepare("SELECT * FROM conversations WHERE id = ?").get(started.id), db.prepare("SELECT * FROM messages WHERE conversation_id = ?").all(started.id)]);
-    ok(kept.includes("honey") && !/59\.9|10\.75/.test(kept), "p2c: a conversation started by a structured query keeps the query without the position", kept);
+    ok(kept.includes("honey") && !POSITION.test(kept), "p2c: a conversation started by a structured query keeps the query without the position", kept);
 
     // ── p3 ──
     const structured = JSON.stringify(parsed);
@@ -169,7 +171,7 @@ export async function runPublicRecordTests(): Promise<Summary> {
     const seen = JSON.parse((await read("POST", "/a2a", { jsonrpc: "2.0", id: 2, method: "tasks/get", params: { id: reply.task.id } })).text).result.task;
     ok(seen.status?.state === "completed" && !("params" in seen) && JSON.stringify(seen.result) === '{"type":"discovery","count":1}', "p5b: a stranger with the task's id gets how it went and how many", seen);
     const stored = JSON.stringify([db.prepare("SELECT * FROM tasks WHERE id = ?").get(reply.task.id), db.prepare("SELECT * FROM interactions WHERE type = 'search' AND metadata LIKE ?").all(`%${reply.task.id}%`)]);
-    ok(!/59\.9|10\.75|distanceKm|near-gard/.test(stored) && stored.includes("honey"), "p5c: and no more than that is stored", stored);
+    ok(!POSITION.test(stored) && !/distanceKm|near-gard/.test(stored) && stored.includes("honey"), "p5c: and no more than that is stored", stored);
 
     // ── p4 ──
     const { clearStoredPositions } = require("../services/stored-positions") as typeof import("../services/stored-positions");
@@ -186,7 +188,7 @@ export async function runPublicRecordTests(): Promise<Summary> {
     same(clearStoredPositions(db as any), { interactions: 4, conversations: 1, messages: 1, tasks: 2, addressHashes: 2 }, "p4a: only the rows that hold a position are changed, and the hashes from before the salt");
     const is = all(), text = JSON.stringify(is);
     const of = (id: string) => is.flat().find((row) => row.id === id)!;
-    ok(!/59\.9|10\.75|77\.123456/.test(text), "p4b: no position is left, a cut row and a text inside a task included, nor a distance from one", /.{120}(?:59\.9|10\.75|77\.123456)/.exec(text)?.[0]);
+    ok(!POSITION.test(text) && !text.includes("77.123456"), "p4b: no position is left, a cut row and a text inside a task included, nor a distance from one", /.{120}(?:(?<!\d\d:\d\d:)(?:59\.9|10\.75)|77\.123456)/.exec(text)?.[0]);
     const without = (rows: typeof was, columns: string[]) => rows.map((table) => table.map((row) => Object.fromEntries(Object.entries(row).filter(([key]) => !columns.includes(key)))));
     const touched = ["query", "metadata", "matched_agent_ids", "ip_hash", "query_text", "content", "params", "result"];
     same(without(is, touched), without(was, touched), "p4c: no row is lost, and nothing else in them is changed");
