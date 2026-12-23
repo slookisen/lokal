@@ -20,7 +20,7 @@ import { stripOrganicEntries } from "../services/organic-claims";
 import { textEntries } from "../utils/text-entries";
 import { redactPII } from "../utils/pii-redact";
 import { getDb } from "../database/init";
-import { isAgentIdPubliclyVisible, isDelistedAgentId, ownerHidesAgent, isContactHiddenAgentId, withoutContactFields } from "../services/agent-visibility";
+import { isAgentIdPubliclyVisible, isDelistedAgentId, isMergedDuplicateId, ownerHidesAgent, isContactHiddenAgentId, withoutContactFields } from "../services/agent-visibility";
 import { isDisplayablePhone } from "../services/contact-normalizer";
 import { isJunkDescription } from "../services/description-quality";
 import { signAgentCard, getJWKS } from "../services/agent-card-signing";
@@ -829,7 +829,9 @@ function handleAgentInfo(params: any, id: any, req: Request, res: Response) {
   // owner hid it (visibility.profile) or hid it from AI assistants
   // (visibility.ai_assistants) reads like an unknown id. No query unless
   // OWNER_FEATURES_ENFORCE is on and the id is allowlisted.
-  if (!info || ownerHidesAgent(String(agentId), "ai_assistants") || isDelistedAgentId(String(agentId))) {
+  // A merged-away duplicate reads like an unknown id too (isMergedDuplicate).
+  if (!info || ownerHidesAgent(String(agentId), "ai_assistants") || isDelistedAgentId(String(agentId)) ||
+    isMergedDuplicateId(getDb(), String(agentId))) {
     res.json({
       jsonrpc: "2.0",
       error: { code: -32602, message: `Agent not found: ${agentId}` },
@@ -1216,6 +1218,12 @@ router.post("/api/conversations", (req: Request, res: Response) => {
   });
   if (trafficClass === "spam" || trafficClass === "probe") {
     res.status(400).json({ success: false, error: "Forespørselen ble avvist." });
+    return;
+  }
+  // A merged-away duplicate never answers: the seller's auto-reply carries the
+  // profile's content (agent-visibility.ts, isMergedDuplicate).
+  if (isMergedDuplicateId(getDb(), String(sellerAgentId))) {
+    res.status(404).json({ success: false, error: "Agent ikke funnet" });
     return;
   }
   const conversation = conversationService.startConversation({

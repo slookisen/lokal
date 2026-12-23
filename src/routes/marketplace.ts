@@ -1186,6 +1186,15 @@ router.get("/search", async (req: Request, res: Response) => {
   });
 });
 
+/**
+ * The platform's own admin-key read (never an admin's «Vis som offentlig»
+ * view). card/info/vcard/trust still serve a merged-away duplicate to it.
+ */
+function isAdminRead(req: Request): boolean {
+  const adminKey = getAdminKey();
+  return !!adminKey && req.headers["x-admin-key"] === adminKey && !isAsPublicView();
+}
+
 // ─── GET /agents/:id/vcard — Download vCard for contacts ─────
 // Returns a standard RFC 6350 vCard 3.0 payload so buyers can
 // tap "add to contacts" straight from a chat answer.
@@ -1198,7 +1207,7 @@ router.get("/agents/:id/vcard", (req: Request, res: Response) => {
   // No audience "ai" (dev-request 2026-12-05-rfb-produsentkort-foelger-ki-bryteren):
   // the vCard is the "add to contacts" file a person saves on their phone,
   // not an AI read surface; visibility.profile still applies.
-  if (marketplaceRegistry.isQuarantinedFromPublicView(agentId)) {
+  if (marketplaceRegistry.isQuarantinedFromPublicView(agentId, { allowMergedDuplicate: isAdminRead(req) })) {
     res.status(404).json({ success: false, error: "Agent ikke funnet" });
     return;
   }
@@ -1246,12 +1255,11 @@ router.get("/agents/:id/card", (req: Request, res: Response) => {
   // visibility.ai_assistants choice applies too (audience "ai", like the
   // per-agent A2A card route in a2a.ts). The one exception is the platform's own
   // admin-key read (cs-change-requests confirming a change): it skips only the
-  // AI audience — quarantine, pause and visibility.profile still apply. An
+  // AI audience and the merged-duplicate rule — the rest of the quarantine,
+  // pause and visibility.profile still apply. An
   // admin's «Vis som offentlig» view (?as_public=1, the switch probe) is a
   // public read and keeps the AI audience.
-  const adminKey = getAdminKey();
-  const adminRead = !!adminKey && req.headers["x-admin-key"] === adminKey && !isAsPublicView();
-  if (marketplaceRegistry.isQuarantinedFromPublicView(agentId, adminRead ? {} : { audience: "ai" })) {
+  if (marketplaceRegistry.isQuarantinedFromPublicView(agentId, isAdminRead(req) ? { allowMergedDuplicate: true } : { audience: "ai" })) {
     res.status(404).json({ error: "Agent ikke funnet" });
     return;
   }
@@ -1841,16 +1849,18 @@ router.get("/agents/:id/info", (req: Request, res: Response) => {
   // No audience "ai" (dev-request 2026-12-05-rfb-produsentkort-foelger-ki-bryteren):
   // /info is the /selger lookup and the owner dashboard (people), not an AI
   // surface — AI agents read lokal_info (MCP, audience "ai") or /card.
-  const INFO_VIEW = { claimTestFixtureInfo: true } as const;
+  // A merged-away duplicate: the admin key, and a valid X-Claim-Token for
+  // exactly this agent (an owner keeps their /selger editor), still read it.
+  const claimToken = (req.headers["x-claim-token"] as string) || "";
+  const isOwnerRead = !!claimToken && knowledgeService.getClaimByToken(claimToken)?.agentId === agentId;
+  const INFO_VIEW = { claimTestFixtureInfo: true, allowMergedDuplicate: isOwnerRead || isAdminRead(req) };
   if (marketplaceRegistry.isQuarantinedFromPublicView(agentId, INFO_VIEW)) {
     // S1b punkt 6 (OWNER_PAUSE_ENABLED): the owner of a paused profile still
     // loads their own /selger editor. A valid X-Claim-Token for exactly this
     // agent skips the pause check only (is_active / catalog_hidden / vetting
     // still apply). Flag off = never reached differently.
-    const claimToken = (req.headers["x-claim-token"] as string) || "";
     // S2c-2: the same holds for the owner's visibility.profile choice.
-    const ownerRead = (ownerPauseEnabled() || ownerVisibilityEnforced()) && !!claimToken &&
-      knowledgeService.getClaimByToken(claimToken)?.agentId === agentId &&
+    const ownerRead = (ownerPauseEnabled() || ownerVisibilityEnforced()) && isOwnerRead &&
       !marketplaceRegistry.isQuarantinedFromPublicView(agentId, { ignoreOwnerPause: true, ...INFO_VIEW });
     if (!ownerRead) {
       res.status(404).json({ success: false, error: "Agent ikke funnet" });
@@ -1860,8 +1870,6 @@ router.get("/agents/:id/info", (req: Request, res: Response) => {
   // The owner's own /selger editor (X-Claim-Token for exactly this agent)
   // reads the full stored record — see S2c-1 below; økologi S0 likewise
   // (ownerView: the stored certifications/specialties/products unfiltered).
-  const claimToken = (req.headers["x-claim-token"] as string) || "";
-  const isOwnerRead = !!claimToken && knowledgeService.getClaimByToken(claimToken)?.agentId === agentId;
   let info = knowledgeService.getAgentInfo(agentId, { ownerView: isOwnerRead });
   if (!info) {
     res.status(404).json({ success: false, error: "Agent ikke funnet" });
@@ -5055,7 +5063,7 @@ router.get("/agents/:id/trust", (req: Request, res: Response) => {
   // it's gated the same way rather than treated as an owner-only dashboard.
   // No audience "ai" (dev-request 2026-12-05-rfb-produsentkort-foelger-ki-bryteren):
   // the sellers' trust breakdown («incentive dashboard»), not an AI surface.
-  if (marketplaceRegistry.isQuarantinedFromPublicView(agentId)) {
+  if (marketplaceRegistry.isQuarantinedFromPublicView(agentId, { allowMergedDuplicate: isAdminRead(req) })) {
     res.status(404).json({ success: false, error: "Agent ikke funnet" });
     return;
   }

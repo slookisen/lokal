@@ -26490,6 +26490,7 @@ const _orchPr20260614_5Promise: Promise<void> = new Promise<void>(r => { _orchPr
       is_active INTEGER DEFAULT 1,
       city TEXT,
       umbrella_type TEXT,
+      merged_into TEXT,
       -- + shared public-listability columns (dev-request 2026-10-01-rfb-skjult-testprodusent-for-ordreflyt)
       catalog_hidden INTEGER NOT NULL DEFAULT 0,
       vertical_id TEXT NOT NULL DEFAULT 'rfb'
@@ -53177,6 +53178,26 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("owner-visibility-s1a: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-12-22-rfb-sammenslatt-dublett-svarer-paa-info-og-card: a
+// merged-away duplicate is 404 on every public by-id surface. Swaps the getDb()
+// singleton and OWNER_VISIBILITY_ENFORCE_BY_ID (restored in finally) —
+// runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-12-22-rfb-sammenslatt-dublett: merged duplicate not public by id ──");
+  try {
+    const { runMergedDuplicateVisibilityTests } = require("../src/routes/merged-duplicate-visibility.test") as
+      typeof import("../src/routes/merged-duplicate-visibility.test");
+    const md = await runMergedDuplicateVisibilityTests({ log: false });
+    passed += md.passed;
+    failed += md.failed;
+    for (const f of md.failures) failures.push("merged-duplicate-visibility: " + f);
+    console.log(`  merged-duplicate-visibility: ${md.passed} passed, ${md.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("merged-duplicate-visibility: unexpected error: " + String(err?.message || err));
   }
 });
 

@@ -43,7 +43,7 @@ import { capFreeText, capName } from "../utils/free-text";
 // public-listability predicate (catalog_hidden fixture + RFB vertical) for the
 // public LIST surfaces below (/feed, /acp-feed.csv). The direct-id order-flow
 // path /agents/:id/products deliberately does NOT use it.
-import { publiclyVisibleSql, notOwnerHiddenSql } from "../services/agent-visibility";
+import { publiclyVisibleSql, notMergedDuplicateSql, notOwnerHiddenSql } from "../services/agent-visibility";
 import { publicFieldChoicesForMany, hidesPrices } from "../owner-features/enforce";
 
 // ─── Public catalog router (mounted at /api/marketplace/catalog) ────────────
@@ -579,7 +579,8 @@ catalogRouter.get("/agents/:id/products", (req: Request, res: Response) => {
 
   // Verify agent exists AND is discoverable (verified + non-umbrella) — mirrors
   // the feed filter so the public catalog never exposes unverified/umbrella
-  // producers' products (orch-pr-20260614-5 review SHOULD-FIX). 404 otherwise.
+  // producers' products (orch-pr-20260614-5 review SHOULD-FIX). 404 otherwise,
+  // and for a merged-away duplicate.
   const agent = db.prepare(`
     SELECT a.id
       FROM agents a
@@ -588,6 +589,7 @@ INNER JOIN agent_knowledge k ON k.agent_id = a.id
        AND a.umbrella_type IS NULL
        AND k.verification_status = 'verified'
        AND (k.verified_second_line IS NULL OR k.verified_second_line = 0)
+       AND ${notMergedDuplicateSql("a")}
   `).get(id) as { id: string } | undefined;
   if (!agent) {
     res.status(404).json({ success: false, error: "Agent not found or not discoverable" });
