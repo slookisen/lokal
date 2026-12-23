@@ -1675,6 +1675,11 @@ router.patch("/agents/:id", (req: Request, res: Response) => {
       patchBody = og.data;
       logOrganicStripped("PATCH /agents/:id", agentId, og.stripped);
     }
+    // As PUT /agents/:id/description: no overwrite of text the public reads withhold.
+    if (withheldTextBlocksWrite(getDb(), agentId, "description", asStored.description)) {
+      res.status(409).json(withheldRefusalBody("description", agentId));
+      return;
+    }
   }
 
   const updated = marketplaceRegistry.updateAgent(agentId, patchBody);

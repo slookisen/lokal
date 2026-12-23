@@ -2367,8 +2367,14 @@ class MarketplaceRegistry {
       capabilities: row.capabilities ? JSON.parse(row.capabilities) : {},
       // Unverified: tags read as text entries (a non-list value is one entry or
       // none, like getAgentInfo's lists) and filtered; a skill's tags likewise.
+      // Its name and description are shown too (search, card, A2A, /agents).
       skills: organicAllowed ? rawSkills : (Array.isArray(rawSkills) ? rawSkills : []).map((sk: any) =>
-        sk && typeof sk === "object" && sk.tags !== undefined ? { ...sk, tags: stripOrganicTags(textEntries(sk.tags)) } : sk),
+        sk && typeof sk === "object" ? {
+          ...sk,
+          ...(typeof sk.name === "string" ? { name: publicProductName(sk.name, [row.name]) } : {}),
+          ...(typeof sk.description === "string" ? { description: dropOrganicSentences(sk.description, [row.name]) } : {}),
+          ...(sk.tags !== undefined ? { tags: stripOrganicTags(textEntries(sk.tags)) } : {}),
+        } : sk),
       // Økologi S0b: an organic category value («organic», «økologisk» …) is
       // not shown either, so discover()'s category filter/ranking and every
       // category list (profile chips, JSON-LD additionalType, answer-first

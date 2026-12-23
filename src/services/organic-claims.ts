@@ -60,6 +60,14 @@ function isOrganicToken(token: string): boolean {
   );
 }
 
+/**
+ * Quick no for a whole text: every rule in isOrganicToken needs one of these
+ * letter runs, so a text without them has no claim and is not split into words
+ * (this runs per description and product name on the uncached search path).
+ * A new rule in isOrganicToken must have its letters here too.
+ */
+const MAYBE_ORGANIC = /øko|kolog|ø-?merk|organi|dynami|demeter|debio/iu;
+
 /** «økologisk mangfold» and friends — the organic-looking word is not a claim there. */
 const OTHER_MEANING_NEXT = /^(mangfold|balanse|fotavtrykk|kretsløp|prosess|sammenheng)/i;
 
@@ -125,7 +133,7 @@ export function isOrganicWord(word: string): boolean {
  * only need a yes/no (e.g. the AC0.1 probe). Other-meaning phrases are not hits.
  */
 export function containsOrganicClaim(text: unknown): boolean {
-  if (typeof text !== "string" || !text) return false;
+  if (typeof text !== "string" || !MAYBE_ORGANIC.test(text)) return false;
   const parts = splitWords(text);
   for (let i = 0; i < parts.length; i += 2) if (isClaimAt(parts, i)) return true;
   return false;

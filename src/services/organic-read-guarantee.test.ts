@@ -9,7 +9,7 @@
  */
 
 import Database from "better-sqlite3";
-import { dropOrganicSentences, publicOrganicProducts, publicProductName } from "./organic-claims";
+import { containsOrganicClaim, dropOrganicSentences, publicOrganicProducts, publicProductName } from "./organic-claims";
 
 export interface TestSummary { passed: number; failed: number; failures: string[] }
 
@@ -53,10 +53,15 @@ export async function runOrganicReadGuaranteeTests(opts: { log?: boolean } = {})
   eq(publicOrganicProducts(stored as any[]), [{ name: "Egg" }, { name: "Mel", note: "Males her." }], "products");
   eq(JSON.stringify(stored), frozen, "stored list not mutated");
 
+  // The quick no in containsOrganicClaim must not lose a word any rule finds.
+  eq(["økologi", "Halvøko", "landbruksøkologisk", "okologisk", "OEKOLOGISK", "Ø-merket", "ømerket", "ØKO-EGG", "localorganic", "organisk", "Ekologisk",
+    "bio-dynamisk", "Biodynamic", "DEMETER", "Debio-godkjent", "100%Økologisk"].filter((w) => !containsOrganicClaim(`Egg, ${w} og mel`)), [], "every claim word is still found");
+  eq(["økonomi", "Vi har egg og honning.", "økosystem", "biologi"].filter((w) => containsOrganicClaim(w)), [], "no new hits");
+
   // ── public reads ──
   const initMod = require("../database/init") as typeof import("../database/init");
   const prevDb = initMod.__peekDbForTesting();
-  const ENV = ["RFB_DEBIO_REGISTER_SYNC", "RFB_ORGANIC_CLAIM_GATE", "RFB_ORGANIC_OWNER_GATE", "PROFILE_TRANSLATIONS_SERVE_ENABLED"];
+  const ENV = ["RFB_DEBIO_REGISTER_SYNC", "RFB_ORGANIC_CLAIM_GATE", "RFB_ORGANIC_OWNER_GATE", "PROFILE_TRANSLATIONS_SERVE_ENABLED", "ADMIN_KEY"];
   const prevEnv = ENV.map((k) => process.env[k]);
   const prevLog = console.log;
   if (!opts.log) console.log = () => { /* quiet */ };
@@ -138,6 +143,80 @@ export async function runOrganicReadGuaranteeTests(opts: { log?: boolean } = {})
     eq([withheldTextBlocksWrite(db, U, "about", "Ny tekst."), withheldTextBlocksWrite(db, U, "about", ABOUT),
       withheldTextBlocksWrite(db, V, "about", "Ny tekst."), withheldTextBlocksWrite(db, U, "description", "Ny tekst.")],
       [true, false, false, true], "admin write over withheld text is refused");
+
+    // ── over the routes ──
+    process.env.ADMIN_KEY = "okoles-admin";
+    const SKILL = { id: "s1", name: "Økologisk gårdsutsalg", description: "Gårdsutsalg med økologiske egg. Åpent lørdag.", tags: ["egg"] };
+    db.prepare("UPDATE agents SET skills = ?, lat = 60.4, lng = 11.05").run(JSON.stringify([SKILL]));
+    (marketplaceRegistry as any).invalidateCache();
+    const call = (router: any, method: string, url: string, body?: unknown, headers: Record<string, string> = {}) => new Promise<{ status: number; text: string }>((resolve) => {
+      const query = Object.fromEntries(new URL(url, "http://x").searchParams);
+      const req: any = { method, url, originalUrl: url, query, headers, body, ip: "127.0.0.1", socket: {}, protocol: "https", hostname: "rettfrabonden.com",
+        get(h: string) { return headers[h.toLowerCase()]; }, header(h: string) { return headers[h.toLowerCase()]; } };
+      const done = (status: number, x: unknown) => resolve({ status, text: typeof x === "string" ? x : JSON.stringify(x) ?? "" });
+      const res: any = { statusCode: 200, headersSent: false, locals: {}, status(c: number) { this.statusCode = c; return this; }, setHeader() { return this; }, set() { return this; },
+        header() { return this; }, type() { return this; }, on() { return this; }, once() { return this; },
+        json(x: unknown) { done(this.statusCode, x); return this; }, send(x: unknown) { done(this.statusCode, x); return this; }, end(x: unknown) { done(this.statusCode, x); return this; } };
+      router.handle(req, res, (e?: unknown) => done(e ? 500 : 0, String(e ?? "")));
+    });
+    const market = (require("../routes/marketplace") as any).default;
+    const catalog = (require("../routes/marketplace-catalog") as any).catalogRouter;
+    const ORG = /økologisk/i;
+    const u = marketplaceRegistry.getAgent(U)!.skills[0] as any;
+    eq([u.name, u.description, u.id], ["Gårdsutsalg", "Åpent lørdag.", "s1"], "skill name and description, unverified");
+    eq(marketplaceRegistry.getAgent(V)!.skills[0], SKILL, "skill, verified unchanged");
+    eq(ORG.test(JSON.stringify(marketplaceRegistry.getAgentCard(U))), false, "agent card");
+    const only = async (router: any, url: string, id: string, label: string) => {
+      const r = await call(router, "GET", url);
+      const find = (x: any): any[] => Array.isArray(x) ? x.flatMap(find) : x && typeof x === "object"
+        ? ([x.id, x.agent_id, x.agentId, x.producer_id, x.producer?.id].includes(id) ? [x] : Object.values(x).flatMap(find)) : [];
+      const hits = r.status === 200 ? find(JSON.parse(r.text)) : [];
+      return { found: hits.length > 0, organic: ORG.test(JSON.stringify(hits)), status: r.status, label };
+    };
+    for (const [router, url, label] of [
+      [market, "/agents?limit=50", "/agents"],
+      [market, `/agents/%/info`, "/agents/:id/info"],
+      [market, `/agents/%/card`, "/agents/:id/card"],
+      [catalog, "/feed?limit=50", "catalog feed"],
+      [catalog, `/agents/%/products`, "catalog agent products"],
+    ] as Array<[any, string, string]>) {
+      const at = (id: string) => url.replace("%", id);
+      const r = await call(router, "GET", at(U));
+      const own = url.includes("%") ? { found: r.status === 200 && r.text.length > 20, organic: ORG.test(r.text) } : await only(router, url, U, label);
+      eq([own.found, own.organic], [true, false], `${label}: unverified`);
+      const rv = await call(router, "GET", at(V));
+      if (url.includes("/info") || url.includes("/card") || url.includes("/agents?")) eq(ORG.test(rv.text), true, `${label}: verified still shows it`);
+    }
+
+    // The feed row carries the product's id and title next to each other.
+    const feed = JSON.parse((await call(catalog, "GET", "/feed?limit=50")).text);
+    const rowOf = (x: any): any => Array.isArray(x) ? x.map(rowOf).find(Boolean) : x && typeof x === "object"
+      ? (Object.values(x).some((v) => typeof v === "string" && v.includes("p-honning")) && x.title ? x : Object.values(x).map(rowOf).find(Boolean)) : undefined;
+    eq(rowOf(feed)?.title, "Honning", "catalog feed: product title");
+
+    const { findOffers } = require("./catalog-offers") as typeof import("./catalog-offers");
+    const offers = (q: string) => findOffers({ q, lat: 60.4, lng: 11.05, radiusKm: 30 } as any).then((r) => JSON.stringify(r));
+    eq(/p-honning/.test(await offers("honning")), true, "offers: found under the public name");
+    eq(ORG.test((await offers("honning")).replace(/"(query|product|term)":"[^"]*"/g, "")), false, "offers: no organic word");
+    eq(/p-honning/.test(await offers("økologisk honning")), false, "offers: a withheld word is no match");
+
+    // Admin routes: nothing is written over text the public reads withhold.
+    const admin = { "x-admin-key": "okoles-admin" };
+    const storedOf = (id: string) => [
+      (db.prepare("SELECT description AS v FROM agents WHERE id = ?").get(id) as any).v,
+      (db.prepare("SELECT about AS v FROM agent_knowledge WHERE agent_id = ?").get(id) as any).v,
+    ];
+    const NEW = "Familiegård i Hurdal med egg og honning fra egne høns og bier.";
+    eq((await call(market, "PATCH", `/agents/${U}`, { description: NEW }, admin)).status, 409, "PATCH /agents/:id: 409");
+    eq((await call(market, "PUT", `/agents/${U}/description`, { description: NEW }, admin)).status, 409, "PUT /agents/:id/description: 409");
+    const k = await call(market, "PUT", `/agents/${U}/knowledge`, { about: NEW }, admin);
+    eq([k.status, k.text.includes("about_rejected_reason")], [200, true], "PUT /agents/:id/knowledge: about kept, reason given");
+    eq(storedOf(U), [DESC, ABOUT], "stored text kept by all three");
+    eq((await call(market, "PATCH", `/agents/${U}`, { city: "Hurdal" }, admin)).status, 200, "PATCH without description still writes");
+    eq((await call(market, "PATCH", `/agents/${U}`, { description: NEW }, { "x-api-key": `key-${U}` })).status, 200, "the producer's own key still writes");
+    db.prepare("UPDATE agents SET description = ? WHERE id = ?").run(DESC, U);
+    eq((await call(market, "PATCH", `/agents/${V}`, { description: NEW }, admin)).status, 200, "PATCH on a verified producer still writes");
+    db.prepare("UPDATE agents SET description = ? WHERE id = ?").run(DESC, V);
 
     // ── same status signal as /info: a register status that is not «okologisk» ──
     db.prepare("INSERT INTO agent_debio_status (agent_id, debio_status, debio_checked_at) VALUES (?, 'annet', datetime('now'))").run(V);
