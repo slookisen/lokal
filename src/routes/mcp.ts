@@ -13,6 +13,7 @@
  * ChatGPT Developer Mode: paste https://rettfrabonden.com/mcp as the MCP URL.
  */
 
+import { publicAgentProductName, withPublicNameKeys } from "../services/organic-public";
 import { mcpPackageVersion } from "../config/mcp-versions";
 import { withProducerInstructions } from "../services/produsent-ai-flater";
 import { isRfbAiSjekkEnabled } from "../services/veier-inn-flags";
@@ -112,6 +113,7 @@ export function getCatalogProductIdMap(agentId: string, db?: any): Map<string, s
       // First write wins; UNIQUE(agent_id, name_norm) means at most one row anyway.
       if (!map.has(r.name_norm)) map.set(r.name_norm, r.id);
     }
+    withPublicNameKeys(agentId, map, normalizeProductName, conn);
   } catch {
     // Never let a catalog lookup break discovery output — degrade to name-only.
   }
@@ -167,12 +169,16 @@ export function productsForCard(agentId: string, knowledgeProducts: unknown, db?
       const name = isProductHeader(written)
         ? written.toLocaleLowerCase("nb").replace(/\p{L}/u, (c) => c.toLocaleUpperCase("nb"))
         : written;
-      if (isProductHeader(name) || known.has(r.name_norm) || known.has(normalizeProductName(name))) continue;
+      // An organic row whose public name is another row's name is that good: the other row stands for it.
+      const shown = publicAgentProductName(agentId, name);
+      if (shown !== name && rows.some((o) => o !== r && o.name_norm === normalizeProductName(shown))) continue;
+      if (isProductHeader(name) || known.has(r.name_norm) || known.has(normalizeProductName(name)) || known.has(normalizeProductName(shown))) continue;
       known.add(normalizeProductName(name));
+      known.add(normalizeProductName(shown));
       const amount = typeof r.price_nok === "number" && Number.isFinite(r.price_nok) && r.price_nok > 0 ? r.price_nok : null;
       const price = amount === null ? undefined
         : `kr ${Number.isInteger(amount) ? String(amount) : amount.toFixed(2).replace(".", ",")}${r.unit ? `/${r.unit}` : ""}`;
-      stated.push({ name, ...(price ? { price } : {}), ...(r.category ? { category: r.category } : {}) });
+      stated.push({ name: shown, ...(price ? { price } : {}), ...(r.category ? { category: r.category } : {}) });
     }
     return stated.length ? [...stated, ...own] : knowledgeProducts;
   } catch {
@@ -237,6 +243,7 @@ export function getCatalogAvailabilityMap(
         });
       }
     }
+    withPublicNameKeys(agentId, map, normalizeProductName, conn);
   } catch {
     // Never let a catalog lookup break discovery output — degrade to no availability annotation.
   }
@@ -451,6 +458,7 @@ export function webshopLinksForMcp(agentId: string): Map<string, { url: string; 
       if (!p.nameNorm || !fetchedDate || map.has(p.nameNorm)) continue;
       map.set(p.nameNorm, { url: webshopProductRedirectUrl(agentId, p.productId), fetchedDate });
     }
+    withPublicNameKeys(agentId, map, normalizeProductName);
   } catch (e) {
     console.error(`[webshop-link] lokal_info link lookup failed for ${agentId}:`, e);
     map.clear();

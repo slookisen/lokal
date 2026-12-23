@@ -15,6 +15,7 @@
  *    and on submit (slice I-S2, see CATEGORY_LABEL_CART_ERROR).
  */
 
+import { publicAgentProductName, withPublicSnapshotNames } from "./organic-public";
 import { formatAddressLine } from "../utils/address-format";
 import { randomUUID, randomBytes } from "crypto";
 import { getDb } from "../database/init";
@@ -1220,7 +1221,7 @@ export function viewCart(cartId: string): CartView | null {
     group.items.push({
       id: r.id,
       product_id: r.product_id,
-      product_name: r.product_name,
+      product_name: publicAgentProductName(r.agent_id, r.product_name, db),
       unit: r.unit,
       qty: r.qty,
       unit_price_snapshot: r.unit_price_snapshot,
@@ -1655,7 +1656,7 @@ export function submitCart(cartId: string, contact?: SubmitContactInput, opts?: 
       success: false,
       status: 422,
       error: CATEGORY_LABEL_CART_ERROR,
-      category_labels: labels.map((i) => ({ product_id: i.product_id, product_name: i.product_name })),
+      category_labels: labels.map((i) => ({ product_id: i.product_id, product_name: publicAgentProductName(i.agent_id, i.product_name, db) })),
     };
   }
 
@@ -1670,7 +1671,7 @@ export function submitCart(cartId: string, contact?: SubmitContactInput, opts?: 
       success: false,
       status: 422,
       error: bannedLines[0]!.ban!.error,
-      banned_items: bannedLines.map((x) => ({ product_id: x.i.product_id, product_name: x.i.product_name, kind: x.ban!.kind })),
+      banned_items: bannedLines.map((x) => ({ product_id: x.i.product_id, product_name: publicAgentProductName(x.i.agent_id, x.i.product_name, db), kind: x.ban!.kind })),
     };
   }
 
@@ -1694,7 +1695,7 @@ export function submitCart(cartId: string, contact?: SubmitContactInput, opts?: 
       error: `${unavailable.length} item(s) are no longer available`,
       unavailable: unavailable.map(i => ({
         product_id: i.product_id,
-        product_name: i.product_name,
+        product_name: publicAgentProductName(i.agent_id, i.product_name, db),
         availability: i.effectiveAvailability,
       })),
     };
@@ -1730,7 +1731,7 @@ export function submitCart(cartId: string, contact?: SubmitContactInput, opts?: 
       success: false,
       status: 422,
       error: NOT_PRODUCER_CONFIRMED_ERROR,
-      unconfirmed_items: unconfirmedLines.map((i) => ({ product_id: i.product_id, product_name: i.product_name })),
+      unconfirmed_items: unconfirmedLines.map((i) => ({ product_id: i.product_id, product_name: publicAgentProductName(i.agent_id, i.product_name, db) })),
     };
   }
 
@@ -1749,7 +1750,7 @@ export function submitCart(cartId: string, contact?: SubmitContactInput, opts?: 
       success: false,
       status: 409,
       error: PRICE_CHANGED_ERROR,
-      price_changed_items: staleLines.map((i) => ({ product_id: i.product_id, product_name: i.product_name })),
+      price_changed_items: staleLines.map((i) => ({ product_id: i.product_id, product_name: publicAgentProductName(i.agent_id, i.product_name, db) })),
     };
   }
 
@@ -1797,7 +1798,7 @@ export function submitCart(cartId: string, contact?: SubmitContactInput, opts?: 
     const agentItems = byAgent.get(agent_id)!;
     handoffByAgent.set(agent_id, {
       name: agentItems[0]!.producer_name,
-      lines: agentItems.map((i) => ({ name: i.product_name, qty: i.qty, unit: i.unit })),
+      lines: agentItems.map((i) => ({ name: publicAgentProductName(agent_id, i.product_name, db), qty: i.qty, unit: i.unit })),
     });
   }
   for (const w of contactWishes) {
@@ -2097,7 +2098,9 @@ export function replaySubmittedCart(cartId: string): Extract<SubmitResult, { suc
         WHERE cart_id = ? AND mode = 'contact' AND chosen_agent_id = ?
         ORDER BY rowid
       `).all(cartId, agent_id) as Array<{ name: string; qty: number; unit: string | null }>;
-      const h = buildContactHandoff(agent_id, agentRow.name, [...itemLines, ...wishLines]);
+      const h = buildContactHandoff(agent_id, agentRow.name, [
+        ...itemLines.map((l) => ({ ...l, name: publicAgentProductName(agent_id, l.name, db) })), ...wishLines,
+      ]);
       if (!capNoticeOn) { contact_handoffs.push(h); continue; }
       let hit: { reason: OrderCapReason; cap: number; reason_detail: OrderCapDetail | null } | undefined;
       try {
@@ -2315,7 +2318,7 @@ export function getOrder(orderId: string, buyerRef: string): OrderView {
     pickup_time: order.pickup_time,
     total_nok: order.total_nok,
     total_is_partial: summarizePricing(orderItems).is_partial,
-    items: orderItems,
+    items: withPublicSnapshotNames(order.agent_id, orderItems, db),
     timeline: getOrderTimeline(order.id),
     ...(() => { const payment = buyerPaymentView(db, order.id); return payment ? { payment } : {}; })(),
   };
@@ -2645,7 +2648,7 @@ export function getOrderByConfirmToken(token: string): ProducerOrderView | null 
     buyer_email: order.buyer_email ?? null,
     buyer_phone: order.buyer_phone ?? null,
     delivery_note: order.delivery_note ?? null,
-    items,
+    items: withPublicSnapshotNames(order.agent_id, items, db),
     timeline: getOrderTimeline(order.id),
   };
 }

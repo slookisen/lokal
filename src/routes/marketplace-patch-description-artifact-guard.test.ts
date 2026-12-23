@@ -122,8 +122,10 @@ function callRoute(
 const SQUARESPACE_JUNK =
   'Y.Squarespace = Y.Squarespace || {}; Static.SQUARESPACE_CONTEXT = {"website":{"id":"123"},"cacheBust":"abc"}; window.Y.Squarespace.afterBodyLoad(Y);';
 
+// No organic word: stored on a producer without a Debio status, such a text is
+// kept from admin overwrite (409, organic-read-guarantee.test.ts), another gate.
 const NORMAL_DESC =
-  "Vi driver med økologisk grønnsaksdyrking og selger direkte fra gården hver lørdag.";
+  "Vi driver med allsidig grønnsaksdyrking og selger direkte fra gården hver lørdag.";
 
 const TECH_MENTION_DESC =
   "Vi bruker moderne teknologi og JavaScript-baserte verktøy i gårdsdriften vår.";

@@ -1,4 +1,5 @@
 import { safeHonestCatalogCount } from "../services/honest-count";
+import { debioStatusShown } from "../services/debio-approval";
 import { Router, Request, Response } from "express";
 import { agentCardService, store } from "../services";
 import { marketplaceRegistry, type DiscoverMeta } from "../services/marketplace-registry";
@@ -14,9 +15,9 @@ import {
 } from "../services/a2a-traffic-classifier";
 import { hashIP } from "../services/analytics-service";
 import { discoveryService } from "../services/discovery-service";
-import { knowledgeService, relabelCertifications, productEntries, parseProductPrice, publicOwnerAboutText } from "../services/knowledge-service";
+import { knowledgeService, relabelCertifications, productEntries, parseProductPrice, publicOwnerAboutText, publicSeason } from "../services/knowledge-service";
 import { catalogNameNorm, softStockByNameNorm, stockSoftExpiryBuyerTextNb } from "../services/stock-soft-expiry";
-import { stripOrganicEntries } from "../services/organic-claims";
+import { stripOrganicEntries, publicOrganicProducts } from "../services/organic-claims";
 import { textEntries } from "../utils/text-entries";
 import { redactPII } from "../utils/pii-redact";
 import { getDb } from "../database/init";
@@ -974,7 +975,7 @@ router.get("/agents/:id/agent.json", (req: Request, res: Response) => {
     const debioRow = getDb()
       .prepare("SELECT debio_verified FROM agents WHERE id = ?")
       .get(req.params.id as string) as { debio_verified?: number } | undefined;
-    const isDebioVerified = debioRow?.debio_verified === 1;
+    const isDebioVerified = debioStatusShown({ id: req.params.id, debio_verified: debioRow?.debio_verified }, getDb());
     // dev-request 2026-07-04-rfb-datakvalitet item 1 (description sanitizer,
     // render-guard-only slice): x-knowledge.about is public, unauthenticated
     // A2A/MCP JSON output — never return scraped nav/boilerplate junk here.
@@ -1010,7 +1011,7 @@ router.get("/agents/:id/agent.json", (req: Request, res: Response) => {
       // it is read in getAgentInfo's fixed shape (productEntries).
       // Økologi S0: no organic claim without a valid Debio status
       // (organic-claims.ts) — organic:false, organic words out of specialties.
-      products: productEntries(knowledge.products).map((p: any) => ({
+      products: (isDebioVerified ? productEntries(knowledge.products) : publicOrganicProducts(productEntries(knowledge.products), [card.name])).map((p: any) => ({
         name: p.name, category: p.category, seasonal: p.seasonal, months: p.months,
         organic: isDebioVerified ? p.organic : (p.organic === undefined ? undefined : false),
         price: p.price, priceUnit: p.priceUnit,
@@ -1024,7 +1025,9 @@ router.get("/agents/:id/agent.json", (req: Request, res: Response) => {
       // "reshare" under its Places terms (dev-request 2026-10-16-rfb-
       // strukturerte-data-tredjepartsrating-og-places-treffvakt, S4-A1a).
       externalLinks: knowledge.externalLinks,
-      seasonality: knowledge.seasonality,
+      seasonality: isDebioVerified || !Array.isArray(knowledge.seasonality)
+        ? knowledge.seasonality
+        : knowledge.seasonality.map((s) => publicSeason(s, String(card.name))),
       about: safeAbout,
       dataSource: knowledge.dataSource,
       lastEnrichedAt: knowledge.lastEnrichedAt,

@@ -586,9 +586,9 @@ export const RANKING_CODE_DOCUMENTED = {
     "trust-score-service.ts communitySignal()": "d494f152d0065ea0",
     "experience-store.ts searchGardssalgProviders(), from the query to the end": "e92caa9ced0abe13",
     "experiences-seo.ts renderBoostedResultsHtml()": "c60c9241be6b28e1",
-    "marketplace-registry.ts discover()": "1a9a739ef3b1103a",
+    "marketplace-registry.ts discover()": "a51b18430dbd4b05",
     "marketplace-registry.ts getActiveAgents()": "13caba68acd50f95",
-    "catalog-offers.ts findOffers()": "011b2f2bb1b42a46",
+    "catalog-offers.ts findOffers()": "ac6d4c3a439155cc",
   },
   /**
    * parseNaturalQuery(): what makes a search a name search without a name
@@ -602,7 +602,7 @@ export const RANKING_CODE_DOCUMENTED = {
   ],
   /** The functions every producer and every experience passes through on its way into a list or a search, as fingerprints. */
   listingBodies: {
-    "marketplace-registry.ts rowToAgent()": "6d5219ab91993a92",
+    "marketplace-registry.ts rowToAgent()": "473c1ecd70d09fd1",
     "experience-store.ts listPublishedExperiences()": "9613b962201ff53d",
     "experience-store.ts discoverExperiences()": "aafa75c7e0bea543",
     "experience-store.ts discoverExperiencesRelaxed()": "4b2f56901fb08ba8",

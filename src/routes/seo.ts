@@ -24,10 +24,10 @@ import { marketplaceRegistry, PRODUCT_CATEGORY_KEYWORDS, isPlaceWord, type Disco
 import { safeHonestCatalogCount } from "../services/honest-count";
 import { resolveRouteIntent } from "../services/route-intent";
 import { productAutoSyncEnabled } from "../services/product-import/auto-sync";
-import { knowledgeService, productPriceText, parseProductPrice, OWNER_PRODUCT_SOURCES, ownerWroteAbout, publicOwnerAboutText } from "../services/knowledge-service";
+import { knowledgeService, productPriceText, parseProductPrice, OWNER_PRODUCT_SOURCES, publicOwnerAboutText } from "../services/knowledge-service";
 import { formatVariantList } from "../services/product-variants";
 import { catalogNameNorm, softStockByNameNorm, stockSoftExpiryBuyerText, type SoftStockFields } from "../services/stock-soft-expiry";
-import { containsOrganicClaim, dropOrganicSentences } from "../services/organic-claims";
+import { containsOrganicClaim } from "../services/organic-claims";
 import { publicFieldChoices, publicFieldChoicesForMany, withoutHiddenFields, hidesAddress, hidesPrices, debioSwitchOffAgentIds, affiliationsPageMode, categoriesSwitchOffAgentIds } from "../owner-features/enforce";
 import { producerAffiliationRows } from "../services/producer-affiliations";
 import { debioApprovalText, debioProcessText, debioRegisterSyncEnabled, finnokoSearchUrl, readDebioStatusRow } from "../services/debio-approval";
@@ -78,7 +78,7 @@ import { getTrafficStats, getTrafficStatsSnapshot } from "../services/traffic-st
 import { publicTrafficYearBlock, TRAFFIC_YEAR_KEYS, trafficYearCell, trafficYearLangOf, type TrafficYearKey } from "../services/traffic-year-compute";
 import { aiDeliveriesYearPeriodLabel } from "../services/profile-year-compute";
 import { isDisplayablePhone } from "../services/contact-normalizer";
-import { isJunkDescription, stripInternalNotes, normalizeProse, organicOwnerGateActive, readableProse } from "../services/description-quality";
+import { isJunkDescription, stripInternalNotes, normalizeProse, readableProse } from "../services/description-quality";
 import { getProfileActivity } from "../services/profile-activity-service";
 import { recordAiPageDelivery } from "../services/profile-ai-deliveries";
 import { recordAiProfileClick } from "../services/profile-ai-clicks";
@@ -5933,7 +5933,7 @@ export function renderRelatedSection(
     // gets the owner-text read step (gate off = r.about unchanged).
     // readableProse: these rows are read straight from the tables, so HTML
     // codes in the stored text are decoded here (escaped again below).
-    let previewSource = readableProse(r.description || publicOwnerAboutText(r.id, r.about)) || "";
+    let previewSource = readableProse(publicOwnerAboutText(r.id, r.description) || publicOwnerAboutText(r.id, r.about)) || "";
     if (previewSource && isJunkDescription(previewSource)) {
       console.log(`[description-guard] suppressed junk description (related-producer preview) for ${r.id} (${r.name})`);
       previewSource = "";
@@ -6865,16 +6865,10 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
     // lede, umbrella "about", LocalBusiness JSON-LD, <meta name="description">)
     // so a junk value never reaches any public output for this page.
     const rawDescription = agent.description || "";
-    // Økologi S3c (RFB_ORGANIC_CLAIM_GATE + RFB_ORGANIC_OWNER_GATE, both
-    // default off): an OWNER-written about (curated_fields.about.by "owner")
-    // of a producer without a valid Debio status (the badge's signal) loses
-    // every sentence with an organic claim before any about-derived output
-    // (body, JSON-LD, umbrella text) — and so does a published EN/SV
-    // translation of it. Nothing left = empty, so the existing fallbacks
-    // apply. Read-side only; the stored text is unchanged.
-    const ownerOrganicFilter = organicOwnerGateActive() && info?.agent.debioVerified !== true &&
-      ownerWroteAbout(agent.id);
-    const rawAbout = ownerOrganicFilter ? dropOrganicSentences(k.about || "") : (k.about || "");
+    // Økologi: agent.description (registry), k.about (getAgentInfo) and the
+    // published translations below already come without organic claims for a
+    // producer without a valid Debio status.
+    const rawAbout = k.about || "";
     // stripInternalNotes: an enrichment routine's own working note appended to
     // real producer prose ("… NB: nettside midlertidig utilgjengelig — kontakt
     // bør bekreftes av verifier.") must not reach a customer, but the prose in
@@ -6894,9 +6888,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
       ? getPublishedProfileTranslations(getDb(), "rfb", "agent", agent.id, lang)
       : {};
     const displayDescription = (safeDescription && freeText(profileTranslations.description)) || safeDescription;
-    const aboutTranslation = freeText(ownerOrganicFilter && profileTranslations.about
-      ? dropOrganicSentences(profileTranslations.about)
-      : profileTranslations.about);
+    const aboutTranslation = freeText(profileTranslations.about);
     const displayAbout = (safeAbout && aboutTranslation) || safeAbout;
     const descriptionIsNb = lang !== "no" && !!safeDescription && !profileTranslations.description;
     const aboutIsNb = lang !== "no" && !!safeAbout && !aboutTranslation;
