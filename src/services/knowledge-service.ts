@@ -312,6 +312,9 @@ export interface ProductInfo {
   // T19a: ISO time the owner set this price in «Varer». The weekly website
   // update leaves the price and unit of such a product alone (auto-sync.ts).
   ownerPriceAt?: string;
+  // T19b: the owner has set only the price (the product itself was scraped), so
+  // the weekly website update does not count it as owner-confirmed.
+  ownerPriceOnly?: true;
 }
 
 /**

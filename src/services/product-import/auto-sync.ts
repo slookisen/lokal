@@ -262,9 +262,12 @@ export function variantListsDiffer(a: unknown, b: unknown): boolean {
   return x.length !== y.length || x.some((n, i) => n !== y[i]);
 }
 
-/** Is a stored product owner-confirmed (owner_manual / owner_import / owner_auto_sync)? */
+/**
+ * Is a stored product owner-confirmed (owner_manual / owner_import /
+ * owner_auto_sync)? Not when the owner has only set its price (T19b).
+ */
 export function isOwnerConfirmed(p: CurrentProduct): boolean {
-  return p.source !== null && (OWNER_PRODUCT_SOURCES as readonly string[]).includes(p.source);
+  return !p.ownerPriceOnly && p.source !== null && (OWNER_PRODUCT_SOURCES as readonly string[]).includes(p.source);
 }
 
 /**

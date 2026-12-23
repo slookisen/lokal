@@ -12,6 +12,8 @@
  *           claimant's and a cross-site request change nothing.
  *   T19a-5  a catalog-only product: agent_knowledge is not touched.
  *   T19a-6  sent orders keep their price.
+ *   b1-b7   T19b: the web shop link comes back on import; an only-priced
+ *           product is not owner-confirmed; «Fjern vare»; rollback.
  *   ui-*    the form: closed, labels, unique ids, escaping, tilbake=varer.
  *
  * Real routers + services on the production schema in an in-memory DB.
@@ -398,6 +400,149 @@ export async function runOwnerItemsT19aTests(opts: { log?: boolean } = {}): Prom
       assertEq((db.prepare("SELECT agent_version AS v FROM agents WHERE id = ?").get(TP) as any).v, v0, "5-2: … nor the profile version");
       sync.runProductCatalogSync(db);
       assertEq([row("p-noprice").price_nok, row("p-admin").price_nok], [89.5, 42], "5-3: the prices stay after the catalog sync");
+    }
+
+    // ═══ T19b — the side effects of a price change, and «Fjern vare» ══════
+    const { publishOwnerImport } = require("../services/product-import/owner-import") as typeof import("../services/product-import/owner-import");
+    const webshop = require("../services/webshop-link") as typeof import("../services/webshop-link");
+    const supply = require("../services/supply-graph") as typeof import("../services/supply-graph");
+    const offers = require("../services/catalog-offers") as typeof import("../services/catalog-offers");
+    const orderable = require("../services/owner-orderability") as typeof import("../services/owner-orderability");
+    const rowByName = (norm: string) => db.prepare("SELECT * FROM products WHERE agent_id = ? AND name_norm = ?").get(TP, norm) as any;
+    const candidate = (id: string, name: string, priceNok: number | null) => {
+      db.prepare(`INSERT INTO product_import_runs (id, mode, status, params_json, profiles_total, llm_call_cap, agent_id, created_at) VALUES (?, 'owner_fetch', 'completed', '{}', 1, 0, ?, datetime('now'))`).run(`run-${id}`, TP);
+      db.prepare(
+        `INSERT INTO product_import_candidates (id, run_id, agent_id, position, name, name_norm, price_nok, price_text, unit, price_is_from, price_excl_vat, tier, source_url, rules_json, fetched_at, status, diff_kind, created_at)
+         VALUES (?, ?, ?, 0, ?, ?, ?, '', NULL, 0, 0, 'shopify', ?, '[]', '2026-12-01T10:00:00.000Z', 'pending', 'changed', datetime('now'))`,
+      ).run(id, `run-${id}`, TP, name, name.toLowerCase(), priceNok, `https://${TP}.example.no/vare/${id}`);
+      return publishOwnerImport(TP, `run-${id}`, [{ id }], [], { actorEmail: null }).ok;
+    };
+    const linked = () => webshop.webshopLinkedProducts(db, TP).map((p) => p.productId);
+    const weekly = async (site: Array<[string, string]>) => {
+      robots.__clearRobotsCacheForTesting();
+      const fetchImpl = (async (input: any) => {
+        const url = String(typeof input === "string" ? input : input?.url ?? input);
+        if (url.endsWith("/robots.txt")) return new Response("User-agent: *\nDisallow:\n", { status: 200, headers: { "content-type": "text/plain" } });
+        if (url.includes("/products.json")) {
+          return new Response(JSON.stringify({ products: site.map(([title, p]) => ({ title, handle: title.toLowerCase(), variants: [{ title: "Default Title", price: p }] })) }),
+            { status: 200, headers: { "content-type": "application/json" } });
+        }
+        return new Response("404", { status: 404, headers: { "content-type": "text/html" } });
+      }) as unknown as typeof fetch;
+      return (await auto.runAutoSyncForProfile(TP, { fetchImpl, llm: async () => ({ text: "[]" }) as any, sleep: async () => undefined, hostIntervalMs: 0 } as any)) as any;
+    };
+
+    // The web shop link comes back when the owner publishes from the website again.
+    {
+      assertTrue(!linked().includes("p-carrot"), "b1-1: after the price change the product has no web shop link");
+      assertTrue(candidate("gulrot", "Gulrøtter", 35), "b1-2: the owner publishes it from the website again");
+      const p = row("p-carrot");
+      assertEq([p.price_nok, p.source, p.source_url, entry("Gulrøtter").ownerPriceAt], [35, "owner_import", `https://${TP}.example.no/vare/gulrot`, undefined], "b1-3: price, source and address follow the website");
+      assertTrue(linked().includes("p-carrot"), "b1-4: … and the link is back");
+      await post("p-carrot", { price: "40", unit: "stk" });
+      assertTrue(!linked().includes("p-carrot") && candidate("gulrot2", "Gulrøtter", null), "b1-5: priced again; published without a price on the website");
+      assertEq([linked().includes("p-carrot"), row("p-carrot").price_nok, !!entry("Gulrøtter").ownerPriceAt], [true, 40, true], "b1-6: … the link is back and the owner's price stands");
+      const b1 = orderable.addOwnerProduct(TP, { name: "Løk", price: "20" }) as any;
+      assertTrue(candidate("lok", "Løk", 22), "b1-7: a «Legg til vare» product published from the website");
+      assertEq(row(b1.product_id).source, "owner", "b1-8: … keeps its source, as before this slice");
+    }
+
+    // Only priced ≠ owner-confirmed: the weekly update leaves the product alone.
+    {
+      await post("p-pork", { price: "160", unit: "kg" });
+      await post("p-pork", { price: "165", unit: "kg" });
+      assertEq([entry("Svinekam").ownerPriceOnly, entry("Lammelår").ownerPriceOnly, entry("Gulrøtter").ownerPriceOnly], [true, true, undefined], "b2-1: the mark: only on products the owner had not confirmed, also after a second change");
+      const s = [stock("p-pork"), stock("p-lamb")];
+      const r = await weekly([["Gulrøtter", "35.00"], ["Rødbeter", "27.00"], ["Løk", "22.00"]]);
+      assertEq([r.status, r.not_found], ["applied", 1], "b2-2: two only-priced products missing from the website do not lock the run (Honning is the one not found)");
+      assertEq([stock("p-pork"), stock("p-lamb"), row("p-pork").price_nok], [...s, 165], "b2-3: … and are not set out of stock");
+      assertEq(row("p-honey").availability, "out_of_stock", "b2-4: a confirmed product still is");
+      assertTrue(candidate("svin", "Svinekam", 170), "b2-5: the owner publishes one of them");
+      assertEq([entry("Svinekam").ownerPriceOnly, auto.isOwnerConfirmed({ source: "owner_import" } as any)], [undefined, true], "b2-6: … then it is owner-confirmed");
+    }
+
+    // «Fjern vare»
+    const fjern = findRouteHandler(portalMod.default, "/eier/:agentId/varer/:productId/fjern", "post");
+    const remove = (pid: string, o: { token?: string; headers?: Record<string, string>; body?: any } = {}) =>
+      invoke(fjern, makeReq({ params: { agentId: TP, productId: pid }, token: "token" in o ? o.token : "tok-tp", headers: o.headers ?? ORIGIN, body: o.body ?? {} }));
+    {
+      const li = liOf(await page(H.portal), "p-honey");
+      assertTrue(/<details class="ep-item-remove"[^>]*><summary[^>]*>Fjern vare<\/summary>/.test(li) && li.includes(X.removeExplain) && li.includes(`action="/eier/${TP}/varer/p-honey/fjern"`) && li.includes(">Ja, fjern varen</button>"),
+        "b3-1: «Fjern vare» is closed, explains itself and needs its own button");
+      assertTrue(li.indexOf("ep-item-more") < li.indexOf("ep-item-remove"), "b3-2: … under «Mer»");
+      assertTrue(liOf(await page(H.portal), "p-alcohol").includes("Fjern vare"), "b3-3: also on a row that cannot be sold here");
+      assertTrue(!(await page(H.portal, {}, "tok-helper")).includes("Fjern vare"), "b3-4: canEdit = false → not shown");
+      setEnv("OWNER_ITEMS_EDIT_ENABLED", null);
+      const before = snap();
+      assertTrue(!(await page(H.portal)).includes("Fjern vare"), "b3-5: flag off → not shown");
+      assertEq((await remove("p-honey")).status, 404, "b3-6: … and the route answers 404");
+      assertTrue((await page(H.portal, { status: "vare_fjernet" })) === (await page(H.portal, { status: "ukjent" })), "b3-7: … and the status is unknown");
+      setEnv("OWNER_ITEMS_EDIT_ENABLED", "1");
+      assertEq([(await remove("p-other")).status, (await remove("finnes-ikke")).status, (await remove("p-honey", { token: "tok-helper" })).status, (await remove("p-honey", { headers: { origin: "https://evil.example" } })).status],
+        [404, 404, 403, 403], "b3-8: another producer's product, an unknown one, another login, another site");
+      assertEq(loc(await remove("p-honey", { token: undefined })), `/eier/${TP}`, "b3-9: no session → login");
+      assertEq(snap(), before, "b3-10: none of these wrote anything");
+    }
+    // Rollback: the last write of each transaction fails → nothing is left behind.
+    {
+      db.exec("CREATE TRIGGER t19b_fail BEFORE INSERT ON agent_knowledge_audit BEGIN SELECT RAISE(ABORT, 'test'); END");
+      const before = snap();
+      const prevErr = console.error;
+      console.error = () => { /* expected */ };
+      const a = await post("p-honey", { price: "77", unit: "kg" });
+      const b = [await remove("p-honey"), await remove("p-beet")];
+      console.error = prevErr;
+      db.exec("DROP TRIGGER t19b_fail");
+      assertEq([a, ...b].map((r) => /status=vare_feil/.test(loc(r))), [true, true, true], "b4-1: the owner is told it failed");
+      assertEq(snap(), before, "b4-2: price change and removal roll back both stores");
+    }
+    {
+      // p-honey is in a sent order: the row stays for the order, and is gone everywhere else.
+      const orderUnits = () => JSON.stringify(db.prepare("SELECT oi.name_snapshot, oi.unit_price_snapshot, p.name, p.unit FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id").all());
+      const o0 = [orderSnap(), orderUnits()];
+      const others = list().filter((p) => p.name !== "Honning");
+      const near = async () => JSON.stringify(await offers.findOffers({ q: "honning", lat: 59.91, lng: 10.75 }, { db }));
+      const nearBefore = await near();
+      const r = await remove("p-honey");
+      assertEq([r.status, loc(r)], [303, `/eier/${TP}/portal?status=vare_fjernet#bestillbare-varer`], "b5-1: removed → back to the card");
+      const html = await page(H.portal, { status: "vare_fjernet" });
+      assertTrue(html.includes("Varen er fjernet.") && !html.includes('id="vare-p-honey"'), "b5-2: the message, and the row is gone");
+      assertEq(list(), others, "b5-3: the entry is gone from the profile; the others are unchanged");
+      assertEq([orderSnap(), orderUnits()], o0, "b5-4: the sent order is unchanged, with its unit");
+      assertEq([row("p-honey").source, row("p-honey").availability, rowByName("honning")], ["owner_removed", "out_of_stock", undefined], "b5-5: the kept row");
+      const a = db.prepare("SELECT old_value, new_value, changed_by_email FROM agent_knowledge_audit WHERE field_name = 'products.removed'").all();
+      assertEq(a, [{ old_value: "Honning: kr 149", new_value: null, changed_by_email: `post@${TP}.example.no` }], "b5-6: one audit row with the old price");
+      assertEq((await remove("p-honey")).status, 404, "b5-7: a second time → 404");
+      assertEq((await post("p-honey", { price: "10" })).status, 404, "b5-8: … and it cannot be priced");
+      assertEq(supply.setProducerAvailabilityByProductId(TP, "p-honey", "in_stock", db).success, false, "b5-9: … or put back in stock through the API");
+      assertEq([nearBefore.includes("p-honey"), (await near()).includes("p-honey")], [true, false], "b5-10: … or listed among the offers for its name (it was before)");
+      sync.runProductCatalogSync(db);
+      assertEq([rowByName("honning"), row("p-honey").source], [undefined, "owner_removed"], "b5-11: the catalog sync does not bring it back");
+      const again = orderable.addOwnerProduct(TP, { name: "Honning", price: "130" }) as any;
+      assertEq([again.ok, rowByName("honning")?.id === again.product_id], [true, true], "b5-12: the owner can add it again");
+      assertEq([(await remove(again.product_id)).status, row(again.product_id)], [303, undefined], "b5-13: nothing names that one: the row is deleted");
+    }
+    {
+      // An open cart keeps showing the product, but cannot send it.
+      const oc = cart.createCart();
+      assertEq(cart.addCartItem(oc.cart_id, "p-carrot", 1).success, true, "b6-0: in an open cart");
+      await remove("p-carrot");
+      const n = (db.prepare("SELECT COUNT(*) AS n FROM orders").get() as any).n;
+      const sent = cart.submitCart(oc.cart_id, { buyer_name: "Kari", buyer_email: "kari@example.com", contact_consent: true });
+      assertEq([sent.success, (db.prepare("SELECT COUNT(*) AS n FROM orders").get() as any).n], [false, n], "b6-1: a cart with the removed product makes no order");
+      assertTrue(!cart.addCartItem(cart.createCart().cart_id, "p-carrot", 1).success, "b6-2: … and it cannot be added to a new cart");
+    }
+    {
+      // Not on the website any more or still on it: the weekly update never publishes it again.
+      await remove("p-beet");
+      const r = await weekly([["Løk", "22.00"], ["Svinekam", "170.00"], ["Rødbeter", "27.00"]]);
+      assertEq([r.status, entry("Rødbeter"), rowByName("rødbeter")], ["applied", undefined, undefined], "b7-1: still on the website → not published again");
+      assertEq((db.prepare("SELECT status FROM product_import_candidates WHERE run_id = ? AND name_norm = 'rødbeter'").get(r.run_id) as any)?.status, "pending", "b7-2: … only proposed to the owner");
+      const k = know();
+      await remove("p-sold");
+      assertEq([row("p-sold"), know()], [undefined, k], "b7-3: a product only in the catalog → agent_knowledge is not touched");
+      for (const p of list()) { const m = db.prepare("SELECT id FROM products WHERE agent_id = ? AND name = ?").get(TP, p.name) as any; if (m) await remove(m.id); }
+      assertEq(list(), [], "b7-4: the last product can be removed too");
     }
 
     // ═══ the stored text reads back as the same number ════════════════════

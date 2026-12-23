@@ -24,6 +24,7 @@
  */
 
 import { getDb } from "../database/init";
+import { notRemovedSql } from "./removed-products";
 
 // ─── Config ─────────────────────────────────────────────────────────────
 // Default staleness window, in days, past which a producer_dashboard-sourced
@@ -232,7 +233,7 @@ export function setProducerAvailabilityByProductId(
     const conn = db ?? getDb();
 
     const match = conn
-      .prepare("SELECT id FROM products WHERE id = ? AND agent_id = ?")
+      .prepare(`SELECT id FROM products WHERE id = ? AND agent_id = ? AND ${notRemovedSql()}`)
       .get(productId, agentId) as { id: string } | undefined;
     if (!match) return { success: false, reason: "not_found" };
 
