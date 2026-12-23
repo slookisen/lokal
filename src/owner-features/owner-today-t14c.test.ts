@@ -23,7 +23,7 @@
  * Wired into `npm test` by tests/test.ts.
  */
 
-import { OWNER_FEATURE_REGISTRY, GARDSSALG_OWNER_FEATURE_REGISTRY, type OwnerFeatureEntry } from "./registry";
+import { OWNER_FEATURE_REGISTRY, GARDSSALG_OWNER_FEATURE_REGISTRY, ownerFeatureEntryForEnv, ownerFeatureStatus, type OwnerFeatureEntry } from "./registry";
 import type { ForProdusenterFacts } from "./today-facts";
 
 export interface TestSummary { passed: number; failed: number; failures: string[] }
@@ -114,7 +114,10 @@ export async function runOwnerTodayT14cTests(opts: { log?: boolean } = {}): Prom
   try {
     const tf = require("./today-facts") as typeof import("./today-facts");
     const base = exampleFacts(tf.currentForProdusenterFacts({} as NodeJS.ProcessEnv));
-    const byKey = new Map<string, OwnerFeatureEntry>(OWNER_FEATURE_REGISTRY.map((e) => [e.key, e]));
+    // The registry as it applies with every flag off. T17: orders.daily_cap is `live` behind
+    // ORDER_OWNER_DAILY_CAP_ENABLED + ORDER_CAP_V2_ENABLED and keeps its approved text in whileFlagOff.
+    const FLAGS_OFF = OWNER_FEATURE_REGISTRY.map((e) => ({ ...ownerFeatureEntryForEnv(e, {}), status: ownerFeatureStatus(e, {}) }) as OwnerFeatureEntry);
+    const byKey = new Map<string, OwnerFeatureEntry>(FLAGS_OFF.map((e) => [e.key, e]));
     const combos = allFlagCombos();
 
     // ── r: every variant row, verbatim ──────────────────────────────────────
@@ -139,14 +142,14 @@ export async function runOwnerTodayT14cTests(opts: { log?: boolean } = {}): Prom
     }
 
     // ── k: which entries carry `today` ──────────────────────────────────────
-    const withToday = OWNER_FEATURE_REGISTRY.filter((e) => e.today).map((e) => e.key).sort();
+    const withToday = FLAGS_OFF.filter((e) => e.today).map((e) => e.key).sort();
     ok(JSON.stringify(withToday) === JSON.stringify([...T14C_TODAY_KEYS].sort()), `k-01: exactly the 19 OK keys have today (got ${withToday.join(", ")})`);
     for (const k of T14C_NO_TODAY_KEYS) {
       const e = byKey.get(k);
       ok(!!e && !e.today, `k-02 ${k}: exists and has no today (UAVKLART / VENTER)`);
     }
     ok(OWNER_FEATURE_REGISTRY.every((e) => e.status !== "live" || !e.today), "k-03: no live entry has today");
-    ok(T14C_TODAY_KEYS.every((k) => byKey.get(k)?.status === "coming_soon" && !byKey.get(k)?.liveFlag), "k-04: the 19 entries are still coming_soon (no status flipped)");
+    ok(T14C_TODAY_KEYS.every((k) => byKey.get(k)?.status === "coming_soon" && (k === "orders.daily_cap" || !byKey.get(k)?.liveFlag)), "k-04: the 19 entries are still coming_soon with the flags off (only orders.daily_cap has a flag, T17)");
     ok(GARDSSALG_OWNER_FEATURE_REGISTRY.every((e) => !e.today), "k-05: the gårdssalg registry has no today");
 
     // ── g: AK10 over all fact combinations ──────────────────────────────────
@@ -157,7 +160,7 @@ export async function runOwnerTodayT14cTests(opts: { log?: boolean } = {}): Prom
     ];
     const problems: string[] = [];
     let checked = 0;
-    for (const e of OWNER_FEATURE_REGISTRY.filter((x) => x.today)) {
+    for (const e of FLAGS_OFF.filter((x) => x.today)) {
       for (const nums of numberSets) for (const c of combos) {
         const t = e.today!({ ...base, ...nums, ...c });
         for (const lang of ["no", "en"] as const) {

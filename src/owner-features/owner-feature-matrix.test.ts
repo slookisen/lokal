@@ -86,7 +86,14 @@
  *                             stored choice) → shown → gone → shown;
  *                             contact.address full → place → full; a key that
  *                             requires visibility.profile: paused → PUT on 409
+ *   T17 (same dev-request, punkt 5):
+ *   orders.daily_cap × order_gate  submitCart() with both flags on: no cap →
+ *                             a real order; cap 1 with one active order today
+ *                             → contact handoff; null → a real order; 1 again
+ *                             → handoff; orders.enabled off → PUT 409; flag
+ *                             off → 409 coming_soon and no effect
  * Kinds:
+ *   number     default (null) → on (a number) → off (null) → on again.
  *   switch     default → on → off → on again; the effect follows each step;
  *              plus an unmet requirement → 409, nothing written, no effect.
  *   locked     the owner's own write is refused (409 locked) at every step,
@@ -111,7 +118,7 @@ export interface TestSummary {
   failures: string[];
 }
 
-export type MatrixKind = "switch" | "locked" | "guarantee" | "choice";
+export type MatrixKind = "switch" | "locked" | "guarantee" | "choice" | "number";
 
 export interface OwnerFeatureMatrixCase {
   key: string;
@@ -215,6 +222,9 @@ export const OWNER_FEATURE_MATRIX_CASES: readonly OwnerFeatureMatrixCase[] = [
   // «Kjøp i nettbutikken» skive 2: the owner's choice and the shared decision the later slices read.
   { key: "orders.webshop", surface: "webshop_link", kind: "switch",
     observe: "webshopLinkActiveFor(): «Kjøp i nettbutikken» in effect for the producer vs not (column agents.webshop_link_opt_in)" },
+  // T17 (dev-request 2026-10-30-rfb-eierportal-testrunde-1, punkt 5): the owner's own daily cap.
+  { key: "orders.daily_cap", surface: "order_gate", kind: "number",
+    observe: "submitCart(): a real order under the cap (or with no cap) vs a contact handoff at the cap" },
   // T14a (dev-request 2026-10-30-rfb-eierportal-testrunde-1, punkt 8 (1)): the eleven already enforced choices.
   ...T14A_MATRIX_CASES,
 ];
@@ -240,6 +250,7 @@ const SAVED_ENV = [
   "OWNER_FEATURES_ENFORCE", "OWNER_PAUSE_ENABLED", "OWNER_ORDER_EMAIL_ENABLED", "LANG_COOKIE_REDIRECT_ENABLED",
   "STOCK_CHECK_EMAIL_ENABLED", "OWNER_ORDERABILITY_PORTAL_ENABLED", "SUPPLY_GRAPH_STALE_DAYS",
   "OWNER_AUTO_UPDATES_ENABLED", "PRODUCT_AUTO_SYNC_ENABLED", "RFB_WEBSHOP_LINK_ENABLED",
+  "ORDER_CAP_V2_ENABLED", "ORDER_OWNER_DAILY_CAP_ENABLED",
 ];
 
 /** S2e: the visibility.profile producer — the same rich profile shape as owner-features-s2c2.test.ts. */
@@ -413,6 +424,7 @@ export async function runOwnerFeatureMatrixTests(opts: { log?: boolean } = {}): 
       autoUpdates: "mx-auto-updates",
       weeklySync: "mx-weekly-sync",
       webshop: "mx-webshop",
+      dailyCap: "mx-daily-cap",
     };
     const tokens: Record<string, string> = {};
     for (const id of Object.values(ids)) {
@@ -447,6 +459,8 @@ export async function runOwnerFeatureMatrixTests(opts: { log?: boolean } = {}): 
     // public lists too, and gets one product approved from its own website
     // (a product page on the website's host) — the link rule's minimum.
     db.prepare(`UPDATE agents SET catalog_hidden = 1 WHERE id = ?`).run(ids.webshop);
+    // T17: kept out of the public lists too.
+    db.prepare(`UPDATE agents SET catalog_hidden = 1 WHERE id = ?`).run(ids.dailyCap);
     db.prepare(
       `INSERT INTO products (id, agent_id, name, name_norm, price_nok, unit, availability, category, source, source_url, fetched_at, owner_confirmed_at)
        VALUES (?, ?, 'Lynghonning', 'lynghonning', 149, 'glass', 'in_stock', 'honey', 'owner_import', ?, '2026-11-20T15:42:01Z', '2026-11-21T08:00:00Z')`,
@@ -1462,6 +1476,52 @@ export async function runOwnerFeatureMatrixTests(opts: { log?: boolean } = {}): 
       }
     };
 
+    // ── T17: orders.daily_cap × the order gate ──
+    runners["orders.daily_cap × order_gate"] = async (c) => {
+      const id = ids.dailyCap;
+      const L = matrixCaseId(c);
+      const setCap = async (v: number | null, label: string) => {
+        featuresMod.__resetOwnerFeaturesRateLimitForTesting();
+        const r = await put(id, c.key, v);
+        assertEq([r.status, r.body?.feature?.value], [200, v], `${label}: PUT ${c.key}=${v} → 200`);
+      };
+      const expectGate = async (open: boolean, s: string) => {
+        const r = await submitFor(id);
+        assertEq([r.orderIds.length, r.handoffs], open ? [1, 0] : [0, 1], `${L} [${s}]: submit → ${open ? "a real order row, no handoff" : "contact handoff, no order row"}`);
+      };
+      await switchTo(id, "orders.enabled", true, `${L}: orders on`);
+      try {
+        process.env.ORDER_CAP_V2_ENABLED = "1";
+        featuresMod.__resetOwnerFeaturesRateLimitForTesting();
+        const a0 = auditRows(id, c.key);
+        const off = await put(id, c.key, 1);
+        assertEq([off.status, off.body?.error, settingsRows(id, c.key), auditRows(id, c.key) - a0], [409, "coming_soon", 0, 0], `${L} [flag off]: PUT → 409 coming_soon, nothing written`);
+
+        process.env.ORDER_OWNER_DAILY_CAP_ENABLED = "1";
+        assertEq([resolved(id, c.key).value, resolved(id, c.key).source], [null, "default"], `${L} [default]: no cap`);
+        await expectGate(true, "default"); step(c, "default");
+        await setCap(1, `${L} [on]`);
+        await expectGate(false, "on"); step(c, "on");
+        await setCap(null, `${L} [off]`);
+        await expectGate(true, "off"); step(c, "off");
+        await setCap(1, `${L} [on_again]`);
+        await expectGate(false, "on_again"); step(c, "on_again");
+
+        delete process.env.ORDER_OWNER_DAILY_CAP_ENABLED;
+        await expectGate(true, "flag off with a stored cap");
+        process.env.ORDER_OWNER_DAILY_CAP_ENABLED = "1";
+
+        await switchTo(id, "orders.enabled", false, `${L} [unmet]: orders off`);
+        featuresMod.__resetOwnerFeaturesRateLimitForTesting();
+        const a1 = auditRows(id, c.key);
+        const unmet = await put(id, c.key, 5);
+        assertEq([unmet.status, unmet.body?.error, auditRows(id, c.key) - a1, resolved(id, c.key).value], [409, "requirement_not_met", 0, null], `${L} [unmet]: orders off → PUT 5 → 409, nothing written, no cap in effect`);
+      } finally {
+        delete process.env.ORDER_CAP_V2_ENABLED;
+        delete process.env.ORDER_OWNER_DAILY_CAP_ENABLED;
+      }
+    };
+
     // ── Run the matrix ─────────────────────────────────────────────────────
     const liveKeys = new Set(reg.OWNER_FEATURE_REGISTRY.filter((e) => e.status === "live").map((e) => e.key));
     for (const c of OWNER_FEATURE_MATRIX_CASES) {
@@ -1469,7 +1529,7 @@ export async function runOwnerFeatureMatrixTests(opts: { log?: boolean } = {}): 
       const e = reg.findOwnerFeature(c.key);
       assertTrue(!!e && liveKeys.has(c.key), `${id}: key is a live registry entry`);
       if (e) {
-        assertEq(c.kind, e.type === "locked" ? "locked" : e.type === "guarantee" ? "guarantee" : e.type === "choice" ? "choice" : "switch", `${id}: case kind matches the entry type (${e.type})`);
+        assertEq(c.kind, e.type === "locked" ? "locked" : e.type === "guarantee" ? "guarantee" : e.type === "choice" ? "choice" : e.type === "number" ? "number" : "switch", `${id}: case kind matches the entry type (${e.type})`);
         assertTrue((e.surfaces as string[]).includes(c.surface), `${id}: surface is declared on the entry`);
       }
       const run = runners[id];

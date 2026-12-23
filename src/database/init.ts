@@ -6319,7 +6319,7 @@ function initSchema(db: Database.Database): void {
   // order_cap_events.reason is NOT widened:
   //   order_cap_events.reason_detail : nullable; the v2 rule that hit
   //     ('platform_ceiling' | 'buyer_daily_cap' | 'buyer_open_cap';
-  //     'owner_daily_cap' is reserved for T17). NULL on every v1 row.
+  //     'owner_daily_cap' = T17, stored with reason 'producer_daily_cap'). NULL on every v1 row.
   //   order_cap_admin_alerts : the internal admin alert marker. The primary
   //     key (agent_id, oslo_day, kind) is what guarantees ONE alert per
   //     producer per Oslo day per kind ('ceiling' | 'prewarn') across

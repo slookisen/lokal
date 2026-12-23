@@ -299,7 +299,7 @@ export async function runOwnerFeaturesS2bTests(opts: { log?: boolean } = {}): Pr
     assertTrue(!b0.includes(`data-key="orders.email"`), "page: orders.* rows hidden while orders are off");
     assertTrue(b0.includes("valg til vises når du slår på «Ta imot bestillinger»"), "page: hidden-rows note");
     // T14a: visibility.leaderboard and stats.public_trust (advanced) are live, so «Flere valg» holds them as rows.
-    const liveAdvanced = reg.OWNER_FEATURE_REGISTRY.filter((e) => e.advanced && e.status === "live").map((e) => e.key);
+    const liveAdvanced = reg.OWNER_FEATURE_REGISTRY.filter((e) => e.advanced && reg.ownerFeatureStatus(e) === "live").map((e) => e.key);
     assertEq(liveAdvanced, ["visibility.leaderboard", "stats.public_trust"], "page (T14a): the live advanced entries");
     assertTrue(b0.includes("Flere valg") && liveAdvanced.every((k) => b0.includes(`data-key="${k}"`) && !b0.includes(`data-planned-key="${k}"`)),
       "page (T14a): «Flere valg» shows the live advanced entries as rows, not in «Planlagt»");

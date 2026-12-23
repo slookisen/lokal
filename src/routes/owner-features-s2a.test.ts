@@ -83,6 +83,9 @@ const S2A_LIVE = ["orders.enabled", "orders.reminder", "auto.guarantee", "notify
   "products.weekly_sync",
   // «Kjøp i nettbutikken» skive 2 (coming_soon at run time until RFB_WEBSHOP_LINK_ENABLED).
   "orders.webshop",
+  // T17 (dev-request 2026-10-30-rfb-eierportal-testrunde-1, punkt 5; coming_soon at run time until
+  // ORDER_OWNER_DAILY_CAP_ENABLED and ORDER_CAP_V2_ENABLED).
+  "orders.daily_cap",
   // T14a (dev-request 2026-10-30-rfb-eierportal-testrunde-1, punkt 8 (1)): the eleven already enforced choices.
   "visibility.ai_assistants", "visibility.search_engines", "visibility.shopping_feeds", "visibility.english", "visibility.leaderboard",
   "contact.phone", "contact.address", "products.show_prices", "stats.public_counts", "stats.public_search_terms", "stats.public_trust"];
@@ -254,7 +257,7 @@ export async function runOwnerFeaturesS2aTests(opts: { log?: boolean } = {}): Pr
         if (e.consent) assertEq([e.default.owner, e.default.unclaimed].filter((d) => d === true).length, 0, `registry: consent entry ${e.key} defaults off`);
       }
       assertEq(reg.OWNER_FEATURE_REGISTRY.filter((e) => e.status === "live").map((e) => e.key).sort(), [...S2A_LIVE].sort(),
-        "registry: live set is exactly the S2a five + S2e visibility.profile, orders.email, comms.news + B2 products.stock_check + auto.updates + products.weekly_sync + orders.webshop (behind their flags) + the T14a eleven");
+        "registry: live set is exactly the S2a five + S2e visibility.profile, orders.email, comms.news + B2 products.stock_check + auto.updates + products.weekly_sync + orders.webshop + orders.daily_cap (behind their flags) + the T14a eleven");
       const g = (k: string) => reg.getOwnerFeature(k);
       assertEq(g("orders.enabled").storage?.column, "agents.order_notifications_opt_in", "registry: orders.enabled adapter column");
       assertEq([g("orders.enabled").type, g("orders.enabled").default], ["switch", { owner: false, unclaimed: false }], "registry: orders.enabled switch, off for both segments");

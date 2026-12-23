@@ -38264,6 +38264,19 @@ const _orderActionsA1Promise: Promise<void> = new Promise<void>(r => {
     failed++;
     failures.push("order-cap-v2: unexpected error: " + String(err?.message || err));
   }
+  // T17 (eierens egen dagsgrense, ORDER_OWNER_DAILY_CAP_ENABLED, same dev-request) — own in-memory DB.
+  try {
+    const { runOrderOwnerDailyCapTests } = require("../src/services/order-owner-daily-cap.test") as
+      typeof import("../src/services/order-owner-daily-cap.test");
+    const t17 = await runOrderOwnerDailyCapTests({ log: false });
+    passed += t17.passed;
+    failed += t17.failed;
+    for (const f of t17.failures) failures.push("order-owner-daily-cap: " + f);
+    console.log(`  order-owner-daily-cap: ${t17.passed} passed, ${t17.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("order-owner-daily-cap: unexpected error: " + String(err?.message || err));
+  }
   // T12 (kansellering og oversikt, dev-request 2026-10-30-rfb-eierportal-testrunde-1 punkt 6) — own in-memory DB.
   try {
     const { runOwnerOrdersT12Tests } = require("../src/routes/owner-orders-t12-kansellering.test") as

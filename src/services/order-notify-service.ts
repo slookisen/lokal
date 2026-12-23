@@ -49,6 +49,7 @@ import { emailService, EmailOptions } from "./email-service";
 import { isOrderAutocompleteEnabled } from "./order-lifecycle";
 import { PRICE_BY_AGREEMENT, PARTIAL_SUM_LABEL } from "./order-pricing";
 import { formatOsloDayLabel, formatOsloDayMonthLabel } from "./order-cap-notice";
+import { OWNER_DAILY_CAP_DRAFT_TEXTS } from "../owner-features/order-texts";
 import type { StockCheckEmailInput } from "./stock-check-reminder";
 import { stockSoftExpiryActiveFor } from "./stock-soft-expiry";
 import { getSupplyGraphHardStaleDays } from "./supply-graph";
@@ -676,22 +677,27 @@ export async function sendProducerOrderMessageNotice(orderId: string, messageTex
  * Tekstpakke C punkt 4: with `v2` (set by processOrderCapNotices when
  * ORDER_CAP_V2_ENABLED is on) the digest is the platform-ceiling text;
  * without it, byte-identical to before.
+ *
+ * T17: `owner_count` = how many of `count` were stopped by the owner's own
+ * cap (orders.daily_cap). Those are never described as the platform ceiling:
+ * only the owner's cap → its own text; both → the ceiling text for the
+ * ceiling hits plus one sentence for the owner's (OWNER_DAILY_CAP_DRAFT_TEXTS).
  */
-export type OrderCapNoticeInput = { agent_id: string; count: number; cap: number; oslo_day: string; v2?: boolean };
+export type OrderCapNoticeInput = { agent_id: string; count: number; cap: number; oslo_day: string; v2?: boolean; owner_count?: number };
 export function renderOrderCapNoticeEmail(input: OrderCapNoticeInput): {
   subject: string; textContent: string; htmlContent: string;
 } {
   const n = Math.max(0, Math.floor(input.count));
   const mineUrl = `${APP_URL}/eier/${encodeURIComponent(input.agent_id)}/ordrer`;
+  const ownerN = input.v2 ? Math.min(n, Math.max(0, Math.floor(input.owner_count ?? 0))) : 0;
+  if (ownerN > 0) return renderOwnerDailyCapNoticeEmail(input, n, ownerN, mineUrl);
   if (input.v2) {
     // Tekstpakke C punkt 4 (approved 2026-11-09), ORDER_CAP_V2_ENABLED only:
     // the digest covers the platform ceiling alone; `cap` is the ceiling
     // in force when the hits were recorded. No «døgn», no old cap.
     const dayV2 = formatOsloDayMonthLabel(input.oslo_day);
-    const leadV2 = `I går (${dayV2}) fikk du mer enn ${input.cap} bestillinger gjennom Rett fra Bonden. ` +
-      (n === 1 ? "Den neste kunden fikk" : `De neste ${n} kundene fikk`) +
-      " kontaktinformasjonen din i stedet, så de kan ta kontakt med deg direkte.";
-    const subjectV2 = `${n === 1 ? "1 kunde" : `${n} kunder`} fikk kontaktinformasjonen din i går`;
+    const leadV2 = ceilingDigestLead(dayV2, input.cap, n);
+    const subjectV2 = capDigestSubject(n);
     return {
       subject: subjectV2,
       textContent:
@@ -718,6 +724,44 @@ export function renderOrderCapNoticeEmail(input: OrderCapNoticeInput): {
     `<p><a href="${escHtml(mineUrl)}">Se bestillingene i Mine ordrer</a> (krever innlogging)</p>\n` +
     `<p>Du får høyst én slik e-post per dag.</p>\n<p>Hilsen<br>Rett fra Bonden</p>`;
   return { subject, textContent, htmlContent };
+}
+
+/** Tekstpakke C punkt 4 (approved 2026-11-09): the platform-ceiling sentence for `n` customers. */
+function ceilingDigestLead(day: string, cap: number, n: number): string {
+  return `I går (${day}) fikk du mer enn ${cap} bestillinger gjennom Rett fra Bonden. ` +
+    (n === 1 ? "Den neste kunden fikk" : `De neste ${n} kundene fikk`) +
+    " kontaktinformasjonen din i stedet, så de kan ta kontakt med deg direkte.";
+}
+
+/** Tekstpakke C punkt 4 (approved 2026-11-09): the subject; true for either limit. */
+function capDigestSubject(n: number): string {
+  return `${n === 1 ? "1 kunde" : `${n} kunder`} fikk kontaktinformasjonen din i går`;
+}
+
+/** T17: the digest of a day where the owner's own cap stopped `ownerN` of the `n` customers. */
+function renderOwnerDailyCapNoticeEmail(input: OrderCapNoticeInput, n: number, ownerN: number, mineUrl: string): {
+  subject: string; textContent: string; htmlContent: string;
+} {
+  const T = OWNER_DAILY_CAP_DRAFT_TEXTS;
+  const day = formatOsloDayMonthLabel(input.oslo_day);
+  const ceilingN = n - ownerN;
+  const paragraphs = ceilingN > 0
+    ? [ceilingDigestLead(day, input.cap, ceilingN), T.digestAlso(ownerN)]
+    : [T.digestLead(day, ownerN)];
+  const choicesUrl = `${APP_URL}/eier/${encodeURIComponent(input.agent_id)}/valg`;
+  return {
+    subject: capDigestSubject(n),
+    textContent:
+      `Hei,\n\n${paragraphs.join("\n\n")}\n\n` +
+      `${T.digestChange}: ${choicesUrl}\n\n` +
+      `Se bestillingene du har fått i Mine ordrer (krever innlogging): ${mineUrl}\n\n` +
+      `Du får høyst én slik e-post per dag.\n\nHilsen\nRett fra Bonden`,
+    htmlContent:
+      `<p>Hei,</p>\n${paragraphs.map((p) => `<p>${escHtml(p)}</p>\n`).join("")}` +
+      `<p><a href="${escHtml(choicesUrl)}">${escHtml(T.digestChange)}</a></p>\n` +
+      `<p><a href="${escHtml(mineUrl)}">Se bestillingene i Mine ordrer</a> (krever innlogging)</p>\n` +
+      `<p>Du får høyst én slik e-post per dag.</p>\n<p>Hilsen<br>Rett fra Bonden</p>`,
+  };
 }
 
 /** B4: sends the daily digest (same gated recipient as the order e-mail). Never throws. */

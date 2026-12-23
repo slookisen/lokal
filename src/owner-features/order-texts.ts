@@ -27,7 +27,43 @@ export interface OrderLimitsConfig {
 }
 
 /** The reason_detail of a v2 cap hit (order_cap_events.reason_detail, cap_reason on the handoff). */
-export type OrderCapDetail = "platform_ceiling" | "buyer_open_cap" | "buyer_daily_cap";
+export type OrderCapDetail = "platform_ceiling" | "owner_daily_cap" | "buyer_open_cap" | "buyer_daily_cap";
+
+// ─── T17: the owner's own daily cap (orders.daily_cap) ───────────────────────
+
+/**
+ * T17 (punkt 5; ORDER_OWNER_DAILY_CAP_ENABLED + ORDER_CAP_V2_ENABLED): every
+ * NEW text of the slice, in one place. DRAFT, awaiting Daniel's approval;
+ * nothing here is shown while the flag is off. The buyer gets the approved
+ * «dagen full» text (buyerOrderCapNotice, 'platform_ceiling'), which says
+ * nothing about whose limit it was, so no new buyer text is needed.
+ */
+export const OWNER_DAILY_CAP_DRAFT_TEXTS = {
+  /** «Mine valg»: the row's description. */
+  description: {
+    no: "Når du har fått så mange bestillinger på én dag, får de neste kundene kontaktinformasjonen din i stedet. Avslåtte og kansellerte bestillinger teller ikke.",
+    en: "When you have received this many orders in one day, the next customers get your contact details instead. Declined and cancelled orders do not count.",
+  },
+  /** The value when the owner has set none. */
+  noLimit: { no: "Ingen egen grense", en: "No limit of your own" },
+  /** «Mine valg»: the line by the field (the numbers are the entry's suggestions). */
+  fieldHelp: "Forslag: 5, 10, 20 eller 30. La feltet stå tomt hvis du ikke vil ha en egen grense.",
+  /** «Slik fungerer bestillinger»: the owner has set no cap. */
+  explainUnset: "Du kan også sette en egen grense under «Maks nye bestillinger per dag».",
+  /** «Slik fungerer bestillinger»: the owner's cap. */
+  explainSet: (n: number): string => `Du har satt din egen grense til ${n} ${n === 1 ? "ny bestilling" : "nye bestillinger"} per dag.`,
+  /** The daily e-mail (B4), when only the owner's own cap was reached. */
+  digestLead: (day: string, n: number): string =>
+    `I går (${day}) nådde du din egen grense for bestillinger per dag. ` +
+    (n === 1
+      ? "1 kunde fikk kontaktinformasjonen din i stedet, og kan ta kontakt med deg direkte."
+      : `${n} kunder fikk kontaktinformasjonen din i stedet, og kan ta kontakt med deg direkte.`),
+  /** The daily e-mail, added below the platform-ceiling text when both limits were reached the same day. */
+  digestAlso: (n: number): string =>
+    `Du nådde også din egen grense for bestillinger per dag i går. Da fikk ${n === 1 ? "1 kunde" : `${n} kunder`} kontaktinformasjonen din i stedet.`,
+  /** The daily e-mail: where the cap is changed (before the link / the link text). */
+  digestChange: "Du kan endre grensen i Mine valg (krever innlogging)",
+} as const;
 
 // ─── Owner: «Slik fungerer bestillinger» ─────────────────────────────────────
 
@@ -63,6 +99,7 @@ export function buyerOrderCapNotice(detail: OrderCapDetail, n: number | string, 
   if (lang === "en") {
     switch (detail) {
       case "platform_ceiling":
+      case "owner_daily_cap":
         return "The producer is not taking more orders through Rett fra Bonden today, so your order was not sent. Contact the producer directly with the details and the message below, or try again tomorrow.";
       case "buyer_open_cap":
         return `You already have ${n} unanswered orders with this producer, so this one was not sent. Wait until the producer has answered, or contact them directly with the details and the message below.`;
@@ -72,6 +109,7 @@ export function buyerOrderCapNotice(detail: OrderCapDetail, n: number | string, 
   }
   switch (detail) {
     case "platform_ceiling":
+    case "owner_daily_cap":
       return "Produsenten tar ikke imot flere bestillinger gjennom Rett fra Bonden i dag, så bestillingen ble ikke sendt. Ta kontakt med produsenten direkte med kontaktinformasjonen og meldingen under, eller prøv igjen i morgen.";
     case "buyer_open_cap":
       return `Du har allerede ${n} ubesvarte bestillinger hos denne produsenten, så denne ble ikke sendt. Vent til produsenten har svart, eller ta kontakt direkte med kontaktinformasjonen og meldingen under.`;
