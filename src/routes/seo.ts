@@ -2411,7 +2411,7 @@ router.get("/", async (req: Request, res: Response) => {
             navigator.geolocation.getCurrentPosition(function(pos){
               var sel = document.getElementById('homeRadius');
               var r = (sel && sel.value) || '30';
-              window.location.href = "${localizedPath("/sok", lang)}?lat=" + pos.coords.latitude + '&lng=' + pos.coords.longitude + '&radius=' + encodeURIComponent(r);
+              window.location.href = "${localizedPath("/sok", lang)}?lat=" + pos.coords.latitude.toFixed(3) + '&lng=' + pos.coords.longitude.toFixed(3) + '&radius=' + encodeURIComponent(r);
             }, function(){
               b.textContent = '\\u274C ${lang === "en" ? "Location denied" : "Posisjon avslått"}';
               b.disabled = false;
@@ -2954,7 +2954,7 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
         var q = form.querySelector('input[name=q]').value;
         var sel = document.getElementById('radiusSelect');
         var radius = (sel && sel.value) || '${searchRadiusKm}';
-        window.location.href = "${localizedPath("/sok", lang)}?q=" + encodeURIComponent(q) + '&lat=' + pos.coords.latitude + '&lng=' + pos.coords.longitude + '&radius=' + encodeURIComponent(radius);
+        window.location.href = "${localizedPath("/sok", lang)}?q=" + encodeURIComponent(q) + '&lat=' + pos.coords.latitude.toFixed(3) + '&lng=' + pos.coords.longitude.toFixed(3) + '&radius=' + encodeURIComponent(radius);
       }
       function ask() {
         geoBtn.textContent = '\u23F3 Henter...';
@@ -4029,6 +4029,7 @@ router.get("/personvern", (req: Request, res: Response) => {
     <p>Links to producer pages that we give AI assistants such as ChatGPT and Claude carry a marker (for example <code>utm_source=claude&amp;utm_campaign=ai_search</code>). The marker only says which AI service the link was given to — it contains nothing about you. Together with the referrer it lets us count visits that came from an AI answer. These visits are summed per day, page and AI service, without the IP hash or any other link to the visitor, and the totals are shown on the producer pages.</p>
     <p>When you click a contact button on a producer page (email, phone, website or social media), we count the click: which producer, which button, the time, which source the visit came from (for example an AI answer) and the visit ID. The visit ID contains the same salted, truncated hash of your IP address as the page visits (never the full IP address). Unlike the page visits, contact clicks are not deleted automatically today. Producers see the number of clicks in their dashboard.</p>
     <p>We use only a small number of essential cookies: ${loginCookieEn}, and one or two cookies that remember your language choice — a cookie set when you use the language switcher (expires after 1 year), and a session-only cookie the server may set when you follow a language-specific link (cleared when you close your browser). We set no third-party analytics, advertising or tracking cookies such as Google Analytics — all analysis happens in our own database.</p>
+    <p>Your browser also remembers some choices for you: the language, your shopping list and whether you have stopped the motion on the front page. They stay in your browser until you delete them. Where you came from, for example an AI answer, it remembers until you close the tab.</p>
 
     <h3>Search and AI queries</h3>
     <p>When you search for producers \u2014 via the website, ChatGPT, Claude MCP or the API \u2014 we store:</p>
@@ -4040,6 +4041,9 @@ router.get("/personvern", (req: Request, res: Response) => {
       <li>Pseudonymised IP hash (same method as for page visits)</li>
     </ul>
     <p>We store this to understand which searches give good results and to improve the service.</p>
+    <p><strong>Searches can be shown openly:</strong> Searches from the search page and from AI assistants can be shown openly on the website, for example on the “Samtaler” (conversations) page. It shows the search text and the time, but not who searched. We hide email addresses and phone numbers that we recognise.</p>
+    <p><strong>Place names:</strong> When you search, our server may look up words from your search with the Norwegian Mapping Authority (<span translate="no">Kartverket</span>) to find out whether they are a place. The authority is not told who searched.</p>
+    <p><strong>Your location:</strong> We use your location only if you say yes when your browser asks. We then find the producers nearest to you. We do not store the location. On the search page it is part of the page address, so if you share the link, you also share roughly where you are.</p>
 
     <h3>MCP/A2A tool calls</h3>
     <p>When an AI tool (e.g. ChatGPT or Claude) calls one of our MCP or A2A tools, we log — separately from the search log above, per call — which tool was used, which protocol (MCP/A2A), response time, and the caller's full browser/client string (User-Agent) — this is stored as-is, NOT hashed, unlike the page-visit hash above, so we can tell which AI clients actually use the service. We also store a salted IP hash (see “Security” below). This log is deleted automatically after 60 days (see “How long we keep data”).</p>
@@ -4097,7 +4101,7 @@ ${pp ? pp.section : ""}
       <li><strong>Everyone who uses the service.</strong> Producer profiles are public. They are shown on the website and can be fetched by AI assistants and other services via MCP, A2A and the API, for example ChatGPT and Claude. What those services do with the data afterwards is governed by their own terms.</li>
       <li><strong>Producers you order from.</strong> Your contact details in an order go only to producers you have agreed to share them with (see “Shopping cart, orders and buyer token”).</li>
       <li><strong>Providers we use:</strong> <span translate="no">Fly.io</span> (server hosting), <span translate="no">Tigris</span> (database backups, provided via <span translate="no">Fly.io</span>), <span translate="no">Anthropic</span> (AI checks, descriptions, translation, email handling and image scanning), <span translate="no">OpenAI</span> (image scanning), <span translate="no">Resend</span> (sending and receiving email) and <span translate="no">Google</span> (Gmail, where emails to us are read).</li>
-      <li><strong><span translate="no">Kartverket</span></strong> receives the search text when the <code>lokal_geocode</code> tool is used.</li>
+      <li><strong><span translate="no">Kartverket</span></strong> receives words from the search when we look for a place, and the search text when the <code>lokal_geocode</code> tool is used.</li>
     </ul>
 
     <h2>Legal basis</h2>
@@ -4178,7 +4182,7 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
     <h2>Changes to this policy</h2>
     <p>If we change how we handle data, we update this page. We have no newsletter or popup notifications \u2014 check this page if you're wondering.</p>
 
-    <p class="pv-updated">Last updated: 8 November 2026</p>
+    <p class="pv-updated">Last updated: 23 December 2026</p>
   </section>` : `
   <section class="pv-hero">
     <h1>Personvern</h1>
@@ -4207,6 +4211,7 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
     <p>Lenker til produsentsider som vi gir AI-assistenter som ChatGPT og Claude, har et merke (for eksempel <code>utm_source=claude&amp;utm_campaign=ai_search</code>). Merket sier bare hvilken AI-tjeneste lenken ble gitt til — det inneholder ingenting om deg. Sammen med referanse-URL-en lar det oss telle besøk som kom fra et AI-svar. Disse besøkene summeres per dag, side og AI-tjeneste, uten IP-hash eller annen kobling til den besøkende, og summene vises på produsentsidene.</p>
     <p>Når du klikker på en kontaktknapp på en produsentside (e-post, telefon, nettside eller sosiale medier), teller vi klikket: hvilken produsent, hvilken knapp, tidspunktet, hvilken kilde besøket kom fra (for eksempel et AI-svar) og besøks-ID-en. Besøks-ID-en inneholder den samme saltede, forkortede hashen av IP-adressen din som sidebesøkene (aldri hele IP-adressen). Til forskjell fra sidebesøkene slettes kontakt-klikk ikke automatisk i dag. Produsentene ser antallet klikk i oversikten sin.</p>
     <p>Vi bruker kun et fåtall nødvendige (essensielle) informasjonskapsler: ${loginCookieNb}, og én eller to cookies som husker språkvalget ditt — en cookie som settes når du bruker språkvelgeren (utløper etter 1 år), og en økt-cookie (session-cookie) som serveren kan sette når du følger en språkspesifikk lenke (slettes når du lukker nettleseren). Vi bruker ingen tredjeparts analyse-, annonse- eller sporingscookies som Google Analytics — all analyse skjer i vår egen database.</p>
+    <p>Nettleseren din husker også noen valg for deg: språket, handlelista di og om du har stanset bevegelsen på forsiden. De ligger i nettleseren til du sletter dem. Hvor du kom fra, for eksempel et AI-svar, husker den til du lukker fanen.</p>
 
     <h3>Søk og AI-spørringer</h3>
     <p>Når du søker etter produsenter \u2014 enten via nettsiden, ChatGPT, Claude MCP eller API-et \u2014 lagrer vi:</p>
@@ -4218,6 +4223,9 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
       <li>Pseudonymisert IP-hash og samme klassifisering av klienten som for sidebesøk (slik at søk fra roboter kan holdes utenfor tallene)</li>
     </ul>
     <p>Vi lagrer dette for å forstå hvilke søk som gir gode resultater, og for å forbedre tjenesten.</p>
+    <p><strong>Søk kan vises åpent:</strong> Søk fra søkesiden og fra AI-assistenter kan vises åpent på nettsiden, for eksempel på siden «Samtaler». Der står søketeksten og tidspunktet, men ikke hvem som søkte. Vi skjuler e-postadresser og telefonnumre vi kjenner igjen.</p>
+    <p><strong>Stedsnavn:</strong> Når du søker, kan serveren vår slå opp ord fra søket hos Kartverket for å finne ut om de er et sted. Kartverket får ikke vite hvem som søkte.</p>
+    <p><strong>Posisjonen din:</strong> Vi bruker posisjonen din bare hvis du sier ja når nettleseren spør. Da finner vi produsentene nærmest deg. Vi lagrer ikke posisjonen. På søkesiden står den i adressen til siden, så deler du lenken, deler du også omtrent hvor du er.</p>
 
     <h3>MCP/A2A-verktøykall</h3>
     <p>Når et AI-verktøy (f.eks. ChatGPT eller Claude) kaller et av våre MCP- eller A2A-verktøy, logger vi — separat fra søkeloggen over, per kall — hvilket verktøy som ble brukt, hvilken protokoll (MCP/A2A), responstid, samt den kallende klientens fulle nettleser-/klient-streng (User-Agent) — denne lagres i klartekst, IKKE som hash, i motsetning til sidebesøk-hashen over, slik at vi kan se hvilke AI-klienter som faktisk bruker tjenesten. Vi lagrer også en saltet IP-hash (se «Sikkerhet» under). Denne loggen slettes automatisk etter 60 dager (se «Hvor lenge vi lagrer data»).</p>
@@ -4276,7 +4284,7 @@ ${pp ? pp.section : ""}
       <li><strong>Alle som bruker tjenesten.</strong> Produsentprofilene er offentlige. De vises på nettsiden og kan hentes av KI-assistenter og andre tjenester via MCP, A2A og API-et, for eksempel ChatGPT og Claude. Hva disse tjenestene gjør videre med opplysningene, styres av deres egne vilkår.</li>
       <li><strong>Produsenter du bestiller fra.</strong> Kontaktinfoen din i en bestilling går bare til produsenter du har samtykket til (se «Handlekurv, bestilling og kjøpertoken»).</li>
       <li><strong>Leverandører vi bruker:</strong> Fly.io (drift av serveren), Tigris (sikkerhetskopier av databasen, levert via Fly.io), Anthropic (KI-kontroll, beskrivelser, oversettelse, e-posthåndtering og bildeskanning), OpenAI (bildeskanning), Resend (sending og mottak av e-post) og Google (Gmail, der e-post til oss leses).</li>
-      <li><strong>Kartverket</strong> får søketeksten når verktøyet <code>lokal_geocode</code> brukes.</li>
+      <li><strong>Kartverket</strong> får ord fra søket når vi leter etter et sted, og søketeksten når verktøyet <code>lokal_geocode</code> brukes.</li>
     </ul>
 
     <h2>Rettslig grunnlag</h2>
@@ -4357,7 +4365,7 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
     <h2>Endringer i denne policyen</h2>
     <p>Hvis vi endrer hvordan vi behandler data, oppdaterer vi denne siden. Vi har ingen nyhetsbrev eller popup-varsler \u2014 sjekk denne siden hvis du lurer.</p>
 
-    <p class="pv-updated">Sist oppdatert: 8. november 2026</p>
+    <p class="pv-updated">Sist oppdatert: 23. desember 2026</p>
   </section>`;
 
   res.send(shell(

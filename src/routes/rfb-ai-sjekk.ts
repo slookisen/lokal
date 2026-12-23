@@ -99,6 +99,8 @@ export const SELGER_AI_SJEKK_TEXTS = {
   loading: "Henter …",
   cardLead: "Dette får en AI-assistent når noen spør om {navn}:",
   cardFailed: "Vi fikk ikke hentet kortet akkurat nå. Prøv igjen om litt.",
+  /** The check answered 404: AI assistants get no card for this profile (the owner has turned «Synlig for AI-assistenter» off). */
+  noCard: "AI-assistenter får ikke vite noe om {navn} nå. Er det din profil, kan du endre det under «Mine valg» når du er logget inn.",
   views: "Sidevisninger",
   aiSearch: "Med i AI-søk",
   missingLead: "Dette mangler:",

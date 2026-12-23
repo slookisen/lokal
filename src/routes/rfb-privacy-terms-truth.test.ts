@@ -193,6 +193,27 @@ export async function runRfbPrivacyTermsTruthTests(opts: { log?: boolean } = {})
     "ground truth: inbound email is received via Resend and forwarded to the admin mailbox"
   );
 
+  // 2026-12-23: what the page says about searches, positions and Kartverket.
+  const seoSrc = fs.readFileSync(path.join(__dirname, "seo.ts"), "utf8");
+  const conversationUiSrc = fs.readFileSync(path.join(__dirname, "conversation-ui.ts"), "utf8");
+  assertTrue(
+    /query: q\.trim\(\) \|\| "\[nær meg\]"/.test(seoSrc) && /queryText: q \|\| "nærhetssøk"/.test(seoSrc),
+    "ground truth: a search by position alone is stored as words, never as a position"
+  );
+  {
+    const { filterQueryText } = require("../services/search-tracking") as typeof import("../services/search-tracking");
+    const stored = filterQueryText({ lat: 60.123, lng: 10.456, location: { lat: 60.123, lng: 10.456 }, radius: 30 });
+    assertTrue(!/60\.|10\.4/.test(stored), `ground truth: an API search by position stores no position (${stored})`);
+  }
+  assertTrue(
+    /escapeHtml\(redactPII\(group\.queryText\)\)/.test(conversationUiSrc),
+    "ground truth: /samtaler shows the search text, with e-mail addresses and phone numbers hidden"
+  );
+  for (const file of ["seo.ts", "rfb-forside-v2.ts"]) {
+    const src = fs.readFileSync(path.join(__dirname, file), "utf8");
+    assertTrue(!/coords\.(latitude|longitude)(?!\.toFixed\(3\))/.test(src), `ground truth: ${file} puts the position in an address to about a hundred metres, no closer`);
+  }
+
   // ── 1. /privacy, /privacy-policy: redirect, no more duplicate content ──
   for (const p of ["/privacy", "/privacy-policy"]) {
     const r = invokeGet(discoveryRouter, p);
@@ -265,7 +286,8 @@ export async function runRfbPrivacyTermsTruthTests(opts: { log?: boolean } = {})
       // 2026-10-09: controller changed to AGENTPLATFORM.NO AS (dev-request 2026-10-08-juridisk-info-nettsteder-agentplatform-as).
       // 2026-10-11: legal basis, sources, recipients, AI, backups and the right to object (Daniel live «fiks personvernsiden»).
       // 2026-11-08: AI-answer marker and contact clicks (dev-request 2026-10-14-klikk-fra-ai-svar-per-profil, slice 6).
-      lang === "no" ? /Sist oppdatert: 8\. november 2026/.test(body) : /Last updated: 8 November 2026/.test(body),
+      // 2026-12-23: open searches, place names, position and what the browser remembers (dev-request 2026-12-22-rfb-nye-forsider-kjopere-og-produsenter).
+      lang === "no" ? /Sist oppdatert: 23\. desember 2026/.test(body) : /Last updated: 23 December 2026/.test(body),
       `/personvern (${lang}): "last updated" date reflects this change`
     );
 
@@ -309,6 +331,19 @@ export async function runRfbPrivacyTermsTruthTests(opts: { log?: boolean } = {})
         : /A classification of the client \(human, AI assistant, search engine or other bot\)/.test(text),
       `/personvern (${lang}): NO and EN both list the client classification`
     );
+
+    // ── 10. Searches shown openly, place names, position, what the browser remembers ──
+    for (const said of lang === "no"
+      ? ["Søk fra søkesiden og fra AI-assistenter kan vises åpent på nettsiden, for eksempel på siden «Samtaler». Der står søketeksten og tidspunktet, men ikke hvem som søkte.",
+        "kan serveren vår slå opp ord fra søket hos Kartverket for å finne ut om de er et sted. Kartverket får ikke vite hvem som søkte.",
+        "Vi bruker posisjonen din bare hvis du sier ja når nettleseren spør.", "Vi lagrer ikke posisjonen. På søkesiden står den i adressen til siden",
+        "språket, handlelista di og om du har stanset bevegelsen på forsiden", "Kartverket får ord fra søket når vi leter etter et sted, og søketeksten når verktøyet lokal_geocode brukes."]
+      : ["Searches from the search page and from AI assistants can be shown openly on the website, for example on the “Samtaler” (conversations) page. It shows the search text and the time, but not who searched.",
+        "to find out whether they are a place. The authority is not told who searched.",
+        "We use your location only if you say yes when your browser asks.", "We do not store the location. On the search page it is part of the page address",
+        "the language, your shopping list and whether you have stopped the motion on the front page", "receives words from the search when we look for a place, and the search text when the lokal_geocode tool is used."]) {
+      assertTrue(text.replace(/\s+([.,])/g, "$1").includes(said), `/personvern (${lang}): says «${said.slice(0, 60)}…»`);
+    }
 
     // ── 8. Producer profiles: real legal basis, sources, recipients, AI, backups, objection ──
     assertTrue(

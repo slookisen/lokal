@@ -39,7 +39,7 @@ async function ask(url, mine) {
   const slow = setTimeout(() => mine.abort(), 12_000);
   try {
     const answer = await fetch(url, { signal: mine.signal, headers: { Accept: "application/json" } });
-    return { ok: answer.ok, json: answer.ok ? await answer.json() : null };
+    return { ok: answer.ok, status: answer.status, json: answer.ok ? await answer.json() : null };
   } finally {
     clearTimeout(slow);
   }
@@ -67,7 +67,7 @@ const look = (name) => busy(async (current, mine) => {
   clear();
   const { one, same, list } = choose(json.matches ?? [], name);
   wayOn(same ? null : name);
-  if (one) await openCard(one.id, current, mine);
+  if (one) await openCard(one, current, mine);
   else if (list.length) showChoice(list, name);
   else showMissing(name);
 }, () => location.assign(sellerPage(name)));
@@ -80,13 +80,14 @@ function wayOn(name) {
   if (name !== null) other.href = sellerPage(name);
 }
 
-async function openCard(id, current, mine) {
-  const { ok, json } = await ask(adresser.sjekk.replace("{id}", encodeURIComponent(id)), mine);
+async function openCard({ id, name }, current, mine) {
+  const { ok, status, json } = await ask(adresser.sjekk.replace("{id}", encodeURIComponent(id)), mine);
   if (!current()) return;
-  if (!ok) { message.textContent = T.cardFailed; return; }
+  // 404: AI assistants get no card for this profile. Trying again would not help, so the page says what is so.
+  if (!ok) { message.textContent = status === 404 && name ? fill(T.noCard, { navn: name }) : T.cardFailed; return; }
   showCard(json);
 }
-const openById = (id) => busy((current, mine) => openCard(id, current, mine), () => { message.textContent = T.cardFailed; });
+const openMatch = (match) => busy((current, mine) => openCard(match, current, mine), () => { message.textContent = T.cardFailed; });
 
 function showChoice(list, written) {
   $("ol", choice).replaceChildren(...list.map((m) => {
@@ -96,7 +97,7 @@ function showChoice(list, written) {
     const name = make("b", m.name);
     name.translate = false;
     button.append(name, make("span", m.city ?? ""));
-    button.addEventListener("click", () => { wayOn(null); openById(m.id); });
+    button.addEventListener("click", () => { wayOn(null); openMatch(m); });
     li.append(button);
     return li;
   }));
@@ -158,7 +159,7 @@ function showCard(d) {
   card.hidden = false;
   scrollTo({ top: 0, behavior: "instant" });
   $("#p2-leder").focus({ preventScroll: true });
-  history.replaceState({ ...history.state, gard: { id: d.agentId, skrevet: writtenName } }, "");
+  history.replaceState({ ...history.state, gard: { id: d.agentId, navn: d.name, skrevet: writtenName } }, "");
   flyTo(d.agentId, d.name);
 }
 
@@ -339,5 +340,5 @@ if (adresser.sjekk) {
   input.addEventListener("focus", openMap, { once: true });
   // Back from the seller page: the card stands where it was.
   const before = history.state?.gard;
-  if (before && performance.getEntriesByType("navigation")[0]?.type === "back_forward") { wayOn(before.skrevet ?? null); openById(before.id); }
+  if (before && performance.getEntriesByType("navigation")[0]?.type === "back_forward") { wayOn(before.skrevet ?? null); openMatch({ id: before.id, name: before.navn }); }
 }
