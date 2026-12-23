@@ -24,6 +24,7 @@
 // Each written row gets an agent_knowledge_audit row (changed_by 'owner'),
 // the log the owner's product writes already use.
 
+import { withPublicNameKeys } from "./organic-public";
 import crypto from "crypto";
 import { ownerFeatureAccess } from "../owner-features/feature-tiers";
 import { evaluateStockFreshness, setProducerAvailabilityByProductId } from "./supply-graph";
@@ -109,7 +110,8 @@ export function softStockByNameNorm(db: any, agentId: string, now: Date = new Da
   } catch {
     // Never let the lookup break a surface: no soft-window rows.
   }
-  return out;
+  // Surfaces look a row up by the name they show (no organic word without a Debio status).
+  return withPublicNameKeys(agentId, out, catalogNameNorm, db);
 }
 
 function sqlTs(d: Date): string {

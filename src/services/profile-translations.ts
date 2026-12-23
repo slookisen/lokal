@@ -60,6 +60,7 @@
  * byte-equal to experience-store.ts's exported PUBLISH_GATE_SQL (drift guard).
  */
 
+import { publicAgentText } from "./organic-public";
 import { createHash } from "crypto";
 import type Database from "better-sqlite3";
 import { isJunkDescription, looksTruncatedMidWord } from "./description-quality";
@@ -2005,6 +2006,11 @@ export function getPublishedProfileTranslations(
       .all(platform, entityType, String(entityId), lang) as Array<{ field: string; text: string }>;
     const out: Record<string, string> = {};
     for (const r of rows) if (r.text) out[r.field] = r.text;
+    // Serving reads of a producer's translation: no organic claim without a
+    // valid Debio status. The admin reads (ignoreServeFlag) see it as stored.
+    if (platform === "rfb" && entityType === "agent" && !opts.ignoreServeFlag) {
+      for (const field of Object.keys(out)) out[field] = publicAgentText(String(entityId), out[field]);
+    }
     return out;
   } catch {
     return {};
@@ -2038,7 +2044,7 @@ export function getPublishedProfileTranslationsBulk(
       for (const r of rows) {
         if (!r.text) continue;
         const m = out.get(r.entity_id) || {};
-        m[r.field] = r.text;
+        m[r.field] = platform === "rfb" && entityType === "agent" ? publicAgentText(r.entity_id, r.text) : r.text;
         out.set(r.entity_id, m);
       }
     }

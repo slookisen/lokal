@@ -21,6 +21,7 @@
 // A producer can take prepayment when, on top of that, its Stripe account
 // for the current mode reports charges_enabled (account.updated webhook).
 
+import { publicAgentProductName } from "./organic-public";
 import { createHash, randomUUID } from "crypto";
 import {
   isEligibleForRealOrder,
@@ -824,7 +825,7 @@ export async function createCheckoutForOrder(params: {
     items.length <= 100
       ? items.map((it, idx) => ({
           quantity: it.qty,
-          price_data: { currency: "nok", unit_amount: priced.units[idx]!, product_data: { name: (it.name_snapshot || "Vare").slice(0, 250) } },
+          price_data: { currency: "nok", unit_amount: priced.units[idx]!, product_data: { name: (publicAgentProductName(order.agent_id, it.name_snapshot, db) || "Vare").slice(0, 250) } },
         }))
       : [{ quantity: 1, price_data: { currency: "nok", unit_amount: priced.totalOre, product_data: { name: `Bestilling hos ${order.producer_name}`.slice(0, 250) } } }];
 

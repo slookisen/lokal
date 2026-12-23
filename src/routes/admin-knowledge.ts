@@ -93,6 +93,7 @@
 //   - scheduled-agents/lokal-agent-enrichment-field-provenance-addendum.md
 //     (A2A repo) — SKILL update that makes use of this endpoint.
 
+import { withheldTextBlocksWrite } from "../services/organic-public";
 import { Router, Request, Response } from "express";
 import { getDb, isOwnPlatformHomepage } from "../database/init";
 // dev-request 2026-08-20-enrichment-write-pause-mekanisk-gjerde — the
@@ -1109,6 +1110,9 @@ router.put("/", async (req: Request, res: Response) => {
     if (adminCorrectedAboutBlocks(db, agentId, body.about)) {
       aboutRejectedReason = ADMIN_CORRECTED;
       console.log(`[admin-knowledge] about write REFUSED for agent ${agentId} — ${ADMIN_CORRECTED}; not written`);
+    } else if (withheldTextBlocksWrite(db, agentId, "about", body.about)) {
+      aboutRejectedReason = "stored_organic_text_withheld";
+      console.log(`[admin-knowledge] about write REFUSED for agent ${agentId} — ${aboutRejectedReason}; not written`);
     } else {
       columnUpdates.push({ col: "about", val: body.about });
     }
@@ -1292,6 +1296,10 @@ router.put("/", async (req: Request, res: Response) => {
     // shape as the two above.
     if (looksLikeThemeSpam(body.description)) {
       res.status(400).json({ error: "description looks like gambling/theme spam (hijacked domain) — rejected" });
+      return;
+    }
+    if (withheldTextBlocksWrite(db, agentId, "description", body.description)) {
+      res.status(409).json({ error: "the stored description has an organic sentence that public reads leave out — use POST /admin/agents/content-correction", outcome: "stored_organic_text_withheld" });
       return;
     }
     agentColumnUpdates.push({ col: "description", val: body.description });

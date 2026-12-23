@@ -22,6 +22,7 @@
 // Reads the payments table directly (no import of payment-service.ts, which
 // itself calls this module from its maintenance job).
 
+import { publicAgentProductName } from "./organic-public";
 import { getDb } from "../database/init";
 import { emailService, maskEmails, type EmailOptions } from "./email-service";
 import { isBlocked } from "./blocklist-service";
@@ -338,7 +339,7 @@ export async function sendBuyerOrderReceipt(orderId: string, event: ReceiptEvent
       producerName: o.producer_name,
       contact,
       traderStatus: producerTraderStatus(db, o.agent_id),
-      items: items.map((i) => ({ name: i.name ?? "Vare", qty: i.qty ?? 0, line_total: i.line_total })),
+      items: items.map((i) => ({ name: publicAgentProductName(o.agent_id, i.name, db) ?? "Vare", qty: i.qty ?? 0, line_total: i.line_total })),
       totalNok: o.total_nok,
       cancelReason: o.cancel_reason,
       payment,
