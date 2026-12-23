@@ -208,6 +208,8 @@ export async function runRfbForklaringsfilmTests(opts: { log?: boolean } = {}): 
     class El {
       attributes: Record<string, string> = {}; children: El[] = []; listeners: Record<string, Array<(event?: unknown) => unknown>> = {}; hidden = false; controls = true; calls: string[] = []; className = ""; type = "";
       constructor(readonly tag: string) {}
+      classes = new Set<string>(); classList = { add: (c: string) => { this.classes.add(c); } };
+      scrollIntoView(how: unknown) { this.calls.push(`into view ${JSON.stringify(how)}`); }
       setAttribute(k: string, v: unknown) { this.attributes[k] = String(v); }
       getAttribute(k: string) { return this.attributes[k] ?? null; }
       append(...c: El[]) { this.children.push(...c); }
@@ -231,9 +233,11 @@ export async function runRfbForklaringsfilmTests(opts: { log?: boolean } = {}): 
     setUpFilm(box);
     const button = box.querySelector("button")!;
     ok(!!button && button.type === "button" && !button.hidden && !video.controls && video.className === "v3-venter" && video.calls.length === 0, "s5b: one button on the picture, the player out of sight, and nothing is started");
+    ok(!box.classes.has("v3-apnet") && box.calls.length === 0, "s5b: the box waits in its small shape");
     same(button.getAttribute("aria-labelledby"), "v3-kino-tittel", "s5c: the button's name is the section's heading");
     await button.fire("click");
     ok(button.hidden && video.controls && video.className === "v3-gar" && video.calls.join() === "play" && globals.document.activeElement === video && video.ring === true, "s5d: a press starts the film and gives the player's own buttons, also when it cannot be played");
+    ok(box.classes.has("v3-apnet") && box.calls.join() === 'into view {"block":"nearest"}', "s5d: the box opens to the film's own shape, and all of it is on the screen", [[...box.classes], box.calls]);
     await video.fire("ended");
     ok(!button.hidden && !video.controls && video.className === "v3-venter" && video.calls.join() === "play,load" && globals.document.activeElement === button && (button as any).ring === true, "s5e: over: the picture and the button are back");
     globals.document.activeElement = null;
@@ -255,6 +259,9 @@ export async function runRfbForklaringsfilmTests(opts: { log?: boolean } = {}): 
     same(left, "whole page,iPhone,", "s5g: over: the full screen is left, on an iPhone too");
     ok(/\.v3-lerret \.v3-venter \{ visibility: hidden; \}/.test(styles), "s5h: out of sight means the still picture shows");
     ok(/\.v3-lerret \{[^}]* width: min\(100%, calc\(\(100svh - 80px\) \* 16 \/ 9\)\);/.test(styles), "s5i: the film is never taller than a phone held sideways");
+    // AK10: the front page is at most seven phone screens. The picture waits in the wide shape, only where film.js can open it.
+    ok(/@media \(max-aspect-ratio: 4\/5\) and \(scripting: enabled\) \{\s*\.v3-lerret:not\(\.v3-apnet\) \{ aspect-ratio: 16 \/ 9; width: 100%; \}\s*\}/.test(styles), "s5j: on an upright screen the picture is low until it is pressed, but never without script");
+    ok(/\.v3-kino-tekst li \{ display: inline;/.test(styles) && [front(), producers()].every((html) => !html.includes("v3-apnet")), "s5k: what the film says stands as running text there, and no page starts with the film open");
   } catch (e) {
     ok(false, "the film tests threw", (e as Error).stack);
   } finally {
