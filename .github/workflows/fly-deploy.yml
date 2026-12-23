@@ -17,6 +17,11 @@
 
 name: Fly Deploy
 
+# Only the drift sweep's catch-up gets its own title: the run list exposes no
+# inputs, and scripts/deploy-drift.js (CATCHUP_TITLE) recognises it by this
+# text. Blank = GitHub's default title, for every other run.
+run-name: ${{ github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && inputs.window_catchup && 'Fly Deploy (window catch-up)' || '' }}
+
 on:
   push:
     branches:
@@ -40,6 +45,10 @@ on:
         description: "Rollback drill: the post-deploy check expects this sha instead of the deployed one, so it fails on purpose, rolls Fly back, opens no revert PR, then restores the deployed release and dispatches main with force=true. Leave empty for a normal deploy."
         type: string
         default: ""
+      window_catchup:
+        description: "Set by the deploy drift sweep only: replaces a scheduled window run that GitHub never started. No effect when a human starts the run."
+        type: boolean
+        default: false
 
 jobs:
   build-check:
@@ -177,8 +186,10 @@ jobs:
       # then dispatches this workflow; that dispatch has actor
       # github-actions[bot] and is NOT manual: the PR lookup runs for it too and
       # it is judged like a push of the same commit, so fleet merges wait for
-      # the window. PR lookup failure fails OPEN (deploys, with a warning), like
-      # the freshness check. Logic: scripts/deploy-window-decision.sh
+      # the window. Exception: a bot dispatch with window_catchup=true (the drift
+      # sweep, when GitHub never started a scheduled run) is judged like that
+      # scheduled run, so no PR lookup. PR lookup failure fails OPEN (deploys,
+      # with a warning), like the freshness check. Logic: scripts/deploy-window-decision.sh
       # (tested by scripts/test-deploy-window-decision.sh).
       #
       # Known-bad commit (fix-up 1, B1 of the S2 review): after a post-deploy
@@ -204,6 +215,7 @@ jobs:
           THIS_SHA: ${{ github.sha }}
           REPO: ${{ github.repository }}
           FORCE: ${{ github.event_name == 'workflow_dispatch' && inputs.force || 'false' }}
+          CATCHUP: ${{ github.event_name == 'workflow_dispatch' && inputs.window_catchup || 'false' }}
           THIS_RUN_ID: ${{ github.run_id }}
           RB_JOB: "Deploy to Fly.io"
           RB_STEP: "Roll Fly back to the previous release"
@@ -211,7 +223,7 @@ jobs:
           set -u
           SUBJECT=$(git log -1 --format=%s "$THIS_SHA" 2>/dev/null || true)
           PR_LOOKUP=ok; PR_COUNT=0; PR_MERGED_BY=""; PR_LABELS=""
-          if [ "$EVENT" = "push" ] || { [ "$EVENT" = "workflow_dispatch" ] && [ "$ACTOR" = "github-actions[bot]" ]; }; then
+          if [ "$EVENT" = "push" ] || { [ "$EVENT" = "workflow_dispatch" ] && [ "$ACTOR" = "github-actions[bot]" ] && [ "$CATCHUP" != "true" ]; }; then
             if PRS=$(gh api "repos/${REPO}/commits/${THIS_SHA}/pulls" 2>/dev/null) \
                && PR_DETAIL=$(for n in $(echo "$PRS" | jq -r '.[].number'); do gh api "repos/${REPO}/pulls/$n"; done | jq -s '.'); then
               PR_COUNT=$(echo "$PR_DETAIL" | jq 'length')
@@ -224,7 +236,7 @@ jobs:
           LIVE_SHA=$(curl -sf --max-time 10 https://rettfrabonden.com/health | jq -r '.git_sha // empty' 2>/dev/null || true)
           RESULT=$(EVENT="$EVENT" ACTOR="$ACTOR" SUBJECT="$SUBJECT" PR_LOOKUP="$PR_LOOKUP" \
             PR_COUNT="$PR_COUNT" PR_MERGED_BY="$PR_MERGED_BY" PR_LABELS="$PR_LABELS" \
-            NOW_HHMM="$(date -u +%H%M)" LIVE_SHA="$LIVE_SHA" THIS_SHA="$THIS_SHA" \
+            NOW_HHMM="$(date -u +%H%M)" LIVE_SHA="$LIVE_SHA" THIS_SHA="$THIS_SHA" CATCHUP="$CATCHUP" \
             bash scripts/deploy-window-decision.sh)
           echo "$RESULT"
           DEPLOY=$(echo "$RESULT" | sed -E 's/^deploy=([a-z]+).*/\1/')
