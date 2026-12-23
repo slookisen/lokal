@@ -11,6 +11,7 @@ import { isInternalTraffic, type RequestMeta } from "./internal-traffic";
 import { notOwnerHiddenSql, isContactHiddenAgentId, HIDDEN_CONTACT_NOTE_NB } from "./agent-visibility";
 import { isDebioVerifiedValue, stripOrganicCategories } from "./organic-claims";
 import { textEntries } from "../utils/text-entries";
+import { withoutPositionText } from "../utils/public-record";
 import {
   COUNTABLE_CONV_SQL,
   countableConvSql,
@@ -213,6 +214,8 @@ class ConversationService {
     const id = uuid();
     const now = new Date().toISOString();
     const source = opts.source || "api";
+    // A structured query's text without its position (utils/public-record.ts): a conversation is open to everyone.
+    opts = { ...opts, queryText: withoutPositionText(opts.queryText) };
     const verticalId = opts.verticalId || "rfb";
 
     // (item 3) Classify at write-time. Conservative: only confident-internal
