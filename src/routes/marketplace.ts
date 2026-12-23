@@ -7030,6 +7030,12 @@ router.patch("/admin/agents/:id/umbrella-meta", (req: Request, res: Response) =>
       return;
     }
 
+    // The public umbrella list filters this text too: same 409 as the agent routes.
+    if (withheldTextBlocksWrite(db, agentId, "description", body.description)) {
+      res.status(409).json(withheldRefusalBody("description", agentId));
+      return;
+    }
+
     // Build SET clause from validated fields
     const setParts: string[] = [];
     const setValues: any[] = [];

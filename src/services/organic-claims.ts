@@ -66,7 +66,7 @@ function isOrganicToken(token: string): boolean {
  * (this runs per description and product name on the uncached search path).
  * A new rule in isOrganicToken must have its letters here too.
  */
-const MAYBE_ORGANIC = /øko|kolog|ø-?merk|organi|dynami|demeter|debio/iu;
+const MAYBE_ORGANIC = /øko|kolog|ø-?merk|organi|dynam|demeter|debio/iu;
 
 /** «økologisk mangfold» and friends — the organic-looking word is not a claim there. */
 const OTHER_MEANING_NEXT = /^(mangfold|balanse|fotavtrykk|kretsløp|prosess|sammenheng)/i;
