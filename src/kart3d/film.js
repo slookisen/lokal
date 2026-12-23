@@ -25,7 +25,9 @@ export function setUpFilm(box = document.querySelector("#v3-lerret")) {
   let keys = false;
   button.addEventListener("click", (event) => {
     keys = event.detail === 0;
+    box.classList.add("v3-apnet"); // on a phone the picture waits in the wide shape, and the upright film opens from it
     waiting(false);
+    box.scrollIntoView({ block: "nearest" }); // it has grown downwards
     video.play().catch(() => { /* the player's own buttons are there, and it tells what is wrong */ });
     video.focus({ focusVisible: keys });
   });

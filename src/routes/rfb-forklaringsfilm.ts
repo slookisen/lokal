@@ -84,5 +84,15 @@ const FILM_CSS = `
   @media ${TALL} {
     .v3-kino { grid-template-columns: minmax(0, 1fr); }
     .v3-lerret { aspect-ratio: 9 / 16; width: min(100%, 50vh); width: min(100%, 50svh); margin-inline: auto; }
+    /* What the film says, as running text: a list of lines took as much of a phone as half the film. */
+    .v3-kino-tekst { font-size: 16px; line-height: 1.5; }
+    .v3-kino-tekst li { display: inline; padding: 0; border: 0; }
+    .v3-kino-tekst li:not(:last-child)::after { content: " · "; content: " · " / ""; opacity: .6; }
+  }
+  @media (max-width: 899px) and ${TALL} { .v3-kino { gap: 18px; padding: 44px 20px 40px; } }
+  /* Until it is started: the middle of the still picture in the wide shape (AK10, a front page of at most seven phone
+     screens). The film opens upright on the press, and the box stays so (film.js). Without script the player needs all of it. */
+  @media ${TALL} and (scripting: enabled) {
+    .v3-lerret:not(.v3-apnet) { aspect-ratio: 16 / 9; width: 100%; }
   }
 `;
