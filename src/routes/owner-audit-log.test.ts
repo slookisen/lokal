@@ -344,22 +344,35 @@ export async function runOwnerAuditLogTests(opts: { log?: boolean } = {}): Promi
       } finally {
         if (prevTz === undefined) delete process.env.TZ; else process.env.TZ = prevTz;
       }
-      // Round 2, ReDoS: long values without an address stay fast, through shortText (cap) and stripEmailAddresses alone (linear).
-      const ms = (fn: () => void) => { const t0 = process.hrtime.bigint(); fn(); return Number(process.hrtime.bigint() - t0) / 1e6; };
-      const N = 200_000;
-      const shapes: Array<[string, string]> = [
-        ["letters", "a".repeat(N)], ["«a.»", "a.".repeat(N / 2)], ["«a-»", "a-".repeat(N / 2)], ["letters + « @»", "a".repeat(N - 2) + " @"],
-        ["«a @ »", "a @ ".repeat(N / 4)], ["«a [at] »", "a [at] ".repeat(Math.floor(N / 7))], ["«a (at) a (dot) »", "a (at) a (dot) ".repeat(Math.floor(N / 15))],
-        ["quotes", '"' + "a".repeat(63) + '" '.repeat(N / 2)], ["«æø.»", "æø.".repeat(Math.floor(N / 3))], ["«@a.»", "@a.".repeat(Math.floor(N / 3))],
-        ["«x @ a.a.…1»", "x @ " + "a.".repeat(N / 2 - 4) + "1"],
+      // Round 2, ReDoS: long values without an address stay linear, through shortText (cap) and stripEmailAddresses alone.
+      // A fixed time limit alone goes red on a slow runner (lokal#1877: 248 ms in CI, 5–20 ms locally), so past 50 ms
+      // the growth decides: 4x the text costs about 4x when linear and about 16x when quadratic.
+      const cpuMs = (fn: () => void) => { const t0 = process.cpuUsage(); fn(); const d = process.cpuUsage(t0); return (d.user + d.system) / 1e3; };
+      const N = 200_000, SHORT = N / 4, FAST_MS = 50, MAX_GROWTH = 8, MIN_ROUNDS = 3, MAX_ROUNDS = 10, HOPELESS_MS = 1000;
+      /** Lowest CPU time of each size over the rounds: other load on the machine only ever adds time. */
+      const growth = (fn: (v: string) => void, short: string, long: string) => {
+        let tShort = Infinity, tLong = Infinity, ok = false;
+        for (let round = 1; round <= MAX_ROUNDS && !ok; round++) {
+          tShort = Math.min(tShort, cpuMs(() => fn(short)));
+          if (tShort > HOPELESS_MS) break; // about 1 ms when linear: do not start on a text that takes minutes
+          tLong = Math.min(tLong, cpuMs(() => fn(long)));
+          if (tLong > HOPELESS_MS && tLong >= MAX_GROWTH * tShort) break;
+          ok = tLong < FAST_MS || (round >= MIN_ROUNDS && tLong < MAX_GROWTH * tShort);
+        }
+        return { ok, text: `${tShort.toFixed(1)} → ${tLong.toFixed(1)} ms` };
+      };
+      const shapes: Array<[string, (n: number) => string]> = [
+        ["letters", (n) => "a".repeat(n)], ["«a.»", (n) => "a.".repeat(n / 2)], ["«a-»", (n) => "a-".repeat(n / 2)], ["letters + « @»", (n) => "a".repeat(n - 2) + " @"],
+        ["«a @ »", (n) => "a @ ".repeat(n / 4)], ["«a [at] »", (n) => "a [at] ".repeat(Math.floor(n / 7))], ["«a (at) a (dot) »", (n) => "a (at) a (dot) ".repeat(Math.floor(n / 15))],
+        ["quotes", (n) => '"' + "a".repeat(63) + '" '.repeat(n / 2)], ["«æø.»", (n) => "æø.".repeat(Math.floor(n / 3))], ["«@a.»", (n) => "@a.".repeat(Math.floor(n / 3))],
+        ["«x @ a.a.…1»", (n) => "x @ " + "a.".repeat(n / 2 - 4) + "1"],
       ];
-      for (const [what, v] of shapes) {
-        f("text", v); // warm
-        // Fastest of 3: a real ReDoS is slow on every run, a GC pause or a busy runner only on some
-        // (main d006a44 went red on one 65.7 ms run). The 50 ms bound is unchanged.
-        const viaFormat = Math.min(ms(() => f("text", v)), ms(() => f("text", v)), ms(() => f("text", v)));
-        const viaStrip = Math.min(ms(() => lg.stripEmailAddresses(v)), ms(() => lg.stripEmailAddresses(v)), ms(() => lg.stripEmailAddresses(v)));
-        assertTrue(viaFormat < 50 && viaStrip < 50, `v14 (ReDoS): 200k ${what} — the shown value and stripEmailAddresses alone each under 50 ms`, `format ${viaFormat.toFixed(1)} ms, strip ${viaStrip.toFixed(1)} ms`);
+      for (const [what, make] of shapes) {
+        const short = make(SHORT), long = make(N);
+        f("text", short); // warm
+        const viaFormat = growth((v) => { f("text", v); }, short, long);
+        const viaStrip = growth((v) => { lg.stripEmailAddresses(v); }, short, long);
+        assertTrue(viaFormat.ok && viaStrip.ok, `v14 (ReDoS): 200k ${what} — the shown value and stripEmailAddresses alone each fast, or growing linearly from 50k`, `format ${viaFormat.text}, strip ${viaStrip.text}`);
       }
       // The cap keeps what the owner sees: an early address is still stripped, the cut word is dropped, the value ends with «…».
       const longText = `Skriv til ola@gard.no. ${"Lang tekst om gården vår. ".repeat(100)}`;
