@@ -176,12 +176,14 @@ export async function runPublicRecordTests(): Promise<Summary> {
     const all = () => ["interactions", "conversations", "messages", "tasks"].map((table) => db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all() as Array<Record<string, unknown>>);
     oldLog.run("old-3", "ost i Voss", '{"note":"latin","latest":1,"near":"Voss"}', '["far-gard"]', now);
     oldLog.run("old-4", "x", '{"lat":59.9', '["near-gard"]', now);
-    oldLog.run("old-5", "x", JSON.stringify({ query: { userLat: LAT, Location: [LAT, LNG] } }), '["near-gard"]', now);
+    oldLog.run("old-6", "x", JSON.stringify({ query: { userLat: LAT, Location: [LAT, LNG] } }), '["near-gard"]', now);
+    oldLog.run("old-5", "x", JSON.stringify({ query: { bounds: { north: LAT, east: LNG } } }), '["near-gard"]', now);
     db.prepare("INSERT INTO interactions (id, type, query, ip_hash, created_at) VALUES ('hash-1', 'search', 'ost', 'aaaa', '2026-09-24T18:00:00.000Z'), ('hash-2', 'search', 'ost', 'bbbb', '2026-09-26T18:00:00.000Z')").run();
+    db.prepare("INSERT INTO contact_clicks (agent_id, kind, session_id, created_at) VALUES ('pr-gard', 'tel', 'aaaa:Mozilla/5.0', '2026-09-24 18:00:00'), ('pr-gard', 'tel', 'bbbb:cccc', '2026-09-26 18:00:00')").run();
     db.prepare("INSERT INTO tasks (id, method, params, result, status, created_at, updated_at) VALUES ('task-2', 'message/send', ?, '{\"agents\":[{\"id\":\"near-gard\"', 'completed', ?, ?), ('task-3', 'message/send', '{\"message\":{\"text\":\"ost\"}}', '{\"count\":1,\"agents\":[{\"id\":\"far-gard\"}]}', 'completed', ?, ?)").run(JSON.stringify({ message: { text: structured } }), now, now, now, now);
     db.prepare("UPDATE agents SET lat = ?, lng = ? WHERE id = 'pr-gard'").run(LAT, LNG);
     const was = all();
-    same(clearStoredPositions(db as any), { interactions: 3, conversations: 1, messages: 1, tasks: 2, addressHashes: 1 }, "p4a: only the rows that hold a position are changed, and the hash from before the salt");
+    same(clearStoredPositions(db as any), { interactions: 4, conversations: 1, messages: 1, tasks: 2, addressHashes: 2 }, "p4a: only the rows that hold a position are changed, and the hashes from before the salt");
     const is = all(), text = JSON.stringify(is);
     const of = (id: string) => is.flat().find((row) => row.id === id)!;
     ok(!/59\.9|10\.75|77\.123456/.test(text), "p4b: no position is left, a cut row and a text inside a task included, nor a distance from one", /.{120}(?:59\.9|10\.75|77\.123456)/.exec(text)?.[0]);
@@ -192,9 +194,10 @@ export async function runPublicRecordTests(): Promise<Summary> {
     same(db.prepare("SELECT lat, lng FROM agents WHERE id = 'pr-gard'").get(), { lat: LAT, lng: LNG }, "p4e: a producer's own position is left alone");
     same(clearStoredPositions(db as any), { interactions: 0, conversations: 0, messages: 0, tasks: 0, addressHashes: 0 }, "p4f: a second run finds nothing");
     ok(!!db.prepare("SELECT 1 FROM migrations WHERE name = 'clear_stored_search_positions_v1'").get(), "p4g: it is run once, when the database is opened");
-    same(["old-1", "old-4", "old-5", "old-2", "old-3"].map((id) => of(id).matched_agent_ids), ["[]", "[]", "[]", '["far-gard"]', '["far-gard"]'], "p4h: near a position: not which producers matched; any other search keeps them");
+    same(["old-1", "old-4", "old-5", "old-6", "old-2", "old-3"].map((id) => of(id).matched_agent_ids), ["[]", "[]", "[]", "[]", '["far-gard"]', '["far-gard"]'], "p4h: near a position: not which producers matched; any other search keeps them");
     same([task, "task-2", "task-3"].map((id) => of(id).result), ['{"type":"discovery","count":1}', null, '{"count":1,"agents":[{"id":"far-gard"}]}'], "p4i: nor in the answer that was stored");
     same(["hash-1", "hash-2"].map((id) => of(id).ip_hash), [null, "bbbb"], "p4j: a hash made with the salt stays");
+    same(db.prepare("SELECT kind, session_id AS s FROM contact_clicks ORDER BY id").all(), [{ kind: "tel", s: null }, { kind: "tel", s: "bbbb:cccc" }], "p4k: so with the contact clicks, and no click is lost");
   } catch (e) {
     ok(false, "the public-record tests threw", (e as Error).stack);
   } finally {

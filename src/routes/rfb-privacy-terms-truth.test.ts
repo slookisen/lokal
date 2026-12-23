@@ -341,16 +341,16 @@ export async function runRfbPrivacyTermsTruthTests(opts: { log?: boolean } = {})
 
     // ── 10. Searches shown openly, place names, position, what the browser remembers ──
     for (const said of lang === "no"
-      ? ["Søk fra søkesiden og fra AI-assistenter kan vises åpent på nettsiden, for eksempel på siden «Samtaler». Der står søketeksten, tidspunktet og en produsent som passet, men ikke hvem som søkte.",
+      ? ["Søk fra søkesiden og fra AI-assistenter kan vises åpent på nettsiden, for eksempel på siden «Samtaler». Der står søketeksten, tidspunktet, en produsent som passet og hvilken AI-assistent som spurte når vi kjenner den igjen, men ikke hvem du er.",
         "kan serveren vår slå opp ord fra søket hos Kartverket for å finne ut om de er et sted. Kartverket får ikke vite hvem som søkte.",
         "Nettsiden bruker posisjonen din bare hvis du sier ja når nettleseren spør.", "Vi lagrer ikke posisjonen. På søkesiden står den i adressen til siden", "er det assistenten som avgjør om den sender oss et sted eller en posisjon.",
-        "Søk som kan vises åpent Søketeksten, tidspunktet og produsentene som passet, i «Samtaler» og i loggen bak. Vi lagrer også en pseudonymisert IP-hash og hvilken nettleser som ble brukt, men viser dem ikke. Slettes ikke automatisk i dag.",
-        "språket, handlelista di og om du har stanset bevegelsen på forsiden", "Kartverket får ord fra søket når vi leter etter et sted, og søketeksten når verktøyet lokal_geocode brukes."]
-      : ["Searches from the search page and from AI assistants can be shown openly on the website, for example on the “Samtaler” (conversations) page. It shows the search text, the time and a producer that matched, but not who searched.",
+        "Søk som kan vises åpent Søketeksten, tidspunktet og produsentene som passet, i «Samtaler» og i loggen bak. Vi lagrer også en pseudonymisert IP-hash og hele nettleser-strengen, som viser nettleser og type enhet, men viser dem ikke. Slettes ikke automatisk i dag.",
+        "språket, handlelista di og om du har stanset bevegelsen på siden", "Kartverket får ord fra søket når vi leter etter et sted, og søketeksten når verktøyet lokal_geocode brukes."]
+      : ["Searches from the search page and from AI assistants can be shown openly on the website, for example on the “Samtaler” (conversations) page. It shows the search text, the time, a producer that matched and which AI assistant asked when we recognise it, but not who you are.",
         "to find out whether they are a place. The authority is not told who searched.",
         "The website uses your location only if you say yes when your browser asks.", "We do not store the location. On the search page it is part of the page address", "the assistant decides whether it sends us a place or a location.",
-        "Searches that can be shown openly The search text, the time and the producers that matched, in “Samtaler” (conversations) and in the log behind it. We also store a pseudonymised IP hash and which browser was used, but do not show them. Not deleted automatically today.",
-        "the language, your shopping list and whether you have stopped the motion on the front page", "receives words from the search when we look for a place, and the search text when the lokal_geocode tool is used."]) {
+        "Searches that can be shown openly The search text, the time and the producers that matched, in “Samtaler” (conversations) and in the log behind it. We also store a pseudonymised IP hash and the full browser string, which shows the browser and the type of device, but do not show them. Not deleted automatically today.",
+        "the language, your shopping list and whether you have stopped the motion on the page", "receives words from the search when we look for a place, and the search text when the lokal_geocode tool is used."]) {
       assertTrue(text.replace(/\s+([.,])/g, "$1").includes(said), `/personvern (${lang}): says «${said.slice(0, 60)}…»`);
     }
 

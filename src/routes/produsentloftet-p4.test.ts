@@ -322,6 +322,7 @@ export async function runProdusentloftetP4Tests(opts: { log?: boolean } = {}): P
         if (payload !== null) { headers["content-type"] = o.form ? "application/x-www-form-urlencoded" : "application/json"; headers["content-length"] = String(Buffer.byteLength(payload)); }
         const req = http.request({ host: "127.0.0.1", port, path: p, method, headers }, (res) => {
           let data = "";
+          res.setEncoding("utf8"); // a letter can be split between two packets
           res.on("data", (c) => (data += c));
           res.on("end", () => { let json: any; try { json = JSON.parse(data); } catch { json = undefined; } resolve({ status: res.statusCode || 0, text: data, location: String(res.headers.location || ""), json }); });
         });

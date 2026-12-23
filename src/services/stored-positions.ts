@@ -5,9 +5,10 @@
  * and which producers matched such a search (they come nearest first). The
  * rest of each row stays: the words, the filters, the time and the counts.
  *
- * And the log's address hashes from before 24 September 2026: they were made
- * without the secret salt the privacy page promises (services/analytics-service.ts,
- * hashIP). Nothing reads them.
+ * And the address hashes in the log and in the contact clicks up to and with 24
+ * September 2026: they were made without the secret salt the privacy page
+ * promises (services/analytics-service.ts, hashIP), and the clicks' session ids
+ * held the whole browser string beside it. Nothing reads them.
  *
  * Runs once, from initSchema (database/init.ts), inside one transaction. The
  * profiles' own positions are in other tables and are not touched.
@@ -51,7 +52,7 @@ const PLACES: Array<{ table: string; columns: string[]; look: string[]; only?: s
  * that closes them, escaped in a text inside the JSON. A row with one is read;
  * whether it is changed is decided there.
  */
-const KEY = /(?:lat|lng|lon|long|itude|coords|coordinates|position|location|origin|cent(?:er|re)|near|point|geo|gps|bbox)\\?"/i;
+const KEY = /(?:lat|lng|lon|long|itude|coords|coordinates|position|location|origin|cent(?:er|re)|near|point|geo|gps|bbox|bounds)\\?"/i;
 
 /** How many rows were changed, per table. */
 export function clearStoredPositions(db: Database.Database): Record<string, number> {
@@ -73,7 +74,8 @@ export function clearStoredPositions(db: Database.Database): Record<string, numb
         changed[table]++;
       }
     }
-    changed.addressHashes = db.prepare("UPDATE interactions SET ip_hash = NULL WHERE ip_hash IS NOT NULL AND created_at < '2026-09-25'").run().changes;
+    const cleared = (table: string, column: string) => db.prepare(`UPDATE ${table} SET ${column} = NULL WHERE ${column} IS NOT NULL AND created_at < '2026-09-25'`).run().changes;
+    changed.addressHashes = cleared("interactions", "ip_hash") + cleared("contact_clicks", "session_id");
   })();
   return changed;
 }

@@ -5645,7 +5645,7 @@ function initSchema(db: Database.Database): void {
 
   // ─── A2A dev-request 2026-12-22-rfb-nye-forsider-kjopere-og-produsenter ──
   // The positions searches left in the log, the conversations and the tasks
-  // are cleared, once, and the log's address hashes from before the salt
+  // are cleared, once, and the address hashes from before the salt
   // (services/stored-positions.ts). Nothing else in the rows changes. A
   // failure is logged and tried again at the next start.
   try {
