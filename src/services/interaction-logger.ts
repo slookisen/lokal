@@ -2,7 +2,7 @@ import { v4 as uuid } from "uuid";
 import { getDb } from "../database/init";
 import { EventEmitter } from "events";
 import { hashIP } from "./analytics-service";
-import { publicInteraction, publicText, withoutPosition, withoutPositionText } from "../utils/public-record";
+import { publicInteraction, publicText, withoutAskersPlace } from "../utils/public-record";
 
 // ─── Interaction Logger ─────────────────────────────────────
 // Logs every agent touch-point. This is the data layer that
@@ -66,8 +66,7 @@ class InteractionLogger extends EventEmitter {
     const id = uuid();
     const now = new Date().toISOString();
     const ipHash = opts.ipAddress ? hashIP(opts.ipAddress) : null;
-    const query = withoutPositionText(opts.query);
-    const metadata = withoutPosition(opts.metadata || {});
+    const { query, metadata, matchedAgentIds } = withoutAskersPlace({ query: opts.query, metadata: opts.metadata || {}, matchedAgentIds: opts.matchedAgentIds || [] });
 
     try {
       db.prepare(`
@@ -79,7 +78,7 @@ class InteractionLogger extends EventEmitter {
         opts.agentId || null,
         query || null,
         opts.resultCount || 0,
-        JSON.stringify(opts.matchedAgentIds || []),
+        JSON.stringify(matchedAgentIds),
         JSON.stringify(metadata),
         ipHash,
         opts.durationMs || null,
@@ -97,7 +96,7 @@ class InteractionLogger extends EventEmitter {
       agentId: opts.agentId,
       query,
       resultCount: opts.resultCount || 0,
-      matchedAgentIds: opts.matchedAgentIds || [],
+      matchedAgentIds,
       metadata,
       durationMs: opts.durationMs,
       createdAt: now,

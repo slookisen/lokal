@@ -214,7 +214,7 @@ export async function runRfbPrivacyTermsTruthTests(opts: { log?: boolean } = {})
     assertTrue(app.includes("'&lat=' + userLat.toFixed(3) + '&lng=' + userLng.toFixed(3)") && !/\+ user(?:Lat|Lng)(?!\.toFixed\(3\))/.test(app), "ground truth: /app sends the position to about a hundred metres, no closer");
     // Every place that writes the log goes through one function, which stores no position (src/utils/public-record.test.ts, p2 and p3).
     const loggerSrc = fs.readFileSync(path.join(__dirname, "..", "services", "interaction-logger.ts"), "utf8");
-    assertTrue(/const metadata = withoutPosition\(opts\.metadata \|\| \{\}\);/.test(loggerSrc) && (loggerSrc.match(/INSERT INTO interactions/g) ?? []).length === 1, "ground truth: the interaction log stores no position");
+    assertTrue(/const \{ query, metadata, matchedAgentIds \} = withoutAskersPlace\(/.test(loggerSrc) && /hashIP\(opts\.ipAddress\)/.test(loggerSrc) && (loggerSrc.match(/INSERT INTO interactions/g) ?? []).length === 1, "ground truth: the interaction log stores no position, and the address only as the salted hash");
   }
   for (const file of ["seo.ts", "rfb-forside-v2.ts"]) {
     const src = fs.readFileSync(path.join(__dirname, file), "utf8");
@@ -341,15 +341,15 @@ export async function runRfbPrivacyTermsTruthTests(opts: { log?: boolean } = {})
 
     // ── 10. Searches shown openly, place names, position, what the browser remembers ──
     for (const said of lang === "no"
-      ? ["Søk fra søkesiden og fra AI-assistenter kan vises åpent på nettsiden, for eksempel på siden «Samtaler». Der står søketeksten og tidspunktet, men ikke hvem som søkte.",
+      ? ["Søk fra søkesiden og fra AI-assistenter kan vises åpent på nettsiden, for eksempel på siden «Samtaler». Der står søketeksten, tidspunktet og en produsent som passet, men ikke hvem som søkte.",
         "kan serveren vår slå opp ord fra søket hos Kartverket for å finne ut om de er et sted. Kartverket får ikke vite hvem som søkte.",
         "Nettsiden bruker posisjonen din bare hvis du sier ja når nettleseren spør.", "Vi lagrer ikke posisjonen. På søkesiden står den i adressen til siden", "er det assistenten som avgjør om den sender oss et sted eller en posisjon.",
-        "Søk som kan vises åpent Søketeksten, tidspunktet og produsentene som passet, i «Samtaler» og i loggen bak. Loggen har også en pseudonymisert IP-hash, som ikke vises. Slettes ikke automatisk i dag.",
+        "Søk som kan vises åpent Søketeksten, tidspunktet og produsentene som passet, i «Samtaler» og i loggen bak. Vi lagrer også en pseudonymisert IP-hash og hvilken nettleser som ble brukt, men viser dem ikke. Slettes ikke automatisk i dag.",
         "språket, handlelista di og om du har stanset bevegelsen på forsiden", "Kartverket får ord fra søket når vi leter etter et sted, og søketeksten når verktøyet lokal_geocode brukes."]
-      : ["Searches from the search page and from AI assistants can be shown openly on the website, for example on the “Samtaler” (conversations) page. It shows the search text and the time, but not who searched.",
+      : ["Searches from the search page and from AI assistants can be shown openly on the website, for example on the “Samtaler” (conversations) page. It shows the search text, the time and a producer that matched, but not who searched.",
         "to find out whether they are a place. The authority is not told who searched.",
         "The website uses your location only if you say yes when your browser asks.", "We do not store the location. On the search page it is part of the page address", "the assistant decides whether it sends us a place or a location.",
-        "Searches that can be shown openly The search text, the time and the producers that matched, in “Samtaler” (conversations) and in the log behind it. The log also has a pseudonymised IP hash, which is not shown. Not deleted automatically today.",
+        "Searches that can be shown openly The search text, the time and the producers that matched, in “Samtaler” (conversations) and in the log behind it. We also store a pseudonymised IP hash and which browser was used, but do not show them. Not deleted automatically today.",
         "the language, your shopping list and whether you have stopped the motion on the front page", "receives words from the search when we look for a place, and the search text when the lokal_geocode tool is used."]) {
       assertTrue(text.replace(/\s+([.,])/g, "$1").includes(said), `/personvern (${lang}): says «${said.slice(0, 60)}…»`);
     }

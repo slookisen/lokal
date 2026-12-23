@@ -4042,7 +4042,7 @@ router.get("/personvern", (req: Request, res: Response) => {
       <li>Pseudonymised IP hash (same method as for page visits)</li>
     </ul>
     <p>We store this to understand which searches give good results and to improve the service.</p>
-    <p><strong>Searches can be shown openly:</strong> Searches from the search page and from AI assistants can be shown openly on the website, for example on the “Samtaler” (conversations) page. It shows the search text and the time, but not who searched. We hide email addresses and phone numbers that we recognise.</p>
+    <p><strong>Searches can be shown openly:</strong> Searches from the search page and from AI assistants can be shown openly on the website, for example on the “Samtaler” (conversations) page. It shows the search text, the time and a producer that matched, but not who searched. We hide email addresses and phone numbers that we recognise.</p>
     <p><strong>Place names:</strong> When you search, our server may look up words from your search with the Norwegian Mapping Authority (<span translate="no">Kartverket</span>) to find out whether they are a place. The authority is not told who searched.</p>
     <p><strong>Your location:</strong> The website uses your location only if you say yes when your browser asks. We then find the producers nearest to you. We do not store the location. On the search page it is part of the page address, so if you share the link, you also share roughly where you are. If you ask through an AI assistant, the assistant decides whether it sends us a place or a location.</p>
 
@@ -4141,7 +4141,7 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
       <tbody>
         <tr><td>Page-visit analytics</td><td>Individual page visits (with the pseudonymised IP hash) are deleted automatically after 60 days. Before deletion they are summed into daily counts per page, which contain no IP hash or other link to a visitor and are kept.</td></tr>
         <tr><td>Search logs</td><td>Individual searches (with the pseudonymised IP hash) are deleted automatically after 60 days. Before deletion they are summed into daily counts per search text, without any link to who searched, and those counts are kept.</td></tr>
-        <tr><td>Searches that can be shown openly</td><td>The search text, the time and the producers that matched, in “Samtaler” (conversations) and in the log behind it. The log also has a pseudonymised IP hash, which is not shown. Not deleted automatically today.</td></tr>
+        <tr><td>Searches that can be shown openly</td><td>The search text, the time and the producers that matched, in “Samtaler” (conversations) and in the log behind it. We also store a pseudonymised IP hash and which browser was used, but do not show them. Not deleted automatically today.</td></tr>
         <tr><td>Visits from AI answers</td><td>Kept only as daily totals per page and AI service, with no IP hash or other link to the visitor. Not deleted automatically today.</td></tr>
         <tr><td>Contact clicks</td><td>Stored with the visit ID (which contains the salted IP hash). Not deleted automatically today.</td></tr>
         <tr><td>Verification codes</td><td>Unverified claims expire after 7 days.</td></tr>
@@ -4225,7 +4225,7 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
       <li>Pseudonymisert IP-hash og samme klassifisering av klienten som for sidebesøk (slik at søk fra roboter kan holdes utenfor tallene)</li>
     </ul>
     <p>Vi lagrer dette for å forstå hvilke søk som gir gode resultater, og for å forbedre tjenesten.</p>
-    <p><strong>Søk kan vises åpent:</strong> Søk fra søkesiden og fra AI-assistenter kan vises åpent på nettsiden, for eksempel på siden «Samtaler». Der står søketeksten og tidspunktet, men ikke hvem som søkte. Vi skjuler e-postadresser og telefonnumre vi kjenner igjen.</p>
+    <p><strong>Søk kan vises åpent:</strong> Søk fra søkesiden og fra AI-assistenter kan vises åpent på nettsiden, for eksempel på siden «Samtaler». Der står søketeksten, tidspunktet og en produsent som passet, men ikke hvem som søkte. Vi skjuler e-postadresser og telefonnumre vi kjenner igjen.</p>
     <p><strong>Stedsnavn:</strong> Når du søker, kan serveren vår slå opp ord fra søket hos Kartverket for å finne ut om de er et sted. Kartverket får ikke vite hvem som søkte.</p>
     <p><strong>Posisjonen din:</strong> Nettsiden bruker posisjonen din bare hvis du sier ja når nettleseren spør. Da finner vi produsentene nærmest deg. Vi lagrer ikke posisjonen. På søkesiden står den i adressen til siden, så deler du lenken, deler du også omtrent hvor du er. Spør du gjennom en AI-assistent, er det assistenten som avgjør om den sender oss et sted eller en posisjon.</p>
 
@@ -4325,7 +4325,7 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
       <tbody>
         <tr><td>Sidebesøk-analytikk</td><td>Enkeltbesøk (med pseudonymisert IP-hash) slettes automatisk etter 60 dager. Før sletting summeres de til tall per dag, uke og måned (antall sidevisninger, besøk og unike besøkende, per side, kilde og type klient), uten IP-hash eller annen kobling til den besøkende, og disse tallene beholdes.</td></tr>
         <tr><td>Søkelogger</td><td>Enkeltsøk (med pseudonymisert IP-hash) slettes automatisk etter 60 dager. Før sletting summeres de til tall per dag, uke og måned per søketekst og per kanal, uten kobling til hvem som søkte, og disse tallene beholdes.</td></tr>
-        <tr><td>Søk som kan vises åpent</td><td>Søketeksten, tidspunktet og produsentene som passet, i «Samtaler» og i loggen bak. Loggen har også en pseudonymisert IP-hash, som ikke vises. Slettes ikke automatisk i dag.</td></tr>
+        <tr><td>Søk som kan vises åpent</td><td>Søketeksten, tidspunktet og produsentene som passet, i «Samtaler» og i loggen bak. Vi lagrer også en pseudonymisert IP-hash og hvilken nettleser som ble brukt, men viser dem ikke. Slettes ikke automatisk i dag.</td></tr>
         <tr><td>Besøk fra AI-svar</td><td>Lagres bare som summer per dag, side og AI-tjeneste, uten IP-hash eller annen kobling til den besøkende. Slettes ikke automatisk i dag.</td></tr>
         <tr><td>Kontakt-klikk</td><td>Lagres med besøks-ID-en (som inneholder den saltede IP-hashen). Slettes ikke automatisk i dag.</td></tr>
         <tr><td>Verifiseringskoder</td><td>Uverifiserte claims utløper etter 7 dager.</td></tr>
