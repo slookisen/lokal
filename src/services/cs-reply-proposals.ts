@@ -43,6 +43,7 @@ import { EnvelopeBuilder } from "../types/run-envelope";
 import { marketplaceRegistry } from "./marketplace-registry";
 import { hasProducerPage, isProfileOwnerHidden } from "./agent-visibility";
 import { isValidRfbProfileUrl } from "./rfb-outreach-template";
+import { notRemovedSql } from "./removed-products";
 
 export const CS_AUTOSEND_FLAG = "CS_AUTOSEND_ENABLED";
 export function csAutosendEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -407,7 +408,7 @@ function linkedProfiles(bodyText: string | null | undefined, bodyHtml?: string |
 
 /** Does `textLower` name (case-insensitive) at least one product of the agent? */
 function textNamesProductOf(agentId: string, text: string): boolean {
-  const rows = getDb().prepare(`SELECT name FROM products WHERE agent_id = ?`).all(agentId) as Array<{ name: string }>;
+  const rows = getDb().prepare(`SELECT name FROM products WHERE agent_id = ? AND ${notRemovedSql()}`).all(agentId) as Array<{ name: string }>;
   return rows.some((r) => {
     const n = String(r.name ?? "").trim();
     if (n.length < MIN_PRODUCT_NAME_LEN) return false;

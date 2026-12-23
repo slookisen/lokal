@@ -588,7 +588,7 @@ export const RANKING_CODE_DOCUMENTED = {
     "experiences-seo.ts renderBoostedResultsHtml()": "c60c9241be6b28e1",
     "marketplace-registry.ts discover()": "a51b18430dbd4b05",
     "marketplace-registry.ts getActiveAgents()": "13caba68acd50f95",
-    "catalog-offers.ts findOffers()": "ac6d4c3a439155cc",
+    "catalog-offers.ts findOffers()": "7c6a316f07eaddc3",
   },
   /**
    * parseNaturalQuery(): what makes a search a name search without a name

@@ -483,6 +483,24 @@ export async function runOwnerItemsT19aTests(opts: { log?: boolean } = {}): Prom
       assertEq(loc(await remove("p-honey", { token: undefined })), `/eier/${TP}`, "b3-9: no session → login");
       assertEq(snap(), before, "b3-10: none of these wrote anything");
     }
+    // One reference is enough to keep the row, whichever table it is in; no reference → deleted.
+    {
+      const ids = ["order", "cart", "wish", "none"].map((k) => { const pid = `p-ref-${k}`; seedProduct(TP, pid, `Refvare ${k}`); return pid; });
+      db.prepare("INSERT INTO orders (id, agent_id, buyer_ref) VALUES ('o-ref', ?, 'b')").run(TP);
+      db.prepare("INSERT INTO order_items (id, order_id, product_id, name_snapshot, qty) VALUES ('oi-ref', 'o-ref', 'p-ref-order', 'Refvare order', 1)").run();
+      const rc = cart.createCart();
+      db.prepare("INSERT INTO cart_items (id, cart_id, product_id, agent_id, qty) VALUES ('ci-ref', ?, 'p-ref-cart', ?, 1)").run(rc.cart_id, TP);
+      db.prepare("INSERT INTO cart_wishes (id, cart_id, term, qty, chosen_product_id) VALUES ('cw-ref', ?, 'refvare', 1, 'p-ref-wish')").run(rc.cart_id);
+      const l = list();
+      const twin = { name: "Refvare none", category: "other", seasonal: false, price: "kr 30" };
+      db.prepare("UPDATE agent_knowledge SET products = ? WHERE agent_id = ?").run(JSON.stringify([twin, ...l, { name: "REFvare none – kr 31", category: "other", seasonal: false }]), TP);
+      for (const pid of ids) await remove(pid);
+      assertEq(ids.map((pid) => row(pid)?.source), ["owner_removed", "owner_removed", "owner_removed", undefined], "b3-11: an order, a cart or a wish keeps the row; else it is deleted");
+      assertEq(list(), l, "b3-12: every entry with the product's name leaves the list");
+      db.prepare("DELETE FROM order_items WHERE id = 'oi-ref'").run();
+      db.prepare("DELETE FROM orders WHERE id = 'o-ref'").run();
+      db.prepare("DELETE FROM agent_knowledge_audit WHERE field_name = 'products.removed'").run();
+    }
     // Rollback: the last write of each transaction fails → nothing is left behind.
     {
       db.exec("CREATE TRIGGER t19b_fail BEFORE INSERT ON agent_knowledge_audit BEGIN SELECT RAISE(ABORT, 'test'); END");
