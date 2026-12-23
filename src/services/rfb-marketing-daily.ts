@@ -150,6 +150,7 @@ import { diskUsage } from "../routes/admin-db-backup";
 import { MEMORY_THRESHOLDS } from "./memory-thresholds";
 import { markJobCompleted, resolveDailyJobLastRunAt } from "./boot-job-gate";
 import { emailService } from "./email-service";
+import { isOutreachBlackout } from "./outreach-blackout";
 import { recordRun } from "./run-ledger";
 import { resolveOutreachSeedRecipients, sendOutreachSeedCopies, type OutreachSeedCopyResult } from "./outreach-seed-copies";
 import { unsubscribeHeaderValues } from "./avmeld-service";
@@ -316,6 +317,7 @@ export function shouldRunRfbMarketingDaily(opts: {
 }): boolean {
   if (opts.now.getUTCHours() !== RFB_MARKETING_DAILY_WINDOW_HOUR_UTC) return false;
   if (opts.now.getUTCMinutes() < RFB_MARKETING_DAILY_WINDOW_START_MINUTE_UTC) return false;
+  if (isOutreachBlackout(opts.now)) return false;
   if (opts.lastRunAt) {
     const minHoursBetween = opts.minHoursBetween ?? 20;
     if (opts.now.getTime() - opts.lastRunAt.getTime() < minHoursBetween * 3600_000) return false;
