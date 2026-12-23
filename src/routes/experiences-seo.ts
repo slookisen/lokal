@@ -10311,6 +10311,13 @@ router.get("/opplevelse/:slug", (req: Request, res: Response, next: NextFunction
     }
     return next(); // → Norwegian 404 catch-all (no rfb/dental leak)
   }
+  // The page lives under a slug without an unverified organic claim
+  // (services/experience-organic-public.ts); the old address leads there.
+  if (exp.slug && exp.slug !== slug) {
+    const to = localizedPath(`/opplevelse/${encodeURIComponent(exp.slug)}`, isOpplevagentLangSwitcherEnabled() ? req.lang : "no");
+    res.redirect(301, withRequestQuery(to, req.originalUrl));
+    return;
+  }
 
   let provider: Record<string, unknown> | null = null;
   try {

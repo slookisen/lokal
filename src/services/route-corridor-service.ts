@@ -74,6 +74,7 @@ import { formatDistanceLabel } from "./experience-store";
 import { slugify } from "../utils/slug";
 import { publicListableSql } from "./agent-visibility";
 import { publicRowsInBox } from "../owner-features/hidden-position";
+import { publicExperienceRow } from "./experience-organic-public";
 import { stripOrganicCategories, dropOrganicSentences } from "./organic-claims";
 import { debioStatusShown } from "./debio-approval";
 import { textEntries } from "../utils/text-entries";
@@ -733,7 +734,7 @@ export function loadExperienceCandidates(
 ): CorridorCandidate[] {
   const rows = db
     .prepare(
-      `SELECT e.id, e.slug, e.title, e.title_no, e.category, e.kommune, e.fylke,
+      `SELECT e.id, e.provider_id, e.slug, e.title, e.title_no, e.category, e.kommune, e.fylke,
               e.loc_lat, e.loc_lon, e.geo_precision
          FROM experiences e
          LEFT JOIN experience_providers p ON p.id = e.provider_id
@@ -748,7 +749,7 @@ export function loadExperienceCandidates(
     )
     .all(box.minLat, box.maxLat, box.minLng, box.maxLng) as any[];
 
-  return rows.map((r) => ({
+  return rows.map((stored) => publicExperienceRow(stored, db)).map((r) => ({
     id: String(r.id),
     source: "experience" as const,
     name: String(r.title_no || r.title || ""),

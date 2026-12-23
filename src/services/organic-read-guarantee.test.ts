@@ -10,6 +10,7 @@
 
 import Database from "better-sqlite3";
 import { containsOrganicClaim, dropOrganicSentences, publicOrganicProducts, publicProductName } from "./organic-claims";
+import { runExperienceOrganicPublicTests } from "./experience-organic-public.test";
 
 export interface TestSummary { passed: number; failed: number; failures: string[] }
 
@@ -242,7 +243,9 @@ export async function runOrganicReadGuaranteeTests(opts: { log?: boolean } = {})
     if (prevDb) initMod.__setDbForTesting(prevDb);
     db.close();
   }
-  return { passed, failed, failures };
+  // The same guarantee on Opplevagent.
+  const oa = await runExperienceOrganicPublicTests(opts);
+  return { passed: passed + oa.passed, failed: failed + oa.failed, failures: [...failures, ...oa.failures] };
 }
 
 if (require.main === module) {
