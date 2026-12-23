@@ -82,6 +82,7 @@ import {
 import { getReadyCard, readyCardDateText } from "../services/product-import/ready-card";
 import { autoSyncStatusView, importPageAutoSyncChoice, type AutoSyncStatusView } from "../services/product-import/auto-sync";
 import { ownerRowAnchor } from "../owner-features/anchors";
+import { ownerItemsEditEnabled, ownerItemsEditEnabledFor, setOwnerProductPrice } from "../services/owner-item-price";
 import { OWNER_ITEMS_INVENTED_TEXT_NB, OWNER_ITEMS_TEXT_NB, readOwnerItems } from "../services/owner-items-view";
 import {
   OWNER_ITEMS_RETURN_FIELD, OWNER_ITEMS_RETURN_VARER, ownerItemAnchor, ownerItemsAddErrorText, ownerItemsAddFormValues,
@@ -2468,6 +2469,7 @@ function renderOwnerPortalPage(
             bannerHtml: banner,
             message: addForm ? null : ownerItemsMessageFromQuery(status, req.query as Record<string, unknown>),
             addForm,
+            priceEdit: ownerItemsEditEnabledFor(agentId),
           });
         }
       } catch (e) {
@@ -2963,6 +2965,7 @@ function renderOwnerItemsPage(req: Request, res: Response, addForm: OwnerItemsAd
       message: addForm ? null : ownerItemsMessageFromQuery(status, req.query as Record<string, unknown>),
       addForm,
       returnTo: OWNER_ITEMS_RETURN_VARER,
+      priceEdit: ownerItemsEditEnabledFor(agentId),
     });
     const body = `
       <div class="ep-card">
@@ -3639,6 +3642,14 @@ export function ownerSelgerCardHtml(agentId: string): string {
 
 export const ORDERABILITY_ANCHOR = "bestillbare-varer";
 
+/** felt=price,unit → the fields' error texts. */
+function fieldErrorDetail(rawFields: unknown): string {
+  const fields = String(typeof rawFields === "string" ? rawFields : "")
+    .split(",")
+    .filter((f): f is OwnerProductB1Field => Object.prototype.hasOwnProperty.call(OWNER_PRODUCT_FIELD_TEXT_NB, f));
+  return fields.map((f) => OWNER_PRODUCT_FIELD_TEXT_NB[f]).join(" ") || "Sjekk feltene og prøv igjen.";
+}
+
 /** status=… after a B1 POST → the portal alert. null = not a B1 status. */
 export function ownerOrderabilityAlert(status: string, rawFields: unknown, rawNoPrice?: unknown): { ok: boolean; text: string } | null {
   const noPriceN = typeof rawNoPrice === "string" && /^\d{1,5}$/.test(rawNoPrice) ? Number(rawNoPrice) : 0;
@@ -3659,13 +3670,13 @@ export function ownerOrderabilityAlert(status: string, rawFields: unknown, rawNo
     case "vare_utsolgt": return { ok: true, text: OWNER_ITEMS_TEXT_NB.markedSoldOut };
     case "vare_kan_ikke_merkes": return { ok: false, text: OWNER_ITEMS_INVENTED_TEXT_NB.cannotMarkSoldOut };
     case "vare_lagt_til_ikke_lager": return { ok: true, text: OWNER_ITEMS_INVENTED_TEXT_NB.addedNotInStock };
-    case "vare_ugyldig": {
-      const fields = String(typeof rawFields === "string" ? rawFields : "")
-        .split(",")
-        .filter((f): f is OwnerProductB1Field => Object.prototype.hasOwnProperty.call(OWNER_PRODUCT_FIELD_TEXT_NB, f));
-      const detail = fields.map((f) => OWNER_PRODUCT_FIELD_TEXT_NB[f]).join(" ");
-      return { ok: false, text: `Varen ble ikke lagt til. ${detail || "Sjekk feltene og prøv igjen."}` };
-    }
+    // T19a (flag off: not a status, as before)
+    case "vare_pris_lagret": return ownerItemsEditEnabled() ? { ok: true, text: OWNER_ITEMS_INVENTED_TEXT_NB.priceSaved } : null;
+    case "vare_kan_ikke_prises": return ownerItemsEditEnabled() ? { ok: false, text: OWNER_ITEMS_INVENTED_TEXT_NB.cannotSetPrice } : null;
+    case "vare_pris_ugyldig":
+      if (!ownerItemsEditEnabled()) return null;
+      return { ok: false, text: `${OWNER_ITEMS_INVENTED_TEXT_NB.priceNotSaved} ${fieldErrorDetail(rawFields)}` };
+    case "vare_ugyldig": return { ok: false, text: `Varen ble ikke lagt til. ${fieldErrorDetail(rawFields)}` };
     default: return null;
   }
 }
@@ -3852,9 +3863,9 @@ function orderabilityBack(agentId: string, status: string, extra = "", page: Own
 }
 
 /** T13 V1a: a row's own POST → back to that row, with the message placed there (`ved=vare-<id>#vare-<id>`). */
-function itemRowBack(agentId: string, status: string, productId: string, page: OwnerItemsBackPage = "portal"): string {
+function itemRowBack(agentId: string, status: string, productId: string, page: OwnerItemsBackPage = "portal", extra = ""): string {
   const anchor = encodeURIComponent(ownerItemAnchor(productId));
-  return `/eier/${encodeURIComponent(agentId)}/${page === "varer" ? "varer" : "portal"}?status=${status}&ved=${anchor}#${anchor}`;
+  return `/eier/${encodeURIComponent(agentId)}/${page === "varer" ? "varer" : "portal"}?status=${status}${extra}&ved=${anchor}#${anchor}`;
 }
 
 /** T15c: «Fant ikke varen» — its link back to the page the form stood on. */
@@ -3997,6 +4008,31 @@ router.post("/eier/:agentId/varer/:productId/utsolgt", express.urlencoded({ exte
     return res.redirect(303, itemRowBack(auth.agentId, "vare_kan_ikke_merkes", productId, page));
   } catch (err) {
     console.error("[owner-portal] POST varer/:productId/utsolgt error:", err instanceof Error ? err.message : "error");
+    return res.redirect(303, orderabilityBack(auth.agentId, "vare_feil", "", page));
+  }
+});
+
+// T19a «Endre pris» / «Legg inn pris»: 404 with OWNER_ITEMS_EDIT_ENABLED off,
+// else the same owner checks; the write is services/owner-item-price.
+router.post("/eier/:agentId/varer/:productId/pris", express.urlencoded({ extended: false }), (req: Request, res: Response) => {
+  if (!ownerItemsEditEnabled()) {
+    return res.status(404).send(portalShell("Fant ikke siden", `<div class="ep-card"><h1>Fant ikke siden</h1></div>`));
+  }
+  const auth = ownerOrderabilityAuth(req, res);
+  if (!auth.ok) return;
+  const page = ownerItemsBackPage(req, auth.agentId);
+  try {
+    const productId = String((req.params as any).productId || "");
+    const b = (req.body || {}) as Record<string, unknown>;
+    const r = setOwnerProductPrice(auth.agentId, productId, { price: b.price, unit: b.unit }, { actorEmail: auth.email });
+    if (r.ok) return res.redirect(303, itemRowBack(auth.agentId, "vare_pris_lagret", productId, page));
+    if (r.error === "not_found") return res.status(404).send(itemNotFoundPage(auth.agentId, page));
+    if (r.error === "invalid") {
+      return res.redirect(303, itemRowBack(auth.agentId, "vare_pris_ugyldig", productId, page, `&felt=${encodeURIComponent(r.fields.join(","))}`));
+    }
+    return res.redirect(303, itemRowBack(auth.agentId, "vare_kan_ikke_prises", productId, page));
+  } catch (err) {
+    console.error("[owner-portal] POST varer/:productId/pris error:", err instanceof Error ? err.message : "error");
     return res.redirect(303, orderabilityBack(auth.agentId, "vare_feil", "", page));
   }
 });

@@ -487,13 +487,15 @@ function seedRfb(db: BetterSqlite3.Database): void {
   // «Testepler» was approved from the owner's own website (source owner_import, a product page on the
   // website's host), so «Send kunden til nettbutikken min» can be switched on for «Testgården Nettside»
   // in «Mine valg» (RFB_WEBSHOP_LINK_ENABLED in the UNDER TEST block of testmiljo.env).
-  const products: Array<{ agent: number; n: number; name: string; unit: string; price: number; category: string; availability?: string; fromWebsite?: string }> = [
+  const products: Array<{ agent: number; n: number; name: string; unit: string; price: number | null; category: string; availability?: string; fromWebsite?: string }> = [
     { agent: 3, n: 1, name: "Testpoteter", unit: "kg", price: 30, category: "vegetables" },
     { agent: 3, n: 2, name: "Testgulrøtter", unit: "kg", price: 35, category: "vegetables" },
     { agent: 3, n: 3, name: "Testlammelår", unit: "stk", price: 420, category: "meat" },
     { agent: 3, n: 4, name: "Testhonning", unit: "glass", price: 120, category: "honey", availability: "out_of_stock" },
     { agent: 4, n: 5, name: "Testeplemost", unit: "liter", price: 60, category: "juice" },
     { agent: 4, n: 6, name: "Testepler", unit: "kg", price: 40, category: "fruit", fromWebsite: "http://localhost/eksempel/testepler" },
+    // T19a: a product without a price, for «Legg inn pris» in «Varer».
+    { agent: 4, n: 7, name: "Testkirsebær", unit: "kg", price: null, category: "fruit" },
   ];
   for (const p of products) {
     insert(db, "products", {

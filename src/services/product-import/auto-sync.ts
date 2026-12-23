@@ -12,7 +12,8 @@
 //   price / unit changed   → applied: the product gets source
 //                            'owner_auto_sync', the new price text, sourceUrl
 //                            and a new fetchedAt (confirmedAt kept). Its stock
-//                            status is not changed.
+//                            status is not changed. Not for a price the owner
+//                            set in «Varer» (ownerPriceAt, T19a): it stays.
 //   new on the website     → NEVER published: staged as 'pending' candidates
 //                            of the run (product_import_runs mode
 //                            'auto_sync') for a later owner approval.
@@ -305,7 +306,8 @@ export function planAutoSync(
     }
     if (k.current) matched.push({ current: k.current, candidate: c });
     if (opts.stockRead === true && c.stock_status === "out_of_stock" && k.current) soldOut.push(k.current);
-    if (k.kind !== "changed") return;
+    // T19a: a price the owner set in «Varer» is never replaced from the website.
+    if (k.kind !== "changed" || k.current?.ownerPrice) return;
     const cur = k.current!;
     const newPrice = c.price_nok !== null ? c.price_nok : cur.price_nok;
     if (c.price_nok !== null && cur.price_nok !== null && cur.price_nok > 0) {
