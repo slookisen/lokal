@@ -469,7 +469,9 @@ export function hasProducerPage(
 //
 // One rule holds whatever the flag says (dev-request 2026-12-22-rfb-
 // sammenslatt-dublett-svarer-paa-info-og-card): a merged-away duplicate
-// (isMergedDuplicate) is served on no public by-id surface. S2c-2 adds the owner's visibility choice (see the end of this file).
+// (isMergedDuplicate) is served on no public by-id surface. A2A agent/info and
+// the catalog's product list apply only that rule.
+// S2c-2 adds the owner's visibility choice (see the end of this file).
 //
 // Deliberate deviation: lokal_info passes `allowCatalogHidden` because the
 // hidden RFB test fixture (catalog_hidden = 1) must stay orderable by id
@@ -505,6 +507,20 @@ export interface AgentVisibilityRow extends OwnerPauseRow {
 /** A duplicate that was merged into another profile: is_active = 0 AND merged_into set. */
 export function isMergedDuplicate(row: Pick<AgentVisibilityRow, "is_active" | "merged_into">): boolean {
   return row.is_active != null && !row.is_active && !!row.merged_into;
+}
+
+/** isMergedDuplicate() for a by-id surface that holds only an id and has its own other gates. Unknown id = false. */
+export function isMergedDuplicateId(
+  db: { prepare(sql: string): { get(...params: unknown[]): unknown } },
+  agentId: string,
+): boolean {
+  const row = db.prepare("SELECT is_active, merged_into FROM agents WHERE id = ?").get(agentId) as AgentVisibilityRow | undefined;
+  return !!row && isMergedDuplicate(row);
+}
+
+/** SQL twin of !isMergedDuplicate(row). Wrap-safe. */
+export function notMergedDuplicateSql(alias?: string): string {
+  return `NOT (COALESCE(${col(alias, "is_active")}, 1) = 0 AND COALESCE(${col(alias, "merged_into")}, '') <> '')`;
 }
 
 export interface AgentVisibilityOptions {

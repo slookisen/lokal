@@ -26490,6 +26490,7 @@ const _orchPr20260614_5Promise: Promise<void> = new Promise<void>(r => { _orchPr
       is_active INTEGER DEFAULT 1,
       city TEXT,
       umbrella_type TEXT,
+      merged_into TEXT,
       -- + shared public-listability columns (dev-request 2026-10-01-rfb-skjult-testprodusent-for-ordreflyt)
       catalog_hidden INTEGER NOT NULL DEFAULT 0,
       vertical_id TEXT NOT NULL DEFAULT 'rfb'

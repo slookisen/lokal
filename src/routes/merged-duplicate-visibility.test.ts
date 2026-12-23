@@ -44,7 +44,7 @@ function seedProducer(db: Database.Database, id: string, o: { active: number; me
      VALUES (?, ?, 'Gard med grønnsaker.', 'test', ?, ?, 'producer', ?, 59.9, 10.7, 'Oslo',
              '["vegetables"]', '[]', 0.7, ?, 1, 'discovery', 'rfb', 0, ?)`,
   ).run(id, `Gard ${id}`, `post@${id}.example.no`, `https://${id}.example.no`, `key-${id}`, o.active, o.mergedInto ?? null);
-  db.prepare(`INSERT INTO agent_knowledge (agent_id, email, about) VALUES (?, ?, 'Familiegård.')`)
+  db.prepare(`INSERT INTO agent_knowledge (agent_id, email, about, verification_status) VALUES (?, ?, 'Familiegård.', 'verified')`)
     .run(id, `post@${id}.example.no`);
 }
 
@@ -76,17 +76,17 @@ export async function runMergedDuplicateVisibilityTests(opts: { log?: boolean } 
   if (setKeyOurselves) process.env.ADMIN_KEY = "merged-duplicate-standalone-key";
   const adminKey = () => process.env.ADMIN_KEY || process.env.ANALYTICS_ADMIN_KEY || "";
 
-  function findRouteHandler(router: any, path: string): Function {
-    const layer = (router.stack as any[]).find((l: any) => l.route && l.route.path === path && l.route.methods?.get);
-    if (!layer) throw new Error(`route not found: GET ${path}`);
+  function findRouteHandler(router: any, path: string, method = "get"): Function {
+    const layer = (router.stack as any[]).find((l: any) => l.route && l.route.path === path && l.route.methods?.[method]);
+    if (!layer) throw new Error(`route not found: ${method} ${path}`);
     return layer.route.stack[layer.route.stack.length - 1].handle;
   }
   // A new IP per call, so the per-IP e-mail budget never changes an answer.
   let calls = 0;
-  function invoke(handler: Function, id: string, headers: Record<string, string> = {}): Promise<HandlerResult> {
+  function invoke(handler: Function, id: string, headers: Record<string, string> = {}, body?: unknown): Promise<HandlerResult> {
     const req: any = {
       method: "GET", url: "/", path: "/", originalUrl: "/",
-      params: { id }, query: {}, headers, ip: `10.0.${Math.floor(++calls / 250)}.${calls % 250}`, lang: "no", protocol: "https", hostname: "rettfrabonden.com",
+      params: { id }, query: {}, body, headers, ip: `10.0.${Math.floor(++calls / 250)}.${calls % 250}`, lang: "no", protocol: "https", hostname: "rettfrabonden.com",
       get(name: string) { return name.toLowerCase() === "host" ? "rettfrabonden.com" : headers[name.toLowerCase()]; },
     };
     return new Promise((resolve) => {
@@ -129,11 +129,12 @@ export async function runMergedDuplicateVisibilityTests(opts: { log?: boolean } 
     const { loadConfigsAtBoot } = require("../config/vertical-config") as typeof import("../config/vertical-config");
     try { loadConfigsAtBoot(); } catch { /* already loaded by another suite */ }
 
-    for (const m of ["./marketplace", "./a2a", "./agent-stats"]) {
+    for (const m of ["./marketplace", "./marketplace-catalog", "./a2a", "./agent-stats"]) {
       try { delete require.cache[require.resolve(m)]; } catch { /* not loaded yet */ }
     }
     const marketplaceRouter = require("./marketplace").default as any;
     const a2aRouter = require("./a2a").default as any;
+    const catalogRouter = require("./marketplace-catalog").catalogRouter as any;
     const statsRouter = require("./agent-stats").default as any;
     const visibility = require("../services/agent-visibility") as typeof import("../services/agent-visibility");
 
@@ -169,6 +170,11 @@ export async function runMergedDuplicateVisibilityTests(opts: { log?: boolean } 
     const metrics = findRouteHandler(a2aRouter, "/api/agents/:id/metrics");
     const a2aCard = findRouteHandler(a2aRouter, "/agents/:id/agent.json");
 
+    const products = findRouteHandler(catalogRouter, "/agents/:id/products");
+    const a2aRpc = findRouteHandler(a2aRouter, "/a2a", "post");
+    const agentInfo = async (id: string) =>
+      (await invoke(a2aRpc, id, {}, { jsonrpc: "2.0", id: 1, method: "agent/info", params: { agentId: id } })).body;
+
     const status = (h: Function) => async (id: string) => (await invoke(h, id)).status;
     const surfaces: Record<string, (id: string) => Promise<number>> = {
       card: status(rest.card), info: status(rest.info), vcard: status(rest.vcard), trust: status(rest.trust),
@@ -179,8 +185,21 @@ export async function runMergedDuplicateVisibilityTests(opts: { log?: boolean } 
         (await resources.get("producer-detail")!(new URL(`lokal://producers/${id}`)))?.contents?.[0]?.mimeType === "application/json" ? 200 : 404,
     };
 
+    // These two never looked at the by-id flag: an inactive profile that was
+    // not merged is served in both states.
+    const flagless: Record<string, (id: string) => Promise<number>> = {
+      a2a_info: async (id) => { const b = await agentInfo(id); return b?.result ? 200 : b?.error?.code === -32602 ? 404 : 599; },
+      products: status(products),
+    };
+
     for (const on of [false, true]) {
       setFlag(on);
+      for (const [name, call] of Object.entries(flagless)) {
+        assertEq(await call(MERGED_ID), 404, `${on ? "on" : "off"}: ${name}: merged-away duplicate → not found`);
+        for (const id of [ACTIVE_ID, STRAY_ID, INACTIVE_ID]) {
+          assertEq(await call(id), 200, `${on ? "on" : "off"}: ${name}: ${id} as before`);
+        }
+      }
       const f = on ? "on" : "off";
       for (const [name, call] of Object.entries(surfaces)) {
         assertEq(await call(MERGED_ID), 404, `${f}: ${name}: merged-away duplicate → 404`);
@@ -198,6 +217,12 @@ export async function runMergedDuplicateVisibilityTests(opts: { log?: boolean } 
     for (const [name, h] of Object.entries({ card: rest.card, info: rest.info, vcard: rest.vcard, stats })) {
       assertEq((await invoke(h, MERGED_ID)).body, (await invoke(h, "no-such-agent")).body, `body: ${name}: same 404 as an unknown id`);
     }
+    assertEq(
+      JSON.stringify(await agentInfo(MERGED_ID)).replaceAll(MERGED_ID, "X"),
+      JSON.stringify(await agentInfo("no-such-agent")).replaceAll("no-such-agent", "X"),
+      "body: a2a_info: same error as an unknown id",
+    );
+    assertEq((await invoke(products, MERGED_ID)).body, (await invoke(products, "no-such-agent")).body, "body: products: same 404 as an unknown id");
     assertEq((await invoke(rest.trust, MERGED_ID)).body, { success: false, error: "Agent ikke funnet" }, "body: trust: the route's 404");
     assertEq((await invoke(a2aCard, MERGED_ID)).body, { error: "Agent not found" }, "body: a2a_card: the route's 404");
     assertEq(visibility.isAgentIdPubliclyVisible(db as any, "no-such-agent", { surface: "ungated" }), true, "off: unknown id on ungated stays true");
