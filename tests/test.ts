@@ -38316,6 +38316,19 @@ const _orderActionsA1Promise: Promise<void> = new Promise<void>(r => {
     failed++;
     failures.push("owner-items-t13-v1b: unexpected error: " + String(err?.message || err));
   }
+  // T19a (Varer-kortet: «Endre pris» / «Legg inn pris», same dev-request) — own in-memory DB.
+  try {
+    const { runOwnerItemsT19aTests } = require("../src/routes/owner-items-t19a-pris.test") as
+      typeof import("../src/routes/owner-items-t19a-pris.test");
+    const t19a = await runOwnerItemsT19aTests({ log: false });
+    passed += t19a.passed;
+    failed += t19a.failed;
+    for (const f of t19a.failures) failures.push("owner-items-t19a-pris: " + f);
+    console.log(`  owner-items-t19a-pris: ${t19a.passed} passed, ${t19a.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-items-t19a-pris: unexpected error: " + String(err?.message || err));
+  }
   // Tekstpakke A (approved owner texts 2026-11-09: Mine valg, Varer, Mine ordrer; F-b) — pure renders, no DB.
   try {
     const { runOwnerTekstpakkeATests } = require("../src/routes/owner-tekstpakke-a.test") as

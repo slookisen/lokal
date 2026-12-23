@@ -184,6 +184,8 @@ export interface UpsertKnowledgeOptions {
    * product must not become owner_manual). Ignored off the owner path.
    */
   preStampedProducts?: boolean;
+  /** T19a: store the list as given, without moving prices out of names (the other products must stay unchanged). */
+  verbatimProducts?: boolean;
   /**
    * Apply the owner lock to this (non-owner) write even when
    * OWNER_LOCK_ENFORCE_WRITES is off — the owner auto-updates refresh
@@ -307,6 +309,9 @@ export interface ProductInfo {
   // «Finnes i: …» (services/product-variants.ts). Set by the owner import
   // and recomputed by the weekly auto-sync; never separate products.
   variants?: string[];
+  // T19a: ISO time the owner set this price in «Varer». The weekly website
+  // update leaves the price and unit of such a product alone (auto-sync.ts).
+  ownerPriceAt?: string;
 }
 
 /**
@@ -1227,7 +1232,7 @@ class KnowledgeService {
 
     // Normalize products: extract prices from name field before storage
     if (data.products?.length) {
-      data = { ...data, products: this.normalizeProducts(data.products) };
+      if (!opts.verbatimProducts) data = { ...data, products: this.normalizeProducts(data.products) };
       // Skive 2: owner_manual on the owner path; no owner claim from any other.
       if (!(opts.ownerPath && opts.preStampedProducts)) {
         data = { ...data, products: stampProductSources(data.products!, !!opts.ownerPath, now) };

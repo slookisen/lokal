@@ -193,6 +193,8 @@ export interface CurrentProduct {
   unit: ProductUnit | null;
   price: string | null;
   source: string | null;
+  /** T19a: the owner set the price in «Varer» (ProductInfo.ownerPriceAt); absent otherwise. */
+  ownerPrice?: true;
 }
 
 export function currentProductsOf(list: ProductInfo[]): CurrentProduct[] {
@@ -212,6 +214,7 @@ export function currentProductsOf(list: ProductInfo[]): CurrentProduct[] {
       unit: detectPriceUnit(priceText),
       price: priceText || null,
       source: typeof p.source === "string" ? p.source : null,
+      ...(p.ownerPriceAt ? { ownerPrice: true as const } : {}),
     });
   });
   return out;
@@ -920,12 +923,16 @@ export function publishOwnerImport(
     else delete entry.variants;
     if (keepBasePrice) {
       // base.price / base.priceUnit stay as the owner had them.
-    } else if (price !== undefined) {
-      entry.price = price;
-      entry.priceUnit = "kr";
     } else {
-      delete entry.price;
-      delete entry.priceUnit;
+      // The owner chose this price: it follows the website again (T19a).
+      delete entry.ownerPriceAt;
+      if (price !== undefined) {
+        entry.price = price;
+        entry.priceUnit = "kr";
+      } else {
+        delete entry.price;
+        delete entry.priceUnit;
+      }
     }
     toPublish.push({ id: f.row.id, entry, replaceIndex: cur ? cur.index : null, key, soldOut: f.row.stock_status === "out_of_stock" });
     published.push({ id: f.row.id, name: f.name, action: cur ? "updated" : "added" });

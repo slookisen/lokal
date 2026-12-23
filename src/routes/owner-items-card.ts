@@ -15,6 +15,9 @@
 //   «Merk som utsolgt» (V1b, under «Mer»)
 //                           POST /eier/:id/varer/:productId/utsolgt
 //                           → 303 …?status=vare_utsolgt&ved=vare-<id>#vare-<id>
+//   «Endre pris» / «Legg inn pris» (T19a, only with OWNER_ITEMS_EDIT_ENABLED)
+//                           POST /eier/:id/varer/:productId/pris
+//                           → 303 …?status=vare_pris_…&ved=vare-<id>#vare-<id>
 //   «Legg til vare» (V1b: a closed <details> with Navn, Pris, Enhet, Kategori,
 //   «Varen er på lager nå», «Er varen ferdigpakket?» and the food fields)
 //                           POST /eier/:id/varer/ny → 303 to the new row; on a
@@ -58,10 +61,13 @@ function esc(text: unknown): string {
   return String(text ?? "").replace(/[&<>"']/g, (c) => map[c]);
 }
 
+function formatPriceNumber(price: number): string {
+  return Number.isInteger(price) ? String(price) : price.toFixed(2).replace(".", ",");
+}
+
 function formatPrice(price: number | null, unit: string | null): string {
   if (price == null) return "Ingen pris";
-  const p = Number.isInteger(price) ? String(price) : price.toFixed(2).replace(".", ",");
-  return `kr ${p}${unit ? ` / ${unit}` : ""}`;
+  return `kr ${formatPriceNumber(price)}${unit ? ` / ${unit}` : ""}`;
 }
 
 /** «{k} varer ble ikke bekreftet fordi de mangler pris.» ("" for k ≤ 0). */
@@ -155,6 +161,8 @@ export interface OwnerItemsSectionInput {
   addForm?: OwnerItemsAddFormState | null;
   /** T15c: the card stands on the Varer page — its forms say so (tilbake=varer). */
   returnTo?: "varer" | null;
+  /** T19a: ownerItemsEditEnabledFor() — «Endre pris» / «Legg inn pris» on each row. */
+  priceEdit?: boolean;
 }
 
 function alertHtml(m: OwnerItemsMessage): string {
@@ -250,23 +258,40 @@ export function renderOwnerItemsSection(input: OwnerItemsSectionInput): string {
           </form>`;
   const confirmForm = (productId: string, label: string, cls: string) => rowForm(productId, "bekreft", label, cls);
 
+  const priceForm = (row: OwnerItemsModel["rows"][number]): string => {
+    const X = OWNER_ITEMS_INVENTED_TEXT_NB;
+    const pid = esc(row.id);
+    const value = row.price_nok == null ? "" : formatPriceNumber(row.price_nok);
+    return `<details class="ep-item-price" data-item-price="1" style="margin:6px 0 0;"><summary style="line-height:44px;cursor:pointer;">${esc(row.price_nok == null ? X.enterPrice : X.editPrice)}</summary>
+            <form method="post" action="/eier/${id}/varer/${esc(encodeURIComponent(row.id))}/pris">${back}
+              <div class="ep-field"><label for="pris-${pid}">${esc(T.fieldPrice)}</label><input id="pris-${pid}" name="price" type="text" value="${esc(value)}" required inputmode="decimal"></div>
+              <div class="ep-field"><label for="enhet-${pid}">${esc(T.fieldUnit)}</label><input id="enhet-${pid}" name="unit" type="text" value="${esc(row.unit ?? "")}" maxlength="30"></div>
+              <button type="submit" class="ep-btn ep-btn-secondary">${esc(X.savePrice)}</button>
+            </form>
+          </details>`;
+  };
+
   const rowHtml = ({ row, view }: { row: OwnerItemsModel["rows"][number]; view: OwnerItemView }): string => {
     const chip = view.chip
       ? `<strong class="${view.chip === "orderable" ? "ep-orderable-yes" : "ep-orderable-no"}" data-chip="${view.chip}">${esc(T.chips[view.chip])}</strong> `
       : "";
     const action = canEdit && view.action ? confirmForm(row.id, ACTION_LABEL[view.action], "ep-btn-secondary") : "";
-    const more = canEdit && view.more.length
+    // T19a: under «Mer» on a priced row, directly on a row without a price.
+    const price = canEdit && input.priceEdit && view.group !== "not_here" ? priceForm(row) : "";
+    const priceInMore = row.price_nok == null ? "" : price;
+    const priceDirect = row.price_nok == null ? price : "";
+    const more = canEdit && (view.more.length || priceInMore)
       ? `<details class="ep-item-more" style="margin:6px 0 0;"><summary>${esc(T.more)}</summary>
             ${view.more.map((m) => m === "mark_sold_out"
               ? rowForm(row.id, "utsolgt", T.moreMarkSoldOut, "ep-btn-secondary")
-              : confirmForm(row.id, T.moreConfirmNow, "ep-btn-secondary")).join("")}
+              : confirmForm(row.id, T.moreConfirmNow, "ep-btn-secondary")).join("")}${priceInMore}
           </details>`
       : "";
     const rowMsg = rowMessageId === row.id && msg ? alertHtml(msg) : "";
     return `<li class="ep-audit-item" id="${esc(`vare-${row.id}`)}" data-product-id="${esc(row.id)}" data-orderable="${row.gate_orderable ? "1" : "0"}" data-group="${view.group}" data-chip="${view.chip ?? ""}" data-action="${canEdit && view.action ? view.action : ""}">
           <div><strong>${esc(row.name)}</strong> <span class="ep-audit-meta">${esc(formatPrice(row.price_nok, row.unit))}</span></div>
           <div>${chip}<span class="ep-audit-meta" data-item-line="1">${esc(view.line)}</span></div>
-          ${rowMsg}${action}${more}
+          ${rowMsg}${priceDirect}${action}${more}
         </li>`;
   };
 
