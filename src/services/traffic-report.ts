@@ -33,6 +33,7 @@
 // in the off-thread stats worker (admin-stats-compute.ts runAdminStatsQuery)
 // as well as on the main thread. Throws on SQL errors.
 
+import { botSumWindow, isPrunableBotRow, readBotClientDays, readBotPageSums } from "./bot-view-retention";
 import type Database from "better-sqlite3";
 import type { VerticalId } from "./analytics-service";
 import {
@@ -95,7 +96,8 @@ export interface SessionRow {
   /** The stored user agent (non-human sessions whose session_id keeps the raw UA). */
   ua?: string;
   views: number;
-  uniquePages: number;
+  /** null for a bot with days before the 30-day limit: only its views and visits are kept. */
+  uniquePages: number | null;
   visits: number;
   firstSeen: string;
   lastSeen: string;
@@ -147,8 +149,11 @@ export interface TrafficReport {
     /** UTC bucket starts, 'YYYY-MM-DD HH:00' or 'YYYY-MM-DD', zero-filled over the window. */
     points: Array<{ t: string; views: number; humanViews: number; aiViews: number; botViews: number; visitors: number; humanVisitors: number }>;
   };
-  /** aiViews = aiSearchViews + aiCrawlerViews (kept for older readers). */
-  topPages: Array<{ path: string; views: number; humanViews: number; aiViews: number; aiSearchViews: number; aiCrawlerViews: number; botViews: number; visitors: number; humanVisitors: number }>;
+  /**
+   * aiViews = aiSearchViews + aiCrawlerViews (kept for older readers).
+   * visitors is null when some of the views are bot days before the 30-day limit.
+   */
+  topPages: Array<{ path: string; views: number; humanViews: number; aiViews: number; aiSearchViews: number; aiCrawlerViews: number; botViews: number; visitors: number | null; humanVisitors: number }>;
   /** Named non-human clients (AI and bots), by views. */
   bots: Array<{ name: string; group: TrafficGroup; cls: SessionCategory; views: number; visitors: number; sampleUa: string | null }>;
   /** Raw UA samples of bots with no recognisable name. */
@@ -324,12 +329,29 @@ export interface TrafficReportOptions {
   reclassified?: boolean;
 }
 
+/**
+ * Crawler and bot rows are raw for 30 days only; older days of the window come
+ * from their daily sums (bot-view-retention.ts). One read transaction, so the
+ * floor, the sums and the raw rows are from the same moment while the nightly
+ * prune writes on another connection.
+ */
 export function computeTrafficReport(
   db: Db,
   hours: number,
   vertical: VerticalId | undefined,
   nowMs: number,
   opts: TrafficReportOptions = {},
+): TrafficReport {
+  const run = () => computeTrafficReportInTx(db, hours, vertical, nowMs, opts);
+  return db.inTransaction ? run() : db.transaction(run)();
+}
+
+function computeTrafficReportInTx(
+  db: Db,
+  hours: number,
+  vertical: VerticalId | undefined,
+  nowMs: number,
+  opts: TrafficReportOptions,
 ): TrafficReport {
   const keepRows = opts.detail !== false;
   const ranged = opts.fromMs !== undefined && opts.toMs !== undefined;
@@ -430,6 +452,28 @@ export function computeTrafficReport(
   const produsentPath: boolean[] = [];
   const rowTs = createTsParser();
 
+  // Bot days before the floor: the daily sums, before the raw scan (they are
+  // older than every raw bot row, so a visit that runs into the next day joins up).
+  const botSums = botSumWindow(db, cutoff, sqliteDatetime(endMs));
+  const botClientDays = botSums ? readBotClientDays(db, botSums, V ? vertical : undefined) : [];
+  const summedSessions = new Set<number>();
+  for (const d of botClientDays) {
+    const s = sessions.id(d.session_id);
+    const first = parseTs(d.first_at);
+    const last = parseTs(d.last_at);
+    if (s === sClass.length) {
+      sClass.push(storedClientClass(d.session_id, null));
+      sLast.push(first); sFirst.push(first); sViews.push(0); sVisits.push(0);
+      sVisitStartTs.push(first); sVisitDurSum.push(0); sVisitViews.push(0); sSingleViewVisits.push(0);
+      sScraper.push(false);
+    }
+    const joins = sViews[s] > 0 && first - sLast[s] <= VISIT_GAP_MS;
+    sVisits[s] += d.visits - (joins ? 1 : 0);
+    sViews[s] += d.views;
+    sLast[s] = last;
+    summedSessions.add(s);
+  }
+
   // raw(): rows as arrays, not objects — ~1.5M rows for 60 days, so the
   // per-row allocation matters. Column order is the SELECT above.
   for (const r of rowStmt.raw(true).iterate(...tp, ...vp) as Iterable<[
@@ -441,6 +485,8 @@ export function computeTrafficReport(
     const info = infoOf(path);
     if (info & 2) probeSessions.add(sid);
     if (!(info & 1) || !isPageViewStatus(r[6])) continue;
+    // In the sums already (the row is waiting to be deleted).
+    if (botSums && r[3] < botSums.floor && isPrunableBotRow(sid, clientClass, r[5])) continue;
     const ts = rowTs(r[3]);
     if (!Number.isFinite(ts)) continue;
 
@@ -588,6 +634,34 @@ export function computeTrafficReport(
   const entry = new Map<string, { label: string; visits: number; visitors: Set<number> }>();
   const refHosts = new Map<string, { key: string; label: string; visits: number; visitors: Set<number> }>();
 
+  if (keepRows && botSums) {
+    for (const d of botClientDays) {
+      const s = sessions.id(d.session_id);
+      const b = Math.min(bucketCount - 1, Math.max(0, Math.floor((parseTs(d.first_at) - firstBucket) / bucketMs)));
+      const pt = series[b];
+      pt.views += d.views;
+      if (groupOf(cls[s]) === "ai_crawler") pt.aiViews += d.views;
+      else pt.botViews += d.views;
+      if (!bucketSeen[b].has(s)) {
+        bucketSeen[b].add(s);
+        pt.visitors += 1;
+      }
+    }
+  }
+  // Pages with views from the sums: their unique visitors are not known.
+  const summedPages = new Set<number>();
+  if (keepRows && botSums) {
+    for (const p of readBotPageSums(db, botSums, V ? vertical : undefined)) {
+      const id = paths.id(p.path);
+      let pv = pageViews.get(id);
+      if (!pv) { pv = { views: 0, humanViews: 0, aiViews: 0, aiSearchViews: 0, aiCrawlerViews: 0, botViews: 0 }; pageViews.set(id, pv); }
+      pv.views += p.views;
+      if (p.grp === "ai_crawler") { pv.aiViews += p.views; pv.aiCrawlerViews += p.views; }
+      else pv.botViews += p.views;
+      summedPages.add(id);
+    }
+  }
+
   for (let i = 0; i < n; i++) {
     const s = sIdx[i];
     const g = groupOf(cls[s]);
@@ -688,7 +762,7 @@ export function computeTrafficReport(
       ...(isBot ? { name: sessionBotName(sid, c) } : {}),
       ...(isBot && rawUaOfSession(sid) ? { ua: rawUaOfSession(sid).slice(0, 300) } : {}),
       views: sViews[s],
-      uniquePages: sessionPages.get(s)?.size ?? 0,
+      uniquePages: summedSessions.has(s) ? null : sessionPages.get(s)?.size ?? 0,
       visits: sVisits[s],
       firstSeen: sqliteDatetime(sFirst[s]),
       lastSeen: sqliteDatetime(sLast[s]),
@@ -762,7 +836,7 @@ export function computeTrafficReport(
     topPages: topPageIds.map((p) => ({
       path: paths.values[p],
       ...pageViews.get(p)!,
-      visitors: pageVisitors.get(p)!.size,
+      visitors: summedPages.has(p) ? null : pageVisitors.get(p)!.size,
       humanVisitors: pageHumanVisitors.get(p)!.size,
     })),
     bots: [...botMap.values()].sort((a, b) => b.views - a.views || a.name.localeCompare(b.name)),

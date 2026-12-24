@@ -1,4 +1,5 @@
 import { Router, Request, Response } from "express";
+import { readBotFloor } from "../services/bot-view-retention";
 import path from "path";
 import { randomUUID } from "crypto";
 import { getDb } from "../database/init";
@@ -1763,6 +1764,8 @@ router.get("/producer-outcomes", requireAdminAuth, (req: Request, res: Response)
 
     res.json({
       window: { from: from.toISOString(), to: now.toISOString(), days },
+      // Crawler and bot hits are complete from this day (raw for 30 days); null = the whole window.
+      botHitsFrom: readBotFloor(db),
       totals,
       byDay: rows,
     });

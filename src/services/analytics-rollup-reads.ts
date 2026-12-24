@@ -43,6 +43,7 @@
 import type Database from "better-sqlite3";
 import { LEGACY_AGENT_VIEW_SOURCE } from "../database/analytics-sql";
 import { isAnalyticsRollupReadEnabled, rollupBoundaryDateOn } from "./analytics-rollup-boundary";
+import { readBotFloor } from "./bot-view-retention";
 import type { VerticalId } from "./analytics-service";
 
 type Db = Database.Database;
@@ -75,7 +76,14 @@ interface PrunedWindow {
 function resolvePrunedWindow(cutoffIso: string, table: RawTable, dbHandle?: Db): PrunedWindow | null {
   if (!isAnalyticsRollupReadEnabled()) return null;
   const fromDay = cutoffIso.slice(0, 10);
-  const boundary = rollupBoundaryDateOn(dbHandle ?? defaultDb(), table);
+  const db = dbHandle ?? defaultDb();
+  let boundary = rollupBoundaryDateOn(db, table);
+  if (table === "analytics_page_views") {
+    // Between the oldest raw day and the bot floor the rollup holds the bot rows
+    // only and the raw table everything else (bot-view-retention.ts): add both.
+    const floor = readBotFloor(db);
+    if (floor && floor > boundary) boundary = floor;
+  }
   if (fromDay >= boundary) return null; // entire window is still in raw
   return { fromDay, boundary };
 }

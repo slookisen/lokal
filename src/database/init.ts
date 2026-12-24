@@ -5521,6 +5521,33 @@ function initSchema(db: Database.Database): void {
     )
   `);
 
+  // dev-request 2026-12-24-sidevisninger-raadata-30-dager: crawler and bot page
+  // views are raw for 30 days; these two hold days 31-60 as daily sums
+  // (services/bot-view-retention.ts). Emptied per day by the full prune.
+  // session_id: salted IP hash + the bot's user agent, as in the raw row.
+  // multi = 1: the client was on several sites that day, and has an 'all' row too.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS page_view_bot_client_daily (
+      day         TEXT NOT NULL,
+      vertical_id TEXT NOT NULL,
+      session_id  TEXT NOT NULL,
+      multi       INTEGER NOT NULL DEFAULT 0,
+      views       INTEGER NOT NULL,
+      visits      INTEGER NOT NULL,
+      first_at    TEXT NOT NULL,
+      last_at     TEXT NOT NULL,
+      PRIMARY KEY (day, vertical_id, session_id)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS page_view_bot_page_daily (
+      day         TEXT NOT NULL,
+      vertical_id TEXT NOT NULL,
+      path        TEXT NOT NULL,
+      grp         TEXT NOT NULL,
+      views       INTEGER NOT NULL,
+      PRIMARY KEY (day, vertical_id, path, grp)
+    ) WITHOUT ROWID;
+  `);
+
   // ─── Measure 2 of dev-request 2026-07-03-places-api-cost-reduction ──────
   // (SKU field-splitting, RFB google-rating-batch): Places API (New) Text
   // Search bills the whole call at Enterprise-tier pricing (1k free calls/mo)

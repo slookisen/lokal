@@ -30,6 +30,8 @@ import {
   type StoredHistoryRow,
 } from "./traffic-history-compute";
 
+import { readBotFloor } from "./bot-view-retention";
+
 type Db = Database.Database;
 
 function hasHistoryTable(db: Db): boolean {
@@ -158,9 +160,13 @@ export function ensureTrafficHistoryForDaySync(db: Db, day: string, nowMs: numbe
   // The prune's day bounds come from the stored timestamps; a malformed one
   // ('' or garbage) is not a day to summarise.
   if (!isDay(day)) return 0;
+  // A day before the bot floor has lost its bot rows: whatever is stored for it
+  // was computed with them, so an older version is kept, not redone.
+  const botFloor = readBotFloor(db);
+  const minVersion = botFloor && day < botFloor ? 0 : TRAFFIC_HISTORY_VERSION;
   const have = new Set(
     (db.prepare("SELECT vertical FROM traffic_history WHERE period = 'day' AND period_start = ? AND version >= ?")
-      .all(day, TRAFFIC_HISTORY_VERSION) as Array<{ vertical: string }>).map((r) => r.vertical),
+      .all(day, minVersion) as Array<{ vertical: string }>).map((r) => r.vertical),
   );
   let written = 0;
   for (const vertical of HISTORY_VERTICALS) {
