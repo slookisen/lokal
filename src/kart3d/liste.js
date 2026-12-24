@@ -35,7 +35,7 @@ const map = showMap({
   load: () => import("./liste-verden.js"),
   seen: () => inSight(narrow.matches ? [top] : [top, beside]),
   tappable: (e) => !!e.target.closest?.("[data-kart]") && !e.target.closest("a,button,input,select,label,form"),
-  begin(world, { Numbers, listView }) {
+  begin(world, { Numbers, listView, wayView, drawWay }) {
     numbers = new Numbers(world, stage, {
       hidden: () => map.busy,
       top: () => (upright.matches ? words.getBoundingClientRect().bottom + 6 : narrow.matches ? 112 : 0), // the map's buttons
@@ -54,7 +54,12 @@ const map = showMap({
       wait = setTimeout(number, 120);
     }, { rootMargin: "-40px 0px" });
     for (const row of all) watcher.observe(row);
-    const home = (options) => world.go(listView(world, { ids: hits(), first: data.alle ? Infinity : FIRST, area: freeArea() }), options);
+    const { vei } = data; // the list is a way to drive
+    const everyone = all.map((row) => row.dataset.id).filter(Boolean);
+    const home = (options) => world.go(vei
+      ? wayView(world, { way: vei, on: everyone, ids: hits(), area: freeArea() })
+      : listView(world, { ids: hits(), first: data.alle ? Infinity : FIRST, area: freeArea() }), options);
+    if (vei) drawWay(world, vei, everyone);
     const again = () => { number(); map.home(); };
     list?.addEventListener("li2-endret", again);
     upright.addEventListener("change", again);

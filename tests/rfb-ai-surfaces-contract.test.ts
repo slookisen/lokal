@@ -54,7 +54,7 @@ const APP = path.join(REPO_ROOT, "src", "index.ts");
 export const GOLDEN_FILE = path.join(__dirname, "rfb-ai-surfaces.golden.txt");
 
 /** The switches of the new pages. Off in production; run B has them on. */
-export const NEW_PAGE_FLAGS = ["RFB_FORSIDE_V3_ENABLED", "RFB_FOR_PRODUSENTER_V2_ENABLED", "RFB_SIDEMAALING_ENABLED", "RFB_FORKLARINGSFILM_ENABLED", "RFB_KARTKORT_ENABLED", "RFB_PROFIL_V2_ENABLED", "RFB_LISTER_V2_ENABLED"] as const;
+export const NEW_PAGE_FLAGS = ["RFB_FORSIDE_V3_ENABLED", "RFB_FOR_PRODUSENTER_V2_ENABLED", "RFB_SIDEMAALING_ENABLED", "RFB_FORKLARINGSFILM_ENABLED", "RFB_KARTKORT_ENABLED", "RFB_PROFIL_V2_ENABLED", "RFB_LISTER_V2_ENABLED", "RFB_SIDER_V2_ENABLED"] as const;
 
 /** On in the test environment for a demonstration, not set in production, and it changes the MCP server's instructions. */
 const AS_IN_PRODUCTION: Record<string, string> = { PRODUSENT_INSTRUKS_ENABLED: "0" };

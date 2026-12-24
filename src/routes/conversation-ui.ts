@@ -24,6 +24,10 @@ import { readHumanReferralStrip, samtalerHtmlCacheFor } from "../services/samtal
 import type { HumanReferralPattern } from "../services/analytics-service";
 import { companyFooterLineHtml } from "../services/company-legal";
 import { isRfbForsideV2Enabled, HVORDAN_DET_FUNGERER_PATH, V2_FOOTER_TAGLINE, V2_NAV_CSS } from "./rfb-forside-v2";
+import { isRfbSiderV2Enabled } from "../services/rfb-nye-forsider-flags";
+import { nyeForsiderPreloads } from "./rfb-nye-forsider-grunn";
+import { renderIngenSamtaleV2, renderSamtaleV2, renderSamtalerV2, samtalerV2Css } from "./rfb-samtaler-v2";
+import { shell, sideWords } from "./seo";
 
 const router = Router();
 
@@ -259,6 +263,9 @@ function assistantBadge(clientIdentity: string | undefined | null, source: strin
   const cls = known ? "asst-known" : "asst-unknown";
   return `<span class="conv-assistant ${cls}">${escapeHtml(label)}</span>`;
 }
+
+/** What a badge says, without its colours. */
+const badgeText = (html: string): string => html.replace(/<[^>]+>/g, "");
 
 function messageTypeIcon(type: string): string {
   switch (type) {
@@ -743,6 +750,15 @@ function chatShell(
 </html>`;
 }
 
+/** The same page in the look of the new ones (rfb-samtaler-v2.ts), in the site's own frame. The head says what chatShell()'s says. */
+function newChatShell(title: string, description: string, content: string, canonicalPath: string, indexed: boolean): string {
+  return shell(`${title} — Rett fra Bonden`, description, content, {
+    canonical: BASE_URL + canonicalPath, pathForAlternate: canonicalPath, lang: "no", noEnglish: true, extraCss: samtalerV2Css(), preloads: nyeForsiderPreloads(),
+    ...(indexed ? {} : { robots: "noindex" }),
+  });
+}
+const CHATS = { name: "Samtaler", href: "/samtaler" };
+
 // ═══════════════════════════════════════════════════════════════
 // GET /samtaler — Conversation list
 // ═══════════════════════════════════════════════════════════════
@@ -771,8 +787,11 @@ router.get("/samtaler", async (req: Request, res: Response) => {
     // bounded to "", a2a, mcp, web, api).
     const htmlCache = samtalerHtmlCacheFor(req.app);
     const cacheable = !isAdminView && (activeSource === "" || filterSource !== undefined);
+    // Each look has its own finished page: the preview must never be shown to others, nor the page of others in the preview.
+    const newLook = isRfbSiderV2Enabled();
+    const cacheKey = newLook ? `${activeSource}|v2` : activeSource;
     if (cacheable) {
-      const cached = htmlCache.get(activeSource);
+      const cached = htmlCache.get(cacheKey);
       if (cached !== undefined) {
         res.send(cached);
         return;
@@ -935,7 +954,27 @@ router.get("/samtaler", async (req: Request, res: Response) => {
 
     // Item 7: indexable + canonical → the bare /samtaler URL, also for the
     // ?kilde= filter variants, so Google never sees them as duplicates.
-    const html = chatShell("Samtaler", "Se hvordan AI-agenter og besøkende finner lokal mat", `
+    const html = newLook ? newChatShell("Samtaler", "Se hvordan AI-agenter og besøkende finner lokal mat", renderSamtalerV2({
+      words: sideWords(), heading: "Samtaler", lede: "Se hvordan AI-agenter og besøkende finner lokal mat — i sanntid",
+      tabs: [{ href: "/samtaler", label: `Alle${isAdminView ? " (inkl. intern trafikk og spam/prober)" : ""}`, count: totalAll, now: !activeSource },
+        ...["mcp", "a2a", "web", "api"].map((src) => ({ href: `/samtaler?kilde=${src}`, label: sourceLabels[src]!.label, count: statsMap.get(src)?.count || 0, now: activeSource === src }))],
+      questions: groupConversationsForList(conversations).map((group) => {
+        const n = group.conversations.length;
+        const client = group.conversations[0]!.messages.find((m) => m.senderRole === "system")?.metadata?.clientIdentity as string | undefined;
+        return {
+          question: group.queryText ? publicText(group.queryText) : "Direkte samtale",
+          about: [`${n} produsent${n > 1 ? "er" : ""} funnet`, `${group.totalMessages} meldinger`, formatTime(group.mostRecent.updatedAt || ""), badgeText(sourceBadge(group.source)), badgeText(assistantBadge(client, group.source))].filter(Boolean).join(" · "),
+          answers: group.conversations.map((conv, i) => {
+            const last = [...conv.messages].reverse().find((m) => m.senderRole === "seller");
+            return {
+              producerId: conv.sellerAgentId || null, href: `/samtale/${conv.id}`, name: conv.sellerAgentName || "Ukjent selger", text: group.snippets[i] || "",
+              over: isAutoReply(last) ? AUTO_REPLY_MARKER : "", under: [conversationStateLabel(conv.messages).label, `${conv.messages.length} meldinger`, formatTime(conv.updatedAt || "")].join(" · "),
+            };
+          }),
+        };
+      }),
+      emptyHtml: listHtml, afterHtml: paginationNote + humanVisitsHtml,
+    }), "/samtaler", true) : chatShell("Samtaler", "Se hvordan AI-agenter og besøkende finner lokal mat", `
       <div class="container">
         <div class="conv-list-header">
           <h1>&#128172; Samtaler</h1>
@@ -960,7 +999,7 @@ router.get("/samtaler", async (req: Request, res: Response) => {
       </script>
     `, { canonicalPath: "/samtaler" });
 
-    if (cacheable) htmlCache.set(activeSource, html);
+    if (cacheable) htmlCache.set(cacheKey, html);
     res.send(html);
   } catch (err: any) {
     console.error("Error rendering /samtaler:", err);
@@ -975,8 +1014,11 @@ router.get("/samtaler", async (req: Request, res: Response) => {
 router.get("/samtale/:id", (req: Request, res: Response) => {
   try {
     const stored = conversationService.getConversation(req.params.id as string);
+    const newLook = isRfbSiderV2Enabled();
     if (!stored) {
-      res.status(404).send(chatShell("Ikke funnet", "Samtalen finnes ikke", `
+      res.status(404).send(newLook ? newChatShell("Ikke funnet", "Samtalen finnes ikke", renderIngenSamtaleV2({
+        words: sideWords(), heading: "Denne samtalen finnes ikke eller er slettet.", over: CHATS, backLabel: "← Tilbake til samtaler",
+      }), `/samtale/${encodeURIComponent(String(req.params.id))}`, false) : chatShell("Ikke funnet", "Samtalen finnes ikke", `
         <div class="container">
           <div class="empty-state">
             <div class="icon">&#128533;</div>
@@ -1010,55 +1052,8 @@ router.get("/samtale/:id", (req: Request, res: Response) => {
 
     // Redact PII from the query text before it appears in page title / meta
     const safeQueryText = conv.queryText ? publicText(conv.queryText) : "";
-    const html = chatShell(
-      `${buyerName} ↔ ${sellerName}`,
-      `A2A-samtale: ${safeQueryText || "agent-dialog"}`,
-      `
-      <div class="container">
-        <div class="bc">
-          <a href="/">Hjem</a><span>/</span><a href="/samtaler">Samtaler</a><span>/</span>${escapeHtml(sellerName)}
-        </div>
-
-        <div class="chat-header">
-          <h1>${escapeHtml(buyerName)} &harr; ${escapeHtml(sellerName)}</h1>
-          <div class="chat-header-meta">
-            ${stateBadgeHtml(conversationStateLabel(conv.messages))}
-            ${sourceBadge(conv.source)}
-            ${assistantBadge(headerClientIdentity, conv.source)}
-            <span>${conv.messages.length} meldinger</span>
-            <span>Startet ${formatTime(conv.createdAt)}</span>
-            ${safeQueryText ? `<span>S&oslash;k: &laquo;${escapeHtml(safeQueryText)}&raquo;</span>` : ""}
-          </div>
-        </div>
-
-        <div class="chat-participants">
-          <div class="participant">
-            <div class="participant-avatar avatar-buyer">${buyerInitial}</div>
-            <div class="participant-info">
-              <div class="participant-name">${escapeHtml(buyerName)}</div>
-              <div class="participant-role">Kj&oslash;per-agent</div>
-            </div>
-          </div>
-          <div class="participant">
-            <div class="participant-avatar avatar-seller">${sellerInitial}</div>
-            <div class="participant-info">
-              <div class="participant-name">${escapeHtml(sellerName)}</div>
-              <div class="participant-role">Selger-agent</div>
-            </div>
-          </div>
-        </div>
-
-        <div class="chat-body" id="chatBody">
-          ${bubblesHtml}
-        </div>
-
-        <div class="chat-footer">
-          <div class="live-dot"></div>
-          <span>Sanntidsoppdatering aktiv &mdash; nye meldinger vises automatisk</span>
-        </div>
-      </div>
-
-      <script>
+    // Live: a new message comes as a bubble, in both looks.
+    const live = `      <script>
         // ─── Live SSE: new messages appear as bubbles ───────────
         (function() {
           var convId = "${conv.id}";
@@ -1116,7 +1111,62 @@ router.get("/samtale/:id", (req: Request, res: Response) => {
           }
         })();
       </script>
-    `);
+`;
+    const about = `A2A-samtale: ${safeQueryText || "agent-dialog"}`;
+    const html = newLook ? newChatShell(`${buyerName} ↔ ${sellerName}`, about, renderSamtaleV2({
+      words: sideWords(), over: CHATS, heading: `${buyerName} ↔ ${sellerName}`, seller: sellerName, producerId: conv.sellerAgentId || null,
+      about: [conversationStateLabel(conv.messages).label, badgeText(sourceBadge(conv.source)), badgeText(assistantBadge(headerClientIdentity, conv.source)),
+        `${conv.messages.length} meldinger`, `Startet ${formatTime(conv.createdAt)}`, safeQueryText && `Søk: «${safeQueryText}»`].filter(Boolean),
+      bodyHtml: bubblesHtml, liveHtml: "Sanntidsoppdatering aktiv — nye meldinger vises automatisk", script: live,
+    }), `/samtale/${conv.id}`, false) : chatShell(
+      `${buyerName} ↔ ${sellerName}`,
+      about,
+      `
+      <div class="container">
+        <div class="bc">
+          <a href="/">Hjem</a><span>/</span><a href="/samtaler">Samtaler</a><span>/</span>${escapeHtml(sellerName)}
+        </div>
+
+        <div class="chat-header">
+          <h1>${escapeHtml(buyerName)} &harr; ${escapeHtml(sellerName)}</h1>
+          <div class="chat-header-meta">
+            ${stateBadgeHtml(conversationStateLabel(conv.messages))}
+            ${sourceBadge(conv.source)}
+            ${assistantBadge(headerClientIdentity, conv.source)}
+            <span>${conv.messages.length} meldinger</span>
+            <span>Startet ${formatTime(conv.createdAt)}</span>
+            ${safeQueryText ? `<span>S&oslash;k: &laquo;${escapeHtml(safeQueryText)}&raquo;</span>` : ""}
+          </div>
+        </div>
+
+        <div class="chat-participants">
+          <div class="participant">
+            <div class="participant-avatar avatar-buyer">${buyerInitial}</div>
+            <div class="participant-info">
+              <div class="participant-name">${escapeHtml(buyerName)}</div>
+              <div class="participant-role">Kj&oslash;per-agent</div>
+            </div>
+          </div>
+          <div class="participant">
+            <div class="participant-avatar avatar-seller">${sellerInitial}</div>
+            <div class="participant-info">
+              <div class="participant-name">${escapeHtml(sellerName)}</div>
+              <div class="participant-role">Selger-agent</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="chat-body" id="chatBody">
+          ${bubblesHtml}
+        </div>
+
+        <div class="chat-footer">
+          <div class="live-dot"></div>
+          <span>Sanntidsoppdatering aktiv &mdash; nye meldinger vises automatisk</span>
+        </div>
+      </div>
+
+${live}    `);
 
     res.send(html);
   } catch (err: any) {

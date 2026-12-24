@@ -44,3 +44,9 @@ export const LISTE_TEKST = {
   visFlere: "Vis {n} til",
   visBare: "Vis bare",
 } as const;
+
+/** The pages one reads, the forms, and the pages for what is not there (rfb-sider-v2.ts). */
+export const SIDE_TEKST = {
+  innhold: "På denne siden",
+  tomt: "Her lyser det ingen gård",
+} as const;

@@ -227,10 +227,10 @@ export class NorwayMap {
     this[slot]?.textures.forEach((t) => t.dispose());
     this[slot] = ground;
     this.u[`u${name}On`].value = 0;
+    ["H", "N", "D"].forEach((k, i) => { this.u[`t${name}${k}`].value = ground?.textures[i] ?? null; }); // never one that is let go
     if (ground) {
       this.u[`u${name}Box`].value.set(...ground.box);
       if (!wide || !this.near) this.u.uBase.value = ground.base;
-      ["H", "N", "D"].forEach((k, i) => { this.u[`t${name}${k}`].value = ground.textures[i]; });
     }
     this.#standLights();
   }

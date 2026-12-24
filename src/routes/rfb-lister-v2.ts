@@ -36,6 +36,8 @@ export interface ListRow {
   /** The kinds of goods it sells, as they are named on the site. */
   kinds: string[];
   verified: boolean;
+  /** Finished: when one passes it on the way («Langs ruten»). */
+  whenHtml?: string;
 }
 
 export interface RfbListeV2Input {
@@ -56,6 +58,8 @@ export interface RfbListeV2Input {
   faqHtml?: string;
   /** The map holds every producer in the list (a place), not only the best hits (a search). */
   wholeArea?: boolean;
+  /** The list is a way to drive: the places it starts and ends, as [latitude, longitude]. */
+  way?: [[number, number], [number, number]];
   allKinds: Array<{ key: string; label: string }>;
   searchButton: string;
 }
@@ -82,7 +86,7 @@ function wholeWords(text: string): string {
 
 function row(r: ListRow, i: number, lit: Set<string>): string {
   const where = [r.placeHtml && `<span translate="no">${r.placeHtml}</span>`, r.verified && `<em>${esc(I_DRIFT.verifisertAvEier)}</em>`].filter(Boolean).join(" · ");
-  return `<li class="li2-rad"${lit.has(r.id) ? ` data-id="${esc(r.id)}"` : ""} data-slag="${esc(r.kinds.map(kindKey).join(" "))}"><a href="${esc(r.href)}"><i class="li2-nr" aria-hidden="true">${i + 1}</i><span class="li2-tekst"><b translate="no">${name(r.name)}</b>${where ? `<span class="li2-hvor">${where}</span>` : ""}${r.about ? `<span class="li2-om">${esc(wholeWords(r.about))}</span>` : ""}${r.kinds.length ? `<span class="li2-slag">${r.kinds.map((k, n) => `<span${n < SAID ? "" : " hidden"}>${esc(k)}</span>`).join(" ")}</span>` : ""}</span></a></li>`;
+  return `<li class="li2-rad"${lit.has(r.id) ? ` data-id="${esc(r.id)}"` : ""} data-slag="${esc(r.kinds.map(kindKey).join(" "))}"><a href="${esc(r.href)}"><i class="li2-nr" aria-hidden="true">${i + 1}</i><span class="li2-tekst">${r.whenHtml ? `<span class="li2-nar">${r.whenHtml}</span>` : ""}<b translate="no">${name(r.name)}</b>${where ? `<span class="li2-hvor">${where}</span>` : ""}${r.about ? `<span class="li2-om">${esc(wholeWords(r.about))}</span>` : ""}${r.kinds.length ? `<span class="li2-slag">${r.kinds.map((k, n) => `<span${n < SAID ? "" : " hidden"}>${esc(k)}</span>`).join(" ")}</span>` : ""}</span></a></li>`;
 }
 
 /** The kinds of goods worth choosing between: more than one producer has it, and not all of them. */
@@ -154,6 +158,7 @@ export function renderRfbListeV2(i: RfbListeV2Input): string {
   const plainHeading = i.headingHtml.replace(/<[^>]+>/g, "");
   const forScript = {
     alle: !!i.wholeArea,
+    ...(i.way ? { vei: i.way } : {}),
     tekst: { stans: K.K23, start: K.K24, svar: searchSentences() },
     adresser: { punkter: RFB_KART_POINTS_PATH, sok: RFB_KART_SEARCH_PATH, bakke: groundUrl(), kart: script !== null },
     ...kartkortForScript(i.searchButton, i.allKinds),
@@ -164,7 +169,7 @@ export function renderRfbListeV2(i: RfbListeV2Input): string {
 
   return `
   ${script ? `<script type="module" src="${script}"></script>` : ""}
-  <main class="v3 li2" id="v3">
+  <main class="v3 li2${i.way ? " li2-vei" : ""}" id="v3">
     <div class="v3-film">
       <div class="v3-scene" id="v3-scene" aria-hidden="true">
         ${picture("norge-bred.webp", "norge-hoy.webp", 'fetchpriority="high"')}
@@ -274,6 +279,7 @@ const LISTE_CSS = `
   .li2-rad a { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 0 14px; padding: 18px 12px 18px 0; text-decoration: none; transition: background .2s; } .li2-rad a:hover, .li2-her a { background: linear-gradient(90deg, rgba(232,237,218,0), #e8edda 12%); }
   .li2-nr { width: 30px; height: 30px; margin-top: 1px; border-radius: 50%; background: #e8edda; color: var(--gran); font-style: normal; font-size: 15px; font-weight: 700; line-height: 30px; text-align: center; transition: background .2s; } .li2-paa-kartet .li2-nr { background: var(--glod); color: #2a1804; }
   .li2-tekst > * { display: block; } .li2-tekst b { font-size: 21px; font-weight: 600; line-height: 1.18; letter-spacing: -.02em; color: var(--gran); overflow-wrap: anywhere; } .li2-tekst b span { font-weight: 400; } .li2-rad a:hover b { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 5px; }
+  .li2-nar { font-size: 15px; font-weight: 600; color: #7a4a05; }
   .li2-hvor { margin-top: 3px; font-size: 16px; color: var(--dus); } .li2-hvor em { font-style: normal; font-weight: 600; color: #7a4a05; }
   .li2-tekst .li2-om { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin-top: 7px; font-size: 16px; line-height: 1.42; color: #2f3e28; overflow-wrap: anywhere; }
   .li2-tekst .li2-slag { display: flex; flex-wrap: wrap; gap: 0 8px; margin-top: 7px; font-size: 15px; font-weight: 600; color: var(--blad); } .li2-slag span + span::before { content: "·"; margin-right: 8px; color: #6d785f; } .li2-tekst .li2-slag [hidden] { display: none; }

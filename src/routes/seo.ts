@@ -145,7 +145,7 @@ import { rfbLangSessionMiddleware } from "../i18n/middleware";
 import { translateProductName, translateDeliveryTerm, type TranslateProductNameOptions } from "../i18n/product-glossary";
 import {
   HVORDAN_DET_FUNGERER_PATH, MARKEDSNETTVERK_ANCHOR, MARKEDSNETTVERK_PATH, RFB_FORSIDE_V2_CSS, SALGSKANAL_ANCHOR, SLIK_TELLER_VI_PATH, V2_BROWSE_CSS, V2_CATEGORY_EMOJI,
-  V2_FOOTER_LABELS, V2_FOOTER_TAGLINE, V2_NAV_CSS, V2_PAGE_CSS, V2_SEARCH_CSS, applyV2FooterLinks, dailySelection, hasTradeWords, hvordanDescription, isRfbForsideV2Enabled, markedsnettverkMeta, osloDayIndex,
+  V2_FOOTER_LABELS, V2_FOOTER_TAGLINE, V2_NAV_CSS, V2_PAGE_CSS, V2_SEARCH_CSS, applyV2FooterLinks, dailySelection, hasTradeWords, hvordanDescription, isRfbForsideV2Enabled, markedsnettverkMeta, markedsnettverkWords, osloDayIndex,
   renderHvordanDetFungerer, renderMarkedsnettverk, renderRfbForsideV2, renderSlikTellerVi, renderSokStart, slikTellerViMeta, slikTellerViSumLine, sokStartHeading, sokStartLede, rfbForsideV2Text, v2PeriodText,
   type V2Lang, type V2Producer, type V2Question,
 } from "./rfb-forside-v2";
@@ -153,11 +153,12 @@ import { renderRfbForsideV3, rfbForsideV3Css } from "./rfb-forside-v3";
 import { nyeForsiderPreloads } from "./rfb-nye-forsider-grunn";
 import { renderRfbProfilV2, rfbProfilV2Css } from "./rfb-profil-v2";
 import { listSearchForm, renderRfbListeV2, rfbListerV2Css, type ListRow } from "./rfb-lister-v2";
+import { nettverkV2Css, reiseV2Css, renderNettverkV2, renderReiseV2, rfbSiderV2Css, rfbSideV2, type SideV2 } from "./rfb-sider-v2";
 import { PROFIL_TEKST } from "./rfb-undersider-tekster";
 import { mapNeighbours } from "../services/rfb-kart";
 import { groundUrl } from "../services/rfb-terreng";
 import { conversationOfTheDay } from "../services/rfb-samtale";
-import { isNyeForsiderPreview, isRfbListerV2Enabled, isRfbProfilV2Enabled, RFB_FOR_PRODUSENTER_V2_FLAG, RFB_FORSIDE_V3_FLAG } from "../services/rfb-nye-forsider-flags";
+import { isNyeForsiderPreview, isRfbListerV2Enabled, isRfbProfilV2Enabled, isRfbSiderV2Enabled, RFB_FOR_PRODUSENTER_V2_FLAG, RFB_FORSIDE_V3_FLAG } from "../services/rfb-nye-forsider-flags";
 import { getsNewPage, isPartlyOpen } from "../services/rfb-andel";
 import { RFB_PREVIEW_BADGE } from "../middleware/rfb-forhandsvisning";
 import { isRfbAiSjekkEnabled, isRfbProfileRequestsEnabled } from "../services/veier-inn-flags";
@@ -1077,9 +1078,17 @@ export function shell(
     /** Preload links, first in <head> so they are asked for before the styles are read. */
     preloads?: string;
     /** «Logg inn» in the menu bar itself, on phones too («For produsenter»). */
-    navLoginHref?: string }
+    navLoginHref?: string;
+    /** What the page is, for the new look (rfb-sider-v2.ts), when its address does not say it. */
+    side?: SideV2 }
 ): string {
   const lang: Lang = extra?.lang || "no";
+  // The rest of the pages in the look of the new ones: the same words, moved. See routes/rfb-sider-v2.ts.
+  const moved = lang === "no" && isRfbSiderV2Enabled() ? rfbSideV2(extra?.pathForAlternate, content, sideWords(), extra?.side) : null;
+  if (moved !== null) {
+    content = moved;
+    extra = { ...extra, extraCss: rfbSiderV2Css(), preloads: nyeForsiderPreloads() };
+  }
   const canonicalUrl = extra?.canonical || BASE_URL;
   // Safety net: repair a "�"-mangled description before it reaches any meta
   // tag, regardless of which route/DB value produced it (see
@@ -1332,6 +1341,7 @@ function listRow(a: any): ListRow {
 
 /** What every list page in the new look needs from this file. */
 const listPageWords = () => ({ allKinds: Object.keys(CATEGORY_MAP).map((key) => ({ key, label: catLabel(key, "no") })), searchButton: t("no", "home.search_btn") });
+export const sideWords = () => ({ ...listPageWords(), home: t("no", "nav.home"), searchAria: t("no", "home.search_aria") });
 const listHome = () => ({ name: t("no", "nav.home"), href: localizedPath("/", "no") });
 
 function producerCard(a: any, _matchReasons?: string[], lang: Lang = "no"): string {
@@ -2628,11 +2638,18 @@ router.get(MARKEDSNETTVERK_PATH, (req: Request, res: Response, next: NextFunctio
   const lang = req.lang;
   const v2Lang: V2Lang = lang === "en" ? "en" : "no";
   const meta = markedsnettverkMeta(v2Lang);
+  const newLook = isRfbSiderV2Enabled() && lang === "no";
+  const cardsHtml = buildUmbrellaHomeSection(lang, 200, false);
+  const searchHref = localizedPath("/sok", lang);
+  const words = markedsnettverkWords();
   res.send(shell(
     `${meta.title} | ${getConfig().display_name}`,
     meta.description,
-    renderMarkedsnettverk({ lang: v2Lang, cardsHtml: buildUmbrellaHomeSection(lang, 200, false), searchHref: localizedPath("/sok", lang) }),
-    { canonical: BASE_URL + localizedPath(MARKEDSNETTVERK_PATH, lang), extraCss: V2_PAGE_CSS + V2_BROWSE_CSS, lang, pathForAlternate: MARKEDSNETTVERK_PATH },
+    newLook ? renderNettverkV2({
+      words: sideWords(), heading: words.title, lede: words.lede, beforeHtml: cardsHtml || `<p>${escapeHtml(words.none)}</p>`,
+      afterHtml: `<div class="v2-actions"><a href="${searchHref}">${escapeHtml(words.search)}</a></div>`,
+    }) : renderMarkedsnettverk({ lang: v2Lang, cardsHtml, searchHref }),
+    { canonical: BASE_URL + localizedPath(MARKEDSNETTVERK_PATH, lang), extraCss: newLook ? nettverkV2Css() : V2_PAGE_CSS + V2_BROWSE_CSS, lang, pathForAlternate: MARKEDSNETTVERK_PATH, ...(newLook ? { preloads: nyeForsiderPreloads() } : {}) },
   ));
 });
 
@@ -3717,6 +3734,10 @@ router.get("/reise", async (req: Request, res: Response) => {
   <div><button type="submit">${en ? "Find stops" : "Finn stopp"}</button></div>
 </form>`;
 
+  const newLook = isRfbSiderV2Enabled() && !en;
+  const look = newLook ? { extraCss: reiseV2Css(), preloads: nyeForsiderPreloads() } : { extraCss: REISE_CSS };
+  const formValues = { from, to, detourKm, drinkOnly };
+
   // No query yet → the form and an honest description of what it does.
   if (!from || !to) {
     const intro = `
@@ -3736,10 +3757,10 @@ router.get("/reise", async (req: Request, res: Response) => {
   </div>
 </section>`;
     res.setHeader("Content-Type", "text/html; charset=utf-8");
-    res.send(shell(title, desc, intro, {
+    res.send(shell(title, desc, newLook ? renderReiseV2({ words: sideWords(), heading: "Hva ligger langs veien?", lede: desc, form: formValues, stops: [], beforeHtml: /<div class="reise-empty">[\s\S]*?<\/div>/.exec(intro)![0] }) : intro, {
       canonical: `${BASE_URL}${localizedPath("/reise", lang)}`,
       pathForAlternate: "/reise",
-      extraCss: REISE_CSS,
+      ...look,
       lang,
       robots: "noindex, follow",
     }));
@@ -3763,8 +3784,10 @@ router.get("/reise", async (req: Request, res: Response) => {
   }
 
   let body: string;
+  let parts: Pick<Parameters<typeof renderReiseV2>[0], "way" | "stops" | "beforeHtml" | "emptyHtml" | "afterHtml"> = { stops: [] };
   if (!result.ok) {
     body = `<div class="reise-empty"><p><strong>${escapeHtml(result.reason || "")}</strong></p></div>`;
+    parts.beforeHtml = body;
   } else {
     const notes = result.notes.map((n) => `<div class="reise-note">${escapeHtml(n)}</div>`).join("");
 
@@ -3778,6 +3801,7 @@ router.get("/reise", async (req: Request, res: Response) => {
       ? `${result.stops.length} stops within ${detourKm} km of the route.`
       : `${result.stops.length} stopp innenfor ${detourKm} km fra ruten.`)}</p>`;
 
+    const stops: ListRow[] = [];
     const items = result.stops.map((s) => {
       // The detour line is the honest one: `label` comes from
       // formatRfbDistanceLabel, which refuses to print a km figure for
@@ -3788,6 +3812,10 @@ router.get("/reise", async (req: Request, res: Response) => {
             ? `${s.detourKm.toFixed(1)} km from the route`
             : `${s.detourKm.toLocaleString("nb-NO", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} km fra ruten`)
         : escapeHtml(en ? "along the route" : "langs ruten");
+      if (newLook) stops.push({
+        id: String(s.id), href: s.url, name: s.name, about: "", verified: false, whenHtml: escapeHtml(`etter ${Math.round(s.alongKm)} km`),
+        placeHtml: `${detour}${s.place ? " · " + escapeHtml(s.place) : ""}`, kinds: [...new Set<string>(s.categories.map((c: string) => catLabel(c, "no")).filter(Boolean))],
+      });
       return `<li class="reise-item">
   <div class="reise-along">${escapeHtml(en ? `after ${Math.round(s.alongKm)} km` : `etter ${Math.round(s.alongKm)} km`)}</div>
   <div class="reise-name"><a href="${escapeHtml(s.url)}">${escapeHtml(s.name)}</a></div>
@@ -3815,6 +3843,8 @@ router.get("/reise", async (req: Request, res: Response) => {
       : "";
 
     body = `${notes}${meta}${result.stops.length ? `<ul class="reise-list">${items}</ul>` : ""}${empty}${approx}`;
+    const at = (p: { lat: number; lng: number }): [number, number] => [Number(p.lat.toFixed(3)), Number(p.lng.toFixed(3))];
+    parts = { stops, beforeHtml: notes + meta, emptyHtml: empty, afterHtml: approx, ...(result.from && result.to ? { way: [at(result.from), at(result.to)] } : {}) };
   }
 
   const content = `
@@ -3825,10 +3855,10 @@ router.get("/reise", async (req: Request, res: Response) => {
 <section class="wrap">${body}</section>`;
 
   res.setHeader("Content-Type", "text/html; charset=utf-8");
-  res.send(shell(title, desc, content, {
+  res.send(shell(title, desc, newLook ? renderReiseV2({ words: sideWords(), heading: `${from} → ${to}`, form: formValues, ...parts }) : content, {
     canonical: `${BASE_URL}${localizedPath("/reise", lang)}`,
     pathForAlternate: "/reise",
-    extraCss: REISE_CSS,
+    ...look,
     lang,
     // See the header comment: unbounded from/to combinations are exactly the
     // scaled-template pattern Google penalises. Fase 8's hand-written corridor
@@ -4479,7 +4509,7 @@ function sendFlagOffNotFound(res: Response, lang: Lang, path: string): void {
           <h1 style="font-size:1.8rem;margin-bottom:12px;">${en ? "Page not found" : "Fant ikke siden"}</h1>
           <p style="color:var(--g500);"><a href="${localizedPath("/", lang)}">${escapeHtml(t(lang, "nav.back_home"))}</a></p>
         </div>`,
-    { robots: "noindex, follow", lang, canonical: `${BASE_URL}${localizedPath(path, lang)}` },
+    { robots: "noindex, follow", lang, canonical: `${BASE_URL}${localizedPath(path, lang)}`, side: { kind: "tomt" } },
   ));
 }
 
@@ -5017,6 +5047,7 @@ router.get("/kategori/:slug", (req: Request, res: Response) => {
         // escaping (seo.ts's own `canonicalUrl` usage) — round-1 independent review
         // (fresh context) caught a reflected-XSS sink here before this shipped.
         canonical: BASE_URL + localizedPath("/kategori/" + encodeURIComponent(slug), lang),
+        side: { kind: "tomt" },
       },
     ));
   }
@@ -5528,6 +5559,7 @@ router.get("/:city", (req: Request, res: Response, next: any) => {
           // HTML-attribute escaping — round-1 independent review (fresh context) caught a
           // reflected-XSS sink here before this shipped.
           canonical: BASE_URL + localizedPath("/" + encodeURIComponent(citySlug), lang),
+          side: { kind: "tomt" },
         }
       ));
     }
@@ -6787,7 +6819,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
             <p style="color:var(--g500);max-width:640px;margin:0 auto 28px;">${en ? "The producer has paused this profile for now." : "Produsenten har satt profilen på pause en periode."}</p>
             <a href="${localizedPath("/sok", lang)}" class="city-pill">${en ? "Find other producers →" : "Finn andre produsenter →"}</a>
           </div>`,
-          { lang, robots: "noindex", canonical: `${BASE_URL}${localizedPath("/produsent/" + slug, lang)}`, pathForAlternate: `/produsent/${encodeURIComponent(slug)}` },
+          { lang, robots: "noindex", canonical: `${BASE_URL}${localizedPath("/produsent/" + slug, lang)}`, pathForAlternate: `/produsent/${encodeURIComponent(slug)}`, side: { kind: "tomt", own: true } },
         ));
       }
     }
@@ -6895,6 +6927,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
           // canonical URL. encodeURIComponent: same reflected-XSS sink as pathForAlternate
           // above.
           canonical: BASE_URL + localizedPath("/produsent/" + encodeURIComponent(slug), lang),
+          side: { kind: "tomt", perhaps: match.suggestions.map((a: any) => ({ id: String(a.id), href: localizedPath("/produsent/" + slugify(a.name), "no"), name: String(a.name || ""), place: String(a.city || a.location?.city || "") })) },
         }
       ));
     }
@@ -7391,6 +7424,14 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
         }));
       }
 
+      const umbNoMembersHtml = `<div class="umb-empty">Ingen produsenter er ennå koblet til ${escapeHtml(agent.name)}. Hvis du er produsent og selger gjennom denne paraplyen, kan du opprette en tilknytning fra din profilside.</div>`;
+      const umbVenuesHtml = venuesList.length ? `
+        <div class="card">
+          <div class="card-head"><span>&#128205;</span><h3>Markedsplasser</h3></div>
+          <div class="card-body"><ul>${venuesList.slice(0, 50).map((v: any) =>
+            `<li>${escapeHtml(typeof v === "string" ? v : (v.name || ""))}${typeof v === "object" && v.city ? ` — ${escapeHtml(v.city)}` : ""}</li>`
+          ).join("")}</ul></div>
+        </div>` : "";
       const umbContent = `
     <div class="bc"><a href="${localizedPath("/", lang)}">${escapeHtml(t(lang, "nav.home"))}</a><span>/</span>${escapeHtml(agent.name)}</div>
 
@@ -7413,17 +7454,11 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
         <div class="card">
           <div class="card-head"><span>&#128101;</span><h3>${escapeHtml(sectionLabel)}${umbrellaChildren.length ? ` (${umbrellaChildren.length})` : ""}</h3></div>
           <div class="card-body">
-            ${memberGridHtml ? `<div class="umb-member-grid">${memberGridHtml}</div>` : `<div class="umb-empty">Ingen produsenter er ennå koblet til ${escapeHtml(agent.name)}. Hvis du er produsent og selger gjennom denne paraplyen, kan du opprette en tilknytning fra din profilside.</div>`}
+            ${memberGridHtml ? `<div class="umb-member-grid">${memberGridHtml}</div>` : umbNoMembersHtml}
           </div>
         </div>` : ""}
 
-        ${venuesList.length ? `
-        <div class="card">
-          <div class="card-head"><span>&#128205;</span><h3>Markedsplasser</h3></div>
-          <div class="card-body"><ul>${venuesList.slice(0, 50).map((v: any) =>
-            `<li>${escapeHtml(typeof v === "string" ? v : (v.name || ""))}${typeof v === "object" && v.city ? ` — ${escapeHtml(v.city)}` : ""}</li>`
-          ).join("")}</ul></div>
-        </div>` : ""}
+        ${umbVenuesHtml}
       </div>
     </div>`;
 
@@ -7435,13 +7470,27 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
       // so a noindex umbrella is never listed there. null (query failed) =
       // fail-open, indexable as before.
       const umbIsEmpty = umbrellaHasContent(umbDb, agent.id) === false;
+      const newLook = isRfbSiderV2Enabled() && lang === "no";
+      const umbPage = newLook ? renderNettverkV2({
+        words: sideWords(), kind: umbTypeBadge, heading: String(agent.name || ""), lede: aboutText || "Beskrivelse av denne paraplyen blir lagt til snart.",
+        ...(umbParentJsonLd ? { parent: { name: umbParentJsonLd.name, href: localizedPath("/produsent/" + umbParentJsonLd.slug, lang) } } : {}),
+        beforeHtml: umbContactHtml + bmEventsHtml,
+        listHeading: sectionLabel ? `${sectionLabel}${umbrellaChildren.length ? ` (${umbrellaChildren.length})` : ""}` : undefined,
+        rows: umbrellaChildren.map((m) => ({
+          id: String(m.producer_id), href: localizedPath("/produsent/" + m.producer_slug, lang), name: m.producer_name, about: "", kinds: [], verified: false,
+          placeHtml: [escapeHtml(m.city || ""), m.umbrella_type && m.member_count ? `${m.member_count} ${m.umbrella_type === "venue" ? "produsenter" : "markedsplasser"}` : ""].filter(Boolean).join(" · "),
+        })),
+        emptyHtml: sectionLabel ? umbNoMembersHtml : undefined,
+        afterHtml: umbVenuesHtml,
+      }) : umbContent;
       return res.send(shell(
         `${agent.name} — ${getConfig().display_name}`,
         aboutText || `${umbTypeBadge} på rettfrabonden.com med ${umbrellaChildren.length} medlemsprodusenter`,
         // S-A4: the hidden trap link, only while the switch is on.
-        umbContent + (emailView === null ? "" : emailTrapLinkFor("rfb")),
+        umbPage + (emailView === null ? "" : emailTrapLinkFor("rfb")),
         {
-          extraCss: PROFILE_CSS,
+          extraCss: newLook ? nettverkV2Css() : PROFILE_CSS,
+          ...(newLook ? { preloads: nyeForsiderPreloads() } : {}),
           lang,
           canonical: `${BASE_URL}${localizedPath("/produsent/" + slug, lang)}`,
           ...(umbIsEmpty ? { robots: "noindex" } : {}),
@@ -8612,7 +8661,7 @@ router.get("/produsent/:slug/epost", (req: Request, res: Response, next) => {
       title,
       title,
       `<div class="sec" style="padding:48px 24px 48px;max-width:720px;margin:0 auto;"><h1 style="font-size:1.6rem;margin-bottom:16px;">${escapeHtml(title)}</h1>${body}</div>`,
-      { lang, robots: "noindex, nofollow", canonical: BASE_URL + profilePath, pathForAlternate: `/produsent/${encodeURIComponent(slug)}/epost` },
+      { lang, robots: "noindex, nofollow", canonical: BASE_URL + profilePath, pathForAlternate: `/produsent/${encodeURIComponent(slug)}/epost`, side: { kind: "skjema" } },
     );
     if (!agent || !email) {
       const title = en ? "Not found" : sv ? "Hittades inte" : "Ikke funnet";
@@ -8686,7 +8735,7 @@ router.post("/produsent/:slug/kontakt", (_req: Request, _res: Response, next) =>
     title,
     title,
     `<div class="sec" style="padding:48px 24px 48px;max-width:720px;margin:0 auto;"><h1 style="font-size:1.6rem;margin-bottom:16px;">${escapeHtml(title)}</h1>${body}</div>`,
-    { lang, robots: "noindex, nofollow", canonical: BASE_URL + profilePath, pathForAlternate: `/produsent/${encodeURIComponent(slug)}/kontakt` },
+    { lang, robots: "noindex, nofollow", canonical: BASE_URL + profilePath, pathForAlternate: `/produsent/${encodeURIComponent(slug)}/kontakt`, side: { kind: "skjema" } },
   );
   try {
     let agent = marketplaceRegistry.getAgentBySlugIncludingUmbrellas(slug);

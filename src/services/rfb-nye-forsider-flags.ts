@@ -55,6 +55,7 @@ export const RFB_FORKLARINGSFILM_FLAG = "RFB_FORKLARINGSFILM_ENABLED";
 export const RFB_KARTKORT_FLAG = "RFB_KARTKORT_ENABLED";
 export const RFB_PROFIL_V2_FLAG = "RFB_PROFIL_V2_ENABLED";
 export const RFB_LISTER_V2_FLAG = "RFB_LISTER_V2_ENABLED";
+export const RFB_SIDER_V2_FLAG = "RFB_SIDER_V2_ENABLED";
 
 function on(env: NodeJS.ProcessEnv, name: string): boolean {
   const v = (env[name] || "").trim().toLowerCase();
@@ -91,9 +92,14 @@ export function isRfbListerV2Enabled(env: NodeJS.ProcessEnv = process.env): bool
   return on(env, RFB_LISTER_V2_FLAG) || isNyeForsiderPreview();
 }
 
+/** The rest of the pages in the new look: the ones one reads, forms, «Langs ruten», networks, conversations. Off, they are byte for byte the ones from before. */
+export function isRfbSiderV2Enabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return on(env, RFB_SIDER_V2_FLAG) || isNyeForsiderPreview();
+}
+
 /** The map's routes and files: on while a page that draws the map is on for anybody. */
 export function isRfbKartEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return newPageShare(RFB_FORSIDE_V3_FLAG, env) > 0 || newPageShare(RFB_FOR_PRODUSENTER_V2_FLAG, env) > 0 || isRfbProfilV2Enabled(env) || isRfbListerV2Enabled(env);
+  return newPageShare(RFB_FORSIDE_V3_FLAG, env) > 0 || newPageShare(RFB_FOR_PRODUSENTER_V2_FLAG, env) > 0 || isRfbProfilV2Enabled(env) || isRfbListerV2Enabled(env) || isRfbSiderV2Enabled(env);
 }
 
 /** The pages' own report. Not in the preview: those visits are ours. */
