@@ -213,6 +213,12 @@ const SIDE_CSS = `
   .sd2-brod .v2-page { max-width: none; margin: 0; padding: 0; } .sd2-brod .v2-actions { margin-top: 1.8em; }
   .sd2-brod .btn-s, .sd2-brod .btn-p, .sd2-brod .pg-btn, .sd2-brod .setup-cta { display: inline-flex; align-items: center; justify-content: center; min-height: 52px; margin: 0; padding: 0 26px; border: 0; border-radius: 14px; background: var(--blad); color: #fff; font-size: 17px; font-weight: 600; text-decoration: none; } .sd2-brod .btn-s:hover, .sd2-brod .btn-p:hover, .sd2-brod .pg-btn:hover, .sd2-brod .setup-cta:hover { background: var(--gran); color: #fff; }
   .sd2-brod table { width: 100%; border-collapse: collapse; font-size: 17px; } .sd2-brod th, .sd2-brod td { padding: 13px 14px 13px 0; border: 0; border-top: 1px solid var(--strek); background: none; text-align: left; vertical-align: top; font-weight: 400; } .sd2-brod th { font-weight: 600; color: var(--gran); }
+  /* On a phone three columns are wider than the screen or a few letters each: the cells stand under each other, the first as a heading. */
+  @media (max-width: 560px) {
+    .sd2-brod .pv-table, .pv-table thead, .pv-table tbody, .sd2-brod .pv-table td { display: block; } .pv-table thead tr { display: flex; flex-wrap: wrap; gap: 0 18px; }
+    .pv-table tbody tr { display: block; padding-block: 15px; border-top: 1px solid var(--strek); } .sd2-brod .pv-table th, .sd2-brod .pv-table td { padding: 0; border: 0; } .sd2-brod .pv-table th { padding-bottom: 10px; font-size: 15px; }
+    .pv-table td + td { margin-top: 4px; } .sd2-brod .pv-table td:first-child { font-weight: 600; color: var(--gran); }
+  }
   .sd2-brod .v2-count .n { font-size: 30px; line-height: 1; font-weight: 600; letter-spacing: -.03em; color: var(--gran); font-variant-numeric: tabular-nums; white-space: nowrap; } .sd2-brod .v2-count .p { color: var(--dus); }
 
   /* The words and a form side by side. */

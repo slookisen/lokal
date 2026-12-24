@@ -212,6 +212,7 @@ export async function runRfbSiderV2Tests(opts: { log?: boolean } = {}): Promise<
     rename.run("Mjøsmat", network);
     ok(!/&amp;(?:amp|quot|lt|gt|#)/.test(net) && net.includes("Mat &amp; &lt;b&gt;Drikke"), "s3o: nor the name of a network", net.match(/&amp;.{0,40}/g));
     ok(/@media \(min-width: 900px\) \{ \.sd2-skjema \.sd2-knapper \{ position: absolute;[^}]*\} \.sd2-skjema \.sd2-knapper > button \{ position: sticky;/.test(on["/kontakt"].html), "s3m: a form taller than the window does not take the button that stops the motion out of sight");
+    ok(/@media \(max-width: 560px\) \{\s*\.sd2-brod \.pv-table, \.pv-table thead, \.pv-table tbody, \.sd2-brod \.pv-table td \{ display: block; \}/.test(on["/personvern"].html), "s3p: on a phone the cells of the privacy page's tables stand under each other, so the page is no wider than the screen");
     const { plain: bare, withoutPictures } = require("./rfb-sider-v2") as typeof import("./rfb-sider-v2");
     const said: Array<[string, string, string]> = [
       ["<p>&#128172; Hei &#8594; du</p>", "<p>Hei &#8594; du</p>", "<p>Hei &#8594; du</p>"],
