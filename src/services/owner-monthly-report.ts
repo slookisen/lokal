@@ -37,6 +37,7 @@
 // (`unsubscribe.route_live: true`).
 
 import crypto from "crypto";
+import { notRemovedSql } from "./removed-products";
 import type Database from "better-sqlite3";
 import { serverSignatureFor } from "./avmeld-service";
 import { customerRuleSql } from "./customer-rule";
@@ -388,7 +389,7 @@ export function ownerReportMissingFields(db: Db, agentId: string): OwnerReportSu
   // hours written in the portal are a JSON string or, in older rows, raw text.
   let hasProducts = !ownerProfileFieldBlank(k?.products);
   if (!hasProducts && tableExists(db, "products")) {
-    hasProducts = !!db.prepare("SELECT 1 FROM products WHERE agent_id = ? LIMIT 1").get(agentId);
+    hasProducts = !!db.prepare(`SELECT 1 FROM products WHERE agent_id = ? AND ${notRemovedSql()} LIMIT 1`).get(agentId);
   }
   const missing: OwnerReportSuggestionField[] = [];
   if (ownerProfileFieldBlank(k?.opening_hours)) missing.push("opening_hours");

@@ -28,6 +28,7 @@
 // with the lokal_find_offers MCP tool (src/routes/mcp.ts).
 
 import { publicAgentProductName, publicAgentText } from "../services/organic-public";
+import { notRemovedSql } from "../services/removed-products";
 import { Router, Request, Response } from "express";
 import { randomUUID } from "crypto";
 import { getDb } from "../database/init";
@@ -607,7 +608,7 @@ INNER JOIN agent_knowledge k ON k.agent_id = a.id
       stock_qty, category, image_url,
       created_at, updated_at
     FROM products
-    WHERE agent_id = ?
+    WHERE agent_id = ? AND ${notRemovedSql()}
     ORDER BY name_norm
   `).all(id) as Array<{
     id: string;

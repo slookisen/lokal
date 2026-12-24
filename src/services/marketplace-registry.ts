@@ -1,4 +1,5 @@
 import { v4 as uuid } from "uuid";
+import { notRemovedSql } from "./removed-products";
 import { debioStatusShown } from "./debio-approval";
 import crypto from "crypto";
 import { getDb } from "../database/init";
@@ -3095,8 +3096,8 @@ function catalogTermMatches(
   let rows: Row[];
   try {
     rows = db.prepare(
-      "SELECT agent_id, name, price_nok, availability_source FROM products WHERE " +
-      patterns.map(() => "LOWER(name) LIKE ? ESCAPE '\\'").join(" OR "),
+      "SELECT agent_id, name, price_nok, availability_source FROM products WHERE " + notRemovedSql() + " AND (" +
+      patterns.map(() => "LOWER(name) LIKE ? ESCAPE '\\'").join(" OR ") + ")",
     ).all(...patterns) as Row[];
   } catch {
     return null;

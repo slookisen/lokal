@@ -79,6 +79,7 @@
 //   Ranking still uses the real haversine, as discover() does.
 
 import { publicAgentProductName } from "./organic-public";
+import { notRemovedSql } from "./removed-products";
 import { getDb } from "../database/init";
 import { publicFieldChoices, publicFieldChoicesForMany, withoutHiddenContact, type PublicFieldChoices } from "../owner-features/enforce";
 import { publicRowsInBox } from "../owner-features/hidden-position";
@@ -575,6 +576,7 @@ export async function findOffers(params: FindOffersParams, deps: FindOffersDeps 
       AND k.verification_status = 'verified'
       AND (k.verified_second_line IS NULL OR k.verified_second_line = 0)
       AND ${publicListableSql("a")}${params.audience === "ai" ? notOwnerHiddenSql("ai_assistants", "a") : ""}
+      AND ${notRemovedSql("p")}
       AND a.lat BETWEEN ? AND ? AND a.lng BETWEEN ? AND ?
       AND (LOWER(p.name) LIKE ? ESCAPE '\\' OR LOWER(p.name) LIKE ? ESCAPE '\\')
   `);

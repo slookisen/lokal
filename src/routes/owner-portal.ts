@@ -82,6 +82,7 @@ import {
 import { getReadyCard, readyCardDateText } from "../services/product-import/ready-card";
 import { autoSyncStatusView, importPageAutoSyncChoice, type AutoSyncStatusView } from "../services/product-import/auto-sync";
 import { ownerRowAnchor } from "../owner-features/anchors";
+import { removeOwnerProduct } from "../services/owner-item-remove";
 import { ownerItemsEditEnabled, ownerItemsEditEnabledFor, setOwnerProductPrice } from "../services/owner-item-price";
 import { OWNER_ITEMS_INVENTED_TEXT_NB, OWNER_ITEMS_TEXT_NB, readOwnerItems } from "../services/owner-items-view";
 import {
@@ -3673,6 +3674,7 @@ export function ownerOrderabilityAlert(status: string, rawFields: unknown, rawNo
     // T19a (flag off: not a status, as before)
     case "vare_pris_lagret": return ownerItemsEditEnabled() ? { ok: true, text: OWNER_ITEMS_INVENTED_TEXT_NB.priceSaved } : null;
     case "vare_kan_ikke_prises": return ownerItemsEditEnabled() ? { ok: false, text: OWNER_ITEMS_INVENTED_TEXT_NB.cannotSetPrice } : null;
+    case "vare_fjernet": return ownerItemsEditEnabled() ? { ok: true, text: OWNER_ITEMS_INVENTED_TEXT_NB.removed } : null; // T19b
     case "vare_pris_ugyldig":
       if (!ownerItemsEditEnabled()) return null;
       return { ok: false, text: `${OWNER_ITEMS_INVENTED_TEXT_NB.priceNotSaved} ${fieldErrorDetail(rawFields)}` };
@@ -4033,6 +4035,25 @@ router.post("/eier/:agentId/varer/:productId/pris", express.urlencoded({ extende
     return res.redirect(303, itemRowBack(auth.agentId, "vare_kan_ikke_prises", productId, page));
   } catch (err) {
     console.error("[owner-portal] POST varer/:productId/pris error:", err instanceof Error ? err.message : "error");
+    return res.redirect(303, orderabilityBack(auth.agentId, "vare_feil", "", page));
+  }
+});
+
+// T19b «Fjern vare»: same flag and owner checks as …/pris; the write is
+// services/owner-item-remove. The row is gone, so the answer goes to the card.
+router.post("/eier/:agentId/varer/:productId/fjern", express.urlencoded({ extended: false }), (req: Request, res: Response) => {
+  if (!ownerItemsEditEnabled()) {
+    return res.status(404).send(portalShell("Fant ikke siden", `<div class="ep-card"><h1>Fant ikke siden</h1></div>`));
+  }
+  const auth = ownerOrderabilityAuth(req, res);
+  if (!auth.ok) return;
+  const page = ownerItemsBackPage(req, auth.agentId);
+  try {
+    const r = removeOwnerProduct(auth.agentId, String((req.params as any).productId || ""), { actorEmail: auth.email });
+    if (!r.ok) return res.status(404).send(itemNotFoundPage(auth.agentId, page));
+    return res.redirect(303, orderabilityBack(auth.agentId, "vare_fjernet", "", page));
+  } catch (err) {
+    console.error("[owner-portal] POST varer/:productId/fjern error:", err instanceof Error ? err.message : "error");
     return res.redirect(303, orderabilityBack(auth.agentId, "vare_feil", "", page));
   }
 });

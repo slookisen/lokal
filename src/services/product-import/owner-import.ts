@@ -195,6 +195,8 @@ export interface CurrentProduct {
   source: string | null;
   /** T19a: the owner set the price in «Varer» (ProductInfo.ownerPriceAt); absent otherwise. */
   ownerPrice?: true;
+  /** T19b: … and nothing else about it (ProductInfo.ownerPriceOnly); absent otherwise. */
+  ownerPriceOnly?: true;
 }
 
 export function currentProductsOf(list: ProductInfo[]): CurrentProduct[] {
@@ -215,6 +217,7 @@ export function currentProductsOf(list: ProductInfo[]): CurrentProduct[] {
       price: priceText || null,
       source: typeof p.source === "string" ? p.source : null,
       ...(p.ownerPriceAt ? { ownerPrice: true as const } : {}),
+      ...(p.ownerPriceOnly ? { ownerPriceOnly: true as const } : {}),
     });
   });
   return out;
@@ -921,6 +924,7 @@ export function publishOwnerImport(
     const variants = variantNamesFromJson(f.row.variant_names_json);
     if (variants) entry.variants = variants;
     else delete entry.variants;
+    delete entry.ownerPriceOnly; // the owner now confirms the product itself (T19b)
     if (keepBasePrice) {
       // base.price / base.priceUnit stay as the owner had them.
     } else {
@@ -972,6 +976,16 @@ export function publishOwnerImport(
       }
       const markPublished = db.prepare(`UPDATE product_import_candidates SET status = 'published', published_at = ? WHERE id = ?`);
       for (const t of toPublish) markPublished.run(nowIso, t.id);
+      // T19b: a price set in «Varer» gave the catalog row source 'owner' (with a
+      // confirmation time; a B1 «Legg til vare» row has none), which the sync
+      // never replaces. Published from the website, the row follows the import
+      // again, so the sync below writes its source and link back.
+      const release = db.prepare(
+        `UPDATE products SET source = 'owner_import'
+          WHERE agent_id = ? AND name_norm = ? AND source = 'owner' AND owner_confirmed_at IS NOT NULL
+            AND availability_source IS NOT 'admin_producer_confirmed'`,
+      );
+      for (const t of toPublish) release.run(agentId, t.key);
       const markRejected = db.prepare(`UPDATE product_import_candidates SET status = 'rejected', reject_reason = ? WHERE id = ?`);
       for (const r of rejected) markRejected.run(r.reason, r.id);
       // Removed products' catalog rows (the sync never deletes): as the

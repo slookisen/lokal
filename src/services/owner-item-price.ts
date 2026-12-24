@@ -7,12 +7,14 @@
 // (agent_knowledge.products) has the product, that one entry. The row gets
 // source 'owner', so scraped input never takes the price back (product-
 // catalog-sync keepOwnerPrice); the entry gets `ownerPriceAt`, so the weekly
-// website update leaves its price and unit alone (auto-sync planAutoSync).
+// website update leaves its price and unit alone (auto-sync planAutoSync). A
+// product the owner had not confirmed before also gets `ownerPriceOnly`: that
+// update does not set it out of stock or count it as missing (T19b).
 // Never a stock statement: the availability columns are not written.
 
 import { getDb } from "../database/init";
 import { orderabilityReasons } from "./cart-service";
-import { knowledgeService, stampProductSources, type ProductInfo } from "./knowledge-service";
+import { OWNER_PRODUCT_SOURCES, knowledgeService, stampProductSources, type ProductInfo } from "./knowledge-service";
 import {
   NOT_CONFIRMABLE, auditOwnerProductChange, invalidFields, ownerOrderabilityPortalEnabledFor, parseOwnerPrice, readOwnerProductRows,
   type OwnerProductField,
@@ -79,6 +81,7 @@ export function setOwnerProductPrice(
       const entry: ProductInfo = {
         ...base, name: cur.name, price: ownerPriceText(price, unit), priceUnit: "kr", source: "owner_manual", ownerPriceAt: nowIso,
       };
+      if (!(OWNER_PRODUCT_SOURCES as readonly unknown[]).includes(base.source)) entry.ownerPriceOnly = true;
       list[cur.index] = stampProductSources([entry], true, nowIso)[0];
       knowledgeService.upsertKnowledge(agentId, { products: list, dataSource: "owner" }, { ownerPath: true, preStampedProducts: true, verbatimProducts: true });
       knowledgeService.setCuratedFieldLock(agentId, "products", { locked_at: nowIso, by: "owner", request_summary: "eier endret pris i «Varer»" });

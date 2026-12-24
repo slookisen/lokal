@@ -140,6 +140,11 @@ export const OWNER_ITEMS_INVENTED_TEXT_NB = {
   /** Followed by the field's own error text. */
   priceNotSaved: "Prisen ble ikke lagret.",
   cannotSetPrice: "Denne varen kan ikke prises her.",
+  // ── T19b (remove a product; under «Mer», closed until the owner opens it) ──
+  removeItem: "Fjern vare",
+  removeExplain: "Varen fjernes fra profilen din, og kundene kan ikke bestille den lenger. Bestillinger du allerede har fått, endres ikke. Vil du ha den tilbake, må du legge den til på nytt.",
+  removeConfirm: "Ja, fjern varen",
+  removed: "Varen er fjernet.",
   /** Field errors the B1 texts (OWNER_PRODUCT_FIELD_TEXT_NB) do not cover. */
   fieldErrors: {
     category: "Kategori er for lang (maks 40 tegn).",

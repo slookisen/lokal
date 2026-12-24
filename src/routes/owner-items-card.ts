@@ -18,6 +18,9 @@
 //   «Endre pris» / «Legg inn pris» (T19a, only with OWNER_ITEMS_EDIT_ENABLED)
 //                           POST /eier/:id/varer/:productId/pris
 //                           → 303 …?status=vare_pris_…&ved=vare-<id>#vare-<id>
+//   «Fjern vare» (T19b, same flag; a closed <details> under «Mer»)
+//                           POST /eier/:id/varer/:productId/fjern
+//                           → 303 …?status=vare_fjernet#bestillbare-varer
 //   «Legg til vare» (V1b: a closed <details> with Navn, Pris, Enhet, Kategori,
 //   «Varen er på lager nå», «Er varen ferdigpakket?» and the food fields)
 //                           POST /eier/:id/varer/ny → 303 to the new row; on a
@@ -161,7 +164,7 @@ export interface OwnerItemsSectionInput {
   addForm?: OwnerItemsAddFormState | null;
   /** T15c: the card stands on the Varer page — its forms say so (tilbake=varer). */
   returnTo?: "varer" | null;
-  /** T19a: ownerItemsEditEnabledFor() — «Endre pris» / «Legg inn pris» on each row. */
+  /** T19a: ownerItemsEditEnabledFor() — «Endre pris» / «Legg inn pris» and «Fjern vare» on each row. */
   priceEdit?: boolean;
 }
 
@@ -252,7 +255,7 @@ export function renderOwnerItemsSection(input: OwnerItemsSectionInput): string {
   const cardMessage = msg && !rowMessageId ? alertHtml(msg) : "";
   const back = ownerItemsReturnInput(input.returnTo);
 
-  const rowForm = (productId: string, path: "bekreft" | "utsolgt", label: string, cls: string) =>
+  const rowForm = (productId: string, path: "bekreft" | "utsolgt" | "fjern", label: string, cls: string) =>
     `<form method="post" action="/eier/${id}/varer/${esc(encodeURIComponent(productId))}/${path}" style="margin:6px 0 0;">${back}
             <button type="submit" class="ep-btn ${cls}">${esc(label)}</button>
           </form>`;
@@ -280,11 +283,18 @@ export function renderOwnerItemsSection(input: OwnerItemsSectionInput): string {
     const price = canEdit && input.priceEdit && view.group !== "not_here" ? priceForm(row) : "";
     const priceInMore = row.price_nok == null ? "" : price;
     const priceDirect = row.price_nok == null ? price : "";
-    const more = canEdit && (view.more.length || priceInMore)
+    const X = OWNER_ITEMS_INVENTED_TEXT_NB;
+    const remove = canEdit && input.priceEdit
+      ? `<details class="ep-item-remove" data-item-remove="1" style="margin:6px 0 0;"><summary style="line-height:44px;cursor:pointer;">${esc(X.removeItem)}</summary>
+            <p style="margin:0;">${esc(X.removeExplain)}</p>
+            ${rowForm(row.id, "fjern", X.removeConfirm, "ep-btn-secondary")}
+          </details>`
+      : "";
+    const more = canEdit && (view.more.length || priceInMore || remove)
       ? `<details class="ep-item-more" style="margin:6px 0 0;"><summary>${esc(T.more)}</summary>
             ${view.more.map((m) => m === "mark_sold_out"
               ? rowForm(row.id, "utsolgt", T.moreMarkSoldOut, "ep-btn-secondary")
-              : confirmForm(row.id, T.moreConfirmNow, "ep-btn-secondary")).join("")}${priceInMore}
+              : confirmForm(row.id, T.moreConfirmNow, "ep-btn-secondary")).join("")}${priceInMore}${remove}
           </details>`
       : "";
     const rowMsg = rowMessageId === row.id && msg ? alertHtml(msg) : "";

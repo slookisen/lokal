@@ -43,6 +43,7 @@ import {
   type OrderabilityRow,
 } from "./cart-service";
 import { setProducerAvailabilityByProductId } from "./supply-graph";
+import { notRemovedSql } from "./removed-products";
 import { validateProducerList } from "../routes/marketplace-catalog";
 import { normalizeName } from "./product-catalog-sync";
 import { ownerFeatureAccess } from "../owner-features/feature-tiers";
@@ -94,7 +95,7 @@ function readRows(db: any, agentId: string): ProductRow[] {
   return db
     .prepare(
       `SELECT id, agent_id, name, description, category, price_nok, unit, availability, availability_updated_at, availability_source
-         FROM products WHERE agent_id = ? ORDER BY name COLLATE NOCASE, id`,
+         FROM products WHERE agent_id = ? AND ${notRemovedSql()} ORDER BY name COLLATE NOCASE, id`,
     )
     .all(agentId) as ProductRow[];
 }
