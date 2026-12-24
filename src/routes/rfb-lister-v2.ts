@@ -238,8 +238,9 @@ export function listSearchForm(f: ListSearchForm): string {
 /** Added after the shell's own styles, on these pages only. */
 export const rfbListerV2Css = (): string => nyeForsiderCss() + kartkortCss() + LISTE_CSS;
 
+/* --kant: the site's own margin, reckoned from a column that is half the window. */
 const LISTE_CSS = `
-  .li2 { --blad: #2D5016; --blekk: #16280f; --dus: #46553e; --strek: #d9d8c6; }
+  .li2 { --kant: max(24px, calc((200% - 1280px) / 2)); --blad: #2D5016; --blekk: #16280f; --dus: #46553e; --strek: #d9d8c6; }
   .li2-delt { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); min-height: 100vh; }
   .li2-side { position: relative; min-width: 0; display: flex; flex-direction: column; }
   .li2-kart { position: sticky; top: 0; height: 100vh; height: 100svh; }
