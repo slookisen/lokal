@@ -151,6 +151,8 @@ export async function runRfbForhandsvisningTests(opts: { log?: boolean } = {}): 
     const points = await get("/api/kart/rfb", mine);
     ok(points.status === 200 && (await get("/api/kart/rfb")).status === 404, "h3c: the map's points answer in the preview only", points.status);
     ok((await get("/api/kart/rfb/sok?q=ost", mine)).status === 200 && (await get("/api/kart/rfb/sok?q=ost")).status === 404, "h3d: and the map's search");
+    // Nobody has the id «ukjent»: the card's own answer says so, and outside the preview there is no such address.
+    ok((await get("/api/kart/rfb/kort/ukjent", mine)).body.includes("no_card") && (await get("/api/kart/rfb/kort/ukjent")).body === "not found", "h3l: and what the card of a light says");
     ok([a, c, points].every((r) => r.headers["cache-control"] === "private, no-store" && r.headers["x-robots-tag"] === "noindex"), "h3e: not stored and not indexed", [a, c, points].map((r) => r.headers["cache-control"]));
     ok(!b.headers["x-robots-tag"] && b.headers["cache-control"] !== "private, no-store", "h3f: the open pages' headers are untouched");
     ok((await get("/en", mine)).body === (await get("/en")).body, "h3g: the English front page is the same");

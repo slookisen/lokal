@@ -32,7 +32,7 @@ const KEY = /^[A-Za-z0-9_-]{32,}$/;
 const DAYS = 14;
 
 /** The two pages, and what the map on them fetches. */
-const COVERED = /^\/(?:for-produsenter|api\/kart\/rfb(?:\/sok)?|kart3d\/[^/]+)?$/;
+const COVERED = /^\/(?:for-produsenter|api\/kart\/rfb(?:\/sok|\/kort\/[^/]+)?|kart3d\/[^/]+)?$/;
 
 /** On the two pages while they are previewed, so nobody takes the preview for the open site. Never sent to others. */
 export const RFB_PREVIEW_BADGE = `
