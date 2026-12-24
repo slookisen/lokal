@@ -3,6 +3,7 @@ import { isAnalyticsRollupReadEnabled, rollupBoundaryDateOn, type RollupRawTable
 import { ensureTrafficHistoryForDaySync } from "./traffic-history";
 import { notBotSearchSql } from "./search-stats-compute";
 import { aiAgentTokenCaseSql } from "./traffic-classifier";
+import { assertDbNotBeingRead } from "./db-read-lock";
 import fs from "fs";
 
 export interface RetentionResult {
@@ -711,6 +712,7 @@ export function pruneRunLedger(
  */
 export function runVacuum(dbPath: string): { sizeBefore: string; sizeAfter: string; freedMb: string } {
   const db = getDb();
+  assertDbNotBeingRead(db);
 
   let sizeBefore = 0;
   try { sizeBefore = fs.statSync(dbPath).size; } catch { /* file not found */ }

@@ -40,6 +40,7 @@ import { readPersistedEventLoopEvents, getEventLoopPersistStats, MAX_SINCE_HOURS
 import { getOffThreadStatsState } from "../services/offthread-stats";
 import { getInstalledClientIpSnapshot } from "../middleware/client-ip";
 import { MEMORY_LIMIT_MB } from "../services/memory-thresholds";
+import { assertDbNotBeingRead } from "../services/db-read-lock";
 import {
   isRollupTableName,
   getRollupTableColumns,
@@ -1378,6 +1379,7 @@ async function runVacuumJob(jobId: string): Promise<void> {
     await yieldToEventLoop();
 
     // Terminal step — unavoidably blocking, see doc comment above.
+    assertDbNotBeingRead(db);
     db.pragma("wal_checkpoint(TRUNCATE)");
     db.exec("VACUUM");
 

@@ -33,6 +33,7 @@ import {
   type HumanReferralPattern,
 } from "./human-referrals";
 import { deleteOldReports } from "./rfb-sidemaaling";
+import { assertDbNotBeingRead, truncateWal } from "./db-read-lock";
 
 // Moved to human-referrals.ts (pure, worker-safe); re-exported so every
 // existing import from analytics-service keeps working.
@@ -967,7 +968,7 @@ export class AnalyticsService {
     try { deleteOldReports(getDb()); } catch (err) { console.error("[analytics] old page reports not deleted:", err); }
 
     // Reclaim WAL space — mirrors the /ops/prune route.
-    try { getDb().pragma("wal_checkpoint(TRUNCATE)"); } catch { /* non-fatal */ }
+    try { truncateWal(getDb()); } catch { /* non-fatal */ }
 
     return this.autoPruneResult(ctx, pvResult, qResult, avResult, mcpCallsResult);
   }
@@ -1079,6 +1080,7 @@ export class AnalyticsService {
     let sizeBefore = 0;
     try { sizeBefore = fs.statSync(dbPath).size; } catch { /* ok */ }
 
+    assertDbNotBeingRead(db);
     try { db.pragma("wal_checkpoint(TRUNCATE)"); } catch { /* non-fatal */ }
     db.exec("VACUUM");
 

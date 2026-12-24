@@ -115,6 +115,7 @@ const REQUIRED = [
   "kart3d/ut/manifest.json",
   "services/offthread-stats-worker.js",
   "services/offsite-backup-worker.js",
+  "services/offsite-backup-stream.js",
 ];
 const missing = REQUIRED.filter((rel) => !fs.existsSync(path.join(dist, rel)));
 if (missing.length > 0) fail(`missing in dist/: ${missing.join(", ")}`);
