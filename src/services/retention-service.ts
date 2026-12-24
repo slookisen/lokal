@@ -113,7 +113,12 @@ interface PruneSpec {
    * prune there, like a failed rollup (nothing of that day is deleted).
    */
   beforeDay?: (db: Db, lo: string, hi: string) => void;
-  /** Runs first in a real (not dry) pass; returns rows deleted. */
+  /** Runs once, first in a real (not dry) pass, with the first day that is kept. */
+  start?: (db: Db, cutoffDay: string) => void;
+  /**
+   * Runs first in a real pass and again right before each day's rollup, in the
+   * same synchronous step; returns rows deleted.
+   */
   before?: (db: Db) => Generator<void, number, void>;
 }
 
@@ -171,10 +176,14 @@ function* pruneTableSteps(
   let totalRolledUp = 0;
   let totalDeleted = 0;
   let daysProcessed = 0;
+  const cutoffDate = new Date();
+  cutoffDate.setDate(cutoffDate.getDate() - windowDays);
+  const cutoffStr = cutoffDate.toISOString().slice(0, 10); // YYYY-MM-DD
 
   // Finish an interrupted earlier run first (rows already rolled up, delete pending).
   if (!dryRun) {
     ensureMarkerTable(db);
+    spec.start?.(db, cutoffStr);
     if (spec.before) totalDeleted += yield* spec.before(db);
     const pending = readMarker(db, table);
     if (pending) {
@@ -190,10 +199,6 @@ function* pruneTableSteps(
     `SELECT substr(MIN(created_at), 1, 10) as d FROM ${table}`
   ).get() as { d: string | null })?.d;
   if (!oldest) return { rowsRolledUp: 0, rowsDeleted: totalDeleted, daysProcessed: 0 };
-
-  const cutoffDate = new Date();
-  cutoffDate.setDate(cutoffDate.getDate() - windowDays);
-  const cutoffStr = cutoffDate.toISOString().slice(0, 10); // YYYY-MM-DD
 
   if (oldest >= cutoffStr) {
     // All rows are within the retention window — nothing to do
@@ -235,6 +240,7 @@ function* pruneTableSteps(
         const lo = bounds[i];
         const hi = bounds[i + 1];
         spec.beforeDay?.(db, lo, hi);
+        if (spec.before) totalDeleted += yield* spec.before(db);
         const rows = (countCapped.get(lo, hi, chunk + 1) as { c: number }).c;
         if (rows <= chunk) {
           // Small day: rollup + delete atomically (the pre-chunking invariant).
@@ -386,13 +392,16 @@ const PAGE_VIEWS_SPEC: PruneSpec = {
   beforeDay: (db, lo) => {
     ensureTrafficHistoryForDaySync(db, lo);
   },
-  // The bot sums serve windows inside the raw retention only; the day leaves it here.
-  rollupSql: (db) => [
-    ...pageViewRollupSql(db),
-    ...["page_view_bot_client_daily", "page_view_bot_page_daily"].filter((t) => hasTable(db, t))
-      .map((t) => `DELETE FROM ${t} WHERE day >= ? AND day < ?`),
-  ],
-  // A half-deleted bot day is already summed: finish it before anything is rolled up.
+  rollupSql: (db) => pageViewRollupSql(db),
+  // The bot sums (IP hash + user agent) never outlive the raw retention, whether
+  // or not the day still has raw rows.
+  start: (db, cutoffDay) => {
+    for (const t of ["page_view_bot_client_daily", "page_view_bot_page_daily"]) {
+      if (hasTable(db, t)) db.prepare(`DELETE FROM ${t} WHERE day < ?`).run(cutoffDay);
+    }
+  },
+  // A half-deleted bot day is already summed: finish it before anything is rolled
+  // up. Checked per day, so an overlap with the bot prune cannot sum a day twice.
   before: (db) => finishPendingBotDelete(db),
 };
 

@@ -163,10 +163,7 @@ export function* pruneBotViewsSteps(db: Db, opts: BotPruneOpts): Generator<void,
   registerBotRowFunction(db);
   out.rowsDeleted += yield* finishPendingBotDelete(db, opts.chunkSize);
   if (days >= getRetentionWindowDays()) return { ...out, stopped: "disabled (bot limit = full window)" };
-  // A day the full prune has rolled up but not deleted yet must not be rolled up again.
-  if (db.prepare("SELECT 1 FROM boot_job_state WHERE job = ?").get(FULL_PRUNE_PENDING_JOB)) {
-    return { ...out, stopped: "full prune not finished" };
-  }
+  const fullPrunePending = db.prepare("SELECT 1 FROM boot_job_state WHERE job = ?");
   const oldest = (db.prepare("SELECT substr(MIN(created_at), 1, 10) AS d FROM analytics_page_views WHERE created_at >= '1970'").get() as { d: string | null }).d;
   if (!oldest || !isDay(oldest)) return out;
   const setState = db.prepare(`INSERT INTO boot_job_state (job, last_completed_at) VALUES (?, ?)
@@ -177,6 +174,9 @@ export function* pruneBotViewsSteps(db: Db, opts: BotPruneOpts): Generator<void,
   for (; day < cutoff; day = addDays(day, 1)) {
     if (out.daysPruned >= (opts.maxDays ?? BOT_PRUNE_MAX_DAYS_PER_RUN)) return { ...out, stopped: "day cap reached" };
     const next = addDays(day, 1);
+    // A day the full prune has rolled up but not deleted yet must not be rolled up
+    // again. Checked per day, in the same synchronous step as the transaction.
+    if (fullPrunePending.get(FULL_PRUNE_PENDING_JOB)) return { ...out, stopped: "full prune not finished" };
     ensureTrafficHistoryForDaySync(db, day, opts.nowMs);
     const missing = missingHistory(db, day);
     if (missing) return { ...out, stopped: missing };

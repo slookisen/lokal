@@ -12,11 +12,11 @@ import { computeTrafficReport, type TrafficReport } from "./traffic-report";
 import { computeUmbrellaTraffic } from "./admin-stats-compute";
 import { computeTrafficStats } from "./traffic-stats-compute";
 import { computeHistoryView, firstCompleteRawDay, planHistoryItems } from "./traffic-history-compute";
-import { readStoredHistoryRows, runTrafficHistoryJob } from "./traffic-history";
+import { ensureTrafficHistoryForDaySync, readStoredHistoryRows, runTrafficHistoryJob } from "./traffic-history";
 import { computeAgentStats } from "./agent-stats-compute";
 import { cutoffIsoFor, readPathViewGroups } from "./owner-stats-service";
 import { getPrunedPageViewCount } from "./analytics-rollup-reads";
-import { pageViewRollupSql, rollupAndPrunePageViews } from "./retention-service";
+import { pageViewRollupSql, rollupAndPrunePageViews, rollupAndPrunePageViewsAsync } from "./retention-service";
 import { clientClassForUA } from "./traffic-classifier";
 import { getBotRetentionDays, isPrunableBotRow, readBotDeletePending, readBotFloor } from "./bot-view-retention";
 import {
@@ -83,6 +83,10 @@ export async function runBotViewPruneTests(opts: { log?: boolean } = {}): Promis
       add(d, "13:00:00", "f1", UA.facebook, "/", { site: "rfb" });
       add(d, "13:10:00", "f1", UA.facebook, "/", { site: "experiences" });
       add(d, "13:20:00", "f1", UA.facebook, "/a", { site: "rfb" });
+      // Two visits on one site joined to one by a view on another.
+      add(d, "20:00:00", "f2", UA.facebook, "/", { site: "rfb" });
+      add(d, "20:25:00", "f2", UA.facebook, "/", { site: "dental" });
+      add(d, "20:50:00", "f2", UA.facebook, "/b", { site: "rfb" });
       // A visit that runs over midnight.
       add(d, "00:05:00", "o1", UA.odd, "/natt"); add(d, "23:50:00", "o1", UA.odd, "/natt");
       add(d, "14:00:00", `p${d}`, UA.person, "/produsent/gard-1", { ref: "https://www.google.com/" });
@@ -99,7 +103,7 @@ export async function runBotViewPruneTests(opts: { log?: boolean } = {}): Promis
       db.prepare("INSERT INTO agent_affiliations (producer_id, umbrella_id, status, source) VALUES ('gard1', 'nett', 'active', 'admin')").run();
     }
   };
-  /** Everything the readers show, without the two fields that are null for summed bot days. */
+  /** Everything the readers show, without the two fields that are null for summed bot days and the raw UA samples. */
   const strip = (r: TrafficReport) => ({
     ...r,
     otherUaSamples: undefined,
@@ -186,6 +190,18 @@ export async function runBotViewPruneTests(opts: { log?: boolean } = {}): Promis
     db.exec("UPDATE traffic_history SET version = 1");
     ok(planHistoryItems(db, readStoredHistoryRows(db), now).every((i) => i.start >= dayStr(30)), "history: older periods are not redone after a version bump");
 
+    db.exec("UPDATE traffic_history SET summary = 'keep' WHERE period = 'day'");
+    ensureTrafficHistoryForDaySync(db, dayStr(45), now);
+    eq((db.prepare("SELECT COUNT(*) AS c FROM traffic_history WHERE period = 'day' AND period_start = ? AND summary = 'keep'").get(dayStr(45)) as any).c, 4, "history: the full prune does not redo a day that has lost its bot rows");
+
+    // ── A window that starts inside a day: the whole first day for bots, exact for people ──
+    const noon = now + 12 * 3600_000;
+    const oldDb = open(); seed(oldDb);
+    const [mid, midOld] = [computeTrafficReport(db, 1440, undefined, noon), computeTrafficReport(oldDb, 1440, undefined, noon)];
+    eq([mid.groups.human, mid.groups.ai_search], [midOld.groups.human, midOld.groups.ai_search], "mid-day start: people and AI search are exact");
+    const firstDayBots = (oldDb.prepare("SELECT COUNT(*) AS c FROM analytics_page_views WHERE created_at < ? AND client_class = 'ai_crawler' AND created_at <= ?").get(`${dayStr(59)} 00:00:00`, `${dayStr(60)} 12:00:00`) as any).c;
+    eq(mid.groups.ai_crawler.views - midOld.groups.ai_crawler.views, firstDayBots, "mid-day start: bots get the start of the first day, nothing else");
+
     // ── page_view_daily blend: raw + rolled-up bots = every row that is not the owner's ──
     const cutoff = `${dayStr(60)} 00:00:00`;
     const raw = (db.prepare("SELECT COUNT(*) AS c FROM analytics_page_views WHERE created_at > ? AND is_owner = 0").get(cutoff) as any).c;
@@ -216,12 +232,47 @@ export async function runBotViewPruneTests(opts: { log?: boolean } = {}): Promis
     db.prepare("INSERT INTO boot_job_state (job, last_completed_at) VALUES ('retention-rolled-delete-pending:analytics_page_views', 'x|y')").run();
     eq(run(db)?.stopped, "full prune not finished", "waits for a half-finished full prune");
 
+    // …also when the full prune gets there after the bot prune has started.
+    db = open(); seed(db);
+    await runTrafficHistoryJob({ db, nowMs: now });
+    const mid2 = pruneBotViewsSteps(db, { nowMs: now, maxDays: 100, chunkSize: 100_000, rollupSql: pageViewRollupSql as any });
+    mid2.next();
+    db.prepare("INSERT INTO boot_job_state (job, last_completed_at) VALUES ('retention-rolled-delete-pending:analytics_page_views', 'x|y')").run();
+    let last = mid2.next();
+    while (!last.done) last = mid2.next();
+    eq([(last.value as BotPruneResult).daysPruned, (last.value as BotPruneResult).stopped], [1, "full prune not finished"], "stops at the next day when the full prune is half-finished");
+
+    // ── The two prunes at the same time, from every offset: no day is summed twice ──
+    for (let offset = 0; offset < 24; offset++) {
+      db = open(); seed(db);
+      await runTrafficHistoryJob({ db, nowMs: now });
+      const step = (fn: () => { done?: boolean }) => fn().done === true;
+      const bot = pruneBotViewsSteps(db, { nowMs: now, maxDays: 100, chunkSize: 7, rollupSql: pageViewRollupSql as any });
+      let fullDone = false;
+      const full = rollupAndPrunePageViewsAsync(50, 7, false, { chunkSize: 7 }).then(() => { fullDone = true; });
+      for (let i = 0; i < offset; i++) await new Promise<void>((r) => setImmediate(r));
+      let botDone = false;
+      while (!fullDone || !botDone) { if (!botDone) botDone = step(() => bot.next()); await new Promise<void>((r) => setImmediate(r)); }
+      await full;
+      rollupAndPrunePageViews(7, 7);
+      const same = JSON.stringify(rollups(db)) === JSON.stringify(b);
+      if (!same || offset === 23) ok(same, `both prunes at once (offset ${offset}): sums are right`);
+      db.close();
+    }
+
+    // ── The sums never outlive the full window, also for a day with no raw rows left ──
+    db = open(); seed(db);
+    db.prepare("INSERT INTO page_view_bot_client_daily (day, vertical_id, session_id, views, visits, first_at, last_at) VALUES (?, 'rfb', 'x:y', 1, 1, '', '')").run(dayStr(80));
+    rollupAndPrunePageViews(60, 7);
+    eq((db.prepare("SELECT COUNT(*) AS c FROM page_view_bot_client_daily WHERE day = ?").get(dayStr(80)) as any).c, 0, "bot sums of a day without raw rows are deleted too");
+
     // ── When it runs ──
     const at = (hm: string) => new Date(`2026-12-25T${hm}:00Z`);
     eq(["03:59", "04:00", "06:44", "06:45", "07:30"].map((t) => inBotPruneWindow(at(t))), [false, true, true, false, false], "window: 04:00-06:45 UTC");
     const good = { configured: true, running: null, lastSuccessAt: { rfb: "2026-12-25T04:09:00Z" } };
     ok(shouldRunBotPrune(at("04:30"), good), "runs after tonight's backup");
     ok(!shouldRunBotPrune(at("04:30"), { ...good, lastSuccessAt: { rfb: "2026-12-24T04:09:00Z", dental: "2026-12-25T04:09:00Z" } }), "waits: last rfb backup is yesterday's");
+    ok(!shouldRunBotPrune(at("04:30"), { ...good, lastSuccessAt: { rfb: "2026-12-25T03:59:00Z" } }), "waits: a copy from before 04:00 is not tonight's");
     ok(!shouldRunBotPrune(at("04:30"), { ...good, lastSuccessAt: null }), "waits: no backup known");
     ok(!shouldRunBotPrune(at("04:30"), { ...good, running: "backup" }), "waits: a backup is running");
     ok(!shouldRunBotPrune(at("04:30"), { ...good, configured: false }), "waits: backup not configured");
