@@ -111,6 +111,7 @@ import {
   listCategories,
   getPublishedExperienceBySlug,
   getProviderById,
+  bookingHoursOf,
   getRelatedPublishedExperiences,
   listPublishedExperienceSlugs,
   countPublishedExperiences,
@@ -7732,8 +7733,9 @@ router.post(
     // (?error=outside_hours&hours=…) and the guest resubmits via the visible
     // form fields with a different time. The hard past/too-far-ahead bounds
     // check is unconditional either way (?error=slot_bounds).
+    const hoursOf = bookingHoursOf(provider.id);
     const slotCheck = checkBookingSlotAllowed(
-      { opening_hours_text: provider.opening_hours_text },
+      hoursOf,
       { slot_at: normaliseBookingSlotInput(parsed.data.slot_at) },
     );
     if (!slotCheck.ok) {
@@ -7778,7 +7780,7 @@ router.post(
     // Fire-and-forget producer notification — the gate above already
     // confirmed dispatch is on and this provider is booking_live. Always
     // attach the provider's stated opening_hours_text (slice 1) when non-blank.
-    sendProducerNotification(booking, provider.epost, provider.opening_hours_text).catch((e) =>
+    sendProducerNotification(booking, provider.epost, hoursOf.opening_hours_text).catch((e) =>
       console.error("[gardssalg-book] producer notification failed", booking.booking_ref, e),
     );
 

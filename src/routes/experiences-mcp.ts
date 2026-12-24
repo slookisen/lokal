@@ -77,6 +77,7 @@ import {
   searchGardssalgProviders,
   countGardssalgProviders,
   getProviderById,
+  bookingHoursOf,
   unfilterableDiscoverFields,
   type DiscoverFilter,
   type GardssalgSearchFilter,
@@ -1378,7 +1379,7 @@ export async function runBookGardssalg(
     // confirm_outside_hours:true if it still wants that time) when the
     // slot falls outside the provider's stated opening_hours_text.
     const slotCheck = checkBookingSlotAllowed(
-      { opening_hours_text: provider?.opening_hours_text ?? null },
+      bookingHoursOf(parsed.data.provider_id),
       { slot_at: normaliseBookingSlotInput(parsed.data.slot_at), confirm_outside_hours: parsed.data.confirm_outside_hours },
     );
     if (!slotCheck.ok) {

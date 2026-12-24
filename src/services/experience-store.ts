@@ -860,6 +860,21 @@ export function getProviderById(id: string): Record<string, unknown> | null {
   );
 }
 
+/**
+ * A provider's opening hours for checkBookingSlotAllowed(): the stored text for
+ * the check itself, and the public one (no unverified organic claim) for the
+ * answer to the guest. Checking the public text would lose the warning when a
+ * sentence with the hours in it is withheld.
+ */
+export function bookingHoursOf(providerId: string): { opening_hours_text: string | null; public_opening_hours_text: string | null } {
+  const stored = getProviderById(providerId);
+  if (!stored) return { opening_hours_text: null, public_opening_hours_text: null };
+  return {
+    opening_hours_text: (stored.opening_hours_text as string | null) ?? null,
+    public_opening_hours_text: (publicProviderRow(stored, getDb(VERTICAL)).opening_hours_text as string | null) ?? null,
+  };
+}
+
 // `description` (dev-request 2026-10-16-opplevagent-indekserbarhet-og-
 // strukturdata, lokal#1092 review S3): the sitemap needs it for
 // shouldNoindexExperience() and reads it here, behind the publish gate, instead

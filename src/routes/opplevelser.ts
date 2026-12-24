@@ -332,6 +332,7 @@ import {
   // dev-request 2026-07-12-gardssalg-dark-launch-stop, slice 0 — need the
   // full provider row (booking_live + epost) to gate/dispatch bookings.
   getProviderById,
+  bookingHoursOf,
   // dev-request 2026-07-04-opplevagent-dedup-og-norske-titler, item 3
   // (detail completeness weave) — the SAME "published" gate the detail
   // page/`/discover` use, reused by the new catalog-wide coverage report
@@ -35494,7 +35495,7 @@ router.post("/book", async (req: Request, res: Response) => {
   // already set confirm_outside_hours:true. See checkBookingSlotAllowed()'s
   // own doc comment.
   const slotCheck = checkBookingSlotAllowed(
-    { opening_hours_text: providerBook?.opening_hours_text ?? null },
+    bookingHoursOf(parsed.data.provider_id),
     { slot_at: normaliseBookingSlotInput(parsed.data.slot_at), confirm_outside_hours: parsed.data.confirm_outside_hours },
   );
   if (!slotCheck.ok) {

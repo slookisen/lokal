@@ -139,6 +139,16 @@ export async function runExperienceOrganicPublicTests(opts: { log?: boolean } = 
     eq([gs(V).about_text, gs(V).products], [DESC, '["Ekte økologisk most","Pils"]'], "gårdssalg page, verified unchanged");
     eq([store.getPublishedProviderById(U)!.about_text, store.getPublishedProviderBySlug(`holtens-gard--${U.slice(0, 8)}`)!.about_text],
       ["Gården ligger i Stavern.", "Gården ligger i Stavern."], "tilbyder page");
+    const setHours = (t: string) => db.prepare("UPDATE experience_providers SET opening_hours_text = ?").run(t);
+    const hours = "Lørdag 10-14. Økologisk kafé på søndager.";
+    setHours(hours);
+    eq([gs(U).opening_hours_text, gs(V).opening_hours_text], ["Lørdag 10-14.", hours], "opening hours, unverified and verified");
+    eq([store.bookingHoursOf(U), store.bookingHoursOf(V), store.bookingHoursOf("none")].map((h) => [h.opening_hours_text, h.public_opening_hours_text]),
+      [[hours, "Lørdag 10-14."], [hours, hours], [null, null]], "booking: stored hours for the check, public ones for the answer");
+    setHours("Lørdag 10-14");
+    const small = { provider_id: U, meeting_point: "Økologisk gårdsbutikk", subcategory: "økologisk mat" };
+    eq([pub.publicExperienceRow(small, db), pub.publicExperienceRow({ ...small, provider_id: V }, db)],
+      [{ provider_id: U, meeting_point: "Gårdsbutikk", subcategory: null }, { ...small, provider_id: V }], "meeting point and subcategory");
     const phrase = { id: U, about_text: "Deltakerne lærer om lokal økologi og kultur. They have grown organically.", visit_text: null, opening_hours_text: null, products: null };
     eq(pub.publicProviderRow(phrase, db).about_text, phrase.about_text, "another meaning of the word stays");
     for (const t of ["Lokal økologi er tema.", "Fjordens økologi og dyreliv.", "Marin økologi og historie."]) {
