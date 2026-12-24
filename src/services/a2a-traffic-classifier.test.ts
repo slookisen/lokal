@@ -91,6 +91,8 @@ export const SPAM_SAMPLES: Array<{ label: string; text: string; ua?: string; exp
     text: "Hello from Example. We list and rate company AI agents at https://example.com/agents/directory, and yours is listed there. This is our one short test message: in one or two sentences, what can you help with?",
     expect: "spam",
   },
+  { label: "the term alone, with an address", text: "Join the leading AI agent directory: www.example.com", expect: "spam" },
+  { label: "agents ranked", text: "We rank MCP agents. Claim yours: https://example.com/x", expect: "spam" },
   { label: "unknown JSON object as text", text: '{"hello":"world","agent":"x"}', expect: "probe" },
 ];
 
@@ -106,7 +108,14 @@ export const NORMAL_QUERIES = [
   "cheese near Bergen",
   "fersk fisk i Tromsø",
   "Which local food agents or farms near Bergen sell cheese? I rate freshness highly.", // no web address
-  "Vi er en restaurant (https://example.no) og ser etter 20 kg lam", // an address, and nothing about agents
+  // Buyers with an address, and the words an advertiser also uses (review of lokal#1896, B2).
+  "Vi er en restaurant (https://example.no) og ser etter 20 kg lam",
+  "We are the buying agents for https://restaurantx.example. What is your rate for honey in Oslo?",
+  "I represent https://hotell.example. We work with several sourcing agents. Please send your price listing for cheese.",
+  "We found you listed on www.example.no. Do your agents take orders for organic eggs?",
+  "Find farms listed at https://example.no/ that sell honey, using multiple agents",
+  "List organic farms near Oslo for our AI agents at https://acme.example",
+  "What rate do your agents offer restaurants? See https://acme.example",
 ];
 
 export function runA2aTrafficClassifierTests(opts: { log?: boolean } = {}): TestSummary {
@@ -203,9 +212,20 @@ export function runA2aTrafficClassifierTests(opts: { log?: boolean } = {}): Test
     "allow-list: allowPii lets the caller redact instead of drop");
 
   // ── (f2) the public list of conversations ─────────────────────────────
-  for (const s of SPAM_SAMPLES) if (classifyA2aTraffic({ text: s.text }) !== "external") assertTrue(!isPublicQuestion(s.text), `public list: not ${s.label}`);
-  for (const t of ["Se www.example.com for tilbud", "Vi er en restaurant (https://example.no) og ser etter 20 kg lam"]) assertTrue(!isPublicQuestion(t), `public list: not a question with a web address (${t.slice(0, 20)})`);
-  for (const t of [...NORMAL_QUERIES.filter((q) => !/https?:/.test(q)), "", null, undefined, "egg til 91234567", "ping"]) assertTrue(isPublicQuestion(t), `public list: ${JSON.stringify(t)} stands`);
+  const address = /https?:|www\./;
+  for (const s of SPAM_SAMPLES) if (classifyA2aTraffic({ text: s.text, hasStructuredData: true }) !== "external") assertTrue(!isPublicQuestion(s.text), `public list: not ${s.label}`);
+  for (const t of ["Se www.example.com for tilbud", "Har gulrot.no gulrøtter?", "ost http://a@example.com/x", ...NORMAL_QUERIES.filter((q) => address.test(q))]) assertTrue(!isPublicQuestion(t), `public list: not a question with a web address (${t.slice(0, 20)})`);
+  for (const t of [...NORMAL_QUERIES.filter((q) => !address.test(q)), "", null, undefined, "egg til 91234567", "ping", "honning til ola@example.no", "Any lamb.No pork, please. Also egg.Me and my wife",
+    '{"categories":["honey"]}', '{"categories":["honey"],"maxPrice":100,"buyer":"Restaurant X"}']) assertTrue(isPublicQuestion(t), `public list: ${JSON.stringify(t)} stands`);
+  // Read for every row each time the list is, and nobody is asked who they are first: long nonsense must cost nothing.
+  for (const piece of ["a", "a-", "a.", "aa.", "w", "www", "@", "a@", "we list ", "we list ai agent", "agent-", "we ", "://", " "]) {
+    const long = piece.repeat(Math.ceil(100_000 / piece.length));
+    const from = process.hrtime.bigint();
+    isPublicQuestion(long);
+    isPublicQuestion(`${long} https://example.com`);
+    const ms = Number(process.hrtime.bigint() - from) / 1e6;
+    assertTrue(ms < 400, `public list: 100 000 characters of ${JSON.stringify(piece)} are read at once (${Math.round(ms)} ms)`);
+  }
 
   // ── (g) countable predicate ───────────────────────────────────────────
   assertEq(COUNTABLE_CONV_SQL, "COALESCE(is_internal,0)=0 AND COALESCE(traffic_class,'external')='external'",

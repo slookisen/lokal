@@ -73,8 +73,10 @@ export const A2A_TEXT_RULES: A2aTrafficRule[] = [
   { id: "utxo", cls: "spam", pattern: /\butxo\b/i },
   { id: "gas-sponsorship", cls: "spam", pattern: /\bgas\s+sponsorship\b/i },
   { id: "payment-rail", cls: "spam", pattern: /\bpayment\s+rail\b/i },
-  // A directory of AI agents that writes to every agent it lists, with its own address in the message (2026-12-24).
-  { id: "agent-directory", cls: "spam", pattern: /^(?=[\s\S]*(?:https?:\/\/|\bwww\.))(?=[\s\S]*\bagents\b)(?=[\s\S]*\b(?:directory|directories|leaderboard|marketplace|listed|listing|rate|rank)\b)/i },
+  // A directory of AI agents that writes to every agent it lists, with its own address in the message (2026-12-24):
+  // «We list and rate company AI agents at https://…». «We», the verb and «AI agents» in one sentence, or «agent
+  // directory» as one term. Buyers also write addresses, «our agents», «your rate» and «listed at»: that is no match.
+  { id: "agent-directory", cls: "spam", pattern: /^(?=[\s\S]*(?::\/\/|\bwww\.))[\s\S]*(?:\bwe\b[^.?!\n]{0,40}\b(?:list|rate|rank|index|review)\b[^.?!\n]{0,60}\b(?:AI|A2A|MCP)[ -]agents\b|\b(?:AI|A2A|MCP)?[ -]?agents?[ \/-](?:directory|registry|leaderboard)\b)/i },
   { id: "reply-single-word", cls: "probe", pattern: /reply with (?:the|a|one) single word/i },
   { id: "take-no-other-action", cls: "probe", pattern: /take no other action/i },
   { id: "liveness-check", cls: "probe", pattern: /\bliveness check\b/i },
@@ -193,13 +195,23 @@ const NO_INTENT_TERMS = new Set([
 ]);
 
 /**
+ * A web address in one word. The question may be 16 000 characters long and is read each time the list is, so this looks
+ * at two characters before the dot and never backtracks (URL_RE, for terms of at most 500 characters, does). The ending
+ * in small letters, so a full stop without a space after it («egg.Me and …») is none.
+ */
+const WEB_ADDRESS_RE = /:\/\/|\b[Ww]{3}\.|[A-Za-z0-9-]{2}\.(?:com|net|org|io|ai|xyz|cn|ru|app|dev|info|biz|co|me|top|site|online|no)\b/;
+
+/**
  * May this question stand in the public list of conversations (/samtaler, the front page, /api/conversations)? Not when
  * it is spam or a probe by today's rules, also when it was stored before the rule came, and not when it holds a web
- * address: nobody asking for food needs one, and it is what an advertiser wants shown. The conversation itself is kept,
- * and the producer and the admin see it as before. A conversation without a question stands.
+ * address: it is what an advertiser wants shown. An e-mail address is no web address; the list masks it. The conversation
+ * itself is kept, and the producer and the admin see it as before. A conversation without a question stands. A stored
+ * JSON object came as structured data (typed as text it was sorted out when it was written), so it is not judged as text.
  */
 export function isPublicQuestion(raw: string | null | undefined): boolean {
-  return !raw || (classifyA2aTraffic({ text: raw }) === "external" && !URL_RE.test(raw));
+  if (!raw) return true;
+  if (classifyA2aTraffic({ text: raw, hasStructuredData: true }) !== "external") return false;
+  return !raw.split(/\s+/).some((word) => (word.includes("@") ? word.includes("://") : WEB_ADDRESS_RE.test(word)));
 }
 
 /**

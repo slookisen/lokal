@@ -67,6 +67,7 @@ import { linkHeaders, markdownNegotiation } from "./middleware/agent-discovery";
 import { trackSelgerHtmlOpen } from "./middleware/analytics";
 import { claimBannerClickMiddleware } from "./services/claim-banner-clicks";
 import { langMiddleware } from "./i18n/middleware";
+import { localizedPath } from "./i18n/t";
 import { asPublicViewMiddleware } from "./middleware/as-public-view";
 import { analyticsService, shouldRunAutoPrune } from "./services/analytics-service";
 import { runPrivacyRetentionTick } from "./services/privacy-retention";
@@ -754,7 +755,7 @@ app.get(["/selger", "/selger.html"], claimBannerClickMiddleware(getDb));
 app.get(["/selger", "/selger.html"], serveSelgerWithFlags);
 // The first version of the site (src/public/app.html). It counted «0 agenter», and nothing links to it any more: somebody
 // with an old link was after the search. Before express.static, which would answer with the file.
-app.get(["/app", "/app.html"], (_req, res) => { res.redirect(301, "/sok"); });
+app.get(["/app", "/app.html"], (req, res) => { res.redirect(301, localizedPath("/sok", req.lang || "no")); });
 app.use(express.static(path.join(__dirname, "public"), { extensions: ["html"], redirect: false }));
 
 // ─── Rate-limited routes ─────────────────────────────────────
