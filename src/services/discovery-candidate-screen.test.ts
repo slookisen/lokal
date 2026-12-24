@@ -23,6 +23,7 @@
  *      counted and the run still completes
  *   s6 performance: 500 candidates against 5000 active profiles stay well
  *      bounded (generous CI bound) and the step yields between batches
+ *      (counted in rows per event-loop turn, not in time)
  *
  * Fresh in-memory DB per scenario (pinned + restored).
  * Standalone: npx tsx src/services/discovery-candidate-screen.test.ts
@@ -326,23 +327,39 @@ export async function runDiscoveryCandidateScreenTests(opts: { log?: boolean } =
       })();
       // One known name+place hit, so the benchmark also exercises the matching path.
       bm("perf-hit", "Produsent Gard 7 Mat", "Sted7", "https://ny-perf7.no", "2026-01-02T00:00:00.000Z");
-      let maxGap = 0;
-      let last = Date.now();
-      const timer = setInterval(() => {
-        const now = Date.now();
-        maxGap = Math.max(maxGap, now - last);
-        last = now;
-      }, 5);
+      // The yield check counts rows, not time: a wall-clock gap went red on a
+      // slow runner (lokal#1891: 1287 ms where 1000 ms was allowed, 81 ms
+      // locally). On every event-loop turn, how many rows were stamped since
+      // the previous turn?
+      const stamped = () => (db.prepare(`SELECT COUNT(*) AS n FROM discovery_candidate_screen`).get() as { n: number }).n;
+      svc.ensureDiscoveryCandidateScreenTable(db);
+      const perTurn: number[] = [];
+      let seen = stamped();
+      const countTurn = () => {
+        const n = stamped();
+        if (n > seen) perTurn.push(n - seen);
+        seen = n;
+      };
+      let watching = true;
+      const watch = () => {
+        if (!watching) return;
+        countTurn();
+        setImmediate(watch);
+      };
+      setImmediate(watch);
       const t0 = Date.now();
       const r = await svc.runDiscoveryPrescreen(db, { cap: 501, now: new Date("2026-11-30T00:20:00Z") });
       const ms = Date.now() - t0;
-      clearInterval(timer);
+      watching = false;
+      countTurn(); // the last batch
       const hit = db.prepare(`SELECT screen_status, screen_match_agent_id FROM discovery_candidate_screen WHERE candidate_key = 'perf-hit'`).get();
       assertEq([r.screened, r.klar, r.dublett, hit], [501, 500, 1, { screen_status: "dublett", screen_match_agent_id: "perf-7" }], "s6: 501 candidates screened against 5000 profiles, one name+place hit");
-      if (log) console.log(`  [s6] prescreen 501 × 5000: ${ms} ms, longest timer gap ${maxGap} ms`);
+      if (log) console.log(`  [s6] prescreen 501 × 5000: ${ms} ms, rows per event-loop turn ${perTurn.join("/")}`);
       // Generous CI bounds: was ~14 s on a dev box before the place-grouped index.
       assertEq(ms < 4000, true, `s6: screening 500 candidates against 5000 profiles stays well bounded (${ms} ms < 4000 ms)`);
-      assertEq(maxGap < 1000, true, `s6: the step yields to the event loop between batches (longest gap ${maxGap} ms < 1000 ms)`);
+      const MOST_ROWS = 50; // the step yields every 25 rows; fixed here so that a raised constant is caught too
+      const most = Math.max(...perTurn);
+      assertEq([perTurn.reduce((x, y) => x + y, 0), most <= MOST_ROWS], [501, true], `s6: the step yields to the event loop between batches (at most ${most} of 501 rows in one turn, ${MOST_ROWS} allowed)`);
       const t1 = Date.now();
       const l = await svc.listDiscoveryReadyCandidates(db, 500);
       const lms = Date.now() - t1;
