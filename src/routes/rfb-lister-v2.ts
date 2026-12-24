@@ -17,6 +17,7 @@
  */
 import { kart3dEntryUrl } from "../services/rfb-kart-filer";
 import { mapPointsAnswer } from "../services/rfb-kart";
+import { MAT_CATEGORIES } from "../services/rfb-mat-landing";
 import { serializeJsonForScript } from "../services/safe-script-json";
 import { groundUrl } from "../services/rfb-terreng";
 import { RFB_KART_POINTS_PATH, RFB_KART_SEARCH_PATH } from "./rfb-kart";
@@ -58,6 +59,8 @@ export interface RfbListeV2Input {
   faqHtml?: string;
   /** The map holds every producer in the list (a place), not only the best hits (a search). */
   wholeArea?: boolean;
+  /** The one kind of goods the page is about (a category key): its picture stands over the list. */
+  food?: string;
   /** The list is a way to drive: the places it starts and ends, as [latitude, longitude]. */
   way?: [[number, number], [number, number]];
   allKinds: Array<{ key: string; label: string }>;
@@ -152,9 +155,17 @@ const LIST_SCRIPT = `
     })();
     </script>`;
 
+/** A drawn table with one kind of goods. It says itself that it is a drawing: it shows nobody's goods. Goods without a picture get none. */
+function foodPicture(key: string | undefined): string {
+  const slug = MAT_CATEGORIES.find((c) => c.key === key)?.slug;
+  const src = slug ? kart3dEntryUrl(`vare-${slug}.webp`) : null;
+  return src ? `<div class="li2-vare"><img src="${src}" alt="" width="1680" height="535" decoding="async"><small>${esc(L.illustrasjon)}</small></div>` : "";
+}
+
 export function renderRfbListeV2(i: RfbListeV2Input): string {
   const script = kart3dEntryUrl("liste");
   const lit = new Set(i.rows.length ? mapPointsAnswer().points.map((p) => p.id) : []);
+  const food = foodPicture(i.food);
   const plainHeading = i.headingHtml.replace(/<[^>]+>/g, "");
   const forScript = {
     alle: !!i.wholeArea,
@@ -185,7 +196,8 @@ export function renderRfbListeV2(i: RfbListeV2Input): string {
               ${i.searchHtml ?? ""}
             </div>
           </section>
-          <div class="li2-papir" id="li2-papir">
+          <div class="li2-papir${food ? " li2-med-vare" : ""}" id="li2-papir">
+        ${food}
         ${i.beforeHtml ?? ""}
         ${list}
         ${i.afterHtml ?? ""}
@@ -269,6 +281,8 @@ const LISTE_CSS = `
 
   /* The list, on paper. */
   .li2-papir { position: relative; flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 24px; padding: 30px 40px 64px var(--kant); border-radius: 0 30px 0 0; background: var(--papir); color: var(--blekk); }
+  .li2-med-vare { --vare: clamp(150px, 15.5vw, 250px); padding-top: calc(var(--vare) + 28px); } .li2-vare { position: absolute; inset: 0 0 auto; height: var(--vare); border-radius: 0 30px 0 0; overflow: hidden; background: #26211a; } .li2-vare img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: 100% 50%; }
+  .li2-vare small { position: absolute; left: var(--kant); bottom: 12px; font-size: 14px; color: rgba(246,243,234,.86); text-shadow: 0 1px 3px rgba(0,0,0,.8); }
   .li2-papir :focus-visible { outline-color: var(--blad); }
   .li2-papir h2 { color: var(--gran); font-size: clamp(26px, 2.5vw, 38px); }
   .li2-filter { display: flex; flex-wrap: wrap; gap: 8px; } .li2-filter[hidden] { display: none; }
@@ -323,6 +337,7 @@ const LISTE_CSS = `
     .li2 h1 { font-size: clamp(31px, 9.2vw, 46px); } .li2 h1.li2-langt { font-size: clamp(26px, 7vw, 34px); } .li2 .li2-under { margin-top: 10px; }
     .li2-sti { margin-bottom: 0; } .li2-sok { margin-top: 14px; }
     .li2-papir { z-index: 1; padding: 22px 20px 56px; border-radius: 24px 24px 0 0; gap: 20px; }
+    .li2-med-vare { --vare: 112px; padding-top: calc(var(--vare) + 20px); } .li2-vare { border-radius: 24px 24px 0 0; } .li2-vare small { bottom: 8px; }
     .li2-filter { flex-wrap: nowrap; overflow-x: auto; margin-inline: -20px; padding: 3px 20px; scrollbar-width: none; } .li2-filter::-webkit-scrollbar { display: none; }
     .li2-rad a { grid-template-columns: 30px minmax(0, 1fr); gap: 0 12px; padding: 16px 0; } .li2-tekst b { font-size: 19.5px; }
   }

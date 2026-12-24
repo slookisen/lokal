@@ -63,6 +63,7 @@ const WAITING: Record<string, string> = {
   "profil.bakken": "92660286cb30d56f56de7afef96d021497b22b4e1c515e929de6163c0e40c9ec",
   "liste.visFlere": "3a1f96ab4b23c35300e5d38451f11976949d75ea76ccc18a89c030b5b178ac9a",
   "liste.visBare": "2300941c0019518e9d1df77c945792605e16e6e655fe50c34e66f44461362825",
+  "liste.illustrasjon": "d98804f374a982628bf5026f02c621451bd9d3b77445c11e05fdbadc36cafef9",
   "side.innhold": "eeac75d2894e31f38498d66b3028397e24283daba03982780ebec32cb87a37a0",
   "side.tomt": "fbd802b75726b25b6ad2f5cc2244a6555eeec9277d00063a9ec018fc7bc288d6",
 };

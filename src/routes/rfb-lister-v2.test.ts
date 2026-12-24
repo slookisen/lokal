@@ -22,6 +22,9 @@ import Database from "better-sqlite3";
 import express from "express";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import * as vm from "node:vm";
 import { __setDbForTesting, __initSchemaForTesting, __peekDbForTesting } from "../database/init";
 
@@ -73,6 +76,9 @@ export async function runRfbListerV2Tests(opts: { log?: boolean } = {}): Promise
   const prevDb = __peekDbForTesting();
   const prevLog = console.log;
   const prevError = console.error;
+  const filer = require("../services/rfb-kart-filer") as typeof import("../services/rfb-kart-filer");
+  const files = path.join(os.tmpdir(), `rfb-lister-${process.pid}-${Math.random().toString(36).slice(2)}`);
+  filer.__setKart3dDirForTesting(files); // not built, until l8
   const db = new Database(":memory:");
   const kart = require("../services/rfb-kart") as typeof import("../services/rfb-kart");
   const enforce = require("../owner-features/enforce") as typeof import("../owner-features/enforce");
@@ -270,6 +276,18 @@ export async function runRfbListerV2Tests(opts: { log?: boolean } = {}): Promise
     found.byId["li2-rader"].listeners.beforematch({ target: found.list[14] });
     ok(found.seenRows().length === 15 && (found.history as any).state.kart === true, "l7h: the browser's own search opens the list as far as the hit, and other things kept for Back are left alone");
     ok(!rows(on["/kategori/gardsbutikk"].html).length || !on["/kategori/gardsbutikk"].html.includes('id="li2-filter"'), "l7i: two producers need no choice of kind");
+
+    // ── l8: the picture of the goods ──
+    ok(PAGES.every((p) => !on[p].html.includes("li2-vare\"")), "l8a: no picture while the files are not built");
+    fs.mkdirSync(files);
+    fs.writeFileSync(path.join(files, "manifest.json"), JSON.stringify({ entries: { "vare-meieri.webp": "vare-meieri-aaaa1111.webp" }, files: {} }));
+    filer.__setKart3dDirForTesting(files);
+    const pictured = async (p: string): Promise<string[]> => (await html(p)).match(/<div class="li2-vare">[\s\S]*?<\/div>/g) ?? [];
+    for (const p of ["/sok?q=ost", "/sok?q=ost%20i%20hamar", "/mat/meieri/hamar"]) {
+      const said = await pictured(p);
+      ok(said.length === 1 && said[0].includes('src="/kart3d/vare-meieri-aaaa1111.webp" alt=""') && read(said[0]).trim() === LISTE_TEKST.illustrasjon, `l8b: ${p} is about one kind of goods: its picture, which says that it is a drawing`, said);
+    }
+    for (const p of ["/hamar", "/sok", "/sok?q=honning", "/sok?q=ost%20og%20honning", "/sok?q=xyzzyost", "/kategori", "/kategori/gardsbutikk"]) ok((await pictured(p)).length === 0, `l8c: ${p}: several kinds, none, or one without a picture: no picture`);
   } catch (e) {
     ok(false, "the list tests threw", (e as Error).stack);
   } finally {
@@ -280,6 +298,8 @@ export async function runRfbListerV2Tests(opts: { log?: boolean } = {}): Promise
     geocoding.__setGeocodingFetchForTesting();
     geocoding.__clearGeocodeCacheForTesting();
     kart.__resetMapPointsForTesting();
+    filer.__setKart3dDirForTesting(null);
+    fs.rmSync(files, { recursive: true, force: true });
     for (const k of ENV_KEYS) setEnv(k, prevEnv[k] ?? null);
     __setDbForTesting(prevDb as any);
     (require("../services/marketplace-registry") as any).marketplaceRegistry.invalidateCache?.();

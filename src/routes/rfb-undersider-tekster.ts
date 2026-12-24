@@ -43,6 +43,7 @@ export const PROFIL_TEKST = {
 export const LISTE_TEKST = {
   visFlere: "Vis {n} til",
   visBare: "Vis bare",
+  illustrasjon: "Illustrasjon",
 } as const;
 
 /** The pages one reads, the forms, and the pages for what is not there (rfb-sider-v2.ts). */

@@ -2990,6 +2990,7 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
         geoFiltered ? `<p class="li2-merk">Resultater filtrert etter sted. <a href="${escapeHtml(heleNorgeHref)}">Vis hele Norge</a></p>` : "",
       ].join(""),
       rows: results.map((r: any) => listRow(r.agent)),
+      food: results.length && parsed.categories?.length === 1 ? parsed.categories[0] : undefined,
       emptyHtml: `<p${nullNote ? ' id="searchNullNote"' : ""}>${nullNote ? escapeHtml(nullNote) : `Ingen resultater for ${queryLabel}`}</p><p><a href="${localizedPath("/", lang)}">Pr\u00f8v et annet s\u00f8k</a></p>${rfbSearchTipsHtml("no", q)}`,
       afterHtml: v2BrowseHtml,
     }) : `
@@ -5315,6 +5316,7 @@ router.get("/mat/:kategori/:sted", (req: Request, res: Response, next: any) => {
       afterHtml: `<p class="li2-videre"><a href="/${placeSlug}">Alle lokale produsenter i ${placeHtml}</a></p>`,
       faqHtml: faqSectionHtml,
       wholeArea: true,
+      food: category.key,
     }) : `
     <section class="city-hero">
       <div class="container">

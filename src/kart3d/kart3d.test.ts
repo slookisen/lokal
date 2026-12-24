@@ -412,7 +412,12 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
     const dir = path.join(out, "ut");
     const manifest = buildKart3d(dir);
     const names = Object.keys(manifest.files);
+    // One picture for each kind of goods that has one; a list shows at most one of them (rfb-lister-v2.ts).
+    const FOODS = fs.readdirSync(path.join(__dirname, "bilder")).map((f) => /^vare-(.+)\.webp$/.exec(f)?.[1]).filter((slug): slug is string => !!slug);
+    const { MAT_CATEGORIES } = require("../services/rfb-mat-landing") as typeof import("../services/rfb-mat-landing");
+    ok(FOODS.length > 0 && FOODS.every((slug) => MAT_CATEGORIES.some((c) => c.slug === slug)) && FOODS.every((slug) => fs.statSync(path.join(__dirname, "bilder", `vare-${slug}.webp`)).size < 90_000), "m5k: every picture of goods belongs to a kind of goods the site knows, and is light", FOODS);
     const PAGE_FILES = ["norge-bred.webp", "norge-hoy.webp", "bord-bred.webp", "bord-hoy.webp", "aker-bred.webp", "aker-hoy.webp", "familjen.woff2",
+      ...FOODS.map((slug) => `vare-${slug}.webp`),
       ...["kjopere", "produsenter"].flatMap((film) => ["bred", "hoy"].flatMap((shape) => [`film-${film}-${shape}.webp`, `film-${film}-${shape}.mp4`]))];
     ok(names.every((n) => /^[a-z0-9-]+-[A-Za-z0-9]{8}\.(js|bin|webp|woff2|mp4)$/.test(n)) && ["forside", "produsenter", "tre", ...PAGE_FILES].every((e) => !!manifest.files[manifest.entries[e]]),
       "m5a: every file has a hash in its name, and the entries (the pages' scripts, the pictures, the typeface) are among them", { names, entries: manifest.entries });
@@ -431,8 +436,8 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
     ok(scripts.some((n) => bytes(n).includes("SPDX-License-Identifier: MIT")), "m5f: three.js keeps its licence notice");
     const sent = (n: string) => manifest.files[n].br ?? manifest.files[n].bytes;
     // The films are fetched only when somebody starts them (rfb-forklaringsfilm.test.ts holds their size), and the ground
-    // close to a farm (naer.js) only on a page that has it.
-    const weigh = (skip: RegExp) => names.filter((n) => !skip.test(n) && !/^naer-|\.mp4$/.test(n)).reduce((sum, n) => sum + sent(n), 0);
+    // close to a farm (naer.js) and the picture of a kind of goods (m5k) only on a page that has it.
+    const weigh = (skip: RegExp) => names.filter((n) => !skip.test(n) && !/^naer-|^vare-|\.mp4$/.test(n)).reduce((sum, n) => sum + sent(n), 0);
     const onPhone = "hoyde-2048|normal-4096|maske-2048|tre-|[a-z]+-bred|film-[a-z]+-bred";
     const onComputer = "hoyde-1024|normal-2048|maske-1024|tre-|[a-z]+-hoy|film-[a-z]+-hoy";
     for (const [page, others] of [["front page", "profil|liste|side|produsenter|aker|film-produsenter"], ["producers' page", "forside|profil|liste|side|norge|bord|film-kjopere"], ["profile", "forside|liste|side|produsenter|aker|bord|film"], ["lists", "forside|profil|side|produsenter|aker|bord|film"], ["other pages", "forside|profil|liste|produsenter|aker|bord|film"]]) {
