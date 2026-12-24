@@ -153,8 +153,8 @@ function isApiDisabled(body: any): boolean {
 
 type GoogleResult = { ok: true; body: any } | { ok: false; failure: SearchConsoleFailure };
 
-/** One request to Google (token endpoint or Search Console API). Never throws. */
-async function googleRequest(url: string, init: RequestInit, deps: GscDeps): Promise<GoogleResult> {
+/** One request to Google (token endpoint or Search Console API). Never throws. Also used by search-insights.ts. */
+export async function googleRequest(url: string, init: RequestInit, deps: GscDeps): Promise<GoogleResult> {
   let status: number;
   let text: string;
   try {

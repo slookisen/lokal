@@ -46827,6 +46827,15 @@ runSerial(async () => {
     failed += scf.failed;
     for (const f of scf.failures) failures.push("search-console-fetch: " + f);
     console.log(`  search-console-fetch: ${scf.passed} passed, ${scf.failed} failed`);
+
+    // A2A dev-request 2026-12-24-sokeinnsikt-per-sok-og-side: the same source per query and page.
+    const { runSearchInsightsTests } = require("../src/services/search-insights.test") as
+      typeof import("../src/services/search-insights.test");
+    const si = await runSearchInsightsTests({ log: false });
+    passed += si.passed;
+    failed += si.failed;
+    for (const f of si.failures) failures.push("search-insights: " + f);
+    console.log(`  search-insights: ${si.passed} passed, ${si.failed} failed`);
   } catch (err: any) {
     failed++;
     failures.push("search-consoles: unexpected error: " + String(err?.message || err));
