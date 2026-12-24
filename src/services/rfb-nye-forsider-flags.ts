@@ -15,6 +15,9 @@
  *                                  same dev-request, S3; routes/rfb-profil-v2.ts), Norwegian only
  *  RFB_LISTER_V2_ENABLED           the pages with a list of producers in the same look, with the list's lights on the map
  *                                  beside it (the same dev-request, S4; routes/rfb-lister-v2.ts), Norwegian only
+ *  RFB_SIDER_V2_ENABLED            the other pages in the same look: the pages one reads, the forms, /reise, the networks,
+ *                                  /samtaler, /selger and the pages for what is not there (the same dev-request, S5;
+ *                                  routes/rfb-sider-v2.ts, rfb-samtaler-v2.ts and rfb-selger-v2.ts)
  *
  * The first two may hold a share of the visitors (S5 part 2): «10», «50» or
  * «100» per cent. «1» and «true» are everybody, as for every other switch;

@@ -254,9 +254,7 @@ export async function loadNear(url, lat, lng, { wide = false } = {}) {
   const h = new DataTexture(heights, SIDE, SIDE, RedFormat, FloatType);
   h.minFilter = h.magFilter = LinearFilter;
   h.needsUpdate = true;
-  // An iPhone from before iOS 16.4 has no OffscreenCanvas.
-  const sheet = typeof OffscreenCanvas === "function" ? new OffscreenCanvas(SIDE, SIDE) : Object.assign(document.createElement("canvas"), { width: SIDE, height: SIDE });
-  const small = sheet.getContext("2d", { willReadFrequently: true });
+  const small = new OffscreenCanvas(SIDE, SIDE).getContext("2d", { willReadFrequently: true });
   small.drawImage(coverMap, 0, 0, SIDE, SIDE);
   const wet = small.getImageData(0, 0, SIDE, SIDE).data;
   const [x, , z] = toScene(u0, v0);

@@ -570,8 +570,9 @@ primary_region = 'arn'
   # The map and the subpages in the look of the two front pages (A2A
   # dev-request 2026-12-24-rfb-nye-undersider-kart-og-profiler). The 27 new
   # texts were approved word for word on 24 December 2026
-  # (routes/rfb-undersider-tekster.test.ts holds them). Norwegian only: /en and
-  # /sv are as before, and so is everything the AI assistants read.
+  # (routes/rfb-undersider-tekster.test.ts holds them). The pages in English and
+  # Swedish are as before; /en/samtaler and /en/selger, which show the Norwegian
+  # page, follow it. Everything the AI assistants read is as before.
   #   RFB_KARTKORT_ENABLED   the lights on the front page's map open the
   #     producer's card, and «Utforsk kartet» the map over the whole window
   #     (S1). Off: /api/kart/rfb/kort/<id> is a 404.
