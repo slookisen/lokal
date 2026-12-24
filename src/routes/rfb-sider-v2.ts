@@ -145,11 +145,12 @@ export function rfbSideV2(at: string | undefined, written: string, w: SideV2Word
 /** What is not there: the page's own words about it, the search, and the producers it may have been. */
 function missing(p: Parts, w: SideV2Words, side: Extract<SideV2, { kind: "tomt" }>): string {
   const [ways, others = ""] = p.rest.replace(/^\s*<div [^>]*>/, "").replace(/<form[\s\S]*?<\/form>/, "").split(/<\/div>\s*<div class="sec">/);
+  const more = [...ways.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/g)].map((m) => m[1]).filter((said) => !/<a\b/.test(said));
   const perhaps = side.perhaps ?? [];
   return frame({
     kind: "tomt", view: "tomt", words: w,
     topHtml: `<div class="sd2-ord"><h1>${side.own ? p.heading : esc(S.tomt)}</h1>
-          <div class="sd2-ingress">${side.own ? "" : `<p><b>${p.heading}.</b></p>`}${p.lede}</div>
+          <div class="sd2-ingress">${side.own ? "" : `<p><b>${p.heading}.</b></p>`}${p.lede}${more.map((said) => `<p>${said}</p>`).join("")}</div>
           ${listSearchForm({ action: "/sok", q: "", aria: w.searchAria, placeholder: KART_TEKST.sokIKart, button: w.searchButton, near: null })}
           <div class="sd2-videre">${(ways.match(/<a\b[\s\S]*?<\/a>/g) ?? []).join("")}</div>${perhaps.length ? `
           ${(/<h2[\s\S]*?<\/p>/.exec(others) ?? [""])[0]}
@@ -239,7 +240,7 @@ const SIDE_CSS = `
     .sd2-brod { font-size: 17.5px; line-height: 1.58; } .sd2-brod .v2-steps li { padding-left: 58px; } .sd2-brod .v2-steps li::before { font-size: 44px; }
     .sd2-brod .v2-count tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; padding: 14px 0; border-top: 1px solid var(--strek); } .sd2-brod .v2-count th, .sd2-brod .v2-count td { border: 0; padding: 0; } .sd2-brod .v2-count .n { grid-area: 1 / 2 / 3 / 3; align-self: center; } .sd2-brod .v2-count .p { grid-area: 2 / 1; font-size: 15px; }
     .sd2-skjema .sd2-topp { grid-template-columns: minmax(0, 1fr); gap: 26px; padding: 62px 12px 40px; } .sd2-skjema .sd2-ord { position: static; margin-top: 0; padding: 0 8px; } .sd2-skjema .sd2-sti { margin-bottom: 12px; } .sd2-skjema .sd2-topp::before { background: linear-gradient(rgba(4,18,24,.74), rgba(4,18,24,.42) 40%, rgba(4,18,24,.5)); }
-    .sd2-tomt .sd2-topp { padding-bottom: 40px; } .sd2-tomt .sd2-topp::before { background: linear-gradient(rgba(4,18,24,.5), rgba(4,18,24,.05) 24%, rgba(4,18,24,.9) 74%); }
+    .sd2-tomt .sd2-topp { padding-bottom: 40px; } .sd2-tomt .sd2-ord { margin-top: 58px; } .sd2-tomt .sd2-topp::before { background: linear-gradient(rgba(4,18,24,.5), rgba(4,18,24,.05) 24%, rgba(4,18,24,.9) 74%); }
   }
 `;
 

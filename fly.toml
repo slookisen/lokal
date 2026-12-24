@@ -586,6 +586,13 @@ primary_region = 'arn'
   # unchanged. The words need Daniel's approval first, as above.
   #   RFB_LISTER_V2_ENABLED = '1'
 
+  # The other pages in the same look: the pages one reads, the forms, /reise,
+  # /markedsnettverk and the networks, /samtaler, /selger and the pages for
+  # what is not there (the same dev-request, S5). Not set: off, and every page
+  # is byte for byte as before. /en and /sv are unchanged. The words need
+  # Daniel's approval first, as above.
+  #   RFB_SIDER_V2_ENABLED = '1'
+
 [[mounts]]
   source = 'lokal_data'
   destination = '/app/data'

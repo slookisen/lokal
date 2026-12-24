@@ -3734,7 +3734,7 @@ router.get("/reise", async (req: Request, res: Response) => {
   <div><button type="submit">${en ? "Find stops" : "Finn stopp"}</button></div>
 </form>`;
 
-  const newLook = isRfbSiderV2Enabled() && !en;
+  const newLook = isRfbSiderV2Enabled() && lang === "no";
   const look = newLook ? { extraCss: reiseV2Css(), preloads: nyeForsiderPreloads() } : { extraCss: REISE_CSS };
   const formValues = { from, to, detourKm, drinkOnly };
 

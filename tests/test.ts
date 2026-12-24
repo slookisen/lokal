@@ -58179,6 +58179,24 @@ runSerial(async () => {
   }
 });
 
+// The other pages in the new look (the same A2A dev-request, S5), behind RFB_SIDER_V2_ENABLED: the pages one reads, the
+// forms, «Langs veien», the market networks, the conversations, /selger and the pages for what is not there. Off as
+// before, on with every sentence, link and field. Own :memory: database and loopback server; sets and restores the switches.
+runSerial(async () => {
+  console.log("\n── The other pages in the new look (Rett fra Bonden) ──");
+  try {
+    const { runRfbSiderV2Tests } = require("../src/routes/rfb-sider-v2.test") as typeof import("../src/routes/rfb-sider-v2.test");
+    const r = await runRfbSiderV2Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-sider-v2: " + f);
+    console.log(`  rfb-sider-v2: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-sider-v2: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // The short film on each of the two new pages (same A2A dev-request, S4), behind RFB_FORKLARINGSFILM_ENABLED: nothing
 // while off, nothing fetched before it is started, sent in parts, and the four films as they are. Loopback server.
 runSerial(async () => {

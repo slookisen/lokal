@@ -750,12 +750,13 @@ function chatShell(
 </html>`;
 }
 
-/** The same page in the look of the new ones (rfb-samtaler-v2.ts), in the site's own frame. The head says what chatShell()'s says. */
+/** The same page in the look of the new ones (rfb-samtaler-v2.ts), in the site's own frame. The head says all chatShell()'s says, and what a shared link shows. */
 function newChatShell(title: string, description: string, content: string, canonicalPath: string, indexed: boolean): string {
-  return shell(`${title} — Rett fra Bonden`, description, content, {
+  const page = shell(`${title} — Rett fra Bonden`, description, content, {
     canonical: BASE_URL + canonicalPath, pathForAlternate: canonicalPath, lang: "no", noEnglish: true, extraCss: samtalerV2Css(), preloads: nyeForsiderPreloads(),
     ...(indexed ? {} : { robots: "noindex" }),
   });
+  return indexed ? page : page.replace(/\n *<link rel="(?:canonical|alternate)"[^>]*>/g, ""); // a page for no search engine names no address for one
 }
 const CHATS = { name: "Samtaler", href: "/samtaler" };
 

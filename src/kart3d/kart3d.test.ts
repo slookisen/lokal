@@ -435,7 +435,7 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
     const weigh = (skip: RegExp) => names.filter((n) => !skip.test(n) && !/^naer-|\.mp4$/.test(n)).reduce((sum, n) => sum + sent(n), 0);
     const onPhone = "hoyde-2048|normal-4096|maske-2048|tre-|[a-z]+-bred|film-[a-z]+-bred";
     const onComputer = "hoyde-1024|normal-2048|maske-1024|tre-|[a-z]+-hoy|film-[a-z]+-hoy";
-    for (const [page, others] of [["front page", "profil|liste|produsenter|aker|film-produsenter"], ["producers' page", "forside|profil|liste|norge|bord|film-kjopere"], ["profile", "forside|liste|produsenter|aker|bord|film"], ["lists", "forside|profil|produsenter|aker|bord|film"]]) {
+    for (const [page, others] of [["front page", "profil|liste|side|produsenter|aker|film-produsenter"], ["producers' page", "forside|profil|liste|side|norge|bord|film-kjopere"], ["profile", "forside|liste|side|produsenter|aker|bord|film"], ["lists", "forside|profil|side|produsenter|aker|bord|film"], ["other pages", "forside|profil|liste|produsenter|aker|bord|film"]]) {
       const small = weigh(new RegExp(`^(${onPhone}|${others})`));
       const large = weigh(new RegExp(`^(${onComputer}|${others})`));
       ok(small < SMALL_LIMIT && large < LARGE_LIMIT, `m5g: the ${page}'s 3D drawings and pictures weigh ${Math.round(small / 1000)} kB on a phone and ${Math.round(large / 1000)} kB on a computer, within the limits`, { small, large });
@@ -455,9 +455,9 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
     same(frontLater, ["forside-verden", "scene"], "m11a: the front page's script asks for the map later, with the cards or without");
     const withCards = scripts.filter((n) => /kl-kort/.test(bytes(n).toString("utf8")));
     const reach = (page: string) => new Set(scripts.filter((n) => n.startsWith(`${page}-`)).flatMap(atOnce));
-    ok(withCards.length > 0 && withCards.every((n) => !front.has(n)) && ["forside-verden", "profil-verden", "liste-verden"].every((page) => withCards.some((n) => reach(page).has(n))),
-      "m11b: the cards' code comes only with the cards, on the front page, on a profile and beside a list", { front: [...front], withCards });
-    for (const [page, what] of [["profil", "a profile"], ["liste", "a list"]]) {
+    ok(withCards.length > 0 && withCards.every((n) => !front.has(n)) && ["forside-verden", "profil-verden", "liste-verden", "side-verden"].every((page) => withCards.some((n) => reach(page).has(n))),
+      "m11b: the cards' code comes only with the cards, on the front page, on a profile, beside a list and on the other pages", { front: [...front], withCards });
+    for (const [page, what] of [["profil", "a profile"], ["liste", "a list"], ["side", "another page"]]) {
       const script = [...new Set(atOnce(manifest.entries[page]))];
       same(asks(manifest.entries[page], "import\\(").map((n) => n.split("-").slice(0, -1).join("-")), [`${page}-verden`], `m11c: ${what}'s script asks for its map later`);
       ok(script.reduce((sum, n) => sum + sent(n), 0) < 10_000, "m11d: and is itself small", script);

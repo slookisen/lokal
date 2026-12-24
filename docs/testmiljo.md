@@ -188,6 +188,17 @@ produsentene som lys på kartet ved siden av. Tallet på lyset er tallet i lista
 - Prøv en gård med nøyaktig sted, en med bare tettsted og en uten sted på kartet. Eieren bestemmer hva som vises.
 - Tekstene ligger i `src/routes/rfb-undersider-tekster.ts` og godkjennes på samme måte som de andre.
 
+### De andre sidene
+
+`RFB_SIDER_V2_ENABLED=1` står i `testmiljo.env` (bare norsk). Sett 0 for å se sidene som før.
+- Lesesidene (`/om`, `/personvern` og de andre) og skjemaene (`/kontakt`, `/tips-oss`): de samme ordene, med landet
+  bak overskriften og en liste over delene på siden.
+- `/reise`: søk fra Oslo til Trondheim. Stoppene er lys med tall, og en linje av lys viser rekkefølgen, ikke veien.
+- `/samtaler`: spørsmål og svar som bobler. Kartet følger samtalen du leser.
+- `/selger`: selve siden er `src/public/selger.html`, uendret. Landet og stilen legges rundt når den sendes. Søk etter
+  en gård: treffene lyser, og den du velger, vises på nært hold. Eierens egne sider bak innloggingen er som før.
+- En adresse som ikke finnes, for eksempel `/produsent/finnes-ikke`.
+
 ### Den nye toppen på siden for produsenter
 
 `RFB_FOR_PRODUSENTER_V2_ENABLED=1` står i `testmiljo.env`, så
