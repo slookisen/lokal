@@ -214,6 +214,31 @@ export async function runRfbForsideV3Tests(opts: { log?: boolean } = {}): Promis
     const goods = [...section(main, "kategorier").matchAll(/<a href="\/sok\?q=([^"]+)" data-sok="([^"]+)"><span>([^<]+) <small>\((\d+)\)<\/small>/g)].map((m) => ({ q: decodeURIComponent(m[1]), sok: decode(m[2]), label: m[3], n: Number(m[4]) }));
     ok(goods.length === 10 && goods.every((g) => g.q === g.sok), "f3e: ten kinds of goods, each a link to its search", goods);
     same([goods.find((g) => g.label === "Honning")?.n, goods.find((g) => g.label === "Meieri")?.n], [18, 5], "f3f: with the number of producers on the open lists");
+    // The labels on the table, drawn as boxes with three-digit numbers: none on another, on the row below, or outside the window.
+    const spots = [...section(main, "kategorier").matchAll(/<li style="([^"]+)"><a [^>]+><span>([^<]+) </g)].map((m) => ({ name: decode(m[2]), at: Object.fromEntries(m[1].split(";").map((d) => [d.slice(2, 4), Number(d.slice(5))])) as Record<string, number> }));
+    same(spots.length, 7, "f3g: seven of the ten lie on the table");
+    const crossing: string[] = [];
+    for (const [w, vh] of [[1920, 1080], [1440, 900], [1280, 720], [1024, 768], [844, 390], [768, 1024], [430, 932], [390, 844], [390, 664], [360, 640], [320, 568]]) {
+      const h = Math.min(1180, Math.max(540, vh)), tall = w / vh <= 0.8, pw = Math.max(w, tall ? h * 6 / 13 : h * 16 / 9), ph = tall ? pw * 13 / 6 : pw * 9 / 16, k = tall ? "h" : "b";
+      const width = (name: string) => (tall ? 62 + name.length * 7.6 : 73 + name.length * 8.3);
+      const boxes = spots.map(({ name, at }) => {
+        const x = (w - pw) / 2 + (tall ? at.hx * pw : Math.min(at.bx * pw, pw / 2 + w / 2 - 30)), y = (h - ph) / 2 + at[k + "y"] * ph, l = x - at[k + "a"] * width(name), t = at[k + "o"] ? y - 58 : y + 14;
+        return { name, l, r: l + width(name), t, b: t + 44 };
+      });
+// The row below wraps, and stands on the bottom.
+      const edge = w < 900 ? 20 : Math.max(24, (w - 1280) / 2), rows: Array<typeof boxes> = [[]];
+      let left = edge;
+      for (const name of goods.map((g) => g.label).filter((n) => !spots.some((q) => q.name === n))) {
+        if (left + width(name) > w - 20 && left > edge) { rows.push([]); left = edge; }
+        rows[rows.length - 1].push({ name, l: left, r: left + width(name), t: 0, b: 0 }); left += width(name) + 8;
+      }
+      rows.reverse().forEach((row, n) => row.forEach((q) => { q.b = h - (w < 900 ? 22 : 28) - n * 52; q.t = q.b - 44; boxes.push(q); }));
+      boxes.forEach((a, n) => {
+        if (a.l < 0 || a.r > w || a.t < 56 || a.b > h) crossing.push(`${w}x${vh}: ${a.name} outside`);
+        for (const c of boxes.slice(n + 1)) if (a.l < c.r && c.l < a.r && a.t < c.b && c.t < a.b) crossing.push(`${w}x${vh}: ${a.name} on ${c.name}`);
+      });
+    }
+    same(crossing, [], "f3h: and no label lies on another or outside, from 320 to 1920 pixels");
     const faq = (s: string) => /<section class="sec fq-sec"[\s\S]*?<\/section>/.exec(s)?.[0] ?? "";
     ok(faq(main).includes('id="sporsmal-og-svar"') && faq(main) === faq(offNo), "f3g: the questions and answers, as today");
     const links = (s: string) => [...s.slice(s.indexOf('<footer class="ft">')).matchAll(/href="([^"]+)"/g)].map((m) => m[1]);

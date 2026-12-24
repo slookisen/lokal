@@ -63,13 +63,13 @@ export interface RfbForsideV3Input {
  */
 interface Spot { x: number; y: number; at?: number; under?: true }
 const ON_THE_TABLE: Readonly<Record<string, { wide: Spot; tall: Spot }>> = {
-  bread: { wide: { x: 0.205, y: 0.37 }, tall: { x: 0.155, y: 0.415, at: 0.45 } },
-  dairy: { wide: { x: 0.445, y: 0.4 }, tall: { x: 0.4, y: 0.43, at: 0.4 } },
-  eggs: { wide: { x: 0.385, y: 0.575 }, tall: { x: 0.29, y: 0.555 } },
-  berries: { wide: { x: 0.6, y: 0.555 }, tall: { x: 0.67, y: 0.565 } },
-  honey: { wide: { x: 0.725, y: 0.375 }, tall: { x: 0.83, y: 0.49, at: 0.62 } },
-  fruit: { wide: { x: 0.875, y: 0.42 }, tall: { x: 0.845, y: 0.4, at: 0.55 } },
-  vegetables: { wide: { x: 0.12, y: 0.6, at: 0.3 }, tall: { x: 0.075, y: 0.632, at: 0.12, under: true } },
+  bread: { wide: { x: 0.265, y: 0.335 }, tall: { x: 0.39, y: 0.464 } },
+  dairy: { wide: { x: 0.625, y: 0.31 }, tall: { x: 0.5, y: 0.353 } },
+  eggs: { wide: { x: 0.527, y: 0.495 }, tall: { x: 0.765, y: 0.604 } },
+  berries: { wide: { x: 0.729, y: 0.64 }, tall: { x: 0.34, y: 0.618 } },
+  honey: { wide: { x: 0.872, y: 0.395, at: 0.8 }, tall: { x: 0.795, y: 0.474 } },
+  fruit: { wide: { x: 0.855, y: 0.74, at: 0.8, under: true }, tall: { x: 0.745, y: 0.735 } },
+  vegetables: { wide: { x: 0.306, y: 0.612 }, tall: { x: 0.375, y: 0.727, at: 0.55 } },
 };
 const spotStyle = ({ wide, tall }: { wide: Spot; tall: Spot }): string =>
   [["b", wide], ["h", tall]].map(([k, v]) => { const p = v as Spot; return `--${k}x:${p.x};--${k}y:${p.y};--${k}a:${p.at ?? 0.5};--${k}o:${p.under ? 0 : 1}`; }).join(";");
@@ -299,7 +299,7 @@ const V3_CSS = `
   .v3-bilde img { width: 100%; height: 100%; object-fit: cover; display: block; }
   .v3-bilde::before { content: ""; position: absolute; inset: 0; z-index: 1; pointer-events: none; background: linear-gradient(rgba(24,13,4,.78), rgba(24,13,4,.5) 24%, rgba(24,13,4,0) 42%, rgba(24,13,4,0) 74%, rgba(24,13,4,.6)); }
   .v3-bord h2 { position: absolute; z-index: 2; left: var(--kant); right: 24px; top: clamp(76px, 10vh, 120px); max-width: 13em; font-size: clamp(34px, min(4.6vw, 9vh), 72px); letter-spacing: -.036em; }
-  .v3-bilde li { --a: var(--ba); --o: var(--bo); position: absolute; z-index: 2; left: calc(var(--bx) * 100%); top: calc(var(--by) * 100%); }
+  .v3-bilde li { --a: var(--ba); --o: var(--bo); position: absolute; z-index: 2; left: min(var(--bx) * 100%, 50% + 50vw - 30px); left: min(var(--bx) * 100%, 50% + 50cqw - 30px); top: calc(var(--by) * 100%); } /* on a squarer window the picture is wider than it */
   .v3-bilde a { display: block; position: relative; translate: calc(var(--a) * -100%) calc(var(--o) * -100%); padding-block: calc((1 - var(--o)) * 14px) calc(var(--o) * 14px); text-decoration: none; }
   .v3-bilde a::after { content: ""; position: absolute; left: calc(var(--a) * 100%); top: calc(var(--o) * 100%); width: 12px; height: 12px; margin: -8px 0 0 -6px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 6px rgba(255,255,255,.28); }
   .v3-bord a span { display: flex; align-items: center; min-height: 44px; padding: 0 14px; border-radius: 12px; background: rgba(28,16,6,.82); color: #fff; font-weight: 600; white-space: nowrap; }
@@ -379,7 +379,7 @@ const V3_CSS = `
   }
   @media (max-width: 899px) and (max-height: 700px) and (max-aspect-ratio: 1/1) {
     .v3-sok::before { background: linear-gradient(rgba(6,26,33,.8), rgba(6,26,33,.7) 78%, rgba(6,26,33,0)); }
-    .v3-bord h2 { top: 70px; font-size: 28px; }
+    .v3-bord h2 { top: 64px; font-size: 28px; }
   }
   /* The row for «near me» stays one line on the narrowest phones; the list says «innenfor» to a screen reader. */
   @media (max-width: 389px) { .v3-naer label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } }
