@@ -26,7 +26,7 @@ import type { AddressInfo } from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { __setDbForTesting, __initSchemaForTesting, __peekDbForTesting } from "../database/init";
-import { glued } from "./rfb-lister-v2.test";
+import { afresh, glued } from "./rfb-lister-v2.test";
 
 export interface TestSummary {
   passed: number;
@@ -310,9 +310,7 @@ export async function runRfbProfilV2Tests(opts: { log?: boolean } = {}): Promise
       ok(bare.includes("&#11088;&#11088; God ost"), "p9c: the stars of a review are not an ornament");
       ok(!bare.includes('<b>"B"') && read(bare).includes('A <b>"B"</b>'), "p9d: the name is text in the heading");
       mk('Ost & <img src=x> "AS"', "Hamar", [60.7946, 11.0680], ["dairy"], { address: "Gardsvegen 13" });
-      (marketplaceRegistry as any).invalidateCache?.();
-      kart.__resetMapPointsForTesting();
-      const beside = await html(PAGE);
+      const beside = await afresh(db, () => html(PAGE));
       ok(!beside.includes("<img src=x>") && read(beside).includes('Ost & <img src=x> "AS"') && /<li data-id="[^"]+"><a href="[^"]+">[\s\S]{0,80}?Ost &amp; &lt;img/.test(beside), "p9e: and in the list of neighbours", beside.match(/id="pf2-naboer-t"[\s\S]{0,1600}/)?.[0] ?? beside.length);
       const { WEEKDAY_NAMES } = require("../utils/opening-hours") as typeof import("../utils/opening-hours");
       const day = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Oslo", weekday: "long" }).format(new Date());

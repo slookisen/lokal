@@ -62,6 +62,22 @@ const links = (parts: string[]): string[] => parts.map((p) => /href="([^"]*)"/.e
 export const glued = (html: string): string[] => [...(/<main[\s\S]*<\/main>/.exec(html)?.[0] ?? "").replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/g, "")
   .matchAll(/([^\s<>]{1,20})((?:<\/?(?:a|b|i|em|small|span|strong|button)\b[^>]*>){2,})(?=([^\s<>]{1,20}))/g)].filter((m) => /[\p{L}\d)]$/u.test(m[1]) && /^[\p{L}\d(]/u.test(m[3])).map((m) => `${m[1]}|${m[3]}`);
 
+/**
+ * With the database as it is now, in a new handle: every copy of the registry forgets the producers it remembers. In the
+ * full run the pages can hold another copy than the test, and invalidateCache() reaches only the test's own.
+ */
+export async function afresh<T>(db: Database.Database, read: () => Promise<T>): Promise<T> {
+  const copy = new Database(db.serialize());
+  const { __resetMapPointsForTesting } = require("../services/rfb-kart") as typeof import("../services/rfb-kart");
+  __setDbForTesting(copy as any);
+  __resetMapPointsForTesting();
+  try { return await read(); } finally {
+    __setDbForTesting(db as any);
+    __resetMapPointsForTesting();
+    copy.close();
+  }
+}
+
 export async function runRfbListerV2Tests(opts: { log?: boolean } = {}): Promise<TestSummary> {
   const log = opts.log ?? false;
   let passed = 0;
@@ -326,10 +342,8 @@ export async function runRfbListerV2Tests(opts: { log?: boolean } = {}): Promise
     mk("Ringe gård", "Hamar", [60.85, 11.14], ["dairy"], { about: phoned });
     mk(`Lang${"e".repeat(230)}gård`, "Hamar", [60.86, 11.15], ["dairy"], {});
     db.prepare("UPDATE agents SET categories = ? WHERE id = ?").run('["dairy","__proto__","constructor",7,"",null,"<b>x</b>"]', ids.get(odd));
-    (marketplaceRegistry as any).invalidateCache?.();
-    kart.__resetMapPointsForTesting();
     const from = Date.now();
-    const hard = Object.fromEntries(await Promise.all(["/hamar", "/sok?q=ost%20i%20hamar", "/mat/meieri/hamar", "/sok?q=%24%26%20%24%24%20ost"].map(async (p) => { const a = await get(p); return [p, { status: a.status, html: String(a.body) }]; })));
+    const hard = Object.fromEntries(await afresh(db, () => Promise.all(["/hamar", "/sok?q=ost%20i%20hamar", "/mat/meieri/hamar", "/sok?q=%24%26%20%24%24%20ost"].map(async (p) => { const a = await get(p); return [p, { status: a.status, html: String(a.body) }]; }))));
     ok(Object.values(hard).every((a) => a.status === 200) && Date.now() - from < 5000, "l10a: the lists answer, and in time", [Object.values(hard).map((a) => a.status), Date.now() - from]);
     const rar = rows(hard["/hamar"].html).find((r) => r.includes("Rar ")) ?? "";
     ok(rows(hard["/hamar"].html).length === 20 && read(rar).includes(odd) && read(rar).includes("__proto__ constructor") && !/<(?:i|u|b)>/.test(rar) && !hard["/hamar"].html.includes("<b>x</b>"), "l10b: a name and a kind of goods are text, all of them", rar.slice(0, 900));
