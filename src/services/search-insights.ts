@@ -53,6 +53,7 @@ import {
   gscHasAccess,
   hasGscSecret,
   isSearchConsoleFetchEnabled,
+  needsSearchConsoleFetch,
   readGscCredentials,
   redactSecrets,
   targetSearchConsoleWeek,
@@ -281,7 +282,16 @@ export function sampleUrls(urls: readonly string[], domain: string, week: string
   for (const g of sorted) take(g, INDEX_SAMPLE_MIN_PER_GROUP);
   sorted.forEach((g, i) => take(g, share[i] - INDEX_SAMPLE_MIN_PER_GROUP));
   for (const g of sorted) take(g, total);
-  return picked;
+  // One from each group in turn, so a check that stops early has still seen every kind of page.
+  const turn = new Map<string, number>();
+  return picked
+    .map((p) => {
+      const n = turn.get(p.group) ?? 0;
+      turn.set(p.group, n + 1);
+      return { p, n };
+    })
+    .sort((a, b) => a.n - b.n)
+    .map((x) => x.p);
 }
 
 // ── Kill switch ───────────────────────────────────────────────────────
@@ -382,6 +392,15 @@ export interface IndexSample {
   canonicalOk: boolean | null;
 }
 
+/** The same address, whether or not the front page is written with its slash. */
+function sameAddress(a: string, b: string): boolean {
+  try {
+    return new URL(a).href === new URL(b).href;
+  } catch {
+    return a === b;
+  }
+}
+
 export function parseInspection(body: any, url: string): IndexSample | null {
   const s = body?.inspectionResult?.indexStatusResult;
   if (!s || typeof s !== "object") return null;
@@ -391,10 +410,14 @@ export function parseInspection(body: any, url: string): IndexSample | null {
     verdict: text(s.verdict, 40) || "UNKNOWN",
     coverage: text(s.coverageState, 120) || "unknown",
     lastCrawl: /^\d{4}-\d{2}-\d{2}T/.test(s.lastCrawlTime ?? "") ? s.lastCrawlTime : null,
-    canonicalOk: canonical ? canonical === url : null,
+    canonicalOk: canonical ? sameAddress(canonical, url) : null,
   };
 }
 
+/**
+ * Check this week's sample, going on where an earlier run stopped (a restart, a spent quota, a
+ * failure): an address that is stored for the week is not asked for again.
+ */
 async function sampleIndexing(
   db: Db,
   token: string,
@@ -404,6 +427,10 @@ async function sampleIndexing(
   deps: GscDeps,
   now: () => Date,
 ): Promise<{ checked: number; failure: SearchConsoleFailure | null }> {
+  const stored = new Set(
+    (db.prepare("SELECT url FROM search_index_samples WHERE domain = ? AND week = ?").all(domain, week) as { url: string }[]).map((r) => r.url),
+  );
+  if (stored.size >= INDEX_SAMPLE_PER_DOMAIN) return { checked: 0, failure: null };
   const sitemap = await readSitemap(domain, deps);
   if (!sitemap.ok) return { checked: 0, failure: sitemap.failure };
   const insert = db.prepare(
@@ -412,7 +439,8 @@ async function sampleIndexing(
   let checked = 0;
   let inARow = 0;
   let failure: SearchConsoleFailure | null = null;
-  for (const { url, group } of sampleUrls(sitemap.value, domain, week)) {
+  const left = sampleUrls(sitemap.value, domain, week).filter((s) => !stored.has(s.url));
+  for (const { url, group } of left.slice(0, INDEX_SAMPLE_PER_DOMAIN - stored.size)) {
     const r = await googleRequest(
       URL_INSPECTION_ENDPOINT,
       {
@@ -474,6 +502,51 @@ export interface SearchInsightsRunOptions {
   domains?: readonly SearchConsoleDomain[];
 }
 
+/**
+ * Fetch again a window that was stored before Google's last days had settled (the weekly totals
+ * have the same rule), or whose AI numbers Google did not give. A failed fetch leaves the old rows.
+ */
+function needsFetch(db: Db, domain: string, week: string, now: Date): boolean {
+  const run = db.prepare("SELECT fetched_at, summary FROM search_insights_runs WHERE domain = ? AND week = ?").get(domain, week) as
+    { fetched_at: string; summary: string } | undefined;
+  if (!run) return true;
+  return needsSearchConsoleFetch(week, run.fetched_at, now) || (JSON.parse(run.summary) as InsightSummary).ai === null;
+}
+
+async function runDomain(db: Db, token: string, siteUrl: string, domain: string, week: string, deps: GscDeps, now: () => Date, note: DomainRunNote): Promise<void> {
+  if (!needsFetch(db, domain, week, now())) {
+    note.insights = "already_stored";
+  } else {
+    const got: InsightRows = { query: [], page: [], query_page: [], ai_page: null };
+    let failure: SearchConsoleFailure | null = null;
+    for (const kind of Object.keys(SEARCH_INSIGHT_KINDS) as SearchInsightKind[]) {
+      const r = await fetchKind(token, siteUrl, week, kind, deps);
+      if (r.ok) {
+        got[kind] = r.value;
+      } else if (kind === "ai_page") {
+        note.insightsReason = `ai_${r.failure.reason}`;
+      } else {
+        failure = r.failure;
+        break;
+      }
+      await yieldToEventLoop();
+    }
+    if (failure) {
+      note.insights = failure.status === "no_access" ? "no_access" : "failed";
+      note.insightsReason = failure.reason;
+    } else {
+      const summary = summarizeInsights(domain, got);
+      await yieldToEventLoop();
+      storeInsights(db, domain, week, got, summary, now().toISOString());
+      note.insights = "stored";
+    }
+    await yieldToEventLoop();
+  }
+  const s = await sampleIndexing(db, token, siteUrl, domain, week, deps, now);
+  note.inspected = s.checked;
+  note.inspectionReason = s.failure?.reason ?? null;
+}
+
 /** One run: for each readable domain, fetch what the target week is missing. Never throws on a Google failure. */
 export async function runSearchInsightsJob(opts: SearchInsightsRunOptions): Promise<SearchInsightsRunSummary> {
   const env = opts.env ?? process.env;
@@ -503,38 +576,13 @@ export async function runSearchInsightsJob(opts: SearchInsightsRunOptions): Prom
       notes[domain] = note;
       const property = check.matches[domain];
       if (!property || !gscHasAccess(property)) continue;
-
-      if (db.prepare("SELECT 1 FROM search_insights_runs WHERE domain = ? AND week = ?").get(domain, week)) {
-        note.insights = "already_stored";
-      } else {
-        const got: InsightRows = { query: [], page: [], query_page: [], ai_page: null };
-        let failure: SearchConsoleFailure | null = null;
-        for (const kind of Object.keys(SEARCH_INSIGHT_KINDS) as SearchInsightKind[]) {
-          const r = await fetchKind(check.accessToken, property.siteUrl, week, kind, deps);
-          if (r.ok) {
-            got[kind] = r.value;
-          } else if (kind === "ai_page") {
-            note.insightsReason = `ai_${r.failure.reason}`;
-          } else {
-            failure = r.failure;
-            break;
-          }
-          await yieldToEventLoop();
-        }
-        if (failure) {
-          note.insights = failure.status === "no_access" ? "no_access" : "failed";
-          note.insightsReason = failure.reason;
-        } else {
-          storeInsights(db, domain, week, got, summarizeInsights(domain, got), now().toISOString());
-          note.insights = "stored";
-        }
-        await yieldToEventLoop();
-      }
-
-      if (!db.prepare("SELECT 1 FROM search_index_samples WHERE domain = ? AND week = ? LIMIT 1").get(domain, week)) {
-        const s = await sampleIndexing(db, check.accessToken, property.siteUrl, domain, week, deps, now);
-        note.inspected = s.checked;
-        note.inspectionReason = s.failure?.reason ?? null;
+      try {
+        await runDomain(db, check.accessToken, property.siteUrl, domain, week, deps, now, note);
+      } catch (err: any) {
+        // The database, not Google (googleRequest() does not throw): the other domains still get their turn.
+        note.insightsReason = "internal_error";
+        if (note.insights === "no_access") note.insights = "failed";
+        console.error(`[search-insights] ${domain}: ${err?.name ?? "Error"}: ${redactSecrets(String(err?.message ?? err), [env.GSC_SERVICE_ACCOUNT_JSON])}`);
       }
       note.at = now().toISOString();
     }
@@ -604,6 +652,16 @@ function runRow(db: Db, domain: string, week?: string): RunRow | null {
     : db.prepare(`${cols} ORDER BY week DESC LIMIT 1`).get(domain)) as RunRow | undefined) ?? null;
 }
 
+/** The wanted window for a view, and what a reader must know about it before the rows. */
+function openRun(db: Db, q: InsightQuery): { week: string; summary: InsightSummary; purged: boolean } | null {
+  ensureSearchInsightsTables(db);
+  const run = runRow(db, q.domain, q.week);
+  if (!run) return null;
+  const summary = JSON.parse(run.summary) as InsightSummary;
+  const hasRows = !!db.prepare("SELECT 1 FROM search_insights WHERE domain = ? AND week = ? LIMIT 1").get(q.domain, run.week);
+  return { week: run.week, summary, purged: !hasRows && summary.pages.rows > 0 };
+}
+
 const ctr = (clicks: number, impressions: number) => (impressions > 0 ? Math.round((clicks / impressions) * 10_000) / 10_000 : 0);
 
 function readRows(db: Db, kind: SearchInsightKind, domain: string, week: string, minImpressions: number): SearchInsightRow[] {
@@ -618,8 +676,7 @@ function readRows(db: Db, kind: SearchInsightKind, domain: string, week: string,
 export function searchInsightsSummary(db: Db, env: NodeJS.ProcessEnv = process.env, domains = SEARCH_CONSOLE_DOMAINS) {
   ensureSearchInsightsTables(db);
   return {
-    enabled: isSearchInsightsEnabled(env),
-    configured: hasGscSecret(env),
+    status: !isSearchInsightsEnabled(env) ? "disabled" : !hasGscSecret(env) ? "not_configured" : "on",
     lastRun,
     domains: domains.map(({ domain }) => {
       const run = runRow(db, domain);
@@ -637,24 +694,25 @@ export function searchInsightsSummary(db: Db, env: NodeJS.ProcessEnv = process.e
 export interface InsightList {
   domain: string;
   week: string | null;
+  /** Matching rows among those stored (SEARCH_INSIGHTS_KEEP), before `limit`. The summary has the sums over everything. */
   total: number;
   rows: Record<string, unknown>[];
   note?: string;
 }
 
-function list(q: InsightQuery, week: string | null, rows: Record<string, unknown>[], note?: string): InsightList {
-  return { domain: q.domain, week, total: rows.length, rows: rows.slice(0, q.limit), ...(note ? { note } : {}) };
+function list(q: InsightQuery, run: { week: string; purged: boolean } | null, rows: Record<string, unknown>[], note?: string): InsightList {
+  const said = run?.purged ? `the rows of this week are deleted (kept for ${SEARCH_INSIGHTS_KEEP_WEEKS} weeks); its sums are kept` : note;
+  return { domain: q.domain, week: run?.week ?? null, total: rows.length, rows: rows.slice(0, q.limit), ...(said ? { note: said } : {}) };
 }
 
 /** `queries`, `pages` and `ai`: the stored rows as they are, most seen first. */
 export function insightRowsView(db: Db, kind: "query" | "page" | "ai_page", q: InsightQuery): InsightList {
-  ensureSearchInsightsTables(db);
-  const run = runRow(db, q.domain, q.week);
+  const run = openRun(db, q);
   if (!run) return list(q, null, []);
   const rows = readRows(db, kind, q.domain, run.week, q.minImpressions);
   return list(
     q,
-    run.week,
+    run,
     rows.map((r) => ({
       ...(kind === "query" ? { query: r.query } : { page: r.page }),
       clicks: r.clicks,
@@ -662,7 +720,11 @@ export function insightRowsView(db: Db, kind: "query" | "page" | "ai_page", q: I
       ctr: ctr(r.clicks, r.impressions),
       ...(kind === "ai_page" ? {} : { position: r.position }),
     })),
-    kind === "ai_page" ? "shown in Google's AI answers; Google gives no position or query for these" : undefined,
+    kind !== "ai_page"
+      ? undefined
+      : run.summary.ai === null
+        ? "Google did not give the AI numbers for this week; an empty list says nothing"
+        : "shown in Google's AI answers; Google gives no position or query for these",
   );
 }
 
@@ -671,10 +733,9 @@ export function insightRowsView(db: Db, kind: "query" | "page" | "ai_page", q: I
  * estimate: impressions × the site's own click rate in position 1–3, minus today's clicks.
  */
 export function opportunitiesView(db: Db, q: InsightQuery): InsightList {
-  ensureSearchInsightsTables(db);
-  const run = runRow(db, q.domain, q.week);
+  const run = openRun(db, q);
   if (!run) return list(q, null, []);
-  const topCtr = topBucketCtr(JSON.parse(run.summary) as InsightSummary);
+  const topCtr = topBucketCtr(run.summary);
   const rows = readRows(db, "query_page", q.domain, run.week, q.minImpressions)
     .filter((r) => r.position >= 3.5 && r.position < 20.5)
     .map((r) => ({
@@ -688,27 +749,25 @@ export function opportunitiesView(db: Db, q: InsightQuery): InsightList {
     .sort((a, b) => (b.extraClicks ?? 0) - (a.extraClicks ?? 0) || b.impressions - a.impressions);
   return list(
     q,
-    run.week,
+    run,
     rows,
     topCtr === null
       ? "extraClicks is null: too few impressions in position 1-3 to estimate from"
-      : `extraClicks is an estimate for ${SEARCH_INSIGHTS_WINDOW_DAYS} days, from this site's own click rate in position 1-3 (${ctr(topCtr, 1)})`,
+      : `extraClicks is an estimate for ${SEARCH_INSIGHTS_WINDOW_DAYS} days, from this site's own click rate in position 1-3 (${ctr(topCtr, 1)}), which includes searches for a name and so runs high`,
   );
 }
 
 /**
- * Queries where our best page is past the first ten results: a subject people look for and we do
- * not have a good page about, or a producer we do not have. Discovery and landing pages read it.
+ * Queries where we are past the first ten results: a subject people look for and we do not have a
+ * good page about, or a producer we do not have. `shownPage` is the page Google shows most for it;
+ * null when that pair is not among the stored ones. Discovery and landing pages read this.
  */
 export function gapsView(db: Db, q: InsightQuery): InsightList {
-  ensureSearchInsightsTables(db);
-  const run = runRow(db, q.domain, q.week);
+  const run = openRun(db, q);
   if (!run) return list(q, null, []);
-  const best = new Map<string, SearchInsightRow>();
-  for (const r of readRows(db, "query_page", q.domain, run.week, 1)) {
-    const b = best.get(r.query);
-    if (!b || r.position < b.position) best.set(r.query, r);
-  }
+  const shown = new Map<string, SearchInsightRow>();
+  // Most seen first, so the first pair of a query is the page Google shows most.
+  for (const r of readRows(db, "query_page", q.domain, run.week, 1)) if (!shown.has(r.query)) shown.set(r.query, r);
   const rows = readRows(db, "query", q.domain, run.week, q.minImpressions)
     .filter((r) => r.position >= 10.5)
     .map((r) => ({
@@ -716,16 +775,18 @@ export function gapsView(db: Db, q: InsightQuery): InsightList {
       clicks: r.clicks,
       impressions: r.impressions,
       position: r.position,
-      bestPage: best.get(r.query)?.page ?? null,
-      bestPosition: best.get(r.query)?.position ?? null,
+      shownPage: shown.get(r.query)?.page ?? null,
+      shownPosition: shown.get(r.query)?.position ?? null,
     }));
-  return list(q, run.week, rows);
+  return list(q, run, rows);
 }
 
 /** What the enrichment job needs to know about one profile. */
 export interface ProducerProfile {
   id: string;
   name: string;
+  /** Of its address today. */
+  slug: string;
   city: string | null;
   /** Names of the fields that are missing or thin; empty when the profile is complete. */
   missing: string[];
@@ -734,30 +795,32 @@ export interface ProducerProfile {
 
 /**
  * Producer profiles people already see in Google and which lack something, most worth doing
- * first (impressions × missing fields). `/en/` and the Norwegian address count as one profile.
+ * first (impressions × missing fields). The English address and an earlier name count as the same
+ * profile; `lookup` gives null for a slug without a public profile.
  */
 export function producersView(db: Db, q: InsightQuery, lookup: (slug: string) => ProducerProfile | null): InsightList {
-  ensureSearchInsightsTables(db);
-  const run = runRow(db, q.domain, q.week);
+  const run = openRun(db, q);
   if (!run) return list(q, null, []);
-  const bySlug = new Map<string, { clicks: number; impressions: number }>();
+  const byId = new Map<string, { p: ProducerProfile; clicks: number; impressions: number }>();
+  const looked = new Map<string, ProducerProfile | null>();
   for (const r of readRows(db, "page", q.domain, run.week, 1)) {
-    const m = /^(?:\/en)?\/produsent\/([a-z0-9-]+)\/?$/.exec(pagePath(r.page, q.domain) ?? "");
-    if (!m) continue;
-    const s = bySlug.get(m[1]) ?? { clicks: 0, impressions: 0 };
+    const slug = /^(?:\/en)?\/produsent\/([a-z0-9-]+)\/?$/.exec(pagePath(r.page, q.domain) ?? "")?.[1];
+    if (!slug) continue;
+    if (!looked.has(slug)) looked.set(slug, lookup(slug));
+    const p = looked.get(slug);
+    if (!p) continue;
+    const s = byId.get(p.id) ?? { p, clicks: 0, impressions: 0 };
     s.clicks += r.clicks;
     s.impressions += r.impressions;
-    bySlug.set(m[1], s);
+    byId.set(p.id, s);
   }
-  const rows: (Record<string, unknown> & { score: number; impressions: number })[] = [];
-  for (const [slug, s] of bySlug) {
-    if (s.impressions < q.minImpressions) continue;
-    const p = lookup(slug);
-    if (!p || p.missing.length === 0) continue;
-    rows.push({ agentId: p.id, name: p.name, city: p.city, slug, clicks: s.clicks, impressions: s.impressions, missing: p.missing, lastEnrichedAt: p.lastEnrichedAt, score: s.impressions * p.missing.length });
-  }
-  rows.sort((a, b) => b.score - a.score || b.impressions - a.impressions);
-  return list(q, run.week, rows, "score = impressions × number of missing fields");
+  const rows = [...byId.values()]
+    .filter((s) => s.impressions >= q.minImpressions && s.p.missing.length > 0)
+    .map(({ p, clicks, impressions }) => ({
+      agentId: p.id, name: p.name, city: p.city, slug: p.slug, clicks, impressions, missing: p.missing, lastEnrichedAt: p.lastEnrichedAt, score: impressions * p.missing.length,
+    }))
+    .sort((a, b) => b.score - a.score || b.impressions - a.impressions);
+  return list(q, run, rows, "score = impressions × number of missing fields");
 }
 
 /** Indexing status per address group, plus the checked addresses. */

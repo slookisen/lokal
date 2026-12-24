@@ -44,7 +44,7 @@ export const SEARCH_INSIGHTS_KEEP: Readonly<Record<SearchInsightKind, number>> =
 });
 
 /** Windows kept per domain; older rows are deleted when a new window is stored. */
-export const SEARCH_INSIGHTS_KEEP_WEEKS = 4;
+export const SEARCH_INSIGHTS_KEEP_WEEKS = 6;
 
 /** Upper bounds of the position groups used in the summary and for the site's own click rate. */
 export const POSITION_BUCKETS = [
@@ -67,5 +67,5 @@ export const INDEX_SAMPLE_MAX_FAILURES = 3;
 /** Weeks of samples kept per domain. */
 export const INDEX_SAMPLE_KEEP_WEEKS = 12;
 
-/** Sitemap responses above this are not read (the largest is about 2 MB today). */
+/** A sitemap longer than this is not used (the largest is about 2 MB today). */
 export const INDEX_SAMPLE_MAX_SITEMAP_BYTES = 20 * 1024 * 1024;

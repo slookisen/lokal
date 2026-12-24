@@ -4,7 +4,7 @@
 //   ?view=summary                  every domain: sums per position and page group (default)
 //   ?view=queries|pages|ai         stored rows, most seen first (`ai`: Google's AI answers)
 //   ?view=opportunities            position 4-20, with estimated extra clicks
-//   ?view=gaps                     queries where our best page is past the first ten
+//   ?view=gaps                     queries where we are past the first ten
 //   ?view=producers                rfb profiles that are seen but lack something
 //   ?view=indexing                 the weekly sample of addresses checked for indexing
 //   &domain=rettfrabonden.com      required for every view but summary
@@ -20,7 +20,9 @@
 import { Router, Request, Response } from "express";
 import { SEARCH_CONSOLE_DOMAINS } from "../config/search-consoles";
 import { getDb } from "../database/init";
+import { ownerProfileFieldBlank } from "../owner-features/blank-field";
 import { marketplaceRegistry } from "../services/marketplace-registry";
+import { ownerReportMissingFields } from "../services/owner-monthly-report";
 import {
   SEARCH_INSIGHT_VIEWS,
   gapsView,
@@ -34,6 +36,7 @@ import {
   type SearchInsightView,
 } from "../services/search-insights";
 import { isDay, weekStartOf } from "../services/traffic-history-compute";
+import { slugify } from "../utils/slug";
 
 const router = Router();
 
@@ -53,32 +56,33 @@ function requireAdmin(req: Request, res: Response): boolean {
 /** A profile text shorter than this says little more than name and place. */
 const THIN_ABOUT_CHARS = 80;
 
-function listLength(json: unknown): number {
-  try {
-    const v = JSON.parse(String(json ?? "[]"));
-    return Array.isArray(v) ? v.length : 0;
-  } catch {
-    return 0;
-  }
-}
-
-/** What the public profile behind a slug lacks, from the fields the enrichment job fills in. */
-export function producerProfileBySlug(slug: string): ProducerProfile | null {
-  const agent = marketplaceRegistry.getAgentBySlugIncludingUmbrellas(slug);
-  if (!agent) return null;
-  const k = getDb()
-    .prepare("SELECT about, address, website, phone, email, opening_hours, products, images, last_enriched_at FROM agent_knowledge WHERE agent_id = ?")
-    .get(agent.id) as Record<string, string | null> | undefined;
-  const has = (v: string | null | undefined) => (v ?? "").trim() !== "";
-  const missing: string[] = [];
-  if ((k?.about ?? "").trim().length < THIN_ABOUT_CHARS) missing.push("about");
-  if (!has(k?.address)) missing.push("address");
-  if (!has(k?.website)) missing.push("website");
-  if (!has(k?.phone) && !has(k?.email)) missing.push("contact");
-  if (listLength(k?.opening_hours) === 0) missing.push("opening_hours");
-  if (listLength(k?.products) === 0) missing.push("products");
-  if (listLength(k?.images) === 0) missing.push("images");
-  return { id: agent.id, name: agent.name, city: agent.location?.city ?? null, missing, lastEnrichedAt: k?.last_enriched_at ?? null };
+/**
+ * What the public profile behind a slug lacks, from the fields the enrichment job fills in; null
+ * when the slug is no public profile. Opening hours and products by the owner portal's own rule
+ * (ownerReportMissingFields): what an owner has written in any form is not missing.
+ */
+export function producerProfileLookup(): (slug: string) => ProducerProfile | null {
+  const db = getDb();
+  const listed = new Set(marketplaceRegistry.getActiveAgents().map((a) => a.id));
+  const read = db.prepare(
+    "SELECT a.city, k.about, k.address, k.website, k.phone, k.email, k.images, k.last_enriched_at FROM agents a LEFT JOIN agent_knowledge k ON k.agent_id = a.id WHERE a.id = ?",
+  );
+  return (slug) => {
+    const agent = marketplaceRegistry.getAgentBySlugIncludingUmbrellas(slug) ?? marketplaceRegistry.resolveAgentSlugAlias(slug);
+    if (!agent || !listed.has(agent.id)) return null;
+    const k = read.get(agent.id) as Record<string, string | null>;
+    const has = (v: string | null) => (v ?? "").trim() !== "";
+    const owners = ownerReportMissingFields(db, agent.id);
+    const missing: string[] = [];
+    if ((k.about ?? "").trim().length < THIN_ABOUT_CHARS) missing.push("about");
+    if (!has(k.address)) missing.push("address");
+    if (!has(k.website)) missing.push("website");
+    if (!has(k.phone) && !has(k.email)) missing.push("contact");
+    if (owners.includes("opening_hours")) missing.push("opening_hours");
+    if (owners.includes("products")) missing.push("products");
+    if (ownerProfileFieldBlank(k.images)) missing.push("images");
+    return { id: agent.id, name: agent.name, slug: slugify(agent.name), city: k.city, missing, lastEnrichedAt: k.last_enriched_at };
+  };
 }
 
 function intParam(raw: unknown, fallback: number, min: number, max: number): number | null {
@@ -125,7 +129,7 @@ router.get("/", (req: Request, res: Response) => {
       case "ai": res.json(insightRowsView(db, "ai_page", q)); return;
       case "opportunities": res.json(opportunitiesView(db, q)); return;
       case "gaps": res.json(gapsView(db, q)); return;
-      case "producers": res.json(producersView(db, q, producerProfileBySlug)); return;
+      case "producers": res.json(producersView(db, q, producerProfileLookup())); return;
       case "indexing": res.json(indexingView(db, q)); return;
     }
   } catch (err: any) {

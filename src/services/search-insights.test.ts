@@ -11,13 +11,14 @@ import Database from "better-sqlite3";
 import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
-import { INDEX_SAMPLE_MAX_FAILURES, INDEX_SAMPLE_MIN_PER_GROUP, INDEX_SAMPLE_PER_DOMAIN, SEARCH_INSIGHTS_KEEP_WEEKS } from "../config/search-insights";
+import { INDEX_SAMPLE_MAX_FAILURES, INDEX_SAMPLE_MIN_PER_GROUP, INDEX_SAMPLE_PER_DOMAIN, SEARCH_INSIGHTS_KEEP_WEEKS, SEARCH_INSIGHTS_ROW_LIMIT } from "../config/search-insights";
 import { SEARCH_CONSOLE_DOMAINS } from "../config/search-consoles";
 import { AI_CITATION_PANEL_BOOT_DELAY_MS, SEARCH_INSIGHTS_BOOT_DELAY_MS } from "./boot-job-gate";
 import { GSC_API_BASE, GSC_TOKEN_URL } from "./search-console-fetch";
 import {
   URL_INSPECTION_ENDPOINT,
   __resetSearchInsightsForTesting,
+  ensureSearchInsightsTables,
   gapsView,
   indexingView,
   insightRowsView,
@@ -34,6 +35,8 @@ import {
   sampleUrls,
   searchInsightsSummary,
   startSearchInsightsScheduler,
+  summarizeInsights,
+  topBucketCtr,
   trimInsightRows,
   type InsightQuery,
   type SearchInsightRow,
@@ -181,6 +184,12 @@ export async function runSearchInsightsTests(opts: { log?: boolean } = {}): Prom
       "H6: no rows is an empty list, another shape is null");
     eq(parseInspection({ inspectionResult: { indexStatusResult: { verdict: "PASS", googleCanonical: "https://x/b" } } }, "https://x/a"),
       { verdict: "PASS", coverage: "unknown", lastCrawl: null, canonicalOk: false }, "H7: another canonical is seen");
+    t(parseInspection({ inspectionResult: { indexStatusResult: { googleCanonical: `${HOST}/` } } }, HOST)?.canonicalOk === true, "H9: the front page is the same address with and without its slash");
+    const weighted = summarizeInsights(RFB, { query: [row({ impressions: 300, position: 1 }), row({ impressions: 100, position: 5 })], page: [], query_page: [], ai_page: [] });
+    t(weighted.queries.position === 2 && !weighted.truncated, "H10: the average position is weighted by impressions");
+    t(summarizeInsights(RFB, { query: [], page: Array.from({ length: SEARCH_INSIGHTS_ROW_LIMIT }, () => row({ page: `${HOST}/a` })), query_page: [], ai_page: [] }).truncated, "H11: as many rows as we asked for = there may be more");
+    const top = (impressions: number) => topBucketCtr({ positionBuckets: { "1-3": { rows: 1, clicks: 50, impressions, position: 2 } } });
+    t(top(500) === 0.1 && top(499) === null, "H12: no estimate from fewer than 500 impressions");
     t(parseInspection({}, "https://x/a") === null, "H8: an inspection without a result is null");
 
     // ── sampling ──
@@ -195,6 +204,7 @@ export async function runSearchInsightsTests(opts: { log?: boolean } = {}): Prom
     t(per(s1)["/*"] >= INDEX_SAMPLE_MIN_PER_GROUP && per(s1)["/"] === 1 && per(s1)["/kategori/*"] === 1 && per(s1)["/produsent/*"] > 35, `S2: every group is in it, the largest gets most (${JSON.stringify(per(s1))})`);
     eq(sampleUrls([...urls].reverse(), RFB, WEEK).map((r) => r.url).sort(), s1.map((r) => r.url).sort(), "S3: the same week gives the same sample");
     t(sampleUrls(urls, RFB, addDays(WEEK, 7)).some((r) => !s1.find((x) => x.url === r.url)), "S4: the next week gives another");
+    t(new Set(s1.slice(0, 4).map((r) => r.group)).size === 4, "S6: one of each group first, so a sample that is cut short has seen them all");
     t(sampleUrls(urls.slice(0, 5), RFB, WEEK).length === 5 && sampleUrls([], RFB, WEEK).length === 0, "S5: fewer addresses than wanted");
 
     // ── job ──
@@ -207,13 +217,41 @@ export async function runSearchInsightsTests(opts: { log?: boolean } = {}): Prom
     t(bodies.filter((b) => b.scope === "generativeAi" && b.dimensions.join() === "page").length === 3 && bodies.filter((b) => "scope" in b).length === 3, "J3: the AI scope is asked for by page only");
     const g2 = google();
     const second = await run(db, g2);
-    t(Object.values(second.domains!).every((d) => d.insights === "already_stored") && g2.calls.length === 2, `J4: a second run the same week makes only the token and site calls (${g2.calls.length})`);
+    t(Object.values(second.domains!).every((d) => d.insights === "already_stored") && g2.calls.filter((c) => !c.url.endsWith("/sitemap.xml")).length === 2, `J4: a second run the same week makes only the token and site calls to Google (${g2.calls.length})`);
     const nextWeek = await run(db, google(), new Date(NOW.getTime() + 7 * 86_400_000));
     t(nextWeek.week === addDays(WEEK, 7) && nextWeek.domains![RFB].insights === "stored", "J5: the next week is stored too");
     for (let i = 2; i <= SEARCH_INSIGHTS_KEEP_WEEKS; i++) await run(db, google(), new Date(NOW.getTime() + i * 7 * 86_400_000));
     const weeks = (db.prepare("SELECT DISTINCT week FROM search_insights WHERE domain = ? ORDER BY week").all(RFB) as { week: string }[]).map((r) => r.week);
-    t(weeks.length === SEARCH_INSIGHTS_KEEP_WEEKS && !weeks.includes(WEEK), "J6: the rows of the oldest week are deleted");
+    t(weeks.length === 6 && !weeks.includes(WEEK), "J6: six weeks of rows are kept");
     t((db.prepare("SELECT COUNT(*) AS n FROM search_insights_runs WHERE domain = ?").get(RFB) as any).n === SEARCH_INSIGHTS_KEEP_WEEKS + 1, "J7: the one-row sums are kept, for trends");
+
+    const old = insightRowsView(db, "page", q({ week: WEEK }));
+    t(old.week === WEEK && old.total === 0 && /are deleted/.test(old.note ?? ""), "J17: a week whose rows are deleted says so");
+    db.prepare("INSERT INTO search_index_samples VALUES (?, '2026-01-05', 'u', '/', 'PASS', 'x', NULL, NULL, 'x')").run(RFB);
+    await run(db, google(), new Date(NOW.getTime() + 20 * 7 * 86_400_000));
+    t((db.prepare("SELECT MIN(week) AS w FROM search_index_samples WHERE domain = ?").get(RFB) as any).w > "2026-11", "J18: old samples are deleted");
+
+    const early = newDb();
+    const at = (d: string) => new Date(d);
+    await run(early, google(), at("2026-10-15T12:00:00Z"));
+    t((await run(early, google(), at("2026-10-16T12:00:00Z"))).domains![RFB].insights === "already_stored" &&
+      (await run(early, google(), at("2026-10-20T12:00:00Z"))).domains![RFB].insights === "stored" &&
+      (await run(early, google(), at("2026-10-21T12:00:00Z"))).domains![RFB].insights === "already_stored",
+      "J19: a window stored before Google's days had settled is fetched once more");
+    const both = newDb();
+    const slow = google();
+    const [r1, r2] = await Promise.all([run(both, slow), run(both, slow)]);
+    t(!r1.skipped && r2.skipped === "already_running", "J20: two runs never overlap");
+
+    const broken = newDb();
+    ensureSearchInsightsTables(broken);
+    broken.exec(`CREATE TRIGGER no_rfb BEFORE INSERT ON search_insights WHEN NEW.domain = '${RFB}' BEGIN SELECT RAISE(ABORT, 'no'); END`);
+    const realError = console.error;
+    console.error = (m: string) => { emitted.push(m); };
+    try {
+      const b = await run(broken, google());
+      t(b.domains![RFB].insights === "failed" && b.domains![RFB].insightsReason === "internal_error" && b.domains!["finn-tannlege.com"].insights === "stored", "J21: a database error on one domain does not stop the others");
+    } finally { console.error = realError; }
 
     const dbFail = newDb();
     const failing = await run(dbFail, google({ query: (site) => (site.includes("opplevagent") ? { status: 403, body: { error: { code: 403 } } } : null) }));
@@ -222,6 +260,7 @@ export async function runSearchInsightsTests(opts: { log?: boolean } = {}): Prom
     const dbAi = newDb();
     const noAi = await run(dbAi, google({ query: (_s, b) => (b.scope ? { status: 400, body: { error: { code: 400 } } } : null) }));
     t(noAi.domains![RFB].insights === "stored" && noAi.domains![RFB].insightsReason === "ai_http_400" && searchInsightsSummary(dbAi, ENV).domains[0].ai === null, "J10: without AI numbers the rest is stored, and `ai` is null, not 0");
+    t(/did not give the AI numbers/.test(insightRowsView(dbAi, "ai_page", q()).note ?? "") && (await run(dbAi, google())).domains![RFB].insights === "stored" && insightRowsView(dbAi, "ai_page", q()).total === 1, "J22: the AI view says so, and the next run asks again");
 
     const count = (gg: { calls: Call[] }) => gg.calls.filter((c) => c.url === URL_INSPECTION_ENDPOINT).length;
     const denied = google({ inspect: () => ({ status: 403, body: { error: { code: 403 } } }) });
@@ -231,6 +270,18 @@ export async function runSearchInsightsTests(opts: { log?: boolean } = {}): Prom
     const down = google({ inspect: () => ({ status: 500 }), sitemap: () => ({ status: 200, text: many }) });
     await run(newDb(), down);
     t(count(down) === INDEX_SAMPLE_MAX_FAILURES, `J12: stops after ${INDEX_SAMPLE_MAX_FAILURES} failures in a row (other hosts in the sitemap are not checked)`);
+    const mapOf = (n: number) => () => ({ status: 200, text: Array.from({ length: n }, (_, i) => `<loc>${HOST}/p${i}</loc>`).join("") });
+    let asked = 0;
+    const quota = google({ sitemap: mapOf(80), inspect: () => (++asked > 6 ? { status: 429 } : { status: 200, body: { inspectionResult: { indexStatusResult: { verdict: "PASS" } } } }) });
+    const dbQ = newDb();
+    const cut = await run(dbQ, quota);
+    t(cut.domains![RFB].inspected === 6 && cut.domains![RFB].inspectionReason === "http_429" && count(quota) === 7, "J23: a spent quota stops the check at once");
+    const rest = google({ sitemap: mapOf(80) });
+    const done = await run(dbQ, rest);
+    t(done.domains![RFB].inspected === INDEX_SAMPLE_PER_DOMAIN - 6 && count(rest) === INDEX_SAMPLE_PER_DOMAIN - 6 && indexingView(dbQ, q()).checked === INDEX_SAMPLE_PER_DOMAIN, "J24: the next run goes on where it stopped");
+    const again = google({ sitemap: mapOf(80) });
+    await run(dbQ, again);
+    t(count(again) === 0, "J25: a full sample is not asked for again");
     const noMap = await run(newDb(), google({ sitemap: () => ({ status: 503 }) }));
     t(noMap.domains![RFB].inspectionReason === "sitemap_http_503" && noMap.domains![RFB].insights === "stored", "J13: no sitemap, no sample; the searches are stored");
 
@@ -255,20 +306,27 @@ export async function runSearchInsightsTests(opts: { log?: boolean } = {}): Prom
     t(sum.lastRun?.domains?.[RFB].inspected === 2, "V3: the summary shows the last run");
     const opp = opportunitiesView(vdb, q());
     eq(opp.rows.map((r) => [r.query, r.extraClicks]), [["lokalmat bergen", 43], ["solberg gård", 3.6]], "V4: position 4-20 with the clicks the site's own top rate (6 %) would give");
+    eq([sum.status, searchInsightsSummary(vdb, {}).status, searchInsightsSummary(vdb, { ...ENV, SEARCH_INSIGHTS_ENABLED: "0" }).status], ["on", "not_configured", "disabled"], "V16: the summary says whether the job is on");
     const empty = searchInsightsSummary(vdb, ENV).domains[1] as any;
     t(empty.week === WEEK && empty.queries.rows === 0, "V5: a domain with no rows is stored as zero, not missing");
-    eq(gapsView(vdb, q()).rows, [{ query: "solberg gård", clicks: 0, impressions: 90, position: 15, bestPage: `${HOST}/stavanger`, bestPosition: 14 }], "V6: a search past the first ten, with our best page");
+    eq(gapsView(vdb, q()).rows, [{ query: "solberg gård", clicks: 0, impressions: 90, position: 15, shownPage: `${HOST}/stavanger`, shownPosition: 14 }], "V6: a search past the first ten, with the page Google shows most");
     t(gapsView(vdb, q({ minImpressions: 1 })).total === 2, "V7: minImpressions is respected");
-    const profile = (missing: string[]) => (slug: string) =>
-      slug === "tynn-gard" ? { id: "a1", name: "Tynn Gård", city: "Oslo", missing, lastEnrichedAt: null }
-        : slug === "full-gard" ? { id: "a2", name: "Full Gård", city: "Oslo", missing: [], lastEnrichedAt: null } : null;
-    const prod = producersView(vdb, q(), profile(["about", "images"]));
-    t(prod.total === 1 && prod.rows[0].agentId === "a1" && prod.rows[0].impressions === 400 && prod.rows[0].score === 800, "V8: nb and en count as one profile; complete and unknown profiles are left out");
+    const profiles: Record<string, [string, string[]]> = { "tynn-gard": ["a1", ["about", "images"]], "full-gard": ["a2", ["images"]], "gammelt-navn": ["a1", ["about", "images"]] };
+    const lookup = (slug: string) => {
+      const p = profiles[slug];
+      return p ? { id: p[0], name: p[0], slug, city: "Oslo", missing: p[1], lastEnrichedAt: null } : null;
+    };
+    eq(producersView(vdb, q(), lookup).rows.map((r) => [r.agentId, r.impressions, r.score]), [["a2", 900, 900], ["a1", 400, 800]], "V8: nb and en count as one profile, highest score first, unknown profiles left out");
+    profiles["borte-gard"] = profiles["gammelt-navn"];
+    eq(producersView(vdb, q({ limit: 1 }), lookup).rows.map((r) => [r.agentId, r.impressions]), [["a1", 900]], "V13: an earlier name counts as the same profile");
+    profiles["full-gard"] = ["a2", []];
+    t(producersView(vdb, q(), lookup).total === 1, "V14: a complete profile is left out");
     eq(insightRowsView(vdb, "ai_page", q()).rows, [{ page: `${HOST}/oslo`, clicks: 2, impressions: 150, ctr: 0.0133 }], "V9: AI rows have no position");
     const lim = insightRowsView(vdb, "page", q({ limit: 2 }));
     t(lim.total === 5 && lim.rows.length === 2, "V10: limit cuts the list, total does not change");
     const idx = indexingView(vdb, q());
     eq([idx.checked, idx.indexed, idx.groups["/produsent/*"]], [2, 1, { checked: 1, indexed: 0, coverage: { "Crawled - currently not indexed": 1 } }], "V11: indexing per address group");
+    t(insightRowsView(vdb, "page", q({ week: "2026-09-28" })).week === null, "V15: a week that is not stored gives nothing, not another week");
     const none = newDb();
     t(gapsView(none, q()).week === null && indexingView(none, q()).week === null && (searchInsightsSummary(none, ENV).domains[0] as any).week === null, "V12: nothing stored yet gives empty answers");
 
@@ -276,6 +334,7 @@ export async function runSearchInsightsTests(opts: { log?: boolean } = {}): Prom
     {
       const initMod = require("../database/init") as typeof import("../database/init");
       const restoreDb = initMod.__pinInMemoryDbForTesting();
+      const { marketplaceRegistry } = require("./marketplace-registry") as any;
       const prev = { a: process.env.ADMIN_KEY, b: process.env.ANALYTICS_ADMIN_KEY };
       try {
         const rdb = initMod.getDb();
@@ -283,6 +342,11 @@ export async function runSearchInsightsTests(opts: { log?: boolean } = {}): Prom
         agent.run("a1", "Tynn Gård", "k1");
         agent.run("a2", "Full Gård", "k2");
         rdb.prepare("INSERT INTO agent_knowledge (agent_id, about, address, website, phone, opening_hours, products, images) VALUES ('a2', ?, 'Veien 1', 'https://x.no', '1', '[{\"day\":\"mon\"}]', '[{\"name\":\"Ost\"}]', '[\"i\"]')").run("x".repeat(80));
+        // Filled in, in the forms the owner portal and older rows have; a text of 79 characters is thin.
+        agent.run("a3", "Borte Gård", "k3");
+        rdb.prepare("INSERT INTO agent_knowledge (agent_id, about, address, website, email, opening_hours, products, images) VALUES ('a3', ?, 'Veien 2', 'https://y.no', 'e', '\"Man-fre 10-16\"', 'Ost, honning', '[\"i\"]')").run("x".repeat(79));
+        rdb.prepare("UPDATE agents SET is_vetted = 1").run();
+        marketplaceRegistry._agentsCache = null;
         await run(rdb, google());
         const router = (require("../routes/admin-search-insights") as typeof import("../routes/admin-search-insights")).default;
         delete process.env.ADMIN_KEY;
@@ -298,7 +362,13 @@ export async function runSearchInsightsTests(opts: { log?: boolean } = {}): Prom
         };
         t((await get("/")).body.domains.length === SEARCH_CONSOLE_DOMAINS.length, "R3: summary is the default");
         const producers = await get(`/?view=producers&domain=${RFB}`);
-        eq(producers.body.rows.map((r: any) => [r.agentId, r.missing]), [["a1", ["about", "address", "website", "contact", "opening_hours", "products", "images"]]], "R4: producers read what each profile lacks");
+        eq(producers.body.rows.map((r: any) => [r.agentId, r.city, r.missing]), [
+          ["a1", "Oslo", ["about", "address", "website", "contact", "opening_hours", "products", "images"]],
+          ["a3", "Oslo", ["about"]],
+        ], "R4: what each profile lacks; opening hours and products written as text are not missing");
+        rdb.prepare("UPDATE agents SET is_active = 0 WHERE id = 'a1'").run();
+        marketplaceRegistry._agentsCache = null;
+        eq((await get(`/?view=producers&domain=${RFB}`)).body.rows.map((r: any) => r.agentId), ["a3"], "R7: a profile that is not public is left out");
         const statuses: number[] = [];
         for (const v of ["queries", "pages", "ai", "opportunities", "gaps", "indexing"]) statuses.push((await get(`/?view=${v}&domain=${RFB}&week=2026-10-07`)).status);
         t(statuses.every((s) => s === 200), "R5: every view answers, for any day of the week");
@@ -309,6 +379,7 @@ export async function runSearchInsightsTests(opts: { log?: boolean } = {}): Prom
         if (prev.a === undefined) delete process.env.ADMIN_KEY; else process.env.ADMIN_KEY = prev.a;
         if (prev.b === undefined) delete process.env.ANALYTICS_ADMIN_KEY; else process.env.ANALYTICS_ADMIN_KEY = prev.b;
         restoreDb();
+        marketplaceRegistry._agentsCache = null;
       }
     }
 
@@ -317,6 +388,12 @@ export async function runSearchInsightsTests(opts: { log?: boolean } = {}): Prom
       const timers: number[] = [];
       const started = startSearchInsightsScheduler({ getDb: newDb, env: ENV, log, setTimeoutFn: (_f, ms) => { timers.push(ms); }, setIntervalFn: (_f, ms) => { timers.push(ms); } });
       eq([started.started, timers], [true, [SEARCH_INSIGHTS_BOOT_DELAY_MS, 86_400_000]], "D1: first run after the boot delay, then every 24 h");
+      let tick: () => void = () => {};
+      const sdb = newDb();
+      startSearchInsightsScheduler({ getDb: () => sdb, env: ENV, log, setTimeoutFn: (f) => { tick = f; }, setIntervalFn: () => {}, run: { fetchImpl: google().fetchImpl, now: () => NOW } });
+      tick();
+      for (let i = 0; i < 200 && (searchInsightsSummary(sdb, ENV).domains[2] as any).week === null; i++) await new Promise((r) => setTimeout(r, 5));
+      t((searchInsightsSummary(sdb, ENV).domains[2] as any).week === WEEK, "D6: the timer runs the job");
       t(SEARCH_INSIGHTS_BOOT_DELAY_MS < AI_CITATION_PANEL_BOOT_DELAY_MS, "D2: before the citation panel");
       t(!startSearchInsightsScheduler({ getDb: newDb, env: {} }).started && !startSearchInsightsScheduler({ getDb: newDb, env: { ...ENV, SEARCH_INSIGHTS_ENABLED: "0" } }).started, "D3: no key or switched off: nothing is scheduled");
       const idxSrc = fs.readFileSync(path.join(__dirname, "../index.ts"), "utf8");
