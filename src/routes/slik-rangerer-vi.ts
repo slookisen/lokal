@@ -584,7 +584,7 @@ export const RANKING_CODE_DOCUMENTED = {
     "trust-score-service.ts freshnessSignal()": "46d9238b1303539f",
     "trust-score-service.ts interactionSignal()": "b316e91617506d5c",
     "trust-score-service.ts communitySignal()": "d494f152d0065ea0",
-    "experience-store.ts searchGardssalgProviders(), from the query to the end": "e92caa9ced0abe13",
+    "experience-store.ts searchGardssalgProviders(), from the query to the end": "6ac80f56990bbe8c",
     "experiences-seo.ts renderBoostedResultsHtml()": "c60c9241be6b28e1",
     "marketplace-registry.ts discover()": "a51b18430dbd4b05",
     "marketplace-registry.ts getActiveAgents()": "13caba68acd50f95",
@@ -607,7 +607,7 @@ export const RANKING_CODE_DOCUMENTED = {
     "experience-store.ts discoverExperiences()": "aafa75c7e0bea543",
     "experience-store.ts discoverExperiencesRelaxed()": "4b2f56901fb08ba8",
     "experience-store.ts queryDiscoverExperiences()": "4710a3d23f064d24",
-    "experience-store.ts listGardssalgProviders()": "2f93bf2f35d2fac1"
+    "experience-store.ts listGardssalgProviders()": "1fba596f3cb9c48c"
   },
   /** Per handler that passes a search on: a fingerprint of its lines that filter or cut a list (slik-rangerer-vi.test.ts c-18c). */
   searchHandlerCuts: [

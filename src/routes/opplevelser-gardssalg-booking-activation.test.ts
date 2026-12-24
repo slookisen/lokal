@@ -801,6 +801,31 @@ export function runOpplevelserGardssalgBookingActivationTests(
         const hoursParam = locOutside ? new URL(locOutside, baseOH).searchParams.get("hours") : null;
         assertEq(hoursParam, "Man-fre 10:00-18:00", "oh-ssr-3b: redirect's ?hours= carries the provider's raw opening_hours_text (round-tripped through encode/decode)");
         assertEq(countBookings(), beforeCountSsrOutside, "oh-ssr-3c: NO booking row created for the SSR soft-blocked outside-hours submission");
+
+        // An organic word in the hours, provider without a Debio status: the
+        // slot is still checked against the stored hours, and neither answer
+        // shows the word.
+        expDb.prepare("UPDATE experience_providers SET opening_hours_text = 'Man-fre 10:00-18:00, økologisk kafé' WHERE id = 'prov-hours'").run();
+        const jsonOrganic = await callRoute(opplevelserRouter, {
+          url: "/book", headers: {},
+          body: { provider_id: "prov-hours", slot_at: outsideHoursSlot, party_size: 2, guest_name: "Gjest Øko", guest_email: "oko@example.no" },
+        });
+        assertEq([jsonOrganic.body.outside_hours, jsonOrganic.body.opening_hours_text, /økologisk|\(/i.test(jsonOrganic.body.message)], [true, null, false],
+          "oh-organic-1: JSON API still warns, without the organic claim");
+        const locOrganic = await postFormOH("gard-hours", {
+          slot_at: outsideHoursSlot, party_size: "2", guest_name: "SSR Gjest Øko", guest_email: "ssr-oko@example.no",
+        });
+        assertEq(locOrganic, "/kategori/gardssalg/book/gard-hours?error=outside_hours&hours=", "oh-organic-2: the form still warns, without the organic claim");
+        assertEq(countBookings(), beforeCountSsrOutside, "oh-organic-3: no booking row created");
+        // Inside the hours the producer's own e-mail keeps the stored text.
+        const mailsBefore = emailCalls.length;
+        const locInside = await postFormOH("gard-hours", {
+          slot_at: nextWeekdayDatetimeLocal(4, 12, 0), party_size: "2", guest_name: "SSR Gjest Inne", guest_email: "ssr-inne@example.no",
+        });
+        assertTrue(!!locInside && locInside.includes("/confirm/"), `oh-organic-4: a slot inside the hours is booked (got ${locInside})`);
+        await new Promise((r) => setTimeout(r, 20));
+        assertTrue(emailCalls.slice(mailsBefore).some((c) => c.to === "post@gardhours.no" && c.textContent.includes("Man-fre 10:00-18:00, økologisk kafé")),
+          "oh-organic-5: the producer's e-mail carries their own stored hours");
       }
     } catch (err: any) {
       failed++;

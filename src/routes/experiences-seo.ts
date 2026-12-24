@@ -111,6 +111,7 @@ import {
   listCategories,
   getPublishedExperienceBySlug,
   getProviderById,
+  bookingHoursOf,
   getRelatedPublishedExperiences,
   listPublishedExperienceSlugs,
   countPublishedExperiences,
@@ -7732,8 +7733,9 @@ router.post(
     // (?error=outside_hours&hours=…) and the guest resubmits via the visible
     // form fields with a different time. The hard past/too-far-ahead bounds
     // check is unconditional either way (?error=slot_bounds).
+    const hoursOf = bookingHoursOf(provider.id);
     const slotCheck = checkBookingSlotAllowed(
-      { opening_hours_text: provider.opening_hours_text },
+      hoursOf,
       { slot_at: normaliseBookingSlotInput(parsed.data.slot_at) },
     );
     if (!slotCheck.ok) {
@@ -7778,7 +7780,7 @@ router.post(
     // Fire-and-forget producer notification — the gate above already
     // confirmed dispatch is on and this provider is booking_live. Always
     // attach the provider's stated opening_hours_text (slice 1) when non-blank.
-    sendProducerNotification(booking, provider.epost, provider.opening_hours_text).catch((e) =>
+    sendProducerNotification(booking, provider.epost, hoursOf.opening_hours_text).catch((e) =>
       console.error("[gardssalg-book] producer notification failed", booking.booking_ref, e),
     );
 
@@ -10310,6 +10312,15 @@ router.get("/opplevelse/:slug", (req: Request, res: Response, next: NextFunction
       return;
     }
     return next(); // → Norwegian 404 catch-all (no rfb/dental leak)
+  }
+  // The page lives under a slug without an unverified organic claim
+  // (services/experience-organic-public.ts); the old address leads there.
+  if (exp.slug && exp.slug !== slug) {
+    const to = localizedPath(`/opplevelse/${encodeURIComponent(exp.slug)}`, isOpplevagentLangSwitcherEnabled() ? req.lang : "no");
+    // It turns around when the provider gets a Debio status: never kept by a browser.
+    res.setHeader("Cache-Control", "no-cache");
+    res.redirect(301, withRequestQuery(to, req.originalUrl));
+    return;
   }
 
   let provider: Record<string, unknown> | null = null;

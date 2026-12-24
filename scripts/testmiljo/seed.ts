@@ -215,6 +215,8 @@ interface RfbAgentSpec {
   lng: number;
   url?: string;
   orgNr?: string;
+  /** Godkjent av Debio (agents.debio_verified = 1), i testmiljøet uten synk mot registeret. */
+  debio?: boolean;
   categories: string[];
   about: string;
   owner?: { name: string; email: string; claimedAt: string };
@@ -319,6 +321,8 @@ function seedRfb(db: BetterSqlite3.Database): void {
     {
       // 1. Profil uten eier
       n: 1, name: "Testgården Uteneier", city: "Hamar", lat: 60.7945, lng: 11.0680,
+      // Samme org.nr. som «Testbryggeriet Stille» på Opplevagent, som derfor får vise «økologisk» (økologi S6).
+      orgNr: "999000102", debio: true,
       categories: ["vegetables", "eggs"],
       about: "Oppdiktet gård uten eier. Brukes i testmiljøet for å vise en profil som ingen har tatt over ennå.",
     },
@@ -418,6 +422,7 @@ function seedRfb(db: BetterSqlite3.Database): void {
       last_seen_at: SEED_BASE,
       vertical_id: "rfb",
       org_nr: a.orgNr ?? null,
+      debio_verified: a.debio ? 1 : 0,
       origin: "discovery",
       is_vetted: 1,
       claimed_at: a.owner?.claimedAt ?? null,
@@ -804,14 +809,20 @@ function seedExperiences(db: BetterSqlite3.Database): void {
   // på. Bryteren står 'false' i fly.toml, så testmiljo.env kan ikke slå den på i
   // «UNDER TEST»-blokken (protokoll testmiljo.md regel 5). Å teste med den på krever
   // en ucommittet lokal endring, som føres i kjøringsloggen.
-  const expRows = [
+  // Økologi S6: tilbyder 1 har ingen Debio-status, så opplevelse 3 vises uten
+  // ordet, og adressen i raden svarer 301 til den uten. Tilbyder 2 har samme
+  // org.nr. som en Debio-godkjent produsent på Rett fra Bonden, så opplevelse 4
+  // vises som den er lagret.
+  const expRows: Array<{ n: number; slug: string; title: string; description: string; provider?: number }> = [
     { n: 1, slug: "testopplevelse-oversatt", title: "Testopplevelse oversatt", description: "Oppdiktet guidet tur i Hardanger med smaking av eple og sider, laget for testmiljøet." },
     { n: 2, slug: "testopplevelse-uoversatt", title: "Testopplevelse uoversatt", description: "Oppdiktet guidet tur på Voss med bryggerismaking, laget for testmiljøet." },
+    { n: 3, slug: "okologisk-eplesmaking--testuten", title: "Økologisk eplesmaking", description: "Oppdiktet smaking av økologiske epler. Vi går gjennom hagen og smaker fem sorter, laget for testmiljøet." },
+    { n: 4, slug: "okologisk-olsmaking--testmedd", title: "Økologisk ølsmaking", description: "Oppdiktet smaking av økologisk øl fra eget korn, laget for testmiljøet.", provider: 2 },
   ];
   for (const e of expRows) {
     insert(db, "experiences", {
       id: tid(10, e.n),
-      provider_id: tid(6, 1),
+      provider_id: tid(6, e.provider ?? 1),
       provider_match_status: "matched",
       title: e.title,
       slug: e.slug,
