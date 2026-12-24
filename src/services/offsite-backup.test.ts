@@ -410,6 +410,42 @@ export async function runOffsiteBackupTests(opts: { log?: boolean } = {}): Promi
     const low = await ob.backupOneDb(target, lcfg, { ...deps, freeBytes: () => 1 });
     ok(!low.ok && low.skipped === "low_disk" && fake.log.filter((l) => l.method === "PUT").length === puts, "low disk: skipped before any copy or upload");
 
+    // disk need = copy + half a copy for the gzip file + margin (was two whole copies + margin)
+    const liveBytes = fs.statSync(target.db.name).size + (fs.existsSync(target.db.name + "-wal") ? fs.statSync(target.db.name + "-wal").size : 0);
+    const need = ob.offsiteBackupNeededBytes(liveBytes);
+    ok(need === Math.ceil(1.5 * liveBytes) + ob.OFFSITE_FREE_SPACE_MARGIN_BYTES && need < 2 * liveBytes + ob.OFFSITE_FREE_SPACE_MARGIN_BYTES,
+      "disk need: 1.5 x live DB + margin");
+    ok(ob.offsiteBackupNeededBytes(1_914_633_332) < 4_078_567_424, "disk need: the rfb DB skipped on 2026-12-24 now fits");
+    const under = await ob.backupOneDb(target, lcfg, { ...deps, freeBytes: () => need - 1 });
+    ok(!under.ok && under.skipped === "low_disk" && fake.log.filter((l) => l.method === "PUT").length === puts, "one byte short: skipped, nothing sent");
+    const fits = await ob.backupOneDb(target, lcfg, { ...deps, freeBytes: () => need, now: () => new Date("2026-10-11T04:40:05.000Z") });
+    ok(fits.ok && fake.log.filter((l) => l.method === "PUT").length === puts + 1, "exactly enough under the new rule: backed up");
+    // the volume fills while the copy runs: the gzip file stops at the margin, nothing is uploaded, temp files go
+    const putsCap = fake.log.filter((l) => l.method === "PUT").length;
+    let asked = 0;
+    const capped = await ob.backupOneDb(target, lcfg, {
+      ...deps, freeBytes: () => (asked++ === 0 ? need : ob.OFFSITE_FREE_SPACE_MARGIN_BYTES + 10),
+    });
+    ok(!capped.ok && /over its disk limit of 10 B/.test(capped.error || "") && asked === 2 &&
+      fake.log.filter((l) => l.method === "PUT").length === putsCap && fs.readdirSync(tmpDir).length === 0,
+      "gzip over its disk limit: stopped, not uploaded, temp dir clean");
+
+    // /health warning when a DB has had no successful backup for more than 30 h
+    {
+      const at = (h: number) => new Date(Date.parse("2026-12-24T12:00:00.000Z") - h * 3600_000).toISOString();
+      const nowW = new Date("2026-12-24T12:00:00.000Z");
+      const warn = (rfb: string | null, configured = true) =>
+        ob.offsiteBackupStaleWarning({ configured, lastSuccessAt: { rfb, dental: at(8), experiences: at(8) } }, nowW);
+      ok(warn(at(8)) === null && warn(at(30)) === null, "stale warning: quiet up to and including 30 h");
+      ok(warn(at(32)) === "Offsite backup overdue: last success rfb (32 h ago)", "stale warning: names only the overdue DB");
+      ok(warn(null) === "Offsite backup overdue: last success rfb (never)", "stale warning: a configured DB with no backup at all");
+      ok(warn(at(99), false) === null && ob.offsiteBackupStaleWarning({ configured: true, lastSuccessAt: null }, nowW) === null,
+        "stale warning: quiet when not configured or the state is unreadable");
+      const idx = fs.readFileSync(path.join(__dirname, "..", "index.ts"), "utf8");
+      ok(/const backupWarning = offsiteBackupStaleWarning\(offsiteBackup\);\s*if \(backupWarning\) \{ if \(status !== "critical"\) status = "warning"; warnings\.push\(backupWarning\); \}/.test(idx),
+        "/health pushes the stale-backup warning");
+    }
+
     // run wrapper + status
     ob.__resetOffsiteBackupForTesting();
     const stateDb = new Database(":memory:");

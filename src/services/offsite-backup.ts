@@ -564,7 +564,33 @@ export interface OffsiteDeps extends S3Deps {
   freeBytes?: (dir: string) => number | null;
 }
 
+/** Never used by the backup's temp files: the live DBs write to the same volume. */
 export const OFFSITE_FREE_SPACE_MARGIN_BYTES = 256 * 1024 * 1024;
+
+/**
+ * Space set aside for the gzip file, as a share of the live DB. Level 1 gave 22 % for rfb
+ * (1.03 GB -> 223 MB, 2026-10-10). Setting aside a whole second copy made the backup skip the
+ * night of 2026-12-24 with 3.9 GB free for a 1.8 GB DB.
+ */
+export const OFFSITE_GZ_RESERVE_SHARE = 0.5;
+
+/** Free bytes needed before a backup starts: the raw copy, the gzip reserve and the margin. */
+export function offsiteBackupNeededBytes(liveBytes: number): number {
+  return Math.ceil((1 + OFFSITE_GZ_RESERVE_SHARE) * liveBytes) + OFFSITE_FREE_SPACE_MARGIN_BYTES;
+}
+
+/** Passes chunks through until maxBytes, then fails, so a badly compressing DB cannot fill the volume. */
+export class ByteCapTransform extends Transform {
+  private total = 0;
+  constructor(private readonly maxBytes: number) {
+    super();
+  }
+  _transform(chunk: Buffer, _enc: BufferEncoding, cb: (err?: Error | null, data?: Buffer) => void): void {
+    this.total += chunk.length;
+    if (this.total > this.maxBytes) cb(new Error(`gzip file over its disk limit of ${this.maxBytes} B`));
+    else cb(null, chunk);
+  }
+}
 
 function freeBytesAt(dir: string): number | null {
   try {
@@ -693,7 +719,7 @@ export async function backupOneDb(t: BackupTarget, cfg: S3Config, deps: OffsiteD
     const dbFile = t.db.name;
     const dir = await prepareTmpDir(dbFile, deps);
     const liveBytes = fileSize(dbFile) + fileSize(dbFile + "-wal");
-    const needed = 2 * liveBytes + OFFSITE_FREE_SPACE_MARGIN_BYTES;
+    const needed = offsiteBackupNeededBytes(liveBytes);
     const free = (deps.freeBytes ?? freeBytesAt)(dir);
     if (free !== null && free < needed) {
       return done({ ok: false, skipped: "low_disk", error: `free ${free} B < needed ${needed} B` });
@@ -706,8 +732,13 @@ export async function backupOneDb(t: BackupTarget, cfg: S3Config, deps: OffsiteD
     await timed("gzip", async () => {
       const lim = makeIoLimiter(deps);
       const gz = zlib.createGzip({ level: 1 });
-      if (lim) await pipeline(fs.createReadStream(rawPath), lim, gz, fs.createWriteStream(gzPath));
-      else await pipeline(fs.createReadStream(rawPath), gz, fs.createWriteStream(gzPath));
+      // Measured again after the copy: other writers share the volume while it runs.
+      const freeAfterCopy = (deps.freeBytes ?? freeBytesAt)(dir);
+      const cap = new ByteCapTransform(
+        freeAfterCopy === null ? Infinity : Math.max(0, freeAfterCopy - OFFSITE_FREE_SPACE_MARGIN_BYTES),
+      );
+      if (lim) await pipeline(fs.createReadStream(rawPath), lim, gz, cap, fs.createWriteStream(gzPath));
+      else await pipeline(fs.createReadStream(rawPath), gz, cap, fs.createWriteStream(gzPath));
     });
     await rmQuiet(rawPath);
     const { size: gzBytes, sha256, attempts } = await timed("upload", () => putObjectFromFile(cfg, key, gzPath, deps));
@@ -926,6 +957,29 @@ export function getOffsiteBackupHealth(opts: { env?: NodeJS.ProcessEnv; stateDb?
     lastBackupOk: Object.fromEntries(lastBackupResults.map((r) => [r.vertical, r.ok])),
     lastRestoreOk: Object.fromEntries(lastRestoreResults.map((r) => [r.vertical, r.ok])),
   };
+}
+
+/** Hours without a successful backup before /health warns. Two good nights are at most
+ * about 26 h apart (04–05 UTC window), so 30 h means a night was missed. */
+export const OFFSITE_BACKUP_STALE_HOURS = 30;
+
+/** /health warning naming each DB with no successful backup for OFFSITE_BACKUP_STALE_HOURS, else null.
+ * Quiet when the job is not configured or its state cannot be read. No keys, sizes or error text. */
+export function offsiteBackupStaleWarning(
+  health: Pick<ReturnType<typeof getOffsiteBackupHealth>, "configured" | "lastSuccessAt">,
+  now: Date = new Date(),
+): string | null {
+  if (!health.configured || !health.lastSuccessAt) return null;
+  const stale: string[] = [];
+  for (const v of OFFSITE_VERTICALS) {
+    const at = health.lastSuccessAt[v];
+    if (!at) stale.push(`${v} (never)`);
+    else {
+      const hours = (now.getTime() - Date.parse(at)) / 3600_000;
+      if (hours > OFFSITE_BACKUP_STALE_HOURS) stale.push(`${v} (${Math.floor(hours)} h ago)`);
+    }
+  }
+  return stale.length > 0 ? `Offsite backup overdue: last success ${stale.join(", ")}` : null;
 }
 
 /** Full status for the admin route (no network; boot_job_state read once). */

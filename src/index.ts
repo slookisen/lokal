@@ -15,7 +15,7 @@ import { aiProfileLinksForAiSearch } from "./middleware/ai-profile-links";
 import { flushAiClicks, startAiClicksFlusher } from "./services/profile-ai-clicks";
 import { runWalCheckpoints, getWalSizes } from "./services/wal-maintenance";
 import { isNameFtsEnabled, syncAgentsNameFts } from "./services/name-search-fts";
-import { createOffsiteBackupTick, getOffsiteBackupHealth, OFFSITE_TICK_MS } from "./services/offsite-backup";
+import { createOffsiteBackupTick, getOffsiteBackupHealth, offsiteBackupStaleWarning, OFFSITE_TICK_MS } from "./services/offsite-backup";
 import { getSearchConsolesHealth, startSearchConsoleScheduler } from "./services/search-console-fetch";
 import { startAiCitationPanelScheduler } from "./services/ai-citation/panel-job";
 import { loadConfigsAtBoot } from "./config/vertical-config";
@@ -994,6 +994,12 @@ app.get("/health", (req, res) => {
     const judgeWarning = secondLineJudgeHealthWarning();
     if (judgeWarning) { if (status !== "critical") status = "warning"; warnings.push(judgeWarning); }
 
+    // A skipped or failing nightly offsite backup must not read as a healthy day
+    // (A2A dev-request 2026-12-24-rfb-offsite-backup-low-disk-plasskrav).
+    const offsiteBackup = getOffsiteBackupHealth();
+    const backupWarning = offsiteBackupStaleWarning(offsiteBackup);
+    if (backupWarning) { if (status !== "critical") status = "warning"; warnings.push(backupWarning); }
+
     const responseMs = Date.now() - startMs;
 
     res.json({
@@ -1025,7 +1031,7 @@ app.get("/health", (req, res) => {
         oldestPageViewAgeDays: pruneLag.oldestPageViewAgeDays,
         retentionDays: pruneLag.retentionDays,
         walBytes: getWalSizes(),
-        offsiteBackup: getOffsiteBackupHealth(),
+        offsiteBackup,
       },
       writePath,
       disk: disk && {
