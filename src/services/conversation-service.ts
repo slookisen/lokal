@@ -16,6 +16,7 @@ import {
   COUNTABLE_CONV_SQL,
   countableConvSql,
   classifyA2aTrafficDetailed,
+  isPublicQuestion,
   toStoredTrafficClass,
   type A2aTrafficClass,
   type StoredTrafficClass,
@@ -648,7 +649,8 @@ class ConversationService {
     params.push(opts.limit || 50);
 
     const rows = db.prepare(sql).all(...params) as any[];
-    return rows.map(row => ({
+    // The public list also leaves out an advertisement that was stored as an ordinary question.
+    return rows.filter(row => opts.includeInternal || isPublicQuestion(row.query_text)).map(row => ({
       id: row.id,
       buyerAgentId: row.buyer_agent_id,
       buyerAgentName: row.buyer_name,

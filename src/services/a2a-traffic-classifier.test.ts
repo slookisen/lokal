@@ -14,6 +14,7 @@ import {
   classifyA2aTrafficDetailed,
   hasDiscoveryIntent,
   isPublicQueryTerm,
+  isPublicQuestion,
   countableConvSql,
   COUNTABLE_CONV_SQL,
   toStoredTrafficClass,
@@ -85,6 +86,11 @@ export const SPAM_SAMPLES: Array<{ label: string; text: string; ua?: string; exp
   },
   { label: "a2a-probe UA", text: "honning i Oslo", ua: "a2a-probe/1.0 (research)", expect: "probe" },
   { label: "AgenstryBot ping", text: "ping", ua: "AgenstryBot/0.3.0 (+https://agenstry.com/bot)", expect: "probe" },
+  {
+    label: "a directory of AI agents introducing itself (2026-12-24)",
+    text: "Hello from Example. We list and rate company AI agents at https://example.com/agents/directory, and yours is listed there. This is our one short test message: in one or two sentences, what can you help with?",
+    expect: "spam",
+  },
   { label: "unknown JSON object as text", text: '{"hello":"world","agent":"x"}', expect: "probe" },
 ];
 
@@ -99,6 +105,8 @@ export const NORMAL_QUERIES = [
   "Har du økologiske gulrøtter til levering i Oslo?",
   "cheese near Bergen",
   "fersk fisk i Tromsø",
+  "Which local food agents or farms near Bergen sell cheese? I rate freshness highly.", // no web address
+  "Vi er en restaurant (https://example.no) og ser etter 20 kg lam", // an address, and nothing about agents
 ];
 
 export function runA2aTrafficClassifierTests(opts: { log?: boolean } = {}): TestSummary {
@@ -193,6 +201,11 @@ export function runA2aTrafficClassifierTests(opts: { log?: boolean } = {}): Test
     "allow-list: a full buyer question passes the looser «siste samtaler» limits");
   assertTrue(isPublicQueryTerm("Ring meg på 91234567 om egg", { maxLen: 500, maxWords: 80, allowPii: true }),
     "allow-list: allowPii lets the caller redact instead of drop");
+
+  // ── (f2) the public list of conversations ─────────────────────────────
+  for (const s of SPAM_SAMPLES) if (classifyA2aTraffic({ text: s.text }) !== "external") assertTrue(!isPublicQuestion(s.text), `public list: not ${s.label}`);
+  for (const t of ["Se www.example.com for tilbud", "Vi er en restaurant (https://example.no) og ser etter 20 kg lam"]) assertTrue(!isPublicQuestion(t), `public list: not a question with a web address (${t.slice(0, 20)})`);
+  for (const t of [...NORMAL_QUERIES.filter((q) => !/https?:/.test(q)), "", null, undefined, "egg til 91234567", "ping"]) assertTrue(isPublicQuestion(t), `public list: ${JSON.stringify(t)} stands`);
 
   // ── (g) countable predicate ───────────────────────────────────────────
   assertEq(COUNTABLE_CONV_SQL, "COALESCE(is_internal,0)=0 AND COALESCE(traffic_class,'external')='external'",

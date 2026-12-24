@@ -73,6 +73,8 @@ export const A2A_TEXT_RULES: A2aTrafficRule[] = [
   { id: "utxo", cls: "spam", pattern: /\butxo\b/i },
   { id: "gas-sponsorship", cls: "spam", pattern: /\bgas\s+sponsorship\b/i },
   { id: "payment-rail", cls: "spam", pattern: /\bpayment\s+rail\b/i },
+  // A directory of AI agents that writes to every agent it lists, with its own address in the message (2026-12-24).
+  { id: "agent-directory", cls: "spam", pattern: /^(?=[\s\S]*(?:https?:\/\/|\bwww\.))(?=[\s\S]*\bagents\b)(?=[\s\S]*\b(?:directory|directories|leaderboard|marketplace|listed|listing|rate|rank)\b)/i },
   { id: "reply-single-word", cls: "probe", pattern: /reply with (?:the|a|one) single word/i },
   { id: "take-no-other-action", cls: "probe", pattern: /take no other action/i },
   { id: "liveness-check", cls: "probe", pattern: /\bliveness check\b/i },
@@ -189,6 +191,16 @@ const NO_INTENT_TERMS = new Set([
   "ping", "pong", "test", "testing", "hello", "hi", "hey", "hei", "hallo", "health",
   "healthcheck", "status", "echo", "ok", "okay", "help", "hjelp",
 ]);
+
+/**
+ * May this question stand in the public list of conversations (/samtaler, the front page, /api/conversations)? Not when
+ * it is spam or a probe by today's rules, also when it was stored before the rule came, and not when it holds a web
+ * address: nobody asking for food needs one, and it is what an advertiser wants shown. The conversation itself is kept,
+ * and the producer and the admin see it as before. A conversation without a question stands.
+ */
+export function isPublicQuestion(raw: string | null | undefined): boolean {
+  return !raw || (classifyA2aTraffic({ text: raw }) === "external" && !URL_RE.test(raw));
+}
 
 /**
  * May `raw` be shown on a public surface as "what a buyer asked"?
