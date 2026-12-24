@@ -80,6 +80,20 @@ export const MAT_CATEGORIES: readonly MatCategory[] = [
   { key: "beverages", slug: "drikke", label: "Drikke", noun: "drikke", localNoun: "lokal drikke" },
 ];
 
+/**
+ * Norwegian and older words for the same goods that stand in agents.categories (about 130 different
+ * values are in use, 2026-12-24), and the key they mean. Only words that mean the whole category or a
+ * part of it: «seafood» is not here, as a shellfish seller may have no fish.
+ */
+const CATEGORY_WORDS: Readonly<Record<string, string>> = {
+  "grønnsaker": "vegetables", "frukt": "fruit", "bær": "berries",
+  "meieri": "dairy", "ost": "dairy", "cheese": "dairy", "melk": "dairy",
+  "egg": "eggs", "kjøtt": "meat", "spekemat": "meat", "fisk": "fish",
+  "bakeri": "bakery", "bakervarer": "bakery", "bakevarer": "bakery", "bakst": "bakery",
+  "brød": "bakery", "bread": "bakery", "cakes": "bakery",
+  "honning": "honey", "urter": "herbs", "drikke": "beverages", "bryggeri": "beverages",
+};
+
 const BY_SLUG = new Map(MAT_CATEGORIES.map((c) => [c.slug, c]));
 const BY_KEY = new Map(MAT_CATEGORIES.map((c) => [c.key, c]));
 
@@ -87,14 +101,20 @@ export function matCategoryBySlug(slug: string): MatCategory | undefined {
   return BY_SLUG.get(slug);
 }
 
-/** The landing-page categories a producer's `categories` value names (exact key, case-insensitive). */
+/** The key a stored category means (CATEGORY_WORDS), or the word itself in lower case. */
+export function matCategoryWord(category: string): string {
+  const word = category.normalize("NFC").trim().toLowerCase();
+  return Object.hasOwn(CATEGORY_WORDS, word) ? CATEGORY_WORDS[word] : word;
+}
+
+/** The landing-page categories a producer's `categories` value names: the key, or a word for it (CATEGORY_WORDS), in any case. */
 export function matCategoriesOf(categories: unknown): MatCategory[] {
   if (!Array.isArray(categories)) return [];
   const out: MatCategory[] = [];
   const seen = new Set<string>();
   for (const c of categories) {
     if (typeof c !== "string") continue;
-    const cat = BY_KEY.get(c.trim().toLowerCase());
+    const cat = BY_KEY.get(matCategoryWord(c));
     if (cat && !seen.has(cat.key)) {
       seen.add(cat.key);
       out.push(cat);
@@ -106,6 +126,14 @@ export function matCategoriesOf(categories: unknown): MatCategory[] {
 export function matLandingPath(categorySlug: string, placeSlug: string): string {
   return `/mat/${categorySlug}/${placeSlug}`;
 }
+
+/** The page for one kind of goods in the whole country. */
+export function matNationalPath(categorySlug: string): string {
+  return `/mat/${categorySlug}`;
+}
+
+/** Rows on a national page; the rest are on the pages for each fylke, which it links to. */
+export const MAT_NATIONAL_MAX_ROWS = 100;
 
 export interface MatLandingCombo<A> {
   category: MatCategory;
