@@ -71,7 +71,7 @@ const KARTKORT_CSS = `
   .v3-sok::before { transition: opacity .4s; } #finn > * { transition: opacity .35s; }
   .kl-med-kort .v3-sok::before { opacity: 0; } .kl-med-kort #finn > * { opacity: 0; visibility: hidden; transition: opacity .35s, visibility 0s .35s; }
   body:has(.kl-kort) #pwa-install-btn { visibility: hidden !important; } /* alone: a browser that does not know :has drops the whole rule */
-  .kl-med-kort #pwa-install-btn, .kl-i-kartet #pwa-install-btn { visibility: hidden !important; }
+  .kl-hjorne #pwa-install-btn, .kl-med-kort #pwa-install-btn, .kl-i-kartet #pwa-install-btn { visibility: hidden !important; }
 
   .kl-lag { position: fixed; inset: 0; z-index: 38; overflow: hidden; pointer-events: none; }
   .kl-lag > * { position: absolute; left: 0; top: 0; opacity: 0; transition: opacity .3s; white-space: nowrap; }

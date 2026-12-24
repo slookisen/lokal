@@ -56,6 +56,16 @@ export class MapLayer {
     this.towns = this.#towns();
     world.onFrame((_, seconds) => this.#frame(seconds));
     this.#listen();
+    this.#clearCorner();
+  }
+
+  /** Android's «Legg til på hjemskjerm» (install-prompt.js) lies in the lower right corner: it waits while the map's own buttons are down there. */
+  #clearCorner() {
+    const buttons = document.getElementById("v3-stans");
+    if (!buttons || typeof IntersectionObserver !== "function") return;
+    const corner = new IntersectionObserver((seen) => root.classList.toggle("kl-hjorne", seen.at(-1).isIntersecting), { rootMargin: "-50% 0px 0px 0px" });
+    corner.observe(buttons);
+    this.gone.signal.addEventListener("abort", () => { corner.disconnect(); root.classList.remove("kl-hjorne"); });
   }
 
   /** The visitor is looking at a card, or at the map alone: the page leaves the camera be. */
