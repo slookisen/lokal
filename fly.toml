@@ -567,6 +567,13 @@ primary_region = 'arn'
   RFB_FORSIDE_V3_ENABLED = '1'
   RFB_FOR_PRODUSENTER_V2_ENABLED = '1'
   RFB_FORKLARINGSFILM_ENABLED = '1'
+  # The lights on the map of the front page for buyers open the producer's
+  # card, and «Utforsk kartet» opens the map over the whole window (A2A
+  # dev-request 2026-12-24-rfb-nye-undersider-kart-og-profiler, S1). Not set:
+  # off, and the page is as before; /api/kart/rfb/kort/<id> is a 404. Only
+  # Daniel turns it on, after approving the new words word for word
+  # (routes/rfb-undersider-tekster.test.ts holds the line to that).
+  #   RFB_KARTKORT_ENABLED = '1'
 
 [[mounts]]
   source = 'lokal_data'

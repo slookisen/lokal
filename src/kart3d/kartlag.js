@@ -1,0 +1,308 @@
+// What lies on the map: the name of the light under the mouse, the card of the producer whose light was tapped, and
+// the names of farms and places. The page hands over every word, and says where on the page the map can be tapped.
+import { farmView, kmBetween, withoutPlace } from "./utsnitt.js";
+import { Explorer } from "./utforsk.js";
+
+export const upright = matchMedia("(max-width: 899px) and (max-aspect-ratio: 1/1)");
+export const narrow = matchMedia("(max-width: 899px)");
+const root = document.documentElement;
+
+export function make(tag, className = "", text) {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  if (text !== undefined) element.textContent = text;
+  return element;
+}
+export function button(className, text, onClick) {
+  const element = make("button", className, text);
+  element.type = "button";
+  element.addEventListener("click", onClick);
+  return element;
+}
+
+/** Back to where the keyboard was, but never to a field: on a phone that opens the keyboard. */
+const giveFocus = (element) => { if (element?.isConnected && !/^(?:INPUT|SELECT|BODY)$/.test(element.tagName)) element.focus({ preventScroll: true }); };
+
+const REACH = { mouse: 18, touch: 30 }; // pixels from the light that still count as on it
+const NEIGHBOURS = 9;
+const GOODS = 6;
+/** What a name on the map must not cover. */
+const TAKEN = ".kl-kort,.kl-utforsk > *,.nav";
+
+export class MapLayer {
+  /**
+   *   world     openWorld() (verden.js), whose canvas has its corner in the window's
+   *   points    GET /api/kart/rfb's points     words     the page's texts (KART_TEKST and the categories)
+   *   cardUrl   GET /api/kart/rfb/kort/        searchUrl GET /api/kart/rfb/sok
+   *   tappable(event)  is this spot of the page the map?     home()  puts the page's own view back
+   *   among()   the ids of the search on the page, for «Forrige» and «Neste»; null for none
+   */
+  constructor(world, options) {
+    Object.assign(this, options, { world });
+    this.card = null; // { point, element, from }
+    this.explorer = null;
+    this.pointed = null;
+    this.names = new Map();
+    this.sinceNames = 0;
+    this.gone = new AbortController();
+    this.box = document.body.appendChild(make("div", "kl-lag")); // the names; the card and the rows say the same aloud
+    this.box.setAttribute("aria-hidden", "true");
+    this.label = this.box.appendChild(make("div", "kl-lysnavn"));
+    this.towns = this.#towns();
+    world.onFrame((_, seconds) => this.#frame(seconds));
+    this.#listen();
+  }
+
+  /** The visitor is looking at a card, or at the map alone: the page leaves the camera be. */
+  get busy() { return !!(this.card || this.explorer); }
+
+  /** The towns with most producers, for names on the map from afar. */
+  #towns() {
+    const byPlace = new Map();
+    for (const p of this.points) {
+      if (!p.place || p.place === "Norge") continue;
+      if (!byPlace.has(p.place)) byPlace.set(p.place, []);
+      byPlace.get(p.place).push(p);
+    }
+    // The name stands where most of them are together, so two towns with one name do not meet halfway.
+    const together = (all) => all.map((p) => all.filter((q) => kmBetween(p, q) < 18)).reduce((a, b) => (b.length > a.length ? b : a));
+    return [...byPlace].map(([name, all]) => {
+      const here = together(all);
+      const mean = (key) => here.reduce((sum, p) => sum + p[key], 0) / here.length;
+      return { name, count: here.length, at: this.world.at(mean("lat"), mean("lng"), 60) };
+    }).sort((a, b) => b.count - a.count).slice(0, 140);
+  }
+
+  /** The map gave up (too slow a machine). An open card stays: whoever reads it is not to lose it. */
+  end() {
+    this.gone.abort();
+    this.explorer?.close();
+    this.world = null;
+    this.box.remove();
+    this.names.clear();
+    root.classList.remove("kl-over-lys");
+    this.card?.element.classList.add("kl-uten-kart");
+  }
+
+  // ── The lights ──
+  #lightUnder(e) {
+    const onMap = this.explorer ? this.explorer.isMap(e) : this.tappable(e);
+    if (!onMap) return undefined;
+    const box = this.world.canvas.getBoundingClientRect();
+    return this.world.lightAt(e.clientX - box.left, e.clientY - box.top, REACH[e.pointerType] ?? REACH.touch);
+  }
+  #listen() {
+    const { signal } = this.gone;
+    let waiting = 0;
+    addEventListener("pointermove", (e) => {
+      if (e.pointerType !== "mouse" || waiting || this.explorer?.dragging) return;
+      waiting = requestAnimationFrame(() => {
+        waiting = 0;
+        if (!this.world) return;
+        const point = this.world.flying < 1 ? null : this.#lightUnder(e) ?? null; // on the way, the lights pass under the mouse
+        this.point(point);
+        root.classList.toggle("kl-over-lys", !!point);
+      });
+    }, { passive: true, signal });
+    addEventListener("click", (e) => {
+      if (this.explorer?.justDragged()) return;
+      const point = this.#lightUnder(e);
+      if (point) { e.preventDefault(); this.open(point); } else if (point === null && this.card) this.closeCard();
+    }, { signal });
+    addEventListener("keydown", (e) => {
+      if (e.key !== "Escape") return;
+      if (this.card) this.closeCard(); else this.explorer?.close();
+    }, { signal });
+  }
+  /** Shows the name of a light; null hides it. */
+  point(point) {
+    if (point === this.pointed) return;
+    this.pointed = point;
+    if (!point || point === this.card?.point) { this.label.classList.remove("kl-paa"); return; }
+    this.label.replaceChildren(withoutPlace(point.name, point.place), make("small", "", point.place ?? ""));
+  }
+
+  // ── The card ──
+  /** The producers «Forrige» and «Neste» go through: the search's when this is one of them, else the nearest. */
+  #company(point) {
+    const ids = this.explorer?.chosen ?? this.among?.();
+    if (ids?.length > 1 && ids.length <= 60 && ids.includes(point.id)) return ids.map((id) => this.world.byId.get(id)).filter(Boolean);
+    const near = this.points.filter((p) => p !== point).map((p) => [kmBetween(point, p), p]).sort((a, b) => a[0] - b[0]);
+    return [point, ...near.slice(0, NEIGHBOURS).map(([, p]) => p)];
+  }
+  /** Opens a producer's card, and flies down to the light. */
+  open(point, company = this.#company(point)) {
+    const { world, words } = this;
+    this.point(null);
+    const from = this.card ? this.card.from : document.activeElement;
+    this.card?.element.remove();
+
+    const element = make("section", "kl-kort");
+    element.setAttribute("role", "dialog");
+    element.setAttribute("aria-labelledby", "kl-kort-navn");
+    const close = button("kl-lukk", "", () => this.closeCard());
+    close.setAttribute("aria-label", words.lukk);
+    const name = make("h2", "", withoutPlace(point.name, point.place));
+    Object.assign(name, { id: "kl-kort-navn", tabIndex: -1, translate: false });
+    const where = make("p", "kl-hvor", point.place ?? "");
+    if (point.claimed) where.append(point.place ? " · " : "", make("em", "", words.verifisert));
+    const goods = make("p", "kl-varer", point.categories.map((c) => words.kategorier[c]).filter(Boolean).join(", "));
+    goods.hidden = !goods.textContent;
+    const profile = make("a", "kl-profil", words.seProfilen);
+    profile.href = point.path;
+    const turn = make("div", "kl-bla");
+    const i = company.indexOf(point);
+    for (const [text, step] of [[words.forrige, -1], [words.neste, 1]]) {
+      turn.append(button("", text, () => this.open(company[(i + step + company.length) % company.length], company)));
+    }
+    element.append(close, name, where, goods, profile);
+    if (company.length > 1) element.append(turn);
+    document.body.append(element);
+    root.classList.add("kl-med-kort");
+    this.card = { point, element, from };
+
+    const spot = upright.matches ? [0.5, 0.3] : this.explorer ? [0.42, 0.52] : [0.62, 0.48];
+    if (!narrow.matches) { // beside the light
+      element.style.setProperty("--kx", `${Math.min(innerWidth - 372, innerWidth * spot[0] + 46)}px`);
+      element.style.setProperty("--ky", `${Math.max(80, innerHeight * spot[1] - 170)}px`);
+    }
+    world.go({
+      near: point, farm: point.id, light: { ids: [point.id], hit: 1.7, rest: 0.62 },
+      shot: farmView(world, point.id, { r: this.explorer ? 0.24 : 0.3, where: spot, f: upright.matches ? 40 : 34 }),
+    });
+    name.focus({ preventScroll: true });
+    this.#fill(point, element, goods);
+  }
+  /** What they sell, from the profile. Without an answer the card stands as it is. */
+  async #fill(point, element, goods) {
+    try {
+      const answer = await fetch(this.cardUrl + encodeURIComponent(point.id), { headers: { Accept: "application/json" } });
+      if (!answer.ok) return;
+      const { goods: list, about } = await answer.json();
+      if (!element.isConnected) return;
+      const text = list.length ? list.slice(0, GOODS).join(", ") : about;
+      if (text) { goods.textContent = text; goods.hidden = false; }
+    } catch { /* the card stands as it is */ }
+  }
+  /** `stay`: something else decides what the map shows next. */
+  closeCard({ stay = false } = {}) {
+    if (!this.card) return;
+    const { element, from } = this.card;
+    this.card = null;
+    element.remove();
+    root.classList.remove("kl-med-kort");
+    if (stay) return;
+    giveFocus(from);
+    if (!this.world) return;
+    if (this.explorer) this.explorer.show(); else this.home();
+  }
+
+  /** The page has moved on from the map. */
+  leave() { if (this.card && !this.explorer) this.closeCard(); }
+
+  // ── The map alone ──
+  explore() {
+    if (this.explorer || !this.world) return;
+    this.closeCard({ stay: true });
+    this.point(null);
+    const from = document.activeElement;
+    this.explorer = new Explorer(this, () => {
+      this.closeCard({ stay: true });
+      this.explorer = null;
+      this.home();
+      giveFocus(from);
+    });
+  }
+
+  // ── Names ──
+  #put(element, x, y, on) {
+    element.style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px)`;
+    element.classList.toggle("kl-paa", on);
+  }
+  #onScreen(id) {
+    const at = this.world.positionOf(id);
+    return at && this.world.toScreen(at);
+  }
+  #frame(seconds) {
+    const { world, label } = this;
+    if (!world) return;
+    if (this.pointed && this.pointed !== this.card?.point) {
+      const s = this.#onScreen(this.pointed.id);
+      const card = this.card?.element.getBoundingClientRect();
+      const right = (card && s?.x < card.left ? card.left : world.width) - label.offsetWidth - 8;
+      if (s?.inFront) this.#put(label, Math.max(8, Math.min(s.x - label.offsetWidth / 2, right)), Math.max(8, s.y - label.offsetHeight - 16), true);
+    }
+    this.sinceNames += seconds;
+    if (this.sinceNames > 0.3) { this.sinceNames = 0; this.#chooseNames(); }
+    for (const n of this.names.values()) {
+      const s = world.toScreen(n.at());
+      this.#put(n.element, s.x - n.width / 2, s.y - n.element.offsetHeight - n.up, n.shown && s.inFront);
+    }
+  }
+  /** Farms close by, or the largest towns from afar, with none on top of another or on the page's own words. */
+  #chooseNames() {
+    const { world } = this;
+    const wanted = new Map();
+    const r = world.shown?.r ?? 9;
+    if (this.busy && world.flying > 0.8) {
+      const taken = [];
+      for (const element of document.querySelectorAll(TAKEN)) {
+        const b = element.getBoundingClientRect();
+        if (b.width && b.bottom > 0 && b.top < innerHeight && getComputedStyle(element).opacity > 0.1 && element.checkVisibility?.({ visibilityProperty: true }) !== false) taken.push([b.left - 6, b.top - 4, b.right + 6, b.bottom + 4]);
+      }
+      const room = (x, y, width, height) => {
+        const k = [x - width / 2 - 5, y - height - 3, x + width / 2 + 5, y + 4];
+        if (k[0] < 4 || k[2] > world.width - 4 || k[1] < 4 || k[3] > world.height) return false;
+        if (taken.some((q) => k[0] < q[2] && k[2] > q[0] && k[1] < q[3] && k[3] > q[1])) return false;
+        taken.push(k);
+        return true;
+      };
+      const most = narrow.matches ? 7 : 14;
+      if (r < 1.6) this.#farmNames(wanted, room, most);
+      else if (this.explorer) {
+        const least = r > 9 ? 9 : r > 4 ? 5 : 2;
+        for (const town of this.towns) {
+          if (wanted.size >= most || town.count < least) break;
+          const s = world.toScreen(town.at);
+          if (s.inFront && room(s.x, s.y - 8, town.name.length * 8.6 + 8, 21)) wanted.set(`town ${town.name}`, { text: town.name, className: "kl-sted", at: () => town.at, up: 6 });
+        }
+      }
+    }
+    this.#showNames(wanted);
+  }
+  #farmNames(wanted, room, most) {
+    const { world } = this;
+    const lit = world.map.after.array;
+    const seen = [];
+    world.map.placed.forEach(({ point }, i) => {
+      const own = this.card?.point === point;
+      if (lit[i] < 0.3 && !own) return;
+      const s = this.#onScreen(point.id);
+      if (!s?.inFront || s.x < 0 || s.x > world.width || s.y < 60 || s.y > world.height) return;
+      // This farm first, then those that have their name already, then from the middle of the picture and out.
+      seen.push({ point, s, own, rank: own ? -1 : this.names.has(point.id) ? 0 : 1, far: Math.hypot(s.x - world.width / 2, s.y - world.height / 2) });
+    });
+    seen.sort((a, b) => a.rank - b.rank || a.far - b.far);
+    for (const { point, s, own } of seen) {
+      if (wanted.size >= most) break;
+      const text = withoutPlace(point.name, point.place);
+      if (room(s.x, s.y - 12, Math.min(230, text.length * 7.6 + 6), 20)) wanted.set(point.id, { text, className: own ? "kl-valgt" : "", at: () => world.positionOf(point.id), up: 10 });
+    }
+  }
+  #showNames(wanted) {
+    for (const [key, n] of this.names) {
+      if (wanted.has(key)) continue;
+      n.shown = false;
+      n.leaving ||= setTimeout(() => { n.element.remove(); if (this.names.get(key) === n) this.names.delete(key); }, 320);
+    }
+    for (const [key, n] of wanted) {
+      const there = this.names.get(key);
+      if (there) { clearTimeout(there.leaving); there.leaving = 0; there.shown = true; continue; }
+      const element = this.box.appendChild(make("span", `kl-navn ${n.className}`, n.text));
+      element.translate = false;
+      const made = { ...n, element, width: element.offsetWidth, shown: false, leaving: 0 };
+      this.names.set(key, made);
+      requestAnimationFrame(() => { made.shown = true; });
+    }
+  }
+}

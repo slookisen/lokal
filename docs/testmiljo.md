@@ -162,6 +162,16 @@ viser den nye forsiden (bare norsk; `/en` er som før). Sett 0 for å se dagens 
 - Prøv også med «reduser bevegelse» slått på i systemet, og uten JavaScript: da står
   stillbildet, og søket går til `/sok`.
 
+### Kortet bak hvert lys
+
+`RFB_KARTKORT_ENABLED=1` står i `testmiljo.env`: trykk på et lys på forsiden, så kommer kortet til
+produsenten, og kartet flyr dit. «Utforsk kartet» åpner kartet i hele vinduet. Sett 0 for å se
+forsiden som før.
+
+- Varene på kortet hentes fra `/api/kart/rfb/kort/<id>`. Det teller ikke som et besøk på profilen;
+  det gjør først «Se profilen».
+- Tekstene ligger i `src/routes/rfb-undersider-tekster.ts` og godkjennes på samme måte som de andre.
+
 ### Den nye toppen på siden for produsenter
 
 `RFB_FOR_PRODUSENTER_V2_ENABLED=1` står i `testmiljo.env`, så

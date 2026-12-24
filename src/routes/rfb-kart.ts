@@ -7,10 +7,14 @@
  *  GET /api/kart/rfb/sok?q=<words>[&lat=&lng=][&radius=<km>][&heleNorge=true]
  *      The search of the map: the same words, position and radius as GET /sok,
  *      through the same runSokSearch(), so the same producers in the same order.
+ *  GET /api/kart/rfb/kort/<id>
+ *      What the card of one light says: the goods, or the start of the profile's text (services/rfb-kart.ts, mapCard).
+ *      Only while the cards are on (RFB_KARTKORT_ENABLED). Reading it is no visit to the profile: nothing is counted
+ *      or stored, so the owner's «Sett» is as before.
  *  GET /kart3d/<file>
  *      The packed 3D files (services/rfb-kart-filer.ts).
  *
- * All three answer only on Rett fra Bonden's host and only while one of the
+ * All answer only on Rett fra Bonden's host and only while one of the
  * two new pages is on (services/rfb-nye-forsider-flags.ts); otherwise the
  * request falls through and is answered 404, as if the routes did not exist.
  *
@@ -21,7 +25,7 @@
  * (unknown words, a place outside Norway, a widened search) as data; the words
  * the visitor reads belong to the page.
  *
- * Rate limit: both /api routes are under index.ts's app.use("/api", generalLimiter),
+ * Rate limit: the /api routes are under index.ts's app.use("/api", generalLimiter),
  * like the other open read routes.
  */
 import path from "node:path";
@@ -30,9 +34,9 @@ import { analyticsService, getVerticalFromHost } from "../services/analytics-ser
 import { buildRequestMeta } from "../services/conversation-service";
 import { geocodingService } from "../services/geocoding-service";
 import { marketplaceRegistry } from "../services/marketplace-registry";
-import { mapPointsAnswer, mapPositionsFor, producerPath, MAP_POINTS_MAX_AGE_S, type MapPosition } from "../services/rfb-kart";
+import { mapCard, mapPointsAnswer, mapPositionsFor, producerPath, MAP_POINTS_MAX_AGE_S, type MapPosition } from "../services/rfb-kart";
 import { kart3dDir, kart3dManifest, KART3D_URL_PREFIX } from "../services/rfb-kart-filer";
-import { isRfbForklaringsfilmEnabled, isRfbKartEnabled } from "../services/rfb-nye-forsider-flags";
+import { isRfbForklaringsfilmEnabled, isRfbKartEnabled, isRfbKartkortEnabled } from "../services/rfb-nye-forsider-flags";
 import { discoveryQueryOf } from "../services/rfb-search-reading";
 import { runSokSearch } from "../services/rfb-sok-search";
 import { resolveRouteIntent } from "../services/route-intent";
@@ -44,6 +48,7 @@ import { formatPlaceLabel, isValidLatLng, resolveSearchRadiusKm } from "../utils
 
 export const RFB_KART_POINTS_PATH = "/api/kart/rfb";
 export const RFB_KART_SEARCH_PATH = "/api/kart/rfb/sok";
+export const RFB_KART_CARD_PATH = "/api/kart/rfb/kort/";
 
 export interface MapSearchHit {
   id: string;
@@ -100,6 +105,19 @@ export function rfbKartPoints(req: Request, res: Response, next: NextFunction): 
   } catch (err) {
     console.error("[kart] could not build the map points:", err);
     res.status(500).json({ error: "points_failed" });
+  }
+}
+
+export function rfbKartCard(req: Request, res: Response, next: NextFunction): void {
+  if (!onThisSite(req) || !isRfbKartkortEnabled()) return next();
+  try {
+    const card = mapCard(String(req.params.id ?? ""));
+    res.setHeader("Cache-Control", card && !isAsPublicView() ? `public, max-age=${MAP_POINTS_MAX_AGE_S}` : "no-store");
+    if (card) res.json(card); else res.status(404).json({ error: "no_card" });
+  } catch (err) {
+    console.error("[kart] could not make the card:", err);
+    res.setHeader("Cache-Control", "no-store");
+    res.status(500).json({ error: "card_failed" });
   }
 }
 
@@ -235,5 +253,6 @@ export function rfbKartFile(req: Request, res: Response, next: NextFunction): vo
 const router = Router();
 router.get(RFB_KART_POINTS_PATH, rfbKartPoints);
 router.get(RFB_KART_SEARCH_PATH, rfbKartSearch);
+router.get(`${RFB_KART_CARD_PATH}:id`, rfbKartCard);
 router.get(`${KART3D_URL_PREFIX}:file`, rfbKartFile);
 export default router;

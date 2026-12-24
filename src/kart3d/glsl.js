@@ -6,6 +6,7 @@ export const COMMON = /* glsl */ `
 uniform vec3 uCam, uAmbient, uHaze, uRingColor;
 uniform float uCurve, uTime, uAmbientPower, uSunPower, uExposure, uFog;
 uniform vec4 uRing[4];
+uniform float uRingWidth;
 float square(float x) { return x * x; }
 float facing(vec3 a, vec3 b) { return clamp(dot(a, b), 0., 1.); }
 vec3 bend(vec3 p) { vec2 d = p.xz - uCam.xz; p.y -= dot(d, d) * uCurve; return p; }
@@ -14,7 +15,7 @@ float rings(vec2 p) {
   for (int i = 0; i < 4; i++) {
     vec4 r = uRing[i];
     if (r.w <= 0.) continue;
-    float d = length(p - r.xy), w = .05 + r.z * .045;
+    float d = length(p - r.xy), w = uRingWidth + r.z * .045;
     sum += r.w * (exp(-square((d - r.z) / w)) + .10 * (1. - smoothstep(0., max(r.z, .001), d)) * step(d, r.z));
   }
   return sum;
@@ -104,6 +105,7 @@ void main() {
   gl_Position = projectionMatrix * viewMatrix * vec4(bend(vWorld), 1.);
 }`;
 
+// NEAR_GROUND: there may be ground close by over the country's own (naer.js). Without it both are as they were.
 export const SEA_FRAGMENT = /* glsl */ `
 varying vec3 vWorld;
 uniform sampler2D tGlow;
@@ -115,7 +117,10 @@ void main() {
   float D = length(uCam - vWorld);
   vec2 p = vWorld.xz * 26.;
   float t = uTime * .12;
-  vec2 n = vec2(fbm(p + t) - .5, fbm(p + 31. - t) - .5) * .42 / (1. + D * .18);
+  vec2 swell = vec2(fbm(p + t) - .5, fbm(p + 31. - t) - .5), n = swell * .42 / (1. + D * .18);
+#ifdef NEAR_GROUND
+  n = mix(n, ripples((vWorld.xz - uWideBox.xy) * 100., D) + swell * .06, uClose);
+#endif
   vec3 N = normalize(vec3(n.x, 1., n.y)), R = reflect(-V, N);
   R.y = abs(R.y) + .015;
   float F = .03 + .97 * pow(1. - facing(V, N), 4.);
@@ -125,6 +130,10 @@ void main() {
   c += (uAmbient * uAmbientPower * .55 + uSunColor * uSunPower * .06) * coast * coast * .8;
   c += texture2D(tGlow, uv).rgb * inside * .5 * (.4 + F);
   c += uRingColor * rings(vWorld.xz) * .55;
+#ifdef NEAR_GROUND
+  c += vec3(1., .55, .2) * uFarm.w * exp(-square(length(vWorld.xz - uFarm.xy) / .010)) * .05;
+  c = valley(c, V, D, vWorld, 0., max(uNearOn * edgeOf(uvIn(vWorld.xz, uNearBox)), uWideOn * edgeWide(uvIn(vWorld.xz, uWideBox))));
+#endif
   c = mix(c, uHaze * (.75 + .35 * fbm(vWorld.xz * 3. + uTime * .02)), neighbours(uv, mask) * .6);
   gl_FragColor = finish(farAway(c, D, V, .037));
 }`;
@@ -160,6 +169,9 @@ float shadow(vec3 p) {
 }
 void main() {
   if (texture2D(tMask, vUv).r < .42) discard;
+#ifdef NEAR_GROUND
+  if (insideBox(vWorld.xz, uNearBox, uNearOn, .012) > .5 || insideBox(vWorld.xz, uWideBox, uWideOn, .012) > .5 && sieve() <= share(edgeWide(uvIn(vWorld.xz, uWideBox)) * uWideOn)) discard;
+#endif
   vec3 tn = texture2D(tNormal, vUv).rgb;
   vec2 n = tn.rg * 2. - 1.;
   vec3 N = normalize(vec3(n.y * 1.35, sqrt(max(1. - dot(n, n), .02)), -n.x * 1.35));
@@ -186,7 +198,7 @@ void main() {
 
 export const MIST_FRAGMENT = /* glsl */ `
 varying vec3 vWorld;
-uniform float uLevel, uDensity;
+uniform float uLevel, uDensity, uMist;
 void main() {
   vec2 uv = toMap(vWorld.xz);
   float inside = onMap(uv), ground = texture2D(tHeight, uv).r * uHeightScale * inside;
@@ -195,7 +207,7 @@ void main() {
   vec2 drift = vec2(t, -t * .6);
   float curl = fbm(vWorld.xz * 3.4 - t) * 1.1, n = fbm(vWorld.xz * 1.5 + drift + curl), D = length(uCam - vWorld);
   float a = smoothstep(.36, .78, n + neighbours(uv, mask) * .34 + .05 * smoothstep(4., 16., D));
-  a *= smoothstep(0., .030, uLevel - ground) * smoothstep(.25, 1.3, D) * uDensity;
+  a *= smoothstep(0., .030, uLevel - ground) * smoothstep(.25, 1.3, D) * uDensity * uMist;
   float towardsSun = fbm(vWorld.xz * 1.5 + uSun.xz * .09 + drift + curl);
   vec3 V = normalize(uCam - vWorld);
   vec3 c = mix(uHaze * .72, uHaze + uSunColor * uSunPower * .13, clamp((n - towardsSun) * 3.2 + .55, 0., 1.));
@@ -215,16 +227,18 @@ float strength() {
 
 export const LIGHTS_VERTEX = /* glsl */ `${LIGHT_STATE}
 attribute float claimed;
-uniform float uPixels, uPointMax;
+uniform float uPixels, uPointMax, uSquash, uSmall;
 varying float vStrength, vTwinkle;
 void main() {
   float s = strength();
   vStrength = s;
   vTwinkle = .82 + .18 * sin(uTime * (1. + seed * 2.) + seed * 90.);
-  vec4 q = viewMatrix * vec4(bend(position), 1.);
+  vec4 q = viewMatrix * vec4(bend(vec3(position.x, position.y * uSquash, position.z)), 1.);
   gl_Position = projectionMatrix * q;
-  gl_Position.z -= .0006 * gl_Position.w;
-  gl_PointSize = clamp((.030 + .030 * claimed + .045 * max(s - 1., 0.)) * uPixels / -q.z * (.6 + .4 * s), 2.2, uPointMax);
+  // Its glow stands in front of the ground it lies on, not cut off by it.
+  vec4 front = projectionMatrix * vec4(q.xyz * (1. - min(.030 * (1. - uSmall) / length(q.xyz), .3)), 1.);
+  gl_Position.z = (front.z / front.w - .0006) * gl_Position.w;
+  gl_PointSize = clamp((.030 + .030 * claimed + .045 * max(s - 1., 0.)) * uPixels / -q.z * (.6 + .4 * s) * uSmall, 2.2, uPointMax);
 }`;
 
 export const LIGHTS_FRAGMENT = /* glsl */ `
@@ -266,7 +280,7 @@ void main() {
 export const BEAMS_VERTEX = /* glsl */ `
 attribute vec3 foot;
 attribute float shown, seed;
-uniform float uRise, uBeamHeight;
+uniform float uRise, uBeamHeight, uSquash, uBeamWidth;
 varying vec2 vPos;
 varying float vStrength;
 void main() {
@@ -274,8 +288,8 @@ void main() {
   float s = shown * (1. - rest * rest * rest);
   vStrength = s;
   vPos = position.xy;
-  vec3 b = bend(foot), V = uCam - b, side = normalize(cross(vec3(0., 1., 0.), V));
-  vec3 p = b + side * position.x * .012 * (.5 + length(V) * .22) + vec3(0., position.y * uBeamHeight * (.55 + .45 * seed) * s, 0.);
+  vec3 b = bend(vec3(foot.x, foot.y * uSquash, foot.z)), V = uCam - b, side = normalize(cross(vec3(0., 1., 0.), V));
+  vec3 p = b + side * position.x * .012 * uBeamWidth * (.5 + length(V) * .22) + vec3(0., position.y * uBeamHeight * (.55 + .45 * seed) * s, 0.);
   gl_Position = projectionMatrix * viewMatrix * vec4(s > .01 ? p : vec3(0., -99., 0.), 1.);
 }`;
 
@@ -287,4 +301,29 @@ void main() {
   float x2 = vPos.x * vPos.x;
   float a = (exp(-x2 * 26.) * 1.1 + exp(-x2 * 4.) * .22) * pow(clamp(1. - vPos.y, 0., 1.), 1.6);
   gl_FragColor = vec4(vec3(1., .66, .28) * a * vStrength * uBeamPower, 1.);
+}`;
+
+/** A road of light over the land, drawn from one end to the other. */
+export const ROUTE_VERTEX = /* glsl */ `
+attribute vec3 onward;
+attribute vec2 place;
+uniform vec2 uScreen;
+uniform float uSquash, uWidth;
+varying vec2 vPlace;
+void main() {
+  vPlace = place;
+  mat4 m = projectionMatrix * viewMatrix;
+  vec4 a = m * vec4(bend(vec3(position.x, position.y * uSquash + .012, position.z)), 1.), b = m * vec4(bend(vec3(onward.x, onward.y * uSquash + .012, onward.z)), 1.);
+  vec2 d = normalize((b.xy / b.w - a.xy / a.w) * uScreen + vec2(1e-5, 0.));
+  a.xy += vec2(-d.y, d.x) * place.y * uWidth / uScreen * 2. * a.w;
+  gl_Position = a;
+}`;
+export const ROUTE_FRAGMENT = /* glsl */ `
+varying vec2 vPlace;
+uniform float uDrawn;
+void main() {
+  if (vPlace.x > uDrawn) discard;
+  float across = abs(vPlace.y), core = exp(-across * across * 26.), glow = exp(-across * across * 5.) * (1. - across);
+  float pulse = pow(.5 + .5 * sin((vPlace.x * 9. - uTime * .35) * 6.2831), 12.), head = exp(-square((uDrawn - vPlace.x) * 40.)) * step(uDrawn, .999);
+  gl_FragColor = vec4(vec3(1., .80, .50) * core * (1.05 + pulse * .9 + head * 3.) + vec3(1., .47, .12) * glow * (.42 + pulse * .3 + head), 1.);
 }`;

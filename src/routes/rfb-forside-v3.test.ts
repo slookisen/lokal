@@ -18,6 +18,9 @@
  *   f7  not packed: no picture, no script, all the text.
  *   f8  a name with markup in it is text, in the page and in its data.
  *   f9  the files the page asks for exist, and nothing comes from another site.
+ *   f10 (A2A dev-request 2026-12-24-rfb-nye-undersider-kart-og-profiler, AK1 and
+ *       AK2) the cards on the map: off, the page is as it was; on, only the
+ *       button, the styles and the script's own words are added.
  *
  * Own :memory: database and loopback server. Sets and restores the switches.
  *
@@ -42,7 +45,7 @@ export interface TestSummary {
 
 const CHROME = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const ENV_KEYS = [
-  "RFB_FORSIDE_V3_ENABLED", "RFB_FOR_PRODUSENTER_V2_ENABLED", "RFB_FORKLARINGSFILM_ENABLED", "RFB_FORSIDE_V2_ENABLED", "RFB_WEBMCP_ENABLED", "FOR_PRODUSENTER_PAGE_ENABLED",
+  "RFB_FORSIDE_V3_ENABLED", "RFB_FOR_PRODUSENTER_V2_ENABLED", "RFB_FORKLARINGSFILM_ENABLED", "RFB_KARTKORT_ENABLED", "RFB_FORSIDE_V2_ENABLED", "RFB_WEBMCP_ENABLED", "FOR_PRODUSENTER_PAGE_ENABLED",
   "PRODUSENTLOFTET_ENABLED", "OWNER_FEATURES_ENFORCE", "OWNER_FEATURES_ALLOWED_SUBJECTS", "DENTAL_DB_PATH", "EXPERIENCES_DB_PATH",
 ];
 const DAY = 86_400_000;
@@ -93,7 +96,7 @@ export async function runRfbForsideV3Tests(opts: { log?: boolean } = {}): Promis
   try {
     if (!env.DENTAL_DB_PATH) env.DENTAL_DB_PATH = ":memory:";
     if (!env.EXPERIENCES_DB_PATH) env.EXPERIENCES_DB_PATH = ":memory:";
-    for (const k of ["OWNER_FEATURES_ENFORCE", "RFB_FORSIDE_V3_ENABLED", "RFB_FOR_PRODUSENTER_V2_ENABLED", "RFB_FORKLARINGSFILM_ENABLED"]) setEnv(k, null);
+    for (const k of ["OWNER_FEATURES_ENFORCE", "RFB_FORSIDE_V3_ENABLED", "RFB_FOR_PRODUSENTER_V2_ENABLED", "RFB_FORKLARINGSFILM_ENABLED", "RFB_KARTKORT_ENABLED"]) setEnv(k, null);
     for (const k of ["RFB_FORSIDE_V2_ENABLED", "RFB_WEBMCP_ENABLED", "FOR_PRODUSENTER_PAGE_ENABLED", "PRODUSENTLOFTET_ENABLED"]) setEnv(k, "1");
     __setDbForTesting(db as any);
     if (!log) console.log = () => { /* silence registry chatter */ };
@@ -402,6 +405,29 @@ export async function runRfbForsideV3Tests(opts: { log?: boolean } = {}): Promis
     ok(!/undefined|null|NaN|\{\w+\}/.test(textsOf(main).join("\n")), "f6e: nothing is left unfilled");
     const handed = Object.values(T as Record<string, string>).filter((s) => !known.includes(s.replace(/\s+/g, " ").trim()) && !/^Rett fra Bonden dekker bare|i produktlista/.test(s));
     same(handed, [], "f6f: the texts handed to the script come from the same places");
+
+    // ── f10: the cards on the map ──
+    {
+      const { KART_TEKST } = require("./rfb-undersider-tekster") as typeof import("./rfb-undersider-tekster");
+      ok(!/kl-|v3-utforsk|kortet/.test(html), "f10a: off: nothing of the cards on the page");
+      setEnv("RFB_KARTKORT_ENABLED", "1");
+      const with3 = (await get("/")).body;
+      setEnv("RFB_KARTKORT_ENABLED", null);
+      const button = /<button type="button" class="kl-knapp" id="v3-utforsk" hidden>[^<]*<\/button>\s*/;
+      const styles = /\n  \.kl-lag, \.kl-kort[\s\S]*?(?=<\/style>)/;
+      const words = JSON.parse(/<script type="application\/json" id="v3-tekst">([\s\S]*?)<\/script>/.exec(with3)![1]).kortet;
+      const plain = (s: string) => nonces(s).replace(/<script type="application\/json" id="v3-tekst">[\s\S]*?<\/script>/, "").replace(/\s+/g, " ");
+      ok(button.test(with3) && styles.test(with3) && plain(with3.replace(button, "").replace(styles, "")) === plain(html), "f10b: on: the button and the styles are all that is added to the page a visitor or a machine reads");
+      same(words.adresse, "/api/kart/rfb/kort/", "f10c: the script is told where a card's goods are");
+      const { kategorier, ...rest } = words.tekst;
+      same(rest, { ...KART_TEKST, verifisert: I_DRIFT.verifisertAvEier, sok: t("no", "home.search_btn") }, "f10d: and handed the listed words and today's words");
+      const kinds = new Set(marketplaceRegistry.getActiveAgents().flatMap((a: any) => a.categories ?? []));
+      ok(JSON.stringify(Object.values(kategorier).sort()) === JSON.stringify(goods.map((g) => g.label).sort()) && Object.keys(kategorier).some((k) => kinds.has(k)), "f10g: the kinds of goods on the map are the ten the page lists, under the names the lights carry", kategorier);
+      same([...textsOf(button.exec(with3)![0]), ...Object.values(KART_TEKST)].filter(hasTradeWords), [], "f10e: no trade words");
+      const used = [...styles.exec(with3)![0].matchAll(/\.(kl-[a-z-]+)/g)].map((m) => m[1]);
+      const code = ["kartlag.js", "utforsk.js"].map((f) => fs.readFileSync(path.join(__dirname, "../kart3d", f), "utf8")).join("\n") + with3.replace(styles, "");
+      same([...new Set(used)].filter((c) => !new RegExp(`${c}(?![a-z-])`).test(code)), [], "f10f: every style is for something the script or the page makes");
+    }
 
     // ── f8: markup in a name ──
     const evil = await (async () => {

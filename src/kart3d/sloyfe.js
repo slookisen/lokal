@@ -6,11 +6,11 @@ export const toward = (from, to, seconds, half) => to + (from - to) * 2 ** (-sec
 const SETTLE_SECONDS = 2.5;
 
 /**
- * draw(seconds, elapsed): `elapsed` since the last frame, `seconds` the same but at most 1/20, for what moves.
+ * draw(seconds, elapsed): `elapsed` since the last frame, `seconds` the same but at most `longest`, for what moves.
  * With `paused` the picture stands still: it is drawn only for a while after touch(), a scroll or a new size.
  * With `asleep` it is not drawn at all: another picture lies on top of it.
  */
-export function openLoop(canvas, { draw, resize }) {
+export function openLoop(canvas, { draw, resize, longest = 0.05 }) {
   let frame = 0;
   let last = 0;
   let settle = SETTLE_SECONDS;
@@ -26,7 +26,7 @@ export function openLoop(canvas, { draw, resize }) {
     if (stopped || asleep || !visible || document.hidden) return;
     const elapsed = last ? (now - last) / 1000 : 1 / 60;
     last = now;
-    const seconds = Math.min(elapsed, 0.05);
+    const seconds = Math.min(elapsed, longest);
     settle -= seconds;
     lean = lean.map((x, i) => toward(x, paused ? 0 : pointer[i], seconds, 0.35));
     draw(seconds, elapsed);

@@ -20,6 +20,9 @@
  *       stopped, off the screen or in a hidden tab.
  *   m8  one search at a time, and a cleared one never comes back; what waits
  *       for a part of the page to be seen asks for no share of its height.
+ *   m10 the card's camera: between two shots it goes the short way round and
+ *       ends where it is to; the view of a group holds everyone in it.
+ *   m11 the front page asks for the cards' code only when the page has cards.
  *
  * Exported runKart3dTests({log}) -> TestSummary; wired into tests/test.ts.
  * Standalone: npx tsx src/kart3d/kart3d.test.ts
@@ -58,6 +61,7 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
       if (log) console.log(`  ${msg}`);
     }
   };
+  const same = (got: unknown, want: unknown, label: string): void => ok(JSON.stringify(got) === JSON.stringify(want), label, { got, want });
   const out = fs.mkdtempSync(path.join(os.tmpdir(), "kart3d-"));
   try {
     const { toPlane, toMap, toScene, HEIGHT_SCALE } = require("./projeksjon.js");
@@ -275,7 +279,7 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
     }
 
     // ── m9: the rules at the top of the shader files ──
-    for (const file of ["glsl.js", "aker-glsl.js"]) {
+    for (const file of ["glsl.js", "aker-glsl.js", "naer.js"]) {
       const code = fs.readFileSync(path.join(__dirname, file), "utf8").replace(/\/\/[^\n]*/g, "");
       const wrong = [...code.matchAll(/smoothstep\(\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*,/g)].filter((e) => Number(e[1]) >= Number(e[2])).map((e) => e[0]);
       const open = [...code.matchAll(/pow\(\s*(?:-|dot\(|sin\(|cos\(|normalize\()[^;]{0,40}/g)].map((e) => e[0]);
@@ -302,6 +306,42 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
       ok(told.join() === "lost,null,closed,lost,null", "m4l: a map that is lost while it opens says so", told);
     }
 
+    // ── m10: the card's camera ──
+    {
+      const { around, between, cameraOf } = require("./kamera.js");
+      const { fitTo, kmBetween, withoutPlace } = require("./utsnitt.js");
+      const near = (a: number[], b: number[], by = 1e-9) => a.every((x, i) => Math.abs(x - b[i]) < by);
+      const shot = { p: [-3.7, 3.9, 10.6], l: [0.4, 0, 2.6], f: 34, o: [-0.17, 0], s: "dawn" };
+      const seen = around(shot);
+      ok(near(cameraOf(seen), shot.p), "m10a: a shot told as a place, a distance and two angles has the camera where it was", cameraOf(seen));
+      const [a, b] = [{ ...seen, a: 3.0, l: [0, 0, 0], r: 9 }, { ...seen, a: -3.0, l: [2, 0, 4], r: 0.2 }];
+      const half = between(a, b, 0.5, 0.6);
+      ok(between(a, b, 0) === a && between(a, b, 1) === b && Math.abs(Math.abs(half.a) - Math.PI) < 1e-9 && half.r > Math.sqrt(9 * 0.2) && near(half.l, [1, 0, 2]),
+        "m10b: a flight starts and ends at its shots, turns the short way, and goes higher on the way", half);
+      const TAN = (f: number) => Math.tan((f * Math.PI) / 360);
+      const window1 = { width: 1440, height: 900 }, window2 = { width: 390, height: 844 };
+      const spots = [[-1.2, 0.01, 5.4], [0.8, 0.06, 6.9], [0.1, 0.02, 4.1], [1.6, 0, 7.4]];
+      for (const [w, area] of [[window1, [0.12, 0.2, 0.88, 0.92]], [window2, [0.08, 0.22, 0.92, 0.9]]] as const) {
+        const v = fitTo(w, spots, area);
+        const c = cameraOf(v);
+        // Where each place lands in the window, 0-1 from the left and from the top.
+        const back = c.map((x: number, i: number) => (x - v.l[i]) / v.r), right = [Math.cos(v.a), 0, -Math.sin(v.a)];
+        const up = [back[1] * right[2] - back[2] * right[1], back[2] * right[0] - back[0] * right[2], back[0] * right[1] - back[1] * right[0]];
+        const dot = (p: number[], q: number[]) => p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+        const at = spots.map((p) => {
+          // The land falls away with the distance (glsl.js bend()), and is drawn lower close by.
+          const fall = ((p[0] - c[0]) ** 2 + (p[2] - c[2]) ** 2) * 0.011;
+          const d = [p[0] - c[0], p[1] * 0.7 - fall - c[1], p[2] - c[2]], depth = -dot(d, back);
+          return [0.5 - v.o[0] + dot(d, right) / (depth * TAN(v.f) * (w.width / w.height)) / 2, 0.5 - v.o[1] - dot(d, up) / (depth * TAN(v.f)) / 2];
+        });
+        ok(at.every(([x, y]) => x > area[0] - 0.03 && x < area[2] + 0.03 && y > area[1] - 0.04 && y < area[3] + 0.04), `m10c: ${w.width}x${w.height}: everyone in the group stands in the free part of the window`, { at, v });
+      }
+      ok(Number.isFinite(fitTo(window2, [spots[0]], [0.1, 0.1, 0.9, 0.9]).r) && fitTo(window2, [spots[0]], [0.1, 0.1, 0.9, 0.9], { nearest: 0.7 }).r === 0.7, "m10d: one producer: as near as it is allowed, not on top of it");
+      ok(Math.abs(kmBetween({ lat: 59.9139, lng: 10.7522 }, { lat: 60.3913, lng: 5.3221 }) - 305) < 3, "m10e: Oslo to Bergen is 305 km");
+      same([withoutPlace("Aarvik Gard — Bjørnafjorden", "Bjørnafjorden"), withoutPlace("Hjertebua — Syltern Gård", "Brønnøysund"), withoutPlace("Ost - Voss", null), withoutPlace("Nord-Østerdal", "Tynset")],
+        ["Aarvik Gard", "Hjertebua — Syltern Gård", "Ost - Voss", "Nord-Østerdal"], "m10f: the place is taken off a name only when it stands beside it anyway");
+    }
+
     // ── m5 ──
     const { buildKart3d } = require("./build.js") as { buildKart3d: (dir: string) => any };
     const { KART3D_URL_PREFIX } = require("../services/rfb-kart-filer") as typeof import("../services/rfb-kart-filer");
@@ -326,8 +366,9 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
       "m5e: the scripts load nothing from another site");
     ok(scripts.some((n) => bytes(n).includes("SPDX-License-Identifier: MIT")), "m5f: three.js keeps its licence notice");
     const sent = (n: string) => manifest.files[n].br ?? manifest.files[n].bytes;
-    // The films are fetched only when somebody starts them (rfb-forklaringsfilm.test.ts holds their size).
-    const weigh = (skip: RegExp) => names.filter((n) => !skip.test(n) && !n.endsWith(".mp4")).reduce((sum, n) => sum + sent(n), 0);
+    // The films are fetched only when somebody starts them (rfb-forklaringsfilm.test.ts holds their size), and the ground
+    // close to a farm (naer.js) only on a page that has it.
+    const weigh = (skip: RegExp) => names.filter((n) => !skip.test(n) && !/^naer-|\.mp4$/.test(n)).reduce((sum, n) => sum + sent(n), 0);
     const onPhone = "hoyde-2048|normal-4096|maske-2048|tre-|[a-z]+-bred|film-[a-z]+-bred";
     const onComputer = "hoyde-1024|normal-2048|maske-1024|tre-|[a-z]+-hoy|film-[a-z]+-hoy";
     for (const [page, others] of [["front page", "produsenter|aker|film-produsenter"], ["producers' page", "forside|norge|bord|film-kjopere"]]) {
@@ -344,6 +385,12 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
       "m5i: the producers' script comes without the drawing code, which it asks for later", { first: [...first], later });
     const asked = /for \(const page of (\[[^\]]+\])\) if \(!map\.entries/.exec(fs.readFileSync(path.join(__dirname, "../../scripts/build-dist.js"), "utf8"))?.[1] ?? "[]";
     ok(JSON.parse(asked).length > 0 && JSON.parse(asked).every((page: string) => /\.js$/.test(manifest.entries[page] ?? "")), "m5j: the pages the production build asks for are packed", asked);
+    // m11: the front page's script holds the way to both maps, and neither one's code.
+    const front = new Set(atOnce(manifest.entries.forside));
+    const frontLater = asks(manifest.entries.forside, "import\\(").map((n) => n.split("-").slice(0, -1).join("-")).sort();
+    same(frontLater, ["forside-verden", "scene"], "m11a: the front page's script asks for the map later, with the cards or without");
+    ok([...front].every((n) => !/kl-kort/.test(bytes(n).toString("utf8"))) && scripts.some((n) => n.startsWith("forside-verden-") && /kl-kort/.test(bytes(n).toString("utf8"))),
+      "m11b: the cards' code comes only with the cards", [...front]);
     const second = buildKart3d(path.join(out, "igjen"));
     ok(JSON.stringify(second) === JSON.stringify(manifest), "m5h: the same sources give the same names, so an unchanged file is never fetched again");
   } catch (e) {

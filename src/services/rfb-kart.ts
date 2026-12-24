@@ -15,14 +15,19 @@
  *     3 decimals (about 100 m), `exact: true`;
  *   - anything else (a town or municipality centre, or a position of unknown
  *     origin; services/geo-precision.ts): 2 decimals (about 1 km).
+ *
+ * mapCard() is what the card of one light says beside it (A2A dev-request
+ * 2026-12-24-rfb-nye-undersider-kart-og-profiler, S1).
  */
 import { gzipSync } from "node:zlib";
 import { getDb } from "../database/init";
-import { hidesAddress, publicFieldChoicesForMany, type PublicFieldChoices } from "../owner-features/enforce";
+import { debioSwitchOffAgentIds, hidesAddress, publicFieldChoicesForMany, withoutHiddenFields, type PublicFieldChoices } from "../owner-features/enforce";
 import { slugify } from "../utils/slug";
 import { isValidLatLng } from "../utils/geo-query";
 import { isAsPublicView } from "./agent-visibility";
+import { isJunkDescription, normalizeProse } from "./description-quality";
 import { isExactPrecision } from "./geo-precision";
+import { knowledgeService, parseProductPrice, publicOwnerAboutText } from "./knowledge-service";
 import { marketplaceRegistry } from "./marketplace-registry";
 
 export interface MapPosition {
@@ -145,4 +150,50 @@ export function mapPointsAnswer(now: number = Date.now()): MapPointsAnswer {
 
 export function __resetMapPointsForTesting(): void {
   cached = null;
+}
+
+export interface MapCard {
+  /** The goods the profile lists, by name, without prices; at most MAP_CARD_GOODS. */
+  goods: string[];
+  /** The start of the profile's own text, for a producer that lists no goods; "" for none. */
+  about: string;
+}
+
+const MAP_CARD_GOODS = 8;
+const MAP_CARD_ABOUT_CHARS = 170;
+/** An e-mail address, a web address or a phone number: the card has none, so none slips in with the text either. */
+const CONTACT_IN_TEXT = /@|https?:|www\.|(?:\d[\s.-]?){8}/i;
+
+/** One or two whole sentences of at most MAP_CARD_ABOUT_CHARS; a longer first sentence is cut at a word. */
+function opening(text: string): string {
+  const clean = text.replace(/\s+/g, " ").trim();
+  const [first = "", both = ""] = [/^.+?[.!?](?=\s|$)/.exec(clean)?.[0], /^.+?[.!?]\s.+?[.!?](?=\s|$)/.exec(clean)?.[0]];
+  if (both && both.length <= MAP_CARD_ABOUT_CHARS) return both;
+  const start = first || clean;
+  return start.length <= MAP_CARD_ABOUT_CHARS ? start : `${start.slice(0, MAP_CARD_ABOUT_CHARS - 1).replace(/\s+\S*$/, "")}…`;
+}
+
+/**
+ * What the card of a light says beside the point's own name, place and kinds of goods; null for a producer without a
+ * light (buildMapPoints()). The same sources and guards as the profile: no organic claim without a valid Debio
+ * status, nothing the owner has hidden, no scraped junk. Reading it is not a visit to the profile.
+ */
+export function mapCard(agentId: string): MapCard | null {
+  const agent = marketplaceRegistry.getActiveAgents().find((a) => a.id === agentId && a.role === "producer");
+  const choices = agent && publicFieldChoicesForMany([agentId]).get(agentId);
+  if (!agent || !mapPosition(agent, choices)) return null;
+  const info = knowledgeService.getAgentInfo(agentId, { debioSwitchOff: debioSwitchOffAgentIds([agentId]).has(agentId) });
+  if (!info) return null;
+  const knowledge = withoutHiddenFields(info.knowledge, choices);
+  const goods = new Map<string, string>();
+  for (const p of Array.isArray(knowledge.products) ? knowledge.products : []) {
+    const { cleanName, section } = parseProductPrice(typeof p === "string" ? { name: p } as typeof p : p);
+    const name = normalizeProse(cleanName) || "";
+    if (name && !section && name.length <= 60 && !CONTACT_IN_TEXT.test(name) && !goods.has(name.toLowerCase())) goods.set(name.toLowerCase(), name);
+    if (goods.size === MAP_CARD_GOODS) break;
+  }
+  if (goods.size) return { goods: [...goods.values()], about: "" };
+  const text = [knowledge.description, knowledge.about].find((t) => t && !isJunkDescription(t));
+  const about = text ? opening(normalizeProse(publicOwnerAboutText(agentId, text)) || "") : "";
+  return { goods: [], about: CONTACT_IN_TEXT.test(about) ? "" : about };
 }
