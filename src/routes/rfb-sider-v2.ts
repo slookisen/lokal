@@ -36,10 +36,19 @@ export interface SideV2Words {
   allKinds: Array<{ key: string; label: string }>;
 }
 
-/** The small pictures before a word, as letters or as codes: the new look does without them. ©, ® and ™ are not pictures. */
-const plain = (html: string): string => html.replace(/(>|^)(\s*)(?:(?:&#(?:x[\da-f]+|\d{4,6});|(?![©®™])\p{Extended_Pictographic}[\u{1F3FB}-\u{1F3FF}\uFE0F]*)\s*)+/giu, "$1$2");
+/** A picture written as a code (&#128172;) as the letter it is; every other code stays as it is written. */
+const lettered = (html: string): string => html.replace(/&#(x[\da-f]{1,5}|\d{1,6});/gi, (code, n: string) => {
+  const letter = String.fromCodePoint(/^x/i.test(n) ? parseInt(n.slice(1), 16) : Number(n));
+  return /[\p{Extended_Pictographic}\uFE0F]/u.test(letter) ? letter : code;
+});
+/** One small picture. ©, ®, ™ and ↔ are not pictures, nor are arrows and ✓. */
+const PICTURE = "(?![©®™↔])\\p{Extended_Pictographic}[\\u{1F3FB}-\\u{1F3FF}\\uFE0F]*";
+const PICTURES = new RegExp(`${PICTURE} ?`, "gu");
+const LEADING_PICTURES = new RegExp(`(>|^)(\\s*)(?:${PICTURE}\\s*)+`, "gu");
+/** The small pictures before a word: the new look does without them. */
+const plain = (html: string): string => lettered(html).replace(LEADING_PICTURES, "$1$2");
 /** A text, or finished HTML, without any small picture in it. */
-export const withoutPictures = (html: string): string => html.replace(/(?:&#(?:x1f[\da-f]{3}|12[789]\d{3}|100\d\d|9[89]\d\d|8505|65039);|(?![©®™↔])\p{Extended_Pictographic}[\u{1F3FB}-\u{1F3FF}\uFE0F]*) ?/giu, "");
+export const withoutPictures = (html: string): string => lettered(html).replace(PICTURES, "");
 /** Styles written on the elements themselves, apart from what hides a field nobody is to fill in. */
 const unstyled = (html: string): string => html.replace(/ style="([^"]*)"/g, (all, css: string) => (/display:\s*none|position:\s*absolute|text-align:\s*right/.test(css) ? all : ""));
 const text = (html: string): string => html.replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
@@ -201,14 +210,15 @@ const SIDE_CSS = `
   .sd2-brod .v2-steps { list-style: none; padding: 0; gap: 0; counter-reset: steg; } .sd2-brod .v2-steps li { counter-increment: steg; position: relative; padding: 24px 0 24px 78px; border-top: 1px solid var(--strek); } .sd2-brod .v2-steps li::before { content: counter(steg) / ""; position: absolute; left: 0; top: 20px; font-size: 56px; font-weight: 600; line-height: 1; letter-spacing: -.05em; color: #b06f22; } .sd2-brod .v2-steps h2 { margin: 0 0 6px; font-size: 27px; } .sd2-brod .v2-steps h2 + p { margin-top: 0; }
   .sd2-brod .v2-page { max-width: none; margin: 0; padding: 0; } .sd2-brod .v2-actions { margin-top: 1.8em; }
   .sd2-brod .btn-s, .sd2-brod .btn-p, .sd2-brod .pg-btn, .sd2-brod .setup-cta { display: inline-flex; align-items: center; justify-content: center; min-height: 52px; margin: 0; padding: 0 26px; border: 0; border-radius: 14px; background: var(--blad); color: #fff; font-size: 17px; font-weight: 600; text-decoration: none; } .sd2-brod .btn-s:hover, .sd2-brod .btn-p:hover, .sd2-brod .pg-btn:hover, .sd2-brod .setup-cta:hover { background: var(--gran); color: #fff; }
-  .sd2-tabell { overflow-x: auto; } .sd2-brod table { width: 100%; border-collapse: collapse; font-size: 17px; } .sd2-brod th, .sd2-brod td { padding: 13px 14px 13px 0; border: 0; border-top: 1px solid var(--strek); background: none; text-align: left; vertical-align: top; font-weight: 400; } .sd2-brod th { font-weight: 600; color: var(--gran); }
+  .sd2-brod table { width: 100%; border-collapse: collapse; font-size: 17px; } .sd2-brod th, .sd2-brod td { padding: 13px 14px 13px 0; border: 0; border-top: 1px solid var(--strek); background: none; text-align: left; vertical-align: top; font-weight: 400; } .sd2-brod th { font-weight: 600; color: var(--gran); }
   .sd2-brod .v2-count .n { font-size: 30px; line-height: 1; font-weight: 600; letter-spacing: -.03em; color: var(--gran); font-variant-numeric: tabular-nums; white-space: nowrap; } .sd2-brod .v2-count .p { color: var(--dus); }
 
   /* The words and a form side by side. */
   .sd2-skjema .sd2-topp { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 520px); gap: clamp(32px, 6vw, 96px); align-items: start; min-height: 100vh; min-height: 100svh; padding: 92px var(--kant) 96px; }
   .sd2-skjema .sd2-topp::before { background: linear-gradient(94deg, rgba(4,18,24,.84), rgba(4,18,24,.4) 60%, rgba(4,18,24,.2)); }
   .sd2-skjema .sd2-ord { position: sticky; top: 92px; } .sd2-skjema .sd2-sti { margin-bottom: 20px; }
-  .sd2-skjema .sd2-knapper .v3-stans { right: auto; left: var(--kant); bottom: 30px; } .sd2-skjema .sd2-knapper .kl-knapp { right: auto; left: calc(var(--kant) + 196px); bottom: 30px; }
+  /* The form can be taller than the window: the buttons follow the lower edge of what is seen. */
+  @media (min-width: 900px) { .sd2-skjema .sd2-knapper { position: absolute; inset: 0 auto 30px var(--kant); display: flex; flex-direction: row-reverse; align-items: flex-end; gap: 12px; pointer-events: none; } .sd2-skjema .sd2-knapper > button { position: sticky; inset: auto auto 30px; pointer-events: auto; } }
   .sd2-kort { padding: clamp(22px, 2.6vw, 38px); border-radius: 26px; background: var(--papir); color: var(--blekk); box-shadow: 0 40px 90px -40px rgba(0,10,15,.9); }
   .sd2-kort section, .sd2-kort .pr-wrap { max-width: none; margin: 0; padding: 0; } .sd2-kort section + section { margin-top: 34px; padding-top: 28px; border-top: 1px solid var(--strek); }
   .sd2-kort label { display: block; margin: 0 0 6px; font-weight: 600; } .sd2-kort form > div { margin-bottom: 18px; } .sd2-kort .pr-hp { position: absolute; left: -9999px; }
@@ -273,7 +283,7 @@ export function renderReiseV2(i: ReiseV2Input): string {
   const { form: f } = i;
   const T = WORDS_OF_THE_WAY;
   return renderRfbListeV2({
-    crumbs: [{ name: i.words.home, href: "/" }], here: esc(i.heading), headingHtml: esc(i.heading), lines: i.lede ? [esc(i.lede)] : [],
+    crumbs: [{ name: i.words.home, href: "/" }], here: i.heading, headingHtml: esc(i.heading), lines: i.lede ? [esc(i.lede)] : [],
     searchHtml: `<form class="rv2" id="rv2" method="GET" action="/reise">
                 <label>${T.from}<input type="text" name="from" value="${esc(f.from)}" placeholder="${T.fromHint}" autocomplete="off" enterkeyhint="next" required></label>
                 <label>${T.to}<input type="text" name="to" value="${esc(f.to)}" placeholder="${T.toHint}" autocomplete="off" enterkeyhint="search" required></label>
@@ -326,7 +336,7 @@ export interface NettverkV2Input {
 /** A market network, or all of them: who is in it on paper, and the country beside. */
 export function renderNettverkV2(i: NettverkV2Input): string {
   return renderRfbListeV2({
-    crumbs: [{ name: i.words.home, href: "/" }, ...(i.parent ? [i.parent] : [])], here: esc(i.heading), headingHtml: `${i.kind ? `<small class="nv2-slag">${esc(i.kind)}</small>` : ""}${esc(i.heading)}`,
+    crumbs: [{ name: i.words.home, href: "/" }, ...(i.parent ? [i.parent] : [])], here: i.heading, headingHtml: `${i.kind ? `<small class="nv2-slag">${esc(i.kind)}</small>` : ""}${esc(i.heading)}`,
     lines: [esc(i.lede)], rows: i.rows ?? [], emptyHtml: i.emptyHtml, afterHtml: i.afterHtml && unstyled(plain(i.afterHtml)),
     beforeHtml: [i.beforeHtml && unstyled(plain(i.beforeHtml)), i.listHeading && `<h2>${esc(i.listHeading)}</h2>`].filter(Boolean).join("\n        "),
     allKinds: i.words.allKinds, searchButton: i.words.searchButton,

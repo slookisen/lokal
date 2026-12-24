@@ -25,7 +25,7 @@ const map = showMap({
   begin(world, { sideView }) {
     const home = (options) => world.go(sideView(world, data.sted, {
       ids: talk ? idsOf([talk]) : talks.length ? talked : claim ? found : rows.map((row) => row.dataset.id), one: !!talk || found.length > 1,
-      farm: found.length === 1 ? found[0] : data.gard, form: !!$(".sd2-skjema"),
+      farm: found.length > 1 ? null : found[0] ?? data.gard, form: !!$(".sd2-skjema"),
     }), options);
     let wait = 0;
     return {

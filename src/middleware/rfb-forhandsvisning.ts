@@ -32,7 +32,7 @@ const KEY = /^[A-Za-z0-9_-]{32,}$/;
 const DAYS = 14;
 
 /** The new pages, and what the map on them fetches. A place's page may have any name of one part; the site's other pages of one part are only marked as previewed. */
-const COVERED = /^\/(?:for-produsenter|produsent\/[^/]+(?:\/(?:epost|kontakt))?|kategori\/[^/]+|mat\/[^/]+\/[^/]+|samtale\/[^/]+|(?!(?:en|sv)\/?$)[^/.]+|api\/kart\/rfb(?:\/sok|\/kort\/[^/]+)?|kart3d\/(?:bakke\/[^/]+\/)?[^/]+)?$/;
+export const NYE_FORSIDER_DEKKET = /^\/(?:for-produsenter|produsent\/[^/]+(?:\/(?:epost|kontakt))?|kategori\/[^/]+|mat\/[^/]+\/[^/]+|samtale\/[^/]+|(?!(?:en|sv)\/?$)[^/.]+|api\/kart\/rfb(?:\/sok|\/kort\/[^/]+)?|kart3d\/(?:bakke\/[^/]+\/)?[^/]+)?$/;
 
 /** On the new pages while they are previewed, so nobody takes the preview for the open site. Never sent to others. */
 export const RFB_PREVIEW_BADGE = `
@@ -91,7 +91,7 @@ export function rfbForhandsvisning(req: Request, res: Response, next: NextFuncti
     return;
   }
 
-  if (!COVERED.test(req.path)) return next();
+  if (!NYE_FORSIDER_DEKKET.test(req.path)) return next();
   const given = cookie(req, RFB_PREVIEW_COOKIE);
   if (given === null || !same(given, signature(key))) return next();
   pinHeaders(req, res);

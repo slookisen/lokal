@@ -15,7 +15,8 @@ export const inSight = (elements) => elements.some((element) => {
  *   load()    the module with openWorld() and MapLayer, and the page's own views
  *   begin(world, module)  gives the page's part: { home(options), follow(busy), layer }. home() shows the page's own
  *             view; follow() is called when the page is scrolled or the window changes; layer: more for MapLayer
- *   seen()    is any of the map in sight?      tappable(event)  is this spot of the page the map?
+ *   seen()    is any of the map in sight? Nothing is fetched before it is.
+ *   tappable(event)  is this spot of the page the map?
  */
 export function showMap({ data: { tekst, adresser, kortet }, on, load, begin, seen, tappable }) {
   const $ = (selector) => document.querySelector(selector);
@@ -95,7 +96,12 @@ export function showMap({ data: { tekst, adresser, kortet }, on, load, begin, se
       console.warn("[kart] the still picture stays:", err);
     }
   }
-  later(start);
+  later(() => {
+    const look = new AbortController();
+    const first = () => { if (!seen()) return; look.abort(); start(); };
+    for (const what of ["scroll", "resize"]) addEventListener(what, first, { passive: true, signal: look.signal });
+    first();
+  });
   /** For the page's own script: the page's view again, unless the visitor is looking at a card or at the map alone. */
   return { get world() { return world; }, get busy() { return !!layer?.busy; }, home: (options) => { if (world && !layer?.busy) mine.home(options); } };
 }

@@ -175,6 +175,8 @@ export async function runRfbForhandsvisningTests(opts: { log?: boolean } = {}): 
     ok(lists.every((r, i) => r.status === 200 && r.body.includes('class="v3 li2"') === (i % 2 === 0) && r.body.includes(BADGE) === (i % 2 === 0)), "h3m: and the pages with a list of producers", lists.map((r) => [r.status, r.body.includes('class="v3 li2"')]));
     const rest = await Promise.all(["/om", "/kontakt", "/reise", "/samtaler", "/samtale/finnes-ikke", "/produsent/finnes-ikke"].flatMap((p) => [get(p, mine), get(p)]));
     ok(rest.every((r, i) => r.body.includes('id="v3"') === (i % 2 === 0) && r.body.includes(BADGE) === (i % 2 === 0) && /noindex/.test(String(r.headers["x-robots-tag"])) === (i % 2 === 0)), "h3n: and the other pages, a conversation and what is not there among them", rest.map((r) => [r.status, r.body.includes('id="v3"'), r.body.includes(BADGE), r.headers["x-robots-tag"]]));
+    const { NYE_FORSIDER_DEKKET } = require("./rfb-forhandsvisning") as typeof import("./rfb-forhandsvisning");
+    ok(["/produsent/kandal-ysteri/epost", "/produsent/kandal-ysteri/kontakt", "/samtale/ab-12", "/mat/meieri/hamar", "/"].every((p) => NYE_FORSIDER_DEKKET.test(p)) && ["/en", "/sv", "/en/om", "/produsent/kandal-ysteri/betaling/x", "/api/marketplace/agents"].every((p) => !NYE_FORSIDER_DEKKET.test(p)), "h3p: the forms of a profile belong to the preview, other languages and the rest of the API do not");
     ok((await get("/en", mine)).body === (await get("/en")).body, "h3g: the English front page is the same");
     ok(!(await get("/", mine, "opplevagent.no")).body.includes(BADGE), "h3h: other sites are never previewed");
     const shared = await Promise.all([0, 1, 2, 3, 4, 5].map((i) => get("/", i % 2 ? "" : mine, undefined, { agent: oneSocket })));

@@ -24,6 +24,7 @@ export interface SvarV2 {
   text: string;
   /** Who really answered, and what became of it: small lines over and under the text. */
   over: string;
+  overExplained?: string;
   under: string;
 }
 export interface SporsmaalV2 { question: string; about: string; answers: SvarV2[] }
@@ -60,7 +61,7 @@ function frame(f: Frame): string {
   </main>`;
 }
 
-const answer = (a: SvarV2): string => `<a class="sm2-svar" href="${esc(a.href)}">${a.over ? `<small>${esc(a.over)}</small> ` : ""}<b translate="no">${esc(a.name)}</b>${a.text ? ` <span>${esc(withoutPictures(a.text))}</span>` : ""} <small>${esc(a.under)}</small></a>`;
+const answer = (a: SvarV2): string => `<a class="sm2-svar" href="${esc(a.href)}">${a.over ? `<small${a.overExplained ? ` title="${esc(a.overExplained)}"` : ""}>${esc(a.over)}</small> ` : ""}<b translate="no">${esc(a.name)}</b>${a.text ? ` <span>${esc(withoutPictures(a.text))}</span>` : ""} <small>${esc(a.under)}</small></a>`;
 
 /** Questions that are open at once, and that «Vis … til» adds. */
 const [OPEN, MORE] = [12, 24];

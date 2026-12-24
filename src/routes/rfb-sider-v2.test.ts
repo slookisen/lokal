@@ -36,7 +36,7 @@ export interface TestSummary {
 const ENV_KEYS = [
   "RFB_FORSIDE_V2_ENABLED", "RFB_FORSIDE_V3_ENABLED", "RFB_FOR_PRODUSENTER_V2_ENABLED", "RFB_KARTKORT_ENABLED", "RFB_PROFIL_V2_ENABLED", "RFB_LISTER_V2_ENABLED", "RFB_SIDER_V2_ENABLED",
   "RFB_AI_SJEKK_ENABLED", "RFB_PROFILE_REQUESTS_ENABLED", "OWNER_PAUSE_ENABLED", "OWNER_FEATURES_ENFORCE", "OWNER_FEATURES_ALLOWED_SUBJECTS", "EMAIL_REVEAL_GUARD_RFB",
-  "DENTAL_DB_PATH", "EXPERIENCES_DB_PATH", "ROUTING_FALLBACK", "ROUTING_PROVIDER", "MAPBOX_ACCESS_TOKEN",
+  "ADMIN_KEY", "RFB_FORHANDSVISNING_KEY", "DENTAL_DB_PATH", "EXPERIENCES_DB_PATH", "ROUTING_FALLBACK", "ROUTING_PROVIDER", "MAPBOX_ACCESS_TOKEN",
 ];
 const CHROME = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 interface Answer { status: number; html: string }
@@ -129,7 +129,12 @@ export async function runRfbSiderV2Tests(opts: { log?: boolean } = {}): Promise<
     const talks = [["egg i ringsaker", "Mjøsa Gårdsutsalg", "a2a"], ["egg i ringsaker", "Gudbrandsdal Gårdsost", "a2a"], ['ost </script><b>x</b> ring 48 22 11 00 eller kari.nordmann@example.org', 'Ost & <b>Venner</b> "AS"', "mcp"], ["honning", "Uten Lys", "web"]]
       .map(([queryText, name, source]) => (conversationService as any).startConversation({ sellerAgentId: ids[name], queryText, source, clientIdentity: source === "mcp" ? "Claude-User/1.0" : undefined }));
 
+    const { runNyeForsiderPreview } = require("../services/rfb-nye-forsider-flags") as typeof import("../services/rfb-nye-forsider-flags");
+    const { HTML_CACHE_APP_KEY, STRIP_READER_APP_KEY, createHtmlCache } = require("../services/samtaler-strip") as typeof import("../services/samtaler-strip");
     const app = express();
+    app.set(HTML_CACHE_APP_KEY, createHtmlCache(60_000)); // its own: nothing of an earlier test
+    app.set(STRIP_READER_APP_KEY, { read: async () => ({ ok: true, ageMs: 0, offThread: false, value: [{ sourceKey: "google", sourceLabel: "Google", visitCount: 7, topProducers: [{ name: "Mjøsa Gårdsutsalg" }], otherProducerCount: 2 }] }) });
+    app.use((req, _res, next) => { if (req.headers["x-forhandsvisning"]) runNyeForsiderPreview(() => next()); else next(); });
     app.use((req: any, _res, next) => {
       const lang = /^\/(en|sv)(?=\/)/.exec(req.url);
       req.lang = lang?.[1] ?? "no";
@@ -145,8 +150,8 @@ export async function runRfbSiderV2Tests(opts: { log?: boolean } = {}): Promise<
     app.use((_req, res) => { res.status(404).send("not found"); });
     server = await new Promise<http.Server>((resolve) => { const s = app.listen(0, "127.0.0.1", () => resolve(s)); });
     const port = (server.address() as AddressInfo).port;
-    const get = (p: string) => new Promise<Answer>((resolve, reject) => {
-      http.get({ host: "127.0.0.1", port, path: p, agent: false, headers: { "User-Agent": CHROME, Host: "rettfrabonden.com" } }, (res) => {
+    const get = (p: string, more: Record<string, string> = {}) => new Promise<Answer>((resolve, reject) => {
+      http.get({ host: "127.0.0.1", port, path: p, agent: false, headers: { "User-Agent": CHROME, Host: "rettfrabonden.com", ...more } }, (res) => {
         const chunks: Buffer[] = [];
         res.on("data", (c) => chunks.push(c));
         res.on("end", () => resolve({ status: res.statusCode || 0, html: String(Buffer.concat(chunks)) }));
@@ -165,6 +170,7 @@ export async function runRfbSiderV2Tests(opts: { log?: boolean } = {}): Promise<
     const off = await all(ALL);
     const TRANSLATED = PAGES.filter((p) => !["/tips-oss", "/lag-profilen"].includes(p)); // those two are Norwegian only
     const other = [await all(TRANSLATED, "/en"), await all(TRANSLATED, "/sv")];
+    const enTip = await get("/en/tips-oss"); // the one of the two that has English words
     look(true);
     const on = await all(ALL);
     const otherOn = [await all(TRANSLATED, "/en"), await all(TRANSLATED, "/sv")];
@@ -174,6 +180,8 @@ export async function runRfbSiderV2Tests(opts: { log?: boolean } = {}): Promise<
     ok(ALL.every((p) => !/id="v3"|kart3d|sd2-|sm2-|sg2/.test(off[p].html)), "s1b: off: nothing of the new look", ALL.filter((p) => /id="v3"|kart3d|sd2-|sm2-|sg2/.test(off[p].html)));
     ok(ALL.every((p) => (on[p].html.match(/id="v3"/g) ?? []).length === 1), "s1c: on: the new look on every one of them", ALL.filter((p) => !on[p].html.includes('id="v3"')));
     ok([0, 1].every((l) => TRANSLATED.every((p) => other[l][p].html === otherOn[l][p].html)), "s1d: English and Swedish are the same with the switch on", TRANSLATED.filter((p) => [0, 1].some((l) => other[l][p].html !== otherOn[l][p].html)));
+
+    ok(enTip.status === 200 && (await get("/en/tips-oss")).html === enTip.html, "s1e: and so is the English form for a tip");
 
     // ── s2 ──
     const head = (h: string): string => JSON.stringify(forMachines(h));
@@ -193,6 +201,11 @@ export async function runRfbSiderV2Tests(opts: { log?: boolean } = {}): Promise<
     const lostLinks = PAGES.flatMap((p) => links(off[p].html).filter((l) => !links(on[p].html).includes(l)).map((l) => [p, l]));
     ok(lostLinks.length === 0, "s3c: every link too", lostLinks.slice(0, 8));
     ok([...READ, ...FORMS].every((p) => JSON.stringify(fields(on[p].html)) === JSON.stringify(fields(off[p].html))) && FORMS.every((p) => fields(on[p].html).length > 2), "s3d: the forms have the same fields", FORMS.map((p) => [fields(off[p].html), fields(on[p].html)]));
+    const names = (h: string): string => [...middle(h).matchAll(/<(?:input|select|textarea)\b[^>]*\bname="([^"]+)"/g)].map((m) => m[1]).sort().join();
+    ok(WAY.every((p) => names(on[p].html) === names(off[p].html)) && names(on["/reise"].html) === "detour,drink,from,to", "s3j: the way between two places asks for the same things by the same names", WAY.map((p) => [names(off[p].html), names(on[p].html)]));
+    const unseen = (h: string): number => (middle(h).match(/style="[^"]*(?:display:\s*none|position:\s*absolute;\s*left:\s*-)/g) ?? []).length;
+    ok(FORMS.every((p) => unseen(on[p].html) === unseen(off[p].html)) && FORMS.some((p) => unseen(off[p].html) > 0), "s3k: a field no human is to fill in is still not seen", FORMS.map((p) => [p, unseen(off[p].html), unseen(on[p].html)]));
+    ok(!/&amp;(?:amp|quot|lt|gt|#)/.test(middle((await get("/reise?from=A%26B&to=Xyqzwv")).html)), "s3l: what was asked for is written once, not as codes");
     ok(FORMS.every((p) => { const f = /<form [^>]*(?:id="[^"]*form[^"]*"|action="[^"]*")[^>]*>/i; return (f.exec(middle(on[p].html)) ?? [""])[0].replace(/ style="[^"]*"/, "") === (f.exec(middle(off[p].html)) ?? [""])[0].replace(/ style="[^"]*"/, ""); }), "s3e: and are sent to the same place");
     ok(ALL.every((p) => (on[p].html.match(/<h1[\s>]/g) ?? []).length === (p === "/selger" ? 2 : 1)), "s3f: one heading over the page (/selger has the owner's own too)", ALL.map((p) => [p, (on[p].html.match(/<h1[\s>]/g) ?? []).length]));
     ok(PAGES.every((p) => !/<(?:section|article|p|li|div) [^>]*\shidden[ >=]/.test(middle(on[p].html))), "s3g: nothing is hidden from a visitor without script", PAGES.filter((p) => /<(?:section|article|p|li|div) [^>]*\shidden[ >=]/.test(middle(on[p].html))));
@@ -237,8 +250,12 @@ export async function runRfbSiderV2Tests(opts: { log?: boolean } = {}): Promise<
     const questions = (h: string): string[] => [...h.matchAll(/<(?:p class="sm2-spor"|(?:div|span) class="query-text")>([\s\S]*?)<\//g)].map((m) => read(m[1]).replace(/^«|»$/g, ""));
     ok(rows.length === 3 && JSON.stringify(questions(page)) === JSON.stringify(questions(off["/samtaler"].html)), "s7a: the same questions in the same order", [questions(off["/samtaler"].html), questions(page)]);
     ok(TALKS.slice(0, 3).every((p) => JSON.stringify(links(on[p].html).filter((l) => l.startsWith("/samtale"))) === JSON.stringify(links(off[p].html).filter((l) => l.startsWith("/samtale"))) || new Set([...links(on[p].html), ...links(off[p].html)].filter((l) => l.startsWith("/samtale"))).size === new Set(links(off[p].html).filter((l) => l.startsWith("/samtale"))).size), "s7b: the same conversations and choices to open", TALKS.slice(0, 3).map((p) => [links(off[p].html), links(on[p].html)]));
-    const lostTalk = TALKS.flatMap((p) => { const now = tight(words(on[p].html)); return sentences(off[p].html).map((s) => s.replace(/^«|»$/g, "")).filter((s) => !now.includes(tight(s))).map((s) => [p, s]); }).filter(([, s]) => !/^(?:Kjøper-agent|Selger-agent|[A-ZÆØÅ]|▼|→|Totalt samtaler|Søk → \d+ treff)$/.test(s));
+    const lostTalk = TALKS.flatMap((p) => { const now = tight(words(on[p].html)); return sentences(off[p].html).map((s) => s.replace(/^«|»$/g, "")).filter((s) => !now.includes(tight(s))).map((s) => [p, s]); }).filter(([, s]) => !/^(?:[A-ZÆØÅ]|▼|→|Totalt samtaler|Søk → \d+ treff)$/.test(s));
     ok(lostTalk.length === 0, "s7c: every sentence of the conversations is there", lostTalk.slice(0, 10));
+    ok(["Google", "besøk", "+ 2 andre"].every((w) => words(page).includes(w)), "s7l: and where the visitors came from, after the questions");
+    const answers = [...page.matchAll(/<a class="sm2-svar" href="([^"]+)">[\s\S]*?<b translate="no">([\s\S]*?)<\/b>/g)].map((m) => `${m[1]} ${letters(m[2])}`).sort();
+    ok(JSON.stringify(answers) === JSON.stringify(talks.map((c: any) => `/samtale/${c.id} ${Object.keys(ids).find((n) => ids[n] === c.sellerAgentId)}`).sort()), "s7m: an answer leads to its own conversation", answers);
+    ok(/<small title="Generert automatisk fra produsentens profil[^"]*">Automatisk svar fra Rett fra Bonden<\/small>/.test(page), "s7n: who really wrote it is explained, as today");
     ok(TALKS.every((p) => !/48 22 11 00|kari\.nordmann|garden\.example/.test(on[p].html) || /48 22 11 00|kari\.nordmann|garden\.example/.test(off[p].html)), "s7d: what is kept out today is kept out here", TALKS.filter((p) => /48 22 11 00|kari\.nordmann|garden\.example/.test(on[p].html)));
     ok(!/48 22 11 00|kari\.nordmann/.test(TALKS.map((p) => on[p].html).join()), "s7e: no telephone number or e-mail address a visitor has written");
     ok(!page.includes(ids["Uten Lys"]) && page.includes(ids["Mjøsa Gårdsutsalg"]), "s7f: only producers with a light are told to the script");
@@ -251,6 +268,21 @@ export async function runRfbSiderV2Tests(opts: { log?: boolean } = {}): Promise<
     look(true);
     ok((await get("/samtaler")).html === page, "s7k: whichever is asked for first");
 
+    const BADGE = "Forhåndsvisning.";
+    const preview = { "X-Forhandsvisning": "1" };
+    for (const [n, on, first, second] of [["o", true, "?kilde=a2a", "?kilde=web"], ["p", false, "?kilde=a2a", "?kilde=web"]] as const) {
+      look(on);
+      (app.get(HTML_CACHE_APP_KEY) as ReturnType<typeof createHtmlCache>).clear();
+      const [seen, open] = [await get(`/samtaler${first}`, preview), await get(`/samtaler${first}`)];
+      const [open2, seen2] = [await get(`/samtaler${second}`), await get(`/samtaler${second}`, preview)];
+      ok([seen, seen2].every((a) => a.html.includes(BADGE) && a.html.includes('id="v3"')) && [open, open2].every((a) => !a.html.includes(BADGE) && a.html.includes('id="v3"') === on), `s7${n}: ${on ? "on" : "off"}: a preview is never given to the others, nor theirs to it`, [seen, open, open2, seen2].map((a) => [a.html.includes(BADGE), a.html.includes('id="v3"')]));
+    }
+    look(true);
+    setEnv("ADMIN_KEY", "sider-v2-test");
+    const inside = await get("/samtaler?admin=1", { "X-Admin-Key": "sider-v2-test" });
+    ok(/intern trafikk/.test(words(inside.html)) && !/intern trafikk/.test(words((await get("/samtaler")).html)), "s7q: the admin's own view says what it is, and is not kept for others");
+    setEnv("ADMIN_KEY", null);
+
     // ── s8 ──
     setEnv("RFB_PROFILE_REQUESTS_ENABLED", null);
     look(false);
@@ -258,8 +290,14 @@ export async function runRfbSiderV2Tests(opts: { log?: boolean } = {}): Promise<
     look(true);
     const land = (await get("/selger")).html;
     const file = fs.readFileSync(path.join(__dirname, "..", "public", "selger.html"), "utf8");
-    const without = (h: string): string => h.replace(/<div class="v3 sg2" id="v3">[\s\S]*?<\/div>\s*(?=<button)[\s\S]*?\n  <\/div>\n  (?=<div class="container">)/, "").replace(/(?:<link rel="preload"[^>]*>\n  )?<style>(?:(?!<\/style>)[\s\S])*\.sg2(?:(?!<\/style>)[\s\S])*<\/style>\n/, "");
+    const without = (h: string): string => h.replace(/<div class="v3 sg2" id="v3">[\s\S]*?<div class="v3 sg2-over"><button [^>]*id="v3-stans"[\s\S]*?<\/button><\/div>\n  (?=<div class="container">)/, "").replace(/(?:<link rel="preload"[^>]*>\n  )?<style>(?:(?!<\/style>)[\s\S])*\.sg2(?:(?!<\/style>)[\s\S])*<\/style>\n/, "");
     ok(plain === file && without(land) === file, "s8a: /selger is the file itself, with the land behind it and its styles", [land.length, without(land).length, file.length]);
+    // The owner's own pages behind the login: every rule names the page a visitor sees, or the land behind it.
+    const mine = land.slice(land.indexOf("  .sg2,"), land.indexOf("</style>", land.indexOf("  .sg2,"))).replace(/\/\*[\s\S]*?\*\//g, "");
+    const chosen = [...mine.matchAll(/([^{};]+)\{/g)].map((m) => m[1].trim()).filter((s) => !s.startsWith("@")).flatMap((s) => s.split(/,(?![^(]*\))/)).map((s) => s.trim());
+    const HERE = ["body:has(#viewClaim:not(.hidden))", "#viewClaim", ".sg2", ".v3.sg2-over"];
+    ok(chosen.length > 60 && chosen.every((s) => HERE.some((h) => s.startsWith(h))), "s8f: the styles hold for the visitor's page only", chosen.filter((s) => !HERE.some((h) => s.startsWith(h))));
+    ok(/<\/div>\s*<div class="v3 sg2-over"><button [^>]*id="v3-stans"/.test(land) && /\.sg2-over \.v3-stans \{[^}]*z-index: 60;/.test(mine), "s8g: the button that stops the motion lies over the bar on a phone, outside the land behind the page");
     setEnv("RFB_AI_SJEKK_ENABLED", "1");
     setEnv("RFB_PROFILE_REQUESTS_ENABLED", "1");
     const both = (await get("/selger")).html;
