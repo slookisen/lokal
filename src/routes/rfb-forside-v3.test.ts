@@ -417,7 +417,7 @@ export async function runRfbForsideV3Tests(opts: { log?: boolean } = {}): Promis
       const with3 = (await get("/")).body;
       setEnv("RFB_KARTKORT_ENABLED", null);
       const button = /<button type="button" class="kl-knapp" id="v3-utforsk" hidden>[^<]*<\/button>\s*/;
-      const styles = /\n  \.kl-lag, \.kl-kort[\s\S]*?(?=<\/style>)/;
+      const styles = /\n  \.kl-lag \{ --papir[\s\S]*?(?=<\/style>)/;
       const words = JSON.parse(/<script type="application\/json" id="v3-tekst">([\s\S]*?)<\/script>/.exec(with3)![1]).kortet;
       const plain = (s: string) => nonces(s).replace(/<script type="application\/json" id="v3-tekst">[\s\S]*?<\/script>/, "").replace(/\s+/g, " ");
       ok(button.test(with3) && styles.test(with3) && plain(with3.replace(button, "").replace(styles, "")) === plain(html), "f10b: on: the button and the styles are all that is added to the page a visitor or a machine reads");

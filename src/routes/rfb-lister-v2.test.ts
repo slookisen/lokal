@@ -13,6 +13,9 @@
  *   l5  the search says what it said about itself, and «Nær meg» sends the position rounded.
  *   l6  no code in the tags; a name is text, never markup.
  *   l7  the kinds to choose between, and the folding, as the page's own script does it.
+ *   l8  the picture of the goods.
+ *   l9  the parts a page is made of: the map and its buttons, the form, the ways back, the questions.
+ *   l10 what a producer can store (long texts, markup, odd kinds of goods) breaks no list.
  *
  * Exported runRfbListerV2Tests({log}) -> TestSummary; wired into tests/test.ts.
  * Standalone: npx tsx src/routes/rfb-lister-v2.test.ts
@@ -54,6 +57,10 @@ const forMachines = (html: string): string[] => html.match(/<title>[\s\S]*?<\/ti
 const cards = (html: string): string[] => html.match(/<a href="[^"]*" class="pc">[\s\S]*?<\/a>/g) ?? [];
 const rows = (html: string): string[] => html.match(/<li class="li2-rad"[\s\S]*?<\/li>/g) ?? [];
 const links = (parts: string[]): string[] => parts.map((p) => /href="([^"]*)"/.exec(p)![1]);
+
+/** Words wall to wall across tags that make no space of their own («1<b>Aker»): one word for whoever reads only the text. */
+export const glued = (html: string): string[] => [...(/<main[\s\S]*<\/main>/.exec(html)?.[0] ?? "").replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/g, "")
+  .matchAll(/([^\s<>]{1,20})((?:<\/?(?:a|b|i|em|small|span|strong|button)\b[^>]*>){2,})(?=([^\s<>]{1,20}))/g)].filter((m) => /[\p{L}\d)]$/u.test(m[1]) && /^[\p{L}\d(]/u.test(m[3])).map((m) => `${m[1]}|${m[3]}`);
 
 export async function runRfbListerV2Tests(opts: { log?: boolean } = {}): Promise<TestSummary> {
   const log = opts.log ?? false;
@@ -257,7 +264,7 @@ export async function runRfbListerV2Tests(opts: { log?: boolean } = {}): Promise
         "li2-filter": element({ hidden: "" }, { children: buttons.map((b) => { const e: any = element({ "data-slag": b.key }); e.closest = () => e; return e; }) }),
       };
       const history = { state, replaceState(s: unknown) { this.state = s; } };
-      vm.runInNewContext(source, { document: { getElementById: (id: string) => byId[id] }, history, CustomEvent: class { constructor(public type: string) {} }, setTimeout: (f: () => void) => f() });
+      vm.runInNewContext(source, { document: { getElementById: (id: string) => byId[id] }, history, CustomEvent: class { constructor(public type: string) {} } }); // no setTimeout: the browser goes to the hit at once
       const seenRows = () => list.map((li, n) => (li.attributes.hidden === undefined ? n + 1 : 0)).filter(Boolean);
       return { list, byId, history, focused, seenRows, changes: () => changes, press: (key: string) => byId["li2-filter"].listeners.click({ target: byId["li2-filter"].children.find((c: any) => c.attributes["data-slag"] === key) }) };
     };
@@ -275,6 +282,8 @@ export async function runRfbListerV2Tests(opts: { log?: boolean } = {}): Promise
     const found = play({ kart: true });
     found.byId["li2-rader"].listeners.beforematch({ target: found.list[14] });
     ok(found.seenRows().length === 15 && (found.history as any).state.kart === true, "l7h: the browser's own search opens the list as far as the hit, and other things kept for Back are left alone");
+    ok(play({ li2: { open: 36, kind: "finnes-ikke" } }).seenRows().length === 16 && play({ li2: { open: 16, kind: "" } }).seenRows().length === 16, "l7j: Back finds as many rows open, and a kind that is gone is all kinds");
+    ok(/<li class="li2-rad"(?: data-id="[^"]+")? data-slag="ost-og-meieri kjøtt"|data-slag="meieri kjøtt"/.test(on["/hamar"].html) && rows(on["/hamar"].html).every((r, n) => r.includes(`<i class="li2-nr" aria-hidden="true">${n + 1}</i>`)) && /id="li2-filter"[^>]* hidden>/.test(on["/hamar"].html) && on["/hamar"].html.includes('id="li2-lyd" role="status"'), "l7k: the rows are numbered and know their kinds, and the choice is out of sight until the script is there", rows(on["/hamar"].html)[0]);
     ok(!rows(on["/kategori/gardsbutikk"].html).length || !on["/kategori/gardsbutikk"].html.includes('id="li2-filter"'), "l7i: two producers need no choice of kind");
 
     // ── l8: the picture of the goods ──
@@ -288,6 +297,48 @@ export async function runRfbListerV2Tests(opts: { log?: boolean } = {}): Promise
       ok(said.length === 1 && said[0].includes('src="/kart3d/vare-meieri-aaaa1111.webp" alt=""') && read(said[0]).trim() === LISTE_TEKST.illustrasjon, `l8b: ${p} is about one kind of goods: its picture, which says that it is a drawing`, said);
     }
     for (const p of ["/hamar", "/sok", "/sok?q=honning", "/sok?q=ost%20og%20honning", "/sok?q=xyzzyost", "/kategori", "/kategori/gardsbutikk"]) ok((await pictured(p)).length === 0, `l8c: ${p}: several kinds, none, or one without a picture: no picture`);
+
+    // ── l9: the parts ──
+    fs.writeFileSync(path.join(files, "manifest.json"), JSON.stringify({ entries: { liste: "liste-bbbb2222.js", "vare-meieri.webp": "vare-meieri-aaaa1111.webp" }, files: {} }));
+    filer.__setKart3dDirForTesting(files);
+    setEnv("RFB_KARTKORT_ENABLED", "1");
+    const full = await all();
+    setEnv("RFB_KARTKORT_ENABLED", null);
+    ok(PAGES.every((p) => ['<script type="module" src="/kart3d/liste-bbbb2222.js"></script>', 'id="v3-stans" hidden', 'id="v3-utforsk" hidden', 'id="li2-kart"', "<canvas hidden>"].every((part) => full[p].html.includes(part)) && !on[p].html.includes("v3-utforsk")), "l9a: the map, its stop button, and with the cards on the way to the whole map");
+    ok(PAGES.every((p) => [full, on].every((look) => /\.kl-lag > \* \{ position: absolute;/.test(look[p].html) && look[p].html.includes(".li2-rad a {"))) && !on["/hamar"].html.includes(".kl-kort {"), "l9b: the numbers of the rows have their place on the map with and without the cards");
+    ok(/@media \(max-width: 899px\)[\s\S]*?\.li2-ord \{ position: relative; z-index: 1; \} \.li2-kart > button \{ z-index: 2; \}/.test(on["/sok"].html), "l9c: on a phone the page's words lie over the map, or no finger reaches the search field");
+    const form = /<form class="v3-form li2-sok"[\s\S]*?<\/form>/.exec(on["/sok?q=ost%20i%20hamar"].html)?.[0] ?? "";
+    ok(/action="\/sok" method="GET"/.test(form) && /<input type="search" name="q" value="ost i hamar" [^>]*aria-label="Søk"/.test(form) && /<button type="submit">Søk<\/button>/.test(form) && /<button type="button" id="geoBtn" hidden>[^<]{4,}<\/button>/.test(on["/sok?q=ost"].html) && /button\.hidden = false;/.test(on["/sok?q=ost"].html), "l9d: the search field with what was asked for, and «Nær meg» where the browser knows the position", form);
+    const back2 = (p: string) => /<div class="li2-sti">([\s\S]*?)<\/div>/.exec(on[p].html)?.[1] ?? "";
+    ok(PAGES.every((p) => /^<a href="\/">Hjem<\/a>/.test(back2(p))) && back2("/mat/meieri/hamar").includes('<a href="/hamar">Hamar</a>') && back2("/kategori/gardsbutikk").includes('<a href="/kategori">'), "l9e: the way back stands on every page", PAGES.map((p) => back2(p).slice(0, 160)));
+    const asked = (h: string) => [...h.matchAll(/<div class="faq-item"[\s\S]*?<\/h3>/g)].map((m) => read(m[0]));
+    ok(PAGES.every((p) => asked(on[p].html).join() === asked(off[p].html).join()) && asked(on["/mat/meieri/hamar"].html).length > 1 && asked(on["/hamar"].html).length > 1, "l9f: the questions and answers of the page", PAGES.map((p) => [p, asked(on[p].html).length]));
+    ok(PAGES.every((p) => /<p class="li2-kilde">[^<]{10,}<\/p>/.test(on[p].html)), "l9g: who made the map is said on every page");
+    ok(/<h1[^>]*>[\s\S]*?<small>[^<]*\d/.test(on["/sok?q=ost"].html) && words(on["/kategori/gardsbutikk"].html).includes(words(off["/kategori/gardsbutikk"].html).match(/Gårdsbutikk[^.]{0,20} [^.]+\./)?.[0].split(" ").slice(-4).join(" ") ?? "?"), "l9h: how many the search found, and what a sales channel is");
+    ok(PAGES.every((p) => glued(on[p].html).length === 0), "l9i: no two words run together for whoever reads only the text", PAGES.flatMap((p) => glued(on[p].html).slice(0, 3)));
+
+    // ── l10: what a producer can store ──
+    const odd = 'Rar <i>gård</i> — <u>Hamar</u>';
+    const cut = `${"Vi lager ost av melk fra egne kyr, og selger den rett fra ysteriet hver lørdag hele året rundt. ".repeat(2).slice(0, 166)}hån`;
+    const phoned = `${"Vi lager ost av melk fra egne kyr, og selger den rett fra ysteriet hver lørdag. ".repeat(2)}Telefon: 47657465`;
+    mk(odd, "Hamar", [60.83, 11.12], ["dairy"], { about: "- ".repeat(20_000) });
+    mk("Halv gård", "Hamar", [60.84, 11.13], ["dairy"], { about: cut });
+    mk("Ringe gård", "Hamar", [60.85, 11.14], ["dairy"], { about: phoned });
+    mk(`Lang${"e".repeat(230)}gård`, "Hamar", [60.86, 11.15], ["dairy"], {});
+    db.prepare("UPDATE agents SET categories = ? WHERE id = ?").run('["dairy","__proto__","constructor",7,"",null,"<b>x</b>"]', ids.get(odd));
+    (marketplaceRegistry as any).invalidateCache?.();
+    kart.__resetMapPointsForTesting();
+    const from = Date.now();
+    const hard = Object.fromEntries(await Promise.all(["/hamar", "/sok?q=ost%20i%20hamar", "/mat/meieri/hamar", "/sok?q=%24%26%20%24%24%20ost"].map(async (p) => { const a = await get(p); return [p, { status: a.status, html: String(a.body) }]; })));
+    ok(Object.values(hard).every((a) => a.status === 200) && Date.now() - from < 5000, "l10a: the lists answer, and in time", [Object.values(hard).map((a) => a.status), Date.now() - from]);
+    const rar = rows(hard["/hamar"].html).find((r) => r.includes("Rar ")) ?? "";
+    ok(rows(hard["/hamar"].html).length === 20 && read(rar).includes(odd) && read(rar).includes("__proto__ constructor") && !/<(?:i|u|b)>/.test(rar) && !hard["/hamar"].html.includes("<b>x</b>"), "l10b: a name and a kind of goods are text, all of them", rar.slice(0, 900));
+    const said = (n: string) => read(rows(hard["/hamar"].html).find((r) => r.includes(n)) ?? "");
+    ok(said("Halv gård").includes(`${cut}…`) && said("Ringe gård").includes(phoned) && !said("Ringe gård").includes(`${phoned}…`), "l10c: a text that was cut stands to its last letter and says that there is more; a telephone number is whole", [said("Halv gård"), said("Ringe gård")]);
+    ok(read(/<h1[\s\S]*?<\/h1>/.exec(hard["/sok?q=%24%26%20%24%24%20ost"].html)![0]).includes("$& $$ ost"), "l10d: what was searched for stands as it was written", /<h1[\s\S]*?<\/h1>/.exec(hard["/sok?q=%24%26%20%24%24%20ost"].html)?.[0]);
+    ok(/\.li2 \{ overflow-wrap: anywhere;/.test(hard["/hamar"].html), "l10e: a word longer than the window is broken");
+    const { catLabel } = require("./seo") as typeof import("./seo");
+    ok((["no", "en", "sv"] as const).every((l) => ["__proto__", "constructor", "toString"].every((c) => typeof catLabel(c, l) === "string")) && catLabel("dairy", "no") === "Meieri" && catLabel("dairy", "en") !== "Meieri", "l10f: a kind of goods is always a word");
   } catch (e) {
     ok(false, "the list tests threw", (e as Error).stack);
   } finally {

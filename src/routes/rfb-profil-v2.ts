@@ -20,7 +20,7 @@ import type { MapNeighbour, MapPoint } from "../services/rfb-kart";
 import { serializeJsonForScript } from "../services/safe-script-json";
 import { isSeasonalEntry, WEEKDAY_NAMES, type OpeningHoursEntry } from "../utils/opening-hours";
 import { RFB_KART_POINTS_PATH, RFB_KART_SEARCH_PATH } from "./rfb-kart";
-import { kartkortButton, kartkortCss, kartkortForScript, searchSentences } from "./rfb-kartkort";
+import { kartkortButton, kartkortForScript, kartlagCss, searchSentences } from "./rfb-kartkort";
 import { esc, fill, nyeForsiderCss, picture } from "./rfb-nye-forsider-grunn";
 import { KJOPER_TEKST as K } from "./rfb-nye-forsider-tekster";
 import { PROFIL_TEKST as P } from "./rfb-undersider-tekster";
@@ -75,7 +75,8 @@ const plain = (html: string): string => html.replace(/(>|^)\s*(?:&#(?!11088;)(?:
 
 /** «Aarvik Gard — Bjørnafjorden»: the place smaller, under the name. The dash stays for whoever reads the text. */
 function heading(name: string): string {
-  const parts = /^(.{3,}?)(\s+[—–]\s+)(.+)$/.exec(name);
+  const dash = name.slice(3).search(/\s[—–]\s/) + 3;
+  const parts = dash > 2 ? [name, name.slice(0, dash), name.slice(dash, dash + 3), name.slice(dash + 3)] : null;
   const longest = Math.max(...(parts ? parts[1] : name).split(/[\s/-]+/).map((w) => w.length));
   const long = (parts ? parts[1] : name).length > 26 ? " pf2-langt" : "";
   return `<h1 class="pf2-navn${long}" style="--lengst:${longest}" translate="no">${parts ? `${esc(parts[1])}<small><span class="pf2-lyd">${esc(parts[2])}</span>${esc(parts[3])}</small>` : esc(name)}</h1>`;
@@ -98,8 +99,8 @@ function hours(h: NonNullable<RfbProfilV2Input["hours"]>): string {
   const inner = plainWeek ? `<dl class="pf2-uke">${WEEKDAY_NAMES.no.map((day, d) => {
     const open = h.list.filter((e) => (e.days as readonly number[]).includes(d));
     const today = d === h.today;
-    const name = `<dt>${esc(day)}${today ? `<small>${esc(h.todayText)}</small>` : ""}</dt>`;
-    return `<div class="${[open.length ? "" : "pf2-uten", today ? "pf2-idag" : ""].filter(Boolean).join(" ")}">${name}<dd>${open.map((e) => `<span>${esc(e.open)} – ${esc(e.close)}</span>`).join("") || "–"}</dd></div>`;
+    const name = `<dt>${esc(day)}${today ? ` <small>${esc(h.todayText)}</small>` : ""}</dt>`;
+    return `<div class="${[open.length ? "" : "pf2-uten", today ? "pf2-idag" : ""].filter(Boolean).join(" ")}">${name}<dd>${open.map((e) => `<span>${esc(e.open)} – ${esc(e.close)}</span>`).join(" ") || "–"}</dd></div>`;
   }).join("")}</dl>` : `<div class="hrs-grid">${h.html}</div>`;
   return part({ heading: h.heading, html: inner, kind: "timer" });
 }
@@ -107,7 +108,7 @@ function hours(h: NonNullable<RfbProfilV2Input["hours"]>): string {
 const part = (p: ProfilePart): string => `<section${p.kind ? ` class="pf2-${p.kind}"` : ""}><h2>${esc(p.heading)}</h2>${plain(p.html)}</section>`;
 
 function action(a: ProfileAction, first: boolean): string {
-  return `<a class="pf2-knapp${first ? " pf2-gull" : ""}" href="${esc(a.href)}"${a.track ? ` data-track-kind="${a.track}"` : ""}${a.out ? ' target="_blank" rel="noopener"' : ""}${a.nofollow ? ' rel="nofollow"' : ""}>${esc(a.text)}${a.detail ? `<span class="pf2-nummer">${esc(a.detail)}</span>` : ""}</a>`;
+  return `<a class="pf2-knapp${first ? " pf2-gull" : ""}" href="${esc(a.href)}"${a.track ? ` data-track-kind="${a.track}"` : ""}${a.out ? ' target="_blank" rel="noopener"' : ""}${a.nofollow ? ' rel="nofollow"' : ""}>${esc(a.text)}${a.detail ? ` <span class="pf2-nummer">${esc(a.detail)}</span>` : ""}</a>`;
 }
 
 /** Kilometres as the front page writes them. */
@@ -123,7 +124,7 @@ export function renderRfbProfilV2(i: RfbProfilV2Input): string {
     adresser: { punkter: RFB_KART_POINTS_PATH, sok: RFB_KART_SEARCH_PATH, bakke: i.groundUrl, kart: script !== null },
     ...kartkortForScript(i.searchButton, i.allKinds),
   };
-  const buttons = i.actions.map((a, n) => action(a, n === 0 && !i.orderButtonHtml)).join("");
+  const buttons = i.actions.map((a, n) => action(a, n === 0 && !i.orderButtonHtml)).join(" ");
   const lede = i.description ? splitLede(i.description.primary) : null;
   const badges = i.badges.map((b) => plain(b));
   const about = lede || i.kinds.length || badges.length ? `<section class="pf2-om">
@@ -166,7 +167,7 @@ export function renderRfbProfilV2(i: RfbProfilV2Input): string {
   const neighbours = near.length ? `<section class="pf2-naboer" id="pf2-naboer" data-kart aria-labelledby="pf2-naboer-t">
       <div class="pf2-glass"><h2 id="pf2-naboer-t">${esc(P.naboene)}</h2>
         <p>${esc(fill(P.naboeneUnder, { sted: point?.place || i.city || i.name }))} <span class="pf2-bare-3d">${esc(P.naboeneTrykk)}</span></p>
-        <ol>${near.map((n) => `<li data-id="${esc(n.point.id)}"><a href="${esc(n.point.path)}"><b translate="no">${esc(n.point.name)}</b><span>${esc(away(n))}</span></a></li>`).join("")}</ol>
+        <ol>${near.map((n) => `<li data-id="${esc(n.point.id)}"><a href="${esc(n.point.path)}"><b translate="no">${esc(n.point.name)}</b> <span>${esc(away(n))}</span></a></li>`).join("")}</ol>
       </div>
     </section>` : "";
 
@@ -194,10 +195,10 @@ export function renderRfbProfilV2(i: RfbProfilV2Input): string {
 }
 
 /** Added after the shell's own styles, on this page only. */
-export const rfbProfilV2Css = (): string => nyeForsiderCss() + kartkortCss() + PROFIL_CSS;
+export const rfbProfilV2Css = (): string => nyeForsiderCss() + kartlagCss() + PROFIL_CSS;
 
 const PROFIL_CSS = `
-  .pf2 { --blad: #2D5016; --blekk: #16280f; --dus: #46553e; --strek: #d9d8c6; background: var(--papir); }
+  .pf2 { overflow-wrap: anywhere; --blad: #2D5016; --blekk: #16280f; --dus: #46553e; --strek: #d9d8c6; background: var(--papir); }
   .pf2 dl, .pf2 dd, .pf2 h3 { margin: 0; }
   .pf2-lyd { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
@@ -205,7 +206,7 @@ const PROFIL_CSS = `
   .pf2-topp { position: relative; min-height: 100vh; min-height: 100svh; display: flex; flex-direction: column; justify-content: space-between; gap: 40px; padding: 68px var(--kant) 78px; }
   .pf2-topp::before { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; background: linear-gradient(8deg, rgba(4,18,24,.9), rgba(4,18,24,.6) 28%, rgba(4,18,24,0) 60%), linear-gradient(rgba(4,18,24,.5), rgba(4,18,24,0) 18%); transition: opacity .4s; }
   .pf2-sti { display: flex; flex-wrap: wrap; align-items: center; gap: 0 9px; font-size: 15px; text-shadow: 0 1px 8px rgba(4,18,24,.8); }
-  .pf2-sti a { display: inline-flex; align-items: center; min-height: 44px; text-decoration: none; } .pf2-sti a:hover { text-decoration: underline; text-underline-offset: 4px; } .pf2-sti i { font-style: normal; opacity: .6; }
+  .pf2-sti a { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; text-decoration: none; } .pf2-sti a:hover { text-decoration: underline; text-underline-offset: 4px; } .pf2-sti i { font-style: normal; opacity: .6; }
   .pf2-ord { max-width: 820px; transition: opacity .35s; }
   .pf2 .pf2-navn { --stor: clamp(38px, min(6.2vw, 12vh), 92px); font-size: min(var(--stor), calc((100vw - 44px) / (var(--lengst) * .56))); letter-spacing: -.045em; line-height: .95; overflow-wrap: break-word; }
   .pf2 .pf2-langt { --stor: clamp(34px, min(4.9vw, 9.6vh), 72px); }

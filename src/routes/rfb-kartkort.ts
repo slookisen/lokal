@@ -51,7 +51,21 @@ export function searchSentences(): Record<string, string> {
   };
 }
 
-export const kartkortCss = (): string => (isRfbKartkortEnabled() ? KARTKORT_CSS : "");
+export const kartkortCss = (): string => (isRfbKartkortEnabled() ? LAG_CSS + KARTKORT_CSS : "");
+/** For a page whose own map has names or numbers on it, with or without the card. */
+export const kartlagCss = (): string => LAG_CSS + (isRfbKartkortEnabled() ? KARTKORT_CSS : "");
+
+/** What lies on the map: the names of places and producers, and the numbers of a list. */
+const LAG_CSS = `
+  .kl-lag { --papir: #f6f3ea; --glod: #ffb45e; font: 400 17px/1.5 Familjen, system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--papir); }
+  .kl-lag { position: fixed; inset: 0; z-index: 38; overflow: hidden; pointer-events: none; }
+  .kl-lag > * { position: absolute; left: 0; top: 0; opacity: 0; transition: opacity .3s; white-space: nowrap; }
+  .kl-lag > .kl-paa { opacity: 1; }
+  .kl-navn { padding-bottom: 5px; color: #fff; font-size: 15px; font-weight: 600; line-height: 1.15; text-shadow: 0 0 3px rgba(4,18,24,.9), 0 1px 9px rgba(4,18,24,.95), 0 0 20px rgba(4,18,24,.7); }
+  .kl-sted { font-size: 16px; letter-spacing: .01em; color: #fbeeda; }
+  .kl-valgt { font-size: 16.5px; color: var(--glod); }
+  @media (prefers-reduced-motion: reduce) { .kl-lag > * { transition: none; } }
+`;
 
 /** The card, the names and the whole-window map lie in <body>, outside the page's <main>, so they bring their own colours. */
 const KARTKORT_CSS = `
@@ -73,14 +87,8 @@ const KARTKORT_CSS = `
   body:has(.kl-kort) #pwa-install-btn { visibility: hidden !important; } /* alone: a browser that does not know :has drops the whole rule */
   .kl-hjorne #pwa-install-btn, .kl-med-kort #pwa-install-btn, .kl-i-kartet #pwa-install-btn { visibility: hidden !important; }
 
-  .kl-lag { position: fixed; inset: 0; z-index: 38; overflow: hidden; pointer-events: none; }
-  .kl-lag > * { position: absolute; left: 0; top: 0; opacity: 0; transition: opacity .3s; white-space: nowrap; }
-  .kl-lag > .kl-paa { opacity: 1; }
   .kl-lysnavn { padding: 8px 13px; border-radius: 12px; background: rgba(6,26,33,.92); color: #fff; font-weight: 600; line-height: 1.2; max-width: calc(100vw - 16px); overflow: hidden; text-overflow: ellipsis; }
   .kl-lysnavn small { display: block; font-weight: 400; font-size: 14px; }
-  .kl-navn { padding-bottom: 5px; color: #fff; font-size: 15px; font-weight: 600; line-height: 1.15; text-shadow: 0 0 3px rgba(4,18,24,.9), 0 1px 9px rgba(4,18,24,.95), 0 0 20px rgba(4,18,24,.7); }
-  .kl-sted { font-size: 16px; letter-spacing: .01em; color: #fbeeda; }
-  .kl-valgt { font-size: 16.5px; color: var(--glod); }
 
   .kl-kort { position: fixed; z-index: 45; left: var(--kx, 50%); top: var(--ky, 50%); width: 348px; max-height: calc(100vh - 100px); overflow: auto; padding: 22px 22px 20px; border-radius: 24px; background: var(--papir); color: var(--blekk); box-shadow: 0 34px 80px -26px rgba(0,10,15,.85); animation: kl-inn .42s cubic-bezier(.2,.9,.25,1); }
   @keyframes kl-inn { from { opacity: 0; transform: translateY(18px) scale(.97); } }
@@ -150,5 +158,5 @@ const KARTKORT_CSS = `
   }
   @media (max-width: 359px) { .kl-knapp { left: 10px; padding: 0 11px; font-size: 16px !important; } .v3-stans { right: 10px; padding-inline: 10px; } }
   @media (max-width: 389px) { .kl-sok { gap: 2px; } .kl-sok input { padding: 0 8px; font-size: 16px; } .kl-sok button { padding: 0 13px; } }
-  @media (prefers-reduced-motion: reduce) { .kl-kort, .kl-utforsk, .kl-lag > *, .kl-hint, .v3-sok::before, #finn > * { animation: none; transition: none; } }
+  @media (prefers-reduced-motion: reduce) { .kl-kort, .kl-utforsk, .kl-hint, .v3-sok::before, #finn > * { animation: none; transition: none; } }
 `;

@@ -60,7 +60,7 @@ function frame(f: Frame): string {
   </main>`;
 }
 
-const answer = (a: SvarV2): string => `<a class="sm2-svar" href="${esc(a.href)}">${a.over ? `<small>${esc(a.over)}</small>` : ""}<b translate="no">${esc(a.name)}</b>${a.text ? `<span>${esc(withoutPictures(a.text))}</span>` : ""}<small>${esc(a.under)}</small></a>`;
+const answer = (a: SvarV2): string => `<a class="sm2-svar" href="${esc(a.href)}">${a.over ? `<small>${esc(a.over)}</small> ` : ""}<b translate="no">${esc(a.name)}</b>${a.text ? ` <span>${esc(withoutPictures(a.text))}</span>` : ""} <small>${esc(a.under)}</small></a>`;
 
 /** Questions that are open at once, and that «Vis … til» adds. */
 const [OPEN, MORE] = [12, 24];
@@ -75,7 +75,7 @@ const FOLD = `
               more.textContent = more.getAttribute("data-tekst").replace("{n}", Math.min(rows.length - open, ${MORE}));
             }
             more.addEventListener("click", function () { var next = rows[open]; open += ${MORE}; draw(); next.querySelector("a").focus({ preventScroll: true }); });
-            list.addEventListener("beforematch", function (e) { open = Math.max(open, rows.indexOf(e.target.closest("li")) + 1); setTimeout(draw); });
+            list.addEventListener("beforematch", function (e) { open = Math.max(open, rows.indexOf(e.target.closest("li")) + 1); draw(); }); // before the browser goes there
             draw();
           })();
           </script>`;
@@ -103,7 +103,7 @@ export function renderSamtalerV2(i: SamtalerV2Input): string {
     words: i.words, crumbs: [{ name: i.words.home, href: "/" }], heading: i.heading,
     topHtml: `<h1>${esc(i.heading)}</h1>
               <p class="li2-under">${esc(i.lede)}</p>
-              <div class="sm2-faner">${i.tabs.map((t) => `<a href="${esc(t.href)}"${t.now ? ' aria-current="page"' : ""}>${esc(t.label)} <small>${t.count}</small></a>`).join("")}</div>`,
+              <div class="sm2-faner">${i.tabs.map((t) => `<a href="${esc(t.href)}"${t.now ? ' aria-current="page"' : ""}>${esc(t.label)} <small>${t.count}</small></a>`).join(" ")}</div>`,
     chatHtml: i.questions.length ? `<ol class="sm2-prat" id="sd2-prat">${i.questions.map(row).join("\n")}</ol>
           <button type="button" class="sm2-flere" id="sm2-flere" data-tekst="${esc(LISTE_TEKST.visFlere)}" hidden></button>${FOLD}` : `<div class="sm2-prat">${i.emptyHtml}</div>`,
     afterHtml: i.afterHtml && `<div class="sm2-papir">${withoutPictures(i.afterHtml)}</div>`,

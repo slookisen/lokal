@@ -364,10 +364,13 @@ const CATEGORY_BADGE_LABELS_SV: Record<string, string> = {
  * and fall back to the capitalised key so an unmapped key never renders as a
  * raw slug in another language either.
  */
+/** A stored category can be named like a part of every object («__proto__»): that is not one of ours. */
+const own = <T>(labels: Record<string, T>, cat: string): T | undefined => (Object.hasOwn(labels, cat) ? labels[cat] : undefined);
+
 export function catLabel(cat: string, lang: Lang): string {
   if (!cat) return "";
-  if (lang === "en") return CATEGORY_MAP[cat]?.en || CATEGORY_BADGE_LABELS_EN[cat] || cat.charAt(0).toUpperCase() + cat.slice(1);
-  if (lang === "sv") return CATEGORY_MAP[cat]?.sv || CATEGORY_BADGE_LABELS_SV[cat] || cat.charAt(0).toUpperCase() + cat.slice(1);
+  if (lang === "en") return own(CATEGORY_MAP, cat)?.en || own(CATEGORY_BADGE_LABELS_EN, cat) || cat.charAt(0).toUpperCase() + cat.slice(1);
+  if (lang === "sv") return own(CATEGORY_MAP, cat)?.sv || own(CATEGORY_BADGE_LABELS_SV, cat) || cat.charAt(0).toUpperCase() + cat.slice(1);
   return formatCat(cat);
 }
 
@@ -572,7 +575,7 @@ function buildSalgskanalHomeSection(
 
 // Exported for unit tests (translation-completeness sweep).
 export function formatCat(cat: string): string {
-  return CATEGORY_MAP[cat]?.name || CATEGORY_BADGE_LABELS_ONLY[cat] || cat;
+  return own(CATEGORY_MAP, cat)?.name || own(CATEGORY_BADGE_LABELS_ONLY, cat) || cat;
 }
 // English category display label — sibling to formatCat() above, which
 // returns a NORWEGIAN label via CATEGORY_MAP. Category keys themselves
@@ -1334,7 +1337,7 @@ function listRow(a: any): ListRow {
     name: String(a.name || ""),
     placeHtml: cardLocationText(a),
     about: cardDescription(a, "no"),
-    kinds: [...new Set<string>((a.categories || []).map((c: string) => catLabel(c, "no")).filter(Boolean))],
+    kinds: [...new Set<string>((a.categories || []).filter((c: unknown) => typeof c === "string" && c).map((c: string) => catLabel(c, "no")))],
     verified: !!a.isVerified,
   };
 }
@@ -2978,7 +2981,7 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
       ...listPageWords(),
       crumbs: [listHome()],
       here: `${t(lang, "search.page_title")}: ${q ? `\u201c${q}\u201d` : "din posisjon"}`,
-      headingHtml: `${q ? pageHeading.replace(queryLabel, `<em>${queryLabel}</em>`) : pageHeading} <small>${headerText}</small>`,
+      headingHtml: `${q ? pageHeading.replace(queryLabel, () => `<em>${queryLabel}</em>`) : pageHeading} <small>${headerText}</small>`,
       lines: [allFuzzy ? similarNames : ""],
       searchHtml: listSearchForm({
         action: localizedPath("/sok", lang), q, aria: t(lang, "search.btn_search"), placeholder: t(lang, "home.search_placeholder"), button: t(lang, "search.btn_search"),
@@ -3815,7 +3818,7 @@ router.get("/reise", async (req: Request, res: Response) => {
         : escapeHtml(en ? "along the route" : "langs ruten");
       if (newLook) stops.push({
         id: String(s.id), href: s.url, name: s.name, about: "", verified: false, whenHtml: escapeHtml(`etter ${Math.round(s.alongKm)} km`),
-        placeHtml: `${detour}${s.place ? " · " + escapeHtml(s.place) : ""}`, kinds: [...new Set<string>(s.categories.map((c: string) => catLabel(c, "no")).filter(Boolean))],
+        placeHtml: `${detour}${s.place ? " · " + escapeHtml(s.place) : ""}`, kinds: [...new Set<string>(s.categories.filter((c: unknown) => typeof c === "string" && c).map((c: string) => catLabel(c, "no")))],
       });
       return `<li class="reise-item">
   <div class="reise-along">${escapeHtml(en ? `after ${Math.round(s.alongKm)} km` : `etter ${Math.round(s.alongKm)} km`)}</div>
@@ -4999,7 +5002,7 @@ router.get("/kategori", (req: Request, res: Response) => {
       rows: [],
       beforeHtml: `<ul class="li2-kanaler">${ordered.map((slug) => {
         const n = counts[slug] || 0;
-        return `<li><a href="${localizedPath("/kategori/" + slug, lang)}"><b>${escapeHtml(SALGSKANAL_CATEGORY_NAMES[slug])}</b><span>${escapeHtml(SALGSKANAL_DISPLAY[slug].introNo)}</span><small>${n} produsent${n === 1 ? "" : "er"}</small></a></li>`;
+        return `<li><a href="${localizedPath("/kategori/" + slug, lang)}"><b>${escapeHtml(SALGSKANAL_CATEGORY_NAMES[slug])}</b> <span>${escapeHtml(SALGSKANAL_DISPLAY[slug].introNo)}</span> <small>${n} produsent${n === 1 ? "" : "er"}</small></a></li>`;
       }).join("")}</ul>`,
     }) : `
     <section class="sk-hero">
@@ -8432,7 +8435,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
       answer: answerFirstOpening,
       description,
       badges: badges.filter((b) => !b.includes("badge-c")),
-      kinds: ((agent.categories || []) as string[]).map((c) => ({ label: catLabel(c, lang), href: `/sok?q=${encodeURIComponent([catLabel(c, lang).toLowerCase(), cityName].filter(Boolean).join(" "))}` })),
+      kinds: ((agent.categories || []) as unknown[]).filter((c): c is string => typeof c === "string" && !!c).map((c) => ({ label: catLabel(c, lang), href: `/sok?q=${encodeURIComponent([catLabel(c, lang).toLowerCase(), cityName].filter(Boolean).join(" "))}` })),
       debioApprovalHtml,
       updated: updatedAtDate ? { iso: updatedAtDate.toISOString(), text: `${t(lang, "producer.updated_prefix")} ${formatUpdatedPretty(updatedAtDate, lang)}` } : null,
       actions: [

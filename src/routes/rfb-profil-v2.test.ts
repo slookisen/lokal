@@ -26,6 +26,7 @@ import type { AddressInfo } from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { __setDbForTesting, __initSchemaForTesting, __peekDbForTesting } from "../database/init";
+import { glued } from "./rfb-lister-v2.test";
 
 export interface TestSummary {
   passed: number;
@@ -316,7 +317,9 @@ export async function runRfbProfilV2Tests(opts: { log?: boolean } = {}): Promise
       const { WEEKDAY_NAMES } = require("../utils/opening-hours") as typeof import("../utils/opening-hours");
       const day = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Oslo", weekday: "long" }).format(new Date());
       const name = WEEKDAY_NAMES.no[WEEKDAY_NAMES.en.indexOf(day as never)];
-      ok(new RegExp(`<div class="[^"]*pf2-idag"><dt>${name}<small>`).test(beside) && (beside.match(/pf2-idag"/g) ?? []).length === 1, "p9f: today is today's weekday in Norway", name);
+      ok(new RegExp(`<div class="[^"]*pf2-idag"><dt>${name} <small>`).test(beside) && (beside.match(/pf2-idag"/g) ?? []).length === 1, "p9f: today is today's weekday in Norway", name);
+      const together = glued(beside).filter((g) => !/^.\|.$/u.test(g)); // the letters of the months stand close in the other look too
+      ok(together.length === 0, "p9g: no two words run together for whoever reads only the text", together.slice(0, 6));
     }
 
     // ── p7: not on the map ──

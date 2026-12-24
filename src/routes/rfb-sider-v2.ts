@@ -13,7 +13,7 @@ import { kart3dEntryUrl } from "../services/rfb-kart-filer";
 import { serializeJsonForScript } from "../services/safe-script-json";
 import { groundUrl } from "../services/rfb-terreng";
 import { RFB_KART_POINTS_PATH, RFB_KART_SEARCH_PATH } from "./rfb-kart";
-import { kartkortButton, kartkortCss, kartkortForScript, searchSentences } from "./rfb-kartkort";
+import { kartkortButton, kartkortForScript, kartlagCss, searchSentences } from "./rfb-kartkort";
 import { listSearchForm, renderRfbListeV2, rfbListerV2Css, type ListRow } from "./rfb-lister-v2";
 import { esc, nyeForsiderCss, picture } from "./rfb-nye-forsider-grunn";
 import { KJOPER_TEKST as K } from "./rfb-nye-forsider-tekster";
@@ -152,21 +152,21 @@ function missing(p: Parts, w: SideV2Words, side: Extract<SideV2, { kind: "tomt" 
     topHtml: `<div class="sd2-ord"><h1>${side.own ? p.heading : esc(S.tomt)}</h1>
           <div class="sd2-ingress">${side.own ? "" : `<p><b>${p.heading}.</b></p>`}${p.lede}${more.map((said) => `<p>${said}</p>`).join("")}</div>
           ${listSearchForm({ action: "/sok", q: "", aria: w.searchAria, placeholder: KART_TEKST.sokIKart, button: w.searchButton, near: null })}
-          <div class="sd2-videre">${(ways.match(/<a\b[\s\S]*?<\/a>/g) ?? []).join("")}</div>${perhaps.length ? `
+          <div class="sd2-videre">${(ways.match(/<a\b[\s\S]*?<\/a>/g) ?? []).join(" ")}</div>${perhaps.length ? `
           ${(/<h2[\s\S]*?<\/p>/.exec(others) ?? [""])[0]}
-          <ul class="sd2-lys" id="sd2-lys">${perhaps.map((s) => `<li data-id="${esc(s.id)}"><a href="${esc(s.href)}"><b translate="no">${esc(s.name)}</b><span translate="no">${esc(s.place)}</span></a></li>`).join("")}</ul>` : ""}</div>`,
+          <ul class="sd2-lys" id="sd2-lys">${perhaps.map((s) => `<li data-id="${esc(s.id)}"><a href="${esc(s.href)}"><b translate="no">${esc(s.name)}</b> <span translate="no">${esc(s.place)}</span></a></li>`).join("")}</ul>` : ""}</div>`,
     afterHtml: `<div class="sd2-fot">${sideSource()}</div>`,
   });
 }
 
-export const rfbSiderV2Css = (): string => nyeForsiderCss() + kartkortCss() + SIDE_CSS;
+export const rfbSiderV2Css = (): string => nyeForsiderCss() + kartlagCss() + SIDE_CSS;
 
 const SIDE_CSS = `
-  .sd2 { --blad: #2D5016; --blekk: #16280f; --dus: #46553e; --strek: #d9d8c6; }
+  .sd2 { overflow-wrap: anywhere; --blad: #2D5016; --blekk: #16280f; --dus: #46553e; --strek: #d9d8c6; }
   .sd2-topp { position: relative; display: flex; flex-direction: column; justify-content: space-between; min-height: 60vh; min-height: 60svh; padding: 78px var(--kant) 72px; }
   .sd2-topp::before { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; background: linear-gradient(20deg, rgba(4,18,24,.88), rgba(4,18,24,.54) 42%, rgba(4,18,24,.05) 78%); }
   .sd2-ord { transition: opacity .35s; }
-  .sd2-sti { display: flex; flex-wrap: wrap; align-items: center; gap: 0 3px; margin: 0 0 6px -7px; font-size: 15px; text-shadow: 0 1px 8px rgba(4,18,24,.8); } .sd2-sti a, .sd2-sti span { padding-inline: 7px; overflow-wrap: anywhere; } .sd2-sti a { display: inline-flex; align-items: center; min-height: 44px; text-decoration: none; } .sd2-sti a:hover { text-decoration: underline; text-underline-offset: 4px; } .sd2-sti i { font-style: normal; opacity: .6; }
+  .sd2-sti { display: flex; flex-wrap: wrap; align-items: center; gap: 0 3px; margin: 0 0 6px -7px; font-size: 15px; text-shadow: 0 1px 8px rgba(4,18,24,.8); } .sd2-sti a, .sd2-sti span { padding-inline: 7px; overflow-wrap: anywhere; } .sd2-sti a { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; text-decoration: none; } .sd2-sti a:hover { text-decoration: underline; text-underline-offset: 4px; } .sd2-sti i { font-style: normal; opacity: .6; }
   .sd2 h1 { max-width: 13em; font-size: clamp(38px, 5.4vw, 80px); letter-spacing: -.045em; overflow-wrap: break-word; } .sd2 h1.sd2-langt { max-width: 19em; font-size: clamp(32px, 3.7vw, 56px); } .sd2 h1 em { font-style: normal; color: var(--glod); }
   .sd2-ingress { max-width: 36em; margin-top: 18px; font-size: clamp(18px, 1.5vw, 21px); line-height: 1.45; } .sd2-ingress p + p { margin-top: .7em; } .sd2-ingress code { padding: 2px 7px; border-radius: 6px; background: rgba(6,26,33,.6); font-size: .9em; overflow-wrap: anywhere; }
   .sd2-knapper .v3-stans, .sd2-knapper .kl-knapp { bottom: 54px; } .sd2-knapper .kl-knapp { right: calc(var(--kant) + 188px); }

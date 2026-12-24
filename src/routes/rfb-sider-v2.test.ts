@@ -25,6 +25,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { __setDbForTesting, __initSchemaForTesting, __peekDbForTesting } from "../database/init";
+import { glued } from "./rfb-lister-v2.test";
 
 export interface TestSummary {
   passed: number;
@@ -195,6 +196,8 @@ export async function runRfbSiderV2Tests(opts: { log?: boolean } = {}): Promise<
     ok(FORMS.every((p) => { const f = /<form [^>]*(?:id="[^"]*form[^"]*"|action="[^"]*")[^>]*>/i; return (f.exec(middle(on[p].html)) ?? [""])[0].replace(/ style="[^"]*"/, "") === (f.exec(middle(off[p].html)) ?? [""])[0].replace(/ style="[^"]*"/, ""); }), "s3e: and are sent to the same place");
     ok(ALL.every((p) => (on[p].html.match(/<h1[\s>]/g) ?? []).length === (p === "/selger" ? 2 : 1)), "s3f: one heading over the page (/selger has the owner's own too)", ALL.map((p) => [p, (on[p].html.match(/<h1[\s>]/g) ?? []).length]));
     ok(PAGES.every((p) => !/<(?:section|article|p|li|div) [^>]*\shidden[ >=]/.test(middle(on[p].html))), "s3g: nothing is hidden from a visitor without script", PAGES.filter((p) => /<(?:section|article|p|li|div) [^>]*\shidden[ >=]/.test(middle(on[p].html))));
+    ok([...PAGES, "/selger"].every((p) => glued(on[p].html).length === 0), "s3h: no two words run together for whoever reads only the text", [...PAGES, "/selger"].flatMap((p) => glued(on[p].html).slice(0, 3).map((g) => [p, g])));
+    ok(["/reise", "/samtaler"].every((p) => /\.li2-ord \{ position: relative; z-index: 1; \} \.li2-kart > button \{ z-index: 2; \}/.test(on[p].html)), "s3i: on a phone the form and the choices lie over the map, or no finger reaches them");
 
     // ── s4 ──
     const list = (h: string): string[] => [...(/<(?:nav|details)[^>]*class="sd2-innhold"[\s\S]*?<\/(?:nav|details)>/.exec(h)?.[0] ?? "").matchAll(/href="#([^"]+)"/g)].map((m) => m[1]);

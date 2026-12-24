@@ -21,7 +21,7 @@ import { MAT_CATEGORIES } from "../services/rfb-mat-landing";
 import { serializeJsonForScript } from "../services/safe-script-json";
 import { groundUrl } from "../services/rfb-terreng";
 import { RFB_KART_POINTS_PATH, RFB_KART_SEARCH_PATH } from "./rfb-kart";
-import { kartkortButton, kartkortCss, kartkortForScript, searchSentences } from "./rfb-kartkort";
+import { kartkortButton, kartkortForScript, kartlagCss, searchSentences } from "./rfb-kartkort";
 import { esc, nyeForsiderCss, picture } from "./rfb-nye-forsider-grunn";
 import { I_DRIFT, KJOPER_TEKST as K } from "./rfb-nye-forsider-tekster";
 import { KART_TEKST, LISTE_TEKST as L, PROFIL_TEKST } from "./rfb-undersider-tekster";
@@ -78,18 +78,16 @@ const kindKey = (label: string): string => label.toLowerCase().replace(/\s+/g, "
 
 /** «Hafjell Slakteri — Øyer»: the place after the dash is lighter; the name is whole. */
 function name(text: string): string {
-  const parts = /^(.{3,}?)(\s+[—–]\s+.+)$/.exec(text);
-  return parts ? `${esc(parts[1])}<span>${esc(parts[2])}</span>` : esc(text);
+  const at = text.slice(3).search(/\s[—–]\s/) + 3;
+  return at > 2 ? `${esc(text.slice(0, at))}<span>${esc(text.slice(at))}</span>` : esc(text);
 }
 
-/** Many stored texts stop in the middle of a word at a fixed length: end at the last whole word, and say that there is more. */
-function wholeWords(text: string): string {
-  return text.length < 150 || /[.!?…:)»”"']$/.test(text) ? text : `${text.replace(/[\s,;–—-]*\s\S*$/, "")}…`;
-}
+/** Many stored texts stop in the middle of a word at a fixed length: all of it stands, and says that there is more. */
+const more = (text: string): string => (text.length >= 160 && /[\p{L},]/u.test(text.slice(-1)) ? `${text}…` : text);
 
 function row(r: ListRow, i: number, lit: Set<string>): string {
   const where = [r.placeHtml && `<span translate="no">${r.placeHtml}</span>`, r.verified && `<em>${esc(I_DRIFT.verifisertAvEier)}</em>`].filter(Boolean).join(" · ");
-  return `<li class="li2-rad"${lit.has(r.id) ? ` data-id="${esc(r.id)}"` : ""} data-slag="${esc(r.kinds.map(kindKey).join(" "))}"><a href="${esc(r.href)}"><i class="li2-nr" aria-hidden="true">${i + 1}</i><span class="li2-tekst">${r.whenHtml ? `<span class="li2-nar">${r.whenHtml}</span>` : ""}<b translate="no">${name(r.name)}</b>${where ? `<span class="li2-hvor">${where}</span>` : ""}${r.about ? `<span class="li2-om">${esc(wholeWords(r.about))}</span>` : ""}${r.kinds.length ? `<span class="li2-slag">${r.kinds.map((k, n) => `<span${n < SAID ? "" : " hidden"}>${esc(k)}</span>`).join(" ")}</span>` : ""}</span></a></li>`;
+  return `<li class="li2-rad"${lit.has(r.id) ? ` data-id="${esc(r.id)}"` : ""} data-slag="${esc(r.kinds.map(kindKey).join(" "))}"><a href="${esc(r.href)}"><i class="li2-nr" aria-hidden="true">${i + 1}</i> <span class="li2-tekst">${r.whenHtml ? `<span class="li2-nar">${r.whenHtml}</span> ` : ""}<b translate="no">${name(r.name)}</b>${where ? ` <span class="li2-hvor">${where}</span>` : ""}${r.about ? ` <span class="li2-om">${esc(more(r.about))}</span>` : ""}${r.kinds.length ? ` <span class="li2-slag">${r.kinds.map((k, n) => `<span${n < SAID ? "" : " hidden"}>${esc(k)}</span>`).join(" ")}</span>` : ""}</span></a></li>`;
 }
 
 /** The kinds of goods worth choosing between: more than one producer has it, and not all of them. */
@@ -100,7 +98,7 @@ function filter(rows: ListRow[], heading: string): string {
   const kinds = [...count].filter(([, k]) => k.n > 1 && k.n < rows.length && !said.includes(k.label.toLowerCase())).sort((a, b) => b[1].n - a[1].n || a[1].label.localeCompare(b[1].label, "nb")).slice(0, KINDS);
   if (kinds.length < 2) return "";
   const button = (key: string, label: string, n: number) => `<button type="button" aria-pressed="${!key}" data-slag="${esc(key)}">${esc(label)} <small>${n}</small></button>`;
-  return `<div class="li2-filter" id="li2-filter" role="group" aria-label="${esc(L.visBare)}" hidden>${button("", KART_TEKST.alle, rows.length)}${kinds.map(([key, k]) => button(key, k.label, k.n)).join("")}</div>
+  return `<div class="li2-filter" id="li2-filter" role="group" aria-label="${esc(L.visBare)}" hidden>${button("", KART_TEKST.alle, rows.length)} ${kinds.map(([key, k]) => button(key, k.label, k.n)).join(" ")}</div>
         <p class="li2-lyd" id="li2-lyd" role="status"></p>`;
 }
 
@@ -141,7 +139,7 @@ const LIST_SCRIPT = `
       if (kind && !hits().length) kind = "";
       draw();
       more.addEventListener("click", function () { var next = open; open += ${MORE}; change()[next].querySelector("a").focus({ preventScroll: true }); });
-      list.addEventListener("beforematch", function (e) { open = Math.max(open, hits().indexOf(e.target.closest("li")) + 1); setTimeout(change); });
+      list.addEventListener("beforematch", function (e) { open = Math.max(open, hits().indexOf(e.target.closest("li")) + 1); change(); }); // before the browser goes there
       if (!kinds) return;
       kinds.hidden = false;
       kinds.addEventListener("click", function (e) {
@@ -237,6 +235,7 @@ export function listSearchForm(f: ListSearchForm): string {
                 var button = document.getElementById("geoBtn"), radius = document.getElementById("radiusSelect"), form = document.getElementById("li2-sok"), text = button.textContent;
                 if (!navigator.geolocation) return;
                 button.hidden = false;
+                addEventListener("pageshow", function (e) { if (e.persisted) { button.textContent = text; button.disabled = false; } });
                 button.addEventListener("click", function () {
                   button.textContent = ${serializeJsonForScript(near.waiting)};
                   button.disabled = true;
@@ -253,11 +252,11 @@ export function listSearchForm(f: ListSearchForm): string {
 }
 
 /** Added after the shell's own styles, on these pages only. */
-export const rfbListerV2Css = (): string => nyeForsiderCss() + kartkortCss() + LISTE_CSS;
+export const rfbListerV2Css = (): string => nyeForsiderCss() + kartlagCss() + LISTE_CSS;
 
 /* --kant: the site's own margin, reckoned from a column that is half the window. */
 const LISTE_CSS = `
-  .li2 { --kant: max(24px, calc((200% - 1280px) / 2)); --blad: #2D5016; --blekk: #16280f; --dus: #46553e; --strek: #d9d8c6; }
+  .li2 { overflow-wrap: anywhere; --kant: max(24px, calc((200% - 1280px) / 2)); --blad: #2D5016; --blekk: #16280f; --dus: #46553e; --strek: #d9d8c6; }
   .li2-delt { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); min-height: 100vh; }
   .li2-side { position: relative; min-width: 0; display: flex; flex-direction: column; }
   .li2-kart { position: sticky; top: 0; height: 100vh; height: 100svh; }
@@ -268,7 +267,7 @@ const LISTE_CSS = `
   .li2-topp::before { content: ""; position: absolute; inset: 0 -46% -220px 0; z-index: -1; pointer-events: none; background: linear-gradient(94deg, rgba(4,18,24,.9), rgba(4,18,24,.68) 48%, rgba(4,18,24,0) 95%); -webkit-mask-image: linear-gradient(#000 calc(100% - 300px), transparent); mask-image: linear-gradient(#000 calc(100% - 300px), transparent); transition: opacity .4s; }
   .li2-ord { max-width: 620px; transition: opacity .35s; }
   .li2-sti { display: flex; flex-wrap: wrap; align-items: center; gap: 0 3px; margin: 0 0 6px -7px; font-size: 15px; text-shadow: 0 1px 8px rgba(4,18,24,.8); } .li2-sti span { overflow-wrap: anywhere; }
-  .li2-sti a, .li2-sti span { padding-inline: 7px; } .li2-sti a { display: inline-flex; align-items: center; min-height: 44px; text-decoration: none; } .li2-sti a:hover { text-decoration: underline; text-underline-offset: 4px; } .li2-sti i { font-style: normal; opacity: .6; }
+  .li2-sti a, .li2-sti span { padding-inline: 7px; } .li2-sti a { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; text-decoration: none; } .li2-sti a:hover { text-decoration: underline; text-underline-offset: 4px; } .li2-sti i { font-style: normal; opacity: .6; }
   .li2 h1 { font-size: clamp(36px, 4.3vw, 66px); letter-spacing: -.045em; overflow-wrap: anywhere; } .li2 h1.li2-langt { font-size: clamp(30px, 3.1vw, 46px); } .li2 h1 em { font-style: normal; color: var(--glod); }
   .li2 h1 small { display: block; margin-top: .3em; font-size: max(.4em, 19px); font-weight: 500; letter-spacing: -.02em; line-height: 1.2; }
   .li2 .li2-under { margin-top: 14px; font-size: clamp(17px, 1.4vw, 20px); line-height: 1.42; } .li2 .li2-smatt { margin-top: 8px; font-size: 16px; line-height: 1.45; max-width: 38em; color: rgba(246,243,234,.94); }
@@ -277,7 +276,7 @@ const LISTE_CSS = `
   .li2-naer button, .li2-naer select { min-height: 44px; border: 1px solid rgba(246,243,234,.5); border-radius: 12px; background: rgba(6,26,33,.6); color: var(--papir); font-weight: 600; cursor: pointer; } .li2-naer button { padding: 0 16px; } .li2-naer button[hidden] { display: none; }
   .li2-naer select { padding: 0 34px 0 14px; -webkit-appearance: none; appearance: none; background: rgba(6,26,33,.6) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='m1 1 5 5 5-5' fill='none' stroke='%23f6f3ea' stroke-width='2'/%3E%3C/svg%3E") no-repeat right 12px center; } .li2-naer option { color: var(--blekk); background: #fff; }
   .li2-trengs button { background: var(--glod); border-color: var(--glod); color: #2a1804; }
-  .li2 .li2-merk { margin-top: 14px; padding: 11px 15px; border-radius: 14px; background: rgba(6,26,33,.78); font-size: 16px; line-height: 1.42; } .li2 .li2-merk a { display: inline-block; padding-block: 10px; margin-block: -10px; font-weight: 600; text-underline-offset: 4px; }
+  .li2 .li2-merk { margin-top: 14px; padding: 11px 15px; border-radius: 14px; background: rgba(6,26,33,.78); font-size: 16px; line-height: 1.42; } .li2 .li2-merk a { display: inline-block; padding-block: 11px; margin-block: -11px; font-weight: 600; text-underline-offset: 4px; }
 
   /* The list, on paper. */
   .li2-papir { position: relative; flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 24px; padding: 30px 40px 64px var(--kant); border-radius: 0 30px 0 0; background: var(--papir); color: var(--blekk); }
@@ -328,6 +327,8 @@ const LISTE_CSS = `
     .li2 { --kant: 20px; }
     .li2-delt { display: block; min-height: 0; } .li2-side { pointer-events: none; } .li2-ord > *, .li2-papir { pointer-events: auto; }
     .li2-kart { position: absolute; inset: 0 0 auto; height: 74svh; min-height: 548px; }
+    /* The map takes the finger between the page's words, never on them. */
+    .li2-ord { position: relative; z-index: 1; } .li2-kart > button { z-index: 2; }
     /* The two buttons of the map on the line of the way back, so all of the map between the words and the paper is free. */
     .li2-kart .v3-stans, .li2-kart .kl-knapp { top: 64px; bottom: auto; } .li2-kart .kl-knapp { left: auto; right: 66px; }
     .li2-kart .v3-stans { right: 14px; justify-content: center; width: 44px; padding: 0; } .li2-kart .v3-stans span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

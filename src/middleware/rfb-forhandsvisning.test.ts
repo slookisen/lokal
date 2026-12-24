@@ -100,6 +100,7 @@ export async function runRfbForhandsvisningTests(opts: { log?: boolean } = {}): 
       next();
     });
     app.use((require("../routes/rfb-kart") as typeof import("../routes/rfb-kart")).default as any);
+    app.use((require("../routes/conversation-ui") as typeof import("../routes/conversation-ui")).default as any);
     app.use((require("../routes/seo") as typeof import("../routes/seo")).default as any);
     app.use((_req, res) => { res.status(404).send("not found"); });
     server = await new Promise<http.Server>((resolve) => { const s = app.listen(0, "127.0.0.1", () => resolve(s)); });
@@ -172,6 +173,8 @@ export async function runRfbForhandsvisningTests(opts: { log?: boolean } = {}): 
     ok(!b.headers["x-robots-tag"] && b.headers["cache-control"] !== "private, no-store", "h3f: the open pages' headers are untouched");
     const lists = await Promise.all(["/verifisert-av-eier", "/kategori", "/kategori/gardsbutikk"].flatMap((p) => [get(p, mine), get(p)]));
     ok(lists.every((r, i) => r.status === 200 && r.body.includes('class="v3 li2"') === (i % 2 === 0) && r.body.includes(BADGE) === (i % 2 === 0)), "h3m: and the pages with a list of producers", lists.map((r) => [r.status, r.body.includes('class="v3 li2"')]));
+    const rest = await Promise.all(["/om", "/kontakt", "/reise", "/samtaler", "/samtale/finnes-ikke", "/produsent/finnes-ikke"].flatMap((p) => [get(p, mine), get(p)]));
+    ok(rest.every((r, i) => r.body.includes('id="v3"') === (i % 2 === 0) && r.body.includes(BADGE) === (i % 2 === 0) && /noindex/.test(String(r.headers["x-robots-tag"])) === (i % 2 === 0)), "h3n: and the other pages, a conversation and what is not there among them", rest.map((r) => [r.status, r.body.includes('id="v3"'), r.body.includes(BADGE), r.headers["x-robots-tag"]]));
     ok((await get("/en", mine)).body === (await get("/en")).body, "h3g: the English front page is the same");
     ok(!(await get("/", mine, "opplevagent.no")).body.includes(BADGE), "h3h: other sites are never previewed");
     const shared = await Promise.all([0, 1, 2, 3, 4, 5].map((i) => get("/", i % 2 ? "" : mine, undefined, { agent: oneSocket })));
