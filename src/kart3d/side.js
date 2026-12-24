@@ -20,7 +20,8 @@ let found = [];
 const map = showMap({
   data, on: "sd2-paa",
   load: () => import("./side-verden.js"),
-  seen: () => (claim ? !claim.classList.contains("hidden") : inSight(beside && !narrow.matches ? [top, beside] : [top])),
+  seen: () => (claim ? !claim.classList.contains("hidden") && $("#v3").getClientRects().length > 0 : // a browser without :has() shows /selger without the land
+    inSight(beside && !narrow.matches ? [top, beside] : [top])),
   tappable: (e) => !!e.target.closest?.("[data-kart]") && !e.target.closest("a,button,input,select,textarea,label,form,summary,.sd2-kort"),
   begin(world, { sideView }) {
     const home = (options) => world.go(sideView(world, data.sted, {

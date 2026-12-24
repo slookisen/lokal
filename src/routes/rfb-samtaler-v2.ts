@@ -106,7 +106,7 @@ export function renderSamtalerV2(i: SamtalerV2Input): string {
               <p class="li2-under">${esc(i.lede)}</p>
               <div class="sm2-faner">${i.tabs.map((t) => `<a href="${esc(t.href)}"${t.now ? ' aria-current="page"' : ""}>${esc(t.label)} <small>${t.count}</small></a>`).join(" ")}</div>`,
     chatHtml: i.questions.length ? `<ol class="sm2-prat" id="sd2-prat">${i.questions.map(row).join("\n")}</ol>
-          <button type="button" class="sm2-flere" id="sm2-flere" data-tekst="${esc(LISTE_TEKST.visFlere)}" hidden></button>${FOLD}` : `<div class="sm2-prat">${i.emptyHtml}</div>`,
+          <button type="button" class="sm2-flere" id="sm2-flere" data-tekst="${esc(LISTE_TEKST.visFlere)}" hidden></button>${FOLD}` : `<div class="sm2-prat">${withoutPictures(i.emptyHtml)}</div>`,
     afterHtml: i.afterHtml && `<div class="sm2-papir">${withoutPictures(i.afterHtml)}</div>`,
     data: { sted: "samtaler" },
   });

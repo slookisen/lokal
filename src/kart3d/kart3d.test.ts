@@ -285,6 +285,34 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
       } finally { (globalThis as any).IntersectionObserver = real; }
     }
 
+    {
+      const { atFirstSight } = require("./vente.js");
+      const real = Object.getOwnPropertyDescriptor(globalThis, "addEventListener");
+      const page = new EventTarget();
+      (globalThis as any).addEventListener = page.addEventListener.bind(page);
+      try {
+        const counts = ["scroll", "resize"].map((what) => {
+          let [there, ran, asked] = [false, 0, 0];
+          atFirstSight(() => { asked++; return there; }, () => ran++);
+          page.dispatchEvent(new Event(what));
+          const early = ran;
+          there = true;
+          page.dispatchEvent(new Event(what));
+          const before = asked;
+          page.dispatchEvent(new Event(what));
+          return [early, ran, asked - before].join();
+        });
+        let at_once = 0;
+        atFirstSight(() => true, () => at_once++);
+        page.dispatchEvent(new Event("scroll"));
+        same([counts, at_once], [["0,1,0", "0,1,0"], 1], "m8j: a map out of sight is not fetched before a scroll or a change of the window brings it into sight, and then once");
+      } finally { if (real) Object.defineProperty(globalThis, "addEventListener", real); else delete (globalThis as any).addEventListener; }
+      const [shared, side] = ["underside.js", "side.js"].map((f) => fs.readFileSync(path.join(__dirname, f), "utf8"));
+      ok(/\n  later\(\(\) => atFirstSight\(seen, start\)\);/.test(shared) && (shared.match(/\bstart\b\(?/g) ?? []).filter((s) => s === "start(").length === 1, "m8k: the subpages start their map that way only");
+      ok(/farm: found\.length > 1 \? null : found\[0\] \?\? data\.gard/.test(side), "m8l: several hits on /selger are shown together, also when the address names a farm");
+      ok(/claim \? !claim\.classList\.contains\("hidden"\) && \$\("#v3"\)\.getClientRects\(\)\.length > 0 :/.test(side), "m8m: /selger's map is not fetched where its place is not shown (a browser without :has())");
+    }
+
     // ── m9: the rules at the top of the shader files ──
     for (const file of ["glsl.js", "aker-glsl.js", "naer.js"]) {
       const code = fs.readFileSync(path.join(__dirname, file), "utf8").replace(/\/\/[^\n]*/g, "");

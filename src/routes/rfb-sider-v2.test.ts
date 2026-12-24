@@ -25,7 +25,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { __setDbForTesting, __initSchemaForTesting, __peekDbForTesting } from "../database/init";
-import { glued } from "./rfb-lister-v2.test";
+import { afresh, glued } from "./rfb-lister-v2.test";
 
 export interface TestSummary {
   passed: number;
@@ -206,6 +206,24 @@ export async function runRfbSiderV2Tests(opts: { log?: boolean } = {}): Promise<
     const unseen = (h: string): number => (middle(h).match(/style="[^"]*(?:display:\s*none|position:\s*absolute;\s*left:\s*-)/g) ?? []).length;
     ok(FORMS.every((p) => unseen(on[p].html) === unseen(off[p].html)) && FORMS.some((p) => unseen(off[p].html) > 0), "s3k: a field no human is to fill in is still not seen", FORMS.map((p) => [p, unseen(off[p].html), unseen(on[p].html)]));
     ok(!/&amp;(?:amp|quot|lt|gt|#)/.test(middle((await get("/reise?from=A%26B&to=Xyqzwv")).html)), "s3l: what was asked for is written once, not as codes");
+    const rename = db.prepare("UPDATE agents SET name = ? WHERE id = ?");
+    rename.run("Mat & <b>Drikke</b>", network);
+    const net = await afresh(db, async () => middle((await get("/markedsnettverk")).html) + middle((await get("/produsent/mat-b-drikke-b")).html));
+    rename.run("Mjøsmat", network);
+    ok(!/&amp;(?:amp|quot|lt|gt|#)/.test(net) && net.includes("Mat &amp; &lt;b&gt;Drikke"), "s3o: nor the name of a network", net.match(/&amp;.{0,40}/g));
+    ok(/@media \(min-width: 900px\) \{ \.sd2-skjema \.sd2-knapper \{ position: absolute;[^}]*\} \.sd2-skjema \.sd2-knapper > button \{ position: sticky;/.test(on["/kontakt"].html), "s3m: a form taller than the window does not take the button that stops the motion out of sight");
+    const { plain: bare, withoutPictures } = require("./rfb-sider-v2") as typeof import("./rfb-sider-v2");
+    const said: Array<[string, string, string]> = [
+      ["<p>&#128172; Hei &#8594; du</p>", "<p>Hei &#8594; du</p>", "<p>Hei &#8594; du</p>"],
+      ["<b>&#10003; Ja</b> &#x1F9C0; og &#65; &#8212;", "<b>&#10003; Ja</b> og &#65; &#8212;", "<b>&#10003; Ja</b> og &#65; &#8212;"],
+      ["<b>✓ Verifisert</b> © ™", "<b>✓ Verifisert</b> © ™", "<b>✓ Verifisert</b> © ™"],
+      ["<a>Åpne ↗</a> ➡ ▶", "<a>Åpne ↗</a> ➡ ▶", "<a>Åpne ↗</a> ➡ ▶"],
+      ["<i>\u{1F468}\u200D\u{1F33E} Bonde</i>", "<i>Bonde</i>", "<i>Bonde</i>"],
+      ["Ost \u{1F9C0}, brød \u{1F35E} og ℹ️ mer", "Ost \u{1F9C0}, brød \u{1F35E} og ℹ️ mer", "Ost, brød og mer"],
+      ["&amp;#128172; 5 ↔ 6", "&amp;#128172; 5 ↔ 6", "&amp;#128172; 5 ↔ 6"],
+    ];
+    const wrong = said.filter(([h, a, b]) => bare(h) !== a || withoutPictures(h) !== b).map(([h]) => [h, bare(h), withoutPictures(h)]);
+    ok(wrong.length === 0, "s3n: small pictures go, before a word or anywhere; signs, arrows and codes stay as they are written", wrong);
     ok(FORMS.every((p) => { const f = /<form [^>]*(?:id="[^"]*form[^"]*"|action="[^"]*")[^>]*>/i; return (f.exec(middle(on[p].html)) ?? [""])[0].replace(/ style="[^"]*"/, "") === (f.exec(middle(off[p].html)) ?? [""])[0].replace(/ style="[^"]*"/, ""); }), "s3e: and are sent to the same place");
     ok(ALL.every((p) => (on[p].html.match(/<h1[\s>]/g) ?? []).length === (p === "/selger" ? 2 : 1)), "s3f: one heading over the page (/selger has the owner's own too)", ALL.map((p) => [p, (on[p].html.match(/<h1[\s>]/g) ?? []).length]));
     ok(PAGES.every((p) => !/<(?:section|article|p|li|div) [^>]*\shidden[ >=]/.test(middle(on[p].html))), "s3g: nothing is hidden from a visitor without script", PAGES.filter((p) => /<(?:section|article|p|li|div) [^>]*\shidden[ >=]/.test(middle(on[p].html))));
@@ -281,6 +299,8 @@ export async function runRfbSiderV2Tests(opts: { log?: boolean } = {}): Promise<
     setEnv("ADMIN_KEY", "sider-v2-test");
     const inside = await get("/samtaler?admin=1", { "X-Admin-Key": "sider-v2-test" });
     ok(/intern trafikk/.test(words(inside.html)) && !/intern trafikk/.test(words((await get("/samtaler")).html)), "s7q: the admin's own view says what it is, and is not kept for others");
+    const empty = TALKS.filter((p) => off[p].html.includes('<div class="icon">&#128172;</div>'));
+    ok(empty.length > 0 && empty.every((p) => /<div class="sm2-prat">[^]*?Ingen samtaler/.test(on[p].html) && !/&#128172;|💬/.test(middle(on[p].html))), "s7r: a list with nothing in it says so without a picture", empty);
     setEnv("ADMIN_KEY", null);
 
     // ── s8 ──

@@ -27,3 +27,11 @@ export function whenInView(element, run) {
     run();
   }, { rootMargin: "0px 0px -25% 0px" }).observe(element);
 }
+
+/** Runs `run` once, now or as soon as a scroll or a change of the window makes `seen()` true. */
+export function atFirstSight(seen, run) {
+  const look = new AbortController();
+  const first = () => { if (!look.signal.aborted && seen()) { look.abort(); run(); } };
+  for (const what of ["scroll", "resize"]) addEventListener(what, first, { passive: true, signal: look.signal });
+  first();
+}
