@@ -8,7 +8,8 @@
  * rfb-forklaringsfilm.ts), six producers, the band for producers, questions
  * and answers. The first three stand on one picture of Norway: a
  * still picture from the server, and the 3D map over it once the page is ready
- * (src/kart3d/forside.js). Everything a visitor or a machine reads is in this
+ * (src/kart3d/forside.js), where a light can open the producer's card (behind
+ * its own switch, rfb-kartkort.ts). Everything a visitor or a machine reads is in this
  * HTML and visible without script; the form then goes to /sok.
  *
  * This file holds markup and styles. routes/seo.ts collects the data; the new
@@ -21,6 +22,7 @@ import { noProductMatchText, outsideNorwayText } from "../services/rfb-search-re
 import { rfbForsideV2Text, v2PeriodText, type RfbForsideV2Input, type V2Producer } from "./rfb-forside-v2";
 import { RFB_KART_POINTS_PATH, RFB_KART_SEARCH_PATH } from "./rfb-kart";
 import { filmCss, filmSection } from "./rfb-forklaringsfilm";
+import { groundCredit, kartkortButton, kartkortCss, kartkortForScript } from "./rfb-kartkort";
 import { sidemaalingAddress } from "./rfb-sidemaaling";
 import { esc, fill, num, nyeForsiderCss, picture } from "./rfb-nye-forsider-grunn";
 import { I_DRIFT, KJOPER_TEKST as K } from "./rfb-nye-forsider-tekster";
@@ -94,6 +96,7 @@ export function renderRfbForsideV3(i: RfbForsideV3Input): string {
     },
     adresser: { sok: RFB_KART_SEARCH_PATH, punkter: RFB_KART_POINTS_PATH, kart: script !== null, maaling: sidemaalingAddress() },
     samtale: c ? { lat: c.lat, lng: c.lng, ids: c.hits.map((h) => h.id) } : null,
+    ...kartkortForScript(i.searchButton, i.goods),
   };
 
   const search = `<section class="v3-sok" id="finn" data-v3="sok">
@@ -120,7 +123,7 @@ export function renderRfbForsideV3(i: RfbForsideV3Input): string {
           <p>${numbers} <a href="${esc(i.slikTellerViHref)}">${esc(T.numbersLink)}</a></p>
         </div>
       </div>
-      <button type="button" class="v3-stans" id="v3-stans" hidden><i aria-hidden="true"></i><span>${esc(K.K23)}</span></button>
+      ${kartkortButton()}<button type="button" class="v3-stans" id="v3-stans" hidden><i aria-hidden="true"></i><span>${esc(K.K23)}</span></button>
     </section>`;
 
   const promise = `<section class="v3-loftet" id="loftet" data-v3="loftet">
@@ -202,14 +205,14 @@ export function renderRfbForsideV3(i: RfbForsideV3Input): string {
         <a class="v3-knapp" href="${esc(i.selgerHref)}">${esc(T.bandButton)}</a>
       </section>
       ${i.faqHtml}
-      <p class="v3-bildene">${esc(K.K19)} ${esc(K.K25)}.</p>
+      <p class="v3-bildene">${esc(K.K19)} ${esc(K.K25)}.${groundCredit()}</p>
     </div>
     <script type="application/json" id="v3-tekst">${serializeJsonForScript(forScript)}</script>
   </main>`;
 }
 
 /** Added after the shell's own styles, on this page only. */
-export const rfbForsideV3Css = (): string => nyeForsiderCss() + V3_CSS + filmCss();
+export const rfbForsideV3Css = (): string => nyeForsiderCss() + V3_CSS + filmCss() + kartkortCss();
 
 const V3_CSS = `
   #v3-merker b { position: absolute; left: -14px; top: -44px; width: 28px; height: 28px; border-radius: 50% 50% 50% 4px; background: var(--glod); color: #2a1804; font-weight: 700; font-size: 15px; line-height: 28px; text-align: center; opacity: 0; transition: opacity .4s; }

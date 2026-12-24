@@ -162,6 +162,43 @@ viser den nye forsiden (bare norsk; `/en` er som før). Sett 0 for å se dagens 
 - Prøv også med «reduser bevegelse» slått på i systemet, og uten JavaScript: da står
   stillbildet, og søket går til `/sok`.
 
+### Kortet bak hvert lys
+
+`RFB_KARTKORT_ENABLED=1` står i `testmiljo.env`: trykk på et lys på forsiden, så kommer kortet til
+produsenten, og kartet flyr dit. «Utforsk kartet» åpner kartet i hele vinduet. Sett 0 for å se
+forsiden som før.
+
+- Varene på kortet hentes fra `/api/kart/rfb/kort/<id>`. Det teller ikke som et besøk på profilen;
+  det gjør først «Se profilen».
+- Tekstene ligger i `src/routes/rfb-undersider-tekster.ts` og godkjennes på samme måte som de andre.
+
+### Den nye profilsiden
+
+`RFB_PROFIL_V2_ENABLED=1` står i `testmiljo.env`: hver profil (bare norsk) står i landskapet rundt gården,
+med naboene på kartet og alt det samme innholdet under. Sett 0 for å se profilen som før.
+
+- Landskapet nær gårdene er en egen fil. Hent den én gang med `node scripts/kart3d/hent-terreng.js src/kart3d`.
+  Uten den vises landet med grovere høyder.
+
+### De nye listesidene
+
+`RFB_LISTER_V2_ENABLED=1` står i `testmiljo.env`: søket (`/sok`), stedene (`/hamar`, `/vestland`), salgskanalene
+(`/kategori`), `/mat/<vare>/<sted>` og `/verifisert-av-eier` (bare norsk) har lista på papir og de samme
+produsentene som lys på kartet ved siden av. Tallet på lyset er tallet i lista. Sett 0 for å se sidene som før.
+- Prøv en gård med nøyaktig sted, en med bare tettsted og en uten sted på kartet. Eieren bestemmer hva som vises.
+- Tekstene ligger i `src/routes/rfb-undersider-tekster.ts` og godkjennes på samme måte som de andre.
+
+### De andre sidene
+
+`RFB_SIDER_V2_ENABLED=1` står i `testmiljo.env` (bare norsk). Sett 0 for å se sidene som før.
+- Lesesidene (`/om`, `/personvern` og de andre) og skjemaene (`/kontakt`, `/tips-oss`): de samme ordene, med landet
+  bak overskriften og en liste over delene på siden.
+- `/reise`: søk fra Oslo til Trondheim. Stoppene er lys med tall, og en linje av lys viser rekkefølgen, ikke veien.
+- `/samtaler`: spørsmål og svar som bobler. Kartet følger samtalen du leser.
+- `/selger`: selve siden er `src/public/selger.html`, uendret. Landet og stilen legges rundt når den sendes. Søk etter
+  en gård: treffene lyser, og den du velger, vises på nært hold. Eierens egne sider bak innloggingen er som før.
+- En adresse som ikke finnes, for eksempel `/produsent/finnes-ikke`.
+
 ### Den nye toppen på siden for produsenter
 
 `RFB_FOR_PRODUSENTER_V2_ENABLED=1` står i `testmiljo.env`, så

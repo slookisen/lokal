@@ -27,6 +27,8 @@ import fs from "fs";
 import path from "path";
 import type Database from "better-sqlite3";
 import { getDb } from "../database/init";
+import { isRfbSiderV2Enabled } from "../services/rfb-nye-forsider-flags";
+import { selgerV2 } from "./rfb-selger-v2";
 import { aiSjekkLimiter } from "../middleware/security";
 import { marketplaceRegistry } from "../services/marketplace-registry";
 import { readAgentStats } from "../services/agent-stats-reader";
@@ -133,17 +135,20 @@ export function selgerHtmlWithFlags(html: string, env: NodeJS.ProcessEnv = proce
 const SELGER_FILE = path.join(__dirname, "..", "public", "selger.html");
 
 /**
- * Mounted before express.static. With both switches off it calls next(), so
+ * Mounted before express.static. With the switches off it calls next(), so
  * the file is served by express.static exactly as before.
  */
-export function serveSelgerWithFlags(_req: Request, res: Response, next: NextFunction): void {
-  if (!isRfbAiSjekkEnabled() && !isRfbProfileRequestsEnabled()) return next();
+export function serveSelgerWithFlags(req: Request, res: Response, next: NextFunction): void {
+  const flags = isRfbAiSjekkEnabled() || isRfbProfileRequestsEnabled();
+  const newLook = isRfbSiderV2Enabled(); // rfb-selger-v2.ts
+  if (!flags && !newLook) return next();
   fs.readFile(SELGER_FILE, "utf8", (err, html) => {
     if (err) return next();
     res.status(200);
     res.setHeader("Content-Type", "text/html; charset=UTF-8");
     res.setHeader("Cache-Control", "no-cache");
-    res.send(selgerHtmlWithFlags(html));
+    const page = flags ? selgerHtmlWithFlags(html) : html;
+    res.send(newLook ? selgerV2(page, req.query.agent) : page);
   });
 }
 

@@ -1,0 +1,46 @@
+// A producer's profile. The page works without this file: every word is in the HTML. This lays the map over the still
+// picture: the land around the farm at the top, the nearest lights beside «Naboene», and the cards of kartlag.js.
+import { inSight, showMap } from "./underside.js";
+
+const data = JSON.parse(document.querySelector("#pf2-data").textContent);
+const windows = [...document.querySelectorAll("[data-kart]")]; // the parts of the page the map is seen through
+const neighbours = document.querySelector("#pf2-naboer");
+
+const map = showMap({
+  data, on: "pf2-paa",
+  load: () => import("./profil-verden.js"),
+  seen: () => inSight(windows),
+  tappable: (e) => !!e.target.closest?.("[data-kart]") && !e.target.closest("a,button,input,select,label,form,.pf2-glass"),
+  begin(world, { profileViews }) {
+    const views = profileViews(world, data.id, data.naboer);
+    let part = "top";
+    const home = (options) => world.go(views[part](), options);
+    return {
+      home,
+      /** Where the reader is decides which view the map shows. */
+      follow() {
+        const b = neighbours?.getBoundingClientRect();
+        const now = b && b.top < innerHeight * 0.75 && b.bottom > 0 ? "near" : "top";
+        if (now !== part) { part = now; home(); }
+      },
+    };
+  },
+});
+
+/** A row of «Naboene» under the mouse or the keyboard shows its light. */
+const list = neighbours?.querySelector("ol");
+if (list) {
+  const show = (e) => {
+    const row = e.target.closest("li");
+    const at = row && map.world?.positionOf(row.dataset.id);
+    if (at) map.world.ring(0, at, { radius: 0.035, power: 1.5, lasts: 1.6 });
+  };
+  list.addEventListener("pointerover", (e) => { if (e.pointerType === "mouse" && e.target.closest("li") !== e.relatedTarget?.closest?.("li")) show(e); });
+  list.addEventListener("focusin", show);
+}
+
+/** A picture that does not load leaves no hole. */
+for (const picture of document.querySelectorAll(".img-item img")) {
+  const away = () => picture.closest(".img-item").remove();
+  if (picture.complete && !picture.naturalWidth) away(); else picture.addEventListener("error", away);
+}

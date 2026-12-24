@@ -14,10 +14,10 @@ const pause = () => new Promise((resolve) => setTimeout(resolve, 0));
  * Opens the map in `canvas`. Resolves to null when this machine should keep the still picture; rejects when a file
  * could not be loaded. `points`: GET /api/kart/rfb. `small`: the size for phones. `onFail(why)` is called at most
  * once, when the machine turns out too slow ("slow") or loses the picture ("lost"): the page then goes back to its
- * still picture. A picture lost on the way in calls it before this resolves to null. The page moves `map.camera` and
- * calls draw() for each frame.
+ * still picture. A picture lost on the way in calls it before this resolves to null. `near`: naer.js, for a map that can
+ * go close to a farm. The page moves `map.camera` and calls draw() for each frame.
  */
-export async function openMap(canvas, { points, small, onFail }) {
+export async function openMap(canvas, { points, small, near = null, onFail }) {
   const renderer = createRenderer(canvas);
   if (!renderer) return null;
   let failed = false;
@@ -41,7 +41,7 @@ export async function openMap(canvas, { points, small, onFail }) {
     renderer.dispose();
   };
   try {
-    map = new NorwayMap(await loadTerrain({ small }), points, { small });
+    map = new NorwayMap(await loadTerrain({ small }), points, { small, near });
     resize(canvas.clientWidth, canvas.clientHeight);
     await map.prepare(renderer, pause);
   } catch (err) {

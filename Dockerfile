@@ -42,6 +42,18 @@ RUN npm run build
 # it matches.
 RUN npm prune --omit=dev
 
+# --- Stage 1b: the ground close to the farms (3D map) -------------
+# Too large for git: fetched from the release that src/kart3d/terreng.json names
+# and checked against its sha256. The script never stops the build: without the
+# file the map draws the country's own, coarser ground (services/rfb-terreng.ts).
+# BUILD_REV: a build where the fetch failed is not reused by the next one.
+FROM node:24.22.1-alpine AS terreng
+WORKDIR /hent
+COPY src/kart3d/terreng.json ./src/kart3d/
+COPY scripts/kart3d/hent-terreng.js ./scripts/kart3d/
+ARG BUILD_REV=dev
+RUN echo "build_rev=$BUILD_REV" && node scripts/kart3d/hent-terreng.js /terreng
+
 # --- Stage 2: runtime --------------------------------------------
 FROM node:24.22.1-alpine AS runtime
 WORKDIR /app
@@ -49,6 +61,9 @@ WORKDIR /app
 COPY --from=build /app/package*.json ./
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
+# A layer of its own, and --link so that it does not hang on the layers below:
+# the same file is then the same layer, and is not sent again on every deploy.
+COPY --link --from=terreng /terreng/ /app/dist/kart3d/
 
 # Served from the repo root: index.ts sends path.join(__dirname, "..", "openapi.yaml").
 COPY openapi.yaml ./

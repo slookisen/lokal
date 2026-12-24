@@ -20,11 +20,17 @@
  *       stopped, off the screen or in a hidden tab.
  *   m8  one search at a time, and a cleared one never comes back; what waits
  *       for a part of the page to be seen asks for no share of its height.
+ *   m10 the card's camera: between two shots it goes the short way round and
+ *       ends where it is to; the view of a group holds everyone in it.
+ *   m11 the front page asks for the cards' code only when the page has cards.
+ *   m12 the ground close to a farm: which square, how it is unpacked, and that the image's own fetch takes the right
+ *       file or none.
  *
  * Exported runKart3dTests({log}) -> TestSummary; wired into tests/test.ts.
  * Standalone: npx tsx src/kart3d/kart3d.test.ts
  */
 
+import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -39,9 +45,10 @@ export interface TestSummary {
 /**
  * What the map may add to a page on a phone, as sent (brotli): the page's own
  * budget is 600 kB before it can be used and 1.5 MB in all (AK4), and the map
- * comes after the first and within the second.
+ * comes after the first and within the second. The cards and the way down to
+ * the farms (2026-12-24) took 3 kB of code; the drawings weigh what they did.
  */
-const SMALL_LIMIT = 600_000;
+const SMALL_LIMIT = 610_000;
 const LARGE_LIMIT = 1_200_000;
 
 export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<TestSummary> {
@@ -58,6 +65,7 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
       if (log) console.log(`  ${msg}`);
     }
   };
+  const same = (got: unknown, want: unknown, label: string): void => ok(JSON.stringify(got) === JSON.stringify(want), label, { got, want });
   const out = fs.mkdtempSync(path.join(os.tmpdir(), "kart3d-"));
   try {
     const { toPlane, toMap, toScene, HEIGHT_SCALE } = require("./projeksjon.js");
@@ -239,7 +247,10 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
 
     // ── m8: the waits ──
     {
-      const { oneAtATime, whenInView } = require("./vente.js");
+      const { isDrag, oneAtATime, whenInView } = require("./vente.js");
+      const drift = (type: string, ...steps: number[][]) => { let at = [100, 100]; return steps.some(([dx, dy]) => { at = [at[0] + dx, at[1] + dy]; return isDrag([100, 100], at, type); }); };
+      ok(!drift("touch", ...Array.from({ length: 12 }, (_, i) => [i % 2 ? -2 : 2, 0]), [4, 4]) && !drift("mouse", [2, 1], [1, 2]), "m8h: a hand that trembles still taps");
+      ok(drift("touch", [6, 0], [6, 0]) && drift("mouse", [4, 4]) && isDrag([0, 0], [0, 10], "pen"), "m8i: one that moves drags the map");
       const said: boolean[] = [];
       const asking = oneAtATime((busy: boolean) => said.push(busy));
       const first = asking.start();
@@ -275,7 +286,7 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
     }
 
     // ── m9: the rules at the top of the shader files ──
-    for (const file of ["glsl.js", "aker-glsl.js"]) {
+    for (const file of ["glsl.js", "aker-glsl.js", "naer.js"]) {
       const code = fs.readFileSync(path.join(__dirname, file), "utf8").replace(/\/\/[^\n]*/g, "");
       const wrong = [...code.matchAll(/smoothstep\(\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*,/g)].filter((e) => Number(e[1]) >= Number(e[2])).map((e) => e[0]);
       const open = [...code.matchAll(/pow\(\s*(?:-|dot\(|sin\(|cos\(|normalize\()[^;]{0,40}/g)].map((e) => e[0]);
@@ -302,13 +313,111 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
       ok(told.join() === "lost,null,closed,lost,null", "m4l: a map that is lost while it opens says so", told);
     }
 
+    // ── m10: the card's camera ──
+    {
+      const { around, between, cameraOf } = require("./kamera.js");
+      const { fitTo, kmBetween, withoutPlace } = require("./utsnitt.js");
+      const near = (a: number[], b: number[], by = 1e-9) => a.every((x, i) => Math.abs(x - b[i]) < by);
+      const shot = { p: [-3.7, 3.9, 10.6], l: [0.4, 0, 2.6], f: 34, o: [-0.17, 0], s: "dawn" };
+      const seen = around(shot);
+      ok(near(cameraOf(seen), shot.p), "m10a: a shot told as a place, a distance and two angles has the camera where it was", cameraOf(seen));
+      const [a, b] = [{ ...seen, a: 3.0, l: [0, 0, 0], r: 9 }, { ...seen, a: -3.0, l: [2, 0, 4], r: 0.2 }];
+      const half = between(a, b, 0.5, 0.6);
+      ok(between(a, b, 0) === a && between(a, b, 1) === b && Math.abs(Math.abs(half.a) - Math.PI) < 1e-9 && half.r > Math.sqrt(9 * 0.2) && near(half.l, [1, 0, 2]),
+        "m10b: a flight starts and ends at its shots, turns the short way, and goes higher on the way", half);
+      const TAN = (f: number) => Math.tan((f * Math.PI) / 360);
+      const window1 = { width: 1440, height: 900 }, window2 = { width: 390, height: 844 };
+      const spots = [[-1.2, 0.01, 5.4], [0.8, 0.06, 6.9], [0.1, 0.02, 4.1], [1.6, 0, 7.4]];
+      for (const [w, area] of [[window1, [0.12, 0.2, 0.88, 0.92]], [window2, [0.08, 0.22, 0.92, 0.9]]] as const) {
+        const v = fitTo(w, spots, area);
+        const c = cameraOf(v);
+        // Where each place lands in the window, 0-1 from the left and from the top.
+        const back = c.map((x: number, i: number) => (x - v.l[i]) / v.r), right = [Math.cos(v.a), 0, -Math.sin(v.a)];
+        const up = [back[1] * right[2] - back[2] * right[1], back[2] * right[0] - back[0] * right[2], back[0] * right[1] - back[1] * right[0]];
+        const dot = (p: number[], q: number[]) => p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+        const at = spots.map((p) => {
+          // The land falls away with the distance (glsl.js bend()), and is drawn lower close by.
+          const fall = ((p[0] - c[0]) ** 2 + (p[2] - c[2]) ** 2) * 0.011;
+          const d = [p[0] - c[0], p[1] * 0.7 - fall - c[1], p[2] - c[2]], depth = -dot(d, back);
+          return [0.5 - v.o[0] + dot(d, right) / (depth * TAN(v.f) * (w.width / w.height)) / 2, 0.5 - v.o[1] - dot(d, up) / (depth * TAN(v.f)) / 2];
+        });
+        ok(at.every(([x, y]) => x > area[0] - 0.03 && x < area[2] + 0.03 && y > area[1] - 0.04 && y < area[3] + 0.04), `m10c: ${w.width}x${w.height}: everyone in the group stands in the free part of the window`, { at, v });
+      }
+      ok(Number.isFinite(fitTo(window2, [spots[0]], [0.1, 0.1, 0.9, 0.9]).r) && fitTo(window2, [spots[0]], [0.1, 0.1, 0.9, 0.9], { nearest: 0.7 }).r === 0.7, "m10d: one producer: as near as it is allowed, not on top of it");
+      ok(Math.abs(kmBetween({ lat: 59.9139, lng: 10.7522 }, { lat: 60.3913, lng: 5.3221 }) - 305) < 3, "m10e: Oslo to Bergen is 305 km");
+      same([withoutPlace("Aarvik Gard — Bjørnafjorden", "Bjørnafjorden"), withoutPlace("Hjertebua — Syltern Gård", "Brønnøysund"), withoutPlace("Ost - Voss", null), withoutPlace("Nord-Østerdal", "Tynset")],
+        ["Aarvik Gard", "Hjertebua — Syltern Gård", "Ost - Voss", "Nord-Østerdal"], "m10f: the place is taken off a name only when it stands beside it anyway");
+    }
+
+    // ── m12 ──
+    {
+      const { squareFor, unpack } = require("./naer.js");
+      // The names scripts/kart3d/lag-terreng.py gives the same places: Hamar, Oslo, Tromsø, Kristiansand, Sogndal, Honningsvåg.
+      const places: Array<[number, number, string, string]> = [
+        [60.795, 11.068, "n-41_-7", "b60.67_11.33"], [59.913, 10.752, "n-49_-10", "b60.00_10.67"], [69.65, 18.96, "n44_15", "b69.67_18.67"],
+        [58.14, 7.99, "n-69_-7", "b58.00_8.00"], [61.23, 7.1, "n-46_10", "b61.33_7.33"], [70.98, 25.97, "n67_7", "b71.00_26.00"],
+      ];
+      same(places.map(([lat, lng]) => [squareFor(lat, lng, false).name, squareFor(lat, lng, true).name]), places.map((p) => [p[2], p[3]]), "m12a: the squares have the names they are filed under");
+      const { u, v } = toPlane(60.795, 11.068);
+      const close = squareFor(60.795, 11.068, false);
+      ok(Math.abs(close.u - u) <= 6 && Math.abs(close.v - v) <= 6, "m12b: a farm stands at most 6 km from the middle of its square, so it has 12 km of ground on every side");
+
+      // A square with every third row, packed as the maker packs it: a slope of 8 metres a step along x, 16 along y.
+      const [every, side] = [3, 120];
+      const z = Array.from({ length: side * side }, (_, i) => {
+        const h = (x: number, y: number) => (x < 0 || y < 0 ? 0 : 100 + 8 * x + 16 * y);
+        const [x, y] = [i % side, Math.floor(i / side)];
+        const d = h(x, y) - (x && y ? h(x - 1, y) + h(x, y - 1) - h(x - 1, y - 1) : x ? h(x - 1, y) : y ? h(x, y - 1) : 0);
+        return d >= 0 ? d * 2 : -d * 2 - 1;
+      });
+      const heights = zlib.deflateRawSync(Buffer.from([...z.map((n) => n & 255), ...z.map((n) => n >> 8)]));
+      const [slopes, cover] = [Buffer.from("helning"), Buffer.from("markslag")];
+      const head = Buffer.alloc(20);
+      [heights.length, slopes.length, cover.length, 8, every].forEach((n, i) => head.writeUInt32LE(n, i * 4));
+      const packed = Buffer.concat([head, heights, slopes, cover]);
+      const got = await unpack(packed.buffer.slice(packed.byteOffset, packed.byteOffset + packed.length));
+      const at = (x: number, y: number) => got.heights[y * 360 + x];
+      ok(got.heights.length === 360 * 360 && Math.abs(at(1, 1) - 100) < 0.01 && Math.abs(at(181, 1) - at(121, 1) - 160) < 0.01 && Math.abs(at(1, 181) - at(1, 121) - 320) < 0.01, "m12c: the heights come back in metres, evenly between the rows that were left out", [at(1, 1), at(181, 1), at(121, 1)]);
+      same([await got.normals.text(), await got.cover.text(), got.cover.type], ["helning", "markslag", "image/webp"], "m12d: and the two pictures");
+
+      const { fetchGround } = require("../../scripts/kart3d/hent-terreng.js");
+      const wanted = JSON.parse(fs.readFileSync(path.join(__dirname, "terreng.json"), "utf8"));
+      ok(/^https:\/\/github\.com\/slookisen\/lokal\/releases\/download\/kart-terreng-\d+\/rfb-terreng-\d+\.pak$/.test(wanted.url) && /^[0-9a-f]{64}$/.test(wanted.sha256) && wanted.bytes > 1e6, "m12e: the ground's address is a release of this repo, with a checksum", wanted);
+      const file = Buffer.from("bakken nær gårdene");
+      const sha256 = crypto.createHash("sha256").update(file).digest("hex");
+      const prevFetch = globalThis.fetch;
+      let asked = 0;
+      const run = async (body: Buffer | null, sum: string): Promise<{ why: unknown; there: string[] }> => {
+        const folder = fs.mkdtempSync(path.join(out, "bakke-"));
+        asked = 0;
+        globalThis.fetch = (async () => { asked++; return body ? new Response(new Uint8Array(body)) : new Response("", { status: 503 }); }) as typeof fetch;
+        const why = await fetchGround(folder, { url: "https://example.invalid/x.pak", bytes: file.length, sha256: sum }, 1);
+        return { why, there: fs.readdirSync(folder) };
+      };
+      try {
+        const good = await run(file, sha256);
+        ok(good.why === null && asked === 1 && good.there.join() === "terreng.pak", "m12f: the right file is kept", good);
+        const other = await run(Buffer.from("noe annet enn bakken"), sha256);
+        ok(other.why instanceof Error && asked === 3 && other.there.length === 0, "m12g: another file is not, after three tries", { asked, there: other.there });
+        const down = await run(null, sha256);
+        ok(down.why instanceof Error && asked === 3 && down.there.length === 0, "m12h: nor when nobody answers; the build is told why and goes on", { asked, there: down.there });
+      } finally {
+        globalThis.fetch = prevFetch;
+      }
+    }
+
     // ── m5 ──
     const { buildKart3d } = require("./build.js") as { buildKart3d: (dir: string) => any };
     const { KART3D_URL_PREFIX } = require("../services/rfb-kart-filer") as typeof import("../services/rfb-kart-filer");
     const dir = path.join(out, "ut");
     const manifest = buildKart3d(dir);
     const names = Object.keys(manifest.files);
+    // One picture for each kind of goods that has one; a list shows at most one of them (rfb-lister-v2.ts).
+    const FOODS = fs.readdirSync(path.join(__dirname, "bilder")).map((f) => /^vare-(.+)\.webp$/.exec(f)?.[1]).filter((slug): slug is string => !!slug);
+    const { MAT_CATEGORIES } = require("../services/rfb-mat-landing") as typeof import("../services/rfb-mat-landing");
+    ok(FOODS.length > 0 && FOODS.every((slug) => MAT_CATEGORIES.some((c) => c.slug === slug)) && FOODS.every((slug) => fs.statSync(path.join(__dirname, "bilder", `vare-${slug}.webp`)).size < 90_000), "m5k: every picture of goods belongs to a kind of goods the site knows, and is light", FOODS);
     const PAGE_FILES = ["norge-bred.webp", "norge-hoy.webp", "bord-bred.webp", "bord-hoy.webp", "aker-bred.webp", "aker-hoy.webp", "familjen.woff2",
+      ...FOODS.map((slug) => `vare-${slug}.webp`),
       ...["kjopere", "produsenter"].flatMap((film) => ["bred", "hoy"].flatMap((shape) => [`film-${film}-${shape}.webp`, `film-${film}-${shape}.mp4`]))];
     ok(names.every((n) => /^[a-z0-9-]+-[A-Za-z0-9]{8}\.(js|bin|webp|woff2|mp4)$/.test(n)) && ["forside", "produsenter", "tre", ...PAGE_FILES].every((e) => !!manifest.files[manifest.entries[e]]),
       "m5a: every file has a hash in its name, and the entries (the pages' scripts, the pictures, the typeface) are among them", { names, entries: manifest.entries });
@@ -326,11 +435,12 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
       "m5e: the scripts load nothing from another site");
     ok(scripts.some((n) => bytes(n).includes("SPDX-License-Identifier: MIT")), "m5f: three.js keeps its licence notice");
     const sent = (n: string) => manifest.files[n].br ?? manifest.files[n].bytes;
-    // The films are fetched only when somebody starts them (rfb-forklaringsfilm.test.ts holds their size).
-    const weigh = (skip: RegExp) => names.filter((n) => !skip.test(n) && !n.endsWith(".mp4")).reduce((sum, n) => sum + sent(n), 0);
+    // The films are fetched only when somebody starts them (rfb-forklaringsfilm.test.ts holds their size), and the ground
+    // close to a farm (naer.js) and the picture of a kind of goods (m5k) only on a page that has it.
+    const weigh = (skip: RegExp) => names.filter((n) => !skip.test(n) && !/^naer-|^vare-|\.mp4$/.test(n)).reduce((sum, n) => sum + sent(n), 0);
     const onPhone = "hoyde-2048|normal-4096|maske-2048|tre-|[a-z]+-bred|film-[a-z]+-bred";
     const onComputer = "hoyde-1024|normal-2048|maske-1024|tre-|[a-z]+-hoy|film-[a-z]+-hoy";
-    for (const [page, others] of [["front page", "produsenter|aker|film-produsenter"], ["producers' page", "forside|norge|bord|film-kjopere"]]) {
+    for (const [page, others] of [["front page", "profil|liste|side|produsenter|aker|film-produsenter"], ["producers' page", "forside|profil|liste|side|norge|bord|film-kjopere"], ["profile", "forside|liste|side|produsenter|aker|bord|film"], ["lists", "forside|profil|side|produsenter|aker|bord|film"], ["other pages", "forside|profil|liste|produsenter|aker|bord|film"]]) {
       const small = weigh(new RegExp(`^(${onPhone}|${others})`));
       const large = weigh(new RegExp(`^(${onComputer}|${others})`));
       ok(small < SMALL_LIMIT && large < LARGE_LIMIT, `m5g: the ${page}'s 3D drawings and pictures weigh ${Math.round(small / 1000)} kB on a phone and ${Math.round(large / 1000)} kB on a computer, within the limits`, { small, large });
@@ -344,6 +454,19 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
       "m5i: the producers' script comes without the drawing code, which it asks for later", { first: [...first], later });
     const asked = /for \(const page of (\[[^\]]+\])\) if \(!map\.entries/.exec(fs.readFileSync(path.join(__dirname, "../../scripts/build-dist.js"), "utf8"))?.[1] ?? "[]";
     ok(JSON.parse(asked).length > 0 && JSON.parse(asked).every((page: string) => /\.js$/.test(manifest.entries[page] ?? "")), "m5j: the pages the production build asks for are packed", asked);
+    // m11: the front page's script holds the way to both maps, and neither one's code.
+    const front = new Set(atOnce(manifest.entries.forside));
+    const frontLater = asks(manifest.entries.forside, "import\\(").map((n) => n.split("-").slice(0, -1).join("-")).sort();
+    same(frontLater, ["forside-verden", "scene"], "m11a: the front page's script asks for the map later, with the cards or without");
+    const withCards = scripts.filter((n) => /kl-kort/.test(bytes(n).toString("utf8")));
+    const reach = (page: string) => new Set(scripts.filter((n) => n.startsWith(`${page}-`)).flatMap(atOnce));
+    ok(withCards.length > 0 && withCards.every((n) => !front.has(n)) && ["forside-verden", "profil-verden", "liste-verden", "side-verden"].every((page) => withCards.some((n) => reach(page).has(n))),
+      "m11b: the cards' code comes only with the cards, on the front page, on a profile, beside a list and on the other pages", { front: [...front], withCards });
+    for (const [page, what] of [["profil", "a profile"], ["liste", "a list"], ["side", "another page"]]) {
+      const script = [...new Set(atOnce(manifest.entries[page]))];
+      same(asks(manifest.entries[page], "import\\(").map((n) => n.split("-").slice(0, -1).join("-")), [`${page}-verden`], `m11c: ${what}'s script asks for its map later`);
+      ok(script.reduce((sum, n) => sum + sent(n), 0) < 10_000, "m11d: and is itself small", script);
+    }
     const second = buildKart3d(path.join(out, "igjen"));
     ok(JSON.stringify(second) === JSON.stringify(manifest), "m5h: the same sources give the same names, so an unchanged file is never fetched again");
   } catch (e) {

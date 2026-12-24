@@ -145,14 +145,20 @@ import { rfbLangSessionMiddleware } from "../i18n/middleware";
 import { translateProductName, translateDeliveryTerm, type TranslateProductNameOptions } from "../i18n/product-glossary";
 import {
   HVORDAN_DET_FUNGERER_PATH, MARKEDSNETTVERK_ANCHOR, MARKEDSNETTVERK_PATH, RFB_FORSIDE_V2_CSS, SALGSKANAL_ANCHOR, SLIK_TELLER_VI_PATH, V2_BROWSE_CSS, V2_CATEGORY_EMOJI,
-  V2_FOOTER_LABELS, V2_FOOTER_TAGLINE, V2_NAV_CSS, V2_PAGE_CSS, V2_SEARCH_CSS, applyV2FooterLinks, dailySelection, hasTradeWords, hvordanDescription, isRfbForsideV2Enabled, markedsnettverkMeta, osloDayIndex,
-  renderHvordanDetFungerer, renderMarkedsnettverk, renderRfbForsideV2, renderSlikTellerVi, renderSokStart, slikTellerViMeta, slikTellerViSumLine, sokStartHeading, v2PeriodText,
+  V2_FOOTER_LABELS, V2_FOOTER_TAGLINE, V2_NAV_CSS, V2_PAGE_CSS, V2_SEARCH_CSS, applyV2FooterLinks, dailySelection, hasTradeWords, hvordanDescription, isRfbForsideV2Enabled, markedsnettverkMeta, markedsnettverkWords, osloDayIndex,
+  renderHvordanDetFungerer, renderMarkedsnettverk, renderRfbForsideV2, renderSlikTellerVi, renderSokStart, slikTellerViMeta, slikTellerViSumLine, sokStartHeading, sokStartLede, rfbForsideV2Text, v2PeriodText,
   type V2Lang, type V2Producer, type V2Question,
 } from "./rfb-forside-v2";
 import { renderRfbForsideV3, rfbForsideV3Css } from "./rfb-forside-v3";
 import { nyeForsiderPreloads } from "./rfb-nye-forsider-grunn";
+import { renderRfbProfilV2, rfbProfilV2Css } from "./rfb-profil-v2";
+import { listSearchForm, renderRfbListeV2, rfbListerV2Css, type ListRow } from "./rfb-lister-v2";
+import { nettverkV2Css, reiseV2Css, renderNettverkV2, renderReiseV2, rfbSiderV2Css, rfbSideV2, type SideV2 } from "./rfb-sider-v2";
+import { PROFIL_TEKST } from "./rfb-undersider-tekster";
+import { mapNeighbours } from "../services/rfb-kart";
+import { groundUrl } from "../services/rfb-terreng";
 import { conversationOfTheDay } from "../services/rfb-samtale";
-import { isNyeForsiderPreview, RFB_FOR_PRODUSENTER_V2_FLAG, RFB_FORSIDE_V3_FLAG } from "../services/rfb-nye-forsider-flags";
+import { isNyeForsiderPreview, isRfbListerV2Enabled, isRfbProfilV2Enabled, isRfbSiderV2Enabled, RFB_FOR_PRODUSENTER_V2_FLAG, RFB_FORSIDE_V3_FLAG } from "../services/rfb-nye-forsider-flags";
 import { getsNewPage, isPartlyOpen } from "../services/rfb-andel";
 import { RFB_PREVIEW_BADGE } from "../middleware/rfb-forhandsvisning";
 import { isRfbAiSjekkEnabled, isRfbProfileRequestsEnabled } from "../services/veier-inn-flags";
@@ -358,10 +364,13 @@ const CATEGORY_BADGE_LABELS_SV: Record<string, string> = {
  * and fall back to the capitalised key so an unmapped key never renders as a
  * raw slug in another language either.
  */
+/** A stored category can be named like a part of every object («__proto__»): that is not one of ours. */
+const own = <T>(labels: Record<string, T>, cat: string): T | undefined => (Object.hasOwn(labels, cat) ? labels[cat] : undefined);
+
 export function catLabel(cat: string, lang: Lang): string {
   if (!cat) return "";
-  if (lang === "en") return CATEGORY_MAP[cat]?.en || CATEGORY_BADGE_LABELS_EN[cat] || cat.charAt(0).toUpperCase() + cat.slice(1);
-  if (lang === "sv") return CATEGORY_MAP[cat]?.sv || CATEGORY_BADGE_LABELS_SV[cat] || cat.charAt(0).toUpperCase() + cat.slice(1);
+  if (lang === "en") return own(CATEGORY_MAP, cat)?.en || own(CATEGORY_BADGE_LABELS_EN, cat) || cat.charAt(0).toUpperCase() + cat.slice(1);
+  if (lang === "sv") return own(CATEGORY_MAP, cat)?.sv || own(CATEGORY_BADGE_LABELS_SV, cat) || cat.charAt(0).toUpperCase() + cat.slice(1);
   return formatCat(cat);
 }
 
@@ -566,7 +575,7 @@ function buildSalgskanalHomeSection(
 
 // Exported for unit tests (translation-completeness sweep).
 export function formatCat(cat: string): string {
-  return CATEGORY_MAP[cat]?.name || CATEGORY_BADGE_LABELS_ONLY[cat] || cat;
+  return own(CATEGORY_MAP, cat)?.name || own(CATEGORY_BADGE_LABELS_ONLY, cat) || cat;
 }
 // English category display label — sibling to formatCat() above, which
 // returns a NORWEGIAN label via CATEGORY_MAP. Category keys themselves
@@ -1072,9 +1081,17 @@ export function shell(
     /** Preload links, first in <head> so they are asked for before the styles are read. */
     preloads?: string;
     /** «Logg inn» in the menu bar itself, on phones too («For produsenter»). */
-    navLoginHref?: string }
+    navLoginHref?: string;
+    /** What the page is, for the new look (rfb-sider-v2.ts), when its address does not say it. */
+    side?: SideV2 }
 ): string {
   const lang: Lang = extra?.lang || "no";
+  // The rest of the pages in the look of the new ones: the same words, moved. See routes/rfb-sider-v2.ts.
+  const moved = lang === "no" && isRfbSiderV2Enabled() ? rfbSideV2(extra?.pathForAlternate, content, sideWords(), extra?.side) : null;
+  if (moved !== null) {
+    content = moved;
+    extra = { ...extra, extraCss: rfbSiderV2Css(), preloads: nyeForsiderPreloads() };
+  }
   const canonicalUrl = extra?.canonical || BASE_URL;
   // Safety net: repair a "�"-mangled description before it reaches any meta
   // tag, regardless of which route/DB value produced it (see
@@ -1304,15 +1321,37 @@ function norwegianCardAbout(agentId: unknown, lang: Lang): string {
   }
 }
 
+/** What a list says about a producer, in both looks. */
+function cardDescription(a: any, lang: Lang): string {
+  const desc = norwegianCardAbout(a.id, lang) || a.description || "";
+  if (!isJunkDescription(desc)) return desc;
+  console.log(`[description-guard] suppressed junk description (producerCard) for ${a.id} (${a.name})`);
+  return "";
+}
+
+/** The same producer as a row in the new look's lists (rfb-lister-v2.ts), Norwegian only. */
+function listRow(a: any): ListRow {
+  return {
+    id: String(a.id),
+    href: localizedPath("/produsent/" + slugify(a.name), "no"),
+    name: String(a.name || ""),
+    placeHtml: cardLocationText(a),
+    about: cardDescription(a, "no"),
+    kinds: [...new Set<string>((a.categories || []).filter((c: unknown) => typeof c === "string" && c).map((c: string) => catLabel(c, "no")))],
+    verified: !!a.isVerified,
+  };
+}
+
+/** What every list page in the new look needs from this file. */
+const listPageWords = () => ({ allKinds: Object.keys(CATEGORY_MAP).map((key) => ({ key, label: catLabel(key, "no") })), searchButton: t("no", "home.search_btn") });
+export const sideWords = () => ({ ...listPageWords(), home: t("no", "nav.home"), searchAria: t("no", "home.search_aria") });
+const listHome = () => ({ name: t("no", "nav.home"), href: localizedPath("/", "no") });
+
 function producerCard(a: any, _matchReasons?: string[], lang: Lang = "no"): string {
   const cityText = cardLocationText(a);
   const slug = slugify(a.name);
   const cats = (a.categories || []).slice(0, 3).map((c: string) => `<span class="tag">${catEmoji(c)} ${escapeHtml(catLabel(c, lang))}</span>`).join("");
-  let desc = norwegianCardAbout(a.id, lang) || a.description || "";
-  if (isJunkDescription(desc)) {
-    console.log(`[description-guard] suppressed junk description (producerCard) for ${a.id} (${a.name})`);
-    desc = "";
-  }
+  const desc = cardDescription(a, lang);
   const verified = a.isVerified ? `<span class="badge badge-v">&#10003; ${escapeHtml(t(lang, "producer.verified"))}</span>` : "";
   // EN viewers see a discreet "Norwegian original" hint when descriptions
   // have not been translated yet (we only have NO descriptions for now).
@@ -2602,11 +2641,18 @@ router.get(MARKEDSNETTVERK_PATH, (req: Request, res: Response, next: NextFunctio
   const lang = req.lang;
   const v2Lang: V2Lang = lang === "en" ? "en" : "no";
   const meta = markedsnettverkMeta(v2Lang);
+  const newLook = isRfbSiderV2Enabled() && lang === "no";
+  const cardsHtml = buildUmbrellaHomeSection(lang, 200, false);
+  const searchHref = localizedPath("/sok", lang);
+  const words = markedsnettverkWords();
   res.send(shell(
     `${meta.title} | ${getConfig().display_name}`,
     meta.description,
-    renderMarkedsnettverk({ lang: v2Lang, cardsHtml: buildUmbrellaHomeSection(lang, 200, false), searchHref: localizedPath("/sok", lang) }),
-    { canonical: BASE_URL + localizedPath(MARKEDSNETTVERK_PATH, lang), extraCss: V2_PAGE_CSS + V2_BROWSE_CSS, lang, pathForAlternate: MARKEDSNETTVERK_PATH },
+    newLook ? renderNettverkV2({
+      words: sideWords(), heading: words.title, lede: words.lede, beforeHtml: cardsHtml || `<p>${escapeHtml(words.none)}</p>`,
+      afterHtml: `<div class="v2-actions"><a href="${searchHref}">${escapeHtml(words.search)}</a></div>`,
+    }) : renderMarkedsnettverk({ lang: v2Lang, cardsHtml, searchHref }),
+    { canonical: BASE_URL + localizedPath(MARKEDSNETTVERK_PATH, lang), extraCss: newLook ? nettverkV2Css() : V2_PAGE_CSS + V2_BROWSE_CSS, lang, pathForAlternate: MARKEDSNETTVERK_PATH, ...(newLook ? { preloads: nyeForsiderPreloads() } : {}) },
   ));
 });
 
@@ -2644,19 +2690,32 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
     // market networks the front page no longer carries.
     if (isRfbForsideV2Enabled()) {
       const v2L: V2Lang = lang === "en" ? "en" : "no";
+      const newLook = isRfbListerV2Enabled() && lang === "no";
+      const form = {
+        action: localizedPath("/sok", lang),
+        placeholder: t(lang, "home.search_placeholder"),
+        aria: t(lang, "home.search_aria"),
+        button: t(lang, "home.search_btn"),
+      };
       res.send(shell(
         `${sokStartHeading(v2L)} | ${getConfig().display_name}`,
         t(lang, "home.description", { count: safeHonestCatalogCount("rfb") ?? marketplaceRegistry.getActiveAgents().length }),
-        renderSokStart({
+        newLook ? renderRfbListeV2({
+          ...listPageWords(),
+          crumbs: [listHome()],
+          here: sokStartHeading(v2L),
+          headingHtml: escapeHtml(sokStartHeading(v2L)),
+          lines: [escapeHtml(sokStartLede(v2L))],
+          searchHtml: listSearchForm({ ...form, q: "", near: null }),
+          rows: [],
+          afterHtml: rfbBrowseSectionsHtml(lang),
+        }) : renderSokStart({
           lang: v2L,
           homeHref: localizedPath("/", lang),
-          action: localizedPath("/sok", lang),
-          placeholder: t(lang, "home.search_placeholder"),
-          aria: t(lang, "home.search_aria"),
-          button: t(lang, "home.search_btn"),
+          ...form,
           browseHtml: rfbBrowseSectionsHtml(lang),
         }),
-        { canonical: BASE_URL + localizedPath("/sok", lang), extraCss: SEARCH_CSS + V2_BROWSE_CSS + V2_SEARCH_CSS, lang, pathForAlternate: "/sok", webmcp: true },
+        { canonical: BASE_URL + localizedPath("/sok", lang), extraCss: newLook ? rfbListerV2Css() : SEARCH_CSS + V2_BROWSE_CSS + V2_SEARCH_CSS, lang, pathForAlternate: "/sok", webmcp: true, ...(newLook ? { preloads: nyeForsiderPreloads() } : {}) },
       ));
       return;
     }
@@ -2803,7 +2862,8 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
     }
 
     applyPublishedTranslations(results.map((r: any) => r.agent), lang);
-    const resultCards = results.map((r: any) => producerCard(r.agent, r.matchReasons, lang)).join("");
+    const newLook = isRfbListerV2Enabled() && lang === "no";
+    const resultCards = newLook ? "" : results.map((r: any) => producerCard(r.agent, r.matchReasons, lang)).join("");
 
     // REVIEW FOLLOW-UP item 7: on a coordinates-only search this used to build
     // `?q=&heleNorge=true`, which hits the "no q and no coords" branch at the
@@ -2816,8 +2876,9 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
       heleNorgeParams.set("lng", String(frontendLng));
     }
     heleNorgeParams.set("heleNorge", "true");
+    const heleNorgeHref = `${localizedPath("/sok", lang)}?${heleNorgeParams.toString()}`;
     const heleNorgeLink = geoFiltered
-      ? `<a href="${localizedPath("/sok", lang)}?${heleNorgeParams.toString()}" style="display:inline-block;margin-top:12px;padding:7px 18px;background:var(--green-100,#e8f0e0);color:var(--green-700,#2D5016);border:1.5px solid var(--green-700,#2D5016);border-radius:8px;text-decoration:none;font-weight:600;font-size:0.85rem;">\u{1F30D} ${lang === "en" ? "Show all of Norway" : "Vis hele Norge"}</a>`
+      ? `<a href="${heleNorgeHref}" style="display:inline-block;margin-top:12px;padding:7px 18px;background:var(--green-100,#e8f0e0);color:var(--green-700,#2D5016);border:1.5px solid var(--green-700,#2D5016);border-radius:8px;text-decoration:none;font-weight:600;font-size:0.85rem;">\u{1F30D} ${lang === "en" ? "Show all of Norway" : "Vis hele Norge"}</a>`
       : "";
 
     // ── fix 0b: honest banner when the geo filter was dropped ──────────
@@ -2847,10 +2908,11 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
       ? `<p id="tagsRelaxedNote" style="color:var(--g700,#444);font-size:0.9rem;margin-top:8px;padding:9px 14px;background:#fff8e6;border:1px solid #f0d99a;border-radius:8px;">\u{1F3F7}️ ${tagsRelaxedBody}</p>`
       : "";
 
+    const needsLocationBody = lang === "en"
+      ? "To show what is near you we need your location — allow it in your browser, or type a place name."
+      : "For å vise hva som er nær deg trenger vi posisjonen din — tillat den i nettleseren, eller skriv inn et stedsnavn.";
     const needsLocationNote = needsLocation
-      ? `<p id="needsLocationNote" style="color:var(--g700,#444);font-size:0.9rem;margin-top:8px;padding:9px 14px;background:#eef5ff;border:1px solid #b9d3f5;border-radius:8px;">\u{1F4CD} ${lang === "en"
-          ? "To show what is near you we need your location — allow it in your browser, or type a place name."
-          : "For å vise hva som er nær deg trenger vi posisjonen din — tillat den i nettleseren, eller skriv inn et stedsnavn."}</p>`
+      ? `<p id="needsLocationNote" style="color:var(--g700,#444);font-size:0.9rem;margin-top:8px;padding:9px 14px;background:#eef5ff;border:1px solid #b9d3f5;border-radius:8px;">\u{1F4CD} ${needsLocationBody}</p>`
       : "";
 
     const geoNote = geoFiltered
@@ -2912,12 +2974,34 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
         // same misreport as item 8's radius control.
         : `${lang === "en" ? "Producers near you" : "Produsenter n\u00e6r deg"} (${appliedRadiusKm ?? searchRadiusKm} km)`;
 
-    const content = `
+    const similarNames = `${lang === "en" ? "No exact name match for" : "Fant ingen eksakte navnematch for"} ${queryLabel} \u2014 ${lang === "en" ? "showing producers with similar names." : "viser produsenter med lignende navn."}`;
+    const v2BrowseHtml = isRfbForsideV2Enabled() ? rfbBrowseSectionsHtml(lang) : "";
+    const words = rfbForsideV2Text("no");
+    const content = newLook ? renderRfbListeV2({
+      ...listPageWords(),
+      crumbs: [listHome()],
+      here: `${t(lang, "search.page_title")}: ${q ? `\u201c${q}\u201d` : "din posisjon"}`,
+      headingHtml: `${q ? pageHeading.replace(queryLabel, () => `<em>${queryLabel}</em>`) : pageHeading} <small>${headerText}</small>`,
+      lines: [allFuzzy ? similarNames : ""],
+      searchHtml: listSearchForm({
+        action: localizedPath("/sok", lang), q, aria: t(lang, "search.btn_search"), placeholder: t(lang, "home.search_placeholder"), button: t(lang, "search.btn_search"),
+        near: { button: "N\u00e6r meg", radiusAria: "S\u00f8keradius", radius: searchRadiusKm, choices: radiusChoices, needed: needsLocation, waiting: words.locating, denied: words.denied },
+      }) + [
+        needsLocation ? `<p class="li2-merk" id="needsLocationNote">${needsLocationBody}</p>` : "",
+        geoDropped ? `<p class="li2-merk" id="geoRelaxedNote">${relaxedBody}</p>` : "",
+        tagsDropped ? `<p class="li2-merk" id="tagsRelaxedNote">${tagsRelaxedBody}</p>` : "",
+        geoFiltered ? `<p class="li2-merk">Resultater filtrert etter sted. <a href="${escapeHtml(heleNorgeHref)}">Vis hele Norge</a></p>` : "",
+      ].join(""),
+      rows: results.map((r: any) => listRow(r.agent)),
+      food: results.length && parsed.categories?.length === 1 ? parsed.categories[0] : undefined,
+      emptyHtml: `<p${nullNote ? ' id="searchNullNote"' : ""}>${nullNote ? escapeHtml(nullNote) : `Ingen resultater for ${queryLabel}`}</p><p><a href="${localizedPath("/", lang)}">Pr\u00f8v et annet s\u00f8k</a></p>${rfbSearchTipsHtml("no", q)}`,
+      afterHtml: v2BrowseHtml,
+    }) : `
     <section class="search-hero">
       <div class="container">
         <div class="bc" style="padding:0 0 12px;"><a href="${localizedPath("/", lang)}">${lang === "en" ? "Home" : "Hjem"}</a><span>/</span>${escapeHtml(t(lang, "search.page_title"))}: ${queryLabel}</div>
         <h1>${pageHeading} \u2014 ${headerText}</h1>
-        ${allFuzzy ? `<p style="color:var(--g500,#666);font-size:0.9rem;margin-top:4px;">${lang === "en" ? "No exact name match for" : "Fant ingen eksakte navnematch for"} ${queryLabel} \u2014 ${lang === "en" ? "showing producers with similar names." : "viser produsenter med lignende navn."}</p>` : ""}
+        ${allFuzzy ? `<p style="color:var(--g500,#666);font-size:0.9rem;margin-top:4px;">${similarNames}</p>` : ""}
         <form class="search-form" action="${localizedPath("/sok", lang)}" method="GET">
           <input type="text" name="q" value="${escapeHtml(q)}" aria-label="${escapeHtml(t(lang, "search.btn_search"))}">
           <select name="radius" id="radiusSelect" aria-label="${lang === "en" ? "Search radius" : "S\u00f8keradius"}" style="padding:12px 8px;border:2px solid var(--g200);border-left:none;border-right:none;font-size:0.85rem;background:var(--white,#fff);cursor:pointer;">${radiusOptions}</select>
@@ -2979,7 +3063,6 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
     </script>`;
 
     recordAiPageDelivery(req, res, "ai_page_list", results.map((r: any) => r.agent.id));
-    const v2BrowseHtml = isRfbForsideV2Enabled() ? rfbBrowseSectionsHtml(lang) : "";
     res.send(shell(
       q ? `${q} \u2014 ${t(lang, "search.title")}` : pageHeading,
       // B3: the meta description must not claim proximity either when the geo
@@ -2998,11 +3081,11 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
               ? "Local food producers across Norway."
               : "Lokale matprodusenter i hele Norge.")
           : (lang === "en" ? "Local food producers near your location." : "Lokale matprodusenter n\u00e6r posisjonen din."),
-      content + v2BrowseHtml,
+      newLook ? content : content + v2BrowseHtml,
       // noindex: /sok?q= is an unbounded query space — GSC 2026-07 showed ~1k
       // of these stuck in "crawled, not indexed". follow keeps link equity
       // flowing to the producer pages listed in the results.
-      { canonical: `${BASE_URL}${localizedPath("/sok", lang)}?q=${encodeURIComponent(q)}`, extraCss: SEARCH_CSS + (v2BrowseHtml ? V2_BROWSE_CSS + V2_SEARCH_CSS : ""), lang, pathForAlternate: `/sok?q=${encodeURIComponent(q)}`, robots: "noindex, follow", webmcp: true }
+      { canonical: `${BASE_URL}${localizedPath("/sok", lang)}?q=${encodeURIComponent(q)}`, extraCss: newLook ? rfbListerV2Css() : SEARCH_CSS + (v2BrowseHtml ? V2_BROWSE_CSS + V2_SEARCH_CSS : ""), lang, pathForAlternate: `/sok?q=${encodeURIComponent(q)}`, robots: "noindex, follow", webmcp: true, ...(newLook ? { preloads: nyeForsiderPreloads() } : {}) }
     ));
   } catch (err) {
     console.error("SEO /sok error:", err);
@@ -3655,6 +3738,10 @@ router.get("/reise", async (req: Request, res: Response) => {
   <div><button type="submit">${en ? "Find stops" : "Finn stopp"}</button></div>
 </form>`;
 
+  const newLook = isRfbSiderV2Enabled() && lang === "no";
+  const look = newLook ? { extraCss: reiseV2Css(), preloads: nyeForsiderPreloads() } : { extraCss: REISE_CSS };
+  const formValues = { from, to, detourKm, drinkOnly };
+
   // No query yet → the form and an honest description of what it does.
   if (!from || !to) {
     const intro = `
@@ -3674,10 +3761,10 @@ router.get("/reise", async (req: Request, res: Response) => {
   </div>
 </section>`;
     res.setHeader("Content-Type", "text/html; charset=utf-8");
-    res.send(shell(title, desc, intro, {
+    res.send(shell(title, desc, newLook ? renderReiseV2({ words: sideWords(), heading: "Hva ligger langs veien?", lede: desc, form: formValues, stops: [], beforeHtml: /<div class="reise-empty">[\s\S]*?<\/div>/.exec(intro)![0] }) : intro, {
       canonical: `${BASE_URL}${localizedPath("/reise", lang)}`,
       pathForAlternate: "/reise",
-      extraCss: REISE_CSS,
+      ...look,
       lang,
       robots: "noindex, follow",
     }));
@@ -3701,8 +3788,10 @@ router.get("/reise", async (req: Request, res: Response) => {
   }
 
   let body: string;
+  let parts: Pick<Parameters<typeof renderReiseV2>[0], "way" | "stops" | "beforeHtml" | "emptyHtml" | "afterHtml"> = { stops: [] };
   if (!result.ok) {
     body = `<div class="reise-empty"><p><strong>${escapeHtml(result.reason || "")}</strong></p></div>`;
+    parts.beforeHtml = body;
   } else {
     const notes = result.notes.map((n) => `<div class="reise-note">${escapeHtml(n)}</div>`).join("");
 
@@ -3716,6 +3805,7 @@ router.get("/reise", async (req: Request, res: Response) => {
       ? `${result.stops.length} stops within ${detourKm} km of the route.`
       : `${result.stops.length} stopp innenfor ${detourKm} km fra ruten.`)}</p>`;
 
+    const stops: ListRow[] = [];
     const items = result.stops.map((s) => {
       // The detour line is the honest one: `label` comes from
       // formatRfbDistanceLabel, which refuses to print a km figure for
@@ -3726,6 +3816,10 @@ router.get("/reise", async (req: Request, res: Response) => {
             ? `${s.detourKm.toFixed(1)} km from the route`
             : `${s.detourKm.toLocaleString("nb-NO", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} km fra ruten`)
         : escapeHtml(en ? "along the route" : "langs ruten");
+      if (newLook) stops.push({
+        id: String(s.id), href: s.url, name: s.name, about: "", verified: false, whenHtml: escapeHtml(`etter ${Math.round(s.alongKm)} km`),
+        placeHtml: `${detour}${s.place ? " · " + escapeHtml(s.place) : ""}`, kinds: [...new Set<string>(s.categories.filter((c: unknown) => typeof c === "string" && c).map((c: string) => catLabel(c, "no")))],
+      });
       return `<li class="reise-item">
   <div class="reise-along">${escapeHtml(en ? `after ${Math.round(s.alongKm)} km` : `etter ${Math.round(s.alongKm)} km`)}</div>
   <div class="reise-name"><a href="${escapeHtml(s.url)}">${escapeHtml(s.name)}</a></div>
@@ -3753,6 +3847,8 @@ router.get("/reise", async (req: Request, res: Response) => {
       : "";
 
     body = `${notes}${meta}${result.stops.length ? `<ul class="reise-list">${items}</ul>` : ""}${empty}${approx}`;
+    const at = (p: { lat: number; lng: number }): [number, number] => [Number(p.lat.toFixed(3)), Number(p.lng.toFixed(3))];
+    parts = { stops, beforeHtml: notes + meta, emptyHtml: empty, afterHtml: approx, ...(result.from && result.to ? { way: [at(result.from), at(result.to)] } : {}) };
   }
 
   const content = `
@@ -3763,10 +3859,10 @@ router.get("/reise", async (req: Request, res: Response) => {
 <section class="wrap">${body}</section>`;
 
   res.setHeader("Content-Type", "text/html; charset=utf-8");
-  res.send(shell(title, desc, content, {
+  res.send(shell(title, desc, newLook ? renderReiseV2({ words: sideWords(), heading: `${from} → ${to}`, form: formValues, ...parts }) : content, {
     canonical: `${BASE_URL}${localizedPath("/reise", lang)}`,
     pathForAlternate: "/reise",
-    extraCss: REISE_CSS,
+    ...look,
     lang,
     // See the header comment: unbounded from/to combinations are exactly the
     // scaled-template pattern Google penalises. Fase 8's hand-written corridor
@@ -4417,7 +4513,7 @@ function sendFlagOffNotFound(res: Response, lang: Lang, path: string): void {
           <h1 style="font-size:1.8rem;margin-bottom:12px;">${en ? "Page not found" : "Fant ikke siden"}</h1>
           <p style="color:var(--g500);"><a href="${localizedPath("/", lang)}">${escapeHtml(t(lang, "nav.back_home"))}</a></p>
         </div>`,
-    { robots: "noindex, follow", lang, canonical: `${BASE_URL}${localizedPath(path, lang)}` },
+    { robots: "noindex, follow", lang, canonical: `${BASE_URL}${localizedPath(path, lang)}`, side: { kind: "tomt" } },
   ));
 }
 
@@ -4896,7 +4992,19 @@ router.get("/kategori", (req: Request, res: Response) => {
       })),
     };
 
-    const content = `
+    const newLook = isRfbListerV2Enabled() && lang === "no";
+    const content = newLook ? renderRfbListeV2({
+      ...listPageWords(),
+      crumbs: [listHome()],
+      here: "Salgskanaler",
+      headingHtml: escapeHtml(h1),
+      lines: [escapeHtml(lede)],
+      rows: [],
+      beforeHtml: `<ul class="li2-kanaler">${ordered.map((slug) => {
+        const n = counts[slug] || 0;
+        return `<li><a href="${localizedPath("/kategori/" + slug, lang)}"><b>${escapeHtml(SALGSKANAL_CATEGORY_NAMES[slug])}</b> <span>${escapeHtml(SALGSKANAL_DISPLAY[slug].introNo)}</span> <small>${n} produsent${n === 1 ? "" : "er"}</small></a></li>`;
+      }).join("")}</ul>`,
+    }) : `
     <section class="sk-hero">
       <div class="container">
         <h1>${escapeHtml(h1)}</h1>
@@ -4909,9 +5017,10 @@ router.get("/kategori", (req: Request, res: Response) => {
     res.send(shell(title, desc, content, {
       canonical: BASE_URL + localizedPath("/kategori", lang),
       jsonLd,
-      extraCss: SALGSKANAL_CSS,
+      extraCss: newLook ? rfbListerV2Css() : SALGSKANAL_CSS,
       lang,
       pathForAlternate: "/kategori",
+      ...(newLook ? { preloads: nyeForsiderPreloads() } : {}),
     }));
   } catch (err) {
     console.error("SEO /kategori error:", err);
@@ -4942,6 +5051,7 @@ router.get("/kategori/:slug", (req: Request, res: Response) => {
         // escaping (seo.ts's own `canonicalUrl` usage) — round-1 independent review
         // (fresh context) caught a reflected-XSS sink here before this shipped.
         canonical: BASE_URL + localizedPath("/kategori/" + encodeURIComponent(slug), lang),
+        side: { kind: "tomt" },
       },
     ));
   }
@@ -4959,12 +5069,14 @@ router.get("/kategori/:slug", (req: Request, res: Response) => {
       : `${n} produsent${n === 1 ? "" : "er"}`;
 
     applyPublishedTranslations(members, lang);
-    const cards = members.map((a: any) => producerCard(a, undefined, lang)).join("");
+    const newLook = isRfbListerV2Enabled() && lang === "no";
+    const cards = newLook ? "" : members.map((a: any) => producerCard(a, undefined, lang)).join("");
+    const emptyText = lang === "en"
+      ? "No producers listed here yet — this page fills in automatically as producers mention this channel in their profile."
+      : "Ingen produsenter her ennå — siden fylles automatisk etter hvert som produsenter nevner denne kanalen i profilen sin.";
     const body = members.length > 0
       ? `<div class="sk-grid">${cards}</div>`
-      : `<div class="sk-empty"><p>${lang === "en"
-          ? "No producers listed here yet — this page fills in automatically as producers mention this channel in their profile."
-          : "Ingen produsenter her ennå — siden fylles automatisk etter hvert som produsenter nevner denne kanalen i profilen sin."}</p></div>`;
+      : `<div class="sk-empty"><p>${emptyText}</p></div>`;
 
     const title = `${name} — ${countLabel} | ${getConfig().display_name}`;
     const metaDesc = `${intro} ${countLabel}.`;
@@ -4988,7 +5100,16 @@ router.get("/kategori/:slug", (req: Request, res: Response) => {
     };
 
     const crumbLabel = lang === "en" ? "Sales channels" : "Salgskanaler";
-    const content = `
+    const content = newLook ? renderRfbListeV2({
+      ...listPageWords(),
+      crumbs: [listHome(), { name: crumbLabel, href: localizedPath("/kategori", lang) }],
+      here: name,
+      headingHtml: escapeHtml(name),
+      lines: [escapeHtml(intro), escapeHtml(countLabel)],
+      rows: members.map(listRow),
+      emptyHtml: `<p>${emptyText}</p>`,
+      wholeArea: true,
+    }) : `
     <div class="sk-crumbs"><a href="${localizedPath("/kategori", lang)}">${escapeHtml(crumbLabel)}</a> › ${escapeHtml(name)}</div>
     <section class="sk-hero">
       <div class="container">
@@ -5015,9 +5136,10 @@ router.get("/kategori/:slug", (req: Request, res: Response) => {
     res.send(shell(title, metaDesc, content, {
       canonical: BASE_URL + localizedPath("/kategori/" + slug, lang),
       jsonLd: [jsonLd, breadcrumbJsonLd],
-      extraCss: SALGSKANAL_CSS,
+      extraCss: newLook ? rfbListerV2Css() : SALGSKANAL_CSS,
       lang,
       pathForAlternate: "/kategori/" + slug,
+      ...(newLook ? { preloads: nyeForsiderPreloads() } : {}),
     }));
   } catch (err) {
     console.error("SEO /kategori/:slug error:", err);
@@ -5185,8 +5307,20 @@ router.get("/mat/:kategori/:sted", (req: Request, res: Response, next: any) => {
     if (faqJsonLd) jsonLd.push(faqJsonLd);
 
     const placeHtml = `<span translate="no">${escapeHtml(placeName)}</span>`;
-    const cards = producers.map((a: any) => producerCard(a, undefined, lang)).join("");
-    const content = `
+    const newLook = isRfbListerV2Enabled();
+    const cards = newLook ? "" : producers.map((a: any) => producerCard(a, undefined, lang)).join("");
+    const content = newLook ? renderRfbListeV2({
+      ...listPageWords(),
+      crumbs: [listHome(), { name: placeName, href: `/${placeSlug}` }],
+      here: category.label,
+      headingHtml: `${escapeHtml(category.label)} fra lokale produsenter i <em translate="no">${escapeHtml(placeName)}</em>`,
+      lines: [escapeHtml(answerFirst)],
+      rows: producers.map(listRow),
+      afterHtml: `<p class="li2-videre"><a href="/${placeSlug}">Alle lokale produsenter i ${placeHtml}</a></p>`,
+      faqHtml: faqSectionHtml,
+      wholeArea: true,
+      food: category.key,
+    }) : `
     <section class="city-hero">
       <div class="container">
         <div class="bc" style="padding:0 0 12px;"><a href="/">${escapeHtml(t(lang, "nav.home"))}</a><span>/</span><a href="/${placeSlug}">${escapeHtml(placeName)}</a><span>/</span>${escapeHtml(category.label)}</div>
@@ -5207,10 +5341,11 @@ router.get("/mat/:kategori/:sted", (req: Request, res: Response, next: any) => {
     res.send(shell(title, metaDesc, content, {
       canonical: url,
       jsonLd,
-      extraCss: CITY_CSS + MAT_LANDING_CSS + (faqSectionHtml ? FAQ_SECTION_CSS : ""),
+      extraCss: newLook ? rfbListerV2Css() : CITY_CSS + MAT_LANDING_CSS + (faqSectionHtml ? FAQ_SECTION_CSS : ""),
       lang,
       pathForAlternate: path,
       noEnglish: true,
+      ...(newLook ? { preloads: nyeForsiderPreloads() } : {}),
     }));
   } catch (err) {
     console.error(`SEO /mat/${catSlug}/${placeSlug} error:`, err);
@@ -5247,12 +5382,14 @@ router.get("/verifisert-av-eier", (req: Request, res: Response) => {
       : "Produsenter der eieren selv har krevd og bekreftet profilen.";
 
     applyPublishedTranslations(members, lang);
-    const cards = members.map((a: any) => producerCard(a, undefined, lang)).join("");
+    const newLook = isRfbListerV2Enabled() && lang === "no";
+    const cards = newLook ? "" : members.map((a: any) => producerCard(a, undefined, lang)).join("");
+    const emptyText = lang === "en"
+      ? "No verified-by-owner producers yet — this page fills in automatically as producers claim and confirm their profile."
+      : "Ingen verifisert-av-eier-produsenter ennå — siden fylles automatisk etter hvert som produsenter krever og bekrefter profilen sin.";
     const body = members.length > 0
       ? `<div class="sk-grid">${cards}</div>`
-      : `<div class="sk-empty"><p>${lang === "en"
-          ? "No verified-by-owner producers yet — this page fills in automatically as producers claim and confirm their profile."
-          : "Ingen verifisert-av-eier-produsenter ennå — siden fylles automatisk etter hvert som produsenter krever og bekrefter profilen sin."}</p></div>`;
+      : `<div class="sk-empty"><p>${emptyText}</p></div>`;
 
     const title = `${h1} — ${countLabel} | ${getConfig().display_name}`;
     const metaDesc = `${lede} ${countLabel}.`;
@@ -5276,7 +5413,16 @@ router.get("/verifisert-av-eier", (req: Request, res: Response) => {
     };
 
     const crumbLabel = lang === "en" ? "Home" : "Forsiden";
-    const content = `
+    const content = newLook ? renderRfbListeV2({
+      ...listPageWords(),
+      crumbs: [listHome()],
+      here: h1,
+      headingHtml: escapeHtml(h1),
+      lines: [escapeHtml(lede), escapeHtml(countLabel)],
+      rows: members.map(listRow),
+      emptyHtml: `<p>${emptyText}</p>`,
+      wholeArea: true,
+    }) : `
     <div class="sk-crumbs"><a href="${localizedPath("/", lang)}">${escapeHtml(crumbLabel)}</a> › ${escapeHtml(h1)}</div>
     <section class="sk-hero">
       <div class="container">
@@ -5290,9 +5436,10 @@ router.get("/verifisert-av-eier", (req: Request, res: Response) => {
     res.send(shell(title, metaDesc, content, {
       canonical: BASE_URL + localizedPath("/verifisert-av-eier", lang),
       jsonLd,
-      extraCss: SALGSKANAL_CSS,
+      extraCss: newLook ? rfbListerV2Css() : SALGSKANAL_CSS,
       lang,
       pathForAlternate: "/verifisert-av-eier",
+      ...(newLook ? { preloads: nyeForsiderPreloads() } : {}),
     }));
   } catch (err) {
     console.error("SEO /verifisert-av-eier error:", err);
@@ -5417,6 +5564,7 @@ router.get("/:city", (req: Request, res: Response, next: any) => {
           // HTML-attribute escaping — round-1 independent review (fresh context) caught a
           // reflected-XSS sink here before this shipped.
           canonical: BASE_URL + localizedPath("/" + encodeURIComponent(citySlug), lang),
+          side: { kind: "tomt" },
         }
       ));
     }
@@ -5430,7 +5578,8 @@ router.get("/:city", (req: Request, res: Response, next: any) => {
     // a page view by the analytics middleware.
 
     applyPublishedTranslations(cityAgents, lang);
-    const producerCards = cityAgents.map((a: any) => producerCard(a, undefined, lang)).join("");
+    const newLook = isRfbListerV2Enabled() && lang === "no";
+    const producerCards = newLook ? "" : cityAgents.map((a: any) => producerCard(a, undefined, lang)).join("");
 
     // City-specific context paragraph (SEO: gives Google unique content per city
     // instead of a template-only page). All values are computed from the live
@@ -5533,7 +5682,16 @@ router.get("/:city", (req: Request, res: Response, next: any) => {
         ? `${cityAgents.length} lokale ${getConfig().domain_dictionary.entity_plural_long} i kommunene i ${placeHtml}.`
         : `${cityAgents.length} lokale ${getConfig().domain_dictionary.entity_plural_long} i ${placeHtml}-omr\u00e5det.`);
 
-    const content = `
+    const content = newLook ? renderRfbListeV2({
+      ...listPageWords(),
+      crumbs: [listHome()],
+      here: String(cityName),
+      headingHtml: `Lokal mat i <em translate="no">${escapeHtml(cityName)}</em>`,
+      lines: [countLine, escapeHtml(contextPara)],
+      rows: cityAgents.map(listRow),
+      faqHtml: faqSectionHtml,
+      wholeArea: true,
+    }) : `
     <section class="city-hero">
       <div class="container">
         <div class="bc" style="padding:0 0 12px;"><a href="${localizedPath("/", lang)}">${escapeHtml(t(lang, "nav.home"))}</a><span>/</span>${escapeHtml(cityName)}</div>
@@ -5551,7 +5709,7 @@ router.get("/:city", (req: Request, res: Response, next: any) => {
       t(lang, "city.title", { city: cityName }),
       t(lang, "city.description", { count: cityAgents.length, city: cityName }),
       content,
-      { canonical: cityCanonicalUrl, jsonLd: jsonLdItems, extraCss: CITY_CSS + (faqSectionHtml ? FAQ_SECTION_CSS : ""), lang, pathForAlternate: "/" + citySlug }
+      { canonical: cityCanonicalUrl, jsonLd: jsonLdItems, extraCss: newLook ? rfbListerV2Css() : CITY_CSS + (faqSectionHtml ? FAQ_SECTION_CSS : ""), lang, pathForAlternate: "/" + citySlug, ...(newLook ? { preloads: nyeForsiderPreloads() } : {}) }
     ));
   } catch (err) {
     console.error(`SEO /${citySlug} error:`, err);
@@ -6666,7 +6824,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
             <p style="color:var(--g500);max-width:640px;margin:0 auto 28px;">${en ? "The producer has paused this profile for now." : "Produsenten har satt profilen på pause en periode."}</p>
             <a href="${localizedPath("/sok", lang)}" class="city-pill">${en ? "Find other producers →" : "Finn andre produsenter →"}</a>
           </div>`,
-          { lang, robots: "noindex", canonical: `${BASE_URL}${localizedPath("/produsent/" + slug, lang)}`, pathForAlternate: `/produsent/${encodeURIComponent(slug)}` },
+          { lang, robots: "noindex", canonical: `${BASE_URL}${localizedPath("/produsent/" + slug, lang)}`, pathForAlternate: `/produsent/${encodeURIComponent(slug)}`, side: { kind: "tomt", own: true } },
         ));
       }
     }
@@ -6774,6 +6932,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
           // canonical URL. encodeURIComponent: same reflected-XSS sink as pathForAlternate
           // above.
           canonical: BASE_URL + localizedPath("/produsent/" + encodeURIComponent(slug), lang),
+          side: { kind: "tomt", perhaps: match.suggestions.map((a: any) => ({ id: String(a.id), href: localizedPath("/produsent/" + slugify(a.name), "no"), name: String(a.name || ""), place: String(a.city || a.location?.city || "") })) },
         }
       ));
     }
@@ -7270,6 +7429,14 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
         }));
       }
 
+      const umbNoMembersHtml = `<div class="umb-empty">Ingen produsenter er ennå koblet til ${escapeHtml(agent.name)}. Hvis du er produsent og selger gjennom denne paraplyen, kan du opprette en tilknytning fra din profilside.</div>`;
+      const umbVenuesHtml = venuesList.length ? `
+        <div class="card">
+          <div class="card-head"><span>&#128205;</span><h3>Markedsplasser</h3></div>
+          <div class="card-body"><ul>${venuesList.slice(0, 50).map((v: any) =>
+            `<li>${escapeHtml(typeof v === "string" ? v : (v.name || ""))}${typeof v === "object" && v.city ? ` — ${escapeHtml(v.city)}` : ""}</li>`
+          ).join("")}</ul></div>
+        </div>` : "";
       const umbContent = `
     <div class="bc"><a href="${localizedPath("/", lang)}">${escapeHtml(t(lang, "nav.home"))}</a><span>/</span>${escapeHtml(agent.name)}</div>
 
@@ -7292,17 +7459,11 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
         <div class="card">
           <div class="card-head"><span>&#128101;</span><h3>${escapeHtml(sectionLabel)}${umbrellaChildren.length ? ` (${umbrellaChildren.length})` : ""}</h3></div>
           <div class="card-body">
-            ${memberGridHtml ? `<div class="umb-member-grid">${memberGridHtml}</div>` : `<div class="umb-empty">Ingen produsenter er ennå koblet til ${escapeHtml(agent.name)}. Hvis du er produsent og selger gjennom denne paraplyen, kan du opprette en tilknytning fra din profilside.</div>`}
+            ${memberGridHtml ? `<div class="umb-member-grid">${memberGridHtml}</div>` : umbNoMembersHtml}
           </div>
         </div>` : ""}
 
-        ${venuesList.length ? `
-        <div class="card">
-          <div class="card-head"><span>&#128205;</span><h3>Markedsplasser</h3></div>
-          <div class="card-body"><ul>${venuesList.slice(0, 50).map((v: any) =>
-            `<li>${escapeHtml(typeof v === "string" ? v : (v.name || ""))}${typeof v === "object" && v.city ? ` — ${escapeHtml(v.city)}` : ""}</li>`
-          ).join("")}</ul></div>
-        </div>` : ""}
+        ${umbVenuesHtml}
       </div>
     </div>`;
 
@@ -7314,13 +7475,27 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
       // so a noindex umbrella is never listed there. null (query failed) =
       // fail-open, indexable as before.
       const umbIsEmpty = umbrellaHasContent(umbDb, agent.id) === false;
+      const newLook = isRfbSiderV2Enabled() && lang === "no";
+      const umbPage = newLook ? renderNettverkV2({
+        words: sideWords(), kind: umbTypeBadge, heading: String(agent.name || ""), lede: aboutText || "Beskrivelse av denne paraplyen blir lagt til snart.",
+        ...(umbParentJsonLd ? { parent: { name: umbParentJsonLd.name, href: localizedPath("/produsent/" + umbParentJsonLd.slug, lang) } } : {}),
+        beforeHtml: umbContactHtml + bmEventsHtml,
+        listHeading: sectionLabel ? `${sectionLabel}${umbrellaChildren.length ? ` (${umbrellaChildren.length})` : ""}` : undefined,
+        rows: umbrellaChildren.map((m) => ({
+          id: String(m.producer_id), href: localizedPath("/produsent/" + m.producer_slug, lang), name: m.producer_name, about: "", kinds: [], verified: false,
+          placeHtml: [escapeHtml(m.city || ""), m.umbrella_type && m.member_count ? `${m.member_count} ${m.umbrella_type === "venue" ? "produsenter" : "markedsplasser"}` : ""].filter(Boolean).join(" · "),
+        })),
+        emptyHtml: sectionLabel ? umbNoMembersHtml : undefined,
+        afterHtml: umbVenuesHtml,
+      }) : umbContent;
       return res.send(shell(
         `${agent.name} — ${getConfig().display_name}`,
         aboutText || `${umbTypeBadge} på rettfrabonden.com med ${umbrellaChildren.length} medlemsprodusenter`,
         // S-A4: the hidden trap link, only while the switch is on.
-        umbContent + (emailView === null ? "" : emailTrapLinkFor("rfb")),
+        umbPage + (emailView === null ? "" : emailTrapLinkFor("rfb")),
         {
-          extraCss: PROFILE_CSS,
+          extraCss: newLook ? nettverkV2Css() : PROFILE_CSS,
+          ...(newLook ? { preloads: nyeForsiderPreloads() } : {}),
           lang,
           canonical: `${BASE_URL}${localizedPath("/produsent/" + slug, lang)}`,
           ...(umbIsEmpty ? { robots: "noindex" } : {}),
@@ -7377,7 +7552,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
     // is fire-and-forget and never blocks navigation, so these links keep
     // working identically with JS disabled or if the beacon call fails.
     if (isDisplayablePhone(k.phone)) contactItems.push(`<div class="ct-item"><div class="ct-icon">&#128222;</div><div><div class="ct-label">${escapeHtml(t(lang, "producer.phone"))}</div><div class="ct-val"><a href="tel:${k.phone.replace(/\s+/g, "")}" data-track-kind="phone">${escapeHtml(k.phone)}</a></div></div></div>`);
-    if (shownEmail) contactItems.push(`<div class="ct-item"><div class="ct-icon">&#9993;</div><div><div class="ct-label">${escapeHtml(t(lang, "producer.email"))}</div><div class="ct-val"><a href="mailto:${shownEmail}" data-track-kind="email">${escapeHtml(shownEmail)}</a></div></div></div>`);
+    if (shownEmail) contactItems.push(`<div class="ct-item"><div class="ct-icon">&#9993;</div><div><div class="ct-label">${escapeHtml(t(lang, "producer.email"))}</div><div class="ct-val"><a href="mailto:${escapeHtml(shownEmail)}" data-track-kind="email">${escapeHtml(shownEmail)}</a></div></div></div>`);
     else if (emailView === "reveal") contactItems.push(rfbEmailRevealItem(slug, lang));
     else if (contactFormShown) contactItems.push(rfbContactFormItem(slug, lang));
     // Website now routes through the counting redirect (GET /ut/:agentId/website,
@@ -8017,6 +8192,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
       mcp: { en: "MCP", no: "MCP", icon: "&#128268;" },
     };
     let activityHtml = "";
+    let activityBodyHtml = "";
     try {
       const activity = getProfileActivity(getDb(), agent.id, `/produsent/${slug}`);
       const showCounts = publicCountsOn;
@@ -8048,9 +8224,10 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
              }).join("")}</div>`
           : "";
 
+        activityBodyHtml = `${statsHtml}${termsHtml}${badgesHtml}`;
         activityHtml = `<div class="card">
           <div class="card-head"><span>&#128200;</span><h3>${lang === "en" ? "Activity" : "Aktivitet"}</h3></div>
-          <div class="card-body">${statsHtml}${termsHtml}${badgesHtml}</div>
+          <div class="card-body">${activityBodyHtml}</div>
         </div>`;
       }
     } catch (e) {
@@ -8080,169 +8257,50 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
       }
     }
 
-    const content = `
-    <div class="bc"><a href="${localizedPath("/", lang)}">${escapeHtml(t(lang, "nav.home"))}</a>${cityName ? `<span>/</span><a href="${localizedPath("/" + slugify(cityName), lang)}">${escapeHtml(cityName)}</a>` : ""}<span>/</span>${escapeHtml(agent.name)}</div>
-
-    ${heroClaimHtml}
-
-    <div class="pf-header">
-      <div class="pf-hero">
-        <div class="pf-badges">${badges.join("")}</div>
-        ${debioApprovalHtml}
-        ${updatedAtDate ? `<p class="profile-meta"><time datetime="${updatedAtDate.toISOString()}" class="updated-at">${escapeHtml(t(lang, "producer.updated_prefix"))} ${escapeHtml(formatUpdatedPretty(updatedAtDate, lang))}</time></p>` : ""}
-        <h1 class="pf-name" translate="no">${escapeHtml(agent.name)}</h1>
-        ${cityName ? `<div class="pf-loc">&#128205; ${escapeHtml(formatAddressLine(k.address || cityName, k.postalCode, k.address ? cityName : undefined))}</div>` : ""}
-        ${answerFirstOpening ? `<p class="pf-answer">${escapeHtml(answerFirstOpening)}</p>` : ""}
-        ${(() => {
-          const desc = displayDescription;
-          const about = displayAbout;
-          const descNb = descriptionIsNb ? ' lang="nb"' : "";
-          const aboutNb = aboutIsNb ? ' lang="nb"' : "";
-          if (!desc && !about) return "";
-          // If only one exists, use it
-          if (!desc) return `<p class="pf-desc"${aboutNb}>${escapeHtml(about)}</p>`;
-          if (!about) return `<p class="pf-desc"${descNb}>${escapeHtml(desc)}</p>`;
-          // If they're the same text, just show one
-          if (desc === about || about.length < 20) return `<p class="pf-desc"${descNb}>${escapeHtml(desc)}</p>`;
-          // Both exist and differ — pick the most informative as primary,
-          // show the other as supplementary if it adds unique context
-          const descIsPrimary = desc.length >= about.length;
-          const primary = descIsPrimary ? desc : about;
-          const secondary = descIsPrimary ? about : desc;
-          const primaryNb = descIsPrimary ? descNb : aboutNb;
-          const secondaryNb = descIsPrimary ? aboutNb : descNb;
-          const primaryLower = primary.toLowerCase();
-          const secondaryAddsInfo = !primaryLower.includes(secondary.substring(0, Math.min(30, secondary.length)).toLowerCase());
-          if (secondaryAddsInfo && secondary.length > 30) {
-            return `<p class="pf-desc"${primaryNb}>${escapeHtml(primary)}</p><p class="pf-desc-extra"${secondaryNb}>${escapeHtml(secondary)}</p>`;
-          }
-          return `<p class="pf-desc"${primaryNb}>${escapeHtml(primary)}</p>`;
-        })()}
-        ${lang !== "no" && (descriptionIsNb || aboutIsNb) ? `<div style="display:inline-block;margin-top:10px;padding:4px 10px;background:#f8f8f4;border:1px solid #e8e8e0;border-radius:6px;font-size:11px;color:#666;" title="${escapeHtml(t(lang, "common.translate_note"))}">\u{1F1F3}\u{1F1F4} ${escapeHtml(t(lang, "common.from_norwegian"))}</div>` : ""}
-        <div class="pf-stats">
-          ${profileRating ? `<div class="pf-stat"><div class="pf-stat-icon r">&#11088;</div><div><strong>${escapeHtml(profileRating.score)} / 5</strong><small>${escapeHtml(profileRating.attribution)}</small></div></div>` : ""}
+    // The pieces both looks of the page are put together of (the new one: rfb-profil-v2.ts, behind
+    // RFB_PROFIL_V2_ENABLED, Norwegian only). Each fact and each choice of the owner's is worked out once, above.
+    const description = (() => {
+      const desc = displayDescription;
+      const about = displayAbout;
+      const only = (text: string, nb: boolean) => ({ primary: text, primaryNb: nb, secondary: null as string | null, secondaryNb: false });
+      if (!desc && !about) return null;
+      // If only one exists, use it
+      if (!desc) return only(about, aboutIsNb);
+      if (!about) return only(desc, descriptionIsNb);
+      // If they're the same text, just show one
+      if (desc === about || about.length < 20) return only(desc, descriptionIsNb);
+      // Both exist and differ — pick the most informative as primary,
+      // show the other as supplementary if it adds unique context
+      const descIsPrimary = desc.length >= about.length;
+      const primary = descIsPrimary ? desc : about;
+      const secondary = descIsPrimary ? about : desc;
+      const secondaryAddsInfo = !primary.toLowerCase().includes(secondary.substring(0, Math.min(30, secondary.length)).toLowerCase());
+      return {
+        primary, primaryNb: descIsPrimary ? descriptionIsNb : aboutIsNb,
+        secondary: secondaryAddsInfo && secondary.length > 30 ? secondary : null, secondaryNb: descIsPrimary ? aboutIsNb : descriptionIsNb,
+      };
+    })();
+    const nbAttr = (nb: boolean) => (nb ? ' lang="nb"' : "");
+    const descriptionHtml = !description ? "" : `<p class="pf-desc"${nbAttr(description.primaryNb)}>${escapeHtml(description.primary)}</p>`
+      + (description.secondary ? `<p class="pf-desc-extra"${nbAttr(description.secondaryNb)}>${escapeHtml(description.secondary)}</p>` : "");
+    const statTilesHtml = `${profileRating ? `<div class="pf-stat"><div class="pf-stat-icon r">&#11088;</div><div><strong>${escapeHtml(profileRating.score)} / 5</strong><small>${escapeHtml(profileRating.attribution)}</small></div></div>` : ""}
           ${!publicCountsOn ? "" : `<div class="pf-stat" data-stat="human" title="${lang === "en" ? "Page views from humans" : "Sidevisninger fra mennesker"}"><div class="pf-stat-icon h">&#127760;</div><div><strong data-fill="human">0</strong><small>${lang === "en" ? "Page views" : "Sidevisninger"}<br><span class="pf-stat-meta">${lang === "en" ? "humans" : "mennesker"}</span></small></div></div>
           <div class="pf-stat" data-stat="ai" title="${lang === "en" ? `Every profile has this statistic. It shows that your information is being found by people searching via ChatGPT, Claude and similar AI services` : `Alle profiler har denne statistikken. Den viser at informasjonen din blir funnet av mennesker som søker via ChatGPT, Claude og lignende AI-tjenester`}"><div class="pf-stat-icon a">&#129302;</div><div><strong data-fill="ai">0</strong><small>${lang === "en" ? "Page views" : "Sidevisninger"}<br><span class="pf-stat-meta">${lang === "en" ? "AI agents" : "AI-agenter"}</span></small></div></div>
           <div class="pf-stat" data-stat="aiDeliveries" title="${lang === "en" ? `Number of times this profile was among the results an AI assistant such as ChatGPT or Claude fetched for someone who asked (a search, a place, a category, the profile page, MCP or A2A), ${escapeHtml(aiDeliveriesYearPeriodLabel(aiDeliveriesCountingSince(), Date.now(), "en"))}. It does not show how many people saw it.` : `Antall ganger profilen var blant treffene en AI-assistent som ChatGPT eller Claude hentet for noen som spurte (søk, sted, kategori, profilsiden, MCP eller A2A), ${escapeHtml(aiDeliveriesYearPeriodLabel(aiDeliveriesCountingSince(), Date.now(), "nb"))}. Tallet viser ikke hvor mange som så den.`}"><div class="pf-stat-icon a">&#128228;</div><div><strong data-fill="aiDeliveries">0</strong><small>${lang === "en" ? AI_DELIVERIES_LABEL.en : AI_DELIVERIES_LABEL.nb}<br><span class="pf-stat-meta">${lang === "en" ? AI_DELIVERIES_SUBTITLE.en : AI_DELIVERIES_SUBTITLE.nb} &middot; ${escapeHtml(aiDeliveriesYearPeriodLabel(aiDeliveriesCountingSince(), Date.now(), lang === "en" ? "en" : "nb"))}</span></small></div></div>
-          ${aiClicksPfStatFor(agent.id, lang === "en" ? "en" : "nb")}`}
-        </div>
-      </div>
-
-      <div class="ct-card">
-        <h3>${lang === "en" ? "Contact information" : "Kontaktinformasjon"}</h3>
-        ${contactItems.join("") || `<p style="color:var(--g500);font-size:0.88rem;">${lang === "en" ? "No contact info available yet." : "Ingen kontaktinfo tilgjengelig enn\u00e5."}</p>`}
-        <div class="ct-actions">${orderButtonHtml}
-          ${k.website ? `<a href="/ut/${encodeURIComponent(agent.id)}/website" class="btn-p" target="_blank" rel="noopener">&#127760; ${escapeHtml(t(lang, "producer.visit_website"))}</a>` : ""}
-          <a href="${mapsUrl}" class="btn-s" target="_blank" rel="noopener">&#128506; ${escapeHtml(t(lang, "producer.show_on_map"))}</a>
-          <a href="${BASE_URL}/api/marketplace/agents/${agent.id}/vcard" class="btn-s">&#128195; ${escapeHtml(t(lang, "producer.download_vcard"))}</a>
-        </div>
-      </div>
-    </div>
-
-    <div class="pf-content">
-      <div class="pf-main">
-        <!-- dev-request 2026-07-03-agent-profile-conversations-stats slice 2:
-             server-rendered "Aktivitet" panel (aggregated, non-fabricated
-             numbers) — replaces the old client-hydrated raw-conversation
-             list. Sits between Trust score and Produkter per Daniels brief,
-             same slot the old block occupied. -->
-        ${activityHtml}
-
-        ${imagesHtml ? `
-        <div class="card">
-          <div class="card-head"><span>&#128247;</span><h3>Bilder</h3></div>
-          <div class="card-body"><div class="img-grid">${imagesHtml}</div></div>
-        </div>` : ""}
-
-        ${productsHtml ? `
-        <div class="card">
-          <div class="card-head"><span>&#127813;</span><h3>${escapeHtml(t(lang, "producer.products"))} (${productsList.length})</h3></div>
-          <div class="card-body">${productDateLineHtml(productsList, lang)}<div class="prod-grid">${productsHtml}</div></div>
-        </div>` : ""}
-
-        ${affiliationsHtml ? `
-        <div class="card">
-          <div class="card-head"><span>&#129309;</span><h3>${escapeHtml(t(lang, "producer.affiliations"))}</h3></div>
-          <div class="card-body"><div class="aff-grid">${affiliationsHtml}</div></div>
-        </div>` : ""}
-
-        ${seasonHtml ? `
-        <div class="card">
-          <div class="card-head"><span>&#127793;</span><h3>${escapeHtml(t(lang, "producer.season"))}</h3></div>
-          <div class="card-body"><div class="season-grid">${seasonHtml}</div></div>
-        </div>` : ""}
-
-        ${hoursHtml ? `
-        <div class="card">
-          <div class="card-head"><span>&#128339;</span><h3>${escapeHtml(t(lang, "producer.hours"))}</h3></div>
-          <div class="card-body"><div class="hrs-grid">${hoursHtml}</div></div>
-        </div>` : ""}
-
-        ${deliveryHtml ? `
-        <div class="card">
-          <div class="card-head"><span>&#128666;</span><h3>${escapeHtml(t(lang, "producer.delivery_payment"))}</h3></div>
-          <div class="card-body"><div class="del-grid">${deliveryHtml}</div></div>
-        </div>` : ""}
-
-        ${certsHtml ? `
-        <div class="card">
-          <div class="card-head"><span>&#127942;</span><h3>${lang === "en" ? "Certifications" : "Sertifiseringer"}</h3></div>
-          <div class="card-body"><div class="certs-row">${certsHtml}</div></div>
-        </div>` : ""}
-
-        ${linksHtml ? `
-        <div class="card">
-          <div class="card-head"><span>&#128279;</span><h3>Finn oss</h3></div>
-          <div class="card-body"><div class="ext-links">${linksHtml}</div></div>
-        </div>` : ""}
-
-        ${langsHtml ? `
-        <div class="card">
-          <div class="card-head"><span>&#127760;</span><h3>Spr\u00e5k</h3></div>
-          <div class="card-body">${langsHtml}</div>
-        </div>` : ""}
-
-        ${reviewsHtml ? `
-        <div class="card">
-          <div class="card-head"><span>&#128172;</span><h3>${lang === "en" ? "Customer reviews" : "Kundeanmeldelser"}</h3></div>
-          <div class="card-body"><div class="reviews-grid">${reviewsHtml}</div></div>
-        </div>` : ""}
-
-        ${isClaimed ? `<div class="claim-bar" style="padding:16px 20px;font-size:0.95rem;">
+          ${aiClicksPfStatFor(agent.id, lang === "en" ? "en" : "nb")}`}`;
+    const claimBarHtml = isClaimed ? `<div class="claim-bar" style="padding:16px 20px;font-size:0.95rem;">
           <div>
             <h3 style="font-size:0.95rem;">${lang === "en" ? "Are you also an owner?" : "Er du ogs\u00e5 eier?"}</h3>
             <p style="font-size:0.8rem;">${lang === "en" ? "Request access to manage this profile." : "Be om tilgang til \u00e5 administrere denne profilen."}</p>
           </div>
           <a href="/selger?agent=${encodeURIComponent(agent.id)}" class="claim-btn" style="font-size:0.8rem;padding:8px 16px;">${lang === "en" ? "Request access here" : "Be om tilgang her"}</a>
-        </div>` : ""}
-
-        <div class="data-src">
-          <span class="data-dot ${(!meta.dataSource || meta.dataSource === "auto") ? "auto" : "owner"}"></span>
-          ${lang === "en"
+        </div>` : "";
+    const dataSourceText = `${lang === "en"
             ? ((!meta.dataSource || meta.dataSource === "auto") ? "Auto-collected data" : meta.dataSource === "hybrid" ? "Verified by owner" : "Owner-managed")
             : ((!meta.dataSource || meta.dataSource === "auto") ? "Automatisk innhentet data" : meta.dataSource === "hybrid" ? "Verifisert av eier" : "Eierstyrt")
-          }${footerDate ? ` \u2014 ${footerDate.byOwner ? t(lang, "producer.updated_by_owner") : lang === "en" ? "Last updated" : "Sist oppdatert"} ${new Date(footerDate.iso).toLocaleDateString(lang === "en" ? "en-US" : "nb-NO")}` : ""}
-        </div>
-
-        ${meta.disclaimer ? `<p style="margin-top:8px;font-size:0.75rem;color:var(--g500);">${escapeHtml(t(lang, meta.dataSource === "owner" ? "producer.disclaimer_owner" : "producer.disclaimer_public"))}</p>` : ""}
-      </div>
-
-      <div>
-        ${related.length > 0 ? `
-        <div class="card">
-          <div class="card-head"><span>&#127793;</span><h3>${lang === "en" ? `Others in <span translate="no">${escapeHtml(cityName)}</span>` : `Andre i <span translate="no">${escapeHtml(cityName)}</span>`}</h3></div>
-          <div class="card-body"><div class="rel-grid">${relatedHtml}</div></div>
-        </div>` : ""}
-      </div>
-    </div>
-
-    <!-- PR-29 anchor: related-producers sections (above the closing
-         scripts; PR-30 freshness work targets head/body areas elsewhere). -->
-    ${relCitySection}
-    ${relCategorySection}
-    ${faqSectionHtml}
-
-    <script>
+          }${footerDate ? ` \u2014 ${footerDate.byOwner ? t(lang, "producer.updated_by_owner") : lang === "en" ? "Last updated" : "Sist oppdatert"} ${new Date(footerDate.iso).toLocaleDateString(lang === "en" ? "en-US" : "nb-NO")}` : ""}`;
+    const disclaimerText = meta.disclaimer ? t(lang, meta.dataSource === "owner" ? "producer.disclaimer_owner" : "producer.disclaimer_public") : null;
+    const profileScriptHtml = `<script>
       // Per-agent stats hydration. Server keeps the page cacheable; this
       // small fetch personalises the visibility tiles client-side.
       // Fail-quiet: if the API errors or returns 0, the placeholders stay
@@ -8361,6 +8419,190 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
       })();
     </script>`;
 
+    const newLook = isRfbProfilV2Enabled() && lang === "no";
+    let profileOnMap: ReturnType<typeof mapNeighbours> = null;
+    try {
+      if (newLook) profileOnMap = mapNeighbours(agent.id, 9);
+    } catch (e) {
+      console.error(`[seo] /produsent/${slug} map neighbours failed:`, e);
+    }
+    const content = newLook ? renderRfbProfilV2({
+      id: agent.id,
+      name: String(agent.name || ""),
+      city: cityName,
+      crumbs: [{ name: t(lang, "nav.home"), href: "/" }, ...(cityName ? [{ name: cityName, href: "/" + slugify(cityName) }] : [])],
+      addressLine: cityName ? formatAddressLine(k.address || cityName, k.postalCode, k.address ? cityName : undefined) : "",
+      answer: answerFirstOpening,
+      description,
+      badges: badges.filter((b) => !b.includes("badge-c")),
+      kinds: ((agent.categories || []) as unknown[]).filter((c): c is string => typeof c === "string" && !!c).map((c) => ({ label: catLabel(c, lang), href: `/sok?q=${encodeURIComponent([catLabel(c, lang).toLowerCase(), cityName].filter(Boolean).join(" "))}` })),
+      debioApprovalHtml,
+      updated: updatedAtDate ? { iso: updatedAtDate.toISOString(), text: `${t(lang, "producer.updated_prefix")} ${formatUpdatedPretty(updatedAtDate, lang)}` } : null,
+      actions: [
+        ...(isDisplayablePhone(k.phone) ? [{ href: `tel:${k.phone.replace(/\s+/g, "")}`, text: PROFIL_TEKST.ring, detail: String(k.phone), track: "phone" as const }] : []),
+        ...(shownEmail ? [{ href: `mailto:${shownEmail}`, text: PROFIL_TEKST.skriv, track: "email" as const }]
+          : emailView === "reveal" ? [{ href: rfbEmailRevealPath(slug, lang), text: RFB_EMAIL_REVEAL_LABEL[lang], nofollow: true }]
+          : contactFormShown ? [{ href: "#kontaktskjema", text: rfbContactFormCopy(lang).label }] : []),
+        ...(k.website ? [{ href: `/ut/${encodeURIComponent(agent.id)}/website`, text: PROFIL_TEKST.nettside, out: true }] : []),
+        { href: mapsUrl, text: PROFIL_TEKST.veien, out: true },
+      ],
+      orderButtonHtml,
+      contactHeading: "Kontaktinformasjon",
+      contactItems: contactItems.slice(0, -1), // the last is the link to the map, which is a button here
+      noContact: "Ingen kontaktinfo tilgjengelig enn\u00e5.",
+      vcardHref: `${BASE_URL}/api/marketplace/agents/${agent.id}/vcard`,
+      source: dataSourceText,
+      disclaimer: disclaimerText,
+      products: productsHtml ? { count: productsList.length, dateLineHtml: productDateLineHtml(productsList, lang), html: productsHtml } : null,
+      hours: hoursHtml ? { heading: t(lang, "producer.hours"), list: hoursList, html: hoursHtml, today: osloWeekdayAndMinutes(new Date()).day, todayText: t(lang, "producer.today") } : null,
+      activity: activityBodyHtml || publicCountsOn || profileRating
+        ? { heading: "Aktivitet", html: activityBodyHtml, tilesHtml: statTilesHtml.trim(), alone: !activityBodyHtml } : null,
+      parts: [
+        { heading: "Bilder", html: imagesHtml && `<div class="img-grid">${imagesHtml.replace(/ onerror="[^"]*"/g, "")}</div>` },
+        { heading: t(lang, "producer.season"), html: seasonHtml && `<div class="season-grid">${seasonHtml}</div>` },
+        { heading: t(lang, "producer.delivery_payment"), html: deliveryHtml && `<div class="del-grid">${deliveryHtml}</div>` },
+        { heading: "Sertifiseringer", html: certsHtml && `<div class="certs-row">${certsHtml}</div>` },
+        { heading: t(lang, "producer.affiliations"), html: affiliationsHtml && `<div class="aff-grid">${affiliationsHtml}</div>` },
+        { heading: "Finn oss", html: linksHtml && `<div class="ext-links">${linksHtml}</div>` },
+        { heading: "Spr\u00e5k", html: langsHtml },
+        { heading: "Kundeanmeldelser", html: reviewsHtml && `<div class="reviews-grid">${reviewsHtml}</div>` },
+      ].filter((p) => p.html),
+      ownerHtml: heroClaimHtml || claimBarHtml,
+      faqHtml: faqSectionHtml,
+      // «Naboene» are the others nearby; a producer that is not on the map gets the list by place instead.
+      othersHtml: [profileOnMap ? "" : relCitySection, relCategorySection].filter(Boolean),
+      map: profileOnMap,
+      allKinds: Object.keys(CATEGORY_MAP).map((key) => ({ key, label: catLabel(key, lang) })),
+      searchButton: t(lang, "home.search_btn"),
+      groundUrl: groundUrl(),
+      scriptHtml: profileScriptHtml,
+    }) : `
+    <div class="bc"><a href="${localizedPath("/", lang)}">${escapeHtml(t(lang, "nav.home"))}</a>${cityName ? `<span>/</span><a href="${localizedPath("/" + slugify(cityName), lang)}">${escapeHtml(cityName)}</a>` : ""}<span>/</span>${escapeHtml(agent.name)}</div>
+
+    ${heroClaimHtml}
+
+    <div class="pf-header">
+      <div class="pf-hero">
+        <div class="pf-badges">${badges.join("")}</div>
+        ${debioApprovalHtml}
+        ${updatedAtDate ? `<p class="profile-meta"><time datetime="${updatedAtDate.toISOString()}" class="updated-at">${escapeHtml(t(lang, "producer.updated_prefix"))} ${escapeHtml(formatUpdatedPretty(updatedAtDate, lang))}</time></p>` : ""}
+        <h1 class="pf-name" translate="no">${escapeHtml(agent.name)}</h1>
+        ${cityName ? `<div class="pf-loc">&#128205; ${escapeHtml(formatAddressLine(k.address || cityName, k.postalCode, k.address ? cityName : undefined))}</div>` : ""}
+        ${answerFirstOpening ? `<p class="pf-answer">${escapeHtml(answerFirstOpening)}</p>` : ""}
+        ${descriptionHtml}
+        ${lang !== "no" && (descriptionIsNb || aboutIsNb) ? `<div style="display:inline-block;margin-top:10px;padding:4px 10px;background:#f8f8f4;border:1px solid #e8e8e0;border-radius:6px;font-size:11px;color:#666;" title="${escapeHtml(t(lang, "common.translate_note"))}">\u{1F1F3}\u{1F1F4} ${escapeHtml(t(lang, "common.from_norwegian"))}</div>` : ""}
+        <div class="pf-stats">
+          ${statTilesHtml}
+        </div>
+      </div>
+
+      <div class="ct-card">
+        <h3>${lang === "en" ? "Contact information" : "Kontaktinformasjon"}</h3>
+        ${contactItems.join("") || `<p style="color:var(--g500);font-size:0.88rem;">${lang === "en" ? "No contact info available yet." : "Ingen kontaktinfo tilgjengelig enn\u00e5."}</p>`}
+        <div class="ct-actions">${orderButtonHtml}
+          ${k.website ? `<a href="/ut/${encodeURIComponent(agent.id)}/website" class="btn-p" target="_blank" rel="noopener">&#127760; ${escapeHtml(t(lang, "producer.visit_website"))}</a>` : ""}
+          <a href="${mapsUrl}" class="btn-s" target="_blank" rel="noopener">&#128506; ${escapeHtml(t(lang, "producer.show_on_map"))}</a>
+          <a href="${BASE_URL}/api/marketplace/agents/${agent.id}/vcard" class="btn-s">&#128195; ${escapeHtml(t(lang, "producer.download_vcard"))}</a>
+        </div>
+      </div>
+    </div>
+
+    <div class="pf-content">
+      <div class="pf-main">
+        <!-- dev-request 2026-07-03-agent-profile-conversations-stats slice 2:
+             server-rendered "Aktivitet" panel (aggregated, non-fabricated
+             numbers) — replaces the old client-hydrated raw-conversation
+             list. Sits between Trust score and Produkter per Daniels brief,
+             same slot the old block occupied. -->
+        ${activityHtml}
+
+        ${imagesHtml ? `
+        <div class="card">
+          <div class="card-head"><span>&#128247;</span><h3>Bilder</h3></div>
+          <div class="card-body"><div class="img-grid">${imagesHtml}</div></div>
+        </div>` : ""}
+
+        ${productsHtml ? `
+        <div class="card">
+          <div class="card-head"><span>&#127813;</span><h3>${escapeHtml(t(lang, "producer.products"))} (${productsList.length})</h3></div>
+          <div class="card-body">${productDateLineHtml(productsList, lang)}<div class="prod-grid">${productsHtml}</div></div>
+        </div>` : ""}
+
+        ${affiliationsHtml ? `
+        <div class="card">
+          <div class="card-head"><span>&#129309;</span><h3>${escapeHtml(t(lang, "producer.affiliations"))}</h3></div>
+          <div class="card-body"><div class="aff-grid">${affiliationsHtml}</div></div>
+        </div>` : ""}
+
+        ${seasonHtml ? `
+        <div class="card">
+          <div class="card-head"><span>&#127793;</span><h3>${escapeHtml(t(lang, "producer.season"))}</h3></div>
+          <div class="card-body"><div class="season-grid">${seasonHtml}</div></div>
+        </div>` : ""}
+
+        ${hoursHtml ? `
+        <div class="card">
+          <div class="card-head"><span>&#128339;</span><h3>${escapeHtml(t(lang, "producer.hours"))}</h3></div>
+          <div class="card-body"><div class="hrs-grid">${hoursHtml}</div></div>
+        </div>` : ""}
+
+        ${deliveryHtml ? `
+        <div class="card">
+          <div class="card-head"><span>&#128666;</span><h3>${escapeHtml(t(lang, "producer.delivery_payment"))}</h3></div>
+          <div class="card-body"><div class="del-grid">${deliveryHtml}</div></div>
+        </div>` : ""}
+
+        ${certsHtml ? `
+        <div class="card">
+          <div class="card-head"><span>&#127942;</span><h3>${lang === "en" ? "Certifications" : "Sertifiseringer"}</h3></div>
+          <div class="card-body"><div class="certs-row">${certsHtml}</div></div>
+        </div>` : ""}
+
+        ${linksHtml ? `
+        <div class="card">
+          <div class="card-head"><span>&#128279;</span><h3>Finn oss</h3></div>
+          <div class="card-body"><div class="ext-links">${linksHtml}</div></div>
+        </div>` : ""}
+
+        ${langsHtml ? `
+        <div class="card">
+          <div class="card-head"><span>&#127760;</span><h3>Spr\u00e5k</h3></div>
+          <div class="card-body">${langsHtml}</div>
+        </div>` : ""}
+
+        ${reviewsHtml ? `
+        <div class="card">
+          <div class="card-head"><span>&#128172;</span><h3>${lang === "en" ? "Customer reviews" : "Kundeanmeldelser"}</h3></div>
+          <div class="card-body"><div class="reviews-grid">${reviewsHtml}</div></div>
+        </div>` : ""}
+
+        ${claimBarHtml}
+
+        <div class="data-src">
+          <span class="data-dot ${(!meta.dataSource || meta.dataSource === "auto") ? "auto" : "owner"}"></span>
+          ${dataSourceText}
+        </div>
+
+        ${disclaimerText ? `<p style="margin-top:8px;font-size:0.75rem;color:var(--g500);">${escapeHtml(disclaimerText)}</p>` : ""}
+      </div>
+
+      <div>
+        ${related.length > 0 ? `
+        <div class="card">
+          <div class="card-head"><span>&#127793;</span><h3>${lang === "en" ? `Others in <span translate="no">${escapeHtml(cityName)}</span>` : `Andre i <span translate="no">${escapeHtml(cityName)}</span>`}</h3></div>
+          <div class="card-body"><div class="rel-grid">${relatedHtml}</div></div>
+        </div>` : ""}
+      </div>
+    </div>
+
+    <!-- PR-29 anchor: related-producers sections (above the closing
+         scripts; PR-30 freshness work targets head/body areas elsewhere). -->
+    ${relCitySection}
+    ${relCategorySection}
+    ${faqSectionHtml}
+
+    ${profileScriptHtml}`;
+
     // dev-request 2026-07-19-en-produsentsider-engelsk-innhold: same
     // primaryCategory expression as the related-producers block above
     // (~line 4418), recomputed here rather than hoisted out of that
@@ -8377,7 +8619,8 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
       pageMetaDescription,
       // S-A4: the hidden trap link, only while the switch is on.
       content + (emailView === null ? "" : emailTrapLinkFor("rfb")),
-      { canonical: `${BASE_URL}${localizedPath("/produsent/" + slug, lang)}`, jsonLd: faqJsonLd ? [jsonLd, faqJsonLd, breadcrumbJsonLd] : [jsonLd, breadcrumbJsonLd], extraCss: PROFILE_CSS + RELATED_PRODUCERS_CSS + (faqSectionHtml ? FAQ_SECTION_CSS : ""), lang, pathForAlternate: "/produsent/" + slug,
+      { canonical: `${BASE_URL}${localizedPath("/produsent/" + slug, lang)}`, jsonLd: faqJsonLd ? [jsonLd, faqJsonLd, breadcrumbJsonLd] : [jsonLd, breadcrumbJsonLd], extraCss: newLook ? rfbProfilV2Css() : PROFILE_CSS + RELATED_PRODUCERS_CSS + (faqSectionHtml ? FAQ_SECTION_CSS : ""), lang, pathForAlternate: "/produsent/" + slug,
+        ...(newLook ? { preloads: nyeForsiderPreloads() } : {}),
         // S2c-2: only set when the owner chose so (byte-identical otherwise).
         ...(ownerNoIndex ? { robots: "noindex" } : {}),
         ...(ownerHidden?.has("english") ? { noEnglish: true } : {}) }
@@ -8423,7 +8666,7 @@ router.get("/produsent/:slug/epost", (req: Request, res: Response, next) => {
       title,
       title,
       `<div class="sec" style="padding:48px 24px 48px;max-width:720px;margin:0 auto;"><h1 style="font-size:1.6rem;margin-bottom:16px;">${escapeHtml(title)}</h1>${body}</div>`,
-      { lang, robots: "noindex, nofollow", canonical: BASE_URL + profilePath, pathForAlternate: `/produsent/${encodeURIComponent(slug)}/epost` },
+      { lang, robots: "noindex, nofollow", canonical: BASE_URL + profilePath, pathForAlternate: `/produsent/${encodeURIComponent(slug)}/epost`, side: { kind: "skjema" } },
     );
     if (!agent || !email) {
       const title = en ? "Not found" : sv ? "Hittades inte" : "Ikke funnet";
@@ -8497,7 +8740,7 @@ router.post("/produsent/:slug/kontakt", (_req: Request, _res: Response, next) =>
     title,
     title,
     `<div class="sec" style="padding:48px 24px 48px;max-width:720px;margin:0 auto;"><h1 style="font-size:1.6rem;margin-bottom:16px;">${escapeHtml(title)}</h1>${body}</div>`,
-    { lang, robots: "noindex, nofollow", canonical: BASE_URL + profilePath, pathForAlternate: `/produsent/${encodeURIComponent(slug)}/kontakt` },
+    { lang, robots: "noindex, nofollow", canonical: BASE_URL + profilePath, pathForAlternate: `/produsent/${encodeURIComponent(slug)}/kontakt`, side: { kind: "skjema" } },
   );
   try {
     let agent = marketplaceRegistry.getAgentBySlugIncludingUmbrellas(slug);

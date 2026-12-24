@@ -14,8 +14,8 @@ export const CURVE = 0.011;
 /** Metres a light floats over the ground. */
 const LIGHT_METRES = 40;
 const DETAIL = {
-  small: { land: [760, 264], sea: [120, 120], mist: [80, 80], defines: { SHADOW_STEPS: 14, SHADOW_GROWTH: "1.38", OCTAVES: 4 } },
-  large: { land: [1500, 520], sea: [220, 220], mist: [160, 160], defines: { SHADOW_STEPS: 26, SHADOW_GROWTH: "1.19", OCTAVES: 5 } },
+  small: { land: [760, 264], near: [250, 250], sea: [120, 120], mist: [80, 80], defines: { SHADOW_STEPS: 14, SHADOW_GROWTH: "1.38", OCTAVES: 4, SHADOW_MORE: 1, FINEST: "vec3(.5, 0., 0.)" } },
+  large: { land: [1500, 520], near: [420, 420], sea: [220, 220], mist: [160, 160], defines: { SHADOW_STEPS: 26, SHADOW_GROWTH: "1.19", OCTAVES: 5, SHADOW_MORE: 6, FINEST: "bumps(vKm * 39. + 5.)" } },
 };
 
 /** One row of a grid, drawn once per row: a few kilobytes instead of a mesh of a million points built in the browser. */
@@ -42,8 +42,9 @@ function seedOf(id) {
 }
 
 export class NorwayMap {
-  /** `terrain` from loadTerrain(), `points` from GET /api/kart/rfb. */
-  constructor(terrain, points, { small }) {
+  /** `terrain` from loadTerrain(), `points` from GET /api/kart/rfb. `near`: naer.js, for a map that can go close to a farm. */
+  constructor(terrain, points, { small, near = null }) {
+    this.nearby = near;
     this.detail = small ? DETAIL.small : DETAIL.large;
     this.terrain = terrain;
     this.scene = new Scene();
@@ -58,13 +59,19 @@ export class NorwayMap {
     const [height, normal, mask] = terrain.textures;
     this.glow = new WebGLRenderTarget(1024, 356, { type: HalfFloatType, depthBuffer: false });
     this.u = {
-      uCam: vector(), uCurve: number(CURVE), uTime: number(0), uFog: number(1), uExposure: number(1),
+      uCam: vector(), uCurve: number(CURVE), uTime: number(0), uFog: number(1), uMist: number(1), uExposure: number(1),
       uRing: { value: [0, 1, 2, 3].map(() => new Vector4()) }, uRingColor: { value: new Color("#ff9d52") },
       uSun: vector(), uSunColor: color(), uSunPower: number(1), uAmbient: color(), uAmbientPower: number(1),
       uZenith: color(), uHorizon: color(), uGlow: color(), uHaze: color(), uStars: number(1), uDisc: number(1), uLights: number(1),
       tHeight: { value: height }, tNormal: { value: normal }, tMask: { value: mask }, tGlow: { value: this.glow.texture },
       uArea: { value: new Vector4(AREA.u0, AREA.u1, AREA.v0, AREA.v1) }, uHeightScale: number(HEIGHT_SCALE),
       uFromScreen: { value: new Matrix4() }, uDip: number(0), uPixels: number(1), uPointMax: number(190),
+      // Close to a farm (verden.js): how close, how flat the land is drawn, how small the lights are.
+      uClose: number(0), uSquash: number(1), uSmall: number(1), uRingWidth: number(0.05), uBeamWidth: number(1),
+      uFarm: { value: new Vector4(0, 0, 0.012, 0) }, uBase: number(0),
+      uNearBox: { value: new Vector3(0, 0, 1) }, uNearOn: number(0), uWideBox: { value: new Vector3(0, 0, 1) }, uWideOn: number(0),
+      tNearH: { value: null }, tNearN: { value: null }, tNearD: { value: null }, tWideH: { value: null }, tWideN: { value: null }, tWideD: { value: null },
+      uScreen: { value: new Vector2(1, 1) }, uDrawn: number(0), uWidth: number(13), // the road of light
       uChange: number(1), uReveal: number(1), uRise: number(0), uBeamHeight: number(0.55), uBeamPower: number(0.85),
     };
     this.setMood("dawn");
@@ -73,9 +80,9 @@ export class NorwayMap {
   }
 
   #material(vertexShader, fragmentShader, options = {}) {
-    const { uniforms = {}, ...rest } = options;
+    const { uniforms = {}, defines = {}, ...rest } = options;
     return new ShaderMaterial({
-      uniforms: { ...this.u, ...uniforms }, defines: this.detail.defines,
+      uniforms: { ...this.u, ...uniforms }, defines: { ...this.detail.defines, ...defines },
       vertexShader: glsl.COMMON + glsl.MAPS + vertexShader,
       fragmentShader: `precision highp float;${glsl.COMMON}${glsl.NOISE}${glsl.SKY}${glsl.TONE}${glsl.MAPS}${fragmentShader}`,
       ...rest,
@@ -91,16 +98,25 @@ export class NorwayMap {
   }
 
   #addGround() {
-    const { land, sea, mist } = this.detail;
+    const { land, sea, mist, near } = this.detail;
     const size = ([x, y]) => ({ value: new Vector2(x, y) });
     const screen = new BufferGeometry();
     // One triangle that covers the whole picture.
     screen.setAttribute("position", new BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3));
-    this.#add(new Mesh(screen, this.#material(glsl.SKY_VERTEX, glsl.SKY_FRAGMENT, { depthWrite: false, depthTest: false })), -10);
-    this.#add(new Mesh(grid(...sea), this.#material(glsl.SHEET_VERTEX, glsl.SEA_FRAGMENT, {
+    this.#add(new Mesh(screen, this.#material(glsl.SKY_VERTEX, glsl.SKY_FRAGMENT, { depthWrite: false })), -1);
+    const { nearby } = this;
+    const known = nearby ? `\n#define NEAR_GROUND\n${nearby.NEAR}${nearby.CLOSE}` : "";
+    this.#add(new Mesh(grid(...sea), this.#material(glsl.SHEET_VERTEX, known + glsl.SEA_FRAGMENT, {
       side: DoubleSide, uniforms: { uGrid: size(sea), uSize: { value: 80 }, uLevel: { value: 0 } },
-    })), -5);
-    this.#add(new Mesh(grid(...land), this.#material(glsl.LAND_VERTEX, glsl.LAND_FRAGMENT, { side: DoubleSide, uniforms: { uGrid: size(land) } })), 0);
+    })), -2);
+    this.#add(new Mesh(grid(...land), this.#material(glsl.LAND_VERTEX, known + glsl.LAND_FRAGMENT, { side: DoubleSide, uniforms: { uGrid: size(land) } })), -3);
+    if (nearby) {
+      // The nearest first: what lies behind it is then never worked out.
+      const ground = (more) => this.#material(nearby.NEAR + nearby.NEAR_VERTEX, nearby.NEAR + nearby.NEAR_FRAGMENT, { side: DoubleSide, uniforms: { uGrid: size(near) }, ...more });
+      this.close = this.#add(new Mesh(grid(...near), ground({})), -5);
+      this.around = this.#add(new Mesh(grid(...near), ground({ defines: { WIDE: 1 }, transparent: true })), -4); // over the country's own, thinner towards its edge
+      this.close.visible = this.around.visible = false;
+    }
     [[0.018, 0.8], [0.034, 0.55]].forEach(([level, density], i) => {
       this.#add(new Mesh(grid(...mist), this.#material(glsl.SHEET_VERTEX, glsl.MIST_FRAGMENT, {
         side: DoubleSide, transparent: true, depthWrite: false,
@@ -128,6 +144,8 @@ export class NorwayMap {
     g.setAttribute("before", this.before);
     g.setAttribute("after", this.after);
     this.positions = position;
+    this.standing = position.slice();
+    this.lightPosition = g.attributes.position;
     this.#add(new Points(g, this.#material(glsl.LIGHTS_VERTEX, glsl.LIGHTS_FRAGMENT, {
       transparent: true, depthWrite: false, blending: CustomBlending, blendSrc: OneFactor, blendDst: OneMinusSrcAlphaFactor,
     })), 6);
@@ -157,6 +175,95 @@ export class NorwayMap {
     return toScene(u, v, this.terrain.metresAt(m.x, m.y) + metres);
   }
 
+  /** A line of light through these [x, y, z] in the scene; null takes it away. */
+  route(places) {
+    if (this.road) {
+      this.scene.remove(this.road);
+      this.road.geometry.dispose();
+      this.road.material.dispose();
+      this.drawn.splice(this.drawn.indexOf(this.road), 1);
+      this.road = null;
+    }
+    if (!places) return;
+    const n = places.length;
+    const [position, onward, place] = [new Float32Array(n * 6), new Float32Array(n * 6), new Float32Array(n * 4)];
+    const index = [];
+    places.forEach((p, i) => {
+      const q = i < n - 1 ? places[i + 1] : p.map((x, k) => 2 * x - places[i - 1][k]);
+      for (const s of [0, 1]) {
+        position.set(p, (i * 2 + s) * 3);
+        onward.set(q, (i * 2 + s) * 3);
+        place.set([i / (n - 1), s * 2 - 1], (i * 2 + s) * 2);
+      }
+      if (i) index.push(i * 2 - 2, i * 2 - 1, i * 2, i * 2, i * 2 - 1, i * 2 + 1);
+    });
+    const g = new BufferGeometry();
+    g.setAttribute("position", new BufferAttribute(position, 3));
+    g.setAttribute("onward", new BufferAttribute(onward, 3));
+    g.setAttribute("place", new BufferAttribute(place, 2));
+    g.setIndex(index);
+    this.road = this.#add(new Mesh(g, this.#material(glsl.ROUTE_VERTEX, glsl.ROUTE_FRAGMENT, {
+      transparent: true, depthWrite: false, depthTest: false, blending: AdditiveBlending, side: DoubleSide,
+    })), 5);
+    this.u.uDrawn.value = 0;
+  }
+
+  /** Fetches the ground around a place, `wide` or close; it is drawn once its uniform is over 0. Null where there is none, undefined when another place came first. */
+  async openNear(url, lat, lng, wide = false) {
+    this.asked ??= {};
+    const mine = (this.asked[wide] = {});
+    const ground = await this.nearby.loadNear(url, lat, lng, { wide });
+    if (this.asked[wide] === mine) return ground;
+    ground?.textures.forEach((t) => t.dispose());
+    return undefined;
+  }
+  forgetNear(wide) { if (this.asked) this.asked[wide] = null; }
+
+  /** Metres over the sea in the finest ground there is here. */
+  metresIn(u, v) { return this.near?.metresAt(u, v) ?? this.wide?.metresAt(u, v) ?? null; }
+
+  useNear(ground, wide = false) {
+    const [slot, name] = wide ? ["wide", "Wide"] : ["near", "Near"];
+    this[slot]?.textures.forEach((t) => t.dispose());
+    this[slot] = ground;
+    this.u[`u${name}On`].value = 0;
+    ["H", "N", "D"].forEach((k, i) => { this.u[`t${name}${k}`].value = ground?.textures[i] ?? null; }); // never one that is let go
+    if (ground) {
+      this.u[`u${name}Box`].value.set(...ground.box);
+      if (!wide || !this.near) this.u.uBase.value = ground.base;
+    }
+    this.#standLights();
+  }
+
+  /** Puts every light on the finest ground there is where it stands. */
+  #standLights() {
+    const { near, wide } = this;
+    this.positions.set(this.standing);
+    if (near || wide) {
+      this.placed.forEach(({ point, u, v }, i) => {
+        if (!near || near.metresAt(u, v) === null) {
+          const m = wide?.metresAt(u, v) ?? null;
+          if (m !== null) this.positions.set(toScene(u, v, m + 30), i * 3);
+          return;
+        }
+        // Most are known by their town only, rounded to a kilometre: the light goes to the lowest open land close by.
+        let [a, b, best] = [u, v, Infinity];
+        const reach = point.exact ? 0.7 : 2.6;
+        for (let k = 0; k < 220; k++) {
+          const r = reach * Math.sqrt(k / 220), x = u + Math.cos(k * 2.39996) * r, y = v + Math.sin(k * 2.39996) * r;
+          const m = near.metresAt(x, y);
+          if (m === null || near.wetAt(x, y)) continue;
+          const cost = r * 45 + (m - near.base) * 0.9 - near.fieldAt(x, y) * 90;
+          if (cost < best) [a, b, best] = [x, y, cost];
+        }
+        const m = near.metresAt(a, b);
+        if (m !== null) this.positions.set(toScene(a, b, m + 25), i * 3);
+      });
+    }
+    this.lightPosition.needsUpdate = true;
+    for (const o of this.drawn) if (o.geometry.attributes.foot) o.geometry.attributes.foot.needsUpdate = true;
+  }
+
   /** A name in lys.js MOODS, or a mood from mixMoods(). */
   setMood(mood) {
     const m = typeof mood === "string" ? mixMoods(mood, mood, 0) : mood;
@@ -182,7 +289,7 @@ export class NorwayMap {
       const i = this.indexOf.get(id);
       if (i === undefined) continue;
       to[i] = hit;
-      this.shown.array[i] = beams ? 1 : 0;
+      this.shown.array[i] = beams === true || beams?.has?.(id) ? 1 : 0;
       found++;
     }
     for (const attribute of [this.before, this.after, this.shown]) attribute.needsUpdate = true;
@@ -198,6 +305,7 @@ export class NorwayMap {
   toScreen(position, width, height) {
     const p = new Vector3(...position);
     const c = this.camera.position;
+    p.y *= this.u.uSquash.value;
     p.y -= ((p.x - c.x) ** 2 + (p.z - c.z) ** 2) * CURVE;
     p.project(this.camera);
     return { x: (p.x * 0.5 + 0.5) * width, y: (-p.y * 0.5 + 0.5) * height, inFront: p.z < 1 };
@@ -244,7 +352,7 @@ export class NorwayMap {
     u.uFromScreen.value.multiplyMatrices(camera.matrixWorld, camera.projectionMatrixInverse);
     const dip = 2 * Math.sqrt(CURVE * Math.max(camera.position.y, 0));
     u.uDip.value = dip / Math.hypot(1, dip);
-    u.uPixels.value = renderer.getDrawingBufferSize(new Vector2()).y / (2 * Math.tan((camera.fov * Math.PI) / 360));
+    u.uPixels.value = renderer.getDrawingBufferSize(u.uScreen.value).y / (2 * Math.tan((camera.fov * Math.PI) / 360));
   }
 
   /** Draws the picture at `time` seconds. The renderer must not clear by itself (kart.js). */
@@ -252,6 +360,10 @@ export class NorwayMap {
     this.u.uTime.value = time;
     this.#aim(renderer);
     this.beams.visible = this.u.uRise.value > 0;
+    if (this.nearby) {
+      this.close.visible = this.u.uNearOn.value > 0.001 && !!this.near;
+      this.around.visible = this.u.uWideOn.value > 0.001 && !!this.wide;
+    }
     renderer.setRenderTarget(this.glow);
     renderer.clear();
     renderer.render(this.glowScene, this.glowCamera);
@@ -262,6 +374,7 @@ export class NorwayMap {
 
   dispose() {
     for (const o of this.drawn) { o.geometry.dispose(); o.material.dispose(); }
+    for (const ground of [this.near, this.wide]) ground?.textures.forEach((t) => t.dispose());
     for (const t of this.terrain.textures) t.dispose();
     this.glow.dispose();
   }

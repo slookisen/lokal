@@ -567,6 +567,31 @@ primary_region = 'arn'
   RFB_FORSIDE_V3_ENABLED = '1'
   RFB_FOR_PRODUSENTER_V2_ENABLED = '1'
   RFB_FORKLARINGSFILM_ENABLED = '1'
+  # The lights on the map of the front page for buyers open the producer's
+  # card, and «Utforsk kartet» opens the map over the whole window (A2A
+  # dev-request 2026-12-24-rfb-nye-undersider-kart-og-profiler, S1). Not set:
+  # off, and the page is as before; /api/kart/rfb/kort/<id> is a 404. Only
+  # Daniel turns it on, after approving the new words word for word
+  # (routes/rfb-undersider-tekster.test.ts holds the line to that).
+  #   RFB_KARTKORT_ENABLED = '1'
+  # The producers' profiles in the same look, in the land around the farm (the
+  # same dev-request, S2 + S3). Not set: off, and every profile is byte for
+  # byte as before. The same facts, in the HTML without script; /en and /sv
+  # are unchanged. The words need Daniel's approval first, as above.
+  #   RFB_PROFIL_V2_ENABLED = '1'
+
+  # The pages with a list of producers in the same look: /sok, /<sted>,
+  # /kategori, /mat and /verifisert-av-eier (the same dev-request, S4). Not
+  # set: off, and every page is byte for byte as before. /en and /sv are
+  # unchanged. The words need Daniel's approval first, as above.
+  #   RFB_LISTER_V2_ENABLED = '1'
+
+  # The other pages in the same look: the pages one reads, the forms, /reise,
+  # /markedsnettverk and the networks, /samtaler, /selger and the pages for
+  # what is not there (the same dev-request, S5). Not set: off, and every page
+  # is byte for byte as before. /en and /sv are unchanged. The words need
+  # Daniel's approval first, as above.
+  #   RFB_SIDER_V2_ENABLED = '1'
 
 [[mounts]]
   source = 'lokal_data'

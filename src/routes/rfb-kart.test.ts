@@ -21,9 +21,14 @@
  *       raises no counter; scripts and robots stay out of the site's own number.
  *   k7  packed files: a year in the browser, br before gzip before plain, the
  *       right type; a name outside the manifest is a 404.
+ *   k9  the card of a light (A2A dev-request
+ *       2026-12-24-rfb-nye-undersider-kart-og-profiler, AK5): only with its
+ *       own switch, only for a producer with a light; the goods by name, or
+ *       the start of the text; no price, contact detail or organic claim;
+ *       nothing counted.
  *
  * Own :memory: database and loopback server; the geocoder's fetch answers
- * «nothing found». Sets and restores the two switches.
+ * «nothing found». Sets and restores the switches.
  *
  * Exported runRfbKartTests({log}) -> TestSummary; wired into tests/test.ts.
  * Standalone: npx tsx src/routes/rfb-kart.test.ts
@@ -47,7 +52,7 @@ export interface TestSummary {
 
 const CHROME = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const ENV_KEYS = [
-  "RFB_FORSIDE_V3_ENABLED", "RFB_FOR_PRODUSENTER_V2_ENABLED", "RFB_FORSIDE_V2_ENABLED",
+  "RFB_FORSIDE_V3_ENABLED", "RFB_FOR_PRODUSENTER_V2_ENABLED", "RFB_FORSIDE_V2_ENABLED", "RFB_KARTKORT_ENABLED",
   "OWNER_FEATURES_ENFORCE", "OWNER_FEATURES_ALLOWED_SUBJECTS", "DENTAL_DB_PATH", "EXPERIENCES_DB_PATH",
 ];
 
@@ -236,10 +241,105 @@ export async function runRfbKartTests(opts: { log?: boolean } = {}): Promise<Tes
       const hit = (await json("/api/kart/rfb/sok?q=honning+Hamar")).producers.find((x: any) => x.id === id);
       ok(set !== undefined && p === undefined && !!hit && hit.position === null && hit.distance_km === null && !JSON.stringify(hit).includes("60."),
         "k2i: with the owner's choice saved as «only the place», the farm has no light; the search lists it without position and distance", { set, p, hit });
+      setEnv("RFB_KARTKORT_ENABLED", "1");
+      ok((await get(`/api/kart/rfb/kort/${id}`)).status === 404, "k9a: a farm whose owner has turned the light off has no card either");
+      setEnv("RFB_KARTKORT_ENABLED", null);
       enforce.__setEnforceRegistryForTesting(null);
       setEnv("OWNER_FEATURES_ENFORCE", null);
       setEnv("OWNER_FEATURES_ALLOWED_SUBJECTS", null);
       kart.__resetMapPointsForTesting();
+    }
+
+    // ── k9: the card of a light ──
+    {
+      const cardOf = (name: string) => `/api/kart/rfb/kort/${encodeURIComponent(ids.get(name)!)}`;
+      const know = (name: string, about: string, products: unknown[], description = "") => {
+        knowledgeService.upsertKnowledge(ids.get(name)!, { products, about } as any);
+        db.prepare("UPDATE agents SET description = ? WHERE id = ?").run(description, ids.get(name));
+      };
+      ok((await get(cardOf("Søtgården"))).status === 404, "k9b: off: no card");
+      setEnv("RFB_KARTKORT_ENABLED", "1");
+      ok((await get(cardOf("Søtgården"), { Host: "opplevagent.no" })).status === 404, "k9c: nor on another site");
+      setEnv("RFB_FORSIDE_V3_ENABLED", null); setEnv("RFB_FOR_PRODUSENTER_V2_ENABLED", null);
+      ok((await get(cardOf("Søtgården"))).status === 404, "k9d: nor when no page draws the map");
+      setEnv("RFB_FORSIDE_V3_ENABLED", "1");
+      const rows = () => (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>)
+        .map(({ name }) => `${name}:${(db.prepare(`SELECT COUNT(*) AS n FROM "${name}"`).get() as { n: number }).n}`).join();
+      know("Bredgården", "", [{ name: "Lammekjøtt", price: 249 }, { name: "Egg – kr 45" }, "Ringblomstsalve", { name: "lammekjøtt" }, { name: "Økologisk honning", organic: true }, { name: "Ring 912 34 567 for bestilling" }]);
+      const before = rows();
+      const got = await get(cardOf("Bredgården"));
+      const card = JSON.parse(got.body.toString("utf8"));
+      ok(got.status === 200 && JSON.stringify(card.goods.slice(0, 3)) === JSON.stringify(["Lammekjøtt", "Egg", "Ringblomstsalve"]) && card.about === "" && Object.keys(card).join() === "goods,about",
+        "k9e: the goods by name, each once, and nothing else", card);
+      ok(!/249|45|kr|912|økologisk/i.test(got.body.toString("utf8")), "k9f: no price, no phone number, and no organic claim without a valid Debio status", card);
+      ok(got.headers["cache-control"] === "public, max-age=60", "k9g: the browser may keep it for a minute", got.headers["cache-control"]);
+      know("Bredgården", "", Array.from({ length: 30 }, (_, i) => ({ name: `Ost nummer ${"abcdefghijklmnopqrstuvwxyzæøå1"[i]}` })));
+      ok((await json(cardOf("Bredgården"))).goods.length === 8, "k9h: eight at most");
+      const long = "Gården ligger ved vannet og har vært i familien i fem generasjoner. Vi selger det vi dyrker. Og så skriver vi veldig mye mer om alt mulig annet her.";
+      for (const [text, want] of [
+        [long, "Gården ligger ved vannet og har vært i familien i fem generasjoner. Vi selger det vi dyrker."],
+        ["Ring oss på 912 34 567, så ordner vi det.", ""], ["Skriv til post@bredgarden.example.invalid. Hilsen oss.", ""],
+        ["Egg koster 45 kr brettet. Velkommen.", ""], ["Kom innom! En pose koster kr. 90.", ""], ["Honning til 120,- glasset.", ""],
+        ["Du finner oss i Øvre Stupulvegen 8.", ""], ["Utsalg i Storgata 12 b på lørdager.", ""], ["Bestill på bredgarden.no i dag.", ""],
+        ["Vi har 45 kryddersorter og 12 kroer som kunder.", "Vi har 45 kryddersorter og 12 kroer som kunder."],
+        [`Vi ${"dyrker og dyrker ".repeat(20)}hele året.`, null],
+      ] as const) {
+        know("Bredgården", "", [], text);
+        const { goods, about } = await json(cardOf("Bredgården"));
+        ok(goods.length === 0 && (want === null ? about.length <= 170 && about.endsWith("…") && !/\s…$/.test(about) : about === want), "k9i: without goods: one or two whole sentences of the text, without contact details", about);
+      }
+      know("Bredgården", "", [{ name: "Egg 45 kr" }, { name: "Egg 45,-" }, { name: "Lam, 249 kr/kg" }, { name: "Jakobsbrod.com" }, { name: "Hentes i Fjellveien 3" }, { name: "Kryddersild" }]);
+      const kept = (await json(cardOf("Bredgården"))).goods;
+      ok(JSON.stringify(kept) === JSON.stringify(["Kryddersild"]), "k9m: goods whose name holds a price or an address are left out", kept);
+      know("Bredgården", "Vi dyrker poteter ved Mjøsa.", [], "Importert fra Hanen-medlemslisten — venter på verifisering");
+      const noted = (await json(cardOf("Bredgården"))).about;
+      ok(noted === "Vi dyrker poteter ved Mjøsa.", "k9n: a note of our own is not the producer's text: the next text is used", noted);
+      know("Bredgården", "", [{ name: "Lammekjøtt" }]);
+      for (const name of ["Uten plass", "Skjult testgård", "Nedlagt gård", "Ikke godkjent gård", "Et markedsnettverk", "En innkjøper"]) {
+        const none = await get(cardOf(name));
+        ok(none.status === 404 && none.headers["cache-control"] === "no-store", `k9j: ${name} has no light, so no card, and no browser keeps the answer`, none.headers["cache-control"]);
+      }
+      ok((await get("/api/kart/rfb/kort/finnes-ikke")).status === 404, "k9k: an id nobody has: 404");
+      const after = rows();
+      const seen = (await get("/produsent/bredgarden")).status;
+      ok(before === after && seen === 200 && rows() !== after, "k9l: reading cards leaves no row in any table; a visit to the profile does", { before, after });
+      // The owner's own choices, through the real settings.
+      {
+        const { OWNER_FEATURE_REGISTRY } = require("../owner-features/registry") as typeof import("../owner-features/registry");
+        const { setOwnerFeatureValue } = require("../owner-features/resolve") as typeof import("../owner-features/resolve");
+        const live = OWNER_FEATURE_REGISTRY.map((e) => (e.key === "products.show_prices" || e.key === "auto.debio" ? { ...e, status: "live" as const } : e));
+        const id = ids.get("Bredgården")!;
+        setEnv("OWNER_FEATURES_ENFORCE", "1");
+        setEnv("OWNER_FEATURES_ALLOWED_SUBJECTS", `rfb:${id}`);
+        enforce.__setEnforceRegistryForTesting(live);
+        try {
+          know("Bredgården", "", [{ name: "Egg – kr 45", price: 45 }, { name: "Ost" }]);
+          const shown = (await json(cardOf("Bredgården"))).goods;
+          setOwnerFeatureValue("rfb", id, "products.show_prices", false, { actor: "owner" }, { db, registry: live });
+          const hidden = (await json(cardOf("Bredgården"))).goods;
+          ok(JSON.stringify(shown) === JSON.stringify(["Ost"]) && JSON.stringify(hidden) === JSON.stringify(["Egg", "Ost"]), "k9o: with prices turned off by the owner, the goods come without them, as on the profile", { shown, hidden });
+          const real = knowledgeService.getAgentInfo;
+          const asked: unknown[] = [];
+          (knowledgeService as any).getAgentInfo = function (this: unknown, a: string, o: any) { if (a === id) asked.push(o?.debioSwitchOff); return real.call(knowledgeService, a, o); };
+          try {
+            await json(cardOf("Bredgården"));
+            setOwnerFeatureValue("rfb", id, "auto.debio", false, { actor: "owner" }, { db, registry: live });
+            await json(cardOf("Bredgården"));
+          } finally {
+            delete (knowledgeService as any).getAgentInfo;
+            if (knowledgeService.getAgentInfo !== real) (knowledgeService as any).getAgentInfo = real;
+          }
+          ok(JSON.stringify(asked) === "[false,true]", "k9p: the owner's Debio switch goes with the reading of the profile", asked);
+        } finally {
+          enforce.__setEnforceRegistryForTesting(null);
+          setEnv("OWNER_FEATURES_ENFORCE", null);
+          setEnv("OWNER_FEATURES_ALLOWED_SUBJECTS", null);
+          kart.__resetMapPointsForTesting();
+        }
+      }
+      setEnv("RFB_KARTKORT_ENABLED", null);
+      setEnv("RFB_FOR_PRODUSENTER_V2_ENABLED", "1");
+      db.prepare("DELETE FROM analytics_agent_views").run();
     }
 
     // ── k3: packing and reuse ──

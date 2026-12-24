@@ -11,7 +11,7 @@ import { oneAtATime, whenInView } from "./vente.js";
 
 const $ = (selector, within = document) => within.querySelector(selector);
 const page = $("#v3");
-const { tekst: T, adresser, samtale } = JSON.parse($("#v3-tekst").textContent);
+const { tekst: T, adresser, samtale, kortet } = JSON.parse($("#v3-tekst").textContent);
 const finn = $("#finn");
 const form = $("#v3-form");
 const input = $("input[name=q]", form);
@@ -189,6 +189,7 @@ const canvas = $("canvas", stage);
 const pinBox = $("#v3-merker");
 const talk = $("#samtale");
 const pause = $("#v3-stans");
+const exploreButton = $("#v3-utforsk"); // only with `kortet`
 
 /** The camera on the way down the page: over the country, low in the morning, and by the place in the conversation. */
 function shots(at) {
@@ -237,6 +238,7 @@ const move = (element, x, y, on) => {
 };
 
 function onFrame() {
+  if (scene.layer && step() > 0.6) scene.layer.leave(); // read on past the map: the card goes with it
   const near = step() > 1.55;
   if (samtale && near !== talking) {
     talking = near;
@@ -253,7 +255,7 @@ function onFrame() {
 
 const PIN_ROOM = 31;
 function placePins() {
-  const show = !talking && scene.flown > 0.8;
+  const show = !talking && scene.flown > 0.8 && !scene.layer?.busy;
   const seen = [];
   for (const pin of pins) {
     const at = scene.positionOf(pin.id);
@@ -290,8 +292,9 @@ function nameLight(point) {
   placeName();
 }
 const CONTROLS = "a,button,input,select,label,form,.v3-svar";
+const onTheMap = (e) => step() < 0.4 && !!e.target.closest?.("#finn") && !e.target.closest(CONTROLS);
 function lightUnder(e, reach) {
-  if (!scene || step() > 0.4 || e.target.closest(CONTROLS)) return null;
+  if (!scene || !onTheMap(e)) return null;
   const box = canvas.getBoundingClientRect();
   return scene.lightAt(e.clientX - box.left, e.clientY - box.top, reach);
 }
@@ -339,6 +342,8 @@ function playConversation() {
 // ── Loading ─────────────────────────────────────────────────────────────────
 
 function toStill(why) {
+  scene?.layer?.end();
+  exploreButton?.setAttribute("hidden", "");
   scene?.stop();
   scene = null;
   stage.classList.remove("v3-3d");
@@ -356,20 +361,30 @@ function setPaused(paused) {
   storePause(paused);
 }
 
+/** What the cards and «Utforsk kartet» need from the page. */
+const cardLayer = () => ({
+  words: { ...kortet.tekst, svar: T }, cardUrl: kortet.adresse, searchUrl: adresser.sok,
+  tappable: onTheMap, among: () => hits,
+});
+
 async function loadMap() {
   if (!adresser.kart || !fit()) { stage.dataset.bilde = "still"; return; }
   try {
+    // With `kortet` a tap on a light opens the producer's card (forside-verden.js); without it the light is a link.
     const [{ openScene }, points] = await Promise.all([
-      import("./scene.js"),
+      kortet ? import("./forside-verden.js") : import("./scene.js"),
       fetch(adresser.punkter).then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status))))),
     ]);
     canvas.hidden = false;
-    scene = await openScene(canvas, { points: points.points, small: narrow.matches, shots, step, onFrame: () => scene && onFrame(), onFail: toStill });
+    scene = await openScene(canvas, { points: points.points, small: narrow.matches, shots, step, onFrame: () => scene && onFrame(), onFail: toStill, ...(kortet && { layer: cardLayer(), nearUrl: kortet.bakke }) });
     if (!scene) { canvas.hidden = true; stage.dataset.bilde ||= "still"; return; }
     stage.classList.add("v3-3d");
     stage.dataset.bilde = "3d";
     onMap();
-    listenForLights();
+    if (kortet) {
+      exploreButton.hidden = false;
+      exploreButton.addEventListener("click", () => scene?.layer.explore());
+    } else listenForLights();
     playConversation();
     pause.hidden = false;
     pause.addEventListener("click", () => setPaused(!scene.paused));

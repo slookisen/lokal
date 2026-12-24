@@ -6,6 +6,11 @@ export const MOODS = {
     sun: [0.62, 0.135, -0.77], zenith: "#0b3444", horizon: "#4f8f97", glow: "#ffa27a", sunColor: "#ff8f62", sunPower: 2.5,
     ambient: "#3b7785", ambientPower: 0.78, haze: "#4a7d84", stars: 0.8, disc: 1, lights: 1, exposure: 1,
   },
+  // Close to a farm: the last sun, a little higher and softer, so forest is green and fields are gold.
+  evening: {
+    sun: [0.66, 0.2, -0.72], zenith: "#1d5666", horizon: "#8fb0a8", glow: "#ffb487", sunColor: "#ffab72", sunPower: 2.9,
+    ambient: "#5c97a2", ambientPower: 0.98, haze: "#7fa3a4", stars: 0.25, disc: 1, lights: 1, exposure: 1.04,
+  },
   night: {
     sun: [0.62, 0.1, -0.77], zenith: "#03141c", horizon: "#123a48", glow: "#6b5f6c", sunColor: "#a8788a", sunPower: 0.55,
     ambient: "#173b45", ambientPower: 0.62, haze: "#0d2a31", stars: 1, disc: 0, lights: 1.15, exposure: 1,

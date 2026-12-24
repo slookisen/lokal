@@ -741,6 +741,10 @@ export function sokStartHeading(lang: V2Lang): string {
   return SOK_TEXT[lang].heading;
 }
 
+export function sokStartLede(lang: V2Lang): string {
+  return SOK_TEXT[lang].lede;
+}
+
 export function renderSokStart(i: { lang: V2Lang; homeHref: string; action: string; placeholder: string; aria: string; button: string; browseHtml: string }): string {
   const S = SOK_TEXT[i.lang];
   return `
@@ -773,6 +777,9 @@ const NETWORK_TEXT: Record<V2Lang, { title: string; description: string; lede: s
     search: "Search for food",
   },
 };
+
+/** The page's words, for the new look (rfb-sider-v2.ts), Norwegian only. */
+export const markedsnettverkWords = () => NETWORK_TEXT.no;
 
 export function markedsnettverkMeta(lang: V2Lang): { title: string; description: string } {
   return { title: NETWORK_TEXT[lang].title, description: NETWORK_TEXT[lang].description };

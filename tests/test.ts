@@ -58125,6 +58125,78 @@ runSerial(async () => {
   }
 });
 
+// The words on the map and the subpages (A2A dev-request 2026-12-24-rfb-nye-undersider-kart-og-profiler, AK8): the
+// approved ones letter for letter, and no switch on in fly.toml while a word it shows waits. No database.
+runSerial(async () => {
+  console.log("\n── The words on the map and the subpages (Rett fra Bonden) ──");
+  try {
+    const { runRfbUndersiderTeksterTests } = require("../src/routes/rfb-undersider-tekster.test") as typeof import("../src/routes/rfb-undersider-tekster.test");
+    const r = runRfbUndersiderTeksterTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-undersider-tekster: " + f);
+    console.log(`  rfb-undersider-tekster: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-undersider-tekster: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// The producers' profiles in the new look and the ground close to the farms (A2A dev-request
+// 2026-12-24-rfb-nye-undersider-kart-og-profiler, S2 + S3), behind RFB_PROFIL_V2_ENABLED: off as before, on with every
+// fact in the HTML, the owner's choices kept. Own :memory: database, loopback server and temp folder; sets and restores
+// the switches.
+runSerial(async () => {
+  console.log("\n── The producers' profiles in the new look (Rett fra Bonden) ──");
+  try {
+    const { runRfbProfilV2Tests } = require("../src/routes/rfb-profil-v2.test") as typeof import("../src/routes/rfb-profil-v2.test");
+    const r = await runRfbProfilV2Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-profil-v2: " + f);
+    console.log(`  rfb-profil-v2: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-profil-v2: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// The pages with a list of producers in the new look (the same A2A dev-request, S4), behind RFB_LISTER_V2_ENABLED: off as
+// before, on with every producer and every fact in the HTML, in the same order. Own :memory: database and loopback
+// server; sets and restores the switches.
+runSerial(async () => {
+  console.log("\n── The lists of producers in the new look (Rett fra Bonden) ──");
+  try {
+    const { runRfbListerV2Tests } = require("../src/routes/rfb-lister-v2.test") as typeof import("../src/routes/rfb-lister-v2.test");
+    const r = await runRfbListerV2Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-lister-v2: " + f);
+    console.log(`  rfb-lister-v2: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-lister-v2: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// The other pages in the new look (the same A2A dev-request, S5), behind RFB_SIDER_V2_ENABLED: the pages one reads, the
+// forms, «Langs veien», the market networks, the conversations, /selger and the pages for what is not there. Off as
+// before, on with every sentence, link and field. Own :memory: database and loopback server; sets and restores the switches.
+runSerial(async () => {
+  console.log("\n── The other pages in the new look (Rett fra Bonden) ──");
+  try {
+    const { runRfbSiderV2Tests } = require("../src/routes/rfb-sider-v2.test") as typeof import("../src/routes/rfb-sider-v2.test");
+    const r = await runRfbSiderV2Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-sider-v2: " + f);
+    console.log(`  rfb-sider-v2: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-sider-v2: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // The short film on each of the two new pages (same A2A dev-request, S4), behind RFB_FORKLARINGSFILM_ENABLED: nothing
 // while off, nothing fetched before it is started, sent in parts, and the four films as they are. Loopback server.
 runSerial(async () => {
