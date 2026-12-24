@@ -75,8 +75,9 @@ export const A2A_TEXT_RULES: A2aTrafficRule[] = [
   { id: "payment-rail", cls: "spam", pattern: /\bpayment\s+rail\b/i },
   // A directory of AI agents that writes to every agent it lists, with its own address in the message (2026-12-24):
   // «We list and rate company AI agents at https://…», or «join our agent directory». Buyers also write addresses,
-  // «our AI agents», «your rate», and which agent directory they found us in: that is no match.
-  { id: "agent-directory", cls: "spam", pattern: /^(?=[\s\S]*(?::\/\/|\bwww\.))[\s\S]*(?:\bwe\b[^.?!\n]{0,40}\b(?:list|rate|rank|index|review)\b(?:(?!\b(?:our|my)\b)[^.?!\n]){0,60}\b(?:AI|A2A|MCP)[ -]agents\b|\b(?:join|our)\b[^.?!\n]{0,40}\bagents?[ \/-](?:directory|registry|leaderboard)\b)/i },
+  // «our AI agents», «your rate», and which agent directory they found us in: that is no match. Only the first 4000
+  // characters are read: the message is unbounded here, and an advertiser says it at once.
+  { id: "agent-directory", cls: "spam", pattern: /^(?=[\s\S]{0,4000}(?::\/\/|\bwww\.))[\s\S]{0,4000}(?:\bwe\b[^.?!\n]{0,40}\b(?:list|rate|rank|index|review)\b(?:(?!\b(?:our|my)\b)[^.?!\n]){0,60}\b(?:AI|A2A|MCP)[ -]agents\b|\b(?:join|our)(?:\s[\w-]{1,30}){0,3}\sagents?[ \/-](?:directory|registry|leaderboard)\b)/i },
   { id: "reply-single-word", cls: "probe", pattern: /reply with (?:the|a|one) single word/i },
   { id: "take-no-other-action", cls: "probe", pattern: /take no other action/i },
   { id: "liveness-check", cls: "probe", pattern: /\bliveness check\b/i },

@@ -119,6 +119,8 @@ export const NORMAL_QUERIES = [
   "I found you in the A2A agent registry at https://a2a-registry.example. Do you have honey in Oslo?",
   "We found your card in the AI agent directory (https://agents.example). We need 20 kg lamb near Bergen.",
   "Vi fant dere i agent registry (https://registry.example). Har dere honning i Oslo?",
+  "Our buyer found you in an agent directory (https://agents.example). Honey in Oslo?",
+  "On behalf of our restaurant: found via agent registry https://r.example, need eggs",
   "We would like your price list for honey sent to our AI agents at https://acme.example",
   "We need a list of honey producers near Oslo for our AI agents, see https://acme.example",
   "We want to review honey producers with our AI agents (https://acme.example)",
@@ -230,7 +232,8 @@ export function runA2aTrafficClassifierTests(opts: { log?: boolean } = {}): Test
     const long = piece.repeat(Math.ceil(100_000 / piece.length));
     const from = process.hrtime.bigint();
     isPublicQuestion(long);
-    isPublicQuestion(`${long} https://example.com`);
+    classifyA2aTraffic({ text: `https://x.example ${long}`, hasStructuredData: true }); // each message is judged once, at any length
+    classifyA2aTraffic({ text: `${long} https://example.com` });
     const ms = Number(process.hrtime.bigint() - from) / 1e6;
     assertTrue(ms < 400, `public list: 100 000 characters of ${JSON.stringify(piece)} are read at once (${Math.round(ms)} ms)`);
   }
