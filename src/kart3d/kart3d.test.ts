@@ -243,7 +243,10 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
 
     // ── m8: the waits ──
     {
-      const { oneAtATime, whenInView } = require("./vente.js");
+      const { isDrag, oneAtATime, whenInView } = require("./vente.js");
+      const drift = (type: string, ...steps: number[][]) => { let at = [100, 100]; return steps.some(([dx, dy]) => { at = [at[0] + dx, at[1] + dy]; return isDrag([100, 100], at, type); }); };
+      ok(!drift("touch", ...Array.from({ length: 12 }, (_, i) => [i % 2 ? -2 : 2, 0]), [4, 4]) && !drift("mouse", [2, 1], [1, 2]), "m8h: a hand that trembles still taps");
+      ok(drift("touch", [6, 0], [6, 0]) && drift("mouse", [4, 4]) && isDrag([0, 0], [0, 10], "pen"), "m8i: one that moves drags the map");
       const said: boolean[] = [];
       const asking = oneAtATime((busy: boolean) => said.push(busy));
       const first = asking.start();

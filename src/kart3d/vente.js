@@ -1,4 +1,4 @@
-// Two small waits, apart from the pages so they can be tested.
+// Small decisions, apart from the pages so they can be tested.
 
 /** One question at a time: a new one, or stop(), drops the one under way. `busy(true|false)`: whether one is under way. */
 export function oneAtATime(busy) {
@@ -10,6 +10,11 @@ export function oneAtATime(busy) {
     stop() { now?.abort(); now = null; busy(false); },
   };
 }
+
+const STEADY = { mouse: 5, touch: 10 }; // pixels a hand may drift and still tap
+
+/** Has the pointer gone so far from where it came down that the map is being dragged? A finger that trembles still taps. */
+export const isDrag = (from, to, pointerType) => Math.hypot(to[0] - from[0], to[1] - from[1]) >= (STEADY[pointerType] ?? STEADY.touch);
 
 /**
  * Runs once, when any part of the element is well inside the window. No share of the element is asked for: one that is

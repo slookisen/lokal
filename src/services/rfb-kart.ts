@@ -161,8 +161,11 @@ export interface MapCard {
 
 const MAP_CARD_GOODS = 8;
 const MAP_CARD_ABOUT_CHARS = 170;
-/** An e-mail address, a web address or a phone number: the card has none, so none slips in with the text either. */
-const CONTACT_IN_TEXT = /@|https?:|www\.|(?:\d[\s.-]?){8}/i;
+/** An e-mail, web or street address, or a phone number: the card has none, so none slips in with the text either. */
+const CONTACT_IN_TEXT = /@|https?:|www\.|(?:\d[\s.-]?){8}|[a-z0-9æøå-]\.(?:no|com|net|org|shop|store|info|nu|se|dk|eu|as|farm|bio|online)(?![\p{L}\p{N}])|\p{L}(?:veien|vegen|vei|veg|gaten|gata|gate|allé|alléen|plassen|plass|torget|torg|bakken|stien|svingen|ringen|kroken|lia)\s+\d+|\s(?:vei|veg|gate|gt\.)\s*\d+/iu;
+/** «45 kr», «kr 45», «45,-»: the card shows no prices, whatever the owner has chosen. */
+const PRICE_IN_TEXT = /\d\s*(?:kr(?:oner)?(?!\p{L})|,-)|(?<!\p{L})kr\.?\s*(?:\d|$)|(?<!\p{L})nok\s*\d|\d\s*nok(?!\p{L})/iu;
+const notForTheCard = (text: string): boolean => CONTACT_IN_TEXT.test(text) || PRICE_IN_TEXT.test(text);
 
 /** One or two whole sentences of at most MAP_CARD_ABOUT_CHARS; a longer first sentence is cut at a word. */
 function opening(text: string): string {
@@ -189,11 +192,11 @@ export function mapCard(agentId: string): MapCard | null {
   for (const p of Array.isArray(knowledge.products) ? knowledge.products : []) {
     const { cleanName, section } = parseProductPrice(typeof p === "string" ? { name: p } as typeof p : p);
     const name = normalizeProse(cleanName) || "";
-    if (name && !section && name.length <= 60 && !CONTACT_IN_TEXT.test(name) && !goods.has(name.toLowerCase())) goods.set(name.toLowerCase(), name);
+    if (name && !section && name.length <= 60 && !notForTheCard(name) && !goods.has(name.toLowerCase())) goods.set(name.toLowerCase(), name);
     if (goods.size === MAP_CARD_GOODS) break;
   }
   if (goods.size) return { goods: [...goods.values()], about: "" };
   const text = [knowledge.description, knowledge.about].find((t) => t && !isJunkDescription(t));
   const about = text ? opening(normalizeProse(publicOwnerAboutText(agentId, text)) || "") : "";
-  return { goods: [], about: CONTACT_IN_TEXT.test(about) ? "" : about };
+  return { goods: [], about: notForTheCard(about) ? "" : about };
 }

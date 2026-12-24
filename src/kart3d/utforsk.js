@@ -3,13 +3,14 @@
 import { clamp, smooth } from "./kamera.js";
 import { sentenceFor } from "./ord.js";
 import { button, make, upright } from "./kartlag.js";
-import { groupView } from "./utsnitt.js";
+import { groupView, withoutPlace } from "./utsnitt.js";
+import { isDrag, oneAtATime } from "./vente.js";
 
 const RAD = Math.PI / 180;
 const FARTHEST = 19;
 const EDGE = { x: [-4.2, 4.2], z: [-9.8, 9.6] }; // how far the middle of the picture may go
-const CONTROLS = "button,input,form,a,.kl-slag";
-const TAP = 7; // pixels a finger may move and still tap
+const CONTROLS = "button,input,form,a,.kl-slag,.kl-kort,.kl-treff";
+const ROWS = 60; // a longer list of hits is no way to a producer; the search is
 const ARROWS = { ArrowLeft: [70, 0], ArrowRight: [-70, 0], ArrowUp: [0, 70], ArrowDown: [0, -70] };
 
 export class Explorer {
@@ -20,10 +21,15 @@ export class Explorer {
     this.goal = 0; // the distance a zoom is on its way to
     this.dragging = false;
     this.dragEnded = 0;
+    this.asking = oneAtATime((busy) => this.element.setAttribute("aria-busy", String(busy)));
     this.#build(layer.words);
     this.#hands();
     document.body.append(this.element);
     document.documentElement.classList.add("kl-i-kartet");
+    // The phone's Back button closes the map, and does not leave the page.
+    history.pushState({ ...history.state, kart: true }, "");
+    this.gone = new AbortController();
+    addEventListener("popstate", () => this.close({ back: true }), { signal: this.gone.signal });
     this.show(true);
     this.closer.focus({ preventScroll: true });
   }
@@ -33,6 +39,7 @@ export class Explorer {
     el.setAttribute("role", "dialog");
     el.setAttribute("aria-modal", "true");
     el.setAttribute("aria-label", words.utforsk);
+    el.tabIndex = -1; // a click on the map gives it the arrow keys
 
     const line = make("div", "kl-linje");
     this.form = make("form", "kl-sok");
@@ -65,7 +72,22 @@ export class Explorer {
     this.note = make("p", "kl-hint", words.utforskHint);
     this.note.setAttribute("role", "status");
     this.hiding = setTimeout(() => this.note.classList.add("kl-borte"), 7000);
-    el.append(line, this.kinds, zoom, this.note);
+    this.rows = make("ul", "kl-treff"); // the lights as a list, for the keyboard and for whoever listens; seen while it has focus
+    this.rows.hidden = true;
+    el.append(line, this.kinds, this.note, this.rows, zoom);
+  }
+  /** The producers that are lit, when there are few enough to go through. */
+  #list() {
+    const all = this.chosen && this.chosen.length <= ROWS ? this.chosen.map((id) => this.world.byId.get(id)).filter(Boolean) : [];
+    this.rows.replaceChildren(...all.map((point) => {
+      const b = button("", withoutPlace(point.name, point.place), () => this.layer.open(point));
+      b.translate = false;
+      if (point.place) b.append(make("small", "", point.place));
+      const li = make("li");
+      li.append(b);
+      return li;
+    }));
+    this.rows.hidden = !all.length;
   }
 
   /** Is this spot the map, and not a button on it? */
@@ -73,9 +95,12 @@ export class Explorer {
   /** The click that ends a drag is not a tap. */
   justDragged() { return performance.now() - this.dragEnded < 60; }
 
-  close() {
+  close({ back = false } = {}) {
     if (!this.element.isConnected) return;
+    this.gone.abort();
+    if (!back) history.back();
     clearTimeout(this.hiding);
+    this.asking.stop();
     this.element.remove();
     document.documentElement.classList.remove("kl-i-kartet");
     this.onClose();
@@ -84,8 +109,10 @@ export class Explorer {
   // ── What is shown ──
   #press(pressed) { for (const b of this.kinds.children) b.setAttribute("aria-pressed", String(b === pressed)); }
   #only(kind, pressed) {
+    this.asking.stop();
     this.#press(pressed);
     this.chosen = kind ? this.layer.points.filter((p) => p.categories.includes(kind)).map((p) => p.id) : null;
+    this.#list();
     this.input.value = "";
     clearTimeout(this.hiding);
     this.note.classList.add("kl-borte"); // it may be about the search before this
@@ -97,19 +124,25 @@ export class Explorer {
     if (!q) return;
     if (matchMedia("(pointer: coarse)").matches) this.input.blur(); // the keyboard goes away
     const { words, searchUrl } = this.layer;
-    let answer;
+    const query = new URLSearchParams({ q });
+    const mine = this.asking.start();
+    const slow = setTimeout(() => mine.abort(), 12_000);
+    let answer = null;
     try {
-      const got = await fetch(`${searchUrl}?${new URLSearchParams({ q })}`, { headers: { Accept: "application/json" } });
-      if (!got.ok) return;
-      answer = await got.json();
-    } catch { return; }
-    if (!this.element.isConnected) return;
+      const got = await fetch(`${searchUrl}?${query}`, { signal: mine.signal, headers: { Accept: "application/json" } });
+      if (got.ok) answer = await got.json();
+    } catch { /* no answer */ }
+    clearTimeout(slow);
+    if (!this.asking.is(mine)) return; // a newer search, a kind of goods, or the map is closed
+    this.asking.done(mine);
+    if (!answer) { location.assign(`/sok?${query}`); return; } // the search page can still answer
     if (answer.go_to) { location.assign(answer.go_to); return; }
     const ids = answer.producers.filter((p) => p.position).map((p) => p.id);
     this.#say(sentenceFor(answer, words.svar));
     if (!ids.length) { this.input.select(); return; }
     this.#press(null);
     this.chosen = ids;
+    this.#list();
     this.layer.closeCard({ stay: true });
     this.show(true);
   }
@@ -189,16 +222,17 @@ export class Explorer {
   #hands() {
     const el = this.element;
     const fingers = new Map();
-    let moved = 0;
+    let down = null; // where the first finger came down
     let apart = 0;
     let speed = [0, 0];
     let last = 0;
     const gap = () => { const [a, b] = [...fingers.values()]; return Math.hypot(a[0] - b[0], a[1] - b[1]); };
     el.addEventListener("pointerdown", (e) => {
-      if (!this.isMap(e)) return;
+      if (e.button || !this.isMap(e)) return;
+      el.focus({ preventScroll: true });
       el.setPointerCapture(e.pointerId);
       fingers.set(e.pointerId, [e.clientX, e.clientY]);
-      if (fingers.size === 1) moved = 0;
+      if (fingers.size === 1) down = [e.clientX, e.clientY];
       speed = [0, 0];
       this.goal = 0;
       if (fingers.size === 2) apart = gap();
@@ -208,9 +242,8 @@ export class Explorer {
       if (!before) return;
       const [dx, dy] = [e.clientX - before[0], e.clientY - before[1]];
       fingers.set(e.pointerId, [e.clientX, e.clientY]);
-      moved += Math.abs(dx) + Math.abs(dy);
-      if (moved < TAP) return;
       if (!this.dragging) {
+        if (fingers.size === 1 && !isDrag(down, fingers.get(e.pointerId), e.pointerType)) return;
         this.dragging = true;
         el.classList.add("kl-drar");
         this.#leaveCard();
@@ -257,7 +290,7 @@ export class Explorer {
       this.zoom(Math.exp(clamp(e.deltaY, -160, 160) * 0.0022), e.clientX, e.clientY);
     }, { passive: false });
     el.addEventListener("keydown", (e) => {
-      if (e.target.closest("input") || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.target.closest("input,.kl-kort,.kl-treff") || e.ctrlKey || e.metaKey || e.altKey) return;
       const way = ARROWS[e.key];
       if (way) { e.preventDefault(); this.#leaveCard(); this.#move(...way); } else if (e.key === "+" || e.key === "-") this.zoom(e.key === "+" ? 0.6 : 1.7);
     });

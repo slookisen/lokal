@@ -54,7 +54,8 @@ const KARTKORT_CSS = `
 
   /* With a card open it is the land that counts: the page's words step back. */
   .v3-sok::before { transition: opacity .4s; } #finn > * { transition: opacity .35s; }
-  .kl-med-kort .v3-sok::before, .kl-med-kort #finn > * { opacity: 0; pointer-events: none; }
+  .kl-med-kort .v3-sok::before { opacity: 0; } .kl-med-kort #finn > * { opacity: 0; visibility: hidden; transition: opacity .35s, visibility 0s .35s; }
+  .kl-med-kort #pwa-install-btn, .kl-i-kartet #pwa-install-btn { visibility: hidden !important; }
 
   .kl-lag { position: fixed; inset: 0; z-index: 38; overflow: hidden; pointer-events: none; }
   .kl-lag > * { position: absolute; left: 0; top: 0; opacity: 0; transition: opacity .3s; white-space: nowrap; }
@@ -67,7 +68,7 @@ const KARTKORT_CSS = `
 
   .kl-kort { position: fixed; z-index: 45; left: var(--kx, 50%); top: var(--ky, 50%); width: 348px; max-height: calc(100vh - 100px); overflow: auto; padding: 22px 22px 20px; border-radius: 24px; background: var(--papir); color: var(--blekk); box-shadow: 0 34px 80px -26px rgba(0,10,15,.85); animation: kl-inn .42s cubic-bezier(.2,.9,.25,1); }
   @keyframes kl-inn { from { opacity: 0; transform: translateY(18px) scale(.97); } }
-  .kl-uten-kart { left: auto; right: 24px; top: 88px; }
+  .kl-uten-kart { left: auto; right: 24px; top: 88px; } .kl-uten-kart .kl-bla { display: none; }
   .kl-kort h2 { padding-right: 38px; font-size: 27px; font-weight: 600; line-height: 1.06; letter-spacing: -.03em; color: var(--gran); overflow-wrap: anywhere; text-wrap: balance; }
   .kl-kort h2:focus { outline: 0; }
   .kl-hvor { margin-top: 5px !important; color: var(--dus); font-size: 16px; }
@@ -91,6 +92,12 @@ const KARTKORT_CSS = `
   .kl-drar { cursor: grabbing; }
   .kl-utforsk::before { content: ""; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(rgba(4,18,24,.66), rgba(4,18,24,0) 24%); }
   .kl-utforsk > * { position: absolute; touch-action: auto; }
+  .kl-utforsk:focus { outline: 0; }
+  .kl-utforsk .kl-kort { position: fixed; cursor: auto; user-select: text; -webkit-user-select: text; } .kl-utforsk .kl-kort :focus-visible { outline-color: var(--blad); }
+  .kl-treff { left: 20px; top: 150px; width: min(340px, calc(100vw - 40px)); max-height: calc(100vh - 260px); overflow: auto; margin: 0; padding: 8px; border-radius: 18px; background: rgba(6,26,33,.94); list-style: none; opacity: 0; pointer-events: none; }
+  .kl-treff:focus-within { opacity: 1; pointer-events: auto; }
+  .kl-treff[hidden] { display: none; }
+  .kl-treff button { display: flex; justify-content: space-between; align-items: center; gap: 12px; width: 100%; min-height: 44px; padding: 6px 10px; border: 0; border-radius: 10px; background: none; color: var(--papir); font-weight: 600; text-align: left; } .kl-treff small { font-size: 14px; font-weight: 400; }
   .kl-linje { left: 20px; right: 20px; top: 16px; display: flex; align-items: center; gap: 12px; }
   .kl-sok { flex: 1; min-width: 0; display: flex; gap: 8px; max-width: 460px; padding: 6px; border-radius: 18px; background: var(--papir); box-shadow: 0 22px 54px -22px rgba(0,12,18,.7); }
   .kl-sok:focus-within { outline: 3px solid var(--glod); outline-offset: 3px; }

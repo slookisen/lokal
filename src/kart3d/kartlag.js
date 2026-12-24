@@ -73,15 +73,19 @@ export class MapLayer {
     }).sort((a, b) => b.count - a.count).slice(0, 140);
   }
 
-  /** The map gave up (too slow a machine). An open card stays: whoever reads it is not to lose it. */
+  /** The map gave up (too slow a machine). An open card stays until Esc, «Lukk» or a scroll: whoever reads it is not to lose it. */
   end() {
     this.gone.abort();
-    this.explorer?.close();
     this.world = null;
+    if (this.card) {
+      this.card.element.classList.add("kl-uten-kart");
+      document.body.append(this.card.element);
+      addEventListener("scroll", () => this.closeCard(), { once: true, passive: true });
+    }
+    this.explorer?.close();
     this.box.remove();
     this.names.clear();
-    root.classList.remove("kl-over-lys");
-    this.card?.element.classList.add("kl-uten-kart");
+    root.classList.remove("kl-over-lys", "kl-med-kort"); // the page's words are back
   }
 
   // ── The lights ──
@@ -109,10 +113,10 @@ export class MapLayer {
       const point = this.#lightUnder(e);
       if (point) { e.preventDefault(); this.open(point); } else if (point === null && this.card) this.closeCard();
     }, { signal });
-    addEventListener("keydown", (e) => {
+    addEventListener("keydown", (e) => { // also when the map is gone: the card may still be there
       if (e.key !== "Escape") return;
       if (this.card) this.closeCard(); else this.explorer?.close();
-    }, { signal });
+    });
   }
   /** Shows the name of a light; null hides it. */
   point(point) {
@@ -127,12 +131,13 @@ export class MapLayer {
   #company(point) {
     const ids = this.explorer?.chosen ?? this.among?.();
     if (ids?.length > 1 && ids.length <= 60 && ids.includes(point.id)) return ids.map((id) => this.world.byId.get(id)).filter(Boolean);
-    const near = this.points.filter((p) => p !== point).map((p) => [kmBetween(point, p), p]).sort((a, b) => a[0] - b[0]);
+    const near = this.points.filter((p) => p !== point && this.world.positionOf(p.id)).map((p) => [kmBetween(point, p), p]).sort((a, b) => a[0] - b[0]);
     return [point, ...near.slice(0, NEIGHBOURS).map(([, p]) => p)];
   }
   /** Opens a producer's card, and flies down to the light. */
   open(point, company = this.#company(point)) {
     const { world, words } = this;
+    if (!world?.positionOf(point.id)) return;
     this.point(null);
     const from = this.card ? this.card.from : document.activeElement;
     this.card?.element.remove();
@@ -157,7 +162,7 @@ export class MapLayer {
     }
     element.append(close, name, where, goods, profile);
     if (company.length > 1) element.append(turn);
-    document.body.append(element);
+    (this.explorer?.element ?? document.body).append(element); // the explorer is a modal dialog: what lies outside it is not read
     root.classList.add("kl-med-kort");
     this.card = { point, element, from };
 
@@ -207,9 +212,9 @@ export class MapLayer {
     this.point(null);
     const from = document.activeElement;
     this.explorer = new Explorer(this, () => {
-      this.closeCard({ stay: true });
+      if (this.world) this.closeCard({ stay: true });
       this.explorer = null;
-      this.home();
+      if (this.world) this.home();
       giveFocus(from);
     });
   }
