@@ -1419,7 +1419,7 @@
             var who = v.group === "human"
                 ? '<span class="badge badge-' + (v.device || "desktop") + '">' + deviceLabel(v.device) + '</span> <span class="badge badge-web">' + escHtml(entrySourceLabel(v.source)) + '</span>'
                 : '<span class="badge">' + escHtml(classLabel(v.cls)) + '</span> ' + escHtml(v.name || "");
-            return '<tr><td>' + escHtml(v.ipHash) + '…</td><td>' + who + '</td><td>' + fmtNum(v.pageViews) + '</td><td>' + fmtNum(v.uniquePages) + '</td><td>' + fmtNum(v.visits) + '</td><td title="' + escHtml(v.lastSeen) + ' UTC">' + formatTimeAgo(v.lastSeen) + '</td></tr>';
+            return '<tr><td>' + escHtml(v.ipHash) + '…</td><td>' + who + '</td><td>' + fmtNum(v.pageViews) + '</td><td>' + (typeof v.uniquePages === "number" ? fmtNum(v.uniquePages) : "–") + '</td><td>' + fmtNum(v.visits) + '</td><td title="' + escHtml(v.lastSeen) + ' UTC">' + formatTimeAgo(v.lastSeen) + '</td></tr>';
         }).join("");
         el.innerHTML = '<table class="data-table"><thead><tr><th>Besøkende</th><th>Type</th><th>Visninger</th><th>Sider</th><th>Besøk</th><th>Sist aktiv</th></tr></thead><tbody>' + rows + '</tbody></table>';
     }

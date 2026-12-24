@@ -76,6 +76,9 @@ import { startEventLoopMonitor, requestTrackerMiddleware, trackJob, getEventLoop
 import { startEventLoopPersistence, pruneEventLoopEvents } from "./services/event-loop-persist";
 import { ensureNightIndexes } from "./services/night-indexes";
 import { getPageViewHealthCounts } from "./services/health-counts";
+import { getBotRetentionDays, readBotFloor } from "./services/bot-view-retention";
+import { runBotPruneTick } from "./services/bot-view-prune";
+import { pageViewRollupSql } from "./services/retention-service";
 import { computePageViewPruneLag, PRUNE_LAG_GRACE_DAYS } from "./services/health-counts-compute";
 import { getRetentionWindowDays } from "./services/traffic-stats-compute";
 import { getWritePathHealth } from "./services/health-write-probe";
@@ -1029,6 +1032,8 @@ app.get("/health", (req, res) => {
         oldestPageViewAt: pruneLag.oldestPageViewAt,
         oldestPageViewAgeDays: pruneLag.oldestPageViewAgeDays,
         retentionDays: pruneLag.retentionDays,
+        botRetentionDays: getBotRetentionDays(),
+        botRowsPrunedBefore: readBotFloor(db),
         walBytes: getWalSizes(),
         offsiteBackup: getOffsiteBackupHealth(),
       },
@@ -2181,6 +2186,16 @@ app.listen(Number(PORT), HOST, async (listenErr?: Error) => {
 // Disable by setting RFB_DISABLE_OFFSITE_BACKUP=1 (e.g. on local dev / CI).
 if (process.env.RFB_DISABLE_OFFSITE_BACKUP !== "1") {
   setInterval(trackJob("offsite-backup", createOffsiteBackupTick({ getStateDb: () => getDb() })), OFFSITE_TICK_MS);
+}
+
+// ─── Crawler and bot page views: raw for 30 days (2026-12-24) ───────────
+// services/bot-view-prune.ts: 04:00-06:45 UTC, only after tonight's offsite
+// backup of the rfb database. RFB_DISABLE_AUTO_PRUNE=1 turns it off;
+// RFB_BOT_PRUNE_DAYS=60 keeps bot rows as long as people's.
+if (process.env.RFB_DISABLE_AUTO_PRUNE !== "1") {
+  setInterval(trackJob("bot-prune", async () => {
+    await runBotPruneTick({ db: getDb(), rollupSql: pageViewRollupSql, backup: () => getOffsiteBackupHealth() });
+  }), 10 * 60_000);
 }
 
 // ─── Manual DB copies: nightly age sweep (dev-request 2026-10-12-manuelle-db-kopier-aldersgrense) ──

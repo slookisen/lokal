@@ -83,6 +83,7 @@ import { HOMEPAGE_CONTACT_PROVENANCE_EXCLUSION_SQL } from "../services/homepage-
 import { emailWithheldIds, withKnowledgeEmailNull } from "../services/email-reveal-guard";
 import { redactEmailsInText, withEmailsRedactedIn } from "../services/email-text-redact";
 import { rfbEmailHiddenIds } from "../services/contact-form-only";
+import { readPrunedSelgerOpens } from "../services/bot-view-retention";
 import { hasContactRetentionMarkers } from "../services/privacy-retention";
 import { invalidateAgentGeocode } from "../services/agent-geocode-reset";
 import { scheduleRegistrationConfirmation } from "../services/registration-confirmation";
@@ -5471,6 +5472,8 @@ router.get("/admin/claim-funnel", (req: Request, res: Response) => {
          AND path LIKE '/selger.html?%'
          AND path LIKE '%agent=%'`
   ).all(modifier) as Array<{ path: string }>;
+  // Bots' opens older than 30 days are no longer raw rows.
+  for (const path of readPrunedSelgerOpens(db, windowDays)) openedRows.push({ path });
 
   const openedAgentIds = new Set<string>();
   for (const row of openedRows) {
