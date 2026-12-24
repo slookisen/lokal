@@ -54,7 +54,7 @@ import mcpRoutes from "./routes/mcp";
 import { mcpIpEmergencyBrakeLimiter, mcpPrimaryLimiter, mcpCartToolLimiter } from "./middleware/mcp-rate-limit";
 import { installClientIp, resolveClientIpConfig } from "./middleware/client-ip";
 import { installClientHeaders, resolveClientHeadersConfig } from "./middleware/client-headers";
-import seoRoutes, { rfbProfileRequestPage } from "./routes/seo";
+import seoRoutes, { rfbProfileRequestPage, siteNotFound } from "./routes/seo";
 import rfbWebMcpRoutes from "./routes/rfb-webmcp";
 import rfbKartRoutes from "./routes/rfb-kart";
 import rfbSidemaalingRoutes from "./routes/rfb-sidemaaling";
@@ -1757,6 +1757,7 @@ app.use("/", createProfileRequestsRouter("rfb", rfbProfileRequestPage));
 // SEO pages LAST — /:city is a catch-all wildcard
 app.use("/", discoveryRoutes);  // llms.txt, MCP server-card, agents.txt, openapi.json
 app.use("/", seoRoutes);
+app.use(siteNotFound); // what no route above knows, for whoever reads pages
 
 // ─── Database + Seed (with idempotency guard) ───────────────
 // FIX: Seeds were running on every restart, causing duplicate agents.

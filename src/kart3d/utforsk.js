@@ -14,7 +14,8 @@ const ROWS = 60; // a longer list of hits is no way to a producer; the search is
 const ARROWS = { ArrowLeft: [70, 0], ArrowRight: [-70, 0], ArrowUp: [0, 70], ArrowDown: [0, -70] };
 
 export class Explorer {
-  constructor(layer, onClose) {
+  /** `again`: the page was left from here, and the visitor is back; the browser's history has the map already. */
+  constructor(layer, onClose, again = false) {
     Object.assign(this, { layer, world: layer.world, onClose });
     this.chosen = null; // the ids of a search or a kind of goods; null for everyone
     this.view = null; // the place in the middle of the picture (l), how far off (r), and the lens
@@ -27,7 +28,8 @@ export class Explorer {
     document.body.append(this.element);
     document.documentElement.classList.add("kl-i-kartet");
     // The phone's Back button closes the map, and does not leave the page.
-    history.pushState({ ...history.state, kart: true }, "");
+    if (!again) history.pushState({ ...history.state, kart: true }, "");
+    this.top = scrollY;
     this.gone = new AbortController();
     addEventListener("popstate", () => this.close({ back: true }), { signal: this.gone.signal });
     this.show(true, layer.around?.());
@@ -99,11 +101,14 @@ export class Explorer {
   close({ back = false } = {}) {
     if (!this.element.isConnected) return;
     this.gone.abort();
-    if (!back) history.back();
+    // The page stands where it was, whatever a phone's keyboard or the way back in the history has moved.
+    const still = () => { if (Math.abs(scrollY - this.top) > 1) scrollTo({ top: this.top, behavior: "instant" }); };
+    if (!back) { addEventListener("popstate", still, { once: true }); history.back(); }
     clearTimeout(this.hiding);
     this.asking.stop();
     this.element.remove();
     document.documentElement.classList.remove("kl-i-kartet");
+    still();
     this.onClose();
   }
 
@@ -178,6 +183,16 @@ export class Explorer {
     });
   }
 
+  /** To a town: so near that its farms have their names. */
+  goTo([x, , z], r = 0.8) {
+    this.moved = true;
+    this.goal = 0;
+    this.view = { ...this.view, l: [x, 0, z], r: Math.max(r, this.world.nearest), o: [0, 0.02], f: 40 };
+    this.show();
+  }
+  /** The card is closed: still by that farm, a little farther off, with the neighbours to choose from. */
+  stay({ id }) { this.goTo(this.world.positionOf(id), 0.5); }
+
   // ── Moving it ──
   /** Moves the map so many pixels, as seen from the distance `r`. */
   #move(dx, dy, r = this.view.r) {
@@ -223,6 +238,7 @@ export class Explorer {
 
   #hands() {
     const el = this.element;
+    el.addEventListener("click", () => {}); // an iPhone sends a tap on to the window only from what listens itself
     const fingers = new Map();
     let down = null; // where the first finger came down
     let apart = 0;

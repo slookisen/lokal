@@ -80,6 +80,8 @@ const KARTKORT_CSS = `
   .kl-knapp:hover { background: var(--glod); color: #2a1804; }
   .kl-knapp[hidden] { display: none; }
   .kl-over-lys, .kl-over-lys * { cursor: pointer !important; }
+  /* Two quick taps on the map are two taps: Safari would move the page to what was tapped. Two fingers still make it larger. */
+  #finn, [data-kart] { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
 
   /* With a card open it is the land that counts: the page's words step back. */
   .v3-sok::before { transition: opacity .4s; } #finn > * { transition: opacity .35s; }
@@ -90,19 +92,22 @@ const KARTKORT_CSS = `
   .kl-lysnavn { padding: 8px 13px; border-radius: 12px; background: rgba(6,26,33,.92); color: #fff; font-weight: 600; line-height: 1.2; max-width: calc(100vw - 16px); overflow: hidden; text-overflow: ellipsis; }
   .kl-lysnavn small { display: block; font-weight: 400; font-size: 14px; }
 
-  .kl-kort { position: fixed; z-index: 45; left: var(--kx, 50%); top: var(--ky, 50%); width: 348px; max-height: calc(100vh - 100px); overflow: auto; padding: 22px 22px 20px; border-radius: 24px; background: var(--papir); color: var(--blekk); box-shadow: 0 34px 80px -26px rgba(0,10,15,.85); animation: kl-inn .42s cubic-bezier(.2,.9,.25,1); }
+  .kl-kort { position: fixed; z-index: 45; left: var(--kx, 50%); top: var(--ky, 50%); width: 348px; max-height: calc(100vh - 100px); overflow: auto; overscroll-behavior: contain; display: flex; flex-direction: column; padding: 22px; border-radius: 24px; background: var(--papir); color: var(--blekk); box-shadow: 0 34px 80px -26px rgba(0,10,15,.85); animation: kl-inn .42s cubic-bezier(.2,.9,.25,1); }
   @keyframes kl-inn { from { opacity: 0; transform: translateY(18px) scale(.97); } }
   .kl-uten-kart { left: auto; right: 24px; top: 88px; } .kl-uten-kart .kl-bla { display: none; }
   .kl-kort h2 { padding-right: 38px; font-size: 27px; font-weight: 600; line-height: 1.06; letter-spacing: -.03em; color: var(--gran); overflow-wrap: anywhere; text-wrap: balance; }
   .kl-kort h2:focus { outline: 0; }
   .kl-hvor { margin-top: 5px !important; color: var(--dus); font-size: 16px; }
   .kl-hvor em { color: #7a4a05; font-style: normal; font-weight: 600; }
-  .kl-varer { margin-top: 13px !important; padding-top: 13px; border-top: 1px solid #d9d8c6; font-size: 16px; line-height: 1.42; overflow-wrap: anywhere; }
+  .kl-varer { min-height: calc(2.84em + 14px); margin-top: 13px !important; padding-top: 13px; border-top: 1px solid #d9d8c6; font-size: 16px; line-height: 1.42; overflow-wrap: anywhere; }
   .kl-varer[hidden] { display: none; }
-  .kl-profil { display: flex; align-items: center; justify-content: center; min-height: 50px; margin-top: 16px; border-radius: 14px; background: var(--blad); color: #fff; font-weight: 600; text-decoration: none; }
+  .kl-profil { display: flex; align-items: center; justify-content: center; flex: none; min-height: 50px; margin-top: auto; border-radius: 14px; background: var(--blad); color: #fff; font-weight: 600; text-decoration: none; }
   .kl-profil:hover { background: var(--gran); color: #fff; text-decoration: none; }
-  .kl-bla { display: flex; justify-content: space-between; margin-top: 8px; }
-  .kl-bla button { min-height: 44px; min-width: 44px; padding: 0 4px; border: 0; background: none; color: var(--blad); font-weight: 600; text-decoration: underline; text-underline-offset: 4px; cursor: pointer; }
+  .kl-hvor:has(+ [hidden]), .kl-varer { margin-bottom: 16px !important; }
+  .kl-bla { display: flex; flex: none; gap: 8px; margin-top: 8px; }
+  .kl-bla button { flex: 1; display: flex; align-items: center; justify-content: center; gap: 11px; min-height: 50px; padding: 0 10px; border: 0; border-radius: 14px; background: #e4ead5; color: var(--gran); font-weight: 600; cursor: pointer; touch-action: manipulation; }
+  .kl-bla button:hover { background: #d5dfc1; }
+  .kl-bla button:first-child::before, .kl-bla button:last-child::after { content: ""; width: 9px; height: 9px; border: solid; border-width: 2.4px 2.4px 0 0; rotate: 45deg; } .kl-bla button:first-child::before { rotate: -135deg; }
   .kl-lukk { position: absolute; right: 10px; top: 10px; width: 44px; height: 44px; border: 0; border-radius: 12px; background: none; cursor: pointer; }
   .kl-lukk:hover { background: #e8edda; }
   .kl-lukk::before, .kl-lukk::after { content: ""; position: absolute; left: 13px; top: 21px; width: 18px; height: 2.4px; border-radius: 2px; background: var(--gran); rotate: 45deg; }
@@ -111,14 +116,14 @@ const KARTKORT_CSS = `
   /* The map alone, over the whole window. */
   .kl-i-kartet { overflow: hidden; }
   .kl-i-kartet nav.nav, .kl-i-kartet .ft, .kl-i-kartet .v3 > :not(.v3-film), .kl-i-kartet .v3-film > section { visibility: hidden; }
-  .kl-utforsk { position: fixed; inset: 0; z-index: 40; touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; animation: kl-tone .4s; }
+  .kl-utforsk { position: fixed; inset: 0; z-index: 40; touch-action: none; -webkit-tap-highlight-color: transparent; cursor: grab; user-select: none; -webkit-user-select: none; animation: kl-tone .4s; }
   @keyframes kl-tone { from { opacity: 0; } }
   .kl-drar { cursor: grabbing; }
   .kl-utforsk::before { content: ""; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(rgba(4,18,24,.66), rgba(4,18,24,0) 24%); }
-  .kl-utforsk > * { position: absolute; touch-action: auto; }
+  .kl-utforsk > * { position: absolute; touch-action: pinch-zoom; } /* a finger on a button does not move the page behind */
   .kl-utforsk:focus { outline: 0; }
   .kl-utforsk .kl-kort { position: fixed; cursor: auto; user-select: text; -webkit-user-select: text; } .kl-utforsk .kl-kort :focus-visible { outline-color: var(--blad); }
-  .kl-treff { left: 20px; top: 150px; width: min(340px, calc(100vw - 40px)); max-height: calc(100vh - 260px); overflow: auto; margin: 0; padding: 8px; border-radius: 18px; background: rgba(6,26,33,.94); list-style: none; opacity: 0; pointer-events: none; }
+  .kl-treff { left: 20px; top: 150px; width: min(340px, calc(100vw - 40px)); max-height: calc(100vh - 260px); overflow: auto; overscroll-behavior: contain; touch-action: pan-y; margin: 0; padding: 8px; border-radius: 18px; background: rgba(6,26,33,.94); list-style: none; opacity: 0; pointer-events: none; }
   .kl-treff:focus-within { opacity: 1; pointer-events: auto; }
   .kl-treff[hidden] { display: none; }
   .kl-treff button { display: flex; justify-content: space-between; align-items: center; gap: 12px; width: 100%; min-height: 44px; padding: 6px 10px; border: 0; border-radius: 10px; background: none; color: var(--papir); font-weight: 600; text-align: left; } .kl-treff small { font-size: 14px; font-weight: 400; }
@@ -132,7 +137,7 @@ const KARTKORT_CSS = `
   .kl-sok button:hover { background: var(--gran); }
   .kl-ut { margin-left: auto; min-height: 60px; padding: 0 20px; border: 0; border-radius: 18px; background: var(--papir); color: var(--gran); font-weight: 600; cursor: pointer; }
   .kl-ut:hover { background: #fff; }
-  .kl-slag { left: 0; right: 0; top: 88px; display: flex; gap: 8px; overflow-x: auto; padding: 5px 20px; scrollbar-width: none; }
+  .kl-slag { left: 0; right: 0; top: 88px; display: flex; gap: 8px; overflow-x: auto; overscroll-behavior: contain; touch-action: pan-x; padding: 5px 20px; scrollbar-width: none; }
   .kl-slag::-webkit-scrollbar { display: none; }
   .kl-slag button { display: inline-flex; align-items: center; gap: 7px; min-height: 44px; padding: 0 15px; border: 1px solid rgba(246,243,234,.4); border-radius: 22px; background: rgba(6,26,33,.74); color: var(--papir); font-weight: 600; white-space: nowrap; cursor: pointer; }
   .kl-slag small { font-size: 14px; font-weight: 400; color: rgba(246,243,234,.85); }
@@ -146,15 +151,16 @@ const KARTKORT_CSS = `
 
   @media (max-width: 899px) {
     .kl-knapp { left: 16px; right: auto; bottom: 16px; }
-    .kl-kort { left: 8px; right: 8px; top: auto; bottom: calc(8px + env(safe-area-inset-bottom)); width: auto; max-height: 62vh; }
+    .kl-kort { left: 8px; right: 8px; top: auto; bottom: calc(8px + env(safe-area-inset-bottom)); width: auto; max-height: 62vh; padding: 18px 20px; } .kl-kort h2 { font-size: 25px; } .kl-lukk { top: 7px; right: 7px; }
     .kl-linje { left: 12px; right: 12px; top: 12px; gap: 8px; } .kl-sok button { padding: 0 16px; } .kl-ut { padding: 0 15px; }
+    .kl-varer { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin-bottom: 13px !important; } .kl-varer[hidden] { display: none; }
     .kl-slag { top: 80px; padding-inline: 12px; }
     .kl-zoom { right: 12px; } .kl-hint { left: 14px; max-width: 15em; }
     .kl-med-kort .kl-hint, .kl-med-kort .kl-zoom { visibility: hidden; }
   }
   /* A phone held sideways: the card to the right, the map to the left. */
   @media (max-width: 899px) and (min-aspect-ratio: 1/1) {
-    .kl-kort { left: auto; right: 12px; width: 340px; max-height: calc(100vh - 24px); padding: 15px 18px 10px; border-radius: 20px; } .kl-kort h2 { font-size: 23px; } .kl-kort .kl-hvor { margin-top: 2px !important; } .kl-kort .kl-varer { margin-top: 9px !important; padding-top: 9px; } .kl-kort .kl-profil { min-height: 46px; margin-top: 11px; } .kl-kort .kl-bla { margin-top: 3px; } .kl-lukk { top: 4px; right: 6px; }
+    .kl-kort { left: auto; right: 12px; width: 340px; max-height: calc(100vh - 24px); padding: 15px 18px 10px; border-radius: 20px; } .kl-kort h2 { font-size: 23px; } .kl-kort .kl-hvor { margin-top: 2px !important; } .kl-kort .kl-varer { min-height: 0; margin-block: 9px 11px !important; padding-top: 9px; } .kl-kort .kl-profil { min-height: 46px; } .kl-kort .kl-bla { margin-top: 6px; } .kl-bla button { min-height: 46px; } .kl-lukk { top: 4px; right: 6px; }
   }
   @media (max-width: 359px) { .kl-knapp { left: 10px; padding: 0 11px; font-size: 16px !important; } .v3-stans { right: 10px; padding-inline: 10px; } }
   @media (max-width: 389px) { .kl-sok { gap: 2px; } .kl-sok input { padding: 0 8px; font-size: 16px; } .kl-sok button { padding: 0 13px; } }

@@ -1,7 +1,7 @@
 // What the scripts of the subpages share: the 3D map laid over the still picture, the visitor's own stop, the cards of
 // kartlag.js, and rest for the graphics card while the page's paper lies over all of the map.
 import { calm, fit, later, narrow, storePause, storedPause } from "./felles.js";
-import { atFirstSight } from "./vente.js";
+import { atFirstSight, keepingPlace } from "./vente.js";
 
 /** Those of the page's elements that can be seen now. */
 export const inSight = (elements) => elements.some((element) => {
@@ -39,7 +39,7 @@ export function showMap({ data: { tekst, adresser, kortet }, on, load, begin, se
     mine?.end?.();
     mine = null;
     stage.classList.remove("v3-3d");
-    page.classList.remove(on);
+    keepingPlace(() => page.classList.remove(on));
     stage.dataset.bilde = why;
     pause.hidden = true;
   }
@@ -84,7 +84,7 @@ export function showMap({ data: { tekst, adresser, kortet }, on, load, begin, se
       addEventListener("scroll", follow, { passive: true });
       addEventListener("resize", follow);
       stage.classList.add("v3-3d");
-      page.classList.add(on);
+      keepingPlace(() => page.classList.add(on));
       stage.dataset.bilde = "3d";
       pause.hidden = false;
       pause.addEventListener("click", () => setPaused(!world.paused));

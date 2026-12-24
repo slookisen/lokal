@@ -341,10 +341,34 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
       ok(told.join() === "lost,null,closed,lost,null", "m4l: a map that is lost while it opens says so", told);
     }
 
+    // ── m14: a part of the page gets another height when the map comes on ──
+    {
+      const { keepingPlace } = require("./vente.js");
+      const g = globalThis as any;
+      const names = ["document", "innerWidth", "innerHeight", "scrollBy"];
+      const real = names.map((n) => Object.getOwnPropertyDescriptor(globalThis, n));
+      const set = (n: string, value: unknown) => Object.defineProperty(globalThis, n, { value, configurable: true, writable: true });
+      try {
+        let top = 300;
+        const moves: number[] = [];
+        const read: { isConnected: boolean; getBoundingClientRect: () => { top: number } } = { isConnected: true, getBoundingClientRect: () => ({ top }) };
+        set("innerWidth", 390); set("innerHeight", 664);
+        set("scrollBy", ({ top: by, behavior }: { top: number; behavior: string }) => { if (behavior === "instant") moves.push(by); });
+        set("document", { elementFromPoint: (x: number, y: number) => (x === 195 && y === 332 ? read : null) });
+        keepingPlace(() => { top += 265; });
+        keepingPlace(() => { top += 0.4; });
+        keepingPlace(() => { read.isConnected = false; top += 90; });
+        g.document = { elementFromPoint: () => null };
+        let ran = false;
+        keepingPlace(() => { ran = true; });
+        same([moves, ran], [[265], true], "m14: what is being read stays where it is, when something above it grows");
+      } finally { names.forEach((n, i) => { const d = real[i]; if (d) Object.defineProperty(globalThis, n, d); else delete g[n]; }); }
+    }
+
     // ── m10: the card's camera ──
     {
       const { around, between, cameraOf } = require("./kamera.js");
-      const { fitTo, kmBetween, withoutPlace } = require("./utsnitt.js");
+      const { boxAt, fitTo, kmBetween, nearestOf, stepFrom, withoutPlace } = require("./utsnitt.js");
       const near = (a: number[], b: number[], by = 1e-9) => a.every((x, i) => Math.abs(x - b[i]) < by);
       const shot = { p: [-3.7, 3.9, 10.6], l: [0.4, 0, 2.6], f: 34, o: [-0.17, 0], s: "dawn" };
       const seen = around(shot);
@@ -375,6 +399,30 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
       ok(Math.abs(kmBetween({ lat: 59.9139, lng: 10.7522 }, { lat: 60.3913, lng: 5.3221 }) - 305) < 3, "m10e: Oslo to Bergen is 305 km");
       same([withoutPlace("Aarvik Gard — Bjørnafjorden", "Bjørnafjorden"), withoutPlace("Hjertebua — Syltern Gård", "Brønnøysund"), withoutPlace("Ost - Voss", null), withoutPlace("Nord-Østerdal", "Tynset")],
         ["Aarvik Gard", "Hjertebua — Syltern Gård", "Ost - Voss", "Nord-Østerdal"], "m10f: the place is taken off a name only when it stands beside it anyway");
+
+      // «Forrige» and «Neste»: farms along a road, one kilometre a letter apart.
+      const farms = Object.fromEntries([..."abcdefgh"].map((id, i) => [id, { id, lat: 60 + i * 0.009, lng: 10 }]));
+      const all = Object.values(farms);
+      const names = (list: Array<{ id: string }>) => list.map((p) => p.id).join("");
+      const way = [farms.c];
+      const walk = (steps: number[]) => { let at = way[0]; return steps.map((s) => (at = stepFrom(way, at, s, all))); };
+      const gone = walk([1, 1, -1, -1]);
+      ok(gone[0].id !== "c" && kmBetween(farms.c, gone[0]) < 1.1 && gone[1] !== farms.c && gone[2] === gone[0] && gone[3] === farms.c, "m10g: «Neste» goes to the nearest that has not been shown, «Forrige» back the same way", names(gone));
+      const before = stepFrom(way, way[0], -1, all);
+      ok(way[0] === before && new Set(way).size === way.length, "m10h: «Forrige» from the first one goes to somebody new too", names(way));
+      const round = [farms.a, farms.e, farms.h];
+      ok(stepFrom(round, farms.h, 1) === farms.a && stepFrom(round, farms.a, -1) === farms.h && round.length === 3, "m10i: the hits of a search go round and round, and nobody else comes among them");
+      const every = [farms.a];
+      let last = farms.a;
+      for (let i = 0; i < 7; i++) last = stepFrom(every, last, 1, all);
+      ok(names(every) === "abcdefgh" && stepFrom(every, last, 1, all) === farms.a && stepFrom([farms.a], farms.a, 1, [farms.a]) === farms.a, "m10j: when everybody has been shown it starts again; one alone stays", names(every));
+      ok(nearestOf(farms.d, all, 3).length === 3 && nearestOf(farms.d, all, 3).every((n: { km: number }) => n.km < 2.1) && nearestOf(farms.a, [farms.a], 3).length === 0, "m10k: the nearest ones, and never the place itself");
+
+      // A finger on a name is a finger on the farm.
+      const box = (left: number, top: number) => ({ left, top, right: left + 100, bottom: top + 20 });
+      const boxes = [["one", box(0, 0)], ["two", box(0, 30)]];
+      same([boxAt(boxes, 50, 10, 0), boxAt(boxes, 50, 24, 0), boxAt(boxes, 50, 24, 9), boxAt(boxes, 50, 27, 9), boxAt(boxes, 108, 40, 9), boxAt(boxes, 110, 40, 9), boxAt([], 1, 1, 9)],
+        ["one", null, "one", "two", "two", null, null], "m10l: the name under the finger, or the nearest one within reach of it");
     }
 
     // ── m12 ──

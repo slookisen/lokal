@@ -280,6 +280,7 @@ const V3_CSS = `
   .v3-hun a:hover b { text-decoration: underline; text-underline-offset: 4px; }
   .v3-hun b { display: block; font-size: 18px; line-height: 1.25; } .v3-hun span { font-size: 16px; color: #36452f; }
   .v3-merknad { margin-top: 14px !important; font-size: 15px; }
+  @media (pointer: coarse) { .v3-tall a, .v3-merknad a, .fq-more a { position: relative; } .v3-tall a::after, .v3-merknad a::after, .fq-more a::after { content: ""; position: absolute; inset: -12px -6px; } } /* room for a finger, and nothing moves */
   .v3-merknad a { font-weight: 600; text-decoration: underline; text-underline-offset: 4px; white-space: nowrap; }
   .v3-veier { display: flex; flex-wrap: wrap; gap: 12px; width: min(540px, 100%); }
   .v3-veier li { flex: 1 1 230px; }

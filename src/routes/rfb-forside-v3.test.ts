@@ -485,6 +485,10 @@ export async function runRfbForsideV3Tests(opts: { log?: boolean } = {}): Promis
       const used = [...styles.exec(with3)![0].matchAll(/\.(kl-[a-z-]+)/g)].map((m) => m[1]);
       const code = ["kartlag.js", "utforsk.js"].map((f) => fs.readFileSync(path.join(__dirname, "../kart3d", f), "utf8")).join("\n") + with3.replace(styles, "");
       same([...new Set(used)].filter((c) => !new RegExp(`${c}(?![a-z-])`).test(code)), [], "f10f: every style is for something the script or the page makes");
+      const css = styles.exec(with3)![0];
+      ok(/#finn, \[data-kart\] \{ touch-action: manipulation;/.test(css) && /\.kl-utforsk \{[^}]*touch-action: none/.test(css) && /\.kl-utforsk > \* \{[^}]*touch-action: pinch-zoom/.test(css) && !/touch-action: auto/.test(css),
+        "f10i: a finger on the map, or on a button over it, does not move the page behind");
+      ok(/\.kl-bla button \{[^}]*flex: 1;[^}]*min-height: 50px/.test(css), "f10j: «Forrige» and «Neste» are buttons a thumb can hit");
     }
 
     // ── f8: markup in a name ──

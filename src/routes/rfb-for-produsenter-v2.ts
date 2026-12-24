@@ -270,6 +270,7 @@ const P2_CSS = `
   .p2-pris p { flex: 1 1 380px; max-width: 36em; font-size: clamp(17px, 1.4vw, 20px); }
 
   /* The rest of the page is today's, in the same typeface. */
+  @media (pointer: coarse) { .p2-side .fp-menu ul { padding-block: 3px; } .p2-side .fp-menu a { padding-block: 11px; } } /* room for a finger, in a bar as low as before */
   .p2-side .fp-menu, .p2-side .fp-main { font-family: Familjen, system-ui, -apple-system, "Segoe UI", sans-serif; }
   .p2-side .fp-main { padding-bottom: 24px; } .p2-side .fp-sec h2, .p2-side .fp-closing h2 { font-weight: 600; font-size: clamp(1.6rem, 3vw, 2.2rem); letter-spacing: -.03em; color: #1a3d0a; }
   .p2-side .fp-sec p, .p2-side .fp-sec li, .p2-side .fp-qa summary { font-size: 1.05rem; } .p2-side .fp-qa summary, .p2-side .fp-sec h3 { font-weight: 600; }
@@ -296,6 +297,7 @@ const P2_CSS = `
   @media (min-width: 769px) and (max-width: 1040px) { .nav-links > a.nav-cta { display: none; } } /* it leads here, and «Logg inn» needs the room */
   @media (max-width: 768px) { .nav-menu-btn { margin-left: auto; } .nav-login { margin-left: 14px; } }
   @media (max-width: 389px) { nav.nav { padding-inline: 16px; } .nav-logo { font-size: 1.02rem; } .nav-menu-btn { padding-inline: 10px; } .nav-login { margin-left: 11px; } }
+  @media (max-width: 339px) { nav.nav { padding-inline: 11px; } .nav-login { margin-left: 8px; } }
   @media (max-width: 359px) { .p2 .v3-form label { font-size: 15.5px; } }
   /* The card on a phone held upright: the farm on the map above it. */
   @media (max-width: 899px) and (max-aspect-ratio: 1/1) {

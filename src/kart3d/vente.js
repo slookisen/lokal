@@ -28,6 +28,15 @@ export function whenInView(element, run) {
   }, { rootMargin: "0px 0px -25% 0px" }).observe(element);
 }
 
+/** Makes a change that gives some part of the page another height, and what is being read stays where it is. Safari does not see to that itself. */
+export function keepingPlace(change) {
+  const read = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
+  const before = read?.getBoundingClientRect().top;
+  change();
+  const moved = read?.isConnected ? read.getBoundingClientRect().top - before : 0;
+  if (Math.abs(moved) > 1) scrollBy({ top: moved, behavior: "instant" });
+}
+
 /** Runs `run` once, now or as soon as a scroll or a change of the window makes `seen()` true. */
 export function atFirstSight(seen, run) {
   const look = new AbortController();
