@@ -42,7 +42,7 @@ const CHROME = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KH
 interface Answer { status: number; headers: http.IncomingHttpHeaders; body: Buffer }
 
 /** A ground of a few bytes a square, filed as scripts/kart3d/lag-terreng.py files the real one. */
-function writeGround(folder: string, squares: Record<string, string>, change: { v?: number; bytes?: number } = {}): void {
+export function writeGround(folder: string, squares: Record<string, string>, change: { v?: number; bytes?: number } = {}): void {
   fs.mkdirSync(folder, { recursive: true });
   const tiles: Record<string, [number, number]> = {};
   let at = 0;
@@ -58,7 +58,7 @@ function writeGround(folder: string, squares: Record<string, string>, change: { 
 /** What a reader without script sees: no script, style or head, the codes as letters, one space between words. */
 function read(html: string): string {
   return html.replace(/<head[\s\S]*?<\/head>|<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/g, " ").replace(/<[^>]+>/g, " ")
-    .replace(/&#(x?)([\da-f]+);/gi, (_, x, n) => String.fromCodePoint(parseInt(n, x ? 16 : 10))).replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/\s+/g, " ");
+    .replace(/&#(x?)([\da-f]+);/gi, (_, x, n) => String.fromCodePoint(parseInt(n, x ? 16 : 10))).replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/\s+/g, " ");
 }
 
 /** The parts of the page machines read: title, description, addresses, robots and the structured data. */
@@ -199,13 +199,13 @@ export async function runRfbProfilV2Tests(opts: { log?: boolean } = {}): Promise
 
     // ── p4: the switch off, and the other languages ──
     const PAGE = "/produsent/storgarden-nes";
-    const uten = (s: string): string => s.replace(/nonce="[^"]*"/g, "");
+    const uten = (s: string): string => s.replace(/nonce="[^"]*"/g, "").replace(/<section class="rp-sec"[\s\S]*?<\/section>/g, ""); // the lists of others come in a random order
     const pages = async () => Object.fromEntries(await Promise.all(["", "/en", "/sv"].map(async (l) => [l || "no", uten(await html(l + PAGE))])));
     const on = await pages();
     setEnv("RFB_PROFIL_V2_ENABLED", null);
     const off = await pages();
     ok(off.no.includes('class="pf-header"') && !/pf2|kart3d|v3-scene/.test(off.no), "p4a: off: the profile from before, with nothing of the new one");
-    ok(on.en === off.en && on.sv === off.sv && off.en !== off.no, "p4b: English and Swedish are the same with the switch on");
+    ok(["/en", "/sv"].every((l) => off[l].length > 5000 && on[l] === off[l] && off[l] !== off.no), "p4b: English and Swedish are the same with the switch on", ["/en", "/sv"].map((l) => [off[l]?.length, on[l] === off[l]]));
 
     // ── p5: the new look ──
     ok(on.no.includes('class="v3 pf2"') && !on.no.includes('class="pf-header"'), "p5a: on: the new look");
@@ -270,6 +270,53 @@ export async function runRfbProfilV2Tests(opts: { log?: boolean } = {}): Promise
       ok(!message.includes("post@storgarden") && message.includes('href="#kontaktskjema"') && message.includes('id="kontaktskjema"'), "p6e: a producer that takes messages by the form only: no e-mail address, and the button goes to the form", message.match(/.{80}post@storgarden.{20}/)?.[0]);
       form.setContactFormOnly(db, ids.get("Storgården — Nes")!, false);
       setEnv("CONTACT_FORM_RFB", null);
+    }
+
+    // ── p6: the e-mail kept behind a click, for a reader who has seen too many ──
+    {
+      const guard = require("../services/email-reveal-guard") as typeof import("../services/email-reveal-guard");
+      guard.__resetEmailRevealGuardForTesting({ log: () => {} });
+      setEnv("EMAIL_REVEAL_GUARD_RFB", "on");
+      setEnv("EMAIL_REVEAL_PER_IP_PER_HOUR", "0");
+      try {
+        const kept = await html(PAGE);
+        const ways = kept.match(/<a [^>]*href="\/produsent\/storgarden-nes\/epost"[^>]*>/g) ?? [];
+        ok(ways.length === 2 && ways.every((a) => a.includes('rel="nofollow"')) && ways.some((a) => a.includes("pf2-knapp")) && !kept.includes("post@storgarden"), "p6f: no address in the page; the button and the card lead to it, not for crawlers to follow", ways);
+      } finally {
+        setEnv("EMAIL_REVEAL_GUARD_RFB", null);
+        setEnv("EMAIL_REVEAL_PER_IP_PER_HOUR", null);
+        guard.__resetEmailRevealGuardForTesting();
+      }
+    }
+
+    // ── p9: what the registers and the shop add, and names that are not only letters ──
+    {
+      const id = ids.get("Storgården — Nes")!;
+      db.prepare("UPDATE agents SET debio_verified = 1 WHERE id = ?").run(id);
+      db.prepare("INSERT INTO agent_debio_status (agent_id, debio_status, debio_cert_valid_to, debio_checked_at) VALUES (?, 'okologisk', '2999-01-01', ?)").run(id, new Date().toISOString());
+      db.prepare("INSERT OR REPLACE INTO debio_register_sync_state (id, last_attempt_at, last_success_at, last_success_rows) VALUES (1, ?, ?, 3000)").run(new Date().toISOString(), new Date().toISOString());
+      setEnv("RFB_DEBIO_REGISTER_SYNC", "1");
+      (marketplaceRegistry as any).invalidateCache?.();
+      ok(/class="pf-debio"[\s\S]{0,400}?Godkjent av Debio/.test(await html(PAGE)), "p9a: Debio's approval is on the page", (await html(PAGE)).match(/.{60}Debio.{60}/g)?.slice(0, 3));
+      setEnv("RFB_DEBIO_REGISTER_SYNC", null);
+      const { renderRfbProfilV2 } = require("./rfb-profil-v2") as typeof import("./rfb-profil-v2");
+      const bare = renderRfbProfilV2({
+        id: "x", name: 'A <b>"B"</b>', city: "", crumbs: [], addressLine: "", answer: "", description: null, badges: [], kinds: [], debioApprovalHtml: "", updated: null,
+        actions: [{ href: "tel:1", text: "Ring" }], orderButtonHtml: '<a href="/handleliste?p=x" class="btn-p" data-order-cta="1">&#128722; Bestill</a>', contactHeading: "K", contactItems: [], noContact: "", vcardHref: "/v", source: "", disclaimer: "",
+        products: null, hours: null, activity: null, parts: [{ heading: "Kundeanmeldelser", html: "<div>&#11088;&#11088; God ost</div>" }], ownerHtml: "", faqHtml: "", othersHtml: [], map: null, allKinds: [], searchButton: "Søk", groundUrl: null, scriptHtml: "",
+      });
+      ok(bare.includes('href="/handleliste?p=x"') && read(bare).includes("Bestill") && !/pf2-gull/.test(bare), "p9b: the order button comes first, and is the only gold one");
+      ok(bare.includes("&#11088;&#11088; God ost"), "p9c: the stars of a review are not an ornament");
+      ok(!bare.includes('<b>"B"') && read(bare).includes('A <b>"B"</b>'), "p9d: the name is text in the heading");
+      mk('Ost & <img src=x> "AS"', "Hamar", [60.7946, 11.0680], ["dairy"], { address: "Gardsvegen 13" });
+      (marketplaceRegistry as any).invalidateCache?.();
+      kart.__resetMapPointsForTesting();
+      const beside = await html(PAGE);
+      ok(!beside.includes("<img src=x>") && read(beside).includes('Ost & <img src=x> "AS"') && /<li data-id="[^"]+"><a href="[^"]+">[\s\S]{0,80}?Ost &amp; &lt;img/.test(beside), "p9e: and in the list of neighbours");
+      const { WEEKDAY_NAMES } = require("../utils/opening-hours") as typeof import("../utils/opening-hours");
+      const day = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Oslo", weekday: "long" }).format(new Date());
+      const name = WEEKDAY_NAMES.no[WEEKDAY_NAMES.en.indexOf(day as never)];
+      ok(new RegExp(`<div class="[^"]*pf2-idag"><dt>${name}<small>`).test(beside) && (beside.match(/pf2-idag"/g) ?? []).length === 1, "p9f: today is today's weekday in Norway", name);
     }
 
     // ── p7: not on the map ──

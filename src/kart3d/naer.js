@@ -190,7 +190,7 @@ void main() {
 
 const texture = (bitmap) => {
   const t = new Texture(bitmap);
-  Object.assign(t, { flipY: false, colorSpace: NoColorSpace, minFilter: LinearMipmapLinearFilter, anisotropy: 8, needsUpdate: true });
+  Object.assign(t, { flipY: false, colorSpace: NoColorSpace, minFilter: LinearMipmapLinearFilter, anisotropy: 8, needsUpdate: true, onUpdate: () => bitmap.close() }); // once on the graphics card, the picture itself is let go
   return t;
 };
 

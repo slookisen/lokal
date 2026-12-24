@@ -7381,7 +7381,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
     // is fire-and-forget and never blocks navigation, so these links keep
     // working identically with JS disabled or if the beacon call fails.
     if (isDisplayablePhone(k.phone)) contactItems.push(`<div class="ct-item"><div class="ct-icon">&#128222;</div><div><div class="ct-label">${escapeHtml(t(lang, "producer.phone"))}</div><div class="ct-val"><a href="tel:${k.phone.replace(/\s+/g, "")}" data-track-kind="phone">${escapeHtml(k.phone)}</a></div></div></div>`);
-    if (shownEmail) contactItems.push(`<div class="ct-item"><div class="ct-icon">&#9993;</div><div><div class="ct-label">${escapeHtml(t(lang, "producer.email"))}</div><div class="ct-val"><a href="mailto:${shownEmail}" data-track-kind="email">${escapeHtml(shownEmail)}</a></div></div></div>`);
+    if (shownEmail) contactItems.push(`<div class="ct-item"><div class="ct-icon">&#9993;</div><div><div class="ct-label">${escapeHtml(t(lang, "producer.email"))}</div><div class="ct-val"><a href="mailto:${escapeHtml(shownEmail)}" data-track-kind="email">${escapeHtml(shownEmail)}</a></div></div></div>`);
     else if (emailView === "reveal") contactItems.push(rfbEmailRevealItem(slug, lang));
     else if (contactFormShown) contactItems.push(rfbContactFormItem(slug, lang));
     // Website now routes through the counting redirect (GET /ut/:agentId/website,
@@ -8270,7 +8270,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
       actions: [
         ...(isDisplayablePhone(k.phone) ? [{ href: `tel:${k.phone.replace(/\s+/g, "")}`, text: PROFIL_TEKST.ring, detail: String(k.phone), track: "phone" as const }] : []),
         ...(shownEmail ? [{ href: `mailto:${shownEmail}`, text: PROFIL_TEKST.skriv, track: "email" as const }]
-          : emailView === "reveal" ? [{ href: rfbEmailRevealPath(slug, lang), text: RFB_EMAIL_REVEAL_LABEL[lang] }]
+          : emailView === "reveal" ? [{ href: rfbEmailRevealPath(slug, lang), text: RFB_EMAIL_REVEAL_LABEL[lang], nofollow: true }]
           : contactFormShown ? [{ href: "#kontaktskjema", text: rfbContactFormCopy(lang).label }] : []),
         ...(k.website ? [{ href: `/ut/${encodeURIComponent(agent.id)}/website`, text: PROFIL_TEKST.nettside, out: true }] : []),
         { href: mapsUrl, text: PROFIL_TEKST.veien, out: true },

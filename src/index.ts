@@ -856,8 +856,7 @@ app.use("/api/marketplace", cartRouter);
 app.use("/", rfbWebMcpRoutes);
 // The map of Norway on the two new pages (A2A dev-request 2026-12-22-rfb-nye-
 // forsider-kjopere-og-produsenter, S1): its points, its search and the packed
-// 3D files. RFB_FORSIDE_V3_ENABLED and RFB_FOR_PRODUSENTER_V2_ENABLED both off
-// (default), or another site's host → falls through to 404. See routes/rfb-kart.ts.
+// 3D files. Every page with the map off (isRfbKartEnabled), or another site's host → falls through to 404. See routes/rfb-kart.ts.
 app.use("/", rfbKartRoutes);
 // The two pages' anonymous report (same dev-request, S5 part 3). RFB_SIDEMAALING_ENABLED off (default) → 404.
 app.use("/", rfbSidemaalingRoutes);
