@@ -63,11 +63,11 @@ export interface RfbForsideV3Input {
  */
 interface Spot { x: number; y: number; at?: number; under?: true }
 const ON_THE_TABLE: Readonly<Record<string, { wide: Spot; tall: Spot }>> = {
-  bread: { wide: { x: 0.265, y: 0.335 }, tall: { x: 0.39, y: 0.464 } },
+  bread: { wide: { x: 0.265, y: 0.335 }, tall: { x: 0.39, y: 0.464, at: 0.55 } },
   dairy: { wide: { x: 0.625, y: 0.31 }, tall: { x: 0.5, y: 0.353 } },
   eggs: { wide: { x: 0.527, y: 0.495 }, tall: { x: 0.765, y: 0.604 } },
   berries: { wide: { x: 0.729, y: 0.64 }, tall: { x: 0.34, y: 0.618 } },
-  honey: { wide: { x: 0.872, y: 0.395, at: 0.8 }, tall: { x: 0.795, y: 0.474 } },
+  honey: { wide: { x: 0.872, y: 0.395, at: 0.8 }, tall: { x: 0.795, y: 0.474, at: 0.62 } },
   fruit: { wide: { x: 0.855, y: 0.74, at: 0.8, under: true }, tall: { x: 0.745, y: 0.735 } },
   vegetables: { wide: { x: 0.306, y: 0.612 }, tall: { x: 0.375, y: 0.727, at: 0.55 } },
 };
@@ -299,7 +299,7 @@ const V3_CSS = `
   .v3-bilde img { width: 100%; height: 100%; object-fit: cover; display: block; }
   .v3-bilde::before { content: ""; position: absolute; inset: 0; z-index: 1; pointer-events: none; background: linear-gradient(rgba(24,13,4,.78), rgba(24,13,4,.5) 24%, rgba(24,13,4,0) 42%, rgba(24,13,4,0) 74%, rgba(24,13,4,.6)); }
   .v3-bord h2 { position: absolute; z-index: 2; left: var(--kant); right: 24px; top: clamp(76px, 10vh, 120px); max-width: 13em; font-size: clamp(34px, min(4.6vw, 9vh), 72px); letter-spacing: -.036em; }
-  .v3-bilde li { --a: var(--ba); --o: var(--bo); position: absolute; z-index: 2; left: min(var(--bx) * 100%, 50% + 50vw - 30px); left: min(var(--bx) * 100%, 50% + 50cqw - 30px); top: calc(var(--by) * 100%); } /* on a squarer window the picture is wider than it */
+  .v3-bilde li { --a: var(--ba); --o: var(--bo); position: absolute; z-index: 2; left: min(var(--bx) * 100%, 50% + 50vw - 38px); top: calc(var(--by) * 100%); } /* on a squarer window the picture is wider than it */
   .v3-bilde a { display: block; position: relative; translate: calc(var(--a) * -100%) calc(var(--o) * -100%); padding-block: calc((1 - var(--o)) * 14px) calc(var(--o) * 14px); text-decoration: none; }
   .v3-bilde a::after { content: ""; position: absolute; left: calc(var(--a) * 100%); top: calc(var(--o) * 100%); width: 12px; height: 12px; margin: -8px 0 0 -6px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 6px rgba(255,255,255,.28); }
   .v3-bord a span { display: flex; align-items: center; min-height: 44px; padding: 0 14px; border-radius: 12px; background: rgba(28,16,6,.82); color: #fff; font-weight: 600; white-space: nowrap; }
@@ -386,6 +386,8 @@ const V3_CSS = `
   /* Without the map there is nothing to leave room for. */
   .v3-har-svar .v3-scene:not(.v3-3d) ~ .v3-sok .v3-svar { margin-top: 16px; }
   @media (max-aspect-ratio: 4/5) {
+    /* So high that the cheese's label is under the heading and the fruit's over the row, however short the phone is. */
+    .v3-bord { min-height: calc(416px + 64vw); }
     .v3-bilde { width: max(100vw, 46.15vh); width: max(100cqw, 46.15cqh); aspect-ratio: 6 / 13; }
     .v3-bilde li { --a: var(--ha); --o: var(--ho); left: calc(var(--hx) * 100%); top: calc(var(--hy) * 100%); }
     .v3-bord a span { padding: 0 11px; font-size: 15.5px; } .v3-bord a small { font-size: 14px; margin-left: 4px; }
