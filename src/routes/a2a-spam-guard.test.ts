@@ -396,7 +396,10 @@ export async function runA2aSpamGuardTests(opts: { log?: boolean } = {}): Promis
       assertTrue(!pubIds.has("sg-row-ad") && admIds.has("sg-row-ad"), "(k) an advertisement stored before the rule came is off the public list, and still there for the admin");
       const three = conversationService.listConversations({ limit: 3 }).map(c => c.id);
       assertTrue(three.length === 3 && !three.some(id => id.startsWith("sg-row-ad")), `(k) three advertisements on top take nobody's place (got ${three.join(", ")})`);
-      assertTrue(conversationService.listConversations({ limit: -1 }).length === pubIds.size, "(k) a negative limit is no bound, as before");
+      const plain = db.transaction(() => { for (let n = 0; n < 1100; n++) ins.run(`sg-row-many-${n}`, "egg i Oslo", 0, "external"); });
+      plain();
+      assertTrue(conversationService.listConversations({ limit: -1 }).length === pubIds.size + 1100, "(k) a negative limit is no bound, as before");
+      db.prepare("DELETE FROM conversations WHERE id LIKE 'sg-row-many-%'").run();
 
       const publicTotal = conversationService.getSourceStats().reduce((s, r) => s + r.count, 0);
       const adminTotal = conversationService.getSourceStats({ includeInternal: true }).reduce((s, r) => s + r.count, 0);

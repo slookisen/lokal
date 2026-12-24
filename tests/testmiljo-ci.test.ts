@@ -581,9 +581,9 @@ export async function runTestmiljoCiTests(opts: { log?: boolean } = {}): Promise
 
     // ── 3a. Main pages, and the profiles they link to ───────────────────
     // The first version of the site sends an old link on to the search, before express.static would answer with the file.
-    for (const old of ["/app", "/app.html"]) {
+    for (const [old, to] of [["/app", "/sok"], ["/app.html", "/sok"], ["/en/app", "/en/sok"]]) {
       const sent = await request(port, RFB_HOST, old);
-      check(sent.status === 301 && sent.headers.location === "/sok", `tmci-4: ${RFB_HOST}${old} sends to the search`, `${sent.status} ${sent.headers.location}`);
+      check(sent.status === 301 && sent.headers.location === to, `tmci-4: ${RFB_HOST}${old} sends to the search`, `${sent.status} ${sent.headers.location}`);
     }
     for (const [host, pages] of Object.entries(MAIN_PAGES)) {
       const profiles = new Set<string>();

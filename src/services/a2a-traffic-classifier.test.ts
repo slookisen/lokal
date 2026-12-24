@@ -116,6 +116,14 @@ export const NORMAL_QUERIES = [
   "Find farms listed at https://example.no/ that sell honey, using multiple agents",
   "List organic farms near Oslo for our AI agents at https://acme.example",
   "What rate do your agents offer restaurants? See https://acme.example",
+  "I found you in the A2A agent registry at https://a2a-registry.example. Do you have honey in Oslo?",
+  "We found your card in the AI agent directory (https://agents.example). We need 20 kg lamb near Bergen.",
+  "Vi fant dere i agent registry (https://registry.example). Har dere honning i Oslo?",
+  "We would like your price list for honey sent to our AI agents at https://acme.example",
+  "We need a list of honey producers near Oslo for our AI agents, see https://acme.example",
+  "We want to review honey producers with our AI agents (https://acme.example)",
+  "We list and rank AI agents, and one of them needs honey in Oslo", // no address: nothing to advertise
+  "We list several sourcing agents at https://acme.example, and need eggs", // not AI agents
 ];
 
 export function runA2aTrafficClassifierTests(opts: { log?: boolean } = {}): TestSummary {
@@ -214,7 +222,7 @@ export function runA2aTrafficClassifierTests(opts: { log?: boolean } = {}): Test
   // ── (f2) the public list of conversations ─────────────────────────────
   const address = /https?:|www\./;
   for (const s of SPAM_SAMPLES) if (classifyA2aTraffic({ text: s.text, hasStructuredData: true }) !== "external") assertTrue(!isPublicQuestion(s.text), `public list: not ${s.label}`);
-  for (const t of ["Se www.example.com for tilbud", "Har gulrot.no gulrøtter?", "ost http://a@example.com/x", ...NORMAL_QUERIES.filter((q) => address.test(q))]) assertTrue(!isPublicQuestion(t), `public list: not a question with a web address (${t.slice(0, 20)})`);
+  for (const t of ["Se www.example.com for tilbud", "Har gulrot.no gulrøtter?", "ost http://a@example.com/x", "youtube.com/@gard egg", "@reklame.com honning", "www.example.com/@x ost", '{"categories":["honey"],"mail":"a@b.no","site":"www.ad.com"}', `honning ${"i Oslo ".repeat(400)}`, ...NORMAL_QUERIES.filter((q) => address.test(q))]) assertTrue(!isPublicQuestion(t), `public list: not a question with a web address (${t.slice(0, 20)})`);
   for (const t of [...NORMAL_QUERIES.filter((q) => !address.test(q)), "", null, undefined, "egg til 91234567", "ping", "honning til ola@example.no", "Any lamb.No pork, please. Also egg.Me and my wife",
     '{"categories":["honey"]}', '{"categories":["honey"],"maxPrice":100,"buyer":"Restaurant X"}']) assertTrue(isPublicQuestion(t), `public list: ${JSON.stringify(t)} stands`);
   // Read for every row each time the list is, and nobody is asked who they are first: long nonsense must cost nothing.
