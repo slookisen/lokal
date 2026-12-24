@@ -206,6 +206,33 @@ export function runAdminDbTableSizesTests(opts: { log?: boolean } = {}): Promise
       assertEq(getOffThreadStatsState().broken, false, "failing worker: the task is never marked broken");
       assertTrue(!isDbBeingRead(db.name), "failing worker: the read mark is released");
 
+      // A scan that settles after the 202: the caller is never answered twice.
+      for (const ok of [true, false]) {
+        const late = path.join(tmp, `late-${ok}-worker.js`);
+        fs.writeFileSync(late, `
+          const { parentPort } = require("worker_threads");
+          parentPort.on("message", (req) => setTimeout(() =>
+            parentPort.postMessage({ id: req.id, ok: ${ok}, result: { success: true }, error: "late boom" }), 300));
+        `);
+        __setWorkerScriptForTesting(late, "diagnostics");
+        mod.__resetTableSizesCacheForTesting();
+        process.env.TABLE_SIZES_MAX_WAIT_MS = "20";
+        const answers: number[] = [];
+        const res: any = {
+          statusCode: 200,
+          status(code: number) { this.statusCode = code; return this; },
+          json() { answers.push(this.statusCode); return this; },
+        };
+        mod.default.handle({ method: "GET", url: "/table-sizes", originalUrl: "/table-sizes", query: {}, headers, ip: "127.0.0.1", get: (n: string) => (headers as any)[n.toLowerCase()] }, res, () => answers.push(404));
+        const deadline = Date.now() + 30_000;
+        while (isDbBeingRead(db.name) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
+        await new Promise((r) => setTimeout(r, 50));
+        assertTrue(!isDbBeingRead(db.name), `late scan (ok: ${ok}): the scan settled`);
+        assertEq(answers, [202], `late scan (ok: ${ok}): one answer, the 202`);
+      }
+      delete process.env.TABLE_SIZES_MAX_WAIT_MS;
+      mod.__resetTableSizesCacheForTesting();
+
       process.env.OFFTHREAD_STATS_DISABLED = "1";
       assertEq((await get()).status, 503, "kill switch: 503");
       delete process.env.OFFTHREAD_STATS_DISABLED;

@@ -22,7 +22,7 @@
  *      report.discovery_prescreen; cap 0 → skipped; an error in the step is
  *      counted and the run still completes
  *   s6 performance: 500 candidates against 5000 active profiles stay well
- *      bounded (generous CI bound) and the step yields between batches
+ *      bounded (profiles read per lookup, and a CPU-time ceiling) and the step yields between batches
  *      (counted in rows per event-loop turn, not in time)
  *
  * Fresh in-memory DB per scenario (pinned + restored).
@@ -317,6 +317,11 @@ export async function runDiscoveryCandidateScreenTests(opts: { log?: boolean } =
 
     // ── s6 performance: 500 candidates against 5000 active profiles ──
     await scenario("s6", async () => {
+      const CEILING_MS = 10_000;
+      const cpuMs = (since: NodeJS.CpuUsage): number => {
+        const u = process.cpuUsage(since);
+        return Math.round((u.user + u.system) / 1000);
+      };
       const ins = db.prepare(
         `INSERT INTO agents (id, name, description, provider, contact_email, url, role, api_key, city, vertical_id, is_active, merged_into)
          VALUES (?, ?, 'test', 'test', 'kontakt@rettfrabonden.com', ?, 'producer', ?, ?, 'rfb', 1, NULL)`,
@@ -347,23 +352,33 @@ export async function runDiscoveryCandidateScreenTests(opts: { log?: boolean } =
         setImmediate(watch);
       };
       setImmediate(watch);
-      const t0 = Date.now();
+      const c0 = process.cpuUsage();
       const r = await svc.runDiscoveryPrescreen(db, { cap: 501, now: new Date("2026-11-30T00:20:00Z") });
-      const ms = Date.now() - t0;
+      const ms = cpuMs(c0);
       watching = false;
       countTurn(); // the last batch
       const hit = db.prepare(`SELECT screen_status, screen_match_agent_id FROM discovery_candidate_screen WHERE candidate_key = 'perf-hit'`).get();
       assertEq([r.screened, r.klar, r.dublett, hit], [501, 500, 1, { screen_status: "dublett", screen_match_agent_id: "perf-7" }], "s6: 501 candidates screened against 5000 profiles, one name+place hit");
       if (log) console.log(`  [s6] prescreen 501 × 5000: ${ms} ms, rows per event-loop turn ${perTurn.join("/")}`);
-      // Generous CI bounds: was ~14 s on a dev box before the place-grouped index.
-      assertEq(ms < 4000, true, `s6: screening 500 candidates against 5000 profiles stays well bounded (${ms} ms < 4000 ms)`);
+      // Was ~14 s on a dev box before the place-grouped index. What the index
+      // saves is counted: how many profiles does one lookup read? The time
+      // limits are only a ceiling, in CPU time, so a busy machine passes.
+      let read = 0;
+      const index = svc.loadActiveProfileNameIndex(db);
+      const byPlaceToken: typeof index.byPlaceToken = new Map();
+      for (const [tok, group] of index.byPlaceToken) {
+        byPlaceToken.set(tok, group.map((e) => Object.defineProperty({ ...e }, "placeKey", { get: () => (read++, e.placeKey) })));
+      }
+      const found = svc.findNamePlaceMatch({ ...index, byPlaceToken }, "Produsent Gard 7 Mat", "Sted7");
+      assertEq([found, read > 0 && read <= 50], ["perf-7", true], `s6: a name+place lookup reads only the profiles of that place (${read} of 5000, 50 allowed)`);
+      assertEq(ms < CEILING_MS, true, `s6: screening 500 candidates against 5000 profiles stays well bounded (${ms} ms CPU < ${CEILING_MS} ms)`);
       const MOST_ROWS = 50; // the step yields every 25 rows; fixed here so that a raised constant is caught too
       const most = Math.max(...perTurn);
       assertEq([perTurn.reduce((x, y) => x + y, 0), most <= MOST_ROWS], [501, true], `s6: the step yields to the event loop between batches (at most ${most} of 501 rows in one turn, ${MOST_ROWS} allowed)`);
-      const t1 = Date.now();
+      const c1 = process.cpuUsage();
       const l = await svc.listDiscoveryReadyCandidates(db, 500);
-      const lms = Date.now() - t1;
-      assertEq([l.candidates.length, lms < 4000], [500, true], `s6: ready list with limit 500 stays well bounded (${lms} ms < 4000 ms)`);
+      const lms = cpuMs(c1);
+      assertEq([l.candidates.length, lms < CEILING_MS], [500, true], `s6: ready list with limit 500 stays well bounded (${lms} ms CPU < ${CEILING_MS} ms)`);
     });
 
     // ── s4 auth + params ──
