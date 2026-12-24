@@ -73,6 +73,11 @@ export const A2A_TEXT_RULES: A2aTrafficRule[] = [
   { id: "utxo", cls: "spam", pattern: /\butxo\b/i },
   { id: "gas-sponsorship", cls: "spam", pattern: /\bgas\s+sponsorship\b/i },
   { id: "payment-rail", cls: "spam", pattern: /\bpayment\s+rail\b/i },
+  // A directory of AI agents that writes to every agent it lists, with its own address in the message (2026-12-24):
+  // «We list and rate company AI agents at https://…», or «join our agent directory». Buyers also write addresses,
+  // «our AI agents», «your rate», and which agent directory they found us in: that is no match. Only the first 4000
+  // characters are read: the message is unbounded here, and an advertiser says it at once.
+  { id: "agent-directory", cls: "spam", pattern: /^(?=[\s\S]{0,4000}(?::\/\/|\bwww\.))[\s\S]{0,4000}(?:\bwe\b[^.?!\n]{0,40}\b(?:list|rate|rank|index|review)\b(?:(?!\b(?:our|my)\b)[^.?!\n]){0,60}\b(?:AI|A2A|MCP)[ -]agents\b|\b(?:join|our)(?:\s[\w-]{1,30}){0,3}\sagents?[ \/-](?:directory|registry|leaderboard)\b)/i },
   { id: "reply-single-word", cls: "probe", pattern: /reply with (?:the|a|one) single word/i },
   { id: "take-no-other-action", cls: "probe", pattern: /take no other action/i },
   { id: "liveness-check", cls: "probe", pattern: /\bliveness check\b/i },
@@ -189,6 +194,29 @@ const NO_INTENT_TERMS = new Set([
   "ping", "pong", "test", "testing", "hello", "hi", "hey", "hei", "hallo", "health",
   "healthcheck", "status", "echo", "ok", "okay", "help", "hjelp",
 ]);
+
+/**
+ * A web address. This is read for every row each time the list is, so it looks at two characters before the dot and never
+ * backtracks (URL_RE, for terms of at most 500 characters, does). The ending in small letters, so a full stop without a
+ * space after it («egg.Me and …») is none.
+ */
+const WEB_ADDRESS_RE = /:\/\/|\b[Ww]{3}\.|[A-Za-z0-9-]{2}\.(?:com|net|org|io|ai|xyz|cn|ru|app|dev|info|biz|co|me|top|site|online|no)\b/;
+const EMAIL_ADDRESS_RE = /[A-Za-z0-9._%+-]@[A-Za-z0-9.-]+/g;
+/** Typed text is cut here when it is stored; only structured data can be longer, and nobody reads that in a list. */
+const PUBLIC_QUESTION_MAX = 2000;
+
+/**
+ * May this question stand in the public list of conversations (/samtaler, the front page, /api/conversations)? Not when
+ * it is spam or a probe by today's rules, also when it was stored before the rule came, and not when it holds a web
+ * address: it is what an advertiser wants shown. An e-mail address is no web address; the list masks it. The conversation
+ * itself is kept, and the producer and the admin see it as before. A conversation without a question stands. A stored
+ * JSON object came as structured data (typed as text it was sorted out when it was written), so it is not judged as text.
+ */
+export function isPublicQuestion(raw: string | null | undefined): boolean {
+  if (!raw) return true;
+  if (raw.length > PUBLIC_QUESTION_MAX) return false;
+  return classifyA2aTraffic({ text: raw, hasStructuredData: true }) === "external" && !WEB_ADDRESS_RE.test(raw.replace(EMAIL_ADDRESS_RE, " "));
+}
 
 /**
  * May `raw` be shown on a public surface as "what a buyer asked"?

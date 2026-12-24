@@ -67,6 +67,7 @@ import { linkHeaders, markdownNegotiation } from "./middleware/agent-discovery";
 import { trackSelgerHtmlOpen } from "./middleware/analytics";
 import { claimBannerClickMiddleware } from "./services/claim-banner-clicks";
 import { langMiddleware } from "./i18n/middleware";
+import { localizedPath } from "./i18n/t";
 import { asPublicViewMiddleware } from "./middleware/as-public-view";
 import { analyticsService, shouldRunAutoPrune } from "./services/analytics-service";
 import { runPrivacyRetentionTick } from "./services/privacy-retention";
@@ -752,6 +753,9 @@ app.get(["/selger", "/selger.html"], claimBannerClickMiddleware(getDb));
 // in <head> that tells its script which of the two is on. Both off (default):
 // the handler calls next() and express.static below serves the file as before.
 app.get(["/selger", "/selger.html"], serveSelgerWithFlags);
+// The first version of the site (src/public/app.html). It counted «0 agenter», and nothing links to it any more: somebody
+// with an old link was after the search. Before express.static, which would answer with the file.
+app.get(["/app", "/app.html"], (req, res) => { res.redirect(301, localizedPath("/sok", req.lang || "no")); });
 app.use(express.static(path.join(__dirname, "public"), { extensions: ["html"], redirect: false }));
 
 // ─── Rate-limited routes ─────────────────────────────────────
@@ -885,11 +889,6 @@ app.use(
 );
 app.use("/a2a", mcpUsageLogger("a2a", "rfb"));
 app.use("/", a2aRoutes);
-
-// ─── SPA dashboard (renamed from index.html to let SEO routes handle /) ──
-app.get("/app", (_req, res) => {
-  res.sendFile(path.join(__dirname, "public", "app.html"));
-});
 
 // ─── Analytics dashboard ────────────────────────────────────
 app.get("/admin/dashboard", (_req, res) => {

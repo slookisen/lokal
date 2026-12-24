@@ -16,6 +16,7 @@ import {
   COUNTABLE_CONV_SQL,
   countableConvSql,
   classifyA2aTrafficDetailed,
+  isPublicQuestion,
   toStoredTrafficClass,
   type A2aTrafficClass,
   type StoredTrafficClass,
@@ -182,6 +183,9 @@ export function thirdPersonAutoReply(content: string, sellerName?: string | null
   });
   return out.join("\n");
 }
+
+/** How many hidden conversations the public list reads past to find those it shows. */
+const PUBLIC_LIST_SLACK = 1000;
 
 class ConversationService {
   // ─── Start a conversation ────────────────────────────────
@@ -645,9 +649,21 @@ class ConversationService {
       params.push(opts.agentId, opts.agentId);
     }
     sql += " ORDER BY c.updated_at DESC LIMIT ?";
-    params.push(opts.limit || 50);
+    const limit = opts.limit || 50; // negative: no bound, as SQLite reads it
 
-    const rows = db.prepare(sql).all(...params) as any[];
+    let rows: any[];
+    if (opts.includeInternal) {
+      rows = db.prepare(sql).all(...params, limit) as any[];
+    } else {
+      // The public list also leaves out an advertisement that was stored as an ordinary question. It must not take the
+      // place of one that is shown, so the list is read on past it, but never through the whole table.
+      rows = [];
+      for (const row of db.prepare(sql).iterate(...params, limit < 0 ? limit : limit + PUBLIC_LIST_SLACK) as Iterable<any>) {
+        if (!isPublicQuestion(row.query_text)) continue;
+        rows.push(row);
+        if (rows.length === limit) break;
+      }
+    }
     return rows.map(row => ({
       id: row.id,
       buyerAgentId: row.buyer_agent_id,
