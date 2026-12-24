@@ -41,7 +41,7 @@ function orgNumberVerified(orgNr: unknown): boolean {
  * that has «grown organically». «Økologi» alone stays a claim.
  */
 const OTHER_MEANING = new RegExp(
-  "(?<![\\p{L}])(?:(?:lokal|rik|marin|maritim|arktisk|alpin|fjordens|havets|sjøens|skogens|fjellets|elvas|elvens|naturens|øyas|øyenes|områdets|stedets)[^\\S\\n]+økologi(?:en)?" +
+  "(?<![\\p{L}])(?:(?:(?:lokal|rik|marin|maritim|arktisk|alpin)e?|fjordens|havets|sjøens|skogens|fjellets|elvas|elvens|naturens|øyas|øyenes|områdets|stedets)[^\\S\\n]+økologi(?:en)?" +
   "|gr(?:ow|own|ew|owing)[^\\S\\n]+organically)(?![\\p{L}])", "giu");
 
 /** `names` plus the other-meaning phrases as `text` writes them: what is blanked before looking for a claim. */
@@ -262,9 +262,14 @@ export function withheldExperienceIds(terms: readonly string[], conn: Conn): str
   }).map((r) => String(r.id));
 }
 
-/** The same for gårdssalg providers, whose `products` the search page reads. */
+/**
+ * The same for gårdssalg providers, whose `products` the search page reads. A
+ * search for the provider's own name (two words or more, all of them in it)
+ * still finds it: the name is shown as it is.
+ */
 export function withheldProviderIds(terms: readonly string[], conn: Conn): string[] {
   if (!terms.some((t) => isOrganicWord(t))) return [];
-  const rows = conn.prepare(`SELECT id, products FROM experience_providers WHERE ${maybeOrganicSql("products")}`).all() as Row[];
-  return rows.filter((r) => publicProviderRow(r, conn).products !== r.products).map((r) => String(r.id));
+  const rows = conn.prepare(`SELECT id, navn, products FROM experience_providers WHERE ${maybeOrganicSql("products")}`).all() as Row[];
+  const inName = (navn: unknown) => terms.length > 1 && terms.every((t) => String(navn ?? "").toLowerCase().includes(t.toLowerCase()));
+  return rows.filter((r) => !inName(r.navn) && publicProviderRow(r, conn).products !== r.products).map((r) => String(r.id));
 }

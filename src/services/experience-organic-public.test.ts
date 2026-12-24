@@ -132,6 +132,14 @@ export async function runExperienceOrganicPublicTests(opts: { log?: boolean } = 
     eq(store.discoverExperiences({ text_terms: ["holtens"] }, 50).length, 3, "discover on another word");
     eq(ids(store.searchGardssalgProvidersByQuery("økologisk")), [V], "producer search on the organic word");
     eq(store.searchGardssalgProvidersByQuery("pils").length, 3, "producer search on another product");
+    const rename = (navn: string) => db.prepare("UPDATE experience_providers SET navn = ? WHERE id = ?").run(navn, U);
+    rename("Hansens økologiske bryggeri");
+    eq(["Hansens økologiske bryggeri", "økologiske", "økologiske pils"].map((q) => ids(store.searchGardssalgProvidersByQuery(q)).includes(U)), [true, false, false],
+      "a producer is found by its own full name, not by the withheld word");
+    rename("Holtens Gård");
+    initMod.__setDbForTesting({ prepare() { throw new Error("closed"); } } as any);
+    eq(store.getPublishedExperienceById(`e-${V}`)!.title_no, "Most og øl fra Holtens", "a failed read of the main database counts as not verified");
+    initMod.__setDbForTesting(main as any);
 
     // ── provider reads ──
     const gs = (id: string) => store.getGardssalgProviderBySlug(`holtens-gard--${id.slice(0, 8)}`)!;
@@ -151,7 +159,7 @@ export async function runExperienceOrganicPublicTests(opts: { log?: boolean } = 
       [{ provider_id: U, meeting_point: "Gårdsbutikk", subcategory: null }, { ...small, provider_id: V }], "meeting point and subcategory");
     const phrase = { id: U, about_text: "Deltakerne lærer om lokal økologi og kultur. They have grown organically.", visit_text: null, opening_hours_text: null, products: null };
     eq(pub.publicProviderRow(phrase, db).about_text, phrase.about_text, "another meaning of the word stays");
-    for (const t of ["Lokal økologi er tema.", "Fjordens økologi og dyreliv.", "Marin økologi og historie."]) {
+    for (const t of ["Lokal økologi er tema.", "Fjordens økologi og dyreliv.", "Marin økologi og historie.", "Du lærer om den lokale økologien ved fjorden.", "Den marine økologien i Lofoten."]) {
       eq(pub.publicExperienceRow({ provider_id: U, description: t }, db).description, t, `another meaning first in a sentence: ${t}`);
     }
     eq(pub.publicExperienceRow({ provider_id: U, description: "Lokal økologi er tema. Vi driver med økologi." }, db).description, "Lokal økologi er tema.", "the claim next to it still goes");
@@ -169,17 +177,18 @@ export async function runExperienceOrganicPublicTests(opts: { log?: boolean } = 
 
     // ── the page and its address ──
     const seo = (require("../routes/experiences-seo") as any).default;
-    const get = (url: string, lang = "no") => new Promise<{ status: number; to?: string; body: string }>((resolve) => {
+    const get = (url: string, lang = "no") => new Promise<{ status: number; to?: string; cache?: string; body: string }>((resolve) => {
+      let cache: string | undefined;
       let status = 200;
       const req: any = { method: "GET", url, originalUrl: url, path: url.split("?")[0], query: Object.fromEntries(new URLSearchParams(url.split("?")[1] || "")),
         headers: {}, lang, ip: "127.0.0.1", socket: {}, get() { return undefined; }, header() { return undefined; } };
-      const res: any = { statusCode: 200, headersSent: false, locals: {}, status(c: number) { status = c; this.statusCode = c; return this; }, setHeader() { return this; }, set() { return this; },
+      const res: any = { statusCode: 200, headersSent: false, locals: {}, status(c: number) { status = c; this.statusCode = c; return this; }, setHeader(k: string, v: string) { if (k === "Cache-Control") cache = v; return this; }, set() { return this; },
         getHeader() { return undefined; }, on() { return this; }, once() { return this; },
-        redirect(c: number, to: string) { resolve({ status: c, to, body: "" }); }, send(b: unknown) { resolve({ status, body: String(b) }); } };
+        redirect(c: number, to: string) { resolve({ status: c, to, cache, body: "" }); }, send(b: unknown) { resolve({ status, body: String(b) }); } };
       seo.handle(req, res, (e?: unknown) => resolve({ status: 404, body: String(e ?? "") }));
     });
     const old = await get(`/opplevelse/${slugOf(U)}?utm_source=x`);
-    eq([old.status, old.to], [301, `/opplevelse/${free(U)}?utm_source=x`], "the old address leads to the new one");
+    eq([old.status, old.to, old.cache], [301, `/opplevelse/${free(U)}?utm_source=x`, "no-cache"], "the old address leads to the new one");
     const page = await get(`/opplevelse/${free(U)}`);
     eq([page.status, page.body.includes("Most og øl fra Holtens"), ORG.test(page.body.replaceAll(V.slice(0, 8), "").replace(/<a class="rel-card"[\s\S]*?<\/a>/g, ""))], [200, true, false], "the page has no organic word");
     eq((await get(`/opplevelse/${slugOf(V)}`)).status, 200, "a verified page keeps its address");

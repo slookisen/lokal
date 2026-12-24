@@ -817,6 +817,15 @@ export function runOpplevelserGardssalgBookingActivationTests(
         });
         assertEq(locOrganic, "/kategori/gardssalg/book/gard-hours?error=outside_hours&hours=", "oh-organic-2: the form still warns, without the organic claim");
         assertEq(countBookings(), beforeCountSsrOutside, "oh-organic-3: no booking row created");
+        // Inside the hours the producer's own e-mail keeps the stored text.
+        const mailsBefore = emailCalls.length;
+        const locInside = await postFormOH("gard-hours", {
+          slot_at: nextWeekdayDatetimeLocal(4, 12, 0), party_size: "2", guest_name: "SSR Gjest Inne", guest_email: "ssr-inne@example.no",
+        });
+        assertTrue(!!locInside && locInside.includes("/confirm/"), `oh-organic-4: a slot inside the hours is booked (got ${locInside})`);
+        await new Promise((r) => setTimeout(r, 20));
+        assertTrue(emailCalls.slice(mailsBefore).some((c) => c.to === "post@gardhours.no" && c.textContent.includes("Man-fre 10:00-18:00, økologisk kafé")),
+          "oh-organic-5: the producer's e-mail carries their own stored hours");
       }
     } catch (err: any) {
       failed++;
