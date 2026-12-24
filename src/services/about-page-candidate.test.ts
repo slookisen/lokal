@@ -554,7 +554,9 @@ export function runAboutPageCandidateTests(opts: { log?: boolean } = {}): TestSu
       // at 1.2 MB. A fixed limit alone goes red on a slow runner (lokal#1889:
       // 1568 ms in one of three runs), so past the limit the growth decides:
       // 4x the text costs about 4x when linear and about 16x when quadratic.
-      const LIMIT_MS = 1500, MAX_GROWTH = 8, ROUNDS = 5, HOPELESS_MS = 10_000;
+      // A slowdown that does not depend on the length (the parse after the raw
+      // pass reads a capped window) does not grow, so the ceiling is absolute.
+      const LIMIT_MS = 1500, MAX_GROWTH = 8, ROUNDS = 5, CEILING_MS = 5_000;
       const cpuMs = (html: string): number => {
         const t0 = process.cpuUsage();
         aboutPageContentWindow(html);
@@ -572,10 +574,10 @@ export function runAboutPageCandidateTests(opts: { log?: boolean } = {}): TestSu
         let tShort = cpuMs(short);
         let ok = false;
         for (let round = 1; round <= ROUNDS && !ok; round++) {
-          if (tLong > HOPELESS_MS && tLong >= MAX_GROWTH * tShort) break; // a real regression: do not repeat it
+          if (tLong > CEILING_MS && (tShort > CEILING_MS || tLong >= MAX_GROWTH * tShort)) break; // a real regression: do not repeat it
           tShort = Math.min(tShort, cpuMs(short));
           tLong = Math.min(tLong, cpuMs(long));
-          ok = tLong < LIMIT_MS || tLong < MAX_GROWTH * tShort;
+          ok = tLong < LIMIT_MS || (tLong < CEILING_MS && tLong < MAX_GROWTH * tShort);
         }
         return { ok, kB, text: `${tShort.toFixed(0)} → ${tLong.toFixed(0)} ms for 4x the text` };
       };
@@ -592,7 +594,7 @@ export function runAboutPageCandidateTests(opts: { log?: boolean } = {}): TestSu
         ["2.5 MB of prose", 17_000, (n) => `<main>${`<p>${LONG_PROSE_1}</p>`.repeat(n)}</main>`],
       ] as Array<[string, number, (n: number) => string]>) {
         const r = linear(make, parts);
-        assertTrue(r.ok, `win-patho: ${label} (${r.kB.toFixed(0)} kB) in < 1.5 s, or growing linearly from a quarter of it (${r.text})`);
+        assertTrue(r.ok, `win-patho: ${label} (${r.kB.toFixed(0)} kB) in < 1.5 s, or < 5 s and growing linearly from a quarter of it (${r.text})`);
       }
     }
   } catch (err: unknown) {
