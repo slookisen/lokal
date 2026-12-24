@@ -73,6 +73,7 @@ export class Explorer {
     this.note.setAttribute("role", "status");
     this.hiding = setTimeout(() => this.note.classList.add("kl-borte"), 7000);
     this.rows = make("ul", "kl-treff"); // the lights as a list, for the keyboard and for whoever listens; seen while it has focus
+    this.rows.setAttribute("aria-label", words.utforsk);
     this.rows.hidden = true;
     el.append(line, this.kinds, this.note, this.rows, zoom);
   }

@@ -172,6 +172,16 @@ forsiden som før.
   det gjør først «Se profilen».
 - Tekstene ligger i `src/routes/rfb-undersider-tekster.ts` og godkjennes på samme måte som de andre.
 
+### Den nye profilsiden
+
+`RFB_PROFIL_V2_ENABLED=1` står i `testmiljo.env`: hver profil (bare norsk) står i landskapet rundt gården,
+med naboene på kartet og alt det samme innholdet under. Sett 0 for å se profilen som før.
+
+- Landskapet nær gårdene er en egen fil. Hent den én gang med `node scripts/kart3d/hent-terreng.js src/kart3d`.
+  Uten den vises landet med grovere høyder.
+- Prøv en gård med nøyaktig sted, en med bare tettsted og en uten sted på kartet. Eieren bestemmer hva som vises.
+- Tekstene ligger i `src/routes/rfb-undersider-tekster.ts` og godkjennes på samme måte som de andre.
+
 ### Den nye toppen på siden for produsenter
 
 `RFB_FOR_PRODUSENTER_V2_ENABLED=1` står i `testmiljo.env`, så

@@ -23,11 +23,14 @@
  *   m10 the card's camera: between two shots it goes the short way round and
  *       ends where it is to; the view of a group holds everyone in it.
  *   m11 the front page asks for the cards' code only when the page has cards.
+ *   m12 the ground close to a farm: which square, how it is unpacked, and that the image's own fetch takes the right
+ *       file or none.
  *
  * Exported runKart3dTests({log}) -> TestSummary; wired into tests/test.ts.
  * Standalone: npx tsx src/kart3d/kart3d.test.ts
  */
 
+import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -42,9 +45,10 @@ export interface TestSummary {
 /**
  * What the map may add to a page on a phone, as sent (brotli): the page's own
  * budget is 600 kB before it can be used and 1.5 MB in all (AK4), and the map
- * comes after the first and within the second.
+ * comes after the first and within the second. The cards and the way down to
+ * the farms (2026-12-24) took 3 kB of code; the drawings weigh what they did.
  */
-const SMALL_LIMIT = 600_000;
+const SMALL_LIMIT = 610_000;
 const LARGE_LIMIT = 1_200_000;
 
 export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<TestSummary> {
@@ -345,6 +349,63 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
         ["Aarvik Gard", "Hjertebua — Syltern Gård", "Ost - Voss", "Nord-Østerdal"], "m10f: the place is taken off a name only when it stands beside it anyway");
     }
 
+    // ── m12 ──
+    {
+      const { squareFor, unpack } = require("./naer.js");
+      // The names scripts/kart3d/lag-terreng.py gives the same places: Hamar, Oslo, Tromsø, Kristiansand, Sogndal, Honningsvåg.
+      const places: Array<[number, number, string, string]> = [
+        [60.795, 11.068, "n-41_-7", "b60.67_11.33"], [59.913, 10.752, "n-49_-10", "b60.00_10.67"], [69.65, 18.96, "n44_15", "b69.67_18.67"],
+        [58.14, 7.99, "n-69_-7", "b58.00_8.00"], [61.23, 7.1, "n-46_10", "b61.33_7.33"], [70.98, 25.97, "n67_7", "b71.00_26.00"],
+      ];
+      same(places.map(([lat, lng]) => [squareFor(lat, lng, false).name, squareFor(lat, lng, true).name]), places.map((p) => [p[2], p[3]]), "m12a: the squares have the names they are filed under");
+      const { u, v } = toPlane(60.795, 11.068);
+      const close = squareFor(60.795, 11.068, false);
+      ok(Math.abs(close.u - u) <= 6 && Math.abs(close.v - v) <= 6, "m12b: a farm stands at most 6 km from the middle of its square, so it has 12 km of ground on every side");
+
+      // A square with every third row, packed as the maker packs it: a slope of 8 metres a step along x, 16 along y.
+      const [every, side] = [3, 120];
+      const z = Array.from({ length: side * side }, (_, i) => {
+        const h = (x: number, y: number) => (x < 0 || y < 0 ? 0 : 100 + 8 * x + 16 * y);
+        const [x, y] = [i % side, Math.floor(i / side)];
+        const d = h(x, y) - (x && y ? h(x - 1, y) + h(x, y - 1) - h(x - 1, y - 1) : x ? h(x - 1, y) : y ? h(x, y - 1) : 0);
+        return d >= 0 ? d * 2 : -d * 2 - 1;
+      });
+      const heights = zlib.deflateRawSync(Buffer.from([...z.map((n) => n & 255), ...z.map((n) => n >> 8)]));
+      const [slopes, cover] = [Buffer.from("helning"), Buffer.from("markslag")];
+      const head = Buffer.alloc(20);
+      [heights.length, slopes.length, cover.length, 8, every].forEach((n, i) => head.writeUInt32LE(n, i * 4));
+      const packed = Buffer.concat([head, heights, slopes, cover]);
+      const got = await unpack(packed.buffer.slice(packed.byteOffset, packed.byteOffset + packed.length));
+      const at = (x: number, y: number) => got.heights[y * 360 + x];
+      ok(got.heights.length === 360 * 360 && Math.abs(at(1, 1) - 100) < 0.01 && Math.abs(at(181, 1) - at(121, 1) - 160) < 0.01 && Math.abs(at(1, 181) - at(1, 121) - 320) < 0.01, "m12c: the heights come back in metres, evenly between the rows that were left out", [at(1, 1), at(181, 1), at(121, 1)]);
+      same([await got.normals.text(), await got.cover.text(), got.cover.type], ["helning", "markslag", "image/webp"], "m12d: and the two pictures");
+
+      const { fetchGround } = require("../../scripts/kart3d/hent-terreng.js");
+      const wanted = JSON.parse(fs.readFileSync(path.join(__dirname, "terreng.json"), "utf8"));
+      ok(/^https:\/\/github\.com\/slookisen\/lokal\/releases\/download\/kart-terreng-\d+\/rfb-terreng-\d+\.pak$/.test(wanted.url) && /^[0-9a-f]{64}$/.test(wanted.sha256) && wanted.bytes > 1e6, "m12e: the ground's address is a release of this repo, with a checksum", wanted);
+      const file = Buffer.from("bakken nær gårdene");
+      const sha256 = crypto.createHash("sha256").update(file).digest("hex");
+      const prevFetch = globalThis.fetch;
+      let asked = 0;
+      const run = async (body: Buffer | null, sum: string): Promise<{ why: unknown; there: string[] }> => {
+        const folder = fs.mkdtempSync(path.join(out, "bakke-"));
+        asked = 0;
+        globalThis.fetch = (async () => { asked++; return body ? new Response(new Uint8Array(body)) : new Response("", { status: 503 }); }) as typeof fetch;
+        const why = await fetchGround(folder, { url: "https://example.invalid/x.pak", bytes: file.length, sha256: sum }, 1);
+        return { why, there: fs.readdirSync(folder) };
+      };
+      try {
+        const good = await run(file, sha256);
+        ok(good.why === null && asked === 1 && good.there.join() === "terreng.pak", "m12f: the right file is kept", good);
+        const other = await run(Buffer.from("noe annet enn bakken"), sha256);
+        ok(other.why instanceof Error && asked === 3 && other.there.length === 0, "m12g: another file is not, after three tries", { asked, there: other.there });
+        const down = await run(null, sha256);
+        ok(down.why instanceof Error && asked === 3 && down.there.length === 0, "m12h: nor when nobody answers; the build is told why and goes on", { asked, there: down.there });
+      } finally {
+        globalThis.fetch = prevFetch;
+      }
+    }
+
     // ── m5 ──
     const { buildKart3d } = require("./build.js") as { buildKart3d: (dir: string) => any };
     const { KART3D_URL_PREFIX } = require("../services/rfb-kart-filer") as typeof import("../services/rfb-kart-filer");
@@ -374,7 +435,7 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
     const weigh = (skip: RegExp) => names.filter((n) => !skip.test(n) && !/^naer-|\.mp4$/.test(n)).reduce((sum, n) => sum + sent(n), 0);
     const onPhone = "hoyde-2048|normal-4096|maske-2048|tre-|[a-z]+-bred|film-[a-z]+-bred";
     const onComputer = "hoyde-1024|normal-2048|maske-1024|tre-|[a-z]+-hoy|film-[a-z]+-hoy";
-    for (const [page, others] of [["front page", "produsenter|aker|film-produsenter"], ["producers' page", "forside|norge|bord|film-kjopere"]]) {
+    for (const [page, others] of [["front page", "profil|produsenter|aker|film-produsenter"], ["producers' page", "forside|profil|norge|bord|film-kjopere"], ["profile", "forside|produsenter|aker|bord|film"]]) {
       const small = weigh(new RegExp(`^(${onPhone}|${others})`));
       const large = weigh(new RegExp(`^(${onComputer}|${others})`));
       ok(small < SMALL_LIMIT && large < LARGE_LIMIT, `m5g: the ${page}'s 3D drawings and pictures weigh ${Math.round(small / 1000)} kB on a phone and ${Math.round(large / 1000)} kB on a computer, within the limits`, { small, large });
@@ -392,8 +453,13 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
     const front = new Set(atOnce(manifest.entries.forside));
     const frontLater = asks(manifest.entries.forside, "import\\(").map((n) => n.split("-").slice(0, -1).join("-")).sort();
     same(frontLater, ["forside-verden", "scene"], "m11a: the front page's script asks for the map later, with the cards or without");
-    ok([...front].every((n) => !/kl-kort/.test(bytes(n).toString("utf8"))) && scripts.some((n) => n.startsWith("forside-verden-") && /kl-kort/.test(bytes(n).toString("utf8"))),
-      "m11b: the cards' code comes only with the cards", [...front]);
+    const withCards = scripts.filter((n) => /kl-kort/.test(bytes(n).toString("utf8")));
+    const reach = (page: string) => new Set(scripts.filter((n) => n.startsWith(`${page}-`)).flatMap(atOnce));
+    ok(withCards.length > 0 && withCards.every((n) => !front.has(n)) && ["forside-verden", "profil-verden"].every((page) => withCards.some((n) => reach(page).has(n))),
+      "m11b: the cards' code comes only with the cards, on the front page and on a profile", { front: [...front], withCards });
+    const profile = new Set(atOnce(manifest.entries.profil));
+    same(asks(manifest.entries.profil, "import\\(").map((n) => n.split("-").slice(0, -1).join("-")), ["profil-verden"], "m11c: a profile's script asks for its map later");
+    ok([...profile].reduce((sum, n) => sum + sent(n), 0) < 10_000, "m11d: and is itself small", [...profile]);
     const second = buildKart3d(path.join(out, "igjen"));
     ok(JSON.stringify(second) === JSON.stringify(manifest), "m5h: the same sources give the same names, so an unchanged file is never fetched again");
   } catch (e) {

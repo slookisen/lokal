@@ -574,6 +574,11 @@ primary_region = 'arn'
   # Daniel turns it on, after approving the new words word for word
   # (routes/rfb-undersider-tekster.test.ts holds the line to that).
   #   RFB_KARTKORT_ENABLED = '1'
+  # The producers' profiles in the same look, in the land around the farm (the
+  # same dev-request, S2 + S3). Not set: off, and every profile is byte for
+  # byte as before. The same facts, in the HTML without script; /en and /sv
+  # are unchanged. The words need Daniel's approval first, as above.
+  #   RFB_PROFIL_V2_ENABLED = '1'
 
 [[mounts]]
   source = 'lokal_data'

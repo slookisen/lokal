@@ -5,8 +5,10 @@
 import { DataTexture, FloatType, LinearFilter, LinearMipmapLinearFilter, NoColorSpace, RedFormat, Texture } from "./tre.js";
 import { toPlane, toScene } from "./projeksjon.js";
 
+// As in scripts/kart3d/lag-terreng.py. The close squares lie on a grid, so neighbours share one.
 export const HALF_KM = 18;
 export const WIDE_KM = 72;
+const GRID_KM = 12;
 const SIDE = 360;
 
 export const NEAR = /* glsl */ `
@@ -192,31 +194,80 @@ const texture = (bitmap) => {
   return t;
 };
 
-/** Fetches the ground around a place: { box, textures, metresAt(u, v), wetAt(u, v) }. */
-export async function loadNear(url, lat, lng, { wide = false, signal } = {}) {
+/** The square that holds the ground around a place, as scripts/kart3d/lag-terreng.py cuts them: its name and its middle. */
+export function squareFor(lat, lng, wide) {
+  if (wide) {
+    const [a, b] = [(Math.round(lat * 3) / 3).toFixed(2), (Math.round(lng * 1.5) / 1.5).toFixed(2)];
+    return { name: `b${a}_${b}`, ...toPlane(Number(a), Number(b)) };
+  }
+  const { u, v } = toPlane(lat, lng);
+  const [i, j] = [Math.round(u / GRID_KM), Math.round(v / GRID_KM)];
+  return { name: `n${i}_${j}`, u: i * GRID_KM, v: j * GRID_KM };
+}
+
+/** The packed square: its heights in eighths of a metre, SIDE x SIDE, and its two pictures. lag-terreng.py has the format. */
+export async function unpack(buffer) {
+  const [packed, normals, cover, step, every] = new Uint32Array(buffer.slice(0, 20));
+  const part = (from, length) => new Blob([buffer.slice(from, from + length)], { type: "image/webp" });
+  const inflated = new Blob([buffer.slice(20, 20 + packed)]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+  const bytes = new Uint8Array(await new Response(inflated).arrayBuffer());
+  const side = SIDE / every;
+  const count = side * side;
+  const h = new Uint16Array(count);
+  for (let i = 0; i < count; i++) {
+    const [x, y] = [i % side, Math.floor(i / side)];
+    const guess = x && y ? h[i - 1] + h[i - side] - h[i - side - 1] : x ? h[i - 1] : y ? h[i - side] : 0;
+    const z = bytes[i] | (bytes[count + i] << 8);
+    h[i] = guess + (z & 1 ? -((z + 1) >> 1) : z >> 1);
+  }
+  const heights = new Float32Array(SIDE * SIDE);
+  const where = Array.from({ length: SIDE }, (_, x) => {
+    const at = every === 1 ? x : Math.max(0, Math.min(side - 1.001, (x + 0.5) / every - 0.5));
+    return [Math.min(side - 2, Math.floor(at)), at];
+  });
+  for (let y = 0; y < SIDE; y++) {
+    const [j, yy] = where[y];
+    for (let x = 0; x < SIDE; x++) {
+      const [i, xx] = where[x];
+      const [p, q, o] = [xx - i, yy - j, j * side + i];
+      heights[y * SIDE + x] = (((h[o] * (1 - p) + h[o + 1] * p) * (1 - q) + (h[o + side] * (1 - p) + h[o + side + 1] * p) * q) * step) / 8;
+    }
+  }
+  return { heights, normals: part(20 + packed, normals), cover: part(20 + packed + normals, cover) };
+}
+
+/** Fetches the ground around a place: { box, textures, metresAt(u, v), wetAt(u, v) }. Null where there is none. */
+export async function loadNear(url, lat, lng, { wide = false } = {}) {
   const half = wide ? WIDE_KM : HALF_KM;
-  const key = `${url}${lat.toFixed(2)},${lng.toFixed(2)}${wide ? "/bred" : ""}`;
-  const get = (name) => fetch(`${key}/${name}`, { signal }).then((r) => (r.ok ? r : Promise.reject(new Error(`${name} ${r.status}`))));
-  const picture = (name) => get(name).then((r) => r.blob()).then((b) => createImageBitmap(b, { premultiplyAlpha: "none", colorSpaceConversion: "none" }));
-  const [raw, normals, cover] = await Promise.all([get("h.bin").then((r) => r.arrayBuffer()), picture("n.webp"), picture("d.webp")]);
-  const heights = Float32Array.from(new Uint16Array(raw), (v) => v / 8);
+  const { name, u: u0, v: v0 } = squareFor(lat, lng, wide);
+  const answer = await fetch(url + name);
+  if (answer.status === 204) return null;
+  if (!answer.ok) throw new Error(`${name} ${answer.status}`);
+  const { heights, normals, cover } = await unpack(await answer.arrayBuffer());
+  const picture = (blob) => createImageBitmap(blob, { premultiplyAlpha: "none", colorSpaceConversion: "none" });
+  const [normalMap, coverMap] = await Promise.all([picture(normals), picture(cover)]);
   const h = new DataTexture(heights, SIDE, SIDE, RedFormat, FloatType);
   h.minFilter = h.magFilter = LinearFilter;
   h.needsUpdate = true;
   const small = new OffscreenCanvas(SIDE, SIDE).getContext("2d", { willReadFrequently: true });
-  small.drawImage(cover, 0, 0, SIDE, SIDE);
+  small.drawImage(coverMap, 0, 0, SIDE, SIDE);
   const wet = small.getImageData(0, 0, SIDE, SIDE).data;
-  const { u: u0, v: v0 } = toPlane(Number(lat.toFixed(2)), Number(lng.toFixed(2)));
   const [x, , z] = toScene(u0, v0);
+  const across = (u, v) => [Math.floor(((u - u0) / half / 2 + 0.5) * SIDE), Math.floor(((v0 - v) / half / 2 + 0.5) * SIDE)];
   const cell = (u, v) => {
-    const i = Math.floor(((u - u0) / half / 2 + 0.5) * SIDE);
-    const j = Math.floor(((v0 - v) / half / 2 + 0.5) * SIDE);
+    const [i, j] = across(u, v);
     return i < 0 || j < 0 || i >= SIDE || j >= SIDE ? -1 : j * SIDE + i;
   };
+  // The valley floor around the place, where the mist lies.
   let base = Infinity;
-  for (let j = SIDE * 0.35; j < SIDE * 0.65; j += 3) for (let i = SIDE * 0.35; i < SIDE * 0.65; i += 3) base = Math.min(base, heights[Math.floor(j) * SIDE + Math.floor(i)]);
+  const place = toPlane(lat, lng);
+  const [ci, cj] = across(place.u, place.v);
+  const reach = SIDE * 0.15;
+  for (let j = cj - reach; j < cj + reach; j += 3) {
+    for (let i = ci - reach; i < ci + reach; i += 3) if (i >= 0 && j >= 0 && i < SIDE && j < SIDE) base = Math.min(base, heights[Math.floor(j) * SIDE + Math.floor(i)]);
+  }
   return {
-    base, box: [x, z, half / 100], textures: [h, texture(normals), texture(cover)],
+    base, box: [x, z, half / 100], textures: [h, texture(normalMap), texture(coverMap)],
     metresAt: (u, v) => { const c = cell(u, v); return c < 0 ? null : heights[c]; },
     fieldAt: (u, v) => { const c = cell(u, v); return c >= 0 ? wet[c * 4] / 255 : 0; },
     wetAt: (u, v) => { const c = cell(u, v); return c >= 0 && wet[c * 4 + 2] > 110; },

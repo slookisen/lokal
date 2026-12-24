@@ -29,6 +29,7 @@ export interface TestSummary {
 /** The lists of texts in the file: what they are called here, and the switch that shows them. */
 const PARTS = {
   kart: { texts: texts.KART_TEKST, list: "KART_TEKST", flag: "RFB_KARTKORT_ENABLED" },
+  profil: { texts: texts.PROFIL_TEKST, list: "PROFIL_TEKST", flag: "RFB_PROFIL_V2_ENABLED" },
 } as const;
 
 /** Approved word for word. */
@@ -46,6 +47,18 @@ const WAITING: Record<string, string> = {
   "kart.alle": "3801a35c5182283990f6c7e7cbe137e58d6d7f750f6ab2522b687dcc9aa1d91d",
   "kart.inn": "9b818d63f602c32a8f33e76be5231b02e2afcadd8229482afcfeda50f21f0ce0",
   "kart.ut": "58a3a638fb92cd4d17db395ddac5c5c6204e857931dd1a1e67378a5b8a901ccd",
+  "profil.ring": "b3f952e8b6787ce08c5b04c6969fa74919a86c47008d9130cce38483541337b1",
+  "profil.skriv": "d71535991fae2a84d31784a4501f34198f3b17759a853d894bf3913128d1872b",
+  "profil.nettside": "22d520315972be765dd9ee8b139ee212c3df63c1d60f757ff1ecc3eaf5d00457",
+  "profil.veien": "e376ffd0f8572a02ecefc7c5b92288ee455e9d90df36364aa89a1eaebe75fcde",
+  "profil.kontaktkort": "0f2b13c9cd6cf115460543c8fcfb5a9aaa969a7b1b717178ddaca5435061662c",
+  "profil.selger": "3254c40f2f5a53e0274a8af9b447639425f23f41aac3e7cd517cc543d11564ca",
+  "profil.omtrent": "cdad0bf3b9d78db0432824ca4f0585a5c77184081d1eb607e33cf40dfe27ce11",
+  "profil.omraade": "40afb96af9a5cef741e133fd7345aa1df6571b1a78501b06f4c2e30e5265ab9f",
+  "profil.naboene": "17990f1e4cc3416e7c92d48823a0b05ec57a9203785cf281c8f9b1719302ff09",
+  "profil.naboeneUnder": "e11cc24f54a6d0ba75e6a67663126e6ef9fc51fb3074db74da24a0beb051cd25",
+  "profil.naboeneTrykk": "1bb8abd274c732c895eba3bfbaa57cc7f0a1bc8d0a4eebeb82dca3cbeeba28e1",
+  "profil.bakken": "92660286cb30d56f56de7afef96d021497b22b4e1c515e929de6163c0e40c9ec",
 };
 
 export function runRfbUndersiderTeksterTests(opts: { log?: boolean } = {}): TestSummary {

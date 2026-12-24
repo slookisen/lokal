@@ -9,8 +9,8 @@ import { openWorld } from "./verden.js";
 const ease = (t) => t * t * t * (t * (t * 6 - 15) + 10);
 
 /** As openScene() in scene.js, and `layer`: what MapLayer needs from the page. The scene has the layer as `layer`. */
-export async function openScene(canvas, { points, small, shots, step, onFrame, onFail, layer: page }) {
-  const world = await openWorld(canvas, { points, small, onFail });
+export async function openScene(canvas, { points, small, shots, step, onFrame, onFail, layer: page, nearUrl }) {
+  const world = await openWorld(canvas, { points, small, nearUrl, onFail });
   if (!world) return null;
   let list = null;
   let size = "";

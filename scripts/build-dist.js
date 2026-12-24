@@ -23,7 +23,8 @@
 //      src/webmcp/          -> dist/webmcp/  (the WebMCP browser scripts, served by their routes
 //                                             only while a site's switch is on: services/webmcp-flags.ts)
 // 3. The 3D map's browser files are packed into dist/kart3d/ut/ (src/kart3d/build.js), served by their
-//    route only while a new page is on (services/rfb-kart-filer.ts).
+//    route only while a new page is on (services/rfb-kart-filer.ts). The ground close to the farms is not made here:
+//    the image fetches it (scripts/kart3d/hent-terreng.js).
 // 4. Fails if a file the running app needs is missing.
 
 "use strict";
@@ -99,7 +100,7 @@ fs.cpSync(publicSrc, path.join(dist, "public"), { recursive: true });
 fs.cpSync(path.join(src, "webmcp"), path.join(dist, "webmcp"), { recursive: true });
 // The 3D map: packed here, so a copy an earlier run left in src/kart3d/ut never reaches the image.
 const map = buildKart3d(path.join(dist, "kart3d", "ut"));
-for (const page of ["forside", "produsenter"]) if (!map.entries[page]) fail(`the 3D map has no file for the page «${page}»`);
+for (const page of ["forside", "produsenter", "profil"]) if (!map.entries[page]) fail(`the 3D map has no file for the page «${page}»`);
 
 const REQUIRED = [
   "index.js",
@@ -113,6 +114,7 @@ const REQUIRED = [
   "webmcp/rfb-webmcp-sok.js",
   "webmcp/opplevagent-webmcp-sok.js",
   "kart3d/ut/manifest.json",
+  "kart3d/terreng.json",
   "services/offthread-stats-worker.js",
   "services/offsite-backup-worker.js",
   "services/offsite-backup-stream.js",

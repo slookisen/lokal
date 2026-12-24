@@ -105,7 +105,7 @@ export class NorwayMap {
     screen.setAttribute("position", new BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3));
     this.#add(new Mesh(screen, this.#material(glsl.SKY_VERTEX, glsl.SKY_FRAGMENT, { depthWrite: false })), -1);
     const { nearby } = this;
-    const known = nearby ? `#define NEAR_GROUND\n${nearby.NEAR}${nearby.CLOSE}${nearby.SIEVE}` : "";
+    const known = nearby ? `\n#define NEAR_GROUND\n${nearby.NEAR}${nearby.CLOSE}${nearby.SIEVE}` : "";
     this.#add(new Mesh(grid(...sea), this.#material(glsl.SHEET_VERTEX, known + glsl.SEA_FRAGMENT, {
       side: DoubleSide, uniforms: { uGrid: size(sea), uSize: { value: 80 }, uLevel: { value: 0 } },
     })), -2);
@@ -208,13 +208,14 @@ export class NorwayMap {
     this.u.uDrawn.value = 0;
   }
 
-  /** Fetches the ground around a place, `wide` or close; it is drawn once its uniform is over 0. Null when another place came first. */
+  /** Fetches the ground around a place, `wide` or close; it is drawn once its uniform is over 0. Null where there is none, undefined when another place came first. */
   async openNear(url, lat, lng, wide = false) {
     this.asked ??= {};
     const mine = (this.asked[wide] = {});
     const ground = await this.nearby.loadNear(url, lat, lng, { wide });
-    if (this.asked[wide] !== mine) { ground.textures.forEach((t) => t.dispose()); return null; }
-    return ground;
+    if (this.asked[wide] === mine) return ground;
+    ground?.textures.forEach((t) => t.dispose());
+    return undefined;
   }
   forgetNear(wide) { if (this.asked) this.asked[wide] = null; }
 
@@ -373,6 +374,7 @@ export class NorwayMap {
 
   dispose() {
     for (const o of this.drawn) { o.geometry.dispose(); o.material.dispose(); }
+    for (const ground of [this.near, this.wide]) ground?.textures.forEach((t) => t.dispose());
     for (const t of this.terrain.textures) t.dispose();
     this.glow.dispose();
   }

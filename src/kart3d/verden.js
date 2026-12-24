@@ -15,7 +15,8 @@ const NEAREST = 0.11; // as near as the ground close by can be seen
 export async function openWorld(canvas, { points, small, nearUrl, onFail }) {
   let ready = false;
   let early = null;
-  const drawing = await openMap(canvas, { points, small, near: nearUrl ? await import("./naer.js") : null, onFail: (why) => { if (!ready) { early = why; return; } stop(); onFail(why); } });
+  const nearby = nearUrl ? await import("./naer.js") : null;
+  const drawing = await openMap(canvas, { points, small, near: nearby, onFail: (why) => { if (!ready) { early = why; return; } stop(); onFail(why); } });
   if (early) { drawing?.close(); onFail(early); return null; }
   if (!drawing) return null;
   const { map } = drawing;
@@ -28,7 +29,7 @@ export async function openWorld(canvas, { points, small, nearUrl, onFail }) {
   let shown = null; // around() as drawn
   let flight = null;
   let time = 0;
-  let near = null; // { key, ground, place } wanted
+  let near = null; // { name, x, z, ground, none } wanted: a square of the ground close by, and its middle
   let wide = null; // the same for the wider ground around it
   let closeUp = 0;
   let farmPower = 0;
@@ -38,7 +39,7 @@ export async function openWorld(canvas, { points, small, nearUrl, onFail }) {
   const goalNow = (seconds) => {
     const shot = view.shot(seconds, time);
     const g = shot.p ? around(shot) : { ...shot };
-    const missing = (near || !nearUrl) && !map.near ? 1 : 0;
+    const missing = (near || !nearUrl) && (!map.near || near?.none) ? 1 : 0;
     wait = seconds ? toward(wait, missing, seconds, missing ? 0.15 : 0.6) : missing;
     if (g.r < HOLD) g.r = Math.exp(mix(Math.log(g.r), Math.log(HOLD), wait * wait * (3 - 2 * wait)));
     return g;
@@ -94,23 +95,26 @@ export async function openWorld(canvas, { points, small, nearUrl, onFail }) {
   function seek(place) {
     if (!nearUrl) return; // no ground close by here: the country as it is drawn, from a little higher
     near = level(near, place, false);
-    // The wide ground is the same for all places in a square of the country, so a journey between neighbours fetches it once.
-    wide = level(wide, place && { lat: Math.round(place.lat * 3) / 3, lng: Math.round(place.lng * 1.5) / 1.5 }, true);
+    wide = level(wide, place, true);
   }
   function level(now, place, broad) {
-    const key = place ? `${place.lat.toFixed(2)},${place.lng.toFixed(2)}` : null;
-    if (key === (now?.key ?? null)) return now;
-    if (!key) { map.forgetNear(broad); return null; }
-    const mine = { key, ground: null, place };
-    map.openNear(nearUrl, place.lat, place.lng, broad).then((ground) => { if (ground && mine === (broad ? wide : near)) { mine.ground = ground; loop.touch(); } }).catch((err) => console.warn("[kart] no ground close by:", err.message));
+    const square = place && nearby.squareFor(place.lat, place.lng, broad); // the same for neighbours, so it is fetched once
+    if ((square?.name ?? null) === (now?.name ?? null)) return now;
+    if (!square) { map.forgetNear(broad); return null; }
+    const mine = { name: square.name, x: -square.v / 100, z: -square.u / 100, ground: null, none: false };
+    const none = () => { mine.none = true; loop.touch(); };
+    map.openNear(nearUrl, place.lat, place.lng, broad).then((ground) => {
+      if (ground === null) none();
+      else if (ground && mine === (broad ? wide : near)) { mine.ground = ground; loop.touch(); }
+    }).catch((err) => { console.warn("[kart] no ground close by:", err.message); none(); });
     return mine;
   }
   /** While the visitor moves the map: the ground around the producer nearest to the middle of the picture. */
   function follow() {
     const { l, r } = shown;
     if (r > 2.2) { if (r > 3) seek(null); return; }
-    const far = near && Math.hypot(...[0, 2].map((k, i) => at(near.place.lat, near.place.lng)[k] - l[k]));
-    if (near && (far < 0.1 || !near.ground)) return;
+    const far = near && Math.hypot(near.x - l[0], near.z - l[2]);
+    if (near && (far < 0.1 || !(near.ground || near.none))) return;
     let best = null, d = near ? far - 0.04 : 0.6;
     for (const { point, x, z } of spots) { const q = Math.hypot(x - l[0], z - l[2]); if (q < d) { d = q; best = point; } }
     if (best) seek(best);

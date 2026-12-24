@@ -11,9 +11,11 @@
  * and the page is as it was.
  */
 import { isRfbKartkortEnabled } from "../services/rfb-nye-forsider-flags";
+import { groundUrl } from "../services/rfb-terreng";
 import { esc } from "./rfb-nye-forsider-grunn";
-import { I_DRIFT } from "./rfb-nye-forsider-tekster";
-import { KART_TEKST } from "./rfb-undersider-tekster";
+import { noProductMatchText, outsideNorwayText } from "../services/rfb-search-reading";
+import { I_DRIFT, KJOPER_TEKST as K } from "./rfb-nye-forsider-tekster";
+import { KART_TEKST, PROFIL_TEKST } from "./rfb-undersider-tekster";
 import { RFB_KART_CARD_PATH } from "./rfb-kart";
 
 /** The way to the whole map; the script shows it once the map is there. */
@@ -31,8 +33,21 @@ export function kartkortForScript(searchButton: string, kinds: Array<{ key: stri
   return {
     kortet: {
       adresse: RFB_KART_CARD_PATH,
+      bakke: groundUrl() ?? undefined, // the map goes closer to a farm where there is ground for it
       tekst: { ...KART_TEKST, verifisert: I_DRIFT.verifisertAvEier, sok: searchButton, kategorier: Object.fromEntries(kinds.map((k) => [k.key, k.label])) },
     },
+  };
+}
+
+/** Who made the ground close to the farms, after the credit for the country's; empty while the page does not show it. */
+export const groundCredit = (): string => (isRfbKartkortEnabled() && groundUrl() ? ` ${esc(PROFIL_TEKST.bakken)}.` : "");
+
+/** The sentence over the hits of a search on the map (src/kart3d/ord.js), as on the front page. */
+export function searchSentences(): Record<string, string> {
+  return {
+    K3: K.K3, K3_uten_vare: K.K3_uten_vare, K3_uten_sted: K.K3_uten_sted, K21: K.K21, deg: K.deg,
+    utenforNorge: outsideNorwayText("{sted}", "no"), ingenVare: noProductMatchText(["{ord}"], "no"),
+    trengerPosisjon: I_DRIFT.trengerPosisjon, ingenResultater: I_DRIFT.ingenResultater,
   };
 }
 
@@ -55,6 +70,7 @@ const KARTKORT_CSS = `
   /* With a card open it is the land that counts: the page's words step back. */
   .v3-sok::before { transition: opacity .4s; } #finn > * { transition: opacity .35s; }
   .kl-med-kort .v3-sok::before { opacity: 0; } .kl-med-kort #finn > * { opacity: 0; visibility: hidden; transition: opacity .35s, visibility 0s .35s; }
+  body:has(.kl-kort) #pwa-install-btn { visibility: hidden !important; } /* alone: a browser that does not know :has drops the whole rule */
   .kl-med-kort #pwa-install-btn, .kl-i-kartet #pwa-install-btn { visibility: hidden !important; }
 
   .kl-lag { position: fixed; inset: 0; z-index: 38; overflow: hidden; pointer-events: none; }

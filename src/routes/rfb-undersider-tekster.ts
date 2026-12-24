@@ -22,3 +22,19 @@ export const KART_TEKST = {
   inn: "Zoom inn",
   ut: "Zoom ut",
 } as const;
+
+/** The new profile page (rfb-profil-v2.ts). */
+export const PROFIL_TEKST = {
+  ring: "Ring",
+  skriv: "Send e-post",
+  nettside: "Nettside",
+  veien: "Veien dit",
+  kontaktkort: "Lagre kontakten",
+  selger: "Dette selger de",
+  omtrent: "Lyset står omtrent der gården ligger.",
+  omraade: "Lyset viser området, ikke selve gården.",
+  naboene: "Naboene",
+  naboeneUnder: "De nærmeste produsentene rundt {sted}.",
+  naboeneTrykk: "Trykk på et lys eller et navn.",
+  bakken: "Landskapet nær gårdene: høydedata fra Kartverket, via Terrain Tiles, og markslag fra © ESA WorldCover 2021, med bearbeidede Copernicus Sentinel-data (CC BY 4.0)",
+} as const;

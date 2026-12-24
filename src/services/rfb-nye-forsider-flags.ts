@@ -10,13 +10,15 @@
  *  RFB_FORKLARINGSFILM_ENABLED     the short film on each of the two pages (S4); shows nothing by itself
  *  RFB_KARTKORT_ENABLED            the lights on the buyers' map open the producer's card, and the map can be opened
  *                                  over the whole window (A2A dev-request 2026-12-24-rfb-nye-undersider-kart-og-profiler,
- *                                  S1; routes/rfb-kartkort.ts); shows nothing without the front page for buyers
+ *                                  S1; routes/rfb-kartkort.ts); shows nothing without a page that draws the map
+ *  RFB_PROFIL_V2_ENABLED           the producers' profiles in the same look, standing in the land around the farm (the
+ *                                  same dev-request, S3; routes/rfb-profil-v2.ts), Norwegian only
  *
  * The first two may hold a share of the visitors (S5 part 2): «10», «50» or
  * «100» per cent. «1» and «true» are everybody, as for every other switch;
  * anything else is nobody. Who is in the share: rfb-andel.ts.
  *
- * Both pages draw the same map of Norway. What the map needs (routes/rfb-kart.ts:
+ * These pages draw the same map of Norway. What the map needs (routes/rfb-kart.ts:
  * the points, the map search and the packed 3D files) answers only while at
  * least one of the pages is on; with both off it is 404, as if it did not exist.
  *
@@ -49,6 +51,7 @@ export const RFB_FOR_PRODUSENTER_V2_FLAG = "RFB_FOR_PRODUSENTER_V2_ENABLED";
 export const RFB_SIDEMAALING_FLAG = "RFB_SIDEMAALING_ENABLED";
 export const RFB_FORKLARINGSFILM_FLAG = "RFB_FORKLARINGSFILM_ENABLED";
 export const RFB_KARTKORT_FLAG = "RFB_KARTKORT_ENABLED";
+export const RFB_PROFIL_V2_FLAG = "RFB_PROFIL_V2_ENABLED";
 
 function on(env: NodeJS.ProcessEnv, name: string): boolean {
   const v = (env[name] || "").trim().toLowerCase();
@@ -75,9 +78,14 @@ export function isRfbKartkortEnabled(env: NodeJS.ProcessEnv = process.env): bool
   return on(env, RFB_KARTKORT_FLAG) || isNyeForsiderPreview();
 }
 
+/** The new profile page. Off, the profile is byte for byte the one from before. */
+export function isRfbProfilV2Enabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return on(env, RFB_PROFIL_V2_FLAG) || isNyeForsiderPreview();
+}
+
 /** The map's routes and files: on while a page that draws the map is on for anybody. */
 export function isRfbKartEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return newPageShare(RFB_FORSIDE_V3_FLAG, env) > 0 || newPageShare(RFB_FOR_PRODUSENTER_V2_FLAG, env) > 0 || isNyeForsiderPreview();
+  return newPageShare(RFB_FORSIDE_V3_FLAG, env) > 0 || newPageShare(RFB_FOR_PRODUSENTER_V2_FLAG, env) > 0 || isRfbProfilV2Enabled(env);
 }
 
 /** The pages' own report. Not in the preview: those visits are ours. */

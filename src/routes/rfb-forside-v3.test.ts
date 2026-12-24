@@ -93,6 +93,9 @@ export async function runRfbForsideV3Tests(opts: { log?: boolean } = {}): Promis
   let conversations = 0;
   let server: http.Server | null = null;
   const built = fs.mkdtempSync(path.join(os.tmpdir(), "rfb-forside-v3-"));
+  // The ground close to the farms may lie on this machine; here it does not, except where f10h brings one.
+  const ground = require("../services/rfb-terreng") as typeof import("../services/rfb-terreng");
+  ground.__setGroundDirForTesting(path.join(built, "uten-bakke"));
   try {
     if (!env.DENTAL_DB_PATH) env.DENTAL_DB_PATH = ":memory:";
     if (!env.EXPERIENCES_DB_PATH) env.EXPERIENCES_DB_PATH = ":memory:";
@@ -408,7 +411,7 @@ export async function runRfbForsideV3Tests(opts: { log?: boolean } = {}): Promis
 
     // ── f10: the cards on the map ──
     {
-      const { KART_TEKST } = require("./rfb-undersider-tekster") as typeof import("./rfb-undersider-tekster");
+      const { KART_TEKST, PROFIL_TEKST } = require("./rfb-undersider-tekster") as typeof import("./rfb-undersider-tekster");
       ok(!/kl-|v3-utforsk|kortet/.test(html), "f10a: off: nothing of the cards on the page");
       setEnv("RFB_KARTKORT_ENABLED", "1");
       const with3 = (await get("/")).body;
@@ -424,6 +427,21 @@ export async function runRfbForsideV3Tests(opts: { log?: boolean } = {}): Promis
       const kinds = new Set(marketplaceRegistry.getActiveAgents().flatMap((a: any) => a.categories ?? []));
       ok(JSON.stringify(Object.values(kategorier).sort()) === JSON.stringify(goods.map((g) => g.label).sort()) && Object.keys(kategorier).some((k) => kinds.has(k)), "f10g: the kinds of goods on the map are the ten the page lists, under the names the lights carry", kategorier);
       same([...textsOf(button.exec(with3)![0]), ...Object.values(KART_TEKST)].filter(hasTradeWords), [], "f10e: no trade words");
+      const [folder, head] = [path.join(built, "bakke"), Buffer.from('{"v":1,"tiles":{}}')];
+      const length = Buffer.alloc(4);
+      length.writeUInt32LE(head.length);
+      fs.mkdirSync(folder);
+      fs.writeFileSync(path.join(folder, "terreng.pak"), Buffer.concat([length, head]));
+      fs.writeFileSync(path.join(folder, "terreng.json"), JSON.stringify({ bytes: 4 + head.length, sha256: "ab12cd34" }));
+      ground.__setGroundDirForTesting(folder);
+      setEnv("RFB_KARTKORT_ENABLED", "1");
+      const near = (await get("/")).body;
+      setEnv("RFB_KARTKORT_ENABLED", null);
+      const without = (await get("/")).body;
+      ground.__setGroundDirForTesting(path.join(built, "uten-bakke"));
+      const credit = ` ${PROFIL_TEKST.bakken}.`;
+      ok(near.includes(credit) && plain(near.replace(credit, "")) === plain(with3) && near.includes('"bakke":"/kart3d/bakke/ab12cd34/"') && !with3.includes('"bakke"') && nonces(without) === nonces(html),
+        "f10h: with the ground close to the farms: who made it stands with the map's other sources, and only while the cards are on");
       const used = [...styles.exec(with3)![0].matchAll(/\.(kl-[a-z-]+)/g)].map((m) => m[1]);
       const code = ["kartlag.js", "utforsk.js"].map((f) => fs.readFileSync(path.join(__dirname, "../kart3d", f), "utf8")).join("\n") + with3.replace(styles, "");
       same([...new Set(used)].filter((c) => !new RegExp(`${c}(?![a-z-])`).test(code)), [], "f10f: every style is for something the script or the page makes");
@@ -492,6 +510,7 @@ export async function runRfbForsideV3Tests(opts: { log?: boolean } = {}): Promis
     geocoding.__setGeocodingFetchForTesting(null as any);
     geocoding.__clearGeocodeCacheForTesting();
     files.__setKart3dDirForTesting(null);
+    ground.__setGroundDirForTesting(null);
     samtale.__resetConversationForTesting();
     for (const k of ENV_KEYS) setEnv(k, prevEnv[k] ?? null);
     __setDbForTesting(prevDb as any);

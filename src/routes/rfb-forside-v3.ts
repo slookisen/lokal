@@ -22,7 +22,7 @@ import { noProductMatchText, outsideNorwayText } from "../services/rfb-search-re
 import { rfbForsideV2Text, v2PeriodText, type RfbForsideV2Input, type V2Producer } from "./rfb-forside-v2";
 import { RFB_KART_POINTS_PATH, RFB_KART_SEARCH_PATH } from "./rfb-kart";
 import { filmCss, filmSection } from "./rfb-forklaringsfilm";
-import { kartkortButton, kartkortCss, kartkortForScript } from "./rfb-kartkort";
+import { groundCredit, kartkortButton, kartkortCss, kartkortForScript } from "./rfb-kartkort";
 import { sidemaalingAddress } from "./rfb-sidemaaling";
 import { esc, fill, num, nyeForsiderCss, picture } from "./rfb-nye-forsider-grunn";
 import { I_DRIFT, KJOPER_TEKST as K } from "./rfb-nye-forsider-tekster";
@@ -205,7 +205,7 @@ export function renderRfbForsideV3(i: RfbForsideV3Input): string {
         <a class="v3-knapp" href="${esc(i.selgerHref)}">${esc(T.bandButton)}</a>
       </section>
       ${i.faqHtml}
-      <p class="v3-bildene">${esc(K.K19)} ${esc(K.K25)}.</p>
+      <p class="v3-bildene">${esc(K.K19)} ${esc(K.K25)}.${groundCredit()}</p>
     </div>
     <script type="application/json" id="v3-tekst">${serializeJsonForScript(forScript)}</script>
   </main>`;

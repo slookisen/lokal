@@ -376,7 +376,7 @@ async function loadMap() {
       fetch(adresser.punkter).then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status))))),
     ]);
     canvas.hidden = false;
-    scene = await openScene(canvas, { points: points.points, small: narrow.matches, shots, step, onFrame: () => scene && onFrame(), onFail: toStill, ...(kortet && { layer: cardLayer() }) });
+    scene = await openScene(canvas, { points: points.points, small: narrow.matches, shots, step, onFrame: () => scene && onFrame(), onFail: toStill, ...(kortet && { layer: cardLayer(), nearUrl: kortet.bakke }) });
     if (!scene) { canvas.hidden = true; stage.dataset.bilde ||= "still"; return; }
     stage.classList.add("v3-3d");
     stage.dataset.bilde = "3d";

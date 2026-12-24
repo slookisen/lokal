@@ -78,8 +78,11 @@ export class MapLayer {
     this.gone.abort();
     this.world = null;
     if (this.card) {
-      this.card.element.classList.add("kl-uten-kart");
-      document.body.append(this.card.element);
+      const { element } = this.card;
+      const reading = element.contains(document.activeElement);
+      element.classList.add("kl-uten-kart");
+      document.body.append(element); // moving it drops the focus
+      if (reading) element.querySelector("[tabindex],a,button")?.focus({ preventScroll: true });
       addEventListener("scroll", () => this.closeCard(), { once: true, passive: true });
     }
     this.explorer?.close();

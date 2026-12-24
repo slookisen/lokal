@@ -151,8 +151,12 @@ import {
 } from "./rfb-forside-v2";
 import { renderRfbForsideV3, rfbForsideV3Css } from "./rfb-forside-v3";
 import { nyeForsiderPreloads } from "./rfb-nye-forsider-grunn";
+import { renderRfbProfilV2, rfbProfilV2Css } from "./rfb-profil-v2";
+import { PROFIL_TEKST } from "./rfb-undersider-tekster";
+import { mapNeighbours } from "../services/rfb-kart";
+import { groundUrl } from "../services/rfb-terreng";
 import { conversationOfTheDay } from "../services/rfb-samtale";
-import { isNyeForsiderPreview, RFB_FOR_PRODUSENTER_V2_FLAG, RFB_FORSIDE_V3_FLAG } from "../services/rfb-nye-forsider-flags";
+import { isNyeForsiderPreview, isRfbProfilV2Enabled, RFB_FOR_PRODUSENTER_V2_FLAG, RFB_FORSIDE_V3_FLAG } from "../services/rfb-nye-forsider-flags";
 import { getsNewPage, isPartlyOpen } from "../services/rfb-andel";
 import { RFB_PREVIEW_BADGE } from "../middleware/rfb-forhandsvisning";
 import { isRfbAiSjekkEnabled, isRfbProfileRequestsEnabled } from "../services/veier-inn-flags";
@@ -8017,6 +8021,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
       mcp: { en: "MCP", no: "MCP", icon: "&#128268;" },
     };
     let activityHtml = "";
+    let activityBodyHtml = "";
     try {
       const activity = getProfileActivity(getDb(), agent.id, `/produsent/${slug}`);
       const showCounts = publicCountsOn;
@@ -8048,9 +8053,10 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
              }).join("")}</div>`
           : "";
 
+        activityBodyHtml = `${statsHtml}${termsHtml}${badgesHtml}`;
         activityHtml = `<div class="card">
           <div class="card-head"><span>&#128200;</span><h3>${lang === "en" ? "Activity" : "Aktivitet"}</h3></div>
-          <div class="card-body">${statsHtml}${termsHtml}${badgesHtml}</div>
+          <div class="card-body">${activityBodyHtml}</div>
         </div>`;
       }
     } catch (e) {
@@ -8080,169 +8086,50 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
       }
     }
 
-    const content = `
-    <div class="bc"><a href="${localizedPath("/", lang)}">${escapeHtml(t(lang, "nav.home"))}</a>${cityName ? `<span>/</span><a href="${localizedPath("/" + slugify(cityName), lang)}">${escapeHtml(cityName)}</a>` : ""}<span>/</span>${escapeHtml(agent.name)}</div>
-
-    ${heroClaimHtml}
-
-    <div class="pf-header">
-      <div class="pf-hero">
-        <div class="pf-badges">${badges.join("")}</div>
-        ${debioApprovalHtml}
-        ${updatedAtDate ? `<p class="profile-meta"><time datetime="${updatedAtDate.toISOString()}" class="updated-at">${escapeHtml(t(lang, "producer.updated_prefix"))} ${escapeHtml(formatUpdatedPretty(updatedAtDate, lang))}</time></p>` : ""}
-        <h1 class="pf-name" translate="no">${escapeHtml(agent.name)}</h1>
-        ${cityName ? `<div class="pf-loc">&#128205; ${escapeHtml(formatAddressLine(k.address || cityName, k.postalCode, k.address ? cityName : undefined))}</div>` : ""}
-        ${answerFirstOpening ? `<p class="pf-answer">${escapeHtml(answerFirstOpening)}</p>` : ""}
-        ${(() => {
-          const desc = displayDescription;
-          const about = displayAbout;
-          const descNb = descriptionIsNb ? ' lang="nb"' : "";
-          const aboutNb = aboutIsNb ? ' lang="nb"' : "";
-          if (!desc && !about) return "";
-          // If only one exists, use it
-          if (!desc) return `<p class="pf-desc"${aboutNb}>${escapeHtml(about)}</p>`;
-          if (!about) return `<p class="pf-desc"${descNb}>${escapeHtml(desc)}</p>`;
-          // If they're the same text, just show one
-          if (desc === about || about.length < 20) return `<p class="pf-desc"${descNb}>${escapeHtml(desc)}</p>`;
-          // Both exist and differ — pick the most informative as primary,
-          // show the other as supplementary if it adds unique context
-          const descIsPrimary = desc.length >= about.length;
-          const primary = descIsPrimary ? desc : about;
-          const secondary = descIsPrimary ? about : desc;
-          const primaryNb = descIsPrimary ? descNb : aboutNb;
-          const secondaryNb = descIsPrimary ? aboutNb : descNb;
-          const primaryLower = primary.toLowerCase();
-          const secondaryAddsInfo = !primaryLower.includes(secondary.substring(0, Math.min(30, secondary.length)).toLowerCase());
-          if (secondaryAddsInfo && secondary.length > 30) {
-            return `<p class="pf-desc"${primaryNb}>${escapeHtml(primary)}</p><p class="pf-desc-extra"${secondaryNb}>${escapeHtml(secondary)}</p>`;
-          }
-          return `<p class="pf-desc"${primaryNb}>${escapeHtml(primary)}</p>`;
-        })()}
-        ${lang !== "no" && (descriptionIsNb || aboutIsNb) ? `<div style="display:inline-block;margin-top:10px;padding:4px 10px;background:#f8f8f4;border:1px solid #e8e8e0;border-radius:6px;font-size:11px;color:#666;" title="${escapeHtml(t(lang, "common.translate_note"))}">\u{1F1F3}\u{1F1F4} ${escapeHtml(t(lang, "common.from_norwegian"))}</div>` : ""}
-        <div class="pf-stats">
-          ${profileRating ? `<div class="pf-stat"><div class="pf-stat-icon r">&#11088;</div><div><strong>${escapeHtml(profileRating.score)} / 5</strong><small>${escapeHtml(profileRating.attribution)}</small></div></div>` : ""}
+    // The pieces both looks of the page are put together of (the new one: rfb-profil-v2.ts, behind
+    // RFB_PROFIL_V2_ENABLED, Norwegian only). Each fact and each choice of the owner's is worked out once, above.
+    const description = (() => {
+      const desc = displayDescription;
+      const about = displayAbout;
+      const only = (text: string, nb: boolean) => ({ primary: text, primaryNb: nb, secondary: null as string | null, secondaryNb: false });
+      if (!desc && !about) return null;
+      // If only one exists, use it
+      if (!desc) return only(about, aboutIsNb);
+      if (!about) return only(desc, descriptionIsNb);
+      // If they're the same text, just show one
+      if (desc === about || about.length < 20) return only(desc, descriptionIsNb);
+      // Both exist and differ — pick the most informative as primary,
+      // show the other as supplementary if it adds unique context
+      const descIsPrimary = desc.length >= about.length;
+      const primary = descIsPrimary ? desc : about;
+      const secondary = descIsPrimary ? about : desc;
+      const secondaryAddsInfo = !primary.toLowerCase().includes(secondary.substring(0, Math.min(30, secondary.length)).toLowerCase());
+      return {
+        primary, primaryNb: descIsPrimary ? descriptionIsNb : aboutIsNb,
+        secondary: secondaryAddsInfo && secondary.length > 30 ? secondary : null, secondaryNb: descIsPrimary ? aboutIsNb : descriptionIsNb,
+      };
+    })();
+    const nbAttr = (nb: boolean) => (nb ? ' lang="nb"' : "");
+    const descriptionHtml = !description ? "" : `<p class="pf-desc"${nbAttr(description.primaryNb)}>${escapeHtml(description.primary)}</p>`
+      + (description.secondary ? `<p class="pf-desc-extra"${nbAttr(description.secondaryNb)}>${escapeHtml(description.secondary)}</p>` : "");
+    const statTilesHtml = `${profileRating ? `<div class="pf-stat"><div class="pf-stat-icon r">&#11088;</div><div><strong>${escapeHtml(profileRating.score)} / 5</strong><small>${escapeHtml(profileRating.attribution)}</small></div></div>` : ""}
           ${!publicCountsOn ? "" : `<div class="pf-stat" data-stat="human" title="${lang === "en" ? "Page views from humans" : "Sidevisninger fra mennesker"}"><div class="pf-stat-icon h">&#127760;</div><div><strong data-fill="human">0</strong><small>${lang === "en" ? "Page views" : "Sidevisninger"}<br><span class="pf-stat-meta">${lang === "en" ? "humans" : "mennesker"}</span></small></div></div>
           <div class="pf-stat" data-stat="ai" title="${lang === "en" ? `Every profile has this statistic. It shows that your information is being found by people searching via ChatGPT, Claude and similar AI services` : `Alle profiler har denne statistikken. Den viser at informasjonen din blir funnet av mennesker som søker via ChatGPT, Claude og lignende AI-tjenester`}"><div class="pf-stat-icon a">&#129302;</div><div><strong data-fill="ai">0</strong><small>${lang === "en" ? "Page views" : "Sidevisninger"}<br><span class="pf-stat-meta">${lang === "en" ? "AI agents" : "AI-agenter"}</span></small></div></div>
           <div class="pf-stat" data-stat="aiDeliveries" title="${lang === "en" ? `Number of times this profile was among the results an AI assistant such as ChatGPT or Claude fetched for someone who asked (a search, a place, a category, the profile page, MCP or A2A), ${escapeHtml(aiDeliveriesYearPeriodLabel(aiDeliveriesCountingSince(), Date.now(), "en"))}. It does not show how many people saw it.` : `Antall ganger profilen var blant treffene en AI-assistent som ChatGPT eller Claude hentet for noen som spurte (søk, sted, kategori, profilsiden, MCP eller A2A), ${escapeHtml(aiDeliveriesYearPeriodLabel(aiDeliveriesCountingSince(), Date.now(), "nb"))}. Tallet viser ikke hvor mange som så den.`}"><div class="pf-stat-icon a">&#128228;</div><div><strong data-fill="aiDeliveries">0</strong><small>${lang === "en" ? AI_DELIVERIES_LABEL.en : AI_DELIVERIES_LABEL.nb}<br><span class="pf-stat-meta">${lang === "en" ? AI_DELIVERIES_SUBTITLE.en : AI_DELIVERIES_SUBTITLE.nb} &middot; ${escapeHtml(aiDeliveriesYearPeriodLabel(aiDeliveriesCountingSince(), Date.now(), lang === "en" ? "en" : "nb"))}</span></small></div></div>
-          ${aiClicksPfStatFor(agent.id, lang === "en" ? "en" : "nb")}`}
-        </div>
-      </div>
-
-      <div class="ct-card">
-        <h3>${lang === "en" ? "Contact information" : "Kontaktinformasjon"}</h3>
-        ${contactItems.join("") || `<p style="color:var(--g500);font-size:0.88rem;">${lang === "en" ? "No contact info available yet." : "Ingen kontaktinfo tilgjengelig enn\u00e5."}</p>`}
-        <div class="ct-actions">${orderButtonHtml}
-          ${k.website ? `<a href="/ut/${encodeURIComponent(agent.id)}/website" class="btn-p" target="_blank" rel="noopener">&#127760; ${escapeHtml(t(lang, "producer.visit_website"))}</a>` : ""}
-          <a href="${mapsUrl}" class="btn-s" target="_blank" rel="noopener">&#128506; ${escapeHtml(t(lang, "producer.show_on_map"))}</a>
-          <a href="${BASE_URL}/api/marketplace/agents/${agent.id}/vcard" class="btn-s">&#128195; ${escapeHtml(t(lang, "producer.download_vcard"))}</a>
-        </div>
-      </div>
-    </div>
-
-    <div class="pf-content">
-      <div class="pf-main">
-        <!-- dev-request 2026-07-03-agent-profile-conversations-stats slice 2:
-             server-rendered "Aktivitet" panel (aggregated, non-fabricated
-             numbers) — replaces the old client-hydrated raw-conversation
-             list. Sits between Trust score and Produkter per Daniels brief,
-             same slot the old block occupied. -->
-        ${activityHtml}
-
-        ${imagesHtml ? `
-        <div class="card">
-          <div class="card-head"><span>&#128247;</span><h3>Bilder</h3></div>
-          <div class="card-body"><div class="img-grid">${imagesHtml}</div></div>
-        </div>` : ""}
-
-        ${productsHtml ? `
-        <div class="card">
-          <div class="card-head"><span>&#127813;</span><h3>${escapeHtml(t(lang, "producer.products"))} (${productsList.length})</h3></div>
-          <div class="card-body">${productDateLineHtml(productsList, lang)}<div class="prod-grid">${productsHtml}</div></div>
-        </div>` : ""}
-
-        ${affiliationsHtml ? `
-        <div class="card">
-          <div class="card-head"><span>&#129309;</span><h3>${escapeHtml(t(lang, "producer.affiliations"))}</h3></div>
-          <div class="card-body"><div class="aff-grid">${affiliationsHtml}</div></div>
-        </div>` : ""}
-
-        ${seasonHtml ? `
-        <div class="card">
-          <div class="card-head"><span>&#127793;</span><h3>${escapeHtml(t(lang, "producer.season"))}</h3></div>
-          <div class="card-body"><div class="season-grid">${seasonHtml}</div></div>
-        </div>` : ""}
-
-        ${hoursHtml ? `
-        <div class="card">
-          <div class="card-head"><span>&#128339;</span><h3>${escapeHtml(t(lang, "producer.hours"))}</h3></div>
-          <div class="card-body"><div class="hrs-grid">${hoursHtml}</div></div>
-        </div>` : ""}
-
-        ${deliveryHtml ? `
-        <div class="card">
-          <div class="card-head"><span>&#128666;</span><h3>${escapeHtml(t(lang, "producer.delivery_payment"))}</h3></div>
-          <div class="card-body"><div class="del-grid">${deliveryHtml}</div></div>
-        </div>` : ""}
-
-        ${certsHtml ? `
-        <div class="card">
-          <div class="card-head"><span>&#127942;</span><h3>${lang === "en" ? "Certifications" : "Sertifiseringer"}</h3></div>
-          <div class="card-body"><div class="certs-row">${certsHtml}</div></div>
-        </div>` : ""}
-
-        ${linksHtml ? `
-        <div class="card">
-          <div class="card-head"><span>&#128279;</span><h3>Finn oss</h3></div>
-          <div class="card-body"><div class="ext-links">${linksHtml}</div></div>
-        </div>` : ""}
-
-        ${langsHtml ? `
-        <div class="card">
-          <div class="card-head"><span>&#127760;</span><h3>Spr\u00e5k</h3></div>
-          <div class="card-body">${langsHtml}</div>
-        </div>` : ""}
-
-        ${reviewsHtml ? `
-        <div class="card">
-          <div class="card-head"><span>&#128172;</span><h3>${lang === "en" ? "Customer reviews" : "Kundeanmeldelser"}</h3></div>
-          <div class="card-body"><div class="reviews-grid">${reviewsHtml}</div></div>
-        </div>` : ""}
-
-        ${isClaimed ? `<div class="claim-bar" style="padding:16px 20px;font-size:0.95rem;">
+          ${aiClicksPfStatFor(agent.id, lang === "en" ? "en" : "nb")}`}`;
+    const claimBarHtml = isClaimed ? `<div class="claim-bar" style="padding:16px 20px;font-size:0.95rem;">
           <div>
             <h3 style="font-size:0.95rem;">${lang === "en" ? "Are you also an owner?" : "Er du ogs\u00e5 eier?"}</h3>
             <p style="font-size:0.8rem;">${lang === "en" ? "Request access to manage this profile." : "Be om tilgang til \u00e5 administrere denne profilen."}</p>
           </div>
           <a href="/selger?agent=${encodeURIComponent(agent.id)}" class="claim-btn" style="font-size:0.8rem;padding:8px 16px;">${lang === "en" ? "Request access here" : "Be om tilgang her"}</a>
-        </div>` : ""}
-
-        <div class="data-src">
-          <span class="data-dot ${(!meta.dataSource || meta.dataSource === "auto") ? "auto" : "owner"}"></span>
-          ${lang === "en"
+        </div>` : "";
+    const dataSourceText = `${lang === "en"
             ? ((!meta.dataSource || meta.dataSource === "auto") ? "Auto-collected data" : meta.dataSource === "hybrid" ? "Verified by owner" : "Owner-managed")
             : ((!meta.dataSource || meta.dataSource === "auto") ? "Automatisk innhentet data" : meta.dataSource === "hybrid" ? "Verifisert av eier" : "Eierstyrt")
-          }${footerDate ? ` \u2014 ${footerDate.byOwner ? t(lang, "producer.updated_by_owner") : lang === "en" ? "Last updated" : "Sist oppdatert"} ${new Date(footerDate.iso).toLocaleDateString(lang === "en" ? "en-US" : "nb-NO")}` : ""}
-        </div>
-
-        ${meta.disclaimer ? `<p style="margin-top:8px;font-size:0.75rem;color:var(--g500);">${escapeHtml(t(lang, meta.dataSource === "owner" ? "producer.disclaimer_owner" : "producer.disclaimer_public"))}</p>` : ""}
-      </div>
-
-      <div>
-        ${related.length > 0 ? `
-        <div class="card">
-          <div class="card-head"><span>&#127793;</span><h3>${lang === "en" ? `Others in <span translate="no">${escapeHtml(cityName)}</span>` : `Andre i <span translate="no">${escapeHtml(cityName)}</span>`}</h3></div>
-          <div class="card-body"><div class="rel-grid">${relatedHtml}</div></div>
-        </div>` : ""}
-      </div>
-    </div>
-
-    <!-- PR-29 anchor: related-producers sections (above the closing
-         scripts; PR-30 freshness work targets head/body areas elsewhere). -->
-    ${relCitySection}
-    ${relCategorySection}
-    ${faqSectionHtml}
-
-    <script>
+          }${footerDate ? ` \u2014 ${footerDate.byOwner ? t(lang, "producer.updated_by_owner") : lang === "en" ? "Last updated" : "Sist oppdatert"} ${new Date(footerDate.iso).toLocaleDateString(lang === "en" ? "en-US" : "nb-NO")}` : ""}`;
+    const disclaimerText = meta.disclaimer ? t(lang, meta.dataSource === "owner" ? "producer.disclaimer_owner" : "producer.disclaimer_public") : null;
+    const profileScriptHtml = `<script>
       // Per-agent stats hydration. Server keeps the page cacheable; this
       // small fetch personalises the visibility tiles client-side.
       // Fail-quiet: if the API errors or returns 0, the placeholders stay
@@ -8361,6 +8248,190 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
       })();
     </script>`;
 
+    const newLook = isRfbProfilV2Enabled() && lang === "no";
+    let profileOnMap: ReturnType<typeof mapNeighbours> = null;
+    try {
+      if (newLook) profileOnMap = mapNeighbours(agent.id, 9);
+    } catch (e) {
+      console.error(`[seo] /produsent/${slug} map neighbours failed:`, e);
+    }
+    const content = newLook ? renderRfbProfilV2({
+      id: agent.id,
+      name: String(agent.name || ""),
+      city: cityName,
+      crumbs: [{ name: t(lang, "nav.home"), href: "/" }, ...(cityName ? [{ name: cityName, href: "/" + slugify(cityName) }] : [])],
+      addressLine: cityName ? formatAddressLine(k.address || cityName, k.postalCode, k.address ? cityName : undefined) : "",
+      answer: answerFirstOpening,
+      description,
+      badges: badges.filter((b) => !b.includes("badge-c")),
+      kinds: ((agent.categories || []) as string[]).map((c) => ({ label: catLabel(c, lang), href: `/sok?q=${encodeURIComponent([catLabel(c, lang).toLowerCase(), cityName].filter(Boolean).join(" "))}` })),
+      debioApprovalHtml,
+      updated: updatedAtDate ? { iso: updatedAtDate.toISOString(), text: `${t(lang, "producer.updated_prefix")} ${formatUpdatedPretty(updatedAtDate, lang)}` } : null,
+      actions: [
+        ...(isDisplayablePhone(k.phone) ? [{ href: `tel:${k.phone.replace(/\s+/g, "")}`, text: PROFIL_TEKST.ring, detail: String(k.phone), track: "phone" as const }] : []),
+        ...(shownEmail ? [{ href: `mailto:${shownEmail}`, text: PROFIL_TEKST.skriv, track: "email" as const }]
+          : emailView === "reveal" ? [{ href: rfbEmailRevealPath(slug, lang), text: RFB_EMAIL_REVEAL_LABEL[lang] }]
+          : contactFormShown ? [{ href: "#kontaktskjema", text: rfbContactFormCopy(lang).label }] : []),
+        ...(k.website ? [{ href: `/ut/${encodeURIComponent(agent.id)}/website`, text: PROFIL_TEKST.nettside, out: true }] : []),
+        { href: mapsUrl, text: PROFIL_TEKST.veien, out: true },
+      ],
+      orderButtonHtml,
+      contactHeading: "Kontaktinformasjon",
+      contactItems: contactItems.slice(0, -1), // the last is the link to the map, which is a button here
+      noContact: "Ingen kontaktinfo tilgjengelig enn\u00e5.",
+      vcardHref: `${BASE_URL}/api/marketplace/agents/${agent.id}/vcard`,
+      source: dataSourceText,
+      disclaimer: disclaimerText,
+      products: productsHtml ? { count: productsList.length, dateLineHtml: productDateLineHtml(productsList, lang), html: productsHtml } : null,
+      hours: hoursHtml ? { heading: t(lang, "producer.hours"), list: hoursList, html: hoursHtml, today: osloWeekdayAndMinutes(new Date()).day, todayText: t(lang, "producer.today") } : null,
+      activity: activityBodyHtml || publicCountsOn || profileRating
+        ? { heading: "Aktivitet", html: activityBodyHtml, tilesHtml: statTilesHtml.trim(), alone: !activityBodyHtml } : null,
+      parts: [
+        { heading: "Bilder", html: imagesHtml && `<div class="img-grid">${imagesHtml.replace(/ onerror="[^"]*"/g, "")}</div>` },
+        { heading: t(lang, "producer.season"), html: seasonHtml && `<div class="season-grid">${seasonHtml}</div>` },
+        { heading: t(lang, "producer.delivery_payment"), html: deliveryHtml && `<div class="del-grid">${deliveryHtml}</div>` },
+        { heading: "Sertifiseringer", html: certsHtml && `<div class="certs-row">${certsHtml}</div>` },
+        { heading: t(lang, "producer.affiliations"), html: affiliationsHtml && `<div class="aff-grid">${affiliationsHtml}</div>` },
+        { heading: "Finn oss", html: linksHtml && `<div class="ext-links">${linksHtml}</div>` },
+        { heading: "Spr\u00e5k", html: langsHtml },
+        { heading: "Kundeanmeldelser", html: reviewsHtml && `<div class="reviews-grid">${reviewsHtml}</div>` },
+      ].filter((p) => p.html),
+      ownerHtml: heroClaimHtml || claimBarHtml,
+      faqHtml: faqSectionHtml,
+      // «Naboene» are the others nearby; a producer that is not on the map gets the list by place instead.
+      othersHtml: [profileOnMap ? "" : relCitySection, relCategorySection].filter(Boolean),
+      map: profileOnMap,
+      allKinds: Object.keys(CATEGORY_MAP).map((key) => ({ key, label: catLabel(key, lang) })),
+      searchButton: t(lang, "home.search_btn"),
+      groundUrl: groundUrl(),
+      scriptHtml: profileScriptHtml,
+    }) : `
+    <div class="bc"><a href="${localizedPath("/", lang)}">${escapeHtml(t(lang, "nav.home"))}</a>${cityName ? `<span>/</span><a href="${localizedPath("/" + slugify(cityName), lang)}">${escapeHtml(cityName)}</a>` : ""}<span>/</span>${escapeHtml(agent.name)}</div>
+
+    ${heroClaimHtml}
+
+    <div class="pf-header">
+      <div class="pf-hero">
+        <div class="pf-badges">${badges.join("")}</div>
+        ${debioApprovalHtml}
+        ${updatedAtDate ? `<p class="profile-meta"><time datetime="${updatedAtDate.toISOString()}" class="updated-at">${escapeHtml(t(lang, "producer.updated_prefix"))} ${escapeHtml(formatUpdatedPretty(updatedAtDate, lang))}</time></p>` : ""}
+        <h1 class="pf-name" translate="no">${escapeHtml(agent.name)}</h1>
+        ${cityName ? `<div class="pf-loc">&#128205; ${escapeHtml(formatAddressLine(k.address || cityName, k.postalCode, k.address ? cityName : undefined))}</div>` : ""}
+        ${answerFirstOpening ? `<p class="pf-answer">${escapeHtml(answerFirstOpening)}</p>` : ""}
+        ${descriptionHtml}
+        ${lang !== "no" && (descriptionIsNb || aboutIsNb) ? `<div style="display:inline-block;margin-top:10px;padding:4px 10px;background:#f8f8f4;border:1px solid #e8e8e0;border-radius:6px;font-size:11px;color:#666;" title="${escapeHtml(t(lang, "common.translate_note"))}">\u{1F1F3}\u{1F1F4} ${escapeHtml(t(lang, "common.from_norwegian"))}</div>` : ""}
+        <div class="pf-stats">
+          ${statTilesHtml}
+        </div>
+      </div>
+
+      <div class="ct-card">
+        <h3>${lang === "en" ? "Contact information" : "Kontaktinformasjon"}</h3>
+        ${contactItems.join("") || `<p style="color:var(--g500);font-size:0.88rem;">${lang === "en" ? "No contact info available yet." : "Ingen kontaktinfo tilgjengelig enn\u00e5."}</p>`}
+        <div class="ct-actions">${orderButtonHtml}
+          ${k.website ? `<a href="/ut/${encodeURIComponent(agent.id)}/website" class="btn-p" target="_blank" rel="noopener">&#127760; ${escapeHtml(t(lang, "producer.visit_website"))}</a>` : ""}
+          <a href="${mapsUrl}" class="btn-s" target="_blank" rel="noopener">&#128506; ${escapeHtml(t(lang, "producer.show_on_map"))}</a>
+          <a href="${BASE_URL}/api/marketplace/agents/${agent.id}/vcard" class="btn-s">&#128195; ${escapeHtml(t(lang, "producer.download_vcard"))}</a>
+        </div>
+      </div>
+    </div>
+
+    <div class="pf-content">
+      <div class="pf-main">
+        <!-- dev-request 2026-07-03-agent-profile-conversations-stats slice 2:
+             server-rendered "Aktivitet" panel (aggregated, non-fabricated
+             numbers) — replaces the old client-hydrated raw-conversation
+             list. Sits between Trust score and Produkter per Daniels brief,
+             same slot the old block occupied. -->
+        ${activityHtml}
+
+        ${imagesHtml ? `
+        <div class="card">
+          <div class="card-head"><span>&#128247;</span><h3>Bilder</h3></div>
+          <div class="card-body"><div class="img-grid">${imagesHtml}</div></div>
+        </div>` : ""}
+
+        ${productsHtml ? `
+        <div class="card">
+          <div class="card-head"><span>&#127813;</span><h3>${escapeHtml(t(lang, "producer.products"))} (${productsList.length})</h3></div>
+          <div class="card-body">${productDateLineHtml(productsList, lang)}<div class="prod-grid">${productsHtml}</div></div>
+        </div>` : ""}
+
+        ${affiliationsHtml ? `
+        <div class="card">
+          <div class="card-head"><span>&#129309;</span><h3>${escapeHtml(t(lang, "producer.affiliations"))}</h3></div>
+          <div class="card-body"><div class="aff-grid">${affiliationsHtml}</div></div>
+        </div>` : ""}
+
+        ${seasonHtml ? `
+        <div class="card">
+          <div class="card-head"><span>&#127793;</span><h3>${escapeHtml(t(lang, "producer.season"))}</h3></div>
+          <div class="card-body"><div class="season-grid">${seasonHtml}</div></div>
+        </div>` : ""}
+
+        ${hoursHtml ? `
+        <div class="card">
+          <div class="card-head"><span>&#128339;</span><h3>${escapeHtml(t(lang, "producer.hours"))}</h3></div>
+          <div class="card-body"><div class="hrs-grid">${hoursHtml}</div></div>
+        </div>` : ""}
+
+        ${deliveryHtml ? `
+        <div class="card">
+          <div class="card-head"><span>&#128666;</span><h3>${escapeHtml(t(lang, "producer.delivery_payment"))}</h3></div>
+          <div class="card-body"><div class="del-grid">${deliveryHtml}</div></div>
+        </div>` : ""}
+
+        ${certsHtml ? `
+        <div class="card">
+          <div class="card-head"><span>&#127942;</span><h3>${lang === "en" ? "Certifications" : "Sertifiseringer"}</h3></div>
+          <div class="card-body"><div class="certs-row">${certsHtml}</div></div>
+        </div>` : ""}
+
+        ${linksHtml ? `
+        <div class="card">
+          <div class="card-head"><span>&#128279;</span><h3>Finn oss</h3></div>
+          <div class="card-body"><div class="ext-links">${linksHtml}</div></div>
+        </div>` : ""}
+
+        ${langsHtml ? `
+        <div class="card">
+          <div class="card-head"><span>&#127760;</span><h3>Spr\u00e5k</h3></div>
+          <div class="card-body">${langsHtml}</div>
+        </div>` : ""}
+
+        ${reviewsHtml ? `
+        <div class="card">
+          <div class="card-head"><span>&#128172;</span><h3>${lang === "en" ? "Customer reviews" : "Kundeanmeldelser"}</h3></div>
+          <div class="card-body"><div class="reviews-grid">${reviewsHtml}</div></div>
+        </div>` : ""}
+
+        ${claimBarHtml}
+
+        <div class="data-src">
+          <span class="data-dot ${(!meta.dataSource || meta.dataSource === "auto") ? "auto" : "owner"}"></span>
+          ${dataSourceText}
+        </div>
+
+        ${disclaimerText ? `<p style="margin-top:8px;font-size:0.75rem;color:var(--g500);">${escapeHtml(disclaimerText)}</p>` : ""}
+      </div>
+
+      <div>
+        ${related.length > 0 ? `
+        <div class="card">
+          <div class="card-head"><span>&#127793;</span><h3>${lang === "en" ? `Others in <span translate="no">${escapeHtml(cityName)}</span>` : `Andre i <span translate="no">${escapeHtml(cityName)}</span>`}</h3></div>
+          <div class="card-body"><div class="rel-grid">${relatedHtml}</div></div>
+        </div>` : ""}
+      </div>
+    </div>
+
+    <!-- PR-29 anchor: related-producers sections (above the closing
+         scripts; PR-30 freshness work targets head/body areas elsewhere). -->
+    ${relCitySection}
+    ${relCategorySection}
+    ${faqSectionHtml}
+
+    ${profileScriptHtml}`;
+
     // dev-request 2026-07-19-en-produsentsider-engelsk-innhold: same
     // primaryCategory expression as the related-producers block above
     // (~line 4418), recomputed here rather than hoisted out of that
@@ -8377,7 +8448,8 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
       pageMetaDescription,
       // S-A4: the hidden trap link, only while the switch is on.
       content + (emailView === null ? "" : emailTrapLinkFor("rfb")),
-      { canonical: `${BASE_URL}${localizedPath("/produsent/" + slug, lang)}`, jsonLd: faqJsonLd ? [jsonLd, faqJsonLd, breadcrumbJsonLd] : [jsonLd, breadcrumbJsonLd], extraCss: PROFILE_CSS + RELATED_PRODUCERS_CSS + (faqSectionHtml ? FAQ_SECTION_CSS : ""), lang, pathForAlternate: "/produsent/" + slug,
+      { canonical: `${BASE_URL}${localizedPath("/produsent/" + slug, lang)}`, jsonLd: faqJsonLd ? [jsonLd, faqJsonLd, breadcrumbJsonLd] : [jsonLd, breadcrumbJsonLd], extraCss: newLook ? rfbProfilV2Css() : PROFILE_CSS + RELATED_PRODUCERS_CSS + (faqSectionHtml ? FAQ_SECTION_CSS : ""), lang, pathForAlternate: "/produsent/" + slug,
+        ...(newLook ? { preloads: nyeForsiderPreloads() } : {}),
         // S2c-2: only set when the owner chose so (byte-identical otherwise).
         ...(ownerNoIndex ? { robots: "noindex" } : {}),
         ...(ownerHidden?.has("english") ? { noEnglish: true } : {}) }

@@ -31,10 +31,10 @@ export const RFB_PREVIEW_END_PATH = `${RFB_PREVIEW_PATH}/avslutt`;
 const KEY = /^[A-Za-z0-9_-]{32,}$/;
 const DAYS = 14;
 
-/** The two pages, and what the map on them fetches. */
-const COVERED = /^\/(?:for-produsenter|api\/kart\/rfb(?:\/sok|\/kort\/[^/]+)?|kart3d\/[^/]+)?$/;
+/** The new pages, and what the map on them fetches. */
+const COVERED = /^\/(?:for-produsenter|produsent\/[^/]+|api\/kart\/rfb(?:\/sok|\/kort\/[^/]+)?|kart3d\/(?:bakke\/[^/]+\/)?[^/]+)?$/;
 
-/** On the two pages while they are previewed, so nobody takes the preview for the open site. Never sent to others. */
+/** On the new pages while they are previewed, so nobody takes the preview for the open site. Never sent to others. */
 export const RFB_PREVIEW_BADGE = `
   <p style="position:fixed;left:12px;bottom:12px;z-index:200;margin:0;padding:10px 14px;border-radius:10px;background:#fff;color:#1a1a1a;font-size:.85rem;box-shadow:0 2px 12px rgba(0,0,0,.35)">Forhåndsvisning. <a href="${RFB_PREVIEW_END_PATH}" style="color:#1f4d12;text-decoration:underline">Avslutt</a></p>`;
 

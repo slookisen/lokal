@@ -26,6 +26,7 @@ import { slugify } from "../utils/slug";
 import { isValidLatLng } from "../utils/geo-query";
 import { isAsPublicView } from "./agent-visibility";
 import { isJunkDescription, normalizeProse } from "./description-quality";
+import { haversineDistanceKm } from "./geo-distance";
 import { isExactPrecision } from "./geo-precision";
 import { knowledgeService, parseProductPrice, publicOwnerAboutText } from "./knowledge-service";
 import { marketplaceRegistry } from "./marketplace-registry";
@@ -116,6 +117,7 @@ export function buildMapPoints(): MapPoint[] {
 }
 
 export interface MapPointsAnswer {
+  points: MapPoint[];
   json: Buffer;
   gzip: Buffer;
 }
@@ -131,7 +133,7 @@ let cached: { db: unknown; builtAt: number; answer: MapPointsAnswer } | null = n
 function buildAnswer(): MapPointsAnswer {
   const points = buildMapPoints();
   const json = Buffer.from(JSON.stringify({ count: points.length, points }), "utf8");
-  return { json, gzip: gzipSync(json, { level: 9 }) };
+  return { points, json, gzip: gzipSync(json, { level: 9 }) };
 }
 
 /**
@@ -150,6 +152,26 @@ export function mapPointsAnswer(now: number = Date.now()): MapPointsAnswer {
 
 export function __resetMapPointsForTesting(): void {
   cached = null;
+}
+
+export interface MapNeighbour {
+  point: MapPoint;
+  /** Whole kilometres as the crow flies (0: less than half); null when either of the two is only shown by its area. */
+  km: number | null;
+}
+
+/** A producer's own light and the nearest others, for «Naboene» on the profile. Null when the producer is not on the map. */
+export function mapNeighbours(agentId: string, count: number): { point: MapPoint; near: MapNeighbour[] } | null {
+  const { points } = mapPointsAnswer();
+  const point = points.find((p) => p.id === agentId);
+  if (!point) return null;
+  const near = points
+    .filter((p) => p.id !== agentId)
+    .map((p) => ({ point: p, km: haversineDistanceKm(point.lat, point.lng, p.lat, p.lng) }))
+    .sort((a, b) => a.km - b.km || a.point.name.localeCompare(b.point.name, "nb"))
+    .slice(0, count)
+    .map((n) => ({ point: n.point, km: point.exact && n.point.exact ? Math.round(n.km) : null }));
+  return { point, near };
 }
 
 export interface MapCard {
