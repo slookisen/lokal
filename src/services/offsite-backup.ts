@@ -737,8 +737,7 @@ export async function backupOneDb(t: BackupTarget, cfg: S3Config, deps: OffsiteD
       const cap = new ByteCapTransform(
         freeAfterCopy === null ? Infinity : Math.max(0, freeAfterCopy - OFFSITE_FREE_SPACE_MARGIN_BYTES),
       );
-      if (lim) await pipeline(fs.createReadStream(rawPath), lim, gz, cap, fs.createWriteStream(gzPath));
-      else await pipeline(fs.createReadStream(rawPath), gz, cap, fs.createWriteStream(gzPath));
+      await pipeline([fs.createReadStream(rawPath), ...(lim ? [lim] : []), gz, cap, fs.createWriteStream(gzPath)]);
     });
     await rmQuiet(rawPath);
     const { size: gzBytes, sha256, attempts } = await timed("upload", () => putObjectFromFile(cfg, key, gzPath, deps));

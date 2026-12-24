@@ -422,13 +422,16 @@ export async function runOffsiteBackupTests(opts: { log?: boolean } = {}): Promi
     ok(fits.ok && fake.log.filter((l) => l.method === "PUT").length === puts + 1, "exactly enough under the new rule: backed up");
     // the volume fills while the copy runs: the gzip file stops at the margin, nothing is uploaded, temp files go
     const putsCap = fake.log.filter((l) => l.method === "PUT").length;
-    let asked = 0;
-    const capped = await ob.backupOneDb(target, lcfg, {
-      ...deps, freeBytes: () => (asked++ === 0 ? need : ob.OFFSITE_FREE_SPACE_MARGIN_BYTES + 10),
-    });
-    ok(!capped.ok && /over its disk limit of 10 B/.test(capped.error || "") && asked === 2 &&
-      fake.log.filter((l) => l.method === "PUT").length === putsCap && fs.readdirSync(tmpDir).length === 0,
-      "gzip over its disk limit: stopped, not uploaded, temp dir clean");
+    for (const ioMaxBytesPerSec of [50_000_000, 0]) {
+      let asked = 0;
+      const capped = await ob.backupOneDb(target, lcfg, {
+        ...deps, ioMaxBytesPerSec, freeBytes: () => (asked++ === 0 ? need : ob.OFFSITE_FREE_SPACE_MARGIN_BYTES + 10),
+      });
+      ok(!capped.ok && /over its disk limit of 10 B/.test(capped.error || "") && asked === 2 &&
+        fake.log.filter((l) => l.method === "PUT").length === putsCap && fs.readdirSync(tmpDir).length === 0,
+        `gzip over its disk limit (pacing ${ioMaxBytesPerSec > 0 ? "on" : "off"}): stopped, not uploaded, temp dir clean`);
+    }
+    ok(ob.OFFSITE_FREE_SPACE_MARGIN_BYTES === 268_435_456, "disk margin is 256 MiB");
 
     // /health warning when a DB has had no successful backup for more than 30 h
     {
@@ -437,12 +440,13 @@ export async function runOffsiteBackupTests(opts: { log?: boolean } = {}): Promi
       const warn = (rfb: string | null, configured = true) =>
         ob.offsiteBackupStaleWarning({ configured, lastSuccessAt: { rfb, dental: at(8), experiences: at(8) } }, nowW);
       ok(warn(at(8)) === null && warn(at(30)) === null, "stale warning: quiet up to and including 30 h");
+      ok(warn(at(30.1)) === "Offsite backup overdue: last success rfb (30 h ago)", "stale warning: fires just past 30 h");
       ok(warn(at(32)) === "Offsite backup overdue: last success rfb (32 h ago)", "stale warning: names only the overdue DB");
       ok(warn(null) === "Offsite backup overdue: last success rfb (never)", "stale warning: a configured DB with no backup at all");
       ok(warn(at(99), false) === null && ob.offsiteBackupStaleWarning({ configured: true, lastSuccessAt: null }, nowW) === null,
         "stale warning: quiet when not configured or the state is unreadable");
       const idx = fs.readFileSync(path.join(__dirname, "..", "index.ts"), "utf8");
-      ok(/const backupWarning = offsiteBackupStaleWarning\(offsiteBackup\);\s*if \(backupWarning\) \{ if \(status !== "critical"\) status = "warning"; warnings\.push\(backupWarning\); \}/.test(idx),
+      ok(/const backupWarning = offsiteBackupStaleWarning\(getOffsiteBackupHealth\(\)\);\s*if \(backupWarning\) \{ if \(status !== "critical"\) status = "warning"; warnings\.push\(backupWarning\); \}/.test(idx),
         "/health pushes the stale-backup warning");
     }
 

@@ -996,8 +996,7 @@ app.get("/health", (req, res) => {
 
     // A skipped or failing nightly offsite backup must not read as a healthy day
     // (A2A dev-request 2026-12-24-rfb-offsite-backup-low-disk-plasskrav).
-    const offsiteBackup = getOffsiteBackupHealth();
-    const backupWarning = offsiteBackupStaleWarning(offsiteBackup);
+    const backupWarning = offsiteBackupStaleWarning(getOffsiteBackupHealth());
     if (backupWarning) { if (status !== "critical") status = "warning"; warnings.push(backupWarning); }
 
     const responseMs = Date.now() - startMs;
@@ -1031,7 +1030,7 @@ app.get("/health", (req, res) => {
         oldestPageViewAgeDays: pruneLag.oldestPageViewAgeDays,
         retentionDays: pruneLag.retentionDays,
         walBytes: getWalSizes(),
-        offsiteBackup,
+        offsiteBackup: getOffsiteBackupHealth(),
       },
       writePath,
       disk: disk && {
