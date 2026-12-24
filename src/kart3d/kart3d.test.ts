@@ -310,6 +310,7 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
       const [shared, side] = ["underside.js", "side.js"].map((f) => fs.readFileSync(path.join(__dirname, f), "utf8"));
       ok(/\n  later\(\(\) => atFirstSight\(seen, start\)\);/.test(shared) && (shared.match(/\bstart\b\(?/g) ?? []).filter((s) => s === "start(").length === 1, "m8k: the subpages start their map that way only");
       ok(/farm: found\.length > 1 \? null : found\[0\] \?\? data\.gard/.test(side), "m8l: several hits on /selger are shown together, also when the address names a farm");
+      ok(/claim \? !claim\.classList\.contains\("hidden"\) && \$\("#v3"\)\.getClientRects\(\)\.length > 0 :/.test(side), "m8m: /selger's map is not fetched where its place is not shown (a browser without :has())");
     }
 
     // ── m9: the rules at the top of the shader files ──

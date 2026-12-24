@@ -299,6 +299,8 @@ export async function runRfbSiderV2Tests(opts: { log?: boolean } = {}): Promise<
     setEnv("ADMIN_KEY", "sider-v2-test");
     const inside = await get("/samtaler?admin=1", { "X-Admin-Key": "sider-v2-test" });
     ok(/intern trafikk/.test(words(inside.html)) && !/intern trafikk/.test(words((await get("/samtaler")).html)), "s7q: the admin's own view says what it is, and is not kept for others");
+    const empty = TALKS.filter((p) => off[p].html.includes('<div class="icon">&#128172;</div>'));
+    ok(empty.length > 0 && empty.every((p) => /<div class="sm2-prat">[^]*?Ingen samtaler/.test(on[p].html) && !/&#128172;|💬/.test(middle(on[p].html))), "s7r: a list with nothing in it says so without a picture", empty);
     setEnv("ADMIN_KEY", null);
 
     // ── s8 ──
