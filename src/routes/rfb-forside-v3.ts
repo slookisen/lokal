@@ -63,13 +63,13 @@ export interface RfbForsideV3Input {
  */
 interface Spot { x: number; y: number; at?: number; under?: true }
 const ON_THE_TABLE: Readonly<Record<string, { wide: Spot; tall: Spot }>> = {
-  bread: { wide: { x: 0.265, y: 0.335 }, tall: { x: 0.39, y: 0.464, at: 0.55 } },
+  bread: { wide: { x: 0.265, y: 0.335 }, tall: { x: 0.39, y: 0.464, at: 0.62 } },
   dairy: { wide: { x: 0.625, y: 0.31 }, tall: { x: 0.5, y: 0.353 } },
   eggs: { wide: { x: 0.527, y: 0.495 }, tall: { x: 0.765, y: 0.604 } },
   berries: { wide: { x: 0.729, y: 0.64 }, tall: { x: 0.34, y: 0.618 } },
-  honey: { wide: { x: 0.872, y: 0.395, at: 0.8 }, tall: { x: 0.795, y: 0.474, at: 0.62 } },
+  honey: { wide: { x: 0.872, y: 0.395, at: 0.8 }, tall: { x: 0.795, y: 0.474, at: 0.7 } },
   fruit: { wide: { x: 0.855, y: 0.74, at: 0.8, under: true }, tall: { x: 0.745, y: 0.735 } },
-  vegetables: { wide: { x: 0.306, y: 0.612 }, tall: { x: 0.375, y: 0.727, at: 0.55 } },
+  vegetables: { wide: { x: 0.306, y: 0.612 }, tall: { x: 0.375, y: 0.727, at: 0.6 } },
 };
 const spotStyle = ({ wide, tall }: { wide: Spot; tall: Spot }): string =>
   [["b", wide], ["h", tall]].map(([k, v]) => { const p = v as Spot; return `--${k}x:${p.x};--${k}y:${p.y};--${k}a:${p.at ?? 0.5};--${k}o:${p.under ? 0 : 1}`; }).join(";");
@@ -334,9 +334,12 @@ const V3_CSS = `
 
   @media (min-width: 900px) and (prefers-reduced-motion: no-preference) {
     @supports (animation-timeline: view()) {
-      .v3-bilde img { animation: v3-naermere linear both; animation-timeline: view(); }
-      @keyframes v3-naermere { from { transform: scale(1.12); } 60%, to { transform: none; } }
-      .v3-rolig .v3-bilde img { animation: none; }
+      /* Timed by the section: the picture's own view() would be measured inside it, and stand still. The labels move with
+         the picture, and all is at rest when the table fills the window. */
+      .v3-bord { view-timeline: --v3-bord; }
+      .v3-bilde { animation: v3-naermere linear both; animation-timeline: --v3-bord; }
+      @keyframes v3-naermere { from { transform: scale(1.12); } 45%, to { transform: none; } }
+      .v3-rolig .v3-bilde { animation: none; }
     }
   }
   .v3-rolig .v3-leter i { animation: none; }
@@ -386,8 +389,8 @@ const V3_CSS = `
   /* Without the map there is nothing to leave room for. */
   .v3-har-svar .v3-scene:not(.v3-3d) ~ .v3-sok .v3-svar { margin-top: 16px; }
   @media (max-aspect-ratio: 4/5) {
-    /* So high that the cheese's label is under the heading and the fruit's over the row, however short the phone is. */
-    .v3-bord { min-height: calc(416px + 64vw); }
+    /* So high that the cheese's label is under the heading and the fruit's over the row, on short phones and on wide screens standing on end. */
+    .v3-bord { min-height: max(416px + 64vw, 110px + 102vw); }
     .v3-bilde { width: max(100vw, 46.15vh); width: max(100cqw, 46.15cqh); aspect-ratio: 6 / 13; }
     .v3-bilde li { --a: var(--ha); --o: var(--ho); left: calc(var(--hx) * 100%); top: calc(var(--hy) * 100%); }
     .v3-bord a span { padding: 0 11px; font-size: 15.5px; } .v3-bord a small { font-size: 14px; margin-left: 4px; }

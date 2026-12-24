@@ -219,17 +219,18 @@ export async function runRfbForsideV3Tests(opts: { log?: boolean } = {}): Promis
     same(spots.length, 7, "f3f1: seven of the ten lie on the table");
     // The rules the boxes below are drawn from. Whoever changes one of them changes the drawing too.
     const drawnFrom = [
-      ".v3-bord { position: relative; height: 100vh; height: 100svh; min-height: 540px; max-height: 1180px;", ".v3-bord { min-height: calc(416px + 64vw); }",
+      ".v3-bord { position: relative; height: 100vh; height: 100svh; min-height: 540px; max-height: 1180px; overflow: hidden; container-type: size;", ".v3-bord { min-height: max(416px + 64vw, 110px + 102vw); }",
       ".v3-bilde { position: absolute; left: 50%; top: 50%; translate: -50% -50%; width: max(100vw, 177.78vh); width: max(100cqw, 177.78cqh); aspect-ratio: 16 / 9; }",
       ".v3-bilde { width: max(100vw, 46.15vh); width: max(100cqw, 46.15cqh); aspect-ratio: 6 / 13; }",
       "left: min(var(--bx) * 100%, 50% + 50vw - 38px); top: calc(var(--by) * 100%); }", ".v3-bilde li { --a: var(--ha); --o: var(--ho); left: calc(var(--hx) * 100%); top: calc(var(--hy) * 100%); }",
       "top: clamp(76px, 10vh, 120px); max-width: 13em; font-size: clamp(34px, min(4.6vw, 9vh), 72px);", ".v3-bord h2 { top: 64px; font-size: 28px; }",
+      ".v3-bord { view-timeline: --v3-bord; }", ".v3-bilde { animation: v3-naermere linear both; animation-timeline: --v3-bord; }", "@keyframes v3-naermere { from { transform: scale(1.12); } 45%, to { transform: none; } }",
     ];
     same(drawnFrom.filter((rule) => !html.includes(rule)), [], "f3f2: the table is laid out by the rules the test draws from");
     const crossing: string[] = [];
-    const windows = [[1920, 1080], [1440, 900], [1280, 720], [1024, 768], [844, 390], [768, 1024], [1080, 1920], [540, 701], [430, 932], [412, 600], [390, 844], [390, 664], [375, 667], [375, 553], [360, 640], [344, 882], [320, 568], [320, 454]];
+    const windows = [[1920, 1080], [1440, 900], [1280, 720], [1024, 768], [844, 390], [768, 1024], [1440, 2560], [1200, 1800], [1200, 1500], [1080, 1920], [900, 1200], [540, 701], [430, 932], [412, 600], [390, 844], [390, 664], [375, 667], [375, 553], [360, 640], [344, 882], [320, 900], [320, 568], [320, 454], [280, 653]];
     for (const [w, vh] of windows) {
-      const tall = w / vh <= 0.8, h = Math.max(tall ? 416 + 0.64 * w : 540, Math.min(1180, Math.max(540, vh))), pw = Math.max(w, tall ? h * 6 / 13 : h * 16 / 9), ph = tall ? pw * 13 / 6 : pw * 9 / 16, k = tall ? "h" : "b";
+      const tall = w / vh <= 0.8, h = Math.max(tall ? Math.max(416 + 0.64 * w, 110 + 1.02 * w) : 540, Math.min(1180, Math.max(540, vh))), pw = Math.max(w, tall ? h * 6 / 13 : h * 16 / 9), ph = tall ? pw * 13 / 6 : pw * 9 / 16, k = tall ? "h" : "b";
       const width = (name: string) => (tall ? 62 + name.length * 7.6 : 73 + name.length * 8.3);
       const boxes = spots.map(({ name, at }) => {
         const x = (w - pw) / 2 + (tall ? at.hx * pw : Math.min(at.bx * pw, pw / 2 + w / 2 - 38)), y = (h - ph) / 2 + at[k + "y"] * ph, l = x - at[k + "a"] * width(name), t = at[k + "o"] ? y - 58 : y + 14;
@@ -252,7 +253,7 @@ export async function runRfbForsideV3Tests(opts: { log?: boolean } = {}): Promis
         for (const c of boxes.slice(n + 1)) if (a.name !== c.name && a.l < c.r && c.l < a.r && a.t < c.b && c.t < a.b) crossing.push(`${w}x${vh}: ${a.name} on ${c.name}`);
       });
     }
-    same(crossing, [], "f3f3: and no label lies on another, on the heading or outside, from 320 to 1920 pixels");
+    same(crossing, [], "f3f3: and no label lies on another, on the heading or outside, from 280 to 1920 pixels, also standing on end");
     const faq = (s: string) => /<section class="sec fq-sec"[\s\S]*?<\/section>/.exec(s)?.[0] ?? "";
     ok(faq(main).includes('id="sporsmal-og-svar"') && faq(main) === faq(offNo), "f3g: the questions and answers, as today");
     const links = (s: string) => [...s.slice(s.indexOf('<footer class="ft">')).matchAll(/href="([^"]+)"/g)].map((m) => m[1]);
