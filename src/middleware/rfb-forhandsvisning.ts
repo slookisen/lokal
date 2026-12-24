@@ -31,8 +31,8 @@ export const RFB_PREVIEW_END_PATH = `${RFB_PREVIEW_PATH}/avslutt`;
 const KEY = /^[A-Za-z0-9_-]{32,}$/;
 const DAYS = 14;
 
-/** The new pages, and what the map on them fetches. */
-const COVERED = /^\/(?:for-produsenter|produsent\/[^/]+|api\/kart\/rfb(?:\/sok|\/kort\/[^/]+)?|kart3d\/(?:bakke\/[^/]+\/)?[^/]+)?$/;
+/** The new pages, and what the map on them fetches. A place's page may have any name of one part; the site's other pages of one part are only marked as previewed. */
+const COVERED = /^\/(?:for-produsenter|produsent\/[^/]+|kategori\/[^/]+|mat\/[^/]+\/[^/]+|(?!(?:en|sv)\/?$)[^/.]+|api\/kart\/rfb(?:\/sok|\/kort\/[^/]+)?|kart3d\/(?:bakke\/[^/]+\/)?[^/]+)?$/;
 
 /** On the new pages while they are previewed, so nobody takes the preview for the open site. Never sent to others. */
 export const RFB_PREVIEW_BADGE = `

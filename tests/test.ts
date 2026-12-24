@@ -58161,6 +58161,24 @@ runSerial(async () => {
   }
 });
 
+// The pages with a list of producers in the new look (the same A2A dev-request, S4), behind RFB_LISTER_V2_ENABLED: off as
+// before, on with every producer and every fact in the HTML, in the same order. Own :memory: database and loopback
+// server; sets and restores the switches.
+runSerial(async () => {
+  console.log("\n── The lists of producers in the new look (Rett fra Bonden) ──");
+  try {
+    const { runRfbListerV2Tests } = require("../src/routes/rfb-lister-v2.test") as typeof import("../src/routes/rfb-lister-v2.test");
+    const r = await runRfbListerV2Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-lister-v2: " + f);
+    console.log(`  rfb-lister-v2: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-lister-v2: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // The short film on each of the two new pages (same A2A dev-request, S4), behind RFB_FORKLARINGSFILM_ENABLED: nothing
 // while off, nothing fetched before it is started, sent in parts, and the four films as they are. Loopback server.
 runSerial(async () => {

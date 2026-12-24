@@ -155,6 +155,8 @@ export async function runRfbForhandsvisningTests(opts: { log?: boolean } = {}): 
     ok((await get("/api/kart/rfb/kort/ukjent", mine)).body.includes("no_card") && (await get("/api/kart/rfb/kort/ukjent")).body === "not found", "h3l: and what the card of a light says");
     ok([a, c, points].every((r) => r.headers["cache-control"] === "private, no-store" && r.headers["x-robots-tag"] === "noindex"), "h3e: not stored and not indexed", [a, c, points].map((r) => r.headers["cache-control"]));
     ok(!b.headers["x-robots-tag"] && b.headers["cache-control"] !== "private, no-store", "h3f: the open pages' headers are untouched");
+    const lists = await Promise.all(["/verifisert-av-eier", "/kategori", "/kategori/gardsbutikk"].flatMap((p) => [get(p, mine), get(p)]));
+    ok(lists.every((r, i) => r.status === 200 && r.body.includes('class="v3 li2"') === (i % 2 === 0) && r.body.includes(BADGE) === (i % 2 === 0)), "h3m: and the pages with a list of producers", lists.map((r) => [r.status, r.body.includes('class="v3 li2"')]));
     ok((await get("/en", mine)).body === (await get("/en")).body, "h3g: the English front page is the same");
     ok(!(await get("/", mine, "opplevagent.no")).body.includes(BADGE), "h3h: other sites are never previewed");
     const shared = await Promise.all([0, 1, 2, 3, 4, 5].map((i) => get("/", i % 2 ? "" : mine, undefined, { agent: oneSocket })));

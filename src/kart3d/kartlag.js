@@ -27,7 +27,7 @@ const REACH = { mouse: 18, touch: 30 }; // pixels from the light that still coun
 const NEIGHBOURS = 9;
 const GOODS = 6;
 /** What a name on the map must not cover. */
-const TAKEN = ".kl-kort,.kl-utforsk > *,.nav";
+const TAKEN = ".kl-kort,.kl-utforsk > *,.nav,.kl-tall.kl-paa";
 
 export class MapLayer {
   /**
@@ -36,6 +36,11 @@ export class MapLayer {
    *   cardUrl   GET /api/kart/rfb/kort/        searchUrl GET /api/kart/rfb/sok
    *   tappable(event)  is this spot of the page the map?     home()  puts the page's own view back
    *   among()   the ids of the search on the page, for «Forrige» and «Neste»; null for none
+   * and, for a page with a list of its own beside the map:
+   *   frame     the element the names lie in, whose corner is the map's; the window without it
+   *   around()  the ids «Utforsk kartet» starts at; the whole country without it
+   *   townNames the page's own view has the names of the towns too     taken  what they must not cover there
+   *   numberAt(x, y)  the producer whose number on the map is there    onPoint(point)  the light under the mouse; null for none
    */
   constructor(world, options) {
     Object.assign(this, options, { world });
@@ -45,7 +50,7 @@ export class MapLayer {
     this.names = new Map();
     this.sinceNames = 0;
     this.gone = new AbortController();
-    this.box = document.body.appendChild(make("div", "kl-lag")); // the names; the card and the rows say the same aloud
+    this.box = (this.frame ?? document.body).appendChild(make("div", "kl-lag")); // the names; the card and the rows say the same aloud
     this.box.setAttribute("aria-hidden", "true");
     this.label = this.box.appendChild(make("div", "kl-lysnavn"));
     this.towns = this.#towns();
@@ -96,7 +101,8 @@ export class MapLayer {
     const onMap = this.explorer ? this.explorer.isMap(e) : this.tappable(e);
     if (!onMap) return undefined;
     const box = this.world.canvas.getBoundingClientRect();
-    return this.world.lightAt(e.clientX - box.left, e.clientY - box.top, REACH[e.pointerType] ?? REACH.touch);
+    const [x, y] = [e.clientX - box.left, e.clientY - box.top];
+    return (this.busy ? null : this.numberAt?.(x, y)) ?? this.world.lightAt(x, y, REACH[e.pointerType] ?? REACH.touch);
   }
   #listen() {
     const { signal } = this.gone;
@@ -125,6 +131,7 @@ export class MapLayer {
   point(point) {
     if (point === this.pointed) return;
     this.pointed = point;
+    this.onPoint?.(point);
     if (!point || point === this.card?.point) { this.label.classList.remove("kl-paa"); return; }
     this.label.replaceChildren(withoutPlace(point.name, point.place), make("small", "", point.place ?? ""));
   }
@@ -252,9 +259,9 @@ export class MapLayer {
     const { world } = this;
     const wanted = new Map();
     const r = world.shown?.r ?? 9;
-    if (this.busy && world.flying > 0.8) {
+    if ((this.busy || this.townNames) && world.flying > 0.8) {
       const taken = [];
-      for (const element of document.querySelectorAll(TAKEN)) {
+      for (const element of document.querySelectorAll(this.taken && !this.busy ? `${TAKEN},${this.taken}` : TAKEN)) {
         const b = element.getBoundingClientRect();
         if (b.width && b.bottom > 0 && b.top < innerHeight && getComputedStyle(element).opacity > 0.1 && element.checkVisibility?.({ visibilityProperty: true }) !== false) taken.push([b.left - 6, b.top - 4, b.right + 6, b.bottom + 4]);
       }
@@ -266,8 +273,8 @@ export class MapLayer {
         return true;
       };
       const most = narrow.matches ? 7 : 14;
-      if (r < 1.6) this.#farmNames(wanted, room, most);
-      else if (this.explorer) {
+      if (this.busy && r < 1.6) this.#farmNames(wanted, room, most);
+      else if (this.explorer || (this.townNames && !this.card)) {
         const least = r > 9 ? 9 : r > 4 ? 5 : 2;
         for (const town of this.towns) {
           if (wanted.size >= most || town.count < least) break;

@@ -30,6 +30,7 @@ export interface TestSummary {
 const PARTS = {
   kart: { texts: texts.KART_TEKST, list: "KART_TEKST", flag: "RFB_KARTKORT_ENABLED" },
   profil: { texts: texts.PROFIL_TEKST, list: "PROFIL_TEKST", flag: "RFB_PROFIL_V2_ENABLED" },
+  liste: { texts: texts.LISTE_TEKST, list: "LISTE_TEKST", flag: "RFB_LISTER_V2_ENABLED" },
 } as const;
 
 /** Approved word for word. */
@@ -59,6 +60,8 @@ const WAITING: Record<string, string> = {
   "profil.naboeneUnder": "e11cc24f54a6d0ba75e6a67663126e6ef9fc51fb3074db74da24a0beb051cd25",
   "profil.naboeneTrykk": "1bb8abd274c732c895eba3bfbaa57cc7f0a1bc8d0a4eebeb82dca3cbeeba28e1",
   "profil.bakken": "92660286cb30d56f56de7afef96d021497b22b4e1c515e929de6163c0e40c9ec",
+  "liste.visFlere": "3a1f96ab4b23c35300e5d38451f11976949d75ea76ccc18a89c030b5b178ac9a",
+  "liste.visBare": "2300941c0019518e9d1df77c945792605e16e6e655fe50c34e66f44461362825",
 };
 
 export function runRfbUndersiderTeksterTests(opts: { log?: boolean } = {}): TestSummary {

@@ -179,6 +179,12 @@ med naboene på kartet og alt det samme innholdet under. Sett 0 for å se profil
 
 - Landskapet nær gårdene er en egen fil. Hent den én gang med `node scripts/kart3d/hent-terreng.js src/kart3d`.
   Uten den vises landet med grovere høyder.
+
+### De nye listesidene
+
+`RFB_LISTER_V2_ENABLED=1` står i `testmiljo.env`: søket (`/sok`), stedene (`/hamar`, `/vestland`), salgskanalene
+(`/kategori`), `/mat/<vare>/<sted>` og `/verifisert-av-eier` (bare norsk) har lista på papir og de samme
+produsentene som lys på kartet ved siden av. Tallet på lyset er tallet i lista. Sett 0 for å se sidene som før.
 - Prøv en gård med nøyaktig sted, en med bare tettsted og en uten sted på kartet. Eieren bestemmer hva som vises.
 - Tekstene ligger i `src/routes/rfb-undersider-tekster.ts` og godkjennes på samme måte som de andre.
 

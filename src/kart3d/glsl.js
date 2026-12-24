@@ -170,7 +170,7 @@ float shadow(vec3 p) {
 void main() {
   if (texture2D(tMask, vUv).r < .42) discard;
 #ifdef NEAR_GROUND
-  if (insideBox(vWorld.xz, uNearBox, uNearOn, .012) > .5 || insideBox(vWorld.xz, uWideBox, uWideOn, .012) > .5 && sieve() <= share(edgeWide(uvIn(vWorld.xz, uWideBox)) * uWideOn)) discard;
+  if (insideBox(vWorld.xz, uNearBox, uNearOn, .012) > .5 || insideBox(vWorld.xz, uWideBox, uWideOn, .012) > .5 && share(edgeWide(uvIn(vWorld.xz, uWideBox)) * uWideOn) > .996) discard;
 #endif
   vec3 tn = texture2D(tNormal, vUv).rgb;
   vec2 n = tn.rg * 2. - 1.;

@@ -580,6 +580,12 @@ primary_region = 'arn'
   # are unchanged. The words need Daniel's approval first, as above.
   #   RFB_PROFIL_V2_ENABLED = '1'
 
+  # The pages with a list of producers in the same look: /sok, /<sted>,
+  # /kategori, /mat and /verifisert-av-eier (the same dev-request, S4). Not
+  # set: off, and every page is byte for byte as before. /en and /sv are
+  # unchanged. The words need Daniel's approval first, as above.
+  #   RFB_LISTER_V2_ENABLED = '1'
+
 [[mounts]]
   source = 'lokal_data'
   destination = '/app/data'

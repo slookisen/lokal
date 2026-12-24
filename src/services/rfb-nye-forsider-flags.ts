@@ -13,6 +13,8 @@
  *                                  S1; routes/rfb-kartkort.ts); shows nothing without a page that draws the map
  *  RFB_PROFIL_V2_ENABLED           the producers' profiles in the same look, standing in the land around the farm (the
  *                                  same dev-request, S3; routes/rfb-profil-v2.ts), Norwegian only
+ *  RFB_LISTER_V2_ENABLED           the pages with a list of producers in the same look, with the list's lights on the map
+ *                                  beside it (the same dev-request, S4; routes/rfb-lister-v2.ts), Norwegian only
  *
  * The first two may hold a share of the visitors (S5 part 2): «10», «50» or
  * «100» per cent. «1» and «true» are everybody, as for every other switch;
@@ -52,6 +54,7 @@ export const RFB_SIDEMAALING_FLAG = "RFB_SIDEMAALING_ENABLED";
 export const RFB_FORKLARINGSFILM_FLAG = "RFB_FORKLARINGSFILM_ENABLED";
 export const RFB_KARTKORT_FLAG = "RFB_KARTKORT_ENABLED";
 export const RFB_PROFIL_V2_FLAG = "RFB_PROFIL_V2_ENABLED";
+export const RFB_LISTER_V2_FLAG = "RFB_LISTER_V2_ENABLED";
 
 function on(env: NodeJS.ProcessEnv, name: string): boolean {
   const v = (env[name] || "").trim().toLowerCase();
@@ -83,9 +86,14 @@ export function isRfbProfilV2Enabled(env: NodeJS.ProcessEnv = process.env): bool
   return on(env, RFB_PROFIL_V2_FLAG) || isNyeForsiderPreview();
 }
 
+/** The new list pages: the search, places, sales channels. Off, they are byte for byte the ones from before. */
+export function isRfbListerV2Enabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return on(env, RFB_LISTER_V2_FLAG) || isNyeForsiderPreview();
+}
+
 /** The map's routes and files: on while a page that draws the map is on for anybody. */
 export function isRfbKartEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return newPageShare(RFB_FORSIDE_V3_FLAG, env) > 0 || newPageShare(RFB_FOR_PRODUSENTER_V2_FLAG, env) > 0 || isRfbProfilV2Enabled(env);
+  return newPageShare(RFB_FORSIDE_V3_FLAG, env) > 0 || newPageShare(RFB_FOR_PRODUSENTER_V2_FLAG, env) > 0 || isRfbProfilV2Enabled(env) || isRfbListerV2Enabled(env);
 }
 
 /** The pages' own report. Not in the preview: those visits are ours. */

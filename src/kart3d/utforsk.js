@@ -30,7 +30,7 @@ export class Explorer {
     history.pushState({ ...history.state, kart: true }, "");
     this.gone = new AbortController();
     addEventListener("popstate", () => this.close({ back: true }), { signal: this.gone.signal });
-    this.show(true);
+    this.show(true, layer.around?.());
     this.closer.focus({ preventScroll: true });
   }
 
@@ -153,8 +153,8 @@ export class Explorer {
     this.note.textContent = text;
   }
 
-  /** `anew`: a view that holds what is chosen; else where the visitor has moved the map. */
-  show(anew = false) {
+  /** `anew`: a view that holds what is chosen, or `around` these producers with everyone lit; else where the visitor has moved the map. */
+  show(anew = false, around = null) {
     const { world, chosen } = this;
     if (anew || !this.view) {
       this.moved = false;
@@ -163,7 +163,8 @@ export class Explorer {
         ? { l: [-0.1, 0, 4.3], r: 14.5, a: 0.02, e: 1, f: 44, o: [0, 0.03] }
         : { l: [0.1, 0, 4.9], r: 9.6, a: 0, e: 0.8, f: 44, o: [0, 0.02] };
       const area = upright.matches ? [0.08, 0.22, 0.92, 0.9] : [0.12, 0.2, 0.88, 0.92];
-      const some = chosen && chosen.length < 700 ? groupView(world, chosen, area, { nearest: Math.max(0.7, world.nearest), f: 40 })?.() : null;
+      const held = chosen ?? around;
+      const some = held?.length && held.length < 700 ? groupView(world, held, area, { nearest: Math.max(0.7, world.nearest), f: 40 })?.() : null;
       this.view = { ...(some ?? all) };
     }
     const v = this.view;

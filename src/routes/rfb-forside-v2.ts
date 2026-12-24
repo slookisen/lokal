@@ -741,6 +741,10 @@ export function sokStartHeading(lang: V2Lang): string {
   return SOK_TEXT[lang].heading;
 }
 
+export function sokStartLede(lang: V2Lang): string {
+  return SOK_TEXT[lang].lede;
+}
+
 export function renderSokStart(i: { lang: V2Lang; homeHref: string; action: string; placeholder: string; aria: string; button: string; browseHtml: string }): string {
   const S = SOK_TEXT[i.lang];
   return `

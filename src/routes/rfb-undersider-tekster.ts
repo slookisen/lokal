@@ -38,3 +38,9 @@ export const PROFIL_TEKST = {
   naboeneTrykk: "Trykk på et lys eller et navn.",
   bakken: "Landskapet nær gårdene: høydedata fra Kartverket, via Terrain Tiles, og markslag fra © ESA WorldCover 2021, med bearbeidede Copernicus Sentinel-data (CC BY 4.0)",
 } as const;
+
+/** The pages with a list of producers (rfb-lister-v2.ts). */
+export const LISTE_TEKST = {
+  visFlere: "Vis {n} til",
+  visBare: "Vis bare",
+} as const;

@@ -105,16 +105,16 @@ export class NorwayMap {
     screen.setAttribute("position", new BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3));
     this.#add(new Mesh(screen, this.#material(glsl.SKY_VERTEX, glsl.SKY_FRAGMENT, { depthWrite: false })), -1);
     const { nearby } = this;
-    const known = nearby ? `\n#define NEAR_GROUND\n${nearby.NEAR}${nearby.CLOSE}${nearby.SIEVE}` : "";
+    const known = nearby ? `\n#define NEAR_GROUND\n${nearby.NEAR}${nearby.CLOSE}` : "";
     this.#add(new Mesh(grid(...sea), this.#material(glsl.SHEET_VERTEX, known + glsl.SEA_FRAGMENT, {
       side: DoubleSide, uniforms: { uGrid: size(sea), uSize: { value: 80 }, uLevel: { value: 0 } },
     })), -2);
     this.#add(new Mesh(grid(...land), this.#material(glsl.LAND_VERTEX, known + glsl.LAND_FRAGMENT, { side: DoubleSide, uniforms: { uGrid: size(land) } })), -3);
     if (nearby) {
       // The nearest first: what lies behind it is then never worked out.
-      const ground = (defines) => this.#material(nearby.NEAR + nearby.NEAR_VERTEX, nearby.NEAR + nearby.NEAR_FRAGMENT, { side: DoubleSide, uniforms: { uGrid: size(near) }, defines });
+      const ground = (more) => this.#material(nearby.NEAR + nearby.NEAR_VERTEX, nearby.NEAR + nearby.NEAR_FRAGMENT, { side: DoubleSide, uniforms: { uGrid: size(near) }, ...more });
       this.close = this.#add(new Mesh(grid(...near), ground({})), -5);
-      this.around = this.#add(new Mesh(grid(...near), ground({ WIDE: 1 })), -4);
+      this.around = this.#add(new Mesh(grid(...near), ground({ defines: { WIDE: 1 }, transparent: true })), -4); // over the country's own, thinner towards its edge
       this.close.visible = this.around.visible = false;
     }
     [[0.018, 0.8], [0.034, 0.55]].forEach(([level, density], i) => {

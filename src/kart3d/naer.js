@@ -18,11 +18,8 @@ float insideBox(vec2 xz, vec3 box, float on, float inset) { vec2 d = abs(xz - bo
 vec2 uvIn(vec2 xz, vec3 box) { return vec2(.5 - (xz.y - box.y) / (2. * box.z), .5 + (xz.x - box.x) / (2. * box.z)); }
 float edgeOf(vec2 uv) { vec2 d = min(uv, 1. - uv); return smoothstep(0., .13, min(d.x, d.y)); }
 float edgeWide(vec2 uv) { vec2 d = min(uv, 1. - uv); return smoothstep(0., .27, min(d.x, d.y)); }
-/** Two grounds that lie on top of each other change places pixel by pixel, so there is no line to see between them. */
-float share(float w) { return smoothstep(.04, .55, w); }`;
-/** For fragment shaders only. */
-export const SIEVE = /* glsl */ `float sieve() { return fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(.06711056, .00583715)))); }
-`;
+/** How much of the wider ground shows over the country's own near its edge, so there is no line to see between them. */
+float share(float w) { return smoothstep(.01, .30, w); }`;
 
 export const CLOSE = /* glsl */ `
 uniform vec4 uFarm;
@@ -85,10 +82,14 @@ void main() {
   vEdges = vec2(near, wide);
   float sea = step(.42, blue) * step(vMetres, 14.); // the sea is drawn by the sea
   vWorld = vec3(xz.x, mix(vMetres * uHeightScale, -.0006, sea * max(near, wide)) + lift, xz.y);
-  gl_Position = projectionMatrix * viewMatrix * vec4(bend(vWorld), 1.);
+  vec4 seen = viewMatrix * vec4(bend(vWorld), 1.);
+#ifdef WIDE
+  seen.xyz *= 1. - .004 * (1. - smoothstep(.2, .5, wide)) / max(length(seen.xyz), .05); // where the two lie on each other: in front of the country's own
+#endif
+  gl_Position = projectionMatrix * seen;
 }`;
 
-export const NEAR_FRAGMENT = /* glsl */ `${SHARED}${CLOSE}${SIEVE}
+export const NEAR_FRAGMENT = /* glsl */ `${SHARED}${CLOSE}
 varying vec2 vUv, vKm, vEdges;
 varying vec3 vWorld;
 varying float vMetres;
@@ -114,7 +115,10 @@ vec3 plots(vec2 p) {
 vec3 slope(vec3 t) { vec2 q = clamp((t.rg * 255. - 127.5) / 127.5, -.985, .985); q /= 1. - abs(q); float E = uHeightScale * 1e5; return normalize(vec3(-q.y * E, 1., q.x * E)); }
 void main() {
 #ifdef WIDE
-  if (insideBox(vWorld.xz, uNearBox, uNearOn, .03) > .5 || sieve() > share(vEdges.y)) discard;
+  float part = share(vEdges.y);
+  if (insideBox(vWorld.xz, uNearBox, uNearOn, .03) > .5 || part < .004) discard;
+#else
+  const float part = 1.;
 #endif
   vec2 map = toMap(vWorld.xz), wideUv = uvIn(vWorld.xz, uWideBox);
   float vEdge = max(vEdges.x, vEdges.y);
@@ -137,7 +141,7 @@ void main() {
     w += uSunColor * uSunPower * pow(facing(normalize(V + uSun), N), 420.) * 1.9;
     float fd = length((vWorld.xz - uFarm.xy) * vec2(1.)) / max(uFarm.z, .001);
     w += vec3(1., .55, .2) * uFarm.w * exp(-fd * fd * .8) * .10 + uRingColor * rings(vWorld.xz) * .5 + texture2D(tGlow, map).rgb * .4;
-    gl_FragColor = finish(farAway(valley(w, V, D, vWorld, vMetres, vEdge), D, V, .037)); return;
+    gl_FragColor = finish(farAway(valley(w, V, D, vWorld, vMetres, vEdge), D, V, .037)); gl_FragColor.a = part; return;
   }
   vec3 bn = texture2D(tNormal, map).rgb; vec2 bq = bn.rg * 2. - 1.;
   vec3 N = normalize(mix(vec3(bq.y * 1.35, sqrt(max(1. - dot(bq, bq), .02)), -bq.x * 1.35), slope(wn), vEdges.y));
@@ -186,6 +190,7 @@ void main() {
   c = valley(c, V, D, vWorld, vMetres, vEdge);
   c = farAway(c, D, V, .036);
   gl_FragColor = finish(mix(c, uHaze, exp(-max(vWorld.y, 0.) * 26.) * (1. - exp(-D * .05 * uFog)) * .38));
+  gl_FragColor.a = part;
 }`;
 
 const texture = (bitmap) => {
