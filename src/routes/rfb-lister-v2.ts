@@ -97,7 +97,7 @@ function filter(rows: ListRow[], heading: string): string {
   const count = new Map<string, { label: string; n: number }>();
   for (const r of rows) for (const label of r.kinds) count.set(kindKey(label), { label, n: (count.get(kindKey(label))?.n ?? 0) + 1 });
   const said = heading.toLowerCase();
-  const kinds = [...count].filter(([, k]) => k.n > 1 && k.n < rows.length && !said.includes(k.label.toLowerCase())).sort((a, b) => b[1].n - a[1].n).slice(0, KINDS);
+  const kinds = [...count].filter(([, k]) => k.n > 1 && k.n < rows.length && !said.includes(k.label.toLowerCase())).sort((a, b) => b[1].n - a[1].n || a[1].label.localeCompare(b[1].label, "nb")).slice(0, KINDS);
   if (kinds.length < 2) return "";
   const button = (key: string, label: string, n: number) => `<button type="button" aria-pressed="${!key}" data-slag="${esc(key)}">${esc(label)} <small>${n}</small></button>`;
   return `<div class="li2-filter" id="li2-filter" role="group" aria-label="${esc(L.visBare)}" hidden>${button("", KART_TEKST.alle, rows.length)}${kinds.map(([key, k]) => button(key, k.label, k.n)).join("")}</div>

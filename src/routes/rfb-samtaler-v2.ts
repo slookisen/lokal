@@ -9,6 +9,7 @@
  */
 import { kart3dEntryUrl } from "../services/rfb-kart-filer";
 import { mapPointsAnswer } from "../services/rfb-kart";
+import { serializeJsonForScript } from "../services/safe-script-json";
 import { kartkortButton } from "./rfb-kartkort";
 import { rfbListerV2Css } from "./rfb-lister-v2";
 import { esc, picture } from "./rfb-nye-forsider-grunn";
@@ -55,7 +56,7 @@ function frame(f: Frame): string {
         </div>
       </div>
     </div>
-    <script type="application/json" id="sd2-data">${sideScriptData(f.data, script, f.words)}</script>
+    <script type="application/json" id="sd2-data">${serializeJsonForScript(sideScriptData(f.data, script, f.words))}</script>
   </main>`;
 }
 

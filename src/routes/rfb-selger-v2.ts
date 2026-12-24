@@ -13,6 +13,7 @@ import { RFB_PREVIEW_BADGE } from "../middleware/rfb-forhandsvisning";
 import { kart3dEntryUrl } from "../services/rfb-kart-filer";
 import { mapPointsAnswer } from "../services/rfb-kart";
 import { isNyeForsiderPreview } from "../services/rfb-nye-forsider-flags";
+import { serializeJsonForScript } from "../services/safe-script-json";
 import { esc, nyeForsiderCss, nyeForsiderPreloads, picture } from "./rfb-nye-forsider-grunn";
 import { KJOPER_TEKST as K } from "./rfb-nye-forsider-tekster";
 import { sideScriptData } from "./rfb-sider-v2";
@@ -31,7 +32,7 @@ ${html.slice(head, body)}<div class="v3 sg2" id="v3">
       <canvas hidden></canvas>
     </div>
     <button type="button" class="v3-stans" id="v3-stans" hidden><i aria-hidden="true"></i><span>${esc(K.K23)}</span></button>
-    <script type="application/json" id="sd2-data">${sideScriptData(farm ? { sted: "selger", gard: farm.id } : { sted: "selger" }, script)}</script>
+    <script type="application/json" id="sd2-data">${serializeJsonForScript(sideScriptData(farm ? { sted: "selger", gard: farm.id } : { sted: "selger" }, script))}</script>
     ${script ? `<script type="module" src="${script}"></script>` : ""}
   </div>${isNyeForsiderPreview() ? RFB_PREVIEW_BADGE : ""}
   ${html.slice(body)}`;

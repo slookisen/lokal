@@ -235,7 +235,7 @@ export async function runRfbListerV2Tests(opts: { log?: boolean } = {}): Promise
     // ── l7: the page's own script, on a page of plain objects ──
     const source = /<script>(\s*\(function \(\) \{\s*var list = [\s\S]*?)<\/script>/.exec(on["/hamar"].html)![1];
     const buttons = [...on["/hamar"].html.matchAll(/<button type="button" aria-pressed="(\w+)" data-slag="([^"]*)">([^<]+)<small>(\d+)/g)].map((m) => ({ key: m[2], label: m[3].trim(), n: Number(m[4]) }));
-    ok(buttons.map((b) => `${b.label} ${b.n}`).join() === "Alle 16,Honning 7,Egg 7,Bær 7,Kjøtt 7", "l7a: the kinds that tell producers apart, with their numbers; not the one everybody has", buttons);
+    ok(buttons.map((b) => `${b.label} ${b.n}`).join() === "Alle 16,Bær 7,Egg 7,Honning 7,Kjøtt 7", "l7a: the kinds that tell producers apart, with their numbers; not the one everybody has", buttons);
     ok(read(on["/hamar"].html).includes("Alle 16") && on["/hamar"].html.includes(`aria-label="${LISTE_TEKST.visBare}"`) && on["/hamar"].html.includes(`data-tekst="${LISTE_TEKST.visFlere}"`), "l7b: in the words on the list");
     const play = (state: unknown) => {
       const element = (attributes: Record<string, string>, extra: Record<string, unknown> = {}): any => ({

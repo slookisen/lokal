@@ -236,7 +236,7 @@ export async function runRfbProfileEmailRevealTests(opts: { log?: boolean } = {}
       });
     const page = (slug: string, ip: string, ua?: string) => get(`/produsent/${slug}`, ip, ua);
     const reveal = (slug: string, ip: string, ua?: string) => get(`/produsent/${slug}/epost`, ip, ua);
-    const mailtoOf = (email: string) => `href="mailto:${email}"`;
+    const mailtoOf = (email: string) => `href="mailto:${email.replace(/&/g, "&amp;")}"`; // as HTML writes it
     const revealLink = (slug: string, prefix = "") => `<a href="${prefix}/produsent/${slug}/epost" rel="nofollow">`;
     const shows = (r: HttpResult, i: number) => r.text.includes(mailtoOf(emails[i]!)) && JSON.stringify(jsonLdBlocks(r.text)).includes(JSON.stringify(emails[i]));
     const onlyPlatformMailto = (html: string) => mailtos(html).every((m) => /^kontakt@/i.test(m));

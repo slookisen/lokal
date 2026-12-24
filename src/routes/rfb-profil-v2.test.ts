@@ -312,7 +312,7 @@ export async function runRfbProfilV2Tests(opts: { log?: boolean } = {}): Promise
       (marketplaceRegistry as any).invalidateCache?.();
       kart.__resetMapPointsForTesting();
       const beside = await html(PAGE);
-      ok(!beside.includes("<img src=x>") && read(beside).includes('Ost & <img src=x> "AS"') && /<li data-id="[^"]+"><a href="[^"]+">[\s\S]{0,80}?Ost &amp; &lt;img/.test(beside), "p9e: and in the list of neighbours");
+      ok(!beside.includes("<img src=x>") && read(beside).includes('Ost & <img src=x> "AS"') && /<li data-id="[^"]+"><a href="[^"]+">[\s\S]{0,80}?Ost &amp; &lt;img/.test(beside), "p9e: and in the list of neighbours", beside.match(/id="pf2-naboer-t"[\s\S]{0,1600}/)?.[0] ?? beside.length);
       const { WEEKDAY_NAMES } = require("../utils/opening-hours") as typeof import("../utils/opening-hours");
       const day = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Oslo", weekday: "long" }).format(new Date());
       const name = WEEKDAY_NAMES.no[WEEKDAY_NAMES.en.indexOf(day as never)];

@@ -77,7 +77,7 @@ export function contents(html: string): { html: string; list: Array<{ id: string
 }
 
 /** The words and addresses for src/kart3d/side.js. `about`: what this page shows on the map. `w`: for the cards of the producers; without them the map is only looked at. */
-export const sideScriptData = (about: Record<string, unknown>, script: string | null, w?: SideV2Words): string => serializeJsonForScript({
+export const sideScriptData = (about: Record<string, unknown>, script: string | null, w?: SideV2Words): Record<string, unknown> => ({
   ...about,
   tekst: { stans: K.K23, start: K.K24, ...(w ? { svar: searchSentences() } : {}) },
   adresser: { punkter: RFB_KART_POINTS_PATH, sok: RFB_KART_SEARCH_PATH, bakke: groundUrl(), kart: script !== null },
@@ -101,7 +101,7 @@ function frame(f: { kind: string; view: string; topHtml: string; afterHtml: stri
       </section>
       ${f.afterHtml}
     </div>
-    <script type="application/json" id="sd2-data">${sideScriptData({ sted: f.view }, script, f.words)}</script>
+    <script type="application/json" id="sd2-data">${serializeJsonForScript(sideScriptData({ sted: f.view }, script, f.words))}</script>
   </main>`;
 }
 
