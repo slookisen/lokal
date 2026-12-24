@@ -34,11 +34,8 @@ const PARTS = {
   side: { texts: texts.SIDE_TEKST, list: "SIDE_TEKST", flag: "RFB_SIDER_V2_ENABLED" },
 } as const;
 
-/** Approved word for word. */
-const APPROVED: Record<string, string> = {};
-
-/** On the list, but not approved yet. */
-const WAITING: Record<string, string> = {
+/** Approved word for word, all 27 on 24 December 2026. */
+const APPROVED: Record<string, string> = {
   "kart.seProfilen": "a70bc002b703e721f1a05da97de08e433101351e3d833499ca06f8b24349744b",
   "kart.lukk": "fc23fb1977ee62a3a063d217945ac82d0ee3a7d2e2f32b1709523df63f09c796",
   "kart.forrige": "dbf85c79d30c8c427e330ae0d7f5deb3216d925cf2aba4d8a85f102ac587f1fa",
@@ -67,6 +64,9 @@ const WAITING: Record<string, string> = {
   "side.innhold": "eeac75d2894e31f38498d66b3028397e24283daba03982780ebec32cb87a37a0",
   "side.tomt": "fbd802b75726b25b6ad2f5cc2244a6555eeec9277d00063a9ec018fc7bc288d6",
 };
+
+/** On the list, but not approved yet. */
+const WAITING: Record<string, string> = {};
 
 export function runRfbUndersiderTeksterTests(opts: { log?: boolean } = {}): TestSummary {
   const log = opts.log ?? true;
