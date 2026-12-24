@@ -53,7 +53,7 @@ const WAITING: Record<string, string> = {
   "profil.nettside": "22d520315972be765dd9ee8b139ee212c3df63c1d60f757ff1ecc3eaf5d00457",
   "profil.veien": "e376ffd0f8572a02ecefc7c5b92288ee455e9d90df36364aa89a1eaebe75fcde",
   "profil.kontaktkort": "0f2b13c9cd6cf115460543c8fcfb5a9aaa969a7b1b717178ddaca5435061662c",
-  "profil.selger": "3254c40f2f5a53e0274a8af9b447639425f23f41aac3e7cd517cc543d11564ca",
+  "profil.produkter": "1f7d30b74180224e4921e44501a6e3476189a93dff535ac96bd201f0cf572ebe",
   "profil.omtrent": "cdad0bf3b9d78db0432824ca4f0585a5c77184081d1eb607e33cf40dfe27ce11",
   "profil.omraade": "40afb96af9a5cef741e133fd7345aa1df6571b1a78501b06f4c2e30e5265ab9f",
   "profil.naboene": "17990f1e4cc3416e7c92d48823a0b05ec57a9203785cf281c8f9b1719302ff09",

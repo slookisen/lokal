@@ -27,7 +27,9 @@ import express from "express";
 import * as fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
+import * as os from "node:os";
 import * as path from "node:path";
+import { writeGround } from "../routes/rfb-profil-v2.test";
 import { __setDbForTesting, __initSchemaForTesting, __peekDbForTesting } from "../database/init";
 
 export interface TestSummary {
@@ -153,6 +155,19 @@ export async function runRfbForhandsvisningTests(opts: { log?: boolean } = {}): 
     ok((await get("/api/kart/rfb/sok?q=ost", mine)).status === 200 && (await get("/api/kart/rfb/sok?q=ost")).status === 404, "h3d: and the map's search");
     // Nobody has the id «ukjent»: the card's own answer says so, and outside the preview there is no such address.
     ok((await get("/api/kart/rfb/kort/ukjent", mine)).body.includes("no_card") && (await get("/api/kart/rfb/kort/ukjent")).body === "not found", "h3l: and what the card of a light says");
+    const [profile, open] = [await get("/produsent/kandal-ysteri", mine), await get("/produsent/kandal-ysteri")];
+    ok(profile.body.includes('class="v3 pf2"') && profile.body.includes(BADGE) && open.status === 200 && !open.body.includes("pf2") && !open.body.includes(BADGE), "h3n: the new look of a profile", [profile.status, open.status]);
+    const ground = require("../services/rfb-terreng") as typeof import("../services/rfb-terreng");
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "rfb-bakke-"));
+    try {
+      writeGround(folder, { n1_1: "bakke" });
+      ground.__setGroundDirForTesting(folder);
+      const square = "/kart3d/bakke/ab12cd34/n1_1";
+      ok((await get(square, mine)).body === "bakke" && (await get(square)).body === "not found", "h3o: and the ground around the farms");
+    } finally {
+      ground.__setGroundDirForTesting(null);
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
     ok([a, c, points].every((r) => r.headers["cache-control"] === "private, no-store" && r.headers["x-robots-tag"] === "noindex"), "h3e: not stored and not indexed", [a, c, points].map((r) => r.headers["cache-control"]));
     ok(!b.headers["x-robots-tag"] && b.headers["cache-control"] !== "private, no-store", "h3f: the open pages' headers are untouched");
     const lists = await Promise.all(["/verifisert-av-eier", "/kategori", "/kategori/gardsbutikk"].flatMap((p) => [get(p, mine), get(p)]));

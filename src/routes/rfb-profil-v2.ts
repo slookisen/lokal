@@ -26,7 +26,7 @@ import { KJOPER_TEKST as K } from "./rfb-nye-forsider-tekster";
 import { PROFIL_TEKST as P } from "./rfb-undersider-tekster";
 
 /** A button at the top. `track`: what the page's own click counter calls it; `out`: opens in a new tab. */
-export interface ProfileAction { href: string; text: string; detail?: string; track?: "phone" | "email"; out?: boolean }
+export interface ProfileAction { href: string; text: string; detail?: string; track?: "phone" | "email"; out?: boolean; /** Not for crawlers to follow. */ nofollow?: boolean }
 /** One part of the paper: its heading as on the page today, and its finished content. */
 export interface ProfilePart { heading: string; html: string; kind?: string }
 
@@ -70,8 +70,8 @@ export interface RfbProfilV2Input {
   scriptHtml: string;
 }
 
-/** The small pictures before a word («🌱 Økologisk»): the new look does without them. They stand as codes in the HTML. */
-const plain = (html: string): string => html.replace(/(>|^)\s*(?:&#(?:x[\da-f]+|\d{4,6});\s*)+/gi, "$1");
+/** The small pictures before a word («🌱 Økologisk»): the new look does without them. They stand as codes in the HTML. The stars of a review stay. */
+const plain = (html: string): string => html.replace(/(>|^)\s*(?:&#(?!11088;)(?:x[\da-f]+|\d{4,6});\s*)+/gi, "$1");
 
 /** «Aarvik Gard — Bjørnafjorden»: the place smaller, under the name. The dash stays for whoever reads the text. */
 function heading(name: string): string {
@@ -107,7 +107,7 @@ function hours(h: NonNullable<RfbProfilV2Input["hours"]>): string {
 const part = (p: ProfilePart): string => `<section${p.kind ? ` class="pf2-${p.kind}"` : ""}><h2>${esc(p.heading)}</h2>${plain(p.html)}</section>`;
 
 function action(a: ProfileAction, first: boolean): string {
-  return `<a class="pf2-knapp${first ? " pf2-gull" : ""}" href="${esc(a.href)}"${a.track ? ` data-track-kind="${a.track}"` : ""}${a.out ? ' target="_blank" rel="noopener"' : ""}>${esc(a.text)}${a.detail ? `<span class="pf2-nummer">${esc(a.detail)}</span>` : ""}</a>`;
+  return `<a class="pf2-knapp${first ? " pf2-gull" : ""}" href="${esc(a.href)}"${a.track ? ` data-track-kind="${a.track}"` : ""}${a.out ? ' target="_blank" rel="noopener"' : ""}${a.nofollow ? ' rel="nofollow"' : ""}>${esc(a.text)}${a.detail ? `<span class="pf2-nummer">${esc(a.detail)}</span>` : ""}</a>`;
 }
 
 /** Kilometres as the front page writes them. */
@@ -149,7 +149,7 @@ export function renderRfbProfilV2(i: RfbProfilV2Input): string {
       <div class="pf2-spalter">
         <div class="pf2-hoved">
           ${about}
-          ${i.products ? `<section class="pf2-varer"><h2>${esc(P.selger)}</h2>${i.products.dateLineHtml}<div class="prod-grid${i.products.count > 5 ? " pf2-to" : ""}">${plain(i.products.html)}</div></section>` : ""}
+          ${i.products ? `<section class="pf2-varer"><h2>${esc(P.produkter)}</h2>${i.products.dateLineHtml}<div class="prod-grid${i.products.count > 5 ? " pf2-to" : ""}">${plain(i.products.html)}</div></section>` : ""}
           ${i.hours ? hours(i.hours) : ""}
           ${i.parts.map(part).join("\n          ")}
           ${activity}

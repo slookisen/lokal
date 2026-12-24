@@ -30,7 +30,7 @@ export const PROFIL_TEKST = {
   nettside: "Nettside",
   veien: "Veien dit",
   kontaktkort: "Lagre kontakten",
-  selger: "Dette selger de",
+  produkter: "Produkter",
   omtrent: "Lyset står omtrent der gården ligger.",
   omraade: "Lyset viser området, ikke selve gården.",
   naboene: "Naboene",

@@ -89,6 +89,7 @@ export function showMap({ data: { tekst, adresser, kortet }, on, load, begin, se
       if (storedPause()) setPaused(true);
       calm.addEventListener("change", () => { if (calm.matches && world) toStill("still"); });
     } catch (err) {
+      if (world) toStill("feil");
       canvas.hidden = true;
       stage.dataset.bilde = "feil";
       console.warn("[kart] the still picture stays:", err);
