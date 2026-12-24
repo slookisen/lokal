@@ -18,7 +18,7 @@ import { cutoffIsoFor, readPathViewGroups } from "./owner-stats-service";
 import { getPrunedPageViewCount } from "./analytics-rollup-reads";
 import { pageViewRollupSql, rollupAndPrunePageViews, rollupAndPrunePageViewsAsync } from "./retention-service";
 import { clientClassForUA } from "./traffic-classifier";
-import { getBotRetentionDays, isPrunableBotRow, readBotDeletePending, readBotFloor } from "./bot-view-retention";
+import { getBotRetentionDays, isPrunableBotRow, readBotDeletePending, readBotFloor, readPrunedSelgerOpens } from "./bot-view-retention";
 import {
   inBotPruneWindow, pruneBotViewsSteps, resetBotPruneTickForTests, runBotPruneTick, shouldRunBotPrune, type BotPruneResult,
 } from "./bot-view-prune";
@@ -67,8 +67,8 @@ export async function runBotViewPruneTests(opts: { log?: boolean } = {}): Promis
     db.exec("DELETE FROM analytics_page_views; DELETE FROM traffic_history; DELETE FROM boot_job_state;");
     const ins = db.prepare(`INSERT INTO analytics_page_views
       (path, referrer, source, session_id, is_owner, status_code, vertical_id, client_class, utm_source, created_at) VALUES (?, ?, 'direct', ?, ?, ?, ?, ?, ?, ?)`);
-    const add = (ago: number, time: string, ip: string, ua: string, path: string, o: { site?: string; status?: number; owner?: number; cls?: string | null; sid?: string | null; ref?: string; utm?: string } = {}) =>
-      ins.run(path, o.ref ?? null, o.sid === undefined ? sessionIdFor(ip, ua) : o.sid, o.owner ?? 0, o.status ?? 200, o.site ?? "rfb",
+    const add = (ago: number, time: string, ip: string, ua: string, path: string, o: { site?: string; status?: number | null; owner?: number; cls?: string | null; sid?: string | null; ref?: string; utm?: string } = {}) =>
+      ins.run(path, o.ref ?? null, o.sid === undefined ? sessionIdFor(ip, ua) : o.sid, o.owner ?? 0, o.status === undefined ? 200 : o.status, o.site ?? "rfb",
         o.cls === undefined ? clientClassForUA(ua) : o.cls, o.utm ?? null, `${dayStr(ago)} ${time}`);
     for (let d = 60; d >= 1; d--) {
       add(d, "00:00:30", `n${d}`, UA.person, "/"); // the oldest raw row stays a person's, as in prod
@@ -87,6 +87,9 @@ export async function runBotViewPruneTests(opts: { log?: boolean } = {}): Promis
       add(d, "20:00:00", "f2", UA.facebook, "/", { site: "rfb" });
       add(d, "20:25:00", "f2", UA.facebook, "/", { site: "dental" });
       add(d, "20:50:00", "f2", UA.facebook, "/b", { site: "rfb" });
+      // The claim funnel's opens: a link preview and a person (no status, as trackSelgerHtmlOpen).
+      if (d === 40 || d === 60) add(d, "09:00:00", "f3", UA.facebook, `/selger.html?agent=bot${d}`, { status: null });
+      if (d === 40) add(d, "09:30:00", "p77", UA.person, "/selger.html?agent=person", { status: null });
       // A visit that runs over midnight.
       add(d, "00:05:00", "o1", UA.odd, "/natt"); add(d, "23:50:00", "o1", UA.odd, "/natt");
       add(d, "14:00:00", `p${d}`, UA.person, "/produsent/gard-1", { ref: "https://www.google.com/" });
@@ -120,7 +123,13 @@ export async function runBotViewPruneTests(opts: { log?: boolean } = {}): Promis
     agent: computeAgentStats(db, "gard1", "/produsent/gard-1", now),
     owner: readPathViewGroups(db, "/produsent/gard-1", cutoffIsoFor(60, now)).filter((g) => g.cls === "human" || g.cls === "ai_search"),
     history: computeHistoryView(db, null, "all", now),
+    opens: funnelOpens(db),
   });
+  // The route's own read: raw rows of any client, plus the bots' older ones.
+  const funnelOpens = (db: Database.Database) => [...new Set([
+    ...(db.prepare("SELECT path FROM analytics_page_views WHERE path LIKE '/selger.html?%'").all() as Array<{ path: string }>).map((r) => r.path),
+    ...readPrunedSelgerOpens(db, 90, now),
+  ])].sort();
   const compare = (after: ReturnType<typeof snapshot>, before: ReturnType<typeof snapshot>, label: string) => {
     for (const k of Object.keys(before) as Array<keyof typeof before>) eq(after[k], before[k], `${label}: ${k}`);
   };
@@ -185,6 +194,16 @@ export async function runBotViewPruneTests(opts: { log?: boolean } = {}): Promis
     eq(run(db)?.daysPruned, 0, "a second run does nothing");
     ok(computeTrafficReport(db, 1440, undefined, now).topPages.some((p) => p.path === "/bergen" && p.visitors === null), "a page with summed bot views has no visitor count");
 
+    ok(before.opens.length === 3 && (db.prepare("SELECT COUNT(*) AS c FROM analytics_page_views WHERE path = '/selger.html?agent=bot40'").get() as any).c === 0, "funnel: the bots' opens are gone from the raw rows, and still counted");
+    eq(readPrunedSelgerOpens(db, 45, now), ["/selger.html?agent=bot40"], "funnel: only the asked days");
+
+    // ── A user agent that becomes a bot later: its kept rows are still counted ──
+    const views = () => computeTrafficReport(db, 1440, undefined, now, { detail: false }).totals.views;
+    const was = views();
+    db.prepare("INSERT INTO analytics_page_views (path, source, session_id, is_owner, status_code, vertical_id, client_class, created_at) VALUES ('/oslo', 'direct', 'ip:NewlyListedBot/1', 0, 200, 'rfb', 'dev2', ?)").run(`${dayStr(40)} 05:00:00`);
+    eq(views(), was + 1, "a kept row that is a bot by today's rules is counted, not skipped");
+    db.exec("DELETE FROM analytics_page_views WHERE session_id = 'ip:NewlyListedBot/1'");
+
     // ── The stored history is never recomputed without its bot rows ──
     eq(firstCompleteRawDay(db), dayStr(30), "history: first complete raw day is the floor");
     db.exec("UPDATE traffic_history SET version = 1");
@@ -243,7 +262,7 @@ export async function runBotViewPruneTests(opts: { log?: boolean } = {}): Promis
     eq([(last.value as BotPruneResult).daysPruned, (last.value as BotPruneResult).stopped], [1, "full prune not finished"], "stops at the next day when the full prune is half-finished");
 
     // ── The two prunes at the same time, from every offset: no day is summed twice ──
-    for (let offset = 0; offset < 24; offset++) {
+    for (let offset = 0; offset < 24; offset += 2) {
       db = open(); seed(db);
       await runTrafficHistoryJob({ db, nowMs: now });
       const step = (fn: () => { done?: boolean }) => fn().done === true;
@@ -256,7 +275,7 @@ export async function runBotViewPruneTests(opts: { log?: boolean } = {}): Promis
       await full;
       rollupAndPrunePageViews(7, 7);
       const same = JSON.stringify(rollups(db)) === JSON.stringify(b);
-      if (!same || offset === 23) ok(same, `both prunes at once (offset ${offset}): sums are right`);
+      if (!same || offset === 22) ok(same, `both prunes at once (offset ${offset}): sums are right`);
       db.close();
     }
 

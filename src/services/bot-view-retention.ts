@@ -94,12 +94,19 @@ export interface BotPageSum {
   views: number;
 }
 
+export interface BotSumWindow {
+  fromDay: string;
+  toDay: string;
+  /** The day that is summed but not fully deleted, [lo, hi). */
+  pending: { lo: string; hi: string } | null;
+}
+
 /**
  * The days of [fromIso, toIso) that must be read from the sums, or null when
  * the whole window is raw. A window that starts in the middle of a day takes
  * the whole day (as analytics-rollup-reads.ts): at most one day more.
  */
-export function botSumWindow(db: Db, fromIso: string, toIso: string): { fromDay: string; toDay: string; floor: string } | null {
+export function botSumWindow(db: Db, fromIso: string, toIso: string): BotSumWindow | null {
   const floor = readBotFloor(db);
   if (!floor) return null;
   const fromDay = fromIso.slice(0, 10);
@@ -107,7 +114,39 @@ export function botSumWindow(db: Db, fromIso: string, toIso: string): { fromDay:
   const lastDay = new Date(Date.parse(toIso.replace(" ", "T") + "Z") - 1).toISOString().slice(0, 10);
   const afterLast = new Date(Date.parse(`${lastDay}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
   const toDay = afterLast < floor ? afterLast : floor;
-  return fromDay < toDay ? { fromDay, toDay, floor } : null;
+  if (fromDay >= toDay) return null;
+  const [lo, hi] = readBotDeletePending(db)?.split("|") ?? [];
+  return { fromDay, toDay, pending: lo && hi ? { lo, hi } : null };
+}
+
+/**
+ * True for a raw row that is in the sums already: a bot row of the one day that
+ * is summed but not fully deleted. Any other row before the floor was kept on
+ * purpose and is counted, also when a later pattern makes its user agent a bot.
+ */
+export function isSummedBotRow(w: BotSumWindow | null, at: string, sessionId: string | null, clientClass: string | null, isOwner: number | null): boolean {
+  return !!w?.pending && at >= w.pending.lo && at < w.pending.hi && isPrunableBotRow(sessionId, clientClass, isOwner);
+}
+
+/**
+ * Paths '/selger.html?…' opened by bots (link previews, crawlers) whose raw rows
+ * are gone after 30 days: GET /admin/claim-funnel counts every open, whatever
+ * the client. page_view_daily keeps the path; days before the oldest raw row
+ * are left out, as they always were. `days` = the funnel's window.
+ */
+export function readPrunedSelgerOpens(db: Db, days: number, nowMs: number = Date.now()): string[] {
+  const floor = readBotFloor(db);
+  const oldest = (db.prepare("SELECT substr(MIN(created_at), 1, 10) AS d FROM analytics_page_views WHERE created_at >= '1970'").get() as { d: string | null }).d;
+  if (!floor || !oldest) return [];
+  const fromMs = Math.max(Date.parse(`${oldest}T00:00:00Z`), Math.floor((nowMs - days * 86_400_000) / 86_400_000) * 86_400_000);
+  // One primary-key range per day ('@' follows '?'), not a scan of every page.
+  const stmt = db.prepare("SELECT DISTINCT path FROM page_view_daily WHERE day = ? AND path >= '/selger.html?' AND path < '/selger.html@'");
+  const out = new Set<string>();
+  for (let ms = fromMs; ; ms += 86_400_000) {
+    const day = new Date(ms).toISOString().slice(0, 10);
+    if (day >= floor) return [...out];
+    for (const r of stmt.all(day) as Array<{ path: string }>) out.add(r.path);
+  }
 }
 
 /** One row per client and day, oldest first. `vertical` undefined = all sites. */

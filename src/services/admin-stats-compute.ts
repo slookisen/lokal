@@ -27,7 +27,7 @@
 // handle is passed, and every call here passes one). Throws on SQL errors;
 // callers decide how to report them.
 
-import { botSumWindow, isPrunableBotRow, readBotPageSums } from "./bot-view-retention";
+import { botSumWindow, isSummedBotRow, readBotPageSums } from "./bot-view-retention";
 import type Database from "better-sqlite3";
 import type { VerticalId } from "./analytics-service";
 import { humanAgentViewSql } from "../database/analytics-sql";
@@ -758,7 +758,7 @@ function computeUmbrellaTrafficInTx(db: Db, sinceHours: number, nowMs: number): 
     `).raw(true).all(...chunk, cutoff) as Array<[string, string | null, string | null, string | null, number | null, string]>;
     for (const [path, sid, cls, referrer, status, at] of rows) {
       if (!isPageViewStatus(status)) continue;
-      if (sums && at < sums.floor && isPrunableBotRow(sid, cls, 0)) continue; // in the sums below
+      if (isSummedBotRow(sums, at, sid, cls, 0)) continue; // in the sums below
       const stored = groupOf(storedClientClass(sid ?? "", cls));
       const final = stored === "human" ? reclassified.get(sid ?? "") : undefined;
       const g = final ? groupOf(final) : stored;

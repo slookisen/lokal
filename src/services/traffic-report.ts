@@ -33,7 +33,7 @@
 // in the off-thread stats worker (admin-stats-compute.ts runAdminStatsQuery)
 // as well as on the main thread. Throws on SQL errors.
 
-import { botSumWindow, isPrunableBotRow, readBotClientDays, readBotPageSums } from "./bot-view-retention";
+import { botSumWindow, isSummedBotRow, readBotClientDays, readBotPageSums } from "./bot-view-retention";
 import type Database from "better-sqlite3";
 import type { VerticalId } from "./analytics-service";
 import {
@@ -486,7 +486,7 @@ function computeTrafficReportInTx(
     if (info & 2) probeSessions.add(sid);
     if (!(info & 1) || !isPageViewStatus(r[6])) continue;
     // In the sums already (the row is waiting to be deleted).
-    if (botSums && r[3] < botSums.floor && isPrunableBotRow(sid, clientClass, r[5])) continue;
+    if (isSummedBotRow(botSums, r[3], sid, clientClass, r[5])) continue;
     const ts = rowTs(r[3]);
     if (!Number.isFinite(ts)) continue;
 
