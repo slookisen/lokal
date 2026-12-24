@@ -41,12 +41,14 @@ const lettered = (html: string): string => html.replace(/&#(x[\da-f]{1,5}|\d{1,6
   const letter = String.fromCodePoint(/^x/i.test(n) ? parseInt(n.slice(1), 16) : Number(n));
   return /[\p{Extended_Pictographic}\uFE0F]/u.test(letter) ? letter : code;
 });
-/** One small picture. ©, ®, ™ and ↔ are not pictures, nor are arrows and ✓. */
-const PICTURE = "(?![©®™↔])\\p{Extended_Pictographic}[\\u{1F3FB}-\\u{1F3FF}\\uFE0F]*";
-const PICTURES = new RegExp(`${PICTURE} ?`, "gu");
+/** One small picture, with those joined to it. ©, ® and ™ are not pictures, nor are arrows and ✓: they are part of what is said. */
+const ONE = "(?![©®™\\u2194-\\u21AA\\u25B6\\u25C0\\u27A1\\u2934\\u2935\\u2B05-\\u2B07])\\p{Extended_Pictographic}[\\u{1F3FB}-\\u{1F3FF}\\uFE0F]*";
+const PICTURE = `${ONE}(?:\\u200D${ONE})*`;
+/** The space after it goes too, or the one before it when a comma or the like comes next. */
+const PICTURES = new RegExp(`(?: (?:${PICTURE})+(?=[,.;:!?)]))|${PICTURE} ?`, "gu");
 const LEADING_PICTURES = new RegExp(`(>|^)(\\s*)(?:${PICTURE}\\s*)+`, "gu");
 /** The small pictures before a word: the new look does without them. */
-const plain = (html: string): string => lettered(html).replace(LEADING_PICTURES, "$1$2");
+export const plain = (html: string): string => lettered(html).replace(LEADING_PICTURES, "$1$2");
 /** A text, or finished HTML, without any small picture in it. */
 export const withoutPictures = (html: string): string => lettered(html).replace(PICTURES, "");
 /** Styles written on the elements themselves, apart from what hides a field nobody is to fill in. */
@@ -218,7 +220,7 @@ const SIDE_CSS = `
   .sd2-skjema .sd2-topp::before { background: linear-gradient(94deg, rgba(4,18,24,.84), rgba(4,18,24,.4) 60%, rgba(4,18,24,.2)); }
   .sd2-skjema .sd2-ord { position: sticky; top: 92px; } .sd2-skjema .sd2-sti { margin-bottom: 20px; }
   /* The form can be taller than the window: the buttons follow the lower edge of what is seen. */
-  @media (min-width: 900px) { .sd2-skjema .sd2-knapper { position: absolute; inset: 0 auto 30px var(--kant); display: flex; flex-direction: row-reverse; align-items: flex-end; gap: 12px; pointer-events: none; } .sd2-skjema .sd2-knapper > button { position: sticky; inset: auto auto 30px; pointer-events: auto; } }
+  @media (min-width: 900px) { .sd2-skjema .sd2-knapper { position: absolute; inset: 0 auto 30px var(--kant); display: flex; align-items: flex-end; gap: 12px; pointer-events: none; } .sd2-skjema .sd2-knapper > button { position: sticky; inset: auto auto 30px; pointer-events: auto; } }
   .sd2-kort { padding: clamp(22px, 2.6vw, 38px); border-radius: 26px; background: var(--papir); color: var(--blekk); box-shadow: 0 40px 90px -40px rgba(0,10,15,.9); }
   .sd2-kort section, .sd2-kort .pr-wrap { max-width: none; margin: 0; padding: 0; } .sd2-kort section + section { margin-top: 34px; padding-top: 28px; border-top: 1px solid var(--strek); }
   .sd2-kort label { display: block; margin: 0 0 6px; font-weight: 600; } .sd2-kort form > div { margin-bottom: 18px; } .sd2-kort .pr-hp { position: absolute; left: -9999px; }
