@@ -1818,7 +1818,8 @@ export function registerTools(
     },
     guardToolHandler("lokal_list_umbrellas", async ({ umbrellaType, limit }) => {
       const db = getDb();
-      const wheres: string[] = ["umbrella_type IS NOT NULL", "is_active = 1", "(umbrella_type != 'bm_venue' OR agent_review_status = 'confirmed')"];
+      const wheres: string[] = ["umbrella_type IS NOT NULL", "is_active = 1"];
+      wheres.push("(umbrella_type != 'bm_venue' OR agent_review_status = 'confirmed')"); // as in GET /umbrellas
       const params: any[] = [];
       if (umbrellaType) { wheres.push("REPLACE(umbrella_type, 'bm_venue', 'venue') = ?"); params.push(umbrellaType); }
       const lim = Math.min(limit || 50, 200);

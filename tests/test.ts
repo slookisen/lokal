@@ -10624,7 +10624,7 @@ console.log("\n── vcard: CHARSET params + RFC 6266 Content-Disposition ─�
 
   // Test 4.10: agent-card includes umbrella metadata block when role is umbrella
   assertTrue(
-    /card\.umbrella = \{[\s\S]{0,200}type: a\.umbrella_type/.test(cardBody),
+    /card\.umbrella = \{[\s\S]{0,200}type: shownUmbrellaType\(a\.umbrella_type\)/.test(cardBody),
     "phase5.11-a2.5: agent-card adds top-level umbrella metadata block for umbrellas"
   );
 
@@ -11738,8 +11738,8 @@ console.log("\n── vcard: CHARSET params + RFC 6266 Content-Disposition ─�
     "phase5.11-a6: query filters parent_umbrella_id IS NULL (national-level only)"
   );
   assertTrue(
-    /umbrella_type != 'venue'/.test(seoSrc),
-    "phase5.11-a6: query excludes venue-type umbrellas"
+    /umbrella_type NOT IN \('venue', 'bm_venue'\)/.test(seoSrc),
+    "phase5.11-a6: query excludes market places, also those the event scraper found"
   );
   assertTrue(
     /umbRows\.length > 0/.test(seoSrc),
