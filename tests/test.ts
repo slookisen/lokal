@@ -54101,6 +54101,24 @@ runSerial(async () => {
   }
 });
 
+// A2A dev-request 2026-07-13-mcp-2026-spec-server-card, criterion 1: MCP
+// 2026-07-28 beside the handshake versions on the three /mcp endpoints.
+runSerial(async () => {
+  console.log("\n── MCP 2026-07-28 beside the handshake versions (rfb + experiences + dental) ──");
+  try {
+    const { runMcpModernEraTests } = require("../src/services/mcp-modern-era.test") as
+      typeof import("../src/services/mcp-modern-era.test");
+    const mme = await runMcpModernEraTests({ log: false });
+    passed += mme.passed;
+    failed += mme.failed;
+    for (const f of mme.failures) failures.push("mcp-modern-era: " + f);
+    console.log(`  mcp-modern-era: ${mme.passed} passed, ${mme.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("mcp-modern-era: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-10-16-utgaende-lenker-utm-eller-referrer-policy (S1): UTM
 // on the partner's own website links (dental /klinikk, Opplevagent
 // /opplevelse, /tilbyder, /kategori/gardssalg/produsent), none on booking,

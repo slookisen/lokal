@@ -83,6 +83,7 @@ import rateLimit, { ipKeyGenerator, type RateLimitRequestHandler, type Store } f
 import { Request, Response } from "express";
 import { keyedMax } from "./security";
 import { isGoogleMcpIp } from "./google-ip-ranges";
+import { isModernMcpMessage, mcpModernEraEnabled } from "../services/mcp-protocol-version";
 
 // trustProxy: same reason as security.ts's sharedValidate (a static check on
 // `trust proxy` === true; the real guard is middleware/client-ip.ts, which
@@ -158,7 +159,7 @@ export function googleRangesAwareMax(
   return (req: Request): number => {
     const base = typeof max === "function" ? max(req) : max;
     const key = keyFor(req);
-    return key === GOOGLE_RANGES_BUCKET || key === `ip:${GOOGLE_RANGES_BUCKET}` ? base * GOOGLE_RANGES_LIMIT_MULTIPLIER : base;
+    return key === GOOGLE_RANGES_BUCKET || key === `ip:${GOOGLE_RANGES_BUCKET}` || key === `modern:${GOOGLE_RANGES_BUCKET}` ? base * GOOGLE_RANGES_LIMIT_MULTIPLIER : base;
   };
 }
 
@@ -180,7 +181,11 @@ const MCP_SESSION_ID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[
 //      the same condition under which keyedMax() grants the keyed ceiling. A
 //      raw `X-API-Key` header is never a key: an unknown or made-up one is
 //      treated exactly like no key at all, as consumerIdentity does.
-//   3. `ip:<ip>`.
+//   3. `modern:<ip>` — a request of MCP 2026-07-28, when that is on. That
+//      version has no sessions, so everybody behind one ChatGPT or Claude
+//      address shares this bucket. It has its own, higher ceiling
+//      (MODERN_ERA_MAX), below the brake.
+//   4. `ip:<ip>`.
 // Exported so tests can exercise the exact key derivation without waiting
 // out real production ceilings.
 export function mcpPrimaryKey(req: Request, isKnownSession?: (sessionId: string) => boolean): string {
@@ -192,7 +197,14 @@ export function mcpPrimaryKey(req: Request, isKnownSession?: (sessionId: string)
 
   if (req.consumerKeyId) return `key:${req.consumerKeyId}`;
 
-  return `ip:${mcpIpKey(req)}`;
+  return `${isModernEraRequest(req) ? "modern" : "ip"}:${mcpIpKey(req)}`;
+}
+
+/** Calls per address and 15 minutes in the version without sessions: about 200 conversations of five calls. */
+export const MODERN_ERA_MAX = 1000;
+
+function isModernEraRequest(req: Request): boolean {
+  return mcpModernEraEnabled() && isModernMcpMessage(req.headers, req.body);
 }
 
 // ─── Side-effect tool calls ──────────────────────────────────────────────────
@@ -331,11 +343,15 @@ export function createMcpRateLimiters(profile: McpRateLimitProfile): McpRateLimi
   });
 
   const isKnownSession = profile.isKnownSession;
+  const callerMax = keyedMax(profile.primary.anonymousMax, profile.primary.keyedMax);
   const primary = rateLimit({
     ...shared,
     ...storeFor("primary"),
     windowMs: profile.primary.windowMs,
-    max: googleRangesAwareMax(keyedMax(profile.primary.anonymousMax, profile.primary.keyedMax), (req) => mcpPrimaryKey(req, isKnownSession)),
+    max: googleRangesAwareMax(
+      (req) => mcpPrimaryKey(req, isKnownSession).startsWith("modern:") ? Math.max(MODERN_ERA_MAX, profile.primary.anonymousMax) : callerMax(req),
+      (req) => mcpPrimaryKey(req, isKnownSession)
+    ),
     keyGenerator: (req) => mcpPrimaryKey(req, isKnownSession),
   });
 
