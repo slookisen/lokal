@@ -44,11 +44,8 @@ export function leaves(node: unknown, at: string): Array<[string, string]> {
 }
 const sum = (text: string): string => crypto.createHash("sha256").update(text, "utf8").digest("hex").slice(0, 16);
 
-/** Approved word for word. */
-const APPROVED: Record<string, string> = {};
-
-/** On the list, but not approved yet. */
-const WAITING: Record<string, string> = {
+/** Approved word for word: Daniel, live 2026-12-25 (A2A daniel-responses/2026-12-25-live-finn-tannlege-svar.md). */
+const APPROVED: Record<string, string> = {
   "v2.meny.apne": "0ad80f4a0aafec07",
   "v2.meny.sok": "331aaeca530a7c19",
   "v2.meny.akutt": "bff19ec6637aa69a",
@@ -239,6 +236,9 @@ const WAITING: Record<string, string> = {
   "ord.pris.mid": "2c7a17cf890053a1",
   "ord.pris.high": "b921ea86cb60df52",
 };
+
+/** On the list, but not approved yet. */
+const WAITING: Record<string, string> = {};
 
 export function runDentalV2TeksterTests(opts: { log?: boolean } = {}): TestSummary {
   const log = opts.log ?? false;

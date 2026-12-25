@@ -592,7 +592,7 @@ primary_region = 'arn'
   RFB_SIDER_V2_ENABLED = '1'
   # Finn-tannlege's new look, «porselen, gull og speil» (A2A dev-request
   # 2026-12-25-finn-tannlege-porselen-ny-nettside). Not set, and so off, until
-  # Daniel has approved the new texts word for word
+  # Daniel turns them on. He approved the new texts word for word 2026-12-25
   # (routes/dental-v2-tekster.test.ts holds them, and fails if a switch is on
   # while one of its texts waits).
   #   DENTAL_DESIGN_V2_ENABLED      every page of finn-tannlege.com: the front
