@@ -84,8 +84,8 @@ import { FOR_PRODUSENTER_PATH, isForProdusenterPageEnabled } from "./rfb-for-pro
 import { publishedDateText, SLIK_RANGERER_VI_OPPDATERT_ENV } from "../services/produsentloftet";
 
 export { SLIK_RANGERER_VI_PATH } from "../services/produsentloftet";
-/** The day the text of each page was last changed (Rett fra Bonden: the sentence about the front page, approved by Daniel 2026-12-23). */
-export const SLIK_RANGERER_VI_TEXT_DATE = { rfb: "2026-12-23", opplevagent: "2026-12-15" } as const;
+/** The day the text of each page was last changed (Rett fra Bonden: the two sentences about a producer's name beside a product, approved by Daniel 2026-12-25). */
+export const SLIK_RANGERER_VI_TEXT_DATE = { rfb: "2026-12-25", opplevagent: "2026-12-15" } as const;
 /** «Sist oppdatert»: the day the flag was turned on when SLIK_RANGERER_VI_OPPDATERT says it, else the day the text was last changed. The later of the two stands. */
 export function slikRangererViLastUpdated(site: keyof typeof SLIK_RANGERER_VI_TEXT_DATE, env: NodeJS.ProcessEnv = process.env): { no: string; en: string } {
   return publishedDateText(SLIK_RANGERER_VI_OPPDATERT_ENV, SLIK_RANGERER_VI_TEXT_DATE[site], env);
