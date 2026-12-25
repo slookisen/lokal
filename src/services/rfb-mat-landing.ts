@@ -132,7 +132,7 @@ export function matNationalPath(categorySlug: string): string {
   return `/mat/${categorySlug}`;
 }
 
-/** Rows on a national page; the rest are on the pages for each fylke, which it links to. */
+/** Rows on a national page. The pages for each fylke, which it links to, have more of the rest (not a producer whose place has no fylke). */
 export const MAT_NATIONAL_MAX_ROWS = 100;
 
 export interface MatLandingCombo<A> {

@@ -366,6 +366,11 @@ const CATEGORY_MAP: Record<string, { name: string; en: string; sv: string; emoji
 // 2026-07-04-rfb-datakvalitet-synlige-feil item 4.
 const CATEGORY_BADGE_LABELS_ONLY: Record<string, string> = {
   bakery: "Bakeri", beverages: "Drikke", preserves: "Syltetøy", other: "Annet",
+};
+// Display only, and not in CATEGORY_NAME_TO_KEY below: a product named «Ost»,
+// «Kaffe» or «Sopp» is a product, not a category word (isCategoryWord()
+// decides what the cart and the offers take for a product).
+const CATEGORY_DISPLAY_LABELS: Record<string, string> = {
   reko: "REKO-ring", market: "Marked", "farm-shop": "Gårdsbutikk", "farm-pickup": "Henting på gården",
   grain: "Korn", seafood: "Sjømat", cheese: "Ost", mushrooms: "Sopp", coffee: "Kaffe", chocolate: "Sjokolade", cakes: "Kaker", beer: "Øl",
 };
@@ -596,7 +601,7 @@ function buildSalgskanalHomeSection(
 
 // Exported for unit tests (translation-completeness sweep).
 export function formatCat(cat: string): string {
-  return own(CATEGORY_MAP, cat)?.name || own(CATEGORY_BADGE_LABELS_ONLY, cat) || cat;
+  return own(CATEGORY_MAP, cat)?.name || own(CATEGORY_BADGE_LABELS_ONLY, cat) || own(CATEGORY_DISPLAY_LABELS, cat) || cat;
 }
 // English category display label — sibling to formatCat() above, which
 // returns a NORWEGIAN label via CATEGORY_MAP. Category keys themselves
@@ -5431,13 +5436,15 @@ router.get("/mat/:kategori", (req: Request, res: Response, next: any) => {
     const faqJsonLd = buildMatLandingFaqJsonLd({ category, placeName, url, producerNames, verifiedCount: producers.filter((a: any) => a.isVerified).length, channels });
     const faqSectionHtml = rfbFaqSectionHtml(faqJsonLd, lang);
     const heading = `${category.label} fra lokale produsenter i ${placeName}`;
-    const partLine = shown.length < n ? `Listen viser ${shown.length} av ${n}. Velg fylke for å se resten.` : "";
+    let hasFylker = false;
     const links = pageLinks((i) => {
       const at = new Map(i.goods.filter((g) => g.category.slug === catSlug).map((g) => [g.placeSlug, g.producers]));
       const fylker = fylkePlaces(i.places).filter((p) => at.has(p.slug));
+      hasFylker = fylker.length > 0;
       return linkBlock(`${escapeHtml(category.label)} etter fylke`, fylker.map((p) => ({ href: matLandingPath(catSlug, p.slug), text: p.name, producers: at.get(p.slug)! }))) +
         linkBlock("Andre varer", nationalLinks(i, catSlug));
     });
+    const partLine = shown.length < n ? `Listen viser ${shown.length} av ${n}.${hasFylker ? " Velg fylke for å se flere." : ""}` : "";
 
     const jsonLd: object[] = [
       {
@@ -5851,14 +5858,6 @@ router.get("/:city", (req: Request, res: Response, next: any) => {
     // City-specific context paragraph (SEO: gives Google unique content per city
     // instead of a template-only page). All values are computed from the live
     // registry so each city page gets a factually grounded, distinct lede.
-    const categoryCounts = new Map<string, number>();
-    let verifiedCount = 0;
-    for (const a of cityAgents) {
-      if ((a as any).isVerified) verifiedCount++;
-      // «meat» and «kjøtt» are the same kind, and one producer counts once for it.
-      const kinds = new Set(((a as any).categories || []).filter(Boolean).map((c: unknown) => matCategoryWord(String(c))));
-      for (const key of kinds as Set<string>) categoryCounts.set(key, (categoryCounts.get(key) || 0) + 1);
-    }
     const CATEGORY_LABELS_NO: Record<string, string> = {
       vegetables: "gr\u00f8nnsaker", fruit: "frukt", berries: "b\u00e6r",
       meat: "kj\u00f8tt", dairy: "meieri", cheese: "ost", eggs: "egg",
@@ -5868,12 +5867,24 @@ router.get("/:city", (req: Request, res: Response, next: any) => {
       preserves: "syltet\u00f8y", pickles: "syltede", beverages: "drikke",
       oil: "olje", mushrooms: "sopp", nuts: "n\u00f8tter",
     };
+    const goodsWords = new Set(Object.values(CATEGORY_LABELS_NO));
     // Kinds of goods only: «market», «reko» and «farm-pickup» are ways to sell, and a word we have no label for says nothing here.
+    const goodsWord = (category: string): string => {
+      const k = matCategoryWord(category);
+      return own(CATEGORY_LABELS_NO, k) ?? (goodsWords.has(k) ? k : "");
+    };
+    const categoryCounts = new Map<string, number>();
+    let verifiedCount = 0;
+    for (const a of cityAgents) {
+      if ((a as any).isVerified) verifiedCount++;
+      // «meat» and «kjøtt» are the same kind, and one producer counts once for it.
+      const kinds = new Set<string>(((a as any).categories || []).filter(Boolean).map((c: unknown) => goodsWord(String(c))));
+      for (const word of kinds) if (word) categoryCounts.set(word, (categoryCounts.get(word) || 0) + 1);
+    }
     const topCategories = Array.from(categoryCounts.entries())
-      .filter(([k]) => own(CATEGORY_LABELS_NO, k))
       .sort((a, b) => b[1] - a[1])
       .slice(0, 3)
-      .map(([k]) => CATEGORY_LABELS_NO[k]);
+      .map(([word]) => word);
     // Natural Norwegian list — "A, B og C" / "A og B" / "A" / ""
     let categoriesText = "";
     if (topCategories.length === 3) categoriesText = `${topCategories[0]}, ${topCategories[1]} og ${topCategories[2]}`;

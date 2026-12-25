@@ -418,6 +418,8 @@ export async function runRfbMatLandingTests(opts: { log?: boolean } = {}): Promi
       check(national.body.includes(`<link rel="canonical" href="https://rettfrabonden.com/mat/meieri">`) && !national.body.includes(`hreflang="en"`), "h5: self canonical, no EN alternate");
       check(national.body.indexOf('href="/produsent/fjellost-gard"') > 0 && national.body.indexOf('href="/produsent/fjellost-gard"') < national.body.indexOf('href="/produsent/vossaost"'), "h6: the order of the other lists: the highest trust score first");
       check(!/Skjult Meieri Test|Inaktiv Meieri Test|Uvettet Meieri Test|Logistikk Meieri Test|Debio Sertifisering/.test(national.body) && !national.body.includes("<script>alert(1)</script>"), "h7: none of the producers that must not count, and the name is escaped");
+      const honey = (await get("/mat/honning")).body;
+      check(/<title>Honning i Norge — 2 lokale produsenter \| /.test(honey) && !honey.includes("Honning Uten Kunnskap"), "h7b: nor a producer without a producer page in the sitemap");
       check(national.body.includes("Alene på Os"), "h8: a producer alone in its place is on the national page");
       check(!national.body.includes("Listen viser"), "h9: the whole list is shown when it is short");
       const nb = blocks(national.body);
@@ -454,6 +456,14 @@ export async function runRfbMatLandingTests(opts: { log?: boolean } = {}): Promi
       const tynset = (await get("/tynset")).body;
       const popular = /Populære kategorier her er ([^.<]*)/.exec(tynset)?.[1] ?? "";
       check(popular.split(/, | og /).sort().join() === "kjøtt,korn,meieri", `h21: the popular kinds are goods in Norwegian: ${popular}`);
+      seed(db, { id: "lnk-j", name: "Hesseng Sjø", categories: ["sjømat", "seafood", "syltetøy"], city: "Hesseng", coord: at(69.65, 29.85) });
+      seed(db, { id: "lnk-k", name: "Hesseng Kai", categories: ["seafood", "other"], city: "Hesseng", coord: at(69.65, 29.85) });
+      clearRegistryCaches();
+      const hesseng = /Populære kategorier her er ([^.<]*)/.exec((await get("/hesseng")).body)?.[1] ?? "";
+      check(hesseng === "sjømat og syltetøy", `h21b: a kind stored in Norwegian counts too, and «other» is none: ${hesseng}`);
+      // The labels are for reading. A product named after one of them stays a product, for the cart and the offers.
+      check(["Ost", "Kaffe", "Sopp", "Sjokolade", "Kaker", "Øl", "Korn", "Sjømat"].every((w) => !seoMod.isCategoryWord(w)) && ["Kjøtt", "Bakeri", "Syltetøy"].every((w) => seoMod.isCategoryWord(w)),
+        "h22b: a new label makes no product name a category word");
       check(seoMod.catLabel("farm-pickup", "no") === "Henting på gården" && seoMod.catLabel("market", "en") === "Market" && seoMod.catLabel("farm-shop", "sv") === "Gårdsbutik", "h22: the ways to sell have labels");
 
       // A producer hidden from the catalogue is gone from the counts and the list.
@@ -463,7 +473,32 @@ export async function runRfbMatLandingTests(opts: { log?: boolean } = {}): Promi
       const after = await get("/bergen");
       check(!after.body.includes('href="/askoy"') && !(await get("/mat/meieri")).body.includes("Askøyost"), "h18: hidden producers and their place are gone from the links and the list");
 
+      // A place name from a producer's profile is text, never markup.
+      const evil = `Vik<img src=x>`;
+      seed(db, { id: "lnk-x", name: "Vik En", categories: ["eggs"], city: evil, coord: at(61.08, 6.58) });
+      seed(db, { id: "lnk-y", name: "Vik To", categories: ["eggs"], city: evil, coord: at(61.08, 6.58) });
+      // More producers than one page shows.
+      for (let k = 0; k < svc.MAT_NATIONAL_MAX_ROWS; k++) seed(db, { id: `lnk-egg-${k}`, name: `Eggbua nummer ${k}`, categories: ["eggs"], trust: 0.3 });
+      clearRegistryCaches();
+      const cachedCount = blocks((await get("/kategori")).body)[0].links.find((l) => l.startsWith("/mat/egg "));
+      check(cachedCount === "/mat/egg Egg 3", `h23: the links are read from the index kept for ten minutes: ${cachedCount}`);
+      const realNow = Date.now;
+      Date.now = () => realNow() + 11 * 60_000;
+      let fresh: string | undefined;
+      try { fresh = blocks((await get("/kategori")).body)[0].links.find((l) => l.startsWith("/mat/egg ")); } finally { Date.now = realNow; }
+      const eggs = 3 + 2 + svc.MAT_NATIONAL_MAX_ROWS;
+      check(fresh === `/mat/egg Egg ${eggs}`, `h24: and built again after that: ${fresh}`);
+      seoMod.__resetPlaceLinkIndexForTesting();
+      const many = (await get("/mat/egg")).body;
+      check((many.match(/href="\/produsent\//g) ?? []).length >= svc.MAT_NATIONAL_MAX_ROWS && many.includes(`Listen viser ${svc.MAT_NATIONAL_MAX_ROWS} av ${eggs}. Velg fylke for å se flere.`) &&
+        !many.includes("Eggbua nummer 99<"), "h25: a long list is cut, and says so");
+      const voss = (await get("/voss")).body;
+      const vik = /<a href="\/(vik[^"]*)">Vik&lt;img src=x&gt; <small>2<\/small>/.exec(voss)?.[1] ?? "";
+      const pages = [voss, (await get(`/${vik}`)).body, (await get(`/mat/egg/${vik}`)).body, many];
+      check(vik !== "" && pages.every((b) => b.includes("Vik&lt;img src=x&gt;") && !b.includes("<img src=x>")), `h26: a place name is escaped in the links and the headings: ${vik}`);
+
       process.env.RFB_STEDSLENKER_ENABLED = "0";
+      check((await get("/mat/egg")).body.includes(`Listen viser ${svc.MAT_NATIONAL_MAX_ROWS} av ${eggs}.<`), "h27: without the links the page asks nobody to choose a fylke");
       const off = await get("/bergen");
       check(off.status === 200 && !off.body.includes('class="rl"') && !off.body.includes(".rl a"), "h19: RFB_STEDSLENKER_ENABLED=0 takes the links away, the page stays");
       delete process.env.RFB_STEDSLENKER_ENABLED;
