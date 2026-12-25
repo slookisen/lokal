@@ -17880,7 +17880,7 @@ console.log("\n── PR-99: openai-apps-challenge + read-only MCP annotations �
   // grep can't accidentally match the outer tool-config `title:` line.
   assertTrue(
     mcpSrcPr99.includes(
-      'annotations: {\n        title: "Search local food producers",\n        readOnlyHint: true,'
+      'annotations: {\n        title: "Find local food and farm shops in Norway",\n        readOnlyHint: true,'
     ),
     "pr99-B: lokal_search tool annotations declare readOnlyHint: true"
   );
