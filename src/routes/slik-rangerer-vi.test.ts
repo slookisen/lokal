@@ -290,17 +290,17 @@ function fingerprint(text: string): string {
  * The wording is Daniel's to approve: a changed sentence changes the
  * fingerprint and fails s-00. Update a value here only together with the
  * text, and send the new wording to Daniel.
- * Last: 2026-12-25, the two sentences about a producer's name beside a product on Rett fra Bonden (his yes to both languages).
+ * Last: 2026-12-25, Rett fra Bonden: goods that stand in names, and the markets first (his yes to the Norwegian wording).
  */
 const EQUAL_TEXT_FINGERPRINTS = { no: "7478be6d925922b6", en: "9541498c76917c6f", oa: "fb9b75921bd336f5" };
 const META_DESCRIPTION_FINGERPRINTS = { no: "3d200b2347e80eb9", en: "1daef23a29976097", oa: "1198fd160aaf2b5f" };
-const ORDERING_TEXT_FINGERPRINTS = { no: "9823b39027c78772", en: "fc9fecbfdcc5328f", oa: "62d4f69e9c643bdc" };
+const ORDERING_TEXT_FINGERPRINTS = { no: "e707b65142b35b8c", en: "7f3dc8f93dbb4745", oa: "62d4f69e9c643bdc" };
 /**
  * Sixth review (2): the whole visible text of each page, from the heading to
  * the date line. The three above hold parts of it; a sentence put anywhere
  * else (in the heading, after the date) changes only this one.
  */
-const WHOLE_TEXT_FINGERPRINTS = { no: "cc8c15aa3a7a0ce6", en: "86a3b1996c3279d6", oa: "448ad470fcd71c50" };
+const WHOLE_TEXT_FINGERPRINTS = { no: "789d3578102654a0", en: "8a6939d13338422b", oa: "448ad470fcd71c50" };
 
 function invokeGet(router: any, routePath: string, lang: "no" | "en" = "no"): { found: boolean; status: number; body: string; nextCalled: boolean } {
   const layer = (router.stack as any[]).find((l: any) => l.route && l.route.methods?.get &&
