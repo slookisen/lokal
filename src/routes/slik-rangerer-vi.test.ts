@@ -1135,8 +1135,8 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
         ok(withCategory._nameQuery === undefined && JSON.stringify(withCategory.categories) === JSON.stringify(["eggs"]),
           "s-12aj: «det kan også gjelde»: next to a category the search knows («sjokolade egg»), the word in a name makes no name search");
         const griniEgg = read("grini egg");
-        ok(griniEgg._nameQuery === undefined && JSON.stringify(griniEgg.categories) === JSON.stringify(["eggs"]) && search("grini egg")[0] === "Grini Mølle" && search("grini egg").includes("Eggebua"),
-          `s-12aj2: nor does a whole word of a name: «grini egg» gives the producers with eggs, after «Grini Mølle», which it names (${JSON.stringify(search("grini egg"))})`);
+        ok(griniEgg._nameQuery === undefined && JSON.stringify(griniEgg.categories) === JSON.stringify(["eggs"]) && !search("grini egg").includes("Grini Mølle") && search("grini egg").includes("Eggebua"),
+          `s-12aj2: nor does a whole word of a name: «grini egg» gives the producers with eggs, and not «Grini Mølle» (${JSON.stringify(search("grini egg"))})`);
         ok(orderNo.includes("Har søket også et ord for en kategori, som i «sjokolade egg», er det et vanlig søk etter kategorien.")
           && orderEn.includes("If the search also has a word for a category, as in «sjokolade egg», it is an ordinary search by the category."),
           "s-12aj3: the page says so, in both languages");

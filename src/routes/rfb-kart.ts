@@ -184,7 +184,7 @@ export async function rfbKartSearch(req: Request, res: Response, next: NextFunct
     if (results.length >= 30) {
       const area = heleNorge ? undefined : parsed.location;
       const counted = marketplaceRegistry.discover(
-        discoveryQueryOf(parsed, { location: area, maxDistanceKm: area ? parsed.maxDistanceKm : undefined, limit: 100, offset: 0 }, ["_productTerms", "_unknownTerms"]),
+        discoveryQueryOf(parsed, { location: area, maxDistanceKm: area ? parsed.maxDistanceKm : undefined, limit: 100, offset: 0 }, ["_productTerms", "_unknownTerms", "_named"]),
         undefined, { trackDiscovery: false },
       ).length;
       total = Math.max(total, counted);

@@ -107,10 +107,10 @@ import { registerSkillDescription } from "./produsent-ai-flater";
  * existing caller is unaffected.
  */
 export interface DiscoverMeta {
+  /** The producers a search for goods names («brakstad kjøtt»): shown first. */
+  named?: ReadonlySet<string>;
   /** True when a name match was kept despite being outside query.maxDistanceKm. */
   geoRelaxed?: boolean;
-  /** The producers a word next to a kind of goods names («brakstad kjøtt»): shown first. */
-  named?: ReadonlySet<string>;
   /**
    * True when the tag filter (step 4 of discover()) was dropped because it
    * would otherwise have emptied an already-narrowed candidate set.
@@ -485,6 +485,11 @@ class MarketplaceRegistry {
     // shared public-listability predicate (catalog_hidden + RFB vertical).
     let sql = `SELECT * FROM agents WHERE is_active = 1 AND umbrella_type IS NULL AND is_vetted = 1 AND ${publicListableSql()}${ownerAiSql}`;
     const params: any[] = [];
+    // «brakstad kjøtt»: the producers the search names come first (step 7), when they are in the category.
+    // `whole`: the search is the start of the name («hole kjøtt», Hole Kjøtt AS), so they count outside the place too.
+    const { ids: namedIds = [], whole: wholeIds = [] } = ((query as any)._named ?? {}) as Partial<NamedProducers>;
+    const named = new Set<string>(query.categories?.length ? namedIds : []);
+    const whole = new Set<string>(query.categories?.length ? wholeIds : []);
 
     // 1. Filter by role
     if (query.role) {
@@ -497,6 +502,7 @@ class MarketplaceRegistry {
     // the radius, the score, the order and the label below never use the true
     // one (owner-features/hidden-position.ts).
     let rows: any[];
+    const anywhereSql = sql;
     if (query.location && query.maxDistanceKm && !inArea) {
       const latDelta = query.maxDistanceKm / 111.0; // ~111km per degree lat
       const lngDelta = query.maxDistanceKm / (111.0 * Math.cos(toRad(query.location.lat)));
@@ -511,6 +517,10 @@ class MarketplaceRegistry {
     } else {
       rows = withPublicPositions(db.prepare(sql).all(...params) as any[], r => r.id);
     }
+    if (whole.size > 0 && query.location && query.maxDistanceKm && !inArea) {
+      const read = new Set(rows.map(r => r.id));
+      rows = [...rows, ...withPublicPositions(db.prepare(`${anywhereSql} AND id IN (${[...whole].map(() => "?").join(", ")})`).all(...params, ...whole) as any[], r => r.id).filter(r => !read.has(r.id))];
+    }
     let candidates = rows.filter(r => !isDelistedAgentId(r.id)).map(r => this.rowToAgent(r)!);
 
     // 2b. S2 (2026-12-05): `added_since` — only rows created at or after it.
@@ -523,12 +533,9 @@ class MarketplaceRegistry {
 
     // 3. Filter by categories (in-app â€" JSON array matching)
     // Slice I-W: through categoryValueMatches, so «bakery» and the old «bread» find each other.
-    // «brakstad kjøtt»: the producers the other word names stay too, and come first (step 7).
-    const unknownTerms = ((query as any)._unknownTerms as string[] | undefined) ?? [];
-    const named = query.categories?.length ? producersNamedBy(db, unknownTerms) : new Set<string>();
     if (query.categories && query.categories.length > 0) {
       candidates = candidates.filter(a =>
-        named.has(a.id) || query.categories!.some(cat =>
+        query.categories!.some(cat =>
           a.categories.some(ac => categoryValueMatches(ac, cat))
         )
       );
@@ -567,6 +574,7 @@ class MarketplaceRegistry {
     // Slice I-W2 (S4): next to a category («Which bakeries make kransekake»)
     // the words name no producer of their own. The category's producers stay,
     // and the ones whose products match the words rank first (step 7).
+    const unknownTerms = ((query as any)._unknownTerms as string[] | undefined) ?? [];
     let termMatches: Map<string, CatalogTermMatch> | null = null;
     let unmatched = false;
     if (unknownTerms.length > 0 && !((query as any)._productTerms as string[] | undefined)?.length) {
@@ -590,6 +598,7 @@ class MarketplaceRegistry {
     // then removed here, and the result was empty without `tagsRelaxed`.
     if (query.location && query.maxDistanceKm) {
       candidates = candidates.filter(a => {
+        if (whole.has(a.id)) return true;
         if (inArea) return inArea(a) === true;
         if (!a.location) return false;
         const dist = haversine(query.location!.lat, query.location!.lng, a.location.lat, a.location.lng);
@@ -1038,6 +1047,7 @@ class MarketplaceRegistry {
       _proximityIntent?: boolean;
       drinkSubcategory?: DrinkSubcategory;
       _unknownTerms?: string[];
+      _named?: NamedProducers;
     } = {};
 
     // ── Proximity intent (dev-request 2026-07-25 fix 0e) ──────────────
@@ -1546,16 +1556,23 @@ class MarketplaceRegistry {
     // indicator word («sunn mat») a qualifier word counts no more than next
     // to a category word: «mat» names what is sought, so the search reads as
     // «mat» does, not as a lookup of «sunn» in the product names.
+    const isKnownWord = (w: string): boolean =>
+      skipWords.has(w) || nameIndicators.includes(w) || LOCAL_FOOD_WORDS.has(w)
+      || isCategoryOrTagWord(w, categoryMap, tagMap) || isEnglishFoodWord(w)
+      || Object.values(tagMap).some((kws) => kws.some((kw) => !kw.includes(" ") && w.startsWith(kw)));
     if (!(parsed as any)._nameQuery && (parsed._productTerms ?? []).every(t => PRODUCER_KIND_TERMS.has(t))) {
-      const unknown = unknownProductWords(q, (w) =>
-        skipWords.has(w) || isPlace(w) || nameIndicators.includes(w) || LOCAL_FOOD_WORDS.has(w)
-        || isCategoryOrTagWord(w, categoryMap, tagMap) || isEnglishFoodWord(w)
-        || Object.values(tagMap).some((kws) => kws.some((kw) => !kw.includes(" ") && w.startsWith(kw))),
+      const unknown = unknownProductWords(q, (w) => isPlace(w) || isKnownWord(w),
       !parsed.categories?.length && indicatorIndex < 0 && !asksForLocalFood);
       if (unknown.length > 0) {
         parsed._unknownTerms = unknown;
         delete parsed._productTerms;
       }
+    }
+
+    // «brakstad kjøtt»: a producer's name beside the goods.
+    if (parsed.categories?.length && !(parsed as any)._nameQuery) {
+      const named = producersNamedBesideGoods(q, isKnownWord, isPlace);
+      if (named) parsed._named = named;
     }
 
     parsed.role = "producer";
@@ -3267,28 +3284,70 @@ function catalogTermMatches(
   return out;
 }
 
+/** The producers a search for goods names («brakstad kjøtt»). */
+export interface NamedProducers {
+  ids: string[];
+  /** Those of them whose name starts with the whole search («hole kjøtt», Hole Kjøtt AS). */
+  whole: string[];
+  /** The words that are only a name, and so no place to look up («Brakstad» is a farm in Namsos too). */
+  words: string[];
+}
+
 /** A word in more producer names than this is a word of names, not a name. */
 const NAMED_MAX = 3;
 
 /**
- * The producers a word next to a kind of goods names: «brakstad» in «brakstad
- * kjøtt» is H. Brakstad Eftf. The word is a whole word in one to three public
- * names, and in no product («delikatesse»). Spelling as in foldProducerName.
+ * The producers named beside goods in the lower-cased search `q`, one to three,
+ * or null: the name starts with the whole search, or has every word of it that
+ * is no goods, place or filler (`isKnown`, `isPlace`) and no ordinary word.
+ * Spelling as in foldProducerName.
  */
-function producersNamedBy(db: ReturnType<typeof getDb>, words: readonly string[]): Set<string> {
-  const out = new Set<string>();
-  if (words.length === 0) return out;
+function producersNamedBesideGoods(q: string, isKnown: (w: string) => boolean, isPlace: (w: string) => boolean): NamedProducers | null {
+  const said = [...new Set(q.split(/[^\p{L}\p{N}]+/u))].filter((w) => w && w !== "og" && !FILLER_WORDS.has(w) && !COUNTRY_WORDS.has(w) && !ASKED_ABOUT_WORDS.has(w));
+  if (said.length < 2 || said.every(isKnown)) return null;
+  const start = (name: string): string => foldedName(name.split(/\s+[—–-]\s+/)[0]).replace(/ og(?= )/g, "");
   const rows = publicProducerRows();
-  const names = rows.map((r) => foldProducerName(r.name));
-  const ids = new Set(rows.map((r) => r.id));
-  for (const word of words) {
-    const w = foldProducerName(word);
-    if (w.trim().length < 3) continue;
-    const hits = rows.filter((_, i) => names[i].includes(w));
-    if (hits.length === 0 || hits.length > NAMED_MAX || catalogTermMatches(db, [word], ids)?.size) continue;
-    for (const r of hits) out.add(r.id);
+  const few = (hits: typeof rows): typeof rows => (hits.length <= NAMED_MAX ? hits : []);
+  const search = foldProducerName(said.join(" "));
+  const whole = few(rows.filter((r) => start(r.name).startsWith(search)));
+  const others = said.filter((w) => w.length >= 3 && !/^\p{N}+$/u.test(w) && !isKnown(w) && !isPlace(w)).slice(0, UNKNOWN_TERMS_MAX)
+    .map((w) => ({ w, folded: foldProducerName(w) })).filter(({ folded }) => rows.some((r) => foldedName(r.name).includes(folded))
+      // «Grønland» in «Mevlana Grønland» is a place, as in «Rayan Mat — Grønland».
+      && !rows.some((r) => foldedName(`${r.name.split(/\s+[—–-]\s+/).slice(1).join(" ")} ${r.city}`).includes(folded)));
+  const byWord = others.length > 0 ? few(rows.filter((r) => others.every(({ folded }) => foldedName(r.name).includes(folded)))) : [];
+  const hits = new Set(byWord.map((r) => r.id));
+  const named = byWord.length > 0 && !others.some(({ w }) => isOrdinaryWord(w, hits)) ? byWord : [];
+  if (whole.length + named.length === 0) return null;
+  return {
+    ids: [...new Set([...whole, ...named].map((r) => r.id))],
+    whole: whole.map((r) => r.id),
+    words: named.length > 0 ? others.map(({ w }) => w) : [],
+  };
+}
+
+/** Is `word` one people write in text («glade», «ullgris»), and not only a name? In lower case in the text or the products of another producer, or the start of its product. */
+function isOrdinaryWord(word: string, named: ReadonlySet<string>): boolean {
+  const asWord = new RegExp(`(?<![\\p{L}\\p{N}@./_-])${word}(?![\\p{L}\\p{N}@_-]|\\.\\p{L})`, "u");
+  const asStart = new RegExp(`^${word}(?![\\p{L}\\p{N}])`, "iu");
+  try {
+    const db = getDb();
+    const texts = db.prepare("SELECT id, description AS t FROM agents WHERE is_active = 1 AND instr(description, ?) > 0").all(word) as Array<{ id: string; t: string }>;
+    const goods = db.prepare("SELECT agent_id AS id, name AS t FROM products WHERE instr(name, ?) > 0 OR instr(name, ?) = 1").all(word, word.charAt(0).toUpperCase() + word.slice(1)) as Array<{ id: string; t: string }>;
+    return texts.some((r) => !named.has(r.id) && asWord.test(r.t)) || goods.some((r) => !named.has(r.id) && (asWord.test(r.t) || asStart.test(r.t)));
+  } catch {
+    return true;
   }
-  return out;
+}
+
+/** foldProducerName of a stored name, kept: the same names are read in every search. */
+const foldedNames = new Map<string, string>();
+function foldedName(name: string): string {
+  let folded = foldedNames.get(name);
+  if (folded === undefined) {
+    if (foldedNames.size > 20_000) foldedNames.clear();
+    foldedNames.set(name, folded = foldProducerName(name));
+  }
+  return folded;
 }
 
 /**

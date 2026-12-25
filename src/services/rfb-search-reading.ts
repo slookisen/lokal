@@ -28,7 +28,7 @@
  * pins this module to them, so the surfaces cannot drift apart.
  */
 
-import { foldProducerName, marketplaceRegistry, type DiscoverMeta } from "./marketplace-registry";
+import { foldProducerName, marketplaceRegistry, type DiscoverMeta, type NamedProducers } from "./marketplace-registry";
 import { geocodingService, type GeoResult } from "./geocoding-service";
 import { foreignPlaceIn } from "./outside-norway";
 import { DiscoveryQuerySchema, type DiscoveryQuery } from "../models/marketplace";
@@ -55,6 +55,12 @@ export function readSearchText(text: string): SearchText {
   return { outsideNorway: foreignPlaceIn(text), parsed: marketplaceRegistry.parseNaturalQuery(text) };
 }
 
+/** The text to look for a place in: without the words the search uses as a producer's name («brakstad kjøtt»). */
+export function placeTextOf(parsed: ParsedSearch, text: string): string {
+  const names = new Set(((parsed as Record<string, unknown>)._named as NamedProducers | undefined)?.words ?? []);
+  return names.size === 0 ? text : text.split(/\s+/).filter((w) => !names.has(w.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ""))).join(" ");
+}
+
 /**
  * lokal_search's next step (enrichParsedWithGeo in routes/mcp.ts): the place
  * the text names, geocoded into `parsed.location` and `parsed.maxDistanceKm`
@@ -66,7 +72,7 @@ export async function geocodeSearchPlace(parsed: ParsedSearch, text: string): Pr
   if (parsed.location) return null;
   let place: GeoResult | null = null;
   try {
-    place = await geocodingService.extractAndGeocode(text);
+    place = await geocodingService.extractAndGeocode(placeTextOf(parsed, text));
   } catch {
     place = null;
   }
@@ -81,9 +87,10 @@ export async function geocodeSearchPlace(parsed: ParsedSearch, text: string): Pr
 /**
  * The words of parseNaturalQuery's reading that discover() reads and
  * DiscoveryQuerySchema does not know, so its parse drops them: product terms
- * (step 6b), the name query (step 0) and the unknown words (step 3c, slice I-W).
+ * (step 6b), the name query (step 0), the unknown words (step 3c, slice I-W)
+ * and the producers it names beside goods (step 7).
  */
-export const PARSED_SEARCH_TERMS = ["_productTerms", "_nameQuery", "_unknownTerms"] as const;
+export const PARSED_SEARCH_TERMS = ["_productTerms", "_nameQuery", "_unknownTerms", "_named"] as const;
 export type ParsedSearchTerm = (typeof PARSED_SEARCH_TERMS)[number];
 
 /**
