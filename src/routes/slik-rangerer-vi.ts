@@ -545,6 +545,7 @@ export const RANKING_CODE_DOCUMENTED = {
     { file: "routes/marketplace.ts", start: "router.post(\"/discover\")", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/marketplace.ts", start: "router.get(\"/search\")", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/seo.ts", start: "router.get(\"/sok\")", reorders: [".sort((a, b) => a - b)"], orderBys: [], paymentWords: [] },
+    { file: "services/rfb-search-widening.ts", start: "export function widenSearch(", reorders: [], orderBys: [], paymentWords: [] },
     // The search of GET /sok, moved out of the handler unchanged (its cut lines keep /sok's old fingerprint), and the
     // WebMCP tool's endpoint, which calls it and only cuts the list to the tool's `limit` (A2A dev-request 2026-12-21-webmcp-forsok-…).
     { file: "services/rfb-sok-search.ts", start: "export async function runSokSearch(input: SokSearchInput): Promise<SokSearchResult> {", reorders: [], orderBys: [], paymentWords: [] },
@@ -614,10 +615,11 @@ export const RANKING_CODE_DOCUMENTED = {
   searchHandlerCuts: [
     "routes/mcp.ts: server.registerTool(: 1f6f56a4fde47a46",
     "routes/mcp.ts: server.registerTool(: 592a688936d6a757",
-    "routes/a2a.ts: async function handleMessageSend(params: any, id: any, req: : bb89322d12bb4258",
+    "routes/a2a.ts: async function handleMessageSend(params: any, id: any, req: : e147e253d564ef10",
     "routes/marketplace.ts: router.post(\"/discover\"): c43361daae9dbb68",
     "routes/marketplace.ts: router.get(\"/search\"): d1c8204dbda75941",
     "routes/seo.ts: router.get(\"/sok\"): e3b0c44298fc1c14",
+    "services/rfb-search-widening.ts: export function widenSearch(: 97c2d7455afb2af9",
     "services/rfb-sok-search.ts: export async function runSokSearch(input: SokSearchInput): P: fbaf15f9af4afbdd",
     "routes/rfb-webmcp.ts: export async function rfbWebMcpSearch(req: Request, res: Res: e0ea7ee9733d61a2",
     "routes/rfb-kart.ts: export async function rfbKartSearch(req: Request, res: Respo: e3b0c44298fc1c14",
@@ -707,6 +709,7 @@ export const RANKING_CODE_DOCUMENTED = {
     "services/marketplace-registry.ts",
     "services/rfb-kart.ts",
     "services/rfb-samtale.ts",
+    "services/rfb-search-widening.ts",
     "services/rfb-sok-search.ts",
     "services/trust-score-service.ts"
   ],

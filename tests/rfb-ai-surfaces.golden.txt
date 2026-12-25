@@ -71,11 +71,22 @@ error: {"code":-32601,"message":"Method not found"}
    ⚠️ Kategoritreff: produktlista nevner ikke «honning» — spør produsenten. / Category match only: the listed products don't mention «honning»; ask the producer.
 
 === MCP tools/call lokal_search {"query":"lam nær Hamar"}
-🥬 **Lokal mat-søk: "lam nær Hamar"** — fant 1 produsenter:
+📍 Bare 1 treff innen 25 km fra Hamar — utvidet til 200 km. / Only 1 match within 25 km of Hamar — widened to 200 km.
+🥬 **Lokal mat-søk: "lam nær Hamar"** — fant 3 produsenter:
 **1. Testgården Varebod — Kategoritreff / category-only: «lam» ikke oppført / not listed**
    📍 Gjøvik  ·  🏷️ vegetables, meat, honey
    📍 Testveien 3  ·  ✉️ post@testgard-3.invalid
    🔗 [Profil](http://rettfrabonden.localhost:3100/produsent/testgarden-varebod?utm_source=ai_assistant&utm_medium=mcp&utm_campaign=ai_search) — 20.4 km unna
+   ⚠️ Kategoritreff: produktlista nevner ikke «lam» — spør produsenten. / Category match only: the listed products don't mention «lam»; ask the producer.
+**2. Testgården Dublett — Kategoritreff / category-only: «lam» ikke oppført / not listed**
+   📍 Tynset  ·  🏷️ meat
+   📍 Testveien 5  ·  ✉️ post@testgard-5.invalid
+   🔗 [Profil](http://rettfrabonden.localhost:3100/produsent/testgarden-dublett?utm_source=ai_assistant&utm_medium=mcp&utm_campaign=ai_search) — 165.4 km unna
+   ⚠️ Kategoritreff: produktlista nevner ikke «lam» — spør produsenten. / Category match only: the listed products don't mention «lam»; ask the producer.
+**3. Testgården Dublett AS — Kategoritreff / category-only: «lam» ikke oppført / not listed**
+   📍 Tynset  ·  🏷️ meat
+   📍 Testveien 6  ·  ✉️ post@testgard-6.invalid
+   🔗 [Profil](http://rettfrabonden.localhost:3100/produsent/testgarden-dublett-as?utm_source=ai_assistant&utm_medium=mcp&utm_campaign=ai_search) — 165.6 km unna
    ⚠️ Kategoritreff: produktlista nevner ikke «lam» — spør produsenten. / Category match only: the listed products don't mention «lam»; ask the producer.
 
 === MCP tools/call lokal_search {"query":"Testgården Varebod"}
