@@ -452,6 +452,14 @@ export const PROFIL_SKRIPT = {
   utenforTider: "Tidspunktet ser ut til å være utenfor åpningstidene ({tider}). Trykk en gang til hvis du vil spørre likevel.",
 } as const;
 
+/** The words inside the three films, scene by scene. They are part of the picture in src/bankpaa/film/, so a change here
+ *  changes nothing on the pages: it says that a film must be made again. The title at the end is HANDVERK's own. */
+export const FILMORD = {
+  ol: ["Det begynner med korn.", "Kornet får spire, og så tørkes det. Nå heter det malt.", "Malten får varmt vann. Stivelse blir til sukker.", "Væsken siles fra og kokes med humle.", "Nå overtar gjæren. Den arbeider i mange dager.", "Til slutt må det hvile, kjølig og i ro."],
+  destillat: ["Det begynner med noe som gjærer.", "Så varmes det opp i en kobberkjele.", "Dampen stiger opp gjennom halsen.", "Kaldt vann gjør dampen til væske igjen.", "Noen eikefat brennes på innsiden.", "Så hviler destillatet, noen ganger i årevis."],
+  sider: ["Det begynner med et eple.", "Eplene vaskes i kaldt vann.", "Så males og presses eplene.", "Safta får gjære, sakte og kjølig.", "Den hviler gjennom vinteren.", "Og ute blomstrer trærne på nytt."],
+};
+
 /** Every text with its place in this file, «FORSIDE.h1», in the order they stand. The list the owner reads. */
 export function alleBankpaaTekster(): Array<[string, string]> {
   const out: Array<[string, string]> = [];
@@ -460,7 +468,7 @@ export function alleBankpaaTekster(): Array<[string, string]> {
     else if (v && typeof v === "object") for (const [k, inner] of Object.entries(v)) walk(`${at}.${k}`, inner);
   };
   for (const [name, group] of Object.entries({
-    FELLES, HANDVERK, STEDSTYPE, FORSIDE, FORSIDE_SKRIPT, BREV, PRODUSENT, PRODUSENT_SKRIPT, EKSEMPEL, EKSEMPEL_SKRIPT, PROFIL, PROFIL_SKRIPT,
+    FELLES, HANDVERK, STEDSTYPE, FORSIDE, FORSIDE_SKRIPT, BREV, PRODUSENT, PRODUSENT_SKRIPT, EKSEMPEL, EKSEMPEL_SKRIPT, PROFIL, PROFIL_SKRIPT, FILMORD,
   })) walk(name, group);
   return out;
 }
