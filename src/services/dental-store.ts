@@ -1797,6 +1797,11 @@ export function countHonestDentalClinics(): number {
   return (db.prepare(`SELECT COUNT(*) AS n ${dentalHonestBaseSql()}`).get() as { n: number }).n;
 }
 
+/** Where those clinics are, for the lights on agentplatform.no (services/paraply-kart.ts, which rounds them and drops what is not in Norway). */
+export function listHonestDentalPlaces(): Array<{ lat: number; lng: number }> {
+  return getDb("dental").prepare(`SELECT lat, lng ${dentalHonestBaseSql()} AND lat IS NOT NULL AND lng IS NOT NULL`).all() as Array<{ lat: number; lng: number }>;
+}
+
 export function getDentalStats(): DentalStats {
   const db = getDb("dental");
   // dev-request 2026-07-16-dental-hjemmeside-url-vask, item 2: permanently

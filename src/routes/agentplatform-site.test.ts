@@ -13,9 +13,10 @@
  *   (e) the street address (most likely Daniel's home) is on /kontakt and
  *       /personvern only — not on the front pages, their JSON-LD or the footer
  *   (f) no third-party requests (fonts/scripts) and no "MVA" after the org.nr
- *   (g) machine surfaces: llms.txt, robots.txt, sitemap.xml, icons, font
+ *   (g) machine surfaces: llms.txt, robots.txt, sitemap.xml, icons
  *   (h) index.ts mounts the gate BEFORE the analytics middleware, so visits are
  *       never stamped as rfb traffic
+ * The map behind the front page and the way into the services: services/paraply.test.ts.
  *
  * Two ways to run:
  *   1. Standalone:  npx tsx src/routes/agentplatform-site.test.ts
@@ -173,7 +174,7 @@ export async function runAgentplatformSiteTests(opts: { log?: boolean } = {}): P
     });
     await new Promise<void>((r) => s2.close(() => r()));
     check("c7: missing count → no 'tannlegeklinikker' number line", !/<strong>[^<]*<\/strong><span>tannlegeklinikker/.test(sparseHome));
-    check('c8: missing count → no "Over N oppføringer" claim', !sparseHome.includes("oppføringer</li>"));
+    check('c8: missing count → no "Over N oppføringer" claim', home.body.includes('<p class="sum">') && !/Over [\d\s\u00a0]+ oppføringer/.test(sparseHome) && !sparseHome.includes('<p class="sum">'));
     check("c9: missing count never prints null/NaN/undefined", !/>(null|NaN|undefined)</.test(sparseHome));
 
     // A count of 0 is hidden like a missing one, and a missing count is retried
@@ -272,15 +273,13 @@ export async function runAgentplatformSiteTests(opts: { log?: boolean } = {}): P
       ["/favicon-512.png", /^image\/png/],
       ["/apple-touch-icon.png", /^image\/png/],
       ["/og.png", /^image\/png/],
-      ["/assets/geist-5.3.0-latin-wght.woff2", /^font\/woff2/],
     ];
     for (const [p, type] of assets) {
       const r = await get(p);
       check(`g4: ${p} → 200 ${type.source}`, r.status === 200 && type.test(String(r.headers["content-type"])), `${r.status} ${r.headers["content-type"]}`);
     }
-    check("g4b: the unversioned font path is not served", (await get("/assets/geist-latin-wght.woff2")).status === 404);
     check('g4c: privacy copy says "ikke noe innhold" (neuter), never "ingen innhold"', personvern.body.includes("ikke noe innhold fra tredjeparter") && !personvern.body.includes("ingen innhold"));
-    check("g5: the OFL licence ships next to the Geist font", fs.existsSync(path.join(__dirname, "..", "public", "agentplatform-geist-OFL.txt")));
+    check("g5: the OFL licence ships next to the typeface", fs.readFileSync(path.join(__dirname, "..", "kart3d", "font", "LISENS-familjen.txt"), "utf8").includes("SIL OPEN FONT LICENSE"));
   } finally {
     await new Promise<void>((r) => server.close(() => r()));
   }

@@ -153,6 +153,7 @@ import stockCheckRoutes from "./routes/stock-check";
 import gardssalgClaimRoutes, { GARDSSALG_CLAIM_PATH_PREFIXES, gardssalgClaimHostGate } from "./routes/gardssalg-claim";
 import resendWebhookRoutes from "./routes/resend-webhook";
 import { createAgentplatformHostGate } from "./routes/agentplatform-site";
+import { paraplyArrival } from "./services/paraply-overgang";
 import { rfbForhandsvisning } from "./middleware/rfb-forhandsvisning";
 import { googleConnectedAppsVerification } from "./routes/google-connected-apps";
 import adminAgentAuditRoutes from "./routes/admin-agent-audit";
@@ -417,6 +418,11 @@ app.use(googleConnectedAppsVerification);
 // this host: no /api, /mcp, /a2a or /.well-known passes through; unknown
 // paths get the site's own 404. Other hosts fall straight through.
 app.use(createAgentplatformHostGate());
+
+// The other half of the way in from agentplatform.no: a visit to one of the three front pages with its utm_source
+// gets a few lines in <head> that start the page under the picture the visitor just left. Every other request passes
+// untouched, and the front pages know nothing about it. See services/paraply-overgang.ts.
+app.use(paraplyArrival);
 
 // The secret preview of Rett fra Bonden's two new pages (A2A dev-request
 // 2026-12-22-rfb-nye-forsider-kjopere-og-produsenter, S5). Before analytics:

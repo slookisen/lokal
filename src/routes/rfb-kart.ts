@@ -28,14 +28,13 @@
  * Rate limit: the /api routes are under index.ts's app.use("/api", generalLimiter),
  * like the other open read routes.
  */
-import path from "node:path";
 import { Router, Request, Response, NextFunction } from "express";
 import { analyticsService, getVerticalFromHost } from "../services/analytics-service";
 import { buildRequestMeta } from "../services/conversation-service";
 import { geocodingService } from "../services/geocoding-service";
 import { marketplaceRegistry } from "../services/marketplace-registry";
 import { mapCard, mapPointsAnswer, mapPositionsFor, producerPath, MAP_POINTS_MAX_AGE_S, type MapPosition } from "../services/rfb-kart";
-import { kart3dDir, kart3dManifest, KART3D_URL_PREFIX } from "../services/rfb-kart-filer";
+import { KART3D_URL_PREFIX, sendKart3dFile } from "../services/rfb-kart-filer";
 import { isRfbForklaringsfilmEnabled, isRfbKartEnabled, isRfbKartkortEnabled } from "../services/rfb-nye-forsider-flags";
 import { discoveryQueryOf } from "../services/rfb-search-reading";
 import { runSokSearch } from "../services/rfb-sok-search";
@@ -229,32 +228,10 @@ export async function rfbKartSearch(req: Request, res: Response, next: NextFunct
   }
 }
 
-/** GET /kart3d/<file>: only names in the manifest, the brotli or gzip copy when the browser takes it. */
+/** GET /kart3d/<file> on this site. */
 export function rfbKartFile(req: Request, res: Response, next: NextFunction): void {
   if (!onThisSite(req)) return next();
-  const name = String(req.params.file ?? "");
-  const files = kart3dManifest()?.files;
-  if (!files || !Object.hasOwn(files, name)) return next();
-  const file = files[name];
-  const film = file.type.startsWith("video/");
-  if (film && !isRfbForklaringsfilmEnabled()) return next();
-  // Asked one at a time: with both offered, Express picks the first the browser lists, which is gzip.
-  const encoding = file.br && req.acceptsEncodings("br") ? "br" : file.gz && req.acceptsEncodings("gzip") ? "gzip" : null;
-  res.setHeader("Content-Type", file.type);
-  if (file.br || file.gz) res.vary("Accept-Encoding");
-  if (encoding) res.setHeader("Content-Encoding", encoding);
-  const onDisk = encoding === "br" ? `${name}.br` : encoding === "gzip" ? `${name}.gz` : name;
-  res.sendFile(path.join(kart3dDir(), onDisk), {
-    acceptRanges: film, etag: false, lastModified: false, dotfiles: "allow",
-    cacheControl: true, maxAge: "365d", immutable: true,
-  }, (err) => {
-    if (err && !res.headersSent) {
-      for (const h of ["Content-Type", "Content-Encoding", "Cache-Control"]) res.removeHeader(h);
-      // A part outside the film. The player asks again from the start; a 404 would tell it the film is gone.
-      if (film && (err as { status?: number }).status === 416) { res.status(416).setHeader("Content-Range", `bytes */${file.bytes}`); res.end(); return; }
-      next();
-    }
-  });
+  sendKart3dFile(req, res, next, { films: isRfbForklaringsfilmEnabled() });
 }
 
 /** GET /kart3d/bakke/<version>/<square>: the ground close to a farm (services/rfb-terreng.ts). 204 where there is none. */

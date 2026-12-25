@@ -58481,3 +58481,22 @@ runSerial(async () => {
     failures.push("rfb-ai-surfaces: unexpected error: " + String(err?.message || err));
   }
 });
+
+// agentplatform.no's front page as a way into the three services (A2A dev-request
+// 2026-12-25-agentplatform-no-renovering): the lights on its map, the veil the
+// services' front pages start under for a visit from there, and the files it
+// serves. Loopback servers and a temp folder; no database.
+runSerial(async () => {
+  console.log("\n── agentplatform.no: the map and the way into the three services ──");
+  try {
+    const { runParaplyTests } = require("../src/services/paraply.test") as typeof import("../src/services/paraply.test");
+    const r = await runParaplyTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("paraply: " + f);
+    console.log(`  paraply: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("paraply: unexpected error: " + String(err?.message || err));
+  }
+});
