@@ -333,7 +333,7 @@ export async function runRfbApningstiderNormalisererTests(opts: { log?: boolean 
     assertEq(specDays(pages["per-periode"]!.no), [sd("Monday", "Tuesday", "Wednesday", "Thursday", "Friday")],
       "a period: an entry that holds only in a period has no JSON-LD (no validity dates); the year-round one does");
     {
-      const grid = hoursGrid(pages["rita-rekkevidde"]!.no) ?? "";
+      const grid = hoursGrid(atClock("2026-10-15T10:00:00Z", () => producer("rita-rekkevidde")).body) ?? "";
       assertTrue(/^<div class="hrs-day hrs-today">Mandag–Søndag<span class="hrs-open">/.test(grid) && grid.includes("<div class=\"hrs-time hrs-today\">00:00 – 24:00 (Døgnåpen selvbetjent)</div>"),
         "a today: a range that covers today is highlighted (main matched only \"mon\"…\"sun\" and the long names)");
       assertEq(specDays(pages["rita-rekkevidde"]!.no), [sd("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")],
@@ -366,6 +366,11 @@ export async function runRfbApningstiderNormalisererTests(opts: { log?: boolean 
       assertEq(at("per-periode", "2026-10-15T10:00:00Z"), ["Mandag–Fredag"],
         "a today: on a Thursday the year-round entry is highlighted, not the one that holds only in April");
       assertEq(at("stine-stengt", "2026-10-18T10:00:00Z"), ["Søndag"], "a today: a closed day is highlighted on its day (it is today, and closed)");
+      // 25 December 2026 is a Friday and 17 May 2027 a Monday; the week says nothing about them.
+      for (const holiday of ["2026-12-25T10:00:00Z", "2027-05-17T10:00:00Z"]) {
+        assertEq([at("hanne-timer", holiday), at("rita-rekkevidde", holiday)], [[], []], `a today: no row is highlighted on the public holiday ${holiday.slice(0, 10)}`);
+      }
+      assertEq(at("hanne-timer", "2026-12-30T10:00:00Z"), ["Tirsdag–Onsdag", "Mandag–Fredag"], "a today: ... and on Wednesday 30 December they are again");
     }
 
     // ══ (b) front page ═══════════════════════════════════════════════════
@@ -391,6 +396,10 @@ export async function runRfbApningstiderNormalisererTests(opts: { log?: boolean 
         assertEq(openLine("reko-testringen"), null, `b / ${lang} ${when}: only "Varierer" says nothing about the day, so no open-now line (main: "Stengt")`);
         assertEq(junk(r.body), [], `b / ${lang} ${when}: no junk text`);
       }
+    }
+    for (const lang of ["no", "en"] as const) {
+      const r = home(lang, "2026-12-25T11:00:00Z");
+      assertTrue(r.status === 200 && r.body.includes('class="pc pc-ultra"') && !/🕒|class="pc-(?:open-now|closed)"/.test(r.body), `b / ${lang} Christmas Day: the cards say neither open nor closed`);
     }
     {
       // isOpenNow at a fixed time: Kringler Gjestegård's hours (live 2026-10-17), Saturday 12:00 in Oslo.

@@ -80,7 +80,6 @@ import { placesDisplayPolicyEnabled } from "../services/places-display-policy";
 import { planDentalSearch, MAX_POSTSTED_IN, MAX_TERM_CHARS, type DentalSearchPlan, type DentalSearchTolkning } from "../services/dental-query-parser";
 import { capFreeText } from "../utils/free-text";
 import { normalizeOpeningHours, openingStatusAt, type OpeningHoursEntry } from "../utils/opening-hours";
-import { isNorwegianHolidayOrEve } from "../utils/norwegian-holidays";
 import { DENTAL_STATS_TTL_MS, getCachedDentalPoststeder, getDentalSearchGazetteer } from "../services/dental-search-gazetteer";
 // dev-request 2026-10-17-dental-d3-rettelser (D3d punkt 2, trinn 3): the
 // clinic page names its place in the official spelling, by the same lookup as
@@ -691,7 +690,7 @@ export function dentalOpenStatus(
   opening_hours: DentalAgent["opening_hours"],
   at: Date = new Date()
 ): { isOpen: boolean; row: number } | null {
-  if (!opening_hours || opening_hours.length === 0 || isNorwegianHolidayOrEve(at)) return null;
+  if (!opening_hours || opening_hours.length === 0) return null;
   const entries = dentalEntries(opening_hours);
   const status = openingStatusAt(entries.filter((e): e is OpeningHoursEntry => e !== null), at);
   if (!status) return null;

@@ -367,6 +367,17 @@ export async function runRfbSeoFeiltypedeKnowledgeFeltTests(opts: { log?: boolea
     }
     const producer = (slug: string, lang: "no" | "en" = "no") =>
       invoke(producerHandler, { params: { slug }, lang, ip: "127.0.0.1", headers: {}, get: () => undefined, query: {} });
+    /** Runs fn with `new Date()` and Date.now() at `iso`; Date with arguments is unchanged. */
+    const atClock = <T>(iso: string, fn: () => T): T => {
+      const RealDate = Date;
+      const fixed = RealDate.parse(iso);
+      class FixedDate extends RealDate {
+        constructor(...args: any[]) { super(...((args.length ? args : [fixed]) as [number])); }
+        static now(): number { return fixed; }
+      }
+      globalThis.Date = FixedDate as unknown as DateConstructor;
+      try { return fn(); } finally { globalThis.Date = RealDate; }
+    };
     const home = (lang: "no" | "en") =>
       invoke(homeHandler, { lang, query: {}, ip: "127.0.0.1", headers: {}, get: () => undefined });
     const localBusiness = (body: string): any => jsonLdBlocks(body).find((b) => b["@type"] === "LocalBusiness");
@@ -557,7 +568,8 @@ export async function runRfbSeoFeiltypedeKnowledgeFeltTests(opts: { log?: boolea
 
     // ══ (d) front page with wrong-typed claimed producers ════════════════
     for (const lang of ["no", "en"] as const) {
-      const r = home(lang);
+      // On an ordinary Thursday: the cards say nothing about being open on a public holiday.
+      const r = atClock("2026-10-15T10:00:00Z", () => home(lang));
       assertEq(r.status, 200, `d / ${lang}: 200 (main: 500 on a number in a featured producer's hours)`);
       const href = (slug: string) => `${lang === "en" ? "/en" : ""}/produsent/${slug}`;
       const card = (slug: string): string => new RegExp(`<a href="${href(slug)}" class="pc pc-ultra">([\\s\\S]*?)</a>`).exec(r.body)?.[1] ?? "";

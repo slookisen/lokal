@@ -301,11 +301,12 @@ export async function runRfbProfilV2Tests(opts: { log?: boolean } = {}): Promise
       ok(/class="pf-debio"[\s\S]{0,400}?Godkjent av Debio/.test(await html(PAGE)), "p9a: Debio's approval is on the page", (await html(PAGE)).match(/.{60}Debio.{60}/g)?.slice(0, 3));
       setEnv("RFB_DEBIO_REGISTER_SYNC", null);
       const { renderRfbProfilV2 } = require("./rfb-profil-v2") as typeof import("./rfb-profil-v2");
-      const bare = renderRfbProfilV2({
+      const bareInput: Parameters<typeof renderRfbProfilV2>[0] = {
         id: "x", name: 'A <b>"B"</b>', city: "", crumbs: [], addressLine: "", answer: "", description: null, badges: [], kinds: [], debioApprovalHtml: "", updated: null,
         actions: [{ href: "tel:1", text: "Ring" }], orderButtonHtml: '<a href="/handleliste?p=x" class="btn-p" data-order-cta="1">&#128722; Bestill</a>', contactHeading: "K", contactItems: [], noContact: "", vcardHref: "/v", source: "", disclaimer: "",
         products: null, hours: null, activity: null, parts: [{ heading: "Kundeanmeldelser", html: "<div>&#11088;&#11088; God ost</div>" }], ownerHtml: "", faqHtml: "", othersHtml: [], map: null, allKinds: [], searchButton: "Søk", groundUrl: null, scriptHtml: "",
-      });
+      };
+      const bare = renderRfbProfilV2(bareInput);
       ok(bare.includes('href="/handleliste?p=x"') && read(bare).includes("Bestill") && !/pf2-gull/.test(bare), "p9b: the order button comes first, and is the only gold one");
       ok(bare.includes("&#11088;&#11088; God ost"), "p9c: the stars of a review are not an ornament");
       ok(!bare.includes('<b>"B"') && read(bare).includes('A <b>"B"</b>'), "p9d: the name is text in the heading");
@@ -315,7 +316,11 @@ export async function runRfbProfilV2Tests(opts: { log?: boolean } = {}): Promise
       const { WEEKDAY_NAMES } = require("../utils/opening-hours") as typeof import("../utils/opening-hours");
       const day = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Oslo", weekday: "long" }).format(new Date());
       const name = WEEKDAY_NAMES.no[WEEKDAY_NAMES.en.indexOf(day as never)];
-      ok(new RegExp(`<div class="[^"]*pf2-idag"><dt>${name} <small>`).test(beside) && (beside.match(/pf2-idag"/g) ?? []).length === 1, "p9f: today is today's weekday in Norway", name);
+      const { isNorwegianHolidayOrEve } = require("../utils/norwegian-holidays") as typeof import("../utils/norwegian-holidays");
+      const marked = (beside.match(/pf2-idag"/g) ?? []).length;
+      ok(isNorwegianHolidayOrEve(new Date()) ? marked === 0 : marked === 1 && new RegExp(`<div class="[^"]*pf2-idag"><dt>${name} <small>`).test(beside), "p9f: today is today's weekday in Norway, and no day on a public holiday", name);
+      const week = (today: number | null): string => renderRfbProfilV2({ ...bareInput, hours: { heading: "Åpningstider", list: [{ days: [4], label: "fri", open: "10:00", close: "17:00" }], html: "", today, todayText: "I dag" } });
+      ok(/pf2-idag"><dt>Fredag <small>I dag<\/small>/.test(week(4)) && !/pf2-idag"|I dag/.test(week(null)) && read(week(null)).includes("10:00 – 17:00"), "p9f2: without a day for today the week is there, unmarked");
       const together = glued(beside).filter((g) => !/^.\|.$/u.test(g)); // the letters of the months stand close in the other look too
       ok(together.length === 0, "p9g: no two words run together for whoever reads only the text", together.slice(0, 6));
     }

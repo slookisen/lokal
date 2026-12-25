@@ -1,9 +1,10 @@
 /**
- * Norway's public holidays, and the three eves when most clinics keep other
+ * Norway's public holidays, and the three eves when most places keep other
  * hours than on an ordinary weekday (24 December, 31 December and Easter
  * Saturday). A weekly timetable («Friday 08:00–16:00») says nothing about
  * these days, so nothing may be claimed from it on them (A2A dev-request
- * 2026-12-25-finn-tannlege-porselen-ny-nettside, Daniel 2026-12-25).
+ * 2026-12-25-finn-tannlege-porselen-ny-nettside, Daniel 2026-12-25). Read by
+ * openingStatusAt() and weekdayOfTodaysHours() in opening-hours.ts.
  */
 
 const OSLO_DATE = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Oslo", year: "numeric", month: "2-digit", day: "2-digit" });
