@@ -32,6 +32,7 @@ const PARTS = {
   profil: { texts: texts.PROFIL_TEKST, list: "PROFIL_TEKST", flag: "RFB_PROFIL_V2_ENABLED" },
   liste: { texts: texts.LISTE_TEKST, list: "LISTE_TEKST", flag: "RFB_LISTER_V2_ENABLED" },
   side: { texts: texts.SIDE_TEKST, list: "SIDE_TEKST", flag: "RFB_SIDER_V2_ENABLED" },
+  veien: { texts: texts.VEIEN_TEKST, list: "VEIEN_TEKST", flag: "VEIEN_DIT_RFB_ENABLED" },
 } as const;
 
 /** Approved word for word, all 27 on 24 December 2026. */
@@ -66,7 +67,23 @@ const APPROVED: Record<string, string> = {
 };
 
 /** On the list, but not approved yet. */
-const WAITING: Record<string, string> = {};
+const WAITING: Record<string, string> = {
+  "veien.sporsmaal": "25fd5342d664e1a44077829fceef4a8824b0b73a30d51af60280a9dfa16f9802",
+  "veien.ja": "e5b6227b112b584855cdba93aa6474dbcaaf8e5399b0c2dfbdf2ceb0366cc971",
+  "veien.venter": "6ef41d3363c2dbcd9891539082ae06d853ecf00032a220bb3b9df00703aab6c1",
+  "veien.rute": "c1512c5cc55c9e66bbfec2c902e85479055eeee86a258dc360cbcf8cbb6de37a",
+  "veien.timer": "9779027c71456b4f7b3a48fa1c83352ba2780aec43c293070a369e129db9f519",
+  "veien.minutter": "b8b9f90dff4f16729624f2b43fcddd7d688c8ef5d30189e97624fa0099ca443c",
+  "veien.ferge": "ba4ef24c9a5213dbbcade920bfbfe5e41f4fca0527602c528f4b12908480bbd9",
+  "veien.omraade": "ca85d423259c5f64dc24df8868573c29beb3acf909e4ecb329b7993c113432b1",
+  "veien.omraadeNaer": "0dd1637dba4b20a2491554eb137e5ff0dfe3a34f68a088b4849bdb7386a6359b",
+  "veien.aapne": "fc7f9b89ff13235f6ea4bfd2189767ea654370c15c2adf7bb5b05038d12abd28",
+  "veien.uten": "96ca5602a13c20221f22ed52d36013475acf0322ebf24df6cc54d6140296456f",
+  "veien.ikke": "d6e34b1303e56774caa5469f993762b48552b08829455dadb71228b931ba76d9",
+  "veien.personvern": "85b59856b9f310f0e4342657a30033d1b1ec1f224b1233f23e9b0faf7bc38133",
+  "veien.personvernMottaker": "778d01cfbe8712bb0efcbb0aa62caac1a67ba332c8e8b43792e090559f9ae725",
+  "veien.personvernUtenfor": "5fd1709fc2bc750d45ea8f70051535f03f7959df88066c44f02d0965c3dd55be",
+};
 
 export function runRfbUndersiderTeksterTests(opts: { log?: boolean } = {}): TestSummary {
   const log = opts.log ?? true;

@@ -58425,6 +58425,23 @@ runSerial(async () => {
   }
 });
 
+// «Veien dit» on the profile, S3a (A2A dev-request 2026-12-25-veien-dit-kart-paa-profilene): the link, the panel, the
+// secret preview's two POST addresses, the count kept out of contact_clicks, and the privacy page. Own :memory: db.
+runSerial(async () => {
+  console.log("\n── «Veien dit» on the profile: the link, the panel and the count ──");
+  try {
+    const { runRfbVeienFeltTests } = require("../src/routes/rfb-veien-felt.test") as typeof import("../src/routes/rfb-veien-felt.test");
+    const r = await runRfbVeienFeltTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-veien-felt: " + f);
+    console.log(`  rfb-veien-felt: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-veien-felt: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // The pages with a list of producers in the new look (the same A2A dev-request, S4), behind RFB_LISTER_V2_ENABLED: off as
 // before, on with every producer and every fact in the HTML, in the same order. Own :memory: database and loopback
 // server; sets and restores the switches.

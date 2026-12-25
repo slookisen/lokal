@@ -213,6 +213,8 @@ interface RfbAgentSpec {
   city: string;
   lat: number;
   lng: number;
+  /** The position is the street address itself (agents.geo_precision 'address'): the profile gets a route in «Veien dit». Absent = unknown, as before. */
+  exact?: boolean;
   url?: string;
   orgNr?: string;
   /** Godkjent av Debio (agents.debio_verified = 1), i testmiljøet uten synk mot registeret. */
@@ -364,7 +366,7 @@ function seedRfb(db: BetterSqlite3.Database): void {
     },
     {
       // 7. Låst profil: kundekuraterte felt låst mot automatisk berikelse
-      n: 7, name: "Testgården Låst", city: "Kongsvinger", lat: 60.1906, lng: 11.9977,
+      n: 7, name: "Testgården Låst", city: "Kongsvinger", lat: 60.1906, lng: 11.9977, exact: true,
       categories: ["bakery"],
       about: "Oppdiktet gård der om-teksten og åpningstidene er låst av kundeservice.",
       curatedFields: {
@@ -376,7 +378,7 @@ function seedRfb(db: BetterSqlite3.Database): void {
       // 8. Eier uten «Verifisert»-merke: tok over med kode til gårdens kjente
       // gratis-e-postadresse (punkt 4 A). Merket venter på manuell vurdering
       // (admin claim-review-queue, «Manuell vurdering av merket»).
-      n: 8, name: "Testgården Gratispost", city: "Brumunddal", lat: 60.8810, lng: 10.9390,
+      n: 8, name: "Testgården Gratispost", city: "Brumunddal", lat: 60.8810, lng: 10.9390, exact: true,
       categories: ["eggs"],
       about: "Oppdiktet gård der eieren tok over med koden til en gratis e-postadresse, så merket «Verifisert» venter på vurdering.",
       owner: { name: "Gro Gratispost (test)", email: "gratispost@testgard-gratispost.invalid", claimedAt: baseMinus(2) },
@@ -409,6 +411,7 @@ function seedRfb(db: BetterSqlite3.Database): void {
       api_key: `testmiljo-agent-${a.n}`,
       lat: a.lat,
       lng: a.lng,
+      geo_precision: a.exact ? "address" : null,
       city: a.city,
       radius_km: 25,
       categories: a.categories,

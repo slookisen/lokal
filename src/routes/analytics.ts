@@ -29,6 +29,7 @@ import { getRetentionWindowDays } from "../services/traffic-stats-compute";
 import { compareGroups } from "../services/rfb-andel";
 import { isRfbSidemaalingEnabled, newPageShare, RFB_FOR_PRODUSENTER_V2_FLAG, RFB_FORSIDE_V3_FLAG } from "../services/rfb-nye-forsider-flags";
 import { summarizeReports } from "../services/rfb-sidemaaling";
+import { summarizeVeien } from "../services/rfb-veien-tall";
 import { getTrafficStatsSnapshot } from "../services/traffic-stats";
 import { adminTrafficYearBody } from "../services/traffic-year-compute";
 import { computeAiLookupBreakdown, type AiLookupBreakdown } from "../services/search-stats-compute";
@@ -488,6 +489,7 @@ router.get("/rfb-nye-forsider", (req: Request, res: Response) => {
     res.json({
       fra: from, til_og_med: day(1), brytere_naa: now,
       meldinger: summarizeReports(getDb(), from, to),
+      veien_dit: summarizeVeien(getDb(), from, to),
       grupper: share ? { andel: share, ...compareGroups(getDb(), share, from, to) } : null,
     });
   } catch (err) {

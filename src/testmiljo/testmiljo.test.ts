@@ -547,6 +547,7 @@ export async function runTestmiljoTests(opts: { log?: boolean; realFetch?: boole
         delete process.env.TESTMILJO;
         const off = await call("GET", "/testmiljo");
         const offPost = await call("POST", "/testmiljo/logg-inn", { site: "rfb", id: "rfb-1" });
+        assertEq((await call("GET", "/testmiljo/ruter/route/v1/driving/10,60;11,60")).status, 404, "r1b nor is there a road router");
         assertEq([off.status, offPost.status, issued.length], [404, 404, 0], "r1 outside the test environment every /testmiljo route is a 404 and no login is issued");
 
         enterTestmiljo(tmpDir);
@@ -555,6 +556,12 @@ export async function runTestmiljoTests(opts: { log?: boolean; realFetch?: boole
           (routerMod.createTestmiljoRouter(deps) as any).handle({ method: "GET", url: "/", headers: { host: "rettfrabonden.localhost:4310" }, socket: { remoteAddress: "10.0.0.9" } }, res, () => resolve({ status: 0, nexted: true }));
         });
         assertEq(remote, { status: 403, nexted: false }, "r2 a request that does not come from this machine is refused");
+        // The invented road router (road-router.ts), for «Veien dit» and /reise.
+        const ruter = "/testmiljo/ruter/route/v1/driving/";
+        const { hasFerry } = require("../services/veien-dit-service") as typeof import("../services/veien-dit-service");
+        const [land, ferry, wrong] = [await call("GET", `${ruter}10.752,59.914;11.9977,60.1906?steps=true`), await call("GET", `${ruter}10.752,59.914;10.939,60.881`), await call("GET", `${ruter}her;der`)];
+        const [byLand, byFerry] = [land, ferry].map((r) => JSON.parse(r.body).routes[0]);
+        assertEq([hasFerry(byLand), hasFerry(byFerry), Math.round(byLand.distance / 1000), byLand.geometry.coordinates.length, wrong.status], [false, true, 101, 41, 400], "r2b the invented router: a line, a distance, and a ferry to one of the two exact farms");
         const rebound = await call("GET", "/testmiljo", undefined, { Host: "rebound.attacker.example:4310" });
         const lookalike = await call("GET", "/testmiljo", undefined, { Host: "evil.opplevagent.localhost:4310" });
         const crossPost = await call("POST", "/testmiljo/logg-inn", { site: "rfb", id: "rfb-1" }, { "Sec-Fetch-Site": "cross-site" });

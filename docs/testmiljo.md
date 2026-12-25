@@ -180,6 +180,19 @@ med naboene på kartet og alt det samme innholdet under. Sett 0 for å se profil
 - Landskapet nær gårdene er en egen fil. Hent den én gang med `node scripts/kart3d/hent-terreng.js src/kart3d`.
   Uten den vises landet med grovere høyder.
 
+### «Veien dit» på profilen
+
+`VEIEN_DIT_RFB_ENABLED=1` står i `testmiljo.env`: på den nye profilsiden åpner «Veien dit» et felt som sier hva
+posisjonen brukes til. Nettleseren spør først når du trykker en gang til. Sett 0 for å se lenken som før.
+
+- Ruta er oppdiktet og kommer fra testmiljøet selv (`ROUTING_PROVIDER=osrm`, `src/testmiljo/road-router.ts`), også på `/reise`.
+- `/produsent/testgarden-last` har nøyaktig posisjon og får en rute uten ferge. `/produsent/testgarden-gratispost` får en med
+  ferge. De andre får omtrentlig avstand til stedet, når stedet er kjent uten oppslag på nettet.
+- Prøv også å si nei til posisjonen, og å slå av JavaScript: knappen til Google Maps virker begge deler.
+- Åpninger og klikk til Google Maps telles per dag og profil i `rfb_veien_dit_daily`, uten posisjon, og leses på
+  `/admin/analytics/rfb-nye-forsider` (`veien_dit`). De er ikke med i kontaktklikkene.
+- Tekstene ligger i `src/routes/rfb-undersider-tekster.ts` (`VEIEN_TEKST`) og godkjennes på samme måte som de andre.
+
 ### De nye listesidene
 
 `RFB_LISTER_V2_ENABLED=1` står i `testmiljo.env`: søket (`/sok`), stedene (`/hamar`, `/vestland`), salgskanalene
