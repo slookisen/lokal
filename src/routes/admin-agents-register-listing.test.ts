@@ -463,10 +463,10 @@ export async function runAdminAgentsRegisterListingTests(opts: { log?: boolean }
         if (fillWas === undefined) delete process.env.REGISTER_DUPLICATE_FILL_ENABLED; else process.env.REGISTER_DUPLICATE_FILL_ENABLED = fillWas;
       }
 
-      // R7: other sources are untouched: no lookup, «Oppdaget via …» as before.
+      // R7: other sources: no lookup, and no text of ours in place of a description.
       const ro = await register(base({ name: "Vanlig Kilde", url: "https://vanligkilde.no", org_nr: "900000001" }));
       eq([ro.status, lookedUp.length, (db.prepare("SELECT description FROM agents WHERE id = ?").get(ro.body.agent_id) as any)?.description],
-        [201, lookupsBeforeDup, "Oppdaget via lokal-agent-discovery"], "R7: another source → no lookup, default text as before");
+        [201, lookupsBeforeDup, ""], "R7: another source → no lookup, and an empty description instead of a note about the source");
       eq(Object.keys(ro.body).sort(), ["agent_id", "contact_email", "id", "message", "slug", "success"], "R7: response shape as before");
       eq(fetched.length, fetchesBefore + 1, "R: no listing page is fetched, apart from the one listing call above");
 

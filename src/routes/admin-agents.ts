@@ -479,7 +479,7 @@ router.get("/", (req: Request, res: Response) => {
 //     website. agents.url = "", and no e-mail or phone is stored, since
 //     without the business's own website there is no evidence for either.
 //     The response then has `registry_only: true`;
-//   - an omitted `description` becomes a plain sentence, not «Oppdaget via …».
+//   - an omitted `description` becomes a plain sentence, not an empty text.
 // Every other request without `url` is refused (400) as before.
 // ─── D3b: fill empty email/website on the existing profile on a duplicate ──
 // dev-request 2026-10-30-rfb-eierkrav-automatisk-vurdering-og-ettklikk, slice
@@ -1134,7 +1134,9 @@ router.post("/register", async (req: Request, res: Response) => {
       (description ?? "").trim() ||
       (profileRequest
         ? profileRequestDefaultDescription(String(name), String(city))
-        : source ? `Oppdaget via ${source}` : "Oppdaget via automatisk registrering");
+        // No text is an empty one (NOT NULL column): the source is kept as the tag
+        // source:<source>, and the jobs that fill empty texts then find the profile.
+        : "");
 
     // contact_email is A2A-protocol-required (NOT NULL) — historically a
     // placeholder, "updated when agent claims profile". When the caller

@@ -720,6 +720,13 @@ const INTERNAL_NOTE_SENTENCE_RULES: readonly RegExp[] = [
   /\bverifisering pågår\b/i,
   // "Kontakt(en) (er) ikke verifisert".
   /\bkontakt(?:en)?\s+(?:er\s+)?ikke verifisert\b/i,
+  // «Oppdaget via <routine or register>»: what /admin/agents/register wrote as
+  // the text of a new profile without one until 2026-12-25. 27 public profiles
+  // had it as their whole description that day, in the page's description, in
+  // search and in the answers to AI assistants.
+  // Known sources only (a routine's or a file's name, a register), so a
+  // producer's own «Oppdaget via Instagram …» stays.
+  /^oppdaget via (?:[a-z0-9]+(?:[-_][a-z0-9]+)+|(?:brreg|brønnøysund|debio|hanen|bondens marked|openstreetmap|osm)\b[^!?]{0,60}|discovery|automatisk registrering)[.!?]?$/i,
 ];
 
 /** True iff ONE sentence is an internal verification/pipeline note. */

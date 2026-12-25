@@ -172,6 +172,12 @@ export function runAdminAgentsContentQualityTests(opts: { log?: boolean } = {}):
       assertEq(isJunkDescription(NOTE_ONLY), true, "u-15: isJunkDescription reports a note-only value as junk (every display guard suppresses it)");
       assertEq(isJunkDescription(SIRDAL_WITH_NOTE), false, "u-16: …but NOT an appended note (the prose must survive; render sites strip instead)");
       assertEq(isJunkDescription(NORMAL_DESC), false, "u-17: normal description unchanged");
+
+      const sources = ["Oppdaget via hanen.no", "Oppdaget via lokal-agent-discovery", "Oppdaget via Brreg NACE-søk", "Oppdaget via brreg-nace-discovery", "Oppdaget via automatisk registrering"];
+      assertEq(sources.map((t) => [isJunkDescription(t), stripInternalNotes(t)]), sources.map(() => [true, ""]), "u-18: how we found a producer is not a description of it");
+      assertEq(stripInternalNotes(`Oppdaget via Brreg NACE-søk. ${NORMAL_DESC}`), NORMAL_DESC, "u-19: …and is taken off a text that follows it");
+      const prose = "Vi ble oppdaget via Bondens marked. Ble oppdaget via en venn og selger nå egg. Oppdaget via Instagram, og i dag leverandør til tre restauranter i Oslo.";
+      assertEq([hasInternalNote(prose), stripInternalNotes(prose)], [false, prose], "u-20: a producer's own sentence with the words stays");
     }
 
     // ─── Section S: internal-note sweep ───────────────────────────────────

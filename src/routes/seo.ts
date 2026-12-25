@@ -6769,8 +6769,21 @@ export function buildProducerPageTitle(
 }
 
 /**
- * Producer-page <meta name="description">. NB output is unchanged (still
- * built from the raw NB `safeDescription` via safeMetaDescription()). EN
+ * A producer's longer text as a page description: whole sentences up to about
+ * 200 characters, or the first sentence cut at a word when it alone is longer.
+ */
+export function aboutAsMetaDescription(about: string): string {
+  const text = about.replace(/\s+/g, " ").trim();
+  if (text.length <= 200) return text;
+  const head = text.slice(0, 200);
+  const end = Math.max(...[". ", "! ", "? "].map((m) => head.lastIndexOf(m)));
+  return end >= 60 ? head.slice(0, end + 1) : `${head.slice(0, head.lastIndexOf(" ")).replace(/[\s,;:–-]+$/, "")}…`;
+}
+
+/**
+ * Producer-page <meta name="description">. NB output is built from the raw NB
+ * `safeDescription` via safeMetaDescription(); the page passes the start of the
+ * longer text (aboutAsMetaDescription) for a profile without one. EN
  * output is built ENTIRELY from structured/templated fields — agentName,
  * cityName, primaryCategory, productCount — and never touches
  * safeDescription/rawDescription, so untranslated NB prose can never leak
@@ -8906,7 +8919,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
     const pageTitle = buildProducerPageTitle(agent.name, cityName, lang, updatedAtDate, new Date(), !inTitleTest(slugify(agent.name)) ? "" : titleFacts({
       hours: hoursList.length > 0 || hoursText !== "", address: hasStreetAddress(k.address), products: productsList.length >= 3, phone: isDisplayablePhone(k.phone),
     }));
-    const pageMetaDescription = buildProducerMetaDescription(agent.name, cityName, lang, safeDescription, primaryCategory, productsList.length);
+    const pageMetaDescription = buildProducerMetaDescription(agent.name, cityName, lang, safeDescription || aboutAsMetaDescription(safeAbout), primaryCategory, productsList.length);
 
     recordAiPageDelivery(req, res, "ai_page_profile", [agent.id]);
     recordAiProfileClick(req, res, agent.id);
