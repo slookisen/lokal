@@ -33,6 +33,7 @@ const fs = require("fs");
 const path = require("path");
 const ts = require("typescript");
 const esbuild = require("esbuild");
+const { buildBankpaa } = require("../src/bankpaa/build.js");
 const { buildKart3d } = require("../src/kart3d/build.js");
 
 const root = path.resolve(__dirname, "..");
@@ -101,6 +102,11 @@ fs.cpSync(path.join(src, "webmcp"), path.join(dist, "webmcp"), { recursive: true
 // The 3D map: packed here, so a copy an earlier run left in src/kart3d/ut never reaches the image.
 const map = buildKart3d(path.join(dist, "kart3d", "ut"));
 for (const page of ["forside", "produsenter", "profil", "liste", "side"]) if (!map.entries[page]) fail(`the 3D map has no file for the page «${page}»`);
+// Opplevagent's «Bank på» pages: the same. The pages name these files, so an image without them is not built.
+const door = buildBankpaa(path.join(dist, "bankpaa", "ut"));
+for (const page of ["forside", "produsenter", "eksempel", "profil"]) {
+  for (const file of [`js/${page}.js`, `css/${page}.css`]) if (!door.files[file]) fail(`«Bank på» has no ${file}`);
+}
 
 const REQUIRED = [
   "index.js",
@@ -115,6 +121,7 @@ const REQUIRED = [
   "webmcp/opplevagent-webmcp-sok.js",
   "kart3d/ut/manifest.json",
   "kart3d/terreng.json",
+  "bankpaa/ut/manifest.json",
   "services/offthread-stats-worker.js",
   "services/offsite-backup-worker.js",
   "services/offsite-backup-stream.js",

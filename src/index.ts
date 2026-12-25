@@ -154,6 +154,7 @@ import gardssalgClaimRoutes, { GARDSSALG_CLAIM_PATH_PREFIXES, gardssalgClaimHost
 import resendWebhookRoutes from "./routes/resend-webhook";
 import { createAgentplatformHostGate } from "./routes/agentplatform-site";
 import { rfbForhandsvisning } from "./middleware/rfb-forhandsvisning";
+import { opplevagentForhandsvisning } from "./middleware/opplevagent-forhandsvisning";
 import { googleConnectedAppsVerification } from "./routes/google-connected-apps";
 import adminAgentAuditRoutes from "./routes/admin-agent-audit";
 import adminVerifierReviewQueueRoutes from "./routes/admin-verifier-review-queue";
@@ -423,6 +424,7 @@ app.use(createAgentplatformHostGate());
 // the address of the link holds the key. RFB_FORHANDSVISNING_KEY unset
 // (default) → every request passes through untouched.
 app.use(rfbForhandsvisning);
+app.use(opplevagentForhandsvisning); // the same for opplevagent.no
 
 // Analytics middleware (before routes, after security)
 app.use(analyticsService.middleware());

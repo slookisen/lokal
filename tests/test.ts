@@ -58481,3 +58481,26 @@ runSerial(async () => {
     failures.push("rfb-ai-surfaces: unexpected error: " + String(err?.message || err));
   }
 });
+
+// Opplevagent's «Bank på» pages (A2A dev-request 2026-12-25-opplevagent-bank-
+// paa-forside-produsentside-og-besoksside): the words against the list the
+// owner reads, and the pages with their switches off and on: assistants get the
+// same answers, names are text, a real name never meets a picture of equipment.
+runSerial(async () => {
+  console.log("\n── Opplevagent «Bank på»: the texts and the pages ──");
+  for (const [label, run] of [
+    ["opplevagent-bankpaa-tekster", async () => (require("../src/routes/opplevagent-bankpaa-tekster.test") as typeof import("../src/routes/opplevagent-bankpaa-tekster.test")).runOpplevagentBankpaaTeksterTests({ log: false })],
+    ["opplevagent-bankpaa", async () => (require("../src/routes/opplevagent-bankpaa.test") as typeof import("../src/routes/opplevagent-bankpaa.test")).runOpplevagentBankpaaTests({ log: false })],
+  ] as const) {
+    try {
+      const r = await run();
+      passed += r.passed;
+      failed += r.failed;
+      for (const f of r.failures) failures.push(`${label}: ${f}`);
+      console.log(`  ${label}: ${r.passed} passed, ${r.failed} failed`);
+    } catch (err: any) {
+      failed++;
+      failures.push(`${label}: unexpected error: ` + String(err?.message || err));
+    }
+  }
+});
