@@ -49,6 +49,8 @@
  * Wired into tests/test.ts via runDentalPlacesVisningTests().
  */
 
+import { isNorwegianHolidayOrEve } from "../utils/norwegian-holidays";
+
 export interface TestSummary {
   passed: number;
   failed: number;
@@ -354,7 +356,8 @@ export async function runDentalPlacesVisningTests(opts: { log?: boolean } = {}):
           ok(card !== "" && !card.includes("tel:") && !card.includes("Åpent nå") && !card.includes("Stengt nå"), `W1 ${path} ${label}: the card has no phone and no open-now badge`);
         }
         const cardC = cardOf(html, C.navn);
-        ok(cardC.includes(`tel:${C.telefon}`) && /badge-(?:open|closed)/.test(cardC), `W2 ${path} C: the corroborated card keeps phone and open-now badge`);
+        // On a public holiday the hours claim nothing, so no card has the badge (dental-aapent-naa-oslo.test.ts, H).
+        ok(cardC.includes(`tel:${C.telefon}`) && /badge-(?:open|closed)/.test(cardC) === !isNorwegianHolidayOrEve(new Date()), `W2 ${path} C: the corroborated card keeps phone and open-now badge`);
         ok(cardOf(html, D.navn).includes("tel:22110044") && !/badge-(?:open|closed)/.test(cardOf(html, D.navn)), `W3 ${path} D: phone shown, hours marked wrong have no badge`);
       }
       const related = htmlC.slice(htmlC.indexOf("Flere tannleger i"));
