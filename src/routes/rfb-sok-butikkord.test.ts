@@ -67,6 +67,10 @@ const SEEDS: Seed[] = [
   seed("Gorines — Lillesand", [58.25, 8.38, "Lillesand"], "bakery", "Skolebrød"),
   seed("Slakter Frivold", [58.15, 8.0, "Kristiansand"], "meat", "Medisterkaker"),
   seed("Spikkeland Viltslakteri", [58.15, 8.0, "Kristiansand"], "meat", "Elgpølse"),
+  // A shop word few names have, with the place only in the town; and one that only ends a name
+  seed("Erdahl Kjøttforretning AS", [65.84, 13.19, "Mosjøen"], "meat", "Lammerull"),
+  seed("Øyfjellvilt", [65.84, 13.19, "Mosjøen"], "meat", "Elggryte"),
+  seed("Fjordslaktehuset AS", LARVIK, "meat", "Pinnekjøtt"),
   // A place and a product in one word, among others with that product there
   seed("Hamarhonning", HAMAR, "honey", "Sommerhonning"),
   seed("Vikingskipet Bigård", HAMAR, "honey", "Kløverhonning"),
@@ -163,6 +167,8 @@ export async function runRfbSokButikkordTests(opts: { log?: boolean } = {}): Pro
     }
     await everywhere("ostebutikk Oslo", ["Ostebutikken Deli", "Vålerenga Meieri"], "2i2: «ostebutikk» is only the start of a word in a name");
     same((await on.sok("slakteri Kristiansand"))[0], "Spikkeland Viltslakteri", "2i3: a big place is left out of the name search, which finds the shop near it");
+    same(await on.sok("kjøttforretning Mosjøen"), ["Erdahl Kjøttforretning AS"], "2i4: the name search finds the shop by a word few names have");
+    same((await on.sok("slaktehuset Larvik")).filter((n) => /slaktehuset|Svea/.test(n)).sort(), ["Fjordslaktehuset AS", "Sveahjort"], "2i5: a shop word that only ends a name makes no name search");
     // 3. The name, with the words together or apart
     const written: Record<string, string> = {
       "ttmeat": "TT Meat", "svea hjort": "Sveahjort", "bryggebakeren": "Brygge Bakeren — Hommersåk", "bryggebakeren hommersåk": "Brygge Bakeren — Hommersåk",
@@ -179,6 +185,10 @@ export async function runRfbSokButikkordTests(opts: { log?: boolean } = {}): Pro
     fixtures.db.prepare("UPDATE agents SET is_vetted = 0 WHERE name = 'TT Meat'").run();
     (marketplaceRegistry as any)._agentsCache = null;
     same([await on.sok("ttmeat"), await on.mcp("ttmeat")], [[], []], "3e: not vetted, not found");
+    // 3f. «slakteri» makes a name search by itself, also when no producer has it as a word of its own
+    fixtures.db.prepare("UPDATE agents SET is_vetted = 0 WHERE name = 'Jens Eide Slakteri'").run();
+    (marketplaceRegistry as any)._agentsCache = null;
+    same(await on.sok("Voss slakteri"), ["Voss Gardsslakteri"], "3f: «Voss slakteri», with «slakteri» only inside names");
     // 4. Not a name
     const generic = (w: string) => ["gårds", "gårdsmat", "mat", "fiske", "butikken", "fiskebutikken"].includes(w);
     const NAMES = ["Gårdsmat Hansen", "Fiskebutikken Nevlunghavn", "TT Meat", "Sætre Honning"];
