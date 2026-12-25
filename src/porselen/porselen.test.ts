@@ -76,6 +76,9 @@ export function runPorselenTests(opts: { log?: boolean } = {}): TestSummary {
     const { place, shotFor, matrix, project } = require("./kamera.js") as any;
     for (const [name, lat, lng] of [["Lindesnes", 57.98, 7.05], ["Vardø", 70.37, 31.1], ["Oslo", 59.91, 10.75], ["Halden", 59.12, 11.39]] as const) ok(place(lat, lng) !== null, `p4a: ${name} is on the map`);
     ok(place(78.22, 15.63) === null, "p4b: Longyearbyen is not");
+    const { onMap } = require("./felles.js") as any;
+    const spots = onMap([[59.91, 10.75], [78.22, 15.63], [59.33, 18.07], [59.91, 10.75]]);
+    ok(spots.length === 2 && spots[0].i === 0 && spots[1].i === 3 && spots[0].x !== spots[1].x, "p4e: a clinic off the map is left out, the others keep their numbers, and two on one spot lie side by side", spots);
     const room = { width: 600, height: 700, f: 875 }; // kart.js: the longer side × 1.25
     const inView = (shot: unknown, points: number[][]): number => { const cam = matrix(shot, { ...room, cx: 0, cy: 0 }); return points.filter((p) => { const [x, y] = project(cam, [p[0], p[1], 0], room.width, room.height); return x >= 0 && x <= room.width && y >= 0 && y <= room.height; }).length; };
     const town = Array.from({ length: 60 }, (_, i) => [1 + (i % 10) / 40, -4 + Math.floor(i / 10) / 40]);

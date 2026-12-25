@@ -1048,7 +1048,7 @@ export async function runClientIpShadowStoreTests(opts: { log?: boolean } = {}):
           'index.ts: app.use("/reise", generalLimiter);',
           'index.ts: app.use("/ut", generalLimiter);',
           "routes/dental-a2a.ts: router.use(dentalLimiter);",
-          'routes/dental-for-klinikker.ts: router.get(DENTAL_FOR_KLINIKKER_FINN_PATH, generalLimiter, page(true));',
+          'routes/dental-for-klinikker.ts: router.get(DENTAL_FOR_KLINIKKER_FINN_PATH, whenOn, generalLimiter, page(true));',
           'routes/dental-seo.ts: router.get("/sok", generalLimiter, (req: Request, res: Response) => {',
           'routes/dental-seo.ts: router.get("/ut/:surface/:id/:kind", generalLimiter, profileLinkRedirectHandler(["klinikk"]));',
           'routes/experiences-a2a.ts: router.use(jsonRpcLimiter);',

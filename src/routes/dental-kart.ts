@@ -12,6 +12,7 @@
  * Both say of a clinic only what its card on /sok says (clinicCardParts).
  */
 import { Router, type NextFunction, type Request, type Response } from "express";
+import { promisify } from "node:util";
 import zlib from "node:zlib";
 import { analyticsService, getVerticalFromHost } from "../services/analytics-service";
 import { isDentalKartEnabled } from "../services/dental-design-flags";
@@ -108,12 +109,20 @@ export function dentalKartSearch(req: Request, res: Response, next: NextFunction
 /** [lat, lng, approx, name, key, place, phone, badges as «class|label»]. */
 export type DentalKartNearRow = [...DentalKartPoint, string, string, string[]];
 
-let all: { until: number; json: Buffer; gzip: Buffer } | null = null;
+type AllPoints = { until: number; json: Buffer; gzip: Buffer };
+let all: AllPoints | null = null;
+let building: Promise<AllPoints> | null = null;
 
-function allPoints(): { json: Buffer; gzip: Buffer } {
-  if (all && Date.now() < all.until) return all;
+/** Built a page of rows at a time, so other visitors are answered in between, and once for everybody who waits. */
+function allPoints(): Promise<AllPoints> {
+  if (all && Date.now() < all.until) return Promise.resolve(all);
+  building ??= buildAllPoints().then((built) => (all = built)).finally(() => { building = null; });
+  return building;
+}
+
+async function buildAllPoints(): Promise<AllPoints> {
   const rows: DentalKartNearRow[] = [];
-  const step = 500; // what listPublicDentalAgents gives at most
+  const step = 200;
   for (let offset = 0; ; offset += step) {
     const page = listPublicDentalAgents({} as any, step, offset);
     for (const a of page) {
@@ -125,16 +134,16 @@ function allPoints(): { json: Buffer; gzip: Buffer } {
       rows.push([p.lat, p.lng, p.approx ? 1 : 0, c.name, keyOf(a), c.place, c.phone?.label ?? "", badges]);
     }
     if (page.length < step) break;
+    await new Promise((go) => setImmediate(go));
   }
   const json = Buffer.from(JSON.stringify(rows));
-  all = { until: Date.now() + DENTAL_MAP_POINTS_TTL_MS, json, gzip: zlib.gzipSync(json, { level: 6 }) };
-  return all;
+  return { until: Date.now() + DENTAL_MAP_POINTS_TTL_MS, json, gzip: await promisify(zlib.gzip)(json, { level: 6 }) };
 }
 
-export function dentalKartPoints(req: Request, res: Response, next: NextFunction): void {
+export async function dentalKartPoints(req: Request, res: Response, next: NextFunction): Promise<void> {
   if (!onThisSite(req)) return next();
   try {
-    const answer = allPoints();
+    const answer = await allPoints();
     res.setHeader("Content-Type", "application/json; charset=utf-8");
     res.setHeader("Cache-Control", "public, max-age=600");
     res.vary("Accept-Encoding");
@@ -149,6 +158,7 @@ export function dentalKartPoints(req: Request, res: Response, next: NextFunction
 /** Test-only: forget the built points. */
 export function __resetDentalKartPointsForTesting(): void {
   all = null;
+  building = null;
 }
 
 const router = Router();

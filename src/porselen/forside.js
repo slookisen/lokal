@@ -131,6 +131,7 @@ function leave() {
   hero.classList.remove("har-treff", "borte");
   field.value = "";
   note.textContent = "";
+  form.removeAttribute("aria-busy");
   if (map) { map.size(); map.home(); }
 }
 
@@ -175,6 +176,7 @@ async function search(what, { push = true } = {}) {
 let everyone = null;
 function near() {
   const mine = ++turn;
+  form.removeAttribute("aria-busy"); // a search it takes over from
   note.textContent = text.posisjon;
   navigator.geolocation.getCurrentPosition(async ({ coords }) => {
     try {

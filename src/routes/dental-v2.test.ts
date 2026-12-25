@@ -164,7 +164,8 @@ export async function runDentalV2Tests(opts: { log?: boolean } = {}): Promise<Te
     const before = new Map<string, { status: number; body: string }>();
     for (const p of [...pages, ...forAgents, "/finnes-ikke"]) before.set(p, await get(p));
     for (const p of pages) ok(before.get(p)!.status === 200 && !NEW_LOOK.test(before.get(p)!.body), `a1: ${p}: 200 as before, no trace of the new look`, before.get(p)!.status);
-    for (const p of ["/for-klinikker", `/porselen/${entries.side}`, "/api/kart/tannlege", "/api/kart/tannlege/sok?q=oslo"]) eq((await get(p)).status, 404, `a2: ${p} is a 404`);
+    for (const p of ["/for-klinikker", "/for-klinikker/finn", `/porselen/${entries.side}`, "/api/kart/tannlege", "/api/kart/tannlege/sok?q=oslo"]) eq((await get(p)).status, 404, `a2: ${p} is a 404`);
+    ok(!Object.keys((await get("/for-klinikker/finn")).headers).some((h) => h.startsWith("ratelimit")), "a2b: and does not count against the visitor's limit");
     set({ DENTAL_FOR_KLINIKKER_ENABLED: "1" });
     eq((await get("/for-klinikker")).status, 404, "a3: the page for clinics needs the new look on too");
     off();

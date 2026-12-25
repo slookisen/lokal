@@ -16,11 +16,14 @@ export function canLive() {
   } catch { return false; }
 }
 
-/** [lat, lng, …] → { x, y } on the map. Clinics on the very same spot are laid in a small spiral, so each can be seen and pressed. */
+/** [lat, lng, …] → { x, y } on the map. Clinics on the very same spot are laid in a small spiral, so each can be seen and pressed.
+ * One that is off the map (Svalbard, or a coordinate in another country) is left out; `i` is its number in `list`. */
 export function onMap(list) {
   const at = new Map();
-  return list.map(([lat, lng], i) => {
-    const [x, y] = place(lat, lng);
+  return list.flatMap(([lat, lng], i) => {
+    const on = place(lat, lng);
+    if (!on) return [];
+    const [x, y] = on;
     const key = `${lat},${lng}`;
     const n = at.get(key) ?? 0;
     at.set(key, n + 1);

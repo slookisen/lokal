@@ -4652,7 +4652,7 @@ registerDentalLandingRoutes(router, {
   baseUrl: DENTAL_BASE_URL,
   shell: dentalShell,
   clinicCard,
-  listPage: (parts) => (isDentalDesignV2Enabled() ? dentalV2ListPage(parts) : null),
+  listPage: (parts) => (isDentalDesignV2Enabled() ? dentalV2ListPage(parts()) : null),
   breadcrumbJsonLd,
   itemListJsonLd: dentalItemListJsonLd,
   paginationHtml,

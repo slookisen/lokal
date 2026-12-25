@@ -65,9 +65,10 @@ button,input,select,textarea{font:inherit;color:inherit}
   .meny[open]>summary i{border-color:transparent}
   .meny[open]>summary i::before{opacity:1;transform:rotate(45deg)}
   .meny[open]>summary i::after{opacity:1;transform:rotate(-45deg)}
-  .meny-ark{position:absolute;left:0;right:0;top:62px;background:var(--mint1);padding:6px var(--ramme) 26px;box-shadow:0 30px 40px -20px rgba(10,46,42,.35);border-top:1px solid var(--strek)}
+  .meny-ark{position:absolute;left:0;right:0;top:62px;background:var(--mint1);padding:6px var(--ramme) 26px;box-shadow:0 30px 40px -20px rgba(10,46,42,.35);border-top:1px solid var(--strek);max-height:calc(100dvh - 62px);overflow-y:auto;overscroll-behavior:contain}
   .meny-ark a{display:flex;align-items:center;min-height:58px;font-stretch:112%;font-weight:520;font-size:1.4rem;letter-spacing:-.02em;text-decoration:none;border-bottom:1px solid var(--strek)}
 }
+@media(max-width:899px) and (max-height:500px){.meny-ark{display:grid;grid-template-columns:1fr 1fr;gap:0 32px}.meny-ark a{min-height:52px;font-size:1.2rem}}
 
 /* WHAT EVERY PAGE HAS HAD */
 .container{width:100%;max-width:1180px;margin:0 auto;padding:0 var(--ramme)}
@@ -121,7 +122,7 @@ a.spec-tag:hover,.spec-chip:hover{box-shadow:inset 0 0 0 1.5px var(--blekk);back
 .akutt-banner a{color:var(--akutt-fg);font-weight:600}
 .akutt-banner.emergency-notice{border-left:0!important;margin-bottom:22px}
 .content-page{max-width:820px;margin:0 auto;padding:clamp(36px,6vw,80px) var(--ramme) 90px}
-.content-page h1{font-size:clamp(2.2rem,5vw,3.7rem);line-height:1.02;margin-bottom:26px}
+.content-page h1{font-size:clamp(min(2.2rem,8.9vw),5vw,3.7rem);line-height:1.02;margin-bottom:26px}
 .content-page h2{font-size:clamp(1.4rem,2.4vw,1.8rem);margin:46px 0 12px}
 .content-page h3{font-size:1.16rem;margin:26px 0 8px}
 .content-page p,.content-page li{color:var(--g700);margin-bottom:12px;max-width:68ch}
@@ -216,6 +217,7 @@ input[type=text],input[type=email],input[type=search],textarea,select{background
 .bunn-in{max-width:1440px;margin:0 auto;padding:clamp(44px,6vw,84px) var(--ramme) 44px}
 .bunn-spalter{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:36px 48px}
 @media(max-width:560px){.bunn-spalter{grid-template-columns:1fr 1fr;gap:34px 22px}.bunn-spalter a{padding:4px 0;line-height:1.3}}
+@media(max-width:359px){.bunn-spalter{grid-template-columns:1fr}}
 .bunn h2{color:#fff;font-size:1.2rem;margin-bottom:10px}
 .bunn-spalter a{display:flex;align-items:center;min-height:40px;text-decoration:none}
 .bunn-spalter a:hover{text-decoration:underline}

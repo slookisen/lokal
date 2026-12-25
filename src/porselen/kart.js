@@ -281,6 +281,7 @@ export async function mountMap(canvas, { frame, kind = "bred", light = false, ca
     const ask = () => { if (!gl.isContextLost() && gl.clientWaitSync(first, 0, 0) === gl.TIMEOUT_EXPIRED) setTimeout(ask, 16); else done(); };
     ask();
   });
+  if (stopped || gl.isContextLost()) throw new Error("porselen: the graphics card let go");
   gl.deleteSync(first);
 
   const travel = (to, long, lift) => new Promise((done) => {
@@ -308,7 +309,7 @@ export async function mountMap(canvas, { frame, kind = "bred", light = false, ca
       const near = shot.r < 9 && way > 1.2;
       return travel(to, clamp(1.1 + way * 0.09, 1.1, 1.9), near ? 0.5 : 0);
     },
-    /** Lets `found` ({ x, y, … }) fall on the land as drops; the rest of the gold steps back. */
+    /** Lets `found` ({ x, y, i }, `i` its number in the caller's list) fall on the land as drops; the rest of the gold steps back. */
     drop(found, after = 0) {
       drops = found.slice(0, MOST_DROPS).map((d) => ({ ...d, z: ground.heightAt(d.x, d.y) }));
       const mid = drops.reduce((m, d) => [m[0] + d.x / drops.length, m[1] + d.y / drops.length], [0, 0]);
@@ -327,15 +328,15 @@ export async function mountMap(canvas, { frame, kind = "bred", light = false, ca
       inlayTo = drops.length ? 0 : 1;
       wake();
     },
-    mark(i) { if (marked !== i) { marked = i; wake(); } },
+    mark(i) { const n = drops.findIndex((d) => d.i === i); if (marked !== n) { marked = n; wake(); } },
     /** The drop nearest a point on the canvas (CSS pixels), within `reach` pixels: its number, or -1. */
     dropAt(x, y, reach) {
       const view = matrix(shot, { width, height, ...lens });
       let best = -1, least = reach;
       drops.forEach((d, i) => { const [px, py] = project(view, [d.x, d.y, d.z + 0.01], width, height); const far = Math.hypot(px - x, py - y); if (far < least) { least = far; best = i; } });
-      return best;
+      return best < 0 ? -1 : drops[best].i;
     },
-    dropPlace(i) { const d = drops[i]; if (!d) return null; return project(matrix(shot, { width, height, ...lens }), [d.x, d.y, d.z + 0.03], width, height); },
+    dropPlace(i) { const d = drops.find((x) => x.i === i); if (!d) return null; return project(matrix(shot, { width, height, ...lens }), [d.x, d.y, d.z + 0.03], width, height); },
   };
 }
 export { place };

@@ -12,7 +12,7 @@
  *  ?klinikk=<name>   the public clinics the store's own search finds
  *  ?id=<id>          one of them in the mirror
  */
-import type { NextFunction, Request, Response, Router } from "express";
+import type { NextFunction, Request, RequestHandler, Response, Router } from "express";
 import { generalLimiter } from "../middleware/security";
 import { isDentalForKlinikkerEnabled } from "../services/dental-design-flags";
 import { porselenUrl } from "../services/dental-porselen-filer";
@@ -193,5 +193,6 @@ export function registerDentalForKlinikker(router: Router, deps: ForKlinikkerDep
   };
   // The page itself may be indexed and is never limited; its search is an unbounded query space, as /sok.
   router.get(DENTAL_FOR_KLINIKKER_PATH, page(false));
-  router.get(DENTAL_FOR_KLINIKKER_FINN_PATH, generalLimiter, page(true));
+  const whenOn: RequestHandler = (_req, _res, next) => (isDentalForKlinikkerEnabled() ? next() : next("route")); // off: the 404 is not counted
+  router.get(DENTAL_FOR_KLINIKKER_FINN_PATH, whenOn, generalLimiter, page(true));
 }

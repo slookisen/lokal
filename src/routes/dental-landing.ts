@@ -74,7 +74,7 @@ export interface DentalLandingDeps {
   shell(content: string, opts: { title: string; description: string; canonical: string; jsonLd: object[] }): string;
   clinicCard(row: DentalAgentRow): string;
   /** The page in the new look, or null while it is off (dental-v2.ts). */
-  listPage?(parts: ListPageParts): string | null;
+  listPage?(parts: () => ListPageParts): string | null;
   breadcrumbJsonLd(items: Array<{ name: string; url: string }>): object;
   itemListJsonLd(name: string, url: string, agents: DentalAgentRow[], offset: number): object;
   paginationHtml(page: number, totalPages: number, baseUrl: string): string;
@@ -201,7 +201,7 @@ export function registerDentalLandingRoutes(router: Router, deps: DentalLandingD
     // Intro, table and FAQ on page 1 only, and only while list and aggregate agree.
     const showLanding = page === 1 && consistent;
 
-    const html = deps.listPage?.({
+    const html = deps.listPage?.(() => ({
       crumbs: [[`Alle tannleger i ${place.name}`, place.path]],
       h1: heading,
       count: consistent ? `${total.toLocaleString("nb")} klinikker registrert` : "",
@@ -210,7 +210,7 @@ export function registerDentalLandingRoutes(router: Router, deps: DentalLandingD
       cards: agents.map((a) => deps.clinicCard(a)).join(""),
       listLabel: heading,
       after: deps.paginationHtml(page, totalPages, basePath) + (showLanding ? landing.faqHtml : ""),
-    }) ?? `
+    })) ?? `
 <main>
   <div class="profile-header">
     <div class="container">
