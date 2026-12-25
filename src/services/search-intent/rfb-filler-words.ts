@@ -139,6 +139,25 @@ export const QUALIFIER_WORDS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Words for what every producer here is or sells: a farm shop, local food
+ * (A2A dev-request 2026-12-25-rfb-sok-gardsbutikk-og-lokalmat-med-sted). Next
+ * to a place they ask for the producers there, as «mat i Hamar» does. Read as
+ * a producer name, «gårdsbutikk Hamar» gave the farms with «gårdsbutikk» in
+ * their name, the nearest in Drøbak, and «lokalmat Bergen» gave «Stana
+ * Lokalmat» in Ullensvang (live 2026-12-24). A word beside them that a
+ * producer name holds still makes a name search («Viker Gårdsutsalg»).
+ * Not here: «gårdssalg», which is the sale of drinks (the drink category).
+ * Lower case; bokmål, nynorsk and spellings without «å».
+ */
+export const FARM_SHOP_WORDS: ReadonlySet<string> = new Set([
+  "gårdsbutikk", "gårdsbutikken", "gårdsbutikker", "gardsbutikk", "gardsbutikken", "gardsbutikker", "gardsbutikkar",
+  "gårdsutsalg", "gårdsutsalget", "gardsutsalg", "gardsutsalget",
+]);
+export const LOCAL_FOOD_WORDS: ReadonlySet<string> = new Set([
+  ...FARM_SHOP_WORDS, "lokalmat", "lokalmaten", "lokalmatbutikk", "lokalmatbutikker", "gårdsmat", "gardsmat",
+]);
+
+/**
  * Slice I-W4: common question words the lists above lack, the nynorsk forms
  * (the shared list has «kva», «kor» and «korleis»). None is a place in the
  * repo's place data. Only the place reading uses them (FILLER_WORDS): the

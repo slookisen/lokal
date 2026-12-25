@@ -586,7 +586,7 @@ export const RANKING_CODE_DOCUMENTED = {
     "trust-score-service.ts communitySignal()": "d494f152d0065ea0",
     "experience-store.ts searchGardssalgProviders(), from the query to the end": "6ac80f56990bbe8c",
     "experiences-seo.ts renderBoostedResultsHtml()": "c60c9241be6b28e1",
-    "marketplace-registry.ts discover()": "a51b18430dbd4b05",
+    "marketplace-registry.ts discover()": "2ba87e7618f01113",
     "marketplace-registry.ts getActiveAgents()": "13caba68acd50f95",
     "catalog-offers.ts findOffers()": "7c6a316f07eaddc3",
   },
