@@ -651,7 +651,7 @@ export const RANKING_CODE_DOCUMENTED = {
   billingTableMentions: { "database/init.ts": 9, "services/billing-provider.ts": 4, "services/billing-service.ts": 14 } as Record<string, number>,
   /** Fifth review: in the handlers that build a list from getActiveAgents(), the lines that filter or cut it, by fingerprint (c-18d). */
   listHandlerCuts: [
-    "routes/seo.ts: router.get(\"/:city\"): ffbb6edaa95c83eb",
+    "routes/seo.ts: router.get(\"/:city\"): 5a606f0065445478",
     "routes/marketplace.ts: router.get(\"/agents\"): 5810d7ad232bc245",
   ],
   /** The routes behind the offers search and the shopping list: every sort and ORDER BY in them. */

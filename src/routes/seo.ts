@@ -123,9 +123,25 @@ import {
   collectMatLandingCombos,
   buildMatLandingAnswerFirst,
   buildMatLandingFaqJsonLd,
+  matCategoriesOf,
+  matCategoryWord,
+  matNationalPath,
+  MAT_CATEGORIES,
+  MAT_NATIONAL_MAX_ROWS,
+  type MatCategory,
   type MatLandingCombo,
   type MatLandingChannels,
 } from "../services/rfb-mat-landing";
+import {
+  buildPlaceEntries,
+  fylkePlaces,
+  isRfbPlaceLinksEnabled,
+  nearbyPlaces,
+  placesInFylke,
+  sameGoodsElsewhere,
+  type GoodsAtPlace,
+  type PlaceEntry,
+} from "../services/rfb-place-links";
 import {
   normalizeOpeningHours,
   parseOpeningHoursText,
@@ -351,11 +367,21 @@ const CATEGORY_MAP: Record<string, { name: string; en: string; sv: string; emoji
 const CATEGORY_BADGE_LABELS_ONLY: Record<string, string> = {
   bakery: "Bakeri", beverages: "Drikke", preserves: "Syltetøy", other: "Annet",
 };
+// Display only, and not in CATEGORY_NAME_TO_KEY below: a product named «Ost»,
+// «Kaffe» or «Sopp» is a product, not a category word (isCategoryWord()
+// decides what the cart and the offers take for a product).
+const CATEGORY_DISPLAY_LABELS: Record<string, string> = {
+  reko: "REKO-ring", market: "Marked", "farm-shop": "Gårdsbutikk", "farm-pickup": "Henting på gården",
+  grain: "Korn", seafood: "Sjømat", cheese: "Ost", mushrooms: "Sopp", coffee: "Kaffe", chocolate: "Sjokolade", cakes: "Kaker", beer: "Øl",
+};
 const CATEGORY_BADGE_LABELS_EN: Record<string, string> = {
   bakery: "Bakery", beverages: "Beverages", preserves: "Preserves", other: "Other",
+  reko: "REKO ring", "farm-shop": "Farm shop", "farm-pickup": "Farm pickup",
 };
 const CATEGORY_BADGE_LABELS_SV: Record<string, string> = {
   bakery: "Bageri", beverages: "Dryck", preserves: "Sylt", other: "Annat",
+  reko: "REKO-ring", market: "Marknad", "farm-shop": "Gårdsbutik", "farm-pickup": "Hämtning på gården",
+  grain: "Spannmål", seafood: "Fisk och skaldjur", cheese: "Ost", mushrooms: "Svamp", coffee: "Kaffe", chocolate: "Choklad", cakes: "Kakor", beer: "Öl",
 };
 
 /**
@@ -575,7 +601,7 @@ function buildSalgskanalHomeSection(
 
 // Exported for unit tests (translation-completeness sweep).
 export function formatCat(cat: string): string {
-  return own(CATEGORY_MAP, cat)?.name || own(CATEGORY_BADGE_LABELS_ONLY, cat) || cat;
+  return own(CATEGORY_MAP, cat)?.name || own(CATEGORY_BADGE_LABELS_ONLY, cat) || own(CATEGORY_DISPLAY_LABELS, cat) || cat;
 }
 // English category display label — sibling to formatCat() above, which
 // returns a NORWEGIAN label via CATEGORY_MAP. Category keys themselves
@@ -4992,6 +5018,9 @@ router.get("/kategori", (req: Request, res: Response) => {
       })),
     };
 
+    const links = lang === "no"
+      ? pageLinks((i) => linkBlock("Varer", nationalLinks(i)) + linkBlock("Fylker", fylkePlaces(i.places).map(placeLink)))
+      : "";
     const newLook = isRfbListerV2Enabled() && lang === "no";
     const content = newLook ? renderRfbListeV2({
       ...listPageWords(),
@@ -5004,6 +5033,7 @@ router.get("/kategori", (req: Request, res: Response) => {
         const n = counts[slug] || 0;
         return `<li><a href="${localizedPath("/kategori/" + slug, lang)}"><b>${escapeHtml(SALGSKANAL_CATEGORY_NAMES[slug])}</b> <span>${escapeHtml(SALGSKANAL_DISPLAY[slug].introNo)}</span> <small>${n} produsent${n === 1 ? "" : "er"}</small></a></li>`;
       }).join("")}</ul>`,
+      afterHtml: links,
     }) : `
     <section class="sk-hero">
       <div class="container">
@@ -5011,13 +5041,13 @@ router.get("/kategori", (req: Request, res: Response) => {
         <p>${escapeHtml(lede)}</p>
       </div>
     </section>
-    <div class="sk-index-grid">${cards}</div>`;
+    <div class="sk-index-grid">${cards}</div>${links}`;
 
     void byCategory; // members not needed on the index page
     res.send(shell(title, desc, content, {
       canonical: BASE_URL + localizedPath("/kategori", lang),
       jsonLd,
-      extraCss: newLook ? rfbListerV2Css() : SALGSKANAL_CSS,
+      extraCss: (newLook ? rfbListerV2Css() : SALGSKANAL_CSS) + (links ? pageLinksCss(newLook) : ""),
       lang,
       pathForAlternate: "/kategori",
       ...(newLook ? { preloads: nyeForsiderPreloads() } : {}),
@@ -5203,16 +5233,156 @@ function matLandingGatedCombos(opts: {
     placeSlugsOf: (a: any) => placeSlugsForCity(a.city || a.location?.city || "", a.location),
     only: opts.only,
   });
-  const candidateIds = new Set<string>();
-  for (const c of combos.values()) for (const a of c.producers) candidateIds.add(a.id);
-  const known = (opts.knowledgeIds ?? matLandingKnowledgeIds)([...candidateIds]);
+  const candidates = new Set<any>();
+  for (const c of combos.values()) for (const a of c.producers) candidates.add(a);
+  const listable = matLandingListable([...candidates], opts.knowledgeIds);
   const out: MatLandingCombo<any>[] = [];
   for (const c of combos.values()) {
-    const producers = c.producers.filter((a: any) => known.has(a.id) || !!(a.claimed_by_user_id ?? a.claimed_by));
+    const producers = c.producers.filter((a: any) => listable.has(a.id));
     if (isMatLandingComboIndexable(producers.length)) out.push({ ...c, producers });
   }
   return out.sort((x, y) => matLandingPath(x.category.slug, x.placeSlug).localeCompare(matLandingPath(y.category.slug, y.placeSlug)));
 }
+
+/** The ids among `agents` with a producer page in the sitemap: a knowledge row or a claim (WO-17). */
+function matLandingListable(agents: readonly any[], knowledgeIds = matLandingKnowledgeIds): Set<string> {
+  const known = knowledgeIds(agents.map((a) => a.id));
+  return new Set(agents.filter((a) => known.has(a.id) || !!(a.claimed_by_user_id ?? a.claimed_by)).map((a) => a.id));
+}
+
+/**
+ * The gate for /mat/<kategori>, the same goods in the whole country: the same producers and the
+ * same threshold as the place pages, in the order of every list without a search
+ * (getActiveAgents(), described on «Slik rangerer vi»).
+ */
+function matNationalGated(opts: {
+  only?: string;
+  knowledgeIds?: (ids: readonly string[]) => Set<string>;
+} = {}): Array<{ category: MatCategory; producers: any[] }> {
+  const byCategory = new Map<MatCategory, any[]>();
+  for (const a of matLandingBaseAgents()) {
+    for (const cat of matCategoriesOf(a.categories)) {
+      if (opts.only && cat.slug !== opts.only) continue;
+      if (!byCategory.has(cat)) byCategory.set(cat, []);
+      byCategory.get(cat)!.push(a);
+    }
+  }
+  const listable = matLandingListable([...new Set([...byCategory.values()].flat())], opts.knowledgeIds);
+  return MAT_CATEGORIES.map((category) => ({
+    category,
+    producers: (byCategory.get(category) ?? []).filter((a) => listable.has(a.id)),
+  })).filter((c) => isMatLandingComboIndexable(c.producers.length));
+}
+
+// ─── Links between the place pages and the /mat pages ───────────────────────
+// A2A dev-request 2026-12-24-rfb-internlenker-og-landssider-per-vare. Which
+// pages to link to is decided in services/rfb-place-links.ts; here are the
+// producers behind it, and the blocks. Norwegian pages only, as the /mat pages.
+
+interface PlaceLinkIndex {
+  places: Map<string, PlaceEntry>;
+  goods: GoodsAtPlace[];
+  national: Array<{ category: MatCategory; producers: number }>;
+}
+
+/** One index for all pages, rebuilt at most this often: a new page is linked to within that time. */
+const PLACE_LINK_INDEX_TTL_MS = 10 * 60 * 1000;
+let placeLinkIndexCache: { db: unknown; at: number; index: PlaceLinkIndex } | null = null;
+
+export function __resetPlaceLinkIndexForTesting(): void {
+  placeLinkIndexCache = null;
+}
+
+function placeLinkIndex(): PlaceLinkIndex {
+  const db = getDb();
+  if (placeLinkIndexCache && placeLinkIndexCache.db === db && Date.now() - placeLinkIndexCache.at < PLACE_LINK_INDEX_TTL_MS) {
+    return placeLinkIndexCache.index;
+  }
+  const city = (a: any): string => a.city || a.location?.city || "";
+  const mat = isRfbMatLandingEnabled();
+  const index: PlaceLinkIndex = {
+    places: buildPlaceEntries(marketplaceRegistry.getActiveAgents() as any[], {
+      city,
+      coord: (a) => a.location,
+      slugsOf: (a) => placeSlugsForCity(city(a), a.location),
+      fylkeOf: fylkeForPlaceSlug,
+    }),
+    goods: mat ? matLandingGatedCombos().map((c) => ({ category: c.category, placeSlug: c.placeSlug, producers: c.producers.length })) : [],
+    national: mat ? matNationalGated().map((c) => ({ category: c.category, producers: c.producers.length })) : [],
+  };
+  placeLinkIndexCache = { db, at: Date.now(), index };
+  return index;
+}
+
+interface PageLink { href: string; text: string; producers: number }
+
+const placeLink = (p: PlaceEntry): PageLink => ({ href: `/${p.slug}`, text: p.name, producers: p.producers });
+
+function linkBlock(headingHtml: string, links: readonly PageLink[]): string {
+  if (links.length === 0) return "";
+  return `<section class="rl"><h2>${headingHtml}</h2><ul>${links
+    .map((l) => `<li><a href="${escapeHtml(l.href)}">${escapeHtml(l.text)} <small>${l.producers}</small></a></li>`)
+    .join("")}</ul></section>`;
+}
+
+/** A page without its links is better than no page: a failed index prints nothing. */
+function pageLinks(build: (i: PlaceLinkIndex) => string): string {
+  if (!isRfbPlaceLinksEnabled()) return "";
+  try {
+    return build(placeLinkIndex());
+  } catch (e) {
+    console.error("[seo links] failed:", e);
+    return "";
+  }
+}
+
+const goodsAt = (i: PlaceLinkIndex, placeSlug: string, notCategory?: string): PageLink[] =>
+  i.goods
+    .filter((g) => g.placeSlug === placeSlug && g.category.slug !== notCategory)
+    .map((g) => ({ href: matLandingPath(g.category.slug, placeSlug), text: g.category.label, producers: g.producers }));
+
+/** /<sted>: the goods found there, and the places in the fylke or around the place. */
+function placePageLinks(placeSlug: string, placeName: string): string {
+  return pageLinks((i) => {
+    const here = `<span translate="no">${escapeHtml(placeName)}</span>`;
+    const place = i.places.get(placeSlug);
+    const parent = place?.parent ? i.places.get(place.parent) : undefined;
+    const around = place?.fylke
+      ? linkBlock(`Steder i ${here}`, placesInFylke(i.places, placeSlug).map(placeLink))
+      : linkBlock("Steder i nærheten", [...(parent ? [parent] : []), ...nearbyPlaces(i.places, placeSlug)].map(placeLink));
+    return linkBlock(`Varer i ${here}`, goodsAt(i, placeSlug)) + around;
+  });
+}
+
+/** /mat/<vare>/<sted>: other goods there, and the same goods elsewhere. */
+function goodsPageLinks(category: MatCategory, placeSlug: string, placeName: string): string {
+  return pageLinks((i) => {
+    const at = (p: PlaceEntry): PageLink => ({
+      href: matLandingPath(category.slug, p.slug),
+      text: p.name,
+      producers: i.goods.find((g) => g.category.slug === category.slug && g.placeSlug === p.slug)!.producers,
+    });
+    const national = i.national.find((c) => c.category.slug === category.slug);
+    return linkBlock(`Andre varer i <span translate="no">${escapeHtml(placeName)}</span>`, goodsAt(i, placeSlug, category.slug)) +
+      linkBlock(`${escapeHtml(category.label)} andre steder`, [
+        ...(national ? [{ href: matNationalPath(category.slug), text: "Hele Norge", producers: national.producers }] : []),
+        ...sameGoodsElsewhere(i.places, i.goods, category.slug, placeSlug).map(at),
+      ]);
+  });
+}
+
+const nationalLinks = (i: PlaceLinkIndex, notCategory?: string): PageLink[] =>
+  i.national
+    .filter((c) => c.category.slug !== notCategory)
+    .map((c) => ({ href: matNationalPath(c.category.slug), text: c.category.label, producers: c.producers }));
+
+/** The new list pages have a column for the text; on the older ones the block sets its own width. */
+const pageLinksCss = (inColumn: boolean): string => `${inColumn ? "" : `
+  .rl { max-width: 1100px; margin: 0 auto; padding: 0 24px 24px; }`}
+  .rl h2 { margin: 0 0 12px; } .rl ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 170px), 1fr)); gap: 0 20px; margin: 0; padding: 0; list-style: none; }
+  .rl a { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 46px; border-top: 1px solid #d9d8c6; color: #2D5016; font-weight: 600; text-decoration: none; } .rl a:hover { text-decoration: underline; text-underline-offset: 4px; }
+  .rl small { font-size: 15px; font-weight: 500; color: #46553e; }
+`;
 
 /** Pickup/delivery channel counts for the listed producers (agent_salgskanal), one query; zeros on a failed read. */
 function matLandingChannels(ids: readonly string[]): MatLandingChannels {
@@ -5239,6 +5409,109 @@ const MAT_LANDING_CSS = `
   .mat-more { max-width: 1100px; margin: 0 auto; padding: 0 24px 24px; font-size: 0.95rem; }
   .mat-more a { color: var(--green-700); }
 `;
+
+// GET /mat/:kategori — the same goods in the whole country (A2A dev-request
+// 2026-12-24-rfb-internlenker-og-landssider-per-vare): the page over the place
+// pages, built from the same texts, with a link to each fylke that has them.
+router.get("/mat/:kategori", (req: Request, res: Response, next: any) => {
+  if (!isRfbMatLandingEnabled() || (req.lang || "no") !== "no") return next();
+  const lang: Lang = "no";
+  const rawCat = String(req.params.kategori || "");
+  const catSlug = rawCat.toLowerCase();
+  const category = matCategoryBySlug(catSlug);
+  if (!category) return next();
+  try {
+    const producers = matNationalGated({ only: catSlug })[0]?.producers;
+    if (!producers) return next();
+    const path = matNationalPath(catSlug);
+    if (rawCat !== catSlug) return res.redirect(301, path);
+
+    const n = producers.length;
+    const shown = producers.slice(0, MAT_NATIONAL_MAX_ROWS);
+    const producerNames = producers.map((a: any) => String(a.name || ""));
+    const channels = matLandingChannels(producers.map((a: any) => a.id));
+    const placeName = "Norge";
+    const url = BASE_URL + path;
+    const answerFirst = buildMatLandingAnswerFirst({ category, placeName, producerNames, channels }) ?? "";
+    const faqJsonLd = buildMatLandingFaqJsonLd({ category, placeName, url, producerNames, verifiedCount: producers.filter((a: any) => a.isVerified).length, channels });
+    const faqSectionHtml = rfbFaqSectionHtml(faqJsonLd, lang);
+    const heading = `${category.label} fra lokale produsenter i ${placeName}`;
+    let hasFylker = false;
+    const links = pageLinks((i) => {
+      const at = new Map(i.goods.filter((g) => g.category.slug === catSlug).map((g) => [g.placeSlug, g.producers]));
+      const fylker = fylkePlaces(i.places).filter((p) => at.has(p.slug));
+      hasFylker = fylker.length > 0;
+      return linkBlock(`${escapeHtml(category.label)} etter fylke`, fylker.map((p) => ({ href: matLandingPath(catSlug, p.slug), text: p.name, producers: at.get(p.slug)! }))) +
+        linkBlock("Andre varer", nationalLinks(i, catSlug));
+    });
+    const partLine = shown.length < n ? `Listen viser ${shown.length} av ${n}.${hasFylker ? " Velg fylke for å se flere." : ""}` : "";
+
+    const jsonLd: object[] = [
+      {
+        "@context": "https://schema.org",
+        "@type": "CollectionPage",
+        name: heading,
+        description: answerFirst,
+        url,
+        mainEntity: {
+          "@type": "ItemList",
+          numberOfItems: n,
+          itemListElement: shown.map((a: any, i: number) => ({
+            "@type": "ListItem",
+            position: i + 1,
+            url: BASE_URL + "/produsent/" + slugify(a.name),
+            name: a.name,
+          })),
+        },
+      },
+      buildBreadcrumbJsonLd([
+        { name: t(lang, "nav.home"), url: `${BASE_URL}/` },
+        { name: category.label, url },
+      ]),
+    ];
+    if (faqJsonLd) jsonLd.push(faqJsonLd);
+
+    const newLook = isRfbListerV2Enabled();
+    const content = newLook ? renderRfbListeV2({
+      ...listPageWords(),
+      crumbs: [listHome()],
+      here: category.label,
+      headingHtml: escapeHtml(heading),
+      lines: [escapeHtml(answerFirst), escapeHtml(partLine)],
+      rows: shown.map(listRow),
+      afterHtml: links,
+      faqHtml: faqSectionHtml,
+      food: category.key,
+    }) : `
+    <section class="city-hero">
+      <div class="container">
+        <div class="bc" style="padding:0 0 12px;"><a href="/">${escapeHtml(t(lang, "nav.home"))}</a><span>/</span>${escapeHtml(category.label)}</div>
+        <h1>${escapeHtml(heading)}</h1>
+        <p class="mat-answer">${escapeHtml(answerFirst)}</p>
+        ${partLine ? `<p>${escapeHtml(partLine)}</p>` : ""}
+      </div>
+    </section>
+    <section class="sec">
+      <div class="city-grid">${shown.map((a: any) => producerCard(a, undefined, lang)).join("")}</div>
+    </section>
+    ${links}${faqSectionHtml}`;
+
+    const metaDesc = `${n} lokale produsenter av ${category.noun} i ${placeName}: ${producerNames.slice(0, 3).join(", ")}${n > 3 ? " m.fl." : ""}. Kontakt produsentene direkte.`;
+    recordAiPageDelivery(req, res, "ai_page_list", shown.map((a: any) => a.id));
+    res.send(shell(`${category.label} i ${placeName} — ${n} lokale produsenter | ${getConfig().display_name}`, metaDesc, content, {
+      canonical: url,
+      jsonLd,
+      extraCss: (newLook ? rfbListerV2Css() : CITY_CSS + MAT_LANDING_CSS + (faqSectionHtml ? FAQ_SECTION_CSS : "")) + (links ? pageLinksCss(newLook) : ""),
+      lang,
+      pathForAlternate: path,
+      noEnglish: true,
+      ...(newLook ? { preloads: nyeForsiderPreloads() } : {}),
+    }));
+  } catch (err) {
+    console.error(`SEO /mat/${catSlug} error:`, err);
+    res.status(500).send("Intern feil");
+  }
+});
 
 router.get("/mat/:kategori/:sted", (req: Request, res: Response, next: any) => {
   if (!isRfbMatLandingEnabled()) return next();
@@ -5307,6 +5580,7 @@ router.get("/mat/:kategori/:sted", (req: Request, res: Response, next: any) => {
     if (faqJsonLd) jsonLd.push(faqJsonLd);
 
     const placeHtml = `<span translate="no">${escapeHtml(placeName)}</span>`;
+    const links = goodsPageLinks(category, placeSlug, placeName);
     const newLook = isRfbListerV2Enabled();
     const cards = newLook ? "" : producers.map((a: any) => producerCard(a, undefined, lang)).join("");
     const content = newLook ? renderRfbListeV2({
@@ -5316,7 +5590,7 @@ router.get("/mat/:kategori/:sted", (req: Request, res: Response, next: any) => {
       headingHtml: `${escapeHtml(category.label)} fra lokale produsenter i <em translate="no">${escapeHtml(placeName)}</em>`,
       lines: [escapeHtml(answerFirst)],
       rows: producers.map(listRow),
-      afterHtml: `<p class="li2-videre"><a href="/${placeSlug}">Alle lokale produsenter i ${placeHtml}</a></p>`,
+      afterHtml: `<p class="li2-videre"><a href="/${placeSlug}">Alle lokale produsenter i ${placeHtml}</a></p>` + links,
       faqHtml: faqSectionHtml,
       wholeArea: true,
       food: category.key,
@@ -5331,7 +5605,7 @@ router.get("/mat/:kategori/:sted", (req: Request, res: Response, next: any) => {
     <section class="sec">
       <div class="city-grid">${cards}</div>
     </section>
-    <div class="mat-more"><a href="/${placeSlug}">Alle lokale produsenter i ${placeHtml} →</a></div>${faqSectionHtml ? `\n    ${faqSectionHtml}` : ""}`;
+    <div class="mat-more"><a href="/${placeSlug}">Alle lokale produsenter i ${placeHtml} →</a></div>${links}${faqSectionHtml ? `\n    ${faqSectionHtml}` : ""}`;
 
     const shownNames = producerNames.slice(0, 3);
     const metaDesc = `${n} lokale produsenter av ${category.noun} i ${placeName}: ${shownNames.join(", ")}${n > shownNames.length ? " m.fl." : ""}. Kontakt produsentene direkte.`;
@@ -5341,7 +5615,7 @@ router.get("/mat/:kategori/:sted", (req: Request, res: Response, next: any) => {
     res.send(shell(title, metaDesc, content, {
       canonical: url,
       jsonLd,
-      extraCss: newLook ? rfbListerV2Css() : CITY_CSS + MAT_LANDING_CSS + (faqSectionHtml ? FAQ_SECTION_CSS : ""),
+      extraCss: (newLook ? rfbListerV2Css() : CITY_CSS + MAT_LANDING_CSS + (faqSectionHtml ? FAQ_SECTION_CSS : "")) + (links ? pageLinksCss(newLook) : ""),
       lang,
       pathForAlternate: path,
       noEnglish: true,
@@ -5584,30 +5858,33 @@ router.get("/:city", (req: Request, res: Response, next: any) => {
     // City-specific context paragraph (SEO: gives Google unique content per city
     // instead of a template-only page). All values are computed from the live
     // registry so each city page gets a factually grounded, distinct lede.
-    const categoryCounts = new Map<string, number>();
-    let verifiedCount = 0;
-    for (const a of cityAgents) {
-      if ((a as any).isVerified) verifiedCount++;
-      const cats = (a as any).categories || [];
-      for (const c of cats) {
-        if (!c) continue;
-        const key = String(c).toLowerCase();
-        categoryCounts.set(key, (categoryCounts.get(key) || 0) + 1);
-      }
-    }
     const CATEGORY_LABELS_NO: Record<string, string> = {
       vegetables: "gr\u00f8nnsaker", fruit: "frukt", berries: "b\u00e6r",
       meat: "kj\u00f8tt", dairy: "meieri", cheese: "ost", eggs: "egg",
       honey: "honning", bakery: "bakeri", fish: "fisk", seafood: "sj\u00f8mat",
-      herbs: "urter", grains: "korn", flour: "mel", juice: "saft",
+      herbs: "urter", grain: "korn", grains: "korn", flour: "mel", juice: "saft",
       beer: "\u00f8l", wine: "vin", cider: "sider", coffee: "kaffe",
       preserves: "syltet\u00f8y", pickles: "syltede", beverages: "drikke",
       oil: "olje", mushrooms: "sopp", nuts: "n\u00f8tter",
     };
+    const goodsWords = new Set(Object.values(CATEGORY_LABELS_NO));
+    // Kinds of goods only: «market», «reko» and «farm-pickup» are ways to sell, and a word we have no label for says nothing here.
+    const goodsWord = (category: string): string => {
+      const k = matCategoryWord(category);
+      return own(CATEGORY_LABELS_NO, k) ?? (goodsWords.has(k) ? k : "");
+    };
+    const categoryCounts = new Map<string, number>();
+    let verifiedCount = 0;
+    for (const a of cityAgents) {
+      if ((a as any).isVerified) verifiedCount++;
+      // «meat» and «kjøtt» are the same kind, and one producer counts once for it.
+      const kinds = new Set<string>(((a as any).categories || []).filter(Boolean).map((c: unknown) => goodsWord(String(c))));
+      for (const word of kinds) if (word) categoryCounts.set(word, (categoryCounts.get(word) || 0) + 1);
+    }
     const topCategories = Array.from(categoryCounts.entries())
       .sort((a, b) => b[1] - a[1])
       .slice(0, 3)
-      .map(([k]) => CATEGORY_LABELS_NO[k] || k);
+      .map(([word]) => word);
     // Natural Norwegian list — "A, B og C" / "A og B" / "A" / ""
     let categoriesText = "";
     if (topCategories.length === 3) categoriesText = `${topCategories[0]}, ${topCategories[1]} og ${topCategories[2]}`;
@@ -5682,6 +5959,7 @@ router.get("/:city", (req: Request, res: Response, next: any) => {
         ? `${cityAgents.length} lokale ${getConfig().domain_dictionary.entity_plural_long} i kommunene i ${placeHtml}.`
         : `${cityAgents.length} lokale ${getConfig().domain_dictionary.entity_plural_long} i ${placeHtml}-omr\u00e5det.`);
 
+    const links = lang === "no" ? placePageLinks(citySlug, String(cityName)) : "";
     const content = newLook ? renderRfbListeV2({
       ...listPageWords(),
       crumbs: [listHome()],
@@ -5689,6 +5967,7 @@ router.get("/:city", (req: Request, res: Response, next: any) => {
       headingHtml: `Lokal mat i <em translate="no">${escapeHtml(cityName)}</em>`,
       lines: [countLine, escapeHtml(contextPara)],
       rows: cityAgents.map(listRow),
+      afterHtml: links,
       faqHtml: faqSectionHtml,
       wholeArea: true,
     }) : `
@@ -5702,14 +5981,14 @@ router.get("/:city", (req: Request, res: Response, next: any) => {
     </section>
     <section class="sec">
       <div class="city-grid">${producerCards}</div>
-    </section>${faqSectionHtml ? `\n    ${faqSectionHtml}` : ""}`;
+    </section>${links}${faqSectionHtml ? `\n    ${faqSectionHtml}` : ""}`;
 
     recordAiPageDelivery(req, res, "ai_page_list", cityAgents.map((a: any) => a.id));
     res.send(shell(
       t(lang, "city.title", { city: cityName }),
       t(lang, "city.description", { count: cityAgents.length, city: cityName }),
       content,
-      { canonical: cityCanonicalUrl, jsonLd: jsonLdItems, extraCss: newLook ? rfbListerV2Css() : CITY_CSS + (faqSectionHtml ? FAQ_SECTION_CSS : ""), lang, pathForAlternate: "/" + citySlug, ...(newLook ? { preloads: nyeForsiderPreloads() } : {}) }
+      { canonical: cityCanonicalUrl, jsonLd: jsonLdItems, extraCss: (newLook ? rfbListerV2Css() : CITY_CSS + (faqSectionHtml ? FAQ_SECTION_CSS : "")) + (links ? pageLinksCss(newLook) : ""), lang, pathForAlternate: "/" + citySlug, ...(newLook ? { preloads: nyeForsiderPreloads() } : {}) }
     ));
   } catch (err) {
     console.error(`SEO /${citySlug} error:`, err);
@@ -8959,19 +9238,19 @@ export function buildSitemapXml(): string {
     // here with RFB_MAT_LANDING_ENABLED off.
     if (isRfbMatLandingEnabled()) {
       try {
-        const combos = matLandingGatedCombos({
-          knowledgeIds: (ids) => new Set(ids.filter((id) => knowledgeByAgent.has(id))),
-        });
-        for (const c of combos) {
+        const knowledgeIds = (ids: readonly string[]) => new Set(ids.filter((id) => knowledgeByAgent.has(id)));
+        const newest = (producers: readonly any[]): string => {
           let lm = "";
-          for (const a of c.producers) {
+          for (const a of producers) {
             const updatedAt = parseIsoOrSqlite(knowledgeByAgent.get(a.id)?.updatedAt);
             if (!updatedAt) continue;
             const l = lastmodForDate(updatedAt);
             if (l > lm) lm = l;
           }
-          addEntry(matLandingPath(c.category.slug, c.placeSlug), "weekly", "0.6", lm || today, true);
-        }
+          return lm || today;
+        };
+        for (const c of matNationalGated({ knowledgeIds })) addEntry(matNationalPath(c.category.slug), "weekly", "0.7", newest(c.producers), true);
+        for (const c of matLandingGatedCombos({ knowledgeIds })) addEntry(matLandingPath(c.category.slug, c.placeSlug), "weekly", "0.6", newest(c.producers), true);
       } catch (e) {
         console.error("[sitemap] /mat entries failed:", e);
       }
