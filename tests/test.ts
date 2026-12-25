@@ -45556,6 +45556,25 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-12-25-rfb-ai-sok-utvider-omraadet: with fewer than three
+// near the place, lokal_search and A2A look further out and say so. Own
+// in-memory DB (restored in finally), runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-12-25-rfb-ai-sok-utvider-omraadet (RFB: the assistants' search looks further out) ──");
+  try {
+    const { runRfbAiSokUtviderTests } = require("../src/routes/rfb-ai-sok-utvider.test") as
+      typeof import("../src/routes/rfb-ai-sok-utvider.test");
+    const r = await runRfbAiSokUtviderTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-ai-sok-utvider: " + f);
+    console.log(`  rfb-ai-sok-utvider: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-ai-sok-utvider: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-12-25-rfb-sok-finner-markedene: a search for a market by
 // name gives that market on every surface. Own in-memory DB (restored in
 // finally), runSerial.
