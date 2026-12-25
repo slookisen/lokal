@@ -49,6 +49,13 @@
  *       address; public REST keeps field_provenance less its entries; the
  *       REST answers that show such a clinic are Cache-Control: private,
  *       Vary: Origin, X-Admin-Key, and the others as on main.
+ *   L   positions (A2A dev-request
+ *       2026-12-25-finn-tannlege-porselen-ny-nettside, Daniel 2026-12-25): no
+ *       surface gives a sole proprietorship's coordinates, whether its address
+ *       is shown or not, nor those of N3, which has no organisasjonsform and
+ *       can be one. The Google Maps link stays where the page shows the
+ *       address, as a search for it; there is none when the address is hidden.
+ *       A company's coordinates and link are as before.
  *   N   no DB write: the stored rows are unchanged after every surface.
  *
  * Harness as dental-places-visning.test.ts (in-memory dental DB, MCP over a
@@ -434,8 +441,8 @@ export async function runDentalPrivatAdresseTests(opts: { log?: boolean } = {}):
       eq([idE2, idE3, idE4, idE5].map((id) => display.shownDentalAgent(row(id)).adresse), [null, null, null, null], "D4: E2, E3, E4 and E5 — the address null");
       for (const [label, id] of [["N1", idN1], ["N2", idN2], ["N3", idN3], ["C1", idC1]] as const) {
         const r = row(id);
-        // N1 and C1 are sole proprietorships: only their position is hidden (L).
-        if (label === "N1" || label === "C1") eq(display.shownDentalAgent(r), { ...r, lat: null, lng: null }, `D5 ${label}: only the position hidden`);
+        // N1 and C1 are sole proprietorships and N3 can be one: only their position is hidden (L).
+        if (label !== "N2") eq(display.shownDentalAgent(r), { ...r, lat: null, lng: null }, `D5 ${label}: only the position hidden`);
         else ok(display.shownDentalAgent(r) === r, `D5 ${label}: nothing hidden -> the same row object`);
         ok(display.shownDentalFieldProvenance(r) === r.field_provenance, `D5b ${label}: ... and field_provenance as stored`);
       }
@@ -577,8 +584,9 @@ export async function runDentalPrivatAdresseTests(opts: { log?: boolean } = {}):
     }
 
     // ── L: positions ──────────────────────────────────────────────────────
-    const soleProprietors = [[E1, idE1], [E2, idE2], [E3, idE3], [E4, idE4], [E5, idE5], [N1, idN1], [C1, idC1], [G, idG]] as const;
-    const companies = [[N2, idN2], [N3, idN3]] as const;
+    // N3 has no organisasjonsform, so it can be one.
+    const soleProprietors = [[E1, idE1], [E2, idE2], [E3, idE3], [E4, idE4], [E5, idE5], [N1, idN1], [N3, idN3], [C1, idC1], [G, idG]] as const;
+    const companies = [[N2, idN2]] as const;
     const mapLinks = (h: string) => [...h.matchAll(/href="(https:\/\/www\.google\.com\/maps[^"]*)"/g)].map((x) => x[1]!.replace(/&amp;/g, "&"));
     const search = (query: string) => `https://www.google.com/maps/search/?api=1&query=${query}`;
     const checkPositions = (pages: Record<string, string>, rest: Awaited<ReturnType<typeof restSurfaces>>, tag: string) => {
@@ -591,7 +599,7 @@ export async function runDentalPrivatAdresseTests(opts: { log?: boolean } = {}):
         const x = rest.one[id];
         eq([x.lat, x.lng, "lat" in x], [null, null, true], `L3${tag} ${c.navn}: /agents/:id has lat and lng, both null`);
         // The link says what the page says: the address when it is shown, else there is none.
-        const shown = c === N1 ? "Vanliggata 44, 0150 OSLO" : c === C1 ? "c/o Byprøve Tannklinikk AS, Klinikkgata 10, 0150 OSLO" : null;
+        const shown = c === N1 || c === N3 || c === C1 ? `${c.adresse}, 0150 OSLO` : null;
         eq(mapLinks(pages[c.navn]!), shown === null ? [] : [search(encodeURIComponent(shown))], `L4${tag} ${c.navn}: ${shown === null ? "no Google Maps link" : "the Google Maps link searches for the address on the page"}`);
       }
       for (const [c, id] of companies) {
@@ -714,8 +722,8 @@ export async function runDentalPrivatAdresseTests(opts: { log?: boolean } = {}):
       eq(offPublic.one[idG].field_provenance, { phone: [src("brreg", G.telefon)] }, "K4b: ... G too (its Places address entry goes)");
       // Compared without printing the rows (their ids differ per run).
       const same = (x: unknown, y: unknown) => JSON.stringify(x) === JSON.stringify(y);
-      /** The stored answer less a sole proprietorship's position (L). */
-      const lessPosition = (x: any) => (x.organisasjonsform === "ENK" ? { ...x, lat: null, lng: null } : x);
+      /** The stored answer less the position of a clinic that is, or can be, a sole proprietorship (L). */
+      const lessPosition = (x: any) => (x.organisasjonsform === "AS" ? x : { ...x, lat: null, lng: null });
       for (const [label, id] of [["N1", idN1], ["N2", idN2], ["N3", idN3], ["C1", idC1]] as const) {
         ok(same(offPublic.one[id], lessPosition(offAdmin.one[id])), `K5 ${label}: switch off -> the public answer is the stored one, less a sole proprietorship's position`);
       }

@@ -159,7 +159,7 @@ function withoutGoogleRating<T extends { rating?: unknown; rating_count?: unknow
 // X-Admin-Key the answer is as before, stored values and field_provenance:
 // the enrichment routine reads them back to decide what to write. With the
 // rule switched off (PLACES_DISPLAY_POLICY_ENABLED) every caller gets that
-// answer, but for a private address. Stage V's pending map (a read-only side
+// answer, but for a private address and a hidden position. Stage V's pending map (a read-only side
 // column) is in neither.
 // dev-request 2026-10-18-dental-privat-adresse-skjules: the private address
 // of a sole proprietorship is hidden from a public answer whether or not the

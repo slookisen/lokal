@@ -2014,7 +2014,8 @@ function renderClinicProfile(
   // thin-profile check read the values the Places display rule shows
   // (dental-places-display.ts). A hidden address, phone, website or opening
   // hours is left out as if unknown; postnummer, place, map and coordinates
-  // stay (Daniel 2026-10-18T17:01Z).
+  // stay (Daniel 2026-10-18T17:01Z), but for a sole proprietorship's
+  // coordinates (Daniel 2026-12-25).
   const agent = shownDentalAgent(stored);
   // dev-request 2026-10-01-dental-testrad-ut-av-offentlig-visning: the
   // synthetic schema-probe row 404s exactly like a rejected clinic, on both

@@ -4,14 +4,15 @@
  *
  * A company's clinic is shown where its stored coordinates are. A sole
  * proprietorship (organisasjonsform ENK) may have its owner's home as address
- * (dental-places-display.ts, isPrivateEnkAddress), so it never is: it stands,
+ * (dental-places-display.ts), so it never is, and neither is a clinic with no
+ * organisasjonsform (mayBeSoleProprietorship): it stands,
  * like a clinic without coordinates, in the middle of the companies' clinics of
  * its postnummer, else of its place's neighbouring postnumre (the same first
  * three digits), else of its place. `approx` says so. A place with no
  * company's clinic gives no point at all.
  */
 import { getDb } from "../database/db-factory";
-import { isSoleProprietorship } from "./dental-places-display";
+import { mayBeSoleProprietorship } from "./dental-places-display";
 import { buildDentalWhere, ListFilterSchema, type ListFilter } from "./dental-store";
 
 export interface DentalMapPoint { lat: number; lng: number; approx: boolean }
@@ -64,7 +65,7 @@ function middlesNow(): NonNullable<typeof middles> {
 
 /** The clinic's point, or null when the map cannot say where it is. */
 export function dentalMapPoint(row: DentalMapRow): DentalMapPoint | null {
-  if (!isSoleProprietorship(row) && inNorway(row.lat, row.lng)) return { lat: round(row.lat!, 4), lng: round(row.lng!, 4), approx: false };
+  if (!mayBeSoleProprietorship(row) && inNorway(row.lat, row.lng)) return { lat: round(row.lat!, 4), lng: round(row.lng!, 4), approx: false };
   const { byPostnummer, byDistrict, byPlace } = middlesNow();
   const middle = byPostnummer.get((row.postnummer ?? "").trim()) ?? byDistrict.get(districtKey(row)) ?? byPlace.get(placeKey(row.poststed));
   return middle ? { lat: middle[0], lng: middle[1], approx: true } : null;

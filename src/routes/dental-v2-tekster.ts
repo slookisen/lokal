@@ -1,7 +1,7 @@
 /**
  * The words that are new on Finn-tannlege's new pages (A2A dev-request
  * 2026-12-25-finn-tannlege-porselen-ny-nettside), in one place: Daniel
- * approves them word for word, and dental-v2.test.ts locks them. Words the
+ * approves them word for word, and dental-v2-tekster.test.ts locks them. Words the
  * site had already (the emergency notice, the specialties' descriptions, the
  * «Verifisert» text, the sources) are read from where they were.
  *

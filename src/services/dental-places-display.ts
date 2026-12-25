@@ -41,9 +41,10 @@
 // Position (A2A dev-request 2026-12-25-finn-tannlege-porselen-ny-nettside,
 // Daniel 2026-12-25): a sole proprietorship's coordinates are hidden from
 // every public surface, whatever its address says. They were looked up from
-// the stored address, so they also gave away the home of a clinic whose
-// address the rule above hides. A clinic with an address that is shown keeps
-// its map link, made from that address (dentalMapsHref).
+// the stored address, so they also gave it away where a rule here hides it. A
+// clinic with no organisasjonsform is treated the same: it can be one. A
+// clinic with an address that is shown keeps its map link, made from that
+// address (dentalMapsHref).
 //
 // Import values (A2A dev-request 2026-10-16-finn-tannlege-tillit-kilder-
 // metode-ikon, F2-S10, Daniel's choice B on question 32): an address or
@@ -94,7 +95,7 @@ export type DentalPlacesRow = Pick<DentalAgent, DentalPlacesColumn | "field_prov
     org_nr?: string | null;
     /** 'verified' shows a website the import gave (F2-S10). */
     website_ownership?: string | null;
-    /** Never shown for a sole proprietorship. */
+    /** Never shown for a clinic that is, or can be, a sole proprietorship. */
     lat?: number | null;
     lng?: number | null;
   };
@@ -104,9 +105,14 @@ export function isSoleProprietorship(agent: { organisasjonsform?: string | null 
   return (agent.organisasjonsform ?? "").trim().toUpperCase() === "ENK";
 }
 
+/** As isSoleProprietorship, or no organisasjonsform is stored, so nobody can say that it is not one. */
+export function mayBeSoleProprietorship(agent: { organisasjonsform?: string | null }): boolean {
+  return isSoleProprietorship(agent) || (agent.organisasjonsform ?? "").trim() === "";
+}
+
 /** Whether the clinic has coordinates that no public surface may show. */
 export function hidesDentalPosition(agent: { organisasjonsform?: string | null; lat?: number | null; lng?: number | null }): boolean {
-  return isSoleProprietorship(agent) && (agent.lat != null || agent.lng != null);
+  return mayBeSoleProprietorship(agent) && (agent.lat != null || agent.lng != null);
 }
 
 /** «Bruksenhetsnummer», a dwelling's unit number; any case. */
@@ -229,7 +235,7 @@ function hiddenColumns(agent: DentalPlacesRow, enabled: boolean): typeof DENTAL_
 
 /**
  * The clinic as the public surfaces show it: each column the rules hide, and
- * a sole proprietorship's coordinates, is null, everything else (field_provenance included, for the callers' own
+ * the coordinates of a possible sole proprietorship, is null, everything else (field_provenance included, for the callers' own
  * checks) as stored. The same object when nothing is hidden. `enabled` is the
  * Places rule's switch; a private address is hidden either way.
  */
@@ -264,7 +270,7 @@ export function shownDentalFieldProvenance(
 
 /**
  * The clinic's Google Maps link, or null. A company's is its stored point. A
- * sole proprietorship's is a search for the address its page shows, so the
+ * (possible) sole proprietorship's is a search for the address its page shows, so the
  * link says no more than the page does, and there is none when the address is
  * hidden. `stored` as stored, `shown` from shownDentalAgent().
  */

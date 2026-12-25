@@ -189,7 +189,7 @@ export async function runDentalPlacesVisningTests(opts: { log?: boolean } = {}):
     // ── Fixture ───────────────────────────────────────────────────────────
     const add = (row: Record<string, unknown>, extra: Record<string, unknown>): string => {
       const id = store.createDentalAgent({ poststed: "OSLO", fylke: "Oslo", postnummer: "0150", ...row } as any);
-      const cols: Record<string, unknown> = { catalog_class: "klinikk", lat: 59.9133, lng: 10.7389, geocode_source: "kartverket", ...extra };
+      const cols: Record<string, unknown> = { catalog_class: "klinikk", organisasjonsform: "AS", lat: 59.9133, lng: 10.7389, geocode_source: "kartverket", ...extra };
       const json = (v: unknown) => (v !== null && typeof v === "object" ? JSON.stringify(v) : v);
       db.prepare(`UPDATE dental_agents SET ${Object.keys(cols).map((c) => `${c} = @${c}`).join(", ")} WHERE id = @id`)
         .run({ ...Object.fromEntries(Object.entries(cols).map(([k, v]) => [k, json(v)])), id });
