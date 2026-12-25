@@ -71,7 +71,7 @@ import {
 import { producerPlaceFylke } from "./producer-fylke";
 import { FYLKE_BOUNDS, inBounds } from "./fylke-bounds";
 import { isOnlyTownPart, rfbPlaceGazetteer } from "./rfb-search-area";
-import { productNameMatch, type ProductNameMatch } from "../utils/product-name-match";
+import { COMPOUND_HEAD_MIN_LENGTH, productNameMatch, type ProductNameMatch } from "../utils/product-name-match";
 import { splitQueryQuantity } from "../utils/query-quantity";
 import { isCategoryLabel } from "../utils/category-label";
 import { matCategoryWords } from "./rfb-mat-landing";
@@ -577,11 +577,20 @@ class MarketplaceRegistry {
     const unknownTerms = ((query as any)._unknownTerms as string[] | undefined) ?? [];
     let termMatches: Map<string, CatalogTermMatch> | null = null;
     let unmatched = false;
+    /** Those named after the goods («pølse»: «Annis Pølsemakeri»): first (step 7). */
+    let makers: ReadonlySet<string> = new Set();
     if (unknownTerms.length > 0 && !((query as any)._productTerms as string[] | undefined)?.length) {
       termMatches = catalogTermMatches(db, unknownTerms, new Set(candidates.map(c => c.id)));
       if (termMatches && !query.categories?.length) {
-        if (termMatches.size > 0) {
-          candidates = candidates.filter(a => termMatches!.has(a.id));
+        // Those named after the goods. A short word starts names of other kinds
+        // too («tang»: «Tangent»): then it is a word of its own, or listed.
+        const named = candidates.filter(a => unknownTerms.some(w => {
+          const match = productNameMatch(a.name, w);
+          return match === 3 || match > 0 && (w.length > COMPOUND_HEAD_MIN_LENGTH || w.length === COMPOUND_HEAD_MIN_LENGTH && !!termMatches!.get(a.id)?.listed);
+        }));
+        if (termMatches.size > 0 || named.length > 0) {
+          makers = new Set(named.map(a => a.id));
+          candidates = candidates.filter(a => termMatches!.has(a.id) || makers.has(a.id));
         } else {
           unmatched = true;
           if (meta) meta.unmatchedTerms = unknownTerms;
@@ -738,6 +747,7 @@ class MarketplaceRegistry {
     // 7. Score and rank
     const results: DiscoveryResult[] = candidates.map(agent => {
       const { score, reasons } = this.calculateRelevance(agent, query, scoreTerms, productMatchMap);
+      if (makers.has(agent.id) && !termMatches!.has(agent.id)) reasons.unshift(`Navnetreff: «${unknownTerms.join(" ")}» ikke oppført`);
 
       return {
         agent: {
@@ -786,6 +796,7 @@ class MarketplaceRegistry {
     if (termMatches && termMatches.size > 0) {
       const m = (r: DiscoveryResult) => termMatches!.get(r.agent.id) ?? NO_TERM_MATCH;
       results.sort((a, b) => Number(m(b).listed) - Number(m(a).listed) || m(b).terms - m(a).terms || m(b).best - m(a).best);
+      results.sort((a, b) => Number(makers.has(b.agent.id)) - Number(makers.has(a.agent.id)));
     }
     if (meta) meta.named = named;
     if (named.size > 0) results.sort((a, b) => Number(named.has(b.agent.id)) - Number(named.has(a.agent.id)));
@@ -1214,6 +1225,10 @@ class MarketplaceRegistry {
 
     const nameIndicators = ["gård", "gard", "farm", "mat", "ysteri", "bakeri", "bryggeri",
       "marked", "butikk", "kooperativ", "meieri", "slakteri", "gardsmat", "gardsutsalg"];
+    const isKnownWord = (w: string): boolean =>
+      skipWords.has(w) || nameIndicators.includes(w) || LOCAL_FOOD_WORDS.has(w)
+      || isCategoryOrTagWord(w, categoryMap, tagMap) || isEnglishFoodWord(w)
+      || Object.values(tagMap).some((kws) => kws.some((kw) => !kw.includes(" ") && w.startsWith(kw)));
     const queryWords = query.split(/\s+/);
     // Slice I-W: the place words of this query (the gazetteer's; see isPlaceWord).
     const isPlace = placeWordTest(query);
@@ -1550,6 +1565,17 @@ class MarketplaceRegistry {
               allNames.some(name => name.includes(word) && productNameMatch(name, word) === 3)
               || !(known || lookups.filter(other => other !== word).slice(0, UNKNOWN_TERMS_MAX).some(inCatalog)));
           }
+          // 2026-12-25: goods are goods, also when a producer is named after them
+          // («sjokolade») or they sit inside a name («mel» in «Hjelmeland»), see
+          // isGoodsWord. discover() step 3c then gives those named after them
+          // first and the others that sell them next. Words that stand together
+          // in one name («Topp Sopp», «Bønes Pølsemakeri») are still that name.
+          if (nameSearch && nameMatches.length <= UNKNOWN_TERMS_MAX && nameMatches.every(word => unknownProductWords(word, isKnownWord, true).length > 0 && isGoodsWord(db, word, publicRows))) {
+            nameSearch = passWords.length > 1 && allNames.some(name => {
+              const own = name.split(/ [—–-] |\(/)[0];
+              return passWords.every(w => productNameMatch(own, w) > 0);
+            });
+          }
 
           if (nameSearch) {
             // At least one DISTINCTIVE word matches an agent name — use it as name query.
@@ -1605,10 +1631,6 @@ class MarketplaceRegistry {
     // indicator word («sunn mat») a qualifier word counts no more than next
     // to a category word: «mat» names what is sought, so the search reads as
     // «mat» does, not as a lookup of «sunn» in the product names.
-    const isKnownWord = (w: string): boolean =>
-      skipWords.has(w) || nameIndicators.includes(w) || LOCAL_FOOD_WORDS.has(w)
-      || isCategoryOrTagWord(w, categoryMap, tagMap) || isEnglishFoodWord(w)
-      || Object.values(tagMap).some((kws) => kws.some((kw) => !kw.includes(" ") && w.startsWith(kw)));
     if (!(parsed as any)._nameQuery && (parsed._productTerms ?? []).every(t => PRODUCER_KIND_TERMS.has(t))) {
       const unknown = unknownProductWords(q, (w) => isPlace(w) || isKnownWord(w),
       !parsed.categories?.length && indicatorIndex < 0 && !asksForLocalFood);
@@ -3258,7 +3280,7 @@ function unknownProductWords(q: string, isKnown: (w: string) => boolean, qualifi
   for (const w of q.split(/[^\p{L}\p{N}]+/u)) {
     if (w.length < 3 || seen.has(w) || /^\p{N}+$/u.test(w)) continue;
     seen.add(w);
-    if (isKnown(w) || GENERIC_NAME_WORDS.has(w) || QUERY_STOPWORDS.has(w) || NO_PRODUCT_WORDS.has(w)) continue;
+    if (isKnown(w) || (GENERIC_NAME_WORDS.has(w) && w !== "korn") || QUERY_STOPWORDS.has(w) || NO_PRODUCT_WORDS.has(w)) continue;
     if (!QUALIFIER_WORDS.has(w)) {
       words.push(w);
       if (words.length === UNKNOWN_TERMS_MAX) break;
@@ -3267,6 +3289,25 @@ function unknownProductWords(q: string, isKnown: (w: string) => boolean, qualifi
     }
   }
   return words.length > 0 ? words : qualifiersAlone ? qualifiers : [];
+}
+
+/**
+ * True when `word` is goods and not (only) a producer's name: more than twice
+ * as many other producers list it as have it as a word of their name, one
+ * product ends in it («tørket sopp») and at least two start with it. Where no
+ * name has it as a word, one product that ends in it («juletre») or three that
+ * start with it («ullsokker») will do. So «sjokolade», «salt» and «mel» are
+ * goods, while «arctic», «vika» and «pølsemakeri» are names.
+ */
+function isGoodsWord(db: ReturnType<typeof getDb>, word: string, producers: ReadonlyArray<{ id: string; name: string | null }>): boolean {
+  const inName = new Map(producers.map((p) => [p.id, productNameMatch(p.name ?? "", word)]));
+  const named = [...inName.values()].filter((match) => match === 3).length;
+  const others = catalogTermMatches(db, [word], new Set([...inName].filter(([, match]) => match === 0).map(([id]) => id)));
+  const listed = [...(others?.values() ?? [])];
+  const products = listed.flatMap((m) => m.names.map((name) => name.toLowerCase().split(/[(,/]|\s\d/)[0].trim()));
+  const ends = products.some((name) => name.endsWith(word));
+  const starting = listed.filter((m) => m.names.some((name) => name.toLowerCase().startsWith(word))).length;
+  return named === 0 ? ends || starting >= 3 : ends && starting >= 2 && listed.length > 2 * named;
 }
 
 /** How a producer's catalog answers the words of discover() step 3c. */

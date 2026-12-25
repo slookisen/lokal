@@ -521,8 +521,8 @@ export async function runRfbSokUkjenteOrdBakeriStedTests(opts: { log?: boolean }
 
       const termIds = (terms: string[]) =>
         ids(marketplaceRegistry.discover({ role: "producer", _unknownTerms: terms, limit: 50 } as any, undefined, { trackDiscovery: false }));
-      assertEq([termIds(["vil"]), termIds(["dag"]), termIds(["beste"]), termIds(["god"])], [[HAUGLAND], [FJORDFISK], [KORNMO], [SANDVIKA]],
-        "setup: a filler word that reached step 3c would bring in the noise producer («Villsau…», «Dagens…», «Bestemors…», «Godt…»), so the tests below are not vacuous");
+      assertEq([termIds(["vil"]), termIds(["dag"]), termIds(["beste"]), termIds(["god"])], [[HAUGLAND], [FJORDFISK], [BESTEMORSTUA, KORNMO], [SANDVIKA]],
+        "setup: a filler word that reached step 3c would bring in the noise producer («Villsau…», «Dagens…», «Bestemors…», «Godt…»; for «beste» after the one named so), so the tests below are not vacuous");
       assertEq([parse("Viljeheim")._nameQuery, parse("Dagsrud")._nameQuery, parse("Bestemorstua")._nameQuery], ["Viljeheim", "Dagsrud", "Bestemorstua"],
         "setup and Pass 2: producers whose names hold «vil», «dag» and «beste» are there, and their own names still make a name search");
 

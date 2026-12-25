@@ -294,13 +294,13 @@ function fingerprint(text: string): string {
  */
 const EQUAL_TEXT_FINGERPRINTS = { no: "7478be6d925922b6", en: "9541498c76917c6f", oa: "fb9b75921bd336f5" };
 const META_DESCRIPTION_FINGERPRINTS = { no: "3d200b2347e80eb9", en: "1daef23a29976097", oa: "1198fd160aaf2b5f" };
-const ORDERING_TEXT_FINGERPRINTS = { no: "88cc7829c30cc375", en: "d3d0eb37d6a48a2b", oa: "62d4f69e9c643bdc" };
+const ORDERING_TEXT_FINGERPRINTS = { no: "309e56fa395e7e52", en: "6c4090cebc65c547", oa: "62d4f69e9c643bdc" };
 /**
  * Sixth review (2): the whole visible text of each page, from the heading to
  * the date line. The three above hold parts of it; a sentence put anywhere
  * else (in the heading, after the date) changes only this one.
  */
-const WHOLE_TEXT_FINGERPRINTS = { no: "bcec8f8d3919fc91", en: "f3c81aac63d9fed3", oa: "448ad470fcd71c50" };
+const WHOLE_TEXT_FINGERPRINTS = { no: "9f8e9231818c4928", en: "d6e253f93d073977", oa: "448ad470fcd71c50" };
 
 function invokeGet(router: any, routePath: string, lang: "no" | "en" = "no"): { found: boolean; status: number; body: string; nextCalled: boolean } {
   const layer = (router.stack as any[]).find((l: any) => l.route && l.route.methods?.get &&
@@ -1120,16 +1120,18 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
           && orderEn.includes("If you search for «gård med asparges», and nobody has both words in their name, you get the producers with «asparges» in their name, if there are any."),
           "s-12ag: the page says what s-12ac to s-12af show, in both languages");
 
-        // A word that stands in a producer's name makes a search of one word a name search.
+        // A word that stands in a producer's name makes a search of one word a name search, but not when it is goods others list.
         const sjokoladeriet = mk("Sjokoladeriet", 58.1, 8.0, "Kristiansand");
         const seller = memDb.prepare("SELECT id FROM agents WHERE name = ?").get("Honninghuset") as any;
         memDb.prepare("INSERT INTO products (id, agent_id, name, name_norm, price_nok) VALUES (?, ?, ?, ?, ?)").run("p-sjokolade", seller.id, "Sjokolade 100 g", "sjokolade 100 g", 49);
         memDb.prepare("INSERT OR REPLACE INTO agent_knowledge (agent_id, products) VALUES (?, ?)").run(seller.id, JSON.stringify([{ name: "Sjokolade 100 g" }]));
-        ok(read("sjokolade")._nameQuery === "sjokolade" && JSON.stringify(search("sjokolade")) === JSON.stringify(["Sjokoladeriet"]),
-          `s-12ah: «sjokolade» alone is a name search: «Sjokoladeriet», and not «Honninghuset», which sells chocolate (${JSON.stringify(search("sjokolade"))})`);
+        ok(read("sjokolade")._nameQuery === undefined && JSON.stringify(search("sjokolade")) === JSON.stringify(["Sjokoladeriet", "Honninghuset"]),
+          `s-12ah: «sjokolade» alone gives «Honninghuset», which has it on its product list, after «Sjokoladeriet», which is named after it (${JSON.stringify(search("sjokolade"))})`);
+        ok(read("solli")._nameQuery === "solli" && JSON.stringify(search("solli")) === JSON.stringify(["Solli Butikk"]),
+          `s-12ah2: a word in a name that nobody sells is a name search (${JSON.stringify(search("solli"))})`);
         memDb.prepare("DELETE FROM agents WHERE id = ?").run(sjokoladeriet);
         ok(read("sjokolade")._nameQuery === undefined && search("sjokolade").includes("Honninghuset"),
-          `s-12ai: with no producer of that name, «sjokolade» is an ordinary search and finds the one that sells it (${JSON.stringify(search("sjokolade"))})`);
+          `s-12ai: with no producer of that name, «sjokolade» finds the one that sells it (${JSON.stringify(search("sjokolade"))})`);
         mk("Sjokoladeriet", 58.1, 8.0, "Kristiansand");
         const withCategory = read("sjokolade egg");
         ok(withCategory._nameQuery === undefined && JSON.stringify(withCategory.categories) === JSON.stringify(["eggs"]),
@@ -1140,8 +1142,8 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
         ok(orderNo.includes("Har søket også et ord for en kategori, som i «sjokolade egg», er det et vanlig søk etter kategorien.")
           && orderEn.includes("If the search also has a word for a category, as in «sjokolade egg», it is an ordinary search by the category."),
           "s-12aj3: the page says so, in both languages");
-        ok(orderNo.includes("Det kan også gjelde når et ord du skriver, står i navnet til en produsent: Søker du bare etter «sjokolade», og en produsent har det ordet i navnet, får du produsentene med «sjokolade» i navnet, og ikke alle som selger sjokolade.")
-          && orderEn.includes("It can also be the case when a word you write is in the name of a producer: if you search for «sjokolade» only, and a producer has that word in its name, you get the producers with «sjokolade» in their name, and not everyone who sells chocolate."),
+        ok(orderNo.includes("Det kan også gjelde når et ord du skriver, står i navnet til en produsent, men ikke når ordet er en vare mange andre selger: Søker du bare etter «sjokolade», får du produsentene som har sjokolade i varelista, og de som har «sjokolade» i navnet, kommer først.")
+          && orderEn.includes("It can also be the case when a word you write is in the name of a producer, but not when the word is a product many others sell: if you search for «sjokolade» only, you get the producers with chocolate on their product list, and those with «sjokolade» in their name come first."),
           "s-12ak: the page says what s-12ah to s-12aj show, in both languages");
       } finally {
         (marketplaceRegistry as any).discover = realDiscover;
