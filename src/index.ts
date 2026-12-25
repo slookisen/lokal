@@ -58,6 +58,7 @@ import { installClientHeaders, resolveClientHeadersConfig } from "./middleware/c
 import seoRoutes, { rfbProfileRequestPage, siteNotFound } from "./routes/seo";
 import rfbWebMcpRoutes from "./routes/rfb-webmcp";
 import rfbKartRoutes from "./routes/rfb-kart";
+import { mountVeienDit } from "./routes/veien-dit-api";
 import rfbSidemaalingRoutes from "./routes/rfb-sidemaaling";
 import rfbAiSjekkRoutes, { serveSelgerWithFlags } from "./routes/rfb-ai-sjekk";
 import { adminProfileRequestsRouter, createProfileRequestsRouter } from "./routes/profile-requests";
@@ -800,11 +801,10 @@ app.use(["/api/marketplace", "/api/tannlege", "/api/opplevelser"], aiProfileLink
 app.use("/ut", generalLimiter);
 // dev-request 2026-07-25-reisesok…, review B1: the SSR /reise pages (seo.ts and
 // experiences-seo.ts) are the only HTML routes that can trigger two geocodes,
-// an outbound Mapbox call and a route-cache insert — and they live outside
-// /api, so they inherited no limiter at all. A crawler walking distinct
-// ?from=X&to=Y pairs would fill the route cache to its cap and burn free-tier
-// Mapbox quota, in a process that also serves finn-tannlege.com and
-// opplevagent.no. Mounted before the routers below so it actually wraps them.
+// and an outbound Mapbox call — and they live outside /api, so they inherited
+// no limiter at all. Mapbox answers are never cached, so a client repeating
+// ?from=X&to=Y would burn free-tier Mapbox quota on every request, in
+// a process that also serves finn-tannlege.com and opplevagent.no. Mounted before the routers below so it actually wraps them.
 // Same shared instance/quota as the "/api" mount above — from a visitor's
 // perspective this is the same "general API-ish" traffic, and /reise is a query
 // surface, not a document.
@@ -849,6 +849,9 @@ app.use("/api/reservations", reservationRoutes);
 // Ids and counts only. adminLimiter applies via the /api/marketplace/admin
 // mount above; mounted before the marketplace router.
 app.use("/api/marketplace/admin/rfb-outreach-measurement", adminRfbOutreachMeasurementRoutes);
+// «Veien dit»: POST /api/marketplace/veien-dit and /api/opplevelser/veien-dit.
+// VEIEN_DIT_RFB_ENABLED / VEIEN_DIT_OPPLEVAGENT_ENABLED off (default) → 404 as before. See routes/veien-dit-api.ts.
+mountVeienDit(app);
 // «Produsentløftet» P4-1: GET /api/marketplace/agents/:id/ai-sjekk (the card of
 // the check on /selger). Before marketplaceRoutes; RFB_AI_SJEKK_ENABLED off →
 // the request falls through and is answered as before (404).

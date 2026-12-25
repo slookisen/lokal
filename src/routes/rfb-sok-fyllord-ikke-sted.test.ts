@@ -40,6 +40,8 @@
  *   (tests/fixtures/dyre-oppslag-tak-i-y2-main.json, whose hashes main's
  *   lists here are checked against); dyre-oppslag-tak.test.ts leaves that
  *   one row to this test.
+ *   The searches with one or two near the place were captured again on 2026-12-25:
+ *   lokal_search now adds those further out (rfb-search-widening.ts).
  *
  * Data: the fixtures of I-W, I-W2 and I-W3 plus I_W4_SEEDS, in an in-memory
  * DB with the production schema (restored in finally); for the geocoder's
@@ -442,8 +444,8 @@ export async function runRfbSokFyllordIkkeStedTests(opts: { log?: boolean } = {}
         [["kransekake"], null, KRANS_NAMES], "«kransekake til feiring»: «feiring» names no place, and the kransekake producers come first");
       assertEq([await geo("Hvem selger kransekake nå?"), namesIn(await search("Hvem selger kransekake nå?")).slice(0, 6)], [null, KRANS_NAMES],
         "«Hvem selger kransekake nå?»: «nå» is not the city of Sørfjordfrukt (geocode()'s DB tier), and the kransekake producers come first");
-      assertEq([await geo("What time does the farm shop in Bergen open?"), await geo("egg i Feiring"), namesIn(await search("egg i Feiring"))],
-        ["bergen", "feiring", ["Eidsvoll Egg Fixture"]], "«What time does …» is no search in Time, and «egg i Feiring» is one in Feiring");
+      assertEq([await geo("What time does the farm shop in Bergen open?"), await geo("egg i Feiring"), namesIn(await search("egg i Feiring"))[0]],
+        ["bergen", "feiring", "Eidsvoll Egg Fixture"], "«What time does …» is no search in Time, and «egg i Feiring» is one in Feiring");
       assertEq([GRINI, BAERUMNAVN, JAERHONNING, SORFJORDFRUKT, MO_BAKERI].length, 5, "setup: the fixtures named above");
     }
   } finally {

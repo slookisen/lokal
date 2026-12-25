@@ -492,7 +492,7 @@ export async function runRfbSokUkjenteOrdBakeriStedTests(opts: { log?: boolean }
       "lokal_search «zzzqqx» (acceptance criterion): an honest null answer, no producer and no «fant»");
 
       const baerum = await search("kransekake i Bærum");
-      assertEq(namesIn(baerum), ["Grini Hjemmebakeri Fixture"], "lokal_search «kransekake i Bærum» (acceptance criterion): Grini");
+      assertEq(namesIn(baerum)[0], "Grini Hjemmebakeri Fixture", "lokal_search «kransekake i Bærum» (acceptance criterion): Grini first (since 2026-12-25 those further out follow, rfb-search-widening.ts)");
 
       const area = await search("zzzqqx i Bærum");
       assertTrue(area.startsWith("🔎 Ingen produsent i området har «zzzqqx» i produktlista. Listen under er produsentene i området, ikke treff på «zzzqqx»;")

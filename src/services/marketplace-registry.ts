@@ -2466,7 +2466,9 @@ class MarketplaceRegistry {
 
   // Bumps discovery_count/times_discovered for the RETURNED results only, all
   // in one transaction (one fsync instead of three statements per agent).
-  private incrementDiscovery(agentIds: string[]): void {
+  // Public for a caller that shows rows of more than one discover() call
+  // (rfb-search-widening.ts), so each producer shown counts once.
+  incrementDiscovery(agentIds: string[]): void {
     if (agentIds.length === 0) return;
     try {
       const db = getDb();
