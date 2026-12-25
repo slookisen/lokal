@@ -7168,8 +7168,9 @@ function initSchema(db: Database.Database): void {
   // dev-request 2026-11-29-discovery-oftere-og-kravgjennomgang (slice 2b, K9):
   // Brønnøysund food-NACE units harvested by the nightly job, with the
   // result of the website search for those without `hjemmeside`
-  // (services/brreg-discovery-candidates.ts; same DDL as
-  // ensureBrregDiscoveryCandidatesTable there).
+  // (services/brreg-discovery-candidates.ts; same table as
+  // ensureBrregDiscoveryCandidatesTable there, which also adds the last three
+  // columns and their index to a table created before 2026-12-25).
   try {
     db.exec(`
       CREATE TABLE IF NOT EXISTS brreg_discovery_candidates (
@@ -7190,7 +7191,10 @@ function initSchema(db: Database.Database): void {
         found_evidence TEXT,
         searched_at TEXT,
         first_seen_at TEXT NOT NULL,
-        last_seen_at TEXT NOT NULL
+        last_seen_at TEXT NOT NULL,
+        activity_text TEXT,
+        direct_sales TEXT,
+        search_priority INTEGER
       );
       CREATE INDEX IF NOT EXISTS idx_brreg_discovery_candidates_pending
         ON brreg_discovery_candidates (website_search_status, first_seen_at, orgnr);

@@ -247,9 +247,9 @@ export async function runDiscoveryCandidateScreenTests(opts: { log?: boolean } =
       ], "s3: only klar (no dublett / uten_nettside / unscreened), oldest first_seen first, both sources");
       assertEq(r.body?.candidates?.[1], {
         source: "hanen", candidate_key: String(h), name: "Hanen Midt", place: "Lom", website: "https://hanenmidt.no",
-        website_source: "listing", org_nr: null, kommunenummer: null,
+        website_source: "listing", org_nr: null, kommunenummer: null, nace_code: null, direct_sales: null, activity: null,
         source_url: "https://hanen.no/medlemmer", first_seen: "2026-10-01T12:00:00Z", screened_at: "2026-11-30T00:20:00.000Z",
-      }, "s3: a row carries source, name, place, website (+ its source), org_nr/kommunenummer (Brreg only), source page, first_seen, screened_at");
+      }, "s3: a row carries source, name, place, website (+ its source), org_nr/kommunenummer/nace_code/direct_sales/activity (Brreg only), source page, first_seen, screened_at");
       const one = await ready({ limit: "1" });
       assertEq([one.body?.limit, one.body?.candidates?.length, one.body?.remaining_klar], [1, 1, 3], "s3: limit applies; remaining_klar is the whole klar list");
       assertEq((await ready({ limit: "99999" })).body?.limit, 500, "s3: limit hard cap 500");
@@ -304,14 +304,14 @@ export async function runDiscoveryCandidateScreenTests(opts: { log?: boolean } =
       await svc.runDiscoveryPrescreen(db, { cap: 500, now: new Date("2026-11-30T00:20:00Z") });
       const r = await ready();
       assertEq(r.body?.candidates?.map((c: any) => [c.source, c.candidate_key, c.website_source, c.org_nr, c.kommunenummer]), [
-        ["brreg", "960000001", "brreg", "960000001", "4640"],
         ["bondens_marked", "bm-klar", "listing", null, null],
+        ["brreg", "960000001", "brreg", "960000001", "4640"],
         ["brreg", "960000002", "search", "960000002", "4640"],
-      ], "s3c: the route serves klar Brreg rows next to the lists (oldest first), never an unsearched one");
+      ], "s3c: the route serves klar Brreg rows after the lists (their own text does not say direct sales), never an unsearched one");
       agent("a-reg", { name: "Annet Navn", city: "Oslo" });
       db.prepare(`UPDATE agents SET org_nr = '960000002' WHERE id = 'a-reg'`).run();
       const after = await ready();
-      assertEq([after.body?.candidates?.map((c: any) => c.candidate_key), after.body?.remaining_klar], [["960000001", "bm-klar"], 2],
+      assertEq([after.body?.candidates?.map((c: any) => c.candidate_key), after.body?.remaining_klar], [["bm-klar", "960000001"], 2],
         "s3c: a Brreg org registered since (its org.nr on an active profile) disappears from the route at once");
     });
 
