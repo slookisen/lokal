@@ -67,6 +67,12 @@ const SEEDS: Seed[] = [
   seed(33, "Bremangermat", 61.85, 4.98, "Bremanger", "fish", "Tørrfisk"),
   // A place with «i» in it, which the lookup leaves out
   seed(34, "Bakeriet Mo i Rana", 66.31, 14.14, "Mo i Rana", "bakery", "Skolebrød"),
+  // Named after a part of Oslo: in it, 9 km from it, and in Telemark
+  seed(38, "Manglerud Bær", 59.89, 10.846, "Oslo", "fruit", "Bringebær"),
+  seed(39, "Rayan Mat — Manglerud", 59.946, 10.725, "Oslo", "meat", "Lammelår"),
+  seed(40, "Mangleruddalen Hjort", 59.4, 8.9, "Bø", "meat", "Hjortekjøtt"),
+  // «Nordstrand» only inside a longer word of a name
+  seed(41, "Nordstrandholmen Reker", 67.28, 14.4, "Bodø", "fish", "Reker"),
   // Far from all of them
   ...three(35, ["Aasen Kjøtt", "Aabakken Epler", "Aaland Bakst"], 58.2, 8.1, "Birkeland", "meat", "Kjøttdeig"),
 ];
@@ -178,8 +184,14 @@ export async function runRfbSokBydelerTests(opts: { log?: boolean } = {}): Promi
     for (const n of ["Vika Frukt og Grønt", "Lille Tøyen Kolonial", "Solsiden Andelslandbruk", "Furuset Tunet", "Smalahovetunet Voss"]) await everywhere(n, [n], [], "4a:");
     await everywhere("slakteri Voss", ["Voss Gardsslakteri"], ["Vossasmøret"], "4b:");
     await everywhere("Bremanger Sjømat", ["Bremangermat"], NIDAROS, "4c:");
+    // One word: the producer with it in the name, as «Slik rangerer vi» says; without such a producer, or next to goods, the place
+    for (const [q, name] of [["Furuset", "Furuset Tunet"], ["tøyen", "Lille Tøyen Kolonial"], ["Solsiden", "Solsiden Andelslandbruk"]]) await everywhere(q, [name], EVANGER, "4d:");
+    await everywhere("Manglerud", ["Manglerud Bær", "Rayan Mat — Manglerud"], ["Mangleruddalen Hjort"], "4d: within 30 km,");
+    same(["Grønland", "Godvik", "Nordstrand", "Heimdal", "Majorstuen", "brød Furuset"].map((q) => parse(q)).filter((p) => p._nameQuery || p._unknownTerms), [], "4e: neither a name nor an unknown word");
+    const there = await on.sok("Grønland");
+    same([TORGET.filter((n) => !there.includes(n)), there.includes(EVANGER[0])], [[], false], "4f: «Grønland» alone gives the producers there");
     same([parse("gård Voss")._nameQuery, parse("ysteri Voss")._nameQuery, parse("Bremanger Sjømat")._nameQuery, parse("bakeri Mo i Rana")._nameQuery],
-      ["gård Voss", "ysteri Voss", "Bremanger", "Mo Rana"], "4d: a word of names only, a name written otherwise and a place with «i» in it are read as before");
+      ["gård Voss", "ysteri Voss", "Bremanger", "Mo Rana"], "4g: a word of names only, a name written otherwise and a place with «i» in it are read as before");
   } catch (err) {
     failed++;
     failures.push("unexpected error: " + String((err as Error)?.stack ?? err));

@@ -47,6 +47,23 @@ export function rfbPlaceGazetteer(): PlaceGazetteer {
   }));
 }
 
+const townPartKeys: ReadonlySet<string> = new Set(RFB_TOWN_PARTS.flatMap((d) => [d.name, ...(d.aliases ?? [])].map(placeKey)));
+
+/** True for a part of a town that is no poststed or kommune too: «Tøyen», but not «Heimdal». */
+export function isOnlyTownPart(word: string): boolean {
+  const k = placeKey(word);
+  const g = rfbPlaceGazetteer();
+  return townPartKeys.has(k) && !g.poststeder.has(k) && !g.kommuner.has(k);
+}
+
+/** A name search for a part of a town looks this far: «Grønland» finds the shops named after it that stand a few km away. */
+const TOWN_PART_NAME_KM = 30;
+
+/** The radius of a search around the place its text names; `nameQuery` is the parser's `_nameQuery`. */
+export function searchRadiusKm(place: { radiusKm: number }, nameQuery: unknown): number {
+  return typeof nameQuery === "string" && isOnlyTownPart(nameQuery) ? Math.max(place.radiusKm, TOWN_PART_NAME_KM) : place.radiusKm;
+}
+
 const districtByName: ReadonlyMap<string, RfbSearchDistrict> = new Map(RFB_SEARCH_DISTRICTS.map((d) => [d.name, d]));
 const districtByKey: ReadonlyMap<string, RfbSearchDistrict> = new Map(
   RFB_SEARCH_DISTRICTS.flatMap((d) => [d.name, ...(d.aliases ?? [])].map((n) => [placeKey(n), d] as const)));

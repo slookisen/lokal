@@ -9,6 +9,7 @@ import { isDebioVerifiedValue, isOrganicClaimUmbrella, stripOrganicCategories, d
 import { publicAgentText, withheldTextBlocksWrite } from "../services/organic-public";
 import { textEntries } from "../utils/text-entries";
 import { geocodingService } from "../services/geocoding-service";
+import { searchRadiusKm } from "../services/rfb-search-area";
 import { marketsAskedFor, producersBesideMarkets } from "../services/rfb-market-search";
 import { getDb } from "../database/init";
 import { claimBannerWeeklyReport, type ClaimBannerWeek } from "../services/claim-banner-clicks";
@@ -908,7 +909,7 @@ router.get("/search", async (req: Request, res: Response) => {
       const geoResult = await geocodingService.extractAndGeocode(q);
       if (geoResult) {
         parsed.location = { lat: geoResult.lat, lng: geoResult.lng };
-        parsed.maxDistanceKm = geoResult.radiusKm;
+        parsed.maxDistanceKm = searchRadiusKm(geoResult, (parsed as any)._nameQuery);
         geoSource = geoResult.source;
         geoPlaceLabel = formatPlaceLabel(geoResult.name);
         if (geoResult.fylker) (parsed as any)._fylker = fylker = geoResult.fylker;

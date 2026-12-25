@@ -38,6 +38,7 @@ import { isJunkDescription, normalizeProse, stripHtmlTags } from "../services/de
 import { geocodingService } from "../services/geocoding-service";
 import { marketsAskedFor, marketsText, producersBesideMarkets } from "../services/rfb-market-search";
 import { placeGivenUp } from "../services/rfb-search-reading";
+import { searchRadiusKm } from "../services/rfb-search-area";
 import { buildSearchNote, formatPlaceLabel, isValidLatLng, resolveSearchRadiusKm } from "../utils/geo-query";
 import { capFreeText, capName, capNameList } from "../utils/free-text";
 import { mcpInternalErrorText, mcpToolInternalErrorResult } from "../utils/internal-error";
@@ -977,7 +978,7 @@ export async function enrichParsedWithGeo(
     const geo = await geocodingService.extractAndGeocode(query);
     if (geo) {
       parsed.location = { lat: geo.lat, lng: geo.lng };
-      parsed.maxDistanceKm = geo.radiusKm;
+      parsed.maxDistanceKm = searchRadiusKm(geo, (parsed as any)._nameQuery);
       if (geo.fylker) (parsed as any)._fylker = geo.fylker;
       return formatPlaceLabel(geo.name);
     }

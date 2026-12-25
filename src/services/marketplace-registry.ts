@@ -70,7 +70,7 @@ import {
 } from "./search-intent/rfb-filler-words";
 import { producerPlaceFylke } from "./producer-fylke";
 import { FYLKE_BOUNDS, inBounds } from "./fylke-bounds";
-import { rfbPlaceGazetteer } from "./rfb-search-area";
+import { isOnlyTownPart, rfbPlaceGazetteer } from "./rfb-search-area";
 import { productNameMatch, type ProductNameMatch } from "../utils/product-name-match";
 import { splitQueryQuantity } from "../utils/query-quantity";
 import { isCategoryLabel } from "../utils/category-label";
@@ -1441,8 +1441,11 @@ class MarketplaceRegistry {
       // (hoisted to module scope, and since slice I-W the gazetteer's: isPlace above)
 
       // Don't name-search if all words are food/location/place terms (avoid false positives)
+      // A search of one word that is a part of a town and a word of a
+      // producer's name («Bjørndal», «Tøyen») is read as before: the producer,
+      // as «Slik rangerer vi» says of a word in a name.
       const isKnownTerm = (w: string) => {
-        if (isPlace(w)) return true;
+        if (isPlace(w) && !(oneWord && !PLACE_WORDS_OUTSIDE_GAZETTEER.has(w) && isOnlyTownPart(w) && isNameWord(w))) return true;
         for (const keywords of Object.values(categoryMap)) {
           if ((keywords as string[]).includes(w)) return true;
         }
