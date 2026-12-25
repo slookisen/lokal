@@ -1,0 +1,181 @@
+/**
+ * rfb-sok-fylke-landsdel.test.ts — A2A dev-request
+ * 2026-12-25-rfb-fylke-fra-postregisteret-og-fylkessok, parts 2 and 3: a search
+ * that names a fylke, a part of the country or a district gives the producers
+ * there, the same ones on MCP lokal_search, /sok (runSokSearch, also the map
+ * and WebMCP), GET /api/marketplace/search and POST /a2a.
+ *
+ * Measured 2026-12-25 on the catalogue: a fylke was a point and a radius, so
+ * «Vestfold» gave 282 producers from other fylker, «Buskerud» was no place and
+ * «Oppland» a village in Trøndelag; «gårdsbutikk Østlandet» gave nobody.
+ *
+ * In-memory DB with the production schema (restored in finally), geocoder
+ * offline, no network.
+ *
+ * Exported runRfbSokFylkeLandsdelTests({log}) -> TestSummary; wired into tests/test.ts.
+ * Standalone: npx tsx src/routes/rfb-sok-fylke-landsdel.test.ts
+ */
+
+import { EventEmitter } from "node:events";
+import type { Seed } from "./rfb-kategorietiketter-ikke-tilbud.test";
+import { captureTools, enterFixtures, namesIn, textOf } from "./rfb-sok-ukjente-ord-bakeri-sted.test";
+
+export interface TestSummary {
+  passed: number;
+  failed: number;
+  failures: string[];
+}
+
+function seed(n: number, name: string, lat: number, lng: number, city: string, category: string, product: string): Seed {
+  return {
+    id: `2b000000-0000-4000-8000-${String(n).padStart(12, "0")}`, name, lat, lng, city, categories: [category],
+    products: [{ name: product, category }], catalog: [{ name: product, priceNok: 50, category }],
+  };
+}
+
+const SEEDS: Seed[] = [
+  // Buskerud: 130 km apart, so no circle around one of them holds the other
+  seed(1, "Fjellbikuben", 60.63, 8.56, "Gol", "honey", "Fjellhonning"),
+  seed(2, "Elvebikuben", 59.74, 10.2, "Drammen", "honey", "Sommerhonning"),
+  // … and Vestfold, 25 km from Drammen
+  seed(3, "Kystbikuben", 59.49, 10.31, "Holmestrand", "honey", "Kysthonning"),
+  seed(4, "Holmestrand Røykeri", 59.49, 10.3, "Holmestrand", "fish", "Røkt laks"),
+  // Innlandet, once Oppland and Hedmark
+  seed(5, "Totenbikuben", 60.66, 10.82, "Lena", "honey", "Åkerhonning"),
+  seed(6, "Furubikuben", 60.88, 11.56, "Elverum", "honey", "Lynghonning"),
+  seed(12, "Kapp Rotgrønnsaker", 60.71, 10.87, "Kapp", "vegetables", "Kålrot"),
+  seed(13, "Balke Egg", 60.62, 10.78, "Lena", "eggs", "Egg"),
+  // Nord-Norge
+  seed(7, "Lyngenbikuben", 69.58, 20.22, "Lyngseidet", "honey", "Nordhonning"),
+  seed(8, "Polar Røkt", 70.07, 29.75, "Vadsø", "fish", "Tørrfisk"),
+  // A town no table knows: in no fylke
+  seed(9, "Skjulte Bikuben", 59.6, 10.2, "Ukjentvik", "honey", "Hemmelig honning"),
+  // Named after places
+  seed(10, "Buskerud Bikompani", 58.97, 5.73, "Stavanger", "honey", "Jærhonning"),
+  seed(11, "Hadeland Viltslakteri", 60.24, 10.38, "Jevnaker", "meat", "Hjortestek"),
+];
+
+const SURFACES = ["mcp", "sok", "api", "a2a"] as const;
+type Surface = (typeof SURFACES)[number];
+
+let ipSeq = 0;
+/** One request through router.handle(); the JSON body of the answer. */
+function call(router: any, method: "GET" | "POST", path: string, query: Record<string, string>, body?: unknown): Promise<any> {
+  return new Promise((resolve) => {
+    ipSeq++;
+    const ip = `10.126.${Math.floor(ipSeq / 250)}.${ipSeq % 250}`;
+    const headers: Record<string, string> = { "content-type": "application/json", "user-agent": "curl/8.5.0" };
+    const req: any = {
+      method, url: path, originalUrl: path, path, query, headers, body, ip, socket: { remoteAddress: ip },
+      get: (name: string) => headers[name.toLowerCase()], header: (name: string) => headers[name.toLowerCase()],
+    };
+    const res: any = Object.assign(new EventEmitter(), { statusCode: 200, locals: {} });
+    for (const m of ["setHeader", "header", "set", "vary", "type", "append"]) res[m] = () => res;
+    res.getHeader = () => undefined;
+    res.status = (code: number) => { res.statusCode = code; return res; };
+    res.json = res.send = (payload: unknown) => { resolve(payload); return res; };
+    router.handle(req, res, (err?: unknown) => resolve({ error: String(err ?? "no route") }));
+  });
+}
+
+export async function runRfbSokFylkeLandsdelTests(opts: { log?: boolean } = {}): Promise<TestSummary> {
+  const log = opts.log ?? false;
+  let passed = 0;
+  let failed = 0;
+  const failures: string[] = [];
+  const print = console.log;
+  const same = (actual: unknown, expected: unknown, label: string): void => {
+    const a = JSON.stringify(actual), e = JSON.stringify(expected);
+    if (a === e) { passed++; if (log) print(`  ✓ ${label}`); return; }
+    failed++;
+    failures.push(`${label} (expected ${e}, got ${a})`);
+    if (log) print(`  ✗ ${label} (expected ${e}, got ${a})`);
+  };
+
+  const fixtures = enterFixtures(SEEDS);
+  console.log = () => { /* silence module chatter */ };
+  const { a2aConversationCap } = require("../services/a2a-traffic-classifier") as typeof import("../services/a2a-traffic-classifier");
+  a2aConversationCap.reset();
+  try {
+    const { marketplaceRegistry } = require("../services/marketplace-registry") as typeof import("../services/marketplace-registry");
+    (marketplaceRegistry as any)._agentsCache = null;
+    const { runSokSearch } = require("../services/rfb-sok-search") as typeof import("../services/rfb-sok-search");
+    const { searchAreaIn } = require("../services/rfb-search-area") as typeof import("../services/rfb-search-area");
+    const { RFB_SEARCH_DISTRICTS } = require("../config/rfb-search-districts") as typeof import("../config/rfb-search-districts");
+    const { FYLKE_BOUNDS, inBounds } = require("../services/fylke-bounds") as typeof import("../services/fylke-bounds");
+    const { haversineDistanceKm } = require("../services/geo-distance") as typeof import("../services/geo-distance");
+    const apiRouter = (require("./marketplace") as any).default;
+    const a2aRouter = (require("./a2a") as any).default;
+    const tools = captureTools();
+    const api = (query: Record<string, string>) => call(apiRouter, "GET", "/search", query);
+    const sok = (q: string) => runSokSearch({ q, coords: null, radiusKm: 30, heleNorge: false, trackDiscovery: false });
+    const on: Record<Surface, (q: string) => Promise<string[]>> = {
+      mcp: async (q) => namesIn(textOf(await tools.get("lokal_search")!({ query: q, limit: 20 }))),
+      sok: async (q) => (await sok(q)).results.map((x: any) => x.agent.name),
+      api: async (q) => ((await api({ q, limit: "20" })).results ?? []).map((x: any) => x.agent.name),
+      a2a: async (q) => {
+        const r = await call(a2aRouter, "POST", "/a2a", {}, { jsonrpc: "2.0", method: "message/send", id: "g", params: { message: { role: "user", parts: [{ kind: "text", text: q }] } } });
+        return (r?.result?.artifacts?.[0]?.parts?.[0]?.data?.agents ?? []).map((x: any) => x.agent.name);
+      },
+    };
+    const everywhere = async (q: string, names: string[], label: string) => {
+      for (const s of SURFACES) same((await on[s](q)).sort(), [...names].sort(), `${label} [${s}]`);
+    };
+
+    // 1. A fylke: the producers in it, near or far from each other, and nobody else
+    const BUSKERUD = ["Elvebikuben", "Fjellbikuben"];
+    const TOTEN = ["Balke Egg", "Kapp Rotgrønnsaker", "Totenbikuben"];
+    for (const q of ["honning i Buskerud", "honey in Buskerud"]) await everywhere(q, BUSKERUD, `1: «${q}»`);
+    await everywhere("honning Vestfold", ["Kystbikuben"], "1b: one hit is enough: the search is not widened past the fylke");
+    await everywhere("lokalmat Vestfold", ["Holmestrand Røykeri", "Kystbikuben"], "1c: local food in a fylke");
+    await everywhere("honning i Oppland", ["Furubikuben", "Totenbikuben"], "1d: an old fylke is today's, not the village Oppland");
+    await everywhere("honning i Viken", BUSKERUD, "1e: Viken is Akershus, Buskerud and Østfold");
+    await everywhere("honning i Buskerud og Vestfold", [...BUSKERUD, "Kystbikuben"], "1f: two fylker are read together");
+    // 2. A part of the country
+    await everywhere("honning i Nord-Norge", ["Lyngenbikuben"], "2: Nord-Norge");
+    await everywhere("lokalmat Østlandet", [...BUSKERUD, ...TOTEN, "Furubikuben", "Hadeland Viltslakteri", "Holmestrand Røykeri", "Kystbikuben"], "2b: Østlandet");
+    await everywhere("fish in Northern Norway", ["Polar Røkt"], "2c: the English name");
+    // 3. A district is a circle
+    await everywhere("lokalmat Toten", TOTEN, "3: Toten");
+    // 4. A town in the text is the closer answer
+    same(["Drammen, Buskerud", "Bergen", "lokalmat", "honning i Oslo", ""].map((t) => searchAreaIn(t)), [null, null, null, null, null], "4: a town, Oslo and no place are no area");
+    // 5. No producer there: all of Norway, said out loud
+    const none = await api({ q: "tørrfisk i Agder", limit: "20" });
+    same([(none.results ?? []).map((x: any) => x.agent.name)[0], none.relaxed_filters, none.geoFiltered], ["Polar Røkt", ["geo"], false], "5: a fylke without the goods is widened to all of Norway, and says so");
+    // 6. No radius and no distance is told: the middle of a fylke is nobody's position
+    const own = await api({ q: "honning i Buskerud", limit: "20" });
+    same([own.geoFiltered, own.geoRadiusKm, own.parsed.maxDistanceKm, own.relaxed_filters, own.results.map((r: any) => r.agent.location?.distanceKm)],
+      [true, undefined, undefined, undefined, [undefined, undefined]], "6: the API gives no radius and no distance");
+    same((await sok("honning i Buskerud")).appliedRadiusKm, undefined, "6b: nor does /sok");
+    const text = textOf(await tools.get("lokal_search")!({ query: "honning i Buskerud", limit: 20 }));
+    same(/\d\s*km/.test(text), false, "6c: nor lokal_search");
+    // 7. A producer's name is found also when the fylke in it is another
+    same((await on.mcp("Buskerud Bikompani"))[0], "Buskerud Bikompani", "7: a name with a fylke in it");
+    same((await on.sok("Hadeland Viltslakteri"))[0], "Hadeland Viltslakteri", "7b: a name with a district in it");
+    // 8. limit=1 is no reason to widen
+    const one = await api({ q: "honning i Drammen", limit: "1" });
+    same([one.results.length, one.relaxed_filters, one.note], [1, undefined, undefined], "8: one hit asked for, one given, nothing widened");
+    // 9. The tables: each district is found by its names, inside Norway, and no wider than it says
+    const wrong = RFB_SEARCH_DISTRICTS.filter((d) => [d.name, ...(d.aliases ?? [])].some((n) => searchAreaIn(`honning i ${n}`)?.name !== d.name)
+      || !Object.values(FYLKE_BOUNDS).some((b) => inBounds(b, d.lat, d.lng)) || d.radiusKm < 10 || d.radiusKm > 110);
+    same(wrong.map((d) => d.name), [], "9: every district is read by its names");
+    const nord = searchAreaIn("Nord-Norge")!;
+    same([haversineDistanceKm(nord.lat, nord.lng, 70.07, 29.75) < nord.radiusKm, haversineDistanceKm(nord.lat, nord.lng, 65.47, 12.2) < nord.radiusKm], [true, true], "9b: the circle for a map holds all of it");
+  } catch (err) {
+    failed++;
+    failures.push("unexpected error: " + String((err as Error)?.stack ?? err));
+  } finally {
+    console.log = print;
+    a2aConversationCap.reset();
+    fixtures.restore();
+  }
+  return { passed, failed, failures };
+}
+
+if (require.main === module) {
+  runRfbSokFylkeLandsdelTests({ log: true }).then((r) => {
+    console.log(`rfb-sok-fylke-landsdel: ${r.passed} passed, ${r.failed} failed`);
+    for (const f of r.failures) console.log("  FAIL " + f);
+    process.exit(r.failed > 0 ? 1 : 0);
+  });
+}

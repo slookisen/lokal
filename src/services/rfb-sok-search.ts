@@ -116,7 +116,10 @@ export async function runSokSearch(input: SokSearchInput): Promise<SokSearchResu
   // exact targets the user typed; widening geo would dilute them with
   // unrelated nearby producers (the bug Daniel hit on 2026-04-30 with
   // "Erga Gårdsutsalg": 7 random Trondheim hits instead of the 1 in Kleppe).
-  const MIN_RESULTS = 3;
+  // A fylke (place.fylker) has no wider circle to try: its own producers,
+  // however few, or all of Norway when there are none.
+  const inFylke = !!place?.fylker;
+  const MIN_RESULTS = inFylke ? 1 : 3;
   let geoDropped = !!discoverMeta.geoRelaxed;
   // dev-request 2026-09-06-rfb-sok-adjektiv-tags-er-hardt-filter: seeded
   // from the first call, but RE-CAPTURED at every ladder step below — see
@@ -130,7 +133,7 @@ export async function runSokSearch(input: SokSearchInput): Promise<SokSearchResu
     // [50,100,200], so a user who picked 100 km in the new radius control was
     // silently narrowed to 50 km on the first step. /api/marketplace/search
     // already got this guard; /sok is where the control actually lives.
-    const steps = [50, 100, 200].filter((r) => r > (parsed.maxDistanceKm ?? 0));
+    const steps = inFylke ? [] : [50, 100, 200].filter((r) => r > (parsed.maxDistanceKm ?? 0));
     for (const radius of steps) {
       if (results.length >= MIN_RESULTS) break;
       const expandedMeta: DiscoverMeta = {};
@@ -149,7 +152,7 @@ export async function runSokSearch(input: SokSearchInput): Promise<SokSearchResu
       tagsDropped = !unmatchedTerms && !!noGeoMeta.tagsRelaxed;
     }
   }
-  if (geoDropped) appliedRadiusKm = undefined;
+  if (geoDropped || inFylke) appliedRadiusKm = undefined;
 
   return {
     results, outsideNorway, parsed, place, proximityIntent, nameQuery,

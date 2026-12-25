@@ -73,6 +73,7 @@ export async function geocodeSearchPlace(parsed: ParsedSearch, text: string): Pr
   if (place) {
     parsed.location = { lat: place.lat, lng: place.lng };
     parsed.maxDistanceKm = place.radiusKm;
+    if (place.fylker) (parsed as Record<string, unknown>)._fylker = place.fylker;
   }
   return place;
 }
@@ -89,7 +90,8 @@ export type ParsedSearchTerm = (typeof PARSED_SEARCH_TERMS)[number];
  * DiscoveryQuerySchema.parse({...parsed, ...fields}), with the words `terms`
  * of `parsed` put back, so discover() reads the search as it reads
  * lokal_search's (which hands it the parsed query unparsed). A word the parser
- * did not set stays unset.
+ * did not set stays unset. The fylker of the place (geocodeSearchPlace) follow
+ * the location: a query without one is for all of Norway.
  */
 export function discoveryQueryOf(
   parsed: ParsedSearch,
@@ -101,6 +103,8 @@ export function discoveryQueryOf(
     const value = (parsed as Record<string, unknown>)[term];
     if (value) (query as Record<string, unknown>)[term] = value;
   }
+  const area = (parsed as Record<string, unknown>)._fylker;
+  if (area && query.location) (query as Record<string, unknown>)._fylker = area;
   return query;
 }
 

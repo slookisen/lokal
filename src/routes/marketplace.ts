@@ -891,6 +891,8 @@ router.get("/search", async (req: Request, res: Response) => {
 
   let geoSource = "none";
   let geoPlaceLabel: string | undefined;
+  // The text names a fylke: discover() counts a producer by its fylke, not by distance.
+  let fylker: readonly string[] | undefined;
 
   if (!heleNorge) {
     if (hasBrowserCoords) {
@@ -907,6 +909,7 @@ router.get("/search", async (req: Request, res: Response) => {
         parsed.maxDistanceKm = geoResult.radiusKm;
         geoSource = geoResult.source;
         geoPlaceLabel = formatPlaceLabel(geoResult.name);
+        if (geoResult.fylker) (parsed as any)._fylker = fylker = geoResult.fylker;
       }
     }
   }
@@ -928,6 +931,7 @@ router.get("/search", async (req: Request, res: Response) => {
   });
   if (productTerms) (query as any)._productTerms = productTerms;
   if (nameQuery) (query as any)._nameQuery = nameQuery;
+  if (fylker) (query as any)._fylker = fylker;
 
   const startTime = Date.now();
   // REVIEW FOLLOW-UP B1: discover() can widen a NAME search past the caller's
@@ -948,7 +952,9 @@ router.get("/search", async (req: Request, res: Response) => {
   // ── Auto-expanding radius ──
   // If geo-filtered and too few results, widen the search automatically.
   // This handles rural areas where 30km might only have 1-2 sellers.
-  const MIN_RESULTS = 3;
+  // Never more than the caller asked for: with limit=1 every search was widened
+  // to all of Norway and said «Ingen treff nær …» (2026-12-25).
+  const MIN_RESULTS = fylker ? 1 : Math.min(3, query.limit);
   const RADIUS_STEPS = [50, 100, 200]; // km
 
   // Don't expand if we got results from a name-based search — those are exact
@@ -1005,10 +1011,11 @@ router.get("/search", async (req: Request, res: Response) => {
   // relaxed_filters:["tags"] for a result that WAS honestly tag-filtered.
   let tagsDropped = !!discoverMeta.tagsRelaxed;
 
+  // A fylke has no wider circle to try (as in rfb-sok-search.ts).
   if (parsed.location && results.length < MIN_RESULTS && !heleNorge && !wasNameMatch) {
     // Only ever WIDEN. RADIUS_STEPS is a fixed ladder, so a caller who asked
     // for 90 km used to be silently narrowed to 50 km on the first step.
-    const steps = RADIUS_STEPS.filter(r => r > (parsed.maxDistanceKm ?? 0));
+    const steps = fylker ? [] : RADIUS_STEPS.filter(r => r > (parsed.maxDistanceKm ?? 0));
     for (const expandedRadius of steps) {
       if (results.length >= MIN_RESULTS) break;
       const expandedQuery = DiscoveryQuerySchema.parse({
@@ -1164,7 +1171,8 @@ router.get("/search", async (req: Request, res: Response) => {
     parsed: {
       ...parsed,
       location: geoDropped ? undefined : parsed.location,
-      maxDistanceKm: geoDropped ? undefined : appliedRadiusKm,
+      maxDistanceKm: geoDropped || fylker ? undefined : appliedRadiusKm,
+      _fylker: geoDropped ? undefined : fylker,
       _nameQuery: nameQuery || undefined,
       _proximityIntent: proximityIntent || undefined,
     },
@@ -1176,7 +1184,7 @@ router.get("/search", async (req: Request, res: Response) => {
     route_suggestion: routeSuggestion,
     // Honest radius actually applied (may be wider than the one requested,
     // because of the auto-expand ladder above).
-    geoRadiusKm: geoFiltered ? appliedRadiusKm : undefined,
+    geoRadiusKm: geoFiltered && !fylker ? appliedRadiusKm : undefined,
     // Same shape discoverExperiencesRelaxed() already uses on OpplevAgent.
     relaxed_filters: geoDropped || tagsDropped
       ? [...(geoDropped ? ["geo"] : []), ...(tagsDropped ? ["tags"] : [])]

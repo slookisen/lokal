@@ -974,6 +974,7 @@ export async function enrichParsedWithGeo(
     if (geo) {
       parsed.location = { lat: geo.lat, lng: geo.lng };
       parsed.maxDistanceKm = geo.radiusKm;
+      if (geo.fylker) (parsed as any)._fylker = geo.fylker;
     }
   } catch {
     // Geocode failure must never break search — fall back to nationwide text-match.

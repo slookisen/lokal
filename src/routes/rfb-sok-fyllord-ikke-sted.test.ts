@@ -212,6 +212,7 @@ export async function runRfbSokFyllordIkkeStedTests(opts: { log?: boolean } = {}
   }
 
   // Slice I-W4's own module, required here so fyllordStedMainCapture runs on main too.
+  const { searchAreaIn } = require("../services/rfb-search-area") as typeof import("../services/rfb-search-area");
   const { COUNTRY_WORDS, FILLER_WORDS, isFillerNoPlaceAt, NO_PRODUCT_WORDS } =
     require("../services/search-intent/rfb-filler-words") as typeof import("../services/search-intent/rfb-filler-words");
   const { PLACE_PREPOSITIONS, QUERY_STOPWORDS } =
@@ -241,10 +242,17 @@ export async function runRfbSokFyllordIkkeStedTests(opts: { log?: boolean } = {}
     const bad: string[] = [];
     let dropped = 0;
     let droppedFinnes = 0;
+    let areas = 0;
     try {
       for (const text of Object.keys(main.geocoder)) {
         const was = main.geocoder[text];
         const now = await geocoderUrls(text);
+        // A fylke or a part of the country is no point to look up (A2A dev-request 2026-12-25-rfb-fylke-fra-postregisteret-og-fylkessok).
+        if (searchAreaIn(text)) {
+          if (now.length > 0) bad.push(`${JSON.stringify(text)}: ${now.length} requests for an area`);
+          areas++;
+          continue;
+        }
         const tokens = wordsOf(text);
         // A word may be a place where it stands: right after a place preposition, or as the whole search.
         // The country never is (COUNTRY_WORDS: the whole catalogue is there).
@@ -289,7 +297,7 @@ export async function runRfbSokFyllordIkkeStedTests(opts: { log?: boolean } = {}
       __clearGeocodeCacheForTesting();
       console.log = prevLog;
     }
-    assertTrue(bad.length === 0 && dropped > 0 && droppedFinnes > 0,
+    assertTrue(bad.length === 0 && dropped > 0 && droppedFinnes > 0 && areas > 0,
       `the geocoder's requests are main's without the filler words alone (${dropped} left out of ${Object.values(main.geocoder).flat().length}, `
         + `«finnes» ${droppedFinnes} times), for I-Y2's texts and the searches of this slice${bad.length ? `: ${bad.slice(0, 8).join("; ")}` : ""}`);
     assertEq([main.geocoder["i Finnes"].map(placeAsked), main.geocoder["Finnes"].map(placeAsked)], [["finnes", "finnes"], ["finnes", "finnes"]],
