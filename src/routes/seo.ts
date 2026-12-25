@@ -75,6 +75,7 @@ import { getDb } from "../database/init";
 import { conversationService, buildRequestMeta, thirdPersonAutoReply, AUTO_REPLY_MARKER, AUTO_REPLY_MARKER_LINE } from "../services/conversation-service";
 import { withoutSellerEmailAlways } from "../services/conversation-email-guard";
 import { isPublicQueryTerm } from "../services/a2a-traffic-classifier";
+import { isHumanInitiatedUA } from "../services/traffic-classifier";
 import { publicMessage } from "../utils/public-record";
 import { getTrafficStats, getTrafficStatsSnapshot } from "../services/traffic-stats";
 import { publicTrafficYearBlock, TRAFFIC_YEAR_KEYS, trafficYearCell, trafficYearLangOf, type TrafficYearKey } from "../services/traffic-year-compute";
@@ -3820,6 +3821,8 @@ router.get("/reise", async (req: Request, res: Response) => {
       // architecture decision; host isolation is not something this page bends.
       sources: ["rfb"],
       limit: 30,
+      // A robot gets the page without a metered (Mapbox) route call.
+      meteredRouting: isHumanInitiatedUA(String(req.headers["user-agent"] || "")),
     });
   } catch {
     res.status(500).send(en ? "Internal error" : "Intern feil");
@@ -3898,6 +3901,7 @@ router.get("/reise", async (req: Request, res: Response) => {
 <section class="wrap">${body}</section>`;
 
   res.setHeader("Content-Type", "text/html; charset=utf-8");
+  if (result.noStore) res.setHeader("Cache-Control", "no-store");
   res.send(shell(title, desc, newLook ? renderReiseV2({ words: sideWords(), heading: `${from} → ${to}`, form: formValues, ...parts }) : content, {
     canonical: `${BASE_URL}${localizedPath("/reise", lang)}`,
     pathForAlternate: "/reise",
