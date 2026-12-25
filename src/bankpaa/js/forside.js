@@ -313,10 +313,12 @@ $("#dorer").addEventListener("click", (e) => {
   e.preventDefault();
   vakt.trykk(a);
 });
-// Whoever chooses something else while the door goes up, gets that and not the profile.
+// Whoever chooses something else while the door goes up, gets that and not the profile. A link to a place on
+// this page does not stop a profile that is on its way, so the door stays open then, as for a filter.
+const vekk = (a) => a.tagName === "A" && !(a.hash && a.pathname === location.pathname && a.host === location.host);
 document.addEventListener("click", (e) => {
   const other = e.target.closest?.("a,button");
-  if (other && !other.closest(".hus") && vanlig(e)) vakt.avbryt(other.tagName === "A");
+  if (other && !other.closest(".hus") && vanlig(e)) vakt.avbryt(vekk(other));
 }, true);
 for (const what of ["submit", "input"]) addEventListener(what, () => vakt.avbryt(), true);
 addEventListener("pagehide", vakt.borte);
