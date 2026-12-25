@@ -60,6 +60,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { z } from "zod";
 import { isMcpInitializeRequestBody, sendMcpSessionNotFound } from "../services/mcp-session-protocol";
 import { serveMcpRequestWithoutSession, shouldServeUnknownMcpIdStateless, TerminatedMcpIds } from "../services/mcp-stale-id-recovery";
+import { serveModernMcpRequest } from "../services/mcp-modern-era";
 
 import {
   discoverExperiencesRelaxed,
@@ -2591,6 +2592,15 @@ function buildOpplevagentMcpServer(): McpServer {
   }, { instructions: opplevagentMcpInstructions(), maxToolInputElements: MCP_MAX_TOOL_INPUT_ELEMENTS });
 }
 
+/** The McpServer with its tools, for one request without a session. */
+function buildOpplevagentMcpServerFor(req: Request): McpServer {
+  const server = buildOpplevagentMcpServer();
+  const clientIdentity = detectExperiencesMcpClient(req);
+  const requestMeta = buildRequestMeta(req);
+  registerExperienceTools(server, () => clientIdentity, () => requestMeta);
+  return server;
+}
+
 async function getOrCreateExperiencesSession(
   sessionId: string | undefined,
   isInitialize: boolean,
@@ -2663,15 +2673,13 @@ async function getOrCreateExperiencesSession(
 // (next()) to the rfb /mcp router.
 router.post(["/", "/mcp"], async (req: Request, res: Response) => {
   try {
+    // MCP 2026-07-28 (no session), when it is on; every other request goes on below as before.
+    if (await serveModernMcpRequest(req, res, () => buildOpplevagentMcpServerFor(req))) return;
     const sessionId = req.headers["mcp-session-id"] as string | undefined;
     // F1-3: an id this process does not know (e.g. from before a deploy) on a
     // stateless request is answered without a session instead of a 404.
     if (shouldServeUnknownMcpIdStateless(sessionId, (id) => experiencesSessions.has(id) || terminatedExperiencesSessions.has(id), req.body)) {
-      const server = buildOpplevagentMcpServer();
-      const clientIdentity = detectExperiencesMcpClient(req);
-      const requestMeta = buildRequestMeta(req);
-      registerExperienceTools(server, () => clientIdentity, () => requestMeta);
-      await serveMcpRequestWithoutSession(server, req, res, req.body);
+      await serveMcpRequestWithoutSession(buildOpplevagentMcpServerFor(req), req, res, req.body);
       return;
     }
     const result = await getOrCreateExperiencesSession(sessionId, isMcpInitializeRequestBody(req.body), req);

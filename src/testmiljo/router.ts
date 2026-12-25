@@ -11,6 +11,7 @@
  *   GET  /testmiljo/rapport         the monthly owner report: who would get it, with numbers
  *   GET  /testmiljo/rapport/:id     the report e-mail for one producer (nothing is sent)
  *   POST /testmiljo/rapport/send    run the send job; the e-mails land in the outbox
+ *   GET  /testmiljo/ruter/route/v1/driving/<from>;<to>   an invented driving route (road-router.ts)
  *
  * Logging in does not write a session itself. It calls the same exported
  * helpers the app uses to mail a login link (createOwnerLoginLink for Rett fra
@@ -46,6 +47,7 @@ import { isLoopbackAddress, isTestmiljo } from "./guard";
 import { CLIENT_FORWARDED_HOST_MARK, LOCAL_SITES, isLocalHostName, localOrigin, siteByKey, splitHostPort, type LocalSite } from "./hosts";
 import { clearOutbox, getOutboxMail, listOutbox, outboxFile, type OutboxMail } from "./outbox";
 import { outboundAttempts } from "./outbound-guard";
+import { inventedRoute } from "./road-router";
 
 export interface TestOwner {
   id: string;
@@ -550,6 +552,11 @@ export function createTestmiljoRouter(deps: TestmiljoDeps = defaultTestmiljoDeps
     }
     console.log(`[testmiljo] login as owner of ${ownerSite.key}:${owner.id}`);
     return res.redirect(303, `${ownerSite.verifyPath}?token=${encodeURIComponent(token)}`);
+  });
+
+  router.get("/ruter/route/v1/driving/:points", (req: Request, res: Response) => {
+    const answer = inventedRoute(String(req.params.points));
+    res.status(answer ? 200 : 400).json(answer ?? { code: "InvalidUrl" });
   });
 
   router.get("/epost", (_req: Request, res: Response) => {

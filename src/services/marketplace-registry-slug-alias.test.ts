@@ -30,6 +30,8 @@
  *   (c) resolveAgentSlugAlias(): known old_slug -> the right (current) agent;
  *       unknown slug -> undefined; old_slug pointing at a now-deactivated
  *       agent -> undefined (is_active check).
+ *   (k) a producer merged into another one: its address, and its older ones,
+ *       lead to the producer that was kept, also through several merges.
  *   (f) POST /admin/agents/:id/slug-alias: missing X-Admin-Key -> 403; valid
  *       key + a real agent id -> writes the row, resolveAgentSlugAlias finds
  *       it afterward.
@@ -190,6 +192,27 @@ export async function runMarketplaceRegistrySlugAliasTests(opts: { log?: boolean
       testDb.prepare("UPDATE agents SET is_active = 0 WHERE id = ?").run("agent-c");
       const resolved = marketplaceRegistry.resolveAgentSlugAlias("snart-borte-gammelt-slug");
       assertEq(resolved, undefined, "c5: alias pointing at a now-deactivated agent -> undefined (is_active check)");
+    }
+
+    // ── (k) a producer merged into another one ─────────────────────────
+    {
+      const merge = (id: string, into: string) => testDb.prepare("UPDATE agents SET is_active = 0, merged_into = ? WHERE id = ?").run(into, id);
+      const to = (slug: string) => marketplaceRegistry.resolveAgentSlugAlias(slug)?.id;
+      seedAgent({ id: "agent-kept", name: "Helland Gard" });
+      seedAgent({ id: "agent-merged", name: "Helland Gard — Lofthus" });
+      insertAgentSlugAlias("agent-merged", "helland-gards-gamle-navn");
+      merge("agent-merged", "agent-kept");
+      assertEq(to("helland-gard-lofthus"), "agent-kept", "k1: the address of a merged producer leads to the one that was kept");
+      assertEq(to("helland-gards-gamle-navn"), "agent-kept", "k2: … and so does an address it had before a rename");
+      seedAgent({ id: "agent-kept-2", name: "Helland Gard og Sideri" });
+      merge("agent-kept", "agent-kept-2");
+      assertEq([to("helland-gard-lofthus"), to("helland-gard")], ["agent-kept-2", "agent-kept-2"], "k3: … through every later merge");
+      testDb.prepare("UPDATE agents SET is_active = 0 WHERE id = 'agent-kept-2'").run();
+      assertEq(to("helland-gard-lofthus"), undefined, "k4: … and nowhere when the producer that was kept is hidden");
+      merge("agent-kept-2", "agent-merged");
+      assertEq(to("helland-gard-lofthus"), undefined, "k5: merges that point in a ring end, without a producer");
+      seedAgent({ id: "agent-hidden", name: "Skjult Gard", isActive: 0 });
+      assertEq(to("skjult-gard"), undefined, "k6: a hidden producer that was not merged leads nowhere");
     }
 
     // ── (f) POST /admin/agents/:id/slug-alias ─────────────────────────────

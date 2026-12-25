@@ -564,6 +564,8 @@ export const RFB_VERIFIER_SCOPE_SQL = `a.umbrella_type IS NULL AND COALESCE(a.ve
 export const LISTING_RERUN_TAG_PREFIXES: readonly string[] = [
   '"listing_url:https://bondensmarked.no/produsenter/',
   '"listing_url:https://hanen.no/bedrift/',
+  '"listing_url:https://matarena.no/portfolio/',
+  '"listing_url:https://www.osteloypa.no/produsenter/#',
 ];
 
 export function matchesListingRerunTag(tagsJson: string | null): boolean {
@@ -1862,7 +1864,8 @@ export function getAffiliatedUmbrellaDomains(db: any, producerId: string): strin
  *                          field_provenance record's source_url resolves
  *                          (via the SAME hostFromUrlLike/registrableDomain
  *                          helpers domain-coherence already uses) to
- *                          hanen.no / bondensmarked.no / 1881.no /
+ *                          hanen.no / bondensmarked.no / matarena.no /
+ *                          osteloypa.no / 1881.no /
  *                          siderklynga.no — independent of whatever
  *                          source_type string was used to write it.
  *   - brreg_name_match    : brreg.navn (Brreg's registered name) scores
@@ -1925,6 +1928,9 @@ export function computeSecondLineIdentitySources(input: {
         const root = host ? registrableDomain(host) : null;
         if (root === "hanen.no") sources.add("hanen_no");
         if (root === "bondensmarked.no") sources.add("bondensmarked_no");
+        // Smak fra Vest and Osteløypa (Daniel 2026-12-25, rfb-listing-source.ts).
+        if (root === "matarena.no") sources.add("matarena_no");
+        if (root === "osteloypa.no") sources.add("osteloypa_no");
         // dev-request 2026-08-28-gardssalg-kildebredde-wiring (Grep 2 gap found
         // 2026-08-29, post-lokal#740): the spec's own AC2 names "1881-oppføring
         // m/org.nr" and bransjelister as accepted identity sources, but only

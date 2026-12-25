@@ -18,6 +18,7 @@ import { getDb } from "../database/init";
 import { parseUserAgent, isOwnerRequest, hashIP, type VerticalId } from "./analytics-service";
 import { buildRequestMeta, isInternalTraffic } from "./conversation-service";
 import { isGenericSdkClient } from "../utils/url-utm";
+import { mcpEnvelopeClient } from "./mcp-protocol-version";
 
 export type McpUsageProtocol = "mcp" | "a2a" | "agent_card";
 
@@ -172,17 +173,20 @@ export function mcpUsageLogger(protocol: "mcp" | "a2a", vertical: VerticalId) {
 
         for (const entry of requestEntries) {
           const initInfo = clientInfoFor(entry);
+          // MCP 2026-07-28: every request names its client in _meta. `server/discover` opens, as `initialize` does.
+          const named = protocol === "mcp" ? mcpEnvelopeClient(entry) : undefined;
+          const opening = entry.method === "server/discover" ? named?.name : undefined;
           insertUsageRow({
             protocol,
             vertical,
             toolName: toolNameFor(entry),
-            clientName: initInfo.name || uaClientName || sessionAssistant,
-            clientVersion: initInfo.version,
+            clientName: initInfo.name || opening || uaClientName || sessionAssistant || named?.name || null,
+            clientVersion: initInfo.version ?? named?.version ?? null,
             userAgent,
             ipHash,
             durationMs,
             // A fleet client that names itself (initialize.clientInfo.name "rfb-…") is internal too.
-            isOwner: isOwner || isInternalTraffic({ userAgent: initInfo.name || "" }),
+            isOwner: isOwner || isInternalTraffic({ userAgent: initInfo.name || named?.name || "" }),
             statusCode: res.statusCode,
             countable: a2aCountable,
           });

@@ -10,9 +10,13 @@
 // why the screenshots looked right while the real cards were empty
 // (ChatGPT app review 2026-09-24; see opplevagent-widgets.ts).
 //
-// Usage: NODE_PATH=<path to playwright's install> node generate-screenshots.js
+// The data is what the live tools answered (live-data.json, unedited). Refresh it
+// with --fetch, which asks https://opplevagent.no/mcp the calls in SHOTS.
+//
+// Usage: NODE_PATH=<path to playwright's install> node generate-screenshots.js [--fetch]
 const { chromium } = require('playwright');
 const { execFileSync } = require('child_process');
+const fs = require('fs');
 const path = require('path');
 
 const DIR = __dirname;
@@ -57,53 +61,48 @@ async function shoot(browser, html, { name, data, width, scale, testWidths }) {
   }
 }
 
-// NOTE: discover_experiences' real formatted response (src/routes/experiences-mcp.ts,
-// the `formatted = results.map(...)` block) now includes `slug` per row (fixed by
-// dev-requests/2026-08-24-discover-experiences-list-manglende-slug.md — it was
-// missing before, which made EXPERIENCES_LIST_HTML's "Les mer" link render
-// `.../opplevelse/undefined` on every real list card). This mock's `slug` fields
-// are honest again: they match the real, now-fixed response shape.
-const listDataTroms = {
-  experiences: [
-    { title: "Arctic Explorer — Northern Lights Cruise from Tromsø", slug: "arctic-explorer-northern-lights-cruise-from-tromso--72cad3eb", category: "sightseeing_transport", fylke: "Troms", kommune: "Tromsø", price_from: 800, duration_min: 180 },
-    { title: "Aurora Safari Camp — Fjord Tours Tromsø", slug: "aurora-safari-camp-fjord-tours-tromso--f09aea75", category: "natur_friluft", fylke: "Troms", kommune: "Tromsø", price_from: 1490, duration_min: null },
-    { title: "Fjellheisen — Tromsø Cable Car & Arctic Panorama", slug: "fjellheisen-tromso-cable-car-arctic-panorama--3a5c1e02", category: "sightseeing_transport", fylke: "Troms", kommune: "Tromsø", price_from: null, duration_min: null },
-    { title: "Dog Sledding in Tromsø — Best Arctic", slug: "dog-sledding-in-tromso-best-arctic--9de74b18", category: "vinter_sno", fylke: "Troms", kommune: "Tromsø", price_from: null, duration_min: 75 },
-    { title: "Indoor Water Park & Spa — Nordlysbadet Harstad", slug: "indoor-water-park-spa-nordlysbadet-harstad--6f2a90cd", category: "velvaere_spa", fylke: "Troms", kommune: "Harstad", price_from: 195, duration_min: 120 },
-  ],
-};
+const MCP_URL = 'https://opplevagent.no/mcp';
+const DATA_FILE = path.join(DIR, 'live-data.json');
 
-const detailDataArctic = {
-  title: "Arctic Explorer — Northern Lights Cruise from Tromsø",
-  category: "sightseeing_transport", fylke: "Troms", kommune: "Tromsø", indoor_outdoor: "outdoor",
-  season: ["autumn", "winter", "spring"], price_from: 800, duration_min: 180, description: null,
-  booking_url: "https://arcticexplorer.no",
-  slug: "arctic-explorer-northern-lights-cruise-from-tromso--72cad3eb",
-};
+// The prompt for each picture is in prompts.txt.
+const SHOTS = [
+  { name: '01-experiences-list-kajakktur.png', card: 'list', tool: 'discover_experiences', args: { query: 'Vis meg to kajakkturer i Norge', limit: 2 }, testWidths: [320] },
+  { name: '02-experience-detail-arctic-explorer.png', card: 'detail', tool: 'get_experience', args: { id: '924a30d5-b9de-4926-947d-cd9a7a0e3bfc' }, testWidths: [320] },
+  { name: '03-experience-detail-kajakk-oslofjorden.png', card: 'detail', tool: 'get_experience', args: { id: '6b588005-bd69-4e31-8861-321cf4a9e14a' }, testWidths: [320] },
+];
 
-const detailDataAurora = {
-  title: "Aurora Safari Camp — Fjord Tours Tromsø",
-  category: "natur_friluft", fylke: "Troms", kommune: "Tromsø", indoor_outdoor: "outdoor",
-  season: ["host", "vinter"], price_from: 1490, duration_min: null, description: null,
-  booking_url: "https://www.visitnorway.com/listings/aurora-safari-camp-in-tromso/",
-  slug: "aurora-safari-camp-fjord-tours-tromso--f09aea75",
-};
+async function rpc(headers, body) {
+  const res = await fetch(MCP_URL, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'user-agent': 'opplevagent-katalogbilder/1.0', ...headers },
+    body: JSON.stringify({ jsonrpc: '2.0', ...body }),
+  });
+  if (!res.ok) throw new Error(`${MCP_URL} answered ${res.status}`);
+  const text = await res.text();
+  const data = text.split('\n').filter((l) => l.startsWith('data:')).pop();
+  return { res, json: text ? JSON.parse(data ? data.slice(5) : text) : null };
+}
 
-const listDataMixed = {
-  experiences: [
-    { title: "Alta Museum — UNESCO World Heritage Rock Art Centre", slug: "alta-museum-unesco-world-heritage-rock-art-centre--1b6e4d3a", category: "kultur_historie", fylke: "Finnmark", kommune: "Alta", price_from: null, duration_min: 90 },
-    { title: "Aquarama Spa — Southern Norway's Largest Spa Centre in Kristiansand", slug: "aquarama-spa-southern-norways-largest-spa-centre-in-kristiansand--e7c2f905", category: "velvaere_spa", fylke: "Agder", kommune: "Kristiansand", price_from: null, duration_min: 120 },
-    { title: "Alpine Skiing at Hafjell — Family Ski Paradise", slug: "alpine-skiing-at-hafjell-family-ski-paradise--5a09b1c4", category: "vinter_sno", fylke: "Innlandet", kommune: "Øyer", price_from: null, duration_min: null },
-    { title: "Andenes Whale Safari — Sperm Whale Watching from the Arctic", slug: "andenes-whale-safari-sperm-whale-watching-from-the-arctic--d413ae87", category: "dyreliv_safari", fylke: "Nordland", kommune: "Andøy", price_from: 1100, duration_min: 240 },
-  ],
-};
+async function fetchLiveData() {
+  const { res } = await rpc({}, { id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'opplevagent-katalogbilder', version: '1.0' } } });
+  const session = { 'mcp-session-id': res.headers.get('mcp-session-id') };
+  await rpc(session, { method: 'notifications/initialized' });
+  const answers = {};
+  for (const [i, s] of SHOTS.entries()) {
+    const { json } = await rpc(session, { id: i + 2, method: 'tools/call', params: { name: s.tool, arguments: s.args } });
+    if (!json?.result?.structuredContent) throw new Error(`${s.name}: no structuredContent in the answer`);
+    answers[s.name] = json.result.structuredContent;
+  }
+  fs.writeFileSync(DATA_FILE, JSON.stringify({ fetched: new Date().toISOString().slice(0, 10), answers }, null, 2) + '\n');
+}
 
 (async () => {
-  const { list: listHtml, detail: detailHtml } = loadTemplates();
+  if (process.argv.includes('--fetch')) await fetchLiveData();
+  const { answers } = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+  const templates = loadTemplates();
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_PATH || undefined });
-  await shoot(browser, listHtml, { name: '01-experiences-list-troms.png', data: listDataTroms, width: 420, scale: 3, testWidths: [320] });
-  await shoot(browser, detailHtml, { name: '02-experience-detail-arctic-explorer.png', data: detailDataArctic, width: 420, scale: 3, testWidths: [320] });
-  await shoot(browser, detailHtml, { name: '03-experience-detail-aurora-safari.png', data: detailDataAurora, width: 420, scale: 3 });
-  await shoot(browser, listHtml, { name: '04-experiences-list-national-mix.png', data: listDataMixed, width: 420, scale: 3 });
+  for (const s of SHOTS) {
+    await shoot(browser, templates[s.card], { name: s.name, data: answers[s.name], width: 420, scale: 3, testWidths: s.testWidths });
+  }
   await browser.close();
 })().catch(e => { console.error(e); process.exit(1); });

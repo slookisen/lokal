@@ -145,7 +145,7 @@ export const HOSTED_PLATFORM_DOMAINS: ReadonlySet<string> = new Set([
   "wordpress.org", "wpcomstaging.com", "sites.google.com", "notion.site", "framer.website", "framer.app",
   // umbrella organisations and aggregators: a farm's page there is theirs, not the farm's
   "hanen.no", "lokalmat.no", "matmerk.no", "tine.no", "nortura.no", "bondelaget.no", "smabrukarlaget.no",
-  "norsk-landbruk.no", "landbruk.no", "debio.no", "reko.no", "bygdeturisme.no", "norgesvel.no",
+  "matarena.no", "osteloypa.no", "norsk-landbruk.no", "landbruk.no", "debio.no", "reko.no", "bygdeturisme.no", "norgesvel.no",
   // public sector and research: a page about a farm on their site is theirs
   "kommune.no", "fylkeskommune.no", "regjeringen.no", "statsforvalteren.no", "landbruksdirektoratet.no",
   "innovasjonnorge.no", "nibio.no", "nmbu.no", "uio.no", "uib.no", "ntnu.no", "uit.no", "inn.no", "hvl.no",

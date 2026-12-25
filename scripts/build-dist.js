@@ -102,7 +102,7 @@ fs.cpSync(publicSrc, path.join(dist, "public"), { recursive: true });
 fs.cpSync(path.join(src, "webmcp"), path.join(dist, "webmcp"), { recursive: true });
 // The 3D map: packed here, so a copy an earlier run left in src/kart3d/ut never reaches the image.
 const map = buildKart3d(path.join(dist, "kart3d", "ut"));
-for (const page of ["forside", "produsenter", "profil", "liste", "side"]) if (!map.entries[page]) fail(`the 3D map has no file for the page «${page}»`);
+for (const page of ["forside", "produsenter", "profil", "veien", "liste", "side"]) if (!map.entries[page]) fail(`the 3D map has no file for the page «${page}»`);
 // Opplevagent's «Bank på» pages: the same. The pages name these files, so an image without them is not built.
 const door = buildBankpaa(path.join(dist, "bankpaa", "ut"));
 for (const page of ["forside", "produsenter", "eksempel", "profil"]) {

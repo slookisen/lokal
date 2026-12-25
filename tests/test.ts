@@ -45632,6 +45632,26 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-12-25-rfb-sok-varer-ikke-navn: a word for goods that also
+// stands in a producer's name («mel», «sjokolade») is read as goods: those
+// named after it first, then everybody who lists it. Own in-memory DB
+// (restored in finally), runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-12-25-rfb-sok-varer-ikke-navn (RFB search: goods that stand in a name are goods) ──");
+  try {
+    const { runRfbSokVarerOgNavnTests } = require("../src/routes/rfb-sok-varer-og-navn.test") as
+      typeof import("../src/routes/rfb-sok-varer-og-navn.test");
+    const r = await runRfbSokVarerOgNavnTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-sok-varer-og-navn: " + f);
+    console.log(`  rfb-sok-varer-og-navn: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-sok-varer-og-navn: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-10-17-integrasjonstest-oppfolging, slice I-F (FUNN
 // rfb-knowledge-service-typesikkerhet): a numeric product price, non-text
 // entries in the knowledge lists and a knowledge column that is not JSON no
@@ -53272,6 +53292,25 @@ runSerial(async () => {
   }
 });
 
+// Smak fra Vest and Osteløypa as listing sources (Daniel 2026-12-25): the
+// producer's own block only, canonical URLs, umbrella e-mail domains. Pure +
+// injected page reader, no network, no DB.
+runSerial(async () => {
+  console.log("\n── listing sources: Smak fra Vest and Osteløypa ──");
+  try {
+    const { runRfbListingSourceTests } = require("../src/services/rfb-listing-source.test") as
+      typeof import("../src/services/rfb-listing-source.test");
+    const ls = await runRfbListingSourceTests({ log: false });
+    passed += ls.passed;
+    failed += ls.failed;
+    for (const f of ls.failures) failures.push("rfb-listing-source: " + f);
+    console.log(`  rfb-listing-source: ${ls.passed} passed, ${ls.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-listing-source: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-10-30-rfb-eierkrav-automatisk-vurdering-og-ettklikk, slice
 // B2b-2: after a B2b-1 auto-approval the farm's known address (as before the
 // approval) gets «Ny eier registrert for <profil>» when it exists, differs
@@ -54172,6 +54211,24 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("mcp-rate-limit-verticals: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// A2A dev-request 2026-07-13-mcp-2026-spec-server-card, criterion 1: MCP
+// 2026-07-28 beside the handshake versions on the three /mcp endpoints.
+runSerial(async () => {
+  console.log("\n── MCP 2026-07-28 beside the handshake versions (rfb + experiences + dental) ──");
+  try {
+    const { runMcpModernEraTests } = require("../src/services/mcp-modern-era.test") as
+      typeof import("../src/services/mcp-modern-era.test");
+    const mme = await runMcpModernEraTests({ log: false });
+    passed += mme.passed;
+    failed += mme.failed;
+    for (const f of mme.failures) failures.push("mcp-modern-era: " + f);
+    console.log(`  mcp-modern-era: ${mme.passed} passed, ${mme.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("mcp-modern-era: unexpected error: " + String(err?.message || err));
   }
 });
 
@@ -58385,6 +58442,23 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("rfb-profil-v2: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// «Veien dit» on the profile, S3a (A2A dev-request 2026-12-25-veien-dit-kart-paa-profilene): the link, the panel, the
+// secret preview's two POST addresses, the count kept out of contact_clicks, and the privacy page. Own :memory: db.
+runSerial(async () => {
+  console.log("\n── «Veien dit» on the profile: the link, the panel and the count ──");
+  try {
+    const { runRfbVeienFeltTests } = require("../src/routes/rfb-veien-felt.test") as typeof import("../src/routes/rfb-veien-felt.test");
+    const r = await runRfbVeienFeltTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-veien-felt: " + f);
+    console.log(`  rfb-veien-felt: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-veien-felt: unexpected error: " + String(err?.message || err));
   }
 });
 

@@ -324,8 +324,8 @@ export async function runRfbSokFyllordNavnekapringTests(opts: { log?: boolean } 
       // «zqa», «zqb» …: words no name, product or place holds
       const filler = Array.from({ length: 1999 }, (_, i) => `zq${[...i.toString(26)].map((d) => String.fromCharCode(97 + parseInt(d, 26))).join("")}`);
       const long = ["jul", ...filler].join(" ");
-      assertEq([long.split(" ").length, new Set(filler).size, await lookupsDuring(() => parse(long))], [2000, 1999, 4],
-        "B1: a search of 2000 words with a word inside a name («jul») looks up the 4 words after it in the catalog (UNKNOWN_TERMS_MAX), not 1999");
+      assertEq([long.split(" ").length, new Set(filler).size, await lookupsDuring(() => parse(long))], [2000, 1999, 5],
+        "B1: a search of 2000 words with a word inside a name («jul») looks up the 4 words after it in the catalog (UNKNOWN_TERMS_MAX), and itself (isGoodsWord), not 1999");
       const longKrans = ["kransekake", "jul", ...filler.slice(0, 1998)].join(" ");
       assertEq([await lookupsDuring(() => parse(longKrans)), parse(longKrans)._nameQuery, parse(longKrans)._unknownTerms],
         [1, undefined, ["kransekake", "zqa", "zqb", "zqc"]],

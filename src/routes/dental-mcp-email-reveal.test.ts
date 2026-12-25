@@ -17,6 +17,7 @@
  *   L   switch on, over the limit: epost null, the text otherwise the
  *       switch-off one (the no-e-mail shape; no new field, no new text);
  *       repeat views free
+ *   M   a request of MCP 2026-07-28 (no session) follows the same limit
  *   C   CCBot: no e-mail on its first call
  *   S   one counter with REST and A2A: a clinic REST gave counts once; the
  *       limit reached via REST (or A2A) blocks MCP
@@ -26,6 +27,9 @@
  * Standalone: npx tsx src/routes/dental-mcp-email-reveal.test.ts
  * Wired into tests/test.ts via runDentalMcpEmailRevealTests().
  */
+
+import { modernMcpRequest } from "../services/mcp-modern-era.test";
+import { MCP_MODERN_ERA_ENV } from "../services/mcp-protocol-version";
 
 export interface TestSummary {
   passed: number;
@@ -52,7 +56,7 @@ export async function runDentalMcpEmailRevealTests(opts: { log?: boolean } = {})
   const eq = (actual: unknown, expected: unknown, label: string) =>
     ok(JSON.stringify(actual) === JSON.stringify(expected), `${label} (expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)})`);
 
-  const envKeys = ["DENTAL_DB_PATH", "EMAIL_REVEAL_GUARD_DENTAL", "EMAIL_REVEAL_PER_IP_PER_HOUR"];
+  const envKeys = ["DENTAL_DB_PATH", "EMAIL_REVEAL_GUARD_DENTAL", "EMAIL_REVEAL_PER_IP_PER_HOUR", MCP_MODERN_ERA_ENV];
   const prevEnv = Object.fromEntries(envKeys.map((k) => [k, process.env[k]]));
   process.env.DENTAL_DB_PATH = ":memory:";
   delete process.env.EMAIL_REVEAL_GUARD_DENTAL;
@@ -228,6 +232,22 @@ export async function runDentalMcpEmailRevealTests(opts: { log?: boolean } = {})
       eq(await info(clinics[0]!.org_nr, ip), off[0], "L6: a repeat view of an allowed clinic -> still the e-mail (free)");
       eq(epostOf(await info(clinics[3]!.org_nr, ip)), null, "L7: a further clinic -> still withheld");
       eq(epostOf(await info(clinics[2]!.org_nr, "198.51.100.41")), clinics[2]!.epost, "L8: another IP has its own count");
+    }
+
+    // ── M: MCP 2026-07-28, no session ─────────────────────────────────────
+    process.env.EMAIL_REVEAL_PER_IP_PER_HOUR = "1";
+    freshGuard();
+    {
+      process.env[MCP_MODERN_ERA_ENV] = "1";
+      const modernInfo = async (orgNr: string) => {
+        const [body, headers] = modernMcpRequest("tools/call", { name: "tannlege_info", arguments: { org_nr: orgNr } });
+        const r = await request("POST", "/mcp", "198.51.100.42", { ...accept, ...headers }, body);
+        return String(r.body?.result?.content?.[0]?.text ?? `no tool text: ${r.status} ${r.text.slice(0, 200)}`);
+      };
+      eq(await modernInfo(clinics[0]!.org_nr), off[0], "M1: the new form shows the e-mail within the limit");
+      eq(await modernInfo(clinics[1]!.org_nr), withoutEmail(off[1]!), "M2: ... and leaves it out over the limit");
+      eq(await info(clinics[1]!.org_nr, "198.51.100.42"), withoutEmail(off[1]!), "M3: ... on the same count as a session from that IP");
+      delete process.env[MCP_MODERN_ERA_ENV];
     }
 
     // ── C: CCBot ──────────────────────────────────────────────────────────

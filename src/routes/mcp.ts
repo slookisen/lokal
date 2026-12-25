@@ -67,6 +67,7 @@ import {
 import { buildRequestMeta } from "../services/conversation-service";
 import { isMcpInitializeRequestBody, sendMcpSessionNotFound } from "../services/mcp-session-protocol";
 import { serveMcpRequestWithoutSession, shouldServeUnknownMcpIdStateless, TerminatedMcpIds } from "../services/mcp-stale-id-recovery";
+import { serveModernMcpRequest } from "../services/mcp-modern-era";
 import { foreignPlaceIn } from "../services/outside-norway";
 import { searchRadiusKm } from "../services/rfb-search-area";
 import { recordMcpDelivery } from "../services/profile-ai-deliveries";
@@ -1510,8 +1511,9 @@ export function registerTools(
         const summary = getAgentKnowledgeSummary("lokal_search", r.agent.id, ownerChoices.get(r.agent.id));
         return { r, summary, match: isSpecificQuery ? undefined : compactMatch(r, summary) };
       });
-      // A producer the search names («brakstad kjøtt») stays first.
-      const later = (row: (typeof rows)[number]) => Boolean(row.match?.categoryOnly) && !discoverMeta.named?.has(row.r.agent.id);
+      // A producer the search names («brakstad kjøtt»), or that is named after
+      // the goods («sjokolade»: «Fjell Sjokolade»), stays first, as on /sok.
+      const later = (row: (typeof rows)[number]) => Boolean(row.match?.categoryOnly) && !discoverMeta.named?.has(row.r.agent.id) && !discoverMeta.makers?.has(row.r.agent.id);
       const ordered = [...rows.filter((row) => !later(row)), ...rows.filter(later)];
       // S-A5 RFB-MCP: each shown producer with an e-mail counts on its own, in the order shown.
       const emailWithheld = rfbMcpEmailWithheldIds(ordered.filter((row) => !!row.summary.contact?.email).map((row) => row.r.agent.id));
@@ -2907,6 +2909,8 @@ async function getOrCreateSession(
 // POST /mcp — Main MCP message handler (JSON-RPC over HTTP)
 router.post("/", async (req: Request, res: Response) => {
   try {
+    // MCP 2026-07-28 (no session), when it is on; every other request goes on below as before.
+    if (await withRfbMcpRequest(req, () => serveModernMcpRequest(req, res, () => buildRfbMcpServer(detectMcpClient(req), buildRequestMeta(req))))) return;
     const sessionId = req.headers["mcp-session-id"] as string | undefined;
     // F1-3: an id this process does not know (e.g. from before a deploy) on a
     // stateless request is answered without a session instead of a 404.

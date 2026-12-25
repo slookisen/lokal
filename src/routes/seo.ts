@@ -174,7 +174,10 @@ import { renderRfbProfilV2, rfbProfilV2Css } from "./rfb-profil-v2";
 import { listSearchForm, renderRfbListeV2, rfbListerV2Css, type ListRow } from "./rfb-lister-v2";
 import { mapboxAttribution } from "../services/mapbox-attribution";
 import { nettverkV2Css, reiseV2Css, renderNettverkV2, renderReiseV2, rfbSiderV2Css, rfbSideV2, type SideV2 } from "./rfb-sider-v2";
-import { PROFIL_TEKST } from "./rfb-undersider-tekster";
+import { PROFIL_TEKST, VEIEN_TEKST } from "./rfb-undersider-tekster";
+import { googleRouteUrl, VEIEN_LINK_ID, veienPanel } from "./rfb-veien-felt";
+import { isVeienDitEnabled } from "../services/veien-dit-service";
+import { kart3dEntryUrl } from "../services/rfb-kart-filer";
 import { mapNeighbours } from "../services/rfb-kart";
 import { groundUrl } from "../services/rfb-terreng";
 import { conversationOfTheDay } from "../services/rfb-samtale";
@@ -2809,7 +2812,7 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
       heleNorge,
       trackDiscovery,
     });
-    const { outsideNorway, parsed, proximityIntent, nameQuery, unmatchedTerms, geoDropped, tagsDropped, appliedRadiusKm } = sok;
+    const { outsideNorway, parsed, proximityIntent, nameQuery, unmatchedTerms, geoDropped, nearCount, tagsDropped, appliedRadiusKm } = sok;
     const results = sok.results;
     // The markets the text asks for («bondens marked oslo»), as rows before the producers.
     const markets = sok.markets.map((m) => ({
@@ -2929,13 +2932,14 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
     // REVIEW FOLLOW-UP B1: geoDropped is now also set when discover() widened a
     // NAME search on its own, so the banner distinguishes the two cases the
     // same way the API's `note` does.
+    const few = nearCount > 0 ? `${lang === "en" ? "Only" : "Bare"} ${nearCount}` : lang === "en" ? "No" : "Ingen";
     const relaxedBody = nameQuery
       ? (lang === "en"
-          ? `No «${escapeHtml(nameQuery)}» matches near ${placeLabel} — showing name matches from all of Norway.`
-          : `Ingen treff på «${escapeHtml(nameQuery)}» nær ${placeLabel} — viser navnetreff fra hele Norge.`)
+          ? `${few} «${escapeHtml(nameQuery)}» ${nearCount === 1 ? "match" : "matches"} near ${placeLabel} — showing name matches from all of Norway.`
+          : `${few} treff på «${escapeHtml(nameQuery)}» nær ${placeLabel} — viser navnetreff fra hele Norge.`)
       : (lang === "en"
-          ? `No matches near ${placeLabel} — expanded to all of Norway.`
-          : `Ingen treff nær ${placeLabel} — utvidet til hele Norge.`);
+          ? `${few} ${nearCount === 1 ? "match" : "matches"} near ${placeLabel} — expanded to all of Norway.`
+          : `${few} treff nær ${placeLabel} — utvidet til hele Norge.`);
     const relaxedNote = geoDropped
       ? `<p id="geoRelaxedNote" style="color:var(--g700,#444);font-size:0.9rem;margin-top:8px;padding:9px 14px;background:#fff8e6;border:1px solid #f0d99a;border-radius:8px;">\u{1F30D} ${relaxedBody}</p>`
       : "";
@@ -3115,8 +3119,8 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
         // only the first is an apology.
         : geoDropped
           ? (lang === "en"
-              ? "No local food producers found near your location \u2014 showing producers across Norway."
-              : "Ingen matprodusenter funnet n\u00e6r posisjonen din \u2014 viser produsenter i hele Norge.")
+              ? `${nearCount > 0 ? "Few" : "No"} local food producers found near your location \u2014 showing producers across Norway.`
+              : `${nearCount > 0 ? "F\u00e5" : "Ingen"} matprodusenter funnet n\u00e6r posisjonen din \u2014 viser produsenter i hele Norge.`)
         : heleNorge
           ? (lang === "en"
               ? "Local food producers across Norway."
@@ -4126,6 +4130,8 @@ router.get("/personvern", (req: Request, res: Response) => {
   // payment lifecycle is on — otherwise the page is exactly as before.
   const pp = isPaymentsLifecycleActive() ? renderPrepaymentPrivacy(lang) : null;
   const rc = isBuyerReceiptsEnabled();
+  // «Veien dit» on the Norwegian profiles: Mapbox as a recipient, only while it is on.
+  const veien = isVeienDitEnabled("rfb");
   // OWNER_SESSION_SLIDING_ENABLED (dev-request 2026-11-09-rfb-eierokt-fornyes-
   // ved-bruk): the sign-in cookie sentence in Daniel's approved wording
   // (2026-11-09), numbers from the same settings as the session code. Off →
@@ -4362,7 +4368,8 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
     <p>Vi lagrer dette for å forstå hvilke søk som gir gode resultater, og for å forbedre tjenesten.</p>
     <p><strong>Søk kan vises åpent:</strong> Søk fra søkesiden og fra AI-assistenter kan vises åpent på nettsiden, for eksempel på siden «Samtaler». Der står søketeksten, tidspunktet, en produsent som passet og hvilken AI-assistent som spurte når vi kjenner den igjen, men ikke hvem du er. Vi skjuler e-postadresser og telefonnumre vi kjenner igjen.</p>
     <p><strong>Stedsnavn:</strong> Når du søker, kan serveren vår slå opp ord fra søket hos Kartverket for å finne ut om de er et sted. Kartverket får ikke vite hvem som søkte.</p>
-    <p><strong>Posisjonen din:</strong> Nettsiden bruker posisjonen din bare hvis du sier ja når nettleseren spør. Da finner vi produsenter i nærheten av deg. Vi lagrer ikke posisjonen. På søkesiden står den i adressen til siden, så deler du lenken, deler du også omtrent hvor du er. Spør du gjennom en AI-assistent, er det assistenten som avgjør om den sender oss et sted eller en posisjon.</p>
+    <p><strong>Posisjonen din:</strong> Nettsiden bruker posisjonen din bare hvis du sier ja når nettleseren spør. Da finner vi produsenter i nærheten av deg. Vi lagrer ikke posisjonen. På søkesiden står den i adressen til siden, så deler du lenken, deler du også omtrent hvor du er. Spør du gjennom en AI-assistent, er det assistenten som avgjør om den sender oss et sted eller en posisjon.</p>${veien ? `
+    <p><strong>${PROFIL_TEKST.veien}:</strong> ${VEIEN_TEKST.personvern}</p>` : ""}
 
     <h3>MCP/A2A-verktøykall</h3>
     <p>Når et AI-verktøy (f.eks. ChatGPT eller Claude) kaller et av våre MCP- eller A2A-verktøy, logger vi — separat fra søkeloggen over, per kall — hvilket verktøy som ble brukt, hvilken protokoll (MCP/A2A), responstid, samt den kallende klientens fulle nettleser-/klient-streng (User-Agent) — denne lagres i klartekst, IKKE som hash, i motsetning til sidebesøk-hashen over, slik at vi kan se hvilke AI-klienter som faktisk bruker tjenesten. Vi lagrer også en saltet IP-hash (se «Sikkerhet» under). Denne loggen slettes automatisk etter 60 dager (se «Hvor lenge vi lagrer data»).</p>
@@ -4421,7 +4428,8 @@ ${pp ? pp.section : ""}
       <li><strong>Alle som bruker tjenesten.</strong> Produsentprofilene er offentlige. De vises på nettsiden og kan hentes av KI-assistenter og andre tjenester via MCP, A2A og API-et, for eksempel ChatGPT og Claude. Hva disse tjenestene gjør videre med opplysningene, styres av deres egne vilkår.</li>
       <li><strong>Produsenter du bestiller fra.</strong> Kontaktinfoen din i en bestilling går bare til produsenter du har samtykket til (se «Handlekurv, bestilling og kjøpertoken»).</li>
       <li><strong>Leverandører vi bruker:</strong> Fly.io (drift av serveren), Tigris (sikkerhetskopier av databasen, levert via Fly.io), Anthropic (KI-kontroll, beskrivelser, oversettelse, e-posthåndtering og bildeskanning), OpenAI (bildeskanning), Resend (sending og mottak av e-post) og Google (Gmail, der e-post til oss leses).</li>
-      <li><strong>Kartverket</strong> får ord fra søket når vi leter etter et sted, og søketeksten når verktøyet <code>lokal_geocode</code> brukes.</li>
+      <li><strong>Kartverket</strong> får ord fra søket når vi leter etter et sted, og søketeksten når verktøyet <code>lokal_geocode</code> brukes.</li>${veien ? `
+      <li>${VEIEN_TEKST.personvernMottaker.replace("Mapbox", "<strong>Mapbox</strong>")}</li>` : ""}
     </ul>
 
     <h2>Rettslig grunnlag</h2>
@@ -4450,7 +4458,8 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
       <li>KI-kontroll, beskrivelser, oversettelse og e-posthåndtering skjer hos Anthropic (USA)</li>
       <li>E-post sendes og mottas via Resend (USA) \u2014 verifiseringskoder, magiske lenker, bestillinger og e-post til produsenter \u2014 og e-post til oss leses i Gmail (Google, USA)</li>
       <li>Hvis bildeskanning er aktivert, kan bilder sendes til Anthropic (USA) eller OpenAI (USA) for analyse</li>${pp ? `
-      ${pp.transfer}` : ""}
+      ${pp.transfer}` : ""}${veien ? `
+      <li>${VEIEN_TEKST.personvernUtenfor}</li>` : ""}
     </ul>
     <p>Kildekoden er åpen og tilgjengelig på <a href="https://github.com/slookisen/lokal" style="color:var(--green-700);">GitHub</a>.</p>
 
@@ -8749,6 +8758,12 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
     </script>`;
 
     const newLook = isRfbProfilV2Enabled() && lang === "no";
+    // «Veien dit» (rfb-veien-felt.ts). An owner who shows the place only gets the link as before: the server would
+    // answer nothing (veien-dit-service.ts), so nobody is asked where they are for it.
+    const veien = newLook && isVeienDitEnabled("rfb") && !hidesAddress(ownerChoices);
+    const veienScript = veien ? kart3dEntryUrl("veien") : null;
+    const veienRoute = veien && hasStreetAddress(k.address);
+    const veienUrl = veienRoute ? googleRouteUrl(mapsSearchParts.join(", ")) : mapsUrl;
     let profileOnMap: ReturnType<typeof mapNeighbours> = null;
     try {
       if (newLook) profileOnMap = mapNeighbours(agent.id, 9);
@@ -8773,8 +8788,9 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
           : emailView === "reveal" ? [{ href: rfbEmailRevealPath(slug, lang), text: RFB_EMAIL_REVEAL_LABEL[lang], nofollow: true }]
           : contactFormShown ? [{ href: "#kontaktskjema", text: rfbContactFormCopy(lang).label }] : []),
         ...(k.website ? [{ href: `/ut/${encodeURIComponent(agent.id)}/website`, text: PROFIL_TEKST.nettside, out: true }] : []),
-        { href: mapsUrl, text: PROFIL_TEKST.veien, out: true },
+        { href: veienUrl, text: PROFIL_TEKST.veien, out: true, ...(veienScript ? { id: VEIEN_LINK_ID } : {}) },
       ],
+      veienHtml: veienScript ? veienPanel({ id: agent.id, mapsUrl: veienUrl, mapsText: veienRoute ? VEIEN_TEKST.aapne : t(lang, "producer.show_on_google_maps"), script: veienScript }) : "",
       orderButtonHtml,
       contactHeading: "Kontaktinformasjon",
       contactItems: contactItems.slice(0, -1), // the last is the link to the map, which is a button here

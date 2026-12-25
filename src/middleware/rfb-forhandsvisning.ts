@@ -34,6 +34,9 @@ const DAYS = 14;
 /** The new pages, and what the map on them fetches. A place's page may have any name of one part; the site's other pages of one part are only marked as previewed. */
 export const NYE_FORSIDER_DEKKET = /^\/(?:for-produsenter|produsent\/[^/]+(?:\/(?:epost|kontakt))?|kategori\/[^/]+|mat\/[^/]+\/[^/]+|samtale\/[^/]+|(?!(?:en|sv)\/?$)[^/.]+|api\/kart\/rfb(?:\/sok|\/kort\/[^/]+)?|kart3d\/(?:bakke\/[^/]+\/)?[^/]+)?$/;
 
+/** The only writes that are previewed: what «Veien dit» on a profile asks, and its count (routes/veien-dit-api.ts). */
+export const RFB_PREVIEW_POSTS = ["/api/marketplace/veien-dit", "/api/marketplace/veien-dit/tall"];
+
 /** On the new pages while they are previewed, so nobody takes the preview for the open site. Never sent to others. */
 export const RFB_PREVIEW_BADGE = `
   <p style="position:fixed;left:12px;bottom:12px;z-index:200;margin:0;padding:10px 14px;border-radius:10px;background:#fff;color:#1a1a1a;font-size:.85rem;box-shadow:0 2px 12px rgba(0,0,0,.35)">Forhåndsvisning. <a href="${RFB_PREVIEW_END_PATH}" style="color:#1f4d12;text-decoration:underline">Avslutt</a></p>`;
@@ -77,13 +80,16 @@ function pinHeaders(req: Request, res: Response): void {
 export interface PreviewSite {
   message: string;
   covered: RegExp;
+  /** The only writes that are previewed. */
+  posts?: readonly string[];
   run: <T>(fn: () => T) => T;
 }
 
 /** The address with the key, the way out of the preview, and the covered pages for a browser with the cookie. The caller has checked the host. */
 export function handlePreview(req: Request, res: Response, next: NextFunction, site: PreviewSite): void {
   const key = previewKey();
-  if (!key || (req.method !== "GET" && req.method !== "HEAD")) return next();
+  const writes = req.method === "POST" && !!site.posts?.includes(req.path);
+  if (!key || (req.method !== "GET" && req.method !== "HEAD" && !writes)) return next();
 
   if (req.path.startsWith(`${RFB_PREVIEW_PATH}/`)) {
     const options = { httpOnly: true, sameSite: "lax" as const, secure: !!req.secure, path: "/" };
@@ -99,7 +105,7 @@ export function handlePreview(req: Request, res: Response, next: NextFunction, s
     return;
   }
 
-  if (!site.covered.test(req.path)) return next();
+  if (!writes && !site.covered.test(req.path)) return next();
   const given = cookie(req, RFB_PREVIEW_COOKIE);
   if (given === null || !same(given, signature(key, site.message))) return next();
   pinHeaders(req, res);
@@ -108,5 +114,5 @@ export function handlePreview(req: Request, res: Response, next: NextFunction, s
 
 export function rfbForhandsvisning(req: Request, res: Response, next: NextFunction): void {
   if (getVerticalFromHost(req.hostname) !== "rfb") return next();
-  handlePreview(req, res, next, { message: "rfb-nye-forsider-1", covered: NYE_FORSIDER_DEKKET, run: runNyeForsiderPreview });
+  handlePreview(req, res, next, { message: "rfb-nye-forsider-1", covered: NYE_FORSIDER_DEKKET, posts: RFB_PREVIEW_POSTS, run: runNyeForsiderPreview });
 }

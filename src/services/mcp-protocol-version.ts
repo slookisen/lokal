@@ -26,6 +26,10 @@
 // published 2026-07-27T17:56Z — before the spec went Current — and its
 // dist/esm/types.js is byte-identical to 1.29.0's).
 //
+// Update 2026-12-25: support shipped under a new package name,
+// @modelcontextprotocol/server (version 2). services/mcp-modern-era.ts serves
+// that era with it, beside the handshake one, when MCP_2026_07_28_ENABLED=1.
+//
 // ── THE ACTUAL DEFECT THIS CLOSES ───────────────────────────────────
 //
 // None of that was DISCOVERABLE. Measured on all three live domains the same
@@ -47,6 +51,7 @@
 // from the code, and the day criterion 1's SDK lands, every discovery surface
 // updates itself with no further edit.
 
+import type { IncomingHttpHeaders } from "node:http";
 import { LATEST_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS } from "@modelcontextprotocol/sdk/types.js";
 
 /**
@@ -59,6 +64,40 @@ import { LATEST_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS } from "@modelcont
  * a claim about what we support.
  */
 export const MCP_MODERN_ERA_FIRST_VERSION = "2026-07-28";
+
+/**
+ * Whether the three /mcp endpoints also answer that era (services/mcp-modern-era.ts,
+ * SDK version 2, 2026-12-25). Off unless "1".
+ */
+export const MCP_MODERN_ERA_ENV = "MCP_2026_07_28_ENABLED";
+
+export function mcpModernEraEnabled(): boolean {
+  return process.env[MCP_MODERN_ERA_ENV] === "1";
+}
+
+function envelopeOf(body: unknown): Record<string, unknown> | undefined {
+  const meta = (body as { params?: { _meta?: unknown } } | null | undefined)?.params?._meta;
+  return meta && typeof meta === "object" && !Array.isArray(meta) ? meta as Record<string, unknown> : undefined;
+}
+
+/** The client a modern-era request names in `params._meta`; undefined for any other body. */
+export function mcpEnvelopeClient(body: unknown): { name: string; version?: string } | undefined {
+  const info = envelopeOf(body)?.["io.modelcontextprotocol/clientInfo"] as { name?: unknown; version?: unknown } | undefined;
+  if (typeof info?.name !== "string" || !info.name) return undefined;
+  return { name: info.name, ...(typeof info.version === "string" ? { version: info.version } : {}) };
+}
+
+/**
+ * True for a single message that says, in its body or its header, that it is of
+ * the modern era. `initialize` is the handshake, whatever version a client puts
+ * in the header beside it.
+ */
+export function isModernMcpMessage(headers: IncomingHttpHeaders, body: unknown): boolean {
+  if (!body || typeof body !== "object" || Array.isArray(body) || (body as { method?: unknown }).method === "initialize") return false;
+  if (typeof envelopeOf(body)?.["io.modelcontextprotocol/protocolVersion"] === "string") return true;
+  const header = headers["mcp-protocol-version"];
+  return typeof header === "string" && /^\d{4}-\d{2}-\d{2}$/.test(header) && eraOf(header) === "modern";
+}
 
 export type McpEra = "handshake" | "modern";
 
@@ -90,8 +129,10 @@ export interface McpProtocolDeclaration {
 }
 
 export function mcpProtocolDeclaration(): McpProtocolDeclaration {
-  const protocolVersion = LATEST_PROTOCOL_VERSION;
-  const supported = [...SUPPORTED_PROTOCOL_VERSIONS];
+  // SDK version 1 speaks the handshake versions; with the flag on, version 2 speaks the first modern one beside it.
+  const modern = mcpModernEraEnabled() ? [MCP_MODERN_ERA_FIRST_VERSION] : [];
+  const protocolVersion = modern[0] ?? LATEST_PROTOCOL_VERSION;
+  const supported = [...modern, ...SUPPORTED_PROTOCOL_VERSIONS];
   const modernEraSupported = supported.some((v) => eraOf(v) === "modern");
 
   return {

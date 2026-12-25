@@ -8121,6 +8121,14 @@ function initSchema(db: Database.Database): void {
     console.error("Migration rfb_sidemaaling_daily failed:", err);
   }
 
+  // rfb_veien_dit_daily (A2A dev-request 2026-12-25-veien-dit-kart-paa-profilene, S3a): how often «Veien dit» is
+  // opened on a profile and left for Google Maps, per day. Additive; nothing about who, and no position.
+  try {
+    (require("../services/rfb-veien-tall") as typeof import("../services/rfb-veien-tall")).ensureVeienTallTable(db);
+  } catch (err) {
+    console.error("Migration rfb_veien_dit_daily failed:", err);
+  }
+
   // ─── S3 of 2026-10-09-rfb-grunnmur-wal-backup-fts-spillbok ──────────────
   // agents_name_fts (FTS5 trigram over agents.name) + its three sync triggers,
   // populated here only when empty or out of step with agents (one INSERT …
