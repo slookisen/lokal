@@ -10,6 +10,7 @@ const doorClip = $("video", inn);
 const KNOCKED = 1; // the clip starts with the knocks; the door moves from here
 const INSIDE = 6.2;
 let knocking = false;
+let framme = () => {}; // while the door goes up: straight to the room
 
 /** The clip that fits the window, when it is not there already. */
 function hentDor() {
@@ -22,7 +23,8 @@ function hentDor() {
 siden(hentDor);
 snudd(() => {
   doorClip.classList.remove("paa"); // the still picture under it fits the window
-  if (!knocking) hentDor();
+  if (knocking) framme();
+  else hentDor();
 });
 
 /** The still picture: the closed door, or the room behind it. */
@@ -43,6 +45,7 @@ $("#bank").onclick = async () => {
   inn.classList.add("banker");
   bank();
   await new Promise((r) => setTimeout(r, 980));
+  hentDor(); // the phone may have been turned
   inn.classList.remove("banker");
   inn.classList.add("apen");
   if (rolig || spar || !doorClip.src) {
@@ -56,18 +59,20 @@ $("#bank").onclick = async () => {
     there = true;
     fremme();
   };
+  framme = () => {
+    if (there) return;
+    doorClip.classList.remove("paa");
+    inside();
+    done();
+  };
   doorClip.currentTime = KNOCKED;
   doorClip.classList.add("paa");
   doorClip.play().then(() => {
     setTimeout(inside, 400); // under the clip
     doorClip.onended = done;
     doorClip.ontimeupdate = () => { if (doorClip.currentTime > INSIDE) done(); };
-  }).catch(() => {
-    doorClip.classList.remove("paa");
-    inside();
-    done();
-  });
-  setTimeout(done, 9000);
+  }).catch(framme);
+  setTimeout(framme, 9000); // a slow line
 };
 $("#ut").onclick = () => {
   slag(0, .7, .6);
@@ -187,12 +192,14 @@ function vis(r, n) {
     vises(r.video).then(() => { if (r.shown === name && !stoppet()) r.video.classList.add("paa"); }).catch(() => {});
   }, 420);
 }
+const beveger = (r) => r.steps.some((s) => klipp(`bit/${s.dataset.f}-${retning()}`));
 for (const r of runs) {
-  if (!rolig && !spar && r.steps.some((s) => klipp(`bit/${s.dataset.f}-${retning()}`))) {
+  if (!rolig && !spar) {
     stopper($(".stopp", r.el), () => {
       runs.forEach(hvil);
       folg();
     });
+    $(".stopp", r.el).hidden = !beveger(r);
   }
   r.buttons.forEach((b, n) => {
     b.onclick = () => {
@@ -232,6 +239,7 @@ addEventListener("resize", () => {
 });
 snudd(() => {
   for (const r of runs) {
+    if (!rolig && !spar) $(".stopp", r.el).hidden = !beveger(r);
     r.video.classList.remove("paa");
     hvil(r);
   }

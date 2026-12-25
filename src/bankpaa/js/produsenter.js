@@ -204,9 +204,11 @@ function port(what, name) {
   if (what === behind) return;
   behind = what;
   by.classList.remove("film"); // the picture of the open door stands there; the new clip begins with a closed one
-  const open = $(".dor picture + picture", by);
+  const old = $(".dor picture + picture", by);
+  const open = old.cloneNode(true); // a new one: a browser keeps the old picture until the next is there, and the tanks may not stand under a real name
   $("source", open).srcset = fil(`bilder/port-${what}.avif`);
   $("img", open).src = fil(`bilder/port-${what}.jpg`);
+  old.replaceWith(open);
   hentDor();
 }
 new IntersectionObserver((seen, o) => {
