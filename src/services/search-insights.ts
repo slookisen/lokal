@@ -799,15 +799,25 @@ export interface ProducerProfile {
   city: string | null;
   /** Names of the fields that are missing or thin; empty when the profile is complete. */
   missing: string[];
+  /** Names of the values that are visibly wrong (rfb-profile-faults.ts). */
+  faults: string[];
   lastEnrichedAt: string | null;
+  /** Since when its own site has not answered; the job cannot read it now. */
+  siteDownSince: string | null;
 }
 
 /**
- * Producer profiles people already see in Google and which lack something, most worth doing
- * first (impressions × missing fields). The English address and an earlier name count as the same
- * profile; `lookup` gives null for a slug without a public profile.
+ * Producer profiles which lack something or have something visibly wrong, most worth doing first:
+ * what people already see in Google, weighed by how much there is to do. The English address and an
+ * earlier name count as the same profile; `lookup` gives null for a slug without a public profile.
+ * With `minImpressions` 0 the profiles nobody sees yet (`all`) are on the list too, after the same score.
  */
-export function producersView(db: Db, q: InsightQuery, lookup: (slug: string) => ProducerProfile | null): InsightList {
+export function producersView(
+  db: Db,
+  q: InsightQuery,
+  lookup: (slug: string) => ProducerProfile | null,
+  all: () => ProducerProfile[] = () => [],
+): InsightList {
   const run = openRun(db, q);
   if (!run) return list(q, null, []);
   const byId = new Map<string, { p: ProducerProfile; clicks: number; impressions: number }>();
@@ -823,13 +833,15 @@ export function producersView(db: Db, q: InsightQuery, lookup: (slug: string) =>
     s.impressions += r.impressions;
     byId.set(p.id, s);
   }
+  if (q.minImpressions === 0) for (const p of all()) if (!byId.has(p.id)) byId.set(p.id, { p, clicks: 0, impressions: 0 });
   const rows = [...byId.values()]
-    .filter((s) => s.impressions >= q.minImpressions && s.p.missing.length > 0)
+    .filter((s) => s.impressions >= q.minImpressions && s.p.missing.length + s.p.faults.length > 0)
     .map(({ p, clicks, impressions }) => ({
-      agentId: p.id, name: p.name, city: p.city, slug: p.slug, clicks, impressions, missing: p.missing, lastEnrichedAt: p.lastEnrichedAt, score: impressions * p.missing.length,
+      agentId: p.id, name: p.name, city: p.city, slug: p.slug, clicks, impressions, missing: p.missing, faults: p.faults, lastEnrichedAt: p.lastEnrichedAt, siteDownSince: p.siteDownSince,
+      score: (impressions + 10) * (p.missing.length + 3 * p.faults.length),
     }))
     .sort((a, b) => b.score - a.score || b.impressions - a.impressions);
-  return list(q, run, rows, "score = impressions × number of missing fields");
+  return list(q, run, rows, "score = (impressions + 10) × (missing fields + 3 × faults)");
 }
 
 /** Indexing status per address group, plus the checked addresses. */

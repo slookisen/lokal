@@ -316,16 +316,20 @@ export async function runSearchInsightsTests(opts: { log?: boolean } = {}): Prom
     t(empty.week === WEEK && empty.queries.rows === 0, "V5: a domain with no rows is stored as zero, not missing");
     eq(gapsView(vdb, q()).rows, [{ query: "solberg gård", clicks: 0, impressions: 90, position: 15, shownPage: `${HOST}/stavanger`, shownPosition: 14 }], "V6: a search past the first ten, with the page Google shows most");
     t(gapsView(vdb, q({ minImpressions: 1 })).total === 2, "V7: minImpressions is respected");
-    const profiles: Record<string, [string, string[]]> = { "tynn-gard": ["a1", ["about", "images"]], "full-gard": ["a2", ["images"]], "gammelt-navn": ["a1", ["about", "images"]] };
+    const profiles: Record<string, [string, string[], string[]?]> = { "tynn-gard": ["a1", ["about", "images"]], "full-gard": ["a2", ["images"]], "gammelt-navn": ["a1", ["about", "images"]] };
     const lookup = (slug: string) => {
       const p = profiles[slug];
-      return p ? { id: p[0], name: p[0], slug, city: "Oslo", missing: p[1], lastEnrichedAt: null } : null;
+      return p ? { id: p[0], name: p[0], slug, city: "Oslo", missing: p[1], faults: p[2] ?? [], lastEnrichedAt: null, siteDownSince: null } : null;
     };
-    eq(producersView(vdb, q(), lookup).rows.map((r) => [r.agentId, r.impressions, r.score]), [["a2", 900, 900], ["a1", 400, 800]], "V8: nb and en count as one profile, highest score first, unknown profiles left out");
+    eq(producersView(vdb, q(), lookup).rows.map((r) => [r.agentId, r.impressions, r.score]), [["a2", 900, 910], ["a1", 400, 820]], "V8: nb and en count as one profile, highest score first, unknown profiles left out");
     profiles["borte-gard"] = profiles["gammelt-navn"];
     eq(producersView(vdb, q({ limit: 1 }), lookup).rows.map((r) => [r.agentId, r.impressions]), [["a1", 900]], "V13: an earlier name counts as the same profile");
     profiles["full-gard"] = ["a2", []];
     t(producersView(vdb, q(), lookup).total === 1, "V14: a complete profile is left out");
+    profiles["full-gard"] = ["a2", [], ["text"]];
+    const unseen = () => ["full-gard", "usett-gard", "tynn-gard"].map((s) => lookup(s) ?? { id: "a9", name: "a9", slug: s, city: "Oslo", missing: ["about"], faults: [], lastEnrichedAt: null, siteDownSince: null });
+    eq([producersView(vdb, q(), lookup, unseen), producersView(vdb, q({ minImpressions: 0 }), lookup, unseen)].map((l) => l.rows.map((r) => [r.agentId, r.score])),
+      [[["a2", 2730], ["a1", 1820]], [["a2", 2730], ["a1", 1820], ["a9", 10]]], "V17: something wrong counts as three missing; a profile nobody sees is listed only with minImpressions 0");
     eq(insightRowsView(vdb, "ai_page", q()).rows, [{ page: `${HOST}/oslo`, clicks: 2, impressions: 150, ctr: 0.0133 }], "V9: AI rows have no position");
     const lim = insightRowsView(vdb, "page", q({ limit: 2 }));
     t(lim.total === 5 && lim.rows.length === 2, "V10: limit cuts the list, total does not change");
@@ -343,13 +347,14 @@ export async function runSearchInsightsTests(opts: { log?: boolean } = {}): Prom
       const prev = { a: process.env.ADMIN_KEY, b: process.env.ANALYTICS_ADMIN_KEY };
       try {
         const rdb = initMod.getDb();
+        const TEXT = "Gården i Oslo lager ost av egen melk og selger den i gårdsbutikken";
         const agent = rdb.prepare("INSERT INTO agents (id, name, description, provider, contact_email, url, role, api_key, city) VALUES (?, ?, 'd', 'p', 'e', 'u', 'producer', ?, 'Oslo')");
         agent.run("a1", "Tynn Gård", "k1");
         agent.run("a2", "Full Gård", "k2");
-        rdb.prepare("INSERT INTO agent_knowledge (agent_id, about, address, website, phone, opening_hours, products, images) VALUES ('a2', ?, 'Veien 1', 'https://x.no', '1', '[{\"day\":\"mon\"}]', '[{\"name\":\"Ost\"}]', '[\"i\"]')").run("x".repeat(80));
+        rdb.prepare("INSERT INTO agent_knowledge (agent_id, about, address, website, phone, opening_hours, products, images) VALUES ('a2', ?, 'Veien 1', 'https://x.no', '1', '[{\"day\":\"mon\"}]', '[{\"name\":\"Ost\"}]', '[\"i\"]')").run(TEXT.padEnd(79, "a") + ".");
         // Filled in, in the forms the owner portal and older rows have; a text of 79 characters is thin.
         agent.run("a3", "Borte Gård", "k3");
-        rdb.prepare("INSERT INTO agent_knowledge (agent_id, about, address, website, email, opening_hours, products, images) VALUES ('a3', ?, 'Veien 2', 'https://y.no', 'e', '\"Man-fre 10-16\"', 'Ost, honning', '[\"i\"]')").run("x".repeat(79));
+        rdb.prepare("INSERT INTO agent_knowledge (agent_id, about, address, website, email, opening_hours, products, images) VALUES ('a3', ?, 'Veien 2', 'https://y.no', 'e', '\"Man-fre 10-16\"', 'Ost, honning', '[\"i\"]')").run(TEXT.padEnd(78, "a") + ".");
         rdb.prepare("UPDATE agents SET is_vetted = 1").run();
         marketplaceRegistry._agentsCache = null;
         await run(rdb, google());
@@ -371,6 +376,18 @@ export async function runSearchInsightsTests(opts: { log?: boolean } = {}): Prom
           ["a1", "Oslo", ["about", "address", "website", "contact", "opening_hours", "products", "images"]],
           ["a3", "Oslo", ["about"]],
         ], "R4: what each profile lacks; opening hours and products written as text are not missing");
+        rdb.prepare("UPDATE agent_knowledge SET about = 'Hjem Produkter Om oss Kontakt Hjem Produkter Om oss Kontakt Handlekurv Logg inn Meny Butikk Galleri' WHERE agent_id = 'a2'").run();
+        rdb.prepare("UPDATE agent_knowledge SET homepage_unreachable_since = '2026-10-01' WHERE agent_id = 'a2'").run();
+        eq((await get(`/?view=producers&domain=${RFB}`)).body.rows.filter((r: any) => r.agentId === "a2").map((r: any) => [r.missing, r.faults, r.siteDownSince]), [[[], ["text"], "2026-10-01"]],
+          "R8: a complete profile with a menu for its text is on the list, with the date its site went down");
+        agent.run("a4", "Usett Gård", "k4");
+        rdb.prepare("UPDATE agents SET is_vetted = 1 WHERE id = 'a4'").run();
+        marketplaceRegistry._agentsCache = null;
+        const seen = async (u: string) => (await get(`/?view=producers&domain=${RFB}${u}`)).body.rows.some((r: any) => r.agentId === "a4");
+        eq([await seen(""), await seen("&minImpressions=0")], [false, true], "R9: a profile nobody sees in Google is listed only with minImpressions=0");
+        rdb.prepare("DELETE FROM agents WHERE id = 'a4'").run();
+        rdb.prepare("DELETE FROM agent_knowledge WHERE agent_id = 'a2'").run();
+        rdb.prepare("UPDATE agents SET is_vetted = 0 WHERE id = 'a2'").run();
         rdb.prepare("UPDATE agents SET is_vetted = 0 WHERE id = 'a1'").run();
         marketplaceRegistry._agentsCache = null;
         eq((await get(`/?view=producers&domain=${RFB}`)).body.rows.map((r: any) => r.agentId), ["a3"], "R7: a profile that is not public is left out");
