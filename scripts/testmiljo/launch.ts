@@ -125,7 +125,7 @@ function runSeed(env: NodeJS.ProcessEnv): void {
   console.log(`[testmiljo] testdata bygd på ${Date.now() - started} ms`);
 }
 
-/** Packs the browser files of the 3D map (3 s). Without them the new pages show their still picture. */
+/** Packs the browser files of the 3D map (3 s), of Opplevagent's «Bank på» pages and of Finn-tannlege's porcelain pages. Without the first the pages show a still picture, without the second the old pages, without the third pages with no pictures. */
 function buildMap(): void {
   try {
     const { buildKart3d } = require("../../src/kart3d/build.js") as { buildKart3d: () => unknown };
@@ -133,6 +133,13 @@ function buildMap(): void {
     console.log("[testmiljo] 3D-kartet er pakket");
   } catch (err) {
     console.warn(`[testmiljo] 3D-kartet ble ikke pakket, sidene viser stillbildet: ${(err as Error).message}`);
+  }
+  try {
+    const { buildBankpaa } = require("../../src/bankpaa/build.js") as { buildBankpaa: () => unknown };
+    buildBankpaa();
+    console.log("[testmiljo] filene til «Bank på» på Opplevagent er pakket");
+  } catch (err) {
+    console.warn(`[testmiljo] «Bank på» ble ikke pakket, Opplevagent viser de gamle sidene: ${(err as Error).message}`);
   }
   try {
     const { buildPorselen } = require("../../src/porselen/build.js") as { buildPorselen: () => unknown };

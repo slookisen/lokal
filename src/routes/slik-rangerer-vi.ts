@@ -80,6 +80,7 @@
 import { localizedPath, Lang } from "../i18n/t";
 import { TRUST_SCORE_WEIGHTS } from "../services/trust-score-service";
 import { FOR_PRODUSENTER_PATH, isForProdusenterPageEnabled } from "./rfb-for-produsenter-anchors";
+import { FORSIDE } from "./opplevagent-bankpaa-tekster";
 
 import { publishedDateText, SLIK_RANGERER_VI_OPPDATERT_ENV } from "../services/produsentloftet";
 
@@ -235,7 +236,8 @@ export function renderSlikRangererViRfb(lang: Lang, env: NodeJS.ProcessEnv = pro
 }
 
 /** Opplevagent's page body (inside experiences-seo.ts's legalPage()). Norwegian only, like /for-tilbydere. */
-export function renderSlikRangererViOpplevagent(env: NodeJS.ProcessEnv = process.env): string {
+/** `nearestOnFrontPage`: the front page has the doors, and with them «Nærmest meg» (routes/opplevagent-forside-v3.ts). */
+export function renderSlikRangererViOpplevagent(env: NodeJS.ProcessEnv = process.env, nearestOnFrontPage = false): string {
   return `<div data-page="slik-rangerer-vi">
 <h1>Slik rangerer vi</h1>
 <p>Ingen kan betale for plass. Vi selger ikke annonser, og vi tar ikke betalt for å stå oppført.</p>
@@ -246,7 +248,7 @@ export function renderSlikRangererViOpplevagent(env: NodeJS.ProcessEnv = process
 <h2 id="lister">I lister uten søk</h2>
 <p>Opplevelsene vi er sikrest på opplysningene til, kommer først. Deretter sorteres de etter tittel. På sidene for fylke og kommune kan du velge «Nærmest deg først». Da sorteres de etter avstand.</p>
 <h2 id="gardssalg">Gårdssalg og besøk hos produsenter</h2>
-<p>Lista er sortert etter navn. Det samme gjelder når du søker etter en produsent på nettsiden.</p>
+<p>Lista er sortert etter navn. Det samme gjelder når du søker etter en produsent på nettsiden.${nearestOnFrontPage ? ` ${esc(FORSIDE.rangering)}` : ""}</p>
 <h2 id="ai">AI-assistenter</h2>
 <p>AI-assistenter som søker etter opplevelser, får treffene i en annen rekkefølge enn søket på nettsiden. Først kommer treffene som har flest av ordene, og treff i tittelen kommer foran treff i beskrivelsen. Er treffene ellers like, kommer de vi er sikrest på opplysningene til, først. Deretter kommer de som har både pris og lenke til bestilling, så de som har én av delene, og til slutt sorteres de etter tittel.</p>
 <p>Oppgir assistenten en posisjon (koordinater), kommer de nærmeste først. Oppgir den bare navnet på en kommune eller et fylke, får den treffene derfra i rekkefølgen over. Ber den om det som er nytt siden en dato, kommer det nyeste først.</p>
@@ -711,6 +713,7 @@ export const RANKING_CODE_DOCUMENTED = {
     "services/gardssalg-booking-resolve.ts",
     "services/knowledge-service.ts",
     "services/marketplace-registry.ts",
+    "services/opplevagent-dorer.ts",
     "services/rfb-kart.ts",
     "services/rfb-samtale.ts",
     "services/rfb-search-widening.ts",

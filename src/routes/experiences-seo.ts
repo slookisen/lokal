@@ -180,6 +180,16 @@ import { EXPERIENCE_TAGS, type ExperienceTag } from "../services/experience-tags
 // A2A dev-request 2026-12-21-webmcp-forsok-leseverktoy-for-sok-paa-nettsidene, S3:
 // the WebMCP tool's two script tags on the front page and /sok ("" with the switch off).
 import { opplevagentWebMcpScriptTags } from "../services/webmcp-flags";
+import { bankpaaManifest } from "../services/opplevagent-bankpaa-filer";
+import {
+  isOpplevagentForProdusenterEnabled, isOpplevagentForsideV3Enabled, isOpplevagentProfilV2Enabled,
+} from "../services/opplevagent-bankpaa-flags";
+import { dorTypeOf, listDorer, tarImotBesok } from "../services/opplevagent-dorer";
+import { bankpaaRouter } from "./opplevagent-bankpaa";
+import { FOR_PRODUSENTER_PATH, medNyKropp } from "./opplevagent-bankpaa-grunn";
+import { STEDSTYPE as BANKPAA_STEDSTYPE } from "./opplevagent-bankpaa-tekster";
+import { forsideHode, forsideKropp } from "./opplevagent-forside-v3";
+import { profilHode, profilKropp } from "./opplevagent-profil-v2";
 // dev-request 2026-08-17-kontaktadresse-feilkilde-og-override, Skive C(b) /
 // AC4: an epost whose registrable domain deviates from the producer's own
 // homepage domain is under review and must not be published — neither in the
@@ -2219,6 +2229,21 @@ export function renderDrikkestedFeatureSection(
 // GET / — minimal landing (Opplevagent, NOT the rfb homepage)
 // ═══════════════════════════════════════════════════════════
 
+// The «Bank på» pages with addresses of their own and the files they use (A2A dev-request 2026-12-25-opplevagent-
+// bank-paa-forside-produsentside-og-besoksside); every one a 404 while its switch is off. The front page and the
+// profile below keep their head and put the new body on it (medNyKropp).
+router.use(bankpaaRouter({
+  baseUrl,
+  headTags: () => pwaHeadTags({ includeThemeColor: false }),
+  ogImage: () => ogImageUrl(baseUrl(), "gardssalg"),
+  dorer: () => { ensureProviderSlugs(); return listDorer(gardssalgCardTitleAndSted); },
+  ai: () => {
+    let c: { value: string; period: string };
+    try { c = trafficYearCell(getOaHomeCounters().year, "aiDeliveries", trafficYearLangOf("no"), "nb-NO"); } catch { return null; }
+    return c.period && c.value !== "0" ? { antall: c.value, periode: c.period } : null;
+  },
+}));
+
 router.get("/", (req: Request, res: Response) => {
   const url = baseUrl();
   const lang: Lang = req.lang === "en" ? "en" : "no";
@@ -2450,7 +2475,7 @@ ${yearItemsHtml}
   const ogImage = ogImageUrl(url);
 
   res.setHeader("Content-Type", "text/html; charset=utf-8");
-  res.send(`<!doctype html>
+  const page = `<!doctype html>
 <html lang="${htmlLangAttr(lang)}">
 <head>
 <meta charset="utf-8">
@@ -2872,7 +2897,25 @@ ${oaSiteFooter({ lang })}
 })();
 </script>
 </body>
-</html>`);
+</html>`;
+  // «Bank på» (OPPLEVAGENT_FORSIDE_V3_ENABLED): the same head, another body. Norwegian only.
+  if (lang === "no" && isOpplevagentForsideV3Enabled() && bankpaaManifest()) {
+    let dorer: ReturnType<typeof listDorer> = [];
+    try { ensureProviderSlugs(); dorer = listDorer(gardssalgCardTitleAndSted); } catch { /* database not open */ }
+    const ny = dorer.length === 0 ? null : medNyKropp(page, forsideHode(), forsideKropp({
+      dorer,
+      opplevelser: counters.opplevelser,
+      kommuner: counters.kommuner,
+      kategorier: usingFallbackCats ? [] : catSource.map((c) => ({ href: `/kategori/${encodeURIComponent(c.category)}`, navn: catLabel(c.category), antall: c.count })),
+      fylker: fylkerForGrid.map((f) => ({ href: `/fylke/${encodeURIComponent(f.fylke)}`, navn: f.fylke, antall: f.count })),
+      sporsmal: oaFrontFaqHtml,
+      steder: kommunerForChips.map((k) => ({ href: `/kommune/${encodeURIComponent(k.kommune)}`, navn: k.kommune, antall: k.count })),
+      aiLenke: OA_GUIDE_PATH,
+      chatgptLenke: OPPLEVAGENT_CHATGPT_APP_URL,
+    }));
+    if (ny) return void res.send(ny);
+  }
+  res.send(page);
 });
 
 // ═══════════════════════════════════════════════════════════
@@ -2973,6 +3016,8 @@ function buildExperiencesSitemapXml(): string {
     // present (no DB dependency). Its /for-tilbydere/finn search subpage is
     // noindex,follow (its own meta tag) and deliberately NOT listed here.
     { p: "/for-tilbydere", freq: "monthly", pri: "0.6" },
+    // The page for those who make drinks, only while it is open («Bank på», routes/opplevagent-bankpaa.ts).
+    ...(isOpplevagentForProdusenterEnabled() && bankpaaManifest() ? [{ p: FOR_PRODUSENTER_PATH, freq: "monthly", pri: "0.6" }] : []),
     { p: "/slik-fungerer-det", freq: "monthly", pri: "0.6" },
     // «Slik rangerer vi» («Produsentløftet» P1-2): only while the page exists.
     ...(isProdusentloftetEnabled() ? [{ p: SLIK_RANGERER_VI_PATH, freq: "monthly", pri: "0.5" }] : []),
@@ -6993,6 +7038,60 @@ router.get(
     const ogImage = ogImageUrl(url, "gardssalg");
     const ogImageAlt = `${provider.navn} — Gårdssalg og smaking | Opplevagent`;
 
+    // The pieces both the page below and the one in the look of «Bank på» are made of.
+    const eierKort = hasBadge ? `<div class="aside-card">
+        <h2 style="display:flex;align-items:center;gap:6px"><span style="color:#0f5a50">&#10003;</span> Bekreftet av eier</h2>
+        ${isClaimed
+          ? `<p style="font-size:.86rem;color:var(--ink-soft);margin:0 0 10px">Eieren har bekreftet denne profilen via magisk lenke.</p>
+        <a class="gc-claim-cta" href="/kategori/gardssalg/eier/${encodeURIComponent(slug)}/portal" style="display:block;text-align:center;background:transparent;color:#0f5a50;font-weight:600;padding:8px 14px;border:1px solid #0f5a50;border-radius:var(--r-pill);font-size:.86rem">Logg inn</a>`
+          : `<p style="font-size:.86rem;color:var(--ink-soft);margin:0 0 10px">Eieren har bekreftet informasjonen på e-post.</p>
+        <a class="gc-claim-cta" href="/kategori/gardssalg/eier/${encodeURIComponent(slug)}" style="display:block;text-align:center;background:#fff;color:#0f5a50;font-weight:700;padding:10px 14px;border:1px solid #0f5a50;border-radius:var(--r-pill);font-size:.9rem">Ta over profilen</a>`}
+      </div>` : isProdusentloftetEnabled() ? gardssalgClaimBannerLoftetHtml(String(provider.id), String(provider.navn || ""), slug, uiLang === "en" ? "en" : "no") : `<div class="aside-card">
+        <h2>Driver du dette stedet?</h2>
+        <p style="font-size:.86rem;color:var(--ink-soft);margin:0 0 10px">Ta over profilen og rediger informasjon, produkter og reservasjoner selv.</p>
+        <a class="gc-claim-cta" href="/kategori/gardssalg/eier/${encodeURIComponent(slug)}" style="display:block;text-align:center;background:#fff;color:#0f5a50;font-weight:700;padding:10px 14px;border:1px solid #0f5a50;border-radius:var(--r-pill);font-size:.9rem">Er dette din bedrift?</a>
+      </div>`;
+    const lenkTilOssKort = `<div class="aside-card">
+        <h2>Lenk til oss</h2>
+        <p style="font-size:.85rem;color:var(--ink-soft);margin-bottom:10px">Legg badgen på din egen nettside og lenk tilbake til profilen din her på Opplevagent.</p>
+        <a href="${escapeHtml(badgeProfileHref)}" target="_blank" rel="noopener"><img src="/badge/opplevagent.svg" width="180" height="40" alt="Finn oss på Opplevagent"></a>
+        <textarea readonly aria-label="HTML-kode for Opplevagent-badgen" style="width:100%;margin-top:10px;font-family:monospace;font-size:.78rem;padding:8px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--canvas-2);color:var(--ink-soft);resize:vertical" rows="3" onclick="this.select()">${escapeHtml(badgeEmbedSnippet)}</textarea>
+      </div>`;
+    const ownerCtaSwapScript = `<script>
+(function () {
+  // dev-request 2026-08-06-eier-ser-reserver-knapp-paa-egen-profil: swap
+  // the #reserve-cta link to an owner action ONLY for the logged-in owner of
+  // THIS provider, entirely client-side — this page's server-rendered HTML
+  // (see the doc comment above decideOwnerCtaSwap() in experiences-seo.ts)
+  // is identical for every visitor/cache. Fails closed to "no change" if
+  // the fetch errors, is unauthenticated, or is for a different provider.
+  // Booking off: no reserve link is rendered at all; the owner
+  // action goes into the hidden, label-less #reserve-owner-cta slot instead
+  // (dev-request 2026-11-06-opplevagent-meld-interesse-fjernes-mens-booking-av).
+  var cta = document.getElementById("reserve-cta") || document.getElementById("reserve-owner-cta");
+  if (!cta || !window.fetch) return;
+  var decideOwnerCtaSwap = ${decideOwnerCtaSwap.toString()};
+  var providerId = ${serializeJsonForScript(provider.id)};
+  var portalHref = ${serializeJsonForScript(`/kategori/gardssalg/eier/${encodeURIComponent(slug)}/portal`)};
+  var previewHref = ${serializeJsonForScript(bookHref)};
+  fetch("/api/opplevelser/gardssalg-claim/" + encodeURIComponent(providerId) + "/session-status", { credentials: "same-origin" })
+    .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, body: j }; }); })
+    .then(function (out) {
+      var decision = decideOwnerCtaSwap(out.ok, out.body, portalHref, previewHref);
+      if (!decision.swap) return;
+      cta.textContent = decision.primaryLabel;
+      cta.setAttribute("href", decision.primaryHref);
+      cta.removeAttribute("hidden");
+      var secondary = document.createElement("a");
+      secondary.id = "reserve-cta-preview";
+      secondary.setAttribute("href", decision.secondaryHref);
+      secondary.textContent = decision.secondaryLabel;
+      secondary.style.cssText = "display:block;text-align:center;margin-top:8px;background:transparent;color:#0f5a50;font-weight:600;padding:8px 14px;border:1px solid #0f5a50;border-radius:999px;font-size:.86rem;text-decoration:none";
+      cta.insertAdjacentElement("afterend", secondary);
+    })
+    .catch(function () {});
+})();
+</script>`;
     const html = `<!doctype html>
 <html lang="${htmlLangAttr(uiLang)}">
 <head>
@@ -7110,66 +7209,35 @@ ${switcherOn ? oaSiteNav({ active: "gardssalg", lang, path: noPath, switcher: tr
         <h2>${L.place}</h2>
         ${mapBlock}
       </div>
-      ${hasBadge ? `<div class="aside-card">
-        <h2 style="display:flex;align-items:center;gap:6px"><span style="color:#0f5a50">&#10003;</span> Bekreftet av eier</h2>
-        ${isClaimed
-          ? `<p style="font-size:.86rem;color:var(--ink-soft);margin:0 0 10px">Eieren har bekreftet denne profilen via magisk lenke.</p>
-        <a class="gc-claim-cta" href="/kategori/gardssalg/eier/${encodeURIComponent(slug)}/portal" style="display:block;text-align:center;background:transparent;color:#0f5a50;font-weight:600;padding:8px 14px;border:1px solid #0f5a50;border-radius:var(--r-pill);font-size:.86rem">Logg inn</a>`
-          : `<p style="font-size:.86rem;color:var(--ink-soft);margin:0 0 10px">Eieren har bekreftet informasjonen på e-post.</p>
-        <a class="gc-claim-cta" href="/kategori/gardssalg/eier/${encodeURIComponent(slug)}" style="display:block;text-align:center;background:#fff;color:#0f5a50;font-weight:700;padding:10px 14px;border:1px solid #0f5a50;border-radius:var(--r-pill);font-size:.9rem">Ta over profilen</a>`}
-      </div>` : isProdusentloftetEnabled() ? gardssalgClaimBannerLoftetHtml(String(provider.id), String(provider.navn || ""), slug, uiLang === "en" ? "en" : "no") : `<div class="aside-card">
-        <h2>Driver du dette stedet?</h2>
-        <p style="font-size:.86rem;color:var(--ink-soft);margin:0 0 10px">Ta over profilen og rediger informasjon, produkter og reservasjoner selv.</p>
-        <a class="gc-claim-cta" href="/kategori/gardssalg/eier/${encodeURIComponent(slug)}" style="display:block;text-align:center;background:#fff;color:#0f5a50;font-weight:700;padding:10px 14px;border:1px solid #0f5a50;border-radius:var(--r-pill);font-size:.9rem">Er dette din bedrift?</a>
-      </div>`}
-      <div class="aside-card">
-        <h2>Lenk til oss</h2>
-        <p style="font-size:.85rem;color:var(--ink-soft);margin-bottom:10px">Legg badgen på din egen nettside og lenk tilbake til profilen din her på Opplevagent.</p>
-        <a href="${escapeHtml(badgeProfileHref)}" target="_blank" rel="noopener"><img src="/badge/opplevagent.svg" width="180" height="40" alt="Finn oss på Opplevagent"></a>
-        <textarea readonly aria-label="HTML-kode for Opplevagent-badgen" style="width:100%;margin-top:10px;font-family:monospace;font-size:.78rem;padding:8px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--canvas-2);color:var(--ink-soft);resize:vertical" rows="3" onclick="this.select()">${escapeHtml(badgeEmbedSnippet)}</textarea>
-      </div>
+      ${eierKort}
+      ${lenkTilOssKort}
     </aside>
   </div>
   <p class="legal-note" style="font-size:.78rem;color:#7a7163;margin-top:24px;padding-top:16px;border-top:1px solid #e4ded0">Vi formidler besøket og smakingen hos produsenten. Selve salget skjer hos produsenten, som har egen kommunal bevilling.</p>
 ${emailView === null ? "" : emailTrapLinkFor("experiences")}</main>
 ${switcherOn ? oaSiteFooter({ lang }) : oaSiteFooter({})}
-<script>
-(function () {
-  // dev-request 2026-08-06-eier-ser-reserver-knapp-paa-egen-profil: swap
-  // the #reserve-cta link to an owner action ONLY for the logged-in owner of
-  // THIS provider, entirely client-side — this page's server-rendered HTML
-  // (see the doc comment above decideOwnerCtaSwap() in experiences-seo.ts)
-  // is identical for every visitor/cache. Fails closed to "no change" if
-  // the fetch errors, is unauthenticated, or is for a different provider.
-  // Booking off: no reserve link is rendered at all; the owner
-  // action goes into the hidden, label-less #reserve-owner-cta slot instead
-  // (dev-request 2026-11-06-opplevagent-meld-interesse-fjernes-mens-booking-av).
-  var cta = document.getElementById("reserve-cta") || document.getElementById("reserve-owner-cta");
-  if (!cta || !window.fetch) return;
-  var decideOwnerCtaSwap = ${decideOwnerCtaSwap.toString()};
-  var providerId = ${serializeJsonForScript(provider.id)};
-  var portalHref = ${serializeJsonForScript(`/kategori/gardssalg/eier/${encodeURIComponent(slug)}/portal`)};
-  var previewHref = ${serializeJsonForScript(bookHref)};
-  fetch("/api/opplevelser/gardssalg-claim/" + encodeURIComponent(providerId) + "/session-status", { credentials: "same-origin" })
-    .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, body: j }; }); })
-    .then(function (out) {
-      var decision = decideOwnerCtaSwap(out.ok, out.body, portalHref, previewHref);
-      if (!decision.swap) return;
-      cta.textContent = decision.primaryLabel;
-      cta.setAttribute("href", decision.primaryHref);
-      cta.removeAttribute("hidden");
-      var secondary = document.createElement("a");
-      secondary.id = "reserve-cta-preview";
-      secondary.setAttribute("href", decision.secondaryHref);
-      secondary.textContent = decision.secondaryLabel;
-      secondary.style.cssText = "display:block;text-align:center;margin-top:8px;background:transparent;color:#0f5a50;font-weight:600;padding:8px 14px;border:1px solid #0f5a50;border-radius:999px;font-size:.86rem;text-decoration:none";
-      cta.insertAdjacentElement("afterend", secondary);
-    })
-    .catch(function () {});
-})();
-</script>
+${ownerCtaSwapScript}
 </body>
 </html>`;
+
+    // «Bank på» (OPPLEVAGENT_PROFIL_V2_ENABLED): the same head, and the pieces above in another body. Norwegian only.
+    let ny: string | null = null;
+    if (uiLang === "no" && isOpplevagentProfilV2Enabled() && bankpaaManifest()) {
+      const tar = tarImotBesok(provider);
+      const dorType = dorTypeOf(provider.producer_type);
+      const label = gardssalgCardTitleAndSted(provider);
+      ny = medNyKropp(html, `${profilHode()}${lat !== null && lon !== null ? `\n<style>${MINI_MAP_CSS}</style>` : ""}`, profilKropp({
+        slug, id: String(provider.id), navn: label.title || provider.navn, sted: sted || "", type: dorType ? BANKPAA_STEDSTYPE[dorType] : "",
+        tall: aiDeliveriesTileFor("experiences", String(provider.id)) + aiClicksTileFor("experiences", String(provider.id)),
+        omTittel: L.gsAbout, om: aboutBody, besokTittel: L.gsVisit, besok: visitBody, praktiskTittel: L.gsPractical,
+        fakta: facts, klikkskript: gsId ? profileClickBeaconScript() : "",
+        kontaktTittel: L.gsContact, kontakt: pausedContactHtml, stedTittel: L.place, kart: mapBlock,
+        eier: eierKort, lenkTilOss: lenkTilOssKort,
+        slutt: emailView === null ? "" : emailTrapLinkFor("experiences"),
+        nettside: gsSiteHref || null, harProdukter: productList.length > 0,
+        tar, pause: !bookingPaused && !tar, harEier: isClaimed, bookHref, forsteTid: defaultBookingSlotAtDatetimeLocal(),
+      }) + ownerCtaSwapScript);
+    }
 
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     // Slice 4: with the guard on the page depends on the client → private.
@@ -7177,7 +7245,7 @@ ${switcherOn ? oaSiteFooter({ lang }) : oaSiteFooter({})}
     if (translationNoindex && provider.catalog_hidden !== 1) res.setHeader("X-Robots-Tag", NOINDEX_FOLLOW);
     recordAiPageDelivery(req, res, "ai_page_profile", [String(provider.id)], "experiences");
     recordAiProfileClick(req, res, String(provider.id), "experiences");
-    res.send(html);
+    res.send(ny ?? html);
   },
 );
 
@@ -11225,7 +11293,7 @@ router.get(SLIK_RANGERER_VI_PATH, (_req: Request, res: Response, next: NextFunct
   const meta = slikRangererViMeta("opplevagent", "no");
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Cache-Control", "public, max-age=3600");
-  res.send(legalPage(escapeHtml(meta.title), renderSlikRangererViOpplevagent(), { canonicalPath: SLIK_RANGERER_VI_PATH, metaDesc: meta.description, plainFooter: true }));
+  res.send(legalPage(escapeHtml(meta.title), renderSlikRangererViOpplevagent(process.env, isOpplevagentForsideV3Enabled() && !!bankpaaManifest()), { canonicalPath: SLIK_RANGERER_VI_PATH, metaDesc: meta.description, plainFooter: true }));
 });
 
 // ═══════════════════════════════════════════════════════════

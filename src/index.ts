@@ -156,6 +156,7 @@ import resendWebhookRoutes from "./routes/resend-webhook";
 import { createAgentplatformHostGate } from "./routes/agentplatform-site";
 import { paraplyArrival } from "./services/paraply-overgang";
 import { rfbForhandsvisning } from "./middleware/rfb-forhandsvisning";
+import { opplevagentForhandsvisning } from "./middleware/opplevagent-forhandsvisning";
 import { dentalForhandsvisning } from "./middleware/dental-forhandsvisning";
 import { googleConnectedAppsVerification } from "./routes/google-connected-apps";
 import adminAgentAuditRoutes from "./routes/admin-agent-audit";
@@ -432,6 +433,7 @@ app.use(paraplyArrival);
 // the address of the link holds the key. RFB_FORHANDSVISNING_KEY unset
 // (default) → every request passes through untouched.
 app.use(rfbForhandsvisning);
+app.use(opplevagentForhandsvisning); // the same for opplevagent.no
 
 // The same for Finn-tannlege's new pages (A2A dev-request
 // 2026-12-25-finn-tannlege-porselen-ny-nettside), on finn-tannlege.com only.
