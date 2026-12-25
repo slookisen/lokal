@@ -61,9 +61,10 @@ $("#bank").onclick = async () => {
   };
   framme = () => {
     if (there) return;
-    doorClip.classList.remove("paa");
-    inside();
     done();
+    doorClip.classList.remove("paa");
+    doorClip.pause();
+    inside();
   };
   doorClip.currentTime = KNOCKED;
   doorClip.classList.add("paa");
