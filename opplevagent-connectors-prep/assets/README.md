@@ -2,8 +2,7 @@
 
 Katalog-klare skjermbilder av de to live `ui://opplevagent/...`-kortene
 (`experiences-list`, `experience-detail`), produsert for Anthropics
-connectors-katalog og gjenbrukt som valgfrie screenshots i
-ChatGPT Apps-innsendingen. Se `prompts.txt` for prompt/bilde-paring.
+connectors-katalog. Se `prompts.txt` for prompt/bilde-paring.
 
 ## 320px-verifisering (AC3)
 

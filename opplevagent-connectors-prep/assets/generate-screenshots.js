@@ -66,7 +66,7 @@ const DATA_FILE = path.join(DIR, 'live-data.json');
 
 // The prompt for each picture is in prompts.txt.
 const SHOTS = [
-  { name: '01-experiences-list-kajakktur.png', card: 'list', tool: 'discover_experiences', args: { query: 'kajakktur', limit: 2 }, testWidths: [320] },
+  { name: '01-experiences-list-kajakktur.png', card: 'list', tool: 'discover_experiences', args: { query: 'Vis meg to kajakkturer i Norge', limit: 2 }, testWidths: [320] },
   { name: '02-experience-detail-arctic-explorer.png', card: 'detail', tool: 'get_experience', args: { id: '924a30d5-b9de-4926-947d-cd9a7a0e3bfc' }, testWidths: [320] },
   { name: '03-experience-detail-kajakk-oslofjorden.png', card: 'detail', tool: 'get_experience', args: { id: '6b588005-bd69-4e31-8861-321cf4a9e14a' }, testWidths: [320] },
 ];

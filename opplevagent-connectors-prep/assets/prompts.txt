@@ -8,7 +8,7 @@ were checked on the providers' own pages the same day. No prompt text or chat
 chrome is included, per the catalog's "app response only" rule.
 
 01-experiences-list-kajakktur.png
-  Prompt: "Hvor kan vi ta en guidet kajakktur i Norge?"
+  Prompt: "Vis meg to kajakkturer i Norge"
   Card: ui://opplevagent/experiences-list (discover_experiences)
 
 02-experience-detail-arctic-explorer.png

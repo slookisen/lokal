@@ -6,13 +6,13 @@
       "count": 2,
       "filter_applied": {
         "text_terms": [
-          "kajakktur"
+          "kajakkturer"
         ]
       },
       "query_interpretation": {
         "source": "query",
         "terms": [
-          "kajakktur"
+          "kajakkturer"
         ]
       },
       "experiences": [
