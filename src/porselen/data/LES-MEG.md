@@ -5,7 +5,7 @@ Norge i porselen med gull der klinikkene er, på finn-tannlege.com. `../kart.js`
 | Fil | Innhold |
 |---|---|
 | `hoyde.bin` | høyden på porselenet, 1024 × 355 punkter |
-| `lys.webp` | lyset og skyggene på porselenet sett rett ovenfra, med gullet i |
+| `lys.webp` | lyset og skyggene på porselenet sett rett ovenfra, uten gullet |
 | `form.webp` | glasurens helning (rød, grønn) og hvor gullet ligger (blå) |
 | `skygge.webp` | skyggen på bordet |
 
