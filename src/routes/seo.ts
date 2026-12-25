@@ -20,7 +20,7 @@
 import { resolveSitemapCacheTtlMs, logSlowSitemap } from "./sitemap-cache-util";
 import express, { Router, Request, Response, NextFunction } from "express";
 import { RFB_CHATGPT_APP_URL, RFB_CLAUDE_CONNECTOR_URL } from "../config/distribution-channels";
-import { marketplaceRegistry, PRODUCT_CATEGORY_KEYWORDS, isPlaceWord, type DiscoverMeta } from "../services/marketplace-registry";
+import { marketplaceRegistry, PRODUCT_CATEGORY_KEYWORDS, isPlaceWord, sameCategoryKey, type DiscoverMeta } from "../services/marketplace-registry";
 import { safeHonestCatalogCount } from "../services/honest-count";
 import { resolveRouteIntent } from "../services/route-intent";
 import { productAutoSyncEnabled } from "../services/product-import/auto-sync";
@@ -2235,6 +2235,11 @@ router.get("/", async (req: Request, res: Response) => {
         categoryCounts[c] = (categoryCounts[c] || 0) + 1;
       });
     });
+    // The number beside a kind of goods is what its search finds: «kjøtt» counts as meat (sameCategoryKey).
+    const goodsCounts: Record<string, number> = Object.fromEntries(Object.keys(CATEGORY_MAP).map((key) => {
+      const values = new Set(Object.keys(categoryCounts).filter((stored) => sameCategoryKey(stored, key)));
+      return [key, agents.filter((a: any) => (a.categories || []).some((c: string) => values.has(c))).length];
+    }));
 
     // PR-85: marketplaceRegistry.getActiveAgents() does NOT populate
     // isClaimed (that's only set at API-response time in marketplace.ts:854).
@@ -2269,7 +2274,7 @@ router.get("/", async (req: Request, res: Response) => {
     // deliberately not folded in here.
     const categoryChips = Object.entries(CATEGORY_MAP)
       .map(([_key, val]) => {
-        const count = categoryCounts[_key] || 0;
+        const count = goodsCounts[_key] || 0;
         return `<a href="${localizedPath("/sok", lang)}?q=${encodeURIComponent(val.name.toLowerCase())}" class="chip">${val.emoji} ${escapeHtml(catLabel(_key, lang))} (${count})</a>`;
       }).join("");
 
@@ -2380,7 +2385,7 @@ router.get("/", async (req: Request, res: Response) => {
           samtalerHref: "/samtaler",
           chatgptUrl: RFB_CHATGPT_APP_URL,
           claudeUrl: RFB_CLAUDE_CONNECTOR_URL,
-          goods: Object.entries(CATEGORY_MAP).map(([key, val]) => ({ key, label: catLabel(key, lang), query: val.name.toLowerCase(), count: categoryCounts[key] || 0 })),
+          goods: Object.entries(CATEGORY_MAP).map(([key, val]) => ({ key, label: catLabel(key, lang), query: val.name.toLowerCase(), count: goodsCounts[key] || 0 })),
           featured: pickFrontPageProducers(agents, lang),
           verifiedHref: localizedPath("/verifisert-av-eier", lang),
           selgerHref: "/selger",
@@ -2403,7 +2408,7 @@ router.get("/", async (req: Request, res: Response) => {
     if (isRfbForsideV2Enabled()) {
       const v2Lang: V2Lang = lang === "en" ? "en" : "no";
       const v2Chips = Object.entries(CATEGORY_MAP)
-        .map(([key, val]) => `<a href="${localizedPath("/sok", lang)}?q=${encodeURIComponent(val.name.toLowerCase())}" class="chip">${catEmoji(key)} ${escapeHtml(catLabel(key, lang))} (${categoryCounts[key] || 0})</a>`)
+        .map(([key, val]) => `<a href="${localizedPath("/sok", lang)}?q=${encodeURIComponent(val.name.toLowerCase())}" class="chip">${catEmoji(key)} ${escapeHtml(catLabel(key, lang))} (${goodsCounts[key] || 0})</a>`)
         .join("");
       const v2FaqHtml = renderRfbFrontPageFaqV2(lang);
       const v2Content = renderRfbForsideV2({

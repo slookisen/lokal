@@ -310,14 +310,19 @@ export async function runRfbSokUkjenteOrdBakeriStedTests(opts: { log?: boolean }
       assertEq([sameCategoryKey("bread", "bakery"), sameCategoryKey("Bakery", "BREAD"), sameCategoryKey("berries", "fruit")],
         [true, true, false], "sameCategoryKey: «bread» is «bakery» either way and in any case; «berries» stays apart from «fruit»");
       // 2026-12-25: 182 producers carry the Norwegian word, not the key; no category search found them.
-      const norwegian: Array<[string, string]> = [["bakeri", "bakery"], ["Kjøtt", "meat"], ["spekemat", "meat"], ["vilt", "meat"], ["grønnsaker", "vegetables"],
-        ["honning", "honey"], ["egg", "eggs"], ["ost", "dairy"], ["fisk", "fish"], ["sjømat", "fish"], ["bær", "berries"], ["frukt og bær", "fruit"], ["Øl", "beverages"], ["syltetøy", "preserves"]];
-      assertEq(norwegian.filter(([stored, key]) => !sameCategoryKey(stored, key) || !categoryValueMatches(stored, key) || !categoryValueMatches(key, stored)), [],
-        "sameCategoryKey: a category written in Norwegian is its key, either way");
-      assertEq([sameCategoryKey("reko", "meat"), sameCategoryKey("kortreist", "vegetables"), sameCategoryKey("bær", "fruit"), sameCategoryKey("constructor", "meat")], [false, false, false, false],
+      const stored: Array<[string, string]> = [["bakeri", "bakery"], ["Kjøtt", "meat"], ["spekemat", "meat"], ["vilt", "meat"], ["venison", "meat"], ["grønnsaker", "vegetables"], ["Poteter", "vegetables"],
+        ["honning", "honey"], ["egg", "eggs"], ["ost", "dairy"], ["fisk", "fish"], ["sjømat", "fish"], ["bær", "berries"], ["frukt og bær", "fruit"], ["frukt og bær", "berries"], ["Øl", "beverages"], ["beer", "beverages"], ["syltetøy", "preserves"]];
+      assertEq(stored.filter(([value, key]) => !sameCategoryKey(value, key) || !categoryValueMatches(value, key)), [],
+        "sameCategoryKey: a stored category written in Norwegian counts as its key");
+      const whole: Array<[string, string]> = [["kjøtt", "meat"], ["Fisk", "fish"], ["sjømat", "fish"], ["honning", "honey"], ["bakeri", "bread"], ["drikke", "øl"], ["kjøtt", "vilt"]];
+      assertEq(whole.filter(([searched, value]) => !categoryValueMatches(value, searched)), [], "categoryValueMatches: a search for the whole category in Norwegian finds all of it");
+      const narrow: Array<[string, string]> = [["vilt", "meat"], ["spekemat", "kjøtt"], ["cheese", "dairy"], ["ost", "dairy"], ["øl", "beverages"], ["øl", "juice"], ["syltetøy", "preserves"], ["kaker", "bakery"], ["frukt og bær", "fruit"], ["reko", "meat"], ["constructor", "meat"]];
+      assertEq(narrow.filter(([searched, value]) => categoryValueMatches(value, searched)), [], "categoryValueMatches: a search for «vilt» does not say that every meat producer has it");
+      assertEq(narrow.filter(([searched]) => !categoryValueMatches(searched, searched) || !categoryValueMatches(searched.toUpperCase(), searched)), [], "categoryValueMatches: … and still finds the ones that say so");
+      assertEq([sameCategoryKey("reko", "meat"), sameCategoryKey("kortreist", "vegetables"), sameCategoryKey("bær", "fruit")], [false, false, false],
         "sameCategoryKey: a sales channel or a loose word is no kind of goods");
       const { matCategoriesOf } = require("../services/rfb-mat-landing") as typeof import("../services/rfb-mat-landing");
-      assertEq([matCategoriesOf(["vilt", "Øl"]).map((c) => c.key), matCategoriesOf(["sjømat"])], [["meat", "beverages"], []],
+      assertEq([matCategoriesOf(["vilt", "Øl"]), matCategoriesOf(["frukt og bær"]), matCategoriesOf(["sjømat"])].map((l) => l.map((c) => c.key)), [["meat", "beverages"], ["fruit", "berries"], []],
         "the pages per kind of goods read the same words, but «sjømat» may be shellfish only and is not on the fish page");
       const honeyAt = (stored: string[]): boolean => {
         const { getDb } = require("../database/init") as typeof import("../database/init");

@@ -80,6 +80,7 @@ import { debioStatusShown } from "./debio-approval";
 import { textEntries } from "../utils/text-entries";
 import { gardssalgVisibleSql } from "./gardssalg-visibility";
 import { gardssalgEnkAddressHiddenSql } from "./gardssalg-enk-address";
+import { matCategoryWords } from "./rfb-mat-landing";
 import {
   prepareRoute,
   corridorBoundingBox,
@@ -619,7 +620,7 @@ function isDrinkRow(source: CorridorSource, categories: string[], producerType?:
   if (producerType && DRINK_PRODUCER_TYPES.has(producerType.toLowerCase())) return true;
   for (const c of categories) {
     const k = String(c || "").toLowerCase();
-    if (DRINK_CATEGORIES.has(k)) return true;
+    if (DRINK_CATEGORIES.has(k) || (source === "rfb" && matCategoryWords(k).includes("beverages"))) return true;
     if (source === "experience" && DRINK_EXPERIENCE_CATEGORIES.has(k)) return true;
   }
   return false;

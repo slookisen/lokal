@@ -92,9 +92,10 @@ const CATEGORY_WORDS: Readonly<Record<string, string>> = {
   "bakeri": "bakery", "bakervarer": "bakery", "bakevarer": "bakery", "bakst": "bakery",
   "brød": "bakery", "bread": "bakery", "cakes": "bakery",
   "honning": "honey", "urter": "herbs", "drikke": "beverages", "bryggeri": "beverages",
-  // 2026-12-25: also in use, and the search reads this list too (marketplace-registry.ts categoryKey).
-  "vilt": "meat", "frukt og bær": "fruit", "kaker": "bakery", "konditori": "bakery",
-  "øl": "beverages", "håndverksøl": "beverages", "mikrobryggeri": "beverages", "syltetøy": "preserves",
+  // 2026-12-25: also in use, and the search reads this list too (marketplace-registry.ts sameCategoryKey).
+  "vilt": "meat", "venison": "meat", "kaker": "bakery", "konditori": "bakery",
+  "øl": "beverages", "beer": "beverages", "håndverksøl": "beverages", "mikrobryggeri": "beverages",
+  "syltetøy": "preserves", "groennsaker": "vegetables", "poteter": "vegetables",
 };
 
 const BY_SLUG = new Map(MAT_CATEGORIES.map((c) => [c.slug, c]));
@@ -110,6 +111,12 @@ export function matCategoryWord(category: string): string {
   return Object.hasOwn(CATEGORY_WORDS, word) ? CATEGORY_WORDS[word] : word;
 }
 
+/** Every key a stored category means: «frukt og bær» is both fruit and berries. */
+export function matCategoryWords(category: string): string[] {
+  const parts = category.normalize("NFC").split(/\s+og\s+/i);
+  return [...new Set([category, ...parts].map(matCategoryWord))];
+}
+
 /** The landing-page categories a producer's `categories` value names: the key, or a word for it (CATEGORY_WORDS), in any case. */
 export function matCategoriesOf(categories: unknown): MatCategory[] {
   if (!Array.isArray(categories)) return [];
@@ -117,10 +124,12 @@ export function matCategoriesOf(categories: unknown): MatCategory[] {
   const seen = new Set<string>();
   for (const c of categories) {
     if (typeof c !== "string") continue;
-    const cat = BY_KEY.get(matCategoryWord(c));
-    if (cat && !seen.has(cat.key)) {
-      seen.add(cat.key);
-      out.push(cat);
+    for (const word of matCategoryWords(c)) {
+      const cat = BY_KEY.get(word);
+      if (cat && !seen.has(cat.key)) {
+        seen.add(cat.key);
+        out.push(cat);
+      }
     }
   }
   return out;
