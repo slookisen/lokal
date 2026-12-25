@@ -215,7 +215,7 @@ export function buildReiseApiRouter(opts: ReiseApiOptions): Router {
     // A corridor we could not build is a 200 with success:false rather than a
     // 4xx: the request was well-formed, we simply have nothing honest to say.
     // The `error` code tells a machine which; `reason` tells a human.
-    res.setHeader("Cache-Control", "public, max-age=300");
+    res.setHeader("Cache-Control", result.noStore ? "no-store" : "public, max-age=300");
     res.json(serialiseCorridor(result));
   });
 

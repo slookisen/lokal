@@ -801,11 +801,10 @@ app.use(["/api/marketplace", "/api/tannlege", "/api/opplevelser"], aiProfileLink
 app.use("/ut", generalLimiter);
 // dev-request 2026-07-25-reisesok…, review B1: the SSR /reise pages (seo.ts and
 // experiences-seo.ts) are the only HTML routes that can trigger two geocodes,
-// an outbound Mapbox call and a route-cache insert — and they live outside
-// /api, so they inherited no limiter at all. A crawler walking distinct
-// ?from=X&to=Y pairs would fill the route cache to its cap and burn free-tier
-// Mapbox quota, in a process that also serves finn-tannlege.com and
-// opplevagent.no. Mounted before the routers below so it actually wraps them.
+// and an outbound Mapbox call — and they live outside /api, so they inherited
+// no limiter at all. Mapbox answers are never cached, so a client repeating
+// ?from=X&to=Y would burn free-tier Mapbox quota on every request, in
+// a process that also serves finn-tannlege.com and opplevagent.no. Mounted before the routers below so it actually wraps them.
 // Same shared instance/quota as the "/api" mount above — from a visitor's
 // perspective this is the same "general API-ish" traffic, and /reise is a query
 // surface, not a document.

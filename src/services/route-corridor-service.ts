@@ -6,14 +6,15 @@
 //  opplevelser, drikkeplasser, grønnsak eller fruktutsalg.»  — Daniel
 //
 // This is the impure half of the corridor engine: geocode the endpoints, fetch
-// (and cache) the driving polyline, then measure the catalogue against it. The
-// maths itself lives in route-geometry.ts, which is pure and has no idea any of
-// this exists.
+// the driving polyline, then measure the catalogue against it. A route is kept
+// after the request only when its provider says it may be (mayCacheRoutes) —
+// never one from Mapbox. The maths itself lives in route-geometry.ts, which is
+// pure and has no idea any of this exists.
 //
 // Pipeline:
 //   from/to strings → geocodingService (Fase-0-hardened)   [network, cached]
-//   → RouteProvider.fetchRoute()                            [network, cached]
-//   → prepareRoute(): Douglas-Peucker ~500 m + projection   [pure, cached]
+//   → RouteProvider.fetchRoute()                            [network, cached if allowed]
+//   → prepareRoute(): Douglas-Peucker ~500 m + projection   [pure, cached if allowed]
 //   → corridorBoundingBox() → SQL BETWEEN prefilter         [SQLite, indexed]
 //   → measureAgainstRoute() per candidate                   [pure, 0.8 ms]
 //   → precision split, sort by along_km                     [pure]
@@ -120,12 +121,23 @@ export interface RouteResult {
 export interface RouteProvider {
   readonly id: string;
   readonly kind: RouteKind;
+  /**
+   * May a route from this provider, or anything derived from it, be stored
+   * after the request — in routeCache or by an HTTP cache? Allow-list: only an
+   * explicit `true` counts, so a provider whose terms nobody has read is not
+   * stored. Mapbox is not: Product Terms 2.10.1 forbid caching or storing
+   * Directions responses.
+   */
+  readonly mayCacheRoutes?: boolean;
+  /** Each call is charged against an allowance (see `meteredRouting`). */
+  readonly metered?: boolean;
   fetchRoute(from: LatLng, to: LatLng, via?: LatLng[]): Promise<RouteResult>;
 }
 
 /**
  * Mapbox Directions — the primary provider (100 000 requests/month free, which
- * covers this at our traffic with a wide margin).
+ * covers this at our traffic with a wide margin). Its answers are never stored
+ * (no `mayCacheRoutes`), so every search is one request.
  *
  * Token is read from the environment, never from code — same convention as
  * BRAVE_SEARCH_API_KEY / RENDER_WORKER_KEY / ANTHROPIC_API_KEY elsewhere in
@@ -135,6 +147,8 @@ export function mapboxProvider(token: string, fetchImpl: typeof fetch = fetch): 
   return {
     id: "mapbox",
     kind: "road",
+    mayCacheRoutes: false,
+    metered: true,
     async fetchRoute(from, to, via) {
       const pts = [from, ...(via || []), to]
         .map((p) => `${p.lng.toFixed(6)},${p.lat.toFixed(6)}`)
@@ -180,6 +194,7 @@ export function osrmProvider(baseUrl: string, fetchImpl: typeof fetch = fetch): 
   return {
     id: "osrm",
     kind: "road",
+    mayCacheRoutes: true, // our own server, our own answers
     async fetchRoute(from, to, via) {
       const pts = [from, ...(via || []), to]
         .map((p) => `${p.lng.toFixed(6)},${p.lat.toFixed(6)}`)
@@ -224,6 +239,7 @@ export function straightLineProvider(steps = 200): RouteProvider {
   return {
     id: "straight-line",
     kind: "straight_line",
+    mayCacheRoutes: true, // our own arithmetic
     async fetchRoute(from, to, via) {
       const anchors = [from, ...(via || []), to];
       const polyline: Polyline = [];
@@ -308,9 +324,8 @@ export function resolveRouteProvider(
  * Wrap a metered provider so that exhausting its monthly allowance DEGRADES
  * rather than fails.
  *
- * The budget is charged inside fetchRoute(), which getPreparedRoute() only
- * reaches on a cache MISS — so a cached route is free, and the cap bounds
- * network calls rather than page views.
+ * The budget is charged inside fetchRoute(). Metered routes are not cached, so
+ * every search that asks for a road route is one charged call.
  *
  * On exhaustion this answers with the straight-line provider's result. The
  * corridor engine already emits an honest note whenever `kind !== "road"`, so
@@ -330,6 +345,8 @@ export function cappedProvider(primary: RouteProvider, consume: () => boolean): 
   return {
     id: primary.id,
     kind: primary.kind,
+    mayCacheRoutes: primary.mayCacheRoutes === true,
+    metered: true,
     async fetchRoute(from, to, via) {
       if (!consume()) {
         const r = await fallback.fetchRoute(from, to, via);
@@ -345,6 +362,9 @@ export function cappedProvider(primary: RouteProvider, consume: () => boolean): 
 
 // ── Route cache ──────────────────────────────────────────────────────
 //
+// Only for providers with `mayCacheRoutes: true` (own OSRM, straight line).
+// Mapbox routes are fetched, used for one answer and dropped.
+//
 // Keyed on the rounded endpoint coordinates rather than the raw query strings,
 // so «oslo til bodø», «Oslo→Bodø» and «fra oslo til bodo» share one entry once
 // geocoding has resolved them. 4 decimals ≈ 11 m, far finer than any endpoint
@@ -353,9 +373,8 @@ export function cappedProvider(primary: RouteProvider, consume: () => boolean): 
 //
 // TTL 24 h: road geometry changes on the timescale of roadworks, and a stale
 // route degrades gracefully (a closed side road shifts a detour by a few
-// hundred metres) — nothing here justifies re-billing Mapbox per request. The
-// prepared/simplified form is cached, because simplification costs 10-21 ms and
-// is pure, so re-deriving it per request would undo the work that got the query
+// hundred metres). The prepared/simplified form is cached, because
+// simplification costs 10-21 ms and is pure, so re-deriving it per request would undo the work that got the query
 // down to 0.8 ms.
 //
 // ══ WHAT IS DELIBERATELY *NOT* CACHED: the raw polyline ═════════════
@@ -421,7 +440,7 @@ export async function getPreparedRoute(
   now: number = Date.now(),
 ): Promise<{ route: CachedRouteMeta; prepared: PreparedRoute; cached: boolean }> {
   const key = routeCacheKey(provider.id, from, to, via);
-  const hit = routeCache.get(key);
+  const hit = provider.mayCacheRoutes === true ? routeCache.get(key) : undefined;
   if (hit && hit.expiresAt > now) {
     // LRU touch: re-inserting moves the key to the end of the Map's insertion
     // order, so the eviction scan below always drops the least-recently-USED
@@ -437,6 +456,9 @@ export async function getPreparedRoute(
   // is either on `meta` or already inside `prepared`.
   const { polyline: _discardedPolyline, ...meta } = route;
 
+  // Not ours to keep: hand it to this one request and store nothing.
+  if (provider.mayCacheRoutes !== true) return { route: meta, prepared, cached: false };
+
   // Sweep expired entries first — under the old FIFO scheme a dead entry could
   // hold a slot and evict a live one.
   if (routeCache.size >= ROUTE_CACHE_MAX) {
@@ -448,9 +470,9 @@ export async function getPreparedRoute(
     if (lru.done) break;
     routeCache.delete(lru.value);
   }
-  // REVIEW B4: never cache a capped fallback. It is keyed under the MAPBOX id
-  // (cappedProvider keeps `id: primary.id`), so a 24 h TTL would keep serving a
-  // straight line — under a note that promises «ekte kjørerute er tilbake ved
+  // REVIEW B4: never cache a capped fallback, even when the primary's own
+  // routes may be. It is keyed under the PRIMARY's id (see cappedProvider), so
+  // a 24 h TTL would keep serving a straight line — under a note that promises «ekte kjørerute er tilbake ved
   // månedsskiftet» — for up to 24 h INTO the new month, when real routing is in
   // fact available again. A sentence the code does not honour is the same
   // defect class this file's THE HONESTY RULE exists to prevent.
@@ -533,6 +555,11 @@ export interface CorridorSearchResult {
   stops: CorridorStop[];
   /** Imprecise rows, grouped, no numbers. */
   approximate: ApproximateGroup[];
+  /**
+   * True when the answer comes from a provider whose routes may not be stored:
+   * an HTTP response built from it must be sent `Cache-Control: no-store`.
+   */
+  noStore?: boolean;
   /** Notes the caller MUST render (degraded routing, suppressed numbers, …). */
   notes: string[];
   /** Wall-clock ms spent in the corridor maths (excludes network). */
@@ -953,6 +980,11 @@ export interface CorridorSearchOptions {
   minSeparationKm?: number;
   /** Injected. Defaults to resolveRouteProvider(process.env). */
   provider?: RouteProvider | null;
+  /**
+   * false → never call a metered provider; answer as when the month's allowance
+   * is spent. For requests no person made (Mapbox Product Terms 1.9).
+   */
+  meteredRouting?: boolean;
   /** RFB database handle. Defaults to getDb(). */
   rfbDb?: any;
   /** Experiences database handle. Omit to skip both experience catalogues. */
@@ -1007,7 +1039,8 @@ export async function corridorSearch(opts: CorridorSearchOptions): Promise<Corri
     queryMs: 0, counts: { scanned: 0, precise: 0, imprecise: 0, afterSpacing: 0 },
   });
 
-  const provider = opts.provider !== undefined ? opts.provider : resolveRouteProvider();
+  let provider = opts.provider !== undefined ? opts.provider : resolveRouteProvider();
+  if (provider?.metered && opts.meteredRouting === false) provider = cappedProvider(provider, () => false);
   if (!provider) {
     return empty(
       "no_routing_provider",
@@ -1050,10 +1083,14 @@ export async function corridorSearch(opts: CorridorSearchOptions): Promise<Corri
       opts.now,
     );
   } catch (err: any) {
-    return empty(
-      "routing_failed",
-      `Ruteberegningen svarte ikke (${String(err?.message || err)}). Prøv igjen om litt.`,
-    );
+    return {
+      ...empty(
+        "routing_failed",
+        `Ruteberegningen svarte ikke (${String(err?.message || err)}). Prøv igjen om litt.`,
+      ),
+      // The reason quotes the provider's answer, so its terms apply here too.
+      noStore: provider.mayCacheRoutes !== true,
+    };
   }
 
   const { route, prepared, cached } = routed;
@@ -1199,6 +1236,8 @@ export async function corridorSearch(opts: CorridorSearchOptions): Promise<Corri
     },
     stops: spaced,
     approximate,
+    // The capped fallback is our own arithmetic, whoever the provider is.
+    noStore: provider.mayCacheRoutes !== true && route.provider !== CAPPED_STRAIGHT_LINE_PROVIDER,
     notes,
     queryMs,
     counts: {
