@@ -1,7 +1,9 @@
 // What lies on the map: the name of the light under the mouse, the card of the producer whose light was tapped, and
 // the names of farms and places. The page hands over every word, and says where on the page the map can be tapped.
-import { farmView, kmBetween, withoutPlace } from "./utsnitt.js";
+import { clamp } from "./kamera.js";
+import { boxAt, farmView, kmBetween, nearestOf, stepFrom, withoutPlace } from "./utsnitt.js";
 import { Explorer } from "./utforsk.js";
+import { enlarged } from "./vente.js";
 
 export const upright = matchMedia("(max-width: 899px) and (max-aspect-ratio: 1/1)");
 export const narrow = matchMedia("(max-width: 899px)");
@@ -24,10 +26,11 @@ export function button(className, text, onClick) {
 const giveFocus = (element) => { if (element?.isConnected && !/^(?:INPUT|SELECT|BODY)$/.test(element.tagName)) element.focus({ preventScroll: true }); };
 
 const REACH = { mouse: 18, touch: 30 }; // pixels from the light that still count as on it
-const NEIGHBOURS = 9;
 const GOODS = 6;
+const NAME_REACH = 9; // pixels from a name that still count as on it
+const SWIPE = 45; // pixels across the card
 /** What a name on the map must not cover. */
-const TAKEN = ".kl-kort,.kl-utforsk > *,.nav,.kl-tall.kl-paa";
+const TAKEN = ".kl-kort,.kl-utforsk > :not(.kl-flate),.nav,.kl-tall.kl-paa";
 
 export class MapLayer {
   /**
@@ -54,15 +57,17 @@ export class MapLayer {
     this.box.setAttribute("aria-hidden", "true");
     this.label = this.box.appendChild(make("div", "kl-lysnavn"));
     this.towns = this.#towns();
+    this.placed = this.points.filter((p) => world.positionOf(p.id));
     world.onFrame((_, seconds) => this.#frame(seconds));
     this.#listen();
     this.#clearCorner();
+    setTimeout(() => this.#resume()); // when the page has shown its own view
   }
 
   /** Android's «Legg til på hjemskjerm» (install-prompt.js) lies in the lower right corner: it waits while the map's own buttons are down there. */
   #clearCorner() {
     const buttons = document.getElementById("v3-stans");
-    if (!buttons || typeof IntersectionObserver !== "function") return;
+    if (!buttons) return;
     const corner = new IntersectionObserver((seen) => root.classList.toggle("kl-hjorne", seen.at(-1).isIntersecting), { rootMargin: "-50% 0px 0px 0px" });
     corner.observe(buttons);
     this.gone.signal.addEventListener("abort", () => { corner.disconnect(); root.classList.remove("kl-hjorne"); });
@@ -76,8 +81,7 @@ export class MapLayer {
     const byPlace = new Map();
     for (const p of this.points) {
       if (!p.place || p.place === "Norge") continue;
-      if (!byPlace.has(p.place)) byPlace.set(p.place, []);
-      byPlace.get(p.place).push(p);
+      byPlace.set(p.place, [...(byPlace.get(p.place) ?? []), p]);
     }
     // The name stands where most of them are together, so two towns with one name do not meet halfway.
     const together = (all) => all.map((p) => all.filter((q) => kmBetween(p, q) < 18)).reduce((a, b) => (b.length > a.length ? b : a));
@@ -107,12 +111,21 @@ export class MapLayer {
   }
 
   // ── The lights ──
-  #lightUnder(e) {
+  /** What is under the pointer: a producer, a town (by its name, in the map alone), null for bare map, undefined outside it. */
+  #under(e) {
     const onMap = this.explorer ? this.explorer.isMap(e) : this.tappable(e);
     if (!onMap) return undefined;
     const box = this.world.canvas.getBoundingClientRect();
     const [x, y] = [e.clientX - box.left, e.clientY - box.top];
-    return (this.busy ? null : this.numberAt?.(x, y)) ?? this.world.lightAt(x, y, REACH[e.pointerType] ?? REACH.touch);
+    const named = (reach) => {
+      const key = this.#nameAt(e, reach);
+      return this.world.byId.get(key) ?? (this.explorer ? this.towns.find((t) => `town ${t.name}` === key) : undefined);
+    };
+    return (this.busy ? null : this.numberAt?.(x, y)) ?? named(0) ?? this.world.lightAt(x, y, REACH[e.pointerType] ?? REACH.touch) ?? named(NAME_REACH) ?? null;
+  }
+  /** The key of the name that is there: one taps what one can read, and the light under it is small. */
+  #nameAt(e, reach) {
+    return boxAt([...this.names].filter(([, n]) => n.shown).map(([key, n]) => [key, n.element.getBoundingClientRect()]), e.clientX, e.clientY, reach);
   }
   #listen() {
     const { signal } = this.gone;
@@ -122,15 +135,26 @@ export class MapLayer {
       waiting = requestAnimationFrame(() => {
         waiting = 0;
         if (!this.world) return;
-        const point = this.world.flying < 1 ? null : this.#lightUnder(e) ?? null; // on the way, the lights pass under the mouse
-        this.point(point);
-        root.classList.toggle("kl-over-lys", !!point);
+        const thing = this.world.flying < 1 ? null : this.#under(e) ?? null; // on the way, the lights pass under the mouse
+        this.point(thing?.at ? null : thing);
+        root.classList.toggle("kl-over-lys", !!thing);
       });
     }, { passive: true, signal });
+    let finger = false;
+    addEventListener("pointerdown", (e) => { finger = e.pointerType !== "mouse"; }, { passive: true, capture: true, signal });
     addEventListener("click", (e) => {
       if (this.explorer?.justDragged()) return;
-      const point = this.#lightUnder(e);
-      if (point) { e.preventDefault(); this.open(point); } else if (point === null && this.card) this.closeCard();
+      let thing = this.#under(e);
+      if (thing === undefined) return;
+      if (!finger) thing = this.pointed ?? thing; // the map glides a little: one gets the name one reads
+      if (!thing) this.closeCard();
+      else if (thing.at) this.explorer.goTo(thing.at);
+      else if (thing !== this.card?.point) {
+        e.preventDefault();
+        // For a finger the card comes with the whole map: the page behind stands still, and the finger takes the map on to the next.
+        if (finger) this.explore();
+        this.open(thing);
+      }
     }, { signal });
     addEventListener("keydown", (e) => { // also when the map is gone: the card may still be there
       if (e.key !== "Escape") return;
@@ -147,12 +171,33 @@ export class MapLayer {
   }
 
   // ── The card ──
-  /** The producers «Forrige» and «Neste» go through: the search's when this is one of them, else the nearest. */
+  /** The producers «Forrige» and «Neste» go through: the search's when this is one of them, else from neighbour to neighbour. */
   #company(point) {
     const ids = this.explorer?.chosen ?? this.among?.();
-    if (ids?.length > 1 && ids.length <= 60 && ids.includes(point.id)) return ids.map((id) => this.world.byId.get(id)).filter(Boolean);
-    const near = this.points.filter((p) => p !== point && this.world.positionOf(p.id)).map((p) => [kmBetween(point, p), p]).sort((a, b) => a[0] - b[0]);
-    return [point, ...near.slice(0, NEIGHBOURS).map(([, p]) => p)];
+    if (ids?.length > 1 && ids.length <= 60 && ids.includes(point.id)) return { way: ids.map((id) => this.world.byId.get(id)).filter(Boolean) };
+    return { way: [point], all: this.placed };
+  }
+  #step(step) {
+    if (!this.world || !this.card) return;
+    const { point, company } = this.card;
+    this.open(stepFrom(company.way, point, step, company.all), company);
+  }
+  /** The card's frame. It stands still from one producer to the next, and only its words change. */
+  #frameOfCard() {
+    const element = make("section", "kl-kort");
+    element.setAttribute("role", "dialog");
+    element.setAttribute("aria-labelledby", "kl-kort-navn");
+    // One finger drawn across the card goes on, as the buttons do. Two of them make the card larger.
+    let down = null;
+    element.addEventListener("pointerdown", (e) => { down = e.pointerType === "touch" && e.isPrimary && !enlarged() ? e : null; });
+    element.addEventListener("pointerup", (e) => {
+      if (e.pointerId !== down?.pointerId) return;
+      const [dx, dy] = [e.clientX - down.clientX, e.clientY - down.clientY];
+      down = null;
+      if (Math.abs(dx) > SWIPE && Math.abs(dx) > Math.abs(dy) * 2) this.#step(dx < 0 ? 1 : -1);
+    });
+    (this.explorer?.element ?? document.body).append(element); // the explorer is a modal dialog: what lies outside it is not read
+    return element;
   }
   /** Opens a producer's card, and flies down to the light. */
   open(point, company = this.#company(point)) {
@@ -160,11 +205,8 @@ export class MapLayer {
     if (!world?.positionOf(point.id)) return;
     this.point(null);
     const from = this.card ? this.card.from : document.activeElement;
-    this.card?.element.remove();
-
-    const element = make("section", "kl-kort");
-    element.setAttribute("role", "dialog");
-    element.setAttribute("aria-labelledby", "kl-kort-navn");
+    const element = this.card?.element ?? this.#frameOfCard();
+    if (this.card) element.style.setProperty("--kh", `${element.offsetHeight}px`); // the buttons stay where the finger is
     const close = button("kl-lukk", "", () => this.closeCard());
     close.setAttribute("aria-label", words.lukk);
     const name = make("h2", "", withoutPlace(point.name, point.place));
@@ -175,58 +217,66 @@ export class MapLayer {
     goods.hidden = !goods.textContent;
     const profile = make("a", "kl-profil", words.seProfilen);
     profile.href = point.path;
+    // Back from the profile, the map is as it was left, also when the page has to be loaded anew (#resume).
+    profile.addEventListener("click", (e) => {
+      if (e.ctrlKey || e.metaKey || e.shiftKey) return; // to another tab
+      if (profile.pathname === location.pathname) { // it lies behind the map already
+        e.preventDefault();
+        if (this.explorer) this.explorer.close(); else this.closeCard();
+      } else if (this.explorer) history.replaceState({ ...history.state, kart: point.id, kartY: this.explorer.top }, "");
+    });
     const turn = make("div", "kl-bla");
-    const i = company.indexOf(point);
-    for (const [text, step] of [[words.forrige, -1], [words.neste, 1]]) {
-      turn.append(button("", text, () => this.open(company[(i + step + company.length) % company.length], company)));
-    }
-    element.append(close, name, where, goods, profile);
-    if (company.length > 1) element.append(turn);
-    (this.explorer?.element ?? document.body).append(element); // the explorer is a modal dialog: what lies outside it is not read
+    turn.append(button("", words.forrige, () => this.#step(-1)), button("", words.neste, () => this.#step(1)));
+    element.replaceChildren(close, name, where, goods, profile, turn);
     root.classList.add("kl-med-kort");
-    this.card = { point, element, from };
+    this.card = { point, element, from, company };
 
-    const spot = upright.matches ? [0.5, 0.3] : this.explorer ? [0.42, 0.52] : [0.62, 0.48];
+    const spot = upright.matches ? [0.5, 0.36] : this.explorer ? [0.42, 0.52] : [0.62, 0.48];
+    // So near that the land is seen, so far off that some neighbours are: they are the way on.
+    const r = clamp((nearestOf(point, this.placed, 3).at(-1)?.km ?? 0) * 0.03, this.explorer ? 0.24 : 0.3, 0.6);
     if (!narrow.matches) { // beside the light
       element.style.setProperty("--kx", `${Math.min(innerWidth - 372, innerWidth * spot[0] + 46)}px`);
       element.style.setProperty("--ky", `${Math.max(80, innerHeight * spot[1] - 170)}px`);
     }
     world.go({
       near: point, farm: point.id, light: { ids: [point.id], hit: 1.7, rest: 0.62 },
-      shot: farmView(world, point.id, { r: this.explorer ? 0.24 : 0.3, where: spot, f: upright.matches ? 40 : 34 }),
+      shot: farmView(world, point.id, { r, where: spot, f: upright.matches ? 40 : 34 }),
     });
     name.focus({ preventScroll: true });
+    this.#holdStill(element);
     this.#fill(point, element, goods);
   }
+  /** A finger on the card moves the card's own text when there is more of it than there is room for, and never the page behind. */
+  #holdStill(element) { element.style.touchAction = element.scrollHeight > element.clientHeight + 1 ? "pan-y pinch-zoom" : "pinch-zoom"; }
   /** What they sell, from the profile. Without an answer the card stands as it is. */
   async #fill(point, element, goods) {
     try {
       const answer = await fetch(this.cardUrl + encodeURIComponent(point.id), { headers: { Accept: "application/json" } });
       if (!answer.ok) return;
       const { goods: list, about } = await answer.json();
-      if (!element.isConnected) return;
+      if (this.card?.point !== point) return;
       const text = list.length ? list.slice(0, GOODS).join(", ") : about;
-      if (text) { goods.textContent = text; goods.hidden = false; }
+      if (text) { goods.textContent = text; goods.hidden = false; this.#holdStill(element); }
     } catch { /* the card stands as it is */ }
   }
   /** `stay`: something else decides what the map shows next. */
   closeCard({ stay = false } = {}) {
     if (!this.card) return;
-    const { element, from } = this.card;
+    const { element, from, point } = this.card;
     this.card = null;
     element.remove();
     root.classList.remove("kl-med-kort");
     if (stay) return;
     giveFocus(from);
     if (!this.world) return;
-    if (this.explorer) this.explorer.show(); else this.home();
+    if (this.explorer) this.explorer.stay(point); else this.home();
   }
 
   /** The page has moved on from the map. */
   leave() { if (this.card && !this.explorer) this.closeCard(); }
 
   // ── The map alone ──
-  explore() {
+  explore({ again = false } = {}) {
     if (this.explorer || !this.world) return;
     this.closeCard({ stay: true });
     this.point(null);
@@ -236,7 +286,17 @@ export class MapLayer {
       this.explorer = null;
       if (this.world) this.home();
       giveFocus(from);
-    });
+    }, again);
+  }
+  /** The page was left from the map alone, for a profile: the map comes back, with the card that was open. */
+  #resume() {
+    const { kart: was, kartY, ...state } = history.state ?? {};
+    if (!was || !this.world) return;
+    // Whoever has begun to write, or has read on, while the map was on its way is not to have it in the face.
+    if (document.activeElement !== document.body || Math.abs(scrollY - kartY) > innerHeight / 2) return history.replaceState(state, "");
+    this.explore({ again: true });
+    const point = this.world.byId.get(was);
+    if (point) this.open(point);
   }
 
   // ── Names ──
@@ -282,7 +342,7 @@ export class MapLayer {
         taken.push(k);
         return true;
       };
-      const most = narrow.matches ? 7 : 14;
+      const most = narrow.matches ? 9 : 14;
       if (this.busy && r < 1.6) this.#farmNames(wanted, room, most);
       else if (this.explorer || (this.townNames && !this.card)) {
         const least = r > 9 ? 9 : r > 4 ? 5 : 2;
