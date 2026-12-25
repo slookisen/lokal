@@ -574,7 +574,9 @@ export function runAboutPageCandidateTests(opts: { log?: boolean } = {}): TestSu
         let tShort = cpuMs(short);
         let ok = false;
         for (let round = 1; round <= ROUNDS && !ok; round++) {
-          if (tLong > CEILING_MS && (tShort > CEILING_MS || tLong >= MAX_GROWTH * tShort)) break; // a real regression: do not repeat it
+          // A real regression is not repeated further, but one sample never decides: a single pause in the process
+          // (5045 ms once, 104 ms for the quarter, lokal#1939) looks just like it. The second sample tells them apart.
+          if (round > 1 && tLong > CEILING_MS && (tShort > CEILING_MS || tLong >= MAX_GROWTH * tShort)) break;
           tShort = Math.min(tShort, cpuMs(short));
           tLong = Math.min(tLong, cpuMs(long));
           ok = tLong < LIMIT_MS || (tLong < CEILING_MS && tLong < MAX_GROWTH * tShort);
