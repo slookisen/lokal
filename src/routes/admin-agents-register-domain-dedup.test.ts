@@ -244,7 +244,7 @@ export async function runAdminAgentsRegisterDomainDedupTests(opts: { log?: boole
       const core = (n: string) => nameWithPlace(n).core;
       eq([...new Set(["Dyster Gård", "Dystergaard", "DYSTER GARD AS", "Dyster Gård — Ås, Akershus", "Dyster gard (Ås)"].map(core))], ["dystergard"],
         "DD.6: place, legal form, case, spaces and gård/gard/gaard do not make another name");
-      eq(nameWithPlace("Dalebro Gård — Fosen, Trøndelag", "Ørland/Opphaug").places, ["orland", "opphaug", "fosen", "trondelag"], "DD.6: every part of the city and of the text behind the name is a place");
+      eq(nameWithPlace("Dalebro Gård — Fosen, Trøndelag", "Ørland/Opphaug").places, ["orland", "opphaug", "fosen"], "DD.6: every part of the city and of the text behind the name is a place, a county is not");
       eq([nameWithPlace("Molta", "Norge").places, nameWithPlace(null).core, nameWithPlace(" — Voss").core], [[], "", "voss"], "DD.6: «Norge» is no place; no name, no core");
 
       agent("dd-lefse", { name: "Lefsebua — Verdal", city: "Verdal" });
@@ -267,6 +267,19 @@ export async function runAdminAgentsRegisterDomainDedupTests(opts: { log?: boole
       const nytt = { url: "https://helt-ny-side.no", vertical_id: "rfb" };
       await created({ ...nytt, name: "Solheim Gård", city: "Sortland" }, "DD.6: the same name in another place is another producer → 201");
       await created({ ...nytt, name: "Solheim Gård", city: "Sortland", postal_code: "8400" }, "DD.6: also with another postal code → 201");
+      agent("dd-strand", { name: "Strand Gård — Tau, Ryfylke", city: "Tau", knowledge: { postal_code: "" } });
+      agent("dd-findal", { name: "Findal Gård — Telemark", city: "Skien" });
+      agent("dd-nordre", { name: "Nordre Gård — Gårdsbutikk", city: "Lom" });
+      agent("dd-solli", { name: "Solli Gård — Sande", city: "Sande", knowledge: { postal_code: "3070" } });
+      await created({ ...nytt, name: "Strand Gård — Suldal, Ryfylke", city: "Suldal" }, "DD.6: two towns, one region behind both names → 201");
+      await created({ ...nytt, name: "Findal Gård — Fyresdal, Telemark", city: "Fyresdal" }, "DD.6: two towns in one county → 201");
+      await created({ ...nytt, name: "Findal Gård", city: "Telemark" }, "DD.6: a county given as the town says nothing → 201");
+      await created({ ...nytt, name: "Nordre Gård — Gårdsbutikk", city: "Alta" }, "DD.6: words that are no place behind both names → 201");
+      await created({ ...nytt, name: "Strand Gård", city: "Alta", postal_code: "" }, "DD.6: no postal code on either side is not a common one → 201");
+      await created({ ...nytt, name: "Solli Gård", city: "Sande", postal_code: "6973" }, "DD.6: a town of the same name at the other end of the country → 201");
+      const sande = await register({ ...nytt, name: "Solli Gård", city: "Sande", postal_code: "3075" });
+      eq([sande.body?.existing_id, sande.body?.match], ["dd-solli", "name_place"], "DD.6: the same town with another code nearby is the same place");
+      for (const id of ["dd-strand", "dd-findal", "dd-nordre", "dd-solli"]) removeAgent(id);
       await created({ ...nytt, name: "Solheim Gårdsysteri", city: "Voss" }, "DD.6: another name in the same place → 201");
       await created({ ...nytt, name: "Nedlagt Bigård", city: "Lom" }, "DD.6: an inactive profile does not count → 201");
       await created({ ...nytt, name: "Fjellgard", city: "Lom" }, "DD.6: nor does one on another platform → 201");
