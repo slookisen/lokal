@@ -12,7 +12,7 @@
  * Page texts are written for these tests. The model is stubbed: what the new
  * wording makes the real model answer is measured in prod.
  * No network: globalThis.fetch serves the pages and api.anthropic.com.
- * Wired into tests/test.ts. Standalone:
+ * Not wired into tests/test.ts yet. Standalone:
  *   npx tsx src/routes/admin-field-spot-check-pages-and-provenance.test.ts
  */
 
@@ -168,6 +168,8 @@ export async function runAdminFieldSpotCheckPagesAndProvenanceTests(opts: { log?
       assertEq(await prov("address", { address: "Storgata 1, 6413 Molde" }), ["mismatch", "none"], "prov-04: address without an entry is still a mismatch");
       assertEq(await prov("address", { address: "Storgata 1, 6413 Molde", prov: { adresse: { sources: rec("Storgata 1,  6413 MOLDE") } } }), ["mismatch", "for_value"], "prov-05: dental key and shape");
       assertEq(await prov("address", { address: "Storgata 1, 6413 Molde", prov: { address: [{ source_url: site }] } }), ["mismatch", "not_for_value"], "prov-06: an entry without a value");
+      assertEq(await prov("phone", { phone: "+47 400 11 222", prov: { phone: rec("40011222") } }, { candidate: "+47 913 45 678" }), ["match", "for_value"],
+        "prov-08: about the stored value, also when a candidate is checked");
       assertEq(prompts.length, 0, "prov-07: no model call for phone/address");
     }
 
@@ -194,14 +196,18 @@ export async function runAdminFieldSpotCheckPagesAndProvenanceTests(opts: { log?
 
     // ── pure helpers ───────────────────────────────────────────────────────
     const tier = (path: string, text = "") => ss.aboutSearchTier({ url: `https://k.no${path}`, text });
-    for (const p of ["/hvemervi", "/omoss", "/om-oss-2", "/ansatte", "/team", "/folkene", "/våre-ansatte/", "/om-oss.html"]) assertEq(tier(p), 0, `tier: ${p} first`);
-    for (const p of ["/cookies", "/personvern", "/jobb", "/kurs/bleking", "/ledige-stillinger", "/om-oss/personvern"]) assertEq(tier(p), 2, `tier: ${p} last`);
+    for (const p of ["/hvemervi", "/omoss", "/om-oss-2", "/ansatte", "/team", "/folkene", "/våre-ansatte/", "/om-oss.html", "/vi-som-jobber-her", "/tannleger", "/om-tannklinikken"]) assertEq(tier(p), 0, `tier: ${p} first`);
+    for (const p of ["/cookies", "/personvern", "/jobb", "/jobbe-hos-oss", "/kurs/bleking", "/ledige-stillinger", "/om-oss/personvern"]) assertEq(tier(p), 2, `tier: ${p} last`);
     for (const p of ["/behandlinger", "/ansatte/kari-vik", "/kontakt", "/ekskursjon"]) assertEq(tier(p), 1, `tier: ${p} in between`);
     assertEq(tier("/side-3", "Hvem er vi?"), 0, "tier: anchor text counts");
+    assertEq(tier("/side-4", "Hvem jobber her?"), 0, "tier: a staff page is not a job page");
     const L = (path: string) => ({ url: `https://k.no${path}`, text: "" });
     const order = (paths: string[], claims: string[]) => ss.rankLinksByClaims(paths.map(L), claims).map((l) => new URL(l.url).pathname);
     assertEq(order(["/personvern", "/kurs", "/priser", "/hvemervi"], ["holder kurs i ysting"]), ["/hvemervi", "/kurs", "/priser", "/personvern"],
       "tier: a course page is not a side page when a claim is about courses");
+    assertEq(order(["/personvern", "/kurs", "/priser"], ["arrangerer ystekurs"]), ["/kurs", "/priser", "/personvern"],
+      "tier: also when the claim has the word in a compound");
+    assertEq(order(["/priser", "/narkose"], ["tilbyr narkose"]), ["/narkose", "/priser"], "tier: a page a claim names comes first within its tier");
     assertEq(order(["/personvern", "/priser", "/omoss"], []), ["/omoss", "/priser", "/personvern"], "tier: also without a claim token");
     assertEq(ss.contactSearchTier(L("/jobb")), 0, "tier: the phone search still reads job pages first");
   } catch (err: any) {

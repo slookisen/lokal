@@ -412,11 +412,14 @@ const ABOUT_PAGE_NAMES = new Set([
   "hvemervi", "hvemvier", "hvemerjeg", "kvenervi", "motoss", "historie", "historien", "varhistorie",
   "ansatte", "vareansatte", "tilsette", "medarbeidere", "varemedarbeidere", "personalet", "team", "teamet",
   "vartteam", "varteam", "motteamet", "ourteam", "staff", "folkene", "folkenebak", "folka", "menneskene",
-  "tannlegene", "varetannleger", "behandlere", "varebehandlere",
+  "tannleger", "tannlegene", "varetannleger", "omtannklinikken",
+  "visomjobberher", "visomjobberhososs", "desomjobberher", "folkenesomjobberher", "hvemjobberher", "hvemjobberhososs",
+  "behandlere", "varebehandlere",
 ]);
-/** Word starts of pages that say nothing about who the business is. */
+/** Word starts of pages that say nothing about who the business is. "jobber"
+ *  is left out: "/vi-som-jobber-her" is a staff page. */
 const ABOUT_SIDE_PAGE_WORD_RE =
-  /^(?:cookie|informasjonskaps|personvern|privacy|gdpr|jobb|ledig|stilling|karriere|career|kurs)/;
+  /^(?:cookie|informasjonskaps|personvern|privacy|gdpr|jobb(?!er)|ledig|stilling|karriere|career|kurs)/;
 
 /** Lowercase, with å/ø/æ written a/o/ae. PURE. */
 export const foldLetters = (s: string): string =>
@@ -464,7 +467,9 @@ export function rankLinksByClaims(links: readonly SameSiteLink[], claims: readon
     const hay = `${path} ${l.text}`.toLowerCase().normalize("NFC");
     const score = tokens.filter((t) => hay.includes(t)).length;
     const aboutTier = aboutSearchTier(l);
-    return { l, i, score, about: aboutTier === 2 && score > 0 ? 1 : aboutTier, tier: contactSearchTier(l) };
+    // "ystekurs" in a claim names a /kurs page too.
+    const named = score > 0 || (hay.includes("kurs") && tokens.some((t) => t.includes("kurs")));
+    return { l, i, score, about: aboutTier === 2 && named ? 1 : aboutTier, tier: contactSearchTier(l) };
   });
   scored.sort((a, b) => a.about - b.about || b.score - a.score || a.tier - b.tier || a.i - b.i);
   return scored.map((s) => s.l);
