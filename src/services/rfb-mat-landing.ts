@@ -92,6 +92,9 @@ const CATEGORY_WORDS: Readonly<Record<string, string>> = {
   "bakeri": "bakery", "bakervarer": "bakery", "bakevarer": "bakery", "bakst": "bakery",
   "brød": "bakery", "bread": "bakery", "cakes": "bakery",
   "honning": "honey", "urter": "herbs", "drikke": "beverages", "bryggeri": "beverages",
+  // 2026-12-25: also in use, and the search reads this list too (marketplace-registry.ts categoryKey).
+  "vilt": "meat", "frukt og bær": "fruit", "kaker": "bakery", "konditori": "bakery",
+  "øl": "beverages", "håndverksøl": "beverages", "mikrobryggeri": "beverages", "syltetøy": "preserves",
 };
 
 const BY_SLUG = new Map(MAT_CATEGORIES.map((c) => [c.slug, c]));

@@ -307,8 +307,26 @@ export async function runRfbSokUkjenteOrdBakeriStedTests(opts: { log?: boolean }
         [["bakery"], ["bakery"], ["bakery"], ["bakery"], ["bakery"], ["bakery"]],
         "parser: «bakervarer», «brød», «bakeri», English «bakery» and «bread», and «lefse» give «bakery»");
       assertEq([parse("bær").categories, parse("brunost og egg").categories], [["berries"], ["dairy", "eggs"]], "parser: the other keys are as before");
-      assertEq([sameCategoryKey("bread", "bakery"), sameCategoryKey("Bakery", "BREAD"), sameCategoryKey("berries", "fruit"), sameCategoryKey("bakeri", "bakery")],
-        [true, true, false, false], "sameCategoryKey: «bread» is «bakery» either way and in any case; «berries» stays apart from «fruit»; the stray «bakeri» is no key");
+      assertEq([sameCategoryKey("bread", "bakery"), sameCategoryKey("Bakery", "BREAD"), sameCategoryKey("berries", "fruit")],
+        [true, true, false], "sameCategoryKey: «bread» is «bakery» either way and in any case; «berries» stays apart from «fruit»");
+      // 2026-12-25: 182 producers carry the Norwegian word, not the key; no category search found them.
+      const norwegian: Array<[string, string]> = [["bakeri", "bakery"], ["Kjøtt", "meat"], ["spekemat", "meat"], ["vilt", "meat"], ["grønnsaker", "vegetables"],
+        ["honning", "honey"], ["egg", "eggs"], ["ost", "dairy"], ["fisk", "fish"], ["sjømat", "fish"], ["bær", "berries"], ["frukt og bær", "fruit"], ["Øl", "beverages"], ["syltetøy", "preserves"]];
+      assertEq(norwegian.filter(([stored, key]) => !sameCategoryKey(stored, key) || !categoryValueMatches(stored, key) || !categoryValueMatches(key, stored)), [],
+        "sameCategoryKey: a category written in Norwegian is its key, either way");
+      assertEq([sameCategoryKey("reko", "meat"), sameCategoryKey("kortreist", "vegetables"), sameCategoryKey("bær", "fruit"), sameCategoryKey("constructor", "meat")], [false, false, false, false],
+        "sameCategoryKey: a sales channel or a loose word is no kind of goods");
+      const { matCategoriesOf } = require("../services/rfb-mat-landing") as typeof import("../services/rfb-mat-landing");
+      assertEq([matCategoriesOf(["vilt", "Øl"]).map((c) => c.key), matCategoriesOf(["sjømat"])], [["meat", "beverages"], []],
+        "the pages per kind of goods read the same words, but «sjømat» may be shellfish only and is not on the fish page");
+      const honeyAt = (stored: string[]): boolean => {
+        const { getDb } = require("../database/init") as typeof import("../database/init");
+        getDb().prepare("UPDATE agents SET categories = ? WHERE id = ?").run(JSON.stringify(stored), TRD_HONEY);
+        (marketplaceRegistry as any)._agentsCache = null;
+        return ids(marketplaceRegistry.discover({ role: "producer", categories: ["honey"], limit: 100 } as any) as any).includes(TRD_HONEY);
+      };
+      assertEq([honeyAt(["honning"]), honeyAt(["Honning"]), honeyAt(["reko"]), honeyAt(["honey"])], [true, true, false, true],
+        "discover: a producer whose category is «honning» is found among honey, one with only «reko» is not");
       assertEq([categoryValueMatches("bread", "bakery"), categoryValueMatches("bakery", "bread"), categoryValueMatches("beverages", "beverages"),
         categoryValueMatches("Fresh vegetables", "vegetables"), categoryValueMatches("fruit", "berries"), categoryValueMatches("berries", "fruit")],
       [true, true, true, true, false, false],

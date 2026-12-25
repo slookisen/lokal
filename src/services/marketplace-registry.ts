@@ -72,6 +72,7 @@ import { officialPoststedFylker } from "./norway-postnummer";
 import { productNameMatch, type ProductNameMatch } from "../utils/product-name-match";
 import { splitQueryQuantity } from "../utils/query-quantity";
 import { isCategoryLabel } from "../utils/category-label";
+import { matCategoryWord } from "./rfb-mat-landing";
 import { safeHonestCatalogCount } from "./honest-count";
 import { registeredMcpTools } from "./mcp-tool-manifest";
 import { agentCardProvider } from "./company-legal";
@@ -2849,18 +2850,22 @@ const PRODUCT_TERM_EXCLUSIONS = new Set<string>([
  */
 const PRODUCER_KIND_TERMS: ReadonlySet<string> = new Set(["bakeri", "bakeriet"]);
 
-// ── Category keys the platform has replaced (slice I-W) ─────────────────
-// A replaced key, to the key the platform stores now. 41 live producers still
-// carry «bread» from the first seeds (2026-10-17), and lokal_discover's frozen
-// description lists «bread», so a search for either key finds both.
-const REPLACED_CATEGORY_KEYS: Readonly<Record<string, string>> = { bread: "bakery" };
+// ── One key for each way a category is written ──────────────────────────
+// Slice I-W: the platform replaced the key «bread» with «bakery»; 41 live producers still carry the old
+// one (2026-10-17), and lokal_discover's frozen description lists it, so a search for either finds both.
+// 2026-12-25: 180 producers carry the Norwegian word instead of a key («kjøtt» 44, «bakeri» 23), as the
+// discovery job was never told which words to use, and no category search found them. The list is the one
+// the pages per kind of goods read (matCategoryWord), so the search and those pages agree.
+// «sjømat» and «seafood» are fish here but not on those pages: the search reads «sjømat», «krabbe» and
+// «blåskjell» as fish (PRODUCT_CATEGORY_KEYWORDS), while a page headed «Fisk» must not list a shellfish seller.
+const SEARCH_ONLY_CATEGORY_WORDS: ReadonlyMap<string, string> = new Map([["sjømat", "fish"], ["seafood", "fish"]]);
 
 function categoryKey(value: string): string {
-  const k = value.trim().toLowerCase();
-  return Object.prototype.hasOwnProperty.call(REPLACED_CATEGORY_KEYS, k) ? REPLACED_CATEGORY_KEYS[k] : k;
+  const key = matCategoryWord(value);
+  return SEARCH_ONLY_CATEGORY_WORDS.get(key) ?? key;
 }
 
-/** True when two category values are the same key, a replaced key counting as its successor («bread» = «bakery»). */
+/** True when two category values mean the same key: «bread» and «bakeri» = «bakery», «kjøtt» = «meat» (categoryKey). */
 export function sameCategoryKey(a: string, b: string): boolean {
   return categoryKey(a) === categoryKey(b);
 }
