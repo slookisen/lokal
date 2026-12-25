@@ -244,6 +244,82 @@ export async function runBmEventJsonLdTests(opts: { log?: boolean } = {}): Promi
       assertTrue(!Array.isArray(ld), "past-event: jsonLd stays a single object (past events are excluded)");
       assertTrue(!!ld && ld["@type"] === "Organization", "past-event: the single object is the Organization");
     }
+
+    // ══════════════════════════════════════════════════════════════
+    // (d) A place the event scraper found («bm_venue»), confirmed: a market
+    // place like the others. Its page has its market day, no «bm_venue» and no
+    // internal note; before it is confirmed there is nothing.
+    // ══════════════════════════════════════════════════════════════
+    {
+      const { getOrCreateBmVenueAgent } = require("../services/bm-events-scraper") as typeof import("../services/bm-events-scraper");
+      const { umbrellaHasContent } = require("../services/umbrella-indexability") as typeof import("../services/umbrella-indexability");
+      const { isJunkDescription, stripInternalNotes } = require("../services/description-quality") as typeof import("../services/description-quality");
+      const found = (await getOrCreateBmVenueAgent({
+        event_name: "Digerneset", event_slug: `digerneset-${FUTURE_DAY}`, location_text: "Skodje", start_at: FUTURE_START, end_at: FUTURE_END,
+        source_url: `https://bondensmarked.no/marked/digerneset-${FUTURE_DAY}`,
+      })) as string;
+      const text = (testDb.prepare("SELECT description FROM agents WHERE id = ?").get(found) as { description: string }).description;
+      assertTrue(text === "", "found: a place the scraper finds gets no text, and no note to us");
+      const note = "(Auto-opprettet fra Bondens marked-skraper 2026-11-02. Venter Daniel-bekreftelse.)";
+      assertTrue(isJunkDescription(note) && stripInternalNotes(note) === "" && stripInternalNotes(`Marked hver lørdag. ${note}`) === "Marked hver lørdag.",
+        "found: the note the scraper wrote before is an internal note, and a real sentence beside it stays");
+      testDb.prepare("UPDATE agents SET description = ? WHERE id = ?").run(note, found);
+      seedEvent({ venueAgentId: found, eventSlug: `digerneset-${FUTURE_DAY}`, eventName: "Digerneset", locationText: "Skodje", startAt: FUTURE_START, endAt: FUTURE_END, sourceUrl: `https://bondensmarked.no/marked/digerneset-${FUTURE_DAY}` });
+      const page = (): { status: number; body: string } => { resetRegistryCache(); return invoke("/produsent/:slug", { params: { slug: "digerneset" }, lang: "no", ip: "127.0.0.1" }); };
+      const waiting = page();
+      assertTrue(waiting.status === 404 && !waiting.body.includes("Auto-opprettet"), "waiting: the page is not there before the place is confirmed");
+
+      testDb.prepare("UPDATE agents SET agent_review_status = 'confirmed', is_active = 1 WHERE id = ?").run(found);
+      const r = page();
+      assertTrue(r.status === 200, "confirmed: renders 200");
+      assertTrue(extractJsonLdBlocks(r.body).some((x: any) => x["@type"] === "Event" && x.startDate === `${FUTURE_DAY}T10:00:00.000+01:00`), "confirmed: its market day is on the page, also for machines");
+      assertTrue(r.body.includes("Salgsvenue") && !/bm_venue/.test(r.body), "confirmed: the label is a market place's, not «bm_venue»");
+      assertTrue(!/Auto-opprettet|Daniel-bekreftelse/.test(r.body), "confirmed: the internal note is not shown");
+      assertTrue(!r.body.includes("med 0 medlemsprodusenter"), "confirmed: the page's description does not say that it has 0 producers");
+      assertTrue(!r.body.includes("noreply@"), "confirmed: our own sender address is not shown as the market's");
+      assertTrue(umbrellaHasContent(testDb as any, found), "confirmed: a page with a market day may be indexed, as for the other market places");
+
+      seedVenueAgent({ id: "bm-national", name: "Bondens marked Norge" });
+      testDb.prepare("UPDATE agents SET umbrella_type = 'market_network' WHERE id = 'bm-national'").run();
+      const networks = invoke("/", { lang: "no", query: {}, ip: "127.0.0.1" }).body.match(/class="umb-card"/g) || [];
+      assertTrue(networks.length === 1, `confirmed: the national networks on the front page are the network alone, not the market place (got ${networks.length})`);
+
+      // «… markeder denne uka» on the national page counts the market days the page may show.
+      const soon = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString();
+      const other = (await getOrCreateBmVenueAgent({ event_name: "Ukjent Torg", event_slug: "ukjent-torg", location_text: "Moss", start_at: soon, end_at: null, source_url: "https://bondensmarked.no/marked/ukjent" })) as string;
+      seedEvent({ venueAgentId: other, eventSlug: "ukjent-torg", eventName: "Ukjent Torg", locationText: "Moss", startAt: soon, sourceUrl: "https://bondensmarked.no/marked/ukjent" });
+      seedEvent({ venueAgentId: found, eventSlug: "digerneset-snart", eventName: "Digerneset", locationText: "Skodje", startAt: soon, sourceUrl: "https://bondensmarked.no/marked/digerneset-snart" });
+      resetRegistryCache();
+      const national = invoke("/produsent/:slug", { params: { slug: "bondens-marked-norge" }, lang: "no", ip: "127.0.0.1" }).body;
+      assertTrue(national.includes("<strong>1</strong> markeder denne uka") && national.includes("<strong>1</strong> markeder neste 30 dager") && !national.includes("Ukjent Torg"),
+        "national: the number of markets counts the confirmed place, and not the one that waits");
+
+      // The open API gives the same type everywhere, and the filter finds the place.
+      const marketplace = require("./marketplace").default as any;
+      const api = (routePath: string, params: Record<string, string> = {}, query: Record<string, string> = {}): string => {
+        const layer = (marketplace.stack as any[]).find((l: any) => l.route?.path === routePath && l.route.methods?.get);
+        let out = "";
+        const res: any = { status: () => res, set: () => res, setHeader: () => res, header: () => res, type: () => res, json: (b: unknown) => { out = JSON.stringify(b); return res; }, send: (b: unknown) => { out = String(b); return res; } };
+        layer.route.stack[layer.route.stack.length - 1].handle({ params, query, headers: {}, get: () => undefined, header: () => undefined, protocol: "https", hostname: "rettfrabonden.com", ip: "127.0.0.1", path: routePath, originalUrl: routePath }, res, () => {});
+        return out;
+      };
+      seedVenueAgent({ id: "bm-producer", name: "Skodje Gard", city: "Skodje" });
+      testDb.prepare("UPDATE agents SET umbrella_type = NULL WHERE id = 'bm-producer'").run();
+      testDb.prepare("INSERT INTO agent_affiliations (producer_id, umbrella_id, status, source, labels, created_at) VALUES ('bm-producer', ?, 'active', 'admin', '[]', datetime('now'))").run(found);
+      resetRegistryCache();
+      const venues = (JSON.parse(api("/umbrellas", {}, { umbrella_type: "venue" })).umbrellas as any[]);
+      assertTrue(venues.some((u) => u.id === found && u.umbrella_type === "venue") && venues.some((u) => u.id === "bm-venue-with-event") && !venues.some((u) => u.id === other || u.id === "bm-national"),
+        "API /umbrellas?umbrella_type=venue: the confirmed place is there as a venue, the one that waits is not");
+      const answers: Record<string, string> = {
+        "/bm-events": api("/bm-events", {}, { to: `${FUTURE_DAY}T23:59:59Z`, limit: "200" }),
+        "/umbrellas/:id/members": api("/umbrellas/:id/members", { id: found }),
+        "/producers/:id/affiliations": api("/producers/:id/affiliations", { id: "bm-producer" }),
+        "/agents/:id/card": api("/agents/:id/card", { id: "bm-producer" }),
+      };
+      for (const [routePath, answer] of Object.entries(answers)) {
+        assertTrue(answer.includes("Digerneset") && /"(umbrella_)?type":"venue"/.test(answer) && !answer.includes("bm_venue"), `API ${routePath}: the place has the type «venue» (got: ${answer.slice(0, 200)})`);
+      }
+    }
   } catch (err) {
     failed++;
     failures.push(`rfb-bm-event-jsonld: unexpected error: ${err instanceof Error ? (err.stack || err.message) : String(err)}`);

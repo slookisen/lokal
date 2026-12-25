@@ -99,7 +99,7 @@ import { normalizeBmEventTime } from "../utils/bm-event-time";
 import { HIDDEN_CONTACT_NOTE_NB, publicListableSql, isPubliclyListable, isAsPublicView, failsProducerRoleGate, isAgentIdPubliclyVisible, ownerPauseEnabled, ownerVisibilityEnforced, isProfileOwnerHidden, ownerHiddenChoices, ownerHiddenAgentIds, isAwaitingSelfRegisteredReview } from "../services/agent-visibility";
 import { verifyOwnerSession, isVerifiedOwner } from "./owner-portal";
 import { ownerShellLinks } from "../owner-ui/shell";
-import { umbrellaHasContent, indexableUmbrellas } from "../services/umbrella-indexability";
+import { umbrellaHasContent, indexableUmbrellas, shownUmbrellaType } from "../services/umbrella-indexability";
 // dev-request 2026-10-16-rfb-strukturerte-data-tredjepartsrating-og-places-treffvakt:
 // rating markup, Offer return/shipping terms, the visible rating text and
 // whether the producer page has Product nodes (S6 del B).
@@ -512,7 +512,7 @@ function buildUmbrellaHomeSection(lang: Lang, limit: number = 6, wrap: boolean =
         SELECT id, name, umbrella_type, umbrella_member_count
         FROM agents
         WHERE umbrella_type IS NOT NULL
-          AND umbrella_type != 'venue'
+          AND umbrella_type NOT IN ('venue', 'bm_venue')
           AND is_active = 1
           AND parent_umbrella_id IS NULL
         ORDER BY COALESCE(umbrella_member_count, 0) DESC, name ASC
@@ -6769,8 +6769,21 @@ export function buildProducerPageTitle(
 }
 
 /**
- * Producer-page <meta name="description">. NB output is unchanged (still
- * built from the raw NB `safeDescription` via safeMetaDescription()). EN
+ * A producer's longer text as a page description: whole sentences up to about
+ * 200 characters, or the first sentence cut at a word when it alone is longer.
+ */
+export function aboutAsMetaDescription(about: string): string {
+  const text = about.replace(/\s+/g, " ").trim();
+  if (text.length <= 200) return text;
+  const head = text.slice(0, 200);
+  const end = Math.max(...[". ", "! ", "? "].map((m) => head.lastIndexOf(m)));
+  return end >= 60 ? head.slice(0, end + 1) : `${head.slice(0, head.lastIndexOf(" ")).replace(/[\s,;:–-]+$/, "")}…`;
+}
+
+/**
+ * Producer-page <meta name="description">. NB output is built from the raw NB
+ * `safeDescription` via safeMetaDescription(); the page passes the start of the
+ * longer text (aboutAsMetaDescription) for a profile without one. EN
  * output is built ENTIRELY from structured/templated fields — agentName,
  * cityName, primaryCategory, productCount — and never touches
  * safeDescription/rawDescription, so untranslated NB prose can never leak
@@ -7495,7 +7508,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
     // optional venues list, member-producer grid. JSON-LD uses Organization
     // type with `member` (reverse direction of producer's `memberOf`).
     if (isUmbrella) {
-      const umbType = umbrellaRow.umbrella_type as string;
+      const umbType = shownUmbrellaType(umbrellaRow.umbrella_type);
       const umbTypeNo: Record<string, string> = {
         "market_network": "Marked-nettverk",
         "venue": "Salgsvenue",
@@ -7600,7 +7613,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
       let bmEventsJsonLd: any[] = [];
       try {
         // Decide whether this umbrella participates in the BM tree.
-        const isVenue = umbrellaRow.umbrella_type === "venue";
+        const isVenue = umbType === "venue";
         const isLokallag = umbrellaRow.umbrella_type === "market_network" && !!umbrellaRow.parent_umbrella_id;
         const isNational = agent.name.toLowerCase() === "bondens marked norge";
 
@@ -7637,11 +7650,14 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
             `).all(nowIso) as any[];
             const weekIso = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
             const monthIso = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+            // The same market days as the list above: none at a place that is not confirmed.
+            const countSql = `SELECT COUNT(*) AS c FROM bm_market_events e INNER JOIN agents a ON a.id = e.venue_agent_id
+              WHERE e.start_at >= ? AND e.start_at <= ? AND (a.umbrella_type != 'bm_venue' OR a.agent_review_status = 'confirmed')`;
             const countWeek = umbDb.prepare(
-              "SELECT COUNT(*) AS c FROM bm_market_events WHERE start_at >= ? AND start_at <= ?"
+              countSql
             ).get(nowIso, weekIso) as { c: number } | undefined;
             const countMonth = umbDb.prepare(
-              "SELECT COUNT(*) AS c FROM bm_market_events WHERE start_at >= ? AND start_at <= ?"
+              countSql
             ).get(nowIso, monthIso) as { c: number } | undefined;
             if ((countWeek?.c || 0) > 0 || (countMonth?.c || 0) > 0) {
               bmEventsCountHeader = `<div class="bm-events-counts">
@@ -7781,7 +7797,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
       }) : umbContent;
       return res.send(shell(
         `${agent.name} — ${getConfig().display_name}`,
-        aboutText || `${umbTypeBadge} på rettfrabonden.com med ${umbrellaChildren.length} medlemsprodusenter`,
+        aboutText || `${umbTypeBadge} på rettfrabonden.com${umbrellaChildren.length ? ` med ${umbrellaChildren.length} medlemsprodusenter` : ""}`,
         // S-A4: the hidden trap link, only while the switch is on.
         umbPage + (emailView === null ? "" : emailTrapLinkFor("rfb")),
         {
@@ -8903,7 +8919,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
     const pageTitle = buildProducerPageTitle(agent.name, cityName, lang, updatedAtDate, new Date(), !inTitleTest(slugify(agent.name)) ? "" : titleFacts({
       hours: hoursList.length > 0 || hoursText !== "", address: hasStreetAddress(k.address), products: productsList.length >= 3, phone: isDisplayablePhone(k.phone),
     }));
-    const pageMetaDescription = buildProducerMetaDescription(agent.name, cityName, lang, safeDescription, primaryCategory, productsList.length);
+    const pageMetaDescription = buildProducerMetaDescription(agent.name, cityName, lang, safeDescription || aboutAsMetaDescription(safeAbout), primaryCategory, productsList.length);
 
     recordAiPageDelivery(req, res, "ai_page_profile", [agent.id]);
     recordAiProfileClick(req, res, agent.id);

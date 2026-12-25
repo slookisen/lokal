@@ -167,6 +167,29 @@ export async function runMcpUmbrellaAndPriceRealityTests(opts: { log?: boolean }
       // dev-request (passing a slug/name instead of the UUID) still fails
       // cleanly rather than crashing — it's the id that's newly exposed,
       // not a relaxation of what lokal_get_umbrella_members accepts.
+      // A market place the event scraper found is a market place to an assistant once it is confirmed.
+      db.prepare(`INSERT INTO agents (id, name, description, provider, contact_email, url, role, api_key, city, umbrella_type, agent_review_status, is_active)
+        VALUES ('found-market', 'Digerneset', '', 'x', 'x@example.no', 'https://x.example.no', 'producer', 'key-found-market', 'Skodje', 'bm_venue', 'confirmed', 1)`).run();
+      const venues = textOf(await listUmbrellas.handler({ umbrellaType: "venue", limit: 200 }));
+      assertTrue(/Salgs-venue \(1\)/.test(venues) && /Digerneset/.test(venues) && !/bm_venue/.test(venues) && !/Bondens marked Oslo/.test(venues),
+        `a confirmed market place is listed among the venues (got: ${venues.slice(0, 300)})`);
+      // … and one that waits is not listed, even if its row is active.
+      db.prepare("UPDATE agents SET agent_review_status = 'pending_review' WHERE id = 'found-market'").run();
+      assertTrue(!/Digerneset/.test(textOf(await listUmbrellas.handler({ limit: 200 }))), "a market place that waits for review is not listed");
+      db.prepare("UPDATE agents SET agent_review_status = 'confirmed' WHERE id = 'found-market'").run();
+      db.prepare("INSERT INTO agent_affiliations (producer_id, umbrella_id, status, source, labels, created_at) VALUES (?, 'found-market', 'active', 'admin', '[]', datetime('now'))").run(producerId);
+      const affiliations = textOf(await tools.get("lokal_get_producer_affiliations")!.handler({ producerId }));
+      assertTrue(/\*\*Digerneset\*\* \(Salgs-venue\)/.test(affiliations), `the producer's affiliation to it has the label of a market place (got: ${affiliations.slice(0, 300)})`);
+      const day = new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString();
+      const addDay = db.prepare("INSERT INTO bm_market_events (venue_agent_id, event_slug, event_name, location_text, start_at, source_url) VALUES (?, ?, ?, 'x', ?, 'https://x.example.no')");
+      addDay.run("found-market", "found-day", "Digerneset", day);
+      addDay.run(umbrellaId, "oslo-day", "Oslomarkedet", day);
+      const days = textOf(await tools.get("lokal_bm_next_markets")!.handler({ lokallag_slug: "digerneset", days: 30 }));
+      assertTrue(/Digerneset/.test(days) && !/Oslomarkedet/.test(days), `its market days can be asked for by its name (got: ${days.slice(0, 300)})`);
+      db.prepare("DELETE FROM bm_market_events").run();
+      db.prepare("DELETE FROM agent_affiliations WHERE umbrella_id = 'found-market'").run();
+      db.prepare("DELETE FROM agents WHERE id = 'found-market'").run();
+
       const bySlug = textOf(await getMembers.handler({ umbrellaId: "bondens-marked-oslo", limit: 100 }));
       assertTrue(/Fant ingen paraply/.test(bySlug),
         "Funn A: a slug still isn't accepted — the fix is exposing the real id, not loosening validation");
