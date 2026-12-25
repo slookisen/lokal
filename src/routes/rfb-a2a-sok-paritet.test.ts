@@ -572,7 +572,7 @@ export async function runRfbA2aSokParitetTests(opts: { log?: boolean } = {}): Pr
       assertEq([(discoveryQueryOf(lamb, { limit: 5, offset: 0 }) as any)._productTerms, (discoveryQueryOf(named, { limit: 5, offset: 0 }, ["_productTerms", "_unknownTerms"]) as any)._nameQuery,
         (discoveryQueryOf(named, { limit: 5, offset: 0 }, ["_productTerms", "_unknownTerms"]) as any)._unknownTerms],
       [["lam", "lammekjøtt"], undefined, ["x"]], "R discoveryQueryOf: product words kept; only the words asked for are put back");
-      assertEq([...PARSED_SEARCH_TERMS], ["_productTerms", "_nameQuery", "_unknownTerms"], "R the words discover() reads that the schema drops");
+      assertEq([...PARSED_SEARCH_TERMS], ["_productTerms", "_nameQuery", "_unknownTerms", "_named"], "R the words discover() reads that the schema drops");
       const viaSchema = discoveryQueryOf(lamb, { maxDistanceKm: 50, limit: 30, offset: 0, location: undefined });
       assertEq([viaSchema.maxDistanceKm, viaSchema.location, viaSchema.categories], [50, undefined, ["meat"]], "R discoveryQueryOf: the fields given win over the parsed ones");
 

@@ -2846,7 +2846,7 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
           location: heleNorge ? undefined : parsed.location,
           maxDistanceKm: heleNorge ? undefined : parsed.maxDistanceKm,
           limit: 100, offset: 0,
-        }, ["_productTerms", "_unknownTerms"]);
+        }, ["_productTerms", "_unknownTerms", "_named"]);
         // Count-only: these rows are never shown, so they are not "discovered".
         const countResults = marketplaceRegistry.discover(countQuery, undefined, { trackDiscovery: false });
         totalCount = countResults.length;

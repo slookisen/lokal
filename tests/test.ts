@@ -45594,6 +45594,25 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-12-25-rfb-sok-navn-ved-siden-av-vare: «brakstad
+// kjøtt» gives H. Brakstad Eftf. first. Own in-memory DB (restored in finally),
+// runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-12-25-rfb-sok-navn-ved-siden-av-vare (RFB search: a name next to a kind of goods) ──");
+  try {
+    const { runRfbSokNavnOgVareTests } = require("../src/routes/rfb-sok-navn-og-vare.test") as
+      typeof import("../src/routes/rfb-sok-navn-og-vare.test");
+    const r = await runRfbSokNavnOgVareTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-sok-navn-og-vare: " + f);
+    console.log(`  rfb-sok-navn-og-vare: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-sok-navn-og-vare: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-10-17-integrasjonstest-oppfolging, slice I-F (FUNN
 // rfb-knowledge-service-typesikkerhet): a numeric product price, non-text
 // entries in the knowledge lists and a knowledge column that is not JSON no

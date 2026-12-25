@@ -37,7 +37,7 @@ import { isDisplayablePhone } from "../services/contact-normalizer";
 import { isJunkDescription, normalizeProse, stripHtmlTags } from "../services/description-quality";
 import { geocodingService } from "../services/geocoding-service";
 import { marketsAskedFor, marketsText, producersBesideMarkets } from "../services/rfb-market-search";
-import { placeGivenUp } from "../services/rfb-search-reading";
+import { placeGivenUp, placeInSearch } from "../services/rfb-search-reading";
 import { buildSearchNote, formatPlaceLabel, isValidLatLng, resolveSearchRadiusKm } from "../utils/geo-query";
 import { capFreeText, capName, capNameList } from "../utils/free-text";
 import { mcpInternalErrorText, mcpToolInternalErrorResult } from "../utils/internal-error";
@@ -975,7 +975,7 @@ export async function enrichParsedWithGeo(
 ): Promise<string | undefined> {
   if (parsed.location) return undefined; // already resolved (e.g. explicit coords)
   try {
-    const geo = await geocodingService.extractAndGeocode(query);
+    const geo = await placeInSearch(parsed, query);
     if (geo) {
       parsed.location = { lat: geo.lat, lng: geo.lng };
       parsed.maxDistanceKm = searchRadiusKm(geo, (parsed as any)._nameQuery);
@@ -1502,7 +1502,9 @@ export function registerTools(
         const summary = getAgentKnowledgeSummary("lokal_search", r.agent.id, ownerChoices.get(r.agent.id));
         return { r, summary, match: isSpecificQuery ? undefined : compactMatch(r, summary) };
       });
-      const ordered = [...rows.filter((row) => !row.match?.categoryOnly), ...rows.filter((row) => row.match?.categoryOnly)];
+      // A producer the search names («brakstad kjøtt») stays first.
+      const later = (row: (typeof rows)[number]) => Boolean(row.match?.categoryOnly) && !discoverMeta.named?.has(row.r.agent.id);
+      const ordered = [...rows.filter((row) => !later(row)), ...rows.filter(later)];
       // S-A5 RFB-MCP: each shown producer with an e-mail counts on its own, in the order shown.
       const emailWithheld = rfbMcpEmailWithheldIds(ordered.filter((row) => !!row.summary.contact?.email).map((row) => row.r.agent.id));
 
