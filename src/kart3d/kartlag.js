@@ -241,7 +241,7 @@ export class MapLayer {
     const r = clamp((nearestOf(point, this.placed, 3).at(-1)?.km ?? 0) * 0.03, this.explorer ? 0.24 : 0.3, 0.6);
     if (!narrow.matches) { // beside the light
       element.style.setProperty("--kx", `${Math.min(innerWidth - 372, innerWidth * spot[0] + 46)}px`);
-      element.style.setProperty("--ky", `${Math.max(80, innerHeight * spot[1] - 170)}px`);
+      element.style.setProperty("--ky", `${Math.max(24, innerHeight * (1 - spot[1]) - 200)}px`);
     }
     world.go({
       near: point, farm: point.id, light: { ids: [point.id], hit: 1.7, rest: 0.62 },

@@ -92,7 +92,7 @@ const KARTKORT_CSS = `
   .kl-lysnavn { padding: 8px 13px; border-radius: 12px; background: rgba(6,26,33,.92); color: #fff; font-weight: 600; line-height: 1.2; max-width: calc(100vw - 16px); overflow: hidden; text-overflow: ellipsis; }
   .kl-lysnavn small { display: block; font-weight: 400; font-size: 14px; }
 
-  .kl-kort { position: fixed; z-index: 45; left: var(--kx, 50%); top: var(--ky, 50%); width: 348px; --mest: calc(100vh - 100px); max-height: var(--mest); min-height: min(var(--kh, 0px), var(--mest)); overflow: auto; overscroll-behavior: contain; display: flex; flex-direction: column; padding: 22px; border-radius: 24px; background: var(--papir); color: var(--blekk); box-shadow: 0 34px 80px -26px rgba(0,10,15,.85); animation: kl-inn .42s cubic-bezier(.2,.9,.25,1); }
+  .kl-kort { position: fixed; z-index: 45; left: var(--kx, 50%); bottom: var(--ky, 20%); /* it grows upwards: the buttons stay under the mouse */ width: 348px; --mest: calc(100vh - 90px - var(--ky, 20vh)); max-height: var(--mest); min-height: min(var(--kh, 0px), var(--mest)); overflow: auto; overscroll-behavior: contain; display: flex; flex-direction: column; padding: 22px; border-radius: 24px; background: var(--papir); color: var(--blekk); box-shadow: 0 34px 80px -26px rgba(0,10,15,.85); animation: kl-inn .42s cubic-bezier(.2,.9,.25,1); }
   @keyframes kl-inn { from { opacity: 0; transform: translateY(18px) scale(.97); } }
   .kl-uten-kart { left: auto; right: 24px; top: 88px; } .kl-uten-kart .kl-bla { display: none; }
   .kl-kort h2 { padding-right: 38px; font-size: 27px; font-weight: 600; line-height: 1.06; letter-spacing: -.03em; color: var(--gran); overflow-wrap: anywhere; text-wrap: balance; }

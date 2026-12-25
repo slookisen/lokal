@@ -493,6 +493,7 @@ export async function runRfbForsideV3Tests(opts: { log?: boolean } = {}): Promis
         "f10k: two fingers on the card, or on a button, make it larger, and then the fingers move the window");
       ok((css.match(/--mest:/g) ?? []).length === 3 && !/\.kl-kort \{[^}]*max-height: (?!var\(--mest\))/.test(css) && /min-height: min\(var\(--kh, 0px\), var\(--mest\)\)/.test(css) && code.includes('setProperty("--kh"'),
         "f10l: the card stands still, and is never taller than there is room for");
+      ok(/\.kl-kort \{ position: fixed;[^}]*bottom: var\(--ky, 20%\)/.test(css) && !/\.kl-kort \{[^}]*top: var\(/.test(css), "f10m: it stands on its foot on a computer too: a longer text does not move the buttons");
       ok(/\.kl-bla button \{[^}]*flex: 1;[^}]*min-height: 50px/.test(css), "f10j: «Forrige» and «Neste» are buttons a thumb can hit");
     }
 
