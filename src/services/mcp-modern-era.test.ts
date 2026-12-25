@@ -183,7 +183,8 @@ export async function runMcpModernEraTests(opts: { log?: boolean } = {}): Promis
       db.prepare("DELETE FROM analytics_mcp_calls").run();
       return rows;
     };
-    console.warn = () => undefined; // the refusals below are logged, on purpose
+    const warnings: string[] = [];
+    console.warn = (...parts: unknown[]) => { warnings.push(parts.join(" ")); }; // the refusals below are logged, on purpose
 
     // ── off ────────────────────────────────────────────────────────────
     delete process.env[MCP_MODERN_ERA_ENV];
@@ -205,8 +206,9 @@ export async function runMcpModernEraTests(opts: { log?: boolean } = {}): Promis
 
     // ── a: the same answers as a session ─────────────────────────────
     process.env[MCP_MODERN_ERA_ENV] = "1";
-    const funnelClients = () => (require("../database/db-factory") as typeof import("../database/db-factory")).getDb("experiences")
-      .prepare("SELECT source_client c FROM gardssalg_mcp_funnel_events ORDER BY rowid DESC LIMIT 2").all().map((x: any) => x.c);
+    // How Opplevagent wrote down its last two searches, in the main database (its own can be another suite's copy).
+    const callers = () => db.prepare(`SELECT json_extract(m.metadata, '$.clientIdentity') c, json_extract(m.metadata, '$.ua') ua, c.is_internal i
+      FROM conversations c JOIN messages m ON m.conversation_id = c.id WHERE c.vertical_id = 'experiences' ORDER BY c.rowid DESC LIMIT 2`).all().map((x: any) => [x.c, x.ua, x.i]);
     for (const v of VERTICALS) {
       const at = { ...address(), "User-Agent": v.label === "experiences" ? "Cursor/1.0" : "ChatGPT-User/1.0" };
       const init = await post(port, v.label, { jsonrpc: "2.0", id: 0, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: CLIENT } }, at);
@@ -240,7 +242,10 @@ export async function runMcpModernEraTests(opts: { log?: boolean } = {}): Promis
           ok(/Visprøve Gård En/.test(older.text) && /utm_source=chatgpt/.test(older.text), `a17 ${v.label}: … with a real producer and links marked with the assistant from the headers`);
         }
         if (params.name === "discover_gardssalg") {
-          eq(funnelClients(), ["cursor", "cursor"], `a19 ${v.label}: … and the caller is known from the same headers`);
+          eq(callers(), [["Cursor", "Cursor/1.0", 0], ["Cursor", "Cursor/1.0", 0]], `a19 ${v.label}: … and the caller is written down the same way`);
+          const [b, h] = modern(method, params);
+          await post(port, v.label, b, { ...h, ...at, "User-Agent": "rfb-verifier/1.0" });
+          eq(callers()[0]?.slice(1), ["rfb-verifier/1.0", 1], `a20 ${v.label}: … and our own calls are marked as ours`);
         }
         if (method === "tools/call") ok(newer.json?.result?.ttlMs === undefined, `a13 ${label}: … and nothing says a result may be kept`);
       }
@@ -273,6 +278,10 @@ export async function runMcpModernEraTests(opts: { log?: boolean } = {}): Promis
       ok(!!listen.json?.error, "b4: a subscription is refused at once, so no connection is held open");
       const ping = await send(...modern("ping"));
       eq([ping.status, ping.json?.error?.code], [404, -32601], "b5: ping is not in the new form");
+      warnings.length = 0;
+      const [odd, oddHeaders] = modern("tools/list");
+      await send({ ...(odd as object), method: "a\nb\u001b[31mc" }, oddHeaders);
+      ok(warnings.length > 0 && warnings.every((w) => w.startsWith("[mcp-modern-era] \"") && !/[\n\u001b]/.test(w)), `b15: the caller's own text stays on one quoted line in the log (${JSON.stringify(warnings)})`);
 
       const note = await send({ jsonrpc: "2.0", method: "notifications/initialized" });
       eq(note.status, 404, "b6: a notification without a session is still 404");
@@ -303,6 +312,7 @@ export async function runMcpModernEraTests(opts: { log?: boolean } = {}): Promis
       eq(await asks("tools/call", stats, { name: "claude-ai", version: "1" }), [["lokal_stats", "Claude", "1", 200, 0]], "c2: a tool call is logged as the assistant the client's name belongs to, as in a session");
       eq(await asks("tools/call", stats, { name: "ukjent-klient", version: "1" }), [["lokal_stats", "ukjent-klient", "1", 200, 0]], "c3: … else under the client's own name");
       eq(await asks("tools/call", stats, { name: "ukjent-klient", version: "1" }, { "User-Agent": "ChatGPT-User/1.0" }), [["lokal_stats", "ChatGPT", "1", 200, 0]], "c5: … and as the assistant the headers tell of, before its own name");
+      eq(await asks("tools/call", stats, { name: "ukjent-klient", version: "1" }, { "User-Agent": "openai-mcp/1.0.0" }), [["lokal_stats", "ChatGPT", "1", 200, 0]], "c8: … also when only the assistant step knows the header");
       await post(port, "rfb", { jsonrpc: "2.0", id: 0, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "tom", version: "" } } }, at);
       eq(logged().map((x) => [x.c, x.cv]), [["tom", ""]], "c6: initialize is logged as before, an empty version included");
       const [b] = modern("message/send", {}, { name: "a2a-klient", version: "1" });
