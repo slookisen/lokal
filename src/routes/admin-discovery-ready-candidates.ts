@@ -18,7 +18,7 @@
 // to the event loop in batches), so a page can be shorter than `limit` when
 // many stale rows lie ahead.
 //
-//   ?limit=N  default 50, hard cap 500; anything not a positive integer → 50.
+//   ?limit=N  default 50, hard cap 2000; anything not a positive integer → 50.
 //
 // Answer: { success, limit, remaining_klar, candidates: [{ source
 // ("bondens_marked"|"hanen"|"brreg"), candidate_key (BM slug / Hanen row id /

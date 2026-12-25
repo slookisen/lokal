@@ -123,6 +123,14 @@ export const BRREG_DISCOVERY_NACE_CODES: readonly string[] = [
 ];
 
 /**
+ * Brønnøysund serves the first 10 000 hits by name and no more. Three farm
+ * codes have more (25.12.2026: 12 043, 13 170 and 10 799), so the businesses
+ * from «St» to «Å» were never read. An entry with this mark reads the same code
+ * from the end of the alphabet, as far as the first round did not reach.
+ */
+export const BRREG_DISCOVERY_TAIL = " Å-A";
+
+/**
  * What the nightly harvest reads, in order: the food codes without a filter,
  * then the direct-sales-only codes, the two large livestock codes last. The
  * stored cursor is an index into this list: after a change the harvest goes on
@@ -132,6 +140,8 @@ export const BRREG_DISCOVERY_HARVEST_CODES: readonly string[] = [
   ...BRREG_DISCOVERY_NACE_CODES.filter((c) => !BRREG_DISCOVERY_SIGNAL_CODES.includes(c)),
   ...BRREG_DISCOVERY_DIRECT_SALES_ONLY_CODES,
   ...BRREG_DISCOVERY_SIGNAL_CODES,
+  // Last, so the positions stored in the cursor keep their meaning.
+  ...["01.110", "01.451", "01.410"].map((c) => `${c}${BRREG_DISCOVERY_TAIL}`),
 ];
 
 /** Units per Brreg page (the API's own maximum is far above). */
@@ -470,8 +480,11 @@ export async function harvestBrregDiscoveryCandidates(
         break;
       }
       if (out.pages_fetched > 0 && pauseMs > 0) await new Promise((r) => setTimeout(r, pauseMs));
-      const code = codes[cur.code_idx];
-      const url = `${BRREG_BASE_URL}${BRREG_SEARCH_PATH}?naeringskode=${encodeURIComponent(code)}&size=${BRREG_DISCOVERY_PAGE_SIZE}&page=${cur.page}`;
+      const tail = codes[cur.code_idx].endsWith(BRREG_DISCOVERY_TAIL);
+      const code = tail ? codes[cur.code_idx].slice(0, -BRREG_DISCOVERY_TAIL.length) : codes[cur.code_idx];
+      const url =
+        `${BRREG_BASE_URL}${BRREG_SEARCH_PATH}?naeringskode=${encodeURIComponent(code)}&size=${BRREG_DISCOVERY_PAGE_SIZE}&page=${cur.page}` +
+        (tail ? "&sort=navn,desc" : "");
       let json: any;
       try {
         const res = await fetchWithTimeout(url, BRREG_DISCOVERY_PAGE_TIMEOUT_MS, opts.fetchImpl);
@@ -488,7 +501,10 @@ export async function harvestBrregDiscoveryCandidates(
       const totalPagesRaw = Number(json?.page?.totalPages);
       const totalPages = Math.min(
         BRREG_DISCOVERY_MAX_PAGES_PER_CODE,
-        Number.isFinite(totalPagesRaw) && totalPagesRaw > 0 ? Math.floor(totalPagesRaw) : 1,
+        Number.isFinite(totalPagesRaw) && totalPagesRaw > 0
+          ? // From the end of the alphabet only as far as the round from the start did not reach.
+            Math.max(1, Math.floor(totalPagesRaw) - (tail ? BRREG_DISCOVERY_MAX_PAGES_PER_CODE : 0))
+          : 1,
       );
       db.transaction(() => {
         for (const e of enheter) {
