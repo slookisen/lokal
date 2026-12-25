@@ -60,14 +60,12 @@ This server serves interactive cards (MCP Apps), so the listing takes 3–5 PNG 
 
 | File | Size | md5 |
 |---|---|---|
-| `opplevagent-connectors-prep/assets/01-experiences-list-troms.png` | 1260×2124 | `0c1c72332285504766df60507751f8ac` |
-| `opplevagent-connectors-prep/assets/02-experience-detail-arctic-explorer.png` | 1260×663 | `3e287b5a43f667bfe9fbb636a53a4f46` |
-| `opplevagent-connectors-prep/assets/03-experience-detail-aurora-safari.png` | 1260×663 | `7a4b94182c40d46bf7e91156b7b2a8da` |
-| `opplevagent-connectors-prep/assets/04-experiences-list-national-mix.png` | 1260×1809 | `cc4433fbf510ccf20b27f87496bee7ab` |
+| `opplevagent-connectors-prep/assets/01-experiences-list-troms.png` | 1260×1998 | `fce5c5dca2e2206698463da9d527b40d` |
+| `opplevagent-connectors-prep/assets/02-experience-detail-arctic-explorer.png` | 1260×1449 | `f445673ab4bd5009202d487a9bb6aa11` |
+| `opplevagent-connectors-prep/assets/03-experience-detail-hvalsafari-tromso.png` | 1260×1566 | `e8b39f1065cdceaf5f56021f3a517170` |
+| `opplevagent-connectors-prep/assets/04-experiences-list-hvalsafari.png` | 1260×1179 | `4dad630206cfd23d271e14b9c310f0f7` |
 
 Prompts: `opplevagent-connectors-prep/assets/prompts.txt`.
-
-**Not yet.** These PNGs are not ready to upload; see the screenshots row in the prerequisites in ../README.md.
 
 ## Slug — permanent once published
 

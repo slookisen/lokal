@@ -17,41 +17,25 @@ forventet, men bekreftet mekanisk fremfor antatt.
 
 ## Hvordan bildene ble laget
 
-`generate-screenshots.js` leser `EXPERIENCES_LIST_HTML`/`EXPERIENCE_DETAIL_HTML`
-direkte fra `src/routes/experiences-mcp.ts` (kilden, ikke en kopi — unngår
-dokument-driftklassen denne flåten har rammet før), injiserer ekte
-opplevagent.no-data via en mocket `window.openai.getToolOutput()` (samme
-kontrakt ChatGPT/Claude faktisk bruker), og skjermbilder resultatet ved
-420px CSS-bredde / 3x device-scale (≥1000px PNG-bredde per katalogkravet,
-uten å strekke kortet til en bredde det aldri faktisk rendres i — ekte
-chat-apper viser disse kortene i en smal kolonne, ikke full skjermbredde).
+`generate-screenshots.js` leser kortene (`EXPERIENCES_LIST_HTML`,
+`EXPERIENCE_DETAIL_HTML`) fra `src/routes/opplevagent-widgets.ts` og fyller dem med
+det verktøyene på https://opplevagent.no/mcp svarte. Svarene ligger uendret i
+`live-data.json`. Bildene tas ved 420px CSS-bredde og 3x skala (1260px brede;
+katalogen krever minst 1000px), fordi kortene vises i en smal kolonne i chatten.
 
-Kjør på nytt ved kortendringer:
+Kjør på nytt når kortene endres, med ferske svar:
 ```
-node opplevagent-connectors-prep/assets/generate-screenshots.js
+node opplevagent-connectors-prep/assets/generate-screenshots.js --fetch
 ```
 Krever Playwright + en Chromium-binær (`PLAYWRIGHT_CHROMIUM_PATH` om den ikke
-er på standard søkesti).
+er på standard søkesti). Sett så `rendered` i `scripts/gen-connector-packs.ts`.
 
 ## Filer
-- `01-experiences-list-troms.png`, `04-experiences-list-national-mix.png` —
-  `experiences-list`-kortet, to datasett.
-- `02-experience-detail-arctic-explorer.png`, `03-experience-detail-aurora-safari.png` —
-  `experience-detail`-kortet, to datasett.
-- `prompts.txt` — prompt som "produserte" hvert bilde (katalogkrav).
-- `generate-screenshots.js` — reproduserbar generator (les fra kilden, ikke en
-  hardkodet HTML-kopi).
+- `01-experiences-list-troms.png`, `04-experiences-list-hvalsafari.png` —
+  `experiences-list`-kortet.
+- `02-experience-detail-arctic-explorer.png`, `03-experience-detail-hvalsafari-tromso.png` —
+  `experience-detail`-kortet.
+- `prompts.txt` — prompten til hvert bilde (katalogkrav).
+- `live-data.json` — svarene fra verktøyene som bildene viser.
 
-## Datatroskap — feltparitet mot ekte respons (rettet i uavhengig review)
-
-Mock-dataene i `generate-screenshots.js` speiler nøyaktig feltsettet den ekte
-`discover_experiences`/`get_experience`-responsen returnerer — ingen oppdiktede
-felt. Én runde fjernet et `slug`-felt fra `experiences-list`-mocken (var
-oppdiktet der; `discover_experiences` sin formaterte respons har IKKE `slug`,
-kun `get_experience` har det). Dette var usynlig i selve bildet (lenketeksten
-er «Les mer ↗», ikke URL-en), men avslørte en ekte, separat produksjonsfeil:
-`EXPERIENCES_LIST_HTML`s «Les mer»-lenke leser `e.slug`, så ALLE ekte
-`experiences-list`-kort i produksjon lenker i dag til
-`.../opplevelse/undefined`. Rutet som egen sak:
-`dev-requests/2026-08-24-discover-experiences-list-manglende-slug.md`
-(A2A-repoet) — utenfor scope for denne skiven (ingen serverkode endres her).
+Bildene viser ingen alkohol: katalogomtalen er markedsføring.
