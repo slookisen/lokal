@@ -1,6 +1,6 @@
 // Opplevagent's front page: the door to knock on, the craft step by step, and the street of doors.
 import { BACK, dorvakt } from "./dor.js";
-import { $, $$, bank, fil, fyll, glatt, grow, klipp, retning, rolig, side, siden, slag, spar, stopper, stoppet, vises } from "./felles.js";
+import { $, $$, bank, fil, fyll, glatt, grow, klipp, retning, rolig, side, siden, slag, snudd, spar, stopper, stoppet, vises } from "./felles.js";
 
 document.documentElement.classList.add("js");
 
@@ -11,14 +11,19 @@ const KNOCKED = 1; // the clip starts with the knocks; the door moves from here
 const INSIDE = 6.2;
 let knocking = false;
 
+/** The clip that fits the window, when it is not there already. */
 function hentDor() {
-  if (doorClip.src || spar || rolig) return;
-  const src = klipp(`dor-${retning()}`);
-  if (!src) return;
+  const src = spar || rolig ? "" : klipp(`dor-${retning()}`);
+  if (doorClip.src === src) return;
+  if (!src) return doorClip.removeAttribute("src");
   doorClip.preload = "auto";
   doorClip.src = src;
 }
 siden(hentDor);
+snudd(() => {
+  doorClip.classList.remove("paa"); // the still picture under it fits the window
+  if (!knocking) hentDor();
+});
 
 /** The still picture: the closed door, or the room behind it. */
 function stille(name) {
@@ -44,6 +49,7 @@ $("#bank").onclick = async () => {
     stille("dor-inne");
     return fremme();
   }
+  const inside = () => { if (inn.classList.contains("apen")) stille("dor-inne"); };
   let there = false;
   const done = () => {
     if (there) return;
@@ -53,11 +59,12 @@ $("#bank").onclick = async () => {
   doorClip.currentTime = KNOCKED;
   doorClip.classList.add("paa");
   doorClip.play().then(() => {
+    setTimeout(inside, 400); // under the clip
     doorClip.onended = done;
     doorClip.ontimeupdate = () => { if (doorClip.currentTime > INSIDE) done(); };
   }).catch(() => {
     doorClip.classList.remove("paa");
-    stille("dor-inne");
+    inside();
     done();
   });
   setTimeout(done, 9000);
@@ -222,6 +229,13 @@ addEventListener("scroll", () => {
 addEventListener("resize", () => {
   folg();
   mal();
+});
+snudd(() => {
+  for (const r of runs) {
+    r.video.classList.remove("paa");
+    hvil(r);
+  }
+  folg();
 });
 folg();
 

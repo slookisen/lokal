@@ -1,5 +1,5 @@
 // The page for those who make drinks: somebody knocks, the reader opens; the name over the door; the switch.
-import { $, $$, bank, fil, fyll, glatt, klipp, retning, rolig, side, siden, skilt, skilter, slag, spar } from "./felles.js";
+import { $, $$, bank, fil, fyll, glatt, klipp, retning, rolig, side, siden, skilt, skilter, slag, snudd, spar } from "./felles.js";
 
 document.documentElement.classList.add("js");
 const O = side.ord;
@@ -15,14 +15,19 @@ const rist = () => {
   hall.classList.add("dunk");
 };
 setTimeout(rist, 1100);
+/** The clip that fits the window, when it is not there already. */
 function hentApning() {
-  if (opening.src || spar || rolig) return;
-  const src = klipp(`innenfra-${retning()}`);
-  if (!src) return;
+  const src = spar || rolig ? "" : klipp(`innenfra-${retning()}`);
+  if (opening.src === src) return;
+  if (!src) return opening.removeAttribute("src");
   opening.preload = "auto";
   opening.src = src;
 }
 siden(hentApning);
+snudd(() => {
+  opening.classList.remove("paa"); // the still picture under it fits the window
+  if (!hall.classList.contains("aapen")) hentApning();
+});
 /** The still picture: the closed door from inside, or the door open. */
 function stille(open) {
   const name = open ? "ute" : "inne";
@@ -38,14 +43,16 @@ const til = (view, focus) => {
 };
 function apne() {
   hall.classList.add("aapen");
+  const outside = () => { if (hall.classList.contains("aapen")) stille(true); };
   const still = () => {
     opening.classList.remove("paa");
-    stille(true);
+    outside();
   };
+  hentApning();
   if (!opening.src) return still();
   opening.currentTime = 1;
   opening.classList.add("paa");
-  opening.play().catch(still);
+  opening.play().then(() => setTimeout(outside, 400)).catch(still); // the picture, under the clip
 }
 $("#hvem").onclick = () => {
   hentApning();
@@ -196,6 +203,7 @@ function port(what, name) {
   skilt(beam2, name);
   if (what === behind) return;
   behind = what;
+  by.classList.remove("film"); // the picture of the open door stands there; the new clip begins with a closed one
   const open = $(".dor picture + picture", by);
   $("source", open).srcset = fil(`bilder/port-${what}.avif`);
   $("img", open).src = fil(`bilder/port-${what}.jpg`);

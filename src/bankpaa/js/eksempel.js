@@ -1,5 +1,5 @@
 // The invented place: a request that is never sent, the e-mail the place gets, and the door that only a yes opens.
-import { $, $$, bank, fyll, glatt, klipp, retning, rolig, side, siden, skilter, slag, spar, stopper, stoppet, vises } from "./felles.js";
+import { $, $$, bank, fyll, glatt, klipp, retning, rolig, side, siden, skilter, slag, snudd, spar, stopper, stoppet, vises } from "./felles.js";
 
 document.documentElement.classList.add("js");
 const O = side.ord;
@@ -29,20 +29,27 @@ addEventListener("resize", pass);
 /* The room moves a little. Only where the place is invented. */
 const moving = $(".lerret video");
 if (moving && !rolig && !spar) {
-  siden(() => {
+  let near = true;
+  const spill = () => {
+    if (!moving.src || !near || stoppet()) return moving.pause();
+    vises(moving).then(() => moving.classList.add("paa")).catch(() => {});
+  };
+  const rom = () => {
     const src = klipp(`rom-${side.type}-${retning()}`);
-    if (!src) return;
-    moving.src = src;
-    if (!stoppet()) vises(moving).then(() => moving.classList.add("paa")).catch(() => {});
-    stopper($(".stopp"), () => {
-      if (stoppet()) moving.pause();
-      else vises(moving).then(() => moving.classList.add("paa")).catch(() => {});
-    });
+    $(".stopp").hidden = !src;
+    moving.classList.remove("paa");
+    if (src) moving.src = src;
+    else moving.removeAttribute("src");
+    spill();
+  };
+  siden(() => {
+    stopper($(".stopp"), spill);
+    rom();
+    snudd(rom);
   });
   new IntersectionObserver((seen) => {
-    if (!moving.src) return;
-    if (seen[0].isIntersecting && !stoppet()) moving.play().catch(() => {});
-    else moving.pause();
+    near = seen[0].isIntersecting;
+    spill();
   }).observe(moving);
 }
 
