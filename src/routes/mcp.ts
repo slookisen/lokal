@@ -38,7 +38,6 @@ import { isJunkDescription, normalizeProse, stripHtmlTags } from "../services/de
 import { geocodingService } from "../services/geocoding-service";
 import { marketsAskedFor, marketsText, producersBesideMarkets } from "../services/rfb-market-search";
 import { placeGivenUp } from "../services/rfb-search-reading";
-import { searchRadiusKm } from "../services/rfb-search-area";
 import { buildSearchNote, formatPlaceLabel, isValidLatLng, resolveSearchRadiusKm } from "../utils/geo-query";
 import { capFreeText, capName, capNameList } from "../utils/free-text";
 import { mcpInternalErrorText, mcpToolInternalErrorResult } from "../utils/internal-error";
@@ -68,6 +67,7 @@ import { buildRequestMeta } from "../services/conversation-service";
 import { isMcpInitializeRequestBody, sendMcpSessionNotFound } from "../services/mcp-session-protocol";
 import { serveMcpRequestWithoutSession, shouldServeUnknownMcpIdStateless, TerminatedMcpIds } from "../services/mcp-stale-id-recovery";
 import { foreignPlaceIn } from "../services/outside-norway";
+import { searchRadiusKm } from "../services/rfb-search-area";
 import { recordMcpDelivery } from "../services/profile-ai-deliveries";
 import { searchCountable } from "../services/search-tracking";
 import { isPlausibleNorwayCoord } from "../services/geo-distance";
