@@ -17,9 +17,10 @@
  *            message — the buyer channels are MCP (lokal_order_cancel /
  *            lokal_order_picked_up) and the order card /ordre/:id (Fase B1,
  *            buyer-order-actions.ts); `message` is answered 501 until Fase B2.
- *   system : auto_complete, producer_no_response (only for an order whose
+ *   system : auto_confirm (T18a, a new order of a producer who has chosen it;
+ *            order-auto-confirm.ts), auto_complete, producer_no_response (only for an order whose
  *            producer e-mail was sent, notify_sent_at), payment_expired.
- *   admin  : everything.
+ *   admin  : everything except auto_confirm (an admin uses confirm).
  *
  * What happens on a successful action:
  *   1. cart-service.transitionOrder() writes the status change and ONE
@@ -59,6 +60,7 @@ import { sendBuyerOrderReceipt, type ReceiptEvent } from "./order-receipt-servic
 import { sendAdminOrderAlert, sendProducerBuyerCancelNotice } from "./order-notify-service";
 import {
   autoCompleteDueMs,
+  isOrderAutoConfirmEnabled,
   isOrderAutocompleteEnabled,
   noShowEarliestMs,
   normalizePickupTime,
@@ -75,7 +77,7 @@ export type OrderAction =
   // buyer
   | "withdraw" | "cancel" | "picked_up" | "message"
   // system
-  | "auto_complete" | "producer_no_response" | "payment_expired";
+  | "auto_confirm" | "auto_complete" | "producer_no_response" | "payment_expired";
 
 export type OrderChannel = "producer_page" | "owner_portal" | "admin" | "system_job" | "mcp" | "a2a" | "web";
 
@@ -133,6 +135,8 @@ interface ActionSpec {
   cancelReason?: string;
   /** completion source; "actor" = from the actor's role (seller/admin). */
   completion?: OrderCompletionSource | "actor";
+  /** T18a: stored in orders.confirm_source. */
+  confirmSource?: "auto";
   /** A cancellation that may involve a captured prepayment (F5 gate). */
   cancelGate?: boolean;
 }
@@ -151,6 +155,7 @@ const ACTION_SPECS: Record<Exclude<OrderAction, "message">, ActionSpec> = {
   withdraw:             { from: ["pending"], to: "cancelled", cancelReason: "buyer_cancelled", cancelGate: true },
   cancel:               { from: OPEN_CONFIRMED, to: "cancelled", cancelReason: "buyer_cancelled", cancelGate: true },
   picked_up:            { from: OPEN_CONFIRMED, to: "completed", completion: "buyer" },
+  auto_confirm:         { from: ["pending"], to: "confirmed", confirmSource: "auto" },
   auto_complete:        { from: OPEN_CONFIRMED, to: "completed", completion: "auto" },
   producer_no_response: { from: ["pending"], to: "cancelled", cancelReason: "producer_no_response" },
   payment_expired:      { from: ["pending"], to: "cancelled", cancelReason: "payment_expired" },
@@ -159,7 +164,7 @@ const ACTION_SPECS: Record<Exclude<OrderAction, "message">, ActionSpec> = {
 export const ACTIONS_BY_ROLE: Record<OrderActorRole, ReadonlySet<OrderAction>> = {
   seller: new Set<OrderAction>(["confirm", "decline", "no_show", "buyer_cancelled", "cannot_deliver", "complete", "mark_ready"]),
   buyer:  new Set<OrderAction>(["withdraw", "cancel", "picked_up", "message"]),
-  system: new Set<OrderAction>(["auto_complete", "producer_no_response", "payment_expired"]),
+  system: new Set<OrderAction>(["auto_confirm", "auto_complete", "producer_no_response", "payment_expired"]),
   admin:  new Set<OrderAction>([
     "confirm", "decline", "no_show", "buyer_cancelled", "cannot_deliver", "complete", "mark_ready",
     "withdraw", "cancel", "picked_up", "message", "auto_complete", "producer_no_response", "payment_expired",
@@ -291,6 +296,18 @@ export async function applyOrderAction(
     return { success: false, status: 409, error: "producer_no_response needs an order whose producer e-mail was sent" };
   }
 
+  if (action === "auto_confirm") {
+    // T18a: the conditions are decided by order-auto-confirm.ts; the switch
+    // and «never a prepay order» hold whoever calls.
+    if (!isOrderAutoConfirmEnabled(env)) {
+      return { success: false, status: 409, error: "automatic confirmation is off (ORDER_AUTO_CONFIRM_ENABLED)" };
+    }
+    const mode = orderPaymentMode(db, orderId);
+    if (mode !== null && mode !== "at_pickup") {
+      return { success: false, status: 409, error: "a prepay order is never confirmed automatically" };
+    }
+  }
+
   if (action === "auto_complete") {
     if (!isOrderAutocompleteEnabled(env)) {
       return { success: false, status: 409, error: "automatic close is off (ORDER_AUTOCOMPLETE_ENABLED)" };
@@ -329,6 +346,7 @@ export async function applyOrderAction(
     cancelReason: spec.cancelReason ?? null,
     idempotencyKey: idemKey,
     completionSource,
+    confirmSource: spec.confirmSource ?? null,
     pickupTime,
     // Tekstpakke C punkt 10: «Avslå – utsolgt» (a seller's decline with the
     // sold-out choice) stores 'sold_out' on the declined order, so the

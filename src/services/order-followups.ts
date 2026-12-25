@@ -6,6 +6,9 @@
  *   1. A producer e-mail that FAILED to send (orders.notify_failed_at, set by
  *      order-notify-service) is re-sent once (orders.notify_retried_at). The
  *      admin was told about the first failure at once.
+ *      T18a: also an order that was confirmed automatically
+ *      (orders.confirm_source 'auto'): this e-mail is the only notice the
+ *      producer gets of it. Steps 2 and 3 never apply to it.
  *   2. A `pending` order older than ORDER_REMINDER_HOURS (default 24) gets ONE
  *      reminder to the producer (same tokenized link) and the admin gets an
  *      alert at the same time (orders.reminder_sent_at; never again).
@@ -117,7 +120,8 @@ export async function processOrderFollowups(
   // 1. one re-send of a producer e-mail that failed
   const failed = db.prepare(`
     SELECT id FROM orders
-    WHERE status = 'pending' AND notify_failed_at IS NOT NULL AND notify_retried_at IS NULL
+    WHERE (status = 'pending' OR (status = 'confirmed' AND confirm_source = 'auto'))
+      AND notify_failed_at IS NOT NULL AND notify_retried_at IS NULL
       AND COALESCE(payment_mode, '') <> 'prepay'
   `).all() as Array<{ id: string }>;
   for (const r of failed) {

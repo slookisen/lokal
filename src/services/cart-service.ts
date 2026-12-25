@@ -30,6 +30,8 @@ import { isBlocked } from "./blocklist-service";
 import { isCategoryLabel } from "../utils/category-label";
 import { classifyCartItemBan, banErrorText, BAN_CHECK_FAILED_ERROR, type BannedItemKind } from "./cart-item-ban";
 import { summarizePricing } from "./order-pricing";
+import { isOrderAutoConfirmEnabled } from "./order-lifecycle";
+import type { AutoConfirmOutcome } from "./order-auto-confirm";
 import { isSourceClientLabel } from "../utils/url-utm";
 import {
   claimOrderCapAdminAlert, isOrderCapNoticeEnabled, isOrderCapV2Enabled, isOwnerDailyCapEnabled, orderCapHandoffFields, orderCapHandoffFieldsV2,
@@ -1478,7 +1480,7 @@ export type OrderCapV2Hit = { reason: OrderCapReason; detail: OrderCapDetail; ca
 export interface OrderCapRow { buyer_email: string | null; buyer_phone: string | null; status: string; created_at: string }
 
 /** T17: the statuses that do not take a place under the owner's own daily cap. */
-const OWNER_CAP_FREE_STATUSES: ReadonlySet<string> = new Set(["declined", "cancelled"]);
+export const OWNER_CAP_FREE_STATUSES: ReadonlySet<string> = new Set(["declined", "cancelled"]);
 
 /**
  * The v2 decision itself, without I/O (orderCapReachedV2 and the switch probe
@@ -1985,13 +1987,37 @@ export function submitCart(cartId: string, contact?: SubmitContactInput, opts?: 
     return { success: false, status: 500, error: `Submit failed: ${msg}` };
   }
 
+  // ─── Automatic confirmation (T18a, order-auto-confirm.ts) ───────────────
+  // Decided per order, after the transaction, for pay-at-pickup orders only.
+  // Confirmed: the action has sent the buyer's confirmation, the producer
+  // gets the «bekreftet automatisk» e-mail below and no «submitted» receipt is
+  // sent. Anything else: the ordinary request, with the reason when there is
+  // one. Never fails the submit; with the flag off nothing is read.
+  const autoConfirm = new Map<string, AutoConfirmOutcome>();
+  if (isOrderAutoConfirmEnabled()) {
+    try {
+      const { autoConfirmNewOrder } = require("./order-auto-confirm") as typeof import("./order-auto-confirm");
+      for (const o of orderSummaries) {
+        if (prepayAgentIds.has(o.agent_id)) continue;
+        const outcome = autoConfirmNewOrder(o.order_id, { db });
+        autoConfirm.set(o.order_id, outcome);
+        if (outcome.confirmed) o.status = "confirmed";
+      }
+    } catch (err) {
+      console.error(`[order-auto-confirm] skipped cart=${cartId}:`, (err as any)?.message ?? "error");
+    }
+  }
+
   // ─── Seller notification (dev-request 2026-07-13-pilot-ordre-loop) ──────
   // Fire-and-forget per created order, AFTER the transaction committed. The
   // send path is hard-gated per producer (opt-in + verified contact +
   // suppression — see order-notify-service.ts); a skipped or failed send
   // must NEVER fail the submit itself, so nothing here is awaited and every
   // rejection is swallowed after logging. No charge — pickup only.
-  for (const notif of pendingNotifications) {
+  for (const n of pendingNotifications) {
+    const auto = autoConfirm.get(n.order_id);
+    const notif: OrderNotificationInput = auto?.confirmed ? { ...n, auto_confirmed: true }
+      : auto?.reason ? { ...n, not_auto_confirmed_reason: auto.reason } : n;
     void sendOrderNotificationForOrder(notif).catch((err) => {
       console.error(`[order-notify] unexpected rejection order=${notif.order_id}:`, err);
     });
@@ -2004,6 +2030,7 @@ export function submitCart(cartId: string, contact?: SubmitContactInput, opts?: 
   // «betaling ved henting» sentence would be false for it.
   for (const o of orderSummaries) {
     if (prepayAgentIds.has(o.agent_id)) continue;
+    if (autoConfirm.get(o.order_id)?.confirmed) continue; // T18a: the buyer got the confirmation instead
     try {
       const { sendBuyerOrderReceipt } = require("./order-receipt-service") as typeof import("./order-receipt-service");
       void sendBuyerOrderReceipt(o.order_id, "submitted").catch(() => { /* never fails the submit */ });
@@ -2129,14 +2156,14 @@ export function buildOrderNotificationInput(orderId: string): OrderNotificationI
   const db = _cartTestDb ?? getDb();
   const o = db.prepare(`
     SELECT o.id, o.agent_id, o.buyer_ref, o.confirm_token, o.pickup_time, o.total_nok,
-           o.buyer_name, o.buyer_email, o.buyer_phone, o.delivery_note, a.name AS producer_name
+           o.buyer_name, o.buyer_email, o.buyer_phone, o.delivery_note, o.confirm_source, a.name AS producer_name
     FROM orders o INNER JOIN agents a ON a.id = o.agent_id
     WHERE o.id = ?
   `).get(orderId) as
     | {
         id: string; agent_id: string; buyer_ref: string; confirm_token: string | null; pickup_time: string | null;
         total_nok: number | null; buyer_name: string | null; buyer_email: string | null; buyer_phone: string | null;
-        delivery_note: string | null; producer_name: string;
+        delivery_note: string | null; confirm_source: string | null; producer_name: string;
       }
     | undefined;
   if (!o || !o.confirm_token) return null;
@@ -2160,6 +2187,8 @@ export function buildOrderNotificationInput(orderId: string): OrderNotificationI
     buyer_email: o.buyer_email,
     buyer_phone: o.buyer_phone,
     delivery_note: o.delivery_note,
+    // T18a: the one retry of a failed producer e-mail uses the same template.
+    ...(o.confirm_source === "auto" ? { auto_confirmed: true as const } : {}),
   };
 }
 
@@ -2385,6 +2414,8 @@ export function transitionOrder(
     idempotencyKey?: string | null;
     /** Fase A1: stored on orders.completion_source when toStatus is 'completed'. */
     completionSource?: OrderCompletionSource | null;
+    /** T18a: stored on orders.confirm_source when toStatus is 'confirmed' ('auto' = confirmed by the platform). */
+    confirmSource?: "auto" | null;
     /** Fase A1: set orders.pickup_time in the same write (confirm with a pickup time). */
     pickupTime?: string | null;
     /**
@@ -2457,6 +2488,7 @@ export function transitionOrder(
   const completionSource: OrderCompletionSource | null = toStatus === "completed"
     ? (opts?.completionSource ?? (actorRole === "admin" ? "admin" : actorRole === "seller" ? "seller" : actorRole === "buyer" ? "buyer" : null))
     : null;
+  const confirmSource = toStatus === "confirmed" ? (opts?.confirmSource ?? null) : null;
   const pickupTime = toStatus === "confirmed" ? (opts?.pickupTime ?? null) : null;
   const cancelDetail = toStatus === "cancelled" || toStatus === "declined" ? (opts?.cancelDetail ?? null) : null;
 
@@ -2475,6 +2507,9 @@ export function transitionOrder(
     }
     if (completionSource) {
       db.prepare("UPDATE orders SET completion_source = ? WHERE id = ?").run(completionSource, orderId);
+    }
+    if (confirmSource) {
+      db.prepare("UPDATE orders SET confirm_source = ? WHERE id = ?").run(confirmSource, orderId);
     }
     if (pickupTime) {
       db.prepare("UPDATE orders SET pickup_time = ? WHERE id = ?").run(pickupTime, orderId);
@@ -2560,6 +2595,8 @@ export interface ProducerOrderView {
   total_nok: number | null;
   buyer_ref: string;
   created_at: string;
+  /** T18a: 'auto' = confirmed by the platform for the producer; null otherwise. */
+  confirm_source: string | null;
   /** F5/F6: 'prepay' / 'at_pickup' / null (null = pay at pickup). */
   payment_mode: string | null;
   /** F6: at least one line has no price. */
@@ -2610,7 +2647,7 @@ export function getOrderByConfirmToken(token: string): ProducerOrderView | null 
   const order = db.prepare(`
     SELECT o.id, o.agent_id, o.status, o.cancel_reason, o.fulfilment, o.pickup_time,
            o.total_nok, o.buyer_ref, o.created_at, a.name AS producer_name,
-           o.buyer_name, o.buyer_email, o.buyer_phone, o.delivery_note
+           o.buyer_name, o.buyer_email, o.buyer_phone, o.delivery_note, o.confirm_source
     FROM orders o
     INNER JOIN agents a ON a.id = o.agent_id
     WHERE o.confirm_token = ?
@@ -2620,7 +2657,7 @@ export function getOrderByConfirmToken(token: string): ProducerOrderView | null 
         fulfilment: string; pickup_time: string | null; total_nok: number | null;
         buyer_ref: string; created_at: string; producer_name: string;
         buyer_name: string | null; buyer_email: string | null; buyer_phone: string | null;
-        delivery_note: string | null;
+        delivery_note: string | null; confirm_source: string | null;
       }
     | undefined;
 
@@ -2642,6 +2679,7 @@ export function getOrderByConfirmToken(token: string): ProducerOrderView | null 
     total_nok: order.total_nok,
     buyer_ref: order.buyer_ref,
     created_at: order.created_at,
+    confirm_source: order.confirm_source ?? null,
     payment_mode: orderPaymentMode(db, order.id),
     total_is_partial: summarizePricing(items).is_partial,
     buyer_name: order.buyer_name ?? null,

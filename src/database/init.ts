@@ -6401,6 +6401,18 @@ function initSchema(db: Database.Database): void {
     console.error("Migration orders.cancel_detail (T12) failed:", err);
   }
 
+  // T18a (dev-request 2026-10-30-rfb-eierportal-testrunde-1, automatic
+  // confirmation, services/order-auto-confirm.ts). Additive only, no CHECK:
+  //   orders.confirm_source : nullable; 'auto' when the order was confirmed
+  //     by the platform for a producer with orders.auto_confirm on, written
+  //     with the status change. NULL on every other row.
+  try {
+    const orderCols = new Set((db.prepare(`PRAGMA table_info(orders)`).all() as Array<{ name: string }>).map((c) => c.name));
+    if (!orderCols.has("confirm_source")) db.exec(`ALTER TABLE orders ADD COLUMN confirm_source TEXT`);
+  } catch (err) {
+    console.error("Migration orders.confirm_source (T18a) failed:", err);
+  }
+
   // B2 (dev-request 2026-10-28-rfb-bestillinger-fra-start-til-slutt-for-eier):
   // the stock-check reminder (services/stock-check-reminder.ts). Additive.
   //   stock_check_notices : one row per reserved reminder e-mail. The job
