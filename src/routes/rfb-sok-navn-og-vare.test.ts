@@ -51,6 +51,7 @@ const SEEDS: Seed[] = [
   // An ordinary word in a name, and a name of two letters
   seed("Den Glade Høna", HAMAR, "eggs", "Egg"),
   seed("Hønsehuset", HAMAR, "eggs", "Egg fra glade høner"),
+  seed("Hønsehuset Erdahl Glade", HAMAR, "eggs", "Egg"),
   seed("Ek Hage", HAMAR, "fruit", "Eplegele"),
   seed("Ege Hage", HAMAR, "fruit", "Plommer"),
   // A part of a town, in the place of one name and in another name
@@ -173,6 +174,7 @@ export async function runRfbSokNavnOgVareTests(opts: { log?: boolean } = {}): Pr
     // 4. No name
     const named = (q: string) => ((marketplaceRegistry.parseNaturalQuery(q) as any)._named?.words ?? null);
     same([named("brakstad kjøtt"), named("ege frukt"), named("ek frukt")], [["brakstad"], ["ege"], null], "4: a name has three letters");
+    same([named("erdahl glade egg"), (await on.mcp("erdahl glade egg"))[0]], [["erdahl", "glade"], "Hønsehuset Erdahl Glade"], "4a: one word of the name may be an ordinary one");
     same(["solbakken egg", "egg fra glade høner", "fisk og delikatesse", "xyzzy kjøtt", "fersk kjøtt", "kjøtt Bergen", "kjøtt og egg", "kjøtt", "grønnsaker Tøyen"].filter((q) => named(q)), [], "4b: in four names, an ordinary word, a product, nothing, a tag, a place, goods, a place in the names");
     same((await on.mcp("fisk og delikatesse"))[0], "Sjømathjørnet", "4c: a word that is a product");
     // Four names that start with the search name nobody

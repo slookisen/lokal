@@ -3299,8 +3299,8 @@ const NAMED_MAX = 3;
 /**
  * The producers named beside goods in the lower-cased search `q`, one to three,
  * or null: the name starts with the whole search, or has every word of it that
- * is no goods, place or filler (`isKnown`, `isPlace`) and no ordinary word,
- * and the producer is in one of the `categories` asked for.
+ * is no goods, place or filler (`isKnown`, `isPlace`), one of them no ordinary
+ * word, and the producer is in one of the `categories` asked for.
  * Spelling as in foldProducerName.
  */
 function producersNamedBesideGoods(q: string, categories: readonly string[], isKnown: (w: string) => boolean, isPlace: (w: string) => boolean): NamedProducers | null {
@@ -3319,7 +3319,7 @@ function producersNamedBesideGoods(q: string, categories: readonly string[], isK
       && !rows.some((r) => foldedName(`${r.name.split(/\s+[—–-]\s+/).slice(1).join(" ")} ${r.city}`).includes(folded)));
   const byWord = others.length > 0 ? few(rows.filter((r) => others.every(({ folded }) => foldedName(r.name).includes(folded)))) : [];
   const hits = new Set(byWord.map((r) => r.id));
-  const named = byWord.length > 0 && !others.some(({ w }) => isOrdinaryWord(w, hits)) ? byWord.filter(inCategory) : [];
+  const named = byWord.length > 0 && !others.every(({ w }) => isOrdinaryWord(w, hits)) ? byWord.filter(inCategory) : [];
   if (whole.length + named.length === 0) return null;
   return {
     ids: [...new Set([...whole, ...named].map((r) => r.id))],
