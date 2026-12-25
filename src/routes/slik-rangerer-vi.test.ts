@@ -294,13 +294,13 @@ function fingerprint(text: string): string {
  */
 const EQUAL_TEXT_FINGERPRINTS = { no: "7478be6d925922b6", en: "9541498c76917c6f", oa: "fb9b75921bd336f5" };
 const META_DESCRIPTION_FINGERPRINTS = { no: "3d200b2347e80eb9", en: "1daef23a29976097", oa: "1198fd160aaf2b5f" };
-const ORDERING_TEXT_FINGERPRINTS = { no: "309e56fa395e7e52", en: "6c4090cebc65c547", oa: "62d4f69e9c643bdc" };
+const ORDERING_TEXT_FINGERPRINTS = { no: "9823b39027c78772", en: "fc9fecbfdcc5328f", oa: "62d4f69e9c643bdc" };
 /**
  * Sixth review (2): the whole visible text of each page, from the heading to
  * the date line. The three above hold parts of it; a sentence put anywhere
  * else (in the heading, after the date) changes only this one.
  */
-const WHOLE_TEXT_FINGERPRINTS = { no: "9f8e9231818c4928", en: "d6e253f93d073977", oa: "448ad470fcd71c50" };
+const WHOLE_TEXT_FINGERPRINTS = { no: "cc8c15aa3a7a0ce6", en: "86a3b1996c3279d6", oa: "448ad470fcd71c50" };
 
 function invokeGet(router: any, routePath: string, lang: "no" | "en" = "no"): { found: boolean; status: number; body: string; nextCalled: boolean } {
   const layer = (router.stack as any[]).find((l: any) => l.route && l.route.methods?.get &&
@@ -1142,8 +1142,8 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
         ok(orderNo.includes("Har søket også et ord for en kategori, som i «sjokolade egg», er det et vanlig søk etter kategorien.")
           && orderEn.includes("If the search also has a word for a category, as in «sjokolade egg», it is an ordinary search by the category."),
           "s-12aj3: the page says so, in both languages");
-        ok(orderNo.includes("Det kan også gjelde når et ord du skriver, står i navnet til en produsent, men ikke når ordet er en vare mange andre selger: Søker du bare etter «sjokolade», får du produsentene som har sjokolade i varelista, og de som har «sjokolade» i navnet, kommer først.")
-          && orderEn.includes("It can also be the case when a word you write is in the name of a producer, but not when the word is a product many others sell: if you search for «sjokolade» only, you get the producers with chocolate on their product list, and those with «sjokolade» in their name come first."),
+        ok(orderNo.includes("Det kan også gjelde når et ord du skriver, står i navnet til en produsent, men ikke når ordet er en vare som flere andre selger: Søker du bare etter «sjokolade», får du først produsentene med «sjokolade» i navnet, og så de andre som har sjokolade i varelista.")
+          && orderEn.includes("It can also be the case when a word you write is in the name of a producer, but not when the word is a product that several others sell: if you search for «sjokolade» only, you first get the producers with «sjokolade» in their name, and then the others with chocolate on their product list."),
           "s-12ak: the page says what s-12ah to s-12aj show, in both languages");
       } finally {
         (marketplaceRegistry as any).discover = realDiscover;
