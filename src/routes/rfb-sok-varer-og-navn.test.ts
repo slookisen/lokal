@@ -137,6 +137,9 @@ export async function runRfbSokVarerOgNavnTests(opts: { log?: boolean } = {}): P
     const none = await runSokSearch({ q: "sopp Tromsø", coords: null, radiusKm: 30, heleNorge: false, trackDiscovery: false });
     same([none.results.length, none.geoDropped, none.nearCount], [5, true, 0], "1n: nobody near: «sopp Tromsø»");
 
+    const other = await runSokSearch({ q: "Nordkvist gard Bergen", coords: null, radiusKm: 30, heleNorge: false, trackDiscovery: false });
+    same([other.nameQuery, other.results.length > 0, other.geoDropped, other.nearCount], ["Nordkvist gard", true, true, 0], "1n: a neighbour with another name is no match: «Nordkvist gard Bergen»");
+
     // 1o: GET /api/marketplace/search has the page's answers
     for (const q of ["mel", "sjokolade", "sopp Stavanger", "kake", "gelato Bergen", "juletre Bergen", "sopp Tromsø", "solli", "topp sopp"]) same((await rest(q)).names, await sok(q), `1o: REST «${q}»`);
     same([(await rest("juletre Bergen")).note?.split(" / ")[0], (await rest("sopp Tromsø")).note?.split(" / ")[0], (await rest("sjokolade")).note],

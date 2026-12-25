@@ -2,7 +2,7 @@ import { Router, Request, Response } from "express";
 import { debioStatusShown } from "../services/debio-approval";
 import { marketplaceRegistry, type DiscoverMeta } from "../services/marketplace-registry";
 import { noProductMatchText, placeInSearch } from "../services/rfb-search-reading";
-import { nearFirst } from "../services/rfb-search-widening";
+import { countNear, nearFirst } from "../services/rfb-search-widening";
 import { getConfig } from "../config/vertical-config";
 import { AgentRegistrationSchema, AdminRegistrationSchema, DiscoveryQuerySchema } from "../models/marketplace";
 import { interactionLogger } from "../services/interaction-logger";
@@ -1221,7 +1221,7 @@ router.get("/search", async (req: Request, res: Response) => {
       : undefined,
     needs_location: needsLocation || undefined,
     note: results.length === 0 && markets.length === 0 && lastMeta.unmatchedTerms ? noProductMatchText(lastMeta.unmatchedTerms)
-      : buildSearchNote({ geoDropped, geoPlaceLabel, needsLocation, nameQuery, tagsDropped, nearCount: results.filter(r => nearIds.has(r.agent.id)).length }),
+      : buildSearchNote({ geoDropped, geoPlaceLabel, needsLocation, nameQuery, tagsDropped, nearCount: countNear(results, nearIds, nameQuery) }),
     // Present only when the text asks for a market by name.
     markets: markets.length > 0 ? markets.map((m) => ({
       id: m.id, name: m.name, type: m.type, city: m.city || undefined, description: m.description || undefined, distanceKm: m.distanceKm,

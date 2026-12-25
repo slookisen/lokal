@@ -15,7 +15,7 @@
 import { marketplaceRegistry, type DiscoverMeta } from "./marketplace-registry";
 import type { GeoResult } from "./geocoding-service";
 import { marketsAskedFor, producersBesideMarkets, type Market } from "./rfb-market-search";
-import { nearFirst } from "./rfb-search-widening";
+import { countNear, nearFirst } from "./rfb-search-widening";
 import { readSearchText, geocodeSearchPlace, discoveryQueryOf, type ParsedSearch } from "./rfb-search-reading";
 
 export interface SokSearchInput {
@@ -170,6 +170,6 @@ export async function runSokSearch(input: SokSearchInput): Promise<SokSearchResu
   return {
     results, markets, outsideNorway, parsed, place, proximityIntent, nameQuery,
     firstMeta: discoverMeta, lastMeta, unmatchedTerms, geoDropped, tagsDropped, appliedRadiusKm,
-    nearCount: results.filter((r) => nearIds.has(r.agent.id)).length,
+    nearCount: countNear(results, nearIds, nameQuery),
   };
 }

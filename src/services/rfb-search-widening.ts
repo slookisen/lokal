@@ -39,6 +39,10 @@ export interface WidenedSearch {
 export const isNameMatch = (r: DiscoveryResult | undefined) =>
   !!r?.matchReasons?.some((reason) => reason.startsWith("Navnematch") || reason.startsWith("Mulig navnematch"));
 
+/** How many of `results` are matches near the place. In a search for a name, a neighbour with another name is none. */
+export const countNear = (results: readonly DiscoveryResult[], nearIds: ReadonlySet<string>, nameQuery: string | undefined): number =>
+  results.filter((r) => nearIds.has(r.agent.id) && (!nameQuery || isNameMatch(r))).length;
+
 /**
  * The search `parsed` again, further out, when `near` (its own page, at most
  * `limit`) has too few. Null when there is nothing to add: enough near the
