@@ -2250,16 +2250,31 @@ class MarketplaceRegistry {
   // to — but ONLY if that agent is still `is_active`. Never resurrects a
   // deleted/deactivated agent's alias into a working redirect target. Pure
   // read; never writes.
+  //
+  // A producer merged into another one keeps its row, inactive, with
+  // merged_into set (POST /admin/agents/duplicate-merge). Its own address, and
+  // any older address of it, leads to the producer that was kept, however
+  // many merges that took.
   resolveAgentSlugAlias(oldSlug: string): RegisteredAgent | undefined {
     const db = getDb();
     ensureAgentSlugAliasesTable(db);
     const row = db
       .prepare("SELECT agent_id FROM agent_slug_aliases WHERE old_slug = ?")
       .get(oldSlug) as { agent_id: string } | undefined;
-    if (!row) return undefined;
-    const agent = this.getAgent(row.agent_id);
-    if (!agent || !agent.isActive) return undefined;
-    return agent;
+    let id = row?.agent_id;
+    if (!id) {
+      const merged = db
+        .prepare("SELECT id, name FROM agents WHERE is_active = 0 AND merged_into <> '' ORDER BY rowid DESC")
+        .all() as Array<{ id: string; name: string }>;
+      id = merged.find((m) => slugify(m.name) === oldSlug)?.id;
+    }
+    const next = db.prepare("SELECT merged_into FROM agents WHERE id = ? AND is_active = 0 AND merged_into <> ''");
+    for (const seen = new Set<string>(); id && !seen.has(id);) {
+      seen.add(id);
+      id = (next.get(id) as { merged_into: string } | undefined)?.merged_into ?? id;
+    }
+    const agent = id ? this.getAgent(id) : undefined;
+    return agent?.isActive ? agent : undefined;
   }
 
   // ─── Phase 5.11 follow-up: id lookup that INCLUDES umbrella-tagged agents ──
