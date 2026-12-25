@@ -1006,7 +1006,7 @@ class MarketplaceRegistry {
     const qtySplit = splitQueryQuantity(query);
     if (qtySplit.product) query = qtySplit.product;
     // «rekoringen Bergen»: the names say «REKO-ringen».
-    query = query.replace(/(?<![\p{L}\p{N}])reko\s?ring(?=en|er|ene|\s|$)/giu, "REKO-ring");
+    query = query.replace(/(?<![\p{L}\p{N}])reko\s?ring(?=(?:en)?(?![\p{L}\p{N}]))/giu, "REKO-ring");
     query = shopWordsAsGoods(query);
     const q = query.toLowerCase().replace(/[?!.,]/g, "");
 
@@ -1515,7 +1515,8 @@ class MarketplaceRegistry {
     // word a place counts as part of a name too: «totenkjøtt», «Toten Kjøtt».
     const nameWords = String((parsed as any)._nameQuery ?? "").toLowerCase().split(/\s+/).filter(Boolean);
     const named = nameWords.length > 0 && publicNames().some(n => nameWords.every(w => n.includes(w)));
-    if (!named && !asksForLocalFood && !(oneWord && isPlace(plain[0]))) {
+    const saysNothingElse = !oneWord && plain.every(w => isPlace(w) || nameFiller(w) || skipWords.has(w) || GENERIC_NAME_WORDS.has(w) || isCategoryOrTagWord(w, categoryMap, tagMap));
+    if (!named && !asksForLocalFood && !saysNothingElse && !(oneWord && (isPlace(plain[0]) || nameFiller(plain[0])))) {
       const name = nameWrittenOtherwise(query, publicProducerRows().map(r => r.name), (w) =>
         isPlace(w) ? !oneWord : skipWords.has(w) || GENERIC_NAME_TOKENS.has(w) || GENERIC_NAME_WORDS.has(w) || LOCAL_FOOD_WORDS.has(w)
           || SHOP_WORDS.has(w) || nameFiller(w) || isCategoryOrTagWord(w, categoryMap, tagMap) || isEnglishFoodWord(w));
@@ -3294,32 +3295,31 @@ export function findExplicitProducerNames(query: string, isGenericWord: (w: stri
 }
 
 /** The public producers; [] when they cannot be read. */
-function publicProducerRows(): Array<{ id: string; name: string }> {
+function publicProducerRows(): Array<{ id: string; name: string; city: string }> {
   try {
-    return (getDb().prepare(`SELECT id, name FROM agents WHERE is_active = 1 AND umbrella_type IS NULL AND is_vetted = 1 AND ${publicListableSql()}`)
-      .all() as Array<{ id: string; name: string | null }>).map((r) => ({ id: r.id, name: String(r.name ?? "") }));
+    return (getDb().prepare(`SELECT id, name, city FROM agents WHERE is_active = 1 AND umbrella_type IS NULL AND is_vetted = 1 AND ${publicListableSql()}`)
+      .all() as Array<{ id: string; name: string | null; city: string | null }>).map((r) => ({ id: r.id, name: String(r.name ?? ""), city: String(r.city ?? "") }));
   } catch {
     return [];
   }
 }
 
-/** Their names, lower case. */
-const publicProducerNames = (): string[] => publicProducerRows().map((r) => r.name.toLowerCase());
-
 /**
  * «fiskebutikk Hamar» read as «fisk Hamar» (SHOP_WORDS), when the search names
  * no producer: none of its other words stands in a producer name, apart from
- * places, filler and category words, and it is or holds no producer's own name
- * («Dullum slakteri», «Trondheim Slaktehus»). A search of one word is read as
+ * places, filler and category words, it is or holds no producer's own name
+ * («Dullum slakteri»), and no producer has all its words in the name and the
+ * town («slakteri Voss», «ostebutikken Oslo»). A search of one word is read as
  * before, and so is one with a word of names («gård», «butikk»), as «Slik
  * rangerer vi» says.
  */
 function shopWordsAsGoods(query: string): string {
   const words = query.split(/\s+/).filter(Boolean);
   const low = words.map((w) => w.replace(/[.,!?]/g, "").toLowerCase());
-  if (words.length < 2 || !low.some((w) => SHOP_WORDS.has(w))) return query;
+  if (low.filter(Boolean).length < 2 || !low.some((w) => SHOP_WORDS.has(w))) return query;
   const isPlace = placeWordTest(query);
-  const names = publicProducerNames();
+  const rows = publicProducerRows().map((r) => ({ name: r.name.toLowerCase(), city: r.city.toLowerCase() }));
+  const names = rows.map((r) => r.name);
   const all = names.join("\n");
   const others = [...new Set(low)].filter((w) => w.length >= 3 && !SHOP_WORDS.has(w) && !isPlace(w) && !FILLER_WORDS.has(w)
     && !ENGLISH_SKIP_WORDS.includes(w) && !isCategoryOrTagWord(w, PRODUCT_CATEGORY_KEYWORDS, {}) && !isEnglishFoodWord(w));
@@ -3329,7 +3329,9 @@ function shopWordsAsGoods(query: string): string {
     const own = ` ${name.split(/\s+[—–-]\s+/)[0]} `;
     return own.includes(search) || (search.includes(own) && own.split(" ").some((w) => SHOP_WORDS.has(w)) && own.trim().includes(" "));
   });
-  return named ? query : words.map((w, i) => SHOP_WORDS.get(low[i]) ?? w).join(" ");
+  const said = [...new Set(low)].filter((w) => w.length >= 3 && !FILLER_WORDS.has(w));
+  const holdsAll = said.length > 1 && rows.some((r) => said.every((w) => r.name.includes(w) || (!SHOP_WORDS.has(w) && r.city.includes(w))));
+  return named || holdsAll ? query : words.map((w, i) => SHOP_WORDS.get(low[i]) ?? w).join(" ");
 }
 
 /**
