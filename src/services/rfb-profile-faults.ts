@@ -6,33 +6,78 @@
 // values, so the job can take them first. They only point: nothing is changed
 // here, and the job still writes only what the producer's own site says.
 //
-// Every rule reuses the check that already guards the write or the page:
-//   text      the text is a menu, a shop's buttons, code or an internal note
+//   text      the longer text is a menu, a shop's buttons, code or an internal note
+//   summary   the same for the short text: the page's first line, its description
+//             in Google, and what search and the AI answers quote
 //   place     the address text has another postcode than the profile, or the
 //             place is a town in another fylke than the postcode
 //   no_place  no place, or a country instead of one
 //   website   the address is a directory, a search or a social page, not the
 //             producer's own site
-//   products  the product list is only our own category names
+//   products  the product list is only our own category names. «Honning» and «Egg»
+//             are also what a small producer calls the goods, so they are no sign
 
 import { isJunkDescription } from "./description-quality";
 import { officialPoststedFylker, resolveKommuneFromPostnummer } from "./norway-postnummer";
 import { isJunkSource } from "./profile-translations";
-import { looksLikeNavBoilerplate } from "./search-enrich";
 import { hostOf, isDirectoryHost } from "../routes/admin-agents-url-write";
 import { classifyLocationCoherence } from "../routes/admin-agents-location-coherence";
 import { isCategoryLabel } from "../utils/category-label";
 import { isKnownDirectoryHost } from "./cross-source-validator";
 
-export type ProfileFault = "text" | "place" | "no_place" | "website" | "products";
+export type ProfileFault = "text" | "summary" | "place" | "no_place" | "website" | "products";
 
 export interface ProfileFaultFields {
   city: string | null;
   about: string | null;
+  description: string | null;
   address: string | null;
   postal_code: string | null;
   website: string | null;
   products: string | null;
+}
+
+/** Search engines and social pages that the directory lists do not hold. */
+const NOT_OWN_SITE = /(?:^|\.)(?:google|bing|linkedin|gulesider|1881|proff)\.(?:com|no)$/;
+const ALSO_GOODS = /^(?:honning|egg)$/i;
+
+/** Menu words as a site writes them: with a capital first letter or all in capitals. */
+const MENU_WORD = new RegExp(
+  "(?<![\\p{L}\\d])(?:" +
+    [
+      "Hjem", "Heim", "Home", "Forsiden?", "Framside", "Hovedside", "Hovedmeny", "Meny", "Menu", "Om [Oo]ss", "Om [Mm]eg", "Om gården", "About", "Kontakt", "Contact",
+      "Produkter", "Produkt", "Produsenter", "Butikk", "Butikken", "Nettbutikk", "Netthandel", "Shop", "Gårdsbutikken", "Gardsutsal", "Handlekurv", "Bestilling", "Login", "Logg inn",
+      "Nyheter", "Nyhende", "Nyhetsbrev", "Siste nytt", "Hva skjer", "Galleri", "Bildegalleri", "Bilder", "Video", "Søk", "Priser", "Kurs", "Kokebok", "Oppskrifter", "Catering",
+      "Overnatting", "Utleie", "Historie", "Utsalgssteder", "Levering", "Welcome", "English", "Facebook", "Instagram", "Linkedin", "Select Page", "Velg en side", "Les mer",
+    ].flatMap((w) => [w, w.toUpperCase().replace("[OO]", "O").replace("[MM]", "M").replace("N?", "N")]).join("|") +
+    ")(?![\\p{L}\\d])", "gu",
+);
+const MENU_WORDS_NEEDED = 4;
+
+/**
+ * A scraped menu stands first and has no sentence in it: before the first sentence ends, enough different
+ * menu words, or the same three capitalised words twice (the menu for wide and for narrow screens).
+ * looksLikeNavBoilerplate() is not used: it also flags short plain sentences and a name used twice.
+ */
+function opensWithMenu(text: string): boolean {
+  const end = text.search(/[.!?](?=\s|$)/);
+  const opening = (end < 0 ? text : text.slice(0, end)).slice(0, 400);
+  if (new Set((opening.match(MENU_WORD) ?? []).map((w) => w.toLowerCase())).size >= MENU_WORDS_NEEDED) return true;
+  const words = opening.split(/\s+/);
+  const seen = new Set<string>();
+  for (let i = 0; i + 3 <= words.length; i++) {
+    const three = words.slice(i, i + 3);
+    if (!three.every((w) => /^\p{Lu}/u.test(w))) continue;
+    const key = three.join(" ");
+    if (seen.has(key)) return true;
+    seen.add(key);
+  }
+  return false;
+}
+
+function unusable(text: string | null): boolean {
+  const t = (text ?? "").replace(/\s+/g, " ").trim();
+  return t !== "" && (isJunkDescription(t) || isJunkSource(t) || opensWithMenu(t));
 }
 
 const COUNTRY = /^(?:norge|noreg|norway)$/i;
@@ -53,8 +98,8 @@ function productRows(raw: string | null): Array<{ name: string; hasPrice: boolea
 /** PURE (reads only the bundled postcode register). */
 export function profileFaults(p: ProfileFaultFields): ProfileFault[] {
   const faults: ProfileFault[] = [];
-  const about = (p.about ?? "").trim();
-  if (about && (isJunkDescription(about) || looksLikeNavBoilerplate(about) || isJunkSource(about))) faults.push("text");
+  if (unusable(p.about)) faults.push("text");
+  if (unusable(p.description)) faults.push("summary");
 
   const city = (p.city ?? "").trim();
   if (!city || COUNTRY.test(city)) faults.push("no_place");
@@ -69,10 +114,12 @@ export function profileFaults(p: ProfileFaultFields): ProfileFault[] {
     if (v.classes.includes("postnummer_mismatch") || elsewhere) faults.push("place");
   }
 
-  const website = (p.website ?? "").trim();
-  if (website && (isDirectoryHost(website) || isKnownDirectoryHost(hostOf(website)))) faults.push("website");
+  const site = (p.website ?? "").trim();
+  const website = site && !/^https?:\/\//i.test(site) ? `https://${site}` : site;
+  const host = hostOf(website);
+  if (host && (isDirectoryHost(website) || isKnownDirectoryHost(host) || NOT_OWN_SITE.test(host))) faults.push("website");
 
   const products = productRows(p.products);
-  if (products.length > 0 && products.every(isCategoryLabel)) faults.push("products");
+  if (products.length > 0 && products.every(isCategoryLabel) && !products.every((g) => ALSO_GOODS.test(g.name.trim()))) faults.push("products");
   return faults;
 }

@@ -22,6 +22,7 @@ import { Router, Request, Response } from "express";
 import { SEARCH_CONSOLE_DOMAINS } from "../config/search-consoles";
 import { getDb } from "../database/init";
 import { ownerProfileFieldBlank } from "../owner-features/blank-field";
+import { knowledgeService } from "../services/knowledge-service";
 import { marketplaceRegistry } from "../services/marketplace-registry";
 import { ownerReportMissingFields } from "../services/owner-monthly-report";
 import { profileFaults } from "../services/rfb-profile-faults";
@@ -68,11 +69,12 @@ export function producerProfiles(): { bySlug: (slug: string) => ProducerProfile 
   const active = marketplaceRegistry.getActiveAgents();
   const listed = new Set(active.map((a) => a.id));
   const read = db.prepare(
-    `SELECT a.city, k.about, k.address, k.postal_code, k.website, k.phone, k.email, k.products, k.images, k.last_enriched_at, k.homepage_unreachable_since
+    `SELECT a.city, a.description, k.about, k.address, k.postal_code, k.website, k.phone, k.email, k.products, k.images, k.last_enriched_at, k.homepage_unreachable_since
        FROM agents a LEFT JOIN agent_knowledge k ON k.agent_id = a.id WHERE a.id = ?`,
   );
-  const profile = (agent: { id: string; name: string }): ProducerProfile => {
-    const k = read.get(agent.id) as Record<string, string | null>;
+  const profile = (agent: { id: string; name: string }): ProducerProfile | null => {
+    const k = read.get(agent.id) as Record<string, string | null> | undefined;
+    if (!k) return null; // deleted while the list of active profiles was still cached
     const has = (v: string | null) => (v ?? "").trim() !== "";
     const owners = ownerReportMissingFields(db, agent.id);
     const missing: string[] = [];
@@ -85,8 +87,8 @@ export function producerProfiles(): { bySlug: (slug: string) => ProducerProfile 
     if (ownerProfileFieldBlank(k.images)) missing.push("images");
     return {
       id: agent.id, name: agent.name, slug: slugify(agent.name), city: k.city, missing,
-      faults: profileFaults({ city: k.city, about: k.about, address: k.address, postal_code: k.postal_code, website: k.website, products: k.products }),
-      lastEnrichedAt: k.last_enriched_at, siteDownSince: k.homepage_unreachable_since,
+      faults: profileFaults({ city: k.city, about: k.about, description: k.description, address: k.address, postal_code: k.postal_code, website: k.website, products: k.products }),
+      lastEnrichedAt: k.last_enriched_at, siteDownSince: k.homepage_unreachable_since, claimed: knowledgeService.isAgentClaimed(agent.id),
     };
   };
   return {
@@ -94,7 +96,7 @@ export function producerProfiles(): { bySlug: (slug: string) => ProducerProfile 
       const agent = marketplaceRegistry.getAgentBySlugIncludingUmbrellas(slug) ?? marketplaceRegistry.resolveAgentSlugAlias(slug);
       return agent && listed.has(agent.id) ? profile(agent) : null;
     },
-    all: () => active.map(profile),
+    all: () => active.map(profile).filter((p): p is ProducerProfile => p !== null),
   };
 }
 
@@ -144,7 +146,7 @@ router.get("/", (req: Request, res: Response) => {
       case "gaps": res.json(gapsView(db, q)); return;
       case "producers": {
         const profiles = producerProfiles();
-        res.json(producersView(db, q, profiles.bySlug, profiles.all));
+        res.json(producersView(db, q, profiles.bySlug, q.domain === "rettfrabonden.com" ? profiles.all : undefined));
         return;
       }
       case "indexing": res.json(indexingView(db, q)); return;

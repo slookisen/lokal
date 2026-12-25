@@ -802,8 +802,10 @@ export interface ProducerProfile {
   /** Names of the values that are visibly wrong (rfb-profile-faults.ts). */
   faults: string[];
   lastEnrichedAt: string | null;
-  /** Since when its own site has not answered; the job cannot read it now. */
+  /** Set when three checks in a row got no answer from its own site; the job cannot read it now. */
   siteDownSince: string | null;
+  /** The owner has taken over the profile and writes it. */
+  claimed: boolean;
 }
 
 /**
@@ -837,7 +839,7 @@ export function producersView(
   const rows = [...byId.values()]
     .filter((s) => s.impressions >= q.minImpressions && s.p.missing.length + s.p.faults.length > 0)
     .map(({ p, clicks, impressions }) => ({
-      agentId: p.id, name: p.name, city: p.city, slug: p.slug, clicks, impressions, missing: p.missing, faults: p.faults, lastEnrichedAt: p.lastEnrichedAt, siteDownSince: p.siteDownSince,
+      agentId: p.id, name: p.name, city: p.city, slug: p.slug, clicks, impressions, missing: p.missing, faults: p.faults, lastEnrichedAt: p.lastEnrichedAt, siteDownSince: p.siteDownSince, claimed: p.claimed,
       score: (impressions + 10) * (p.missing.length + 3 * p.faults.length),
     }))
     .sort((a, b) => b.score - a.score || b.impressions - a.impressions);

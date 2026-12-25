@@ -385,7 +385,14 @@ export async function runSearchInsightsTests(opts: { log?: boolean } = {}): Prom
         marketplaceRegistry._agentsCache = null;
         const seen = async (u: string) => (await get(`/?view=producers&domain=${RFB}${u}`)).body.rows.some((r: any) => r.agentId === "a4");
         eq([await seen(""), await seen("&minImpressions=0")], [false, true], "R9: a profile nobody sees in Google is listed only with minImpressions=0");
+        const other = await get("/?view=producers&domain=opplevagent.no&minImpressions=0");
+        eq([other.status, typeof other.body.week, other.body.rows], [200, "string", []], "R10: another site's list has no Rett fra Bonden profiles");
+        rdb.prepare("INSERT INTO agent_claims (id, agent_id, claimant_name, claimant_email, status) VALUES ('c1', 'a1', 'n', 'e', 'verified'), ('c2', 'a3', 'n', 'e', 'pending')").run();
+        eq((await get(`/?view=producers&domain=${RFB}`)).body.rows.filter((r: any) => r.agentId !== "a2").map((r: any) => [r.agentId, r.claimed]).sort(), [["a1", true], ["a3", false]],
+          "R11: a profile its owner has taken over is marked");
         rdb.prepare("DELETE FROM agents WHERE id = 'a4'").run();
+        const gone = await get(`/?view=producers&domain=${RFB}&minImpressions=0`);
+        eq([gone.status, gone.body.rows?.some((r: any) => r.agentId === "a4")], [200, false], "R12: a profile deleted a moment ago is left out, and the list still answers");
         rdb.prepare("DELETE FROM agent_knowledge WHERE agent_id = 'a2'").run();
         rdb.prepare("UPDATE agents SET is_vetted = 0 WHERE id = 'a2'").run();
         rdb.prepare("UPDATE agents SET is_vetted = 0 WHERE id = 'a1'").run();
