@@ -413,6 +413,14 @@ const MINOR_SETTLEMENT_TYPES = new Set([
   "grend", "bygdelag (bygd)", "poststed", "boligfelt", "tettsteddel",
 ]);
 
+/** The settlements people seldom search by: a producer named after one is meant before the place («brakstad kjøtt»). */
+const HAMLET_TYPES = new Set(["grend", "bygdelag (bygd)", "boligfelt"]);
+
+/** Is Kartverket's navneobjekttype a hamlet, a rural parish or a housing estate? */
+export function isHamletType(navneobjekttype: string | null | undefined): boolean {
+  return HAMLET_TYPES.has((navneobjekttype || "").toLowerCase().trim());
+}
+
 /** All settlement types, major and minor — the "a person lives here" test. */
 const POPULATED_PLACE_TYPES = new Set([...MAJOR_SETTLEMENT_TYPES, ...MINOR_SETTLEMENT_TYPES]);
 

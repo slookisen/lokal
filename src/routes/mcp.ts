@@ -37,7 +37,7 @@ import { isDisplayablePhone } from "../services/contact-normalizer";
 import { isJunkDescription, normalizeProse, stripHtmlTags } from "../services/description-quality";
 import { geocodingService } from "../services/geocoding-service";
 import { marketsAskedFor, marketsText, producersBesideMarkets } from "../services/rfb-market-search";
-import { placeGivenUp, placeTextOf } from "../services/rfb-search-reading";
+import { placeGivenUp, placeInSearch } from "../services/rfb-search-reading";
 import { buildSearchNote, formatPlaceLabel, isValidLatLng, resolveSearchRadiusKm } from "../utils/geo-query";
 import { capFreeText, capName, capNameList } from "../utils/free-text";
 import { mcpInternalErrorText, mcpToolInternalErrorResult } from "../utils/internal-error";
@@ -974,7 +974,7 @@ export async function enrichParsedWithGeo(
 ): Promise<string | undefined> {
   if (parsed.location) return undefined; // already resolved (e.g. explicit coords)
   try {
-    const geo = await geocodingService.extractAndGeocode(placeTextOf(parsed, query));
+    const geo = await placeInSearch(parsed, query);
     if (geo) {
       parsed.location = { lat: geo.lat, lng: geo.lng };
       parsed.maxDistanceKm = geo.radiusKm;

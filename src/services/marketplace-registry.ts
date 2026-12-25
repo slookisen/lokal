@@ -1571,7 +1571,7 @@ class MarketplaceRegistry {
 
     // «brakstad kjøtt»: a producer's name beside the goods.
     if (parsed.categories?.length && !(parsed as any)._nameQuery) {
-      const named = producersNamedBesideGoods(q, isKnownWord, isPlace);
+      const named = producersNamedBesideGoods(q, parsed.categories, isKnownWord, isPlace);
       if (named) parsed._named = named;
     }
 
@@ -3289,7 +3289,7 @@ export interface NamedProducers {
   ids: string[];
   /** Those of them whose name starts with the whole search («hole kjøtt», Hole Kjøtt AS). */
   whole: string[];
-  /** The words that are only a name, and so no place to look up («Brakstad» is a farm in Namsos too). */
+  /** The words of the name: no place when they are only a farm or a hamlet too («Brakstad» in Namsos), see placeInSearch. */
   words: string[];
 }
 
@@ -3299,15 +3299,18 @@ const NAMED_MAX = 3;
 /**
  * The producers named beside goods in the lower-cased search `q`, one to three,
  * or null: the name starts with the whole search, or has every word of it that
- * is no goods, place or filler (`isKnown`, `isPlace`) and no ordinary word.
+ * is no goods, place or filler (`isKnown`, `isPlace`) and no ordinary word,
+ * and the producer is in one of the `categories` asked for.
  * Spelling as in foldProducerName.
  */
-function producersNamedBesideGoods(q: string, isKnown: (w: string) => boolean, isPlace: (w: string) => boolean): NamedProducers | null {
+function producersNamedBesideGoods(q: string, categories: readonly string[], isKnown: (w: string) => boolean, isPlace: (w: string) => boolean): NamedProducers | null {
   const said = [...new Set(q.split(/[^\p{L}\p{N}]+/u))].filter((w) => w && w !== "og" && !FILLER_WORDS.has(w) && !COUNTRY_WORDS.has(w) && !ASKED_ABOUT_WORDS.has(w));
   if (said.length < 2 || said.every(isKnown)) return null;
   const start = (name: string): string => foldedName(name.split(/\s+[—–-]\s+/)[0]).replace(/ og(?= )/g, "");
   const rows = publicProducerRows();
   const few = (hits: typeof rows): typeof rows => (hits.length <= NAMED_MAX ? hits : []);
+  const inCategory = (r: (typeof rows)[number]): boolean =>
+    (JSON.parse(r.categories || "[]") as string[]).some((stored) => categories.some((c) => categoryValueMatches(stored, c)));
   const search = foldProducerName(said.join(" "));
   const whole = few(rows.filter((r) => start(r.name).startsWith(search)));
   const others = said.filter((w) => w.length >= 3 && !/^\p{N}+$/u.test(w) && !isKnown(w) && !isPlace(w)).slice(0, UNKNOWN_TERMS_MAX)
@@ -3316,7 +3319,7 @@ function producersNamedBesideGoods(q: string, isKnown: (w: string) => boolean, i
       && !rows.some((r) => foldedName(`${r.name.split(/\s+[—–-]\s+/).slice(1).join(" ")} ${r.city}`).includes(folded)));
   const byWord = others.length > 0 ? few(rows.filter((r) => others.every(({ folded }) => foldedName(r.name).includes(folded)))) : [];
   const hits = new Set(byWord.map((r) => r.id));
-  const named = byWord.length > 0 && !others.some(({ w }) => isOrdinaryWord(w, hits)) ? byWord : [];
+  const named = byWord.length > 0 && !others.some(({ w }) => isOrdinaryWord(w, hits)) ? byWord.filter(inCategory) : [];
   if (whole.length + named.length === 0) return null;
   return {
     ids: [...new Set([...whole, ...named].map((r) => r.id))],
@@ -3402,10 +3405,10 @@ export function findExplicitProducerNames(query: string, isGenericWord: (w: stri
 }
 
 /** The public producers; [] when they cannot be read. */
-function publicProducerRows(): Array<{ id: string; name: string; city: string }> {
+function publicProducerRows(): Array<{ id: string; name: string; city: string; categories: string }> {
   try {
-    return (getDb().prepare(`SELECT id, name, city FROM agents WHERE is_active = 1 AND umbrella_type IS NULL AND is_vetted = 1 AND ${publicListableSql()}`)
-      .all() as Array<{ id: string; name: string | null; city: string | null }>).map((r) => ({ id: r.id, name: String(r.name ?? ""), city: String(r.city ?? "") }));
+    return (getDb().prepare(`SELECT id, name, city, categories FROM agents WHERE is_active = 1 AND umbrella_type IS NULL AND is_vetted = 1 AND ${publicListableSql()}`)
+      .all() as Array<{ id: string; name: string | null; city: string | null; categories: string | null }>).map((r) => ({ id: r.id, name: String(r.name ?? ""), city: String(r.city ?? ""), categories: String(r.categories ?? "") }));
   } catch {
     return [];
   }

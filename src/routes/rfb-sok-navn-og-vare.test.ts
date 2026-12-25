@@ -23,6 +23,8 @@ export interface TestSummary {
 
 const BERGEN = [60.393, 5.324, "Bergen"] as const, HAMAR = [60.7945, 11.068, "Hamar"] as const;
 
+const SANDNES_MEAT = ["Sandnesgeita", "Sandneslammet", "Sandnesviltet"], AVEROY_MEAT = ["Averøygeita", "Averøylammet", "Averøyviltet"];
+
 let n = 0;
 function seed(name: string, [lat, lng, city]: readonly [number, number, string], category: string, ...products: string[]): Seed {
   return {
@@ -54,7 +56,16 @@ const SEEDS: Seed[] = [
   // A part of a town, in the place of one name and in another name
   seed("Rayan Mat — Tøyen", [59.91, 10.77, "Oslo"], "vegetables", "Tomat"),
   seed("Mevlana Tøyen", [59.91, 10.77, "Oslo"], "vegetables", "Agurk"),
-  // In more names than three
+  // A part of a town, only in names: one is a bakery there, one is no butcher
+  seed("Torshov Bakst", [59.94, 10.76, "Oslo"], "bakery", "Rugbrød"),
+  ...["Bakst A", "Bakst B"].map((name) => seed(name, [59.938, 10.755, "Oslo"], "bakery", "Loff")),
+  seed("Austrått Kaffe", [58.83, 5.74, "Sandnes"], "bakery", "Boller"),
+  ...SANDNES_MEAT.map((name) => seed(name, [58.84, 5.73, "Sandnes"], "meat", "Hjort")),
+  // A hamlet, only in the name of one that is no butcher
+  seed("Folland Bakst", [63.05, 7.62, "Averøy"], "bakery", "Lefse"),
+  ...AVEROY_MEAT.map((name) => seed(name, [63.04, 7.6, "Averøy"], "meat", "Hjort")),
+  // In more names than three, and four names that start with the same search
+  ...["Nord", "Sør", "Øst", "Vest"].map((w) => seed(`Dal Kjøtt ${w}`, [58.0, 7.0, "Lyngdal"], "fish", "Sei")),
   ...["Nord", "Sør", "Øst", "Vest"].map((w) => seed(`Solbakken ${w}`, HAMAR, "eggs", "Egg")),
   // A word that is a product too
   seed("Delikatesse Hansen", HAMAR, "bakery", "Kringle"),
@@ -123,7 +134,10 @@ export async function runRfbSokNavnOgVareTests(opts: { log?: boolean } = {}): Pr
     // Kartverket's answer for the words that are also a place: a farm in Namsos, a kommune, and a fylke
     const { geocodingService } = require("../services/geocoding-service") as typeof import("../services/geocoding-service");
     const PLACES: [RegExp, any][] = [
-      [/brakstad/i, { lat: 64.67, lng: 11.2, radiusKm: 15, name: "Brakstad", source: "kartverket" }],
+      [/brakstad/i, { lat: 64.67, lng: 11.2, radiusKm: 15, name: "Brakstad", source: "kartverket", placeType: "Grend" }],
+      [/torshov/i, { lat: 59.94, lng: 10.76, radiusKm: 3, name: "Torshov", source: "hardcoded" }],
+      [/austrått/i, { lat: 58.83, lng: 5.74, radiusKm: 5, name: "Austrått", source: "kartverket", placeType: "Tettbebyggelse" }],
+      [/folland/i, { lat: 63.05, lng: 7.62, radiusKm: 15, name: "Folland", source: "kartverket", placeType: "Bygdelag (bygd)" }],
       [/hole/i, { lat: 60.08, lng: 10.27, radiusKm: 20, name: "Hole", source: "kartverket" }],
       [/bergen/i, { lat: 60.393, lng: 5.324, radiusKm: 25, name: "Bergen", source: "kartverket" }],
       [/hamar/i, { lat: 60.7945, lng: 11.068, radiusKm: 25, name: "Hamar", source: "kartverket" }],
@@ -137,7 +151,7 @@ export async function runRfbSokNavnOgVareTests(opts: { log?: boolean } = {}): Pr
     // 1. The producer the other word names comes first, and the other butchers stay
     for (const s of SURFACES) {
       const got = await on[s]("brakstad kjøtt");
-      same([got[0], [...got].sort()], [BRAKSTAD, [...BERGEN_MEAT, "Hamarstorfeet", "Hole Kjøtt AS", "Ringeriksviltet", "Norderhovlammet", "Steinsfjordkua"].sort()], `1: «brakstad kjøtt», with no place Brakstad [${s}]`);
+      same([got[0], [...got].sort()], [BRAKSTAD, SEEDS.filter((x) => x.categories.includes("meat")).map((x) => x.name).sort()], `1: «brakstad kjøtt», with no place Brakstad [${s}]`);
       for (const q of ["brakstad kjøtt Bergen", "kjøtt fra Brakstad i Vestland"]) {
         const there = await on[s](q);
         same([there[0], [...there].sort()], [BRAKSTAD, [...BERGEN_MEAT].sort()], `1b: with its place, «${q}» [${s}]`);
@@ -148,6 +162,11 @@ export async function runRfbSokNavnOgVareTests(opts: { log?: boolean } = {}): Pr
       same((await on[s]("hole kjøtt")).sort(), ["Hole Kjøtt AS", "Norderhovlammet", "Ringeriksviltet", "Steinsfjordkua"], `2: «hole kjøtt»: the producer, and those in Hole [${s}]`);
       same((await on[s]("hole kjøtt"))[0], "Hole Kjøtt AS", `2b: … the producer first [${s}]`);
     }
+    // 2c. A part of a town stays a place when a producer has it in the name: the producer there first, and nobody from elsewhere
+    for (const s of SURFACES) {
+      same([(await on[s]("brød torshov"))[0], (await on[s]("torshov brød")).slice().sort()], ["Torshov Bakst", ["Bakst A", "Bakst B", "Torshov Bakst"]], `2c: «brød torshov» is a search in Torshov [${s}]`);
+      same([(await on[s]("austrått kjøtt")).sort(), (await on[s]("folland kjøtt")).sort()], [SANDNES_MEAT, AVEROY_MEAT], `2d: a name in another category takes no place away [${s}]`);
+    }
     // 3. A place still counts, and so does the category
     same((await on.mcp("brakstad kjøtt Hamar")).includes(BRAKSTAD), false, "3: not in a town it is not in");
     same((await on.mcp("ullgris kjøtt")).includes("Ullgris Setesdal"), false, "3b: not among butchers when it is none");
@@ -156,13 +175,33 @@ export async function runRfbSokNavnOgVareTests(opts: { log?: boolean } = {}): Pr
     same([named("brakstad kjøtt"), named("ege frukt"), named("ek frukt")], [["brakstad"], ["ege"], null], "4: a name has three letters");
     same(["solbakken egg", "egg fra glade høner", "fisk og delikatesse", "xyzzy kjøtt", "fersk kjøtt", "kjøtt Bergen", "kjøtt og egg", "kjøtt", "grønnsaker Tøyen"].filter((q) => named(q)), [], "4b: in four names, an ordinary word, a product, nothing, a tag, a place, goods, a place in the names");
     same((await on.mcp("fisk og delikatesse"))[0], "Sjømathjørnet", "4c: a word that is a product");
-    // 5. The place is looked up without the name, and only without it
-    const { placeTextOf } = require("../services/rfb-search-reading") as typeof import("../services/rfb-search-reading");
-    same(["Brakstad kjøtt, Bergen", "hole kjøtt", "kjøtt Bergen"].map((q) => placeTextOf(marketplaceRegistry.parseNaturalQuery(q), q)), ["kjøtt, Bergen", "hole kjøtt", "kjøtt Bergen"], "5: the text the geocoder reads");
-    // 6. Nobody the site does not show
-    fixtures.db.prepare("UPDATE agents SET is_vetted = 0 WHERE name IN (?, 'Hole Kjøtt AS')").run(BRAKSTAD);
-    (marketplaceRegistry as any)._agentsCache = null;
-    for (const s of SURFACES) same([(await on[s]("brakstad kjøtt")).includes(BRAKSTAD), await on[s]("hole kjøtt")].flat().includes("Hole Kjøtt AS"), false, `6: not vetted, not shown [${s}]`);
+    // Four names that start with the search name nobody
+    fixtures.db.prepare("UPDATE agents SET categories = '[\"meat\"]' WHERE name LIKE 'Dal Kjøtt %'").run();
+    same((marketplaceRegistry.parseNaturalQuery("dal kjøtt") as any)._named ?? null, null, "4d: the start of four names");
+    fixtures.db.prepare("UPDATE agents SET is_active = 0 WHERE name = 'Dal Kjøtt Vest'").run();
+    same((marketplaceRegistry.parseNaturalQuery("dal kjøtt") as any)._named?.whole?.length, 3, "4e: … and of three");
+    fixtures.db.prepare("UPDATE agents SET is_active = 1, categories = '[\"fish\"]' WHERE name LIKE 'Dal Kjøtt %'").run();
+    // 5. The geocoder reads the whole text first, and the rest of it only when the name was a hamlet
+    const { placeInSearch } = require("../services/rfb-search-reading") as typeof import("../services/rfb-search-reading");
+    const read: string[] = [];
+    const lookup = (geocodingService as any).extractAndGeocode;
+    (geocodingService as any).extractAndGeocode = async (text: string) => { read.push(text); return lookup(text); };
+    for (const q of ["Brakstad kjøtt, Bergen", "torshov brød", "hole kjøtt", "folland kjøtt"]) await placeInSearch(marketplaceRegistry.parseNaturalQuery(q), q);
+    (geocodingService as any).extractAndGeocode = lookup;
+    same(read, ["Brakstad kjøtt, Bergen", "kjøtt, Bergen", "torshov brød", "hole kjøtt", "folland kjøtt"], "5: the texts the geocoder reads");
+    const { isHamletType } = require("../services/geocoding-service") as typeof import("../services/geocoding-service");
+    same(["Grend", "Bygdelag (bygd)", "Boligfelt", "Bydel", "Tettsteddel", "Tettbebyggelse", "Poststed", "Kommune", undefined].map((x) => isHamletType(x)), [true, true, true, false, false, false, false, false, false], "5b: the place types that give way");
+    // 6. Nobody the site does not show, also when a caller asks for them by id
+    const holeId = SEEDS.find((x) => x.name === "Hole Kjøtt AS")!.id, brakstadId = SEEDS.find((x) => x.name === BRAKSTAD)!.id;
+    const byId = (whole: string[]) => marketplaceRegistry.discover({ role: "producer", categories: ["meat"], location: { lat: 60.08, lng: 10.27 }, maxDistanceKm: 20, limit: 30, offset: 0, _named: { ids: whole, whole, words: [] } } as any, undefined, { trackDiscovery: false }).map((x) => x.agent.id).filter((id) => whole.includes(id));
+    same(byId([holeId, brakstadId]).sort(), [holeId, brakstadId].sort(), "6: read by id, outside the place");
+    for (const [hide, show] of [["is_vetted = 0", "is_vetted = 1"], ["is_active = 0", "is_active = 1"], ["catalog_hidden = 1", "catalog_hidden = 0"]]) {
+      const set = (sql: string) => { fixtures.db.prepare(`UPDATE agents SET ${sql} WHERE id IN (?, ?)`).run(holeId, brakstadId); (marketplaceRegistry as any)._agentsCache = null; };
+      set(hide);
+      same(byId([holeId, brakstadId]), [], `6b: ${hide}, not read by id`);
+      for (const s of SURFACES) same([(await on[s]("brakstad kjøtt")).includes(BRAKSTAD), (await on[s]("hole kjøtt")).includes("Hole Kjøtt AS")], [false, false], `6c: ${hide}, not shown [${s}]`);
+      set(show);
+    }
   } catch (err) {
     failed++;
     failures.push("unexpected error: " + String((err as Error)?.stack ?? err));

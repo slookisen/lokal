@@ -1,7 +1,7 @@
 import { Router, Request, Response } from "express";
 import { debioStatusShown } from "../services/debio-approval";
 import { marketplaceRegistry, type DiscoverMeta } from "../services/marketplace-registry";
-import { placeTextOf } from "../services/rfb-search-reading";
+import { placeInSearch } from "../services/rfb-search-reading";
 import { getConfig } from "../config/vertical-config";
 import { AgentRegistrationSchema, AdminRegistrationSchema, DiscoveryQuerySchema } from "../models/marketplace";
 import { interactionLogger } from "../services/interaction-logger";
@@ -906,7 +906,7 @@ router.get("/search", async (req: Request, res: Response) => {
       geoPlaceLabel = "din posisjon";
     } else if (!parsed.location && q) {
       // Try to extract place name from query and geocode it
-      const geoResult = await geocodingService.extractAndGeocode(placeTextOf(parsed, q));
+      const geoResult = await placeInSearch(parsed, q);
       if (geoResult) {
         parsed.location = { lat: geoResult.lat, lng: geoResult.lng };
         parsed.maxDistanceKm = geoResult.radiusKm;
