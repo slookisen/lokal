@@ -2,7 +2,8 @@
  * paraply.test.ts — agentplatform.no's front page as a way into the three services (A2A dev-request
  * 2026-12-25-agentplatform-no-renovering).
  *
- *   (a) the lights: rounded, no id or name, only in Norway, a service that fails leaves only its own lights out
+ *   (a) the lights: rounded, no id or name, only in Norway, a service that fails leaves only its own lights out, and a
+ *       clinic registered at its owner's home has none
  *   (b) the way in: only a visit to a front page with agentplatform.no's utm_source gets the veil, in the page's <head>,
  *       and both sides draw the same veil
  *   (c) the front page: every link to a service is a plain link that works without the script, the pictures and the
@@ -82,6 +83,28 @@ export async function runParaplyTests(opts: { log?: boolean } = {}): Promise<{ p
       console.error = quiet;
     }
 
+    // The clinics with the real query, on an empty database of their own.
+    const dentalPath = process.env.DENTAL_DB_PATH;
+    process.env.DENTAL_DB_PATH = ":memory:";
+    const restoreModules = (require("../../tests/module-cache") as typeof import("../../tests/module-cache")).swapOutModules(
+      ["../database/db-factory", "./dental-store", "./dental-catalog-class"].map((m) => require.resolve(m)));
+    try {
+      const { getDb } = require("../database/db-factory") as typeof import("../database/db-factory");
+      const store = require("./dental-store") as typeof import("./dental-store");
+      const clinic = (navn: string, org_nr: string, adresse: string, organisasjonsform: string, lat: number, more = "") => {
+        const id = store.createDentalAgent({ navn, org_nr, adresse, organisasjonsform, poststed: "OSLO", fylke: "Oslo", postnummer: "0150" } as Parameters<typeof store.createDentalAgent>[0]);
+        getDb("dental").prepare(`UPDATE dental_agents SET catalog_class = 'klinikk', lat = ?, lng = 10.7389${more} WHERE id = ?`).run(lat, id);
+      };
+      clinic("Storgata Tannklinikk AS", "918760001", "Storgata 1", "AS", 59.91);
+      clinic("Tannlege Kari Testesen", "918760002", "Testveien 5, c/o Kari Testesen", "ENK", 59.92);
+      clinic("Tannlege Ola Testesen", "918760003", "Torggata 3", "ENK", 59.93);
+      clinic("Nedlagt Tannklinikk AS", "918760004", "Kirkegata 2", "AS", 59.94, ", is_inactive = 1");
+      same(lightsOf(store.listHonestDentalPlaces()).filter((_, i) => i % 2 === 0).sort(), [5991, 5993], "a8: a clinic registered at its owner's home has no light, and neither has one that is closed");
+    } finally {
+      if (dentalPath === undefined) delete process.env.DENTAL_DB_PATH; else process.env.DENTAL_DB_PATH = dentalPath;
+      restoreModules();
+    }
+
     // ── (b) the way in ────────────────────────────────────────────────────
     const page = "<!doctype html><html><head><title>x</title></head><body>a page</body></html>";
     const site = express();
@@ -152,10 +175,10 @@ export async function runParaplyTests(opts: { log?: boolean } = {}): Promise<{ p
       ok(body.includes("U.S. Geological Survey") && body.includes("Natural Earth"), `c5: ${p}: the map's sources are named`);
     }
     const scripts = ["paraply.js", "paraply-scene.js", "paraply-bilder.js", "nordlys.js"].map((f) => fs.readFileSync(path.join(__dirname, "../kart3d", f), "utf8")).join("\n");
-    ok(!/localStorage|sessionStorage|indexedDB|document\.cookie|sendBeacon/.test(scripts), "c6: the front page's scripts store and send nothing");
+    ok(!/localStorage|sessionStorage|indexedDB|document\.cookie|sendBeacon|storedPause|storePause/.test(scripts), "c6: the front page's scripts store and send nothing, felles.js's stored pause included");
     const lights = await get("/kart/punkter.json", HOST, "GET", { "accept-encoding": "gzip" });
-    same([lights.status, lights.headers["content-encoding"], lights.headers["x-robots-tag"] ?? null, JSON.parse(zlib.gunzipSync(lights.raw).toString())],
-      [200, "gzip", lights.headers["x-robots-tag"] ?? null, { rfb: [6343, 1039], experiences: [6343, 1039], dental: [6343, 1039] }], "d1: /kart/punkter.json");
+    same([lights.status, lights.headers["content-encoding"], lights.headers["cache-control"], JSON.parse(zlib.gunzipSync(lights.raw).toString())],
+      [200, "gzip", `public, max-age=${UMBRELLA_POINTS_TTL_MS / 1000}`, { rfb: [6343, 1039], experiences: [6343, 1039], dental: [6343, 1039] }], "d1: /kart/punkter.json");
     const film = await get("/kart3d/film-kjopere-bred-aaaa1111.mp4", HOST);
     ok(film.status === 404 && (await get("/kart3d/manifest.json", HOST)).status === 404 && (await get("/kart3d/..%2f..%2findex.ts", HOST)).status === 404, "d2: the films, the list of files and other paths are not served here", film.status);
 

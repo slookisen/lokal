@@ -642,7 +642,8 @@ const T = {
 
 // ─── Icons ──────────────────────────────────────────────────────────────────
 const ARROW = `<svg viewBox="0 0 20 20" fill="none" aria-hidden="true" focusable="false"><path d="M4 10h11m0 0-4.5-4.5M15 10l-4.5 4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-const PAUSE = `<svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M5 4h3.4v12H5zM11.6 4H15v12h-3.4z"/></svg>`;
+const PLAY = `<svg class="start" viewBox="0 0 20 20" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M6 3.6v12.8L16.4 10z"/></svg>`;
+const PAUSE = `<svg class="stopp" viewBox="0 0 20 20" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M5 4h3.4v12H5zM11.6 4H15v12h-3.4z"/></svg>`;
 const MAIL = `<svg viewBox="0 0 20 20" fill="none" aria-hidden="true" focusable="false"><rect x="2.5" y="4.5" width="15" height="11" rx="2.5" stroke="currentColor" stroke-width="1.6"/><path d="m3.5 6 6.5 5 6.5-5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
 // ─── Page shell ─────────────────────────────────────────────────────────────
@@ -819,7 +820,7 @@ ${still(...s.pictures, 'loading="lazy" decoding="async"')}
   const body = `
 <div class="reise" id="reise">
 <div class="verden" aria-hidden="true"><div><canvas hidden></canvas></div></div>
-<div class="lag"><button class="stans" id="stans" type="button" hidden>${PAUSE}<span>${t.stop}</span></button></div>
+<div class="lag"><button class="stans" id="stans" type="button" hidden>${PAUSE}${PLAY}<span>${t.stop}</span></button></div>
 <section class="apning" aria-labelledby="apning-h">
 ${still("paraply-natt-bred.webp", "paraply-natt-hoy.webp", 'fetchpriority="high"')}
 <div class="wrap">
@@ -1159,7 +1160,7 @@ ${urls}
 const PUBLIC_DIR = path.join(__dirname, "..", "public");
 
 function servePublicFile(fileName: string, contentType: string, maxAge: number) {
-  let cached: Buffer | null = null; // read once, then served from memory (< 250 KB in total)
+  let cached: Buffer | null = null; // read once, then served from memory (under 300 KB in total)
   return (_req: Request, res: Response, next: NextFunction) => {
     let data: Buffer;
     try {

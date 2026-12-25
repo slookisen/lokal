@@ -97,8 +97,10 @@ const FRONT = `
 .videre span{color:var(--natt-ink);font-size:17px;font-variant-numeric:tabular-nums}
 .videre strong{color:var(--natt-ink);font-weight:600}
 
-.lag{position:sticky;top:0;z-index:3;height:0}
-.stans{position:absolute;right:var(--kant);top:calc(100vh - 64px);top:calc(100svh - 64px);display:inline-flex;align-items:center;gap:10px;min-height:44px;padding:0 14px;border:1px solid var(--natt-line);border-radius:12px;background:rgba(4,11,20,.55);color:var(--natt-ink);font:500 15px/1 inherit;font-family:inherit;cursor:pointer}
+/* The button stands at the foot of the screen for as long as there is a picture, and leaves with it. */
+.lag{position:absolute;inset:0;z-index:3;padding-inline:var(--kant);pointer-events:none}
+.stans{position:sticky;top:calc(100vh - 64px);top:calc(100svh - 64px);display:flex;align-items:center;gap:10px;width:max-content;min-height:44px;margin-left:auto;padding:0 14px;border:1px solid var(--natt-line);border-radius:12px;background:rgba(4,11,20,.62);color:var(--natt-ink);font-family:inherit;font-size:15px;font-weight:500;line-height:1;cursor:pointer;pointer-events:auto}
+.stans .start,.er-stanset .stopp{display:none}.er-stanset .start{display:block}
 .stans[hidden]{display:none}
 .stans:hover{background:rgba(4,11,20,.85)}
 
@@ -122,6 +124,10 @@ const FRONT = `
   .porter{margin-top:14px}.port{min-height:46px}.port b{font-size:18px}
   .kapittel .merke{display:none}.kapittel h2{font-size:48px;margin:0}.kapittel p{margin-top:12px}.videre{margin-top:18px}
 }
+
+/* Where the words reach further into the picture, so does the shade. */
+@media (min-aspect-ratio:4/5) and (max-width:900px) and (min-height:521px){.bilde::after,.verden>div::after{background:linear-gradient(90deg,rgba(3,10,18,.82),rgba(3,10,18,.66) 56%,rgba(3,10,18,.12) 92%)}}
+@media (max-aspect-ratio:4/5) and (max-height:680px){.bilde::after,.verden>div::after{background:linear-gradient(0deg,rgba(3,10,18,.95),rgba(3,10,18,.84) 46%,rgba(3,10,18,.5) 66%,rgba(3,10,18,0) 88%)}}
 
 /* On the way to a service: the words go first, then the picture. */
 .reise .wrap,.hdr,.stans{transition:opacity .3s ease}
@@ -267,5 +273,11 @@ main section.band+section:not(.apning,.kapittel){padding-top:clamp(72px,11vw,136
 
 const LAST = `
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*::before,*::after{transition:none!important;animation:none!important}}
-@media print{.verden,.bilde,.lag{display:none}.reise,.hero,.band,.ftr,.teaser{background:none;color:#000}}
+@media print{
+  :root{--natt:#fff;--natt-ink:#000;--natt-2:#333;--natt-line:#bbb;--l-rfb:#000;--l-oa:#000;--l-ft:#000;color-scheme:light}
+  .verden,.bilde,.lag,.hero::after,.teaser::before{display:none}.port i{visibility:hidden}.hdr{position:static}
+  .knapp,.btn{background:none!important;color:#000!important;border:1px solid}
+  .kapittel{min-height:0}.apning .wrap,.kapittel .wrap{position:static;min-height:0;padding-block:24px}
+  .ap-3d .kapittel .wrap>*{animation:none}
+}
 `;

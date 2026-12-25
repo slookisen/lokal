@@ -75,7 +75,9 @@ export function arrivalHead(service: CatalogVertical): string {
     veilCss(service, "html.ap-inn::before", "html.ap-inn::after") +
     "@media (prefers-reduced-motion:reduce){html.ap-inn::before,html.ap-inn::after{content:none}}</style>" +
     `<script>(function(l,c){if(l.hash!=="${ARRIVAL_HASH}")return;c.add("ap-inn");history.replaceState(history.state,"",l.pathname+l.search);` +
-    'addEventListener("animationend",function(e){if(e.animationName==="ap-inn")c.remove("ap-inn")})})(location,document.documentElement.classList)</script>';
+    'var away=function(){c.remove("ap-inn")};addEventListener("animationend",function(e){if(e.animationName==="ap-inn")away()});' +
+    // A page that turns off animations must not stay under the veil.
+    'addEventListener("DOMContentLoaded",function(){setTimeout(away,2500)})})(location,document.documentElement.classList)</script>';
 }
 
 /** index.ts mounts it before the routers of the three services. Everything but their front page passes untouched. */

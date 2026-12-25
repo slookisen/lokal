@@ -173,7 +173,8 @@ export async function runAgentplatformSiteTests(opts: { log?: boolean } = {}): P
       }).on("error", reject);
     });
     await new Promise<void>((r) => s2.close(() => r()));
-    check("c7: missing count → no 'tannlegeklinikker' number line", !/<strong>[^<]*<\/strong><span>tannlegeklinikker/.test(sparseHome));
+    const clinicCount = /<strong>[^<]*<\/strong> (?:tannlege)?klinikker/;
+    check("c7: missing count → no number of clinics, in the list or beside the button", clinicCount.test(home.body) && !clinicCount.test(sparseHome));
     check('c8: missing count → no "Over N oppføringer" claim', home.body.includes('<p class="sum">') && !/Over [\d\s\u00a0]+ oppføringer/.test(sparseHome) && !sparseHome.includes('<p class="sum">'));
     check("c9: missing count never prints null/NaN/undefined", !/>(null|NaN|undefined)</.test(sparseHome));
 

@@ -65,6 +65,8 @@ export async function openUmbrella(canvas, { answer, small, tall, step, onFail }
   let goal = null; // the service the visitor is on the way to
   let way = 0; // how far, 0 to 1
   let speed = 0;
+  let from = null; // the picture the way there started in, when it was not the page's own
+  let drawn = null;
   let lit = "";
 
   const light = () => {
@@ -94,10 +96,11 @@ export async function openUmbrella(canvas, { answer, small, tall, step, onFail }
     if (goal) {
       way = clamp(way + seconds * speed);
       const there = shots[PICTURES.indexOf(pictureOf(goal))];
-      shot = mixShots(shot, there.arrive, ease(way));
+      shot = mixShots(from ?? shot, there.arrive, ease(way));
       glow = mix(glow, there.aurora, ease(way));
       if (way === 0 && speed < 0) goal = null;
     }
+    drawn = shot;
     light();
     place(shot);
     aurora.value = glow;
@@ -143,13 +146,14 @@ export async function openUmbrella(canvas, { answer, small, tall, step, onFail }
     fly(service) {
       const there = PICTURES.indexOf(pictureOf(service));
       const lasts = Math.abs(there - current) < 0.5 ? 0.9 : 1.5;
+      if (goal && goal !== service) { from = drawn; way = 0; } // on the way back from another one
       goal = service;
       speed = 1 / lasts;
       loop.touch();
       return lasts;
     },
     /** The visitor came back: out again, to where the page is. */
-    back() { speed = -1 / 1.1; loop.touch(); },
+    back() { from = null; speed = -1 / 1.1; loop.touch(); },
   };
   ready = true;
   loop.start(); // the first picture before the page shows the canvas

@@ -6,7 +6,7 @@
  * Who is on it is each service's own map or public list, with its own rules:
  *   rfb          the points of its map (services/rfb-kart.ts): not hidden, and not where the owner shows only the place.
  *   experiences  the markers of its two maps (experience-store.ts): published experiences and farm sales with a pin.
- *   dental       the clinics it counts (dental-store.ts).
+ *   dental       the clinics it counts (dental-store.ts), but none that is registered at its owner's home.
  *
  * { rfb: [lat, lng, lat, lng, …], experiences: […], dental: […] } in hundredths of a degree; src/kart3d/paraply-scene.js reads it.
  */
@@ -16,7 +16,7 @@ import type { CatalogVertical } from "./honest-count";
 export type UmbrellaPoints = Record<CatalogVertical, number[]>;
 export type ReadPlaces = (vertical: CatalogVertical) => Array<{ lat: number; lng: number }>;
 
-/** How long one built answer is reused, here and in the browser. A hidden listing can stay a nameless light for so long. */
+/** How long one built answer is reused here, and again in the browser: a listing that is hidden can stay a nameless light for twice as long. */
 export const UMBRELLA_POINTS_TTL_MS = 10 * 60_000;
 /** A service that gave nothing (its database not ready at a cold start) is asked again sooner. */
 export const UMBRELLA_POINTS_RETRY_MS = 30_000;

@@ -27,10 +27,11 @@ function leave(link) {
   const service = link.dataset.til;
   const to = new URL(link.href);
   to.hash = spor;
-  const seen = scene && journey.getBoundingClientRect().bottom > innerHeight * 0.4;
+  const seen = scene && !scene.paused && journey.getBoundingClientRect().bottom > innerHeight * 0.4;
   const flight = seen ? scene.fly(service) * 1000 : 0;
   root.classList.add("ap-reiser");
   veil.className = `ap-slor ap-slor-${service}`;
+  void getComputedStyle(veil, "::before").opacity; // drawn clear first, so there is something to fade from
   const covered = Math.max(0, flight - slor);
   leaving = [
     setTimeout(() => veil.classList.add("ap-paa"), covered),
@@ -102,6 +103,7 @@ async function loadMap() {
     pause.hidden = false;
     pause.addEventListener("click", () => {
       scene.paused = !scene.paused;
+      pause.classList.toggle("er-stanset", scene.paused);
       pause.querySelector("span").textContent = scene.paused ? ord.start : ord.stans;
     });
     calm.addEventListener("change", () => { if (calm.matches && scene) toStill("still"); });
