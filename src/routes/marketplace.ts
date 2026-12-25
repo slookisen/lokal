@@ -22,6 +22,7 @@ import { conversationService, buildRequestMeta } from "../services/conversation-
 import { slugify } from "../utils/slug";
 import { normalizeBmEventTime } from "../utils/bm-event-time";
 import { publicListableSql, hasProducerPage, failsProducerRoleGate, ownerPauseEnabled, ownerVisibilityEnforced, isAsPublicView } from "../services/agent-visibility";
+import { shownUmbrellaType } from "../services/umbrella-indexability";
 import {
   SALGSKANAL_CATEGORY_SLUGS,
   SALGSKANAL_CATEGORY_NAMES,
@@ -6523,7 +6524,7 @@ router.get("/umbrellas", (req: Request, res: Response) => {
     // confirm, but the additional review-status filter is defensive.
     wheres.push("(umbrella_type != \'bm_venue\' OR agent_review_status = \'confirmed\')");
     const params: any[] = [];
-    if (umbrellaType) { wheres.push("umbrella_type = ?"); params.push(umbrellaType); }
+    if (umbrellaType) { wheres.push("REPLACE(umbrella_type, 'bm_venue', 'venue') = ?"); params.push(shownUmbrellaType(umbrellaType)); }
     params.push(limit);
 
     const rows = db.prepare(`
@@ -6547,7 +6548,7 @@ router.get("/umbrellas", (req: Request, res: Response) => {
         id: r.id,
         name: r.name,
         description,
-        umbrella_type: r.umbrella_type,
+        umbrella_type: shownUmbrellaType(r.umbrella_type),
         parent_umbrella_id: r.parent_umbrella_id,
         member_count: r.umbrella_member_count || 0,
         city: r.city,

@@ -22,6 +22,15 @@
 
 import { publicListableSql, activeVettedListableSql } from "./agent-visibility";
 
+/**
+ * The type a public surface shows and groups by. A market place the event
+ * scraper found is stored as «bm_venue» (public once it is confirmed); to
+ * everybody else it is a market place like the others.
+ */
+export function shownUmbrellaType(type: string | null | undefined): string {
+  return type === "bm_venue" ? "venue" : type || "";
+}
+
 type Db = { prepare(sql: string): { all(...params: unknown[]): unknown[] } };
 
 /** Name of the national Bondens marked umbrella, lower-cased (the page compares agent.name.toLowerCase()). */
@@ -41,7 +50,7 @@ export function umbrellaHasContentSql(withEvents: boolean = true): string {
   // Same review condition as the page's three event queries.
   const reviewed = (v: string) => `(${v}.umbrella_type != 'bm_venue' OR ${v}.agent_review_status = 'confirmed')`;
   const events = `
-    OR (u.umbrella_type = 'venue' AND EXISTS (SELECT 1 FROM bm_market_events e
+    OR (u.umbrella_type IN ('venue', 'bm_venue') AND EXISTS (SELECT 1 FROM bm_market_events e
         WHERE e.venue_agent_id = u.id AND e.start_at >= @now AND ${reviewed("u")}))
     OR (u.umbrella_type = 'market_network' AND COALESCE(u.parent_umbrella_id, '') <> ''
         AND EXISTS (SELECT 1 FROM bm_market_events e INNER JOIN agents v ON v.id = e.venue_agent_id

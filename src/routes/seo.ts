@@ -98,7 +98,7 @@ import { normalizeBmEventTime } from "../utils/bm-event-time";
 import { HIDDEN_CONTACT_NOTE_NB, publicListableSql, isPubliclyListable, isAsPublicView, failsProducerRoleGate, isAgentIdPubliclyVisible, ownerPauseEnabled, ownerVisibilityEnforced, isProfileOwnerHidden, ownerHiddenChoices, ownerHiddenAgentIds, isAwaitingSelfRegisteredReview } from "../services/agent-visibility";
 import { verifyOwnerSession, isVerifiedOwner } from "./owner-portal";
 import { ownerShellLinks } from "../owner-ui/shell";
-import { umbrellaHasContent, indexableUmbrellas } from "../services/umbrella-indexability";
+import { umbrellaHasContent, indexableUmbrellas, shownUmbrellaType } from "../services/umbrella-indexability";
 // dev-request 2026-10-16-rfb-strukturerte-data-tredjepartsrating-og-places-treffvakt:
 // rating markup, Offer return/shipping terms, the visible rating text and
 // whether the producer page has Product nodes (S6 del B).
@@ -510,7 +510,7 @@ function buildUmbrellaHomeSection(lang: Lang, limit: number = 6, wrap: boolean =
         SELECT id, name, umbrella_type, umbrella_member_count
         FROM agents
         WHERE umbrella_type IS NOT NULL
-          AND umbrella_type != 'venue'
+          AND umbrella_type NOT IN ('venue', 'bm_venue')
           AND is_active = 1
           AND parent_umbrella_id IS NULL
         ORDER BY COALESCE(umbrella_member_count, 0) DESC, name ASC
@@ -7455,7 +7455,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
     // optional venues list, member-producer grid. JSON-LD uses Organization
     // type with `member` (reverse direction of producer's `memberOf`).
     if (isUmbrella) {
-      const umbType = umbrellaRow.umbrella_type as string;
+      const umbType = shownUmbrellaType(umbrellaRow.umbrella_type);
       const umbTypeNo: Record<string, string> = {
         "market_network": "Marked-nettverk",
         "venue": "Salgsvenue",
@@ -7560,7 +7560,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
       let bmEventsJsonLd: any[] = [];
       try {
         // Decide whether this umbrella participates in the BM tree.
-        const isVenue = umbrellaRow.umbrella_type === "venue";
+        const isVenue = umbType === "venue";
         const isLokallag = umbrellaRow.umbrella_type === "market_network" && !!umbrellaRow.parent_umbrella_id;
         const isNational = agent.name.toLowerCase() === "bondens marked norge";
 

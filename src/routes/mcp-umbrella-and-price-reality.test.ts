@@ -167,6 +167,14 @@ export async function runMcpUmbrellaAndPriceRealityTests(opts: { log?: boolean }
       // dev-request (passing a slug/name instead of the UUID) still fails
       // cleanly rather than crashing — it's the id that's newly exposed,
       // not a relaxation of what lokal_get_umbrella_members accepts.
+      // A market place the event scraper found is a market place to an assistant once it is confirmed.
+      db.prepare(`INSERT INTO agents (id, name, description, provider, contact_email, url, role, api_key, city, umbrella_type, agent_review_status, is_active)
+        VALUES ('found-market', 'Digerneset', '', 'x', 'x@example.no', 'https://x.example.no', 'producer', 'key-found-market', 'Skodje', 'bm_venue', 'confirmed', 1)`).run();
+      const venues = textOf(await listUmbrellas.handler({ umbrellaType: "venue", limit: 200 }));
+      assertTrue(/Salgs-venue \(1\)/.test(venues) && /Digerneset/.test(venues) && !/bm_venue/.test(venues) && !/Bondens marked Oslo/.test(venues),
+        `a confirmed market place is listed among the venues (got: ${venues.slice(0, 300)})`);
+      db.prepare("DELETE FROM agents WHERE id = 'found-market'").run();
+
       const bySlug = textOf(await getMembers.handler({ umbrellaId: "bondens-marked-oslo", limit: 100 }));
       assertTrue(/Fant ingen paraply/.test(bySlug),
         "Funn A: a slug still isn't accepted — the fix is exposing the real id, not loosening validation");

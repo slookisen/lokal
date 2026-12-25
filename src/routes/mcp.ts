@@ -72,6 +72,7 @@ import { searchCountable } from "../services/search-tracking";
 import { isPlausibleNorwayCoord } from "../services/geo-distance";
 import { BRAND_ENTITIES, brandMcpIcons, RFB_MCP_SERVER_TITLE } from "../config/brand-entities";
 import { publicListableSql, failsProducerRoleGate, isAgentIdPubliclyVisible, notOwnerHiddenSql, ownerHidesAgent, withoutOwnerHidden, isContactHiddenAgentId, withoutContactFields, redactContactText, redactKnowledgeFreeText, HIDDEN_CONTACT_NOTE_NB } from "../services/agent-visibility";
+import { shownUmbrellaType } from "../services/umbrella-indexability";
 import { companyFooterLineHtml } from "../services/company-legal";
 import { safeHonestCatalogCount } from "../services/honest-count";
 import { isPaymentsEnabled, isPaymentsLifecycleActive, submitCartWithPayments, resolvePaymentsStripeClient } from "../services/payment-service";
@@ -1819,7 +1820,7 @@ export function registerTools(
       const db = getDb();
       const wheres: string[] = ["umbrella_type IS NOT NULL", "is_active = 1"];
       const params: any[] = [];
-      if (umbrellaType) { wheres.push("umbrella_type = ?"); params.push(umbrellaType); }
+      if (umbrellaType) { wheres.push("REPLACE(umbrella_type, 'bm_venue', 'venue') = ?"); params.push(umbrellaType); }
       const lim = Math.min(limit || 50, 200);
       params.push(lim);
 
@@ -1849,7 +1850,7 @@ export function registerTools(
 
       const grouped: Record<string, any[]> = {};
       for (const u of rows) {
-        const key = u.umbrella_type;
+        const key = shownUmbrellaType(u.umbrella_type);
         if (!grouped[key]) grouped[key] = [];
         grouped[key].push(u);
       }
@@ -1993,7 +1994,7 @@ export function registerTools(
         let labels: string[] = [];
         if (a.labels) { try { labels = textEntries(JSON.parse(a.labels)); } catch { /* ignore */ } }
         const labelStr = labels.length ? ` _(${labels.join(", ")})_` : "";
-        const type = typeLabels[a.umbrella_type] || a.umbrella_type;
+        const type = typeLabels[shownUmbrellaType(a.umbrella_type)] || a.umbrella_type;
         sections.push(`- **${a.name}** (${type})${labelStr}`);
         sections.push(`  ${addAiUtmParams(`${BASE}/produsent/${slugify(a.name)}`, getClientIdentity?.())}`);
       }
@@ -2046,7 +2047,7 @@ export function registerTools(
         // (small set — at most ~15) and slugifying each name.
         try {
           const lokallags = db.prepare(
-            "SELECT id, name FROM agents WHERE umbrella_type IN ('market_network','venue') AND is_active = 1"
+            "SELECT id, name FROM agents WHERE umbrella_type IN ('market_network','venue','bm_venue') AND is_active = 1"
           ).all() as Array<{ id: string; name: string }>;
           const wanted = lokallag_slug.toLowerCase();
           const hit = lokallags.find(l => slugify(l.name) === wanted);

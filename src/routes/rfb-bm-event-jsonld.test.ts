@@ -244,6 +244,45 @@ export async function runBmEventJsonLdTests(opts: { log?: boolean } = {}): Promi
       assertTrue(!Array.isArray(ld), "past-event: jsonLd stays a single object (past events are excluded)");
       assertTrue(!!ld && ld["@type"] === "Organization", "past-event: the single object is the Organization");
     }
+
+    // ══════════════════════════════════════════════════════════════
+    // (d) A place the event scraper found («bm_venue»), confirmed: a market
+    // place like the others. Its page has its market day, no «bm_venue» and no
+    // internal note; before it is confirmed there is nothing.
+    // ══════════════════════════════════════════════════════════════
+    {
+      const { getOrCreateBmVenueAgent } = require("../services/bm-events-scraper") as typeof import("../services/bm-events-scraper");
+      const { umbrellaHasContent } = require("../services/umbrella-indexability") as typeof import("../services/umbrella-indexability");
+      const { isJunkDescription, stripInternalNotes } = require("../services/description-quality") as typeof import("../services/description-quality");
+      const found = (await getOrCreateBmVenueAgent({
+        event_name: "Digerneset", event_slug: `digerneset-${FUTURE_DAY}`, location_text: "Skodje", start_at: FUTURE_START, end_at: FUTURE_END,
+        source_url: `https://bondensmarked.no/marked/digerneset-${FUTURE_DAY}`,
+      })) as string;
+      const text = (testDb.prepare("SELECT description FROM agents WHERE id = ?").get(found) as { description: string }).description;
+      assertTrue(text === "", "found: a place the scraper finds gets no text, and no note to us");
+      const note = "(Auto-opprettet fra Bondens marked-skraper 2026-11-02. Venter Daniel-bekreftelse.)";
+      assertTrue(isJunkDescription(note) && stripInternalNotes(note) === "" && stripInternalNotes(`Marked hver lørdag. ${note}`) === "Marked hver lørdag.",
+        "found: the note the scraper wrote before is an internal note, and a real sentence beside it stays");
+      testDb.prepare("UPDATE agents SET description = ? WHERE id = ?").run(note, found);
+      seedEvent({ venueAgentId: found, eventSlug: `digerneset-${FUTURE_DAY}`, eventName: "Digerneset", locationText: "Skodje", startAt: FUTURE_START, endAt: FUTURE_END, sourceUrl: `https://bondensmarked.no/marked/digerneset-${FUTURE_DAY}` });
+      const page = (): { status: number; body: string } => { resetRegistryCache(); return invoke("/produsent/:slug", { params: { slug: "digerneset" }, lang: "no", ip: "127.0.0.1" }); };
+      const waiting = page();
+      assertTrue(waiting.status === 404 && !waiting.body.includes("Auto-opprettet"), "waiting: the page is not there before the place is confirmed");
+
+      testDb.prepare("UPDATE agents SET agent_review_status = 'confirmed', is_active = 1 WHERE id = ?").run(found);
+      const r = page();
+      assertTrue(r.status === 200, "confirmed: renders 200");
+      assertTrue(extractJsonLdBlocks(r.body).some((x: any) => x["@type"] === "Event" && x.startDate === `${FUTURE_DAY}T10:00:00.000+01:00`), "confirmed: its market day is on the page, also for machines");
+      assertTrue(r.body.includes("Salgsvenue") && !/bm_venue/.test(r.body), "confirmed: the label is a market place's, not «bm_venue»");
+      assertTrue(!/Auto-opprettet|Daniel-bekreftelse/.test(r.body), "confirmed: the internal note is not shown");
+      assertTrue(!r.body.includes("noreply@"), "confirmed: our own sender address is not shown as the market's");
+      assertTrue(umbrellaHasContent(testDb as any, found), "confirmed: a page with a market day may be indexed, as for the other market places");
+
+      seedVenueAgent({ id: "bm-national", name: "Bondens marked Norge" });
+      testDb.prepare("UPDATE agents SET umbrella_type = 'market_network' WHERE id = 'bm-national'").run();
+      const networks = invoke("/", { lang: "no", query: {}, ip: "127.0.0.1" }).body.match(/class="umb-card"/g) || [];
+      assertTrue(networks.length === 1, `confirmed: the national networks on the front page are the network alone, not the market place (got ${networks.length})`);
+    }
   } catch (err) {
     failed++;
     failures.push(`rfb-bm-event-jsonld: unexpected error: ${err instanceof Error ? (err.stack || err.message) : String(err)}`);

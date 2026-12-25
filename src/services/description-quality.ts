@@ -708,6 +708,9 @@ export function looksTruncatedMidWord(text: string | null | undefined): boolean 
 
 /** Sentence-level predicates for an internal verification/pipeline note. */
 const INTERNAL_NOTE_SENTENCE_RULES: readonly RegExp[] = [
+  // What the market scraper wrote as the text of a place it found, until 2026-12-25.
+  /^\(auto-opprettet fra bondens marked-skraper\b/i,
+  /^venter daniel-bekreftelse\b/i,
   // "NB: … verifier …" — an editorial aside addressed at the fleet.
   /\bnb:\s*[^]*?\bverifier\b/i,
   // "… bør bekreftes av verifier" (with or without the NB: prefix).
