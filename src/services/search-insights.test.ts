@@ -238,6 +238,11 @@ export async function runSearchInsightsTests(opts: { log?: boolean } = {}): Prom
       (await run(early, google(), at("2026-10-20T12:00:00Z"))).domains![RFB].insights === "stored" &&
       (await run(early, google(), at("2026-10-21T12:00:00Z"))).domains![RFB].insights === "already_stored",
       "J19: a window stored before Google's days had settled is fetched once more");
+    const kept = newDb();
+    await run(kept, google(), at("2026-10-15T12:00:00Z"));
+    const noAiLater = await run(kept, google({ query: (_s, b) => (b.scope ? { status: 500, body: {} } : null) }), at("2026-10-20T12:00:00Z"));
+    eq([noAiLater.domains![RFB].insights, noAiLater.domains![RFB].insightsReason, insightRowsView(kept, "ai_page", q()).total, searchInsightsSummary(kept, ENV).domains[0].ai?.all.impressions],
+      ["stored", "ai_http_500", 1, 150], "J26: AI numbers already stored for the window stay when Google gives none the next time");
     const both = newDb();
     const slow = google();
     const [r1, r2] = await Promise.all([run(both, slow), run(both, slow)]);
@@ -366,7 +371,7 @@ export async function runSearchInsightsTests(opts: { log?: boolean } = {}): Prom
           ["a1", "Oslo", ["about", "address", "website", "contact", "opening_hours", "products", "images"]],
           ["a3", "Oslo", ["about"]],
         ], "R4: what each profile lacks; opening hours and products written as text are not missing");
-        rdb.prepare("UPDATE agents SET is_active = 0 WHERE id = 'a1'").run();
+        rdb.prepare("UPDATE agents SET is_vetted = 0 WHERE id = 'a1'").run();
         marketplaceRegistry._agentsCache = null;
         eq((await get(`/?view=producers&domain=${RFB}`)).body.rows.map((r: any) => r.agentId), ["a3"], "R7: a profile that is not public is left out");
         const statuses: number[] = [];

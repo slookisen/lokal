@@ -684,6 +684,7 @@ export const RANKING_CODE_DOCUMENTED = {
     "routes/admin-agents.ts",
     "routes/admin-hanen.ts",
     "routes/admin-outreach-pool.ts",
+    "routes/admin-search-insights.ts",
     "routes/discovery.ts",
     "routes/experiences-a2a.ts",
     "routes/experiences-mcp.ts",

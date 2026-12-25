@@ -334,7 +334,10 @@ async function fetchKind(token: string, siteUrl: string, week: string, kind: Sea
   return rows ? { ok: true, value: rows } : { ok: false, failure: { status: "error", reason: "unexpected_response" } };
 }
 
-/** Replace one domain's window and drop windows older than SEARCH_INSIGHTS_KEEP_WEEKS. */
+/**
+ * Replace one domain's window and drop windows older than SEARCH_INSIGHTS_KEEP_WEEKS. Without new
+ * AI numbers (rows.ai_page null) the ones already stored for the window stay.
+ */
 export function storeInsights(
   db: Db,
   domain: string,
@@ -351,7 +354,8 @@ export function storeInsights(
   const oldest = addDays(week, -7 * (SEARCH_INSIGHTS_KEEP_WEEKS - 1));
   let n = 0;
   db.transaction(() => {
-    db.prepare("DELETE FROM search_insights WHERE domain = ? AND (week = ? OR week < ?)").run(domain, week, oldest);
+    const before = rows.ai_page === null ? storedSummary(db, domain, week)?.ai ?? null : null;
+    db.prepare("DELETE FROM search_insights WHERE domain = ? AND (week < ? OR (week = ? AND NOT (kind = 'ai_page' AND ?)))").run(domain, oldest, week, before ? 1 : 0);
     for (const kind of Object.keys(SEARCH_INSIGHT_KINDS) as SearchInsightKind[]) {
       for (const r of trimInsightRows(rows[kind] ?? [], SEARCH_INSIGHTS_KEEP[kind])) {
         insert.run(domain, week, kind, r.query, r.page, r.clicks, r.impressions, Math.round(r.position * 100) / 100);
@@ -360,9 +364,14 @@ export function storeInsights(
     }
     db.prepare(
       "INSERT OR REPLACE INTO search_insights_runs (domain, week, window_start, window_end, summary, fetched_at) VALUES (?, ?, ?, ?, ?, ?)",
-    ).run(domain, week, start, end, JSON.stringify(summary), fetchedAt);
+    ).run(domain, week, start, end, JSON.stringify(before ? { ...summary, ai: before } : summary), fetchedAt);
   })();
   return n;
+}
+
+function storedSummary(db: Db, domain: string, week: string): InsightSummary | null {
+  const run = db.prepare("SELECT summary FROM search_insights_runs WHERE domain = ? AND week = ?").get(domain, week) as { summary: string } | undefined;
+  return run ? JSON.parse(run.summary) : null;
 }
 
 const SITEMAP_LOC_RE = /<loc>\s*([^<\s]+)\s*<\/loc>/g;
