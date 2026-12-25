@@ -34,3 +34,4 @@
 .bank .brev h2{font-size:27px}.bank.eget .dor i{top:25.5%}
 @media(max-height:520px) and (min-aspect-ratio:4/5) and (min-width:640px){.kropp .ramme{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:34px}.bank{margin-inline:0}.bank .dor{height:170px}.bank[data-t=ja] .dor{height:250px}.fakta div{grid-template-columns:1fr;gap:2px}}
 @media(max-width:820px) and (max-aspect-ratio:1/1){.faarse.tomme ul{padding-block:4px 64px;margin-bottom:-40px}}.utfall .knapp[hidden]{display:none}
+.sted .stopp{left:auto;right:var(--kant);top:auto;bottom:clamp(28px,6svh,68px)}@media(max-aspect-ratio:4/5){.sted .stopp{top:96px;bottom:auto}}

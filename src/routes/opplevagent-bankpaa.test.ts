@@ -38,6 +38,7 @@ import type { AddressInfo } from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { headOf } from "../../tests/rfb-ai-surfaces";
+import { FORBUDT } from "./opplevagent-bankpaa-tekster.test";
 
 export interface TestSummary {
   passed: number;
@@ -51,7 +52,7 @@ const VONDT = `Bryggeri <img src=x onerror=alert(1)> "O'Lær" & </script>`;
 const ENV_KEYS = [
   "OPPLEVAGENT_FORSIDE_V3_ENABLED", "OPPLEVAGENT_FOR_PRODUSENTER_ENABLED", "OPPLEVAGENT_PROFIL_V2_ENABLED", "OPPLEVAGENT_HANDVERKSFILM_ENABLED",
   "RFB_FORHANDSVISNING_KEY", "EXPERIENCES_DB_PATH", "BOOKING_DISPATCH_ENABLED", "PRODUSENTLOFTET_ENABLED", "OPPLEVAGENT_FORSIDE_V2_ENABLED",
-  "OPPLEVAGENT_LANG_SWITCHER_ENABLED",
+  "OPPLEVAGENT_LANG_SWITCHER_ENABLED", "DB_PATH",
 ];
 const [FORSIDE, PRODUSENTER, PROFIL, FILM] = ENV_KEYS;
 /** Equipment and rooms: never on a page with a real name. («port-annet» is an open door to an empty yard.) */
@@ -76,6 +77,14 @@ export async function runOpplevagentBankpaaTests(opts: { log?: boolean } = {}): 
   const prevEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, env[k]]));
   const setEnv = (key: string, value: string | null) => { if (value === null) delete env[key]; else env[key] = value; };
   const switches = (value: string | null) => { for (const k of [FORSIDE, PRODUSENTER, PROFIL, FILM]) setEnv(k, value); };
+  // Modules of its own, on a database of its own: an earlier suite may have left
+  // the pages tied to another copy of the database module than this one gets.
+  const src = path.join(__dirname, "..") + path.sep;
+  const loaded = Object.keys(require.cache).filter((k) => k.startsWith(src)).map((k) => [k, require.cache[k]] as const);
+  const forget = () => { for (const k of Object.keys(require.cache)) if (k.startsWith(src)) delete require.cache[k]; };
+  forget();
+  for (const k of ENV_KEYS) setEnv(k, null);
+  setEnv("DB_PATH", ":memory:");
   const dbFactory = require("../database/db-factory") as typeof import("../database/db-factory");
   const filer = require("../services/opplevagent-bankpaa-filer") as typeof import("../services/opplevagent-bankpaa-filer");
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "oa-bankpaa-"));
@@ -83,7 +92,6 @@ export async function runOpplevagentBankpaaTests(opts: { log?: boolean } = {}): 
   let server: http.Server | null = null;
   try {
     if (!log) console.log = () => { /* silence route chatter */ };
-    for (const k of ENV_KEYS) setEnv(k, null);
     setEnv("EXPERIENCES_DB_PATH", ":memory:");
     setEnv("BOOKING_DISPATCH_ENABLED", "true");
     setEnv("PRODUSENTLOFTET_ENABLED", "1");
@@ -179,8 +187,8 @@ export async function runOpplevagentBankpaaTests(opts: { log?: boolean } = {}): 
     filer.__setBankpaaDirForTesting(folder);
     switches(null);
     const old = { front: await ask("/"), profile: await ask(profil("apen-dor")), other: await ask(profil("kobberkjelen")), machine: await machine(), sitemap: await sitemap() };
-    ok(old.front.status === 200 && old.profile.status === 200 && !/bankpaa|bp-data/.test(old.front.body + old.profile.body + old.sitemap.body), "b1a: today's front page and profile, with no trace of the new", [old.front.status, old.profile.status]);
-    const gone = ["/for-produsenter", "/for-produsenter/eksempel", "/for-produsenter/navn.json", `/bankpaa/${built.version}/css/forside.css`, `/bankpaa/${built.version}/film/ol-b.mp4`];
+    ok(old.front.status === 200 && old.profile.status === 200 && !/bankpaa|bp-data/.test(old.front.body + old.profile.body + old.sitemap.body), "b1a: off is as unset: today's front page and profile, with no trace of the new", [old.front.status, old.profile.status]);
+    const gone = ["/for-produsenter", "/for-produsenter/eksempel", "/for-produsenter/navn.json", `/bankpaa/${built.version}/css/forside.css`, `/bankpaa/${built.version}/film/ol-h.mp4`];
     for (const p of gone) ok((await ask(p)).status === 404, `b1b: ${p} is a 404`);
     filer.__setBankpaaDirForTesting(empty);
     switches("1");
@@ -218,6 +226,8 @@ export async function runOpplevagentBankpaaTests(opts: { log?: boolean } = {}): 
     ok(/<form class="sok" action="\/sok" method="get"/.test(front.body) && front.body.includes('name="q"'), "b3b: the search works as a form");
     ok(Object.values(T.HANDVERK).every((h) => h.trinn.every(([t, x]) => text(front.body).includes(`<h3>${esc(t)}</h3><p>${esc(x)}</p>`))), "b3c: every step of the craft is there");
     ok(front.body.includes('href="/kategori/natur"') && front.body.includes('id="kategorier"'), "b3d: the way to the other experiences");
+    for (const href of ["/kategori/gardssalg", "/reise", "/opplevelser", "/guide-opplevelser-mcp", "https://chatgpt.com/", "https://rettfrabonden.com", "https://finn-tannlege.com", "/kommune/"]) ok(old.front.body.includes(`href="${href}`) && text(front.body).includes(`href="${href}`), `b3d: the link to ${href} is kept`);
+    ok(/<a [^>]*id="sokalt" href="\/sok"/.test(front.body), "b3d: a search that finds no producer leads on to all the experiences");
     ok((front.body.match(/data-tar="1"/g) ?? []).length === 1 && front.body.includes(esc(T.FORSIDE.tarImot)), "b3e: the one who takes requests is marked");
     const maker = await ask("/for-produsenter");
     ok(maker.status === 200 && maker.headers["cache-control"] === "public, max-age=300" && T.PRODUSENT.sporsmal.every(([q]) => text(maker.body).includes(esc(q))), "b3f: the producers' page has its questions and answers");
@@ -254,6 +264,17 @@ export async function runOpplevagentBankpaaTests(opts: { log?: boolean } = {}): 
     ok(ajar.length === 20 && ajar.every((f) => /^\dt?\.webp$/.test(f)), "b5b: behind a producer's door in the list there is an empty room, no equipment", ajar.filter((f) => !/^\dt?\.webp$/.test(f)));
     ok(!/Hemmelig|Fjordgin/.test(other.body.slice(other.body.indexOf("</head>"))) && other.body.includes(esc(T.PROFIL.produkter).split("{")[0]), "b5c: the profile lists no products, and points to the producer's own site");
     ok(/noindex/.test(String(own.headers["x-robots-tag"])) && /<meta name="robots" content="noindex/.test(own.body), "b5d: the example is not indexed");
+    // What a reader sees without a script: nothing that is hidden, no dialog.
+    const inView = (h: string) => h.replace(/<(\w+)[^>]*\shidden[\s>][\s\S]*?<\/\1>/g, "").replace(/<(script|style|dialog|noscript)[\s\S]*?<\/\1>/g, "").replace(/<[^>]+>/g, " ");
+    setEnv(FILM, null);
+    const [makerBare, frontBare] = [await ask("/for-produsenter"), await ask("/")];
+    setEnv(FILM, "1");
+    const said: Array<[{ body: string }, string]> = [[makerBare, T.PRODUSENT.eksT], [makerBare, T.PRODUSENT.eksempelLapp], [frontBare, T.FORSIDE.dorerLaget], [frontBare, T.FORSIDE.handverkIngress], [own, T.EKSEMPEL.eget.merke], [other, T.PROFIL.bilde]];
+    ok(said.every(([r, t]) => /laget på datamaskin/.test(t) && inView(r.body).includes(esc(t))), "b5g: how the pictures are made is said in plain sight, without a script, a search or the films", said.filter(([r, t]) => !inView(r.body).includes(esc(t))).map(([, t]) => t));
+    for (const [name, r] of [["profile that takes requests", profile], ["profile that does not", other]] as const) {
+      const words = inView(r.body.slice(r.body.indexOf("<body"))).toLowerCase();
+      ok(FORBUDT.every((f) => !f.test(words)), `b5f: the ${name} keeps to the words of the rules`, FORBUDT.map((f) => f.exec(words)).filter(Boolean).map((m) => words.slice(m!.index - 40, m!.index + 40)));
+    }
     const invented = await Promise.all(["ol", "destillat", "sider"].map((k) => ask(`/for-produsenter/eksempel?type=${k}`)));
     ok(invented.every((r) => r.body.includes(esc(T.EKSEMPEL.merke)) && !r.body.includes("/produsent/") && !/Åpen Dør|Kobberkjelen|Honninghuset|Frukthagen Sideri/.test(r.body)), "b5e: the invented places say so, and name nobody");
 
@@ -268,11 +289,12 @@ export async function runOpplevagentBankpaaTests(opts: { log?: boolean } = {}): 
       ok(lost.length === 0 && !/url\(["']?(?:https?:)?\/\//.test(css), `b6b: every file css/${page}.css points at is packed, and none is elsewhere`, lost);
     }
     const films = Object.entries(built.files).filter(([n]) => n.startsWith("film/") && n.endsWith(".mp4"));
-    ok(films.length === 6 && films.every(([, f]) => f.bytes <= 8e6), "b6c: six films of no more than 8 MB", films.map(([n, f]) => [n, f.bytes]));
+    ok(["ol", "destillat", "sider"].every((k) => Object.hasOwn(built.files, `film/${k}-h.mp4`)) && films.every(([, f]) => f.bytes <= 8e6), "b6c: three upright films, and none of more than 8 MB", films.map(([n, f]) => [n, f.bytes]));
     ok(pages.every((r) => !/<(?:video|source)[^>]*\bfilm\//.test(r.body) && !/preload="(?:auto|metadata)"/.test(r.body)), "b6d: no page fetches a film by itself");
     ok(maker.body.includes(esc(T.PRODUSENT.filmH2)) && front.body.includes("data-film="), "b6e: the films are offered");
+    ok(["ol", "destillat", "sider"].every((k) => new RegExp(`data-film="${k}" data-bred`).test(front.body) === Object.hasOwn(built.files, `film/${k}-b.mp4`)), "b6e: a wide film is asked for only where there is one");
     setEnv(FILM, null);
-    ok(!(await ask("/")).body.includes("data-film=") && !(await ask("/for-produsenter")).body.includes(esc(T.PRODUSENT.filmH2)) && (await ask(`/bankpaa/${built.version}/film/ol-b.mp4`)).status === 404, "b6f: with their own switch off they are not there");
+    ok(!(await ask("/")).body.includes("data-film=") && !(await ask("/for-produsenter")).body.includes(esc(T.PRODUSENT.filmH2)) && (await ask(`/bankpaa/${built.version}/film/ol-h.mp4`)).status === 404, "b6f: with their own switch off they are not there");
     setEnv(FILM, "1");
     const scripts = (h: string) => h.match(/<script[\s\S]*?<\/script>/g) ?? [];
     const known = new Set([old.front, old.profile, old.other].flatMap((r) => scripts(r.body)));
@@ -337,6 +359,8 @@ export async function runOpplevagentBankpaaTests(opts: { log?: boolean } = {}): 
     fs.rmSync(folder, { recursive: true, force: true });
     dbFactory.__resetDbFactoryForTesting();
     for (const k of ENV_KEYS) setEnv(k, prevEnv[k] ?? null);
+    forget();
+    for (const [k, m] of loaded) require.cache[k] = m;
   }
   return { passed, failed, failures };
 }

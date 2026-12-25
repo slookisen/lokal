@@ -2907,7 +2907,9 @@ ${oaSiteFooter({ lang })}
       kategorier: usingFallbackCats ? [] : catSource.map((c) => ({ href: `/kategori/${encodeURIComponent(c.category)}`, navn: catLabel(c.category), antall: c.count })),
       fylker: fylkerForGrid.map((f) => ({ href: `/fylke/${encodeURIComponent(f.fylke)}`, navn: f.fylke, antall: f.count })),
       sporsmal: oaFrontFaqHtml,
-      aiLenke: "/guide-opplevelser-mcp",
+      steder: kommunerForChips.map((k) => ({ href: `/kommune/${encodeURIComponent(k.kommune)}`, navn: k.kommune, antall: k.count })),
+      aiLenke: OA_GUIDE_PATH,
+      chatgptLenke: OPPLEVAGENT_CHATGPT_APP_URL,
     }));
     if (ny) return void res.send(ny);
   }
@@ -7035,9 +7037,6 @@ router.get(
     const ogImageAlt = `${provider.navn} — Gårdssalg og smaking | Opplevagent`;
 
     // The pieces both the page below and the one in the look of «Bank på» are made of.
-    const brodsmuler = `<nav class="breadcrumb" aria-label="${L.crumbsGs}">
-    <a href="${localizedPath("/", uiLang) || "/"}">${L.home}</a> · <a href="/kategori/gardssalg">${L.gsCrumb}</a> · ${escapeHtml(provider.navn)}
-  </nav>`;
     const eierKort = hasBadge ? `<div class="aside-card">
         <h2 style="display:flex;align-items:center;gap:6px"><span style="color:#0f5a50">&#10003;</span> Bekreftet av eier</h2>
         ${isClaimed
@@ -7056,7 +7055,6 @@ router.get(
         <a href="${escapeHtml(badgeProfileHref)}" target="_blank" rel="noopener"><img src="/badge/opplevagent.svg" width="180" height="40" alt="Finn oss på Opplevagent"></a>
         <textarea readonly aria-label="HTML-kode for Opplevagent-badgen" style="width:100%;margin-top:10px;font-family:monospace;font-size:.78rem;padding:8px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--canvas-2);color:var(--ink-soft);resize:vertical" rows="3" onclick="this.select()">${escapeHtml(badgeEmbedSnippet)}</textarea>
       </div>`;
-    const juridiskNote = "Vi formidler besøket og smakingen hos produsenten. Selve salget skjer hos produsenten, som har egen kommunal bevilling.";
     const ownerCtaSwapScript = `<script>
 (function () {
   // dev-request 2026-08-06-eier-ser-reserver-knapp-paa-egen-profil: swap
@@ -7173,7 +7171,9 @@ ${switcherOn ? oaSiteNav({ active: "gardssalg", lang, path: noPath, switcher: tr
   </div>
 </header>
 <main id="main" class="container">
-  ${brodsmuler}
+  <nav class="breadcrumb" aria-label="${L.crumbsGs}">
+    <a href="${localizedPath("/", uiLang) || "/"}">${L.home}</a> · <a href="/kategori/gardssalg">${L.gsCrumb}</a> · ${escapeHtml(provider.navn)}
+  </nav>
   ${aiDeliveriesTileFor("experiences", String(provider.id))}
   ${aiClicksTileFor("experiences", String(provider.id))}
   <div class="produsent-layout">
@@ -7211,7 +7211,7 @@ ${switcherOn ? oaSiteNav({ active: "gardssalg", lang, path: noPath, switcher: tr
       ${lenkTilOssKort}
     </aside>
   </div>
-  <p class="legal-note" style="font-size:.78rem;color:#7a7163;margin-top:24px;padding-top:16px;border-top:1px solid #e4ded0">${juridiskNote}</p>
+  <p class="legal-note" style="font-size:.78rem;color:#7a7163;margin-top:24px;padding-top:16px;border-top:1px solid #e4ded0">Vi formidler besøket og smakingen hos produsenten. Selve salget skjer hos produsenten, som har egen kommunal bevilling.</p>
 ${emailView === null ? "" : emailTrapLinkFor("experiences")}</main>
 ${switcherOn ? oaSiteFooter({ lang }) : oaSiteFooter({})}
 ${ownerCtaSwapScript}
@@ -7226,12 +7226,11 @@ ${ownerCtaSwapScript}
       const label = gardssalgCardTitleAndSted(provider);
       ny = medNyKropp(html, `${profilHode()}${lat !== null && lon !== null ? `\n<style>${MINI_MAP_CSS}</style>` : ""}`, profilKropp({
         slug, id: String(provider.id), navn: label.title || provider.navn, sted: sted || "", type: dorType ? BANKPAA_STEDSTYPE[dorType] : "",
-        brodsmuler,
         tall: aiDeliveriesTileFor("experiences", String(provider.id)) + aiClicksTileFor("experiences", String(provider.id)),
         omTittel: L.gsAbout, om: aboutBody, besokTittel: L.gsVisit, besok: visitBody, praktiskTittel: L.gsPractical,
         fakta: facts, klikkskript: gsId ? profileClickBeaconScript() : "",
         kontaktTittel: L.gsContact, kontakt: pausedContactHtml, stedTittel: L.place, kart: mapBlock,
-        eier: eierKort, lenkTilOss: lenkTilOssKort, juridisk: juridiskNote,
+        eier: eierKort, lenkTilOss: lenkTilOssKort,
         slutt: emailView === null ? "" : emailTrapLinkFor("experiences"),
         nettside: gsSiteHref || null, harProdukter: productList.length > 0,
         tar, pause: !bookingPaused && !tar, harEier: isClaimed, bookHref, forsteTid: defaultBookingSlotAtDatetimeLocal(),

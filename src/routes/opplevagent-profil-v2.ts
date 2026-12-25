@@ -10,12 +10,13 @@
  *
  * What is different on purpose, by the owner's rules for a catalogue that names
  * makers of alcohol: the list of products is not shown, only a link to the
- * producer's own site; and the picture is a closed door with the name on the
+ * producer's own site; «smaking» is not used about a visit; and the picture is a closed door with the name on the
  * beam over it, marked as made on a computer, never equipment next to a real
  * name.
  *
- * The request form posts to the same endpoint as /kategori/gardssalg/book/…,
- * which stays as the way without a script.
+ * The request form posts to /kategori/gardssalg/book/<slug> as today's form
+ * does. With a script it is sent to /api/opplevelser/book instead, so the guest
+ * stays on the page; both end in the same request with the same rules.
  */
 import { GUEST_TOKEN_PARAM } from "../services/gardssalg-attendance-guard";
 import {
@@ -31,7 +32,6 @@ export interface ProfilDeler {
   /** «Bryggeri»; "" when the kind is not known. */
   type: string;
   /** Finished HTML from today's page. */
-  brodsmuler: string;
   tall: string;
   omTittel: string;
   om: string;
@@ -47,7 +47,6 @@ export interface ProfilDeler {
   kart: string;
   eier: string;
   lenkTilOss: string;
-  juridisk: string;
   slutt: string;
   /** The producer's own site through today's counting link; null when there is none. */
   nettside: string | null;
@@ -89,17 +88,17 @@ export function profilKropp(p: ProfilDeler): string {
 <section class="sted eget"><div class="scene"><div class="lerret">${bilde("bjelke", T.altBjelke, 'fetchpriority="high" width="1920" height="1080"')}<output class="skilt" aria-hidden="true" id="skilt"><span>${esc(p.navn)}</span></output></div></div>
 <div class="ord"><div class="ramme"><h1>${esc(p.navn)}</h1>${under ? `<p class="under">${under}</p>` : ""}<p class="stat${p.tar ? " tar" : ""}">${esc(status)}</p><div class="rad"><a class="knapp" href="#bank">${esc(p.tar ? T.sporBesok : T.taKontakt)}</a></div><p class="bilde">${esc(T.bilde)}</p></div></div></section>
 <section class="lys kropp" id="om"><div class="ramme"><div class="tekst">
-${p.brodsmuler}
+<nav class="breadcrumb" aria-label="${esc(T.brodsmuler)}"><a href="/">${esc(T.forsiden)}</a> · <a href="/kategori/gardssalg">${esc(T.gardssalg)}</a> · ${esc(p.navn)}</nav>
 <h2>${p.omTittel}</h2><div class="om">${p.om}${products}</div>
 <h2>${p.besokTittel}</h2><div class="om">${p.besok}</div>
-<h2>${p.praktiskTittel}</h2>${p.fakta.length ? `<dl class="fakta">${p.fakta.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${v}</dd></div>`).join("")}</dl>` : ""}${p.klikkskript}
+${p.fakta.length ? `<h2>${p.praktiskTittel}</h2><dl class="fakta">${p.fakta.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${v}</dd></div>`).join("")}</dl>` : ""}${p.klikkskript}
 <div class="gml">${p.tall}</div></div>
 <div class="side"><div class="bank" id="bank" data-t="skjema"><div class="dor" aria-hidden="true">${ettBilde("bryter-av", "")}</div>
 ${p.tar ? skjema(p) : `<div class="kontakt-na"><h2>${p.kontaktTittel}</h2><p class="inn">${esc(status)}${claim}</p>${p.kontakt}</div>`}
 <a id="reserve-owner-cta" class="knapp eierknapp" hidden></a></div></div>
 <div class="rest"><div class="gml kart"><h2>${p.stedTittel}</h2>${p.kart}</div>
 <div class="gml to">${p.eier}${p.lenkTilOss}</div></div></div>
-<div class="ramme"><p class="smaa juridisk">${p.juridisk}</p></div>${p.slutt}</section>
+<div class="ramme"><p class="smaa juridisk">${esc(T.juridisk)}</p></div>${p.slutt}</section>
 </main></div>${bunn()}
 ${skript("profil", { ord: PROFIL_SKRIPT, bekreft: `${p.bookHref}/confirm/`, nokkel: GUEST_TOKEN_PARAM })}`;
 }

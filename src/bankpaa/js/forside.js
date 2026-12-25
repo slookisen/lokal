@@ -1,5 +1,5 @@
 // Opplevagent's front page: the door to knock on, the craft step by step, and the street of doors.
-import { $, $$, bank, fil, fyll, glatt, klipp, retning, rolig, side, siden, slag, spar } from "./felles.js";
+import { $, $$, bank, fil, fyll, glatt, klipp, retning, rolig, side, siden, slag, spar, stopper, stoppet, vises } from "./felles.js";
 
 document.documentElement.classList.add("js");
 
@@ -161,16 +161,27 @@ function vis(r, n) {
     r.room.classList.add("gaar");
   });
   clearTimeout(r.timer);
-  const src = rolig || spar ? "" : klipp(`bit/${name}-${retning()}`);
+  const src = rolig || spar || stoppet() ? "" : klipp(`bit/${name}-${retning()}`);
   if (!src) return;
   r.timer = setTimeout(() => {
     if (r.shown !== name) return;
     r.video.loop = !STILL_AT_END.has(name);
     r.video.src = src;
-    r.video.play().then(() => { if (r.shown === name) r.video.classList.add("paa"); }).catch(() => {});
+    vises(r.video).then(() => { if (r.shown === name && !stoppet()) r.video.classList.add("paa"); }).catch(() => {});
   }, 420);
 }
 for (const r of runs) {
+  if (!rolig && !spar && r.steps.some((s) => klipp(`bit/${s.dataset.f}-${retning()}`))) {
+    stopper($(".stopp", r.el), () => {
+      clearTimeout(r.timer);
+      if (stoppet()) r.video.pause();
+      else if (r.video.classList.contains("paa")) r.video.play().catch(() => {});
+      else {
+        r.shown = "";
+        folg();
+      }
+    });
+  }
   r.buttons.forEach((b, n) => {
     b.onclick = () => {
       const step = r.steps[n];
@@ -194,6 +205,7 @@ function folg() {
   }
   r.buttons.forEach((b, i) => b.style.setProperty("--p", Math.max(0, Math.min(1, passed - i)).toFixed(3)));
   if (box.top < innerHeight * .8) vis(r, n);
+  if (r.video.paused && !r.video.ended && !stoppet() && r.video.classList.contains("paa")) r.video.play().catch(() => {}); // back from below
 }
 let frame = 0;
 addEventListener("scroll", () => {
@@ -215,6 +227,7 @@ const doors = $$("li", list);
 const status = $("#status");
 const more = $("#flere");
 const all = $("#alle");
+const elsewhere = $("#sokalt"); // the search among everything, not only those who make something to drink
 const find = $("#finn");
 const filter = $(".filter");
 const kinds = $$("[data-t]", filter);
@@ -279,6 +292,8 @@ function filtrer(fresh = true) {
   for (const d of hits.slice(0, room)) d.hidden = false;
   more.hidden = hits.length <= room;
   all.hidden = hits.length > 0;
+  elsewhere.hidden = hits.length > 0 || !words.length;
+  elsewhere.href = `/sok?q=${encodeURIComponent(find.value.trim())}`;
   const count = hits.length === 1 ? O.ett : fyll(O.flere, { antall: hits.length });
   if (!hits.length) status.textContent = O.ingen;
   else if (here) status.textContent = [count, O.naermestForst, unplaced ? fyll(O.uten, { antall: unplaced }) : ""].filter(Boolean).join(" ");

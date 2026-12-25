@@ -89,6 +89,31 @@ export function skilter(...signs) {
   addEventListener("resize", all);
 }
 
+/** Plays, and is there to be shown once a picture has been drawn: before that a slow phone shows black. */
+export const vises = (video) => video.play().then(() => new Promise((there) => {
+  if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(() => there());
+  else there();
+}));
+
+/* ---------- moving pictures that start by themselves can be stopped ---------- */
+let stopped = false;
+const stoppers = [];
+export const stoppet = () => stopped;
+export function stopper(button, change) {
+  stoppers.push(button);
+  button.hidden = false;
+  button.onclick = () => {
+    stopped = !stopped;
+    for (const b of stoppers) {
+      const { andre } = b.dataset;
+      b.dataset.andre = b.getAttribute("aria-label");
+      b.setAttribute("aria-label", andre);
+      b.classList.toggle("av", stopped);
+    }
+    change();
+  };
+}
+
 /* ---------- the menu on a phone: closes with Escape, a press outside, or a choice ---------- */
 const menu = $(".topp details");
 if (menu) {
@@ -109,7 +134,7 @@ if (film) {
   document.addEventListener("click", (e) => {
     const b = e.target.closest("[data-film]");
     if (!b) return;
-    const file = fil(`film/${b.dataset.film}-${retning()}`);
+    const file = fil(`film/${b.dataset.film}-${"bred" in b.dataset ? retning() : "h"}`);
     video.src = `${file}.mp4`;
     video.poster = `${file}.jpg`;
     $("span", film).textContent = b.dataset.tittel;

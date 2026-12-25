@@ -74,16 +74,20 @@ export function topp(side: Side): string {
 
 const li = (href: string, text: string): string => `<li><a href="${href}">${esc(text)}</a></li>`;
 
-/** The footer keeps every address today's footer has, so nothing loses its link. */
+/** The footer has every address today's footer has, and the two other sites the front page names. */
 export function bunn(): string {
   return `<footer class="bunn"><div class="ramme">
 <div>${MERKE}<p class="om">${esc(FELLES.bunnOm)}</p><p class="firma">${companyFooterLineHtml("nb", { contactHref: "/kontakt" })}</p>
+<p class="firma">${fillHtml(FELLES.sostre, { a: `<a href="https://rettfrabonden.com">rettfrabonden.com</a>`, b: `<a href="https://finn-tannlege.com">finn-tannlege.com</a>` })}</p>
 <p class="firma"><span>© ${new Date().getFullYear()} Opplevagent</span> <a href="/personvern">${esc(FELLES.personvern)}</a> <a href="/vilkar">${esc(FELLES.vilkar)}</a></p></div>
 <div><h2>${esc(FELLES.bunnBesok)}</h2><ul>${li(isOpplevagentForsideV3Enabled() ? "/#dorer" : "/kategori/gardssalg", FELLES.finnDor)}${li("/opplevelser", FELLES.alleOpplevelser)}${li("/#kategorier", FELLES.kategorier)}${isProdusentloftetEnabled() ? li(SLIK_RANGERER_VI_PATH, FELLES.slikRangererVi) : ""}${li("/kontakt", FELLES.kontaktOss)}</ul></div>
 <div><h2>${esc(FELLES.bunnTilby)}</h2><ul>${isOpplevagentForProdusenterEnabled() ? li(FOR_PRODUSENTER_PATH, FELLES.forProdusenter) : ""}${li("/for-tilbydere", FELLES.forTilbydere)}${li("/for-tilbydere/finn", FELLES.finnBedriften)}${li("/slik-fungerer-det", FELLES.slikFungererDet)}</ul></div>
 <div><h2>${esc(FELLES.bunnAi)}</h2><ul class="kode">${["/llms.txt", "/.well-known/agent-card.json", "/mcp", "/openapi.json", "/api/opplevelser/discover"].map((p) => `<li><a href="${p}">${p.replace(/^\/(?:\.well-known\/)?/, "")}</a></li>`).join("")}</ul></div>
 </div></footer>${isBankpaaPreview() ? `<p class="forhand">${esc(FELLES.forhandsvisning)} <a href="${PREVIEW_END_PATH}">${esc(FELLES.avslutt)}</a></p>` : ""}`;
 }
+
+/** Moving pictures start by themselves, so there is a button that stops them. Its script shows it when there is something to stop. */
+export const stoppknapp = (): string => `<button class="stopp" type="button" hidden aria-label="${esc(FELLES.stopp)}" data-andre="${esc(FELLES.start)}"></button>`;
 
 export type Drikk = keyof typeof HANDVERK;
 /** The pictures of each step, the door in front of it, the light behind the door and the length of the film in seconds. */
@@ -94,13 +98,13 @@ export const HANDVERK_BILDER: Record<Drikk, { steg: readonly string[]; dor: numb
 };
 export const DRIKKER = Object.keys(HANDVERK) as Drikk[];
 
-/** Is there a film to show here? Its file is a 404 while the switch is off. */
+/** Is there a film to show here? Its file is a 404 while the switch is off. The upright film is enough. */
 export function harFilm(k: Drikk): boolean {
-  return isOpplevagentHandverksfilmEnabled() && hasBankpaaFile(`film/${k}-b.mp4`) && hasBankpaaFile(`film/${k}-h.mp4`);
+  return isOpplevagentHandverksfilmEnabled() && hasBankpaaFile(`film/${k}-h.mp4`);
 }
 
-/** The attributes of a button that opens a film (js/lyd.js, filmvindu). */
-export const filmknapp = (k: Drikk): string => `data-film="${k}" data-tittel="${esc(HANDVERK[k].film)}"`;
+/** The attributes of a button that opens a film (js/felles.js). `data-bred`: there is a wide one too. */
+export const filmknapp = (k: Drikk): string => `data-film="${k}"${hasBankpaaFile(`film/${k}-b.mp4`) ? " data-bred" : ""} data-tittel="${esc(HANDVERK[k].film)}"`;
 
 export const filmvindu = (): string =>
   DRIKKER.some(harFilm)

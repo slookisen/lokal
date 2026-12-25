@@ -705,6 +705,7 @@ export const RANKING_CODE_DOCUMENTED = {
     "services/gardssalg-booking-resolve.ts",
     "services/knowledge-service.ts",
     "services/marketplace-registry.ts",
+    "services/opplevagent-dorer.ts",
     "services/rfb-kart.ts",
     "services/rfb-samtale.ts",
     "services/rfb-sok-search.ts",

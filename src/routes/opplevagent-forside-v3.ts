@@ -14,7 +14,7 @@
  */
 import type { Dor, DorType } from "../services/opplevagent-dorer";
 import {
-  DRIKKER, HANDVERK_BILDER, type Drikk, bilde, bunn, esc, ettBilde, fil, fill, filmknapp, filmvindu, harFilm, hodeFiler, num, produsentPath, produsentsiden, skript, topp,
+  DRIKKER, HANDVERK_BILDER, type Drikk, bilde, bunn, esc, ettBilde, fil, fill, filmknapp, filmvindu, harFilm, hodeFiler, num, produsentPath, produsentsiden, skript, stoppknapp, topp,
 } from "./opplevagent-bankpaa-grunn";
 import { FORSIDE as T, FORSIDE_SKRIPT, HANDVERK, STEDSTYPE } from "./opplevagent-bankpaa-tekster";
 
@@ -22,12 +22,15 @@ export interface ForsideData {
   dorer: readonly Dor[];
   opplevelser: number;
   kommuner: number;
-  /** Categories and counties with their addresses, for the links under the doors. */
+  /** Categories, counties and municipalities with their addresses, for the links under the doors. */
   kategorier: ReadonlyArray<{ href: string; navn: string; antall: number }>;
   fylker: ReadonlyArray<{ href: string; navn: string; antall: number }>;
+  /** The municipalities with the most, as on today's page. */
+  steder: ReadonlyArray<{ href: string; navn: string; antall: number }>;
   /** «Spørsmål og svar» from FOR_TILBYDERE_FAQ_ENABLED; "" while it is off. */
   sporsmal: string;
   aiLenke: string;
+  chatgptLenke: string;
 }
 
 /** Wine, fruit wine and mead share a button. */
@@ -45,7 +48,7 @@ function lop(k: Drikk, first: boolean): string {
   const { film, trinn } = HANDVERK[k];
   const next = `<div class="videre"><a class="knapp" href="#handverket" data-velg="${NESTE[k]}">${esc(fill(T.nesteDor, { navn: HANDVERK[NESTE[k]].navn }))}</a></div>`;
   return `<div class="lop" id="lop-${k}" role="tabpanel" aria-labelledby="fane-${k}" data-lop="${k}" style="--n:${trinn.length}"${first ? "" : " hidden"}>
-<p class="vh" role="status"></p><div class="visning"><div class="rom" aria-hidden="true">${bilde(steg[0], "", 'loading="lazy" width="1600" height="900"')}<video muted loop playsinline preload="none" tabindex="-1"></video></div>
+<p class="vh" role="status"></p><div class="visning"><div class="rom" aria-hidden="true">${bilde(steg[0], "", 'loading="lazy" width="1600" height="900"')}<video muted loop playsinline preload="none" tabindex="-1"></video></div>${stoppknapp()}
 <ol class="trinn">${trinn.map(([t, x], n) => `<li data-f="${steg[n]}"${n ? "" : ' class="na"'}><h3>${esc(t)}</h3><p>${esc(x)}</p>${n === trinn.length - 1 ? next : ""}</li>`).join("")}</ol>
 ${harFilm(k) ? `<button class="knapp hele" type="button" ${filmknapp(k)}>${esc(T.seFilmen)} <span>${esc(fill(T.sek, { sek }))}</span></button>` : ""}
 <div class="steg" role="group" aria-label="${esc(fill(T.stegene, { film }))}">${trinn.map(([t], n) => `<button type="button" data-i="${n}"${n ? "" : ' aria-current="step"'}><span>${esc(t)}</span></button>`).join("")}</div></div><div class="rulle"></div></div>`;
@@ -73,12 +76,12 @@ export function forsideKropp(d: ForsideData): string {
 <div class="filter js-bare" role="group" aria-label="${esc(T.velgBlant)}"><label class="vh" for="finn">${esc(T.stedEllerNavn)}</label><input type="search" id="finn" placeholder="${esc(T.proveSted)}" autocomplete="off">
 <button type="button" data-t="" aria-pressed="true">${esc(T.alle)} <span>${total}</span></button>${filter("b", T.bryggeri)}${filter("s", T.sideri)}${filter("d", T.destilleri)}${filter("f", T.vinOgMjod)}${some ? `<button type="button" id="tar" aria-pressed="false">${esc(T.tarImot)}</button>` : ""}<button type="button" id="naer">${esc(T.naermest)}</button></div>
 <p class="status" role="status" id="status" tabindex="-1">${esc(T.sortert)}</p></div>
-<ul class="dorer" id="liste">${d.dorer.map(dor).join("")}</ul><div class="flere"><button class="knapp" type="button" id="flere" hidden>${esc(T.visFlere)}</button><button class="knapp" type="button" id="alle" hidden>${esc(T.visAlle)}</button><p>${esc(T.dorerLaget)}</p></div></section>
-<section class="annet" id="kategorier"><div class="ramme andre"><p class="ingress">${esc(fill(T.annet, { antall: num(d.opplevelser), kommuner: num(d.kommuner) }))}</p><a class="knapp stille" href="/opplevelser">${esc(T.seAlle)}</a></div>
-${d.kategorier.length || d.fylker.length ? `<div class="ramme veier">${d.kategorier.length ? `<div><h3>${esc(T.etterKategori)}</h3>${lenker(d.kategorier)}</div>` : ""}${d.fylker.length ? `<div id="fylker"><h3>${esc(T.etterFylke)}</h3>${lenker(d.fylker)}</div>` : ""}</div>` : ""}</section>
+<ul class="dorer" id="liste">${d.dorer.map(dor).join("")}</ul><div class="flere"><button class="knapp" type="button" id="flere" hidden>${esc(T.visFlere)}</button><button class="knapp" type="button" id="alle" hidden>${esc(T.visAlle)}</button><a class="knapp stille" id="sokalt" href="/sok" hidden>${esc(T.sokAlt)}</a><a class="tekstlenke" href="/kategori/gardssalg">${esc(T.paKart)}</a><p>${esc(T.dorerLaget)}</p></div></section>
+<section class="annet" id="kategorier"><div class="ramme andre"><p class="ingress">${esc(fill(T.annet, { antall: num(d.opplevelser), kommuner: num(d.kommuner) }))}</p><div class="rad"><a class="knapp stille" href="/opplevelser">${esc(T.seAlle)}</a><a class="knapp stille" href="/reise">${esc(T.langsRuten)}</a></div></div>
+${d.kategorier.length || d.fylker.length || d.steder.length ? `<div class="ramme veier">${d.kategorier.length ? `<div><h3>${esc(T.etterKategori)}</h3>${lenker(d.kategorier)}</div>` : ""}${d.fylker.length ? `<div id="fylker"><h3>${esc(T.etterFylke)}</h3>${lenker(d.fylker)}</div>` : ""}${d.steder.length ? `<div><h3>${esc(T.etterKommune)}</h3>${lenker(d.steder)}</div>` : ""}</div>` : ""}</section>
 <section class="lys slik" id="slik"><div class="ramme" id="slik-funker-det"><h2>${esc(T.slikH2)}</h2><ol><li>${ettBilde("steg-gata", T.slik1alt)}<h3>${esc(T.slik1)}</h3><p>${esc(T.slik1t)}</p></li><li>${ettBilde("steg-ring", T.slik2alt)}<h3>${esc(T.slik2)}</h3><p>${esc(some ? T.slik2noen : T.slik2ingen)}</p></li><li>${ettBilde("steg-svar", T.slik3alt)}<h3>${esc(T.slik3)}</h3><p>${esc(T.slik3t)}</p></li></ol>
 <div class="regel"><p>${esc(T.regel1)}</p><p>${esc(T.regel2)}</p><p>${esc(T.regel3)}</p></div></div></section>
-<section class="lys assistent"><div class="ramme"><div><h2>${esc(T.aiH2)}</h2><p class="ingress">${esc(T.aiIngress)}</p><p class="under"><a class="tekstlenke" href="${esc(d.aiLenke)}">${esc(T.aiLenke)}</a></p></div>
+<section class="lys assistent"><div class="ramme"><div><h2>${esc(T.aiH2)}</h2><p class="ingress">${esc(T.aiIngress)}</p><p class="under"><a class="tekstlenke" href="${esc(d.chatgptLenke)}" target="_blank" rel="noopener">${esc(T.chatgpt)}</a> <a class="tekstlenke" href="${esc(d.aiLenke)}">${esc(T.aiLenke)}</a></p></div>
 <div class="samtale"><p class="til">${esc(T.aiEksempel)}</p><q>${esc(T.aiSpor)}</q><ol><li>${esc(T.ai1)}</li><li>${esc(T.ai2)}</li><li>${esc(T.ai3)}</li></ol></div></div></section>
 <section class="handverk" id="handverket"><div class="ramme velg"><div><h2>${esc(T.handverkH2)}</h2><p class="ingress dempet">${esc(T.handverkIngress)}</p></div>
 <div class="faner" role="tablist" aria-label="${esc(T.velgHandverk)}">${DRIKKER.map((k, i) => `<button class="fane" role="tab" id="fane-${k}" aria-controls="lop-${k}" aria-selected="${i === 0}"${i ? ' tabindex="-1"' : ""}><span class="d"><img src="${fil(`dorer/${HANDVERK_BILDER[k].dor}.webp`)}" alt="" loading="lazy"><img src="${fil(`dorer/${HANDVERK_BILDER[k].dor}${HANDVERK_BILDER[k].bak}.webp`)}" alt="" loading="lazy"></span><b>${esc(HANDVERK[k].navn)}</b><i></i></button>`).join("")}</div></div>

@@ -15,7 +15,7 @@
  * other name there.
  */
 import {
-  DRIKKER, EKSEMPEL_PATH, HANDVERK_BILDER, KONTAKT_EPOST, type Drikk, bilde, brev, bunn, eierPath, esc, ettBilde, fill, fillHtml, filmknapp, filmvindu, harFilm, hodeFiler, mailto, num, produsentsiden, skript, topp,
+  DRIKKER, EKSEMPEL_PATH, HANDVERK_BILDER, KONTAKT_EPOST, type Drikk, bilde, brev, bunn, eierPath, esc, ettBilde, fill, fillHtml, filmknapp, filmvindu, harFilm, hodeFiler, mailto, num, produsentsiden, skript, stoppknapp, topp,
 } from "./opplevagent-bankpaa-grunn";
 import { EKSEMPEL as E, EKSEMPEL_SKRIPT, HANDVERK, PRODUSENT as T, PRODUSENT_SKRIPT } from "./opplevagent-bankpaa-tekster";
 
@@ -41,12 +41,12 @@ export function produsenterKropp(d: ProdusenterData): string {
 <div class="ord"><div class="ramme"><div class="a"><h1>${esc(T.h1)}</h1><p class="ingress">${lede}</p><div class="rad"><a class="knapp" href="#navn">${esc(T.finnBedriften)}</a><a class="knapp stille" href="#eksempel">${esc(T.seEksempel)}</a></div></div>
 <div class="b">${brev(T.brevTil)}</div>
 <div class="c"><p class="h" id="utfall" tabindex="-1"></p><p class="ingress" id="utfall-t"></p><div class="rad"><a class="knapp" href="#navn">${esc(T.finnBedriften)}</a><button class="knapp stille" id="igjen" type="button">${esc(T.svarIgjen)}</button></div></div></div></div></section>
-<section class="navn" id="navn"><div class="vegg"><div class="bjelke">${bilde("bjelke", T.altBjelke, 'loading="lazy" width="1920" height="1080"')}<output class="skilt" aria-hidden="true" id="skilt"><span>${esc(T.navnetDitt)}</span></output></div><p class="lapp" id="lapp1" hidden>${esc(T.eksempelLapp)}</p></div>
+<section class="navn" id="navn"><div class="vegg"><div class="bjelke">${bilde("bjelke", T.altBjelke, 'loading="lazy" width="1920" height="1080"')}<output class="skilt" aria-hidden="true" id="skilt"><span>${esc(T.navnetDitt)}</span></output></div><p class="lapp">${esc(T.eksempelLapp)}</p></div>
 <div class="ramme skjema"><h2>${esc(T.navnH2)}</h2><form class="felt" id="navneskjema" action="/for-tilbydere/finn" method="get"><label class="vh" for="bedrift">${esc(T.navnFelt)}</label><input id="bedrift" name="q" list="bedrifter" autocomplete="off" maxlength="80" placeholder="${esc(T.navnFelt)}"><datalist id="bedrifter"></datalist><button class="knapp">${esc(T.sok)}</button></form><div class="treff" id="treff" role="status" tabindex="-1"><p class="dempet">${esc(fill(T.antall, { antall: num(d.antall) }))}</p></div></div></section>
 <section class="lys eksempel" id="eksempel"><div class="ramme"><h2>${esc(T.eksH2)}</h2><p class="ingress">${esc(T.eksT)}</p></div><ul>${EKS.map(([k, t]) => `<li><a href="${EKSEMPEL_PATH}?type=${k}"><span class="tlf">${ettBilde(`tlf-${k}`, "", 'loading="lazy" width="390" height="2400"')}</span><b>${esc(t)}</b> <small>${esc(T.seSiden)}</small></a></li>`).join("")}</ul></section>
 <section class="tale"><div class="utsikt">${bilde("ute", T.altUte, 'loading="lazy" width="1920" height="1080"')}</div><div class="ramme"><p class="merke-eks">${esc(T.taleEks)}</p><div class="spoer"><p class="hvem">${esc(T.taleSpor)}</p><blockquote>${esc(T.taleSporsmal)}</blockquote></div><div class="svarer"><p class="hvem">${esc(T.taleSlaar)}</p><blockquote>${fillHtml(T.taleSvar, { navn: `<b id="talenavn">${esc(T.bedriftenDin)}</b>` })}</blockquote>${d.ai ? `<p class="fot">${esc(fill(T.taleTall, d.ai))}</p>` : ""}</div></div></section>
 <section class="bryter" id="bryter"><div class="ramme"><div class="t"><h2>${esc(T.bryterH2)}</h2><p class="prov">${esc(T.bryterT)}${d.noenTarImot ? "" : ` ${esc(T.bryterForst)}`}</p></div>
-<div class="dor">${ettBilde("bryter-av", T.altBryter)}${ettBilde("port-ol", "")}<video muted playsinline preload="none" tabindex="-1" aria-hidden="true"></video><output class="skilt" aria-hidden="true" id="skilt2" hidden><span></span></output><p class="lapp" id="lapp2" hidden>${esc(T.eksempelLapp)}</p><button class="vipp js-bare" type="button" role="switch" aria-checked="false" id="vipp" aria-labelledby="vipp-n"><span class="p" aria-hidden="true"></span><span><b id="vipp-n">${esc(T.taImot)}</b><small>${esc(T.av)}</small></span></button></div>
+<div class="dor">${ettBilde("bryter-av", T.altBryter)}${ettBilde("port-ol", "")}<video muted playsinline preload="none" tabindex="-1" aria-hidden="true"></video><output class="skilt" aria-hidden="true" id="skilt2" hidden><span></span></output><p class="lapp">${esc(T.eksempelLapp)}</p><button class="vipp js-bare" type="button" role="switch" aria-checked="false" id="vipp" aria-labelledby="vipp-n"><span class="p" aria-hidden="true"></span><span><b id="vipp-n">${esc(T.taImot)}</b><small>${esc(T.av)}</small></span></button></div>
 <div class="e"><p class="sier" id="sier" role="status">${esc(T.sierAv)}</p><p class="styr">${esc(T.styr)}</p></div></div></section>
 <section class="lys far"><div class="ramme"><h2>${esc(T.farH2)}</h2><dl>
 ${([[T.far1, T.far1t], [T.far2, T.far2t], [T.far3, T.far3t], [T.far4, T.far4t]] as const).map(([t, x]) => `<div><dt>${esc(t)}</dt><dd>${esc(x)}</dd></div>`).join("\n")}</dl></div></section>
@@ -105,7 +105,7 @@ export function eksempelKropp(v: EksempelValg): string {
     : "";
   return `<a class="hopp" href="#bank">${esc(E.hopp)}</a>
 <div class="alt">${topp("produsenter")}<main id="hovedinnhold">
-<section class="sted${own ? " eget" : ""}"><div class="scene"><div class="lerret">${own ? bilde("bjelke", O.alt, 'fetchpriority="high" width="1920" height="1080"') : `${bilde(`rom-${v.type}`, S.alt, 'fetchpriority="high" width="1440" height="810"')}<video muted playsinline loop preload="none" tabindex="-1" aria-hidden="true"></video>`}${sign("skilt")}</div></div>
+<section class="sted${own ? " eget" : ""}"><div class="scene"><div class="lerret">${own ? bilde("bjelke", O.alt, 'fetchpriority="high" width="1920" height="1080"') : `${bilde(`rom-${v.type}`, S.alt, 'fetchpriority="high" width="1440" height="810"')}<video muted playsinline loop preload="none" tabindex="-1" aria-hidden="true"></video>`}${sign("skilt")}</div></div>${own ? "" : stoppknapp()}
 <div class="ord"><div class="ramme">${hero}</div></div></section>
 ${see}
 <section class="lys kropp"><div class="ramme"><div><h2>${esc(E.omH2)}</h2><p class="om">${esc(own ? O.om : S.om)}</p>

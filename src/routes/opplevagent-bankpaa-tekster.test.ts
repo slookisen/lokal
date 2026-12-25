@@ -34,22 +34,22 @@ export interface TestSummary {
 
 /** Group: number of texts, checksum, and the day the owner approved them word for word (null: waiting). */
 const LISTE: Record<string, { antall: number; sha: string; godkjent: string | null }> = {
-  FELLES: { antall: 24, sha: "70337a02d66456540cf36b8e128b809a", godkjent: null },
+  FELLES: { antall: 27, sha: "57731b08ca5e8b619573388c46f8a854", godkjent: null },
   HANDVERK: { antall: 42, sha: "6fa95991493f9eb34e92c3c502d99cc6", godkjent: null },
   STEDSTYPE: { antall: 6, sha: "ab1403c5b95a239561aeb004a50e87b8", godkjent: null },
-  FORSIDE: { antall: 73, sha: "66cf6e01a9919f2060ad71bd0b06c0c5", godkjent: null },
+  FORSIDE: { antall: 78, sha: "8adfcad06bf8d26f7a598dfe035c98e7", godkjent: null },
   FORSIDE_SKRIPT: { antall: 9, sha: "f802711563dc3e62c8fa768594f4dec5", godkjent: null },
   BREV: { antall: 14, sha: "eca98eb35f9bd6e88568e35f02cff163", godkjent: null },
-  PRODUSENT: { antall: 75, sha: "7f487e6a9d6ef8e74a1a01984c967017", godkjent: null },
+  PRODUSENT: { antall: 75, sha: "d8e32b412d422a56416e825d82598678", godkjent: null },
   PRODUSENT_SKRIPT: { antall: 20, sha: "bec761407d53ef3463c8c192a7a817fc", godkjent: null },
   EKSEMPEL: { antall: 106, sha: "e4cf9bd59e25ba8667e87c0dae86bd6d", godkjent: null },
-  EKSEMPEL_SKRIPT: { antall: 10, sha: "684ed981843483dde0845cb54a7dfbf9", godkjent: null },
-  PROFIL: { antall: 24, sha: "2769e1dce681204a4f2cbbb0c7224ade", godkjent: null },
+  EKSEMPEL_SKRIPT: { antall: 9, sha: "5294012c07c8a39c7d1f6f0185312c38", godkjent: null },
+  PROFIL: { antall: 28, sha: "087b443b366ccf4d08a33c1ad51caa73", godkjent: null },
   PROFIL_SKRIPT: { antall: 5, sha: "6aae61c539439a44b445b7e3f35ae853", godkjent: null },
 };
 
 /** What the rules are about. Read as whole words or beginnings of words, whatever the case. */
-const FORBUDT = [
+export const FORBUDT = [
   /\bsmak/, /\baroma/, /\bduft/, /\bdeilig/, /\bnydelig/, /\bherlig/, /\bnyt\b/, /\bskål/, /\bkos(e|elig|er)?\b/, /\bmedalje/, /\bprisbelønt/, /\bbest(e)?\b/,
   /\d\s*%/, /\bprosent/, /\bvol\b/, /\bpromille/, /\bbarn/, /\bfamilie/, /\bdrikk(e)? (en|ett|et|med|opp)\b/, /\bflaske/, /\bglass/, /\betikett/, /\bpils\b/, /\bwhisky/, /\bgin\b/, /\bakevitt/, /\bkjøp (øl|sider|vin)/,
 ];
@@ -90,6 +90,9 @@ export function runOpplevagentBankpaaTeksterTests(opts: { log?: boolean } = {}):
     const on = new RegExp(`^\\s*${flag}\\s*=\\s*['"]?(?:1|true)\\b`, "im").test(fly);
     ok(!on || waiting.length === 0, `t2: ${flag} is off in fly.toml while texts wait for approval`, waiting.join(", "));
   }
+
+  const narrow = ["ol", "destillat", "sider"].filter((k) => !fs.existsSync(path.join(__dirname, `../bankpaa/film/${k}-b.mp4`)));
+  ok(!/^\s*OPPLEVAGENT_HANDVERKSFILM_ENABLED\s*=\s*['"]?(?:1|true)\b/im.test(fly) || narrow.length === 0, "t2: the films are off in fly.toml until each is there in a wide version too", narrow.join(", "));
 
   const scripts = path.join(__dirname, "../bankpaa/js");
   for (const file of fs.readdirSync(scripts).filter((f) => f.endsWith(".js"))) {

@@ -91,7 +91,6 @@ function skriv(name, found) {
   skilt(beam, name || side.navnetDitt);
   $("#talenavn").textContent = found ? name : side.bedriftenDin;
   $("#navn").classList.toggle("funnet", found);
-  $("#lapp1").hidden = $("#lapp2").hidden = !found;
 }
 const link = (href, text, cls = "") => Object.assign(document.createElement("a"), { href, textContent: text, className: cls });
 const line = (...parts) => {

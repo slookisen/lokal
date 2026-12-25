@@ -1,5 +1,5 @@
 // A producer's profile: the name on the beam, and the request to those who take visits.
-// Without this script the form posts to the same address by itself.
+// Without this script the form posts to /kategori/gardssalg/book/<slug> by itself.
 import { $, bank, fyll, side, skilter } from "./felles.js";
 
 document.documentElement.classList.add("js");
@@ -37,7 +37,7 @@ if (form) {
         askedOutside = slot;
         say.textContent = a.opening_hours_text ? fyll(O.utenforTider, { tider: a.opening_hours_text }) : O.utenfor;
       } else {
-        say.textContent = ((a.paused || a.cap_reached) && a.message) || (r.status === 400 && !a.details && a.error) || O.feil;
+        say.textContent = ((a.paused || a.cap_reached) && a.message) || (r.status === 400 && !a.details && a.error) || (r.status === 429 || r.status >= 500 ? O.nettverk : O.feil);
       }
     } catch {
       say.textContent = O.nettverk;

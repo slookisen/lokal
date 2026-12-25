@@ -1,5 +1,5 @@
 // The invented place: a request that is never sent, the e-mail the place gets, and the door that only a yes opens.
-import { $, $$, bank, fyll, glatt, klipp, retning, rolig, side, siden, skilter, slag, spar } from "./felles.js";
+import { $, $$, bank, fyll, glatt, klipp, retning, rolig, side, siden, skilter, slag, spar, stopper, stoppet, vises } from "./felles.js";
 
 document.documentElement.classList.add("js");
 const O = side.ord;
@@ -33,11 +33,15 @@ if (moving && !rolig && !spar) {
     const src = klipp(`rom-${side.type}-${retning()}`);
     if (!src) return;
     moving.src = src;
-    moving.play().then(() => moving.classList.add("paa")).catch(() => {});
+    if (!stoppet()) vises(moving).then(() => moving.classList.add("paa")).catch(() => {});
+    stopper($(".stopp"), () => {
+      if (stoppet()) moving.pause();
+      else vises(moving).then(() => moving.classList.add("paa")).catch(() => {});
+    });
   });
   new IntersectionObserver((seen) => {
     if (!moving.src) return;
-    if (seen[0].isIntersecting) moving.play().catch(() => {});
+    if (seen[0].isIntersecting && !stoppet()) moving.play().catch(() => {});
     else moving.pause();
   }).observe(moving);
 }
@@ -58,7 +62,7 @@ if (!rolig && !spar) {
 }
 let people = 2;
 let when = "";
-const count = () => (people === 1 ? O.person : fyll(O.personer, { antall: people }));
+const count = () => fyll(O.personer, { antall: people });
 for (const b of $$(".teller button")) {
   b.onclick = () => {
     people = Math.min(12, Math.max(2, people + Number(b.dataset.d)));

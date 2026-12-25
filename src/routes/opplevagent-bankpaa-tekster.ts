@@ -40,6 +40,9 @@ export const FELLES = {
   lukk: "Lukk",
   forhandsvisning: "Forhåndsvisning.",
   avslutt: "Avslutt",
+  sostre: "Vi lager også {a} og {b}.",
+  stopp: "Stopp bevegelsen",
+  start: "Start bevegelsen",
 } as const;
 
 export const HANDVERK = {
@@ -115,11 +118,15 @@ export const FORSIDE = {
   sortert: "Sortert etter navn. Ingen kan betale for en bedre plass.",
   visFlere: "Vis flere steder",
   visAlle: "Vis alle steder",
+  sokAlt: "Søk blant alle opplevelser",
+  paKart: "Se stedene på kart",
   dorerLaget: "Dørene er laget på datamaskin, og viser ikke hvordan stedene ser ut.",
   annet: "Ser du etter noe annet å gjøre? Opplevagent har også {antall} opplevelser i {kommuner} kommuner.",
   seAlle: "Se alle opplevelser",
+  langsRuten: "Finn noe langs reiseruten",
   etterKategori: "Etter kategori",
   etterFylke: "Etter fylke",
+  etterKommune: "Etter kommune",
   slikH2: "Slik spør du om besøk",
   slik1: "Finn ei dør",
   slik1t: "Søk på sted eller navn, eller se hvilke som ligger nærmest deg.",
@@ -136,6 +143,7 @@ export const FORSIDE = {
   regel3: "Stedet kontrollerer alder ved kjøp og servering, og kan ha egen aldersgrense. Spør før du reiser.",
   aiH2: "Du kan også spørre en AI-assistent",
   aiIngress: "Bruk ChatGPT, Claude eller en annen assistent. Er den koblet til Opplevagent, finner den stedene for deg.",
+  chatgpt: "Åpne Opplevagent i ChatGPT",
   aiLenke: "Slik kobler du til",
   aiEksempel: "Eksempel: slik kan det gå for seg",
   aiSpor: "Finn et sideri i Hardanger, og spør om vi kan komme fire stykker en lørdag i mai.",
@@ -211,7 +219,7 @@ export const PRODUSENT = {
   sok: "Søk",
   antall: "{antall} bryggerier, destillerier, siderier og andre som lager drikke, står på Opplevagent i dag.",
   eksH2: "Slik kan siden din se ut",
-  eksT: "Disse tre stedene er oppdiktet. Om ditt sted er det du som forteller.",
+  eksT: "Disse tre stedene er oppdiktet, og alle bildene på siden er laget på datamaskin. Om ditt sted er det du som forteller.",
   eksOl: "Et bryggeri",
   eksDestillat: "Et destilleri",
   eksSider: "Et sideri",
@@ -391,7 +399,6 @@ export const EKSEMPEL = {
 
 /** What the example's script says. */
 export const EKSEMPEL_SKRIPT = {
-  person: "1 person",
   personer: "{antall} personer",
   ja: ["Døra går opp", "Stedet sa ja. {naar} Nå er besøket avtalt, og du får beskjed på e-post."],
   annet: ["Stedet foreslår en ny tid", "Du får forslaget på e-post. Besøket er ikke avtalt før du har svart."],
@@ -402,6 +409,10 @@ export const EKSEMPEL_SKRIPT = {
 
 export const PROFIL = {
   hopp: "Hopp til innhold",
+  brodsmuler: "Brødsmulesti",
+  forsiden: "Forsiden",
+  gardssalg: "Gårdssalg",
+  juridisk: "Opplevagent selger ingenting. Produsenten står for salg og servering, og må ha bevilling til det.",
   altBjelke: "Ei lukket dobbeltdør under en lampe. Navnet står på bjelken over døra.",
   bilde: "Bildet er laget på datamaskin, og viser ikke hvordan stedet ser ut.",
   taKontakt: "Ta kontakt",
