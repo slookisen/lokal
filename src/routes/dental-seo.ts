@@ -2833,7 +2833,7 @@ router.get("/om", (_req: Request, res: Response) => {
     <p>Hvilket felt som kommer fra hvilken kilde, hvordan det hentes og hvilken dato vi lagrer, står på <a href="/proveniens">Metode og kilder</a>.</p>
 
     <h2>Oppdatering av klinikkprofil</h2>
-    <p>Klinikker kan be om oppdatering eller fjerning av sin profil ved å sende e-post til <a href="mailto:kontakt@finn-tannlege.com">kontakt@finn-tannlege.com</a>. Vi svarer innen 5 virkedager.</p>
+    <p>Klinikker kan be om oppdatering eller fjerning av sin profil ved å sende e-post til <a href="mailto:kontakt@finn-tannlege.com">kontakt@finn-tannlege.com</a>. Vi svarer innen én virkedag.</p>
 
     <h2>Om plattformen</h2>
     <p>Finn-tannlege.com er en del av A2A-agentplattformen. Klinikkdataene hentes fra kildene over av programvare, blant annet KI-modeller som leser klinikkenes nettsider. «Verifisert»-merket vises bare når klinikken oppfyller vilkårene til en regelstyrt kontroll, og kontrollen kjører automatisk hver time, i små partier. Det tar derfor tid før alle klinikker er kontrollert. Profilsiden viser hva som er kontrollert og når, eller «Ikke kontrollert ennå». Hvordan kontrollen virker, står på <a href="/proveniens">Metode og kilder</a>.</p>
@@ -3600,7 +3600,7 @@ router.get("/hvordan-det-fungerer", (_req: Request, res: Response) => {
           name: "Hvordan oppdaterer jeg min klinikk?",
           acceptedAnswer: {
             "@type": "Answer",
-            text: "Send e-post til kontakt@finn-tannlege.com med navn, organisasjonsnummer og hva som skal endres. Vi svarer innen 5 virkedager. En selvbetjeningsportal er under utvikling.",
+            text: "Send e-post til kontakt@finn-tannlege.com med navn, organisasjonsnummer og hva som skal endres. Vi svarer innen én virkedag. En selvbetjeningsportal er under utvikling.",
           },
         },
       ],
@@ -3650,7 +3650,7 @@ router.get("/hvordan-det-fungerer", (_req: Request, res: Response) => {
       ${dentalSourcesListHtml("nb")}
     </ul>
     <p><strong>Oppføring er gratis.</strong> Vi tar ikke betalt for å vises i søkeresultatene.</p>
-    <p>For å rette feil, oppdatere kontaktinformasjon eller be om fjerning: send e-post til <a href="mailto:kontakt@finn-tannlege.com">kontakt@finn-tannlege.com</a> med klinikkens navn og organisasjonsnummer. Vi svarer innen 5 virkedager. En selvbetjeningsportal for klinikker er under utvikling &mdash; vi varsler registrerte klinikker når den lanseres.</p>
+    <p>For å rette feil, oppdatere kontaktinformasjon eller be om fjerning: send e-post til <a href="mailto:kontakt@finn-tannlege.com">kontakt@finn-tannlege.com</a> med klinikkens navn og organisasjonsnummer. Vi svarer innen én virkedag. En selvbetjeningsportal for klinikker er under utvikling &mdash; vi varsler registrerte klinikker når den lanseres.</p>
 
     <h2 style="margin-top:32px;font-size:1rem;font-weight:600;color:var(--g500)">For AI-agenter og utviklere</h2>
     <p style="font-size:.9rem;color:var(--g500)">Finn-tannlege.com tilbyr maskinlesbare endepunkter:</p>
