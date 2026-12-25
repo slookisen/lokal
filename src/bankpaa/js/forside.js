@@ -199,7 +199,7 @@ function folg() {
   if (!r) return;
   const box = r.el.getBoundingClientRect();
   if (box.top > innerHeight * 1.2) return;
-  if (box.bottom < 0) return r.video.pause();
+  if (box.bottom < 0) return hvil(r);
   const passed = -box.top / r.track.clientHeight * r.steps.length;
   const n = Math.max(0, Math.min(r.steps.length - 1, Math.floor(passed)));
   if (r.at !== n) {
