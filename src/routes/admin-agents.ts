@@ -130,6 +130,7 @@ import { readDebioVerified } from "../services/debio-approval";
 // The claim admin queue (decision 11=A) — see GET /claim-review-queue below.
 import { knowledgeService, findRegisterSiblingMatch } from "../services/knowledge-service";
 import { findRegisterDomainEmailMatch, RFB_PLACEHOLDER_CONTACT_EMAIL } from "../services/rfb-domain-siblings";
+import { findProfileByNameAndPlace } from "../services/rfb-name-with-place";
 import {
   PROFILE_REQUEST_REGISTER_SOURCE, isProfileRequestOrgNr, isProfileRequestSourceNearMiss, judgeProfileRequestUnit,
   noProducerCodeReason, profileRequestDefaultDescription, profileRequestUnitFitsProfile,
@@ -431,7 +432,9 @@ router.get("/", (req: Request, res: Response) => {
 //      siblings.ts; dubletter point 5) → { ..., match: "org_nr" |
 //      "website_domain" | "email" }. Hosted platforms / aggregators /
 //      free-mail domains and the placeholder e-mail never match.
-//   5. Insert new agent with trust_score 0.3 (lower than owner-claimed 0.5)
+//   5. (rfb only, always on) the same name without the place behind it, in the
+//      same place (rfb-name-with-place.ts) → { ..., match: "name_place" }
+//   6. Insert new agent with trust_score 0.3 (lower than owner-claimed 0.5)
 //   (D3b: with REGISTER_DUPLICATE_FILL_ENABLED, rfb, any duplicate hit also fills
 //   empty email/website on the existing profile and adds `filled: string[]`
 //   to the response — see fillRegisterDuplicateContact above this route.)
@@ -1042,6 +1045,23 @@ router.post("/register", async (req: Request, res: Response) => {
           match: hit.match,
           message: `Agent matching an existing RFB profile on ${hit.match} already exists`,
           ...duplicateFillExtra(db, hit.existingId),
+        });
+        return;
+      }
+
+      // ── Dedup 5: the name with or without its place (rfb, always on) ──
+      // dev-request 2026-12-25-rfb-dubletter-aarsak-og-gamle-adresser:
+      // «Lefsebua» in Verdal was let in next to «Lefsebua — Verdal» when the
+      // two shared no phone, e-mail or website. Last, so a stronger match
+      // names the reason; and no contact data is filled in on a name alone.
+      const sameName = findProfileByNameAndPlace(db, { name, city, postal_code: dedupPostalCode });
+      if (sameName) {
+        res.json({
+          success: false,
+          duplicate: true,
+          existing_id: sameName,
+          match: "name_place",
+          message: "Agent with this name in the same place already exists",
         });
         return;
       }
