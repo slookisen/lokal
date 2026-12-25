@@ -141,12 +141,16 @@ export class MapLayer {
       });
     }, { passive: true, signal });
     let finger = false;
-    addEventListener("pointerdown", (e) => { finger = e.pointerType !== "mouse"; }, { passive: true, capture: true, signal });
+    let pressed;
+    addEventListener("pointerdown", (e) => {
+      finger = e.pointerType !== "mouse";
+      pressed = this.#under(e);
+    }, { passive: true, capture: true, signal });
     addEventListener("click", (e) => {
       if (this.explorer?.justDragged()) return;
       let thing = this.#under(e);
       if (thing === undefined) return;
-      if (!finger) thing = this.pointed ?? thing; // the map glides a little: one gets the name one reads
+      thing = (finger ? pressed : this.pointed) ?? thing; // the map may be moving: one gets the name one reads
       if (!thing) this.closeCard();
       else if (thing.at) this.explorer.goTo(thing.at);
       else if (thing !== this.card?.point) {
@@ -329,7 +333,7 @@ export class MapLayer {
     const { world } = this;
     const wanted = new Map();
     const r = world.shown?.r ?? 9;
-    if ((this.busy || this.townNames) && (world.flying > 0.8 || world.close)) {
+    if ((this.busy || this.townNames) && (world.flying > 0.8 || (this.busy && world.close))) {
       const taken = [];
       for (const element of document.querySelectorAll(this.taken && !this.busy ? `${TAKEN},${this.taken}` : TAKEN)) {
         const b = element.getBoundingClientRect();
