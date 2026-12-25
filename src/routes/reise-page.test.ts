@@ -15,6 +15,8 @@
  *   f1-f5   the form degrades to a plain GET with no JavaScript required.
  *   e1-e4   empty / unroutable states say so instead of rendering a broken page.
  *   j1-j9   the JSON shape Fase 6's MCP tool will consume.
+ *   m1-m9   MAPBOX TERMS — a Mapbox answer is sent no-store, others keep their
+ *           header, and a robot on the pages costs no Mapbox call.
  *
  * The router-invocation harness mirrors orch19-06's invokeGet() in tests/test.ts
  * and experiences-seo-gsc-fixes.test.ts: build a mock req/res, call
@@ -36,7 +38,8 @@ import {
   __setGeocodingFetchForTesting,
   __clearGeocodeCacheForTesting,
 } from "../services/geocoding-service";
-import { __clearRouteCacheForTesting } from "../services/route-corridor-service";
+import { __clearRouteCacheForTesting, __peekRouteCacheForTesting } from "../services/route-corridor-service";
+import { langMiddleware } from "../i18n/middleware";
 import { serialiseCorridor } from "./reise-api";
 import type { CorridorSearchResult } from "../services/route-corridor-service";
 
@@ -53,6 +56,9 @@ interface MockResponse {
   headers: Record<string, string>;
 }
 
+const HUMAN_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36";
+
 /**
  * Invoke ONE route on a router without an HTTP server. `hostname` is set
  * because the host gates live in index.ts, not in the routers — but the SSR
@@ -63,6 +69,7 @@ function invoke(
   router: any,
   url: string,
   hostname: string,
+  userAgent: string = HUMAN_UA,
 ): Promise<MockResponse> {
   return new Promise((resolve) => {
     const [path, qs] = url.split("?");
@@ -75,7 +82,7 @@ function invoke(
       baseUrl: "",
       hostname,
       query: Object.fromEntries(new URLSearchParams(qs || "")),
-      headers: { host: hostname },
+      headers: { host: hostname, "user-agent": userAgent },
       // OpplevAgent /reise now runs generalLimiter first (I-T), which keys on
       // req.ip — set it as Express would, like the /sok harnesses do.
       ip: "127.0.0.1",
@@ -90,9 +97,12 @@ function invoke(
       json(payload: any) { out.json = payload; out.body = JSON.stringify(payload); resolve(out); },
       send(body: unknown) { out.body = String(body); resolve(out); },
     };
-    router.handle(req, res, () => {
-      out.status = out.status === 200 ? 404 : out.status;
-      resolve(out);
+    // Production order: langMiddleware turns /en/reise into /reise (lang en).
+    langMiddleware(req, res, () => {
+      router.handle(req, res, () => {
+        out.status = out.status === 200 ? 404 : out.status;
+        resolve(out);
+      });
     });
   });
 }
@@ -353,6 +363,100 @@ export async function runReisePageTests(opts: { log?: boolean } = {}): Promise<T
       );
       ok(inject.json.stops.every((s: any) => s.source === "rfb"),
         "x9: ?sources= cannot make the RFB mount read the experiences catalogue");
+    }
+
+    // ══ m: Mapbox Product Terms 2.10.1 (no storing) and 1.9 (human action) ══
+    {
+      const oslo = "/reise?from=Oslo&to=Trondheim";
+      const surfaces: Array<[string, any, string, string, string | undefined]> = [
+        // name, router, url, host, header when the answer is not from Mapbox
+        ["RFB page", seoRouter, oslo, "rettfrabonden.com", undefined],
+        ["RFB page (en)", seoRouter, "/en" + oslo, "rettfrabonden.com", undefined],
+        ["OpplevAgent page", expSeoRouter, oslo, "opplevagent.no", "public, max-age=300"],
+        ["OpplevAgent page (en)", expSeoRouter, "/en" + oslo, "opplevagent.no", "public, max-age=300"],
+        ["JSON API", marketplaceRouter, oslo, "rettfrabonden.com", "public, max-age=300"],
+      ];
+      const pages = surfaces.slice(0, 4);
+      const used = () =>
+        ((db.prepare(`SELECT SUM(calls) AS c FROM mapbox_monthly_usage`).get() as any).c ?? 0) as number;
+
+      const prevOsrm = process.env.OSRM_BASE_URL;
+      const prevCap = process.env.MAPBOX_MONTHLY_CALL_CAP;
+      const prevFetch = globalThis.fetch;
+      let mapboxCalls = 0;
+      // The pages build their provider from the environment, so global fetch is
+      // the only seam. Every answer is local; nothing goes out.
+      globalThis.fetch = (async (u: any) => {
+        if (/^https:\/\/api\.mapbox\.com\//.test(String(u))) mapboxCalls++;
+        return { ok: true, status: 200, json: async () => ({
+          routes: [{ distance: 500_000, duration: 25_000, geometry: { coordinates: [[10.7522, 59.9139], [10.3951, 63.4305]] } }],
+        }) } as unknown as Response;
+      }) as unknown as typeof fetch;
+
+      try {
+        delete process.env.MAPBOX_MONTHLY_CALL_CAP;
+        process.env.MAPBOX_ACCESS_TOKEN = "TEST-TOKEN-NOT-REAL";
+        __clearRouteCacheForTesting();
+
+        for (const [name, router, url, host] of surfaces) {
+          const before = used();
+          const r = await invoke(router, url, host);
+          eq(r.status, 200, `m1: ${name} answers with a Mapbox route`);
+          eq(r.headers["cache-control"], "no-store", `m2: ${name}: a Mapbox answer is sent no-store`);
+          eq(used() - before, 1, `m3: ${name}: a person's search is one counted call`);
+        }
+        eq(__peekRouteCacheForTesting().length, 0, "m3b: no route is left in memory");
+        const ai = "Mozilla/5.0 (compatible; ChatGPT-User/1.0; +https://openai.com/bot)";
+        const beforeAi = used();
+        for (const [, router, url, host] of pages) await invoke(router, url, host, ai);
+        eq(used() - beforeAi, pages.length, "m4: an AI agent fetching for a person counts as a person");
+
+        const robots: Record<string, string> = {
+          Googlebot: "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+          GPTBot: "Mozilla/5.0 AppleWebKit/537.36 (compatible; GPTBot/1.2; +https://openai.com/gptbot)",
+          curl: "curl/8.5.0",
+          "empty UA": "",
+        };
+        for (const [name, router, url, host, header] of pages) {
+          for (const [robot, ua] of Object.entries(robots)) {
+            const [u0, c0] = [used(), mapboxCalls];
+            const r = await invoke(router, url, host, ua);
+            eq([used() - u0, mapboxCalls - c0], [0, 0], `m5: ${name}: ${robot} costs no Mapbox call and no budget`);
+            ok(r.status === 200 && /brukt opp månedens kvote/.test(r.body),
+              `m6: ${name}: ${robot} gets the answer a spent quota gives`);
+            eq(r.headers["cache-control"], header, `m7: ${name}: …with the header that answer has`);
+          }
+        }
+
+        // Not from Mapbox: spent quota, straight line, own OSRM, and the form.
+        const unchanged = async (label: string) => {
+          __clearRouteCacheForTesting();
+          for (const [name, router, url, host, header] of surfaces) {
+            const r = await invoke(router, url, host);
+            eq([r.status, r.headers["cache-control"]], [200, header], `m8: ${name}: ${label} keeps its header`);
+          }
+        };
+        process.env.MAPBOX_MONTHLY_CALL_CAP = "0";
+        await unchanged("a spent quota");
+        delete process.env.MAPBOX_ACCESS_TOKEN;
+        await unchanged("a straight line");
+        process.env.ROUTING_PROVIDER = "osrm";
+        process.env.OSRM_BASE_URL = "https://osrm.internal.example";
+        await unchanged("an OSRM route");
+        const osrmRobot = await invoke(expSeoRouter, oslo, "opplevagent.no", robots.Googlebot);
+        ok(/500 km kjøring/.test(osrmRobot.body), "m8b: a robot still gets the road route from our own OSRM");
+        for (const [name, router, , host, header] of [pages[0], pages[2]]) {
+          const r = await invoke(router, "/reise", host);
+          eq(r.headers["cache-control"], header, `m9: ${name}: the empty form keeps its header`);
+        }
+      } finally {
+        globalThis.fetch = prevFetch;
+        delete process.env.MAPBOX_ACCESS_TOKEN;
+        delete process.env.ROUTING_PROVIDER;
+        if (prevOsrm === undefined) delete process.env.OSRM_BASE_URL; else process.env.OSRM_BASE_URL = prevOsrm;
+        if (prevCap === undefined) delete process.env.MAPBOX_MONTHLY_CALL_CAP; else process.env.MAPBOX_MONTHLY_CALL_CAP = prevCap;
+        __clearRouteCacheForTesting();
+      }
     }
 
     // ══ serialiseCorridor, in isolation ═══════════════════════════════
