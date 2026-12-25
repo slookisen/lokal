@@ -385,24 +385,24 @@ export async function runHtmlEntityDescriptionsTests(opts: { log?: boolean } = {
     eq([okBulk.status, stored(w1).about], [200, "Vi baker brød og kaker på bestilling hver dag."], "g3: bulk-enrich stores an ordinary text decoded");
     const own = await call("PUT", `/api/marketplace/agents/${w1}/description`, { description: OWN_WORDS }, admin);
     eq([own.status, readableProse(stored(w1).description)], [200, OWN_WORDS_PLAIN], "g4: a person's own words come through a door whole");
-  } catch (e) {
-    ok(false, "w/r/x: threw", (e as Error).stack);
 
     // ── n: how we found a producer is not shown as its description ─────────
-    const NOTE = /oppdaget via/i;
+    const FOUND_VIA = /oppdaget via/i;
     const noteMeta = (t: string) => /<meta name="description" content="([^"]*)"/.exec(t)?.[1];
     const notedPage = await call("GET", "/produsent/notert-sjokolade");
-    eq([notedPage.status, NOTE.test(notedPage.text), noteMeta(notedPage.text)],
-      [200, false, "Notert Sjokolade. Håndlaget konfekt og sjokolade fra eget verksted midt i byen. Selges i butikken og i nettbutikken."],
+    eq([notedPage.status, FOUND_VIA.test(notedPage.text), noteMeta(notedPage.text)],
+      [200, false, "Notert Sjokolade i Stavanger. Håndlaget konfekt og sjokolade fra eget verksted midt i byen. Selges i butikken og i nettbutikken."],
       "n1: the page has no such note, and its description is the start of the longer text, in whole sentences");
     const barePage = await call("GET", "/produsent/notert-uten-tekst");
-    eq([barePage.status, NOTE.test(barePage.text), noteMeta(barePage.text)], [200, false, "Notert Uten Tekst. Lokalprodusert mat i Norge."], "n2: without a longer text either, the general line");
+    eq([barePage.status, FOUND_VIA.test(barePage.text), noteMeta(barePage.text)], [200, false, "Notert Uten Tekst i Stavanger. Lokalprodusert mat i Norge."], "n2: without a longer text either, the general line");
     const notedInfo = await call("GET", `/api/marketplace/agents/${noted}/info`);
     const notedSearch = await call("GET", "/api/marketplace/search?q=Notert%20Sjokolade");
     const notedList = await call("GET", "/api/marketplace/agents?limit=100");
-    eq([notedInfo, notedSearch, notedList].map((r) => [r.status, r.text.includes("Notert Sjokolade"), NOTE.test(r.text)]), [1, 2, 3].map(() => [200, true, false]), "n3: nor do the profile, search and list answers");
+    eq([notedInfo, notedSearch, notedList].map((r) => [r.status, r.text.includes("Notert Sjokolade"), FOUND_VIA.test(r.text)]), [1, 2, 3].map(() => [200, true, false]), "n3: nor do the profile, search and list answers");
     const noteWrite = await call("PUT", "/admin/knowledge", { agent_id: noted, description: "Oppdaget via lokal-agent-discovery" }, { "X-Admin-Key": adminKey });
     eq(noteWrite.status, 400, "n4: and it cannot be written as one");
+  } catch (e) {
+    ok(false, "w/r/x: threw", (e as Error).stack);
   } finally {
     console.log = prevLog;
     if (server) await new Promise<void>((r) => server!.close(() => r()));
