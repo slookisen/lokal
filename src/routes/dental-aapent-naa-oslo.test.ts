@@ -21,6 +21,11 @@
  *   P  the clinic page's opening-hours table: the «Åpent nå» mark is on
  *      today's row in Norway while it is open there, and on no row after
  *      closing.
+ *   H  public holidays (A2A dev-request
+ *      2026-12-25-finn-tannlege-porselen-ny-nettside; on Christmas Day 2026
+ *      /sted/bergen said «Åpent nå» 22 times): the days themselves, by the
+ *      date in Norway, and on them neither «Åpent nå» nor «Stengt nå» on the
+ *      card or in the table, while the hours stay in the table.
  *
  * With main's (95ef9587) weekday and time in isOpenNow (the server's clock)
  * and the process in UTC, U1, U3, U4b, U5b, U5c, U6a, U6b, U9, U10, C1, C3,
@@ -332,6 +337,42 @@ export async function runDentalAapentNaaOsloTests(opts: { log?: boolean } = {}):
     assertEq(rowsAt(WINTER_MON_1559_OSLO, idMorgen), ["Mandag"], "P4: the same clinic in winter time at 15:59 in Oslo: the Monday row says «Åpent nå»");
     assertEq(rowsAt(TUE_0100_OSLO, idNatt), ["Mandag"], "P5: Tuesday 01:00 in Oslo: the «Åpent nå» mark is on Monday's row (the overnight span), not Tuesday's");
     assertEq(rowsAt(TUE_0300_OSLO, idNatt), [], "P6: Tuesday 03:00 in Oslo: no row says «Åpent nå»");
+
+    // ── H: public holidays, when the weekly hours say nothing ──
+    const { isNorwegianHolidayOrEve } = require("../utils/norwegian-holidays") as typeof import("../utils/norwegian-holidays");
+    const daysOf = (year: number): string[] => {
+      const found: string[] = [];
+      for (let t = Date.UTC(year, 0, 1, 11); new Date(t).getUTCFullYear() === year; t += 86_400_000) {
+        if (isNorwegianHolidayOrEve(new Date(t))) found.push(new Date(t).toISOString().slice(5, 10));
+      }
+      return found;
+    };
+    // Easter Sunday: 5 April 2026, 28 March 2027, 16 April 2028, 20 April 2025, 31 March 2024, 25 April 2038 (the latest there is).
+    const CALENDAR: Array<[number, string[]]> = [
+      [2024, ["01-01", "03-28", "03-29", "03-30", "03-31", "04-01", "05-01", "05-09", "05-17", "05-19", "05-20", "12-24", "12-25", "12-26", "12-31"]],
+      [2025, ["01-01", "04-17", "04-18", "04-19", "04-20", "04-21", "05-01", "05-17", "05-29", "06-08", "06-09", "12-24", "12-25", "12-26", "12-31"]],
+      [2026, ["01-01", "04-02", "04-03", "04-04", "04-05", "04-06", "05-01", "05-14", "05-17", "05-24", "05-25", "12-24", "12-25", "12-26", "12-31"]],
+      [2027, ["01-01", "03-25", "03-26", "03-27", "03-28", "03-29", "05-01", "05-06", "05-16", "05-17", "12-24", "12-25", "12-26", "12-31"]],
+      [2028, ["01-01", "04-13", "04-14", "04-15", "04-16", "04-17", "05-01", "05-17", "05-25", "06-04", "06-05", "12-24", "12-25", "12-26", "12-31"]],
+      [2038, ["01-01", "04-22", "04-23", "04-24", "04-25", "04-26", "05-01", "05-17", "06-03", "06-13", "06-14", "12-24", "12-25", "12-26", "12-31"]],
+    ];
+    for (const [year, expected] of CALENDAR) assertEq(daysOf(year), expected, `H1: the public holidays of ${year}, with Easter Saturday, 24 and 31 December`);
+    for (const [tz] of zones) {
+      assertEq(
+        inTimeZone(tz, () => ["2026-12-23T22:59:00Z", "2026-12-23T23:00:00Z", "2026-12-26T22:59:00Z", "2026-12-26T23:00:00Z", "2026-05-16T21:59:00Z", "2026-05-16T22:00:00Z"]
+          .map((iso) => isNorwegianHolidayOrEve(new Date(iso)))),
+        [false, true, true, false, false, true],
+        `H2 [TZ=${tz}]: the day begins and ends at midnight in Norway, in winter and in summer time`
+      );
+    }
+    // Friday 25 December 2026, 11:00 in Oslo; Monday 28 December, an ordinary day, at the same time.
+    const CHRISTMAS_DAY = "2026-12-25T10:00:00Z";
+    const AFTER_CHRISTMAS = "2026-12-28T10:00:00Z";
+    assertEq([dentalOpenStatus(LONG_DAY, new Date(CHRISTMAS_DAY)), isOpenNow(LONG_DAY, new Date(CHRISTMAS_DAY))], [null, false], "H3: Christmas Day on a Friday: the Friday hours claim nothing");
+    assertEq(badges(CHRISTMAS_DAY, "/sted/oslo"), { [KVELD]: "", [MORGEN]: "", [LANG]: "", [UTEN]: "" }, "H4: /sted/oslo on Christmas Day: no card says «Åpent nå» or «Stengt nå»");
+    assertEq(badges(AFTER_CHRISTMAS, "/sted/oslo"), { [KVELD]: "Åpent nå", [MORGEN]: "Åpent nå", [LANG]: "Åpent nå", [UTEN]: "" }, "H5: ... and on Monday 28 December they do again");
+    assertEq([rowsAt(CHRISTMAS_DAY, idKveld), rowsAt(AFTER_CHRISTMAS, idKveld)], [[], ["Mandag"]], "H6: the clinic page: the hours are in the table, with no «Åpent nå» on Christmas Day");
+    assertEq(rowsAt("2026-10-20T10:00:00Z", idKveld), ["Tirsdag"], "H7: ... and an ordinary Tuesday is as before");
   } catch (err: any) {
     failed++;
     failures.push("dental «Åpent nå» in Oslo time: unexpected error: " + String(err?.stack || err?.message || err));

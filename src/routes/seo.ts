@@ -75,6 +75,7 @@ import { getDb } from "../database/init";
 import { conversationService, buildRequestMeta, thirdPersonAutoReply, AUTO_REPLY_MARKER, AUTO_REPLY_MARKER_LINE } from "../services/conversation-service";
 import { withoutSellerEmailAlways } from "../services/conversation-email-guard";
 import { isPublicQueryTerm } from "../services/a2a-traffic-classifier";
+import { isHumanInitiatedUA } from "../services/traffic-classifier";
 import { publicMessage } from "../utils/public-record";
 import { getTrafficStats, getTrafficStatsSnapshot } from "../services/traffic-stats";
 import { publicTrafficYearBlock, TRAFFIC_YEAR_KEYS, trafficYearCell, trafficYearLangOf, type TrafficYearKey } from "../services/traffic-year-compute";
@@ -171,6 +172,7 @@ import { renderRfbForsideV3, rfbForsideV3Css } from "./rfb-forside-v3";
 import { nyeForsiderPreloads } from "./rfb-nye-forsider-grunn";
 import { renderRfbProfilV2, rfbProfilV2Css } from "./rfb-profil-v2";
 import { listSearchForm, renderRfbListeV2, rfbListerV2Css, type ListRow } from "./rfb-lister-v2";
+import { mapboxAttribution } from "../services/mapbox-attribution";
 import { nettverkV2Css, reiseV2Css, renderNettverkV2, renderReiseV2, rfbSiderV2Css, rfbSideV2, type SideV2 } from "./rfb-sider-v2";
 import { PROFIL_TEKST } from "./rfb-undersider-tekster";
 import { mapNeighbours } from "../services/rfb-kart";
@@ -3820,6 +3822,8 @@ router.get("/reise", async (req: Request, res: Response) => {
       // architecture decision; host isolation is not something this page bends.
       sources: ["rfb"],
       limit: 30,
+      // A robot gets the page without a metered (Mapbox) route call.
+      meteredRouting: isHumanInitiatedUA(String(req.headers["user-agent"] || "")),
     });
   } catch {
     res.status(500).send(en ? "Internal error" : "Intern feil");
@@ -3885,9 +3889,11 @@ router.get("/reise", async (req: Request, res: Response) => {
           : "Vi fant ingenting langs denne ruten ennå. Dekningen er tynnest nord for Trondheim — prøv Østlandet, Trøndelag eller Sørlandet, eller øk omveien."}</p></div>`
       : "";
 
-    body = `${notes}${meta}${result.stops.length ? `<ul class="reise-list">${items}</ul>` : ""}${empty}${approx}`;
+    const credit = mapboxAttribution(result.route?.provider, en ? "en" : "no");
+
+    body = `${notes}${meta}${result.stops.length ? `<ul class="reise-list">${items}</ul>` : ""}${empty}${credit}${approx}`;
     const at = (p: { lat: number; lng: number }): [number, number] => [Number(p.lat.toFixed(3)), Number(p.lng.toFixed(3))];
-    parts = { stops, beforeHtml: notes + meta, emptyHtml: empty, afterHtml: approx, ...(result.from && result.to ? { way: [at(result.from), at(result.to)] } : {}) };
+    parts = { stops, beforeHtml: notes + meta, emptyHtml: empty, afterHtml: credit + approx, ...(result.from && result.to ? { way: [at(result.from), at(result.to)] } : {}) };
   }
 
   const content = `
@@ -3898,6 +3904,7 @@ router.get("/reise", async (req: Request, res: Response) => {
 <section class="wrap">${body}</section>`;
 
   res.setHeader("Content-Type", "text/html; charset=utf-8");
+  if (result.noStore) res.setHeader("Cache-Control", "no-store");
   res.send(shell(title, desc, newLook ? renderReiseV2({ words: sideWords(), heading: `${from} → ${to}`, form: formValues, ...parts }) : content, {
     canonical: `${BASE_URL}${localizedPath("/reise", lang)}`,
     pathForAlternate: "/reise",

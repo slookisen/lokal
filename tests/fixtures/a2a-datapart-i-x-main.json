@@ -1,5 +1,5 @@
 {
-  "captured_on": "main 58d5974e, before I-X (dev-request 2026-10-17-integrasjonstest-oppfolging); the two RFB texts «honning i Oslo» captured again for I-AA (A2A reads the text's place as lokal_search does: the fixture's producers have no position, so none is in the Oslo area) Slice 3 of dev-request 2026-10-14-klikk-fra-ai-svar-per-profil (2026-11-01): the answers whose profile links are now AI-tagged at the transport (utm_source=<client>&utm_medium=mcp|a2a|api&utm_campaign=ai_search) re-captured on purpose, only those; with the tagging switched off every answer is main's.",
+  "captured_on": "main 58d5974e, before I-X (dev-request 2026-10-17-integrasjonstest-oppfolging); the two RFB texts «honning i Oslo» captured again for I-AA (A2A reads the text's place as lokal_search does: the fixture's producers have no position, so none is in the Oslo area) Slice 3 of dev-request 2026-10-14-klikk-fra-ai-svar-per-profil (2026-11-01): the answers whose profile links are now AI-tagged at the transport (utm_source=<client>&utm_medium=mcp|a2a|api&utm_campaign=ai_search) re-captured on purpose, only those; with the tagging switched off every answer is main's. «honning i Oslo» captured again for dev-request 2026-12-25-rfb-ai-sok-utvider-omraadet (fewer than three producers near the place: the assistants look further out and say so), only the answers that changed.",
   "how": "b1Answers() in src/routes/a2a-datapart-alle-plattformer.test.ts: sha256 of each answer with ids, timestamps and origins masked (stable()), plus a summary",
   "answers": {
     "dental {\"message\":\"tannlege i Oslo\"}": {
@@ -736,9 +736,9 @@
       }
     },
     "rfb {\"message\":\"honning i Oslo\"}": {
-      "sha256": "d2074ba9c2d8fd2ee68317f0627259292c9956d00b24efcd40e74b3094f0127f",
+      "sha256": "ba5c575dd3a263838025ad57b9226dcaae9db9301bf3c5030775eb0f4770a4db",
       "summary": {
-        "count": 0,
+        "count": 2,
         "parsedQuery": {
           "categories": [
             "honey"
@@ -753,13 +753,13 @@
           },
           "maxDistanceKm": 25
         },
-        "countable": false
+        "countable": true
       }
     },
     "rfb {\"message\":{\"text\":\"honning i Oslo\"}}": {
-      "sha256": "d2074ba9c2d8fd2ee68317f0627259292c9956d00b24efcd40e74b3094f0127f",
+      "sha256": "ba5c575dd3a263838025ad57b9226dcaae9db9301bf3c5030775eb0f4770a4db",
       "summary": {
-        "count": 0,
+        "count": 2,
         "parsedQuery": {
           "categories": [
             "honey"
@@ -774,7 +774,7 @@
           },
           "maxDistanceKm": 25
         },
-        "countable": false
+        "countable": true
       }
     },
     "rfb {\"message\":{\"role\":\"user\",\"parts\":[{\"kind\":\"text\",\"text\":\"melk\"}]}}": {

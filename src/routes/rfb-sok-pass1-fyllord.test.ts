@@ -43,6 +43,8 @@
  *   words around them («Den Gode Baker Sandefjord»), answer byte for byte as on I-W2
  *   (tests/fixtures/rfb-sok-i-w3-main.json, captured with pass1MainTexts below
  *   on main ad67dba6).
+ *   The searches with one or two near the place were captured again on 2026-12-25:
+ *   lokal_search now adds those further out (rfb-search-widening.ts).
  *
  * Data: the fixtures of I-W and I-W2 (I_W_SEEDS, I_W2_SEEDS) plus I_W3_SEEDS,
  * in an in-memory DB with the production schema (restored in finally),

@@ -58,6 +58,7 @@ import { installClientHeaders, resolveClientHeadersConfig } from "./middleware/c
 import seoRoutes, { rfbProfileRequestPage, siteNotFound } from "./routes/seo";
 import rfbWebMcpRoutes from "./routes/rfb-webmcp";
 import rfbKartRoutes from "./routes/rfb-kart";
+import { mountVeienDit } from "./routes/veien-dit-api";
 import rfbSidemaalingRoutes from "./routes/rfb-sidemaaling";
 import rfbAiSjekkRoutes, { serveSelgerWithFlags } from "./routes/rfb-ai-sjekk";
 import { adminProfileRequestsRouter, createProfileRequestsRouter } from "./routes/profile-requests";
@@ -153,8 +154,10 @@ import stockCheckRoutes from "./routes/stock-check";
 import gardssalgClaimRoutes, { GARDSSALG_CLAIM_PATH_PREFIXES, gardssalgClaimHostGate } from "./routes/gardssalg-claim";
 import resendWebhookRoutes from "./routes/resend-webhook";
 import { createAgentplatformHostGate } from "./routes/agentplatform-site";
+import { paraplyArrival } from "./services/paraply-overgang";
 import { rfbForhandsvisning } from "./middleware/rfb-forhandsvisning";
 import { opplevagentForhandsvisning } from "./middleware/opplevagent-forhandsvisning";
+import { dentalForhandsvisning } from "./middleware/dental-forhandsvisning";
 import { googleConnectedAppsVerification } from "./routes/google-connected-apps";
 import adminAgentAuditRoutes from "./routes/admin-agent-audit";
 import adminVerifierReviewQueueRoutes from "./routes/admin-verifier-review-queue";
@@ -179,6 +182,7 @@ import adminAgentsCategoryDescriptionProvenanceAuditRoutes from "./routes/admin-
 import adminAgentsFylkeContradictionAuditRoutes from "./routes/admin-agents-fylke-contradiction-audit";
 import adminAgentsFacebookTierShadowRoutes from "./routes/admin-agents-facebook-tier-shadow";
 import adminAgentsLocationCoherenceRoutes from "./routes/admin-agents-location-coherence";
+import adminAgentsLocationCoherenceFixRoutes from "./routes/admin-agents-location-coherence-fix";
 import adminDrinkCoverageRoutes from "./routes/admin-drink-coverage";
 import adminEnrichmentWritePauseRoutes from "./routes/admin-enrichment-write-pause";
 import adminAgentsDuplicateMergeRoutes from "./routes/admin-agents-duplicate-merge";
@@ -419,12 +423,22 @@ app.use(googleConnectedAppsVerification);
 // paths get the site's own 404. Other hosts fall straight through.
 app.use(createAgentplatformHostGate());
 
+// The other half of the way in from agentplatform.no: a visit to one of the three front pages with its utm_source
+// gets a few lines in <head> that start the page under the picture the visitor just left. Every other request passes
+// untouched, and the front pages know nothing about it. See services/paraply-overgang.ts.
+app.use(paraplyArrival);
+
 // The secret preview of Rett fra Bonden's two new pages (A2A dev-request
 // 2026-12-22-rfb-nye-forsider-kjopere-og-produsenter, S5). Before analytics:
 // the address of the link holds the key. RFB_FORHANDSVISNING_KEY unset
 // (default) → every request passes through untouched.
 app.use(rfbForhandsvisning);
 app.use(opplevagentForhandsvisning); // the same for opplevagent.no
+
+// The same for Finn-tannlege's new pages (A2A dev-request
+// 2026-12-25-finn-tannlege-porselen-ny-nettside), on finn-tannlege.com only.
+// DENTAL_FORHANDSVISNING_KEY unset (default) → untouched.
+app.use(dentalForhandsvisning);
 
 // Analytics middleware (before routes, after security)
 app.use(analyticsService.middleware());
@@ -802,11 +816,10 @@ app.use(["/api/marketplace", "/api/tannlege", "/api/opplevelser"], aiProfileLink
 app.use("/ut", generalLimiter);
 // dev-request 2026-07-25-reisesok…, review B1: the SSR /reise pages (seo.ts and
 // experiences-seo.ts) are the only HTML routes that can trigger two geocodes,
-// an outbound Mapbox call and a route-cache insert — and they live outside
-// /api, so they inherited no limiter at all. A crawler walking distinct
-// ?from=X&to=Y pairs would fill the route cache to its cap and burn free-tier
-// Mapbox quota, in a process that also serves finn-tannlege.com and
-// opplevagent.no. Mounted before the routers below so it actually wraps them.
+// and an outbound Mapbox call — and they live outside /api, so they inherited
+// no limiter at all. Mapbox answers are never cached, so a client repeating
+// ?from=X&to=Y would burn free-tier Mapbox quota on every request, in
+// a process that also serves finn-tannlege.com and opplevagent.no. Mounted before the routers below so it actually wraps them.
 // Same shared instance/quota as the "/api" mount above — from a visitor's
 // perspective this is the same "general API-ish" traffic, and /reise is a query
 // surface, not a document.
@@ -851,6 +864,9 @@ app.use("/api/reservations", reservationRoutes);
 // Ids and counts only. adminLimiter applies via the /api/marketplace/admin
 // mount above; mounted before the marketplace router.
 app.use("/api/marketplace/admin/rfb-outreach-measurement", adminRfbOutreachMeasurementRoutes);
+// «Veien dit»: POST /api/marketplace/veien-dit and /api/opplevelser/veien-dit.
+// VEIEN_DIT_RFB_ENABLED / VEIEN_DIT_OPPLEVAGENT_ENABLED off (default) → 404 as before. See routes/veien-dit-api.ts.
+mountVeienDit(app);
 // «Produsentløftet» P4-1: GET /api/marketplace/agents/:id/ai-sjekk (the card of
 // the check on /selger). Before marketplaceRoutes; RFB_AI_SJEKK_ENABLED off →
 // the request falls through and is answered as before (404).
@@ -869,6 +885,12 @@ app.use("/", rfbWebMcpRoutes);
 // forsider-kjopere-og-produsenter, S1): its points, its search and the packed
 // 3D files. Every page with the map off (isRfbKartEnabled), or another site's host → falls through to 404. See routes/rfb-kart.ts.
 app.use("/", rfbKartRoutes);
+// Finn-tannlege's porcelain map (A2A dev-request 2026-12-25-finn-tannlege-porselen-ny-nettside): its search and its
+// points. The new pages off (isDentalKartEnabled), or another site's host → falls through to 404. See routes/dental-kart.ts.
+if (process.env.ENABLE_DENTAL === "1") {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  app.use("/", require("./routes/dental-kart").default);
+}
 // The two pages' anonymous report (same dev-request, S5 part 3). RFB_SIDEMAALING_ENABLED off (default) → 404.
 app.use("/", rfbSidemaalingRoutes);
 // dev-request 2026-07-13-pilot-ordre-loop: tokenized producer order confirm
@@ -1170,6 +1192,10 @@ app.use("/admin/agents/facebook-tier-shadow", adminLimiter, adminAgentsFacebookT
 // postnummer and city disagree, plus rows with coordinates but no geo_precision. No network,
 // no writes, no contact data. Mount BEFORE /admin/agents like the siblings above.
 app.use("/admin/agents/location-coherence", adminLimiter, adminAgentsLocationCoherenceRoutes);
+// POST /admin/agents/location-coherence-fix (same dev-request, S3): dry-run by default; only
+// body {"apply": true} writes. Fixes postnummer_mismatch rows Kartverket confirms (postnummer
+// from the address text, city = its kommune, geocode reset, audit rows). Owner-locked rows skipped.
+app.use("/admin/agents/location-coherence-fix", adminLimiter, adminAgentsLocationCoherenceFixRoutes);
 app.use("/admin/agents/drink-coverage", adminLimiter, adminDrinkCoverageRoutes);
 // GET/POST /admin/enrichment-write-pause (dev-request 2026-08-20-enrichment-
 // write-pause-mekanisk-gjerde, P1) — the per-vertical enrichment write-pause

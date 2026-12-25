@@ -675,6 +675,10 @@ export async function runAdminEnrichmentWritePauseTests(
       "routes/admin-agents-html-entity-sweep.test.ts",
       "routes/admin-agents-html-entity-sweep.ts",
       "routes/admin-agents-internal-note-sweep.ts",
+        // dev-request 2026-12-04-rfb-gamle-feil-i-sted-og-avstand S3: the
+        // location-coherence fix writes postal_code/city on apply, gated the same way.
+        "routes/admin-agents-location-coherence-fix.test.ts",
+        "routes/admin-agents-location-coherence-fix.ts",
       "routes/admin-agents-theme-spam-sweep.test.ts",
       "routes/admin-agents-theme-spam-sweep.ts",
         // dev-request 2026-09-02-experiences-skrivepause-catalog-hidden-og-

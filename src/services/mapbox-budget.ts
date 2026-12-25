@@ -46,11 +46,10 @@
 //
 // ── COUNTING ────────────────────────────────────────────────────────
 //
-// Only cache MISSES are counted, because only they reach the network:
-// getPreparedRoute() consults routeCache before calling fetchRoute(). That is
-// also why the cap can be set far below the traffic it supports — «oslo til
-// bodø», «Oslo→Bodø» and «fra oslo til bodo» share one cache entry once
-// geocoding has resolved them to the same rounded endpoints.
+// Every search that asks Mapbox for a route is one counted call. Nothing is
+// served from a cache: Mapbox Product Terms 2.10.1 forbid storing Directions
+// responses (`mayCacheRoutes` in route-corridor-service.ts). Known robots on
+// the /reise pages are answered without a call and are not counted.
 
 import { getDb } from "../database/init";
 

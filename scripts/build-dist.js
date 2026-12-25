@@ -35,6 +35,7 @@ const ts = require("typescript");
 const esbuild = require("esbuild");
 const { buildBankpaa } = require("../src/bankpaa/build.js");
 const { buildKart3d } = require("../src/kart3d/build.js");
+const { buildPorselen } = require("../src/porselen/build.js");
 
 const root = path.resolve(__dirname, "..");
 const src = path.join(root, "src");
@@ -108,6 +109,10 @@ for (const page of ["forside", "produsenter", "eksempel", "profil"]) {
   for (const file of [`js/${page}.js`, `css/${page}.css`]) if (!door.files[file]) fail(`«Bank på» has no ${file}`);
 }
 
+// Finn-tannlege's porcelain pages (services/dental-porselen-filer.ts), packed here for the same reason.
+const porselen = buildPorselen(path.join(dist, "porselen", "ut"));
+for (const entry of ["forside", "side", "klinikker", "porselen-sans.woff2", "norge-bred.webp", "norge-hoy.webp"]) if (!porselen.entries[entry]) fail(`the porcelain pages have no file for «${entry}»`);
+
 const REQUIRED = [
   "index.js",
   "public/app.html",
@@ -122,6 +127,7 @@ const REQUIRED = [
   "kart3d/ut/manifest.json",
   "kart3d/terreng.json",
   "bankpaa/ut/manifest.json",
+  "porselen/ut/manifest.json",
   "services/offthread-stats-worker.js",
   "services/offsite-backup-worker.js",
   "services/offsite-backup-stream.js",

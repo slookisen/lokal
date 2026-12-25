@@ -218,6 +218,7 @@ import { geocodingService } from "../services/geocoding-service";
 import { isPlausibleNorwayCoord } from "../services/geo-distance";
 // dev-request 2026-07-25-reisesok…, Fase 2c — the /reise corridor page.
 import { corridorSearch, DEFAULT_MAX_DETOUR_KM } from "../services/route-corridor-service";
+import { isHumanInitiatedUA } from "../services/traffic-classifier";
 // dev-request 2026-07-30-opplevagent-kategori-sok-og-reiserute-info, Goal 2:
 // route-intent detection for opplevagent's /sok — REUSED, not reimplemented,
 // verbatim from the module rettfrabonden.com's own /sok (src/routes/seo.ts)
@@ -363,6 +364,7 @@ import { opplevagentEntryLinksHtml } from "../services/profile-request-links";
 import { faqPairsFromJsonLd, type FaqPair } from "../services/faq-section";
 import { opplevagentProviderLlmsSection } from "../services/produsent-ai-flater";
 import { isProdusentguiderEnabled } from "../services/produsent-ai-flater";
+import { mapboxAttribution } from "../services/mapbox-attribution";
 import {
   guideByPath, guideCss, guideFaqJsonLd, guideLinksBlock, guideLlmsLines, guidePaths, guideSitemapPaths, renderGuideContent,
 } from "./produsentguider";
@@ -12108,9 +12110,8 @@ const REISE_CSS = `
 // 2026-10-17-integrasjonstest-oppfolging, I-T). src/index.ts's
 // `app.use("/reise", generalLimiter)` never sees an opplevagent.no request:
 // the host gate hands every non-API path to this router first, and the 404
-// catch-all below ends the chain. So this page — two geocodes, a Mapbox call
-// and a route-cache insert per distinct from/to pair — had no limiter at all
-// on this host. Same shared instance as RFB /reise and /sok, so one visitor
+// catch-all below ends the chain. So this page — two geocodes and a Mapbox
+// call per search — had no limiter at all on this host. Same shared instance as RFB /reise and /sok, so one visitor
 // has one quota; /en/reise is covered too (langMiddleware strips /en before
 // the gate). Not added in seo.ts: RFB /reise already passes the index.ts
 // mount, and a second limiter there would count every request twice.
@@ -12143,6 +12144,7 @@ router.get("/reise", generalLimiter, async (req: Request, res: Response) => {
 </form>`;
 
   let body: string;
+  let noStore = false;
 
   if (!from || !to) {
     body = `
@@ -12164,11 +12166,15 @@ ${form}
         sources: ["experience", "gardssalg"],
         experiencesDb: getExpDbForReise("experiences"),
         limit: 30,
+        // A robot gets the page without a metered (Mapbox) route call.
+        meteredRouting: isHumanInitiatedUA(String(req.headers["user-agent"] || "")),
       });
     } catch {
       res.status(500).send("Intern feil");
       return;
     }
+
+    noStore = result.noStore === true;
 
     let inner: string;
     if (!result.ok) {
@@ -12211,14 +12217,14 @@ ${form}
            for Trondheim — prøv Østlandet, Trøndelag eller Sørlandet, eller øk omveien.</p></div>`
         : "";
 
-      inner = `${notes}${meta}${result.stops.length ? `<ul class="reise-list">${items}</ul>` : ""}${empty}${approx}`;
+      inner = `${notes}${meta}${result.stops.length ? `<ul class="reise-list">${items}</ul>` : ""}${empty}${mapboxAttribution(result.route?.provider, "no")}${approx}`;
     }
 
     body = `<h1>${escapeHtml(`${from} → ${to}`)}</h1>${form}${inner}`;
   }
 
   res.setHeader("Content-Type", "text/html; charset=utf-8");
-  res.setHeader("Cache-Control", "public, max-age=300");
+  res.setHeader("Cache-Control", noStore ? "no-store" : "public, max-age=300");
   res.send(`<!doctype html>
 <html lang="no">
 <head>

@@ -12,6 +12,8 @@ dist/
 src/kart3d/ut/
 # The packed files of Opplevagent's «Bank på» pages (npm run build:bankpaa)
 src/bankpaa/ut/
+# The packed files of Finn-tannlege's porcelain pages (npm run build:porselen)
+src/porselen/ut/
 # The ground close to the farms (scripts/kart3d/hent-terreng.js)
 src/kart3d/terreng.pak
 

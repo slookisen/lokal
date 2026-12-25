@@ -258,6 +258,16 @@ export function classifyUA(userAgent: string): TrafficCategory {
 }
 
 /**
+ * Did a person cause this request? Browsers and the user_fetch AI agents: yes.
+ * Everything else classifyUA names: no — including an empty UA (other_bot) and
+ * scripted clients like curl (dev).
+ */
+export function isHumanInitiatedUA(userAgent: string): boolean {
+  const category = classifyUA(userAgent);
+  return category === "human" || category === "ai_search";
+}
+
+/**
  * Recover the raw UA from a session_id (`${ipHash}:${fullRawUserAgent}`).
  * UAs can themselves contain colons, so only the FIRST colon splits.
  * A session_id without a colon has no recoverable UA → "".
