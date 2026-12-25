@@ -276,7 +276,11 @@ export async function runOwnerSimplePagesTests(opts: { log?: boolean } = {}): Pr
       profil: findRouteHandler(portalMod.default, "/eier/:agentId/profil", "get"),
       lukk: findRouteHandler(portalMod.default, "/eier/:agentId/kom-i-gang/lukk", "post"),
     };
-    const noIdem = (h: string) => h.replace(/name="idem" value="[^"]*"/g, `name="idem" value="*"`);
+    // The pickup field's min is "now" to the minute, so it is masked like the key: two snapshots taken
+    // across a minute boundary differ (determinism gate, run 51704560362). Same mask as owner-shell-t15a.
+    const noIdem = (h: string) => h
+      .replace(/name="idem" value="[^"]*"/g, `name="idem" value="*"`)
+      .replace(/name="pickup_time" min="[^"]*"/g, `name="pickup_time" min="*"`);
     const page = async (h: Function, id: string) => {
       const r = await invoke(h, makeReq(id, id));
       return { status: r.status, html: typeof r.body === "string" ? noIdem(r.body) : JSON.stringify(r.body) };

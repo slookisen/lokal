@@ -153,6 +153,7 @@ export const QUALIFIER_WORDS: ReadonlySet<string> = new Set([
 export const FARM_SHOP_WORDS: ReadonlySet<string> = new Set([
   "gårdsbutikk", "gårdsbutikken", "gårdsbutikker", "gardsbutikk", "gardsbutikken", "gardsbutikker", "gardsbutikkar",
   "gårdsutsalg", "gårdsutsalget", "gardsutsalg", "gardsutsalget",
+  "farmshop", "farmshops",
 ]);
 export const LOCAL_FOOD_WORDS: ReadonlySet<string> = new Set([
   ...FARM_SHOP_WORDS, "lokalmat", "lokalmaten", "lokalmatbutikk", "lokalmatbutikker", "gårdsmat", "gardsmat",
@@ -166,8 +167,8 @@ export const LOCAL_FOOD_WORDS: ReadonlySet<string> = new Set([
  */
 export const FARM_SHOP_TAG = "farm-shop";
 
-/** «farm shop», «farm shops»: FARM_SHOP_WORDS in English, two words. */
-const FARM_SHOP_PHRASE = /(?:^|\s)farm\s*shops?(?=[\s.,!?]|$)/;
+/** «farm shop», «farm shops», «farm-shop»: FARM_SHOP_WORDS in English, two words. */
+const FARM_SHOP_PHRASE = /(?:^|\s)farm[\s-]*shops?(?=[\s.,!?]|$)/;
 /** «lokal mat», «lokale matprodusenter», «local food»: what the whole catalogue is. */
 const LOCAL_FOOD_PHRASE = /(?:^|\s)(?:lokale?\s+(?:mat|matvarer|råvarer|varer|produkt(?:er)?|produsent(?:er)?|matprodusent(?:er)?|bonde|bønder)|local\s+(?:foods?|produce|products?|producers?|farms?|farmers?))(?=[\s.,!?]|$)/;
 

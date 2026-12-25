@@ -149,6 +149,12 @@ export function resolveFylke2024(opts: {
   return { needs_review: "no_kommune_data" };
 }
 
+/** True when two kommuner have this name: Herøy and Våler. resolveFylke2024() refuses them, as it does a name it does not know. */
+export function isSharedKommuneName(kommune: string): boolean {
+  const key = kommuneKey(kommune);
+  return loadRows().filter((r) => r && typeof r.kommunenavn === "string" && kommuneKey(r.kommunenavn) === key).length > 1;
+}
+
 /**
  * isKnownKommunenummer(kommunenummer) — true iff the given kommunenummer is
  * an exact match against the vendored table's `kommunenummer` field (same

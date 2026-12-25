@@ -14,6 +14,7 @@ import { getDb } from "../database/init";
 import { publicPositionsOn, withPublicPositions } from "../owner-features/hidden-position";
 import { MAX_NAME_CHARS } from "../utils/free-text";
 import { COUNTRY_WORDS, isFillerNoPlaceAt } from "./search-intent/rfb-filler-words";
+import { searchAreaIn } from "./rfb-search-area";
 
 export interface GeoResult {
   lat: number;
@@ -23,6 +24,8 @@ export interface GeoResult {
   source: "cache" | "hardcoded" | "database" | "kartverket" | "kommuneinfo";
   /** Kartverket navneobjekttype the point came from (kartverket source only). */
   placeType?: string;
+  /** extractAndGeocode() only: the text names these fylker, so a producer counts by its fylke, not by distance. */
+  fylker?: readonly string[];
 }
 
 // ── In-memory cache (survives request cycle, clears on restart) ──
@@ -314,6 +317,13 @@ const MAJOR_CITIES: Record<string, { lat: number; lng: number; radius: number }>
   "hundvåg":           { lat: 58.998, lng: 5.751,  radius: 5 },
   "hundvag":           { lat: 58.998, lng: 5.751,  radius: 5 },
 };
+
+/** The middle of a town in the table above, without a lookup; null for any other place. */
+export function townPosition(name: string): { lat: number; lng: number } | null {
+  const key = name.trim().toLocaleLowerCase("nb-NO");
+  const hit = Object.hasOwn(MAJOR_CITIES, key) ? MAJOR_CITIES[key] : undefined;
+  return hit ? { lat: hit.lat, lng: hit.lng } : null;
+}
 
 // ── Shared distance helper (dev-request 2026-07-04-opplevagent-naer-meg-
 // geosok, item 2) ──────────────────────────────────────────────────
@@ -829,6 +839,10 @@ class GeocodingService {
    * after a place preposition («i Finnes») or as the whole search.
    */
   async extractAndGeocode(query: string): Promise<GeoResult | null> {
+    // A fylke, a part of the country or a district is no point to look up.
+    const area = searchAreaIn(query);
+    if (area) return { ...area, source: "hardcoded" };
+
     const q = query.toLowerCase().replace(/[?!.,]/g, "").trim();
 
     // Common Norwegian prepositions and food terms to skip

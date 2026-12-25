@@ -255,7 +255,9 @@ export async function runMarketplaceSearchHonestyTests(opts: { log?: boolean } =
       assertEq(names[0], "Sørlandet Gårdsutsalg", `0d: name search: the in-region Agder producer ranks FIRST (got ${names.join(", ")})`);
       assertTrue(!names.includes("Sørum Gårdsutsalg") && !names.includes("Stange Gårdsutsalg"),
         `0d: name search: the 277 km / 318 km namesakes are gone (got ${names.join(", ")})`);
-      assertTrue(typeof d === "number" && d < 90, `0d: name search: the top hit is inside the Agder radius (got ${d})`);
+      // Since A2A dev-request 2026-12-25-rfb-fylke-fra-postregisteret-og-fylkessok
+      // a fylke is no circle: the producers in it, and no distance from its middle.
+      assertEq(d, undefined, "0d: name search: no distance from the middle of Agder");
     }
     {
       const r = await callRoute(router, { url: "/search", query: { q: "gårdsutsalg i Agder" } });
@@ -270,8 +272,7 @@ export async function runMarketplaceSearchHonestyTests(opts: { log?: boolean } =
       assertTrue(new Set(scores).size === scores.length || scores.length === 1,
         `0d: scores are no longer a flat 0.750 tie (got ${JSON.stringify(scores)})`);
       const d = r.body.results[0]?.agent?.location?.distanceKm;
-      assertTrue(typeof d === "number" && d < 90,
-        `0d: the top hit carries a real distance inside the Agder radius (got ${d})`);
+      assertEq([d, r.body.geoRadiusKm, r.body.geoFiltered], [undefined, undefined, true], "0d: … nor here, and no radius");
     }
 
     // …but a pure name lookup with NO location must still find the producer

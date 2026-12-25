@@ -28,7 +28,7 @@
  * pins this module to them, so the surfaces cannot drift apart.
  */
 
-import { marketplaceRegistry } from "./marketplace-registry";
+import { foldProducerName, marketplaceRegistry, type DiscoverMeta } from "./marketplace-registry";
 import { geocodingService, type GeoResult } from "./geocoding-service";
 import { foreignPlaceIn } from "./outside-norway";
 import { DiscoveryQuerySchema, type DiscoveryQuery } from "../models/marketplace";
@@ -73,6 +73,7 @@ export async function geocodeSearchPlace(parsed: ParsedSearch, text: string): Pr
   if (place) {
     parsed.location = { lat: place.lat, lng: place.lng };
     parsed.maxDistanceKm = place.radiusKm;
+    if (place.fylker) (parsed as Record<string, unknown>)._fylker = place.fylker;
   }
   return place;
 }
@@ -89,7 +90,8 @@ export type ParsedSearchTerm = (typeof PARSED_SEARCH_TERMS)[number];
  * DiscoveryQuerySchema.parse({...parsed, ...fields}), with the words `terms`
  * of `parsed` put back, so discover() reads the search as it reads
  * lokal_search's (which hands it the parsed query unparsed). A word the parser
- * did not set stays unset.
+ * did not set stays unset. The fylker of the place (geocodeSearchPlace) follow
+ * the location: a query without one is for all of Norway.
  */
 export function discoveryQueryOf(
   parsed: ParsedSearch,
@@ -101,7 +103,19 @@ export function discoveryQueryOf(
     const value = (parsed as Record<string, unknown>)[term];
     if (value) (query as Record<string, unknown>)[term] = value;
   }
+  const area = (parsed as Record<string, unknown>)._fylker;
+  if (area && query.location) (query as Record<string, unknown>)._fylker = area;
   return query;
+}
+
+/**
+ * Did a name search leave the place it names, so the answer must say so? Not
+ * when the place is a word of every name found: «Finnes» asks for Finnes Gård,
+ * not for a producer near Finnes.
+ */
+export function placeGivenUp(meta: DiscoverMeta, found: ReadonlyArray<{ agent: { name: string } }>, place?: string): boolean {
+  if (!meta.geoRelaxed) return false;
+  return !place || !found.every((r) => foldProducerName(r.agent.name).includes(foldProducerName(place)));
 }
 
 type Lang = "no" | "en";

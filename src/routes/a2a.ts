@@ -3,7 +3,7 @@ import { debioStatusShown } from "../services/debio-approval";
 import { Router, Request, Response } from "express";
 import { agentCardService, store } from "../services";
 import { marketplaceRegistry, type DiscoverMeta } from "../services/marketplace-registry";
-import { buildSearchNote } from "../utils/geo-query";
+import { buildSearchNote, formatPlaceLabel } from "../utils/geo-query";
 import { DiscoveryQuerySchema, type DiscoveryQuery } from "../models/marketplace";
 import { interactionLogger, InteractionEvent } from "../services/interaction-logger";
 import { conversationService, buildRequestMeta, isInternalTraffic, type MessageType } from "../services/conversation-service";
@@ -40,7 +40,9 @@ import { emailRevealGuardEnabled, withKnowledgeEmailNull } from "../services/ema
 import { rfbEmailHiddenIds } from "../services/contact-form-only";
 import { redactEmailsInText, withEmailsRedactedIn } from "../services/email-text-redact";
 import { guardConversationEmails, messageForStream, conversationListLimit, liveStreamCacheControl } from "../services/conversation-email-guard";
-import { readSearchText, geocodeSearchPlace, discoveryQueryOf, outsideNorwayText, noProductMatchText } from "../services/rfb-search-reading";
+import type { GeoResult } from "../services/geocoding-service";
+import { marketDayText, marketsAskedFor, producersBesideMarkets } from "../services/rfb-market-search";
+import { readSearchText, geocodeSearchPlace, discoveryQueryOf, placeGivenUp, outsideNorwayText, noProductMatchText } from "../services/rfb-search-reading";
 import { A2A_PROTOCOL_VERSION } from "../services/a2a-protocol-version";
 import {
   isOrderAgentActionsEnabled,
@@ -489,8 +491,9 @@ async function handleMessageSend(params: any, id: any, req: Request, res: Respon
   // as a place («hei»), stays no search, as before, so it starts no
   // conversations.
   const readAsSearch = trafficClass === "external" || trafficClass === "internal";
+  let place: GeoResult | null = null;
   if (messageText && readAsSearch && !outsideNorway && hasDiscoveryIntent(discoveryQuery, { text: messageText })) {
-    await geocodeSearchPlace(discoveryQuery, messageText);
+    place = await geocodeSearchPlace(discoveryQuery, messageText);
   }
   const hasIntent = hasDiscoveryIntent(discoveryQuery, { structured: !messageText, unknownTerms: readAsSearch, text: messageText ?? undefined });
   const capKey = req.ip ? hashIP(req.ip) : "unknown";
@@ -532,24 +535,29 @@ async function handleMessageSend(params: any, id: any, req: Request, res: Respon
     // producers either: nationwide discover() gives none, and near a place
     // the producers there are no matches, nor counted as discovered.
     const discoverMeta: DiscoverMeta = {};
+    // The markets the text asks for («bondens marked oslo»), before the producers.
+    const markets = messageText && readAsSearch && !outsideNorway ? marketsAskedFor(messageText, null, "ai") : [];
+    const marketData = markets.length > 0 ? {
+      markets: markets.map((m) => ({ name: m.name, city: m.city || undefined, nextMarketDay: marketDayText(m.next) || null, profileUrl: `${BASE_URL}/produsent/${m.slug}` })),
+    } : {};
     const found = hasIntent && !outsideNorway
-      ? marketplaceRegistry.discover(query, discoverMeta, { trackDiscovery: countable, countUnmatched: false, audience: "ai" })
+      ? marketplaceRegistry.discover(query, discoverMeta, { trackDiscovery: countable && markets.length === 0, countUnmatched: false, audience: "ai" })
       : [];
-    const unmatchedTerms = discoverMeta.unmatchedTerms;
-    const results = unmatchedTerms ? [] : found;
+    const unmatchedTerms = markets.length > 0 ? undefined : discoverMeta.unmatchedTerms;
+    const results = markets.length > 0 ? producersBesideMarkets(found, query, discoverMeta) : unmatchedTerms ? [] : found;
     // The answer's copy of the rows: page code and scraped menus in a stored
     // description are left out, as /search and /discover do. A copy, because
     // the rows are shared with other requests.
     const answerAgents = results.map((r) =>
       isJunkDescription(r.agent.description) ? { ...r, agent: { ...r.agent, description: "" } } : r);
     const tagsRelaxed = !unmatchedTerms && !!discoverMeta.tagsRelaxed;
-    res.locals.a2aCountable = countable && results.length > 0;
+    res.locals.a2aCountable = countable && results.length + markets.length > 0;
     // «Med i AI-svar»: the producers in a countable answer, once per profile.
     recordA2aDelivery(req, res, results.map((r) => r.agent.id), queryText);
     const durationMs = Date.now() - startTime;
 
     // Complete the task with results
-    const answer = { type: "discovery", count: results.length, agents: answerAgents };
+    const answer = { type: "discovery", count: results.length, agents: answerAgents, ...marketData };
     const nearPosition = withoutPosition(params) !== params;
     marketplaceRegistry.updateTask(task.id, "completed", nearPosition ? answerWithoutPlace(answer) : answer);
 
@@ -610,7 +618,13 @@ async function handleMessageSend(params: any, id: any, req: Request, res: Respon
     // honest signal /search, /discover and the MCP tools already surface —
     // present only when the tag filter was actually dropped, so a
     // tagsRelaxed:false result is byte-identical to before this change.
-    const relaxedFilters = tagsRelaxed ? ["tags"] : undefined;
+    // A name with nobody near the place, answered from all of Norway, is
+    // reported the same way.
+    const placeLabel = place ? formatPlaceLabel(place.name) : undefined;
+    const geoRelaxed = placeGivenUp(discoverMeta, results, placeLabel);
+    const relaxedFilters = geoRelaxed || tagsRelaxed
+      ? [...(geoRelaxed ? ["geo"] : []), ...(tagsRelaxed ? ["tags"] : [])]
+      : undefined;
     // The skill the caller named, its old id read as the current one
     // (RFB_SKILL_ALIASES); absent when none was named, so such an answer is
     // as before.
@@ -619,7 +633,11 @@ async function handleMessageSend(params: any, id: any, req: Request, res: Respon
     // words that match no product nationwide (services/rfb-search-reading.ts).
     const note = outsideNorway ? outsideNorwayText(outsideNorway)
       : unmatchedTerms ? (query.location ? areaNoProductMatchNote(unmatchedTerms) : noProductMatchText(unmatchedTerms))
-      : hasIntent ? buildSearchNote({ tagsDropped: tagsRelaxed }) : NO_INTENT_NOTE;
+      : hasIntent ? buildSearchNote({
+          geoDropped: geoRelaxed, geoPlaceLabel: placeLabel,
+          nameQuery: (query as any)._nameQuery, tagsDropped: tagsRelaxed,
+        })
+      : NO_INTENT_NOTE;
 
     // A2A response format — now includes conversation links
     res.json({
@@ -636,6 +654,7 @@ async function handleMessageSend(params: any, id: any, req: Request, res: Respon
             data: {
               count: results.length,
               agents: answerAgents,
+              ...marketData,
               conversations,
               parsedQuery: loggedQuery,
               relaxed_filters: relaxedFilters,
