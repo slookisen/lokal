@@ -7597,11 +7597,14 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
             `).all(nowIso) as any[];
             const weekIso = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
             const monthIso = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+            // The same market days as the list above: none at a place that is not confirmed.
+            const countSql = `SELECT COUNT(*) AS c FROM bm_market_events e INNER JOIN agents a ON a.id = e.venue_agent_id
+              WHERE e.start_at >= ? AND e.start_at <= ? AND (a.umbrella_type != 'bm_venue' OR a.agent_review_status = 'confirmed')`;
             const countWeek = umbDb.prepare(
-              "SELECT COUNT(*) AS c FROM bm_market_events WHERE start_at >= ? AND start_at <= ?"
+              countSql
             ).get(nowIso, weekIso) as { c: number } | undefined;
             const countMonth = umbDb.prepare(
-              "SELECT COUNT(*) AS c FROM bm_market_events WHERE start_at >= ? AND start_at <= ?"
+              countSql
             ).get(nowIso, monthIso) as { c: number } | undefined;
             if ((countWeek?.c || 0) > 0 || (countMonth?.c || 0) > 0) {
               bmEventsCountHeader = `<div class="bm-events-counts">
@@ -7741,7 +7744,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
       }) : umbContent;
       return res.send(shell(
         `${agent.name} — ${getConfig().display_name}`,
-        aboutText || `${umbTypeBadge} på rettfrabonden.com med ${umbrellaChildren.length} medlemsprodusenter`,
+        aboutText || `${umbTypeBadge} på rettfrabonden.com${umbrellaChildren.length ? ` med ${umbrellaChildren.length} medlemsprodusenter` : ""}`,
         // S-A4: the hidden trap link, only while the switch is on.
         umbPage + (emailView === null ? "" : emailTrapLinkFor("rfb")),
         {
