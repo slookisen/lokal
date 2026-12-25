@@ -252,7 +252,7 @@ export async function runDiscoveryCandidateScreenTests(opts: { log?: boolean } =
       }, "s3: a row carries source, name, place, website (+ its source), org_nr/kommunenummer/nace_code/direct_sales/activity (Brreg only), source page, first_seen, screened_at");
       const one = await ready({ limit: "1" });
       assertEq([one.body?.limit, one.body?.candidates?.length, one.body?.remaining_klar], [1, 1, 3], "s3: limit applies; remaining_klar is the whole klar list");
-      assertEq((await ready({ limit: "99999" })).body?.limit, 500, "s3: limit hard cap 500");
+      assertEq((await ready({ limit: "99999" })).body?.limit, 2000, "s3: limit hard cap 2000");
       assertEq((await ready({ limit: "abc" })).body?.limit, 50, "s3: junk limit → 50");
       assertEq((await ready({ limit: "0" })).body?.limit, 50, "s3: limit 0 → 50");
 

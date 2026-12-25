@@ -17880,7 +17880,7 @@ console.log("\n── PR-99: openai-apps-challenge + read-only MCP annotations �
   // grep can't accidentally match the outer tool-config `title:` line.
   assertTrue(
     mcpSrcPr99.includes(
-      'annotations: {\n        title: "Search local food producers",\n        readOnlyHint: true,'
+      'annotations: {\n        title: "Find local food and farm shops in Norway",\n        readOnlyHint: true,'
     ),
     "pr99-B: lokal_search tool annotations declare readOnlyHint: true"
   );
@@ -46915,6 +46915,15 @@ runSerial(async () => {
     failed += si.failed;
     for (const f of si.failures) failures.push("search-insights: " + f);
     console.log(`  search-insights: ${si.passed} passed, ${si.failed} failed`);
+
+    // A2A dev-request 2026-12-25-rfb-berikelse-etter-sok-og-feil: what is visibly wrong on a profile.
+    const { runRfbProfileFaultsTests } = require("../src/services/rfb-profile-faults.test") as
+      typeof import("../src/services/rfb-profile-faults.test");
+    const pf = runRfbProfileFaultsTests();
+    passed += pf.passed;
+    failed += pf.failed;
+    for (const f of pf.failures) failures.push("rfb-profile-faults: " + f);
+    console.log(`  rfb-profile-faults: ${pf.passed} passed, ${pf.failed} failed`);
   } catch (err: any) {
     failed++;
     failures.push("search-consoles: unexpected error: " + String(err?.message || err));
