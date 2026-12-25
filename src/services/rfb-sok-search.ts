@@ -96,7 +96,7 @@ export async function runSokSearch(input: SokSearchInput): Promise<SokSearchResu
   // discover() can widen a NAME search past our radius by itself, and the
   // ladder below never runs in that case (wasNameMatch short-circuits it).
   const discoverMeta: DiscoverMeta = {};
-  const markets = outsideNorway ? [] : marketsAskedFor(q, coords);
+  const markets = outsideNorway ? [] : marketsAskedFor(q, coords, "all");
   // Slice I-AA: a page whose unknown words match no product name
   // (meta.unmatchedTerms) is the producers near the place, not results: it
   // is shown as none, so the ladder below widens as for an empty page, and

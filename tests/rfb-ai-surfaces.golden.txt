@@ -919,7 +919,7 @@ content-type: text/yaml; charset=utf-8
 cache-control: public, max-age=0
 link: <http://rettfrabonden.localhost:3100/.well-known/agent-card.json>; rel="https://a2a.ai/spec/agent-card"; type="application/json", <http://rettfrabonden.localhost:3100/.well-known/mcp/server-card.json>; rel="https://modelcontextprotocol.io/spec/server-card"; type="application/json", <http://rettfrabonden.localhost:3100/.well-known/agent-skills/index.json>; rel="https://agentskills.io/spec/index"; type="application/json", <http://rettfrabonden.localhost:3100/.well-known/api-catalog>; rel="api-catalog"; type="application/linkset+json", <http://rettfrabonden.localhost:3100/openapi.yaml>; rel="service-desc"; type="application/yaml", <http://rettfrabonden.localhost:3100/sitemap.xml>; rel="sitemap"; type="application/xml", <http://rettfrabonden.localhost:3100/teknologi>; rel="service-doc"; type="text/html"
 vary: Origin
-sha256 dd09a4c76e71f3775a10e0c5e754d3dca929caa2412db19e02e19c8f4da2c271
+sha256 db4d0f7e366580e43eae04c38afb50a2dadee51af2868c41ff6146c1924d6dd8
 
 === GET /webmcp.js
 status 200
@@ -935,7 +935,7 @@ content-type: text/javascript; charset=utf-8
 cache-control: public, max-age=300
 link: <http://rettfrabonden.localhost:3100/.well-known/agent-card.json>; rel="https://a2a.ai/spec/agent-card"; type="application/json", <http://rettfrabonden.localhost:3100/.well-known/mcp/server-card.json>; rel="https://modelcontextprotocol.io/spec/server-card"; type="application/json", <http://rettfrabonden.localhost:3100/.well-known/agent-skills/index.json>; rel="https://agentskills.io/spec/index"; type="application/json", <http://rettfrabonden.localhost:3100/.well-known/api-catalog>; rel="api-catalog"; type="application/linkset+json", <http://rettfrabonden.localhost:3100/openapi.yaml>; rel="service-desc"; type="application/yaml", <http://rettfrabonden.localhost:3100/sitemap.xml>; rel="sitemap"; type="application/xml", <http://rettfrabonden.localhost:3100/teknologi>; rel="service-doc"; type="text/html"
 vary: Origin
-sha256 d68fb1187a2b67590769938b60755891bc9001ef7b48986a6148986a2b50dc66
+sha256 f6d885dd1f751c21ee75e3914fcf7adcba64e878d13c0fb1584a27f8a2296106
 
 === GET /.well-known/agent-card.json
 status 200

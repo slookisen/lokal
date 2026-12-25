@@ -34,6 +34,7 @@ import { buildRequestMeta } from "../services/conversation-service";
 import { searchTrafficClass } from "../services/search-tracking";
 import { runSokSearch } from "../services/rfb-sok-search";
 import { marketDayText } from "../services/rfb-market-search";
+import { withoutOwnerHidden } from "../services/agent-visibility";
 import { outsideNorwayText, noProductMatchText } from "../services/rfb-search-reading";
 import { isRfbWebMcpEnabled, webMcpScript, WEBMCP_MODULE_SRC, RFB_WEBMCP_TOOL_SRC } from "../services/webmcp-flags";
 import { containsEmailAddress } from "../services/email-text-redact";
@@ -140,6 +141,8 @@ export async function rfbWebMcpSearch(req: Request, res: Response, next: NextFun
     // /sok's search with no position, no «hele Norge» and the page's default radius.
     const sok = await runSokSearch({ q, coords: null, radiusKm: resolveSearchRadiusKm(undefined), heleNorge: false, trackDiscovery });
     const shown = sok.results.slice(0, limit);
+    // As in lokal_search: a market whose owner keeps it from assistants is left out.
+    const shownMarkets = withoutOwnerHidden(sok.markets, "ai_assistants");
 
     // lokal_search's labelling (routes/mcp.ts): a specific name search shows no labels.
     const isSpecificQuery = sok.results.length <= 3 && !!sok.nameQuery;
@@ -179,12 +182,12 @@ export async function rfbWebMcpSearch(req: Request, res: Response, next: NextFun
     let note: string | undefined;
     if (sok.outsideNorway) note = outsideNorwayText(sok.outsideNorway, "en");
     else if (sok.unmatchedTerms?.length) note = noProductMatchText(sok.unmatchedTerms, "en");
-    else if (sok.markets.length) note = "`markets` are the markets asked for, where local producers sell. A next_market_day of null means that no date is registered here now.";
+    else if (shownMarkets.length) note = "`markets` are the markets asked for, where local producers sell. A next_market_day of null means that no date is registered here now.";
     else if (!producers.length) note = `No producers found for «${q}». Try another word, a category (for example «honey» or «vegetables»), a producer name, or a place in Norway.`;
     else if (producers.some((p) => p.category_match_only)) note = CATEGORY_NOTE;
 
-    analyticsService.logWebMcpSearch(req, Date.now() - started, { query: q, resultCount: sok.results.length + sok.markets.length });
-    const markets: WebMcpMarket[] = sok.markets.map((m) => ({
+    analyticsService.logWebMcpSearch(req, Date.now() - started, { query: q, resultCount: sok.results.length + shownMarkets.length });
+    const markets: WebMcpMarket[] = shownMarkets.map((m) => ({
       name: m.name, place: m.city || null, next_market_day: marketDayText(m.next) || null, profile_path: localizedPath(`/produsent/${m.slug}`, lang),
     }));
     const answer: WebMcpSearchAnswer = { query: q, count: producers.length, producers, ...(markets.length ? { markets } : {}), ...(note ? { note } : {}) };

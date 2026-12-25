@@ -69,6 +69,7 @@ import {
   COUNTRY_WORDS, FARM_SHOP_TAG, FILLER_WORDS, SHOP_WORDS, isFillerNoPlaceAt, LOCAL_FOOD_WORDS, localFoodIntent, NO_PRODUCT_WORDS, QUALIFIER_WORDS,
 } from "./search-intent/rfb-filler-words";
 import { producerPlaceFylke } from "./producer-fylke";
+import { FYLKE_BOUNDS, inBounds } from "./fylke-bounds";
 import { rfbPlaceGazetteer } from "./rfb-search-area";
 import { productNameMatch, type ProductNameMatch } from "../utils/product-name-match";
 import { splitQueryQuantity } from "../utils/query-quantity";
@@ -186,20 +187,26 @@ export function agentCreatedAtMs(createdAt: unknown): number {
 /**
  * For a search that names a fylke or a part of the country (`_fylker`,
  * rfb-search-area.ts): whether a producer lies there, by the rule of the fylke
- * pages; null when it cannot be placed. Null for every other search, also one
- * widened to all of Norway (no `location`).
+ * pages; null when it may: its town and its position do not say which fylke,
+ * and the position, if it has one, is not outside these. Null for every other
+ * search, also one widened to all of Norway (no `location`).
  */
 function fylkeTest(query: DiscoveryQuery): ((a: RegisteredAgent) => boolean | null) | null {
   const fylker = query.location ? ((query as any)._fylker as readonly string[] | undefined) : undefined;
   if (!fylker) return null;
+  // A producer without a position has no `location`, so its town is read here, as on the fylke pages.
+  const towns = new Map((getDb().prepare("SELECT id, city FROM agents WHERE city IS NOT NULL AND (lat IS NULL OR lng IS NULL)")
+    .all() as Array<{ id: string; city: string }>).map((r) => [r.id, r.city]));
   return (a) => {
-    const own = producerPlaceFylke(a.location?.city, a.location);
-    return own === null ? null : fylker.includes(own);
+    const at = a.location;
+    const own = producerPlaceFylke(at?.city ?? towns.get(a.id), at);
+    if (own !== null) return fylker.includes(own);
+    return at && !fylker.some((f) => inBounds(FYLKE_BOUNDS[f], at.lat, at.lng)) ? false : null;
   };
 }
 
 /** Where a shown distance is measured from. Not the middle of a fylke: that orders the producers, but is nobody's position. */
-const shownOrigin = (query: DiscoveryQuery): DiscoveryQuery["location"] => (fylkeTest(query) ? undefined : query.location);
+const shownOrigin = (query: DiscoveryQuery): DiscoveryQuery["location"] => ((query as any)._fylker ? undefined : query.location);
 
 class MarketplaceRegistry {
   // ─── In-memory cache ──────────────────────────────────────────
@@ -855,15 +862,25 @@ class MarketplaceRegistry {
     const maxKm = query.maxDistanceKm;
     if (!origin || !maxKm) return candidates;
 
+    // A fylke lists only the producers we know are there. One we cannot place is
+    // kept when nobody of the name is known to be anywhere, or when the search
+    // holds its whole name («Tjamsland Ysteri — Agder»).
+    const inArea = fylkeTest(query);
+    if (inArea) {
+      const there = candidates.map(inArea);
+      if (there.every((t) => t === null)) return candidates;
+      if (there.includes(true)) {
+        const { _nameQuery, _fylker } = query as any;
+        const asked = new Set(foldProducerName(`${_nameQuery ?? ""} ${_fylker.join(" ")}`).split(" "));
+        const wholeName = (a: RegisteredAgent) => foldProducerName(a.name).split(" ").every((w) => asked.has(w));
+        return candidates.filter((a, i) => there[i] ?? wholeName(a));
+      }
+      if (meta) meta.geoRelaxed = true;
+      return candidates;
+    }
     const inRange: RegisteredAgent[] = [];
     const unknown: RegisteredAgent[] = [];
-    const inArea = fylkeTest(query);
     for (const a of candidates) {
-      if (inArea) {
-        const there = inArea(a);
-        if (there !== false) (there ? inRange : unknown).push(a);
-        continue;
-      }
       if (!a.location) { unknown.push(a); continue; }
       if (haversine(origin.lat, origin.lng, a.location.lat, a.location.lng) <= maxKm) inRange.push(a);
     }
@@ -3244,6 +3261,8 @@ export function foldProducerName(s: string): string {
  */
 export function findExplicitProducerNames(query: string, isGenericWord: (w: string) => boolean): string[] {
   const foldedQuery = foldProducerName(query);
+  // «honning i Nord-Norge» does not name «Honning i Nord».
+  const nordIsPartOfAPlace = foldedQuery.replace(/ nord (?=(?:norge|noreg|trondelag|odal|fron|aurdal) )/g, " nord-");
   if (foldedQuery.trim().length < 4) return [];
   // A matching name has at least one non-generic word, and that word is in
   // the query — so a query of only generic words ("poteter Bodø") cannot
@@ -3265,7 +3284,7 @@ export function findExplicitProducerNames(query: string, isGenericWord: (w: stri
     if (folded.trim().length < 5) continue;
     const words = core.toLocaleLowerCase("nb-NO").split(/[^\p{L}\p{N}]+/u).filter(Boolean);
     if (words.every((w) => isGenericWord(w))) continue;
-    if (foldedQuery.includes(folded)) hits.set(core, folded.length);
+    if ((folded.endsWith(" nord ") ? nordIsPartOfAPlace : foldedQuery).includes(folded)) hits.set(core, folded.length);
   }
   return [...hits.entries()].sort((a, b) => b[1] - a[1]).map(([core]) => core);
 }

@@ -949,7 +949,7 @@ router.get("/search", async (req: Request, res: Response) => {
   // is what AI agents call (openapi.json, GPT actions), so a profile hidden
   // from AI assistants is left out, as on MCP. The /sok web page is not this.
   // The markets the text asks for («bondens marked oslo»), before the producers.
-  const markets = marketsAskedFor(q, hasBrowserCoords ? { lat: frontendLat, lng: frontendLng } : null);
+  const markets = marketsAskedFor(q, hasBrowserCoords ? { lat: frontendLat, lng: frontendLng } : null, "ai");
   let results = marketplaceRegistry.discover(query, discoverMeta, { trackDiscovery: countable && markets.length === 0, audience: "ai" });
   if (markets.length > 0) results = producersBesideMarkets(results, discoverMeta);
 

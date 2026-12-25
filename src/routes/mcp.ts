@@ -37,7 +37,7 @@ import { isDisplayablePhone } from "../services/contact-normalizer";
 import { isJunkDescription, normalizeProse, stripHtmlTags } from "../services/description-quality";
 import { geocodingService } from "../services/geocoding-service";
 import { marketsAskedFor, marketsText, producersBesideMarkets } from "../services/rfb-market-search";
-import { isValidLatLng, resolveSearchRadiusKm } from "../utils/geo-query";
+import { buildSearchNote, formatPlaceLabel, isValidLatLng, resolveSearchRadiusKm } from "../utils/geo-query";
 import { capFreeText, capName, capNameList } from "../utils/free-text";
 import { mcpInternalErrorText, mcpToolInternalErrorResult } from "../utils/internal-error";
 import { evaluateStockFreshness } from "../services/supply-graph";
@@ -964,22 +964,25 @@ export function mcpProse(text: string | null | undefined, lineBreak = "\n"): str
 // text-match ("poteter Bod\u00f8" returned Bryne/Levanger/Dr\u00f8bak instead of Bod\u00f8
 // Andelslandbruk 0.2 km away). This helper mirrors the REST route's step so
 // MCP clients (ChatGPT/Claude) get the same geo-filtered results as the web.
-// Exported for direct regression-testing.
+// Exported for direct regression-testing. Returns the place's name, for the note
+// to an answer from outside it.
 export async function enrichParsedWithGeo(
   parsed: ReturnType<typeof marketplaceRegistry.parseNaturalQuery>,
   query: string
-): Promise<void> {
-  if (parsed.location) return; // already resolved (e.g. explicit coords)
+): Promise<string | undefined> {
+  if (parsed.location) return undefined; // already resolved (e.g. explicit coords)
   try {
     const geo = await geocodingService.extractAndGeocode(query);
     if (geo) {
       parsed.location = { lat: geo.lat, lng: geo.lng };
       parsed.maxDistanceKm = geo.radiusKm;
       if (geo.fylker) (parsed as any)._fylker = geo.fylker;
+      return formatPlaceLabel(geo.name);
     }
   } catch {
     // Geocode failure must never break search — fall back to nationwide text-match.
   }
+  return undefined;
 }
 
 // Exported for testing (dev-request 2026-07-25-reisesok Fase 0g): lets a test
@@ -1354,11 +1357,12 @@ export function registerTools(
       // fix 0g(i): explicit coordinates beat any place name in the text —
       // the assistant knows where the user actually is, the text may not say.
       const hasCoords = isValidLatLng(lat as number, lng as number);
+      let geoPlaceLabel: string | undefined;
       if (hasCoords) {
         parsed.location = { lat: lat as number, lng: lng as number };
         parsed.maxDistanceKm = resolveSearchRadiusKm(radius_km);
       } else {
-        await enrichParsedWithGeo(parsed, q);
+        geoPlaceLabel = await enrichParsedWithGeo(parsed, q);
       }
 
       // fix 0e: proximity intent with no position — tell the assistant to
@@ -1393,7 +1397,7 @@ export function registerTools(
       const discoverMeta: DiscoverMeta = {};
       // S2c-2: audience "ai" — a profile hidden from AI assistants is left out.
       // The markets the text asks for («bondens marked oslo»), before the producers.
-      const markets = marketsAskedFor(q, hasCoords ? { lat: lat as number, lng: lng as number } : null);
+      const markets = marketsAskedFor(q, hasCoords ? { lat: lat as number, lng: lng as number } : null, "ai");
       let results = marketplaceRegistry.discover({ ...parsed, limit: limit || 10, offset: 0 }, discoverMeta, { trackDiscovery: countable(extra, q) && markets.length === 0, audience: "ai" });
       const marketLines = markets.length > 0
         ? marketsText(q, markets, (slug) => addAiUtmParams(`${process.env.BASE_URL || "https://rettfrabonden.com"}/produsent/${slug}`, getClientIdentity?.())) + "\n\n"
@@ -1439,7 +1443,12 @@ export function registerTools(
       const found = unmatched
         ? `${results.length} produsenter i området, ikke treff på ${unmatched}`
         : `fant ${results.length} produsenter`;
-      const header = hasCoords
+      // A name with nobody near the place is answered from all of Norway; say
+      // so, as /api/marketplace/search does.
+      const geoRelaxedLine = discoverMeta.geoRelaxed
+        ? `📍 ${buildSearchNote({ geoDropped: true, geoPlaceLabel: hasCoords ? "din posisjon" : geoPlaceLabel, nameQuery: (parsed as any)._nameQuery })}\n\n`
+        : "";
+      const header = hasCoords && !discoverMeta.geoRelaxed
         ? `🥬 **Lokal mat nær deg${q ? ` — "${q}"` : ""}** (innenfor ${parsed.maxDistanceKm} km) — ${found}:\n`
         : `🥬 **Lokal mat-søk: "${q}"** — ${found}:\n`;
 
@@ -1559,7 +1568,7 @@ export function registerTools(
       // Slice I-Y: the cut text, as tannlege_search and lokal_find_offers
       // log it. An absent query stays absent, so that call's key is as before.
       deliver("lokal_search", { query: query === undefined ? undefined : q, lat, lng, radius_km, limit }, extra, results.map((r: any) => r.agent.id));
-      return { content: [{ type: "text" as const, text: marketLines + tagsRelaxedLine + unmatchedLine + header + "\n" + lines.join("\n\n") }] };
+      return { content: [{ type: "text" as const, text: marketLines + tagsRelaxedLine + geoRelaxedLine + unmatchedLine + header + "\n" + lines.join("\n\n") }] };
     })
   );
 

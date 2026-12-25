@@ -578,7 +578,7 @@ export const RANKING_CODE_DOCUMENTED = {
   rankingBodies: {
     "marketplace-registry.ts calculateRelevance()": "b2957ecf0b51152f",
     "marketplace-registry.ts buildNameMatchResults()": "664c5177f8cf50bb",
-    "marketplace-registry.ts filterNameCandidatesByGeo()": "d56666188936d505",
+    "marketplace-registry.ts filterNameCandidatesByGeo()": "1fce43a8b96ba037",
     "trust-score-service.ts verificationSignal()": "43d1d327a8e4272b",
     "trust-score-service.ts completenessSignal()": "4bff211445ded4f2",
     "trust-score-service.ts freshnessSignal()": "46d9238b1303539f",
