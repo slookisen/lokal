@@ -17,6 +17,8 @@
  *   j1-j9   the JSON shape Fase 6's MCP tool will consume.
  *   m1-m9   MAPBOX TERMS — a Mapbox answer is sent no-store, others keep their
  *           header, and a robot on the pages costs no Mapbox call.
+ *   a1-a7   MAPBOX TERMS — logo, credit and driving notice on every page answer
+ *           that uses a Mapbox route, and on no other.
  *
  * The router-invocation harness mirrors orch19-06's invokeGet() in tests/test.ts
  * and experiences-seo-gsc-fixes.test.ts: build a mock req/res, call
@@ -380,6 +382,20 @@ export async function runReisePageTests(opts: { log?: boolean } = {}): Promise<T
       const used = () =>
         ((db.prepare(`SELECT SUM(calls) AS c FROM mapbox_monthly_usage`).get() as any).c ?? 0) as number;
 
+      // Credit and notice: word for word, logo and links in place.
+      const block = (body: string) => /<div class="mbx">[\s\S]*?<\/div>/.exec(body)?.[0] ?? "";
+      const words = (html: string) => html.replace(/<style>[\s\S]*?<\/style>/, "")
+        .replace(/<img [^>]*alt="Mapbox"[^>]*>/, "[Mapbox-logo]").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
+      const bare = (body: string) => !/class="mbx|www\.mapbox\.com|Kjøreruten kommer fra|The driving route comes from/.test(body);
+      const NO = "Kjøreruten kommer fra [Mapbox-logo] og © OpenStreetMap. Kjøreruten er et forslag og erstatter ikke det du ser på veien. Sier skilt, trafikklys eller politi noe annet, gjelder det. Følg trafikkreglene. Du bruker ruten på eget ansvar.";
+      const EN = "The driving route comes from [Mapbox-logo] and © OpenStreetMap. The route is a suggestion and does not replace what you see on the road. If signs, traffic lights or police say something else, follow them. Obey the traffic laws. You use the route at your own risk.";
+      const prevSider = process.env.RFB_SIDER_V2_ENABLED;
+      const newLook = async (url: string, ua?: string) => {
+        process.env.RFB_SIDER_V2_ENABLED = "1";
+        try { return await invoke(seoRouter, url, "rettfrabonden.com", ua); }
+        finally { if (prevSider === undefined) delete process.env.RFB_SIDER_V2_ENABLED; else process.env.RFB_SIDER_V2_ENABLED = prevSider; }
+      };
+
       const prevOsrm = process.env.OSRM_BASE_URL;
       const prevCap = process.env.MAPBOX_MONTHLY_CALL_CAP;
       const prevFetch = globalThis.fetch;
@@ -406,6 +422,30 @@ export async function runReisePageTests(opts: { log?: boolean } = {}): Promise<T
           eq(used() - before, 1, `m3: ${name}: a person's search is one counted call`);
         }
         eq(__peekRouteCacheForTesting().length, 0, "m3b: no route is left in memory");
+
+        delete process.env.RFB_SIDER_V2_ENABLED;
+        const credited: Array<[string, MockResponse, string]> = [
+          ["RFB page", await invoke(seoRouter, oslo, "rettfrabonden.com"), NO],
+          ["RFB page (en)", await invoke(seoRouter, "/en" + oslo, "rettfrabonden.com"), EN],
+          ["RFB new look", await newLook(oslo), NO],
+          ["OpplevAgent page", await invoke(expSeoRouter, oslo, "opplevagent.no"), NO],
+          ["OpplevAgent page (en)", await invoke(expSeoRouter, "/en" + oslo, "opplevagent.no"), NO],
+        ];
+        for (const [name, r, text] of credited) {
+          const b = block(r.body);
+          eq(words(b), text, `a1: ${name}: credit and notice, word for word`);
+          eq(r.body.split('class="mbx"').length, 2, `a2: ${name}: shown once`);
+          ok(/<a class="mbx-logo" href="https:\/\/www\.mapbox\.com\/" rel="noopener"><img src="data:image\/svg\+xml;[^"]+" alt="Mapbox" width="88" height="23"><\/a>/.test(b),
+            `a3: ${name}: the Mapbox logo is named and links to mapbox.com, nothing fetched from there`);
+          ok(b.includes('href="https://www.openstreetmap.org/copyright" rel="noopener">© OpenStreetMap</a>'),
+            `a4: ${name}: OpenStreetMap is credited and linked`);
+          const at = r.body.indexOf('class="mbx"'), approx = r.body.indexOf('<section class="reise-approx">');
+          // The experiences catalogue is empty here, so that page has no such section.
+          ok(at > r.body.indexOf("km fra ruten") && (name.startsWith("OpplevAgent") ? approx < 0 : approx > at),
+            `a5: ${name}: after the answer, before the places along the route`);
+        }
+        ok(/class="v3 li2/.test(credited[2][1].body), "a6: …and the new look was the one drawn");
+        ok(bare((await invoke(marketplaceRouter, oslo, "rettfrabonden.com")).body), "a7: the JSON API is untouched");
         const ai = "Mozilla/5.0 (compatible; ChatGPT-User/1.0; +https://openai.com/bot)";
         const beforeAi = used();
         for (const [, router, url, host] of pages) await invoke(router, url, host, ai);
@@ -424,6 +464,7 @@ export async function runReisePageTests(opts: { log?: boolean } = {}): Promise<T
             eq([used() - u0, mapboxCalls - c0], [0, 0], `m5: ${name}: ${robot} costs no Mapbox call and no budget`);
             ok(r.status === 200 && /brukt opp månedens kvote/.test(r.body),
               `m6: ${name}: ${robot} gets the answer a spent quota gives`);
+            ok(bare(r.body), `a7: ${name}: no credit for ${robot}, who got no Mapbox route`);
             eq(r.headers["cache-control"], header, `m7: ${name}: …with the header that answer has`);
           }
         }
@@ -434,8 +475,18 @@ export async function runReisePageTests(opts: { log?: boolean } = {}): Promise<T
           for (const [name, router, url, host, header] of surfaces) {
             const r = await invoke(router, url, host);
             eq([r.status, r.headers["cache-control"]], [200, header], `m8: ${name}: ${label} keeps its header`);
+            ok(bare(r.body), `a7: ${name}: no credit on ${label}`);
           }
+          ok(bare((await newLook(oslo)).body), `a7: RFB new look: no credit on ${label}`);
         };
+        const answering = globalThis.fetch;
+        globalThis.fetch = (async () => ({ ok: false, status: 500, json: async () => ({}) } as unknown as Response)) as unknown as typeof fetch;
+        __clearRouteCacheForTesting();
+        for (const [name, r] of [
+          ...await Promise.all(pages.map(async ([n, router, url, host]) => [n, await invoke(router, url, host)] as const)),
+          ["RFB new look", await newLook(oslo)] as const,
+        ]) ok(r.status === 200 && bare(r.body), `a7: ${name}: no credit when Mapbox fails`);
+        globalThis.fetch = answering;
         process.env.MAPBOX_MONTHLY_CALL_CAP = "0";
         await unchanged("a spent quota");
         delete process.env.MAPBOX_ACCESS_TOKEN;
@@ -448,7 +499,9 @@ export async function runReisePageTests(opts: { log?: boolean } = {}): Promise<T
         for (const [name, router, , host, header] of [pages[0], pages[2]]) {
           const r = await invoke(router, "/reise", host);
           eq(r.headers["cache-control"], header, `m9: ${name}: the empty form keeps its header`);
+          ok(bare(r.body), `a7: ${name}: no credit on the empty form`);
         }
+        ok(bare((await newLook("/reise")).body), "a7: RFB new look: no credit on the empty form");
       } finally {
         globalThis.fetch = prevFetch;
         delete process.env.MAPBOX_ACCESS_TOKEN;

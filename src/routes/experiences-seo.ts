@@ -354,6 +354,7 @@ import { opplevagentEntryLinksHtml } from "../services/profile-request-links";
 import { faqPairsFromJsonLd, type FaqPair } from "../services/faq-section";
 import { opplevagentProviderLlmsSection } from "../services/produsent-ai-flater";
 import { isProdusentguiderEnabled } from "../services/produsent-ai-flater";
+import { mapboxAttribution } from "../services/mapbox-attribution";
 import {
   guideByPath, guideCss, guideFaqJsonLd, guideLinksBlock, guideLlmsLines, guidePaths, guideSitemapPaths, renderGuideContent,
 } from "./produsentguider";
@@ -12148,7 +12149,7 @@ ${form}
            for Trondheim — prøv Østlandet, Trøndelag eller Sørlandet, eller øk omveien.</p></div>`
         : "";
 
-      inner = `${notes}${meta}${result.stops.length ? `<ul class="reise-list">${items}</ul>` : ""}${empty}${approx}`;
+      inner = `${notes}${meta}${result.stops.length ? `<ul class="reise-list">${items}</ul>` : ""}${empty}${mapboxAttribution(result.route?.provider, "no")}${approx}`;
     }
 
     body = `<h1>${escapeHtml(`${from} → ${to}`)}</h1>${form}${inner}`;
