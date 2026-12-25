@@ -45632,6 +45632,26 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-12-25-rfb-sok-varer-ikke-navn: a word for goods that also
+// stands in a producer's name («mel», «sjokolade») is read as goods: those
+// named after it first, then everybody who lists it. Own in-memory DB
+// (restored in finally), runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-12-25-rfb-sok-varer-ikke-navn (RFB search: goods that stand in a name are goods) ──");
+  try {
+    const { runRfbSokVarerOgNavnTests } = require("../src/routes/rfb-sok-varer-og-navn.test") as
+      typeof import("../src/routes/rfb-sok-varer-og-navn.test");
+    const r = await runRfbSokVarerOgNavnTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-sok-varer-og-navn: " + f);
+    console.log(`  rfb-sok-varer-og-navn: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-sok-varer-og-navn: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-10-17-integrasjonstest-oppfolging, slice I-F (FUNN
 // rfb-knowledge-service-typesikkerhet): a numeric product price, non-text
 // entries in the knowledge lists and a knowledge column that is not JSON no

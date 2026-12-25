@@ -1,7 +1,8 @@
 import { Router, Request, Response } from "express";
 import { debioStatusShown } from "../services/debio-approval";
 import { marketplaceRegistry, type DiscoverMeta } from "../services/marketplace-registry";
-import { placeInSearch } from "../services/rfb-search-reading";
+import { noProductMatchText, placeInSearch } from "../services/rfb-search-reading";
+import { countNear, nearFirst } from "../services/rfb-search-widening";
 import { getConfig } from "../config/vertical-config";
 import { AgentRegistrationSchema, AdminRegistrationSchema, DiscoveryQuerySchema } from "../models/marketplace";
 import { interactionLogger } from "../services/interaction-logger";
@@ -928,6 +929,10 @@ router.get("/search", async (req: Request, res: Response) => {
   const productTerms = parsed._productTerms;
   const nameQuery = (parsed as any)._nameQuery;
   const named = (parsed as any)._named;
+  // The words no category explains («sjokolade»), looked up in the product
+  // names (discover() step 3c). Without them they set no filter here, and the
+  // answer was the standard list.
+  const unknownTerms = (parsed as any)._unknownTerms;
   const requestedLimit = parseInt(req.query.limit as string) || 20;
   const query = DiscoveryQuerySchema.parse({
     ...parsed,
@@ -937,6 +942,7 @@ router.get("/search", async (req: Request, res: Response) => {
   if (productTerms) (query as any)._productTerms = productTerms;
   if (nameQuery) (query as any)._nameQuery = nameQuery;
   if (named) (query as any)._named = named;
+  if (unknownTerms) (query as any)._unknownTerms = unknownTerms;
   if (fylker) (query as any)._fylker = fylker;
 
   const startTime = Date.now();
@@ -955,8 +961,16 @@ router.get("/search", async (req: Request, res: Response) => {
   // from AI assistants is left out, as on MCP. The /sok web page is not this.
   // The markets the text asks for («bondens marked oslo»), before the producers.
   const markets = marketsAskedFor(q, hasBrowserCoords ? { lat: frontendLat, lng: frontendLng } : null, "ai");
-  let results = marketplaceRegistry.discover(query, discoverMeta, { trackDiscovery: countable && markets.length === 0, audience: "ai" });
+  // Words no product name matches: the producers near the place are then no
+  // answer to them, as on /sok (rfb-sok-search.ts), and the search looks further.
+  const search = (step: typeof query, meta: DiscoverMeta) => {
+    const found = marketplaceRegistry.discover(step, meta, { trackDiscovery: countable && markets.length === 0, audience: "ai", countUnmatched: false });
+    return meta.unmatchedTerms ? [] : found;
+  };
+  let results = search(query, discoverMeta);
+  let lastMeta = discoverMeta;
   if (markets.length > 0) results = producersBesideMarkets(results, query, discoverMeta);
+  const nearIds = new Set(discoverMeta.geoRelaxed ? [] : results.map(r => r.agent.id));
 
   // ── Auto-expanding radius ──
   // If geo-filtered and too few results, widen the search automatically.
@@ -1035,8 +1049,10 @@ router.get("/search", async (req: Request, res: Response) => {
       });
       if (productTerms) (expandedQuery as any)._productTerms = productTerms;
       if (named) (expandedQuery as any)._named = named;
+      if (unknownTerms) (expandedQuery as any)._unknownTerms = unknownTerms;
       const expandedMeta: DiscoverMeta = {};
-      results = marketplaceRegistry.discover(expandedQuery, expandedMeta, { trackDiscovery: countable, audience: "ai" });
+      results = search(expandedQuery, expandedMeta);
+      lastMeta = expandedMeta;
       appliedRadiusKm = expandedRadius;
       tagsDropped = !!expandedMeta.tagsRelaxed;
     }
@@ -1052,8 +1068,11 @@ router.get("/search", async (req: Request, res: Response) => {
       });
       if (productTerms) (noGeoQuery as any)._productTerms = productTerms;
       if (named) (noGeoQuery as any)._named = named;
+      if (unknownTerms) (noGeoQuery as any)._unknownTerms = unknownTerms;
       const noGeoMeta: DiscoverMeta = {};
-      results = marketplaceRegistry.discover(noGeoQuery, noGeoMeta, { trackDiscovery: countable, audience: "ai" });
+      const all = search(noGeoQuery, noGeoMeta);
+      results = nearFirst(results, lastMeta, all, noGeoMeta, query.limit);
+      lastMeta = noGeoMeta;
       tagsDropped = !!noGeoMeta.tagsRelaxed;
       geoDropped = true;
       appliedRadiusKm = undefined;
@@ -1201,7 +1220,8 @@ router.get("/search", async (req: Request, res: Response) => {
       ? [...(geoDropped ? ["geo"] : []), ...(tagsDropped ? ["tags"] : [])]
       : undefined,
     needs_location: needsLocation || undefined,
-    note: buildSearchNote({ geoDropped, geoPlaceLabel, needsLocation, nameQuery, tagsDropped }),
+    note: results.length === 0 && markets.length === 0 && lastMeta.unmatchedTerms ? noProductMatchText(lastMeta.unmatchedTerms)
+      : buildSearchNote({ geoDropped, geoPlaceLabel, needsLocation, nameQuery, tagsDropped, nearCount: countNear(results, nearIds, nameQuery) }),
     // Present only when the text asks for a market by name.
     markets: markets.length > 0 ? markets.map((m) => ({
       id: m.id, name: m.name, type: m.type, city: m.city || undefined, description: m.description || undefined, distanceKm: m.distanceKm,

@@ -2812,7 +2812,7 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
       heleNorge,
       trackDiscovery,
     });
-    const { outsideNorway, parsed, proximityIntent, nameQuery, unmatchedTerms, geoDropped, tagsDropped, appliedRadiusKm } = sok;
+    const { outsideNorway, parsed, proximityIntent, nameQuery, unmatchedTerms, geoDropped, nearCount, tagsDropped, appliedRadiusKm } = sok;
     const results = sok.results;
     // The markets the text asks for («bondens marked oslo»), as rows before the producers.
     const markets = sok.markets.map((m) => ({
@@ -2932,13 +2932,14 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
     // REVIEW FOLLOW-UP B1: geoDropped is now also set when discover() widened a
     // NAME search on its own, so the banner distinguishes the two cases the
     // same way the API's `note` does.
+    const few = nearCount > 0 ? `${lang === "en" ? "Only" : "Bare"} ${nearCount}` : lang === "en" ? "No" : "Ingen";
     const relaxedBody = nameQuery
       ? (lang === "en"
-          ? `No «${escapeHtml(nameQuery)}» matches near ${placeLabel} — showing name matches from all of Norway.`
-          : `Ingen treff på «${escapeHtml(nameQuery)}» nær ${placeLabel} — viser navnetreff fra hele Norge.`)
+          ? `${few} «${escapeHtml(nameQuery)}» ${nearCount === 1 ? "match" : "matches"} near ${placeLabel} — showing name matches from all of Norway.`
+          : `${few} treff på «${escapeHtml(nameQuery)}» nær ${placeLabel} — viser navnetreff fra hele Norge.`)
       : (lang === "en"
-          ? `No matches near ${placeLabel} — expanded to all of Norway.`
-          : `Ingen treff nær ${placeLabel} — utvidet til hele Norge.`);
+          ? `${few} ${nearCount === 1 ? "match" : "matches"} near ${placeLabel} — expanded to all of Norway.`
+          : `${few} treff nær ${placeLabel} — utvidet til hele Norge.`);
     const relaxedNote = geoDropped
       ? `<p id="geoRelaxedNote" style="color:var(--g700,#444);font-size:0.9rem;margin-top:8px;padding:9px 14px;background:#fff8e6;border:1px solid #f0d99a;border-radius:8px;">\u{1F30D} ${relaxedBody}</p>`
       : "";
@@ -3118,8 +3119,8 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
         // only the first is an apology.
         : geoDropped
           ? (lang === "en"
-              ? "No local food producers found near your location \u2014 showing producers across Norway."
-              : "Ingen matprodusenter funnet n\u00e6r posisjonen din \u2014 viser produsenter i hele Norge.")
+              ? `${nearCount > 0 ? "Few" : "No"} local food producers found near your location \u2014 showing producers across Norway.`
+              : `${nearCount > 0 ? "F\u00e5" : "Ingen"} matprodusenter funnet n\u00e6r posisjonen din \u2014 viser produsenter i hele Norge.`)
         : heleNorge
           ? (lang === "en"
               ? "Local food producers across Norway."
