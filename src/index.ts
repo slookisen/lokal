@@ -17,6 +17,7 @@ import { runWalCheckpoints, getWalSizes } from "./services/wal-maintenance";
 import { isNameFtsEnabled, syncAgentsNameFts } from "./services/name-search-fts";
 import { createOffsiteBackupTick, getOffsiteBackupHealth, offsiteBackupStaleWarning, OFFSITE_TICK_MS } from "./services/offsite-backup";
 import { getSearchConsolesHealth, startSearchConsoleScheduler } from "./services/search-console-fetch";
+import { startSearchInsightsScheduler } from "./services/search-insights";
 import { startAiCitationPanelScheduler } from "./services/ai-citation/panel-job";
 import { loadConfigsAtBoot } from "./config/vertical-config";
 import {
@@ -98,6 +99,7 @@ import adminRunsRoutes from "./routes/admin-runs";
 import adminDbTableSizesRoutes from "./routes/admin-db-table-sizes";
 import adminDbBackupRoutes, { diskUsage, createBackupAgeSweepTick, BACKUP_AGE_SWEEP_TICK_MS } from "./routes/admin-db-backup";
 import adminSearchConsolesRoutes from "./routes/admin-search-consoles";
+import adminSearchInsightsRoutes from "./routes/admin-search-insights";
 import adminAiCitationsRoutes from "./routes/admin-ai-citations";
 import adminConversationsTrafficClassRoutes from "./routes/admin-conversations-traffic-class";
 import adminCrossVerticalContactLookupRoutes from "./routes/admin-cross-vertical-contact-lookup";
@@ -1085,6 +1087,9 @@ app.get("/health", (req, res) => {
 // (A2A 2026-10-16-gsc-bing-ai-rapporter, S6c). Own router, mounted before the
 // analytics router below.
 app.use("/admin/analytics/search-consoles", adminLimiter, adminSearchConsolesRoutes);
+// GET /admin/analytics/search-insights — GSC per query and page, and indexing samples
+// (A2A 2026-12-24-sokeinnsikt-per-sok-og-side). Own router, before the analytics router.
+app.use("/admin/analytics/search-insights", adminLimiter, adminSearchInsightsRoutes);
 // GET /admin/analytics/ai-citations[/status] — the weekly AI citation panel
 // (A2A 2026-10-16-siteringspanel, S5a/S5b). Own router, before the analytics router.
 app.use("/admin/analytics/ai-citations", adminLimiter, adminAiCitationsRoutes);
@@ -1942,6 +1947,13 @@ app.listen(Number(PORT), HOST, async (listenErr?: Error) => {
   // BING_WEBMASTER_API_KEY is set; SEARCH_CONSOLE_FETCH_ENABLED=0 turns it off.
   // Status in /health (searchConsoles), numbers at /admin/analytics/search-consoles.
   startSearchConsoleScheduler({ getDb: () => getDb() });
+
+  // ─── Search insights (A2A dev-request 2026-12-24-sokeinnsikt-per-sok-og-side)
+  // Same source and key: queries and pages for the last 28 days, and a small
+  // sample of addresses checked for indexing, once per target week. 12 min
+  // after boot, then every 24 h. SEARCH_INSIGHTS_ENABLED=0 (or the switch
+  // above) turns it off. Read at /admin/analytics/search-insights.
+  startSearchInsightsScheduler({ getDb: () => getDb() });
 
   // ─── AI citation panel (A2A dev-request 2026-10-16-siteringspanel, S5b)
   // Weekly: ~50 Norwegian questions to the AI engines whose key is set, cited
