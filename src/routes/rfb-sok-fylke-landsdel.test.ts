@@ -61,6 +61,8 @@ const SEEDS: Seed[] = [
   // … and one with neither a position nor a town, and one in Agder with nearly its name
   seed(18, "Tjamsland Ysteri — Agder", null, null, "", "dairy", "Brunost"),
   seed(19, "Tjamsland Gård Ysteri", 58.15, 8.0, "Kristiansand", "dairy", "Gulost"),
+  // … and one in Agder with the name of the one in Ukjentvik
+  seed(20, "Skjulte Bikuben Agder", 58.15, 8.0, "Kristiansand", "vegetables", "Nepe"),
 ];
 
 const SURFACES = ["mcp", "sok", "api", "a2a"] as const;
@@ -176,12 +178,17 @@ export async function runRfbSokFylkeLandsdelTests(opts: { log?: boolean } = {}):
       const mcp = textOf(await tools.get("lokal_search")!({ query: q, limit: 20 })), data = await a2a(q);
       same([mcp.includes(says), data.note?.startsWith(says), data.relaxed_filters], [true, true, ["geo"]], `7h: «${q}»`);
     }
+    // 7h2. Not when the place is a word of the name asked for
+    const byName = await a2a("Buskerud Bikompani");
+    same([textOf(await tools.get("lokal_search")!({ query: "Buskerud Bikompani", limit: 20 })).includes("hele Norge"), byName.count, byName.note, byName.relaxed_filters], [false, 1, undefined, undefined], "7h2: «Buskerud Bikompani» is a name");
     const there = await a2a("ysteri Vestfold");
     same([textOf(await tools.get("lokal_search")!({ query: "ysteri Vestfold", limit: 20 })).includes("hele Norge"), there.note, there.relaxed_filters], [false, undefined, undefined], "7i: producers there: nothing is said");
     const far = textOf(await tools.get("lokal_search")!({ query: "bikompani", lat: 70.07, lng: 29.75, radius_km: 20, limit: 20 }));
     same([far.includes("nær din posisjon — viser navnetreff fra hele Norge"), far.includes("innenfor 20 km")], [true, false], "7j: with a position, the radius is not claimed");
     for (const s of SURFACES) same(await on[s]("honning i Nord-Trøndelag"), await on[s]("honning i Trøndelag"), `7k: Nord-Trøndelag does not name «Honning i Nord» [${s}]`);
+    same((await on.api("honning i Nord-Jæren")).includes("Honning i Nord") && (await on.api("honning i Nord-Jæren")).length === 1, false, "7k2: nor does Nord-Jæren");
     await everywhere("Honning i Nord", ["Honning i Nord"], "7l: … which is still found by its name");
+    await everywhere("Skjulte Bikuben Buskerud", ["Skjulte Bikuben"], "7l2: a producer on the map there, in a town no table knows, is there");
     // 7m. The towns are read a few times per search, not once per producer
     const { getDb } = require("../database/init") as typeof import("../database/init");
     const db = getDb() as any, prepare = db.prepare;

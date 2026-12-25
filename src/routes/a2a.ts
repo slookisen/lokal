@@ -41,7 +41,7 @@ import { rfbEmailHiddenIds } from "../services/contact-form-only";
 import { redactEmailsInText, withEmailsRedactedIn } from "../services/email-text-redact";
 import { guardConversationEmails, messageForStream, conversationListLimit, liveStreamCacheControl } from "../services/conversation-email-guard";
 import type { GeoResult } from "../services/geocoding-service";
-import { readSearchText, geocodeSearchPlace, discoveryQueryOf, outsideNorwayText, noProductMatchText } from "../services/rfb-search-reading";
+import { readSearchText, geocodeSearchPlace, discoveryQueryOf, placeGivenUp, outsideNorwayText, noProductMatchText } from "../services/rfb-search-reading";
 import { A2A_PROTOCOL_VERSION } from "../services/a2a-protocol-version";
 import {
   isOrderAgentActionsEnabled,
@@ -614,7 +614,8 @@ async function handleMessageSend(params: any, id: any, req: Request, res: Respon
     // tagsRelaxed:false result is byte-identical to before this change.
     // A name with nobody near the place, answered from all of Norway, is
     // reported the same way.
-    const geoRelaxed = !unmatchedTerms && !!discoverMeta.geoRelaxed;
+    const placeLabel = place ? formatPlaceLabel(place.name) : undefined;
+    const geoRelaxed = placeGivenUp(discoverMeta, results, placeLabel);
     const relaxedFilters = geoRelaxed || tagsRelaxed
       ? [...(geoRelaxed ? ["geo"] : []), ...(tagsRelaxed ? ["tags"] : [])]
       : undefined;
@@ -627,7 +628,7 @@ async function handleMessageSend(params: any, id: any, req: Request, res: Respon
     const note = outsideNorway ? outsideNorwayText(outsideNorway)
       : unmatchedTerms ? (query.location ? areaNoProductMatchNote(unmatchedTerms) : noProductMatchText(unmatchedTerms))
       : hasIntent ? buildSearchNote({
-          geoDropped: geoRelaxed, geoPlaceLabel: place ? formatPlaceLabel(place.name) : undefined,
+          geoDropped: geoRelaxed, geoPlaceLabel: placeLabel,
           nameQuery: (query as any)._nameQuery, tagsDropped: tagsRelaxed,
         })
       : NO_INTENT_NOTE;

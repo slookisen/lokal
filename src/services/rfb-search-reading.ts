@@ -28,7 +28,7 @@
  * pins this module to them, so the surfaces cannot drift apart.
  */
 
-import { marketplaceRegistry } from "./marketplace-registry";
+import { foldProducerName, marketplaceRegistry, type DiscoverMeta } from "./marketplace-registry";
 import { geocodingService, type GeoResult } from "./geocoding-service";
 import { foreignPlaceIn } from "./outside-norway";
 import { DiscoveryQuerySchema, type DiscoveryQuery } from "../models/marketplace";
@@ -106,6 +106,16 @@ export function discoveryQueryOf(
   const area = (parsed as Record<string, unknown>)._fylker;
   if (area && query.location) (query as Record<string, unknown>)._fylker = area;
   return query;
+}
+
+/**
+ * Did a name search leave the place it names, so the answer must say so? Not
+ * when the place is a word of every name found: «Finnes» asks for Finnes Gård,
+ * not for a producer near Finnes.
+ */
+export function placeGivenUp(meta: DiscoverMeta, found: ReadonlyArray<{ agent: { name: string } }>, place?: string): boolean {
+  if (!meta.geoRelaxed) return false;
+  return !place || !found.every((r) => foldProducerName(r.agent.name).includes(foldProducerName(place)));
 }
 
 type Lang = "no" | "en";
