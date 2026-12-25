@@ -160,7 +160,9 @@ export async function openWorld(canvas, { points, small, nearUrl, onFail }) {
   const world = {
     map, at, stop, byId, canvas,
     get width() { return drawing.width; }, get height() { return drawing.height; },
-    get closeUp() { return closeUp; }, get flying() { return flight ? flight.t : 1; }, get shown() { return shown; }, get time() { return time; },
+    get closeUp() { return closeUp; }, get flying() { return flight ? flight.t : 1; },
+    /** On the way a short distance only, as from one neighbour to the next: what was in the picture still is. */
+    get close() { return flight?.lasts < 1.6; }, get shown() { return shown; }, get time() { return time; },
     get paused() { return loop.paused; }, set paused(v) { loop.paused = v; }, set asleep(v) { loop.asleep = v; },
     touch: loop.touch,
     /** How near the camera may come, in the scene's units of 100 km. */
