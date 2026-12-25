@@ -13,12 +13,12 @@ const TEXT = {
   no: {
     from: "Kjøreruten kommer fra",
     and: "og",
-    notice: "Kjøreruten er et forslag og erstatter ikke det du ser på veien. Sier skilt, trafikklys eller politi noe annet, gjelder det. Følg trafikkreglene. Du bruker ruten på eget ansvar.",
+    notice: "Bilkjøring kan være farlig. Kjøreruten er et forslag og erstatter ikke det du ser på veien. Sier skilt, trafikklys eller politi noe annet, gjelder det. Følg trafikkreglene. Du bruker ruten på eget ansvar.",
   },
   en: {
     from: "The driving route comes from",
     and: "and",
-    notice: "The route is a suggestion and does not replace what you see on the road. If signs, traffic lights or police say something else, follow them. Obey the traffic laws. You use the route at your own risk.",
+    notice: "Driving can be dangerous. The route is a suggestion and does not replace what you see on the road. If signs, traffic lights or police say something else, follow them. Obey the traffic laws. You use the route at your own risk.",
   },
 } as const;
 

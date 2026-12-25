@@ -33,6 +33,7 @@
  * Standalone: npx tsx src/routes/reise-page.test.ts
  */
 
+import { createHash } from "node:crypto";
 import Database from "better-sqlite3";
 import * as initMod from "../database/init";
 import { __resetDbFactoryForTesting } from "../database/db-factory";
@@ -387,8 +388,8 @@ export async function runReisePageTests(opts: { log?: boolean } = {}): Promise<T
       const words = (html: string) => html.replace(/<style>[\s\S]*?<\/style>/, "")
         .replace(/<img [^>]*alt="Mapbox"[^>]*>/, "[Mapbox-logo]").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
       const bare = (body: string) => !/class="mbx|www\.mapbox\.com|Kjøreruten kommer fra|The driving route comes from/.test(body);
-      const NO = "Kjøreruten kommer fra [Mapbox-logo] og © OpenStreetMap. Kjøreruten er et forslag og erstatter ikke det du ser på veien. Sier skilt, trafikklys eller politi noe annet, gjelder det. Følg trafikkreglene. Du bruker ruten på eget ansvar.";
-      const EN = "The driving route comes from [Mapbox-logo] and © OpenStreetMap. The route is a suggestion and does not replace what you see on the road. If signs, traffic lights or police say something else, follow them. Obey the traffic laws. You use the route at your own risk.";
+      const NO = "Kjøreruten kommer fra [Mapbox-logo] og © OpenStreetMap. Bilkjøring kan være farlig. Kjøreruten er et forslag og erstatter ikke det du ser på veien. Sier skilt, trafikklys eller politi noe annet, gjelder det. Følg trafikkreglene. Du bruker ruten på eget ansvar.";
+      const EN = "The driving route comes from [Mapbox-logo] and © OpenStreetMap. Driving can be dangerous. The route is a suggestion and does not replace what you see on the road. If signs, traffic lights or police say something else, follow them. Obey the traffic laws. You use the route at your own risk.";
       const prevSider = process.env.RFB_SIDER_V2_ENABLED;
       const newLook = async (url: string, ua?: string) => {
         process.env.RFB_SIDER_V2_ENABLED = "1";
@@ -443,6 +444,16 @@ export async function runReisePageTests(opts: { log?: boolean } = {}): Promise<T
           // The experiences catalogue is empty here, so that page has no such section.
           ok(at > r.body.indexOf("km fra ruten") && (name.startsWith("OpplevAgent") ? approx < 0 : approx > at),
             `a5: ${name}: after the answer, before the places along the route`);
+        }
+        const css = /<style>([\s\S]*?)<\/style>/.exec(block(credited[0][1].body))![1];
+        ok(/\.mbx a\.mbx-logo,\.mbx a\.mbx-osm\{[^}]*min-height:44px/.test(css), "a3b: both links are 44px high");
+        const logo = /<img src="([^"]+)" alt="Mapbox"/.exec(block(credited[0][1].body))![1];
+        eq(createHash("sha256").update(logo).digest("hex"), "2d32912b1bc1e0b08a08c4696c441937d5c01e792e035f286cf70d2388a8a880", "a3c: the logo is the official one, unaltered");
+        // Nowhere near a producer: the credit is owed for the route, not for the stops.
+        const nowhere = oslo + "&detour=1&drink=true";
+        for (const [name, r] of [["RFB page", await invoke(seoRouter, nowhere, "rettfrabonden.com")], ["RFB new look", await newLook(nowhere)]] as const) {
+          ok(!/km fra ruten</.test(r.body) && !/class="reise-item"/.test(r.body), `a5b: ${name}: this search has no stops`);
+          eq(words(block(r.body)), NO, `a5b: ${name}: …and is credited all the same`);
         }
         ok(/class="v3 li2/.test(credited[2][1].body), "a6: …and the new look was the one drawn");
         ok(bare((await invoke(marketplaceRouter, oslo, "rettfrabonden.com")).body), "a7: the JSON API is untouched");
