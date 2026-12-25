@@ -34,6 +34,7 @@ const path = require("path");
 const ts = require("typescript");
 const esbuild = require("esbuild");
 const { buildKart3d } = require("../src/kart3d/build.js");
+const { buildPorselen } = require("../src/porselen/build.js");
 
 const root = path.resolve(__dirname, "..");
 const src = path.join(root, "src");
@@ -102,6 +103,10 @@ fs.cpSync(path.join(src, "webmcp"), path.join(dist, "webmcp"), { recursive: true
 const map = buildKart3d(path.join(dist, "kart3d", "ut"));
 for (const page of ["forside", "produsenter", "profil", "liste", "side"]) if (!map.entries[page]) fail(`the 3D map has no file for the page «${page}»`);
 
+// Finn-tannlege's porcelain pages (services/dental-porselen-filer.ts), packed here for the same reason.
+const porselen = buildPorselen(path.join(dist, "porselen", "ut"));
+for (const entry of ["forside", "side", "klinikker", "porselen-sans.woff2", "norge-bred.webp", "norge-hoy.webp"]) if (!porselen.entries[entry]) fail(`the porcelain pages have no file for «${entry}»`);
+
 const REQUIRED = [
   "index.js",
   "public/app.html",
@@ -115,6 +120,7 @@ const REQUIRED = [
   "webmcp/opplevagent-webmcp-sok.js",
   "kart3d/ut/manifest.json",
   "kart3d/terreng.json",
+  "porselen/ut/manifest.json",
   "services/offthread-stats-worker.js",
   "services/offsite-backup-worker.js",
   "services/offsite-backup-stream.js",

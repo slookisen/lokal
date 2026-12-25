@@ -58481,3 +58481,25 @@ runSerial(async () => {
     failures.push("rfb-ai-surfaces: unexpected error: " + String(err?.message || err));
   }
 });
+
+// Finn-tannlege's new look (A2A dev-request 2026-12-25-finn-tannlege-porselen-ny-nettside), behind two switches: off as
+// before, on with the same head and JSON-LD, the map's points and answers, the page for clinics, the secret preview, the
+// packed browser files, and the new words against the list for approval.
+runSerial(async () => {
+  console.log("\n── Finn-tannlege's new look: pages, map, packed files and words ──");
+  try {
+    const { runDentalV2Tests } = require("../src/routes/dental-v2.test") as typeof import("../src/routes/dental-v2.test");
+    const { runDentalV2TeksterTests } = require("../src/routes/dental-v2-tekster.test") as typeof import("../src/routes/dental-v2-tekster.test");
+    const { runPorselenTests } = require("../src/porselen/porselen.test") as typeof import("../src/porselen/porselen.test");
+    for (const [name, run] of [["dental-v2", runDentalV2Tests], ["dental-v2-tekster", runDentalV2TeksterTests], ["porselen", runPorselenTests]] as const) {
+      const r = await run({ log: false });
+      passed += r.passed;
+      failed += r.failed;
+      for (const f of r.failures) failures.push(`${name}: ${f}`);
+      console.log(`  ${name}: ${r.passed} passed, ${r.failed} failed`);
+    }
+  } catch (err: any) {
+    failed++;
+    failures.push("dental-v2: unexpected error: " + String(err?.message || err));
+  }
+});
