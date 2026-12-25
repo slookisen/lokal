@@ -165,6 +165,8 @@ export const FORSIDE = {
   innsideH2: "Er det du som står på innsiden?",
   innsideT: "Lager du drikke? Kanskje står bedriften din her allerede. Det er gratis, og du bestemmer om døra åpnes.",
   seHvaDuFar: "Se hva du får",
+  /** On «Slik rangerer vi», under «Gårdssalg», once the front page is open. */
+  rangering: "Velger du «Nærmest meg» på forsiden, kommer de nærmeste stedene først. Steder uten nøyaktig posisjon vises da ikke.",
 } as const;
 
 /** What the front page's script says. */

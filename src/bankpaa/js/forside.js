@@ -82,6 +82,12 @@ const tabs = $$(".fane");
 const fetched = new Map();
 const STILL_AT_END = new Set(["tanker", "lager", "kjeller"]); // these clips end at rest instead of starting over
 
+/** At rest. folg() plays on where a clip was showing, and starts the step again where none was. */
+function hvil(r) {
+  clearTimeout(r.timer);
+  r.video.pause();
+  if (!r.video.classList.contains("paa")) r.shown = "";
+}
 function velg(which, focus) {
   for (const t of tabs) {
     const on = t.id === `fane-${which}`;
@@ -89,7 +95,10 @@ function velg(which, focus) {
     t.tabIndex = on ? 0 : -1;
     if (on && focus) t.focus();
   }
-  for (const r of runs) r.el.hidden = r.el.dataset.lop !== which;
+  for (const r of runs) {
+    r.el.hidden = r.el.dataset.lop !== which;
+    if (r.el.hidden) hvil(r);
+  }
   folg();
 }
 tabs.forEach((t, i) => {
@@ -173,13 +182,8 @@ function vis(r, n) {
 for (const r of runs) {
   if (!rolig && !spar && r.steps.some((s) => klipp(`bit/${s.dataset.f}-${retning()}`))) {
     stopper($(".stopp", r.el), () => {
-      clearTimeout(r.timer);
-      if (stoppet()) r.video.pause();
-      else if (r.video.classList.contains("paa")) r.video.play().catch(() => {});
-      else {
-        r.shown = "";
-        folg();
-      }
+      runs.forEach(hvil);
+      folg();
     });
   }
   r.buttons.forEach((b, n) => {

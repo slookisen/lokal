@@ -82,15 +82,17 @@ export async function runOpplevagentBankpaaTests(opts: { log?: boolean } = {}): 
   const src = path.join(__dirname, "..") + path.sep;
   const loaded = Object.keys(require.cache).filter((k) => k.startsWith(src)).map((k) => [k, require.cache[k]] as const);
   const forget = () => { for (const k of Object.keys(require.cache)) if (k.startsWith(src)) delete require.cache[k]; };
-  forget();
-  for (const k of ENV_KEYS) setEnv(k, null);
-  setEnv("DB_PATH", ":memory:");
-  const dbFactory = require("../database/db-factory") as typeof import("../database/db-factory");
-  const filer = require("../services/opplevagent-bankpaa-filer") as typeof import("../services/opplevagent-bankpaa-filer");
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "oa-bankpaa-"));
   const prevLog = console.log;
   let server: http.Server | null = null;
+  let dbFactory: typeof import("../database/db-factory") | null = null;
+  let filer: typeof import("../services/opplevagent-bankpaa-filer") | null = null;
   try {
+    forget();
+    for (const k of ENV_KEYS) setEnv(k, null);
+    setEnv("DB_PATH", ":memory:");
+    dbFactory = require("../database/db-factory") as typeof import("../database/db-factory");
+    filer = require("../services/opplevagent-bankpaa-filer") as typeof import("../services/opplevagent-bankpaa-filer");
     if (!log) console.log = () => { /* silence route chatter */ };
     setEnv("EXPERIENCES_DB_PATH", ":memory:");
     setEnv("BOOKING_DISPATCH_ENABLED", "true");
@@ -183,10 +185,13 @@ export async function runOpplevagentBankpaaTests(opts: { log?: boolean } = {}): 
       return out;
     };
 
+    const T = require("./opplevagent-bankpaa-tekster") as typeof import("./opplevagent-bankpaa-tekster");
+    const { esc } = require("./opplevagent-bankpaa-grunn") as typeof import("./opplevagent-bankpaa-grunn");
+
     // ── b1: off, or nothing built ──
     filer.__setBankpaaDirForTesting(folder);
     switches(null);
-    const old = { front: await ask("/"), profile: await ask(profil("apen-dor")), other: await ask(profil("kobberkjelen")), machine: await machine(), sitemap: await sitemap() };
+    const old = { front: await ask("/"), profile: await ask(profil("apen-dor")), other: await ask(profil("kobberkjelen")), machine: await machine(), sitemap: await sitemap(), order: await ask("/slik-rangerer-vi") };
     ok(old.front.status === 200 && old.profile.status === 200 && !/bankpaa|bp-data/.test(old.front.body + old.profile.body + old.sitemap.body), "b1a: off is as unset: today's front page and profile, with no trace of the new", [old.front.status, old.profile.status]);
     const gone = ["/for-produsenter", "/for-produsenter/eksempel", "/for-produsenter/navn.json", `/bankpaa/${built.version}/css/forside.css`, `/bankpaa/${built.version}/film/ol-h.mp4`];
     for (const p of gone) ok((await ask(p)).status === 404, `b1b: ${p} is a 404`);
@@ -195,12 +200,14 @@ export async function runOpplevagentBankpaaTests(opts: { log?: boolean } = {}): 
     ok((await ask("/")).body === old.front.body && (await ask(profil("apen-dor"))).body === old.profile.body, "b1c: switches on but nothing built: today's pages, letter for letter");
     for (const p of gone) ok((await ask(p)).status === 404, `b1c: and ${p} is still a 404`);
     ok((await sitemap()).body === old.sitemap.body, "b1c: nor is it in the sitemap");
+    ok(old.order.status === 200 && (await ask("/slik-rangerer-vi")).body === old.order.body, "b1c: and the page about the order says nothing new");
     filer.__setBankpaaDirForTesting(folder);
     for (const v of ["0", "false", "", "nei"]) { switches(v); ok((await ask("/")).body === old.front.body, `b1d: «${v}» is off`); }
 
     // ── b2: on ──
     switches("1");
     const front = await ask("/");
+    ok((await ask("/slik-rangerer-vi")).body.replace(` ${esc(T.FORSIDE.rangering)}`, "") === old.order.body && !old.order.body.includes(esc(T.FORSIDE.rangering)), "b2a: the page about the order tells of «Nærmest meg», and is else the same");
     const profile = await ask(profil("apen-dor"));
     const other = await ask(profil("kobberkjelen"));
     ok(front.body.includes('id="bp-data"') && profile.body.includes('id="bp-data"'), "b2a: the new front page and profile");
@@ -219,8 +226,6 @@ export async function runOpplevagentBankpaaTests(opts: { log?: boolean } = {}): 
 
     // ── b3: everything is in the HTML ──
     const text = (h: string) => h.replace(/<script[\s\S]*?<\/script>/g, "");
-    const T = require("./opplevagent-bankpaa-tekster") as typeof import("./opplevagent-bankpaa-tekster");
-    const { esc } = require("./opplevagent-bankpaa-grunn") as typeof import("./opplevagent-bankpaa-grunn");
     const open = ["apen-dor", "kobberkjelen", "vondt-navn", "honninghuset", "frukthagen", "uten-type"];
     for (const s of open) ok(text(front.body).includes(`href="${profil(s)}"`), `b3a: the front page links to ${s}`);
     ok(/<form class="sok" action="\/sok" method="get"/.test(front.body) && front.body.includes('name="q"'), "b3b: the search works as a form");
@@ -275,6 +280,7 @@ export async function runOpplevagentBankpaaTests(opts: { log?: boolean } = {}): 
       const words = inView(r.body.slice(r.body.indexOf("<body"))).toLowerCase();
       ok(FORBUDT.every((f) => !f.test(words)), `b5f: the ${name} keeps to the words of the rules`, FORBUDT.map((f) => f.exec(words)).filter(Boolean).map((m) => words.slice(m!.index - 40, m!.index + 40)));
     }
+    ok(inView(makerBare.body).split(esc(T.PRODUSENT.eksempelLapp)).length === 3, "b5g: and at both the doors a name can be written on");
     const invented = await Promise.all(["ol", "destillat", "sider"].map((k) => ask(`/for-produsenter/eksempel?type=${k}`)));
     ok(invented.every((r) => r.body.includes(esc(T.EKSEMPEL.merke)) && !r.body.includes("/produsent/") && !/Åpen Dør|Kobberkjelen|Honninghuset|Frukthagen Sideri/.test(r.body)), "b5e: the invented places say so, and name nobody");
 
@@ -355,9 +361,9 @@ export async function runOpplevagentBankpaaTests(opts: { log?: boolean } = {}): 
   } finally {
     console.log = prevLog;
     if (server) await new Promise<void>((r) => server!.close(() => r()));
-    filer.__setBankpaaDirForTesting(null);
+    filer?.__setBankpaaDirForTesting(null);
     fs.rmSync(folder, { recursive: true, force: true });
-    dbFactory.__resetDbFactoryForTesting();
+    dbFactory?.__resetDbFactoryForTesting();
     for (const k of ENV_KEYS) setEnv(k, prevEnv[k] ?? null);
     forget();
     for (const [k, m] of loaded) require.cache[k] = m;

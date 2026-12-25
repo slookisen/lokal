@@ -37,7 +37,7 @@ const LISTE: Record<string, { antall: number; sha: string; godkjent: string | nu
   FELLES: { antall: 27, sha: "57731b08ca5e8b619573388c46f8a854", godkjent: null },
   HANDVERK: { antall: 42, sha: "6fa95991493f9eb34e92c3c502d99cc6", godkjent: null },
   STEDSTYPE: { antall: 6, sha: "ab1403c5b95a239561aeb004a50e87b8", godkjent: null },
-  FORSIDE: { antall: 78, sha: "8adfcad06bf8d26f7a598dfe035c98e7", godkjent: null },
+  FORSIDE: { antall: 79, sha: "44cb23f82008e09875fe8612ac5b249e", godkjent: null },
   FORSIDE_SKRIPT: { antall: 9, sha: "f802711563dc3e62c8fa768594f4dec5", godkjent: null },
   BREV: { antall: 14, sha: "eca98eb35f9bd6e88568e35f02cff163", godkjent: null },
   PRODUSENT: { antall: 75, sha: "d8e32b412d422a56416e825d82598678", godkjent: null },
