@@ -479,6 +479,8 @@ export async function runRfbMatLandingTests(opts: { log?: boolean } = {}): Promi
       seed(db, { id: "lnk-y", name: "Vik To", categories: ["eggs"], city: evil, coord: at(61.08, 6.58) });
       // More producers than one page shows.
       for (let k = 0; k < svc.MAT_NATIONAL_MAX_ROWS; k++) seed(db, { id: `lnk-egg-${k}`, name: `Eggbua nummer ${k}`, categories: ["eggs"], trust: 0.3 });
+      // The list is newest first: the rows are made in the same second, also when the clock ticks halfway.
+      db.prepare("UPDATE agents SET created_at = '2026-10-20 10:00:00' WHERE id LIKE 'lnk-egg-%'").run();
       clearRegistryCaches();
       const cachedCount = blocks((await get("/kategori")).body)[0].links.find((l) => l.startsWith("/mat/egg "));
       check(cachedCount === "/mat/egg Egg 3", `h23: the links are read from the index kept for ten minutes: ${cachedCount}`);
