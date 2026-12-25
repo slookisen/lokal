@@ -42,6 +42,8 @@
  *       captured with paritetMainCapture() below on main c9be20ea (--print).
  *       «egg i Bergen» was captured again on 2026-12-25: with one or two near,
  *       lokal_search now adds those further out (rfb-search-widening.ts).
+ *       Four of /sok's pages too: they said «Ingen treff nær Bergen» above a
+ *       producer in Bergen, and now say «Bare 1 treff nær Bergen».
  *       The MCP contract is pinned in rfb-mcp-contract-freeze.test.ts.
  *
  * Data: I-W's fixtures (rfb-sok-ukjente-ord-bakeri-sted.test.ts) plus

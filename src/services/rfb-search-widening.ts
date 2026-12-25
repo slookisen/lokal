@@ -81,6 +81,18 @@ export function widenSearch(
   return widened ?? (near.length > 0 || !allOfNorway ? null : look(undefined));
 }
 
+/**
+ * The rows for all of Norway, with those the wider circles found first: a producer
+ * near the place comes before one across the country («juletre Bergen»). Not those a
+ * dropped tag let in («økologisk»), when someone in Norway has it. At most `limit`.
+ */
+export function nearFirst(near: readonly DiscoveryResult[], nearMeta: DiscoverMeta, all: readonly DiscoveryResult[], allMeta: DiscoverMeta, limit: number): DiscoveryResult[] {
+  if (nearMeta.unmatchedTerms || nearMeta.tagsRelaxed && !allMeta.tagsRelaxed) return [...all];
+  if (allMeta.unmatchedTerms) return [...near];
+  const ids = new Set(near.map((r) => r.agent.id));
+  return [...near, ...all.filter((r) => !ids.has(r.agent.id))].slice(0, limit);
+}
+
 /** What the answer says of a wider circle, Norwegian and English, as buildSearchNote() does for all of Norway. */
 export function widenedNote(widened: WidenedSearch, place: { no: string; en: string }, nearKm: number | undefined): string {
   const n = widened.near.length;
