@@ -1,6 +1,7 @@
 import { Router, Request, Response } from "express";
 import { debioStatusShown } from "../services/debio-approval";
 import { marketplaceRegistry, type DiscoverMeta } from "../services/marketplace-registry";
+import { placeInSearch } from "../services/rfb-search-reading";
 import { getConfig } from "../config/vertical-config";
 import { AgentRegistrationSchema, AdminRegistrationSchema, DiscoveryQuerySchema } from "../models/marketplace";
 import { interactionLogger } from "../services/interaction-logger";
@@ -905,7 +906,7 @@ router.get("/search", async (req: Request, res: Response) => {
       geoPlaceLabel = "din posisjon";
     } else if (!parsed.location && q) {
       // Try to extract place name from query and geocode it
-      const geoResult = await geocodingService.extractAndGeocode(q);
+      const geoResult = await placeInSearch(parsed, q);
       if (geoResult) {
         parsed.location = { lat: geoResult.lat, lng: geoResult.lng };
         parsed.maxDistanceKm = geoResult.radiusKm;
@@ -925,6 +926,7 @@ router.get("/search", async (req: Request, res: Response) => {
   // Preserve internal fields through schema parsing (Zod strips unknown fields)
   const productTerms = parsed._productTerms;
   const nameQuery = (parsed as any)._nameQuery;
+  const named = (parsed as any)._named;
   const requestedLimit = parseInt(req.query.limit as string) || 20;
   const query = DiscoveryQuerySchema.parse({
     ...parsed,
@@ -933,6 +935,7 @@ router.get("/search", async (req: Request, res: Response) => {
   });
   if (productTerms) (query as any)._productTerms = productTerms;
   if (nameQuery) (query as any)._nameQuery = nameQuery;
+  if (named) (query as any)._named = named;
   if (fylker) (query as any)._fylker = fylker;
 
   const startTime = Date.now();
@@ -1030,6 +1033,7 @@ router.get("/search", async (req: Request, res: Response) => {
         offset: 0,
       });
       if (productTerms) (expandedQuery as any)._productTerms = productTerms;
+      if (named) (expandedQuery as any)._named = named;
       const expandedMeta: DiscoverMeta = {};
       results = marketplaceRegistry.discover(expandedQuery, expandedMeta, { trackDiscovery: countable, audience: "ai" });
       appliedRadiusKm = expandedRadius;
@@ -1046,6 +1050,7 @@ router.get("/search", async (req: Request, res: Response) => {
         offset: 0,
       });
       if (productTerms) (noGeoQuery as any)._productTerms = productTerms;
+      if (named) (noGeoQuery as any)._named = named;
       const noGeoMeta: DiscoverMeta = {};
       results = marketplaceRegistry.discover(noGeoQuery, noGeoMeta, { trackDiscovery: countable, audience: "ai" });
       tagsDropped = !!noGeoMeta.tagsRelaxed;

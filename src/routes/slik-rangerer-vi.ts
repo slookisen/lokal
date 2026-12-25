@@ -84,8 +84,8 @@ import { FOR_PRODUSENTER_PATH, isForProdusenterPageEnabled } from "./rfb-for-pro
 import { publishedDateText, SLIK_RANGERER_VI_OPPDATERT_ENV } from "../services/produsentloftet";
 
 export { SLIK_RANGERER_VI_PATH } from "../services/produsentloftet";
-/** The day the text of each page was last changed (Rett fra Bonden: the sentence about the front page, approved by Daniel 2026-12-23). */
-export const SLIK_RANGERER_VI_TEXT_DATE = { rfb: "2026-12-23", opplevagent: "2026-12-15" } as const;
+/** The day the text of each page was last changed (Rett fra Bonden: the two sentences about a producer's name beside a product, approved by Daniel 2026-12-25). */
+export const SLIK_RANGERER_VI_TEXT_DATE = { rfb: "2026-12-25", opplevagent: "2026-12-15" } as const;
 /** «Sist oppdatert»: the day the flag was turned on when SLIK_RANGERER_VI_OPPDATERT says it, else the day the text was last changed. The later of the two stands. */
 export function slikRangererViLastUpdated(site: keyof typeof SLIK_RANGERER_VI_TEXT_DATE, env: NodeJS.ProcessEnv = process.env): { no: string; en: string } {
   return publishedDateText(SLIK_RANGERER_VI_OPPDATERT_ENV, SLIK_RANGERER_VI_TEXT_DATE[site], env);
@@ -154,7 +154,7 @@ export function renderSlikRangererViRfb(lang: Lang, env: NodeJS.ProcessEnv = pro
   <section class="pv-sec" data-page="slik-rangerer-vi">
     <h2 id="search">When you search</h2>
     <p>Results are ordered by how well they match what you wrote: category, products and keywords. If you give a place, distance counts.</p>
-    <p>Producers whose product list has the product you ask for come before those who are only in the right category.</p>
+    <p>Producers whose product list has the product you ask for come before those who are only in the right category. If you write a producer's name together with a product, as in «brakstad kjøtt», we show that producer first when it is in the right category. This does not always apply when the name is also a place, an ordinary word or used by many producers.</p>
     <p>The profile counts too. If the owner has taken over the profile, and it is filled in and active, the producer comes higher. Between producers that match your search equally well, this decides the order. It can also outweigh distance: the difference between two profiles can equal up to two thirds of the distance you search within.</p>
     <p>The exception is a search we read as a search for a producer's name. That is the case when you write a name, and also when the search has a word that is common in names, such as «gård», «butikk», «ysteri» or «marked». It can also be the case when a word you write is in the name of a producer: if you search for «sjokolade» only, and a producer has that word in its name, you get the producers with «sjokolade» in their name, and not everyone who sells chocolate. If the search also has a word for a category, as in «sjokolade egg», it is an ordinary search by the category.</p>
     <p>Small words such as «med» and «fra» are not counted as part of the name. Neither are words the search recognises as a category, such as «egg». Other words for products, such as «biff» and «asparges», are counted as part of the name.</p>
@@ -197,7 +197,7 @@ export function renderSlikRangererViRfb(lang: Lang, env: NodeJS.ProcessEnv = pro
   <section class="pv-sec" data-page="slik-rangerer-vi">
     <h2 id="sok">Når du søker</h2>
     <p>Treffene sorteres etter hvor godt de passer til det du skrev: kategori, varer og stikkord. Oppgir du et sted, teller avstanden.</p>
-    <p>Produsenter som har varen du spør om i varelista si, kommer foran dem som bare står i riktig kategori.</p>
+    <p>Produsenter som har varen du spør om i varelista si, kommer foran dem som bare står i riktig kategori. Skriver du navnet på en produsent sammen med en vare, som i «brakstad kjøtt», viser vi den produsenten først når den er i riktig kategori. Det gjelder ikke alltid når navnet også er et sted, et vanlig ord eller brukt av mange produsenter.</p>
     <p>Profilen teller også. Har eieren tatt over profilen, og er den utfylt og aktiv, kommer produsenten høyere. Mellom produsenter som passer like godt til søket, er det dette som avgjør rekkefølgen. Det kan også veie tyngre enn avstanden: forskjellen mellom to profiler kan tilsvare inntil to tredeler av avstanden du søker innenfor.</p>
     <p>Unntaket er søk vi leser som søk etter navnet til en produsent. Det gjelder når du skriver et navn, og også når søket har et ord som ofte står i navn, som «gård», «butikk», «ysteri» eller «marked». Det kan også gjelde når et ord du skriver, står i navnet til en produsent: Søker du bare etter «sjokolade», og en produsent har det ordet i navnet, får du produsentene med «sjokolade» i navnet, og ikke alle som selger sjokolade. Har søket også et ord for en kategori, som i «sjokolade egg», er det et vanlig søk etter kategorien.</p>
     <p>Småord som «med» og «fra» regner vi ikke som del av navnet. Det gjør vi heller ikke med ord søket kjenner igjen som en kategori, som «egg». Andre ord for varer, som «biff» og «asparges», regner vi som del av navnet.</p>
@@ -287,6 +287,7 @@ export const RANKING_CODE_DOCUMENTED = {
     "results.sort((a, b) => b.relevanceScore - a.relevanceScore)",
     "results.sort((a, b) => documented(b) - documented(a))",
     "results.sort((a, b) => Number(m(b).listed) - Number(m(a).listed) || m(b).terms - m(a).terms || m(b).best - m(a).best)",
+    "if (named.size > 0) results.sort((a, b) => Number(named.has(b.agent.id)) - Number(named.has(a.agent.id)))",
     "results.sort((a, b) => (createdMs.get(b.agent.id) ?? 0) - (createdMs.get(a.agent.id) ?? 0))",
   ],
   /** discover(): the name search's base order for ties, the base score of a whole and a partial name match, and the cut at ten for partial matches. */
@@ -586,7 +587,7 @@ export const RANKING_CODE_DOCUMENTED = {
     "trust-score-service.ts communitySignal()": "d494f152d0065ea0",
     "experience-store.ts searchGardssalgProviders(), from the query to the end": "6ac80f56990bbe8c",
     "experiences-seo.ts renderBoostedResultsHtml()": "c60c9241be6b28e1",
-    "marketplace-registry.ts discover()": "b7df9b0292fb8100",
+    "marketplace-registry.ts discover()": "866ae85ee24260f1",
     "marketplace-registry.ts getActiveAgents()": "13caba68acd50f95",
     "catalog-offers.ts findOffers()": "7c6a316f07eaddc3",
   },
@@ -611,7 +612,7 @@ export const RANKING_CODE_DOCUMENTED = {
   },
   /** Per handler that passes a search on: a fingerprint of its lines that filter or cut a list (slik-rangerer-vi.test.ts c-18c). */
   searchHandlerCuts: [
-    "routes/mcp.ts: server.registerTool(: 2dbdb5a0a3e21df3",
+    "routes/mcp.ts: server.registerTool(: 1f6f56a4fde47a46",
     "routes/mcp.ts: server.registerTool(: 592a688936d6a757",
     "routes/a2a.ts: async function handleMessageSend(params: any, id: any, req: : bb89322d12bb4258",
     "routes/marketplace.ts: router.post(\"/discover\"): c43361daae9dbb68",

@@ -28,8 +28,8 @@
  * pins this module to them, so the surfaces cannot drift apart.
  */
 
-import { foldProducerName, marketplaceRegistry, type DiscoverMeta } from "./marketplace-registry";
-import { geocodingService, type GeoResult } from "./geocoding-service";
+import { foldProducerName, marketplaceRegistry, type DiscoverMeta, type NamedProducers } from "./marketplace-registry";
+import { geocodingService, isHamletType, type GeoResult } from "./geocoding-service";
 import { foreignPlaceIn } from "./outside-norway";
 import { DiscoveryQuerySchema, type DiscoveryQuery } from "../models/marketplace";
 
@@ -56,6 +56,19 @@ export function readSearchText(text: string): SearchText {
 }
 
 /**
+ * The place the text names. A word that is a producer's name in the search
+ * («brakstad kjøtt») gives way as a place when it is only a farm or a hamlet:
+ * the place is then looked up without the name. A town or a part of one stays
+ * a place («brød torshov»), whoever has it in the name.
+ */
+export async function placeInSearch(parsed: ParsedSearch, text: string): Promise<GeoResult | null> {
+  const place = await geocodingService.extractAndGeocode(text);
+  const names = ((parsed as Record<string, unknown>)._named as NamedProducers | undefined)?.words ?? [];
+  if (names.length === 0 || !isHamletType(place?.placeType)) return place;
+  return geocodingService.extractAndGeocode(text.split(/\s+/).filter((w) => !names.includes(w.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ""))).join(" "));
+}
+
+/**
  * lokal_search's next step (enrichParsedWithGeo in routes/mcp.ts): the place
  * the text names, geocoded into `parsed.location` and `parsed.maxDistanceKm`
  * (geocodingService.extractAndGeocode), unless `parsed` has a location
@@ -66,7 +79,7 @@ export async function geocodeSearchPlace(parsed: ParsedSearch, text: string): Pr
   if (parsed.location) return null;
   let place: GeoResult | null = null;
   try {
-    place = await geocodingService.extractAndGeocode(text);
+    place = await placeInSearch(parsed, text);
   } catch {
     place = null;
   }
@@ -81,9 +94,10 @@ export async function geocodeSearchPlace(parsed: ParsedSearch, text: string): Pr
 /**
  * The words of parseNaturalQuery's reading that discover() reads and
  * DiscoveryQuerySchema does not know, so its parse drops them: product terms
- * (step 6b), the name query (step 0) and the unknown words (step 3c, slice I-W).
+ * (step 6b), the name query (step 0), the unknown words (step 3c, slice I-W)
+ * and the producers it names beside goods (step 7).
  */
-export const PARSED_SEARCH_TERMS = ["_productTerms", "_nameQuery", "_unknownTerms"] as const;
+export const PARSED_SEARCH_TERMS = ["_productTerms", "_nameQuery", "_unknownTerms", "_named"] as const;
 export type ParsedSearchTerm = (typeof PARSED_SEARCH_TERMS)[number];
 
 /**
