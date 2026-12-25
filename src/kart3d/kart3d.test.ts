@@ -427,7 +427,7 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
       // The names of the neighbours are what one goes on by: they are not to blink out on the way to the next.
       const [layer, world] = ["kartlag.js", "verden.js"].map((f) => fs.readFileSync(path.join(__dirname, f), "utf8"));
       ok(/world\.flying > 0\.8 \|\| \(this\.busy && world\.close\)/.test(layer) && /get close\(\) \{ return flight\?\.lasts < 1\.6; \}/.test(world), "m10m: on a short way the names stay, and follow the picture; not over a list page's own numbers");
-      ok(/pressed = this\.#under\(e\);/.test(layer) && /thing = \(finger \? pressed : this\.pointed\) \?\? thing;/.test(layer), "m10o: a finger gets the name it came down on, also when the map is moving");
+      ok(/pressed = this\.#under\(e\);/.test(layer) && /const aimed = finger \? pressed : this\.pointed;[^\n]*\n\s*pressed = null;/.test(layer) && /const thing = aimed \?\? under;/.test(layer), "m10o: a finger gets the name it came down on, also when the map is moving");
       ok(/if \(there\.className !== n\.className\) \{[^\n]*\n\s*there\.element\.classList\.toggle\("kl-valgt", !!n\.className\);/.test(layer), "m10n: a name that stays is marked anew: it is another farm's card now");
     }
 

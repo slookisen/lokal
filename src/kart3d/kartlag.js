@@ -147,10 +147,11 @@ export class MapLayer {
       pressed = this.#under(e);
     }, { passive: true, capture: true, signal });
     addEventListener("click", (e) => {
-      if (this.explorer?.justDragged()) return;
-      let thing = this.#under(e);
-      if (thing === undefined) return;
-      thing = (finger ? pressed : this.pointed) ?? thing; // the map may be moving: one gets the name one reads
+      const aimed = finger ? pressed : this.pointed; // the map may be moving: one gets the name one reads
+      pressed = null;
+      const under = this.explorer?.justDragged() ? undefined : this.#under(e);
+      if (under === undefined) return;
+      const thing = aimed ?? under;
       if (!thing) this.closeCard();
       else if (thing.at) this.explorer.goTo(thing.at);
       else if (thing !== this.card?.point) {
