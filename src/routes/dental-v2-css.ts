@@ -152,7 +152,7 @@ input[type=text],input[type=email],input[type=search],textarea,select{background
 .kartflate.klar canvas{opacity:1}
 .kartflate img{position:absolute;height:128%;top:-10%;left:50%;transform:translateX(-50%);transition:opacity .5s}
 .kartflate.klar img{opacity:0;transition:opacity .4s .6s}
-.kartflate .note{position:absolute;left:16px;right:16px;bottom:12px;font-size:.84rem;line-height:1.35;color:var(--blekk);max-width:34ch}
+.kartflate .note{position:absolute;left:10px;bottom:10px;max-width:min(30ch,calc(100% - 20px));padding:8px 13px 9px;border-radius:14px;background:var(--porselen);box-shadow:0 1px 2px rgba(10,46,42,.1),0 10px 22px -14px rgba(10,46,42,.5);font-size:.84rem;line-height:1.35;color:var(--blekk);text-wrap:balance;pointer-events:none}
 @media(min-width:1000px){
   .todelt{grid-template-columns:minmax(0,1.18fr) minmax(0,1fr);gap:44px;align-items:start}
   .todelt>.kartflate{order:2;position:sticky;top:92px;height:min(760px,calc(100vh - 124px))}
