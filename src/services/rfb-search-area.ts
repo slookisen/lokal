@@ -17,7 +17,7 @@
  */
 
 import { NORWEGIAN_SEARCH_AREAS } from "../config/norway-search-areas";
-import { RFB_SEARCH_DISTRICTS, type RfbSearchDistrict } from "../config/rfb-search-districts";
+import { RFB_SEARCH_DISTRICTS, RFB_TOWN_PARTS, type RfbSearchDistrict } from "../config/rfb-search-districts";
 import { FYLKE_BOUNDS } from "./fylke-bounds";
 import { officialPoststedFylker } from "./norway-postnummer";
 import {
@@ -38,12 +38,12 @@ export interface SearchAreaHit {
 
 let gazetteer: PlaceGazetteer | null = null;
 
-/** Every place name the food search knows: the official ones, the parts of the country and the districts. */
+/** Every place name the food search knows: the official ones, the parts of the country, the districts and the parts of a town. */
 export function rfbPlaceGazetteer(): PlaceGazetteer {
   // «Oppland» is the old fylke in a search, not the poststed of that name in Trøndelag.
   return (gazetteer ??= buildNorwegianGazetteer([...officialPoststedFylker().keys()].filter((p) => placeKey(p) !== "oppland"), {
     landsdeler: NORWEGIAN_SEARCH_AREAS.landsdeler,
-    byomrader: RFB_SEARCH_DISTRICTS.map((d) => ({ name: d.name, aliases: d.aliases ?? [], places: [d.name], source: "config/rfb-search-districts.ts" })),
+    byomrader: [...RFB_SEARCH_DISTRICTS, ...RFB_TOWN_PARTS].map((d) => ({ name: d.name, aliases: d.aliases ?? [], places: [d.name], source: "config/rfb-search-districts.ts" })),
   }));
 }
 
@@ -63,9 +63,9 @@ function around(fylker: readonly string[]): { lat: number; lng: number; radiusKm
 }
 
 /**
- * The area `text` names, or null: none, or a town, kommune or region in it is
- * the closer answer («Hønefoss, Buskerud») and the place lookup decides as
- * before. Several fylker are read together («Agder og Rogaland»); a district
+ * The area `text` names, or null: none, or a town, a part of one, a kommune or
+ * a region in it is the closer answer («Hønefoss, Buskerud») and the place
+ * lookup decides as before. Several fylker are read together («Agder og Rogaland»); a district
  * goes before a fylke («Toten, Innlandet»).
  */
 export function searchAreaIn(text: string): SearchAreaHit | null {

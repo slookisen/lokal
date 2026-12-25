@@ -70,7 +70,7 @@ type Surface = (typeof SURFACES)[number];
 
 let ipSeq = 0;
 /** One request through router.handle(); the JSON body of the answer. */
-function call(router: any, method: "GET" | "POST", path: string, query: Record<string, string>, body?: unknown): Promise<any> {
+export function call(router: any, method: "GET" | "POST", path: string, query: Record<string, string>, body?: unknown): Promise<any> {
   return new Promise((resolve) => {
     ipSeq++;
     const ip = `10.126.${Math.floor(ipSeq / 250)}.${ipSeq % 250}`;

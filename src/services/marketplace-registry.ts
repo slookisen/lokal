@@ -1362,6 +1362,24 @@ class MarketplaceRegistry {
       const lowAt = (i: number) => (queryWords[i] ?? "").replace(/[.,!?]/g, "").toLowerCase();
       let phraseWords: Set<string> | null = null;
       const placeOfOneWord = (w: string) => isPlace(w) && !(phraseWords ??= multiWordPlaceWordsIn(query)).has(w);
+      // A2A dev-request 2026-12-25-rfb-sok-bydeler-og-bakeri-med-sted: the
+      // preposition makes no difference when the indicator word is itself
+      // goods («bakeri», «meieri», «bryggeri», «sjømat»). «bakeri Voss» was
+      // the name query «Voss», so the producers named after Voss answered and
+      // no bakery; now it reads as «bakeri i Voss». A word that only ends in
+      // an indicator still names the producer whose name has the place and
+      // that ending («Dyrøy Sjømat» is Dyrøymat); each place is looked for in
+      // the names once.
+      const kind = lowAt(indicatorIndex);
+      const kindIsGoods = isCategoryOrTagWord(kind, categoryMap, tagMap);
+      const endings = nameIndicators.includes(kind) ? [] : nameIndicators.filter(ind => kind.endsWith(ind));
+      const placeInName = new Map<string, boolean>();
+      const namedAfter = (place: string): boolean => {
+        if (endings.length === 0) return false;
+        let hit = placeInName.get(place);
+        if (hit === undefined) placeInName.set(place, hit = publicNames().some(name => name.includes(place) && endings.some(e => name.includes(e))));
+        return hit;
+      };
       const nameParts: string[] = [];
       for (let i = 0; i < queryWords.length; i++) {
         const clean = queryWords[i].replace(/[.,!?]/g, "");
@@ -1371,7 +1389,8 @@ class MarketplaceRegistry {
         if (NAME_PASS_PLACE_WORDS.has(low) || COUNTRY_WORDS.has(low)) continue;
         if (detectedCategories.length > 0
             && (isCategoryOrTagWord(low, categoryMap, tagMap) || isEnglishFoodWord(low))) continue;
-        if (detectedCategories.length > 0 && i > 0 && PLACE_PREPOSITIONS.has(lowAt(i - 1)) && placeOfOneWord(low)) continue;
+        if (detectedCategories.length > 0 && placeOfOneWord(low)
+            && ((kindIsGoods && !namedAfter(low)) || (i > 0 && PLACE_PREPOSITIONS.has(lowAt(i - 1))))) continue;
         nameParts.push(clean);
       }
       // Slice I-W3 (FUNN rfb-sok-pass1-fyllord): Pass 1 read neither
@@ -3104,12 +3123,16 @@ export function placeWordsIn(query: string): Set<string> {
   return out;
 }
 
-/** The words of `query` (as tokenize() splits them) that belong to a place of two or more words in it («mo», «i», «rana»). */
+/**
+ * The words of `query` (as tokenize() splits them) that belong to a place of two or more words in it («mo», «i», «rana»),
+ * one the geocoder never looks up whole because it leaves out the «i». «Øvre Eiker» and «Danmarks plass» it does.
+ */
 function multiWordPlaceWordsIn(query: string): Set<string> {
   const tokens = tokenize(query);
   const out = new Set<string>();
   for (const m of detectPlaces(tokens, rfbPlaceGazetteer(), { notAlone: FILLER_WORDS })) {
-    if (m.length > 1) for (const t of tokens.slice(m.start, m.start + m.length)) out.add(t);
+    const words = tokens.slice(m.start, m.start + m.length);
+    if (words.some((t) => t.length < 2)) for (const t of words) out.add(t);
   }
   return out;
 }

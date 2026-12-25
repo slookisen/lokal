@@ -16469,13 +16469,16 @@ const _pr78Promise: Promise<void> = new Promise<void>(r => { _pr78Resolve = r; }
   // ── Sanity: MAJOR_CITIES has expanded substantially and the Oppsal
   //    entry is present and Oslo-side (not Lier-side). ──
   {
+    // The parts of a town stand in config/rfb-search-districts.ts, which the table reads.
     const fs78 = require("fs") as typeof import("fs");
     const geoSrc78 = fs78.readFileSync("src/services/geocoding-service.ts", "utf8");
-    const entryCount78 = (geoSrc78.match(/^\s+"[a-zæøå][^"]*":\s+\{ lat:/gm) || []).length;
+    const { RFB_TOWN_PARTS } = require("../src/config/rfb-search-districts") as typeof import("../src/config/rfb-search-districts");
+    const entryCount78 = (geoSrc78.match(/^\s+"[a-zæøå][^"]*":\s+\{ lat:/gm) || []).length
+      + RFB_TOWN_PARTS.reduce((n, d) => n + 1 + (d.aliases?.length ?? 0), 0);
     assertTrue(entryCount78 >= 160,
       `pr78: MAJOR_CITIES has ≥160 entries after PR-78 expansion (got ${entryCount78})`);
-    assertTrue(
-      /"oppsal":\s+\{ lat: 59\.886, lng: 10\.879/.test(geoSrc78),
+    const oppsal = RFB_TOWN_PARTS.find((d) => d.name === "Oppsal");
+    assertEq(`${oppsal?.lat}, ${oppsal?.lng}`, "59.886, 10.879",
       "pr78: source contains oppsal entry with lat=59.886, lng=10.879 (Oslo, not Lier)"
     );
   }
@@ -45530,6 +45533,26 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("rfb-sok-fylke-landsdel: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-12-25-rfb-sok-bydeler-og-bakeri-med-sted: a part of a town
+// («Grønland», «Godvik») is a place in the search, and «bakeri Voss» is a
+// search for a bakery at Voss, on every surface. Own in-memory DB (restored in
+// finally), runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-12-25-rfb-sok-bydeler-og-bakeri-med-sted (RFB search: parts of a town, goods next to a town) ──");
+  try {
+    const { runRfbSokBydelerTests } = require("../src/routes/rfb-sok-bydeler.test") as
+      typeof import("../src/routes/rfb-sok-bydeler.test");
+    const r = await runRfbSokBydelerTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-sok-bydeler: " + f);
+    console.log(`  rfb-sok-bydeler: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-sok-bydeler: unexpected error: " + String(err?.message || err));
   }
 });
 
