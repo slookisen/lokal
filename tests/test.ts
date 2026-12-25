@@ -54177,6 +54177,20 @@ runSerial(async () => {
     failed++;
     failures.push("rfb-synlig-faq-og-fylkessider: unexpected error: " + String(err?.message || err));
   }
+
+  // Page titles in the words people search for (A2A dev-request 2026-12-25-rfb-titler-etter-sok)
+  try {
+    const { runRfbTitlerEtterSokTests } = require("../src/routes/rfb-titler-etter-sok.test") as
+      typeof import("../src/routes/rfb-titler-etter-sok.test");
+    const tes = await runRfbTitlerEtterSokTests({ log: false });
+    passed += tes.passed;
+    failed += tes.failed;
+    for (const f of tes.failures) failures.push("rfb-titler-etter-sok: " + f);
+    console.log(`  rfb-titler-etter-sok: ${tes.passed} passed, ${tes.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-titler-etter-sok: unexpected error: " + String(err?.message || err));
+  }
 });
 
 // dev-request 2026-10-16-berikelse-ruting-og-beskrivelseskø-innsyn (S1):
