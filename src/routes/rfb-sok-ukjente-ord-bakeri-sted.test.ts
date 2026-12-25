@@ -324,14 +324,19 @@ export async function runRfbSokUkjenteOrdBakeriStedTests(opts: { log?: boolean }
       const { matCategoriesOf } = require("../services/rfb-mat-landing") as typeof import("../services/rfb-mat-landing");
       assertEq([matCategoriesOf(["vilt", "Øl"]), matCategoriesOf(["frukt og bær"]), matCategoriesOf(["sjømat"])].map((l) => l.map((c) => c.key)), [["meat", "beverages"], ["fruit", "berries"], []],
         "the pages per kind of goods read the same words, but «sjømat» may be shellfish only and is not on the fish page");
-      const honeyAt = (stored: string[]): boolean => {
+      const found = (stored: string[], searched: string, more: Record<string, unknown> = {}): boolean => {
         const { getDb } = require("../database/init") as typeof import("../database/init");
         getDb().prepare("UPDATE agents SET categories = ? WHERE id = ?").run(JSON.stringify(stored), TRD_HONEY);
         (marketplaceRegistry as any)._agentsCache = null;
-        return ids(marketplaceRegistry.discover({ role: "producer", categories: ["honey"], limit: 100 } as any) as any).includes(TRD_HONEY);
+        return ids(marketplaceRegistry.discover({ role: "producer", categories: [searched], limit: 100, ...more } as any) as any).includes(TRD_HONEY);
       };
-      assertEq([honeyAt(["honning"]), honeyAt(["Honning"]), honeyAt(["reko"]), honeyAt(["honey"])], [true, true, false, true],
-        "discover: a producer whose category is «honning» is found among honey, one with only «reko» is not");
+      assertEq([found(["honning"], "honey"), found(["Honning"], "honey"), found(["reko"], "honey"), found(["vilt"], "meat"), found(["meat"], "vilt")], [true, true, false, true, false],
+        "discover: «honning» is found among honey and «vilt» among meat; «reko» is not, and a search for «vilt» does not give a meat producer");
+      assertEq(found(["vilt"], "meat", { _productTerms: ["pinnekjøtt"] }), true, "discover: a product search keeps a producer whose stored «vilt» is meat, though no product of theirs matches");
+      found(["vilt"], "meat");
+      assertEq((marketplaceRegistry.discover({ role: "producer", categories: ["meat"], limit: 100 } as any) as any[]).find((r) => r.agent.id === TRD_HONEY)?.matchReasons.includes("Kategorier: meat"), true,
+        "discover: … and the category counts in the score and the reasons");
+      found(["honey"], "honey");
       assertEq([categoryValueMatches("bread", "bakery"), categoryValueMatches("bakery", "bread"), categoryValueMatches("beverages", "beverages"),
         categoryValueMatches("Fresh vegetables", "vegetables"), categoryValueMatches("fruit", "berries"), categoryValueMatches("berries", "fruit")],
       [true, true, true, true, false, false],

@@ -140,7 +140,7 @@ export async function runHomepageCategoryChipsTests(opts: { log?: boolean } = {}
 
     // Categories written in another way: the number is what the search finds, each producer once.
     seedAgent({ id: "written-1", name: "Testgård kjøtt", categories: ["kjøtt"] });
-    seedAgent({ id: "written-2", name: "Testgård vilt", categories: ["meat", "vilt", "Spekemat"] });
+    seedAgent({ id: "written-2", name: "Testgård vilt", categories: ["vilt", "Spekemat"] });
     seedAgent({ id: "written-3", name: "Testgård bakeri", categories: ["bakery"] });
 
     // marketplaceRegistry.getActiveAgents() caches its rows for 60s
