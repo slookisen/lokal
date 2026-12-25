@@ -33,6 +33,7 @@ import { analyticsService, getVerticalFromHost } from "../services/analytics-ser
 import { buildRequestMeta } from "../services/conversation-service";
 import { searchTrafficClass } from "../services/search-tracking";
 import { runSokSearch } from "../services/rfb-sok-search";
+import { marketDayText } from "../services/rfb-market-search";
 import { outsideNorwayText, noProductMatchText } from "../services/rfb-search-reading";
 import { isRfbWebMcpEnabled, webMcpScript, WEBMCP_MODULE_SRC, RFB_WEBMCP_TOOL_SRC } from "../services/webmcp-flags";
 import { containsEmailAddress } from "../services/email-text-redact";
@@ -70,10 +71,20 @@ export interface WebMcpProducer {
   profile_path: string;
 }
 
+export interface WebMcpMarket {
+  name: string;
+  place: string | null;
+  /** «2027-01-16 10:00–15:00, Birkelunden»; null when no date is registered. */
+  next_market_day: string | null;
+  profile_path: string;
+}
+
 export interface WebMcpSearchAnswer {
   query: string;
   count: number;
   producers: WebMcpProducer[];
+  /** Only when the text asks for a market by name («bondens marked oslo»). */
+  markets?: WebMcpMarket[];
   /** Why the list is empty, or what to tell the user about it. */
   note?: string;
 }
@@ -168,11 +179,15 @@ export async function rfbWebMcpSearch(req: Request, res: Response, next: NextFun
     let note: string | undefined;
     if (sok.outsideNorway) note = outsideNorwayText(sok.outsideNorway, "en");
     else if (sok.unmatchedTerms?.length) note = noProductMatchText(sok.unmatchedTerms, "en");
+    else if (sok.markets.length) note = "`markets` are the markets asked for, where local producers sell. A next_market_day of null means that no date is registered here now.";
     else if (!producers.length) note = `No producers found for «${q}». Try another word, a category (for example «honey» or «vegetables»), a producer name, or a place in Norway.`;
     else if (producers.some((p) => p.category_match_only)) note = CATEGORY_NOTE;
 
-    analyticsService.logWebMcpSearch(req, Date.now() - started, { query: q, resultCount: sok.results.length });
-    const answer: WebMcpSearchAnswer = { query: q, count: producers.length, producers, ...(note ? { note } : {}) };
+    analyticsService.logWebMcpSearch(req, Date.now() - started, { query: q, resultCount: sok.results.length + sok.markets.length });
+    const markets: WebMcpMarket[] = sok.markets.map((m) => ({
+      name: m.name, place: m.city || null, next_market_day: marketDayText(m.next) || null, profile_path: localizedPath(`/produsent/${m.slug}`, lang),
+    }));
+    const answer: WebMcpSearchAnswer = { query: q, count: producers.length, producers, ...(markets.length ? { markets } : {}), ...(note ? { note } : {}) };
     res.json(answer);
   } catch (err) {
     console.error("[webmcp] rfb search failed:", err);

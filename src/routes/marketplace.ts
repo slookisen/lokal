@@ -9,6 +9,7 @@ import { isDebioVerifiedValue, isOrganicClaimUmbrella, stripOrganicCategories, d
 import { publicAgentText, withheldTextBlocksWrite } from "../services/organic-public";
 import { textEntries } from "../utils/text-entries";
 import { geocodingService } from "../services/geocoding-service";
+import { marketsAskedFor, producersBesideMarkets } from "../services/rfb-market-search";
 import { getDb } from "../database/init";
 import { claimBannerWeeklyReport, type ClaimBannerWeek } from "../services/claim-banner-clicks";
 import { emailService } from "../services/email-service";
@@ -947,7 +948,10 @@ router.get("/search", async (req: Request, res: Response) => {
   // S2c-2 (dev-request 2026-10-22-rfb-mine-valg-eierbrytere): this REST API
   // is what AI agents call (openapi.json, GPT actions), so a profile hidden
   // from AI assistants is left out, as on MCP. The /sok web page is not this.
-  let results = marketplaceRegistry.discover(query, discoverMeta, { trackDiscovery: countable, audience: "ai" });
+  // The markets the text asks for («bondens marked oslo»), before the producers.
+  const markets = marketsAskedFor(q, hasBrowserCoords ? { lat: frontendLat, lng: frontendLng } : null);
+  let results = marketplaceRegistry.discover(query, discoverMeta, { trackDiscovery: countable && markets.length === 0, audience: "ai" });
+  if (markets.length > 0) results = producersBesideMarkets(results, discoverMeta);
 
   // ── Auto-expanding radius ──
   // If geo-filtered and too few results, widen the search automatically.
@@ -999,7 +1003,7 @@ router.get("/search", async (req: Request, res: Response) => {
   let appliedRadiusKm = parsed.maxDistanceKm;
   // Seeded from discover()'s own relaxation (B1) so the name-search path and
   // the auto-expand path report identically.
-  let geoDropped = !!discoverMeta.geoRelaxed;
+  let geoDropped = !!discoverMeta.geoRelaxed && markets.length === 0;
   // dev-request 2026-09-06-rfb-sok-adjektiv-tags-er-hardt-filter: seeded from
   // the first call, but RE-CAPTURED at every ladder step below — tag-filter
   // membership is monotonic in the candidate set, so a query can legitimately
@@ -1012,7 +1016,7 @@ router.get("/search", async (req: Request, res: Response) => {
   let tagsDropped = !!discoverMeta.tagsRelaxed;
 
   // A fylke has no wider circle to try (as in rfb-sok-search.ts).
-  if (parsed.location && results.length < MIN_RESULTS && !heleNorge && !wasNameMatch) {
+  if (parsed.location && results.length < MIN_RESULTS && !heleNorge && !wasNameMatch && markets.length === 0) {
     // Only ever WIDEN. RADIUS_STEPS is a fixed ladder, so a caller who asked
     // for 90 km used to be silently narrowed to 50 km on the first step.
     const steps = fylker ? [] : RADIUS_STEPS.filter(r => r > (parsed.maxDistanceKm ?? 0));
@@ -1191,6 +1195,11 @@ router.get("/search", async (req: Request, res: Response) => {
       : undefined,
     needs_location: needsLocation || undefined,
     note: buildSearchNote({ geoDropped, geoPlaceLabel, needsLocation, nameQuery, tagsDropped }),
+    // Present only when the text asks for a market by name.
+    markets: markets.length > 0 ? markets.map((m) => ({
+      id: m.id, name: m.name, type: m.type, city: m.city || undefined, description: m.description || undefined, distanceKm: m.distanceKm,
+      nextMarketDay: m.next ?? null, profileUrl: `${BASE_URL}/produsent/${m.slug}`,
+    })) : undefined,
     count: enrichedResults.length,
     results: enrichedResults,
     conversations,

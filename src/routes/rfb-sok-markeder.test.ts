@@ -1,0 +1,190 @@
+/**
+ * rfb-sok-markeder.test.ts — A2A dev-request 2026-12-25-rfb-sok-finner-markedene:
+ * a search for a market by name («bondens marked oslo») gives that market, on
+ * MCP lokal_search, /sok (runSokSearch, also WebMCP), GET
+ * /api/marketplace/search and POST /a2a.
+ *
+ * Measured 2026-12-25: the searches list producers only, and a market is an
+ * umbrella, so «bondens marked oslo» gave two producers in Bergen.
+ *
+ * In-memory DB with the production schema (restored in finally), geocoder
+ * offline, no network.
+ *
+ * Exported runRfbSokMarkederTests({log}) -> TestSummary; wired into tests/test.ts.
+ * Standalone: npx tsx src/routes/rfb-sok-markeder.test.ts
+ */
+
+import { EventEmitter } from "node:events";
+import type { Seed } from "./rfb-kategorietiketter-ikke-tilbud.test";
+import { captureTools, enterFixtures, namesIn, textOf } from "./rfb-sok-ukjente-ord-bakeri-sted.test";
+
+export interface TestSummary {
+  passed: number;
+  failed: number;
+  failures: string[];
+}
+
+function seed(n: number, name: string, lat: number, lng: number, city: string, category: string, product: string): Seed {
+  return {
+    id: `2c000000-0000-4000-8000-${String(n).padStart(12, "0")}`, name, lat, lng, city, categories: [category],
+    products: [{ name: product, category }], catalog: [{ name: product, priceNok: 50, category }],
+  };
+}
+
+const SEEDS: Seed[] = [
+  seed(1, "Bondens Grøntmarked Bergen", 60.39, 5.32, "Bergen", "vegetables", "Gulrot"),
+  seed(2, "Osloslakteren", 59.91, 10.75, "Oslo", "meat", "Lammelår"),
+  seed(3, "Mathallen Ost", 59.92, 10.75, "Oslo", "cheese", "Brunost"),
+];
+
+/** [name, type, parent, city, position] */
+const MARKETS: [string, string, string | null, string | null, [number, number]?][] = [
+  ["Bondens marked Norge", "market_network", null, null],
+  ["Bondens marked Oslo", "market_network", "Bondens marked Norge", "Oslo"],
+  ["Bondens marked Bergen", "market_network", "Bondens marked Norge", "Bergen"],
+  ["Bondens marked Trøndelag", "market_network", "Bondens marked Norge", "Trondheim"],
+  ["Bondens marked Innlandet", "market_network", "Bondens marked Norge", "Lillehammer"],
+  ["Bondens marked Vikaterrassen (Vika)", "venue", "Bondens marked Oslo", "Oslo", [59.913, 10.729]],
+  ["Bondens marked Asker", "venue", "Bondens marked Oslo", "Asker", [59.833, 10.436]],
+  ["Bondens marked — Bærums Verk", "venue", "Bondens marked Oslo", "Bærum"],
+  ["Bondens marked — Levanger", "venue", "Bondens marked Trøndelag", "Levanger"],
+  ["Bondens marked — Otta", "venue", "Bondens marked Innlandet", "Otta"],
+  ["Mathallen Oslo", "venue", null, "Oslo"],
+  ["Hanen", "industry_org", null, null],
+];
+
+let ipSeq = 0;
+/** One request through router.handle(); the JSON body of the answer. */
+function call(router: any, method: "GET" | "POST", path: string, query: Record<string, string>, body?: unknown): Promise<any> {
+  return new Promise((resolve) => {
+    ipSeq++;
+    const ip = `10.127.${Math.floor(ipSeq / 250)}.${ipSeq % 250}`;
+    const headers: Record<string, string> = { "content-type": "application/json", "user-agent": "curl/8.5.0" };
+    const req: any = {
+      method, url: path, originalUrl: path, path, query, headers, body, ip, socket: { remoteAddress: ip },
+      get: (name: string) => headers[name.toLowerCase()], header: (name: string) => headers[name.toLowerCase()],
+    };
+    const res: any = Object.assign(new EventEmitter(), { statusCode: 200, locals: {} });
+    for (const m of ["setHeader", "header", "set", "vary", "type", "append"]) res[m] = () => res;
+    res.getHeader = () => undefined;
+    res.status = (code: number) => { res.statusCode = code; return res; };
+    res.json = (b: any) => { resolve(b); return res; };
+    res.send = (b: any) => { resolve(b); return res; };
+    router.handle(req, res, () => resolve(null));
+  });
+}
+
+export async function runRfbSokMarkederTests(opts: { log?: boolean } = {}): Promise<TestSummary> {
+  const log = opts.log ?? false;
+  let passed = 0;
+  let failed = 0;
+  const failures: string[] = [];
+  const print = console.log;
+  const same = (actual: unknown, expected: unknown, label: string): void => {
+    const a = JSON.stringify(actual), e = JSON.stringify(expected);
+    if (a === e) { passed++; if (log) print(`  ✓ ${label}`); return; }
+    failed++;
+    failures.push(`${label} (expected ${e}, got ${a})`);
+    if (log) print(`  ✗ ${label} (expected ${e}, got ${a})`);
+  };
+
+  const fixtures = enterFixtures(SEEDS);
+  console.log = () => { /* silence module chatter */ };
+  const { a2aConversationCap } = require("../services/a2a-traffic-classifier") as typeof import("../services/a2a-traffic-classifier");
+  a2aConversationCap.reset();
+  try {
+    // The markets, as copies of a producer row with the umbrella columns set.
+    const { db } = fixtures;
+    const cols = (db.prepare("PRAGMA table_info(agents)").all() as { name: string }[]).map((c) => c.name);
+    const model = db.prepare("SELECT * FROM agents LIMIT 1").get() as Record<string, unknown>;
+    const idOf = (name: string | null) => (name ? `2d000000-0000-4000-8000-${String(MARKETS.findIndex((m) => m[0] === name)).padStart(12, "0")}` : null);
+    const insert = db.prepare(`INSERT INTO agents (${cols.join(", ")}) VALUES (${cols.map((c) => "@" + c).join(", ")})`);
+    for (const [name, type, parent, city, at] of MARKETS) {
+      const id = idOf(name);
+      insert.run({ ...model, id, name, city, umbrella_type: type, parent_umbrella_id: idOf(parent), lat: at?.[0] ?? null, lng: at?.[1] ?? null,
+        description: `Om ${name}`, ...("api_key" in model ? { api_key: `k-${id}` } : {}), ...("url" in model ? { url: `https://example.no/${id}` } : {}) });
+    }
+    const day = (daysAhead: number) => new Date(Date.now() + daysAhead * 86_400_000).toISOString().slice(0, 10);
+    const event = db.prepare("INSERT INTO bm_market_events (venue_agent_id, event_slug, event_name, location_text, start_at, end_at, source_url) VALUES (?, ?, ?, ?, ?, ?, ?)");
+    event.run(idOf("Bondens marked Asker"), "asker-gone", "Asker", "Asker", `${day(-3)}T10:00:00`, `${day(-3)}T15:00:00`, "https://example.no/a");
+    event.run(idOf("Bondens marked Asker"), "asker-later", "Asker", "Asker", `${day(20)}T10:00:00`, `${day(20)}T15:00:00`, "https://example.no/b");
+    event.run(idOf("Bondens marked Vikaterrassen (Vika)"), "vika-next", "Vika", "Vikaterrassen", `${day(9)}T11:00:00`, null, "https://example.no/c");
+
+    const { marketplaceRegistry } = require("../services/marketplace-registry") as typeof import("../services/marketplace-registry");
+    (marketplaceRegistry as any)._agentsCache = null;
+    const { marketsAskedFor, marketDayText } = require("../services/rfb-market-search") as typeof import("../services/rfb-market-search");
+    const { runSokSearch } = require("../services/rfb-sok-search") as typeof import("../services/rfb-sok-search");
+    const apiRouter = (require("./marketplace") as any).default;
+    const a2aRouter = (require("./a2a") as any).default;
+    const tools = captureTools();
+    const lokalSearch = async (args: object) => textOf(await tools.get("lokal_search")!(args));
+    const api = (query: Record<string, string>) => call(apiRouter, "GET", "/search", query);
+    const sok = (q: string, coords: { lat: number; lng: number } | null = null, heleNorge = false) => runSokSearch({ q, coords, radiusKm: 30, heleNorge, trackDiscovery: false });
+    const a2a = async (q: string) =>
+      (await call(a2aRouter, "POST", "/a2a", {}, { jsonrpc: "2.0", method: "message/send", id: "m", params: { message: { role: "user", parts: [{ kind: "text", text: q }] } } }))
+        ?.result?.artifacts?.[0]?.parts?.[0]?.data;
+    const names = (q: string) => marketsAskedFor(q).map((m) => m.name.replace("Bondens marked ", ""));
+    const VIKA = "Vikaterrassen (Vika)";
+
+    // 1. Which markets a text asks for
+    for (const q of ["bondens marked oslo", "Bondens marked i Oslo 2026", "når er bondens marked i oslo?", "bondemarked oslo lørdag", "farmers' market in Oslo", "oslo bondensmarked åpningstider"]) {
+      same(names(q), ["Oslo", VIKA], `1: «${q}»`);
+    }
+    same(names("bondens marked trondheim"), ["Trøndelag"], "1b: the branch in the town");
+    same(names("bondens marked bærums verk"), ["— Bærums Verk"], "1c: a market place of more than one word");
+    same(names("bondens marked vika oslo"), [VIKA], "1d: a market and its town");
+    same(names("bondens marked innlandet"), ["Innlandet", "— Otta"], "1e: a branch named after an area, with its markets");
+    same(names("bondens marked røros"), ["Trøndelag", "— Levanger"], "1f: no market in the town: those in the fylke");
+    same(names("bondens marked nord-norge"), ["Norge"], "1g: none in the area: the national page");
+    same(names("Bondens marked Norge")[0], "Norge", "1g2: the whole country by name");
+    same(names("bondens marked"), ["Norge", "Bergen", "Innlandet", "Oslo", "Trøndelag"], "1h: no place: the national one and its branches");
+    same(names("bondens marked nær meg"), ["Norge", "Bergen", "Innlandet", "Oslo", "Trøndelag"], "1i: near me, position unknown");
+    same(marketsAskedFor("bondens marked", { lat: 59.84, lng: 10.44 }).map((m) => [m.name, (m.distanceKm ?? 99) < 25]), [["Bondens marked Asker", true], ["Bondens marked Vikaterrassen (Vika)", true]], "1j: near a position: the nearest first");
+    same([names("Mathallen Oslo"), names("mathallen")], [["Mathallen Oslo"], ["Mathallen Oslo"]], "1k: another market by its own name");
+    // 2. What is no search for a market
+    for (const q of ["kjøtt bondens marked oslo", "bondens grøntmarked bergen", "oslo", "honning oslo", "bondens marked xyzzy", "hanen", "mathallen ost", "marked", ""]) same(names(q), [], `2: «${q}»`);
+    // 3. The next market day: of the market, and for a branch at its venues; never one that is over
+    const [branch, vika] = marketsAskedFor("bondens marked oslo");
+    same([marketDayText(branch.next), marketDayText(vika.next)], [`${day(9)} 11:00, Vikaterrassen`, `${day(9)} 11:00, Vikaterrassen`], "3: a branch has the first day at its venues");
+    same(marketDayText(marketsAskedFor("bondens marked asker")[0].next), `${day(20)} 10:00–15:00, Asker`, "3b: not the day that has been");
+    same(marketsAskedFor("bondens marked bergen")[0].next, null, "3c: none registered");
+
+    // 4. Every surface: the markets, and nobody in Bergen
+    const text = await lokalSearch({ query: "bondens marked oslo" });
+    same([text.includes("**Bondens marked Oslo** — Oslo"), text.includes(`📅 Neste markedsdag / next market day: ${day(9)} 11:00, Vikaterrassen`), text.includes("/produsent/bondens-marked-oslo"), text.includes("Bergen")], [true, true, true, false], "4: lokal_search");
+    const page = await sok("bondens marked oslo");
+    same([page.markets.length, page.results.length, page.geoDropped, page.unmatchedTerms], [2, 0, false, undefined], "4b: /sok");
+    const rest = await api({ q: "bondens marked oslo" });
+    same([rest.markets.map((m: any) => m.name), rest.count, rest.relaxed_filters, rest.markets[0].profileUrl.endsWith("/produsent/bondens-marked-oslo")], [["Bondens marked Oslo", "Bondens marked Vikaterrassen (Vika)"], 0, undefined, true], "4c: the API");
+    const task = await a2a("bondens marked oslo");
+    same([task.markets.map((m: any) => m.name), task.count, task.conversations], [["Bondens marked Oslo", "Bondens marked Vikaterrassen (Vika)"], 0, []], "4d: A2A, with no conversation with a producer elsewhere");
+    // 5. A producer with the words in its name, there, still stands below
+    const bergen = await lokalSearch({ query: "bondens marked bergen" });
+    same([bergen.indexOf("**Bondens marked Bergen**") >= 0, bergen.indexOf("**Bondens marked Bergen**") < bergen.indexOf("Bondens Grøntmarked Bergen"), namesIn(bergen).includes("Bondens Grøntmarked Bergen")], [true, true, true], "5: lokal_search");
+    same([(await sok("bondens marked bergen")).results.map((r: any) => r.agent.name), (await api({ q: "bondens marked bergen" })).results.map((r: any) => r.agent.name)], [["Bondens Grøntmarked Bergen"], ["Bondens Grøntmarked Bergen"]], "5b: /sok and the API");
+    same(bergen.includes("Vi har ingen kommende markedsdager registrert nå"), true, "5c: says so when no day is registered");
+    // 6. A search that names no market is as before
+    const meat = await api({ q: "kjøtt oslo" });
+    same([meat.results.map((r: any) => r.agent.name), meat.markets], [["Osloslakteren"], undefined], "6: the API has no markets field");
+    same([(await lokalSearch({ query: "kjøtt oslo" })).includes("🧺"), "markets" in (await a2a("kjøtt oslo"))], [false, false], "6b: lokal_search and A2A");
+    // 7. The table can be missing or empty
+    db.exec("DROP TABLE bm_market_events");
+    same(marketsAskedFor("bondens marked asker")[0].next, null, "7: no table of market days");
+  } catch (err) {
+    failed++;
+    failures.push("unexpected error: " + String((err as Error)?.stack ?? err));
+  } finally {
+    console.log = print;
+    a2aConversationCap.reset();
+    fixtures.restore();
+  }
+  return { passed, failed, failures };
+}
+
+if (require.main === module) {
+  runRfbSokMarkederTests({ log: true }).then((r) => {
+    console.log(`rfb-sok-markeder: ${r.passed} passed, ${r.failed} failed`);
+    for (const f of r.failures) console.log("  FAIL " + f);
+    process.exit(r.failed > 0 ? 1 : 0);
+  });
+}

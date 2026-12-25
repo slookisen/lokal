@@ -2802,6 +2802,11 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
     });
     const { outsideNorway, parsed, proximityIntent, nameQuery, unmatchedTerms, geoDropped, tagsDropped, appliedRadiusKm } = sok;
     const results = sok.results;
+    // The markets the text asks for («bondens marked oslo»), as rows before the producers.
+    const markets = sok.markets.map((m) => ({
+      id: m.id, name: m.name, city: m.city, description: m.description, categories: [], isVerified: false,
+      ...(m.distanceKm != null ? { location: { city: m.city, distanceKm: m.distanceKm } } : {}),
+    }));
     let geoPlaceLabel: string | undefined;
     if (!outsideNorway && !heleNorge) {
       if (hasBrowserCoords) geoPlaceLabel = lang === "en" ? "your location" : "din posisjon";
@@ -2816,7 +2821,7 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
     // dev-request 2026-07-25 fix 0b: once the geo filter has been dropped, the
     // page may not keep claiming «Resultater filtrert etter sted» — it says
     // «Ingen treff nær <sted> — utvidet til hele Norge» instead.
-    const geoFiltered = !!parsed.location && !heleNorge && !geoDropped;
+    const geoFiltered = !!parsed.location && !heleNorge && !geoDropped && (results.length > 0 || markets.length === 0);
 
     // ── Total-count probe ─────────────────────────────────────
     // The display block above renders `results.length` (capped at 30) — but
@@ -2842,7 +2847,7 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
       } catch { /* keep results.length as fallback */ }
     }
     const headerText = results.length >= totalCount
-      ? `${totalCount}${totalAtMax ? "+" : ""} ${lang === "en" ? "results" : "treff"}`
+      ? `${totalCount + markets.length}${totalAtMax ? "+" : ""} ${lang === "en" ? "results" : "treff"}`
       : `${lang === "en" ? "showing" : "viser"} ${results.length} ${lang === "en" ? "of" : "av"} ${totalCount}${totalAtMax ? "+" : ""}`;
 
     // ─── Fuzzy-match banner ──────────────────────────────────────
@@ -2867,7 +2872,7 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
     // "[nær meg]": counted, but kept out of the top search terms.
     analyticsService.logWebSearch(req, Date.now() - searchStarted, {
       query: q.trim() || "[nær meg]",
-      resultCount: results.length,
+      resultCount: results.length + markets.length,
     });
 
     const searcherIsBot = parseUserAgent(req.get("user-agent") || "").isBot;
@@ -2890,7 +2895,7 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
 
     applyPublishedTranslations(results.map((r: any) => r.agent), lang);
     const newLook = isRfbListerV2Enabled() && lang === "no";
-    const resultCards = newLook ? "" : results.map((r: any) => producerCard(r.agent, r.matchReasons, lang)).join("");
+    const resultCards = newLook ? "" : markets.map((m) => producerCard(m, undefined, lang)).join("") + results.map((r: any) => producerCard(r.agent, r.matchReasons, lang)).join("");
 
     // REVIEW FOLLOW-UP item 7: on a coordinates-only search this used to build
     // `?q=&heleNorge=true`, which hits the "no q and no coords" branch at the
@@ -3019,7 +3024,7 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
         tagsDropped ? `<p class="li2-merk" id="tagsRelaxedNote">${tagsRelaxedBody}</p>` : "",
         geoFiltered ? `<p class="li2-merk">Resultater filtrert etter sted. <a href="${escapeHtml(heleNorgeHref)}">Vis hele Norge</a></p>` : "",
       ].join(""),
-      rows: results.map((r: any) => listRow(r.agent)),
+      rows: [...markets, ...results.map((r: any) => r.agent)].map(listRow),
       food: results.length && parsed.categories?.length === 1 ? parsed.categories[0] : undefined,
       emptyHtml: `<p${nullNote ? ' id="searchNullNote"' : ""}>${nullNote ? escapeHtml(nullNote) : `Ingen resultater for ${queryLabel}`}</p><p><a href="${localizedPath("/", lang)}">Pr\u00f8v et annet s\u00f8k</a></p>${rfbSearchTipsHtml("no", q)}`,
       afterHtml: v2BrowseHtml,
@@ -3042,7 +3047,7 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
       </div>
     </section>
     <section class="sec">
-      ${results.length > 0
+      ${results.length + markets.length > 0
         ? `<div class="results-grid">${resultCards}</div>`
         : `<div style="text-align:center;padding:48px 0;color:var(--g500);">
             ${emptyLine}

@@ -36,6 +36,7 @@ import { getDb } from "../database/init";
 import { isDisplayablePhone } from "../services/contact-normalizer";
 import { isJunkDescription, normalizeProse, stripHtmlTags } from "../services/description-quality";
 import { geocodingService } from "../services/geocoding-service";
+import { marketsAskedFor, marketsText, producersBesideMarkets } from "../services/rfb-market-search";
 import { isValidLatLng, resolveSearchRadiusKm } from "../utils/geo-query";
 import { capFreeText, capName, capNameList } from "../utils/free-text";
 import { mcpInternalErrorText, mcpToolInternalErrorResult } from "../utils/internal-error";
@@ -1391,7 +1392,17 @@ export function registerTools(
       // search surfaces — not just the underlying filter fix.
       const discoverMeta: DiscoverMeta = {};
       // S2c-2: audience "ai" — a profile hidden from AI assistants is left out.
-      const results = marketplaceRegistry.discover({ ...parsed, limit: limit || 10, offset: 0 }, discoverMeta, { trackDiscovery: countable(extra, q), audience: "ai" });
+      // The markets the text asks for («bondens marked oslo»), before the producers.
+      const markets = marketsAskedFor(q, hasCoords ? { lat: lat as number, lng: lng as number } : null);
+      let results = marketplaceRegistry.discover({ ...parsed, limit: limit || 10, offset: 0 }, discoverMeta, { trackDiscovery: countable(extra, q) && markets.length === 0, audience: "ai" });
+      const marketLines = markets.length > 0
+        ? marketsText(q, markets, (slug) => addAiUtmParams(`${process.env.BASE_URL || "https://rettfrabonden.com"}/produsent/${slug}`, getClientIdentity?.())) + "\n\n"
+        : "";
+      if (marketLines) {
+        results = producersBesideMarkets(results, discoverMeta);
+        discoverMeta.unmatchedTerms = undefined;
+        if (results.length === 0) return { content: [{ type: "text" as const, text: marketLines.trimEnd() }] };
+      }
 
       // Integration test 2026-10-17, slice I-W: the words the parser could not
       // read are looked up in the product names (discover() step 3c). When no
@@ -1548,7 +1559,7 @@ export function registerTools(
       // Slice I-Y: the cut text, as tannlege_search and lokal_find_offers
       // log it. An absent query stays absent, so that call's key is as before.
       deliver("lokal_search", { query: query === undefined ? undefined : q, lat, lng, radius_km, limit }, extra, results.map((r: any) => r.agent.id));
-      return { content: [{ type: "text" as const, text: tagsRelaxedLine + unmatchedLine + header + "\n" + lines.join("\n\n") }] };
+      return { content: [{ type: "text" as const, text: marketLines + tagsRelaxedLine + unmatchedLine + header + "\n" + lines.join("\n\n") }] };
     })
   );
 

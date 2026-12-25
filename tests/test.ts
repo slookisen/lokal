@@ -45533,6 +45533,25 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-12-25-rfb-sok-finner-markedene: a search for a market by
+// name gives that market on every surface. Own in-memory DB (restored in
+// finally), runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-12-25-rfb-sok-finner-markedene (RFB search: a market by its name) ──");
+  try {
+    const { runRfbSokMarkederTests } = require("../src/routes/rfb-sok-markeder.test") as
+      typeof import("../src/routes/rfb-sok-markeder.test");
+    const r = await runRfbSokMarkederTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-sok-markeder: " + f);
+    console.log(`  rfb-sok-markeder: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-sok-markeder: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-10-17-integrasjonstest-oppfolging, slice I-F (FUNN
 // rfb-knowledge-service-typesikkerhet): a numeric product price, non-text
 // entries in the knowledge lists and a knowledge column that is not JSON no

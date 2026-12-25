@@ -41,6 +41,12 @@
         });
       }
       var answer = { query: body.query, count: out.length, producers: out };
+      var markets = (body && body.markets) || [];
+      if (markets.length) {
+        answer.markets = markets.map(function (m) {
+          return { name: m.name, place: m.place, next_market_day: m.next_market_day, profile_url: new URL(m.profile_path, window.location.origin).href };
+        });
+      }
       if (body.note) answer.note = body.note;
       return answer;
     }
@@ -119,6 +125,20 @@
                 profile_url: { type: "string" }
               },
               required: ["name", "products", "category_match_only", "profile_url"]
+            }
+          },
+          markets: {
+            type: "array",
+            description: "Only when the query names a market, for example «Bondens marked Oslo».",
+            items: {
+              type: "object",
+              properties: {
+                name: { type: "string" },
+                place: { type: ["string", "null"] },
+                next_market_day: { type: ["string", "null"] },
+                profile_url: { type: "string" }
+              },
+              required: ["name", "profile_url"]
             }
           },
           note: { type: "string" }

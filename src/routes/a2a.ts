@@ -40,6 +40,7 @@ import { emailRevealGuardEnabled, withKnowledgeEmailNull } from "../services/ema
 import { rfbEmailHiddenIds } from "../services/contact-form-only";
 import { redactEmailsInText, withEmailsRedactedIn } from "../services/email-text-redact";
 import { guardConversationEmails, messageForStream, conversationListLimit, liveStreamCacheControl } from "../services/conversation-email-guard";
+import { marketDayText, marketsAskedFor, producersBesideMarkets } from "../services/rfb-market-search";
 import { readSearchText, geocodeSearchPlace, discoveryQueryOf, outsideNorwayText, noProductMatchText } from "../services/rfb-search-reading";
 import { A2A_PROTOCOL_VERSION } from "../services/a2a-protocol-version";
 import {
@@ -532,11 +533,16 @@ async function handleMessageSend(params: any, id: any, req: Request, res: Respon
     // producers either: nationwide discover() gives none, and near a place
     // the producers there are no matches, nor counted as discovered.
     const discoverMeta: DiscoverMeta = {};
+    // The markets the text asks for («bondens marked oslo»), before the producers.
+    const markets = messageText && readAsSearch && !outsideNorway ? marketsAskedFor(messageText) : [];
+    const marketData = markets.length > 0 ? {
+      markets: markets.map((m) => ({ name: m.name, city: m.city || undefined, nextMarketDay: marketDayText(m.next) || null, profileUrl: `${BASE_URL}/produsent/${m.slug}` })),
+    } : {};
     const found = hasIntent && !outsideNorway
-      ? marketplaceRegistry.discover(query, discoverMeta, { trackDiscovery: countable, countUnmatched: false, audience: "ai" })
+      ? marketplaceRegistry.discover(query, discoverMeta, { trackDiscovery: countable && markets.length === 0, countUnmatched: false, audience: "ai" })
       : [];
-    const unmatchedTerms = discoverMeta.unmatchedTerms;
-    const results = unmatchedTerms ? [] : found;
+    const unmatchedTerms = markets.length > 0 ? undefined : discoverMeta.unmatchedTerms;
+    const results = markets.length > 0 ? producersBesideMarkets(found, discoverMeta) : unmatchedTerms ? [] : found;
     // The answer's copy of the rows: page code and scraped menus in a stored
     // description are left out, as /search and /discover do. A copy, because
     // the rows are shared with other requests.
@@ -549,7 +555,7 @@ async function handleMessageSend(params: any, id: any, req: Request, res: Respon
     const durationMs = Date.now() - startTime;
 
     // Complete the task with results
-    const answer = { type: "discovery", count: results.length, agents: answerAgents };
+    const answer = { type: "discovery", count: results.length, agents: answerAgents, ...marketData };
     const nearPosition = withoutPosition(params) !== params;
     marketplaceRegistry.updateTask(task.id, "completed", nearPosition ? answerWithoutPlace(answer) : answer);
 
@@ -636,6 +642,7 @@ async function handleMessageSend(params: any, id: any, req: Request, res: Respon
             data: {
               count: results.length,
               agents: answerAgents,
+              ...marketData,
               conversations,
               parsedQuery: loggedQuery,
               relaxed_filters: relaxedFilters,
