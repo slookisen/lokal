@@ -48,7 +48,7 @@ import { DENTAL_HELFO_CLAIM_SQL, HELFO_CLAIM_REQUIRES_SOURCE, dentalHelfoClaimSq
 // dev-request 2026-10-16-rfb-strukturerte-data-tredjepartsrating-og-places-
 // treffvakt (A4-D): the sitemap's thin-profile check reads the values the
 // clinic page shows. dental-places-display.ts imports only types from here.
-import { shownDentalAgent } from "./dental-places-display";
+import { isPrivateEnkAddress, shownDentalAgent } from "./dental-places-display";
 // A2A dev-request 2026-10-16-finn-tannlege-tillit-kilder-metode-ikon (F2-S8):
 // on public surfaces «verified» (filter, order) is the read-time claim, and
 // hydrateAgent carries what the claim reads. The module imports no store.
@@ -1795,6 +1795,16 @@ const dentalHonestBaseSql = (): string =>
 export function countHonestDentalClinics(): number {
   const db = getDb("dental");
   return (db.prepare(`SELECT COUNT(*) AS n ${dentalHonestBaseSql()}`).get() as { n: number }).n;
+}
+
+/**
+ * Where those clinics are, for the lights on agentplatform.no (services/paraply-kart.ts, which rounds them and drops
+ * what is not in Norway). A clinic registered at its owner's home (isPrivateEnkAddress) is not among them.
+ */
+export function listHonestDentalPlaces(): Array<{ lat: number; lng: number }> {
+  const rows = getDb("dental").prepare(`SELECT lat, lng, adresse, organisasjonsform ${dentalHonestBaseSql()} AND lat IS NOT NULL AND lng IS NOT NULL`)
+    .all() as Array<{ lat: number; lng: number; adresse: string | null; organisasjonsform: string | null }>;
+  return rows.filter((row) => !isPrivateEnkAddress(row)).map(({ lat, lng }) => ({ lat, lng }));
 }
 
 export function getDentalStats(): DentalStats {

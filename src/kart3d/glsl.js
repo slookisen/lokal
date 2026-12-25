@@ -225,13 +225,39 @@ float strength() {
   return mix(before, after, m * m * (3. - 2. * m)) * smoothstep(seed * .8, seed * .8 + .2, uReveal);
 }`;
 
+/**
+ * TINTED: every light has a colour of its own (norge.js, `tint`), for the map of all three services on agentplatform.no.
+ * Without it the lights are Rett fra Bonden's gold.
+ */
+const TINT_VERTEX = /* glsl */ `
+#ifdef TINTED
+attribute vec3 tint;
+varying vec3 vTint;
+#define PASS_TINT vTint = tint;
+#else
+#define PASS_TINT
+#endif`;
+const TINT_FRAGMENT = /* glsl */ `
+#ifdef TINTED
+varying vec3 vTint;
+#define LIGHT_CORE mix(vTint, vec3(1.), .38)
+#define LIGHT_HALO vTint
+#define LIGHT_ON_GROUND vTint
+#else
+#define LIGHT_CORE vec3(1., .93, .78)
+#define LIGHT_HALO vec3(1., .50, .14)
+#define LIGHT_ON_GROUND vec3(1., .52, .18)
+#endif`;
+
 export const LIGHTS_VERTEX = /* glsl */ `${LIGHT_STATE}
 attribute float claimed;
 uniform float uPixels, uPointMax, uSquash, uSmall;
 varying float vStrength, vTwinkle;
+${TINT_VERTEX}
 void main() {
   float s = strength();
   vStrength = s;
+  PASS_TINT
   vTwinkle = .82 + .18 * sin(uTime * (1. + seed * 2.) + seed * 90.);
   vec4 q = viewMatrix * vec4(bend(vec3(position.x, position.y * uSquash, position.z)), 1.);
   gl_Position = projectionMatrix * q;
@@ -244,11 +270,12 @@ void main() {
 export const LIGHTS_FRAGMENT = /* glsl */ `
 uniform float uLights;
 varying float vStrength, vTwinkle;
+${TINT_FRAGMENT}
 void main() {
   float d = length(gl_PointCoord * 2. - 1.);
   if (d > 1.) discard;
   float s = clamp(vStrength, 0., 2.2);
-  vec3 light = (vec3(1., .93, .78) * exp(-d * d * 42.) * 2.4 + vec3(1., .50, .14) * exp(-d * d * 7.) * (1. - d) * .62) * s * vTwinkle * uLights;
+  vec3 light = (LIGHT_CORE * exp(-d * d * 42.) * 2.4 + LIGHT_HALO * exp(-d * d * 7.) * (1. - d) * .62) * s * vTwinkle * uLights;
   // In daylight a light cannot be seen: it turns into a pin.
   float pin = (1. - smoothstep(.30, .42, d)) * clamp(1. - uLights * 1.5, 0., 1.) * clamp(s, 0., 1.);
   gl_FragColor = vec4(light + mix(vec3(.96, .40, .10), vec3(1.), 1. - smoothstep(.14, .20, d)) * pin, pin);
@@ -258,9 +285,11 @@ void main() {
 export const GLOW_VERTEX = /* glsl */ `${LIGHT_STATE}
 uniform vec4 uArea;
 varying float vStrength;
+${TINT_VERTEX}
 void main() {
   float s = strength();
   vStrength = s;
+  PASS_TINT
   vec2 k = vec2((-position.z * 100. - uArea.x) / (uArea.y - uArea.x), (uArea.w + position.x * 100.) / (uArea.w - uArea.z));
   gl_Position = vec4(k * 2. - 1., 0., 1.);
   gl_PointSize = 16. + 10. * max(s - 1., 0.);
@@ -269,11 +298,12 @@ void main() {
 export const GLOW_FRAGMENT = /* glsl */ `
 uniform float uLights;
 varying float vStrength;
+${TINT_FRAGMENT}
 void main() {
   vec2 q = gl_PointCoord * 2. - 1.;
   float d = dot(q, q);
   if (d > 1.) discard;
-  gl_FragColor = vec4(vec3(1., .52, .18) * exp(-d * 4.5) * (1. - d) * .075 * vStrength * vStrength * min(uLights, 1.), 1.);
+  gl_FragColor = vec4(LIGHT_ON_GROUND * exp(-d * 4.5) * (1. - d) * .075 * vStrength * vStrength * min(uLights, 1.), 1.);
 }`;
 
 /** A thin beam of light over each producer a search found. */

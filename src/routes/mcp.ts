@@ -38,6 +38,7 @@ import { isJunkDescription, normalizeProse, stripHtmlTags } from "../services/de
 import { geocodingService } from "../services/geocoding-service";
 import { marketsAskedFor, marketsText, producersBesideMarkets } from "../services/rfb-market-search";
 import { placeGivenUp, placeInSearch } from "../services/rfb-search-reading";
+import { isNameMatch, WIDEST_KM, widenedNote, widenSearch } from "../services/rfb-search-widening";
 import { buildSearchNote, formatPlaceLabel, isValidLatLng, resolveSearchRadiusKm } from "../utils/geo-query";
 import { capFreeText, capName, capNameList } from "../utils/free-text";
 import { mcpInternalErrorText, mcpToolInternalErrorResult } from "../utils/internal-error";
@@ -1401,11 +1402,15 @@ export function registerTools(
       // the actual live-mounted MCP search tool (the ChatGPT app calls it
       // directly), so it needs the same honest-drop signal as the REST/web
       // search surfaces — not just the underlying filter fix.
-      const discoverMeta: DiscoverMeta = {};
+      let discoverMeta: DiscoverMeta = {};
       // S2c-2: audience "ai" — a profile hidden from AI assistants is left out.
       // The markets the text asks for («bondens marked oslo»), before the producers.
       const markets = marketsAskedFor(q, hasCoords ? { lat: lat as number, lng: lng as number } : null, "ai");
-      let results = marketplaceRegistry.discover({ ...parsed, limit: limit || 10, offset: 0 }, discoverMeta, { trackDiscovery: countable(extra, q) && markets.length === 0, audience: "ai" });
+      let results = marketplaceRegistry.discover({ ...parsed, limit: limit || 10, offset: 0 }, discoverMeta, { trackDiscovery: false, audience: "ai" });
+      // Few near the place: further out, unless the assistant set the radius itself.
+      const widened = markets.length > 0 || (hasCoords && radius_km !== undefined) ? null : widenSearch(parsed, results, discoverMeta, limit || 10, !hasCoords);
+      if (widened) ({ results, meta: discoverMeta } = widened);
+      if (markets.length === 0 && countable(extra, q)) marketplaceRegistry.incrementDiscovery(results.map((r) => r.agent.id));
       const marketLines = markets.length > 0
         ? marketsText(q, markets, (slug) => addAiUtmParams(`${process.env.BASE_URL || "https://rettfrabonden.com"}/produsent/${slug}`, getClientIdentity?.())) + "\n\n"
         : "";
@@ -1424,7 +1429,7 @@ export function registerTools(
 
       if (!results?.length) {
         if (unmatched && !parsed.location) return { content: [{ type: "text" as const, text: noProductMatchText(unmatched) }] };
-        const where = hasCoords ? `innenfor ${parsed.maxDistanceKm} km` : `"${q}"`;
+        const where = hasCoords ? `innenfor ${radius_km === undefined ? Math.max(WIDEST_KM, parsed.maxDistanceKm ?? 0) : parsed.maxDistanceKm} km` : `"${q}"`;
         return { content: [{ type: "text" as const, text: `Ingen resultater for ${where}. Prøv et bredere søk.` }] };
       }
 
@@ -1452,11 +1457,14 @@ export function registerTools(
         : `fant ${results.length} produsenter`;
       // A name with nobody near the place is answered from all of Norway; say
       // so, as /api/marketplace/search does.
-      const geoRelaxedLine = placeGivenUp(discoverMeta, results, geoPlaceLabel)
-        ? `📍 ${buildSearchNote({ geoDropped: true, geoPlaceLabel: hasCoords ? "din posisjon" : geoPlaceLabel, nameQuery: (parsed as any)._nameQuery })}\n\n`
+      const wider = widened?.radiusKm !== undefined;
+      const geoRelaxedLine = widened && wider
+        ? `📍 ${widenedNote(widened, hasCoords ? { no: "din posisjon", en: "your position" } : { no: geoPlaceLabel || "stedet", en: geoPlaceLabel || "the place" }, parsed.maxDistanceKm)}\n\n`
+        : widened || placeGivenUp(discoverMeta, results, geoPlaceLabel)
+        ? `📍 ${buildSearchNote({ geoDropped: true, geoPlaceLabel: hasCoords ? "din posisjon" : geoPlaceLabel, nameQuery: isNameMatch(results[0]) ? (parsed as any)._nameQuery : undefined })}\n\n`
         : "";
       const header = hasCoords && !discoverMeta.geoRelaxed
-        ? `🥬 **Lokal mat nær deg${q ? ` — "${q}"` : ""}** (innenfor ${parsed.maxDistanceKm} km) — ${found}:\n`
+        ? `🥬 **Lokal mat nær deg${q ? ` — "${q}"` : ""}** (innenfor ${widened?.radiusKm ?? parsed.maxDistanceKm} km) — ${found}:\n`
         : `🥬 **Lokal mat-søk: "${q}"** — ${found}:\n`;
 
       // If name match (1-3 results from specific query), include full product list
