@@ -392,6 +392,20 @@ export const profileRequestLimiter = rateLimit({
   },
 });
 
+// «Veien dit» (A2A dev-request 2026-12-25-veien-dit-kart-paa-profilene, S2):
+// the two POST …/veien-dit addresses share this counter (routes/veien-dit-api.ts),
+// after generalLimiter. Each accepted request can be one Mapbox call, and the
+// month has 80 000 (mapbox-budget.ts): at 30 an hour one address can use
+// 22 320 in a month, never all of it. A code, not a text.
+export const veienDitLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000, // 1 hour
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  validate: sharedValidate,
+  message: { feil: "for_mange" },
+});
+
 // Consumer API-key issuance limiter — dev-request
 // 2026-07-13-agent-identity-usage-ledger, slice 1. Same generous shape as
 // registrationLimiter above (anti-spam on a free, self-service, unauthenticated

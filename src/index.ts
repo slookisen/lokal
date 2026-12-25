@@ -58,6 +58,7 @@ import { installClientHeaders, resolveClientHeadersConfig } from "./middleware/c
 import seoRoutes, { rfbProfileRequestPage, siteNotFound } from "./routes/seo";
 import rfbWebMcpRoutes from "./routes/rfb-webmcp";
 import rfbKartRoutes from "./routes/rfb-kart";
+import { mountVeienDit } from "./routes/veien-dit-api";
 import rfbSidemaalingRoutes from "./routes/rfb-sidemaaling";
 import rfbAiSjekkRoutes, { serveSelgerWithFlags } from "./routes/rfb-ai-sjekk";
 import { adminProfileRequestsRouter, createProfileRequestsRouter } from "./routes/profile-requests";
@@ -848,6 +849,9 @@ app.use("/api/reservations", reservationRoutes);
 // Ids and counts only. adminLimiter applies via the /api/marketplace/admin
 // mount above; mounted before the marketplace router.
 app.use("/api/marketplace/admin/rfb-outreach-measurement", adminRfbOutreachMeasurementRoutes);
+// «Veien dit»: POST /api/marketplace/veien-dit and /api/opplevelser/veien-dit.
+// VEIEN_DIT_RFB_ENABLED / VEIEN_DIT_OPPLEVAGENT_ENABLED off (default) → 404 as before. See routes/veien-dit-api.ts.
+mountVeienDit(app);
 // «Produsentløftet» P4-1: GET /api/marketplace/agents/:id/ai-sjekk (the card of
 // the check on /selger). Before marketplaceRoutes; RFB_AI_SJEKK_ENABLED off →
 // the request falls through and is answered as before (404).
