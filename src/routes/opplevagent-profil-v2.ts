@@ -20,7 +20,7 @@
  */
 import { GUEST_TOKEN_PARAM } from "../services/gardssalg-attendance-guard";
 import {
-  bilde, bunn, eierPath, esc, ettBilde, fillHtml, hodeFiler, skript, topp,
+  bilde, bunn, eierPath, esc, ettBilde, fillHtml, harKlipp, hodeFiler, skript, topp,
 } from "./opplevagent-bankpaa-grunn";
 import { PROFIL as T, PROFIL_SKRIPT } from "./opplevagent-bankpaa-tekster";
 
@@ -59,7 +59,14 @@ export interface ProfilDeler {
   forsteTid: string;
 }
 
-export const profilHode = (): string => hodeFiler("profil", "bjelke");
+/**
+ * The door with the name on the beam goes up when the profile opens. Set before the first picture is
+ * drawn, so that the open door is not seen first; not for those who have just opened a door on the
+ * front page, want no motion or save data. Whatever happens, the door stands open after four seconds.
+ */
+const LUKKET = `<script>try{if(!matchMedia("(prefers-reduced-motion:reduce)").matches&&!(navigator.connection||{}).saveData&&!sessionStorage.getItem("bp-dor")){document.documentElement.classList.add("lukket");setTimeout(function(){document.documentElement.classList.remove("lukket")},4000)}}catch(e){}</script>`;
+
+export const profilHode = (): string => `${harKlipp("navnedor-b") && harKlipp("navnedor-h") ? LUKKET : ""}${hodeFiler("profil", "navnedor")}`;
 
 function skjema(p: ProfilDeler): string {
   const optional = ` <i>${esc(T.valgfritt)}</i>`;
@@ -85,7 +92,7 @@ export function profilKropp(p: ProfilDeler): string {
     ? `<p class="produkter">${fillHtml(T.produkter, { nettsiden: `<a href="${p.nettside}" target="_blank" rel="noopener nofollow">${fillHtml(T.nettsiden, { navn: esc(p.navn) })}</a>` })}</p>` : "";
   return `<a class="hopp" href="#om">${esc(T.hopp)}</a>
 <div class="alt">${topp("profil")}<main id="main">
-<section class="sted eget"><div class="scene"><div class="lerret">${bilde("bjelke", T.altBjelke, 'fetchpriority="high" width="1920" height="1080"')}<output class="skilt" aria-hidden="true" id="skilt"><span>${esc(p.navn)}</span></output></div></div>
+<section class="sted eget"><div class="scene"><div class="lerret">${bilde("navnedor", T.altBjelke, 'fetchpriority="high" width="1920" height="1080"')}<video muted playsinline preload="none" tabindex="-1" aria-hidden="true"></video><output class="skilt" aria-hidden="true" id="skilt"><span>${esc(p.navn)}</span></output></div></div>
 <div class="ord"><div class="ramme"><h1>${esc(p.navn)}</h1>${under ? `<p class="under">${under}</p>` : ""}<p class="stat${p.tar ? " tar" : ""}">${esc(status)}</p><div class="rad"><a class="knapp" href="#bank">${esc(p.tar ? T.sporBesok : T.taKontakt)}</a></div><p class="bilde">${esc(T.bilde)}</p></div></div></section>
 <section class="lys kropp" id="om"><div class="ramme"><div class="tekst">
 <nav class="breadcrumb" aria-label="${esc(T.brodsmuler)}"><a href="/">${esc(T.forsiden)}</a> · <a href="/kategori/gardssalg">${esc(T.gardssalg)}</a> · ${esc(p.navn)}</nav>
@@ -93,8 +100,8 @@ export function profilKropp(p: ProfilDeler): string {
 <h2>${p.besokTittel}</h2><div class="om">${p.besok}</div>
 ${p.fakta.length ? `<h2>${p.praktiskTittel}</h2><dl class="fakta">${p.fakta.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${v}</dd></div>`).join("")}</dl>` : ""}${p.klikkskript}
 <div class="gml">${p.tall}</div></div>
-<div class="side"><div class="bank" id="bank" data-t="skjema"><div class="dor" aria-hidden="true">${ettBilde("bryter-av", "")}</div>
-${p.tar ? skjema(p) : `<div class="kontakt-na"><h2>${p.kontaktTittel}</h2><p class="inn">${esc(status)}${claim}</p>${p.kontakt}</div>`}
+<div class="side"><div class="bank" id="bank" data-t="skjema">${p.tar ? `<div class="dor" aria-hidden="true">${ettBilde("bryter-av", "")}</div>
+${skjema(p)}` : `<div class="kontakt-na"><h2>${p.kontaktTittel}</h2><p class="inn">${esc(status)}${claim}</p>${p.kontakt}</div>`}
 <a id="reserve-owner-cta" class="knapp eierknapp" hidden></a></div></div>
 <div class="rest"><div class="gml kart"><h2>${p.stedTittel}</h2>${p.kart}</div>
 <div class="gml to">${p.eier}${p.lenkTilOss}</div></div></div>

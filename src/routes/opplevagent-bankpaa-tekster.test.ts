@@ -37,14 +37,14 @@ const LISTE: Record<string, { antall: number; sha: string; godkjent: string | nu
   FELLES: { antall: 27, sha: "57731b08ca5e8b619573388c46f8a854", godkjent: null },
   HANDVERK: { antall: 42, sha: "6fa95991493f9eb34e92c3c502d99cc6", godkjent: null },
   STEDSTYPE: { antall: 6, sha: "ab1403c5b95a239561aeb004a50e87b8", godkjent: null },
-  FORSIDE: { antall: 79, sha: "44cb23f82008e09875fe8612ac5b249e", godkjent: null },
+  FORSIDE: { antall: 81, sha: "dbabc66e90740dc63f44897551a4a6d9", godkjent: null },
   FORSIDE_SKRIPT: { antall: 9, sha: "f802711563dc3e62c8fa768594f4dec5", godkjent: null },
   BREV: { antall: 14, sha: "eca98eb35f9bd6e88568e35f02cff163", godkjent: null },
-  PRODUSENT: { antall: 75, sha: "d8e32b412d422a56416e825d82598678", godkjent: null },
+  PRODUSENT: { antall: 75, sha: "ed45816faae10e5122674bb90c4e7cf0", godkjent: null },
   PRODUSENT_SKRIPT: { antall: 20, sha: "bec761407d53ef3463c8c192a7a817fc", godkjent: null },
-  EKSEMPEL: { antall: 106, sha: "e4cf9bd59e25ba8667e87c0dae86bd6d", godkjent: null },
+  EKSEMPEL: { antall: 106, sha: "e9ace59d6c5d1405a93e31c76fbb4a16", godkjent: null },
   EKSEMPEL_SKRIPT: { antall: 9, sha: "5294012c07c8a39c7d1f6f0185312c38", godkjent: null },
-  PROFIL: { antall: 28, sha: "087b443b366ccf4d08a33c1ad51caa73", godkjent: null },
+  PROFIL: { antall: 28, sha: "21595f6dc00f4a876c07f1e974c190aa", godkjent: null },
   PROFIL_SKRIPT: { antall: 5, sha: "6aae61c539439a44b445b7e3f35ae853", godkjent: null },
 };
 

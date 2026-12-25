@@ -246,6 +246,22 @@ export async function runOpplevagentBankpaaTests(opts: { log?: boolean } = {}): 
     ok(!/<form/.test(other.body) && other.body.includes(esc(T.PROFIL.tarIkke)), "b3j: no form where requests are not taken, and the page says so");
     ok([front, maker, profile, other].every((r) => (r.body.match(/<h1/g) ?? []).length === 1 && /<main /.test(r.body)), "b3k: one heading and one main part on each page");
 
+    // Every door can be opened: the ones who take no requests are doors like the others.
+    ok(open.every((s) => new RegExp(`<a class="hus h\\d" href="${profil(s)}"><span class="b"></span>`).test(front.body)) && front.body.includes(esc(T.FORSIDE.dorerNoen.replace("{antall}", String(open.length)))), "b3l: every place has a door that leads to its profile");
+    ok(!front.body.includes('class="rad3"'), "b3m: one who takes requests is not put in a row alone");
+    const live = db.prepare("UPDATE experience_providers SET booking_live = ?, epost = ? WHERE id = ?");
+    live.run(1, "post@kobberkjelen.example.no", "bp-2");
+    ok(!(await ask("/")).body.includes('class="rad3"'), "b3m: nor are two");
+    live.run(1, "post@frukthagen.example.no", "bp-6");
+    const three = (await ask("/")).body;
+    live.run(null, null, "bp-2");
+    live.run(null, null, "bp-6");
+    const row3 = /<div class="rad3">[\s\S]*?<\/ul><\/div>/.exec(three)?.[0] ?? "";
+    const inRow = [...row3.matchAll(/href="([^"]+)"/g)].map((m) => m[1]);
+    const inList = [...(/<ul class="dorer" id="liste">[\s\S]*?<\/ul>/.exec(three)?.[0] ?? "").matchAll(/href="([^"]+)"/g)].map((m) => m[1]);
+    ok(inRow.join() === inList.filter((h) => inRow.includes(h)).join() && [...inRow].sort().join() === ["apen-dor", "frukthagen", "kobberkjelen"].map(profil).sort().join(), "b3n: three are: all of them, in the order of the list", inRow);
+    ok(inList.length === open.length && row3.includes(esc(T.FORSIDE.radT)), "b3n: the list keeps every place, and the row says how it is sorted", inList.length);
+
     // ── b4: names are text ──
     const bad = [front, await ask(profil("vondt-navn")), await ask("/for-produsenter/eksempel?sted=vondt-navn")];
     ok(bad.every((r) => r.status === 200 && !r.body.includes("<img src=x") && r.body.includes("&lt;img src=x onerror=alert(1)&gt;")), "b4a: a name with markup is shown as text", bad.map((r) => r.status));
@@ -265,8 +281,12 @@ export async function runOpplevagentBankpaaTests(opts: { log?: boolean } = {}): 
       ok(!UTSTYR.test(html), `b5a: no equipment on the ${name}`, UTSTYR.exec(html)?.[0]);
       ok(html.includes(esc(T.PROFIL.bilde)) || html.includes(esc(T.EKSEMPEL.eget.merke)), `b5b: the ${name} says how the picture is made`);
     }
+    ok([profile, other].every((r) => /<div class="lerret"><picture>[^]*?bilder\/navnedor-b\.jpg" alt="Ei åpen/.test(r.body)), "b5h: the door on the profile stands open, also without a script");
+    const goesUp = ["b", "h"].every((f) => Object.hasOwn(built.files, `klipp/navnedor-${f}.mp4`)); // the clip of the door
+    ok([profile, other].every((r) => goesUp === /<head[\s\S]*classList\.add\("lukket"\)[\s\S]*classList\.remove\("lukket"\)\},4000\)[\s\S]*css\/profil\.css[\s\S]*<\/head>/.test(r.body)), "b5h: it is closed only when there is a clip to open it, and never for more than four seconds");
+    ok(profile.body.includes("bilder/bryter-av.jpg") && !other.body.includes("bilder/bryter-av.jpg"), "b5h: no closed door by the contact information of one who takes no requests");
     const ajar = [...fs.readFileSync(path.join(folder, "css/forside.css"), "utf8").matchAll(/url\(["']?\.\.\/dorer\/([^"')]+)/g)].map((m) => m[1]);
-    ok(ajar.length === 20 && ajar.every((f) => /^\dt?\.webp$/.test(f)), "b5b: behind a producer's door in the list there is an empty room, no equipment", ajar.filter((f) => !/^\dt?\.webp$/.test(f)));
+    ok(ajar.length === 20 && ajar.every((f) => /^\dt?\.webp$/.test(f)), "b5b: behind a producer's door in the list there is a road between trees, no equipment", ajar.filter((f) => !/^\dt?\.webp$/.test(f)));
     ok(!/Hemmelig|Fjordgin/.test(other.body.slice(other.body.indexOf("</head>"))) && other.body.includes(esc(T.PROFIL.produkter).split("{")[0]), "b5c: the profile lists no products, and points to the producer's own site");
     ok(/noindex/.test(String(own.headers["x-robots-tag"])) && /<meta name="robots" content="noindex/.test(own.body), "b5d: the example is not indexed");
     // What a reader sees without a script: nothing that is hidden, no dialog.
@@ -305,6 +325,8 @@ export async function runOpplevagentBankpaaTests(opts: { log?: boolean } = {}): 
     const scripts = (h: string) => h.match(/<script[\s\S]*?<\/script>/g) ?? [];
     const known = new Set([old.front, old.profile, old.other].flatMap((r) => scripts(r.body)));
     const fresh = pages.map((r) => scripts(r.body).filter((s) => !known.has(s)).map((s) => s.slice(0, 60).replace(built.version, "v")));
+    const own1 = fresh.map((s) => (s[0].startsWith('<script>try{if(!matchMedia(') ? s.shift() : ""));
+    ok(own1.every((s, i) => Boolean(s) === (goesUp && [profile, other].includes(pages[i]))), "b6g: the script that shows the door closed first is on the profiles only", own1);
     ok(fresh.every((s) => s.length === 2 && s[0].startsWith('<script type="application/json" id="bp-data">') && s[1].startsWith('<script type="module" src="/bankpaa/v/js/')), "b6g: the only new scripts are the page's words and its own file", fresh);
 
     // ── b7: how the files are given ──

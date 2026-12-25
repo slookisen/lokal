@@ -58,23 +58,28 @@
 .status{margin-top:18px;min-height:1.6em;color:var(--dis);font-size:16.5px}
 .dorer{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(190px,46%),1fr));gap:0 0;margin-top:20px}
 .dorer li{content-visibility:auto;contain-intrinsic-size:220px 420px}.dorer li[hidden]{display:none}
-.hus{display:block;text-decoration:none;position:relative;padding-bottom:26px}.hus .b{display:block;position:relative;aspect-ratio:2/3;background:#122024;overflow:hidden}.hus .b::before,.hus .b::after{content:"";position:absolute;inset:0;background-size:cover;background-position:50% 50%}.hus .b::before{transition:filter .5s,transform .8s}
-.hus:hover .b::before,.hus:focus-visible .b::before,.hus.gl .b::before{filter:brightness(1.22)}.hus:hover .b::before{transform:scale(1.02)}.hus:focus-visible{outline-offset:-4px}
+.hus{display:block;text-decoration:none;position:relative;padding-bottom:26px}.hus .b{display:block;position:relative;aspect-ratio:2/3;background:#122024;overflow:hidden}.hus .b::before,.hus .b::after{content:"";position:absolute;inset:0;background-size:cover;background-position:50% 50%}.hus .b::before,.hus .b::after{transition:filter .5s,transform .8s cubic-bezier(.3,.6,.3,1),opacity .4s}.hus .b::after{opacity:0}
+/* døra går på gløtt når den får oppmerksomhet, og helt opp når noen går inn (js/forside.js). Hos dem som tar imot forespørsler står den på gløtt */
+.hus:is(:hover,:focus-visible,.gl,.opp) .b::after,[data-tar] .hus .b::after{opacity:1}.hus:is(:hover,:focus-visible,.gl) .b::before,.hus:is(:hover,:focus-visible,.gl) .b::after{filter:brightness(1.12)}
+.hus video{position:absolute;inset:0;z-index:1;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .12s,transform .8s cubic-bezier(.3,.6,.3,1)}.hus video.paa{opacity:1}.hus.opp video,.hus.opp .b::before,.hus.opp .b::after{transform:scale(1.09)}
+.hus:focus-visible{outline-offset:-4px}
 .hus b{display:block;margin:13px 12px 0;font:650 17.5px/1.2 var(--stor);letter-spacing:-.012em;overflow-wrap:anywhere;hyphens:auto}.hus small{display:block;margin:4px 12px 0;font-size:15px;line-height:1.35;color:var(--dis)}
 .flere{display:flex;flex-direction:column;align-items:center;gap:22px;margin-top:30px;padding-inline:var(--kant);text-align:center;font-size:16px;color:var(--dis)}
 .gata .filter{scroll-margin-top:18px}.gata.sokt .hode .ingress{display:none}
 .hus .tar{position:absolute;z-index:2;left:10px;top:10px;font-style:normal;font-weight:650;font-size:14px;line-height:1.2;background:var(--lys);color:var(--blekk);padding:6px 10px;border-radius:3px;box-shadow:0 4px 14px #0007}
-/* de ti dørene: stengt, og på gløtt mot et tomt rom. Aldri utstyr: navnet under er ekte */
-.las .h0 .b::before{background-image:url(../dorer/0.webp)}.las [data-tar] .h0 .b::after{background-image:url(../dorer/0t.webp)}
-.las .h1 .b::before{background-image:url(../dorer/1.webp)}.las [data-tar] .h1 .b::after{background-image:url(../dorer/1t.webp)}
-.las .h2 .b::before{background-image:url(../dorer/2.webp)}.las [data-tar] .h2 .b::after{background-image:url(../dorer/2t.webp)}
-.las .h3 .b::before{background-image:url(../dorer/3.webp)}.las [data-tar] .h3 .b::after{background-image:url(../dorer/3t.webp)}
-.las .h4 .b::before{background-image:url(../dorer/4.webp)}.las [data-tar] .h4 .b::after{background-image:url(../dorer/4t.webp)}
-.las .h5 .b::before{background-image:url(../dorer/5.webp)}.las [data-tar] .h5 .b::after{background-image:url(../dorer/5t.webp)}
-.las .h6 .b::before{background-image:url(../dorer/6.webp)}.las [data-tar] .h6 .b::after{background-image:url(../dorer/6t.webp)}
-.las .h7 .b::before{background-image:url(../dorer/7.webp)}.las [data-tar] .h7 .b::after{background-image:url(../dorer/7t.webp)}
-.las .h8 .b::before{background-image:url(../dorer/8.webp)}.las [data-tar] .h8 .b::after{background-image:url(../dorer/8t.webp)}
-.las .h9 .b::before{background-image:url(../dorer/9.webp)}.las [data-tar] .h9 .b::after{background-image:url(../dorer/9t.webp)}
+/* egen rad for dem som tar imot forespørsler, når de er mange nok */
+.rad3{margin-top:44px}.rad3 h3{font-size:clamp(26px,2.4vw,36px)}.rad3 p{margin-top:8px;color:var(--dis);font-size:17px}.rad3 .dorer{display:flex;overflow-x:auto;scroll-snap-type:x proximity;scroll-padding-inline:var(--kant);padding-inline:max(var(--kant),calc(50% - 780px + var(--kant)));scrollbar-width:thin;scrollbar-color:#ffffff4d transparent}.rad3 .dorer li{flex:0 0 clamp(170px,46%,230px);scroll-snap-align:start}
+/* de ti dørene: stengt, og på gløtt mot en vei mellom trær. Aldri utstyr: navnet under er ekte */
+.las .h0 .b::before{background-image:url(../dorer/0.webp)}.las .h0 .b::after{background-image:url(../dorer/0t.webp)}
+.las .h1 .b::before{background-image:url(../dorer/1.webp)}.las .h1 .b::after{background-image:url(../dorer/1t.webp)}
+.las .h2 .b::before{background-image:url(../dorer/2.webp)}.las .h2 .b::after{background-image:url(../dorer/2t.webp)}
+.las .h3 .b::before{background-image:url(../dorer/3.webp)}.las .h3 .b::after{background-image:url(../dorer/3t.webp)}
+.las .h4 .b::before{background-image:url(../dorer/4.webp)}.las .h4 .b::after{background-image:url(../dorer/4t.webp)}
+.las .h5 .b::before{background-image:url(../dorer/5.webp)}.las .h5 .b::after{background-image:url(../dorer/5t.webp)}
+.las .h6 .b::before{background-image:url(../dorer/6.webp)}.las .h6 .b::after{background-image:url(../dorer/6t.webp)}
+.las .h7 .b::before{background-image:url(../dorer/7.webp)}.las .h7 .b::after{background-image:url(../dorer/7t.webp)}
+.las .h8 .b::before{background-image:url(../dorer/8.webp)}.las .h8 .b::after{background-image:url(../dorer/8t.webp)}
+.las .h9 .b::before{background-image:url(../dorer/9.webp)}.las .h9 .b::after{background-image:url(../dorer/9t.webp)}
 /* ---- slik går det til (dagslys) ---- */
 
 .slik{padding-block:clamp(90px,14vh,180px)}.slik ol{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:40px clamp(28px,4vw,72px);margin-top:clamp(44px,7vh,90px)}.slik li img{width:100%;aspect-ratio:4/3;object-fit:cover}.slik li h3{margin-top:22px}.slik li p{margin-top:10px;color:#3c332b}

@@ -1,10 +1,25 @@
 // A producer's profile: the name on the beam, and the request to those who take visits.
 // Without this script the form posts to /kategori/gardssalg/book/<slug> by itself.
-import { $, bank, fyll, side, skilter } from "./felles.js";
+import { $, bank, fyll, klipp, retning, side, skilter, vises } from "./felles.js";
 
 document.documentElement.classList.add("js");
 const O = side.ord;
 skilter($("#skilt"));
+
+/* ---------- the door goes up ---------- */
+// <html class="lukket"> is set in the page's head, and goes by itself if this script or the clip does not come.
+const root = document.documentElement.classList;
+const door = $(".lerret video");
+const src = klipp(`navnedor-${retning()}`);
+try { sessionStorage.removeItem("bp-dor"); } catch { /* nothing was left there */ }
+if (root.contains("lukket") && src) {
+  door.src = src;
+  vises(door).then(() => {
+    if (!root.contains("lukket")) return; // it took too long, and the door stands open already
+    door.classList.add("paa");
+    setTimeout(() => root.remove("lukket"), 400); // under the clip
+  }).catch(() => root.remove("lukket"));
+} else root.remove("lukket");
 
 const form = $("#skjema");
 if (form) {

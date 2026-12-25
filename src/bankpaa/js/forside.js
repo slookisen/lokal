@@ -257,6 +257,58 @@ const SAME = {
 const columns = () => Math.max(2, Math.round(list.clientWidth / Math.max(150, (doors.find((d) => !d.hidden) || doors[0]).offsetWidth || 200)));
 const heap = () => Math.max(12, columns() * (innerWidth < 820 ? 6 : 3));
 
+/* ---------- the door goes up, and then the profile comes ---------- */
+const design = (a) => a.className.match(/h(\d)/)[1];
+const UP = 640; // how long the door is seen before the profile is asked for
+const AJAR = .3; // where in the clip the door stands as on the picture of it ajar
+const opening = Object.assign(document.createElement("video"), { muted: true, playsInline: true, preload: "auto", tabIndex: -1 });
+opening.setAttribute("aria-hidden", "true");
+let wayIn = null;
+let giveUp = 0;
+
+/** The clip of this door is fetched when a pointer, a finger or the focus is on it. */
+function klargjor(a) {
+  const src = rolig || spar || wayIn ? "" : klipp(`gate${design(a)}`);
+  if (src && opening.getAttribute("src") !== src) opening.src = src;
+}
+function lukk() {
+  clearTimeout(giveUp);
+  if (!wayIn) return;
+  wayIn.classList.remove("opp");
+  $(".b", wayIn).style.viewTransitionName = "";
+  opening.classList.remove("paa");
+  opening.remove();
+  wayIn = null;
+}
+for (const what of ["pointerover", "pointerdown", "focusin"]) {
+  $("#dorer").addEventListener(what, (e) => {
+    const a = e.target.closest(".hus");
+    if (a) klargjor(a);
+  }, { passive: true });
+}
+$("#dorer").addEventListener("click", (e) => {
+  const a = e.target.closest(".hus");
+  if (!a || rolig || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  e.preventDefault();
+  if (wayIn) return;
+  klargjor(a);
+  wayIn = a;
+  const room = $(".b", a);
+  const ajar = getComputedStyle(room, "::after").opacity > .5;
+  a.classList.add("opp");
+  room.style.viewTransitionName = "dor";
+  if (opening.getAttribute("src")?.includes(`gate${design(a)}.`)) {
+    opening.currentTime = ajar ? AJAR : 0;
+    opening.playbackRate = 1.5;
+    room.append(opening);
+    vises(opening).then(() => opening.classList.add("paa")).catch(() => { /* the picture of the door ajar stays */ });
+  }
+  try { sessionStorage.setItem("bp-dor", "1"); } catch { /* the door on the profile goes up once more */ }
+  setTimeout(() => location.assign(a.href), UP);
+  giveUp = setTimeout(lukk, 8000); // the profile did not come: the door can be opened again
+});
+addEventListener("pageshow", (e) => { if (e.persisted) setTimeout(lukk, 600); });
+
 /** Every place has its own door. Only when two alike would stand side by side or above each other, the last gets another. */
 function mal() {
   const wide = columns();
@@ -383,11 +435,12 @@ $("#naer").onclick = (e) => {
 };
 
 // The pictures of the doors are fetched when the street comes near. On a phone the doors in the middle of the screen light up.
+const street = $("#dorer");
 new IntersectionObserver((seen, o) => {
   if (!seen[0].isIntersecting) return;
-  list.classList.add("las");
+  street.classList.add("las");
   o.disconnect();
-}, { rootMargin: "900px" }).observe(list);
+}, { rootMargin: "900px" }).observe(street);
 const light = new IntersectionObserver((seen) => seen.forEach((e) => e.target.classList.toggle("gl", e.isIntersecting)), { rootMargin: "-38% 0px -38% 0px" });
 function glott() {
   if (!matchMedia("(hover:none)").matches) return;

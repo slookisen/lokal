@@ -66,3 +66,5 @@ html:not(.js) .js-bare{display:none!important}
 .forhand a{display:inline-block;padding:9px 0 9px 8px}
 .stopp{position:absolute;z-index:5;left:var(--kant);top:16px;width:46px;height:46px;border-radius:50%;background:#0a1312b8;box-shadow:0 0 0 1.5px #ffffff66 inset}.stopp[hidden]{display:none}
 .stopp::before{content:"";position:absolute;left:17px;top:15px;width:12px;height:16px;box-sizing:border-box;border:solid var(--krem);border-width:0 4px}.stopp.av::before{left:18px;width:0;height:0;box-sizing:content-box;border-width:8px 0 8px 13px;border-color:transparent transparent transparent var(--krem)}
+/* fra døra i lista til døra på profilen: bildet vokser til hele skjermen, i nettlesere som kan det. Bare forsiden og profilen slår det på (OVERGANG i opplevagent-bankpaa-grunn.ts) */
+::view-transition-group(dor){animation-duration:.5s;animation-timing-function:cubic-bezier(.3,.7,.2,1)}::view-transition-old(dor),::view-transition-new(dor){width:100%;height:100%;object-fit:cover;overflow:clip}

@@ -41,6 +41,17 @@ function dor(d: Dor): string {
   return `<li data-t="${gruppe(d.type)}" data-s="${esc(d.ord)}"${d.tar ? ' data-tar="1"' : ""}${d.pos ? ` data-p="${d.pos[0]},${d.pos[1]}"` : ""}><a class="hus h${d.dor}" href="${produsentPath(d.slug)}"><span class="b"></span>${d.tar ? `<em class="tar">${esc(T.tarImot)}</em>` : ""}<b>${esc(d.navn)}</b>${small ? `<small>${small}</small>` : ""}</a></li>`;
 }
 
+/**
+ * From this many on, those who take requests also stand in a row of their own over the list: all of
+ * them, by name. With one or two, the row would put a single producer forward.
+ */
+export const RAD_FRA = 3;
+
+function rad(d: readonly Dor[]): string {
+  const open = d.filter((x) => x.tar);
+  return open.length < RAD_FRA ? "" : `<div class="rad3"><div class="ramme"><h3 id="rad3">${esc(T.radH3)}</h3><p>${esc(T.radT)}</p></div><ul class="dorer" aria-labelledby="rad3">${open.map(dor).join("")}</ul></div>\n`;
+}
+
 const NESTE: Record<Drikk, Drikk> = { ol: "destillat", destillat: "sider", sider: "ol" };
 
 function lop(k: Drikk, first: boolean): string {
@@ -72,8 +83,8 @@ export function forsideKropp(d: ForsideData): string {
 <form class="sok" action="/sok" method="get" role="search"><label class="vh" for="q">${esc(T.stedEllerNavn)}</label><input id="q" name="q" type="search" placeholder="${esc(T.stedEllerNavn)}" autocomplete="off" enterkeyhint="search"><button class="knapp">${esc(T.sok)}</button></form>
 <div class="slag">${short("b", T.bryggerier)}${short("s", T.siderier)}${short("d", T.destillerier)}${short("f", T.vinOgMjod)}<a href="/opplevelser"><b>${esc(T.andreOpplevelser)}</b>${d.opplevelser > 0 ? ` <span>${num(d.opplevelser)}</span>` : ""}</a></div></div></div>
 <div class="inne" id="inne"><div class="ramme"><p class="h" tabindex="-1">${esc(T.inne)}</p><ul><li><a class="knapp" href="#dorer">${esc(T.finnSted)}</a></li><li><a class="knapp stille" href="#handverket" data-velg="destillat">${esc(T.seHandverket)}</a></li></ul><button class="ut" type="button" id="ut">${esc(T.gaUt)}</button></div></div></section>
-<section class="gata" id="dorer"><div class="ramme"><div class="hode"><h2>${esc(T.dorerH2)}</h2><p class="ingress">${esc(fill(some ? T.dorerNoen : T.dorerIngen, { antall: total }))}</p></div>
-<div class="filter js-bare" role="group" aria-label="${esc(T.velgBlant)}"><label class="vh" for="finn">${esc(T.stedEllerNavn)}</label><input type="search" id="finn" placeholder="${esc(T.proveSted)}" autocomplete="off">
+<section class="gata" id="dorer"><div class="ramme"><div class="hode"><h2>${esc(T.dorerH2)}</h2><p class="ingress">${esc(fill(some ? T.dorerNoen : T.dorerIngen, { antall: total }))}</p></div></div>
+${rad(d.dorer)}<div class="ramme"><div class="filter js-bare" role="group" aria-label="${esc(T.velgBlant)}"><label class="vh" for="finn">${esc(T.stedEllerNavn)}</label><input type="search" id="finn" placeholder="${esc(T.proveSted)}" autocomplete="off">
 <button type="button" data-t="" aria-pressed="true">${esc(T.alle)} <span>${total}</span></button>${filter("b", T.bryggeri)}${filter("s", T.sideri)}${filter("d", T.destilleri)}${filter("f", T.vinOgMjod)}${some ? `<button type="button" id="tar" aria-pressed="false">${esc(T.tarImot)}</button>` : ""}<button type="button" id="naer">${esc(T.naermest)}</button></div>
 <p class="status" role="status" id="status" tabindex="-1">${esc(T.sortert)}</p></div>
 <ul class="dorer" id="liste">${d.dorer.map(dor).join("")}</ul><div class="flere"><button class="knapp" type="button" id="flere" hidden>${esc(T.visFlere)}</button><button class="knapp" type="button" id="alle" hidden>${esc(T.visAlle)}</button><a class="knapp stille" id="sokalt" href="/sok" hidden>${esc(T.sokAlt)}</a><a class="tekstlenke" href="/kategori/gardssalg">${esc(T.paKart)}</a><p>${esc(T.dorerLaget)}</p></div></section>

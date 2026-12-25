@@ -117,13 +117,23 @@ export function brev(til: string, withEmail = false): string {
   return `<div class="brev"><p class="til">${esc(til)}</p><h2 tabindex="-1">${esc(BREV.tittel)}</h2><dl>${row(BREV.gjest, BREV.gjestV, "b-hvem")}${withEmail ? row(BREV.epost, BREV.epostV, "b-post") : ""}${row(BREV.dag, BREV.dagV, "b-dag")}${row(BREV.antall, BREV.antallV, "b-ant")}</dl><p class="mld">${esc(BREV.melding)}</p><div class="valg" role="group" aria-label="${esc(BREV.svar)}"><button type="button" data-s="ja">${esc(BREV.bekreft)}</button><button type="button" data-s="annet">${esc(BREV.foresla)}</button><button type="button" data-s="nei">${esc(BREV.avsla)}</button></div></div>`;
 }
 
+/**
+ * From a door in the list to the door on the profile, the picture grows to fill the screen (browsers
+ * that know how; the names of the parts are in the styles). In the head itself: from a style file,
+ * Chrome finds the rule too late for a page that is still coming in.
+ */
+const OVERGANG = "\n<style>@media(prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}</style>";
+
+/** Is there a clip of this name? */
+export const harKlipp = (name: string): boolean => Object.hasOwn(bankpaaManifest()?.files ?? {}, `klipp/${name}.mp4`);
+
 /** What goes in the head for one of the pages, after everything the site writes there itself. */
 export function hodeFiler(page: "forside" | "produsenter" | "eksempel" | "profil", hero: string): string {
   const pre = (name: string, media: string) =>
     `<link rel="preload" as="image" href="${fil(`bilder/${name}.avif`)}" type="image/avif" media="${media}" fetchpriority="high">`;
   return `<link rel="preload" href="${fil("font/bricolage.woff2")}" as="font" type="font/woff2" crossorigin>
 ${pre(`${hero}-b`, "(min-aspect-ratio:4/5)")}${pre(`${hero}-h`, TALL)}
-<link rel="stylesheet" href="${fil(`css/${page}.css`)}">`;
+<link rel="stylesheet" href="${fil(`css/${page}.css`)}">${page === "forside" || page === "profil" ? OVERGANG : ""}`;
 }
 
 /** The page's script, with the words it is to say and the clips there are. */
