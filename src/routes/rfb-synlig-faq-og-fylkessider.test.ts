@@ -168,11 +168,11 @@ export async function runRfbSynligFaqOgFylkessiderTests(opts: { log?: boolean } 
     assertEq(producerPlaceFylke("Oslo"), "Oslo", "a: Oslo -> Oslo");
     assertEq(producerPlaceFylke("Bø"), null, "a: Bø (Telemark town, Nordland kommune) is not guessed");
     assertEq(producerPlaceFylke("Os"), null, "a: Os (Vestland town, Innlandet kommune) is not guessed");
-    for (const v of ["Vestland", "Akershus", "Hordaland", "Viken", "Norge", "Ukjentvik", "Oppland", "", "   "]) {
+    for (const v of ["Vestland", "Akershus", "Hordaland", "Viken", "Norge", "Ukjentvik", "Ukjentvik kommune", "Oppland", "oppland", "Herøy", "Våler", "", "   "]) {
       assertEq(producerPlaceFylke(v), null, `a: "${v}" places no producer`);
     }
     // A poststed neither table has, from Posten's register (2026-12-25).
-    for (const [v, f] of [["Lofthus", "Vestland"], ["ØYSTESE", "Vestland"], ["Nærbø", "Rogaland"], ["Spydeberg", "Østfold"], ["Vang i Valdres", "Innlandet"], ["Tana", "Finnmark"]] as const) {
+    for (const [v, f] of [["Lofthus", "Vestland"], ["ØYSTESE", "Vestland"], ["Nærbø", "Rogaland"], ["Spydeberg", "Østfold"], ["Vang i Valdres", "Innlandet"], ["Tana", "Finnmark"], ["Kristiansand S", "Agder"], ["Os i Østerdalen", "Innlandet"], ["Hovden i Setesdal", "Agder"]] as const) {
       assertEq(producerPlaceFylke(v), f, `a: poststed ${v} -> ${f}`);
     }
     assertEq(producerPlaceFylke("Lofthus", { lat: 60.33, lng: 6.66 }), "Vestland", "a: Lofthus + a coordinate in Hardanger -> placed");
@@ -222,7 +222,7 @@ export async function runRfbSynligFaqOgFylkessiderTests(opts: { log?: boolean } 
     assertEq(placeSlugsForCity("Akershus"), [], "a: city \"Akershus\" -> no place page");
     assertEq(placeSlugsForCity("Bø"), ["bo"], "a: Bø -> its city page only");
     assertEq(placeSlugsForCity("Hordaland"), ["hordaland"], "a: Hordaland -> its city page as before");
-    assertEq(placeSlugsForCity("Kristiansand S"), ["kristiansand-s"], "a: unknown place -> its city page as before");
+    assertEq(placeSlugsForCity("Ukjentvik"), ["ukjentvik"], "a: unknown place -> its city page as before");
     assertEq(placeSlugsForCity(""), [], "a: empty city -> nothing");
     assertEq(placeSlugsForCity("Bergen", { lat: 60.391, lng: 5.322 }), ["bergen", "vestland"], "a: Bergen with a Bergen coordinate -> both pages");
     assertEq(placeSlugsForCity("Bergen", { lat: 59.68178377851215, lng: 10.526837486003666 }), ["bergen"], "a: Bergen with an Asker coordinate -> its city page only");

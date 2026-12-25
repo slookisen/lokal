@@ -5,9 +5,9 @@
 // Pure: static tables, no DB, no I/O.
 
 import { FYLKE_BOUNDS, inBounds, sharedKommuneNameBounds, type Bounds } from "./fylke-bounds";
-import { resolveFylke2024 } from "./fylke-2024-migration";
+import { isSharedKommuneName, resolveFylke2024 } from "./fylke-2024-migration";
 import { isPlausibleNorwayCoord } from "./geo-distance";
-import { cityToFylke, normaliseFylke } from "./norway-fylke";
+import { cityToFylke } from "./norway-fylke";
 import { fylkerForPoststed } from "./search-intent/norwegian-query";
 
 export interface PlaceByName {
@@ -29,10 +29,12 @@ const placeByNameCache = new Map<string, PlaceByName>();
  * place in another fylke (fylke-bounds.ts). A trailing " kommune" is not part
  * of the name ("Lier kommune" -> "Lier").
  *
- * A name neither table knows is looked up in Posten's register, when all its
- * postnumre lie in one fylke ("Lofthus" -> Vestland). The curated table holds
- * the larger towns only: measured 2026-12-25, 514 of 1 737 producers had a
- * poststed as their place and were on no fylke page.
+ * A name neither table knows is looked up in Posten's register ("Lofthus" ->
+ * Vestland), with " kommune" on when it is there, so an unknown kommune is no
+ * poststed. Not the name of two kommuner ("Herøy"), and not "Oppland", which
+ * as a place is the old fylke and in the register a poststed in Trøndelag. The
+ * curated table holds the larger towns only: measured 2026-12-25, 514 of 1 737
+ * producers had a poststed as their place and were on no fylke page.
  */
 export function placeByName(city: string): PlaceByName {
   const cached = placeByNameCache.get(city);
@@ -44,7 +46,7 @@ export function placeByName(city: string): PlaceByName {
     const fromKommune = "fylke" in kommune ? kommune.fylke : null;
     const fromTown = cityToFylke(name);
     if (fromKommune || fromTown) fylke = fromKommune && fromTown && fromKommune !== fromTown ? null : (fromKommune ?? fromTown);
-    else if (!normaliseFylke(name)) { // «Oppland» as a place is the old fylke, not the poststed in Trøndelag
+    else if (!isSharedKommuneName(name) && name.toLowerCase() !== "oppland") {
       const fromPost = fylkerForPoststed(city);
       fylke = fromPost.length === 1 ? fromPost[0] : null;
     }
