@@ -52,11 +52,12 @@
 //                           producer, both report in report.brreg_discovery
 //                           and never fail the run:
 //     brreg harvest         up to RFB_ENRICHMENT_CAP_BRREG_DISCOVERY_PAGES
-//                           (default 5) Brreg pages of 100 units for the
+//                           (default 15) Brreg pages of 100 units for the
 //                           routine's food NACE codes, from a cursor in
 //                           rfb_enrichment_sweep_state (`brreg_discovery_nace`);
 //                           skips konkurs / under avvikling / wholesale /
-//                           blocklisted; 0 turns it off.
+//                           blocklisted, and under the filtered codes units
+//                           that do not say they sell directly; 0 turns it off.
 //     brreg website search  up to RFB_ENRICHMENT_CAP_BRREG_WEBSITE_SEARCH
 //                           (default 40) stored rows without a usable Brreg
 //                           hjemmeside, through the RFB website discovery's
@@ -305,7 +306,7 @@ import {
   type DiscoveryPrescreenResult,
 } from "./discovery-candidate-screen";
 import {
-  BRREG_DISCOVERY_NACE_CODES,
+  BRREG_DISCOVERY_HARVEST_CODES,
   BRREG_DISCOVERY_PAGES_NIGHTLY_CAP,
   BRREG_WEBSITE_SEARCH_MAX_MINUTES_DEFAULT,
   BRREG_WEBSITE_SEARCH_NIGHTLY_CAP,
@@ -1201,7 +1202,7 @@ export function setRfbEnrichmentBrregDiscoveryCursor(db: Db, c: { code_idx: numb
        next_offset = excluded.next_offset,
        total = excluded.total,
        updated_at = excluded.updated_at`,
-  ).run(RFB_ENRICHMENT_BRREG_DISCOVERY_CURSOR, encodeBrregDiscoveryCursor(c), BRREG_DISCOVERY_NACE_CODES.length, at.toISOString());
+  ).run(RFB_ENRICHMENT_BRREG_DISCOVERY_CURSOR, encodeBrregDiscoveryCursor(c), BRREG_DISCOVERY_HARVEST_CODES.length, at.toISOString());
 }
 
 /**
@@ -3847,7 +3848,7 @@ async function runSteps(rc: RunContext): Promise<void> {
       timeSkip() ?? (capPages <= 0 ? "cap_zero" : null) ?? (testEnv && !bd?.fetchImpl ? "test_env_no_fetch" : null);
     let harvest: BrregDiscoveryHarvestResult = {
       pages_fetched: 0, units_seen: 0, stored_new: 0, updated: 0, with_hjemmeside: 0, skipped_dead: 0,
-      skipped_wholesale: 0, skipped_blocklisted: 0, removed: 0, errors: 0, stopped_reason: null,
+      skipped_wholesale: 0, skipped_blocklisted: 0, skipped_no_signal: 0, with_direct_sales: 0, removed: 0, errors: 0, stopped_reason: null,
       cursor, next_cursor: cursor, wrapped: false,
     };
     if (!hSkip) {

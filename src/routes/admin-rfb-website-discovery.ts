@@ -1231,7 +1231,14 @@ export function rfbWdEvidenceHasNameAndPlace(e: RfbWdEvidence): boolean {
 }
 
 export async function findRfbWebsiteForUnregisteredCandidate(
-  target: { name: string; orgNr: string | null; kommune: string | null; poststed: string | null },
+  target: {
+    name: string;
+    orgNr: string | null;
+    kommune: string | null;
+    poststed: string | null;
+    /** Hosts to try before the name-guessed ones (the domain of the business's own e-mail). Same evidence bar. */
+    hintHosts?: readonly string[];
+  },
   ctx: {
     existingHosts: Set<string>;
     hostsProposedThisBatch: Set<string>;
@@ -1275,7 +1282,7 @@ export async function findRfbWebsiteForUnregisteredCandidate(
     return null;
   };
 
-  const tier1 = await tryHosts(gardssalgWebsiteCandidateHosts(target.name));
+  const tier1 = await tryHosts([...new Set([...(target.hintHosts ?? []), ...gardssalgWebsiteCandidateHosts(target.name)])]);
   if (tier1 === "abandoned") return { outcome: "abandoned", search_attempted: false };
   let hit: RfbWdHit | null = tier1;
 
