@@ -1914,7 +1914,9 @@ export function categoriesLackWebsiteCorroboration(
 //     ignored) — categories changed after the check are not covered.
 // Source-type strings are repeated here (not imported from
 // rfb-listing-source) to keep this module free of that import graph.
-const OWN_LISTING_SOURCE_TYPES: ReadonlySet<string> = new Set(["bondensmarked_listing", "hanen_listing"]);
+const OWN_LISTING_SOURCE_TYPES: ReadonlySet<string> = new Set([
+  "bondensmarked_listing", "hanen_listing", "smakfravest_listing", "osteloypa_listing",
+]);
 
 /** Sorted, lower-cased, de-duplicated JSON of a category list (array or JSON string), else null. PURE. */
 export function normaliseCategoryList(value: unknown): string | null {

@@ -93,6 +93,8 @@ export function scrubUmbrellaContacts(text: string): string {
 const LISTING_SITE_LABEL: Record<ListingKind, string> = {
   bondensmarked: "Bondens marked",
   hanen: "HANEN",
+  smakfravest: "Smak fra Vest (matarena.no)",
+  osteloypa: "Osteløypa",
 };
 
 export type ListingEvidenceStatus = "ok" | "fetch_failed" | "producer_not_shown" | "empty";

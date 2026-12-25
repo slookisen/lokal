@@ -1,5 +1,6 @@
 // rfb-listing-source.ts — RFB profile without its own website, sourced from
-// the producer's OWN listing page at Bondens marked or Hanen.
+// the producer's OWN listing at Bondens marked, Hanen, Smak fra Vest
+// (matarena.no) or Osteløypa.
 //
 // dev-request 2026-11-29-rfb-uten-egen-nettside-trinn-1-bondens-marked-og-
 // hanen, slice 2 (server part). POST /admin/agents/register accepts
@@ -9,12 +10,18 @@
 //   1. it appears verbatim on the listing page, which the SERVER fetches
 //      itself (the caller is not trusted for that);
 //   2. its domain is not an umbrella's (RFB_PARAPLY_EMAIL_DOMAINS, a hosted
-//      platform/aggregator, or any domain containing «bondensmarked» or
-//      «hanen»), nor another active RFB profile's website or e-mail domain;
+//      platform/aggregator, or any domain containing one of
+//      UMBRELLA_DOMAIN_WORDS), nor another active RFB profile's website or
+//      e-mail domain;
 //   3. an own domain ties to the producer's name and has MX records;
 //   4. a free-mail address only needs rule 1.
 // The Brønnøysund branch of rule 1 (an address from Brreg for an org.nr the
 // listing gives) is not implemented here: only the listing page counts.
+//
+// Smak fra Vest and Osteløypa (Daniel 2026-12-25, dev-request
+// 2026-12-25-discovery-direktesalg-forst-og-ko) name OTHER producers on the
+// same page, so readListing() hands on only the producer's own block: the
+// name, phone and e-mail checks never see a neighbour's.
 
 import { getDb } from "../database/init";
 import { RFB_PARAPLY_EMAIL_DOMAINS } from "../agents/lokal-agent-verifier";
@@ -22,14 +29,19 @@ import { emailDomain, isFreeMailDomain, isHostedPlatformHost, registrableDomain 
 import { fetchPage } from "./fetch-page";
 import { domainTiesToName, getRegistrationPrecheckDeps, pageShowsName } from "./registration-precheck";
 import { activeRfbProfileWhereSql, findRfbDomainEmailSiblings } from "./rfb-domain-siblings";
+import { slugify } from "../utils/slug";
 
 type Db = ReturnType<typeof getDb>;
 
-export type ListingKind = "bondensmarked" | "hanen";
+export type ListingKind = "bondensmarked" | "hanen" | "smakfravest" | "osteloypa";
 
 export interface ListingRef {
   kind: ListingKind;
-  /** Canonical URL: https://bondensmarked.no/produsenter/<slug> or https://hanen.no/bedrift/<slug>/ */
+  /**
+   * Canonical URL: https://bondensmarked.no/produsenter/<slug>,
+   * https://hanen.no/bedrift/<slug>/, https://matarena.no/portfolio/<slug>/ or
+   * https://www.osteloypa.no/produsenter/#<slug>.
+   */
   url: string;
 }
 
@@ -37,6 +49,8 @@ export interface ListingRef {
 export const LISTING_SOURCE_TYPE: Record<ListingKind, string> = {
   bondensmarked: "bondensmarked_listing",
   hanen: "hanen_listing",
+  smakfravest: "smakfravest_listing",
+  osteloypa: "osteloypa_listing",
 };
 
 /** agents.tags entry that marks the listing (also the listing dedup key). */
@@ -45,12 +59,19 @@ export function listingUrlTag(url: string): string {
 }
 
 const LISTING_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,80}$/;
+const OSTELOYPA_LIST_URL = "https://www.osteloypa.no/produsenter/";
+/** The public JSON Osteløypa's own producer map is drawn from. */
+const OSTELOYPA_DATA_URL = "https://www.osteloypa.no/Umbraco/Api/ProducerApi/GetProducers?lang=nb";
 
 /**
  * Strict allowlist: a producer page at Bondens marked
  * (https://[www.]bondensmarked.no/produsenter/<slug>) or a member page at
- * Hanen (https://[www.]hanen.no/bedrift/<slug>/). https only, no port,
- * credentials, query or fragment. Returns the canonical form, else null.
+ * Hanen (https://[www.]hanen.no/bedrift/<slug>/) or Smak fra Vest
+ * (https://[www.]matarena.no/portfolio/<slug>/), or an entry on Osteløypa's
+ * producer map (https://[www.]osteloypa.no/produsenter/#<slug>, where the slug
+ * is slugify(name): the map has no page per producer). https only, no port,
+ * credentials or query, and no fragment except Osteløypa's. Returns the
+ * canonical form, else null.
  */
 export function parseListingUrl(value: unknown): ListingRef | null {
   if (typeof value !== "string") return null;
@@ -62,8 +83,14 @@ export function parseListingUrl(value: unknown): ListingRef | null {
   } catch {
     return null;
   }
-  if (u.protocol !== "https:" || u.port || u.username || u.password || u.search || u.hash) return null;
+  if (u.protocol !== "https:" || u.port || u.username || u.password || u.search) return null;
   const host = u.hostname.toLowerCase().replace(/^www\./, "");
+  if (host === "osteloypa.no") {
+    const entry = u.hash.slice(1);
+    if (!/^\/produsenter\/?$/.test(u.pathname) || !LISTING_SLUG_RE.test(entry)) return null;
+    return { kind: "osteloypa", url: `${OSTELOYPA_LIST_URL}#${entry}` };
+  }
+  if (u.hash) return null;
   const segs = u.pathname.split("/");
   // "/produsenter/slug" → ["", "produsenter", "slug"]; one optional trailing "/".
   if (segs[segs.length - 1] === "") segs.pop();
@@ -76,12 +103,59 @@ export function parseListingUrl(value: unknown): ListingRef | null {
   if (host === "hanen.no" && section === "bedrift") {
     return { kind: "hanen", url: `https://hanen.no/bedrift/${slug}/` };
   }
+  if (host === "matarena.no" && section === "portfolio") {
+    return { kind: "smakfravest", url: `https://matarena.no/portfolio/${slug}/` };
+  }
   return null;
 }
 
+const LISTING_HOSTS: ReadonlySet<string> = new Set(["bondensmarked.no", "hanen.no", "matarena.no", "osteloypa.no"]);
+
 function isListingHost(host: string): boolean {
-  const h = host.toLowerCase().replace(/^www\./, "");
-  return h === "bondensmarked.no" || h === "hanen.no";
+  return LISTING_HOSTS.has(host.toLowerCase().replace(/^www\./, ""));
+}
+
+// ── The producer's own block ─────────────────────────────────────────────────
+
+/**
+ * Smak fra Vest: the page's own portfolio article. Below it (in the footer)
+ * the theme repeats a tile for every other producer. Null when absent. PURE.
+ */
+export function smakFraVestBlock(html: string): string | null {
+  const open = html.match(/<article\b[^>]*\bclass="[^"]*\bgrve-single-porfolio\b[^"]*"[^>]*>/i);
+  if (!open || open.index === undefined) return null;
+  const rest = html.slice(open.index);
+  const end = rest.search(/<\/article>/i);
+  return end < 0 ? null : `<main>${rest.slice(0, end)}</article></main>`;
+}
+
+const escapeHtml = (s: string): string =>
+  s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+/**
+ * Osteløypa: the one entry whose slugify(name) is `slug`, as a small page with
+ * its name, address, phone, e-mail and text. Null when the JSON is not the
+ * list, or no entry or more than one entry has the slug. PURE.
+ */
+export function osteloypaBlock(json: string, slug: string): string | null {
+  let list: unknown;
+  try {
+    list = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(list)) return null;
+  const hits = list.filter((p) => typeof p?.name === "string" && slugify(p.name) === slug);
+  if (hits.length !== 1) return null;
+  const p = hits[0] as Record<string, unknown>;
+  const field = (k: string): string => {
+    const v = p[k];
+    return typeof v === "string" ? v.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim() : "";
+  };
+  const lines = ["address", "phone", "email", "text"].map(field).filter(Boolean);
+  // Values may carry entities of their own (&nbsp;): decode once, then escape.
+  const safe = (s: string) => escapeHtml(decodeBasicEntities(s.replace(/&nbsp;/gi, " ")));
+  return `<main><h1>${safe(field("name"))}</h1>${lines.map((l) => `<p>${safe(l)}</p>`).join("")}</main>`;
 }
 
 // ── Listing fetch (stubbable) ────────────────────────────────────────────────
@@ -90,8 +164,18 @@ export type ListingFetch = (url: string) => Promise<{ ok: true; html: string } |
 
 const LISTING_USER_AGENT = "Lokal-Listing-Check/1.0 (+https://rettfrabonden.com)";
 
-const defaultListingFetch: ListingFetch = async (url) => {
-  const r = await fetchPage(url, { userAgent: LISTING_USER_AGENT, timeoutMs: 8000 });
+type PageReader = (url: string, opts: Parameters<typeof fetchPage>[1]) => Promise<
+  { ok: true; html: string; finalUrl: string } | { ok: false; reason: string }
+>;
+
+/** Reads one canonical listing URL. `read` is a test seam; the default is fetchPage. */
+export async function readListing(url: string, read: PageReader = fetchPage): ReturnType<ListingFetch> {
+  const kind = parseListingUrl(url)?.kind;
+  const r = await read(kind === "osteloypa" ? OSTELOYPA_DATA_URL : url, {
+    userAgent: LISTING_USER_AGENT,
+    timeoutMs: 8000,
+    ...(kind === "osteloypa" ? { accept: "application/json", allowNonHtmlBody: true } : {}),
+  });
   if (!r.ok) return { ok: false, detail: r.reason };
   let finalHost = "";
   try {
@@ -101,8 +185,14 @@ const defaultListingFetch: ListingFetch = async (url) => {
   }
   // A redirect off the listing site means the page is not the producer's listing.
   if (!isListingHost(finalHost)) return { ok: false, detail: "redirected_off_listing_host" };
+  if (kind === "smakfravest" || kind === "osteloypa") {
+    const own = kind === "smakfravest" ? smakFraVestBlock(r.html) : osteloypaBlock(r.html, new URL(url).hash.slice(1));
+    return own ? { ok: true, html: own } : { ok: false, detail: "listing_block_not_found" };
+  }
   return { ok: true, html: r.html };
-};
+}
+
+const defaultListingFetch: ListingFetch = (url) => readListing(url);
 
 let listingFetchOverride: ListingFetch | null = null;
 
@@ -156,10 +246,13 @@ export type ListingEmailRejectReason =
 
 export type ListingEmailVerdict = { accepted: true; kind: "free_mail" | "own_domain" } | { accepted: false; reason: ListingEmailRejectReason };
 
-/** Rule 2, umbrella part: RFB_PARAPLY_EMAIL_DOMAINS, hosted platforms, or «bondensmarked» / «hanen» anywhere in the domain. */
+/** A domain with one of these words in it belongs to the list, never to a producer on it. */
+const UMBRELLA_DOMAIN_WORDS = ["bondensmarked", "hanen", "matarena", "smakfravest", "osteloypa"];
+
+/** Rule 2, umbrella part: RFB_PARAPLY_EMAIL_DOMAINS, hosted platforms, or an umbrella's name anywhere in the domain. */
 export function isUmbrellaEmailDomain(domain: string): boolean {
   const d = domain.toLowerCase();
-  if (d.includes("bondensmarked") || d.includes("hanen")) return true;
+  if (UMBRELLA_DOMAIN_WORDS.some((w) => d.includes(w))) return true;
   for (const u of RFB_PARAPLY_EMAIL_DOMAINS) {
     if (d === u || d.endsWith(`.${u}`)) return true;
   }

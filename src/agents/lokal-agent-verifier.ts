@@ -564,6 +564,8 @@ export const RFB_VERIFIER_SCOPE_SQL = `a.umbrella_type IS NULL AND COALESCE(a.ve
 export const LISTING_RERUN_TAG_PREFIXES: readonly string[] = [
   '"listing_url:https://bondensmarked.no/produsenter/',
   '"listing_url:https://hanen.no/bedrift/',
+  '"listing_url:https://matarena.no/portfolio/',
+  '"listing_url:https://www.osteloypa.no/produsenter/#',
 ];
 
 export function matchesListingRerunTag(tagsJson: string | null): boolean {

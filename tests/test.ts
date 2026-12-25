@@ -53253,6 +53253,25 @@ runSerial(async () => {
   }
 });
 
+// Smak fra Vest and Osteløypa as listing sources (Daniel 2026-12-25): the
+// producer's own block only, canonical URLs, umbrella e-mail domains. Pure +
+// injected page reader, no network, no DB.
+runSerial(async () => {
+  console.log("\n── listing sources: Smak fra Vest and Osteløypa ──");
+  try {
+    const { runRfbListingSourceTests } = require("../src/services/rfb-listing-source.test") as
+      typeof import("../src/services/rfb-listing-source.test");
+    const ls = await runRfbListingSourceTests({ log: false });
+    passed += ls.passed;
+    failed += ls.failed;
+    for (const f of ls.failures) failures.push("rfb-listing-source: " + f);
+    console.log(`  rfb-listing-source: ${ls.passed} passed, ${ls.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-listing-source: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-10-30-rfb-eierkrav-automatisk-vurdering-og-ettklikk, slice
 // B2b-2: after a B2b-1 auto-approval the farm's known address (as before the
 // approval) gets «Ny eier registrert for <profil>» when it exists, differs

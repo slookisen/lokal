@@ -456,7 +456,7 @@ router.get("/", (req: Request, res: Response) => {
 // "kontakt@rettfrabonden.com" placeholder that column otherwise gets.
 //
 // listing_url (rfb only, used only when `url` is absent): a Bondens marked
-// producer page or Hanen /bedrift/ page. agents.url = "", the listing is the
+// producer page, Hanen /bedrift/ page, Smak fra Vest page or Osteløypa entry. agents.url = "", the listing is the
 // source (tags source:<kind> + listing_url:<url>, field_provenance
 // .listing_source); see services/rfb-listing-source.ts for the e-mail rule.
 //
@@ -771,7 +771,9 @@ router.post("/register", async (req: Request, res: Response) => {
   if (listingRequested && !listing) {
     res.status(400).json({
       error: "Invalid listing_url",
-      detail: "listing_url must be https://bondensmarked.no/produsenter/<slug> or https://hanen.no/bedrift/<slug>/",
+      detail:
+        "listing_url must be https://bondensmarked.no/produsenter/<slug>, https://hanen.no/bedrift/<slug>/, " +
+        "https://matarena.no/portfolio/<slug>/ or https://www.osteloypa.no/produsenter/#<slug>",
     });
     return;
   }
