@@ -40,6 +40,8 @@
  *       no place abroad) and lokal_search's texts for every search here are
  *       main's, byte for byte: tests/fixtures/rfb-a2a-sok-paritet-main.json,
  *       captured with paritetMainCapture() below on main c9be20ea (--print).
+ *       «egg i Bergen» was captured again on 2026-12-25: with one or two near,
+ *       lokal_search now adds those further out (rfb-search-widening.ts).
  *       The MCP contract is pinned in rfb-mcp-contract-freeze.test.ts.
  *
  * Data: I-W's fixtures (rfb-sok-ukjente-ord-bakeri-sted.test.ts) plus
@@ -336,7 +338,7 @@ export async function runRfbA2aSokParitetTests(opts: { log?: boolean } = {}): Pr
         assertTrue(now.sok[key] === want, `B1 /sok?${key}: the page is main's`);
       }
       for (const [q, want] of Object.entries(main.lokal_search)) {
-        assertTrue(now.lokal_search[q] === want, `B1 lokal_search «${q}»: the text is main's (routes/mcp.ts unchanged)`);
+        assertTrue(now.lokal_search[q] === want, `B1 lokal_search «${q}»: the text is the fixture's`);
       }
       assertEq([Object.keys(main.sok).length, Object.keys(main.lokal_search).length],
         [SOK_CONTROL_QUERIES.length + SOK_CONTROL_PARAMS.length, new Set([...SOK_CONTROL_QUERIES, ...PARITY_QUERIES, ...ABROAD_QUERIES, ...NULL_QUERIES]).size],
@@ -498,7 +500,7 @@ export async function runRfbA2aSokParitetTests(opts: { log?: boolean } = {}): Pr
       assertEq([GRINI, BAERUMNAVN, BYBAKST].map(discovered), before.baerum, "A «zzzqqx i Bærum»: …and nobody is counted as discovered");
       assertEq(namesIn(await surfaces.search("zzzqqx i Bærum")).length, 3, "A «zzzqqx i Bærum»: lokal_search still lists the three, marked as no matches (unchanged)");
       const grini = await askA2a("kransekake i Bærum");
-      assertEq(a2aNames(grini), ["Grini Hjemmebakeri Fixture"], "A «kransekake i Bærum»: Grini, the one in Bærum with kransekake");
+      assertEq(a2aNames(grini)[0], "Grini Hjemmebakeri Fixture", "A «kransekake i Bærum»: Grini first, the one in Bærum with kransekake (those further out follow since 2026-12-25, rfb-ai-sok-utvider.test.ts)");
 
       for (const q of ["ping", "test", "hei", "Oslo", "hello there"]) {
         surfaces.asked.length = 0;

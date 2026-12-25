@@ -45,6 +45,8 @@
 // clinic with no organisasjonsform is treated the same: it can be one. A
 // clinic with an address that is shown keeps its map link, made from that
 // address (dentalMapsHref).
+// Not covered: the lights on agentplatform.no (paraply-kart.ts), which have no
+// name or link and are rounded to about a kilometre.
 //
 // Import values (A2A dev-request 2026-10-16-finn-tannlege-tillit-kilder-
 // metode-ikon, F2-S10, Daniel's choice B on question 32): an address or

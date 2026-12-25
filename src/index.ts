@@ -58,6 +58,7 @@ import { installClientHeaders, resolveClientHeadersConfig } from "./middleware/c
 import seoRoutes, { rfbProfileRequestPage, siteNotFound } from "./routes/seo";
 import rfbWebMcpRoutes from "./routes/rfb-webmcp";
 import rfbKartRoutes from "./routes/rfb-kart";
+import { mountVeienDit } from "./routes/veien-dit-api";
 import rfbSidemaalingRoutes from "./routes/rfb-sidemaaling";
 import rfbAiSjekkRoutes, { serveSelgerWithFlags } from "./routes/rfb-ai-sjekk";
 import { adminProfileRequestsRouter, createProfileRequestsRouter } from "./routes/profile-requests";
@@ -153,6 +154,7 @@ import stockCheckRoutes from "./routes/stock-check";
 import gardssalgClaimRoutes, { GARDSSALG_CLAIM_PATH_PREFIXES, gardssalgClaimHostGate } from "./routes/gardssalg-claim";
 import resendWebhookRoutes from "./routes/resend-webhook";
 import { createAgentplatformHostGate } from "./routes/agentplatform-site";
+import { paraplyArrival } from "./services/paraply-overgang";
 import { rfbForhandsvisning } from "./middleware/rfb-forhandsvisning";
 import { dentalForhandsvisning } from "./middleware/dental-forhandsvisning";
 import { googleConnectedAppsVerification } from "./routes/google-connected-apps";
@@ -418,6 +420,11 @@ app.use(googleConnectedAppsVerification);
 // this host: no /api, /mcp, /a2a or /.well-known passes through; unknown
 // paths get the site's own 404. Other hosts fall straight through.
 app.use(createAgentplatformHostGate());
+
+// The other half of the way in from agentplatform.no: a visit to one of the three front pages with its utm_source
+// gets a few lines in <head> that start the page under the picture the visitor just left. Every other request passes
+// untouched, and the front pages know nothing about it. See services/paraply-overgang.ts.
+app.use(paraplyArrival);
 
 // The secret preview of Rett fra Bonden's two new pages (A2A dev-request
 // 2026-12-22-rfb-nye-forsider-kjopere-og-produsenter, S5). Before analytics:
@@ -854,6 +861,9 @@ app.use("/api/reservations", reservationRoutes);
 // Ids and counts only. adminLimiter applies via the /api/marketplace/admin
 // mount above; mounted before the marketplace router.
 app.use("/api/marketplace/admin/rfb-outreach-measurement", adminRfbOutreachMeasurementRoutes);
+// «Veien dit»: POST /api/marketplace/veien-dit and /api/opplevelser/veien-dit.
+// VEIEN_DIT_RFB_ENABLED / VEIEN_DIT_OPPLEVAGENT_ENABLED off (default) → 404 as before. See routes/veien-dit-api.ts.
+mountVeienDit(app);
 // «Produsentløftet» P4-1: GET /api/marketplace/agents/:id/ai-sjekk (the card of
 // the check on /selger). Before marketplaceRoutes; RFB_AI_SJEKK_ENABLED off →
 // the request falls through and is answered as before (404).
