@@ -545,9 +545,9 @@ export const RANKING_CODE_DOCUMENTED = {
     { file: "routes/marketplace.ts", start: "router.post(\"/discover\")", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/marketplace.ts", start: "router.get(\"/search\")", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/seo.ts", start: "router.get(\"/sok\")", reorders: [".sort((a, b) => a - b)"], orderBys: [], paymentWords: [] },
+    { file: "services/rfb-search-widening.ts", start: "export function widenSearch(", reorders: [], orderBys: [], paymentWords: [] },
     // The search of GET /sok, moved out of the handler unchanged (its cut lines keep /sok's old fingerprint), and the
     // WebMCP tool's endpoint, which calls it and only cuts the list to the tool's `limit` (A2A dev-request 2026-12-21-webmcp-forsok-…).
-    { file: "services/rfb-search-widening.ts", start: "export function widenSearch(", reorders: [], orderBys: [], paymentWords: [] },
     { file: "services/rfb-sok-search.ts", start: "export async function runSokSearch(input: SokSearchInput): Promise<SokSearchResult> {", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/rfb-webmcp.ts", start: "export async function rfbWebMcpSearch(req: Request, res: Response, next: NextFunction): Promise<void> {", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/rfb-kart.ts", start: "export async function rfbKartSearch(req: Request, res: Response, next: NextFunction): Promise<void> {", reorders: [], orderBys: [], paymentWords: [] },

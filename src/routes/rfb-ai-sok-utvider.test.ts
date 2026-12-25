@@ -53,8 +53,11 @@ const SEEDS: Seed[] = [
   at(8, "Tvildemoen Bær", "berries", "Bringebær"), at(9, "Rekve Bær", "berries", "Jordbær"), at(40, "Aurland Bær", "berries", "Blåbær"),
   // Two with the same name, near and 60 km away
   at(10, "Skjervheim Støl", "meat", "Fenalår"), at(60, "Skjervheim Gardsmat", "meat", "Spekepølse"),
-  // One in Finnmark
+  // One in Finnmark, and a market there (made one in the test)
   { ...at(0, "Altaelva Bier", "honey", "Multehonning", "Alta"), lat: 69.97, lng: 23.27 },
+  { ...at(0, "Bondens marked Alta", "meat", "Marked", "Alta"), lat: 69.97, lng: 23.27 },
+  // Named after Voss and its goods, 440 km away
+  at(440, "Voss Ost", "dairy", "Kokeost", "Engerdal"),
   // Hidden from assistants by its owner, 82 km away
   at(82, "Hemmelig Ysteri", "dairy", "Blåmuggost"),
 ];
@@ -81,6 +84,7 @@ export async function runRfbAiSokUtviderTests(opts: { log?: boolean } = {}): Pro
   const { a2aConversationCap } = require("../services/a2a-traffic-classifier") as typeof import("../services/a2a-traffic-classifier");
   a2aConversationCap.reset();
   try {
+    fixtures.db.prepare("UPDATE agents SET umbrella_type = 'market_network' WHERE name = 'Bondens marked Alta'").run();
     const { setOwnerFeatureValue } = require("../owner-features/resolve") as typeof import("../owner-features/resolve");
     const { runSokSearch } = require("../services/rfb-sok-search") as typeof import("../services/rfb-sok-search");
     const a2aRouter = (require("./a2a") as any).default;
@@ -135,12 +139,17 @@ export async function runRfbAiSokUtviderTests(opts: { log?: boolean } = {}): Pro
     await both("egg i Finnmark", ["Drevsjø Høns", "Sømådalen Høns"],
       "Ingen treff nær Finnmark — utvidet til hele Norge.", "No matches near Finnmark — expanded to all of Norway.", "1f: a fylke with nobody:");
 
-    // 2. As before: enough near the place, a producer by name, no place, nobody but the one near within 200 km, a fylke with one, and words nobody near lists
+    // Words that often stand in names («gård»), and no producer with them in its name: no «navnetreff»
+    await both("gård med besøksdag som selger egg i Voss", ["Drevsjø Høns", "Sømådalen Høns"],
+      "Ingen treff nær Voss — utvidet til hele Norge.", "No matches near Voss — expanded to all of Norway.", "1g:");
+
+    // 2. As before: enough near the place, a producer by name (also one that is far away), no place, nobody but the one near within 200 km, a fylke with one, and words nobody near lists
     for (const [q, want] of [
       ["brød Voss", ["Hangursbakst", "Raundalen Lomper", "Vossestrand Flatbrød"]],
       ["Bordalen Bigård", ["Bordalen Bigård"]],
       ["Bordalen Bigård Voss", ["Bordalen Bigård"]],
       ["Skjervheim Voss", ["Skjervheim Støl"]],
+      ["Voss ost", ["Voss Ost"]],
       ["egg", ["Drevsjø Høns", "Sømådalen Høns"]],
       ["grønnsaker Voss", ["Skulestadmo Grønt"]],
       ["honning i Finnmark", ["Altaelva Bier"]],
@@ -187,11 +196,22 @@ export async function runRfbAiSokUtviderTests(opts: { log?: boolean } = {}): Pro
     await mcp({ query: "vossakorv Voss" });
     same(Object.values(counted()).every((c) => c === 1) && Object.keys(counted()).length, namesIn(korv).length, "6c: the list of no matches on MCP, as before");
 
+    // A search for a market gives the market and those named after its place, and counts nobody
+    resetCount();
+    const market = await mcp({ query: "bondens marked Alta" }), marketData = await a2a("bondens marked Alta");
+    same([market.includes("**Bondens marked Alta**"), namesIn(market).includes("Altaelva Bier"), marketData?.markets?.length, names(marketData), counted()], [true, true, 1, ["Altaelva Bier"], {}], "6d: a market");
+
     // 7. A2A opens conversations with those near the place only
     const recorded: string[] = [], record = a2aConversationCap.record;
     a2aConversationCap.record = (key: string) => { recorded.push(key); return record.call(a2aConversationCap, key); };
-    try { await a2a("egg Voss"); } finally { a2aConversationCap.record = record; }
-    same(recorded.length, 1, "7: an answer with nobody near still counts towards the hourly limit");
+    const isOver = a2aConversationCap.isOver;
+    try {
+      await a2a("egg Voss");
+      same(recorded.length, 1, "7: an answer with nobody near still counts towards the hourly limit");
+      a2aConversationCap.isOver = () => true;
+      resetCount();
+      same([(await a2a("honning Voss"))?.count, recorded.length, counted()], [3, 1, {}], "7: over the limit: the answer, and nothing counted");
+    } finally { a2aConversationCap.record = record; a2aConversationCap.isOver = isOver; }
     same([(talk?.conversations ?? []).map((c: any) => c.sellerAgentName), (await a2a("egg Voss"))?.conversations], [["Bordalen Bigård"], []], "7: conversations");
     same(((await a2a("brød Voss"))?.conversations ?? []).length, 3, "7: with three near, all three");
 

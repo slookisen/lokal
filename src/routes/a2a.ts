@@ -43,7 +43,7 @@ import { guardConversationEmails, messageForStream, conversationListLimit, liveS
 import type { GeoResult } from "../services/geocoding-service";
 import { marketDayText, marketsAskedFor, producersBesideMarkets } from "../services/rfb-market-search";
 import { readSearchText, geocodeSearchPlace, discoveryQueryOf, placeGivenUp, outsideNorwayText, noProductMatchText } from "../services/rfb-search-reading";
-import { widenedNote, widenSearch } from "../services/rfb-search-widening";
+import { isNameMatch, widenedNote, widenSearch } from "../services/rfb-search-widening";
 import { A2A_PROTOCOL_VERSION } from "../services/a2a-protocol-version";
 import {
   isOrderAgentActionsEnabled,
@@ -643,7 +643,7 @@ async function handleMessageSend(params: any, id: any, req: Request, res: Respon
           widened?.radiusKm !== undefined && placeLabel ? widenedNote(widened, { no: placeLabel, en: placeLabel }, query.maxDistanceKm) : undefined,
           buildSearchNote({
             geoDropped: geoRelaxed, geoPlaceLabel: placeLabel,
-            nameQuery: (query as any)._nameQuery, tagsDropped: tagsRelaxed,
+            nameQuery: isNameMatch(results[0]) ? (query as any)._nameQuery : undefined, tagsDropped: tagsRelaxed,
           }),
         ].filter(Boolean).join(" ") || undefined
       : NO_INTENT_NOTE;

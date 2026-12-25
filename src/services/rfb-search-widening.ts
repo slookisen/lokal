@@ -35,13 +35,15 @@ export interface WidenedSearch {
   radiusKm: number | undefined;
 }
 
-const isNameMatch = (r: DiscoveryResult | undefined) =>
+/** A row the name search found (its first match reason says so). */
+export const isNameMatch = (r: DiscoveryResult | undefined) =>
   !!r?.matchReasons?.some((reason) => reason.startsWith("Navnematch") || reason.startsWith("Mulig navnematch"));
 
 /**
  * The search `parsed` again, further out, when `near` (its own page, at most
  * `limit`) has too few. Null when there is nothing to add: enough near the
- * place, no place, a producer asked for by name, or nobody further out. A
+ * place, no place, a producer asked for by name (wherever it is: «hole kjøtt»
+ * finds Hole Kjøtt in Ålesund), or nobody further out. A
  * position (`allOfNorway` false) stops at the widest circle: it can lie outside
  * Norway, and producers from all over are then no answer.
  * Counts nothing as discovered; the caller counts what it shows.
@@ -51,7 +53,7 @@ export function widenSearch(
 ): WidenedSearch | null {
   // Producers near the place that match none of the words are no matches.
   const own = nearMeta.unmatchedTerms ? [] : near;
-  if (!parsed.location || own.length >= Math.min(ENOUGH, limit) || isNameMatch(near[0])) return null;
+  if (!parsed.location || own.length >= Math.min(ENOUGH, limit) || isNameMatch(near[0]) || near.some((r) => nearMeta.named?.has(r.agent.id))) return null;
 
   const look = (radiusKm: number | undefined): WidenedSearch | null => {
     const meta: DiscoverMeta = {};
